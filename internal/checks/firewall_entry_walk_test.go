@@ -77,6 +77,7 @@ func TestFirewallSharedHelpersExposeNewCallers(t *testing.T) {
 		"internal/webui/block_lifetime.go:Server.unblockIPForUndo",
 		"internal/webui/block_lifetime.go:Server.undoSnapshotBlocks",
 		"internal/webui/threat_api.go:Server.releaseIP",
+		"internal/webui/threat_api.go:Server.releaseIPLocked",
 		"internal/webui/undo_api.go:Server.undoBulkBlock",
 		"internal/webui/undo_api.go:Server.undoBulkWhitelist",
 	} {

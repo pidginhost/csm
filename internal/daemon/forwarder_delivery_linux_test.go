@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 func TestForwarderWatcherRetriesUndeliveredChange(t *testing.T) {
@@ -64,5 +66,86 @@ func TestForwarderWatcherHandlesPublishedFile(t *testing.T) {
 		if f := <-alerts; f.Check != check || f.FilePath != path {
 			t.Errorf("missing %s identity: %+v", check, f)
 		}
+	}
+}
+
+// known_forwarders is safe to hot reload, so an edit reaches the running
+// watcher in both directions.
+func TestForwarderWatcherUsesReloadedKnownForwarders(t *testing.T) {
+	previous := config.Active()
+	t.Cleanup(func() { config.SetActive(previous) })
+	dir := t.TempDir()
+	withValiasesDir(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "example.com"), []byte("info: partner@example.net\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	startup, reloaded := &config.Config{}, &config.Config{}
+	reloaded.EmailProtection.KnownForwarders = []string{"info@example.com: partner@example.net"}
+	config.SetActive(startup)
+	d := New(startup, nil, nil, "")
+	d.startForwarderWatcher()
+	if d.forwarderWatcher == nil {
+		t.Fatal("watcher did not start")
+	}
+	// Stop its own reader: the file is handled directly below.
+	close(d.stopCh)
+	d.wg.Wait()
+
+	for _, step := range []struct {
+		name string
+		cfg  *config.Config
+		want int
+	}{{"startup", startup, 1}, {"added", reloaded, 0}, {"removed", startup, 1}} {
+		config.SetActive(step.cfg)
+		for len(d.alertCh) > 0 {
+			<-d.alertCh
+		}
+		d.forwarderWatcher.handleFileChange("example.com")
+		if got := len(d.alertCh); got != step.want {
+			t.Errorf("%s: %d findings, want %d", step.name, got, step.want)
+		}
+	}
+}
+
+// Events lost to a full kernel queue name no file, so every file is checked
+// again. Files that did not change stay quiet.
+func TestForwarderWatcherRescansAfterOverflow(t *testing.T) {
+	db := withMailboxStore(t)
+	if err := db.SetMetaString("email:fwd_last_refresh", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	withValiasesDir(t, dir)
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alerts := make(chan alert.Finding, 8)
+	fw := &ForwarderWatcher{alertCh: alerts}
+	write("unchanged.example", "info: user@example.net\n")
+	write("changed.example", "info: user@example.net\n")
+	fw.handleFileChange("unchanged.example")
+	fw.handleFileChange("changed.example")
+	for len(alerts) > 0 {
+		<-alerts
+	}
+	write("changed.example", "info: |/tmp/collect\n")
+	write(".hidden", "info: |/tmp/collect\n")
+
+	marker := make([]byte, 2*unix.SizeofInotifyEvent)
+	for offset := 0; offset < len(marker); offset += unix.SizeofInotifyEvent {
+		binary.NativeEndian.PutUint32(marker[offset+4:], unix.IN_Q_OVERFLOW)
+	}
+	fw.initQueueHealth()
+	for range 2 {
+		fw.processEvents(marker)
+	}
+	if len(alerts) != 1 {
+		t.Fatalf("%d findings, want the changed file once", len(alerts))
+	}
+	if f := <-alerts; f.Check != "email_pipe_forwarder" || f.Domain != "changed.example" {
+		t.Fatalf("finding %+v", f)
 	}
 }

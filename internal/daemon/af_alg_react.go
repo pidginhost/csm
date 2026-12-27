@@ -37,6 +37,10 @@ var signalAFAlgProcess = processhandle.Signal
 // Refuses to act on PID 0/1 to avoid catastrophic mistakes if the parser
 // ever returns something unexpected.
 func reactToAFAlgEvent(cfg *config.Config, ev checks.AFAlgEvent) {
+	// The backends hold the startup config, which a reload replaces.
+	if live := config.Active(); live != nil {
+		cfg = live
+	}
 	if cfg == nil || !cfg.AutoResponse.CopyFailKillProcess {
 		return
 	}

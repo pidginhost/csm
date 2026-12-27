@@ -278,7 +278,7 @@ The daemon runs as one executable plus packaged UI, rule, profile, and PAM asset
 |---------|-----------|---------|
 | `auditd` | All | Recent write access to [watched files](detection-realtime.md#who-changed-a-file) by program and login user, and AF_ALG socket detection without BPF |
 | `debsums` | Debian/Ubuntu | Cleaner system binary integrity output vs. `dpkg --verify` fallback |
-| `logrotate` | All | Rotation of `/var/log/csm/monitor.log`, `/var/log/csm/audit.jsonl`, and the PHP Shield event log |
+| `logrotate` | All | Rotation of `/var/log/csm/audit.jsonl`, the archived action log and the PHP Shield event log. The daemon's own log is in the journal: `journalctl -u csm.service` |
 | `wp-cli` | Optional | WordPress core integrity check; its absence is reported when WordPress sites are found or discovery is incomplete |
 | ModSecurity | All | WAF enforcement checks (see platform-specific install below) |
 
@@ -340,6 +340,7 @@ On Debian and Ubuntu:
 
 - Finish an interrupted upgrade with `dpkg --configure csm` before you remove the package. `dpkg` skips the mail step for a version it has not configured, and the removal then prints a warning.
 - Removing the package keeps the main config.
+- Installing the package again after a removal reads that config and puts the WHM plugin and the other integrations back. The removal disabled the service, so run `systemctl enable --now csm.service` afterwards.
 - Purging the package removes the main config and its package-created compatibility link.
 - If the main config is a symlink, purge leaves its target in place.
 

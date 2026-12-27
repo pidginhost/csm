@@ -202,23 +202,27 @@ func (db *DB) putThreatEntry(entry PermanentBlockEntry) error {
 		if err := invalidateUndoTargets(tx, []string{entry.IP}); err != nil {
 			return err
 		}
-		b := tx.Bucket([]byte("threats"))
-
-		isNew := b.Get([]byte(entry.IP)) == nil
-
-		val, err := json.Marshal(entry)
-		if err != nil {
-			return err
-		}
-		if err := b.Put([]byte(entry.IP), val); err != nil {
-			return err
-		}
-
-		if isNew {
-			return incrCounter(tx, "threats:count", 1)
-		}
-		return nil
+		return putThreatEntryTx(tx, entry)
 	})
+}
+
+func putThreatEntryTx(tx *bolt.Tx, entry PermanentBlockEntry) error {
+	b := tx.Bucket([]byte("threats"))
+
+	isNew := b.Get([]byte(entry.IP)) == nil
+
+	val, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	if err := b.Put([]byte(entry.IP), val); err != nil {
+		return err
+	}
+
+	if isNew {
+		return incrCounter(tx, "threats:count", 1)
+	}
+	return nil
 }
 
 // PruneExpiredThreats deletes threat entries whose lifetime has lapsed,
@@ -410,18 +414,88 @@ func (db *DB) AddWhitelistEntry(ip string, expiresAt time.Time, permanent bool) 
 		if err := invalidateUndoTargets(tx, []string{ip}); err != nil {
 			return err
 		}
-		b := tx.Bucket([]byte("threats:whitelist"))
+		return putWhitelistEntry(tx, WhitelistEntry{IP: ip, ExpiresAt: expiresAt, Permanent: permanent})
+	})
+}
 
-		entry := WhitelistEntry{
-			IP:        ip,
-			ExpiresAt: expiresAt,
-			Permanent: permanent,
-		}
-		val, err := json.Marshal(entry)
-		if err != nil {
+func putWhitelistEntry(tx *bolt.Tx, entry WhitelistEntry) error {
+	val, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	return tx.Bucket([]byte("threats:whitelist")).Put([]byte(entry.IP), val)
+}
+
+// ThreatChange replaces the observed evidence after a firewall change.
+// A nil timestamp expects no live block. A nil block clears the evidence.
+// Leave Whitelist nil for actions that only change blocks.
+type ThreatChange struct {
+	ExpectedAt *time.Time
+	Block      *PermanentBlockEntry
+	Whitelist  *WhitelistChange
+}
+
+// WhitelistChange uses nil for absence and a zero deadline for permanence.
+type WhitelistChange struct {
+	Before, After *time.Time
+}
+
+func (w WhitelistChange) apply(tx *bolt.Tx, ip string, now time.Time) error {
+	b := tx.Bucket([]byte("threats:whitelist"))
+	var entry WhitelistEntry
+	if raw := b.Get([]byte(ip)); raw != nil {
+		if err := json.Unmarshal(raw, &entry); err != nil {
 			return err
 		}
-		return b.Put([]byte(ip), val)
+	}
+	live := entry.Permanent || entry.ExpiresAt.After(now)
+	expected := w.Before != nil && (w.Before.IsZero() || w.Before.After(now))
+	if live != expected || live && (entry.Permanent != w.Before.IsZero() || !entry.ExpiresAt.Equal(*w.Before)) {
+		return fmt.Errorf("whitelist entry changed since the action")
+	}
+	if w.After == nil {
+		return b.Delete([]byte(ip))
+	}
+	return putWhitelistEntry(tx, WhitelistEntry{IP: ip, ExpiresAt: *w.After, Permanent: w.After.IsZero()})
+}
+
+// ApplyThreatChange checks and replaces both records in the same transaction.
+// Refusing a stale change also leaves the address's undo history intact.
+func (db *DB) ApplyThreatChange(ip string, change ThreatChange) error {
+	return db.bolt.Update(func(tx *bolt.Tx) error {
+		now := time.Now()
+		b := tx.Bucket([]byte("threats"))
+		raw := b.Get([]byte(ip))
+		var row PermanentBlockEntry
+		if raw != nil {
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return err
+			}
+		}
+		live := raw != nil && !row.Expired(now)
+		if live != (change.ExpectedAt != nil) || live && !row.BlockedAt.Equal(*change.ExpectedAt) {
+			return fmt.Errorf("threat evidence changed since the action")
+		}
+		if change.Whitelist != nil {
+			if err := change.Whitelist.apply(tx, ip, now); err != nil {
+				return err
+			}
+		}
+		if err := invalidateUndoTargets(tx, []string{ip}); err != nil {
+			return err
+		}
+		if change.Block != nil {
+			entry := *change.Block
+			entry.IP, entry.BlockedAt = ip, now
+			return putThreatEntryTx(tx, entry)
+		}
+		if raw == nil {
+			return nil
+		}
+		if err := b.Delete([]byte(ip)); err != nil {
+			return err
+		}
+		return incrCounter(tx, "threats:count", -1)
 	})
 }
 

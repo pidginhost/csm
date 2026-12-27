@@ -14,7 +14,7 @@ var jsTaintAnalyze = jstaint.Analyze
 
 // jsTaintReverifyTimeout is the per-file safety net for a re-verification
 // analysis. The analyzer checks its context between AST nodes, and its node,
-// depth, and fact caps bound normal work far below this; the deadline only
+// depth, fact, and work caps bound normal work far below this; the deadline only
 // stops a defect from stalling an operator-triggered re-check.
 const jsTaintReverifyTimeout = 15 * time.Second
 

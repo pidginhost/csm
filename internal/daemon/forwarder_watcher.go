@@ -27,14 +27,14 @@ var valiasesDir = "/etc/valiases"
 // ForwarderWatcher watches /etc/valiases/ for changes using inotify.
 type ForwarderWatcher struct {
 	alertCh         chan<- alert.Finding
-	knownForwarders []string
+	knownForwarders func() []string // read on every change, nil for none
 	inotifyFd       int
 	queueHealthOnce sync.Once
 	kernelQueue     *notificationQueue
 }
 
 // NewForwarderWatcher creates a watcher for the valiases directory.
-func NewForwarderWatcher(alertCh chan<- alert.Finding, knownForwarders []string) (*ForwarderWatcher, error) {
+func NewForwarderWatcher(alertCh chan<- alert.Finding, knownForwarders func() []string) (*ForwarderWatcher, error) {
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
 		return nil, fmt.Errorf("inotify_init1: %w", err)
@@ -87,6 +87,7 @@ func (fw *ForwarderWatcher) readEvents(buf []byte) {
 func (fw *ForwarderWatcher) processEvents(buf []byte) {
 	n := len(buf)
 	offset := 0
+	overflowed := false
 	for offset < n {
 		if offset+unix.SizeofInotifyEvent > n {
 			break
@@ -96,6 +97,7 @@ func (fw *ForwarderWatcher) processEvents(buf []byte) {
 		event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[offset]))
 		if event.Mask&unix.IN_Q_OVERFLOW != 0 {
 			fw.kernelQueue.losses.Lose(time.Now(), 1)
+			overflowed = true
 		}
 		nameLen := int(event.Len)
 		if nameLen > 0 && offset+unix.SizeofInotifyEvent+nameLen <= n {
@@ -107,6 +109,24 @@ func (fw *ForwarderWatcher) processEvents(buf []byte) {
 			}
 		}
 		offset += unix.SizeofInotifyEvent + nameLen
+	}
+	if overflowed {
+		fw.rescan()
+	}
+}
+
+// rescan checks every file, because lost events do not say what changed.
+// Files with a known hash stay quiet.
+func (fw *ForwarderWatcher) rescan() {
+	entries, err := os.ReadDir(valiasesDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[%s] forwarder watcher: rescan after lost events: %v\n", ts(), err)
+		return
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".") {
+			fw.handleFileChange(entry.Name())
+		}
 	}
 }
 
@@ -139,7 +159,11 @@ func (fw *ForwarderWatcher) handleFileChange(domain string) {
 	// The scheduled audit shares this hash. Leave it unchanged if any
 	// alert was dropped so the audit can still report the change.
 	delivered := true
-	for _, f := range valiasFindings(data, path, domain, loadLocalDomainsForWatcher(), fw.knownForwarders, includeExternal) {
+	var known []string
+	if fw.knownForwarders != nil {
+		known = fw.knownForwarders()
+	}
+	for _, f := range valiasFindings(data, path, domain, loadLocalDomainsForWatcher(), known, includeExternal) {
 		if !fw.enqueue(domain, path, f) {
 			delivered = false
 		}

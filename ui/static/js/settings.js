@@ -15,7 +15,9 @@
     let currentSection = null;
     let currentETag = null;
     let currentSchema = null;
-    let initialValues = {};
+    // The value each untouched field reads back as, so a setting missing from
+    // csm.yaml is not taken for an edit.
+    let baseline = Object.create(null);
     let dirty = false;
     let saving = false;
     let sectionLoading = false;
@@ -209,6 +211,10 @@
     // shared modal is async, so every caller branches on the promise rather
     // than a synchronous boolean.
     function confirmLeaveIfDirty() {
+        if (saving || tentativeApplyRunning) {
+            CSM.toast("Wait for the current settings request to finish.", "info");
+            return Promise.reject();
+        }
         if (!dirty) return Promise.resolve();
         if (pendingLeaveConfirm) return pendingLeaveConfirm;
         pendingLeaveConfirm = CSM.confirm("You have unsaved changes in this section. Discard them?", { danger: true, okLabel: "Discard" })
@@ -302,6 +308,51 @@
     }
 
     // ---- Section loader --------------------------------------------------
+    async function fetchSection(id, refresh) {
+        const resp = await CSM.request("/api/v1/settings/" + encodeURIComponent(id), {headers: {Accept: "application/json"}, refresh: refresh});
+        const data = await resp.json();
+        if (!data || !data.section || data.section.id !== id || !Array.isArray(data.section.fields) ||
+            !data.values || typeof data.values !== "object" || Array.isArray(data.values) ||
+            typeof data.etag !== "string" || !data.etag) {
+            throw new Error("Incomplete or mismatched settings response");
+        }
+        return data;
+    }
+
+    // A refused save (412) keeps what the operator typed. When csm.yaml
+    // changed, the form takes the current values and gets the edits back on
+    // top, so the next Save sends only them.
+    async function keepEditsAfterConflict(resp, changes) {
+        const refusal = await resp.json().catch(function () { return {}; });
+        if (refusal.code === "confd_changed") {
+            CSM.toast(refusal.error, "error");
+            return;
+        }
+        const seq = sectionLoadSeq;
+        const before = baseline;
+        let data;
+        try {
+            data = await fetchSection(currentSection);
+        } catch (e) {
+            CSM.toast("The configuration changed and the current values did not load: " + CSM.errorText(e) + ". Your edits are kept. Save again to retry.", "error");
+            return;
+        }
+        if (seq !== sectionLoadSeq) return;
+        currentETag = data.etag;
+        currentSchema = data.section;
+        renderForm(data);
+        const current = baseline;
+        const edited = currentSchema.fields.filter(function (f) { return f.yaml_path in changes; });
+        edited.forEach(function (f) { setValue(data.values, f.yaml_path, changes[f.yaml_path]); });
+        renderForm(data);
+        edited.forEach(function (f) { if (f.secret) byId(fieldId(f)).value = changes[f.yaml_path]; });
+        baseline = current;
+        markDirty();
+        const both = edited.filter(function (f) { return before[f.yaml_path] !== current[f.yaml_path]; });
+        CSM.toast("The configuration changed since this page loaded. Your edits are kept. Check them and save again." +
+            (both.length ? " Also changed elsewhere: " + both.map(function (f) { return f.label; }).join(", ") + "." : ""), "warning");
+    }
+
     async function loadSection(id, opts) {
         opts = opts || {};
         const seq = ++sectionLoadSeq;
@@ -334,17 +385,10 @@
         // CSM.request throws for both network failures and !ok HTTP responses,
         // so a single catch is enough — no separate resp.ok branch.
         try {
-            const resp = await CSM.request("/api/v1/settings/" + encodeURIComponent(id), {headers: {Accept: "application/json"}, refresh: opts.refresh});
-            const data = await resp.json();
+            const data = await fetchSection(id, opts.refresh);
             if (seq !== sectionLoadSeq) return;
-            if (!data || !data.section || data.section.id !== id || !Array.isArray(data.section.fields) ||
-                !data.values || typeof data.values !== "object" || Array.isArray(data.values) ||
-                typeof data.etag !== "string" || !data.etag) {
-                throw new Error("Incomplete or mismatched settings response");
-            }
             currentETag = data.etag;
             currentSchema = data.section;
-            initialValues = JSON.parse(JSON.stringify(data.values));
             renderForm(data);
         } catch (e) {
             if (seq !== sectionLoadSeq) return;
@@ -471,6 +515,8 @@
         panel.appendChild(footer);
         renderRollbackFooter(activeRollbackStatus);
 
+        baseline = Object.create(null);
+        fields.forEach(function (field) { baseline[field.yaml_path] = JSON.stringify(readFieldValue(field)); });
         attachDirtyListeners();
     }
 
@@ -494,6 +540,16 @@
             cur = cur[parts[i]];
         }
         return cur;
+    }
+
+    function setValue(values, path, value) {
+        const parts = (path || currentSchema.yaml_path).split(".");
+        const leaf = parts.pop();
+        parts.forEach(function (part) {
+            if (!values[part] || typeof values[part] !== "object") values[part] = {};
+            values = values[part];
+        });
+        values[leaf] = value;
     }
 
     function fieldId(field) {
@@ -580,10 +636,11 @@
             });
             // Otherwise the browser selects the first option and any save
             // of the section would rewrite the stored value.
-            if (typeof value === "string" && (field.options || []).indexOf(value) < 0) {
+            const current = typeof value === "string" ? value : "";
+            if ((field.options || []).indexOf(current) < 0) {
                 const opt = document.createElement("option");
-                opt.value = value;
-                opt.textContent = value || "(not set)";
+                opt.value = current;
+                opt.textContent = current || "(not set)";
                 opt.selected = true;
                 inp.insertBefore(opt, inp.firstChild);
             }
@@ -937,9 +994,8 @@
         currentSchema.fields.forEach(function (field) {
             if (field.file_only) return;
             const nv = readFieldValue(field);
-            const ov = lookupValue(initialValues, field.yaml_path);
             if (field.secret && nv === "") return;
-            if (JSON.stringify(nv) !== JSON.stringify(ov)) {
+            if (JSON.stringify(nv) !== baseline[field.yaml_path]) {
                 out[field.yaml_path] = nv;
             }
         });
@@ -965,6 +1021,7 @@
 
     async function save() {
         if (saving) return;
+        if (tentativeApplyRunning || pendingLeaveConfirm) return;
         const changes = computeChanges();
         clearValidationErrors();
         if (Object.keys(changes).length === 0) {
@@ -992,8 +1049,7 @@
                 return;
             }
             if (resp.status === 412) {
-                CSM.toast("Config changed externally; reloading…", "warning");
-                void loadSection(currentSection, {urlMode: "replace"});
+                await keepEditsAfterConflict(resp, changes);
                 return;
             }
             if (resp.status === 422) {
@@ -1016,6 +1072,8 @@
                 const pendingSections = pendingSectionNames(data.pending_sections).length ? data.pending_sections : currentSectionSummary();
                 showRestartBanner(pendingSections);
                 CSM.toast("Saved on disk. Restart required.", "warning");
+            } else if (data.applied && data.applied.length === 0) {
+                CSM.toast("Saved. The running settings did not change.", "info");
             } else {
                 CSM.toast("Saved. Applied live.", "success");
             }
@@ -1168,6 +1226,7 @@
 
     async function tentativeApplyFirewall() {
         if (tentativeApplyRunning || saving) return;
+        if (pendingLeaveConfirm) return;
         tentativeApplyRunning = true;
         setPanelBusy(true);
         try {
@@ -1219,7 +1278,7 @@
                 CSM.toast("Network error: " + (e && e.message ? e.message : "request failed"), "error");
                 return;
             }
-            if (resp.status === 412) { CSM.toast("Config changed externally; reloading…", "warning"); void loadSection(currentSection); return; }
+            if (resp.status === 412) { await keepEditsAfterConflict(resp, changes); return; }
             if (resp.status === 422) {
                 const data = await resp.json().catch(function () { return {}; });
                 showValidationErrors(data.errors || []);

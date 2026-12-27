@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/pidginhost/csm/internal/actionlog"
 )
 
 const maxAuditFileSize = 10 * 1024 * 1024 // 10 MB
@@ -59,7 +61,7 @@ func appendAudit(statePath, action, ip, reason, source string, duration time.Dur
 	}
 
 	// #nosec G304 -- path is filepath.Join under operator-configured statePath.
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		// Without this log, perm/disk-full/inode-exhaust modes drop the
 		// audit entry with no operator-visible signal -- the Write/Close
@@ -67,6 +69,10 @@ func appendAudit(statePath, action, ip, reason, source string, duration time.Dur
 		// remaining hole in the audit pipeline.
 		log.Printf("firewall: audit open failed for %s: %v", path, err)
 		return
+	}
+	// A failed check must not cost the record.
+	if partial, _ := actionlog.EndsInPartialLine(f); partial {
+		data = append([]byte{'\n'}, data...)
 	}
 	if _, writeErr := f.Write(data); writeErr != nil {
 		_ = f.Close()

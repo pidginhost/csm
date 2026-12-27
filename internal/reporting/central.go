@@ -118,7 +118,7 @@ func (cs *CentralStore) Version() uint64 { return cs.state.Load().set.Version() 
 
 // Refresh pulls an update and swaps in the new state on change. On a version
 // gap it retries once from a cold pull (since=0) so a node that fell behind the
-// diff window recovers with a full snapshot. A lower version is rejected so a
+// diff window, or holds other content, recovers with a full snapshot. A lower version is rejected so a
 // rolled-back or hostile endpoint cannot regress the cache.
 func (cs *CentralStore) Refresh(ctx context.Context) error {
 	cur := cs.state.Load().snapshot

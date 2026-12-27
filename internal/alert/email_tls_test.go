@@ -12,9 +12,13 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"mime/quotedprintable"
 	"net"
+	"net/mail"
+	"net/textproto"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +41,7 @@ type tlsRelay struct {
 	wantHelloName string
 	dataReply     string
 	quitReply     string
+	rejectRcpt    map[string]string // recipient address to refusal reply
 	offerStartTLS bool
 	implicitTLS   bool             // TLS from the first byte, as on port 465
 	cert          *tls.Certificate // nil: the TLS handshake fails
@@ -45,6 +50,7 @@ type tlsRelay struct {
 	connections int
 	gotData     bool
 	dataOverTLS bool
+	message     string // last DATA payload, still dot-stuffed
 	handshakes  int
 	sawStartTLS bool
 }
@@ -141,6 +147,8 @@ func (r *tlsRelay) serve(conn net.Conn) {
 			}
 		case strings.HasPrefix(cmd, "data"):
 			write("354 go\r\n")
+			var message strings.Builder
+			longest := 0
 			for {
 				l, err := rd.ReadString('\n')
 				if err != nil {
@@ -149,9 +157,16 @@ func (r *tlsRelay) serve(conn net.Conn) {
 				if l == ".\r\n" {
 					break
 				}
+				message.WriteString(l)
+				longest = max(longest, len(strings.TrimRight(l, "\r\n")))
+			}
+			// Stock relays refuse lines past the RFC 5322 limit.
+			if longest > 998 {
+				write("550 maximum allowed line length is 998 octets\r\n")
+				continue
 			}
 			r.mu.Lock()
-			r.gotData, r.dataOverTLS = true, inTLS
+			r.gotData, r.dataOverTLS, r.message = true, inTLS, message.String()
 			r.mu.Unlock()
 			if r.dataReply != "" {
 				write(r.dataReply + "\r\n")
@@ -168,10 +183,18 @@ func (r *tlsRelay) serve(conn net.Conn) {
 			// close_notify has somewhere to go.
 			_, _ = io.Copy(io.Discard, c)
 			return
+		case strings.HasPrefix(cmd, "rcpt to:<") && r.rejectRcpt[strings.TrimSuffix(strings.TrimPrefix(cmd, "rcpt to:<"), ">")] != "":
+			write(r.rejectRcpt[strings.TrimSuffix(strings.TrimPrefix(cmd, "rcpt to:<"), ">")] + "\r\n")
 		default:
 			write("250 ok\r\n")
 		}
 	}
+}
+
+func (r *tlsRelay) received() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.message
 }
 
 func (r *tlsRelay) result() (connections int, gotData, overTLS bool) {
@@ -722,5 +745,90 @@ func TestPrivateRelayCAWithUnreadableSystemRoots(t *testing.T) {
 	cfg.Alerts.Email.SMTPCAFile = writeCAFile(t, cert)
 	if err := ProbeSMTPRelay(cfg); err != nil {
 		t.Fatalf("private CA did not verify relay: %v", err)
+	}
+}
+
+func TestAlertEmailWithOverlongDetailsIsAccepted(t *testing.T) {
+	relay := &tlsRelay{}
+	relay.install(t)
+	details := "Content: SetHandler " + strings.Repeat("x", 1200) + "\n.\n.dotted = 100%\ncaf\u00e9 \xff trailing "
+	cfg := relayConfig("localhost:25")
+	cfg.StatePath = t.TempDir()
+	cfg.Alerts.MaxPerHour = 10
+	cfg.Alerts.Email.Enabled = true
+	if err := Dispatch(cfg, []Finding{
+		{Severity: Critical, Check: "webshell", Message: "webshell found"},
+		{Severity: High, Check: "htaccess_injection", Message: "handler", Details: details},
+	}); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+
+	msg, err := mail.ReadMessage(textproto.NewReader(bufio.NewReader(strings.NewReader(relay.received() + ".\r\n"))).DotReader())
+	if err != nil {
+		t.Fatalf("message does not parse: %v", err)
+	}
+	if got := msg.Header.Get("MIME-Version"); got != "1.0" {
+		t.Errorf("MIME-Version = %q", got)
+	}
+	if got := msg.Header.Get("Content-Transfer-Encoding"); got != "quoted-printable" {
+		t.Errorf("Content-Transfer-Encoding = %q", got)
+	}
+	if sent, dateErr := msg.Header.Date(); dateErr != nil || time.Since(sent).Abs() > time.Minute {
+		t.Errorf("Date = %q: %v", msg.Header.Get("Date"), dateErr)
+	}
+	if got := msg.Header.Get("Message-ID"); !regexp.MustCompile(`^<[^<>@\s]+@[^<>@\s]+>$`).MatchString(got) {
+		t.Errorf("Message-ID = %q", got)
+	}
+	body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+	if err != nil {
+		t.Fatalf("body does not decode: %v", err)
+	}
+	text := strings.ReplaceAll(string(body), "\r\n", "\n")
+	for _, want := range []string{"webshell found", strings.Repeat("x", 1200), "\n  .dotted = 100%\n", "caf\u00e9 \xff trailing"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("decoded body lacks %.40q", want)
+		}
+	}
+}
+
+func TestSendEmailDeliversPastARefusedRecipient(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reject     map[string]string
+		delivered  bool
+		wantReport []string
+	}{
+		{"first refused", map[string]string{"ops@example.com": "550 fixture-marker"}, true, []string{"ops@example.com", "550"}},
+		{"last refused", map[string]string{"gone@example.com": "452 fixture-marker"}, true, []string{"gone@example.com", "452"}},
+		{"all refused", map[string]string{"ops@example.com": "550 no", "gone@example.com": "550 no"}, false, []string{"smtp rcpt", "550"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := &tlsRelay{rejectRcpt: tc.reject}
+			relay.install(t)
+			var reports []string
+			SetEmailFailureHook(func(_ string, err error) { reports = append(reports, err.Error()) })
+			t.Cleanup(func() { SetEmailFailureHook(nil) })
+			cfg := relayConfig("localhost:25")
+			cfg.Alerts.Email.To = []string{"ops@example.com", "gone@example.com"}
+
+			err := SendEmail(cfg, "sub", "body")
+			if (err == nil) != tc.delivered {
+				t.Errorf("err = %v, want delivered=%v", err, tc.delivered)
+			}
+			if _, got, _ := relay.result(); got != tc.delivered {
+				t.Errorf("message accepted = %v, want %v", got, tc.delivered)
+			}
+			if len(reports) != 1 {
+				t.Fatalf("reports = %q, want one", reports)
+			}
+			for _, want := range tc.wantReport {
+				if !strings.Contains(reports[0], want) {
+					t.Errorf("report %q lacks %q", reports[0], want)
+				}
+			}
+			if strings.Contains(reports[0], "fixture-marker") {
+				t.Errorf("report %q carries relay text", reports[0])
+			}
+		})
 	}
 }

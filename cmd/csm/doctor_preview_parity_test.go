@@ -141,6 +141,9 @@ func TestDoctorOwnerModeMatrix(t *testing.T) {
 		for i := range want {
 			r := &want[i]
 			r.Message = strings.ReplaceAll(r.Message, admission.PreviewUnaffected, admission.ExecutionAffected)
+			if a.Owner.ClockDegraded {
+				r.Message = strings.ReplaceAll(r.Message, "until they agree; ", "until they agree; automatic blocks wait until then; ")
+			}
 			r.Fix = strings.ReplaceAll(r.Fix, ", which existing blocking still uses", "")
 			if r.Status == "warn" && (r.Name == "admission owner" || r.Name == "admission turns" || r.Name == "admission execution" || r.Name == "admission ledger damage" || (r.Name == "admission clock" && a.Owner.TickError != "")) {
 				r.Status = "fail"

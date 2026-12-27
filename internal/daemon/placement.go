@@ -5,11 +5,13 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // placementKind names how a directory entry appeared in a watched tree.
@@ -169,6 +171,12 @@ func openPlacedAt(dirfd int, name string, dev, ino uint64) (fd int, isDir, retry
 		return -1, false, errors.Is(err, unix.ENOENT), err
 	}
 	defer func() { _ = unix.Close(probe) }()
+	return openPlacedProbe(probe, dev, ino)
+}
+
+// openPlacedProbe reads the entry an O_PATH descriptor pins, once it is the
+// file or directory the kernel reported.
+func openPlacedProbe(probe int, dev, ino uint64) (fd int, isDir, retry bool, err error) {
 	var st unix.Stat_t
 	if err = unix.Fstat(probe, &st); err != nil {
 		return -1, false, false, err
@@ -194,10 +202,16 @@ func openPlacedAt(dirfd int, name string, dev, ino uint64) (fd int, isDir, retry
 
 // Recovery runs inline under the existing reconcile budget; enqueueing again
 // would lose the file to the same backpressure that started recovery.
-func (fm *FileMonitor) reconcilePlacedFile(path string, dev, ino uint64) bool {
-	fd, isDir, _, err := openPlacedOnce(path, dev, ino)
+func (fm *FileMonitor) reconcilePlacedFile(dir *safepath.Dir, path string, dev, ino uint64) bool {
+	probe, err := dir.OpenFile(filepath.Base(path), unix.O_PATH, 0)
 	if err != nil {
 		return errors.Is(err, unix.ENOENT)
+	}
+	defer func() { _ = probe.Close() }()
+	// #nosec G115 -- Linux file descriptors are nonnegative int32 values and fit Go int.
+	fd, isDir, _, err := openPlacedProbe(int(probe.Fd()), dev, ino)
+	if err != nil {
+		return false
 	}
 	defer func() { _ = unix.Close(fd) }()
 	if isDir {

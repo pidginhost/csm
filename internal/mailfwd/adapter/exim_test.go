@@ -891,6 +891,19 @@ func TestRefreshBadIPsOnlyRewritesLookup(t *testing.T) {
 	}
 }
 
+// Exim looks senders up by $sender_host_address: IPv6 compressed and in lower
+// case. An lsearch key ends at a colon unless it is quoted.
+func TestBadIPLookupHoldsIPv6(t *testing.T) {
+	a, _ := testAdapter(t)
+	if err := a.RefreshBadIPs([]string{" 192.0.2.9 ", "2001:DB8:0:0::9", "::ffff:192.0.2.10", "", "2001:db8::1%eth0", "not an address", "192.0.2.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(a.badIPsPath)
+	if want := "192.0.2.9: 1\n\"2001:db8::9\": 1\n192.0.2.10: 1\n"; err != nil || string(got) != want {
+		t.Fatalf("bad_ips = %q, error=%v; want %q", got, err, want)
+	}
+}
+
 func TestReadLocalConfErrorsAreNotTreatedAsMissing(t *testing.T) {
 	a, _ := testAdapter(t)
 	if err := os.RemoveAll(a.localConf); err != nil {

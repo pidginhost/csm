@@ -22,6 +22,12 @@ const (
 // Var (not const) so tests can override.
 var dailyRetentionDays = 365
 
+// statsDay is the row for t: the server's day, which readers show, whatever
+// zone the producer stamped.
+func statsDay(t time.Time) string {
+	return t.Local().Format("2006-01-02")
+}
+
 // incrStatsDaily increments the per-severity counters for a single
 // finding's date inside an existing bbolt write transaction. The caller
 // owns the transaction; this helper does not commit.
@@ -30,7 +36,7 @@ func incrStatsDaily(tx *bolt.Tx, t time.Time, sev alert.Severity) error {
 	if b == nil {
 		return fmt.Errorf("bucket %s missing", bucketStatsDaily)
 	}
-	key := []byte(t.Format("2006-01-02"))
+	key := []byte(statsDay(t))
 
 	var sb SeverityBucket
 	if v := b.Get(key); v != nil {
@@ -115,7 +121,7 @@ func (db *DB) BackfillStatsDaily() error {
 			if err := json.Unmarshal(v, &f); err != nil {
 				continue
 			}
-			key := f.Timestamp.Format("2006-01-02")
+			key := statsDay(f.Timestamp)
 			cnt, ok := perDay[key]
 			if !ok {
 				cnt = &counts{}

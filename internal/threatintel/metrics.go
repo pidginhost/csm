@@ -22,8 +22,8 @@ var upstreamMetrics = struct {
 // RegisterUpstreamMetrics binds upstream counters to reg so operators
 // can observe cache effectiveness and upstream health.
 // Production callers pass metrics.Default(); tests pass an isolated
-// registry. Idempotent per registry because reputation checks rebuild
-// the upstream source every cycle.
+// registry. Idempotent per registry because reputation checks call it
+// every cycle.
 func RegisterUpstreamMetrics(reg *metrics.Registry, src *UpstreamSource) {
 	if reg == nil || src == nil {
 		return

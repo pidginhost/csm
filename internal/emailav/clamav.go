@@ -6,12 +6,21 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"time"
 )
 
+// clamdResolveInterval spaces the searches for a clamd that does not answer,
+// so an outage does not probe every known location for every message.
+const clamdResolveInterval = 30 * time.Second
+
 // ClamdScanner scans files via the clamd Unix socket using INSTREAM.
 type ClamdScanner struct {
-	socketPath string
+	find func() string // nil when the path is fixed
+
+	mu          sync.Mutex
+	socketPath  string
+	nextResolve time.Time
 }
 
 // NewClamdScanner creates a ClamdScanner that connects to clamd at the given socket path.
@@ -19,15 +28,61 @@ func NewClamdScanner(socketPath string) *ClamdScanner {
 	return &ClamdScanner{socketPath: socketPath}
 }
 
+// NewDiscoveringClamdScanner creates a ClamdScanner on the socket find names,
+// or on the configured one when find returns "". It asks again while its
+// socket does not answer: clamd can start after CSM, on another path. find
+// must return only a socket that is trusted and answers.
+func NewDiscoveringClamdScanner(configured string, find func() string) *ClamdScanner {
+	path := find()
+	if path == "" {
+		path = configured
+	}
+	return &ClamdScanner{find: find, socketPath: path}
+}
+
 func (s *ClamdScanner) Name() string { return "clamav" }
 
 // Available checks if clamd is reachable by attempting a connection.
 func (s *ClamdScanner) Available() bool {
-	conn, err := net.DialTimeout("unix", s.socketPath, 2*time.Second)
+	return clamdAccepts(s.path()) || s.findAgain() && clamdAccepts(s.path())
+}
+
+func clamdAccepts(path string) bool {
+	conn, err := net.DialTimeout("unix", path, 2*time.Second)
 	if err != nil {
 		return false
 	}
 	_ = conn.Close()
+	return true
+}
+
+func (s *ClamdScanner) path() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.socketPath
+}
+
+// findAgain looks for a socket again and reports whether it found one.
+// Otherwise the current path stays: the configured one may be open to other
+// accounts. The lock is not held meanwhile, so other scans never wait for a
+// slow probe.
+func (s *ClamdScanner) findAgain() bool {
+	s.mu.Lock()
+	due := s.find != nil && !time.Now().Before(s.nextResolve)
+	if due {
+		s.nextResolve = time.Now().Add(clamdResolveInterval)
+	}
+	s.mu.Unlock()
+	if !due {
+		return false
+	}
+	path := s.find()
+	if path == "" {
+		return false
+	}
+	s.mu.Lock()
+	s.socketPath = path
+	s.mu.Unlock()
 	return true
 }
 
@@ -37,7 +92,7 @@ func (s *ClamdScanner) Scan(part Part) (Verdict, error) {
 		return Verdict{}, fmt.Errorf("invalid part size: %d", part.Size)
 	}
 	f := io.NewSectionReader(part.File, 0, part.Size)
-	conn, err := net.DialTimeout("unix", s.socketPath, 5*time.Second)
+	conn, err := net.DialTimeout("unix", s.path(), 5*time.Second)
 	if err != nil {
 		return Verdict{}, fmt.Errorf("connecting to clamd: %w", err)
 	}

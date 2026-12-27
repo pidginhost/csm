@@ -80,6 +80,8 @@ const (
 	// verifyCookieTTL is the lifetime of the csm_verified bypass cookie: how
 	// long a visitor who passed once is waved through if listed again.
 	verifyCookieTTL = 4 * time.Hour
+	// maxChallengeBody fits the form posts, CAPTCHA token included.
+	maxChallengeBody = 64 << 10
 )
 
 // New creates a challenge server.
@@ -147,7 +149,7 @@ func New(cfg *config.Config, ipList *IPList) *Server {
 	}
 	s.srv = &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           http.MaxBytesHandler(mux, maxChallengeBody),
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -334,11 +336,9 @@ func (s *Server) handleGate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.bypassByAdminCookie(r, ip) || s.bypassByVerifiedCrawler(r.Context(), ip) || s.bypassByVerifyCookie(r, ip) {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if s.ipList == nil || !s.ipList.Contains(ip) {
+	// Every visitor of a gated site comes through here. Only a listed one may
+	// wait for the crawler check's DNS lookups, and only without a cookie.
+	if !s.challengePending(ip) || s.bypassByAdminCookie(r, ip) || s.bypassByVerifyCookie(r, ip) || s.bypassByVerifiedCrawler(r.Context(), ip) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

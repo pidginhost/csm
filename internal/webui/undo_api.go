@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -45,6 +46,17 @@ type undoPayloadIPs struct {
 	// RestoreThreats carries the threat-DB rows a bulk action removed so the
 	// matching undo can put them back exactly.
 	RestoreThreats []undoThreatRow `json:"restore_threats,omitempty"`
+	// ExpectedThreats records the generation of each row left by a block.
+	// An unblock or whitelist expects the removed row to remain absent.
+	ExpectedThreats map[string]time.Time `json:"expected_threats,omitempty"`
+	// RestoreAllows and RestoreWhitelist carry the whitelist allow rule and the
+	// whitelist entry an address already had before a bulk whitelist. A zero
+	// time is a permanent entry.
+	RestoreAllows    map[string]firewall.AllowedEntry `json:"restore_allows,omitempty"`
+	RestoreWhitelist map[string]time.Time             `json:"restore_whitelist,omitempty"`
+	// ExpectedAllows carries every allow rule an address had right after a
+	// bulk whitelist.
+	ExpectedAllows map[string][]firewall.AllowedEntry `json:"expected_allows,omitempty"`
 	// Dismissals carries what a finding dismissal changed so its undo can
 	// list the finding again and re-arm its alerts.
 	Dismissals []state.DismissUndo `json:"dismissals,omitempty"`
@@ -215,15 +227,17 @@ type undoRunResponse struct {
 	Action  string `json:"action"`
 	Inverse string `json:"inverse"`
 	Count   int    `json:"count"`
+	// Warnings names each address that was not put back, with the reason.
+	Warnings []string `json:"warnings"`
+	// unblocked lists the addresses whose cPHulk login history is flushed
+	// once the action lock is released.
+	unblocked []string
 }
 
 // apiUndoRun consumes the named undo entry (or the most recent one when id
 // is empty) and dispatches its inverse. Each successful undo also writes a
 // "undo_<original>" audit entry so the trail records the reversal.
 func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -238,6 +252,8 @@ func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	unlock := s.lockThreatActions()
+	defer unlock()
 	sdb := store.Global()
 	if sdb == nil {
 		writeJSONError(w, "Store unavailable", http.StatusServiceUnavailable)
@@ -274,7 +290,13 @@ func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, runErr.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.auditLog(r, "undo_"+entry.Action, fmt.Sprintf("%d items", resp.Count), entry.Summary+": "+targets)
+	detail := entry.Summary + ": " + targets
+	if len(resp.Warnings) > 0 {
+		detail += "; not undone: " + strings.Join(resp.Warnings, "; ")
+	}
+	s.auditLog(r, "undo_"+entry.Action, fmt.Sprintf("%d items", resp.Count), detail)
+	unlock()
+	_ = flushCphulkIPs(resp.unblocked) // best effort
 	writeJSON(w, resp)
 }
 
@@ -286,19 +308,21 @@ func (s *Server) runUndoEntry(entry store.UndoEntry) (undoRunResponse, error) {
 		}
 	}
 	resp := undoRunResponse{
-		OK:      true,
-		Action:  entry.Action,
-		Inverse: entry.Inverse,
+		OK:       true,
+		Action:   entry.Action,
+		Inverse:  entry.Inverse,
+		Warnings: []string{},
 	}
+	var warnings []string
 	switch entry.Inverse {
 	case undoInverseThreatBlock:
 		// Original action blocked IPs; inverse unblocks them and puts back
 		// the evidence that was on file before the block.
-		count, err := s.undoBulkBlock(payload)
+		var err error
+		resp.Count, resp.unblocked, warnings, err = s.undoBulkBlock(payload)
 		if err != nil {
 			return undoRunResponse{}, err
 		}
-		resp.Count = count
 	case undoInverseThreatUnblock:
 		// Original unblocked IPs; inverse re-blocks them with the saved reason.
 		// The payload is self-written state, so a bad timeout falls back to
@@ -311,22 +335,22 @@ func (s *Server) runUndoEntry(entry store.UndoEntry) (undoRunResponse, error) {
 		if reason == "" {
 			reason = "Undo: re-block via CSM Web UI"
 		}
-		count, err := s.undoBulkReblock(payload.IPs, reason, timeout)
+		var err error
+		resp.Count, warnings, err = s.undoBulkReblock(payload.IPs, reason, timeout)
 		if err != nil {
 			return undoRunResponse{}, err
 		}
-		resp.Count = count
 	case undoInverseThreatWhitelist:
-		resp.Count = s.undoBulkWhitelist(payload)
+		resp.Count, warnings = s.undoBulkWhitelist(payload)
 	case undoInverseThreatUnwhitelist:
 		resp.Count = s.undoBulkUnwhitelist(payload.IPs)
 	case undoInverseFirewallUnblock:
 		if payload.BlockSnapshot {
-			count, err := s.undoSnapshotBlocks(payload, false)
+			var err error
+			resp.Count, _, warnings, err = s.undoSnapshotBlocks(payload, false)
 			if err != nil {
 				return undoRunResponse{}, err
 			}
-			resp.Count = count
 			break
 		}
 
@@ -338,12 +362,12 @@ func (s *Server) runUndoEntry(entry store.UndoEntry) (undoRunResponse, error) {
 		if terr != nil || timeout == 0 {
 			timeout = 24 * time.Hour
 		}
-		count, err := s.undoBulkReblock(payload.IPs, reason, timeout)
+		var err error
+		resp.Count, warnings, err = s.undoBulkReblock(payload.IPs, reason, timeout)
 		if err != nil {
 			return undoRunResponse{}, err
 		}
 		restoreUndoThreatRows(payload.RestoreThreats)
-		resp.Count = count
 	case undoInverseFindingUndismiss:
 		for _, d := range payload.Dismissals {
 			if s.store.UndoDismiss(d) {
@@ -361,7 +385,76 @@ func (s *Server) runUndoEntry(entry store.UndoEntry) (undoRunResponse, error) {
 	default:
 		return undoRunResponse{}, fmt.Errorf("unknown inverse action %q", entry.Inverse)
 	}
+	if resp.Count == 0 && len(warnings) > 0 {
+		return undoRunResponse{}, fmt.Errorf("no undo completed: %s", strings.Join(warnings, "; "))
+	}
+	resp.Warnings = append(resp.Warnings, warnings...)
 	return resp, nil
+}
+
+// A later write invalidates pending undos, but cannot retire an entry
+// already consumed by a request or one still being assembled.
+func checkThreat(ip string, versions map[string]time.Time) error {
+	db := store.Global()
+	if db == nil {
+		return nil
+	}
+	row, found, err := db.ReadPermanentBlock(ip)
+	if err != nil {
+		return fmt.Errorf("read threat evidence: %w", err)
+	}
+	stamp, expected := versions[ip]
+	live := found && !row.Expired(time.Now())
+	if live != expected || live && !row.BlockedAt.Equal(stamp) {
+		return errors.New("threat evidence changed since the action")
+	}
+	return nil
+}
+
+func snapshotTime(times map[string]time.Time, ip string) *time.Time {
+	if t, ok := times[ip]; ok {
+		return &t
+	}
+	return nil
+}
+
+func (p undoPayloadIPs) restoreChange(ip string, rows []undoThreatRow) *store.ThreatChange {
+	change := &store.ThreatChange{ExpectedAt: snapshotTime(p.ExpectedThreats, ip)}
+	if len(rows) == 0 {
+		return change
+	}
+	row := rows[0]
+	now := time.Now()
+	switch {
+	case shouldRestoreUndoThreatAsPermanent(row, now):
+		row.Source = store.ThreatSourceOperator
+	case !row.ExpiresAt.After(now):
+		return change
+	case row.Source != store.ThreatSourceOperator:
+		row.Source = store.ThreatSourceAutoBlock
+	}
+	change.Block = &store.PermanentBlockEntry{Reason: row.Reason, Source: row.Source, ExpiresAt: row.ExpiresAt}
+	return change
+}
+
+// The daemon can commit a decision while the firewall applies the inverse.
+// Recheck the snapshot as part of the write that restores the evidence.
+func (p undoPayloadIPs) undoFirewall(ip string, change *store.ThreatChange, apply func() error) error {
+	if change == nil {
+		return apply()
+	}
+	if err := checkThreat(ip, p.ExpectedThreats); err != nil {
+		return err
+	}
+	if err := apply(); err != nil {
+		return err
+	}
+	if tdb, sdb := checks.GetThreatDB(), store.Global(); tdb != nil && sdb != nil {
+		if err := tdb.ApplyThreatChange(sdb, ip, *change); err != nil {
+			return fmt.Errorf("firewall changed but threat records left alone: %w", err)
+		}
+	}
+	return nil
 }
 
 // captureUndoThreatRow snapshots the live threat row for ip. With
@@ -394,7 +487,7 @@ func restoreUndoThreatRows(rows []undoThreatRow) {
 	}
 	now := time.Now()
 	for _, row := range rows {
-		if _, err := parseAndValidateIP(row.IP); err != nil {
+		if _, err := parseRecordedIP(row.IP); err != nil {
 			continue
 		}
 		if shouldRestoreUndoThreatAsPermanent(row, now) {
@@ -415,7 +508,8 @@ func restoreUndoThreatRows(rows []undoThreatRow) {
 			tdb.AddOperatorTemporary(row.IP, row.Reason, ttl)
 			continue
 		}
-		tdb.AddTemporary(row.IP, row.Reason, ttl)
+		// AddTemporary would drop the row for an address a feed also lists.
+		_ = tdb.AddTemporaryUntil(row.IP, row.Reason, row.ExpiresAt)
 	}
 }
 
@@ -430,70 +524,133 @@ func shouldRestoreUndoThreatAsPermanent(row undoThreatRow, now time.Time) bool {
 	return !legacy.Expired(now)
 }
 
-func (s *Server) undoBulkBlock(payload undoPayloadIPs) (int, error) {
+// undoBulkBlock returns how many addresses it put back, the ones it left
+// unblocked and a warning for each one the firewall refused to change.
+func (s *Server) undoBulkBlock(payload undoPayloadIPs) (count int, unblocked, warnings []string, err error) {
 	if payload.BlockSnapshot {
 		return s.undoSnapshotBlocks(payload, true)
 	}
 	if s.blocker == nil {
-		return 0, fmt.Errorf("firewall engine not available")
+		return 0, nil, nil, fmt.Errorf("firewall engine not available")
 	}
-	count := 0
 	for _, ip := range payload.IPs {
 		if _, err := parseAndValidateIP(ip); err != nil {
 			continue
 		}
 		if err := s.blocker.UnblockIP(ip); err != nil {
+			warnings = append(warnings, ip+": "+err.Error())
 			continue
 		}
 		if tdb := checks.GetThreatDB(); tdb != nil {
 			tdb.RemovePermanent(ip)
 		}
 		restoreUndoThreatRows(threatRowsForIP(payload.RestoreThreats, ip))
-		_ = flushCphulk(ip) // best effort
-		count++
+		unblocked = append(unblocked, ip)
 	}
-	return count, nil
+	return len(unblocked), unblocked, warnings, nil
 }
 
-func (s *Server) undoBulkReblock(ips []string, reason string, timeout time.Duration) (int, error) {
+func (s *Server) undoBulkReblock(ips []string, reason string, timeout time.Duration) (count int, warnings []string, err error) {
 	if s.blocker == nil {
-		return 0, fmt.Errorf("firewall engine not available")
+		return 0, nil, fmt.Errorf("firewall engine not available")
 	}
-	count := 0
 	for _, ip := range ips {
 		if _, err := parseAndValidateIP(ip); err != nil {
 			continue
 		}
 		if err := blockIPForOperator(s.blocker, ip, reason, timeout); err != nil {
+			warnings = append(warnings, ip+": "+err.Error())
 			continue
 		}
 		count++
 	}
-	return count, nil
+	return count, warnings, nil
 }
 
-func (s *Server) undoBulkWhitelist(payload undoPayloadIPs) int {
-	count := 0
+// undoBulkWhitelist puts each address back as it was before the whitelist:
+// its own allow rule and whitelist entry, its firewall block and its threat
+// evidence. An address the firewall refused to change, or that a later
+// decision changed, stays as it is.
+func (s *Server) undoBulkWhitelist(payload undoPayloadIPs) (count int, warnings []string) {
+	whitelist := whitelistDeadlines()
 	for _, ip := range payload.IPs {
 		if _, err := parseAndValidateIP(ip); err != nil {
 			continue
 		}
-		if tdb := checks.GetThreatDB(); tdb != nil {
-			tdb.RemoveWhitelist(ip)
+		if until, listed := whitelist[ip]; payload.BlockSnapshot && checks.GetThreatDB() != nil && (!listed || !until.IsZero()) {
+			warnings = append(warnings, ip+": whitelist entry changed since the action; undo is no longer available")
+			continue
 		}
-		// The bulk whitelist added a firewall allow rule; leaving it lets a
-		// mis-whitelisted attacker bypass every future block indefinitely.
-		if s.blocker != nil {
-			if remover, ok := s.blocker.(allowRemover); ok {
-				_ = remover.RemoveAllowIP(ip)
+		var priorAllow *firewall.AllowedEntry
+		if entry, ok := payload.RestoreAllows[ip]; ok {
+			priorAllow = &entry
+		}
+		// Leaving the rule the whitelist added would let a mis-whitelisted
+		// attacker bypass every future block.
+		var change *store.ThreatChange
+		if payload.BlockSnapshot {
+			change = payload.restoreChange(ip, threatRowsForIP(payload.RestoreThreats, ip))
+			until := snapshotTime(payload.RestoreWhitelist, ip)
+			if until != nil && !until.IsZero() && !until.After(time.Now()) {
+				until = nil
+			}
+			change.Whitelist = &store.WhitelistChange{Before: &time.Time{}, After: until}
+		}
+		err := payload.undoFirewall(ip, change, func() error {
+			return s.restoreWhitelistAllow(ip, payload, priorAllow)
+		})
+		if err != nil {
+			warnings = append(warnings, ip+": "+err.Error())
+			continue
+		}
+		if !payload.BlockSnapshot {
+			if tdb := checks.GetThreatDB(); tdb != nil {
+				until, listed := payload.RestoreWhitelist[ip]
+				switch {
+				case listed && until.IsZero():
+					tdb.AddWhitelist(ip)
+				case listed && time.Until(until) > 0:
+					tdb.TempWhitelist(ip, time.Until(until))
+				default:
+					tdb.RemoveWhitelist(ip)
+				}
+			}
+			restoreUndoThreatRows(threatRowsForIP(payload.RestoreThreats, ip))
+		}
+		if prior := unexpiredBlock(payload.RestoreBlocks, ip); prior != nil {
+			if err := s.restoreBlock(ip, nil, prior); err != nil {
+				warnings = append(warnings, ip+": firewall block not restored: "+err.Error())
+				continue
 			}
 		}
 		count++
 	}
-	// Restore the threat rows the whitelist removed. RemoveWhitelist ran for
-	// every IP above, so the whitelist no longer suppresses these adds.
-	restoreUndoThreatRows(payload.RestoreThreats)
-	return count
+	return count, warnings
+}
+
+// restoreWhitelistAllow replaces the allow rule a whitelist wrote for ip with
+// the one it had overwritten, or removes it. Rules of other sources stay.
+// It refuses when the address was blocked or its rules changed since.
+func (s *Server) restoreWhitelistAllow(ip string, payload undoPayloadIPs, prior *firewall.AllowedEntry) error {
+	if restorer, ok := s.blocker.(allowRestorer); ok && payload.BlockSnapshot {
+		return restorer.RestoreAllowIfUnchanged(ip, firewall.SourceWhitelist, payload.ExpectedAllows[ip], prior)
+	}
+	if prior != nil && prior.ExpiresAt.IsZero() {
+		if allower, ok := s.blocker.(ipAllower); ok {
+			return allower.AllowIP(ip, prior.Reason, firewall.SourceWhitelist)
+		}
+	}
+	if prior != nil {
+		if ttl := time.Until(prior.ExpiresAt); ttl > 0 {
+			if allower, ok := s.blocker.(ipTempAllower); ok {
+				return allower.TempAllowIP(ip, prior.Reason, firewall.SourceWhitelist, ttl)
+			}
+		}
+	}
+	if remover, ok := s.blocker.(allowSourceRemover); ok {
+		return remover.RemoveAllowIPBySource(ip, firewall.SourceWhitelist)
+	}
+	return nil
 }
 
 func (s *Server) undoBulkUnwhitelist(ips []string) int {

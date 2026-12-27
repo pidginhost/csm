@@ -139,9 +139,16 @@ CSM.undo = (function() {
             return r.json();
         }).then(function(resp) {
             hide();
-            if (CSM && CSM.toast) {
-                CSM.toast.success((label || 'Action') + ' undone (' + (resp.count || 0) + ' items)');
+            var count = resp.count || 0;
+            var done = (label || 'Action') + ' undone (' + count + ' items)';
+            if (resp.warnings && resp.warnings.length) {
+                CSM.toast.error(done + '. Not undone:\n' + resp.warnings.join('\n'));
+                // A reload would wipe the message; the page's own refresh keeps it.
+                window.dispatchEvent(new CustomEvent('csm:refresh-now'));
+                return;
             }
+            if (count > 0) CSM.toast.success(done);
+            else CSM.toast.info('Nothing left to undo.');
             // Reload so the page reflects the inverse state without
             // every per-page caller needing to register a refresh handler.
             setTimeout(function() { window.location.reload(); }, 600);

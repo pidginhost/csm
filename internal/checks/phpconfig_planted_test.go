@@ -763,3 +763,20 @@ func TestPHPIniBoolEnabled(t *testing.T) {
 		}
 	}
 }
+
+// PHP reads these words as an empty open_basedir, which lifts the
+// restriction. In quotes they name a directory.
+func TestPHPConfigReportsOpenBasedirSwitchedOff(t *testing.T) {
+	for value, lifted := range map[string]bool{
+		"none": true, "None": true, "off": true, "no": true, "false": true, "null": true, "none ; default": true, "": true, "/": true,
+		`"none"`: false, "'off'": false, "/home/alice:/tmp": false, "/home/alice/off": false,
+	} {
+		content := "open_basedir = " + value + "\n"
+		if got := len(PHPConfigSecurityBypasses(content)) != 0; got != lifted {
+			t.Errorf("new file with %q reported = %v, want %v", content, got, lifted)
+		}
+		if got := len(analyzePHPINI(content)) != 0; got != lifted {
+			t.Errorf("changed file with %q reported = %v, want %v", content, got, lifted)
+		}
+	}
+}

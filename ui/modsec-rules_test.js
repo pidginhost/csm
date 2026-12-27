@@ -82,3 +82,18 @@ test('a saved link with a legacy number finds the current rule', async () => {
     assert.deepEqual(visibleRuleIDs(page), ['9900112']);
     assert.equal(page.document.getElementById('rules-search').value, '9900112');
 });
+
+test('Apply sends only the rules switched on this page', async () => {
+    const page = rulesPage();
+    await answerRules(page);
+    page.window.CSM.confirm = () => Promise.resolve();
+    for (const id of ['9900112', '9900113']) {
+        const toggle = page.document.querySelector('.enable-toggle[data-id="' + id + '"]');
+        toggle.checked = !toggle.checked;
+        toggle.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+    }
+    page.document.getElementById('btn-apply').click();
+    await settle();
+    const post = page.requests.find(r => r.method === 'POST' && r.url.includes('/rules/apply'));
+    assert.deepEqual(post.body, { disable: [9900112], enable: [9900113] });
+});

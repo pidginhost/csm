@@ -31,12 +31,13 @@ var hibpEndpoint = "https://api.pwnedpasswords.com/range/"
 
 // currentYear returns the current year. Called each audit cycle so
 // long-running daemons don't use a stale year after Jan 1.
-func currentYear() int { return time.Now().Year() }
+var currentYear = func() int { return time.Now().Year() }
 
-// weakPasswordCache caches the bundled wordlist (loaded once).
+// The bundled wordlist, cached once a read succeeded.
 var (
-	weakPasswordOnce sync.Once
-	weakPasswords    []string
+	weakPasswordMu      sync.Mutex
+	weakPasswordsLoaded bool
+	weakPasswords       []string
 )
 
 // parseShadowLine parses a Dovecot shadow line "mailbox:{scheme}hash".
@@ -205,7 +206,7 @@ type mailboxEntry struct {
 	hash    string
 }
 
-// discoverShadowFiles finds all Dovecot shadow files under /home/*/etc/*/shadow.
+// discoverShadowFiles finds the Dovecot shadow files of every account home.
 // Results are ranked by mtime desc so recently touched mailbox password files
 // are inspected first when the check timeout cuts work short. maxFiles caps
 // iteration; 0 disables the cap.
@@ -219,12 +220,12 @@ func rankShadowFiles(ctx context.Context, matches []string, maxFiles int) []shad
 	results := make([]shadowFile, 0, len(ranked))
 	for _, m := range ranked {
 		parts := strings.Split(m, "/")
-		// /home/{account}/etc/{domain}/shadow
-		if len(parts) >= 5 {
+		// {home root}/{account}/etc/{domain}/shadow, with a root of any depth
+		if n := len(parts); n >= 5 {
 			results = append(results, shadowFile{
 				path:    m,
-				account: parts[2],
-				domain:  parts[4],
+				account: parts[n-4],
+				domain:  parts[n-2],
 			})
 		}
 	}
@@ -278,25 +279,39 @@ func readShadowFile(sf shadowFile) ([]mailboxEntry, error) {
 	return entries, nil
 }
 
-// loadWeakPasswords reads the bundled wordlist once and caches it.
-func loadWeakPasswords() []string {
-	weakPasswordOnce.Do(func() {
-		f, err := osFS.Open("/opt/csm/configs/weak_passwords.txt")
-		if err != nil {
-			return
-		}
-		defer f.Close()
+// loadWeakPasswords reads the bundled wordlist and caches it. A failed read is
+// tried again on the next call.
+func loadWeakPasswords() ([]string, error) {
+	weakPasswordMu.Lock()
+	cached, loaded := weakPasswords, weakPasswordsLoaded
+	weakPasswordMu.Unlock()
+	if loaded {
+		return cached, nil
+	}
+	f, err := osFS.Open("/opt/csm/configs/weak_passwords.txt")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			word := strings.TrimSpace(scanner.Text())
-			if len(word) < 6 || strings.HasPrefix(word, "#") {
-				continue
-			}
-			weakPasswords = append(weakPasswords, word)
+	var words []string
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		word := strings.TrimSpace(scanner.Text())
+		if len(word) < 6 || strings.HasPrefix(word, "#") {
+			continue
 		}
-	})
-	return weakPasswords
+		words = append(words, word)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	weakPasswordMu.Lock()
+	defer weakPasswordMu.Unlock()
+	if !weakPasswordsLoaded {
+		weakPasswords, weakPasswordsLoaded = words, true
+	}
+	return weakPasswords, nil
 }
 
 // CheckEmailPasswords audits Dovecot email account passwords for weak/predictable
@@ -377,9 +392,11 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Stor
 			return nil
 		}
 		retireMissing()
-		_ = st.BaselineBatch().Refresh(db, "email:pw_last_refresh")
+		_ = finishMailAudit(ctx, st, db, "email:pw_last_refresh")
 		return nil
 	}
+
+	words, wordsErr := loadWeakPasswords()
 
 	var mu sync.Mutex
 	var findings []alert.Finding
@@ -408,33 +425,53 @@ mailboxes:
 				}
 				fullMailbox := entry.mailbox + "@" + entry.domain
 				storeKey := fmt.Sprintf("email:pwaudit:%s:%s", entry.account, fullMailbox)
-				// Older versions also cached failed verifications as clean.
-				fp := "v2:" + hashFingerprint(entry.hash)
-				if db.GetMetaString(storeKey) == fp {
+				// Older versions also cached failed verifications and weak
+				// passwords as clean.
+				fp := "v3:" + hashFingerprint(entry.hash)
+				// The candidates follow the calendar, so a strong verdict holds
+				// for the year. fp alone is a weak password a baseline accepted.
+				strong := fmt.Sprintf("%s:%d", fp, currentYear())
+				weakFP := "weak:" + fp + "\n"
+				cached := db.GetMetaString(storeKey)
+				// A verified weak hash is reported again without the work, in
+				// the same words: a new breach count would be a new finding.
+				if details, weak := strings.CutPrefix(cached, weakFP); weak && !st.Baselining() {
+					mu.Lock()
+					findings = append(findings, weakEmailFinding(entry, details))
+					mu.Unlock()
+					return
+				}
+				if wordsErr != nil && cached != strong {
+					// Not verified again until the word list can be read.
+					strong = "nolist:" + strong
+				}
+				if cached == strong || cached == fp {
 					if st.Baselining() {
-						_ = st.BaselineBatch().SetMetaString(db, storeKey, fp)
+						_ = st.BaselineBatch().SetMetaString(db, storeKey, cached)
 					}
 					return
 				}
 
-				finding, err := auditEmailPassword(ctx, entry)
+				finding, err := auditEmailPassword(ctx, entry, words)
 				work.progress()
 				if err != nil && !errors.Is(err, context.Canceled) &&
 					!errors.Is(err, errEmailHashUnsupported) && !errors.Is(err, errEmailHashInvalid) &&
 					!errors.Is(err, errEmailHashCost) && !errors.Is(err, errEmailCandidate) {
 					work.fail()
 				}
+				verdict := strong
 				mu.Lock()
-				if err != nil {
-					if emailHashPermanentlyUnauditable(err) {
-						unauditable++
-					} else {
-						incomplete++
-					}
-				} else if finding != nil && !st.Baselining() {
-					// The cached fingerprint already accepts this password.
+				switch {
+				case err != nil && emailHashPermanentlyUnauditable(err):
+					unauditable++
+				case err != nil:
+					incomplete++
+				case finding != nil && st.Baselining():
 					// A dismissal by mailbox would hide the next weak one.
+					verdict = fp
+				case finding != nil:
 					findings = append(findings, *finding)
+					verdict = weakFP + finding.Details
 				}
 				mu.Unlock()
 				if err != nil {
@@ -444,7 +481,7 @@ mailboxes:
 					work.withdraw(err)
 					return
 				}
-				if err := st.BaselineBatch().SetMetaString(db, storeKey, fp); err != nil {
+				if err := st.BaselineBatch().SetMetaString(db, storeKey, verdict); err != nil {
 					work.fail()
 				}
 			})
@@ -452,13 +489,20 @@ mailboxes:
 	}
 	batch.abandon(ctx)
 	wg.Wait()
-	if incomplete > 0 || unauditable > 0 || ctx.Err() != nil {
+	unfinished := incomplete > 0 || unauditable > 0 || ctx.Err() != nil
+	if unfinished {
 		markCheckIncomplete(ctx, "email_weak_password")
+	}
+	if unfinished || wordsErr != nil {
+		details := fmt.Sprintf("Mailboxes to retry: %d. Mailboxes whose stored hash this build cannot audit at all: %d. See the email password audit documentation for supported formats and limits.", incomplete, unauditable)
+		if wordsErr != nil {
+			details += fmt.Sprintf(" The weak password list could not be read (%v), so only account-derived passwords were tried.", wordsErr)
+		}
 		findings = append(findings, alert.Finding{
 			Severity: alert.Warning,
 			Check:    "email_password_audit_incomplete",
 			Message:  "Email password audit did not complete",
-			Details:  fmt.Sprintf("Mailboxes to retry: %d. Mailboxes whose stored hash this build cannot audit at all: %d. See the email password audit documentation for supported formats and limits.", incomplete, unauditable),
+			Details:  details,
 			// The mailbox counts in Details are not the condition.
 			DedupKey: "unfinished_verification",
 		})
@@ -471,7 +515,7 @@ mailboxes:
 		if unauditable == 0 {
 			retireMissing()
 		}
-		_ = st.BaselineBatch().Refresh(db, "email:pw_last_refresh")
+		_ = finishMailAudit(ctx, st, db, "email:pw_last_refresh")
 	}
 	return findings
 }
@@ -485,7 +529,7 @@ func emailHashPermanentlyUnauditable(err error) bool {
 	return err == errEmailHashUnsupported || err == errEmailHashInvalid || err == errEmailHashCost
 }
 
-func auditEmailPassword(ctx context.Context, entry mailboxEntry) (*alert.Finding, error) {
+func auditEmailPassword(ctx context.Context, entry mailboxEntry, words []string) (*alert.Finding, error) {
 	verifier, err := parseEmailPasswordHash(entry.hash)
 	if err != nil {
 		return nil, err
@@ -496,7 +540,7 @@ func auditEmailPassword(ctx context.Context, entry mailboxEntry) (*alert.Finding
 	}
 	matchType := "heuristic"
 	if matched == "" {
-		matched, err = verifier.firstMatch(ctx, loadWeakPasswords())
+		matched, err = verifier.firstMatch(ctx, words)
 		if err != nil {
 			return nil, err
 		}
@@ -511,12 +555,18 @@ func auditEmailPassword(ctx context.Context, entry mailboxEntry) (*alert.Finding
 	if breachCount := checkHIBPWithContext(ctx, matched); breachCount > 0 {
 		details += fmt.Sprintf("\nHIBP: password found in %d data breaches", breachCount)
 	}
-	return &alert.Finding{
+	finding := weakEmailFinding(entry, details)
+	return &finding, nil
+}
+
+func weakEmailFinding(entry mailboxEntry, details string) alert.Finding {
+	fullMailbox := entry.mailbox + "@" + entry.domain
+	return alert.Finding{
 		Severity: alert.Critical,
 		Check:    "email_weak_password",
 		Message:  fmt.Sprintf("Weak email password for %s (account: %s)", fullMailbox, entry.account),
 		Details:  details,
 		Domain:   entry.domain,
 		Mailbox:  fullMailbox,
-	}, nil
+	}
 }

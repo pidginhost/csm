@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1211,9 +1212,6 @@ func (s *Server) apiAccounts(w http.ResponseWriter, r *http.Request) {
 // apiBlockIP blocks an IP via the firewall engine.
 // POST /api/v1/block-ip  body: {"ip": "1.2.3.4", "reason": "..."}
 func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1258,10 +1256,13 @@ func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Operator-initiated: bypass auto_response.dry_run gate.
+	s.threatActionMu.Lock()
+	defer s.threatActionMu.Unlock()
 	if err := blockIPForOperator(s.blocker, req.IP, req.Reason, dur); err != nil {
 		writeJSONError(w, fmt.Sprintf("Block failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	invalidateIPUndo(req.IP)
 
 	s.auditLog(r, "block_ip", req.IP, req.Reason)
 	// A failure to annotate must not turn a successful block into an error:
@@ -1286,9 +1287,6 @@ func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
 // apiUnblockIP removes an IP from the firewall + cphulk.
 // POST /api/v1/unblock-ip  body: {"ip": "1.2.3.4"}
 func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1302,13 +1300,15 @@ func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsedIP, err := parseAndValidateIP(req.IP)
+	parsedIP, err := parseRecordedIP(req.IP)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	req.IP = parsedIP.String()
+	unlock := s.lockThreatActions()
+	defer unlock()
 	if s.blocker == nil {
 		writeJSONError(w, "Firewall engine not available", http.StatusServiceUnavailable)
 		return
@@ -1319,19 +1319,17 @@ func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
 	}
 	checks.DropAutoBlockThreatRow(req.IP)
 
+	s.auditLog(r, "unblock_ip", req.IP, "manual unblock via UI")
+
 	// Also flush from cphulk (cPanel brute force detector); best effort,
 	// the unblock is what was asked.
+	unlock()
 	_ = flushCphulk(req.IP)
-
-	s.auditLog(r, "unblock_ip", req.IP, "manual unblock via UI")
 	writeOK(w, map[string]interface{}{"ip": req.IP})
 }
 
 // apiUnblockBulk unblocks multiple IPs at once.
 func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1350,6 +1348,8 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "IPs must be 1-500 items", http.StatusBadRequest)
 		return
 	}
+	unlock := s.lockThreatActions()
+	defer unlock()
 	if s.blocker == nil {
 		writeJSONError(w, "Firewall engine not available", http.StatusServiceUnavailable)
 		return
@@ -1363,7 +1363,7 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 	failed := []bulkItemFailure{}
 	removedThreats := make([]undoThreatRow, 0, len(req.IPs))
 	for _, ip := range req.IPs {
-		parsed, err := parseAndValidateIP(ip)
+		parsed, err := parseRecordedIP(ip)
 		if err != nil {
 			failed = append(failed, bulkItemFailure{Item: ip, Error: err.Error()})
 			continue
@@ -1390,7 +1390,6 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 		unblocked = append(unblocked, ip)
 		succeeded++
 	}
-	_ = flushCphulkIPs(unblocked) // best effort: the unblocks are what was asked
 
 	var undoToken string
 	if succeeded > 0 {
@@ -1403,6 +1402,8 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 				RestoreBlocks:  priorBlocks,
 			})
 	}
+	unlock()
+	_ = flushCphulkIPs(unblocked) // best effort: the unblocks are what was asked
 
 	fields := map[string]interface{}{
 		"total":     len(req.IPs),
@@ -1884,7 +1885,7 @@ func parseModeString(s string) os.FileMode {
 }
 
 // flushCphulk removes brute-force login history for an IP from cPanel's cphulk.
-// Callers should pre-validate `ip` with parseAndValidateIP. This function
+// Callers should pre-validate `ip` with parseRecordedIP. This function
 // re-validates as defense-in-depth so a future caller that forgets cannot
 // expose a shell-execution surface even if exec.Command itself does not
 // invoke a shell.
@@ -1895,7 +1896,8 @@ func flushCphulk(ip string) error {
 // flushCphulkIPs uses the WHM API's indexed array arguments so a bulk
 // firewall action starts one whmapi1 process instead of one per address.
 // It returns whmapi1's failure, including whmapi1 not being installed, so
-// a caller reports the flush only when it ran.
+// a caller reports the flush only when it ran. whmapi1 can be slow or hang,
+// so callers release threatActionMu first.
 func flushCphulkIPs(ips []string) error {
 	args := []string{"flush_cphulk_login_history_for_ips"}
 	valid := 0
@@ -1914,9 +1916,14 @@ func flushCphulkIPs(ips []string) error {
 	if valid == 0 {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), cphulkFlushTimeout)
+	defer cancel()
 	// #nosec G204 -- whmapi1 is fixed and every argument value is parsed as
-	// an IP above. exec.Command passes arguments directly without a shell.
-	if _, err := exec.Command("whmapi1", args...).Output(); err != nil {
+	// an IP above. exec passes arguments directly without a shell.
+	cmd := exec.CommandContext(ctx, "whmapi1", args...)
+	// A child can keep the output pipe open after the command is killed.
+	cmd.WaitDelay = time.Second
+	if _, err := cmd.Output(); err != nil {
 		return fmt.Errorf("whmapi1: %w", err)
 	}
 	return nil
@@ -1925,7 +1932,11 @@ func flushCphulkIPs(ips []string) error {
 // apiExport returns a JSON bundle of exportable state.
 func (s *Server) apiExport(w http.ResponseWriter, _ *http.Request) {
 	// Collect suppressions
-	suppressions := s.store.LoadSuppressions()
+	suppressions, err := s.store.LoadSuppressionsChecked()
+	if err != nil {
+		writeJSONError(w, "Could not read the suppression rules: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if suppressions == nil {
 		suppressions = []state.SuppressionRule{}
 	}

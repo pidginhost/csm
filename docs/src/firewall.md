@@ -45,7 +45,7 @@ If CSM cannot read its saved blocks and allowances, `csm firewall status` shows 
 | **Infra IP protection** | Refuses to block infrastructure IPs. |
 | **Auto-response dry-run** | A safety default that forecasts eligible IP blocks and keeps bounded examples without applying them. |
 | **Verdict callback** | An optional advisory hook to the panel before each auto-block (allow / block / attach metadata). |
-| **cphulk integration** | An unblock flushes cphulk too. |
+| **cphulk integration** | An unblock flushes cphulk too. A flush that takes longer than 30 seconds is stopped; the unblock stays applied. |
 | **Mail spray history** | Unblock, allow, undoing a block and flush also clear the released addresses' mail login spray history and failure counts. |
 | **Audit trail** | A JSONL log with 10MB rotation. |
 | **State persistence** | Saves state with atomic writes. |
@@ -85,7 +85,7 @@ After rollback, the firewall check follows the restored gate. If only one of its
 | Meter | Coverage |
 |-------|----------|
 | SYN flood, UDP flood and per-IP connection rate | Dual-stack. IPv6 is metered per /64. |
-| Per-port flood meters | Dual-stack, per source address. |
+| Per-port flood meters | Dual-stack, per source address. IPv6 is metered per /64. |
 | Concurrent connection limit | IPv4-only. |
 
 ## Configuration
@@ -196,7 +196,7 @@ csm firewall restart                             # Reapply full ruleset
 csm firewall profile save|list|restore <name>    # Profile management
 
 # Audit
-csm firewall audit [limit]                       # View audit log
+csm firewall audit [limit]                       # View the last entries of the audit log (default 50, a positive number)
 
 # GeoIP
 csm firewall update-geoip                        # Update the lists of the blocked countries
@@ -205,7 +205,15 @@ csm firewall update-geoip                        # Update the lists of the block
 csm firewall cf-status                           # Show Cloudflare IP whitelist status
 ```
 
+`remove` prints every error and exits 1 if either list could not be changed. An address that is in neither list is not an error. `deny-file` and `allow-file` exit 1 when an entry failed; invalid lines are only counted. `apply-confirmed` takes 1 to 60 minutes, 3 when omitted, and refuses any other value.
+
+`csm firewall lookup` accepts any spelling of an IPv6 address. It stops with an error when it cannot read the saved firewall state. `restart` and `apply-confirmed` still report that the rules were applied, and say that the counts are unavailable.
+
+`tempban` and `tempallow` take a duration such as `30m`, `4h` or `7d`. Zero, negative and out-of-range durations are refused. Use `deny` or `allow` for a permanent entry.
+
 Port-specific allow additions and removals (`allow-port`, `remove-port`) update saved state only. Run `csm firewall restart` to apply them to the kernel. The command acknowledgment states that a reload is required.
+
+`profile restore` replaces only the `firewall` section of `csm.yaml` and signs the file. It stops without a change if the result is not valid, a config rollback is pending, or `csm.yaml` or a drop-in changed since the last `csm rehash`. Run `csm firewall restart` to apply the restored settings.
 
 ## Applying changes with a rollback timer
 
@@ -213,7 +221,7 @@ A wrong firewall setting can lock you out of the host. CSM has two rollback time
 
 ### Tentative apply (rollback timer)
 
-The Firewall section in the Web UI offers two save buttons. **Save** writes the new config and prompts you to restart. **Apply with rollback timer** writes the new config, restarts the daemon, and starts a timer. The default is 5 minutes and the range is 1-30.
+The Firewall section in the Web UI offers two save buttons. **Save** writes the new config and prompts you to restart. **Apply with rollback timer** writes the new config, restarts the daemon, and starts a timer. The default is 5 minutes and the range is 1-30. Both buttons check the change together with the `conf.d` drop-ins and refuse a result the daemon cannot start with.
 
 The restart signs every browser out. Sign in again and you land on the Firewall settings, where the Confirm banner shows the time left. The tab that applied the change also shows its warnings. If that tab cannot verify the restart, it displays a restart error.
 
@@ -231,6 +239,13 @@ Rollback state survives daemon restarts: the snapshot and its firewall configura
 
 - If the deadline has passed, it restores the previous config and restarts.
 - Otherwise it restores the running firewall configuration and rearms the timer for the remaining window.
+- If the daemon refuses to start because the config is invalid, the first start after the deadline still restores the previous config.
+
+If CSM cannot save your confirmation, the timer stays armed. Check the rollback status and confirm again before the deadline to keep the change.
+
+If the previous config cannot be restored when the timer expires, the rollback stays pending and CSM retries it, first after seconds and then at most 5 minutes apart. A failed `csm firewall rollback revert` starts the same retries immediately, even before the deadline.
+
+If the previous config is restored but the restart fails, the rollback is no longer pending, but the unconfirmed settings stay live until CSM restarts. CSM retries the restart on the same schedule until it succeeds, you stop CSM, or you start a new tentative apply.
 
 Backup and store export omit this transient state, so restoring an archive cannot re-arm an old confirmation window.
 
@@ -241,6 +256,12 @@ Backup and store export omit this transient state, so restoring an archive canno
 CSM stops before applying the change if it cannot list the tables or save a complete copy of its own table. If the table was absent, rollback removes the table created by the change.
 
 If the timer runs out, CSM rolls back. CSM restores its own firewall table and saved blocks from the start of the window, then restores the engine configuration. Rollback leaves other tools' rules, including Docker's published ports, untouched.
+
+The window also survives a power loss or hard reset: CSM stores the previous rules and the deadline on disk before it applies the change, and settles the window at the next start. If the clock is behind after the restart, the rollback runs at most 60 minutes later. If the copy of the saved blocks is empty, CSM restores the rules, keeps the current saved blocks and allows, and logs a warning.
+
+A confirmation is on disk before the command reports it. If CSM cannot save it, the command fails with the timer already off: run `csm firewall confirm` again, because a power loss could bring the window back.
+
+If the rollback fails, CSM raises a Critical `firewall` finding and retries it, first after seconds and then at most 5 minutes apart, until it succeeds or you run `csm firewall confirm`. `csm status` and `csm doctor` show the error. If it cannot write the saved blocks, for example on a full disk, the current ones stay complete until the retry succeeds.
 
 An older version may have saved every table. If CSM cannot isolate its table after an upgrade, it logs a warning and loads the original snapshot to recover access. This can undo changes to other tables. An empty or incomplete snapshot header leaves the window pending for inspection.
 
@@ -320,7 +341,11 @@ An operator block carries the lifetime the operator chose. The block list identi
 
 The Web UI 24 hour action refuses to shorten a permanent or longer block. Unblock explicitly before changing its lifetime.
 
-Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action.
+Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action. Undo skips an address if newer threat evidence has replaced the record it would change. If the evidence changes while the firewall applies the undo, CSM reports the partial change and keeps the new evidence.
+
+A bulk whitelist skips an address if its firewall block, allow rules or threat evidence have changed during the operation. If the firewall refuses the allow rule, CSM keeps the threat evidence and tries to put back the previous block. If the whitelist succeeds but clearing subnet history fails, the page shows a warning and still offers Undo.
+
+Undo of a bulk whitelist removes only the allow rule that whitelist added. It restores the address's earlier block and an earlier whitelist entry with its end, and leaves other allow rules in place. It skips an address that was blocked since, or whose allow rules or whitelist entry changed since, and names it in the warning.
 
 Blocking a subnet that CSM already blocks automatically replaces its confirmed automatic blocks with one operator block. It keeps the longer remaining lifetime. A permanent block stays permanent. Unbanning an address inside the subnet or lifting the old automatic block leaves the operator block in place. If an earlier request still appears automatic, repeat it.
 
@@ -771,6 +796,16 @@ This section is reference material: exact rules, edge cases and rare failure mod
 ### Allow sources
 
 Removing one allow source preserves any other active source for that address. Threat-page allows keep the Whitelist label. The action log records the Web UI as the actor.
+
+Every 10 minutes, CSM removes expired temporary allows and timed range blocks from the firewall. Other firewall changes in between do not affect this.
+
+While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudflare ranges in place. At startup, CSM accepts the last downloaded ranges until the first refresh completes.
+
+When a hostname in `dyndns_hosts` or `infra_ips` moves to a new address, CSM removes the allow for the old one. An address that another listed hostname still uses stays allowed.
+
+CSM looks hostnames up every 5 minutes, for at most 60 seconds in all. If lookups hang and the time runs out, the next round continues with the hostnames that are left.
+
+After a restart, CSM also removes saved addresses that no listed hostname uses any more, including those of hostnames you took out of the configuration. It waits until every other listed hostname has resolved once, because two hostnames may share an address. A hostname that never resolves therefore keeps old addresses allowed: correct it or remove it from the list. A failed lookup never removes an address.
 
 ### How ranges are merged
 

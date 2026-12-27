@@ -113,6 +113,7 @@ func (c *Correlator) BulkSetStatus(filter BulkStatusFilter) (BulkStatusResult, e
 			Details: string(from) + " -> " + string(filter.To) + ": " + filter.Details,
 		})
 		c.counters.statusChangedTotal.Add(1)
+		c.resetAutoBlockLocked(inc)
 		c.unbindLocked(inc.ID)
 		if c.spray != nil {
 			c.spray.UnbindIncident(inc.ID)

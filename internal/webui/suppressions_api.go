@@ -45,7 +45,12 @@ func validateSuppressionPattern(check, pattern string) error {
 func (s *Server) apiSuppressions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeAll(w, s.store.LoadSuppressions())
+		rules, err := s.store.LoadSuppressionsChecked()
+		if err != nil {
+			writeJSONError(w, "Could not read the suppression rules: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeAll(w, rules)
 
 	case http.MethodPost:
 		var req struct {

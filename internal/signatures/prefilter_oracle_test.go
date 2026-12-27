@@ -81,6 +81,12 @@ func referenceScan(s *Scanner, content []byte, fileExt string, contentSize int64
 				regexMatched = true
 			}
 		}
+		for _, pair := range rule.compiledRegexPairs {
+			if referencePairMatches(pair, content) {
+				matched = append(matched, fmt.Sprintf("%s near %s", pair.first.String(), pair.second.String()))
+				regexMatched = true
+			}
+		}
 		if len(matched) >= rule.MinMatch && (!rule.RequireRegex || regexMatched) {
 			matches = append(matches, Match{
 				RuleName:    rule.Name,
@@ -92,6 +98,17 @@ func referenceScan(s *Scanner, content []byte, fileExt string, contentSize int64
 		}
 	}
 	return matches
+}
+
+func referencePairMatches(pair compiledRegexPair, content []byte) bool {
+	for _, first := range pair.first.FindAllIndex(content, -1) {
+		for _, second := range pair.second.FindAllIndex(content, -1) {
+			if max(first[0]-second[0], second[0]-first[0]) <= pair.maxDistance {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestReferenceScanArchivePolicy(t *testing.T) {
@@ -245,6 +262,9 @@ func shippedRegexes(s *Scanner) map[*compiledRegex]string {
 			for _, cr := range group {
 				out[cr] = rule.Name
 			}
+		}
+		for _, pair := range rule.compiledRegexPairs {
+			out[pair.first], out[pair.second] = rule.Name, rule.Name
 		}
 	}
 	return out

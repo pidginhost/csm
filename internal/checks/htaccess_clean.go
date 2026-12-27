@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -99,13 +101,9 @@ var htaccessSuspiciousAutoPrependPaths = []string{
 // after the parser has found the complete target.
 const htaccessPreludeTargetPattern = `("[^"\r\n]*"|'[^'\r\n]*'|\S+)`
 
-// A raw newline ends the directive. Apache continuation is explicit, so only
-// horizontal whitespace or a backslash-newline may separate its arguments.
-const htaccessPreludeSeparatorPattern = `(?:[\t ]|\\\r?\n)+`
-
 // reAutoPrependTarget captures the argument of either prelude directive in
 // any of the forms .htaccess and php.ini fragments use.
-var reAutoPrependTarget = regexp.MustCompile(`(?i)auto_(?:prepend|append)_file(?:[\t ]*=[\t ]*|[\t ]+)` + htaccessPreludeTargetPattern)
+var reAutoPrependTarget = regexp.MustCompile(`(?i)auto_(?:prepend|append)_file["']?(?:[\t ]*=[\t ]*|[\t ]+)` + htaccessPreludeTargetPattern)
 
 // autoPrependTargetIsKnownPrelude reports whether target names a prelude
 // script shipped by a security plugin. Only the basename is consulted: every
@@ -156,17 +154,17 @@ func rssslPreludeBound(target, htaccessPath string) bool {
 
 // autoPrependTargetSuspicious reports whether an auto_prepend_file or
 // auto_append_file target can point at code the account owner controls.
-// htaccessPath is the file carrying the directive. Unless the target is a
-// known plugin prelude, it is suspicious when it sits in a scratch location,
-// is not a PHP file at all, is relative (it resolves inside the docroot),
-// lives under any home directory, or shares the .htaccess file's own account
-// tree. An unbound Really Simple Security target is always reported. Other
+// htaccessPath is the file carrying the directive. A target in a scratch
+// location is suspicious whatever its name. Unless it is a known plugin
+// prelude, a target is also suspicious when it is not a PHP file at all, is
+// relative (it resolves inside the docroot), lives under any home directory,
+// or shares the .htaccess file's own account tree. An unbound Really Simple Security target is always reported. Other
 // root-owned paths elsewhere (/etc, /opt, /usr) need root to write and are
 // left alone; "none" merely disables an inherited prelude.
 func autoPrependTargetSuspicious(target, htaccessPath string) bool {
 	target = strings.Trim(strings.TrimSpace(target), `"'`)
 	lower := strings.ToLower(target)
-	if lower == "" || lower == "none" || autoPrependTargetIsKnownPrelude(lower) {
+	if lower == "" || lower == "none" {
 		return false
 	}
 	if preludeBase(target) == rssslPreludeName {
@@ -176,10 +174,14 @@ func autoPrependTargetSuspicious(target, htaccessPath string) bool {
 	// same normalized path so an account-controlled target cannot hide behind
 	// an apparently root-owned prefix such as /etc/../home/user/prelude.php.
 	lower = strings.ToLower(filepath.Clean(target))
-	for _, p := range htaccessSuspiciousAutoPrependPaths {
-		if strings.HasPrefix(lower, p) {
-			return true
-		}
+	if inPreludeScratchDir(lower) {
+		return true
+	}
+	// A known name is no evidence when dot segments lead out of the site to a
+	// scratch directory, or behind a stream wrapper such as file://.
+	if autoPrependTargetIsKnownPrelude(target) && !strings.Contains(target, ":") {
+		site := filepath.Dir(htaccessPath)
+		return !filepath.IsAbs(target) && !inPreludeScratchDir(site+"/") && inPreludeScratchDir(filepath.Join(site, target))
 	}
 	if !strings.HasSuffix(lower, ".php") || !strings.HasPrefix(lower, "/") || underAccountRoot(lower) {
 		return true
@@ -188,6 +190,12 @@ func autoPrependTargetSuspicious(target, htaccessPath string) bool {
 		return true
 	}
 	return false
+}
+
+func inPreludeScratchDir(path string) bool {
+	return slices.ContainsFunc(htaccessSuspiciousAutoPrependPaths, func(dir string) bool {
+		return strings.HasPrefix(path, dir)
+	})
 }
 
 // htaccessAccountTree returns the first two path components of the .htaccess
@@ -210,22 +218,12 @@ var htaccessTrackingHeaders = []string{
 }
 
 var (
-	// SetHandler / ForceType take effect with a single argument: they map
-	// EVERY file in the directory to the PHP interpreter, so an uploaded
-	// image runs as PHP. That directory-wide form is the worst case and has
-	// no extension list, so the second argument is optional for them.
-	// AddHandler is inert without an extension list, so it still requires the
-	// trailing token to be a genuine remap.
-	rePHPHandlerMap = regexp.MustCompile(`(?im)^\s*(?:(?:SetHandler|ForceType)\s+\S*php\S*(?:\s+\S[^\n]*)?|AddHandler\s+\S*php\S*\s+\S[^\n]*)\s*$`)
 	// Match both forms because mod_php and some LSAPI builds honor either
 	// directive in .htaccess.
-	reAutoPrepend     = regexp.MustCompile(`(?im)^[\t ]*php(?:_admin)?_value[\t ]+(auto_(?:prepend|append)_file)` + htaccessPreludeSeparatorPattern + htaccessPreludeTargetPattern)
-	reUACloakCond     = regexp.MustCompile(`(?im)^\s*RewriteCond\s+%\{HTTP_USER_AGENT\}\s+([^\n]+)`)
-	reSpamRedirect    = regexp.MustCompile(`(?im)^[\t ]*RewriteRule[\t ]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)[\t ]+["']?(https?://[^\s\[]+)`)
-	reFilesMatchOpen  = regexp.MustCompile(`(?im)^\s*<FilesMatch\s+["']?[^"'>]*\\\.(php|phtml|ph[2-7])[^"'>]*["']?\s*>`)
-	reFilesMatchClose = regexp.MustCompile(`(?im)^\s*</FilesMatch>`)
-	reHeaderSetAdd    = regexp.MustCompile(`(?im)^\s*Header\s+(set|add)\s+([A-Za-z0-9_-]+)`)
-	reErrorDocument   = regexp.MustCompile(`(?im)^[\t ]*ErrorDocument[\t ]+\d+[\t ]+["']?(https?://\S+)`)
+	reAutoPrepend    = regexp.MustCompile(`(?i)^[\t ]*php(?:_admin)?_value[\t ]+["']?(auto_(?:prepend|append)_file)(?:["'][\t ]*|[\t ]+)` + htaccessPreludeTargetPattern)
+	reUACloakTest    = regexp.MustCompile(`(?i)%\{(?:HTTP_USER_AGENT|HTTP:User-Agent)\}`)
+	reHTTPScheme     = regexp.MustCompile(`(?i)^https?:`)
+	reFilesMatchOpen = regexp.MustCompile(`(?i)^\s*<FilesMatch\s+["']?[^"'>]*\\\.(php|phtml|ph[2-7])[^"'>]*["']?\s*>`)
 
 	// crawlerUARegex matches the UA strings frequently used in cloak
 	// conditions: search-engine bots and social-share scrapers. Used
@@ -658,10 +656,17 @@ func detectCGIHandlerAbuse(content []byte, _ string) []htaccessMatch {
 		if len(fields) < 2 || !handlerIsCGI(fields[1]) {
 			continue
 		}
-		var flagged bool
+		var flagged, retain bool
 		switch strings.ToLower(fields[0]) {
 		case "addhandler", "addtype":
-			flagged = cgiExtensionListIsSuspicious(fields[2:])
+			exts := fields[2:]
+			flagged = cgiExtensionListIsSuspicious(exts)
+			if hash := slices.IndexFunc(exts, func(ext string) bool { return strings.HasPrefix(ext, "#") }); hash >= 0 {
+				// Apache maps the words of a trailing remark as well, but
+				// removing the line could stop the site's own scripts.
+				words := slices.DeleteFunc(exts[hash:], func(ext string) bool { return !strings.HasPrefix(ext, ".") })
+				retain = !cgiExtensionListIsSuspicious(exts[:hash+len(words)])
+			}
 		case "sethandler", "forcetype":
 			flagged = !cgiHandlerTargetsOnlyConventional(contexts)
 		}
@@ -669,6 +674,7 @@ func detectCGIHandlerAbuse(content []byte, _ string) []htaccessMatch {
 			out = append(out, htaccessMatch{
 				Range:   logical.span,
 				Excerpt: trimExcerpt(content, logical.span.Start, logical.span.End),
+				Retain:  retain,
 			})
 		}
 	}
@@ -802,7 +808,7 @@ func auditHtaccessContent(ctx context.Context, path string, content []byte) ([]a
 	if ctx.Err() != nil {
 		return nil, nil
 	}
-	return append(findings, patternFindings...), mergeRanges(append(ranges, patternRanges...))
+	return append(findings, patternFindings...), htaccessRemovalRanges(content, append(ranges, patternRanges...))
 }
 
 // auditHtaccessPatterns runs the per-pattern detectors plus handler abuse.
@@ -850,7 +856,7 @@ func auditHtaccessPatternsContext(ctx context.Context, path string, content []by
 			}
 		}
 	}
-	return findings, mergeRanges(ranges)
+	return findings, htaccessRemovalRanges(content, ranges)
 }
 
 // CleanHtaccessFile audits the file, computes the removal range
@@ -944,6 +950,155 @@ func (s SiteTarget) PreviewCleanHtaccessFile(path string) (string, error) {
 		return "", err
 	}
 	return renderChangeDiff(resolved, original, cleaned)
+}
+
+// htaccessRemovalRanges widens the detectors' ranges until removing them
+// leaves complete directives behind, and merges them.
+func htaccessRemovalRanges(content []byte, in []htaccessByteRange) []htaccessByteRange {
+	if len(in) == 0 {
+		return nil
+	}
+	conditions, ok := removedRuleConditions(content, mergeRanges(in))
+	if !ok {
+		return nil
+	}
+	merged := mergeRanges(append(conditions, in...))
+	var out []htaccessByteRange
+	for _, r := range merged {
+		// Apache reads text below a kept line's backslash as part of that
+		// line. Removing it would pull the next directive in its place.
+		for r.Start > 0 && r.Start < r.End && endsInBackslash(content[:r.Start-1]) &&
+			(len(out) == 0 || out[len(out)-1].End < r.Start-1) {
+			r.Start = lineEndAt(content, r.Start) + 1
+		}
+		if r.Start >= r.End {
+			continue
+		}
+		// The same text below a removed line would become a directive.
+		for r.End < len(content) && endsInBackslash(content[:r.End]) {
+			r.End = lineEndAt(content, r.End+1)
+		}
+		out = append(out, r)
+	}
+	return mergeRanges(out)
+}
+
+// endsInBackslash reports whether Apache joins line with the next one. It drops
+// a single carriage return before it looks for the backslash.
+func endsInBackslash(line []byte) bool {
+	return bytes.HasSuffix(bytes.TrimSuffix(line, []byte("\r")), []byte(`\`))
+}
+
+func lineEndAt(content []byte, pos int) int {
+	if i := bytes.IndexByte(content[pos:], '\n'); i >= 0 {
+		return pos + i
+	}
+	return len(content)
+}
+
+// htaccessDirective is a logical line and its place among the directives of the
+// file, not counting comments and blank lines.
+type htaccessDirective struct {
+	htaccessLogicalByteLine
+	index     int
+	guard     int // opening directive of the innermost optional section
+	ambiguous bool
+}
+
+// rewriteRuleChains returns each RewriteRule after the RewriteCond lines that
+// feed it. Apache collects conditions across other directives until a rule
+// takes them.
+func rewriteRuleChains(content []byte) [][]htaccessDirective {
+	type rewriteContext struct {
+		pending   []htaccessDirective
+		ambiguous bool
+	}
+	var chains [][]htaccessDirective
+	var outer []rewriteContext
+	var current rewriteContext
+	index, guard := 0, 0
+	var guards []int
+	for _, line := range htaccessLogicalByteLines(content) {
+		text := strings.TrimSpace(line.text)
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		index++
+		name, closing, isTag := apacheContainerTag(text)
+		if !isTag {
+			name = htaccessDirectiveName(text)
+		}
+		switch name {
+		case "rewritecond":
+			current.pending = append(current.pending, htaccessDirective{htaccessLogicalByteLine: line, index: index, guard: guard})
+		case "rewriterule":
+			// If a section skips this rule, earlier conditions can
+			// reach the next unconditional rule instead.
+			for _, cond := range current.pending {
+				if cond.guard != guard {
+					current.ambiguous = true
+				}
+			}
+			rule := htaccessDirective{line, index, guard, current.ambiguous}
+			chains = append(chains, append(current.pending, rule))
+			current.pending = nil
+			if guard == 0 {
+				current.ambiguous = false
+			}
+		case "ifmodule", "ifdefine", "ifversion", "ifdirective", "ifsection", "iffile":
+			// A positive test for mod_rewrite is true whenever these
+			// rules can run. Other tests may omit the section entirely.
+			if !closing {
+				guards = append(guards, guard)
+				arg := apacheContainerArgument(text)
+				if name != "ifmodule" || arg != "mod_rewrite.c" && arg != "rewrite_module" {
+					guard = index
+				}
+			} else if n := len(guards); n > 0 {
+				guard, guards = guards[n-1], guards[:n-1]
+			}
+		case "files", "filesmatch", "if", "elseif", "else":
+			// These sections collect conditions of their own.
+			if !closing {
+				outer = append(outer, current)
+				current = rewriteContext{}
+			} else if n := len(outer); n > 0 {
+				current, outer = outer[n-1], outer[:n-1]
+			}
+		}
+	}
+	return chains
+}
+
+// removedRuleConditions returns the ranges of the RewriteCond lines that feed
+// a RewriteRule in removed. A condition left behind would apply to the next
+// kept rule.
+func removedRuleConditions(content []byte, removed []htaccessByteRange) ([]htaccessByteRange, bool) {
+	var out []htaccessByteRange
+	for _, chain := range rewriteRuleChains(content) {
+		conds, rule := chain[:len(chain)-1], chain[len(chain)-1]
+		for len(removed) > 0 && removed[0].End <= rule.span.Start {
+			removed = removed[1:]
+		}
+		if len(removed) == 0 {
+			break
+		}
+		if removed[0].Start >= rule.span.End {
+			continue
+		}
+		if rule.ambiguous {
+			return nil, false
+		}
+		for i, cond := range conds {
+			r := cond.span
+			// Comments inside the chain go with it.
+			if next := chain[i+1]; next.index == cond.index+1 {
+				r.End = next.span.End
+			}
+			out = append(out, r)
+		}
+	}
+	return out, true
 }
 
 // mergeRanges normalises the input slice: sort by start, then merge
@@ -1051,7 +1206,7 @@ func htaccessLogicalByteLines(content []byte) []htaccessLogicalByteLine {
 			break
 		}
 		out = append(out, htaccessLogicalByteLine{
-			text: sb.String(),
+			text: unquoteDirectiveName(sb.String()),
 			span: htaccessByteRange{Start: start, End: end},
 		})
 		i++
@@ -1059,28 +1214,40 @@ func htaccessLogicalByteLines(content []byte) []htaccessLogicalByteLine {
 	return out
 }
 
-func matchesFromLogicalLineRegex(content []byte, re *regexp.Regexp) []htaccessMatch {
-	var out []htaccessMatch
-	for _, logical := range htaccessLogicalByteLines(content) {
-		if !re.MatchString(logical.text) {
-			continue
-		}
-		out = append(out, htaccessMatch{
-			Range:   logical.span,
-			Excerpt: trimExcerpt(content, logical.span.Start, logical.span.End),
-		})
-	}
-	return out
+// logicalLineMatch reports the whole directive on line and quotes text, the
+// part a detector matched.
+func logicalLineMatch(line htaccessLogicalByteLine, text string) htaccessMatch {
+	return htaccessMatch{Range: line.span, Excerpt: trimExcerpt([]byte(text), 0, len(text))}
 }
 
-// detectPHPInUploads flags AddHandler/SetHandler/ForceType lines
-// that map to PHP when the .htaccess lives inside a directory where
+// detectPHPInUploads flags handler and type mappings
+// and RewriteRule H=/T= flags that map to PHP when the .htaccess lives inside a directory where
 // PHP execution is rarely legitimate.
 func detectPHPInUploads(content []byte, path string) []htaccessMatch {
 	if !pathInNonScriptDir(path) {
 		return nil
 	}
-	return matchesFromLogicalLineRegex(content, rePHPHandlerMap)
+	var out []htaccessMatch
+	for _, line := range htaccessLogicalByteLines(content) {
+		_, rewrites := rewriteRulePHPContext(line.text)
+		fields := apacheDirectiveFields(line.text)
+		var mapped bool
+		if len(fields) >= 2 && handlerIsPHP(fields[1]) {
+			switch strings.ToLower(fields[0]) {
+			case "sethandler", "forcetype":
+				mapped = true
+			case "addhandler", "addtype":
+				mapped = len(fields) > 2
+			}
+		}
+		if rewrites || mapped {
+			out = append(out, htaccessMatch{
+				Range:   line.span,
+				Excerpt: trimExcerpt(content, line.span.Start, line.span.End),
+			})
+		}
+	}
+	return out
 }
 
 func pathInNonScriptDir(path string) bool {
@@ -1097,46 +1264,70 @@ func pathInNonScriptDir(path string) bool {
 // directives whose target the account owner can write to (see
 // autoPrependTargetSuspicious).
 func detectAutoPrepend(content []byte, path string) []htaccessMatch {
-	idxs := reAutoPrepend.FindAllSubmatchIndex(content, -1)
 	var out []htaccessMatch
-	for _, idx := range idxs {
-		if len(idx) < 6 {
+	for _, line := range htaccessLogicalByteLines(content) {
+		m := reAutoPrepend.FindStringSubmatch(line.text)
+		if m == nil || !autoPrependTargetSuspicious(m[2], path) {
 			continue
 		}
-		target := string(content[idx[4]:idx[5]])
-		if !autoPrependTargetSuspicious(target, path) {
-			continue
-		}
-		out = append(out, htaccessMatch{
-			Range:   lineRange(content, idx[0], idx[1]),
-			Excerpt: trimExcerpt(content, idx[0], idx[1]),
-			// A WordPress installed below the site root puts the plugin's
-			// real prelude outside the bound location, so a mismatch is
-			// reported for review but never removed automatically.
-			Retain: strings.EqualFold(string(content[idx[2]:idx[3]]), "auto_prepend_file") && preludeBase(strings.Trim(target, `"'`)) == rssslPreludeName,
-		})
+		match := logicalLineMatch(line, m[0])
+		// A WordPress installed below the site root puts the plugin's
+		// real prelude outside the bound location, so a mismatch is
+		// reported for review but never removed automatically.
+		match.Retain = strings.EqualFold(m[1], "auto_prepend_file") && preludeBase(strings.Trim(m[2], `"'`)) == rssslPreludeName
+		out = append(out, match)
 	}
 	return out
 }
 
-// reUARewriteRuleLine captures the substitution and flag list of a single
-// RewriteRule directive. Pairing is handled by uaCloakPairedRule so a later
-// unrelated rule is not mistaken for the rule fed by a RewriteCond chain.
-var reUARewriteRuleLine = regexp.MustCompile(`(?i)^\s*RewriteRule\s+\S+\s+(\S+)(?:\s+\[([^\]]+)\])?\s*$`)
+// rewriteArguments splits a RewriteCond or RewriteRule line the way
+// mod_rewrite does: quotes may enclose any argument, a quoted argument needs no
+// space after it, and a backslash keeps a space inside an argument. Flags come
+// back lowercased.
+func rewriteArguments(line string) (first, second string, flags []string) {
+	_, rest := rewriteArgument(line)
+	first, rest = rewriteArgument(rest)
+	second, rest = rewriteArgument(rest)
+	return first, second, rewriteFlags(rest)
+}
 
-type uaRewriteRulePair struct {
-	start        int
-	end          int
-	substitution string
-	flags        string
-	parsed       bool
+func rewriteFlags(rest string) []string {
+	var flags []string
+	list, _ := rewriteArgument(rest)
+	if !strings.HasSuffix(list, "]") {
+		// Unquoted spaces between flags.
+		list = strings.Trim(rest, "\"' \t")
+	}
+	for flag := range strings.SplitSeq(strings.Trim(list, "[]"), ",") {
+		flags = append(flags, strings.ToLower(strings.TrimSpace(flag)))
+	}
+	return flags
+}
+
+func rewriteArgument(text string) (arg, rest string) {
+	text = strings.TrimLeft(text, " \t\r\v\f")
+	if text == "" {
+		return "", ""
+	}
+	end := " \t\r\v\f"
+	if text[0] == '"' || text[0] == '\'' {
+		end, text = text[:1], text[1:]
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\\' && i+1 < len(text) && strings.IndexByte(" \t\r\v\f", text[i+1]) >= 0 {
+			i++
+		} else if strings.IndexByte(end, text[i]) >= 0 {
+			return text[:i], text[i+1:]
+		}
+	}
+	return text, ""
 }
 
 // uaCloakDefensiveFlags lists RewriteRule flags that, when set on the
 // rule paired with a UA cond, indicate defensive blocking rather than
 // content cloaking. Apache combines these flags with a comma so each
-// flag is matched as a substring of the bracketed flag list.
-var uaCloakDefensiveFlags = []string{"f", "g"}
+// flag is matched as a whole entry of the bracketed flag list.
+var uaCloakDefensiveFlags = []string{"f", "forbidden", "g", "gone"}
 
 // uaCloakBlocklistThreshold is the number of OR-list entries in the
 // UA cond's regex that converts the cond from "potential cloak" to
@@ -1212,116 +1403,28 @@ func uaCloakSearchCrawlerMajority(patterns []string) bool {
 	return total > 0 && search*2 > total
 }
 
-// uaCloakPairedRuleIsDefensive scans forward from condEnd for the
-// RewriteRule directive that Apache will pair with the cond. Returns
-// true when that rule is a no-op ("-" substitution), a forbid
-// ([F]/[G] flag), or absent. Both shapes are defensive, not cloaking.
-//
-// Apache's chaining model: a chain of RewriteCond lines applies to
-// the FIRST RewriteRule that follows them in the file. We walk
-// line-by-line and stop at the first RewriteRule. A blank line, a
-// non-RewriteCond directive, or end-of-file means there is no paired
-// rule - the cond is dead text and not actively cloaking anything.
-func uaCloakPairedRuleIsDefensive(content []byte, condEnd int) bool {
-	rule, ok := uaCloakPairedRule(content, condEnd)
-	if !ok {
-		return true
-	}
-	if !rule.parsed {
+// uaCloakRuleIsDefensive reports whether a RewriteRule fed by a UA cond is a
+// no-op ("-" substitution) or a forbid ([F]/[G] flag). Both shapes are
+// defensive, not cloaking. A rule without a substitution is not understood and
+// so not cleared.
+func uaCloakRuleIsDefensive(rule string) bool {
+	_, substitution, flags := rewriteArguments(rule)
+	if substitution == "" {
 		return false
 	}
-	if rule.substitution == "-" {
-		return true
-	}
-	for _, f := range uaCloakDefensiveFlags {
-		// Match flag as a comma-bounded token: "F" matches "[F]",
-		// "[F,L]", "[L,F]"; does NOT match "[NC]" or "[QSA]".
-		for _, token := range strings.Split(rule.flags, ",") {
-			if strings.TrimSpace(token) == f {
-				return true
-			}
-		}
-	}
-	return false
+	return substitution == "-" || rewriteRejectsRequest(flags)
 }
 
-// uaCloakPairedRule returns the first RewriteRule in the contiguous
-// RewriteCond chain that starts after condEnd. Blank lines and comments are
-// ignored by Apache, so they do not break the chain; any other directive does.
-// Otherwise a stale UA condition can be paired with an unrelated later
-// RewriteRule and cleaning would remove too much.
-func uaCloakPairedRule(content []byte, condEnd int) (uaRewriteRulePair, bool) {
-	pos := condEnd
-	for {
-		lineStart, lineEnd, rawEnd, ok := htaccessLineAfter(content, pos)
-		if !ok {
-			return uaRewriteRulePair{}, false
+func rewriteRejectsRequest(flags []string) bool {
+	return slices.ContainsFunc(flags, func(flag string) bool {
+		if slices.Contains(uaCloakDefensiveFlags, flag) {
+			return true
 		}
-		trimmed := strings.TrimSpace(string(content[lineStart:lineEnd]))
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			pos = rawEnd
-			continue
-		}
-		switch htaccessDirectiveName(trimmed) {
-		case "rewritecond":
-			pos = rawEnd
-			continue
-		case "rewriterule":
-			rule := uaRewriteRulePair{start: lineStart, end: lineEnd}
-			if idx := reUARewriteRuleLine.FindStringSubmatchIndex(string(content[lineStart:lineEnd])); idx != nil {
-				line := string(content[lineStart:lineEnd])
-				rule.substitution = line[idx[2]:idx[3]]
-				if idx[4] != -1 {
-					rule.flags = strings.ToLower(line[idx[4]:idx[5]])
-				}
-				rule.parsed = true
-			}
-			return rule, true
-		default:
-			return uaRewriteRulePair{}, false
-		}
-	}
-}
-
-func htaccessLineAfter(content []byte, pos int) (start, lineEnd, rawEnd int, ok bool) {
-	for pos < len(content) && content[pos] != '\n' {
-		pos++
-	}
-	if pos >= len(content) {
-		return 0, 0, 0, false
-	}
-	pos++
-	if pos >= len(content) {
-		return 0, 0, 0, false
-	}
-	start = pos
-	rawEnd = pos
-	for rawEnd < len(content) && content[rawEnd] != '\n' {
-		rawEnd++
-	}
-	lineEnd = rawEnd
-	if lineEnd > start && content[lineEnd-1] == '\r' {
-		lineEnd--
-	}
-	return start, lineEnd, rawEnd, true
-}
-
-func htaccessLineBefore(content []byte, pos int) (start, lineEnd int, ok bool) {
-	if pos <= 0 {
-		return 0, 0, false
-	}
-	lineEnd = pos
-	for lineEnd > 0 && (content[lineEnd-1] == '\n' || content[lineEnd-1] == '\r') {
-		lineEnd--
-	}
-	if lineEnd <= 0 {
-		return 0, 0, false
-	}
-	start = lineEnd
-	for start > 0 && content[start-1] != '\n' {
-		start--
-	}
-	return start, lineEnd, true
+		key, value, _ := strings.Cut(flag, "=")
+		// With a non-redirect status mod_rewrite discards the substitution.
+		return (key == "r" || key == "redirect") && len(value) == 3 &&
+			(value[0] == '4' || value[0] == '5') && isAllDigits(value)
+	})
 }
 
 func htaccessDirectiveName(line string) string {
@@ -1356,204 +1459,170 @@ func htaccessDirectiveName(line string) string {
 //     flag, or absent): the cond is part of a forbid / env-var-set
 //     block, not a content swap.
 //
-// All gates fail-closed: any uncertainty (no paired rule found,
-// parse failure) keeps the original alert firing.
+// Removing the rule also removes the conditions that feed it: without them the
+// rule would redirect every visitor.
 func detectUserAgentCloak(content []byte, _ string) []htaccessMatch {
-	idxs := reUACloakCond.FindAllSubmatchIndex(content, -1)
-	chainSize := uaCloakChainSizes(content, idxs)
+	var out []htaccessMatch
+	for _, chain := range rewriteRuleChains(content) {
+		conds, rule := chain[:len(chain)-1], chain[len(chain)-1]
+		// Gate 4: paired RewriteRule is defensive.
+		if uaCloakRuleIsDefensive(rule.text) {
+			continue
+		}
+		// UA patterns, split where a cond on something else stands between.
+		groups := [][]string{nil}
+		var unit []byte
+		for _, cond := range conds {
+			unit = append(append(unit, content[cond.span.Start:cond.span.End]...), '\n')
+			test, pattern, _ := rewriteArguments(cond.text)
+			if !reUACloakTest.MatchString(test) {
+				groups = append(groups, nil)
+				continue
+			}
+			groups[len(groups)-1] = append(groups[len(groups)-1], pattern)
+		}
+		unit = append(unit, content[rule.span.Start:rule.span.End]...)
+		match := htaccessMatch{Range: rule.span, Excerpt: trimExcerpt(unit, 0, len(unit))}
+		for _, group := range groups {
+			for range uaCloakConds(group) {
+				out = append(out, match)
+			}
+		}
+	}
+	return out
+}
+
+// uaCloakConds counts the adjacent UA cond patterns in group that pass gates 1
+// to 3 of detectUserAgentCloak.
+func uaCloakConds(group []string) int {
 	// A chain whose UA alternatives are mostly search-engine crawlers is a
 	// cloak target list, not a scraper blocklist: gates 2 and 3 do not
 	// apply to it and only the paired rule (gate 4) can clear it.
-	searchList := make([]bool, len(idxs))
-	for _, group := range uaCloakChainGroups(content, idxs) {
-		patterns := make([]string, 0, len(group))
-		for _, i := range group {
-			if len(idxs[i]) >= 4 {
-				patterns = append(patterns, string(content[idxs[i][2]:idxs[i][3]]))
-			}
-		}
-		majority := uaCloakSearchCrawlerMajority(patterns)
-		for _, i := range group {
-			searchList[i] = majority
-		}
+	searchList := uaCloakSearchCrawlerMajority(group)
+	// Gate 3: long multi-line chain = bot blocklist.
+	if !searchList && len(group) >= uaCloakBlocklistThreshold {
+		return 0
 	}
-	var out []htaccessMatch
-	for i, idx := range idxs {
-		if len(idx) < 4 {
-			continue
-		}
-		uaPattern := string(content[idx[2]:idx[3]])
-		if !crawlerUARegex.MatchString(uaPattern) {
-			continue
-		}
-		// Gate 1: negated cond. Strip leading whitespace and look
-		// for "!" before the rest of the pattern.
-		if strings.HasPrefix(strings.TrimSpace(uaPattern), "!") {
+	n := 0
+	for _, pattern := range group {
+		// Gate 1: negated cond.
+		if !crawlerUARegex.MatchString(pattern) || strings.HasPrefix(pattern, "!") {
 			continue
 		}
 		// Gate 2: long alternation list = bot blocklist.
-		if !searchList[i] && uaCloakAlternationCount(uaPattern) >= uaCloakBlocklistThreshold {
+		if !searchList && uaCloakAlternationCount(pattern) >= uaCloakBlocklistThreshold {
 			continue
 		}
-		// Gate 3: long multi-line chain = bot blocklist.
-		if !searchList[i] && chainSize[i] >= uaCloakBlocklistThreshold {
-			continue
-		}
-		// Gate 4: paired RewriteRule is defensive.
-		if uaCloakPairedRuleIsDefensive(content, idx[1]) {
-			continue
-		}
-		// Removal must take the whole cloak unit: the full contiguous
-		// RewriteCond chain plus the RewriteRule it feeds. Removing only the
-		// cond would leave the rule unconditional, turning a crawler-only
-		// cloak into a redirect of every visitor to the attacker URL.
-		block := uaCloakBlockRange(content, idx[0], idx[1])
-		out = append(out, htaccessMatch{
-			Range:   block,
-			Excerpt: trimExcerpt(content, block.Start, block.End),
-		})
+		n++
 	}
-	return out
+	return n
 }
 
-// uaCloakBlockRange returns the byte range covering the entire cloak unit for
-// the UA cond at [condStart, condEnd): the full contiguous RewriteCond chain it
-// belongs to (Apache applies a run of conds to the first following
-// RewriteRule) plus that paired RewriteRule. Falls back to the cond's own line
-// when no paired rule follows - a dead cond redirects nobody, so there is
-// nothing extra to strip.
-func uaCloakBlockRange(content []byte, condStart, condEnd int) htaccessByteRange {
-	chainStart := uaCondChainStart(content, condStart)
-	rule, ok := uaCloakPairedRule(content, condEnd)
-	if !ok {
-		return lineRange(content, chainStart, condEnd)
-	}
-	return lineRange(content, chainStart, rule.end)
-}
-
-// uaCondChainStart walks backward from the start of a RewriteCond line over
-// immediately preceding RewriteCond lines and returns the byte offset where the
-// chain begins. Comments and blank lines between conds do not break Apache's
-// chain, but they also are not swallowed when they merely precede the first
-// cond. A non-RewriteCond directive terminates the walk.
-func uaCondChainStart(content []byte, condStart int) int {
-	start := condStart
-	scan := condStart
-	for {
-		prevStart, prevEnd, ok := htaccessLineBefore(content, scan)
-		if !ok {
-			return start
-		}
-		trimmed := strings.TrimSpace(string(content[prevStart:prevEnd]))
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			scan = prevStart
-			continue
-		}
-		if htaccessDirectiveName(trimmed) != "rewritecond" {
-			return start
-		}
-		start = prevStart
-		scan = prevStart
-	}
-}
-
-// uaCloakChainSizes returns, for each UA cond match, the number of
-// UA conds in its chain. Two UA conds belong to the same chain when
-// only whitespace, comments, or blank lines sit between them; any
-// other directive breaks the chain. That mirrors how Apache groups
-// conds onto the next RewriteRule.
-func uaCloakChainSizes(content []byte, idxs [][]int) []int {
-	sizes := make([]int, len(idxs))
-	for _, group := range uaCloakChainGroups(content, idxs) {
-		for _, i := range group {
-			sizes[i] = len(group)
-		}
-	}
-	return sizes
-}
-
-// uaCloakChainGroups partitions the UA cond matches into chains (see
-// uaCloakChainSizes) and returns each chain as the match indexes it holds.
-func uaCloakChainGroups(content []byte, idxs [][]int) [][]int {
-	var groups [][]int
-	var current []int
-	for i := range idxs {
-		if i > 0 && !uaCondsAreAdjacent(content, idxs[i-1][1], idxs[i][0]) {
-			groups = append(groups, current)
-			current = nil
-		}
-		current = append(current, i)
-	}
-	if len(current) > 0 {
-		groups = append(groups, current)
-	}
-	return groups
-}
-
-// uaCondsAreAdjacent reports whether the gap between two UA cond matches
-// contains only line breaks, whitespace, blank lines, or comments.
-func uaCondsAreAdjacent(content []byte, prevEnd, nextStart int) bool {
-	if prevEnd > nextStart || nextStart > len(content) {
-		return false
-	}
-	seenNewline := false
-	for pos := prevEnd; pos < nextStart; {
-		lineEnd := pos
-		for lineEnd < nextStart && content[lineEnd] != '\n' {
-			lineEnd++
-		}
-		trimmed := strings.TrimSpace(string(content[pos:lineEnd]))
-		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
-			return false
-		}
-		if lineEnd < nextStart {
-			seenNewline = true
-			lineEnd++
-		}
-		pos = lineEnd
-	}
-	return seenNewline
-}
-
-// detectSpamRedirect flags RewriteRule directives whose target host
-// is on a known spam TLD. Operator-supplied legitimate hosts in
-// these TLDs need a per-path suppression.
-func detectSpamRedirect(content []byte, _ string) []htaccessMatch {
-	idxs := reSpamRedirect.FindAllSubmatchIndex(content, -1)
+// detectSpamRedirect flags RewriteRule, Redirect and RedirectMatch directives
+// whose target host is on a known spam TLD. Operator-supplied legitimate hosts
+// in these TLDs need a per-path suppression.
+func detectSpamRedirect(content []byte, path string) []htaccessMatch {
 	var out []htaccessMatch
-	for _, idx := range idxs {
-		if len(idx) < 4 {
-			continue
+	ownDomains := sync.OnceValue(func() []string { return accountDomains(path) })
+	for _, line := range htaccessLogicalByteLines(content) {
+		switch htaccessDirectiveName(line.text) {
+		case "rewriterule":
+			_, rest := rewriteArgument(line.text)
+			_, rest = rewriteArgument(rest)
+			target, rest := rewriteArgument(rest)
+			if !rewriteRejectsRequest(rewriteFlags(rest)) && slices.ContainsFunc(redirectHosts(target), hostOnSpamTLD) {
+				out = append(out, logicalLineMatch(line, strings.TrimSuffix(line.text, rest)))
+			}
+		case "redirect", "redirectmatch", "redirectpermanent", "redirecttemp":
+			// Sites move single pages with these, so on such a TLD they
+			// mostly name the site itself.
+			foreign := func(host string) bool {
+				return hostOnSpamTLD(host) && !slices.ContainsFunc(ownDomains(), func(domain string) bool {
+					return host == domain || strings.HasSuffix(host, "."+domain)
+				})
+			}
+			// Only the final argument can be a destination. Gone and
+			// non-redirect status codes take just a source pattern.
+			args := apacheArguments(line.text)
+			// Redirect may omit the source path in a location context.
+			if len(args) < 2 || len(args) == 2 && !strings.EqualFold(args[0], "redirect") ||
+				strings.EqualFold(args[1], "gone") ||
+				(isAllDigits(args[1]) && !strings.HasPrefix(args[1], "3")) {
+				continue
+			}
+			if slices.ContainsFunc(redirectHosts(args[len(args)-1]), foreign) {
+				out = append(out, logicalLineMatch(line, line.text))
+			}
 		}
-		target := string(content[idx[2]:idx[3]])
-		if !slices.ContainsFunc(redirectHosts(target), hostOnSpamTLD) {
-			continue
-		}
-		out = append(out, htaccessMatch{
-			Range:   lineRange(content, idx[0], idx[1]),
-			Excerpt: trimExcerpt(content, idx[0], idx[1]),
-		})
 	}
 	return out
 }
 
-// apacheVariableRe matches what Apache expands inside a redirect target:
-// %{NAME}, ${map:key}, and the $1, %1 and $& backreferences.
-var apacheVariableRe = regexp.MustCompile(`[%$]\{[^}]*\}|[%$][0-9&]`)
+// accountDomains returns the domains that belong to the account holding
+// htaccessPath. A folder name counts only where root made the folder; the
+// tenant chooses every other one.
+func accountDomains(htaccessPath string) []string {
+	var domains []string
+	for dir := filepath.Dir(htaccessPath); dir != "/" && dir != "."; dir = filepath.Dir(dir) {
+		// An account named "xyz" does not own every .xyz domain.
+		if !strings.Contains(filepath.Base(dir), ".") {
+			continue
+		}
+		parent, err := osFS.Stat(filepath.Dir(dir))
+		if err == nil && fileOwnerTrusted(parent) && parent.Mode().Perm()&0o022 == 0 {
+			domains = append(domains, strings.TrimPrefix(strings.ToLower(filepath.Base(dir)), "www."))
+		}
+	}
+	data, err := osFS.ReadFile(userdataDomainsPath)
+	if err != nil {
+		return domains
+	}
+	vhosts, _ := parseUserdataDomainRootsChecked(string(data))
+	users := make(map[string]bool)
+	for _, vh := range vhosts {
+		if isPathWithinOrEqual(htaccessPath, vh.docroot) {
+			users[vh.user] = true
+		}
+	}
+	for _, vh := range vhosts {
+		if users[vh.user] {
+			domains = append(domains, vh.domain)
+		}
+	}
+	return domains
+}
+
+// apacheVariable matches what Apache expands inside a redirect target:
+// %{NAME}, ${map:key}, and the $1, %1 and $& backreferences. A key can hold
+// another variable.
+const apacheVariable = `(?:[%$]\{(?:[^{}]|\{[^{}]*\})*\}|[%$]\{[^}]*\}|[%$][0-9&])`
+
+var (
+	apacheVariableRe = regexp.MustCompile(apacheVariable)
+	// The start of an absolute web address. A variable can hold any part of the
+	// scheme, or stand empty between its characters.
+	reRedirectScheme = regexp.MustCompile(`(?i)^(?:https?|(?:[^/?#]|` + apacheVariable + `)*` + apacheVariable +
+		`(?:[^/?#]|` + apacheVariable + `)*):` + apacheVariable + `*/` + apacheVariable + `*/`)
+)
+
+// mod_rewrite and RedirectMatch drop a backslash and keep the character after
+// it.
+func dropBackslashes(target string) string {
+	return strings.ReplaceAll(target, `\`, "")
+}
 
 // redirectHosts returns the hosts an Apache redirect target can lead to.
 // A variable after the host usually starts the path ("https://host%{REQUEST_URI}"),
 // but it can also be empty or part of the host, so the text is read both ways:
 // up to the first variable, and as a whole without the variables.
 func redirectHosts(target string) []string {
-	_, rest, ok := strings.Cut(target, "://")
-	if !ok {
+	target = dropBackslashes(target)
+	scheme := reRedirectScheme.FindString(target)
+	if scheme == "" {
 		return nil
 	}
 	// A quote can be part of the user information before the host.
-	rest = strings.TrimRight(rest, `"'`)
-	// mod_rewrite drops a backslash and keeps the character after it.
-	rest = strings.ReplaceAll(rest, `\`, "")
+	rest := strings.TrimRight(target[len(scheme):], `"'`)
 	beforeVariable := rest
 	if loc := apacheVariableRe.FindStringIndex(rest); loc != nil {
 		beforeVariable = rest[:loc[0]]
@@ -1712,35 +1781,36 @@ func detectFilesMatchShield(content []byte, path string) []htaccessMatch {
 }
 
 func detectFilesMatchShieldContext(ctx context.Context, content []byte, path string) []htaccessMatch {
-	openIdxs := reFilesMatchOpen.FindAllIndex(content, -1)
-	closeIdxs := reFilesMatchClose.FindAllIndex(content, -1)
-	if len(openIdxs) == 0 || len(closeIdxs) == 0 {
-		return nil
-	}
 	var out []htaccessMatch
-	siblingCount := -1
-	for _, open := range openIdxs {
+	var open []htaccessLogicalByteLine
+	siblingCount, lastGrant := -1, -1
+	for _, line := range htaccessLogicalByteLines(content) {
 		if ctx.Err() != nil {
 			return nil
 		}
-		// pair this opening tag with the next closing tag after it
-		var paired []int
-		for _, c := range closeIdxs {
-			if c[0] >= open[1] {
-				paired = c
-				break
+		name, closing, _ := apacheContainerTag(line.text)
+		if name != "filesmatch" {
+			if htaccessLineGrantsAccess(line.text) {
+				lastGrant = line.span.Start
 			}
-		}
-		if paired == nil {
 			continue
 		}
-		if !htaccessBodyGrantsAccess(content[open[1]:paired[0]]) {
+		if !closing {
+			open = append(open, line)
+			continue
+		}
+		if len(open) == 0 {
+			continue
+		}
+		opening := open[len(open)-1]
+		open = open[:len(open)-1]
+		tag := reFilesMatchOpen.FindString(opening.text)
+		if tag == "" || lastGrant < opening.span.Start {
 			continue
 		}
 
 		// Apache decodes doubled backslashes before PCRE sees the pattern.
-		line := strings.TrimSpace(string(content[open[0]:open[1]]))
-		fields, complete := parseApacheDirectiveFields(apacheContainerText(line))
+		fields, complete := parseApacheDirectiveFields(apacheContainerText(strings.TrimSpace(tag)))
 		if complete && len(fields) == 1 && filesMatchPatternIsTargeted(fields[0]) {
 			continue
 		}
@@ -1762,31 +1832,34 @@ func detectFilesMatchShieldContext(ctx context.Context, content []byte, path str
 		}
 
 		out = append(out, htaccessMatch{
-			Range:   blockRange(content, open[0], paired[1]),
-			Excerpt: trimExcerpt(content, open[0], paired[1]),
+			Range:   htaccessByteRange{Start: opening.span.Start, End: line.span.End},
+			Excerpt: trimExcerpt(content, opening.span.Start, line.span.End),
 		})
 	}
 	return out
 }
 
-// detectHeaderInjection flags Header set / Header add directives
-// whose name is on the small tracking-header allowlist. Generic
-// CSP / HSTS / X-Frame-Options headers do not match.
+// detectHeaderInjection flags Header directives that send a header whose name
+// is on the small tracking-header allowlist. Generic CSP / HSTS /
+// X-Frame-Options headers do not match.
 func detectHeaderInjection(content []byte, _ string) []htaccessMatch {
-	idxs := reHeaderSetAdd.FindAllSubmatchIndex(content, -1)
 	var out []htaccessMatch
-	for _, idx := range idxs {
-		if len(idx) < 6 {
+	for _, line := range htaccessLogicalByteLines(content) {
+		if htaccessDirectiveName(line.text) != "header" {
 			continue
 		}
-		name := string(content[idx[4]:idx[5]])
-		if !headerNameSuspicious(name) {
+		fields, _ := parseApacheDirectiveFields(line.text)
+		action := 1
+		if len(fields) > 1 && (strings.EqualFold(fields[1], "always") || strings.EqualFold(fields[1], "onsuccess")) {
+			action = 2
+		}
+		if len(fields) < action+2 || !headerNameSuspicious(fields[action+1]) {
 			continue
 		}
-		out = append(out, htaccessMatch{
-			Range:   lineRange(content, idx[0], idx[1]),
-			Excerpt: trimExcerpt(content, idx[0], idx[1]),
-		})
+		switch strings.ToLower(fields[action]) {
+		case "set", "add", "append", "merge", "setifempty":
+			out = append(out, logicalLineMatch(line, strings.Join(fields[:action+2], " ")))
+		}
 	}
 	return out
 }
@@ -1957,64 +2030,32 @@ func splitAlnumTokens(s string) []string {
 // must not be flagged. Spam-TLD targets and IP-address targets are
 // always flagged regardless of any brand match.
 func detectErrorDocumentHijack(content []byte, path string) []htaccessMatch {
-	idxs := reErrorDocument.FindAllSubmatchIndex(content, -1)
 	var out []htaccessMatch
-	for _, idx := range idxs {
-		if len(idx) < 4 {
+	for _, line := range htaccessLogicalByteLines(content) {
+		if htaccessDirectiveName(line.text) != "errordocument" {
 			continue
 		}
-		target := string(content[idx[2]:idx[3]])
-		hosts := redirectHosts(target)
+		// Apache reads only the scheme here before it expands the target, and
+		// shows any other text as the page.
+		args := apacheArguments(line.text)
+		if len(args) < 3 || !reHTTPScheme.MatchString(args[2]) || !reRedirectScheme.MatchString(dropBackslashes(args[2])) {
+			continue
+		}
+		hosts := redirectHosts(args[2])
 		// Spam TLDs and IP-address targets always fire. Both are
 		// signals of compromise even when the path-share heuristic
 		// would otherwise consider the host same-brand.
-		if slices.ContainsFunc(hosts, func(host string) bool { return hostOnSpamTLD(host) || isIPv4(host) }) {
-			out = append(out, htaccessMatch{
-				Range:   lineRange(content, idx[0], idx[1]),
-				Excerpt: trimExcerpt(content, idx[0], idx[1]),
-			})
-			continue
-		}
+		alwaysFires := slices.ContainsFunc(hosts, func(host string) bool { return hostOnSpamTLD(host) || isIPv4(host) })
 		// Same-brand check only when we have a path to compare
 		// against. Detector is sometimes called with an empty path
 		// (unit tests of the regex alone); fail-closed.
 		otherBrand := func(host string) bool { return !errorDocumentHostIsSameBrand(path, host) }
-		if path != "" && len(hosts) > 0 && !slices.ContainsFunc(hosts, otherBrand) {
+		if !alwaysFires && path != "" && len(hosts) > 0 && !slices.ContainsFunc(hosts, otherBrand) {
 			continue
 		}
-		out = append(out, htaccessMatch{
-			Range:   lineRange(content, idx[0], idx[1]),
-			Excerpt: trimExcerpt(content, idx[0], idx[1]),
-		})
+		out = append(out, logicalLineMatch(line, strings.Join(args[:3], " ")))
 	}
 	return out
-}
-
-// lineRange computes a range covering the full line(s) that contain
-// [start, end]. Line boundaries are at '\n'; the returned end is
-// the position of the trailing '\n' (exclusive) or len(content) if
-// the match is at EOF without a trailing newline.
-func lineRange(content []byte, start, end int) htaccessByteRange {
-	if start < 0 {
-		start = 0
-	}
-	if end > len(content) {
-		end = len(content)
-	}
-	for start > 0 && content[start-1] != '\n' {
-		start--
-	}
-	for end < len(content) && content[end] != '\n' {
-		end++
-	}
-	return htaccessByteRange{Start: start, End: end}
-}
-
-// blockRange covers the whole block including the opening and
-// closing directive lines. Same line-snapping rules as lineRange.
-func blockRange(content []byte, start, end int) htaccessByteRange {
-	r := lineRange(content, start, end)
-	return r
 }
 
 // trimExcerpt returns up to ~200 bytes of the matched content,

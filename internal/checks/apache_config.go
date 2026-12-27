@@ -427,6 +427,20 @@ func parseApacheDirectiveFields(line string) ([]string, bool) {
 	}
 }
 
+// apacheArguments splits a directive line or container argument. httpd takes
+// an unterminated quoted argument up to the end of the text.
+func apacheArguments(text string) []string {
+	fields, complete := parseApacheDirectiveFields(text)
+	if !complete {
+		for _, quote := range []string{`"`, "'"} {
+			if parts, ok := parseApacheDirectiveFields(text + quote); ok {
+				return parts
+			}
+		}
+	}
+	return fields
+}
+
 type apacheParsedContainerTag struct {
 	name    string
 	label   string

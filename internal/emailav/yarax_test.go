@@ -275,3 +275,29 @@ func (b *dyingBackend) RuleCount() int {
 	}
 	return 1
 }
+
+type compileFailBackend struct {
+	fakeBackend
+	compileErr string
+}
+
+func (b *compileFailBackend) CompileError() string { return b.compileErr }
+
+// No rules is a choice, rules that do not compile are a fault.
+func TestYaraXScannerIdleOnlyWithoutRules(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		backend yara.Backend
+		want    bool
+	}{
+		{"nil backend", nil, true},
+		{"no rules", &fakeBackend{}, true},
+		{"rules loaded", &fakeBackend{ruleCount: 1}, false},
+		{"worker without rules", &compileFailBackend{}, true},
+		{"rules do not compile", &compileFailBackend{compileErr: "syntax error"}, false},
+	} {
+		if got := NewYaraXScanner(tt.backend).Idle(); got != tt.want {
+			t.Errorf("%s: Idle() = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

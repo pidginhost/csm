@@ -216,17 +216,16 @@ func (s *funcLevelScanner) scanClassDefinition(class *js.ClassDecl) {
 	}
 }
 
-// registerAssignment records a callback assigned to a DOM keyboard on-property or
-// to a static onopen/onmessage socket property.
+// registerAssignment records a callback assigned to an event on-property.
 func (s *funcLevelScanner) registerAssignment(e *js.BinaryExpr) {
-	name, _, ok := memberAccess(e.X)
+	name, ok := assignedPropName(e.X)
 	if !ok {
 		return
 	}
 	switch {
 	case isDOMHandlerProp(name):
 		s.addRoots(e.Y, true, 1)
-	case isSocketCallbackProp(name):
+	case isEventProp(name):
 		s.addRoots(e.Y, false, 1)
 	}
 }
@@ -243,7 +242,12 @@ func (s *funcLevelScanner) registerCall(call *js.CallExpr) {
 	// A direct call to a same-file function makes that function reachable, so its
 	// own registrations count.
 	provided := definiteArgCount(call.Args.List)
-	for _, fn := range resolveFuncValues(ungroupExpr(call.X), s.a.funcs) {
+	fns := resolveFuncValues(ungroupExpr(call.X), s.a.funcs)
+	s.a.budget.work += len(fns)
+	if !s.a.alive() {
+		return
+	}
+	for _, fn := range fns {
 		s.calls = append(s.calls, reachableCall{fn: fn, provided: provided})
 	}
 }
@@ -261,7 +265,12 @@ func definiteArgCount(args []js.Arg) int {
 // each as a root. keyHandler marks whether the first parameter is a keystroke
 // event.
 func (s *funcLevelScanner) addRoots(expr js.IExpr, keyHandler bool, argCount int) {
-	for _, fn := range resolveFuncValues(expr, s.a.funcs) {
+	fns := resolveFuncValues(expr, s.a.funcs)
+	s.a.budget.work += len(fns)
+	if !s.a.alive() {
+		return
+	}
+	for _, fn := range fns {
 		if fn.generator {
 			continue
 		}
@@ -273,16 +282,12 @@ func (s *funcLevelScanner) addRoots(expr js.IExpr, keyHandler bool, argCount int
 	}
 }
 
-// isSocketCallbackProp reports whether a property assignment installs a socket
-// event callback. Receiver provenance is refined later; here it only widens the
-// reachable set, and findings still require a keystroke to reach a sink.
-func isSocketCallbackProp(name string) bool {
-	switch name {
-	case "onopen", "onmessage":
-		return true
-	default:
-		return false
-	}
+// isEventProp reports whether a property assignment can install an event
+// callback, such as onload, onclick or a socket's onopen. The receiver is not
+// checked: this only widens the reachable set, and findings still require a
+// keystroke to reach a sink.
+func isEventProp(name string) bool {
+	return len(name) > 2 && name[:2] == "on" && name[2] >= 'a' && name[2] <= 'z'
 }
 
 // scheduledCallback returns the function scheduled by a timer or microtask
@@ -329,11 +334,12 @@ func isScheduledCallbackName(name string) bool {
 	}
 }
 
-// sharedState projects a state onto its file-scope portion: the shared variables
-// plus the heap reachable from them. This is the may-state that callbacks publish
+// sharedState projects a state onto its shared portion: the file-scope and
+// captured variables plus the heap reachable from them. This is the may-state that callbacks publish
 // to and consume from one another.
 func (a *analysis) sharedState(src *state) *state {
-	out := newState()
+	out := a.newState()
+	*out.work += len(src.env)
 	var roots []value
 	for cv, v := range src.env {
 		if a.isShared(cv) {
@@ -349,6 +355,7 @@ func (a *analysis) sharedState(src *state) *state {
 // and returns the updated may-state.
 func (a *analysis) publishShared(global, src *state) *state {
 	out := global.clone()
+	*out.work += len(out.env) + len(src.env)
 	var roots []value
 	for cv, v := range out.env {
 		if !a.isShared(cv) {
@@ -369,6 +376,7 @@ func (a *analysis) publishShared(global, src *state) *state {
 			continue
 		}
 		if ex, ok := out.env[cv]; ok {
+			*out.work += ex.size() + v.size()
 			merged := mergeValue(ex, v)
 			if storable(merged) {
 				out.setEnv(cv, merged)
@@ -411,6 +419,7 @@ func mergeReachableHeap(src, dst *state, roots []value) {
 		}
 		if ex, ok := dst.heap[id]; ok {
 			if ex != o {
+				*dst.work += ex.size() + o.size()
 				dst.installObject(id, mergeObject(ex, o))
 			}
 		} else {
@@ -444,6 +453,7 @@ func reachableAllocs(st *state, roots []value) []allocID {
 		if o == nil {
 			continue
 		}
+		*st.work += o.size()
 		for _, fv := range o.fields {
 			push(fv)
 		}
@@ -513,27 +523,31 @@ func (a *analysis) analyzeCallee(fn *funcInfo, args []value, st *state) value {
 	a.callDepth = 1
 	a.inProgress[fn] = true
 	a.retStack = append(a.retStack, value{})
-	a.returnExits = append(a.returnExits, nil)
+	a.flowExits = append(a.flowExits, nil)
+	a.clearFunctionLocals(fn, sub)
 	a.bindParams(fn.params, args, sub)
 
 	sub = a.analyzeBlock(fn.body, sub)
 
-	exits := a.popReturnExits(sub)
+	exits := a.popFlowExits(sub)
 	a.retStack = a.retStack[:len(a.retStack)-1]
 	var ret value
 	haveRet := false
 	for i := range exits {
-		var exitRet value
-		if exits[i].returned {
-			exitRet = exits[i].ret
+		if exits[i].kind == js.ThrowToken {
+			continue
 		}
-		ret, haveRet = mergePresentValue(ret, haveRet, exitRet), true
+		a.budget.work += ret.size() + exits[i].result.size()
+		if !a.alive() {
+			break
+		}
+		ret, haveRet = mergePresentValue(ret, haveRet, exits[i].result), true
 	}
 
 	// The callee shares the caller's heap identities, so its object mutations and
 	// outer-variable writes flow back by unioning its exit state. Invocation-local
 	// bindings are removed so they cannot seed a later call.
-	effects := mergeExitStates(exits)
+	effects := a.mergeExitStates(exits)
 	if fn.async && len(a.suspensions) > suspensionStart {
 		// The complete exit state is callback-published because the continuation
 		// can run later. A second pass stops each path at its first await and keeps
@@ -554,21 +568,22 @@ func (a *analysis) analyzeAsyncPrefix(fn *funcInfo, args []value, caller *state)
 	previousStop := a.stopAtAwait
 	a.stopAtAwait = true
 	a.retStack = append(a.retStack, value{})
-	a.returnExits = append(a.returnExits, nil)
+	a.flowExits = append(a.flowExits, nil)
+	a.clearFunctionLocals(fn, sub)
 	a.bindParams(fn.params, args, sub)
 	sub = a.analyzeBlock(fn.body, sub)
-	exits := a.popReturnExits(sub)
+	exits := a.popFlowExits(sub)
 	a.retStack = a.retStack[:len(a.retStack)-1]
 	a.stopAtAwait = previousStop
-	return mergeExitStates(exits)
+	return a.mergeExitStates(exits)
 }
 
-func mergeExitStates(exits []functionExit) *state {
+func (a *analysis) mergeExitStates(exits []flowExit) *state {
 	if len(exits) == 0 {
-		return newState()
+		return a.newState()
 	}
 	out := exits[0].state.clone()
-	for i := 1; i < len(exits); i++ {
+	for i := 1; i < len(exits) && a.alive(); i++ {
 		out = mergeState(out, exits[i].state)
 	}
 	return out
@@ -582,12 +597,22 @@ func (a *analysis) removeFunctionLocals(fn *funcInfo, st *state) {
 	}
 }
 
-func (a *analysis) functionLocals(fn *funcInfo) map[*js.Var]bool {
-	if locals, ok := a.localCache[fn.body]; ok {
-		return locals
+// clearFunctionLocals starts an invocation with its own bindings. A captured
+// variable stays in the state after a call, but a later call does not see it.
+func (a *analysis) clearFunctionLocals(fn *funcInfo, st *state) {
+	for cv := range a.functionLocals(fn) {
+		st.delEnv(cv)
 	}
-	locals := collectFunctionLocals(fn.body)
-	a.localCache[fn.body] = locals
+}
+
+func (a *analysis) functionLocals(fn *funcInfo) map[*js.Var]bool {
+	locals, ok := a.localCache[fn.body]
+	if !ok {
+		locals = collectFunctionLocals(fn.body)
+		a.localCache[fn.body] = locals
+	}
+	// Every caller visits all of them.
+	a.budget.work += len(locals)
 	return locals
 }
 
@@ -629,6 +654,11 @@ func (a *analysis) bindParams(params js.Params, args []value, st *state) {
 }
 
 func (a *analysis) bindParamPattern(binding js.IBinding, arg value, st *state) {
+	// A nested default explores both the supplied and defaulted bindings.
+	a.budget.work++
+	if !a.alive() {
+		return
+	}
 	switch b := binding.(type) {
 	case *js.Var:
 		a.bindVar(st, canonicalVar(b), arg)
@@ -737,7 +767,7 @@ func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int,
 func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded map[string]bool, st *state) {
 	fresh := &object{}
 	if len(arg.scalar) != 0 {
-		fresh.writeWild(value{scalar: arg.scalar}, false)
+		a.writeWild(fresh, value{scalar: arg.scalar}, false)
 	}
 	for ref := range arg.allocs {
 		o := st.heap[ref.id]
@@ -754,7 +784,7 @@ func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded 
 			fresh.weakElem(applyRefDepth(o.elem, ref), false)
 		}
 		if o.wildMay {
-			fresh.writeWild(applyRefDepth(o.wild, ref), false)
+			a.writeWild(fresh, applyRefDepth(o.wild, ref), false)
 		}
 	}
 	a.bindRestObject(binding, fresh, st)

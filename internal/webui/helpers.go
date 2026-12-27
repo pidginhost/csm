@@ -246,9 +246,10 @@ func parseAllowIP(s string) (net.IP, error) {
 	return ip, nil
 }
 
-// parseRecordedIP accepts any address CSM can record as an attack source:
-// the routable ones parseAndValidateIP accepts plus private addresses, which
-// internal hosts missing from infra_ips get recorded under.
+// parseRecordedIP accepts any address CSM can record as an attack source or
+// list in the firewall: the routable ones parseAndValidateIP accepts plus
+// private addresses, which internal hosts missing from infra_ips get recorded
+// under. Actions that only release an address use it.
 func parseRecordedIP(s string) (net.IP, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {

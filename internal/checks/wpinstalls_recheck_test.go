@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
@@ -79,14 +80,15 @@ func TestFixPaths_LocateNestedInstall(t *testing.T) {
 
 // The automatic responder resolves credentials by database name; a nested
 // install's database was invisible to it.
-func TestFindCredsForDB_LocatesNestedInstall(t *testing.T) {
+func TestDBFindingSites_LocatesNestedInstall(t *testing.T) {
 	const wpConfig = "/home/alice/public_html/blog/wp-config.php"
 	old := osFS
 	osFS = nestedInstallFS(t, wpConfig, nestedWPConfigBody)
 	t.Cleanup(func() { osFS = old })
 
-	if creds := findCredsForDB("alice_blog"); creds.dbName != "alice_blog" {
-		t.Errorf("findCredsForDB dbName = %q, want alice_blog", creds.dbName)
+	f := alert.Finding{Message: "WordPress siteurl contains malicious code (account: alice)"}
+	if sites := dbFindingSites(f, "alice_blog"); len(sites) != 1 || sites[0].dbName != "alice_blog" {
+		t.Errorf("sites = %+v, want alice_blog", sites)
 	}
 }
 

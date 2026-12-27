@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/net/idna"
 )
@@ -99,13 +100,20 @@ type Headers struct {
 	Incomplete   bool
 	EnvelopeUser string
 	EnvelopeUID  int
-	From         string
-	ReplyTo      string
-	Subject      string
-	XPHPScript   string
-	XMailer      string
-	UserAgent    string
-	MessageID    string
+	// ReceivedAt is when Exim accepted the message. It survives a rewrite of
+	// the file; zero when the line is absent or malformed.
+	ReceivedAt time.Time
+	From       string
+	ReplyTo    string
+	Subject    string
+	XPHPScript string // the first one; see RepeatedPHPScript
+	// RepeatedPHPScript means more than one X-PHP-Script header. Nothing
+	// tells the one PHP wrote from one the script added.
+	RepeatedPHPScript bool
+
+	XMailer   string
+	UserAgent string
+	MessageID string
 	// Recipients holds the envelope recipient addresses when the Exim -H
 	// recipient block can be unambiguously located; empty when the block is
 	// absent or its shape cannot be validated. Consumers that gate on
@@ -177,6 +185,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	inHeaders := false
 	var preamble []string
 	var current *string
+	scriptSeen := false
 	var valueBuf strings.Builder
 	for sc.Scan() {
 		line := sc.Text()
@@ -209,6 +218,14 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 			if current == nil {
 				continue
 			}
+			if current == &h.XPHPScript {
+				if scriptSeen {
+					h.RepeatedPHPScript = true
+					current = nil
+					continue
+				}
+				scriptSeen = true
+			}
 			valueBuf.Reset()
 			value = first
 		}
@@ -239,8 +256,21 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	if !inHeaders {
 		return Headers{}, errors.New("missing header section separator")
 	}
+	h.ReceivedAt = eximReceivedAt(preamble)
 	h.Recipients = extractEximRecipients(preamble)
 	return h, nil
+}
+
+// eximReceivedAt reads "<unix time> <warning count>", the line after the sender.
+func eximReceivedAt(preamble []string) time.Time {
+	if len(preamble) < 2 {
+		return time.Time{}
+	}
+	sec, err := strconv.ParseInt(firstField(preamble[1]), 10, 64)
+	if err != nil || sec <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(sec, 0)
 }
 
 // extractEximRecipients recovers the envelope recipient addresses from the

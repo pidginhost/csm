@@ -81,13 +81,15 @@ func saveNetblockHistory(statePath string, h *netblockHistory) error {
 
 // ForgetNetblockHistory serializes the operator's firewall/database mutation
 // and history removal with auto-block cycles. clear may be nil for history-only
-// cleanup; it must not call another auto-block state operation.
-func ForgetNetblockHistory(statePath, ip string, clear func()) error {
+// cleanup. Return false to keep history when a release was refused.
+// The callback must not call another auto-block state operation.
+func ForgetNetblockHistory(statePath, ip string, clear func() bool) error {
 	work := autoBlockQueues.acquire()
 	defer work.finish()
 	work.progress()
-	if clear != nil {
-		clear()
+	if clear != nil && !clear() {
+		work.complete()
+		return nil
 	}
 	h, err := loadNetblockHistory(statePath)
 	if err == nil {

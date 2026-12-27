@@ -29,6 +29,15 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **Suspend mailbox** | After confirmed credential abuse, restricts logins and outgoing mail on cPanel or disables sign-in on Stalwart. See [Mailbox suspension](#mailbox-suspension). |
 | **Auto-freeze (PHP relay)** | On cPanel, freezes active Exim messages attributed to a high-confidence PHP-relay finding. It has its own dry-run control and rate limit. See [PHP-relay CLI](cli.md#php-relay-mail-abuse-cpanel-only). |
 
+With `clean_database` on, CSM also removes confirmed malicious scripts from WordPress options and ends the sessions that suspicious addresses hold on a hijacked site:
+
+- It matches the account, database and table prefix, and the database server when the finding identifies it. It ends sessions only after confirming the hijack in the current site address.
+- CSM leaves serialized WordPress settings for manual review. Editing the text alone would invalidate the stored string lengths.
+- When the database refuses to end a session, an `auto_response` finding names the users who stay logged in.
+- When CSM cannot read the session list, an `auto_response` finding says that an attacker may still be logged in.
+- When CSM cannot read the option in the finding, an `auto_response` finding says that the script may still be there.
+- When CSM cannot back up or clean the option, or refuses to edit its content, an `auto_response` finding gives the reason. Remove the script by hand.
+
 ## Configuration
 
 ```yaml
@@ -171,7 +180,7 @@ With auto-response, `block_ips` and the firewall enabled, these findings can req
 
 - Successful cPanel, FTP, webmail and PAM login audit events and authenticated File Manager writes never block or challenge directly. An incident made only of these events cannot request a block, even if it kept a higher severity from an older version. Independent attack evidence can still justify a response.
 - `cpanel_multi_ip_login` never triggers a block or challenge. CSM cannot tell the owner's new address from an attacker's. The finding still contributes to incidents and cross-account correlation. Change the account password if the logins were unexpected.
-- `block_cpanel_logins` gates API authentication failures, webmail brute force and realtime FTP authentication failures. The webmail check counts login attempts regardless of outcome. The setting also gates webmail challenge routing because an unanswered challenge can become a block.
+- `block_cpanel_logins` gates API authentication failures, webmail brute force and realtime FTP authentication failures. The webmail check counts only refused logins. The setting also gates webmail challenge routing because an unanswered challenge can become a block.
 - `mail_account_spray` and `smtp_account_spray` report attacks on a mailbox without requesting an IP block. The corresponding subnet findings, `mail_subnet_spray` and `smtp_subnet_spray`, can request a block of the affected IPv4 /24.
 - A distributed HTTP flood rollup does not block. It describes one targeted vhost, not one source IP. The per-IP findings behind it still block normally.
 - `http_asn_crawl` is handled separately, because one finding can carry several CIDRs. Only Critical findings with confirmed PHP worker saturation can tempban those CIDRs, using `auto_response.http_asn_crawl_tempban`. Dry run and the subnet safety guards still apply. While admission runs, a CDN edge always protects its CIDR. A client behind a trusted proxy protects it only if no address in that CIDR connected directly. See [Subnet blocking](#subnet-blocking).
@@ -584,7 +593,7 @@ A quarantine or cleaning attempt ends in one of three ways:
 | Result | When | Counts toward the failure pause |
 |--------|------|-------------------------------|
 | Done | The file was quarantined or cleaned | No |
-| Refused | The file changed or disappeared before the change. This includes a socket swapped in and a parent path replaced after the quarantine copy. For a cleaner, also: it recognizes no injection or declines an unsupported target. | No, but it uses capacity |
+| Refused | The file changed or disappeared before the change. This includes a socket swapped in and a parent path replaced after the quarantine copy. For a cleaner, also: it recognizes no injection, would leave code behind that is malicious or that it cannot judge, or declines an unsupported target. | No, but it uses capacity |
 | Failed | A read, write, backup or durability error | Yes |
 
 A failed PHP cleaner leaves the file and any pre-clean backup for manual review. It does not fall back to whole-file quarantine.
@@ -670,13 +679,19 @@ The [action log](action-log.md) records each attempt as `respond.reapply_hardeni
 
 ### WordPress files
 
-WordPress core, plugin and theme files are cleaned in place, with three exceptions:
+WordPress core, plugin and theme files are cleaned in place, with seven exceptions:
 
 | Case | What CSM does |
 |------|---------------|
 | Cleaning would leave nothing of a file that sends no page output | Quarantines the whole file. A stub would lose the same content, and quarantine keeps it for a restore. |
 | Cleaning would erase the file's page output | Leaves the file untouched for review. |
+| Malicious code the cleaner cannot remove would remain | Leaves the file untouched for review and does not report it as cleaned. One sign of such code is enough. |
+| The last PHP block after a closing tag includes a file by a computed or temporary path, calls a function through a value or a callback, runs a command or writes a file | Leaves the file untouched for review. Appended code goes there, and CSM cannot tell what such code does. |
+| Any PHP block does one of these things when PHP loads the file | Leaves the file untouched for review. CSM follows direct calls between named functions in the file. Plugin main files and theme `functions.php` files that include their parts through a constant or a variable need this review. |
+| The file is larger than about 1 MiB after cleaning | Leaves the file untouched for review, because CSM cannot check all of it. |
 | The WordPress core release, or the wordpress.org plugin release, that the site runs does not ship the file | The file was planted. CSM quarantines it. |
+
+CSM checks that an appended call stands alone before removing it. A blank line or a suspicious string alone does not identify the end of the site's code.
 
 Page output is any text outside PHP code, including short and echo tags.
 

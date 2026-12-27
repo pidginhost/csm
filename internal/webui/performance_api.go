@@ -74,9 +74,6 @@ type perfFindingView struct {
 var (
 	perfCoresOnce  sync.Once
 	perfCoresCache int
-
-	perfUIDMapOnce  sync.Once
-	perfUIDMapCache map[string]string
 )
 
 // cachedCores reads /proc/cpuinfo once and counts "processor\t" lines.
@@ -104,25 +101,22 @@ func cachedCores() int {
 	return perfCoresCache
 }
 
-// cachedUID resolves a UID string to a username via /etc/passwd, cached.
-func cachedUID(uid string) string {
-	perfUIDMapOnce.Do(func() {
-		perfUIDMapCache = make(map[string]string)
-		data, err := os.ReadFile("/etc/passwd")
-		if err != nil {
-			return
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			fields := strings.Split(line, ":")
-			if len(fields) >= 3 {
-				perfUIDMapCache[fields[2]] = fields[0]
-			}
-		}
-	})
-	if name, ok := perfUIDMapCache[uid]; ok {
-		return name
+// passwdNames maps each UID in a passwd file to its user name. It is empty
+// when the file cannot be read.
+func passwdNames(path string) map[string]string {
+	names := make(map[string]string)
+	// #nosec G304 -- constant path from sampleMetrics; tests pass a fixture.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return names
 	}
-	return uid
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Split(line, ":")
+		if len(fields) >= 3 {
+			names[fields[2]] = fields[0]
+		}
+	}
+	return names
 }
 
 // --- Metrics sampler ---
@@ -213,9 +207,11 @@ func mysqlServerRSSMB() *uint64 {
 }
 
 // countPHPWorkers counts the PHP request workers of each user below procRoot.
-func countPHPWorkers(procRoot string) map[string]int {
+// It reads the user names anew: accounts change while the daemon runs.
+func countPHPWorkers(procRoot, passwd string) map[string]int {
 	cmdlinePaths, _ := filepath.Glob(filepath.Join(procRoot, "[0-9]*", "cmdline"))
 	userCounts := make(map[string]int)
+	names := passwdNames(passwd)
 	for _, cmdPath := range cmdlinePaths {
 		// #nosec G304 -- cmdPath from /proc/*/cmdline glob; kernel pseudo-FS.
 		data, err := os.ReadFile(cmdPath)
@@ -241,7 +237,10 @@ func countPHPWorkers(procRoot string) map[string]int {
 		if uid == "" {
 			uid = "unknown"
 		}
-		userCounts[cachedUID(uid)]++
+		if name, ok := names[uid]; ok {
+			uid = name
+		}
+		userCounts[uid]++
 	}
 	return userCounts
 }
@@ -313,7 +312,7 @@ func sampleMetrics() *perfMetrics {
 
 	// PHP processes: scan /proc/*/cmdline for PHP request workers.
 	{
-		userCounts := countPHPWorkers("/proc")
+		userCounts := countPHPWorkers("/proc", "/etc/passwd")
 		for _, count := range userCounts {
 			m.PHPProcs += count
 		}

@@ -34,7 +34,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - Payloads appended to the end of large legitimate PHP files (tail scanning). Realtime PHP checks scan the first and last 32KB. Periodic PHP content analysis scans a larger head window plus the tail.
 - CGI backdoors: Perl, Python, Bash and Ruby scripts in web directories (for example the LEVIATHAN toolkit).
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
-- Phishing pages and credential harvest logs.
+- Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. In a web page, a `<br>` tag also ends a line. Only the first 4KB is read.
 - Phishing kit ZIP archives.
 - PHP carried inside a file served as an image. Finding: `php_in_image_realtime`. See [PHP inside images](#php-inside-images).
 - A PHP file that includes or requires an image, archive or other non-executable file while also reading request input. See [PHP inside images](#php-inside-images).
@@ -46,6 +46,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - File alerts have a 30s cooldown per check and path. It starts when an alert enters the queue, even after a slow scan. Workers skip concurrent duplicates without waiting. Each attempt that finds the queue full counts as one drop. The next match can alert as soon as space is available.
 - Each alert is enriched with process information: PID, command and UID.
 - With automatic quarantine enabled, CSM can quarantine a file on a high-confidence realtime signature match. The match is validated by category, size, entropy and hex/execution checks.
+- A file that matches several YAML rules raises one finding for the strongest match. A Critical rule wins over a High one, and among Critical rules one that allows quarantine wins. The finding lists the other rules under `Also matched`.
 - CSM also quarantines automatically on confirmed PHP request-to-execution flows and executable packed payloads. It uses the stable file version that was inspected.
 
 A Critical `obfuscated_php_realtime`, `webshell_content_realtime` or `php_dropper_realtime` alert also queues the scheduled content analysis of that file, unless the file already had a file response. See [Follow-up analysis after a Critical alert](#follow-up-analysis-after-a-critical-alert).
@@ -69,6 +70,8 @@ The daemon filters delivered file events before it queues them for analysis. It 
 - known webshell names
 - files under `.config` directories
 - images inside hosted trees
+- web pages, zip archives and scripts inside hosted trees
+- files named like a credential harvest log
 - writes needed for self-deleting-file tracking
 
 Other writes are dropped without analysis. In the shared temporary trees (`/tmp`, `/var/tmp`, `/dev/shm`) the decision uses the event descriptor. A descriptor that cannot be inspected is analyzed, not skipped.
@@ -124,7 +127,7 @@ For both placement and sensitive files, a `bpf_unavailable` finding includes the
 
 ### Directories moved in
 
-A directory moved into a watched tree is walked, because its files raised no events of their own. Each file gets the same identity check and analysis as a placed file.
+A directory moved into a watched tree is walked, because its files raised no events of their own. A directory moved outside every watched tree is not. Each file gets the same identity check and analysis as a placed file.
 
 The walk never follows symlinks and runs on its own worker. It waits for analyzer room, so live writes keep priority, and works through a large tree in bounded passes.
 
@@ -307,6 +310,8 @@ CSM tails auth, access, and mail logs in real time. It chooses the exact file pa
 cPanel-only log watchers are not registered on non-cPanel hosts, so you will not see "not found, retrying every 60s" warnings for them on plain Ubuntu or AlmaLinux.
 
 Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections and sending rates start their repeat limits only when queued. If the queue fills, the next qualifying line can raise the alert again.
+
+An SPF or DMARC rejection names the domain in the message's envelope sender. CSM reads it from the failure line, or from the message's arrival line when `log_selector` lacks `sender_on_delivery`. Without either, it raises no finding.
 
 ### Lines written while CSM is down
 
@@ -690,6 +695,7 @@ Daily counts, addresses and recipients cover the preceding 14 UTC days and the c
 - A restart always starts a fresh hourly window.
 - Save failures retain pending history for retry.
 - An unreadable baseline pauses profiling for that mailbox until the store can be read again.
+- A damaged history stays in place and is reported in the daemon log once a day. Other mailboxes still expire on time.
 
 ## Mailbox Compromise Evidence
 
@@ -762,7 +768,7 @@ The incident finding names the script and its target. CSM leaves the script in p
 
 ### Outbound reputation deferrals
 
-When large providers refuse or defer this server's mail because of an address's reputation, the address is an `email_outbound_reputation` finding at most once a day. The finding names the authenticated mailbox that sent most of the refused mail.
+When large providers refuse or defer this server's mail because of an address's reputation, the address is an `email_outbound_reputation` finding at most once a day. Refusals over encrypted and unencrypted connections both count. The finding names the authenticated mailbox that sent most of the refused mail.
 
 A tie or an incomplete count leaves the finding at address level. If another mailbox leads a later burst, its ledger records that evidence even after the daily notice.
 
@@ -1362,9 +1368,13 @@ An ignore on a lowercase `host:/path` ending at the PHP file also covers that fi
 
 ### Startup scan and spool overflow
 
+The spool watcher, the startup walk and the recovery walk read the Exim queue with `split_spool_directory` on (the cPanel default) or off. When Exim creates a queue subdirectory, the watcher also reads the messages already in it.
+
+Exim rewrites the queue file of a message it cannot deliver yet. CSM counts such a message once, at the time Exim received it. When the history fills up, CSM keeps the messages Exim received most recently.
+
 The detector starts a one-shot retrospective scan of `exim_mainlog` at daemon startup, so Path 2b can fire on history already on disk.
 
-`IN_Q_OVERFLOW` triggers a bounded recovery walk of the spool, capped at 1000 files. If more were skipped, an `email_php_relay_overflow_scan_truncated` Critical fires too. Path 2b backstops the missed messages.
+`IN_Q_OVERFLOW` makes CSM watch any new queue subdirectories, then starts a bounded recovery walk of the spool, capped at 1000 files. If more were skipped, an `email_php_relay_overflow_scan_truncated` Critical fires too. Path 2b backstops the missed messages.
 
 ## PAM Brute-Force Listener
 
@@ -1428,7 +1438,7 @@ The alert names a single site only when every counted post can be attributed to 
 
 Each scan reads only the latest lines of each site log. On a very busy site, posts from early in the window may not count.
 
-The same scan counts WordPress login, XML-RPC and user enumeration requests in those lines, older ones included. It raises no alert for an address whose newest such request is already too old for an automatic response.
+The same scan counts WordPress login, XML-RPC and user enumeration requests in those lines, older ones included. Repeated requests for one user of a site count once, because the block editor makes them. It raises no alert for an address whose newest such request is already too old for an automatic response.
 
 Per-IP findings roll up per vhost, so a confirmed scanner that sprays a few probes across many vhosts still feeds the distributed rollup. Full threshold reference and tuning notes are in [Configuration](configuration.md).
 
@@ -1755,6 +1765,8 @@ Queue overflow schedules a directory rescan of files that remain on disk:
 
 - Recovery runs one pass at a time, under a time budget and with a minimum gap between passes.
 - Unfinished directories stay queued and retry even after new drops stop.
+- Recovery skips symbolic links. A write through a link is recovered in the directory of the real file.
+- If a link has replaced the recorded directory or one above it, recovery does not follow it. The directory counts as dropped work in the queue status.
 - Recovery resumes within a directory and retains its original scan window, so deferred files do not age out while waiting.
 
 Kernel notification loss still relies on the next deep scan.
@@ -2034,7 +2046,7 @@ A file missing for 90 seconds triggers a new selection. The old reader stops bef
 
 #### Rotation and truncation
 
-The Postfix/Dovecot file reader polls every two seconds. It reads replacement files from the start and rewinds when the current file shrinks below its read position. Truncation also clears buffered bytes from the previous file contents.
+The Postfix/Dovecot file reader polls every two seconds. It reads a renamed file to its end, then its replacement from the start. It rewinds when the current file shrinks below its read position. Truncation also clears buffered bytes from the previous file contents.
 
 With `copytruncate`, a file that regrows past that position between polls can hide the truncation and lose events. Use rename/create rotation with the log writer reopening its file, or journal input, when that loss is unacceptable.
 
@@ -2163,5 +2175,7 @@ From the newest log alone, doctor says when Stalwart's spam classifier is still 
 The [PHP-relay](#php-relay-mail-abuse-cpanel-only) detector takes the source address and the script label from the `X-PHP-Script` Exim header.
 
 The source address is the final, server-observed address in `X-PHP-Script`. Client-supplied forwarding text cannot replace it. Behind a proxy this is the proxy's address. CSM does not recover a visitor address from untrusted forwarding text. A missing or invalid final address leaves IP attribution empty.
+
+A script can add its own `X-PHP-Script` header. CSM cannot tell which one PHP wrote, so a message with more than one is counted under the label `account:<user>` and has no source address. Freezing and `csm phprelay ignore-script` accept that label.
 
 The script label ends at the first ` for ` separator, which keeps forwarding text out of per-script counts and queue actions. PHP includes `PATH_INFO` in this header without escaping separators. Paths containing a literal ` for ` therefore share the label before that separator. The source address is parsed separately from the header's end.

@@ -1,14 +1,18 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -115,21 +119,28 @@ func getCageFSDisabledUsers(ctx context.Context, mode string) (map[string]bool, 
 	return disabled, err
 }
 
+// hasOpenBasedir reports whether an open_basedir that is in effect keeps the
+// account's PHP out of /. The account can write two of the files, so a value
+// there that lifts the restriction beats one set elsewhere.
 func hasOpenBasedir(user string) bool {
-	// Check .user.ini in public_html
-	userIni := filepath.Join(accountHomeDir(user), "public_html", ".user.ini")
-	if data, err := readLinkedTenantSettings(userIni); err == nil {
-		if strings.Contains(strings.ToLower(string(data)), "open_basedir") {
-			return true
+	restricted := false
+	docRoot := filepath.Join(accountHomeDir(user), "public_html")
+	for name, read := range map[string]func([]byte) (restricted, lifted bool){
+		".user.ini": iniOpenBasedir,
+		".htaccess": htaccessOpenBasedir,
+	} {
+		data, err := readLinkedTenantSettings(filepath.Join(docRoot, name))
+		if err != nil {
+			continue
 		}
+		limits, lifted := read(data)
+		if lifted {
+			return false
+		}
+		restricted = restricted || limits
 	}
-
-	// Check .htaccess for php_value open_basedir
-	htaccess := filepath.Join(accountHomeDir(user), "public_html", ".htaccess")
-	if data, err := readLinkedTenantSettings(htaccess); err == nil {
-		if strings.Contains(strings.ToLower(string(data)), "open_basedir") {
-			return true
-		}
+	if restricted {
+		return true
 	}
 
 	// Check per-user PHP config set via cPanel MultiPHP
@@ -137,13 +148,55 @@ func hasOpenBasedir(user string) bool {
 	for _, confDir := range phpConfDirs {
 		userConf := filepath.Join(confDir, "local.ini")
 		if data, err := osFS.ReadFile(userConf); err == nil {
-			if strings.Contains(string(data), "open_basedir") {
+			if limits, lifted := iniOpenBasedir(data); limits && !lifted {
 				return true
 			}
 		}
 	}
 
 	return false
+}
+
+func iniOpenBasedir(content []byte) (restricted, lifted bool) {
+	// A [PATH=] or [HOST=] section covers only part of the server and stays
+	// open to the end of the file.
+	global := content[:0]
+	for line := range bytes.Lines(content) {
+		if heading := bytes.TrimSpace(line); bytes.HasPrefix(heading, []byte("[")) && phpshield.INISection(heading, "") != "" {
+			break
+		}
+		global = content[:len(global)+len(line)]
+	}
+	for _, directives := range parsePHPIniDirectiveSets(string(global)) {
+		if value, ok := directives["open_basedir"]; ok {
+			off := openBasedirUnrestricted(value)
+			lifted = lifted || off
+			restricted = restricted || !off
+		}
+	}
+	return restricted, lifted
+}
+
+func htaccessOpenBasedir(content []byte) (restricted, lifted bool) {
+	var scopes shieldApacheScopes
+	for _, logical := range htaccessLogicalByteLines(content) {
+		text := strings.TrimSpace(logical.text)
+		if strings.HasPrefix(text, "<") {
+			scopes.consume(text, platform.WSApache)
+			continue
+		}
+		fields, valid := parseApacheDirectiveFields(text)
+		if !valid || len(fields) != 3 || fields[1] != "open_basedir" ||
+			!strings.EqualFold(fields[0], "php_value") && !strings.EqualFold(fields[0], "php_admin_value") {
+			continue
+		}
+		if openBasedirUnrestricted(fields[2]) {
+			lifted = true
+		} else if !scopes.restricted && !scopes.invalid {
+			restricted = true
+		}
+	}
+	return restricted, lifted
 }
 
 // CheckSymlinkAttacks detects symbolic links inside user public_html
@@ -198,13 +251,17 @@ func scanForMaliciousSymlinks(ctx context.Context, dir, user, homeDir string, ma
 		}
 		target = filepath.Clean(target)
 
+		// /proc/<pid>/root is another name for the filesystem root.
+		resolved := filepath.Join("/", procRootPrefix.ReplaceAllString(target, ""))
+
 		// Check if target is outside the user's home
-		if isSymlinkSafe(target, homeDir) {
+		if isSymlinkSafe(resolved, homeDir) {
 			continue
 		}
 
-		// Check if target points to another user's home
-		if _, targetUser, ok := accountRootOf(target); ok {
+		// Check if target points to another user's home. The joined name makes
+		// the home directory itself count as inside the account.
+		if _, targetUser, ok := accountRootOf(filepath.Join(resolved, "x")); ok {
 			if targetUser != user {
 				*findings = append(*findings, alert.Finding{
 					Severity: alert.Critical,
@@ -218,22 +275,36 @@ func scanForMaliciousSymlinks(ctx context.Context, dir, user, homeDir string, ma
 			}
 		}
 
-		// Check if target points to sensitive system files
-		sensitiveTargets := []string{"/etc/shadow", "/etc/passwd", "/root/"}
-		for _, sens := range sensitiveTargets {
-			if strings.HasPrefix(target, sens) {
-				*findings = append(*findings, alert.Finding{
-					Severity: alert.Critical,
-					Check:    "symlink_attack",
-					Message:  fmt.Sprintf("Symlink to sensitive system file: %s -> %s", fullPath, target),
-					Details:  fmt.Sprintf("User: %s", user),
-					FilePath: fullPath,
-					TenantID: user,
-				})
-				break
-			}
+		// Check if target points to sensitive system files, or to a directory
+		// that contains them or the accounts
+		if symlinkTargetSensitive(resolved) {
+			*findings = append(*findings, alert.Finding{
+				Severity: alert.Critical,
+				Check:    "symlink_attack",
+				Message:  fmt.Sprintf("Symlink to sensitive system file: %s -> %s", fullPath, target),
+				Details:  fmt.Sprintf("User: %s", user),
+				FilePath: fullPath,
+				TenantID: user,
+			})
 		}
 	}
+}
+
+var procRootPrefix = regexp.MustCompile(`^(?:/proc/(?:self|thread-self|[0-9]+)(?:/task/[0-9]+)?/root)+(?:/|$)`)
+
+func symlinkTargetSensitive(target string) bool {
+	for _, prefix := range []string{"/etc/shadow", "/etc/passwd", "/root/"} {
+		if strings.HasPrefix(target, prefix) {
+			return true
+		}
+	}
+	parent := strings.TrimSuffix(target, "/") + "/"
+	for _, path := range append([]string{"/etc", "/root"}, AccountHomeRoots()...) {
+		if strings.HasPrefix(filepath.Clean(path)+"/", parent) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSymlinkSafe(target, homeDir string) bool {

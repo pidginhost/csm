@@ -152,6 +152,9 @@ func walkIterable(expr ast.Vertex, kind readContext, read func(ast.Vertex, strin
 		case *ast.ExprBinaryCoalesce:
 			push(e.Left)
 			push(e.Right)
+		case *ast.ExprAssignCoalesce:
+			push(e.Var)
+			work = append(work, input{node: e.Expr, assigned: true})
 		case *ast.ExprTernary:
 			yes := e.IfTrue
 			if yes == nil {

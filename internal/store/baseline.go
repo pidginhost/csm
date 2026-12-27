@@ -140,8 +140,13 @@ func (b *BaselineBatch) RecordExternalScript(site, option, host string) error {
 	return b.stage(externalScriptsBucket, string(externalScriptKey(site, option, host)), time.Now().UTC().Format(time.RFC3339))
 }
 
-func (b *BaselineBatch) FinishExternalScripts(site string) error {
+func (b *BaselineBatch) FinishExternalScripts(site string, allRows bool) error {
 	now := time.Now().UTC().Format(time.RFC3339)
+	if allRows {
+		if err := b.stage(externalScriptsBucket, string(scriptPagesKey(site)), now); err != nil {
+			return err
+		}
+	}
 	if err := b.stage(externalScriptsBucket, string(storedScriptsKey(site)), now); err != nil {
 		return err
 	}

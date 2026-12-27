@@ -39,12 +39,19 @@ func loadSSHLoginFollow(store *state.Store) followState {
 	return decoded.Follow
 }
 
-func saveSSHLoginFollow(store *state.Store, st followState) {
+func saveSSHLoginFollow(store *state.Store, previous, st followState) {
 	b, err := json.Marshal(sshLoginFollow{Follow: st})
 	if err != nil {
 		return
 	}
-	if err := store.SetRawAndSave(sshLoginFollowKey, string(b)); err != nil {
+	sshLoginMu.Lock()
+	if loadSSHLoginFollow(store) != previous {
+		sshLoginMu.Unlock()
+		return
+	}
+	store.SetRaw(sshLoginFollowKey, string(b))
+	sshLoginMu.Unlock()
+	if err := store.Flush(); err != nil {
 		fmt.Fprintf(os.Stderr, "state: error saving SSH login follow state: %v\n", err)
 	}
 }
@@ -53,9 +60,6 @@ func saveSSHLoginFollow(store *state.Store, st followState) {
 // a login is seen however much brute-force noise follows it before the next
 // cycle, and skips logins older than sshLoginLookback (first-run catch-up).
 func checkSSHLoginsFollow(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
-	sshLoginMu.Lock()
-	defer sshLoginMu.Unlock()
-
 	st := loadSSHLoginFollow(store)
 	records, next, _, err := readNewSyslogRecords(authLogPath(), st)
 	if err != nil {
@@ -82,6 +86,11 @@ func checkSSHLoginsFollow(ctx context.Context, cfg *config.Config, store *state.
 			findings = append(findings, f)
 		}
 	}
-	saveSSHLoginFollow(store, next)
+	accept := func() { saveSSHLoginFollow(store, st, next) }
+	if len(findings) > 0 {
+		onScanDelivery(ctx, store, accept)
+	} else if ctx == nil || ctx.Err() == nil {
+		accept()
+	}
 	return findings
 }

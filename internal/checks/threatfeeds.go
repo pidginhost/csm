@@ -35,6 +35,7 @@ type ThreatDB struct {
 	badNets       []*net.IPNet                   // flat CIDR list for Lookup, rebuilt from feedNets
 	feedIPs       map[string]map[string]struct{} // feed name -> IPs, so overlapping feeds retain ownership
 	feedNets      map[string][]*net.IPNet        // feed name -> CIDRs, so a failed feed keeps coverage
+	feedUpdated   map[string]time.Time           // feed name -> last successful download
 	whitelist     map[string]bool                // operator-managed (persisted) IPs to never flag
 	whitelistMeta map[string]*whitelistEntry     // expiry metadata
 	// A partial startup read cannot establish that an address is absent.
@@ -504,13 +505,51 @@ func (db *ThreatDB) TempWhitelist(ip string, ttl time.Duration) {
 	db.addWhitelistEntry(ip, time.Now().Add(ttl))
 }
 
-func (db *ThreatDB) addWhitelistEntry(ip string, expiresAt time.Time) {
+// ApplyThreatChange orders the comparison, durable replacement and local
+// publication with other threat writers. The firewall runs outside this lock.
+func (db *ThreatDB) ApplyThreatChange(sdb *store.DB, ip string, change store.ThreatChange) error {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	if err := sdb.ApplyThreatChange(ip, change); err != nil {
+		return err
+	}
 	db.mu.Lock()
+	defer db.mu.Unlock()
+	if w := change.Whitelist; w != nil {
+		if w.After != nil {
+			db.setWhitelistLocked(ip, *w.After)
+		} else {
+			delete(db.whitelist, ip)
+			delete(db.whitelistMeta, ip)
+		}
+	}
+	delete(db.badIPs, ip)
+	db.forgetTempLocked(ip)
+	if entry := change.Block; entry != nil {
+		db.badIPs[ip] = entry.Reason
+		if !entry.ExpiresAt.IsZero() {
+			db.badIPExpiry[ip] = entry.ExpiresAt
+			db.markOperatorTempLocked(ip, entry.Source == store.ThreatSourceOperator)
+		}
+	} else if !db.whitelist[ip] {
+		db.restoreFeedLocked(ip)
+	}
+	return nil
+}
+
+func (db *ThreatDB) setWhitelistLocked(ip string, expiresAt time.Time) {
 	db.whitelist[ip] = true
 	if db.whitelistMeta == nil {
 		db.whitelistMeta = make(map[string]*whitelistEntry)
 	}
 	db.whitelistMeta[ip] = &whitelistEntry{ExpiresAt: expiresAt}
+}
+
+func (db *ThreatDB) addWhitelistEntry(ip string, expiresAt time.Time) {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	db.mu.Lock()
+	db.setWhitelistLocked(ip, expiresAt)
 	delete(db.badIPs, ip)
 	db.forgetTempLocked(ip)
 	db.mu.Unlock()
@@ -527,9 +566,12 @@ func (db *ThreatDB) addWhitelistEntry(ip string, expiresAt time.Time) {
 // RemoveWhitelist removes an operator-managed whitelist entry. Config-managed
 // entries are replaced only by SetConfigWhitelist.
 func (db *ThreatDB) RemoveWhitelist(ip string) {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
 	db.mu.Lock()
 	delete(db.whitelist, ip)
 	delete(db.whitelistMeta, ip)
+	db.restoreFeedLocked(ip)
 	db.mu.Unlock()
 
 	if sdb := store.Global(); sdb != nil {
@@ -543,6 +585,8 @@ func (db *ThreatDB) RemoveWhitelist(ip string) {
 // PruneExpiredWhitelist removes expired temporary whitelist entries.
 // Called periodically from the daemon heartbeat.
 func (db *ThreatDB) PruneExpiredWhitelist() int {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
 	now := time.Now()
 	pruned := 0
 	db.mu.Lock()
@@ -550,6 +594,7 @@ func (db *ThreatDB) PruneExpiredWhitelist() int {
 		if !entry.ExpiresAt.IsZero() && now.After(entry.ExpiresAt) {
 			delete(db.whitelist, ip)
 			delete(db.whitelistMeta, ip)
+			db.restoreFeedLocked(ip)
 			pruned++
 		}
 	}
@@ -747,6 +792,17 @@ func (db *ThreatDB) feedSourceLocked(ip string) (string, bool) {
 	return "", false
 }
 
+// restoreFeedLocked hands ip back to the feed that lists it once its whitelist
+// entry ends. Evidence recorded meanwhile stays. Caller holds db.mu.
+func (db *ThreatDB) restoreFeedLocked(ip string) {
+	if _, exists := db.badIPs[ip]; exists {
+		return
+	}
+	if feed, ok := db.feedSourceLocked(ip); ok {
+		db.badIPs[ip] = feed
+	}
+}
+
 // WhitelistInfo returns all whitelisted IPs with their expiry info.
 type WhitelistIP struct {
 	IP         string     `json:"ip"`
@@ -935,6 +991,20 @@ func (db *ThreatDB) LastFeedRefresh() time.Time {
 	return db.lastUpdate
 }
 
+// StaleFeeds names each feed whose own last download is too old, with its
+// time. Another feed that still refreshes says nothing about it.
+func (db *ThreatDB) StaleFeeds(now time.Time) []string {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	var stale []string
+	for _, feed := range threatFeeds {
+		if at := db.feedUpdated[feed.name]; feedRefreshStale(at, now) {
+			stale = append(stale, fmt.Sprintf("%s (%s)", feed.name, at.UTC().Format(time.RFC3339)))
+		}
+	}
+	return stale
+}
+
 // FeedsStale returns true if threat feeds have not been updated in over 7 days.
 func (db *ThreatDB) FeedsStale() bool {
 	db.mu.RLock()
@@ -1054,6 +1124,12 @@ func (db *ThreatDB) UpdateFeeds() error {
 	}
 	totalIPs, totalNets := db.rebuildFeedLookup(feedNames)
 	now = time.Now()
+	if db.feedUpdated == nil {
+		db.feedUpdated = make(map[string]time.Time)
+	}
+	for name := range fresh {
+		db.feedUpdated[name] = now
+	}
 	db.lastUpdate = now
 	db.FeedIPCount = totalIPs
 	db.FeedNetCount = totalNets
@@ -1177,6 +1253,7 @@ func (db *ThreatDB) loadFeedCache() {
 	if db.feedIPs == nil {
 		db.feedIPs = make(map[string]map[string]struct{})
 	}
+	db.feedUpdated = make(map[string]time.Time, len(threatFeeds))
 	feedNames := make(map[string]bool, len(threatFeeds))
 	incomplete := false
 	for _, feed := range threatFeeds {
@@ -1185,8 +1262,12 @@ func (db *ThreatDB) loadFeedCache() {
 		db.feedNets[feed.name] = nil
 
 		cachePath := filepath.Join(db.dbPath, feed.name+".txt")
-		_, statErr := osFS.Stat(cachePath)
+		info, statErr := osFS.Stat(cachePath)
 		cacheExists := statErr == nil
+		if cacheExists {
+			// Only a successful download writes the cache file.
+			db.feedUpdated[feed.name] = info.ModTime()
+		}
 		for _, line := range loadLines(cachePath) {
 			// Cache files mix plain IPs and CIDR lines ("/" marks a
 			// CIDR); legacy IP-only files parse the same way.

@@ -17,6 +17,10 @@ type indexEntry struct {
 	At          time.Time
 }
 
+// msgIndexMemoryTTL is how long a message ID stays in memory. A live header
+// file of a message received before that is a rewrite, not new mail.
+const msgIndexMemoryTTL = 4 * time.Hour
+
 // msgIDIndex stores indexEntry per msgID, served from memory.
 // Bounded by maxEntries; overflow drops the oldest entry by acceptance time.
 // Persistence to bbolt is handled by msgIndexPersister (Task C3).
@@ -78,7 +82,7 @@ func (i *msgIDIndex) Len() int {
 }
 
 // SweepMemory drops entries whose At is at or before cutoff.
-// Called by Flow E's 1-min ticker with cutoff = now - 4h.
+// Called by Flow E's 1-min ticker with cutoff = now - msgIndexMemoryTTL.
 func (i *msgIDIndex) SweepMemory(cutoff time.Time) int {
 	i.mu.Lock()
 	defer i.mu.Unlock()

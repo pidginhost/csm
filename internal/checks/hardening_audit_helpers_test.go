@@ -89,7 +89,7 @@ func TestParseCpanelConfigMissing(t *testing.T) {
 
 func TestEvaluateDistroEOLCentOS(t *testing.T) {
 	info := platform.Info{OS: platform.OSCentOS, OSVersion: "8.5"}
-	results := evaluateDistroEOL(info, "CentOS Linux release 8.5")
+	results := evaluateDistroEOL(info, "CentOS Linux release 8.5", distroTestNow)
 	if len(results) != 1 || results[0].Status != "fail" {
 		t.Errorf("CentOS should always fail EOL: %+v", results)
 	}
@@ -97,7 +97,7 @@ func TestEvaluateDistroEOLCentOS(t *testing.T) {
 
 func TestEvaluateDistroEOLUbuntuCurrent(t *testing.T) {
 	info := platform.Info{OS: platform.OSUbuntu, OSVersion: "24.04"}
-	results := evaluateDistroEOL(info, "Ubuntu 24.04 LTS")
+	results := evaluateDistroEOL(info, "Ubuntu 24.04 LTS", distroTestNow)
 	if len(results) != 1 || results[0].Status != "pass" {
 		t.Errorf("Ubuntu 24.04 should pass: %+v", results)
 	}
@@ -105,7 +105,7 @@ func TestEvaluateDistroEOLUbuntuCurrent(t *testing.T) {
 
 func TestEvaluateDistroEOLUbuntuOld(t *testing.T) {
 	info := platform.Info{OS: platform.OSUbuntu, OSVersion: "18.04"}
-	results := evaluateDistroEOL(info, "Ubuntu 18.04 LTS")
+	results := evaluateDistroEOL(info, "Ubuntu 18.04 LTS", distroTestNow)
 	if len(results) != 1 || results[0].Status != "fail" {
 		t.Errorf("Ubuntu 18.04 should fail: %+v", results)
 	}
@@ -113,7 +113,7 @@ func TestEvaluateDistroEOLUbuntuOld(t *testing.T) {
 
 func TestEvaluateDistroEOLUnknownOS(t *testing.T) {
 	info := platform.Info{OS: platform.OSUnknown, OSVersion: ""}
-	results := evaluateDistroEOL(info, "")
+	results := evaluateDistroEOL(info, "", distroTestNow)
 	if len(results) != 1 || results[0].Status != "warn" {
 		t.Errorf("unknown OS should warn: %+v", results)
 	}
@@ -121,7 +121,7 @@ func TestEvaluateDistroEOLUnknownOS(t *testing.T) {
 
 func TestEvaluateDistroEOLAlmaCurrent(t *testing.T) {
 	info := platform.Info{OS: platform.OSAlma, OSVersion: "9.3"}
-	results := evaluateDistroEOL(info, "AlmaLinux 9.3")
+	results := evaluateDistroEOL(info, "AlmaLinux 9.3", distroTestNow)
 	if len(results) != 1 || results[0].Status != "pass" {
 		t.Errorf("Alma 9 should pass: %+v", results)
 	}

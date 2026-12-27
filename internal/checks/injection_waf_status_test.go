@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +106,61 @@ func TestCheckWAFStatusDetectionOnlyEmitsHigh(t *testing.T) {
 	}
 	if !hasDetectionOnly {
 		t.Errorf("expected high waf_detection_only finding, got: %+v", findings)
+	}
+}
+
+func TestCheckWAFStatusEngineOffEmitsCritical(t *testing.T) {
+	for _, mode := range []string{"Off", "DetectionOnly", "On"} {
+		t.Run(mode, func(t *testing.T) {
+			platform.ResetForTest()
+			t.Cleanup(platform.ResetForTest)
+			platform.SetOverrides(platform.Overrides{
+				Panel:           ptrPanel(platform.PanelNone),
+				WebServer:       ptrWebServer(platform.WSApache),
+				ApacheConfigDir: "/etc/apache2",
+			})
+			files := map[string]string{
+				"/etc/apache2/apache2.conf":         "LoadModule security2_module modules/mod_security2.so\n",
+				"/etc/modsecurity/modsecurity.conf": "SecRuleEngine " + mode + "\n",
+			}
+			withMockOS(t, &mockOS{
+				open: func(name string) (*os.File, error) {
+					body, ok := files[name]
+					if !ok {
+						return nil, os.ErrNotExist
+					}
+					tmp := filepath.Join(t.TempDir(), "conf")
+					if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
+						return nil, err
+					}
+					return os.Open(tmp)
+				},
+				readFile: func(name string) ([]byte, error) {
+					if body, ok := files[name]; ok {
+						return []byte(body), nil
+					}
+					return nil, os.ErrNotExist
+				},
+			})
+			withMockCmd(t, &mockCmd{})
+
+			var got []string
+			for _, f := range CheckWAFStatus(context.Background(), &config.Config{}, nil) {
+				if f.Check == "waf_status" {
+					if f.Severity != alert.Critical {
+						t.Errorf("severity = %v, want Critical", f.Severity)
+					}
+					got = append(got, f.Message)
+				}
+			}
+			var want []string
+			if mode == "Off" {
+				want = []string{"ModSecurity is switched off for the whole server"}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("waf_status findings = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

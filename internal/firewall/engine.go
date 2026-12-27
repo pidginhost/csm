@@ -119,6 +119,10 @@ type Engine struct {
 	setCFWhitelist  *nftables.Set // IPv4
 	setCFWhitelist6 *nftables.Set // IPv6
 
+	// cloudflare4 and cloudflare6 are the ranges createSets puts back when
+	// Apply rebuilds the table. Guarded by mu.
+	cloudflare4, cloudflare6 []string
+
 	// DoS-exempt ranges (interval sets for CIDR matching).
 	// Sources in these sets bypass per-IP rate-limit / conn-limit / port-flood
 	// rules. setDOSExempt6 is nil when IPv6 is disabled.
@@ -182,6 +186,11 @@ type Engine struct {
 	expiryDue   expiryDeadline
 	expiryClock func() time.Time
 	expiryScans uint64
+
+	// expiredRows holds the allow and range rows expiry dropped from
+	// stateCache. Their kernel elements have no timeout, so saveState keeps
+	// the rows on disk until cleanup has removed the elements.
+	expiredRows FirewallState
 
 	// lease is the last reading of the clock that turns absolute expiries
 	// into kernel timeouts (lease_clock_linux.go). leaseClock, when
@@ -932,6 +941,9 @@ func (e *Engine) createSets() error {
 	}
 	if err := e.conn.AddSet(e.setCFWhitelist6, nil); err != nil {
 		return fmt.Errorf("cf_whitelist6 set: %w", err)
+	}
+	if err := e.fillCloudflareSets(e.cloudflare4, e.cloudflare6); err != nil {
+		return err
 	}
 
 	// Country-blocked IPs set (interval for CIDR ranges). The replaced table
@@ -1787,6 +1799,11 @@ func preferLongerLivedAllow(current, candidate AllowedEntry) AllowedEntry {
 	return current
 }
 
+type allowedKey struct {
+	ip     string
+	source string
+}
+
 func normalizeFirewallStateIPs(state *FirewallState) {
 	blockedPos := make(map[string]int, len(state.Blocked))
 	blocked := state.Blocked[:0]
@@ -1809,10 +1826,6 @@ func normalizeFirewallStateIPs(state *FirewallState) {
 	}
 	state.Blocked = blocked
 
-	type allowedKey struct {
-		ip     string
-		source string
-	}
 	allowedPos := make(map[allowedKey]int, len(state.Allowed))
 	allowed := state.Allowed[:0]
 	for _, entry := range state.Allowed {
@@ -3761,21 +3774,22 @@ func (e *Engine) dumpBlockedSetLocked(set *nftables.Set) ([]nftables.SetElement,
 // AllowIP adds an IP to the allowed set and persists it.
 // If the IP is currently blocked, the block is removed first.
 func (e *Engine) AllowIP(ip, reason, source string) error {
-	return e.allowIP(ip, reason, source, 0, "allow")
+	return e.changeAllow(ip, reason, source, 0, "allow", nil)
 }
 
 // TempAllowIP adds a temporary allow with expiry. Uses the same allowed set
 // but tracks expiry in state - CleanExpiredAllows removes them periodically.
 func (e *Engine) TempAllowIP(ip, reason, source string, timeout time.Duration) error {
-	return e.allowIP(ip, reason, source, timeout, "temp_allow")
+	return e.changeAllow(ip, reason, source, timeout, "temp_allow", nil)
 }
 
-func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, action string) (resultErr error) {
+// changeAllow checks an undo and chooses its mutation under the same lock.
+// A temporary allow can lapse while waiting for the lock or the kernel.
+func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, action string, undo *allowUndo) (resultErr error) {
 	req := normalizeActionRequest(ActionRequest{Operation: action, Target: ip, Reason: reason, TTL: timeout, Source: source})
-	// The threat page owns its whitelist entries independently of ordinary
-	// Web UI allows, but the operator still initiates both actions.
 	actorSource := req.Source
-	if source == SourceWhitelist {
+	// Whitelist entries have their own source but the same operator as a Web UI allow.
+	if source == SourceWhitelist && action != "remove_allow" {
 		actorSource = SourceWebUI
 		req.Actor = string(actionlog.WebUI)
 	}
@@ -3788,10 +3802,33 @@ func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, actio
 		return err
 	}
 	ip = canonical
-	defer func() { e.released(ip, ReleaseOperator, resultErr) }()
+	defer func() {
+		if action != "remove_allow" {
+			e.released(ip, ReleaseOperator, resultErr)
+		}
+	}()
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	var expires time.Time
+	if undo != nil {
+		if err = e.checkAllowUndoLocked(ip, undo.expected); err != nil {
+			return err
+		}
+		if !undo.expiresAt.IsZero() {
+			expires = undo.expiresAt
+			timeout = time.Until(expires)
+			if timeout <= 0 {
+				action, reason, actorSource, timeout = "remove_allow", "", source, 0
+			}
+			req.TTL = timeout
+		}
+	} else if action == "temp_allow" && timeout > 0 {
+		expires = time.Now().Add(timeout)
+	}
+	if action == "remove_allow" {
+		return e.removeAllowIPBySourceLocked(ip, source)
+	}
 
 	blockedSet, blockedKey, _ := e.resolveIPSet(ip, e.setBlocked, e.setBlocked6)
 	allowedSet, allowedKey, err := e.resolveIPSet(ip, e.setAllowed, e.setAllowed6)
@@ -3802,10 +3839,7 @@ func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, actio
 		return fmt.Errorf("allowed set unavailable for %s", ip)
 	}
 
-	entry := AllowedEntry{IP: ip, Reason: reason, Source: req.Source}
-	if action == "temp_allow" && timeout > 0 {
-		entry.ExpiresAt = time.Now().Add(timeout)
-	}
+	entry := AllowedEntry{IP: ip, Reason: reason, Source: req.Source, ExpiresAt: expires}
 
 	priorState := e.loadStateFile()
 	nextState := copyFirewallState(priorState)
@@ -3904,6 +3938,7 @@ func (e *Engine) CleanExpiredAllows() int {
 	for ip := range expiredIPs {
 		removeIPs = append(removeIPs, ip)
 	}
+	e.expiredRows = FirewallState{}
 	if err := e.commitAllowedRemovals(prior, next, removeIPs, ActionRequest{Operation: "temp_allow_expired", Target: "*", Actor: "daemon", Source: SourceSystem}); err != nil {
 		for _, entry := range expired {
 			if e.lifecycle == nil {
@@ -3943,6 +3978,7 @@ func (e *Engine) CleanExpiredSubnets() int {
 		return 0
 	}
 	next.BlockedNet = active
+	e.expiredRows = FirewallState{}
 	if err := e.updateSubnetMutation(prior, next, ActionRequest{Operation: "temp_subnet_expired", Target: "*", Actor: "daemon", Source: SourceSystem}, nil); err != nil {
 		for _, entry := range expired {
 			if e.lifecycle == nil {
@@ -3989,18 +4025,11 @@ func (e *Engine) RemoveAllowIP(ip string) (resultErr error) {
 
 // RemoveAllowIPBySource removes only allow entries from a specific source.
 // The IP is only removed from the nftables set if no other sources remain.
-func (e *Engine) RemoveAllowIPBySource(ip, source string) (resultErr error) {
-	defer func() { e.legacyFirewallFailure("remove_allow", ip, "", source, 0, resultErr) }()
+func (e *Engine) RemoveAllowIPBySource(ip, source string) error {
+	return e.changeAllow(ip, "", source, 0, "remove_allow", nil)
+}
 
-	canonical, err := canonicalFirewallIP(ip)
-	if err != nil {
-		return err
-	}
-	ip = canonical
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
+func (e *Engine) removeAllowIPBySourceLocked(ip, source string) error {
 	prior := e.loadStateFile()
 	next := copyFirewallState(prior)
 	_, ipGone := removeAllowedSourceFromState(&next, ip, source)
@@ -5087,16 +5116,29 @@ func (e *Engine) applyExpiryAtLocked(now time.Time) {
 		return
 	}
 	e.expiryScans++
+	if e.expiryDue.state != s {
+		e.expiredRows = FirewallState{}
+	}
 	changed := false
 	if pruned, dropped := pruneBlocked(s.Blocked, now); dropped {
 		s.Blocked = pruned
 		changed = true
 	}
 	if pruned, dropped := pruneBlockedNet(s.BlockedNet, now); dropped {
+		for _, entry := range s.BlockedNet {
+			if entry.ActionID == "" && !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
+				e.expiredRows.BlockedNet = append(e.expiredRows.BlockedNet, entry)
+			}
+		}
 		s.BlockedNet = pruned
 		changed = true
 	}
 	if pruned, dropped := pruneAllowed(s.Allowed, now); dropped {
+		for _, entry := range s.Allowed {
+			if !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
+				e.expiredRows.Allowed = append(e.expiredRows.Allowed, entry)
+			}
+		}
 		s.Allowed = pruned
 		changed = true
 	}
@@ -5319,9 +5361,44 @@ func (e *Engine) saveState(s *FirewallState) error {
 		return e.stateAsideErr
 	}
 	state := copyFirewallState(*s)
+	e.keepExpiredRowsLocked(&state)
 	e.overlayUnverifiedBlockActionsLocked(&state)
 	normalizeFirewallStateIPs(&state)
 	return e.writeStateLocked(state)
+}
+
+// keepExpiredRowsLocked adds back the expired rows that state neither holds
+// nor replaces. Cleanup clears expiredRows first, as it saves complete rows.
+func (e *Engine) keepExpiredRowsLocked(state *FirewallState) {
+	// Index once per save. Pairwise comparisons parse every address
+	// repeatedly under the engine lock after a large batch expires.
+	if expired := e.expiredRows.Allowed; len(expired) != 0 {
+		seen := make(map[allowedKey]bool, len(state.Allowed)+len(expired))
+		for _, row := range state.Allowed {
+			seen[allowedKey{stateIPKey(row.IP), row.Source}] = true
+		}
+		for _, row := range expired {
+			key := allowedKey{stateIPKey(row.IP), row.Source}
+			if !seen[key] {
+				state.Allowed = append(state.Allowed, row)
+				seen[key] = true
+			}
+		}
+	}
+	if expired := e.expiredRows.BlockedNet; len(expired) != 0 {
+		seen := make(map[string]bool, len(state.BlockedNet)+len(expired))
+		for _, row := range state.BlockedNet {
+			if row.ActionID == "" {
+				seen[row.CIDR] = true
+			}
+		}
+		for _, row := range expired {
+			if !seen[row.CIDR] {
+				state.BlockedNet = append(state.BlockedNet, row)
+				seen[row.CIDR] = true
+			}
+		}
+	}
 }
 
 // writeStateLocked persists a prepared state without merging rows. Callers

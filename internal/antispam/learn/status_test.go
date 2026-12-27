@@ -1,6 +1,7 @@
 package learn
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
@@ -48,6 +49,40 @@ func TestRequestStatusReportsPhases(t *testing.T) {
 	all, err := RequestStatus(f.ledger, nil)
 	if err != nil || len(all) != 1 || all[0].RequestID != pendingID {
 		t.Fatalf("pending list %+v err %v", all, err)
+	}
+}
+
+// Nothing finishes a deferred request: the operator runs the command again
+// under a new ID. It stays readable by its own ID.
+func TestRequestStatusOmitsDeferredFromUnfinished(t *testing.T) {
+	f := newAuditFixture(t)
+	f.add(t, 1, digest('a'), 2, t0, 2002)
+	e := newTestEngine(t, f)
+	snap := f.report("operator sample", digest('a'), digest('a'), 1)
+	// The anchor has an unfinished publication: the request waits.
+	if err := f.ledger.Update(func(tx LedgerTx) error {
+		return tx.PutTarget(Target{Digest: digest('a'), ClusterID: 1, T: 2, Revision: 1, Phase: PhaseRead})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const id, started = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	res, err := e.Operator(context.Background(), OperatorRequest{Action: ActionSpam, RequestID: id, Snapshot: snap, SnapshotSHA: sha(snap)})
+	if err != nil || res.Outcome != ResultDeferred {
+		t.Fatalf("result %+v err %v", res, err)
+	}
+	// A request with no recorded outcome is still unfinished.
+	if err = f.ledger.Update(func(tx LedgerTx) error {
+		return tx.PutOp(OpRecord{RequestID: started, Action: ActionSpam, SnapshotSHA: "s1"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := RequestStatus(f.ledger, nil)
+	if err != nil || len(all) != 1 || all[0].RequestID != started {
+		t.Fatalf("unfinished list %+v err %v", all, err)
+	}
+	one, err := RequestStatus(f.ledger, []string{id})
+	if err != nil || len(one) != 1 || !one[0].Found || one[0].Outcome != ResultDeferred {
+		t.Fatalf("status by ID %+v err %v", one, err)
 	}
 }
 

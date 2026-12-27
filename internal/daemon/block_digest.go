@@ -129,6 +129,11 @@ func (d *Daemon) blockDigestSinks(cfg *config.Config) (func(subject, body string
 			if phpanelSkips(live, p.CSM.Event) {
 				return nil
 			}
+			switch live.Alerts.Webhook.Type {
+			case "discord", "slack":
+				subject, body, _ := strings.Cut(p.Text, "\n")
+				return alert.SendWebhook(live, subject, body)
+			}
 			return blockDigestSendWebhookJSON(live, p)
 		}
 	}

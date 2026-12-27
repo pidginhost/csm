@@ -47,7 +47,7 @@ func TestSpoolRepeatFailureSkipsWorker(t *testing.T) {
 				sw.handleSpoolEvent(bodyEvent(t, dir, msgID))
 			}
 			takeFindings(ch)
-			sw.lastDegradedAt = time.Time{} // the degraded warning is rate-limited
+			sw.lastDegradedAt = nil // the degraded warning is rate-limited
 			responses := captureResponses(t)
 			sw.handleSpoolEvent(bodyEvent(t, dir, msgID))
 			if n := len(ex.recorded()); n != 2 {

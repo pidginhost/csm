@@ -115,13 +115,26 @@ func parseVersion(v string) []int {
 	return out
 }
 
+// comparableVersions parses both versions with missing parts as zero, so 7
+// means 7.0. ok is false when either is a bare word such as "trunk".
+func comparableVersions(installed, available string) (iv, av []int, ok bool) {
+	for _, v := range []string{installed, available} {
+		if _, err := strconv.Atoi(v); err != nil && !strings.Contains(v, ".") {
+			return nil, nil, false
+		}
+	}
+	iv, av = parseVersion(installed), parseVersion(available)
+	size := max(len(iv), len(av), 2)
+	iv = append(iv, make([]int, size-len(iv))...)
+	av = append(av, make([]int, size-len(av))...)
+	return iv, av, true
+}
+
 // compareVersions returns whether there is a major version gap and
 // how many minor versions behind the installed version is.
 func compareVersions(installed, available string) (majorGap bool, minorBehind int) {
-	iv := parseVersion(installed)
-	av := parseVersion(available)
-
-	if len(iv) < 2 || len(av) < 2 {
+	iv, av, ok := comparableVersions(installed, available)
+	if !ok {
 		return false, 0
 	}
 
@@ -148,31 +161,19 @@ func pluginAlertSeverity(installed, available string) string {
 	}
 
 	// Check if there is any difference at all.
-	iv := parseVersion(installed)
-	av := parseVersion(available)
-	if len(iv) < 2 || len(av) < 2 {
+	iv, av, ok := comparableVersions(installed, available)
+	if !ok {
 		return ""
 	}
 
 	// Compare all parsed components to detect if available is actually newer.
 	// If installed >= available at every component, the site is up to date
 	// (or ahead, e.g. custom/premium builds). Only warn when behind.
-	maxLen := len(iv)
-	if len(av) > maxLen {
-		maxLen = len(av)
-	}
-	for i := 0; i < maxLen; i++ {
-		var a, b int
-		if i < len(iv) {
-			a = iv[i]
-		}
-		if i < len(av) {
-			b = av[i]
-		}
-		if b > a {
+	for i := range iv {
+		if av[i] > iv[i] {
 			return "warning" // available is newer at this component
 		}
-		if a > b {
+		if iv[i] > av[i] {
 			return "" // installed is ahead - not outdated
 		}
 	}

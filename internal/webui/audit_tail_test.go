@@ -39,7 +39,7 @@ func auditLines(t *testing.T, n int) []byte {
 func TestAuditTailReadsOnlyTheEnd(t *testing.T) {
 	data := auditLines(t, 50000)
 	r := &countingReaderAt{data: data}
-	got := tailAuditEntries(r, int64(len(data)), 10)
+	got, _ := tailAuditEntries(r, int64(len(data)), 10)
 	if len(got) != 10 || got[0].Details != "entry 49999" || got[9].Details != "entry 49990" {
 		t.Fatalf("got %d entries, first %+v", len(got), got)
 	}
@@ -59,14 +59,14 @@ func TestAuditTailMatchesAFullRead(t *testing.T) {
 	buf.Write(last) // no trailing newline
 	data := buf.Bytes()
 
-	got := tailAuditEntries(&countingReaderAt{data: data}, int64(len(data)), 0)
+	got, _ := tailAuditEntries(&countingReaderAt{data: data}, int64(len(data)), 0)
 	if len(got) != 5 {
 		t.Fatalf("got %d entries, want 5 (bad and blank lines skipped)", len(got))
 	}
 	if got[0].Action != "last" || got[1].Action != "undo_bulk" || len(got[1].Details) != 300*1024 || got[4].Details != "entry 0" {
 		t.Fatalf("order or content wrong: %s, %s, %s", got[0].Action, got[1].Action, got[4].Details)
 	}
-	if two := tailAuditEntries(&countingReaderAt{data: data}, int64(len(data)), 2); len(two) != 2 || two[1].Action != "undo_bulk" {
+	if two, _ := tailAuditEntries(&countingReaderAt{data: data}, int64(len(data)), 2); len(two) != 2 || two[1].Action != "undo_bulk" {
 		t.Fatalf("limit 2 = %+v", two)
 	}
 }
@@ -80,7 +80,7 @@ func TestAuditTailCRLFAndLongLineBoundaries(t *testing.T) {
 		}
 		for _, suffix := range []string{"", "\r\n"} {
 			data := append(append([]byte(nil), line...), []byte("\r\n\r\ninvalid\r\n{\"action\":\"last\"}"+suffix)...)
-			got := tailAuditEntries(bytes.NewReader(data), int64(len(data)), 0)
+			got, _ := tailAuditEntries(bytes.NewReader(data), int64(len(data)), 0)
 			if len(got) != 2 || got[0].Action != "last" || got[1].Details != entry.Details {
 				t.Fatalf("padding=%d suffix=%q: got %d rows", padding, suffix, len(got))
 			}

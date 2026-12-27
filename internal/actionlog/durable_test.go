@@ -334,3 +334,47 @@ func TestWriteDurableBatchConservesPoolRecords(t *testing.T) {
 		assertState(0, 9)
 	})
 }
+
+// A crash or a full disk can leave part of a line at the end of the log. The
+// next record must not become part of it.
+func TestWriteStartsANewLineAfterAPartialRecord(t *testing.T) {
+	const first, partial = `{"v":1,"op":"x","target":"first"}` + "\n", `{"v":1,"op":"x","tar`
+	for name, start := range map[string]string{"empty": "", "complete": first, "partial": first + partial, "only partial": partial} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "actions.jsonl")
+			if err := os.WriteFile(path, []byte(start), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			sink := NewFileSink(func() string { return path }, nil)
+			if err := sink.WriteDurableBatch([]Record{{Target: "a"}, {Target: "b"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := sink.Write(Record{Target: "c"}); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept := start
+			if start != "" && !strings.HasSuffix(start, "\n") {
+				kept += "\n"
+			}
+			added, ok := strings.CutPrefix(string(data), kept)
+			if !ok {
+				t.Fatalf("earlier text changed or joined to a new record:\n%s", data)
+			}
+			var targets []string
+			for line := range strings.Lines(added) {
+				var got Record
+				if err := json.Unmarshal([]byte(line), &got); err != nil {
+					t.Fatalf("unreadable record %q: %v", line, err)
+				}
+				targets = append(targets, got.Target)
+			}
+			if strings.Join(targets, "") != "abc" {
+				t.Fatalf("records = %q", targets)
+			}
+		})
+	}
+}

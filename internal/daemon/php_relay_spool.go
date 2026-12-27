@@ -26,6 +26,7 @@ import (
 // spoolWatcher watches /var/spool/exim/input for new -H files. cPanel hashes
 // msgIDs into 64+ subdirs; the watcher enumerates them at start and watches
 // IN_CREATE on the parent so subdirs that appear later are also picked up.
+// Without split_spool_directory the -H files are in the parent itself.
 //
 // On every IN_CLOSE_WRITE / IN_MOVED_TO whose name ends in "-H", the
 // supplied callback is invoked synchronously with the absolute path. The
@@ -60,7 +61,7 @@ func newSpoolWatcher(root string, onFile func(path string)) (*spoolWatcher, erro
 	if err != nil {
 		return nil, fmt.Errorf("inotify_init1: %w", err)
 	}
-	parentMask := uint32(unix.IN_CREATE | unix.IN_MOVED_TO)
+	parentMask := uint32(unix.IN_CREATE | unix.IN_CLOSE_WRITE | unix.IN_MOVED_TO)
 	parentW, err := unix.InotifyAddWatch(fd, root, parentMask)
 	if err != nil {
 		_ = unix.Close(fd)
@@ -73,22 +74,30 @@ func newSpoolWatcher(root string, onFile func(path string)) (*spoolWatcher, erro
 		parentW: parentW,
 		subDirs: make(map[int]string),
 	}
-	// Enumerate existing subdirs.
-	entries, err := os.ReadDir(root)
-	if err != nil {
+	if err := w.addSubdirs(); err != nil {
 		_ = unix.Close(fd)
-		return nil, fmt.Errorf("readdir %s: %w", root, err)
+		return nil, err
+	}
+	return w, nil
+}
+
+// addSubdirs watches every subdirectory of the spool. A repeated watch
+// returns the descriptor it already has.
+func (w *spoolWatcher) addSubdirs() error {
+	entries, err := os.ReadDir(w.root)
+	if err != nil {
+		return fmt.Errorf("readdir %s: %w", w.root, err)
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		if err := w.addSubdir(filepath.Join(root, e.Name())); err != nil {
+		if err := w.addSubdir(filepath.Join(w.root, e.Name())); err != nil {
 			// Non-fatal -- continue with what we have.
 			continue
 		}
 	}
-	return w, nil
+	return nil
 }
 
 func (w *spoolWatcher) addSubdir(path string) error {
@@ -159,17 +168,32 @@ func (w *spoolWatcher) processEvents(buf []byte) {
 			if w.metrics != nil {
 				w.metrics.InotifyOverflows.Inc()
 			}
+			// The lost events can include a new subdirectory. Watch it before
+			// the recovery lists files, so nothing lands between the two.
+			if err := w.addSubdirs(); err != nil {
+				fmt.Fprintf(os.Stderr, "[%s] php_relay: %v\n", ts(), err)
+			}
 			if w.onOverflow != nil {
 				w.onOverflow()
 			}
 			continue
 		}
 		if int(ev.Wd) == w.parentW {
-			if ev.Mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 && name != "" {
-				full := filepath.Join(w.root, name)
+			if name == "" {
+				continue
+			}
+			full := filepath.Join(w.root, name)
+			if ev.Mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 {
 				if fi, err := os.Stat(full); err == nil && fi.IsDir() {
 					_ = w.addSubdir(full)
+					// Exim may have written here before the watch existed. A file
+					// seen twice is dropped by its message ID.
+					walkSpoolHeaders(full, w.onFile)
+					continue
 				}
+			}
+			if ev.Mask&(unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO) != 0 && strings.HasSuffix(name, "-H") {
+				w.onFile(full)
 			}
 			continue
 		}
@@ -226,19 +250,30 @@ func (p *spoolPipeline) OnFile(path string) {
 // onFileAt parses, signals, updates state, and evaluates a single -H file,
 // attributing the message to event time `at`. Live callers pass time.Now(); the
 // startup walker passes the -H file's ModTime so already-queued mail keeps its
-// real age instead of being compressed into one instant.
+// real age instead of being compressed into one instant. Exim rewrites the file
+// of a message it cannot deliver yet; that must not make old mail new again.
 func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	h, err := emailspool.ParseHeaders(path)
 	if (err != nil || h.Incomplete) && p.eng != nil && p.eng.metrics != nil {
 		p.eng.metrics.SpoolReadErrors.Inc()
 	}
 	// A folded field at the limit does not invalidate later headers.
-	if err != nil || h.XPHPScript == "" {
+	if err != nil || h.XPHPScript == "" && !h.RepeatedPHPScript {
 		return
 	}
 	msgID := msgIDFromPath(path)
 	if msgID == "" {
 		return
+	}
+	// A rewritten message can be absent from the index after a restart,
+	// a capped rebuild or an eviction. Charge it to its original window
+	// while evaluating findings against the current clock.
+	now := at
+	if (p.rebuilding.Load() || p.msgIndex != nil) && !h.ReceivedAt.IsZero() && h.ReceivedAt.Before(at) {
+		at = h.ReceivedAt
+		if !p.rebuilding.Load() && !at.After(now.Add(-msgIndexMemoryTTL)) {
+			return
+		}
 	}
 	if p.msgIndex != nil && p.msgIndex.Has(msgID) {
 		return // queue-runner re-write dedup
@@ -253,13 +288,12 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		return
 	}
 
-	now := at
 	if p.msgIndex != nil {
 		p.msgIndex.Put(msgID, indexEntry{
 			ScriptKey: string(sig.ScriptKey),
 			SourceIP:  sig.SourceIP,
 			CPUser:    h.EnvelopeUser,
-			At:        now,
+			At:        at,
 		})
 	}
 
@@ -267,14 +301,14 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	// Path 2 includes cron-driven mail without an HTTP source IP, so every
 	// script event carries its recipient parse outcome into the script window.
 	state.appendMessage(scriptEvent{
-		At:               now,
+		At:               at,
 		MsgID:            msgID,
 		Subject:          truncateDaemon(h.Subject, phpRelayBreakdownSubjectMax),
 		FromMismatch:     sig.FromMismatch,
 		AdditionalSignal: sig.AdditionalSignal,
 		SourceIP:         sig.SourceIP,
 	}, h.Recipients)
-	state.recordActive(msgID, now)
+	state.recordActive(msgID, at)
 
 	if p.policies == nil || !p.policies.IsProxyIP(sig.SourceIP) {
 		fanoutRecipients := h.Recipients
@@ -283,9 +317,9 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 			// notifications suppress this message's fanout window.
 			fanoutRecipients = nil
 		}
-		p.eng.ips.appendMessage(sig.SourceIP, sig.ScriptKey, now, h.Subject, fanoutRecipients, auth)
+		p.eng.ips.appendMessage(sig.SourceIP, sig.ScriptKey, at, h.Subject, fanoutRecipients, auth)
 	}
-	formEligible := p.recordFormRelay(h, sig, auth, domainErr, msgID, now)
+	formEligible := p.recordFormRelay(h, sig, auth, domainErr, msgID, at)
 
 	if p.rebuilding.Load() {
 		return
@@ -353,8 +387,8 @@ func msgIDFromPath(path string) string {
 	return strings.TrimSuffix(base, "-H")
 }
 
-// runRecoveryScan walks every -H file under spoolRoot/*/, sorts by mtime
-// (oldest first), invokes onFile up to maxFiles. Returns the number scanned
+// runRecoveryScan walks every -H file in the spool, keeps the newest
+// maxFiles and replays those oldest first. Returns the number scanned
 // and whether the cap was hit.
 //
 //nolint:unused // consumed by daemon wiring (Task O2)
@@ -364,35 +398,15 @@ func runRecoveryScan(spoolRoot string, maxFiles int, onFile func(string)) (int, 
 		mod  time.Time
 	}
 	var entries []entry
-	subs, err := os.ReadDir(spoolRoot)
-	if err != nil {
-		return 0, false
-	}
-	for _, sub := range subs {
-		if !sub.IsDir() {
-			continue
+	walkSpoolHeaders(spoolRoot, func(path string) {
+		if fi, err := os.Stat(path); err == nil {
+			entries = append(entries, entry{path: path, mod: fi.ModTime()})
 		}
-		subPath := filepath.Join(spoolRoot, sub.Name())
-		files, err := os.ReadDir(subPath)
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
-			if !strings.HasSuffix(f.Name(), "-H") {
-				continue
-			}
-			full := filepath.Join(subPath, f.Name())
-			fi, err := os.Stat(full)
-			if err != nil {
-				continue
-			}
-			entries = append(entries, entry{path: full, mod: fi.ModTime()})
-		}
-	}
+	})
 	sort.Slice(entries, func(i, j int) bool { return entries[i].mod.Before(entries[j].mod) })
 	truncated := false
 	if len(entries) > maxFiles {
-		entries = entries[:maxFiles]
+		entries = entries[len(entries)-maxFiles:]
 		truncated = true
 	}
 	for _, e := range entries {
@@ -445,36 +459,20 @@ func runStartupSpoolWalker(spoolRoot string, p *spoolPipeline) {
 		mod  time.Time
 	}
 	var entries []walkEntry
-	if subs, err := os.ReadDir(spoolRoot); err == nil {
-		for _, sub := range subs {
-			if !sub.IsDir() {
-				continue
-			}
-			subPath := filepath.Join(spoolRoot, sub.Name())
-			files, ferr := os.ReadDir(subPath)
-			if ferr != nil {
-				continue
-			}
-			for _, f := range files {
-				if !strings.HasSuffix(f.Name(), "-H") {
-					continue
-				}
-				full := filepath.Join(subPath, f.Name())
-				fi, serr := os.Stat(full)
-				if serr != nil {
-					continue
-				}
-				mod := fi.ModTime()
-				if mod.After(now) {
-					mod = now
-				}
-				if mod.Before(cutoff) {
-					continue // skip mail older than any detection window
-				}
-				entries = append(entries, walkEntry{path: full, mod: mod})
-			}
+	walkSpoolHeaders(spoolRoot, func(path string) {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return
 		}
-	}
+		mod := fi.ModTime()
+		if mod.After(now) {
+			mod = now
+		}
+		if mod.Before(cutoff) {
+			return // skip mail older than any detection window
+		}
+		entries = append(entries, walkEntry{path: path, mod: mod})
+	})
 	// Newest first, then cap: keep the most recent (most relevant) messages and
 	// bound startup work on a stuffed queue.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].mod.After(entries[j].mod) })

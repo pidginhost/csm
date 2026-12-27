@@ -51,6 +51,14 @@ The daemon checks ModSecurity rule actions every five minutes using file content
 | `csm scan --report <id> [--json]` | Print the stored report for a completed full-scan job. Exits with status 3 when that scan did not cover everything. |
 | `csm scan --cancel <id> [--json]` | Cancel a running full-scan job. |
 
+### Manual checks and later alerts
+
+A change that `csm check`, `csm check-critical` or `csm check-deep` shows stays new for the scheduled scan, which sends the alert. This covers kernel modules, SSH keys, SSH logins, API tokens, DNS zones, certificates, MySQL superusers, CMS administrators, AF_ALG events, mail forwarders, mail filters and external scripts in WordPress options. Account scans and full scan jobs, from the command line or the web interface, also leave new CMS administrators and external scripts to the scheduled scan. After `csm scan --alert` the scheduled scan can send the alert again. On a new host the first manual check can still record the starting state.
+
+If shutdown interrupts a scan before it can report host changes or SSH logins, the next scan checks them again.
+
+Some deep checks run at an interval, such as the exposed file probe, the performance checks and the mail password audit. A manual check runs them only when they are due, and does not delay the scheduled run. The exposed file probe, the update check and the performance checks also wait out the interval after a manual run before they run by hand again.
+
 ### How a scan finds the account home
 
 An account whose home is on an additional home partition is found through the cPanel account list and its passwd home.
@@ -58,6 +66,8 @@ An account whose home is on an additional home partition is found through the cP
 Passwd home fallback accepts an account-named directory directly under a sibling home volume, such as `/home2`. It rejects symlinked volumes and homes. Arbitrary passwd locations outside this boundary are not used for account scans.
 
 Server-wide scans and scheduled deep checks follow registered accounts when they move between home partitions. On additional partitions, the default deep scan visits each registered home's `public_html`. An unreadable registry or passwd file makes discovery incomplete. Quarantine and restore on these partitions need a write grant. See [further home partitions](custom-account-roots.md#further-home-partitions).
+
+`csm scan` and `csm check` escape control characters and line breaks in file names and other text from an account, so a file name cannot change what the terminal shows.
 
 ### Scans on hosts without a panel
 
@@ -440,6 +450,7 @@ Review logs and store data for older credentials, embedded backups, account name
 
 - It omits runtime lock files, in-progress export staging, and unconfirmed firewall rollback artifacts.
 - It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. A database file it cannot read cleanly is also left out, with a warning on stderr. `csm store export` and support bundles omit them too.
+- It follows a state, `conf.d` or learning directory that is itself a symlink. A symlink inside one of them is left out, with a warning on stderr.
 - It verifies both the control socket and the state lock before reading data.
 
 ### What restore does
@@ -523,7 +534,7 @@ Operator-driven mitigations applied to the host. Run `csm harden` with no argume
 |---------|-------------|
 | `csm harden` | Print the hardening menu for this host. |
 | `csm harden --copy-fail` | Apply the CVE-2026-31431 (Copy Fail) modprobe mitigation: blacklist `algif_aead` + `af_alg`, unload them. Refuses on built-in-AF_ALG kernels. |
-| `csm harden --copy-fail-seccomp` | Apply the CVE-2026-31431 seccomp mitigation: write systemd `RestrictAddressFamilies=~AF_ALG` drop-ins for LiteSpeed, Apache/Nginx, every PHP-FPM pool, cron, and mail units. The right path on built-in-AF_ALG kernels (typical cPanel/CloudLinux 8). |
+| `csm harden --copy-fail-seccomp [--remove]` | Apply the CVE-2026-31431 seccomp mitigation: write systemd `RestrictAddressFamilies=~AF_ALG` drop-ins for LiteSpeed, Apache/Nginx, every PHP-FPM pool, cron, and mail units. The right path on built-in-AF_ALG kernels (typical cPanel/CloudLinux 8). `--remove` takes the drop-ins out again. If a write or removal fails, CSM still tries to restart the running services it already changed. The command reports failed service queries and restarts by name. |
 
 ### Applying fixes from the Web UI
 
@@ -551,7 +562,7 @@ For API callers and the root worker, an omitted or empty `names` list applies th
 
 ### What each fix changes
 
-- SSH `MaxAuthTries 4`, `X11Forwarding no` and `UseDNS no` go into a CSM block at the top of `sshd_config`. The file is checked with `sshd -t` before sshd reloads, and restored if the check fails. The previous file is kept as `sshd_config.csm-bak`.
+- SSH `MaxAuthTries 4`, `X11Forwarding no` and `UseDNS no` go into a CSM block at the top of `sshd_config`. Other lines you added to the block stay as they are. The file is checked with `sshd -t` before sshd reloads, and restored if the check fails. The previous file is kept as `sshd_config.csm-bak`. If either block marker is missing or repeated, or a `Match` line is above or inside the block, the fix fails and changes nothing. Repair or remove the block, then apply again.
 - Kernel settings are set with `sysctl -w` and saved to `/etc/sysctl.d/99-zz-csm-hardening.conf`. A missing drop-in directory stops the fix before kernel settings change.
 - `/tmp` and `/var/tmp` become `1777` owned by root. `/etc/shadow` becomes `0600`, or `0640` when the system shadow group owns it.
 - WHM tweak settings are changed through `whmapi1 set_tweaksetting`, with 200 for max emails per hour. Compilers are restricted to root, and cPanel updates are set to daily.
@@ -630,13 +641,15 @@ CSM audits the host once a day. When a setting you fixed from the Server Hardeni
 |---------|-------------|
 | `csm clean <path> [--preview]` | Clean an infected PHP file, or remove malicious directives from an `.htaccess` under a detected or configured account root, or in a [site found from the web server configuration](custom-account-roots.md#sites-without-an-entry) (backs up original). `--preview` prints the change as a unified diff and writes nothing; oversized or binary previews fail without writing. |
 | `csm db-clean --option <account> <option_name> [--preview]` | Sanitize malicious WordPress option values (e.g. injected `siteurl` / `home`). `--preview` prints the cleaned value as a unified diff. Apply preserves concurrent edits and reports any retained backup. |
-| `csm db-clean --revoke-user <account> <user_id> [--demote] [--preview]` | Revoke or demote a compromised WordPress admin and invalidate their sessions |
+| `csm db-clean --revoke-user <account> <user_id> [--demote] [--preview]` | Revoke or demote a compromised WordPress admin and invalidate their sessions. The preview counts every session stored for the user. |
 | `csm db-clean --delete-spam <account> [--preview]` | Delete published posts whose title or content matches a high-confidence spam keyword. See [Spam post deletion](#spam-post-deletion). |
 | `csm db-clean --drop-object <account> <schema> <type> <name> [--preview]` | Drop a MySQL trigger / event / stored procedure / stored function, after saving its CREATE SQL. Daemon must be stopped. See [Dropping a database object](#dropping-a-database-object). |
 | `csm virtual-patch [--apply]` | Re-scan web roots and preview reversible access-file deny rules as unified diffs. Requires root and manual or auto mode. See [Virtual patch](#virtual-patch). |
 | `csm enable --php-shield` | Enable PHP runtime protection |
 | `csm disable --php-shield` | Disable PHP runtime protection |
 | `csm disable --php-shield-overrides` | Put back the website prepend settings PHP Shield switched off (daemon stopped) |
+
+`csm db-clean` and `csm harden` refuse a word they do not know and change nothing, so a mistyped `--preview` or `--remove` stops the command.
 
 ### Database ownership
 
@@ -646,6 +659,7 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 - Some objects defined by an administrator require administrator access to back up or drop. CSM runs both steps as administrator and stops if the configured server address changes after the login check.
 - The server must check the password. CSM requires direct grants on the database. It refuses overlapping grant patterns, active roles, proxy logins and user names containing a single quote, backslash or `@`.
 - Option cleanup needs SELECT, INSERT and UPDATE. Session revocation needs SELECT and UPDATE. Spam removal needs SELECT and DELETE.
+- `--demote` changes the user's role on the main site and on every site of a WordPress network. If the database holds no role for the user, or refuses a change, the command fails and says that the sessions were revoked.
 - Dropping a trigger needs TRIGGER, dropping an event needs EVENT and dropping a procedure or function needs ALTER ROUTINE.
 - If the password in `wp-config.php` is out of date, correct it there and run the command again.
 
@@ -655,7 +669,7 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 
 ### Dropping a database object
 
-`csm db-clean --drop-object` captures the object's CREATE SQL into the `db_object_backups` bbolt bucket first.
+`csm db-clean --drop-object` captures the object's CREATE SQL into the `db_object_backups` bbolt bucket first. The backup includes the object's SQL mode and, for an event, its time zone. A restore from the Web UI uses both. If CSM cannot use these settings for a restore, it refuses the drop and its preview. Backups made by older versions do not hold them and restore under the server's defaults.
 
 - `<type>` must be `trigger`, `event`, `procedure`, or `function`.
 - `<schema>` must match a database discovered for `<account>`, and pass the [ownership check](#database-ownership).
@@ -748,11 +762,13 @@ Operator controls for the email PHP-relay detector. They talk to the daemon's co
 | Command | Description |
 |---------|-------------|
 | `csm phprelay status` | Print the detector's current state as JSON. Use to confirm the watcher is wired on a fresh install. |
-| `csm phprelay ignore-script <scriptKey> [--for-hours N] [--persist] [--reason ...]` | Suppress every path for a `host:/path` scriptKey. Default TTL 168h (7d). |
+| `csm phprelay ignore-script <scriptKey> [--for-hours N] [--persist] [--reason ...]` | Suppress every path for a `host:/path` scriptKey. Default TTL 168h (7d). `N` must be above zero. |
 | `csm phprelay unignore <scriptKey> [--persist]` | Remove an active ignore. `--persist` also deletes the bbolt row. |
 | `csm phprelay ignore-list` | List all active ignores as JSON: scriptKey, expiresAt, addedBy, reason. |
 | `csm phprelay dry-run on\|off\|reset [--persist]` | Override the auto-freeze dry-run state at runtime. See [Dry-run override](#dry-run-override). |
 | `csm phprelay thaw <msgID>` | Manually thaw a frozen Exim message. |
+
+Flags can come before or after the key or mode.
 
 ### Status output
 

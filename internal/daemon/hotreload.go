@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/integrity"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -218,10 +219,35 @@ func (d *Daemon) reconcileHotReloadables() {
 	// configured whitelist so additions and removals apply at once.
 	d.reconcileReputationWhitelist()
 
+	// The kernel deny policy comes from bpf_enforcement, auto_response and
+	// detection.direct_smtp_egress, all safe fields.
+	d.reconcileBPFEnforcement()
+
 	// auto_response.max_blocks_per_hour sets the admission ceiling.
 	d.reloadAdmission()
 
 	d.refreshTrustedProxyFinding()
+}
+
+// bpfEnforcer is a connection tracker that can deny connections in the kernel.
+type bpfEnforcer interface {
+	reconcileEnforcement()
+	enforcementActive() bool
+}
+
+// adoptBPFEnforcer keeps the started tracker for reloads. A reload during
+// startup found no tracker to update, so the live policy is applied here again.
+func (d *Daemon) adoptBPFEnforcer(tracker bpf.Backend) {
+	if e, ok := tracker.(bpfEnforcer); ok {
+		d.bpfEnforcer.Store(&e)
+		d.reconcileBPFEnforcement()
+	}
+}
+
+func (d *Daemon) reconcileBPFEnforcement() {
+	if e := d.bpfEnforcer.Load(); e != nil {
+		(*e).reconcileEnforcement()
+	}
 }
 
 // applySavedConfig applies a config the web UI has already saved and

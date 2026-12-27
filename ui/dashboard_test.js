@@ -225,3 +225,28 @@ test('a late priority queue failure leaves the newest queue visible', async () =
     assert.ok(!queue.querySelector('.csm-load-error'));
     assert.match(queue.textContent, /alice/);
 });
+
+for (const late of [200, 500]) {
+    test('a late ' + late + ' trend reply for another period is dropped', async () => {
+        let trend;
+        function Chart(canvas, cfg) {
+            Object.assign(this, { data: cfg.data, options: cfg.options, update() {}, destroy() {} });
+            if (canvas.id === 'trend-chart') trend = this;
+        }
+        Chart.defaults = autoObject();
+        const page = dashboard({ globals: { Chart } });
+        await settle();
+        const days = n => items(Array.from({ length: n }, () => ({ date: '2026-11-20', critical: 1, high: 1, warning: 1, total: 3 })));
+        for (const d of [90, 7]) {
+            page.document.querySelector('.trend-period-btn[data-days="' + d + '"]').click();
+            await settle();
+        }
+        page.respond('/api/v1/stats/trend?days=7', 200, days(7));
+        await settle();
+        page.respond('/api/v1/stats/trend?days=90', late, late === 200 ? days(90) : { error: 'timeout' });
+        await settle();
+        assert.equal(page.document.getElementById('trend-title').textContent, '7-Day Trend');
+        assert.equal(trend.data.labels.length, 7);
+        assert.equal(page.document.getElementById('trend-chart').parentElement.querySelector('.csm-load-error'), null);
+    });
+}

@@ -366,9 +366,8 @@ func (d *Daemon) dispatchJournalLine(src journalSource, line maillog.Line) bool 
 			src.producer = checks.ProducerHAProxyRewritten
 		}
 		// Keep replaced and direct addresses in separate counters.
-		source := string(src.producer) + " "
 		src.handler = func(_ string, cfg *config.Config) []alert.Finding {
-			return webLoginFindings(source, client.String(), method, uri, cfg, false)
+			return webLoginFindings(src.producer, client.String(), method, uri, cfg, false)
 		}
 	}
 	return d.dispatchLogLine(src.producer, line, func(msg string, _ alert.Observation, cfg *config.Config) []alert.Finding {

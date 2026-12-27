@@ -51,7 +51,8 @@ func CheckDNSZoneChanges(ctx context.Context, _ *config.Config, store *state.Sto
 	var findings []alert.Finding
 	// A later zone read can outlive the runner. Do not consume a change
 	// until the pass can return its findings.
-	updates := make(map[string]string)
+	type update struct{ previous, next string }
+	updates := make(map[string]update)
 	for _, zone := range zones {
 		if ctx.Err() != nil {
 			return findings
@@ -96,7 +97,7 @@ func CheckDNSZoneChanges(ctx context.Context, _ *config.Config, store *state.Sto
 			cur.Prov = prev.Prov
 		}
 		if value := cur.encode(); value != rawPrev {
-			updates[name] = value
+			updates[name] = update{rawPrev, value}
 		}
 
 		if !exists {
@@ -133,10 +134,8 @@ func CheckDNSZoneChanges(ctx context.Context, _ *config.Config, store *state.Sto
 		})
 	}
 
-	if ctx.Err() == nil {
-		for name, value := range updates {
-			store.SetRaw("_dns_zone:"+name, value)
-		}
+	for name, value := range updates {
+		recordScanReference(ctx, store, "_dns_zone:"+name, value.previous, value.next, len(findings) > 0)
 	}
 	return findings
 }
@@ -782,9 +781,7 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 		}
 	}
 	raw, _ := json.Marshal(done)
-	if ctx.Err() == nil {
-		store.SetRaw(key, string(raw))
-	}
+	recordScanReference(ctx, store, key, prev, string(raw), len(findings) > 0)
 	return findings
 }
 

@@ -67,3 +67,42 @@ test('a failed undo reports the server reason once', async () => {
     assert.equal(shown.length, 1, 'toasts: ' + JSON.stringify(shown));
     assert.match(shown[0], /Undo failed: re-block 203\.0\.113\.5: table busy/);
 });
+
+function toasts(page, type) {
+    return Array.from(page.document.querySelectorAll('#csm-toasts .alert.csm-toast--' + type)).map(t => t.textContent);
+}
+
+async function undoReply(reply) {
+    const page = await undoPage();
+    let reloads = 0, refreshes = 0;
+    page.window.location.reload = () => { reloads++; };
+    page.window.addEventListener('csm:refresh-now', () => { refreshes++; });
+    page.window.CSM.undo.offer({ token: 't1', label: 'Whitelisted 2 IPs' });
+    banner(page).undo.click();
+    page.respond('/api/v1/undo/run', 200, reply);
+    await settle(6);
+    await new Promise(r => setTimeout(r, 700));
+    return { page, reloads: () => reloads, refreshes: () => refreshes };
+}
+
+test('a partial undo names what is left and keeps the message on screen', async () => {
+    const run = await undoReply({ ok: true, count: 1, warnings: ['203.0.113.5: table busy'] });
+    const errors = errorToasts(run.page);
+    assert.equal(errors.length, 1, JSON.stringify(errors));
+    assert.match(errors[0], /203\.0\.113\.5: table busy/);
+    assert.deepEqual(toasts(run.page, 'success'), []);
+    assert.equal(run.reloads(), 0, 'a reload wipes the message');
+    assert.equal(run.refreshes(), 1);
+});
+
+test('an undo that changed nothing is not shown as a success', async () => {
+    const run = await undoReply({ ok: true, count: 0, warnings: [] });
+    assert.deepEqual(toasts(run.page, 'success'), []);
+    assert.equal(toasts(run.page, 'info').length, 1);
+});
+
+test('a full undo reports its count and reloads', async () => {
+    const run = await undoReply({ ok: true, count: 2, warnings: [] });
+    assert.deepEqual(toasts(run.page, 'success'), ['Whitelisted 2 IPs undone (2 items)']);
+    assert.equal(run.reloads(), 1);
+});

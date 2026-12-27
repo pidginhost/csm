@@ -1,11 +1,14 @@
 package checks
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeFS captures filesystem mutations so tests can assert what was
@@ -64,10 +67,8 @@ type systemctlMock struct {
 }
 
 func (s *systemctlMock) handler() func(string, ...string) ([]byte, error) {
-	// Production code routes both `list-unit-files` (existence check) and
-	// `try-restart` through cmdExec.RunAllowNonZero, so this single
-	// handler covers both. `daemon-reload` goes through cmdExec.Run and
-	// is handled by runHandler() below.
+	// `list-unit-files` (existence check) and `try-restart`. runHandler()
+	// below adds `daemon-reload`.
 	return func(name string, args ...string) ([]byte, error) {
 		if name != "systemctl" {
 			return nil, nil
@@ -92,7 +93,7 @@ func (s *systemctlMock) runHandler() func(string, ...string) ([]byte, error) {
 			s.daemonReloads++
 			return nil, nil
 		}
-		return nil, nil
+		return s.handler()(name, args...)
 	}
 }
 
@@ -105,8 +106,7 @@ func TestApplyAFAlgSeccompDropIns_WritesCorrectContent(t *testing.T) {
 		"crond.service":   true,
 	}}
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: sc.handler(),
-		run:             sc.runHandler(),
+		run: sc.runHandler(),
 	})
 
 	written, err := ApplyAFAlgSeccompDropIns()
@@ -151,8 +151,7 @@ func TestApplyAFAlgSeccompDropIns_SkipsAlreadyCovered(t *testing.T) {
 	withMockOS(t, fs.attachToMockOS())
 	sc := &systemctlMock{exists: map[string]bool{"crond.service": true}}
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: sc.handler(),
-		run:             sc.runHandler(),
+		run: sc.runHandler(),
 	})
 
 	written, err := ApplyAFAlgSeccompDropIns()
@@ -181,8 +180,7 @@ func TestApplyAFAlgSeccompDropIns_SkipsUnitsNotInstalled(t *testing.T) {
 	// No units exist in systemctl's view.
 	sc := &systemctlMock{exists: map[string]bool{}}
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: sc.handler(),
-		run:             sc.runHandler(),
+		run: sc.runHandler(),
 	})
 
 	written, err := ApplyAFAlgSeccompDropIns()
@@ -205,8 +203,7 @@ func TestRemoveAFAlgSeccompDropIns_RemovesAllAndRestartsUnits(t *testing.T) {
 		"crond.service":   true,
 	}}
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: sc.handler(),
-		run:             sc.runHandler(),
+		run: sc.runHandler(),
 	})
 
 	removed, err := RemoveAFAlgSeccompDropIns()
@@ -229,8 +226,7 @@ func TestRemoveAFAlgSeccompDropIns_NoOpWhenNothingPresent(t *testing.T) {
 	withMockOS(t, fs.attachToMockOS())
 	sc := &systemctlMock{exists: map[string]bool{}}
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: sc.handler(),
-		run:             sc.runHandler(),
+		run: sc.runHandler(),
 	})
 
 	removed, err := RemoveAFAlgSeccompDropIns()
@@ -255,8 +251,7 @@ func TestSummarizeAFAlgSeccompCoverage_PartitionsCorrectly(t *testing.T) {
 		"crond.service":   true,
 	}}
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: sc.handler(),
-		run:             sc.runHandler(),
+		run: sc.runHandler(),
 	})
 
 	got := SummarizeAFAlgSeccompCoverage()
@@ -283,7 +278,7 @@ func TestApplyAFAlgSeccompDropIns_PropagatesWriteFailure(t *testing.T) {
 		},
 	})
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: (&systemctlMock{exists: map[string]bool{"php-fpm.service": true}}).handler(),
+		run: (&systemctlMock{exists: map[string]bool{"php-fpm.service": true}}).handler(),
 	})
 
 	_, err := ApplyAFAlgSeccompDropIns()
@@ -305,4 +300,160 @@ func sliceEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// A systemctl call that hangs leaves the running services as they were, so
+// neither direction may report success.
+func TestAFAlgSeccompDropInsReportSystemctlTimeouts(t *testing.T) {
+	prev := cmdTimeout
+	cmdTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { cmdTimeout = prev })
+	for _, tc := range []struct {
+		name, hang string
+		restarted  string
+		remains    bool // the drop-ins were not touched
+	}{
+		{"unit query", "list-unit-files crond.service", "", true},
+		{"daemon-reload", "daemon-reload ", "", false},
+		{"one restart", "try-restart crond.service", "exim.service\n", false},
+	} {
+		for _, remove := range []bool{false, true} {
+			if remove && tc.hang == "list-unit-files crond.service" {
+				continue // a removal needs no query
+			}
+			t.Run(fmt.Sprintf("%s/remove=%v", tc.name, remove), func(t *testing.T) {
+				bin := t.TempDir()
+				log := filepath.Join(bin, "restarted")
+				script := `#!/bin/sh
+[ "$1 $2" = "` + tc.hang + `" ] && exec sleep 30
+case "$1 $2" in
+"list-unit-files crond.service"|"list-unit-files exim.service") echo "$2 enabled" ;;
+try-restart*) echo "$2" >>'` + log + `' ;;
+esac
+`
+				if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				fs := newFakeFS()
+				withMockOS(t, fs.attachToMockOS())
+				change := ApplyAFAlgSeccompDropIns
+				if remove {
+					change = RemoveAFAlgSeccompDropIns
+					fs.exists[seccompDropInPath("crond.service")] = true
+					fs.exists[seccompDropInPath("exim.service")] = true
+				}
+				units, err := change()
+				if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("units %v, error = %v, want the timeout", units, err)
+				}
+				if tc.remains && len(fs.exists) != 0 {
+					t.Errorf("drop-ins written before systemd answered: %v", fs.exists)
+				}
+				if got, _ := os.ReadFile(log); string(got) != tc.restarted {
+					t.Errorf("restarted %q, want %q", got, tc.restarted)
+				}
+			})
+		}
+	}
+}
+
+// fakeSystemctl puts a systemctl with the given case branches first in PATH.
+func fakeSystemctl(t *testing.T, branches string) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in\n" + branches + "\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// A service that does not come back after its restart is down, so the command
+// must say so. systemctl also refuses a masked unit, which is no failure
+// unless the unit still runs with the old policy.
+func TestAFAlgSeccompDropInsReportFailedRestart(t *testing.T) {
+	const loaded, masked = "LoadState=loaded\nActiveState=failed", "LoadState=masked\nActiveState=inactive"
+	for _, tc := range []struct {
+		name, show string
+		want       bool
+	}{
+		{"start failed", loaded, true},
+		{"masked", masked, false},
+		{"masked but running", "LoadState=masked\nActiveState=active", true},
+		{"not installed", "LoadState=not-found\nActiveState=inactive", false},
+		{"no state", "", true},
+	} {
+		for _, remove := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/remove=%v", tc.name, remove), func(t *testing.T) {
+				log := filepath.Join(t.TempDir(), "restarted")
+				fakeSystemctl(t, `"list-unit-files crond.service "*|"list-unit-files exim.service "*) echo "$2 enabled" ;;
+"try-restart crond.service") exit 1 ;;
+try-restart*) echo "$2" >>'`+log+`' ;;
+show*crond.service) printf '`+strings.ReplaceAll(tc.show, "\n", `\n`)+`\n' ;;`)
+				fs := newFakeFS()
+				withMockOS(t, fs.attachToMockOS())
+				change := ApplyAFAlgSeccompDropIns
+				if remove {
+					change = RemoveAFAlgSeccompDropIns
+					fs.exists[seccompDropInPath("crond.service")] = true
+					fs.exists[seccompDropInPath("exim.service")] = true
+				}
+				units, err := change()
+				if !sliceEqual(units, []string{"crond.service", "exim.service"}) {
+					t.Errorf("units = %v", units)
+				}
+				if tc.want != (err != nil) {
+					t.Fatalf("error = %v, want one: %v", err, tc.want)
+				}
+				if err != nil && (!strings.Contains(err.Error(), "crond.service") || strings.Contains(err.Error(), "exim.service")) {
+					t.Errorf("error %q must name only the failed service", err)
+				}
+				if got, _ := os.ReadFile(log); string(got) != "exim.service\n" {
+					t.Errorf("restarted %q, want the other service too", got)
+				}
+			})
+		}
+	}
+}
+
+// Without an answer from systemd a service without the drop-in may be
+// installed and unprotected: the audit must not pass, nor call it absent.
+func TestAFAlgSeccompCoverageUnansweredQuery(t *testing.T) {
+	prev := cmdTimeout
+	cmdTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { cmdTimeout = prev })
+	builtIn := AFAlgKernelState{BuiltIn: true}
+	for _, tc := range []struct {
+		name, answers string
+		unknown       []string
+		status        string
+		notChecked    bool
+	}{
+		{"answered", "", nil, "pass", false},
+		{"unanswered", `"list-unit-files crond.service "*) exec sleep 30 ;;`, []string{"crond.service"}, "warn", true},
+		{"unanswered, drop-in present", `"list-unit-files exim.service "*) exec sleep 30 ;;`, nil, "pass", false},
+		{"unanswered beside an uncovered one", `"list-unit-files crond.service "*) exec sleep 30 ;;
+"list-unit-files dovecot.service "*) echo "$2 enabled" ;;`, []string{"crond.service"}, "fail", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeSystemctl(t, tc.answers+"\n"+`"list-unit-files exim.service "*) echo "$2 enabled" ;;`)
+			fs := newFakeFS()
+			fs.exists[seccompDropInPath("exim.service")] = true
+			withMockOS(t, fs.attachToMockOS())
+			got := SummarizeAFAlgSeccompCoverage()
+			if !sliceEqual(got.Unknown, tc.unknown) || !sliceEqual(got.Covered, []string{"exim.service"}) {
+				t.Errorf("coverage = %+v, want unknown %v", got, tc.unknown)
+			}
+			r := auditAlgifAEADState(builtIn)
+			if r.Status != tc.status || r.NotChecked != tc.notChecked {
+				t.Errorf("audit = %+v, want %s, not checked %v", r, tc.status, tc.notChecked)
+			}
+			for _, u := range tc.unknown {
+				if !strings.Contains(r.Message, u) {
+					t.Errorf("audit message %q does not name %s", r.Message, u)
+				}
+			}
+		})
+	}
 }

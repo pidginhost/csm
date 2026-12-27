@@ -96,6 +96,9 @@ func (e *Engine) UnblockIPForUndo(_ string) (*BlockedEntry, error) {
 func (e *Engine) RestoreBlockIfUnchanged(_ string, _, _ *BlockedEntry) error {
 	return ErrUnsupportedPlatform
 }
+func (e *Engine) RestoreAllowIfUnchanged(_, _ string, _ []AllowedEntry, _ *AllowedEntry) error {
+	return ErrUnsupportedPlatform
+}
 func (e *Engine) LiftBlockIfUnchanged(_ BlockedEntry, _ string) error {
 	return ErrUnsupportedPlatform
 }
@@ -194,6 +197,7 @@ func (e *Engine) BlockedSubnets() []SubnetEntry  { return nil }
 func (e *Engine) Status() map[string]interface{} { return nil }
 
 func (e *Engine) UpdateCloudflareSet(_, _ []string) error { return ErrUnsupportedPlatform }
+func (e *Engine) SetCloudflareRanges(_, _ []string)       {}
 func (e *Engine) CloudflareIPs() ([]string, []string)     { return nil, nil }
 func (e *Engine) CloudflareCovers(_ string) bool          { return false }
 func (e *Engine) SetDOSExemptProviderNets(_ []*net.IPNet) {}

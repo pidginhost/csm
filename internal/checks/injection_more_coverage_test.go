@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,18 +18,12 @@ import (
 // helpers — swap package-level *http.Client with an in-process handler.
 // ---------------------------------------------------------------------------
 
-// resetWeakPasswords zeros the weak password cache + sync.Once so the next
-// loadWeakPasswords() call re-runs the loader. We do not "save+restore" the
-// previous Once because sync.Once is non-copyable; instead we simply clear
-// state on cleanup, leaving the next caller to re-populate from the real FS.
+// resetWeakPasswords clears the weak password cache, so the next
+// loadWeakPasswords() call reads the file again.
 func resetWeakPasswords(t *testing.T) {
 	t.Helper()
-	weakPasswordOnce = sync.Once{}
-	weakPasswords = nil
-	t.Cleanup(func() {
-		weakPasswordOnce = sync.Once{}
-		weakPasswords = nil
-	})
+	weakPasswords, weakPasswordsLoaded = nil, false
+	t.Cleanup(func() { weakPasswords, weakPasswordsLoaded = nil, false })
 }
 
 // withHandlerHTTPClient swaps the supplied package-level *http.Client pointer
@@ -384,7 +377,10 @@ func TestLoadWeakPasswords_FromMockOS(t *testing.T) {
 		},
 	})
 
-	got := loadWeakPasswords()
+	got, err := loadWeakPasswords()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 3 {
 		t.Fatalf("want 3 words, got %d: %v", len(got), got)
 	}
@@ -401,9 +397,9 @@ func TestLoadWeakPasswords_MissingFileNoEntries(t *testing.T) {
 
 	withMockOS(t, &mockOS{}) // open returns ErrNotExist by default
 
-	got := loadWeakPasswords()
-	if len(got) != 0 {
-		t.Errorf("missing file should produce empty list, got %v", got)
+	got, err := loadWeakPasswords()
+	if len(got) != 0 || !os.IsNotExist(err) {
+		t.Errorf("missing file should produce empty list and its error, got %v, %v", got, err)
 	}
 }
 
@@ -417,7 +413,8 @@ func TestCheckWordlist_NoMatchesWhenEmpty(t *testing.T) {
 	withMockOS(t, &mockOS{}) // missing wordlist → loadWeakPasswords returns nil
 
 	v := mustEmailPasswordVerifier(t, "{PLAIN}fixture-password")
-	if got, err := v.firstMatch(context.Background(), loadWeakPasswords()); got != "" || err != nil {
+	words, _ := loadWeakPasswords()
+	if got, err := v.firstMatch(context.Background(), words); got != "" || err != nil {
 		t.Errorf("empty wordlist should yield empty match, got %q", got)
 	}
 }

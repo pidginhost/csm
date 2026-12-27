@@ -890,3 +890,334 @@ func TestDetectorErrorDocumentHijack_IPAddressTarget(t *testing.T) {
 		t.Errorf("errordocument_hijack regression: IP-address target missed")
 	}
 }
+
+// Apache joins a line that ends in a backslash with the next one, and a
+// RewriteCond applies to the next RewriteRule wherever that stands. A match
+// must see the joined line, and its removal must take all of it plus the
+// conditions of a removed rule. Anything left over answers every request with
+// an error or changes which visitors the next rule applies to.
+func TestHtaccessCleanRemovesWholeDirectives(t *testing.T) {
+	const wordpress = "RewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule . /index.php [L]\n"
+	for _, tc := range []struct{ name, check, body, want string }{
+		{"spam rule conditions", "htaccess_spam_redirect",
+			"RewriteEngine On\nRewriteCond %{HTTP_REFERER} (google|bing) [NC]\nRewriteRule ^(.*)$ https://pharma.xyz/$1 [R=302,L]\n" + wordpress,
+			"RewriteEngine On\n" + wordpress},
+		{"spam rule conditions around other directives", "htaccess_spam_redirect",
+			"RewriteCond %{HTTP_REFERER} google\nHeader set X-Keep a\n<IfModule mod_rewrite.c>\nRewriteCond %{HTTPS} on\nRewriteRule ^ https://pharma.xyz/ [L]\n</IfModule>\n" + wordpress,
+			"Header set X-Keep a\n<IfModule mod_rewrite.c>\n</IfModule>\n" + wordpress},
+		{"conditions outside a files section", "htaccess_spam_redirect",
+			"RewriteCond %{HTTPS} off\n<Files a.html>\nRewriteCond %{HTTP_REFERER} google\nRewriteRule ^ https://pharma.xyz/ [L]\n</Files>\nRewriteRule ^ /secure [L]\n",
+			"RewriteCond %{HTTPS} off\n<Files a.html>\n</Files>\nRewriteRule ^ /secure [L]\n"},
+		{"conditions of a kept rule", "htaccess_spam_redirect",
+			wordpress + "RewriteRule ^ https://pharma.xyz/ [L]\n", wordpress},
+		{"spam target on the next line", "htaccess_spam_redirect",
+			"Options -Indexes\nRewriteRule ^(.*)$ \\\nhttps://pharma.xyz/$1 [R=302,L]\nOptions +FollowSymLinks\n",
+			"Options -Indexes\nOptions +FollowSymLinks\n"},
+		{"spam flags on the next line, CRLF", "htaccess_spam_redirect",
+			"Options -Indexes\r\nRewriteRule ^(.*)$ https://pharma.xyz/$1 \\\r\n  [R=302,L]\r\nOptions +FollowSymLinks\r\n",
+			"Options -Indexes\r\nOptions +FollowSymLinks\r\n"},
+		{"split inside a word", "htaccess_spam_redirect",
+			"Rewrite\\\nRule ^ https://pharma.x\\\nyz/ [L]\n" + wordpress, wordpress},
+		{"error document", "htaccess_errordocument_hijack",
+			"ErrorDocument 404 \\\nhttps://evil.example/x\n" + wordpress, wordpress},
+		{"header value on the next line", "htaccess_header_injection",
+			"Header set X-Track-Id \\\n  \"1\"\n" + wordpress, wordpress},
+		{"header name on the next line", "htaccess_header_injection",
+			"Header \\\nset X-Track-Id 1\n" + wordpress, wordpress},
+		{"cloak condition variable on the next line", "htaccess_user_agent_cloak",
+			"RewriteCond \\\n%{HTTP_USER_AGENT} googlebot [NC]\nRewriteRule ^ https://evil.example/ [L]\n" + wordpress, wordpress},
+		{"cloak condition pattern on the next line", "htaccess_user_agent_cloak",
+			"RewriteCond %{HTTP_REFERER} \\\n.\nRewriteCond %{HTTP_USER_AGENT} \\\ngooglebot \\\n[NC]\nRewriteRule ^ https://evil.example/ [L]\n" + wordpress, wordpress},
+		{"cloak rule on two lines", "htaccess_user_agent_cloak",
+			"RewriteCond %{HTTP_USER_AGENT} googlebot [NC]\nRewriteRule ^(.*)$ \\\nhttps://evil.example/ \\\n[L,R=302]\n" + wordpress, wordpress},
+		{"files section", "htaccess_filesmatch_shield",
+			"<FilesMatch \\\n\"\\.php$\">\nRequire all \\\ngranted\n</FilesMatch>\n" + wordpress, wordpress},
+		{"nested files section", "htaccess_filesmatch_shield",
+			"<FilesMatch \"\\.php$\">\n<FilesMatch \"^a\">\nRequire all granted\n</FilesMatch>\n</FilesMatch>\n" + wordpress, wordpress},
+		{"text swallowed by the closing tag", "htaccess_filesmatch_shield",
+			"<FilesMatch \"\\.php$\">\nRequire all granted\n</FilesMatch> \\\nnot a \\\ndirective\n" + wordpress, wordpress},
+		{"condition swallowed by a kept tag", "htaccess_spam_redirect",
+			"<Files a.html>\n</Files> \\\nRewriteCond %{HTTPS} on\nRewriteRule ^ https://pharma.xyz/ [L]\n" + wordpress,
+			"<Files a.html>\n</Files> \\\nRewriteCond %{HTTPS} on\n" + wordpress},
+		{"prelude", "htaccess_auto_prepend",
+			"php_value \\\nauto_prepend_\\\nfile /tmp/x.php\n" + wordpress, wordpress},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const path = "/home/alice/public_html/.htaccess"
+			findings, _ := auditHtaccessPatterns(path, []byte(tc.body))
+			if countByCheck(findings, tc.check) != 1 || len(findings) != 1 {
+				t.Errorf("findings = %+v, want one %s", findings, tc.check)
+			}
+			cleaned, _, err := cleanHtaccessContent(path, []byte(tc.body), nil)
+			if err != nil || string(cleaned) != tc.want {
+				t.Errorf("cleaned = %q, %v\nwant %q", cleaned, err, tc.want)
+			}
+		})
+	}
+}
+
+// Text that Apache reads as part of a comment, or as part of a kept tag, is no
+// directive. Removing it would pull the next line into the comment or tag.
+func TestHtaccessCleanLeavesSwallowedText(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	for _, body := range []string{
+		"# old rule \\\nRewriteRule ^ https://pharma.xyz/ [L]\nOptions -Indexes\n",
+		"# old header \\\nHeader set X-Track-Id 1\nOptions -Indexes\n",
+		"<Files a.html> \\\nHeader set X-Track-Id 1\n</Files>\n",
+	} {
+		if cleaned, _, err := cleanHtaccessContent(path, []byte(body), nil); err == nil {
+			t.Errorf("%q was cleaned to %q", body, cleaned)
+		}
+	}
+}
+
+// Apache drops one carriage return before it looks for the backslash that
+// continues a line. With two of them the line ends there, and the next one is a
+// directive of its own.
+func TestHtaccessDoubleCarriageReturnEndsTheLine(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	const comment = "# note \\\r\r\n"
+	for check, directive := range map[string]string{
+		"htaccess_auto_prepend":         "php_value auto_prepend_file /tmp/x.php\n",
+		"htaccess_user_agent_cloak":     "RewriteCond %{HTTP_USER_AGENT} googlebot\n" + comment + "RewriteRule ^ https://evil.example/ [L]\n",
+		"htaccess_spam_redirect":        "RewriteRule ^ https://pharma.xyz/ [L]\n",
+		"htaccess_filesmatch_shield":    "<FilesMatch \"\\.php$\">\n" + comment + "Require all granted\n" + comment + "</FilesMatch>\n",
+		"htaccess_header_injection":     "Header set X-Track-Id 1\n",
+		"htaccess_errordocument_hijack": "ErrorDocument 404 https://evil.example/x\n",
+		"htaccess_cgi_handler_abuse":    "AddHandler cgi-script .jpg\n",
+		"htaccess_security_disabled":    "SecRuleEngine Off\n",
+		"htaccess_handler_abuse":        "AddHandler x-custom .haxor\n",
+		"htaccess_injection":            "AddHandler application/x-httpd-php .jpg\n",
+	} {
+		body := []byte(comment + directive)
+		findings, ranges := AuditHtaccessContent(path, body)
+		if countByCheck(findings, check) != 1 {
+			t.Errorf("%q: findings = %+v, want one %s", body, findings, check)
+		}
+		if cleaned := string(applyRangeRemoval(body, ranges)); !strings.HasPrefix(cleaned, comment) || strings.Contains(cleaned, directive) {
+			t.Errorf("%q: cleaned = %q, want the comment without the directive", body, cleaned)
+		}
+	}
+	upload := []byte(comment + "AddHandler application/x-httpd-php .jpg\n")
+	if got := detectPHPInUploads(upload, "/home/alice/public_html/uploads/.htaccess"); len(got) != 1 {
+		t.Errorf("uploads: matches = %+v, want one", got)
+	}
+	if !parsePHPHandlerDirectives(upload).executes("x.jpg") {
+		t.Error("the content scan does not see the handler mapping")
+	}
+}
+
+// Apache accepts quotes around a directive name and around any argument, and a
+// quoted argument needs no space after it. %{HTTP:User-Agent} reads the same
+// header as %{HTTP_USER_AGENT}.
+func TestHtaccessQuotedSpellingsAreRead(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	const rule = "\nRewriteRule ^ https://evil.example/ [L]\n"
+	for _, tc := range []struct{ check, body string }{
+		{"htaccess_auto_prepend", "php_value \"auto_prepend_file\" \"/home/alice/.x\"\n"},
+		{"htaccess_auto_prepend", "php_value 'auto_append_file'/home/alice/.x\n"},
+		{"htaccess_auto_prepend", "\"php_value\" auto_prepend_file \"/home/alice/.x\n"},
+		{"htaccess_user_agent_cloak", "RewriteCond \"%{HTTP_USER_AGENT}\" googlebot" + rule},
+		{"htaccess_user_agent_cloak", "RewriteCond '%{HTTP_USER_AGENT}'\"googlebot\" [NC]" + rule},
+		{"htaccess_user_agent_cloak", "RewriteCond %{HTTP:User-Agent} googlebot" + rule},
+		{"htaccess_user_agent_cloak", "RewriteCond \"%{http:user-agent}\" googlebot" + rule},
+		{"htaccess_user_agent_cloak", "RewriteCond x%{HTTP_USER_AGENT} googlebot" + rule},
+		{"htaccess_user_agent_cloak", "'RewriteCond' %{HTTP_USER_AGENT} googlebot\n\"RewriteRule\" ^ https://evil.example/ [L]\n"},
+		{"htaccess_spam_redirect", "\"RewriteRule\" ^ https://pharma.xyz/ [L]\n"},
+		{"htaccess_security_disabled", "\"SecRuleEngine\" Off\n"},
+	} {
+		findings, _ := auditHtaccessPatterns(path, []byte(tc.body))
+		if countByCheck(findings, tc.check) != 1 {
+			t.Errorf("%q: findings = %+v, want one %s", tc.body, findings, tc.check)
+		}
+		if cleaned, _, err := cleanHtaccessContent(path, []byte(tc.body), nil); err != nil || len(cleaned) != 0 {
+			t.Errorf("%q: cleaned = %q, %v, want nothing left", tc.body, cleaned, err)
+		}
+	}
+	for _, body := range []string{
+		"RewriteCond \"%{HTTP_USER_AGENT}\" \"!(googlebot|bingbot)\"\nRewriteRule \"^\" \"/cache/x.html\" [L]\n",
+		"RewriteCond \"%{HTTP_USER_AGENT}\" \"googlebot\"\nRewriteRule \"^private/\" \"-\" [F]\n",
+		"RewriteCond \"%{HTTP_USER_AGENT}\" \"googlebot\"\nRewriteRule \"^\" \"-\" [E=bot:1]\n",
+		"RewriteCond \"%{HTTP:User-Agent}\" \"(ahrefs|semrush|mj12|bingbot)\"\nRewriteRule ^ https://sinkhole.example/ [L]\n",
+		"RewriteCond %{HTTP:X-Bot} googlebot\nRewriteRule ^ /bots [L]\n",
+		"php_value \"auto_prepend_file\" \"/home/alice/public_html/wordfence-waf.php\"\n",
+		"php_value \"auto_prepend_file\" \"none\"\n",
+	} {
+		if findings, _ := AuditHtaccessContent(path, []byte(body)); len(findings) != 0 {
+			t.Errorf("%q: findings = %+v, want none", body, findings)
+		}
+	}
+	if !parsePHPHandlerDirectives([]byte("\"AddHandler\" application/x-httpd-php .jpg\n")).executes("x.jpg") {
+		t.Error("a quoted AddHandler hides the mapping")
+	}
+	// The prelude of Really Simple Security outside the site stays retained.
+	findings, ranges := AuditHtaccessContent(path, []byte("php_value \"auto_prepend_file\" /home/alice/other/wp-content/advanced-headers.php\n"))
+	if len(findings) != 1 || len(ranges) != 0 {
+		t.Errorf("retained prelude: findings = %+v ranges = %v", findings, ranges)
+	}
+}
+
+// The generic scanner is the one the scheduled check runs with its own list.
+func TestHtaccessLegacyReadsQuotedPreludeName(t *testing.T) {
+	findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess",
+		[]byte("php_value \"auto_prepend_file\" \"/home/alice/.x\"\n"), htaccessSuspiciousPatterns, htaccessSafePatterns)
+	if countByCheck(findings, "htaccess_injection") != 1 {
+		t.Errorf("findings = %+v, want one htaccess_injection", findings)
+	}
+}
+
+// mod_rewrite keeps a space after a backslash inside an argument, accepts other
+// white space between arguments and reads an unclosed quote to the line end.
+func TestSpamRedirectReadsRewriteArguments(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	for _, tc := range []struct {
+		rule string
+		want int
+	}{
+		{`RewriteRule ^(index|a\ b) https://pharma.xyz/ [R,L]`, 1},
+		{`RewriteRule ^a\ b\ c$ "https://pharma.xyz/" [R,L]`, 1},
+		{`RewriteRule "^(index|a b)"https://pharma.xyz/ [R,L]`, 1},
+		{"RewriteRule\v^index\vhttps://pharma.xyz/ [R,L]", 1},
+		{`RewriteRule ^index "https://pharma.xyz/ [R,L]`, 1},
+		{`RewriteRule ^a\ https://pharma.xyz/ /index.php [L]`, 0},
+		{`RewriteRule ^(index|a\ b) https://www.example.com/ [R,L]`, 0},
+		{`RewriteRule ^go$ /out.php?to=https://pharma.xyz/ [L]`, 0},
+	} {
+		findings, _ := AuditHtaccessContent(path, []byte(tc.rule+"\n"))
+		if len(findings) != tc.want || countByCheck(findings, "htaccess_spam_redirect") != tc.want {
+			t.Errorf("%q: findings = %+v, want %d", tc.rule, findings, tc.want)
+		}
+	}
+}
+
+func TestRedirectDirectivesToSpamDomains(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	for _, tc := range []struct {
+		line string
+		want int
+	}{
+		{`Redirect / https://pharma.xyz/`, 1},
+		{`Redirect 301 / https://pharma.xyz/`, 1},
+		{`redirect permanent "/" "https://pharma.xyz/"`, 1},
+		{`Redirect 302 "/"https://pharma.xyz/`, 1},
+		{`Redirect 302 / "https://pharma.xyz/`, 1},
+		{"Redirect\v302\v/\vHTTPS://pharma.xyz/", 1},
+		{"Redirect 302 / \\\nhttps://pharma.xyz/", 1},
+		{`Redirect 302 https://pharma.xyz/`, 1},
+		{`RedirectPermanent / https://pharma.xyz/`, 1},
+		{`RedirectTemp / https://pharma.xyz/`, 1},
+		{`RedirectMatch 302 ^/(.*)$ https://pharma.xyz/$1`, 1},
+		{`RedirectMatch 302 ^/(\w+) https://$1.pharma.xyz/`, 1},
+		{`RedirectMatch 302 "^/index|a https://www.example.com/" https://pharma.xyz/`, 1},
+		{`Redirect 301 / https://www.example.com@pharma.xyz/`, 1},
+		{`Redirect 301 /old https://www.example.com/new`, 0},
+		{`Redirect 301 / https://newbrand.example/`, 0},
+		{`Redirect 301 /a.xyz https://www.example.com/a.xyz`, 0},
+		{`RedirectMatch 301 ^/out$ https://www.example.com/?to=https://pharma.xyz/`, 0},
+		{`RedirectMatch 301 \.xyz$ /gone.html`, 0},
+		{`Redirect gone /pharma.xyz`, 0},
+		{`# Redirect 301 / https://pharma.xyz/`, 0},
+	} {
+		body := []byte("Options -Indexes\n" + tc.line + "\nOptions +FollowSymLinks\n")
+		findings, ranges := AuditHtaccessContent(path, body)
+		if len(findings) != tc.want || countByCheck(findings, "htaccess_spam_redirect") != tc.want {
+			t.Errorf("%q: findings = %+v, want %d", tc.line, findings, tc.want)
+		}
+		want := string(body)
+		if tc.want == 1 {
+			want = "Options -Indexes\nOptions +FollowSymLinks\n"
+		}
+		if cleaned := string(applyRangeRemoval(body, ranges)); cleaned != want {
+			t.Errorf("%q: cleaned = %q, want %q", tc.line, cleaned, want)
+		}
+	}
+}
+
+type ownedDirInfo struct {
+	ownedInfo
+	mode os.FileMode
+}
+
+func (i ownedDirInfo) Mode() os.FileMode { return i.mode }
+
+// A site on one of the abused domain endings redirects its own old pages with
+// the same directives. Only the server's domain map and folders root made say
+// which domains are its own: every name inside the site is the tenant's choice.
+func TestRedirectToOwnDomainIsNotReported(t *testing.T) {
+	const vhosts = "example.com: alice==root==main==example.com==/home/alice/public_html\n" +
+		"brand.xyz: alice==root==addon==example.com==/home/alice/brand\n" +
+		"other.xyz: bob==root==main==other.xyz==/home/bob/public_html\n"
+	withMockOS(t, &mockOS{
+		readFile: func(name string) ([]byte, error) {
+			if name == userdataDomainsPath {
+				return []byte(vhosts), nil
+			}
+			return nil, os.ErrNotExist
+		},
+		stat: func(name string) (os.FileInfo, error) {
+			info := ownedDirInfo{mode: os.ModeDir | 0o755}
+			switch name {
+			case "/home", "/var/www":
+			case "/srv/shared":
+				info.mode = os.ModeDir | os.ModeSticky | 0o777
+			default:
+				info.stat.Uid = 4242
+			}
+			return info, nil
+		},
+	})
+	for _, tc := range []struct {
+		path, target string
+		want         int
+	}{
+		{"/home/alice/brand/.htaccess", "https://brand.xyz/new", 0},
+		{"/home/alice/brand/shop/.htaccess", "https://www.brand.xyz/new", 0},
+		{"/home/alice/public_html/.htaccess", "https://brand.xyz/", 0},
+		{"/home/alice/public_html/.htaccess", "https://shop.brand.xyz/", 0},
+		{"/home/alice/public_html/.htaccess", "https://other.xyz/", 1},
+		{"/home/alice/public_html/.htaccess", "https://notbrand.xyz/", 1},
+		{"/home/alice/public_html/.htaccess", "https://brand.xyz.evil.top/", 1},
+		{"/home/alice/public_html/pharma.xyz/.htaccess", "https://pharma.xyz/", 1},
+		{"/var/www/site.xyz/public/.htaccess", "https://www.site.xyz/new", 0},
+		{"/var/www/www.site.xyz/.htaccess", "https://site.xyz/new", 0},
+		{"/srv/shared/pharma.xyz/.htaccess", "https://pharma.xyz/", 1},
+		{"/home/xyz/public_html/.htaccess", "https://pharma.xyz/", 1},
+	} {
+		findings, _ := AuditHtaccessContent(tc.path, []byte("Redirect 301 /old "+tc.target+"\n"))
+		if len(findings) != tc.want {
+			t.Errorf("%s to %s: findings = %+v, want %d", tc.path, tc.target, findings, tc.want)
+		}
+	}
+}
+
+func TestTrackingHeaderActions(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	for _, tc := range []struct {
+		line string
+		want int
+	}{
+		{`Header set X-Track-Id 1`, 1},
+		{`Header add X-Affiliate-Id 1`, 1},
+		{`Header append X-Track-Id 1`, 1},
+		{`Header merge X-Promo-Code 1`, 1},
+		{`Header setifempty X-Click-ID 1`, 1},
+		{`Header always set X-Track-Id 1`, 1},
+		{`header ALWAYS Append X-Track-Id: 1 env=!x`, 1},
+		{`Header onsuccess merge X-Track-Id 1`, 1},
+		{`Header "always" "set" "X-Track-Id" "1"`, 1},
+		{`Header "set""X-Track-Id""1"`, 1},
+		{`Header always unset X-Track-Id`, 0},
+		{`Header unset X-Track-Id`, 0},
+		{`Header always set Strict-Transport-Security "max-age=31536000"`, 0},
+		{`Header append Vary User-Agent`, 0},
+		{`Header always set Link "X-Track-Id"`, 0},
+		{`Header always`, 0},
+		{`Header`, 0},
+		{`# Header always set X-Track-Id 1`, 0},
+	} {
+		findings, _ := AuditHtaccessContent(path, []byte(tc.line+"\n"))
+		if len(findings) != tc.want || countByCheck(findings, "htaccess_header_injection") != tc.want {
+			t.Errorf("%q: findings = %+v, want %d", tc.line, findings, tc.want)
+		}
+	}
+}

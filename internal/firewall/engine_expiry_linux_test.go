@@ -3,7 +3,9 @@
 package firewall
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +14,8 @@ import (
 	"time"
 
 	"github.com/google/nftables"
+	"github.com/mdlayher/netlink"
+	"golang.org/x/sys/unix"
 )
 
 func writeRawFirewallState(t *testing.T, e *Engine, state FirewallState) {
@@ -274,4 +278,104 @@ func TestAddElementsChunkedReturnsQueueError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "adding initial elements") {
 		t.Fatalf("addElementsChunked error = %v, want queue error", err)
 	}
+}
+
+// The allow and range sets carry no kernel timeout. A change saved between
+// expiry and cleanup must leave cleanup the rows whose elements still exist.
+func TestExpiredRowsOutliveUnrelatedChangesUntilCleanup(t *testing.T) {
+	block := func(e *Engine, ip string) error {
+		_, err := e.BlockIPOutcome(ip, "test", time.Hour)
+		return err
+	}
+	for name, change := range map[string]func(*Engine) error{
+		"none":           func(*Engine) error { return nil },
+		"unblock":        func(e *Engine) error { return e.UnblockIP("203.0.113.9") },
+		"block":          func(e *Engine) error { return block(e, "203.0.113.9") },
+		"allow":          func(e *Engine) error { return e.AllowIP("203.0.113.9", "test", SourceCLI) },
+		"remove allow":   func(e *Engine) error { return e.RemoveAllowIP("203.0.113.9") },
+		"remove source":  func(e *Engine) error { return e.RemoveAllowIPBySource("203.0.113.9", SourceDynDNS) },
+		"allow port":     func(e *Engine) error { return e.AllowIPPort("203.0.113.9", 22, "tcp", "test", SourceCLI) },
+		"flush":          func(e *Engine) error { return e.FlushBlocked() },
+		"block subnet":   func(e *Engine) error { return e.BlockSubnet("203.0.113.0/28", "test", 0) },
+		"unblock subnet": func(e *Engine) error { return e.UnblockSubnet("203.0.113.0/28") },
+		"two changes": func(e *Engine) error {
+			return errors.Join(block(e, "203.0.113.9"), e.UnblockIP("203.0.113.9"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, captured := nftConnCapturingRules(t)
+			e := newBlockedSetWireTestEngine(t, conn)
+			now := time.Now()
+			e.expiryClock = func() time.Time { return now }
+			e.setAllowed = &nftables.Set{Table: e.table, Name: "allowed_ips", KeyType: nftables.TypeIPAddr}
+			e.setBlockedNet = &nftables.Set{Table: e.table, Name: "blocked_nets", KeyType: nftables.TypeIPAddr, Interval: true}
+			if err := e.TempAllowIP("192.0.2.10", "contractor", SourceCLI, time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.BlockSubnet("198.51.100.0/24", "manual", time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Millisecond)
+			now = now.Add(time.Second)
+			if err := change(e); err != nil {
+				t.Fatal(err)
+			}
+			if e.IsAllowed("192.0.2.10") || e.IsSubnetBlocked("198.51.100.0/24") {
+				t.Fatal("an expired row is reported as active")
+			}
+
+			*captured = nil
+			if n := e.CleanExpiredAllows(); n != 1 {
+				t.Errorf("allows cleaned = %d, want 1", n)
+			}
+			if n := setMessages(*captured, unix.NFT_MSG_DELSETELEM, "allowed_ips"); n != 1 {
+				t.Errorf("kernel allow deletes = %d, want 1", n)
+			}
+			if n := e.CleanExpiredSubnets(); n != 1 {
+				t.Errorf("subnets cleaned = %d, want 1", n)
+			}
+			if n := setMessages(*captured, unix.NFT_MSG_DELSETELEM, "blocked_nets"); n != 1 {
+				t.Errorf("kernel subnet rebuilds = %d, want 1", n)
+			}
+			if a, s := e.CleanExpiredAllows(), e.CleanExpiredSubnets(); a != 0 || s != 0 {
+				t.Errorf("second cleanup removed %d allows and %d subnets, want none", a, s)
+			}
+			for _, row := range readRawFirewallState(t, e).Allowed {
+				if row.IP == "192.0.2.10" {
+					t.Error("cleanup left the expired allow in state")
+				}
+			}
+		})
+	}
+}
+
+// A renewed allow replaces the expired row it renews.
+func TestRenewedAllowReplacesExpiredRow(t *testing.T) {
+	conn, _ := nftConnCapturingRules(t)
+	e := newBlockedSetWireTestEngine(t, conn)
+	e.expiryClock = nil
+	e.setAllowed = &nftables.Set{Table: e.table, Name: "allowed_ips", KeyType: nftables.TypeIPAddr}
+	if err := e.TempAllowIP("192.0.2.10", "contractor", SourceCLI, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := e.TempAllowIP("192.0.2.10", "contractor", SourceCLI, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if rows := readRawFirewallState(t, e).Allowed; len(rows) != 1 {
+		t.Fatalf("allow rows = %+v, want only the renewed one", rows)
+	}
+	if n := e.CleanExpiredAllows(); n != 0 || !e.IsAllowed("192.0.2.10") {
+		t.Fatalf("cleanup removed %d rows, renewed allow active = %v", n, e.IsAllowed("192.0.2.10"))
+	}
+}
+
+func setMessages(msgs []netlink.Message, op int, set string) int {
+	n := 0
+	for _, m := range msgs {
+		if m.Header.Type == netlink.HeaderType(unix.NFNL_SUBSYS_NFTABLES<<8|op) && bytes.Contains(m.Data, []byte(set+"\x00")) {
+			n++
+		}
+	}
+	return n
 }

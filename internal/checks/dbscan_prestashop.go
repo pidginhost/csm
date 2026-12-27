@@ -710,7 +710,7 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 			DedupKey: dbContentDedupKey(account, w, w.tablePrefix, "cms-admin=prestashop", "id="+id, "event="+prestashopEventPromoted),
 		})
 	}
-	if complete {
+	if complete && (len(findings) == 0 || !previewScan(w.queryCtx, store)) {
 		sort.Strings(current)
 		store.SetRaw(setKey, strings.Join(current, ","))
 	}

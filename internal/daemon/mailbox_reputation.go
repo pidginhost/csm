@@ -37,6 +37,10 @@ type authSendMap struct {
 
 var authSends = &authSendMap{}
 
+// arrivalDomains remembers the envelope sender's domain of every recent
+// arrival, for delivery lines that do not name the sender.
+var arrivalDomains = &authSendMap{}
+
 func (m *authSendMap) note(id, login string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

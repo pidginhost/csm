@@ -146,7 +146,7 @@ type Server struct {
 	incidentCorrelator *incident.Correlator
 
 	// Rate limiting
-	threatActionMu sync.Mutex // serialize operator block, clear and undo decisions
+	threatActionMu sync.Mutex // serialize operator block, clear and undo decisions; take it after reading the body
 	loginMu        sync.Mutex
 	loginAttempts  map[string][]time.Time
 	mfaRefusalMu   sync.Mutex

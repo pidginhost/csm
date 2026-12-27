@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"path/filepath"
+	"time"
 
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
@@ -23,6 +24,28 @@ func baselineBatch(ctx context.Context) *store.BaselineBatch {
 	}
 	batch, _ := ctx.Value(baselineBatchKey{}).(*store.BaselineBatch)
 	return batch
+}
+
+// recordMailRuleHash makes hash the reference for the next audit. A manual scan
+// leaves a new file unrecorded, so the scheduled one still reports it.
+func recordMailRuleHash(ctx context.Context, db *store.DB, key, hash string, isNew bool) error {
+	batch := baselineBatch(ctx)
+	if isNew && batch == nil && previewScan(ctx, nil) {
+		return nil
+	}
+	return batch.SetForwarderHash(db, key, hash)
+}
+
+// finishMailAudit starts the interval to the next audit. A manual scan can
+// complete the first inventory, but leaves the scheduled audit due.
+func finishMailAudit(ctx context.Context, st *state.Store, db *store.DB, key string) error {
+	if !previewScan(ctx, st) {
+		return st.BaselineBatch().Refresh(db, key)
+	}
+	if db.GetMetaString(key) != "" {
+		return nil
+	}
+	return db.SetMetaString(key, time.Unix(0, 0).UTC().Format(time.RFC3339))
 }
 
 // filepath.Glob hides directory read failures. Before retiring missing

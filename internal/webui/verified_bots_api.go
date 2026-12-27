@@ -43,7 +43,7 @@ func (s *Server) apiVerifiedBots(w http.ResponseWriter, r *http.Request) {
 	bots := disk.Reputation.VerifiedBots
 	writeItems(w, bots, map[string]interface{}{
 		"total":      len(bots),
-		"etag":       disk.Integrity.ConfigHash,
+		"etag":       integrity.HashConfigStableBytes(diskBytes),
 		"bot_ranges": botRangesSummary(disk),
 	})
 }
@@ -74,6 +74,14 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// Read the body before the lock: a slow client must not hold up other saves.
+	var body struct {
+		Bots *[]config.VerifiedBot `json:"bots"`
+	}
+	if err := decodeJSONBodyLimited(w, r, 256*1024, &body); err != nil {
+		writeJSONError(w, "invalid body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 	// Serialize read-validate-write-reload so concurrent saves cannot race.
 	configMu := integrity.ConfigWriteMutex()
 	configMu.Lock()
@@ -85,13 +93,6 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 	ifMatch := r.Header.Get("If-Match")
 	if ifMatch == "" {
 		writeJSONError(w, "If-Match header required", http.StatusBadRequest)
-		return
-	}
-	var body struct {
-		Bots *[]config.VerifiedBot `json:"bots"`
-	}
-	if err := decodeJSONBodyLimited(w, r, 256*1024, &body); err != nil {
-		writeJSONError(w, "invalid body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	if body.Bots == nil {
@@ -112,7 +113,7 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 	}
 	disk.ConfigFile = s.cfg.ConfigFile
 	disk.ConfigDir = s.cfg.ConfigDir
-	if disk.Integrity.ConfigHash != ifMatch {
+	if integrity.HashConfigStableBytes(diskBytes) != ifMatch {
 		writeJSONError(w, "config changed on disk, reload", http.StatusPreconditionFailed)
 		return
 	}
@@ -147,6 +148,14 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "yaml edit: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// The daemon runs on csm.yaml merged with conf.d, whose bots are appended
+	// to the saved list. Load refuses a merged list with conflicting bots.
+	effective, err := config.LoadBytesWithDir(edited, s.cfg.ConfigDir)
+	if err != nil {
+		writeValidationErrors(w, []fieldError{{Field: "reputation.verified_bots", Message: "with conf.d merged: " + err.Error()}})
+		return
+	}
+	effective.ConfigFile = s.cfg.ConfigFile
 	if err := integrity.SignAndSavePreserving(s.cfg.ConfigFile, s.cfg.ConfigDir, edited, &clone, disk.Integrity.BinaryHash); err != nil {
 		writeJSONError(w, "save: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -157,11 +166,12 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 	// reputation is a hot-reload-safe section: apply to the live config now.
 	if live := config.Active(); live != nil {
 		liveClone := *live
-		liveClone.Reputation.VerifiedBots = bots
+		liveClone.Reputation.VerifiedBots = effective.Reputation.VerifiedBots
 		applySignedIntegrityState(&liveClone, &clone)
 		config.SetActive(&liveClone)
 	} else {
-		config.SetActive(&clone)
+		applySignedIntegrityState(effective, &clone)
+		config.SetActive(effective)
 	}
 	// Push the new list into the running registry + verifier (no restart).
 	if s.verifiedBotsReloader != nil {

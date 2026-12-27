@@ -9,7 +9,6 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
@@ -194,18 +193,11 @@ func (d *Daemon) IncidentsOpen() int {
 	return incidentCorrelator.OpenCount()
 }
 
-// BPFEnforcementActive implements health.Provider. Reports the
-// configured enforcement state. Phase 4 of the BPF Incident Response
-// Roadmap. Reads the live config via Daemon.currentCfg(); falls back
-// to false if config is nil (very early startup).
+// BPFEnforcementActive implements health.Provider. Reports the policy the
+// kernel holds, so a reload that could not install one is visible.
 func (d *Daemon) BPFEnforcementActive() bool {
-	cfg := d.currentCfg()
-	if cfg == nil {
-		return false
-	}
-	return cfg.BPFEnforcement.Enabled &&
-		cfg.BPFEnforcement.DirectSMTPEgress &&
-		bpf.ActiveKind("connection_tracker") == bpf.BackendBPF
+	e := d.bpfEnforcer.Load()
+	return e != nil && (*e).enforcementActive()
 }
 
 // HistoryCount implements health.Provider.
@@ -285,6 +277,9 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 	}
 	if d.ipList != nil {
 		out.ChallengePending = d.ipList.Count()
+		if err := d.ipList.MapError(); err != nil {
+			out.ChallengeMapError = err.Error()
+		}
 	}
 	out.ChallengeEscalated = checks.ChallengeEscalatedCount(firewall.BlockOutcomeLive)
 	out.ChallengePassed = challenge.PassedCount()

@@ -37,6 +37,7 @@ type dbQueryState struct {
 	spamTime       time.Duration
 	spamTooLarge   bool // the last page of posts exceeded the result limit
 	postsRemaining bool
+	rowTime        time.Duration // spent paging rows that only Go can judge
 }
 
 func (c wpDBCreds) withQueryStage(stage string) wpDBCreds {
@@ -87,9 +88,8 @@ func (s *dbQueryState) failureCount() int {
 	return n
 }
 
-// spamShare is how long the next blog may search for spam posts.
-func (s *dbQueryState) spamShare(multisite bool) time.Duration {
-	left := dbSpamScanBudget - s.spamTime
+// blogShare is how much of a site's remaining time the next blog may use.
+func (s *dbQueryState) blogShare(left time.Duration, multisite bool) time.Duration {
 	if !multisite {
 		return left
 	}

@@ -416,3 +416,31 @@ func TestCpanelAccessProxyIdentIsNotPeerEvidence(t *testing.T) {
 		t.Fatalf("proxy record parsed as stale session evidence: %+v", r)
 	}
 }
+
+// A direct loopback peer is this host. A service subdomain's address is
+// client text and must not pass for it.
+func TestCpanelChecksTreatEveryLoopbackPeerAsLocal(t *testing.T) {
+	forceCPanelPlatform(t)
+	for _, tc := range []struct {
+		check, request, port string
+		run                  CheckFunc
+	}{
+		{"cpanel_file_upload", `"POST /cpsess1/execute/Fileman/x?a=fileman/upload_files HTTP/1.1" 200`, "2083", CheckCpanelFileManager},
+		{"webmail_bruteforce", `"POST /login/ HTTP/1.1" 401`, "2096", CheckWebmailLogins},
+		{"api_auth_failure", `"GET /execute/Themes/list HTTP/1.1" 401`, "2083", CheckAPIAuthFailures},
+	} {
+		for ip, local := range map[string]bool{
+			"127.0.0.1": true, "127.0.0.2": true, "::1": true, "::ffff:127.0.0.1": true,
+			"198.51.100.9": false, "2001:db8::1": false,
+		} {
+			for _, ident := range []string{"-", "proxy"} {
+				line := ip + ` ` + ident + ` - [11/09/2026:12:00:00 -0000] ` + tc.request + ` 0 "-" "agent" "-" "-" ` + tc.port
+				staleSessionLogs(t, slices.Repeat([]string{line}, 20), nil)
+				got := reports(tc.run(context.Background(), &config.Config{}, nil), tc.check)
+				if want := !local || ident == "proxy"; got != want {
+					t.Errorf("%s from %s (ident %s) reported = %v, want %v", tc.check, ip, ident, got, want)
+				}
+			}
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -882,6 +883,44 @@ func TestDomlogScanNeverVouchesForATrustedProxy(t *testing.T) {
 			}
 			_, findings := scanDomlogFile(t, cfg, nopBotClassifier{}, lines)
 			wantNoCheckFinding(t, findings, "wp_login_bruteforce")
+		})
+	}
+}
+
+// The block editor asks for the same author again with every post. Looking up
+// one user many times names nobody new.
+func TestDomlogScanCountsEachLookedUpUserOnce(t *testing.T) {
+	const ip = "203.0.113.62"
+	for name, tc := range map[string]struct {
+		uris []string
+		want int
+	}{
+		"editor reloads one author":        {slices.Repeat([]string{"/wp-json/wp/v2/users/5?context=view&_fields=id,name", "/wp-json/wp/v2/users/5/"}, 10), 0},
+		"editor with four co-authors":      {slices.Repeat([]string{"/wp-json/wp/v2/users/1", "/wp-json/wp/v2/users/2", "/wp-json/wp/v2/users/3", "/wp-json/wp/v2/users/4"}, 5), 0},
+		"distinct users":                   {[]string{"/wp-json/wp/v2/users/1", "/wp-json/wp/v2/users/2", "/wp-json/wp/v2/users/3", "/wp-json/wp/v2/users/4", "/wp-json/wp/v2/users/5"}, 1},
+		"the user list":                    {slices.Repeat([]string{"/wp-json/wp/v2/users?per_page=100"}, 5), 1},
+		"author archives":                  {slices.Repeat([]string{"/?author=1"}, 5), 1},
+		"list pages mixed with one author": {[]string{"/wp-json/wp/v2/users", "/wp-json/wp/v2/users/?page=2", "/wp-json/wp/v2/users?page=3", "/wp-json/wp/v2/users?page=4", "/wp-json/wp/v2/users/1", "/wp-json/wp/v2/users/1"}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var lines []string
+			for i, uri := range tc.uris {
+				lines = append(lines, domlogTestLine(ip, i, "GET", uri, 200, "Mozilla/5.0"))
+			}
+			path, findings := scanDomlogFile(t, &config.Config{}, nopBotClassifier{}, lines)
+			var got []alert.Finding
+			for _, f := range findings {
+				if f.Check == "wp_user_enumeration" {
+					got = append(got, f)
+				}
+			}
+			if len(got) != tc.want {
+				t.Fatalf("findings = %+v, want %d", got, tc.want)
+			}
+			if tc.want == 1 {
+				last := len(lines) - 1
+				wantScanObservation(t, got[0], ProducerDomlogScan, lineRef(t, path, lines, last), domlogTestTime(last))
+			}
 		})
 	}
 }

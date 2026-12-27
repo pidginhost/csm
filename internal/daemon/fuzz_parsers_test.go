@@ -221,6 +221,7 @@ func FuzzExtractMailHoldSender(f *testing.F) {
 
 func FuzzParseSPFDMARCRejection(f *testing.F) {
 	f.Add("2024-01-01 H=mail [203.0.113.5] F=<a@evil.com> ** <b@victim.com> : SPF check failed")
+	f.Add("2026-04-04 10:15:23 1abc23-000456-AB ** b@victim.com (c@d.example) <c@d.example> F=<a@evil.com> R=x : SPF check failed")
 	f.Add("R=dnslookup ** <user@example.com> : 5.7.1 DMARC alignment failure")
 	f.Add(" ** <user@example.com> : DKIM signature invalid")
 	f.Add(" ** <@nodomain> : spf")

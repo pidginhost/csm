@@ -717,3 +717,170 @@ func TestConfigRollbackRecordsBeforeRestartAndOnFailure(t *testing.T) {
 		})
 	}
 }
+
+// An operator locked out by the new config depends on the timer. One failed
+// attempt must leave the next one scheduled, for a manual revert as well.
+func TestFailedRevertStaysScheduled(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		m, db, cfgPath, restarts := newTestManager(t)
+		prev := []byte("hostname: prev\n")
+		if err := db.SaveFirewallRollback(store.FirewallRollback{PrevYAML: prev, ExpiresAt: time.Now().Add(-time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		attempt := func() error {
+			if manual {
+				return m.Revert(context.Background())
+			}
+			return m.timerExpired(context.Background())
+		}
+		dir := filepath.Dir(cfgPath)
+		m.configPath = filepath.Join(dir, "missing", "csm.yaml")
+		armed := func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.timer != nil
+		}
+		for range 2 {
+			if err := attempt(); err == nil {
+				t.Fatal("revert into a missing directory succeeded")
+			}
+			if !armed() {
+				t.Fatalf("manual=%v: a failed revert left no timer", manual)
+			}
+		}
+		if !m.Status().Pending || restarts.Load() != 0 {
+			t.Fatal("a failed revert lost its record or restarted")
+		}
+		// The scheduled attempt finishes the work once the fault clears.
+		if err := os.Mkdir(filepath.Dir(m.configPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		until := time.Now().Add(20 * time.Second)
+		for restarts.Load() == 0 {
+			if time.Now().After(until) {
+				t.Fatalf("manual=%v: the revert was never retried", manual)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if got, err := os.ReadFile(m.configPath); err != nil || !bytes.Equal(got, prev) {
+			t.Fatalf("restored config = %q, %v", got, err)
+		}
+		if m.Status().Pending || armed() {
+			t.Error("a completed revert stayed scheduled")
+		}
+	}
+}
+
+// Waiting for a busy config writer must not use up the restart's time.
+func TestTimerRestartGetsItsFullTimeout(t *testing.T) {
+	m, db, _, _ := newTestManager(t)
+	left := make(chan time.Duration, 1)
+	m.restart = func(ctx context.Context) error {
+		deadline, _ := ctx.Deadline()
+		left <- time.Until(deadline)
+		return ctx.Err()
+	}
+	if err := db.SaveFirewallRollback(store.FirewallRollback{PrevYAML: []byte("hostname: prev\n"), ExpiresAt: time.Now().Add(-time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	configMu := integrity.ConfigWriteMutex()
+	configMu.Lock()
+	m.mu.Lock()
+	m.armTimerLocked(time.Millisecond)
+	m.mu.Unlock()
+	time.Sleep(1500 * time.Millisecond)
+	configMu.Unlock()
+	select {
+	case got := <-left:
+		if got < 29*time.Second {
+			t.Errorf("restart had %v left after the wait, want its full 30s", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the timer never restarted")
+	}
+}
+
+// The restored config only takes effect at the next start. The record is gone
+// by then, so the manager itself must keep asking for the restart.
+func TestFailedRestartIsRetried(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		m, db, cfgPath, _ := newTestManager(t)
+		prev := []byte("hostname: prev\n")
+		if err := db.SaveFirewallRollback(store.FirewallRollback{PrevYAML: prev, ExpiresAt: time.Now().Add(-time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		var attempts atomic.Int32
+		retrying, finish := make(chan struct{}), make(chan struct{})
+		m.restart = func(context.Context) error {
+			if attempts.Add(1) == 1 {
+				return errors.New("systemctl unavailable")
+			}
+			close(retrying)
+			<-finish
+			return nil
+		}
+		var err error
+		if manual {
+			err = m.Revert(context.Background())
+		} else {
+			err = m.timerExpired(context.Background())
+		}
+		if err == nil {
+			t.Fatalf("manual=%v: failed restart was not reported", manual)
+		}
+		select {
+		case <-retrying:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("manual=%v: the restart was never retried", manual)
+		}
+		// A restart that hangs must not block settings saves or status reads.
+		configMu := integrity.ConfigWriteMutex()
+		if !configMu.TryLock() {
+			t.Error("a retried restart holds the config writer lock")
+		} else {
+			configMu.Unlock()
+		}
+		if m.Status().Pending {
+			t.Error("a restored config still reports a pending rollback")
+		}
+		close(finish)
+		if got, readErr := os.ReadFile(cfgPath); readErr != nil || !bytes.Equal(got, prev) {
+			t.Errorf("config = %q, %v", got, readErr)
+		}
+		time.Sleep(2500 * time.Millisecond)
+		if got := attempts.Load(); got != 2 {
+			t.Errorf("manual=%v: %d restarts, want one failure and one success", manual, got)
+		}
+	}
+}
+
+// A new tentative apply restarts the daemon itself and owns the timer: an old
+// restart retry must neither fire nor disarm it.
+func TestNewApplyReplacesRestartRetry(t *testing.T) {
+	m, _, _, _ := newTestManager(t)
+	var attempts atomic.Int32
+	m.restart = func(context.Context) error {
+		attempts.Add(1)
+		return errors.New("systemctl unavailable")
+	}
+	if _, err := m.Apply([]byte("hostname: prev\n"), []byte("hostname: next\n"), time.Minute, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Revert(context.Background()); err == nil {
+		t.Fatal("failed restart was not reported")
+	}
+	if _, err := m.Apply([]byte("hostname: prev\n"), []byte("hostname: newer\n"), time.Minute, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	if got := attempts.Load(); got != 1 {
+		t.Errorf("the replaced retry restarted the daemon: %d restarts", got)
+	}
+	m.retryRestart() // a retry that was already firing when Apply ran
+	m.mu.Lock()
+	armed := m.timer != nil
+	m.mu.Unlock()
+	if attempts.Load() != 1 || !armed || !m.Status().Pending {
+		t.Errorf("a stale retry disturbed the new window: %d restarts, armed=%v", attempts.Load(), armed)
+	}
+}

@@ -2,6 +2,7 @@ package jstaint
 
 import (
 	"context"
+	"slices"
 	"sort"
 
 	"github.com/tdewolff/parse/v2/js"
@@ -44,12 +45,6 @@ type sourceOccurrence struct {
 	display string
 }
 
-type functionExit struct {
-	state    *state
-	ret      value
-	returned bool
-}
-
 // analysis holds the mutable state for one Analyze call.
 type analysis struct {
 	ctx         context.Context
@@ -58,11 +53,13 @@ type analysis struct {
 	sites       map[js.INode]int
 	funcs       map[*js.Var][]*funcInfo
 	sharedVars  map[*js.Var]bool
+	globals     map[string]*js.Var
 	inProgress  map[*funcInfo]bool
 	localCache  map[*js.BlockStmt]map[*js.Var]bool
 	restSites   map[js.IBinding]int
 	retStack    []value
-	returnExits [][]functionExit
+	flowExits   [][]flowExit
+	stmtLabels  []string
 	suspensions []*state
 	display     map[int]string
 	results     map[flowKey]Result
@@ -86,12 +83,14 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	for _, v := range ast.Declared {
 		sharedVars[canonicalVar(v)] = true
 	}
+	addCapturedVars(ast, sharedVars)
 	a := &analysis{
 		ctx:        ctx,
 		budget:     budget,
 		sites:      numberAllocSites(ast),
 		funcs:      collectFuncValues(ast),
 		sharedVars: sharedVars,
+		globals:    collectGlobals(ast),
 		inProgress: map[*funcInfo]bool{},
 		localCache: map[*js.BlockStmt]map[*js.Var]bool{},
 		restSites:  numberRestSites(ast),
@@ -107,7 +106,7 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	a.sources, a.display = numberSources(ast, eventVars)
 
 	a.analyzeReachable(ast, roots)
-	if a.err != nil {
+	if !a.alive() {
 		return nil, 0, false, a.err
 	}
 	results, total, truncated := a.finalizeResults()
@@ -115,13 +114,16 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 }
 
 // analyzeReachable runs the top level once, then every reachable callback root to
-// a fixed point over the file-scope may-state that callbacks publish to and read
+// a fixed point over the shared may-state that callbacks publish to and read
 // from one another.
 func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 	// The top level runs once with a clean published state, so a request that runs
 	// before any event cannot observe a taint a later handler produces.
-	top := newState()
+	top := a.newState()
+	a.flowExits = append(a.flowExits, nil)
 	top = a.analyzeBlock(&ast.BlockStmt, top)
+	// Callbacks registered before an uncaught throw still run.
+	top = a.mergeExitStates(a.popFlowExits(top))
 	if !a.alive() {
 		return
 	}
@@ -135,18 +137,25 @@ func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 		for i := range roots {
 			st := global.clone()
 			a.suspensions = make([]*state, 0)
+			a.flowExits = append(a.flowExits, nil)
+			a.clearFunctionLocals(roots[i].fn, st)
 			a.bindRootParams(roots[i], st)
-			a.returnExits = append(a.returnExits, nil)
 			st = a.analyzeBlock(roots[i].fn.body, st)
-			exits := a.popReturnExits(st)
+			exits := a.popFlowExits(st)
 			if !a.alive() {
 				return
 			}
 			next := global
 			for _, exit := range exits {
+				if !a.alive() {
+					return
+				}
 				next = a.publishShared(next, exit.state)
 			}
 			for _, suspended := range a.suspensions {
+				if !a.alive() {
+					return
+				}
 				next = a.publishShared(next, suspended)
 			}
 			a.suspensions = nil
@@ -162,15 +171,22 @@ func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 	}
 }
 
-// popReturnExits closes the current function-flow frame. Explicit return states
-// and the normal fallthrough state are separate execution alternatives; code
-// after a return must not inherit writes from the returned path.
-func (a *analysis) popReturnExits(normalExit *state) []functionExit {
-	index := len(a.returnExits) - 1
-	exits := a.returnExits[index]
-	a.returnExits = a.returnExits[:index]
+// newState returns an empty state whose copies count against the budget.
+func (a *analysis) newState() *state {
+	st := newState()
+	st.work = &a.budget.work
+	return st
+}
+
+// popFlowExits closes the current function-flow frame. Explicit return and throw
+// states and the normal fallthrough state are separate execution alternatives;
+// code after a return must not inherit writes from the returned path.
+func (a *analysis) popFlowExits(normalExit *state) []flowExit {
+	index := len(a.flowExits) - 1
+	exits := a.flowExits[index]
+	a.flowExits = a.flowExits[:index]
 	if normalExit.continues {
-		exits = append(exits, functionExit{state: normalExit})
+		exits = append(exits, flowExit{state: normalExit})
 	}
 	return exits
 }
@@ -206,27 +222,15 @@ func lessResult(x, y Result) bool {
 	if x.Source != y.Source {
 		return x.Source < y.Source
 	}
-	xv, yv := joinChain(x.Via), joinChain(y.Via)
-	if xv != yv {
-		return xv < yv
+	if c := slices.Compare(x.Via, y.Via); c != 0 {
+		return c < 0
 	}
 	return x.Sink < y.Sink
 }
 
-func joinChain(c []string) string {
-	out := ""
-	for i, s := range c {
-		if i != 0 {
-			out += "\x00"
-		}
-		out += s
-	}
-	return out
-}
-
 // record inserts a source-to-sink flow, keeping the shortest via chain when a
 // route to the same endpoints already exists. Ties break lexicographically by
-// the joined via names so output does not depend on map iteration order.
+// the via names so output does not depend on map iteration order.
 func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) {
 	for fact, chain := range ts {
 		if !a.alive() {
@@ -251,7 +255,7 @@ func shorterChain(cand, existing []string) bool {
 	if len(cand) != len(existing) {
 		return len(cand) < len(existing)
 	}
-	return joinChain(cand) < joinChain(existing)
+	return slices.Compare(cand, existing) < 0
 }
 
 func (a *analysis) fact() bool {
@@ -271,6 +275,10 @@ func (a *analysis) alive() bool {
 	}
 	if err := a.ctx.Err(); err != nil {
 		a.err = err
+		return false
+	}
+	if a.budget.work > maxStateWork {
+		a.err = errWorkLimit
 		return false
 	}
 	return true
@@ -331,12 +339,23 @@ func mergeTaint(a, b taintSet) taintSet {
 	for fact, ch := range a {
 		out[fact] = ch
 	}
-	for fact, ch := range b {
-		if ex, ok := out[fact]; !ok || shorterChain(ch, ex) {
-			out[fact] = ch
+	out.include(b)
+	return out
+}
+
+// include is only for fresh accumulators. Values in the heap may share maps.
+func (out *taintSet) include(src taintSet) {
+	if len(src) == 0 {
+		return
+	}
+	if *out == nil {
+		*out = make(taintSet, len(src))
+	}
+	for fact, ch := range src {
+		if ex, ok := (*out)[fact]; !ok || shorterChain(ch, ex) {
+			(*out)[fact] = ch
 		}
 	}
-	return out
 }
 
 // appendVia extends every chain in ts with name, skipping a redundant repeat so

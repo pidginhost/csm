@@ -146,7 +146,7 @@ func parseAccessLogBruteForceForLog(line string, cfg *config.Config, central boo
 // force totals and reports those that reach a threshold. Each log counts
 // under its own source: a request a proxy passed to a web server on the same
 // host is in both logs and is still one attempt.
-func webLoginFindings(source, raw, method, path string, cfg *config.Config, central bool) []alert.Finding {
+func webLoginFindings(producer admission.ProducerID, raw, method, path string, cfg *config.Config, central bool) []alert.Finding {
 	// The web server writes the peer as a bare address; act only on its
 	// canonical form, so a block names what the firewall matches.
 	peer, err := netip.ParseAddr(raw)
@@ -160,8 +160,11 @@ func webLoginFindings(source, raw, method, path string, cfg *config.Config, cent
 		return nil
 	}
 
-	// Skip infra IPs and loopback.
-	if ip == "127.0.0.1" || ip == "::1" || isInfraIPDaemon(ip, cfg.InfraIPs) {
+	// A replacement supplied by a proxy or header cannot establish a
+	// local connection. Keep the alert without naming a block target.
+	unverified := peer.Unmap().IsLoopback() && (producer == checks.ProducerHAProxyRewritten ||
+		producer == "" && checks.CurrentHTTPRewrite().State != checks.RewriteNone)
+	if !unverified && checks.IsLocalOrInfraIP(ip, cfg) {
 		return nil
 	}
 
@@ -184,10 +187,14 @@ func webLoginFindings(source, raw, method, path string, cfg *config.Config, cent
 	// path reads only the direct peer, so it leaves forwarded requests to
 	// the scheduled scan, which reads the client from X-Forwarded-For when
 	// the log records it.
-	if checks.IsTrustedProxy(ip, cfg) {
+	if !unverified && checks.IsTrustedProxy(ip, cfg) {
 		return nil
 	}
 
+	source := ""
+	if producer != "" {
+		source = string(producer) + " "
+	}
 	now := logNow()
 	if replayTooOldToAct(now) {
 		source = "historical " + source
@@ -200,6 +207,10 @@ func webLoginFindings(source, raw, method, path string, cfg *config.Config, cent
 	cutoff := now.Add(-accessLogWindow)
 
 	var results []alert.Finding
+	label, attribution := ip, admission.AttributionHTTPPeer
+	if unverified {
+		ip, label, attribution = "", "an unverified client", admission.AttributionUnknown
+	}
 
 	// Once a per-tier alert has fired, skip pruneAndAppend until cooldown
 	// clears the `alerted` flag. The slice would otherwise grow on every
@@ -221,11 +232,11 @@ func webLoginFindings(source, raw, method, path string, cfg *config.Config, cent
 			results = append(results, alert.Finding{
 				Severity:    alert.Critical,
 				Check:       "wp_login_bruteforce",
-				Message:     fmt.Sprintf("WordPress login brute force from %s: %d POSTs in %v (real-time)", ip, len(tracker.wpLoginTimes), accessLogWindow),
+				Message:     fmt.Sprintf("WordPress login brute force from %s: %d POSTs in %v (real-time)", label, len(tracker.wpLoginTimes), accessLogWindow),
 				Details:     "Real-time detection: high rate of POST requests to wp-login.php",
 				Timestamp:   now,
 				SourceIP:    ip,
-				Attribution: admission.AttributionHTTPPeer,
+				Attribution: attribution,
 			})
 		}
 	}
@@ -238,11 +249,11 @@ func webLoginFindings(source, raw, method, path string, cfg *config.Config, cent
 			results = append(results, alert.Finding{
 				Severity:    alert.Critical,
 				Check:       "xmlrpc_abuse",
-				Message:     fmt.Sprintf("XML-RPC abuse from %s: %d POSTs in %v (real-time)", ip, len(tracker.xmlrpcTimes), accessLogWindow),
+				Message:     fmt.Sprintf("XML-RPC abuse from %s: %d POSTs in %v (real-time)", label, len(tracker.xmlrpcTimes), accessLogWindow),
 				Details:     "Real-time detection: high rate of POST requests to xmlrpc.php (brute force or amplification)",
 				Timestamp:   now,
 				SourceIP:    ip,
-				Attribution: admission.AttributionHTTPPeer,
+				Attribution: attribution,
 			})
 		}
 	}
@@ -254,11 +265,11 @@ func webLoginFindings(source, raw, method, path string, cfg *config.Config, cent
 			results = append(results, alert.Finding{
 				Severity:    alert.Critical,
 				Check:       "admin_panel_bruteforce",
-				Message:     fmt.Sprintf("Admin panel brute force from %s: %d POSTs in %v (real-time)", ip, len(tracker.adminPanelTimes), accessLogWindow),
+				Message:     fmt.Sprintf("Admin panel brute force from %s: %d POSTs in %v (real-time)", label, len(tracker.adminPanelTimes), accessLogWindow),
 				Details:     "Real-time detection: high rate of POST requests to common admin panel login paths (phpMyAdmin / Joomla)",
 				Timestamp:   now,
 				SourceIP:    ip,
-				Attribution: admission.AttributionHTTPPeer,
+				Attribution: attribution,
 			})
 		}
 	}

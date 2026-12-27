@@ -78,3 +78,34 @@ test('a refused delete shows one toast with the reason', async () => {
     assert.equal(shown.length, 1, 'toasts: ' + JSON.stringify(shown));
     assert.match(shown[0], /Could not delete view: store unavailable/);
 });
+
+test('saved views that did not load are not shown as none, and Retry loads them', async () => {
+    const page = viewsPage('https://csm.example.test/findings');
+    const host = page.document.querySelector('[data-csm-saved-views]');
+    page.respond('/api/v1/prefs/views?page=findings', 500, { error: 'store unavailable' });
+    await settle(6);
+    assert.doesNotMatch(host.textContent, /No saved views yet/);
+    assert.match(host.textContent, /Could not load saved views: store unavailable/);
+    Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Retry').click();
+    await settle();
+    page.respond('/api/v1/prefs/views?page=findings', 200, items([{ name: 'mine', page: 'findings', params: {}, updated: AT }]));
+    await settle(6);
+    assert.match(host.textContent, /mine/);
+    assert.doesNotMatch(host.textContent, /Could not load/);
+});
+
+test('a view saved while the list does not load is reported as saved', async () => {
+    const page = viewsPage('https://csm.example.test/findings',
+        '<div id="csm-toasts"></div><div data-csm-saved-views="findings"></div>');
+    page.respond('/api/v1/prefs/views?page=findings', 500, { error: 'store unavailable' });
+    await settle(6);
+    page.window.CSM.prompt = () => Promise.resolve('mine');
+    Array.from(page.document.querySelectorAll('button')).find(b => /Save current/.test(b.textContent)).click();
+    await settle();
+    page.respond('/api/v1/prefs/views', 200, { ok: true });
+    await settle();
+    page.respond('/api/v1/prefs/views?page=findings', 500, { error: 'store unavailable' });
+    await settle(6);
+    assert.deepEqual(errorToasts(page), []);
+    assert.match(page.document.querySelector('[data-csm-saved-views]').textContent, /Could not load saved views/);
+});

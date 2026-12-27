@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -103,6 +105,54 @@ func TestCheckIPReputationEmitsFeedStaleFinding(t *testing.T) {
 	}
 	if f.Severity != alert.Warning {
 		t.Errorf("severity = %s, want Warning", f.Severity)
+	}
+}
+
+// One feed that keeps failing must be named even while the others refresh.
+func TestCheckIPReputationNamesTheFeedThatStopped(t *testing.T) {
+	cfg := reputationHealthConfig(t)
+	setTestThreatFeeds(t)
+	statePath := t.TempDir()
+	t.Cleanup(SetGlobalThreatDBForTest(statePath))
+	handler := &fakeFeedHandler{body: map[string]string{"/a": "203.0.113.10\n", "/b": "203.0.113.20\n"}}
+	withDefaultHTTPTransport(t, handler)
+	if err := GetThreatDB().UpdateFeeds(); err != nil {
+		t.Fatal(err)
+	}
+	stale := func() (alert.Finding, bool) {
+		t.Helper()
+		return findingWithCheck(CheckIPReputation(context.Background(), cfg, nil), "threat_feed_stale")
+	}
+	if f, ok := stale(); ok {
+		t.Fatalf("fresh feeds reported stale: %+v", f)
+	}
+
+	// After a restart eight days later only feed-b still answers.
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	for _, feed := range []string{"feed-a", "feed-b"} {
+		if err := os.Chtimes(filepath.Join(statePath, "threat_db", feed+".txt"), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(SetGlobalThreatDBForTest(statePath))
+	GetThreatDB().loadFeedCache()
+	delete(handler.body, "/a")
+	rewindFeedUpdateWindow(GetThreatDB())
+	if err := GetThreatDB().UpdateFeeds(); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := stale()
+	if !ok || !strings.Contains(f.Details, "feed-a") || strings.Contains(f.Details, "feed-b") {
+		t.Fatalf("finding = %+v (reported %v), want one that names only feed-a", f, ok)
+	}
+
+	handler.body["/a"] = "203.0.113.11\n"
+	rewindFeedUpdateWindow(GetThreatDB())
+	if err := GetThreatDB().UpdateFeeds(); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := stale(); ok {
+		t.Fatalf("recovered feed still reported: %+v", f)
 	}
 }
 

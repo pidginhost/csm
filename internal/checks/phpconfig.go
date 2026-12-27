@@ -1246,6 +1246,11 @@ func (p *phpIniIntExprParser) take(ch byte) bool {
 }
 
 func openBasedirUnrestricted(value string) bool {
+	// PHP reads these words as an empty value unless they are quoted.
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "none", "no", "off", "false", "null":
+		return true
+	}
 	value = normalizePHPIniValue(value)
 	if value == "" {
 		return true

@@ -20,7 +20,9 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/antispam"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
@@ -65,6 +67,12 @@ func Validate(cfg *Config) []ValidationResult {
 	results = append(results, infraIPEntryResults("warn", "infra_ips", cfg.InfraIPs)...)
 	if cfg.Firewall != nil {
 		results = append(results, infraIPEntryResults("warn", "firewall.infra_ips", cfg.Firewall.InfraIPs)...)
+	}
+
+	// A warning only: exempt is not on the Settings page, so an error would
+	// block every other edit there and stop a running daemon's restart.
+	if as := cfg.EmailProtection.Antispam; as.Enabled && !antispam.ListsFit(as.Exempt, antispam.ParseInfraNets(cfg.InfraIPs)) {
+		results = append(results, ValidationResult{"warn", "email_protection.antispam.exempt", "exempt and infra_ips together are too long, so a Postfix host cannot apply antispam settings; list domains instead of mailboxes"})
 	}
 
 	if cfg.ObserveMode() {
@@ -196,12 +204,12 @@ func Validate(cfg *Config) []ValidationResult {
 	// database exists. Checking them instead of the database let a wrong key
 	// pass validation while no database was ever fetched, so the setting was
 	// inert and reported healthy. Check what the daemon actually reads.
-	if len(cfg.Suppressions.TrustedCountries) > 0 && !geoIPCityDatabasePresent(cfg.StatePath) {
+	if len(cfg.Suppressions.TrustedCountries) > 0 && (cfg.StatePath == "" || geoip.CountryDatabase(filepath.Join(cfg.StatePath, "geoip"), cfg.GeoIP.Editions) == "") {
 		remedy := "Provision that database, or set geoip.account_id and geoip.license_key and run csm update-geoip"
 		if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" {
 			remedy = "Credentials are set but no database has been downloaded; run csm update-geoip and check it reports success"
 		}
-		results = append(results, ValidationResult{"warn", "suppressions.trusted_countries", "configured but no GeoLite2-City database is installed, so country lookups return nothing and no address is ever treated as trusted. " + remedy})
+		results = append(results, ValidationResult{"warn", "suppressions.trusted_countries", "configured but no GeoIP database with countries is installed, so country lookups return nothing and no address is ever treated as trusted. " + remedy})
 	}
 
 	// --- Country blocking ---
@@ -273,10 +281,14 @@ func Validate(cfg *Config) []ValidationResult {
 			results = append(results, ValidationResult{"error", "signatures.yara_forge.update_interval", fmt.Sprintf("unparseable duration: %s", cfg.Signatures.YaraForge.UpdateInterval)})
 		}
 	}
+	if h := cfg.Cloudflare.RefreshHours; h > MaxCloudflareRefreshHours {
+		results = append(results, ValidationResult{"warn", "cloudflare.refresh_hours", fmt.Sprintf("must be between 1 and %d (got %d); CSM refreshes every %d hours", MaxCloudflareRefreshHours, h, MaxCloudflareRefreshHours)})
+	}
 	if cfg.EmailAV.ScanTimeout != "" {
 		if _, err := time.ParseDuration(cfg.EmailAV.ScanTimeout); err != nil {
 			results = append(results, ValidationResult{"error", "email_av.scan_timeout", fmt.Sprintf("unparseable duration: %s", cfg.EmailAV.ScanTimeout)})
 		}
+		results = append(results, scanTimeoutResults(cfg, "warn")...)
 	}
 	if cfg.GeoIP.UpdateInterval != "" {
 		if _, err := time.ParseDuration(cfg.GeoIP.UpdateInterval); err != nil {
@@ -972,6 +984,14 @@ func validateWarnings(cfg *Config) []ValidationResult {
 		}
 	}
 
+	// Never an error: old configs must start, and Settings cannot edit the
+	// list, so refusing there would only block unrelated detection edits.
+	if cfg.BPFEnforcement.Enabled && cfg.BPFEnforcement.DirectSMTPEgress {
+		if _, ignored := cfg.SMTPEnforcePorts(); len(ignored) > 0 {
+			results = append(results, ValidationResult{"warn", "detection.direct_smtp_egress.ports", fmt.Sprintf("the kernel can deny at most %d ports; connections to %v are reported but not denied", MaxSMTPEnforcePorts, ignored)})
+		}
+	}
+
 	// GeoIP credentials set but auto_update explicitly false
 	if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" {
 		if cfg.GeoIP.AutoUpdate != nil && !*cfg.GeoIP.AutoUpdate {
@@ -1660,7 +1680,7 @@ func ValidateDeep(cfg *Config) []ValidationResult {
 
 	// GeoIP database files
 	if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" && len(cfg.GeoIP.Editions) > 0 {
-		results = append(results, probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions)...)
+		results = append(results, probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions, "error", "")...)
 	}
 
 	// SSH reachability and open connections under the configured firewall policy
@@ -1690,12 +1710,15 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		}
 		return results
 	case "email_av":
+		results := scanTimeoutResults(cfg, "error")
 		if cfg.EmailAV.Enabled && cfg.EmailAV.ClamdSocket != "" {
-			return probeClamd(cfg.EmailAV.ClamdSocket)
+			results = append(results, probeClamd(cfg.EmailAV.ClamdSocket)...)
 		}
+		return results
 	case "geoip":
 		if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" && len(cfg.GeoIP.Editions) > 0 {
-			return probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions)
+			// The credentials being saved are what downloads the databases.
+			return probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions, "warn", "; restart CSM to download it, or run csm update-geoip after the save")
 		}
 	case "infra_ips":
 		return infraIPEntryResults("error", "infra_ips", cfg.InfraIPs)
@@ -1710,6 +1733,15 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		return unusableTrustedProxyResults("error", "challenge.trusted_proxies", cfg.Challenge.TrustedProxies)
 	}
 	return nil
+}
+
+// scanTimeoutResults reports a timeout that leaves no time to scan. Load only
+// warns, so an existing config still starts; Settings save refuses.
+func scanTimeoutResults(cfg *Config, level string) []ValidationResult {
+	if d, err := time.ParseDuration(cfg.EmailAV.ScanTimeout); err != nil || d > 0 {
+		return nil
+	}
+	return []ValidationResult{{level, "email_av.scan_timeout", fmt.Sprintf("must be more than zero (got %s); CSM uses %s", cfg.EmailAV.ScanTimeout, defaultScanTimeout)}}
 }
 
 // infraIPEntryResults reports entries that can never match an address. CSM
@@ -2188,14 +2220,15 @@ func validateSignaturesHost(host string) error {
 	return nil
 }
 
-// probeGeoIPDBs checks that expected GeoIP database files exist on disk.
-func probeGeoIPDBs(statePath string, editions []string) []ValidationResult {
+// probeGeoIPDBs checks that expected GeoIP database files exist on disk. A
+// missing one is reported at level, with advice added to the message.
+func probeGeoIPDBs(statePath string, editions []string, level, advice string) []ValidationResult {
 	var results []ValidationResult
 	allOK := true
 	for _, edition := range editions {
 		dbPath := filepath.Join(statePath, "geoip", edition+".mmdb")
 		if _, err := os.Stat(dbPath); err != nil {
-			results = append(results, ValidationResult{"error", "geoip", fmt.Sprintf("database not found: %s", dbPath)})
+			results = append(results, ValidationResult{level, "geoip", fmt.Sprintf("database not found: %s%s", dbPath, advice)})
 			allOK = false
 		}
 	}
@@ -2248,15 +2281,4 @@ func validateFirewallConfig(cfg *Config) error {
 		return nil
 	}
 	return errors.New(strings.Join(errs, "; "))
-}
-
-// geoIPCityDatabasePresent reports whether the City database the daemon loads
-// exists. The daemon opens only the state-path copy, so that is the location
-// that decides whether a country lookup can resolve anything.
-func geoIPCityDatabasePresent(statePath string) bool {
-	if statePath == "" {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(statePath, "geoip", "GeoLite2-City.mmdb"))
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }

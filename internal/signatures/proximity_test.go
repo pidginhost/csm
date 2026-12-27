@@ -3,6 +3,7 @@ package signatures
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -93,5 +94,20 @@ func TestRegexPairValidation(t *testing.T) {
 				t.Fatal("invalid regex pair loaded")
 			}
 		})
+	}
+}
+
+func TestWholeFilePairDoesNotStoreEveryOffset(t *testing.T) {
+	content := []byte(strings.Repeat("first second ", 4096))
+	rule := Rule{RegexPairs: []RegexPair{{First: "first", Second: "second", MaxDistance: len(content)}}}
+	if err := rule.compile(); err != nil {
+		t.Fatal(err)
+	}
+	var matched bool
+	n := testing.AllocsPerRun(3, func() {
+		matched = newRegexEval(content).matchPair(rule.compiledRegexPairs[0])
+	})
+	if !matched || n >= 4096 {
+		t.Fatalf("whole-file pair matched %v with %.0f allocations", matched, n)
 	}
 }

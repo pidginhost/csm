@@ -1385,6 +1385,10 @@ func (c *Correlator) PruneClosedOlderThan(now time.Time, retention ClosedRetenti
 func (c *Correlator) Restore(incidents []Incident) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Several active incidents can share a key and the last one bound wins, so
+	// the newest goes last: it owned the key before the restart.
+	incidents = slices.Clone(incidents)
+	slices.SortStableFunc(incidents, func(a, b Incident) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
 	for i := range incidents {
 		inc := incidents[i]
 		inc.EarlierBlockRequests = slices.Clone(inc.EarlierBlockRequests)

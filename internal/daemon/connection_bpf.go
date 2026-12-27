@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,15 +26,20 @@ import (
 )
 
 type connectionBPF struct {
-	objs         *bpfprog.ConnectionObjects
-	link4        link.Link
-	link6        link.Link
-	reader       *bpf.Reader[ConnectionEvent]
-	alertCh      chan<- alert.Finding
-	cfg          *config.Config
-	count        atomic.Uint64
-	uidRefresher *UIDRefresher // Phase 4: nil when enforcement is off
-	enricher     *verdictEnricher
+	objs     *bpfprog.ConnectionObjects
+	link4    link.Link
+	link6    link.Link
+	reader   *bpf.Reader[ConnectionEvent]
+	alertCh  chan<- alert.Finding
+	cfg      *config.Config
+	count    atomic.Uint64
+	enricher *verdictEnricher
+
+	enforceMu    sync.Mutex // guards kernel, uidRefresher and stopped
+	kernel       bpfEnforcement
+	uidRefresher *UIDRefresher // nil while the kernel holds no enforce policy
+	stopped      bool
+	enforced     atomic.Bool // kernel.active, for readers without the lock
 }
 
 // startConnectionBPF loads the BPF objects, attaches connect4 + connect6 to
@@ -57,56 +63,8 @@ func startConnectionBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *co
 		return nil, fmt.Errorf("load BPF objects: %w", err)
 	}
 
-	// Phase 4: install policy + initial safe-UID snapshot BEFORE
-	// attaching cgroup programs so the first connect on a hosted UID
-	// does not race the first refresh.
-	pol := BuildBPFEnforcementPolicy(cfg)
-	if err = installBPFEnforcementPolicy(objs, pol); err != nil {
-		csmlog.Warn("bpf enforcement policy install failed", "err", err)
-	}
-	if pol.Enforce == 1 {
-		if uids, loadErr := safeUIDsFromPasswd("/etc/passwd", cfg); loadErr == nil {
-			if err = installSafeUIDs(objs.SafeUids, uids); err != nil {
-				csmlog.Warn("bpf enforcement initial safe-uid install failed", "err", err)
-			}
-		} else {
-			csmlog.Warn("bpf enforcement initial safe-uid load failed", "err", loadErr)
-		}
-	}
-
-	l4, err := link.AttachCgroup(link.CgroupOptions{
-		Path:    cgroupPath,
-		Attach:  ebpf.AttachCGroupInet4Connect,
-		Program: objs.CsmConnect4,
-	})
-	if err != nil {
-		_ = objs.Close()
-		return nil, fmt.Errorf("attach connect4: %w", err)
-	}
-	l6, err := link.AttachCgroup(link.CgroupOptions{
-		Path:    cgroupPath,
-		Attach:  ebpf.AttachCGroupInet6Connect,
-		Program: objs.CsmConnect6,
-	})
-	if err != nil {
-		_ = l4.Close()
-		_ = objs.Close()
-		return nil, fmt.Errorf("attach connect6: %w", err)
-	}
-
-	reader, err := bpf.NewReader[ConnectionEvent](objs.Events, objs.QueueStats, decodeConnectionEvent)
-	if err != nil {
-		_ = l4.Close()
-		_ = l6.Close()
-		_ = objs.Close()
-		return nil, fmt.Errorf("ringbuf reader: %w", err)
-	}
-
 	c := &connectionBPF{
 		objs:    objs,
-		link4:   l4,
-		link6:   l6,
-		reader:  reader,
 		alertCh: alertCh,
 		cfg:     cfg,
 		enricher: newVerdictEnricher(verdictEnricherOpts{
@@ -119,20 +77,73 @@ func startConnectionBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *co
 		}),
 	}
 
-	// Phase 4: start the periodic safe-UID refresher only when
-	// enforcement is enabled. The refresher repopulates the safe_uids
-	// BPF map so newly-added system/MTA users get exempted on the next
-	// tick (5 min default).
-	if pol.Enforce == 1 {
+	c.kernel = bpfEnforcement{
+		installSafeUIDs: c.refreshSafeUIDs,
+		installPorts:    func(ports []uint16) error { return installProtectedPorts(objs.ProtectedPorts, ports) },
+		installPolicy:   func(pol BPFEnforcementPolicy) error { return installBPFEnforcementPolicy(objs.Policy, pol) },
+	}
+
+	// Install the policy and safe UIDs BEFORE attaching the cgroup programs
+	// so the first connect of a hosted UID does not race the first refresh.
+	c.reconcileEnforcement()
+
+	l4, err := link.AttachCgroup(link.CgroupOptions{
+		Path:    cgroupPath,
+		Attach:  ebpf.AttachCGroupInet4Connect,
+		Program: objs.CsmConnect4,
+	})
+	if err != nil {
+		c.closeEnforcement()
+		_ = objs.Close()
+		return nil, fmt.Errorf("attach connect4: %w", err)
+	}
+	l6, err := link.AttachCgroup(link.CgroupOptions{
+		Path:    cgroupPath,
+		Attach:  ebpf.AttachCGroupInet6Connect,
+		Program: objs.CsmConnect6,
+	})
+	if err != nil {
+		_ = l4.Close()
+		c.closeEnforcement()
+		_ = objs.Close()
+		return nil, fmt.Errorf("attach connect6: %w", err)
+	}
+
+	reader, err := bpf.NewReader[ConnectionEvent](objs.Events, objs.QueueStats, decodeConnectionEvent)
+	if err != nil {
+		_ = l4.Close()
+		_ = l6.Close()
+		c.closeEnforcement()
+		_ = objs.Close()
+		return nil, fmt.Errorf("ringbuf reader: %w", err)
+	}
+
+	c.link4, c.link6, c.reader = l4, l6, reader
+	return c, nil
+}
+
+// reconcileEnforcement installs the policy of the live config in the kernel.
+// Failures are logged: the reload that led here is already published.
+func (c *connectionBPF) reconcileEnforcement() {
+	c.enforceMu.Lock()
+	defer c.enforceMu.Unlock()
+	if c.stopped {
+		return
+	}
+	// A refresh in flight could restore an exemption this pass removes.
+	c.stopUIDRefresher()
+
+	if err := c.kernel.apply(BuildBPFEnforcementPolicy(activeConnectionCfg(c.cfg))); err != nil {
+		csmlog.Error("bpf enforcement policy install failed", "err", err, "kernel_enforcing", c.kernel.enforcing)
+	}
+	c.enforced.Store(c.kernel.active)
+
+	// The refresher exempts newly added system and MTA users.
+	if c.kernel.enforcing {
 		c.uidRefresher = NewUIDRefresher(UIDRefresherConfig{
 			Interval: 5 * time.Minute,
 			Refresh: func() error {
-				uids, err := safeUIDsFromPasswd("/etc/passwd", cfg)
-				if err != nil {
-					BumpUIDRefreshFailure()
-					return err
-				}
-				if err := installSafeUIDs(objs.SafeUids, uids); err != nil {
+				if err := c.refreshSafeUIDs(); err != nil {
 					BumpUIDRefreshFailure()
 					return err
 				}
@@ -142,8 +153,33 @@ func startConnectionBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *co
 		})
 		c.uidRefresher.Start()
 	}
+}
 
-	return c, nil
+func (c *connectionBPF) refreshSafeUIDs() error {
+	uids, err := safeUIDsFromPasswd("/etc/passwd", activeConnectionCfg(c.cfg))
+	if err != nil {
+		return err
+	}
+	return installSafeUIDs(c.objs.SafeUids, uids)
+}
+
+func (c *connectionBPF) enforcementActive() bool { return c.enforced.Load() }
+
+// closeEnforcement makes later reloads leave the maps alone; the caller
+// detaches the programs and closes the maps.
+func (c *connectionBPF) closeEnforcement() {
+	c.enforceMu.Lock()
+	defer c.enforceMu.Unlock()
+	c.stopped = true
+	c.enforced.Store(false)
+	c.stopUIDRefresher()
+}
+
+func (c *connectionBPF) stopUIDRefresher() {
+	if c.uidRefresher != nil {
+		c.uidRefresher.Stop()
+		c.uidRefresher = nil
+	}
 }
 
 func (c *connectionBPF) Mode() string       { return "bpf" }
@@ -160,9 +196,7 @@ func (c *connectionBPF) QueueStatuses(now time.Time) map[string]queuehealth.Stat
 func (c *connectionBPF) Run(ctx context.Context) {
 	stopReader := c.reader.Start(ctx)
 	c.consume(ctx, c.reader.Events(), c.reader.Errors(), func() {
-		if c.uidRefresher != nil {
-			c.uidRefresher.Stop()
-		}
+		c.closeEnforcement()
 		_ = c.link4.Close()
 		_ = c.link6.Close()
 		stopReader()

@@ -13,6 +13,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -81,8 +82,8 @@ func TestClearPrivateIPRemovesImportedSpellings(t *testing.T) {
 }
 
 // An internal address missing from infra_ips gets recorded like any other
-// source. Unblock & Clear is the only web UI action that removes that record,
-// so it has to accept private addresses.
+// source. Unblock & Clear removes that record, so it has to accept private
+// addresses.
 func TestClearIPAcceptsPrivateAddress(t *testing.T) {
 	binDir := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "whmapi1.args")
@@ -278,5 +279,78 @@ func TestPrivateReleaseReportsOnlyCompletedSteps(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The firewall page lists private rows that the CLI or a config import wrote,
+// so every route that only takes a row away has to accept them.
+func TestReleaseRoutesAcceptPrivateAddresses(t *testing.T) {
+	fakeWhmapi1(t, 0)
+	for _, ip := range []string{"10.1.2.3", "fd00::5"} {
+		for name, tc := range map[string]struct {
+			handler func(*Server) http.HandlerFunc
+			body    string
+			left    func(*fullBlocker) map[string]string
+		}{
+			"unblock":      {func(s *Server) http.HandlerFunc { return s.apiUnblockIP }, `{"ip":"` + ip + `"}`, func(b *fullBlocker) map[string]string { return b.blocked }},
+			"bulk unblock": {func(s *Server) http.HandlerFunc { return s.apiUnblockBulk }, `{"ips":["` + ip + `"]}`, func(b *fullBlocker) map[string]string { return b.blocked }},
+			"unban":        {func(s *Server) http.HandlerFunc { return s.apiFirewallUnban }, `{"ip":"` + ip + `"}`, func(b *fullBlocker) map[string]string { return b.blocked }},
+			"remove allow": {func(s *Server) http.HandlerFunc { return s.apiFirewallRemoveAllow }, `{"ip":"` + ip + `"}`, func(b *fullBlocker) map[string]string { return b.allowed }},
+			"unwhitelist":  {func(s *Server) http.HandlerFunc { return s.apiThreatUnwhitelistIP }, `{"ip":"` + ip + `"}`, func(b *fullBlocker) map[string]string { return b.allowed }},
+			"clear cPHulk": {func(s *Server) http.HandlerFunc { return s.apiFirewallFlushCphulk }, `{"ip":"` + ip + `"}`, nil},
+		} {
+			t.Run(name+"/"+ip, func(t *testing.T) {
+				s := newTestServerWithFirewall(t, "tok")
+				blocker := newFullBlocker()
+				blocker.blocked[ip], blocker.allowed[ip] = "historical", "historical"
+				s.blocker = blocker
+				if w := postJSON(tc.handler(s), tc.body); w.Code != http.StatusOK {
+					t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+				}
+				if tc.left != nil {
+					if _, listed := tc.left(blocker)[ip]; listed {
+						t.Fatalf("%s is still listed", ip)
+					}
+				}
+				for _, bad := range []string{"127.0.0.1", "169.254.1.1", "224.0.0.1"} {
+					if w := postJSON(tc.handler(s), strings.Replace(tc.body, ip, bad, 1)); w.Code == http.StatusOK {
+						t.Errorf("%s accepted: %s", bad, w.Body.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+// Undo puts back the block and the evidence the release removed.
+func TestUndoRestoresReleasedPrivateBlock(t *testing.T) {
+	fakeWhmapi1(t, 0)
+	const ip = "10.1.2.3"
+	s, blocker := threatTestServer(t)
+	blocker.entries[ip] = firewall.BlockedEntry{IP: ip, Reason: "csm firewall deny", ExpiresAt: time.Now().Add(time.Hour)}
+	if err := blocker.save(); err != nil {
+		t.Fatal(err)
+	}
+	checks.GetThreatDB().AddOperatorTemporary(ip, "csm firewall deny", time.Hour)
+
+	w := httptest.NewRecorder()
+	s.apiUnblockBulk(w, bearerRequest("POST", "/", []byte(`{"ips":["`+ip+`"]}`)))
+	token, _ := decodeBody(t, w)["undo_token"].(string)
+	if w.Code != http.StatusOK || token == "" {
+		t.Fatalf("bulk unblock = %d: %s", w.Code, w.Body.String())
+	}
+	if _, blocked := blocker.entries[ip]; blocked {
+		t.Fatal("address is still blocked")
+	}
+	w = httptest.NewRecorder()
+	s.apiUndoRun(w, bearerRequest("POST", "/", []byte(`{"id":"`+token+`"}`)))
+	if w.Code != http.StatusOK || decodeBody(t, w)["count"] != float64(1) {
+		t.Fatalf("undo = %d: %s", w.Code, w.Body.String())
+	}
+	if _, blocked := blocker.entries[ip]; !blocked {
+		t.Fatal("undo did not restore the block")
+	}
+	if _, found := store.Global().GetPermanentBlock(ip); !found {
+		t.Fatal("undo did not restore the threat evidence")
 	}
 }

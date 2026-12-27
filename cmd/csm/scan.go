@@ -579,14 +579,27 @@ func countCheck(findings []alert.Finding, check string) int {
 	return n
 }
 
+// terminalFinding renders a finding for an operator's terminal. Its text can
+// hold tenant-chosen file names: only Details and Context keep line breaks,
+// because their continuation lines are indented.
+func terminalFinding(f alert.Finding) string {
+	f.Message, f.ProcessInfo = terminalLine(f.Message), terminalLine(f.ProcessInfo)
+	return checks.TerminalSafe(f.String())
+}
+
+// terminalLine escapes s so that it stays on one line of a terminal.
+func terminalLine(s string) string {
+	return strings.ReplaceAll(checks.TerminalSafe(s), "\n", `\n`)
+}
+
 // printFindingTo writes one finding (plus remediation line if set) to w.
 func printFindingTo(w io.Writer, finding alert.Finding) {
-	fmt.Fprintln(w, finding.String())
+	fmt.Fprintln(w, terminalFinding(finding))
 	if finding.RemediationStatus != "" {
 		if finding.RemediationDetail != "" {
-			fmt.Fprintf(w, "  remediation: %s — %s\n", finding.RemediationStatus, finding.RemediationDetail)
+			fmt.Fprintf(w, "  remediation: %s — %s\n", terminalLine(finding.RemediationStatus), terminalLine(finding.RemediationDetail))
 		} else {
-			fmt.Fprintf(w, "  remediation: %s\n", finding.RemediationStatus)
+			fmt.Fprintf(w, "  remediation: %s\n", terminalLine(finding.RemediationStatus))
 		}
 	}
 	fmt.Fprintln(w)
@@ -613,7 +626,7 @@ func printFindingsGroupedByAccountTo(w io.Writer, findings []alert.Finding) {
 	}
 	sort.Strings(order)
 	for _, acct := range order {
-		fmt.Fprintf(w, "=== account: %s ===\n\n", acct)
+		fmt.Fprintf(w, "=== account: %s ===\n\n", terminalLine(acct))
 		for _, finding := range byAccount[acct] {
 			printFindingTo(w, finding)
 		}
@@ -687,7 +700,7 @@ func scanAlertFindings(findings []alert.Finding) []alert.Finding {
 
 func printLegacyScanFindings(w io.Writer, findings []alert.Finding, coverageErr error) {
 	if coverageErr != nil {
-		fmt.Fprintf(w, "Warning: some phishing-kit zip archives were not checked: %v\n\n", coverageErr)
+		fmt.Fprintf(w, "Warning: some phishing-kit zip archives were not checked: %s\n\n", terminalLine(coverageErr.Error()))
 	}
 	if len(findings) == 0 {
 		if coverageErr != nil {
@@ -703,7 +716,7 @@ func printLegacyScanFindings(w io.Writer, findings []alert.Finding, coverageErr 
 		return
 	}
 	for _, finding := range findings {
-		fmt.Fprintln(w, finding.String())
+		fmt.Fprintln(w, terminalFinding(finding))
 		fmt.Fprintln(w)
 	}
 }
@@ -737,7 +750,7 @@ func printJobRecordTo(w io.Writer, j store.ScanJobRecord) {
 		fmt.Fprintf(w, "  findings: %d  files: %d\n", j.FindingCount, j.FilesScanned)
 	}
 	if j.Error != "" {
-		fmt.Fprintf(w, "  error: %s\n", j.Error)
+		fmt.Fprintf(w, "  error: %s\n", terminalLine(j.Error))
 	}
 }
 

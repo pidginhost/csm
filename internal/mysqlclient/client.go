@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -812,6 +813,40 @@ func (s RootSchema) Exec(ctx context.Context, stmt string, args ...any) (int64, 
 	return changed, nil
 }
 
+// ExecSession runs stmts in order as administrator on one connection, so a SET
+// SESSION applies to those after it. It stops at the first error.
+func (s RootSchema) ExecSession(ctx context.Context, stmts ...string) error {
+	if fn := getRootExecMock(); fn != nil {
+		for _, stmt := range stmts {
+			if _, err := fn(ctx, s.Name, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	creds, err := s.credentials()
+	if err != nil {
+		return err
+	}
+	err = withAccount(ctx, creds, maxResultBytes, func(ctx context.Context, db *sql.DB) error {
+		conn, connErr := db.Conn(ctx)
+		if connErr != nil {
+			return connErr
+		}
+		defer func() { _ = conn.Close() }()
+		for _, stmt := range stmts {
+			if _, execErr := conn.ExecContext(ctx, stmt); execErr != nil {
+				return execErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("mysqlclient: exec %s: %w", s.Name, err)
+	}
+	return nil
+}
+
 // RootQueryFunc is the signature SetRootQueryForTest accepts. schema is
 // empty for RootQuery, non-empty for RootQuerySchema.
 type RootQueryFunc func(ctx context.Context, schema, query string, args ...any) ([]string, error)
@@ -835,8 +870,8 @@ func SetRootQueryForTest(fn RootQueryFunc) {
 	rootQueryMock = fn
 }
 
-// SetRootExecForTest installs an interceptor for RootSchema.Exec. Pass nil
-// to clear and restore the real database/sql path. Production code paths
+// SetRootExecForTest installs an interceptor for RootSchema.Exec and
+// ExecSession. Pass nil to clear and restore the real database/sql path. Production code paths
 // must NOT call this.
 func SetRootExecForTest(fn RootExecFunc) {
 	rootExecMockMu.Lock()
@@ -905,12 +940,23 @@ func (c pooledQueryConn) SyscallConn() (syscall.RawConn, error) {
 
 func rootSingleton() (*sql.DB, error) {
 	rootMu.Lock()
-	if rootDB != nil {
-		defer rootMu.Unlock()
-		return rootDB, nil
+	defer rootMu.Unlock()
+	if rootDB == nil {
+		rootDB = sql.OpenDB(rootConnector{})
+		// Conservative pool: root scans run at most a few queries per
+		// minute, sharing one idle connection is plenty.
+		rootDB.SetMaxOpenConns(2)
+		rootDB.SetMaxIdleConns(1)
+		rootDB.SetConnMaxLifetime(5 * time.Minute)
 	}
-	rootMu.Unlock()
+	return rootDB, nil
+}
 
+// rootConnector reads the credentials for each new connection, so the pool
+// follows a password rotation without a restart.
+type rootConnector struct{}
+
+func (rootConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	creds, err := loadRootCreds()
 	if err != nil {
 		return nil, err
@@ -919,22 +965,10 @@ func rootSingleton() (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mysqlclient: root open: %w", err)
 	}
-	db := sql.OpenDB(connector)
-	// Conservative pool: root scans run at most a few queries per
-	// minute, sharing one idle connection is plenty.
-	db.SetMaxOpenConns(2)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(5 * time.Minute)
-
-	rootMu.Lock()
-	defer rootMu.Unlock()
-	if rootDB != nil {
-		_ = db.Close()
-		return rootDB, nil
-	}
-	rootDB = db
-	return rootDB, nil
+	return connector.Connect(ctx)
 }
+
+func (rootConnector) Driver() driver.Driver { return mysql.MySQLDriver{} }
 
 // loadRootCreds parses /root/.my.cnf's [client] section (or the
 // path set via SetRootCnfPath) when the file exists. The format is the

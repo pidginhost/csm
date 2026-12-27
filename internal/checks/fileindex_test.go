@@ -190,6 +190,28 @@ func TestCopyFile(t *testing.T) {
 	}
 }
 
+func TestCopyFileNeverTruncatesTheOldCopy(t *testing.T) {
+	dir := t.TempDir()
+	src, dst, old := filepath.Join(dir, "src"), filepath.Join(dir, "dst"), filepath.Join(dir, "old")
+	for path, data := range map[string]string{src: "new", dst: "previous"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(dst, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(old); err != nil || string(data) != "previous" {
+		t.Errorf("the old copy was written in place: %q %v", data, err)
+	}
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "new" {
+		t.Errorf("copy = %q %v", data, err)
+	}
+}
+
 func TestCopyFileMissingSrc(t *testing.T) {
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "dst")

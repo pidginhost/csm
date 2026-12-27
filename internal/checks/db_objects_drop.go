@@ -46,6 +46,33 @@ func showCreateStatement(kind, row string) (string, error) {
 	return stmt, nil
 }
 
+// Values SHOW CREATE reports for sql_mode and time_zone. A restore puts them
+// into a statement it runs as administrator.
+var (
+	reSQLMode  = regexp.MustCompile(`^[A-Z0-9_,]*$`)
+	reTimeZone = regexp.MustCompile(`^[A-Za-z0-9_+:/-]+$`)
+)
+
+// restoreStatements is the CREATE statement of rec after the session settings
+// its object was created with. The server parses the statement under them and
+// keeps them for every later run.
+func restoreStatements(rec store.DBObjectBackup) ([]string, error) {
+	if rec.SQLMode == nil {
+		return []string{rec.CreateSQL}, nil
+	}
+	if !reSQLMode.MatchString(*rec.SQLMode) || (rec.TimeZone != "" && !reTimeZone.MatchString(rec.TimeZone)) {
+		return nil, errors.New("backup holds an unusable sql_mode or time zone")
+	}
+	// MySQL 8 refuses NO_AUTO_CREATE_USER, a default before it. It only
+	// changed GRANT, so an object loses nothing without it.
+	modes := slices.DeleteFunc(strings.Split(*rec.SQLMode, ","), func(mode string) bool { return mode == "NO_AUTO_CREATE_USER" })
+	set := "SET SESSION sql_mode='" + strings.Join(modes, ",") + "'"
+	if rec.TimeZone != "" {
+		set += ", time_zone='" + rec.TimeZone + "'"
+	}
+	return []string{set, rec.CreateSQL}, nil
+}
+
 // reAccountName matches the cPanel-username shape we accept from
 // operator CLI input. Constrained on purpose: anything outside this
 // charset would either fail later validation (QuoteIdent on schema)
@@ -70,7 +97,8 @@ var errInvalidAccountName = errors.New("invalid account name (want [a-zA-Z][a-zA
 //     never participate in SQL string concatenation.
 //  4. SHOW CREATE the object and persist the result to the
 //     db_object_backups bbolt bucket as the backup -- replaying the
-//     CREATE SQL restores the object byte-for-byte.
+//     CREATE SQL under the saved sql_mode and time zone restores the
+//     object.
 //  5. DROP the object.
 //
 // preview=true short-circuits before step 4: the function reports
@@ -147,6 +175,26 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 		return result
 	}
 
+	backup := store.DBObjectBackup{
+		Account:   account,
+		Schema:    schema,
+		Kind:      kind,
+		Name:      name,
+		CreateSQL: createSQL,
+		DroppedAt: time.Now().UTC(),
+		DroppedBy: "csm-cli",
+	}
+	// showCreateStatement checked the number of columns.
+	cols := strings.Split(createOutput[0], "\t")
+	backup.SQLMode = &cols[1]
+	if strings.EqualFold(kind, "event") {
+		backup.TimeZone = cols[2]
+	}
+	if _, err := restoreStatements(backup); err != nil {
+		result.Message = fmt.Sprintf("refusing to drop: %v", err)
+		return result
+	}
+
 	if preview {
 		result.Message = fmt.Sprintf("PREVIEW: would drop %s %s.%s", kind, schema, name)
 		result.Details = []string{
@@ -164,15 +212,7 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 		result.Message = "bbolt store not available; refusing to drop without a recorded backup"
 		return result
 	}
-	if err := sdb.PutDBObjectBackup(store.DBObjectBackup{
-		Account:   account,
-		Schema:    schema,
-		Kind:      kind,
-		Name:      name,
-		CreateSQL: createSQL,
-		DroppedAt: time.Now().UTC(),
-		DroppedBy: "csm-cli",
-	}); err != nil {
+	if err := sdb.PutDBObjectBackup(backup); err != nil {
 		result.Message = fmt.Sprintf("recording backup failed (refusing to drop): %v", err)
 		return result
 	}
@@ -268,8 +308,13 @@ func RestoreDBObjectBackup(backupKey string) DBCleanResult {
 		result.Message = "backup record has no CREATE SQL"
 		return result
 	}
+	stmts, err := restoreStatements(rec)
+	if err != nil {
+		result.Message = err.Error()
+		return result
+	}
 	admin := mysqlclient.RootSchema{Name: rec.Schema}
-	if _, err := admin.Exec(context.Background(), rec.CreateSQL); err != nil {
+	if err := admin.ExecSession(context.Background(), stmts...); err != nil {
 		result.Message = fmt.Sprintf("re-executing CREATE failed: %v", err)
 		return result
 	}

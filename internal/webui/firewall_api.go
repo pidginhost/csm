@@ -38,6 +38,9 @@ type firewallPortAllowView struct {
 
 const cphulkFirewallCheckTimeout = 8 * time.Second
 
+// cphulkFlushTimeout is a variable so tests can shorten it.
+var cphulkFlushTimeout = 30 * time.Second
+
 var firewallCheckCommandOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	// #nosec G204 -- command names are fixed by trusted call sites; HTTP input
 	// is parsed as an IP and passed as an execve argument without shell expansion.
@@ -189,9 +192,6 @@ func (s *Server) apiFirewallAllowed(w http.ResponseWriter, _ *http.Request) {
 
 // apiFirewallAllowIP adds a firewall allow rule, temporary when duration > 0.
 func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -222,6 +222,8 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.threatActionMu.Lock()
+	defer s.threatActionMu.Unlock()
 	if dur > 0 {
 		allower, ok := s.blocker.(ipTempAllower)
 		if !ok || allower == nil {
@@ -232,6 +234,7 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, fmt.Sprintf("Allow failed: %v", err), http.StatusInternalServerError)
 			return
 		}
+		invalidateIPUndo(req.IP)
 		s.auditLog(r, "firewall_allow", req.IP, fmt.Sprintf("temporary allow %s: %s", dur, req.Reason))
 		writeOK(w, map[string]interface{}{"ip": req.IP, "temporary": true})
 		return
@@ -246,6 +249,7 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, fmt.Sprintf("Allow failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	invalidateIPUndo(req.IP)
 	s.auditLog(r, "firewall_allow", req.IP, "permanent allow: "+req.Reason)
 	writeOK(w, map[string]interface{}{"ip": req.IP, "temporary": false})
 }
@@ -264,7 +268,7 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, "IP is required", http.StatusBadRequest)
 		return
 	}
-	parsedIP, err := parseAndValidateIP(req.IP)
+	parsedIP, err := parseRecordedIP(req.IP)
 	if err != nil {
 		writeJSONError(w, fmt.Sprintf("invalid IP address: %s", req.IP), http.StatusBadRequest)
 		return
@@ -272,6 +276,8 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 	// Audit, incident and threat records key on the canonical spelling.
 	req.IP = parsedIP.String()
 
+	s.threatActionMu.Lock()
+	defer s.threatActionMu.Unlock()
 	allower, ok := s.blocker.(allowRemover)
 	if !ok || allower == nil {
 		writeJSONError(w, "Firewall allow rules are not available", http.StatusServiceUnavailable)
@@ -281,6 +287,7 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, fmt.Sprintf("Remove failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	invalidateIPUndo(req.IP)
 	s.auditLog(r, "firewall_remove_allow", req.IP, "removed allow rule")
 	writeOK(w, map[string]interface{}{"ip": req.IP})
 }
@@ -544,7 +551,7 @@ func (s *Server) apiFirewallFlushCphulk(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, "IP is required", http.StatusBadRequest)
 		return
 	}
-	parsedIP, err := parseAndValidateIP(req.IP)
+	parsedIP, err := parseRecordedIP(req.IP)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
@@ -736,7 +743,7 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "The ip is not valid or it was not set.", http.StatusBadRequest)
 		return
 	}
-	parsedIP, err := parseAndValidateIP(req.IP)
+	parsedIP, err := parseRecordedIP(req.IP)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
@@ -749,6 +756,8 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// address's mail failure history, so renewed spraying is blocked again.
 	// Only an admin credential makes this an operator release.
 	admin := s.adminCredential(r)
+	unlock := s.lockThreatActions()
+	defer unlock()
 	if s.blocker != nil {
 		var unblockErr error
 		if admin {
@@ -807,9 +816,6 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. Flush from cphulk
-	_ = flushCphulk(req.IP) // best effort: the unblock is what was asked
-
 	// "success" is the deprecated alias phclient reads; see apiFirewallCheck.
 	result := map[string]interface{}{"ok": true, "success": true, "ip": req.IP}
 	details := "unblock, clear auto-block state, flush cPHulk"
@@ -826,6 +832,8 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 		details += ", kept subnet " + cidr
 	}
 	s.auditLog(r, "firewall_unban", req.IP, details)
+	unlock()
+	_ = flushCphulk(req.IP) // best effort: the unblock is what was asked
 	writeJSON(w, result)
 }
 

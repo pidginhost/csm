@@ -976,7 +976,10 @@ func applySSHFixes(items []store.AuditResult) []HardeningFixResult {
 	if err != nil {
 		return fail(err)
 	}
-	updated, undo := rewriteSSHDConfig(string(orig), directives, priors)
+	updated, undo, err := rewriteSSHDConfig(string(orig), directives, priors)
+	if err != nil {
+		return fail(err)
+	}
 	if err := replaceSSHDConfig(info.Mode().Perm(), orig, []byte(updated)); err != nil {
 		return fail(err)
 	}
@@ -1043,47 +1046,68 @@ func reloadSSHD() error {
 }
 
 // rewriteSSHDConfig returns content with directives set in the CSM block
-// at the top of the file, and what it changed for each directive. Directives
-// already in the block are kept, and active global lines for the same
-// keywords are commented out so the file reads the way sshd applies it.
-func rewriteSSHDConfig(content string, directives []keyValue, priors []undoPrior) (string, []sshUndoState) {
-	block := map[string]keyValue{}
+// at the top of the file, and what it changed for each directive. Other
+// lines in the block stay as they are, and active global lines for the
+// settings CSM manages there are commented out so the file reads the way
+// sshd applies it.
+// It refuses a file whose markers do not enclose one global block.
+func rewriteSSHDConfig(content string, directives []keyValue, priors []undoPrior) (string, []sshUndoState, error) {
+	byKeyword := map[string]int{}
+	for i, d := range directives {
+		byKeyword[strings.ToLower(d.key)] = i
+	}
 	previous := map[string]string{}
-	var body []string
-	inBlock := false
+	var block, body []string
+	damaged := func(problem string) (string, []sshUndoState, error) {
+		return "", nil, fmt.Errorf("the CSM block in %s is damaged: %s. Nothing was changed; repair or remove the block, then apply again", sshdConfigPath, problem)
+	}
+	inBlock, inMatch, seenBlock := false, false, false
 	for _, line := range strings.Split(content, "\n") {
 		t := strings.TrimSpace(line)
+		if kw, _, _ := splitSSHDKeyword(t); kw == "match" {
+			if inBlock {
+				return damaged("it contains a Match line")
+			}
+			inMatch = true
+		}
 		switch {
 		case t == sshdBlockBegin:
-			inBlock = true
+			if seenBlock {
+				return damaged("it starts more than once")
+			}
+			if inMatch {
+				return damaged("it starts below a Match line")
+			}
+			inBlock, seenBlock = true, true
 			continue
-		case inBlock && t == sshdBlockEnd:
+		case t == sshdBlockEnd:
+			if !inBlock {
+				return damaged("an end marker has no matching start")
+			}
 			inBlock = false
 			continue
 		case inBlock:
-			// Capture independently of the emitted block: sshd accepts '='
-			// separators and takes the first occurrence of each keyword.
-			if kw, value, ok := splitSSHDKeyword(t); ok && !strings.HasPrefix(t, "#") {
-				if _, seen := previous[kw]; !seen {
-					previous[kw] = value
-				}
+			kw, value, ok := splitSSHDKeyword(t)
+			// sshd takes the first occurrence of each keyword.
+			if _, seen := previous[kw]; ok && !seen {
+				previous[kw] = value
 			}
-			if f := strings.Fields(t); len(f) >= 2 && !strings.HasPrefix(t, "#") {
-				block[strings.ToLower(f[0])] = keyValue{f[0], strings.Join(f[1:], " ")}
+			if _, replaced := byKeyword[kw]; !replaced {
+				block = append(block, line)
 			}
 			continue
 		}
 		body = append(body, line)
 	}
+	if inBlock {
+		return damaged("its last line, " + strconv.Quote(sshdBlockEnd) + ", is missing")
+	}
 	undo := make([]sshUndoState, len(directives))
-	byKeyword := map[string]int{}
 	disabled := map[string]int{}
 	for i, d := range directives {
 		kw := strings.ToLower(d.key)
 		prev, had := previous[kw]
 		undo[i] = sshUndoState{Keyword: d.key, PrevValue: prev, HadValue: had, AppliedValue: d.value}
-		byKeyword[kw] = i
-		block[kw] = d
 		if len(priors) > 0 && priors[i].ok && priors[i].rec.Kind == "ssh" {
 			// Lines CSM still holds disabled stay in the record even when the
 			// block value was edited or removed by hand.
@@ -1096,7 +1120,16 @@ func rewriteSSHDConfig(content string, directives []keyValue, priors []undoPrior
 		}
 	}
 
-	inMatch := false
+	// Keywords an admin added to the block can add up across lines, such as
+	// Port and AllowUsers, so only CSM's own replace the global ones.
+	managed := map[string]bool{}
+	for _, d := range sshFixDirectives {
+		kw := strings.ToLower(d.key)
+		_, applies := byKeyword[kw]
+		_, had := previous[kw]
+		managed[kw] = applies || had
+	}
+	inMatch = false
 	for i, line := range body {
 		t := strings.TrimSpace(line)
 		// Merge in file order and count only comments still present. An
@@ -1116,7 +1149,7 @@ func rewriteSSHDConfig(content string, directives []keyValue, priors []undoPrior
 		if inMatch {
 			continue
 		}
-		if _, managed := block[kw]; managed {
+		if managed[kw] {
 			body[i] = sshdDisabledBy + line
 			// A keyword already in the block may disable a line too; no
 			// directive of this apply owns it.
@@ -1126,17 +1159,13 @@ func rewriteSSHDConfig(content string, directives []keyValue, priors []undoPrior
 		}
 	}
 
-	keys := make([]string, 0, len(block))
-	for k := range block {
-		keys = append(keys, k)
+	settings := make([]string, 0, len(directives))
+	for _, d := range directives {
+		settings = append(settings, d.key+" "+d.value)
 	}
-	slices.Sort(keys)
-	head := []string{sshdBlockBegin}
-	for _, k := range keys {
-		head = append(head, block[k].key+" "+block[k].value)
-	}
-	head = append(head, sshdBlockEnd)
-	return strings.Join(append(head, body...), "\n"), undo
+	slices.Sort(settings)
+	lines := slices.Concat([]string{sshdBlockBegin}, settings, block, []string{sshdBlockEnd}, body)
+	return strings.Join(lines, "\n"), undo, nil
 }
 
 // splitSSHDKeyword returns the lowercased keyword of an sshd_config line,

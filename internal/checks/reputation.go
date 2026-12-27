@@ -459,9 +459,34 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 	return findings
 }
 
+// reputationUpstream outlives the cycle: its cache and breaker only work
+// across cycles.
+var reputationUpstream struct {
+	sync.Mutex
+	cfg    threatintel.UpstreamConfig
+	source *threatintel.UpstreamSource
+}
+
+func reputationUpstreamSource(cfg threatintel.UpstreamConfig) *threatintel.UpstreamSource {
+	reputationUpstream.Lock()
+	defer reputationUpstream.Unlock()
+	if reputationUpstream.source == nil || reputationUpstream.cfg != cfg {
+		reputationUpstream.cfg = cfg
+		reputationUpstream.source = threatintel.NewUpstreamSource(cfg)
+	}
+	return reputationUpstream.source
+}
+
+func resetReputationUpstream() {
+	reputationUpstream.Lock()
+	defer reputationUpstream.Unlock()
+	reputationUpstream.source = nil
+}
+
 func newSupplementalThreatAggregator(cfg *config.Config) *threatintel.Aggregator {
 	if !cfg.Reputation.Upstream.Enabled {
 		threatintel.ClearUpstreamMetricsSource()
+		resetReputationUpstream()
 	}
 	if !cfg.Reputation.Rspamd.Enabled && !cfg.Reputation.Upstream.Enabled {
 		return nil
@@ -475,7 +500,7 @@ func newSupplementalThreatAggregator(cfg *config.Config) *threatintel.Aggregator
 		))
 	}
 	if cfg.Reputation.Upstream.Enabled {
-		upstream := threatintel.NewUpstreamSource(threatintel.UpstreamConfig{
+		upstream := reputationUpstreamSource(threatintel.UpstreamConfig{
 			URL:      cfg.Reputation.Upstream.URL,
 			Token:    cfg.Reputation.Upstream.Token,
 			TokenEnv: cfg.Reputation.Upstream.TokenEnv,
@@ -615,7 +640,7 @@ func intelSource(prefix, name string) string {
 
 // reputationHealthFindings surfaces degraded reputation coverage: an
 // exhausted AbuseIPDB quota (tier-4 lookups paused) and threat feeds that
-// have not refreshed in over a week (stale tier-2 data). Feeds that never
+// have not refreshed in over a week (stale tier-2 data), each on its own. Feeds that never
 // loaded stay silent - a fresh install's first download may still be
 // pending, which is not operator-actionable. It also reports spam source
 // reports waiting on a shared mail service list that is not current.
@@ -643,19 +668,22 @@ func reputationHealthFindings(ctx context.Context, cfg *config.Config, sdb *stor
 	} else {
 		clearReputationHealthState(scanState, reputationQuotaStateKey)
 	}
-	lastRefresh := time.Time{}
+	feedDetail := ""
 	if db := GetThreatDB(); db != nil {
-		lastRefresh = db.LastFeedRefresh()
+		if stale := db.StaleFeeds(now); len(stale) > 0 {
+			feedDetail = "Last successful download: " + strings.Join(stale, ", ")
+		} else if lastRefresh := db.LastFeedRefresh(); feedRefreshStale(lastRefresh, now) {
+			feedDetail = "Last successful feed update: " + lastRefresh.UTC().Format(time.RFC3339)
+		}
 	}
-	feedActive := feedRefreshStale(lastRefresh, now)
 	if _, off := disabled[logicalOwnerReputationFeedStale]; off {
 		clearReputationHealthState(scanState, reputationFeedStateKey)
-	} else if feedActive {
+	} else if feedDetail != "" {
 		finding := alert.Finding{
 			Severity:  alert.Warning,
 			Check:     "threat_feed_stale",
 			Message:   "Threat intelligence feeds stale: reputation matching runs on old data",
-			Details:   fmt.Sprintf("Last successful feed update: %s. Downloads retry on each deep-scan cycle; check outbound connectivity to the feed mirrors.", lastRefresh.UTC().Format(time.RFC3339)),
+			Details:   feedDetail + ". Downloads retry at least once a day; check outbound connectivity to the feed mirrors.",
 			Timestamp: now,
 		}
 		appendReputationHealthFinding(ctx, &out, scanState, logicalOwnerReputationFeedStale, reputationFeedStateKey, now, finding)
@@ -1055,10 +1083,7 @@ func shouldCollectEximMainlog(info platform.Info) bool {
 // addIfNotInfra records source as ip's surface unless ip is local or
 // infrastructure, and reports whether source is ip's surface afterwards.
 func addIfNotInfra(ips map[string]string, ip, source string, cfg *config.Config) bool {
-	if ip == "127.0.0.1" || ip == "::1" || ip == "" {
-		return false
-	}
-	if isInfraIP(ip, cfg.InfraIPs) {
+	if ip == "" || IsLocalOrInfraIP(ip, cfg) {
 		return false
 	}
 	// One address can appear on several surfaces in the same scan.

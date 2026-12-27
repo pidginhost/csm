@@ -29,7 +29,7 @@ func TestAPIStatusCarriesHealthSnapshotContract(t *testing.T) {
 	verdictClass := "timeout"
 	session, reset := "0123456789abcdef0123456789abcdef", "startup"
 	adm := &health.AdmissionStatus{CheckedAt: now, Ledger: &admission.LedgerStatus{}, Ingress: &admission.IngressHealth{Admitting: true},
-		Owner: &health.AdmissionOwner{Error: "fixture start failure", TickError: "fixture clock failure", ClockDegraded: true, LastTick: now,
+		Owner: &health.AdmissionOwner{Error: "fixture start failure", TickError: "fixture clock failure", ClockDegraded: true, ClockDegradedSeconds: 60, LastTick: now,
 			CeilingSource: "default", Import: &health.AdmissionImport{Units: 1, At: now, Error: "fixture read failure"}, InventoryAt: now, InventoryError: "fixture inventory failure",
 			DamageError: "fixture ledger damage", ExecutionHeld: "fixture execution hold", AuditError: "fixture audit delivery failure",
 			TurnError: "fixture turn failure", RetirementError: "fixture retirement fault", RetirementHeldBy: "engine", ExecutionHeldBy: "firewall", BlockEntries: []string{"scan"}, PreviewFlips: []string{"long"}, PreviewEntries: []string{"netblock"},
@@ -56,6 +56,7 @@ func TestAPIStatusCarriesHealthSnapshotContract(t *testing.T) {
 			DryRunBlocks:                  3,
 			ChallengeEnabled:              true,
 			ChallengePending:              2,
+			ChallengeMapError:             "fixture map write failure",
 			FirewallEnabled:               true,
 			FirewallStartupError:          "fixture apply failure",
 			FirewallRulesLeft:             true,

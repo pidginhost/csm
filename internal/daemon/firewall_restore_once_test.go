@@ -153,7 +153,7 @@ func TestFirewallConfirmationStatus(t *testing.T) {
 	if st := firewallConfirmationStatus(d.cfg.StatePath); st == nil || !strings.Contains(st.Error, "no rollback is scheduled") {
 		t.Fatalf("unscheduled window = %+v", st)
 	}
-	// A scheduled rollback that ran and failed is no longer scheduled.
+	// A rollback that ran and failed says so while CSM retries it.
 	if err := os.Remove(firewallConfigSnapshotPath(rollbackFile)); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestFirewallConfirmationStatus(t *testing.T) {
 	}
 	// Status carries the window while the firewall is on.
 	d.cfg.Firewall = &firewall.FirewallConfig{Enabled: true}
-	if st := d.AutomationStatus().FirewallConfirmation; st == nil || !strings.Contains(st.Error, "no rollback is scheduled") {
+	if st := d.AutomationStatus().FirewallConfirmation; st == nil || !strings.Contains(st.Error, "its rollback failed and CSM keeps retrying it") {
 		t.Fatalf("automation status window = %+v", st)
 	}
 }

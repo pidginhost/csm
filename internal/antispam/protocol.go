@@ -10,8 +10,9 @@ import (
 	"strings"
 )
 
-// MaxRequestBytes bounds one worker request.
-const MaxRequestBytes = 16 << 10
+// MaxRequestBytes bounds one worker request. exempt and infra_ips travel in
+// it, so it holds tens of thousands of mailboxes.
+const MaxRequestBytes = 1 << 20
 
 // Worker operations.
 const (
@@ -121,6 +122,14 @@ func ApplyRequest(s Settings) Request {
 		r.ScopeNets = &v
 	}
 	return r
+}
+
+// ListsFit reports whether a Postfix host's request can carry exempt and nets.
+func ListsFit(exempt []string, nets []netip.Prefix) bool {
+	// The other settings need far less than what is left free.
+	const room = 64 << 10
+	data, err := json.Marshal(ApplyRequest(Settings{Stack: StackPostfix, Exempt: exempt, ScopeNets: nets}))
+	return err == nil && len(data) <= MaxRequestBytes-room
 }
 
 // RemoveRequest is the request that removes CSM's antispam integration.

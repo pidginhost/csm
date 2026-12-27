@@ -538,7 +538,9 @@ func TestFailedUnblockUndoDoesNotRestoreThreatEvidence(t *testing.T) {
 	postThreatJSON(t, s.apiThreatBlockIP, "/api/v1/threat/block-ip", map[string]interface{}{"ip": ip})
 	resp := postThreatJSON(t, s.apiUnblockBulk, "/api/v1/unblock-bulk", map[string]interface{}{"ips": []string{ip}})
 	rb.failBlock = true
-	runUndo(t, s, resp["undo_token"].(string))
+	if code, _, body := runUndoStatus(t, s, resp["undo_token"].(string)); code != http.StatusInternalServerError {
+		t.Fatalf("failed reblock reported success: %d %s", code, body)
+	}
 	if _, ok := store.Global().GetPermanentBlock(ip); ok {
 		t.Fatal("failed reblock restored threat evidence")
 	}
@@ -631,7 +633,7 @@ func TestUndoSnapshotRejectsChangedAutomaticStamp(t *testing.T) {
 	if err = rb.save(); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.undoSnapshotBlocks(decoded, false); n != 0 || !errors.Is(err, firewall.ErrBlockChanged) {
+	if n, _, _, err := s.undoSnapshotBlocks(decoded, false); n != 0 || !errors.Is(err, firewall.ErrBlockChanged) {
 		t.Fatalf("changed stamp accepted: %d %v", n, err)
 	}
 }

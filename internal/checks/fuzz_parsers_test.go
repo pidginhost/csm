@@ -1478,7 +1478,7 @@ func FuzzAutoPrependTarget(f *testing.F) {
 
 		trimmed := strings.Trim(strings.TrimSpace(target), `"'`)
 		lower := strings.ToLower(trimmed)
-		if lower == "" || lower == "none" || autoPrependTargetIsKnownPrelude(lower) {
+		if lower == "" || lower == "none" {
 			return
 		}
 		clean := strings.ToLower(filepath.Clean(trimmed))
@@ -1486,8 +1486,8 @@ func FuzzAutoPrependTarget(f *testing.F) {
 		insideControlledTree := strings.HasPrefix(clean, "/tmp/") ||
 			strings.HasPrefix(clean, "/dev/shm/") ||
 			strings.HasPrefix(clean, "/var/tmp/") ||
-			strings.HasPrefix(clean, "/home/") ||
-			(tree != "" && strings.HasPrefix(clean, tree+"/"))
+			!autoPrependTargetIsKnownPrelude(lower) && (strings.HasPrefix(clean, "/home/") ||
+				(tree != "" && strings.HasPrefix(clean, tree+"/")))
 		if insideControlledTree && !got {
 			t.Fatalf("normalized controlled target %q from %q was treated as safe", clean, target)
 		}
@@ -1526,22 +1526,23 @@ func FuzzWordPressCoreChecksumLine(f *testing.F) {
 // back to the original text so phishing checks see it.
 func FuzzDecodeBase64Body(f *testing.F) {
 	f.Add([]byte("Content-Type: text/html\nContent-Transfer-Encoding: base64\n\nPGh0bWw+"), "message/rfc822")
+	f.Add([]byte("--b\nContent-Transfer-Encoding: base64\n\nPGh0bWw+\n--b--\n"), `multipart/digest; x; boundary="b`)
 	f.Add([]byte("1aBcDe-000001-11-D\n--b\nContent-Transfer-Encoding: base64\n\nPGh0bWw+\n--b--\n"), "please verify")
 	f.Add([]byte("--\n\n--\ncontent-transfer-encoding:base64\n"), "")
 	f.Add([]byte(""), "x")
 
 	f.Fuzz(func(t *testing.T, raw []byte, text string) {
-		_ = decodeBase64Body(raw, `multipart/mixed; boundary="b"`, "")
-		_ = decodeBase64Body(raw, "text/html", "base64")
-		_ = decodeBase64Body(raw, text, text)
+		_, _ = decodeBase64Body(raw, []string{`multipart/mixed; boundary="b"`}, "")
+		_, _ = decodeBase64Body(raw, []string{"text/html"}, "base64")
+		_, _ = decodeBase64Body(raw, []string{text}, text)
 
 		wrapped := strings.ReplaceAll(base64Wrap(text), "\n", " \n ")
-		got := decodeBase64Body([]byte(wrapped+"\n"), "text/html", "base64")
+		got, _ := decodeBase64Body([]byte(wrapped+"\n"), []string{"text/html"}, "base64")
 		if got != text {
 			t.Fatalf("decoded %q, want %q", got, text)
 		}
 		multipart := "--b\nContent-Transfer-Encoding:\n\tbase64\n\n--" + wrapped + "\n--b--\n"
-		got = decodeBase64Body([]byte(multipart), `multipart/mixed; boundary="b"`, "")
+		got, _ = decodeBase64Body([]byte(multipart), []string{`multipart/mixed; boundary="b"`}, "")
 		if got != text {
 			t.Fatalf("decoded multipart %q, want %q", got, text)
 		}
@@ -1898,6 +1899,15 @@ func FuzzC2SocketDestination(f *testing.F) {
 		if stamped := c2[0].Observation.Cursor != ""; stamped != (err == nil && n > 0) || (stamped && c2[0].Observation.Cursor != inode) {
 			t.Fatalf("inode %q stamped %+v", inode, c2[0].Observation)
 		}
+		if c2[0].Observation.Cursor != "" {
+			st := newTestStore(t)
+			first := c2Findings(CheckOutboundConnections(t.Context(), cfg, st))
+			again := c2Findings(CheckOutboundConnections(t.Context(), cfg, st))
+			if len(first) != 1 || len(again) != 1 || first[0].Observation.Cursor != inode ||
+				first[0].Observation.ObservedAt.IsZero() || first[0].Observation != again[0].Observation {
+				t.Fatalf("repeated scan changed the observation for inode %q", inode)
+			}
+		}
 		if strings.ContainsAny(c2[0].Details, "\r\n") {
 			t.Fatalf("details %q hold a raw line break", c2[0].Details)
 		}
@@ -2171,6 +2181,20 @@ func FuzzRequestComponents(f *testing.F) {
 	})
 }
 
+func FuzzIframePhishing(f *testing.F) {
+	f.Add("<iframe src='//login.example/' width=100%></iframe>")
+	f.Add("<!-- <iframe src='https://login.example/' width=100%> -->")
+	f.Fuzz(func(t *testing.T, page string) {
+		page = page[:min(len(page), 3000)]
+		if got := iframePhishing([]byte(page)); got != "" && !strings.Contains(strings.ToLower(page), "<iframe") {
+			t.Fatalf("reported a page without an iframe: %q", got)
+		}
+		if iframePhishing([]byte(strings.ReplaceAll(page, "<", "&lt;"))) != "" {
+			t.Fatal("escaped text treated as a frame")
+		}
+	})
+}
+
 func FuzzCredentialText(f *testing.F) {
 	f.Add([]byte("login"))
 	f.Add([]byte{0xff, 0xfe, 'a', 0})
@@ -2180,6 +2204,31 @@ func FuzzCredentialText(f *testing.F) {
 		}
 		if got := normalizeCredentialLogText(append([]byte{0xff, 0xfe}, b...)); !utf8.Valid(got) || len(got) > 3*(len(b)/2) {
 			t.Fatal("invalid UTF-16 conversion")
+		}
+	})
+}
+
+func FuzzSurgicalClean(f *testing.F) {
+	for _, seed := range []string{
+		injectedSite("<?php get_footer();\n"),
+		injectedSite("<? /* ?>\n<?php include $part; /* */\n"),
+		injectedSite("<?php echo \"{$a['b']('c')}\" . <<<X\n${d}\nX;\n?>\n"),
+		"<?php\necho 'site';\n?>\n<? system('id');\n",
+		"<?php\nfunction a($x = ')') { include $x; }\nenum B: int { case C = 1; }\nnew class { function d() {} };\na();\n",
+		"<?", "<?php ?><?=", "<?php \"{$",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, content string) {
+		for _, view := range phpShortTagViews(content) {
+			if len(view) != len(content) {
+				t.Fatalf("view has %d bytes, content %d", len(view), len(content))
+			}
+			tailNeedsReview(view)
+		}
+		cleaned, removals, err := surgicalClean([]byte(content))
+		if err == nil && (len(removals) == 0 || len(cleaned) == len(content)) {
+			t.Fatalf("cleaned without a change: %q", cleaned)
 		}
 	})
 }

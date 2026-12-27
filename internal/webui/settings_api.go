@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/integrity"
 	"gopkg.in/yaml.v3"
 )
@@ -278,15 +279,20 @@ func overlayNullableState(section SettingsSection, values, raw map[string]interf
 		if !field.Nullable {
 			continue
 		}
-		// All v1 nullable fields are direct children of the section.
-		if strings.Contains(field.YAMLPath, ".") {
-			continue
+		parts := strings.Split(field.YAMLPath, ".")
+		dst, src := values, raw
+		for _, part := range parts[:len(parts)-1] {
+			child, ok := dst[part].(map[string]interface{})
+			if !ok {
+				child = map[string]interface{}{}
+				dst[part] = child
+			}
+			dst = child
+			src, _ = src[part].(map[string]interface{})
 		}
-		if v, ok := raw[field.YAMLPath]; ok {
-			values[field.YAMLPath] = v
-			continue
-		}
-		values[field.YAMLPath] = nil
+		leaf := parts[len(parts)-1]
+		// A key absent from the file reads as nil: unset.
+		dst[leaf] = src[leaf]
 	}
 }
 
@@ -350,67 +356,12 @@ func (s *Server) apiSettingsPost(w http.ResponseWriter, r *http.Request) {
 	if rejectIfConfDirChanged(w, s.cfg.ConfigDir, disk) {
 		return
 	}
-	effectiveDisk, err := config.LoadBytesWithDir(diskBytes, s.cfg.ConfigDir)
-	if err != nil {
-		writeJSONError(w, "load merged config: "+err.Error(), http.StatusInternalServerError)
+	candidate, ok := s.prepareSettingsCandidate(w, section, diskBytes, disk, body.Changes)
+	if !ok {
 		return
 	}
-	effectiveDisk.ConfigFile = s.cfg.ConfigFile
-
-	clone := cloneConfigForSettingsApply(disk)
-
-	yamlChanges, errs := buildChangeSet(section, &clone, body.Changes)
-	if len(errs) > 0 {
-		writeValidationErrors(w, errs)
-		return
-	}
-	// Validate the merged result before the edited YAML goes back through
-	// Load. This looks like a duplicate of the check further down, but Load
-	// rejects some combinations itself and returns a plain error, which loses
-	// the field attribution the dashboard needs to mark the offending input.
-	effectiveCandidate := cloneConfigForSettingsApply(effectiveDisk)
-	if _, errs := buildChangeSet(section, &effectiveCandidate, body.Changes); len(errs) > 0 {
-		writeValidationErrors(w, errs)
-		return
-	}
-	fieldErrors, _ := splitValidationResults(config.Validate(&effectiveCandidate))
-	if len(fieldErrors) > 0 {
-		writeValidationErrors(w, fieldErrors)
-		return
-	}
-
-	edited, err := config.YAMLEdit(diskBytes, yamlChanges)
-	if err != nil {
-		writeJSONError(w, "yaml edit: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	effectiveClone, err := config.LoadBytesWithDir(edited, s.cfg.ConfigDir)
-	if err != nil {
-		writeJSONError(w, "load edited merged config: "+err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	effectiveClone.ConfigFile = s.cfg.ConfigFile
-	// Drop-ins can replace the entered credential. Validate the actual
-	// destination/credential pair before either disk or live config changes.
-	rebindErrs, err := credentialRebindErrors(section, effectiveDisk, effectiveClone, body.Changes)
-	if err != nil {
-		writeJSONError(w, "read merged settings: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if len(rebindErrs) > 0 {
-		writeValidationErrors(w, rebindErrs)
-		return
-	}
-
-	validationResults := append(config.Validate(effectiveClone), config.ValidateDeepSection(effectiveClone, section.ID)...)
-	fieldErrors, warnings := splitValidationResults(validationResults)
-	if len(fieldErrors) > 0 {
-		writeValidationErrors(w, fieldErrors)
-		return
-	}
-	if section.ID == "firewall" {
-		localizeValidationFields(warnings, "firewall")
-	}
+	clone, edited, warnings := candidate.main, candidate.edited, candidate.warnings
+	effectiveDisk, effectiveClone := candidate.effectiveDisk, candidate.effective
 
 	diff := config.Diff(effectiveDisk, effectiveClone)
 	var restartFields []string
@@ -494,6 +445,100 @@ func (s *Server) apiSettingsPost(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// settingsCandidate is a checked section edit, ready to sign and save. main is
+// csm.yaml alone; effective is what a daemon start loads, with conf.d merged.
+type settingsCandidate struct {
+	main          config.Config
+	edited        []byte
+	effectiveDisk *config.Config
+	effective     *config.Config
+	warnings      []fieldError
+}
+
+// prepareSettingsCandidate applies changes to the main config and validates
+// the result merged with conf.d, because the daemon refuses to start on an
+// invalid merge. It answers the request itself when it returns false.
+func (s *Server) prepareSettingsCandidate(w http.ResponseWriter, section SettingsSection, diskBytes []byte, disk *config.Config, changes map[string]json.RawMessage) (*settingsCandidate, bool) {
+	effectiveDisk, err := config.LoadBytesWithDir(diskBytes, s.cfg.ConfigDir)
+	if err != nil {
+		writeJSONError(w, "load merged config: "+err.Error(), http.StatusInternalServerError)
+		return nil, false
+	}
+	effectiveDisk.ConfigFile = s.cfg.ConfigFile
+
+	clone := cloneConfigForSettingsApply(disk)
+
+	yamlChanges, errs := buildChangeSet(section, &clone, changes)
+	if len(errs) > 0 {
+		writeValidationErrors(w, errs)
+		return nil, false
+	}
+	// Validate the merged result before the edited YAML goes back through
+	// Load. This looks like a duplicate of the check further down, but Load
+	// rejects some combinations itself and returns a plain error, which loses
+	// the field attribution the dashboard needs to mark the offending input.
+	effectiveCandidate := cloneConfigForSettingsApply(effectiveDisk)
+	if _, errs := buildChangeSet(section, &effectiveCandidate, changes); len(errs) > 0 {
+		writeValidationErrors(w, errs)
+		return nil, false
+	}
+	fieldErrors, _ := splitValidationResults(config.Validate(&effectiveCandidate))
+	if len(fieldErrors) > 0 {
+		writeValidationErrors(w, fieldErrors)
+		return nil, false
+	}
+
+	edited, err := config.YAMLEdit(diskBytes, yamlChanges)
+	if err != nil {
+		writeJSONError(w, "yaml edit: "+err.Error(), http.StatusInternalServerError)
+		return nil, false
+	}
+	if err = adoptDefaults(&clone, edited, section, changes); err != nil {
+		writeJSONError(w, "load edited config: "+err.Error(), http.StatusUnprocessableEntity)
+		return nil, false
+	}
+	effectiveClone, err := config.LoadBytesWithDir(edited, s.cfg.ConfigDir)
+	if err != nil {
+		writeJSONError(w, "load edited merged config: "+err.Error(), http.StatusUnprocessableEntity)
+		return nil, false
+	}
+	effectiveClone.ConfigFile = s.cfg.ConfigFile
+	// Drop-ins can replace the entered credential. Validate the actual
+	// destination/credential pair before either disk or live config changes.
+	rebindErrs, err := credentialRebindErrors(section, effectiveDisk, effectiveClone, changes)
+	if err != nil {
+		writeJSONError(w, "read merged settings: "+err.Error(), http.StatusInternalServerError)
+		return nil, false
+	}
+	if len(rebindErrs) > 0 {
+		writeValidationErrors(w, rebindErrs)
+		return nil, false
+	}
+
+	validationResults := append(config.Validate(effectiveClone), config.ValidateDeepSection(effectiveClone, section.ID)...)
+	fieldErrors, warnings := splitValidationResults(validationResults)
+	if len(fieldErrors) > 0 {
+		writeValidationErrors(w, fieldErrors)
+		return nil, false
+	}
+	if section.ID == "firewall" {
+		localizeValidationFields(warnings, "firewall")
+	}
+	overridden, err := dropInWarnings(section, &clone, effectiveClone, changes)
+	if err != nil {
+		writeJSONError(w, "read merged settings: "+err.Error(), http.StatusInternalServerError)
+		return nil, false
+	}
+	warnings = append(warnings, overridden...)
+	return &settingsCandidate{
+		main:          clone,
+		edited:        edited,
+		effectiveDisk: effectiveDisk,
+		effective:     effectiveClone,
+		warnings:      warnings,
+	}, true
+}
+
 // applySignedIntegrityState keeps the conf.d digest and the main-config
 // exemption policy that selected it together when an API save updates only a
 // subset of the running config. Pairing a new hash with an older list makes
@@ -513,7 +558,11 @@ func rejectIfConfDirChanged(w http.ResponseWriter, confDir string, disk *config.
 		return true
 	}
 	if currentHash != disk.Integrity.ConfdHash {
-		writeJSONError(w, "conf.d changed on disk, reload", http.StatusPreconditionFailed)
+		// The code tells the pages that reading the config again cannot help.
+		writeJSONStatus(w, http.StatusPreconditionFailed, map[string]string{
+			"error": "Files in conf.d changed since the configuration was signed. Review them, run csm rehash, then save again.",
+			"code":  "confd_changed",
+		})
 		return true
 	}
 	return false
@@ -596,19 +645,77 @@ func credentialRebindErrors(section SettingsSection, current, candidate *config.
 	return errs, nil
 }
 
+// dropInWarnings names each changed field that conf.d keeps from taking
+// effect: main is csm.yaml alone, effective has the drop-ins merged in.
+func dropInWarnings(section SettingsSection, main, effective *config.Config, changes map[string]json.RawMessage) ([]fieldError, error) {
+	saved, err := extractSectionEffectiveValues(main, section)
+	if err != nil {
+		return nil, err
+	}
+	merged, err := extractSectionEffectiveValues(effective, section)
+	if err != nil {
+		return nil, err
+	}
+	var warnings []fieldError
+	for _, field := range section.Fields {
+		if _, changed := changes[field.YAMLPath]; !changed {
+			continue
+		}
+		path := field.YAMLPath
+		if path == "" {
+			path = section.YAMLPath
+		}
+		want, got := settingsValueAt(saved, path), settingsValueAt(merged, path)
+		wantList, _ := want.([]interface{})
+		gotList, isList := got.([]interface{})
+		if !isList {
+			if !reflect.DeepEqual(want, got) {
+				warnings = append(warnings, fieldError{Field: field.YAMLPath, Message: "A drop-in file in conf.d sets this value, so the change has no effect. Change it there."})
+			}
+			continue
+		}
+		// Settings lists hold strings or integers. Index the main list once
+		// so a large save does not compare every pair under the write lock.
+		seen := make(map[any]bool, len(wantList))
+		for _, entry := range wantList {
+			seen[entry] = true
+		}
+		var kept []string
+		for _, entry := range gotList {
+			if !seen[entry] {
+				seen[entry] = true
+				kept = append(kept, fmt.Sprint(entry))
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		msg := "A drop-in file in conf.d adds entries that stay in effect. Remove them there."
+		if !field.Secret {
+			msg = "A drop-in file in conf.d adds " + strings.Join(kept, ", ") + ", which stays in effect. Remove it there."
+		}
+		warnings = append(warnings, fieldError{Field: field.YAMLPath, Message: msg})
+	}
+	return warnings, nil
+}
+
 // settingsStringAt returns the string at a dotted path inside a section's
 // effective values, or "" when the path is absent or not a string.
 func settingsStringAt(values map[string]interface{}, dotted string) string {
+	s, _ := settingsValueAt(values, dotted).(string)
+	return s
+}
+
+func settingsValueAt(values map[string]interface{}, dotted string) interface{} {
 	var cur interface{} = values
 	for _, part := range strings.Split(dotted, ".") {
 		m, ok := cur.(map[string]interface{})
 		if !ok {
-			return ""
+			return nil
 		}
 		cur = m[part]
 	}
-	s, _ := cur.(string)
-	return s
+	return cur
 }
 
 // enteredSecret returns a secret the request actually supplies: absent, empty
@@ -684,6 +791,13 @@ func buildChangeSet(section SettingsSection, clone *config.Config, changes map[s
 			raw = normalised
 		}
 
+		if field.Type == "int" {
+			if msg := outsideLimits(field, raw); msg != "" {
+				errs = append(errs, fieldError{Field: key, Message: msg})
+				continue
+			}
+		}
+
 		// For float fields, coerce JSON string -> JSON number so the downstream
 		// json.Unmarshal into *float64 (in applyToClone) succeeds.
 		if field.Type == "float" {
@@ -710,6 +824,49 @@ func buildChangeSet(section SettingsSection, clone *config.Config, changes map[s
 		}
 	}
 	return out, errs
+}
+
+// outsideLimits says why an integer does not fit the field, or "" when it
+// does. A value that is not an integer fails later, when it is decoded. Only
+// a save asks: a config written before the limits still loads.
+func outsideLimits(field *SettingsField, raw json.RawMessage) string {
+	var n int64
+	if err := json.Unmarshal(raw, &n); err != nil || string(raw) == "null" {
+		return ""
+	}
+	low, high := field.Min != nil && n < *field.Min, field.Max != nil && n > *field.Max
+	switch {
+	case (low || high) && field.Min != nil && field.Max != nil:
+		return fmt.Sprintf("must be between %d and %d", *field.Min, *field.Max)
+	case low:
+		return fmt.Sprintf("must be at least %d", *field.Min)
+	case high:
+		return fmt.Sprintf("must be at most %d", *field.Max)
+	}
+	return ""
+}
+
+// adoptDefaults sets each cleared field of clone to what the edited file loads
+// as: a 0, "" or [] may mean the built-in default. Every other field keeps the
+// requested value, so the save still notices a wrong rewrite.
+func adoptDefaults(clone *config.Config, edited []byte, section SettingsSection, changes map[string]json.RawMessage) error {
+	loaded, err := config.LoadBytes(edited)
+	if err != nil {
+		return err
+	}
+	cleared := make(map[string]json.RawMessage)
+	for key, raw := range changes {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return err
+		}
+		list, isList := v.([]any)
+		// max_blocks_per_hour also carries whether it came from the default.
+		if v == nil || (isList && len(list) == 0) || (!isList && reflect.ValueOf(v).IsZero()) || key == "max_blocks_per_hour" {
+			cleared[key] = raw
+		}
+	}
+	return copySettingsChangeValues(clone, loaded, section, cleared)
 }
 
 func validateEnumScalar(field *SettingsField, raw json.RawMessage) (bad string, ok bool) {
@@ -801,6 +958,8 @@ func resolvedOptionsForField(field *SettingsField) []string {
 		return disabledCheckValidationOptions()
 	case "geoip_editions":
 		applyGeoIPEditionOptions(tmp)
+		// A saved list may still name an edition the page no longer offers.
+		tmp.Options = append(tmp.Options, geoip.UnreadEditions...)
 	}
 	if len(tmp.Options) > 0 {
 		return tmp.Options

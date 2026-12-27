@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -56,7 +57,7 @@ func ordinaryScriptHosts(urls []string) []string {
 //
 // An inventory taken before CSM read stored markup lacks those hosts. Until
 // one scan has added them, only a host in a plain tag counts as new.
-func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, value string, storedKnown bool, firstSeen func(option, host string) bool) []alert.Finding {
+func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, value string, storedKnown bool, limit int, firstSeen func(option, host string) bool) []alert.Finding {
 	var findings []alert.Finding
 	content := mysqlclient.BatchUnescape(value)
 	var plain map[string]bool
@@ -69,7 +70,7 @@ func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, val
 		}
 	}
 	for _, host := range externalScriptHosts(content) {
-		if !firstSeen(option, host) || !storedKnown && !plain[host] {
+		if !firstSeen(option, host) || limit == 0 || !storedKnown && !plain[host] {
 			continue
 		}
 		findings = append(findings, alert.Finding{
@@ -87,6 +88,11 @@ func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, val
 				fmt.Sprintf("Content preview: %s", truncateDB(value, 200)),
 				"First appearance of this host since the site's baseline; verify it is a service the site owner added."),
 		})
+		// Stop before firstSeen acknowledges any deferred host. A zero
+		// limit records the whole page without issuing warnings.
+		if len(findings) == limit {
+			break
+		}
 	}
 	return findings
 }
@@ -97,13 +103,22 @@ func externalScriptSiteKey(dbName, prefix string) string {
 	return dbName + "|" + prefix
 }
 
+// keepsScriptInventory reports that a manual scan must not add to the site's
+// inventory. The scheduled scan still has to report or accept what it lacks.
+func keepsScriptInventory(ctx context.Context, db *store.DB, site string) bool {
+	return previewScan(ctx, nil) && db.ExternalScriptsBaselined(site)
+}
+
 // storeFirstSeen adapts the bbolt store to the firstSeen callback; without a
 // store nothing is ever new, so the scan stays silent rather than reporting
 // every host on every cycle.
-func storeFirstSeen(site string) func(option, host string) bool {
+func storeFirstSeen(ctx context.Context, site string) func(option, host string) bool {
 	db := store.Global()
 	if db == nil {
 		return func(string, string) bool { return false }
+	}
+	if keepsScriptInventory(ctx, db, site) {
+		return func(option, host string) bool { return !db.ExternalScriptSeen(site, option, host) }
 	}
 	return func(option, host string) bool {
 		isNew, err := db.MarkExternalScriptSeen(site, option, host, time.Now())

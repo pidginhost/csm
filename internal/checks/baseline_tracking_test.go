@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // trackedHost is a host whose files live below a temporary directory, for
@@ -609,7 +611,7 @@ func TestBaselineExternalScriptInventory(t *testing.T) {
 	}
 	const row = "widget_text\t<script src=\"https://cdn.example.net/script.js\"></script>"
 	rows = []string{row}
-	if err := db.FinishExternalScriptBaseline(externalScriptSiteKey("alice_wp", "wp_"), time.Now()); err != nil {
+	if err := db.FinishExternalScriptBaseline(externalScriptSiteKey("alice_wp", "wp_"), true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.alerts(check); !reports(got, "db_options_new_external_script") {
@@ -754,5 +756,366 @@ func TestBaselineDisabledReminder(t *testing.T) {
 				t.Error("disabled reminder lost its acknowledgement")
 			}
 		})
+	}
+}
+
+func dryRunContext() context.Context {
+	return context.WithValue(context.Background(), scanDryRunKey{}, true)
+}
+
+// An operator's manual check only shows what it finds. The next scheduled
+// scan is the one that alerts, so it must still find the same change.
+func TestManualCheckLeavesChangesForTheLiveScan(t *testing.T) {
+	for _, tc := range trackedCases() {
+		if tc.finding == "sensitive_file_modified" || strings.HasSuffix(tc.name, "back") {
+			continue // outside the scan tiers; the second change undoes the first
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTrackedHost(t)
+			tc.start(h)
+			h.scan(tc.check)
+			tc.before(h)
+			for range 2 {
+				if got := tc.check(dryRunContext(), h.cfg, h.st); !reports(got, tc.finding) {
+					t.Fatalf("manual check = %+v, want %s", got, tc.finding)
+				}
+			}
+			if got := h.scan(tc.check); !reports(got, tc.finding) {
+				t.Fatalf("scheduled scan after a manual check = %+v, want %s", got, tc.finding)
+			}
+		})
+		// On a new host the manual check can be the first scan to run.
+		t.Run(tc.name+"/first run", func(t *testing.T) {
+			h := newTrackedHost(t)
+			tc.start(h)
+			reported := reports(tc.check(dryRunContext(), h.cfg, h.st), tc.finding)
+			if reported {
+				if got := h.scan(tc.check); !reports(got, tc.finding) {
+					t.Fatalf("scheduled scan = %+v, want what the first manual check showed", got)
+				}
+			}
+			tc.before(h)
+			if got := h.scan(tc.check); !reports(got, tc.finding) {
+				t.Fatalf("scheduled scan = %+v, want the change since the first manual check", got)
+			}
+		})
+	}
+}
+
+// Package activity before a manual check must still explain the module that
+// arrived with it.
+func TestManualCheckKeepsModuleScanTime(t *testing.T) {
+	h := newTrackedHost(t)
+	h.write("/proc/modules", "ext4 1 1 - Live\n")
+	h.scan(CheckKernelModules)
+	before, _ := h.st.GetRaw(kmodLastScanKey)
+	time.Sleep(time.Millisecond)
+	CheckKernelModules(dryRunContext(), h.cfg, h.st)
+	if after, _ := h.st.GetRaw(kmodLastScanKey); after != before {
+		t.Errorf("module scan time moved from %s to %s", before, after)
+	}
+}
+
+func TestManualCheckLeavesLogEventsForTheLiveScan(t *testing.T) {
+	t.Run("AF_ALG", func(t *testing.T) {
+		withMockCmd(t, grepStubReturning([]byte(
+			`type=SYSCALL msg=audit(1.0:1): a0=38 auid=1001 uid=1001 comm="x" exe="/x" key="csm_af_alg_socket"`)))
+		st := newTestStore(t)
+		for _, ctx := range []context.Context{dryRunContext(), context.Background()} {
+			if got := CheckAFAlgSocketUsage(ctx, &config.Config{}, st); len(got) != 1 {
+				t.Fatalf("findings = %+v, want the event in both scans", got)
+			}
+		}
+		if got := CheckAFAlgSocketUsage(context.Background(), &config.Config{}, st); len(got) != 0 {
+			t.Fatalf("reported event repeated: %+v", got)
+		}
+	})
+	t.Run("SSH login", func(t *testing.T) {
+		path := useAuthLog(t)
+		appendLines(t, path, sshAcceptedLine(time.Now().Add(-time.Minute), "198.51.100.20"))
+		st := newTestStore(t)
+		for _, ctx := range []context.Context{dryRunContext(), context.Background()} {
+			if got := sshLoginFindings(CheckSSHLogins(ctx, &config.Config{}, st)); len(got) != 1 {
+				t.Fatalf("findings = %+v, want the login in both scans", got)
+			}
+		}
+		if got := sshLoginFindings(CheckSSHLogins(context.Background(), &config.Config{}, st)); len(got) != 0 {
+			t.Fatalf("reported login repeated: %+v", got)
+		}
+	})
+}
+
+func TestManualCheckLeavesCMSAdministratorsForTheLiveScan(t *testing.T) {
+	for _, adapter := range cmsAdminScanners() {
+		t.Run(adapter.name, func(t *testing.T) {
+			st := newCrontabTestStore(t)
+			rows := []string{"1\tadmin\tadmin@example.test"}
+			withCapturedQueries(t, func(string) []string { return rows })
+			live := wpDBCreds{dbHost: "localhost", dbName: "site", tablePrefix: "cms_", queryCtx: context.Background()}
+			manual := live
+			manual.queryCtx = dryRunContext()
+			adapter.scan(st, "alice", manual)
+			rows = append(rows, "2\tstaff\tstaff@example.test")
+			for _, creds := range []wpDBCreds{manual, live} {
+				if got := adapter.scan(st, "alice", creds); len(got) != 1 {
+					t.Fatalf("findings = %+v, want the new administrator in both scans", got)
+				}
+			}
+			if got := adapter.scan(st, "alice", live); len(got) != 0 {
+				t.Fatalf("reported administrator repeated: %+v", got)
+			}
+		})
+	}
+	t.Run("prestashop promotion", func(t *testing.T) {
+		h := newPSEmployeeHarness(t)
+		h.scan(psBaselineRows...)
+		promoted := []string{"1\t1\towner@example.test", "2\t1\tstaff@example.test"}
+		h.rows = promoted
+		creds := psScanCreds("ps_")
+		creds.ctx = dryRunContext()
+		if got := scanPrestaShopEmployees(h.store, "alice", creds); len(got) != 1 {
+			t.Fatalf("manual check = %+v, want the promotion", got)
+		}
+		if got := h.scan(promoted...); len(got) != 1 {
+			t.Fatalf("scheduled scan = %+v, want the promotion", got)
+		}
+	})
+}
+
+// The mail audits run once per interval. A manual check must leave both the
+// new rule and the interval to the scheduled scan.
+func TestManualCheckLeavesMailRulesForTheLiveScan(t *testing.T) {
+	filter := func(dest string) string {
+		return "# Exim filter\nif\n $header_subject: contains \"invoice\"\nthen\n deliver " + dest + "\nendif\n"
+	}
+	sieve := func(dest string) string {
+		return `if header :contains "subject" "invoice" { redirect "` + dest + `"; }`
+	}
+	forwarderKeys := []string{"email:fwd_last_refresh"}
+	filterKeys := []string{"email:mailfilter_last_refresh", "email:mailsieve_last_refresh"}
+	for _, tc := range []struct {
+		name, finding, path string
+		check               CheckFunc
+		content             func(dest string) string
+		intervals           []string
+	}{
+		{"alias", "email_suspicious_forwarder", "/etc/valiases/example.com", CheckForwarders,
+			func(dest string) string { return "sales: " + dest + "\n" }, forwarderKeys},
+		{"domain filter", "email_suspicious_forwarder", "/etc/vfilters/example.com", CheckForwarders,
+			func(dest string) string { return "to \"" + dest + "\"\n" }, forwarderKeys},
+		{"mailbox filter", "email_filter_forwarder", "/home/alice/etc/example.com/sales/filter", CheckMailFilters, filter, filterKeys},
+		{"webmail rule", "email_filter_forwarder", "/home/alice/mail/example.com/sales/sieve/roundcube.sieve", CheckMailFilters, sieve, filterKeys},
+	} {
+		run := func(t *testing.T, first, second bool) {
+			db := withTestStore(t)
+			h := newTrackedHost(t)
+			h.cfg.EmailProtection.PasswordCheckIntervalMin = 1440
+			h.write("/etc/localdomains", "example.com\n")
+			h.write(tc.path, tc.content("partner@example.net"))
+			manual := func() []alert.Finding { return tc.check(dryRunContext(), h.cfg, h.st) }
+			start := h.scan
+			if first {
+				start = func(CheckFunc) []alert.Finding { return manual() }
+			}
+			if got := start(tc.check); reports(got, tc.finding) {
+				t.Fatalf("first scan = %+v, want existing rules accepted", got)
+			}
+			if !first {
+				for _, key := range tc.intervals {
+					if err := db.SetMetaString(key, time.Now().Add(-25*time.Hour).Format(time.RFC3339)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			h.write(tc.path, tc.content("drop@example.org"))
+			for range 2 {
+				if second {
+					if got := manual(); !reports(got, tc.finding) {
+						t.Fatalf("manual check = %+v, want %s", got, tc.finding)
+					}
+				}
+			}
+			if got := h.scan(tc.check); !reports(got, tc.finding) {
+				t.Fatalf("scheduled scan = %+v, want %s", got, tc.finding)
+			}
+			if got := h.scan(tc.check); len(got) != 0 {
+				t.Fatalf("scan inside the interval = %+v, want none", got)
+			}
+		}
+		t.Run(tc.name, func(t *testing.T) { run(t, false, true) })
+		// On a new host the manual check can be the first scan to run.
+		t.Run(tc.name+"/first run", func(t *testing.T) { run(t, true, false) })
+		t.Run(tc.name+"/only manual", func(t *testing.T) { run(t, true, true) })
+	}
+}
+
+// A release that could not read webmail rules leaves an inventory without
+// them. The manual check that adds them must not start the interval.
+func TestManualCheckInventoriesWebmailRulesOnUpgrade(t *testing.T) {
+	db := withTestStore(t)
+	h := newTrackedHost(t)
+	h.cfg.EmailProtection.PasswordCheckIntervalMin = 1440
+	h.write("/etc/localdomains", "example.com\n")
+	h.write("/home/alice/mail/example.com/sales/sieve/roundcube.sieve", `redirect "partner@example.net";`)
+	last := time.Now().Format(time.RFC3339)
+	if err := db.SetMetaString("email:mailfilter_last_refresh", last); err != nil {
+		t.Fatal(err)
+	}
+	manual := CheckMailFilters(dryRunContext(), h.cfg, h.st)
+	live := h.scan(CheckMailFilters)
+	if len(manual) != len(live) {
+		t.Fatalf("scheduled scan = %+v, want what the manual check showed: %+v", live, manual)
+	}
+	if got := db.GetMetaString("email:mailsieve_last_refresh"); got == "" {
+		t.Error("webmail rules have no inventory")
+	}
+}
+
+func TestManualCheckLeavesScriptHostsForTheLiveScan(t *testing.T) {
+	const check = "db_options_new_external_script"
+	option := func(name, host string) string {
+		return name + "\t<script src=\"https://" + host + "/a.js\"></script>"
+	}
+	setup := func(t *testing.T) (rows *[]string, scan func(ctx context.Context) []alert.Finding) {
+		withTestStore(t)
+		rows = new([]string)
+		withCapturedQueries(t, func(q string) []string {
+			if strings.Contains(q, "option_value LIKE '%<script%src%'") {
+				return *rows
+			}
+			return nil
+		})
+		return rows, func(ctx context.Context) []alert.Finding {
+			return checkWPOptions("alice", wpDBCreds{dbName: "alice_wp", queryCtx: ctx}, "wp_")
+		}
+	}
+	for _, first := range []string{"scheduled", "manual"} {
+		t.Run("first scan "+first, func(t *testing.T) {
+			rows, scan := setup(t)
+			ctx := context.Background()
+			if first == "manual" {
+				ctx = dryRunContext()
+			}
+			*rows = []string{option("widget_text", "cdn.example.net")}
+			if got := scan(ctx); reports(got, check) {
+				t.Fatalf("first scan = %+v, want existing hosts accepted", got)
+			}
+			*rows = append(*rows, option("footer", "new.example.org"))
+			for _, ctx := range []context.Context{dryRunContext(), dryRunContext(), context.Background()} {
+				if got := scan(ctx); len(got) != 1 || got[0].Check != check {
+					t.Fatalf("findings = %+v, want the new host in every scan until the scheduled one", got)
+				}
+			}
+			if got := scan(context.Background()); len(got) != 0 {
+				t.Fatalf("reported host repeated: %+v", got)
+			}
+		})
+	}
+	// An inventory of an earlier release lacks hosts in stored markup. They
+	// are not new, whichever scan reads them first.
+	t.Run("earlier inventory", func(t *testing.T) {
+		rows, scan := setup(t)
+		useEarlierScriptInventory(t, externalScriptSiteKey("alice_wp", "wp_"))
+		*rows = []string{"widget_text\t" + `{"html":"<script src=\"https:\/\/old.example.net\/a.js\"><\/script>"}`}
+		for _, ctx := range []context.Context{dryRunContext(), context.Background(), context.Background()} {
+			if got := scan(ctx); len(got) != 0 {
+				t.Fatalf("host missing from an earlier inventory reported as new: %+v", got)
+			}
+		}
+	})
+}
+
+// Switching the active webmail script is a change without a new file.
+func TestManualCheckLeavesActiveSieveSwitchForTheLiveScan(t *testing.T) {
+	withTestStore(t)
+	h := newTrackedHost(t)
+	mock := osFS.(*mockOS)
+	mock.readlink = func(name string) (string, error) { return os.Readlink(filepath.Join(h.root, name)) }
+	const box = "/home/alice/mail/example.com/sales/"
+	h.write("/etc/localdomains", "example.com\n")
+	h.write(box+"sieve/quiet.sieve", "keep;\n")
+	h.write(box+"sieve/forward.sieve", `if header :contains "subject" "invoice" { redirect "drop@example.org"; }`)
+	activate := func(script string) {
+		link := filepath.Join(h.root, box, ".dovecot.sieve")
+		_ = os.Remove(link)
+		if err := os.Symlink("sieve/"+script, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activate("quiet.sieve")
+	h.scan(CheckMailFilters)
+	activate("forward.sieve")
+	for _, ctx := range []context.Context{dryRunContext(), dryRunContext(), context.Background()} {
+		if got := CheckMailFilters(ctx, h.cfg, h.st); len(got) != 1 || got[0].Check != "email_filter_forwarder" {
+			t.Fatalf("findings = %+v, want the activated rule until the scheduled scan", got)
+		}
+	}
+	if got := h.scan(CheckMailFilters); len(got) != 0 {
+		t.Fatalf("reported rule repeated: %+v", got)
+	}
+}
+
+// Verifying mailbox passwords runs once per interval. A manual check must
+// leave that run to the scheduled scan, which sends the alert.
+func TestManualCheckLeavesPasswordAuditDue(t *testing.T) {
+	withTestStore(t)
+	withWeakPasswords(t, []string{"fixture-secret-123"})
+	withTestHIBP(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("0:0")) })
+	h := newTrackedHost(t)
+	h.cfg.EmailProtection.PasswordCheckIntervalMin = 1440
+	h.write("/home/alice/etc/example.test/shadow", "mailbox:{PLAIN}fixture-secret-123\n")
+	for _, ctx := range []context.Context{dryRunContext(), dryRunContext(), context.Background()} {
+		if got := CheckEmailPasswords(ctx, h.cfg, h.st); !reports(got, "email_weak_password") {
+			t.Fatalf("findings = %+v, want the weak password until the scheduled scan", got)
+		}
+	}
+	if got := h.scan(CheckEmailPasswords); len(got) != 0 {
+		t.Fatalf("audit ran again inside the interval: %+v", got)
+	}
+}
+
+func TestManualCheckLeavesMissingStoreWarningForTheLiveScan(t *testing.T) {
+	previous := store.Global()
+	store.SetGlobal(nil)
+	t.Cleanup(func() { store.SetGlobal(previous) })
+	h := newTrackedHost(t)
+	for _, ctx := range []context.Context{dryRunContext(), dryRunContext(), context.Background()} {
+		if got := CheckMailFilters(ctx, h.cfg, h.st); len(got) != 1 {
+			t.Fatalf("findings = %+v, want the warning until the scheduled scan", got)
+		}
+	}
+	if got := h.scan(CheckMailFilters); len(got) != 0 {
+		t.Fatalf("warning repeated: %+v", got)
+	}
+}
+
+// No account scan sends its findings to the alert channels on its own.
+func TestAccountScanLeavesChangesForTheLiveScan(t *testing.T) {
+	const check = "db_options_new_external_script"
+	withTestStore(t)
+	h := newTrackedHost(t)
+	h.write("/home/alice/public_html/wp-config.php",
+		"<?php\ndefine('DB_NAME', 'alice_wp');\ndefine('DB_USER', 'alice');\ndefine('DB_PASSWORD', 'dummy');\n$table_prefix = 'wp_';\n")
+	option := func(name, host string) string {
+		return name + "\t<script src=\"https://" + host + "/a.js\"></script>"
+	}
+	rows := []string{option("widget_text", "cdn.example.net")}
+	withCapturedQueries(t, func(q string) []string {
+		if strings.Contains(q, "option_value LIKE '%<script%src%'") {
+			return rows
+		}
+		return nil
+	})
+	h.scan(CheckDatabaseContent)
+	rows = append(rows, option("footer", "new.example.org"))
+	for name, opts := range map[string]AccountScanOptions{
+		"quick": DefaultAccountScanOptions(h.cfg), "full": FullScanOptions(h.cfg, false),
+	} {
+		if got := RunAccountScanWithOptions(context.Background(), h.cfg, h.st, "alice", opts); !reports(got, check) {
+			t.Fatalf("%s account scan = %+v, want %s", name, got, check)
+		}
+	}
+	if got := h.scan(CheckDatabaseContent); !reports(got, check) {
+		t.Fatalf("scheduled scan = %+v, want %s", got, check)
 	}
 }

@@ -46,6 +46,9 @@ func TestDatabaseSessionNoticeNamesTheDatabaseFinding(t *testing.T) {
 			b := &findingIDBlocker{outcomeStubBlocker: outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}}
 			applyBlockTestSetup(t, b)
 			f := alert.Finding{Check: check, Severity: alert.High, Timestamp: time.Unix(123, 0), Message: "database compromise", Details: "Database: site\nOption: injected_option"}
+			if check == "db_siteurl_hijack" {
+				f.Details = "Database: site\nsiteurl = " + sharedDatabaseScript
+			}
 			actions := AutoRespondDBMalware(cfg, []alert.Finding{f})
 			if len(b.ids) != 0 {
 				t.Fatalf("session addresses were blocked: %q", b.ids)

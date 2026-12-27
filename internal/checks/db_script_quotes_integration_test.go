@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -34,7 +35,7 @@ func TestStoredLoadersOnServer(t *testing.T) {
 	execCleanupSQL(t, root, "CREATE DATABASE judy_wp")
 	t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE judy_wp") })
 	execCleanupSQL(t, root, `GRANT ALL ON judy_wp.* TO 'judy_u'@'localhost'; USE judy_wp;
-		CREATE TABLE wp_options (option_id bigint unsigned, option_name varchar(191), option_value longtext, autoload varchar(20)) DEFAULT CHARSET=utf8mb4;`)
+		CREATE TABLE wp_options (option_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, option_name varchar(191), option_value longtext, autoload varchar(20)) DEFAULT CHARSET=utf8mb4;`)
 
 	home := t.TempDir()
 	withAccountHomeRoots(t, home)
@@ -58,6 +59,12 @@ func TestStoredLoadersOnServer(t *testing.T) {
 	for name, value := range storedLoaders {
 		options[name] = value
 		want = append(want, name)
+	}
+	// More harmless rows than one page holds come first.
+	for i := range 2*wpMalwarePageSize + 1 {
+		if _, err = root.Exec("INSERT INTO judy_wp.wp_options (option_name, option_value) VALUES (?, ?)", "harmless"+strconv.Itoa(i), harmlessScriptRow); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, value := range options {
 		if _, err = root.Exec("INSERT INTO judy_wp.wp_options (option_name, option_value) VALUES (?, ?)", name, value); err != nil {

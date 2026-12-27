@@ -143,12 +143,39 @@ certificate. The Web UI refuses to save alert settings until it is fixed.
 `csm doctor` connects to the relay under these rules without sending mail and
 warns when it fails. See [Doctor](cli.md#alert-email-relay).
 
+CSM encodes the message text as quoted-printable, so a finding that quotes a very
+long line stays inside the line limit mail servers enforce. Mail programs decode
+it for display. A script that reads the raw message has to decode it first.
+
 When an alert email fails, the daemon raises a High `alert_email_failed` finding
 at most once an hour. It names the relay and the failed delivery step. A relay
 rejection includes its numeric SMTP code. Reply text and malformed addresses
 stay out of diagnostics. The finding goes to the usual non-email channels and
 never triggers another email. A relay that accepts a message has taken delivery,
 even if it disconnects before acknowledging QUIT.
+
+When the relay refuses some of the addresses in `alerts.email.to`, the others
+still get the alert. The same finding then names the first refused address and
+its SMTP code. The alert is not sent again to that address.
+
+Webhook and heartbeat URLs carry their credential in the path or query. When a
+request fails, CSM logs the reason without the URL.
+
+A webhook has delivered an alert only when it answers with a 2xx status. CSM
+follows a 307 or 308 redirect, which repeats the POST. It counts every other
+redirect as a failed delivery, logs it and tries again when the finding recurs.
+Point `alerts.webhook.url` at the final address of the receiver.
+
+Chat messages have a size limit:
+
+| `alerts.webhook.type` | Long alerts |
+|-----------------------|-------------|
+| `discord` | The message shows the start of the text. An attachment carries the rest up to the file size limit and says if it was cut. |
+| `slack` | The message is cut after about 40,000 characters and says so. The Web UI has all findings. |
+
+CSM reports incomplete delivery if a finding is cut or omitted. Only findings sent in full through at least one channel count as delivered for repeat alerts. A single finding longer than a message counts as delivered once its start was sent.
+
+The daily summary and customer block alerts follow the same limits. Text quoted from a finding cannot mention people in either service.
 
 ## Full Reference
 
@@ -421,13 +448,14 @@ state_path: "/var/lib/csm/state"        # bbolt DB and state files
 
 # --- Suppressions ---
 suppressions:
+  # Both times must be valid for the window to lower alert severity.
   upcp_window_start: "00:30"            # cPanel nightly update window start
-  upcp_window_end: "02:00"              # cPanel nightly update window end
+  upcp_window_end: "02:00"              # cPanel nightly update window end; earlier than the start means the next day
   known_api_tokens: []                  # API tokens to ignore in auth logs (e.g. ["phclient"])
   ignore_paths: []                      # glob patterns to skip in file scans; keep empty, an exempt directory is where an attacker hides
   suppress_webmail_alerts: true         # don't alert on webmail logins
   suppress_cpanel_login_alerts: false   # don't alert on cPanel direct logins
-  trusted_countries: ["RO"]             # requires a loaded GeoLite2-City database; download credentials alone do not supply country data
+  trusted_countries: ["RO"]             # requires a loaded GeoIP City or Country database; download credentials alone do not supply country data
 
 # --- Auto-Response ---
 auto_response:
@@ -702,8 +730,8 @@ mcp:
 # --- Email AV ---
 email_av:
   enabled: false
-  clamd_socket: "/var/run/clamd.scan/clamd.sock"  # path to ClamAV daemon socket
-  scan_timeout: "30s"                   # per-attachment scan timeout
+  clamd_socket: "/var/run/clamd.scan/clamd.sock"  # path to ClamAV daemon socket; while it does not answer, CSM looks for clamd in the usual packaged locations
+  scan_timeout: "30s"                   # per-attachment scan timeout; must be more than zero
   max_attachment_size: 26214400         # max single attachment size in bytes (25MB)
   max_archive_depth: 1                  # archive levels unpacked (1: attached archives only); a deeper archive counts as not fully scanned
   max_archive_files: 50                 # max files extracted per archive; also caps encrypted member names reported per message
@@ -813,7 +841,7 @@ email_protection:
     enabled: false                      # opt in to start the watcher
     rate_window_min: 5                  # Path 1 rolling window
     header_score_volume_min: 5          # Path 1: don't score until script has emitted N msgs
-    absolute_volume_per_hour: 30        # Path 2 threshold per script
+    absolute_volume_per_hour: 30        # Path 2 threshold per script (10-1000)
     account_volume_per_hour: 0          # Path 2b operator override; 0 = auto-derive from cpanel.config maxemailsperhour
     fanout_distinct_scripts: 3          # Path 4 threshold
     fanout_distinct_recipients: 5       # Path 2 + Path 4 recipient-diversity gate; 0 disables only this gate
@@ -845,7 +873,7 @@ email_protection:
       bounce_backscatter: true          # null-sender bounce backscatter (enforceable)
       spam_flagged: true                # message carries X-Spam-Status: Yes (enforceable)
       malware: true                     # message carries malware (dry-run/accounting only)
-      bad_sender_ip: true               # originating IP has bad reputation (enforceable)
+      bad_sender_ip: true               # originating IPv4 or IPv6 address has bad reputation (enforceable)
       auth_fail: true                   # sender failed SPF/DKIM/DMARC auth (dry-run/accounting only)
 
   # Inbound spam filtering through rspamd on cPanel and Postfix hosts. Opt-in.
@@ -945,7 +973,7 @@ firewall:
   drop_ipv4_options: true               # drop inbound IPv4 TCP carrying IP options, ahead of every accept (CVE-2026-98432 trigger)
   block_forwarded: true                 # blocks also cover traffic this host forwards (container ports, port forwards)
 
-  # Per-port flood protection: rate-limit new connections per source IP and IP family.
+  # Per-port flood protection: rate-limit new connections per source IP (IPv6 per /64) and IP family.
   # Defaults are sized for a busy mail host: 600/300s = 120 new conns/min/IP,
   # which tolerates a Thunderbird/iPhone client opening 5-15 parallel sessions
   # while still capping single-IP flood storms.
@@ -1041,7 +1069,7 @@ performance:
 # --- Cloudflare ---
 cloudflare:
   enabled: false                        # auto-whitelist Cloudflare IP ranges
-  refresh_hours: 6                      # how often to refresh Cloudflare IPs (default: 6); a list with an implausibly wide range is rejected
+  refresh_hours: 6                      # how often to refresh Cloudflare IPs, 1-168 (default: 6, also used for 0 or less); a list with an implausibly wide range is rejected
 
 # --- Threat Intel ---
 c2_blocklist: []                        # known C2 server IPs; connections with them are blocked
@@ -1390,6 +1418,8 @@ Config-management workflows (Ansible, Puppet, Chef) should work like this:
 
 The periodic scanners, the auto-response helpers (block, kill, quarantine, challenge, permission fix), alert dispatch and the heartbeat read the safe sections each time they run. They pick up a changed sub-key on the next tick.
 
+A scan job for one account or the whole server uses the settings that are live when it starts.
+
 A save from the Settings page runs the same apply steps as a SIGHUP. A changed threshold, reputation whitelist, verified-bot list, forward-guard setting or response ceiling reaches the live daemon at once.
 
 The Settings API derives its restart hints from the same manifest that drives `config.Diff`, the comparison a reload runs. UI hints and SIGHUP behavior therefore cannot drift apart silently.
@@ -1402,7 +1432,7 @@ These sub-keys sit under a safe section but do not simply apply on the next tick
 |---------|-----------|
 | `reputation.verified_bots` | Applied on reload. When the list changes, CSM drops its cached bot verdicts, so each address is checked again against the new list. |
 | `reputation.whitelist` | Replaced on every successful reload, so an edit takes effect at once. |
-| `email_protection.known_forwarders` | SIGHUP accepts the edit, but the forwarder watcher keeps the list it read at startup. Restart after you edit it. |
+| `email_protection.known_forwarders` | Applied on reload, from the next forwarder change on. |
 | `reputation.bot_ranges` | Restart-required. |
 | `reputation.report` | Restart-required. |
 | `reputation.central` | Restart-required. |
@@ -1412,6 +1442,9 @@ These sub-keys sit under a safe section but do not simply apply on the next tick
 | `detection.af_alg_backend`, `detection.connection_tracker_backend`, `detection.exec_monitor_backend`, `detection.sensitive_files_backend` and the monitors' poll intervals | SIGHUP accepts the edit, but the monitors start once with the daemon. Restart after you edit them. |
 | `auto_response.mail_auth_recovery` | Restart-required. |
 | `alerts.block_digest` | Restart-required. |
+| `detection.af_alg_backend`, `detection.connection_tracker_backend`, `detection.exec_monitor_backend`, `detection.sensitive_files_backend`, `detection.placement_backend` | Restart-required. CSM picks each monitor's backend at startup. |
+| `detection.connection_poll_interval`, `detection.exec_monitor_poll_interval`, `detection.sensitive_files_poll_interval` | Restart-required. |
+| `thresholds.dropper_detection`, `thresholds.dropper_unlink_ttl_sec` | Restart-required. |
 
 A reload that changes a restart-required sub-key emits `config_reload_restart_required` and leaves the live config unchanged.
 
@@ -1423,7 +1456,7 @@ The threat database also has its own runtime API for adding and removing whiteli
 
 #### email_protection.known_forwarders
 
-The forwarder watcher captures this list at startup. The scheduled forwarder and mail-filter checks read it too. There is no runtime API for it yet, so restart the daemon if you edit this list.
+The forwarder watcher and the scheduled forwarder and mail-filter checks read this list each time they run, so an edit applies after SIGHUP. There is no runtime API for it yet.
 
 #### reputation.bot_ranges
 
@@ -1563,7 +1596,7 @@ A corrupt record never authorizes a fallback to a full rehash. A successful star
 
 ## detection.direct_smtp_egress
 
-The direct SMTP detector's `backend` accepts `auto`, `bpf`, `legacy` or `none`. `ports` must contain TCP ports in the 1-65535 range. See [Direct SMTP egress](direct-smtp-egress.md).
+The direct SMTP detector's `backend` accepts `auto`, `bpf`, `legacy` or `none`. `ports` must contain TCP ports in the 1-65535 range. Kernel denial covers the first 16 distinct ports. See [Direct SMTP egress](direct-smtp-egress.md).
 
 ## kernel_mitigations
 

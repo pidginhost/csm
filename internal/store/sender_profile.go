@@ -2,11 +2,15 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
 	bolt "go.etcd.io/bbolt"
 )
+
+// ErrDamagedRow marks a prune that finished but left a row it cannot decode.
+var ErrDamagedRow = errors.New("damaged row")
 
 // senderProfileBucket holds one SenderProfile per authenticated mail account.
 const senderProfileBucket = "email:sender"
@@ -177,11 +181,13 @@ func (db *DB) GetSenderProfile(mailbox string) (SenderProfile, error) {
 
 // PruneSenderProfiles expires old days and countries even for mailboxes that
 // never send again; see SenderProfile.Expire. Empty profiles are removed
-// instead of retaining recipient history.
+// instead of retaining recipient history. A damaged profile stays, because it
+// must not turn into a fresh baseline, and is reported after the rest expired.
 // The walk only collects; bbolt leaves a cursor undefined once the bucket it
 // traverses is written, so every write happens after the walk.
 func (db *DB) PruneSenderProfiles(oldest, oldestCountry string) error {
-	return db.bolt.Update(func(tx *bolt.Tx) error {
+	var damaged error
+	err := db.bolt.Update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(senderProfileBucket))
 		var expired [][]byte
 		rewritten := map[string][]byte{}
@@ -189,7 +195,10 @@ func (db *DB) PruneSenderProfiles(oldest, oldestCountry string) error {
 		for key, value := cursor.First(); key != nil; key, value = cursor.Next() {
 			var p SenderProfile
 			if err := json.Unmarshal(value, &p); err != nil {
-				return err
+				if damaged == nil {
+					damaged = fmt.Errorf("%w: sender profile for %q: %w", ErrDamagedRow, key, err)
+				}
+				continue
 			}
 			changed := p.Expire(oldest, oldestCountry)
 			switch {
@@ -215,4 +224,8 @@ func (db *DB) PruneSenderProfiles(oldest, oldestCountry string) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return damaged
 }

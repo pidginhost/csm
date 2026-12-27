@@ -128,6 +128,33 @@ func TestDoctorRendersAdmissionOwnerRows(t *testing.T) {
 	}
 }
 
+// While the clock is degraded no automatic block runs. A small correction
+// passes by itself and only warns; one that lasts is an outage, except for a
+// preview, which blocks nothing. The time counts from this process's start,
+// so the check that follows an upgrade never rolls the host back for it.
+func TestDoctorFailsForALastingDegradedClock(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		executing bool
+		seconds   int64
+		status    string
+	}{
+		{"short", true, 599, "warn"},
+		{"lasting", true, 600, "fail"},
+		{"preview", false, 86400, "warn"},
+	} {
+		c := ownerDoctorChecks(&health.AdmissionStatus{Owner: &health.AdmissionOwner{
+			Executing: tc.executing, Settled: true, ClockDegraded: true, ClockDegradedSeconds: tc.seconds,
+		}})[1]
+		if c.Name != "admission clock" || c.Status != tc.status || c.Fix == "" {
+			t.Errorf("%s: %+v, want %s", tc.name, c, tc.status)
+		}
+		if strings.Contains(c.Message, "automatic blocks wait") != tc.executing {
+			t.Errorf("%s: %q does not say what happens to automatic blocks", tc.name, c.Message)
+		}
+	}
+}
+
 // Owner rows never advise stopping the daemon or restoring the state
 // database while admission previews: legacy blocking still enforces from
 // that database.

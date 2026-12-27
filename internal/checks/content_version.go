@@ -15,26 +15,26 @@ import (
 // heuristic set (analyzePHPContent and its helpers). BUMP IT in the same commit
 // as any change to those heuristics, so findings produced by the previous logic
 // are re-verified and cleared by the daemon sweep.
-const ContentLogicVersion = 4
+const ContentLogicVersion = 5
 
 // ContentScannerVersion identifies scanner behavior that is not represented by
 // the loaded YAML signature version or YARA rule count. Bump it when shared
 // content classification changes so the daemon re-checks stale findings.
-const ContentScannerVersion = 4
+const ContentScannerVersion = 5
 
 // JSTaintLogicVersion identifies the current semantics of the JavaScript
 // keystroke taint analyzer (internal/jstaint). BUMP IT in the same commit as
 // any change to its sources, propagation, sinks, resource limits, parser
 // version, or content pre-filter so findings produced by the previous logic
 // are re-verified under the new one.
-const JSTaintLogicVersion = 2
+const JSTaintLogicVersion = 3
 
 // PHPTaintLogicVersion identifies the current semantics of the PHP remote-
 // source taint analyzer (internal/phptaint). BUMP IT in the same commit as any
 // change to its parser, pre-filter, propagation, sinks, resource limits, or
 // evidence semantics so existing findings are re-verified by the isolated
 // worker under the new logic.
-const PHPTaintLogicVersion = 16
+const PHPTaintLogicVersion = 24
 
 // These classifiers can run again on the current bytes. A present file
 // clears only on a verified release match or an unchanged fingerprint

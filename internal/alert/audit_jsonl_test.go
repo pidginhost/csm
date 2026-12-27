@@ -293,3 +293,50 @@ func TestJSONLSinkInstancesAppendAfterCopytruncate(t *testing.T) {
 		t.Fatalf("concurrent appends after rotation: lines=%d unique=%d, want 100 each", len(lines), len(seen))
 	}
 }
+
+// A full disk or a crash leaves part of a line. The next record must not be
+// appended to it, or a log shipper loses that record too.
+func TestJSONLSinkEndsATornLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	const torn = `{"v":1,"check":"cut","mess`
+	if err := os.WriteFile(path, []byte("{}\n"+torn), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if err := mustNewJSONLSink(t, path).Emit(sampleEvent(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 4 || lines[1] != torn || !json.Valid([]byte(lines[2])) || !json.Valid([]byte(lines[3])) {
+		t.Fatalf("lines = %q, want the fragment alone on its line", lines)
+	}
+}
+
+func TestJSONLSinkLeavesALineBeingWritten(t *testing.T) {
+	previous := jsonlPartialLineWait
+	jsonlPartialLineWait = 500 * time.Millisecond
+	t.Cleanup(func() { jsonlPartialLineWait = previous })
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	if err := os.WriteFile(path, []byte(`{"check":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	time.AfterFunc(20*time.Millisecond, func() { _, _ = other.WriteString("\"slow\"}\n") })
+	mustNewJSONLSink(t, path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "{\"check\":\"slow\"}\n" {
+		t.Fatalf("file = %q, want the other writer's line intact", raw)
+	}
+}

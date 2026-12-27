@@ -59,9 +59,13 @@ contents:
   - src: build/packaging/systemd/csm.service
     dst: /etc/systemd/system/csm.service
 
-  - src: configs/logrotate.conf
+  # postinstall writes it on Debian: csm install and csm rehash keep it current
+  # unless the operator changed it. As a conffile they also write, it makes dpkg
+  # stop the next upgrade that changes it to ask which version to keep.
+  - src: build/packaging/logrotate.conf
     dst: /etc/logrotate.d/csm
     type: config|noreplace
+    packager: rpm
     file_info:
       mode: 0644
 

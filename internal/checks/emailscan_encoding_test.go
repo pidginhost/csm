@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -89,8 +90,19 @@ func TestScanEximMessage_Base64MIMEFraming(t *testing.T) {
 		{"clipped final part", `multipart/mixed; boundary="CaseSensitive"`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "QUJ"},
 		{"nested multipart", `multipart/mixed; boundary="outer"`, "", "--outer\nContent-Type: multipart/alternative; boundary=inner\n\n--inner\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--inner--\n--outer--\n"},
 		{"encoding comment", "text/html", "base64 (MIME encoding)", payload},
+		{"encoding parameter", "text/html", "Base64; x=y", payload},
 		{"multipart comment", `multipart/mixed (MIME body); boundary="Case(Sensitive)"`, "", "--Case(Sensitive)\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--Case(Sensitive)--\n"},
+		{"unclosed comment", `multipart/mixed (note; boundary="CaseSensitive"`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--CaseSensitive--\n"},
+		{"part repeats encoding", `multipart/mixed; boundary="CaseSensitive"`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: 7bit\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--CaseSensitive--\n"},
+		{"message repeats encoding", "text/html", "7bit\n010  Content-Transfer-Encoding: base64", payload},
+		{"encapsulated message repeats encoding", "message/rfc822", "7bit\n010  Content-Transfer-Encoding: base64", "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload},
 		{"encapsulated message", "message/rfc822", "", "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload},
+		{"bare parameter", `multipart/mixed; foo; boundary="CaseSensitive"`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--CaseSensitive--\n"},
+		{"repeated parameter", `multipart/mixed; charset=a; charset=b; boundary="CaseSensitive"`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--CaseSensitive--\n"},
+		{"unclosed boundary", `multipart/mixed; boundary="CaseSensitive`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--CaseSensitive--\n"},
+		{"missing semicolon", `multipart/mixed boundary="CaseSensitive"`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--CaseSensitive--\n"},
+		{"malformed nested parameter", `multipart/mixed; boundary="outer"`, "", "--outer\nContent-Type: multipart/mixed; foo; boundary=CaseSensitive\n\n--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--CaseSensitive--\n--outer--\n"},
+		{"digest message", `multipart/digest; boundary="CaseSensitive"`, "", "--CaseSensitive\n\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--CaseSensitive--\n"},
 		{"single stray dashes", "text/html", "base64", "--\n" + payload},
 		{"folded top encoding", "text/html", "\n\tbase64", payload},
 		{"folded part encoding", `multipart/alternative; boundary="CaseSensitive"`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding:\n\tbase64\n\n" + payload + "\n--CaseSensitive--\n"},
@@ -158,7 +170,97 @@ func TestDecodeBase64BodyPreservesContentAndFraming(t *testing.T) {
 		"--Case\r\nContent-Type: text/plain\r\n\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64Wrap("not encoded") + "\r\n" +
 		"--case\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64Wrap("wrong case") + "\r\n" +
 		"--Case--\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64Wrap("epilogue")
-	if got := decodeBase64Body([]byte(body), `multipart/mixed; boundary="Case"`, ""); got != payload {
+	if got, _ := decodeBase64Body([]byte(body), []string{`multipart/mixed; boundary="Case"`}, ""); got != payload {
 		t.Fatalf("decoded %q, want only %q", got, payload)
+	}
+}
+
+func TestScanEximMessage_Base64ContainersDetected(t *testing.T) {
+	html := "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + base64Wrap(encodedPhishHTML) + "\n"
+	parts := "--in\n" + html + "--in--\n"
+	decoy := "--out\nContent-Type: text/plain\n\nhello\n"
+	for name, tc := range map[string]struct {
+		headers []string
+		body    string
+	}{
+		"attached message": {
+			[]string{"Content-Type: message/rfc822", "Content-Transfer-Encoding: base64"},
+			base64Wrap("Subject: x\n" + html),
+		},
+		"multipart": {
+			[]string{`Content-Type: multipart/mixed; boundary="in"`, "Content-Transfer-Encoding: base64"},
+			base64Wrap(parts),
+		},
+		"decoy type first": {
+			[]string{"Content-Type: text/plain", `Content-Type: multipart/mixed; boundary="in"`},
+			parts,
+		},
+		"decoy boundary first": {
+			[]string{`Content-Type: multipart/mixed; boundary="other"`, `Content-Type: multipart/mixed; boundary="in"`},
+			parts,
+		},
+		"decoy type on a part": {
+			[]string{`Content-Type: multipart/mixed; boundary="out"`},
+			decoy + "--out\nContent-Type: text/plain\nContent-Type: multipart/mixed; boundary=\"in\"\n\n" + parts + "--out--\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			msgID := "1aBcDe-000031-11"
+			header := eximHeader(msgID, append([]string{"From: shop@example.com"}, tc.headers...)...)
+			requireDecodedPhishing(t, msgID, header, msgID+"-D\n"+tc.body+"\n")
+		})
+	}
+}
+
+// repeatedTypesBody nests parts that each name two matching boundaries, so
+// following both doubles the work per level. The delimiter lines also read as
+// headers.
+func repeatedTypesBody() (types []string, body string) {
+	names := func(level int) []string {
+		return []string{
+			fmt.Sprintf(`multipart/mixed; boundary="a%d:x"`, level),
+			fmt.Sprintf(`multipart/mixed; boundary="b%d:x"`, level),
+		}
+	}
+	body = strings.Repeat("x\n", 2000)
+	for level := 14; level >= 0; level-- {
+		if level < 14 {
+			next := names(level + 1)
+			body = "Content-Type: " + next[0] + "\nContent-Type: " + next[1] + "\n\n" + body
+		}
+		body = fmt.Sprintf("--a%d:x\n--b%d:x\n%s", level, level, body)
+	}
+	return names(0), body
+}
+
+func TestDecodeBase64BodyBoundsRepeatedTypes(t *testing.T) {
+	types, body := repeatedTypesBody()
+	if _, complete := decodeBase64Body([]byte(body), types, ""); complete {
+		t.Error("a message over the work limit was reported as fully read")
+	}
+	if _, complete := decodeBase64Body([]byte("hello"), nil, ""); !complete {
+		t.Error("a plain message was reported as not fully read")
+	}
+}
+
+func TestScanEximMessage_CostlyPartDoesNotHideItsSibling(t *testing.T) {
+	types, costly := repeatedTypesBody()
+	msgID := "1aBcDe-000034-11"
+	header := eximHeader(msgID, "From: shop@example.com", `Content-Type: multipart/mixed; boundary="top"`)
+	body := msgID + "-D\n--top\nContent-Type: " + types[0] + "\nContent-Type: " + types[1] + "\n\n" + costly +
+		"--top\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + base64Wrap(encodedPhishHTML) + "\n--top--\n"
+	requireDecodedPhishing(t, msgID, header, body)
+	if got := scanEximMessage(context.Background(), msgID, "shop@example.com"); !strings.Contains(got.Details, "too deeply") {
+		t.Errorf("the structure that exhausts the scan is not named: %q", got.Details)
+	}
+}
+
+func TestScanEximMessage_UnreadableStructureIsReported(t *testing.T) {
+	types, costly := repeatedTypesBody()
+	msgID := "1aBcDe-000035-11"
+	header := eximHeader(msgID, "From: shop@example.com", "Content-Type: "+types[0], "Content-Type: "+types[1])
+	mockEximSpool(t, msgID, header, msgID+"-D\n"+costly)
+	if got := scanEximMessage(context.Background(), msgID, "shop@example.com"); got == nil || !strings.Contains(got.Details, "too deeply") {
+		t.Errorf("a message built to exhaust the scan was not reported: %+v", got)
 	}
 }

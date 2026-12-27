@@ -1,9 +1,12 @@
 package store
 
 import (
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func storedModSecHits(t *testing.T, db *DB, rule int) int {
@@ -290,5 +293,39 @@ func TestModSecHitsPendingFromYesterdayDoNotCount(t *testing.T) {
 	db.IncrModSecRuleHit(9900111, time.Now().Add(-48*time.Hour))
 	if got := db.GetModSecRuleHits(); len(got) != 0 {
 		t.Errorf("old hits returned: %+v", got)
+	}
+}
+
+// The rules page may never be opened, so the write has to drop old hours
+// itself, or a row grows by every hour its rule was hit.
+func TestModSecHitsDropOldHoursOnWrite(t *testing.T) {
+	db := openTestDB(t)
+	now := time.Now()
+	for h := 100; h >= 0; h-- {
+		db.IncrModSecRuleHit(9900111, now.Add(-time.Duration(h)*time.Hour))
+	}
+	db.IncrModSecRuleHit(9900112, now.Add(-48*time.Hour))
+	if err := db.FlushModSecRuleHits(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.bolt.View(func(tx *bolt.Tx) error {
+		meta := tx.Bucket([]byte("meta"))
+		var row ruleHitData
+		if err := json.Unmarshal(meta.Get([]byte(modsecHitKey(9900111))), &row); err != nil {
+			return err
+		}
+		// A daylight saving change makes two hours share or skip a bucket.
+		if n := len(row.Buckets); n < 24 || n > 26 {
+			t.Errorf("row holds %d hours, want the last day", n)
+		}
+		if raw := meta.Get([]byte(modsecHitKey(9900112))); raw != nil {
+			t.Errorf("a rule with only old hits kept the row %s", raw)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.GetModSecRuleHits()[9900111].Hits; got < 24 {
+		t.Errorf("%d hits in the last day, want each hour counted", got)
 	}
 }

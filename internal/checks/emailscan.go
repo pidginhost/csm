@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/textproto"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -71,6 +71,31 @@ var emailBrandNames = []string{
 	"paypal", "microsoft", "apple", "google", "amazon",
 	"netflix", "facebook", "instagram", "bank of",
 	"wells fargo", "chase", "citibank",
+}
+
+// emailBrandInWords matches the brands whose letters also occur in ordinary
+// words and names, such as "purchase". Each must stand alone, or start a word
+// that impersonation glues to it.
+var emailBrandInWords = regexp.MustCompile(`(?:^|\PL)(apple|amazon|chase|bank of)` +
+	`(?:id|(?:pay|support|secur|service|account|billing|online|bank|help|care|alert|verif|team|prime|store)\pL*)?(?:$|\PL)`)
+
+// namesEmailBrand reports whether a lowercase From header names the brand.
+func namesEmailBrand(fromLower, brand string) bool {
+	switch brand {
+	case "apple", "amazon", "chase", "bank of":
+		// Adjacent matches share the separating character.
+		for {
+			m := emailBrandInWords.FindStringSubmatchIndex(fromLower)
+			if m == nil {
+				return false
+			}
+			if fromLower[m[2]:m[3]] == brand {
+				return true
+			}
+			fromLower = fromLower[m[3]:]
+		}
+	}
+	return strings.Contains(fromLower, brand)
 }
 
 // CheckOutboundEmailContent samples outbound email content from Exim spool
@@ -195,7 +220,7 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 		fromLower := strings.ToLower(parsed.From)
 		senderDomain := emailspool.ExtractDomain(sender)
 		for _, brand := range emailBrandNames {
-			if strings.Contains(fromLower, brand) && !strings.Contains(strings.ToLower(senderDomain), brand) {
+			if namesEmailBrand(fromLower, brand) && !strings.Contains(strings.ToLower(senderDomain), brand) {
 				indicators = append(indicators, fmt.Sprintf("spoofed brand in From: '%s' (actual sender: %s)", strings.TrimSpace(parsed.From), sender))
 				break
 			}
@@ -204,32 +229,31 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 
 	// Read and analyze a bounded body sample; the rest of the body is never
 	// read into memory.
+	unreadable := false
 	bodyData, _, err := readRegularFileHead(bodyPath, emailBodySampleSize)
 	markScanReadError(ctx, "email_content", err)
 	if len(bodyData) > 0 {
-		bodyLower := strings.ToLower(string(bodyData))
-		indicators = append(indicators, bodyContentIndicators(bodyLower)...)
-
-		// A base64 Content-Transfer-Encoding is standard MIME framing, not an
-		// indicator by itself. Decode the body and run the same content checks
-		// on the plaintext so a payload hidden behind base64 is caught -- the
-		// raw base64 blob would otherwise sail past every text pattern.
 		// Only the exact Exim marker is framing; arbitrary body text ending
 		// in -D must remain available to the transfer decoder.
 		if marker, body, ok := bytes.Cut(bodyData, []byte("\n")); ok && string(bytes.TrimSuffix(marker, []byte("\r"))) == msgID+"-D" {
 			bodyData = body
 		}
-		if decoded := decodeBase64Body(bodyData, mimeHeaders.Get("Content-Type"), mimeHeaders.Get("Content-Transfer-Encoding")); decoded != "" {
-			indicators = append(indicators, bodyContentIndicators(strings.ToLower(decoded))...)
+		decoded, complete := decodeBase64Body(bodyData, mimeHeaders.Values("Content-Type"), mimeHeaders.Values("Content-Transfer-Encoding")...)
+		if !complete {
+			markCheckIncomplete(ctx, "email_content")
+			unreadable = true
+			indicators = append(indicators, "message parts nested too deeply or too complex to read completely")
 		}
+		// Count each indicator category once across all readings.
+		text := strings.ToLower(string(bodyData) + "\n" + decoded)
+		indicators = append(indicators, bodyContentIndicators(text)...)
 	}
-
-	indicators = uniqueStrings(indicators)
 
 	// Require at least two independent indicators before alerting. A lone weak
 	// signal (Reply-To mismatch, one brand word, one suspicious header) fires
-	// on ordinary legitimate mail, so a single indicator is not enough.
-	if len(indicators) < 2 {
+	// on ordinary legitimate mail, so a single indicator is not enough. Only a
+	// message built to exhaust the scan is unreadable.
+	if len(indicators) < 2 && !unreadable {
 		return nil
 	}
 
@@ -252,8 +276,7 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 }
 
 // bodyContentIndicators runs the phishing-URL and credential-harvesting content
-// checks over an already-lowercased body text. Shared by the raw-body pass and
-// the decoded-base64 pass so both apply identical logic.
+// checks over the lowercased raw and decoded body text.
 func bodyContentIndicators(bodyLower string) []string {
 	var indicators []string
 
@@ -277,57 +300,131 @@ func bodyContentIndicators(bodyLower string) []string {
 	return indicators
 }
 
+// maxMIMEWalkBytes bounds the body text one message can make the walk read.
+// Nested parts with several types each would otherwise double it per level.
+const maxMIMEWalkBytes = 64 * emailBodySampleSize
+
 // decodeBase64Body walks actual MIME parts instead of searching body text for
 // header names. Boundaries are case-sensitive and only delimit their enclosing
-// multipart; other dash lines remain part of the lenient base64 input.
-func decodeBase64Body(raw []byte, contentType, transferEncoding string) string {
+// multipart; other dash lines remain part of the lenient base64 input. Mail
+// clients disagree on which of several types counts, so each one is followed.
+// complete is false when those readings need more work than one message is
+// allowed. The plain reading of every part comes first and is never cut off.
+func decodeBase64Body(raw []byte, contentTypes []string, transferEncodings ...string) (decoded string, complete bool) {
 	var decodedParts []string
-	var walk func([]byte, string, string, int)
-	walk = func(body []byte, ct, cte string, depth int) {
+	known := map[string]bool{}
+	left := maxMIMEWalkBytes
+	complete = true
+	plain := true
+	var walk func([]byte, []string, []string, int)
+	walk = func(body []byte, types, encodings []string, depth int) {
 		// Match attachment extraction's nesting bound for attacker-written MIME.
-		if depth >= 16 {
+		if depth >= 16 && len(body) > 0 {
+			complete = false
 			return
 		}
-		visit := func(part []byte) {
-			reader := bufio.NewReader(bytes.NewReader(part))
-			headers, err := textproto.NewReader(reader).ReadMIMEHeader()
-			if err != nil {
-				// A damaged part must not hide its siblings.
-				return
+		if left < 0 {
+			return
+		}
+		readings := [][]byte{body}
+		// Clients can choose different copies of a repeated encoding.
+		// Decode each supported one once, including on wrapper parts.
+		used := make(map[string]bool)
+		for rawEncoding := range emime.CommentReadings(encodings) {
+			cte := emime.ParseTransferEncoding(rawEncoding)
+			if used[cte] || cte != "base64" && cte != "quoted-printable" {
+				continue
 			}
-			data, _ := io.ReadAll(reader)
-			walk(data, headers.Get("Content-Type"), headers.Get("Content-Transfer-Encoding"), depth+1)
-		}
-		encoding := strings.ToLower(strings.TrimSpace(withoutMIMEComments(cte)))
-		mediaType, params, _ := mime.ParseMediaType(withoutMIMEComments(ct))
-		if strings.HasPrefix(mediaType, "multipart/") {
-			boundary := params["boundary"]
-			if boundary == "" {
-				return
-			}
-			visitBase64MIMEParts(body, boundary, visit)
-			return
-		}
-		if (mediaType == "message/rfc822" || mediaType == "message/global") && encoding != "base64" {
-			visit(body)
-			return
-		}
-		if encoding == "base64" {
-			for _, variant := range emime.DecodeTransferVariants("base64", body) {
-				if len(variant) > 0 {
+			used[cte] = true
+			for _, variant := range emime.DecodeTransferVariants(cte, body) {
+				if len(variant) == 0 {
+					continue
+				}
+				if !known[string(variant)] {
+					known[string(variant)] = true
 					decodedParts = append(decodedParts, string(variant))
+				}
+				if !plain && !bytes.Equal(variant, body) {
+					left -= len(variant)
+					readings = append(readings, variant)
+				}
+			}
+		}
+		seen := map[[2]string]bool{}
+		for ct := range emime.CommentReadings(types) {
+			// Only the budgeted pass may branch, including when a
+			// single header has two readings of its comments.
+			if plain && len(seen) != 0 {
+				break
+			}
+			if strings.Count(ct, ";") > emime.MaxMediaParameters {
+				complete = false
+				continue
+			}
+			mediaType, boundaries, all := emime.ParseContentType(ct)
+			complete = complete && all
+			if plain {
+				boundaries = boundaries[:1]
+			}
+			for _, boundary := range boundaries {
+				multipart := strings.HasPrefix(mediaType, "multipart/") && boundary != ""
+				key := [2]string{mediaType, boundary}
+				if seen[key] || !multipart && mediaType != "message/rfc822" && mediaType != "message/global" {
+					continue
+				}
+				seen[key] = true
+				visit := func(part []byte) {
+					if !multipart && (bytes.HasPrefix(part, []byte("From ")) || bytes.HasPrefix(part, []byte(">From "))) {
+						_, part, _ = bytes.Cut(part, []byte("\n"))
+					}
+					reader := bufio.NewReader(bytes.NewReader(part))
+					headers, err := textproto.NewReader(reader).ReadMIMEHeader()
+					if err != nil {
+						// A damaged part must not hide its siblings.
+						return
+					}
+					data, _ := io.ReadAll(reader)
+					emime.NormalizeContentHeaders(headers)
+					partTypes := headers.Values("Content-Type")
+					if mediaType == "multipart/digest" {
+						if len(partTypes) == 0 {
+							partTypes = []string{"message/rfc822"}
+						}
+						for i, typ := range partTypes {
+							if typ == "" {
+								partTypes[i] = "message/rfc822"
+							}
+						}
+					}
+					walk(data, partTypes, headers.Values("Content-Transfer-Encoding"), depth+1)
+				}
+				for _, reading := range readings {
+					if !plain {
+						if left -= len(reading) + 1; left < 0 {
+							return
+						}
+					}
+					if multipart {
+						visitBase64MIMEParts(reading, boundary, visit)
+					} else {
+						visit(reading)
+					}
 				}
 			}
 		}
 	}
-	walk(raw, contentType, transferEncoding, 0)
-	return strings.Join(decodedParts, "\n")
+	walk(raw, contentTypes, transferEncodings, 0)
+	plain = false
+	walk(raw, contentTypes, transferEncodings, 0)
+	return strings.Join(decodedParts, "\n"), complete && left >= 0
 }
 
 // Frame parts before parsing their headers so malformed headers cannot stop
 // iteration at the next sibling. A clipped final part is still worth scanning.
 func visitBase64MIMEParts(body []byte, boundary string, visit func([]byte)) {
-	delimiter := "--" + boundary
+	// Readers drop spaces at the end of a delimiter line.
+	delimiter := "--" + strings.TrimRight(boundary, "\r\n \t")
+	closing := delimiter + "--"
 	start := -1
 	for offset := 0; offset < len(body); {
 		end := bytes.IndexByte(body[offset:], '\n')
@@ -336,11 +433,11 @@ func visitBase64MIMEParts(body []byte, boundary string, visit func([]byte)) {
 			next = offset + end + 1
 		}
 		line := strings.TrimRight(string(body[offset:next]), "\r\n \t")
-		if line == delimiter || line == delimiter+"--" {
+		if line == delimiter || line == closing {
 			if start >= 0 {
 				visit(body[start:offset])
 			}
-			if line == delimiter+"--" {
+			if line == closing {
 				return
 			}
 			start = next
@@ -350,50 +447,4 @@ func visitBase64MIMEParts(body []byte, boundary string, visit func([]byte)) {
 	if start >= 0 {
 		visit(body[start:])
 	}
-}
-
-// MIME comments are allowed around tokens, but parentheses inside quoted
-// parameters (notably boundary values) are literal. Keep a space where a
-// comment was removed so separate tokens cannot be joined accidentally.
-func withoutMIMEComments(value string) string {
-	var out strings.Builder
-	depth := 0
-	quoted := false
-	for i := 0; i < len(value); i++ {
-		b := value[i]
-		if depth > 0 {
-			switch b {
-			case '\\':
-				if i+1 < len(value) {
-					i++
-				}
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
-			continue
-		}
-		if quoted {
-			out.WriteByte(b)
-			if b == '\\' && i+1 < len(value) {
-				i++
-				out.WriteByte(value[i])
-			} else if b == '"' {
-				quoted = false
-			}
-			continue
-		}
-		switch b {
-		case '(':
-			depth = 1
-			out.WriteByte(' ')
-		case '"':
-			quoted = true
-			out.WriteByte(b)
-		default:
-			out.WriteByte(b)
-		}
-	}
-	return out.String()
 }

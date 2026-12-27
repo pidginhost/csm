@@ -210,7 +210,7 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 		if value, seen := store.GetRaw(key); seen && value == generation {
 			continue
 		}
-		if complete {
+		if complete && (!baselined || !previewScan(creds.queryCtx, store)) {
 			store.SetRaw(key, generation)
 		}
 		if !baselined {

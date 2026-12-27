@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -175,8 +177,6 @@ func parseDBObjectFindingDetails(details string) (account, schema, kind, name st
 // 2. Revokes sessions for users with non-infra, non-private IPs only
 // 3. Backs up and cleans the malicious content from the option
 func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) []alert.Finding {
-	var actions []alert.Finding
-
 	dbName, optionName := parseDBFindingDetails(f.Details)
 	if dbName == "" || optionName == "" {
 		return nil
@@ -193,22 +193,43 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 		return nil
 	}
 
-	creds := findCredsForDB(dbName)
-	if creds.dbName == "" {
-		return nil
+	var actions []alert.Finding
+	answered := make(map[string]bool)
+	read := make(map[string]bool)
+	var unread []string
+	for _, site := range dbFindingSites(f, dbName) {
+		if answered[site.dbHost] {
+			continue
+		}
+		// Re-read the FULL option value from the database — the finding's
+		// Details field only has a truncated 200-char preview.
+		fullValue, err := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName)
+		if err != nil {
+			unread = append(unread, site.dbHost)
+			continue
+		}
+		read[site.dbHost] = true
+		if fullValue == "" {
+			continue
+		}
+		answered[site.dbHost] = true
+		actions = append(actions, cleanMaliciousOption(cfg, f, site, optionName, fullValue, remediate)...)
 	}
+	// An old copy whose login fails is no news once another copy answered.
+	if slices.ContainsFunc(unread, func(host string) bool { return !read[host] }) {
+		actions = append(actions, alert.Finding{
+			Severity:  alert.Warning,
+			Check:     "auto_response",
+			Message:   fmt.Sprintf("AUTO-DB-CLEAN could not read option '%s', so a malicious script may still be in it (DB: %s)", optionName, dbName),
+			Timestamp: time.Now(),
+		})
+	}
+	return actions
+}
 
-	prefix := creds.tablePrefix
-	if prefix == "" {
-		prefix = "wp_"
-	}
-
-	// Re-read the FULL option value from the database — the finding's
-	// Details field only has a truncated 200-char preview.
-	fullValue := readOptionValue(creds, prefix, optionName)
-	if fullValue == "" {
-		return nil
-	}
+func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSite, optionName, fullValue string, remediate bool) []alert.Finding {
+	var actions []alert.Finding
+	creds, dbName := site.wpDBCreds, site.dbName
 
 	// Only act on options with confirmed malicious external script URLs.
 	maliciousURL := extractMaliciousScriptURL(fullValue)
@@ -218,18 +239,24 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 
 	// 1. Report the addresses of active WP sessions. They are not blocked:
 	// the site owner's sessions are among them.
-	suspiciousIPs := extractSuspiciousSessionIPs(creds, prefix, cfg.InfraIPs)
+	suspiciousIPs, readErr := extractSuspiciousSessionIPs(creds, site.usersPrefix, cfg.InfraIPs)
 	if len(suspiciousIPs) > 0 {
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active WP session on compromised site, DB: %s", dbName), alert.CauseOf(f)))
 	}
 	if !remediate {
+		if readErr != nil {
+			actions = append(actions, sessionReadFailure(dbName))
+		}
 		return actions
 	}
 
 	// 2. Revoke sessions only for users with suspicious IPs.
 	// This preserves the site admin's session if they're on an infra IP.
-	revoked := revokeCompromisedSessions(creds, prefix, cfg.InfraIPs)
+	revoked, failed, revokeErr := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
+	if readErr != nil || revokeErr != nil {
+		actions = append(actions, sessionReadFailure(dbName))
+	}
 	if revoked > 0 {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -238,10 +265,19 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 			Timestamp: time.Now(),
 		})
 	}
+	if len(failed) > 0 {
+		actions = append(actions, sessionRevokeFailure(failed, dbName))
+	}
 
 	// 3. Back up the original value, then clean the malicious content.
-	cleaned := backupAndCleanOption(creds, prefix, optionName, fullValue, maliciousURL)
-	if cleaned {
+	if err := backupAndCleanOption(creds, site.tablePrefix, optionName, fullValue, maliciousURL); err != nil {
+		actions = append(actions, alert.Finding{
+			Severity:  alert.Warning,
+			Check:     "auto_response",
+			Message:   fmt.Sprintf("AUTO-DB-CLEAN could not clean option '%s', so a malicious script may still be in it: %v (DB: %s)", optionName, err, dbName),
+			Timestamp: time.Now(),
+		})
+	} else {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
 			Check:     "auto_response",
@@ -256,33 +292,58 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 // handleSiteurlHijack handles siteurl/home hijacking by revoking sessions
 // and reporting their addresses. Does NOT modify siteurl/home values.
 func handleSiteurlHijack(cfg *config.Config, f alert.Finding, remediate bool) []alert.Finding {
-	var actions []alert.Finding
-
 	dbName, _ := parseDBFindingDetails(f.Details)
 	if dbName == "" {
 		return nil
 	}
 
-	creds := findCredsForDB(dbName)
-	if creds.dbName == "" {
-		return nil
+	var actions []alert.Finding
+	var unread []string
+	optionName := siteurlOptionFromDetails(f.Details)
+	answered := make(map[string]bool)
+	for _, site := range dbFindingSites(f, dbName) {
+		if answered[site.dbHost] {
+			continue
+		}
+		value, err := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName)
+		if err != nil {
+			unread = append(unread, site.dbHost)
+			continue
+		}
+		answered[site.dbHost] = true
+		// A stale finding or an invalid address alone cannot justify
+		// ending sessions shared across the network.
+		if !siteURLHasCode(value) {
+			continue
+		}
+		done, err := revokeHijackedSessions(cfg, f, site, remediate)
+		actions = append(actions, done...)
+		if err != nil {
+			actions = append(actions, sessionReadFailure(dbName))
+		}
 	}
-
-	prefix := creds.tablePrefix
-	if prefix == "" {
-		prefix = "wp_"
+	// An old copy whose login fails is no news once another copy answered.
+	if slices.ContainsFunc(unread, func(host string) bool { return !answered[host] }) {
+		actions = append(actions, sessionReadFailure(dbName))
 	}
+	return actions
+}
 
-	suspiciousIPs := extractSuspiciousSessionIPs(creds, prefix, cfg.InfraIPs)
+// The error says that the sessions, or some of them, could not be read.
+func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingSite, remediate bool) ([]alert.Finding, error) {
+	var actions []alert.Finding
+	creds, dbName := site.wpDBCreds, site.dbName
+
+	suspiciousIPs, readErr := extractSuspiciousSessionIPs(creds, site.usersPrefix, cfg.InfraIPs)
 	if len(suspiciousIPs) > 0 {
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active session on hijacked site, DB: %s", dbName), alert.CauseOf(f)))
 	}
 	if !remediate {
-		return actions
+		return actions, readErr
 	}
 
-	revoked := revokeCompromisedSessions(creds, prefix, cfg.InfraIPs)
+	revoked, failed, revokeErr := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
 	if revoked > 0 {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -291,8 +352,31 @@ func handleSiteurlHijack(cfg *config.Config, f alert.Finding, remediate bool) []
 			Timestamp: time.Now(),
 		})
 	}
+	if len(failed) > 0 {
+		actions = append(actions, sessionRevokeFailure(failed, dbName))
+	}
 
-	return actions
+	return actions, errors.Join(readErr, revokeErr)
+}
+
+func sessionReadFailure(dbName string) alert.Finding {
+	return alert.Finding{
+		Severity:  alert.Warning,
+		Check:     "auto_response",
+		Message:   fmt.Sprintf("AUTO-DB-CLEAN could not read the WordPress sessions of a compromised site, so an attacker may still be logged in (DB: %s)", dbName),
+		Timestamp: time.Now(),
+	}
+}
+
+func sessionRevokeFailure(userIDs []string, dbName string) alert.Finding {
+	// A shop can have thousands of customers logged in.
+	named := strings.Join(userIDs[:min(len(userIDs), 10)], ", ")
+	return alert.Finding{
+		Severity:  alert.Warning,
+		Check:     "auto_response",
+		Message:   fmt.Sprintf("AUTO-DB-CLEAN failed to revoke the sessions of %d WordPress users, who stay logged in (DB: %s, user IDs: %s)", len(userIDs), dbName, named),
+		Timestamp: time.Now(),
+	}
 }
 
 // sessionIPsNotice reports the addresses of WordPress sessions active on a
@@ -764,26 +848,59 @@ func parseDBFindingDetails(details string) (dbName, optionName string) {
 	return
 }
 
-// findCredsForDB finds wp-config.php credentials that match a database name.
-// Skips wp-configs whose $table_prefix fails the safety check -- those
-// values come straight from a cPanel-user-writable file and end up in
-// root-credentialled SQL via handleMaliciousOption / handleSiteurlHijack.
-func findCredsForDB(dbName string) wpDBCreds {
-	wpConfigs := wpInstallConfigPaths(wpInstalls(context.Background(), "db_content"))
+// dbFindingSite is the login of an install a database finding can come from.
+// tablePrefix names the tables of the finding. A blog of a network has its own,
+// but the network shares the user tables under usersPrefix.
+type dbFindingSite struct {
+	wpDBCreds
+	usersPrefix string
+}
 
-	for _, path := range wpConfigs {
+// dbFindingSites returns every install whose configuration names the account,
+// database and tables of the finding. Older findings lack a coverage scope.
+// An old copy of a site can hold a login that no longer works, so
+// callers try each. An unreadable copy must not stop the response for the
+// others, which is why this does not refuse like wpVerifySites.
+//
+// Skips installs whose $table_prefix fails the safety check -- those values
+// come straight from a cPanel-user-writable file and end up in SQL.
+func dbFindingSites(f alert.Finding, dbName string) []dbFindingSite {
+	account := dbFindingAccount(f.Message, f.Details)
+	target := detailField(f.Details, "Table prefix")
+	unit, _, _ := strings.Cut(f.CoverageScope, "\x00")
+
+	var sites []dbFindingSite
+	for _, path := range wpInstallConfigPaths(wpInstalls(context.Background(), "db_content")) {
+		user := wpConfigUser(filepath.Dir(path))
+		if account != "" && user != account {
+			continue
+		}
 		creds := parseWPConfig(path)
 		if creds.dbName != dbName {
 			continue
 		}
-		prefix, ok := resolveTablePrefix(creds)
+		base, ok := resolveTablePrefix(creds)
 		if !ok {
 			continue
 		}
-		creds.tablePrefix = prefix
-		return creds
+		// CheckDatabaseContent scopes each network by its base prefix
+		// and server, even when the finding names a secondary blog.
+		if unit != "" && unit != dbContentDedupKey(user, creds, base) {
+			continue
+		}
+		creds.tablePrefix = base
+		if target != "" && target != base {
+			if !creds.multisite || !wpVerifyBlogPrefix(target, base) {
+				continue
+			}
+			creds.tablePrefix = target
+		}
+		site := dbFindingSite{wpDBCreds: creds, usersPrefix: base}
+		if !slices.Contains(sites, site) {
+			sites = append(sites, site)
+		}
 	}
-	return wpDBCreds{}
+	return sites
 }
 
 // readOptionValue reads the full value of a wp_option from the database.
@@ -798,30 +915,30 @@ func findCredsForDB(dbName string) wpDBCreds {
 // each returned row before handing it to callers, but wp_options values may
 // contain significant leading/trailing whitespace that must survive byte-for-
 // byte when CSM writes the backup and cleaned option value.
-func readOptionValue(creds wpDBCreds, prefix, optionName string) string {
+func readOptionValue(creds wpDBCreds, prefix, optionName string) (string, error) {
 	if !isValidOptionName(optionName) {
-		return ""
+		return "", nil
 	}
 	query := fmt.Sprintf(
 		"SELECT option_value FROM %soptions WHERE option_name='%s' LIMIT 1",
 		prefix, escapeSQLString(optionName))
 	lines, err := mysqlclient.PerAccountQuery(context.Background(), creds.siteLogin(), query)
-	if err != nil {
-		return ""
+	if err != nil || len(lines) == 0 {
+		return "", err
 	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return mysqlclient.BatchUnescape(lines[0])
+	return mysqlclient.BatchUnescape(lines[0]), nil
 }
 
 // extractSuspiciousSessionIPs reads WP session tokens and returns IPs that
 // are NOT infra IPs, not private, and not loopback.
-func extractSuspiciousSessionIPs(creds wpDBCreds, prefix string, infraIPs []string) []string {
+func extractSuspiciousSessionIPs(creds wpDBCreds, prefix string, infraIPs []string) ([]string, error) {
 	query := fmt.Sprintf(
 		"SELECT meta_value FROM %susermeta WHERE meta_key='session_tokens' AND meta_value != ''",
 		prefix)
-	lines := runMySQLQuery(creds, query)
+	lines, err := mysqlclient.PerAccountQuery(context.Background(), creds.siteLogin(), query)
+	if err != nil {
+		return nil, err
+	}
 
 	seen := make(map[string]bool)
 	var ips []string
@@ -849,20 +966,28 @@ func extractSuspiciousSessionIPs(creds wpDBCreds, prefix string, infraIPs []stri
 		}
 	}
 
-	return ips
+	return ips, nil
 }
 
 // revokeCompromisedSessions clears session_tokens only for WP users whose
-// sessions contain non-infra, non-private IPs. Returns count of users revoked.
-func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string) int {
+// sessions contain non-infra, non-private IPs. Returns the count of users
+// revoked and the IDs of those the database refused to change, or an error
+// when the sessions could not be read.
+func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string) (revoked int, failed []string, err error) {
 	// Get user IDs with active sessions.
 	query := fmt.Sprintf(
 		"SELECT user_id, meta_value FROM %susermeta WHERE meta_key='session_tokens' AND meta_value != ''",
 		prefix)
-	lines := runMySQLQuery(creds, query)
+	ctx := creds.queryCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lines, err := mysqlclient.PerAccountQuery(ctx, creds.siteLogin(), query)
+	if err != nil {
+		return 0, nil, err
+	}
 
 	ipRe := regexp.MustCompile(`"ip";s:\d+:"([^"]+)"`)
-	revoked := 0
 
 	for _, line := range lines {
 		parts := strings.SplitN(line, "\t", 2)
@@ -870,6 +995,9 @@ func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string
 			continue
 		}
 		userID := strings.TrimSpace(parts[0])
+		if !isAllDigits(userID) {
+			continue
+		}
 		sessionData := parts[1]
 
 		// Check if this user has any suspicious (non-infra, non-private) IPs.
@@ -894,31 +1022,41 @@ func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string
 		if hasSuspicious {
 			revokeQuery := fmt.Sprintf(
 				"UPDATE %susermeta SET meta_value='' WHERE user_id=%s AND meta_key='session_tokens'",
-				prefix, escapeSQLString(userID))
-			runMySQLQuery(creds, revokeQuery)
+				prefix, userID)
+			if _, err := execSiteWrite(ctx, creds.siteLogin(), revokeQuery); err != nil {
+				failed = append(failed, userID)
+				continue
+			}
 			revoked++
 		}
 	}
 
-	return revoked
+	return revoked, failed, nil
 }
 
 // backupAndCleanOption saves the original value to a backup option, then
-// removes malicious script injections from the option value.
-func backupAndCleanOption(creds wpDBCreds, prefix, optionName, originalValue, maliciousURL string) bool {
+// removes malicious script injections from the option value. The error says
+// why the option was left as it is.
+func backupAndCleanOption(creds wpDBCreds, prefix, optionName, originalValue, maliciousURL string) error {
 	if maliciousURL == "" {
-		return false
+		return errors.New("no malicious script found")
 	}
 
 	cleaned, refusal := cleanOptionValue(optionName, originalValue)
 	if refusal != "" {
-		return false
+		return errors.New(strings.ToLower(refusal))
 	}
 	_, err := writeCleanOption(creds, prefix, optionName, originalValue, cleaned)
-	return err == nil
+	return err
 }
 
+// Removing literal markup would invalidate the byte counts in PHP strings.
+var serializedOptionRe = regexp.MustCompile(`^[aOsCE]:[0-9]+:`)
+
 func cleanOptionValue(name, value string) (cleaned, refusal string) {
+	if serializedOptionRe.MatchString(strings.TrimSpace(value)) {
+		return "", "Serialized option requires manual review"
+	}
 	cleaned = removeMaliciousScripts(value)
 	if cleaned == value {
 		return "", "Content unchanged after cleaning"

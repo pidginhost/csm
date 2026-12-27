@@ -280,3 +280,52 @@ func TestScanEximMessageLongHeaderPaddingKeepsEvidence(t *testing.T) {
 		}
 	}
 }
+
+// Ordinary words and names hold a brand's letters. A Reply-To at another
+// address is common in shop mail, so the word alone would make the alert.
+func TestScanEximMessageBrandWords(t *testing.T) {
+	for from, want := range map[string]bool{
+		"Purchase Department <purchase@example.com>": false,
+		"Purchasing <purchasing@example.com>":        false,
+		"Pineapple Bakery <orders@example.com>":      false,
+		"John Appleton <john@example.com>":           false,
+		"Amazonas Viagens <info@example.com>":        false,
+		"Riverbank Office <office@example.com>":      false,
+		"PayPal Security <noreply@example.com>":      true,
+		"PayPalSupport <noreply@example.com>":        true,
+		"mypaypal <noreply@example.com>":             true,
+		"Service <paypal-secure@example.com>":        true,
+		"Apple <noreply@example.com>":                true,
+		"AppleID <noreply@example.com>":              true,
+		"Your Apple-ID <noreply@example.com>":        true,
+		"apple2 <noreply@example.com>":               true,
+		"apple_support@example.com":                  true,
+		"applesupport@example.com":                   true,
+		"\"Chase Online\" <noreply@example.com>":     true,
+		"chasebank@example.com":                      true,
+		"JPMorgan-Chase <noreply@example.com>":       true,
+		"Amazon.com <noreply@example.com>":           true,
+		"Amazon Prime <noreply@example.com>":         true,
+		"Bank of America <noreply@example.com>":      true,
+	} {
+		headers := eximSpool(fmt.Sprintf("%03dF From: %s", len(from)+7, from), "039R Reply-To: collect@other.example.net")
+		withMockOS(t, &mockOS{
+			stat: func(name string) (os.FileInfo, error) {
+				if strings.HasSuffix(name, "-H") {
+					return fakeFileInfo{name: "msg-H"}, nil
+				}
+				return nil, os.ErrNotExist
+			},
+			readFile: func(name string) ([]byte, error) {
+				if strings.HasSuffix(name, "-H") {
+					return []byte(headers), nil
+				}
+				return []byte(""), nil
+			},
+		})
+		got := scanEximMessage(context.Background(), "ABC123", "noreply@example.com")
+		if (got != nil) != want {
+			t.Errorf("%s: finding = %+v, want reported %v", from, got, want)
+		}
+	}
+}

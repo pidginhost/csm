@@ -179,12 +179,12 @@ var _auditExportCols = [
     {key: 'admin_ip', label: 'Admin IP'}
 ];
 
+// The export is what the table shows: its search and filters on every page,
+// in its sort order.
 function _auditExportRows() {
-    var rows = document.querySelectorAll('#audit-table tbody tr');
     var out = [];
-    rows.forEach(function(r) {
-        if (r.style.display === 'none') return;
-        var cells = r.querySelectorAll('td');
+    (_auditTable ? _auditTable.filteredRows : []).forEach(function(item) {
+        var cells = item.row.querySelectorAll('td');
         if (cells.length < 6) return;
         // Export the absolute ISO timestamp the cell carries, not the
         // rendered "3h ago" relative string.

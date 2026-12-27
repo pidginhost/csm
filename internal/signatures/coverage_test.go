@@ -531,10 +531,14 @@ func TestForgeUpdateRequiresDownloadURL(t *testing.T) {
 
 func TestForgeUpdateSameVersionNoOp(t *testing.T) {
 	pubHex, _ := genSigningKey(t)
+	rulesDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rulesDir, "yara-forge-core.yar"), []byte("rule installed { condition: true }"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	swapDefaultTransport(t, &forgeRoundTripper{
 		releases: []byte(`{"tag_name":"v2026.04.11"}`),
 	})
-	version, count, err := ForgeUpdateFromURL(t.TempDir(), "core", "v2026.04.11", pubHex, "https://mirror.example/yara-forge-rules-{tier}.zip", nil, yara.TestCompile)
+	version, count, err := ForgeUpdateFromURL(rulesDir, "core", "v2026.04.11", pubHex, "https://mirror.example/yara-forge-rules-{tier}.zip", nil, yara.TestCompile)
 	if err != nil {
 		t.Fatalf("ForgeUpdate: %v", err)
 	}

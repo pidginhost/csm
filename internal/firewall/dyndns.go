@@ -3,9 +3,12 @@ package firewall
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -21,7 +24,11 @@ type hostHealth struct {
 type DynDNSResolver struct {
 	mu       sync.Mutex
 	hosts    []string
+	next     int                 // host the next cycle starts with; only the cycle uses it
 	resolved map[string][]string // hostname -> all resolved IPs
+	// restored holds the addresses allowed before this start. Each saved
+	// allow names one host, although others may have shared the address.
+	restored map[string]bool
 	// infraHosts is the subset of hosts that also feed the engine's
 	// infra-IP guard. When a host appears here, every successful
 	// resolution additionally calls engine.UpdateInfraResolved so the
@@ -77,6 +84,31 @@ func (d *DynDNSResolver) AddHost(host string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.hosts = append(d.hosts, host)
+}
+
+// RestoreAllowed tracks the allows an earlier run saved, so that addresses a
+// host has left since are removed. Rows of hosts no longer listed are tracked
+// too. It returns how many it tracks. Call it before Run.
+func (d *DynDNSResolver) RestoreAllowed(rows []AllowedEntry) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.restored = make(map[string]bool)
+	for _, row := range rows {
+		host, ok := strings.CutPrefix(row.Reason, dyndnsReasonPrefix)
+		if !ok || row.Source != SourceDynDNS {
+			continue
+		}
+		// The engine keys allows by address, even for an older row that
+		// spells an IPv4 address as mapped IPv6.
+		ip := net.ParseIP(row.IP)
+		if ip == nil {
+			continue
+		}
+		key := ip.String()
+		d.resolved[host] = append(d.resolved[host], key)
+		d.restored[key] = true
+	}
+	return len(d.restored)
 }
 
 // RegisterInfraHost marks host as an infra hostname. Every subsequent
@@ -189,24 +221,47 @@ func (d *DynDNSResolver) runTick(parent context.Context) {
 	d.tickOnce(ctx)
 }
 
-const dyndnsTickBudget = 60 * time.Second
+const (
+	dyndnsTickBudget   = 60 * time.Second
+	dyndnsReasonPrefix = "dyndns: "
+)
 
 // tickOnce performs one resolution cycle over all registered hosts.
 // The periodic Run loop calls this; tests can call it directly. The
 // context bounds the whole cycle so a single stuck DNS server cannot
 // hold the tick for the resolver's implicit timeout (~30s) and pile
-// late ticks on top of the configured 5-minute period.
+// late ticks on top of the configured 5-minute period. A cycle that runs out
+// of time leaves off where the next one starts, so hosts that hang delay the
+// others but never keep them from being looked up.
 func (d *DynDNSResolver) tickOnce(ctx context.Context) {
 	d.mu.Lock()
 	hosts := make([]string, len(d.hosts))
 	copy(hosts, d.hosts)
 	d.mu.Unlock()
 
-	for _, host := range hosts {
-		if ctx.Err() != nil {
-			return
+	for start, i := d.next, 0; i < len(hosts) && ctx.Err() == nil; i++ {
+		at := (start + i) % len(hosts)
+		d.resolveHost(ctx, hosts[at])
+		d.next = (at + 1) % len(hosts)
+	}
+	if ctx.Err() == context.Canceled {
+		return
+	}
+
+	// What remains belongs to hosts that left the configuration.
+	d.mu.Lock()
+	left := maps.Clone(d.resolved)
+	d.mu.Unlock()
+	for host, ips := range left {
+		if slices.Contains(hosts, host) {
+			continue
 		}
-		d.resolveHost(ctx, host)
+		kept := d.dropStale(host, ips)
+		d.mu.Lock()
+		if d.resolved[host] = kept; len(kept) == 0 {
+			delete(d.resolved, host)
+		}
+		d.mu.Unlock()
 	}
 }
 
@@ -225,7 +280,13 @@ func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
 		d.updateGuardFailure(host)
 		return
 	}
+	for i, ip := range newIPs {
+		if addr := net.ParseIP(ip); addr != nil {
+			newIPs[i] = addr.String()
+		}
+	}
 	sort.Strings(newIPs)
+	newIPs = slices.Compact(newIPs)
 
 	d.mu.Lock()
 	oldIPs := d.resolved[host]
@@ -244,21 +305,11 @@ func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
 		}
 	}
 
-	var successIPs []string
-	// Keep failed removals tracked so the next DNS refresh retries them.
-	for _, ip := range oldIPs {
-		if !newSet[ip] {
-			if err := d.engine.RemoveAllowIPBySource(ip, SourceDynDNS); err != nil {
-				successIPs = append(successIPs, ip)
-				fmt.Fprintf(os.Stderr, "dyndns: error removing %s (%s): %v\n", ip, host, err)
-				continue
-			}
-			fmt.Fprintf(os.Stderr, "dyndns: %s removed %s (no longer resolves)\n", host, ip)
-		}
-	}
+	stale := slices.DeleteFunc(slices.Clone(oldIPs), func(ip string) bool { return newSet[ip] })
+	successIPs := d.dropStale(host, stale)
 
 	// Add new IPs
-	reason := fmt.Sprintf("dyndns: %s", host)
+	reason := dyndnsReasonPrefix + host
 	for _, ip := range newIPs {
 		if oldSet[ip] {
 			successIPs = append(successIPs, ip) // already allowed
@@ -266,6 +317,11 @@ func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
 		}
 		if err := d.engine.AllowIP(ip, reason, SourceDynDNS); err != nil {
 			fmt.Fprintf(os.Stderr, "dyndns: error allowing %s (%s): %v\n", ip, host, err)
+			// A shared allow already exists. Losing this claim would let
+			// the previous host remove it when that host retires.
+			if held, _ := d.otherClaims(host, ip); held {
+				successIPs = append(successIPs, ip)
+			}
 			continue
 		}
 		successIPs = append(successIPs, ip)
@@ -291,6 +347,50 @@ func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
 
 	// Successful resolution: clear any guard state.
 	d.updateGuardSuccess(host)
+}
+
+// dropStale removes the allows of addresses host has left. It returns those
+// to keep tracking, so the next DNS refresh retries them.
+func (d *DynDNSResolver) dropStale(host string, ips []string) []string {
+	var kept []string
+	for _, ip := range ips {
+		held, unknown := d.otherClaims(host, ip)
+		if held {
+			continue
+		}
+		if unknown {
+			kept = append(kept, ip)
+			continue
+		}
+		if err := d.engine.RemoveAllowIPBySource(ip, SourceDynDNS); err != nil {
+			kept = append(kept, ip)
+			fmt.Fprintf(os.Stderr, "dyndns: error removing %s (%s): %v\n", ip, host, err)
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "dyndns: %s removed %s (no longer resolves)\n", host, ip)
+	}
+	return kept
+}
+
+// otherClaims reports whether another host tracks ip, whose allow they share,
+// and whether one that has not resolved since the start may still need it.
+func (d *DynDNSResolver) otherClaims(host, ip string) (held, unknown bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for other, ips := range d.resolved {
+		if other != host && slices.Contains(ips, ip) {
+			return true, false
+		}
+	}
+	if !d.restored[ip] {
+		return false, false
+	}
+	d.muGuard.RLock()
+	defer d.muGuard.RUnlock()
+	return false, slices.ContainsFunc(d.hosts, func(other string) bool {
+		hh := d.hostHealth[other]
+		return other != host && (hh == nil || hh.lastSuccess.IsZero())
+	})
 }
 
 // updateGuardSuccess marks a host as successfully resolved in the guard state.

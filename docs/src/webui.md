@@ -78,7 +78,7 @@ A block's detail panel shows first-seen, top URIs and sample events. It links di
 
 ### Incidents
 
-The incident list and the grouped view are both filterable by every status. Bulk status changes (contained, resolved, dismissed) apply to the incidents selected on the page. The forensic timeline search takes an IP or an account.
+The incident list and the grouped view are both filterable by every status. Bulk status changes (contained, resolved, dismissed) apply to the incidents selected on the page. The forensic timeline search takes an IP or an account. It matches the whole address or name, so a longer one that starts the same is not listed.
 
 ### Account
 
@@ -95,6 +95,19 @@ CSM captures the audit attribution when it authorizes the action. The attributio
 The editor is searchable and groups large sections. It shows field-level validation errors and restart notices, accepts redacted secret updates, and applies firewall changes tentatively with a rollback timer.
 
 Commands, file paths, sockets and environment variable names are shown read-only and change only in `csm.yaml`. Changing the rspamd or upstream address requires entering its credential again.
+
+A save edits only the values you changed in `csm.yaml`:
+
+- A setting you did not touch is never written, also when it is missing from the file. A switch that has its own default when unset shows **Default**, **Enabled** or **Disabled**.
+- A section missing from the file is added.
+- A number outside the limits of its field is refused. A value already in the file that is outside them stays as it is.
+- Clearing a field that has a built-in default brings the default back.
+- When a drop-in file in `conf.d` sets the same value, or adds a list entry you removed, the page says that the drop-in still decides. Change it in that file.
+- Comments beside a changed value stay. In a list, comments on the entries you keep stay, and comments on removed entries go.
+- When the configuration changed since the page loaded, the save is refused and your edits stay in the form, on top of the current values. Check them and save again.
+- When files in `conf.d` changed since the configuration was signed, saves are refused until you review the files and run `csm rehash`.
+- Wait for a save or tentative apply to finish before switching sections.
+- CSM refuses an edit that could change other settings or lose comments. This includes editing a value in a mapping shared through a YAML alias.
 
 ## Findings and History
 
@@ -746,6 +759,13 @@ Which configuration the audit reads depends on the host:
 
 - On Apache or cPanel hosts, a configured Apache root takes precedence over default locations. A missing selected main configuration never falls back to another tree.
 - Other servers skip the Apache audit when that main file is absent.
+
+### Hardening audit of the host
+
+- Distribution End of Life fails the day after the vendor's published end of security updates. Debian LTS counts as support. Paid coverage such as Ubuntu Pro or CloudLinux ELS does not, because CSM cannot see the subscription; the result names it.
+- MySQL Exposure passes only when every address MySQL listens on is private or loopback. Otherwise the result names an exposed address.
+- Postfix Relay Control also passes when a restriction list ends in a plain `reject` or `defer`. A `permit` before it, or `warn_if_reject`, leaves relaying open.
+- Postfix TLS Protocols accepts exclusions, a minimum version, or a list of only the allowed protocols.
 
 ### Session storage
 

@@ -229,7 +229,7 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 		return counts, false
 	}
 	started := time.Now()
-	share := state.spamShare(creds.multisite)
+	share := state.blogShare(dbSpamScanBudget-state.spamTime, creds.multisite)
 	defer func() { state.spamTime += time.Since(started) }()
 
 	group := state.spamGroup

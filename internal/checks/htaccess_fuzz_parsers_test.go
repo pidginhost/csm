@@ -46,3 +46,34 @@ func FuzzHtaccessLegacyPrelude(f *testing.F) {
 		}
 	})
 }
+
+// Cleaning only drops whole directives: what stays reads as it did before.
+func FuzzHtaccessCleanKeepsWholeDirectives(f *testing.F) {
+	f.Add("RewriteCond %{HTTPS} on\nRewriteRule ^ https://evil.xyz/ \\\n[L]\nRewriteRule . /index.php [L]\n")
+	f.Add("RewriteCond \"%{HTTP_USER_AGENT}\" \\\r\ngooglebot\r\nRewriteRule ^ https://evil.example/ [L]\r\n")
+	f.Add("<FilesMatch \"\\.php$\">\nRequire all granted\n</FilesMatch> \\\nswallowed\n# note \\\nHeader set X-Track-Id 1\n")
+	f.Add("<Files a> \\\nHeader set X-Track-Id 1\n</Files>\nHeader set X-Track-Id 1")
+	f.Add("RewriteRule \\.jpg$ - [H=application/x-httpd-php]\nAddHandler cgi-script .cgi # .alfa\n")
+	f.Fuzz(func(t *testing.T, content string) {
+		if len(content) > htaccessMaxFileBytes {
+			return
+		}
+		cleaned, _, err := cleanHtaccessContent("/home/example/public_html/uploads/.htaccess", []byte(content), nil)
+		if err != nil {
+			return
+		}
+		before := htaccessLogicalByteLines([]byte(content))
+		for _, line := range htaccessLogicalByteLines(cleaned) {
+			if line.text == "" {
+				continue
+			}
+			for len(before) > 0 && before[0].text != line.text {
+				before = before[1:]
+			}
+			if len(before) == 0 {
+				t.Fatalf("cleaning %q to %q made the line %q", content, cleaned, line.text)
+			}
+			before = before[1:]
+		}
+	})
+}

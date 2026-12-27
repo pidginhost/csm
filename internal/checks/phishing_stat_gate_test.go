@@ -181,6 +181,19 @@ func TestPhishingWalkPreservesCandidateFindings(t *testing.T) {
 			severity: alert.Critical,
 		},
 		{
+			names:    []string{"results.html", "RESULTS.HTML", "victims.htm"},
+			body:     strings.Repeat("alice@example.com:Dummy1pass<br>\n", 12),
+			wantStat: true,
+			check:    "phishing_credential_log",
+			severity: alert.Critical,
+		},
+		{
+			// A page that lists contacts is not a credential log.
+			names:    []string{"results.html", "exam-results.html"},
+			body:     "<table>\n" + strings.Repeat("<tr><td>Alice</td><td>alice@example.com</td></tr>\n", 40) + "</table>\n",
+			wantStat: true,
+		},
+		{
 			names:    []string{"results.csv", "emails.csv", "data.csv"},
 			body:     strings.Repeat("alice@example.com\n", 12),
 			wantStat: true,

@@ -73,15 +73,8 @@ func judgeShadow(_ context.Context, cfg *config.Config, store *state.Store, _ st
 
 	// Check if within upcp window
 	sev := alert.Critical
-	if cfg.Suppressions.UPCPWindowStart != "" {
-		now := time.Now()
-		h, m := now.Hour(), now.Minute()
-		nowMin := h*60 + m
-		start := parseTimeMin(cfg.Suppressions.UPCPWindowStart)
-		end := parseTimeMin(cfg.Suppressions.UPCPWindowEnd)
-		if nowMin >= start && nowMin <= end {
-			sev = alert.Warning
-		}
+	if inUPCPWindow(cfg.Suppressions.UPCPWindowStart, cfg.Suppressions.UPCPWindowEnd, time.Now()) {
+		sev = alert.Warning
 	}
 
 	// Suppress alerts for password changes made by infra IPs
@@ -222,7 +215,8 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 	if hash, err := hashFileContent(rootAuthorizedKeys); err == nil {
 		key := "_ssh_root_keys_hash"
 		prev, exists := store.GetRaw(key)
-		if exists && prev != hash {
+		changed := exists && prev != hash
+		if changed {
 			findings = append(findings, alert.Finding{
 				Severity: alert.Critical,
 				Check:    "ssh_keys",
@@ -231,7 +225,7 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 				FilePath: rootAuthorizedKeys,
 			})
 		}
-		store.SetRaw(key, hash)
+		recordScanReference(ctx, store, key, prev, hash, changed)
 	} else if !os.IsNotExist(err) {
 		markCheckIncomplete(ctx, "ssh_keys")
 	} else if store.Baselining() {
@@ -259,14 +253,15 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 			continue
 		}
 		prev, exists := store.GetRaw(key)
-		if (exists || listed) && prev != hash {
+		changed := (exists || listed) && prev != hash
+		if changed {
 			findings = append(findings, alert.Finding{
 				Severity: alert.High,
 				Check:    "ssh_keys",
 				Message:  fmt.Sprintf("User authorized_keys modified: %s", keyFile),
 			})
 		}
-		store.SetRaw(key, hash)
+		recordScanReference(ctx, store, key, prev, hash, changed)
 	}
 	if store.Baselining() && complete && ctx.Err() == nil && len(ranked) == len(homes) {
 		store.SetRaw("_ssh_user_keys_complete", "1")
@@ -401,12 +396,12 @@ func checkWHMRootAPITokensLegacyHash(ctx context.Context, store *state.Store) (a
 	if cur, ok := parseWHMTokenSigYAML(out); ok {
 		return checkStructuredWHMRootAPITokens(ctx, store, cur, out)
 	}
-	return checkWHMRootAPITokensLegacyHashOutput(store, out)
+	return checkWHMRootAPITokensLegacyHashOutput(ctx, store, out)
 }
 
 func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cur tokenSig, legacyOut []byte) (alert.Finding, bool) {
-	_, hadStructuredState := store.GetRaw(whmAPITokensStateKey)
-	_, hadLegacyState := store.GetRaw(whmAPITokensHashKey)
+	structured, hadStructuredState := store.GetRaw(whmAPITokensStateKey)
+	legacy, hadLegacyState := store.GetRaw(whmAPITokensHashKey)
 	finding, fire := diffWHMTokens(store, cur)
 	switch {
 	case !hadStructuredState && hadLegacyState:
@@ -422,7 +417,7 @@ func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cu
 				return alert.Finding{}, false
 			}
 		}
-		legacyFinding, legacyFire := checkWHMRootAPITokensLegacyHashOutput(store, legacyOut)
+		legacyFinding, legacyFire := checkWHMRootAPITokensLegacyHashOutput(ctx, store, legacyOut)
 		if legacyFire {
 			finding, fire = legacyFinding, true
 		}
@@ -433,18 +428,19 @@ func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cu
 		// operator tokens for review.
 		finding, fire = baselineWHMTokens(cur)
 	}
-	store.SetRaw(whmAPITokensStateKey, marshalTokenSig(cur))
+	recordScanReference(ctx, store, whmAPITokensStateKey, structured, marshalTokenSig(cur), fire)
 	if legacyOut != nil {
-		store.SetRaw(whmAPITokensHashKey, hashBytes(legacyOut))
+		recordScanReference(ctx, store, whmAPITokensHashKey, legacy, hashBytes(legacyOut), fire)
 	}
 	return finding, fire
 }
 
-func checkWHMRootAPITokensLegacyHashOutput(store *state.Store, out []byte) (alert.Finding, bool) {
+func checkWHMRootAPITokensLegacyHashOutput(ctx context.Context, store *state.Store, out []byte) (alert.Finding, bool) {
 	hash := hashBytes(out)
 	prev, exists := store.GetRaw(whmAPITokensHashKey)
-	store.SetRaw(whmAPITokensHashKey, hash)
-	if exists && prev != hash {
+	changed := exists && prev != hash
+	recordScanReference(ctx, store, whmAPITokensHashKey, prev, hash, changed)
+	if changed {
 		return alert.Finding{
 			Severity: alert.Critical,
 			Check:    "api_tokens",
@@ -822,7 +818,7 @@ func scanSessionLogShadow(cfg *config.Config, since time.Time) (foundAny, allInf
 		if ip == "internal" {
 			continue
 		}
-		if !isTrustedShadowSource(ip, cfg) {
+		if !IsLocalOrInfraIP(ip, cfg) {
 			allInfra = false
 			return
 		}
@@ -861,7 +857,7 @@ func scanAPITokensLogShadow(cfg *config.Config, since time.Time) (foundAny, allI
 		if ip == "internal" {
 			continue
 		}
-		if !isTrustedShadowSource(ip, cfg) {
+		if !IsLocalOrInfraIP(ip, cfg) {
 			allInfra = false
 			return
 		}
@@ -921,7 +917,8 @@ func extractAPITokensField(line, marker string) string {
 	return rest[:end]
 }
 
-func isTrustedShadowSource(ip string, cfg *config.Config) bool {
+// IsLocalOrInfraIP reports whether ip is this host or infrastructure.
+func IsLocalOrInfraIP(ip string, cfg *config.Config) bool {
 	parsed := net.ParseIP(ip)
 	if parsed != nil && parsed.IsLoopback() {
 		return true
@@ -929,14 +926,25 @@ func isTrustedShadowSource(ip string, cfg *config.Config) bool {
 	return isInfraIP(ip, cfg.InfraIPs)
 }
 
-func parseTimeMin(s string) int {
-	parts := strings.Split(s, ":")
-	if len(parts) != 2 {
-		return 0
+// inUPCPWindow reports whether now is in the cPanel update window. A window
+// whose end is earlier than its start runs past midnight.
+func inUPCPWindow(windowStart, windowEnd string, now time.Time) bool {
+	start, startOK := parseTimeMin(windowStart)
+	end, endOK := parseTimeMin(windowEnd)
+	if !startOK || !endOK {
+		return false
 	}
-	h := 0
-	m := 0
-	fmt.Sscanf(parts[0], "%d", &h)
-	fmt.Sscanf(parts[1], "%d", &m)
-	return h*60 + m
+	nowMin := now.Hour()*60 + now.Minute()
+	if start <= end {
+		return nowMin >= start && nowMin <= end
+	}
+	return nowMin >= start || nowMin <= end
+}
+
+func parseTimeMin(s string) (int, bool) {
+	t, err := time.Parse("15:04", strings.TrimSpace(s))
+	if err != nil {
+		return 0, false
+	}
+	return t.Hour()*60 + t.Minute(), true
 }

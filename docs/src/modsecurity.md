@@ -33,6 +33,12 @@ Install (requires EPEL): dnf install -y epel-release && dnf install -y nginx-mod
 Install: WHM > Security Center > ModSecurity
 ```
 
+### When the engine does not block
+
+`waf_status` raises a Critical finding when the global configuration sets `SecRuleEngine Off`. Nothing is inspected or logged in that state. When a site or path sets its own mode to `On` or `DetectionOnly`, the finding is High and says that only such sites are covered. `waf_detection_only` raises a High finding for `SecRuleEngine DetectionOnly`, which logs attacks and blocks none.
+
+Without cPanel, CSM starts at the main Apache or Nginx configuration file and follows its includes. The last value set for the whole server counts. A value inside one site does not change it. When a condition hides the value, CSM falls back to the standard ModSecurity files of the distribution.
+
 ## Features
 
 | Feature | What it does |
@@ -82,6 +88,8 @@ CSM does not install its rules on LiteSpeed without cPanel.
 
 The rules that limit XML-RPC, `wp-login.php` and REST batch requests per address are installed only on cPanel. They count connecting addresses, which visitors behind one proxy share, and some ModSecurity 3 releases never reset the count. Elsewhere, CSM detects login and XML-RPC floods from the access log. It has no REST batch limit there.
 
+The XML-RPC and `wp-login.php` limits count a request whatever its query string. Login forms that post with a query, such as two-factor steps and password-protected posts, count too. XML-RPC requests marked as Jetpack in the query are not counted, because WordPress.com calls all sites on a host from a few addresses. CSM's access log detection still sees them.
+
 ### Rule numbers
 
 CSM rules use the numbers 9900000-9900999. Earlier releases used 900000-900999, which OWASP CRS uses for its own setup rules. On upgrade, CSM carries over the rules you disabled and your escalation exclusions.
@@ -102,6 +110,7 @@ ModSecurity reads rules only when the web server starts or reloads. Outside cPan
 - Each rule change reloads once. After you apply changes on the ModSec Rules page, the next WAF check may reload once more.
 - Standalone `csm check` runs never reload.
 - A failed reload raises a `waf_status` warning and is retried.
+- `modsec.reload_command` has 30 seconds. After that, CSM stops it with its child processes and reports the reload as failed.
 - Without a command, CSM only warns at startup and the rules wait for the next web server restart.
 
 ### Choosing the reload command
@@ -186,6 +195,44 @@ The filter has these limits:
 
 Disabling rule `9900112` disables this filter for both route forms. Its helper rules only set transaction-local flags and do not block requests.
 
+### Blocked paths
+
+These rules look at the decoded request path, so the query string, a percent-encoded letter, repeated slashes, dot segments or a further path after the file name make no difference.
+
+| Rule | Refuses |
+|------|---------|
+| `9900001` | `.haxor` and `.cgix` files. |
+| `9900002` | Anything under a `LEVIATHAN` directory. |
+| `9900003` | PHP files under `wp-content/uploads`. |
+| `9900004` | PHP files directly in `wp-content/languages`, except `.l10n.php` translation files. |
+| `9900005` | `wp-config.php` and copies such as `wp-config.php.bak`. |
+| `9900008` | Common webshell names such as `shell.php` and `c99.php`. |
+| `9900102` | The Really Simple Security two-factor onboarding route. |
+| `9900105` | The Backup Migration heartbeat script. |
+| `9900107` | The WP File Manager upload connector. |
+| `9900111` | PHP files under `wp-content/upgrade`. |
+| `9900115` | `.env` files. |
+| `9900116` | Version control folders, PHPUnit, and debug and Telescope panels. |
+| `9900120`, `9900121` | The WP Coder preview and attributes routes. |
+
+Rules `9900003`, `9900005`, `9900111` and `9900115` also refuse a query field that names such a file, because vulnerable download scripts take a file name there. Rule `9900116` does the same for version control folders. Disabling one of these rules disables both checks. Their helper rules only set transaction-local flags and do not block requests.
+
+Rules `9900102`, `9900120` and `9900121` match a WordPress REST route in any letter case, in the path and in the `rest_route` query parameter. With `SecRequestBodyAccess On` they also read `rest_route` from a form body. They decide in phase 2, after the body has arrived. A longer endpoint name such as `preview-help` does not match `preview`.
+
+The rules for vulnerable plugins below read the path the same way. They were tested on Apache with ModSecurity 2 and Nginx with ModSecurity 3, not on LiteSpeed.
+
+### WordPress SQL injection patches
+
+Three rules refuse SQL injection against known plugin vulnerabilities. They read the query and, with `SecRequestBodyAccess On`, the form body, in any letter case.
+
+| Rule | Plugin | Request |
+|------|--------|---------|
+| `9900100` | WP-Automatic | Any file under the plugin's folder. |
+| `9900101` | LayerSlider | The popup request to `admin-ajax.php`. |
+| `9900104` | Ultimate Member | The member directory request to `admin-ajax.php`. |
+
+Rule `9900104` also refuses SQL delay functions such as `SLEEP()`, which attackers put in the sort order. A popup slug such as `select-shop` and a member search for `Union College` pass. A LayerSlider slug that holds an SQL word between spaces gets a 403. These are stopgaps: update the plugin.
+
 ### PHP session upload-progress filter
 
 The PHP session upload-progress filter denies requests whose form field names contain PHP's default `PHP_SESSION_UPLOAD_PROGRESS` field name. The match is case-insensitive, so quoted spellings are covered. A custom `session.upload_progress.name` is outside this filter's coverage.
@@ -266,9 +313,11 @@ The page manages rules one by one:
 - Enable or disable individual rules. Changes are staged and applied with one reload.
 - Turn firewall escalation off for a rule. The rule still denies the request, but CSM does not block the IP in the firewall.
 
-The page counts hits immediately. CSM saves them every 30 seconds, when 1,000 distinct rules have pending hits, or on shutdown. A crash can lose up to 30 seconds of hits.
+The page counts hits immediately. CSM saves them every 30 seconds, when 1,000 distinct rules have pending hits, or on shutdown. A crash can lose up to 30 seconds of hits. Each save drops the hours older than a day.
 
 Escalation exclusions are listed and edited here even when rule management (`modsec.rules_file`, `modsec.overrides_file`, `modsec.reload_command`) is not configured, since the daemon applies them either way.
+
+To apply individual changes, send `disable` or `enable` or both as arrays of rule IDs. To replace the full list of disabled visible rules, send only `disabled`. An empty `disabled` array enables all visible rules. CSM rejects a request without either form.
 
 ## API Endpoints
 
@@ -277,7 +326,7 @@ GET  /api/v1/modsec/stats            WAF statistics
 GET  /api/v1/modsec/blocks           Blocked request log
 GET  /api/v1/modsec/events           WAF event details
 GET  /api/v1/modsec/rules            Loaded rules list
-POST /api/v1/modsec/rules/apply      Apply the set of disabled rules and reload
+POST /api/v1/modsec/rules/apply      Disable or enable rules and reload
 GET  /api/v1/modsec/rules/escalation Rule IDs excluded from firewall escalation
 POST /api/v1/modsec/rules/escalation Exclude one rule from escalation or turn it back on
 ```

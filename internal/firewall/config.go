@@ -79,7 +79,8 @@ type FirewallConfig struct {
 	// host must carry other parties' traffic untouched.
 	BlockForwarded bool `yaml:"block_forwarded"`
 
-	// Per-port flood protection - per-source rate limit per port and IP family.
+	// Per-port flood protection - per-source rate limit per port and IP family
+	// (IPv6 per /64).
 	PortFlood []PortFloodRule `yaml:"port_flood"`
 
 	// UDP flood protection - per-source rate limit on UDP packets (IPv6 per /64)

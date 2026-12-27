@@ -12,6 +12,8 @@ CSM monitors server performance metrics and generates findings when thresholds a
 
 Host-wide OOM events are Critical. Memory-cgroup limit events are Warning. CSM reports both when they are present in the last hour. Each scope and victim process has its own deduplication identity.
 
+A load or PHP process warning stays one finding while the condition lasts, even as its numbers move. A load that crosses into another severity is a new finding.
+
 ## Deep Checks (default every 60 min, `thresholds.deep_scan_interval_min`)
 
 | Check | What it monitors |
@@ -134,7 +136,8 @@ A successful Fix clears only the finding for that file, and the finding alerts a
 
 Disabling WP-Cron alone would stop scheduled WordPress tasks. The fix therefore installs a system cron in the account owner's own crontab, where the customer can see and edit it.
 
-- The cron is installed before the define is written, so a crontab failure leaves WordPress scheduling unchanged.
+- The cron is installed before the define is written, so a crontab command that fails or does not finish leaves WordPress scheduling unchanged.
+- If CSM cannot read the account's crontab, the fix fails and changes nothing, so the account's own jobs are kept.
 - The define is inserted before the "stop editing" marker, or before the `wp-settings.php` require.
 - Insertion points inside multiline comments or heredocs are ignored.
 - The fix refuses a `wp-config.php` with no safe insertion point rather than corrupt it.
@@ -169,7 +172,7 @@ To let the daemon apply this fix automatically on every WP-Cron finding, set `au
 
 The MySQL panel runs `mysql -e "SHOW STATUS LIKE 'Threads_connected'"` from the csm process. The client needs to authenticate against the local server, and csm supports two setups out of the box:
 
-- A `~/.my.cnf` for the csm runtime user with credentials for a MySQL account that holds at least the `PROCESS` privilege. cPanel and CloudLinux ship `/root/.my.cnf` for the root user; csm running as root picks it up automatically.
+- A `~/.my.cnf` for the csm runtime user with credentials for a MySQL account that holds at least the `PROCESS` privilege. cPanel and CloudLinux ship `/root/.my.cnf` for the root user; csm running as root picks it up automatically. New connections use the current file, so a rotated password needs no restart.
 - A unix-socket grant for the csm OS user, e.g. on Debian/Ubuntu MariaDB:
 
   ```sql

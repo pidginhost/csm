@@ -121,6 +121,7 @@ func TestAddIfNotInfra(t *testing.T) {
 	addIfNotInfra(ips, "203.0.113.5", "auth.log", cfg)
 	addIfNotInfra(ips, "10.0.0.1", "auth.log", cfg)      // infra, skipped
 	addIfNotInfra(ips, "127.0.0.1", "auth.log", cfg)     // loopback, skipped
+	addIfNotInfra(ips, "127.0.0.2", "auth.log", cfg)     // loopback, skipped
 	addIfNotInfra(ips, "", "auth.log", cfg)              // empty, skipped
 	addIfNotInfra(ips, "203.0.113.5", "access_log", cfg) // dup, skipped
 

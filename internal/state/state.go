@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -79,6 +80,8 @@ type Store struct {
 	// suppressMu makes each change to the suppression rules one
 	// read-modify-write, so concurrent edits do not overwrite each other.
 	suppressMu sync.Mutex
+	// suppressReadErr is the read failure LoadSuppressions logged last.
+	suppressReadErr atomic.Pointer[string]
 }
 
 type Entry struct {
@@ -646,6 +649,16 @@ func (s *Store) ReserveThrottle(checkName string, intervalMin int) bool {
 	}
 	s.throttleReservations[key] = false
 	return true
+}
+
+// ReserveManualThrottle is ReserveThrottle for a run an operator started. It
+// waits for the interval of checkName like any run, but reserves and stamps
+// manualName, so the next scheduled run is never delayed.
+func (s *Store) ReserveManualThrottle(checkName, manualName string, intervalMin int) bool {
+	s.mu.RLock()
+	_, running := s.throttleReservations[throttleKey(checkName)]
+	s.mu.RUnlock()
+	return !running && s.ThrottleAllows(checkName, intervalMin) && s.ReserveThrottle(manualName, intervalMin)
 }
 
 // MarkThrottledRan stamps the throttle slot for checkName. Call only after
@@ -1902,10 +1915,19 @@ type SuppressionRule struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// LoadSuppressions reads suppression rules from disk.
+// LoadSuppressions reads suppression rules from disk to filter findings.
+// Unreadable rules filter nothing; each new failure is logged once.
 func (s *Store) LoadSuppressions() []SuppressionRule {
-	rules, _ := s.LoadSuppressionsChecked()
-	return rules
+	rules, err := s.LoadSuppressionsChecked()
+	if err == nil {
+		s.suppressReadErr.Store(nil)
+		return rules
+	}
+	msg := err.Error()
+	if last := s.suppressReadErr.Swap(&msg); last == nil || *last != msg {
+		fmt.Fprintf(os.Stderr, "state: cannot read suppressions.json, showing suppressed findings: %v\n", err)
+	}
+	return nil
 }
 
 // LoadSuppressionsChecked distinguishes an absent rule set from an unreadable
@@ -1932,11 +1954,15 @@ func (s *Store) SaveSuppressions(rules []SuppressionRule) error {
 }
 
 // UpdateSuppressions applies fn to the stored rules and saves what it returns
-// as one step. An error from fn leaves the stored rules unchanged.
+// as one step. Unreadable rules or an error from fn leave the file unchanged.
 func (s *Store) UpdateSuppressions(fn func([]SuppressionRule) ([]SuppressionRule, error)) error {
 	s.suppressMu.Lock()
 	defer s.suppressMu.Unlock()
-	rules, err := fn(s.LoadSuppressions())
+	stored, err := s.LoadSuppressionsChecked()
+	if err != nil {
+		return fmt.Errorf("reading stored rules in suppressions.json: %w", err)
+	}
+	rules, err := fn(stored)
 	if err != nil {
 		return err
 	}

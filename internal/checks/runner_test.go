@@ -683,6 +683,50 @@ func TestRunParallelBaselineRunsThrottledChecks(t *testing.T) {
 	}
 }
 
+// A manual scan must not delay the scheduled run of a throttled check, but
+// repeating it must not repeat the expensive work either.
+func TestRunParallelManualScanLeavesScheduledThrottle(t *testing.T) {
+	const name = "test_throttled_manual"
+	checkThrottleMin[name] = 60
+	t.Cleanup(func() { delete(checkThrottleMin, name) })
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	runs := 0
+	during := func() {}
+	checks := []namedCheck{{name, func(context.Context, *config.Config, *state.Store) []alert.Finding {
+		runs++
+		nested := during
+		during = func() {}
+		nested()
+		return []alert.Finding{{Check: name, Severity: alert.Warning, Message: "fired"}}
+	}}}
+	for i, step := range []struct {
+		manual bool
+		want   int
+	}{{true, 1}, {true, 1}, {false, 2}, {false, 2}, {true, 2}} {
+		if runParallel(&config.Config{}, st, checks, "test", step.manual); runs != step.want {
+			t.Fatalf("step %d (manual %t): runs = %d, want %d", i, step.manual, runs, step.want)
+		}
+	}
+
+	for _, manual := range []bool{true, false} {
+		st.ResetThrottle(name)
+		st.ResetThrottle("manual:" + name)
+		runs = 0
+		during = func() { runParallel(&config.Config{}, st, checks, "test", !manual) }
+		want := 1
+		if manual {
+			want = 2 // the scheduled scan does not wait for the manual one
+		}
+		if runParallel(&config.Config{}, st, checks, "test", manual); runs != want {
+			t.Errorf("runs while a scan (manual %t) is in progress = %d, want %d", manual, runs, want)
+		}
+	}
+}
+
 func TestRunParallelThrottledCheckReservationBlocksConcurrentRun(t *testing.T) {
 	const name = "test_throttled_concurrent"
 	prev, had := checkThrottleMin[name]

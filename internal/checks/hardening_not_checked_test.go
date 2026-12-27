@@ -153,7 +153,7 @@ func TestHardeningNotCheckedOS(t *testing.T) {
 		t.Errorf("crontab = %+v", r)
 	}
 	for _, info := range []platform.Info{{}, {OS: platform.OSUbuntu, OSVersion: "x"}} {
-		wantStates(t, evaluateDistroEOL(info, "name"), "not checked", "os_distro_eol")
+		wantStates(t, evaluateDistroEOL(info, "name", distroTestNow), "not checked", "os_distro_eol")
 	}
 }
 

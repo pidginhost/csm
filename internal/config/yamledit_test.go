@@ -239,6 +239,10 @@ func FuzzYAMLEdit(f *testing.F) {
 	seed, _ := os.ReadFile(filepath.Join("testdata", "csm_fixture.yaml"))
 	f.Add(seed, "thresholds.mail_queue_warn", "500")
 	f.Add(seed, "alerts.max_per_hour", "30")
+	f.Add(seed, "geoip.account_id", "1")
+	f.Add([]byte("a: [b, # c\n \"d]\"] # e\nf:\n- g\n"), "a", "x")
+	f.Add([]byte("a: &h |2+ # c\n   b\n\nf: {k: 'it''s', l: {}} # e\n"), "f.l.m", "x")
+	f.Add([]byte("a: !t >-\n  b\nf: g\n  h\n"), "f", "x")
 	f.Fuzz(func(t *testing.T, data []byte, path, value string) {
 		if len(path) == 0 || len(path) > 128 {
 			t.Skip()

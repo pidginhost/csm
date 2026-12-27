@@ -302,12 +302,12 @@ CSM accepts only short tag tokens from the pointer. The update fails if the poin
 ### Update Flow
 
 1. CSM resolves the latest YARA Forge version from the mirror pointer. It falls back to GitHub only when no pointer is published.
-2. If the version differs from the installed one, CSM downloads the ZIP for the configured tier from `yara_forge.download_url`, and its detached signature.
+2. If the version differs from the installed one, or the installed rules file is missing or empty, CSM downloads the ZIP for the configured tier from `yara_forge.download_url`, and its detached signature.
 3. CSM verifies the download against `signatures.signing_key`.
 4. A worker unpacks the ZIP and filters out any rules listed in `disabled_rules`. CSM rejects the result if a disabled rule remains.
 5. CSM compile-tests the rules with YARA-X before installing. With worker mode enabled, this happens in the compile unit.
 6. CSM atomically replaces the previous Forge rules file.
-7. CSM reloads the YARA scanner.
+7. CSM reloads the YARA scanner. If the new rules do not load with the rest, CSM puts the previous Forge rules back and raises a Critical `yara_forge_rollback` finding.
 
 Downloaded Forge rules cannot include other files, even with the YARA worker turned off. The Forge fetcher never overwrites custom rules in `malware.yar`.
 
@@ -478,9 +478,15 @@ The miner cron signature has these rules:
 
 The other bounded spans are measured in bytes by the YARA-X rules and in characters by the YAML rules. The two engines can therefore disagree on a line with non-ASCII text in the span. Measuring characters in YARA-X slowed scans of crafted lines too much. A finding is re-checked by the engine that raised it.
 
+A program started in the background counts in the shell startup file signature only when it sits in a temporary directory or a hidden one. Deep inside a hidden directory, where tools install themselves, the YARA-X rule also needs other startup file content.
+
+An `eval` of a command's output counts only when that command downloads or decodes something. Setup lines such as `eval $(ssh-agent -s)` are not evidence.
+
 #### Unauthenticated uploader
 
 The unauthenticated uploader signature skips a framework helper class. That is a file holding only a direct-access guard that exits and one class declaration, which writes the upload through the object and creates no object itself. Code after the class, or syntax the check cannot read, keeps the alert.
+
+It also skips a file whose only upload write is behind a WordPress permission check. The check must end the request or enclose the write. A check in a comment, a string or code that does not run keeps the alert, and so does a write that uses the client's own file name.
 
 #### PHP goto obfuscation
 
@@ -550,6 +556,39 @@ The rule's other half is the loader: a PHP file that includes or requires a non-
 - Encoded targets remain suspicious regardless of the hidden extension.
 
 Findings include up to five distinct non-executable path literals near an include or require. These are candidate payload references: proximity does not prove variable identity, and concatenated paths may be partial. Extraction advances through the content once and stops when the output cap is reached.
+
+#### PHP call names
+
+The web shell signatures that look for a PHP call beside request input, a plugin header or a sensitive file need the call itself. A method with the same name, or a longer function name with the same ending, is not evidence.
+
+#### Tool, drug and group names
+
+Signatures that look for a tool, drug or group name need the name itself, not a longer word that contains it. `rsync` is not `nc`, and `specialist` is not a drug. A systemd unit also needs a suspicious command, not only an `ExecStart` line.
+
+#### Crawler redirects
+
+Apache applies a condition to the next rewrite rule only. The crawler redirect signature therefore needs a crawler condition whose own rule redirects to another host. Blocking a crawler, or passing it to a rendering service, is not evidence. Neither is a later redirect with conditions of its own.
+
+#### Gambling links
+
+The gambling link signature is YAML-only. Words that also have an ordinary meaning, such as `slot`, need a second gambling term or a gambling address in the same link.
+
+#### Reverse shell scripts
+
+The reverse shell signatures need a shell that takes its commands from the network. A script that opens a network socket for a health check, and only reads the answer, is not evidence. Neither is:
+
+- A Python program that connects to a server and also runs commands of its own.
+- A backup script that writes through a named pipe.
+
+#### Cryptocurrency miners
+
+The browser miner signatures need the miner's library, its site or a call that starts it. A blocklist that only names the brand is not evidence.
+
+The miner configuration signature needs a mining algorithm, a user name and either mining settings, a pool address or a pool list. Argon2 is also a password hash, so its name alone does not count.
+
+#### CGI web shells
+
+The CGI web shell signatures accept any path to Bash, Perl or Python on the first line, including `env`. The first line must be at the start of the file, because that is where the server needs it.
 
 #### Native Linux droppers
 

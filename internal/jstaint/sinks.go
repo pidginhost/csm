@@ -8,6 +8,7 @@ const (
 	sinkFetchURL      = "fetch url argument"
 	sinkFetchBody     = "fetch body option"
 	sinkFetchReferrer = "fetch referrer option"
+	sinkFetchHeader   = "fetch headers option"
 	sinkBeaconURL     = "navigator.sendBeacon url argument"
 	sinkBeaconData    = "navigator.sendBeacon data argument"
 )
@@ -114,10 +115,10 @@ func (a *analysis) checkCallSink(call *js.CallExpr, args []value, isFetch, isBea
 	}
 }
 
-// evalFetchInit records a tainted scalar body or referrer in fetch's second
-// argument, which must be a plain object literal in version 1. Evaluating the
-// literal through the heap preserves computed, spread, and duplicate-property
-// semantics without evaluating any property twice.
+// evalFetchInit records a tainted scalar body, referrer or header value in
+// fetch's second argument, which must be a plain object literal in version 1.
+// Evaluating the literal through the heap preserves computed, spread, and
+// duplicate-property semantics without evaluating any property twice.
 func (a *analysis) evalFetchInit(call *js.CallExpr, dest value, initExpr js.IExpr, st *state) {
 	_, ok := ungroupExpr(initExpr).(*js.ObjectExpr)
 	if !ok {
@@ -127,8 +128,10 @@ func (a *analysis) evalFetchInit(call *js.CallExpr, dest value, initExpr js.IExp
 	init := a.evalExpr(initExpr, st)
 	body := a.readField(st, init, fieldKey{kind: fieldNamed, name: "body"})
 	referrer := a.readField(st, init, fieldKey{kind: fieldNamed, name: "referrer"})
+	headers := a.readField(st, init, fieldKey{kind: fieldNamed, name: "headers"})
 	a.recordBody(dest, body, call, 1, sinkFetchBody)
 	a.recordBody(dest, referrer, call, 1, sinkFetchReferrer)
+	a.recordBody(dest, a.readField(st, headers, fieldKey{kind: fieldWild}), call, 1, sinkFetchHeader)
 }
 
 // evalCallReturn returns the value a call propagates for the value-preserving
@@ -175,11 +178,11 @@ func (a *analysis) arrayPush(st *state, recv value, args []value) {
 	if len(args) == 0 {
 		return
 	}
-	v := args[0]
-	for i := 1; i < len(args); i++ {
-		v = mergeValue(v, args[i])
+	var v valueUnion
+	for i := range args {
+		v.add(args[i])
 	}
-	a.writeArrayElements(st, recv, v, true)
+	a.writeArrayElements(st, recv, v.value, true)
 }
 
 func (a *analysis) writeArrayElements(st *state, recv value, v value, definite bool) {
@@ -211,7 +214,7 @@ func argScalar(args []value, i int) taintSet {
 func unionArgScalars(args []value) taintSet {
 	var out taintSet
 	for i := range args {
-		out = mergeTaint(out, args[i].scalar)
+		out.include(args[i].scalar)
 	}
 	return out
 }
@@ -289,4 +292,45 @@ func globalName(v *js.Var) (string, bool) {
 		return "", false
 	}
 	return string(c.Name()), true
+}
+
+// collectGlobals maps each property of the global object that the file names as a
+// variable: undeclared names, and file-scope var and function declarations. A
+// file-scope let, const or class is not a property of the global object.
+func collectGlobals(ast *js.AST) map[string]*js.Var {
+	globals := map[string]*js.Var{}
+	for _, vars := range []js.VarArray{ast.Undeclared, ast.Declared} {
+		for _, v := range vars {
+			cv := canonicalVar(v)
+			switch cv.Decl {
+			case js.NoDecl, js.VariableDecl, js.FunctionDecl:
+				globals[string(cv.Name())] = cv
+			}
+		}
+	}
+	return globals
+}
+
+// namedVar returns the variable expr names: an identifier, or a property of the
+// global object, which is the global variable of the same name. It returns nil
+// for any other expression.
+func (a *analysis) namedVar(expr js.IExpr, st *state) *js.Var {
+	expr = ungroupExpr(expr)
+	if v, ok := expr.(*js.Var); ok {
+		return canonicalVar(v)
+	}
+	name, base, ok := memberAccess(expr)
+	if !ok || !isGlobalObject(base) {
+		return nil
+	}
+	// A script can store its own object under a name such as self.
+	if own := st.env[canonicalVar(ungroupExpr(base).(*js.Var))]; len(own.allocs) != 0 {
+		return nil
+	}
+	cv, ok := a.globals[name]
+	if !ok {
+		cv = &js.Var{Data: []byte(name), Decl: js.NoDecl}
+		a.globals[name] = cv
+	}
+	return cv
 }

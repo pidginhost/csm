@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -622,6 +623,19 @@ func TestEnumArrayFieldsCarryOptionsSource(t *testing.T) {
 	}
 }
 
+func TestUnreadGeoIPEditionIsNotOfferedButStaysValid(t *testing.T) {
+	const edition = "GeoIP2-Domain"
+	s, _ := LookupSettingsSection("geoip")
+	field := findSchemaField(s, "editions")
+	if !slices.Contains(resolvedOptionsForField(field), edition) {
+		t.Error("a saved edition can no longer be saved")
+	}
+	resolveFieldOptions(&s)
+	if options := findSchemaField(s, "editions").Options; slices.Contains(options, edition) || !slices.Contains(options, "GeoIP2-City") {
+		t.Errorf("offered editions = %v", options)
+	}
+}
+
 func TestResolveFieldOptionsFillsCheckNames(t *testing.T) {
 	s, _ := LookupSettingsSection("alerts")
 	resolveFieldOptions(&s)
@@ -711,21 +725,34 @@ func hasOption(options []string, want string) bool {
 	return false
 }
 
+// A pointer in the config means "unset has its own default". A plain switch
+// would draw that as off, so every such field must be a tri-state.
 func TestNullablePointerFieldsFlagged(t *testing.T) {
-	cases := []struct{ section, field string }{
-		{"performance", "enabled"},
-		{"geoip", "auto_update"},
+	checked := 0
+	for _, section := range settingsSections {
+		for _, f := range section.Fields {
+			typ := reflect.TypeFor[config.Config]()
+			for _, key := range strings.Split(strings.TrimSuffix(section.YAMLPath+"."+f.YAMLPath, "."), ".") {
+				if typ.Kind() == reflect.Pointer {
+					typ = typ.Elem()
+				}
+				field, ok := fieldByYAMLTag(typ, key)
+				if !ok {
+					t.Fatalf("%s.%s: no config field", section.YAMLPath, f.YAMLPath)
+				}
+				typ = field.Type
+			}
+			if typ.Kind() != reflect.Pointer {
+				continue
+			}
+			checked++
+			if !f.Nullable {
+				t.Errorf("field %s.%s should be Nullable=true", section.ID, f.YAMLPath)
+			}
+		}
 	}
-	for _, c := range cases {
-		s, _ := LookupSettingsSection(c.section)
-		f := findSchemaField(s, c.field)
-		if f == nil {
-			t.Errorf("field %s.%s missing", c.section, c.field)
-			continue
-		}
-		if !f.Nullable {
-			t.Errorf("field %s.%s should be Nullable=true", c.section, c.field)
-		}
+	if checked < 8 {
+		t.Fatalf("checked %d pointer fields, want at least 8", checked)
 	}
 }
 

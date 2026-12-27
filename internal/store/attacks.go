@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -75,41 +76,53 @@ func (r *IPRecord) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// RecordAttackEvent inserts an attack event into both the primary bucket
-// (attacks:events, keyed by TimeKey) and the secondary index bucket
-// (attacks:events:ip, keyed by IP/TimeKey). It increments the event counter
-// and prunes oldest entries if the count exceeds maxAttackEvents.
+// RecordAttackEvent stores one attack event; see RecordAttackEvents.
 func (db *DB) RecordAttackEvent(event AttackEvent, counter int) error {
-	return db.bolt.Update(func(tx *bolt.Tx) error {
+	refused, err := db.RecordAttackEvents([]AttackEvent{event}, counter)
+	return errors.Join(append(refused, err)...)
+}
+
+// RecordAttackEvents inserts events into both the primary bucket
+// (attacks:events, keyed by TimeKey) and the secondary index bucket
+// (attacks:events:ip, keyed by IP/TimeKey) in one transaction, so a batch
+// costs one sync. It adds them to the event counter and prunes the oldest
+// entries if the count exceeds maxAttackEvents. An event that cannot be stored
+// is refused, its error is in the first result, and the rest stays intact. The
+// second result means that nothing was stored.
+func (db *DB) RecordAttackEvents(events []AttackEvent, counter int) ([]error, error) {
+	var refused []error
+	err := db.bolt.Update(func(tx *bolt.Tx) error {
 		primary := tx.Bucket([]byte("attacks:events"))
 		writer := newTimeKeyWriter(primary)
 		secondary := tx.Bucket([]byte("attacks:events:ip"))
 
-		key := TimeKey(event.Timestamp, counter)
-		val, err := json.Marshal(event)
-		if err != nil {
-			return err
-		}
+		for i, event := range events {
+			val, err := json.Marshal(event)
+			if err != nil {
+				refused = append(refused, err)
+				continue
+			}
 
-		// Callers restart the counter for each batch. Reserve an unused
-		// primary key in this write transaction so an index never loses its event.
-		for primary.Get([]byte(key)) != nil {
-			counter++
-			key = TimeKey(event.Timestamp, counter)
-		}
-		if err := writer.put([]byte(key), val); err != nil {
-			return err
+			// Callers restart the counter for each batch. Reserve an unused
+			// primary key in this write transaction so an index never loses its event.
+			key := TimeKey(event.Timestamp, counter+i)
+			for next := counter + i + 1; primary.Get([]byte(key)) != nil; next++ {
+				key = TimeKey(event.Timestamp, next)
+			}
+
+			// The index only needs the key; the event itself lives in the
+			// primary bucket. It goes first because only its key can be too long.
+			if err := secondary.Put([]byte(event.IP+"/"+key), []byte{}); err != nil {
+				refused = append(refused, err)
+				continue
+			}
+			if err := writer.put([]byte(key), val); err != nil {
+				return err
+			}
 		}
 		writer.settle()
 
-		// The index only needs the key; the event itself lives in the
-		// primary bucket.
-		secondaryKey := event.IP + "/" + key
-		if err := secondary.Put([]byte(secondaryKey), []byte{}); err != nil {
-			return err
-		}
-
-		if err := incrCounter(tx, "attacks:events:count", 1); err != nil {
+		if err := incrCounter(tx, "attacks:events:count", len(events)-len(refused)); err != nil {
 			return err
 		}
 
@@ -119,35 +132,56 @@ func (db *DB) RecordAttackEvent(event AttackEvent, counter int) error {
 		if v := meta.Get([]byte("attacks:events:count")); v != nil {
 			_, _ = fmt.Sscanf(string(v), "%d", &count)
 		}
+		if count <= maxAttackEvents {
+			return nil
+		}
+		_, err := pruneAttackEvents(primary, secondary, func(_ []byte, deleted int) bool {
+			return deleted < count-maxAttackEvents
+		})
+		if err != nil {
+			return err
+		}
+		return setCounter(tx, "attacks:events:count", maxAttackEvents)
+	})
+	return refused, err
+}
 
-		if count > maxAttackEvents {
-			excess := count - maxAttackEvents
-			c := primary.Cursor()
-			k, v := c.First()
-			for ; k != nil && excess > 0; excess-- {
-				// Unmarshal to get the IP for secondary index cleanup.
-				var ev AttackEvent
-				if err := json.Unmarshal(v, &ev); err != nil {
-					return err
-				}
-				secKey := ev.IP + "/" + string(k)
-				if err := secondary.Delete([]byte(secKey)); err != nil {
-					return err
-				}
-
-				if err := c.Delete(); err != nil {
-					return err
-				}
-				// Re-seek after delete (bbolt cursor behavior).
-				k, v = c.First()
-			}
-			if err := setCounter(tx, "attacks:events:count", maxAttackEvents); err != nil {
-				return err
+// pruneAttackEvents deletes the oldest rows and both forms of index entry.
+// A damaged primary has no reliable IP. Match those keys in one index walk
+// or an older index carrying its own copy can still return a deleted event.
+func pruneAttackEvents(primary, secondary *bolt.Bucket, remove func([]byte, int) bool) (int, error) {
+	var deleted int
+	damaged := make(map[string]bool)
+	c := primary.Cursor()
+	for k, v := c.First(); k != nil && remove(k, deleted); k, v = c.First() {
+		if secondary != nil {
+			var ev AttackEvent
+			if json.Unmarshal(v, &ev) != nil || ev.IP == "" {
+				damaged[string(k)] = true
+			} else if err := secondary.Delete([]byte(ev.IP + "/" + string(k))); err != nil {
+				return 0, err
 			}
 		}
-
-		return nil
-	})
+		if err := c.Delete(); err != nil {
+			return 0, err
+		}
+		deleted++
+	}
+	if len(damaged) > 0 {
+		var stale [][]byte
+		index := secondary.Cursor()
+		for k, _ := index.First(); k != nil; k, _ = index.Next() {
+			if i := bytes.LastIndexByte(k, '/'); i >= 0 && damaged[string(k[i+1:])] {
+				stale = append(stale, bytes.Clone(k))
+			}
+		}
+		for _, k := range stale {
+			if err := secondary.Delete(k); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return deleted, nil
 }
 
 // QueryAttackEvents returns up to limit attack events for the given IP,

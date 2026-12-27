@@ -11,7 +11,7 @@ CSM scans email attachments in real time using ClamAV and YARA-X on the Exim mai
 ## How It Works
 
 1. fanotify watches the Exim spool directory for new messages.
-2. CSM extracts the attachments. ClamAV (socket) and YARA-X (if available) scan them.
+2. CSM extracts the attachments, including those of attached messages and of the messages in a digest. A text part or text-only message counts as an attachment when it has a file name or its disposition is not `inline`. ClamAV (socket) and YARA-X (if available) scan them.
 3. Zip and tar.gz attachments are unpacked within configured size and file limits.
 4. Infected messages raise a Critical finding. With `quarantine_infected: true`, CSM attempts to quarantine the queue files with their metadata. If the delivery hold expires first, a recipient may already have a copy.
 5. Sender, recipient, and message ID are logged.
@@ -39,15 +39,29 @@ Outside observe mode, CSM then requests deferral whatever `fail_mode` says. CSM 
 
 A decoding or multipart parsing error also marks the message as incompletely scanned; see [Decoding malformed attachments](#decoding-malformed-attachments).
 
+### Malware found in an incomplete scan
+
+CSM scans recovered attachments even when incomplete extraction defers delivery. When one engine finds malware and the other times out or fails, CSM raises the Critical finding and quarantines the message as usual. With quarantine off, `fail_mode: tempfail` still defers the message.
+
+### One engine down
+
+When one engine is unavailable and the other works, CSM scans mail with the working one and raises an `email_av_degraded` warning that names the engine that is down. `fail_mode` does not apply. The warning also appears on a host that has no ClamAV, because its mail is scanned with YARA-X only. A build without YARA-X, or one with no YARA rules, raises no warning for YARA-X.
+
+While ClamAV does not answer, CSM looks for it again on the configured socket and in the usual packaged locations. It moves only to a socket in a directory that no other account can write to. `csm validate --deep` reports a configured socket in any other directory as an error.
+
 ### Attachment names
 
 Attachment names written to logs and the UI use sanitized, shortened base names. Archive detection uses the full name, so shortening a displayed name does not prevent unpacking.
+
+An attachment can carry several names, for example one in the content type and one in the disposition. It is unpacked when any of them is an archive name.
 
 ## Quarantine and release
 
 Quarantine and release preserve each queue file's ownership, permissions, and modification time, including when the move crosses filesystems.
 
 Release returns the message to the queue directory it came from. This includes the hash directory Exim uses when `split_spool_directory` is on.
+
+For 30 days after release, CSM skips another scan only when the message ID, body and message headers still match. Exim can update the delivery envelope between attempts.
 
 If a quarantine or a release completes only partially, inspect both the spool and quarantine locations before retrying. [Partly completed quarantine and release](#partly-completed-quarantine-and-release) lists what CSM keeps in each case.
 
@@ -78,11 +92,11 @@ POST /api/v1/email/quarantine/   Release or delete quarantined email
 | `mail_queue` | Alerts on queue buildup, a spam outbreak indicator. |
 | `mail_per_account` | Reports per-account sending volume spikes. |
 
-`email_content` decodes every base64 body and part, attachments included. It uses the same tolerance as attachment scanning, the live MIME headers and the declared multipart boundaries.
+`email_content` reads raw, base64 and quoted-printable content, including attachments, attached messages and encoded multiparts. It follows each declared content type and encoding when headers repeat. It uses the live MIME headers and splits parts at the declared multipart boundaries. CSM raises a finding if the scan exceeds its work limit or cannot follow every plausible multipart boundary. Each kind of phishing indicator counts once across the raw and decoded content.
 
 ## Email password audit
 
-The deep scan checks mailbox passwords against account-derived candidates and the bundled weak-password list.
+The deep scan checks mailbox passwords against account-derived candidates and the bundled weak-password list. It covers every account home location, and a finding names the account and the mailbox. A weak password stays reported until it is changed, and an unchanged one is not verified again. A password found strong is verified again once a year, because the passwords CSM tries include recent years. `csm baseline` accepts the passwords in use at that moment.
 
 Verification runs inside CSM. Passwords and stored hashes are never passed to subprocesses or included in findings. Confirmed matches can still use the HIBP range API for breach counts, sending only a SHA1 prefix.
 
@@ -118,12 +132,13 @@ DES crypt, bcrypt 2x, yescrypt, PBKDF2, and mechanism-specific formats such as S
 
 ### Incomplete audits
 
-An unsupported, malformed, or over-budget hash produces `email_password_audit_incomplete`. CSM keeps earlier password findings and does not record that mailbox as successfully audited. Other mailboxes continue to be checked.
+An unsupported, malformed, or over-budget hash, or an unreadable weak-password list, produces `email_password_audit_incomplete`. For a hash failure CSM keeps earlier password findings and does not record that mailbox as successfully audited. Other mailboxes continue to be checked.
 
 | Case | When the audit tries again |
 | --- | --- |
 | These hash failures are the only failures | After `password_check_interval_min`. |
 | Temporary verification failures | They remain eligible for retry on the next deep scan. |
+| The bundled weak-password list cannot be read | After `password_check_interval_min`, once the list can be read. Until then only account-derived candidates are tried. |
 
 Cycles skipped by the interval preserve both earlier password findings and the audit warning. A completed audit replaces them with its current results.
 
@@ -140,6 +155,10 @@ The sections below are reference material for edge cases of attachment scanning 
 - Ambiguous base64 is scanned under quartet and alphabet-only interpretations. A valid padded prefix is scanned separately when data follows it.
 - At most 16 additional interpretations are scanned per message.
 - If decoding or multipart parsing reports an error, recovered content and later attachments are still scanned, and the message is reported as incompletely scanned.
+- A malformed parameter in a message header does not stop extraction. If the content type cannot be read, the multipart boundary is malformed, a name cannot be decoded, or a name or boundary is given twice with different values, the message is reported as incompletely scanned.
+- When a content type, disposition or transfer encoding header repeats, the first one is used. If another one would make CSM handle the part differently, the message is reported as incompletely scanned.
+- Comments and parameters in a transfer encoding header are ignored. If the encoding is unknown, a comment is never closed or other text follows the encoding, the message is reported as incompletely scanned. This applies to every copy of a repeated header.
+- An attached message whose headers cannot be read is scanned as one file, and the mail is reported as incompletely scanned.
 - Extraction size and MIME nesting limits still apply.
 
 ### Where release can put a message
@@ -151,6 +170,10 @@ Release rejects other subdirectories, and hash-directory symlinks outside the tr
 ### Partly completed quarantine and release
 
 - Quarantine persists recovery metadata before moving spool files. It syncs file contents and directory changes.
+- If CSM stops before the metadata is written, the message stays in the spool. The next attempt reuses the empty quarantine entry.
+- An entry without readable metadata and without message files is removed after 30 days. One that holds a message file stays for inspection.
 - A failed rollback retains the remaining quarantine files.
 - Release restores the body before publishing the queue header.
+- If quarantine stops with the body in the mail queue, CSM keeps the header past 30 days. Once a release starts, CSM keeps any files still in quarantine until you retry or delete the message. Cleanup logs an error for each expired message it keeps.
+- On retry, CSM checks the queued and quarantined copies against the original message before removing duplicates.
 - Storage failures retain metadata and report the affected paths.

@@ -147,6 +147,25 @@
         });
     }
 
+    // A refused save (412) keeps the edited list. When csm.yaml changed, only
+    // the ETag is renewed, so the next Save can go through.
+    function keepEditsAfterConflict(refusal) {
+        if (refusal.code === 'confd_changed') {
+            CSM.toast(refusal.error, 'error');
+            return;
+        }
+        return CSM.get('/api/v1/verified-bots').then(function (data) {
+            etag = data.etag || '';
+            var stored = JSON.stringify(data.items.map(function (b) {
+                return { name: b.name || '', ua_substrings: b.ua_substrings || [], rdns_suffixes: b.rdns_suffixes || [], ip_ranges: b.ip_ranges || [] };
+            }));
+            var listChanged = stored !== saved;
+            saved = stored;
+            CSM.toast('The configuration changed since this page loaded. Your edits are kept. ' + (listChanged ?
+                'The saved bot list changed too: saving replaces it, Refresh shows it.' : 'Save again.'), 'warning');
+        });
+    }
+
     function save() {
         if (saving || loading) return;
         saving = true;
@@ -174,9 +193,7 @@
                 showErrors(res.body.errors);
                 CSM.toast('Validation failed — see highlighted entries', 'error');
             } else if (res.status === 412) {
-                CSM.toast('Config changed on disk; reloading the current list', 'warning');
-                saving = false;
-                load();
+                return keepEditsAfterConflict(res.body);
             } else {
                 CSM.toast((res.body && res.body.error) || ('HTTP ' + res.status), 'error');
             }

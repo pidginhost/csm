@@ -1132,3 +1132,78 @@ func TestAllScopeScansUnownedSitesOnce(t *testing.T) {
 		})
 	}
 }
+
+// Thresholds, ignore paths and retention are safe to hot reload, so a job
+// started after a reload must use them.
+func TestScanJobUsesReloadedConfig(t *testing.T) {
+	st, _ := openTestScanJobStores(t)
+	previous := config.Active()
+	t.Cleanup(func() { config.SetActive(previous) })
+	startup := &config.Config{}
+	startup.Thresholds.ScanJobRetention = 5
+	config.SetActive(startup)
+	m, err := NewScanJobManager(st, startup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop()
+	var got *config.Config
+	m.runAccountScan = func(_ context.Context, cfg *config.Config, _ *state.Store, _ string, _ checks.AccountScanOptions) []alert.Finding {
+		got = cfg
+		return nil
+	}
+
+	reloaded := &config.Config{}
+	reloaded.Thresholds.ScanJobRetention = 1
+	reloaded.Suppressions.IgnorePaths = []string{"*/cache/*"}
+	config.SetActive(reloaded)
+	var ids []string
+	for range 2 {
+		id, err := m.Enqueue("account", "alice", checks.AccountScanOptions{}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForState(t, m, id, "done", 5*time.Second)
+		ids = append(ids, id)
+	}
+	m.Stop()
+	if got != reloaded {
+		t.Errorf("scan ran with ignore paths %q, want the reloaded config", got.Suppressions.IgnorePaths)
+	}
+	if _, kept := m.Progress(ids[0]); kept {
+		t.Error("jobs were pruned with the old retention")
+	}
+}
+
+// A scanner that panics fails its own job. It used to take the daemon down
+// when the job covered a single account.
+func TestAccountScopePanicIsolation(t *testing.T) {
+	st, db := openTestScanJobStores(t)
+	// The worker runs on this test's goroutine, so an escaping panic fails
+	// here instead of killing the test binary.
+	m := &ScanJobManager{st: st, db: db, cfg: &config.Config{}, health: newScanJobHealth(),
+		workCh: make(chan scanJobRequest, scanJobQueueDepth), stopCh: make(chan struct{}),
+		workerDone: make(chan struct{}), cancelFns: make(map[string]context.CancelFunc)}
+	m.runAccountScan = func(context.Context, *config.Config, *state.Store, string, checks.AccountScanOptions) []alert.Finding {
+		panic("scanner bug")
+	}
+	id, err := m.Enqueue("account", "alice", checks.AccountScanOptions{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("the panic left the job: %v", r)
+			}
+		}()
+		m.runJob(<-m.workCh)
+	}()
+	if rec, _ := m.Progress(id); rec.State != "done" || rec.FindingCount != 1 {
+		t.Errorf("job = %s with %d findings, want done with 1", rec.State, rec.FindingCount)
+	}
+	findings, _, err := db.ListScanJobFindings(id, 0, 0)
+	if err != nil || len(findings) != 1 || findings[0].Check != "account_scan_error" || findings[0].TenantID != "alice" {
+		t.Errorf("findings = %+v (%v), want one account_scan_error for alice", findings, err)
+	}
+}

@@ -266,3 +266,44 @@ func TestSignAndSavePreservingFirstWriteNeedsNoBackup(t *testing.T) {
 		t.Fatalf("first write created a backup: %v", err)
 	}
 }
+
+func TestSignAndSavePreservingAddsMissingIntegrityBlock(t *testing.T) {
+	for name, data := range map[string]string{
+		"at the end":         "hostname: example.com\nthresholds:\n  mail_queue_warn: 500\n",
+		"no final newline":   "hostname: example.com\nthresholds:\n  mail_queue_warn: 500",
+		"comments after it":  "hostname: example.com\n\n\n# last words\n\n",
+		"null block":         "integrity:\n\nhostname: example.com\n",
+		"empty inline block": "integrity: {}\nhostname: example.com\n",
+		"part of the block":  "integrity: {binary_hash: \"\"} # signed\nhostname: example.com\n",
+		"part, over lines":   "integrity: {\n  immutable: false, # note\n}\nhostname: example.com\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "csm.yaml")
+			clone, err := config.LoadBytes([]byte(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			clone.ConfigFile = path
+			for range 2 {
+				if err = SignAndSavePreserving(path, "", []byte(data), clone, "sha256:bin"); err != nil {
+					t.Fatalf("save: %v", err)
+				}
+				final, readErr := os.ReadFile(path)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				loaded, loadErr := config.LoadBytes(final)
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				if loaded.Integrity.BinaryHash != "sha256:bin" || loaded.Integrity.ConfigHash != HashConfigStableBytes(final) {
+					t.Fatalf("signature does not match the saved file: %+v\n%s", loaded.Integrity, final)
+				}
+				if strings.Contains(data, "# last words") && !strings.Contains(string(final), "# last words") {
+					t.Fatalf("comment lost:\n%s", final)
+				}
+				data = string(final)
+			}
+		})
+	}
+}

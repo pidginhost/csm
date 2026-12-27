@@ -11,22 +11,270 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - CSM refuses YARA Forge updates that refer to other files.
 - CSM now detects short bursts of URL scanning that fall between two scans.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - PHP Shield now blocks more kinds of small web shells under `wp-content`, including ones padded with filler.
 - With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
+- CSM now detects more forms of reverse shell scripts.
+- CSM now finds hidden background programs among normal lines in shell startup files.
+- Scheduled scans now find more web shells written as Bash, Perl and Python CGI scripts.
+- PHP taint analysis now finds downloaded code in more kinds of variable assignment.
+- PHP taint analysis now finds downloaded code that runs through more forms of quoted text.
+- PHP taint analysis now finds more scripts that save downloaded code to a file, in one step or several, and then include that file.
+- PHP taint analysis now finds code cut out of a downloaded page before it runs.
+- Crafted PHP files can no longer hold up a scan by making taint analysis slow.
+- One PHP file that keeps stopping the taint analyzer no longer pauses analysis of other accounts.
+- PHP taint analysis now covers more WordPress and socket functions that download content, and responses captured from page output.
+- Email AV now warns when one of its two scan engines is down, instead of only when both are.
+- Email AV now scans recovered attachments even when an incomplete scan defers delivery.
+- The outbound email check now reads quoted-printable messages and attachments.
+- With `email_av.fail_mode: tempfail`, malware is now reported and quarantined also when the other scan engine fails on the same message.
+- Email AV now decodes an attachment whose transfer encoding carries a comment or parameter, and reports a scan as incomplete when it cannot read the encoding.
+- Email AV and the outbound email check now read every copy of a repeated encoding header, so fewer attachments and messages go unchecked.
+- The forward guard now also holds forwarded mail from IPv6 senders with a bad reputation.
+- Email AV now starts using ClamAV when ClamAV starts later than CSM on another protected socket path, without a CSM restart.
+- PHP relay detection now counts messages that reach a new mail queue folder before CSM starts watching it.
+- Changes to mail forwarders made during a large burst of changes are now checked at once instead of at the next scheduled scan.
+- PHP relay detection now counts a message whose script header was added twice under the hosting account, and no longer trusts its client address.
+- When a file matches several signature rules, the realtime alert and automatic quarantine now follow the most serious one.
+- The deep scan now follows keystrokes through closures, so it finds more JavaScript keyloggers.
+- The deep scan now recognises more ways in which JavaScript keyloggers attach to the keyboard.
+- The deep scan now reads names written as template strings, so it finds more keyloggers in minified JavaScript.
+- The deep scan finds more JavaScript keyloggers by following keystrokes through caught exceptions and past early exits from loops and blocks.
+- The deep scan now also checks JavaScript that runs when a page loads, closes or is clicked for keyloggers.
+- The deep scan now also finds JavaScript keyloggers that send the keys in request headers.
+- The deep scan now also finds JavaScript keyloggers that store the keys in page-wide variables.
+- CSM now reports a site PHP configuration file that switches off the `open_basedir` restriction with a word such as `none`.
+- CSM's ModSecurity rules for vulnerable WordPress plugins and scanner probes now recognise more spellings of the same address and more SQL injection.
+- CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
+- Saving one setting in the Web UI no longer turns off dry run, signed callback replies, the YARA sandbox or vulnerability data when csm.yaml leaves them out.
+- A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
+- Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
+- A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 
 ### Changed
 
 - A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
+- Demoting a WordPress user now removes the role on every site of a network, and the command fails when it changed no role.
+- PHP cleaning now leaves a file for review when it cannot tell whether the remaining code is safe. Some plugin and theme main files need this.
+- CSM now finds malicious `.htaccess` redirects, crawler cloaks, headers, access grants and prepend settings however their lines are split.
+- CSM now reports and cleans `.htaccess` prepend settings that load a security plugin's file name from a temporary directory.
+- CSM now reads a `#` inside an `.htaccess` handler list as Apache does, so every file type mapped to PHP or CGI is reported.
+- CSM now reports `.htaccess` rewrite rules that run images or other files as PHP, and scans those files as PHP.
+- CSM now finds malicious `.htaccess` prepend settings and crawler cloaks in every spelling of the setting or header name that Apache accepts.
+- CSM now reads `.htaccess` line endings as Apache does when it looks for malicious directives.
+- CSM now pairs `.htaccess` rewrite conditions with the rule Apache applies them to, so more crawler cloaks are reported.
+- CSM now splits `.htaccess` rewrite rules into arguments as Apache does, so more redirects to spam domains are reported.
+- CSM now reports every kind of `.htaccess` redirect to a spam domain. Redirects between an account's own domains stay quiet.
+- CSM now reports injected tracking headers in `.htaccess` whichever way the header is added.
+- CSM now raises a critical alert when ModSecurity is switched off for the whole server, and a high one when only some sites turn it on.
+- CSM now also sees ModSecurity switched off in an included Apache or Nginx file on servers without cPanel.
+- CSM now reports site links that expose the whole server or all accounts through a parent directory.
+- Changes that a manual `csm check` shows, such as new kernel modules, SSH keys, logins or API tokens, are still alerted by the next scheduled scan.
+- New mail forwarders, mail filters and external WordPress scripts that a manual `csm check-deep` shows are still alerted by the next scheduled scan.
+- Scheduled checks for command servers, backdoor ports and unknown DNS servers now also cover IPv6 connections.
+- Crontabs that pipe a download or decoded text into a shell are now reported, and encoded commands are found in more forms.
+- Mail filter findings now name the mailbox on servers with several account home locations, so campaigns across mailboxes are recognised.
+- Email passwords that contain a year are now checked again each year, so one that has become easy to guess is reported.
+- Weak email passwords now stay reported until they are changed, instead of disappearing after the next audit.
+- Process details in findings and the audit log no longer show passwords, authorization headers or URL credentials from command lines.
+- After a burst of file changes, CSM no longer follows links during recovery. Links to system programs no longer raise false critical alerts.
+- After a burst of file changes, CSM now re-checks only the original directories and counts files it could no longer reach as missed.
+- PHP relay detection now works with every Exim queue layout.
+- PHP relay detection now applies every accepted `email_protection.php_relay.absolute_volume_per_hour` value.
+- PHP relay detection no longer leaves new mail queue folders unwatched until a restart.
+- The hardening audit now reports MySQL on a public address when it also listens on a local one.
+- An address listed by a public threat feed counts as known bad again as soon as its temporary whitelist entry ends.
+- CSM now reports accounts without PHP isolation when their `open_basedir` setting is inactive or restricts nothing.
+- The mailbox password audit now warns when it cannot read its weak-password list, and checks those mailboxes again once it can.
+- Expired temporary allows and timed range blocks now always leave the firewall at the next cleanup, within about 10 minutes.
+- After a restart, CSM now removes saved DynDNS allows for addresses that no configured hostname uses any more.
+- Per-port flood limits now count each IPv6 /64 as one source. Raise `firewall.port_flood` limits if many legitimate clients share one.
+- The mail server no longer refuses an alert email because of the text a finding quotes.
+- Webhook and heartbeat addresses no longer appear in the log. If the log was shared, replace those addresses.
+- Syslog over UDP or a datagram socket now shortens an oversized audit event, marks the cut and keeps sending the rest.
+- The ModSecurity patches for the WP-Automatic, LayerSlider and Ultimate Member plugins now recognise more SQL injection attempts.
+- CSM's ModSecurity rules for webshells, uploads, configuration files, comments and login limits now recognise more spellings of the same address.
+- CSM's ModSecurity rules for the WP Coder and Really Simple Security flaws and the REST batch limit now recognise every form of a WordPress REST address.
+- `csm scan` and `csm check` now escape control characters and line breaks in reported text, so a file name cannot alter the terminal output.
+- The GitLab deploy script no longer exposes its access token to other local users while it downloads or saves it. Rotate the token on shared hosts.
+- Challenge pages now refuse oversized form posts, which could fill the temporary disk space of the server.
+- After a restart, new findings from a returning source join its most recent open incident again, so repeat blocks keep getting longer.
 
 ### Fixed
 
+- The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
+- If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
+- Invalid cPanel update times no longer lower the severity of password change alerts.
 - Automatic process termination no longer stops a customer's program, such as a reverse proxy, because its command line looks suspicious.
 - Automatic process termination now spares a PHP worker that has moved on to normal work.
+- Email attachments behind malformed message headers are now scanned, and a message whose headers cannot be read is reported as incompletely scanned.
+- Email AV now scans a message that is itself one named attachment, also when it is labelled as plain text.
+- Email AV now unpacks and scans the attachments of messages that are themselves attached to a mail.
+- Email AV now scans an attachment whichever way its file name is written, and reports a message as incompletely scanned when a name cannot be read.
+- Email AV and the email content check now also look inside the messages of a mail digest.
+- Email AV now reports a message as incompletely scanned when it repeats a content header with different values.
+- The email content check now reads encoded mail text behind malformed message headers.
+- The outbound email check now also reads encoded attached messages and messages that repeat their content type.
+- The outbound email check no longer raises a phishing alert for a single kind of warning sign repeated across message parts.
+- WordPress database checks now find an injected script behind any number of harmless ones, and one endless site can no longer hold up the others.
+- A small crafted PHP file can no longer hold up scans for minutes, and is still checked in full.
+- A small crafted JavaScript file can no longer hold up the keylogger scan; it is reported as not analyzed.
+- Pages that only show a phishing site in a full-screen frame, or send their form to one, are now found however the HTML is written.
+- Stolen logins that a phishing kit stores in a web page are now reported, as they are in text files.
+- Stolen logins stored by a phishing kit are now reported as soon as they are written, under every file name the deep scan checks.
+- WordPress settings saved as a text file or under another backup name are now reported when anyone can download them.
+- Messages an operator releases from the email quarantine are now delivered instead of being quarantined again.
+- Mail refused over an encrypted connection because of this server's address now counts toward the outbound reputation alert.
+- Outgoing mail refused by an SPF or DMARC policy is now reported when the refusal came over an unencrypted connection.
+- Infected mail is quarantined again after a crash interrupted an earlier attempt, and unfinished quarantine entries are removed after the retention period.
+- Email quarantine cleanup now keeps a message whose release stopped halfway, and logs an error until an operator releases or deletes it.
+- A full disk or a restart during a scan no longer makes old PHP files count as new ones and get quarantined.
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
+- PHP cleaning keeps a template's own closing code, and leaves a file for review when malicious code would remain instead of reporting it cleaned.
+- The WP-Cron fix no longer replaces an account's cron jobs when it cannot read them. It reports a failure and changes nothing.
+- The WP-Cron fix now reports a failure and leaves WP-Cron on when installing the cron job does not finish in time.
+- Automatic database cleanup now acts on the site named in the finding when sites share a database, including secondary sites of a WordPress network.
+- CSM now leaves serialized WordPress settings for manual cleanup so removing a script cannot corrupt the rest of the setting.
+- CSM no longer reports WordPress sessions on a hijacked site as revoked when the database refused, and names the users who stay logged in.
+- CSM now reports when it cannot read the login sessions of a compromised WordPress site, instead of saying nothing.
+- After a crash or a full disk cuts an action log entry short, the next action stays readable in `csm actions`.
+- `csm db-clean --revoke-user` now counts every open session of the user, not only the first.
+- Cleaning an `.htaccess` file no longer leaves rewrite conditions or partial directives behind, which could break permalinks or the whole site.
+- Successful webmail logins no longer count as brute force, and failed webmail and cPanel API logins count only when close together.
+- Ordinary client connections that happen to use a listed backdoor port number no longer raise backdoor alerts.
+- Editors who repeatedly open posts by the same authors no longer raise WordPress user enumeration alerts.
+- Logins to one cPanel account from many addresses no longer raise a new alert on every scan.
+- Weak email password findings now name the right account and mailbox on servers with nested account home locations.
+- A manual `csm check` no longer delays the next scheduled run of checks that run at intervals, such as the mail password audit.
+- Outbound mail from senders such as a purchase department is no longer reported as impersonating a bank.
+- Reloading CSM now turns kernel blocking of direct SMTP on or off. Before, the change waited for a restart while status reported it as active.
+- When kernel blocking of direct SMTP cannot be fully set up, CSM now turns it off, logs an error and no longer reports it as active.
+- CSM now warns when the direct SMTP port list is longer than the kernel can block, and names the ports it only reports.
+- Reloading CSM now turns the automatic kill for kernel crypto socket use on or off without a restart.
+- Changing a live monitor's backend, poll interval or dropper settings now reports that a restart is needed. Before, a reload accepted the change without applying it.
+- Renaming a large directory outside every site, such as a backup rotation, no longer raises a high alert about an unfinished directory check.
+- Delayed mail that stays queued for hours no longer raises a PHP relay alert or gets frozen when Exim updates its queue file.
+- When a timed firewall settings rollback cannot restore the previous config, CSM now retries until it succeeds instead of leaving the unconfirmed settings live.
+- A failed confirmation of firewall settings in the Web UI now leaves the rollback timer running.
+- When the restart after a firewall settings rollback fails, CSM now retries it instead of running with the unconfirmed settings.
+- A failed `csm firewall apply-confirmed` rollback now raises a Critical finding and is retried until it succeeds or you confirm.
+- After a power loss or hard reset during `csm firewall apply-confirmed`, CSM still rolls the change back and keeps the saved blocks and allows.
+- A full disk during a firewall rollback no longer damages the saved blocks and allows.
+- An unconfirmed `csm firewall apply-confirmed` now rolls back even if the server restarts with a wrong system clock.
+- Scan jobs started after a reload now use the new thresholds, ignore paths and retention without a daemon restart.
+- SPF and DMARC rejection findings now name the sender's domain instead of the recipient's or the forwarding mailbox's.
+- A YARA Forge update that does not load now leaves the host with its previous Forge rules instead of none.
+- Missing or empty YARA Forge rules are downloaded again at the next update.
+- Signature and YARA Forge updates run at their configured interval and no longer skip one.
+- A scan of one account that hits an internal error reports it in that scan instead of restarting CSM.
+- The live forwarder watcher follows changes to the known forwarders list after a reload, without a restart.
+- CSM starts with any Cloudflare refresh interval in an existing config and warns when it is too long.
+- Mail log lines written just before log rotation are no longer missed.
+- CSM now reports outdated plugins whose version is a single number.
+- Sustained high load, or too many PHP processes, no longer raises a new alert on every scan.
+- The hardening audit no longer warns about Postfix setups that refuse all other relaying or list only modern TLS versions.
+- A cPanel update window that runs past midnight now applies to the system password file alert.
+- SSH logins and WHM actions that come from the server itself over IPv6 no longer raise unknown address alerts.
+- The DNS connection check now recognizes resolvers whose address follows a tab in the resolver configuration.
+- CSM now warns when a single public threat feed stops updating, and names it.
+- The hardening audit now reports a distribution as end of life from the day its vendor's security support ends, including Ubuntu 20.04 and Debian 11.
+- Restarting or reloading the firewall now keeps the Cloudflare allow ranges, so visitors of proxied sites are no longer limited or dropped until the next refresh.
+- When two DynDNS hostnames share an address and one of them moves, the other now keeps its access.
+- DynDNS hostnames whose lookups hang no longer keep other hostnames from being refreshed and allowed.
+- A hanging ModSecurity reload command is now stopped after 30 seconds, so the ModSec Rules page no longer hangs with it.
+- When the mail server refuses one alert recipient, the others still get the alert. CSM reports the refused address.
+- A webhook address that redirects to a login or landing page now counts as a failed delivery, so its alerts are not lost silently.
+- Discord now receives large alerts, with the full text as an attached file, and the daily summary. Finding text can no longer mention people in Discord or Slack.
+- Daily summaries and customer block alerts sent to Slack no longer mention people or fail for being too long.
+- A full disk or a crash during an audit log write no longer makes the next audit record unreadable as well.
+- The firewall, Web UI and mail freeze audit logs also keep the next record readable after a full disk or a crash.
+- Restoring a firewall profile now changes only the firewall settings. Alert recipients, tokens and other settings stay as they are.
+- `csm backup` now includes the state and drop-in directories when they are symlinks. It names any symlink inside them that it leaves out.
+- `csm firewall tempban` and `tempallow` now refuse zero, negative and out-of-range durations. They used to create permanent entries.
+- `csm db-clean` and `csm harden` now refuse words they do not know. A mistyped `--preview` or `--remove` used to run the opposite action.
+- `csm phprelay` now accepts its flags after the script key or mode, as documented, and refuses an ignore time that is zero, negative or too large.
+- Reinstalling the Debian package after removing it now restores the WHM plugin and tells you to enable the service.
+- Upgrades and `csm rehash` now keep a log rotation config you edited, with a warning. Your own retention settings used to be overwritten.
+- The installer now says that CSM's log is in the systemd journal. It used to name a file that never appeared.
+- The GitLab deploy script reports failed downloads and keeps the previous access token if it cannot save a replacement.
+- `/opt/csm/deploy.sh` now says when a download breaks off, and `check` leaves no temporary files behind.
+- Firewall lookup, restart and confirmed apply now report an unreadable saved state. They used to crash or give no answer.
+- Firewall lookups now find an IPv6 address however it is typed, in the CLI and over MCP.
+- Firewall remove and file imports now exit with an error when an address fails. Confirmed apply refuses an invalid number of minutes.
+- `csm firewall audit` now refuses a limit that is not a positive number. It used to show the default 50 entries.
+- Firewall changes applied with the rollback timer are refused when drop-in files make them invalid, and undone even if the daemon cannot start.
+- After a hand edit of the configuration, verified bots and the firewall rollback timer refuse a save from an outdated page and accept it once reloaded.
+- Saving verified bots in the Web UI no longer drops crawlers defined in drop-in files until the next restart.
+- A slow or hung cPanel command no longer blocks other Web UI block, unblock, whitelist and undo actions.
+- The Web UI can now unblock, unban or remove private addresses that the firewall lists as blocked or allowed.
+- Incident searches match equivalent IP addresses and no longer confuse accounts, mailboxes or domains with similar names.
+- With verified crawlers enabled, a slow DNS resolver no longer delays or fails requests from visitors who have no challenge pending.
+- CSM now retries and reports when it cannot give the web server its challenge list, so visitors are no longer silently left unchallenged.
+- When Nginx cannot reload the challenge list, CSM now retries until it can, and `csm doctor` reports the failure.
+- Bulk-closing incidents now resets their block history, so a reopened incident starts again with the shortest block.
+- Adding, deleting or importing a suppression rule now fails with an error when the saved rules cannot be read, and leaves them untouched.
+- Restore, compaction and daemon starts that happen at the same moment can no longer change the state database together.
+- CSM's own MySQL checks keep working after the MySQL root password changes, without a daemon restart.
+- A shared threat-intel server now gets one lookup per address within the cache time, and CSM pauses lookups while that server is failing.
+- Damaged attack records no longer prevent new events from being saved or leave old events visible after cleanup.
+- One damaged sending history no longer stops CSM from removing expired sending history and mailbox evidence for all other mailboxes.
+- CSM saves large bursts of attack events in groups, so a flood no longer slows the state database or delays a restart.
+- A mail attachment scan timeout of zero or less no longer turns scanning off. CSM uses 30 seconds instead and warns about the setting.
+- GeoIP credentials can now be saved in Settings before the databases exist. The save warns about missing databases instead of refusing.
+- Settings pages can now save values whose section is missing from the config file, such as GeoIP, Cloudflare or central reputation.
+- `csm rehash`, reloads and Settings saves now work on a config file that has no integrity section.
+- Saving a setting keeps comments beside the value and on list entries you keep.
+- Settings refuses an edit that would also change another setting.
+- Settings waits for a save to finish before switching sections.
+- Settings can now clear a list written without indentation and edit a list that spans several lines.
+- GeoIP updates now download a database again when its file is missing or damaged, instead of reporting it up to date.
+- Address lookups, login alerts and trusted countries now use paid GeoIP databases, and databases CSM cannot read are no longer offered.
+- The central address list recovers by itself after the central database is restored from a backup, without a CSM restart.
+- On cPanel hosts, spam learning now forgets folders of deleted mailboxes and accounts after 90 days, which frees their share of the message limit.
+- On Postfix hosts, antispam changes now apply with a long `exempt` list. `csm validate` warns when the list is too long to apply.
+- On Postfix hosts, the rspamd outage alert now says whether mail may be delivered unfiltered, deferred, rejected or held.
+- `csm antispam learn --status` no longer lists deferred requests as unfinished; look one up by its ID.
+- On Postfix hosts, CSM accepts rspamd's milter socket when one side names it under `/var/run` and the other under `/run`.
+- CSM no longer reports clean plugins and themes as web shells when their functions have similar names.
+- Ordinary words, service files and socket code no longer raise false findings for miners, drug spam or remote access tools.
+- Sites that block crawlers and redirect visitors in the same file are no longer reported as redirect spam.
+- Links to booking and tool pages are no longer reported as gambling spam.
+- Network clients and backup scripts that use named pipes are no longer reported as reverse shells.
+- Normal setup commands in shell startup files are no longer reported as backdoors.
+- Blocklists that name browser miners are no longer reported as miners.
+- Documentation search indexes and password hash settings are no longer reported as miner configuration.
+- Plugin upload handlers that check the user's permission first are no longer reported as malicious uploaders.
+- PHP taint analysis no longer raises High alerts when a remote reply only chooses between fixed files or supplies a match count.
+- New administrators and external scripts that an account scan or full scan job finds first in a site database are still alerted by the next scheduled scan.
+- An SSH hardening fix now stops and leaves the SSH configuration alone when the markers around CSM's settings are damaged.
+- Applying an SSH hardening fix no longer drops or changes other settings an administrator added next to CSM's own.
+- Panel, webmail, website and ModSecurity requests that come from the server itself, also over IPv6, no longer raise attack alerts.
+- `csm harden --copy-fail-seccomp` now fails when systemctl does not finish in time, and names the services you still have to restart.
+- A confirmed firewall change now stays confirmed after a power loss, and `csm firewall confirm` fails when it cannot save the confirmation.
+- `csm harden --copy-fail-seccomp` now fails when a service does not come back after its restart, and names it.
+- The hardening audit now names services whose Copy Fail protection it could not check, instead of leaving them out.
+- When CSM cannot read a WordPress option it was going to clean, it now reports that a malicious script may still be in it.
+- When CSM cannot remove a malicious script from a WordPress option, it now reports that and gives the reason.
+- Undoing a bulk whitelist now restores earlier firewall blocks and keeps older allow rules and whitelist entries.
+- A bulk whitelist still offers Undo when subnet history cannot be cleared.
+- Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
+- Applying ModSecurity changes keeps other administrators' changes and rejects empty requests.
+- The Settings page now refuses numbers outside a field's limits and names the field. Clearing a field that has a default no longer fails.
+- Settings now warns when a drop-in file keeps a saved change from taking effect, instead of reporting it as applied.
+- The Rules page and the state export now report suppression rules that cannot be read, instead of showing none.
+- Settings and Verified Bots keep your edits when a save is refused because the configuration changed, and say what to do next.
+- The Audit Log export now holds every loaded entry that matches the filters, not only the page you are on.
+- The Audit Log page, search and incident timeline keep showing older actions after the log rotates, and the page reports a log it cannot read.
+- The firewall IP lookup always shows the address you asked for last, so its buttons act on that address.
+- The dashboard trend chart always shows the period you picked last, also when an older request answers later.
+- The Saved views menu says when your views could not be loaded and offers Retry, instead of saying there are none.
+- The Performance page shows the current account names for PHP load after accounts are added or removed.
+- The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
+- A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 
 ## [4.24.0] - 2026-12-26
 
@@ -102,6 +350,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reads downloaded address lists and reputation replies in a locked-down process instead of as root, and keeps the previous data when it cannot.
 - Escaped quotes in a mail filter no longer change which messages CSM thinks the filter matches.
 - A flood of requests that trigger ModSecurity rules no longer makes CSM write to disk for every hit.
+- ModSecurity rule hit counts no longer grow the state database when nobody opens the ModSec Rules page.
+- The 30-day severity chart now counts every finding on the server's own day, as the History page does. Days already counted stay as they are.
 
 ### Fixed
 
@@ -129,6 +379,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Realtime monitoring now follows bind mounts whose names contain nonbreaking spaces.
 - Checks against your own advisory file now handle prereleases and npm aliases, and name the fix for the installed version.
 - `csm db-clean --option` can read and clean site options again.
+- Restoring a dropped database trigger, event or routine now keeps its SQL mode and time zone. Backups from older versions restore as before.
 
 #### Firewall and reputation
 
@@ -217,6 +468,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 #### Firewall
 
+- `csm doctor` now fails when a wrong system clock keeps automatic blocks waiting for long, and says that they wait.
 - With the firewall turned off, `csm firewall status` and `csm doctor` now say when its old rules still enforce and how to remove them.
 
 #### Packages

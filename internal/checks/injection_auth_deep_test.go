@@ -176,18 +176,48 @@ func TestAutoQuarantineFiles_SkipsNoPath(t *testing.T) {
 
 func TestParseTimeMin(t *testing.T) {
 	tests := []struct {
-		in   string
-		want int
+		in    string
+		want  int
+		valid bool
 	}{
-		{"10:30", 630},
-		{"0:05", 5},
-		{"23:59", 1439},
-		{"invalid", 0},
-		{"", 0},
+		{"10:30", 630, true},
+		{"0:05", 5, true},
+		{"23:59", 1439, true},
+		{"00:00", 0, true},
+		{"invalid", 0, false},
+		{"", 0, false},
 	}
 	for _, tc := range tests {
-		if got := parseTimeMin(tc.in); got != tc.want {
-			t.Errorf("parseTimeMin(%q) = %d, want %d", tc.in, got, tc.want)
+		if got, ok := parseTimeMin(tc.in); got != tc.want || ok != tc.valid {
+			t.Errorf("parseTimeMin(%q) = %d, %t, want %d, %t", tc.in, got, ok, tc.want, tc.valid)
+		}
+	}
+}
+
+func TestInUPCPWindow(t *testing.T) {
+	for _, tc := range []struct {
+		start, end, now string
+		want            bool
+	}{
+		{"23:30", "02:00", "23:29", false},
+		{"23:30", "02:00", "23:30", true},
+		{"23:30", "02:00", "00:30", true},
+		{"23:30", "02:00", "02:00", true},
+		{"23:30", "02:00", "12:00", false},
+		{"23:30", "00:00", "23:45", true},
+		{"00:30", "02:00", "01:00", true},
+		{"00:30", "02:00", "03:00", false},
+		{"", "", "00:00", false},
+		// A window without a usable end must not cover the whole day.
+		{"00:30", "", "12:00", false},
+		{"00:30", "2am", "12:00", false},
+	} {
+		now, err := time.Parse("15:04", tc.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := inUPCPWindow(tc.start, tc.end, now); got != tc.want {
+			t.Errorf("%s in %q-%q = %v, want %v", tc.now, tc.start, tc.end, got, tc.want)
 		}
 	}
 }

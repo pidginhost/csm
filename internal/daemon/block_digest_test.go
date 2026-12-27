@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -626,5 +628,72 @@ func TestDispatchBatchEnrichesBlockDigestAfterHistoryAppend(t *testing.T) {
 	}
 	if len(rec.URIs) != 1 || rec.URIs[0] != "/checkout" {
 		t.Fatalf("digest uris = %v, want [/checkout]", rec.URIs)
+	}
+}
+
+// Discord takes only its own message format, so the summary needs it too.
+func TestDailySummaryReachesDiscord(t *testing.T) {
+	prevActive := config.Active()
+	config.SetActive(nil)
+	t.Cleanup(func() { config.SetActive(prevActive) })
+	var content string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg struct {
+			Content string `json:"content"`
+		}
+		if json.NewDecoder(r.Body).Decode(&msg) != nil || msg.Content == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		content = msg.Content
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &config.Config{}
+	cfg.Alerts.Webhook.Enabled = true
+	cfg.Alerts.Webhook.Type = "discord"
+	cfg.Alerts.Webhook.URL = srv.URL
+	_, webhookSink := (&Daemon{cfg: cfg}).blockDigestSinks(cfg)
+	payload := blockdigest.WebhookPayload{Text: "[CSM] h.example - daily summary\nBlocks: 3\n"}
+	payload.CSM.Event = "daily_summary"
+	if err := webhookSink(payload); err != nil {
+		t.Fatalf("webhook sink: %v", err)
+	}
+	if !strings.HasPrefix(content, "**[CSM] h.example - daily summary**\n") || !strings.Contains(content, "\nBlocks: 3\n") {
+		t.Errorf("content = %q", content)
+	}
+}
+
+// Slack parses markup in the text and refuses an overlong message, so the
+// summary takes the same escaping and limit as an alert.
+func TestDailySummaryIsSafeForSlack(t *testing.T) {
+	prevActive := config.Active()
+	config.SetActive(nil)
+	t.Cleanup(func() { config.SetActive(prevActive) })
+	var text string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg struct {
+			Text string `json:"text"`
+		}
+		if json.NewDecoder(r.Body).Decode(&msg) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		text = msg.Text
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &config.Config{}
+	cfg.Alerts.Webhook.Enabled = true
+	cfg.Alerts.Webhook.Type = "slack"
+	cfg.Alerts.Webhook.URL = srv.URL
+	_, webhookSink := (&Daemon{cfg: cfg}).blockDigestSinks(cfg)
+	payload := blockdigest.WebhookPayload{Text: "[CSM] h.example - daily summary\n<!channel> a&b\n" + strings.Repeat("x", 50000)}
+	payload.CSM.Event = "daily_summary"
+	if err := webhookSink(payload); err != nil {
+		t.Fatalf("webhook sink: %v", err)
+	}
+	if !strings.HasPrefix(text, "*[CSM] h.example - daily summary*\n") || !strings.Contains(text, "&lt;!channel&gt; a&amp;b") || strings.Contains(text, "<!channel>") {
+		t.Errorf("text starts %.120q, want it escaped", text)
+	}
+	if len(text) > 40000 || !strings.Contains(text, "Text cut.") {
+		t.Errorf("text has %d bytes, want it cut with a notice", len(text))
 	}
 }

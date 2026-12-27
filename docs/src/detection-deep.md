@@ -28,7 +28,7 @@ Both the packaged service unit and the installer-generated one give CSM a lower 
 | `php_content` | Suspicious PHP functions (exec, eval, system, passthru), including names a script hides. See [Hidden function names](#hidden-function-names). |
 | `group_writable_php` | World/group-writable PHP files (privilege escalation) |
 | `js_keylogger_dataflow` | JavaScript keystroke exfiltration found by AST data-flow analysis. See [JavaScript keylogger analysis](#javascript-keylogger-analysis). |
-| `symlink_attacks` | Symlink-based privilege escalation attempts |
+| `symlink_attacks` | Links in a site folder to another account, to protected system files, or to a directory that contains them, such as `/` or `/home` |
 | `exposed_files` | Web-downloadable sensitive files under document roots. See [Exposed files](#exposed-files). |
 
 ### Scans that run on every deep cycle
@@ -141,7 +141,10 @@ Automatic cleaning runs only when `auto_response.enabled` and `auto_response.cle
 - Automatic cleaning needs directives it can remove. A prepend directive that the cleaner leaves in place stays reported and does not enter the automatic response budget.
 - Oversized files stay unchanged and need manual inspection. A re-check cannot declare them clean.
 
-Manual removal of a malicious rewrite also removes its condition chain, so the conditions cannot affect the next rule.
+Automatic and manual cleaning remove whole directives, so the file stays valid:
+
+- A directive continued over several lines is removed with all its lines.
+- A malicious rewrite is removed with the conditions that belong to it, so they cannot affect the next rule. If an optional section makes that association uncertain, CSM leaves the file for manual review.
 
 [.htaccess detection rules](#htaccess-detection-rules) lists what each detector reports and what it leaves alone.
 
@@ -163,11 +166,19 @@ The PHP content analysis works out which function a script calls through a varia
 
 CSM checks which argument supplies a callback and tracks replacement values before the call. A hidden decoder name on its own is not reported, because some plugins split `base64_decode`. Automatic quarantine acts on the Critical finding. The realtime monitor does not run this analysis on every write; scheduled scans do.
 
+CSM limits the work it repeats for calls nested in each other. A file built to exceed that limit is judged more strictly: request input anywhere behind a nested call counts as its argument.
+
 ### JavaScript keylogger analysis
 
-`js_keylogger_dataflow` finds JavaScript that sends keystrokes away. It uses AST data-flow analysis: it follows a key-event value until it reaches a fetch, sendBeacon, XHR, WebSocket, or resource `.src` sink. That includes flows laundered through variables, which regex rules cannot express.
+`js_keylogger_dataflow` finds JavaScript that sends keystrokes away. It uses AST data-flow analysis: it follows a key-event value until it reaches a fetch, sendBeacon, XHR, WebSocket, or resource `.src` sink. For fetch and XHR that is the address, the body or a header. That includes flows laundered through variables, which regex rules cannot express.
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
+
+A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property or global variable, or a React key prop. Method and property names are read in dot form and as a string in brackets. A template string without substitutions counts as a string.
+
+The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. A function that nothing calls or registers is not analyzed.
+
+A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. `window.name` and the global variable `name` count as the same value. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict. Within the same function, it follows a thrown value into the corresponding `catch` binding.
 
 It runs inside the scheduled deep scan, on the same file snapshots as the YARA pass. It is independent of the YARA backend and has its own rolling cursor.
 
@@ -188,7 +199,7 @@ Classification uses content, not file extensions.
 
 PHP analysis and content rules do not provide equivalent JavaScript data-flow coverage for embedded JavaScript.
 
-A file the analyzer could not complete (oversize, parse failure, resource limit) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
+A file the analyzer could not complete (oversize, parse failure, too much code to follow) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
 
 ### Exposed files
 
@@ -199,7 +210,7 @@ A file the analyzer could not complete (oversize, parse failure, resource limit)
 | `web_exposed_repo_metadata` | A version-control directory: `.git/` or `.svn/`. |
 | `web_exposed_db_dump` | A database dump. |
 | `web_exposed_backup_archive` | A full-site backup archive. |
-| `web_exposed_config_leak` | A config or credential backup. |
+| `web_exposed_config_leak` | A config or credential backup, or WordPress settings saved under a text or backup name. |
 | `web_exposed_source_backup` | A PHP source-code backup. |
 | `web_exposed_phpinfo` | A `phpinfo.php` diagnostics page. |
 | `web_exposed_sample_sql` | A sample SQL file under framework or vendor scaffolding. Lower severity: a Warning. |
@@ -294,13 +305,16 @@ The analyzer parses PHP source. It tracks whether a value returned by a remote-f
 
 It follows the value through:
 
-- variable assignment
+- variable assignment, including `??=`, `.=` and the bitwise `^=`, `|=` and `&=`
 - `foreach` keys, values, list bindings and references
+- text that `preg_match`, `preg_match_all`, `parse_str` and `mb_parse_str` store in an argument, excluding the match count or status they return
 - values and keys yielded by generators, and values sent to them
-- string concatenation
+- string concatenation and variables in quoted text, including `"${name}"`
 - decoding calls
 - function and method boundaries
-- a `file_put_contents` write into an `include` of the same path expression
+- a `file_put_contents` write, or an `fwrite` or `fputs` write to a file opened with `fopen`, into an `include` of the same path expression, however the text in it is quoted, joined or interpolated
+
+A remote value that only decides something is not tracked: the condition of `? :`, a comparison, `!`, `isset`, a logical operator or a `match` test. None of its text can run. A value assigned inside such a test is still tracked.
 
 Inside a function, CSM can ignore a read when every alternative in an `if` compares the same variable to quoted text and the branch only builds text in one assignment. For example, an XML-RPC wrapper may insert a type name only after checking it against known names.
 
@@ -312,7 +326,9 @@ When comparing the write and include paths, CSM resolves constants using the nam
 
 | Call | When it is a remote source |
 |------|----------------------------|
-| `curl_exec`, `curl_multi_getcontent`, `wp_remote_get`, `wp_remote_retrieve_body`, `fsockopen` | Always, whatever the argument. |
+| `curl_exec`, `curl_multi_getcontent`, `fsockopen`, `pfsockopen`, `stream_socket_client` | Always, whatever the argument. |
+| `wp_remote_get`, `wp_remote_post`, `wp_remote_request`, their `wp_safe_remote_` forms, `wp_remote_retrieve_body` | Always, whatever the argument. |
+| `ob_get_clean`, `ob_get_contents`, `ob_get_flush` | After a `curl_exec` in the same function whose result is not used, because the response is then in the output buffer. |
 | `file_get_contents`, `fopen` | When the path can carry an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme, or starts with a value the requester sends. |
 
 `file_get_contents` and `fopen` are dual-use. Only these two calls have their path inspected. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way needs a second opinion from YARA (see [Severity](#severity)).
@@ -440,7 +456,7 @@ Every other outcome is a coverage gap, not a clean result: oversize, a parse fai
 
 The scheduled scan keeps earlier PHP findings if a file shrinks between the first size check and the end of the read. Growth within the size limit counts as a gap only if the bytes read contain a PHP opening tag.
 
-A file too complex to follow every path in it, or with too much text to decode, is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
+A file too complex to follow every path in it, with too much text to decode, or with too many sinks nested inside each other, is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
 
 Coverage the scan could not reach is reported as `php_taint_scan_incomplete`. It names how many files were affected and why:
 
@@ -454,6 +470,7 @@ Panics and timeouts are reported in a separate aggregate, so hard analyzer failu
 A single file can put the underlying PHP parser into a state it never returns from, and no in-process deadline can interrupt that. So analysis happens in a supervised child process. CSM kills the child outright when a file exceeds its deadline, reports that file as reduced coverage, and continues the scan.
 
 - Repeated failures are rate-limited, so no single account can consume the scan budget.
+- Content that fails twice within 24 hours is not sent to the worker again until 24 hours after its last failure. It stays reported as unexamined and does not pause analysis of other files. The record is held in memory, and a daemon restart clears it.
 - The analyzer recovers without operator action.
 - A file that cannot be examined is reported as unexamined, never as clean. That includes the case where no worker is available.
 
@@ -474,7 +491,7 @@ This family covers WordPress and the database scans for the other supported CMSe
 | `wp_core` | Core file integrity via official WordPress.org checksums. See [Core integrity and plugin inventory](#core-integrity-and-plugin-inventory). |
 | `wp_plugin_inventory` | Reports persistent plugin inventory failures as `wp_plugin_inventory_unverified`. Shares the existing refresh and interval with the outdated and vulnerable plugin checks. |
 | `nulled_plugins` | Cracked/nulled plugin detection |
-| `outdated_plugins` | Plugins behind the latest release, graded by version gap |
+| `outdated_plugins` | Plugins behind the latest release, graded by version gap. A missing part of a version number counts as zero. |
 | `vulnerable_plugins` | Installed plugins whose version is on the built-in list of exploited flaws or in the downloaded advisories. Also reports `plugin_advisories`. Alert-only. See [Vulnerable plugins](#vulnerable-plugins). |
 | `vulnerable_timthumb` | Bundled TimThumb (`timthumb.php` / `thumb.php`) image-resizer scripts. Alert-only. See [TimThumb](#timthumb). |
 | `db_content` | Database injection, siteurl hijacking, rogue admins, spam and other injected content in WordPress databases. See [WordPress database content](#wordpress-database-content). |
@@ -620,6 +637,8 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 
 An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan.
 
+CSM reads every option and published post that contains a script, in ID order. One site gets 30 seconds per scan for this. If rows remain unread after that, or one blog reaches 100 script findings in its options, the scan is reported as incomplete with the reason `incomplete_content`. The limit also applies when one option names many new hosts. CSM can report the remaining hosts on the next scan. After an upgrade, hosts in rows that earlier versions did not read are recorded without a warning.
+
 WordPress can escape slashes, quotes, tabs and line breaks in JSON. CSM reads both the stored and decoded forms in options and posts, including page-builder content. It checks each tag separately. A bare double quote in a tag keeps backslash sequences such as `\t` literal. In a quoted address, CSM ignores actual tabs and line breaks as a browser does.
 
 An escaped slash at the start of an address normally indicates a local path when every other slash is escaped too. CSM also checks it as an external address when an IP address or a name below a public suffix follows it. This includes subdomains of shared hosting services. CSM recognizes encoded host names and short or hexadecimal IPv4 addresses. A single decimal number behind one escaped slash, such as a year, stays a folder name.
@@ -628,7 +647,7 @@ CSM checks script sources in each stored fragment, including lazy loaders and th
 
 On a site with an existing inventory, CSM records ordinary hosts it could not read before without a warning. It still reports a new host in plain markup and any host with an attacker marker. If the main script query fails, CSM leaves the inventory unfinished.
 
-When the SVG query fails or fills a page, CSM reports the check as incomplete. A regular scan still finishes the inventory, so a host missing from that result may trigger a warning when it first appears. In this case `csm baseline` keeps the previous inventory.
+If the SVG lookup fails or stops before the last page, CSM reports the check as incomplete. A regular scan can still report new hosts on the first page. CSM waits for both lookups to finish before treating later pages as inventoried. If the SVG lookup fails, `csm baseline` keeps the previous inventory.
 
 #### Plugin notice options
 
@@ -944,6 +963,8 @@ Suspected kit directories are reported for review. `auto_response.quarantine_fil
 
 The `phishing` entry in `disabled_checks` controls the check, kit archive scanning included.
 
+When checking for a page that fills the screen with an external frame, CSM ignores examples in comments, scripts and templates. It checks the frame's dimensions, inline style and stylesheet rules, including rules inside `@media` and similar blocks. A fixed element around the frame counts too. A selector that CSM cannot resolve counts as a match.
+
 #### Kit archives
 
 CSM judges a kit archive from its file list. An isolated worker reads the list without decompression.
@@ -986,6 +1007,7 @@ A "Continue with Google" button can load Google's sign-in library or open its OA
 
 - Scanning covers any authenticated SMTP client, including logins Exim records without a mailbox, and local processes.
 - Messages are found in both flat and split Exim spool layouts.
+- A sender name counts as brand impersonation only when it names the brand. An ordinary word that contains the same letters does not count.
 - Oversized headers are checked from a bounded prefix, even if the entire value is on one line. Long padding lines do not discard readable evidence or stop body checks.
 - Quarantine and re-check act only on the message ID the finding names. The envelope sender is shown in the finding details and mailbox field.
 
@@ -1052,8 +1074,8 @@ CSM never quarantines these files on its own. Review each one first.
 | `os_security_updates` | Installed system packages with a pending security update. See [Security updates of system packages](#security-updates-of-system-packages). |
 | `os_security_updates_unknown` | CSM cannot tell whether all security updates are installed. Shown on the Findings page, not sent by email or webhook. |
 | `kernel_reboot_pending` | A newer installed kernel waits for a reboot. See [Kernels waiting for a reboot](#kernels-waiting-for-a-reboot). |
-| `open_basedir` | open_basedir restriction validation |
-| `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |
+| `open_basedir` | Accounts without PHP isolation: CageFS is off and no active `open_basedir` keeps PHP out of `/`. A value that applies only to some files or paths does not count. |
+| `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots: `allow_url_include` on, `disable_functions` emptied, or `open_basedir` lifted with an empty value, `/` or a word such as `none` |
 | `java_runtime_exposure` | Running Java runtimes exposed to a known JVM vulnerability. See [Java runtimes](#java-runtimes). |
 | `hardening_audit` | Hardening checks that passed before and fail now, reported as `hardening_regression`. See [Daily hardening audit](#daily-hardening-audit). |
 | `site_dropped` | Sites that CSM found in the web server configuration before and no longer finds. Only on hosts without a panel. See [Sites no longer found](#sites-no-longer-found). |
@@ -1180,6 +1202,8 @@ CSM checks each new AutoSSL log separately. If a read fails, CSM retries that lo
 ### Forwarders
 
 `email_forwarder_audit` does not report pipes that run cPanel's autoresponder, BoxTrapper or Mailman list software. Scheduled and real-time scans interpret command quoting and escaped destination quotes using Exim's rules.
+
+If the real-time watcher loses events in a burst of changes, it checks every forwarder file again. Unchanged files raise nothing.
 
 ### Mail filters
 
@@ -1506,19 +1530,40 @@ PHP and phishing checks read `${'_POST'}` and `$GLOBALS['_POST']` as `$_POST`. T
 
 ### .htaccess detection rules
 
+Every detector reads a directive continued over several lines as one directive, as Apache does. Text that belongs to a continued comment is not a directive. A line with unusual line endings continues only where Apache continues it. Quotes around a directive name or an argument make no difference, and `%{HTTP:User-Agent}` counts as `%{HTTP_USER_AGENT}`.
+
 Prepend and append targets:
 
 - Every prepend or append target carried in a line is judged. That includes `SetEnv` values and `RewriteRule` environment flags, with variable names expanded by Apache.
 - Apache quoting and flag separators are not part of the target.
 - Harmless prepend settings and defensive rewrite patterns are not reported.
 
-Redirect checks read quoted rewrite patterns and distinguish punctuation in user information from the destination host.
+Redirect checks read rewrite patterns with quotes or escaped spaces and distinguish punctuation in user information from the destination host. A target counts as a web address when Apache would build one from it, also when a variable or a backslash stands in `https://`.
 
 Handler mappings:
 
 - CSM checks both `<Files ~ ...>` and `<FilesMatch>`. When the pattern cannot be narrowed to a fixed set of extensions, the content scan checks every file in scope. A pattern that names only PHP extensions, such as `\.php[57]$`, is not reported.
+- A `RewriteRule` that sets a PHP handler or type with its `H` or `T` flag counts as a handler mapping for the files its pattern matches. In upload and cache folders it is also cleaned automatically.
+- A `#` starts a comment only at the start of a line. After an extension list, Apache maps the words of a trailing remark too, so they are reported. When only such words make a CGI mapping suspicious, cleaning leaves the line in place.
 - A handler-abuse finding requires a complete extension argument in an active handler directive. There is one finding per directive.
 - Disabling CGI suppresses CGI handler mappings only when the active options keep CGI disabled. PHP mappings remain reportable.
+
+`htaccess_user_agent_cloak`:
+
+- A rewrite condition belongs to the next `RewriteRule`, also when other directives stand between them. A `<Files>`, `<FilesMatch>` or `<If>` section keeps its own conditions.
+- Cleaning removes the rule and its conditions. The directives between them stay.
+
+`htaccess_spam_redirect`:
+
+- It reports `RewriteRule`, `Redirect`, `RedirectMatch`, `RedirectPermanent` and `RedirectTemp` when they lead to a domain ending often abused for spam, such as `.xyz` or `.top`.
+- For all of them except `RewriteRule`, a redirect to a domain of the same account, or below one, is not reported.
+- The account's domains come from the cPanel domain map. A folder that root created and named after its domain, such as `/var/www/example.xyz`, counts too.
+- For any other redirect to such a domain that you want to keep, add a suppression rule for the check and path.
+
+`htaccess_header_injection`:
+
+- It reports a `Header` directive that sends a tracking header known from injection campaigns, such as `X-Affiliate-Id`. It covers `set`, `add`, `append`, `merge` and `setifempty`, with or without `always` or `onsuccess`.
+- Directives that only remove or edit such a header are not reported.
 
 `htaccess_security_disabled`:
 
@@ -1532,7 +1577,7 @@ Handler mappings:
 - Only active access grants count, including quoted and continued directives.
 - Cleaning preserves unrelated bytes. It removes an enclosing rewrite module block only when the offending switch is its entire body.
 
-A prepend of a security plugin's own file is not reported. For Really Simple Security the rule is strict:
+A prepend of a security plugin's own file is not reported, unless the file is in a temporary directory. For Really Simple Security the rule is strict:
 
 - The target must be the absolute path of `wp-content/advanced-headers.php` beside the `.htaccess`, with no dot segments.
 - A document root reached through a symbolic link counts as the same place.
@@ -1579,6 +1624,7 @@ Separately from the outcome, an analyzed file can still report reduced precision
 - functions in the same file that call each other in a circle
 - a value a closure or arrow function captures from its enclosing scope
 - text a listed decoding function cannot decode, or that a loop builds, when a source call uses it
+- remote content written to a path that is not plain text and variables, such as a property, or through a handle that cannot be traced to `fopen`, when the same code also includes a file
 
 CSM records each one alongside the result. A recorded loss means tracking stopped at that point and the file may hold a flow that was not followed. It is never left implicit.
 
@@ -1616,7 +1662,7 @@ These rules apply to `db_content_scan_incomplete` and to the findings an incompl
 #### How installs and reasons are counted
 
 - Each install counts once. Installs sharing a failed database count as affected without retrying its queries.
-- Content gaps include truncated or unusable query results.
+- Content gaps include truncated or unusable query results, and script rows left unread when the time for one site runs out.
 - Example paths use ASCII escapes for control characters, non-ASCII bytes, quotes and backslashes. The existing length limit is applied after escaping.
 - Incomplete discovery is reported separately in the details, because additional installs may be missing from the total.
 - With no attributed reasons, including when discovery stops before reaching any install, the generic three-cause sentence remains the fallback.

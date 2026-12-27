@@ -179,6 +179,87 @@ func TestCentralStoreRefreshVersionGapFallsBackToFullPull(t *testing.T) {
 	}
 }
 
+// A central database restored from a backup can publish a version again with
+// other content, so a signed diff names the cached version but does not fit.
+func TestCentralStoreRefreshRecoversFromDiffThatDoesNotFit(t *testing.T) {
+	entry := func(ip string) []ScoredEntry {
+		return []ScoredEntry{{IP: ip, Score: 88, Classes: []Class{ClassBruteforce}, LastSeen: setTS}}
+	}
+	for name, diff := range map[string]ScoredDiff{
+		"removes an unknown address": {FromVersion: 7, ToVersion: 8, Removed: []string{"203.0.113.77"}},
+		"adds a known address":       {FromVersion: 7, ToVersion: 8, Added: entry(sampleSnapshot().Entries[0].IP)},
+		"changes an unknown address": {FromVersion: 7, ToVersion: 8, Changed: entry("203.0.113.77")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+			baseBytes, _ := MarshalScoredSnapshot(sampleSnapshot())
+			diffBytes, ok := MarshalScoredDiff(diff)
+			if !ok {
+				t.Fatal("the diff is not valid")
+			}
+			fullBytes, _ := MarshalScoredSnapshot(ScoredSnapshot{Version: 8, Entries: entry("203.0.113.9")})
+			pulls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				pulls++
+				switch {
+				case pulls == 1:
+					writeSigned(w, priv, baseBytes, "snapshot")
+				case r.URL.Query().Get("since") != "":
+					writeSigned(w, priv, diffBytes, "diff")
+				default:
+					writeSigned(w, priv, fullBytes, "snapshot")
+				}
+			}))
+			defer srv.Close()
+
+			cs := NewCentralStore(NewPuller(srv.Client(), srv.URL+"/decisions", hex.EncodeToString(pub)))
+			for range 2 {
+				if err := cs.Refresh(context.Background()); err != nil {
+					t.Fatalf("refresh: %v", err)
+				}
+			}
+			if _, ok := cs.Lookup("203.0.113.9"); !ok || cs.Version() != 8 || pulls != 3 {
+				t.Fatalf("version = %d after %d pulls, want the full list at version 8 after 3", cs.Version(), pulls)
+			}
+		})
+	}
+}
+
+// Data that is malformed or not signed is never a reason to pull again.
+func TestCentralStoreRefreshDoesNotRetryRefusedDiff(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	_, otherKey, _ := ed25519.GenerateKey(rand.Reader)
+	baseBytes, _ := MarshalScoredSnapshot(sampleSnapshot())
+	diffBytes, _ := MarshalScoredDiff(ScoredDiff{FromVersion: 7, ToVersion: 8, Removed: []string{"203.0.113.77"}})
+	for name, tc := range map[string]struct {
+		key     ed25519.PrivateKey
+		payload []byte
+		want    error
+	}{
+		"malformed": {priv, []byte(`{"from_version":7`), ErrSetInvalid},
+		"wrong key": {otherKey, diffBytes, ErrSetSignature},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pulls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if pulls++; pulls == 1 {
+					writeSigned(w, priv, baseBytes, "snapshot")
+					return
+				}
+				writeSigned(w, tc.key, tc.payload, "diff")
+			}))
+			defer srv.Close()
+			cs := NewCentralStore(NewPuller(srv.Client(), srv.URL+"/decisions", hex.EncodeToString(pub)))
+			if err := cs.Refresh(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if err := cs.Refresh(context.Background()); err != tc.want || pulls != 2 || cs.Version() != 7 {
+				t.Fatalf("err = %v, pulls = %d, version = %d", err, pulls, cs.Version())
+			}
+		})
+	}
+}
+
 func TestCentralStoreRefreshRejectsSnapshotRollback(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	baseBytes, _ := MarshalScoredSnapshot(sampleSnapshot())

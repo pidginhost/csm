@@ -337,6 +337,27 @@ func TestPostremoveCleansOnlyAfterRemoval(t *testing.T) {
 	}
 }
 
+// The Debian package does not own the logrotate config CSM writes, so dpkg
+// cannot purge it.
+func TestPostremovePurgesLogrotateConfig(t *testing.T) {
+	for action, removed := range map[string]bool{"remove": false, "purge": true, "upgrade": false} {
+		root := packageRoot(t)
+		path := filepath.Join(root, "etc/logrotate.d/csm")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, _, err := packageScript(t, root, "postremove.sh", action); err != nil {
+			t.Fatalf("%s: %v %s", action, err, out)
+		}
+		if _, err := os.Stat(path); os.IsNotExist(err) != removed {
+			t.Errorf("%s: stat = %v, want removed %v", action, err, removed)
+		}
+	}
+}
+
 func TestPreremoveRecoversRunningServiceOnFailure(t *testing.T) {
 	for _, action := range []string{"0", "remove"} {
 		root := packageRoot(t)
@@ -509,6 +530,35 @@ func TestPackageUpgradeUnderSh(t *testing.T) {
 				t.Errorf("postinstall: %v %q %q", err, calls, out)
 			}
 		})
+	}
+}
+
+// dpkg names the last configured version even after a removal, which deleted
+// the integrations and disabled the service.
+func TestPostinstallAfterRemovalInstallsAgain(t *testing.T) {
+	root := packageRoot(t)
+	config := []byte("hostname: test.example\n")
+	if err := os.WriteFile(root+"/etc/csm/csm.yaml", config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := packageScript(t, root, "postinstall.sh", "configure", ""); err != nil {
+		t.Fatalf("first install: %v %q", err, out)
+	}
+	if out, _, err := packageScript(t, root, "postremove.sh", "remove"); err != nil {
+		t.Fatalf("removal: %v %q", err, out)
+	}
+	out, calls, err := packageScript(t, root, "postinstall.sh", "configure", "4.22.0")
+	install, rehash := slices.Index(calls, "csm install --package-mode"), slices.Index(calls, "csm rehash")
+	if err != nil || install < 0 || rehash < install || !slices.Contains(calls, "augenrules --load") || !strings.Contains(out, "systemctl enable --now csm.service") {
+		t.Errorf("reinstall: %v %q %q", err, calls, out)
+	}
+	if got, readErr := os.ReadFile(root + "/etc/csm/csm.yaml"); readErr != nil || !slices.Equal(got, config) {
+		t.Errorf("reinstall changed the config: %q, %v", got, readErr)
+	}
+	// The next one is an ordinary upgrade of a stopped daemon.
+	out, calls, err = packageScript(t, root, "postinstall.sh", "configure", "4.23.0")
+	if err != nil || slices.Contains(calls, "csm install --package-mode") || !slices.Contains(calls, "csm rehash") || !strings.Contains(out, "CSM upgraded") {
+		t.Errorf("upgrade: %v %q %q", err, calls, out)
 	}
 }
 

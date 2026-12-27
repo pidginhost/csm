@@ -270,3 +270,26 @@ func (r *batchRows) Next(dest []driver.Value) error {
 	r.idx++
 	return nil
 }
+
+func TestRootQueryReconnectsWithCurrentCredentials(t *testing.T) {
+	resetRootForTest(t)
+	before := fakeServer(t, "", resultSet(1))
+	after := fakeServer(t, "", resultSet(2))
+	path := filepath.Join(t.TempDir(), ".my.cnf")
+	writeRootCnf(t, path, "[client]\nhost="+before.Host+"\n")
+	SetRootCnfPath(path)
+	if rows, err := RootQuery(t.Context(), "SELECT 1"); err != nil || len(rows) != 1 || rows[0] != "v" {
+		t.Fatalf("first query: %v, %v", rows, err)
+	}
+
+	writeRootCnf(t, path, "[client]\nhost="+after.Host+"\n")
+	db, err := RootDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Drop the open connection, as its maximum age does in production.
+	db.SetMaxIdleConns(0)
+	if rows, err := RootQuery(t.Context(), "SELECT 1"); err != nil || len(rows) != 1 || rows[0] != "v\tv" {
+		t.Fatalf("query after the file changed: %v, %v", rows, err)
+	}
+}

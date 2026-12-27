@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -119,6 +120,9 @@ func (c *PHPRelayController) IgnoreScript(_ context.Context, req control.PHPRela
 	hours := req.ForHours
 	if hours == 0 {
 		hours = 24 * 7
+	}
+	if hours < 0 || int64(hours) > int64(math.MaxInt64/time.Hour) {
+		return control.PHPRelayIgnoreScriptResponse{}, fmt.Errorf("for_hours %d is out of range", hours)
 	}
 	expires := time.Now().Add(time.Duration(hours) * time.Hour)
 	by := req.AddedBy

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -93,6 +94,35 @@ func TestFileReaderRotationDrainsOriginal(t *testing.T) {
 	}
 	expectMailLine(t, out, "original before rotate\n")
 	expectMailLine(t, out, "replacement\n")
+}
+
+// The minute check and the poll come due together, so either can be first to
+// see the rotation. The old file's last lines are read either way.
+func TestFileReaderMinuteCheckDrainsOriginal(t *testing.T) {
+	for range 20 {
+		path := filepath.Join(t.TempDir(), "maillog")
+		if err := os.WriteFile(path, []byte("historical line\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			out, err := NewFileReader(path, NewQueue()).Run(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(59 * time.Second)
+			if err := os.WriteFile(path, []byte("historical line\nlast before rotate\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path, path+".1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("replacement\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			expectMailLine(t, out, "last before rotate\n")
+			expectMailLine(t, out, "replacement\n")
+		})
+	}
 }
 
 func TestRewindTruncatedFileDiscardsReadAhead(t *testing.T) {

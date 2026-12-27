@@ -3454,10 +3454,7 @@ func TestModSecBlocksBulkToggle(t *testing.T) {
 		`valueAttr: 'data-rule',`,
 		`if (_modsecBulk) _modsecBulk.refresh();`,
 		`onChange: function(count, values) { syncModSecBulkButton(modsecBulkBtn, values); }`,
-		`CSM.get('/api/v1/modsec/rules', { silent: true })`,
-		`if (id !== null && rule.enabled === false) disabledSet[id] = true;`,
-		`rules.forEach(function(id) { disabledSet[id] = true; });`,
-		`return CSM.post('/api/v1/modsec/rules/apply', { disabled: disabled });`,
+		`CSM.post('/api/v1/modsec/rules/apply', { disable: rules })`,
 		`if (!data.ok) {`,
 	} {
 		if !strings.Contains(jsText, fragment) {

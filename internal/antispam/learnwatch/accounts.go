@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,8 +141,12 @@ func cpanelRegistry(src Source) (registry, error) {
 	return reg, nil
 }
 
+// systemPasswdLine finds a password entry for "system", even a malformed one.
+var systemPasswdLine = regexp.MustCompile(`(?m)^system:`)
+
 // Accounts joins registry names with passwd. Names outside the account
-// alphabet and root are not accounts and are dropped silently.
+// alphabet, root and cPanel's own "system" record, which has no system
+// user, are not accounts and are dropped silently.
 func Accounts(src Source) ([]Account, []Skip, error) {
 	names, err := src.CPanelUsers()
 	if err != nil {
@@ -164,6 +169,7 @@ func Accounts(src Source) ([]Account, []Skip, error) {
 		}
 		e, ok := pw[name]
 		switch {
+		case !ok && name == "system" && !systemPasswdLine.Match(data):
 		case !ok:
 			skips = append(skips, Skip{Name: name, Reason: SkipNoPasswd})
 		case e.uid == 0:

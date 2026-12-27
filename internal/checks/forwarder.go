@@ -356,7 +356,7 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, st *state.Store) [
 	}
 	baselineExists := db.GetMetaString("email:fwd_last_refresh") != ""
 	if baselineComplete || baselineExists {
-		_ = st.BaselineBatch().Refresh(db, "email:fwd_last_refresh")
+		_ = finishMailAudit(ctx, st, db, "email:fwd_last_refresh")
 	}
 
 	return findings
@@ -467,7 +467,7 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 	}
 
 	if complete && db != nil {
-		if err := baselineBatch(ctx).SetForwarderHash(db, hashKey, currentHash); err != nil {
+		if err := recordMailRuleHash(ctx, db, hashKey, currentHash, isNew); err != nil {
 			complete = false
 		}
 	}
@@ -498,7 +498,7 @@ func auditVfilterFileWithStatus(ctx context.Context, path, domain string, localD
 	if db != nil {
 		currentHash := fmt.Sprintf("%x", sha256.Sum256(data))
 		isNew = baselineBatch(ctx) != nil || forwarderFileIsNew(db, "email:fwd_last_refresh", "vfilters:"+domain, currentHash)
-		if err := baselineBatch(ctx).SetForwarderHash(db, "vfilters:"+domain, currentHash); err != nil {
+		if err := recordMailRuleHash(ctx, db, "vfilters:"+domain, currentHash, isNew); err != nil {
 			complete = false
 		}
 	}

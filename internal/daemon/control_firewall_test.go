@@ -89,6 +89,22 @@ func TestHandleFirewallTempBanParsesTimeout(t *testing.T) {
 	}
 }
 
+// The engine reads a zero expiry as permanent.
+func TestHandleFirewallTemporaryRefusesNonPositiveTimeout(t *testing.T) {
+	c := newListenerForTest(t)
+	for name, handle := range map[string]func(json.RawMessage) (any, error){
+		"tempban":   c.handleFirewallTempBan,
+		"tempallow": c.handleFirewallTempAllow,
+	} {
+		for _, timeout := range []string{"0s", "-1h"} {
+			argsJSON, _ := json.Marshal(control.FirewallIPArgs{IP: "192.0.2.1", Timeout: timeout})
+			if _, err := handle(argsJSON); err == nil || !strings.Contains(err.Error(), "longer than zero") {
+				t.Errorf("%s %s: want a duration error, got %v", name, timeout, err)
+			}
+		}
+	}
+}
+
 func TestHandleFirewallDenySubnetRejectsInvalidCIDR(t *testing.T) {
 	c := newListenerForTest(t)
 	argsJSON, _ := json.Marshal(control.FirewallSubnetArgs{CIDR: "not-a-cidr"})
@@ -147,5 +163,41 @@ func TestHandleFirewallConfirmNoPending(t *testing.T) {
 	r := raw.(control.FirewallAckResult)
 	if !strings.Contains(r.Message, "No pending") {
 		t.Errorf("expected 'No pending' message, got %q", r.Message)
+	}
+}
+
+// The rules are live by the time the counts are read, so a bad state file
+// must not cost the operator the answer.
+func TestSavedFirewallCounts(t *testing.T) {
+	dir := t.TempDir()
+	const format = "%d blocked, %d allowed."
+	if got := savedFirewallCounts(dir, format); got != "0 blocked, 0 allowed." {
+		t.Errorf("no saved state: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "firewall"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "firewall", "state.json")
+	if err := os.WriteFile(path, []byte(`{"allowed":[{"ip":"192.0.2.1"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := savedFirewallCounts(dir, format); got != "0 blocked, 1 allowed." {
+		t.Errorf("saved state: %q", got)
+	}
+	if err := os.WriteFile(path, []byte(`{"blocked":[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := savedFirewallCounts(dir, format); !strings.HasPrefix(got, "Block and allow counts are unavailable: ") {
+		t.Errorf("truncated state: %q", got)
+	}
+}
+
+func TestHandleFirewallApplyConfirmedRefusesOutOfRangeMinutes(t *testing.T) {
+	c := newListenerForTest(t)
+	for _, minutes := range []int{-1, 61} {
+		raw, _ := json.Marshal(control.FirewallApplyConfirmedArgs{Minutes: minutes})
+		if _, err := c.handleFirewallApplyConfirmed(raw); err == nil || !strings.Contains(err.Error(), "1 to 60") {
+			t.Errorf("%d minutes: %v", minutes, err)
+		}
 	}
 }

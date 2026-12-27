@@ -39,7 +39,11 @@ func withDefaultHTTPTransport(t interface {
 	t.Helper()
 	old := http.DefaultTransport
 	http.DefaultTransport = newHandlerHTTPTransport(handler)
-	t.Cleanup(func() { http.DefaultTransport = old })
+	resetReputationUpstream()
+	t.Cleanup(func() {
+		http.DefaultTransport = old
+		resetReputationUpstream()
+	})
 }
 
 func newFailingHTTPClient(message string) *http.Client {

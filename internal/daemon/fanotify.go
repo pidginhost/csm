@@ -1286,7 +1286,7 @@ func (fm *FileMonitor) isInteresting(path string) bool {
 
 	// Credential log files - known phishing harvest filenames
 	base := filepath.Base(lower)
-	if credentialLogNames[base] {
+	if credentialLogNames[base] || checks.IsCredentialLogName(base) && fm.underDocRoot(path) {
 		return true
 	}
 
@@ -1481,8 +1481,8 @@ func (fm *FileMonitor) tempRootEventNeedsAnalysis(path string, fd int) bool {
 	return st.Mode&unix.S_IFMT != unix.S_IFDIR && st.Mode&0o111 != 0
 }
 
-// credentialLogNames are filenames commonly used by phishing kits to store
-// harvested credentials. Checked in isInteresting() for real-time detection.
+// credentialLogNames are the names phishing kits commonly use, admitted
+// anywhere. Inside a document root checks.IsCredentialLogName adds others.
 var credentialLogNames = map[string]bool{
 	"results.txt": true, "result.txt": true, "log.txt": true,
 	"logs.txt": true, "emails.txt": true, "data.txt": true,
@@ -2074,6 +2074,12 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		return
 	}
 
+	// Credential log files (content read from the event fd). The name says
+	// nothing else about the file, so the checks below still run.
+	if checks.IsCredentialLogName(nameLower) && !strings.HasSuffix(nameLower, ".zip") {
+		fm.checkCredentialLog(event.fd, path, procInfo)
+	}
+
 	// HTML phishing page detection (uses event fd for content, unix.Fstat for size)
 	if strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm") {
 		fm.checkHTMLPhishing(event.fd, path, procInfo)
@@ -2094,12 +2100,6 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		return
 	}
 
-	// Credential log files (content read from the event fd)
-	if credentialLogNames[nameLower] {
-		fm.checkCredentialLog(event.fd, path, procInfo)
-		return
-	}
-
 	// Phishing kit ZIP archives (path-based)
 	if strings.HasSuffix(nameLower, ".zip") {
 		fm.checkPhishingZip(path, nameLower, procInfo)
@@ -2113,9 +2113,14 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		return
 	}
 
-	// Every .config file is admitted for content, which takes a custom PHP
-	// extension out of the dropper-only route that would have scanned it.
-	if event.phpExecutable && fm.checkPHPContent(event.fd, path, procInfo) {
+	// Every .config file and credential log name is admitted for content,
+	// which takes it out of the dropper-only route that would have scanned a
+	// custom PHP extension and judged an executable.
+	if event.phpExecutable {
+		if fm.checkPHPContent(event.fd, path, procInfo) {
+			markDropperContentSuspicious()
+		}
+	} else if cand != nil && looksLikePHPWebshell(cand.Head) {
 		markDropperContentSuspicious()
 	}
 }
@@ -3020,45 +3025,46 @@ func (fm *FileMonitor) checkCredentialLog(fd int, path, procInfo string) {
 	}
 
 	data := readFromFd(fd, 4096)
-	if data == nil {
-		return
+	detail, credentials := checks.AnalyzeCredentialLog(data, path)
+	// The exact names are specific enough to accept looser content.
+	if !credentials && credentialLogNames[strings.ToLower(filepath.Base(atomicWriteContentPath(path)))] {
+		credLines, emailCount := countLooseCredentialLines(string(data))
+		if credLines >= 5 {
+			credentials = true
+			detail = fmt.Sprintf("%d credential lines (email:password format) found", credLines)
+		} else if emailCount >= 10 {
+			detail = fmt.Sprintf("%d email addresses found in %s", emailCount, filepath.Base(path))
+		}
 	}
-	content := string(data)
-	lines := strings.Split(content, "\n")
+	switch {
+	case credentials:
+		fm.sendAlertWithPath(alert.Critical, "credential_log_realtime",
+			fmt.Sprintf("Harvested credential log detected: %s", path), detail, path, procInfo)
+	case detail != "":
+		fm.sendAlertWithPath(alert.High, "credential_log_realtime",
+			fmt.Sprintf("Possible harvested email list: %s", path), detail, path, procInfo)
+	}
+}
 
-	credLines := 0
-	emailCount := 0
-
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
+func countLooseCredentialLines(content string) (credLines, emailCount int) {
+	for _, line := range strings.Split(content, "\n") {
+		if !strings.Contains(line, "@") {
 			continue
 		}
-		if strings.Contains(line, "@") {
-			emailCount++
-			for _, delim := range []string{":", "|", "\t", ","} {
-				parts := strings.SplitN(line, delim, 3)
-				if len(parts) >= 2 {
-					p0 := strings.TrimSpace(parts[0])
-					p1 := strings.TrimSpace(parts[1])
-					if strings.Contains(p0, "@") && len(p1) > 0 && !strings.Contains(p1, " ") {
-						credLines++
-						break
-					}
-				}
+		emailCount++
+		for _, delim := range []string{":", "|", "\t", ","} {
+			parts := strings.SplitN(strings.TrimSpace(line), delim, 3)
+			if len(parts) < 2 {
+				continue
+			}
+			secret := strings.TrimSpace(parts[1])
+			if strings.Contains(parts[0], "@") && secret != "" && !strings.Contains(secret, " ") {
+				credLines++
+				break
 			}
 		}
 	}
-
-	if credLines >= 5 {
-		fm.sendAlertWithPath(alert.Critical, "credential_log_realtime",
-			fmt.Sprintf("Harvested credential log detected: %s", path),
-			fmt.Sprintf("%d credential lines (email:password format) found", credLines), path, procInfo)
-	} else if emailCount >= 10 {
-		fm.sendAlertWithPath(alert.High, "credential_log_realtime",
-			fmt.Sprintf("Possible harvested email list: %s", path),
-			fmt.Sprintf("%d email addresses found in %s", emailCount, filepath.Base(path)), path, procInfo)
-	}
+	return credLines, emailCount
 }
 
 // checkPhishingZip checks if a newly created ZIP file matches known
@@ -3177,7 +3183,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 		matches := scanner.ScanContentWithSize(data, ext, contentSize)
 		if len(matches) > 0 {
 			matched = true
-			m := matches[0]
+			m, others := strongestMatch(matches)
 			sev := alert.High
 			if m.Severity == "critical" {
 				sev = alert.Critical
@@ -3192,6 +3198,9 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 			prepare := func() {
 				finding.Details = fmt.Sprintf("Category: %s\nDescription: %s\nMatched: %s",
 					m.Category, m.Description, strings.Join(m.Matched, ", "))
+				if len(others) != 0 {
+					finding.Details += "\nAlso matched: " + strings.Join(others, ", ")
+				}
 				finding.Details += signatures.ReferencedPayloadDetail(data)
 				finding.ContentSHA256, finding.DetectLogic = fingerprint()
 			}
@@ -3251,6 +3260,35 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	}
 
 	return contentScanResult{matched: matched, complete: true}
+}
+
+// strongestMatch picks the match a finding reports and acts on, and names the
+// other rules. Rules match in file order, so a weaker rule listed first must
+// not lower the severity or keep a file out of quarantine.
+func strongestMatch(matches []signatures.Match) (signatures.Match, []string) {
+	rank := func(m signatures.Match) int {
+		switch {
+		case m.Severity != "critical":
+			return 0
+		case !checks.RealtimeQuarantineCategory(m.Category):
+			return 1
+		default:
+			return 2
+		}
+	}
+	best := 0
+	for i := range matches {
+		if rank(matches[i]) > rank(matches[best]) {
+			best = i
+		}
+	}
+	var others []string
+	for i := range matches {
+		if i != best {
+			others = append(others, matches[i].RuleName)
+		}
+	}
+	return matches[best], others
 }
 
 // stopping reports whether this monitor has been signalled to stop. A nil

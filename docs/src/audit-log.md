@@ -40,6 +40,8 @@ The 100 MB threshold permits early rotation when the host runs logrotate more of
 
 On busy hosts, run logrotate more often than daily so the size trigger can take effect.
 
+To keep the log longer, edit `/etc/logrotate.d/csm`. Upgrades and `csm rehash` keep an edited file and print a warning, because later changes to CSM's own version do not reach it. To take CSM's version again, delete the file and run `csm rehash`.
+
 Installation and upgrades refresh the fragment, including upgrades through `csm rehash`.
 
 If you move the audit log off the default path, add your own logrotate stanza for it. The packaged fragment names the default path only.
@@ -63,6 +65,8 @@ The wire line is RFC 5424 with the JSON event embedded as the MSG body. Receiver
 |-----------|---------|
 | UDP and unix-datagram | One datagram per message. |
 | TCP, TLS, and unix-stream | LF framing. |
+
+An event too large for one datagram has its longest text shortened until it fits. The shortened field ends in `[truncated]`. The file sink and the stream transports keep the full text. If an event cannot fit at all, CSM drops only that event and logs its `finding_id`.
 
 CSM severities map onto the standard syslog level set:
 
@@ -229,6 +233,8 @@ Each enabled destination retries independently after an open or write failure.
 - Backoff resets after a successful delivery.
 - Configuration changes take effect on the next dispatch.
 - Reloading audit configuration waits for in-flight writes before replacing sinks.
+- A full disk or a crash can leave part of a record in the file. CSM ends that line when it reopens the file, so only that record is unreadable.
+- The firewall audit log, the Web UI audit log and the mail freeze log also start the next record on a new line after such a cut.
 
 Failed deliveries are not replayed automatically. Use [Backfill](#backfill) to recover stored findings.
 
@@ -305,7 +311,7 @@ These optional fields let a replay recover a finding's incident kind, correlatio
 
 ### Process context
 
-Exec and outbound-connection findings on BPF-backed hosts carry an optional `process` object. It holds the PID, PPID, UID, user, cPanel account (when known), comm, exe, sanitized cmdline, and a parent chain.
+Exec and outbound-connection findings on BPF-backed hosts carry an optional `process` object. It holds the PID, PPID, UID, user, cPanel account (when known), comm, exe, sanitized cmdline, and a parent chain. In the cmdline, `<redacted>` replaces recognized passwords, tokens, authorization headers and URL credentials.
 
 The field is omitted when no context is available, so existing parsers that ignore unknown keys see no schema change.
 

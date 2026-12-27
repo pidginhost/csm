@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/tdewolff/parse/v2/js"
@@ -247,6 +249,63 @@ func TestAnalyze_FactLimitReportsResourceLimitWithoutResults(t *testing.T) {
 	}
 	if got.TotalResults != 0 {
 		t.Errorf("resource failure carried TotalResults=%d, want 0", got.TotalResults)
+	}
+}
+
+// Each shape makes every statement copy, merge or walk a state that grows with
+// the file. Without a work limit the runs below take minutes.
+func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
+	const (
+		head = `var x,y,a,o={},c=1;document.addEventListener("keydown",function(e){x=e.key;`
+		tail = `fetch("/api/collect",{method:"POST",body:x});});`
+	)
+	shapes := map[string]string{
+		"variables at branches": "if(c)x%d=x;",
+		"facts in one value":    "x=x+e.key;",
+		"object fields":         "o.p%d=x;JSON.stringify(o);",
+		"object spread":         "o={...o,p%d:x};",
+		"wildcard writes":       "o.p%d=x;o[c]=x;",
+		"nested objects":        "o={q:o};",
+		"long name chains":      "if(c)y=x;y=x;x=y;",
+	}
+	for name, shape := range shapes {
+		t.Run(name, func(t *testing.T) {
+			build := func(size int) []byte {
+				var b strings.Builder
+				b.WriteString(head)
+				for i := 0; b.Len() < size; i++ {
+					b.WriteString(strings.ReplaceAll(shape, "%d", strconv.Itoa(i)))
+				}
+				b.WriteString(tail)
+				return []byte(b.String())
+			}
+			small := Analyze(context.Background(), build(2<<10))
+			if small.Status != StatusAnalyzed || len(small.Results) == 0 {
+				t.Fatalf("small file: %v (%s), %d results", small.Status, small.Reason, len(small.Results))
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			large := Analyze(ctx, build(512<<10))
+			if large.Status != StatusResourceLimit {
+				t.Fatalf("large file: %v (%s), want a resource limit", large.Status, large.Reason)
+			}
+		})
+	}
+}
+
+func TestAnalyze_WorkLimitCountsLocalsOfRepeatedCalls(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`function f(){var z`)
+	for i := range 40_000 {
+		b.WriteString(",a" + strconv.Itoa(i))
+	}
+	b.WriteString(`}document.addEventListener("keydown",function(e){`)
+	b.WriteString(strings.Repeat("f();", 40_000))
+	b.WriteString(`fetch("/api/collect?k="+e.key);});`)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if got := Analyze(ctx, []byte(b.String())); got.Status != StatusResourceLimit {
+		t.Fatalf("Status = %v (%s), want a resource limit", got.Status, got.Reason)
 	}
 }
 

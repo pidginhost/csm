@@ -406,15 +406,13 @@ document.getElementById('btn-apply').addEventListener('click', function() {
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Applying...';
 
-    // Build disabled list: start with currently disabled, apply pending changes
-    var disabled = [];
-    for (var i = 0; i < _rules.length; i++) {
-        var id = _rules[i].id;
-        var enabled = (id in _pendingChanges) ? _pendingChanges[id] : _originalEnabled[id];
-        if (!enabled) disabled.push(id);
-    }
+    // Only the changes: another page may have switched other rules since.
+    var changes = {disable: [], enable: []};
+    Object.keys(_pendingChanges).forEach(function(id) {
+        changes[_pendingChanges[id] ? 'enable' : 'disable'].push(Number.parseInt(id, 10));
+    });
 
-    CSM.post('/api/v1/modsec/rules/apply', {disabled: disabled})
+    CSM.post('/api/v1/modsec/rules/apply', changes)
         .then(function(data) {
             // CSM.post rejects non-OK responses, and the reload-failure
             // rollback returns 200 with ok:false; throw on either so the

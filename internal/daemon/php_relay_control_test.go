@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"math"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
@@ -61,6 +63,16 @@ func TestPHPRelayController_IgnoreFlow(t *testing.T) {
 	}
 	if c.ignores.Has("k:/p") {
 		t.Error("ignore should be cleared after Unignore")
+	}
+}
+
+func TestPHPRelayController_IgnoreRefusesUnusableHours(t *testing.T) {
+	for _, hours := range []int{-1, math.MaxInt64 / int(time.Hour) * 2, math.MaxInt} {
+		c := &PHPRelayController{ignores: newIgnoreList()}
+		resp, err := c.IgnoreScript(context.Background(), control.PHPRelayIgnoreScriptRequest{ScriptKey: "k:/p", ForHours: hours})
+		if err == nil || len(c.ignores.List()) != 0 {
+			t.Errorf("hours %d: err = %v, expires %v", hours, err, resp.ExpiresAt)
+		}
 	}
 }
 

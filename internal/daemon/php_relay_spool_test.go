@@ -4,13 +4,17 @@ package daemon
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -620,5 +624,247 @@ func TestPHPRelay_ForwardedTextKeepsOneScript(t *testing.T) {
 	ids, capped := p.eng.scripts.getOrCreate(key).snapshotActiveMsgs()
 	if len(ids) != count || capped {
 		t.Fatalf("freeze candidates = %d, capped=%v, want %d", len(ids), capped, count)
+	}
+}
+
+// Exim without split_spool_directory writes header files straight into the
+// spool root.
+func TestSpoolReadersCoverUnsplitLayout(t *testing.T) {
+	root := t.TempDir()
+	received := make(chan string, 4)
+	w, err := newSpoolWatcher(root, func(path string) { received <- path })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	body := []byte("id-H\nu 1 1\n<u@example.com>\n0 0\n-local\n1\nrcpt@example.net\n\n037T To: rcpt@example.net\n132  X-PHP-Script: example.com/x.php for 192.0.2.10\n")
+	written := filepath.Join(root, "1written-H")
+	if writeErr := os.WriteFile(written, body, 0o644); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	// Exim renames a finished temporary file into place.
+	tmp, renamed := filepath.Join(root, "hdr.1"), filepath.Join(root, "1renamed-H")
+	if writeErr := os.WriteFile(tmp, body, 0o644); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if renameErr := os.Rename(tmp, renamed); renameErr != nil {
+		t.Fatal(renameErr)
+	}
+	for _, want := range []string{written, renamed} {
+		select {
+		case got := <-received:
+			if got != want {
+				t.Fatalf("watcher saw %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("watcher never saw %q", want)
+		}
+	}
+
+	var scanned []string
+	if n, truncated := runRecoveryScan(root, 10, func(p string) { scanned = append(scanned, p) }); n != 2 || truncated || len(scanned) != 2 {
+		t.Errorf("recovery scan = %d files, truncated=%v, callbacks %v", n, truncated, scanned)
+	}
+
+	p, _ := fanoutPipeline(t, "example.com")
+	runStartupSpoolWalker(root, p)
+	if got := p.eng.scripts.getOrCreate("example.com:/x.php").volumeCount(time.Now().Add(-time.Hour)); got != 2 {
+		t.Errorf("startup walk counted %d messages, want 2", got)
+	}
+}
+
+// Exim rewrites a queued header file for a delay warning, a partial delivery
+// or an unfreeze. That is not a new message.
+func TestRewrittenQueuedMailIsNotCountedAsNew(t *testing.T) {
+	const script = "example.com:/news.php"
+	now := time.Now()
+	write := func(t *testing.T, dir string, i int, received time.Time) string {
+		t.Helper()
+		f := filepath.Join(dir, fmt.Sprintf("1msg%02d-H", i))
+		body := fmt.Sprintf("id-H\nu 1 1\n<u@example.com>\n%d 1\n-local\n1\nr%d@example.net\n\n037T To: r@example.net\n132  X-PHP-Script: example.com/news.php\n", received.Unix(), i)
+		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	for name, received := range map[string]time.Time{"hours": now.Add(-5 * time.Hour), "days": now.Add(-72 * time.Hour)} {
+		t.Run("live after "+name, func(t *testing.T) {
+			p, findings := fanoutPipeline(t, "example.com")
+			p.msgIndex = newMsgIDIndex(nil, 1000)
+			dir := t.TempDir()
+			for i := range 40 {
+				p.OnFile(write(t, dir, i, received))
+			}
+			if len(*findings) != 0 {
+				t.Errorf("rewritten queue raised %+v", *findings)
+			}
+		})
+	}
+	t.Run("new mail still counts", func(t *testing.T) {
+		p, findings := fanoutPipeline(t, "example.com")
+		p.msgIndex = newMsgIDIndex(nil, 1000)
+		dir := t.TempDir()
+		for i := range 40 {
+			p.OnFile(write(t, dir, i, now))
+		}
+		if len(*findings) != 1 || (*findings)[0].Path != "volume" {
+			t.Errorf("new mail findings = %+v, want one volume finding", *findings)
+		}
+	})
+	t.Run("startup walk", func(t *testing.T) {
+		p, findings := fanoutPipeline(t, "example.com")
+		p.msgIndex = newMsgIDIndex(nil, 1000)
+		root := t.TempDir()
+		dir := filepath.Join(root, "k")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 40 {
+			write(t, dir, i, now.Add(-2*time.Hour))
+		}
+		runStartupSpoolWalker(root, p)
+		if len(*findings) != 0 {
+			t.Errorf("rewritten queue raised %+v", *findings)
+		}
+		if got := p.eng.scripts.getOrCreate(script).volumeCount(now.Add(-3 * time.Hour)); got != 40 {
+			t.Errorf("startup walk kept %d messages at their received time, want 40", got)
+		}
+	})
+}
+
+// Exim creates spool subdirectories on demand. The notice of a new one can be
+// among the events an overflow dropped, and later mail there must be seen.
+func TestSpoolOverflowWatchesNewSubdirs(t *testing.T) {
+	root := t.TempDir()
+	known, created := filepath.Join(root, "a"), filepath.Join(root, "b")
+	if err := os.Mkdir(known, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	received := make(chan string, 8)
+	w, err := newSpoolWatcher(root, func(path string) { received <- path })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mkErr := os.Mkdir(created, 0o755); mkErr != nil {
+		t.Fatal(mkErr)
+	}
+	// Discard the creation notice, as a full queue does.
+	if n, readErr := unix.Read(w.fd, make([]byte, 4096)); readErr != nil || n <= 0 {
+		t.Fatalf("no creation notice to drop: n=%d err=%v", n, readErr)
+	}
+	// Mail that lands while the recovery lists the spool.
+	want := []string{filepath.Join(created, "1during-H"), filepath.Join(created, "1after-H"), filepath.Join(known, "1known-H")}
+	w.SetOverflowHandler(func() {
+		if writeErr := os.WriteFile(want[0], []byte("x"), 0o600); writeErr != nil {
+			t.Error(writeErr)
+		}
+	})
+	overflow := make([]byte, unix.SizeofInotifyEvent)
+	binary.NativeEndian.PutUint32(overflow[0:4], ^uint32(0))
+	binary.NativeEndian.PutUint32(overflow[4:8], unix.IN_Q_OVERFLOW)
+	w.processEvents(overflow)
+	for _, path := range want[1:] {
+		if writeErr := os.WriteFile(path, []byte("x"), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	for _, path := range want {
+		select {
+		case got := <-received:
+			if got != path {
+				t.Fatalf("watcher saw %q, want %q", got, path)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("watcher never saw %q", path)
+		}
+	}
+	select {
+	case got := <-received:
+		t.Errorf("mail reported twice: %q", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// Exim creates a hash directory and writes into it at once. A header file
+// that lands before the watch exists raises no event.
+func TestSpoolWatcherReadsFilesOlderThanTheirWatch(t *testing.T) {
+	root := t.TempDir()
+	received := make(chan string, 4)
+	w, err := newSpoolWatcher(root, func(path string) { received <- path })
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "k")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	early := filepath.Join(sub, "1early-H")
+	for _, path := range []string{early, filepath.Join(sub, "1early-D")} {
+		if err := os.WriteFile(path, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	select {
+	case got := <-received:
+		if got != early {
+			t.Fatalf("read %q, want %q", got, early)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a header file written before the watch was never read")
+	}
+}
+
+// A script can add its own X-PHP-Script header, with a new name for every
+// message. The account then stands in for the script, for counting and for
+// the freeze scan, and no client address is trusted.
+func TestRepeatedScriptHeaderCannotSplitTheCount(t *testing.T) {
+	header := func(value string) string { return eximHdrLine(' ', "X-PHP-Script: "+value) }
+	real := header("shop.example.com/contact.php for 192.0.2.10")
+	forged := func(i int) string { return header(fmt.Sprintf("other%d.example.net/a.php for 198.51.100.%d", i, i)) }
+	root := t.TempDir()
+	eng := newEvaluator(newPerScriptWindow(), newPerIPWindow(64), newPerAccountWindow(5000), defaultPHPRelayCfg(), nil)
+	p := newSpoolPipeline(eng, newUserDomainsResolverWithRoot(t.TempDir(), time.Minute), newTestPolicies(t), nil, nil, func(alert.Finding) {})
+
+	bodies := []string{
+		real + forged(1),
+		forged(2) + real,
+		// An empty first header must not hide the message.
+		header("") + real,
+		// Folding belongs to the header it follows.
+		real + strings.TrimSuffix(header("other.example.net/b.php"), "\n") + "\n for 198.51.100.9\n",
+	}
+	for i, body := range bodies {
+		id := fmt.Sprintf("1aBcDe-00000%d-XX", i)
+		path := filepath.Join(root, id+"-H")
+		if err := os.WriteFile(path, []byte(eximPreamble(id)+eximHdrLine('F', "From: a@shop.example.com")+body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.OnFile(path)
+	}
+	windows := eng.scripts.Snapshot()
+	if len(windows) != 1 {
+		t.Fatalf("%d counters for one account, want 1: %v", len(windows), windows)
+	}
+	for k, state := range windows {
+		if n := state.volumeCount(time.Now().Add(-time.Hour)); n != len(bodies) {
+			t.Fatalf("counted %d messages under %q, want %d", n, k, len(bodies))
+		}
+		if got := spoolScanMatchingScript(root, k); len(got) != len(bodies) {
+			t.Fatalf("freeze scan found %v", got)
+		}
+	}
+	for i := 1; i <= 2; i++ {
+		if n := eng.ips.distinctScriptsSince(fmt.Sprintf("198.51.100.%d", i), time.Now().Add(-time.Hour)); n != 0 {
+			t.Fatal("a forged client address was counted")
+		}
 	}
 }

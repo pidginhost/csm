@@ -150,7 +150,14 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 	ruleID, msg, hostname, uri := rule.ID, rule.Msg, rule.Hostname, rule.URI
 
 	if ignoreModSecClient(ip, cfg) {
-		return nil
+		if !net.ParseIP(ip).IsLoopback() || checks.CurrentHTTPRewrite().State == checks.RewriteNone {
+			return nil
+		}
+		// A rewritten loopback is not proof of a local request. Report
+		// the rule hit without escalating against the logged address.
+		ip = ""
+		// Older consumers recover missing addresses from the raw log.
+		line = ""
 	}
 
 	// Determine check name.
@@ -233,7 +240,7 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 
 // A proxy or locally forwarded request must never escalate against infrastructure.
 func ignoreModSecClient(ip string, cfg *config.Config) bool {
-	return ip != "" && (ip == "127.0.0.1" || ip == "::1" || isInfraIPDaemon(ip, cfg.InfraIPs))
+	return checks.IsLocalOrInfraIP(ip, cfg)
 }
 
 // modsecSiteAccount names the hosting account that owns the requested site,
@@ -363,9 +370,9 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 	var results []alert.Finding
 
 	// --- Step 1: block escalation (before dedup) ---
-	// Extract IP and rule ID directly from the raw log line - NOT from the
-	// finding message, which could be manipulated via log injection.
-	ip := modsec.ErrorLogClientIP(line)
+	// The parser may have withheld the logged IP. Never recover one
+	// from request text or use an address it could not attribute.
+	ip := f.SourceIP
 	rule, ruleKnown := modsec.ErrorLogRule(line)
 	ruleID := rule.ID
 	loggedNum, _ := strconv.Atoi(ruleID)

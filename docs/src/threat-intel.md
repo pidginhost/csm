@@ -108,7 +108,7 @@ Two Warning findings tell you that threat-intel coverage is degraded:
 | Finding | Raised when |
 |---------|-------------|
 | `reputation_quota_exhausted` | The AbuseIPDB quota is exhausted: the daily budget is used up, or CSM is backing off after an API 429 or 402 answer. |
-| `threat_feed_stale` | Free threat feeds that CSM downloaded earlier have not refreshed in over 7 days. |
+| `threat_feed_stale` | A free threat feed that CSM downloaded earlier has not refreshed in over 7 days, even if the others have. The details name each such feed. |
 
 A condition that persists stays visible in Findings. Alert email and the webhook send each warning once. History records a reminder at most once a day, including across daemon restarts. These coverage warnings never trigger reputation scoring or blocks.
 
@@ -153,6 +153,8 @@ The auto-updater and the manual command both export metrics under the `csm_botra
 | `ip_ranges` | The source IP must fall in one of the published CIDRs. Over-broad or non-public ranges are rejected. |
 
 Use `ip_ranges` for crawlers such as GPTBot and PerplexityBot that publish address ranges instead of crawler reverse DNS. All checks run at config load and on reload.
+
+The Verified Bots page edits the list in `csm.yaml`. Crawlers defined in `conf.d` drop-ins stay active next to it and are not shown there. A save that reuses the name or user agent of a drop-in crawler is refused.
 
 #### While reverse DNS is unresolved
 
@@ -308,6 +310,8 @@ If the target's key is unset or invalid, CSM starts with the central consumer of
 
 If the service refuses a download, CSM keeps its last verified list and tries again at the next refresh. It logs `central-intel: pull unauthorized; check node enrollment, node clock and reputation.central.auth_target`. Each successful refresh logs `central-intel: refresh complete (version=N)`.
 
+When a signed update does not fit the list CSM holds, for example after the central database was restored from a backup, CSM downloads the full list in the same refresh.
+
 ### Send to a private collector
 
 Use `transport: hmac` with a shared secret. You choose `node_id` and `key_id`; the collector uses them to find the secret. Set the named secret and the optional token in CSM's [environment file](credential-rotation.md#configure-a-systemd-environment-file) and restart CSM. CSM uses the secret as raw string bytes and does not hex-decode it.
@@ -385,7 +389,7 @@ The **Threat Intel** page (`/threat`) provides:
 - Top attackers with GeoIP enrichment.
 - An attack type breakdown chart.
 - An hourly trend chart.
-- Whitelist management, permanent and temporary.
+- Whitelist management, permanent and temporary. An address that a public feed lists counts as known bad again as soon as its whitelist entry ends.
 
 ### The two block actions
 
@@ -414,7 +418,8 @@ When CSM starts, it drops the attack records of addresses inside the top-level `
 
 The actions treat private addresses this way:
 
-- Unblock & Clear accepts private addresses, for an internal host that is not in `infra_ips`.
+- Unblock & Clear, unblock, removing an allow or whitelist entry and clearing cPHulk history accept private addresses, for an internal host that is not in `infra_ips`.
+- Block actions refuse private addresses. `csm firewall deny` accepts them.
 - Whitelist and allow actions refuse private addresses and point to `infra_ips` instead.
 - Clear and whitelist remove the attack record under every equivalent spelling of the address, such as an IPv4-mapped form.
 

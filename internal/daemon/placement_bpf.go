@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -141,6 +142,9 @@ func (p *placementBPF) Run(ctx context.Context) {
 	_ = p.objs.Close()
 }
 
+// resolve returns every watched location of the event. The kernel filter is
+// per device, so it also reports directories moved far from any site; walking
+// those would take the bounded walk queue away from the sites.
 func (p *placementBPF) resolve(raw PlacementRawEvent) []placementEvent {
 	p.count.Add(1)
 	ev, ok := p.fm.placementFromRaw(raw, p.mounts, raw.At)
@@ -158,7 +162,9 @@ func (p *placementBPF) resolve(raw PlacementRawEvent) []placementEvent {
 		alias.Path = path
 		events = append(events, alias)
 	}
-	return events
+	return slices.DeleteFunc(events, func(ev placementEvent) bool {
+		return ev.IsDir && !p.roots.contains(ev.Path, true)
+	})
 }
 
 // recoverDropped runs on the reader goroutine for an event the full output

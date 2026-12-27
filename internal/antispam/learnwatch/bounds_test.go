@@ -135,29 +135,41 @@ func TestMailboxesBoundAccountBytes(t *testing.T) {
 }
 
 func TestPruneAbsentFoldersAfter90Days(t *testing.T) {
-	f := newWatch(t, 1)
-	f.addMailbox(0, "example.com", "gone")
-	f.pass()
-	gone := filepath.Join(f.accounts[0].Home, "mail/example.com/gone/.spam/cur")
-	writeMsg(t, filepath.Join(gone, "1.M1.host:2,S"), []byte(spamBody))
-	f.deliver(0, "cur", 1, spamBody)
-	f.pass()
-	before := f.seenCount()
-	if before != 2 {
-		t.Fatalf("%d seen entries before removal", before)
-	}
-	if err := os.RemoveAll(filepath.Join(f.accounts[0].Home, "etc/example.com")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(filepath.Join(f.accounts[0].Home, "mail/example.com")); err != nil {
-		t.Fatal(err)
-	}
-	f.mu.Lock()
-	f.now = t0.Add(SeenRetention + 48*time.Hour)
-	f.mu.Unlock()
-	f.pass()
-	if n := f.seenCount(); n != 1 {
-		t.Fatalf("%d seen entries after the mailbox was gone for 90 days; want the present one only", n)
+	for name, extra := range map[string][]string{
+		"accounts only": nil,
+		// cPanel's own record has no system user on any host.
+		"system record": {"system"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newWatch(t, 1)
+			src := f.cfg.Source.(fakeSource)
+			src.users = append(src.users, extra...)
+			f.cfg.Source = src
+			f.restart()
+			f.addMailbox(0, "example.com", "gone")
+			f.pass()
+			gone := filepath.Join(f.accounts[0].Home, "mail/example.com/gone/.spam/cur")
+			writeMsg(t, filepath.Join(gone, "1.M1.host:2,S"), []byte(spamBody))
+			f.deliver(0, "cur", 1, spamBody)
+			f.pass()
+			before := f.seenCount()
+			if before != 2 {
+				t.Fatalf("%d seen entries before removal", before)
+			}
+			if err := os.RemoveAll(filepath.Join(f.accounts[0].Home, "etc/example.com")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(filepath.Join(f.accounts[0].Home, "mail/example.com")); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.now = t0.Add(SeenRetention + 48*time.Hour)
+			f.mu.Unlock()
+			f.pass()
+			if n := f.seenCount(); n != 1 {
+				t.Fatalf("%d seen entries after the mailbox was gone for 90 days; want the present one only", n)
+			}
+		})
 	}
 }
 

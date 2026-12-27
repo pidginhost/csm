@@ -18,35 +18,67 @@ type LockFile struct {
 // AcquireLock creates an exclusive lock. Returns error if already locked.
 func AcquireLock(stateDir string) (*LockFile, error) {
 	lockPath := filepath.Join(stateDir, lockFileName)
-	// #nosec G304 -- filepath.Join under operator-configured stateDir.
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	for {
+		// #nosec G304 -- filepath.Join under operator-configured stateDir.
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, fmt.Errorf("opening lock file: %w", err)
+		}
+
+		// Try non-blocking exclusive lock
+		// #nosec G115 -- os.File.Fd returns uintptr but POSIX file descriptors
+		// are small non-negative ints (rlimit ~1024); int conversion is lossless.
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("another CSM instance is already running")
+		}
+
+		lock := &LockFile{path: lockPath, file: f}
+		current, err := lock.isCurrent()
+		if err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("checking lock file: %w", err)
+		}
+		if !current {
+			// The previous holder removed this file between the open and the
+			// lock. The next process would lock a new one, so take that.
+			_ = f.Close()
+			continue
+		}
+
+		// Write PID for debugging
+		_ = f.Truncate(0)
+		fmt.Fprintf(f, "%d\n", os.Getpid())
+		return lock, nil
+	}
+}
+
+// isCurrent reports whether the open file is still the one at the lock path.
+func (l *LockFile) isCurrent() (bool, error) {
+	held, err := l.file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("opening lock file: %w", err)
+		return false, err
 	}
-
-	// Try non-blocking exclusive lock
-	// #nosec G115 -- os.File.Fd returns uintptr but POSIX file descriptors
-	// are small non-negative ints (rlimit ~1024); int conversion is lossless.
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("another CSM instance is already running")
+	atPath, err := os.Stat(l.path)
+	if os.IsNotExist(err) {
+		return false, nil
 	}
-
-	// Write PID for debugging
-	_ = f.Truncate(0)
-	fmt.Fprintf(f, "%d\n", os.Getpid())
-
-	return &LockFile{path: lockPath, file: f}, nil
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(held, atPath), nil
 }
 
 // Release releases the lock.
 func (l *LockFile) Release() {
 	if l.file != nil {
+		// Remove before unlocking: once unlocked, the path can be the lock
+		// of the next holder.
+		if current, _ := l.isCurrent(); current {
+			_ = os.Remove(l.path)
+		}
 		// #nosec G115 -- see AcquireLock: POSIX fd fits in int.
 		_ = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
 		_ = l.file.Close()
-		// A lock file left behind is inert: the lock is the flock on the
-		// open descriptor, which Close released above.
-		_ = os.Remove(l.path)
 	}
 }

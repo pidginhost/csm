@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // mockClamd starts a mock clamd server that responds to INSTREAM.
@@ -114,5 +115,99 @@ func TestClamdScannerUnavailable(t *testing.T) {
 func TestParseClamdResponseRejectsUnknownResponse(t *testing.T) {
 	if _, err := parseClamdResponse("stream: ERROR size limit exceeded\n"); err == nil {
 		t.Fatal("expected unknown clamd response to return error")
+	}
+}
+
+// clamd can start after CSM, on another path than the one configured. The
+// scanner then has to find it without a restart, and without searching again
+// for every message while no clamd runs.
+func TestClamdScannerFindsSocketThatAppearsLater(t *testing.T) {
+	dir := t.TempDir()
+	current := ""
+	calls := 0
+	s := NewDiscoveringClamdScanner(filepath.Join(dir, "configured.sock"), func() string { calls++; return current })
+	for range 3 {
+		if s.Available() {
+			t.Fatal("available without a clamd")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("searched %d times, want once at start and once per interval", calls)
+	}
+
+	current = filepath.Join(dir, "other.sock")
+	l, err := net.Listen("unix", current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	s.nextResolve = time.Time{} // the interval is over
+	for range 2 {
+		if !s.Available() {
+			t.Fatal("clamd on another path is not used")
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("searched %d times, want no search while clamd answers", calls)
+	}
+}
+
+// The configured path can be open to other accounts. A scanner on a trusted
+// socket must not move there when that clamd stops.
+func TestClamdScannerStaysOffUntrustedSocket(t *testing.T) {
+	dir := t.TempDir()
+	trusted, configured := filepath.Join(dir, "trusted.sock"), filepath.Join(dir, "configured.sock")
+	listen := func(path string) net.Listener {
+		t.Helper()
+		l, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		return l
+	}
+	clamd := listen(trusted)
+	listen(configured)
+	found := trusted
+	s := NewDiscoveringClamdScanner(configured, func() string { return found })
+	if !s.Available() || s.path() != trusted {
+		t.Fatalf("scanner uses %q, want the trusted socket", s.path())
+	}
+
+	_ = clamd.Close()
+	found = ""
+	if s.Available() || s.path() != trusted {
+		t.Fatalf("scanner uses %q after its clamd stopped", s.path())
+	}
+
+	listen(trusted)
+	if !s.Available() || s.path() != trusted {
+		t.Fatal("scanner does not return to its clamd")
+	}
+}
+
+// Nothing trusted answers at start: the configured path is used as before,
+// and given up for a trusted socket once it stops answering.
+func TestClamdScannerStartsOnConfiguredSocket(t *testing.T) {
+	dir := t.TempDir()
+	configured, trusted := filepath.Join(dir, "configured.sock"), filepath.Join(dir, "trusted.sock")
+	l, err := net.Listen("unix", configured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := ""
+	s := NewDiscoveringClamdScanner(configured, func() string { return found })
+	if !s.Available() || s.path() != configured {
+		t.Fatalf("scanner uses %q, want the configured socket", s.path())
+	}
+	_ = l.Close()
+	other, err := net.Listen("unix", trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	found = trusted
+	if !s.Available() || s.path() != trusted {
+		t.Fatalf("scanner uses %q, want the trusted socket", s.path())
 	}
 }

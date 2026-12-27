@@ -497,3 +497,32 @@ func TestScalar_ResultInsertionHonorsFactLimit(t *testing.T) {
 		t.Fatalf("recorded %d result after reaching the fact limit", len(a.results))
 	}
 }
+
+func TestScalar_FetchHeaderValueIsASink(t *testing.T) {
+	cases := map[string]string{
+		"literal":         `fetch("/c",{headers:{"X-K":e.key}});`,
+		"among others":    `fetch("/c",{method:"POST",headers:{Accept:"*/*","X-K":btoa(e.key)}});`,
+		"built before":    `var h={};h["X-K"]=e.key;fetch("/c",{headers:h});`,
+		"unresolved name": `fetch("/c",{headers:{[window.n]:e.key}});`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := analyzeSrc(t, `document.onkeydown=function(e){`+body+`};`)
+			if len(got.Results) != 1 || got.Results[0].Sink != sinkFetchHeader {
+				t.Fatalf("Results = %+v, want one fetch header flow", got.Results)
+			}
+		})
+	}
+	clean := map[string]string{
+		"overwritten":         `fetch("/c",{headers:{"X-K":e.key,"X-K":""}});`,
+		"comparison":          `fetch("/c",{headers:{"X-Enter":e.key==="Enter"}});`,
+		"non-network scheme":  `fetch("data:,x",{headers:{"X-K":e.key}});`,
+		"nested object":       `fetch("/c",{headers:{"X-K":{k:e.key}}});`,
+		"other option object": `fetch("/c",{extra:{"X-K":e.key}});`,
+	}
+	for name, body := range clean {
+		t.Run(name, func(t *testing.T) {
+			mustNotDetect(t, `document.onkeydown=function(e){`+body+`};`)
+		})
+	}
+}

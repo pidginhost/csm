@@ -229,7 +229,45 @@ type fileClaim struct {
 }
 
 // checkClaims collects the claims of one check in one scan.
-type checkClaims struct{ claims []*fileClaim }
+type checkClaims struct {
+	claims     []*fileClaim
+	onDelivery []func()
+}
+
+// A scan can be abandoned after a check returns. Advance a reference that
+// would silence an alert only when the runner keeps that check's findings.
+// Explicit baselines already have their own isolated store.
+func onScanDelivery(ctx context.Context, st *state.Store, accept func()) {
+	if ctx != nil {
+		if ctx.Err() != nil || previewScan(ctx, st) {
+			return
+		}
+		if c, _ := ctx.Value(checkClaimsKey{}).(*checkClaims); c != nil && !st.Baselining() {
+			c.onDelivery = append(c.onDelivery, accept)
+			return
+		}
+	}
+	accept()
+}
+
+var scanReferenceMu sync.Mutex
+
+// A newer scan may finish while another is still collecting findings.
+// Never replace a reference that moved since this check compared it.
+func recordScanReference(ctx context.Context, st *state.Store, key, previous, next string, reported bool) {
+	accept := func() {
+		scanReferenceMu.Lock()
+		defer scanReferenceMu.Unlock()
+		if current, _ := st.GetRaw(key); current == previous {
+			st.SetRaw(key, next)
+		}
+	}
+	if reported {
+		onScanDelivery(ctx, st, accept)
+	} else if ctx == nil || ctx.Err() == nil {
+		accept()
+	}
+}
 
 type checkClaimsKey struct{}
 
@@ -243,6 +281,14 @@ func withCheckClaims(ctx context.Context) (context.Context, *checkClaims) {
 }
 
 func (c *checkClaims) settle(delivered bool) []alert.Finding {
+	// Only a delivered check has returned. An abandoned worker may still
+	// own its callbacks. Run them outside the watcher lock.
+	if delivered {
+		for _, accept := range c.onDelivery {
+			accept()
+		}
+		c.onDelivery = nil
+	}
 	watchedFileMu.Lock()
 	defer watchedFileMu.Unlock()
 	return c.finishLocked(delivered, nil)

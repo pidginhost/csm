@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/modsec"
 )
 
 // The wp2shell mass-exploit campaign (2026-07-23) identified itself by a
@@ -114,6 +116,11 @@ func TestEmbeddedModSecRateLimitsRESTBatchEndpoint(t *testing.T) {
 			{uri: "/?rest_route=/batch/v1", match: true},
 			{uri: "/?rest_route=batch/v1&context=edit", match: true},
 			{uri: "/?rest_route=%2Fbatch%2Fv1", match: true},
+			{uri: "/WP-JSON/Batch/V1", match: true},
+			{uri: "/?rest_route=/Batch/V1", match: true},
+			{uri: "/?a=1&+rest.route=/batch/v1", match: true},
+			{uri: "/?rest%5Broute=/batch/v1", match: true},
+			{uri: "/?my_rest_route=/batch/v1", match: false},
 			{uri: "/wp-json/batch/v10", match: false},
 			{uri: "/?rest_route=/batch/v10", match: false},
 			{uri: "/?next=/batch/v1", match: false},
@@ -167,15 +174,16 @@ func TestModSecEmbeddedAndInstallerCopiesAreIdentical(t *testing.T) {
 func TestModSecSyncedCopyPreservesEmbeddedProtections(t *testing.T) {
 	conf := string(embeddedModSec)
 	for _, want := range []string{
-		"SecRule REQUEST_URI \"/xmlrpc\\.php$\" \\\n" +
-			"    \"id:9900006,phase:1,pass,nolog,\\\n" +
-			"    setvar:ip.xmlrpc_count=+1,\\\n" +
+		"SecRule REQUEST_FILENAME \"/xmlrpc\\.php(?:/|$)\" \\\n" +
+			"    \"id:9900006,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"\n" +
+			"SecRule REQUEST_URI \"!@rx [?&]for=jetpack(?:&|$)\" \\\n" +
+			"    \"t:none,setvar:ip.xmlrpc_count=+1,\\\n" +
 			"    expirevar:ip.xmlrpc_count=600\"",
 		"SecRule IP:XMLRPC_COUNT \"@gt 10\" \\\n" +
 			"    \"id:9900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\\\n" +
 			"    chain\"",
-		`id:9900120,phase:1,deny,status:403,log,msg:'CSM: Blocked wp-coder preview endpoint'`,
-		`id:9900121,phase:1,deny,status:403,log,msg:'CSM: Blocked wp-coder attributes endpoint'`,
+		`id:9900120,phase:2,deny,status:403,log,t:none,msg:'CSM: Blocked wp-coder preview endpoint'`,
+		`id:9900121,phase:2,deny,status:403,log,t:none,msg:'CSM: Blocked wp-coder attributes endpoint'`,
 	} {
 		if got := strings.Count(conf, want); got != 1 {
 			t.Errorf("found %d copies of synced protection %q, want 1", got, want)
@@ -685,5 +693,179 @@ func TestModSecUserEnumerationExemptsAuthenticatedRequests(t *testing.T) {
 	}
 	if rules[4][1] != "&REQUEST_HEADERS:Authorization" || rules[4][3] != "@eq 0" {
 		t.Error("final deny link must require a missing Authorization header")
+	}
+}
+
+// The WP-Automatic, LayerSlider and Ultimate Member patches lowercased the
+// request and then looked for uppercase SQL keywords, so they never matched.
+func TestModSecLowercasedRulesHaveLowercaseOperands(t *testing.T) {
+	conf := strings.ReplaceAll(string(embeddedModSec), "\\\n", " ")
+	rules := regexp.MustCompile(`(?m)^SecRule +(?:"[^"]*"|\S+) +"((?:[^"\\]|\\.)*)" +"([^"]*)"`).FindAllStringSubmatch(conf, -1)
+	checked := 0
+	for _, rule := range rules {
+		operand, actions := rule[1], rule[2]
+		if !strings.Contains(actions, "t:lowercase") {
+			continue
+		}
+		checked++
+		literals := regexp.MustCompile(`\\.`).ReplaceAllString(operand, "")
+		if !strings.Contains(operand, "(?i)") && regexp.MustCompile(`[A-Z]`).MatchString(literals) {
+			t.Errorf("operand %q has uppercase text a lowercased value never matches", operand)
+		}
+	}
+	if checked < 7 {
+		t.Fatalf("checked %d lowercased operands, want at least 7", checked)
+	}
+}
+
+// pathRules returns the rules that decide whether id refuses a request path:
+// the rule itself, or the helpers that read the path and set its flag.
+func pathRules(t *testing.T, id int) []string {
+	t.Helper()
+	chain := commentPayloadChainByID(t, id)
+	flag := regexp.MustCompile(`^SecRule TX:(\w+) "@eq 1"`).FindStringSubmatch(chain)
+	if flag == nil {
+		return []string{chain}
+	}
+	rules, err := modsec.ParseRulesFile("configs/csm_modsec_custom.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var helpers []string
+	for _, rule := range rules {
+		raw := ruleDirectives(rule.Raw)
+		if strings.Contains(raw, "setvar:tx."+flag[1]+"=1") && strings.HasPrefix(raw, "SecRule REQUEST_FILENAME ") {
+			helpers = append(helpers, raw)
+		}
+	}
+	if len(helpers) == 0 {
+		t.Fatalf("no rule reads the path alone and sets tx.%s for rule %d", flag[1], id)
+	}
+	return helpers
+}
+
+// REQUEST_URI carries the query string and stays percent-encoded, so a rule
+// that anchors a file name there misses /shell.php?cmd=id and /shell.ph%70.
+// scripts/test-litespeed-modsec.py sends the same requests to a real engine.
+func TestModSecPathRulesSurviveQueryEncodingAndPathInfo(t *testing.T) {
+	directive := regexp.MustCompile(`(?m)^SecRule REQUEST_FILENAME +"(!?)(?:@rx )?([^"]+)" +"([^"]*)"`)
+	captured := regexp.MustCompile(`(?m)^SecRule TX:\w+_tail "@contains ([^"]+)"`)
+	other := regexp.MustCompile(`(?m)^SecRule (?:IP:|REQUEST_METHOD |REQUEST_BODY |ARGS[ |:])`)
+	matches := func(id int, chain, path string) bool {
+		chain = strings.ReplaceAll(chain, "\\\n", " ")
+		rules := directive.FindAllStringSubmatch(chain, -1)
+		tails := captured.FindAllStringSubmatch(chain, -1)
+		if len(rules) == 0 || len(rules)+len(tails) != strings.Count(chain, "SecRule ")-len(other.FindAllString(chain, -1)) {
+			t.Fatalf("rule %d reads something other than the request path:\n%s", id, chain)
+		}
+		tail := ""
+		for _, rule := range rules {
+			if strings.Contains(rule[3], "t:normalizePath") {
+				t.Fatalf("rule %d resolves dot segments, which can hide the script", id)
+			}
+			value := path
+			if strings.Contains(rule[3], "t:none,t:urlDecodeUni") {
+				if decoded, err := url.PathUnescape(path); err == nil {
+					value = decoded
+				}
+			}
+			match := regexp.MustCompile(rule[2]).FindStringSubmatch(value)
+			if (match == nil) == (rule[1] == "") {
+				return false
+			}
+			if len(match) > 1 {
+				tail = match[1]
+			}
+		}
+		for _, want := range tails {
+			if !strings.Contains(tail, want[1]) {
+				return false
+			}
+		}
+		return true
+	}
+	// LiteSpeed and early Apache phases hand the path over as sent, later Apache
+	// phases and ModSecurity 3 decoded. Both must give the same answer.
+	blocks := func(id int, uri string) bool {
+		sent, _, _ := strings.Cut(uri, "?")
+		decoded, err := url.PathUnescape(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got [2]bool
+		for i, path := range []string{sent, decoded} {
+			for _, chain := range pathRules(t, id) {
+				got[i] = got[i] || matches(id, chain, path)
+			}
+		}
+		if got[0] != got[1] {
+			t.Errorf("rule %d on %s: refused = %v as sent, %v decoded", id, uri, got[0], got[1])
+		}
+		return got[0]
+	}
+	for _, tc := range []struct {
+		id   int
+		path string
+	}{
+		{9900001, "/x.haxor"}, {9900001, "/x.cgix"}, {9900003, "/wp-content/uploads/2026/evil.php"}, {9900004, "/wp-content/languages/evil.php"},
+		{9900005, "/wp-config.php"}, {9900007, "/xmlrpc.php"}, {9900008, "/shell.php"}, {9900111, "/wp-content/upgrade/x/evil.php"},
+		{9900113, "/wp-login.php"}, {9900114, "/wp-login.php"}, {9900115, "/.env"},
+		{9900002, "/LEVIATHAN/x"}, {9900100, "/wp-content/plugins/wp-automatic/inc/csv.php"}, {9900101, "/wp-admin/admin-ajax.php"},
+		{9900102, "/wp-json/reallysimplessl/v1/two_fa/skip_onboarding"}, {9900103, "/wp-content/plugins/litespeed-cache/x.php"},
+		{9900104, "/wp-admin/admin-ajax.php"}, {9900105, "/wp-content/plugins/backup-backup/includes/backup-heart.php"},
+		{9900106, "/wp-admin/admin-ajax.php"}, {9900107, "/wp-content/plugins/wp-file-manager/lib/php/connector.minimal.php"},
+		{9900116, "/.git/config"}, {9900116, "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php"},
+		{9900120, "/wp-json/wpcoder/v1/preview"}, {9900121, "/wp-json/wpcoder/v1/attributes"},
+	} {
+		end := len(tc.path) - 1
+		uris := []string{tc.path, tc.path + "?cmd=id", tc.path + "/x?cmd=id", tc.path[:end] + "%" + strconv.FormatInt(int64(tc.path[end]), 16)}
+		uris = append(uris, "/%"+strconv.FormatInt(int64(tc.path[1]), 16)+tc.path[2:])
+		// Dot segments encoded twice are plain names behind the script that runs.
+		uris = append(uris, tc.path+strings.Repeat("/%252e%252e", strings.Count(tc.path, "/"))+"/x")
+		for _, uri := range uris {
+			if !blocks(tc.id, uri) {
+				t.Errorf("rule %d misses %s", tc.id, uri)
+			}
+		}
+		if blocks(tc.id, "/?next="+tc.path) {
+			t.Errorf("rule %d refuses a page whose query names %s", tc.id, tc.path)
+		}
+	}
+	const translation = "/wp-content/languages/ro_RO.l10n.php"
+	if blocks(9900004, translation+"?ver=1") || blocks(9900004, "/example.com"+translation) {
+		t.Error("translation file refused")
+	}
+	if !blocks(9900004, "/wp-content/languages/evil.php"+translation) || !blocks(9900004, "/wp-content/languages/evil..php") {
+		t.Error("a further path or a double dot excuses a script in the languages folder")
+	}
+	if !blocks(9900004, "/wp-content/languages/a%252fb.php") {
+		t.Error("a script named with an encoded slash passes in the languages folder")
+	}
+	if blocks(9900003, "/wp-content/uploads/photo.jpg?back=/index.php") {
+		t.Error("query text joins the path of an uploaded image")
+	}
+}
+
+// An engine that does not know a variable in a list drops the whole rule, so
+// the query fields never share a rule with the path. LiteSpeed is not proven
+// to take ARGS_GET_NAMES|ARGS_GET.
+func TestModSecQueryFileRulesCannotDisablePathRules(t *testing.T) {
+	conf := strings.ReplaceAll(string(embeddedModSec), "\\\n", " ")
+	if strings.Contains(conf, "REQUEST_FILENAME|ARGS_GET_NAMES") {
+		t.Error("a path rule also lists the query fields")
+	}
+	for id, query := range map[int]string{
+		9900003: "../wp-content/uploads/evil.php", 9900005: "../../wp-config.php", 9900111: "wp-content/upgrade/x/evil.php",
+		9900115: "../.env", 9900116: "../.git/config",
+	} {
+		flag := regexp.MustCompile(`^SecRule TX:(\w+) "@eq 1"`).FindStringSubmatch(commentPayloadChainByID(t, id))
+		if flag == nil {
+			t.Errorf("rule %d does not read a flag", id)
+			continue
+		}
+		helper := regexp.MustCompile(`(?m)^SecRule ARGS_GET_NAMES\|ARGS_GET "([^"]+)" +"id:\d+,phase:1,pass,nolog,[^"]*setvar:tx\.` + flag[1] + `=1"`).FindStringSubmatch(conf)
+		if helper == nil || !regexp.MustCompile(helper[1]).MatchString(query) {
+			t.Errorf("no helper of rule %d matches the query value %s", id, query)
+		}
 	}
 }

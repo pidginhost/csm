@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ type migrateCrontabMock struct {
 
 func (m *migrateCrontabMock) mock() *mockCmd {
 	return &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name == "crontab" && containsArg(args, "-l") && len(args) >= 2 {
 				return []byte(m.crontabs[args[1]]), nil
 			}
@@ -199,7 +200,7 @@ func TestMigrateWPCronCrontabsSkipsUnsafeOwnersBeforeCrontab(t *testing.T) {
 
 	called := false
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
+		runContextStdout: func(context.Context, string, ...string) ([]byte, error) {
 			called = true
 			return nil, nil
 		},

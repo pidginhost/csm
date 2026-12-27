@@ -22,7 +22,7 @@ func parseAccessLogLineEnhanced(line string, cfg *config.Config) []alert.Finding
 	ip := rec.IP
 
 	// Only a direct peer can claim address-based exemptions.
-	if !rec.Proxy && (isInfraIPDaemon(ip, cfg.InfraIPs) || ip == "127.0.0.1") {
+	if !rec.Proxy && checks.IsLocalOrInfraIP(ip, cfg) {
 		return nil
 	}
 
@@ -89,7 +89,7 @@ func parseAccessLogLineEnhanced(line string, cfg *config.Config) []alert.Finding
 		}
 	}
 
-	// Webmail login attempts (port 2095/2096), as the scheduled scan counts them.
+	// Webmail login attempts (port 2095/2096). The scheduled scan counts the refused ones.
 	if !cfg.Suppressions.SuppressWebmail && rec.WebmailLogin() {
 		findings = append(findings, alert.Finding{
 			Severity: alert.Warning,

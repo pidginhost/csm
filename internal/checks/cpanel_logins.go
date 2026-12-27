@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,6 +90,7 @@ func CheckCpanelLogins(ctx context.Context, cfg *config.Config, store *state.Sto
 			for ip := range ips {
 				ipList = append(ipList, ip)
 			}
+			slices.Sort(ipList)
 			findings = append(findings, alert.Finding{
 				Severity: alert.Critical,
 				Check:    "cpanel_multi_ip_login",
@@ -147,7 +149,7 @@ func CheckCpanelFileManager(ctx context.Context, cfg *config.Config, _ *state.St
 		}
 		ip := rec.IP
 
-		if !rec.Proxy && (isInfraIP(ip, cfg.InfraIPs) || ip == "127.0.0.1") {
+		if !rec.Proxy && IsLocalOrInfraIP(ip, cfg) {
 			continue
 		}
 		source, dedup := "non-infra IP: "+ip, ""

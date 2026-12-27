@@ -27,6 +27,16 @@ func (s *Server) apiFirewallTentativeApply(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// Read the body before the lock: a slow client must not hold up other saves.
+	var body struct {
+		Changes    map[string]json.RawMessage `json:"changes"`
+		TimeoutMin int                        `json:"timeout_min"`
+	}
+	if err := decodeJSONBodyLimited(w, r, 256*1024, &body); err != nil {
+		writeJSONError(w, "invalid body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	// This handler rewrites csm.yaml like the settings and verified-bots
 	// saves do; it shares their lock so a concurrent save cannot be lost.
 	configMu := integrity.ConfigWriteMutex()
@@ -55,15 +65,6 @@ func (s *Server) apiFirewallTentativeApply(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var body struct {
-		Changes    map[string]json.RawMessage `json:"changes"`
-		TimeoutMin int                        `json:"timeout_min"`
-	}
-	if err := decodeJSONBodyLimited(w, r, 256*1024, &body); err != nil {
-		writeJSONError(w, "invalid body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-
 	diskBytes, err := os.ReadFile(s.cfg.ConfigFile) // #nosec G304 -- operator-supplied config path
 	if err != nil {
 		writeJSONError(w, "read config: "+err.Error(), http.StatusInternalServerError)
@@ -76,7 +77,7 @@ func (s *Server) apiFirewallTentativeApply(w http.ResponseWriter, r *http.Reques
 	}
 	disk.ConfigFile = s.cfg.ConfigFile
 	disk.ConfigDir = s.cfg.ConfigDir
-	if disk.Integrity.ConfigHash != ifMatch {
+	if integrity.HashConfigStableBytes(diskBytes) != ifMatch {
 		writeJSONError(w, "config changed on disk, reload", http.StatusPreconditionFailed)
 		return
 	}
@@ -84,30 +85,11 @@ func (s *Server) apiFirewallTentativeApply(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	clone := *disk
-	if disk.Firewall != nil {
-		fw := *disk.Firewall
-		clone.Firewall = &fw
-	}
-
-	yamlChanges, errs := buildChangeSet(section, &clone, body.Changes)
-	if len(errs) > 0 {
-		writeValidationErrors(w, errs)
+	candidate, ok := s.prepareSettingsCandidate(w, section, diskBytes, disk, body.Changes)
+	if !ok {
 		return
 	}
-	validationResults := append(config.Validate(&clone), config.ValidateDeepSection(&clone, section.ID)...)
-	fieldErrors, warnings := splitValidationResults(validationResults)
-	if len(fieldErrors) > 0 {
-		writeValidationErrors(w, fieldErrors)
-		return
-	}
-	localizeValidationFields(warnings, "firewall")
-
-	edited, err := config.YAMLEdit(diskBytes, yamlChanges)
-	if err != nil {
-		writeJSONError(w, "yaml edit: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
+	clone, edited, warnings := candidate.main, candidate.edited, candidate.warnings
 
 	// Stage rollback BEFORE the on-disk write so a crash between the two
 	// leaves the snapshot recoverable: if there is no new file on disk

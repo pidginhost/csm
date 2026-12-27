@@ -768,6 +768,10 @@ auto_response:
 	if postW.Code != http.StatusPreconditionFailed {
 		t.Fatalf("code = %d, want 412, body = %s", postW.Code, postW.Body.String())
 	}
+	var refusal struct{ Error, Code string }
+	if err := json.Unmarshal(postW.Body.Bytes(), &refusal); err != nil || refusal.Code != "confd_changed" || !strings.Contains(refusal.Error, "csm rehash") {
+		t.Errorf("body = %s, want code confd_changed and the command to run", postW.Body.String())
+	}
 
 	loaded, err := config.LoadWithDir(cfgPath, confDir)
 	if err != nil {
@@ -2273,4 +2277,30 @@ challenge:
 	if calls != 0 {
 		t.Fatalf("hook ran %d times for a restart-required save, want 0", calls)
 	}
+}
+
+// newMergedSettingsTestServer keeps main and the drop-in apart on disk, as a
+// signed production install does; newSettingsTestServerWithConfDir writes the
+// merged result into the main file.
+func newMergedSettingsTestServer(t *testing.T, main, fragment string) (*Server, string, string) {
+	t.Helper()
+	main += "integrity:\n  binary_hash: \"\"\n  config_hash: \"\"\n  confd_hash: \"\"\n"
+	s, cfgPath, confDir := newSettingsTestServerWithConfDir(t, "tok", main, nil)
+	if err := os.WriteFile(filepath.Join(confDir, "10-local.yaml"), []byte(fragment), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := config.LoadBytes([]byte(main))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk.ConfigFile, disk.ConfigDir = cfgPath, confDir
+	if serr := integrity.SignAndSavePreserving(cfgPath, confDir, []byte(main), disk, "sha256:testbinary"); serr != nil {
+		t.Fatal(serr)
+	}
+	live, err := config.LoadWithDir(cfgPath, confDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetActive(live)
+	return s, cfgPath, confDir
 }

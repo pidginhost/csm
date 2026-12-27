@@ -32,7 +32,8 @@ func (f *scopeFacts) readIndex(kind readContext) regionIndex {
 }
 
 func (f *scopeFacts) readRegions(kind readContext, extra int) []region {
-	size := len(f.writes) + extra
+	writes := f.writeTargets()
+	size := len(writes) + len(f.choices) + extra
 	if kind == generatorOutput {
 		size += len(f.yieldValues)
 	}
@@ -42,8 +43,21 @@ func (f *scopeFacts) readRegions(kind readContext, extra int) []region {
 			regions = append(regions, region{span, blocked})
 		}
 	}
-	for _, target := range f.writes {
+	for _, target := range writes {
 		add(target, true)
+	}
+	for _, n := range f.choices {
+		add(n, true)
+	}
+	for _, call := range f.callNodes {
+		// A function of this file can take the builtin's name in a namespace.
+		// Output parameters carry the text separately. The call itself
+		// yields only a count, a status or no value.
+		name := calleeName(call.Function)
+		_, output := outputParameters[name]
+		if (alwaysBoolPredicates[name] || output) && !f.declared[name] {
+			add(call, true)
+		}
 	}
 	// Outside a target a plain yield keeps its operand either way: send() can
 	// hand the same value back, even from another file.
@@ -86,8 +100,10 @@ func (f *scopeFacts) decoderIndex(spans []nodeSpan, kind readContext) regionInde
 		return nil
 	}
 	size := len(spans)
+	var writes []ast.Vertex
 	if kind == generatorOutput {
-		size += len(f.writes) + len(f.delegates)
+		writes = f.writeTargets()
+		size += len(writes) + len(f.delegates)
 	}
 	regions := make([]region, 0, size)
 	for _, span := range spans {
@@ -99,7 +115,7 @@ func (f *scopeFacts) decoderIndex(spans []nodeSpan, kind readContext) regionInde
 				regions = append(regions, region{span, false})
 			}
 		}
-		for _, target := range f.writes {
+		for _, target := range writes {
 			block(target)
 		}
 		for _, d := range f.delegates {
@@ -114,13 +130,18 @@ func indexRegions(regions []region) regionIndex {
 		return nil
 	}
 	// PHP subtrees nest or are disjoint. At a shared start, enter the
-	// larger subtree first. Flatten once so even deeply nested reads and
-	// property chains need only a binary search, never a walk up the stack.
+	// larger subtree first. In $a = !$b the right side and the choice are the
+	// same subtree, and the choice decides. Flatten once so even deeply nested
+	// reads and property chains need only a binary search, never a walk up the
+	// stack.
 	sort.Slice(regions, func(i, j int) bool {
 		if regions[i].start != regions[j].start {
 			return regions[i].start < regions[j].start
 		}
-		return regions[i].end > regions[j].end
+		if regions[i].end != regions[j].end {
+			return regions[i].end > regions[j].end
+		}
+		return !regions[i].active && regions[j].active
 	})
 	open := regions[:0]
 	index := make(regionIndex, 0, 2*len(regions))

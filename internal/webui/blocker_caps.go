@@ -30,6 +30,9 @@ type (
 	blockRestorer interface {
 		RestoreBlockIfUnchanged(ip string, expected, prior *firewall.BlockedEntry) error
 	}
+	allowRestorer interface {
+		RestoreAllowIfUnchanged(ip, source string, expected []firewall.AllowedEntry, prior *firewall.AllowedEntry) error
+	}
 	ipAllower interface {
 		AllowIP(ip, reason, source string) error
 	}
@@ -38,6 +41,9 @@ type (
 	}
 	allowRemover interface {
 		RemoveAllowIP(ip string) error
+	}
+	allowSourceRemover interface {
+		RemoveAllowIPBySource(ip, source string) error
 	}
 	subnetBlocker interface {
 		BlockSubnetRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) error
@@ -67,9 +73,11 @@ var (
 	_ undoableUnblocker          = (*firewall.Engine)(nil)
 	_ selfUnbanner               = (*firewall.Engine)(nil)
 	_ blockRestorer              = (*firewall.Engine)(nil)
+	_ allowRestorer              = (*firewall.Engine)(nil)
 	_ ipAllower                  = (*firewall.Engine)(nil)
 	_ ipTempAllower              = (*firewall.Engine)(nil)
 	_ allowRemover               = (*firewall.Engine)(nil)
+	_ allowSourceRemover         = (*firewall.Engine)(nil)
 	_ subnetBlocker              = (*firewall.Engine)(nil)
 	_ subnetUnblocker            = (*firewall.Engine)(nil)
 	_ subnetReader               = (*firewall.Engine)(nil)

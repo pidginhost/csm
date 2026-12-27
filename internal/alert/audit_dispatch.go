@@ -4,12 +4,14 @@ import (
 	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -138,6 +140,11 @@ func emitAuditWithSources(cfg *config.Config, findings, sources []Finding) {
 			}
 			if err := s.sink.Emit(ev); err != nil {
 				auditEventsDropped.With(s.name).Inc()
+				if errors.Is(err, syscall.EMSGSIZE) {
+					// The event is at fault, not the destination.
+					fmt.Fprintf(os.Stderr, "[audit-log] %s dropped %s event %s: %v\n", s.name, ev.Check, ev.FindingID, err)
+					continue
+				}
 				_ = s.sink.Close()
 				s.sink = nil
 				s.fail("emit", err)

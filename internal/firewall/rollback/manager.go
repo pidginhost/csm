@@ -30,6 +30,13 @@ const (
 	DefaultTimeout = 5 * time.Minute
 )
 
+// RetryDelay is the wait before the next attempt at a failed rollback, given
+// the previous wait. An operator may be locked out until one succeeds, so the
+// first retries come fast and none is the last.
+func RetryDelay(prev time.Duration) time.Duration {
+	return min(max(2*prev, 2*time.Second), 5*time.Minute)
+}
+
 // Restarter performs a daemon restart. Production wires this to a
 // systemctl exec; tests substitute a fake.
 type Restarter func(ctx context.Context) error
@@ -48,16 +55,26 @@ type Status struct {
 	identity         string
 }
 
+type rollbackStore interface {
+	GetFirewallRollback() (store.FirewallRollback, bool)
+	SaveFirewallRollback(store.FirewallRollback) error
+	ClearFirewallRollback() error
+}
+
 // Manager owns the active timer and serialises Apply/Confirm/Revert/Recover
 // against each other. Storage and restart are injected so the manager can be
 // driven in tests without a real bbolt or systemctl.
 type Manager struct {
 	mu         sync.Mutex
-	db         *store.DB
+	db         rollbackStore
 	configPath string
 	restart    Restarter
 	now        func() time.Time
 	timer      *time.Timer
+	fireAt     time.Time     // monotonic deadline, including an early manual retry
+	generation uint64        // identifies the apply across an unlocked restart
+	retryDelay time.Duration // last wait after a failed revert or restart
+	restartDue bool          // config restored, its restart failed
 }
 
 // Process-wide singleton. The daemon installs one Manager at startup; the
@@ -163,6 +180,9 @@ func (m *Manager) Apply(prevYAML, newYAML []byte, timeout time.Duration, applyBy
 	if err := m.db.SaveFirewallRollback(rb); err != nil {
 		return Status{}, fmt.Errorf("persist rollback: %w", err)
 	}
+	m.generation++
+	m.retryDelay = 0
+	m.restartDue = false
 	m.armTimerLocked(timeout)
 
 	return statusFromRecord(rb, m.now()), nil
@@ -206,11 +226,14 @@ func (m *Manager) confirmIfCurrent(expected Status) error {
 		return fmt.Errorf("rollback changed before confirm; refresh and retry")
 	}
 
+	if err := m.db.ClearFirewallRollback(); err != nil {
+		return err
+	}
 	if m.timer != nil {
 		m.timer.Stop()
 		m.timer = nil
 	}
-	return m.db.ClearFirewallRollback()
+	return nil
 }
 
 // Revert restores the snapshot to disk and triggers a daemon restart.
@@ -308,13 +331,13 @@ func (m *Manager) armTimerLocked(d time.Duration) {
 	if m.timer != nil {
 		m.timer.Stop()
 	}
+	// A clock setback across a reboot cannot extend the window indefinitely.
+	d = min(d, MaxTimeout)
+	m.fireAt = time.Now().Add(d)
 	m.timer = time.AfterFunc(d, func() {
-		// Build a fresh context so the AfterFunc goroutine has a
-		// usable deadline; the original ctx from RecoverOnStartup
-		// would have been cancelled by the time this fires.
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := m.timerExpired(ctx); err != nil {
+		// The original ctx from RecoverOnStartup would have been
+		// cancelled by the time this fires.
+		if err := m.timerExpired(context.Background()); err != nil {
 			fmt.Fprintf(os.Stderr, "rollback: timer expiry failed: %v\n", err)
 		}
 	})
@@ -331,12 +354,69 @@ func (m *Manager) timerExpired(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	now := m.now()
-	if now.Before(rb.ExpiresAt) {
-		m.armTimerLocked(rb.ExpiresAt.Sub(now))
+	// A stopped callback can still be waiting for the writer lock. Respect
+	// the current timer, but never postpone an elapsed retry or deadline
+	// because the wall clock still reads before the original expiry.
+	if m.now().Before(rb.ExpiresAt) && (m.timer == nil || time.Now().Before(m.fireAt)) {
 		return nil
 	}
+	// Bound the restart only once the config writer lock is held: waiting
+	// for it must not use up the restart's time.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	return m.applyRevertLocked(ctx, rb)
+}
+
+func (m *Manager) armRetryLocked() {
+	m.retryDelay = RetryDelay(m.retryDelay)
+	m.armTimerLocked(m.retryDelay)
+}
+
+func (m *Manager) armRestartRetryLocked() {
+	m.restartDue = true
+	m.retryDelay = RetryDelay(m.retryDelay)
+	if m.timer != nil {
+		m.timer.Stop()
+	}
+	m.timer = time.AfterFunc(m.retryDelay, m.retryRestart)
+}
+
+// retryRestart asks again for the restart that puts a restored config into
+// effect. It holds no lock meanwhile: a hanging systemctl must not block
+// settings saves or status reads on every attempt.
+func (m *Manager) retryRestart() {
+	m.mu.Lock()
+	due, generation := m.restartDue, m.generation
+	m.mu.Unlock()
+	if !due {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := m.restart(ctx)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.restartDue || generation != m.generation {
+		return // a new Apply owns the timer
+	}
+	if err == nil {
+		m.restartDue = false
+		m.timer = nil
+		return
+	}
+	fmt.Fprintf(os.Stderr, "rollback: restart retry failed: %v\n", err)
+	m.armRestartRetryLocked()
+}
+
+// restartUnlocked restores the caller's lock order before returning.
+func (m *Manager) restartUnlocked(ctx context.Context) error {
+	writer := integrity.ConfigWriteMutex()
+	m.mu.Unlock()
+	defer m.mu.Lock()
+	writer.Unlock()
+	defer writer.Lock()
+	return m.restart(ctx)
 }
 
 // applyRevertLocked restores the snapshot bytes to the config path, clears
@@ -346,10 +426,11 @@ func (m *Manager) timerExpired(ctx context.Context) error {
 // restart left the record in place, and every subsequent boot found it
 // expired, reverted, and restarted again - a permanent restart loop. Once
 // the snapshot is on disk any later daemon start converges on the reverted
-// config, so a failed restart (surfaced as an error) loses nothing but
-// immediacy. A failed clear aborts before the restart for the same reason:
-// restarting with the record still present is what loops.
-// Caller must hold m.mu.
+// config, so a failed restart is retried from memory only, without the record.
+// A failed clear aborts before the restart for the same reason:
+// restarting with the record still present is what loops. A failed restore or
+// clear leaves the record pending with a retry armed.
+// Caller holds ConfigWriteMutex and m.mu, in that order.
 func (m *Manager) applyRevertLocked(ctx context.Context, rb store.FirewallRollback) (resultErr error) {
 	rec := actionlog.Record{Op: "operate.manual_firewall", Action: "rollback_config", Target: m.configPath, Before: actionlog.Stat(m.configPath), Result: actionlog.Failed}
 	recorded := false
@@ -370,21 +451,31 @@ func (m *Manager) applyRevertLocked(ctx context.Context, rb store.FirewallRollba
 		return fmt.Errorf("rollback record has empty prev_yaml; cannot restore")
 	}
 	if err := integrity.WriteConfigBytesAtomic(m.configPath, rb.PrevYAML); err != nil {
+		m.armRetryLocked()
 		return fmt.Errorf("restore previous config: %w", err)
 	}
 	rec.Result = actionlog.Applied
 	rec.After = actionlog.Stat(m.configPath)
 	if err := m.db.ClearFirewallRollback(); err != nil {
+		m.armRetryLocked()
 		return fmt.Errorf("clear rollback before restart: %w", err)
 	}
 	// Restart may terminate this process before it returns. The config change
 	// has completed and must be recorded before requesting the restart.
 	actionlog.Write(rec)
 	recorded = true
-	if m.restart != nil {
-		if err := m.restart(ctx); err != nil {
-			return fmt.Errorf("trigger restart after revert (config already restored on disk): %w", err)
+	if m.restart == nil {
+		return nil
+	}
+
+	// The restore transaction is complete. A restart can wait for shutdown,
+	// which itself may need these locks. Only this apply owns its retries.
+	generation := m.generation
+	if err := m.restartUnlocked(ctx); err != nil {
+		if generation == m.generation {
+			m.armRestartRetryLocked()
 		}
+		return fmt.Errorf("trigger restart after revert (config already restored on disk): %w", err)
 	}
 	return nil
 }

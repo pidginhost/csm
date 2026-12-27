@@ -45,6 +45,8 @@ The upgrade compares the major, minor and patch numbers in order and refuses to 
 
 ### Signature check
 
+If an asset download is interrupted, the deploy script stops before installing the assets. The GitLab script keeps the previous access token if it cannot save a replacement.
+
 Standalone deploy scripts require successful detached signature verification for current releases. They use the first verifier that is available, in this order:
 
 1. OpenSSL 3.0 or later.
@@ -256,7 +258,7 @@ csm store compact
 systemctl start csm
 ```
 
-If `systemctl` says CSM is stopped but bbolt still times out, find the process holding `/var/lib/csm/state/csm.db` and stop that process after review. Do not delete `csm.lock`. It is only the daemon instance guard and does not release bbolt's file lock.
+If `systemctl` says CSM is stopped but bbolt still times out, find the process holding `/var/lib/csm/state/csm.db` and stop that process after review. Do not delete `csm.lock`. It keeps the daemon, `csm restore` and `csm store compact` from running at the same time, and it does not release bbolt's file lock.
 
 ### "csm: daemon not running"
 

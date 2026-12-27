@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -177,5 +178,24 @@ func TestCheckDNSConnectionsWrongPortIgnored(t *testing.T) {
 	got := CheckDNSConnections(context.Background(), &config.Config{}, nil)
 	if len(got) != 0 {
 		t.Errorf("non-port-53 connection should be ignored, got %+v", got)
+	}
+}
+
+func TestCheckDNSConnectionsReadsTabbedResolvers(t *testing.T) {
+	// 203.0.113.9 and 198.51.100.7, port 53.
+	rows := tcpRow("097100CB:0035", "01", "1000") + "\n" + tcpRow("076433C6:0035", "01", "1000") + "\n"
+	for name, resolvConf := range map[string]string{
+		"tab only":          "nameserver\t203.0.113.9\n",
+		"tab and space":     "nameserver 192.0.2.53\nnameserver\t203.0.113.9\n",
+		"trailing comment":  "nameserver \t203.0.113.9 # office\n",
+		"no address on one": "nameserver\nnameserver\t203.0.113.9\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupDNSConnectionsFixtures(t, rows, resolvConf, "")
+			got := CheckDNSConnections(context.Background(), &config.Config{}, nil)
+			if len(got) != 1 || !strings.Contains(got[0].Message, "198.51.100.7") {
+				t.Errorf("findings = %+v, want only the address that is not configured", got)
+			}
+		})
 	}
 }

@@ -69,7 +69,7 @@ type rejectionEvent struct {
 }
 
 const (
-	phpRelayMaxEventsPerScript     = 256
+	phpRelayMaxEventsPerScript     = 1000 // the largest absolute_volume_per_hour validation accepts
 	phpRelayMaxRejectionsPerScript = 64
 	phpRelayMaxActiveMsgsPerScript = 4096
 	phpRelayScriptIdleHorizon      = 25 * time.Hour //nolint:unused // consumed by Flow E in Task O2
@@ -106,11 +106,11 @@ func (t *recipientTracker) record(recipients []string, at time.Time, max int, sk
 			if skipDomain != nil && skipDomain(domain) {
 				continue
 			}
-			if _, exists := t.recipients[r]; !exists && len(t.recipients) >= max {
-				evictOldestRecipient(t.recipients)
-			}
 			if at.After(t.recipients[r]) {
 				t.recipients[r] = at
+				if len(t.recipients) > max {
+					evictOldestRecipient(t.recipients)
+				}
 			}
 		}
 	}
@@ -171,10 +171,19 @@ func (s *scriptState) append(e scriptEvent) {
 }
 
 func (s *scriptState) appendLocked(e scriptEvent) {
+	// Exim rewrites arrive in file order, which can differ from
+	// acceptance order. Always evict the oldest acceptance.
 	if len(s.events) >= s.maxEvents {
+		if e.At.Before(s.events[0].At) {
+			return
+		}
 		s.events = s.events[1:]
 	}
-	s.events = append(s.events, e)
+	pos := len(s.events)
+	if e.At.Before(s.lastEvent) {
+		pos = sort.Search(pos, func(i int) bool { return s.events[i].At.After(e.At) })
+	}
+	s.events = slices.Insert(s.events, pos, e)
 	if e.At.After(s.lastEvent) {
 		s.lastEvent = e.At
 	}
@@ -261,10 +270,11 @@ func (s *scriptState) recordActive(msgID string, at time.Time) {
 				first = false
 			}
 		}
-		if oldestID != "" {
-			delete(s.activeMsgs, oldestID)
-		}
 		s.activeMsgsCapped = true
+		if at.Before(oldest) {
+			return
+		}
+		delete(s.activeMsgs, oldestID)
 	}
 	s.activeMsgs[msgID] = at
 }
@@ -435,6 +445,9 @@ func (s *ipState) appendLocked(k scriptKey, at time.Time, capPerIP int, subject 
 				oldest = ss.lastSeen
 				first = false
 			}
+		}
+		if at.Before(oldest) {
+			return
 		}
 		delete(s.scripts, oldestK)
 	}
@@ -713,7 +726,7 @@ type signals struct {
 // resolver error -- caller treats that as "skip From-mismatch contribution"
 // by passing isAuthDomainsKnown=false).
 func computeSignals(h emailspool.Headers, authDomains map[string]struct{}, pol *emailspool.Policies) signals {
-	sk, sourceIP := parseXPHPScript(h.XPHPScript)
+	sk, sourceIP := messageScript(h)
 	s := signals{
 		ScriptKey: sk,
 		SourceIP:  sourceIP,
@@ -747,6 +760,16 @@ func computeSignals(h emailspool.Headers, authDomains map[string]struct{}, pol *
 
 // maxScriptKeyBytes bounds a script key; longer ones share their prefix.
 const maxScriptKeyBytes = 4096
+
+// messageScript names the script and client a message is counted under. With
+// several X-PHP-Script headers the account stands in for the script, so a
+// script cannot pick a new name or another client for each message.
+func messageScript(h emailspool.Headers) (scriptKey, string) {
+	if h.RepeatedPHPScript {
+		return "account:" + h.EnvelopeUser, ""
+	}
+	return parseXPHPScript(h.XPHPScript)
+}
 
 // parseXPHPScript splits an X-PHP-Script header value into (scriptKey, sourceIP).
 // cPanel's EA-PHP header is `<SERVER_NAME><PHP_SELF> for <REMOTE_ADDR>`, or
@@ -1080,7 +1103,8 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 
 	// Path 2: absolute volume per script in the last 60 min.
 	absVol := s.volumeCount(now.Add(-60 * time.Minute))
-	if absVol >= relayCfg.AbsoluteVolumePerHour &&
+	// An unvalidated config can ask for more events than the history holds.
+	if absVol >= min(relayCfg.AbsoluteVolumePerHour, phpRelayMaxEventsPerScript) &&
 		!e.scriptIsLowDiversityNotification(s, now.Add(-60*time.Minute), relayCfg.FanoutDistinctRecipients) {
 		if e.claimPath(s, "volume", now) {
 			f := e.makeFinding(k, "volume", sourceIP, cpuser, s,

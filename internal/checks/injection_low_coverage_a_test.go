@@ -3,8 +3,10 @@ package checks
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -250,6 +252,79 @@ func TestCheckLoadAverageHighThreshold(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected high finding for load 500 with %d cores", cores)
+	}
+}
+
+// The load moves on every scan. A condition that lasts must stay one finding.
+func TestLoadFindingsKeepTheirIdentity(t *testing.T) {
+	cores, _ := getCPUCores()
+	cfg := &config.Config{}
+	cfg.Performance.LoadCriticalMultiplier = 800 / float64(cores)
+	cfg.Performance.LoadHighMultiplier = 400 / float64(cores)
+	keyFor := func(load string) string {
+		withMockOS(t, &mockOS{readFile: func(name string) ([]byte, error) {
+			if name == "/proc/loadavg" {
+				return []byte(load + " 1/200 12345"), nil
+			}
+			return nil, os.ErrNotExist
+		}})
+		findings := CheckLoadAverage(context.Background(), cfg, nil)
+		if len(findings) != 1 {
+			t.Fatalf("load %s: findings = %+v", load, findings)
+		}
+		return findings[0].Key()
+	}
+	seen := map[string]bool{}
+	for level, loads := range map[string][2]string{
+		"critical":  {"900.1 800 700", "901.2 810 710"},
+		"high":      {"500.1 300 200", "499.2 310 210"},
+		"sustained": {"100.1 350 340", "101.2 351 341"},
+	} {
+		first, second := keyFor(loads[0]), keyFor(loads[1])
+		if first != second {
+			t.Errorf("%s: keys %q and %q differ for one condition", level, first, second)
+		}
+		if seen[first] {
+			t.Errorf("%s shares key %q with another level", level, first)
+		}
+		seen[first] = true
+	}
+}
+
+func TestPHPProcessFindingsKeepTheirIdentity(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Performance.PHPProcessCriticalTotalMult = 0
+	cfg.Performance.PHPProcessWarnPerUser = 2
+	keysFor := func(aliceWorkers int) map[string]bool {
+		uids := map[string]string{}
+		for i := range aliceWorkers {
+			uids[strconv.Itoa(2000+i)] = "64001"
+		}
+		for i := range 3 {
+			uids[strconv.Itoa(3000+i)] = "64002"
+		}
+		withMockOS(t, &mockOS{
+			readDir: procDir(slices.Collect(maps.Keys(uids))...),
+			readFile: func(name string) ([]byte, error) {
+				pid := filepath.Base(filepath.Dir(name))
+				switch filepath.Base(name) {
+				case "cmdline":
+					return []byte("lsphp\x00/home/site" + pid + "/index.php\x00"), nil
+				case "status":
+					return []byte("Name:\tlsphp\nUid:\t" + uids[pid] + "\t0\t0\t0\n"), nil
+				}
+				return nil, os.ErrNotExist
+			},
+		})
+		keys := map[string]bool{}
+		for _, f := range CheckPHPProcessLoad(context.Background(), cfg, nil) {
+			keys[f.Key()] = true
+		}
+		return keys
+	}
+	first, second := keysFor(4), keysFor(5)
+	if len(first) != 3 || !maps.Equal(first, second) {
+		t.Errorf("keys = %v then %v, want the same total and two users", first, second)
 	}
 }
 

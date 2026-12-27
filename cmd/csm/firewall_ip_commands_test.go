@@ -133,7 +133,14 @@ func TestFirewallFileCommandsSendBatches(t *testing.T) {
 				return control.Response{OK: true, Result: msg}
 			})
 			defer cleanup()
-			out := runCLI(t, []string{"csm", "firewall", tc.verb, "--config", "unused.yaml", path}, runFirewall)
+			code, out, stderr := runCLIProcess(t, "firewall", tc.verb, "--config", "unused.yaml", path)
+			wantCode := 0
+			if strings.Contains(tc.want, "failed") {
+				wantCode = 1
+			}
+			if code != wantCode || stderr != "" {
+				t.Errorf("exit %d, stderr %q, want exit %d", code, stderr, wantCode)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if out != tc.want || !slices.Equal(sizes, []int{1000, 1000, 1}) {
@@ -190,6 +197,25 @@ func TestPHPShieldSwitchAppliesInstaller(t *testing.T) {
 
 // TestFirewallIPCommandErrors runs each case in a child process because the
 // commands exit on bad input. Nothing reaches a daemon.
+// runCLIProcess runs a command in a child process, for commands that exit. The
+// child talks to the control socket of this process, so fakeDaemon answers it.
+func runCLIProcess(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	raw, err := json.Marshal(append([]string{"csm"}, args...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFirewallIPCommandErrors$")
+	cmd.Env = append(os.Environ(), "CSM_TEST_CLI_ARGS="+string(raw), "CSM_TEST_CONTROL_SOCKET="+controlSocketPath)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	var exitErr *exec.ExitError
+	if err := cmd.Run(); err != nil && !errors.As(err, &exitErr) {
+		t.Fatal(err)
+	}
+	return cmd.ProcessState.ExitCode(), out.String(), errOut.String()
+}
+
 func TestFirewallIPCommandErrors(t *testing.T) {
 	if raw := os.Getenv("CSM_TEST_CLI_ARGS"); raw != "" {
 		var args []string
@@ -197,6 +223,9 @@ func TestFirewallIPCommandErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		os.Args = args
+		if socket := os.Getenv("CSM_TEST_CONTROL_SOCKET"); socket != "" {
+			controlSocketPath = socket
+		}
 		switch args[1] {
 		case "enable", "disable":
 			runPHPShieldSwitch(args[1], func(*Installer) error { return errors.New("apply failed") })
@@ -218,6 +247,9 @@ func TestFirewallIPCommandErrors(t *testing.T) {
 		{[]string{"firewall", "allow", "help"}, 0, "Usage: csm firewall allow <ip> [reason]\n", ""},
 		{[]string{"firewall", "tempban", "192.0.2.1"}, 1, "", "Usage: csm firewall tempban <ip> <duration> [reason]\n  Duration examples: 1h, 24h, 7d, 1h30m\n"},
 		{[]string{"firewall", "tempban", "192.0.2.1", "0d"}, 1, "", "Invalid duration '0d': invalid day count\n"},
+		{[]string{"firewall", "tempban", "192.0.2.1", "200000d"}, 1, "", "Invalid duration '200000d': invalid day count\n"},
+		{[]string{"firewall", "tempban", "192.0.2.1", "-24h"}, 1, "", "Invalid duration '-24h': must be longer than zero\n"},
+		{[]string{"firewall", "tempallow", "192.0.2.1", "0h"}, 1, "", "Invalid duration '0h': must be longer than zero\n"},
 		{[]string{"firewall", "tempban", "-h"}, 0, "Usage: csm firewall tempban <ip> <duration> [reason]\n", ""},
 		{[]string{"firewall", "tempallow", "192.0.2.1"}, 1, "", "Usage: csm firewall tempallow <ip> <duration> [reason]\n  Duration examples: 4h, 1d, 30m\n"},
 		{[]string{"firewall", "tempallow", "bad", "1h"}, 1, "", "Invalid IP address: bad\n"},
@@ -239,21 +271,10 @@ func TestFirewallIPCommandErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			raw, err := json.Marshal(append([]string{"csm"}, tc.args...))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(os.Args[0], "-test.run=^TestFirewallIPCommandErrors$")
-			cmd.Env = append(os.Environ(), "CSM_TEST_CLI_ARGS="+string(raw))
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			var exitErr *exec.ExitError
-			if err := cmd.Run(); err != nil && !errors.As(err, &exitErr) {
-				t.Fatal(err)
-			}
-			if code := cmd.ProcessState.ExitCode(); code != tc.exit || stdout.String() != tc.stdout || stderr.String() != tc.stderr {
+			code, stdout, stderr := runCLIProcess(t, tc.args...)
+			if code != tc.exit || stdout != tc.stdout || stderr != tc.stderr {
 				t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d, stdout %q, stderr %q",
-					code, stdout.String(), stderr.String(), tc.exit, tc.stdout, tc.stderr)
+					code, stdout, stderr, tc.exit, tc.stdout, tc.stderr)
 			}
 		})
 	}
@@ -273,4 +294,110 @@ func TestShieldRestoreSwitchUsesConfiguredState(t *testing.T) {
 			return nil
 		})
 	})
+}
+
+// writeFirewallState saves a firewall state under dir and returns the path of
+// a config that uses it.
+func writeFirewallState(t *testing.T, dir, state string) string {
+	t.Helper()
+	cfg := filepath.Join(dir, "csm.yaml")
+	if err := os.WriteFile(cfg, []byte("hostname: host.example\nstate_path: "+dir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "firewall"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "firewall", "state.json"), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestFirewallLookupReportsUnreadableState(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeFirewallState(t, dir, `{"blocked":[`)
+	code, stdout, stderr := runCLIProcess(t, "firewall", "lookup", "192.0.2.1", "--config", cfg)
+	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "csm: cannot read the firewall state: ") || strings.Contains(stderr, "goroutine") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestFirewallLookupMatchesAnyAddressSpelling(t *testing.T) {
+	cfg := writeFirewallState(t, t.TempDir(), `{"blocked":[{"ip":"2001:db8::1","reason":"blocked entry"},{"ip":"192.0.2.1","reason":"blocked v4"}],`+
+		`"allowed":[{"ip":"2001:db8::2","reason":"allowed entry"}]}`)
+	for _, tc := range []struct{ ip, want string }{
+		{"2001:db8::1", "blocked entry"},
+		{"2001:DB8:0::1", "blocked entry"},
+		{"2001:0db8:0:0:0:0:0:2", "ALLOWED  allowed entry"},
+		{"::ffff:192.0.2.1", "blocked v4"},
+	} {
+		code, stdout, stderr := runCLIProcess(t, "firewall", "lookup", tc.ip, "--config", cfg)
+		if code != 0 || !strings.Contains(stdout, tc.want) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q, want %q", tc.ip, code, stdout, stderr, tc.want)
+		}
+	}
+	if _, stdout, _ := runCLIProcess(t, "firewall", "lookup", "2001:db8::3", "--config", cfg); strings.Contains(stdout, "entry") {
+		t.Errorf("another address matched: %q", stdout)
+	}
+}
+
+func TestFirewallRemoveReportsEachFailure(t *testing.T) {
+	const removed, unblocked = "Removed 192.0.2.1 from allow list", "Unblocked 192.0.2.1"
+	for _, tc := range []struct {
+		name, unblockErr, allowErr string
+		exit                       int
+		stdout, stderr             string
+	}{
+		{"both work", "", "", 0, unblocked + "\n" + removed + "\n", ""},
+		{"unblock fails", "kernel refused", "", 1, removed + "\n", "csm: unblock: daemon: kernel refused\n"},
+		{"remove-allow fails", "", "kernel refused", 1, unblocked + "\n", "csm: remove-allow: daemon: kernel refused\n"},
+		{"both fail", "first", "second", 1, "", "csm: unblock: daemon: first\ncsm: remove-allow: daemon: second\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer fakeDaemon(t, func(req control.Request) control.Response {
+				message, failure := unblocked, tc.unblockErr
+				if req.Cmd == control.CmdFirewallRemoveAllow {
+					message, failure = removed, tc.allowErr
+				}
+				if failure != "" {
+					return control.Response{Error: failure}
+				}
+				raw, _ := json.Marshal(control.FirewallAckResult{Message: message})
+				return control.Response{OK: true, Result: raw}
+			})()
+			code, stdout, stderr := runCLIProcess(t, "firewall", "remove", "192.0.2.1")
+			if code != tc.exit || stdout != tc.stdout || stderr != tc.stderr {
+				t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestFirewallApplyConfirmedMinutes(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want int // 0: refused before the daemon is asked
+	}{
+		{nil, 3}, {[]string{"1"}, 1}, {[]string{"60"}, 60},
+		{[]string{"0"}, 0}, {[]string{"-5"}, 0}, {[]string{"61"}, 0}, {[]string{"90"}, 0}, {[]string{"5m"}, 0}, {[]string{"--help"}, 0},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			got := make(chan int, 1)
+			defer fakeDaemon(t, func(req control.Request) control.Response {
+				var args control.FirewallApplyConfirmedArgs
+				_ = json.Unmarshal(req.Args, &args)
+				got <- args.Minutes
+				return control.Response{OK: true, Result: json.RawMessage(`{"message":"applied"}`)}
+			})()
+			code, stdout, stderr := runCLIProcess(t, append([]string{"firewall", "apply-confirmed"}, tc.args...)...)
+			sent := 0
+			select {
+			case sent = <-got:
+			default:
+			}
+			if sent != tc.want || (code == 0) != (tc.want > 0) || (tc.want == 0 && !strings.Contains(stderr, "1 to 60")) {
+				t.Errorf("sent %d minutes, exit %d, stdout %q, stderr %q", sent, code, stdout, stderr)
+			}
+		})
+	}
 }

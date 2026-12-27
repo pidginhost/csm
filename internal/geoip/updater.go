@@ -3,6 +3,7 @@ package geoip
 import (
 	"archive/tar"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -66,6 +67,7 @@ func updateEdition(client *http.Client, dbDir, accountID, licenseKey, edition st
 func updateEditionWithURL(client *http.Client, dbDir, accountID, licenseKey, edition, baseURL string) EditionResult {
 	url := fmt.Sprintf("%s/%s/download?suffix=tar.gz", baseURL, edition)
 	markerPath := filepath.Join(dbDir, ".last-modified-"+edition)
+	destPath := filepath.Join(dbDir, edition+".mmdb")
 
 	// Read stored Last-Modified
 	storedLM := ""
@@ -98,7 +100,8 @@ func updateEditionWithURL(client *http.Client, dbDir, accountID, licenseKey, edi
 	}
 
 	remoteLM := headResp.Header.Get("Last-Modified")
-	if storedLM != "" && remoteLM != "" && storedLM == remoteLM {
+	// The marker says what was downloaded, not that the file is still usable.
+	if storedLM != "" && storedLM == remoteLM && validateMMDB(destPath) == nil {
 		return EditionResult{Edition: edition, Status: "up_to_date"}
 	}
 
@@ -124,21 +127,24 @@ func updateEditionWithURL(client *http.Client, dbDir, accountID, licenseKey, edi
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("download too large: %d bytes (max %d)", getResp.ContentLength, maxDownloadSize)}
 	}
 
-	// LimitReader as safety net for responses without Content-Length
-	mmdbTmpPath := filepath.Join(dbDir, edition+".mmdb.tmp")
+	// A CLI update and the daemon can run together. Neither may truncate
+	// the other's memory-mapped database during verification.
+	staging, err := os.MkdirTemp(dbDir, ".geoip-*")
+	if err != nil {
+		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("stage: %w", err)}
+	}
+	defer func() { _ = os.Remove(staging) }()
+	mmdbTmpPath := filepath.Join(staging, "download.mmdb")
+	defer func() { _ = os.Remove(mmdbTmpPath) }()
 	if err := extractMMDB(io.LimitReader(getResp.Body, maxDownloadSize), mmdbTmpPath, edition); err != nil {
-		_ = os.Remove(mmdbTmpPath)
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("extract: %w", err)}
 	}
 	if err := validateMMDB(mmdbTmpPath); err != nil {
-		_ = os.Remove(mmdbTmpPath)
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("validate: %w", err)}
 	}
 
 	// Atomic install
-	destPath := filepath.Join(dbDir, edition+".mmdb")
 	if err := os.Rename(mmdbTmpPath, destPath); err != nil {
-		_ = os.Remove(mmdbTmpPath)
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("install: %w", err)}
 	}
 
@@ -155,7 +161,8 @@ func validateMMDB(path string) error {
 	if err != nil {
 		return err
 	}
-	return db.Close()
+	// Open reads metadata but does not check the tree or data records.
+	return errors.Join(db.Verify(), db.Close())
 }
 
 // extractMMDB reads a tar.gz stream and extracts the .mmdb file to destPath.
@@ -196,9 +203,16 @@ func extractMMDB(r io.Reader, destPath, edition string) error {
 			return fmt.Errorf("creating %s: %w", destPath, err)
 		}
 		_, copyErr := io.Copy(f, io.LimitReader(tr, maxExtractedSize))
+		var syncErr error
+		if copyErr == nil {
+			syncErr = f.Sync()
+		}
 		closeErr := f.Close()
 		if copyErr != nil {
 			return fmt.Errorf("writing mmdb: %w", copyErr)
+		}
+		if syncErr != nil {
+			return fmt.Errorf("syncing mmdb: %w", syncErr)
 		}
 		if closeErr != nil {
 			return fmt.Errorf("closing mmdb: %w", closeErr)

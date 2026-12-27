@@ -497,7 +497,7 @@ func TestTaintPropagationIsStructuralNotNamed(t *testing.T) {
 	}
 }
 
-// TestCompoundConcatTaintsPreviouslyCleanTarget exercises the concats loop
+// TestCompoundConcatTaintsPreviouslyCleanTarget exercises the compounds loop
 // in taintedLocals specifically: $a starts clean and is only ever tainted
 // by the .= step, so this cannot pass by accident through the assigns loop.
 func TestCompoundConcatTaintsPreviouslyCleanTarget(t *testing.T) {

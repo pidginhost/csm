@@ -19,6 +19,7 @@ import (
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/processctx"
 	"github.com/pidginhost/csm/internal/queuehealth"
+	"github.com/pidginhost/csm/internal/redact"
 )
 
 const alertDispatchFailuresMetric = "csm_alert_dispatch_failures_total"
@@ -155,7 +156,7 @@ type Finding struct {
 	// zero values mean "this finding does not carry that dimension".
 	Path      string   `json:"path,omitempty"`       // path1 trigger label: "header" | "volume" | "volume_account" | "fanout" | "baseline" | "reputation"
 	MsgIDs    []string `json:"msg_ids,omitempty"`    // sample of in-flight msgIDs (auto-action acts on the live snapshot, not this list)
-	ScriptKey string   `json:"script_key,omitempty"` // host:path from X-PHP-Script
+	ScriptKey string   `json:"script_key,omitempty"` // host:path from X-PHP-Script, or account:user when a message has several
 	SourceIP  string   `json:"source_ip,omitempty"`  // IP after "for " in X-PHP-Script
 	CPUser    string   `json:"cp_user,omitempty"`    // cPanel user from spool -H line 2
 
@@ -262,7 +263,7 @@ type SiteBinding struct {
 
 // RelayScriptHit is one script's contribution to a PHP-relay finding.
 type RelayScriptHit struct {
-	ScriptKey     string    `json:"script_key"` // "host:/path" from X-PHP-Script
+	ScriptKey     string    `json:"script_key"` // see Finding.ScriptKey
 	Hits          int       `json:"hits"`       // messages counted in the path window
 	LastSeen      time.Time `json:"last_seen"`
 	SampleSubject string    `json:"sample_subject,omitempty"` // attacker-controlled; render escaped
@@ -409,6 +410,10 @@ func Deduplicate(findings []Finding) []Finding {
 // FormatAlert formats a list of findings into a human-readable alert body.
 // Sensitive data (passwords, tokens) is redacted before sending.
 func FormatAlert(hostname string, findings []Finding) string {
+	return formatAlert(hostname, findings, nil)
+}
+
+func formatAlert(hostname string, findings []Finding, onFinding func(index, end int)) string {
 	var b strings.Builder
 
 	critCount := 0
@@ -431,9 +436,12 @@ func FormatAlert(hostname string, findings []Finding) string {
 	b.WriteString(strings.Repeat("─", 60) + "\n\n")
 
 	for _, sev := range []Severity{Critical, High, Warning} {
-		for _, f := range findings {
+		for i, f := range findings {
 			if f.Severity == sev {
 				b.WriteString(SanitizeFinding(f).String())
+				if onFinding != nil {
+					onFinding(i, b.Len())
+				}
 				b.WriteString("\n\n")
 			}
 		}
@@ -455,6 +463,9 @@ func SanitizeFinding(f Finding) Finding {
 	f.Context = redactSensitive(f.Context)
 	return f
 }
+
+// RedactCommandLine masks credentials in a command line or text quoting one.
+func RedactCommandLine(s string) string { return redact.CommandLine(s) }
 
 // redactSensitive replaces password values and tokens in text with [REDACTED].
 func redactSensitive(s string) string {
@@ -525,9 +536,9 @@ func redactCredentialFields(s string) string {
 			}
 			end++
 		}
-		if end > start && s[start:end] != redactedToken {
+		if end > start && s[start:end] != redact.Token {
 			b.WriteString(s[last:start])
-			b.WriteString(redactedToken)
+			b.WriteString(redact.Token)
 			last = end
 		}
 		i = end
@@ -585,9 +596,9 @@ func redactSessionLogLine(s string) string {
 		if tokenStart == fieldEnd {
 			continue
 		}
-		if s[tokenStart:fieldEnd] != redactedToken {
+		if s[tokenStart:fieldEnd] != redact.Token {
 			b.WriteString(s[last:tokenStart])
-			b.WriteString(redactedToken)
+			b.WriteString(redact.Token)
 			last = fieldEnd
 		}
 		i = fieldEnd - 1
@@ -1154,14 +1165,12 @@ func dispatchWithSources(cfg *config.Config, findings, sources, enforcement, can
 	}
 
 	if len(webhookFindings) > 0 {
-		subject := buildSubject(cfg.Hostname, webhookFindings)
-		body := FormatAlert(cfg.Hostname, webhookFindings)
-		if err := SendWebhook(cfg, subject, body); err != nil {
+		sent, err := sendWebhookFindings(cfg, webhookFindings)
+		if err != nil {
 			addDispatchError(&errs, fmt.Errorf("webhook: %w", err))
-		} else {
-			delivered = append(delivered, webhookFindings...)
-			routineDispatched = routineDispatched || hasRoutineFinding(webhookFindings)
 		}
+		delivered = append(delivered, sent...)
+		routineDispatched = routineDispatched || hasRoutineFinding(sent)
 	}
 
 	// An urgent-only email can succeed while the webhook carrying the routine
@@ -1218,7 +1227,7 @@ func SendHeartbeat(cfg *config.Config) {
 	client := httpClient(10 * time.Second)
 	resp, err := client.Get(cfg.Alerts.Heartbeat.URL)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Heartbeat failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Heartbeat failed: %v\n", withoutURL(err))
 		return
 	}
 	defer closeWebhookResponseBody(resp)
