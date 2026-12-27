@@ -187,6 +187,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Applying an SSH hardening fix no longer drops or changes other settings an administrator added next to CSM's own.
 - Panel, webmail, website and ModSecurity requests that come from the server itself, also over IPv6, no longer raise attack alerts.
 - CSM no longer says ModSecurity is off for the whole server when some sites turn it on; that is now a High finding.
+- `csm harden --copy-fail-seccomp` now fails when systemctl does not finish in time, and names the services you still have to restart.
 
 ## [4.24.0] - 2026-12-26
 

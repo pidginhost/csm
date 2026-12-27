@@ -532,7 +532,7 @@ Operator-driven mitigations applied to the host. Run `csm harden` with no argume
 |---------|-------------|
 | `csm harden` | Print the hardening menu for this host. |
 | `csm harden --copy-fail` | Apply the CVE-2026-31431 (Copy Fail) modprobe mitigation: blacklist `algif_aead` + `af_alg`, unload them. Refuses on built-in-AF_ALG kernels. |
-| `csm harden --copy-fail-seccomp [--remove]` | Apply the CVE-2026-31431 seccomp mitigation: write systemd `RestrictAddressFamilies=~AF_ALG` drop-ins for LiteSpeed, Apache/Nginx, every PHP-FPM pool, cron, and mail units. The right path on built-in-AF_ALG kernels (typical cPanel/CloudLinux 8). `--remove` takes the drop-ins out again. |
+| `csm harden --copy-fail-seccomp [--remove]` | Apply the CVE-2026-31431 seccomp mitigation: write systemd `RestrictAddressFamilies=~AF_ALG` drop-ins for LiteSpeed, Apache/Nginx, every PHP-FPM pool, cron, and mail units. The right path on built-in-AF_ALG kernels (typical cPanel/CloudLinux 8). `--remove` takes the drop-ins out again. If `systemctl` does not finish in time, the command fails and names the services you still have to restart. |
 
 ### Applying fixes from the Web UI
 
