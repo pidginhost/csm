@@ -279,7 +279,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - CSM no longer reports pages about deliveries, bank payments or a site's own Cloudflare Workers API as phishing pages.
 - Ordinary Chinese shop, company and news pages are no longer reported as search spam, and neither are Japanese pages with ad slots.
-- CSM no longer reports systemd units shipped by distributions, such as those of cloud-init and xfsprogs, as backdoors.
+- CSM no longer reports systemd units shipped by distributions, or services that keep a socket, lock or log in a temporary directory, as backdoors.
 
 ## [4.24.0] - 2026-12-26
 

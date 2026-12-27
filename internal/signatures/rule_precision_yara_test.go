@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	yara_x "github.com/VirusTotal/yara-x/go"
+	"github.com/pidginhost/csm/internal/yara"
 )
 
 func TestRulePrecisionYARA(t *testing.T) {
@@ -15,25 +15,23 @@ func TestRulePrecisionYARA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules, err := yara_x.Compile(string(source))
+	rules, err := yara.CompileSources([]yara.Source{{Name: "malware.yar", Text: source}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rules.Destroy()
-	scanner := yara_x.NewScanner(rules)
-	defer scanner.Destroy()
 	for _, tc := range rulePrecisionCases() {
 		if tc.yara == "" {
 			continue
 		}
 		t.Run(tc.yara+"/"+tc.name, func(t *testing.T) {
-			results, err := scanner.Scan([]byte(tc.sample))
+			results, err := rules.Scan([]byte(tc.sample))
 			if err != nil {
 				t.Fatal(err)
 			}
 			got := false
-			for _, rule := range results.MatchingRules() {
-				got = got || rule.Identifier() == tc.yara
+			for _, rule := range results {
+				got = got || rule.RuleName == tc.yara
 			}
 			if got != tc.want {
 				t.Errorf("%s match = %t, want %t", tc.yara, got, tc.want)

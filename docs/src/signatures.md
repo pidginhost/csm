@@ -600,13 +600,13 @@ The reverse shell signatures need a shell that takes its commands from the netwo
 
 #### Systemd units
 
-The unit signature judges the command, and what that command starts. It needs one of these:
+A unit is judged by its commands. CSM reads continued lines and quotes the way systemd does.
 
-- A program or script in a temporary directory, started directly, through a shell, an interpreter or a launcher such as `env`, or named by an option that runs a command. A program started directly also counts in the other `Exec` lines, such as `ExecStartPre`.
-- A library preloaded from a temporary directory.
-- `curl`, `wget` or netcat in `ExecStart`.
+- In `ExecStart`, any temporary path is evidence unless its use is known to be harmless: a socket, process, lock or log file option, a temporary directory setting, the lock file of `flock`, or the log of a single shell command.
+- `curl`, `wget` and netcat in `ExecStart` are evidence. Netcat that only talks to a local socket is not.
+- In the other `Exec` lines, only a temporary program that the command starts is evidence. Preparing or removing a temporary file is not.
 
-An ordinary program that only gets a temporary path as an option is not evidence. Neither is netcat on a local socket, unless the same command makes another network call. A command continued on the next line is read as one command.
+An `ExecStart` command that also holds inline shell code or a variable gets no exception for its temporary paths.
 
 #### Cryptocurrency miners
 

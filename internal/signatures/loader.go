@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/pidginhost/csm/internal/contenttype"
+	"github.com/pidginhost/csm/internal/yara"
 	"gopkg.in/yaml.v3"
 )
 
@@ -439,7 +440,7 @@ func (s *Scanner) ScanContentWithSize(content []byte, fileExt string, contentSiz
 			}
 		}
 
-		if len(matched) >= rule.MinMatch && (!rule.RequireRegex || regexMatched) {
+		if len(matched) >= rule.MinMatch && (!rule.RequireRegex || regexMatched) && !yara.MatchRefuted(rule.Name, content) {
 			matches = append(matches, Match{
 				RuleName:    rule.Name,
 				Description: rule.Description,
