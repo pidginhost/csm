@@ -145,16 +145,27 @@ type cmsAdminEscalation func(fields []string) (sev alert.Severity, event string,
 
 const cmsAdminSeenPrefix = "_cmsadmin:v2:"
 
+// cmsAdminKey identifies the administrators of one installation. The account
+// writes the database host and can spell one server in many ways. No other
+// check finds a recent blog administrator, so the host is left out there:
+// a new spelling must not start another silent baseline.
+func cmsAdminKey(account string, creds wpDBCreds, cms string, lines ...string) string {
+	if cms == "wordpress-blogs" {
+		creds.dbHost = ""
+	}
+	return dbContentDedupKey(account, creds, creds.tablePrefix, append([]string{"cms-admin=" + cms}, lines...)...)
+}
+
 // cmsAdminSeenKey is the store key recording that an administrator id has
 // been seen in this installation.
 func cmsAdminSeenKey(account string, creds wpDBCreds, cms, id string) string {
-	return cmsAdminSeenPrefix + dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms, "id="+id)
+	return cmsAdminSeenPrefix + cmsAdminKey(account, creds, cms, "id="+id)
 }
 
 // cmsAdminBaselineKey is the store key recording that the administrators of
 // this installation are known.
 func cmsAdminBaselineKey(account string, creds wpDBCreds, cms string) string {
-	return "_cmsadmin_baseline:v2:" + dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms)
+	return "_cmsadmin_baseline:v2:" + cmsAdminKey(account, creds, cms)
 }
 
 // A complete explicit inventory starts a new generation for this site.
@@ -201,7 +212,7 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 		message, details := describe(fields)
 		details = dbContentFindingDetails(creds, creds.tablePrefix,
 			"Database host: "+creds.dbHost, details)
-		dedupKey := dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms, "id="+fields[0])
+		dedupKey := cmsAdminKey(account, creds, cms, "id="+fields[0])
 		if store == nil {
 			findings = append(findings, alert.Finding{
 				Severity: alert.Warning,
@@ -238,7 +249,7 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 				finding.Severity = sev
 				finding.Message += " (" + event + ")"
 				finding.Details += "\nEvent: " + event
-				finding.DedupKey = dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms, "id="+fields[0], "event="+event)
+				finding.DedupKey = cmsAdminKey(account, creds, cms, "id="+fields[0], "event="+event)
 			}
 		}
 		// The network, its blogs and the main site keep separate baselines

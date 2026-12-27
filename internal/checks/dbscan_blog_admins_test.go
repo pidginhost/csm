@@ -14,6 +14,7 @@ import (
 // network, and whether the network lets anyone sign up.
 type blogAdminNetwork struct {
 	ctx    context.Context
+	host   string
 	signup []string
 	admins []string
 	lists  int
@@ -29,6 +30,7 @@ func newBlogAdminNetwork(t *testing.T, st *state.Store) *blogAdminNetwork {
 	t.Helper()
 	n := &blogAdminNetwork{
 		ctx:    context.WithValue(t.Context(), wpAdminStoreKey{}, st),
+		host:   "localhost",
 		signup: []string{"closed"}, admins: []string{blogOldAdmin},
 	}
 	withCapturedQueries(t, func(query string) []string {
@@ -48,7 +50,7 @@ func newBlogAdminNetwork(t *testing.T, st *state.Store) *blogAdminNetwork {
 // whether the check was complete.
 func (n *blogAdminNetwork) scan(ctx context.Context) (got []string, complete bool) {
 	ctx, gaps := withIncompleteCheckCollector(ctx)
-	creds := wpDBCreds{dbName: "network", dbHost: "localhost", multisite: true, queryCtx: ctx,
+	creds := wpDBCreds{dbName: "network", dbHost: n.host, multisite: true, queryCtx: ctx,
 		queryState: new(dbQueryState)}
 	for _, f := range checkWPBlogAdmins("alice", creds, "wp_") {
 		got = append(got, f.Severity.String()+" "+detailField(f.Details, "User ID"))
@@ -138,6 +140,37 @@ func TestOpeningANetworkIsReported(t *testing.T) {
 			n.expect(t, "opened again", complete, "WARNING ")
 		})
 	}
+}
+
+// The account writes the database host. Another spelling of it is not a
+// network that was never scanned.
+func TestAnotherHostSpellingIsTheSameNetwork(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "LOCALHOST", "localhost:/run/./my.sock", "db.example.com"} {
+		t.Run(host, func(t *testing.T) {
+			n := newBlogAdminNetwork(t, newCrontabTestStore(t))
+			n.expect(t, "first run", true)
+			n.host, n.admins = host, append(n.admins, blogFreshAdmin)
+			n.expect(t, "new administrator", true, "CRITICAL 58")
+			n.host = "localhost"
+			n.expect(t, "host changed back", true)
+			n.host, n.signup = host, []string{"open"}
+			n.expect(t, "opened", true, "WARNING ")
+		})
+	}
+}
+
+// The account can name a server of its own. Main site administrators there
+// are recorded without a finding and must not make the same IDs known here.
+func TestAnotherServerCannotMakeABlogAdminKnown(t *testing.T) {
+	n := newBlogAdminNetwork(t, newCrontabTestStore(t))
+	n.expect(t, "first run", true)
+	n.host = "db.example.com"
+	n.admins = []string{blogOldAdmin, strings.TrimSuffix(blogFreshAdmin, "0") + "1"}
+	n.expect(t, "main site administrator elsewhere", true)
+	n.admins[1] = blogFreshAdmin
+	n.expect(t, "only a blog administrator elsewhere", true)
+	n.host = "localhost"
+	n.expect(t, "new administrator", true, "CRITICAL 58")
 }
 
 // A setting that could not be read must neither report nor forget anything.

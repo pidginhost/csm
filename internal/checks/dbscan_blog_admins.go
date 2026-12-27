@@ -69,14 +69,19 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 
 	rows, complete := readWPNetworkAdmins(creds, prefix, wpBlogAdminCondition(prefix),
 		wpMainAdminCondition(prefix)+" OR "+wpSuperAdminCondition(prefix), maxWPBlogAdmins)
-	// Whoever runs the main site or the network is known from those lists.
-	// Record them here too: losing that role does not make them new.
-	covered := make(map[string]bool)
-	for _, row := range rows {
-		if id, _, _ := strings.Cut(row, "\t"); strings.HasSuffix(row, "\t1") {
-			covered[id] = true
+	// Whoever runs the main site or the network is known from those lists,
+	// also after losing that role. Nothing is reported for them here, so this
+	// is kept per host: a server the account chose must not make an ID known.
+	rows = slices.DeleteFunc(rows, func(row string) bool {
+		id, _, _ := strings.Cut(row, "\t")
+		key := cmsAdminSeenKey(user, creds, "wordpress-blogs-covered", id)
+		value, seen := known.GetRaw(key)
+		covered := strings.HasSuffix(row, "\t1")
+		if covered && complete && !seen {
+			recordScanReference(creds.queryCtx, known, key, value, "1", true)
 		}
-	}
+		return covered || seen
+	})
 	findings := cmsAdminFindingsEscalated(known, cms, "db_rogue_admin", user, creds, rows, complete, func(fields []string) (string, string) {
 		return fmt.Sprintf("WordPress network blog administrator on %s: %s", user, fields[0]),
 			fmt.Sprintf("Account: %s\nUser ID: %s\nLogin: %s\nEmail: %s\nRegistered: %s\nRole: administrator of a secondary blog",
@@ -85,7 +90,6 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 		return alert.Critical, "registered in the last 7 days or without a valid date",
 			fields[5] == "1" && !wpInstallEraAdmin(fields[3], fields[4])
 	})
-	findings = slices.DeleteFunc(findings, func(f alert.Finding) bool { return covered[detailField(f.Details, "User ID")] })
 	if closed {
 		return findings
 	}

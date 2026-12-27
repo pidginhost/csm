@@ -681,6 +681,7 @@ CSM reports a new administrator of a secondary blog as `db_rogue_admin`, once pe
 - The first scan of a closed network records the existing administrators and reports none.
 - Later, a new administrator who registered in the last 7 days or has no valid registration date is Critical. Any other new one is High.
 - An administrator of the main site or the network is not reported again for a blog.
+- Changing the database host in `wp-config.php` does not start a new baseline here. Networks of one account with the same database name and prefix on different servers therefore share it.
 - When a closed network is opened, the next scan still reports the administrators added since the last one. It also raises a Warning that sign-up is no longer closed. When the network is closed again, CSM records its administrators anew.
 - A missing or unknown setting counts as open and leaves the scan incomplete. If the setting cannot be read at all, the scan is incomplete and the recorded administrators stay as they are.
 - One scan reads up to 1000 of these administrators. More than that leave the scan incomplete.
@@ -880,7 +881,7 @@ OpenCart stores settings and descriptions HTML-encoded and decodes them when it 
 
 On the first pass CSM records the administrators that exist. Only an administrator that appears later is reported, once, as High. Later additions produce one High finding per new administrator. Finding details identify the affected database and prefix.
 
-Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix.
+Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix. The baseline for the secondary blogs of a WordPress network leaves out the database host.
 
 - Two sites under one account keep separate baselines when they use different databases or prefixes.
 - Paths that share the same database and prefix share the same administrator set. A second path does not repeat a new administrator finding at the same severity.

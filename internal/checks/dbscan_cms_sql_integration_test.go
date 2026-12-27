@@ -470,6 +470,14 @@ func TestBlogAdminQueriesOnServer(t *testing.T) {
 			(8, 'ms_3_capabilities_old', 'a:1:{s:13:"administrator";b:1;}');`)
 	findings := expect("new administrators", "CRITICAL 3", "HIGH 4")
 	expect("again")
+	// The same server under another name.
+	host := creds.dbHost
+	creds.dbHost = strings.Replace(host, ":/", ":/./", 1)
+	execCleanupSQL(t, root, `INSERT INTO ms_users VALUES (9, 'respelled', '', 'nine@example.com', NOW());
+		INSERT INTO ms_usermeta VALUES (9, 'ms_2_capabilities', 'a:1:{s:13:"administrator";b:1;}')`)
+	expect("host spelled differently", "CRITICAL 9")
+	creds.dbHost = host
+	expect("host changed back")
 	site := creds
 	site.tablePrefix = "ms_"
 	for id, want := range map[string]bool{"3": true, "4": true, "6": false, "7": false, "8": false} {
