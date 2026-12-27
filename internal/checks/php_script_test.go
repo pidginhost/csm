@@ -475,6 +475,32 @@ func TestPHPProcessCutTitleInSystemTemp(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, severity: high},
+		{name: "same script in a site directory of root", script: "copy/lib/x.php", title: "lib/x.php", change: func(t *testing.T, h phpHost, w *phpWorker) {
+			second := filepath.Join(h.home, "shop")
+			put(t, filepath.Join(second, "lib/x.php"))
+			h.cfg.AccountRoots = append(h.cfg.AccountRoots, second)
+			w.owners = map[string]int{second: 0}
+		}, severity: high},
+		{name: "same script in a site directory of root, linked", script: "x.php", title: "/x.php", change: func(t *testing.T, h phpHost, w *phpWorker) {
+			second := filepath.Join(h.home, "shop")
+			put(t, filepath.Join(second, "x.php"))
+			link(t, filepath.Join(h.tmp, "x.php"), filepath.Join(h.site, "x.php"))
+			h.cfg.AccountRoots = append(h.cfg.AccountRoots, second)
+			w.owners = map[string]int{second: 0}
+		}, severity: high},
+		{name: "same script in a site outside every home", script: "copy/lib/x.php", title: "lib/x.php", change: func(t *testing.T, h phpHost, w *phpWorker) {
+			second := filepath.Join(filepath.Dir(filepath.Dir(h.home)), "www")
+			put(t, filepath.Join(second, "lib/x.php"))
+			h.cfg.AccountRoots = append(h.cfg.AccountRoots, second)
+			w.owners = map[string]int{second: 33}
+		}, severity: high},
+		{name: "same script in a site of another account", script: "copy/lib/x.php", title: "lib/x.php", change: func(t *testing.T, h phpHost, w *phpWorker) {
+			other := filepath.Join(filepath.Dir(h.home), "bob")
+			second := filepath.Join(other, "public_html")
+			put(t, filepath.Join(second, "lib/x.php"))
+			h.cfg.AccountRoots = append(h.cfg.AccountRoots, second)
+			w.owners = map[string]int{other: phpWorkerUID() + 1, second: 0}
+		}, severity: critical, stopped: true},
 
 		{name: "script of another account", script: long + "/x.php", change: func(_ *testing.T, _ phpHost, w *phpWorker) {
 			w.uid = phpWorkerUID() + 1

@@ -213,7 +213,8 @@ func (p *phpScripts) judgePath(path string) *phpScriptRisk {
 // pathBelowSite completes the name of a worker's script with the site it can
 // belong to: the script can have moved away from its directory, or a linked
 // directory has another name. Only sites of the worker's own account count. If
-// two scripts fit, the answer is "".
+// two scripts fit, or one in a site that can be of any account, the answer is
+// "".
 func (p *phpScripts) pathBelowSite(pid string, script phpScript) string {
 	if !script.tail {
 		return ""
@@ -225,11 +226,11 @@ func (p *phpScripts) pathBelowSite(pid string, script phpScript) string {
 			if _, err := osFS.Lstat(path); err != nil {
 				continue
 			}
-			info, err := osFS.Stat(root)
-			if err != nil || !processOwns(pid, info) {
+			own, other := workerSite(pid, root)
+			if other {
 				continue
 			}
-			if found != "" && followScriptPath(found) != followScriptPath(path) {
+			if !own || found != "" && followScriptPath(found) != followScriptPath(path) {
 				return ""
 			}
 			found = path
@@ -279,18 +280,36 @@ func (p *phpScripts) pathBelowTemp(pid string, script phpScript) string {
 	return ""
 }
 
-// siteHolds reports whether a site of the worker's account has a script whose
-// path ends in name. sure is false when a site can have one that CSM does not
+// workerSite reports whether a site is of the worker's account or of another
+// one. Neither is certain when root or a service owns the directory of a site
+// outside every home.
+func workerSite(pid, root string) (own, other bool) {
+	for _, dir := range []string{root, homeAccountRoot(root)} {
+		info, err := osFS.Stat(dir)
+		if err != nil {
+			continue
+		}
+		if processOwns(pid, info) {
+			return true, false
+		}
+		uid, _, err := ownerFromInfo(info)
+		other = other || err == nil && uid >= 1000
+	}
+	return false, other
+}
+
+// siteHolds reports whether a site that can be of the worker's account has a
+// script whose path ends in name. sure is false when a site can have one that CSM does not
 // find.
 func (p *phpScripts) siteHolds(pid, name string) (held, sure bool) {
 	sites, sure := p.sites()
 	owned := false
 	for root := range sites.roots {
-		info, err := osFS.Stat(root)
-		if err != nil || !processOwns(pid, info) {
+		own, other := workerSite(pid, root)
+		if other {
 			continue
 		}
-		owned = true
+		owned = owned || own
 		found := p.search(pid, root, root, name, func(path string, link bool) (string, bool) {
 			if strings.HasSuffix(path, name) {
 				return path, true
