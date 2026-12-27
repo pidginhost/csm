@@ -160,6 +160,7 @@
     "internal/checks.SplitValiasDests": "internal/checks.FuzzParseValiasEntries",
     "internal/checks.ReadValiases": "internal/checks.FuzzParseValiasEntries",
     "internal/checks.ParseWebPeerLine": "internal/checks.FuzzParseWebPeerLine",
+    "internal/checks.RequestPaths": "internal/checks.FuzzRequestComponents",
     "internal/checks.ReadHardeningApplyRequest": "internal/checks.FuzzHardeningApplyRequest",
     "internal/checks.ReadHardeningUndoRequest": "internal/checks.FuzzHardeningUndoRequest",
     "internal/checks.apacheLogFormats.parse": "internal/checks.FuzzApacheVariableLogTarget",
