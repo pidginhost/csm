@@ -18,11 +18,14 @@ func TestModSecRESTEndpointBoundaries(t *testing.T) {
 				t.Fatal("missing route match")
 			}
 			for path, want := range map[string]bool{
-				"/blog/wp-json" + route:                                  true,
-				"/wp-json" + route + "/more":                             true,
-				"/wp-json/shop/v1" + route:                               false,
-				"/wp-json" + route + "-help" + route:                     false,
-				"/wp-json" + route + "-help":                             false,
+				"/blog/wp-json" + route:              true,
+				"/wp-json" + route + "/more":         true,
+				"/wp-json/shop/v1" + route:           false,
+				"/wp-json" + route + "-help" + route: false,
+				"/wp-json" + route + "-help":         false,
+				// WordPress ends the route at a line break.
+				"/wp-json" + route + "\n":                                true,
+				"/wp-json" + route + "\n/other":                          true,
 				"/wp-json" + strings.Replace(route, "/v1/", "/./v1/", 1): true,
 			} {
 				match := true
@@ -41,8 +44,13 @@ func TestModSecRESTEndpointBoundaries(t *testing.T) {
 				t.Fatalf("missing route argument for helper %d", helper)
 			}
 			pattern := regexp.MustCompile(m[1])
-			if pattern.MatchString(route+"-help") || !pattern.MatchString(route+"\\") || !pattern.MatchString(route+"/") {
-				t.Errorf("%d wrong route boundary", helper)
+			for _, end := range []string{"", "/", "\\", "\n", "\n/", "\x00"} {
+				if !pattern.MatchString(route + end) {
+					t.Errorf("%d misses the route followed by %q", helper, end)
+				}
+			}
+			if pattern.MatchString(route + "-help") {
+				t.Errorf("%d matches a longer endpoint name", helper)
 			}
 		}
 	}
