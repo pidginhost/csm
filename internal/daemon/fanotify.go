@@ -3148,7 +3148,11 @@ func (fm *FileMonitor) runSignatureScan(data []byte, path, ext, procInfo string)
 }
 
 func (fm *FileMonitor) runEventSignatureScan(fd int, data []byte, path, ext, procInfo string) bool {
-	return fm.runSignatureScanWithSize(data, int64(len(data)), path, ext, procInfo, fd, scannedIdentity(fd))
+	size, scanned := int64(len(data)), scannedIdentity(fd)
+	if scanned != nil {
+		size = max(size, scanned.Size())
+	}
+	return fm.runSignatureScanWithSize(data, size, path, ext, procInfo, fd, scanned)
 }
 
 func (fm *FileMonitor) runSignatureScanWithSize(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo) bool {

@@ -118,3 +118,24 @@ func appendToFile(t *testing.T, path, text string) {
 		t.Fatal(err)
 	}
 }
+
+// A rule's size limit is about the file, not about the part realtime read.
+func TestRuleSizeLimitCountsTheWholePageOrScript(t *testing.T) {
+	useRealtimeRules(t, strings.Replace(excludingRule, "min_match: 1", "max_file_bytes: 40000\n    min_match: 1", 1))
+	for name, body := range map[string]string{
+		"x.html": `<form><input type="email">EVIL_MARKER_A</form>`,
+		"x.pl":   "#!/usr/bin/perl\n# EVIL_MARKER_A\n",
+	} {
+		for size, want := range map[int]int{39000: 1, 41000: 0} {
+			found := analyzeMappedFindings(t, "", name, 0o644, []byte(body+strings.Repeat(" ", size-len(body))))
+			if len(found) != want {
+				t.Errorf("%s with %d bytes: findings = %+v, want %d", name, size, found, want)
+			}
+			for _, f := range found {
+				if res := recheckFinding(t, f); !res.Checked || res.Resolved {
+					t.Errorf("%s with %d bytes: %+v, want the untouched file still flagged", name, size, res)
+				}
+			}
+		}
+	}
+}
