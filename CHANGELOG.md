@@ -277,6 +277,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - Settings saved or reloaded while `csm baseline` runs now stay in effect after it finishes.
+- History and the last automation action in status now include automatic quarantines, process kills and database cleanups; fixes applied at startup are always reported.
 
 ## [4.24.0] - 2026-12-26
 

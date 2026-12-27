@@ -1993,6 +1993,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Copy: with no rules the filter returns its input, and both slices grow.
 	newFindings := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, responseFindings, suppressions)...)
 	d.store.AppendHistory(newFindings)
+	recorded := len(newFindings)
 	// Periodic scans run their own auto-response, so their blocks arrive in
 	// findings; nothing else hands this dispatcher a Critical auto_block.
 	d.observeBlocks(slices.Concat(findings, blockActions))
@@ -2020,6 +2021,8 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	derived := expandWithCorrelation(active, time.Now())[len(active):]
 	newFindings = append(newFindings, derived...)
 	responseFindings = append(responseFindings, derived...)
+	// The detections were recorded before the responses ran; add the outcome.
+	d.store.AppendHistory(filterUnsuppressedFindings(d.store, newFindings[recorded:], suppressions))
 
 	co := IncidentCorrelator()
 	for _, f := range alert.Deduplicate(currentResponseEvidence(responseFindings)) {
@@ -2085,6 +2088,7 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	suppressions := d.store.LoadSuppressions()
 	// Copy: with no rules the filter returns its input, and newFindings grows.
 	newFindings := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, unfilteredNew, suppressions)...)
+	recorded := len(newFindings)
 
 	// Permission auto-fix runs on ALL findings (not just new) because
 	// it's safe/idempotent and should fix baseline findings too.
@@ -2102,15 +2106,18 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	// dispatchBatch, suppression rules do not gate IP responses.
 	challengeActions := checks.ChallengeRouteIPs(cfg, initialFindings)
 
-	// Other auto-response only on new findings. As in dispatchBatch,
+	// Other auto-response only on new findings, but a fix or challenge already
+	// applied is reported even when no finding is new. As in dispatchBatch,
 	// responseFindings keeps suppressed observations for incidents and
 	// central enforcement while newFindings carries what may notify.
 	var responseFindings, blockActions []alert.Finding
-	if len(unfilteredNew) > 0 {
+	if len(unfilteredNew) > 0 || len(permActions) > 0 || len(challengeActions) > 0 {
 		killActions := checks.AutoKillProcesses(d.scanContext(), cfg, newFindings)
 		queueCompanionSweeps(newFindings)
 		quarantineActions := checks.AutoQuarantineFiles(cfg, newFindings)
-		blockActions = checks.AutoBlockIPs(cfg, initialFindings)
+		if len(unfilteredNew) > 0 {
+			blockActions = checks.AutoBlockIPs(cfg, initialFindings)
+		}
 		responseFindings = append(responseFindings, unfilteredNew...)
 		for _, actions := range [][]alert.Finding{killActions, quarantineActions, permActions, challengeActions, blockActions} {
 			responseFindings = append(responseFindings, actions...)
@@ -2137,6 +2144,19 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	}
 	// The baseline scan applied its own blocks; they are in initialFindings.
 	d.observeBlocks(slices.Concat(initialFindings, blockActions))
+	// The scan's own rows are recorded already. One of them can be a repeated
+	// correlation, which is derived again here from its new sources.
+	scanned := make(map[string]bool, len(initialFindings))
+	for _, f := range initialFindings {
+		scanned[f.Key()] = true
+	}
+	var outcome []alert.Finding
+	for _, f := range newFindings[recorded:] {
+		if !scanned[f.Key()] {
+			outcome = append(outcome, f)
+		}
+	}
+	d.store.AppendHistory(filterUnsuppressedFindings(d.store, outcome, suppressions))
 	newFindings = filterUnsuppressedFindings(d.store, newFindings, suppressions)
 	initialAuditSources = append(initialAuditSources, responseFindings...)
 	candidates := d.deliveryCandidates(filterUnsuppressedFindings(d.store, initialFindings, suppressions), newFindings, suppressions)
