@@ -2,6 +2,8 @@ package emailav
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -191,6 +193,10 @@ func (q *Quarantine) ReleaseMessage(msgID string) error {
 	}
 
 	msgDir := filepath.Join(q.baseDir, msgID)
+	// Exim can open the message as soon as it is back, so the record goes first.
+	if err := q.recordRelease(msgID, filepath.Join(msgDir, msgID+"-D")); err != nil {
+		return fmt.Errorf("recording release: %w", err)
+	}
 	// The queue header makes the message visible to Exim; restore its body first.
 	for _, suffix := range []string{"-D", "-H"} {
 		src := filepath.Join(msgDir, msgID+suffix)
@@ -210,6 +216,85 @@ func (q *Quarantine) ReleaseMessage(msgID string) error {
 	return quarantinefs.SyncDir(q.baseDir)
 }
 
+// releasedDirName holds one record per released message: a file named after
+// its ID with the SHA-256 of its body. No message ID starts with a dot.
+const releasedDirName = ".released"
+
+// recordRelease stores that an operator released this body. A body that is
+// already back in the spool was recorded by the release that moved it.
+func (q *Quarantine) recordRelease(msgID, bodyPath string) error {
+	// #nosec G304 -- bodyPath is a validated message ID under baseDir.
+	body, err := os.Open(bodyPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	digest, err := bodyDigest(body)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(q.baseDir, releasedDirName)
+	if err := quarantinefs.EnsureDir(dir, 0700); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, msgID)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return quarantinefs.WriteExclusive(path, strings.NewReader(digest), 0600)
+}
+
+// Released reports whether an operator released this message with exactly
+// this body. It leaves the file offset of body alone.
+func (q *Quarantine) Released(msgID string, body *os.File) bool {
+	msgID, err := cleanQuarantineMessageID(msgID)
+	if err != nil {
+		return false
+	}
+	// #nosec G304 -- msgID is restricted to a single path segment under baseDir.
+	want, err := os.ReadFile(filepath.Join(q.baseDir, releasedDirName, msgID))
+	if err != nil {
+		return false
+	}
+	got, err := bodyDigest(body)
+	return err == nil && got == string(want)
+}
+
+func bodyDigest(body *os.File) (string, error) {
+	info, err := body.Stat()
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(body, 0, info.Size())); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// cleanReleased removes release records older than cutoff.
+func (q *Quarantine) cleanReleased(cutoff time.Time) error {
+	dir := filepath.Join(q.baseDir, releasedDirName)
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // DeleteMessage permanently removes a quarantined message. Unlike
 // ReleaseMessage it does not require metadata: deleting an orphaned or
 // partially-written entry is a legitimate cleanup operation.
@@ -222,7 +307,8 @@ func (q *Quarantine) DeleteMessage(msgID string) error {
 	return os.RemoveAll(msgDir)
 }
 
-// CleanExpired removes quarantine directories older than maxAge.
+// CleanExpired removes quarantine directories and release records older than
+// maxAge.
 // Returns the number of directories cleaned.
 func (q *Quarantine) CleanExpired(maxAge time.Duration) (int, error) {
 	entries, err := os.ReadDir(q.baseDir)
@@ -234,8 +320,8 @@ func (q *Quarantine) CleanExpired(maxAge time.Duration) (int, error) {
 	}
 
 	cleaned := 0
-	var firstErr error
 	cutoff := time.Now().Add(-maxAge)
+	firstErr := q.cleanReleased(cutoff)
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -287,7 +373,7 @@ func cleanQuarantineMessageID(msgID string) (string, error) {
 	if msgID == "" {
 		return "", fmt.Errorf("message id is required")
 	}
-	if msgID == "." || msgID == ".." || strings.ContainsAny(msgID, `/\`) {
+	if strings.HasPrefix(msgID, ".") || strings.ContainsAny(msgID, `/\`) {
 		return "", fmt.Errorf("invalid message id")
 	}
 	if filepath.Base(msgID) != msgID {

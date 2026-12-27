@@ -51,6 +51,8 @@ Quarantine and release preserve each queue file's ownership, permissions, and mo
 
 Release returns the message to the queue directory it came from. This includes the hash directory Exim uses when `split_spool_directory` is on.
 
+A released message is delivered without another scan, also when a signature still matches it. This applies only to the same message with the same body, for 30 days after the release.
+
 If a quarantine or a release completes only partially, inspect both the spool and quarantine locations before retrying. [Partly completed quarantine and release](#partly-completed-quarantine-and-release) lists what CSM keeps in each case.
 
 ## Web UI

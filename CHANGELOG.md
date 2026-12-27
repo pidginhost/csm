@@ -84,6 +84,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Stolen logins that a phishing kit stores in a web page are now reported, as they are in text files.
 - Stolen logins stored by a phishing kit are now reported as soon as they are written, under every file name the deep scan checks.
 - WordPress settings saved as a text file or under another backup name are now reported when anyone can download them.
+- Messages an operator releases from the email quarantine are now delivered instead of being quarantined again.
 
 ### Fixed
 

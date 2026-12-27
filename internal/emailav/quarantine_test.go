@@ -614,3 +614,122 @@ func TestQuarantineSubjectReadsClean(t *testing.T) {
 		t.Errorf("GetMessage subject = %q, %v; want %q", meta.Subject, err, want)
 	}
 }
+
+// A released message keeps its ID and body, so the spool scan can tell the
+// operator already decided on it. Nothing else may match the record.
+func TestReleasedMessageIsRecognized(t *testing.T) {
+	const id = "2jKPFm-000abc-1X"
+	spool := setupTestSpool(t, id)
+	q := NewQuarantine(filepath.Join(t.TempDir(), "quarantine", "email"))
+	q.allowedSpoolDirs = []string{spool}
+	released := func(msgID, content string) bool {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "body")
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		return q.Released(msgID, f)
+	}
+	for range 2 {
+		if err := q.QuarantineMessage(id, spool, &ScanResult{Infected: true}, QuarantineEnvelope{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.ReleaseMessage(id); err != nil {
+			t.Fatal(err)
+		}
+		if !released(id, "test body data") {
+			t.Fatal("released message is not recognized")
+		}
+	}
+	if released(id, "other body") || released("2jKPFm-000abd-1X", "test body data") {
+		t.Fatal("release record matched another message")
+	}
+	if msgs, err := q.ListMessages(); err != nil || len(msgs) != 0 {
+		t.Fatalf("release records are listed as messages: %+v, error=%v", msgs, err)
+	}
+
+	if _, err := q.CleanExpired(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if !released(id, "test body data") {
+		t.Fatal("cleanup removed a recent release record")
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(q.baseDir, releasedDirName, id), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.CleanExpired(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if released(id, "test body data") {
+		t.Fatal("cleanup kept an expired release record")
+	}
+}
+
+// Every step of a release can fail. The message must then still be complete
+// across quarantine and spool, and a second release must finish the job.
+func TestReleaseFailureInAnyStepKeepsMessage(t *testing.T) {
+	const id = "2jKPFm-000abc-1X"
+	for _, step := range []string{"record", "body", "header"} {
+		t.Run(step, func(t *testing.T) {
+			spool := setupTestSpool(t, id)
+			q := NewQuarantine(filepath.Join(t.TempDir(), "quarantine"))
+			q.allowedSpoolDirs = []string{spool}
+			if err := q.QuarantineMessage(id, spool, &ScanResult{Infected: true}, QuarantineEnvelope{}); err != nil {
+				t.Fatal(err)
+			}
+			releasedDir := filepath.Join(q.baseDir, releasedDirName)
+			oldRename := moveFileRename
+			t.Cleanup(func() { moveFileRename = oldRename })
+			if step == "record" {
+				if err := os.WriteFile(releasedDir, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			moveFileRename = func(src, dst string) error {
+				if (step == "body" && strings.HasSuffix(src, "-D")) || (step == "header" && strings.HasSuffix(src, "-H")) {
+					return syscall.EIO
+				}
+				return oldRename(src, dst)
+			}
+			if err := q.ReleaseMessage(id); err == nil {
+				t.Fatal("failed release reported success")
+			}
+			for suffix, want := range map[string]string{"-H": "test header data", "-D": "test body data"} {
+				data, err := os.ReadFile(filepath.Join(q.baseDir, id, id+suffix))
+				if os.IsNotExist(err) {
+					data, err = os.ReadFile(filepath.Join(spool, id+suffix))
+				}
+				if err != nil || string(data) != want {
+					t.Fatalf("%s lost: %q, error=%v", suffix, data, err)
+				}
+			}
+			if _, err := q.GetMessage(id); err != nil {
+				t.Fatalf("failed release lost metadata: %v", err)
+			}
+
+			moveFileRename = oldRename
+			if step == "record" {
+				if err := os.Remove(releasedDir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := q.ReleaseMessage(id); err != nil {
+				t.Fatalf("second release: %v", err)
+			}
+			body, err := os.Open(filepath.Join(spool, id+"-D"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = body.Close() }()
+			if _, err := os.Stat(filepath.Join(spool, id+"-H")); err != nil || !q.Released(id, body) {
+				t.Fatalf("message not back in the queue as released: %v", err)
+			}
+		})
+	}
+}
