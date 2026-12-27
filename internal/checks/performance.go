@@ -579,8 +579,8 @@ func parseDmesgOOMTime(line string, useISO bool) (time.Time, bool) {
 }
 
 // CheckPHPHandler detects PHP CGI handler usage on LiteSpeed servers.
-// On LiteSpeed, CGI is significantly slower than LSAPI; this check fires
-// a Critical finding for each PHP version using the CGI handler.
+// On LiteSpeed, CGI is significantly slower than LSAPI. One Critical
+// finding lists all PHP versions using CGI.
 func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 	if !perfEnabled(cfg) {
 		return nil
@@ -594,7 +594,17 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 
 	var cgiVersions []string
 
-	// Try whmapi1 first
+	record := func(version, handler string) {
+		version, handler = strings.TrimSpace(version), strings.TrimSpace(handler)
+		if version == "" || handler == "" {
+			markCheckIncomplete(ctx, "perf_php_handler")
+			return
+		}
+		if strings.EqualFold(handler, "cgi") {
+			cgiVersions = append(cgiVersions, version)
+		}
+	}
+
 	out, err := runCmd("whmapi1", "php_get_handlers", "--output=json")
 	if err == nil && len(out) > 0 {
 		var result struct {
@@ -602,45 +612,50 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 			Data     struct {
 				Versions []struct {
 					Version string `json:"version"`
-					// WHM also lists the handlers a version could use, and
-					// cgi is always among them.
 					Current string `json:"current_handler"`
 				} `json:"version_handlers"`
+				Handlers json.RawMessage `json:"handlers"`
 			} `json:"data"`
 		}
-		if jsonErr := json.Unmarshal(out, &result); jsonErr == nil && result.Data.Versions != nil && !result.Metadata.failed() {
-			for _, v := range result.Data.Versions {
-				switch v.Current {
-				case "":
-					markCheckIncomplete(ctx, "perf_php_handler")
-				case "cgi":
-					cgiVersions = append(cgiVersions, v.Version)
-				}
-			}
-		} else {
+		switch {
+		case json.Unmarshal(out, &result) != nil || result.Metadata.failed():
 			markCheckIncomplete(ctx, "perf_php_handler")
+		case result.Data.Versions != nil:
+			// Only the selected handler matters. CGI is usually available.
+			for _, v := range result.Data.Versions {
+				record(v.Version, v.Current)
+			}
+		default:
+			// Only older replies use handlers for the selected versions.
+			var handlers []struct {
+				Version string `json:"version"`
+				Handler string `json:"handler"`
+				Type    string `json:"type"`
+			}
+			if json.Unmarshal(result.Data.Handlers, &handlers) != nil || handlers == nil {
+				markCheckIncomplete(ctx, "perf_php_handler")
+				break
+			}
+			for _, h := range handlers {
+				handler := h.Handler
+				if handler == "" {
+					handler = h.Type
+				}
+				record(h.Version, handler)
+			}
 		}
 	} else {
-		// Fallback: read /etc/cpanel/ea4/ea4.conf
 		data, readErr := osFS.ReadFile("/etc/cpanel/ea4/ea4.conf")
 		answered := false
 		if readErr == nil {
 			for _, line := range strings.Split(string(data), "\n") {
-				line = strings.TrimSpace(line)
-				// Lines like: ea-php74.handler = cgi
-				if !strings.Contains(line, ".handler") {
-					continue
-				}
-				parts := strings.SplitN(line, "=", 2)
-				if len(parts) != 2 {
+				key, value, _ := strings.Cut(line, "=")
+				version, handler := strings.CutSuffix(strings.TrimSpace(key), ".handler")
+				if !handler || !userdataPHPVersionRe.MatchString(version) {
 					continue
 				}
 				answered = true
-				val := strings.TrimSpace(parts[1])
-				if val == "cgi" {
-					versionPart := strings.TrimSpace(parts[0])
-					cgiVersions = append(cgiVersions, versionPart)
-				}
+				record(version, value)
 			}
 		}
 		if !answered && (!commandAbsent(err) || !os.IsNotExist(readErr)) {

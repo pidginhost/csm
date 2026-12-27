@@ -792,13 +792,8 @@ func inventoryWPSiteWithDomain(ctx context.Context, wpConfig string, includeDoma
 	domain := user
 	if includeDomain {
 		domain = extractWPDomain(ctx, wpPath, user)
-		// The site may have changed hands while the URL lookup ran.
-		current, lookupErr := wpCommandUser(wpConfig)
-		if lookupErr != nil {
-			return store.SitePlugins{}, lookupErr
-		}
-		if current != user {
-			return store.SitePlugins{}, errors.New("WordPress account changed during inventory")
+		if err := checkWPCommandOwner(user, wpPath); err != nil {
+			return store.SitePlugins{}, err
 		}
 	}
 
@@ -806,42 +801,48 @@ func inventoryWPSiteWithDomain(ctx context.Context, wpConfig string, includeDoma
 	// notices/warnings on stderr can't corrupt the JSON we parse. Use --path
 	// instead of a shell cd to avoid shell injection via crafted directory
 	// names on shared hosting.
-	out, err := runSiteWPCLI(ctx, user, wpPath, "plugin list --fields=name,status,version,update_version --format=json")
-	if out == nil {
-		// Output retains a failed command's stderr on ExitError. A refusal
-		// there still answers the check without contaminating the JSON input.
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || len(exit.Stderr) == 0 {
-			return store.SitePlugins{}, errors.Join(errWPInventoryNoOutput, err)
+	list := func(ctx context.Context, user, command string) (store.SitePlugins, error) {
+		out, err := runWPCLIStdout(ctx, user, command)
+		if out == nil {
+			if err == nil {
+				return store.SitePlugins{}, errWPInventoryNoOutput
+			}
+			// Output retains a failed command's stderr on ExitError. A refusal
+			// there still answers the check without contaminating the JSON input.
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || len(exit.Stderr) == 0 {
+				return store.SitePlugins{}, errors.Join(errWPInventoryNoOutput, err)
+			}
 		}
-	}
-	if err != nil {
-		return store.SitePlugins{}, &wpInventoryError{err: err, result: wpVerificationFailure(err, out)}
-	}
+		if err != nil {
+			return store.SitePlugins{}, &wpInventoryError{err: err, result: wpVerificationFailure(err, out)}
+		}
 
-	var entries []wpCLIPluginEntry
-	if err := json.Unmarshal(out, &entries); err != nil {
-		return store.SitePlugins{}, fmt.Errorf("%w: %v", errWPInventoryParse, err)
-	}
+		var entries []wpCLIPluginEntry
+		if err := json.Unmarshal(out, &entries); err != nil {
+			return store.SitePlugins{}, fmt.Errorf("%w: %v", errWPInventoryParse, err)
+		}
 
-	// Only an empty array establishes that the site has no plugins.
-	if entries == nil {
-		return store.SitePlugins{}, errWPInventoryParse
-	}
-	site := store.SitePlugins{Account: user, Domain: domain}
-	for _, e := range entries {
-		if strings.TrimSpace(e.Name) == "" || strings.TrimSpace(e.Status) == "" {
+		// Only an empty array establishes that the site has no plugins.
+		if entries == nil {
 			return store.SitePlugins{}, errWPInventoryParse
 		}
-		site.Plugins = append(site.Plugins, store.SitePluginEntry{
-			Slug:             e.Name,
-			Name:             e.Name,
-			Status:           e.Status,
-			InstalledVersion: e.Version,
-			UpdateVersion:    e.UpdateVersion,
-		})
+		site := store.SitePlugins{Account: user, Domain: domain}
+		for _, e := range entries {
+			if strings.TrimSpace(e.Name) == "" || strings.TrimSpace(e.Status) == "" {
+				return store.SitePlugins{}, errWPInventoryParse
+			}
+			site.Plugins = append(site.Plugins, store.SitePluginEntry{
+				Slug:             e.Name,
+				Name:             e.Name,
+				Status:           e.Status,
+				InstalledVersion: e.Version,
+				UpdateVersion:    e.UpdateVersion,
+			})
+		}
+		return site, nil
 	}
-	return site, nil
+	return runWithSitePHP(ctx, user, wpPath, "plugin list --fields=name,status,version,update_version --format=json", list)
 }
 
 type wpAccount struct {
@@ -1017,29 +1018,52 @@ func validWPCLIUser(user string) bool {
 	return true
 }
 
-// runSiteWPCLI runs WP-CLI on the PHP version the panel has set for the site.
-// WP-CLI itself does not start on some versions a site can still have, so a
-// refusal is asked again on the server's default PHP. The reason of the first
-// refusal is the one that names the site's problem.
 func runSiteWPCLI(ctx context.Context, user, wpPath, args string) ([]byte, error) {
+	return runWithSitePHP(ctx, user, wpPath, args, runWPCLIStdout)
+}
+
+// A site may change hands while WP-CLI runs. Recheck before another command.
+func checkWPCommandOwner(user, wpPath string) error {
+	current, err := wpCommandUser(filepath.Join(wpPath, "wp-config.php"))
+	if err != nil {
+		return err
+	}
+	if current != user {
+		return errors.New("WordPress account changed during inventory")
+	}
+	return nil
+}
+
+// Both attempts share one command budget. Some sites exit successfully
+// during bootstrap without ever producing a usable plugin list.
+func runWithSitePHP[T any](ctx context.Context, user, wpPath, args string, run func(context.Context, string, string) (T, error)) (T, error) {
 	command := wpCLIFlags + args + " --path=" + shellQuote(wpPath)
 	php := wpCLIPHPBin(user, wpPath)
 	if php == "" {
-		return runWPCLIStdout(ctx, user, command)
+		return run(ctx, user, command)
 	}
-	// Both attempts share the time the queue budget has for one command.
 	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
 	defer cancel()
 	// The released phar finds its PHP through PATH, the shell wrapper from
 	// the WP-CLI repository through WP_CLI_PHP.
-	out, err := runWPCLIStdout(ctx, user, "PATH="+filepath.Dir(php)+":$PATH WP_CLI_PHP="+php+" "+command)
-	if !commandRefused(err) {
+	out, err := run(ctx, user, "PATH="+filepath.Dir(php)+":$PATH WP_CLI_PHP="+php+" "+command)
+	if !commandRefused(err) && !errors.Is(err, errWPInventoryParse) && err != errWPInventoryNoOutput {
 		return out, err
 	}
-	if answer, defaultErr := runWPCLIStdout(ctx, user, command); defaultErr == nil {
-		return answer, nil
+	var zero T
+	if ctx.Err() != nil {
+		return zero, ctx.Err()
 	}
-	return out, err
+	if ownerErr := checkWPCommandOwner(user, wpPath); ownerErr != nil {
+		return zero, ownerErr
+	}
+	answer, defaultErr := run(ctx, user, command)
+	// Prefer the site's own diagnostic when both interpreters refused.
+	// An interrupted or unreadable retry still counts as lost work.
+	if commandRefused(err) && commandRefused(defaultErr) && !errors.Is(defaultErr, errWPInventoryNoOutput) {
+		return out, err
+	}
+	return answer, defaultErr
 }
 
 // wpCLIPHPBin returns the interpreter the panel has set for a site, or empty
@@ -1051,6 +1075,8 @@ func wpCLIPHPBin(user, wpPath string) string {
 		return ""
 	}
 	vhosts, _ := parseUserdataDomainRootsChecked(string(content))
+	wildcards, _ := parseWildcardUserdataDomainRootsChecked(string(content))
+	vhosts = append(vhosts, wildcards...)
 	vhosts = slices.DeleteFunc(vhosts, func(vh vhost) bool { return vh.user != user })
 	// Discovery names an install by its resolved directory.
 	for i, vh := range vhosts {

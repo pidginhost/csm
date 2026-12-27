@@ -233,7 +233,8 @@ type fileClaim struct {
 type checkClaims struct {
 	claims     []*fileClaim
 	onDelivery []func()
-	newScripts []store.ExternalScript
+	newScripts map[store.ExternalScript]bool
+	newAdmins  map[string]alert.Severity
 }
 
 // A scan can be abandoned after a check returns. Advance a reference that

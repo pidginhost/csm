@@ -236,7 +236,14 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 				finding.DedupKey = dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms, "id="+fields[0], "event="+event)
 			}
 		}
-		findings = append(findings, finding)
+		// The network and main site keep separate baselines but report
+		// a shared administrator only once, even through different logins.
+		if cms == "wordpress-network" {
+			key = cmsAdminSeenKey(account, creds, "wordpress", fields[0])
+		}
+		if !duplicateAdminReport(creds.queryCtx, key, finding.Severity) {
+			findings = append(findings, finding)
+		}
 	}
 	if store != nil && !baselined && complete {
 		if generation == "seen" {
@@ -245,4 +252,24 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 		store.SetRaw(baselineKey, generation)
 	}
 	return findings
+}
+
+// Aliases can read the same account before a scan delivers its findings.
+// Always record each complete list, but only report a higher severity again.
+func duplicateAdminReport(ctx context.Context, key string, severity alert.Severity) bool {
+	if ctx == nil {
+		return false
+	}
+	claims, _ := ctx.Value(checkClaimsKey{}).(*checkClaims)
+	if claims == nil {
+		return false
+	}
+	if previous, ok := claims.newAdmins[key]; ok && previous >= severity {
+		return true
+	}
+	if claims.newAdmins == nil {
+		claims.newAdmins = make(map[string]alert.Severity)
+	}
+	claims.newAdmins[key] = severity
+	return false
 }

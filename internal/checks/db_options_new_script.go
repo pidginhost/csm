@@ -3,7 +3,9 @@ package checks
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -130,14 +132,20 @@ func storeFirstSeen(ctx context.Context, site string) func(option, host string, 
 		claims = &checkClaims{}
 	}
 	return func(option, host string, report bool) bool {
-		if db.ExternalScriptSeen(site, option, host) {
+		// Different logins can read the same table in one check. Even an
+		// inventory-only repeat must leave a pending warning to delivery.
+		script := store.ExternalScript{Site: site, Option: option, Host: host}
+		if claims.newScripts[script] || db.ExternalScriptSeen(site, option, host) {
 			return false
 		}
 		if baselined && report {
-			claims.newScripts = append(claims.newScripts, store.ExternalScript{Site: site, Option: option, Host: host})
+			if claims.newScripts == nil {
+				claims.newScripts = make(map[store.ExternalScript]bool)
+			}
+			claims.newScripts[script] = true
 			if len(claims.newScripts) == 1 {
 				onScanDelivery(ctx, nil, func() {
-					_ = db.MarkExternalScriptsSeen(claims.newScripts, time.Now())
+					_ = db.MarkExternalScriptsSeen(slices.Collect(maps.Keys(claims.newScripts)), time.Now())
 					claims.newScripts = nil
 				})
 			}
