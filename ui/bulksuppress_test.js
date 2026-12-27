@@ -6,10 +6,10 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { loadPage, templateBody, SHARED, settle, byText } = require('./pagekit.js');
 
-function finding(check, message, filePath) {
+function finding(check, message, filePath, extra) {
     return {
         key: check + ':' + message, severity: 'HIGH', check, message, file_path: filePath,
-        first_seen: '2026-09-22T10:00:00Z', last_seen: '2026-09-22T10:00:00Z'
+        first_seen: '2026-09-22T10:00:00Z', last_seen: '2026-09-22T10:00:00Z', ...extra
     };
 }
 
@@ -140,4 +140,39 @@ test('bulk suppression opens one confirmation and unlocks after cancellation', a
     reject(page.window.CSM.cancelError());
     await settle();
     assert.deepEqual(page.toasts, []);
+});
+
+// The server matches a finding about a process by its program alone. The path
+// in the message is text the account wrote, and a rule for it hides nothing.
+test('bulk suppress uses the program of a process finding and skips an unknown one', async () => {
+    const page = await findingsPage([
+        finding('suspicious_process', 'Suspicious cmdline pattern: /bin/bash -i', '', { program: '/usr/bin/bash' }),
+        finding('suspicious_process', 'Process running from suspicious path: /tmp/x', '', { program: '' })
+    ]);
+    selectAll(page);
+    clickSuppress(page);
+    await settle();
+    assert.match(page.confirmed, /every process/);
+    assert.match(page.confirmed, /1 selected finding\(s\)/);
+    const req = page.respond('/api/v1/suppressions', 200, { ok: true, id: 'r0' });
+    await settle();
+    assert.equal(req.body.path_pattern, '/usr/bin/bash');
+    assert.equal(page.pending('/api/v1/suppressions').length, 0);
+});
+
+test('the Suppress button offers the program of a process finding', async () => {
+    const page = await findingsPage([
+        finding('suspicious_process', 'Suspicious cmdline pattern: /bin/bash -i', '', { program: '/usr/bin/bash' }),
+        finding('suspicious_process', 'Process running from suspicious path: /tmp/x', '', { program: '' }),
+        finding('webshell', 'YARA rule match: /home/a/x.php', '')
+    ]);
+    const seen = Array.from(page.document.querySelectorAll('.suppress-btn')).map(btn => {
+        btn.click();
+        return [page.document.getElementById('suppress-finding-pattern').value,
+            page.document.getElementById('suppress-finding-program').textContent];
+    });
+    assert.deepEqual(seen.map(s => s[0]), ['/usr/bin/bash', '', '/home/a/x.php']);
+    assert.match(seen[0][1], /every process/);
+    assert.match(seen[1][1], /not known/);
+    assert.equal(seen[2][1], '');
 });

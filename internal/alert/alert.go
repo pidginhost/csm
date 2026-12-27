@@ -97,6 +97,12 @@ type Finding struct {
 	FilePath    string `json:"file_path,omitempty"`
 	ProcessInfo string `json:"process_info,omitempty"` // "pid=N cmd=name uid=N" from fanotify
 	PID         int    `json:"pid,omitempty"`          // structured PID for auto-response
+	// Program is the executable a process finding is about, as a path on this
+	// host. Suppression path rules match it, because the account that started
+	// the process wrote the command line quoted in Details. Empty when it is
+	// unknown or the path may name another file for the process. It takes no
+	// part in the finding's identity.
+	Program string `json:"program,omitempty"`
 
 	// Content fingerprint for re-verifiable content findings (PHP heuristics,
 	// signature, YARA). Set at emit time by content-family checks; empty for

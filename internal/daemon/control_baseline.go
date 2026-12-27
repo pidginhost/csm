@@ -54,6 +54,12 @@ func (c *ControlListener) handleBaseline(argsRaw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("hashing binary: %w", err)
 	}
+	// The scan takes minutes. Settings saved or reloaded during it are the ones
+	// to sign and keep live, and their writers hold this lock.
+	configMu := integrity.ConfigWriteMutex()
+	configMu.Lock()
+	defer configMu.Unlock()
+	cfg = c.d.currentCfg()
 	signed, err := integrity.SignConfigFilePreservingSnapshot(cfg.ConfigFile, cfg.ConfigDir, binaryHash)
 	if err != nil {
 		return nil, fmt.Errorf("saving integrity: %w", err)

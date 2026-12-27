@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestDecodeExecEvent(t *testing.T) {
@@ -21,7 +23,7 @@ func TestDecodeExecEvent(t *testing.T) {
 	buf.Write(append([]byte("pcurl"), bytes.Repeat([]byte{0}, 11)...))
 	path := append([]byte("/usr/bin/curl"), bytes.Repeat([]byte{0}, 256-13)...)
 	buf.Write(path)
-	for _, v := range []any{uint16(1), uint16(1), uint64(20), uint64(3), uint64(10), uint64(2)} {
+	for _, v := range []any{uint16(1), uint16(1), uint64(20), uint64(3), uint64(10), uint64(2), uint64(77), uint32(8<<20 | 0x123), uint32(0)} {
 		if err := binary.Write(&buf, binary.LittleEndian, v); err != nil {
 			t.Fatal(err)
 		}
@@ -33,6 +35,9 @@ func TestDecodeExecEvent(t *testing.T) {
 	}
 	if !got.JavaParent || !got.RootJVMStart || got.RootJVM != (javaImageID{20, 3}) || got.ParentJVM != (javaImageID{10, 2}) {
 		t.Fatalf("Java image identities wrong: %+v", got)
+	}
+	if got.ExeIno != 77 || got.ExeDev != unix.Mkdev(8, 0x123) {
+		t.Fatalf("executed file wrong: %+v", got)
 	}
 	if got.UID != 1000 || got.PID != 5555 || got.PPID != 4444 {
 		t.Fatalf("scalars wrong: %+v", got)

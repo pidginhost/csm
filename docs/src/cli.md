@@ -44,7 +44,7 @@ The daemon checks ModSecurity rule actions every five minutes using file content
 | `csm check` | Run all checks via the daemon, print findings to stdout, no alerts / auto-response |
 | `csm check-critical` | Test critical checks only (dry-run via daemon) |
 | `csm check-deep` | Test deep checks only (dry-run via daemon) |
-| `csm scan <user> [--alert]` | Scan a single account (capped quick scan). `--alert` sends alerts for the findings. |
+| `csm scan <user> [--alert]` | Scan a single account (capped quick scan). `--alert` sends alerts for the findings and exits with status 1 when any alert channel fails. Findings alone, or an alert held back by the hourly limit, do not change the exit status. |
 | `csm scan <user> --full [--wait] [--json] [--respect-ignores] [--quarantine]` | Uncapped deep scan of one account, routed through the daemon. Report-only by default. See [Full scans](#full-scans). |
 | `csm scan --all --full [--wait] [--json] [--respect-ignores]` | Server-wide uncapped full scan across every account. Quarantine per account after review (`--quarantine` is rejected with `--all`). |
 | `csm scan --status [id] [--json]` | List full-scan jobs, or show one job by id. |
@@ -128,7 +128,7 @@ On hosts without a panel, a `site_discovery_gap` finding does not change the exi
 | `csm systemd-roots --found-sites` | Print the grants for [sites found from the web server configuration](custom-account-roots.md#write-grant-for-a-found-site) instead, for a drop-in of their own. Names each site it leaves out. |
 | `csm privileges [--json] [--markdown]` | Print every operation that needs privilege beyond reading CSM's own files, with what it writes and the config key that stops it. See [Privileges](#privileges). |
 | `csm action show <id>` | Print, as JSON, what the admission ledger recorded for one automatic response. Asks the running daemon. See [Action show](#action-show). |
-| `csm actions [--since <when>] [--op <id>] [--limit N] [--json]` | Print what CSM did to this host: quarantines, cleans, process kills and firewall changes, with the digest before and after a file change. Reads the log directly, so it answers after a crash. See [action log](action-log.md). |
+| `csm actions [--since <when>] [--op <id>] [--limit N] [--json]` | Print what CSM did to this host: quarantines, cleans, process kills and firewall changes, with the digest before and after a file change. Shows the last 50, or with `--since` every one in that window; `--limit` sets another number. Reads the log directly, so it answers after a crash. See [action log](action-log.md). |
 | `csm selftest [--json]` | Scan a bundle of samples with known verdicts and report what the installed rules and the built-in PHP analysis catch, including the gaps the bundle records. Reads no account data. See [self-test](self-test.md). |
 | `csm doctor` | Sanity check of config, integrity, daemon, watchers and store. Add `--json` for machine-readable output. See [Doctor](#doctor). |
 | `csm validate` | Validate config (`--deep` for connectivity probes) |
@@ -927,6 +927,8 @@ csm firewall restart
 csm firewall rollback status|confirm|revert
 # ...
 ```
+
+`flush`, `restart`, `confirm` and `rollback status|confirm|revert` take no arguments. With `--help` they print their usage and change nothing. Any other argument is refused with exit status 1. To unblock one address, use `csm firewall remove <ip>`.
 
 `csm firewall apply-confirmed` and `csm firewall restart` refuse a pending CLI confirmation window and say whether waiting for its rollback still helps. `csm status` and `csm doctor` show the window.
 

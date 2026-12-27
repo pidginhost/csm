@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -185,5 +188,60 @@ func TestReadActionLogWaitsForRotationToFinish(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("reader did not resume after rotation")
+	}
+}
+
+// Runs the real command in a child process, because it exits on a bad flag.
+func TestActionsChild(t *testing.T) {
+	raw := os.Getenv("CSM_TEST_ACTIONS_ARGS")
+	if raw == "" {
+		t.Skip("runs only as a child process")
+	}
+	if err := json.Unmarshal([]byte(raw), &os.Args); err != nil {
+		t.Fatal(err)
+	}
+	runActions()
+	os.Exit(0)
+}
+
+// A window the operator names is shown whole; only a plain list is cut.
+func TestActionsSinceShowsTheWholeWindow(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "csm.yaml")
+	if err := os.WriteFile(cfg, []byte("hostname: h.example.test\nstate_path: "+dir+"\nalerts:\n  audit_log:\n    file:\n      path: "+filepath.Join(dir, "audit.jsonl")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	var recs []actionlog.Record
+	for i := 0; i < 60; i++ {
+		recs = append(recs, actionlog.Record{Op: "respond.quarantine_file", Timestamp: now.Add(time.Duration(i-60) * time.Minute), Target: fmt.Sprintf("/home/a/%d.php", i)})
+	}
+	writeActionLines(t, actionlog.DefaultPath(dir), recs...)
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"--since", "24h"}, 60},
+		{[]string{"--since", "24h", "--limit", "5"}, 5},
+		{[]string{"--limit", "5", "--since", "24h"}, 5},
+		{nil, 50},
+		{[]string{"--op", "respond.quarantine_file"}, 50},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			// csm actions has no --config flag; the first --op value carries it to
+			// the config resolver and the second one replaces the filter.
+			raw, _ := json.Marshal(append([]string{"csm", "actions", "--json", "--op", "--config=" + cfg, "--op", "respond.quarantine_file"}, tc.args...))
+			cmd := exec.Command(os.Args[0], "-test.run=^TestActionsChild$")
+			cmd.Env = append(os.Environ(), "CSM_TEST_ACTIONS_ARGS="+string(raw))
+			var out, errOut bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &errOut
+			var exitErr *exec.ExitError
+			if err := cmd.Run(); err != nil && !errors.As(err, &exitErr) {
+				t.Fatal(err)
+			}
+			if got := strings.Count(out.String(), "\n"); cmd.ProcessState.ExitCode() != 0 || got != tc.want {
+				t.Errorf("exit %d, %d records, stderr %q, want %d records", cmd.ProcessState.ExitCode(), got, errOut.String(), tc.want)
+			}
+		})
 	}
 }

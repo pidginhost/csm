@@ -1,9 +1,11 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -103,6 +105,116 @@ func foreignRootNote(pid int, path string) string {
 		note += fmt.Sprintf(", path under process root: /proc/%d/root%s", pid, path)
 	}
 	return note
+}
+
+// An account can put any file at any path in a mount namespace of its own, and
+// run that file from outside it as well. So a path selects a suppression rule
+// only once it is shown to name the same file on this host.
+
+// ExecProgram returns path, the name an exec event carries, when it names the
+// file the kernel ran, given by dev and ino, and "" otherwise. The name of a
+// script is not its program, so a script gives "".
+func ExecProgram(pid int, path string, dev, ino uint64) string {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return ""
+	}
+	if named, err := osFS.Stat(path); err == nil {
+		if id, _, ok := configuredIdentity(named); ok && id == (siteDirectoryID{dev, ino}) {
+			return path
+		}
+	}
+	// A CageFS copy is another file. The process can still prove it while it runs.
+	running, err := osFS.Stat(procExePath(pid))
+	if err != nil {
+		return ""
+	}
+	if id, _, ok := configuredIdentity(running); ok && id == (siteDirectoryID{dev, ino}) && isHostProgram(pid, running, path) {
+		return path
+	}
+	return ""
+}
+
+// linkedProgram returns the path in a /proc/PID/exe link when it names the
+// host's file, for suppression rules to match, and "" otherwise. The link is
+// relative to the mount namespace the file was run from, which need not be the
+// one of the process, and the kernel marks it once the file is deleted.
+func linkedProgram(pid int, link string) string {
+	if !filepath.IsAbs(link) || filepath.Clean(link) != link {
+		return ""
+	}
+	running, err := osFS.Stat(procExePath(pid))
+	if err != nil {
+		return ""
+	}
+	if st, ok := running.Sys().(*syscall.Stat_t); ok && st.Nlink == 0 {
+		// A name can end like the mark. Once the file has no name left, the
+		// kernel appends the mark, so an unchanged link ends in the real one.
+		if again, err := osFS.Readlink(procExePath(pid)); err != nil || again != link || !runsFromHostMount(pid) {
+			return ""
+		}
+		return strings.TrimSuffix(link, " (deleted)")
+	}
+	if isHostProgram(pid, running, link) {
+		return link
+	}
+	return ""
+}
+
+// isHostProgram reports whether the program pid runs is the host's file at
+// path, or root's unchanged copy of root's file, which is what CageFS runs.
+func isHostProgram(pid int, running os.FileInfo, path string) bool {
+	named, err := osFS.Stat(path)
+	if err != nil {
+		return false
+	}
+	if os.SameFile(running, named) {
+		return true
+	}
+	runningUID, _, ok := sensitiveFileOwnership(running)
+	namedUID, _, namedOK := sensitiveFileOwnership(named)
+	if !ok || !namedOK || runningUID != 0 || namedUID != 0 || !named.Mode().IsRegular() || running.Size() != named.Size() {
+		return false
+	}
+	a, err := osFS.Open(procExePath(pid))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = a.Close() }()
+	b, err := osFS.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = b.Close() }()
+	bufA, bufB := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		n, errA := io.ReadFull(a, bufA)
+		m, errB := io.ReadFull(b, bufB)
+		if !bytes.Equal(bufA[:n], bufB[:m]) {
+			return false
+		}
+		if errA != nil || errB != nil {
+			return errors.Is(errA, io.EOF) && errors.Is(errB, io.EOF) ||
+				errors.Is(errA, io.ErrUnexpectedEOF) && errors.Is(errB, io.ErrUnexpectedEOF)
+		}
+	}
+}
+
+// runsFromHostMount reports whether the program pid runs lies on a mount of the
+// host. The link is then the file's real path here, also after it is deleted.
+func runsFromHostMount(pid int) bool {
+	file, err := osFS.Open(procExePath(pid))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := osFS.ReadFile(fmt.Sprintf("/proc/self/fdinfo/%d", file.Fd()))
+	if err != nil {
+		return false
+	}
+	_, id, _ := strings.Cut(string(info), "mnt_id:")
+	id, _, _ = strings.Cut(strings.TrimSpace(id), "\n")
+	mounts, err := osFS.ReadFile("/proc/1/mountinfo")
+	return err == nil && id != "" && strings.Contains("\n"+string(mounts), "\n"+id+" ")
 }
 
 // EvaluateExec returns findings for a single execve event observed by the
@@ -239,6 +351,7 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 				Message:   fmt.Sprintf("Non-root process masquerading as kernel thread: [%s]", name),
 				Details:   fmt.Sprintf("PID: %s, UID: %d, exe: %s, cmdline: %s", pid, uidInt, exe, safeCmdStr),
 				PID:       pidInt,
+				Program:   linkedProgram(pidInt, exe),
 			})
 		}
 	}
@@ -324,6 +437,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 					Timestamp: time.Now(),
 					Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s", pid, uid, exe, safeCmdStr),
 					PID:       pidInt,
+					Program:   linkedProgram(pidInt, exe),
 				})
 			}
 		}
@@ -336,6 +450,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 				Timestamp: time.Now(),
 				Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s\nTakes its commands from %s", pid, uid, exe, safeCmdStr, peer),
 				PID:       pidInt,
+				Program:   linkedProgram(pidInt, exe),
 			})
 		} else if s := suspiciousCmdline(cmdStr); s != "" {
 			findings = append(findings, alert.Finding{
@@ -345,6 +460,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 				Timestamp: time.Now(),
 				Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s", pid, uid, exe, safeCmdStr),
 				PID:       pidInt,
+				Program:   linkedProgram(pidInt, exe),
 			})
 		}
 
@@ -358,6 +474,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 					Timestamp: time.Now(),
 					Details:   fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uid, safeCmdStr) + foreignRootNote(pidInt, exe),
 					PID:       pidInt,
+					Program:   linkedProgram(pidInt, exe),
 				})
 				break
 			}
@@ -489,6 +606,7 @@ func CheckPHPProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []
 			Message:  fmt.Sprintf("PHP executing from suspicious path: %s", sus),
 			Details:  fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uidText, safeCmdStr),
 			PID:      pidInt,
+			Program:  linkedProgram(pidInt, exe),
 			Process:  proc,
 		})
 	}

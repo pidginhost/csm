@@ -97,8 +97,8 @@ A valid ruleset whose rules are all disabled loads as an empty set, including on
 
 A suppression rule silences a known false positive. You can create one in four ways:
 
-- On the Findings page, click the suppress button on any finding. The path pattern is a glob. The dialog pre-fills the finding's own file with `[`, `]`, `*`, `?` and `\` escaped, so the rule matches that file only.
-- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file.
+- On the Findings page, click the suppress button on any finding. The path pattern is a glob. The dialog pre-fills the finding's own file with `[`, `]`, `*`, `?` and `\` escaped, so the rule matches that file only. For a finding about a process it pre-fills the running program instead, or nothing when the program is not known.
+- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file or program.
 - On the Rules page, manage suppression rules directly.
 - Through the API, call `POST /api/v1/suppressions`.
 
@@ -119,6 +119,20 @@ These points also hold:
 - IP action notifications are separate findings. Suppressing their check type mutes those notifications without stopping the action.
 
 These rules apply to startup, scheduled and real-time scans, control-socket runs with alerts enabled, and replay after restart.
+
+### Path patterns for process findings
+
+These findings describe a process: `suspicious_process`, `fake_kernel_thread`, `php_suspicious_execution`, `detached_web_process`, `detached_web_process_respawn`, `database_dump` and `exfiltration_paste_site`. For them the path pattern matches only the full path of the running program, the one `/proc/PID/exe` shows. It never matches a path in the command line, because the account that starts the process writes it.
+
+- A pattern for an interpreter such as `/usr/bin/bash` or `/usr/bin/python3` covers every process of that interpreter. A pattern for the script it runs does not apply.
+- The pattern applies only when the program is the file at that path on the host. A process that runs another file there, for example in a container, stays reported. A copy that CageFS keeps of a packaged program counts as the same file while it is up to date.
+- A program that only a jail or a container has stays reported, for example one in a CageFS `/tmp`.
+- A program that exits right after it starts keeps its rule. The exception is a CageFS copy, which matches only while it runs.
+- On Btrfs a path pattern applies only to findings of the periodic scan. The live exec monitor still reports the program each time it starts, and automatic response can stop it.
+- A program that was deleted or replaced while it runs keeps its rule outside jails and containers. Inside them it is reported until it restarts.
+- Path patterns do not apply to `kernel_mitigation`, `unexplained_root`, `af_alg_socket_use`, `java_spawned_shell`, `direct_smtp_egress` and `perf_php_processes`, which do not name a verified program path.
+
+After an upgrade from a version that also matched the command line, review saved path rules for these checks. A listed finding from before the upgrade returns until the next scan refreshes it.
 
 ### Muting email for a check
 

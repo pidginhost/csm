@@ -13,7 +13,6 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/bpf"
-	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	bpfprog "github.com/pidginhost/csm/internal/daemon/exec_bpfprog"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -122,7 +121,7 @@ func (e *execBPF) Run(ctx context.Context) {
 				if ev.PID != 0 {
 					pcEnr.Enqueue(req)
 				}
-				for _, f := range checks.EvaluateExec(ev.UID, ev.PID, ev.Comm, ev.Filename, ev.ParentComm) {
+				for _, f := range evaluateExecEvent(ev) {
 					attachProcessCtxToExecFinding(pcCache, &f, ev)
 					if !alert.TryEnqueue(e.alertCh, f) {
 						csmlog.Warn("exec bpf: alert channel full, dropping finding")

@@ -90,6 +90,17 @@ func accountFindingMatches(f alert.Finding, name string, prefixes []string) bool
 	return checks.MentionsAccountPath(f.Message, prefixes) || checks.MentionsAccountPath(f.Details, prefixes) || pathHasAnyPrefix(f.FilePath, prefixes)
 }
 
+// newestHistory returns the newest limit history rows match accepts, however
+// many other rows came after them, and whether older ones exist. The store caps
+// how much history it keeps, so the whole of it is searched.
+func (s *Server) newestHistory(limit int, match func(alert.Finding) bool) ([]alert.Finding, bool) {
+	rows := s.store.SearchHistorySince(time.Time{}, limit+1, match)
+	if len(rows) > limit {
+		return rows[:limit], true
+	}
+	return rows, false
+}
+
 func (s *Server) apiAccountDetail(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
 	if err := validateAccountName(name); err != nil {
@@ -154,7 +165,9 @@ func (s *Server) apiAccountDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Recent history for this account (last 100 matching entries)
-	allHistory, _ := s.store.ReadHistory(2000, 0)
+	matching, historyTruncated := s.newestHistory(100, func(f alert.Finding) bool {
+		return accountFindingMatches(f, name, homePrefixes)
+	})
 	type histEntry struct {
 		Severity  string    `json:"severity"`
 		Check     string    `json:"check"`
@@ -162,23 +175,19 @@ func (s *Server) apiAccountDetail(w http.ResponseWriter, r *http.Request) {
 		Timestamp time.Time `json:"timestamp"`
 	}
 	var history []histEntry
-	for _, f := range allHistory {
-		if len(history) >= 100 {
-			break
-		}
-		if accountFindingMatches(f, name, homePrefixes) {
-			history = append(history, histEntry{
-				Severity: f.Severity.String(), Check: f.Check, Message: f.Message,
-				Timestamp: f.Timestamp.UTC(),
-			})
-		}
+	for _, f := range matching {
+		history = append(history, histEntry{
+			Severity: f.Severity.String(), Check: f.Check, Message: f.Message,
+			Timestamp: f.Timestamp.UTC(),
+		})
 	}
 
 	writeJSON(w, map[string]interface{}{
-		"account":     name,
-		"findings":    accountFindings,
-		"quarantined": quarantined,
-		"history":     history,
-		"whm_url":     "https://" + s.cfg.Hostname + ":2087/scripts/domainsdata?user=" + name,
+		"account":           name,
+		"findings":          accountFindings,
+		"quarantined":       quarantined,
+		"history":           history,
+		"history_truncated": historyTruncated,
+		"whm_url":           "https://" + s.cfg.Hostname + ":2087/scripts/domainsdata?user=" + name,
 	})
 }

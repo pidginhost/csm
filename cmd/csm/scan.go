@@ -197,7 +197,9 @@ func runScanAccount() {
 	case f.full:
 		runScanFull(f)
 	default:
-		runScanLegacy(f)
+		if !runScanLegacy(f) {
+			os.Exit(1)
+		}
 	}
 }
 
@@ -651,7 +653,8 @@ func printJSONTo(w io.Writer, raw json.RawMessage) {
 }
 
 // runScanLegacy is the original in-process `csm scan <user> [--alert]` path.
-func runScanLegacy(f scanFlags) {
+// It reports false when a requested alert could not be sent.
+func runScanLegacy(f scanFlags) bool {
 	cfg := loadConfigLite()
 	doctorPlatformOverrides(cfg)
 	signatures.Init(cfg.Signatures.RulesDir, cfg.Signatures.DisabledRules...)
@@ -675,14 +678,16 @@ func runScanLegacy(f scanFlags) {
 
 	printLegacyScanFindings(os.Stdout, findings, coverage.Err())
 	if len(findings) == 0 {
-		return
+		return true
 	}
 
 	if f.sendAlert {
 		if err := alert.Dispatch(cfg, scanAlertFindings(findings)); err != nil {
 			fmt.Fprintf(os.Stderr, "Alert dispatch error: %v\n", err)
+			return false
 		}
 	}
+	return true
 }
 
 // scanAlertFindings leaves out performance warnings and the row about sites

@@ -23,6 +23,13 @@ func uidStringToUser(uid string) string {
 	return LookupUser(uint32(u64))
 }
 
+// programOf reads the program of a process for suppression rules to match.
+func programOf(pid string) string {
+	link, _ := osFS.Readlink(filepath.Join("/proc", pid, "exe"))
+	id, _ := strconv.Atoi(pid)
+	return linkedProgram(id, link)
+}
+
 // CheckDatabaseDumps detects mysqldump/pg_dump processes running under
 // non-root users - potential data exfiltration.
 func CheckDatabaseDumps(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
@@ -62,6 +69,7 @@ func CheckDatabaseDumps(ctx context.Context, _ *config.Config, _ *state.Store) [
 					Check:    "database_dump",
 					Message:  fmt.Sprintf("Database dump by non-root user: %s (%s)", user, tool),
 					Details:  fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uid, safeCmdStr),
+					Program:  programOf(pid),
 				})
 				break
 			}
@@ -117,6 +125,7 @@ func CheckOutboundPasteSites(ctx context.Context, cfg *config.Config, _ *state.S
 					Message:  fmt.Sprintf("Process connecting to paste/exfiltration site: %s (user: %s)", site, user),
 					Details:  fmt.Sprintf("PID: %s, cmdline: %s", pid, safeCmdStr),
 					TenantID: HostingAccountForUser(user),
+					Program:  programOf(pid),
 				})
 				break
 			}

@@ -32,3 +32,17 @@ test('account tabs move with the arrow keys and keep one tab stop', async () => 
     key(page, tabs[2], 'Home');
     assert.equal(page.document.activeElement, tabs[0]);
 });
+
+test('the history tab says when older entries exist', async () => {
+    const row = { severity: 'CRITICAL', check: 'webshell', message: 'Found it', timestamp: '2026-09-22T10:00:00Z' };
+    for (const truncated of [true, false]) {
+        const page = loadPage(templateBody('account'), SHARED.concat(['account.js']), { url: 'https://csm.example.test/account?name=alice' });
+        page.respond('/api/v1/account', 200, { findings: [], quarantined: [], history: [row], history_truncated: truncated });
+        await settle();
+        page.document.querySelector('#account-tabs [data-tab="history"]').click();
+        await settle();
+        const body = page.document.body.textContent;
+        assert.match(body, /Found it/);
+        assert.equal(/Only the newest 1 entries are listed/.test(body), truncated);
+    }
+});

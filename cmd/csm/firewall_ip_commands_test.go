@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/control"
@@ -397,6 +398,60 @@ func TestFirewallApplyConfirmedMinutes(t *testing.T) {
 			}
 			if sent != tc.want || (code == 0) != (tc.want > 0) || (tc.want == 0 && !strings.Contains(stderr, "1 to 60")) {
 				t.Errorf("sent %d minutes, exit %d, stdout %q, stderr %q", sent, code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// These commands act on the whole firewall. A word they do not take is a
+// request for something else, so none of it may reach the daemon.
+func TestFirewallCommandsWithoutArgumentsRefuseThem(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		exit  int
+		usage string // empty when the command runs
+	}{
+		{[]string{"flush", "--help"}, 0, "flush"},
+		{[]string{"flush", "--config", "unused.yaml", "-h"}, 0, "flush"},
+		{[]string{"flush", "192.0.2.10"}, 1, "flush"},
+		{[]string{"flush", "192.0.2.10", "--help"}, 1, "flush"},
+		{[]string{"flush", "--dry-run"}, 1, "flush"},
+		{[]string{"restart", "--help"}, 0, "restart"},
+		{[]string{"restart", "now"}, 1, "restart"},
+		{[]string{"confirm", "--help"}, 0, "confirm"},
+		{[]string{"confirm", "5"}, 1, "confirm"},
+		{[]string{"rollback", "status", "help"}, 0, "rollback status"},
+		{[]string{"rollback", "confirm", "--help"}, 0, "rollback confirm"},
+		{[]string{"rollback", "confirm", "5"}, 1, "rollback confirm"},
+		{[]string{"rollback", "revert", "--help"}, 0, "rollback revert"},
+		{[]string{"rollback", "revert", "now"}, 1, "rollback revert"},
+		{[]string{"flush"}, 0, ""},
+		{[]string{"flush", "--config", "unused.yaml"}, 0, ""},
+		{[]string{"restart", "--config=unused.yaml"}, 0, ""},
+		{[]string{"confirm"}, 0, ""},
+		{[]string{"rollback", "confirm"}, 0, ""},
+		{[]string{"rollback", "--config", "unused.yaml", "revert"}, 0, ""},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			var sent atomic.Int32
+			cleanup := fakeDaemon(t, func(control.Request) control.Response {
+				sent.Add(1)
+				return control.Response{OK: true, Result: json.RawMessage(`{"message":"done"}`)}
+			})
+			defer cleanup()
+			code, stdout, stderr := runCLIProcess(t, append([]string{"firewall"}, tc.args...)...)
+			wantSent, wantOut, wantErr := int32(1), "done\n", ""
+			if tc.usage != "" {
+				wantSent, wantOut = 0, "Usage: csm firewall "+tc.usage+"\n"
+				if tc.exit != 0 {
+					wantOut, wantErr = "", wantOut
+				}
+			}
+			if got := sent.Load(); got != wantSent {
+				t.Errorf("sent %d requests to the daemon, want %d", got, wantSent)
+			}
+			if code != tc.exit || stdout != wantOut || !strings.HasSuffix(stderr, wantErr) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %d, %q, %q", code, stdout, stderr, tc.exit, wantOut, wantErr)
 			}
 		})
 	}

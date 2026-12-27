@@ -1981,10 +1981,6 @@ func (s *Store) IsSuppressed(f alert.Finding, rules []SuppressionRule) bool {
 		if rule.PathPattern == "" {
 			return true
 		}
-		// Java evidence quotes process arguments, which can name any path.
-		if f.Check == "java_spawned_shell" {
-			continue
-		}
 		// This row stands for several sites. A rule for one of the sites it
 		// lists must not hide the others.
 		if f.Check == "site_dropped" && f.FilePath == "" {
@@ -1999,7 +1995,36 @@ func (s *Store) IsSuppressed(f alert.Finding, rules []SuppressionRule) bool {
 	return false
 }
 
+// processTextChecks names the checks that report a process with a command line
+// or command name in their text. The account that started the process wrote it,
+// so a path rule matches the program alone.
+var processTextChecks = map[string]bool{
+	"af_alg_socket_use":            true,
+	"database_dump":                true,
+	"detached_web_process":         true,
+	"detached_web_process_respawn": true,
+	"direct_smtp_egress":           true,
+	"exfiltration_paste_site":      true,
+	"fake_kernel_thread":           true,
+	"java_spawned_shell":           true,
+	"kernel_mitigation":            true,
+	"perf_php_processes":           true,
+	"php_suspicious_execution":     true,
+	"suspicious_process":           true,
+	"unexplained_root":             true,
+}
+
+// ProgramOnly reports whether a path rule for check matches Finding.Program
+// and nothing else.
+func ProgramOnly(check string) bool { return processTextChecks[check] }
+
 func suppressionPathCandidates(f alert.Finding) []string {
+	if processTextChecks[f.Check] {
+		if f.Program == "" {
+			return nil
+		}
+		return []string{f.Program}
+	}
 	if f.FilePath != "" {
 		return []string{f.FilePath}
 	}

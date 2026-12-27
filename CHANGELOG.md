@@ -78,6 +78,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Hosting accounts can no longer get each other's mail frozen when sites send it by SMTP to `localhost`. PHP relay alerts for such mail continue.
 - After a restart, CSM now reports a mailbox abused from several cloud addresses even when it sent more mail from one address in another hour.
 - When a mailbox is abused from cloud servers, a restart no longer blocks an address that only sent mail after the attack.
+- A solved challenge can no longer be sent again to pass a later one; a challenge page left open for hours needs a reload.
+- Suppression rules with a path now match process findings only when the server's own program at that path runs; review rules that name a script or argument.
 
 ### Changed
 
@@ -316,6 +318,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM no longer reports or removes an `.htaccess` error page that points to one of the account's own domains.
 - The WP-Cron fix now works on sites that already set `DISABLE_WP_CRON` to false, and CSM reports earlier fixes that had no effect.
 - `csm antispam learn --status` now shows a request that failed as failed, instead of listing it as unfinished forever.
+- Settings saved or reloaded while `csm baseline` runs now stay in effect after it finishes.
+- History and the last automation action in status now include automatic quarantines, process kills and database cleanups; fixes applied at startup are always reported.
+- `csm firewall flush`, `restart`, `confirm` and `rollback` now show their usage for `--help` and refuse other arguments instead of running anyway.
+- `csm actions --since` now shows every recorded action in the window instead of only the last 50.
+- The account page and the finding panel now find older history entries on busy servers, and say when more exist than they list.
+- `csm scan --alert` now exits with status 1 when sending an alert fails, so scripts and cron jobs notice.
+- Suppressing a process finding in the Web UI now offers the program that runs and says when the rule covers every script of an interpreter.
 
 ## [4.24.0] - 2026-12-26
 

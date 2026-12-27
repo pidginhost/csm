@@ -105,6 +105,14 @@ test('the finding detail asks for the finding by key and says history is per che
     assert.match(body, /Recent webshell findings in history: 2/);
 });
 
+test('the finding detail says when more history exists', async () => {
+    const page = await findingsPage([finding('webshell', 'shell')]);
+    page.document.querySelector('.finding-row').cells[3].click();
+    page.respond('/api/v1/finding-detail', 200, { actions: [], related: [{ check: 'webshell', message: 'shell' }], related_truncated: true });
+    await settle();
+    assert.match(page.window.CSM.detailPanel.element().textContent, /Recent webshell findings in history: 1 or more/);
+});
+
 test('a detail with no actions says the history is per check', async () => {
     const page = await findingsPage([finding('webshell', 'shell')]);
     page.document.querySelector('.finding-row').cells[3].click();

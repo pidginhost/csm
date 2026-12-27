@@ -105,6 +105,7 @@ func (m *detachedRespawnMemory) noteStop(f alert.Finding, uid string) (alert.Fin
 		Details: "CSM stopped a shell a web request left running, and another one appeared. Something keeps starting it, most likely a PHP file that requests still run; the PHP handler socket below names the site.\n" +
 			respawnScan(f.TenantID) + "\nLatest occurrence:\n" + f.Details,
 		TenantID:  f.TenantID,
+		Program:   f.Program,
 		Timestamp: now,
 	}, true
 }

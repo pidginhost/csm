@@ -263,6 +263,9 @@ type enrichedFinding struct {
 	HasVerify     bool      `json:"has_verify"`
 	FixDesc       string    `json:"fix_desc,omitempty"`
 	ContentSHA256 string    `json:"content_sha256,omitempty"`
+	// Program is what a suppression path rule for a finding about a process
+	// matches: "" when no path rule can, nil for every other finding.
+	Program *string `json:"program,omitempty"`
 	// BlockIP is the attacker address an operator may block from this
 	// finding; empty for checks that do not report one.
 	BlockIP string `json:"block_ip,omitempty"`
@@ -337,8 +340,13 @@ func (s *Server) apiFindingsEnriched(w http.ResponseWriter, r *http.Request) {
 			firstSeen = entry.FirstSeen
 			lastSeen = entry.LastSeen
 		}
+		var program *string
+		if state.ProgramOnly(f.Check) {
+			program = &f.Program
+		}
 		items = append(items, enrichedFinding{
 			Key:           f.Key(),
+			Program:       program,
 			Severity:      severityLabel(f.Severity),
 			Check:         f.Check,
 			Message:       f.Message,
@@ -434,7 +442,11 @@ func enrichedFindingsVersion(items []enrichedFinding) string {
 		if f.Check == "ip_reputation" {
 			id = f.Check + ":" + f.Message
 		}
-		ids = append(ids, id+"|"+f.Severity+"|"+f.ContentSHA256)
+		id += "|" + f.Severity + "|" + f.ContentSHA256
+		if f.Program != nil {
+			id += "|" + *f.Program
+		}
+		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	h := sha256.New()
@@ -2103,7 +2115,7 @@ func (s *Server) apiFindingDetail(w http.ResponseWriter, r *http.Request) {
 	actions := s.searchAuditEntries(check, 20)
 
 	// Search history for related findings (same check type, last 50)
-	allHistory, _ := s.store.ReadHistory(2000, 0)
+	matching, relatedTruncated := s.newestHistory(50, func(f alert.Finding) bool { return f.Check == check })
 	type histEntry struct {
 		Severity  string    `json:"severity"`
 		Check     string    `json:"check"`
@@ -2111,25 +2123,21 @@ func (s *Server) apiFindingDetail(w http.ResponseWriter, r *http.Request) {
 		Timestamp time.Time `json:"timestamp"`
 	}
 	var related []histEntry
-	for _, f := range allHistory {
-		if len(related) >= 50 {
-			break
-		}
-		if f.Check == check {
-			related = append(related, histEntry{
-				Severity:  f.Severity.String(),
-				Check:     f.Check,
-				Message:   f.Message,
-				Timestamp: f.Timestamp.UTC(),
-			})
-		}
+	for _, f := range matching {
+		related = append(related, histEntry{
+			Severity:  f.Severity.String(),
+			Check:     f.Check,
+			Message:   f.Message,
+			Timestamp: f.Timestamp.UTC(),
+		})
 	}
 
 	detail := map[string]interface{}{
-		"check":   check,
-		"message": message,
-		"actions": actions,
-		"related": related,
+		"check":             check,
+		"message":           message,
+		"actions":           actions,
+		"related":           related,
+		"related_truncated": relatedTruncated,
 	}
 	if !firstSeen.IsZero() {
 		detail["first_seen"] = firstSeen

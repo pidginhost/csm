@@ -39,6 +39,9 @@ type ExecExecEvent struct {
 		LeaderStart uint64
 		ExecId      uint64
 	}
+	ExeIno   uint64
+	ExeDev   uint32
+	Reserved uint32
 }
 
 // Names of all BPF objects in the ELF.

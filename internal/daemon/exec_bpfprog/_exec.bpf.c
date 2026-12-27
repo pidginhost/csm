@@ -27,6 +27,9 @@ struct exec_event {
     __u16 root_jvm_start;
     struct java_image root_jvm;
     struct java_image parent_jvm;
+    __u64 exe_ino;
+    __u32 exe_dev; // the kernel's own encoding
+    __u32 reserved;
 };
 
 struct {
@@ -88,6 +91,9 @@ int csm_on_exec(struct trace_event_raw_sched_process_exec *ctx) {
     e->root_jvm_start = root_jvm;
     e->root_jvm = root_jvm ? java_image_id(task) : (struct java_image){};
     e->parent_jvm = java_parent ? java_image_id(parent) : (struct java_image){};
+    e->exe_ino = BPF_CORE_READ(task, mm, exe_file, f_inode, i_ino);
+    e->exe_dev = BPF_CORE_READ(task, mm, exe_file, f_inode, i_sb, s_dev);
+    e->reserved = 0;
 
     bpf_get_current_comm(&e->comm, sizeof(e->comm));
 

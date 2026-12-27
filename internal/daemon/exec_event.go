@@ -3,6 +3,8 @@ package daemon
 import (
 	"encoding/binary"
 	"errors"
+
+	"golang.org/x/sys/unix"
 )
 
 type javaImageID struct {
@@ -20,11 +22,14 @@ type ExecEvent struct {
 	Filename                 string
 	JavaParent, RootJVMStart bool
 	RootJVM, ParentJVM       javaImageID
+	// ExeDev and ExeIno name the file the kernel ran as stat does. For a
+	// script that is its interpreter.
+	ExeDev, ExeIno uint64
 	// JVMAtExec names the confirmed parent when this event enters the Java queue.
 	JVMAtExec string
 }
 
-const execEventSize = 4 + 4 + 4 + 16 + 16 + 256 + 4 + 2*16
+const execEventSize = 4 + 4 + 4 + 16 + 16 + 256 + 4 + 2*16 + 16
 
 func decodeExecEvent(b []byte) (ExecEvent, error) {
 	if len(b) < execEventSize {
@@ -42,6 +47,9 @@ func decodeExecEvent(b []byte) (ExecEvent, error) {
 	ev.RootJVMStart = binary.LittleEndian.Uint16(b[302:304]) != 0
 	ev.RootJVM = decodeJavaImageID(b[304:320])
 	ev.ParentJVM = decodeJavaImageID(b[320:336])
+	ev.ExeIno = binary.LittleEndian.Uint64(b[336:344])
+	dev := binary.LittleEndian.Uint32(b[344:348])
+	ev.ExeDev = unix.Mkdev(dev>>20, dev&(1<<20-1))
 	return ev, nil
 }
 

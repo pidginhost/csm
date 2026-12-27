@@ -14,7 +14,7 @@ A challenge page makes the browser of a suspicious IP solve a JavaScript proof-o
 
 - The difficulty is SHA-256 based and configurable in levels 1-5. The default is 2, and 0 also means 2.
 - The computation runs on the client, so it puts no load on the server.
-- HMAC token verification prevents replay attacks.
+- HMAC token verification prevents replay attacks. A page's token works once, for at least two and at most four hours, and never after a daemon restart. A page left open longer needs a reload.
 - Nonces add anti-replay protection.
 - The page is user-friendly: a progress bar and instant feedback.
 - It filters bots: clients that do not run JavaScript never pass. Headless browsers and scripts written for the puzzle can solve it, and a higher difficulty costs real visitors more time than such clients.

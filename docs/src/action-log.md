@@ -9,8 +9,9 @@ The [audit log](audit-log.md) records what CSM found. The action log records wha
 ## Reading the log
 
 ```bash
-csm actions                      # recent actions, one line each
-csm actions --since 24h          # RFC 3339 timestamp or a duration
+csm actions                      # the last 50 actions, one line each
+csm actions --since 24h          # every action since an RFC 3339 timestamp or for a duration
+csm actions --limit 200          # another number of actions, with or without --since
 csm actions --op respond.block_ip
 csm actions --json               # the raw records
 csm action show <action_id>      # one admission response and its attempts

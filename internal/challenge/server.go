@@ -33,8 +33,10 @@ import (
 type Server struct {
 	cfg    *config.Config
 	secret []byte
-	ipList *IPList
-	srv    *http.Server
+	// started anchors the token epochs on the monotonic clock.
+	started time.Time
+	ipList  *IPList
+	srv     *http.Server
 	// trusted is the one trusted proxy list: web_server.trusted_proxies and
 	// challenge.trusted_proxies together.
 	trusted clientaddr.Trusted
@@ -82,6 +84,10 @@ const (
 	verifyCookieTTL = 4 * time.Hour
 	// maxChallengeBody fits the form posts, CAPTCHA token included.
 	maxChallengeBody = 64 << 10
+	// tokenEpoch dates a page token. It is accepted in its own epoch and the
+	// next, so it lapses before spentNonceMemory forgets that it was used.
+	tokenEpoch       = 2 * time.Hour
+	spentNonceMemory = 2 * tokenEpoch
 )
 
 // New creates a challenge server.
@@ -91,10 +97,18 @@ func New(cfg *config.Config, ipList *IPList) *Server {
 		secret = make([]byte, 32)
 		_, _ = rand.Read(secret)
 	}
+	// Spent nonces are kept in memory only, so a token must not outlive the
+	// process that remembers it.
+	process := make([]byte, 32)
+	_, _ = rand.Read(process)
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(process)
+	secret = mac.Sum(nil)
 
 	s := &Server{
 		cfg:           cfg,
 		secret:        secret,
+		started:       time.Now(),
 		ipList:        ipList,
 		trusted:       config.TrustedProxies(cfg),
 		verified:      make(map[string]time.Time),
@@ -394,8 +408,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	solution := r.FormValue("solution")
 
 	// Verify HMAC token
-	expected := s.makeToken(ip, nonce)
-	if token != expected {
+	if !s.validToken(ip, nonce, token) {
 		http.Error(w, "Invalid token", http.StatusForbidden)
 		return
 	}
@@ -448,7 +461,7 @@ func (s *Server) handleCaptchaVerify(w http.ResponseWriter, r *http.Request) {
 	// Bind the CAPTCHA submission to the page token before asking the
 	// provider. The nonce is spent only after the provider accepts, so a
 	// rejected widget token can be retried from the same page.
-	if expected := s.makeToken(ip, nonce); token != expected {
+	if !s.validToken(ip, nonce, token) {
 		http.Error(w, "Invalid token", http.StatusForbidden)
 		return
 	}
@@ -661,9 +674,21 @@ func (s *Server) captchaNoscriptHTML(token, nonce string) string {
 }
 
 func (s *Server) makeToken(ip, nonce string) string {
+	return s.epochToken(ip, nonce, s.epoch())
+}
+
+func (s *Server) epoch() int64 { return int64(time.Since(s.started) / tokenEpoch) }
+
+func (s *Server) epochToken(ip, nonce string, epoch int64) string {
 	mac := hmac.New(sha256.New, s.secret)
-	mac.Write([]byte(ip + ":" + nonce))
+	fmt.Fprintf(mac, "%d:%s:%s", epoch, ip, nonce)
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) validToken(ip, nonce, token string) bool {
+	epoch := s.epoch()
+	return hmac.Equal([]byte(token), []byte(s.epochToken(ip, nonce, epoch))) ||
+		hmac.Equal([]byte(token), []byte(s.epochToken(ip, nonce, epoch-1)))
 }
 
 // bypassByVerifyCookie returns true when the visitor presents a valid
@@ -691,7 +716,7 @@ func (s *Server) CleanExpired() {
 	now := time.Now()
 
 	s.verifiedMu.Lock()
-	verifiedCutoff := now.Add(-4 * time.Hour)
+	verifiedCutoff := now.Add(-spentNonceMemory)
 	for k, t := range s.verified {
 		if t.Before(verifiedCutoff) {
 			delete(s.verified, k)

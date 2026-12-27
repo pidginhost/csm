@@ -275,8 +275,11 @@ GET  /api/v1/findings/enriched   Enriched findings with GeoIP, accounts, fix inf
                                  the severity counts cover all.
                                  ?fields=version returns only {version, total}, for change polling.
                                  block_ip is set only for checks that report an attacker address,
-                                 the same evidence auto-block acts on
-GET  /api/v1/finding-detail      Finding detail with action history (?check=&message=)
+                                 the same evidence auto-block acts on.
+                                 program is set only for findings about a process and is what a
+                                 suppression path pattern matches; empty when no pattern can match
+GET  /api/v1/finding-detail      Finding detail with action history (?check=&message=). related holds the
+                                 newest 50 history entries of the check; related_truncated marks older ones
 GET  /api/v1/history             Paginated history (?limit=&offset=&from=&to=&severity=&search=&checks=&scope=).
                                  checks is a comma-separated list of check names to include.
                                  scope=email limits results to the /api/v1/email/checks list when checks is absent.
@@ -291,7 +294,8 @@ GET  /api/v1/db-object-backups   db_object_backups bucket (MySQL trigger/event/p
 GET  /api/v1/db-object-backup-preview Preview captured CREATE SQL (?key=)
 GET  /api/v1/blocked-ips         Blocked IPs with reason and expiry
 GET  /api/v1/accounts            Accounts a server-wide scan covers
-GET  /api/v1/account             Per-account findings, quarantine, history (?name=)
+GET  /api/v1/account             Per-account findings, quarantine, history (?name=). history holds the
+                                 account's newest 100 entries; history_truncated marks older ones
 GET  /api/v1/audit               Newest 200 UI audit log entries, also across a log rotation; truncated marks older ones. Each entry names the credential that acted (actor) and whether it came as an API token or a browser login (via)
 GET  /api/v1/export              Export state (suppressions, whitelist)
 GET  /api/v1/incident            Incident timeline (?ip=&account=&hours=)
@@ -1823,6 +1827,7 @@ When the stored rules cannot be read, `GET /api/v1/suppressions` and `GET /api/v
 `POST /api/v1/suppressions` takes `{"check", "path_pattern", "reason"}`.
 
 - The path pattern is a glob and must be valid. A path pattern for `java_spawned_shell` returns 400. Dismiss its account finding by key to silence a build shell.
+- For findings about a process the pattern matches only the running program. See [Path patterns for process findings](signatures.md#path-patterns-for-process-findings).
 - A rule that covers every path of a check hides all its findings and stops their remediation. Such a rule needs `"all_paths": true` and no `path_pattern`. An empty pattern without it returns 400.
 - `check` must be a check name, not a pattern: letters, digits, `_`, `.`, `:` and `-`.
 - A name that is neither a known check nor the check of a current finding is saved. The response then carries a `warning` that says the rule matches nothing yet.
