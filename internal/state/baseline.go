@@ -43,6 +43,7 @@ var baselineRules = []baselineRule{
 	{key: "_shadow_mtime", action: baselineRecord, reason: "reference for password changes"},
 	{key: "_shadow_hash", action: baselineRecord, reason: "reference for password changes"},
 	{key: "_shadow_user:", action: baselineRecord, listedBy: "_shadow_hash", reason: "reference that names the changed accounts"},
+	{key: "_shadow_events", action: baselineRecord, reason: "log lines that already explained a password change"},
 	{key: "_ssh_root_keys_hash", action: baselineRecord, reason: "reference for root SSH keys"},
 	{key: "_ssh_user_keys_complete", action: baselineRecord, reason: "marks a complete inventory of account SSH keys"},
 	{key: "_ssh_user_keys:", action: baselineRecord, listedBy: "_ssh_user_keys_complete", reason: "reference for account SSH keys"},
