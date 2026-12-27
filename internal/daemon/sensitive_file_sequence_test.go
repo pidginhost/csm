@@ -232,7 +232,7 @@ func TestSensitiveFileRenameRestoredBytesDoNotHideEarlierVersion(t *testing.T) {
 func TestSensitiveFileRenameAfterFailedAttempt(t *testing.T) {
 	h := newRenameFixture(t, "passwd")
 	old, temp := h.id(h.path("passwd")), h.id(h.write("temp", "not installed"))
-	h.receive(SensitiveFileEvent{PID: otherPID, Dev: old.Dev, Ino: temp.Ino, Replaced: old.Ino})
+	h.receive(SensitiveFileEvent{PID: otherPID, Root: true, Dev: old.Dev, Ino: temp.Ino, Replaced: old.Ino})
 	h.flush()
 	h.refresh("passwd")
 	h.expect("a failed attempt left the original file in place")
@@ -269,7 +269,7 @@ func TestSensitiveFileRenameChecksCapturedParent(t *testing.T) {
 	old := processStartedAt
 	t.Cleanup(func() { processStartedAt = old })
 	processStartedAt = func(int) (time.Time, bool) { return rootProcessClock.StartTimeFromBootNS(fakeStart) }
-	ev := SensitiveFileEvent{PID: 100, Start: fakeStart}
+	ev := SensitiveFileEvent{PID: 100, Root: true, Start: fakeStart}
 	for _, start := range []uint64{0, fakeStart * 2, fakeStart} {
 		ev.Ancestors[0] = sensitiveAncestor{PID: 90, Start: start, Root: true}
 		if got := ev.provenance(); (got == panelToolAncestryReason) != (start == fakeStart) {
@@ -283,7 +283,7 @@ func TestSensitiveFileRenameRequiresSelfStart(t *testing.T) {
 	t.Cleanup(func() { processStartedAt = old })
 	processStartedAt = func(int) (time.Time, bool) { return rootProcessClock.StartTimeFromBootNS(2 * fakeStart) }
 	for _, start := range []uint64{0, fakeStart} {
-		ev := SensitiveFileEvent{PID: otherPID, Start: fakeStart}
+		ev := SensitiveFileEvent{PID: otherPID, Root: true, Start: fakeStart}
 		ev.Ancestors[0] = sensitiveAncestor{PID: ownPID, Start: start, Root: true}
 		if ev.fromCSM() {
 			t.Errorf("credited a different process to CSM with start %d", start)
@@ -340,7 +340,7 @@ func TestSensitiveFileRenameKeepsMetadataEvidence(t *testing.T) {
 func TestSensitiveFileRenameSuccessAfterFailedAttempt(t *testing.T) {
 	h := newRenameFixture(t, "passwd")
 	old, temp := h.id(h.path("passwd")), h.id(h.write("temp", "not installed"))
-	h.receive(SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: temp.Ino, Replaced: old.Ino})
+	h.receive(SensitiveFileEvent{PID: panelPID, Root: true, Dev: old.Dev, Ino: temp.Ino, Replaced: old.Ino})
 	h.receive(h.replace("passwd", "changed", 1001, otherPID))
 	h.flush()
 	h.refresh("passwd")
@@ -383,7 +383,7 @@ func TestSensitiveFileRenameRestoresReusedWatch(t *testing.T) {
 	old := sensitiveWatches
 	t.Cleanup(func() { sensitiveWatches = old })
 	sensitiveWatches = func(*bpfprog.SensitiveFileObjects) sensitiveWatchMap { return watches }
-	h.receive(ev, SensitiveFileEvent{PID: otherPID, Dev: first.Dev, Ino: first.Ino, Replaced: second.Ino})
+	h.receive(ev, SensitiveFileEvent{PID: otherPID, Root: true, Dev: first.Dev, Ino: first.Ino, Replaced: second.Ino})
 	if len(watches) != 2 || watches[reused] != dir || watches[bpfprog.SensitiveFileFileid{Dev: ev.Dev, Ino: ev.Ino}] != dir {
 		t.Fatalf("lost an active watch: %v", watches)
 	}

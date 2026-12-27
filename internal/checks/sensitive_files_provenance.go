@@ -66,9 +66,9 @@ var packageTransactionFiles = kmodPkgTransactionFiles
 
 // SwapPackageEvidenceForTest hides the package activity of the test host and
 // returns a function that restores it.
-func SwapPackageEvidenceForTest() func() {
+func SwapPackageEvidenceForTest(newLogs ...string) func() {
 	logs, files := pkgManagerLogs, packageTransactionFiles
-	pkgManagerLogs, packageTransactionFiles = nil, nil
+	pkgManagerLogs, packageTransactionFiles = newLogs, nil
 	return func() { pkgManagerLogs, packageTransactionFiles = logs, files }
 }
 
@@ -245,6 +245,13 @@ func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, 
 	if sensitiveContentVetoes(class, content) {
 		return f
 	}
+	// Ask also when other evidence decides now: a chain that broke meanwhile
+	// must not count again once that evidence is gone.
+	if w.pid != 0 && AncestryProvenance != nil {
+		if current, vanished := AncestryProvenance(w.pid); current != "" || !vanished {
+			w.ancestry = current
+		}
+	}
 	var reason string
 	switch {
 	case pkgManagerWindow(now, pkgWindowDefault):
@@ -252,11 +259,6 @@ func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, 
 	case class == "systemd" && (w.pid == 0 || w.comm == "snapd") && snapUnit(f.FilePath) && transactionNearChange(f.FilePath, snapTransactionFiles):
 		reason = "snap refresh near the unit change"
 	case w.pid != 0:
-		if AncestryProvenance != nil {
-			if current, vanished := AncestryProvenance(w.pid); current != "" || !vanished {
-				w.ancestry = current
-			}
-		}
 		reason = w.ancestry
 	case f.FilePath != "" && slices.Contains(packageRunVouches, class) && transactionNearChange(f.FilePath, packageTransactionFiles):
 		reason = "package transaction ran when the file changed"

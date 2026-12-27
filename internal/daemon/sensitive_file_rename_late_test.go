@@ -229,7 +229,7 @@ func TestSensitiveRenameFailedAttemptKeepsPeerHistory(t *testing.T) {
 	x, y := h.id(a), h.id(b)
 	// The attempted move from group to passwd fails. Group is then
 	// replaced while the directory is missing from the inventory.
-	h.receive(SensitiveFileEvent{PID: panelPID, Dev: x.Dev, Ino: y.Ino, Replaced: x.Ino})
+	h.receive(SensitiveFileEvent{PID: panelPID, Root: true, Dev: x.Dev, Ino: y.Ino, Replaced: x.Ino})
 	last := h.replace("group", "changed", 1001, otherPID)
 	next, present := h.s.watchTargets(nil, false)
 	h.s.publishWatchset(next, h.s.refreshDigests(present, true))

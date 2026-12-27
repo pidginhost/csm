@@ -82,8 +82,8 @@ func TestSensitiveRenameExchangeBeforeLanding(t *testing.T) {
 			a, b := h.path("passwd"), h.write("group", "different")
 			h.s.digests, _ = checks.NextSensitiveDigests(nil, []string{a, b})
 			x, y := h.id(a), h.id(b)
-			h.receive(SensitiveFileEvent{UID: tc.uid, PID: tc.pid, Dev: x.Dev, Ino: x.Ino, Replaced: y.Ino},
-				SensitiveFileEvent{UID: tc.uid, PID: tc.pid, Dev: y.Dev, Ino: y.Ino, Replaced: x.Ino})
+			h.receive(SensitiveFileEvent{UID: tc.uid, Root: tc.uid == 0, PID: tc.pid, Dev: x.Dev, Ino: x.Ino, Replaced: y.Ino},
+				SensitiveFileEvent{UID: tc.uid, Root: tc.uid == 0, PID: tc.pid, Dev: y.Dev, Ino: y.Ino, Replaced: x.Ino})
 			for _, pair := range [][2]string{{a, a + ".tmp"}, {b, a}, {a + ".tmp", b}} {
 				if err := os.Rename(pair[0], pair[1]); err != nil {
 					t.Fatal(err)

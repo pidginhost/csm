@@ -229,3 +229,34 @@ func TestSensitiveFileBPFRefreshBetweenFlushes(t *testing.T) {
 		t.Fatal("refresh did not adopt the delivered write")
 	}
 }
+
+// A write that adds nothing to the last finding can still show that the writer
+// is no longer below the panel.
+func TestSensitiveFileBPFRepeatDropsBrokenAncestry(t *testing.T) {
+	s, ev, alerts, _ := sensitiveBurstFixture(t, 8)
+	ev = located(s, ev)
+	old := checks.AncestryProvenance
+	t.Cleanup(func() { checks.AncestryProvenance = old })
+	write := func(last checks.SensitiveWrite, reason string, vanished bool) checks.SensitiveWrite {
+		checks.AncestryProvenance = func(uint32) (string, bool) { return reason, vanished }
+		return s.reportWrite(ev, last, false)
+	}
+	transactions := filepath.Join(t.TempDir(), "dnf.log")
+	if err := os.WriteFile(transactions, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restore := checks.SwapPackageEvidenceForTest(transactions)
+	sent := write(write(checks.SensitiveWrite{}, panelToolAncestryReason, false), panelToolAncestryReason, false)
+	broken := write(sent, "", false)
+	if len(alerts) != 1 || sent.Severity != alert.Warning || !broken.Timestamp.Equal(sent.Timestamp) {
+		t.Fatalf("%d findings, want one warning: %+v, then %+v", len(alerts), sent.Finding, broken.Finding)
+	}
+	restore()
+	t.Cleanup(checks.SwapPackageEvidenceForTest())
+	if got := write(sent, "", true).Severity; got != alert.Warning {
+		t.Errorf("proven writer after exit = %v, want Warning", got)
+	}
+	if got := write(broken, "", true).Severity; got != alert.High {
+		t.Errorf("broken chain after exit = %v, want High", got)
+	}
+}

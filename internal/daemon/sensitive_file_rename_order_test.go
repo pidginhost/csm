@@ -45,8 +45,8 @@ func TestSensitiveRenameEarlyExchangeWithUnwatchedFile(t *testing.T) {
 			old, next := h.id(path), h.id(other)
 			// In the same directory the first hook also watches the other
 			// inode, so the kernel reports the reverse direction as well.
-			h.receive(SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino},
-				SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino})
+			h.receive(SensitiveFileEvent{PID: panelPID, Root: true, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino},
+				SensitiveFileEvent{PID: panelPID, Root: true, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino})
 			for _, pair := range [][2]string{{path, path + ".tmp"}, {other, path}, {path + ".tmp", other}} {
 				if err := os.Rename(pair[0], pair[1]); err != nil {
 					t.Fatal(err)
@@ -215,9 +215,9 @@ func TestSensitiveRenameLateReplacementAfterExchange(t *testing.T) {
 	if err := os.Rename(other, path); err != nil {
 		t.Fatal(err)
 	}
-	h.receive(SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino},
-		SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino},
-		third, SensitiveFileEvent{PID: otherPID, Dev: old.Dev, Ino: old.Ino, Replaced: third.Ino})
+	h.receive(SensitiveFileEvent{PID: panelPID, Root: true, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino},
+		SensitiveFileEvent{PID: panelPID, Root: true, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino},
+		third, SensitiveFileEvent{PID: otherPID, Root: true, Dev: old.Dev, Ino: old.Ino, Replaced: third.Ino})
 	h.refresh("passwd")
 	h.expect("after the refresh", "passwd HIGH other")
 	if len(h.s.paths) != 1 || h.s.paths[old] != path {
@@ -237,8 +237,8 @@ func TestSensitiveRenameLateExchangeFollowedByReplacement(t *testing.T) {
 				}
 			}
 			third := h.replace("passwd", "root:x:0:0\n", 1001, otherPID)
-			h.receive(SensitiveFileEvent{PID: pid, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino},
-				SensitiveFileEvent{PID: pid, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino}, third)
+			h.receive(SensitiveFileEvent{PID: pid, Root: true, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino},
+				SensitiveFileEvent{PID: pid, Root: true, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino}, third)
 			h.flush()
 			h.expect("before refresh")
 			h.refresh("passwd")
@@ -333,8 +333,8 @@ func TestSensitiveRenameLateExchangeFollowedByReplacementOfWatchedPeer(t *testin
 				}
 			}
 			third := h.replace("passwd", "root:x:0:0\n", 1001, otherPID)
-			a := SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino}
-			b := SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino}
+			a := SensitiveFileEvent{PID: panelPID, Root: true, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino}
+			b := SensitiveFileEvent{PID: panelPID, Root: true, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino}
 			if reverse {
 				a, b = b, a
 			}

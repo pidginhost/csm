@@ -12,6 +12,8 @@ type SensitiveFileEvent struct {
 	UID  uint32
 	PID  uint32
 	Mask uint32
+	// Root says that the process behind a rename was root, see sensitiveAncestor.
+	Root bool
 	Dev  uint64
 	Ino  uint64
 	// Replaced is the inode a rename put Ino in place of, or 0 for a write.
@@ -51,6 +53,7 @@ func decodeSensitiveFileEvent(b []byte) (SensitiveFileEvent, error) {
 		UID:      binary.LittleEndian.Uint32(b[0:4]),
 		PID:      binary.LittleEndian.Uint32(b[4:8]),
 		Mask:     binary.LittleEndian.Uint32(b[8:12]),
+		Root:     binary.LittleEndian.Uint32(b[12:16]) != 0,
 		Dev:      binary.LittleEndian.Uint64(b[16:24]),
 		Ino:      binary.LittleEndian.Uint64(b[24:32]),
 		Replaced: binary.LittleEndian.Uint64(b[32:40]),

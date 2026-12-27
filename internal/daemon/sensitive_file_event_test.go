@@ -17,7 +17,7 @@ func TestDecodeSensitiveFileEvent(t *testing.T) {
 	if err := binary.Write(&buf, binary.LittleEndian, uint32(0x2)); err != nil {
 		t.Fatal(err)
 	}
-	if err := binary.Write(&buf, binary.LittleEndian, uint32(0)); err != nil {
+	if err := binary.Write(&buf, binary.LittleEndian, uint32(1)); err != nil {
 		t.Fatal(err)
 	}
 	if err := binary.Write(&buf, binary.LittleEndian, uint64(64768)); err != nil {
@@ -46,7 +46,7 @@ func TestDecodeSensitiveFileEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if got.UID != 1000 || got.PID != 5555 || got.Mask != 0x2 {
+	if got.UID != 1000 || got.PID != 5555 || got.Mask != 0x2 || !got.Root {
 		t.Fatalf("scalars wrong: %+v", got)
 	}
 	if got.Dev != 64768 || got.Ino != 123456 {

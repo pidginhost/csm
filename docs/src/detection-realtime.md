@@ -1922,7 +1922,7 @@ The panel process and everything between it and the writer must run as root, by 
 
 Ancestry is available on every Linux build before monitoring starts. CSM reads it from procfs while the processes run. A process that has already exited proves nothing.
 
-For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether each of the nearest ancestors was root at that moment, so a non-root ancestor that has already exited still ends the chain. The same rule decides whether a program was started by CSM itself.
+For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether the writer and each of its nearest ancestors were root at that moment, so a non-root process that has already exited still ends the chain. The same rule decides whether a program was started by CSM itself.
 
 ### cPanel session log fields
 

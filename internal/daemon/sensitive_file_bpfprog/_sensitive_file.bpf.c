@@ -36,6 +36,7 @@ struct sensitive_event {
     __u32 uid;
     __u32 pid;
     __u32 mask;
+    __u32 root; // of the process behind a rename, as in struct ancestor
     __u64 dev;
     __u64 ino;
     __u64 replaced; // inode a rename put ino in place of, 0 for a write
@@ -73,9 +74,19 @@ static __always_inline __u64 start_boot_ns(struct task_struct *task) {
         : BPF_CORE_READ((struct task_struct___old_start *)task, real_start_time);
 }
 
+static __always_inline __u32 is_root(struct task_struct *task) {
+    const struct cred *cred = BPF_CORE_READ(task, real_cred);
+    __u32 uid, euid;
+    // A failed read leaves 0, which must not pass for root.
+    return !bpf_core_read(&uid, sizeof(uid), &cred->uid.val) &&
+           !bpf_core_read(&euid, sizeof(euid), &cred->euid.val) &&
+           uid == 0 && euid == 0;
+}
+
 // A tool that renames a file into place is often gone before userspace looks.
 static __always_inline void record_processes(struct sensitive_event *e) {
     struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    e->root = is_root(task);
     task = BPF_CORE_READ(task, group_leader);
     e->start_boot_ns = start_boot_ns(task);
 #pragma unroll
@@ -88,12 +99,7 @@ static __always_inline void record_processes(struct sensitive_event *e) {
         }
         a->pid = pid;
         a->start_boot_ns = start_boot_ns(task);
-        // A failed read leaves 0, which must not pass for root.
-        const struct cred *cred = BPF_CORE_READ(task, real_cred);
-        __u32 uid, euid;
-        a->root = !bpf_core_read(&uid, sizeof(uid), &cred->uid.val) &&
-                  !bpf_core_read(&euid, sizeof(euid), &cred->euid.val) &&
-                  uid == 0 && euid == 0;
+        a->root = is_root(task);
     }
 }
 
@@ -110,6 +116,7 @@ static __always_inline int report(struct fileid *key, __u32 mask, __u64 replaced
     e->dev  = key->dev;
     e->ino  = key->ino;
     e->replaced = replaced;
+    e->root = 0;
     e->start_boot_ns = 0;
     __builtin_memset(e->ancestors, 0, sizeof(e->ancestors));
     if (replaced) {

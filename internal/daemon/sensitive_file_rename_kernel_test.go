@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -61,6 +62,24 @@ func renameParent(t *testing.T, uid string) {
 	if err := child.Wait(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// renameAsEffectiveUser changes only the calling thread. Its file access stays
+// that of root.
+func renameAsEffectiveUser(from, to string, uid uintptr) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const keep = ^uintptr(0)
+	if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, keep, uid, keep); errno != 0 {
+		return errno
+	}
+	_, _, _ = unix.RawSyscall(unix.SYS_SETFSUID, 0, 0, 0)
+	err := os.Rename(from, to)
+	if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, keep, 0, keep); errno != 0 {
+		runtime.LockOSThread() // never reuse a thread that is not root
+		return errno
+	}
+	return err
 }
 
 func TestKernelSensitiveFileRename(t *testing.T) {
@@ -229,13 +248,24 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 		}
 		what := "rename below user " + uid
 		ev := next(what)
-		if ev.UID != 0 || ev.Ancestors[0].Root != (uid == "0") || !ev.Ancestors[1].Root {
+		if ev.UID != 0 || !ev.Root || ev.Ancestors[0].Root != (uid == "0") || !ev.Ancestors[1].Root {
 			t.Fatalf("%s: event = %+v", what, ev)
 		}
-		ino, self = inodeOf(t, passwd), ev.PID
+		self = ev.PID
 		finding(what)
 	}
 	self = ownKernelPID
+
+	// The writer is still root by its real user only.
+	temp = put("by-user", "effective user\n")
+	ino = inodeOf(t, temp)
+	if err := renameAsEffectiveUser(temp, passwd, 1001); err != nil {
+		t.Fatal(err)
+	}
+	if ev := next("other effective user"); ev.UID != 0 || ev.Root {
+		t.Fatalf("other effective user: event = %+v", ev)
+	}
+	finding("other effective user")
 
 	other := put("other", "exchanged\n")
 	otherIno := inodeOf(t, other)

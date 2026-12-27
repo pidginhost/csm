@@ -110,7 +110,7 @@ func (h *renameFixture) replace(name, content string, uid, pid uint32) Sensitive
 	if err := os.Rename(temp, h.path(name)); err != nil {
 		h.Fatal(err)
 	}
-	return SensitiveFileEvent{UID: uid, PID: pid, Comm: "tool", Dev: id.Dev, Ino: id.Ino, Replaced: replaced.Ino}
+	return SensitiveFileEvent{UID: uid, PID: pid, Root: uid == 0, Comm: "tool", Dev: id.Dev, Ino: id.Ino, Replaced: replaced.Ino}
 }
 
 func (h *renameFixture) receive(events ...SensitiveFileEvent) {
@@ -227,7 +227,7 @@ func TestSensitiveFileRenameSeenBeforeItLands(t *testing.T) {
 	h := newRenameFixture(t, "passwd")
 	temp := h.write("passwd.new", "changed\n")
 	id, old := h.id(temp), h.id(h.path("passwd"))
-	h.receive(SensitiveFileEvent{PID: panelPID, Comm: "tool", Dev: id.Dev, Ino: id.Ino, Replaced: old.Ino})
+	h.receive(SensitiveFileEvent{PID: panelPID, Root: true, Comm: "tool", Dev: id.Dev, Ino: id.Ino, Replaced: old.Ino})
 	if err := os.Rename(temp, h.path("passwd")); err != nil {
 		t.Fatal(err)
 	}
@@ -848,8 +848,8 @@ func TestSensitiveFileWriteBeforeARename(t *testing.T) {
 			if usedBefore {
 				between := original.Ino + 1<<40
 				h.receive(
-					SensitiveFileEvent{PID: panelPID, Comm: "tool", Dev: original.Dev, Ino: between, Replaced: original.Ino},
-					SensitiveFileEvent{PID: panelPID, Comm: "tool", Dev: original.Dev, Ino: original.Ino, Replaced: between})
+					SensitiveFileEvent{PID: panelPID, Root: true, Comm: "tool", Dev: original.Dev, Ino: between, Replaced: original.Ino},
+					SensitiveFileEvent{PID: panelPID, Root: true, Comm: "tool", Dev: original.Dev, Ino: original.Ino, Replaced: between})
 			}
 			written := SensitiveFileEvent{PID: otherPID, Comm: "tool", Dev: original.Dev, Ino: original.Ino, Mask: 2}
 			renamed := h.replace("passwd", "changed\n", 0, panelPID)
@@ -865,7 +865,7 @@ func TestSensitiveFileWriteBeforeARename(t *testing.T) {
 func TestSensitiveFileWriteAfterAFailedRename(t *testing.T) {
 	h := newRenameFixture(t, "passwd")
 	original, temp := h.id(h.path("passwd")), h.id(h.write("passwd.new", "never lands\n"))
-	h.receive(SensitiveFileEvent{PID: panelPID, Comm: "tool", Dev: temp.Dev, Ino: temp.Ino, Replaced: original.Ino})
+	h.receive(SensitiveFileEvent{PID: panelPID, Root: true, Comm: "tool", Dev: temp.Dev, Ino: temp.Ino, Replaced: original.Ino})
 	h.write("passwd", "intruder:x:0:0\n")
 	h.receive(SensitiveFileEvent{PID: otherPID, Comm: "tool", Dev: original.Dev, Ino: original.Ino, Mask: 2})
 	h.expect("after the write", "passwd HIGH other")

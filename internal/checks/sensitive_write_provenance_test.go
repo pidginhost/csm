@@ -109,6 +109,41 @@ func TestSensitiveFileRewriteRequiresCurrentEvidence(t *testing.T) {
 	}
 }
 
+func TestSensitiveFileRewriteRechecksAncestryDuringPackageActivity(t *testing.T) {
+	disableSensitiveProvenanceForTest(t)
+	const panel = "ancestor is control panel maintenance"
+	logPath := filepath.Join(t.TempDir(), "transaction.log")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(prior SensitiveWrite, reason string, vanished bool) SensitiveWrite {
+		t.Helper()
+		AncestryProvenance = func(uint32) (string, bool) { return reason, vanished }
+		w, ok := EvaluateSensitiveFileRewrite(prior, "/etc/passwd", 0, 4242, "writer", nil, true)
+		if !ok {
+			t.Fatal("missing write finding")
+		}
+		return w
+	}
+	first := write(SensitiveWrite{}, panel, false)
+	if first.Severity != alert.Warning || !strings.Contains(first.Details, panel) {
+		t.Fatalf("first write = %+v, want panel warning", first)
+	}
+	pkgManagerLogs = []string{logPath}
+	intact := write(first, panel, false)
+	broken := write(intact, "", false)
+	if intact.Severity != alert.Warning || broken.Severity != alert.Warning {
+		t.Fatal("package activity should still lower both writes")
+	}
+	pkgManagerLogs = nil
+	if got := write(intact, "", true); got.Severity != alert.Warning || !strings.Contains(got.Details, panel) {
+		t.Errorf("lost verified ancestry after exit: %+v", got)
+	}
+	if got := write(broken, "", true); got.Severity != alert.High {
+		t.Errorf("broken ancestry counted again after exit: %+v", got)
+	}
+}
+
 func TestSensitiveFileRewriteDoesNotExtendPackageWindow(t *testing.T) {
 	disableSensitiveProvenanceForTest(t)
 	const path = "/etc/cron.d/test"

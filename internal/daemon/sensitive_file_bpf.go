@@ -1031,35 +1031,25 @@ func (a sensitiveAncestor) matchesProcess() bool {
 	return alive && now.Equal(started)
 }
 
-// The event carries only the writer's real UID. While that process still runs,
-// its effective UID has to be root too. A later occupant of the PID proves
-// nothing about it.
-func (ev SensitiveFileEvent) rootWriter() bool {
-	if ev.UID != 0 || ev.PID == 0 || ev.Start == 0 {
-		return false
-	}
-	// #nosec G115 -- Linux task IDs fit in a signed pid_t.
-	p, err := readProcStatus(int32(ev.PID), nil)
-	if err != nil {
-		return procGone(err)
-	}
-	return p.root && (sensitiveAncestor{Start: ev.Start, PID: ev.PID}).matchesProcess()
-}
-
-// A program started by CSM can change users. Only a root chain is our own.
+// fromCSM reports whether this daemon, or a program it started, is the writer.
+// A program can change users, so only a chain of root processes counts.
 func (ev SensitiveFileEvent) fromCSM() bool {
-	if ev.PID == ownPID {
-		return ev.rootWriter() && (sensitiveAncestor{Start: ev.Start, PID: ev.PID}).matchesProcess()
-	}
-	for _, a := range ev.Ancestors {
+	for _, a := range ev.chain() {
 		if !a.Root {
 			break
 		}
 		if a.PID == ownPID {
-			return ev.rootWriter() && a.matchesProcess()
+			return a.matchesProcess()
 		}
 	}
 	return false
+}
+
+// chain is the process behind a rename and its ancestors.
+func (ev SensitiveFileEvent) chain() [1 + sensitiveAncestors]sensitiveAncestor {
+	chain := [1 + sensitiveAncestors]sensitiveAncestor{{Start: ev.Start, PID: ev.PID, Root: ev.Root}}
+	copy(chain[1:], ev.Ancestors[:])
+	return chain
 }
 
 // liveRenameAncestry names what up to limit processes from pid upwards prove.
@@ -1079,12 +1069,7 @@ func liveRenameAncestry(pid uint32, limit int) string {
 // walk beyond the last slot of a full kernel snapshot. The kernel recorded
 // who was root, so a process that has exited can still end the chain.
 func (ev SensitiveFileEvent) provenance() string {
-	if !ev.rootWriter() {
-		return ""
-	}
-	chain := [1 + sensitiveAncestors]sensitiveAncestor{{Start: ev.Start, PID: ev.PID, Root: true}}
-	copy(chain[1:], ev.Ancestors[:])
-	for i, a := range chain {
+	for i, a := range ev.chain() {
 		if !a.Root {
 			return ""
 		}
@@ -1138,8 +1123,13 @@ func (s *sensitiveFileBPF) evaluateWrite(ev SensitiveFileEvent, last checks.Sens
 		write.Message = "File is too large to check: " + path
 		write.DedupKey += " version=" + state[path].OversizedVersion
 	}
-	if !emit || !last.Held && sensitiveWriteRepeats(last.Finding, write.Finding, settled) {
+	if !emit {
 		return last
+	}
+	if !last.Held && sensitiveWriteRepeats(last.Finding, write.Finding, settled) {
+		// Nothing new to report, but keep what this look at the writer proved.
+		write.Finding = last.Finding
+		return write
 	}
 	if !settled && last.FilePath == "" && (checks.JudgedByScheduledCheck(path) || checks.IsRootPersistence(path)) {
 		// The hook runs before the bytes land. Reporting now and again for the
