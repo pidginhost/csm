@@ -30,16 +30,29 @@ func SetAdmissionClockBack(db *DB, r admission.ClockReading) error {
 		if err != nil {
 			return err
 		}
-		// Times too old for the epoch are long past on either clock.
-		first := time.Unix(0, 1).UTC()
-		move := func(at time.Time) time.Time {
-			if at.IsZero() {
-				return at
-			}
-			if at = at.Add(-back); at.Before(first) {
-				return first
+		oldest := clock.Now()
+		if err = redateLedger(tx, func(at time.Time) time.Time {
+			if !at.IsZero() && at.Before(oldest) {
+				oldest = at
 			}
 			return at
+		}, oldest, oldest); err != nil {
+			return err
+		}
+		// After a jump longer than the age of the epoch, records from before
+		// it cannot move back by all of it. They are long past on either
+		// clock and move together as far as they can, so each keeps the order
+		// and spacing of its times. Half the jump is far from both groups.
+		room := max(oldest.Sub(time.Unix(0, 1)), 0)
+		split := r.Wall.Add(back / 2)
+		move := func(at time.Time) time.Time {
+			switch {
+			case at.IsZero():
+				return at
+			case room < back && at.Before(split):
+				return at.Add(-room)
+			}
+			return at.Add(-back)
 		}
 		if err = redateLedger(tx, move, clock.Now(), next.Now()); err != nil {
 			return err

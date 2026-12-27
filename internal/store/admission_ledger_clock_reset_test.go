@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"regexp"
@@ -301,5 +302,85 @@ func TestAdmissionClockSetBackRefusals(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	if err = SetAdmissionClockBack(db, back); err == nil || errors.Is(err, admission.ErrCorruptRecord) {
 		t.Errorf("a database without a ledger: %v", err)
+	}
+}
+
+// ledgerTimes lists the times of every candidate and attempt by record.
+func (f *ledgerFixture) ledgerTimes() map[string][]time.Time {
+	f.t.Helper()
+	out := map[string][]time.Time{}
+	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+		if err := tx.Bucket([]byte(admissionCandidatesBucket)).ForEach(func(k, v []byte) error {
+			c, err := admission.UnmarshalCandidate(v)
+			out["candidate "+string(k)] = []time.Time{c.FirstQueued, c.AgeOut, c.ExpiresAt, c.NotBefore, c.Link.ExpiresAt}
+			return err
+		}); err != nil {
+			return err
+		}
+		return tx.Bucket([]byte(admissionAttemptsBucket)).ForEach(func(k, v []byte) error {
+			a, err := admission.UnmarshalAttempt(v)
+			out["attempt "+string(k)] = []time.Time{a.Reserved, a.Finished, a.ExpiresAt, a.Drained}
+			return err
+		})
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+// A clock that ran ahead by more than the age of the epoch leaves records
+// from before the jump that cannot move back the whole way. They move together
+// as far as they can, so each keeps the order and spacing of its times.
+func TestAdmissionClockSetBackFromFarAhead(t *testing.T) {
+	for _, years := range []int{20, 57, 60, 73, 100} {
+		for _, reboot := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d years, reboot %v", years, reboot), func(t *testing.T) {
+				f := clockResetFixture(t)
+				right := f.wall.Add(10 * time.Minute)
+				before := f.ledgerTimes()
+				if len(before) < 10 {
+					t.Fatalf("the fixture has only %d dated records", len(before))
+				}
+				r := admission.ClockReading{Wall: f.wall.AddDate(years, 0, 0), BootID: ledgerBoot, SinceBoot: f.since + time.Second}
+				if reboot {
+					r.BootID, r.SinceBoot = "7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d", time.Minute
+				}
+				if _, err := f.l.Tick(r); err != nil {
+					t.Fatal(err)
+				}
+				r.Wall, r.SinceBoot = right, r.SinceBoot+10*time.Minute
+				if err := SetAdmissionClockBack(f.db, r); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				if f.l, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
+					t.Fatal(err)
+				}
+				if tick, err := f.l.Tick(admission.ClockReading{Wall: right.Add(time.Second), BootID: r.BootID, SinceBoot: r.SinceBoot + time.Second}); err != nil || tick.Degraded {
+					t.Fatalf("the first tick after the reset = %+v, %v", tick, err)
+				}
+				var by time.Duration
+				for id, times := range f.ledgerTimes() {
+					for i, at := range times {
+						old := before[id][i]
+						if at.IsZero() != old.IsZero() {
+							t.Fatalf("%s: time %d went from %v to %v", id, i, old, at)
+						}
+						if at.IsZero() {
+							continue
+						}
+						if by == 0 {
+							by = old.Sub(at)
+						}
+						if at.Before(time.Unix(0, 1)) || old.Sub(at) != by {
+							t.Fatalf("%s: time %d moved from %v to %v, others by %v", id, i, old, at, by)
+						}
+					}
+				}
+				if by <= 0 {
+					t.Fatal("no record from before the jump moved")
+				}
+			})
+		}
 	}
 }
