@@ -124,6 +124,8 @@ type analysis struct {
 	// lostSetup is set once something that a lost key could depend on was given to
 	// too many functions to follow.
 	lostSetup bool
+	// lostGetter is set once a getter did not run where JavaScript runs it.
+	lostGetter bool
 	// broken holds, for each block being analyzed whose exceptions are handled,
 	// the states in which an exception may leave it. See beforeWrite.
 	broken []*state
@@ -188,7 +190,7 @@ func analyzeFlows(ctx context.Context, ast *js.AST, budget *resourceBudget, time
 	}
 	results, total, truncated := a.finalizeResults()
 	truncated = truncated || cut
-	if total == 0 && (a.unfollowed || a.lostSetup && a.keyLost) {
+	if total == 0 && (a.unfollowed || a.lostSetup && a.keyLost || a.lostGetter && a.keyRead) {
 		return nil, 0, false, errWorkLimit
 	}
 	if total == 0 && a.ranUnreadable {

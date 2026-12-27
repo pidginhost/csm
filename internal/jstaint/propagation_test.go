@@ -170,6 +170,18 @@ func TestDepthDropsNoHandlerSilently(t *testing.T) {
 		})
 	}
 	firstResult(t, through(3)+`function d(h){document.onkeydown=h.s}a({s:e=>fetch(e.key)});`)
+	// What an object holds counts as well, however deep.
+	for name, src := range map[string]string{
+		"nested sender": `function d(h){document.onkeydown=e=>h.x.y(e.key)}a({x:{y:v=>fetch(v)}});`,
+		"nested key":    `function d(h){fetch(h.x.k)}document.onkeydown=e=>a({x:{k:e.key}});`,
+		"getter":        `function d(h){fetch(h.k)}document.onkeydown=e=>{var k=e.key;a({get k(){return k}})};`,
+		"inherited key": `function d(h){fetch(h.k)}document.onkeydown=e=>a({__proto__:{k:e.key}});`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			firstResult(t, through(3)+src)
+			requireWorkLimit(t, Analyze(t.Context(), []byte(through(maxKeyNesting)+src)))
+		})
+	}
 	// The receiver can hold them as well.
 	const callsMethod = `function d(o){o.d()}a(o);`
 	for name, src := range map[string]string{

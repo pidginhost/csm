@@ -31,7 +31,7 @@ const (
 	// corpusUnfinished is how many bundles have callbacks that do not settle
 	// within the work limit or that pass handlers on through too many calls.
 	// They must not count as analyzed.
-	corpusUnfinished = 11
+	corpusUnfinished = 12
 )
 
 type corpusPass struct {

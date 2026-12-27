@@ -42,8 +42,9 @@ func TestGettersOfSentObjects(t *testing.T) {
 	} {
 		requireWorkLimit(t, Analyze(t.Context(), []byte(`document.onkeydown=e=>{var o={get k(){return e.key}};`+src+`};`)))
 	}
-	// A getter that has nothing to do with keys changes nothing.
-	got := Analyze(t.Context(), []byte(`document.onkeydown=e=>{if(e.key=="a"){var o={get k(){return 1}};fetch("/",{method:"POST",get body(){return JSON.stringify(o)}})}};`))
+	requireWorkLimit(t, Analyze(t.Context(), []byte(`document.onkeydown=e=>{var k=e.key;var o={get k(){return k}};fetch("/",{method:"POST",body:JSON.stringify(o)})};`)))
+	// Without a key there is nothing to lose.
+	got := Analyze(t.Context(), []byte(`document.onkeydown=()=>{var o={get k(){return 1}};fetch("/",{method:"POST",get body(){return JSON.stringify(o)}})};`))
 	if got.Status != StatusAnalyzed || len(got.Results) != 0 {
 		t.Fatalf("harmless getter: %+v", got)
 	}

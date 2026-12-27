@@ -390,11 +390,12 @@ func (a *analysis) serializeStringify(st *state, v value) taintSet {
 	return out
 }
 
-// skipGetters notes that a conversion of the whole object does not run getters
-// that deal with keys, so their result is unknown.
+// skipGetters notes that a conversion of the whole object does not run its
+// getters, so their result is unknown.
 func (a *analysis) skipGetters(st *state, o *object) {
 	getters := o.union(st.vars, st.work).getters
 	*st.work += len(getters)
+	a.lostGetter = a.lostGetter || len(getters) != 0
 	a.unfollowed = a.unfollowed || slices.ContainsFunc(getters, func(fn *funcInfo) bool { return fn.relevant })
 }
 
