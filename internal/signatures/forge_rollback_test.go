@@ -94,6 +94,69 @@ func TestForgeUpdateRefusesAnOlderRelease(t *testing.T) {
 	}
 }
 
+// The tag decides only between different rules. The same rules under an older
+// or renamed tag take nothing away, and the recorded tag follows the mirror.
+func TestForgeUpdateAcceptsTheInstalledRulesUnderAnyTag(t *testing.T) {
+	const kept, dropped = "rule kept { condition: true }\n", "rule dropped { condition: true }\n"
+	base := forgeRelease("2026-12-20", "first")
+	for name, tc := range map[string]struct {
+		installed, installedTag string
+		offered, offeredTag     string
+		extended                string // date of a second tier on disk
+		disabled                []string
+		refused                 bool
+	}{
+		"false tag recorded once":    {base + kept, "99999999", base + kept, "20261220", "", nil, false},
+		"mirror renamed its tags":    {base + kept, "20261220", base + kept, "v1.4", "", nil, false},
+		"undated rules":              {kept, "20261220", kept, "20261213", "", nil, false},
+		"a rule was disabled since":  {base + dropped + kept, "20261220", base + dropped + kept, "v1.4", "", []string{"dropped"}, false},
+		"a rule is missing":          {base + dropped + kept, "20261220", base + kept, "v1.4", "", nil, true},
+		"another tier on disk newer": {base + kept, "20261220", base + kept, "v1.4", "2026-12-27", nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			zw := zip.NewWriter(&buf)
+			w, err := zw.Create("packages/core/yara-rules-core.yar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = w.Write([]byte(tc.offered)); err != nil {
+				t.Fatal(err)
+			}
+			if err = zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			pubHex, priv := genSigningKey(t)
+			swapDefaultTransport(t, &forgeRoundTripper{latestPointer: []byte(tc.offeredTag), zipBody: buf.Bytes(), sigBody: sign(priv, buf.Bytes())})
+			dir := t.TempDir()
+			path := filepath.Join(dir, "yara-forge-core.yar")
+			if err = os.WriteFile(path, []byte(tc.installed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.extended != "" {
+				if err = os.WriteFile(filepath.Join(dir, "yara-forge-extended.yar"), []byte(forgeRelease(tc.extended, "extended")), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			version, _, err := ForgeUpdateFromURL(dir, "core", tc.installedTag, pubHex, "https://mirror.example/{version}/yara-forge-rules-{tier}.zip", tc.disabled, yara.TestCompile)
+			if tc.refused {
+				if !errors.Is(err, ErrUpdateRollback) {
+					t.Fatalf("err = %v, want a refusal", err)
+				}
+				return
+			}
+			if err != nil || version != tc.offeredTag {
+				t.Fatalf("version %q, %v; want %q recorded", version, err, tc.offeredTag)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(got), "rule kept") || len(tc.disabled) > 0 && strings.Contains(string(got), "rule dropped") {
+				t.Errorf("installed rules are wrong after the update: %v\n%s", err, got)
+			}
+		})
+	}
+}
+
 // A tier file that is gone leaves nothing to roll back, so removing it is how
 // an operator accepts an older release.
 func TestForgeUpdateInstallsAnOlderReleaseWithoutATier(t *testing.T) {

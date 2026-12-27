@@ -297,7 +297,9 @@ CSM refuses a release that is older than the installed one, keeps the installed 
 
 The pointer is not signed, so the `Creation Date` line in the comment at the top of the rules file decides. It is part of the signed ZIP. The date of every installed tier counts, also after a tier change. A release without that line cannot replace one that has it, so keep the line in every release you sign.
 
-Between releases with the same creation date, the higher version tag is newer:
+CSM accepts the rules it already has under any version tag, for example after a mirror renames its versions.
+
+Between different releases with the same creation date, the higher version tag is newer:
 
 - A date counts as a date in every spelling: `20260411` and `v2026.04.11` are the same version.
 - Other numbers compare by value, so `v1.10` is newer than `v1.9`.

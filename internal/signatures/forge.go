@@ -96,15 +96,26 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 	}
 
 	assetPath := forgeTierAsset[tier]
-	yarContent, ruleCount, err := remotedata.ForgeRules(context.Background(), assetPath, mergeDisabledRules(disabledRules), bytes.NewReader(zipData))
+	disabled := mergeDisabledRules(disabledRules)
+	yarContent, ruleCount, err := remotedata.ForgeRules(context.Background(), assetPath, disabled, bytes.NewReader(zipData))
 	if err != nil {
 		return "", 0, fmt.Errorf("extracting YARA Forge rules: %w", err)
 	}
 
-	if !installed {
-		currentVersion = ""
+	installedTag := ""
+	if installed {
+		// #nosec G304 -- fixed name pattern in the operator's rules directory.
+		current, readErr := os.ReadFile(outFile)
+		if readErr != nil {
+			return "", 0, fmt.Errorf("reading the installed Forge rules: %w", readErr)
+		}
+		// The same rules under another tag take nothing away. The installed
+		// file may still hold rules that were disabled after its download.
+		if !bytes.Equal(yara.StripRules(current, disabled), yarContent) {
+			installedTag = currentVersion
+		}
 	}
-	if err := refuseForgeRollback(rulesDir, latestTag, currentVersion, yarContent); err != nil {
+	if err := refuseForgeRollback(rulesDir, latestTag, installedTag, yarContent); err != nil {
 		return "", 0, err
 	}
 
@@ -138,8 +149,10 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 // The version tag is not signed, so the creation date inside the signed rules
 // decides, across all tiers on disk: a tier change is no way back either. The
 // tag decides only between releases of one day and over undated rules, so a
-// false tag cannot block later releases. Without an installed tier there is
-// nothing to roll back, which also lets an operator accept an older release.
+// false tag cannot block later releases. currentTag is empty when it must not
+// decide: no recorded version, or the same rules under another tag. Without an
+// installed tier there is nothing to roll back, which also lets an operator
+// accept an older release.
 func refuseForgeRollback(rulesDir, tag, currentTag string, next []byte) error {
 	installed := ""
 	for tier := range forgeTierAsset {
