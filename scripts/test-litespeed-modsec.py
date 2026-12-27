@@ -352,6 +352,7 @@ def rate_limit_probes(port, _, method, uri, limited, limit=10):
     def send(count):
         return [request(port, method, uri, "", {"User-Agent": f"probe {i}"}, b"x=1" if method == "POST" else None)[0] for i in range(count)]
 
+    wait_for_window()
     statuses = send(limit + 3)
     expected = [200] * limit + ([429] if limited else [200]) * 3
     failures = [] if statuses == expected else [f"{method} {uri}: {statuses}, expected {expected}"]
@@ -368,15 +369,62 @@ def rate_limit_probes(port, _, method, uri, limited, limit=10):
     return count, failures
 
 
+def held_request_probes(port, _, held, uri, limit, later):
+    """Requests whose body is still open must not take counted requests back.
+
+    ModSecurity 2 loads the count with the headers and writes it back when the
+    request ends. later ends the held requests in the window after their own.
+    """
+    def send(count):
+        statuses = []
+        for _ in range(count):
+            statuses.append(request(port, "POST", uri, "", {}, b"x=1")[0])
+            time.sleep(0.02)  # the count is stored after the response
+        return statuses
+
+    wait_for_window()
+    conns = []
+    for _ in range(3):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        conn.putrequest("POST", held)
+        conn.putheader("Content-Length", "3")
+        conn.endheaders()
+        conns.append(conn)
+    time.sleep(0.3)
+    if later:
+        wait_for_window()
+    failures = []
+    statuses = send(limit + 3)
+    if statuses != [200] * limit + [429] * 3:
+        failures.append(f"{uri} while {held} is open: {statuses}")
+    for conn in conns:
+        conn.send(b"x=1")
+        conn.getresponse().read()
+        conn.close()
+        time.sleep(0.1)
+        statuses = send(2)
+        if statuses != [429] * 2:
+            failures.append(f"{uri} after {held} ended: {statuses}, expected 429")
+    return limit + 12, failures
+
+
 # Seconds that replace the shipped windows of 1 to 5 minutes.
-RATE_WINDOW = 4
+RATE_WINDOW = 5
+
+
+def wait_for_window():
+    time.sleep(RATE_WINDOW - time.time() % RATE_WINDOW + 0.1)
 
 
 def short_windows(conf):
+    """The rules with every clock window cut to seconds."""
     text, count = re.subn(r"(expirevar:ip\.\w+)=\d+", rf"\1={RATE_WINDOW}", conf.read_text())
+    text = text.replace("%{TIME_HOUR}:%{TIME_MIN}", "%{tx.csm_window}").replace("%{TIME_HOUR}:%{tx.1}", "%{TIME_HOUR}:%{TIME_MIN}:%{tx.1}").replace("SecRule TIME_MIN", "SecRule TIME_SEC")
     return text if count else None
 
 
+WINDOW_HELPERS = ("9900160", "9900161")
+LIMIT_RULES = (*WINDOW_HELPERS, "9900006", "9900007", "9900113", "9900114", "9900123", "9900124")
 ENUM_HELPERS = ("9900130", "9900131", "9900132")
 PATH_RULES = ("9900001", "9900002", "9900003", "9900004", "9900005", "9900008", "9900102", "9900105", "9900107", "9900111",
               "9900115", "9900116", "9900120", "9900121")
@@ -601,7 +649,7 @@ def comment_payload_probes(port, error_log, enabled):
             failures.append(f"{name}: PCRE match limits exceeded")
     return len(cases), failures
 
-def apache_servers(base, port, conf, other_ids):
+def apache_servers(base, port, conf, other_ids, parallel=False):
     modules = Path("/usr/lib/apache2/modules")
     php_module = next(modules.glob("libphp*.so"))
     apache_conf = base / "httpd.conf"
@@ -638,7 +686,7 @@ SecAction "id:1,phase:1,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}_%{{REQUEST_HEADER
 SecRuleRemoveById {' '.join(other_ids)}
 ''')
     subprocess.run(["apache2", "-t", "-f", str(apache_conf)], check=True)
-    return [subprocess.Popen(["apache2", "-X", "-f", str(apache_conf)])]
+    return [subprocess.Popen(["apache2", "-DFOREGROUND" if parallel else "-X", "-f", str(apache_conf)])]
 
 
 def nginx_servers(base, port, conf, other_ids):
@@ -683,7 +731,7 @@ http {{
     return [subprocess.Popen(["nginx", "-c", str(nginx_conf)], stderr=subprocess.DEVNULL), php]
 
 
-def run_group(conf, enabled, cases, probe_fn=None, nginx=False):
+def run_group(conf, enabled, cases, probe_fn=None, nginx=False, parallel=False):
     # Parse the complete file before excluding unrelated denies, so a bad
     # directive anywhere still fails the configuration-load gate.
     other_ids = [i for i in re.findall(r"\bid:(\d+)", conf.read_text()) if i not in enabled]
@@ -712,7 +760,7 @@ echo json_encode([
     'trimmed_route' => rtrim($_GET['rest_route'] ?? '', "/\\\\"),
 ]);
 ''')
-        servers = (nginx_servers if nginx else apache_servers)(base, port, conf, other_ids)
+        servers = nginx_servers(base, port, conf, other_ids) if nginx else apache_servers(base, port, conf, other_ids, parallel)
         failures = []
         try:
             for _ in range(100):
@@ -768,7 +816,11 @@ echo json_encode([
         finally:
             for server in servers:
                 server.terminate()
-                server.wait(timeout=5)
+                try:
+                    server.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    server.kill()  # Apache in one process can miss the signal
+                    server.wait()
 
 
 def main():
@@ -813,13 +865,13 @@ def main():
         print("rate limits: not in this rules file")
     else:
         limits = (
-            (("9900006", "9900007"), 100, (
+            ((*WINDOW_HELPERS, "9900006", "9900007"), 100, (
                 ("POST", "/xmlrpc.php", True), ("POST", "/xmlrpc.php?x=1", True), ("POST", "/xmlrpc.ph%70", True), ("POST", "/blog/xmlrpc.php/x", True),
                 ("POST", "/xmlrpc.php?for=jetpack&token=a&timestamp=1", False), ("POST", "/xmlrpc.php?a=for=jetpack", True))),
-            (("9900113", "9900114"), 10, (
+            ((*WINDOW_HELPERS, "9900113", "9900114"), 10, (
                 ("POST", "/wp-login.php", True), ("POST", "/wp-login.php?x=1", True), ("POST", "/wp-login.ph%70", True), ("POST", "/wp-login.php/x", True),
                 ("GET", "/wp-login.php?action=lostpassword", False), ("POST", "/?next=/wp-login.php", False), ("POST", "/checkout/?x=1", False))),
-            (("9900123", "9900124"), 20, (
+            ((*WINDOW_HELPERS, "9900123", "9900124"), 20, (
                 ("POST", "/wp-json/batch/v1", True), ("POST", "/WP-JSON/Batch/V1?_locale=user", True), ("POST", "/?rest_route=/Batch/v1", True),
                 ("POST", "/?a=1&rest.route=%2Fbatch%2Fv1", True), ("POST", "/?+rest%5Broute=/batch/v1/", True), ("POST", "/?rest%20route=batch/v1&x=1", True), ("POST", "/?rest_route%00x=/batch/v1", True),
                 ("GET", "/wp-json/batch/v1", False), ("POST", "/wp-json/batch/v10", False), ("POST", "/?rest_route=/wp/v2/posts", False),
@@ -837,6 +889,20 @@ def main():
                     print("FAIL [rate limit]:", failure)
                 print(f"rate limit {method} {uri}: {count} ModSecurity request cases; {len(failures)} failures")
                 failed = failed or bool(failures)
+        # A path can name two scripts, so one request can belong to two limits.
+        batch, login, both = "/wp-json/batch/v1", "/wp-login.php", "/wp-login.php/xmlrpc.php"
+        for held, uri, limit, later in (
+                (batch, login, 10, False), ("/xmlrpc.php", login, 10, False), ("/xmlrpc.php", both, 10, False), (both, login, 10, True),
+                (login, login, 10, True), (login, batch, 20, False), ("/xmlrpc.php", batch, 20, False), (batch, batch, 20, True),
+                ("/xmlrpc.php", "/index.php/xmlrpc.php?rest_route=/batch/v1", 20, False)):
+            if windows is None or args.nginx:
+                break  # ModSecurity 3 stores each count at once
+            count, failures = run_group(short, LIMIT_RULES, lambda: (),
+                                        partial(held_request_probes, held=held, uri=uri, limit=limit, later=later), parallel=True)
+            for failure in failures:
+                print("FAIL [held request]:", failure)
+            print(f"held {held}, then {uri}, next window {later}: {count} ModSecurity request cases; {len(failures)} failures")
+            failed = failed or bool(failures)
     for enabled in (("9900135", "9900136"), ("9900135",), ("9900136",)):
         count, failures = run_group(conf, enabled, lambda: (), partial(comment_payload_probes, enabled=enabled), args.nginx)
         for failure in failures:

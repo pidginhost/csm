@@ -94,8 +94,9 @@ With Apache on cPanel, CSM answers requests from one address with `429` above th
 | `xmlrpc.php` | 100 in 5 minutes |
 | `POST` to the REST batch endpoint | 20 in 1 minute |
 
-- The time starts with the first request. Refused requests do not extend it.
-- CSM opens ModSecurity's `ip` collection for these requests only, with the address as the key. You do not need a vendor ruleset for that. OWASP CRS shares this collection for the same requests.
+- The time follows the server clock, for example from 10:05 to 10:10. Refused requests do not extend it.
+- CSM opens ModSecurity's `ip` collection for these requests only. You do not need a vendor ruleset for that. Each limit has a record of its own for every address and time window, so a request that a client keeps open cannot take back counts. OWASP CRS shares this collection for the same requests.
+- ModSecurity stores a count when the request ends. Requests that are open at the same time can therefore pass together. CSM's access log detection counts every `POST` to `wp-login.php` and `xmlrpc.php`.
 - The login and XML-RPC limits count a request whatever its query string. Login forms that post with a query, such as two-factor steps and password-protected posts, count too.
 - XML-RPC requests marked as Jetpack in the query are not counted, because WordPress.com calls all sites on a host from a few addresses. CSM's access log detection still sees them.
 - The limits count connecting addresses. If a proxy or CDN stands in front of Apache, set up `mod_remoteip`, or its visitors share one count.
