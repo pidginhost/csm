@@ -566,7 +566,7 @@ challenge:
   tls_cert: ""                          # optional HTTPS cert for direct/public challenge listener
   tls_key: ""                           # optional HTTPS key for direct/public challenge listener
   public_url: ""                        # required by webserver-integration, e.g. https://host:8439/challenge
-  secret: ""                            # HMAC secret for tokens (auto-generated if empty)
+  secret: ""                            # HMAC secret for tokens (auto-generated if empty); issued tokens end at a restart either way
   difficulty: 2                         # SHA-256 proof-of-work difficulty 1-5 (default: 2; 0 also means 2)
   trusted_proxies: []                   # proxies in front of this listener; HTTP checks trust them too
   port_gate:
