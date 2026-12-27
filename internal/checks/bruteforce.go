@@ -136,7 +136,7 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 	findings := stats.finishScan(ctx, cfg)
 	// Replace the generic legacy Details with the actual scanned-file count.
 	for i := range findings {
-		if findings[i].Details == "Aggregated across per-vhost access logs" {
+		if findings[i].Details == legacyDomlogDetails {
 			findings[i].Details = "Aggregated across " + itoa(scanned) + " per-vhost access logs"
 		}
 	}
@@ -393,12 +393,14 @@ func accountWritableLog(info os.FileInfo, firstUID uint32) bool {
 	if !ok {
 		return false
 	}
-	// LiteSpeed logs as nobody. CSM's own user is root, except in tests.
-	const nobody = 65534
-	account := func(id uint32, own int) bool {
-		return id >= firstUID && id != nobody && int64(id) != int64(own)
-	}
-	return account(uid, os.Geteuid()) || info.Mode()&0o020 != 0 && account(gid, os.Getegid())
+	return accountID(uid, os.Geteuid(), firstUID) || info.Mode()&0o020 != 0 && accountID(gid, os.Getegid(), firstUID)
+}
+
+// accountID reports whether a user or group ID can be a site account's. own
+// is CSM's ID, which is root except in tests.
+func accountID(id uint32, own int, firstUID uint32) bool {
+	const nobody = 65534 // LiteSpeed logs as nobody.
+	return id >= firstUID && id != nobody && int64(id) != int64(own)
 }
 
 // cPanel keeps separate HTTP and HTTPS files. Older layouts can use _log.
@@ -498,7 +500,10 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 			}
 			continue
 		}
-		byAccount := accountWritableLog(info, firstUID)
+		writer := ""
+		if accountWritableLog(info, firstUID) {
+			writer = accountLogWriter(info, p, firstUID)
+		}
 		records, err := tailOpenFileRecords(f, tailLines)
 		_ = f.Close()
 		if err != nil && onError != nil {
@@ -515,7 +520,7 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 			rec.ref = r
 			rec.Domain = domain
 			rec.commentLog = logKind
-			rec.byAccount = byAccount
+			rec.writer, rec.path = writer, p
 			rec.Account = account
 			stats.scan(rec, cfg, classifier)
 		}

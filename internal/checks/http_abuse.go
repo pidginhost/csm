@@ -8,7 +8,6 @@ package checks
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -49,9 +48,9 @@ type accessLogRecord struct {
 	Account    string // cPanel account owning Domain; empty when unknown/non-cPanel
 	// Central is set only for a recognized central access log on cPanel.
 	Central bool
-	// byAccount is set when a site account can write the log, so the line
-	// may be invented.
-	byAccount bool
+	// writer names who, other than the server, can write the log at path and
+	// so may have invented the line; empty for the server's own logs.
+	writer, path string
 	// proxyPath is classified before the URI is truncated for aggregation.
 	proxyPath bool
 	// ref is the log record the line was read from; zero when the caller
@@ -118,9 +117,13 @@ type domlogStats struct {
 	// account can write, can raise alerts, but cannot identify a client for
 	// enforcement or distributed counts.
 	unverified *domlogStats
-	wpLogin    map[string]int
-	xmlrpc     map[string]int
-	userEnum   map[string]int
+	// accountLogs holds the counters of each log an account can write, and
+	// accountTotal those of all of them together.
+	accountLogs  map[string]*accountLog
+	accountTotal *domlogStats
+	wpLogin      map[string]int
+	xmlrpc       map[string]int
+	userEnum     map[string]int
 	// userEnumIDs holds, per address, the users it looked up by site and id.
 	userEnumIDs map[string]map[string]struct{}
 	httpReqs    map[string]int
@@ -347,19 +350,19 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	verifiedBot := !infra && bot != nil && bot.IsVerifiedBot(ip, rec.UserAgent)
 	// Exempt clients still show that a URL is public, but never get caller
 	// findings. Invented clients must not make a webshell look public.
-	if !rec.byAccount {
+	if rec.writer == "" {
 		s.callers.record(rec, ip, s.scanTime, !infra && !verifiedBot)
 	}
 	if infra {
 		return
 	}
 	if verifiedBot {
-		if !rec.byAccount {
+		if rec.writer == "" {
 			removeChallengeIP(ip)
 		}
 		return
 	}
-	if rec.byAccount {
+	if rec.writer != "" {
 		s.countUnverified(rec, cfg, ip)
 		return
 	}
@@ -374,16 +377,25 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 // countUnverified counts a record whose address may be anyone's apart from
 // the records that identify a client.
 func (s *domlogStats) countUnverified(rec accessLogRecord, cfg *config.Config, ip string) {
+	if rec.writer != "" {
+		s.accountLogFor(rec).stats.countRequest(rec, cfg, nil, ip, false)
+		s.accountTotal.countRequest(rec, cfg, nil, ip, false)
+		return
+	}
 	if s.unverified == nil {
-		u := newDomlogStatsWithClock(s.now)
-		u.scanTime = s.scanTime
-		u.previous.at = s.previous.at
-		if s.commentCopies.site != nil {
-			u.commentCopies.site = make(map[commentRequest]int)
-		}
-		s.unverified = u
+		s.unverified = s.newUnverified()
 	}
 	s.unverified.countRequest(rec, cfg, nil, ip, false)
+}
+
+func (s *domlogStats) newUnverified() *domlogStats {
+	u := newDomlogStatsWithClock(s.now)
+	u.scanTime = s.scanTime
+	u.previous.at = s.previous.at
+	if s.commentCopies.site != nil {
+		u.commentCopies.site = make(map[commentRequest]int)
+	}
+	return u
 }
 
 func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot botClassifier, ip string, direct bool) scanRecord {
@@ -629,6 +641,10 @@ func (s *domlogStats) recordScannerDomainError(ip, domain string) {
 	byDomain[domain]++
 }
 
+// legacyDomlogDetails stands for the number of logs read, which only the
+// scan knows.
+const legacyDomlogDetails = "Aggregated across per-vhost access logs"
+
 // emitLegacy returns the three pre-existing finding kinds. Kept
 // separate from the new emit() (Tasks 3/4) so the parity test can
 // assert "no new findings yet".
@@ -653,7 +669,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 				Check:    "wp_login_bruteforce",
 				SourceIP: ip,
 				Message:  formatLegacyMessage("WordPress login brute force", ip, count, "attempts"),
-				Details:  "Aggregated across per-vhost access logs",
+				Details:  legacyDomlogDetails,
 			}
 			s.stamp(&f, f.Check)
 			out = append(out, f)
@@ -666,7 +682,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 				Check:    "xmlrpc_abuse",
 				SourceIP: ip,
 				Message:  formatLegacyMessage("XML-RPC abuse", ip, count, "requests"),
-				Details:  "Aggregated across per-vhost access logs",
+				Details:  legacyDomlogDetails,
 			}
 			s.stamp(&f, f.Check)
 			out = append(out, f)
@@ -795,40 +811,15 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 	setDomlogClaims(out)
 	out = append(out, s.emitASNCrawl(cfg)...)
 	if s.unverified != nil {
-		// The server's own crawlers and cron jobs also look like this, so
-		// request volume and unusual user agents say nothing here. An attack
-		// tool names itself.
-		for _, byKind := range s.unverified.uaCat {
-			maps.DeleteFunc(byKind, func(kind uaKind, _ int) bool { return kind != uaKindKnownScanner })
-		}
-		sites := make(map[string]bool)
-		for _, f := range s.unverified.emit(cfg) {
-			// Distinct claims do not establish distinct visitors.
-			if f.SourceIP == "" || f.Check == "http_request_flood" || f.Check == "http_claimed_bot_unverified" {
-				continue
-			}
-			// The logged value groups repeat alerts only. Carry no
-			// address, attribution or observation into the alert.
-			group := hashBytes([]byte(f.SourceIP))
-			if ip := net.ParseIP(f.SourceIP); !ip.IsLoopback() {
-				// Whoever can write the log could list addresses without
-				// end, so a site gets one alert.
-				group = "site:" + f.Domain
-				if sites[f.Check+group] {
-					continue
-				}
-				sites[f.Check+group] = true
-			}
-			out = append(out, alert.Finding{
-				Check:    f.Check,
-				Severity: f.Severity,
-				Domain:   f.Domain,
-				Message:  strings.Replace(f.Message, f.SourceIP, "an unverified client", 1),
-				Details:  f.Details,
-				DedupKey: "unverified:" + group,
-			})
+		for _, f := range emitUnverified(s.unverified, cfg) {
+			// The logged value groups repeat alerts only.
+			key := "unverified:" + hashBytes([]byte(f.SourceIP))
+			f = withoutClient(f)
+			f.DedupKey = key
+			out = append(out, f)
 		}
 	}
+	out = append(out, s.emitAccountLogs(cfg)...)
 	return out
 }
 

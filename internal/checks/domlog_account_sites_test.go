@@ -1,0 +1,159 @@
+package checks
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
+)
+
+// accountLogs writes logs any account can write and scans them.
+type accountLogs struct {
+	t    *testing.T
+	root string
+	now  time.Time
+	cfg  *config.Config
+}
+
+func newAccountLogs(t *testing.T) *accountLogs {
+	t.Helper()
+	l := &accountLogs{t: t, root: t.TempDir(), now: time.Now(), cfg: &config.Config{}}
+	platform.ResetForTest()
+	platform.SetOverrides(platform.Overrides{AccessLogPaths: []string{filepath.Join(l.root, "none")}, DomlogGlobs: []string{filepath.Join(l.root, "*_log")}})
+	t.Cleanup(platform.ResetForTest)
+	return l
+}
+
+func (l *accountLogs) requests(ip, request string, n int) []string {
+	var out []string
+	for i := range n {
+		out = append(out, fmt.Sprintf(`%s - - [%s] "%s HTTP/1.1" 200 1 "-" "Mozilla/5.0"`,
+			ip, l.now.Add(time.Duration(i%60-60)*time.Second).Format("02/Jan/2006:15:04:05 -0700"), request))
+	}
+	return out
+}
+
+func (l *accountLogs) write(name string, mode os.FileMode, lines ...string) string {
+	l.t.Helper()
+	path := filepath.Join(l.root, name)
+	writeAccessLogLines(l.t, path, l.now, lines...)
+	if err := os.Chmod(path, mode); err != nil {
+		l.t.Fatal(err)
+	}
+	return path
+}
+
+// check returns the findings of one check by domain, and rejects any that
+// could lead to a block.
+func accountAlerts(t *testing.T, findings []alert.Finding, check string) map[string]alert.Finding {
+	t.Helper()
+	out := map[string]alert.Finding{}
+	keys := map[string]bool{}
+	for _, f := range findings {
+		if f.Check != check {
+			continue
+		}
+		if f.SourceIP != "" || len(f.CIDRs) != 0 || len(f.SprayConstituents) != 0 || f.TenantID != "" || len(f.Claims) != 0 {
+			t.Errorf("alert from an account's log carries attribution: %+v", f)
+		}
+		if _, _, err := AdmissionEvidence(f); err == nil {
+			t.Errorf("alert from an account's log carries block evidence: %+v", f)
+		}
+		if _, dup := out[f.Domain]; dup || keys[f.Key()] {
+			t.Errorf("second %s alert for %q or key %q", check, f.Domain, f.Key())
+		}
+		out[f.Domain], keys[f.Key()] = f, true
+	}
+	return out
+}
+
+// A forged log must not stand in for the attacks on other sites.
+func TestAccountLogsAlertPerSite(t *testing.T) {
+	for check, request := range map[string]string{
+		"wp_login_bruteforce": "POST /wp-login.php",
+		"xmlrpc_abuse":        "POST /xmlrpc.php",
+		"wp_user_enumeration": "GET /?author=1",
+	} {
+		t.Run(check, func(t *testing.T) {
+			l := newAccountLogs(t)
+			l.cfg.Thresholds.XMLRPCThreshold = 20
+			l.write("evil.example.com_log", 0o666, append(l.requests("198.51.100.77", request, 20), l.requests("198.51.100.78", request, 20)...)...)
+			l.write("a.example.net_log", 0o666, l.requests("203.0.113.9", request, 25)...)
+			path := l.write("b.example.org_log", 0o666, l.requests("203.0.113.10", request, 30)...)
+			got := accountAlerts(t, CheckWPBruteForce(context.Background(), l.cfg, nil), check)
+			for domain, count := range map[string]string{"evil.example.com": "20", "a.example.net": "25", "b.example.org": "30"} {
+				f, ok := got[domain]
+				if !ok || !strings.Contains(f.Message, " "+count+" ") || !strings.Contains(f.Message, domain) {
+					t.Errorf("%s: alert %+v, want its own count %s", domain, f, count)
+				}
+			}
+			if len(got) != 3 {
+				t.Errorf("got %d alerts, want 3", len(got))
+			}
+			if d := got["b.example.org"].Details; !strings.Contains(d, path) {
+				t.Errorf("details %q do not name the log %s", d, path)
+			}
+		})
+	}
+}
+
+// Attempts spread over sites to stay below the limit of each still count, on
+// the sites that got them.
+func TestAccountLogsAlertOnSpreadAttack(t *testing.T) {
+	l := newAccountLogs(t)
+	const login = "POST /wp-login.php"
+	l.write("a.example.net_log", 0o666, l.requests("203.0.113.9", login, 12)...)
+	l.write("b.example.org_log", 0o666, l.requests("203.0.113.9", login, 12)...)
+	l.write("c.example.com_log", 0o666, l.requests("203.0.113.9", "GET /", 12)...)
+	got := accountAlerts(t, CheckWPBruteForce(context.Background(), l.cfg, nil), "wp_login_bruteforce")
+	if len(got) != 2 || got["a.example.net"].Check == "" || got["b.example.org"].Check == "" {
+		t.Errorf("alerts = %+v, want one for each attacked site", got)
+	}
+}
+
+// A forged loopback claim must not share the alert of a real one.
+func TestAccountLogLoopbackKeepsItsOwnAlert(t *testing.T) {
+	l := newAccountLogs(t)
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive})
+	const login = "POST /wp-login.php"
+	l.write("evil.example.com_log", 0o666, l.requests("127.0.0.1", login, 20)...)
+	l.write("real.example.net_log", 0o644, l.requests("127.0.0.1", login, 33)...)
+	keys := map[string]string{}
+	for _, f := range CheckWPBruteForce(context.Background(), l.cfg, nil) {
+		if f.Check == "wp_login_bruteforce" {
+			keys[f.Key()] = f.Message
+		}
+	}
+	if len(keys) != 2 || !strings.Contains(fmt.Sprint(keys), " 33 ") {
+		t.Errorf("alerts = %v, want one of each log with its own count", keys)
+	}
+}
+
+// An account can create logs without end, which must not flood the operator
+// or use up another account's alerts.
+func TestAccountLogAlertsPerOwnerAreBounded(t *testing.T) {
+	l := newAccountLogs(t)
+	s := newDomlogStatsAt(l.now)
+	feed := func(writer, domain string) {
+		for _, line := range l.requests("198.51.100.77", "POST /wp-login.php", 20) {
+			rec, _ := parseAccessLogRecord(line)
+			rec.Domain, rec.writer, rec.path = domain, writer, "/logs/"+domain
+			s.scan(rec, l.cfg, nil)
+		}
+	}
+	for i := range 30 {
+		feed("uid:1001", fmt.Sprintf("s%d.example.com", i))
+	}
+	feed("uid:1002", "z.example.net")
+	got := accountAlerts(t, s.emit(l.cfg), "wp_login_bruteforce")
+	if len(got) != accountLogAlertSites+1 || got["z.example.net"].Check == "" {
+		t.Errorf("got %d alerts, other account alerted %v; want %d and its alert", len(got), got["z.example.net"].Check != "", accountLogAlertSites+1)
+	}
+}
