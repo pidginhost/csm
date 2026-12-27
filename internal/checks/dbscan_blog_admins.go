@@ -51,7 +51,7 @@ func wpSignupQuery(prefix string) string {
 func (inv *cmsAdminInventory) startWPBlogInventory(rows []string) bool {
 	scanReferenceMu.Lock()
 	defer scanReferenceMu.Unlock()
-	if marker, _ := inv.store.GetRaw(inv.key); marker != "" {
+	if marker, _ := inv.store.GetRaw(inv.adminInventoryKey()); marker != "" {
 		inv.marker, inv.generation = marker, adminGeneration(marker)
 		return false
 	}
@@ -63,7 +63,7 @@ func (inv *cmsAdminInventory) startWPBlogInventory(rows []string) bool {
 		}
 		inv.store.SetRaw(cmsAdminSeenKey(inv.account, inv.creds, cms, id), inv.generation)
 	}
-	inv.store.SetRaw(inv.key, inv.generation)
+	inv.store.SetRaw(inv.adminInventoryKey(), inv.generation)
 	return true
 }
 
@@ -98,7 +98,7 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 		if inv.marker == "" {
 			if known.Baselining() {
 				// Accept the open network, or the next scan reports it.
-				known.SetRaw(inv.key, "")
+				known.SetRaw(inv.adminInventoryKey(), "")
 			}
 			return nil
 		}
@@ -124,7 +124,7 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 		value, _ := known.GetRaw(key)
 		covered := strings.HasSuffix(row, "\t1")
 		if covered && complete && value != inv.generation {
-			inv.record(key, value)
+			inv.recordCMSAdmin(key, value)
 		}
 		return covered || value == inv.generation
 	})
@@ -142,9 +142,9 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 	}
 
 	if complete {
-		recordScanReference(creds.queryCtx, known, inv.key, inv.marker, "", true)
+		recordScanReference(creds.queryCtx, known, inv.adminInventoryKey(), inv.marker, "", true)
 	}
-	if !duplicateAdminReport(creds.queryCtx, inv.key, alert.Warning) {
+	if !duplicateAdminReport(creds.queryCtx, inv.adminInventoryKey(), alert.Warning) {
 		findings = append(findings, alert.Finding{
 			Severity: alert.Warning,
 			Check:    "db_rogue_admin",
