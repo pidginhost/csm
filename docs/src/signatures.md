@@ -601,7 +601,7 @@ The reverse shell signatures need a shell that takes its commands from the netwo
 
 #### Systemd units
 
-A unit is judged by its commands, with continued lines read the way systemd reads them.
+A unit is judged by its commands, with continued lines read the way systemd reads them. Versions before 240 treat a comment line inside a continued command as part of it, so CSM checks that text too.
 
 - In `ExecStart`, a path in a temporary or shared memory directory is evidence. So is `curl`, `wget` or netcat. CSM does not guess whether the use is harmless.
 - The other `Exec` lines follow the same rule, with one exception: a line that only creates, removes or changes permissions of files is not evidence.

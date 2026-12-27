@@ -22,9 +22,6 @@ func MatchRefuted(rule string, content []byte) bool {
 const (
 	// \v is named because YARA counts it as \s and Go does not.
 	unitEvidence = "(?:/tmp/|/shm/|%[TV]/|\\b(?:curl|wget|ncat|netcat|nc(?:\\.(?:traditional|openbsd))?)(?:[\\s\\v;\"'`|&<>$)\\\\]|$))"
-	unitNewline  = `(?:\r\n?|\n\r?|\x00)`
-	// A backslash continues a line, and comment lines in between are skipped.
-	unitContinue = `\\` + unitNewline + `(?:[ \t]*[#;][^\r\n\x00]*` + unitNewline + `)*`
 	unitBin      = `(?:(?:/usr)?/s?bin/)?`
 	unitPrepare  = `(?:` + unitBin + `flock +-n +[\w./][\w./-]* +)?` + unitBin + `(?:mkdir|rmdir|rm|touch|chown|chgrp|chmod|test|\[|true|install +-d)`
 	// % is out because an instance name can hold shell code.
@@ -34,27 +31,47 @@ const (
 var (
 	// The rest of a line counts wherever ExecStart= stands on it, as in a script
 	// that writes a unit.
-	unitStart = regexp.MustCompile(`ExecStart=.*` + unitEvidence)
-	// A directive and its whole value, as systemd reads them.
-	unitCommand   = regexp.MustCompile(`(?:^|[\r\n\x00])[ \t]*(Exec[A-Z][A-Za-z]*)[ \t]*=((?:[^\\\r\n\x00]|\\[^\r\n\x00]|` + unitContinue + `)*)`)
-	unitContinued = regexp.MustCompile(unitContinue)
-	unitSuspect   = regexp.MustCompile(unitEvidence)
+	unitStart   = regexp.MustCompile(`ExecStart=.*` + unitEvidence)
+	unitSuspect = regexp.MustCompile(unitEvidence)
+	unitCommand = regexp.MustCompile(`^\s*(Exec[A-Z][A-Za-z]*)\s*=(.*)`)
+	unitComment = regexp.MustCompile(`^[ \t]*[#;]`)
+	// Line ends of systemd 240 and newer, and of older versions.
+	unitNewline    = regexp.MustCompile(`(?:\r\n?|\n\r?)\x00?|\x00`)
+	unitOldNewline = regexp.MustCompile(`[\n\x00]`)
 	// Only commands that prepare or remove files and can start nothing.
 	unitPrepares = regexp.MustCompile(`^\s*[-@:+!]*(?:` + unitPrepare + `(?: [^;]*)?|` + unitBin + `(?:ba|da)?sh +-[a-z]*c +["']\s*` +
 		unitPrepare + unitShellArg + `(?:(?:;|&&|\|\|)\s*` + unitPrepare + unitShellArg + `)*["']\s*)$`)
 )
 
 // suspiciousUnit reports whether a unit command names a temporary directory or
-// a network tool. Outside ExecStart, preparing files is no evidence.
+// a network tool. Outside ExecStart, preparing files is no evidence. The host's
+// systemd version is not known here, so either reading counts.
 func suspiciousUnit(content []byte) bool {
-	if unitStart.Match(content) {
-		return true
-	}
-	for _, m := range unitCommand.FindAllSubmatch(content, -1) {
-		command := unitContinued.ReplaceAll(m[2], []byte(" "))
-		if unitSuspect.Match(command) && (string(m[1]) == "ExecStart" || !unitPrepares.Match(command)) {
+	return unitStart.Match(content) ||
+		suspiciousDirective(content, unitNewline, true) ||
+		suspiciousDirective(content, unitOldNewline, false)
+}
+
+// suspiciousDirective reads lines as systemd does: a backslash at the end joins
+// the next line, and newer versions skip comment lines before joining.
+func suspiciousDirective(content []byte, newline *regexp.Regexp, skipComments bool) bool {
+	var line []byte
+	// The added line end closes a last line that ends in a backslash.
+	text := append(newline.ReplaceAll(content, []byte("\n")), '\n')
+	for _, part := range bytes.Split(text, []byte("\n")) {
+		if skipComments && unitComment.Match(part) {
+			continue
+		}
+		line = append(line, bytes.TrimPrefix(part, []byte("\ufeff"))...)
+		if end := len(line); (end-len(bytes.TrimRight(line, `\`)))%2 == 1 {
+			line[end-1] = ' '
+			continue
+		}
+		if m := unitCommand.FindSubmatch(line); m != nil && unitSuspect.Match(m[2]) &&
+			(string(m[1]) == "ExecStart" || !unitPrepares.Match(m[2])) {
 			return true
 		}
+		line = line[:0]
 	}
 	return false
 }
