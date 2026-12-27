@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,12 +15,22 @@ func TestClassifyUID0LineMatchesDetectorRules(t *testing.T) {
 		wantFinding bool
 	}{
 		{name: "root allowed", line: "root:x:0:0:root:/root:/bin/bash", wantUser: "root"},
-		{name: "sync allowed", line: "sync:x:0:0:sync:/sbin:/bin/sync", wantUser: "sync"},
-		{name: "shutdown allowed", line: "shutdown:x:0:0:shutdown:/sbin:/sbin/shutdown", wantUser: "shutdown"},
-		{name: "halt allowed", line: "halt:x:0:0:halt:/sbin:/sbin/halt", wantUser: "halt"},
-		{name: "operator allowed", line: "operator:x:0:0:operator:/root:/sbin/nologin", wantUser: "operator"},
+		{name: "stock sync", line: "sync:x:5:0:sync:/sbin:/bin/sync", wantUser: "sync"},
+		{name: "stock Debian sync", line: "sync:x:4:65534:sync:/bin:/bin/sync", wantUser: "sync"},
+		{name: "stock shutdown", line: "shutdown:x:6:0:shutdown:/sbin:/sbin/shutdown", wantUser: "shutdown"},
+		{name: "stock halt", line: "halt:x:7:0:halt:/sbin:/sbin/halt", wantUser: "halt"},
+		{name: "stock operator", line: "operator:x:11:0:operator:/root:/sbin/nologin", wantUser: "operator"},
+		{name: "sync with uid0", line: "sync:x:0:0:sync:/sbin:/bin/sync", wantUser: "sync", wantFinding: true},
+		{name: "shutdown with uid0", line: "shutdown:x:0:0:shutdown:/sbin:/sbin/shutdown", wantUser: "shutdown", wantFinding: true},
+		{name: "halt with uid0", line: "halt:x:0:0:halt:/sbin:/sbin/halt", wantUser: "halt", wantFinding: true},
+		{name: "operator with uid0", line: "operator:x:0:0:operator:/root:/bin/bash", wantUser: "operator", wantFinding: true},
 		{name: "unauthorized uid0", line: "evil:x:0:0::/root:/bin/bash", wantUser: "evil", wantFinding: true},
-		{name: "uid must match exactly", line: "evil:x:00:0::/root:/bin/bash", wantUser: "evil"},
+		{name: "leading zeros", line: "evil:x:00:0::/root:/bin/bash", wantUser: "evil", wantFinding: true},
+		{name: "plus sign", line: "evil:x:+0:0::/root:/bin/bash", wantUser: "evil", wantFinding: true},
+		{name: "minus sign", line: "evil:x:-0:0::/root:/bin/bash", wantUser: "evil", wantFinding: true},
+		{name: "leading space", line: "evil:x: \t\v0:0::/root:/bin/bash", wantUser: "evil", wantFinding: true},
+		{name: "ordinary account", line: "alice:x:1000:1000::/home/alice:/bin/bash", wantUser: "alice"},
+		{name: "uid the system refuses", line: "alice:x:0x0:0::/home/alice:/bin/bash", wantUser: "alice"},
 		{name: "malformed short line ignored", line: "evil:x:0"},
 	}
 
@@ -69,6 +80,21 @@ func TestVerifyUID0AccountUnresolvedWhenStillUID0(t *testing.T) {
 	res := VerifyFinding("uid0_account", "Unauthorized UID 0 account: evil", "")
 	if !res.Checked || res.Resolved {
 		t.Fatalf("still-uid0 account should verify unresolved, got %+v", res)
+	}
+}
+
+func TestVerifyUID0AccountUnresolvedWhenUIDRewritten(t *testing.T) {
+	const passwd = "root:x:0:0:root:/root:/bin/bash\nevil:x:00:0::/root:/bin/bash\n"
+	withMockOS(t, &mockOS{
+		readFile: func(string) ([]byte, error) { return []byte(passwd), nil },
+	})
+	findings := CheckUID0Accounts(context.Background(), nil, nil)
+	if len(findings) != 1 || findings[0].Message != "Unauthorized UID 0 account: evil" {
+		t.Fatalf("findings = %+v, want one for evil", findings)
+	}
+	res := VerifyFinding("uid0_account", findings[0].Message, findings[0].Details)
+	if !res.Checked || res.Resolved {
+		t.Fatalf("uid 00 is still uid 0, got %+v", res)
 	}
 }
 

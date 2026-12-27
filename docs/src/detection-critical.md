@@ -38,7 +38,7 @@ If the mail queue cannot be read, CSM keeps the last buildup alert and shows onl
 | `java_spawned_shell` | A Java process started a shell, downloader or network tool. A shell is a Warning; a downloader, network tool, reverse shell or exploit payload is High. See [Shells started by Java](#shells-started-by-java). |
 | `php_processes` | `lsphp` processes whose command line contains `/tmp/`, `/dev/shm/`, `/.config/` or `/wp-content/uploads/`. Critical. |
 | `shadow_changes` | /etc/shadow modification outside maintenance windows |
-| `uid0_accounts` | Unauthorized root (UID 0) accounts |
+| `uid0_accounts` | Accounts other than `root` with user ID 0 |
 | `kernel_modules` | Kernel module loading (post-baseline). High, with two Warning cases. See [Kernel module severity](#kernel-module-severity). |
 | `af_alg_socket_use` | AF_ALG socket use that may indicate Copy Fail exploit activity |
 | `kernel_mitigation` | A kernel CVE mitigation from the [catalog](cve-mitigations.md#kernel-mitigation-catalog) refused or reported an exploit precondition |

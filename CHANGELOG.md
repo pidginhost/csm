@@ -55,6 +55,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 - CSM now finds backdoor loaders in shell startup files that contain NUL bytes and asks you to inspect them.
+- CSM now reports every account with root's user ID except root itself, also when it uses the name of a stock system account.
 
 ### Changed
 

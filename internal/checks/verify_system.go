@@ -3,30 +3,28 @@ package checks
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 )
 
-// allowedUID0 are the system accounts that legitimately carry UID 0; the
-// detector and the re-check share this list so they agree on what counts as
-// "unauthorized".
-var allowedUID0 = map[string]bool{
-	"root": true, "sync": true, "shutdown": true,
-	"halt": true, "operator": true,
-}
+// uidZero matches every spelling of 0 that the C library accepts in a passwd
+// UID field.
+var uidZero = regexp.MustCompile(`^[\s\v]*[+-]?0+$`)
 
 // classifyUID0Line parses one /etc/passwd line and reports the account name and
-// whether it is an unauthorized UID 0 account.
+// whether it is an unauthorized UID 0 account, which is any but root. The
+// detector and the re-check share it.
 func classifyUID0Line(line string) (user string, unauthorized bool) {
 	fields := strings.Split(line, ":")
 	if len(fields) < 4 {
 		return "", false
 	}
 	user = fields[0]
-	return user, fields[2] == "0" && !allowedUID0[user]
+	return user, user != "root" && uidZero.MatchString(fields[2])
 }
 
 // verifyUID0Account re-reads /etc/passwd and resolves the finding when the
-// flagged account is gone, no longer UID 0, or now an allowed system account.
+// flagged account is gone or no longer UID 0.
 // Read-only; an unreadable /etc/passwd returns Checked:false rather than a
 // false clear.
 func verifyUID0Account(message string) VerifyResult {
