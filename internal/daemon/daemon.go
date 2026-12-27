@@ -115,6 +115,12 @@ type Daemon struct {
 	fwStartupError string // finalized before status servers start
 	fwStateAsideMu sync.RWMutex
 	fwStateAside   string
+	// fwRestored is set once a rejected firewall change was put back;
+	// fwSavedYAML caches the settings on disk for the comparison it asks for.
+	fwRestored     atomic.Bool
+	fwSavedMu      sync.Mutex
+	fwSavedKey     string
+	fwSavedYAML    []byte
 	baselineMu     sync.Mutex // serialises CmdBaseline handler runs
 	geoipDB        *geoip.DB
 	geoipMu        sync.Mutex // protects geoipDB for publishGeoIP

@@ -376,6 +376,8 @@ These findings are separate from queue health. A command that completed with a r
 
 This window is separate from the Web UI configuration rollback timer.
 
+`automation.firewall_config_differs` is `true` after a firewall change was rolled back while the settings on disk still differ from the running ones. The next daemon start applies the settings on disk. It is absent when they match.
+
 ### Outbound mail restriction
 
 `automation.firewall_smtp_block` is the `smtp_block` policy the live firewall rules enforce: `ports`, the `uids` still allowed to open them, and `ipv6` when IPv6 is covered too. It is absent when no mail port is restricted, or when the live rules no longer match what CSM installed.

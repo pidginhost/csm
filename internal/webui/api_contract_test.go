@@ -66,6 +66,7 @@ func TestAPIStatusCarriesHealthSnapshotContract(t *testing.T) {
 			FirewallLocalPortLocks:        []int{8080},
 			FirewallLocalPortLockUIDs:     map[int][]uint32{8080: {0, 33}},
 			FirewallSMTPBlock:             &health.FirewallSMTPBlock{Ports: []int{25}, UIDs: []uint32{0}, IPv6: true},
+			FirewallConfigDiffers:         true,
 			FirewallRollbackPending:       true,
 			FirewallRollbackSecondsRemain: 120,
 			FirewallConfirmation:          &health.FirewallConfirmation{Deadline: now.Add(time.Minute), Error: "fixture confirmation"},

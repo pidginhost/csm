@@ -911,6 +911,9 @@ func printAutomationStatusHuman(a health.AutomationStatus) {
 	default:
 		fmt.Printf("firewall confirm: pending (rolls back at %s)\n", w.Deadline.UTC().Format(time.RFC3339))
 	}
+	if a.FirewallConfigDiffers {
+		fmt.Println("firewall settings: the file differs from the running settings after a rollback and applies at the next start")
+	}
 	if a.LastAction != nil {
 		fmt.Printf("last automation:  %s at %s - %s\n",
 			a.LastAction.Check,

@@ -272,6 +272,13 @@ CSM stops before applying the change if it cannot list the tables or save a comp
 
 If the timer runs out, CSM rolls back. CSM restores its own firewall table and saved blocks from the start of the window, then restores the engine configuration. Rollback leaves other tools' rules, including Docker's published ports, untouched.
 
+Rollback does not edit `csm.yaml` or its drop-ins. The rejected settings stay there, and the next daemon start applies them without a timer. CSM logs a warning, and `csm status` and `csm doctor` report the difference until the files match the running settings. Do one of these before you restart the daemon:
+
+- Put the previous firewall settings back in the file.
+- Correct the change and run `csm firewall apply-confirmed` again.
+
+The same applies when `csm firewall restart` or `apply-confirmed` fails and the previous settings stay in use.
+
 The window also survives a power loss or hard reset: CSM stores the previous rules and the deadline on disk before it applies the change, and settles the window at the next start. If the clock is behind after the restart, the rollback runs at most 60 minutes later. If the copy of the saved blocks is empty, CSM restores the rules, keeps the current saved blocks and allows, and logs a warning.
 
 A confirmation is on disk before the command reports it. If CSM cannot save it, the command fails with the timer already off: run `csm firewall confirm` again, because a power loss could bring the window back.
