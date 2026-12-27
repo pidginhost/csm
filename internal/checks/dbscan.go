@@ -777,8 +777,10 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
 		return nil
 	}
-	// Dropping a blank row can hide a blog or make a full page look like EOF.
-	if creds.queryStage == "spam_posts" || creds.queryStage == "multisite_discovery" {
+	// Trimming a row can shift an empty ID into the next column. Dropping
+	// a blank row can hide a blog or make a full page look like EOF.
+	switch creds.queryStage {
+	case "spam_posts", "multisite_discovery", "admin_list", "super_admins":
 		return rows
 	}
 	out := make([]string, 0, len(rows))
@@ -1454,7 +1456,6 @@ func checkWPUsers(user string, creds wpDBCreds, prefix string) []alert.Finding {
 			reported = append(reported, parts[0])
 		}
 	}
-	findings = append(findings, checkWPNewAdmins(user, creds, prefix, reported)...)
 
 	// Check for admin users with suspicious email patterns
 	query = fmt.Sprintf(
@@ -1481,7 +1482,9 @@ func checkWPUsers(user string, creds wpDBCreds, prefix string) []alert.Finding {
 		}
 	}
 
-	return findings
+	// A timeout listing every administrator must not cost the earlier
+	// checks their results.
+	return append(findings, checkWPNewAdmins(user, creds, prefix, reported)...)
 }
 
 // wpAdminStoreKey carries the store with the known administrators in the query
@@ -1508,12 +1511,21 @@ func checkWPNewAdmins(user string, creds wpDBCreds, prefix string, reported []st
 	// connection answers with no rows at all.
 	earlier := creds.queryState.failed
 	creds.queryState.failed = creds.queryState.halted
-	rows, complete := runCMSQuery(creds, fmt.Sprintf(
+	rows, complete := runCMSQuery(creds.withQueryStage("admin_list"), fmt.Sprintf(
 		"SELECT u.ID, u.user_login, u.user_email, u.user_registered FROM %susers u "+
 			"WHERE u.ID IN (SELECT m.user_id FROM %susermeta m "+
 			"WHERE m.meta_key = '%scapabilities' AND m.meta_value LIKE '%%administrator%%')",
 		prefix, prefix, prefix))
 	creds.queryState.failed = creds.queryState.failed || earlier
+	rows = slices.DeleteFunc(rows, func(row string) bool {
+		if strings.Count(row, "\t") == 3 {
+			return false
+		}
+		complete = false
+		creds.queryState.failed = true
+		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
+		return true
+	})
 
 	reportedKeys := make(map[string]bool, len(reported))
 	for _, id := range reported {

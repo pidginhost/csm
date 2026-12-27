@@ -692,6 +692,7 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 	var current []string
 	seen := map[string]bool{}
 	var findings []alert.Finding
+	var promoted bool
 	for _, row := range rows {
 		fields := strings.Split(row, "\t")
 		id := fields[0]
@@ -707,7 +708,12 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 		if !recorded || known[id] {
 			continue
 		}
-		if value, existing := store.GetRaw(cmsAdminSeenKey(account, w, "prestashop", id)); !existing || value != generation {
+		key := cmsAdminSeenKey(account, w, "prestashop", id)
+		if value, existing := store.GetRaw(key); !existing || value != generation {
+			continue
+		}
+		promoted = true
+		if duplicateAdminReport(w.queryCtx, key, alert.Critical) {
 			continue
 		}
 		message, details := describe(fields)
@@ -721,7 +727,7 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 	}
 	if complete {
 		sort.Strings(current)
-		recordScanReference(w.queryCtx, store, setKey, stored, strings.Join(current, ","), len(findings) > 0)
+		recordScanReference(w.queryCtx, store, setKey, stored, strings.Join(current, ","), promoted)
 	}
 	return findings
 }

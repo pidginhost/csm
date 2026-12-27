@@ -231,8 +231,18 @@ func TestInterruptedDatabaseScanKeepsNewWPAdmins(t *testing.T) {
 	withCMSConfigOS(t, twoInstallWPOS(t))
 	st := newTestStore(t)
 	s := newWPAdminSite(t, st)
-	scan := func(ctx context.Context) (rogue int) {
-		findings, _ := runParallelWithContext(ctx, &config.Config{}, st, []namedCheck{{"db_content", CheckDatabaseContent}}, "test", false)
+	scan := func(ctx context.Context, interrupt context.CancelFunc) (rogue int) {
+		returned := make(chan struct{})
+		check := namedCheck{"db_content", func(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
+			defer close(returned)
+			found := CheckDatabaseContent(ctx, cfg, st)
+			if interrupt != nil && reports(found, "db_rogue_admin") {
+				interrupt()
+			}
+			return found
+		}}
+		findings, _ := runParallelWithContext(ctx, &config.Config{}, st, []namedCheck{check}, "test", false)
+		<-returned
 		for _, f := range findings {
 			if f.Check == "db_rogue_admin" {
 				rogue++
@@ -240,25 +250,17 @@ func TestInterruptedDatabaseScanKeepsNewWPAdmins(t *testing.T) {
 		}
 		return rogue
 	}
-	if got := scan(context.Background()); got != 0 {
+	if got := scan(context.Background(), nil); got != 0 {
 		t.Fatalf("first run reported %d", got)
 	}
 	s.admins = append(s.admins, wpBackdated)
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s.fail = func(query string) error {
-		// The first site's administrators have been compared by now.
-		if strings.HasPrefix(query, "SELECT u.user_login, u.user_email") {
-			cancel()
-		}
-		return nil
-	}
-	if got := scan(parent); got != 0 || parent.Err() == nil {
+	if got := scan(parent, cancel); got != 0 || parent.Err() == nil {
 		t.Fatalf("the interrupted scan reported %d, interrupted: %v", got, parent.Err())
 	}
-	s.fail = nil
 	for _, want := range []int{2, 0} {
-		if got := scan(context.Background()); got != want {
+		if got := scan(context.Background(), nil); got != want {
 			t.Fatalf("reported %d after the interruption, want %d", got, want)
 		}
 	}

@@ -556,7 +556,7 @@ Plugin inventory and re-checks run WP-CLI as the hosting account. CSM uses the a
 
 Root can link a standard home volume, an account home or a Plesk subscription to another disk. CSM checks ownership and permissions up to the account directory, including the parents of link targets. Links inside the account do not change the login. CSM leaves the inventory unverified if it cannot establish a non-root account.
 
-On cPanel, plugin inventory runs WP-CLI with the PHP version MultiPHP Manager has set for the site. An install below a document root uses the version of that document root. If the site has no version of its own, or WP-CLI refuses to run on it, CSM uses the server's default PHP. The account's shell startup files and `.htaccess` do not affect the choice.
+On cPanel, plugin inventory runs WP-CLI with the PHP version MultiPHP Manager has set for the closest document root, including wildcard sites. If the site has no version of its own, CSM uses the server's default PHP. If WP-CLI refuses to run or returns an invalid plugin list on the site's PHP, CSM checks the owner again before retrying with the default PHP. The account's shell startup files and `.htaccess` do not affect the choice.
 
 #### When verification keeps failing
 
@@ -872,11 +872,11 @@ On the first pass CSM records the administrators that exist. Only an administrat
 Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix.
 
 - Two sites under one account keep separate baselines when they use different databases or prefixes.
-- Paths that share the same database and prefix share the same administrator set.
+- Paths that share the same database and prefix share the same administrator set. A second path does not repeat a new administrator finding at the same severity.
 - Upgrading from account-wide baselines starts a fresh baseline for each installation on its first complete administrator query.
 - Administrator baselines and recorded IDs change only after a complete result. A successful empty administrator result also establishes a baseline.
 - New IDs in a partial result can still be reported against an existing baseline.
-- Each scan reads administrators first, so settings or content limits do not prevent a baseline or a new administrator finding.
+- Joomla, Drupal, Magento, OpenCart and PrestaShop scans read administrators before settings and content. WordPress checks recent accounts and disposable email addresses before comparing the full administrator list.
 - If a scan is interrupted before it delivers its findings, the next scan reports its new administrators.
 - On WordPress, an administrator that the 7-day check already reports as High or Critical gets no second finding.
 
