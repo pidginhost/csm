@@ -155,15 +155,21 @@ func TestEximForwardKeepsCopyOnlyWhenProven(t *testing.T) {
 		deliver + `save $home/mail/example.com/bob/.Archive`: false,
 		// Exim saves to BOB, to no mailbox when a value is empty, and to the alias
 		// the mail came through.
-		deliver + `save $home/mail/example.com/${uc:$local_part}/`:                            false,
-		deliver + `save $home/mail/example.com/$local_part_data/`:                             false,
-		deliver + `save $home/mail/$domain_data/bob/`:                                         false,
-		deliver + `save $home/mail/example.com/$original_local_part/`:                         false,
-		deliver + `save $home/mail/example.com/bobby/`:                                        false,
-		deliver + `save /home/v/mail/example.com/bob/`:                                        false,
-		deliver + `deliver nobody@example.com`:                                                false,
-		deliver + `deliver "${local_part}-old@$domain"`:                                       false,
-		deliver + `deliver "$local_part@$domain"`:                                             true,
+		deliver + `save $home/mail/example.com/${uc:$local_part}/`:    false,
+		deliver + `save $home/mail/example.com/$local_part_data/`:     false,
+		deliver + `save $home/mail/$domain_data/bob/`:                 false,
+		deliver + `save $home/mail/example.com/$original_local_part/`: false,
+		deliver + `save $home/mail/example.com/bobby/`:                false,
+		deliver + `save /home/v/mail/example.com/bob/`:                false,
+		deliver + `deliver nobody@example.com`:                        false,
+		deliver + `deliver "${local_part}-old@$domain"`:               false,
+		deliver + `deliver "$local_part@$domain"`:                     true,
+		// Exim sends these to the mailbox named $local_part, which is not there.
+		deliver + `deliver \$local_part@example.com`:                                          false,
+		deliver + `deliver "\\$local_part@example.com"`:                                       false,
+		deliver + `deliver \N$local_part\N@example.com`:                                       false,
+		deliver + `deliver "\\N$local_part\\N@example.com"`:                                   false,
+		deliver + `deliver "\"$local_part\"@$domain"`:                                         true,
 		`deliver evil@drop.example save "$home/mail/example.com/bob/" 660`:                    true,
 		`if personal then ` + deliver + `endif if $h_subject: is b then save /dev/null endif`: true,
 		// This rule never runs. CSM does not work out a condition that looks at
@@ -206,6 +212,23 @@ func TestEximOperatorOnOddMailboxNameKeepsNoCopy(t *testing.T) {
 		got := scoreFilterRules(mustParseEximFilter(t, script), filterMailbox{localPart: name, domain: "example.com", home: "/home/u"}, nil, nil)
 		if len(got) != 1 || got[0].retainsLocalCopy {
 			t.Errorf("%s of %s: findings = %+v, want no kept copy", path, name, got)
+		}
+	}
+}
+
+// "*" stands for every mailbox of the domain. Exim takes it as a name.
+func TestDomainFilterKeepsNoCopyInAMailboxNamedStar(t *testing.T) {
+	for arg, want := range map[string]bool{
+		`deliver *@example.com`:                  false,
+		`deliver *+Junk@example.com`:             false,
+		`save $home/mail/example.com/*/`:         false,
+		`deliver $local_part@example.com`:        true,
+		`deliver "\"$local_part+Junk\"@$domain"`: true,
+		`save $home/mail/$domain/$local_part/`:   true,
+	} {
+		got := scoreFilterRules(mustParseEximFilter(t, "unseen deliver evil@drop.example "+arg), mailboxFromFilterPath("/etc/vfilters/example.com"), nil, nil)
+		if len(got) != 1 || got[0].retainsLocalCopy != want {
+			t.Errorf("%s: findings = %+v, want copy kept %v", arg, got, want)
 		}
 	}
 }

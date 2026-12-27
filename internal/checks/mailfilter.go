@@ -45,7 +45,7 @@ type filterAction struct {
 	// unresolved marks a destination, path or command the mail system works out
 	// at delivery.
 	unresolved bool
-	// expands marks text in which Exim fills in variables.
+	// expands marks text in which Exim is certain to fill in variables.
 	expands bool
 	// folder marks a save into a folder of the mailbox and not to a path.
 	folder bool
@@ -483,7 +483,10 @@ func parseEximFilter(content string) ([]filterRule, error) {
 			action := filterAction{verb: verb, unseen: pendingUnseen, expands: true}
 			switch verb {
 			case "deliver":
-				action.arg = expandEximEscapes(s.item(eximSpace).text)
+				address := s.item(eximSpace).text
+				action.arg = expandEximEscapes(address)
+				// A backslash can keep Exim from filling in a variable.
+				action.expands = !strings.Contains(address, `\`)
 				action.unresolved = strings.Contains(eximOwnAddress.ReplaceAllLiteralString(action.arg, ""), "$")
 			case "save":
 				path := s.item(eximSpace).text
@@ -574,7 +577,8 @@ func (m filterMailbox) keepsCopy(a filterAction) bool {
 		arg = m.withOwnAddress(eximExactAddress, arg)
 	}
 	switch {
-	case a.unresolved:
+	case a.unresolved, m.localPart == "*" && strings.Contains(a.arg, "*"):
+		// The "*" of a domain-wide filter stands for the mailbox and names none.
 		return false
 	case a.verb == "deliver":
 		local, domain, ok := SplitMailAddress(arg)
