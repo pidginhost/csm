@@ -23,8 +23,8 @@ func (*pharYARABackend) ScanBytesChecked(data []byte) ([]yara.Match, error) {
 	return nil, nil
 }
 
-func (b *pharYARABackend) ScanPharChecked(data []byte) ([]yara.Match, error) {
-	return yara.ScanPhar(data, b.ScanBytesChecked)
+func (b *pharYARABackend) ScanPharChecked(data []byte, whole bool) ([]yara.Match, error) {
+	return yara.ScanPhar(data, whole, b.ScanBytesChecked)
 }
 
 func usePharBackend(t *testing.T) {

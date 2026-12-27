@@ -12,7 +12,7 @@ package yaraipc
 const MaxFrameBytes = 16 << 20
 
 // ProtocolVersion is the hello version of the worker protocol.
-const ProtocolVersion = 2
+const ProtocolVersion = 3
 
 // Ops of the worker. Strings, so a daemon and worker from different builds
 // fail with a recognisable unknown-op error.
@@ -70,6 +70,8 @@ type ScanFDArgs struct {
 	// Phar has a PHP archive judged part by part. The daemon sets it from
 	// the file's name.
 	Phar bool `json:"phar,omitempty"`
+	// Whole has it judged as one piece too.
+	Whole bool `json:"whole,omitempty"`
 }
 
 // scanFDResult requires an explicit matches array, including for clean scans.

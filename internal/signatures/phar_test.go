@@ -2,6 +2,7 @@ package signatures
 
 import (
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/phar"
 	"github.com/pidginhost/csm/internal/phar/phartest"
@@ -11,7 +12,9 @@ const socksRule = "network_socks_proxy"
 
 type inProcessSplitter struct{}
 
-func (inProcessSplitter) SplitPhar(data []byte) ([]phar.Part, bool) { return phar.Split(data) }
+func (inProcessSplitter) SplitPhar(data []byte) ([]phar.Part, bool) {
+	return phar.Split(data, 256<<10) // As the parse worker does.
+}
 
 func useSplitter(t *testing.T) {
 	t.Helper()
@@ -96,19 +99,41 @@ func TestPharAppliesArchivePHPAndMemberTypes(t *testing.T) {
 	}
 }
 
-func TestPharPreservesWholeSnapshot(t *testing.T) {
+func TestPharMappedPageIsScannedBothWays(t *testing.T) {
 	useSplitter(t)
 	s := &Scanner{rules: []Rule{{Name: "both", Patterns: []string{"first-item", "last-item"}, MinMatch: 2}}}
 	a := phartest.Archive{Members: []phartest.Member{
 		{Name: "first.txt", Data: "first-item"}, {Name: "last.txt", Data: "last-item"},
 	}}
-	if m := s.ScanContent(a.Bytes(), ".php"); len(m) != 1 || m[0].Part != "" {
-		t.Errorf("archive match = %+v", m)
+	if m := s.ScanContent(a.Bytes(), ".php"); len(m) != 0 {
+		t.Errorf("strings of two members add up to %+v", m)
 	}
-	s = &Scanner{rules: []Rule{{Name: "both", Patterns: []string{"socket_create", "socket_connect"}, MinMatch: 2}}}
-	data := phartest.Vendored(false)
-	if m := s.ScanContentWithSize(data, ".php", int64(len(data)), ".html"); len(m) != 1 || m[0].Part != "" {
+	// PHP runs such a page and a browser shows it as one.
+	scan := func(data []byte) []Match { return s.ScanContentWithSize(data, ".php", int64(len(data)), ".html") }
+	if m := scan(a.Bytes()); len(m) != 1 || m[0].Part != "" {
 		t.Errorf("mapped page match = %+v", m)
+	}
+	packed := phartest.Archive{Members: []phartest.Member{{Name: "b.txt", Data: "first-item last-item", Gzip: true}}}.Bytes()
+	if m := scan(packed); len(m) != 1 || m[0].Part != `member "b.txt"` {
+		t.Errorf("packed member of a mapped page = %+v", m)
+	}
+}
+
+func TestPharShowsPackedCodeOfUnusualArchives(t *testing.T) {
+	s := loadRepoScanner(t)
+	useSplitter(t)
+	for name, data := range phartest.Opened() {
+		m, hit := matchOf(s.ScanContent(data, ".php"), socksRule)
+		if !hit || m.Part != `member "b.txt"` {
+			t.Errorf("%s: match %v in part %q", name, hit, m.Part)
+		}
+	}
+}
+
+// A fixed budget would judge a large tool as one piece again.
+func TestPharBudgetGrowsWithTheArchive(t *testing.T) {
+	if small, large := pharScanBudget(32<<10), pharScanBudget(20<<20); small > 3*time.Second || large < time.Minute {
+		t.Errorf("budgets %v and %v", small, large)
 	}
 }
 

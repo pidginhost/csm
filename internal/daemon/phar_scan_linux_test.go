@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,13 +26,13 @@ func (f pharSplitterFunc) SplitPhar(data []byte) ([]phar.Part, bool) { return f(
 
 type pharFanotifyBackend struct{ cleanYARABackend }
 
-func (pharFanotifyBackend) ScanPharChecked([]byte) ([]yara.Match, error) {
+func (pharFanotifyBackend) ScanPharChecked([]byte, bool) ([]yara.Match, error) {
 	return []yara.Match{{RuleName: "phar_test", Part: `member "b.php"`}}, nil
 }
 
 func TestRealtimeJudgesPharMembersAlone(t *testing.T) {
 	useShippedRules(t)
-	signatures.SetPharSplitter(pharSplitterFunc(phar.Split))
+	signatures.SetPharSplitter(pharSplitterFunc(func(data []byte) ([]phar.Part, bool) { return phar.Split(data, 0) }))
 	t.Cleanup(func() { signatures.SetPharSplitter(nil) })
 	alerts := make(chan alert.Finding, 8)
 	fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts}
@@ -96,19 +97,34 @@ func TestSignatureScanSplitsPharInParseWorker(t *testing.T) {
 	}
 }
 
+type wholeRecorder struct {
+	cleanYARABackend
+	whole []bool
+}
+
+func (r *wholeRecorder) ScanPharChecked(_ []byte, whole bool) ([]yara.Match, error) {
+	r.whole = append(r.whole, whole)
+	return nil, nil
+}
+
 func TestRealtimePharUsesActualPathAndSize(t *testing.T) {
-	yara.SetActive(pharFanotifyBackend{})
-	t.Cleanup(func() { yara.SetActive(nil) })
 	data := phartest.Vendored(false)
-	alerts := make(chan alert.Finding, 4)
-	fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts}
+	t.Cleanup(func() { yara.SetActive(nil) })
 	for _, tc := range []struct {
 		name  string
 		extra int64
-	}{{"page.html", 0}, {"prefix.php", 1}} {
-		path := filepath.Join(t.TempDir(), tc.name)
-		if fm.runSignatureScanWithSize(data, int64(len(data))+tc.extra, path, ".php", "", -1, nil) {
-			t.Errorf("%s reached the archive backend", tc.name)
+		whole []bool
+	}{
+		{"tool.php", 0, []bool{false}},
+		{"page.html", 0, []bool{true}}, // Mapped to PHP, and still a page.
+		{"prefix.php", 1, nil},
+	} {
+		backend := &wholeRecorder{}
+		yara.SetActive(backend)
+		fm := &FileMonitor{cfg: &config.Config{}, alertCh: make(chan alert.Finding, 4)}
+		fm.runSignatureScanWithSize(data, int64(len(data))+tc.extra, filepath.Join(t.TempDir(), tc.name), ".php", "", -1, nil)
+		if !slices.Equal(backend.whole, tc.whole) {
+			t.Errorf("%s: archive scans %v, want %v", tc.name, backend.whole, tc.whole)
 		}
 	}
 }

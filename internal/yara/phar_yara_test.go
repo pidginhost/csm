@@ -66,6 +66,34 @@ func TestPharHidesNoCode(t *testing.T) {
 	}
 }
 
+func TestPharShowsPackedCodeOfUnusualArchives(t *testing.T) {
+	s := loadRepoYaraScanner(t)
+	for name, data := range phartest.Opened() {
+		matches, err := ScanBytesChecked(s, "x.phar", data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m, hit := matchOf(matches, socksRule); !hit || m.Part != `member "b.txt"` {
+			t.Errorf("%s: match %v in part %q", name, hit, m.Part)
+		}
+	}
+}
+
+func TestPharMappedPageShowsBothMatches(t *testing.T) {
+	s := loadRepoYaraScanner(t)
+	const proxy = phartest.ProxyHead + phartest.ProxyTail
+	packed := phartest.Archive{Members: []phartest.Member{{Name: "b.txt", Data: proxy, Gzip: true}}}.Bytes()
+	for part, data := range map[string][]byte{`member "b.txt"`: packed, "": phartest.Vendored(false)} {
+		matches, err := ScanSnapshotChecked(s, "page.html", ".php", data, int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m, hit := matchOf(matches, socksRule); !hit || m.Part != part {
+			t.Errorf("match %v in part %q, want part %q", hit, m.Part, part)
+		}
+	}
+}
+
 // A browser shows the members of an archive named as a page as one page.
 func TestPharUnderAnotherNameIsOnePiece(t *testing.T) {
 	s := loadRepoYaraScanner(t)

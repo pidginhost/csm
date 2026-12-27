@@ -44,9 +44,10 @@ type CheckedFDScanner interface {
 }
 
 // PharScanner judges the parts of a PHP archive one by one, each match naming
-// its part. A backend without it gets the archive as one file.
+// its part, and with whole also the archive as one piece. A backend without it
+// gets the archive as one file.
 type PharScanner interface {
-	ScanPharChecked(data []byte) ([]Match, error)
+	ScanPharChecked(data []byte, whole bool) ([]Match, error)
 }
 
 // PharFDScanner is PharScanner for an open file the backend reads itself.
@@ -94,7 +95,7 @@ func ScanFileDescriptorChecked(b Backend, name string, f *os.File, size int64) (
 	if !named {
 		name = ""
 	}
-	return scanBytesChecked(b, name, data, named)
+	return scanBytesChecked(b, name, data, named && phar.Candidate(name, data), false)
 }
 
 // ScanBytesChecked scans data, read from the file called name, via b,
@@ -112,26 +113,29 @@ func ScanFileDescriptorChecked(b Backend, name string, f *os.File, size int64) (
 // A PHP archive is recognised here for the same reason: only a name that PHP
 // runs makes its members separate files.
 func ScanBytesChecked(b Backend, name string, data []byte) ([]Match, error) {
-	return scanBytesChecked(b, name, data, true)
+	return scanBytesChecked(b, name, data, phar.Candidate(name, data), false)
 }
 
-// ScanSnapshotChecked keeps a prefix or a mapped non-PHP file whole.
-// Only the effective extension governs the archive skip.
+// ScanSnapshotChecked scans data, the first of size bytes of the file at path
+// that is served as type ext. The start of a larger file has no complete list
+// to split it by. A page mapped to PHP can hold an archive and still be shown
+// as one page, so it is judged both ways. Only ext governs the archive skip.
 func ScanSnapshotChecked(b Backend, path, ext string, data []byte, size int64) ([]Match, error) {
 	original := filepath.Ext(path)
-	return scanBytesChecked(b, strings.TrimSuffix(path, original)+ext, data,
-		size == int64(len(data)) && (strings.EqualFold(original, ext) || phar.Candidate(path, data)))
+	name := strings.TrimSuffix(path, original) + ext
+	served, stored := phar.Candidate(name, data), phar.Candidate(path, data)
+	return scanBytesChecked(b, name, data, size == int64(len(data)) && (served || stored), served != stored)
 }
 
-func scanBytesChecked(b Backend, name string, data []byte, complete bool) ([]Match, error) {
+func scanBytesChecked(b Backend, name string, data []byte, split, whole bool) ([]Match, error) {
 	if b == nil {
 		return nil, errors.New("yara: backend unavailable")
 	}
 	if contenttype.IsArchiveFile(name, data) {
 		return nil, nil
 	}
-	if ps, ok := b.(PharScanner); ok && complete && phar.Candidate(name, data) {
-		return ps.ScanPharChecked(data)
+	if ps, ok := b.(PharScanner); ok && split {
+		return ps.ScanPharChecked(data, whole)
 	}
 	if cs, ok := b.(CheckedScanner); ok {
 		return cs.ScanBytesChecked(data)

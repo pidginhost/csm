@@ -1,15 +1,24 @@
 package signatures
 
 import (
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/phar"
 )
 
-// PharSplitter splits a PHP archive outside this process, or reports false.
+// pharScanBudget bounds the scans of the parts of an archive of size bytes. It
+// grows with the archive, as the scan in one piece does and takes about as
+// long: a fixed budget would send large tools back to that scan.
+func pharScanBudget(size int) time.Duration {
+	return 2*time.Second + time.Duration(size)*10*time.Microsecond
+}
+
+// PharSplitter runs phar.Split outside this process. It reports false for any
+// failure of its own too.
 type PharSplitter interface {
-	SplitPhar(data []byte) ([]phar.Part, bool)
+	SplitPhar(data []byte) (parts []phar.Part, complete bool)
 }
 
 var pharSplitter atomic.Pointer[PharSplitter]
@@ -26,14 +35,18 @@ func SetPharSplitter(s PharSplitter) {
 	pharSplitter.Store(&s)
 }
 
-func splitPhar(data []byte) ([]phar.Part, bool) {
+func splitPhar(data []byte) (parts []phar.Part, complete bool) {
 	if s := pharSplitter.Load(); s != nil {
 		return (*s).SplitPhar(data)
 	}
 	return nil, false
 }
 
-func scanParts(rules []Rule, content []byte, parts []phar.Part, deadline time.Time, extLower string, exts []string) []Match {
+// scanPhar judges the parts of a PHP archive alone, and the archive as one
+// piece with whole or when it cannot be split completely.
+func scanPhar(rules []Rule, content []byte, whole bool, extLower string, exts []string) []Match {
+	deadline := time.Now().Add(pharScanBudget(len(content)))
+	parts, complete := splitPhar(content)
 	type ruleHit struct {
 		Match
 		index int
@@ -42,7 +55,7 @@ func scanParts(rules []Rule, content []byte, parts []phar.Part, deadline time.Ti
 		var hits []ruleHit
 		types := exts
 		if memberExt != "" {
-			types = append(types, memberExt)
+			types = append(slices.Clip(exts), memberExt)
 		}
 		scanContent(rules, data, extLower, int64(len(data)), types, func(i int, m Match) {
 			hits = append(hits, ruleHit{m, i})
@@ -50,7 +63,7 @@ func scanParts(rules []Rule, content []byte, parts []phar.Part, deadline time.Ti
 		return hits, nil
 	}
 	// The YAML matcher has no failure result.
-	hits, _ := phar.Scan(content, parts, deadline, scan,
+	hits, _ := phar.Scan(content, parts, whole || !complete, deadline, scan,
 		func(m ruleHit) int { return m.index },
 		func(m *ruleHit, part string) { m.Part = part })
 	var matches []Match

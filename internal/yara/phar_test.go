@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/phar"
 	"github.com/pidginhost/csm/internal/phar/phartest"
 )
 
@@ -22,12 +23,12 @@ func joined(data []byte) ([]Match, error) {
 
 func TestScanPharFallsBackToOnePieceWhenOutOfTime(t *testing.T) {
 	data := phartest.Vendored(false)
-	if m, err := ScanPhar(data, joined); err != nil || len(m) != 0 {
+	if m, err := ScanPhar(data, false, joined); err != nil || len(m) != 0 {
 		t.Fatalf("split scan = %+v, %v", m, err)
 	}
 	defer func(d time.Duration) { pharScanBudget = d }(pharScanBudget)
 	pharScanBudget = -time.Second
-	if m, err := ScanPhar(data, joined); err != nil || len(m) != 1 || m[0].Part != "" {
+	if m, err := ScanPhar(data, false, joined); err != nil || len(m) != 1 || m[0].Part != "" {
 		t.Fatalf("scan without time left = %+v, %v; want one match in the whole file", m, err)
 	}
 }
@@ -36,7 +37,7 @@ func TestScanPharFallsBackToOnePieceWhenOutOfTime(t *testing.T) {
 func TestScanPharReportsAFailedPart(t *testing.T) {
 	down := errors.New("engine failed")
 	calls := 0
-	_, err := ScanPhar(phartest.Vendored(false), func([]byte) ([]Match, error) {
+	_, err := ScanPhar(phartest.Vendored(false), false, func([]byte) ([]Match, error) {
 		if calls++; calls == 3 {
 			return nil, down
 		}
@@ -48,7 +49,7 @@ func TestScanPharReportsAFailedPart(t *testing.T) {
 }
 
 func TestScanPharNamesTheFirstPartOnce(t *testing.T) {
-	m, err := ScanPhar(phartest.Vendored(false), func(data []byte) ([]Match, error) {
+	m, err := ScanPhar(phartest.Vendored(false), false, func(data []byte) ([]Match, error) {
 		if bytes.Contains(data, []byte("socket_write")) {
 			return []Match{{RuleName: "write"}}, nil
 		}
@@ -62,6 +63,7 @@ func TestScanPharNamesTheFirstPartOnce(t *testing.T) {
 type pharBackend struct {
 	bytesBackend
 	calls []string
+	whole []bool
 }
 
 func (b *pharBackend) ScanBytesChecked([]byte) ([]Match, error) {
@@ -74,7 +76,8 @@ func (b *pharBackend) ScanFDChecked(*os.File, int64) ([]Match, error) {
 	return nil, nil
 }
 
-func (b *pharBackend) ScanPharChecked([]byte) ([]Match, error) {
+func (b *pharBackend) ScanPharChecked(_ []byte, whole bool) ([]Match, error) {
+	b.whole = append(b.whole, whole)
 	b.calls = append(b.calls, "phar bytes")
 	return nil, nil
 }
@@ -101,19 +104,25 @@ func TestOnlyNamesThatPHPRunsAreScannedAsArchives(t *testing.T) {
 	}
 }
 
-func TestPharRetainsWholeFileConditions(t *testing.T) {
-	for _, data := range [][]byte{
-		phartest.Vendored(false),
-		phartest.Archive{Members: []phartest.Member{{Name: "a", Data: "one"}, {Name: "b", Data: "two"}}}.Bytes(),
+func TestPharWholeFileConditions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		data  []byte
+		whole bool
+		want  int
+	}{
+		"bundle":        {phartest.Vendored(false), false, 0},
+		"mapped page":   {phartest.Vendored(false), true, 1},
+		"damaged":       {append(phartest.Vendored(false), 'x'), false, 1},
+		"other members": {phartest.Archive{Members: []phartest.Member{{Name: "a", Data: "one"}, {Name: "b", Data: "two"}}}.Bytes(), false, 0},
 	} {
-		hits, err := ScanPhar(data, func(b []byte) ([]Match, error) {
-			if len(b) == len(data) && bytes.HasPrefix(b, []byte("<?php")) {
+		hits, err := ScanPhar(tc.data, tc.whole, func(b []byte) ([]Match, error) {
+			if len(b) == len(tc.data) && bytes.HasPrefix(b, []byte("<?php")) {
 				return []Match{{RuleName: "archive"}}, nil
 			}
 			return nil, nil
 		})
-		if err != nil || len(hits) != 1 || hits[0].RuleName != "archive" || hits[0].Part != "" {
-			t.Fatalf("whole-file rule = %+v, %v", hits, err)
+		if err != nil || len(hits) != tc.want || tc.want > 0 && hits[0].Part != "" {
+			t.Errorf("%s: whole-file rule = %+v, %v, want %d", name, hits, err, tc.want)
 		}
 	}
 }
@@ -130,21 +139,27 @@ func TestPharDescriptorPrefixUsesOrdinaryScan(t *testing.T) {
 }
 
 func TestPharBoundsRulePasses(t *testing.T) {
-	var a phartest.Archive
-	for i := range 1000 {
-		a.Members = append(a.Members, phartest.Member{Name: strconv.Itoa(i), Data: "one"})
-	}
-	data := a.Bytes()
-	calls := 0
-	_, err := ScanPhar(data, func(b []byte) ([]Match, error) {
-		calls++
-		if !bytes.Equal(b, data) {
-			t.Fatal("expected a whole-file scan")
+	for _, tc := range []struct {
+		members, calls int
+		whole          bool
+	}{
+		{1000, 1000 + 3, false}, // A real tool, judged file by file.
+		{phar.MaxMembers + 1, phar.MaxMembers + 2 + 1, true},
+	} {
+		var a phartest.Archive
+		for i := range tc.members {
+			a.Members = append(a.Members, phartest.Member{Name: strconv.Itoa(i), Data: "one"})
 		}
-		return nil, nil
-	})
-	if err != nil || calls != 1 {
-		t.Fatalf("calls=%d, err=%v", calls, err)
+		data := a.Bytes()
+		calls, whole := 0, false
+		_, err := ScanPhar(data, false, func(b []byte) ([]Match, error) {
+			calls++
+			whole = whole || len(b) == len(data)
+			return nil, nil
+		})
+		if err != nil || calls != tc.calls || whole != tc.whole {
+			t.Errorf("%d members: calls=%d, whole=%v, err=%v", tc.members, calls, whole, err)
+		}
 	}
 }
 
@@ -165,38 +180,64 @@ func TestPharSnapshotAndAttachmentNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !slices.Equal(b.calls, []string{"phar bytes", "phar fd", "phar bytes", "phar fd"}) {
-		t.Errorf("dispatch = %v", b.calls)
+	if !slices.Equal(b.calls, []string{"phar bytes", "phar fd", "phar bytes", "phar fd"}) || slices.Contains(b.whole, true) {
+		t.Errorf("dispatch = %v, whole = %v", b.calls, b.whole)
 	}
 }
 
-func TestPharWholeMatchWithNontrivialEntryPoint(t *testing.T) {
+// PHP runs such a page and a browser shows it, so it is judged both ways.
+func TestPharMappedPageIsScannedBothWays(t *testing.T) {
+	data := phartest.Vendored(true)
+	for _, tc := range []struct {
+		path, ext string
+		extra     int64
+		calls     []string
+	}{
+		{"page.html", ".php", 0, []string{"phar bytes"}},
+		{"tool.phar", ".html", 0, []string{"phar bytes"}},
+		{"page.html", ".php", 1, []string{"bytes"}},
+		{"page.html", ".html", 0, []string{"bytes"}},
+	} {
+		b := &pharBackend{}
+		if _, err := ScanSnapshotChecked(b, tc.path, tc.ext, data, int64(len(data))+tc.extra); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(b.calls, tc.calls) || slices.Contains(b.whole, false) {
+			t.Errorf("%s as %s: dispatch = %v, whole = %v", tc.path, tc.ext, b.calls, b.whole)
+		}
+	}
+}
+
+func TestPharMatchAcrossMembers(t *testing.T) {
 	a := phartest.Archive{Members: []phartest.Member{
 		{Name: "index.php", Data: "<?php echo date('Y');"},
 		{Name: "lib/a.php", Data: "<?php echo 'one';"},
 		{Name: "lib/b.php", Data: "<?php echo 'two';"},
 	}}
-	check := func(want int) {
+	check := func(what string, want int) {
 		t.Helper()
-		hits, err := ScanPhar(a.Bytes(), func(b []byte) ([]Match, error) {
+		hits, err := ScanPhar(a.Bytes(), false, func(b []byte) ([]Match, error) {
 			if bytes.Contains(b, []byte("'one'")) && bytes.Contains(b, []byte("'two'")) {
 				return []Match{{RuleName: "two-items"}}, nil
 			}
 			return nil, nil
 		})
 		if err != nil || len(hits) != want || want > 0 && hits[0].Part != "" {
-			t.Fatalf("whole matches = %+v, %v", hits, err)
+			t.Errorf("%s: matches = %+v, %v, want %d", what, hits, err, want)
 		}
 	}
-	check(1)
+	check("entry point that runs code", 0)
 	a.Members[0].Data = "<?php echo 'example';"
-	check(0)
+	check("plain entry point", 0)
 	a.Meta = "application data"
-	check(1)
-	a.Meta = ""
+	check("metadata", 0)
 	a.Unsigned = true
-	check(1)
-	a.Unsigned = false
+	check("no signature", 0)
 	a.Members[2].Data += " ?> <p>text</p>"
-	check(1)
+	check("page text", 0)
+	a.Extra = "x"
+	check("bytes the list does not describe", 1)
+	a.Extra = ""
+	a.CountDelta = -1
+	check("member the list does not name", 1)
 }

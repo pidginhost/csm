@@ -14,23 +14,21 @@ func FuzzSplit(f *testing.F) {
 	f.Add(phartest.Archive{Members: members, Unsigned: true}.Bytes())
 	f.Add(phartest.Archive{Members: members, CountDelta: 1}.Bytes())
 	f.Add([]byte("<?php /*__HALT_COMPILER();*/ __HALT_COMPILER();"))
+	for _, data := range phartest.Opened() {
+		if len(data) < 1<<10 {
+			f.Add(data)
+		}
+	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		before := bytes.Clone(data)
-		parts, ok := Split(data)
+		parts, ok := Split(data, 1<<10)
 		if !bytes.Equal(before, data) {
 			t.Fatal("the input was changed")
 		}
-		if !ok {
-			if parts != nil {
-				t.Fatalf("%d parts of a refused archive", len(parts))
-			}
-			return
-		}
-		checkCovers(t, data, parts)
-		for _, lib := range independentLibraries(data, parts) {
-			if lib.Unpacked != nil || lib.MemberName() == "" || !bytes.HasPrefix(lib.Content(data), []byte("<?php")) {
-				t.Fatalf("invalid independent library %q", lib.Label)
-			}
+		if ok {
+			checkCovers(t, data, parts)
+		} else if len(parts) != 0 {
+			checkCovers(t, data[:parts[len(parts)-1].End], parts)
 		}
 		unpacked := 0
 		for _, p := range parts {
@@ -40,7 +38,7 @@ func FuzzSplit(f *testing.F) {
 			unpacked += len(p.Unpacked)
 			_ = p.Content(data)
 		}
-		if unpacked > MaxUnpacked || len(parts) > MaxMembers+3 {
+		if unpacked > 1<<10+maxRatio*len(data) || len(parts) > MaxMembers+3 {
 			t.Fatalf("%d parts unpack to %d bytes", len(parts), unpacked)
 		}
 	})

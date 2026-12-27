@@ -26,8 +26,8 @@ func splitPhar(fds []*os.File) (workerproc.Frame, []*os.File) {
 	if err != nil {
 		return workerproc.Frame{Error: fmt.Sprintf("read archive: %v", err)}, nil
 	}
-	parts, ok := phar.Split(data)
-	if !ok {
+	parts, complete := phar.Split(data, pharSpare)
+	if len(parts) == 0 {
 		return pharResult(true), nil
 	}
 	out, err := memfd("csm-phar-parts")
@@ -45,7 +45,7 @@ func splitPhar(fds []*os.File) (workerproc.Frame, []*os.File) {
 		_ = out.Close()
 		return workerproc.Frame{Error: fmt.Sprintf("write archive parts: %v", err)}, nil
 	}
-	return pharResult(false), []*os.File{out}
+	return pharResult(!complete), []*os.File{out}
 }
 
 func pharResult(whole bool) workerproc.Frame {

@@ -7,6 +7,7 @@ import (
 	"compress/flate"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
 	"slices"
 	"strings"
@@ -40,6 +41,10 @@ type Archive struct {
 	Key string
 	// CountDelta falsifies the number of members.
 	CountDelta int32
+	// API is the version of the format, 1.1.1 unless set.
+	API [2]byte
+	// Flags are added to the archive's flags.
+	Flags uint32
 }
 
 // Deflate packs s as PHP packs a member.
@@ -70,8 +75,11 @@ func (a Archive) Bytes() []byte {
 		flags = 0
 	}
 	list := u32(nil, uint32(int32(len(a.Members))+a.CountDelta)) // #nosec G115 -- test data is small.
-	list = append(list, 0x11, 0x10)
-	list = u32(list, flags)
+	if a.API == [2]byte{} {
+		a.API = [2]byte{0x11, 0x10}
+	}
+	list = append(list, a.API[:]...)
+	list = u32(list, flags|a.Flags)
 	list = text(list, a.Alias)
 	list = text(list, a.Meta)
 	var contents []byte
@@ -165,4 +173,94 @@ func Hidden() (archives map[string][]byte, labels map[string]string) {
 		"signature": "signature",
 	}
 	return archives, labels
+}
+
+// TarInside returns a file that is a sound native archive with the members a
+// and b, and to PHP a tar archive whose file m.php holds first and second.
+func TarInside(first, second string) []byte {
+	const block = 512
+	header := func(name []byte, size int) []byte {
+		h := make([]byte, block)
+		copy(h, name)
+		copy(h[100:], "0000644\x000000000\x000000000\x00")
+		copy(h[124:], fmt.Sprintf("%011o ", size))
+		copy(h[136:], "00000000000 ")
+		h[156] = '0'
+		copy(h[257:], "ustar\x0000")
+		return h
+	}
+	finish := func(h []byte) []byte {
+		copy(h[148:], "        ")
+		sum := 0
+		for _, c := range h {
+			sum += int(c)
+		}
+		copy(h[148:], fmt.Sprintf("%06o\x00 ", sum))
+		return h
+	}
+	u32 := binary.LittleEndian.AppendUint32
+	const stub = "#!/usr/bin/php\n<?php __HALT_COMPILER();"
+	code := make([]byte, block)
+	copy(code, first+second)
+	contents := append(finish(header([]byte("m.php"), len(first+second))), code...)
+	contents = append(contents, make([]byte, 2*block)...)
+	a, b := contents[:block+len(first)], contents[block+len(first):]
+
+	// The list starts in the name of the first tar file. Its alias covers the
+	// rest of that header, and its members are described in that file's data.
+	name := append([]byte(stub), u32(nil, uint32(2*block-len(stub)-4))...) // #nosec G115 -- test data is small.
+	name = append(u32(name, 2), 0x11, 0x10)
+	name = u32(name, 0)
+	name = u32(name, uint32(block-len(name)-4)) // #nosec G115 -- test data is small.
+	list := u32(nil, 0)
+	for i, m := range [][]byte{a, b} {
+		list = append(u32(list, 1), "ab"[i])
+		for _, v := range []uint32{uint32(len(m)), 0, uint32(len(m)), crc32.ChecksumIEEE(m), 0o644} { // #nosec G115 -- test data is small.
+			list = u32(list, v)
+		}
+		rest := 0
+		if i == 1 {
+			rest = block - len(list) - 4
+		}
+		list = append(u32(list, uint32(rest)), make([]byte, rest)...) // #nosec G115 -- test data is small.
+	}
+	return append(append(finish(header(name, block)), list...), contents...)
+}
+
+// Opened returns archives that PHP opens although something about them is
+// unusual or wrong. Each has the whole proxy packed in the member b.txt, where
+// a scan of the archive as one piece cannot see it.
+func Opened() map[string][]byte {
+	const proxy = ProxyHead + ProxyTail
+	harmless := Member{Name: "a.php", Data: "<?php echo 1;\n"}
+	packed := Member{Name: "b.txt", Data: proxy, Gzip: true}
+	members := func(change func(*Member)) []Member {
+		m := packed
+		change(&m)
+		return []Member{harmless, m}
+	}
+	both := []Member{harmless, packed}
+	stub := func(s string) []byte { return Archive{Stub: s, Members: both}.Bytes() }
+	const open = "<?php include 'phar://' . __FILE__ . '/b.txt'; "
+	deflated := Deflate(proxy)
+	return map[string][]byte{
+		"version 1.0.0":        Archive{Members: both, API: [2]byte{0x10, 0}}.Bytes(),
+		"version 1.1.0":        Archive{Members: both, API: [2]byte{0x11, 0}}.Bytes(),
+		"version 1.2.0":        Archive{Members: both, API: [2]byte{0x12, 0}}.Bytes(),
+		"unknown archive flag": Archive{Members: both, Flags: 0x80020001}.Bytes(),
+		"unknown member flag":  Archive{Members: members(func(m *Member) { m.Flags = 0x80010e00 })}.Bytes(),
+		"after packed bytes":   Archive{Members: members(func(m *Member) { m.Stored = append(slices.Clone(deflated), 'x') })}.Bytes(),
+		"packed bytes cut":     Archive{Members: members(func(m *Member) { m.Stored = deflated[:len(deflated)-1] })}.Bytes(),
+		"before the signature": Archive{Members: both, Extra: "x"}.Bytes(),
+		"list with a rest":     Archive{Members: []Member{packed, harmless}, CountDelta: -1}.Bytes(),
+		"name listed twice":    Archive{Members: []Member{packed, {Name: "b.txt", Data: "1"}}}.Bytes(),
+		"zero byte in a name":  Archive{Members: []Member{{Name: "a\x00b", Data: "1"}, packed}}.Bytes(),
+		"image first":          stub("GIF89a" + open + "__HALT_COMPILER(); ?>\n"),
+		"short open tag":       stub("<?= include 'phar://' . __FILE__ . '/b.txt'; __HALT_COMPILER(); ?>\n"),
+		"halt in a comment":    stub(open + "exit; // __HALT_COMPILER(); ?>\n"),
+		"halt in a string":     stub(open + "exit; $a = '__HALT_COMPILER(); ?>\n"),
+		"halt outside PHP":     stub(open + "exit; ?>\n__HALT_COMPILER(); ?>\n"),
+		"halt in a heredoc":    stub(open + "exit; $a = <<<X\n__HALT_COMPILER(); ?>\n"),
+		"padded to a megabyte": Archive{Members: members(func(m *Member) { m.Data += strings.Repeat(" ", 1<<20) })}.Bytes(),
+	}
 }

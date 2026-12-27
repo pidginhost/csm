@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/phar"
@@ -364,7 +363,8 @@ func (s *Scanner) ScanContent(content []byte, fileExt string) []Match {
 // Rules for any of alsoExts apply too: a file run as another type than its name
 // says is judged by the rules for both.
 //
-// PHP archive members also meet rules for their own type and size.
+// Each part of a complete PHP archive is judged alone, by the rules for the
+// archive's types, for PHP and for the type of the member's own name.
 func (s *Scanner) ScanContentWithSize(content []byte, fileExt string, contentSize int64, alsoExts ...string) []Match {
 	// Reload publishes immutable rule slices. Use one generation throughout
 	// the scan without holding the lock while waiting for the parse worker.
@@ -384,15 +384,22 @@ func (s *Scanner) ScanContentWithSize(content []byte, fileExt string, contentSiz
 	if contentSize < int64(len(content)) {
 		contentSize = int64(len(content))
 	}
-	// A mapped page can also be interpreted under its original name.
-	if contentSize == int64(len(content)) && phar.Candidate(extLower, content) &&
-		!slices.ContainsFunc(alsoExts, func(ext string) bool { return !phar.Candidate(ext, content) }) {
-		deadline := time.Now().Add(phar.ScanBudget)
-		exts := append(slices.Clone(alsoExts), ".php")
-		if parts, ok := splitPhar(content); ok {
-			return scanParts(rules, content, parts, deadline, extLower, exts)
+	// The start of a larger file has no complete list to split it by. A page
+	// mapped to PHP can hold an archive and still be shown as one page, so it is
+	// judged both ways.
+	if contentSize == int64(len(content)) {
+		archive := phar.Candidate(extLower, content)
+		page := !archive
+		for _, ext := range alsoExts {
+			if phar.Candidate(ext, content) {
+				archive = true
+			} else {
+				page = true
+			}
 		}
-		alsoExts = exts
+		if archive {
+			return scanPhar(rules, content, page, extLower, append(slices.Clone(alsoExts), ".php"))
+		}
 	}
 	var matches []Match
 	scanContent(rules, content, extLower, contentSize, alsoExts, func(_ int, m Match) { matches = append(matches, m) })

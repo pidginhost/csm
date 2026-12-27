@@ -6,12 +6,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/phar/phartest"
 )
+
+// testSpare lets small archives unpack to what the YARA scan allows them.
+const testSpare = 8 << 20
 
 func labels(parts []Part) []string {
 	var out []string
@@ -47,7 +51,7 @@ func TestSplitReturnsEveryPart(t *testing.T) {
 			{Name: "a\n\"b", Data: "last"},
 		},
 	}.Bytes()
-	parts, ok := Split(data)
+	parts, ok := Split(data, testSpare)
 	if !ok {
 		t.Fatal("a well formed archive was not split")
 	}
@@ -71,7 +75,7 @@ func TestSplitReturnsEveryPart(t *testing.T) {
 
 func TestSplitAcceptsUnsignedArchive(t *testing.T) {
 	data := phartest.Archive{Unsigned: true, Members: []phartest.Member{{Name: "a", Data: "1"}}}.Bytes()
-	parts, ok := Split(data)
+	parts, ok := Split(data, testSpare)
 	if !ok {
 		t.Fatal("not split")
 	}
@@ -86,13 +90,13 @@ func TestSplitUnpacksBzip2(t *testing.T) {
 	}
 	text := strings.Repeat("<?php echo 1;", 20)
 	m := phartest.Member{Name: "a", Data: text, Flags: flagBzip2, Stored: packed}
-	parts, ok := Split(phartest.Archive{Members: []phartest.Member{m}}.Bytes())
+	parts, ok := Split(phartest.Archive{Members: []phartest.Member{m}}.Bytes(), testSpare)
 	if !ok || string(parts[2].Unpacked) != text {
 		t.Fatalf("split = %v, %q", ok, labels(parts))
 	}
 }
 
-// Every way a list can lie leaves the archive in one piece.
+// Every way a list can lie has the archive scanned as one piece too.
 func TestSplitRefusesForgedArchives(t *testing.T) {
 	code := "<?php system($_GET['c']);"
 	good := phartest.Member{Name: "a.php", Data: code}
@@ -103,10 +107,10 @@ func TestSplitRefusesForgedArchives(t *testing.T) {
 	}
 	stub := func(s string) []byte { return phartest.Archive{Stub: s, Members: []phartest.Member{good}}.Bytes() }
 	plain := phartest.Archive{Members: []phartest.Member{good}}.Bytes()
-	if _, ok := Split(plain); !ok {
+	if _, ok := Split(plain, testSpare); !ok {
 		t.Fatal("the sound archive the cases start from is not split")
 	}
-	zeros := strings.Repeat("\x00", MaxUnpacked+1)
+	zeros := strings.Repeat("\x00", testSpare+testSpare/2)
 
 	cases := map[string][]byte{
 		"empty":                       nil,
@@ -134,8 +138,8 @@ func TestSplitRefusesForgedArchives(t *testing.T) {
 		"unpacks past the budget":     phartest.Archive{Members: []phartest.Member{{Name: "a", Data: zeros, Gzip: true}}}.Bytes(),
 		"unpacks past its size":       phartest.Archive{Members: []phartest.Member{{Name: "a", Data: "1", Stored: phartest.Deflate(zeros), Flags: flagGzip}}}.Bytes(),
 		"budget shared by members": phartest.Archive{Members: []phartest.Member{
-			{Name: "a", Data: zeros[:MaxUnpacked/2+1], Gzip: true}, {Name: "b", Data: zeros[:MaxUnpacked/2+1], Gzip: true}}}.Bytes(),
-		"too many members": phartest.Archive{Members: slices.Repeat([]phartest.Member{{Name: "a", Data: "1"}}, MaxMembers+1)}.Bytes(),
+			{Name: "a", Data: zeros[:testSpare*3/4], Gzip: true}, {Name: "b", Data: zeros[:testSpare*3/4], Gzip: true}}}.Bytes(),
+		"too many members": phartest.Archive{Members: numbered(MaxMembers + 1)}.Bytes(),
 
 		// PHP runs past the halt token in all of these.
 		"token in a comment":       stub("<?php /* __HALT_COMPILER(); ?>\n"),
@@ -154,20 +158,20 @@ func TestSplitRefusesForgedArchives(t *testing.T) {
 		"shell script first": stub("#!/bin/sh\n<?php __HALT_COMPILER(); ?>\n"),
 	}
 	for name, data := range cases {
-		if parts, ok := Split(data); ok || parts != nil {
-			t.Errorf("%s: split into %q", name, labels(parts))
+		if parts, ok := Split(data, testSpare); ok {
+			t.Errorf("%s: %d parts pass for all of it", name, len(parts))
 		}
 	}
 }
 
 func TestSplitStopsWhenOutOfTime(t *testing.T) {
 	data := phartest.Archive{Members: []phartest.Member{{Name: "a", Data: "1", Gzip: true}}}.Bytes()
-	if _, ok := Split(data); !ok {
+	if _, ok := Split(data, testSpare); !ok {
 		t.Fatal("not split in time")
 	}
 	defer func(d time.Duration) { splitTimeout = d }(splitTimeout)
 	splitTimeout = -time.Second
-	if _, ok := Split(data); ok {
+	if _, ok := Split(data, testSpare); ok {
 		t.Fatal("split after its time was up")
 	}
 }
@@ -206,7 +210,7 @@ func TestSplitCorpusArchives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		parts, ok := Split(data)
+		parts, ok := Split(data, testSpare)
 		if ok != want {
 			t.Errorf("%s: split = %v, want %v", sample, ok, want)
 		}
@@ -216,19 +220,78 @@ func TestSplitCorpusArchives(t *testing.T) {
 	}
 }
 
+// numbered returns n small members.
+func numbered(n int) []phartest.Member {
+	var members []phartest.Member
+	for i := range n {
+		members = append(members, phartest.Member{Name: "src/" + strconv.Itoa(i) + ".php", Data: "<?php echo 1;"})
+	}
+	return members
+}
+
+// Large tools bundle thousands of files.
+func TestSplitAcceptsLargeTools(t *testing.T) {
+	data := phartest.Archive{Members: numbered(MaxMembers)}.Bytes()
+	parts, ok := Split(data, 0)
+	if !ok || len(parts) != MaxMembers+3 {
+		t.Fatalf("split = %v into %d parts", ok, len(parts))
+	}
+}
+
 func TestSplitRequiresUnambiguousMemberNames(t *testing.T) {
-	for _, name := range []string{"a", "a\x00b", strings.Repeat("a", maxLabel+1)} {
-		data := phartest.Archive{Members: []phartest.Member{{Name: "a", Data: "first"}, {Name: name, Data: "second"}}}.Bytes()
-		if parts, ok := Split(data); ok {
+	long := strings.Repeat("a", maxLabel)
+	for _, names := range [][2]string{{"a", "a"}, {"a", "a\x00b"}, {"x" + long, "y" + long}} {
+		data := phartest.Archive{Members: []phartest.Member{{Name: names[0], Data: "first"}, {Name: names[1], Data: "second"}}}.Bytes()
+		if parts, ok := Split(data, testSpare); ok {
 			t.Errorf("ambiguous labels %q", labels(parts))
 		}
+	}
+	data := phartest.Archive{Members: []phartest.Member{{Name: long + "/tool.js", Data: "1"}}}.Bytes()
+	if parts, ok := Split(data, testSpare); !ok || !strings.HasSuffix(parts[2].MemberName(), "/tool.js") || !ValidLabel(parts[2].Label) {
+		t.Errorf("a long name: %v, %q", ok, labels(parts))
+	}
+}
+
+// PHP opens these, so the code packed in them may not stay unseen.
+func TestSplitShowsPackedCodeOfUnusualArchives(t *testing.T) {
+	complete := []string{"version 1.0.0", "version 1.1.0", "version 1.2.0", "unknown archive flag", "unknown member flag", "padded to a megabyte"}
+	for name, data := range phartest.Opened() {
+		parts, ok := Split(data, testSpare)
+		if ok != slices.Contains(complete, name) {
+			t.Errorf("%s: complete = %v", name, ok)
+		}
+		shown := slices.ContainsFunc(parts, func(p Part) bool {
+			return p.MemberName() == "b.txt" && bytes.Contains(p.Content(data), []byte("socket_connect"))
+		})
+		if !shown {
+			t.Errorf("%s: the packed code is in none of %q", name, labels(parts))
+		}
+		for _, p := range parts {
+			if !ValidLabel(p.Label) {
+				t.Errorf("%s: invalid label %q", name, p.Label)
+			}
+		}
+	}
+}
+
+// PHP opens a file with a sound tar header as a tar archive. A member cut in
+// two in the native list can be one file there.
+func TestSplitLeavesTarInOnePiece(t *testing.T) {
+	data := phartest.TarInside("<?php echo 1; /* first half */", "echo 2; /* second half */")
+	parts, ok := Split(data, testSpare)
+	if ok || len(parts) != 4 {
+		t.Fatalf("complete = %v, parts %q", ok, labels(parts))
+	}
+	data[150] ^= 1
+	if _, ok := Split(data, testSpare); !ok {
+		t.Fatal("without the tar checksum it has to be a sound native archive, so this proves nothing")
 	}
 }
 
 func TestSplitRejectsInvalidDigest(t *testing.T) {
 	data := phartest.Vendored(false)
 	data[len(data)-9] ^= 1
-	if _, ok := Split(data); ok {
+	if _, ok := Split(data, testSpare); ok {
 		t.Error("accepted a damaged archive signature")
 	}
 }
@@ -236,7 +299,11 @@ func TestSplitRejectsInvalidDigest(t *testing.T) {
 func TestSplitLimitsWorkBeforeMemberScans(t *testing.T) {
 	large := strings.Repeat("x", 2<<20)
 	data := phartest.Archive{Members: []phartest.Member{{Name: "data", Data: large, Gzip: true}}}.Bytes()
-	if _, ok := Split(data); ok {
+	parts, ok := Split(data, 1<<20)
+	if ok {
 		t.Error("one small archive could trigger a multi-megabyte member scan")
+	}
+	if got := len(parts[2].Unpacked); got != 1<<20+maxRatio*len(data) {
+		t.Errorf("%d bytes unpacked, want all that the budget allows", got)
 	}
 }

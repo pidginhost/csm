@@ -17,11 +17,11 @@ import (
 
 // OpSplitPhar splits a PHP archive into its parts. The request carries the
 // archive as its one descriptor; the reply carries the parts as a sealed memfd
-// (see writeParts), or Whole and no descriptor when the archive has to be
-// scanned as one piece.
+// (see writeParts), or no descriptor when there are none.
 const OpSplitPhar = "split_phar"
 
-// SplitPharResult is the split_phar reply.
+// SplitPharResult is the split_phar reply. Whole says that the parts are not
+// all there is, so the archive has to be scanned as one piece too.
 type SplitPharResult struct {
 	Whole bool `json:"whole"`
 }
@@ -29,7 +29,10 @@ type SplitPharResult struct {
 const (
 	// pharTimeout bounds one split including a cold start,
 	// because a realtime scan waits for it.
-	pharTimeout = time.Second
+	pharTimeout = 3 * time.Second
+	// pharSpare is what a small archive may unpack to. The YAML rules run in
+	// the daemon and take seconds for a megabyte of source.
+	pharSpare = 256 << 10
 	// maxPartLabel covers the longest member name quoted in full.
 	maxPartLabel = 1024
 	// maxPartsReply stays below the worker's 64 MiB file size limit.
@@ -43,11 +46,10 @@ type partHead struct {
 	Label                uint16
 }
 
-// SplitPhar returns the parts of the PHP archive in data, or false when it
-// has to be scanned as one piece, which is also the answer to any failure of
-// the worker. The parts are checked to cover data, so a worker taken over by
-// one archive cannot leave a piece out of its reply.
-func (l *Lister) SplitPhar(data []byte) ([]phar.Part, bool) {
+// SplitPhar is phar.Split in the worker. It reports false for any failure of
+// the worker too. Parts that are said to be complete are checked to cover data,
+// so a worker taken over by one archive cannot leave a piece out unnoticed.
+func (l *Lister) SplitPhar(data []byte) (parts []phar.Part, complete bool) {
 	f, err := bodyFile(bytes.NewReader(data))
 	if err != nil {
 		return nil, false
@@ -55,7 +57,6 @@ func (l *Lister) SplitPhar(data []byte) ([]phar.Part, bool) {
 	defer func() { _ = f.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), pharTimeout)
 	defer cancel()
-	var parts []phar.Part
 	_, fds, err := l.proc.TryCall(ctx, workerproc.Frame{Op: OpSplitPhar}, []*os.File{f},
 		func(reply workerproc.Frame, fds []*os.File) (bool, error) {
 			var res struct {
@@ -69,21 +70,19 @@ func (l *Lister) SplitPhar(data []byte) ([]phar.Part, bool) {
 			if res.Whole == nil {
 				return false, errors.New("split_phar reply: missing decision")
 			}
-			if *res.Whole {
-				if len(fds) != 0 {
-					return false, errors.New("split_phar reply: an archive in one piece came with parts")
-				}
+			if *res.Whole && len(fds) == 0 {
 				return false, nil
 			}
 			raw, readErr := readSealed(fds, maxPartsReply)
 			if readErr != nil {
 				return false, readErr
 			}
-			parts, readErr = readParts(raw, uint64(len(data)))
+			parts, readErr = readParts(raw, uint64(len(data)), !*res.Whole)
 			if readErr != nil {
 				return false, readErr
 			}
-			if !validPartLabels(parts) {
+			complete = !*res.Whole
+			if !validPartLabels(parts, complete) {
 				return false, errors.New("split_phar reply: invalid archive labels")
 			}
 			return false, nil
@@ -94,10 +93,12 @@ func (l *Lister) SplitPhar(data []byte) ([]phar.Part, bool) {
 	for _, fd := range fds {
 		_ = fd.Close()
 	}
-	return parts, parts != nil
+	return parts, complete
 }
 
-func validPartLabels(parts []phar.Part) bool {
+// validPartLabels accepts what Split can name. Only an incomplete split has two
+// members of one name.
+func validPartLabels(parts []phar.Part, complete bool) bool {
 	if len(parts) < 2 || parts[0].Label != "stub" || parts[0].Unpacked != nil || parts[1].Label != "file list" || parts[1].Unpacked != nil {
 		return false
 	}
@@ -111,7 +112,7 @@ func validPartLabels(parts []phar.Part) bool {
 	seen := map[string]bool{}
 	for _, p := range members {
 		name := p.MemberName()
-		if name == "" || seen[name] {
+		if name == "" || complete && seen[name] {
 			return false
 		}
 		seen[name] = true
@@ -138,9 +139,9 @@ func writeParts(w io.Writer, parts []phar.Part) error {
 	return nil
 }
 
-// readParts decodes what writeParts wrote about an archive of size bytes. The
-// parts share raw's memory.
-func readParts(raw []byte, size uint64) ([]phar.Part, error) {
+// readParts decodes what writeParts wrote about an archive of size bytes, all
+// of which complete parts have to cover. The parts share raw's memory.
+func readParts(raw []byte, size uint64, complete bool) ([]phar.Part, error) {
 	var parts []phar.Part
 	var at, unpacked uint64
 	for headLen := binary.Size(partHead{}); len(raw) > 0; {
@@ -175,7 +176,7 @@ func readParts(raw []byte, size uint64) ([]phar.Part, error) {
 		}
 		parts = append(parts, p)
 	}
-	if at != size || size == 0 {
+	if len(parts) == 0 || complete && at != size {
 		return nil, fmt.Errorf("archive parts end at %d of %d bytes", at, size)
 	}
 	return parts, nil

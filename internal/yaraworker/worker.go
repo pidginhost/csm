@@ -247,7 +247,7 @@ func (w *worker) scan(req workerproc.Frame, f *os.File) (workerproc.Frame, []*os
 	}
 	scan := w.rules.Scan
 	if args.Phar {
-		scan = func(data []byte) ([]yara.Match, error) { return yara.ScanPhar(data, w.rules.Scan) }
+		scan = func(data []byte) ([]yara.Match, error) { return yara.ScanPhar(data, args.Whole, w.rules.Scan) }
 	}
 	matches, err := scan(data)
 	if err != nil {

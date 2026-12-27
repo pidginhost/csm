@@ -24,7 +24,7 @@ func partsOf(parts ...phar.Part) []byte {
 func TestSplitPharInWorker(t *testing.T) {
 	l := testLister(t, "")
 	data := phartest.Vendored(true)
-	want, ok := phar.Split(data)
+	want, ok := phar.Split(data, pharSpare)
 	if !ok {
 		t.Fatal("the test archive cannot be split")
 	}
@@ -37,8 +37,17 @@ func TestSplitPharInWorker(t *testing.T) {
 	}
 	// Refusing an archive is an answer, not a failure of the worker.
 	for range workerproc.ConsecutiveFailureLimit + 1 {
-		if parts, ok := l.SplitPhar(data[:len(data)-1]); ok || parts != nil {
-			t.Fatalf("a truncated archive was split: %+v", parts)
+		if parts, ok := l.SplitPhar(data[:100]); ok || parts != nil {
+			t.Fatalf("a truncated list was split: %+v", parts)
+		}
+	}
+	// Neither is an archive that PHP opens but the list does not explain.
+	for name, odd := range phartest.Opened() {
+		want, complete := phar.Split(odd, pharSpare)
+		for range workerproc.ConsecutiveFailureLimit + 1 {
+			if parts, ok := l.SplitPhar(odd); ok != complete || len(parts) != len(want) {
+				t.Fatalf("%s: %d parts, complete = %v, want %d, %v", name, len(parts), ok, len(want), complete)
+			}
 		}
 	}
 	if _, ok := l.SplitPhar(data); !ok {
@@ -51,7 +60,7 @@ func TestReadPartsRefusesIncompleteReplies(t *testing.T) {
 	const size = 10
 	stub, rest := phar.Part{Label: "stub", End: 4}, phar.Part{Label: "file list", Start: 4, End: size}
 	packed := phar.Part{Label: "member", Start: 4, End: size, Unpacked: []byte("content")}
-	if parts, err := readParts(partsOf(stub, packed), size); err != nil || len(parts) != 2 || string(parts[1].Unpacked) != "content" {
+	if parts, err := readParts(partsOf(stub, packed), size, true); err != nil || len(parts) != 2 || string(parts[1].Unpacked) != "content" {
 		t.Fatalf("sound reply = %+v, %v", parts, err)
 	}
 	huge := partsOf(stub, packed)
@@ -74,7 +83,7 @@ func TestReadPartsRefusesIncompleteReplies(t *testing.T) {
 		"huge data":        huge,
 		"more after it":    append(partsOf(stub, rest), 'x'),
 	} {
-		if parts, err := readParts(raw, size); err == nil {
+		if parts, err := readParts(raw, size, true); err == nil {
 			t.Errorf("%s: accepted %+v", name, parts)
 		}
 	}
@@ -102,18 +111,22 @@ func FuzzSplitPhar(f *testing.F) {
 			}
 		}()
 		var res SplitPharResult
-		if reply.Error != "" || json.Unmarshal(reply.Payload, &res) != nil || res.Whole != (len(fds) == 0) {
+		if reply.Error != "" || json.Unmarshal(reply.Payload, &res) != nil || len(fds) == 0 && !res.Whole {
 			t.Fatalf("reply %+v with %d descriptors", reply, len(fds))
 		}
-		if res.Whole {
+		if len(fds) == 0 {
 			return
 		}
 		raw, err := readSealed(fds, maxPartsReply)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = readParts(raw, uint64(len(data))); err != nil {
+		parts, err := readParts(raw, uint64(len(data)), !res.Whole)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if !validPartLabels(parts, !res.Whole) {
+			t.Fatalf("invalid labels in %+v", parts)
 		}
 	})
 }
@@ -121,7 +134,7 @@ func FuzzSplitPhar(f *testing.F) {
 // A worker taken over by one archive answers with bytes of its own.
 func FuzzSplitPharReply(f *testing.F) {
 	data := phartest.Vendored(true)
-	parts, _ := phar.Split(data)
+	parts, _ := phar.Split(data, pharSpare)
 	f.Add(partsOf(parts...))
 	f.Add(partsOf(parts[:2]...))
 	f.Add([]byte{})
@@ -153,14 +166,14 @@ func TestPharReplyEnforcesSplitLimits(t *testing.T) {
 	for i := range parts {
 		parts[i] = phar.Part{Label: "x", Start: i, End: i + 1}
 	}
-	if _, err := readParts(partsOf(parts...), uint64(len(parts))); err == nil {
+	if _, err := readParts(partsOf(parts...), uint64(len(parts)), true); err == nil {
 		t.Error("accepted too many parts")
 	}
 }
 
 func TestSplitPharRequiresExplicitWorkerDecision(t *testing.T) {
 	data := phartest.Vendored(false)
-	parts, _ := phar.Split(data)
+	parts, _ := phar.Split(data, pharSpare)
 	l := fuzzLister(t, func(context.Context, workerproc.Frame, []*os.File) (workerproc.Frame, []*os.File) {
 		return workerproc.Frame{Payload: []byte("null")}, []*os.File{memfdWith(partsOf(parts...))}
 	})
@@ -172,7 +185,7 @@ func TestSplitPharRequiresExplicitWorkerDecision(t *testing.T) {
 
 func TestSplitPharRefusesFalseLabels(t *testing.T) {
 	data := phartest.Vendored(false)
-	parts, _ := phar.Split(data)
+	parts, _ := phar.Split(data, pharSpare)
 	parts[2].Label = "stub"
 	l := fuzzLister(t, func(context.Context, workerproc.Frame, []*os.File) (workerproc.Frame, []*os.File) {
 		return pharResult(false), []*os.File{memfdWith(partsOf(parts...))}

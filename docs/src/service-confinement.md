@@ -120,7 +120,7 @@ If CSM cannot prepare those files, it stops that launch before starting `systemd
 
 The daemon hands these parsing jobs to separate workers:
 
-- One worker reads tenant zip listings for the phishing-kit check, and splits PHP archives into their files for the YAML signature rules. When it is not available, those rules see a PHP archive as one piece.
+- One worker reads tenant zip listings for the phishing-kit check, and splits PHP archives into their files for the YAML signature rules. When it is busy or not available, those rules see a PHP archive as one piece.
 - Mail workers unpack email attachments when email AV is on.
 - Remote reply workers read downloaded address lists and the replies of reputation and RDAP services. Each kind of reply has a worker of its own: a hostile threat feed cannot change what CSM reads from AbuseIPDB. Sources of the same kind, such as the public threat feeds, share a worker.
 

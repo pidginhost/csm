@@ -1,5 +1,5 @@
-// Package phar splits a PHP archive (PHAR) into the files it holds, for
-// member scans in addition to the scan of the original file.
+// Package phar splits a PHP archive (PHAR) into the files it holds, so a
+// content rule judges each of them alone, as it would on disk.
 package phar
 
 import (
@@ -21,21 +21,25 @@ import (
 	"github.com/pidginhost/csm/internal/contenttype"
 )
 
-// Limits on one archive. Past any of them it is not split.
+// Limits on one archive. What lies past them is not split off.
 const (
-	// MaxMembers bounds the files one archive may list.
-	MaxMembers = 128
-	// MaxUnpacked bounds all decompressed input. A single rule pass cannot
-	// be interrupted by the deadline checked between members.
-	MaxUnpacked = 1 << 20
+	// MaxMembers bounds the files one archive may list. Large tools bundle
+	// several thousand.
+	MaxMembers = 20_000
+	// MaxUnpacked bounds the bytes all compressed members unpack to.
+	MaxUnpacked = 40 << 20
+	// maxRatio is how far beyond its own size an archive may unpack, on top
+	// of the bytes the caller spares. Packed source stays below it. A tiny
+	// archive of blanks would otherwise cost a scan of many megabytes.
+	maxRatio = 10
 	// maxStub bounds the source that is copied and read as PHP.
 	maxStub = 1 << 20
-	// maxLabel keeps quoted names complete and unambiguous.
+	// maxLabel bounds the part of a member's name that a label quotes.
 	maxLabel = 200
 )
 
 // splitTimeout bounds the unpacking of one archive. Tests shorten it.
-var splitTimeout = 250 * time.Millisecond
+var splitTimeout = 5 * time.Second
 
 // haltCall is where PHP looks for the end of the stub: its first occurrence,
 // in exactly this spelling.
@@ -51,8 +55,7 @@ const (
 	entryFixed = 24 // size, time, stored size, CRC-32, flags, metadata length
 )
 
-// Part is one piece of an archive that is judged alone. The parts of an
-// archive cover every byte of it, in order and without overlap.
+// Part is one piece of an archive that is judged alone.
 type Part struct {
 	// Label names the part in a finding.
 	Label string
@@ -87,12 +90,12 @@ func Named(name string) bool {
 	return ext == ".phar" || contenttype.IsExecutablePHPExt(ext)
 }
 
-// Candidate reports, without parsing, whether Split may succeed on data read
+// Candidate reports, without parsing, whether Split may find parts in data read
 // from the file called name. A command line tool often has no extension, and
 // then its first line names PHP.
 func Candidate(name string, data []byte) bool {
 	return (Named(name) || filepath.Ext(name) == "" && bytes.HasPrefix(data, []byte("#!"))) &&
-		startsAsPHP(data) && bytes.Contains(data, []byte(haltCall))
+		bytes.Contains(data, []byte(haltCall))
 }
 
 // startsAsPHP reports whether nothing but PHP runs data from its first byte.
@@ -108,25 +111,24 @@ func startsAsPHP(data []byte) bool {
 }
 
 // Split returns the parts of the PHP archive in data: the stub, the file list
-// with its metadata, each member that is not empty, and the signature. It
-// reports false unless the file list is complete and true, down to the size
-// and checksum of every member, and PHP running the file stops at the stub's
-// end. The caller then has to scan data as one piece.
-func Split(data []byte) ([]Part, bool) {
+// with its metadata, each member that is not empty, and the signature. The
+// members may unpack to spare bytes more than the archive's size allows for.
+//
+// Complete means that the parts are all there is: they cover every byte in
+// order, the list is true down to the size and checksum of every member, and
+// PHP running the file stops at the stub's end. Otherwise the caller has to
+// scan data as one piece as well. PHP opens many damaged archives, so what was
+// found up to then still counts: a packed member shows nowhere else.
+func Split(data []byte, spare int) (parts []Part, complete bool) {
 	deadline := time.Now().Add(splitTimeout)
-	if !startsAsPHP(data) {
-		return nil, false
-	}
 	stub := bytes.Index(data, []byte(haltCall))
-	if stub < 0 || stub > maxStub {
+	if stub < 0 {
 		return nil, false
 	}
 	stub += len(haltCall)
 	// The words can also stand in a comment or a string. PHP then runs on
 	// into the list and the members as one script.
-	if !cmsconfig.EndsAtHalt(string(data[:stub])) {
-		return nil, false
-	}
+	complete = stub <= maxStub && startsAsPHP(data) && !isTar(data) && cmsconfig.EndsAtHalt(string(data[:stub]))
 	stub += closingTag(data[stub:])
 
 	r := reader{data: data, pos: stub}
@@ -137,72 +139,92 @@ func Split(data []byte) ([]Part, bool) {
 	listEnd := r.pos + listLen
 	r.data = data[:listEnd]
 	count := r.length()
-	if !r.supportedVersion() {
-		return nil, false
-	}
+	version := r.bytes(2)
 	flags := r.uint32()
 	r.skip(r.length()) // alias
 	r.skip(r.length()) // metadata
-	if r.bad || count == 0 || count > MaxMembers || flags&^uint32(flagSigned|flagGzip|flagBzip2) != 0 {
+	// PHP opens every version from 1.0.0 on and ignores flags it does not know.
+	if r.bad || count == 0 || version[0] < 0x10 {
 		return nil, false
 	}
-	membersEnd, ok := signatureStart(data, flags)
-	if !ok {
-		return nil, false
+	membersEnd, signed := signatureStart(data, flags)
+	if !signed {
+		membersEnd, complete = len(data), false
 	}
 
-	parts := []Part{
+	parts = []Part{
 		{Label: "stub", End: stub},
 		{Label: "file list", Start: stub, End: listEnd},
 	}
-	u := unpacker{left: MaxUnpacked, deadline: deadline}
-	names := make(map[string]bool, count)
+	u := unpacker{left: min(MaxUnpacked, int64(spare)+maxRatio*int64(len(data))), deadline: deadline}
+	labels := map[string]bool{}
 	offset := listEnd
-	for range count {
+	for i := range count {
 		nameLen := r.length()
 		name := r.bytes(nameLen)
 		fixed := r.bytes(entryFixed)
-		if r.bad || nameLen == 0 || nameLen > maxLabel || bytes.IndexByte(name, 0) >= 0 || names[string(name)] || time.Now().After(deadline) {
-			return nil, false
+		if r.bad || nameLen == 0 || i == MaxMembers || time.Now().After(deadline) {
+			return parts, false
 		}
-		names[string(name)] = true
 		size := binary.LittleEndian.Uint32(fixed)
 		stored := binary.LittleEndian.Uint32(fixed[8:])
 		sum := binary.LittleEndian.Uint32(fixed[12:])
-		memberFlags := binary.LittleEndian.Uint32(fixed[16:])
-		if memberFlags&^uint32(flagCompression|0o777) != 0 {
-			return nil, false
-		}
-		packing := memberFlags & flagCompression
+		packing := binary.LittleEndian.Uint32(fixed[16:]) & flagCompression
 		r.skip(int(binary.LittleEndian.Uint32(fixed[20:])))
 		if r.bad || int64(stored) > int64(membersEnd-offset) {
-			return nil, false
+			return parts, false
 		}
 		p := Part{Label: memberLabel(name), Start: offset, End: offset + int(stored)}
-		offset = p.End
-		if packing == 0 {
-			if size != stored {
-				return nil, false
-			}
-		} else if p.Unpacked, ok = u.unpack(data[p.Start:p.End], packing, size); !ok {
-			return nil, false
+		// Two members of one name, or a name PHP cannot be asked for, make a
+		// finding ambiguous.
+		if labels[p.Label] || bytes.IndexByte(name, 0) >= 0 {
+			complete = false
 		}
-		content := p.Content(data)
-		if crc32.ChecksumIEEE(content) != sum {
-			return nil, false
+		labels[p.Label] = true
+		offset = p.End
+		sound := size == stored
+		if packing != 0 {
+			p.Unpacked, sound = u.unpack(data[p.Start:p.End], packing, size)
+		}
+		if !sound || crc32.ChecksumIEEE(p.Content(data)) != sum {
+			complete = false
 		}
 		if p.Start != p.End {
 			parts = append(parts, p)
 		}
 	}
 	// Bytes that the list does not account for could hold anything.
-	if r.pos != listEnd || offset != membersEnd || time.Now().After(deadline) {
-		return nil, false
+	if r.pos != listEnd || offset != membersEnd {
+		return parts, false
 	}
-	if membersEnd != len(data) {
+	if signed && membersEnd != len(data) {
 		parts = append(parts, Part{Label: "signature", Start: membersEnd, End: len(data)})
 	}
-	return parts, true
+	return parts, complete
+}
+
+// isTar reports whether PHP opens data as a tar archive, with another file list
+// than the one Split reads. PHP tests for it before it looks for a stub, but
+// not when the file starts with an open tag.
+func isTar(data []byte) bool {
+	const headerSize, sumStart, sumEnd = 512, 148, 156
+	if len(data) <= headerSize || bytes.HasPrefix(data, []byte("<?php")) {
+		return false
+	}
+	sum := (sumEnd - sumStart) * int(' ')
+	for i, c := range data[:headerSize] {
+		if i < sumStart || i >= sumEnd {
+			sum += int(c)
+		}
+	}
+	listed := 0
+	for _, c := range bytes.TrimLeft(data[sumStart:sumEnd], " ") {
+		if c < '0' || c > '7' {
+			break
+		}
+		listed = listed*8 + int(c-'0')
+	}
+	return listed == sum
 }
 
 // closingTag is the length of the closing tag PHP skips after the halt token.
@@ -267,9 +289,9 @@ func signatureStart(data []byte, flags uint32) (int, bool) {
 }
 
 // memberLabel quotes a name the archive's author chose, so it can neither
-// break a line nor pass for another part.
+// break a line nor pass for another part. The end of a long name has its type.
 func memberLabel(name []byte) string {
-	return "member " + strconv.QuoteToASCII(string(name))
+	return "member " + strconv.QuoteToASCII(string(name[max(0, len(name)-maxLabel):]))
 }
 
 // reader reads the file list. Any read past its end makes it bad, and every
@@ -288,11 +310,6 @@ func (r *reader) bytes(n int) []byte {
 	b := r.data[r.pos : r.pos+n]
 	r.pos += n
 	return b
-}
-
-func (r *reader) supportedVersion() bool {
-	version := r.bytes(2)
-	return bytes.Equal(version, []byte{0x11, 0}) || bytes.Equal(version, []byte{0x11, 0x10})
 }
 
 func (r *reader) skip(n int) { r.bytes(n) }
@@ -323,13 +340,10 @@ type unpacker struct {
 
 var errTime = errors.New("out of time")
 
-// unpack returns the contents of a member only when packed holds exactly size
-// bytes and nothing else. The declared size never sizes a buffer.
+// unpack returns what packed unpacks to, as far as the budget goes. It reports
+// false unless that is exactly size bytes, with nothing left over. The declared
+// size never sizes a buffer.
 func (u *unpacker) unpack(packed []byte, packing, size uint32) ([]byte, bool) {
-	if int64(size) > u.left {
-		return nil, false
-	}
-	u.left -= int64(size)
 	// A bytes.Reader hands out single bytes, so neither decoder reads ahead
 	// and what is left in it is what the stream did not use.
 	src := bytes.NewReader(packed)
@@ -342,15 +356,14 @@ func (u *unpacker) unpack(packed []byte, packing, size uint32) ([]byte, bool) {
 	case flagBzip2:
 		r = bzip2.NewReader(src)
 	default:
-		return nil, false
+		return []byte{}, false
 	}
 	// Not nil even when empty: nil means the member is not compressed.
 	out := bytes.NewBuffer([]byte{})
-	n, err := io.Copy(out, io.LimitReader(deadlineReader{r, u.deadline}, int64(size)+1))
-	if err != nil || n != int64(size) || src.Len() != 0 {
-		return nil, false
-	}
-	return out.Bytes(), true
+	n, err := io.Copy(out, io.LimitReader(deadlineReader{r, u.deadline}, min(int64(size), u.left)+1))
+	kept := min(n, u.left)
+	u.left -= kept
+	return out.Bytes()[:kept], err == nil && n == int64(size) && kept == n && src.Len() == 0
 }
 
 type deadlineReader struct {
