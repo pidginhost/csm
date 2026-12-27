@@ -6,7 +6,7 @@ import (
 )
 
 // phpValueFlow follows a value that nobody can read in the source, such as
-// decoded data, through one file. The value is harmless only while the file
+// decoded data or a chain of chr() calls, through one file. The value is harmless only while the file
 // stores it and hands it to calls whose result does not carry it. Everything
 // this cannot follow counts as harmful.
 type phpValueFlow struct {

@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -61,7 +60,6 @@ var (
 	cleanRegexpMultiB64   = regexp.MustCompile(`(?i)(?:base64_decode\s*\(\s*){2,}`)
 	cleanRegexpChainedB64 = regexp.MustCompile(`(?i)\$\w+\s*=\s*base64_decode\s*\(\s*base64_decode`)
 	cleanRegexpChrChain   = regexp.MustCompile(`(?i)\bchr\s*\(\s*\d+\s*\)(?:\s*\.?\s*\bchr\s*\(\s*\d+\s*\)){4,}`)
-	cleanRegexpDigits     = regexp.MustCompile(`\d+`)
 	// WordPress reads these headers from comments, so the block that holds one
 	// is site code whatever else it runs.
 	cleanRegexpWPHeader      = regexp.MustCompile(`(?im)^(?:[ \t]*<\?php)?[ \t/*#@]*(?:Plugin|Template|Theme) Name:`)
@@ -271,19 +269,23 @@ func cleanedContentJudged(content string) error {
 // keptCodeNeedsReview applies when a removal spared code that looked like an
 // injection: a first block, as keptBlock says, or a chain of chr() calls that
 // PHP runs. Function bodies count too, because only a hook may call them, and
-// so does encoded text, because nobody can see what it prints.
+// so does encoded text, because nobody can see what it prints. A chain may
+// serve as a table to search in, but its value must not go anywhere else.
 func keptCodeNeedsReview(content string, keptBlock bool) bool {
 	for _, view := range phpShortTagViews(content) {
 		code := PHPExecutableCode(view)
 		if !keptBlock && !cleanRegexpChrChain.MatchString(code) {
 			continue
 		}
-		if codeNeedsReview(code) || cleanRegexpLiteralDecode.MatchString(code) || containsLongEncodedString(code, 100) ||
-			keptBlock && keptBlockNeedsReview(view, code) {
+		if codeNeedsReview(code) || cleanRegexpLiteralDecode.MatchString(code) || containsLongEncodedString(code, 100) {
 			return true
 		}
-		for _, chain := range cleanRegexpChrChain.FindAllString(code, -1) {
-			if chrChainSpellsText(chain) {
+		flow := newPHPValueFlow(view, code)
+		if keptBlock && keptBlockNeedsReview(flow) {
+			return true
+		}
+		for _, chain := range cleanRegexpChrChain.FindAllStringIndex(flow.code, -1) {
+			if !flow.harmless(chain[0]) {
 				return true
 			}
 		}
@@ -307,27 +309,26 @@ var (
 	hiddenLetterRe = regexp.MustCompile(`(?i)\\(?:(?:x|u\{0*)(?:[46][1-9a-f]|[57][0-9a])|1[0-7]{2})`)
 )
 
-// keptBlockNeedsReview reports whether the first PHP block of view, kept
+// keptBlockNeedsReview reports whether the first PHP block of the file, kept
 // because it could be site code, does what a backdoor would do there: act on
 // request data, change accounts, send mail, or use data it decodes for more
-// than checks. code is the executable code of view.
-func keptBlockNeedsReview(view, code string) bool {
-	block := code[:firstBlockEnd(view)]
+// than checks.
+func keptBlockNeedsReview(flow *phpValueFlow) bool {
+	block := flow.source[:firstBlockEnd(flow.view)]
 	calls := stripPHPStringsFromCode(block)
 	if callsFunction(keptBlockCallRe, calls) || keptBlockClassRe.MatchString(calls) ||
 		phpNamedDecoderRe.MatchString(block) || hiddenLetterRe.MatchString(block) {
 		return true
 	}
 	requests := block
-	if suspectFirstBlock(view) != nil {
+	if suspectFirstBlock(flow.view) != nil {
 		// The block may serve what later blocks read.
-		requests = code
+		requests = flow.source
 	}
 	if containsRequestSuperglobalExpression(requests) || requestInputRe.MatchString(stripPHPStringsFromCode(requests)) ||
 		requestStreamRe.MatchString(includeLiteralJoinRe.ReplaceAllString(requests, "")) {
 		return true
 	}
-	flow := newPHPValueFlow(view, code)
 	for _, call := range phpDecoderRe.FindAllStringSubmatchIndex(calls, -1) {
 		if call[2] < 0 && !flow.harmless(call[0]) {
 			return true
@@ -351,20 +352,6 @@ func firstBlockEnd(view string) int {
 		}
 	}
 	return len(view)
-}
-
-// chrChainSpellsText reports whether chain holds plain text, which site code
-// writes as a string. Tables of accented or control characters have none.
-func chrChainSpellsText(chain string) bool {
-	run := 0
-	for _, digits := range cleanRegexpDigits.FindAllString(chain, -1) {
-		if n, err := strconv.Atoi(digits); err != nil || n%256 < ' ' || n%256 > '~' {
-			run = 0
-		} else if run++; run == 5 {
-			return true
-		}
-	}
-	return false
 }
 
 // PreviewCleanInfectedFile shows the change CleanInfectedFile would make to
