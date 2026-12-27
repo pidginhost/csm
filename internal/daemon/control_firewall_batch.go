@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -533,8 +534,17 @@ func settleFirewallDeadmanLocked(confirmFile, rollbackFile, legacyRollbackFile s
 	firewallDeadmanRestoreErr = nil
 	firewallDeadmanArmed = nil
 	holdFirewallBatchesLocked(false)
+	// Without the sync a power loss can bring the marker back, and the next
+	// start would roll back a settled window. No directory means no window.
+	if err := syncFirewallStateDir(filepath.Dir(confirmFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("the rollback timer is off, but a power loss could bring it back; run `csm firewall confirm` to retry: %w", err)
+	}
 	return removeFirewallRollbackFiles(rollbackFile, legacyRollbackFile)
 }
+
+// syncFirewallStateDir makes a removal in the firewall state directory
+// survive a power loss; tests replace it.
+var syncFirewallStateDir = atomicio.SyncParentDir
 
 func setFirewallBatchHold(fn func(bool)) {
 	firewallDeadmanMu.Lock()

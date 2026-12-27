@@ -238,6 +238,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Applying an SSH hardening fix no longer drops or changes other settings an administrator added next to CSM's own.
 - Panel, webmail, website and ModSecurity requests that come from the server itself, also over IPv6, no longer raise attack alerts.
 - `csm harden --copy-fail-seccomp` now fails when systemctl does not finish in time, and names the services you still have to restart.
+- A confirmed firewall change now stays confirmed after a power loss, and `csm firewall confirm` fails when it cannot save the confirmation.
 - When CSM cannot read a WordPress option it was going to clean, it now reports that a malicious script may still be in it.
 - Undoing a bulk whitelist now restores earlier firewall blocks and keeps older allow rules and whitelist entries.
 - Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
