@@ -108,6 +108,34 @@ func TestContentSharedBetweenBodies(t *testing.T) {
 	}
 }
 
+func TestSuperglobalKeySpelling(t *testing.T) {
+	for _, tc := range []struct {
+		write, read string
+		same        bool
+	}{
+		{`0x1`, `1`, true}, {`01`, `1`, true}, {`0b1`, `1`, true}, {`0o1`, `1`, true}, {`1_0`, `10`, true}, {`1`, `0x01`, true},
+		{`'1'`, `1`, true}, {`"\x78"`, `'x'`, true}, {`-1`, `'-1'`, true}, {`1.5`, `1`, true}, {`true`, `1`, true},
+		{`9223372036854775808`, `9223372036854775807`, true}, {`'a->b'`, `'a->b'`, true},
+		{`1`, `2`, false}, {`1`, `10`, false}, {`'x'`, `'y'`, false}, {`'01'`, `1`, false},
+	} {
+		for _, format := range []string{
+			`$_SESSION[%s] = curl_exec($c); eval($_SESSION[%s]);`,
+			`function a() { $_SESSION[%s] = curl_exec($c); } function b() { eval($_SESSION[%s]); }`,
+		} {
+			src := fmt.Sprintf(format, tc.write, tc.read)
+			r := Analyze(context.Background(), []byte("<?php "+src))
+			if r.Status != StatusAnalyzed || (len(r.Results) == 1) != tc.same {
+				t.Errorf("%s: got %+v, want a flow: %t", src, r, tc.same)
+			}
+		}
+	}
+	// Quoted text does not turn a leading zero into a number.
+	r := Analyze(context.Background(), []byte(`<?php $_SESSION['01'] = curl_exec($c); eval("$_SESSION[01]");`))
+	if len(r.Results) != 1 {
+		t.Errorf("key in quoted text: got %+v", r)
+	}
+}
+
 // Code that shares content between bodies without running any of it.
 func TestContentSharedWithoutRunning(t *testing.T) {
 	for name, src := range map[string]string{

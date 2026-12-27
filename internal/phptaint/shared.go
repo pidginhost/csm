@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
 )
@@ -46,16 +47,30 @@ func superEntryOf(array string, dim ast.Vertex) (superEntry, bool) {
 	if !superglobals[array] {
 		return superEntry{}, false
 	}
-	switch key := unparenthesized(dim).(type) {
+	key, known := entryKey(dim)
+	return superEntry{array, key, known}, true
+}
+
+// entryKey returns the key as PHP stores it, or known false. A key left
+// unknown is only less exact, while two names for one key would lose content.
+func entryKey(dim ast.Vertex) (key string, known bool) {
+	switch dim := unparenthesized(dim).(type) {
 	case *ast.ScalarString:
-		text, exact := literalText(key)
+		text, exact := literalText(dim)
 		// Inside quoted text the key is written without quotes of its own.
-		_, quote := quoted(key.Value)
-		return superEntry{array, text, exact || quote == 0}, true
+		_, quote := quoted(dim.Value)
+		// The names of properties are joined to the name of the entry with "->".
+		if (exact || quote == 0) && !strings.Contains(text, "->") {
+			return text, true
+		}
 	case *ast.ScalarLnumber:
-		return superEntry{array, string(key.Value), true}, true
+		// 0x1, 01 and 1 are one key, and quoted text takes 01 as text.
+		text := string(dim.Value)
+		if n, err := strconv.ParseInt(text, 10, 64); err == nil && strconv.FormatInt(n, 10) == text {
+			return text, true
+		}
 	}
-	return superEntry{array: array}, true
+	return "", false
 }
 
 // accessRoot names the variable a chain of array accesses starts from: an
