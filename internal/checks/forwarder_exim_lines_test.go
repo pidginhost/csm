@@ -60,15 +60,16 @@ func TestParseValiasEntriesIgnoresIndentedFirstLine(t *testing.T) {
 	}
 }
 
-// Exim drops comments from an address, closed or not.
-func TestIsExternalDestReadsPastComments(t *testing.T) {
+// Exim drops comments from an address, closed or not. cPanel writes none, so an
+// address with one is no proof of a local mailbox.
+func TestIsExternalDestTakesNoCommentAsProof(t *testing.T) {
 	local := map[string]bool{"example.com": true}
 	for dest, want := range map[string]bool{
 		"evil@drop.example (@example.com":     true,
 		"evil@drop.example (\\)@example.com":  true,
 		"evil@drop.example ((x)@example.com)": true,
-		"bob@example.com (@drop.example)":     false,
-		"bob@example.com (Bob)":               false,
+		"bob@example.com (@drop.example)":     true,
+		"bob@example.com (Bob)":               true,
 		`"a(b"@example.com`:                   false,
 	} {
 		if got := IsExternalDest(dest, local); got != want {
@@ -78,7 +79,8 @@ func TestIsExternalDestReadsPastComments(t *testing.T) {
 }
 
 // The wanted column is what exim -bt does with the entry. Exim refuses the
-// ones marked refused, and a report on those is the safe side.
+// ones marked refused, and delivers the ones marked unproven to a local mailbox.
+// A report on those is the safe side.
 func TestValiasDestsAreJudgedAsEximReadsThem(t *testing.T) {
 	local := map[string]bool{"example.com": true}
 	const quiet, outside, pipe = "quiet", "outside", "pipe"
@@ -94,6 +96,8 @@ func TestValiasDestsAreJudgedAsEximReadsThem(t *testing.T) {
 		`"|/home/u/x.sh a,b"`:                                           pipe,
 		`"|/home/u/x.sh" b"`:                                            pipe,
 		`"|/home/u/x.sh, y`:                                             pipe, // refused
+		`bob@example.com, |/home/u/x.sh (`:                              pipe,
+		`|/usr/local/cpanel/bin/autorespond "x, |/home/u/x.sh`:          pipe, // unproven
 		`|/usr/local/cpanel/bin/autorespond <evil@drop.example>`:        pipe,
 		`|/usr/local/cpanel/bin/autorespond (c)@drop.example`:           pipe,
 		`|/usr/local/cpanel/bin/autorespond @drop.example`:              pipe,
@@ -109,10 +113,10 @@ func TestValiasDestsAreJudgedAsEximReadsThem(t *testing.T) {
 		`'|/usr/local/cpanel/bin/boxtrapper' <evil@drop.example>`:                   pipe,
 		`"/x\(Bob <evil@drop.example>"`:                                             outside,
 		`"/home/u/mail/x\ y"`:                                                       quiet,
-		`"a"@example.com (@drop.example`:                                            quiet,
+		`"a"@example.com (@drop.example`:                                            outside, // unproven
 		`"bob@example.com"`:                                                         quiet,
 		`"bob smith"@example.com`:                                                   quiet,
-		`bob@example.com (Bob, sales)`:                                              quiet,
+		`bob@example.com (Bob, sales)`:                                              outside, // unproven
 		`bob@example.com, carol@example.com`:                                        quiet,
 		`"|/usr/local/cpanel/bin/autorespond bob@example.com /home/u/.autorespond"`: quiet,
 		`"|/usr/local/cpanel/bin/boxtrapper --acct bob /home/u"`:                    quiet,

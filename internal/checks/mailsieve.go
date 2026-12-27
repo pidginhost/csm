@@ -484,7 +484,10 @@ func sieveActionToFilter(verb string, args []sieveToken, exim bool) (filterActio
 		}
 		unresolved := sieveAddressUnresolved(dest)
 		if address, err := mail.ParseAddress(dest); err == nil && !unresolved {
-			dest = address.Address
+			// The parser drops quotes that the local part can need.
+			if _, _, ok := SplitMailAddress(address.Address); ok {
+				dest = address.Address
+			}
 		}
 		// :copy keeps the implicit local copy alongside the forward -- the same
 		// stealth signal as Exim's `unseen`.

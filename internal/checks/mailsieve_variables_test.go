@@ -45,6 +45,7 @@ func TestSieveVariableRedirectIsReported(t *testing.T) {
 		"named domain": `set "x" "bob"; redirect "Bob <${x}@example.com>";`,
 		"own name":     `set "n" "Bob"; redirect "\"${n}\" <bob@example.com>";`,
 		"own comment":  `redirect :copy "bob@example.com (Bob)";`,
+		"own quotes":   `redirect :copy "\"sales team\"@example.com";`,
 		"vacation":     `if header :matches "Subject" "*" { set "s" "${1}"; } vacation :subject "Re: ${s}" "Away. redirect \"${s}\";";`,
 		"folder":       `set "f" "Lists"; fileinto "${f}";`,
 	} {

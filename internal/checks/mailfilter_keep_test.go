@@ -118,6 +118,25 @@ func TestSieveForwardCopyDependsOnTheWholeScript(t *testing.T) {
 	}
 }
 
+// Where such an address leads is not certain, so it cannot be compared across
+// mailboxes, and the forward is not taken for the owner's own.
+func TestForwardToAnAddressThatIsNotPlainStaysCritical(t *testing.T) {
+	for script, want := range map[string]alert.Severity{
+		`unseen deliver "evil@drop.example"`:         alert.Warning,
+		`unseen deliver "Bob <evil@drop.example>"`:   alert.Warning,
+		`unseen deliver "$local_part@drop.example"`:  alert.Warning,
+		`unseen deliver "evil@drop.example (a)"`:     alert.Critical,
+		`unseen deliver "x <evil@drop.example> (@y"`: alert.Critical,
+	} {
+		mb := filterMailbox{localPart: "bob", domain: "example.com", home: "/home/u"}
+		pending := mailFilterPendings("/f", mb, mustParseEximFilter(t, script), nil, nil, true, mailFilterMechanismExim)
+		applyMailFilterCorroboration(pending)
+		if len(pending) != 1 || pending[0].finding.Severity != want {
+			t.Errorf("%s: findings = %+v, want one %v", script, pending, want)
+		}
+	}
+}
+
 // Every forward is compared with every rule that discards mail. Out of budget,
 // the copy is not proven.
 func TestCopyOfManyForwardsFinishesWithinBudget(t *testing.T) {

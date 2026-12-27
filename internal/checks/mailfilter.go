@@ -99,6 +99,8 @@ type filterFinding struct {
 	// partialCopy marks a kept copy next to a rule that discards mail.
 	partialCopy bool
 	unresolved  bool
+	// plain marks an address that is certain and can be compared.
+	plain bool
 }
 
 // safePipeCommands are cPanel built-in pipe targets that are not attacker code.
@@ -380,7 +382,7 @@ lines:
 		}
 		// Exim can join an open quote, comment or backslash with the next
 		// lines, so from here on no part of the list is certain.
-		whole := !strings.HasSuffix(line, `\`) && walkValiasCommas(line, func(int) bool { return true })
+		whole := walkMailList(line, func(string) bool { return true })
 		if !whole && !strings.HasPrefix(line, ":fail:") && !strings.HasPrefix(line, ":defer:") {
 			rule.actions = append(rule.actions, filterAction{verb: "deliver", arg: line, unresolved: true})
 			break
@@ -564,7 +566,7 @@ func (m filterMailbox) keepsCopy(a filterAction) bool {
 	case a.unresolved:
 		return false
 	case a.verb == "deliver":
-		local, domain, ok := splitDeliverDest(m.withOwnAddress(a.arg))
+		local, domain, ok := SplitMailAddress(m.withOwnAddress(a.arg))
 		own := len(local) >= len(m.localPart) && strings.EqualFold(local[:len(m.localPart)], m.localPart)
 		// cPanel files mail for "bob+Folder" in that folder of bob.
 		return ok && own && (len(local) == len(m.localPart) || local[len(m.localPart)] == '+') && strings.EqualFold(domain, m.domain)
@@ -899,39 +901,11 @@ func tokenLooksAddressOperand(token string) bool {
 
 // destIsExternal reports whether an Exim deliver destination leaves the local
 // mail system. Exim variables ($domain etc.) and same-domain/local-domain
-// addresses are not external. An unmatched quote is no proof of a local address.
+// addresses are not external.
 func destIsExternal(dest string, mb filterMailbox, localDomains map[string]bool) bool {
-	if _, matched := StripAddressComments(dest); !matched {
-		return strings.Contains(dest, "@")
-	}
-	_, dom, ok := splitDeliverDest(dest)
-	return ok && !deliverDomainIsLocal(dom, mb, localDomains)
-}
-
-func splitDeliverDest(dest string) (string, string, bool) {
-	text, _ := StripAddressComments(dest)
-	clean := strings.Trim(strings.TrimSpace(text), `"`)
-	at := strings.LastIndexByte(clean, '@')
-	if at < 0 || at == len(clean)-1 {
-		return "", "", false
-	}
-	local := strings.Trim(strings.TrimSpace(clean[:at]), `"`)
-	dom := strings.ToLower(strings.Trim(strings.TrimSpace(clean[at+1:]), `"`))
-	if local == "" || dom == "" {
-		return "", "", false
-	}
-	return local, dom, true
-}
-
-func deliverDomainIsLocal(dom string, mb filterMailbox, localDomains map[string]bool) bool {
-	d := strings.ToLower(strings.TrimSpace(dom))
-	if eximOwnAddress.FindString(d) == d && strings.Contains(d, "domain") {
-		return true
-	}
-	if d == strings.ToLower(mb.domain) {
-		return true
-	}
-	return localDomains[d]
+	dest = mb.withOwnAddress(dest)
+	_, domain, ok := SplitMailAddress(dest)
+	return IsExternalDest(dest, localDomains) && !(ok && strings.EqualFold(domain, mb.domain))
 }
 
 func isSafePipe(cmd string) bool {
@@ -1220,6 +1194,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		knownSuppressible bool
 		matchesAll        bool
 		unresolved        bool
+		plain             bool
 		fate              copyFate
 	}
 
@@ -1242,7 +1217,9 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 					if !a.inherited {
 						fates[a.pos] = judge.fate(i, a.pos)
 					}
+					_, _, plain := SplitMailAddress(mb.withOwnAddress(a.arg))
 					external = append(external, externalDelivery{
+						plain:             plain,
 						dest:              printableMailText(a.arg),
 						unseen:            a.unseen,
 						knownSuppressible: a.knownSuppressible,
@@ -1303,6 +1280,8 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 				note := ""
 				if delivery.unresolved {
 					note = "; the address is only known at delivery"
+				} else if !delivery.plain {
+					note = "; CSM cannot tell for certain where the address leads"
 				}
 				if uncertainSave && !retainsLocalCopy {
 					note += "; the copy it saves may not reach the mailbox"
@@ -1320,6 +1299,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						retainsLocalCopy: retainsLocalCopy,
 						partialCopy:      delivery.fate == copyFatePartial,
 						unresolved:       delivery.unresolved,
+						plain:            delivery.plain,
 					})
 				} else {
 					add(filterFinding{
@@ -1600,8 +1580,8 @@ func mailFilterPendings(path string, mb filterMailbox, rules []filterRule, local
 			dest:      dest,
 			mailbox:   mb.String(),
 			mechanism: mechanism,
-			// Without an address nothing can corroborate the forward later.
-			retainsLocalCopy: ff.retainsLocalCopy && !ff.unresolved,
+			// Without a certain address nothing can corroborate the forward later.
+			retainsLocalCopy: ff.retainsLocalCopy && !ff.unresolved && ff.plain,
 		})
 	}
 	return out
@@ -1880,7 +1860,7 @@ func annotateCrossAccount(collected []mailFilterPending) {
 }
 
 func mailFilterDestinationKey(dest string) string {
-	localPart, domain, ok := splitDeliverDest(dest)
+	localPart, domain, ok := SplitMailAddress(dest)
 	if !ok {
 		return dest
 	}

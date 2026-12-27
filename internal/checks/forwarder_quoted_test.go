@@ -47,17 +47,15 @@ func TestParseValiasLineKeepsSafeQuotedBuiltins(t *testing.T) {
 
 func TestSplitValiasDestsDoesNotHideAfterUnterminatedQuote(t *testing.T) {
 	dests := slices.Collect(SplitValiasDests(`"local@example.com, attacker@external.test`))
-	if len(dests) != 2 {
-		t.Fatalf("dests = %#v, want two conservatively split destinations", dests)
-	}
-	if dests[1] != "attacker@external.test" {
-		t.Fatalf("second destination = %q, want attacker address", dests[1])
+	// Exim reads one address and refuses it.
+	if len(dests) != 1 || !strings.Contains(dests[0], "attacker@external.test") || !IsExternalDest(dests[0], map[string]bool{"example.com": true}) {
+		t.Fatalf("dests = %#v, want one outside destination that names the attacker", dests)
 	}
 }
 
 func TestSplitValiasDestsExposesPipeAfterUnterminatedQuote(t *testing.T) {
 	dests := slices.Collect(SplitValiasDests(`"|/home/bob/dropper, local@example.com`))
-	if len(dests) != 2 || !IsPipeForwarder(dests[0]) {
+	if len(dests) != 1 || !IsPipeForwarder(dests[0]) {
 		t.Fatalf("unterminated quote hid pipe destination: %#v", dests)
 	}
 }

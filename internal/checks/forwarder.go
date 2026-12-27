@@ -197,37 +197,39 @@ func unquoteValiasDest(s string) string {
 
 // SplitValiasDests visits every destination in a raw valiases list, unquoted.
 // Stream the destinations so the entry budget applies before a long list
-// of commas can allocate a slice for every field. An unmatched quote makes
-// every comma a separator, including those before the unmatched quote.
+// of commas can allocate a slice for every field.
 func SplitValiasDests(dest string) iter.Seq[string] {
 	return func(yield func(string) bool) {
-		balanced := walkValiasCommas(dest, func(int) bool { return true })
-		if !balanced {
-			for part := range strings.SplitSeq(dest, ",") {
-				if !yield(unquoteValiasDest(part)) {
-					return
-				}
+		walkMailList(dest, func(item string) bool { return yield(unquoteValiasDest(item)) })
+	}
+}
+
+// ValiasAddresses visits the destinations of a raw valiases list that Exim may
+// read as an address, unquoted.
+func ValiasAddresses(dest string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		walkMailList(dest, func(item string) bool {
+			// Look before escapes are gone: they can join a pipe into an address.
+			bare := strings.Trim(item, eximSpace)
+			if len(bare) > 1 && bare[0] == '"' && bare[len(bare)-1] == '"' {
+				bare = strings.Trim(bare[1:len(bare)-1], eximSpace)
 			}
-			return
-		}
-		start := 0
-		walkValiasCommas(dest, func(end int) bool {
-			part := dest[start:end]
-			start = end + 1
-			return yield(unquoteValiasDest(part))
+			return !mayBeAddress(bare) || yield(unquoteValiasDest(item))
 		})
 	}
 }
 
-// walkValiasCommas visits each comma that ends an address, and the end of dest.
-// Exim skips escaped characters, double-quoted text and comments, in which
-// quotes mean nothing. It gives single quotes no meaning.
-func walkValiasCommas(dest string, visit func(int) bool) bool {
-	quoted, depth := false, 0
-	for i := 0; i < len(dest); i++ {
-		switch c := dest[i]; {
+// walkMailList visits each item of an address list and reports whether the last
+// one is closed. Commas count for nothing after a backslash, in double quotes
+// and in comments, in which quotes mean nothing. Single quotes have no meaning.
+func walkMailList(list string, visit func(item string) bool) (closed bool) {
+	start, depth := 0, 0
+	quoted, escaped := false, false
+	for i := 0; i < len(list); i++ {
+		switch c := list[i]; {
 		case c == '\\':
 			i++
+			escaped = i == len(list)
 		case c == '(' && !quoted:
 			depth++
 		case depth > 0:
@@ -236,19 +238,32 @@ func walkValiasCommas(dest string, visit func(int) bool) bool {
 			}
 		case c == '"':
 			quoted = !quoted
-		case quoted:
-		case c == ',':
-			if !visit(i) {
+		case c == ',' && !quoted:
+			if !visit(list[start:i]) {
 				return false
 			}
+			start = i + 1
 		}
 	}
-	return !quoted && depth == 0 && visit(len(dest))
+	return visit(list[start:]) && !quoted && !escaped && depth == 0
 }
 
 // Exim delivers a pipe that is also a valid address to that address, as in
-// "|/program <user@example.com>".
-var pipeReadAsAddress = regexp.MustCompile(`[<(]|[ \t\r\n\v\f][@.]`)
+// "|/program <user@example.com>" or "|/program@example.com".
+var pipeReadAsAddress = regexp.MustCompile(`[<(]|[ \t\r\n\v\f][@.]|^(?:\\(?s:.)|"(?:\\(?s:.)|[^"\\])*"|[^ \t\r\n\v\f"\\])*@`)
+
+// mayBeAddress reports whether Exim may read a destination as an address.
+func mayBeAddress(dest string) bool {
+	switch {
+	case !strings.Contains(dest, "@"):
+		// A bare name is a local mailbox.
+		return dest != "" && strings.IndexByte(`|/:"(`, dest[0]) < 0
+	case dest[0] == '|':
+		return pipeReadAsAddress.MatchString(dest)
+	}
+	// The rest of these is a message for the sender.
+	return !strings.HasPrefix(dest, ":fail:") && !strings.HasPrefix(dest, ":defer:") && !strings.HasPrefix(dest, ":blackhole:")
+}
 
 // isPipeDest also accepts a pipe that kept its quotes.
 func isPipeDest(dest string) bool {
@@ -256,9 +271,11 @@ func isPipeDest(dest string) bool {
 }
 
 // IsPipeForwarder returns true if the destination is a pipe forwarder,
-// excluding pipes whose executed command is a cPanel built-in.
+// excluding pipes whose executed command is a cPanel built-in. cPanel leaves no
+// quote open in those.
 func IsPipeForwarder(dest string) bool {
-	return isPipeDest(dest) && (dest[0] != '|' || !isSafePipe(dest) || pipeReadAsAddress.MatchString(dest))
+	return isPipeDest(dest) && (dest[0] != '|' || !isSafePipe(dest) || pipeReadAsAddress.MatchString(dest) ||
+		!walkMailList(dest, func(string) bool { return true }))
 }
 
 // isDevNullForwarder returns true if the destination is /dev/null.
@@ -266,56 +283,40 @@ func isDevNullForwarder(dest string) bool {
 	return dest == "/dev/null"
 }
 
-// IsExternalDest returns true if the destination is an email address
-// with a domain not in the local domains set. A pipe is a command, even when
-// its arguments contain an address. An address with an unmatched quote is not
-// proof of a local destination.
+// IsExternalDest returns true unless the destination is proven to stay on the
+// server: a name, pipe, file or directive that Exim cannot read as an address
+// with a domain, or a plain address in one of the local domains.
 func IsExternalDest(dest string, localDomains map[string]bool) bool {
-	if strings.HasPrefix(dest, "|") {
+	at := strings.IndexByte(dest, '@')
+	if at < 0 || at == len(dest)-1 || !mayBeAddress(dest) {
 		return false
 	}
-	dest, matched := StripAddressComments(dest)
-	dest = strings.TrimSpace(dest)
-	atIdx := strings.LastIndexByte(dest, '@')
-	if atIdx < 0 || atIdx >= len(dest)-1 {
-		return false
-	}
-	domain := strings.ToLower(dest[atIdx+1:])
-	return !matched || !localDomains[domain]
+	_, domain, ok := SplitMailAddress(dest)
+	return !ok || !localDomains[domain]
 }
 
-// StripAddressComments drops the comments Exim ignores in an address. One that
-// is never closed runs to the end. It also reports whether every quote is
-// matched. If not, the text is no proof of where the mail goes.
-func StripAddressComments(address string) (text string, matched bool) {
-	var b strings.Builder
-	quoted, depth := false, 0
-	for i := 0; i < len(address); i++ {
-		c := address[i]
-		switch {
-		case c == '\\' && i+1 < len(address):
-			i++
-			if depth == 0 {
-				b.WriteByte(c)
-				c = address[i]
-			}
-		case depth > 0:
-			if c == '(' {
-				depth++
-			} else if c == ')' {
-				depth--
-				continue
-			}
-		case c == '"':
-			quoted = !quoted
-		case c == '(' && !quoted:
-			depth++
-		}
-		if depth == 0 {
-			b.WriteByte(c)
-		}
+// plainAddress matches local@domain, with the local part in quotes or not, on
+// its own or in angle brackets after a name.
+var plainAddress = func() *regexp.Regexp {
+	const (
+		word    = `[^\x00-\x20\x7f"\\()<>@,:;\[\]]+`
+		quoted  = `"[^"\\]*"`
+		address = `(` + word + `|` + quoted + `)@(` + word + `)`
+		name    = `(?:` + quoted + `|[^"\\()<>@,:;])*`
+		space   = `[ \t\r\n\v\f]*`
+	)
+	return regexp.MustCompile(`^` + space + `(?:` + address + `|` + name + `<` + address + `>)` + space + `$`)
+}()
+
+// SplitMailAddress returns the local part, unquoted, and the lower-case domain
+// of a plain address. Exim reads comments, backslashes and routes too, but what
+// they hide is easy to get wrong, so such an address proves nothing.
+func SplitMailAddress(address string) (local, domain string, ok bool) {
+	m := plainAddress.FindStringSubmatch(address)
+	if m == nil {
+		return "", "", false
 	}
-	return b.String(), !quoted
+	return strings.Trim(m[1]+m[3], `"`), strings.ToLower(m[2] + m[4]), true
 }
 
 // parseVfilterExternalDests extracts external email destinations from vfilter content.

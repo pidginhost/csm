@@ -947,7 +947,8 @@ func TestCheckMailFiltersCrossAccountCorrelation(t *testing.T) {
 	now := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
 	p1 := "/home/u1/etc/example.com/a/filter"
 	p2 := "/home/u2/etc/example.org/b/filter"
-	shared := `headers charset "UTF-8"
+	shared := `# Exim filter
+headers charset "UTF-8"
 if
  $header_from: contains "@"
 then

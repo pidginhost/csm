@@ -169,12 +169,9 @@ func parseForwarder(domain, localPart, rest string, localDomains map[string]bool
 		Source: source,
 		Domain: domain,
 	}
-	for dest := range checks.SplitValiasDests(rest) {
-		if text, _ := checks.StripAddressComments(dest); !isAddressDestination(text) {
-			// Pipe / :fail: / :blackhole: / /dev/null / autoresponder:
-			// not an address relay. Skip the target but keep the record.
-			continue
-		}
+	// Pipe / :fail: / :blackhole: / /dev/null / autoresponder: not an address
+	// relay. Skip the target but keep the record.
+	for dest := range checks.ValiasAddresses(rest) {
 		fwd.Destinations = append(fwd.Destinations, newDestination(dest, localDomains))
 	}
 	if len(fwd.Destinations) == 0 {
@@ -192,58 +189,15 @@ func parseForwarder(domain, localPart, rest string, localDomains map[string]bool
 	return fwd, true
 }
 
-// isAddressDestination reports whether a valias destination is a mailbox
-// address (as opposed to a pipe, discard, fail, or file delivery).
-func isAddressDestination(dest string) bool {
-	dest = strings.TrimSpace(dest)
-	if quotedLocalPartAddress(dest) {
-		return true
-	}
-	if len(dest) >= 2 && dest[0] == '"' && dest[len(dest)-1] == '"' {
-		dest = strings.TrimSpace(dest[1 : len(dest)-1])
-	}
-	switch {
-	case dest == "":
-		return false
-	case strings.HasPrefix(dest, "|"): // pipe to a program
-		return false
-	case strings.HasPrefix(dest, ":"): // :fail:, :blackhole:, :defer:
-		return false
-	case strings.HasPrefix(dest, "/"): // file / /dev/null
-		return false
-	case strings.HasPrefix(dest, "\""): // malformed quote or quoted directive
-		return false
-	}
-	return true
-}
-
-func quotedLocalPartAddress(dest string) bool {
-	if !strings.HasPrefix(dest, "\"") {
-		return false
-	}
-	closing := strings.IndexByte(dest[1:], '"')
-	if closing < 0 {
-		return false
-	}
-	closing++ // convert offset in dest[1:] to index in dest
-	return closing+1 < len(dest) && dest[closing+1] == '@'
-}
-
 // newDestination keeps the address as the alias file has it, so an operator
-// sees and can remove that exact entry, and classifies what Exim reads in it.
-// An unmatched quote leaves the domain unknown, and that counts as outside.
+// sees and can remove that exact entry. An address that is not plain leaves the
+// domain unknown, and that counts as outside.
 func newDestination(addr string, localDomains map[string]bool) Destination {
-	address, matched := checks.StripAddressComments(addr)
-	if !matched && strings.Contains(addr, "@") {
-		return Destination{Address: addr, Provider: ProviderExternal}
+	dest := Destination{Address: addr, Provider: ProviderLocal}
+	if _, domain, ok := checks.SplitMailAddress(addr); ok {
+		dest.Domain, dest.Provider = normalizeDomain(domain), classifyProvider("@"+domain, localDomains)
+	} else if strings.Contains(addr, "@") {
+		dest.Provider = ProviderExternal
 	}
-	domain := ""
-	if at := strings.LastIndexByte(address, '@'); at >= 0 && at < len(address)-1 {
-		domain = normalizeDomain(address[at+1:])
-	}
-	return Destination{
-		Address:  addr,
-		Domain:   domain,
-		Provider: classifyProvider(address, localDomains),
-	}
+	return dest
 }

@@ -1203,6 +1203,8 @@ CSM checks each new AutoSSL log separately. If a read fails, CSM retries that lo
 
 `email_forwarder_audit` does not report pipes that run cPanel's autoresponder, BoxTrapper or Mailman list software. Scheduled and real-time scans interpret command quoting and escaped destination quotes using Exim's rules. A pipe to these programs is still reported when a quoted entry holds a backslash or its quotes do not enclose the whole entry, because Exim can read that as an address. As Exim does, they join an indented line to the entry above it and accept an entry without a colon. The Web UI forwarder list reads entries the same way.
 
+An address counts as local only when it is written plainly: `name@domain`, with or without quotes, or a name followed by the address in angle brackets. Any other address, such as one with a comment, a backslash or an open quote, is reported and listed as external, because Exim can read it differently than it looks.
+
 If the real-time watcher loses events in a burst of changes, it checks every forwarder file again. Unchanged files raise nothing.
 
 ### Mail filters
@@ -1224,7 +1226,7 @@ An expansion anywhere else in an Exim filter, such as in a condition, a save pat
 
 Exim also expands the message file of `mail` or `vacation` with the `expand` option, and `~/.vacation.msg` for a `vacation` without a `file` option. CSM checks the text of that file the same way. It reports the filter when the file cannot be read or lies outside the account's home directory.
 
-A filter can build a forwarding address from a variable or an expansion. CSM treats a forward as external when its address is only known at delivery, and says so in the finding. Exim variables that hold the mailbox's own address do not count. A Sieve redirect whose domain is written out is judged by that domain, unless the address also holds a comment. A forward to an address only known at delivery cannot be listed in `known_forwarders`; write the address into the filter instead.
+A filter can build a forwarding address from a variable or an expansion. CSM treats a forward as external when its address is only known at delivery, and says so in the finding. Exim variables that hold the mailbox's own address do not count. The [address rule for forwarders](#forwarders) applies here too. A Sieve redirect whose domain is written out is judged by that domain, unless the address also holds a comment. A forward to an address only known at delivery cannot be listed in `known_forwarders`; write the address into the filter instead.
 
 A forward that leaves the mailbox its own copy is what a webmail forward rule produces. Its severity depends on corroboration:
 
@@ -1232,7 +1234,7 @@ A forward that leaves the mailbox its own copy is what a webmail forward rule pr
 |---------------------------------|----------|
 | On its own | Warning, for review |
 | Corroborated by an independent forwarding layer on the same mailbox, by mail the mailbox never receives, or by the same destination across accounts | Critical |
-| To an address only known at delivery, which cannot be compared across accounts | Critical |
+| To an address only known at delivery or not written plainly, which cannot be compared across accounts | Critical |
 
 Each Critical forward is also [compromise evidence](detection-realtime.md#mailbox-compromise-evidence) for its mailbox. An uncorroborated forward that keeps a copy is not.
 

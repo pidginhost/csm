@@ -1,6 +1,8 @@
 package inventory
 
 import (
+	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -166,6 +168,11 @@ func TestParseForwarderLine(t *testing.T) {
 	})
 }
 
+// isAddressDestination reports whether the inventory lists a destination.
+func isAddressDestination(dest string) bool {
+	return len(slices.Collect(checks.ValiasAddresses(dest))) > 0
+}
+
 func TestIsAddressDestination_BounceAndTaggedAddresses(t *testing.T) {
 	for _, dest := range []string{
 		"SRS0=HHH=TT=sender.example=alice@yahoo.com@forwarder.test",
@@ -173,6 +180,7 @@ func TestIsAddressDestination_BounceAndTaggedAddresses(t *testing.T) {
 		"sales+vip@outlook.com",
 		"\"sales team\"@gmail.com",
 		"\"quoted-address@outlook.com\"",
+		"\"unterminated@gmail.com", // refused by Exim, listed to be safe
 	} {
 		if !isAddressDestination(dest) {
 			t.Errorf("isAddressDestination(%q) = false, want true", dest)
@@ -185,7 +193,6 @@ func TestIsAddressDestination_QuotedDirectives(t *testing.T) {
 		"\"|/usr/local/cpanel/bin/autorespond\"",
 		"\"/dev/null\"",
 		"\":fail: No Such User Here\"",
-		"\"unterminated@gmail.com",
 	} {
 		if isAddressDestination(dest) {
 			t.Errorf("isAddressDestination(%q) = true, want false", dest)
@@ -206,26 +213,26 @@ func TestForwarderHasExternal(t *testing.T) {
 	}
 }
 
-// Exim ignores comments in an address, and a comma inside one ends nothing.
+// Exim ignores comments in an address, and a comma inside one ends nothing. An
+// address with a comment is listed as outside: where it leads is not certain.
 func TestParseForwarderReadsDestinationsAsEximDoes(t *testing.T) {
 	local := map[string]bool{"example.com": true}
 	for line, want := range map[string][]Destination{
 		"bob@example.com: ext@gmail.com (@example.com": {
-			{Address: "ext@gmail.com (@example.com", Domain: "gmail.com", Provider: ProviderGmail},
+			{Address: "ext@gmail.com (@example.com", Provider: ProviderExternal},
 		},
 		"bob@example.com: bob@example.com (a, b), ext@gmail.com": {
-			{Address: "bob@example.com (a, b)", Domain: "example.com", Provider: ProviderLocal},
+			{Address: "bob@example.com (a, b)", Provider: ProviderExternal},
 			{Address: "ext@gmail.com", Domain: "gmail.com", Provider: ProviderGmail},
 		},
 		`bob@example.com: "|/usr/local/cpanel/bin/boxtrapper x"@drop.example`: {
 			{Address: `"|/usr/local/cpanel/bin/boxtrapper x"@drop.example`, Domain: "drop.example", Provider: ProviderExternal},
 		},
-		// Exim delivers to "a,b"@drop.example. The part CSM shows proves nothing.
 		`bob@example.com: "a,b"@drop.example (@example.com`: {
-			{Address: `b"@drop.example (@example.com`, Provider: ProviderExternal},
+			{Address: `"a,b"@drop.example (@example.com`, Provider: ProviderExternal},
 		},
-		"bob@example.com: ext@gmail.com (Bob)": {
-			{Address: "ext@gmail.com (Bob)", Domain: "gmail.com", Provider: ProviderGmail},
+		"bob@example.com: Bob <ext@gmail.com>": {
+			{Address: "Bob <ext@gmail.com>", Domain: "gmail.com", Provider: ProviderGmail},
 		},
 		`bob@example.com: "a,b"@example.net, "|/usr/bin/x a,b@example.net", (note)`: {
 			{Address: `"a,b"@example.net`, Domain: "example.net", Provider: ProviderExternal},
@@ -234,6 +241,50 @@ func TestParseForwarderReadsDestinationsAsEximDoes(t *testing.T) {
 		fwd, ok := parseForwarderLine("example.com", line, local)
 		if !ok || !slices.Equal(fwd.Destinations, want) {
 			t.Errorf("%s: destinations = %+v, want %+v", line, fwd.Destinations, want)
+		}
+	}
+}
+
+// The same lists as the alias and forward list checks, as exim -bt reads them.
+func TestInventoryAgreesWithExim(t *testing.T) {
+	data, err := os.ReadFile("../../checks/testdata/forward_addresses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lists []struct {
+		List    string
+		Outside bool
+	}
+	if err := json.Unmarshal(data, &lists); err != nil || len(lists) == 0 {
+		t.Fatalf("%d lists, err = %v", len(lists), err)
+	}
+	for _, tc := range lists {
+		fwd, _ := parseForwarderLine("h.example", "bob@h.example: "+tc.List, map[string]bool{"h.example": true})
+		if fwd.HasExternal() != tc.Outside {
+			t.Errorf("%s: destinations = %+v, want outside %v", tc.List, fwd.Destinations, tc.Outside)
+		}
+	}
+}
+
+// Exim delivers to each of these as an address, although it looks like a pipe.
+func TestInventoryListsPipesThatAreAddresses(t *testing.T) {
+	for _, dest := range []string{
+		`|/x@drop.example`,
+		`|/x\ y@drop.example`,
+		`"|/x\ y@drop.example"`,
+		`"|/x\"y@drop.example"`,
+		`|/x .y@drop.example`,
+		`|/x <evil@drop.example>`,
+		`"|/x \"y\" <evil@drop.example>"`,
+	} {
+		fwd, _ := parseForwarderLine("h.example", "bob@h.example: "+dest, map[string]bool{"h.example": true})
+		if !fwd.HasExternal() {
+			t.Errorf("%s: destinations = %+v, want an outside address", dest, fwd.Destinations)
+		}
+	}
+	for _, dest := range []string{`|/x a@drop.example`, `"|/x \"y\" a@drop.example"`, `"|/usr/bin/php -q /home/bob/pipe.php --to=bob@h.example"`} {
+		if fwd, ok := parseForwarderLine("h.example", "bob@h.example: "+dest, nil); ok {
+			t.Errorf("%s: destinations = %+v, want none", dest, fwd.Destinations)
 		}
 	}
 }

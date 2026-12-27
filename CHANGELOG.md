@@ -282,6 +282,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - Mail filter checks no longer report some Exim filters that deliver mail back to the mailbox's own address.
+- Mail forwarder and filter checks no longer report a local address written with a name, or an address inside a rejection message.
 - The Web UI forwarder list now names the domains whose forwarders it could not read, instead of leaving them out silently.
 
 ## [4.24.0] - 2026-12-26

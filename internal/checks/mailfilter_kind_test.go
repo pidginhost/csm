@@ -45,7 +45,8 @@ func TestEximFilterFileKinds(t *testing.T) {
 		"/home/u/mail/example.com/bob/\\\n#, evil@drop.example\n":          "email_filter_exfil",
 		"bob@example.com (\\\n#), evil@drop.example\n":                     "email_filter_exfil",
 		"bob@example.com, \"a\nb\"@drop.example\n":                         "email_filter_exfil", // refused
-		"bob@example.com (Bob), \"b, c\"@example.com\n":                    "",
+		"Bob <bob@example.com>, \"b, c\"@example.com\n":                    "",
+		"bob@example.com (Bob)\n":                                          "email_filter_exfil", // unproven
 		":fail: it's closed (for good\n":                                   "",
 		"# \u017fieve filter\nevil@drop.example\n":                         "email_filter_exfil",
 		"\ufeff# Exim filter" + deliver:                                    "email_filter_exfil", // refused
