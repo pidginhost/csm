@@ -1205,7 +1205,15 @@ The detector runs five paths. Paths 1, 2, 2b and 4 fire `email_php_relay_abuse` 
 
 Paths 2 and 4 use a recipient-diversity gate that suppresses only known low-recipient notification mail. Path 5 (behavioral baseline) is deferred to Stage 2.
 
-No path counts mail that Exim received over a network connection. That covers mail from other servers and mail a local program sent by SMTP to this host: Exim does not record which account sent it, and the sender can write any `X-PHP-Script` header.
+How a message reached Exim decides what CSM does with it:
+
+| Mail | Paths 1, 2 and 4 | Path 2b | Path 6 | Freezing |
+|------|------------------|---------|--------|----------|
+| Submitted by a process of an account (PHP `mail()`, `sendmail`) | Counted for the account | Counted | Counted | Yes |
+| Sent by SMTP from this host to itself, for example by a PHP `sendmail_path` that connects to `localhost` | Paths 2 and 4 count it for Exim's own user, apart from every account | Not counted | Not counted | Never |
+| Received from another server | Not counted | Not counted | Not counted | Never |
+
+Exim does not record which account sent mail by SMTP, and the sender can write any `X-PHP-Script` header. A finding for such mail therefore names Exim's user (`mailnull` on cPanel) and the script in the header, and you decide what to stop. A mailing list that sends its copies through `localhost` keeps the header of the original message, so a post from a PHP script to a large list can raise Path 2. Use `csm phprelay ignore-script` for such a script.
 
 How CSM reads the source address and the script label from `X-PHP-Script` is in [The X-PHP-Script header](#the-x-php-script-header).
 

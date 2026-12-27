@@ -238,32 +238,45 @@ func TestRelayFreezeLeavesOtherAccounts(t *testing.T) {
 }
 
 // Exim names its own user as the submitter of mail it received over a
-// connection, so nothing says which account sent it: other servers' PHP and
-// local programs that use SMTP put the same header on it.
-func TestRelayIgnoresMailFromTheNetwork(t *testing.T) {
-	for _, host := range []string{"198.51.100.7", "127.0.0.1"} {
+// connection, so nothing says which account sent it. Mail from other servers
+// says nothing about this host either. Mail this host sent to itself is
+// reported, but may be anyone's, so it is never frozen.
+func TestRelayMailFromTheNetwork(t *testing.T) {
+	for host, fromHere := range map[string]bool{"198.51.100.7": false, "127.0.0.1": true, "::1": true} {
 		q := newRelayQueue(t)
-		send := func(i int, script string) {
-			id := fmt.Sprintf("1bcdea-%06d-XX", i)
+		n := 0
+		send := func(script string) {
+			n++
+			id := fmt.Sprintf("1bcdea-%06d-XX", n)
 			q.write(id, "mailnull", script, relayClient, "--host_address ["+host+"]:4000\n-received_protocol esmtps\n")
 			q.p.onFileAt(q.path(id), q.now)
 		}
 		for i := range 5 {
-			send(i, fmt.Sprintf("remote%d.example/wp-cron.php", i)) // one client, many scripts
+			send(fmt.Sprintf("remote%d.example/wp-cron.php", i)) // one client, many scripts
 		}
-		for i := range 40 {
-			send(100+i, relayScript)
+		for range 40 {
+			send(relayScript)
 		}
 		q.tick(time.Second)
-		if len(q.found) != 0 || q.calls != 0 {
-			t.Errorf("mail from %s: findings %+v, %d freezes", host, q.found, q.calls)
+		paths := map[string]bool{}
+		for _, f := range q.found {
+			paths[f.Path] = true
+			if f.CPUser != "mailnull" || f.TenantID != "" {
+				t.Errorf("mail from %s names account %q, tenant %q", host, f.CPUser, f.TenantID)
+			}
+			if f.Path == "fanout" && len(f.RelayBreakdown) < 3 {
+				t.Errorf("mail from %s: fanout lists %+v, want every script", host, f.RelayBreakdown)
+			}
 		}
-		if ids := spoolScanMatchingScript(q.root, "site-a.example:/form.php", "mailnull"); len(ids) != 0 {
-			t.Errorf("mail from %s counts as freezable: %v", host, ids)
+		if paths["volume"] != fromHere || paths["fanout"] != fromHere {
+			t.Errorf("mail from %s raised %v, want volume and fanout: %t", host, paths, fromHere)
+		}
+		if ids := spoolScanMatchingScript(q.root, "site-a.example:/form.php", "mailnull"); len(ids) != 0 || q.calls != 0 {
+			t.Errorf("mail from %s: %d freezes, freezable %v", host, q.calls, ids)
 		}
 
-		// It does not count toward a hosted script either.
-		q.sent = 1000
+		// It does not count toward a hosted script or its visitors either.
+		q.sent, q.found = 1000, nil
 		site := q.send("usera", relayScript, relayClient)
 		q.tick(time.Second)
 		q.requireFrozen(false, site)

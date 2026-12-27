@@ -106,7 +106,9 @@ type Headers struct {
 	ManualThaw bool
 	// FromNetwork means Exim received the message over a connection, a local
 	// one included. EnvelopeUser is then Exim's own user, not the sender.
+	// HostIP is the other end, "" when it cannot be read.
 	FromNetwork bool
+	HostIP      string
 	// ReceivedAt is when Exim accepted the message. It survives a rewrite of
 	// the file; zero when the line is absent or malformed.
 	ReceivedAt time.Time
@@ -300,13 +302,16 @@ func eximReceivedAt(preamble []string) time.Time {
 // readOptions sets the fields that Exim's "-name [value]" lines give.
 func (h *Headers) readOptions(preamble []string) {
 	for _, line := range preamble {
-		switch name, _, _ := sourceOption(line); name {
+		switch name, value, _ := sourceOption(line); name {
 		case "frozen":
 			h.Frozen = true
 		case "manual_thaw":
 			h.ManualThaw = true
 		case "host_address":
 			h.FromNetwork = true
+			if addr := hostAddress(value); addr.IsValid() {
+				h.HostIP = addr.String()
+			}
 		}
 	}
 }

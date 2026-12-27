@@ -57,6 +57,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With PHP relay freezing on, CSM now keeps freezing a script's mail for as long as its hosting account stays over a relay limit.
 - PHP relay limits now count each script separately for every hosting account.
 - Mail from other servers no longer raises PHP relay alerts and can no longer get a hosted site's queued mail frozen.
+- Hosting accounts can no longer get each other's mail frozen when sites send it by SMTP to `localhost`. PHP relay alerts for such mail continue.
 - After a restart, CSM now reports a mailbox abused from several cloud addresses even when it sent more mail from one address in another hour.
 
 ### Changed

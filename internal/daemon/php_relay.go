@@ -1206,11 +1206,18 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 		findings = append(findings, f)
 	}
 
-	if distinct, win, over := e.relayLimit(cfg, s, "fanout", sourceIP, "", now); over && e.claimPath(s, "fanout", now) {
+	// Mail sent to this host over SMTP is only in its submitter's own window.
+	user := ""
+	distinct, win, over := e.relayLimit(cfg, s, "fanout", sourceIP, user, now)
+	if !over {
+		user = cpuser
+		distinct, win, over = e.relayLimit(cfg, s, "fanout", sourceIP, user, now)
+	}
+	if over && e.claimPath(s, "fanout", now) {
 		f := e.makeFinding(k, "fanout", sourceIP, cpuser, s,
 			fmt.Sprintf("Path 4: HTTP source IP %s triggered %d distinct scripts in last %s", sourceIP, distinct, win), now)
 		f.RelayTotal = distinct
-		f.RelayBreakdown = e.fanoutRelayBreakdown(sourceIP, now.Add(-win))
+		f.RelayBreakdown = e.fanoutRelayBreakdown(user, sourceIP, now.Add(-win))
 		findings = append(findings, f)
 	}
 
@@ -1428,11 +1435,11 @@ func scriptRelayBreakdown(s *scriptState, k scriptKey, since time.Time, match fu
 	return []alert.RelayScriptHit{hit}
 }
 
-func (e *evaluator) fanoutRelayBreakdown(sourceIP string, since time.Time) []alert.RelayScriptHit {
+func (e *evaluator) fanoutRelayBreakdown(user, sourceIP string, since time.Time) []alert.RelayScriptHit {
 	if e.ips == nil || sourceIP == "" {
 		return nil
 	}
-	samples := e.ips.relaySamplesSince(sourceIP, since)
+	samples := e.ips.relaySamplesSince(fanoutClient(user, sourceIP), since)
 	if len(samples) == 0 {
 		return nil
 	}

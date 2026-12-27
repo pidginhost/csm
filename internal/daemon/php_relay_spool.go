@@ -261,8 +261,8 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	if err != nil || h.XPHPScript == "" && !h.RepeatedPHPScript {
 		return
 	}
-	// Nothing says which account sent it, or whether this host did.
-	if h.FromNetwork {
+	// Other servers' mail says nothing about this host.
+	if h.FromNetwork && (p.policies == nil || !p.policies.IsHostIP(h.HostIP)) {
 		return
 	}
 	msgID := msgIDFromPath(path)
@@ -312,8 +312,9 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		AdditionalSignal: sig.AdditionalSignal,
 		SourceIP:         sig.SourceIP,
 	}, h.Recipients)
-	// Settled mail counts, but needs no freeze.
-	if !h.Frozen && !h.ManualThaw {
+	// Settled mail counts, but needs no freeze. Mail sent to this host over
+	// SMTP may be any account's, so it is reported and never frozen.
+	if !h.Frozen && !h.ManualThaw && !h.FromNetwork {
 		state.recordActive(msgID, at, sig.SourceIP)
 	}
 
@@ -324,7 +325,12 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 			// notifications suppress this message's fanout window.
 			fanoutRecipients = nil
 		}
-		for _, user := range []string{"", h.EnvelopeUser} {
+		windows := []string{h.EnvelopeUser}
+		if !h.FromNetwork {
+			// The shared window can get any account's mail frozen.
+			windows = append(windows, "")
+		}
+		for _, user := range windows {
 			p.eng.ips.appendMessage(fanoutClient(user, sig.SourceIP), sig.ScriptKey, at, h.Subject, fanoutRecipients, auth)
 		}
 	}

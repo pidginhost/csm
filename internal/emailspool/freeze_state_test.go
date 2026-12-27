@@ -62,18 +62,21 @@ func TestParseHeadersFromNetwork(t *testing.T) {
 	for name, tc := range map[string]struct {
 		options string
 		want    bool
+		host    string
 	}{
-		"local":               {"-ident u\n-received_protocol local\n-local\n", false},
-		"other server":        {"--helo_name x\n-host_address [198.51.100.7]:4000\n-received_protocol esmtp\n", true},
-		"loopback, tainted":   {"--helo_name x\n--host_address [127.0.0.1]:4000\n-received_protocol esmtp\n", true},
-		"unreadable address":  {"-host_address x\n", true},
-		"inside a variable":   {fmt.Sprintf("--aclm _h %d\n%s\n-local\n", len(forged), forged), false},
-		"HELO like an option": {"--helo_name -host_address\n-local\n", false},
+		"local":               {"-ident u\n-received_protocol local\n-local\n", false, ""},
+		"other server":        {"--helo_name x\n-host_address [198.51.100.7]:4000\n-received_protocol esmtp\n", true, "198.51.100.7"},
+		"loopback, tainted":   {"--helo_name x\n--host_address [127.0.0.1]:4000\n-received_protocol esmtp\n", true, "127.0.0.1"},
+		"IPv6":                {"-host_address [2001:db8::7]:4000\n", true, "2001:db8::7"},
+		"mapped IPv4":         {"-host_address [::ffff:127.0.0.1]:4000\n", true, "127.0.0.1"},
+		"unreadable address":  {"-host_address x\n", true, ""},
+		"inside a variable":   {fmt.Sprintf("--aclm _h %d\n%s\n-local\n", len(forged), forged), false, ""},
+		"HELO like an option": {"--helo_name -host_address\n-local\n", false, ""},
 	} {
 		h, err := ParseHeadersReader(strings.NewReader("1bcdea-000001-XX-H\nu 1 1\n<u@example.com>\n1777409000 0\n" + tc.options +
 			"XX\n1\nr@example.net\n\n047  -host_address [198.51.100.7]:4000\n"))
-		if err != nil || h.FromNetwork != tc.want {
-			t.Errorf("%s: FromNetwork = %t, %v, want %t", name, h.FromNetwork, err, tc.want)
+		if err != nil || h.FromNetwork != tc.want || h.HostIP != tc.host {
+			t.Errorf("%s: FromNetwork = %t from %q, %v, want %t from %q", name, h.FromNetwork, h.HostIP, err, tc.want, tc.host)
 		}
 	}
 }
