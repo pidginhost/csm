@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/mailfwd/inventory"
@@ -11,12 +12,13 @@ import (
 
 // fakeForwarderSource is an inventory.Source whose result is fixed by the test.
 type fakeForwarderSource struct {
-	fwds []inventory.Forwarder
-	err  error
+	fwds   []inventory.Forwarder
+	unread []string
+	err    error
 }
 
-func (f fakeForwarderSource) Forwarders() ([]inventory.Forwarder, error) {
-	return f.fwds, f.err
+func (f fakeForwarderSource) Forwarders() ([]inventory.Forwarder, []string, error) {
+	return f.fwds, f.unread, f.err
 }
 
 func decodeForwarders(t *testing.T, body []byte) forwardersResponse {
@@ -143,6 +145,9 @@ func TestApiEmailForwardersEmptyWhenNoSource(t *testing.T) {
 	}
 	// forwarders must serialize as [] not null so the UI can iterate.
 	assertEmptyItems(t, w.Body.Bytes())
+	if !strings.Contains(w.Body.String(), `"unread_domains":[]`) {
+		t.Errorf("body = %s, want an empty unread_domains", w.Body.String())
+	}
 	resp := decodeForwarders(t, w.Body.Bytes())
 	if resp.Summary.Total != 0 {
 		t.Errorf("summary total = %d, want 0", resp.Summary.Total)
@@ -163,6 +168,18 @@ func TestApiEmailForwardersEmptySource(t *testing.T) {
 	resp := decodeForwarders(t, w.Body.Bytes())
 	if len(resp.Forwarders) != 0 || resp.Summary.Total != 0 {
 		t.Errorf("EmptySource produced data: %+v", resp)
+	}
+}
+
+func TestApiEmailForwardersNamesUnreadDomains(t *testing.T) {
+	s := newTestServer(t, "tok")
+	s.forwarderSource = fakeForwarderSource{unread: []string{"shop.example"}}
+
+	w := httptest.NewRecorder()
+	s.apiEmailForwarders(w, httptest.NewRequest(http.MethodGet, "/api/v1/email/forwarders", nil))
+
+	if resp := decodeForwarders(t, w.Body.Bytes()); len(resp.UnreadDomains) != 1 || resp.UnreadDomains[0] != "shop.example" {
+		t.Fatalf("unread domains = %q, want shop.example", resp.UnreadDomains)
 	}
 }
 

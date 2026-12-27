@@ -47,10 +47,16 @@ func splitValiasLine(line string) (key, rawDest string) {
 // ReadValiases calls visit with the key and raw, still-quoted destination list
 // of every valiases entry, joining lines the way Exim's lsearch lookup does: a
 // line that starts with white space continues the entry above it.
+// A file whose entries repeat more text than an account file may hold is
+// refused as too large: a caller keeps the key once per destination.
 func ReadValiases(r io.Reader, visit func(key, rawDest string) error) error {
 	// Exim reads a line in pieces of this size and sees each only up to a NUL.
 	// A piece that lost its line end that way is joined to the next one.
 	const eximPiece = 4095
+	// Room for what a caller adds to each destination, such as the domain.
+	const destOverhead = 384
+
+	budget := accountFileMaxBytes
 
 	reader := bufio.NewReader(r)
 	var key string
@@ -60,6 +66,10 @@ func ReadValiases(r io.Reader, visit func(key, rawDest string) error) error {
 		dest.Reset()
 		if key == "" || rawDest == "" {
 			return nil
+		}
+		budget -= len(rawDest) + (strings.Count(rawDest, ",")+1)*(destOverhead+len(key))
+		if budget < 0 {
+			return errAccountFileTooLarge
 		}
 		return visit(key, rawDest)
 	}
@@ -128,11 +138,7 @@ type ValiasEntry struct {
 // ParseValiasEntries reads a valiases file for fileDomain and returns one
 // entry per destination. cPanel keys aliases by full address
 // ("bob@example.com"); a bare key ("bob", "*") belongs to fileDomain.
-// A file whose entries repeat more text than an account file may hold is
-// refused as too large: every entry can become a finding with its own copy.
 func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
-	const entryOverhead = 128
-	budget := accountFileMaxBytes
 	var entries []ValiasEntry
 	err := ReadValiases(r, func(key, rawDest string) error {
 		localPart, domain := key, fileDomain
@@ -140,13 +146,9 @@ func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 			localPart, domain = key[:at], key[at+1:]
 		}
 		for d := range SplitValiasDests(rawDest) {
-			if d == "" {
-				continue
+			if d != "" {
+				entries = append(entries, ValiasEntry{LocalPart: localPart, Domain: domain, Dest: d})
 			}
-			if budget -= entryOverhead + len(localPart) + len(domain) + len(d); budget < 0 {
-				return errAccountFileTooLarge
-			}
-			entries = append(entries, ValiasEntry{LocalPart: localPart, Domain: domain, Dest: d})
 		}
 		return nil
 	})

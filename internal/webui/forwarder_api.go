@@ -45,6 +45,8 @@ type forwardersResponse struct {
 	Forwarders []forwarderEntry  `json:"items"`
 	Total      int               `json:"total"`
 	Summary    forwardersSummary `json:"summary"`
+	// UnreadDomains names the domains whose forwarders are missing from items.
+	UnreadDomains []string `json:"unread_domains"`
 }
 
 // selectForwarderSource picks the inventory source for the host. Only cPanel
@@ -76,18 +78,19 @@ func (s *Server) apiEmailForwarders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := forwardersResponse{Forwarders: []forwarderEntry{}}
+	resp := forwardersResponse{Forwarders: []forwarderEntry{}, UnreadDomains: []string{}}
 	if s.forwarderSource == nil {
 		writeJSON(w, resp)
 		return
 	}
 
-	fwds, err := s.forwarderSource.Forwarders()
+	fwds, unread, err := s.forwarderSource.Forwarders()
 	if err != nil {
 		writeJSONError(w, "Failed to enumerate forwarders", http.StatusInternalServerError)
 		return
 	}
 
+	resp.UnreadDomains = append(resp.UnreadDomains, unread...)
 	for _, f := range fwds {
 		resp.Forwarders = append(resp.Forwarders, toForwarderEntry(f))
 		resp.Summary.Total++
@@ -155,7 +158,7 @@ func (s *Server) apiEmailForwarderDelete(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, "Forwarders cannot be changed on this host", http.StatusServiceUnavailable)
 		return
 	}
-	fwds, err := s.forwarderSource.Forwarders()
+	fwds, _, err := s.forwarderSource.Forwarders()
 	if err != nil {
 		writeJSONError(w, "Failed to enumerate forwarders", http.StatusInternalServerError)
 		return

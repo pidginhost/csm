@@ -218,7 +218,7 @@ The page starts with headline numbers for the selected range. Each number opens 
 | Suspended | Mailboxes and accounts CSM suspended, with live status and Release. False alarm releases a mailbox and keeps its sending history through the release day. Release treats it as compromised and forgets what it sent since the incident. Releasing never changes the password. |
 | Rejects | Up to the newest 200 rejects in the range. The tab says when the list reaches that limit. |
 | Sending accounts | Mail per hosting account, or per mailbox login on a Postfix host, and abuse events. |
-| Forwarders | Each forwarder and where it sends, with delete per destination. A domain's default address is changed in cPanel. |
+| Forwarders | Each forwarder and where it sends, with delete per destination. A domain's default address is changed in cPanel. The count names each domain whose alias file CSM could not read. |
 | Provider delays | Providers and sending IPs deferring mail, and why. |
 | Findings | Mail findings in the selected range. |
 
