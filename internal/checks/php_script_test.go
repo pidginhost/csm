@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -464,6 +465,76 @@ func TestPHPProcessCutTitleInSystemTemp(t *testing.T) {
 				t.Errorf("severity = %d, stopped = %v; want %d, %v (title %q)", severity, stopped, tc.severity, tc.stopped, w.cmdline)
 			}
 		})
+	}
+}
+
+// The account chooses how many names a search meets and how long they are.
+func TestPHPProcessSearchMemory(t *testing.T) {
+	h := newPHPHost(t)
+	put := func(path string) {
+		t.Helper()
+		if err := errors.Join(os.WriteFile(path, nil, 0o644), os.Chown(path, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := filepath.Join(h.tmp, strings.Repeat("d", 60), "x.php")
+	put(script)
+	deep := h.site
+	for len(deep) < 3500 {
+		deep += "/" + strings.Repeat("s", 200)
+		if len(h.cfg.AccountRoots) < 6 {
+			h.cfg.AccountRoots = append(h.cfg.AccountRoots, deep) // One site in another.
+		}
+	}
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, site := range h.cfg.AccountRoots {
+		if err := os.Chown(site, phpWorkerUID(), -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 500 {
+		put(filepath.Join(deep, strconv.Itoa(i)))
+	}
+	withMockOS(t, phpWorker{cwd: "/"})
+	ctx, collector := withIncompleteCheckCollector(context.Background())
+	scripts := newPHPScripts(ctx, h.cfg)
+	scripts.sites() // The site list is needed anyway.
+	heap := func() int64 {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc) // #nosec G115 -- far below the limit.
+	}
+	before := heap()
+	risk := scripts.judge("700", []byte(lsphpTitleOf(script)))
+	if kept := heap() - before; kept > 1<<20 {
+		t.Errorf("the search keeps %d bytes", kept)
+	}
+	runtime.KeepAlive(scripts)
+	if risk == nil || risk.severity != alert.Critical || collector.hasFailed("php_processes") {
+		t.Errorf("risk = %+v, incomplete = %v", risk, collector.hasFailed("php_processes"))
+	}
+
+	// What is left is for all searches of the user together.
+	uid := strconv.Itoa(phpWorkerUID())
+	used := lsphpSearchBytes - scripts.left[uid]
+	if used < 6*500*2500 {
+		t.Errorf("searches in 6 sites cost %d bytes", used)
+	}
+	scripts = newPHPScripts(ctx, h.cfg)
+	scripts.left[uid] = used - 1
+	if risk := scripts.judge("700", []byte(lsphpTitleOf(script))); risk == nil || risk.severity != alert.High {
+		t.Errorf("without room for the last site: risk = %+v", risk)
+	}
+	// The same question again costs nothing.
+	scripts.left[uid] = 0
+	if risk := scripts.judge("700", []byte(lsphpTitleOf(script))); risk == nil || risk.severity != alert.High {
+		t.Errorf("again: risk = %+v", risk)
+	}
+	if risk := scripts.judge("700", []byte(lsphpTitleOf(script+"5"))); risk != nil || !collector.hasFailed("php_processes") {
+		t.Errorf("no room: risk = %+v, incomplete = %v", risk, collector.hasFailed("php_processes"))
 	}
 }
 

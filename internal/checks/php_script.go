@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,14 +14,20 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
+	"golang.org/x/sys/unix"
 )
 
 const (
 	// LiteSpeed's PHP shows only the end of a long script path in its process
 	// title. Some builds keep 44 bytes, some 45.
 	lsphpTitlePath = 44
-	// lsphpTitleNames bounds each search for what the title cut off.
+	// lsphpTitleNames bounds the search of a working directory for what the
+	// title cut off.
 	lsphpTitleNames = 100_000
+	// lsphpSearchBytes bounds what all searches below the sites and temporary
+	// directories read for one user in a scan. Every name counts with its whole
+	// path, because an account chooses how long that is.
+	lsphpSearchBytes = 32 << 20
 )
 
 // phpScriptRisk is a script that runs from a place PHP should not run from.
@@ -38,12 +43,13 @@ type phpScripts struct {
 	ctx context.Context
 	// sites holds every place where a site can be. known reports that no
 	// other place can hold one.
-	sites func() (sites *DocrootIndex, known bool)
-	trees []*phpTree
+	sites    func() (sites *DocrootIndex, known bool)
+	searches []*phpSearch
+	left     map[string]int // Of lsphpSearchBytes, by user.
 }
 
 func newPHPScripts(ctx context.Context, cfg *config.Config) *phpScripts {
-	return &phpScripts{ctx: ctx, sites: sync.OnceValues(func() (*DocrootIndex, bool) {
+	return &phpScripts{ctx: ctx, left: make(map[string]int), sites: sync.OnceValues(func() (*DocrootIndex, bool) {
 		list := panelScriptSites
 		if platform.Detect().Panel == platform.PanelNone {
 			list = plainScriptSites
@@ -236,20 +242,23 @@ func (p *phpScripts) pathBelowTemp(pid string, script phpScript) string {
 		return ""
 	}
 	for _, dir := range quarantineExtraRoots {
-		tree := p.tree(filepath.Join("/proc", pid, "root", dir))
-		for _, file := range tree.files {
-			if path := dir + file; strings.HasSuffix(path, script.name) && ownScript(pid, path) {
-				return path
+		found := p.search(pid, filepath.Join("/proc", pid, "root", dir), dir, script.name, func(path string, link bool) (string, bool) {
+			if strings.HasSuffix(path, script.name) && ownScript(pid, path) {
+				return path, true
 			}
-		}
-		for _, link := range tree.links {
-			for _, path := range pathsBelow(dir+link, script.name) {
-				if ownScript(pid, path) {
-					return path
+			if link {
+				for _, path := range pathsBelow(path, script.name) {
+					if ownScript(pid, path) {
+						return path, true
+					}
 				}
 			}
+			return "", true
+		})
+		if found.path != "" {
+			return found.path
 		}
-		if !tree.whole {
+		if !found.whole {
 			markCheckIncomplete(p.ctx, "php_processes")
 		}
 	}
@@ -270,69 +279,88 @@ func (p *phpScripts) siteCanHold(pid, name string) bool {
 			continue
 		}
 		owned = true
-		tree := p.tree(root)
-		if !tree.whole || slices.ContainsFunc(tree.files, func(file string) bool {
-			return strings.HasSuffix(root+file, name)
-		}) || slices.ContainsFunc(tree.links, func(link string) bool {
-			info, err := osFS.Stat(root + link)
-			return err == nil && info.IsDir()
-		}) {
+		found := p.search(pid, root, root, name, func(path string, link bool) (string, bool) {
+			if strings.HasSuffix(path, name) {
+				return path, true
+			}
+			if link {
+				info, err := osFS.Stat(path)
+				return "", err != nil || !info.IsDir()
+			}
+			return "", true
+		})
+		if found.path != "" || !found.whole {
 			return true
 		}
 	}
 	return !owned
 }
 
-// phpTree lists what is below a directory. It does not follow links.
-type phpTree struct {
-	info  os.FileInfo
-	files []string // Everything but directories, so also the links.
-	links []string
-	whole bool
+// phpSearch is a search below a directory for the script a user runs.
+type phpSearch struct {
+	info            os.FileInfo
+	user, dir, name string
+	path            string // The script, or "".
+	whole           bool   // Without a script, reports that there is none.
 }
 
-// tree reads each directory once, because many workers can ask for it.
-func (p *phpScripts) tree(dir string) *phpTree {
+// search calls fits for everything below dir but directories, until it returns
+// a script. fits also reports false for a place it cannot look into. The
+// process sees dir as shown. Links are not followed. The answer is kept, not
+// the names: many workers can ask the same, an account can have many files.
+func (p *phpScripts) search(pid, dir, shown, name string, fits func(path string, link bool) (string, bool)) *phpSearch {
+	// A name is part of a command line, which can be longer than any path.
+	if len(name) >= unix.PathMax {
+		return &phpSearch{whole: true}
+	}
 	info, err := osFS.Stat(dir)
 	if err != nil {
-		return &phpTree{whole: !procReadFailed(err)}
+		return &phpSearch{whole: !procReadFailed(err)}
 	}
-	for _, tree := range p.trees {
-		if os.SameFile(tree.info, info) {
-			return tree
+	user := getProcessUID(pid)
+	for _, s := range p.searches {
+		if s.user == user && s.dir == shown && s.name == name && os.SameFile(s.info, info) {
+			return s
 		}
 	}
-	tree := &phpTree{info: info, whole: true}
-	p.trees = append(p.trees, tree)
-	left := lsphpTitleNames
+	s := &phpSearch{info: info, user: user, dir: shown, name: strings.Clone(name), whole: true}
+	p.searches = append(p.searches, s)
+	left, started := p.left[user]
+	if !started {
+		left = lsphpSearchBytes
+	}
+	defer func() { p.left[user] = left }()
 	for below := []string{"/"}; len(below) > 0; below = below[1:] {
 		d, err := osFS.Open(dir + below[0])
 		for err == nil {
 			var entries []os.DirEntry
 			entries, err = d.ReadDir(1024)
 			for _, entry := range entries {
-				name := below[0] + entry.Name()
+				path := below[0] + entry.Name()
+				if left -= len(path) + 64; left < 0 || p.ctx.Err() != nil {
+					_ = d.Close()
+					s.whole = false
+					return s
+				}
 				if entry.IsDir() {
-					below = append(below, name+"/")
+					below = append(below, path+"/")
 					continue
 				}
-				tree.files = append(tree.files, name)
-				if entry.Type()&os.ModeSymlink != 0 {
-					tree.links = append(tree.links, name)
+				path, sure := fits(shown+path, entry.Type()&os.ModeSymlink != 0)
+				if path != "" {
+					_ = d.Close()
+					s.path = path
+					return s
 				}
-			}
-			if left -= len(entries); left < 0 || p.ctx.Err() != nil {
-				_ = d.Close()
-				tree.whole = false
-				return tree
+				s.whole = s.whole && sure
 			}
 		}
 		_ = d.Close()
 		if err != io.EOF && procReadFailed(err) {
-			tree.whole = false
+			s.whole = false
 		}
 	}
-	return tree
+	return s
 }
 
 // phpScript is the script an lsphp process names.
