@@ -54,6 +54,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
+- CSM now checks every HTML page of a site against its malware signatures as soon as the page is written, with or without a login form.
 
 ### Changed
 
@@ -275,6 +276,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The Performance page shows the current account names for PHP load after accounts are added or removed.
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
+- CSM no longer reports pages about deliveries, bank payments or a site's own Cloudflare Workers API as phishing pages.
 
 ## [4.24.0] - 2026-12-26
 

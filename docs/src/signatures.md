@@ -573,6 +573,14 @@ Apache applies a condition to the next rewrite rule only. The crawler redirect s
 
 The gambling link signature is YAML-only. Words that also have an ordinary meaning, such as `slot`, need a second gambling term or a gambling address in the same link.
 
+#### Phishing pages
+
+The phishing signatures need a way to collect a login, not only the words of a brand or a trade:
+
+- The carrier signature needs two of these at a password form or an off-site script call: a carrier name, "tracking number" and "delivery notification". A page with shipping questions is not evidence, with or without a newsletter form.
+- The Workers signature needs a password field and a request that submits data next to a `workers.dev` address, or a redirect that carries what the visitor typed. A site that reads its own API there, or posts a newsletter address to it, is not evidence.
+- The bank signature needs two of its words near the login form, in both engines.
+
 #### Reverse shell scripts
 
 The reverse shell signatures need a shell that takes its commands from the network. A script that opens a network socket for a health check, and only reads the answer, is not evidence. Neither is:

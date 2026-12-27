@@ -2893,8 +2893,9 @@ func (fm *FileMonitor) checkImagePayload(fd int, path, procInfo string) bool {
 	return true
 }
 
-// checkHTMLPhishing reads an HTML file and checks for phishing indicators:
-// brand impersonation + credential input + redirect/exfiltration.
+// checkHTMLPhishing judges an HTML page a site serves: the brand heuristic
+// first, then the signature rules, which every page meets whatever its size
+// and whether or not it has a form.
 // Uses event fd for content read and unix.Fstat for size (TOCTOU-safe).
 func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 	// Only check files in web-accessible directories.
@@ -2913,22 +2914,37 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 	if err := unix.Fstat(fd, &stat); err != nil {
 		return
 	}
-	size := stat.Size
-	if size < 500 || size > 500000 {
-		return
-	}
 
 	recordReadTruncation(fd, 16384, "html_phishing")
 	data := readFromFd(fd, 16384)
 	if data == nil {
 		return
 	}
+
+	if brand := impersonatedBrand(data, stat.Size); brand != "" {
+		fm.sendAlertWithPath(alert.Critical, "phishing_realtime",
+			fmt.Sprintf("Phishing page created (%s impersonation): %s", brand, path),
+			fmt.Sprintf("Size: %d bytes", stat.Size), path, procInfo)
+	}
+
+	// The rules know the whole size, so a size-limited one is not fooled by
+	// the part that was read.
+	fm.runSignatureScanWithSize(data, stat.Size, path, ".html", procInfo, fd, scannedIdentity(fd))
+}
+
+// impersonatedBrand names the brand a page imitates: brand text, a credential
+// input, and a redirect, off-page request or trust badge. It returns an empty
+// string for any other page. size is the full page size behind data.
+func impersonatedBrand(data []byte, size int64) string {
+	if size < 500 || size > 500000 {
+		return ""
+	}
 	raw := string(data)
 	content := strings.ToLower(raw)
 
 	// Must have a form with credential inputs
 	if !strings.Contains(content, "<form") && !strings.Contains(content, "<input") {
-		return
+		return ""
 	}
 	hasCredInput := strings.Contains(content, "type=\"email\"") ||
 		strings.Contains(content, "type=\"password\"") ||
@@ -2938,7 +2954,7 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 		strings.Contains(content, "name=\"password\"") ||
 		strings.Contains(content, "placeholder=\"you@")
 	if !hasCredInput {
-		return
+		return ""
 	}
 
 	// Check for brand impersonation
@@ -2993,15 +3009,10 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 		strings.Contains(content, "256-bit encrypted") ||
 		strings.Contains(content, "256‑bit encrypted")
 
-	if brandMatch != "" && (hasExfil || hasTrustBadge) {
-		fm.sendAlertWithPath(alert.Critical, "phishing_realtime",
-			fmt.Sprintf("Phishing page created (%s impersonation): %s", brandMatch, path),
-			fmt.Sprintf("Size: %d bytes", size), path, procInfo)
-		return
+	if hasExfil || hasTrustBadge {
+		return brandMatch
 	}
-
-	// Run signature/YARA scanning on HTML content not caught by phishing heuristics
-	fm.runEventSignatureScan(fd, data, path, ".html", procInfo)
+	return ""
 }
 
 // checkCredentialLog reads a text file and checks if it contains harvested

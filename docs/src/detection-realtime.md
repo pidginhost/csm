@@ -35,6 +35,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - CGI backdoors: Perl, Python, Bash and Ruby scripts in web directories (for example the LEVIATHAN toolkit).
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
 - Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. In a web page, a `<br>` tag also ends a line. Only the first 4KB is read.
+- Every HTML page under a document root is checked against the signature rules, with or without a form and whatever its size. The rules see the first 16KB.
 - Phishing kit ZIP archives.
 - PHP carried inside a file served as an image. Finding: `php_in_image_realtime`. See [PHP inside images](#php-inside-images).
 - A PHP file that includes or requires an image, archive or other non-executable file while also reading request input. See [PHP inside images](#php-inside-images).

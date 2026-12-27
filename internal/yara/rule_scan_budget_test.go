@@ -463,6 +463,18 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"user_keys.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 65_000)),
 			"far_pools.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 30_000) + strings.Repeat(" ", 800) + strings.Repeat(`"pool":1,`, 30_000)),
 		}},
+		{"phishing_credential_exfil", map[string][]byte{
+			"addresses.html":     []byte(strings.Repeat(".workers.dev ", 45_000) + strings.Repeat(" ", 3_000) + "<input type=password> .post("),
+			"requests.html":      []byte(strings.Repeat(".post( ", 85_000) + strings.Repeat(" ", 3_000) + "<input type=password> .workers.dev"),
+			"open_urls.html":     []byte(strings.Repeat("//a.workers.dev'+", 35_000) + "<input type=password>"),
+			"open_redirect.html": []byte(strings.Repeat("location='//a.workers.dev'+", 22_000) + "<input type=email>"),
+		}},
+		{"phishing_dhl_fedex", map[string][]byte{
+			"fields.html":   []byte(strings.Repeat("DHL <input type=password> tracking number ", 14_000)),
+			"requests.html": []byte(strings.Repeat("<input type=password> fetch( ", 20_000) + "DHL tracking number"),
+			"forms.html":    []byte(strings.Repeat("<form action='/a'> <input type=password> ", 14_000) + strings.Repeat(" ", 3_000) + "DHL tracking number"),
+			"ajax.html":     []byte(strings.Repeat(".ajax({ ", 75_000) + "DHL tracking number <input type=password>"),
+		}},
 		{"dropper_uploader_no_auth", map[string][]byte{
 			"open_blocks.php":   []byte("<?php " + strings.Repeat("{", 600_000)),
 			"block_pairs.php":   []byte("<?php " + strings.Repeat("{{}}", 150_000)),

@@ -30,9 +30,7 @@ var knownRealtimeFalsePositives = map[string]string{
 	"mailer_bombermail":          "a malware scanner's mail-bomb signature catalogue",
 	"miner_monero_wallet":        "a project support page showing a donation address",
 	"network_brute_force":        "an FTP plugin checking the health of its stored account connections",
-	"phishing_dhl_fedex":         "a shipping plugin settings screen describing tracking numbers and delivery notifications",
 	"phishing_google_drive":      "a Drive backup plugin settings screen taking a service-account key",
-	"phishing_workers_dev_exfil": "a site whose own API is hosted on Cloudflare Workers",
 	"spam_redirect_chain":        "a mobile and desktop redirect keyed on the user agent",
 	"spam_sitemap_hijack":        "a sitemap listing a legitimate .xyz URL",
 	"spam_wp_options_inject":     "an authenticated migration step updating a staged default-prefix options table",
@@ -151,9 +149,8 @@ function open_ftp_connection($host) { return fsockopen($host, 21, $errno, $errst
 `,
 	},
 	{
-		name:     "phishing_dhl_fedex",
-		ext:      ".php",
-		knownHit: "phishing_dhl_fedex",
+		name: "phishing_dhl_fedex",
+		ext:  ".php",
 		sample: `<?php
 // Settings screen of a WooCommerce shipping plugin.
 ?>
@@ -176,9 +173,8 @@ function open_ftp_connection($host) { return fsockopen($host, 21, $errno, $errst
 `,
 	},
 	{
-		name:     "phishing_workers_dev_exfil",
-		ext:      ".html",
-		knownHit: "phishing_workers_dev_exfil",
+		name: "phishing_workers_dev_exfil",
+		ext:  ".html",
 		sample: `<script>
 // Legitimate site hosting its API on Cloudflare Workers.
 fetch('https://api.example.workers.dev/v1/products').then(function (r) { return r.json(); });
