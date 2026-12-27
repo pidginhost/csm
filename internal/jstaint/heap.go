@@ -142,92 +142,127 @@ func nextMut() uint64 { return stateMutSeq.Add(1) }
 // values, transient receiver captures, and the heap of allocation contents.
 // Branch forks clone it; merges union it; loop fixed points compare it.
 //
-// Clones share the three maps copy-on-write, so clone is O(1) instead of a
-// deep heap copy at every branch fork. The shared flags mark maps another
-// state may still reach, and the per-object owner token marks objects this
-// state may mutate in place. Every write must go through setEnv/delEnv,
-// setCapture/delCapture, mutObject/installObject/shareObject/dropObject, or
-// an own* barrier; a direct map write on a shared state corrupts its siblings.
+// Clones share the variables and the heap as immutable trees and the captures
+// copy-on-write, so clone is O(1) instead of a deep heap copy at every branch
+// fork. The per-object owner token marks objects this state may mutate in
+// place. Every write must go through setEnv/delEnv, setCapture/delCapture or
+// mutObject/installObject/shareObject/dropObject; a direct write to a shared
+// object or capture map corrupts its siblings.
 type state struct {
-	env map[*js.Var]value
+	env pmap[*value]
 	// captures holds transient receivers across computed keys, right-hand sides,
 	// and call arguments. It is part of state so allocation promotion rewrites
 	// captured identities on every branch before the operation uses its receiver.
 	captures map[js.INode]value
-	heap     map[allocID]*object
+	heap     pmap[*object]
+	// holders lists by allocation the variables and objects that may refer to it,
+	// so promotion need not search the whole heap. Captures are few and are not
+	// listed. A listed holder may have lost its reference since.
+	holders pmap[holderSet]
 	// mut is this state's writer token. An object is mutable in place only
-	// when o.owner == s.mut. Cloning hands the maps to a second state, so both
-	// sides take fresh tokens and thereby abandon in-place rights on every
-	// previously owned object. Invariant: heapShared implies no object has
-	// owner == s.mut, because installing an owned object first unshares the
-	// map and cloning re-tokens s.
+	// when o.owner == s.mut. Cloning and merging hand the heap to a second
+	// state, so every side takes a fresh token and thereby abandons in-place
+	// rights on every previously owned object.
 	mut uint64
-	// envVer, capsVer, and heapVer identify the underlying map storage. Two
-	// states with equal versions hold the same map, so merge and equality
-	// short-circuit; own* stamps a fresh version when it copies.
-	envVer     uint64
+	// capsVer identifies the captures storage. Two states with equal versions
+	// hold the same map; ownCaptures stamps a fresh version when it copies.
 	capsVer    uint64
-	heapVer    uint64
-	envShared  bool
 	capsShared bool
-	heapShared bool
 	continues  bool
 	// work counts the entries this analysis has copied, merged or walked.
-	// Every state of one analysis shares it.
+	// Every state of one analysis shares it, and the variable numbers.
 	work *int
+	vars *varNumbers
+}
+
+// varNumbers numbers variables for the environment tree.
+type varNumbers struct {
+	ids  map[*js.Var]uint32
+	list []*js.Var
+}
+
+func newVarNumbers() *varNumbers { return &varNumbers{ids: map[*js.Var]uint32{}} }
+
+func (x *varNumbers) id(cv *js.Var) uint32 {
+	id, ok := x.ids[cv]
+	if !ok {
+		id = uint32(len(x.list)) // #nosec G115 -- bounded by the AST node limit
+		x.ids[cv] = id
+		x.list = append(x.list, cv)
+	}
+	return id
+}
+
+// holderSet is a set of holderKeys; only the presence of an entry matters.
+type holderSet = pmap[*byte]
+
+var held = new(byte)
+
+// A variable and an object are holders under the number they have in their tree.
+func varHolder(varID uint32) uint32  { return varID << 1 }
+func objectHolder(id allocID) uint32 { return heapKey(id)<<1 | 1 }
+
+// note records that holder now has the references in v.
+func (s *state) note(holder uint32, v value) {
+	for ref := range v.allocs {
+		key := heapKey(ref.id)
+		in, _ := s.holders.get(key)
+		if _, known := in.get(holder); !known {
+			*s.work++
+			s.holders = s.holders.set(key, in.set(holder, held))
+		}
+	}
+}
+
+// heapKey numbers an allocation for the heap tree. Rest bindings have negative
+// sites.
+func heapKey(id allocID) uint32 {
+	site, key := id.site, uint32(0)
+	if site < 0 {
+		site, key = -site, 2
+	}
+	if id.summary {
+		key |= 1
+	}
+	return key | uint32(site)<<2 // #nosec G115 -- bounded by the AST node limit
+}
+
+func heapID(key uint32) allocID {
+	site := int(key >> 2)
+	if key&2 != 0 {
+		site = -site
+	}
+	return allocID{site: site, summary: key&1 != 0}
 }
 
 func newState() *state {
 	return &state{
-		env:       map[*js.Var]value{},
 		captures:  map[js.INode]value{},
-		heap:      map[allocID]*object{},
 		mut:       nextMut(),
-		envVer:    nextMut(),
 		capsVer:   nextMut(),
-		heapVer:   nextMut(),
 		continues: true,
 		work:      new(int),
+		vars:      newVarNumbers(),
 	}
 }
 
 func (s *state) clone() *state {
 	s.mut = nextMut()
-	s.envShared, s.capsShared, s.heapShared = true, true, true
+	s.capsShared = true
 	return &state{
-		env: s.env, captures: s.captures, heap: s.heap,
-		mut:    nextMut(),
-		envVer: s.envVer, capsVer: s.capsVer, heapVer: s.heapVer,
-		envShared: true, capsShared: true, heapShared: true,
+		env: s.env, captures: s.captures, heap: s.heap, holders: s.holders,
+		mut:     nextMut(),
+		capsVer: s.capsVer, capsShared: true,
 		continues: s.continues,
 		work:      s.work,
+		vars:      s.vars,
 	}
 }
 
 // replaceWith overwrites s with the contents of src, keeping a stable *state
 // identity across a may-execute merge. It adopts src's storage and writer
 // token, so src must be a temporary that is never used again.
-func (s *state) replaceWith(src *state) {
-	s.env, s.captures, s.heap = src.env, src.captures, src.heap
-	s.mut = src.mut
-	s.envVer, s.capsVer, s.heapVer = src.envVer, src.capsVer, src.heapVer
-	s.envShared, s.capsShared, s.heapShared = src.envShared, src.capsShared, src.heapShared
-	s.continues = src.continues
-}
-
-func (s *state) ownEnv() {
-	if !s.envShared {
-		return
-	}
-	*s.work += len(s.env)
-	env := make(map[*js.Var]value, len(s.env))
-	for k, v := range s.env {
-		env[k] = v
-	}
-	s.env = env
-	s.envVer = nextMut()
-	s.envShared = false
-}
+func (s *state) replaceWith(src *state) { *s = *src }
 
 func (s *state) ownCaptures() {
 	if !s.capsShared {
@@ -243,31 +278,35 @@ func (s *state) ownCaptures() {
 	s.capsShared = false
 }
 
-func (s *state) ownHeap() {
-	if !s.heapShared {
-		return
+func (s *state) getEnv(cv *js.Var) value {
+	v, _ := s.lookupEnv(cv)
+	return v
+}
+
+func (s *state) lookupEnv(cv *js.Var) (value, bool) {
+	id, ok := s.vars.ids[cv]
+	if !ok {
+		return value{}, false
 	}
-	*s.work += len(s.heap)
-	heap := make(map[allocID]*object, len(s.heap))
-	for k, o := range s.heap {
-		heap[k] = o
+	v, ok := s.env.get(id)
+	if !ok {
+		return value{}, false
 	}
-	s.heap = heap
-	s.heapVer = nextMut()
-	s.heapShared = false
+	return *v, true
 }
 
 func (s *state) setEnv(cv *js.Var, v value) {
-	s.ownEnv()
-	s.env[cv] = v
+	*s.work++
+	id := s.vars.id(cv)
+	s.note(varHolder(id), v)
+	s.env = s.env.set(id, &v)
 }
 
 func (s *state) delEnv(cv *js.Var) {
-	if _, ok := s.env[cv]; !ok {
-		return
+	if _, ok := s.lookupEnv(cv); ok {
+		*s.work++
+		s.env = s.env.del(s.vars.ids[cv])
 	}
-	s.ownEnv()
-	delete(s.env, cv)
 }
 
 func (s *state) setCapture(node js.INode, v value) {
@@ -283,45 +322,61 @@ func (s *state) delCapture(node js.INode) {
 	delete(s.captures, node)
 }
 
+// object returns the contents of an allocation for reading, or nil.
+func (s *state) object(id allocID) *object {
+	o, _ := s.heap.get(heapKey(id))
+	return o
+}
+
 // mutObject returns the object at id with in-place write rights for s, copying
-// it first when any other state may still reach it.
+// it first when any other state may still reach it. A caller that stores a value
+// with references in it must note them.
 func (s *state) mutObject(id allocID) *object {
-	o := s.heap[id]
+	o := s.object(id)
 	if o == nil {
 		return nil
 	}
 	if o.owner != s.mut {
-		*s.work += len(o.fields)
+		*s.work += 1 + len(o.fields)
 		o = o.clone()
 		o.owner = s.mut
-		s.ownHeap()
-		s.heap[id] = o
+		s.heap = s.heap.set(heapKey(id), o)
 	}
 	return o
+}
+
+// noteObject records every reference the object at id holds.
+func (s *state) noteObject(id allocID, o *object) {
+	holder := objectHolder(id)
+	for _, v := range o.fields {
+		s.note(holder, v)
+	}
+	s.note(holder, o.elem)
+	s.note(holder, o.wild)
+	s.note(holder, o.wildReq)
 }
 
 // installObject publishes an object s built or merged exclusively for itself,
 // granting in-place write rights.
 func (s *state) installObject(id allocID, o *object) {
 	o.owner = s.mut
-	s.ownHeap()
-	s.heap[id] = o
+	*s.work++
+	s.noteObject(id, o)
+	s.heap = s.heap.set(heapKey(id), o)
 }
 
 // shareObject publishes an object owned elsewhere without copying. Freezing
 // the owner makes every later writer, including s, copy first.
 func (s *state) shareObject(id allocID, o *object) {
 	o.owner = 0
-	s.ownHeap()
-	s.heap[id] = o
+	*s.work++
+	s.noteObject(id, o)
+	s.heap = s.heap.set(heapKey(id), o)
 }
 
 func (s *state) dropObject(id allocID) {
-	if _, ok := s.heap[id]; !ok {
-		return
-	}
-	s.ownHeap()
-	delete(s.heap, id)
+	*s.work++
+	s.heap = s.heap.del(heapKey(id))
 }
 
 func mergeAllocs(a, b allocSet) allocSet {
@@ -554,93 +609,85 @@ func mergeState(a, b *state) *state {
 	if a.continues && !b.continues {
 		return a.clone()
 	}
-	n := &state{mut: nextMut(), continues: a.continues || b.continues, work: a.work}
+	// The result shares the objects of both sides, so neither may write to them
+	// in place any more.
+	a.mut, b.mut = nextMut(), nextMut()
+	n := &state{mut: nextMut(), continues: a.continues || b.continues, work: a.work, vars: a.vars}
+	widen := func(_ uint32, v *value) (*value, bool) { return widenStored(v) }
+	env := pmerge[*value]{onlyA: widen, onlyB: widen, work: n.work, both: func(_ uint32, av, bv *value) (*value, bool) {
+		return mergeStored(av, bv, n.work)
+	}}
+	n.env = env.merge(a.env, b.env)
+	// Objects present on one side only are shared into the merged state; only
+	// genuinely diverged objects are merged into a fresh object the result owns.
+	heap := pmerge[*object]{work: n.work, both: func(_ uint32, ao, bo *object) (*object, bool) {
+		*n.work += ao.size() + bo.size()
+		m := mergeObject(ao, bo)
+		switch {
+		case objectEqual(m, ao):
+			return ao, true
+		case objectEqual(m, bo):
+			return bo, true
+		}
+		m.owner = n.mut
+		return m, true
+	}}
+	n.heap = heap.merge(a.heap, b.heap)
+	n.holders = mergeHolders(a.holders, b.holders, n.work)
 	// Equal versions mean both sides still hold the identical shared map, so
 	// its self-merge is itself and the result becomes one more holder.
-	if a.envVer == b.envVer {
-		n.env, n.envVer = a.env, a.envVer
-		n.envShared, a.envShared, b.envShared = true, true, true
-	} else {
-		*n.work += len(a.env) + len(b.env)
-		n.env = make(map[*js.Var]value, len(a.env)+len(b.env))
-		n.envVer = nextMut()
-		for k, v := range a.env {
-			*n.work += v.size()
-			if bv, ok := b.env[k]; ok {
-				if merged := mergeValue(v, bv); storable(merged) {
-					n.env[k] = merged
-				}
-			} else {
-				v = widenAbsentValue(v)
-				if storable(v) {
-					n.env[k] = v
-				}
-			}
-		}
-		for k, v := range b.env {
-			if _, ok := a.env[k]; !ok {
-				v = widenAbsentValue(v)
-				if storable(v) {
-					n.env[k] = v
-				}
-			}
-		}
-	}
 	if a.capsVer == b.capsVer {
 		n.captures, n.capsVer = a.captures, a.capsVer
 		n.capsShared, a.capsShared, b.capsShared = true, true, true
-	} else {
-		*n.work += len(a.captures) + len(b.captures)
-		n.captures = make(map[js.INode]value, len(a.captures)+len(b.captures))
-		n.capsVer = nextMut()
-		for node, v := range a.captures {
-			*n.work += v.size()
-			if bv, ok := b.captures[node]; ok {
-				n.captures[node] = mergeValue(v, bv)
-			} else {
-				n.captures[node] = widenAbsentValue(v)
-			}
-		}
-		for node, v := range b.captures {
-			if _, ok := a.captures[node]; !ok {
-				n.captures[node] = widenAbsentValue(v)
-			}
-		}
-	}
-	if a.heapVer == b.heapVer {
-		n.heap, n.heapVer = a.heap, a.heapVer
-		n.heapShared, a.heapShared, b.heapShared = true, true, true
 		return n
 	}
-	*n.work += len(a.heap) + len(b.heap)
-	n.heap = make(map[allocID]*object, len(a.heap)+len(b.heap))
-	n.heapVer = nextMut()
-	// Objects present on one side, or pointer-identical on both, are shared
-	// into the merged state frozen; only genuinely diverged objects are merged
-	// into a fresh object the result owns.
-	for k, oa := range a.heap {
-		if ob, ok := b.heap[k]; ok {
-			if oa == ob {
-				oa.owner = 0
-				n.heap[k] = oa
-			} else {
-				*n.work += oa.size() + ob.size()
-				m := mergeObject(oa, ob)
-				m.owner = n.mut
-				n.heap[k] = m
-			}
+	*n.work += len(a.captures) + len(b.captures)
+	n.captures = make(map[js.INode]value, len(a.captures)+len(b.captures))
+	n.capsVer = nextMut()
+	for node, v := range a.captures {
+		*n.work += v.size()
+		if bv, ok := b.captures[node]; ok {
+			n.captures[node] = mergeValue(v, bv)
 		} else {
-			oa.owner = 0
-			n.heap[k] = oa
+			n.captures[node] = widenAbsentValue(v)
 		}
 	}
-	for k, ob := range b.heap {
-		if _, ok := a.heap[k]; !ok {
-			ob.owner = 0
-			n.heap[k] = ob
+	for node, v := range b.captures {
+		if _, ok := a.captures[node]; !ok {
+			n.captures[node] = widenAbsentValue(v)
 		}
 	}
 	return n
+}
+
+func mergeHolders(a, b pmap[holderSet], work *int) pmap[holderSet] {
+	sets := pmerge[*byte]{work: work, both: func(_ uint32, v, _ *byte) (*byte, bool) { return v, true }}
+	all := pmerge[holderSet]{work: work, both: func(_ uint32, x, y holderSet) (holderSet, bool) {
+		return sets.merge(x, y), true
+	}}
+	return all.merge(a, b)
+}
+
+// widenStored and mergeStored keep the stored value when it does not change, so
+// that later merges still see it as shared.
+func widenStored(v *value) (*value, bool) {
+	if v.allocOnly || v.scheme.set {
+		wide := widenAbsentValue(*v)
+		v = &wide
+	}
+	return v, storable(*v)
+}
+
+func mergeStored(a, b *value, work *int) (*value, bool) {
+	*work += a.size() + b.size()
+	merged := mergeValue(*a, *b)
+	switch {
+	case valueEqual(merged, *a):
+		return a, storable(*a)
+	case valueEqual(merged, *b):
+		return b, storable(*b)
+	}
+	return &merged, storable(merged)
 }
 
 func allocsEqual(a, b allocSet) bool {
@@ -687,17 +734,8 @@ func objectEqual(a, b *object) bool {
 }
 
 func stateEqual(a, b *state) bool {
-	if a.continues != b.continues || len(a.env) != len(b.env) ||
-		len(a.captures) != len(b.captures) || len(a.heap) != len(b.heap) {
+	if a.continues != b.continues || len(a.captures) != len(b.captures) {
 		return false
-	}
-	if a.envVer != b.envVer {
-		for k, va := range a.env {
-			vb, ok := b.env[k]
-			if !ok || !valueEqual(va, vb) {
-				return false
-			}
-		}
 	}
 	if a.capsVer != b.capsVer {
 		for node, va := range a.captures {
@@ -707,21 +745,9 @@ func stateEqual(a, b *state) bool {
 			}
 		}
 	}
-	if a.heapVer != b.heapVer {
-		for k, oa := range a.heap {
-			ob, ok := b.heap[k]
-			if !ok {
-				return false
-			}
-			if oa == ob {
-				continue
-			}
-			if !objectEqual(oa, ob) {
-				return false
-			}
-		}
-	}
-	return true
+	sameValue := func(va, vb *value) bool { return va == vb || valueEqual(*va, *vb) }
+	sameObject := func(oa, ob *object) bool { return oa == ob || objectEqual(oa, ob) }
+	return pmapEqual(a.env, b.env, sameValue, a.work) && pmapEqual(a.heap, b.heap, sameObject, a.work)
 }
 
 // fieldKind selects which slot of an object a member access reaches.

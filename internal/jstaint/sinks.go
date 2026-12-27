@@ -189,9 +189,10 @@ func (a *analysis) writeArrayElements(st *state, recv value, v value, definite b
 	ids := uniqueAllocIDs(recv.allocs)
 	strong := len(ids) == 1 && soleCurrent(recv.allocs)
 	for id := range ids {
-		if o := st.heap[id]; o == nil || !o.array {
+		if o := st.object(id); o == nil || !o.array {
 			continue
 		}
+		st.note(objectHolder(id), v)
 		st.mutObject(id).weakElem(v, definite && strong && !id.summary)
 	}
 	if a.callDepth == 0 && allocsConstrained(recv.allocs) && valueCarriesDepthZero(st, v) {
@@ -324,7 +325,7 @@ func (a *analysis) namedVar(expr js.IExpr, st *state) *js.Var {
 		return nil
 	}
 	// A script can store its own object under a name such as self.
-	if own := st.env[canonicalVar(ungroupExpr(base).(*js.Var))]; len(own.allocs) != 0 {
+	if own := st.getEnv(canonicalVar(ungroupExpr(base).(*js.Var))); len(own.allocs) != 0 {
 		return nil
 	}
 	cv, ok := a.globals[name]

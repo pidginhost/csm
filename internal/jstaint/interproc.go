@@ -339,14 +339,14 @@ func isScheduledCallbackName(name string) bool {
 // to and consume from one another.
 func (a *analysis) sharedState(src *state) *state {
 	out := a.newState()
-	*out.work += len(src.env)
 	var roots []value
-	for cv, v := range src.env {
-		if a.isShared(cv) {
-			out.setEnv(cv, v)
-			roots = append(roots, v)
+	src.env.each(func(id uint32, v *value) {
+		*out.work++
+		if cv := src.vars.list[id]; a.isShared(cv) {
+			out.setEnv(cv, *v)
+			roots = append(roots, *v)
 		}
-	}
+	})
 	copyReachableHeap(src, out, roots)
 	return out
 }
@@ -355,44 +355,57 @@ func (a *analysis) sharedState(src *state) *state {
 // and returns the updated may-state.
 func (a *analysis) publishShared(global, src *state) *state {
 	out := global.clone()
-	*out.work += len(out.env) + len(src.env)
+	var changed []value
+	widen := func(id uint32, v *value) (*value, bool) {
+		if !a.isShared(src.vars.list[id]) {
+			return nil, false
+		}
+		return widenStored(v)
+	}
+	env := pmerge[*value]{work: out.work, onlyA: widen, onlyB: func(id uint32, v *value) (*value, bool) {
+		if a.isShared(src.vars.list[id]) {
+			changed = append(changed, *v)
+		}
+		return widen(id, v)
+	}, both: func(_ uint32, av, bv *value) (*value, bool) {
+		changed = append(changed, *bv)
+		return mergeStored(av, bv, out.work)
+	}}
+	out.env = env.merge(out.env, src.env)
+	out.holders = mergeHolders(out.holders, src.holders, out.work)
+	if !sharedObjectsDiffer(global, src) {
+		// What the unchanged objects refer to is published already.
+		for _, id := range reachableAllocs(src, changed, global.heap) {
+			if o := src.object(id); o != nil {
+				out.shareObject(id, o)
+			}
+		}
+		return out
+	}
 	var roots []value
-	for cv, v := range out.env {
-		if !a.isShared(cv) {
-			continue
+	src.env.each(func(id uint32, v *value) {
+		*out.work++
+		if a.isShared(src.vars.list[id]) {
+			roots = append(roots, *v)
 		}
-		if _, ok := src.env[cv]; ok {
-			continue
-		}
-		v = widenAbsentValue(v)
-		if storable(v) {
-			out.setEnv(cv, v)
-		} else {
-			out.delEnv(cv)
-		}
-	}
-	for cv, v := range src.env {
-		if !a.isShared(cv) {
-			continue
-		}
-		if ex, ok := out.env[cv]; ok {
-			*out.work += ex.size() + v.size()
-			merged := mergeValue(ex, v)
-			if storable(merged) {
-				out.setEnv(cv, merged)
-			} else {
-				out.delEnv(cv)
-			}
-		} else {
-			v = widenAbsentValue(v)
-			if storable(v) {
-				out.setEnv(cv, v)
-			}
-		}
-		roots = append(roots, v)
-	}
+	})
 	mergeReachableHeap(src, out, roots)
 	return out
+}
+
+// sharedObjectsDiffer reports whether an object that both states hold has
+// different contents.
+func sharedObjectsDiffer(a, b *state) bool {
+	differ := false
+	diff := pmerge[*object]{work: a.work, both: func(_ uint32, ao, bo *object) (*object, bool) {
+		if !differ {
+			*a.work += min(ao.size(), bo.size())
+			differ = !objectEqual(ao, bo)
+		}
+		return ao, true
+	}}
+	diff.merge(a.heap, b.heap)
+	return differ
 }
 
 func (a *analysis) isShared(cv *js.Var) bool {
@@ -402,8 +415,8 @@ func (a *analysis) isShared(cv *js.Var) bool {
 // copyReachableHeap copies into dst every heap object reachable from the given
 // values in src.
 func copyReachableHeap(src, dst *state, roots []value) {
-	for _, id := range reachableAllocs(src, roots) {
-		if o := src.heap[id]; o != nil {
+	for _, id := range reachableAllocs(src, roots, pmap[*object]{}) {
+		if o := src.object(id); o != nil {
 			dst.shareObject(id, o)
 		}
 	}
@@ -412,12 +425,12 @@ func copyReachableHeap(src, dst *state, roots []value) {
 // mergeReachableHeap merges into dst every heap object reachable from the given
 // values in src, unioning with any object already present.
 func mergeReachableHeap(src, dst *state, roots []value) {
-	for _, id := range reachableAllocs(src, roots) {
-		o := src.heap[id]
+	for _, id := range reachableAllocs(src, roots, pmap[*object]{}) {
+		o := src.object(id)
 		if o == nil {
 			continue
 		}
-		if ex, ok := dst.heap[id]; ok {
+		if ex := dst.object(id); ex != nil {
 			if ex != o {
 				*dst.work += ex.size() + o.size()
 				dst.installObject(id, mergeObject(ex, o))
@@ -429,15 +442,19 @@ func mergeReachableHeap(src, dst *state, roots []value) {
 }
 
 // reachableAllocs returns every allocation reachable from roots through the heap.
-func reachableAllocs(st *state, roots []value) []allocID {
+// It does not enter the known ones.
+func reachableAllocs(st *state, roots []value, known pmap[*object]) []allocID {
 	seen := map[allocID]bool{}
 	var order []allocID
 	var stack []allocID
 	push := func(v value) {
 		for ref := range v.allocs {
 			id := ref.id
-			if !seen[id] {
-				seen[id] = true
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			if _, skip := known.get(heapKey(id)); !skip {
 				order = append(order, id)
 				stack = append(stack, id)
 			}
@@ -449,7 +466,7 @@ func reachableAllocs(st *state, roots []value) []allocID {
 	for len(stack) > 0 {
 		id := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		o := st.heap[id]
+		o := st.object(id)
 		if o == nil {
 			continue
 		}
@@ -480,6 +497,11 @@ func (a *analysis) evalUserCall(callee js.IExpr, args []value, st *state) (value
 	haveRet := false
 	handled := false
 	unmodeledAlternative := false
+	// The exit states are joined with the state before the call. Both must name
+	// the objects of earlier calls alike, or every one of them changes each time.
+	for _, fn := range fns {
+		a.promoteSites(fn, args, st)
+	}
 	base := st.clone()
 	effects := base.clone()
 	for _, fn := range fns {
@@ -603,6 +625,58 @@ func (a *analysis) clearFunctionLocals(fn *funcInfo, st *state) {
 	for cv := range a.functionLocals(fn) {
 		st.delEnv(cv)
 	}
+}
+
+// promoteSites moves the current instance of every allocation the function makes
+// into the summary class, in the state and in the arguments of the call.
+func (a *analysis) promoteSites(fn *funcInfo, args []value, st *state) {
+	if fn.body == nil {
+		return
+	}
+	sites, ok := a.siteCache[fn.body]
+	if !ok {
+		c := &bodySites{all: a.sites}
+		for _, stmt := range fn.body.List {
+			js.Walk(c, stmt)
+		}
+		sites = c.own
+		a.siteCache[fn.body] = sites
+	}
+	a.budget.work += len(sites)
+	for _, site := range sites {
+		from, to := allocID{site: site}, allocID{site: site, summary: true}
+		if st.object(from) == nil {
+			continue
+		}
+		a.promoteCurrent(st, site)
+		for i := range args {
+			if hasAllocID(args[i].allocs, from) {
+				args[i].allocs = replaceAlloc(args[i].allocs, from, to)
+			}
+		}
+	}
+}
+
+// bodySites collects the allocation sites that run with a function body.
+type bodySites struct {
+	all map[js.INode]int
+	own []int
+}
+
+func (c *bodySites) Exit(js.INode) {}
+
+func (c *bodySites) Enter(n js.INode) js.IVisitor {
+	if isFunctionNode(n) {
+		return nil
+	}
+	switch n.(type) {
+	case *js.ObjectExpr, *js.ArrayExpr, *js.NewExpr, *js.CallExpr:
+		if site, ok := c.all[n]; ok {
+			c.own = append(c.own, site)
+		}
+	}
+	walkComputedClassName(c, n)
+	return c
 }
 
 func (a *analysis) functionLocals(fn *funcInfo) map[*js.Var]bool {
@@ -740,7 +814,7 @@ func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int,
 	}
 	ustart := uint64(start) // #nosec G115 -- start is a parameter index, always non-negative
 	for ref := range arg.allocs {
-		o := st.heap[ref.id]
+		o := st.object(ref.id)
 		if o == nil || !o.array {
 			continue
 		}
@@ -770,7 +844,7 @@ func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded 
 		a.writeWild(fresh, value{scalar: arg.scalar}, false)
 	}
 	for ref := range arg.allocs {
-		o := st.heap[ref.id]
+		o := st.object(ref.id)
 		if o == nil {
 			continue
 		}

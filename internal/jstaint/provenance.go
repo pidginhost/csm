@@ -254,7 +254,7 @@ func (a *analysis) xhrOrWSMethod(call *js.CallExpr, recv value, args []value, st
 func xhrWSTargets(st *state, recv value) map[allocID]bool {
 	var ids map[allocID]bool
 	for ref := range recv.allocs {
-		o := st.heap[ref.id]
+		o := st.object(ref.id)
 		if o == nil || (o.kind != kindXHR && o.kind != kindWebSocket) {
 			continue
 		}
@@ -363,11 +363,12 @@ func (a *analysis) applyWSMethod(o *object, prop string, call *js.CallExpr, args
 // later callback, which is exactly when a send on it becomes a network sink.
 func markSocketsObservable(st *state) {
 	var hit []allocID
-	for id, o := range st.heap {
+	st.heap.each(func(key uint32, o *object) {
+		*st.work++
 		if o.kind == kindWebSocket && !o.wsMaybeOpen {
-			hit = append(hit, id)
+			hit = append(hit, heapID(key))
 		}
-	}
+	})
 	for _, id := range hit {
 		st.mutObject(id).wsMaybeOpen = true
 	}
@@ -380,7 +381,7 @@ func (a *analysis) resourceSrcSink(recv value, key fieldKey, rhs value, node js.
 		return
 	}
 	for ref := range recv.allocs {
-		if o := st.heap[ref.id]; o != nil && o.kind == kindResource {
+		if o := st.object(ref.id); o != nil && o.kind == kindResource {
 			a.recordURL(rhs, node, 0, sinkResourceSrc)
 			return
 		}

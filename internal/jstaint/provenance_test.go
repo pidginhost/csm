@@ -427,14 +427,14 @@ func TestScheme_RewriteAllocationPreservesScheme(t *testing.T) {
 	holder := allocID{site: 2}
 	wantScheme := schemeState{set: true, name: "data"}
 	st := newState()
-	st.heap[from] = &object{}
-	st.heap[holder] = &object{fields: map[string]value{
+	st.installObject(from, &object{})
+	st.installObject(holder, &object{fields: map[string]value{
 		"url": {allocs: allocSet{{id: from}: true}, allocOnly: true, scheme: wantScheme},
-	}}
+	}})
 
 	rewriteAlloc(st, from, to)
 
-	got := st.heap[holder].fields["url"]
+	got := st.object(holder).fields["url"]
 	if got.scheme != wantScheme || !hasAllocID(got.allocs, to) || hasAllocID(got.allocs, from) {
 		t.Fatalf("rewritten value = %+v, want preserved scheme and summary allocation", got)
 	}

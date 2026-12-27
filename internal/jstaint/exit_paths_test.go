@@ -8,15 +8,18 @@ import (
 )
 
 func TestCallbackExitWorkLimit(t *testing.T) {
-	// Every exit republishes the same global variables. The fixed point
-	// terminates in one pass, so a later iteration cannot catch the limit.
+	// Every exit republishes the same global variables with another version of
+	// the object they share. The fixed point terminates in one pass, so a later
+	// iteration cannot catch the limit.
 	var b strings.Builder
 	b.WriteString("var shared={};")
 	for i := range 500 {
 		b.WriteString("var a" + strconv.Itoa(i) + "=shared;")
 	}
 	b.WriteString("document.onkeydown=function(e){")
-	b.WriteString(strings.Repeat("if(c)return;", 1500))
+	for i := range 1500 {
+		b.WriteString("if(c){shared.p" + strconv.Itoa(i) + "=1;return;}")
+	}
 	b.WriteString("fetch(e.key);};")
 	if got := Analyze(context.Background(), []byte(b.String())); got.Status != StatusResourceLimit || !strings.Contains(got.Reason, errWorkLimit.Error()) || got.TotalResults != 0 {
 		t.Fatalf("expected a work limit without partial results, got %+v", got)

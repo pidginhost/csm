@@ -172,7 +172,7 @@ func (a *analysis) handleAssign(be *js.BinaryExpr, st *state) value {
 		return a.handleLogicalAssign(be, target, st)
 	}
 	if cv := a.namedVar(target, st); cv != nil {
-		old := st.env[cv]
+		old := st.getEnv(cv)
 		rhs := a.evalExpr(be.Y, st)
 		return a.assignVar(st, cv, old, rhs, be.Op)
 	}
@@ -238,9 +238,9 @@ func (a *analysis) handleLogicalAssign(be *js.BinaryExpr, target js.IExpr, st *s
 		skipped := st.clone()
 		taken := st.clone()
 		rhs := a.evalExpr(be.Y, taken)
-		a.assignVar(taken, cv, taken.env[cv], rhs, js.EqToken)
+		a.assignVar(taken, cv, taken.getEnv(cv), rhs, js.EqToken)
 		st.replaceWith(mergeState(skipped, taken))
-		return st.env[cv]
+		return st.getEnv(cv)
 	}
 	recv, key := a.evalMemberTarget(target, st)
 	st.setCapture(be, recv)
@@ -565,7 +565,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 	case nil:
 		return value{}
 	case *js.Var:
-		return st.env[canonicalVar(x)]
+		return st.getEnv(canonicalVar(x))
 	case *js.LiteralExpr:
 		return value{scheme: schemeOfLiteral(x)}
 	case *js.DotExpr:
@@ -573,7 +573,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 			return a.srcValue(occ.id)
 		}
 		if cv := a.namedVar(expr, st); cv != nil {
-			return st.env[cv]
+			return st.getEnv(cv)
 		}
 		base := a.evalExpr(x.X, st)
 		name, ok := staticStringOrIdent(ungroupExpr(x.Y))
@@ -586,7 +586,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 			return a.srcValue(occ.id)
 		}
 		if cv := a.namedVar(expr, st); cv != nil {
-			return st.env[cv]
+			return st.getEnv(cv)
 		}
 		base := a.evalExpr(x.X, st)
 		st.setCapture(x, base)
@@ -715,7 +715,7 @@ func (a *analysis) evalDelete(target js.IExpr, st *state) {
 func (a *analysis) evalUpdate(target js.IExpr, op js.TokenType, st *state) value {
 	target = ungroupExpr(target)
 	if cv := a.namedVar(target, st); cv != nil {
-		return a.assignVar(st, cv, st.env[cv], value{}, op)
+		return a.assignVar(st, cv, st.getEnv(cv), value{}, op)
 	}
 	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
@@ -931,7 +931,7 @@ func (a *analysis) collectArrayElements(st *state, src value) value {
 		out.add(value{scalar: src.scalar})
 	}
 	for ref := range src.allocs {
-		o := st.heap[ref.id]
+		o := st.object(ref.id)
 		if o == nil || !o.array {
 			continue
 		}
@@ -967,7 +967,7 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 	wildMay := false
 	wildReqSeen := false
 	for ref := range src.allocs {
-		so := st.heap[ref.id]
+		so := st.object(ref.id)
 		if so == nil {
 			continue
 		}

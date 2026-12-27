@@ -81,8 +81,8 @@ const (
 	maxAnalysisDepth   = 950
 	maxPropagatedFacts = 200_000
 	// maxStateWork bounds the statements run and the variables, objects, fields
-	// and facts copied, merged or walked. The largest of about 2,200 published
-	// scripts and bundles needs 100,000; a file at the limit takes one or two
+	// and facts copied, merged or walked. The largest of about 2,000 published
+	// scripts and bundles needs 1,400,000; a file at the limit takes one or two
 	// seconds.
 	maxStateWork = 2_000_000
 )

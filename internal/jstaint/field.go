@@ -19,7 +19,7 @@ func (a *analysis) allocate(st *state, site int, inLoop bool) value {
 func (a *analysis) installLiteral(st *state, site int, inLoop bool, fresh *object) value {
 	id := allocID{site: site, summary: inLoop}
 	if inLoop {
-		if old, ok := st.heap[id]; ok {
+		if old := st.object(id); old != nil {
 			fresh = mergeObject(old, fresh)
 		}
 	}
@@ -34,75 +34,85 @@ func (a *analysis) installLiteral(st *state, site int, inLoop bool, fresh *objec
 // survives in the summary while a fresh current instance takes its place.
 func (a *analysis) promoteCurrent(st *state, site int) {
 	from := allocID{site: site, summary: false}
-	cur, ok := st.heap[from]
-	if !ok {
+	cur := st.object(from)
+	if cur == nil {
 		return
 	}
 	to := allocID{site: site, summary: true}
-	if ex, ok := st.heap[to]; ok {
+	if ex := st.object(to); ex != nil {
 		*st.work += ex.size() + cur.size()
 		st.installObject(to, mergeObject(ex, cur))
 	} else {
-		// A plain move within one state preserves whatever exclusivity the
-		// object already had.
-		st.ownHeap()
-		st.heap[to] = cur
+		st.shareObject(to, cur)
 	}
 	st.dropObject(from)
 	rewriteAlloc(st, from, to)
 }
 
 func rewriteAlloc(st *state, from, to allocID) {
-	*st.work += len(st.env) + len(st.captures) + len(st.heap)
-	for k, v := range st.env {
-		if hasAllocID(v.allocs, from) {
-			v.allocs = replaceAlloc(v.allocs, from, to)
-			st.setEnv(k, v)
+	rewriteRefs(st, from, func(v value) (value, bool) {
+		if !hasAllocID(v.allocs, from) {
+			return v, false
 		}
-	}
-	for node, v := range st.captures {
-		if hasAllocID(v.allocs, from) {
-			v.allocs = replaceAlloc(v.allocs, from, to)
-			st.setCapture(node, v)
-		}
-	}
-	// Read-only scan first: mutObject may replace st.heap with an owned copy,
-	// which must not happen while ranging over the map being replaced.
-	var hit []allocID
-	for id, o := range st.heap {
-		*st.work += len(o.fields)
-		if objectRefersToAlloc(o, from) {
-			hit = append(hit, id)
-		}
-	}
-	for _, id := range hit {
-		o := st.mutObject(id)
-		for fk, fv := range o.fields {
-			if hasAllocID(fv.allocs, from) {
-				fv.allocs = replaceAlloc(fv.allocs, from, to)
-				o.fields[fk] = fv
-			}
-		}
-		if hasAllocID(o.wild.allocs, from) {
-			o.wild.allocs = replaceAlloc(o.wild.allocs, from, to)
-		}
-		if hasAllocID(o.wildReq.allocs, from) {
-			o.wildReq.allocs = replaceAlloc(o.wildReq.allocs, from, to)
-		}
-		if hasAllocID(o.elem.allocs, from) {
-			o.elem.allocs = replaceAlloc(o.elem.allocs, from, to)
-		}
-	}
+		v.allocs = replaceAlloc(v.allocs, from, to)
+		return v, true
+	})
+	st.holders = st.holders.del(heapKey(from))
 }
 
-func objectRefersToAlloc(o *object, id allocID) bool {
-	for _, fv := range o.fields {
-		if hasAllocID(fv.allocs, id) {
+// rewriteRefs applies rewrite to every value that may refer to id.
+func rewriteRefs(st *state, id allocID, rewrite func(value) (value, bool)) {
+	*st.work += len(st.captures)
+	for node, v := range st.captures {
+		if nv, changed := rewrite(v); changed {
+			st.setCapture(node, nv)
+		}
+	}
+	in, _ := st.holders.get(heapKey(id))
+	in.each(func(holder uint32, _ *byte) {
+		*st.work++
+		key := holder >> 1
+		if holder&1 == 0 {
+			if v, ok := st.env.get(key); ok {
+				if nv, changed := rewrite(*v); changed {
+					st.setEnv(st.vars.list[key], nv)
+				}
+			}
+			return
+		}
+		o, ok := st.heap.get(key)
+		if !ok {
+			return
+		}
+		*st.work += len(o.fields)
+		if !objectNeedsRewrite(o, rewrite) {
+			return
+		}
+		o = st.mutObject(heapID(key))
+		for name, v := range o.fields {
+			if nv, changed := rewrite(v); changed {
+				o.fields[name] = nv
+			}
+		}
+		o.elem, _ = rewrite(o.elem)
+		o.wild, _ = rewrite(o.wild)
+		o.wildReq, _ = rewrite(o.wildReq)
+		st.noteObject(heapID(key), o)
+	})
+}
+
+func objectNeedsRewrite(o *object, rewrite func(value) (value, bool)) bool {
+	for _, v := range o.fields {
+		if _, changed := rewrite(v); changed {
 			return true
 		}
 	}
-	return hasAllocID(o.wild.allocs, id) || hasAllocID(o.wildReq.allocs, id) ||
-		hasAllocID(o.elem.allocs, id)
+	for _, v := range []value{o.elem, o.wild, o.wildReq} {
+		if _, changed := rewrite(v); changed {
+			return true
+		}
+	}
+	return false
 }
 
 func replaceAlloc(s allocSet, from, to allocID) allocSet {
@@ -148,7 +158,7 @@ func valueCarriesDepthZero(st *state, v value) bool {
 			continue
 		}
 		seen[ref] = true
-		o := st.heap[ref.id]
+		o := st.object(ref.id)
 		if o == nil {
 			continue
 		}
@@ -182,72 +192,26 @@ func taintCarriesDepthZero(ts taintSet) bool {
 // the current invocation. Existing field facts retain their own depth, but
 // aliases must no longer impose an older return-path barrier on the new write.
 func resetAllocRefDepth(st *state, ids map[allocID]bool) {
-	needsReset := func(v value) bool {
-		for ref := range v.allocs {
-			if ids[ref.id] && (ref.minDepth != 0 || ref.advance != 0) {
-				return true
+	for id := range ids {
+		rewriteRefs(st, id, func(v value) (value, bool) {
+			constrained := false
+			for ref := range v.allocs {
+				constrained = constrained || ref.id == id && ref != allocRef{id: id}
 			}
-		}
-		return false
-	}
-	reset := func(v value) value {
-		refs := make(allocSet, len(v.allocs))
-		for ref := range v.allocs {
-			if ids[ref.id] {
-				ref.minDepth = 0
-				ref.advance = 0
+			if !constrained {
+				return v, false
 			}
-			refs[ref] = true
-		}
-		v.allocs = refs
-		return v
-	}
-	*st.work += len(st.env) + len(st.captures) + len(st.heap)
-	for cv, v := range st.env {
-		if needsReset(v) {
-			st.setEnv(cv, reset(v))
-		}
-	}
-	for node, v := range st.captures {
-		if needsReset(v) {
-			st.setCapture(node, reset(v))
-		}
-	}
-	// Read-only scan first: mutObject may replace st.heap with an owned copy,
-	// which must not happen while ranging over the map being replaced.
-	var hit []allocID
-	for id, o := range st.heap {
-		*st.work += len(o.fields)
-		if objectNeedsDepthReset(o, needsReset) {
-			hit = append(hit, id)
-		}
-	}
-	for _, id := range hit {
-		o := st.mutObject(id)
-		for name, v := range o.fields {
-			if needsReset(v) {
-				o.fields[name] = reset(v)
+			refs := make(allocSet, len(v.allocs))
+			for ref := range v.allocs {
+				if ref.id == id {
+					ref = allocRef{id: id}
+				}
+				refs[ref] = true
 			}
-		}
-		if needsReset(o.elem) {
-			o.elem = reset(o.elem)
-		}
-		if needsReset(o.wild) {
-			o.wild = reset(o.wild)
-		}
-		if needsReset(o.wildReq) {
-			o.wildReq = reset(o.wildReq)
-		}
+			v.allocs = refs
+			return v, true
+		})
 	}
-}
-
-func objectNeedsDepthReset(o *object, needsReset func(value) bool) bool {
-	for _, v := range o.fields {
-		if needsReset(v) {
-			return true
-		}
-	}
-	return needsReset(o.elem) || needsReset(o.wild) || needsReset(o.wildReq)
 }
 
 func hasAllocID(s allocSet, id allocID) bool {
@@ -283,6 +247,7 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 			o = &object{}
 			st.installObject(id, o)
 		}
+		st.note(objectHolder(id), rhs)
 		switch key.kind {
 		case fieldNamed:
 			o.setNamed(key.name, rhs, strong && !id.summary)
@@ -357,7 +322,7 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 	definiteAlloc := recv.allocOnly && len(recv.allocs) != 0
 	definiteField := definiteAlloc
 	for ref := range recv.allocs {
-		o := st.heap[ref.id]
+		o := st.object(ref.id)
 		if o == nil {
 			definiteAlloc = false
 			definiteField = false
@@ -396,7 +361,7 @@ func fieldDefinitelyPresent(st *state, recv value, key fieldKey) bool {
 			continue
 		}
 		seen[ref.id] = true
-		o := st.heap[ref.id]
+		o := st.object(ref.id)
 		if o == nil {
 			return false
 		}
@@ -495,7 +460,7 @@ func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
 			continue
 		}
 		var values []stringifySlot
-		if o := st.heap[ref.id]; o != nil {
+		if o := st.object(ref.id); o != nil {
 			*st.work += o.size()
 			values = stringifyValues(o, ref)
 		}
@@ -623,7 +588,7 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 			continue
 		}
 		done[ref] = true
-		o := st.heap[ref.id]
+		o := st.object(ref.id)
 		if o == nil || !o.array {
 			continue
 		}

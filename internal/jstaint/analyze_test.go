@@ -269,7 +269,8 @@ func requireWorkLimit(t *testing.T, got Report) {
 }
 
 // Each shape makes every statement copy, merge or walk a state that grows with
-// the file. Without a work limit the runs below take minutes.
+// the file. The first shares the state between branches and completes. Without a
+// limit the others take minutes.
 func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 	const (
 		head = `var x,y,a,o={},c=1;document.addEventListener("keydown",function(e){x=e.key;`
@@ -301,7 +302,19 @@ func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), limitDeadline(time.Minute))
 			defer cancel()
-			requireWorkLimit(t, Analyze(ctx, build(512<<10)))
+			got := Analyze(ctx, build(512<<10))
+			switch name {
+			case "variables at branches":
+				if got.Status != StatusAnalyzed || len(got.Results) == 0 {
+					t.Fatalf("Status = %v (%s) with %d results, want a finding", got.Status, got.Reason, len(got.Results))
+				}
+			case "nested objects":
+				if got.Status != StatusResourceLimit || !strings.Contains(got.Reason, errFactLimit.Error()) {
+					t.Fatalf("Status = %v (%s), want the fact limit", got.Status, got.Reason)
+				}
+			default:
+				requireWorkLimit(t, got)
+			}
 		})
 	}
 }

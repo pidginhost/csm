@@ -49,6 +49,7 @@ type sourceOccurrence struct {
 type analysis struct {
 	ctx         context.Context
 	budget      *resourceBudget
+	vars        *varNumbers
 	sources     map[js.IExpr]sourceOccurrence
 	sites       map[js.INode]int
 	funcs       map[*js.Var][]*funcInfo
@@ -56,6 +57,7 @@ type analysis struct {
 	globals     map[string]*js.Var
 	inProgress  map[*funcInfo]bool
 	localCache  map[*js.BlockStmt]map[*js.Var]bool
+	siteCache   map[*js.BlockStmt][]int
 	restSites   map[js.IBinding]int
 	retStack    []value
 	flowExits   [][]flowExit
@@ -79,23 +81,7 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 		return nil, 0, false, lv.err
 	}
 
-	sharedVars := map[*js.Var]bool{}
-	for _, v := range ast.Declared {
-		sharedVars[canonicalVar(v)] = true
-	}
-	addCapturedVars(ast, sharedVars)
-	a := &analysis{
-		ctx:        ctx,
-		budget:     budget,
-		sites:      numberAllocSites(ast),
-		funcs:      collectFuncValues(ast),
-		sharedVars: sharedVars,
-		globals:    collectGlobals(ast),
-		inProgress: map[*funcInfo]bool{},
-		localCache: map[*js.BlockStmt]map[*js.Var]bool{},
-		restSites:  numberRestSites(ast),
-		results:    map[flowKey]Result{},
-	}
+	a := newAnalysis(ctx, ast, budget)
 	roots := a.discoverReachableRoots(ast)
 	eventVars := map[*js.Var]bool{}
 	for _, r := range roots {
@@ -111,6 +97,27 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	}
 	results, total, truncated := a.finalizeResults()
 	return results, total, truncated, nil
+}
+
+func newAnalysis(ctx context.Context, ast *js.AST, budget *resourceBudget) *analysis {
+	sharedVars := map[*js.Var]bool{}
+	for _, v := range ast.Declared {
+		sharedVars[canonicalVar(v)] = true
+	}
+	addCapturedVars(ast, sharedVars)
+	return &analysis{
+		ctx:        ctx,
+		budget:     budget,
+		sites:      numberAllocSites(ast),
+		funcs:      collectFuncValues(ast),
+		sharedVars: sharedVars,
+		globals:    collectGlobals(ast),
+		inProgress: map[*funcInfo]bool{},
+		localCache: map[*js.BlockStmt]map[*js.Var]bool{},
+		siteCache:  map[*js.BlockStmt][]int{},
+		restSites:  numberRestSites(ast),
+		results:    map[flowKey]Result{},
+	}
 }
 
 // analyzeReachable runs the top level once, then every reachable callback root to
@@ -175,6 +182,10 @@ func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 func (a *analysis) newState() *state {
 	st := newState()
 	st.work = &a.budget.work
+	if a.vars == nil {
+		a.vars = st.vars
+	}
+	st.vars = a.vars
 	return st
 }
 
