@@ -3,18 +3,59 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"maps"
 )
 
 // bpfEnforcement moves the kernel from one deny policy to the next. The
 // caller serializes apply.
 type bpfEnforcement struct {
 	installSafeUIDs func() error
-	installInfra    func(map[infraDest]bool) error
+	changeInfra     func(infraDest, bool) error
 	installPorts    func([]uint16) error
 	installPolicy   func(BPFEnforcementPolicy) error
 
-	enforcing bool // the kernel holds an enforce policy
-	active    bool // it also holds the ports and exemptions of that policy
+	policy PolicyMapPayload
+	infra  map[infraDest]bool
+	active bool // the kernel holds the policy with its ports and exemptions
+}
+
+func (e *bpfEnforcement) enforcing() bool { return e.policy.Enforce == 1 }
+
+func (e *bpfEnforcement) turnOff() error {
+	if err := e.installPolicy(BPFEnforcementPolicy{}); err != nil {
+		return err
+	}
+	e.policy = PolicyMapPayload{}
+	e.active = false
+	return nil
+}
+
+// The trie starts empty and has a single writer. Track each successful
+// change so a retry after a partial update starts from the actual contents.
+func (e *bpfEnforcement) installInfra(dests map[infraDest]bool) error {
+	if e.infra == nil {
+		e.infra = make(map[infraDest]bool)
+	}
+	// Free space before adding replacements to a full trie.
+	for dest := range e.infra {
+		if dests[dest] {
+			continue
+		}
+		if err := e.changeInfra(dest, false); err != nil {
+			return err
+		}
+		delete(e.infra, dest)
+	}
+	for dest := range dests {
+		if e.infra[dest] {
+			continue
+		}
+		if err := e.changeInfra(dest, true); err != nil {
+			return err
+		}
+		e.infra[dest] = true
+	}
+	return nil
 }
 
 // apply installs pol, or turns denial off when any part of it cannot be
@@ -23,17 +64,14 @@ func (e *bpfEnforcement) apply(pol BPFEnforcementPolicy) error {
 	var failed error
 	if pol.Enforce == 1 {
 		if failed = e.turnOn(pol); failed == nil {
-			e.enforcing, e.active = true, true
+			e.policy, e.active = policyMapPayload(pol), true
 			return nil
 		}
 	}
-	offErr := e.installPolicy(BPFEnforcementPolicy{})
-	if offErr == nil {
-		e.enforcing = false
-	}
+	offErr := e.turnOff()
 	// Without ports a policy the kernel would not give up denies nothing.
 	clearErr := e.installPorts(nil)
-	if offErr == nil || clearErr == nil {
+	if clearErr == nil {
 		e.active = false
 	}
 	return errors.Join(failed, wrapStep("turn policy off", offErr), wrapStep("clear protected ports", clearErr))
@@ -42,6 +80,14 @@ func (e *bpfEnforcement) apply(pol BPFEnforcementPolicy) error {
 // turnOn installs the policy last, so the kernel never denies before the
 // exemptions and ports it needs are in place.
 func (e *bpfEnforcement) turnOn(pol BPFEnforcementPolicy) error {
+	// The kernel sees map changes immediately. Never count or deny a relay
+	// mid-replacement, or deny a new port intended only for dry run.
+	enteringDryRun := e.policy.DryRun == 0 && pol.DryRun != 0
+	if e.enforcing() && (enteringDryRun || !maps.Equal(e.infra, pol.Infra)) {
+		if err := e.turnOff(); err != nil {
+			return wrapStep("pause policy", err)
+		}
+	}
 	if err := e.installSafeUIDs(); err != nil {
 		return wrapStep("safe UIDs", err)
 	}

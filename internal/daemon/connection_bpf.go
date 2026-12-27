@@ -79,7 +79,7 @@ func startConnectionBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *co
 
 	c.kernel = bpfEnforcement{
 		installSafeUIDs: c.refreshSafeUIDs,
-		installInfra:    func(dests map[infraDest]bool) error { return installInfraDests(objs.InfraDests, dests) },
+		changeInfra:     func(dest infraDest, present bool) error { return changeInfraDest(objs.InfraDests, dest, present) },
 		installPorts:    func(ports []uint16) error { return installProtectedPorts(objs.ProtectedPorts, ports) },
 		installPolicy:   func(pol BPFEnforcementPolicy) error { return installBPFEnforcementPolicy(objs.Policy, pol) },
 	}
@@ -135,12 +135,12 @@ func (c *connectionBPF) reconcileEnforcement() {
 	c.stopUIDRefresher()
 
 	if err := c.kernel.apply(BuildBPFEnforcementPolicy(activeConnectionCfg(c.cfg))); err != nil {
-		csmlog.Error("bpf enforcement policy install failed", "err", err, "kernel_enforcing", c.kernel.enforcing)
+		csmlog.Error("bpf enforcement policy install failed", "err", err, "kernel_enforcing", c.kernel.enforcing())
 	}
 	c.enforced.Store(c.kernel.active)
 
 	// The refresher exempts newly added system and MTA users.
-	if c.kernel.enforcing {
+	if c.kernel.enforcing() {
 		c.uidRefresher = NewUIDRefresher(UIDRefresherConfig{
 			Interval: 5 * time.Minute,
 			Refresh: func() error {
