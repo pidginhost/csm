@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -151,28 +152,59 @@ func extractClientIP(r *http.Request) string {
 	return clientIPKey(r.RemoteAddr)
 }
 
-// readUIAuditLog returns the last N audit entries, newest first (all when
-// limit is 0). It reads the log from the end, so asking for the newest few
-// does not parse up to maxUIAuditSize of older entries.
-func readUIAuditLog(statePath string, limit int) []UIAuditEntry {
+// loadUIAuditLog returns the last N audit entries, newest first (all when
+// limit is 0), going on into the rotated file when the current one has fewer.
+// It reads each file from the end, so asking for the newest few does not
+// parse up to maxUIAuditSize of older entries. On an error it returns the
+// entries it could read with it; a missing file is not an error.
+func loadUIAuditLog(statePath string, limit int) ([]UIAuditEntry, error) {
 	path := filepath.Join(statePath, uiAuditFile)
-	// #nosec G304 -- filepath.Join under operator-configured statePath.
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
+	var files []*os.File
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
+	// A rotation between the two opens would give the same file twice.
+	uiAuditMu.Lock()
+	var openErr error
+	for _, name := range []string{path, path + ".1"} {
+		// #nosec G304 -- filepath.Join under operator-configured statePath.
+		f, err := os.Open(name)
+		if err == nil {
+			files = append(files, f)
+		} else if !os.IsNotExist(err) {
+			openErr = errors.Join(openErr, err)
+		}
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil
+	uiAuditMu.Unlock()
+
+	var entries []UIAuditEntry
+	for _, f := range files {
+		if limit > 0 && len(entries) >= limit {
+			break
+		}
+		info, err := f.Stat()
+		if err != nil {
+			return entries, errors.Join(openErr, err)
+		}
+		left := 0
+		if limit > 0 {
+			left = limit - len(entries)
+		}
+		older, err := tailAuditEntries(f, info.Size(), left)
+		entries = append(entries, older...)
+		if err != nil {
+			return entries, errors.Join(openErr, err)
+		}
 	}
-	return tailAuditEntries(f, info.Size(), limit)
+	return entries, openErr
 }
 
 // tailAuditEntries parses the audit lines in r[0:size] newest first and stops
 // once limit entries are found (0 means all). Lines that are blank or not an
 // entry are skipped; one line may be as long as the log (bulk undo targets).
-func tailAuditEntries(r io.ReaderAt, size int64, limit int) []UIAuditEntry {
+func tailAuditEntries(r io.ReaderAt, size int64, limit int) ([]UIAuditEntry, error) {
 	var out []UIAuditEntry
 	done := func(line []byte) bool {
 		line = bytes.TrimRight(line, "\r")
@@ -199,7 +231,7 @@ func tailAuditEntries(r io.ReaderAt, size int64, limit int) []UIAuditEntry {
 		start := max(end-n, 0)
 		data := make([]byte, end-start, end-start+int64(len(head)))
 		if _, err := r.ReadAt(data, start); err != nil && err != io.EOF {
-			return out
+			return out, err
 		}
 		data = append(data, head...)
 		for {
@@ -208,7 +240,7 @@ func tailAuditEntries(r io.ReaderAt, size int64, limit int) []UIAuditEntry {
 				break
 			}
 			if done(data[i+1:]) {
-				return out
+				return out, nil
 			}
 			data = data[:i]
 		}
@@ -216,7 +248,7 @@ func tailAuditEntries(r io.ReaderAt, size int64, limit int) []UIAuditEntry {
 		end = start
 	}
 	done(head)
-	return out
+	return out, nil
 }
 
 // searchAuditEntries returns audit entries whose target or details contain the search string.
@@ -228,7 +260,10 @@ func (s *Server) searchAuditEntries(search string, limit int) []UIAuditEntry {
 	if readLimit > 5000 {
 		readLimit = 5000
 	}
-	all := readUIAuditLog(s.cfg.StatePath, readLimit)
+	all, err := loadUIAuditLog(s.cfg.StatePath, readLimit)
+	if err != nil {
+		log.Printf("webui: audit log not read in full: %v", err)
+	}
 	searchLower := strings.ToLower(search)
 	var matched []UIAuditEntry
 	for _, e := range all {
@@ -256,7 +291,11 @@ const uiAuditPageLimit = 200
 // GET /api/v1/audit - return the newest UI audit log entries
 func (s *Server) apiUIAudit(w http.ResponseWriter, r *http.Request) {
 	// One entry past the limit tells whether older entries were left out.
-	entries := readUIAuditLog(s.cfg.StatePath, uiAuditPageLimit+1)
+	entries, err := loadUIAuditLog(s.cfg.StatePath, uiAuditPageLimit+1)
+	if err != nil {
+		writeJSONError(w, "Could not read the audit log: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	truncated := len(entries) > uiAuditPageLimit
 	if truncated {
 		entries = entries[:uiAuditPageLimit]

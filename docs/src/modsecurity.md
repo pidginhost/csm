@@ -322,7 +322,7 @@ GET  /api/v1/modsec/stats            WAF statistics
 GET  /api/v1/modsec/blocks           Blocked request log
 GET  /api/v1/modsec/events           WAF event details
 GET  /api/v1/modsec/rules            Loaded rules list
-POST /api/v1/modsec/rules/apply      Apply the set of disabled rules and reload
+POST /api/v1/modsec/rules/apply      Disable or enable rules and reload
 GET  /api/v1/modsec/rules/escalation Rule IDs excluded from firewall escalation
 POST /api/v1/modsec/rules/escalation Exclude one rule from escalation or turn it back on
 ```

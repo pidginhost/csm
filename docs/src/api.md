@@ -292,7 +292,7 @@ GET  /api/v1/db-object-backup-preview Preview captured CREATE SQL (?key=)
 GET  /api/v1/blocked-ips         Blocked IPs with reason and expiry
 GET  /api/v1/accounts            Accounts a server-wide scan covers
 GET  /api/v1/account             Per-account findings, quarantine, history (?name=)
-GET  /api/v1/audit               Newest 200 UI audit log entries; truncated marks older ones. Each entry names the credential that acted (actor) and whether it came as an API token or a browser login (via)
+GET  /api/v1/audit               Newest 200 UI audit log entries, also across a log rotation; truncated marks older ones. Each entry names the credential that acted (actor) and whether it came as an API token or a browser login (via)
 GET  /api/v1/export              Export state (suppressions, whitelist)
 GET  /api/v1/incident            Incident timeline (?ip=&account=&hours=)
 GET  /api/v1/performance         Performance metrics snapshot (admin scope)
@@ -1784,7 +1784,7 @@ GET  /api/v1/modsec/stats              WAF statistics (read scope). Accepts ?win
 GET  /api/v1/modsec/blocks             Request matches and denies grouped by IP and rule, with resolved source country (read scope). Accepts ?window=1h|6h|24h, ?severity=warning|high|critical.
 GET  /api/v1/modsec/events             WAF event details with resolved source country (read scope). Accepts ?window=1h|6h|24h, ?severity=warning|high|critical.
 GET  /api/v1/modsec/rules              Loaded rules list
-POST /api/v1/modsec/rules/apply        Apply the set of disabled rules and reload
+POST /api/v1/modsec/rules/apply        Disable or enable rules and reload
 GET  /api/v1/modsec/rules/escalation   Rule IDs excluded from firewall escalation, sorted
 POST /api/v1/modsec/rules/escalation   Exclude one rule from escalation or turn it back on
 ```
@@ -1792,6 +1792,8 @@ POST /api/v1/modsec/rules/escalation   Exclude one rule from escalation or turn 
 In the stats response, `total` counts request matches and denies. Escalations count separately under `escalated`. An address with only an escalation still counts toward `unique_ips`, and its blocks row has `denied: false`. When the history scan reaches its cap, `truncated: true` marks the summary as partial. The MCP stats tool returns the same fields.
 
 `POST /api/v1/modsec/rules/escalation` takes `{"rule_id": 9900112, "escalate": false}`. The rule ID must be a CSM rule (9900000-9900999). `escalate: false` adds the exclusion and `escalate: true` removes it. Other excluded rules are left as they are.
+
+`POST /api/v1/modsec/rules/apply` takes `{"disable": [9900112], "enable": [9900113]}` and changes only the rules it names. Either list may be left out. `{"disabled": [...]}` replaces the whole list instead: every installed rule it does not name is enabled. One request cannot use both forms.
 
 The rules list answers `configured: false` when it has nothing to manage. `missing` names the settings to add, or `reason` says why the CSM rules are not installed.
 
@@ -1807,6 +1809,8 @@ POST   /api/v1/rules/reload      Reload signature rules from disk
 POST   /api/v1/suppressions      Add a suppression rule
 DELETE /api/v1/suppressions      Delete a suppression rule by id
 ```
+
+When the stored rules cannot be read, `GET /api/v1/suppressions` and `GET /api/v1/export` return 500 with the reason. Finding lists then show suppressed findings too.
 
 `POST /api/v1/suppressions` takes `{"check", "path_pattern", "reason"}`.
 
@@ -2065,9 +2069,11 @@ POST /api/v1/settings/firewall/revert           Revert tentative firewall change
 
 Sections map to top-level config keys: `alerts`, `auto_response`, `challenge`, `reputation`, `performance`, `infra_ips`, `sentry`, etc.
 
-A write persists to `csm.yaml`, re-records the integrity hash, and hot-reloads where possible. Restart-required changes are queued for `/api/v1/settings/restart`. Invalid field values return 422 and do not touch disk.
+A write persists to `csm.yaml`, re-records the integrity hash, and hot-reloads where possible. Restart-required changes are queued for `/api/v1/settings/restart`. Invalid field values return 422 and do not touch disk. That includes an integer outside the `min` and `max` the schema shows for its field. The limits apply to the values a request sends, not to values already in `csm.yaml`.
 
-Section writes, the firewall tentative apply and `/api/v1/verified-bots/apply` need the `etag` of the matching GET in an `If-Match` header. If `csm.yaml` changed since that GET, including by hand, the write returns 412. Read the current values and send the change again.
+Section writes, the firewall tentative apply and `/api/v1/verified-bots/apply` need the `etag` of the matching GET in an `If-Match` header. If `csm.yaml` changed since that GET, including by hand, the write returns 412. Read the current values and send the change again. When files in `conf.d` changed since the configuration was signed, the 412 has `"code": "confd_changed"`. Review those files and run `csm rehash` first.
+
+`warnings` lists saved changes that have no effect because a `conf.d` drop-in sets the same value or adds the entry a list lost. `applied` is empty when no running value changed.
 
 ### Fields the API refuses to change
 
@@ -2169,7 +2175,7 @@ A non-empty response of `GET /api/v1/undo/pending` has this shape:
 }
 ```
 
-`POST /api/v1/undo/run` returns `{ok, action, inverse, count}` on success. It returns `410 Gone` when the entry is missing, already consumed, or past its 30-second TTL.
+`POST /api/v1/undo/run` returns `{ok, action, inverse, count, warnings}`. `warnings` names each address that was not put back, with the reason, and `count` leaves it out. When the firewall refuses every address, the reply is HTTP 500 with the reasons in `error`. It returns `410 Gone` when the entry is missing, already consumed, or past its 30-second TTL.
 
 The recognized inverse action keys are `threat_bulk_unblock`, `threat_bulk_block`, `threat_bulk_unwhitelist`, `threat_bulk_whitelist`, `firewall_bulk_reblock` and `finding_undismiss`. Other bulk actions, such as quarantine delete and generic fix, return no undo token because they have no clean inverse.
 

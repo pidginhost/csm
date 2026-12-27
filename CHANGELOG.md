@@ -46,6 +46,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports a site PHP configuration file that switches off the `open_basedir` restriction with a word such as `none`.
 - CSM's ModSecurity rules for vulnerable WordPress plugins and scanner probes now recognise more spellings of the same address and more SQL injection.
 - CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
+- Saving one setting in the Web UI no longer turns off dry run, signed callback replies, the YARA sandbox or vulnerability data when csm.yaml leaves them out.
+- A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
 
 ### Changed
 
@@ -238,6 +240,21 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Panel, webmail, website and ModSecurity requests that come from the server itself, also over IPv6, no longer raise attack alerts.
 - `csm harden --copy-fail-seccomp` now fails when systemctl does not finish in time, and names the services you still have to restart.
 - When CSM cannot read a WordPress option it was going to clean, it now reports that a malicious script may still be in it.
+- Undoing a bulk whitelist now restores earlier firewall blocks and keeps older allow rules and whitelist entries.
+- Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
+- Applying ModSecurity rule changes no longer turns other rules on or off that were changed from another page or by another admin.
+- The Settings page now refuses numbers outside a field's limits and names the field. Clearing a field that has a default no longer fails.
+- Settings now warns when a drop-in file keeps a saved change from taking effect, instead of reporting it as applied.
+- The Rules page and the state export now report suppression rules that cannot be read, instead of showing none.
+- Settings and Verified Bots keep your edits when a save is refused because the configuration changed, and say what to do next.
+- The Audit Log export now holds every loaded entry that matches the filters, not only the page you are on.
+- The Audit Log page, search and incident timeline keep showing older actions after the log rotates, and the page reports a log it cannot read.
+- The firewall IP lookup always shows the address you asked for last, so its buttons act on that address.
+- The dashboard trend chart always shows the period you picked last, also when an older request answers later.
+- The Saved views menu says when your views could not be loaded and offers Retry, instead of saying there are none.
+- The Performance page shows the current account names for PHP load after accounts are added or removed.
+- The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
+- A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 
 ## [4.24.0] - 2026-12-26
 

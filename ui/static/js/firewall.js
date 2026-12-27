@@ -682,12 +682,16 @@ function loadLookup(ip) {
 // conflicting IDs.
 function renderIPDetails(ip, targetEl) {
     if (!targetEl) return;
+    // Only the newest lookup may draw: the buttons act on the address shown.
+    var seq = targetEl._ipDetailsSeq = (targetEl._ipDetailsSeq || 0) + 1;
+    function current() { return targetEl._ipDetailsSeq === seq; }
     targetEl.innerHTML = '<div class="text-muted"><span class="spinner-border spinner-border-sm me-2"></span>Checking firewall and GeoIP status</div>';
 
     Promise.all([
         CSM.get('/api/v1/firewall/check?ip=' + encodeURIComponent(ip), {silent: true}),
         CSM.get('/api/v1/geoip?ip=' + encodeURIComponent(ip), { allowNonOK: true, silent: true }).catch(function() { return {}; })
     ]).then(function(results) {
+        if (!current()) return;
         // A failed check rejects and lands in the catch below.
         var data = results[0] || {};
         var geo = results[1] || {};
@@ -728,7 +732,7 @@ function renderIPDetails(ip, targetEl) {
 
         // Scope all action-button bindings to targetEl so inline expansion
         // rows and the top-of-page Lookup panel don't stomp on each other.
-        function rerender() { renderIPDetails(ip, targetEl); }
+        function rerender() { if (current()) renderIPDetails(ip, targetEl); }
         var unbanBtn = targetEl.querySelector('.lookup-unban-btn');
         if (unbanBtn) {
             unbanBtn.addEventListener('click', function() { unbanEverywhere(this.getAttribute('data-ip')); });
@@ -750,6 +754,7 @@ function renderIPDetails(ip, targetEl) {
             whitelistBtn.addEventListener('click', function() { whitelistIP(ip, 'permanent', rerender); });
         }
     }).catch(function(err) {
+        if (!current()) return;
         CSM.loadError(targetEl, function() { renderIPDetails(ip, targetEl); }, { title: 'Failed to inspect ' + ip, error: err });
     });
 }

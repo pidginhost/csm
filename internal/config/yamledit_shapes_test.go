@@ -48,6 +48,25 @@ func TestYAMLEditCreatesMissingSections(t *testing.T) {
 	})
 }
 
+// An inline map takes new keys at its end; the operator's bytes stay.
+func TestYAMLEditAddsKeysToAnInlineMap(t *testing.T) {
+	b, c := set(2, "a", "b"), set("p, q", "a", "c")
+	runYAMLEditCases(t, []yamlEditCase{
+		{"one key", "a: {k: 1}\nx: 1\n", []YAMLChange{b}, "a: {k: 1, b: 2}\nx: 1\n"},
+		{"empty value", "a: {k: \"\"} # note\n", []YAMLChange{b, c}, "a: {k: \"\", b: 2, c: 'p, q'} # note\n"},
+		{"spaces", "a: { k: one two }\n", []YAMLChange{b}, "a: { k: one two, b: 2 }\n"},
+		{"trailing comma", "a: {k: 1,}\n", []YAMLChange{b}, "a: {k: 1, b: 2,}\n"},
+		{"several lines", "a: {\n  k: [1, 2], # note }\n  m: 'it''s' # last\n}\nx: 1\n", []YAMLChange{b}, "a: {\n  k: [1, 2], # note }\n  m: 'it''s', b: 2 # last\n}\nx: 1\n"},
+		{"unindented lines", "a: {\nk: one\ntwo\n}\nx: 1\n", []YAMLChange{b}, "a: {\nk: one\ntwo, b: 2\n}\nx: 1\n"},
+		{"beside an edit of its last value", "a: {k: 1}\n", []YAMLChange{set(5, "a", "k"), b}, "a: {k: 5, b: 2}\n"},
+		{"section and list", "a: {k: 1}\n", []YAMLChange{set([]string{"p", "q"}, "a", "s", "l"), set(true, "a", "s", "up")}, "a: {k: 1, s: {l: [p, q], up: true}}\n"},
+		{"nested", "a: {k: {m: 1}}\n", []YAMLChange{set(3, "a", "k", "z"), b}, "a: {k: {m: 1, z: 3}, b: 2}\n"},
+		{"text of several lines", "a: {k: 1}\n", []YAMLChange{set("p\nq", "a", "b")}, "a: {k: 1, b: \"p\\nq\"}\n"},
+		{"alias", "v: &v 1\na: {k: *v}\n", []YAMLChange{b}, "v: &v 1\na: {k: *v, b: 2}\n"},
+		{"whole document", "{x: 1}\n", []YAMLChange{b}, "{x: 1, a: {b: 2}}\n"},
+	})
+}
+
 func TestYAMLEditKeepsTheLineComment(t *testing.T) {
 	runYAMLEditCases(t, []yamlEditCase{
 		{"scalar", "t:\n  warn: 500  # raised after incident\n  x: 1\n", []YAMLChange{set(600, "t", "warn")}, "t:\n  warn: 600  # raised after incident\n  x: 1\n"},
@@ -102,7 +121,6 @@ func TestYAMLEditRefusesAnEditThatChangesOtherSettings(t *testing.T) {
 		in     string
 		change YAMLChange
 	}{
-		"key missing from an inline map": {"a: {k: 1}\nx: 1\n", set(2, "a", "b")},
 		"scalar where a section belongs": {"a: 1\nx: 1\n", set(2, "a", "b")},
 		"list where a section belongs":   {"a:\n  - 1\nx: 1\n", set(2, "a", "b")},
 		"value other keys refer to":      {"a: &v 1\nx: *v\n", set(2, "a")},

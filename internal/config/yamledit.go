@@ -539,6 +539,23 @@ func keepListItems(old, updated *yaml.Node) {
 // buildInsertEdit computes the splice for adding the keys of block to the end
 // of a mapping.
 func buildInsertEdit(data []byte, li lineIndex, parent, block *yaml.Node) (edit, error) {
+	if parent.Style&yaml.FlowStyle != 0 {
+		// Indentation means nothing inside an inline map, hence -1.
+		end, err := yamlValueEnd(data, li, parent.Content[len(parent.Content)-1], -1, true)
+		if err != nil {
+			return edit{}, err
+		}
+		keys := *block
+		keys.Style |= yaml.FlowStyle
+		rendered, inline, err := renderInline(&keys)
+		if err != nil {
+			return edit{}, err
+		}
+		if !inline {
+			return edit{}, errors.New("the value does not fit in an inline map")
+		}
+		return edit{start: end, end: end, replacement: ", " + rendered[1:len(rendered)-1]}, nil
+	}
 	end, err := yamlValueEnd(data, li, parent, 0, false)
 	if err != nil {
 		return edit{}, err

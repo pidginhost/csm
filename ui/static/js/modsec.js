@@ -475,8 +475,7 @@
                 if (b) openBlockDetail(b);
             }
         });
-        // The apply endpoint replaces the whole override file, so preserve
-        // existing disabled rules and add the selected CSM rule IDs.
+        // "disable" adds the selected rules and leaves every other rule alone.
         var modsecBulkBtn = document.getElementById('modsec-bulk-disable');
         if (modsecBulkBtn) {
             if (!_modsecBulk) {
@@ -498,22 +497,7 @@
                     if (rules.length === 0) return;
                     CSM.confirm('Disable ' + rules.length + ' ModSecurity rule(s)?\n\nThis writes the override and reloads ModSecurity.', { danger: true, okLabel: 'Disable' }).then(function() {
                         modsecBulkBtn.disabled = true;
-                        CSM.get('/api/v1/modsec/rules', { silent: true })
-                            .then(function(data) {
-                                if (!data.configured) {
-                                    throw new Error('ModSecurity rule management is not configured');
-                                }
-                                var disabledSet = Object.create(null);
-                                data.items.forEach(function(rule) {
-                                    var id = modsecRuleID(rule.id);
-                                    if (id !== null && rule.enabled === false) disabledSet[id] = true;
-                                });
-                                rules.forEach(function(id) { disabledSet[id] = true; });
-                                var disabled = Object.keys(disabledSet)
-                                    .map(function(k) { return Number.parseInt(k, 10); })
-                                    .sort(function(a, b) { return a - b; });
-                                return CSM.post('/api/v1/modsec/rules/apply', { disabled: disabled });
-                            })
+                        CSM.post('/api/v1/modsec/rules/apply', { disable: rules })
                             .then(function(data) {
                                 if (!data.ok) {
                                     var msg = 'Apply failed: ' + (data.error || 'unknown');

@@ -73,7 +73,7 @@ func FuzzPHPWorkerCount(f *testing.F) {
 		write("11", "cmdline", "php-fpm: pool other")
 		write("11", "status", fmt.Sprintf(status, name, 4000000002))
 		write("12", "cmdline", "lsphp") // It ended before its status was read.
-		counts := countPHPWorkers(root)
+		counts := countPHPWorkers(root, "/etc/passwd")
 		own := counts["4000000001"]
 		if own > 1 || counts["4000000002"] != 1 || counts["unknown"] != 1 || len(counts) != 2+own {
 			t.Fatalf("workers %v", counts)

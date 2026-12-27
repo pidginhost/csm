@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -79,6 +80,8 @@ type Store struct {
 	// suppressMu makes each change to the suppression rules one
 	// read-modify-write, so concurrent edits do not overwrite each other.
 	suppressMu sync.Mutex
+	// suppressReadErr is the read failure LoadSuppressions logged last.
+	suppressReadErr atomic.Pointer[string]
 }
 
 type Entry struct {
@@ -1912,10 +1915,19 @@ type SuppressionRule struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// LoadSuppressions reads suppression rules from disk.
+// LoadSuppressions reads suppression rules from disk to filter findings.
+// Unreadable rules filter nothing; each new failure is logged once.
 func (s *Store) LoadSuppressions() []SuppressionRule {
-	rules, _ := s.LoadSuppressionsChecked()
-	return rules
+	rules, err := s.LoadSuppressionsChecked()
+	if err == nil {
+		s.suppressReadErr.Store(nil)
+		return rules
+	}
+	msg := err.Error()
+	if last := s.suppressReadErr.Swap(&msg); last == nil || *last != msg {
+		fmt.Fprintf(os.Stderr, "state: cannot read suppressions.json, showing suppressed findings: %v\n", err)
+	}
+	return nil
 }
 
 // LoadSuppressionsChecked distinguishes an absent rule set from an unreadable

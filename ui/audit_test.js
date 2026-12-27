@@ -34,3 +34,30 @@ test('the audit time tooltip uses the date preference', async () => {
     assert.equal(span.getAttribute('title'), page.window.CSM.fmtDate(ENTRY.timestamp));
     assert.notEqual(span.getAttribute('title'), ENTRY.timestamp);
 });
+
+test('the export holds every entry that matches the filters, on all pages', async () => {
+    const list = Array.from({ length: 60 }, (_, i) => Object.assign({}, ENTRY, {
+        target: '203.0.113.' + i, action: i < 40 ? 'block_ip' : 'dismiss'
+    }));
+    const page = await auditPage(list);
+    let rows;
+    page.window.CSM.exportTable = r => { rows = r; };
+    const link = page.document.querySelector('[data-export]');
+    link.click();
+    assert.equal(rows.length, 60);
+    assert.equal(rows[0].time, ENTRY.timestamp);
+    const filter = page.document.getElementById('audit-action-filter');
+    filter.value = 'block_ip';
+    filter.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+    link.click();
+    assert.deepEqual([...new Set(rows.map(r => r.action))], ['block_ip']);
+    assert.equal(rows.length, 40);
+});
+
+test('the export of an empty audit log has no rows', async () => {
+    const page = await auditPage([]);
+    let rows;
+    page.window.CSM.exportTable = r => { rows = r; };
+    page.document.querySelector('[data-export]').click();
+    assert.equal(rows.length, 0);
+});
