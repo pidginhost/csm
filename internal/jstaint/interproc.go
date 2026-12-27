@@ -218,7 +218,7 @@ func (s *funcLevelScanner) scanClassDefinition(class *js.ClassDecl) {
 
 // registerAssignment records a callback assigned to an event on-property.
 func (s *funcLevelScanner) registerAssignment(e *js.BinaryExpr) {
-	name, _, ok := memberAccess(e.X)
+	name, ok := assignedPropName(e.X)
 	if !ok {
 		return
 	}

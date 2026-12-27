@@ -171,12 +171,12 @@ func (a *analysis) handleAssign(be *js.BinaryExpr, st *state) value {
 	if isLogicalAssignOp(be.Op) {
 		return a.handleLogicalAssign(be, target, st)
 	}
-	switch t := target.(type) {
-	case *js.Var:
-		cv := canonicalVar(t)
+	if cv := a.namedVar(target, st); cv != nil {
 		old := st.env[cv]
 		rhs := a.evalExpr(be.Y, st)
 		return a.assignVar(st, cv, old, rhs, be.Op)
+	}
+	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
 		return a.assignMember(be, target, st)
 	default:
@@ -234,30 +234,27 @@ func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) v
 // handleLogicalAssign models &&=, ||=, and ??=, whose right side and write are
 // only reached on the short-circuit path, so both are merged as may-state.
 func (a *analysis) handleLogicalAssign(be *js.BinaryExpr, target js.IExpr, st *state) value {
-	switch t := target.(type) {
-	case *js.Var:
-		cv := canonicalVar(t)
+	if cv := a.namedVar(target, st); cv != nil {
 		skipped := st.clone()
 		taken := st.clone()
 		rhs := a.evalExpr(be.Y, taken)
 		a.assignVar(taken, cv, taken.env[cv], rhs, js.EqToken)
 		st.replaceWith(mergeState(skipped, taken))
 		return st.env[cv]
-	default:
-		recv, key := a.evalMemberTarget(target, st)
-		st.setCapture(be, recv)
-		skipped := st.clone()
-		taken := st.clone()
-		rhs := a.evalExpr(be.Y, taken)
-		takenRecv := taken.captures[be]
-		resultRecv := mergeValue(skipped.captures[be], takenRecv)
-		taken.delCapture(be)
-		skipped.delCapture(be)
-		a.resourceSrcSink(takenRecv, key, rhs, be, taken)
-		a.writeField(taken, takenRecv, key, rhs)
-		st.replaceWith(mergeState(skipped, taken))
-		return a.readField(st, resultRecv, key)
 	}
+	recv, key := a.evalMemberTarget(target, st)
+	st.setCapture(be, recv)
+	skipped := st.clone()
+	taken := st.clone()
+	rhs := a.evalExpr(be.Y, taken)
+	takenRecv := taken.captures[be]
+	resultRecv := mergeValue(skipped.captures[be], takenRecv)
+	taken.delCapture(be)
+	skipped.delCapture(be)
+	a.resourceSrcSink(takenRecv, key, rhs, be, taken)
+	a.writeField(taken, takenRecv, key, rhs)
+	st.replaceWith(mergeState(skipped, taken))
+	return a.readField(st, resultRecv, key)
 }
 
 // evalMemberTarget evaluates the receiver and key of a member assignment target
@@ -382,8 +379,8 @@ func (a *analysis) applyIterationBinding(init js.IExpr, elem value, st *state) {
 		}
 		return
 	}
-	if v, ok := ungroupExpr(init).(*js.Var); ok {
-		a.bindVar(st, canonicalVar(v), elem)
+	if cv := a.namedVar(init, st); cv != nil {
+		a.bindVar(st, cv, elem)
 		return
 	}
 	target := ungroupExpr(init)
@@ -537,6 +534,9 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		if occ, ok := a.sources[expr]; ok {
 			return a.srcValue(occ.id)
 		}
+		if cv := a.namedVar(expr, st); cv != nil {
+			return st.env[cv]
+		}
 		base := a.evalExpr(x.X, st)
 		name, ok := staticStringOrIdent(ungroupExpr(x.Y))
 		if !ok {
@@ -546,6 +546,9 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 	case *js.IndexExpr:
 		if occ, ok := a.sources[expr]; ok {
 			return a.srcValue(occ.id)
+		}
+		if cv := a.namedVar(expr, st); cv != nil {
+			return st.env[cv]
 		}
 		base := a.evalExpr(x.X, st)
 		st.setCapture(x, base)
@@ -647,6 +650,13 @@ func (a *analysis) evalUnary(x *js.UnaryExpr, st *state) value {
 
 func (a *analysis) evalDelete(target js.IExpr, st *state) {
 	target = ungroupExpr(target)
+	if cv := a.namedVar(target, st); cv != nil {
+		// A declared variable cannot be deleted.
+		if cv.Decl == js.NoDecl {
+			st.delEnv(cv)
+		}
+		return
+	}
 	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
 		if optionalChainMaySkip(target) {
@@ -666,11 +676,10 @@ func (a *analysis) evalDelete(target js.IExpr, st *state) {
 
 func (a *analysis) evalUpdate(target js.IExpr, op js.TokenType, st *state) value {
 	target = ungroupExpr(target)
-	switch t := target.(type) {
-	case *js.Var:
-		cv := canonicalVar(t)
-		old := st.env[cv]
-		return a.assignVar(st, cv, old, value{}, op)
+	if cv := a.namedVar(target, st); cv != nil {
+		return a.assignVar(st, cv, st.env[cv], value{}, op)
+	}
+	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
 		recv, key := a.evalMemberTarget(target, st)
 		old := a.readField(st, recv, key)

@@ -293,3 +293,44 @@ func globalName(v *js.Var) (string, bool) {
 	}
 	return string(c.Name()), true
 }
+
+// collectGlobals maps each property of the global object that the file names as a
+// variable: undeclared names, and file-scope var and function declarations. A
+// file-scope let, const or class is not a property of the global object.
+func collectGlobals(ast *js.AST) map[string]*js.Var {
+	globals := map[string]*js.Var{}
+	for _, vars := range []js.VarArray{ast.Undeclared, ast.Declared} {
+		for _, v := range vars {
+			cv := canonicalVar(v)
+			switch cv.Decl {
+			case js.NoDecl, js.VariableDecl, js.FunctionDecl:
+				globals[string(cv.Name())] = cv
+			}
+		}
+	}
+	return globals
+}
+
+// namedVar returns the variable expr names: an identifier, or a property of the
+// global object, which is the global variable of the same name. It returns nil
+// for any other expression.
+func (a *analysis) namedVar(expr js.IExpr, st *state) *js.Var {
+	expr = ungroupExpr(expr)
+	if v, ok := expr.(*js.Var); ok {
+		return canonicalVar(v)
+	}
+	name, base, ok := memberAccess(expr)
+	if !ok || !isGlobalObject(base) {
+		return nil
+	}
+	// A script can store its own object under a name such as self.
+	if own := st.env[canonicalVar(ungroupExpr(base).(*js.Var))]; len(own.allocs) != 0 {
+		return nil
+	}
+	cv, ok := a.globals[name]
+	if !ok {
+		cv = &js.Var{Data: []byte(name), Decl: js.NoDecl}
+		a.globals[name] = cv
+	}
+	return cv
+}

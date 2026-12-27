@@ -53,6 +53,7 @@ type analysis struct {
 	sites       map[js.INode]int
 	funcs       map[*js.Var][]*funcInfo
 	sharedVars  map[*js.Var]bool
+	globals     map[string]*js.Var
 	inProgress  map[*funcInfo]bool
 	localCache  map[*js.BlockStmt]map[*js.Var]bool
 	restSites   map[js.IBinding]int
@@ -89,6 +90,7 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 		sites:      numberAllocSites(ast),
 		funcs:      collectFuncValues(ast),
 		sharedVars: sharedVars,
+		globals:    collectGlobals(ast),
 		inProgress: map[*funcInfo]bool{},
 		localCache: map[*js.BlockStmt]map[*js.Var]bool{},
 		restSites:  numberRestSites(ast),

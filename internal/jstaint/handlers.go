@@ -77,11 +77,21 @@ func (v *handlerVisitor) emit(expr js.IExpr) {
 	}
 }
 
-// isKeyHandlerProperty reports whether target is a member access naming a DOM
-// keyboard on* property, in either dot or static-bracket form.
+// isKeyHandlerProperty reports whether target names a DOM keyboard on* property.
 func isKeyHandlerProperty(target js.IExpr) bool {
-	name, _, ok := memberAccess(target)
+	name, ok := assignedPropName(target)
 	return ok && isDOMHandlerProp(name)
+}
+
+// assignedPropName returns the property an assignment writes: a member access in
+// dot or static-bracket form, or an undeclared name, which is a property of the
+// global object.
+func assignedPropName(target js.IExpr) (string, bool) {
+	if v, ok := ungroupExpr(target).(*js.Var); ok {
+		return globalName(v)
+	}
+	name, _, ok := memberAccess(target)
+	return name, ok
 }
 
 // DOM on* properties are lowercase; the DOM does not fire a camelCase
