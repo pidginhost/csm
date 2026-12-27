@@ -2,6 +2,7 @@ package phptaint
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
 )
@@ -19,14 +20,23 @@ type outputBuffers map[ast.Vertex][]bufferEvent
 
 func (p *filePaths) indexBuffers(all *scopeFacts) outputBuffers {
 	var nodes []ast.Vertex
+	var reads bool
 	for _, call := range all.callNodes {
 		name := calleeName(call.Function)
+		reads = reads || bufferReads[name]
 		if bufferReads[name] || name == "readfile" {
 			nodes = append(nodes, call)
 		}
 	}
-	if len(nodes) == 0 {
+	if !reads {
 		return nil
+	}
+	if all.calls["var_export"] {
+		for _, call := range all.callNodes {
+			if calleeName(call.Function) == "var_export" && !p.returnsExport(call.Args) {
+				nodes = append(nodes, call)
+			}
+		}
 	}
 	for _, n := range all.discarded {
 		if call, ok := n.(*ast.ExprFunctionCall); ok && calleeName(p.calls.resolve(call).Function) == "curl_exec" {
@@ -43,7 +53,50 @@ func (p *filePaths) indexBuffers(all *scopeFacts) outputBuffers {
 	for _, events := range buffers {
 		slices.SortFunc(events, func(a, b bufferEvent) int { return a.span.end - b.span.end })
 	}
+	if all.calls["var_export"] {
+		p.indexPrintedExports(all, buffers)
+	}
 	return buffers
+}
+
+type bufferPrint struct{ target, previous string }
+
+// Give each print its own version of the buffer. A later print includes
+// earlier bytes but cannot contribute to an earlier read.
+func (p *filePaths) indexPrintedExports(all *scopeFacts, buffers outputBuffers) {
+	saved := &all.saved
+	saved.prints = map[ast.Vertex]bufferPrint{}
+	if saved.reads == nil {
+		saved.reads = map[ast.Vertex]string{}
+	}
+	for _, events := range buffers {
+		var current string
+		for _, event := range events {
+			call := p.calls.functions[event.span]
+			if event.name == "var_export" {
+				next := "var_export()" + strconv.Itoa(event.span.start)
+				saved.prints[call] = bufferPrint{next, current}
+				current = next
+			} else if current != "" && bufferReads[event.name] {
+				saved.reads[call] = current
+			}
+		}
+	}
+	p.calls.saved = *saved
+	all.indexExportSites()
+}
+
+// Only the next buffer contains the previous output. It does not flow
+// through the next var_export call's argument or return value.
+func (f *scopeFacts) bufferLinks(assignments []taintAssignment) []taintAssignment {
+	for _, w := range f.exportWrites {
+		if w.previous != "" {
+			assignments = append(assignments, taintAssignment{
+				target: w.target, origins: []taintOrigin{{variable: w.previous, assignment: -1}},
+			})
+		}
+	}
+	return assignments
 }
 
 // Keep the source order when spending the path resolver's shared budget.
@@ -99,6 +152,8 @@ func (p *filePaths) bufferedResponses(resolved *resolvedPaths) {
 		for _, event := range events {
 			span := event.span
 			switch event.name {
+			case "var_export":
+				continue // indexPrintedExports follows the value itself
 			case "curl_exec":
 				returned.add(setOf(directGrade(ConfidenceHigh, BasisAlwaysRemote)))
 			case "readfile":

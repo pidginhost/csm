@@ -363,6 +363,13 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		}
 		assignments = append(assignments, taintAssignment{node: s.call, rhs: rhs, sent: true})
 	}
+	for _, w := range f.exportWrites {
+		rhs, ok := spanOf(w.value)
+		if !ok {
+			return nil, false
+		}
+		assignments = append(assignments, taintAssignment{target: w.target, node: w.value, rhs: rhs})
+	}
 	for i, arg := range f.passes {
 		rhs, ok := spanOf(arg.value)
 		if !ok {
@@ -431,7 +438,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			}},
 		})
 	}
-	return f.appendTargets(f.entryLinks(assignments), bound), true
+	return f.appendTargets(f.entryLinks(f.bufferLinks(assignments)), bound), true
 }
 
 func appendAssignment(assignments []taintAssignment, node, target, expr ast.Vertex) ([]taintAssignment, int, bool) {
@@ -702,11 +709,15 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		assignments = append(assignments, taintAssignment{sent: true})
 		exprs = append(exprs, s.value)
 	}
+	for _, w := range f.exportWrites {
+		assignments = append(assignments, taintAssignment{target: w.target})
+		exprs = append(exprs, w.value)
+	}
 	for i, arg := range f.passes {
 		assignments = append(assignments, taintAssignment{passed: int32(i + 1)}) // #nosec G115 -- bounded by maxCollectedNodes
 		exprs = append(exprs, arg.value)
 	}
-	assignments = f.appendTargets(f.entryLinks(assignments), bound)
+	assignments = f.appendTargets(f.entryLinks(f.bufferLinks(assignments)), bound)
 	calls := newResolvedCallIndex(f)
 	outputs := make([]gradeSet, len(assignments))
 	result := scopeSolution{state: taintState{}}
@@ -1451,7 +1462,7 @@ func (paths *filePaths) findFlows(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !paths.canRead(s.expr) {
+		if f.saved.inert[s.expr] || !paths.canRead(s.expr) {
 			continue
 		}
 		sub := paths.calls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
@@ -1541,8 +1552,16 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 		return sanitize(names[0], maxSegmentBytes)
 	}
 	vars := make([]string, 0, len(sub.vars)+len(sub.propNodes))
+	included := false
 	for _, read := range sub.variableReads(reads) {
 		if _, ok := summaries.read(read, st); ok {
+			if read.name == sub.saved.reads[read.node] {
+				if call, ok := read.node.(*ast.ExprFunctionCall); ok {
+					return sanitize(calleeName(call.Function), maxSegmentBytes)
+				}
+				included = true
+				continue
+			}
 			name := strings.TrimSuffix(read.name, "->")
 			if sub.shared[read.node] != nil {
 				base, properties := accessPath(read.node)
@@ -1554,6 +1573,9 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 	sort.Strings(vars)
 	if len(vars) > 0 {
 		return sanitize("$"+vars[0], maxSegmentBytes)
+	}
+	if included {
+		return "include", false
 	}
 	if raised != nil {
 		return sanitize(functionLabel(raised), maxSegmentBytes)
@@ -1773,6 +1795,9 @@ func (paths *filePaths) taintedWritePaths(
 	}
 	handles := map[string]writtenEvidence{}
 	for _, w := range f.fileWrites {
+		if f.saved.writes[w.data[0]] != "" {
+			continue // the include reads the value instead; see indexExports
+		}
 		// Every spread is a candidate for data. Select the evidence before
 		// rendering and hashing the shared path, which can itself be large.
 		var sub *scopeFacts

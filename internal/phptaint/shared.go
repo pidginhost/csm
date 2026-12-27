@@ -377,6 +377,8 @@ const (
 	cellRest                      // arguments past the last parameter
 	cellSpread                    // unpacked arguments
 	cellArguments                 // every argument
+	cellFile                      // exported data at a fixed path
+	cellReference                 // a value written back through a parameter
 )
 
 type cellKey struct {
@@ -1030,6 +1032,7 @@ func (b *sharedBuilder) passArguments() map[ast.Vertex][]passedArg {
 	}
 
 	passes := map[ast.Vertex][]passedArg{}
+	outputs := b.exportOutputs(passes)
 	for _, call := range calls {
 		firstSpread := len(call.args)
 		for i, node := range call.args {
@@ -1043,6 +1046,9 @@ func (b *sharedBuilder) passArguments() map[ast.Vertex][]passedArg {
 			name := identifierText(arg.Name)
 			var ref *sharedRef
 			for _, decl := range call.decls {
+				if out := outputs[decl]; len(out) > 0 && arg.VariadicTkn == nil {
+					b.bindExport(out, decl, call.scope, arg, i)
+				}
 				root := b.groups.find(decl)
 				_, declared := b.parametersOf(root)[name]
 				var dest *sharedRef
@@ -1191,6 +1197,7 @@ func (b *sharedBuilder) bindBodies(passes map[ast.Vertex][]passedArg) {
 			continue
 		}
 		var reads, writes boundVars
+		b.shareFiles(facts, &reads, &writes)
 		for _, v := range b.globals[decl] {
 			reads.add(v.name, v.ref)
 			writes.add(v.name, v.ref)

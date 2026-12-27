@@ -79,6 +79,7 @@ func assertArgumentCouldBeString(e ast.Vertex) bool {
 // sinkSite is one code-execution construct and the expression it executes.
 type sinkSite struct {
 	kind string
+	node ast.Vertex
 	expr ast.Vertex
 }
 
@@ -162,6 +163,9 @@ type scopeFacts struct {
 	// remote content lands in a local file that an include then executes
 	// by path, with no variable ever carrying the taint into the sink.
 	fileWrites     []fileWriteSite
+	saved          exportIndex
+	exportReads    []ast.Vertex
+	exportWrites   []exportWrite
 	precisionLoss  map[string]bool
 	visited        int
 	budgetExceeded bool
@@ -396,6 +400,8 @@ type fileWriteSite struct {
 	to     ast.Vertex
 	handle bool // to is what fopen returned, not a path
 	data   []ast.Vertex
+	// replaces is set when data becomes the whole content of the file.
+	replaces bool
 }
 
 // fileWriteCalls write their second argument to the file their first names.
@@ -410,11 +416,13 @@ func callFileWriteSites(name string, node ast.Vertex) []fileWriteSite {
 	if !certain {
 		return nil
 	}
-	data, _ := boundArg(call.Args, 1, "data")
+	data, known := boundArg(call.Args, 1, "data")
 	if len(data) == 0 {
 		return nil
 	}
-	return []fileWriteSite{{to: to[0], handle: name != "file_put_contents", data: data}}
+	handle := name != "file_put_contents"
+	// Any further argument can be a flag that appends.
+	return []fileWriteSite{{to: to[0], handle: handle, data: data, replaces: known && !handle && len(call.Args) == 2}}
 }
 
 func callSinkSites(name string, node ast.Vertex) []sinkSite {
@@ -432,7 +440,7 @@ func callSinkSites(name string, node ast.Vertex) []sinkSite {
 		if certain && name == "assert" && !assertArgumentCouldBeString(expr) {
 			continue
 		}
-		sites = append(sites, sinkSite{kind: name, expr: expr})
+		sites = append(sites, sinkSite{kind: name, node: call, expr: expr})
 	}
 	return sites
 }
@@ -628,21 +636,21 @@ func (v *factVisitor) classLike(n ast.Vertex) {
 	v.f.classLikes = append(v.f.classLikes, n)
 }
 
-func (v *factVisitor) ExprEval(n *ast.ExprEval) { v.sink("eval", n.Expr) }
+func (v *factVisitor) ExprEval(n *ast.ExprEval) { v.sink("eval", n, n.Expr) }
 
-func (v *factVisitor) ExprInclude(n *ast.ExprInclude) { v.sink("include", n.Expr) }
+func (v *factVisitor) ExprInclude(n *ast.ExprInclude) { v.sink("include", n, n.Expr) }
 
-func (v *factVisitor) ExprIncludeOnce(n *ast.ExprIncludeOnce) { v.sink("include_once", n.Expr) }
+func (v *factVisitor) ExprIncludeOnce(n *ast.ExprIncludeOnce) { v.sink("include_once", n, n.Expr) }
 
-func (v *factVisitor) ExprRequire(n *ast.ExprRequire) { v.sink("require", n.Expr) }
+func (v *factVisitor) ExprRequire(n *ast.ExprRequire) { v.sink("require", n, n.Expr) }
 
-func (v *factVisitor) ExprRequireOnce(n *ast.ExprRequireOnce) { v.sink("require_once", n.Expr) }
+func (v *factVisitor) ExprRequireOnce(n *ast.ExprRequireOnce) { v.sink("require_once", n, n.Expr) }
 
-func (v *factVisitor) sink(kind string, expr ast.Vertex) {
+func (v *factVisitor) sink(kind string, node, expr ast.Vertex) {
 	if !v.f.count() || v.excluded(expr) {
 		return
 	}
-	v.f.sinks = append(v.f.sinks, sinkSite{kind: kind, expr: expr})
+	v.f.sinks = append(v.f.sinks, sinkSite{kind: kind, node: node, expr: expr})
 }
 
 // collectScope gathers facts from one subtree using the parser library's own
@@ -835,6 +843,7 @@ type resolvedCallIndex struct {
 	helperTargets map[ast.Vertex]ast.Vertex
 	compared      map[*ast.ExprVariable]bool
 	declared      map[string]bool
+	saved         exportIndex
 }
 
 // resolve returns the call under its canonical name.
@@ -858,6 +867,7 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 		helperTargets: f.helperTargets,
 		compared:      f.compared,
 		declared:      f.declared,
+		saved:         f.saved,
 	}
 	if index.declared == nil {
 		index.declared = make(map[string]bool, len(f.funcs))
@@ -885,6 +895,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out.shared = index.shared
 	out.compared = index.compared
 	out.declared = index.declared
+	out.saved = index.saved
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
 	for i, call := range out.callNodes {
 		out.callNodes[i] = index.resolve(call)
@@ -920,6 +931,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 		out.sinks = append(out.sinks, callSinkSites(call.name, call.node)...)
 		out.fileWrites = append(out.fileWrites, callFileWriteSites(call.name, call.node)...)
 	}
+	out.indexExportSites()
 	return &out
 }
 
@@ -1128,6 +1140,12 @@ func (f *scopeFacts) withoutNestedDeclarationVars(exclude *spanIndex) *scopeFact
 			out.writes = append(out.writes, n)
 		}
 	}
+	out.exportReads = make([]ast.Vertex, 0, len(f.exportReads))
+	for _, n := range f.exportReads {
+		if keep(n) {
+			out.exportReads = append(out.exportReads, n)
+		}
+	}
 	// vars feeds the evidence strings only, never a taint decision, but it is
 	// rebuilt from the surviving nodes anyway so a report never names a
 	// variable that belongs to a nested declaration and was excluded from the
@@ -1198,6 +1216,9 @@ func (f *scopeFacts) localReads(index regionIndex, groups map[ast.Vertex]string)
 		if ref := f.shared[n]; ref != nil {
 			add(n, ref.name)
 		}
+	}
+	for _, n := range f.exportReads {
+		add(n, f.saved.reads[n])
 	}
 	if f.calls["func_get_args"] || f.calls["func_get_arg"] {
 		for _, call := range f.callSites {
