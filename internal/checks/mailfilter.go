@@ -743,7 +743,9 @@ func messageTests(cond []eximToken) []string {
 			negated = negated || tokenIs(t, "not")
 		}
 		text := strings.Join(texts, " ")
-		if !negated && eximMessageText.MatchString(text) && !tokenExpressionMatchesAll(part) {
+		// A bounce is recognized by its empty sender.
+		reads := eximMessageText.MatchString(text) || len(part) == 1 && text == "error_message"
+		if !negated && reads && !tokenExpressionMatchesAll(part) {
 			tests = append(tests, text)
 		}
 	}

@@ -49,6 +49,8 @@ func TestEximForwardCopyDependsOnTheWholeFilter(t *testing.T) {
 	)
 	for script, want := range map[string]string{
 		fwd + "if $h_X-Spam-Flag: is YES then " + drop + "endif":                              copyPartial,
+		fwd + "if error_message then " + drop + "endif":                                       copyPartial,
+		fwd + "if not error_message then " + drop + "endif":                                   copyLost,
 		fwd + "if $h_subject: contains spam then seen finish endif":                           copyPartial,
 		fwd + ifX + `fail text "no such user" endif`:                                          copyPartial,
 		fwd + ifX + "save $home/mail/example.com/other/ endif":                                copyPartial,

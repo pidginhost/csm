@@ -1242,7 +1242,7 @@ A rule that forwards selected mail outside and also delivers it to another addre
 
 CSM counts a copy as kept when the filter delivers to the mailbox, saves into the mailbox's own mail folders, or leaves the normal delivery in place. A save to any other path, or to a path only known at delivery, is no proof of a kept copy, so the forward is Critical.
 
-CSM reads the filter as a whole. The copy does not count when the filter stops or rejects the mail before it is filed, or when another rule keeps the same mail out of the mailbox. A discarding rule whose condition is negated, or looks at nothing in the message, counts as one that always runs. If another rule only discards part of the mail, such as spam, the forward stays a Warning and the finding says so.
+CSM reads the filter as a whole. The copy does not count when the filter stops or rejects the mail before it is filed, or when another rule keeps the same mail out of the mailbox. A discarding rule whose condition is negated, or looks at nothing in the message, counts as one that always runs. A rule for bounces only does not. If another rule only discards part of the mail, such as spam, the forward stays a Warning and the finding says so.
 
 The full audit runs on the email audit interval. The next deep scan picks up edits to a Sieve script, including the target of an active script link.
 
