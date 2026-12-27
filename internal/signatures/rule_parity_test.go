@@ -71,7 +71,7 @@ var realtimeOnlyRules = map[string]string{
 	"spam_link_injector":              "Covered and HARDENED under another name: spam_wp_footer_injection requires the hide directive inside an inline style attribute, which is what keeps a plugin echoing a style block beside a visible link from matching. This .yml form has no such requirement",
 	"spam_pharma_generic":             "Covered under another name: spam_pharma reads the same drug list with the exact shared-anchor window; the realtime regex uses a conservative chain because RE2 cannot express that position check",
 	"spam_redirect_chain":             "Tier 2: silent on both samples, yet fires on a mobile and desktop redirect keyed on the user agent. Redesign before porting",
-	"spam_seo_link_injection":         "Tier 2: silent on both samples; dofollow beside the generic word slot is ambiguous, but no realistic benign control reproduces it. Validate against real code before porting",
+	"spam_seo_link_injection":         "Tier 2: redesigned to require a gambling term beside the ordinary words slot, toto, duit, juara and mancing inside one link, so a booking link stays silent. Not yet measured on the clean corpus or the live sample; measure before porting",
 	"spam_sitemap_hijack":             "Tier 2: silent on both samples, yet fires on a sitemap listing a legitimate .xyz URL. Redesign before porting",
 	"spam_wp_options_inject":          "Tier 2: silent on both samples, yet fires on an authenticated migration step updating a staged default-prefix options table. Redesign before porting",
 	"spam_wp_post_injector":           "Tier 2: silent on both samples, yet fires on an authenticated gaming-review theme demo importer. Redesign before porting",

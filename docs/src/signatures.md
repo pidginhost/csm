@@ -563,6 +563,10 @@ Signatures that look for a tool, drug or group name need the name itself, not a 
 
 Apache applies a condition to the next rewrite rule only. The crawler redirect signature therefore needs a crawler condition whose own rule redirects to another host. Blocking a crawler, or passing it to a rendering service, is not evidence. Neither is a later redirect with conditions of its own.
 
+#### Gambling links
+
+The gambling link signature is YAML-only. Words that also have an ordinary meaning, such as `slot`, need a second gambling term or a gambling address in the same link.
+
 #### Native Linux droppers
 
 Native Linux programs are judged by content too. CSM reports a program as a Critical dropper, wherever it sits, when it carries a `wget` or `curl` download command with an open output path together with either of these:

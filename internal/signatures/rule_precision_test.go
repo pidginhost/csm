@@ -101,5 +101,21 @@ func rulePrecisionCases() []precisionCase {
 		{"crawler redirect on a continued line", "spam_htaccess_redirect", "spam_htaccess_redirect", ".htaccess", "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule \"^a b\" \\\n  'https://spam.example/' [R,L]\n", true},
 		{"crawler sent to the same host with an address argument", "spam_htaccess_redirect", "spam_htaccess_redirect", ".htaccess", "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^go$ https://%{HTTP_HOST}/go?u=https://docs.example/ [R,L]\n", false},
 		{"crawler redirect to a quoted address", "spam_htaccess_redirect", "spam_htaccess_redirect", ".htaccess", "RewriteCond \"%{HTTP_USER_AGENT} x\" \"Googlebot\"\nRewriteRule ^ \"https://spam.example/a \\\"b\"[NC,R]\n", true},
+		// Gambling links, not links about bookings, tools or brands.
+		{"photo tools", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://phototools.example/">phototools</a>`, false},
+		{"booking link", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://clinic.example/">Book a timeslot</a>`, false},
+		{"online booking link", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://clinic.example/">Book your slot online</a>`, false},
+		{"link text starting with slot", "spam_seo_link_injection", "", ".html", `<a href="https://clinic.example/book">Slot booking</a>`, false},
+		{"bathroom brand", "spam_seo_link_injection", "", ".html", `<a href="https://shop.example/toto">TOTO washlets</a>`, false},
+		{"accented word", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://shop.example/">Prix réduit, casino proche</a>`, false},
+		{"keyword in a later link", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://a.example/">docs</a> <a href="https://b.example/">time slot</a> <b>poker</b>`, false},
+		{"togel link", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://spam.example/">Bandar Togel</a>`, true},
+		{"slot link with a gambling term", "spam_seo_link_injection", "", ".html", `<a rel='dofollow' href="https://spam.example/"><b>Slot</b> <i>Maxwin</i></a>`, true},
+		{"gambling address with a slot label", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://casino.example/">Slot</a>`, true},
+		{"numbered slot brand", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://spam.example/">toto88</a>`, true},
+		{"slot online label", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://spam.example/">Slot Online</a>`, true},
+		{"footer brand", "spam_seo_link_injection", "", ".html", `<a href="https://spam.example/">INDOSLOTO</a>`, true},
+		{"footer slot brand", "spam_seo_link_injection", "", ".html", `<a href="https://spam.example/">SLOT GACOR</a>`, true},
+		{"footer slot on a gambling address", "spam_seo_link_injection", "", ".html", `<a href="https://poker.example/">SLOT</a>`, true},
 	}
 }
