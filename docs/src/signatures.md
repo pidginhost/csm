@@ -578,6 +578,10 @@ The reverse shell signatures need a shell that takes its commands from the netwo
 - A Python program that connects to a server and also runs commands of its own.
 - A backup script that writes through a named pipe.
 
+#### Cryptocurrency miners
+
+The browser miner signatures need the miner's library, its site or a call that starts it. A blocklist that only names the brand is not evidence.
+
 #### Native Linux droppers
 
 Native Linux programs are judged by content too. CSM reports a program as a Critical dropper, wherever it sits, when it carries a `wget` or `curl` download command with an open output path together with either of these:

@@ -48,7 +48,7 @@ var realtimeOnlyRules = map[string]string{
 	"mailer_bombermail":               "Tier 2: silent on both samples, yet fires on a malware scanner's mail-bomb signature catalogue without any mail-sending behavior. Redesign before porting",
 	"mailer_exim_exploit":             "Tier 2: 268 port-induced live hits, almost all on plugin .js assets; also already a live realtime false positive on the PHPMailer SMTP class in WordPress core",
 	"miner_coinhive_js":               "Rename, not a gap: identical regexes already ship as miner_coinhive",
-	"miner_cryptoloot_js":             "Rename, not a gap: miner_cryptoloot covers the same case-insensitive brand token and hyphenated domain; the Anonymous arm is subsumed by the brand token in both engines",
+	"miner_cryptoloot_js":             "Rename, not a gap: miner_cryptoloot covers the same library, start call and site domain",
 	"miner_monero_wallet":             "Tier 2: silent on both samples, yet fires on a project support page showing a donation address. Redesign before porting",
 	"miner_shell_script":              "Rename, not a gap: miner_shell_downloader matches the same downloader-to-miner span in either case now that its case gap is closed",
 	"network_brute_force":             "Covered and HARDENED under another name: network_brute_force_tool requires the connection in the same loop span as either the credential-list header or a list-consuming operation. This .yml form is bare co-occurrence and fires when an FTP plugin defines separate stored-password and connection helpers",
