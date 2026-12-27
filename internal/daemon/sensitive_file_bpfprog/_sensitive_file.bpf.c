@@ -29,7 +29,7 @@ struct fileid {
 struct ancestor {
     __u64 start_boot_ns; // thread-group leader, as in /proc/<pid>/stat
     __u32 pid;
-    __u32 pad;
+    __u32 root; // real and effective user are root, 0 if not known
 };
 
 struct sensitive_event {
@@ -88,6 +88,12 @@ static __always_inline void record_processes(struct sensitive_event *e) {
         }
         a->pid = pid;
         a->start_boot_ns = start_boot_ns(task);
+        // A failed read leaves 0, which must not pass for root.
+        const struct cred *cred = BPF_CORE_READ(task, real_cred);
+        __u32 uid, euid;
+        a->root = !bpf_core_read(&uid, sizeof(uid), &cred->uid.val) &&
+                  !bpf_core_read(&euid, sizeof(euid), &cred->euid.val) &&
+                  uid == 0 && euid == 0;
     }
 }
 

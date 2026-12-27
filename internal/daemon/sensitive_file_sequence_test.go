@@ -300,7 +300,7 @@ func TestSensitiveFileRenameChecksCapturedParent(t *testing.T) {
 	processStartedAt = func(int) (time.Time, bool) { return rootProcessClock.StartTimeFromBootNS(fakeStart) }
 	ev := SensitiveFileEvent{PID: 100, Start: fakeStart}
 	for _, start := range []uint64{0, fakeStart * 2, fakeStart} {
-		ev.Ancestors[0] = sensitiveAncestor{PID: 90, Start: start}
+		ev.Ancestors[0] = sensitiveAncestor{PID: 90, Start: start, Root: true}
 		if got := ev.provenance(); (got == panelToolAncestryReason) != (start == fakeStart) {
 			t.Errorf("parent start %d, provenance %q", start, got)
 		}

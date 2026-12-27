@@ -1052,14 +1052,18 @@ func liveRenameAncestry(pid uint32, limit int) string {
 
 // Check each captured process separately. A walk starting at its child
 // must not bypass a missing or mismatched start time. Only extend the
-// walk beyond the last slot of a full kernel snapshot.
+// walk beyond the last slot of a full kernel snapshot. The kernel recorded
+// who was root, so a process that has exited can still end the chain.
 func (ev SensitiveFileEvent) provenance() string {
 	if ev.UID != 0 {
 		return ""
 	}
-	chain := [1 + sensitiveAncestors]sensitiveAncestor{{Start: ev.Start, PID: ev.PID}}
+	chain := [1 + sensitiveAncestors]sensitiveAncestor{{Start: ev.Start, PID: ev.PID, Root: true}}
 	copy(chain[1:], ev.Ancestors[:])
 	for i, a := range chain {
+		if !a.Root {
+			return ""
+		}
 		if a.PID <= 1 || a.Start == 0 {
 			continue
 		}

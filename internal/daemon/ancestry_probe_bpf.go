@@ -23,7 +23,10 @@ func cacheAncestryEvidence(pid uint32, panelRoots []string) ancestryEvidence {
 	if cache == nil || pid == 0 || pid > math.MaxInt32 {
 		return ev
 	}
-	for cur := cache.Materialize(int(pid)); cur != nil; cur = cur.Parent {
+	// As in the live walk, a user below the ancestor ends the chain. The cache
+	// holds the real user only, but a process that is still root there can
+	// take root back by itself.
+	for cur := cache.Materialize(int(pid)); cur != nil && cur.UIDKnown && cur.UID == 0; cur = cur.Parent {
 		if isPackageManagerComm(cur.Comm) {
 			ev.packageManager = true
 		}

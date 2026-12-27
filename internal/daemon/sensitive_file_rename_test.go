@@ -767,9 +767,12 @@ func TestSensitiveFileRenameByAToolThatIsGone(t *testing.T) {
 	if !ok {
 		t.Fatal("start time is unknown")
 	}
-	gone := sensitiveAncestor{Start: 1, PID: 1<<30 + 7}
-	panel := sensitiveAncestor{Start: uint64(started) + 1, PID: uint32(parent)}
-	reused := sensitiveAncestor{Start: uint64(started + time.Second), PID: panel.PID}
+	gone := sensitiveAncestor{Start: 1, PID: 1<<30 + 7, Root: true}
+	user := sensitiveAncestor{Start: 1, PID: 1<<30 + 8}
+	panel := sensitiveAncestor{Start: uint64(started) + 1, PID: uint32(parent), Root: true}
+	reused := sensitiveAncestor{Start: uint64(started + time.Second), PID: panel.PID, Root: true}
+	dropped := panel
+	dropped.Root = false
 	for name, tc := range map[string]struct {
 		ancestors [sensitiveAncestors]sensitiveAncestor
 		uid       uint32
@@ -780,6 +783,9 @@ func TestSensitiveFileRenameByAToolThatIsGone(t *testing.T) {
 		"PID of the parent reused":   {[sensitiveAncestors]sensitiveAncestor{reused}, 0, "passwd HIGH other"},
 		"parent gone":                {[sensitiveAncestors]sensitiveAncestor{gone}, 0, "passwd HIGH other"},
 		"not root":                   {[sensitiveAncestors]sensitiveAncestor{panel}, 1001, "passwd CRITICAL other"},
+		"root through a user":        {[sensitiveAncestors]sensitiveAncestor{gone, user, panel}, 0, "passwd HIGH other"},
+		"last slot, through a user":  {[sensitiveAncestors]sensitiveAncestor{gone, gone, user, panel}, 0, "passwd HIGH other"},
+		"panel program of a user":    {[sensitiveAncestors]sensitiveAncestor{dropped}, 0, "passwd HIGH other"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newRenameFixture(t, "passwd")

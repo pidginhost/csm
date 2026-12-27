@@ -5,9 +5,13 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,7 +32,42 @@ func isProcess(a sensitiveAncestor, pid int) bool {
 	return ok && alive && recorded.Equal(started) && (int(a.PID) == pid || ns != "pid:[4026531836]") // the host's
 }
 
+// renameParentEnv names the user that the parent of a renaming root process
+// runs as.
+const renameParentEnv = "CSM_RENAME_PARENT_UID"
+
+// renameParent starts a root process, becomes the wanted user and only then
+// lets that process rename.
+func renameParent(t *testing.T, uid string) {
+	id, err := strconv.Atoi(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command("/bin/sh", "-c", `read -r go && exec mv -f "$FROM" "$TO"`)
+	child.Stderr = os.Stderr
+	gate, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setresuid(id, id, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(gate, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestKernelSensitiveFileRename(t *testing.T) {
+	if uid := os.Getenv(renameParentEnv); uid != "" {
+		renameParent(t, uid)
+		return
+	}
 	own := ownPID
 	t.Cleanup(func() { ownPID = own })
 	ownPID = 1<<30 + 9 // the test stands for another process
@@ -139,6 +178,7 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 		t.Fatalf("recorded parent = %+v, want PID %d with its start time", ev.Ancestors[0], os.Getppid())
 	}
 	self = ev.PID
+	ownKernelPID := self
 	finding("rename")
 	watched := func(ino uint64) bool {
 		var dirIno uint64
@@ -178,6 +218,24 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 		t.Fatal("the inode in place is not watched")
 	}
 	finding("two renames")
+
+	// The parent of a root process counts as root only while it is root. This
+	// process, the grandparent, always is.
+	for _, uid := range []string{"0", "1001"} {
+		cmd := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestKernelSensitiveFileRename$", "-test.count=1")
+		cmd.Env = append(os.Environ(), renameParentEnv+"="+uid, "FROM="+put("by-parent", "parent "+uid+"\n"), "TO="+passwd)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("parent with user %s: %v\n%s", uid, err, out)
+		}
+		what := "rename below user " + uid
+		ev := next(what)
+		if ev.UID != 0 || ev.Ancestors[0].Root != (uid == "0") || !ev.Ancestors[1].Root {
+			t.Fatalf("%s: event = %+v", what, ev)
+		}
+		ino, self = inodeOf(t, passwd), ev.PID
+		finding(what)
+	}
+	self = ownKernelPID
 
 	other := put("other", "exchanged\n")
 	otherIno := inodeOf(t, other)

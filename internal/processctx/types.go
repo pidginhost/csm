@@ -31,6 +31,7 @@ type ProcessContext struct {
 	PID       int             `json:"pid"`
 	PPID      int             `json:"ppid"`
 	UID       int             `json:"uid"`
+	UIDKnown  bool            `json:"-"` // false: UID 0 stands for unknown
 	User      string          `json:"user,omitempty"`
 	Account   string          `json:"account,omitempty"`
 	Comm      string          `json:"comm,omitempty"`

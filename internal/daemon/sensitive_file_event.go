@@ -34,6 +34,7 @@ type SensitiveFileEvent struct {
 type sensitiveAncestor struct {
 	Start uint64 // nanoseconds since boot
 	PID   uint32
+	Root  bool // real and effective user were root
 }
 
 // sensitiveAncestors reaches past a tool and the shells around it to the
@@ -57,7 +58,7 @@ func decodeSensitiveFileEvent(b []byte) (SensitiveFileEvent, error) {
 	}
 	b = b[48:]
 	for i := range ev.Ancestors {
-		ev.Ancestors[i] = sensitiveAncestor{Start: binary.LittleEndian.Uint64(b[0:8]), PID: binary.LittleEndian.Uint32(b[8:12])}
+		ev.Ancestors[i] = sensitiveAncestor{Start: binary.LittleEndian.Uint64(b[0:8]), PID: binary.LittleEndian.Uint32(b[8:12]), Root: binary.LittleEndian.Uint32(b[12:16]) != 0}
 		b = b[16:]
 	}
 	ev.Comm = nullTerm(b[:16])

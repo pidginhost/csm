@@ -33,11 +33,12 @@ var (
 	tmpExecDemote    = demoteTmpExec
 )
 
-// ancestryEvidence is what one walk of a process chain proved. The signals
-// are kept apart because they are corroborated differently: a comm can be set
-// by the process itself, so a package manager's needs a package transaction
-// in the same window and an initramfs builder's needs a live root process chain,
-// while an exe under a panel root cannot be faked and stands on its own.
+// ancestryEvidence is what one walk of a process chain proved. Only processes
+// with nothing but root between them and the writer count. The signals are kept
+// apart because they are corroborated differently: a comm can be set by the
+// process itself, so a package manager's needs a package transaction in the
+// same window and an initramfs builder's needs live credentials, while an exe
+// under a panel root cannot be faked and stands on its own.
 type ancestryEvidence struct {
 	packageManager   bool
 	panelTool        bool
@@ -70,38 +71,22 @@ func procAncestryEvidence(pid int32, panelRoots []string) ancestryEvidence {
 
 func readProcAncestry(pid int32, panelRoots []string, limit int) ancestryEvidence {
 	var ev ancestryEvidence
-	rootChain := true
 	for depth := 0; depth < limit && pid > 1; depth++ {
 		dir := fmt.Sprintf("%s/%d", procRootDir, pid)
-		// #nosec G304 -- procfs pseudo-files under a fixed root; pid is from the fanotify event.
-		commRaw, err := os.ReadFile(dir + "/comm")
-		if err != nil {
-			ev.vanished = procGone(err) && rootChain
-			return ev
-		}
-		comm := strings.TrimSpace(string(commRaw))
-		if isPackageManagerComm(comm) {
-			ev.packageManager = true
-		}
-		if !ev.panelTool && procExeIsPanelTool(dir, panelRoots) {
-			ev.panelTool = true
-		}
-		if ev.packageManager && ev.panelTool {
-			return ev
-		}
+		panelTool := ev.panelTool || procExeIsPanelTool(dir, panelRoots)
 		// #nosec G304 -- procfs pseudo-files under a fixed root; pid is from the fanotify event.
 		status, err := os.ReadFile(dir + "/status")
 		if err != nil {
-			ev.vanished = procGone(err) && rootChain
+			ev.vanished = procGone(err)
 			return ev
 		}
 		ppid := int32(-1)
 		root := false
-		statusComm := ""
+		comm := ""
 		for _, line := range strings.Split(string(status), "\n") {
 			switch {
 			case strings.HasPrefix(line, "Name:"):
-				statusComm = strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
+				comm = strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
 			case strings.HasPrefix(line, "PPid:"):
 				n, convErr := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "PPid:")), 10, 32)
 				if convErr != nil {
@@ -113,17 +98,23 @@ func readProcAncestry(pid int32, panelRoots []string, limit int) ancestryEvidenc
 			}
 		}
 		// A privileged ancestor does not vouch for descendants that dropped
-		// privileges. Read the name with the credentials, not from an earlier
-		// comm lookup that may have addressed a previous occupant of the PID.
-		rootChain = rootChain && root
-		if rootChain && isInitramfsBuilderComm(statusComm) {
-			ev.initramfsBuilder = true
+		// privileges: one of them may have become root on its own. The name
+		// comes from the same read as the credentials, so both describe one
+		// occupant of the PID.
+		if !root {
+			return ev
+		}
+		ev.panelTool = panelTool
+		ev.packageManager = ev.packageManager || isPackageManagerComm(comm)
+		ev.initramfsBuilder = ev.initramfsBuilder || isInitramfsBuilderComm(comm)
+		if ev.packageManager && ev.panelTool {
+			return ev
 		}
 		// The kernel prints parent 0 for a task it is releasing while the
 		// status is read. Only init and the kernel thread parent, PIDs 1
 		// and 2, really have no parent.
 		if ppid == 0 && pid > 2 {
-			ev.vanished = rootChain
+			ev.vanished = true
 			return ev
 		}
 		pid = ppid

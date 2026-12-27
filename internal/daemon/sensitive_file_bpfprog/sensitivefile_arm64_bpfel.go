@@ -39,7 +39,7 @@ type SensitiveFileSensitiveEvent struct {
 		_           structs.HostLayout
 		StartBootNs uint64
 		Pid         uint32
-		Pad         uint32
+		Root        uint32
 	}
 	Comm [16]uint8
 }

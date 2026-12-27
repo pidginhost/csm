@@ -200,7 +200,7 @@ func TestTmpVouchDelayedProofCannotRenew(t *testing.T) {
 func TestTmpAncestryReadFailureIsNotExit(t *testing.T) {
 	root := t.TempDir()
 	overrideProcRoot(t, root)
-	if err := os.MkdirAll(filepath.Join(root, "123", "comm"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "123", "status"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if ev := procAncestryEvidence(123, nil); ev.vanished {

@@ -36,7 +36,7 @@ func TestDecodeSensitiveFileEvent(t *testing.T) {
 		if err := binary.Write(&buf, binary.LittleEndian, uint64(9000+i)); err != nil {
 			t.Fatal(err)
 		}
-		if err := binary.Write(&buf, binary.LittleEndian, [2]uint32{70 + i, 0}); err != nil {
+		if err := binary.Write(&buf, binary.LittleEndian, [2]uint32{70 + i, i % 2}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -55,7 +55,7 @@ func TestDecodeSensitiveFileEvent(t *testing.T) {
 	if got.Replaced != 654321 || got.Start != 777 {
 		t.Fatalf("Replaced = %d, Start = %d, want 654321 and 777", got.Replaced, got.Start)
 	}
-	if first, last := got.Ancestors[0], got.Ancestors[sensitiveAncestors-1]; first != (sensitiveAncestor{9000, 70}) || last != (sensitiveAncestor{9000 + sensitiveAncestors - 1, 70 + sensitiveAncestors - 1}) {
+	if first, last := got.Ancestors[0], got.Ancestors[sensitiveAncestors-1]; first != (sensitiveAncestor{9000, 70, false}) || last != (sensitiveAncestor{9000 + sensitiveAncestors - 1, 70 + sensitiveAncestors - 1, true}) {
 		t.Fatalf("Ancestors = %+v", got.Ancestors)
 	}
 	if got.Comm != "vim" {

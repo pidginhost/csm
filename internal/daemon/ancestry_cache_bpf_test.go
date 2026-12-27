@@ -164,3 +164,69 @@ func TestCachedInitramfsAncestryNeedsLiveCredentials(t *testing.T) {
 		}
 	}
 }
+
+// The cache answers before the live walk does, so it has to stop at the same
+// process.
+func TestCachedAncestryStopsAtNonRoot(t *testing.T) {
+	oldCache := ancestryCache.Load()
+	t.Cleanup(func() { ancestryCache.Store(oldCache) })
+	const writer, shell, tool = 987702, 987701, 987700
+	const exe = "/usr/local/cpanel/bin/jailshell"
+	overridePanelToolRoots(t, cpanelRoots)
+	overrideExeStat(t, map[string]struct {
+		mode os.FileMode
+		uid  uint32
+	}{exe: {0o4755, 0}})
+	overrideProcRoot(t, t.TempDir()) // all of them exited
+	unknown := fakeProc(t, map[int32]struct {
+		comm string
+		ppid int32
+	}{writer: {"cp", shell}, shell: {"bash", tool}, tool: {"rpm", 1}})
+	for pid, parent := range map[int32]int32{writer: shell, shell: tool, tool: 1} {
+		writeProcStatus(t, unknown, pid, parent, "")
+	}
+
+	for name, tc := range map[string]struct {
+		at      int
+		unknown bool
+	}{
+		"all root":            {},
+		"writer is a user":    {at: writer},
+		"shell is a user":     {at: shell},
+		"tool ran as a user":  {at: tool},
+		"writer user unknown": {at: writer, unknown: true},
+		"shell user unknown":  {at: shell, unknown: true},
+		"tool user unknown":   {at: tool, unknown: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cache := processctx.NewCache(8, time.Minute)
+			wireAncestryCache(cache)
+			uid := func(pid int) int {
+				if pid == tc.at {
+					return 1000
+				}
+				return 0
+			}
+			cache.PutFromExec(writer, shell, uid(writer), "cp", "/usr/bin/cp")
+			cache.PutFromExec(shell, tool, uid(shell), "bash", "/usr/bin/bash")
+			cache.PutFromProc(tool, 1, uid(tool), "", "", "rpm", exe, nil)
+			if tc.unknown {
+				entry, err := processctx.NewProcReader(unknown, time.Second).Read(tc.at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cache.Put(entry)
+			}
+			want := ancestryEvidence{}
+			if tc.at == 0 {
+				want = ancestryEvidence{packageManager: true, panelTool: true}
+			}
+			if got := cachedAncestryEvidence(writer, cpanelRoots); got != want {
+				t.Fatalf("evidence = %+v, want %+v", got, want)
+			}
+			if got := ancestryProvenanceReason(writer); (got != "") != (tc.at == 0) {
+				t.Fatalf("reason = %q", got)
+			}
+		})
+	}
+}

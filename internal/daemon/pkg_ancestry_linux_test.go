@@ -20,7 +20,8 @@ import (
 )
 
 // fakeProc builds a synthetic /proc tree in a temp dir. Each entry maps a
-// pid to its comm and ppid. Returns the root to assign to procRootDir.
+// pid to its comm and ppid, run by root. Returns the root to assign to
+// procRootDir.
 func fakeProc(t *testing.T, procs map[int32]struct {
 	comm string
 	ppid int32
@@ -35,7 +36,7 @@ func fakeProc(t *testing.T, procs map[int32]struct {
 		if err := os.WriteFile(filepath.Join(dir, "comm"), []byte(p.comm+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		status := fmt.Sprintf("Name:\t%s\nPid:\t%d\nPPid:\t%d\n", p.comm, pid, p.ppid)
+		status := fmt.Sprintf("Name:\t%s\nPid:\t%d\nPPid:\t%d\nUid:\t0\t0\t0\t0\n", p.comm, pid, p.ppid)
 		if err := os.WriteFile(filepath.Join(dir, "status"), []byte(status), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -669,5 +670,77 @@ func TestProcAncestryKernelThreadParentIsNotVanished(t *testing.T) {
 	overrideProcRoot(t, root)
 	if got := procAncestryEvidence(2, nil); got.vanished {
 		t.Fatalf("kernel thread parent = %+v, want no vanished mark", got)
+	}
+}
+
+// credentialLines are the /proc status Uid lines of processes that do not
+// vouch for anything.
+var credentialLines = map[string]string{
+	"user":    "Uid:\t1000\t1000\t1000\t1000\n",
+	"setuid":  "Uid:\t1000\t0\t0\t0\n",
+	"dropped": "Uid:\t0\t1000\t1000\t1000\n",
+	"unknown": "",
+}
+
+// A user who became root below a shell the panel gave them is not panel
+// maintenance. An ancestor vouches only through processes that are all root.
+func TestProcAncestryStopsAtNonRoot(t *testing.T) {
+	const writer, shell, tool = 300, 200, 100
+	oldProbe := cachedAncestryEvidence
+	cachedAncestryEvidence = nil
+	oldWindow := tmpExecPkgWindow
+	tmpExecPkgWindow = func(time.Time) bool { return true }
+	t.Cleanup(func() { cachedAncestryEvidence, tmpExecPkgWindow = oldProbe, oldWindow })
+	overridePanelToolRoots(t, cpanelRoots)
+	const exe = "/usr/local/cpanel/bin/jailshell"
+	overrideExeStat(t, map[string]struct {
+		mode os.FileMode
+		uid  uint32
+	}{exe: {0o4755, 0}})
+
+	for name, line := range credentialLines {
+		for _, comm := range []string{"jailshell", "dnf"} {
+			for _, at := range []int32{0, writer, shell, tool} {
+				t.Run(fmt.Sprintf("%s/%s/%d", name, comm, at), func(t *testing.T) {
+					root := fakeProc(t, map[int32]struct {
+						comm string
+						ppid int32
+					}{writer: {"cp", shell}, shell: {"bash", tool}, tool: {comm, 1}})
+					overrideProcRoot(t, root)
+					want, wantReason := ancestryEvidence{packageManager: true}, pkgAncestryReason
+					if comm == "jailshell" {
+						writeProcExe(t, root, tool, exe)
+						want, wantReason = ancestryEvidence{panelTool: true}, panelToolAncestryReason
+					}
+					if at != 0 {
+						want, wantReason = ancestryEvidence{}, ""
+						writeProcStatus(t, root, at, map[int32]int32{writer: shell, shell: tool, tool: 1}[at], line)
+					}
+					if got := procAncestryEvidence(writer, cpanelRoots); got != want {
+						t.Errorf("evidence = %+v, want %+v", got, want)
+					}
+					if got := ancestryProvenanceReason(writer); got != wantReason {
+						t.Errorf("reason = %q, want %q", got, wantReason)
+					}
+					if ok, _ := demoteTmpExec(0, ancestryEvidenceFor(writer), time.Now()); ok != (at == 0) {
+						t.Errorf("temporary executable lowered = %v, want %v", ok, at == 0)
+					}
+				})
+			}
+		}
+	}
+}
+
+// An administrator runs a package manager from their own login through sudo.
+// What is above the package manager does not matter.
+func TestProcAncestryPackageManagerStartedByUser(t *testing.T) {
+	root := fakeProc(t, map[int32]struct {
+		comm string
+		ppid int32
+	}{300: {"cp", 200}, 200: {"dnf", 100}, 100: {"bash", 1}})
+	writeProcStatus(t, root, 100, 1, credentialLines["user"])
+	overrideProcRoot(t, root)
+	if got := procAncestryEvidence(300, nil); got != (ancestryEvidence{packageManager: true}) {
+		t.Fatalf("evidence = %+v, want the package manager", got)
 	}
 }

@@ -1594,7 +1594,7 @@ A root-owned file receives a Warning when its writer has one of these ancestries
 - package-manager ancestry during an active package window
 - verified live root ancestry of an initramfs build
 
-Initramfs provenance requires both real and effective root credentials from the writer through the builder. Cached names or unknown credentials do not qualify.
+Each of these requires root from the writer through the process that proves the ancestry. A non-root process or an unknown user in between keeps the finding Critical. An initramfs build also needs live credentials, so cached names do not qualify.
 
 #### When the writer has already exited
 
@@ -1918,11 +1918,13 @@ If the alert queue fills, CSM retries the captured finding. It saves outstanding
 
 Control-panel ancestry is read from the executable a parent process actually runs, not from the name it reports. The executable must be a root-owned file inside the panel's own directory that no other user can write.
 
+The panel process and everything between it and the writer must run as root. Someone who opens a shell through the panel and becomes root there is not panel maintenance, so the alert keeps its severity. The same holds for a package manager. What started the panel process or package manager does not matter.
+
 Cached executable evidence must come from a resolved procfs link. An exec-event filename or script argument does not qualify.
 
 Ancestry is available on every Linux build before monitoring starts. For writes in place, a cached control-panel hit avoids a live ancestry walk. Otherwise CSM also reads procfs and keeps cached package-manager evidence.
 
-For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor.
+For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether each of the nearest ancestors was root at that moment, so a non-root ancestor that has already exited still ends the chain.
 
 ### cPanel session log fields
 
