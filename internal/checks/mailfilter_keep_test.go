@@ -201,6 +201,8 @@ func TestForwardIsJudgedWithTheRulesForTheSameMail(t *testing.T) {
 		fwd + "endif if " + x + " and first_delivery then " + own:                                                                                plain,
 		fwd + "endif if $h_subject: CONTAINS X then " + own:                                                                                      plain,
 		fwd + `endif if $h_subject: contains "x" then ` + own:                                                                                    plain,
+		`if not "delivered" then deliver evil@drop.example endif if not "delivered" then ` + own:                                                 plain,
+		`if not "deliv\x65red" then deliver evil@drop.example save /dev/null endif if not "deliv\x65red" then ` + own:                            lost,
 		"if $n1 is 0 then deliver evil@drop.example add 1 to n1 endif if $n1 is 0 then " + own:                                                   plain,
 		"if delivered or " + x + " then " + own + "deliver sam@example.com if delivered or " + x + " then deliver evil@drop.example endif":       lost,
 		"if $h_to: is y then finish elif " + x + " then deliver evil@drop.example endif if $h_from: is z then finish elif " + x + " then " + own: plain,

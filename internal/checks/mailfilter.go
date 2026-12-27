@@ -768,7 +768,7 @@ var eximMessageText = regexp.MustCompile(`(?i)\$\{?(?:[blr]?h(?:eader)?_|message
 func conditionBranch(cond []eximToken, written string) filterBranch {
 	branch := filterBranch{cond: written, steady: true}
 	for _, t := range cond {
-		branch.steady = branch.steady && !tokenIs(t, "delivered") &&
+		branch.steady = branch.steady && !strings.EqualFold(t.text, "delivered") &&
 			strings.Count(t.text, "$") == len(eximMessageText.FindAllStringIndex(t.text, -1))
 	}
 	cond = trimOuterParens(cond)
