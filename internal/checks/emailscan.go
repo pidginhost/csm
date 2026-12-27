@@ -236,7 +236,7 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 		if marker, body, ok := bytes.Cut(bodyData, []byte("\n")); ok && string(bytes.TrimSuffix(marker, []byte("\r"))) == msgID+"-D" {
 			bodyData = body
 		}
-		if decoded := decodeBase64Body(bodyData, mimeHeaders.Get("Content-Type"), mimeHeaders.Get("Content-Transfer-Encoding")); decoded != "" {
+		if decoded := decodeBase64Body(bodyData, mimeHeaders.Get("Content-Type"), bodyEncoding(mimeHeaders)); decoded != "" {
 			indicators = append(indicators, bodyContentIndicators(strings.ToLower(decoded))...)
 		}
 	}
@@ -294,6 +294,18 @@ func bodyContentIndicators(bodyLower string) []string {
 	return indicators
 }
 
+// bodyEncoding returns the transfer encoding to decode a body with. Mail
+// clients disagree on which of several headers counts. The raw body is checked
+// anyway, so base64 in any of them decides.
+func bodyEncoding(headers textproto.MIMEHeader) string {
+	for _, cte := range headers.Values("Content-Transfer-Encoding") {
+		if emime.ParseTransferEncoding(cte) == "base64" {
+			return cte
+		}
+	}
+	return headers.Get("Content-Transfer-Encoding")
+}
+
 // decodeBase64Body walks actual MIME parts instead of searching body text for
 // header names. Boundaries are case-sensitive and only delimit their enclosing
 // multipart; other dash lines remain part of the lenient base64 input.
@@ -319,7 +331,7 @@ func decodeBase64Body(raw []byte, contentType, transferEncoding string) string {
 			if partType == "" && mediaType == "multipart/digest" {
 				partType = "message/rfc822"
 			}
-			walk(data, partType, headers.Get("Content-Transfer-Encoding"), depth+1)
+			walk(data, partType, bodyEncoding(headers), depth+1)
 		}
 		if strings.HasPrefix(mediaType, "multipart/") {
 			if boundary == "" {
@@ -328,9 +340,8 @@ func decodeBase64Body(raw []byte, contentType, transferEncoding string) string {
 			visitBase64MIMEParts(body, boundary, visit)
 			return
 		}
-		if (mediaType == "message/rfc822" || mediaType == "message/global") && encoding != "base64" {
+		if mediaType == "message/rfc822" || mediaType == "message/global" {
 			visit(body)
-			return
 		}
 		if encoding == "base64" {
 			for _, variant := range emime.DecodeTransferVariants("base64", body) {

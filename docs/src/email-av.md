@@ -90,7 +90,7 @@ POST /api/v1/email/quarantine/   Release or delete quarantined email
 | `mail_queue` | Alerts on queue buildup, a spam outbreak indicator. |
 | `mail_per_account` | Reports per-account sending volume spikes. |
 
-`email_content` decodes every base64 body and part, attachments included. It decodes and reads the live MIME headers, malformed ones too, with the same tolerance as attachment scanning, and splits parts at the declared multipart boundaries.
+`email_content` decodes every base64 body and part, attachments included. When the encoding header repeats, one that says base64 is enough. It decodes and reads the live MIME headers, malformed ones too, with the same tolerance as attachment scanning, and splits parts at the declared multipart boundaries.
 
 ## Email password audit
 
@@ -155,7 +155,7 @@ The sections below are reference material for edge cases of attachment scanning 
 - If decoding or multipart parsing reports an error, recovered content and later attachments are still scanned, and the message is reported as incompletely scanned.
 - A malformed parameter in a message header does not stop extraction. If the content type cannot be read, the multipart boundary is malformed, a name cannot be decoded, or a name or boundary is given twice with different values, the message is reported as incompletely scanned.
 - When a content type, disposition or transfer encoding header repeats, the first one is used. If another one would make CSM handle the part differently, the message is reported as incompletely scanned.
-- Comments and parameters in a transfer encoding header are ignored. If the encoding is unknown or other text follows it, the message is reported as incompletely scanned.
+- Comments and parameters in a transfer encoding header are ignored. If the encoding is unknown, a comment is never closed or other text follows the encoding, the message is reported as incompletely scanned. This applies to every copy of a repeated header.
 - An attached message whose headers cannot be read is scanned as one file, and the mail is reported as incompletely scanned.
 - Extraction size and MIME nesting limits still apply.
 
