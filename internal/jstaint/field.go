@@ -293,8 +293,10 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 				o.weakElem(rhs, strong && !id.summary)
 			}
 		default:
-			*st.work += o.size() + len(o.fields)*rhs.size()
-			o.writeWild(rhs, strong && !id.summary)
+			a.writeWild(o, rhs, strong && !id.summary)
+			if !a.alive() {
+				return
+			}
 		}
 	}
 	if a.callDepth == 0 && allocsConstrained(recv.allocs) && valueCarriesDepthZero(st, rhs) {
@@ -413,10 +415,11 @@ func fieldDefinitelyPresent(st *state, recv value, key fieldKey) bool {
 // built through assignments can be far deeper than the AST, and a recursive walk
 // could overflow the Go stack, a fatal error recover cannot intercept.
 func (a *analysis) serializeStringify(st *state, v value) taintSet {
-	out := v.scalar
+	var out taintSet
+	out.include(v.scalar)
 	for ref := range v.allocs {
 		if ts, cyclic := a.walkStringify(st, ref); !cyclic {
-			out = mergeTaint(out, ts)
+			out.include(ts)
 		}
 	}
 	return out
@@ -588,7 +591,7 @@ func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
 		done[ref] = true
 		for _, slot := range nodes[ref] {
 			fv := slot.value
-			out = mergeTaint(out, fv.scalar)
+			out.include(fv.scalar)
 			for aid := range fv.allocs {
 				if serializable[aid] && !done[aid] {
 					stack = append(stack, aid)
@@ -625,7 +628,7 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 			continue
 		}
 		*st.work += o.size()
-		for _, aid := range arrayNeighbors(o, ref, func(ts taintSet) { out = mergeTaint(out, ts) }) {
+		for _, aid := range arrayNeighbors(o, ref, out.include) {
 			if !done[aid] {
 				stack = append(stack, aid)
 			}

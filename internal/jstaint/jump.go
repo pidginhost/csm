@@ -12,15 +12,15 @@ type flowExit struct {
 	state *state
 	kind  js.TokenType
 	label string
-	// ret is the returned value. It is empty for every other kind.
-	ret value
+	// Only return and throw carry a value.
+	result value
 }
 
 // jump records the current state for the statement that receives the jump and
 // ends this path, so later statements neither run nor clear anything.
-func (a *analysis) jump(st *state, kind js.TokenType, label string, ret value) {
+func (a *analysis) jump(st *state, kind js.TokenType, label string, result value) {
 	n := len(a.flowExits) - 1
-	a.flowExits[n] = append(a.flowExits[n], flowExit{state: st.clone(), kind: kind, label: label, ret: ret})
+	a.flowExits[n] = append(a.flowExits[n], flowExit{state: st.clone(), kind: kind, label: label, result: result})
 	st.continues = false
 }
 
@@ -36,6 +36,9 @@ func (a *analysis) takeExits(st *state, mark int, kind js.TokenType, labels ...s
 	n := len(a.flowExits) - 1
 	kept := a.flowExits[n][:mark]
 	for _, exit := range a.flowExits[n][mark:] {
+		if !a.alive() {
+			break
+		}
 		if exit.kind == kind && slices.Contains(labels, exit.label) {
 			st = mergeState(st, exit.state)
 		} else {
@@ -48,16 +51,21 @@ func (a *analysis) takeExits(st *state, mark int, kind js.TokenType, labels ...s
 
 // joinExits merges pending jumps that share a target. A finally block runs once
 // for each, so nested blocks must not multiply them.
-func joinExits(exits []flowExit) []flowExit {
+func (a *analysis) joinExits(exits []flowExit) []flowExit {
 	var out []flowExit
 	for _, exit := range exits {
+		a.budget.work += len(out)
+		if !a.alive() {
+			break
+		}
 		i := slices.IndexFunc(out, func(o flowExit) bool { return o.kind == exit.kind && o.label == exit.label })
 		if i < 0 {
 			out = append(out, exit)
 			continue
 		}
 		out[i].state = mergeState(out[i].state, exit.state)
-		out[i].ret = mergeValue(out[i].ret, exit.ret)
+		a.budget.work += out[i].result.size() + exit.result.size()
+		out[i].result = mergeValue(out[i].result, exit.result)
 	}
 	return out
 }

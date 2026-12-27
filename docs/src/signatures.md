@@ -302,7 +302,7 @@ CSM accepts only short tag tokens from the pointer. The update fails if the poin
 ### Update Flow
 
 1. CSM resolves the latest YARA Forge version from the mirror pointer. It falls back to GitHub only when no pointer is published.
-2. If the version differs from the installed one, or the installed rules file is missing, CSM downloads the ZIP for the configured tier from `yara_forge.download_url`, and its detached signature.
+2. If the version differs from the installed one, or the installed rules file is missing or empty, CSM downloads the ZIP for the configured tier from `yara_forge.download_url`, and its detached signature.
 3. CSM verifies the download against `signatures.signing_key`.
 4. A worker unpacks the ZIP and filters out any rules listed in `disabled_rules`. CSM rejects the result if a disabled rule remains.
 5. CSM compile-tests the rules with YARA-X before installing. With worker mode enabled, this happens in the compile unit.
@@ -584,7 +584,7 @@ The reverse shell signatures need a shell that takes its commands from the netwo
 
 The browser miner signatures need the miner's library, its site or a call that starts it. A blocklist that only names the brand is not evidence.
 
-The miner configuration signature needs a mining algorithm and a user, together with mining settings or a pool beside that user. Argon2 is also a password hash, so its name alone does not count.
+The miner configuration signature needs a mining algorithm, a user name and either mining settings, a pool address or a pool list. Argon2 is also a password hash, so its name alone does not count.
 
 #### CGI web shells
 

@@ -178,7 +178,7 @@ A key handler can be registered through `addEventListener`, an `onkeydown`, `onk
 
 The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. A function that nothing calls or registers is not analyzed.
 
-A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. `window.name` and the global variable `name` count as the same value. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict.
+A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. `window.name` and the global variable `name` count as the same value. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict. Within the same function, it follows a thrown value into the corresponding `catch` binding.
 
 It runs inside the scheduled deep scan, on the same file snapshots as the YARA pass. It is independent of the YARA backend and has its own rolling cursor.
 
@@ -307,7 +307,7 @@ It follows the value through:
 
 - variable assignment, including `??=`, `.=` and the bitwise `^=`, `|=` and `&=`
 - `foreach` keys, values, list bindings and references
-- text that `preg_match`, `preg_match_all`, `parse_str` and `mb_parse_str` store in an argument
+- text that `preg_match`, `preg_match_all`, `parse_str` and `mb_parse_str` store in an argument, excluding the match count or status they return
 - values and keys yielded by generators, and values sent to them
 - string concatenation and variables in quoted text, including `"${name}"`
 - decoding calls

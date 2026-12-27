@@ -65,11 +65,17 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 	}
 
 	outFile := filepath.Join(rulesDir, fmt.Sprintf("yara-forge-%s.yar", tier))
-	if latestTag == currentVersion {
-		// The recorded version outlives the file it describes.
-		if info, statErr := os.Stat(outFile); statErr == nil && info.Mode().IsRegular() {
-			return currentVersion, 0, nil
-		}
+	// Only a nonempty tier can keep the scanner covered during cleanup.
+	info, statErr := os.Stat(outFile)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return "", 0, fmt.Errorf("checking existing Forge tier: %w", statErr)
+	}
+	if statErr == nil && !info.Mode().IsRegular() {
+		return "", 0, errors.New("existing Forge tier is not a regular file")
+	}
+	installed := statErr == nil && info.Size() > 0
+	if installed && latestTag == currentVersion {
+		return currentVersion, 0, nil
 	}
 
 	zipURL := forgeDownloadURL(downloadURL, tier, latestTag)
@@ -92,13 +98,6 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 		return "", 0, fmt.Errorf("extracting YARA Forge rules: %w", err)
 	}
 
-	outFileExisted := false
-	if _, err := os.Stat(outFile); err == nil {
-		outFileExisted = true
-	} else if !os.IsNotExist(err) {
-		return "", 0, fmt.Errorf("checking existing Forge tier: %w", err)
-	}
-
 	if err := compileCheck(string(yarContent)); err != nil {
 		return "", 0, fmt.Errorf("YARA compilation test failed (keeping existing rules): %w", err)
 	}
@@ -106,7 +105,7 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 	if err := os.MkdirAll(rulesDir, 0700); err != nil {
 		return "", 0, fmt.Errorf("creating rules dir: %w", err)
 	}
-	if outFileExisted {
+	if installed {
 		if err := removeInactiveForgeTiers(rulesDir, tier); err != nil {
 			return "", 0, err
 		}

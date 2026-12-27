@@ -40,7 +40,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The deep scan now follows keystrokes through closures, so it finds more JavaScript keyloggers.
 - The deep scan now recognises more ways in which JavaScript keyloggers attach to the keyboard.
 - The deep scan now reads names written as template strings, so it finds more keyloggers in minified JavaScript.
-- The deep scan now follows keystrokes past early exits from loops and blocks, so it finds more JavaScript keyloggers.
+- The deep scan finds more JavaScript keyloggers by following keystrokes through caught exceptions and past early exits from loops and blocks.
 - The deep scan now also checks JavaScript that runs when a page loads, closes or is clicked for keyloggers.
 - The deep scan now also finds JavaScript keyloggers that send the keys in request headers.
 - The deep scan now also finds JavaScript keyloggers that store the keys in page-wide variables.
@@ -159,7 +159,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Scan jobs started after a reload now use the new thresholds, ignore paths and retention without a daemon restart.
 - SPF and DMARC rejection findings now name the sender's domain instead of the recipient's or the forwarding mailbox's.
 - A YARA Forge update that does not load now leaves the host with its previous Forge rules instead of none.
-- Missing YARA Forge rules are downloaded again at the next update instead of staying absent until a newer release.
+- Missing or empty YARA Forge rules are downloaded again at the next update.
 - Signature and YARA Forge updates run at their configured interval and no longer skip one.
 - A scan of one account that hits an internal error reports it in that scan instead of restarting CSM.
 - The live forwarder watcher follows changes to the known forwarders list after a reload, without a restart.
@@ -191,7 +191,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Reinstalling the Debian package after removing it now restores the WHM plugin and tells you to enable the service.
 - Upgrades and `csm rehash` now keep a log rotation config you edited, with a warning. Your own retention settings used to be overwritten.
 - The installer now says that CSM's log is in the systemd journal. It used to name a file that never appeared.
-- The GitLab deploy script now says when it cannot reach the server or a download breaks off. It used to stop without a message.
+- The GitLab deploy script reports failed downloads and keeps the previous access token if it cannot save a replacement.
 - `/opt/csm/deploy.sh` now says when a download breaks off, and `check` leaves no temporary files behind.
 - Firewall lookup, restart and confirmed apply now report an unreadable saved state. They used to crash or give no answer.
 - Firewall lookups now find an IPv6 address however it is typed, in the CLI and over MCP.
@@ -237,7 +237,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Blocklists that name browser miners are no longer reported as miners.
 - Documentation search indexes and password hash settings are no longer reported as miner configuration.
 - Plugin upload handlers that check the user's permission first are no longer reported as malicious uploaders.
-- PHP taint analysis no longer raises High alerts when a remote reply only chooses between fixed files.
+- PHP taint analysis no longer raises High alerts when a remote reply only chooses between fixed files or supplies a match count.
 - New administrators and external scripts that an account scan or full scan job finds first in a site database are still alerted by the next scheduled scan.
 - An SSH hardening fix now stops and leaves the SSH configuration alone when the markers around CSM's settings are damaged.
 - Applying an SSH hardening fix no longer drops or changes other settings an administrator added next to CSM's own.

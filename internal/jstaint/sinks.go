@@ -178,11 +178,11 @@ func (a *analysis) arrayPush(st *state, recv value, args []value) {
 	if len(args) == 0 {
 		return
 	}
-	v := args[0]
-	for i := 1; i < len(args); i++ {
-		v = mergeValue(v, args[i])
+	var v valueUnion
+	for i := range args {
+		v.add(args[i])
 	}
-	a.writeArrayElements(st, recv, v, true)
+	a.writeArrayElements(st, recv, v.value, true)
 }
 
 func (a *analysis) writeArrayElements(st *state, recv value, v value, definite bool) {
@@ -214,7 +214,7 @@ func argScalar(args []value, i int) taintSet {
 func unionArgScalars(args []value) taintSet {
 	var out taintSet
 	for i := range args {
-		out = mergeTaint(out, args[i].scalar)
+		out.include(args[i].scalar)
 	}
 	return out
 }

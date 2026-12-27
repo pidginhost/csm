@@ -106,7 +106,7 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	a.sources, a.display = numberSources(ast, eventVars)
 
 	a.analyzeReachable(ast, roots)
-	if a.err != nil {
+	if !a.alive() {
 		return nil, 0, false, a.err
 	}
 	results, total, truncated := a.finalizeResults()
@@ -147,9 +147,15 @@ func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 			}
 			next := global
 			for _, exit := range exits {
+				if !a.alive() {
+					return
+				}
 				next = a.publishShared(next, exit.state)
 			}
 			for _, suspended := range a.suspensions {
+				if !a.alive() {
+					return
+				}
 				next = a.publishShared(next, suspended)
 			}
 			a.suspensions = nil
@@ -333,12 +339,23 @@ func mergeTaint(a, b taintSet) taintSet {
 	for fact, ch := range a {
 		out[fact] = ch
 	}
-	for fact, ch := range b {
-		if ex, ok := out[fact]; !ok || shorterChain(ch, ex) {
-			out[fact] = ch
+	out.include(b)
+	return out
+}
+
+// include is only for fresh accumulators. Values in the heap may share maps.
+func (out *taintSet) include(src taintSet) {
+	if len(src) == 0 {
+		return
+	}
+	if *out == nil {
+		*out = make(taintSet, len(src))
+	}
+	for fact, ch := range src {
+		if ex, ok := (*out)[fact]; !ok || shorterChain(ch, ex) {
+			(*out)[fact] = ch
 		}
 	}
-	return out
 }
 
 // appendVia extends every chain in ts with name, skipping a redundant repeat so
