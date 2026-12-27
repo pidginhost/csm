@@ -1,0 +1,418 @@
+package checks
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+// unreadPathHost runs one check through the runner and the store.
+type unreadPathHost struct {
+	check string
+	fn    CheckFunc
+	st    *state.Store
+}
+
+func newUnreadPathHost(t *testing.T, check string, fn CheckFunc) *unreadPathHost {
+	t.Helper()
+	t.Cleanup(func() {
+		unreadSiteRuns.record(check, nil)
+		incompleteRuns.record(nil, []string{check})
+	})
+	return &unreadPathHost{check, fn, newCrontabTestStore(t)}
+}
+
+// scan stores a finding for each file, scans and returns the files that still
+// have one.
+func (h *unreadPathHost) scan(t *testing.T, finding string, files ...string) []string {
+	t.Helper()
+	var stored []alert.Finding
+	for _, file := range files {
+		stored = append(stored, alert.Finding{Check: finding, Message: "stored " + file, FilePath: file, Severity: alert.High})
+	}
+	h.st.SetLatestFindings(stored)
+	ctx, gaps := WithCoverageGaps(t.Context())
+	found, purge := runParallelWithContext(ctx, &config.Config{}, h.st, []namedCheck{{h.check, h.fn}}, "deep", false)
+	StoreLatestScanFindingsWithCoverage(h.st, purge, found, gaps.Snapshot())
+	var got []string
+	for _, f := range h.st.LatestFindings() {
+		if strings.HasPrefix(f.Message, "stored ") {
+			got = append(got, f.FilePath)
+		}
+	}
+	slices.Sort(got)
+	return got
+}
+
+func wantFiles(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("kept %q, want %q", got, want)
+	}
+}
+
+// One path of an account that cannot be read keeps the findings of that path.
+// What was fixed elsewhere clears, in the same account and in others.
+func TestUnreadPhishingPathKeepsOnlyItsFindings(t *testing.T) {
+	for name, tc := range map[string]struct{ broken, unread string }{
+		"home":      {"list alice", "alice"},
+		"directory": {"list alice/public_html/kit", "alice/public_html/kit"},
+		"page":      {"open alice/public_html/kit/login.html", "alice/public_html/kit/login.html"},
+		"archive":   {"open alice/public_html/office365.zip", "alice/public_html/office365.zip"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			withAccountHomeRoots(t, root)
+			path := func(rel string) string { return filepath.Join(root, rel) }
+			mustWrite(t, path("alice/public_html/kit/login.html"), strings.Repeat("<p>clean</p>\n", 400))
+			mustWrite(t, path("alice/public_html/office365.zip"), strings.Repeat("x", 2000))
+			mustWrite(t, path("bob/public_html/index.html"), "<p>clean</p>")
+			fail := func(op, name string) error {
+				if op+" "+strings.TrimPrefix(name, root+"/") == tc.broken {
+					return &os.PathError{Op: op, Path: name, Err: syscall.EIO}
+				}
+				return nil
+			}
+			withMockOS(t, &mockOS{
+				readDir: func(name string) ([]os.DirEntry, error) {
+					if err := fail("list", name); err != nil {
+						return nil, err
+					}
+					return os.ReadDir(name)
+				},
+				open: func(name string) (*os.File, error) {
+					if err := fail("open", name); err != nil {
+						return nil, err
+					}
+					return os.Open(name)
+				},
+				stat: os.Stat, lstat: os.Lstat,
+			})
+			useZipLister(t, zipListerFunc(func(context.Context, *os.File, int64, uint64, func(string, bool) error) error { return nil }))
+			files := []string{
+				path("alice/public_html/kit/login.html"), path("alice/public_html/office365.zip"),
+				path("alice/public_html/fixed.html"), path("bob/public_html/fixed.html"),
+			}
+			want := slices.DeleteFunc(slices.Clone(files), func(file string) bool {
+				return file != path(tc.unread) && !strings.HasPrefix(file, path(tc.unread)+"/")
+			})
+			h := newUnreadPathHost(t, "phishing", CheckPhishing)
+			for range stuckCheckRuns {
+				wantFiles(t, h.scan(t, "phishing_page", files...), want...)
+			}
+			if got := SitesStayingUnread(); !slices.Equal(got[path(tc.unread)], []string{"phishing"}) || len(got) != 1 {
+				t.Errorf("reported %v, want %s", got, path(tc.unread))
+			}
+			if got := ChecksStayingIncomplete(); len(got) != 0 {
+				t.Errorf("the whole check counts as incomplete: %v", got)
+			}
+		})
+	}
+}
+
+// Without the list of homes nothing can clear, and the operator learns which
+// directory is missing.
+func TestUnreadHomeRootIsNamed(t *testing.T) {
+	root := t.TempDir()
+	withAccountHomeRoots(t, root)
+	withMockOS(t, &mockOS{readDir: func(name string) ([]os.DirEntry, error) {
+		return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EIO}
+	}})
+	h := newUnreadPathHost(t, "phishing", CheckPhishing)
+	file := filepath.Join(root, "bob/public_html/login.html")
+	for range stuckCheckRuns {
+		wantFiles(t, h.scan(t, "phishing_page", file), file)
+	}
+	if got := SitesStayingUnread(); len(got[root]) != 1 || len(got) != 1 {
+		t.Errorf("reported %v, want %s", got, root)
+	}
+	if got := ChecksStayingIncomplete(); got["phishing"] != stuckCheckRuns {
+		t.Errorf("incomplete checks = %v", got)
+	}
+}
+
+// The findings of an account with very many unread paths stay with the
+// account, and so does the memory they take.
+func TestManyUnreadPathsStayWithTheirRoot(t *testing.T) {
+	ctx, whole := withIncompleteCheckCollector(t.Context())
+	ctx, paths := withCoveragePathCollector(ctx)
+	alice, bob := withUnreadPaths(ctx, "/home/alice"), withUnreadPaths(ctx, "/home/bob")
+	for i := range 10 * maxUnreadPathsPerRoot {
+		markUnreadPath(alice, "phishing", fmt.Sprintf("/home/alice/public_html/%d.zip", i))
+	}
+	markUnreadPath(bob, "phishing", "/home/bob/public_html/a.zip")
+	got := paths.unreadSites("phishing")
+	if len(got) != maxUnreadPathsPerRoot+2 || !got["/home/alice"] || !got["/home/bob/public_html/a.zip"] || got["/home/bob"] {
+		t.Errorf("%d unread paths, home of alice %v, home of bob %v", len(got), got["/home/alice"], got["/home/bob"])
+	}
+	if whole.contains("phishing") {
+		t.Error("one account made the whole check incomplete")
+	}
+}
+
+type exposureHost struct {
+	*unreadPathHost
+	root string
+	// answers are the probe results by URL path. The rest gets no answer.
+	answers map[string]probeResult
+	probes  map[string]int
+	delay   time.Duration
+}
+
+func (h *exposureHost) probe(_ context.Context, domain, _, urlPath string) probeResult {
+	h.probes[domain+urlPath]++
+	time.Sleep(h.delay)
+	return h.answers[domain+urlPath]
+}
+
+func (h *exposureHost) probeComplete(ctx context.Context, domain, host, urlPath string) probeResult {
+	return h.probe(ctx, domain, host, urlPath)
+}
+
+func (h *exposureHost) path(rel string) string { return filepath.Join(h.root, rel) }
+
+var (
+	blockedProbe = probeResult{status: 403, contentType: "text/html", reachable: true}
+	servedProbe  = probeResult{status: 200, contentType: "text/plain", reachable: true}
+)
+
+// newExposureHost has the sites of alice and bob. Each run is due at once.
+func newExposureHost(t *testing.T) *exposureHost {
+	t.Helper()
+	h := &exposureHost{root: t.TempDir(), answers: map[string]probeResult{}, probes: map[string]int{}}
+	h.unreadPathHost = newUnreadPathHost(t, "exposed_files", CheckExposedFiles)
+	h.addSite(t, "alice", "192.0.2.10:443")
+	h.addSite(t, "bob", "192.0.2.10:443")
+	previous := userdataDomainsPath
+	userdataDomainsPath = h.path("userdatadomains")
+	interval := checkThrottleMin["exposed_files"]
+	checkThrottleMin["exposed_files"] = 0
+	t.Cleanup(func() { userdataDomainsPath, checkThrottleMin["exposed_files"] = previous, interval })
+	withFakeProbe(t, h)
+	return h
+}
+
+func (h *exposureHost) addSite(t *testing.T, user, address string) {
+	t.Helper()
+	docroot := h.path(user + "/public_html")
+	if err := os.MkdirAll(docroot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(h.path("userdatadomains"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(f, "%[1]s.example.com: %[1]s==root==main==%[1]s.example.com==%[2]s====%[3]s\n", user, docroot, address)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnreadExposurePathKeepsOnlyItsFindings(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup  func(t *testing.T, h *exposureHost)
+		unread string
+	}{
+		"no answer": {func(t *testing.T, h *exposureHost) {
+			delete(h.answers, "alice.example.com/dir/a.sql")
+		}, "alice/public_html/dir/a.sql"},
+		"no phpinfo answer": {func(t *testing.T, h *exposureHost) {
+			mustWrite(t, h.path("alice/public_html/phpinfo.php"), "<?php")
+			h.answers["alice.example.com/phpinfo.php"] = servedProbe
+			previous := fetchPHPInfoBody
+			fetchPHPInfoBody = func(context.Context, string, string, string, string) ([]byte, bool) { return nil, false }
+			t.Cleanup(func() { fetchPHPInfoBody = previous })
+		}, "alice/public_html/phpinfo.php"},
+		"directory": {func(t *testing.T, h *exposureHost) {
+			withMockOS(t, &mockOS{
+				readFile: os.ReadFile, stat: os.Stat, lstat: os.Lstat, open: os.Open,
+				readDir: func(name string) ([]os.DirEntry, error) {
+					if name == h.path("alice/public_html/dir") {
+						return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EIO}
+					}
+					return os.ReadDir(name)
+				},
+			})
+		}, "alice/public_html/dir"},
+		"repository marker": {func(t *testing.T, h *exposureHost) {
+			mustWrite(t, h.path("alice/public_html/.git/HEAD"), "ref")
+			withMockOS(t, &mockOS{
+				readFile: os.ReadFile, readDir: os.ReadDir, lstat: os.Lstat, open: os.Open,
+				stat: func(name string) (os.FileInfo, error) {
+					if name == h.path("alice/public_html/.git/HEAD") {
+						return nil, &os.PathError{Op: "stat", Path: name, Err: syscall.EIO}
+					}
+					return os.Stat(name)
+				},
+			})
+		}, "alice/public_html/.git/HEAD"},
+		"document root link": {func(t *testing.T, h *exposureHost) {
+			if err := os.RemoveAll(h.path("alice/public_html")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("public_html", h.path("alice/public_html")); err != nil {
+				t.Fatal(err)
+			}
+		}, "alice/public_html"},
+		"archive": {func(t *testing.T, h *exposureHost) {
+			raw := make([]byte, zipDirectoryEndLen)
+			binary.LittleEndian.PutUint32(raw[0:4], zipDirectoryEndSignature)
+			binary.LittleEndian.PutUint16(raw[8:10], 1)
+			binary.LittleEndian.PutUint16(raw[10:12], 1)
+			binary.LittleEndian.PutUint32(raw[12:16], archiveDirectoryScanByteLimit+1)
+			mustWrite(t, h.path("alice/public_html/site.zip"), string(raw))
+		}, "alice/public_html/site.zip"},
+		"no address": {func(t *testing.T, h *exposureHost) {
+			if err := os.Remove(h.path("userdatadomains")); err != nil {
+				t.Fatal(err)
+			}
+			h.addSite(t, "alice", "")
+			h.addSite(t, "bob", "192.0.2.10:443")
+		}, "alice/public_html"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newExposureHost(t)
+			for _, user := range []string{"alice", "bob"} {
+				for _, rel := range []string{"/b.sql", "/dir/a.sql"} {
+					mustWrite(t, h.path(user+"/public_html"+rel), "-- dump")
+					h.answers[user+".example.com"+rel] = blockedProbe
+				}
+			}
+			tc.setup(t, h)
+			files := []string{
+				h.path("alice/public_html/b.sql"), h.path("alice/public_html/dir/a.sql"), h.path("alice/public_html/phpinfo.php"),
+				h.path("alice/public_html/site.zip"), h.path("alice/public_html/.git/HEAD"),
+				h.path("bob/public_html/b.sql"), h.path("bob/public_html/dir/a.sql"), h.path("bob/public_html/gone.sql"),
+			}
+			want := slices.DeleteFunc(slices.Clone(files), func(file string) bool {
+				return file != h.path(tc.unread) && !strings.HasPrefix(file, h.path(tc.unread)+"/")
+			})
+			for range stuckCheckRuns {
+				wantFiles(t, h.scan(t, "web_exposed_db_dump", files...), want...)
+			}
+			if got := SitesStayingUnread(); !slices.Equal(got[h.path(tc.unread)], []string{"exposed_files"}) || len(got) != 1 {
+				t.Errorf("reported %v, want %s", got, h.path(tc.unread))
+			}
+			if got := ChecksStayingIncomplete(); len(got) != 0 {
+				t.Errorf("the whole check counts as incomplete: %v", got)
+			}
+		})
+	}
+}
+
+// Other domains of a document root do not matter once one can be asked.
+func TestAliasWithoutAddressDoesNotHoldItsDocumentRoot(t *testing.T) {
+	h := newExposureHost(t)
+	mustWrite(t, h.path("userdatadomains"), fmt.Sprintf(
+		"alias.example.com: alice==root==parked==alice.example.com==%[1]s====\nalice.example.com: alice==root==main==alice.example.com==%[1]s====192.0.2.10:443\n",
+		h.path("alice/public_html")))
+	wantFiles(t, h.scan(t, "web_exposed_db_dump", h.path("alice/public_html/gone.sql")))
+}
+
+func TestBrokenDomainMapIsNamed(t *testing.T) {
+	h := newExposureHost(t)
+	mustWrite(t, h.path("userdatadomains"), "no map\n")
+	file := h.path("bob/public_html/b.sql")
+	for range stuckCheckRuns {
+		wantFiles(t, h.scan(t, "web_exposed_db_dump", file), file)
+	}
+	if got := SitesStayingUnread(); len(got) != 1 || len(got[userdataDomainsPath]) != 1 {
+		t.Errorf("reported %v, want %s", got, userdataDomainsPath)
+	}
+}
+
+// A site too large for one scan is reported, but each of its earlier findings
+// is still judged on its own.
+func TestExposureLimitsDoNotHoldFixedFindings(t *testing.T) {
+	h := newExposureHost(t)
+	docroot := h.path("alice/public_html")
+	for i := range exposureMaxFilesPerRoot {
+		mustWrite(t, filepath.Join(docroot, "a", fmt.Sprintf("%d.txt", i)), "")
+	}
+	mustWrite(t, h.path("carol/x.sql"), "-- dump")
+	for _, name := range []string{"served.sql", "blocked.sql", "silent.sql"} {
+		mustWrite(t, filepath.Join(docroot, "b", name), "-- dump")
+	}
+	if err := os.Symlink(h.path("carol"), filepath.Join(docroot, "c")); err != nil {
+		t.Fatal(err)
+	}
+	h.answers["alice.example.com/b/served.sql"] = servedProbe
+	h.answers["alice.example.com/b/blocked.sql"] = blockedProbe
+	h.answers["alice.example.com/c/x.sql"] = servedProbe
+	silent := filepath.Join(docroot, "b/silent.sql")
+	for range stuckCheckRuns {
+		wantFiles(t, h.scan(t, "web_exposed_db_dump", filepath.Join(docroot, "b/served.sql"), filepath.Join(docroot, "b/blocked.sql"), silent,
+			filepath.Join(docroot, "b/gone.sql"), filepath.Join(docroot, "c/x.sql"), docroot+"2/x.sql", h.path("bob/public_html/gone.sql")), silent)
+		if !hasFindingPath(slices.DeleteFunc(h.st.LatestFindings(), func(f alert.Finding) bool {
+			return strings.HasPrefix(f.Message, "stored ")
+		}), "web_exposed_db_dump", filepath.Join(docroot, "b/served.sql")) {
+			t.Error("a file that is still served lost its finding")
+		}
+	}
+	for asked := range h.probes {
+		if strings.Contains(asked, "/c/") || strings.Contains(asked, "gone") {
+			t.Errorf("asked for %s, which the walk would not reach", asked)
+		}
+	}
+	// The path without an answer is more specific than its site.
+	if got := slices.Sorted(maps.Keys(SitesStayingUnread())); !slices.Equal(got, []string{silent}) {
+		t.Errorf("reported %q", got)
+	}
+	h.answers["alice.example.com/b/silent.sql"] = blockedProbe
+	wantFiles(t, h.scan(t, "web_exposed_db_dump", silent))
+	if got := slices.Sorted(maps.Keys(SitesStayingUnread())); !slices.Equal(got, []string{docroot}) {
+		t.Errorf("reported %q, want the site that is too large", got)
+	}
+}
+
+// The web server of an account decides how long each probe waits. It must not
+// use up the time of the other accounts.
+func TestSlowSiteDoesNotHoldOtherAccounts(t *testing.T) {
+	h := newExposureHost(t)
+	previous := exposureAccountProbeTime
+	exposureAccountProbeTime = 20 * time.Millisecond
+	t.Cleanup(func() { exposureAccountProbeTime = previous })
+	h.delay = 30 * time.Millisecond
+	var files []string
+	for i := range 5 {
+		file := h.path(fmt.Sprintf("alice/public_html/%d.sql", i))
+		mustWrite(t, file, "-- dump")
+		files = append(files, file)
+	}
+	mustWrite(t, h.path("bob/public_html/b.sql"), "-- dump")
+	h.answers["alice.example.com/0.sql"] = blockedProbe
+	h.answers["bob.example.com/b.sql"] = servedProbe
+	fixed := h.path("bob/public_html/fixed.sql")
+	wantFiles(t, h.scan(t, "web_exposed_db_dump", append(files, fixed)...), files[1:]...)
+	if len(h.probes) != 2 {
+		t.Errorf("asked %v, want one file of each account", h.probes)
+	}
+	if !hasFindingPath(h.st.LatestFindings(), "web_exposed_db_dump", h.path("bob/public_html/b.sql")) {
+		t.Error("the other account was not checked")
+	}
+}
+
+func TestFixedExposureOfEveryKindClears(t *testing.T) {
+	h := newExposureHost(t)
+	file := h.path("alice/public_html/gone")
+	for _, check := range exposedVerifiableChecks {
+		h.scan(t, check, file)
+		if hasFindingPath(h.st.LatestFindings(), check, file) {
+			t.Errorf("%s stays listed after a complete scan", check)
+		}
+	}
+}

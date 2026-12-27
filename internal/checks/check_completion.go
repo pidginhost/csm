@@ -100,9 +100,9 @@ func (c *unreadSiteCounter) record(check string, sites map[string]bool) {
 // maxUnreadSitesPerAccount keeps one account from filling the report.
 const maxUnreadSitesPerAccount = 10
 
-// SitesStayingUnread returns the sites that the last scheduled scans could not
-// read, with the checks that tried. An account with many such sites is named
-// by its home.
+// SitesStayingUnread returns the sites and single paths that the last
+// scheduled scans could not read, with the checks that tried. An account with
+// many such paths is named by its home.
 func SitesStayingUnread() map[string][]string {
 	unreadSiteRuns.mu.Lock()
 	// record replaces the counts of a check and never changes them in place.
@@ -158,6 +158,7 @@ type coveragePathCollectorContextKey struct{}
 type coveragePathCollector struct {
 	mu            sync.Mutex
 	sitesByOwner  map[string]map[string]bool
+	cappedByOwner map[string]map[string]bool
 	siteAliases   map[string]map[string][]string
 	unitsByOwner  map[string]map[string]string
 	pathsByOwner  map[string]map[string]bool
@@ -284,6 +285,60 @@ func (c *coveragePathCollector) unreadSites(owner string) map[string]bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return maps.Clone(c.sitesByOwner[owner])
+}
+
+// markSiteCapped reports a site that is too large for one scan. Unlike an
+// unread one it holds no findings: the check still judges each it has.
+func markSiteCapped(ctx context.Context, owner, root string) {
+	collector, _ := ctx.Value(coveragePathCollectorContextKey{}).(*coveragePathCollector)
+	if collector == nil {
+		markCheckIncomplete(ctx, owner)
+		return
+	}
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	if collector.cappedByOwner == nil {
+		collector.cappedByOwner = make(map[string]map[string]bool)
+	}
+	if collector.cappedByOwner[owner] == nil {
+		collector.cappedByOwner[owner] = make(map[string]bool)
+	}
+	collector.cappedByOwner[owner][filepath.Clean(root)] = true
+}
+
+// reportedSites are the paths to show the operator: the unread ones and the
+// sites that are too large.
+func (c *coveragePathCollector) reportedSites(owner string) map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sites := make(map[string]bool)
+	maps.Copy(sites, c.sitesByOwner[owner])
+	maps.Copy(sites, c.cappedByOwner[owner])
+	return sites
+}
+
+// maxUnreadPathsPerRoot bounds the single paths kept for one account or site.
+// Past it the root itself is unread, which holds the findings of all of them.
+const maxUnreadPathsPerRoot = 100
+
+type unreadPathsKey struct{}
+
+// withUnreadPaths says that each path that fails under this context holds back
+// only its own findings, which name their file, and never those outside root.
+func withUnreadPaths(ctx context.Context, root string) context.Context {
+	return context.WithValue(withScannedSite(ctx, root), unreadPathsKey{}, new(int))
+}
+
+// markUnreadPath keeps the findings of a file, or of what is in a directory.
+// A check that did not ask for single paths becomes incomplete.
+func markUnreadPath(ctx context.Context, owner, path string) {
+	if count, ok := ctx.Value(unreadPathsKey{}).(*int); ok {
+		if *count++; *count <= maxUnreadPathsPerRoot {
+			markSiteUnread(ctx, owner, path)
+			return
+		}
+	}
+	markCheckIncomplete(ctx, owner)
 }
 
 // scanSite runs scan on one site and gives its findings to that site.
@@ -527,7 +582,9 @@ func markPathReadError(ctx context.Context, owner, path string, err error) {
 		g.addError(path, err)
 		return
 	}
-	markScanReadError(ctx, owner, err)
+	if err != nil && !os.IsNotExist(err) {
+		markUnreadPath(ctx, owner, path)
+	}
 }
 
 // markAccountDirReadError is markPathReadError for a listing. In a home the
@@ -545,7 +602,7 @@ func markPathIncomplete(ctx context.Context, owner, path string) {
 		g.add(path)
 		return
 	}
-	markCheckIncomplete(ctx, owner)
+	markUnreadPath(ctx, owner, path)
 }
 
 // markArchiveUnchecked is for a ZIP that was readable but not checked, which
@@ -553,7 +610,7 @@ func markPathIncomplete(ctx context.Context, owner, path string) {
 func markArchiveUnchecked(ctx context.Context, owner, path string) {
 	g := siteReadGapsFrom(ctx)
 	if g == nil {
-		markCheckIncomplete(ctx, owner)
+		markUnreadPath(ctx, owner, path)
 		return
 	}
 	if g.archives == nil {
@@ -567,16 +624,25 @@ func markArchiveUnchecked(ctx context.Context, owner, path string) {
 func scanHomeDirsWithCoverage(ctx context.Context, owner string) []os.DirEntry {
 	if AccountFromContext(ctx) != "" {
 		entries, err := GetScanHomeDirs(ctx)
-		markScanReadError(ctx, owner, err)
+		markDiscoveryError(ctx, owner, err)
 		return entries
 	}
 	homes, err := readAccountHomes()
-	markScanReadError(ctx, owner, err)
+	markDiscoveryError(ctx, owner, err)
 	entries := make([]os.DirEntry, 0, len(homes))
 	for _, home := range homes {
 		entries = append(entries, rootedDirEntry{DirEntry: home.Entry, root: home.Root})
 	}
 	return entries
+}
+
+// markDiscoveryError also names the path that keeps the whole check incomplete.
+func markDiscoveryError(ctx context.Context, owner string, err error) {
+	markScanReadError(ctx, owner, err)
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && !os.IsNotExist(err) {
+		markSiteUnread(ctx, owner, pathErr.Path)
+	}
 }
 
 // recordCoverageGapPaths records the stable aliases captured when a known file

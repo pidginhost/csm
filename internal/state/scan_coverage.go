@@ -21,8 +21,9 @@ type ScanCoverage struct {
 	// IncompleteChecks preserves unexamined findings at the active-set cap,
 	// including when the scanner could not complete any database scope.
 	IncompleteChecks map[string]bool
-	// UnreadSites holds, by check, the directories a scan could not read as
-	// sites. Findings of the sites in and below them stay, others are replaced.
+	// UnreadSites holds, by check, the paths a scan could not read: sites, or
+	// single directories and files. Findings of what is in and below them stay,
+	// others are replaced.
 	UnreadSites map[string]map[string]bool
 	// UnreadUnits maps a known database to its current unread sites. A
 	// document root can move without changing the database it uses.
@@ -35,6 +36,7 @@ type mergeCoverage struct {
 	*ScanCoverage
 	aboveUnread   map[string]map[string]bool
 	privateUnread map[string]map[string]bool
+	fileUnread    map[string]map[string]bool
 }
 
 // above returns the directories that hold an unread site of check. Accounts
@@ -135,6 +137,30 @@ func (c *mergeCoverage) privateSiteUnread(check, ancestors string) bool {
 	return false
 }
 
+// storedPath is how a path reads after a restart: JSON replaces every byte
+// that is not valid UTF-8.
+func storedPath(path string) string { return string([]rune(filepath.Clean(path))) }
+
+func (c *mergeCoverage) pathUnread(check, path string) bool {
+	gaps, ok := c.fileUnread[check]
+	if !ok {
+		gaps = make(map[string]bool)
+		for gap := range c.UnreadSites[check] {
+			gaps[storedPath(gap)] = true
+		}
+		if c.fileUnread == nil {
+			c.fileUnread = make(map[string]map[string]bool)
+		}
+		c.fileUnread[check] = gaps
+	}
+	for path = storedPath(path); !gaps[path]; path = filepath.Dir(path) {
+		if path == filepath.Dir(path) {
+			return false
+		}
+	}
+	return true
+}
+
 // A fresh private scope can inherit unread sites recorded by an older
 // scan. Keep the coverage without publishing those earlier paths.
 func joinUnreadScope(fresh, held string) string {
@@ -213,6 +239,9 @@ func AccountScopes(homes ...string) string {
 func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
 	if len(c.UnreadSites[f.Check]) == 0 {
 		return "", false
+	}
+	if f.CoverageScope == "" && filepath.IsAbs(f.FilePath) {
+		return "", c.pathUnread(f.Check, f.FilePath)
 	}
 	unread := c.UnreadSites[f.Check]
 	unit, _, _ := strings.Cut(f.CoverageScope, scopeSeparator)

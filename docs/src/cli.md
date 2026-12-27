@@ -322,11 +322,14 @@ This line warns when three or more scans in a row could not complete a check. It
 
 #### `sites readable`
 
-This line warns when three or more scans in a row could not read a site. It names up to five site directories and the checks that tried. An account with more than ten such sites is named by its home directory. Only the earlier findings of these sites stay listed; other sites are not affected.
+This line warns when three or more scans in a row could not read a site or finish checking it. For the phishing and exposed-file checks it names the single file or folder. It shows up to five paths and the checks that tried; `csm status --json` lists all of them under `unread_sites`. An account with more than ten such paths is named by its home directory. Only earlier findings for these paths stay listed; other sites are not affected.
 
 - Look for a document root that is a broken link, a configuration file without a database login, or a database that refuses the login.
+- For `phishing`, look for a damaged archive or a file that cannot be read.
+- For `exposed_files`, look for a file the web server gives no answer for, an archive CSM cannot read, or a domain without a serving address. A document root with more than 4000 files or 4000 folders within the scan depth is named too, because one scan does not cover all of it. Its fixed findings still clear.
+- `/etc/userdatadomains` is named when the panel's domain map cannot be read or has a malformed row. All earlier exposed-file findings then stay listed.
 - When the document root is a broken link, the earlier database and WordPress findings of the whole account stay listed.
-- The count starts again when the daemon restarts, and ends at the first scan that reads the site.
+- The count starts again when the daemon restarts, and ends at the first scan that reads the path.
 
 #### `correlation attribution`
 

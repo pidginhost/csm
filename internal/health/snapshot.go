@@ -85,8 +85,9 @@ type Snapshot struct {
 	// complete, with the number of those scans. Their earlier findings stay.
 	IncompleteChecks map[string]int `json:"incomplete_checks,omitempty"`
 
-	// UnreadSites names the sites that the last scans in a row could not read,
-	// with the checks that tried. The earlier findings of these sites stay.
+	// UnreadSites names the sites, folders and files that the last scans in a
+	// row could not read, with the checks that tried. Their earlier findings
+	// stay.
 	UnreadSites map[string][]string `json:"unread_sites,omitempty"`
 }
 

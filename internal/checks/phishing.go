@@ -248,9 +248,10 @@ func CheckPhishing(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 		}
 
 		homeDir := scanHomeDirPath(homeEntry)
+		homeCtx := withUnreadPaths(ctx, homeDir)
 		docRoots := []string{filepath.Join(homeDir, "public_html")}
 		subDirs, err := osFS.ReadDir(homeDir)
-		markScanReadError(ctx, "phishing", err)
+		markScanReadError(homeCtx, "phishing", err)
 		for _, sd := range subDirs {
 			if sd.IsDir() && sd.Name() != "public_html" && sd.Name() != "mail" &&
 				!strings.HasPrefix(sd.Name(), ".") && sd.Name() != "etc" &&
@@ -260,7 +261,7 @@ func CheckPhishing(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 		}
 
 		for _, docRoot := range docRoots {
-			scanForPhishing(ctx, docRoot, phishingScanMaxDepth, user, cfg, &findings)
+			scanForPhishing(homeCtx, docRoot, phishingScanMaxDepth, user, cfg, &findings)
 			if ctx.Err() != nil {
 				return findings
 			}

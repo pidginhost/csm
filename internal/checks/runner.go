@@ -255,7 +255,7 @@ var runnerFindingNames = map[string][]string{
 	"group_writable_php": {"group_writable_php"},
 	"health":             {"csm_health"},
 	"htaccess":           append([]string{"htaccess_handler_abuse", "htaccess_injection", "php_shield_override"}, htaccessDetectorNames()...),
-	"exposed_files":      {"web_exposed_config_leak", "web_exposed_db_dump", "web_exposed_backup_archive", "web_exposed_source_backup", "web_exposed_phpinfo", "web_exposed_sample_sql"},
+	"exposed_files":      {"web_exposed_repo_metadata", "web_exposed_config_leak", "web_exposed_db_dump", "web_exposed_backup_archive", "web_exposed_source_backup", "web_exposed_phpinfo", "web_exposed_sample_sql"},
 	// local_threat_score came from the retired attack database score scan;
 	// it stays here so a completed critical scan clears rows older versions
 	// stored.
@@ -1188,7 +1188,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				// An internal interval skip did not run an audit. Like a runner
 				// throttle skip, it cannot replace per-run coverage summaries
 				// or acknowledge recovery from an earlier failure.
-				if incompleteChecks.wasSkipped(c.name) || store.Baselining() && (incompleteChecks.contains(c.name) || len(coveragePaths.unreadSites(c.name)) > 0) {
+				if incompleteChecks.wasSkipped(c.name) || store.Baselining() && (incompleteChecks.contains(c.name) || len(coveragePaths.reportedSites(c.name)) > 0) {
 					if throttleReserved {
 						store.ReleaseThrottle(throttleSlot)
 					}
@@ -1211,7 +1211,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					// spare the findings of single sites.
 					markCheckIncomplete(scanCtx, c.name)
 				}
-				unreadSites[c.name] = sites
+				unreadSites[c.name] = coveragePaths.reportedSites(c.name)
 				units := coveragePaths.unreadUnits(c.name)
 				var catalogScopes, catalogSites map[string]bool
 				var catalogUnits map[string]string

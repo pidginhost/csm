@@ -54,6 +54,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
+- One account can no longer keep fixed phishing and exposed-file findings of other accounts listed with a file CSM cannot read.
+- A website that answers slowly can no longer stop the exposed-file check for other accounts.
 
 ### Changed
 
@@ -275,6 +277,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The Performance page shows the current account names for PHP load after accounts are added or removed.
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
+- `csm doctor` and the status API now name the files, folders and sites that the phishing and exposed-file checks could not finish.
+- Findings about exposed version-control folders now clear after the folder is removed or blocked.
 
 ## [4.24.0] - 2026-12-26
 

@@ -38,6 +38,9 @@ func TestDoctorNamesUnreadSites(t *testing.T) {
 	if check.Status != "warn" || check.Fix == "" || !strings.Contains(check.Message, `"/home/alice/a\n\x1b[31m" (db_content, db_objects)`) {
 		t.Errorf("one site: %+v", check)
 	}
+	if !strings.Contains(check.Message, "paths") || !strings.Contains(check.Fix, "unread_sites") {
+		t.Errorf("does not say that files are named and where all are listed: %+v", check)
+	}
 	many := map[string][]string{}
 	for _, name := range strings.Split("abcdefg", "") {
 		many["/home/"+name+"/public_html"] = []string{"db_content"}

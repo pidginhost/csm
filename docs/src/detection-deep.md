@@ -53,7 +53,9 @@ The same rules apply to every scheduled check, including the [critical checks](d
 
 When a database, plugin, WP-Cron or error log check cannot read one site, it keeps the earlier findings of that site. Fixed findings on other sites clear. A shared finding can clear after each site checks clean, even across separate scans. Older findings without a known site stay until the check completes.
 
-`csm doctor` and the status API name sites that several scans in a row could not read. See [sites readable](cli.md#sites-readable).
+The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
+
+`csm doctor` and the status API name sites and paths that several scans in a row could not read. See [sites readable](cli.md#sites-readable).
 
 A missing file or program counts as absent. So does a looping link, socket or file that an account puts where a directory belongs. The nulled plugin, TimThumb, PHP isolation and panel WordPress settings checks skip files under a write lease and continue with other accounts. Earlier nulled plugin and TimThumb alerts for the leased script stay active.
 
@@ -257,9 +259,10 @@ Optionally, `auto_response.virtual_patch_exposed_files` writes reversible `.htac
 The exposed-file scan runs in the deep tier on its own interval, because it confirms each candidate with a live request to the site and not by reading the file.
 
 - A cycle that skips the scan on that interval leaves its existing findings in place.
-- The interval starts only after a complete exposure scan. An incomplete attempt can retry on the next cycle, whether or not the realtime monitor is active.
+- The interval starts after a scan that could read the panel's domain map. Paths that could not be read are tried again after the interval. A scan without the map, or one that timed out, retries on the next cycle, whether or not the realtime monitor is active.
+- One scan waits at most two minutes for the web server answers of one account. Files it did not ask for in that time keep their findings and are reported as unread.
 - A deleted document root does not make the exposure scan incomplete, even if the panel still lists its domain.
-- A missing root reached through a symbolic link, and a subdirectory that disappears during the walk, keep earlier findings until a later scan completes.
+- A missing root reached through a symbolic link, and a subdirectory that disappears during the walk, keep their own earlier findings until a later scan can read them.
 
 #### Re-checking an exposure finding
 
@@ -969,14 +972,14 @@ When checking for a page that fills the screen with an external frame, CSM ignor
 
 CSM judges a kit archive from its file list. An isolated worker reads the list without decompression.
 
-- If an archive's file list cannot be read or is malformed, the check is left incomplete.
-- If the ZIP worker is unavailable, the check stays incomplete. ZIP parsing never falls back into the daemon.
+- If an archive's file list cannot be read or is malformed, earlier findings for that archive stay listed.
+- If the ZIP worker is unavailable, the same holds for every kit archive. ZIP parsing never falls back into the daemon.
 
-An archive that causes two worker failures within 24 hours is skipped on later scans. CSM raises a `phishing_kit_archive_unscannable` warning that names its path and SHA-256. That skip alone does not leave the check incomplete.
+An archive that causes two worker failures within 24 hours is skipped on later scans. CSM raises a `phishing_kit_archive_unscannable` warning that names its path and SHA-256. That skip alone does not count as an unread archive.
 
 - The failure record expires 24 hours after its last failure. It is held in memory, and a daemon restart clears it.
 - Changed content is eligible for scanning. A file rewritten while the worker runs cannot acquire a failure for its replacement contents.
-- Malformed listings, canceled scans, and a worker that CSM refuses to start after repeated failures leave the check incomplete without adding failures against the archive.
+- Malformed listings, canceled scans, and a worker that CSM refuses to start after repeated failures leave the archive unread without adding failures against it.
 - While a failure record exists, scans hash each candidate archive before requesting its list. Once all failure records expire, the hashing stops.
 
 #### Brand evidence in titles

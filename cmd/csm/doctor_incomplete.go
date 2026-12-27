@@ -27,8 +27,8 @@ func incompleteDoctorCheck(runs map[string]int) DoctorCheck {
 
 const maxDoctorUnreadSites = 5
 
-// unreadSitesDoctorCheck names the sites that several scans in a row could not
-// read. An account chooses these directory names, so they are quoted.
+// unreadSitesDoctorCheck names the sites, folders and files that several scans
+// in a row could not check. An account chooses these names, so they are quoted.
 func unreadSitesDoctorCheck(sites map[string][]string) DoctorCheck {
 	check := DoctorCheck{Name: "sites readable", Status: "ok"}
 	if len(sites) == 0 {
@@ -43,7 +43,8 @@ func unreadSitesDoctorCheck(sites map[string][]string) DoctorCheck {
 		parts = append(parts, fmt.Sprintf("%d more", more))
 	}
 	check.Status = "warn"
-	check.Message = "some checks could not read these sites, so earlier findings of these sites stay listed: " + strings.Join(parts, "; ")
-	check.Fix = "look for a document root that is a broken link, a configuration file without a database login or a database that refuses the site's login"
+	check.Message = "some checks could not read or finish these paths, so earlier findings there can stay listed: " + strings.Join(parts, "; ")
+	check.Fix = "look for a document root that is a broken link, a configuration file without a database login, a database that refuses the site's login, " +
+		"a damaged archive, a file the web server gives no answer for or a site with very many files; csm status --json lists every path under unread_sites"
 	return check
 }

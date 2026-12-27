@@ -359,6 +359,11 @@ func (c *corpusSample) tier(checks []namedCheck) ([]alert.Finding, error) {
 	if len(coverage.PreservePaths) != 0 {
 		return nil, fmt.Errorf("incomplete file coverage: %v", slices.Sorted(maps.Keys(coverage.PreservePaths)))
 	}
+	for check, unread := range coverage.UnreadSites {
+		if len(unread) != 0 {
+			return nil, fmt.Errorf("unread paths of %s: %v", check, slices.Sorted(maps.Keys(unread)))
+		}
+	}
 	return findings, scanError(findings)
 }
 
