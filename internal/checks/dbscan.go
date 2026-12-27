@@ -606,7 +606,7 @@ type wpDBCreds struct {
 	// docrootServed records whether the panel serves this install's document
 	// root, so a finding says whether it is reachable today.
 	docrootServed servedState
-	// panelDomains is the complete panel domain ownership map. The foreign-host
+	// panelDomains is the panel's domain ownership map. The foreign-host
 	// check needs every account, not just this one, so a more-specific domain
 	// delegated to another tenant wins over this account's parent domain.
 	panelDomains *panelDomainOwnership

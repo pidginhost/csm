@@ -617,6 +617,23 @@ var browserHostProfile = idna.New(
 	idna.CheckHyphens(false),
 )
 
+// browserHostName returns the ASCII name a browser opens for host, without a
+// trailing dot, or "" for a name no browser accepts.
+func browserHostName(host string) string {
+	name, err := browserHostProfile.ToASCII(host)
+	if err != nil {
+		return ""
+	}
+	// With STD3 rules off, check forbidden domain code points after mapping.
+	// Otherwise an encoded or fullwidth separator can change the URL structure.
+	for _, c := range name {
+		if c <= ' ' || c == 0x7f || strings.ContainsRune(`#%/:<>?@[\]^|`, c) {
+			return ""
+		}
+	}
+	return strings.TrimSuffix(name, ".")
+}
+
 // The path test, reputation checks and inventory must see the same host.
 // Decode only the host, never separators in user info, paths or queries.
 func normalizeScriptAuthority(rest string) string {
@@ -633,18 +650,10 @@ func normalizeScriptAuthority(rest string) string {
 	if err != nil {
 		return rest
 	}
-	host, err := browserHostProfile.ToASCII(decoded)
-	if err != nil || host == "" {
+	host := browserHostName(decoded)
+	if host == "" {
 		return rest
 	}
-	// With STD3 rules off, check forbidden domain code points after mapping.
-	// Otherwise an encoded or fullwidth separator can change the URL structure.
-	for _, c := range host {
-		if c <= ' ' || c == 0x7f || strings.ContainsRune(`#%/:<>?@[\]^|`, c) {
-			return rest
-		}
-	}
-	host = strings.TrimSuffix(host, ".")
 	if ip := parseScriptIPv4(host); ip != nil {
 		host = ip.String()
 	}

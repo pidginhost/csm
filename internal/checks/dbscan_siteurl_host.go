@@ -77,7 +77,8 @@ func foreignSiteURLDedupKey(user string, creds wpDBCreds, prefix string) string 
 	return fmt.Sprintf("wp-site:%x", digest[:12])
 }
 
-// panelDomainOwnership indexes the complete panel map in both directions.
+// panelDomainOwnership indexes the panel map in both directions. accounts holds
+// only those whose every domain could be read.
 type panelDomainOwnership struct {
 	owners    map[string]string
 	wildcards map[string]string
@@ -94,11 +95,15 @@ func newPanelDomainOwnership(panelDomains map[string][]string) *panelDomainOwner
 		accounts:  make(map[string]struct{}, len(panelDomains)),
 	}
 	for account, domains := range panelDomains {
+		complete := len(domains) > 0
 		for _, rawDomain := range domains {
 			wildcard := strings.HasPrefix(rawDomain, "*.")
 			domain := normalizeHost(strings.TrimPrefix(rawDomain, "*."))
 			if domain == "" {
-				return nil
+				// The unread name could be the one a site of this account
+				// uses. Its other names still bound what others own.
+				complete = false
+				continue
 			}
 			owners := ownership.owners
 			if wildcard {
@@ -108,6 +113,8 @@ func newPanelDomainOwnership(panelDomains map[string][]string) *panelDomainOwner
 				return nil
 			}
 			owners[domain] = account
+		}
+		if complete {
 			ownership.accounts[account] = struct{}{}
 		}
 	}

@@ -98,7 +98,8 @@ func wpInstalls(ctx context.Context, gapCheck string) []wpInstall {
 // wpInstallsWithDomains additionally returns the panel's account-to-domain map,
 // which the database scan needs for its tenant-boundary checks. The map is nil
 // when the panel's own map could not be parsed completely: a partial ownership
-// map turns a legitimate domain into a foreign-host finding.
+// map turns a legitimate domain into a foreign-host finding. A name that parsed
+// but cannot be decoded stays in the map as written.
 func wpInstallsWithDomains(ctx context.Context, gapCheck string) ([]wpInstall, map[string][]string) {
 	d := lookupWPInstalls(ctx, "")
 	d.apply(ctx, gapCheck)
@@ -276,8 +277,10 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 			wildcard := strings.HasPrefix(vh.domain, "*.")
 			domain := normalizeHost(strings.TrimPrefix(vh.domain, "*."))
 			if domain == "" {
+				// The row still maps its document root. Keep the name as
+				// written, so the ownership index knows whose list is short.
 				d.incomplete = true
-				domainMapComplete = false
+				panelDomains[vh.user] = append(panelDomains[vh.user], vh.domain)
 			} else {
 				domainKey := domain
 				if wildcard {

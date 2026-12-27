@@ -732,6 +732,8 @@ Ownership follows the panel's most-specific exact or wildcard domain mapping. A 
 
 A site that was migrated away is not served here any more. Whether the panel serves the root is therefore what separates a migrated copy, which is not reported, from a foreign address that is. An unserved root, an incomplete domain map, or a value the shape check already reports stays silent, so CSM does not say it twice.
 
+Host names are read the way a browser reads them, so underscores and unusual hyphens are accepted. A panel domain that cannot be read marks the scan incomplete and silences the check only for the account that holds it.
+
 #### How WordPress findings are told apart
 
 WordPress content findings use the account, database server, database name, and table prefix to stay separate. Changes to the panel's document-root map do not create duplicate findings.

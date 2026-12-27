@@ -13,7 +13,6 @@ import (
 	"github.com/tdewolff/parse/v2"
 	cssparser "github.com/tdewolff/parse/v2/css"
 	"golang.org/x/net/html"
-	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -468,11 +467,7 @@ func normalizeHost(host string) string {
 	if ip := net.ParseIP(host); ip != nil {
 		return ip.String()
 	}
-	ascii, err := idna.Lookup.ToASCII(host)
-	if err != nil {
-		return ""
-	}
-	return strings.ToLower(ascii)
+	return browserHostName(host)
 }
 
 type cssDeclaration struct {
