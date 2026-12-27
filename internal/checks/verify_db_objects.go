@@ -35,7 +35,18 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 	if !present {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("%s %q no longer exists", kind, name)}
 	}
-	matched := malicious && bodyHasMalwarePattern(body)
+	matched := false
+	if malicious {
+		admin := mysqlclient.RootSchema{Name: schema, CheckedServer: server}
+		sql := dbObjectSQL{}
+		if sql.create, err = dbObjectSource(ctx, admin, schema, dbObjectKind(kind), name, body); err == nil && sql.create != "" {
+			sql.functions, err = admin.Query(ctx,
+				"SELECT ROUTINE_NAME FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_TYPE = 'FUNCTION' AND "+exactSchema("ROUTINE_SCHEMA"), schema, schema, schema)
+		}
+		if matched = bodyHasMalwarePattern(body, sql); !matched && err != nil {
+			return dbVerifyQueryError()
+		}
+	}
 	if account != "" && (matched || !malicious) {
 		if !findingOwnsDBObject(ctx, account, schema, server, dbObjectKind(kind)) {
 			return VerifyResult{Checked: false, Detail: "could not confirm that the database belongs to this account (run an account scan)"}

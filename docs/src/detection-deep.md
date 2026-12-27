@@ -915,7 +915,7 @@ Re-checks inspect every relevant database even after finding an injection, so a 
 | Case | Severity |
 |------|----------|
 | The body matches known-malware patterns (`sys_`+`exec`, `INTO OUTFILE`, `LOAD_FILE`, etc.) | Critical |
-| The body gives a WordPress user the administrator role, or names the role and writes user metadata with a value CSM cannot tell apart from it. Code that only checks for the role does not count. | Critical |
+| The body gives a WordPress user the administrator role, or names the role and either writes user metadata with a value CSM cannot tell apart from it or runs a prepared statement that is not plainly a read. Code that only checks for the role does not count. | Critical |
 | An object exists at all (vanilla CMSes ship none) | Warning |
 
 - `detection.db_object_scanning` turns the check on or off.

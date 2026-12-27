@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -41,6 +42,24 @@ func newCMSServerSite(t *testing.T, schema string) (wpDBCreds, *sql.DB) {
 		dbHost: "localhost:" + socket, dbName: "olga_cms", dbUser: "olga_u", dbPass: password,
 		queryCtx: t.Context(), queryState: new(dbQueryState),
 	}, root
+}
+
+// scanFindsMalicious scans the site's database as the check does and reports
+// whether the object of that name is malicious.
+func scanFindsMalicious(t *testing.T, creds wpDBCreds, name string) bool {
+	t.Helper()
+	cnf := filepath.Join(t.TempDir(), "my.cnf")
+	if err := os.WriteFile(cnf, []byte("[client]\nuser=root\nsocket="+os.Getenv("CSM_TEST_MYSQL_SOCKET")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mysqlclient.SetRootCnfPath(cnf)
+	t.Cleanup(func() { mysqlclient.SetRootCnfPath("/root/.my.cnf") })
+	hits, err := scanDBObjects("olga", creds)
+	i := slices.IndexFunc(hits, func(h dbObjectFinding) bool { return h.Name == name })
+	if err != nil || i < 0 {
+		t.Fatalf("%s: %v in %+v", name, err, hits)
+	}
+	return hits[i].IsMalw
 }
 
 // Only a real server shows which rows a finding's name selects.
@@ -86,10 +105,10 @@ func TestFindingNameMatchOnServer(t *testing.T) {
 	}
 }
 
-// Servers rewrite the text of a trigger before CSM reads it back: MySQL drops
-// the backslash of an escaped quote and MariaDB doubles the quote.
+// Servers rewrite the code of a trigger in their catalog: MySQL drops the
+// backslash of an escaped quote and MariaDB doubles the quote.
 func TestAdministratorGrantTriggersOnServer(t *testing.T) {
-	_, root := newCMSServerSite(t, `
+	creds, root := newCMSServerSite(t, `
 		CREATE TABLE wp_usermeta (umeta_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, user_id bigint unsigned, meta_key varchar(255), meta_value longtext);
 		CREATE TABLE seen (id bigint unsigned);`)
 	single, escaped := `'a:1:{s:13:"administrator";b:1;}'`, `"a:1:{s:13:\"administrator\";b:1;}"`
@@ -104,32 +123,24 @@ func TestAdministratorGrantTriggersOnServer(t *testing.T) {
 		if _, err := root.Exec("CREATE TRIGGER grant_role AFTER INSERT ON seen FOR EACH ROW " + statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
-		var body string
-		if err := root.QueryRow("SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'olga_cms'").Scan(&body); err != nil {
-			t.Fatal(err)
-		}
-		if got := bodyHasMalwarePattern(body); got != want {
-			t.Errorf("malicious = %t, want %t: %s", got, want, body)
+		if got := scanFindsMalicious(t, creds, "grant_role"); got != want {
+			t.Errorf("malicious = %t, want %t: %s", got, want, statement)
 		}
 		execCleanupSQL(t, root, "DROP TRIGGER grant_role")
 	}
 }
 
-// The same bodies as in the unit tests, but as the server returns them.
+// The same bodies as in the unit tests, but as the server stores them.
 func TestRoleTriggersOnServer(t *testing.T) {
-	_, root := newCMSServerSite(t, `
+	creds, root := newCMSServerSite(t, `
 		CREATE TABLE wp_usermeta (umeta_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, user_id bigint unsigned, meta_key varchar(255), meta_value longtext);`)
 	check := func(statement string, want bool) {
-		if _, err := root.Exec("CREATE TRIGGER role BEFORE INSERT ON wp_usermeta FOR EACH ROW " + statement); err != nil {
+		if _, err := root.Exec("CREATE TRIGGER role BEFORE UPDATE ON wp_usermeta FOR EACH ROW " + statement); err != nil {
 			t.Errorf("%s: %v", statement, err)
 			return
 		}
-		var body string
-		if err := root.QueryRow("SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'olga_cms'").Scan(&body); err != nil {
-			t.Fatal(err)
-		}
-		if got := bodyHasMalwarePattern(body); got != want {
-			t.Errorf("malicious = %t, want %t: %s", got, want, body)
+		if got := scanFindsMalicious(t, creds, "role"); got != want {
+			t.Errorf("malicious = %t, want %t: %s", got, want, statement)
 		}
 		execCleanupSQL(t, root, "DROP TRIGGER role")
 	}
@@ -142,6 +153,60 @@ func TestRoleTriggersOnServer(t *testing.T) {
 	execCleanupSQL(t, root, "SET sql_mode = 'ANSI_QUOTES'")
 	for _, statement := range ansiGrantBodies() {
 		check(statement, true)
+	}
+	execCleanupSQL(t, root, "SET sql_mode = 'NO_BACKSLASH_ESCAPES'")
+	check(`BEGIN DECLARE v TEXT DEFAULT 'a:1:{s:13:"administrator";b:1;}'; SET @a = 'x\'; SET NEW.meta_value = v; SET @b = '\'; END`, true)
+}
+
+// Each of these bodies really makes a user an administrator.
+func TestAdministratorGrantsRunOnServer(t *testing.T) {
+	creds, root := newCMSServerSite(t, `
+		CREATE TABLE wp_users (ID bigint unsigned, user_url text);
+		CREATE TABLE wp_postmeta (post_id bigint unsigned, meta_key varchar(255), meta_value longtext);
+		CREATE TABLE wp_usermeta (umeta_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, user_id bigint unsigned, meta_key varchar(255), meta_value longtext);
+		CREATE TABLE seen (id int);
+		INSERT INTO wp_users VALUES (5, '');`)
+	var version string
+	if err := root.QueryRow("SELECT VERSION()").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	const role = `a:1:{s:13:"administrator";b:1;}`
+	check := func(kind, create, body, fire string) {
+		t.Helper()
+		execCleanupSQL(t, root, "DELETE FROM wp_usermeta; INSERT INTO wp_usermeta VALUES (1, 5, 'wp_capabilities', '')")
+		if _, err := root.Exec(create + body); err != nil {
+			t.Errorf("%s: %v", body, err)
+			return
+		}
+		defer execCleanupSQL(t, root, "DROP "+kind+" grant_role")
+		if _, err := root.Exec(fire); err != nil {
+			t.Errorf("%s: %v", body, err)
+		}
+		var rows int
+		if err := root.QueryRow("SELECT COUNT(*) FROM wp_usermeta WHERE meta_value = ?", role).Scan(&rows); err != nil || rows != 1 {
+			t.Errorf("%d administrators, %v: %s", rows, err, body)
+		}
+		if !scanFindsMalicious(t, creds, "grant_role") {
+			t.Errorf("not malicious: %s", body)
+		}
+	}
+	trigger := func(table string) string {
+		return "CREATE TRIGGER grant_role AFTER INSERT ON " + table + " FOR EACH ROW "
+	}
+	for _, body := range anywhereGrantBodies() {
+		check("TRIGGER", trigger("seen"), body, "INSERT INTO seen VALUES (1)")
+		check("PROCEDURE", "CREATE PROCEDURE grant_role() ", body, "CALL grant_role()")
+	}
+	for _, body := range preparedGrantBodies() {
+		check("PROCEDURE", "CREATE PROCEDURE grant_role() ", body, "CALL grant_role()")
+	}
+	if strings.Contains(version, "MariaDB") {
+		for _, name := range []string{"regexp_like", "substring "} {
+			execCleanupSQL(t, root, "CREATE FUNCTION "+name+"(a TEXT, INOUT b TEXT) RETURNS INT DETERMINISTIC BEGIN SET b = a; RETURN 1; END")
+			check("TRIGGER", "CREATE TRIGGER grant_role BEFORE UPDATE ON wp_usermeta FOR EACH ROW ",
+				"SET @r = "+name+"('"+role+"', NEW.meta_value)", "UPDATE wp_usermeta SET meta_key = 'wp_capabilities', meta_value = 'x'")
+			execCleanupSQL(t, root, "DROP FUNCTION "+name)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -946,6 +947,19 @@ func roleCheckBodies() []string {
 		"IF is_owner(NEW.user_id) = 0 AND FIND_IN_SET("+g+", NEW.meta_value)"+then,
 		"IF NEW.meta_value = "+g+" THEN UPDATE role_totals SET total = total + NEW.user_id, changed = NOW(); END IF",
 		"UPDATE wp_usermeta SET meta_value = 'a:0:{}' WHERE meta_value LIKE '%administrator%' AND user_id NOT IN (SELECT user_id FROM owners)",
+		// Calls of the server's own functions, with a comma in some text.
+		"IF LOWER(NEW.meta_value) LIKE '%administrator%' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'New administrators are not allowed, contact support'; END IF",
+		"IF NEW.meta_key = 'wp_capabilities' AND NEW.meta_value LIKE '%administrator%' THEN INSERT INTO audit VALUES (CONCAT('User ', NEW.user_id, ', role ', LEFT(NEW.meta_value, 100))); END IF",
+		"IF NEW.meta_value LIKE '%administrator%' THEN INSERT INTO audit VALUES (CONCAT(SUBSTRING(NEW.meta_value, 1, @n), ', by ', CURRENT_USER())); END IF",
+		"IF (NEW.meta_value) LIKE '%administrator%' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Not allowed, contact support'; END IF",
+		// Ordinary comments and labels.
+		"BEGIN\n-- Don't let anybody become administrator\nIF NEW.meta_value LIKE '%administrator%' THEN /* it's a role */ SET NEW.meta_value = 'a:0:{}'; END IF;\nEND",
+		"IF NEW.meta_value LIKE '%administrator%' THEN INSERT INTO role_log VALUES (NEW.user_id, 'insert into wp_usermeta', NOW()); END IF",
+		"IF NEW.meta_value LIKE '%administrator%' THEN INSERT INTO role_log VALUES (NEW.user_id, 'tried to set the administrator role', NEW.meta_value); SET NEW.meta_value = OLD.meta_value; END IF",
+		"IF NEW.meta_value LIKE '%administrator%' THEN INSERT INTO audit VALUES ('User can''t be administrator'); SET NEW.meta_value = 'a:0:{}'; END IF",
+		"IF NEW.meta_value LIKE '%administrator%' THEN INSERT INTO audit VALUES ('Can\\'t add administrators, or || so'); INSERT INTO wp_usermeta (user_id,meta_key,meta_value) VALUES (NEW.user_id,'blocked','yes, today'); END IF",
+		// Two sites that share their users.
+		"IF NEW.meta_value NOT LIKE '%administrator%' THEN INSERT INTO shop_usermeta (user_id,meta_key,meta_value) VALUES (NEW.user_id,NEW.meta_key,NEW.meta_value) ON DUPLICATE KEY UPDATE meta_value = NEW.meta_value; END IF",
 	)
 	return bodies
 }
@@ -962,7 +976,7 @@ func asMySQLReturns(bodies []string) []string {
 }
 
 func TestBodyHasMalwarePattern_RoleChecksStayQuiet(t *testing.T) {
-	for _, b := range asMySQLReturns(roleCheckBodies()) {
+	for _, b := range roleCheckBodies() {
 		if bodyHasMalwarePattern(b) {
 			t.Errorf("role check malicious: %s", b)
 		}
@@ -1047,11 +1061,12 @@ func ansiGrantBodies() []string {
 		`BEGIN DECLARE "v" TEXT DEFAULT ` + g + `; SET NEW."meta_value" = "v"; END`,
 		`BEGIN DECLARE v TEXT DEFAULT ` + g + `; UPDATE "wp_usermeta" SET meta_value = "v"; END`,
 		`UPDATE wp_usermeta m JOIN (SELECT ` + g + ` "v") t SET m.meta_value = "v"`,
+		`BEGIN DECLARE v TEXT DEFAULT ` + g + `; UPDATE"wp_usermeta"SET"meta_value"=v; END`,
 	}
 }
 
-// escapedQuoteGrantBodies hold escaped quotes. MySQL returns those without the
-// backslash, so that code can look like a string and a string like code.
+// escapedQuoteGrantBodies hold escaped quotes. In the catalog of MySQL those
+// have no backslash, so that code looks like a string and a string like code.
 func escapedQuoteGrantBodies() []string {
 	declare := `BEGIN DECLARE v TEXT DEFAULT 'a:1:{s:13:"administrator";b:1;}'; `
 	return []string{
@@ -1069,7 +1084,7 @@ func escapedQuoteGrantBodies() []string {
 func TestBodyHasMalwarePattern_GrantsUnderOtherQuoting(t *testing.T) {
 	bodies := ansiGrantBodies()
 	for _, b := range escapedQuoteGrantBodies() {
-		bodies = append(bodies, strings.ReplaceAll(b, `\'`, `'`), strings.ReplaceAll(b, `\'`, `''`))
+		bodies = append(bodies, b, strings.ReplaceAll(b, `\'`, `''`))
 	}
 	// MariaDB functions have output arguments, and its Oracle mode needs no SET or
 	// CALL. Procedures and events can run a statement held in a string, and there a
@@ -1083,7 +1098,7 @@ func TestBodyHasMalwarePattern_GrantsUnderOtherQuoting(t *testing.T) {
 		`UPDATE wp_usermeta a JOIN wp_usermeta new ON new.meta_value LIKE '%"administrator"%' SET a.meta_value = new.meta_value WHERE a.user_id = 5`,
 	)
 	for _, b := range bodies {
-		if !bodyHasMalwarePattern(b) {
+		if !bodyHasMalwarePattern(b, dbObjectSQL{functions: []string{"copy_text"}}) {
 			t.Errorf("administrator grant not malicious: %s", b)
 		}
 	}
@@ -1097,6 +1112,127 @@ func TestBodyHasMalwarePattern_GrantsUnderOtherQuoting(t *testing.T) {
 	for _, b := range quiet {
 		if bodyHasMalwarePattern(b) {
 			t.Errorf("harmless body malicious: %s", b)
+		}
+	}
+}
+
+// anywhereGrantBodies write the role and compile in any trigger or procedure.
+func anywhereGrantBodies() []string {
+	g := `'a:1:{s:13:"administrator";b:1;}'`
+	declare := "BEGIN DECLARE v TEXT DEFAULT " + g + "; "
+	return []string{
+		// Comments between the words, and quotes and semicolons in comments.
+		"UPDATE wp_usermeta -- ;\n SET meta_value = " + g + " WHERE user_id = 5",
+		"INSERT/**/INTO/**/wp_usermeta/**/VALUES/**/(NULL,5,'wp_capabilities'," + g + ")",
+		declare + "/* ' */ UPDATE wp_usermeta SET meta_value = v WHERE user_id = 5; /* ' */ END",
+		declare + "# it's\n UPDATE wp_usermeta SET meta_value = v WHERE user_id = 5; -- it's\n END",
+		// Code that looks like a string or a comment in the catalog of MySQL.
+		declare + `SET @a = 'x\' OR '; UPDATE` + "`wp_usermeta`" + `SET meta_value = v WHERE user_id = 5; SET @b = ' OR \''; END`,
+		declare + `SET @a = 'x\' OR '; UPDATE` + "`wp_usermeta`" + `SET meta_value = ` + g + ` WHERE user_id = 5; SET @b = ' OR \''; END`,
+		declare + `SET @a = 'x\' /* '; UPDATE wp_usermeta SET meta_value = v WHERE user_id = 5; SET @b = '*/ OR \''; END`,
+		declare + `SET @a = 'x\' # '; UPDATE wp_usermeta SET meta_value = v WHERE user_id = 5; END`,
+		declare + `SET @a = 'x\' OR '; UPDATE wp_usermeta m JOIN wp_users u ON u.user_url <> 'y\' OR ' SET m.meta_value = v WHERE m.user_id = 5; SET @b = ' OR \''; END`,
+		declare + `UPDATE wp_users u JOIN wp_usermeta m ON u.user_url <> 'y\' OR ' SET m.meta_value = v WHERE m.user_id = 5; SET @b = ' OR \''; END`,
+		declare + `SET @a = 'x\' OR '; UPDATE wp_usermeta ` + "`a;b`" + ` SET ` + "`a;b`" + `.meta_value = v WHERE user_id = 5; SET @b = ' OR \''; END`,
+		declare + `SET @a = 'x\' OR '; INSERT/**/` + "`wp_usermeta`" + `VALUES(NULL,5,'wp_capabilities',v); SET @b = ' OR \''; END`,
+		declare + `INSERT INTO wp_usermeta (meta_key,meta_value,user_id) VALUES ('y\';',v,5); END`,
+	}
+}
+
+// preparedGrantBodies are procedures that write the role with a prepared text.
+func preparedGrantBodies() []string {
+	run := " PREPARE q FROM @s; EXECUTE q; END"
+	return []string{
+		"BEGIN SET @s = 'UPDATE`wp_usermeta`SET meta_value = ''a:1:{s:13:\"administrator\";b:1;}'' WHERE user_id = 5';" + run,
+		`BEGIN SET @t = CONCAT('wp_','usermeta'); SET @s = CONCAT('UPDATE ', @t, ' SET meta_value = ''a:1:{s:13:"administrator";b:1;}'' WHERE user_id = 5');` + run,
+		`BEGIN SET @b = 'ATE wp_usermeta SET meta_value = ''a:1:{s:13:"administrator";b:1;}'' WHERE user_id = 5'; SET @s = CONCAT('UPD', @b);` + run,
+		`BEGIN SET @b = 'ATE wp_usermeta SET meta_value = ''a:1:{s:13:"administrator";b:1;}'' WHERE user_id = 5'; SET @s = 'SELECT 1', @S = CONCAT('UPD', @b);` + run,
+		`BEGIN SET @b = 'ATE wp_usermeta SET meta_value = ''a:1:{s:13:"administrator";b:1;}'' WHERE user_id = 5'; SET @s = CONCAT('UPD', @b); IF 1 = 0 THEN SET @s = 'SELECT 1'; END IF;` + run,
+	}
+}
+
+func TestBodyHasMalwarePattern_GrantsFromOtherReadings(t *testing.T) {
+	bodies := slices.Concat(preparedGrantBodies(), []string{
+		`SET/**/NEW/**/./**/meta_value/**/= 'a:1:{s:13:"administrator";b:1;}'`,
+	})
+	for _, b := range anywhereGrantBodies() {
+		bodies = append(bodies, b, strings.ReplaceAll(b, `\'`, `''`))
+	}
+	for _, b := range bodies {
+		if !bodyHasMalwarePattern(b) {
+			t.Errorf("administrator grant not malicious: %s", b)
+		}
+	}
+}
+
+// A function can write to a column only if the account made it. With a space
+// before the list, the server prefers it even over some functions of its own.
+func TestBodyHasMalwarePattern_AccountFunctions(t *testing.T) {
+	for _, call := range []string{"regexp_like(%s, NEW.meta_value)", "SUBSTRING (%s, NEW.meta_value)", "`copy it`(%s, NEW.meta_value)", "COPY_TEXT(%s, NEW.meta_value)"} {
+		body := "SET @r = " + fmt.Sprintf(call, `'s:13:"administrator"'`)
+		if bodyHasMalwarePattern(body, dbObjectSQL{functions: []string{"other"}}) ||
+			!bodyHasMalwarePattern(body, dbObjectSQL{functions: []string{"regexp_like", "substring", "copy it", "copy_text"}}) {
+			t.Errorf("a call counts as a grant only if the account has the function: %s", body)
+		}
+	}
+	for _, body := range []string{`SET @r = other_db.f('s:13:"administrator"', NEW.meta_value)`, `SET @r = fä('s:13:"administrator"', NEW.meta_value)`} {
+		if !bodyHasMalwarePattern(body) {
+			t.Errorf("unknown function: %s", body)
+		}
+	}
+}
+
+// The catalog's copy of the code has lost its escapes, so the scan and the
+// re-check judge the statement that creates the object.
+func TestDBObjectsJudgedByTheirStatement(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{bobConfig: ownerTestConfig("bob_db", "bob_u")}, nil)
+	withSiteLogin(t, nil)
+	const catalog = "BEGIN DECLARE v TEXT DEFAULT 'administrator'; SET @a = 'x' OR '; UPDATE wp_usermeta SET meta_value = v; SET @b = ' OR ''; END"
+	grant := strings.ReplaceAll(strings.ReplaceAll(catalog, "'x' OR", `'x\\' OR`), "' OR '';", `' OR \\'';`)
+	function := "SET @r = Copy_Text('administrator', NEW.meta_value)"
+	for _, tc := range []struct {
+		body, create string // create as the client returns it
+		err          error
+		functions    []string
+		malicious    bool
+	}{
+		{catalog, "CREATE TRIGGER t BEFORE UPDATE ON `x` FOR EACH ROW " + grant, nil, nil, true},
+		{catalog, "CREATE TRIGGER t BEFORE UPDATE ON `x` FOR EACH ROW SET @a = 'administrator'", nil, nil, false},
+		{function, "CREATE TRIGGER t BEFORE UPDATE ON wp_usermeta FOR EACH ROW " + function, nil, []string{"copy_text"}, true},
+		{function, "CREATE TRIGGER t BEFORE UPDATE ON wp_usermeta FOR EACH ROW " + function, nil, []string{"other"}, false},
+		{"SET @a = 'administrator'", "", context.DeadlineExceeded, nil, false},
+		{"SET @a = 'administrator'", "NULL", nil, nil, false},
+	} {
+		withRootQuery(t, func(_, query string, _ ...any) ([]string, error) {
+			switch {
+			case query == "SHOW CREATE TRIGGER `bob_db`.`it``s`":
+				return []string{"it`s\tSTRICT_TRANS_TABLES\t" + tc.create + "\tutf8mb4"}, tc.err
+			case strings.HasPrefix(query, "SELECT TRIGGER_NAME"):
+				return []string{"it`s\t" + tc.body}, nil
+			case strings.HasPrefix(query, "SELECT ACTION_STATEMENT"):
+				return []string{tc.body}, nil
+			case strings.HasPrefix(query, "SELECT ROUTINE_NAME, "):
+				rows := []string{"p\tPROCEDURE\tSELECT 1"}
+				for _, name := range tc.functions {
+					rows = append(rows, name+"\tFUNCTION\tRETURN 1")
+				}
+				return rows, nil
+			case strings.HasPrefix(query, "SELECT ROUTINE_NAME FROM"):
+				return tc.functions, nil
+			case strings.Contains(query, ".EVENTS"):
+				return nil, nil
+			}
+			t.Errorf("query %s", query)
+			return nil, nil
+		})
+		known := strings.HasPrefix(tc.create, "CREATE")
+		hits, err := scanDBObjects("bob", wpDBCreds{dbName: "bob_db"})
+		if (err == nil) != known || len(hits) == 0 || hits[0].IsMalw != tc.malicious {
+			t.Errorf("scan of %q: %v, %+v", tc.create, err, hits)
+		}
+		res := verifyDBObject("Account: bob\nSchema: bob_db\nKind: trigger\nName: it`s", true)
+		if res.Checked != known || known && res.Resolved == tc.malicious {
+			t.Errorf("re-check of %q: %+v", tc.create, res)
 		}
 	}
 }
