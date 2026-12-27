@@ -316,7 +316,7 @@ func parseUnixListener(line string) (inode, path string, ok bool) {
 
 // heldSockets returns the inodes of the given sockets that the process holds
 // open.
-func heldSockets(ctx context.Context, owner, pid string, sockets map[string]string) []string {
+func heldSockets[V any](ctx context.Context, owner, pid string, sockets map[string]V) []string {
 	dir := filepath.Join("/proc", pid, "fd")
 	fds, err := osFS.ReadDir(dir)
 	if procReadFailed(err) {

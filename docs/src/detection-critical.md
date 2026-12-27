@@ -148,7 +148,7 @@ If CSM cannot read the SSH server configuration, it keeps the last readable vers
 | `outbound_connections` | Established IPv4 and IPv6 connections of any user to an address in `c2_blocklist`, or using a port in `backdoor_ports` locally or remotely. See [Backdoor ports](#backdoor-ports). |
 | `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts), [Load balancers](#load-balancers) and [Container networks](#container-networks). |
 | `bad_asn_outbound` | Outbound connection whose destination resolves (via GeoLite2-ASN) to a bad or unexpected autonomous system. Off by default. See [Bad ASN egress](#bad-asn-egress). |
-| `dns_connections` | IPv4 and IPv6 connections to DNS servers the host is not configured to use. A name server such as BIND, Unbound or PowerDNS is exempt when its own program runs under its own system account. |
+| `dns_connections` | IPv4 and IPv6 connections to DNS servers the host is not configured to use. A connection of a name server such as BIND, Unbound or PowerDNS is exempt when its own program runs under its own system account and no other program there shares the connection. |
 | `firewall` | Firewall status and rule integrity |
 
 ### Backdoor ports

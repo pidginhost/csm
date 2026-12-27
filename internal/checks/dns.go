@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -71,7 +72,7 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 	// etc.) so we can skip their connections without reading /etc/passwd
 	// on every loop iteration.
 	dnsServerUIDs := resolveDNSServerUIDs()
-	var dnsServerSockets map[string]bool
+	serverAccount := make(map[string]alert.Finding) // by socket inode
 
 	// Parse /proc/net/tcp and tcp6 for connections to port 53
 	data, err := osFS.ReadFile("/proc/net/tcp")
@@ -111,27 +112,28 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 			continue
 		}
 
-		// Skip connections owned by DNS server processes (e.g. named
-		// doing recursive resolution talks to many different servers), but
-		// not those of another program running under the same account.
-		if dnsServerUIDs[fields[7]] {
-			if dnsServerSockets == nil {
-				dnsServerSockets = socketsOfDNSServerUsers(ctx, dnsServerUIDs)
-			}
-			if server, held := dnsServerSockets[fields[9]]; !held || server {
-				continue
-			}
-		}
-
 		_, localPort := procSocketAddr(fields[1], ipv6)
-		findings = append(findings, alert.Finding{
+		finding := alert.Finding{
 			Severity: alert.High,
 			Check:    "dns_connection",
 			Message:  fmt.Sprintf("DNS connection to non-configured resolver: %s", remoteIP),
 			Details:  fmt.Sprintf("Local port: %d, Remote: %s\nConfigured resolvers: %s", localPort, net.JoinHostPort(remoteIP, "53"), strings.Join(resolvers, ", ")),
-		})
+		}
+		if dnsServerUIDs[fields[7]] {
+			serverAccount[fields[9]] = finding
+			continue
+		}
+		findings = append(findings, finding)
 	}
 
+	// Skip connections owned by DNS server processes (e.g. named doing
+	// recursive resolution talks to many different servers), but not those
+	// that another program running under the same account holds.
+	if len(serverAccount) > 0 {
+		for _, inode := range socketsOfOtherPrograms(ctx, dnsServerUIDs, serverAccount) {
+			findings = append(findings, serverAccount[inode])
+		}
+	}
 	return findings
 }
 
@@ -156,31 +158,26 @@ func resolveDNSServerUIDs() map[string]bool {
 	return uids
 }
 
-// socketsOfDNSServerUsers maps each socket inode held by a process of these
-// UIDs to whether a DNS server program holds it. A socket that has closed
-// since it was listed is missing.
-func socketsOfDNSServerUsers(ctx context.Context, uids map[string]bool) map[string]bool {
-	sockets := make(map[string]bool)
-	dirs, _ := osFS.Glob("/proc/[0-9]*")
-	for _, dir := range dirs {
+// socketsOfOtherPrograms returns the given sockets that a process of these UIDs
+// holds without being a DNS server, also when a server holds them too. One that
+// has closed since it was listed is not among them.
+func socketsOfOtherPrograms(ctx context.Context, uids map[string]bool, sockets map[string]alert.Finding) []string {
+	held := make(map[string]bool)
+	for _, pid := range processIDs(ctx, "dns_connections") {
 		if ctx.Err() != nil {
 			break
 		}
-		pid := filepath.Base(dir)
-		if !uids[getProcessUID(pid)] {
+		if !uids[getProcessUID(pid)] || runsDNSServer(pid) {
 			continue
 		}
-		server := runsDNSServer(pid)
-		fds, _ := osFS.Glob(filepath.Join(dir, "fd", "*"))
-		for _, fd := range fds {
-			target, _ := osFS.Readlink(fd)
-			if inode, ok := strings.CutPrefix(target, "socket:["); ok {
-				inode = strings.TrimSuffix(inode, "]")
-				sockets[inode] = sockets[inode] || server
-			}
+		for _, inode := range heldSockets(ctx, "dns_connections", pid, sockets) {
+			held[inode] = true
 		}
 	}
-	return sockets
+	if ctx.Err() != nil {
+		markCheckIncomplete(ctx, "dns_connections")
+	}
+	return slices.Sorted(maps.Keys(held))
 }
 
 // runsDNSServer judges the executable, not the title the process gave itself.
