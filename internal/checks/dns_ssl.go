@@ -1011,6 +1011,11 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 		room -= run.pending()
 	}
 	budget := autoSSLReadBudget
+	if first {
+		// Months of logs are waiting. Leaving most of them would report an
+		// incomplete check for many scans in a row.
+		budget *= 16
+	}
 	// Finish the previous batch before following new appends. Otherwise an
 	// earlier run growing by a full budget per scan can starve every later run.
 	for _, log := range append(unread, fresh...) {

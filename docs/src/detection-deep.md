@@ -1262,7 +1262,7 @@ How findings are grouped:
 - A domain that comes back within 90 days, for example after an account restore, is not new.
 - A scan lists up to 20 new domains per account, and one more finding counts the rest.
 - CSM tracks up to 10,000 domains per account. Above that, a warning names the affected account. CSM keeps a limited history to recognize renewals when domains return.
-- Each scan reads up to 32 MiB across the latest 10,000 runs. CSM reports an incomplete check for unread logs and gives the backlog priority over new text.
+- Each scan reads up to 32 MiB across the latest 10,000 runs, and the first scan up to 512 MiB. CSM reports an incomplete check for unread logs and gives the backlog priority over new text.
 - CSM also reports an incomplete check if it cannot identify all installed names. It can keep up to 1,000 new names per request and 10,000 pending names and websites across scans.
 
 ### WAF rule staleness

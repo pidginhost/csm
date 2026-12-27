@@ -862,3 +862,17 @@ func TestAutoSSLFullHistoryCanRecover(t *testing.T) {
 	h.run("run", autoSSLInstalled("alice", "a.example.com")+autoSSLInstalled("alice", "new.example.org"))
 	h.wantCertificates("after recovery", "new.example.org")
 }
+
+// A host with months of logs must not stay incomplete for many scans after
+// the first one.
+func TestAutoSSLFirstScanReadsTheHistory(t *testing.T) {
+	previous := autoSSLReadBudget
+	autoSSLReadBudget = 1000
+	t.Cleanup(func() { autoSSLReadBudget = previous })
+	h := autoSSLHost(t, "a.example.com: alice")
+	h.run("2026-01-02T00:00:00Z", strings.Repeat("filler of one account\n", 300)+autoSSLInstalled("alice", "a.example.com"))
+	h.wantCertificates("first scan")
+	h.hosts("a.example.com: alice", "new.example.com: alice")
+	h.run("2026-01-03T00:00:00Z", autoSSLInstalled("alice", "new.example.com"))
+	h.wantCertificates("second scan", "new.example.com")
+}
