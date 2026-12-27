@@ -659,6 +659,9 @@ type mailAuthTracker struct {
 	// heuristic so suppression also triggers on the authoritative probe signal.
 	backendDownFn func() bool
 
+	// outageFailure is when a login last failed while the backend was down.
+	outageFailure time.Time
+
 	// spray, when set, is the long-memory login spray detector shared with
 	// the SMTP tracker. It holds per-mailbox login trust. Set once at startup
 	// before log readers begin.
@@ -798,6 +801,9 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	if !degraded && t.backendDownFn != nil {
 		degraded = t.backendDownFn()
 	}
+	if degraded {
+		t.outageFailure = now
+	}
 
 	// --- Per-IP tracker ---
 	e, ok := t.ips[ip]
@@ -833,7 +839,7 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	}
 	overCap := func(account string) bool { return t.standingFailureOverCap(ip, account, now) }
 	// Own logins excuse a stale saved password, never a guessing rate.
-	pastCap := sync.OnceValue(func() bool { return t.anyMailboxPastCap(ip, e, cutoff) })
+	pastCap := sync.OnceValue(func() bool { return t.anyMailboxPastCap(ip, e, now) })
 
 	if t.perIPThreshold > 0 && len(e.times) >= t.perIPThreshold {
 		e.succ = pruneTimes(e.succ, cutoff)
@@ -1062,22 +1068,34 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	return findings
 }
 
+// capCutoff is where the failures the per-window cap counts begin. Those of
+// an outage, also from before it was detected, say nothing about passwords.
+// Caller holds t.mu.
+func (t *mailAuthTracker) capCutoff(now time.Time) time.Time {
+	cutoff := now.Add(-t.window)
+	if t.outageFailure.After(cutoff) {
+		return t.outageFailure.Add(1)
+	}
+	return cutoff
+}
+
 // standingFailureOverCap counts one mailbox across spellings of the same
 // address. Alias entries may not have been pruned yet. Caller holds t.mu.
 func (t *mailAuthTracker) standingFailureOverCap(ip, account string, now time.Time) bool {
-	if t.accountFailures(ip, account, now.Add(-t.window)) > standingFailureCap*t.perIPThreshold {
+	if t.accountFailures(ip, account, t.capCutoff(now)) > standingFailureCap*t.perIPThreshold {
 		return true
 	}
 	return t.standing.OverDailyCap(ip, account, now)
 }
 
 // anyMailboxPastCap reports whether one of e's failing mailboxes took more
-// than standingFailureCap times the per-address threshold since cutoff, over
+// than standingFailureCap times the per-address threshold since capCutoff, over
 // every spelling of ip. A disabled fast path has no cap. Caller holds t.mu.
-func (t *mailAuthTracker) anyMailboxPastCap(ip string, e *mailIPEntry, cutoff time.Time) bool {
+func (t *mailAuthTracker) anyMailboxPastCap(ip string, e *mailIPEntry, now time.Time) bool {
 	if t.perIPThreshold <= 0 {
 		return false
 	}
+	cutoff := t.capCutoff(now)
 	aliases := aliasEntries(t.ips, ip, t.aliased)
 	for account := range e.failedAccounts {
 		n := 0

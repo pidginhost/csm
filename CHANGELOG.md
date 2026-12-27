@@ -213,6 +213,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- IMAP and POP login failures during a mail login outage no longer get an address with earlier good logins blocked once logins work again.
 - Normal phpMyAdmin and Joomla administrator work no longer gets an address blocked; only far heavier use is stopped, with a challenge page first where enabled.
 - After a firewall rollback, `csm status` and `csm doctor` warn while the settings on disk still differ and would apply at the next start.
 - The Email page now shows the outbound mail restriction the firewall applies, and says when the setting is on but not applied.

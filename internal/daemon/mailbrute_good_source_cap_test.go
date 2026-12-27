@@ -141,3 +141,46 @@ func TestGoodSourceBelowCapOrDuringOutageIsNotBlocked(t *testing.T) {
 		}
 	}
 }
+
+// An outage fails every login whatever the password, so its failures cannot
+// use up what earlier good logins excuse once the backend works again.
+func TestOutageFailuresDoNotUseUpTheCap(t *testing.T) {
+	for name, prepare := range map[string]func(*testing.T, *staticClock) *mailAuthTracker{
+		"established good source": func(t *testing.T, clock *staticClock) *mailAuthTracker {
+			tr := newTestMailTracker(t, clock)
+			establishGoodSource(tr, clock, capIP, capOwn)
+			return tr
+		},
+		"login standing": func(t *testing.T, clock *staticClock) *mailAuthTracker {
+			tr, standing := newStandingMailTracker(t, clock)
+			earnStanding(t, standing, capIP, capOwn)
+			return tr
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &staticClock{t: standingBase}
+			tr := prepare(t, clock)
+			for range 30 { // the outage before the probe sees it
+				tr.Record(capIP, capOwn)
+				clock.advance(time.Second)
+			}
+			down := true
+			tr.SetBackendDownCheck(func() bool { return down })
+			for range 60 {
+				tr.Record(capIP, capOwn)
+				clock.advance(time.Second)
+			}
+			down = false
+			var out []alert.Finding
+			for range 50 {
+				out = append(out, tr.Record(capIP, capOwn)...)
+			}
+			if f := findCheck(out, "mail_bruteforce"); f != nil {
+				t.Fatalf("50 failures after the outage were blocked: %+v", f)
+			}
+			if out = tr.Record(capIP, capOwn); findCheck(out, "mail_bruteforce") == nil {
+				t.Fatalf("51st failure after the outage: %+v, want a block", out)
+			}
+		})
+	}
+}
