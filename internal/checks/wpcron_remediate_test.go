@@ -1086,9 +1086,15 @@ func FuzzInsertDisableWPCron(f *testing.F) {
 	f.Add("<?php\n")
 	f.Add("")
 	f.Add("require_once ABSPATH . 'wp-settings.php';")
+	f.Add("<?php defined('DISABLE_WP_CRON') || define('DISABLE_WP_CRON', false);\n" + wpCronDefineLine)
+	f.Add("<?php const DISABLE_WP_CRON = '';")
 	f.Fuzz(func(t *testing.T, content string) {
 		// Must never panic regardless of file shape.
 		_, _ = insertDisableWPCron([]byte(content))
+		if rewritten, _ := disableWPCronIn([]byte(content)); rewritten != nil && findWPCronDefinition([]byte(content)) != nil &&
+			!wpCronHasActiveDisableDefine(rewritten) {
+			t.Fatalf("replaced value leaves WP-Cron on: %q", rewritten)
+		}
 	})
 }
 
@@ -1135,5 +1141,100 @@ func TestInstallUserWPCronKeepsUnreadCrontab(t *testing.T) {
 				t.Fatalf("installed=%v err=%v, crontab:\n%s\nwant:\n%s", ok, err, got, want)
 			}
 		})
+	}
+}
+
+// PHP keeps the first definition of a constant and warns about every other.
+func TestFixDisableWPCronReplacesFalseDefine(t *testing.T) {
+	for name, tc := range map[string]struct{ before, after string }{
+		"define":        {"define( 'DISABLE_WP_CRON', false ); // tasks", "define( 'DISABLE_WP_CRON', true ); // tasks"},
+		"zero":          {`\define("DISABLE_WP_CRON",0);`, `\define("DISABLE_WP_CRON",true);`},
+		"quoted false":  {"define('DISABLE_WP_CRON', 'false');", "define('DISABLE_WP_CRON', true);"},
+		"empty":         {"define('DISABLE_WP_CRON', '');", "define('DISABLE_WP_CRON', true);"},
+		"const":         {"const DISABLE_WP_CRON = false;", "const DISABLE_WP_CRON = true;"},
+		"several lines": {"define(\n\t'DISABLE_WP_CRON', // tasks\n\tFALSE\n);", "define(\n\t'DISABLE_WP_CRON', // tasks\n\ttrue\n);"},
+		"guard":         {"defined( 'DISABLE_WP_CRON' ) || define( 'DISABLE_WP_CRON', false );", "defined( 'DISABLE_WP_CRON' ) || define( 'DISABLE_WP_CRON', true );"},
+		"guard block":   {"if ( ! defined( 'DISABLE_WP_CRON' ) ) {\n\tdefine( 'DISABLE_WP_CRON', false );\n}", "if ( ! defined( 'DISABLE_WP_CRON' ) ) {\n\tdefine( 'DISABLE_WP_CRON', true );\n}"},
+		"after a block": {"if ( $x ) { $y = '{'; }\ndefine( 'DISABLE_WP_CRON', false );", "if ( $x ) { $y = '{'; }\ndefine( 'DISABLE_WP_CRON', true );"},
+		"earlier fix": {
+			"define( 'DISABLE_WP_CRON', false );\ndefine( 'DISABLE_WP_CRON', true ); " + wpCronEditMarker,
+			"define( 'DISABLE_WP_CRON', true );",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := func(code string) string {
+				return strings.Replace(sampleWPConfig, "$table_prefix", code+"\n$table_prefix", 1)
+			}
+			cfgPath, _ := wpCronTestEnv(t, config(tc.before))
+			if wpCronHasActiveDisableDefine([]byte(config(tc.before))) {
+				t.Error("the scan takes the site for fixed")
+			}
+			rec := &crontabRecorder{}
+			withMockCmd(t, rec.mock())
+			res := FixDisableWPCron(cfgPath, WPCronFixOptions{IntervalMinutes: 5, PHPBin: "/usr/local/bin/php"})
+			body, err := os.ReadFile(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.Success || rec.installCalls != 1 || string(body) != config(tc.after) {
+				t.Fatalf("result %+v, %d crontab writes, file:\n%s", res, rec.installCalls, body)
+			}
+			if !wpCronHasActiveDisableDefine(body) {
+				t.Error("the scan reports the fixed site")
+			}
+		})
+	}
+}
+
+func TestFixDisableWPCronRefusesUnclearDefine(t *testing.T) {
+	for name, code := range map[string]string{
+		"computed":       "define( 'DISABLE_WP_CRON', (bool) getenv( 'NO_CRON' ) );",
+		"computed const": "const DISABLE_WP_CRON = SITE_CRON_OFF;",
+		"expression":     "define( 'DISABLE_WP_CRON', false || $dev );",
+		"condition":      "if ( $dev ) define( 'DISABLE_WP_CRON', false );",
+		"block":          "if ( $dev ) { $a = 1; define( 'DISABLE_WP_CRON', false ); }",
+		"colon block":    "if ( $dev ) :\n$a = 1;\ndefine( 'DISABLE_WP_CRON', false );\nendif;",
+		"class":          "class Cron { const DISABLE_WP_CRON = false; }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := strings.Replace(sampleWPConfig, "$table_prefix", code+"\n$table_prefix", 1)
+			cfgPath, _ := wpCronTestEnv(t, content)
+			rec := &crontabRecorder{}
+			withMockCmd(t, rec.mock())
+			res := FixDisableWPCron(cfgPath, WPCronFixOptions{IntervalMinutes: 5, PHPBin: "/usr/local/bin/php"})
+			if body, err := os.ReadFile(cfgPath); err != nil || string(body) != content {
+				t.Errorf("refused file changed, err %v:\n%s", err, body)
+			}
+			before, _, _ := strings.Cut(content, "DISABLE_WP_CRON")
+			line := 1 + strings.Count(before, "\n")
+			if res.Success || !res.Refused || rec.installCalls != 0 || !strings.Contains(res.Error, fmt.Sprintf("line %d", line)) {
+				t.Errorf("result %+v, %d crontab writes, want a refusal that names line %d", res, rec.installCalls, line)
+			}
+			if wpCronHasActiveDisableDefine([]byte(content)) {
+				t.Error("the scan takes the site for fixed")
+			}
+		})
+	}
+}
+
+func TestWPCronHasActiveDisableDefine(t *testing.T) {
+	for code, want := range map[string]bool{
+		"define('DISABLE_WP_CRON', true);":                                                          true,
+		"define('DISABLE_WP_CRON', 1);":                                                             true,
+		"define(\n'DISABLE_WP_CRON',\ntrue\n);":                                                     true,
+		"const DISABLE_WP_CRON = true;":                                                             true,
+		"if (!defined('DISABLE_WP_CRON')) define('DISABLE_WP_CRON', true);":                         true,
+		"defined('DISABLE_WP_CRON') or define('DISABLE_WP_CRON', true);":                            true,
+		"if ($dev) { define('DISABLE_WP_CRON', false); } else { define('DISABLE_WP_CRON', true); }": true,
+		"define('DISABLE_WP_CRON', getenv('X')); define('DISABLE_WP_CRON', true);":                  true,
+		"define('DISABLE_WP_CRON', true); define('DISABLE_WP_CRON', false);":                        true,
+		"define('DISABLE_WP_CRON', false); define('DISABLE_WP_CRON', true);":                        false,
+		"$help = \"define('DISABLE_WP_CRON', true);\";":                                             false,
+		"# define('DISABLE_WP_CRON', true);":                                                        false,
+		"$site->define('DISABLE_WP_CRON', true);":                                                   false,
+	} {
+		if got := wpCronHasActiveDisableDefine([]byte("<?php\n" + code + "\n")); got != want {
+			t.Errorf("%s: disabled = %v, want %v", code, got, want)
+		}
 	}
 }

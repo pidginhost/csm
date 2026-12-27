@@ -83,6 +83,8 @@ The `htaccess` check combines a generic scanner with ten per-pattern detectors. 
 
 Realtime detection uses the combined audit too: the generic scanner plus the per-pattern detectors.
 
+`htaccess_errordocument_hijack` reports an `ErrorDocument` that sends visitors to another site. A target on one of the account's own domains, or on a host whose name resembles the account or folder name, is not reported. A target on a spam-prone top-level domain or an IPv4 address is always reported.
+
 #### PHP Shield prepend settings
 
 With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.ini` that sets `auto_prepend_file` to anything other than the Shield, in real time and in scheduled scans. This includes an `.htaccess` that sets it through a `PHP_VALUE` or `PHP_ADMIN_VALUE` environment variable, which Apache passes to PHP-FPM. PHP keeps one prepend value. An override stops the Shield loading only for requests where the override applies.

@@ -140,9 +140,10 @@ func TestVirtualPatchDirectorySyncFailureRetainsBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	syncVirtualPatchDirectory = func(string) error { called = true; return syscall.EIO }
+	syncVirtualPatchDirectory = func(*safepath.Dir) error { called = true; return syscall.EIO }
 	block := buildDenyBlock(".env", false)
-	_, err := applyHtaccessDeny(root, block)
+	pinned := openTestDir(t, root)
+	_, err := applyHtaccessDeny(root, pinned, block)
 	if !called || err == nil || !strings.Contains(err.Error(), "backup retained") {
 		t.Fatalf("directory sync failure not reported: called=%v, error=%v", called, err)
 	}

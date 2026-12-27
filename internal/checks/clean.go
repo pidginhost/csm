@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -60,8 +61,15 @@ var (
 	cleanRegexpMultiB64   = regexp.MustCompile(`(?i)(?:base64_decode\s*\(\s*){2,}`)
 	cleanRegexpChainedB64 = regexp.MustCompile(`(?i)\$\w+\s*=\s*base64_decode\s*\(\s*base64_decode`)
 	cleanRegexpChrChain   = regexp.MustCompile(`(?i)\bchr\s*\(\s*\d+\s*\)(?:\s*\.?\s*\bchr\s*\(\s*\d+\s*\)){4,}`)
-	cleanRegexpPackHex    = regexp.MustCompile(`(?i)pack\s*\(\s*["']H\*["']\s*,`)
-	cleanRegexpHexVar     = regexp.MustCompile(`(?:"\x5c\x78[0-9a-fA-F]{2}){3,}|(?:\\x[0-9a-fA-F]{2}){3,}`)
+	// WordPress reads these headers from comments, so the block that holds one
+	// is site code whatever else it runs.
+	cleanRegexpWPHeader = regexp.MustCompile(`(?im)^(?:[ \t]*<\?php)?[ \t/*#@]*(?:Plugin|Template|Theme) Name:`)
+	// Enough calls to spell a word, however each one is written.
+	cleanRegexpManyChrCalls = regexp.MustCompile(`(?is)(?:\bchr\b.*?){5}`)
+	// Statements that only give a variable a short literal or constant.
+	cleanRegexpPlainData = regexp.MustCompile(`^(?:[\s;]|` + phpVariableName + `\s*=\s*(?:'[^'\\]{0,99}'|"[^"\\$]{0,99}"|[\w.+-]{1,99})\s*;)*$`)
+	cleanRegexpPackHex   = regexp.MustCompile(`(?i)pack\s*\(\s*["']H\*["']\s*,`)
+	cleanRegexpHexVar    = regexp.MustCompile(`(?:"\x5c\x78[0-9a-fA-F]{2}){3,}|(?:\\x[0-9a-fA-F]{2}){3,}`)
 )
 
 // cleanMaxFileSize bounds how large a file surgical cleaning will read
@@ -192,35 +200,33 @@ var errCleanLeavesNothing = errors.New("cleaning would leave nothing of the file
 func surgicalClean(data []byte) (string, []string, error) {
 	content := string(data)
 	var removals []string
+	unsafe := false
+	apply := func(remove func(string) (string, []string)) {
+		next, removed := remove(content)
+		unsafe = unsafe || len(removed) > 0 && next == content
+		content = next
+		removals = append(removals, removed...)
+	}
 
 	// Strategy 1: Remove @include injections (including variable-based)
-	content, removed := removeIncludeInjections(content)
-	removals = append(removals, removed...)
-
+	apply(removeIncludeInjections)
 	// Strategy 2: Remove prepend injections (with entropy validation)
-	content, removed = removePrependInjection(content)
-	removals = append(removals, removed...)
-
+	apply(removePrependInjection)
+	keptSuspect := suspectFirstBlock(content) != nil
 	// Strategy 3: Remove append injections (handles files with and without closing ?>)
-	content, removed = removeAppendInjection(content)
-	removals = append(removals, removed...)
-
+	apply(removeAppendInjection)
 	// Strategy 4: Remove inline eval(base64_decode(...)) injections
-	content, removed = removeInlineEvalInjections(content)
-	removals = append(removals, removed...)
-
+	apply(removeInlineEvalInjections)
 	// Strategy 5: Remove multi-layer base64 decode chains
-	content, removed = removeMultiLayerBase64(content)
-	removals = append(removals, removed...)
-
+	apply(removeMultiLayerBase64)
 	// Strategy 6: Remove chr()/pack() constructed code
-	content, removed = removeChrPackInjections(content)
-	removals = append(removals, removed...)
-
+	apply(removeChrPackInjections)
 	// Strategy 7: Remove hex-encoded variable injections
-	content, removed = removeHexVarInjections(content)
-	removals = append(removals, removed...)
+	apply(removeHexVarInjections)
 
+	if unsafe {
+		return "", nil, errors.New("removing the injection would change how PHP reads the rest of the file; manual review required")
+	}
 	// If nothing was removed, file couldn't be cleaned
 	if len(removals) == 0 || len(content) == len(data) {
 		return "", nil, errors.New("no known injection patterns found - manual review required")
@@ -236,6 +242,9 @@ func surgicalClean(data []byte) (string, []string, error) {
 	}
 	if err := cleanedContentJudged(content); err != nil {
 		return "", nil, err
+	}
+	if keptCodeNeedsReview(content, keptSuspect) {
+		return "", nil, errors.New("code kept as site code could hide malware; manual review required")
 	}
 	return content, removals, nil
 }
@@ -256,6 +265,37 @@ func cleanedContentJudged(content string) error {
 		}
 	}
 	return nil
+}
+
+// keptCodeNeedsReview reports whether a removal spared code that is still
+// suspect. A chain of chr() calls hides what it spells. keptBlock says that the
+// first PHP block looked like an injection and stays as possible site code. It
+// may then hold nothing but plain data, and the code after it needs a check too.
+func keptCodeNeedsReview(content string, keptBlock bool) bool {
+	for _, view := range phpShortTagViews(content) {
+		code := PHPExecutableCode(view)
+		if cleanRegexpManyChrCalls.MatchString(code) {
+			return true
+		}
+		if !keptBlock {
+			continue
+		}
+		if codeNeedsReview(code) {
+			return true
+		}
+		block := code
+		for _, boundary := range cleanRegexpCloseOpen.FindAllStringIndex(view, -1) {
+			// PHPExecutableCode writes ";" only for a tag that ends PHP code.
+			if code[boundary[0]] == ';' {
+				block = code[:boundary[0]]
+				break
+			}
+		}
+		if !cleanRegexpPlainData.MatchString(block) {
+			return true
+		}
+	}
+	return false
 }
 
 // PreviewCleanInfectedFile shows the change CleanInfectedFile would make to
@@ -670,11 +710,12 @@ func phpWithoutOutput(src string) bool {
 func removeIncludeInjections(content string) (string, []string) {
 	var removals []string
 	lines := strings.Split(content, "\n")
-	var clean []string
+	drop := map[int]bool{}
 
 	for i, line := range lines {
 		if cleanRegexpMaliciousInclude.MatchString(line) {
 			removals = append(removals, fmt.Sprintf("removed @include injection: %s", trimCleanRemovalLine(line)))
+			drop[i] = true
 			continue
 		}
 
@@ -689,14 +730,93 @@ func removeIncludeInjections(content string) (string, []string) {
 				strings.Count(contextLower, ". ") > 5 // heavy string concatenation
 			if isObfuscated {
 				removals = append(removals, fmt.Sprintf("removed obfuscated @include: %s", trimCleanRemovalLine(line)))
-				continue
+				drop[i] = true
 			}
 		}
-
-		clean = append(clean, line)
 	}
 
-	return strings.Join(clean, "\n"), removals
+	return withoutPHPLines(content, lines, drop), removals
+}
+
+// withoutPHPLines returns content without the given lines. A line that starts
+// or ends PHP code keeps its tags and page text. Content comes back unchanged,
+// for surgicalClean to refuse, when PHP would read the rest differently.
+func withoutPHPLines(content string, lines []string, drop map[int]bool) string {
+	if len(drop) == 0 {
+		return content
+	}
+	code := phpCodeBytes(content)
+	views := phpShortTagViews(content)
+	longTagCode := phpCodeBytes(views[len(views)-1])
+	var kept []byte
+	var keptCode []bool
+	end := -1
+	for i, line := range lines {
+		start := end + 1
+		end = start + len(line)
+		if drop[i] {
+			// The server's short tag setting decides what is code here.
+			if long := longTagCode[start:end]; slices.Contains(long, true) && !slices.Equal(long, code[start:end]) {
+				return content
+			}
+			var rest []byte
+			for j := range len(line) {
+				if !code[start+j] {
+					rest = append(rest, line[j])
+				}
+			}
+			text := strings.TrimSpace(string(rest))
+			if text != "" && len(rest) == len(line) {
+				return content
+			}
+			if text == "" || strings.HasPrefix(text, "<?") && strings.HasSuffix(text, "?>") && cleanLeavesNothing(text) {
+				continue
+			}
+			kept = append(kept, rest...)
+			keptCode = append(keptCode, make([]bool, len(rest))...)
+		} else {
+			kept = append(kept, line...)
+			keptCode = append(keptCode, code[start:end]...)
+		}
+		if end < len(content) {
+			kept = append(kept, '\n')
+			keptCode = append(keptCode, code[end])
+		}
+	}
+	if !slices.Equal(keptCode, phpCodeBytes(string(kept))) {
+		return content
+	}
+	return string(kept)
+}
+
+// phpCodeBytes marks the bytes of content that are PHP code. Its tags are not,
+// except those of an echo block, which would be invalid without its value.
+func phpCodeBytes(content string) []bool {
+	marked := make([]bool, len(content))
+	var code strings.Builder
+	for i := 0; ; {
+		open := strings.Index(content[i:], "<?")
+		if open < 0 {
+			return marked
+		}
+		tag := i + open
+		start := tag + 2
+		rest := content[start:]
+		echo := strings.HasPrefix(rest, "=")
+		if len(rest) > 3 && strings.EqualFold(rest[:3], "php") && isPHPOpenTagSpace(rest[3]) {
+			start += 4
+		}
+		i = copyPHPModeRegion(&code, content, start)
+		end := i
+		if echo {
+			start = tag
+		} else if i-2 >= start && content[i-2:i] == "?>" {
+			end -= 2
+		}
+		for ; start < end; start++ {
+			marked[start] = true
+		}
+	}
 }
 
 func trimCleanRemovalLine(line string) string {
@@ -705,23 +825,20 @@ func trimCleanRemovalLine(line string) string {
 	})
 }
 
-// removePrependInjection removes malicious PHP code injected before the
-// legitimate file content. Uses entropy analysis to verify the prefix
-// is actually obfuscated (not legitimate minified code).
-func removePrependInjection(content string) (string, []string) {
-	var removals []string
-
+// suspectFirstBlock returns the "?><?php" that ends the first PHP block of
+// content when that block looks obfuscated, or nil. Ordinary PHP that decodes
+// something looks the same, so this alone proves no injection.
+func suspectFirstBlock(content string) []int {
 	trimmed := strings.TrimSpace(content)
 	// PHP open tags are case-insensitive (<?php, <?PHP, <?Php all execute), so
 	// match without lowercasing the whole file.
 	if len(trimmed) < 5 || !strings.EqualFold(trimmed[:5], "<?php") {
-		return content, nil
+		return nil
 	}
 
-	// Find if there's a malicious block at the start followed by ?><?php
 	loc := cleanRegexpCloseOpen.FindStringIndex(content)
 	if loc == nil {
-		return content, nil
+		return nil
 	}
 
 	prefix := content[:loc[0]]
@@ -734,26 +851,133 @@ func removePrependInjection(content string) (string, []string) {
 		strings.Contains(prefixLower, "str_rot13") ||
 		strings.Contains(prefixLower, "@include")
 
-	if !hasMaliciousPatterns {
+	// Low entropy and no long encoded strings - likely legitimate code
+	if !hasMaliciousPatterns || shannonEntropy(prefix) < 4.5 && !containsLongEncodedString(prefix, 100) {
+		return nil
+	}
+	return loc
+}
+
+// removePrependInjection removes a first PHP block that is nothing but an
+// injection. A block with any other statement, page output or a WordPress
+// header stays; the other strategies remove the injected statement from it.
+func removePrependInjection(content string) (string, []string) {
+	loc := suspectFirstBlock(content)
+	if loc == nil {
 		return content, nil
 	}
-
-	// Additional safety: verify the prefix has high entropy (obfuscated code)
-	// or contains long encoded strings. This prevents false positives on
-	// legitimate minified PHP that happens to use ?><?php patterns.
-	entropy := shannonEntropy(prefix)
-	hasLongStrings := containsLongEncodedString(prefix, 100)
-
-	if entropy < 4.5 && !hasLongStrings {
-		// Low entropy and no long encoded strings - likely legitimate code
+	prefix := content[:loc[0]]
+	code := PHPExecutableCode(prefix)
+	if !phpWithoutOutput(prefix) || cleanRegexpWPHeader.MatchString(prefix) ||
+		!standaloneExec(code) && !standaloneDecodedCall(code) && !holdsOnlyInjection(code, content[loc[1]:]) {
 		return content, nil
 	}
 
 	// Remove everything before the second <?php
 	cleaned := "<?php" + content[loc[1]:]
-	removals = append(removals, fmt.Sprintf("removed %d-byte prepend injection (entropy: %.2f)", loc[1], entropy))
+	return cleaned, []string{fmt.Sprintf("removed %d-byte prepend injection (entropy: %.2f)", loc[1], shannonEntropy(prefix))}
+}
 
-	return cleaned, removals
+var (
+	phpWordRe       = regexp.MustCompile(`\$?` + phpName)
+	phpAssignmentRe = regexp.MustCompile(`(` + phpVariableName + `)\s*[.?+*/|&^-]*=(?:[^=>]|$)`)
+	phpFunctionRe   = regexp.MustCompile(`(?i)\bfunction\s+(` + phpName + `)`)
+	// Constructs whose effect on other code this check does not follow.
+	phpUntrackedRe = regexp.MustCompile("`" + `|\$\s*[${]|\]\s*[.+]?=(?:[^=>]|$)`)
+	// Injections hide their errors this way. Other settings belong to the site.
+	hideErrorsRe  = regexp.MustCompile(`(?i)\b(?:error_reporting\s*\(\s*0\s*\)|ini_set\s*\(\s*['"](?:display_errors|error_log|log_errors)['"]\s*,[^()]*\))`)
+	literalPathRe = regexp.MustCompile(`^[\s(]*(?:'[^']*'|"[^"$]*")[\s)]*$`)
+	escapedByteRe = regexp.MustCompile(`\\(?:[0-7]{2}|x[0-9a-fA-F])`)
+
+	// All that a block may use besides its own names to count as an injection.
+	injectionWords = map[string]bool{
+		"array": true, "as": true, "else": true, "elseif": true, "empty": true, "false": true, "for": true, "foreach": true,
+		"function": true, "if": true, "include": true, "include_once": true, "isset": true, "null": true, "true": true, "while": true,
+		"assert": true, "create_function": true, "eval": true,
+		"base64_decode": true, "chr": true, "count": true, "gzinflate": true, "gzuncompress": true, "hex2bin": true, "implode": true,
+		"ord": true, "pack": true, "rawurldecode": true, "str_replace": true, "str_rot13": true, "strlen": true, "strrev": true,
+		"strtr": true, "substr": true, "urldecode": true,
+	}
+)
+
+// holdsOnlyInjection reports whether a PHP block runs hidden code and holds
+// nothing the site could need: it calls only decoders, and every variable and
+// function it makes is used up inside it and not named in rest.
+func holdsOnlyInjection(code, rest string) bool {
+	// The limit is that of cleanedContentJudged.
+	if len(code) > phpContentReadSize+phpContentTailSize || !codeNeedsReview(code) {
+		return false
+	}
+	for from := 0; ; {
+		start, end, ok := nextIncludeExpression(code, from)
+		if !ok {
+			break
+		}
+		path := code[start:end]
+		if !literalPathRe.MatchString(path) || !escapedByteRe.MatchString(path) && !outsideSitePathRe.MatchString(path) {
+			return false
+		}
+		from = end
+	}
+	calls := stripPHPStringsFromCode(hideErrorsRe.ReplaceAllString(code, ""))
+	if strings.Contains(code, "`") || phpUntrackedRe.MatchString(calls) {
+		return false
+	}
+	// Uses left over once the ones that only define the name are taken away.
+	uses, words := map[string]int{}, map[string]bool{}
+	for _, m := range phpFunctionRe.FindAllStringSubmatch(calls, -1) {
+		name := strings.ToLower(m[1])
+		words[name], words["return"] = true, true
+		uses[name]--
+	}
+	for _, m := range phpAssignmentRe.FindAllStringSubmatch(calls, -1) {
+		uses[strings.ToLower(m[1])]--
+	}
+	for _, word := range phpWordRe.FindAllString(calls, -1) {
+		word = strings.ToLower(word)
+		switch {
+		case word[0] == '$' || words[word]:
+			uses[word]++
+		case word[0] < '0' || word[0] > '9':
+			if !injectionWords[word] {
+				return false
+			}
+		}
+	}
+	// Each name is looked up in the whole file; an injection needs few.
+	if len(uses) > 50 {
+		return false
+	}
+	rest = strings.ToLower(rest)
+	for name, n := range uses {
+		if strings.HasPrefix(name, "$_") {
+			continue
+		}
+		if n <= 0 || phpNameIn(rest, strings.TrimPrefix(name, "$")) {
+			return false
+		}
+	}
+	return true
+}
+
+// phpNameIn reports whether text uses name as a variable, a function or a
+// quoted name, as compact() and callbacks do.
+func phpNameIn(text, name string) bool {
+	for from := 0; ; {
+		at := strings.Index(text[from:], name)
+		if at < 0 {
+			return false
+		}
+		start := from + at
+		from = start + len(name)
+		if from < len(text) && isPHPIdentifierPart(text[from]) || start > 0 && isPHPIdentifierPart(text[start-1]) {
+			continue
+		}
+		next := skipPHPWhitespace(text, from)
+		if start > 0 && strings.IndexByte("$'\"{", text[start-1]) >= 0 || next < len(text) && text[next] == '(' {
+			return true
+		}
+	}
 }
 
 // removeAppendInjection removes malicious code appended after the end of
@@ -1127,9 +1351,9 @@ func removeInlineEvalInjections(content string) (string, []string) {
 	var executable string
 	offset := 0
 	lines := strings.Split(content, "\n")
-	var clean []string
+	drop := map[int]bool{}
 
-	for _, line := range lines {
+	for i, line := range lines {
 		start := offset
 		offset += len(line) + 1
 		trimmedLine := strings.TrimSpace(line)
@@ -1149,7 +1373,6 @@ func removeInlineEvalInjections(content string) (string, []string) {
 					executable = stripPHPStringsFromCode(PHPExecutableCode(content))
 				}
 				if !cleanRegexpInlineEval.MatchString(executable[start : start+len(line)]) {
-					clean = append(clean, line)
 					continue
 				}
 				open := strings.IndexByte(normalized, '(')
@@ -1157,13 +1380,12 @@ func removeInlineEvalInjections(content string) (string, []string) {
 					mixed = true
 				}
 				removals = append(removals, fmt.Sprintf("removed inline eval injection (%d chars)", len(trimmedLine)))
-				continue
+				drop[i] = true
 			}
 		}
-		clean = append(clean, line)
 	}
 
-	result := strings.Join(clean, "\n")
+	result := withoutPHPLines(content, lines, drop)
 	if mixed && !cleanLeavesNothing(result) {
 		return content, nil
 	}
@@ -1271,22 +1493,17 @@ func FormatCleanResult(r CleanResult) string {
 func removeMultiLayerBase64(content string) (string, []string) {
 	var removals []string
 	lines := strings.Split(content, "\n")
-	var clean []string
+	drop := map[int]bool{}
 
-	for _, line := range lines {
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if len(trimmed) < 80 {
-			clean = append(clean, line)
-			continue
-		}
-		if cleanRegexpMultiB64.MatchString(trimmed) || cleanRegexpChainedB64.MatchString(trimmed) {
+		if len(trimmed) >= 80 && (cleanRegexpMultiB64.MatchString(trimmed) || cleanRegexpChainedB64.MatchString(trimmed)) {
 			removals = append(removals, fmt.Sprintf("removed multi-layer base64 chain (%d chars)", len(trimmed)))
-			continue
+			drop[i] = true
 		}
-		clean = append(clean, line)
 	}
 
-	return strings.Join(clean, "\n"), removals
+	return withoutPHPLines(content, lines, drop), removals
 }
 
 // --- Strategy 6: chr()/pack() constructed code ---
@@ -1306,14 +1523,13 @@ func removeChrPackInjections(content string) (string, []string) {
 		offsets[i] = off
 		off += len(line) + 1 // +1 for the newline strings.Split consumed
 	}
-	for _, span := range cleanRegexpChrChain.FindAllStringIndex(content, -1) {
+	for _, span := range executedChrChains(content) {
 		startLine, endLine := chrChainStatementLineRange(lines, offsets, span)
 		for i := startLine; i <= endLine; i++ {
 			dropLine[i] = true
 		}
 	}
 
-	var clean []string
 	for i, line := range lines {
 		if dropLine[i] {
 			removals = append(removals, fmt.Sprintf("removed chr() chain injection (line %d, %d chars)", i+1, len(strings.TrimSpace(line))))
@@ -1327,14 +1543,93 @@ func removeChrPackInjections(content string) (string, []string) {
 			if strings.Contains(lower, "eval") || strings.Contains(lower, "$_") ||
 				strings.Contains(lower, "system") || strings.Contains(lower, "exec") {
 				removals = append(removals, fmt.Sprintf("removed pack() code construction (line %d)", i+1))
-				continue
+				dropLine[i] = true
 			}
 		}
-
-		clean = append(clean, line)
 	}
 
-	return strings.Join(clean, "\n"), removals
+	return withoutPHPLines(content, lines, dropLine), removals
+}
+
+var (
+	chrChainVarRe = regexp.MustCompile(`(` + phpVariableName + `)\s*\.?=[^=>;]*$`)
+	// What stands before a value that a call runs, at once or after decoding.
+	runsValueRe = regexp.MustCompile(`(?i)` + phpNotAFunction + `(?:` + phpExecNames + `|assert|call_user_func(?:_array)?|create_function)` +
+		`\s*\(\s*(?:(?:base64_decode|gzinflate|gzuncompress|str_rot13|trim)?\s*\(\s*)*$`)
+	parenthesizedRe  = regexp.MustCompile(`(?:^|[^\w\x{80}-\x{10FFFF}])\(\s*$`)
+	calledAsResultRe = regexp.MustCompile(`^\s*\)\s*\(`)
+	phpClosureRe     = regexp.MustCompile(`(?i)(?:^|[^$\w])(?:fn|function)\b`)
+)
+
+// executedChrChains returns the chr() chains in content whose value the file
+// plainly runs. Site code builds character tables the same way, so any other
+// chain stays, and the file needs review.
+func executedChrChains(content string) [][]int {
+	// Each chain is followed through its function, so hostile files need a limit.
+	const maxChains = 100
+	if len(content) > phpContentReadSize+phpContentTailSize {
+		return nil
+	}
+	source := PHPExecutableCode(content)
+	code := stripPHPStringsFromCode(source)
+	var executed [][]int
+	for _, span := range cleanRegexpChrChain.FindAllStringIndex(source, maxChains) {
+		if chrChainExecuted(code, span[0], span[1]) {
+			executed = append(executed, span)
+		}
+	}
+	return executed
+}
+
+func chrChainExecuted(code string, start, end int) bool {
+	statement := code[max(0, start-1024):start]
+	statement = statement[strings.LastIndexAny(statement, ";{}")+1:]
+	if callsFunction(runsValueRe, statement) || parenthesizedRe.MatchString(statement) && calledAsResultRe.MatchString(code[end:]) {
+		return true
+	}
+	assigned := chrChainVarRe.FindStringSubmatch(statement)
+	if assigned == nil {
+		return false
+	}
+	scope := code[:end+phpScopeEnd(code[end:min(end+16<<10, len(code))])]
+	from := end
+	for range 100 {
+		at := strings.Index(scope[from:], assigned[1])
+		if at < 0 {
+			return false
+		}
+		use := from + at
+		from = use + len(assigned[1])
+		if from < len(scope) && isPHPIdentifierPart(scope[from]) {
+			continue
+		}
+		if next := skipPHPWhitespace(scope, from); next < len(scope) && scope[next] == '(' ||
+			callsFunction(runsValueRe, scope[max(end, use-256):use]) {
+			return true
+		}
+	}
+	return false
+}
+
+// phpScopeEnd returns how far a variable that code starts with keeps its
+// meaning: to the end of the function, or to the next one, where the name can
+// stand for something else.
+func phpScopeEnd(code string) int {
+	if next := phpClosureRe.FindStringIndex(code); next != nil {
+		code = code[:next[0]]
+	}
+	depth := 0
+	for i := range len(code) {
+		switch code[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth < 0 {
+				return i
+			}
+		}
+	}
+	return len(code)
 }
 
 func chrChainStatementLineRange(lines []string, offsets []int, span []int) (int, int) {
@@ -1400,12 +1695,11 @@ func lineIndexForOffset(offsets []int, byteOffset int) int {
 func removeHexVarInjections(content string) (string, []string) {
 	var removals []string
 	lines := strings.Split(content, "\n")
-	var clean []string
+	drop := map[int]bool{}
 
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if len(trimmed) < 30 {
-			clean = append(clean, line)
 			continue
 		}
 
@@ -1417,12 +1711,10 @@ func removeHexVarInjections(content string) (string, []string) {
 				strings.Contains(lower, "assert(") || strings.Contains(lower, "$_post") ||
 				strings.Contains(lower, "$_request") || strings.Contains(lower, "$_get") {
 				removals = append(removals, fmt.Sprintf("removed hex-encoded variable injection (line %d, %d chars)", i+1, len(trimmed)))
-				continue
+				drop[i] = true
 			}
 		}
-
-		clean = append(clean, line)
 	}
 
-	return strings.Join(clean, "\n"), removals
+	return withoutPHPLines(content, lines, drop), removals
 }

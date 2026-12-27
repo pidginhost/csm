@@ -1537,9 +1537,7 @@ func detectSpamRedirect(content []byte, path string) []htaccessMatch {
 			// Sites move single pages with these, so on such a TLD they
 			// mostly name the site itself.
 			foreign := func(host string) bool {
-				return hostOnSpamTLD(host) && !slices.ContainsFunc(ownDomains(), func(domain string) bool {
-					return host == domain || strings.HasSuffix(host, "."+domain)
-				})
+				return hostOnSpamTLD(host) && !hostInDomains(host, ownDomains())
 			}
 			// Only the final argument can be a destination. Gone and
 			// non-redirect status codes take just a source pattern.
@@ -1556,6 +1554,13 @@ func detectSpamRedirect(content []byte, path string) []htaccessMatch {
 		}
 	}
 	return out
+}
+
+// hostInDomains reports whether host is one of domains or a subdomain of one.
+func hostInDomains(host string, domains []string) bool {
+	return slices.ContainsFunc(domains, func(domain string) bool {
+		return host == domain || strings.HasSuffix(host, "."+domain)
+	})
 }
 
 // accountDomains returns the domains that belong to the account holding
@@ -2024,13 +2029,15 @@ func splitAlnumTokens(s string) []string {
 }
 
 // detectErrorDocumentHijack flags ErrorDocument directives whose
-// target is an external http(s) URL pointing at a host that does NOT
-// share a brand stem with the .htaccess file's path. Same-brand
+// target is an external http(s) URL pointing at a host that is not one
+// of the account's domains and does NOT share a brand stem with the
+// .htaccess file's path, which is all there is without a domain map. Same-brand
 // redirects (custom 404 -> site homepage) are extremely common and
 // must not be flagged. Spam-TLD targets and IP-address targets are
 // always flagged regardless of any brand match.
 func detectErrorDocumentHijack(content []byte, path string) []htaccessMatch {
 	var out []htaccessMatch
+	ownDomains := sync.OnceValue(func() []string { return accountDomains(path) })
 	for _, line := range htaccessLogicalByteLines(content) {
 		if htaccessDirectiveName(line.text) != "errordocument" {
 			continue
@@ -2049,7 +2056,9 @@ func detectErrorDocumentHijack(content []byte, path string) []htaccessMatch {
 		// Same-brand check only when we have a path to compare
 		// against. Detector is sometimes called with an empty path
 		// (unit tests of the regex alone); fail-closed.
-		otherBrand := func(host string) bool { return !errorDocumentHostIsSameBrand(path, host) }
+		otherBrand := func(host string) bool {
+			return !errorDocumentHostIsSameBrand(path, host) && !hostInDomains(host, ownDomains())
+		}
 		if !alwaysFires && path != "" && len(hosts) > 0 && !slices.ContainsFunc(hosts, otherBrand) {
 			continue
 		}

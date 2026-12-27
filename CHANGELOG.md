@@ -65,6 +65,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A clock that is briefly far ahead after a reboot no longer stops automatic blocks, ends temporary ones early or keeps expired ones.
 - `csm store reset-clock` resumes automatic blocks after the system clock ran ahead and was synchronised again, and `csm doctor` shows how long they would otherwise wait.
 - CSM now blocks an address again on its next attack when its earlier block expired while the server was down.
+- Exposed-file virtual patches now stay in the checked directory and report a failure when the account replaces that directory meanwhile.
 
 ### Changed
 
@@ -290,6 +291,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The Performance page shows the current account names for PHP load after accounts are added or removed.
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
+- Automatic PHP cleaning now keeps a site's own code beside an injection, and leaves files with code it cannot judge for review.
+- Cleaning no longer turns a site file into plain text when the injection shares a line with a PHP tag.
+- CSM no longer reports or removes an `.htaccess` error page that points to one of the account's own domains.
+- The WP-Cron fix now works on sites that already set `DISABLE_WP_CRON` to false, and CSM reports earlier fixes that had no effect.
 
 ## [4.24.0] - 2026-12-26
 

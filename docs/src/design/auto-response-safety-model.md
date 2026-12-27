@@ -13,7 +13,7 @@ These safeguards are in place:
 - The virtual-patch mode has a safe default.
 - The verdict callback lets a panel downgrade a block.
 - Process signaling goes through pidfd.
-- Quarantine and virtual patching resolve paths with `openat2` and `RESOLVE_BENEATH`.
+- Quarantine and virtual patching open every directory on the path without following symlinks, and write only in the directory they opened.
 - The incident correlator has safety caps and a dry-run mode.
 - Firewall changes record a rollback point.
 - `mode: observe` refuses to run any of it.

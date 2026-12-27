@@ -681,7 +681,7 @@ The [action log](action-log.md) records each attempt as `respond.reapply_hardeni
 
 ### WordPress files
 
-WordPress core, plugin and theme files are cleaned in place, with seven exceptions:
+WordPress core, plugin and theme files are cleaned in place, with ten exceptions:
 
 | Case | What CSM does |
 |------|---------------|
@@ -690,10 +690,13 @@ WordPress core, plugin and theme files are cleaned in place, with seven exceptio
 | Malicious code the cleaner cannot remove would remain | Leaves the file untouched for review and does not report it as cleaned. One sign of such code is enough. |
 | The last PHP block after a closing tag includes a file by a computed or temporary path, calls a function through a value or a callback, runs a command or writes a file | Leaves the file untouched for review. Appended code goes there, and CSM cannot tell what such code does. |
 | Any PHP block does one of these things when PHP loads the file | Leaves the file untouched for review. CSM follows direct calls between named functions in the file. Plugin main files and theme `functions.php` files that include their parts through a constant or a variable need this review. |
+| A first PHP block looked like an injection but could belong to the site, and after cleaning it holds more than plain settings, or any code in the file calls a function through a value or a callback, runs a command or writes a file | Leaves the file untouched for review, even when the code is the site's own. |
+| The code that stays builds text with a series of `chr()` calls | Leaves the file untouched for review, because the text cannot be read. This includes a site's own character tables. |
+| What looks like an injection is page text, or PHP would read the rest of the file differently without it | Leaves the file untouched for review. An XML declaration on the same line as the injection is one example. |
 | The file is larger than about 1 MiB after cleaning | Leaves the file untouched for review, because CSM cannot check all of it. |
 | The WordPress core release, or the wordpress.org plugin release, that the site runs does not ship the file | The file was planted. CSM quarantines it. |
 
-CSM checks that an appended call stands alone before removing it. A blank line or a suspicious string alone does not identify the end of the site's code.
+CSM removes a first PHP block as a whole only when nothing in it could belong to the site, and a chain of `chr()` calls only when the file runs its value. It checks that an appended call stands alone before removing it. A blank line or a suspicious string alone does not identify the end of the site's code. A removed line leaves its PHP tags and page text in the file.
 
 Page output is any text outside PHP code, including short and echo tags.
 
@@ -777,6 +780,8 @@ A preview comes from `csm virtual-patch` without `--apply`, or from `auto` mode 
 - Later changes to the same file start from the previous planned change.
 - The local command shows context. Automatic alerts show only the proposed deny rules and mask any existing line that needs a final newline.
 - A file that cannot be shown as text fails the preview.
+
+CSM writes only in the directory that held the exposed file when it was checked. If the account replaces that directory meanwhile, CSM undoes the change and reports the patch as failed. The next scan tries again.
 
 Each applied deny keeps a rollback copy under `/opt/csm/quarantine/pre_clean/`. Applying the same rollback state again reuses that copy. A change in content, ownership, permissions, modification time, or between remove and replace, keeps a separate restore point. A later edit with identical bytes but a new modification time therefore gets its own.
 
