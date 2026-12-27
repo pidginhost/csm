@@ -66,6 +66,26 @@ func TestUnparsedLocalhostPortStaysOnTCP(t *testing.T) {
 	}
 }
 
+// ext/mysql splits the host itself, so OpenCart's oldest driver reaches a
+// socket that the other drivers cannot, and keeps localhost:port off TCP.
+func TestOpenCartMySQLDriverHost(t *testing.T) {
+	for _, tc := range []struct{ driver, host, want string }{
+		{"mysql", "localhost:/run/mysqld/mysqld.sock", "localhost:/run/mysqld/mysqld.sock"},
+		{"mysql", "localhost:3307", "localhost:3307"},
+		{"MySQL", "localhost:", "localhost:"},
+		{"mysql", "192.0.2.8:3307", "192.0.2.8:3307"},
+		{"mysqli", "localhost:3307", "[localhost]:3307"},
+		{"mpdo", "localhost:3307", "[localhost]:3307"},
+		{"mysqli", "localhost:/run/mysqld/mysqld.sock", ""},
+	} {
+		creds, err := parseOpenCartConfig(context.Background(), writeDBHostConfig(t, "<?php\ndefine('DB_DRIVER', '"+tc.driver+"');\ndefine('DB_HOSTNAME', '"+tc.host+
+			"');\ndefine('DB_USERNAME', 'u');\ndefine('DB_PASSWORD', 'p');\ndefine('DB_DATABASE', 'd');\n"))
+		if creds.dbHost != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("driver %s host %q = %q, %v; want %q", tc.driver, tc.host, creds.dbHost, err, tc.want)
+		}
+	}
+}
+
 // PrestaShop opens the socket it is given whatever host comes before it.
 func TestPrestaShopSocketIgnoresItsHost(t *testing.T) {
 	want := "localhost:/run/mysql/shop.sock"

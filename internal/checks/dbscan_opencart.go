@@ -141,15 +141,21 @@ func configContainsDBDriver(ctx context.Context, path string) (bool, error) {
 // parseOpenCartConfig returns the login config.php defines.
 func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error) {
 	config, err := evalCMSConfig(ctx, path, cmsconfig.Options{
-		Consts: []string{"DB_HOSTNAME", "DB_USERNAME", "DB_PASSWORD", "DB_DATABASE", "DB_PORT", "DB_PREFIX"},
+		Consts: []string{"DB_DRIVER", "DB_HOSTNAME", "DB_USERNAME", "DB_PASSWORD", "DB_DATABASE", "DB_PORT", "DB_PREFIX"},
 	})
 	if err != nil {
 		return opencartCreds{path: path}, err
 	}
 	var text configText
+	resolve := text.unparsedHost
+	// The mysql driver uses ext/mysql, which splits the host as WordPress does.
+	// The driver makes no difference to a host without a colon.
+	if strings.Contains(text.get(config.Const("DB_HOSTNAME"), ""), ":") && strings.EqualFold(text.get(config.Const("DB_DRIVER"), ""), "mysql") {
+		resolve = text.host
+	}
 	creds := opencartCreds{
 		path:     path,
-		dbHost:   text.unparsedHost(config.Const("DB_HOSTNAME"), config.Const("DB_PORT")),
+		dbHost:   resolve(config.Const("DB_HOSTNAME"), config.Const("DB_PORT")),
 		dbUser:   text.get(config.Const("DB_USERNAME"), ""),
 		dbPass:   text.get(config.Const("DB_PASSWORD"), ""),
 		dbName:   text.get(config.Const("DB_DATABASE"), ""),

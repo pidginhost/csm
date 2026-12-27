@@ -797,10 +797,10 @@ These rules apply to all five:
 | Joomla | `configuration.php` containing `class JConfig` | The public properties of the `JConfig` class. |
 | Drupal 8+ | `sites/default/settings.php` plus the `core/lib/Drupal.php` marker | The `default` connection in `$databases`. Connections with a table prefix or a list of servers are reported as incomplete. |
 | Magento 1.x and 2.x | `app/etc/env.php` (M2, preferred within each site) or `app/etc/local.xml` (M1) | Parsed via `encoding/xml` for M1 (CDATA-aware) or from the array the file returns for M2. |
-| OpenCart | The `config.php` + `admin/config.php` pair, both containing `define('DB_DRIVER'` | The `DB_HOSTNAME` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` / `DB_PORT` / `DB_PREFIX` constants. |
+| OpenCart | The `config.php` + `admin/config.php` pair, both containing `define('DB_DRIVER'` | The `DB_DRIVER` / `DB_HOSTNAME` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` / `DB_PORT` / `DB_PREFIX` constants. |
 | PrestaShop | `config/defines.inc.php` containing `_PS_ROOT_DIR_` | See [PrestaShop](#prestashop). |
 
-CSM reaches each database the way the site's own PHP does. A site configured with `localhost` is read through the MySQL socket, even when the setting also names a port. OpenCart and Drupal are the exception: a port inside the host name selects TCP.
+CSM reaches each database the way the site's own PHP does. A site configured with `localhost` is read through the MySQL socket, even when the setting also names a port. OpenCart and Drupal are the exception: a port inside the host name selects TCP, except with OpenCart's old `mysql` driver.
 
 #### What is scanned
 
