@@ -3,6 +3,8 @@ package checks
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -124,5 +126,38 @@ func TestForgedAgentsCannotHideSpreadAttack(t *testing.T) {
 				t.Errorf("alerts = %+v, want one %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// Plesk logs one HTTPS request at its proxy and at its origin.
+func TestSpreadCommentsCountCopiesOnce(t *testing.T) {
+	for _, tc := range []struct {
+		modes [2]os.FileMode
+		names [2]string
+		want  int
+	}{
+		{[2]os.FileMode{0o666, 0o666}, [2]string{"access_ssl_log", "proxy_access_ssl_log"}, 0},
+		{[2]os.FileMode{0o644, 0o666}, [2]string{"access_ssl_log", "proxy_access_ssl_log"}, 0},
+		{[2]os.FileMode{0o666, 0o644}, [2]string{"access_ssl_log", "proxy_access_ssl_log"}, 0},
+		// Plain HTTP requests are not copies of HTTPS ones.
+		{[2]os.FileMode{0o666, 0o666}, [2]string{"access_log", "access_ssl_log"}, 1},
+	} {
+		l := newAccountLogs(t)
+		var paths []string
+		for i, name := range tc.names {
+			if err := os.MkdirAll(filepath.Join(l.root, "a.example.net/logs"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			paths = append(paths, l.write("a.example.net/logs/"+name, tc.modes[i], l.requests("203.0.113.9", "POST /wp-comments-post.php", 6)...))
+		}
+		got := l.spread(paths...)
+		if len(got) != tc.want {
+			t.Errorf("%v %v: alerts = %+v, want %d", tc.names, tc.modes, got, tc.want)
+		}
+		for _, f := range got {
+			if !strings.Contains(f.Message, " 12 posts") || strings.Count(f.Details, "Sites:") != 1 {
+				t.Errorf("alert = %+v, want 12 posts and the site once", f)
+			}
+		}
 	}
 }

@@ -166,6 +166,9 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 			seen[key] = true
 			f = withoutClient(f)
 			f.Domain = ""
+			if kind == "wp_comment_flood" {
+				f.Details = "" // The same sites.
+			}
 			f.Message += " (over " + itoa(len(from)) + " access logs)"
 			shown, more := sites, ""
 			if len(shown) > spreadSites {
@@ -277,15 +280,14 @@ func (s *domlogStats) add(kind, ip string, cfg *config.Config, from []spreadPart
 			s.addTraffic(o, ip, false)
 		case "http_request_flood":
 			s.addTraffic(o, ip, true)
+		case "wp_comment_flood":
+			// Two logs of one site can hold copies of the same posts.
+			for _, post := range o.comments[ip] {
+				s.countComment(post)
+			}
 		default:
 			s.counted(kind)[ip] += l.n
 			s.observe(kind, ip, o.newest[kind][ip], true)
-			if kind == "wp_comment_flood" {
-				if s.commentSites == nil {
-					s.commentSites = make(map[string]map[string]struct{})
-				}
-				copySet(s.commentSites, o.commentSites, ip)
-			}
 		}
 	}
 	return from

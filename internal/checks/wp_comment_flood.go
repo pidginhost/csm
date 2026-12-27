@@ -71,6 +71,13 @@ type commentRequest struct {
 	status int
 }
 
+// commentPost is one post as one log recorded it.
+type commentPost struct {
+	commentRequest
+	log    commentLogKind
+	domain string
+}
+
 type commentSiteRequest struct {
 	ip     string
 	target uint64
@@ -137,37 +144,33 @@ func (c *commentLogCopies) moveSharedMatch(site *commentTLSLog, visited map[*com
 	return false
 }
 
-func (c *commentLogCopies) duplicate(rec accessLogRecord, ip, target string) bool {
-	if c.site == nil && rec.commentLog == commentSite {
-		return false
-	}
-	// Keep a digest rather than retaining request strings and their backing log lines.
-	key := commentRequest{ip: ip, second: rec.Time.Unix(), target: maphash.String(commentTargetSeed, target), status: rec.Status}
-	if rec.commentLog == commentCentral {
+func (c *commentLogCopies) duplicate(post commentPost) bool {
+	key := post.commentRequest
+	if post.log == commentCentral {
 		if c.site[key] > 0 {
 			c.site[key]--
 			return true
 		}
 		return c.matchProxy(key, make(map[*commentTLSLog]bool))
 	}
-	if c.site != nil && rec.commentLog != commentProxyTLS {
+	if c.site != nil && post.log != commentProxyTLS {
 		c.site[key]++
 	}
-	if rec.commentLog == commentSite {
+	if post.log == commentSite {
 		return false
 	}
 
 	if c.tls == nil {
 		c.tls = make(map[commentSiteRequest]*commentTLSLog)
 	}
-	group := commentSiteRequest{ip, key.target, rec.Domain}
+	group := commentSiteRequest{key.ip, key.target, post.domain}
 	site := c.tls[group]
 	if site == nil {
 		site = &commentTLSLog{}
 		c.tls[group] = site
 	}
 	delta := -1
-	if rec.commentLog == commentProxyTLS {
+	if post.log == commentProxyTLS {
 		delta = 1
 	}
 	if c.site != nil {
@@ -180,7 +183,7 @@ func (c *commentLogCopies) duplicate(rec accessLogRecord, ip, target string) boo
 		c.proxy[key][site] += delta
 	}
 	site.surplus += delta
-	if rec.commentLog == commentProxyTLS {
+	if post.log == commentProxyTLS {
 		return site.surplus <= 0
 	}
 	return site.surplus >= 0
@@ -199,15 +202,28 @@ func (s *domlogStats) countCommentPost(rec accessLogRecord, ip string, r scanRec
 	if rec.Domain != "" && withinHTTPFloodWindow(rec.Time, cfg, s.scanTime) {
 		s.recordAbuseDomain("wp_comment_flood", ip, rec.Domain)
 	}
-	if s.commentCopies.duplicate(rec, ip, target) {
+	// Keep a digest rather than retaining request strings and their backing log lines.
+	post := commentPost{
+		commentRequest: commentRequest{ip: ip, second: rec.Time.Unix(), target: maphash.String(commentTargetSeed, target), status: rec.Status},
+		log:            rec.commentLog, domain: rec.Domain,
+	}
+	if s.comments == nil {
+		s.comments = make(map[string][]commentPost)
+	}
+	s.comments[ip] = append(s.comments[ip], post)
+	s.countComment(post)
+}
+
+func (s *domlogStats) countComment(post commentPost) {
+	if s.commentCopies.duplicate(post) {
 		return
 	}
-	s.commentPosts[ip]++
+	s.commentPosts[post.ip]++
 	if s.commentSites == nil {
 		s.commentSites = make(map[string]map[string]struct{})
 	}
-	if s.commentSites[ip] == nil {
-		s.commentSites[ip] = make(map[string]struct{})
+	if s.commentSites[post.ip] == nil {
+		s.commentSites[post.ip] = make(map[string]struct{})
 	}
-	s.commentSites[ip][rec.Domain] = struct{}{}
+	s.commentSites[post.ip][post.domain] = struct{}{}
 }

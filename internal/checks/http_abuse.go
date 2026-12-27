@@ -134,6 +134,8 @@ type domlogStats struct {
 	commentPosts  map[string]int
 	commentSites  map[string]map[string]struct{}
 	commentCopies commentLogCopies
+	// comments holds the posts by address, copies too, in reading order.
+	comments map[string][]commentPost
 	// domains tracks the set of distinct vhosts each IP touched, so the
 	// per-IP aggregate findings can report cross-site spread (one IP
 	// scanning many vhosts on a shared host). Empty-domain records (the
