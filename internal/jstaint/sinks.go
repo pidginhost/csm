@@ -50,11 +50,19 @@ func (a *analysis) checkCallSink(st *state, c *callTarget, args []value) {
 // checkFetchOptions records tainted body, referrer or header text in fetch's
 // second argument.
 func (a *analysis) checkFetchOptions(st *state, call *js.CallExpr, dest, init value) {
-	body := a.readField(st, init, fieldKey{kind: fieldNamed, name: "body"})
-	referrer := a.readField(st, init, fieldKey{kind: fieldNamed, name: "referrer"})
-	headers := a.readField(st, init, fieldKey{kind: fieldNamed, name: "headers"})
-	a.recordBody(st, dest, body, call, 1, sinkFetchBody)
-	a.recordBody(st, dest, referrer, call, 1, sinkFetchReferrer)
+	options := st.hold(init)
+	read := func(name string) value {
+		return a.readMember(st, call, st.now(options), fieldKey{kind: fieldNamed, name: name})
+	}
+	a.recordBody(st, dest, read("body"), call, 1, sinkFetchBody)
+	a.recordBody(st, dest, read("referrer"), call, 1, sinkFetchReferrer)
+	headers := read("headers")
+	st.release(options)
+	for ref := range headers.allocs {
+		if o := st.object(ref); o != nil {
+			a.skipGetters(st, o)
+		}
+	}
 	a.recordBody(st, dest, a.readField(st, headers, fieldKey{kind: fieldWild}), call, 1, sinkFetchHeader)
 }
 
@@ -118,7 +126,7 @@ func (a *analysis) arrayPush(st *state, recv value, args []value) {
 	for i := range args {
 		v.add(args[i])
 	}
-	a.writeArrayElements(st, recv, v.value, true)
+	a.writeArrayElements(st, recv, v.finish(), true)
 }
 
 func (a *analysis) writeArrayElements(st *state, recv value, v value, definite bool) {

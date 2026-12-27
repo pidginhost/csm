@@ -2,8 +2,10 @@ package jstaint
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/tdewolff/parse/v2/js"
 )
@@ -15,12 +17,41 @@ import (
 // permanent coverage gaps; it still rejects pathological synthetic nesting.
 const maxASTNodes = 800_000
 
-// taintChain is the shortest known list of via display names a captured value
-// passed through to reach a program point.
-type taintChain = []string
+// taintChain is the last link of the shortest known list of via display names a
+// captured value passed through to reach a program point. Chains share their
+// beginning, so another name costs one link. It is nil without names.
+type taintChain = *viaLink
 
-// taintSet maps a source to its shortest via chain.
+type viaLink struct {
+	prev taintChain
+	name string
+	len  int
+}
+
+// size is the length of the chain.
+func (c *viaLink) size() int {
+	if c == nil {
+		return 0
+	}
+	return c.len
+}
+
+func (c *viaLink) names() []string {
+	out := make([]string, c.size())
+	for ; c != nil; c = c.prev {
+		out[c.len-1] = c.name
+	}
+	return out
+}
+
+// taintSet maps a source to its shortest via chain. It keeps no more than
+// maxValueSources, those with the lowest numbers.
 type taintSet map[int]taintChain
+
+// maxValueSources bounds the sources of one value. A script can add thousands of
+// keys to a variable, and every version of it would list them all. One is enough
+// to report a leak.
+const maxValueSources = 64
 
 // flowKey is the identity of one source-to-sink flow: which source occurrence,
 // sink occurrence, sink kind, and argument. Multiple propagation routes to the
@@ -62,8 +93,9 @@ type analysis struct {
 	within  int
 	numbers map[origin]int
 	// parked counts the unfinished object literals in the state.
-	parked  int
-	nesting int
+	parked     int
+	nesting    int
+	classDepth int
 	// root is the callback being analyzed, or -1 at the top level, and run counts
 	// all runs.
 	root, run   int
@@ -83,14 +115,11 @@ type analysis struct {
 	coldWork int
 	// keyLost is set once a key went to an unknown function or object.
 	keyLost bool
-	// handlerLost is set once an unknown value became a key handler.
-	handlerLost bool
 	// names is set when names select functions and objects. See taintPass.
 	names bool
 	// byKey counts the calls being analyzed whose function was picked by the key.
 	byKey int
-	// unfollowed is set once something that matters for keys was given to too many
-	// functions to follow.
+	// unfollowed marks calls that matter for keys and could not be followed.
 	unfollowed bool
 	// lostSetup is set once something that a lost key could depend on was given to
 	// too many functions to follow.
@@ -116,9 +145,10 @@ type analysis struct {
 // the structural depth, node, and cancellation limits with a bounded walk, then
 // runs the taint analysis on the within-limit tree.
 //
-// Names are followed only to check a leak that was found without them. Code can
-// change a name in ways that are not seen, so a leak that needs another name than
-// the known one does not make the file clean.
+// Names are followed only to check a leak that was found without them, and only a
+// leak that is found again is reported. Code can change a name in ways that are
+// not seen, so a leak that needs another name than the known one does not make the
+// file clean.
 func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Result, int, bool, error) {
 	timers := expandCodeText(ast)
 	lv := &limitVisitor{ctx: ctx, budget: budget}
@@ -127,22 +157,15 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 		return nil, 0, false, lv.err
 	}
 
-	results, total, truncated, err := analyzeFlows(ctx, ast, budget, timers, false)
-	if total == 0 || err != nil {
-		return results, total, truncated, err
+	_, total, _, err := analyzeFlows(ctx, ast, budget, timers, false)
+	if total == 0 {
+		return nil, 0, false, err
 	}
-	named, namedTotal, namedTruncated, err := analyzeFlows(ctx, ast, &resourceBudget{}, timers, true)
-	if ctx.Err() != nil {
-		return nil, 0, false, ctx.Err()
+	results, total, truncated, err := analyzeFlows(ctx, ast, &resourceBudget{}, timers, true)
+	if total == 0 && err == nil {
+		err = errUnclear
 	}
-	if err == nil {
-		// Without a complete check the leak stands.
-		if namedTotal == 0 {
-			return nil, 0, false, errUnclear
-		}
-		results, total, truncated = named, namedTotal, namedTruncated
-	}
-	return results, total, truncated, nil
+	return results, total, truncated, err
 }
 
 func analyzeFlows(ctx context.Context, ast *js.AST, budget *resourceBudget, timers *codeTimers, names bool) ([]Result, int, bool, error) {
@@ -158,10 +181,13 @@ func analyzeFlows(ctx context.Context, ast *js.AST, budget *resourceBudget, time
 	a.sources, a.display = numberSources(ast, eventVars)
 
 	a.analyzeReachable(ast)
-	if !a.alive() {
+	// A leak stands, whatever is found in the rest.
+	cut := !a.alive()
+	if cut && (len(a.results) == 0 || ctx.Err() != nil) {
 		return nil, 0, false, a.err
 	}
 	results, total, truncated := a.finalizeResults()
+	truncated = truncated || cut
 	if total == 0 && (a.unfollowed || a.lostSetup && a.keyLost) {
 		return nil, 0, false, errWorkLimit
 	}
@@ -264,11 +290,7 @@ func (a *analysis) analyzeReachable(ast *js.AST) {
 
 // coldDone reports whether callbacks that have handled no key run no more.
 func (a *analysis) coldDone() bool {
-	limit := maxColdWork
-	if a.handlerLost {
-		limit = maxStateWork / 2
-	}
-	return a.coldWork > limit && !a.keyLost && !a.reach.keyKept
+	return a.coldWork > maxColdWork && len(a.results) != 0
 }
 
 // analyzeRoot runs one callback on the shared state and returns the state with
@@ -391,9 +413,12 @@ func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) 
 			return
 		}
 		key := flowKey{source: source, sink: sink, arg: arg, kind: sinkText}
-		cand := Result{Source: a.display[source], Via: append([]string(nil), chain...), Sink: sinkText}
+		// Each sink retains a separate copy of the path. Long chains can be
+		// shared by thousands of sinks even in a short handler.
+		a.budget.work += chain.size()
+		cand := Result{Source: a.display[source], Via: chain.names(), Sink: sinkText}
 		if ex, ok := a.results[key]; ok {
-			if shorterChain(cand.Via, ex.Via) {
+			if len(cand.Via) < len(ex.Via) || len(cand.Via) == len(ex.Via) && slices.Compare(cand.Via, ex.Via) < 0 {
 				a.results[key] = cand
 			}
 			continue
@@ -401,15 +426,28 @@ func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) 
 		if !a.fact() {
 			return
 		}
+		a.vars.refs += 8 + len(cand.Via)
 		a.results[key] = cand
 	}
 }
 
-func shorterChain(cand, existing []string) bool {
-	if len(cand) != len(existing) {
-		return len(cand) < len(existing)
+func shorterChain(cand, existing taintChain) bool {
+	if cand.size() != existing.size() {
+		return cand.size() < existing.size()
 	}
-	return slices.Compare(cand, existing) < 0
+	return compareChains(cand, existing) < 0
+}
+
+// compareChains compares chains of one length by their first different name.
+func compareChains(a, b taintChain) int {
+	order := 0
+	for a != b {
+		if c := strings.Compare(a.name, b.name); c != 0 {
+			order = c
+		}
+		a, b = a.prev, b.prev
+	}
+	return order
 }
 
 func (a *analysis) fact() bool {
@@ -431,7 +469,7 @@ func (a *analysis) alive() bool {
 		a.err = err
 		return false
 	}
-	if a.budget.work > maxStateWork {
+	if a.budget.work > maxStateWork || a.vars != nil && a.vars.full() || a.funcs != nil && a.funcs.refs > maxKept {
 		a.err = errWorkLimit
 		return false
 	}
@@ -489,12 +527,30 @@ func mergeTaint(a, b taintSet) taintSet {
 	if len(b) == 0 {
 		return a
 	}
-	out := make(taintSet, len(a)+len(b))
+	if len(a) == maxValueSources && a.covers(b) {
+		return a
+	}
+	out := make(taintSet, min(maxValueSources, len(a)+len(b)))
 	for source, ch := range a {
 		out[source] = ch
 	}
 	out.include(b)
 	return out
+}
+
+// covers reports whether adding more sources would leave a full set unchanged.
+// In a loop the greatest retained source can only decrease.
+func (a taintSet) covers(b taintSet) bool {
+	last := 0
+	for id := range a {
+		last = max(last, id)
+	}
+	for id, ch := range b {
+		if old, ok := a[id]; id <= last && (!ok || shorterChain(ch, old)) {
+			return false
+		}
+	}
+	return true
 }
 
 // include is only for fresh accumulators. Values in the heap may share maps.
@@ -510,6 +566,16 @@ func (out *taintSet) include(src taintSet) {
 			(*out)[source] = ch
 		}
 	}
+	if len(*out) > maxValueSources {
+		sources := make([]int, 0, 2*maxValueSources)
+		for source := range *out {
+			sources = append(sources, source)
+		}
+		slices.Sort(sources)
+		for _, source := range sources[maxValueSources:] {
+			delete(*out, source)
+		}
+	}
 }
 
 // appendVia extends every chain in ts with name, skipping a redundant repeat so
@@ -518,16 +584,18 @@ func appendVia(ts taintSet, name string) taintSet {
 	if len(ts) == 0 {
 		return nil
 	}
-	out := make(taintSet, len(ts))
+	var out taintSet
 	for source, ch := range ts {
-		if len(ch) > 0 && ch[len(ch)-1] == name {
+		if ch == nil || ch.name != name {
+			if out == nil {
+				out = maps.Clone(ts)
+			}
+			ch = &viaLink{prev: ch, name: name, len: ch.size() + 1}
 			out[source] = ch
-			continue
 		}
-		nc := make(taintChain, len(ch)+1)
-		copy(nc, ch)
-		nc[len(ch)] = name
-		out[source] = nc
+	}
+	if out == nil {
+		return ts
 	}
 	return out
 }
@@ -541,19 +609,7 @@ func taintEqual(a, b taintSet) bool {
 	}
 	for source, ca := range a {
 		cb, ok := b[source]
-		if !ok || !chainEqual(ca, cb) {
-			return false
-		}
-	}
-	return true
-}
-
-func chainEqual(a, b taintChain) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
+		if !ok || ca.size() != cb.size() || compareChains(ca, cb) != 0 {
 			return false
 		}
 	}

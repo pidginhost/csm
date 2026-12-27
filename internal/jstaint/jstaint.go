@@ -33,7 +33,8 @@ const (
 	// StatusNotCandidate means the content lacks the required flow tokens or
 	// is a recognized non-JavaScript document. Embedded scripts are not examined.
 	StatusNotCandidate Status = iota
-	// StatusAnalyzed means the content was parsed and examined to completion.
+	// StatusAnalyzed means the content was parsed and examined to completion, or
+	// until a limit when it has results.
 	StatusAnalyzed
 	StatusOversize
 	StatusParseError
@@ -95,6 +96,11 @@ const (
 	// scripts and bundles needs 18,000,000; a file at the limit takes two to six
 	// seconds.
 	maxStateWork = 20_000_000
+	// maxKept bounds the references to objects that sets and lists of holders get,
+	// and also the properties and objects that are made. All of these can stay in
+	// memory to the end, unlike most of what the work counts. Of the same scripts
+	// about ten reach it, and all but two of these reach maxStateWork without it.
+	maxKept = 1_000_000
 )
 
 type analysisLimitError uint8
@@ -140,13 +146,14 @@ type Report struct {
 	Status Status
 	// Results is non-empty only when Status is StatusAnalyzed.
 	Results []Result
-	// TotalResults counts every distinct flow before evidence truncation. It is
-	// non-zero only when Status is StatusAnalyzed.
+	// TotalResults counts every distinct flow before evidence truncation, but no
+	// more than maxValueSources for one sent value. It is non-zero only when Status
+	// is StatusAnalyzed.
 	TotalResults int
 	// Reason carries bounded diagnostic context for a non-analyzed status.
 	Reason string
 	// EvidenceTruncated reports that a flow or display segment exceeded an
-	// evidence limit.
+	// evidence limit, or that a limit ended the search for more flows.
 	EvidenceTruncated bool
 }
 

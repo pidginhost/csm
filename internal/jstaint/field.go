@@ -56,6 +56,10 @@ func (s *state) promoteCurrent(site int) {
 // rename moves the object at from to another name, or into the object that has
 // that name. One that nothing refers to is gone.
 func (s *state) rename(from, to allocID) {
+	if s.vars.full() {
+		// Each one can copy every set again.
+		return
+	}
 	if rewriteAlloc(s, from, to) {
 		// The object can refer to itself.
 		s.addObject(to, s.object(from))
@@ -150,9 +154,8 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 		if !ok {
 			return
 		}
-		*st.work += len(o.fields)
-		if !slices.ContainsFunc([]value{o.elem, o.wild, o.wildReq}, func(v value) bool { return apply(&v) }) &&
-			!anyValue(o.fields, func(v value) bool { return apply(&v) }) {
+		if !slices.ContainsFunc([]value{o.proto, o.elem, o.wild, o.wildReq}, func(v value) bool { return apply(&v) }) &&
+			!anyValue(o.fields, st.work, func(v value) bool { return apply(&v) }) {
 			return
 		}
 		used = true
@@ -162,11 +165,11 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 			apply(&all)
 			o.all = &all
 		}
-		for name, v := range o.fields {
-			if apply(&v) {
-				o.fields[name] = v
-			}
-		}
+		o.fields.change(st.vars, st.work, func(v value) value {
+			apply(&v)
+			return v
+		})
+		apply(&o.proto)
 		apply(&o.elem)
 		apply(&o.wild)
 		apply(&o.wildReq)
@@ -174,9 +177,10 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 	return used
 }
 
-func anyValue(fields map[string]value, match func(value) bool) bool {
-	for _, v := range fields {
-		if match(v) {
+func anyValue(fields fieldMap, work *int, match func(value) bool) bool {
+	for _, f := range fields.all {
+		*work++
+		if match(f.value) {
 			return true
 		}
 	}
@@ -219,15 +223,23 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 			continue
 		}
 		st.note(objectHolder(id), rhs)
-		switch key.kind {
-		case fieldNamed:
-			o.setNamed(key.name, rhs, strong && !id.summary)
-		case fieldElem:
-			if key.name != "" {
-				o.setNamed(key.name, rhs, strong && !id.summary)
-			} else {
-				o.weakElem(rhs, strong && !id.summary)
+		switch {
+		case key.name == protoField:
+			own := o.fields.get(protoField) != nil
+			proto := value{allocs: rhs.allocs}
+			if !strong || own {
+				proto = joinValue(o.proto, proto, st.vars, st.work)
 			}
+			o.proto = proto
+			if own || len(rhs.scalar) != 0 {
+				// An object without a prototype keeps it as an ordinary property.
+				o.setNamed(st, key.name, rhs, false)
+			}
+		case key.kind == fieldNamed || key.name != "":
+			o.setNamed(st, key.name, rhs, strong && !id.summary)
+		case key.kind == fieldElem:
+			o.updateIndexes(st, rhs, false)
+			o.weakElem(rhs, strong && !id.summary)
 		default:
 			a.writeWild(o, rhs, strong && !id.summary)
 			if !a.alive() {
@@ -238,6 +250,16 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 	a.fact()
 }
 
+// A write to an unknown index can also overwrite any known index.
+func (o *object) updateIndexes(st *state, v value, strong bool) {
+	for name := range o.fields.all {
+		*st.work++
+		if isArrayIndexName(name) {
+			o.setNamed(st, name, v, strong)
+		}
+	}
+}
+
 // beforeFieldWrite is beforeWrite for a property of the objects.
 func (a *analysis) beforeFieldWrite(st *state, ids map[allocID]bool, key fieldKey, next value) {
 	if len(a.broken) == 0 || key.name == "" {
@@ -245,7 +267,7 @@ func (a *analysis) beforeFieldWrite(st *state, ids map[allocID]bool, key fieldKe
 	}
 	for id := range ids {
 		if o, _ := st.heap.get(heapKey(id)); o != nil {
-			a.beforeWrite(st, place{id: id, name: key.name}, o.fields[key.name], next)
+			a.beforeWrite(st, place{id: id, name: key.name}, o.fields.value(key.name), next)
 		}
 	}
 }
@@ -255,7 +277,7 @@ func (a *analysis) beforeFieldWrite(st *state, ids map[allocID]bool, key fieldKe
 // update, so it cannot prove that every represented runtime field disappeared.
 func (a *analysis) deleteField(st *state, recv value, key fieldKey) {
 	ids := recv.allocs
-	if len(ids) != 1 || !soleCurrent(recv.allocs) {
+	if !recv.allocOnly || len(ids) != 1 || !soleCurrent(recv.allocs) {
 		return
 	}
 	a.beforeFieldWrite(st, ids, key, value{})
@@ -266,12 +288,12 @@ func (a *analysis) deleteField(st *state, recv value, key fieldKey) {
 		}
 		switch key.kind {
 		case fieldNamed:
-			o.deleteNamed(key.name)
+			o.deleteNamed(st.vars, key.name)
 		case fieldElem:
 			if key.name == "" {
 				return
 			}
-			o.deleteNamed(key.name)
+			o.deleteNamed(st.vars, key.name)
 		default:
 			return
 		}
@@ -290,9 +312,7 @@ func soleCurrent(s allocSet) bool {
 
 // readField reads one field across every allocation the receiver may reference.
 func (a *analysis) readField(st *state, recv value, key fieldKey) value {
-	var out value
-	var parents valueUnion
-	have := false
+	var out, parents valueUnion
 	definiteAlloc := recv.allocOnly && len(recv.allocs) != 0
 	definiteField := definiteAlloc
 	for ref := range recv.allocs {
@@ -303,17 +323,21 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			continue
 		}
 		if key.kind == fieldWild {
-			*st.work += o.union(st.work).size()
+			*st.work += o.union(st.vars, st.work).size()
 		}
 		fv, definite := getField(o, key)
 		if o.kind == kindText {
 			// Part of the content, or a view of the object such as searchParams.
 			fv, definite = value{scalar: o.elem.scalar, allocs: allocSet{ref: true}}, false
 		}
-		if !definite && key.kind == fieldNamed && len(o.fields[protoField].allocs) != 0 {
-			parents.add(o.fields[protoField])
+		if !definite && key.kind == fieldNamed && len(o.proto.allocs) != 0 {
+			parents.add(o.proto)
 		}
-		out, have = mergePresentValue(out, have, fv), true
+		if len(recv.allocs) == 1 {
+			out.value, out.have = fv, true
+		} else {
+			out.add(fv)
+		}
 		if !definite || !fv.allocOnly {
 			definiteAlloc = false
 		}
@@ -321,17 +345,15 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			definiteField = false
 		}
 	}
-	if v, ok := a.inherited(st, parents.value, key); ok {
-		out, have = mergePresentValue(out, have, v), true
+	result := out.finish()
+	if v, ok := a.inherited(st, parents.finish(), key); ok {
+		result = mergePresentValue(result, out.have, v)
 	}
-	if !have {
-		return value{}
-	}
-	out.allocOnly = definiteAlloc
+	result.allocOnly = definiteAlloc
 	if !definiteField {
-		out.scheme, out.known = schemeState{}, nameState{}
+		result.scheme, result.known = schemeState{}, nameState{}
 	}
-	return out
+	return result
 }
 
 func fieldDefinitelyPresent(st *state, recv value, key fieldKey) bool {
@@ -368,6 +390,14 @@ func (a *analysis) serializeStringify(st *state, v value) taintSet {
 	return out
 }
 
+// skipGetters notes that a conversion of the whole object does not run getters
+// that deal with keys, so their result is unknown.
+func (a *analysis) skipGetters(st *state, o *object) {
+	getters := o.union(st.vars, st.work).getters
+	*st.work += len(getters)
+	a.unfollowed = a.unfollowed || slices.ContainsFunc(getters, func(fn *funcInfo) bool { return fn.relevant })
+}
+
 type stringifySlot struct {
 	value      value
 	optional   bool
@@ -375,10 +405,10 @@ type stringifySlot struct {
 }
 
 func stringifyValues(o *object) []stringifySlot {
-	values := make([]stringifySlot, 0, len(o.fields)+3)
-	for name, fv := range o.fields {
-		if name != protoField && (!o.array || isArrayIndexName(name)) {
-			values = append(values, stringifySlot{value: fv, optional: !o.must[name]})
+	var values []stringifySlot
+	for name, f := range o.fields.all {
+		if !o.array || isArrayIndexName(name) {
+			values = append(values, stringifySlot{value: f.value, optional: !f.must})
 		}
 	}
 	if o.elemMay {
@@ -406,9 +436,9 @@ func arrayNeighbors(o *object, addScalar func(taintSet)) []allocID {
 			nbrs = append(nbrs, aid)
 		}
 	}
-	for name, fv := range o.fields {
+	for name, f := range o.fields.all {
 		if isArrayIndexName(name) {
-			collect(fv)
+			collect(f.value)
 		}
 	}
 	if o.elemMay {
@@ -439,6 +469,7 @@ func (a *analysis) walkStringify(st *state, root allocID) (taintSet, bool) {
 		var values []stringifySlot
 		if o := st.object(ref); o != nil {
 			*st.work += o.size()
+			a.skipGetters(st, o)
 			values = stringifyValues(o)
 		}
 		nodes[ref] = values
@@ -571,13 +602,14 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 			continue
 		}
 		if o != nil && o.kind == kindError {
-			out.include(o.fields["message"].scalar)
+			out.include(o.fields.value("message").scalar)
 			continue
 		}
 		if o == nil || !o.array {
 			continue
 		}
 		*st.work += o.size()
+		a.skipGetters(st, o)
 		for _, aid := range arrayNeighbors(o, out.include) {
 			if !done[aid] {
 				stack = append(stack, aid)

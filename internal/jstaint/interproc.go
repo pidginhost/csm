@@ -1,7 +1,9 @@
 package jstaint
 
 import (
+	"reflect"
 	"strconv"
+	"unsafe"
 
 	"github.com/tdewolff/parse/v2/js"
 )
@@ -45,17 +47,22 @@ func (a *analysis) publishShared(global, src *state) *state {
 	}}
 	out.env = env.merge(out.env, src.env)
 	out.holders = mergeHolders(out.holders, src.holders, out.work)
+	written := func(_ uint32, f *field) (*field, bool) {
+		changed = append(changed, f.value)
+		return f, true
+	}
+	fields := pmerge[*field]{work: out.work, onlyB: written, both: func(id uint32, _, f *field) (*field, bool) {
+		return written(id, f)
+	}}
 	heap := pmerge[*object]{work: out.work, onlyB: func(uint32, *object) (*object, bool) {
 		return nil, false
 	}, both: func(_ uint32, ao, bo *object) (*object, bool) {
 		m := mergeObject(ao, bo, out.vars, out.work)
-		if objectEqual(m, ao) {
+		if objectEqual(m, ao, out.work) {
 			return ao, true
 		}
-		for _, v := range bo.fields {
-			changed = append(changed, v)
-		}
-		changed = append(changed, bo.elem, bo.wild, bo.wildReq)
+		fields.merge(ao.fields.tree, bo.fields.tree)
+		changed = append(changed, bo.proto, bo.elem, bo.wild, bo.wildReq)
 		m.owner = 0
 		return m, true
 	}}
@@ -89,7 +96,15 @@ func reachableAllocs(st *state, roots []value, known pmap[*object]) []allocID {
 	seen := map[allocID]bool{}
 	var order []allocID
 	var stack []allocID
+	// Many values share one set.
+	pushed := map[unsafe.Pointer]bool{}
 	push := func(v value) {
+		set := reflect.ValueOf(v.allocs).UnsafePointer()
+		if pushed[set] {
+			return
+		}
+		pushed[set] = true
+		*st.work += len(v.allocs)
 		for id := range v.allocs {
 			if seen[id] {
 				continue
@@ -112,9 +127,10 @@ func reachableAllocs(st *state, roots []value, known pmap[*object]) []allocID {
 			continue
 		}
 		*st.work += o.size()
-		for _, fv := range o.fields {
-			push(fv)
+		for _, f := range o.fields.all {
+			push(f.value)
 		}
+		push(o.proto)
 		push(o.elem)
 		push(o.wild)
 		push(o.wildReq)
@@ -207,38 +223,36 @@ func (a *analysis) functionLocals(fn *funcInfo) map[*js.Var]bool {
 // strong invocation-local updates. Rest arguments use a bounded synthetic array
 // allocation so only explicit serialization turns their fields into a scalar.
 func (a *analysis) bindParams(params js.Params, args []value, st *state) {
+	// A pattern can run code that renames the objects in later arguments.
+	// Hold the arguments once and keep their slots live until all bindings finish.
+	var pending []heldValue
 	for i := range params.List {
-		p := &params.List[i]
-		v, ok := p.Binding.(*js.Var)
-		if !ok {
-			switch {
-			case i < len(args):
-				rest := st.holdAll(args[i+1:])
-				a.bindParamPattern(p.Binding, args[i], st)
-				args = append(args[:i+1:i+1], st.releaseAll(rest)...)
-			case p.Default != nil:
-				a.bindParamPattern(p.Binding, a.evalExpr(p.Default, st), st)
-			default:
-				a.bindParamPattern(p.Binding, value{}, st)
-			}
-			continue
+		if !a.alive() {
+			break
 		}
-		cv := canonicalVar(v)
-		switch {
-		case i < len(args):
-			a.bindVar(st, cv, args[i])
-		case p.Default != nil:
-			a.bindVar(st, cv, a.evalExpr(p.Default, st))
-		default:
-			st.delEnv(cv)
+		p := &params.List[i]
+		var arg value
+		if i < len(args) {
+			arg = args[i]
+			if pending != nil {
+				arg = st.now(pending[i])
+			} else if _, plain := p.Binding.(*js.Var); !plain && i+1 < len(args) {
+				pending = st.holdAll(args)
+			}
+		} else if p.Default != nil {
+			arg = a.evalExpr(p.Default, st)
+		}
+		if v, plain := p.Binding.(*js.Var); plain {
+			a.bindVar(st, canonicalVar(v), arg)
+		} else {
+			a.bindParamPattern(p.Binding, arg, st)
 		}
 	}
-	if params.Rest != nil {
-		start := len(params.List)
-		if start > len(args) {
-			start = len(args)
-		}
-		a.bindRestParam(params.Rest, args[start:], st)
+	if pending != nil {
+		args = st.releaseAll(pending)
+	}
+	if params.Rest != nil && a.alive() {
+		a.bindRestParam(params.Rest, args[min(len(params.List), len(args)):], st)
 	}
 }
 
@@ -323,7 +337,7 @@ func (a *analysis) bindRestParam(binding js.IBinding, args []value, st *state) {
 	args = a.promoteRest(restBinding{binding, true}, args, st)
 	fresh := &object{array: true}
 	for i := range args {
-		fresh.setNamed(strconv.Itoa(i), args[i], true)
+		fresh.setNamed(st, strconv.Itoa(i), args[i], true)
 		a.fact()
 	}
 	a.bindRestObject(binding, fresh, st)
@@ -341,7 +355,7 @@ func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int,
 		if o == nil || !o.array {
 			continue
 		}
-		for name, field := range o.fields {
+		for name, field := range o.fields.all {
 			if !isArrayIndexName(name) {
 				continue
 			}
@@ -349,7 +363,7 @@ func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int,
 			if err != nil || index < ustart {
 				continue
 			}
-			fresh.setNamed(strconv.FormatUint(index-ustart, 10), field, false)
+			fresh.setNamed(st, strconv.FormatUint(index-ustart, 10), field.value, false)
 		}
 		if o.elemMay {
 			fresh.weakElem(o.elem, false)
@@ -372,11 +386,11 @@ func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded 
 		if o == nil {
 			continue
 		}
-		for name, field := range o.fields {
+		for name, field := range o.fields.all {
 			if excluded[name] {
 				continue
 			}
-			fresh.setNamed(name, field, false)
+			fresh.setNamed(st, name, field.value, false)
 		}
 		if o.elemMay {
 			fresh.weakElem(o.elem, false)

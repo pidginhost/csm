@@ -142,8 +142,8 @@ func (a *analysis) narrowProperty(expr js.IExpr, want nameState, same bool, st *
 	for ref := range v.allocs {
 		a.budget.work++
 		o := st.object(ref)
-		if o != nil && o.must[name] {
-			if field := o.fields[name]; field.known.hasText && (field.known == want) != same {
+		if o != nil {
+			if f := o.fields.get(name); f != nil && f.must && f.value.known.hasText && (f.value.known == want) != same {
 				continue
 			}
 		}

@@ -11,6 +11,10 @@ import (
 // top level starts.
 const maxCallNesting = 3
 
+// maxKeyNesting is maxCallNesting for calls that are given a key, a handler or
+// something that sends data.
+const maxKeyNesting = 8
+
 // callTarget is what one call expression calls.
 type callTarget struct {
 	call *js.CallExpr
@@ -112,7 +116,7 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 	if c.super {
 		inv := &invocation{this: c.recv, hasThis: true, args: args, site: c.call}
 		for _, fn := range c.fn.fns {
-			a.runConstructor(fn, inv, st, 0)
+			a.runConstructor(fn, inv, st)
 		}
 		return value{}
 	}
@@ -238,9 +242,28 @@ func (a *analysis) argumentList(st *state, list value) []value {
 			if o == nil || !o.array || o.elemMay || o.wildMay {
 				break
 			}
-			args := []value{}
-			for i := range len(o.fields) {
-				args = append(args, a.readField(st, list, fieldKeyOfName(strconv.Itoa(i))))
+			// Holes still occupy argument positions. Charge the full length
+			// before allocating, since one property can have a very high index.
+			length := 0
+			for name := range o.fields.all {
+				*st.work++
+				if isArrayIndexName(name) {
+					index, _ := strconv.ParseUint(name, 10, 32)
+					if index >= maxKept {
+						a.err = errWorkLimit
+						return nil
+					}
+					length = max(length, int(index)+1)
+				}
+			}
+			st.vars.refs += 8 * length
+			*st.work += length
+			if !a.alive() {
+				return nil
+			}
+			args := make([]value, length)
+			for i := range args {
+				args[i] = a.readField(st, list, fieldKeyOfName(strconv.Itoa(i)))
 			}
 			return args
 		}
@@ -464,7 +487,7 @@ func lacksMethod(st *state, v value, name string) bool {
 		if o == nil || o.wildMay || o.array || o.kind != kindGeneric {
 			return false
 		}
-		if _, ok := o.fields[name]; ok {
+		if o.fields.get(name) != nil {
 			return false
 		}
 	}
@@ -474,9 +497,6 @@ func lacksMethod(st *state, v value, name string) bool {
 // registerListener starts the handler of an event: a function, or an object
 // with a handleEvent method.
 func (a *analysis) registerListener(handler value, key bool, st *state) {
-	if key && len(handler.fns) == 0 && len(handler.allocs) == 0 {
-		a.handlerLost = true
-	}
 	for _, fn := range handler.fns {
 		a.addRoot(rootSite{fn: fn, key: key, event: true, argCount: 1})
 	}
@@ -565,7 +585,7 @@ func (a *analysis) carriesKey(st *state, v value) bool {
 	for ref := range v.allocs {
 		if o := st.object(ref); o != nil {
 			a.budget.work++
-			if o.union(&a.budget.work).hot() || o.hot() {
+			if o.hot(st) {
 				return true
 			}
 		}
@@ -577,19 +597,8 @@ func (a *analysis) carriesKey(st *state, v value) bool {
 func (v value) hot() bool { return len(v.scalar) != 0 || v.host&hostKeyEvent != 0 }
 
 // hot reports whether a property of o is a key or its event.
-func (o *object) hot() bool {
-	if o.elem.hot() || o.wild.hot() || len(o.xhrURL) != 0 || len(o.xhrHeader) != 0 {
-		return true
-	}
-	if o.all != nil {
-		return o.all.hot()
-	}
-	for _, v := range o.fields {
-		if v.hot() {
-			return true
-		}
-	}
-	return false
+func (o *object) hot(st *state) bool {
+	return o.elem.hot() || o.wild.hot() || len(o.xhrURL) != 0 || len(o.xhrHeader) != 0 || o.union(st.vars, st.work).hot()
 }
 
 // callFuncs analyzes the functions a call may reach. It returns the call's value
@@ -602,7 +611,13 @@ func (a *analysis) callFuncs(fns funcSet, inv *invocation, st *state) (value, bo
 		return value{}, false
 	}
 	if !inv.literal && a.nesting >= maxCallNesting {
-		return a.startLater(fns, len(inv.args), st), false
+		lost := a.handlesKey(*inv, st) || a.relevantValue(inv.this, st) || slices.ContainsFunc(inv.args, func(v value) bool {
+			return a.relevantValue(v, st)
+		})
+		if !lost || a.nesting >= maxKeyNesting {
+			a.unfollowed = a.unfollowed || lost
+			return a.startLater(fns, len(inv.args), st), false
+		}
 	}
 	var ret value
 	if a.tooMany(fns) && !a.handlesKey(*inv, st) {

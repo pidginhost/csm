@@ -170,8 +170,8 @@ func TestHoldersCoverEveryReference(t *testing.T) {
 			}
 			st.env.each(func(k uint32, v *value) { check(varHolder(k), *v) })
 			st.heap.each(func(k uint32, o *object) {
-				for _, v := range o.fields {
-					check(objectHolder(heapID(k)), v)
+				for _, f := range o.fields.all {
+					check(objectHolder(heapID(k)), f.value)
 				}
 				for _, v := range []value{o.elem, o.wild, o.wildReq} {
 					check(objectHolder(heapID(k)), v)

@@ -1,6 +1,10 @@
 package jstaint
 
-import "github.com/tdewolff/parse/v2/js"
+import (
+	"slices"
+
+	"github.com/tdewolff/parse/v2/js"
+)
 
 // text returns the taint a value carries once JavaScript turns it into a
 // string. An array joins its elements and a form object its entries; a plain
@@ -129,7 +133,7 @@ func (a *analysis) listItems(st *state, vals ...value) value {
 			}
 		}
 	}
-	return out.value
+	return out.finish()
 }
 
 // stringMethod returns the text a string or number method makes from its
@@ -161,7 +165,7 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 	arrays := value{}
 	for ref := range recv.allocs {
 		if o := st.object(ref); o != nil && o.array {
-			arrays.allocs = mergeAllocs(arrays.allocs, allocSet{ref: true})
+			arrays.allocs = arrays.allocs.with(ref)
 		}
 	}
 	if len(arrays.allocs) == 0 {
@@ -174,8 +178,20 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		a.shuffleArrays(st, arrays)
 		a.arrayPush(st, recv, args)
 	case "fill":
-		a.arrayPush(st, recv, args[:min(1, len(args))])
-		return arrays
+		v := argValue(args, 0)
+		all := len(args) <= 1 && !slices.ContainsFunc(call.Args.List, func(x js.Arg) bool { return x.Rest }) && recv.allocOnly && len(recv.allocs) == 1 && soleCurrent(recv.allocs)
+		for id := range arrays.allocs {
+			o := st.mutObject(id)
+			st.note(objectHolder(id), v)
+			o.updateIndexes(st, v, all)
+			// A sparse array can contain holes even with no tracked elements.
+			if all {
+				o.elem, o.elemMay, o.all = v, true, nil
+			} else {
+				o.weakElem(v, false)
+			}
+		}
+		return recv
 	case "reverse", "sort", "copyWithin":
 		a.shuffleArrays(st, arrays)
 		return arrays
@@ -215,12 +231,16 @@ func (a *analysis) shuffleArrays(st *state, v value) {
 	for id := range v.allocs {
 		o := st.mutObject(id)
 		a.budget.work += o.size()
-		for name, field := range o.fields {
+		var moved valueUnion
+		for name, field := range o.fields.all {
 			if isArrayIndexName(name) {
-				o.weakElem(field, o.must[name])
-				delete(o.fields, name)
-				delete(o.must, name)
+				moved.add(field.value)
+				o.elemMust = o.elemMust || field.must
+				o.fields.del(name)
 			}
+		}
+		if moved.have {
+			o.weakElem(moved.finish(), o.elemMust)
 		}
 	}
 }
@@ -241,7 +261,7 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		for _, v := range args {
 			elems.add(v)
 		}
-		return a.newArray(st, c.call, elems.value), true
+		return a.newArray(st, c.call, elems.finish()), true
 	case owner == "Object" && (prop == "values" || prop == "entries"):
 		return a.newArray(st, c.call, a.readField(st, arg, fieldKey{kind: fieldWild})), true
 	case owner == "Object" && prop == "keys" && a.timers.bare:
@@ -255,8 +275,7 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		}
 		h := st.hold(arg)
 		st.promoteCurrent(site)
-		fresh := &object{}
-		fresh.setNamed(protoField, value{allocs: st.release(h).allocs}, true)
+		fresh := &object{proto: value{allocs: st.release(h).allocs}}
 		return a.installLiteral(st, site, a.loopDepth > 0, fresh), true
 	case owner == "String" && (prop == "fromCharCode" || prop == "fromCodePoint"):
 		return value{scalar: a.unionText(st, args)}, true
@@ -286,7 +305,7 @@ func (a *analysis) storedMarks(st *state, v value) hostKind {
 	}
 	for ref := range v.allocs {
 		if o := st.object(ref); o != nil {
-			marks |= o.union(&a.budget.work).host & hostTexts
+			marks |= o.union(a.vars, &a.budget.work).host & hostTexts
 		}
 	}
 	return marks
@@ -381,23 +400,25 @@ func (a *analysis) elementCallback(st *state, c *callTarget, args []value) (valu
 
 // objectAssign copies the properties of the later arguments into the first.
 func (a *analysis) objectAssign(st *state, args []value) value {
-	target := args[0]
-	for _, src := range args[1:] {
+	// A getter can allocate at the site of the target or of a later source.
+	held := st.holdAll(args)
+	for i := range held[1:] {
 		copied := &object{}
-		a.spreadInto(st, copied, src)
-		for name, v := range copied.fields {
-			key := fieldKeyOfName(name)
-			if !copied.must[name] {
-				v = mergeValue(a.readField(st, target, key), v)
-			}
-			a.writeField(st, target, key, v)
-		}
+		a.spreadInto(st, copied, st.now(held[i+1]))
+		target := st.now(held[0])
+		// A definite field already accounts for unknown writes in the
+		// source, including ones it overwrote.
 		if copied.elemMay {
 			a.writeField(st, target, fieldKey{kind: fieldElem}, copied.elem)
 		}
 		if copied.wildMay {
 			a.writeField(st, target, fieldKey{kind: fieldWild}, copied.wild)
 		}
+		for name, f := range copied.fields.all {
+			recv := target
+			recv.allocOnly = recv.allocOnly && f.must
+			a.writeField(st, recv, fieldKeyOfName(name), f.value)
+		}
 	}
-	return target
+	return st.releaseAll(held)[0]
 }

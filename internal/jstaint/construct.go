@@ -101,8 +101,7 @@ const protoField = "__proto__"
 
 // inherited reads a property from the objects v inherits from.
 func (a *analysis) inherited(st *state, v value, key fieldKey) (value, bool) {
-	var out value
-	have := false
+	var out valueUnion
 	seen := map[allocID]bool{}
 	stack := []value{v}
 	for len(stack) != 0 {
@@ -117,26 +116,26 @@ func (a *analysis) inherited(st *state, v value, key fieldKey) (value, bool) {
 			seen[ref] = true
 			*st.work++
 			if key.kind == fieldWild {
-				*st.work += o.union(st.work).size()
+				*st.work += o.union(st.vars, st.work).size()
 			}
 			field, own := getField(o, key)
 			if own || storable(field) {
-				out, have = mergePresentValue(out, have, field), true
+				out.add(field)
 			}
 			if !own {
-				stack = append(stack, o.fields[protoField])
+				stack = append(stack, o.proto)
 			}
 		}
 	}
 	out.allocOnly, out.scheme, out.known = false, schemeState{}, nameState{}
-	return out, have
+	return out.finish(), out.have
 }
 
 // prototypeOf returns what objects made by fn inherit from.
 func (a *analysis) prototypeOf(st *state, fn *funcInfo) value {
 	out := a.prototypes(st, funcSet{fn})
 	if o := st.object(a.funcObject(fn)); o != nil {
-		out.allocs = mergeAllocs(out.allocs, o.fields["prototype"].allocs)
+		out.allocs = mergeAllocs(out.allocs, o.fields.value("prototype").allocs)
 	}
 	return out
 }
@@ -172,12 +171,11 @@ func (a *analysis) construct(x *js.NewExpr, fns funcSet, args []value, site int,
 	for _, fn := range fns {
 		proto = mergeValue(proto, a.prototypeOf(st, fn))
 	}
-	fresh := &object{}
-	fresh.setNamed(protoField, proto, true)
+	fresh := &object{proto: proto}
 	made := a.installLiteral(st, site, a.loopDepth > 0, fresh)
 	inv := &invocation{this: made, hasThis: true, args: args, literal: functionLiteral(x.X) != nil, site: x}
 	for _, fn := range fns {
-		ret := a.runConstructor(fn, inv, st, 0)
+		ret := a.runConstructor(fn, inv, st)
 		if len(ret.allocs) != 0 {
 			inv.this = mergeValue(inv.this, ret)
 		}
@@ -186,14 +184,22 @@ func (a *analysis) construct(x *js.NewExpr, fns funcSet, args []value, site int,
 }
 
 // runConstructor initializes the receiver of inv as fn does.
-func (a *analysis) runConstructor(fn *funcInfo, inv *invocation, st *state, depth int) value {
-	if depth >= maxClassDepth || !a.alive() {
+func (a *analysis) runConstructor(fn *funcInfo, inv *invocation, st *state) value {
+	if a.classDepth >= maxClassDepth {
+		a.unfollowed = true
+		return value{}
+	}
+	if !a.alive() {
 		return value{}
 	}
 	if fn.class != nil {
+		// Field initializers can construct another instance before the
+		// constructor body enters the normal call recursion guard.
+		a.classDepth++
+		defer func() { a.classDepth-- }()
 		if fn.body == nil {
 			for _, parent := range a.parentClasses(fn, st) {
-				a.runConstructor(parent, inv, st, depth+1)
+				a.runConstructor(parent, inv, st)
 			}
 		}
 		a.initFields(fn, inv, st)

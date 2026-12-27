@@ -83,6 +83,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The deep scan now also finds JavaScript keyloggers that pass a key through several helper functions before they send it.
 - The deep scan now also finds JavaScript keyloggers that collect the rest of a list and of an object in the same variable.
 - The deep scan now also finds JavaScript keyloggers that put the keys into an object inside an `async` function or a promise callback.
+- The deep scan now also reports a JavaScript keylogger when the rest of its file is too much code to analyze.
+- The deep scan catches keystrokes sent through copied JavaScript properties and reports more scripts it could not finish checking.
+- A small crafted JavaScript file can no longer make the keylogger scan use gigabytes of memory; it is reported as not analyzed.
 - CSM now reports a site PHP configuration file that switches off the `open_basedir` restriction with a word such as `none`.
 - CSM now reports WordPress login and XML-RPC floods when the client writes the script name in percent-encoded form.
 - The ModSecurity limits for WordPress login, XML-RPC and REST batch requests now work with Apache on cPanel, are gone on LiteSpeed, and `csm doctor` warns when they cannot work.
@@ -248,7 +251,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - WordPress database checks now find an injected script behind any number of harmless ones, and one endless site can no longer hold up the others.
 - A small crafted PHP file can no longer hold up scans for minutes, and is still checked in full.
 - A small crafted JavaScript file can no longer hold up the keylogger scan; it is reported as not analyzed.
-- The deep scan now finishes keylogger analysis of large scripts, including a stock WordPress one, instead of reporting them as not analyzed.
+- The deep scan now counts large scripts that it cannot finish, including some stock WordPress and WooCommerce ones, as not analyzed instead of clean.
 - The deep scan now lists ordinary event dispatchers and event queues as not fully analyzed instead of reporting them as JavaScript keyloggers.
 - The deep scan no longer reports a shortcut handler as a JavaScript keylogger because it builds its request with the helper that also read the key.
 - Pages that only show a phishing site in a full-screen frame, or send their form to one, are now found however the HTML is written.

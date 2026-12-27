@@ -16,7 +16,7 @@ func (a *analysis) newPromise(st *state, node js.INode, v, rejected value) value
 	fresh := &object{kind: kindPromise}
 	fresh.weakElem(v, false)
 	if storable(rejected) {
-		fresh.setNamed(rejectField, rejected, false)
+		fresh.setNamed(st, rejectField, rejected, false)
 	}
 	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
 }
@@ -41,6 +41,7 @@ func (a *analysis) settle(st *state, v value) value {
 		return v
 	}
 	out := value{scalar: v.scalar, fns: v.fns, host: v.host}
+	definite := v.allocOnly
 	seen := map[allocID]bool{}
 	stack := []value{v}
 	for len(stack) != 0 {
@@ -49,7 +50,7 @@ func (a *analysis) settle(st *state, v value) value {
 		for ref := range next.allocs {
 			o := st.object(ref)
 			if o == nil || o.kind != kindPromise {
-				out.allocs = mergeAllocs(out.allocs, allocSet{ref: true})
+				out.allocs = out.allocs.with(ref)
 				continue
 			}
 			if seen[ref] {
@@ -58,10 +59,12 @@ func (a *analysis) settle(st *state, v value) value {
 			seen[ref] = true
 			*st.work += o.size()
 			elem := o.elem
+			definite = definite && elem.allocOnly
 			out = mergeValue(out, value{scalar: elem.scalar, fns: elem.fns, host: elem.host})
 			stack = append(stack, elem)
 		}
 	}
+	out.allocOnly = definite && len(out.allocs) != 0
 	return out
 }
 
@@ -80,7 +83,7 @@ func (a *analysis) rejection(st *state, v value) value {
 			}
 			seen[ref] = true
 			*st.work += o.size()
-			out = mergeValue(out, o.fields[rejectField])
+			out = mergeValue(out, o.fields.value(rejectField))
 			stack = append(stack, o.elem)
 		}
 	}
@@ -193,7 +196,7 @@ func (a *analysis) settlePromises(fn, v value, st *state) {
 				o.weakElem(v, false)
 			}
 			if fn.host&hostReject != 0 && storable(v) {
-				o.setNamed(rejectField, v, false)
+				o.setNamed(st, rejectField, v, false)
 			}
 		}
 	}

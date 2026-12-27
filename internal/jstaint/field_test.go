@@ -524,8 +524,8 @@ func TestPromoteCurrentMovesEveryReferenceToSummary(t *testing.T) {
 	other := allocID{site: 9, summary: false}
 
 	st := newState()
-	st.installObject(from, &object{fields: map[string]value{"k": {scalar: taintSet{0: nil}}}})
-	st.installObject(other, &object{fields: map[string]value{"ref": {allocs: allocSet{from: true}}}})
+	st.installObject(from, newObject(st, map[string]value{"k": {scalar: taintSet{0: nil}}}))
+	st.installObject(other, newObject(st, map[string]value{"ref": {allocs: allocSet{from: true}}}))
 	st.setEnv(va, value{allocs: allocSet{from: true}})
 	st.setEnv(vb, value{allocs: allocSet{from: true}})
 
@@ -536,7 +536,7 @@ func TestPromoteCurrentMovesEveryReferenceToSummary(t *testing.T) {
 		t.Fatal("current instance still present after promotion")
 	}
 	summary := st.object(to)
-	if summary == nil || len(summary.fields["k"].scalar) == 0 {
+	if summary == nil || len(summary.fields.value("k").scalar) == 0 {
 		t.Fatalf("summary instance missing promoted field taint: %+v", summary)
 	}
 	for name, v := range map[string]value{"va": st.getEnv(va), "vb": st.getEnv(vb)} {
@@ -544,9 +544,28 @@ func TestPromoteCurrentMovesEveryReferenceToSummary(t *testing.T) {
 			t.Fatalf("%s still references the current instance: %+v", name, v.allocs)
 		}
 	}
-	if ref := st.object(other).fields["ref"]; ref.allocs[from] || !ref.allocs[to] {
+	if ref := st.object(other).fields.value("ref"); ref.allocs[from] || !ref.allocs[to] {
 		t.Fatalf("heap field reference not rewritten: %+v", ref.allocs)
 	}
+}
+
+// Objects that were made from each other share their properties until a write.
+func TestField_CopiesStayApart(t *testing.T) {
+	const send = `fetch("/c?k="+`
+	mustNotDetect(t, `document.onkeydown=function(e){var a={k:"",n:1},b={...a};b.k=e.key;`+send+`a.k);};`)
+	mustNotDetect(t, `document.onkeydown=function(e){var a={k:e.key},b={...a};b.k="";`+send+`b.k);};`)
+	mustNotDetect(t, `document.onkeydown=function(e){var p={k:e.key},a=Object.create(p),b={...a};`+send+`b.k);};`)
+	firstResult(t, `document.onkeydown=function(e){var a={k:e.key},b={...a};a.k="";`+send+`b.k);};`)
+	firstResult(t, `document.onkeydown=function(e){var a={k:e.key},b={...a};`+send+`b[window.n]);};`)
+	firstResult(t, `document.onkeydown=function(e){var a={k:""},b={...a};if(window.p)b.k=e.key;`+send+`b.k);};`)
+}
+
+func newObject(st *state, fields map[string]value) *object {
+	o := &object{}
+	for name, v := range fields {
+		o.fields.set(st.vars, name, v, false)
+	}
+	return o
 }
 
 // itoa is a tiny allocation-light integer formatter for the generated fixture.

@@ -20,9 +20,13 @@ func TestCallbackExitWorkLimit(t *testing.T) {
 	for i := range 6000 {
 		b.WriteString("if(c){shared.p" + strconv.Itoa(i) + "=1;return;}")
 	}
-	b.WriteString("fetch(e.key);};")
-	if got := Analyze(context.Background(), []byte(b.String())); got.Status != StatusResourceLimit || !strings.Contains(got.Reason, errWorkLimit.Error()) || got.TotalResults != 0 {
-		t.Fatalf("expected a work limit without partial results, got %+v", got)
+	if got := Analyze(context.Background(), []byte(b.String()+`fetch("/c");};`)); got.Status != StatusResourceLimit || !strings.Contains(got.Reason, errWorkLimit.Error()) || got.TotalResults != 0 {
+		t.Fatalf("expected a work limit, got %+v", got)
+	}
+	// A leak that was found before the limit is not lost.
+	got := Analyze(context.Background(), []byte(b.String()+`fetch(e.key);};`))
+	if got.Status != StatusAnalyzed || got.TotalResults != 1 || !got.EvidenceTruncated {
+		t.Fatalf("expected the leak, marked as an incomplete list, got %+v", got)
 	}
 }
 
