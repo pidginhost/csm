@@ -2,6 +2,7 @@ package checks
 
 import (
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -141,6 +142,10 @@ func isWebServerExe(exe string) bool {
 	return false
 }
 
+// EL8 installs the general-purpose interpreter under libexec. Other service
+// binaries can share its prefix, and panel directories can contain a copy.
+var platformPython = regexp.MustCompile(`^/usr/libexec/platform-python(?:[0-9]+(?:\.[0-9]+)?m?)?$`)
+
 // isControlPlaneExe matches panel, web server and system service binaries,
 // including the per-user processes cPanel and SSH run as the account.
 func isControlPlaneExe(exe string) bool {
@@ -155,7 +160,7 @@ func isControlPlaneExe(exe string) bool {
 	}
 	// The PHP command-line binary ships under /opt/cpanel but runs account
 	// scripts; its ancestry decides, not its install path.
-	if isPHPCLIExe(exe) {
+	if isPHPCLIExe(exe) || platformPython.MatchString(exe) {
 		return false
 	}
 	for _, prefix := range []string{

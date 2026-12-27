@@ -15,6 +15,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- On EL8 servers, CSM can now stop a Python script that keeps putting a removed malicious file back.
 - Changing the challenge port keeps the previous port protected until the firewall switches over.
 - An empty domain list no longer clears exposed-file alerts when the web server may still reach a file through a link.
 - Mail protection stays active when login names resemble backend errors, and administrators who pass a challenge avoid an unwarranted block.

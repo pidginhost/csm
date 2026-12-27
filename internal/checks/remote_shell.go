@@ -92,10 +92,6 @@ func (r *remoteShells) socketPeer(pid, target string) string {
 	return r.sockets(pid)[strings.TrimSuffix(inode, "]")]
 }
 
-// EL8 installs the general-purpose interpreter under libexec. Other service
-// binaries can share its prefix, and panel directories can contain a copy.
-var platformPython = regexp.MustCompile(`^/usr/libexec/platform-python(?:[0-9]+(?:\.[0-9]+)?m?)?$`)
-
 // relayingParent covers a shell on a terminal or pipe its parent made: a
 // script that moved its own input and output to the connection before it
 // started the shell, or a network tool told to run one. A shell that reads a
@@ -111,7 +107,7 @@ func (r *remoteShells) relayingParent(pid, input string) string {
 	if exe == "" || uid == "" || getProcessUID(parent) != uid {
 		return ""
 	}
-	if isControlPlaneExe(exe) && !platformPython.MatchString(strings.TrimSuffix(exe, " (deleted)")) {
+	if isControlPlaneExe(exe) {
 		return ""
 	}
 	terminal := strings.HasPrefix(input, "/dev/pts/")

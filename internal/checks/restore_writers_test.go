@@ -733,3 +733,49 @@ func TestRestoreWriterOriginBoundsProcReads(t *testing.T) {
 		})
 	}
 }
+
+// EL8 runs every python3 script through this libexec binary, so its path does
+// not make an account's script a system service.
+func TestRestoreWriterChainStopsAnEL8PythonScript(t *testing.T) {
+	const python = "/usr/libexec/platform-python3.6"
+	for _, tc := range []struct {
+		name  string
+		procs map[int]fakeProc
+		want  []int
+	}{
+		{"python elsewhere", map[int]fakeProc{701: {ppid: 1, uid: "1001", exe: "/usr/bin/python3.12"}}, []int{701}},
+		{"detached script", map[int]fakeProc{701: {ppid: 1, uid: "1001", exe: python}}, []int{701}},
+		{"replaced by an update", map[int]fakeProc{701: {ppid: 1, uid: "1001", exe: python + " (deleted)"}}, []int{701}},
+		{"script behind a downloader", map[int]fakeProc{
+			701: {ppid: 700, uid: "1001", exe: curlPath},
+			700: {ppid: 1, uid: "1001", exe: python},
+		}, []int{701, 700}},
+		{"other libexec service", map[int]fakeProc{701: {ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6-helper"}}, nil},
+		{"copy in a panel directory", map[int]fakeProc{701: {ppid: 1, uid: "1001", exe: "/usr/local/cpanel/bin/platform-python3.6"}}, nil},
+		{"root script", map[int]fakeProc{701: {ppid: 1, uid: "0", exe: python}}, nil},
+		{"root service parent", map[int]fakeProc{
+			701: {ppid: 700, uid: "1001", exe: bashPath},
+			700: {ppid: 1, uid: "0", exe: python},
+		}, nil},
+		{"terminal", map[int]fakeProc{701: {ppid: 1, uid: "1001", exe: python, tty: 34817}}, nil},
+		{"started by cron", map[int]fakeProc{
+			701: {ppid: 700, uid: "1001", exe: python},
+			700: {ppid: 1, uid: "0", exe: "/usr/sbin/crond"},
+		}, nil},
+		{"started over SSH", map[int]fakeProc{
+			701: {ppid: 700, uid: "1001", exe: python},
+			700: {ppid: 1, uid: "0", exe: "/usr/sbin/sshd"},
+		}, nil},
+		{"started by cPanel", map[int]fakeProc{
+			701: {ppid: 700, uid: "1001", exe: python},
+			700: {ppid: 1, uid: "0", exe: "/usr/local/cpanel/cpsrvd"},
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withProcTable(t, tc.procs)
+			if got := RestoreWriterChain(701, restoreWrittenAt); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("chain = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
