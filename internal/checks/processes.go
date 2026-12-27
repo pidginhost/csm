@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -116,7 +117,9 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 	pidInt := int(pid)
 	detectedAt := time.Now()
 
-	if uid != 0 && len(comm) >= 2 && comm[0] == '[' && comm[len(comm)-1] == ']' {
+	// At exec comm is the name of the program file, which the kernel may have
+	// cut short of its closing bracket.
+	if uid != 0 && strings.HasPrefix(comm, "[") && (strings.HasSuffix(comm, "]") || passesForKernelThread(comm, nil)) {
 		out = append(out, alert.Finding{
 			Severity:  alert.Critical,
 			Check:     "fake_kernel_thread",
@@ -191,8 +194,33 @@ func readProcessFile(ctx context.Context, owner, pid, name string) ([]byte, bool
 	return data, err == nil
 }
 
+// passesForKernelThread reports whether a title in brackets reads like the
+// name of a kernel thread, which holds no space. Software such as Celery puts
+// whole phrases in brackets. A phrase counts only when it starts with the name
+// of a thread in running, the kernel's own list, which no account can change.
+func passesForKernelThread(title string, running map[string]bool) bool {
+	name, found := strings.CutPrefix(title, "[")
+	if !found {
+		return false
+	}
+	name, _, _ = strings.Cut(name, "]")
+	words := strings.Fields(name)
+	return len(words) == 1 || len(words) > 1 && running[kernelThreadFamily(words[0])]
+}
+
+// kernelThreadFamily cuts the CPU, device or queue off a thread name:
+// kworker/0:1-events and kworker/u8:2 are both a kworker.
+func kernelThreadFamily(name string) string {
+	if i := strings.IndexFunc(name, func(r rune) bool { return !unicode.IsLetter(r) }); i > 0 {
+		return name[:i]
+	}
+	return name
+}
+
 func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
+	var titles [][2]string // command line and name of the process in findings
+	running := make(map[string]bool)
 
 	for _, pid := range processIDs(ctx, "fake_kernel_threads") {
 		data, ok := readProcessFile(ctx, "fake_kernel_threads", pid, "status")
@@ -200,10 +228,13 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 			continue
 		}
 
-		var name, uid string
+		var name, uid, ppid string
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.HasPrefix(line, "Name:\t") {
 				name = strings.TrimPrefix(line, "Name:\t")
+			}
+			if strings.HasPrefix(line, "PPid:\t") {
+				ppid = strings.TrimPrefix(line, "PPid:\t")
 			}
 			if strings.HasPrefix(line, "Uid:\t") {
 				fields := strings.Fields(strings.TrimPrefix(line, "Uid:\t"))
@@ -216,6 +247,10 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 		// Kernel threads run as root (uid 0). Non-root process with
 		// a name that looks like a kernel thread is suspicious.
 		if uid == "0" || uid == "" {
+			// Every kernel thread is a child of kthreadd, PID 2.
+			if uid == "0" && ppid == "2" {
+				running[kernelThreadFamily(name)] = true
+			}
 			continue
 		}
 
@@ -227,11 +262,11 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 		// Check if the process name contains brackets (faking kernel thread)
 		// or if cmdline starts with [
 		if strings.HasPrefix(cmdStr, "[") || strings.HasPrefix(name, "[") {
-			// This is a non-root process masquerading as a kernel thread
 			exe, _ := osFS.Readlink(filepath.Join("/proc", pid, "exe"))
 			uidInt, _ := strconv.Atoi(uid)
 
 			pidInt, _ := strconv.Atoi(pid)
+			titles = append(titles, [2]string{cmdStr, name})
 			findings = append(findings, alert.Finding{
 				Severity:  alert.Critical,
 				Check:     "fake_kernel_thread",
@@ -240,6 +275,14 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 				Details:   fmt.Sprintf("PID: %s, UID: %d, exe: %s, cmdline: %s", pid, uidInt, exe, safeCmdStr),
 				PID:       pidInt,
 			})
+		}
+	}
+
+	// Judge the titles once the whole process table has named the threads.
+	for i, title := range titles {
+		if !passesForKernelThread(title[0], running) && !passesForKernelThread(title[1], running) {
+			findings[i].Severity = alert.High
+			findings[i].Message = fmt.Sprintf("Non-root process with a title in brackets: %s", title[1])
 		}
 	}
 
