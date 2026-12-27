@@ -147,6 +147,24 @@ func TestEscalateRealtimePHPDoesNotRepeatEvaluatedResponses(t *testing.T) {
 	}
 }
 
+// The signature response refuses small and plain files without an attempt. Its
+// finding must not keep the same file from the scheduled analysis.
+func TestSignatureMatchWithoutResponseKeepsEscalation(t *testing.T) {
+	path := writeEscalationFile(t, escalationCriticalPHP)
+	signature := realtimePHPFinding("signature_match_realtime", path)
+	signature.Details = "Category: webshell\nDescription: sample\nMatched: sample"
+	php := realtimePHPFinding("obfuscated_php_realtime", path)
+	for _, batch := range [][]alert.Finding{{signature, php}, {php, signature}} {
+		if got := AutoQuarantineFiles(escalationConfig(), []alert.Finding{signature}); len(got) != 0 {
+			t.Fatalf("the signature response acted: %+v", got)
+		}
+		got := EscalateRealtimePHP(escalationConfig(), batch)
+		if len(got) != 1 || got[0].Check != "obfuscated_php" || got[0].FilePath != path {
+			t.Fatalf("escalated = %+v, want the scheduled verdict for %s", got, path)
+		}
+	}
+}
+
 func TestEscalateRealtimePHPRejectsSymlinkedParent(t *testing.T) {
 	path := writeEscalationFile(t, escalationCriticalPHP)
 	link := filepath.Join(realTempDir(t), "site")
