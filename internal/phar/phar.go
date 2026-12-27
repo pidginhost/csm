@@ -1,11 +1,13 @@
-// Package phar splits a PHP archive (PHAR) into the files it holds, so a
-// content rule judges each of them alone, as it would on disk.
+// Package phar splits a PHP archive (PHAR) into the files it holds, for
+// member scans in addition to the scan of the original file.
 package phar
 
 import (
 	"bytes"
 	"compress/bzip2"
 	"compress/flate"
+	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -22,17 +24,18 @@ import (
 // Limits on one archive. Past any of them it is not split.
 const (
 	// MaxMembers bounds the files one archive may list.
-	MaxMembers = 20_000
-	// MaxUnpacked bounds the bytes all compressed members unpack to.
-	MaxUnpacked = 40 << 20
+	MaxMembers = 128
+	// MaxUnpacked bounds all decompressed input. A single rule pass cannot
+	// be interrupted by the deadline checked between members.
+	MaxUnpacked = 1 << 20
 	// maxStub bounds the source that is copied and read as PHP.
 	maxStub = 1 << 20
-	// maxLabel bounds the part of a member's name that a finding quotes.
+	// maxLabel keeps quoted names complete and unambiguous.
 	maxLabel = 200
 )
 
 // splitTimeout bounds the unpacking of one archive. Tests shorten it.
-var splitTimeout = 5 * time.Second
+var splitTimeout = 250 * time.Millisecond
 
 // haltCall is where PHP looks for the end of the stub: its first occurrence,
 // in exactly this spelling.
@@ -110,6 +113,7 @@ func startsAsPHP(data []byte) bool {
 // and checksum of every member, and PHP running the file stops at the stub's
 // end. The caller then has to scan data as one piece.
 func Split(data []byte) ([]Part, bool) {
+	deadline := time.Now().Add(splitTimeout)
 	if !startsAsPHP(data) {
 		return nil, false
 	}
@@ -127,17 +131,19 @@ func Split(data []byte) ([]Part, bool) {
 
 	r := reader{data: data, pos: stub}
 	listLen := r.length()
-	listEnd := r.pos + listLen
-	if r.bad || listEnd > len(data) {
+	if r.bad || listLen > len(data)-r.pos {
 		return nil, false
 	}
+	listEnd := r.pos + listLen
 	r.data = data[:listEnd]
 	count := r.length()
-	r.skip(2) // API version
+	if !r.supportedVersion() {
+		return nil, false
+	}
 	flags := r.uint32()
 	r.skip(r.length()) // alias
 	r.skip(r.length()) // metadata
-	if r.bad || count == 0 || count > MaxMembers {
+	if r.bad || count == 0 || count > MaxMembers || flags&^uint32(flagSigned|flagGzip|flagBzip2) != 0 {
 		return nil, false
 	}
 	membersEnd, ok := signatureStart(data, flags)
@@ -149,19 +155,25 @@ func Split(data []byte) ([]Part, bool) {
 		{Label: "stub", End: stub},
 		{Label: "file list", Start: stub, End: listEnd},
 	}
-	u := unpacker{left: MaxUnpacked, deadline: time.Now().Add(splitTimeout)}
+	u := unpacker{left: MaxUnpacked, deadline: deadline}
+	names := make(map[string]bool, count)
 	offset := listEnd
 	for range count {
 		nameLen := r.length()
 		name := r.bytes(nameLen)
 		fixed := r.bytes(entryFixed)
-		if r.bad || nameLen == 0 {
+		if r.bad || nameLen == 0 || nameLen > maxLabel || bytes.IndexByte(name, 0) >= 0 || names[string(name)] || time.Now().After(deadline) {
 			return nil, false
 		}
+		names[string(name)] = true
 		size := binary.LittleEndian.Uint32(fixed)
 		stored := binary.LittleEndian.Uint32(fixed[8:])
 		sum := binary.LittleEndian.Uint32(fixed[12:])
-		packing := binary.LittleEndian.Uint32(fixed[16:]) & flagCompression
+		memberFlags := binary.LittleEndian.Uint32(fixed[16:])
+		if memberFlags&^uint32(flagCompression|0o777) != 0 {
+			return nil, false
+		}
+		packing := memberFlags & flagCompression
 		r.skip(int(binary.LittleEndian.Uint32(fixed[20:])))
 		if r.bad || int64(stored) > int64(membersEnd-offset) {
 			return nil, false
@@ -184,7 +196,7 @@ func Split(data []byte) ([]Part, bool) {
 		}
 	}
 	// Bytes that the list does not account for could hold anything.
-	if r.pos != listEnd || offset != membersEnd {
+	if r.pos != listEnd || offset != membersEnd || time.Now().After(deadline) {
 		return nil, false
 	}
 	if membersEnd != len(data) {
@@ -223,9 +235,23 @@ func signatureStart(data []byte, flags uint32) (int, bool) {
 	case 2: // SHA-1
 		size = 20
 	case 3: // SHA-256
-		size = 32
+		size = sha256.Size
+		if end < sha256.Size {
+			return 0, false
+		}
+		sum := sha256.Sum256(data[:end-sha256.Size])
+		if !bytes.Equal(sum[:], data[end-sha256.Size:end]) {
+			return 0, false
+		}
 	case 4: // SHA-512
-		size = 64
+		size = sha512.Size
+		if end < sha512.Size {
+			return 0, false
+		}
+		sum := sha512.Sum512(data[:end-sha512.Size])
+		if !bytes.Equal(sum[:], data[end-sha512.Size:end]) {
+			return 0, false
+		}
 	case 0x10, 0x11, 0x12: // OpenSSL, with the length written after it
 		if end < 4 {
 			return 0, false
@@ -243,7 +269,7 @@ func signatureStart(data []byte, flags uint32) (int, bool) {
 // memberLabel quotes a name the archive's author chose, so it can neither
 // break a line nor pass for another part.
 func memberLabel(name []byte) string {
-	return "member " + strconv.QuoteToASCII(string(name[:min(len(name), maxLabel)]))
+	return "member " + strconv.QuoteToASCII(string(name))
 }
 
 // reader reads the file list. Any read past its end makes it bad, and every
@@ -262,6 +288,11 @@ func (r *reader) bytes(n int) []byte {
 	b := r.data[r.pos : r.pos+n]
 	r.pos += n
 	return b
+}
+
+func (r *reader) supportedVersion() bool {
+	version := r.bytes(2)
+	return bytes.Equal(version, []byte{0x11, 0}) || bytes.Equal(version, []byte{0x11, 0x10})
 }
 
 func (r *reader) skip(n int) { r.bytes(n) }
@@ -305,7 +336,9 @@ func (u *unpacker) unpack(packed []byte, packing, size uint32) ([]byte, bool) {
 	var r io.Reader
 	switch packing {
 	case flagGzip:
-		r = flate.NewReader(src)
+		decoder := flate.NewReader(src)
+		defer func() { _ = decoder.Close() }()
+		r = decoder
 	case flagBzip2:
 		r = bzip2.NewReader(src)
 	default:

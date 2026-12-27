@@ -23,13 +23,13 @@ const OpSplitPhar = "split_phar"
 
 // SplitPharResult is the split_phar reply.
 type SplitPharResult struct {
-	Whole bool `json:"whole,omitempty"`
+	Whole bool `json:"whole"`
 }
 
 const (
-	// pharTimeout bounds one split together with the wait for the worker,
+	// pharTimeout bounds one split including a cold start,
 	// because a realtime scan waits for it.
-	pharTimeout = 10 * time.Second
+	pharTimeout = time.Second
 	// maxPartLabel covers the longest member name quoted in full.
 	maxPartLabel = 1024
 	// maxPartsReply stays below the worker's 64 MiB file size limit.
@@ -56,15 +56,20 @@ func (l *Lister) SplitPhar(data []byte) ([]phar.Part, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), pharTimeout)
 	defer cancel()
 	var parts []phar.Part
-	_, fds, err := l.proc.Call(ctx, workerproc.Frame{Op: OpSplitPhar}, []*os.File{f},
+	_, fds, err := l.proc.TryCall(ctx, workerproc.Frame{Op: OpSplitPhar}, []*os.File{f},
 		func(reply workerproc.Frame, fds []*os.File) (bool, error) {
-			var res SplitPharResult
+			var res struct {
+				Whole *bool `json:"whole"`
+			}
 			dec := json.NewDecoder(bytes.NewReader(reply.Payload))
 			dec.DisallowUnknownFields()
 			if decodeErr := dec.Decode(&res); decodeErr != nil {
 				return false, fmt.Errorf("split_phar reply: %w", decodeErr)
 			}
-			if res.Whole {
+			if res.Whole == nil {
+				return false, errors.New("split_phar reply: missing decision")
+			}
+			if *res.Whole {
 				if len(fds) != 0 {
 					return false, errors.New("split_phar reply: an archive in one piece came with parts")
 				}
@@ -75,7 +80,13 @@ func (l *Lister) SplitPhar(data []byte) ([]phar.Part, bool) {
 				return false, readErr
 			}
 			parts, readErr = readParts(raw, uint64(len(data)))
-			return false, readErr
+			if readErr != nil {
+				return false, readErr
+			}
+			if !validPartLabels(parts) {
+				return false, errors.New("split_phar reply: invalid archive labels")
+			}
+			return false, nil
 		})
 	if err != nil {
 		return nil, false
@@ -84,6 +95,28 @@ func (l *Lister) SplitPhar(data []byte) ([]phar.Part, bool) {
 		_ = fd.Close()
 	}
 	return parts, parts != nil
+}
+
+func validPartLabels(parts []phar.Part) bool {
+	if len(parts) < 2 || parts[0].Label != "stub" || parts[0].Unpacked != nil || parts[1].Label != "file list" || parts[1].Unpacked != nil {
+		return false
+	}
+	members := parts[2:]
+	if n := len(members); n != 0 && members[n-1].Label == "signature" && members[n-1].Unpacked == nil {
+		members = members[:n-1]
+	}
+	if len(members) > phar.MaxMembers {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, p := range members {
+		name := p.MemberName()
+		if name == "" || seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
 }
 
 func writeParts(w io.Writer, parts []phar.Part) error {
@@ -109,8 +142,11 @@ func writeParts(w io.Writer, parts []phar.Part) error {
 // parts share raw's memory.
 func readParts(raw []byte, size uint64) ([]phar.Part, error) {
 	var parts []phar.Part
-	var at uint64
+	var at, unpacked uint64
 	for headLen := binary.Size(partHead{}); len(raw) > 0; {
+		if len(parts) >= phar.MaxMembers+3 {
+			return nil, errors.New("too many archive parts")
+		}
 		var head partHead
 		if _, err := binary.Decode(raw, binary.BigEndian, &head); err != nil {
 			return nil, fmt.Errorf("archive part %d: %w", len(parts), err)
@@ -130,6 +166,10 @@ func readParts(raw []byte, size uint64) ([]phar.Part, error) {
 			n := head.Unpacked - 1
 			if n > uint64(len(raw)) {
 				return nil, fmt.Errorf("archive part %d is cut short", len(parts))
+			}
+			unpacked += n
+			if unpacked > phar.MaxUnpacked {
+				return nil, errors.New("archive parts exceed unpacked size limit")
 			}
 			p.Unpacked, raw = raw[:n:n], raw[n:]
 		}

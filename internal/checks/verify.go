@@ -431,7 +431,7 @@ func contentStillMatches(ctx context.Context, check, path, detectLogic string, i
 			snap.sha256 = fmt.Sprintf("%x", sha256.Sum256(snap.data))
 		}
 		for _, part := range detectedParts(check, path, detectLogic, snap.data) {
-			hits, err := yara.ScanBytesChecked(y, ext, part)
+			hits, err := yara.ScanSnapshotChecked(y, path, ext, part, int64(len(snap.data)))
 			if err != nil {
 				// Fail closed: a scan that could not complete (worker down, a
 				// transport error) must not auto-clear a still-infected finding as

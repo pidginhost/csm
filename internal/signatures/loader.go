@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/phar"
@@ -363,10 +364,14 @@ func (s *Scanner) ScanContent(content []byte, fileExt string) []Match {
 // Rules for any of alsoExts apply too: a file run as another type than its name
 // says is judged by the rules for both.
 //
-// Each part of a complete PHP archive is judged alone, as a file of the
-// archive's own type: PHP can run any member, whatever the member is called.
+// PHP archive members also meet rules for their own type and size.
 func (s *Scanner) ScanContentWithSize(content []byte, fileExt string, contentSize int64, alsoExts ...string) []Match {
-	if s.RuleCount() == 0 {
+	// Reload publishes immutable rule slices. Use one generation throughout
+	// the scan without holding the lock while waiting for the parse worker.
+	s.mu.RLock()
+	rules := s.rules
+	s.mu.RUnlock()
+	if len(rules) == 0 {
 		return nil
 	}
 	extLower := strings.ToLower(fileExt)
@@ -379,42 +384,26 @@ func (s *Scanner) ScanContentWithSize(content []byte, fileExt string, contentSiz
 	if contentSize < int64(len(content)) {
 		contentSize = int64(len(content))
 	}
-	// The start of a larger file has no complete list to split it by.
-	if contentSize == int64(len(content)) && phar.Candidate(extLower, content) {
+	// A mapped page can also be interpreted under its original name.
+	if contentSize == int64(len(content)) && phar.Candidate(extLower, content) &&
+		!slices.ContainsFunc(alsoExts, func(ext string) bool { return !phar.Candidate(ext, content) }) {
+		deadline := time.Now().Add(phar.ScanBudget)
+		exts := append(slices.Clone(alsoExts), ".php")
 		if parts, ok := splitPhar(content); ok {
-			return s.scanParts(content, parts, extLower, alsoExts)
+			return scanParts(rules, content, parts, deadline, extLower, exts)
 		}
+		alsoExts = exts
 	}
-	return s.scanContent(content, extLower, contentSize, alsoExts)
-}
-
-// scanParts reports a rule once, with the first part it matched.
-func (s *Scanner) scanParts(content []byte, parts []phar.Part, extLower string, alsoExts []string) []Match {
 	var matches []Match
-	seen := map[string]bool{}
-	for _, p := range parts {
-		data := p.Content(content)
-		for _, m := range s.scanContent(data, extLower, int64(len(data)), alsoExts) {
-			if !seen[m.RuleName] {
-				seen[m.RuleName] = true
-				m.Part = p.Label
-				matches = append(matches, m)
-			}
-		}
-	}
+	scanContent(rules, content, extLower, contentSize, alsoExts, func(_ int, m Match) { matches = append(matches, m) })
 	return matches
 }
 
-// scanContent runs the rules on content as one piece.
-func (s *Scanner) scanContent(content []byte, extLower string, contentSize int64, alsoExts []string) []Match {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
+func scanContent(rules []Rule, content []byte, extLower string, contentSize int64, alsoExts []string, hit func(int, Match)) {
 	contentLower := strings.ToLower(string(content))
 	eval := newRegexEval(content)
-	var matches []Match
 
-	for _, rule := range s.rules {
+	for i, rule := range rules {
 		// Check if this rule applies to this file type
 		if !ruleMatchesExt(rule, extLower) &&
 			!slices.ContainsFunc(alsoExts, func(ext string) bool { return ruleMatchesExt(rule, ext) }) {
@@ -478,7 +467,7 @@ func (s *Scanner) scanContent(content []byte, extLower string, contentSize int64
 		}
 
 		if len(matched) >= rule.MinMatch && (!rule.RequireRegex || regexMatched) && !rule.matchRefuted(content) {
-			matches = append(matches, Match{
+			hit(i, Match{
 				RuleName:    rule.Name,
 				Description: rule.Description,
 				Severity:    rule.Severity,
@@ -487,8 +476,6 @@ func (s *Scanner) scanContent(content []byte, extLower string, contentSize int64
 			})
 		}
 	}
-
-	return matches
 }
 
 // ScanFile reads a file and scans it against loaded rules.

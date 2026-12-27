@@ -6,38 +6,19 @@ import (
 	"github.com/pidginhost/csm/internal/phar"
 )
 
-// pharScanBudget bounds the scans of one archive's parts. It leaves half of
-// the worker's request timeout for the scan of the whole file that follows.
-// Tests shorten it.
-var pharScanBudget = 15 * time.Second
+// Tests shorten the budget for additional rule passes.
+var pharScanBudget = phar.ScanBudget
 
-// ScanPhar runs scan on each part of the PHP archive in data, so strings from
-// two bundled files never add up to one match. It reports a rule once, with
-// the first part it matched. An archive that cannot be split, or whose parts
-// take too long, is scanned as one piece: a forged list hides nothing.
+// ScanPhar scans the original archive and adds evidence from its members.
+// An incomplete split leaves the original verdict intact.
 func ScanPhar(data []byte, scan func([]byte) ([]Match, error)) ([]Match, error) {
+	deadline := time.Now().Add(pharScanBudget)
 	parts, ok := phar.Split(data)
 	if !ok {
 		return scan(data)
 	}
-	var matches []Match
-	seen := map[string]bool{}
-	deadline := time.Now().Add(pharScanBudget)
-	for _, p := range parts {
-		if time.Now().After(deadline) {
-			return scan(data)
-		}
-		found, err := scan(p.Content(data))
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range found {
-			if !seen[m.RuleName] {
-				seen[m.RuleName] = true
-				m.Part = p.Label
-				matches = append(matches, m)
-			}
-		}
-	}
-	return matches, nil
+	return phar.Scan(data, parts, deadline,
+		func(b []byte, _ string) ([]Match, error) { return scan(b) },
+		func(m Match) string { return m.RuleName },
+		func(m *Match, part string) { m.Part = part })
 }

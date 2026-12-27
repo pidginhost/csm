@@ -215,3 +215,28 @@ func TestSplitCorpusArchives(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitRequiresUnambiguousMemberNames(t *testing.T) {
+	for _, name := range []string{"a", "a\x00b", strings.Repeat("a", maxLabel+1)} {
+		data := phartest.Archive{Members: []phartest.Member{{Name: "a", Data: "first"}, {Name: name, Data: "second"}}}.Bytes()
+		if parts, ok := Split(data); ok {
+			t.Errorf("ambiguous labels %q", labels(parts))
+		}
+	}
+}
+
+func TestSplitRejectsInvalidDigest(t *testing.T) {
+	data := phartest.Vendored(false)
+	data[len(data)-9] ^= 1
+	if _, ok := Split(data); ok {
+		t.Error("accepted a damaged archive signature")
+	}
+}
+
+func TestSplitLimitsWorkBeforeMemberScans(t *testing.T) {
+	large := strings.Repeat("x", 2<<20)
+	data := phartest.Archive{Members: []phartest.Member{{Name: "data", Data: large, Gzip: true}}}.Bytes()
+	if _, ok := Split(data); ok {
+		t.Error("one small archive could trigger a multi-megabyte member scan")
+	}
+}

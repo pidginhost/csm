@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,13 +53,13 @@ func TestRealtimeJudgesPharMembersAlone(t *testing.T) {
 	}
 	proxy := phartest.Archive{Members: []phartest.Member{{Name: "b.php", Data: phartest.ProxyHead + phartest.ProxyTail, Gzip: true}}}.Bytes()
 	const member = "\nMatched inside the PHP archive: member \"b.php\""
-	if got := scan("proxy.php", proxy); len(got) == 0 || got[0].Check != "signature_match_realtime" || !strings.Contains(got[0].Details, member) {
+	if got := scan("proxy.php", proxy); len(got) == 0 || got[0].Check != "signature_match_realtime" || got[0].ContentSHA256 != fmt.Sprintf("%x", sha256.Sum256(proxy)) || !strings.Contains(got[0].Details, member) {
 		t.Errorf("a proxy in a member: %+v", got)
 	}
 
 	yara.SetActive(pharFanotifyBackend{})
 	t.Cleanup(func() { yara.SetActive(nil) })
-	if got := scan("tool.php", phartest.Vendored(false)); len(got) != 1 || got[0].Check != "yara_match_realtime" || !strings.Contains(got[0].Details, member) {
+	if got := scan("tool.php", phartest.Vendored(false)); len(got) != 1 || got[0].Check != "yara_match_realtime" || got[0].ContentSHA256 != fmt.Sprintf("%x", sha256.Sum256(phartest.Vendored(false))) || !strings.Contains(got[0].Details, member) {
 		t.Errorf("a YARA match in a member: %+v", got)
 	}
 }
@@ -91,5 +93,22 @@ func TestSignatureScanSplitsPharInParseWorker(t *testing.T) {
 	}
 	if len(started) != 1 || started[0] != "csm-parse-worker-zip0" {
 		t.Errorf("workers started: %q", started)
+	}
+}
+
+func TestRealtimePharUsesActualPathAndSize(t *testing.T) {
+	yara.SetActive(pharFanotifyBackend{})
+	t.Cleanup(func() { yara.SetActive(nil) })
+	data := phartest.Vendored(false)
+	alerts := make(chan alert.Finding, 4)
+	fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts}
+	for _, tc := range []struct {
+		name  string
+		extra int64
+	}{{"page.html", 0}, {"prefix.php", 1}} {
+		path := filepath.Join(t.TempDir(), tc.name)
+		if fm.runSignatureScanWithSize(data, int64(len(data))+tc.extra, path, ".php", "", -1, nil) {
+			t.Errorf("%s reached the archive backend", tc.name)
+		}
 	}
 }

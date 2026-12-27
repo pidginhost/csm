@@ -426,20 +426,15 @@ The skip has three limits:
 
 #### PHP archives
 
-A PHAR bundles many files, so strings from unrelated libraries can add up to a match that no single file would give. Both engines therefore judge each file in the archive alone, and unpack compressed ones first. The starting script, the file list with its metadata and the signature are judged as parts of their own.
+Both engines scan the original bytes. For a complete native PHP archive (PHAR), they also check the starting script, file list, individual members and signature. They unpack compressed members first.
 
-- The finding names the archive and the part that matched. Any action applies to the archive as a whole.
-- Malware spread over several files in an archive is seen as it would be over several files on disk.
-- Every part is judged by the archive's own file type, because PHP can run any file in it.
+- A finding names the first part that matched the rule. A match found only in the original bytes has no part name. The path, digest and any quarantine action refer to the whole archive.
+- Each member is checked at its own size. YAML rules for PHP, the archive extension and the member extension all apply.
+- A match can come from unrelated libraries. CSM dismisses it only for a simple, uncompressed bundle whose launcher loads a single inert script, when the match needs multiple unused PHP sources. It keeps whole-file matches for general PHP programs, metadata, mixed content and uncertain layouts.
 
-CSM scans the archive as one piece in these cases:
+Member checks need a PHP or `.phar` name, or an extensionless script with a PHP `#!` line. They do not run on a partial read, a page mapped to PHP, a tar or ZIP archive, or an invalid file list. For YAML, a busy or unavailable [parse worker](service-confinement.md#parse-worker-units) also leaves the archive in one piece.
 
-- The file list is damaged or untrue, or bytes are left over that it does not describe.
-- The archive holds more than 20,000 files, unpacks to more than 40 MiB or takes too long.
-- Only the start of the file was read, as in realtime scans of larger files.
-- The file does not have a PHP or `.phar` name. A script without an extension that starts with a PHP `#!` line counts as PHP.
-- The archive is in tar or ZIP format.
-- For the YAML rules, the [parse worker](service-confinement.md#parse-worker-units) is not available.
+CSM limits member checks to 128 entries and 1 MiB of decompressed content per archive. It checks the time budget between rule passes. If time runs out it keeps the original findings and any member matches already found.
 
 ### When the YARA worker reports a file as not scanned
 

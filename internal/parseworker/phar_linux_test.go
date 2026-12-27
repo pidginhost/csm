@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/phar"
 	"github.com/pidginhost/csm/internal/phar/phartest"
@@ -145,4 +146,74 @@ func FuzzSplitPharReply(f *testing.F) {
 			t.Fatalf("accepted parts that end at %d of %d", at, len(data))
 		}
 	})
+}
+
+func TestPharReplyEnforcesSplitLimits(t *testing.T) {
+	parts := make([]phar.Part, phar.MaxMembers+4)
+	for i := range parts {
+		parts[i] = phar.Part{Label: "x", Start: i, End: i + 1}
+	}
+	if _, err := readParts(partsOf(parts...), uint64(len(parts))); err == nil {
+		t.Error("accepted too many parts")
+	}
+}
+
+func TestSplitPharRequiresExplicitWorkerDecision(t *testing.T) {
+	data := phartest.Vendored(false)
+	parts, _ := phar.Split(data)
+	l := fuzzLister(t, func(context.Context, workerproc.Frame, []*os.File) (workerproc.Frame, []*os.File) {
+		return workerproc.Frame{Payload: []byte("null")}, []*os.File{memfdWith(partsOf(parts...))}
+	})
+	defer func() { _ = l.Stop() }()
+	if _, ok := l.SplitPhar(data); ok {
+		t.Fatal("accepted a null decision with a descriptor")
+	}
+}
+
+func TestSplitPharRefusesFalseLabels(t *testing.T) {
+	data := phartest.Vendored(false)
+	parts, _ := phar.Split(data)
+	parts[2].Label = "stub"
+	l := fuzzLister(t, func(context.Context, workerproc.Frame, []*os.File) (workerproc.Frame, []*os.File) {
+		return pharResult(false), []*os.File{memfdWith(partsOf(parts...))}
+	})
+	defer func() { _ = l.Stop() }()
+	if _, ok := l.SplitPhar(data); ok {
+		t.Fatal("accepted a second stub")
+	}
+}
+
+func TestSplitPharDoesNotQueueBehindZip(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	l := fuzzLister(t, func(_ context.Context, req workerproc.Frame, _ []*os.File) (workerproc.Frame, []*os.File) {
+		if req.Op == OpListZip {
+			close(entered)
+			<-release
+			return workerproc.Frame{Payload: []byte(`{"entries":0}`)}, []*os.File{memfdWith(nil)}
+		}
+		return pharResult(true), nil
+	})
+	defer func() { _ = l.Stop() }()
+	f := fuzzFile(t, "empty.zip", nil)
+	done := make(chan error, 1)
+	go func() { done <- l.ListZip(context.Background(), f, 0, 0, nil) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("zip listing ended early: %v", err)
+	}
+	split := make(chan bool, 1)
+	go func() { _, ok := l.SplitPhar(phartest.Vendored(false)); split <- ok }()
+	select {
+	case ok := <-split:
+		if ok {
+			t.Error("unexpected split")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Error("split waited for an occupied worker")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Errorf("zip listing failed: %v", err)
+	}
 }

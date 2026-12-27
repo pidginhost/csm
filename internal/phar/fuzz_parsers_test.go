@@ -9,6 +9,7 @@ import (
 
 func FuzzSplit(f *testing.F) {
 	members := []phartest.Member{{Name: "a.php", Data: "<?php echo 1;"}, {Name: "b", Data: "bbbbbbbbbbbb", Gzip: true}}
+	f.Add(phartest.Vendored(false))
 	f.Add(phartest.Archive{Members: members, Alias: "a", Meta: "m"}.Bytes())
 	f.Add(phartest.Archive{Members: members, Unsigned: true}.Bytes())
 	f.Add(phartest.Archive{Members: members, CountDelta: 1}.Bytes())
@@ -26,8 +27,16 @@ func FuzzSplit(f *testing.F) {
 			return
 		}
 		checkCovers(t, data, parts)
+		for _, lib := range independentLibraries(data, parts) {
+			if lib.Unpacked != nil || lib.MemberName() == "" || !bytes.HasPrefix(lib.Content(data), []byte("<?php")) {
+				t.Fatalf("invalid independent library %q", lib.Label)
+			}
+		}
 		unpacked := 0
 		for _, p := range parts {
+			if !ValidLabel(p.Label) {
+				t.Fatalf("invalid label %q", p.Label)
+			}
 			unpacked += len(p.Unpacked)
 			_ = p.Content(data)
 		}

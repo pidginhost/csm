@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 
 	"github.com/pidginhost/csm/internal/contenttype"
@@ -64,6 +66,18 @@ func ScanFileDescriptorChecked(b Backend, name string, f *os.File, size int64) (
 		return nil, errors.New("yara: backend unavailable")
 	}
 	named := phar.Named(name)
+	if !named && filepath.Ext(name) == "" && size >= 2 {
+		var head [2]byte
+		_, err := f.ReadAt(head[:], 0)
+		named = err == nil && string(head[:]) == "#!"
+	}
+	if named {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, fmt.Errorf("yara: stat part: %w", err)
+		}
+		named = info.Size() == size
+	}
 	if ps, ok := b.(PharFDScanner); ok && named {
 		return ps.ScanPharFDChecked(f, size)
 	}
@@ -80,7 +94,7 @@ func ScanFileDescriptorChecked(b Backend, name string, f *os.File, size int64) (
 	if !named {
 		name = ""
 	}
-	return ScanBytesChecked(b, name, data)
+	return scanBytesChecked(b, name, data, named)
 }
 
 // ScanBytesChecked scans data, read from the file called name, via b,
@@ -98,13 +112,25 @@ func ScanFileDescriptorChecked(b Backend, name string, f *os.File, size int64) (
 // A PHP archive is recognised here for the same reason: only a name that PHP
 // runs makes its members separate files.
 func ScanBytesChecked(b Backend, name string, data []byte) ([]Match, error) {
+	return scanBytesChecked(b, name, data, true)
+}
+
+// ScanSnapshotChecked keeps a prefix or a mapped non-PHP file whole.
+// Only the effective extension governs the archive skip.
+func ScanSnapshotChecked(b Backend, path, ext string, data []byte, size int64) ([]Match, error) {
+	original := filepath.Ext(path)
+	return scanBytesChecked(b, strings.TrimSuffix(path, original)+ext, data,
+		size == int64(len(data)) && (strings.EqualFold(original, ext) || phar.Candidate(path, data)))
+}
+
+func scanBytesChecked(b Backend, name string, data []byte, complete bool) ([]Match, error) {
 	if b == nil {
 		return nil, errors.New("yara: backend unavailable")
 	}
 	if contenttype.IsArchiveFile(name, data) {
 		return nil, nil
 	}
-	if ps, ok := b.(PharScanner); ok && phar.Candidate(name, data) {
+	if ps, ok := b.(PharScanner); ok && complete && phar.Candidate(name, data) {
 		return ps.ScanPharChecked(data)
 	}
 	if cs, ok := b.(CheckedScanner); ok {

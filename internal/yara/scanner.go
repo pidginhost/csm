@@ -225,7 +225,13 @@ func (s *Scanner) ScanBytesChecked(data []byte) ([]Match, error) {
 
 // ScanPharChecked is ScanBytesChecked for a PHP archive.
 func (s *Scanner) ScanPharChecked(data []byte) ([]Match, error) {
-	return ScanPhar(data, s.ScanBytesChecked)
+	s.mu.RLock()
+	rules := s.rules
+	s.mu.RUnlock()
+	if rules == nil {
+		return nil, nil
+	}
+	return ScanPhar(data, (&Rules{rules: rules}).Scan)
 }
 
 // extractStringMeta projects YARA-X metadata entries whose Value() is a

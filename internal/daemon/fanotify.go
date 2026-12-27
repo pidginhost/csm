@@ -3418,7 +3418,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 
 	if yaraScanner := yara.Active(); yaraScanner != nil {
 		// The name only tells an archive, which PHP mapped to it is not.
-		matches, err := yara.ScanBytesChecked(yaraScanner, strings.TrimSuffix(path, filepath.Ext(path))+ext, data)
+		matches, err := yara.ScanSnapshotChecked(yaraScanner, path, ext, data, contentSize)
 		if err != nil {
 			fm.reportYARAScanError(path, err)
 			return contentScanResult{matched: matched}

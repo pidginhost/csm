@@ -79,3 +79,65 @@ func TestPharMemberMeetsRuleSizeLimit(t *testing.T) {
 		t.Fatalf("matches = %+v", matches)
 	}
 }
+
+func TestPharAppliesArchivePHPAndMemberTypes(t *testing.T) {
+	useSplitter(t)
+	var rules []Rule
+	for _, ext := range []string{".php", ".phar", ".js"} {
+		rules = append(rules, Rule{Name: ext, FileTypes: []string{ext}, Patterns: []string{"needle"}, MinMatch: 1, MaxFileBytes: 6})
+	}
+	s := &Scanner{rules: rules}
+	data := phartest.Archive{Members: []phartest.Member{{Name: "lib/main.JS", Data: "needle", Gzip: true}}}.Bytes()
+	hits := s.ScanContent(data, ".phar")
+	for _, rule := range rules {
+		if m, ok := matchOf(hits, rule.Name); !ok || m.Part != `member "lib/main.JS"` {
+			t.Errorf("%s missing or misattributed in %+v", rule.Name, hits)
+		}
+	}
+}
+
+func TestPharPreservesWholeSnapshot(t *testing.T) {
+	useSplitter(t)
+	s := &Scanner{rules: []Rule{{Name: "both", Patterns: []string{"first-item", "last-item"}, MinMatch: 2}}}
+	a := phartest.Archive{Members: []phartest.Member{
+		{Name: "first.txt", Data: "first-item"}, {Name: "last.txt", Data: "last-item"},
+	}}
+	if m := s.ScanContent(a.Bytes(), ".php"); len(m) != 1 || m[0].Part != "" {
+		t.Errorf("archive match = %+v", m)
+	}
+	s = &Scanner{rules: []Rule{{Name: "both", Patterns: []string{"socket_create", "socket_connect"}, MinMatch: 2}}}
+	data := phartest.Vendored(false)
+	if m := s.ScanContentWithSize(data, ".php", int64(len(data)), ".html"); len(m) != 1 || m[0].Part != "" {
+		t.Errorf("mapped page match = %+v", m)
+	}
+}
+
+func TestPharPreservesDistinctRulesWithSameName(t *testing.T) {
+	useSplitter(t)
+	s := &Scanner{rules: []Rule{
+		{Name: "test", Severity: "high", Patterns: []string{"alpha"}, MinMatch: 1},
+		{Name: "test", Severity: "critical", Patterns: []string{"beta"}, MinMatch: 1},
+	}}
+	data := phartest.Archive{Members: []phartest.Member{{Name: "one", Data: "alpha"}, {Name: "two", Data: "beta"}}}.Bytes()
+	got := s.ScanContent(data, ".php")
+	if len(got) != 2 || got[0].Part != `member "one"` || got[1].Part != `member "two"` || got[1].Severity != "critical" {
+		t.Fatalf("matches = %+v", got)
+	}
+}
+
+func TestPharSplitterInvalidatesCachedScans(t *testing.T) {
+	before := CacheGeneration()
+	useSplitter(t)
+	if CacheGeneration() == before {
+		t.Fatal("installing the splitter kept old verdicts")
+	}
+}
+
+func TestPharUsesEffectiveAndOriginalTypes(t *testing.T) {
+	useSplitter(t)
+	s := &Scanner{rules: []Rule{{Name: "js", FileTypes: []string{".js"}, Patterns: []string{"needle"}, MinMatch: 1}}}
+	data := phartest.Archive{Members: []phartest.Member{{Name: "lib.js", Data: "needle", Gzip: true}}}.Bytes()
+	if m := s.ScanContentWithSize(data, ".php", int64(len(data)), ".phar"); len(m) != 1 || m[0].Part != `member "lib.js"` {
+		t.Fatalf("matched %+v", m)
+	}
+}

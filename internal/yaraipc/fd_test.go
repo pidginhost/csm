@@ -28,6 +28,7 @@ func TestDecodeScanReplyRejectsMalformed(t *testing.T) {
 		"ping":         `{"alive":true}`,
 		"unknown":      `{"matches":[],"partial":true}`,
 		"wrong-type":   `{"matches":false}`,
+		"invalid-part": `{"matches":[{"rule":"hit","part":"member\nother"}]}`,
 		"trailing":     `{"matches":[]} {"matches":[]}`,
 		"invalid-utf8": "{\"matches\":[{\"rule\":\"\xff\"}]}",
 	} {

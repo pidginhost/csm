@@ -50,7 +50,7 @@ func checkPharFindings(t *testing.T, findings []alert.Finding, bad string) {
 			hits = append(hits, f)
 		}
 	}
-	if len(hits) != 1 || hits[0].FilePath != bad || !strings.Contains(hits[0].Details, pharProxyRow) {
+	if len(hits) != 1 || hits[0].FilePath != bad || hits[0].ContentSHA256 != FileContentSHA256(bad) || !strings.Contains(hits[0].Details, pharProxyRow) {
 		t.Fatalf("findings = %+v, want one that names %s and its member", hits, bad)
 	}
 }
