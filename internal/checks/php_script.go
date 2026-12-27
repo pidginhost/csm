@@ -609,9 +609,13 @@ func phpProcessScripts(ctx context.Context, pid string, cmdline []byte) (scripts
 		switch {
 		// lsphp reads only the letter of an option. Text behind it is not the
 		// value, which is always the next argument.
-		case strings.HasPrefix(args[i], "-b"), strings.HasPrefix(args[i], "-c"):
+		case strings.HasPrefix(args[i], "-b"):
+			// Bind mode takes a socket address and runs no command-line
+			// script. A worker can still name one in its title.
+			return scripts
+		case strings.HasPrefix(args[i], "-c"):
 			i++
-		case strings.HasPrefix(args[i], "-q"):
+		case strings.HasPrefix(args[i], "-q"), strings.HasPrefix(args[i], "-s"), strings.HasPrefix(args[i], "-l"):
 			continue
 		case args[i] == "" || strings.HasPrefix(args[i], "-"):
 			if len(scripts) == 0 && i == 1 {

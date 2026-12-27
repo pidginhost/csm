@@ -104,6 +104,8 @@ func TestCheckDNSConnectionsNameServerProgram(t *testing.T) {
 		"packaged BIND":            {[]dnsProc{named}, 0},
 		"upgraded while running":   {[]dnsProc{{"/usr/sbin/named (deleted)", 0, "4711"}}, 0},
 		"PowerDNS":                 {[]dnsProc{{"/usr/sbin/pdns_server", 0, "4711"}}, 0},
+		"PowerDNS Recursor":        {[]dnsProc{{"/usr/sbin/pdns_recursor", 0, "4711"}}, 0},
+		"Knot Resolver":            {[]dnsProc{{"/usr/sbin/kresd", 0, "4711"}}, 0},
 		"BIND with PKCS #11":       {[]dnsProc{{"/usr/sbin/named-pkcs11", 0, "4711"}}, 0},
 		"interpreter":              {[]dnsProc{perl}, 1},
 		"dropped with its name":    {[]dnsProc{{"/var/cache/bind/named", 110, "4711"}}, 1},

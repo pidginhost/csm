@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/binaryutil"
+	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 )
 
@@ -133,6 +135,7 @@ func TestKernelPortGateReplacesFormerTable(t *testing.T) {
 		former int
 		want   []string
 	}{
+		{0, []string{"csm_chal"}}, // No readable destination port.
 		{8439, []string{"csm_chal_8439"}},
 		{8440, []string{"csm_chal", "csm_chal_8439"}},
 	} {
@@ -141,14 +144,29 @@ func TestKernelPortGateReplacesFormerTable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		g := &linuxPortGate{conn: conn, cfg: PortGateConfig{ListenPort: tc.former}}
+		g := &linuxPortGate{conn: conn}
 		g.table = conn.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: "csm_chal"})
-		g.addDropRule(conn.AddChain(&nftables.Chain{Name: "challenge_gate", Table: g.table}))
+		chain := conn.AddChain(&nftables.Chain{Name: "challenge_gate", Table: g.table})
+		// Keep the released rule independent of how new gates are built.
+		drop := func(offset uint32, port uint16) {
+			g.addRule(chain, []expr.Any{
+				&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
+				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: offset, Len: 2},
+				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(port)},
+				&expr.Verdict{Kind: expr.VerdictDrop},
+			})
+		}
+		drop(0, 8439) // A source port is not evidence of the listening port.
+		if tc.former != 0 {
+			drop(2, portU16(tc.former))
+		}
 		if err = conn.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = NewPortGate(PortGateConfig{ListenAddr: "0.0.0.0", ListenPort: 8439}); err != nil {
-			t.Fatal(err)
+		_, err = NewPortGate(PortGateConfig{ListenAddr: "0.0.0.0", ListenPort: 8439})
+		if (err != nil) != (tc.former == 0) {
+			t.Errorf("former port %d: unexpected installation result: %v", tc.former, err)
 		}
 		tables, err := conn.ListTables()
 		if err != nil {

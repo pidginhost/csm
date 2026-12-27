@@ -327,7 +327,7 @@ This line warns when three or more scans in a row could not read a site or finis
 - Look for a document root that is a broken link, a configuration file without a database login, or a database that refuses the login.
 - For `phishing`, look for a damaged archive or a file that cannot be read.
 - For `exposed_files`, look for a file the web server gives no answer for, an archive CSM cannot read, or a domain without a serving address. A large or slow account that one scan could not finish is named too, and so is an account that several scans in a row had no time for. A document root with more than 4000 files or 4000 folders within the scan depth, or whose folders take over two minutes to list, is named too, because one scan does not cover all of it. Its fixed findings still clear.
-- `/etc/userdatadomains` is named when the panel's domain map cannot be read, has a malformed row, or lists no sites while the file of an earlier exposed-file finding may still exist. All earlier exposed-file findings then stay listed.
+- `/etc/userdatadomains` is named when the panel's domain map cannot be read, has a malformed row, or lists no sites while a previously exposed file may still exist. All earlier exposed-file findings then stay listed. A link in the path can prevent CSM from confirming that a file is gone. When the map still lists other sites, findings for removed domains clear as usual.
 - When the document root is a broken link, the earlier database and WordPress findings of the whole account stay listed.
 - The count starts again when the daemon restarts, and ends at the first scan that reads the path.
 

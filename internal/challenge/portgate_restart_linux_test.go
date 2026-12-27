@@ -23,8 +23,15 @@ func TestPortGateReplacementKeepsProtection(t *testing.T) {
 			for _, m := range req {
 				switch m.Header.Type {
 				case unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_GETTABLE:
-					if installed == "" {
-						return nil, nil
+					if m.Header.Flags&netlink.Dump != 0 || m.Data[0] != unix.NFPROTO_INET {
+						t.Fatal("an interrupted table dump cannot prove a gate is absent")
+					}
+					attrs, err := netlink.UnmarshalAttributes(m.Data[4:])
+					if err != nil || len(attrs) != 1 || attrs[0].Type != unix.NFTA_TABLE_NAME {
+						t.Fatalf("table lookup: %v, %v", attrs, err)
+					}
+					if string(attrs[0].Data) != installed+"\x00" {
+						return nil, unix.ENOENT
 					}
 					data, err := netlink.MarshalAttributes([]netlink.Attribute{{Type: unix.NFTA_TABLE_NAME, Data: []byte(installed + "\x00")}})
 					if err != nil {
@@ -61,6 +68,49 @@ func TestPortGateReplacementKeepsProtection(t *testing.T) {
 			t.Errorf("port %d: added %v, deleted previous gate %v", port, added, deleted)
 		}
 		installed = g.table.Name
+	}
+}
+
+// Both generations may be present. Even after finding the current table,
+// failing to read the former gate must leave both untouched.
+func TestPortGateFormerReadFailure(t *testing.T) {
+	for _, failure := range []netlink.HeaderType{unix.NFT_MSG_GETTABLE, unix.NFT_MSG_GETCHAIN, unix.NFT_MSG_GETRULE} {
+		failed := false
+		conn, err := nftables.New(nftables.WithTestDial(func(req []netlink.Message) ([]netlink.Message, error) {
+			if len(req) != 1 {
+				t.Fatal("sent a transaction despite a failed lookup")
+			}
+			m := req[0]
+			op := m.Header.Type & 0xff
+			attrs, err := netlink.UnmarshalAttributes(m.Data[4:])
+			if err != nil || len(attrs) == 0 {
+				t.Fatalf("expected a named lookup: %v, %v", attrs, err)
+			}
+			if string(attrs[0].Data) == "csm_chal\x00" && op == failure {
+				failed = true
+				return nil, unix.EIO
+			}
+			switch op {
+			case unix.NFT_MSG_GETTABLE:
+				m.Header.Type = unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_NEWTABLE
+			case unix.NFT_MSG_GETCHAIN:
+				m.Header.Type = unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_NEWCHAIN
+			default:
+				t.Fatalf("unexpected operation %d", op)
+			}
+			return []netlink.Message{m}, nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := &linuxPortGate{conn: conn, cfg: PortGateConfig{ListenPort: 8439}, family: portGateFamily{v4: true}}
+		if err := g.install(); err == nil || !failed {
+			t.Fatalf("operation %d: failed lookup %v, install error %v", failure, failed, err)
+		}
+		// An aborted read must not leave a deletion in the next batch.
+		if err := conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

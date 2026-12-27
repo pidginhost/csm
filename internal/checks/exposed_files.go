@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -80,17 +79,17 @@ var walkSkipDirs = map[string]bool{
 // headers except for a bounded phpinfo body used to reject empty stubs.
 func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
 	var earlier []string
+	requireSites := st == nil
 	if st != nil {
 		for _, f := range st.LatestFindings() {
 			if isExposedVerifiable(f.Check) {
-				earlier = append(earlier, earlierExposurePath(f))
+				path, exact := earlierExposurePath(f)
+				requireSites = requireSites || !exact
+				earlier = append(earlier, path)
 			}
 		}
 	}
-	// A new server has no sites, and neither has one whose last account was
-	// removed. An empty map is a gap only for a finding whose file can still
-	// be there.
-	vhosts, err := loadExposureSites(ctx, st != nil && !slices.ContainsFunc(earlier, mayStillExist))
+	vhosts, err := loadExposureSites(ctx, requireSites, earlier)
 	if err != nil || len(vhosts) == 0 {
 		return nil
 	}
@@ -108,19 +107,9 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 	return findings
 }
 
-// mayStillExist reports whether the file of an earlier finding is there, or
-// cannot be ruled out.
-func mayStillExist(path string) bool {
-	if path == "" || strings.ContainsRune(path, utf8.RuneError) {
-		return true
-	}
-	_, err := osFS.Lstat(path)
-	return !errors.Is(err, fs.ErrNotExist)
-}
-
 // A missing map is normal off cPanel for scheduled scans. The manual
 // command needs the actual read result even if the panel replaces the map.
-func loadExposureSites(ctx context.Context, mayBeEmpty bool) ([]vhost, error) {
+func loadExposureSites(ctx context.Context, requireSites bool, earlier []string) ([]vhost, error) {
 	content, err := osFS.ReadFile(userdataDomainsPath)
 	if err != nil {
 		if vhostMapFailureIsIncomplete(err) {
@@ -130,7 +119,12 @@ func loadExposureSites(ctx context.Context, mayBeEmpty bool) ([]vhost, error) {
 		return nil, err
 	}
 	vhosts, complete := exposureVhosts(string(content))
-	if !complete || len(vhosts) == 0 && !mayBeEmpty {
+	// Only an empty map needs evidence that the last site's files are
+	// gone. A nonempty map decides which sites are still served.
+	mayStillExist := func(path string) bool {
+		return !exposurePathAbsent(ctx, path, true)
+	}
+	if !complete || len(vhosts) == 0 && (requireSites || slices.ContainsFunc(earlier, mayStillExist)) {
 		markCheckIncomplete(ctx, "exposed_files")
 		markSiteUnread(ctx, "exposed_files", userdataDomainsPath)
 	}
@@ -141,7 +135,7 @@ func loadExposureSites(ctx context.Context, mayBeEmpty bool) ([]vhost, error) {
 // later scan takes over from it, so it also returns the paths it left out.
 func ScanExposedFiles(ctx context.Context, cfg *config.Config) ([]alert.Finding, []string) {
 	ctx, gaps := withCoveragePathCollector(ctx)
-	vhosts, err := loadExposureSites(ctx, false)
+	vhosts, err := loadExposureSites(ctx, true, nil)
 	findings := scanEveryVhostForExposure(ctx, vhosts, cfg)
 	left := gaps.reportedSites("exposed_files")
 	// Without a panel the check has nothing to do. The operator still has to
@@ -492,19 +486,20 @@ func probeExposure(ctx context.Context, vh vhost, host, path, rel string, class 
 
 // JSON replaces invalid filename bytes on restart. The escaped URL keeps
 // them intact. Recover only the suffix that round-trips to the stored path.
-func earlierExposurePath(f alert.Finding) string {
-	if !strings.ContainsRune(f.FilePath, utf8.RuneError) {
-		return f.FilePath
+// Only an exact name can establish absence when the domain map is empty.
+func earlierExposurePath(f alert.Finding) (path string, exact bool) {
+	if !strings.Contains(f.FilePath, "\ufffd") {
+		return f.FilePath, f.FilePath != ""
 	}
 	u, err := url.Parse(exposureURLFromMessage(f.Message))
-	if err != nil || utf8.ValidString(u.Path) || !filepath.IsAbs(u.Path) || filepath.Clean(u.Path) != u.Path {
-		return f.FilePath
+	if err != nil || !filepath.IsAbs(u.Path) || filepath.Clean(u.Path) != u.Path {
+		return f.FilePath, false
 	}
 	root, ok := strings.CutSuffix(f.FilePath, string([]rune(u.Path)))
 	if !ok {
-		return f.FilePath
+		return f.FilePath, false
 	}
-	return root + u.Path
+	return root + u.Path, !strings.Contains(root, "\ufffd")
 }
 
 // unlistedExposures returns the earlier findings' files that an unfinished
@@ -637,7 +632,7 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 			// Only a proven absent root is a complete negative. A subdirectory
 			// that vanished after its listing may have moved, so it stays a gap.
 			if dir.depth == 0 && errors.Is(err, fs.ErrNotExist) {
-				absent := exposureDocrootAbsent(ctx, docroot)
+				absent := exposurePathAbsent(ctx, docroot, false)
 				if !absent {
 					markCheckIncomplete(ctx, "exposed_files")
 				}
@@ -697,8 +692,8 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 // resolve differently for the web server. Walk from / with pinned directories
 // and no-follow opens so a swapped ancestor cannot redirect the absence check.
 // Readable symlinked roots still take the normal exposure walk above.
-func exposureDocrootAbsent(ctx context.Context, docroot string) bool {
-	if !filepath.IsAbs(docroot) || filepath.Clean(docroot) != docroot || docroot == string(filepath.Separator) {
+func exposurePathAbsent(ctx context.Context, path string, file bool) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == string(filepath.Separator) {
 		return false
 	}
 	dir, err := osFS.Open(string(filepath.Separator))
@@ -706,9 +701,21 @@ func exposureDocrootAbsent(ctx context.Context, docroot string) bool {
 		return false
 	}
 	defer func() { _ = dir.Close() }()
-	for _, part := range strings.Split(strings.TrimPrefix(docroot, string(filepath.Separator)), string(filepath.Separator)) {
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	for i, part := range parts {
 		if ctx.Err() != nil {
 			return false
+		}
+		var stat unix.Stat_t
+		if err := unix.Fstatat(int(dir.Fd()), part, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return errors.Is(err, fs.ErrNotExist) && ctx.Err() == nil
+		}
+		kind := stat.Mode & unix.S_IFMT
+		if i == len(parts)-1 {
+			return file && kind == unix.S_IFDIR && ctx.Err() == nil
+		}
+		if kind != unix.S_IFDIR {
+			return file && kind != unix.S_IFLNK && ctx.Err() == nil
 		}
 		fd, err := unix.Openat(int(dir.Fd()), part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 		if err != nil {

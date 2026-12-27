@@ -66,6 +66,8 @@ type FirewallState struct {
 // TablePresent reports false: only Linux has nftables.
 func TablePresent() (bool, error) { return false, nil }
 
+func TablesPossible() (bool, error) { return false, nil }
+
 func NewEngine(_ *FirewallConfig, _ string) (*Engine, error) {
 	return nil, ErrUnsupportedPlatform
 }

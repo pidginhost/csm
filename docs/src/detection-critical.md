@@ -105,7 +105,7 @@ CSM can list all sites on cPanel, and on a host without a panel when it can read
 
 LiteSpeed shows only the end of a long script path. CSM completes it from the working directory of the process, from the sites of the account, or from files of the account in the system temporary directories. If no file fits, or a temporary directory and a site can both hold it, the location stays unknown. If CSM cannot read a whole temporary directory because the account itself filled a large part of it, it reports that directory as High, even when a site of the account can hold the script. If other accounts are the reason, or a directory was removed during the search, CSM only marks the check as incomplete.
 
-If command line options leave the script name uncertain, CSM reports a visible suspicious directory as High and leaves the worker running.
+CSM recognizes the script after the `lsphp` options `-q`, `-s`, `-l` and `-c`. The argument after `-c` names the settings file. In listener mode (`-b`), CSM checks the worker title and ignores command line arguments after the socket address. If command line options leave the script name uncertain, CSM reports a visible suspicious directory as High and leaves the worker running.
 
 A process can show a worker title and name another script on its command line. CSM reports the one with the higher severity. The name on the command line can also be the rest of an older title. If that file does not exist or belongs to another user, and a site of the account has a script whose path ends the same way, CSM reports the name as High and does not stop the process for it.
 

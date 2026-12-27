@@ -161,6 +161,13 @@ func TestExposureEmptyDomainMapOnNewServer(t *testing.T) {
 	h := newExposureHost(t)
 	served, gone := h.path("bob/public_html/a.sql"), h.path("gone/public_html/a.sql")
 	mustWrite(t, served, "dump")
+	mustWrite(t, h.path("former"), "no longer a directory")
+	if err := os.Mkdir(h.path("former.sql"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/proc/self/cwd", h.path("linked")); err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		content string
 		earlier []alert.Finding
@@ -171,8 +178,17 @@ func TestExposureEmptyDomainMapOnNewServer(t *testing.T) {
 		"earlier finding": {content: "", earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: served}}, gap: true},
 		"unknown file":    {content: "", earlier: []alert.Finding{{Check: "web_exposed_db_dump"}}, gap: true},
 		// The last account is gone together with its files.
-		"removed file": {content: "", earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: gone}}},
-		"damaged row":  {content: "damaged\n", gap: true},
+		"removed file":            {content: "", earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: gone}}},
+		"removed directory":       {earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: h.path("former/a.sql")}}},
+		"file is now a directory": {earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: h.path("former.sql")}}},
+		"exact name in URL": {earlier: []alert.Finding{{
+			Check: "web_exposed_db_dump", FilePath: h.path("gone/a\ufffd.sql"),
+			Message: "Web-exposed database dump reachable at https://gone.example.com/a%EF%BF%BD.sql",
+		}}},
+		"worker relative directory": {earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: h.path("linked/missing.sql")}}, gap: true},
+		"uncertain name":            {earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: h.path("gone/a\ufffd.sql")}}, gap: true},
+		"one file remains":          {earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: gone, Message: "gone"}, {Check: "web_exposed_db_dump", FilePath: served}}, gap: true},
+		"damaged row":               {content: "damaged\n", gap: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mustWrite(t, userdataDomainsPath, tc.content)
@@ -189,6 +205,28 @@ func TestExposureEmptyDomainMapOnNewServer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExposureRemovedDomainDoesNotRequireFileLookup(t *testing.T) {
+	h := newExposureHost(t)
+	file := h.path("former/public_html/backup.sql")
+	mustWrite(t, file, "dump")
+	withMockOS(t, &mockOS{
+		readFile: os.ReadFile, readDir: os.ReadDir, stat: os.Stat,
+		open: func(path string) (*os.File, error) {
+			if path == "/" {
+				t.Error("started an absence check for a removed domain")
+			}
+			return os.Open(path)
+		},
+		lstat: func(path string) (os.FileInfo, error) {
+			if path == file {
+				t.Error("looked up a file outside the current domain map")
+			}
+			return os.Lstat(path)
+		},
+	})
+	wantFiles(t, h.scan(t, "web_exposed_db_dump", file))
 }
 
 func TestExposureRevisitStopsAtDirectoryLink(t *testing.T) {
@@ -260,6 +298,19 @@ func TestExposureRevisitRestoresFileNameAfterRestart(t *testing.T) {
 	found = CheckExposedFiles(t.Context(), nil, st)
 	if len(found) != 1 || found[0].FilePath != file || h.probes["alice.example.com/z\xff.sql"] != 1 {
 		t.Errorf("revisit findings %v, probes %v", found, h.probes)
+	}
+	mustWrite(t, userdataDomainsPath, "")
+	for _, present := range []bool{true, false} {
+		if !present {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, gaps := withCoveragePathCollector(t.Context())
+		CheckExposedFiles(ctx, nil, st)
+		if got := gaps.reportedSites("exposed_files")[userdataDomainsPath]; got != present {
+			t.Errorf("recovered file present %v, map reported as unread %v", present, got)
+		}
 	}
 }
 
