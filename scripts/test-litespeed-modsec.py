@@ -347,10 +347,34 @@ def rest_patch_probes(port, error_log, query=True, body=True):
 
 
 def rate_limit_probes(port, _, method, uri, limited, limit=10):
-    # Each URI gets a fresh server, so only its own requests are counted.
-    statuses = [request(port, method, uri, "", {}, b"x=1" if method == "POST" else None)[0] for _ in range(limit + 3)]
+    # Each URI gets a fresh server, so only its own requests are counted. The
+    # changing User-Agent must not open a new count: OWASP CRS keys its own by it.
+    def send(count):
+        return [request(port, method, uri, "", {"User-Agent": f"probe {i}"}, b"x=1" if method == "POST" else None)[0] for i in range(count)]
+
+    statuses = send(limit + 3)
     expected = [200] * limit + ([429] if limited else [200]) * 3
-    return len(statuses), [] if statuses == expected else [f"{method} {uri}: {statuses}, expected {expected}"]
+    failures = [] if statuses == expected else [f"{method} {uri}: {statuses}, expected {expected}"]
+    count = len(statuses)
+    # Requests that go on during the window must not make it longer.
+    deadline = time.monotonic() + RATE_WINDOW + 3
+    while limited and not failures:
+        count += 1
+        if send(1) == [200]:
+            break
+        if time.monotonic() > deadline:
+            failures.append(f"{method} {uri}: still refused after the window")
+        time.sleep(0.5)
+    return count, failures
+
+
+# Seconds that replace the shipped windows of 1 to 5 minutes.
+RATE_WINDOW = 4
+
+
+def short_windows(conf):
+    text, count = re.subn(r"(expirevar:ip\.\w+)=\d+", rf"\1={RATE_WINDOW}", conf.read_text())
+    return text if count else None
 
 
 ENUM_HELPERS = ("9900130", "9900131", "9900132")
@@ -609,8 +633,8 @@ SecRuleEngine On
 SecRequestBodyAccess On
 SecAuditEngine Off
 SecDataDir "{base}/data"
-SecAction "id:1,phase:1,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}"
 Include "{conf}"
+SecAction "id:1,phase:1,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}_%{{REQUEST_HEADERS.User-Agent}}"
 SecRuleRemoveById {' '.join(other_ids)}
 ''')
     subprocess.run(["apache2", "-t", "-f", str(apache_conf)], check=True)
@@ -628,8 +652,8 @@ def nginx_servers(base, port, conf, other_ids):
     (base / "modsec.conf").write_text(f"""SecRuleEngine On
 SecRequestBodyAccess On
 SecAuditEngine Off
-SecAction "id:1,phase:1,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}"
 Include {conf}
+SecAction "id:1,phase:1,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}_%{{REQUEST_HEADERS.User-Agent}}"
 {removed}
 """)
     temp = " ".join(f"{kind}_temp_path {base}/{kind};" for kind in ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"))
@@ -780,30 +804,39 @@ def main():
             print("FAIL [REST patches]:", failure)
         print(f"REST patches, query {query}, body {body}: {count} ModSecurity request cases; {len(failures)} failures")
         failed = failed or bool(failures)
-    # Nothing shipped opens the collection the rate limits count in, so the test
-    # configuration does. The rules file itself is what CSM installs on cPanel.
-    for method, uri, limited in (
-            ("POST", "/xmlrpc.php", True), ("POST", "/xmlrpc.php?x=1", True), ("POST", "/xmlrpc.ph%70", True), ("POST", "/blog/xmlrpc.php/x", True),
-            ("POST", "/xmlrpc.php?for=jetpack&token=a&timestamp=1", False), ("POST", "/xmlrpc.php?a=for=jetpack", True),
-            ("POST", "/wp-login.php", True), ("POST", "/wp-login.php?x=1", True), ("POST", "/wp-login.ph%70", True), ("POST", "/wp-login.php/x", True),
-            ("GET", "/wp-login.php?action=lostpassword", False), ("POST", "/?next=/wp-login.php", False), ("POST", "/checkout/?x=1", False)):
-        count, failures = run_group(conf, ("9900006", "9900007", "9900113", "9900114"), lambda: (),
-                                    partial(rate_limit_probes, method=method, uri=uri, limited=limited), args.nginx)
-        for failure in failures:
-            print("FAIL [rate limit]:", failure)
-        print(f"rate limit {method} {uri}: {count} ModSecurity request cases; {len(failures)} failures")
-        failed = failed or bool(failures)
-    for method, uri, limited in (
-            ("POST", "/wp-json/batch/v1", True), ("POST", "/WP-JSON/Batch/V1?_locale=user", True), ("POST", "/?rest_route=/Batch/v1", True),
-            ("POST", "/?a=1&rest.route=%2Fbatch%2Fv1", True), ("POST", "/?+rest%5Broute=/batch/v1/", True), ("POST", "/?rest%20route=batch/v1&x=1", True), ("POST", "/?rest_route%00x=/batch/v1", True),
-            ("GET", "/wp-json/batch/v1", False), ("POST", "/wp-json/batch/v10", False), ("POST", "/?rest_route=/wp/v2/posts", False),
-            ("POST", "/?next=/batch/v1", False), ("POST", "/?my_rest_route=/batch/v1", False)):
-        count, failures = run_group(conf, ("9900123", "9900124"), lambda: (),
-                                    partial(rate_limit_probes, method=method, uri=uri, limited=limited, limit=20), args.nginx)
-        for failure in failures:
-            print("FAIL [batch limit]:", failure)
-        print(f"batch limit {method} {uri}: {count} ModSecurity request cases; {len(failures)} failures")
-        failed = failed or bool(failures)
+    # CSM installs the limits only with Apache on cPanel. The test configuration
+    # opens the same collection after CSM's rules and with another key, as
+    # OWASP CRS does.
+    limits = ()
+    windows = short_windows(conf)
+    if windows is None:
+        print("rate limits: not in this rules file")
+    else:
+        limits = (
+            (("9900006", "9900007"), 100, (
+                ("POST", "/xmlrpc.php", True), ("POST", "/xmlrpc.php?x=1", True), ("POST", "/xmlrpc.ph%70", True), ("POST", "/blog/xmlrpc.php/x", True),
+                ("POST", "/xmlrpc.php?for=jetpack&token=a&timestamp=1", False), ("POST", "/xmlrpc.php?a=for=jetpack", True))),
+            (("9900113", "9900114"), 10, (
+                ("POST", "/wp-login.php", True), ("POST", "/wp-login.php?x=1", True), ("POST", "/wp-login.ph%70", True), ("POST", "/wp-login.php/x", True),
+                ("GET", "/wp-login.php?action=lostpassword", False), ("POST", "/?next=/wp-login.php", False), ("POST", "/checkout/?x=1", False))),
+            (("9900123", "9900124"), 20, (
+                ("POST", "/wp-json/batch/v1", True), ("POST", "/WP-JSON/Batch/V1?_locale=user", True), ("POST", "/?rest_route=/Batch/v1", True),
+                ("POST", "/?a=1&rest.route=%2Fbatch%2Fv1", True), ("POST", "/?+rest%5Broute=/batch/v1/", True), ("POST", "/?rest%20route=batch/v1&x=1", True), ("POST", "/?rest_route%00x=/batch/v1", True),
+                ("GET", "/wp-json/batch/v1", False), ("POST", "/wp-json/batch/v10", False), ("POST", "/?rest_route=/wp/v2/posts", False),
+                ("POST", "/?next=/batch/v1", False), ("POST", "/?my_rest_route=/batch/v1", False))),
+        )
+    with tempfile.TemporaryDirectory(prefix="csm-modsec-windows-") as tmp:
+        Path(tmp).chmod(0o755)
+        short = Path(tmp) / "rules.conf"
+        short.write_text(windows or "")
+        for enabled, limit, cases in limits:
+            for method, uri, limited in cases:
+                count, failures = run_group(short, enabled, lambda: (),
+                                            partial(rate_limit_probes, method=method, uri=uri, limited=limited, limit=limit), args.nginx)
+                for failure in failures:
+                    print("FAIL [rate limit]:", failure)
+                print(f"rate limit {method} {uri}: {count} ModSecurity request cases; {len(failures)} failures")
+                failed = failed or bool(failures)
     for enabled in (("9900135", "9900136"), ("9900135",), ("9900136",)):
         count, failures = run_group(conf, enabled, lambda: (), partial(comment_payload_probes, enabled=enabled), args.nginx)
         for failure in failures:

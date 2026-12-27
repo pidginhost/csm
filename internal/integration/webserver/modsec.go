@@ -217,7 +217,7 @@ func (m *ModSec) reload() error {
 // the include, so it comes last.
 func (m *ModSec) render(o modsec.Overrides) []managedFile {
 	overrides := managedFile{path: m.Paths.Overrides, data: o.Render(modsec.OverrideIDs(nil, o.Disabled)), exists: true, mode: 0640}
-	rules := string(withoutCPanelRules(m.Rules)) + "\n# Rules disabled in CSM\nInclude " + m.Paths.Overrides + "\n"
+	rules := string(WithoutRequestLimits(m.Rules)) + "\n# Rules disabled in CSM\nInclude " + m.Paths.Overrides + "\n"
 	if m.nginx {
 		return []managedFile{
 			overrides,
@@ -232,8 +232,9 @@ func (m *ModSec) render(o modsec.Overrides) []managedFile {
 	}}
 }
 
-// withoutCPanelRules drops the blocks the shipped file marks as cPanel only.
-func withoutCPanelRules(rules []byte) []byte {
+// WithoutRequestLimits drops the blocks the shipped file marks as cPanel only:
+// the request limits, which are proven to work only with Apache there.
+func WithoutRequestLimits(rules []byte) []byte {
 	var kept []byte
 	skip := false
 	for line := range bytes.Lines(rules) {

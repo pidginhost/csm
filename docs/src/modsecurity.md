@@ -84,11 +84,26 @@ If the configuration test fails, CSM reports the error type and file location wh
 
 CSM does not install its rules on LiteSpeed without cPanel.
 
-### Rate limits outside cPanel
+### Request limits
 
-The rules that limit XML-RPC, `wp-login.php` and REST batch requests per address are installed only on cPanel. They count connecting addresses, which visitors behind one proxy share, and some ModSecurity 3 releases never reset the count. Elsewhere, CSM detects login and XML-RPC floods from the access log. It has no REST batch limit there.
+With Apache on cPanel, CSM answers requests from one address with `429` above these limits:
 
-The XML-RPC and `wp-login.php` limits count a request whatever its query string. Login forms that post with a query, such as two-factor steps and password-protected posts, count too. XML-RPC requests marked as Jetpack in the query are not counted, because WordPress.com calls all sites on a host from a few addresses. CSM's access log detection still sees them.
+| Request | Limit |
+|---------|-------|
+| `POST` to `wp-login.php` | 10 in 5 minutes |
+| `xmlrpc.php` | 100 in 5 minutes |
+| `POST` to the REST batch endpoint | 20 in 1 minute |
+
+- The time starts with the first request. Refused requests do not extend it.
+- CSM opens ModSecurity's `ip` collection for these requests only, with the address as the key. You do not need a vendor ruleset for that. OWASP CRS shares this collection for the same requests.
+- The login and XML-RPC limits count a request whatever its query string. Login forms that post with a query, such as two-factor steps and password-protected posts, count too.
+- XML-RPC requests marked as Jetpack in the query are not counted, because WordPress.com calls all sites on a host from a few addresses. CSM's access log detection still sees them.
+- The limits count connecting addresses. If a proxy or CDN stands in front of Apache, set up `mod_remoteip`, or its visitors share one count.
+- The limits do not follow `thresholds.xmlrpc_threshold`. If your sites need more XML-RPC requests, turn off rule `9900007` on the ModSec Rules page.
+
+CSM leaves the limits out on LiteSpeed, where they are not proven to work, and on every server without cPanel. Some ModSecurity 3 releases never reset the count. There, CSM detects login and XML-RPC floods from the access log and has no REST batch limit. When a cPanel server changes between Apache and LiteSpeed, the next WAF check adds or removes the limits.
+
+`csm doctor` warns when a limit cannot work, for example when `SecDataDir` is missing or the web server cannot write to it, when another rule opens the `ip` collection first with a different key, or when the engine does not block.
 
 ### Rule numbers
 
@@ -434,4 +449,4 @@ CSM checks the rule-action registry every five minutes and rebuilds it when rule
 
 For Apache ModSecurity v2 regression validation, run `python3 scripts/test-litespeed-modsec.py` in a disposable Debian Linux environment with `apache2`, `libapache2-mod-security2`, `libapache2-mod-php`, and `python3` installed. For ModSecurity 3, add `--nginx` in an environment with `nginx`, its ModSecurity module, the PHP command line and `python3`. Use `--conf` to test the rules file CSM installed.
 
-The test loads the complete shipped configuration and exercises HTTP requests through the actual engine and PHP parser. It does not establish LiteSpeed runtime compatibility. Verify changed rules on the supported LiteSpeed engine before deployment.
+The test loads the complete shipped configuration and exercises HTTP requests through the actual engine and PHP parser. It shortens the time of the request limits to a few seconds. It does not establish LiteSpeed runtime compatibility. Verify changed rules on the supported LiteSpeed engine before deployment.

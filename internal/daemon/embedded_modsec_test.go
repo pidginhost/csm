@@ -82,7 +82,8 @@ func TestEmbeddedModSecRateLimitsRESTBatchEndpoint(t *testing.T) {
 		t.Errorf("found %d batch URI normalizers, want 2", got)
 	}
 	const incrementGuard = "SecRule REQUEST_METHOD \"@streq POST\" \\\n" +
-		"    \"setvar:ip.batch_count=+1,expirevar:ip.batch_count=60\""
+		"    \"initcol:ip=%{REMOTE_ADDR},setvar:ip.batch_count=+1,chain\"\n" +
+		"SecRule IP:BATCH_COUNT \"@eq 1\" \"t:none,expirevar:ip.batch_count=60\""
 	if !strings.Contains(batchBlock, incrementGuard) {
 		t.Error("batch counter update is not guarded by the final POST chain rule")
 	}
@@ -177,9 +178,9 @@ func TestModSecSyncedCopyPreservesEmbeddedProtections(t *testing.T) {
 		"SecRule REQUEST_FILENAME \"/xmlrpc\\.php(?:/|$)\" \\\n" +
 			"    \"id:9900006,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"\n" +
 			"SecRule REQUEST_URI \"!@rx [?&]for=jetpack(?:&|$)\" \\\n" +
-			"    \"t:none,setvar:ip.xmlrpc_count=+1,\\\n" +
-			"    expirevar:ip.xmlrpc_count=600\"",
-		"SecRule IP:XMLRPC_COUNT \"@gt 10\" \\\n" +
+			"    \"t:none,initcol:ip=%{REMOTE_ADDR},setvar:ip.xmlrpc_count=+1,chain\"\n" +
+			"SecRule IP:XMLRPC_COUNT \"@eq 1\" \"t:none,expirevar:ip.xmlrpc_count=300\"",
+		"SecRule IP:XMLRPC_COUNT \"@gt 100\" \\\n" +
 			"    \"id:9900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\\\n" +
 			"    chain\"",
 		`id:9900120,phase:2,deny,status:403,log,t:none,msg:'CSM: Blocked wp-coder preview endpoint'`,

@@ -13,8 +13,14 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/modsec"
+	"github.com/pidginhost/csm/internal/platform"
 )
+
+// userConfPlatform looks again on each deployment: a cPanel host can change
+// between Apache and LiteSpeed while the daemon runs.
+var userConfPlatform = platform.DetectFreshWithOverrides
 
 // DeployModSecUserConf writes the CSM rules into the first usable cPanel
 // ModSecurity user file in dests and makes that file read the CSM overrides.
@@ -23,7 +29,12 @@ import (
 // The file is shared with operator rules: CSM only creates or rewrites its own
 // marker-delimited section. Disabled rules are carried over before the rules
 // change, so a web server reload in between never turns one back on.
+//
+// Apache alone gets the request limits. LiteSpeed reads the same file.
 func DeployModSecUserConf(dests []string, src []byte) string {
+	if userConfPlatform().WebServer != platform.WSApache {
+		src = webserver.WithoutRequestLimits(src)
+	}
 	for _, dest := range dests {
 		if _, err := osFS.Stat(filepath.Dir(dest)); err != nil {
 			continue

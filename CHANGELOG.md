@@ -48,6 +48,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The deep scan now also finds JavaScript keyloggers that send the keys in request headers.
 - The deep scan now also finds JavaScript keyloggers that store the keys in page-wide variables.
 - CSM now reports a site PHP configuration file that switches off the `open_basedir` restriction with a word such as `none`.
+- The ModSecurity limits for WordPress login, XML-RPC and REST batch requests now work with Apache on cPanel, are gone on LiteSpeed, and `csm doctor` warns when they cannot work.
 - CSM's ModSecurity rules for vulnerable WordPress plugins and scanner probes now recognise more spellings of the same address and more SQL injection.
 - CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
 - Saving one setting in the Web UI no longer turns off dry run, signed callback replies, the YARA sandbox or vulnerability data when csm.yaml leaves them out.
