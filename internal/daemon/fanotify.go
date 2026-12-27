@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -2586,21 +2585,27 @@ func judgePHPExecution(source, structure string) phpExecution {
 		suspectFlow:   looksLikePHPWebshell([]byte(calls)) && !checks.PHPReadsOnlyServerValues(source, structure),
 		suspectDecode: decodedPHPExecutionRE.MatchString(calls),
 		shellCall:     checks.PHPShellCallReadsRequest(source, structure),
+		decoder:       phpDecoderByExecution(lowered),
 	}
 	judged.flow = judged.suspectFlow && looksLikePHPWebshell([]byte(checks.MaskPHPServerValues(source, builtins)))
-	// Same-line nesting only: plugins use these functions in unrelated places.
+	return judged
+}
+
+// phpDecoderByExecution returns the decoder that lowered code names on the line
+// of an eval or assert. Same-line nesting only: plugins use these functions in
+// unrelated places.
+func phpDecoderByExecution(lowered string) string {
 	for line := range strings.SplitSeq(lowered, "\n") {
 		if !strings.Contains(line, "eval(") && !strings.Contains(line, "assert(") {
 			continue
 		}
 		for _, decoder := range realtimePHPDecoders {
 			if strings.Contains(line, decoder) {
-				judged.decoder = decoder
-				return judged
+				return decoder
 			}
 		}
 	}
-	return judged
+	return ""
 }
 
 // phpWindowAnchorRE finds text that is PHP code if it is a call of an execution
@@ -2608,25 +2613,22 @@ func judgePHPExecution(source, structure string) phpExecution {
 var phpWindowAnchorRE = regexp.MustCompile(`(?i)\b(?:eval|assert|create_function|system|passthru|exec|shell_exec|popen|proc_open|pcntl_exec)` + phpGap + `\(` +
 	`|\$\w+` + phpGap + `=` + phpGap + `@?` + phpGap + `(?:\$[_{G\s]|file_get_contents)`)
 
-// phpWindowReadings bounds the work on a window that keeps opening strings and
-// comments around calls.
-const phpWindowReadings = 16
+// phpWindowBudget bounds the bytes read again in a window that keeps opening
+// strings and comments around calls.
+const phpWindowBudget = 16 * phpRealtimeTailBytes
 
 // judgePHPWindow judges a part of a PHP file that can open inside a string or a
 // comment. It reads the code again from every anchor that no earlier reading
-// shows as code, so a real call is always seen, and a quoted one may be too:
-// nothing here is proof.
+// shows as code. A reading can be wrong about the text before an anchor, so a
+// call on a line it shows differently is judged once more with that line. A
+// quoted call may be judged too: nothing here is proof.
 func judgePHPWindow(window string) phpExecution {
 	// The rest of the file may read any request input.
 	const tag = "<?php $_;"
-	type reading struct {
-		start int // offset in window of the first byte after the tag
-		code  string
-	}
-	var (
-		readings []reading
-		judged   phpExecution
-	)
+	var readings []string // each ends with the same bytes as window
+	// A decoder can stand in text that no reading shows.
+	judged := phpExecution{decoder: phpDecoderByExecution(lowerPHP(window))}
+	budget := phpWindowBudget
 	for from := 0; from < len(window); {
 		match := phpWindowAnchorRE.FindStringIndex(window[from:])
 		if match == nil {
@@ -2634,37 +2636,61 @@ func judgePHPWindow(window string) phpExecution {
 		}
 		at := from + match[0]
 		from = at + 1
-		if slices.ContainsFunc(readings, func(r reading) bool {
-			offset := len(tag) + at - r.start
-			if r.code[offset] != window[at] {
-				return false
+		// The rest of the line can hold request input for the call.
+		before := window[strings.LastIndexByte(window[:at], '\n')+1 : at]
+		after := window[at:]
+		shown := slices.IndexFunc(readings, func(read string) bool { return read[len(read)-len(after)] == window[at] })
+		if shown >= 0 {
+			read := readings[shown]
+			offset := len(read) - len(after)
+			// Text before it does not change an assignment. A call needs its
+			// line as it is, and no quoted "->" further up that makes it a method.
+			if window[at] == '$' || strings.HasSuffix(read[:offset], before) &&
+				(checks.StartsPHPFunctionCall(read, offset) || !checks.StartsPHPFunctionCall(before, len(before))) {
+				continue
 			}
-			// A quoted "->" on an earlier line must not turn a call into a method.
-			line := r.code[strings.LastIndexByte(r.code[:offset], '\n')+1 : offset]
-			return strings.TrimSpace(line) != "" || checks.StartsPHPFunctionCall(r.code, offset)
-		}) {
-			continue
+			after = after[:phpCallLinesEnd(read[offset:])]
 		}
-		if len(readings) == phpWindowReadings {
+		code := tag + phpUnquoted.Replace(phpInputRE.ReplaceAllString(before, "$$_POST")) + after
+		if budget -= len(code); budget < 0 {
 			judged.suspectFlow = true
 			break
 		}
-		// The rest of the line can hold request input for the call.
-		start := strings.LastIndexByte(window[:at], '\n') + 1
-		code := tag + phpUnquoted.Replace(window[start:at]) + window[at:]
-		readings = append(readings, reading{start, checks.PHPCodeOutsideStrings(code)})
+		if shown < 0 {
+			readings = append(readings, checks.PHPCodeOutsideStrings(code))
+		}
 		seen := judgePHPExecution(checks.PHPExecutableCode(code), checks.PHPRequestFlowStructure(code))
 		judged.suspectFlow = judged.suspectFlow || seen.suspectFlow
 		judged.suspectDecode = judged.suspectDecode || seen.suspectDecode
 		judged.shellCall = judged.shellCall || seen.shellCall
-		judged.decoder = cmp.Or(judged.decoder, seen.decoder)
 	}
 	return judged
 }
 
+// phpCallLinesEnd returns the end of the line on which the call at the start of
+// code closes its argument list. code must have comments and strings blanked.
+func phpCallLinesEnd(code string) int {
+	depth, open := 0, strings.IndexByte(code, '(')
+	for i, c := range []byte(code) {
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case '\n':
+			if i > open && depth <= 0 {
+				return i
+			}
+		}
+	}
+	return len(code)
+}
+
+var phpInputRE = regexp.MustCompile(`(?i)php://input`)
+
 // phpUnquoted keeps the text before a call from opening a string, a comment or
-// inline HTML.
-var phpUnquoted = strings.NewReplacer("'", " ", `"`, " ", "`", " ", "/", ";", "*", ";", "#", ";", "<", ";", "?", ";")
+// inline HTML. A request variable named by a string stays one.
+var phpUnquoted = strings.NewReplacer("'_", " $_", `"_`, " $_", "'", " ", `"`, " ", "`", " ", "/", ";", "*", ";", "#", ";", "<", ";", "?", ";")
 
 // lowerPHP lowers ASCII letters only. strings.ToLower changes the length of
 // some text, and offsets must name the same byte in every view of a source.

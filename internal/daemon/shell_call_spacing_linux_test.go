@@ -206,7 +206,12 @@ func TestEveryWindowAndRouteJudgesAlike(t *testing.T) {
 			{"system (\"sh -c \".${'_POST'}['c']);", "webshell_content_realtime", false},
 			{"echo \"{${system (\"sh -c \".$_POST['c'])}}\";", "webshell_content_realtime", false},
 			{"system (\"sh \".$_FILES['f']['name']);", "webshell_content_realtime", false},
+			{"foreach (file('php://input') as $c) system (\"sh $c\");", "webshell_content_realtime", false},
+			{"foreach (${'_POST'} as $c) system (\"sh $c\");", "webshell_content_realtime", false},
+			{"foreach ($GLOBALS['_POST'] as $c) system (\"sh $c\");", "webshell_content_realtime", false},
 			{"eval(base64_decode($x));", "obfuscated_php_realtime", false},
+			{"_eval(base64_decode($x));\nfunction _eval($c) { eval($c); }", "obfuscated_php_realtime", false},
+			{"my_assert(gzinflate(base64_decode($x)));", "obfuscated_php_realtime", false},
 			{"eval/**/(base64_decode($x));", "obfuscated_php_realtime", false},
 			{"eval(\ntrim(\nbase64_decode($x)));", "obfuscated_php_realtime", false},
 			{"eval/**/(base64_decode('c3lzdGVtKCRfR0VUWzBdKTs='));", "obfuscated_php_realtime", true},
@@ -277,10 +282,21 @@ func TestEndOfFileCallSurvivesItsOpening(t *testing.T) {
 		"// system ( function\nsystem (\"sh -c \".$_POST[0]);",
 		"if ($a) { // system (\"{$a[\n$c = $_POST[0]; }\nsystem/**/($c);",
 		"/* system (<<<X\n{$a[ */ system (\"sh -c \".\nX\n.$_POST[0]);",
+		"$a='eval(1);$x->/*'; /**/system (\"sh -c \".$_GET[0]);",
+		"$a='eval(1);$x->/*'; /**/system/**/($_GET[0]);",
+		"$a='eval(1);\n$x->/*'; /**/system (\"sh -c \".$_GET[0]);",
+		"$a='eval(1);\nfunction/*'; /**/eval/**/(base64_decode($_GET[0]));",
+		"$a='eval(1);/*'; foreach ($_GET as $c) /**/system (\"sh $c\");",
+		"$a='eval(1);/*'; foreach ($_GET as $c) /**/system (implode(' ', array_map(function ($v) {\nreturn $v; }, [$c])));",
+		"$a='eval(1);$x->/*'; /**/system (implode(' ', array_map(function ($v) {\nreturn $v; }, $_GET)));",
+		"$a='eval(1); function /*'; 1 /**/\n& system (\"sh -c \".$_GET[0]);",
 	} {
 		if got := realtimePHPChecks(t, head+head[6:]+body+"\n"); got["webshell_content_realtime"] != alert.Critical {
 			t.Errorf("findings %v for %q", got, body)
 		}
+	}
+	if got := realtimePHPChecks(t, head+head[6:]+"$a='eval(1);/*';$f=base64_decode($_POST[1]);/**/eval($f);\n"); got["obfuscated_php_realtime"] != alert.Critical {
+		t.Errorf("findings %v for a decoder before the call", got)
 	}
 	// Quoted calls that keep the reader busy must not hide the real one.
 	busy := strings.Repeat("$s = 'system (\"'; $s = \"system ('\"; /* system (<<<A\n */\n", 400)
@@ -307,6 +323,8 @@ func TestEndOfFileOrdinaryCodeStaysQuiet(t *testing.T) {
 		"echo 'Your operating system (' . $name . ')';\n$q = $_POST['q'];",
 		"eval ($template);\n$x = base64_decode($y);",
 		"dol_eval($x);\n" + strings.Repeat("$html .= \"<td>\";\n", 60),
+		strings.Repeat("case 'a': $a = $_POST['a']; break;\n", 400) + "f();",
+		strings.Repeat("if ($op == 'restart') exec('service x ' . $op);\n", 200),
 	} {
 		if got := realtimePHPChecks(t, filler+body+"\n"); len(got) != 0 {
 			t.Errorf("findings %v for %q", got, body)
