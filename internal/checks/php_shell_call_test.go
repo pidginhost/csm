@@ -25,6 +25,8 @@ func TestPHPShellCallReadsRequest(t *testing.T) {
 		"<?php system (<<<X\ndon't {$_GET['c']}\nX\n);",
 		"<?php system (`echo ' $_GET[c]`);",
 		`<?php system ("sh ".$_FILES['f']['name']);`,
+		// The path is safe text, but the file behind it is not.
+		`<?php system ('sh '.escapeshellarg($_FILES['f']['tmp_name']));`,
 		`<?php system (file_get_contents('php://input'));`,
 		"<?php system (\n\"sh \".trim(file_get_contents(\"PHP://input\")));",
 		`<?php echo "{${system (file_get_contents('php://input'))}}";`,
