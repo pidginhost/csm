@@ -345,7 +345,7 @@ These are skipped on plain Ubuntu/AlmaLinux:
 | `webmail_logins`, `api_auth_failures` | `/usr/local/cpanel/logs/access_log` |
 | `mail_per_account` | `/var/log/exim_mainlog` |
 
-The checks of the cPanel access log skip direct requests from the host itself, on any loopback address, and from `infra_ips`. A request through a service subdomain still counts, but its logged address cannot identify the peer. Webmail and API alerts describe the latest group of failures that reached the threshold within an hour.
+The checks of the cPanel access log skip direct requests from the host itself, on any loopback address, and from `infra_ips`. A request through a service subdomain still counts, but its logged address cannot identify the peer. WHM and File Manager actions that the server refused are not reported. Webmail and API alerts describe the latest group of failures that reached the threshold within an hour.
 
 Web access logs can show a loopback address supplied by a proxy or a request header. When CSM cannot confirm a direct connection, it still reports login, XML-RPC, user enumeration, comment and URL scanning attacks and known attack tools, without naming that address as a block target. It does not report request volume or other user agents, because the server's own crawlers and cron jobs look the same.
 

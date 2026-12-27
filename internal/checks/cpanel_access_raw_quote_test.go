@@ -25,7 +25,7 @@ func TestCpanelScansSeeRequestsWithRawQuotes(t *testing.T) {
 		lines       []string
 	}{
 		{"whm query quote", "whm_account_action",
-			[]string{`192.0.2.91 - - ` + stamp + ` "GET /scripts2/createacct?x="y HTTP/1.1" 401 0 "-" "curl/8.4.0" "-" "-" 2087`}},
+			[]string{`192.0.2.91 - - ` + stamp + ` "GET /scripts2/createacct?x="y HTTP/1.1" 200 0 "-" "curl/8.4.0" "-" "-" 2087`}},
 		{"whm agent quote", "whm_account_action",
 			[]string{`192.0.2.92 - - ` + stamp + ` "GET /scripts2/createacct HTTP/1.1" 200 0 "-" "curl "8" x" "-" "-" 2087`}},
 		{"whm referer quote", "whm_password_change",
