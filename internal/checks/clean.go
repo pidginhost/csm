@@ -40,6 +40,8 @@ type CleanResult struct {
 	wholeFileInfo    os.FileInfo
 	wholeFileContent []byte
 	warning          string
+	// outside: somebody else's change stopped the replacement.
+	outside bool
 }
 
 var (
@@ -178,6 +180,7 @@ func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBind
 	audit.rec.Reason = strings.Join(removals, "; ")
 	if err := audit.replace(target, []byte(content), backupPath); err != nil {
 		result.Refused = pin == nil && errors.Is(err, errFileResponseRefused)
+		result.outside = causedOutside(err)
 		result.Error = fmt.Sprintf("cannot write cleaned file: %v", err)
 		if pin != nil {
 			result.Error += "; backup retained at " + backupPath

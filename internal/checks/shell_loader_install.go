@@ -126,10 +126,14 @@ func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
 			return err
 		}
 		if t.pin != nil && !c.snapshotMatches(t.Dir, t.Name, prepared, c.cleaned) {
-			return errors.New("replacement installed, but the file changed during the fix. Check the file at that path")
+			return outsideChange{errors.New("replacement installed, but the file changed during the fix. Check the file at that path")}
 		}
 		if err = t.pin.stillAt(t.Path, prepared); err != nil {
-			return fmt.Errorf("replacement installed, but %v. Check the file at that path", err)
+			moved := fmt.Errorf("replacement installed, but %v. Check the file at that path", err)
+			if causedOutside(err) {
+				return outsideChange{moved}
+			}
+			return moved
 		}
 		return nil
 	}
@@ -227,7 +231,7 @@ func (c *pinnedReplacement) restoreConcurrentEdit(stage *safepath.Dir, staged, r
 		return fmt.Errorf("sync rollback; recovery in %s: %w", recovery, err)
 	}
 	if restore == "live" {
-		return fmt.Errorf("concurrent edit restored; earlier entry retained in %s", recovery)
+		return outsideChange{fmt.Errorf("concurrent edit restored; earlier entry retained in %s", recovery)}
 	}
 	// The installed file was briefly visible. Retain its inode when it
 	// could still have a writer, and report where it can be recovered.

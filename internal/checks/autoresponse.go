@@ -357,7 +357,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 						}
 						actions = append(actions, autoCleanError(path, outcome, result.Error))
 						// Safety refusals consume capacity without charging a failure.
-						if result.Refused {
+						if result.Refused || result.outside {
 							return nil
 						}
 						return errors.New(result.Error)

@@ -72,6 +72,18 @@ func (r fileResponseRefusal) Is(target error) bool {
 	return target == errFileResponseRefused || target == r.reason
 }
 
+// outsideChange marks an action that ended early because somebody else changed
+// the file meanwhile, after CSM had touched it. It is no refusal, but an
+// account can cause it at will, so it must not count as a failure of the host.
+type outsideChange struct{ error }
+
+func (c outsideChange) Unwrap() error { return c.error }
+
+func causedOutside(err error) bool {
+	var change outsideChange
+	return errors.Is(err, errFileResponseRefused) || errors.As(err, &change)
+}
+
 func refuseFileResponse(err error) error { return fileResponseRefusal{err: err} }
 
 // Keep the reason for a second judgement even if the name changes again
@@ -222,7 +234,7 @@ func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path 
 	if err == nil {
 		err = apply()
 	}
-	failed := err != nil && !errors.Is(err, errFileResponseRefused)
+	failed := err != nil && !causedOutside(err)
 	refused := errors.Is(err, errFileResponseRefused)
 	if failed {
 		csmlog.Warn("automatic file response failed", "path", path, "err", err)

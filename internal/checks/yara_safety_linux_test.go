@@ -544,3 +544,65 @@ func TestYARAResponseAboveFingerprintLimit(t *testing.T) {
 		t.Fatalf("unexpected reservation %v: %v", entries, err)
 	}
 }
+
+// An account that edits its file during a clean must not use up the failures
+// that pause the automatic response for every account.
+func TestYARACleanDoesNotChargeConcurrentEdits(t *testing.T) {
+	for _, when := range []string{"before exchange", "after exchange", "both names", "after install"} {
+		t.Run(when, func(t *testing.T) {
+			root, _ := redirectQuarantineForFullScan(t)
+			path := filepath.Join(root, "wp-content/plugins/plugin/index.php")
+			data := injectedYARAPlugin(t)
+			writeYARATarget(t, path, data)
+			edit := func() {
+				if err := os.WriteFile(path, []byte("<?php // edited"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replace := func() {
+				if err := os.Rename(path, path+".old"); err != nil {
+					t.Fatal(err)
+				}
+				edit()
+			}
+			oldExchange, oldSync := exchangeLoaderFile, syncCleanParent
+			t.Cleanup(func() { exchangeLoaderFile, syncCleanParent = oldExchange, oldSync })
+			ran := false
+			exchangeLoaderFile = func(src *safepath.Dir, from string, dst *safepath.Dir, to string) error {
+				if when == "before exchange" || when == "both names" {
+					edit()
+					ran = true
+				}
+				err := oldExchange(src, from, dst, to)
+				if when == "after exchange" || when == "both names" {
+					replace()
+					ran = true
+				}
+				return err
+			}
+			syncCleanParent = func(dir *safepath.Dir) error {
+				if when == "after install" {
+					edit()
+					ran = true
+				}
+				return oldSync(dir)
+			}
+			cfg := yaraResponseConfig(t)
+			f := testYARAFinding(t, acceptedYARAMatch(), path, data, hashBytes(data))
+			actions := AutoQuarantineFiles(cfg, []alert.Finding{f})
+			if !ran {
+				t.Fatalf("the clean was not reached: %s", reported(actions))
+			}
+			state, err := readFileResponseState(filepath.Join(cfg.StatePath, fileResponseStateName), fileResponseNow())
+			if err != nil || len(state.Attempts) != 1 {
+				t.Fatalf("attempts = %+v, err = %v", state, err)
+			}
+			if state.Attempts[0].Failed {
+				t.Errorf("charged as a failure of the server: %s", reported(actions))
+			}
+			if len(actions) == 0 || actions[0].RemediationStatus == "cleaned" {
+				t.Errorf("not reported as unfinished: %s", reported(actions))
+			}
+		})
+	}
+}
