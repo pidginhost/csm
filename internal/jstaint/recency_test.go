@@ -16,6 +16,23 @@ func recencyCases(bodies map[string]string) map[string]string {
 	return cases
 }
 
+// A handler runs for every key. The objects it made last time, which no variable
+// holds any more, are not the ones it makes now.
+func TestRecency_ObjectOfAnEarlierEventIsGone(t *testing.T) {
+	const keep = `window.f=function(){return [q,r];};`
+	ignoresKey(t, recencyCases(map[string]string{
+		"made before the key": `var q=box("x"),r=box(e.key);` + keep + `send(q);`,
+		"made after the key":  `var r=box(e.key),q=box("x");` + keep + `send(q);`,
+		"linked to itself":    `var q=box("x"),r=box(e.key);` + keep + `send(q);r.r=q;`,
+	}))
+	detectsKey(t, recencyCases(map[string]string{
+		"sent itself":    `var q=box("x"),r=box(e.key);` + keep + `send(r);`,
+		"kept in a list": `last.push(box(e.key));var q=box("x"),r=box("y");` + keep + `send(last);};var last=[];function none(){`,
+		"kept by name":   `send(last);last=box(e.key);box("x");};var last;function none(){`,
+		"kept in itself": `var o=box(e.key);o.o=o;last=o;box("x");};var last;setInterval(function(){box("y");navigator.sendBeacon("/c",last.o.o.k);},9);function none(){`,
+	}))
+}
+
 // A variable that got its object on either of two paths still holds one object,
 // and a write to that reaches it.
 func TestRecency_WriteReachesTheObjectOfEitherPath(t *testing.T) {

@@ -40,7 +40,8 @@ func (a *analysis) installLiteral(st *state, site int, inLoop bool, fresh *objec
 // promoteCurrent moves any current instance at site into the summary class and
 // rewrites every reference to it. This is how two recency classes model an
 // unbounded number of runtime objects: the escaped or aliased earlier object
-// survives in the summary while a fresh current instance takes its place.
+// survives in the summary while a fresh current instance takes its place. One that
+// nothing refers to is gone.
 func (s *state) promoteCurrent(site int) {
 	from := allocID{site: site, summary: false}
 	cur := s.object(from)
@@ -48,35 +49,46 @@ func (s *state) promoteCurrent(site int) {
 		return
 	}
 	to := allocID{site: site, summary: true}
-	if ex := s.object(to); ex != nil {
-		s.installObject(to, mergeObject(ex, cur, s.vars, s.work))
-	} else {
-		s.shareObject(to, cur)
+	if rewriteAlloc(s, from, to) {
+		// The object can refer to itself.
+		cur = s.object(from)
+		if ex := s.object(to); ex != nil {
+			s.installObject(to, mergeObject(ex, cur, s.vars, s.work))
+		} else {
+			s.shareObject(to, cur)
+		}
 	}
 	s.dropObject(from)
-	rewriteAlloc(s, from, to)
 	key := heapKey(from)
 	older, _ := s.promoted.get(key)
 	s.promoted = s.promoted.set(key, &instances{born: cur.born, count: older.len() + 1, older: older})
 }
 
-func rewriteAlloc(st *state, from, to allocID) {
-	rewriteRefs(st, from, func(refs allocSet) (allocSet, bool) {
+// rewriteAlloc reports whether anything referred to from.
+func rewriteAlloc(st *state, from, to allocID) bool {
+	used := rewriteRefs(st, from, func(refs allocSet) (allocSet, bool) {
 		if !refs[from] {
 			return refs, false
 		}
 		return st.vars.intern(replaceAlloc(refs, from, to)), true
 	})
+	if !used {
+		st.holders = st.holders.del(heapKey(from))
+		return false
+	}
 	// What referred to one now refers to the other.
 	old, _ := st.holders.get(heapKey(from))
 	in, _ := st.holders.get(heapKey(to))
 	sets := pmerge[*byte]{work: st.work, both: func(_ uint32, v, _ *byte) (*byte, bool) { return v, true }}
 	st.holders = st.holders.set(heapKey(to), sets.merge(in, old)).del(heapKey(from))
+	return true
 }
 
 // rewriteRefs applies rewrite to every set of references that may contain id.
-// Many values share one set, which is rewritten once.
-func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool)) {
+// Many values share one set, which is rewritten once. It reports whether any was
+// changed.
+func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool)) bool {
+	used := false
 	type outcome struct {
 		// The old set stays here, so its address is not used again.
 		old, refs allocSet
@@ -104,6 +116,7 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 		for _, slot := range searched {
 			if waiting, ok := st.env.get(slot); ok {
 				if v := *waiting; apply(&v) {
+					used = true
 					st.env = st.env.set(slot, &v)
 				}
 			}
@@ -118,6 +131,7 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 			st.vars.read(envTree, key)
 			if stored, ok := st.env.get(key); ok {
 				if v := *stored; apply(&v) {
+					used = true
 					st.env = st.env.set(key, &v)
 				}
 			}
@@ -133,6 +147,7 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 			!anyValue(o.fields, func(v value) bool { return apply(&v) }) {
 			return
 		}
+		used = true
 		o = st.mutObject(heapID(key))
 		if o.all != nil {
 			all := *o.all
@@ -148,6 +163,7 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 		apply(&o.wild)
 		apply(&o.wildReq)
 	})
+	return used
 }
 
 func anyValue(fields map[string]value, match func(value) bool) bool {
