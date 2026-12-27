@@ -1,10 +1,14 @@
 package checks
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 // Exim expands almost every text in a filter, and an expansion can run a
@@ -13,16 +17,17 @@ import (
 func TestEximExpansionThatRunsACommandIsReported(t *testing.T) {
 	const run = `${run{/home/u/x.sh}}`
 	for script, want := range map[string]bool{
-		`save "$home/mail/` + run + `"`:                                            true,
-		`if "` + run + `" is x then finish endif`:                                  true,
-		`if "x" matches "` + run + `" then finish endif`:                           true,
-		`if personal alias "` + run + `" then finish endif`:                        true,
-		`if foranyaddress "` + run + `" (a is a) then finish endif`:                true,
-		`if a is b then finish elif ` + run + ` is x then finish endif`:            true,
-		`mail to bob@example.com subject "` + run + `"`:                            true,
-		`mail to bob@example.com text "` + run + `"`:                               true,
-		`mail to bob@example.com text x once "` + run + `/x"`:                      true,
-		`vacation text "` + run + `"`:                                              true,
+		`save "$home/mail/` + run + `"`:                                 true,
+		`if "` + run + `" is x then finish endif`:                       true,
+		`if "x" matches "` + run + `" then finish endif`:                true,
+		`if personal alias "` + run + `" then finish endif`:             true,
+		`if foranyaddress "` + run + `" (a is a) then finish endif`:     true,
+		`if a is b then finish elif ` + run + ` is x then finish endif`: true,
+		`mail to bob@example.com subject "` + run + `"`:                 true,
+		`mail to bob@example.com text "` + run + `"`:                    true,
+		`mail to bob@example.com text x once "` + run + `/x"`:           true,
+		// Without a file option, vacation also reads its usual message file.
+		`vacation file /x text "` + run + `"`:                                      true,
 		`logfile "` + run + `"`:                                                    true,
 		`logwrite "` + run + `"`:                                                   true,
 		`testprint "` + run + `"`:                                                  true,
@@ -79,5 +84,72 @@ func TestEximExpansionThatRunsACommandIsReported(t *testing.T) {
 	got := scoreFilterRules(mustParseEximFilter(t, `pipe "/bin/x `+run+`"`), filterMailbox{localPart: "bob", domain: "example.com"}, nil, nil)
 	if len(got) != 1 {
 		t.Errorf("findings = %+v", got)
+	}
+}
+
+// Exim expands the message file of these commands. A vacation without a file
+// option expands ~/.vacation.msg, also when it has a text.
+func TestExpandedMessageFileIsJudgedByItsText(t *testing.T) {
+	const (
+		usual  = "/home/u/.vacation.msg"
+		bad    = "Hi ${run{/home/u/x.sh}}"
+		benign = "I am away until Monday.\nYour mail \"$h_subject:\" costs $5.\n"
+	)
+	for script, tc := range map[string]struct {
+		files map[string]string
+		want  bool
+	}{
+		`vacation`:                                    {map[string]string{usual: bad}, true},
+		`vacation to sam@example.com`:                 {map[string]string{usual: bad}, true},
+		`vacation text "away"`:                        {map[string]string{usual: bad}, true},
+		`vacation expand file /home/u/m`:              {map[string]string{"/home/u/m": bad}, true},
+		`mail to a@b.example expand file $home/m`:     {map[string]string{"/home/u/m": bad}, true},
+		`mail to a@b.example file $home/m expand`:     {map[string]string{"/home/u/m": bad}, true},
+		`mail to a@b.example expand file /home/v/m`:   {map[string]string{"/home/v/m": benign}, true},
+		`mail to a@b.example expand file $home/$h_x:`: {nil, true},
+		`mail to a@b.example expand file m`:           {map[string]string{"/home/u/m": benign, "m": benign}, true},
+		`vacation expand file $home/locked`:           {nil, true},
+		// Exim sends nothing when the file is missing.
+		`vacation text "away on leave"`:             {nil, false},
+		`if personal then vacation endif`:           {map[string]string{usual: benign}, false},
+		`vacation file $home/m`:                     {map[string]string{"/home/u/m": bad}, false},
+		`mail to a@b.example file $home/m text "x"`: {map[string]string{"/home/u/m": bad}, false},
+		`mail to a@b.example expand file ${home}/m`: {map[string]string{"/home/u/m": benign}, false},
+	} {
+		t.Run(script, func(t *testing.T) {
+			withTestStore(t)
+			path := "/home/u/etc/example.com/bob/filter"
+			withMockOS(t, &mockOS{
+				glob: func(pattern string) ([]string, error) {
+					if pattern == filepath.Join("/home", "*", "etc", "*", "*", "filter") {
+						return []string{path}, nil
+					}
+					return nil, nil
+				},
+				stat: func(string) (os.FileInfo, error) { return fakeFileInfo{name: "filter"}, nil },
+				readFile: func(name string) ([]byte, error) {
+					if name == path {
+						return []byte("# Exim filter\n" + script + "\n"), nil
+					}
+					if text, ok := tc.files[name]; ok {
+						return []byte(text), nil
+					}
+					if strings.HasSuffix(name, "/locked") {
+						return nil, os.ErrPermission
+					}
+					return nil, os.ErrNotExist
+				},
+			})
+			got := CheckMailFilters(context.Background(), &config.Config{}, nil)
+			if !tc.want {
+				if len(got) != 0 {
+					t.Fatalf("findings = %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Check != "email_filter_pipe" || got[0].Severity != alert.Critical || !strings.Contains(got[0].Message, "message file") {
+				t.Fatalf("findings = %+v, want one email_filter_pipe", got)
+			}
+		})
 	}
 }

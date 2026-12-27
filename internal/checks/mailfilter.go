@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -489,7 +490,7 @@ func parseEximFilter(content string) ([]filterRule, error) {
 				// unquoted them, so an escape there can hide the "$".
 				action.unresolved = strings.ContainsAny(eximOwnAddress.ReplaceAllLiteralString(action.arg, ""), `$\`)
 			case "mail", "vacation":
-				s.skipMailOptions()
+				s.readMailOptions(verb)
 			}
 			addAction(action)
 		case "logfile", "logwrite", "testprint", "errors_to":
@@ -578,21 +579,53 @@ func (m filterMailbox) keepsCopy(a filterAction) bool {
 	return ok && own && (folder == "" || folder[0] == '.' && strings.Index(folder, "/") == len(folder)-1)
 }
 
-// skipMailOptions reads past the options of mail and vacation, whose values can
-// be any word.
-func (s *eximScanner) skipMailOptions() {
+// readMailOptions reads past the options of mail and vacation, whose values can
+// be any word, and records the message files that Exim expands.
+func (s *eximScanner) readMailOptions(verb string) {
+	var files []string
+	expand := false
+options:
 	for {
 		option := s.peek(eximSpace)
+		if option.str {
+			break
+		}
 		switch {
-		case option.str:
-			return
-		case option.text == "expand": // the file option follows
+		case option.text == "expand":
+			expand = true
+		case option.text == "file":
+			s.item(eximSpace)
+			files = append(files, s.peek(eximSpace).text)
 		case option.text == "return", eximMailOptions[option.text]:
 			s.item(eximSpace)
 		default:
-			return
+			break options
 		}
 		s.item(eximSpace)
+	}
+	if verb == "vacation" && files == nil {
+		files, expand = []string{"$home/.vacation.msg"}, true
+	}
+	if expand {
+		for _, file := range files {
+			s.runs = append(s.runs, filterAction{verb: "message file", arg: file})
+		}
+	}
+}
+
+// dropHarmlessMessageFiles removes the message files whose text cannot run a
+// command, or that do not exist. One outside the account's home, or not
+// readable, stays.
+func dropHarmlessMessageFiles(rules []filterRule, mb filterMailbox) {
+	for i := range rules {
+		rules[i].actions = slices.DeleteFunc(rules[i].actions, func(a filterAction) bool {
+			rest, ok := mb.underHome(a.arg)
+			if a.verb != "message file" || !ok || mb.home == "" {
+				return false
+			}
+			text, err := readLinkedTenantFile(filepath.Join(mb.home, rest))
+			return errors.Is(err, os.ErrNotExist) || err == nil && !eximMayRunCommand(string(text))
+		})
 	}
 }
 
@@ -1237,6 +1270,14 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						reason:   fmt.Sprintf("filter pipes mail to a command: %s", printableMailText(a.arg)),
 					})
 				}
+			case "message file":
+				add(filterFinding{
+					severity: alert.Critical,
+					check:    "email_filter_pipe",
+					kind:     "pipe",
+					dest:     printableMailText(a.arg),
+					reason:   fmt.Sprintf("filter sends a message file that runs a command or could not be checked: %s", printableMailText(a.arg)),
+				})
 			case "run":
 				add(filterFinding{
 					severity: alert.Critical,
@@ -1453,6 +1494,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 		}
 
 		mb := mailboxFromFilterPath(path)
+		dropHarmlessMessageFiles(rules, mb)
 		collected = append(collected, mailFilterPendings(path, mb, rules, localDomains, cfg.EmailProtection.KnownForwarders, isNew, mailFilterMechanismExim)...)
 	}
 

@@ -1222,6 +1222,8 @@ A filter pipe to a cPanel mail program is reported when its arguments hold an es
 
 An expansion anywhere else in an Exim filter, such as in a condition, a save path or the text of an automatic reply, can also run a command. CSM reports the filter unless every expansion only works on text, such as a variable, `lc`, `substr` or an `if` that compares two texts. A lookup is reported too, because the list it reads can hold a command.
 
+Exim also expands the message file of `mail` or `vacation` with the `expand` option, and `~/.vacation.msg` for a `vacation` without a `file` option. CSM checks the text of that file the same way. It reports the filter when the file cannot be read or lies outside the account's home directory.
+
 A filter can build a forwarding address from a variable or an expansion. CSM treats a forward as external when its address is only known at delivery, and says so in the finding. Exim variables that hold the mailbox's own address do not count. A Sieve redirect whose domain is written out is judged by that domain, unless the address also holds a comment. A forward to an address only known at delivery cannot be listed in `known_forwarders`; write the address into the filter instead.
 
 A forward that leaves the mailbox its own copy is what a webmail forward rule produces. Its severity depends on corroboration:
