@@ -260,6 +260,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Escaped quotes in a mail filter no longer change which messages CSM thinks the filter matches.
 - A flood of requests that trigger ModSecurity rules no longer makes CSM write to disk for every hit.
 - ModSecurity rule hit counts no longer grow the state database when nobody opens the ModSec Rules page.
+- The 30-day severity chart now counts every finding on the server's own day, as the History page does. Days already counted stay as they are.
 
 ### Fixed
 
