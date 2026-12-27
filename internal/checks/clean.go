@@ -278,7 +278,8 @@ func keptCodeNeedsReview(content string, keptBlock bool) bool {
 		if !keptBlock && !cleanRegexpChrChain.MatchString(code) {
 			continue
 		}
-		if codeNeedsReview(code) || cleanRegexpLiteralDecode.MatchString(code) || containsLongEncodedString(code, 100) {
+		if codeNeedsReview(code) || cleanRegexpLiteralDecode.MatchString(code) || containsLongEncodedString(code, 100) ||
+			keptBlock && keptBlockNeedsReview(view, code) {
 			return true
 		}
 		for _, chain := range cleanRegexpChrChain.FindAllString(code, -1) {
@@ -288,6 +289,68 @@ func keptCodeNeedsReview(content string, keptBlock bool) bool {
 		}
 	}
 	return false
+}
+
+var (
+	// Request data that the superglobal search does not cover.
+	requestInputRe = regexp.MustCompile(`\$_FILES\b|\$HTTP_|\$GLOBALS\b|\$\s*[${]` +
+		`|(?i:\b(?:apache_request_headers|filter_input|filter_input_array|get_body|get_body_params|get_json_params|get_param` +
+		`|get_params|get_query_params|get_query_var|getallheaders|getenv|wp_get_raw_referer|wp_get_referer)\s*\()`)
+	requestStreamRe = regexp.MustCompile(`(?i)php://(?:filter|input|stdin)`)
+	// Calls that make a kept block useful to an attacker without a file write
+	// or a command, which codeNeedsReview finds.
+	keptBlockCallRe = regexp.MustCompile(`(?i)` + phpNotAFunction + `(?:add_user_meta|add_user_to_blog|fopen|fputcsv|fsockopen|grant_super_admin|header|mail|maybe_unserialize` +
+		`|mb_send_mail|pfsockopen|stream_socket_client|unserialize|update_user_meta|wp_create_user|wp_insert_user|wp_mail|wp_redirect|wp_set_auth_cookie` +
+		`|wp_set_current_user|wp_set_password|wp_signon|wp_update_user|wpmu_create_user)\s*\(`)
+	keptBlockClassRe = regexp.MustCompile(`(?i)\b(?:PHPMailer|SplFileObject|SplTempFileObject|ZipArchive)\b|->\s*(?:add_cap|add_role|set_role)\s*\(`)
+	// A letter written as an escape hides text.
+	hiddenLetterRe = regexp.MustCompile(`(?i)\\(?:(?:x|u\{0*)(?:[46][1-9a-f]|[57][0-9a])|1[0-7]{2})`)
+)
+
+// keptBlockNeedsReview reports whether the first PHP block of view, kept
+// because it could be site code, does what a backdoor would do there: act on
+// request data, change accounts, send mail, or use data it decodes for more
+// than checks. code is the executable code of view.
+func keptBlockNeedsReview(view, code string) bool {
+	block := code[:firstBlockEnd(view)]
+	calls := stripPHPStringsFromCode(block)
+	if callsFunction(keptBlockCallRe, calls) || keptBlockClassRe.MatchString(calls) ||
+		phpNamedDecoderRe.MatchString(block) || hiddenLetterRe.MatchString(block) {
+		return true
+	}
+	requests := block
+	if suspectFirstBlock(view) != nil {
+		// The block may serve what later blocks read.
+		requests = code
+	}
+	if containsRequestSuperglobalExpression(requests) || requestInputRe.MatchString(stripPHPStringsFromCode(requests)) ||
+		requestStreamRe.MatchString(includeLiteralJoinRe.ReplaceAllString(requests, "")) {
+		return true
+	}
+	flow := newPHPValueFlow(view, code)
+	for _, call := range phpDecoderRe.FindAllStringSubmatchIndex(calls, -1) {
+		if call[2] < 0 && !flow.harmless(call[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+// firstBlockEnd returns where the PHP block before the first "?><?php" of view
+// ends. A "?>" in a string or comment ends no block.
+func firstBlockEnd(view string) int {
+	boundary := cleanRegexpCloseOpen.FindStringIndex(view)
+	var code strings.Builder
+	for i := 0; boundary != nil; {
+		open := strings.Index(view[i:], "<?")
+		if open < 0 {
+			break
+		}
+		if i = copyPHPModeRegion(&code, view, i+open+2); i > boundary[0] {
+			return i
+		}
+	}
+	return len(view)
 }
 
 // chrChainSpellsText reports whether chain holds plain text, which site code
