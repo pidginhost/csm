@@ -530,7 +530,7 @@ func domlogFixtures() map[string]domlogFixture {
 			bot: pendingVerifyClassifier{}, n: 20, line: ua("Googlebot/2.1 fake")},
 		"http_ua_spoof/known scanner":     {check: "http_ua_spoof", cfg: spoof, n: 2, line: ua("sqlmap/1.7")},
 		"http_ua_spoof/claimed negative":  {check: "http_ua_spoof", cfg: spoof, bot: negativeVerifyClassifier{}, n: 3, line: ua("Googlebot/2.1 fake")},
-		"http_ua_spoof/pingback":          {check: "http_ua_spoof", cfg: spoof, n: 3, line: ua("WordPress/6.4; https://example.test")},
+		"http_ua_spoof/wordpress":         {check: "http_ua_spoof", cfg: spoof, n: 3, line: ua("WordPress/6.4; https://example.test")},
 		"http_ua_spoof/scripting":         {check: "http_ua_spoof", cfg: spoof, n: 3, line: ua("curl/8.0")},
 		"http_ua_spoof/headless":          {check: "http_ua_spoof", cfg: spoof, n: 3, line: ua("HeadlessChrome/120")},
 		"http_ua_spoof/empty user agent":  {check: "http_ua_spoof", cfg: spoof, n: 3, line: ua("-")},

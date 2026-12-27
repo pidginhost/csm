@@ -1461,7 +1461,7 @@ The gates apply to one `http_flood_window_min` window at a time. Each scan judge
 `http_ua_spoof` has two kinds of trigger:
 
 - Known scanner agents (nikto, sqlmap, nmap, wpscan, nuclei, and similar) fire on the first hit.
-- Claimed crawler UAs with a cache-confirmed reverse-DNS negative, scripting (curl/python/wget), headless (Puppeteer/Playwright), and empty agents fire at `http_ua_spoof_threshold` (30).
+- Claimed crawler UAs with a cache-confirmed reverse-DNS negative, scripting (curl/python/wget, or another WordPress site reading this one), headless (Puppeteer/Playwright), and empty agents fire at `http_ua_spoof_threshold` (30).
 
 Scripting, headless and empty agents still require their opt-in flags: `http_ua_scripting_enabled`, `http_ua_headless_enabled`, `http_ua_empty_enabled`.
 

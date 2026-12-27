@@ -80,7 +80,6 @@ const (
 	// crawler is not blocked during the verification window.
 	uaKindClaimedBotPending
 	uaKindKnownScanner
-	uaKindWPSpoofPingback
 	uaKindScriptingLang
 	uaKindHeadless
 	uaKindEmpty
@@ -730,12 +729,6 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 			}
 			if hits, ok := byKind[uaKindKnownScanner]; ok && hits > 0 {
 				out = append(out, s.makeUASpoofFinding(ip, uaKindKnownScanner, "known scanner UA",
-					s.samples[ip], hits))
-				continue
-			}
-			if hits := byKind[uaKindWPSpoofPingback]; hits >= threshold {
-				out = append(out, s.makeUASpoofFinding(ip, uaKindWPSpoofPingback,
-					"WordPress/<ver> UA on GET (pingback spoof)",
 					s.samples[ip], hits))
 				continue
 			}
@@ -1509,12 +1502,6 @@ func classifyUA(ua, method string) uaKind {
 			return uaKindKnownScanner
 		}
 	}
-	// WordPress pingback UA on a GET request is illegal: legitimate
-	// pingback clients always POST. A GET with this UA is a content
-	// scraper or probe spoofing the pingback agent.
-	if method == "GET" && strings.HasPrefix(low, "wordpress/") {
-		return uaKindWPSpoofPingback
-	}
 	for _, s := range claimedBotSubstrings {
 		if strings.Contains(low, s) {
 			return uaKindClaimedBot
@@ -1534,6 +1521,11 @@ func classifyUA(ua, method string) uaKind {
 		if strings.Contains(low, s) {
 			return uaKindScriptingLang
 		}
+	}
+	// WordPress names itself on everything it requests from another site. Its
+	// pingbacks are POSTs that ordinary blogs send unprompted.
+	if method == "GET" && strings.HasPrefix(low, "wordpress/") {
+		return uaKindScriptingLang
 	}
 	return uaKindBrowser
 }
