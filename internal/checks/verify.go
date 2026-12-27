@@ -346,6 +346,29 @@ func isInertPHPReplacement(content string) bool {
 	return strings.TrimSpace(code) == ""
 }
 
+// The realtime rule scan reads only the start of a larger file: this much of a
+// PHP file or script, and this much of a web page.
+const (
+	RealtimeCodeHeadBytes = 32768
+	RealtimePageHeadBytes = 16384
+)
+
+// detectedParts returns what the scan behind check may have judged of data. An
+// exclusion that stands after the part realtime read must not clear its
+// finding. The whole file always counts too, for a file that changed since.
+func detectedParts(check string, data []byte) [][]byte {
+	parts := [][]byte{data}
+	if check == "yara_match_scheduled" {
+		return parts
+	}
+	for _, head := range []int{RealtimeCodeHeadBytes, RealtimePageHeadBytes} {
+		if len(data) > head {
+			parts = append(parts, data[:head])
+		}
+	}
+	return parts
+}
+
 // contentStillMatches re-runs the appropriate classifier for the check type.
 // For files small enough to fingerprint, the returned hash and classifier result
 // come from the same opened content snapshot.
@@ -364,8 +387,10 @@ func contentStillMatches(ctx context.Context, check, path, ext string, info os.F
 		if err != nil {
 			return false, "", "", fmt.Errorf("cannot read file: %w", err)
 		}
-		if hits := s.ScanContentWithSize(snap.data, ext, int64(len(snap.data)), filepath.Ext(path)); len(hits) > 0 {
-			return true, fmt.Sprintf("%d signature match(es)", len(hits)), snap.sha256, nil
+		for _, part := range detectedParts(check, snap.data) {
+			if hits := s.ScanContentWithSize(part, ext, int64(len(snap.data)), filepath.Ext(path)); len(hits) > 0 {
+				return true, fmt.Sprintf("%d signature match(es)", len(hits)), snap.sha256, nil
+			}
 		}
 		return false, "", snap.sha256, nil
 	case "yara_match_realtime", "yara_match_scheduled":
@@ -377,20 +402,22 @@ func contentStillMatches(ctx context.Context, check, path, ext string, info os.F
 		if err != nil {
 			return false, "", "", fmt.Errorf("cannot read file: %w", err)
 		}
-		hits, err := yara.ScanBytesChecked(y, ext, snap.data)
-		if err != nil {
-			// Fail closed: a scan that could not complete (worker down, a
-			// transport error) must not auto-clear a still-infected finding as
-			// a superseded false positive.
-			return false, "", "", fmt.Errorf("YARA scan error: %v", err)
-		}
 		// YARA findings carry the scanned digest even above the size cap
 		// used by path-based fingerprinting. Compare the same complete bytes.
 		if snap.sha256 == "" {
 			snap.sha256 = fmt.Sprintf("%x", sha256.Sum256(snap.data))
 		}
-		if len(hits) > 0 {
-			return true, fmt.Sprintf("%d YARA rule match(es)", len(hits)), snap.sha256, nil
+		for _, part := range detectedParts(check, snap.data) {
+			hits, err := yara.ScanBytesChecked(y, ext, part)
+			if err != nil {
+				// Fail closed: a scan that could not complete (worker down, a
+				// transport error) must not auto-clear a still-infected finding as
+				// a superseded false positive.
+				return false, "", "", fmt.Errorf("YARA scan error: %v", err)
+			}
+			if len(hits) > 0 {
+				return true, fmt.Sprintf("%d YARA rule match(es)", len(hits)), snap.sha256, nil
+			}
 		}
 		return false, "", snap.sha256, nil
 	case "js_keylogger_dataflow":

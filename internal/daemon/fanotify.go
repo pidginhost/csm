@@ -2604,12 +2604,12 @@ type contentScanResult struct {
 }
 
 func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentScanResult {
-	recordReadTruncation(fd, 32768, "php_check")
-	data, scanned := readVersionedFileFromFd(fd, 32768)
+	recordReadTruncation(fd, checks.RealtimeCodeHeadBytes, "php_check")
+	data, scanned := readVersionedFileFromFd(fd, checks.RealtimeCodeHeadBytes)
 	if data == nil {
 		return contentScanResult{}
 	}
-	complete := scanned != nil && int64(len(data)) == min(scanned.Size(), 32768)
+	complete := scanned != nil && int64(len(data)) == min(scanned.Size(), checks.RealtimeCodeHeadBytes)
 	content := strings.ToLower(string(data))
 	executable := strings.ToLower(checks.PHPExecutableCode(string(data)))
 	structure := strings.ToLower(checks.PHPRequestFlowStructure(string(data)))
@@ -2917,8 +2917,8 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 		return
 	}
 
-	recordReadTruncation(fd, 16384, "html_phishing")
-	data := readFromFd(fd, 16384)
+	recordReadTruncation(fd, checks.RealtimePageHeadBytes, "html_phishing")
+	data := readFromFd(fd, checks.RealtimePageHeadBytes)
 	if data == nil {
 		return
 	}
@@ -3620,8 +3620,8 @@ func isCGIExtension(nameLower string) bool {
 // checkCGIBackdoor reads a CGI script and checks for backdoor patterns.
 // Detects Perl/Python/Bash backdoors like the LEVIATHAN toolkit.
 func (fm *FileMonitor) checkCGIBackdoor(fd int, path, procInfo string) {
-	recordReadTruncation(fd, 32768, "cgi_backdoor")
-	data := readFromFd(fd, 32768)
+	recordReadTruncation(fd, checks.RealtimeCodeHeadBytes, "cgi_backdoor")
+	data := readFromFd(fd, checks.RealtimeCodeHeadBytes)
 	if data == nil {
 		return
 	}

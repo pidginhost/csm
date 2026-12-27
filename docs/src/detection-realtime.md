@@ -42,6 +42,8 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - YAML signature matches (PHP, HTML, .htaccess, .user.ini, php.ini).
 - YARA-X rule matches (if built with `-tags yara`). A failed scan raises `yara_realtime_scan_error`.
 
+Both rule engines read the first 32KB of a PHP file or script and the first 16KB of a web page. A re-check judges those parts as well as the whole file. It clears the finding only when the file is unchanged and no part matches a rule.
+
 ### Alerts and automatic quarantine
 
 - File alerts have a 30s cooldown per check and path. It starts when an alert enters the queue, even after a slow scan. Workers skip concurrent duplicates without waiting. Each attempt that finds the queue full counts as one drop. The next match can alert as soon as space is available.

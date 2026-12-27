@@ -29,6 +29,7 @@ func analyzeMapped(t *testing.T, htaccess, name string, mode os.FileMode, body [
 
 // analyzeMappedFindings writes body as name in a document root whose .htaccess
 // is htaccess, and returns the findings of the write as the reader admits it.
+// An empty htaccess maps nothing.
 func analyzeMappedFindings(t *testing.T, htaccess, name string, mode os.FileMode, body []byte) []alert.Finding {
 	t.Helper()
 	root := eventFilterDir(t)
@@ -47,8 +48,8 @@ func analyzeMappedFindings(t *testing.T, htaccess, name string, mode os.FileMode
 		t.Fatal(err)
 	}
 	event, admit := fm.classifyEvent(path, openRawFd(t, path))
-	if !admit || !event.phpExecutable {
-		t.Fatalf("%s %o: admit=%v phpExecutable=%v, want the handler mapping recognized", name, mode, admit, event.phpExecutable)
+	if !admit || event.phpExecutable != (htaccess != "") {
+		t.Fatalf("%s %o: admit=%v phpExecutable=%v, want the mapping of the .htaccess", name, mode, admit, event.phpExecutable)
 	}
 	fm.analyzeFile(event)
 	var got []alert.Finding
