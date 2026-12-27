@@ -224,9 +224,11 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 	// than `cooldownCutoff` (30 min of silence by default). By that point
 	// the same eviction call has also pruned the slice to empty (window is
 	// 5 min, so any remaining timestamp is far past cutoff), so the next
-	// matching event correctly starts a fresh count from 1.
+	// matching event correctly starts a fresh count from 1. An alert the full
+	// queue refused clears the flag at once, so only the entries that decide
+	// the threshold are kept.
 	if isWPLogin && !tracker.wpLoginAlerted {
-		tracker.wpLoginTimes = pruneAndAppend(tracker.wpLoginTimes, cutoff, now)
+		tracker.wpLoginTimes = newestTimes(pruneAndAppend(tracker.wpLoginTimes, cutoff, now), accessLogWPLoginThreshold)
 
 		if len(tracker.wpLoginTimes) >= accessLogWPLoginThreshold {
 			tracker.wpLoginAlerted = true
@@ -243,7 +245,7 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 	}
 
 	if isXMLRPC && !tracker.xmlrpcAlerted {
-		tracker.xmlrpcTimes = pruneAndAppend(tracker.xmlrpcTimes, cutoff, now)
+		tracker.xmlrpcTimes = newestTimes(pruneAndAppend(tracker.xmlrpcTimes, cutoff, now), xmlrpcThreshold)
 
 		if len(tracker.xmlrpcTimes) >= xmlrpcThreshold {
 			tracker.xmlrpcAlerted = true
@@ -260,7 +262,7 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 	}
 
 	if isAdminPanel && !tracker.adminPanelAlerted {
-		tracker.adminPanelTimes = pruneAndAppend(tracker.adminPanelTimes, cutoff, now)
+		tracker.adminPanelTimes = newestTimes(pruneAndAppend(tracker.adminPanelTimes, cutoff, now), accessLogWPLoginThreshold)
 		if len(tracker.adminPanelTimes) >= accessLogWPLoginThreshold {
 			tracker.adminPanelAlerted = true
 			results = append(results, alert.Finding{
@@ -276,6 +278,35 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 	}
 
 	return results
+}
+
+// releaseAccessLogAlert undoes the alert claim of f, which the full alert
+// queue refused, so its client's next request raises it again. line is the
+// request that raised it. A tracker records nothing after its alert, so the
+// newest entry tells whether the claim is still f's.
+func releaseAccessLogAlert(f alert.Finding, line string) {
+	raw, _, _, _ := accessLogIPMethodPath(line)
+	peer, err := netip.ParseAddr(raw)
+	if err != nil {
+		return
+	}
+	v, ok := accessLogTrackers.Load(peer.Unmap().String())
+	if !ok {
+		return
+	}
+	tracker := v.(*accessLogTracker)
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	alerted, times := &tracker.wpLoginAlerted, tracker.wpLoginTimes
+	switch f.Check {
+	case "xmlrpc_abuse":
+		alerted, times = &tracker.xmlrpcAlerted, tracker.xmlrpcTimes
+	case "admin_panel_bruteforce":
+		alerted, times = &tracker.adminPanelAlerted, tracker.adminPanelTimes
+	}
+	if len(times) > 0 && times[len(times)-1].Equal(f.Timestamp) {
+		*alerted = false
+	}
 }
 
 func effectiveAccessLogXMLRPCThreshold(cfg *config.Config) int {
@@ -321,6 +352,11 @@ func pruneAndAppend(times []time.Time, cutoff, now time.Time) []time.Time {
 		}
 	}
 	return append(recent, now)
+}
+
+// newestTimes keeps the last limit entries.
+func newestTimes(times []time.Time, limit int) []time.Time {
+	return times[max(0, len(times)-limit):]
 }
 
 // StartAccessLogEviction starts a background goroutine that prunes expired

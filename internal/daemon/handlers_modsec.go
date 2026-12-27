@@ -421,11 +421,12 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 				label = "CSM rule"
 			}
 			results = append(results, alert.Finding{
-				Severity: alert.Critical,
-				Check:    check,
-				Message:  modsecEscalationMessage(label, ip, hits, win, outcome.singleHit),
-				Details:  f.Details,
-				SourceIP: ip,
+				Severity:  alert.Critical,
+				Check:     check,
+				Message:   modsecEscalationMessage(label, ip, hits, win, outcome.singleHit),
+				Details:   f.Details,
+				Timestamp: now,
+				SourceIP:  ip,
 				// modsec.ErrorLogClientIP: the server's own client field.
 				Attribution: admission.AttributionHTTPPeer,
 				Domain:      f.Domain,
@@ -554,6 +555,21 @@ func recordModSecEventWithRearm(ip string, now time.Time, rule int, conf modsecC
 		out.lowConfBurst = true
 	}
 	return out
+}
+
+// releaseModSecEscalation undoes the escalation claim of f, which the full
+// alert queue refused, so the address's next deny raises it again.
+func releaseModSecEscalation(f alert.Finding) {
+	v, ok := modsecBlockCount.Load(f.SourceIP)
+	if !ok {
+		return
+	}
+	ctr := v.(*modsecIPCounter)
+	ctr.mu.Lock()
+	defer ctr.mu.Unlock()
+	if ctr.lastEscalated.Equal(f.Timestamp) {
+		ctr.escalated, ctr.lastEscalated = false, time.Time{}
+	}
 }
 
 func modsecNoEscalateRules() (map[int]bool, error) {

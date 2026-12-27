@@ -725,6 +725,10 @@ func (w *LogWatcher) enqueueLineFinding(f alert.Finding, line string) bool {
 			releaseEximFrozenDedup(line)
 		case "email_rate_warning", "email_rate_critical":
 			releaseEmailRate(f)
+		case "modsec_block_escalation", "modsec_csm_block_escalation":
+			releaseModSecEscalation(f)
+		case "wp_login_bruteforce", "xmlrpc_abuse", "admin_panel_bruteforce":
+			releaseAccessLogAlert(f, line)
 		}
 	}
 	if f.Check == "email_php_relay_abuse" {
