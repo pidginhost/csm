@@ -302,3 +302,39 @@ func TestCMSPartialAdminQueryReportsEachNewIDOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestCMSContentOverflowKeepsAdminBaseline(t *testing.T) {
+	for _, tc := range cmsCheckFixtures() {
+		t.Run(tc.name, func(t *testing.T) {
+			withCMSConfigOS(t, tc.fs)
+			s := newCrontabTestStore(t)
+			content := make([]string, cmsScanRowLimit+1)
+			for i := range content {
+				content[i] = fmt.Sprintf("%d\t<script src=\"https://www.googletagmanager.com/gtag/js?id=G-XYZ\"></script>", i+1)
+			}
+			admins := []string{"1\tadmin\tadmin@example.test"}
+			mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+				for _, s := range []string{"username, email", "u.username, u.email", "u.uid, u.name, u.mail", "id_profile, email"} {
+					if strings.Contains(query, s) {
+						return admins, nil
+					}
+				}
+				return content, nil
+			})
+			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+			ctx, coverage := withIncompleteCheckCollector(context.Background())
+			tc.check(ctx, &config.Config{}, s)
+			if !coverage.contains("db_content_" + tc.name) {
+				t.Error("overflow lost its coverage gap")
+			}
+			admins = append(admins, "2\tnew\tnew@example.test")
+			got := tc.check(context.Background(), &config.Config{}, s)
+			if len(got) != 1 || got[0].Check != tc.name+"_admin_injection" {
+				t.Fatalf("new administrator after a content overflow: %+v, want one finding", got)
+			}
+			if again := tc.check(context.Background(), &config.Config{}, s); len(again) != 0 {
+				t.Fatalf("reported again: %+v", again)
+			}
+		})
+	}
+}

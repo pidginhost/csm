@@ -95,11 +95,12 @@ func scanOpenCartInstall(ctx context.Context, path string, store *state.Store) [
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
 
-	var findings []alert.Finding
+	// Record administrators before settings or content limits mark the
+	// installation incomplete and prevent baseline updates.
+	findings := scanOpenCartAdmins(store, account, creds)
 	findings = append(findings, scanOpenCartSettings(account, creds)...)
 	findings = append(findings, scanOpenCartContentTable(account, creds, "product_description", "description")...)
 	findings = append(findings, scanOpenCartContentTable(account, creds, "information_description", "description")...)
-	findings = append(findings, scanOpenCartAdmins(store, account, creds)...)
 	if owner, ok := installOwner(path); ok {
 		findings = stampTenantIDIfEmpty(findings, owner)
 	}

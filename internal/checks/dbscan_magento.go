@@ -234,12 +234,13 @@ func parseMagentoM2(ctx context.Context, path string) (magentoCreds, error) {
 // install. Helper exists so M1 and M2 dispatch through the same
 // post-creds code path.
 func scanMagentoAll(store *state.Store, account string, creds magentoCreds) []alert.Finding {
-	var findings []alert.Finding
+	// Record administrators before settings or content limits mark the
+	// installation incomplete and prevent baseline updates.
+	findings := scanMagentoAdmins(store, account, creds)
 	findings = append(findings, scanMagentoSettings(account, creds)...)
 	findings = append(findings, scanMagentoContent(account, creds, "catalog_product_entity_text", "value")...)
 	findings = append(findings, scanMagentoContent(account, creds, "cms_block", "content")...)
 	findings = append(findings, scanMagentoContent(account, creds, "cms_page", "content")...)
-	findings = append(findings, scanMagentoAdmins(store, account, creds)...)
 	return findings
 }
 

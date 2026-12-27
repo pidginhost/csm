@@ -831,6 +831,7 @@ Baselines for Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to th
 - Upgrading from account-wide baselines starts a fresh baseline for each installation on its first complete administrator query.
 - Administrator baselines and recorded IDs change only after a complete result. A successful empty administrator result also establishes a baseline.
 - New IDs in a partial result can still be reported against an existing baseline.
+- Each scan reads administrators first, so settings or content limits do not prevent a baseline or a new administrator finding.
 
 #### Accounts and copies that are skipped
 
@@ -871,7 +872,7 @@ Back-office employees are baselined on the first pass.
 
 An employee demoted and later promoted again is reported again.
 
-PrestaShop scans employees first, so settings or content limits do not prevent employee baselines or SuperAdmin alerts. When the employee query returns more rows than the limit, coverage stays incomplete and the recorded employee baseline and SuperAdmin set are left unchanged. Settings and content queries still run within their own row limits and the scan deadline.
+When the employee query returns more rows than the limit, coverage stays incomplete and the recorded employee baseline and SuperAdmin set are left unchanged. Settings and content queries still run within their own row limits and the scan deadline.
 
 #### Re-checking a CMS finding
 

@@ -114,10 +114,11 @@ func scanDrupalInstall(ctx context.Context, path string, store *state.Store) []a
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
 
-	var findings []alert.Finding
+	// Record administrators before settings or content limits mark the
+	// installation incomplete and prevent baseline updates.
+	findings := scanDrupalAdmins(store, account, creds)
 	findings = append(findings, scanDrupalConfig(account, creds)...)
 	findings = append(findings, scanDrupalContent(account, creds)...)
-	findings = append(findings, scanDrupalAdmins(store, account, creds)...)
 	if owner, ok := installOwner(path); ok {
 		findings = stampTenantIDIfEmpty(findings, owner)
 	}
