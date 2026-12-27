@@ -274,6 +274,8 @@ func TestSignAndSavePreservingAddsMissingIntegrityBlock(t *testing.T) {
 		"comments after it":  "hostname: example.com\n\n\n# last words\n\n",
 		"null block":         "integrity:\n\nhostname: example.com\n",
 		"empty inline block": "integrity: {}\nhostname: example.com\n",
+		"part of the block":  "integrity: {binary_hash: \"\"} # signed\nhostname: example.com\n",
+		"part, over lines":   "integrity: {\n  immutable: false, # note\n}\nhostname: example.com\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "csm.yaml")
