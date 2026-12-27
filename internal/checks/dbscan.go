@@ -949,7 +949,7 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	firstSeen := storeFirstSeen(creds.queryCtx, site)
 	var staged [][2]string
 	if batch != nil {
-		firstSeen = func(option, host string) bool {
+		firstSeen = func(option, host string, _ bool) bool {
 			staged = append(staged, [2]string{option, host})
 			return false
 		}

@@ -57,6 +57,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - An account's shell startup files can no longer replace the WP-CLI program that the WordPress plugin checks run.
 - CSM now reports a WordPress administrator added after its first scan of the site, whatever registration date the account carries.
 - A new or promoted administrator on a Joomla, Drupal, Magento, OpenCart or PrestaShop site is still reported if the scan that found it was interrupted.
+- A new external script in WordPress options is still reported if the scan that found it was interrupted.
 
 ### Changed
 

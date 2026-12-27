@@ -638,7 +638,7 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 
 #### External scripts in options
 
-An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan.
+An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan. If a scan is interrupted before it delivers its findings, the next scan reports its new hosts.
 
 CSM reads every option and published post that contains a script, in ID order. One site gets 30 seconds per scan for this. If rows remain unread after that, or one blog reaches 100 script findings in its options, the scan is reported as incomplete with the reason `incomplete_content`. The limit also applies when one option names many new hosts. CSM can report the remaining hosts on the next scan. After an upgrade, hosts in rows that earlier versions did not read are recorded without a warning.
 
