@@ -24,6 +24,11 @@
   {"list": "evil@drop.example, #, sam@h.example", "outside": true},
   {"list": "evil@drop.example, # \"it", "outside": true},
   {"list": "\"#sam\"@h.example, evil@drop.example", "outside": true},
+  {"list": "':fail: x', evil@drop.example", "outside": true},
+
+  {"list": "\":fail: go\" <evil@drop.example>, sam@h.example", "outside": true},
+  {"list": "sam@h.example, \":fail: x\"@drop.example, evil@drop.example", "outside": true},
+  {"list": "evil@drop.example, \":fail:, sam@h.example\"@h.example", "outside": true},
 
   {"list": "sam@h.example"},
   {"list": "sam@H.EXAMPLE"},
@@ -43,5 +48,13 @@
   {"list": ":blackhole:"},
   {"list": "\":fail: Gone, write to sales@drop.example\""},
   {"list": ":fail: Gone. Write to sales@drop.example"},
+  {"list": ":fail: We moved, please write to info@h.example"},
+  {"list": ":fail: We moved, please write to sales@drop.example"},
+  {"list": ":fail: We're (closed, write to sales@drop.example"},
+  {"list": ":defer: mailbox moved, ask sales@drop.example"},
+  {"list": ":blackhole:, evil@drop.example"},
+  {"list": "sam@h.example, :fail: closed, evil@drop.example"},
+  {"list": "\" :fail: x \", evil@drop.example"},
+  {"list": "\":defer: x, y\", evil@drop.example"},
   {"list": "\"|/usr/local/cpanel/bin/autorespond bob@h.example /home/bob/.autorespond\""}
 ]

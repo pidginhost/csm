@@ -376,35 +376,36 @@ func parseEximForwardList(content string) ([]filterRule, error) {
 		return nil, errAccountFileTooLarge
 	}
 	rule := filterRule{matchesAll: true}
-lines:
+	ended := false
 	for line := range strings.SplitSeq(content, "\n") {
-		line = strings.TrimLeft(line, eximSpace)
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		// Exim can join an open quote, comment or backslash with the next
-		// lines, so from here on no part of the list is certain.
-		whole := walkMailList(line, func(string) bool { return true })
-		if !whole && !strings.HasPrefix(line, ":fail:") && !strings.HasPrefix(line, ":defer:") {
-			rule.actions = append(rule.actions, filterAction{verb: "deliver", arg: line, unresolved: true})
-			break
-		}
-		for dest := range SplitValiasDests(line) {
+		before := len(rule.actions)
+		closed := walkMailList(line, func(item string) bool {
+			dest := unquoteValiasDest(item)
 			action := filterAction{verb: "deliver", arg: dest}
+			ended = isMailDirective(bareMailItem(item))
 			switch {
 			case isPipeDest(dest):
 				action.verb, action.unresolved = "pipe", IsPipeForwarder(dest)
 			case strings.HasPrefix(dest, ":include:"):
 				action.unresolved = true
-			case strings.HasPrefix(dest, ":blackhole:"):
+			case ended && strings.HasPrefix(dest, ":blackhole:"):
 				action.verb, action.arg = "save", "/dev/null"
-			case strings.HasPrefix(dest, ":fail:"), strings.HasPrefix(dest, ":defer:"):
-				// The rest is the message for the sender.
-				break lines
+			case ended:
+				return true
 			case strings.HasPrefix(dest, "/") && !strings.Contains(dest, "@"):
 				action.verb = "save"
 			}
 			rule.actions = append(rule.actions, action)
+			return true
+		})
+		if !closed {
+			// Exim can join an open quote, comment or backslash with the next
+			// lines, so from here on no part of the list is certain.
+			rule.actions = append(rule.actions[:before], filterAction{verb: "deliver", arg: strings.TrimLeft(line, eximSpace), unresolved: true})
+			break
+		}
+		if ended {
+			break
 		}
 	}
 	return []filterRule{rule}, nil

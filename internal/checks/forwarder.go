@@ -210,19 +210,31 @@ func ValiasAddresses(dest string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		walkMailList(dest, func(item string) bool {
 			// Look before escapes are gone: they can join a pipe into an address.
-			bare := strings.Trim(item, eximSpace)
-			if len(bare) > 1 && bare[0] == '"' && bare[len(bare)-1] == '"' {
-				bare = strings.Trim(bare[1:len(bare)-1], eximSpace)
-			}
-			return !mayBeAddress(bare) || yield(unquoteValiasDest(item))
+			return !mayBeAddress(bareMailItem(item)) || yield(unquoteValiasDest(item))
 		})
 	}
+}
+
+// bareMailItem strips the double quotes that Exim ignores around a whole item.
+func bareMailItem(item string) string {
+	item = strings.Trim(item, eximSpace)
+	if len(item) > 1 && item[0] == '"' && item[len(item)-1] == '"' {
+		item = strings.Trim(item[1:len(item)-1], eximSpace)
+	}
+	return item
+}
+
+// isMailDirective reports whether an item is one that ends the list for Exim.
+// All text after it is a message for the sender.
+func isMailDirective(bare string) bool {
+	return strings.HasPrefix(bare, ":fail:") || strings.HasPrefix(bare, ":defer:") || strings.HasPrefix(bare, ":blackhole:")
 }
 
 // walkMailList visits each item of an address list and reports whether the last
 // one is closed. Commas count for nothing after a backslash, in double quotes
 // and in comments, in which quotes mean nothing. Single quotes have no meaning.
-// An item that starts with "#" hides the rest of the line.
+// An item that starts with "#" hides the rest of the line, and a directive is
+// the last item.
 func walkMailList(list string, visit func(item string) bool) (closed bool) {
 	start, depth := 0, 0
 	quoted, escaped := false, false
@@ -245,10 +257,14 @@ func walkMailList(list string, visit func(item string) bool) (closed bool) {
 			if !visit(list[start:i]) {
 				return false
 			}
+			if isMailDirective(bareMailItem(list[start:i])) {
+				return true
+			}
 			start = i + 1
 		}
 	}
-	return visit(list[start:]) && !quoted && !escaped && depth == 0
+	last := list[start:]
+	return visit(last) && (!quoted && !escaped && depth == 0 || isMailDirective(bareMailItem(last)))
 }
 
 // Exim delivers a pipe that is also a valid address to that address, as in
@@ -264,8 +280,7 @@ func mayBeAddress(dest string) bool {
 	case dest[0] == '|':
 		return pipeReadAsAddress.MatchString(dest)
 	}
-	// The rest of these is a message for the sender.
-	return !strings.HasPrefix(dest, ":fail:") && !strings.HasPrefix(dest, ":defer:") && !strings.HasPrefix(dest, ":blackhole:")
+	return !isMailDirective(dest)
 }
 
 // isPipeDest also accepts a pipe that kept its quotes.
