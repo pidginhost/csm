@@ -1478,7 +1478,7 @@ func FuzzAutoPrependTarget(f *testing.F) {
 
 		trimmed := strings.Trim(strings.TrimSpace(target), `"'`)
 		lower := strings.ToLower(trimmed)
-		if lower == "" || lower == "none" || autoPrependTargetIsKnownPrelude(lower) {
+		if lower == "" || lower == "none" {
 			return
 		}
 		clean := strings.ToLower(filepath.Clean(trimmed))
@@ -1486,8 +1486,8 @@ func FuzzAutoPrependTarget(f *testing.F) {
 		insideControlledTree := strings.HasPrefix(clean, "/tmp/") ||
 			strings.HasPrefix(clean, "/dev/shm/") ||
 			strings.HasPrefix(clean, "/var/tmp/") ||
-			strings.HasPrefix(clean, "/home/") ||
-			(tree != "" && strings.HasPrefix(clean, tree+"/"))
+			!autoPrependTargetIsKnownPrelude(lower) && (strings.HasPrefix(clean, "/home/") ||
+				(tree != "" && strings.HasPrefix(clean, tree+"/")))
 		if insideControlledTree && !got {
 			t.Fatalf("normalized controlled target %q from %q was treated as safe", clean, target)
 		}

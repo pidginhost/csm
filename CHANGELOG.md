@@ -23,6 +23,16 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
 - Demoting a WordPress user now removes the role on every site of a network, and the command fails when it changed no role.
 - PHP cleaning now leaves a file for review, instead of reporting it cleaned, when it cannot tell whether the remaining code is safe.
+- CSM now finds malicious `.htaccess` redirects, crawler cloaks, headers, access grants and prepend settings however their lines are split.
+- CSM now reports and cleans `.htaccess` prepend settings that load a security plugin's file name from a temporary directory.
+- CSM now reads a `#` inside an `.htaccess` handler list as Apache does, so every file type mapped to PHP or CGI is reported.
+- CSM now reports `.htaccess` rewrite rules that run images or other files as PHP, and scans those files as PHP.
+- CSM now finds malicious `.htaccess` prepend settings and crawler cloaks in every spelling of the setting or header name that Apache accepts.
+- CSM now reads `.htaccess` line endings as Apache does when it looks for malicious directives.
+- CSM now pairs `.htaccess` rewrite conditions with the rule Apache applies them to, so more crawler cloaks are reported.
+- CSM now splits `.htaccess` rewrite rules into arguments as Apache does, so more redirects to spam domains are reported.
+- CSM now reports every kind of `.htaccess` redirect to a spam domain. Redirects between an account's own domains stay quiet.
+- CSM now reports injected tracking headers in `.htaccess` whichever way the header is added.
 
 ### Fixed
 
@@ -37,6 +47,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports when it cannot read the login sessions of a compromised WordPress site, instead of saying nothing.
 - After a crash or a full disk cuts an action log entry short, the next action stays readable in `csm actions`.
 - `csm db-clean --revoke-user` now counts every open session of the user, not only the first.
+- Cleaning an `.htaccess` file no longer leaves rewrite conditions or partial directives behind, which could break permalinks or the whole site.
 
 ## [4.24.0] - 2026-12-26
 

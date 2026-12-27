@@ -141,7 +141,10 @@ Automatic cleaning runs only when `auto_response.enabled` and `auto_response.cle
 - Automatic cleaning needs directives it can remove. A prepend directive that the cleaner leaves in place stays reported and does not enter the automatic response budget.
 - Oversized files stay unchanged and need manual inspection. A re-check cannot declare them clean.
 
-Manual removal of a malicious rewrite also removes its condition chain, so the conditions cannot affect the next rule.
+Automatic and manual cleaning remove whole directives, so the file stays valid:
+
+- A directive continued over several lines is removed with all its lines.
+- A malicious rewrite is removed with the conditions that belong to it, so they cannot affect the next rule.
 
 [.htaccess detection rules](#htaccess-detection-rules) lists what each detector reports and what it leaves alone.
 
@@ -1506,19 +1509,40 @@ PHP and phishing checks read `${'_POST'}` and `$GLOBALS['_POST']` as `$_POST`. T
 
 ### .htaccess detection rules
 
+Every detector reads a directive continued over several lines as one directive, as Apache does. Text that belongs to a continued comment is not a directive. A line with unusual line endings continues only where Apache continues it. Quotes around a directive name or an argument make no difference, and `%{HTTP:User-Agent}` counts as `%{HTTP_USER_AGENT}`.
+
 Prepend and append targets:
 
 - Every prepend or append target carried in a line is judged. That includes `SetEnv` values and `RewriteRule` environment flags, with variable names expanded by Apache.
 - Apache quoting and flag separators are not part of the target.
 - Harmless prepend settings and defensive rewrite patterns are not reported.
 
-Redirect checks read quoted rewrite patterns and distinguish punctuation in user information from the destination host.
+Redirect checks read rewrite patterns with quotes or escaped spaces and distinguish punctuation in user information from the destination host.
 
 Handler mappings:
 
 - CSM checks both `<Files ~ ...>` and `<FilesMatch>`. When the pattern cannot be narrowed to a fixed set of extensions, the content scan checks every file in scope. A pattern that names only PHP extensions, such as `\.php[57]$`, is not reported.
+- A `RewriteRule` that sets a PHP handler or type with its `H` or `T` flag counts as a handler mapping for the files its pattern matches. In upload and cache folders it is also cleaned automatically.
+- A `#` starts a comment only at the start of a line. After an extension list, Apache maps the words of a trailing remark too, so they are reported. When only such words make a CGI mapping suspicious, cleaning leaves the line in place.
 - A handler-abuse finding requires a complete extension argument in an active handler directive. There is one finding per directive.
 - Disabling CGI suppresses CGI handler mappings only when the active options keep CGI disabled. PHP mappings remain reportable.
+
+`htaccess_user_agent_cloak`:
+
+- A rewrite condition belongs to the next `RewriteRule`, also when other directives stand between them. A `<Files>`, `<FilesMatch>` or `<If>` section keeps its own conditions.
+- Cleaning removes the rule and its conditions. The directives between them stay.
+
+`htaccess_spam_redirect`:
+
+- It reports `RewriteRule`, `Redirect`, `RedirectMatch`, `RedirectPermanent` and `RedirectTemp` when they lead to a domain ending often abused for spam, such as `.xyz` or `.top`.
+- For all of them except `RewriteRule`, a redirect to a domain of the same account, or below one, is not reported.
+- The account's domains come from the cPanel domain map. A folder that root created and named after its domain, such as `/var/www/example.xyz`, counts too.
+- For any other redirect to such a domain that you want to keep, add a suppression rule for the check and path.
+
+`htaccess_header_injection`:
+
+- It reports a `Header` directive that sends a tracking header known from injection campaigns, such as `X-Affiliate-Id`. It covers `set`, `add`, `append`, `merge` and `setifempty`, with or without `always` or `onsuccess`.
+- Directives that only remove or edit such a header are not reported.
 
 `htaccess_security_disabled`:
 
@@ -1532,7 +1556,7 @@ Handler mappings:
 - Only active access grants count, including quoted and continued directives.
 - Cleaning preserves unrelated bytes. It removes an enclosing rewrite module block only when the offending switch is its entire body.
 
-A prepend of a security plugin's own file is not reported. For Really Simple Security the rule is strict:
+A prepend of a security plugin's own file is not reported, unless the file is in a temporary directory. For Really Simple Security the rule is strict:
 
 - The target must be the absolute path of `wp-content/advanced-headers.php` beside the `.htaccess`, with no dot segments.
 - A document root reached through a symbolic link counts as the same place.

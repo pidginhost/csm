@@ -319,3 +319,38 @@ func TestCheckHtaccessFileAutoPrependIgnoresSafeSubstringsInTarget(t *testing.T)
 		}
 	}
 }
+
+// A plugin installs its prelude inside the site, never in a scratch directory
+// or behind a stream wrapper. Its file name there is the attacker's choice.
+func TestKnownPreludeNameInScratchLocationIsSuspicious(t *testing.T) {
+	const site = "/home/alice/public_html/.htaccess"
+	for _, target := range []string{
+		"/tmp/wordfence-waf.php",
+		"/dev/shm/sucuri-x.php",
+		"/var/tmp/malcare-waf.php",
+		`"/home/alice/../../tmp/wordfence-waf.php"`,
+		"//tmp/wordfence-waf.php",
+		"../../../tmp/wordfence-waf.php",
+		"file:///tmp/wordfence-waf.php",
+		"php://filter/resource=/home/alice/x/wordfence-waf.php",
+	} {
+		if !autoPrependTargetSuspicious(target, site) {
+			t.Errorf("%s is not suspicious", target)
+		}
+		findings, ranges := auditHtaccessPatterns(site, []byte("php_value auto_prepend_file "+target+"\n"))
+		if countByCheck(findings, "htaccess_auto_prepend") != 1 || len(ranges) != 1 {
+			t.Errorf("%s: findings = %+v ranges = %v, want one removable prelude", target, findings, ranges)
+		}
+	}
+	for _, target := range []string{
+		"wordfence-waf.php",
+		"../wordfence-waf.php",
+		"/home/alice/public_html/wordfence-waf.php",
+		"/home/alice/public_html/tmp/malcare-waf.php",
+		"/home/alice/public_html/sucuri-prelude.php",
+	} {
+		if autoPrependTargetSuspicious(target, site) {
+			t.Errorf("%s is suspicious", target)
+		}
+	}
+}

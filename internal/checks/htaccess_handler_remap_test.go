@@ -443,3 +443,94 @@ func TestParsePHPHandlerDirectivesHonorsCRLFContinuation(t *testing.T) {
 		t.Fatalf("CRLF continuation-mapped .jpg not in overlay; exts=%v", overlay.exts)
 	}
 }
+
+// Apache starts a comment only at the start of a line. In a list of
+// extensions a later # is one more name, and the names after it are mapped.
+func TestHashInsideHandlerListHidesNothing(t *testing.T) {
+	for _, body := range []string{
+		"AddHandler application/x-httpd-php .php # .jpg\n",
+		"AddHandler application/x-httpd-php #a .jpg\n",
+		"AddType application/x-httpd-php .php #jpg jpg\n",
+	} {
+		if !hasInjectionFinding(htaccessFindingsFor(t, body)) {
+			t.Errorf("%q is not reported", body)
+		}
+		if !parsePHPHandlerDirectives([]byte(body)).executes("x.jpg") {
+			t.Errorf("%q: x.jpg is not treated as PHP", body)
+		}
+	}
+	for _, body := range []string{
+		"# AddHandler application/x-httpd-php .jpg\n",
+		"AddHandler application/x-httpd-php .php #\n",
+		"<Files a.php>\nSetHandler application/x-httpd-php # php only\n</Files>\n",
+	} {
+		if hasInjectionFinding(htaccessFindingsFor(t, body)) {
+			t.Errorf("%q is reported", body)
+		}
+		if parsePHPHandlerDirectives([]byte(body)).executes("x.jpg") {
+			t.Errorf("%q: x.jpg is treated as PHP", body)
+		}
+	}
+	// Apache refuses a remark here. A server that accepts it applies the
+	// handler to the whole directory.
+	if !parsePHPHandlerDirectives([]byte("SetHandler application/x-httpd-php # all\n")).scanAll {
+		t.Error("a remark after SetHandler narrows the handler")
+	}
+}
+
+// The H= and T= flags of a RewriteRule set the handler or type of the files
+// its pattern matches, like SetHandler and ForceType inside a FilesMatch.
+func TestRewriteRuleFlagsMapFilesToPHP(t *testing.T) {
+	for _, tc := range []struct {
+		body, runs, rests string
+	}{
+		{`RewriteRule \.jpg$ - [H=application/x-httpd-php]`, "x.jpg", "x.png"},
+		{`RewriteRule "^(.+\.jpg)$" "-" "[L,T=application/x-httpd-php]"`, "x.jpg", "x.png"},
+		{`RewriteRule ^up/.*\.(jpg|gif)$ - [NC,Handler=php8-script] trailing`, "x.gif", "x.png"},
+		{"RewriteRule \\.jpg$ - \\\n[type=application/x-httpd-php]", "x.jpg", "x.png"},
+		{`RewriteRule \.jpg$ - [L, H=proxy:unix:/run/a.sock|fcgi://localhost]`, "x.jpg", "x.png"},
+		{`RewriteRule ^(.*\.jpg)$ $1 [H=application/x-httpd-php]`, "x.jpg", "x.png"},
+		{`RewriteRule .* - [H=application/x-httpd-php]`, "logo", ""},
+		{`RewriteRule !\.php$ - [H=application/x-httpd-php]`, "x.jpg", ""},
+		{`RewriteRule \.ph\S$ - [H=application/x-httpd-php]`, "x.phx", ""},
+		{`RewriteRule ^x\.jpg$ - [H=application/x-httpd-%{ENV:p}]`, "x.jpg", "x.png"},
+	} {
+		if !hasInjectionFinding(htaccessFindingsFor(t, "RewriteEngine On\n"+tc.body+"\n")) {
+			t.Errorf("%s is not reported", tc.body)
+		}
+		overlay := parsePHPHandlerDirectives([]byte(tc.body + "\n"))
+		if !overlay.executes(tc.runs) || tc.rests != "" && overlay.executes(tc.rests) {
+			t.Errorf("%s: overlay = %+v, want %s and not %q", tc.body, overlay, tc.runs, tc.rests)
+		}
+	}
+	for _, body := range []string{
+		`RewriteRule \.php$ - [H=application/x-httpd-php]`,
+		`RewriteRule ^(.+\.php)$ - [H=proxy:unix:/run/a.sock|fcgi://localhost,L]`,
+		`RewriteRule ^(a\.php|b\.php)$ - [H=application/x-httpd-php]`,
+		`RewriteRule ^(.*)$ index.php?q=$1 [H=application/x-httpd-php,L]`,
+		`RewriteRule ^(.+\.php)s$ $1 [T=application/x-httpd-php-source]`,
+		`RewriteRule \.css\.gz$ - [T=text/css,E=no-gzip:1]`,
+		`RewriteRule ^(.+)\.jpg$ $1.webp [T=image/webp,L]`,
+		`RewriteRule ^(.+)\.(png|gif)$ $1.$2 [T=image/$2]`,
+		`RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]`,
+		`RewriteRule ^php$ /h=php [L]`,
+		`# RewriteRule \.jpg$ - [H=application/x-httpd-php]`,
+	} {
+		if hasInjectionFinding(htaccessFindingsFor(t, body+"\n")) {
+			t.Errorf("%s is reported", body)
+		}
+		if overlay := parsePHPHandlerDirectives([]byte(body + "\n")); overlay.executes("x.jpg") {
+			t.Errorf("%s: overlay = %+v, want no extra files", body, overlay)
+		}
+	}
+}
+
+func TestRewriteRuleHandlerInUploadsIsCleaned(t *testing.T) {
+	const path = "/home/alice/public_html/uploads/.htaccess"
+	const keep = "RewriteEngine On\nRewriteRule \\.gz$ - [T=text/css]\n"
+	body := keep + "RewriteCond %{REQUEST_FILENAME} -f\nRewriteRule \\.jpg$ - [H=application/x-httpd-php]\n"
+	cleaned, _, err := cleanHtaccessContent(path, []byte(body), nil)
+	if err != nil || string(cleaned) != keep {
+		t.Errorf("cleaned = %q, %v, want %q", cleaned, err, keep)
+	}
+}
