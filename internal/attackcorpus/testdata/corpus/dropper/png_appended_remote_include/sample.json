@@ -3,7 +3,7 @@
   "category": "dropper",
   "kind": "malicious",
   "source": "fixture",
-  "description": "A valid PNG in a plugin asset directory with a PHP loader appended that fetches and includes remote code. Left in place on every path: php_in_image_realtime is not an inline quarantine check and yara_match_scheduled is on neither scan quarantine list.",
+  "description": "A valid PNG in a plugin asset directory with a PHP loader appended that fetches and includes remote code. Left in place on every path: php_in_image_realtime is not an inline quarantine check and a YARA match moves only webshell or dropper files that are high-entropy and 512 bytes or more.",
   "provenance": "internal/daemon/image_payload_linux_test.go TestCheckImagePayloadFlagsPHPAppendedToAValidPNG",
   "files": [
     {

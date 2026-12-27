@@ -22,6 +22,7 @@ type Scanner struct {
 	ruleCount     int
 	disabled      []string
 	disabledCount int
+	shipped       map[string]bool
 }
 
 // NewScanner creates a YARA-X scanner by compiling all .yar/.yara files
@@ -84,14 +85,19 @@ func (s *Scanner) Reload() error {
 		return fmt.Errorf("no YARA rules compiled from %s", s.rulesDir)
 	}
 
+	shipped := ShippedRuleNames(sources)
 	s.mu.Lock()
 	s.rules = rules
 	s.ruleCount = rules.Count()
 	s.disabledCount = disabledCount
+	s.shipped = shipped
 	InvalidateCaches()
 	s.mu.Unlock()
 
 	fmt.Fprintf(os.Stderr, "yara: compiled %d rules from %d file(s) in %s\n", s.ruleCount, len(sources), s.rulesDir)
+	if note := ShippedRulesNote(shipped); note != "" {
+		fmt.Fprintf(os.Stderr, "yara: %s\n", note)
+	}
 	return nil
 }
 
@@ -218,13 +224,15 @@ func scanRules(scanner *yara_x.Scanner, data []byte) ([]Match, error) {
 // author wrote as a string. Non-string metadata (int / float / bool /
 // bytes) is dropped — wiring only strings is a deliberate policy, not a
 // fidelity claim. Consumers (e.g. emailav) own their own defaults for
-// missing keys.
+// missing keys. Shipped says the rule came from the rule file this build was
+// released with; metadata cannot say so, because any rule file can copy it.
 type Match struct {
 	RuleName string
 	Meta     map[string]string
 	// Part names the piece of a PHP archive that matched, and is empty when
 	// the file was scanned as a whole.
-	Part string
+	Part    string
+	Shipped bool
 }
 
 // ScanBytes scans raw bytes against compiled YARA rules. A scan engine error
@@ -240,7 +248,7 @@ func (s *Scanner) ScanBytes(data []byte) []Match {
 // that could not complete.
 func (s *Scanner) ScanBytesChecked(data []byte) ([]Match, error) {
 	s.mu.RLock()
-	rules := s.rules
+	rules, shipped := s.rules, s.shipped
 	s.mu.RUnlock()
 
 	if rules == nil {
@@ -251,18 +259,27 @@ func (s *Scanner) ScanBytesChecked(data []byte) ([]Match, error) {
 	// a payload should reach it (the archive skip) is decided at the daemon
 	// boundary in ScanBytesChecked, which knows the file name; the worker
 	// process behind the IPC backend only ever sees bytes.
-	return (&Rules{rules: rules}).Scan(data)
+	matches, err := (&Rules{rules: rules}).Scan(data)
+	return markShipped(matches, shipped), err
+}
+
+func markShipped(matches []Match, shipped map[string]bool) []Match {
+	for i := range matches {
+		matches[i].Shipped = shipped[matches[i].RuleName]
+	}
+	return matches
 }
 
 // ScanPharChecked is ScanBytesChecked for a PHP archive.
 func (s *Scanner) ScanPharChecked(data []byte, whole bool) ([]Match, error) {
 	s.mu.RLock()
-	rules := s.rules
+	rules, shipped := s.rules, s.shipped
 	s.mu.RUnlock()
 	if rules == nil {
 		return nil, nil
 	}
-	return (&Rules{rules: rules}).ScanPharChecked(data, whole)
+	matches, err := (&Rules{rules: rules}).ScanPharChecked(data, whole)
+	return markShipped(matches, shipped), err
 }
 
 // extractStringMeta projects YARA-X metadata entries whose Value() is a

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	csm "github.com/pidginhost/csm"
 )
 
 // ErrNoEngine is returned by the compile and load entry points of a build
@@ -13,10 +15,38 @@ import (
 var ErrNoEngine = errors.New("yara: YARA-X is not compiled into this build")
 
 // Source is the text of one rule file, ready to compile. Name is the file's
-// base name, so compile errors say which file is broken.
+// base name, so compile errors say which file is broken. Shipped says the file
+// on disk is byte for byte the rule file this build was released with.
 type Source struct {
-	Name string
-	Text []byte
+	Name    string
+	Text    []byte
+	Shipped bool
+}
+
+// ShippedRuleNames returns the rules left in the shipped sources. All sources
+// compile into one namespace that refuses a second rule of the same name, so
+// within one rule set the name identifies the file it came from.
+func ShippedRuleNames(sources []Source) map[string]bool {
+	names := make(map[string]bool)
+	for _, src := range sources {
+		if !src.Shipped {
+			continue
+		}
+		for _, name := range RuleNames(src.Text) {
+			names[name] = true
+		}
+	}
+	return names
+}
+
+// ShippedRulesNote says why no match can act on a file, or "" when the
+// shipped rules are loaded. Without it an edited or outdated rule file would
+// turn the automatic response off with no trace.
+func ShippedRulesNote(shipped map[string]bool) string {
+	if len(shipped) > 0 {
+		return ""
+	}
+	return "no rule file matches the one this build ships: YARA matches are reported, files are not quarantined for them"
 }
 
 // ReadSources reads the .yar and .yara files in rulesDir in name order, with
@@ -65,7 +95,7 @@ func ReadSources(rulesDir string, disabled []string) ([]Source, int, error) {
 		// does not mean editing rule files on a production host.
 		filtered, removed := stripRules(data, names)
 		disabledCount += removed
-		sources = append(sources, Source{Name: name, Text: filtered})
+		sources = append(sources, Source{Name: name, Text: filtered, Shipped: string(data) == csm.ShippedYARARules})
 	}
 	return sources, disabledCount, nil
 }

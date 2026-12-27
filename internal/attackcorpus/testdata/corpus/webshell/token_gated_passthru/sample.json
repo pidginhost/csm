@@ -3,7 +3,7 @@
   "category": "webshell",
   "kind": "malicious",
   "source": "fixture",
-  "description": "A 404.php shell running a plain or base64 request command through passthru behind a hardcoded token. Scans leave it in place: yara_match_scheduled is on neither scan quarantine list.",
+  "description": "A 404.php shell running a plain or base64 request command through passthru behind a hardcoded token. Scans leave it in place: a YARA match moves only webshell or dropper files that are high-entropy and 512 bytes or more.",
   "provenance": "internal/signatures/fp_request_exec_test.go TestWebshellAuthTokenGateDetectsPxShell",
   "files": [
     {

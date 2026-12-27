@@ -33,8 +33,9 @@ func RealtimePHPEscalationCandidates(cfg *config.Config, findings []alert.Findin
 	}
 	seen := make(map[string]bool)
 	for _, f := range findings {
+		// Most Critical YARA matches are for review and cover nothing.
 		if f.FilePath != "" && (f.AutoFileResponseEvaluated ||
-			(autoQuarantineChecks[f.Check] && f.Severity == alert.Critical)) {
+			(autoQuarantineChecks[f.Check] && !yaraMatchChecks[f.Check] && f.Severity == alert.Critical)) {
 			seen[filepath.Clean(f.FilePath)] = true
 		}
 	}

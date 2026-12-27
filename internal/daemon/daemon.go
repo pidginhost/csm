@@ -1956,13 +1956,17 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Suppressed checks do not promise a response, but an already evaluated
 	// response must survive suppression and deduplication of its finding.
 	escalationSources := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, auditSources, suppressions)...)
-	for _, f := range auditSources {
-		if f.AutoFileResponseEvaluated {
-			escalationSources = append(escalationSources, f)
+	queueEscalations := func(responses []alert.Finding) {
+		for _, batch := range [][]alert.Finding{auditSources, responses} {
+			for _, f := range batch {
+				if f.AutoFileResponseEvaluated {
+					escalationSources = append(escalationSources, f)
+				}
+			}
 		}
+		candidates := checks.RealtimePHPEscalationCandidates(cfg, escalationSources)
+		d.queuePHPEscalations(filterUnsuppressedFindings(d.store, d.store.FilterNew(candidates), suppressions))
 	}
-	escalationCandidates := checks.RealtimePHPEscalationCandidates(cfg, escalationSources)
-	d.queuePHPEscalations(filterUnsuppressedFindings(d.store, d.store.FilterNew(escalationCandidates), suppressions))
 
 	// Auto-block and permission fix run on ALL findings (not just new ones).
 	// These must execute BEFORE FilterNew because repeat offender IPs and
@@ -2024,6 +2028,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	responseFindings = append(responseFindings, drainMailboxCapNotices()...)
 
 	if len(responseFindings) == 0 {
+		queueEscalations(nil)
 		// A scan applies its own blocks and hands them over as findings,
 		// which the repeat filter may have judged seen.
 		d.observeBlocks(findings)
@@ -2049,6 +2054,9 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	killActions := checks.AutoKillProcesses(d.scanContext(), cfg, newFindings)
 	queueCompanionSweeps(newFindings)
 	quarantineActions := checks.AutoQuarantineFiles(cfg, newFindings)
+	// A YARA match deferred to the batch may just have cleaned the file.
+	// Only an actual response evaluation covers a PHP candidate.
+	queueEscalations(newFindings)
 	// Database response also reports WordPress session addresses without
 	// blocking them. Suppressions stop SQL writes and session revocation,
 	// but not that report.

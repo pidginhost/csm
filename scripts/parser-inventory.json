@@ -347,6 +347,7 @@
     "internal/config.splitKey": "internal/integrity.FuzzReadSignedConfig",
     "internal/config.stripRemovedKeys": "internal/integrity.FuzzReadSignedConfig",
     "internal/config.yamlValueNode": "internal/config.FuzzYAMLEdit",
+    "internal/contenttype.ParsePHARMetadata": "internal/contenttype.FuzzPHARMetadata",
     "internal/corpusgate.extract": "internal/corpusgate.FuzzCorpusArchive",
     "internal/crawlid.DecodeKey": "internal/crawlid.FuzzKeysForRoundTrip",
     "internal/crawlid.ParseTarget": "internal/crawlid.FuzzKeysForRoundTrip",

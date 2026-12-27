@@ -136,7 +136,7 @@ func checkAccountYARA(ctx context.Context, cfg *config.Config, _ *state.Store) [
 				if isImage != imagesPass {
 					continue
 				}
-				matches := scanAccountYARAFile(backend, gaps, pinned, path, maxBytes)
+				matches := scanAccountYARAFile(ctx, backend, gaps, pinned, path, maxBytes)
 				findings = append(findings, matches...)
 				publishAccountScanFindings(ctx, matches)
 			}
@@ -246,7 +246,7 @@ func openAccountYARAHome(home string) (*safepath.Dir, error) {
 
 // scanAccountYARAFile sends one regular file through the backend. The size
 // check comes first so a large media file or dump is never read at all.
-func scanAccountYARAFile(backend yara.Backend, gaps *yaraGapCollector, dir *safepath.Dir, path string, maxBytes int64) []alert.Finding {
+func scanAccountYARAFile(ctx context.Context, backend yara.Backend, gaps *yaraGapCollector, dir *safepath.Dir, path string, maxBytes int64) []alert.Finding {
 	file, err := dir.OpenFile(filepath.Base(path), os.O_RDONLY, 0)
 	if err != nil {
 		gaps.record(path, "read_error")
@@ -286,7 +286,7 @@ func scanAccountYARAFile(backend yara.Backend, gaps *yaraGapCollector, dir *safe
 	contentSHA256 := fmt.Sprintf("%x", sha256.Sum256(data))
 	findings := make([]alert.Finding, 0, len(matches))
 	for _, match := range matches {
-		findings = append(findings, alert.Finding{
+		f := alert.Finding{
 			Severity:      yaraMatchSeverity(match.Meta["severity"]),
 			Check:         "yara_match_scheduled",
 			Message:       fmt.Sprintf("YARA rule match [%s]: %s", match.RuleName, path),
@@ -294,7 +294,12 @@ func scanAccountYARAFile(backend yara.Backend, gaps *yaraGapCollector, dir *safe
 			FilePath:      path,
 			ContentSHA256: contentSHA256,
 			DetectLogic:   ContentDetectionVersion(),
-		})
+
+			ScanFileIdentity:  accountContentIdentity(ctx, info, contentSHA256),
+			RuleMayQuarantine: yaraRuleMayAct(match),
+		}
+		BindYARAResponse(&f, info, data)
+		findings = append(findings, f)
 	}
 	return findings
 }

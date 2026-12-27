@@ -136,9 +136,17 @@ type Finding struct {
 	// ScanQuarantineRefusal is local to the account scan. Its report can
 	// include another owner's site or one that moved and came back.
 	ScanQuarantineRefusal string `json:"-"`
-	// ScanFileIdentity is the file and content an account scan judged, without
-	// times. Quarantine outside the fix roots compares it.
+	// ScanFileIdentity is the file and content a scan judged, without times.
+	// Quarantine outside the fix roots and for a YARA match compares it.
 	ScanFileIdentity string `json:"-"`
+	// A partial YARA read also binds the bytes the rule actually saw.
+	// Keep only their fingerprint while the finding waits for the batch.
+	YARAWindowSize   int    `json:"-"`
+	YARAWindowSHA256 string `json:"-"`
+	// RuleMayQuarantine says the YARA rule behind this finding may act on the
+	// file by itself. It is local to the scan that saw the rule: a stored or
+	// replayed finding can name a rule that has changed since.
+	RuleMayQuarantine bool `json:"-"`
 	// LogReplayAt dates a line read after restart. Queued responses must
 	// check its age again even after the readers have gone live.
 	LogReplayAt time.Time `json:"-"`

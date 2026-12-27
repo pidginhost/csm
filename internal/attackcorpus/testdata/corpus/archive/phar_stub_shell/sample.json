@@ -3,7 +3,7 @@
   "category": "archive",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "A phar in uploads whose stub runs a posted command, which a PHP-FPM handler that maps .phar executes. Realtime does not admit .phar; the scans catch it with YARA and leave it in place because yara_match_scheduled is on neither scan quarantine list.",
+  "description": "A phar in uploads whose stub runs a posted command, which a PHP-FPM handler that maps .phar executes. Realtime does not admit .phar; the scans catch it with YARA and leave it in place because a YARA match moves only webshell or dropper files that are high-entropy and 512 bytes or more.",
   "provenance": "written for the corpus",
   "files": [
     {

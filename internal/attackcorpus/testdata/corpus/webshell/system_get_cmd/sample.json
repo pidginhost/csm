@@ -3,7 +3,7 @@
   "category": "webshell",
   "kind": "malicious",
   "source": "fixture",
-  "description": "A one-line command shell passing a GET parameter to system, in a Joomla tmp directory. Scans leave it in place: yara_match_scheduled is on neither scan quarantine list and suspicious_php_content is only High.",
+  "description": "A one-line command shell passing a GET parameter to system, in a Joomla tmp directory. Scans leave it in place: a YARA match moves only webshell or dropper files that are high-entropy and 512 bytes or more and suspicious_php_content is only High.",
   "provenance": "content from internal/daemon/image_payload_linux_test.go TestCheckImagePayloadFlagsPHPWearingAnImageName, planted as .php",
   "files": [
     {

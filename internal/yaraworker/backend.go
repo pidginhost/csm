@@ -71,6 +71,10 @@ type Backend struct {
 	// loadedStrikes follows the rules actually loaded by launch, even when
 	// a reload lands during admission. Only the supervisor's lock protects it.
 	loadedStrikes *workerproc.Strikes
+	// loadedShipped names the shipped rules of the set launch loaded, under
+	// the same lock. The worker is never asked: it sees one merged rule set,
+	// and an older or newer worker must not change which match may act.
+	loadedShipped map[string]bool
 
 	scanErrs scanErrLog
 }
@@ -80,6 +84,8 @@ type compiledRules struct {
 	file  *os.File
 	count int
 	gen   uint64
+	// shipped names the rules that came from this build's own rule file.
+	shipped map[string]bool
 }
 
 // NewBackend validates cfg. It compiles nothing and starts no worker.
@@ -166,6 +172,7 @@ func (b *Backend) ReloadContext(ctx context.Context) error {
 		return b.failReload(err)
 	}
 
+	shipped := yara.ShippedRuleNames(sources)
 	b.mu.Lock()
 	if b.stopped || ctx.Err() != nil {
 		b.mu.Unlock()
@@ -176,7 +183,7 @@ func (b *Backend) ReloadContext(ctx context.Context) error {
 		return workerproc.ErrStopped
 	}
 	old := b.rules
-	b.rules = &compiledRules{file: f, count: count, gen: b.gen.Add(1)}
+	b.rules = &compiledRules{file: f, count: count, gen: b.gen.Add(1), shipped: shipped}
 	b.compileErr = ""
 	// The new rules get a new chance at content that failed the old ones.
 	b.strikes.Store(workerproc.NewStrikes())
@@ -186,6 +193,9 @@ func (b *Backend) ReloadContext(ctx context.Context) error {
 	b.mu.Unlock()
 	if old != nil {
 		_ = old.file.Close()
+	}
+	if note := yara.ShippedRulesNote(shipped); note != "" {
+		b.logf("yara: %s", note)
 	}
 	if b.cfg.WarmAfterReload && count > 0 {
 		// A failed warm-up is reported through OnFailure like any request.
@@ -369,6 +379,7 @@ func (b *Backend) launch(ctx context.Context) (workerproc.Process, error) {
 		return nil, err
 	}
 	b.loadedStrikes = strikes
+	b.loadedShipped = rules.shipped
 	return &rulesProcess{Process: p, gen: rules.gen, current: &b.gen}, nil
 }
 
@@ -573,18 +584,18 @@ func (b *Backend) scan(f *os.File, size int, how yaraipc.ScanFDArgs) ([]yara.Mat
 	if err != nil {
 		return nil, err
 	}
-	var matches []yaraipc.Match
+	var matches []yara.Match
 	_, _, err = b.proc.CallGuarded(b.ctx, workerproc.Frame{Op: yaraipc.OpScanFD, Payload: payload}, []*os.File{f},
 		func(reply workerproc.Frame, _ []*os.File) (bool, error) {
 			m, decodeErr := yaraipc.DecodeScanReply(reply.Payload)
-			matches = m
+			matches = toYaraMatches(m, b.loadedShipped)
 			return false, decodeErr
 		}, before, after)
 	if err != nil {
 		b.logScanErr(err)
 		return nil, err
 	}
-	return toYaraMatches(matches), nil
+	return matches, nil
 }
 
 func contentKey(f *os.File, size int) (string, error) {
@@ -681,13 +692,13 @@ func (b *Backend) logf(format string, args ...any) {
 	}
 }
 
-func toYaraMatches(in []yaraipc.Match) []yara.Match {
+func toYaraMatches(in []yaraipc.Match, shipped map[string]bool) []yara.Match {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make([]yara.Match, len(in))
 	for i := range in {
-		out[i] = yara.Match{RuleName: in[i].RuleName, Meta: in[i].Meta, Part: in[i].Part}
+		out[i] = yara.Match{RuleName: in[i].RuleName, Meta: in[i].Meta, Part: in[i].Part, Shipped: shipped[in[i].RuleName]}
 	}
 	return out
 }

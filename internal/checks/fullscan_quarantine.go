@@ -9,7 +9,8 @@ import (
 )
 
 // eligibleFullScanChecks is the set of check types that map to a pure file
-// quarantine (fixQuarantine) in ApplyFix. These are the only checks eligible
+// quarantine (fixQuarantine) in ApplyFix, and the YARA match, which must also
+// pass the bar of the automatic response. These are the only checks eligible
 // for full-scan --quarantine remediation.
 //
 // Explicitly excluded:
@@ -27,6 +28,7 @@ var eligibleFullScanChecks = map[string]bool{
 	"new_php_in_upgrade":     true,
 	"phishing_page":          true,
 	"phishing_directory":     true,
+	"yara_match_scheduled":   true,
 }
 
 const changedSinceScan = "The file changed after detection. Check the file, then scan again"
@@ -50,6 +52,9 @@ var errChangedSinceScan = fmt.Errorf("%s", changedSinceScan)
 // With s it can also clean a file in a found site, or move it out.
 func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 	if !eligibleFullScanChecks[f.Check] || f.FilePath == "" || f.Severity != alert.Critical {
+		return RemediationResult{}, false
+	}
+	if yaraMatchChecks[f.Check] && !f.RuleMayQuarantine {
 		return RemediationResult{}, false
 	}
 	info, err := osFS.Lstat(f.FilePath)
@@ -80,8 +85,23 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	if cleanedSinceScan(f, f.FilePath, info, content) {
 		return RemediationResult{}, false
 	}
+	if yaraMatchChecks[f.Check] {
+		// Too large to compare with what the scan judged.
+		if scanned == "" {
+			return RemediationResult{}, false
+		}
+		if !yaraScannedContent(f, content, scanned) {
+			return RemediationResult{Refused: true, Error: changedSinceScan}, true
+		}
+		if !realtimeMatchAt(f, f.FilePath, content, info) {
+			return RemediationResult{}, false
+		}
+	}
 	// The package lookup may take time. Verify the file after it returns.
 	shouldClean := ShouldCleanInsteadOfQuarantine(f.FilePath)
+	if yaraMatchChecks[f.Check] && !yaraCurrentTarget(f, info) {
+		return RemediationResult{Refused: true, Error: changedSinceScan}, true
+	}
 	// Only a file outside the fix roots has a site here.
 	if site != nil && f.ScanFileIdentity != "" {
 		// Refresh the times for the recovery record. Compare the digest on
@@ -97,6 +117,14 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 			return RemediationResult{Refused: true, Error: changedSinceScan}, true
 		}
 	}
+	outsideSite := pin == nil
+	if outsideSite {
+		pin, err = pinYARAResponse(nil, f, shouldClean)
+		if err != nil {
+			return fixError(err), true
+		}
+		defer pin.close()
+	}
 	var clean CleanResult
 	if shouldClean {
 		clean = cleanInfectedFileAt(f.FilePath, info, site, pin, scanned)
@@ -107,7 +135,7 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 			return RemediationResult{
 				Success:           true,
 				Action:            fmt.Sprintf("cleaned %s in place", f.FilePath),
-				Description:       fmt.Sprintf("Removed: %s (backup: %s)", strings.Join(clean.Removals, "; "), clean.BackupPath),
+				Description:       fmt.Sprintf("Removed: %s (backup: %s)", strings.Join(clean.Removals, "; "), clean.BackupPath) + clean.warning,
 				RemediationStatus: "cleaned",
 			}, true
 		case site != nil && clean.Refused && clean.BackupPath == "":
@@ -126,7 +154,7 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	// Keep the manual boundary checks, but never substitute an alias or
 	// a fresh identity for the file judged above.
 	path := f.FilePath
-	if pin == nil {
+	if outsideSite {
 		resolved, _, resolveErr := resolveExistingFixPath(path, roots)
 		if resolveErr != nil {
 			return RemediationResult{Error: resolveErr.Error()}, true

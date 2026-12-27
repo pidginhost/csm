@@ -3,7 +3,7 @@
   "category": "persistence",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "A .user.ini that prepends a .jpg in uploads to every PHP request. Only the YARA .htaccess prepend rule, which matches the directive text, catches it: the PHP configuration checks look only at disable_functions, allow_url_include and open_basedir. Left in place: realtime never moves on a YARA match and yara_match_scheduled is on neither scan quarantine list.",
+  "description": "A .user.ini that prepends a .jpg in uploads to every PHP request. Only the YARA .htaccess prepend rule, which matches the directive text, catches it: the PHP configuration checks look only at disable_functions, allow_url_include and open_basedir. Left in place: a YARA match moves only webshell or dropper files that are high-entropy and 512 bytes or more.",
   "provenance": "written for the corpus",
   "files": [
     {

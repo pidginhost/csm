@@ -1835,7 +1835,8 @@ Realtime YARA scans hand the worker a sealed memory-backed copy of the captured 
 | Snapshot | Fingerprint on the finding |
 |----------|----------------------------|
 | The whole file | The snapshot's fingerprint |
-| A partial read | CSM reopens the path to fingerprint the whole file when preparing the finding |
+| A partial read | CSM reads the rest from the open file to fingerprint all of it, without reopening the path |
+| A partial read of a file that changed during the scan | None |
 | An unreadable file, or a file above the fingerprint limit | None |
 
 Re-check compares whole-file fingerprints, so an unchanged file can clear when YARA stops matching it. Content outside the read window remains subject to the scheduled scan limits.
