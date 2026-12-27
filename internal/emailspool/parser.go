@@ -157,6 +157,12 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	limited := &io.LimitedReader{R: r, N: MaxSpoolFileBytes + 1}
 	sc := bufio.NewScanner(limited)
 	sc.Buffer(make([]byte, 0, 8192), MaxSpoolHeaderBytes)
+	lineBytes := 0 // of the current line in the file, its line ending included
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		n, line, err := bufio.ScanLines(data, atEOF)
+		lineBytes = n
+		return n, line, err
+	})
 
 	// Line 1: msgID-H (we ignore the value; presence is enough)
 	if !sc.Scan() {
@@ -187,6 +193,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	// headers AFTER a blank line that follows the recipient list; recipients
 	// are preceded by a numeric count line.
 	inHeaders := false
+	variableBytes := 0 // left of an ACL variable's value and its newline
 	var preamble []string
 	var current *string
 	scriptSeen := false
@@ -194,8 +201,17 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	for sc.Scan() {
 		line := sc.Text()
 		if !inHeaders {
+			// The value may hold any text, blank and option lines included.
+			if variableBytes > 0 {
+				variableBytes -= lineBytes
+				continue
+			}
 			if line == "" {
 				inHeaders = true
+				continue
+			}
+			if n, ok := aclValueLength(line); ok {
+				variableBytes = n + 1
 				continue
 			}
 			preamble = append(preamble, line)
@@ -280,22 +296,11 @@ func eximReceivedAt(preamble []string) time.Time {
 
 // eximFreezeState reads the "-frozen <time>" and "-manual_thaw" options.
 func eximFreezeState(preamble []string) (frozen, thawed bool) {
-	for i := 0; i < len(preamble); i++ {
-		option := splitFields(preamble[i])
-		if len(option) == 0 {
-			continue
-		}
-		switch name := strings.TrimLeft(option[0], "-"); {
-		case strings.HasPrefix(name, "acl"):
-			// "-aclm <name> <length>" precedes a value of that many bytes,
-			// which may hold any text, option lines included.
-			left, err := strconv.Atoi(option[len(option)-1])
-			for ; err == nil && left >= 0 && i+1 < len(preamble); i++ {
-				left -= len(preamble[i+1]) + 1
-			}
-		case strings.HasPrefix(preamble[i], "-frozen "):
+	for _, line := range preamble {
+		switch name, _, _ := sourceOption(line); name {
+		case "frozen":
 			frozen = true
-		case preamble[i] == "-manual_thaw":
+		case "manual_thaw":
 			thawed = true
 		}
 	}

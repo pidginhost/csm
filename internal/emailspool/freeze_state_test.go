@@ -1,6 +1,7 @@
 package emailspool
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -17,7 +18,8 @@ func TestParseHeadersFreezeState(t *testing.T) {
 		// A variable may carry text the sender chose.
 		{"options inside a variable", "-aclm _note 34\n-frozen 1777409000\n-manual_thaw\nxy\n-local\n", false, false},
 		{"after a variable", "-aclc 0 5\nhello\n--aclm _b 2\nok\n-frozen 1777409000\n", true, false},
-		{"length past the end", "-aclm _note 999999\n-manual_thaw\n", false, false},
+		{"after an empty variable", "-aclm _note 0\n\n-frozen 1777409000\n-manual_thaw\n", true, true},
+		{"after a variable with CR and a blank line", "-aclm _note 6\na\r\n\nb\r\n-frozen 1777409000\n", true, false},
 		{"length not a number", "-aclm _note x\n-frozen 1777409000\n", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -30,5 +32,25 @@ func TestParseHeadersFreezeState(t *testing.T) {
 				t.Errorf("frozen=%t thawed=%t, want %t and %t", h.Frozen, h.ManualThaw, tc.frozen, tc.thawed)
 			}
 		})
+	}
+}
+
+// A blank line inside a variable does not end the envelope: what follows it is
+// not a header, and the recipients still come after.
+func TestParseHeadersVariableHoldsHeaders(t *testing.T) {
+	const value = "\n051  X-PHP-Script: forged.example/x.php for 203.0.113.9"
+	const options = "1bcdea-000001-XX-H\nu 1 1\n<u@example.com>\n1777409000 0\n-aclm _note "
+	h, err := ParseHeadersReader(strings.NewReader(fmt.Sprintf("%s%d\n%s\n-local\n1\nr@example.net\n\n"+
+		"048  X-PHP-Script: site-a.example/x.php for 192.0.2.1\n", options, len(value), value)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.XPHPScript != "site-a.example/x.php for 192.0.2.1" || h.RepeatedPHPScript || len(h.Recipients) != 1 {
+		t.Errorf("headers = %+v, want the message's own script and recipient", h)
+	}
+
+	// Exim cannot read such a file either: nothing says where the headers start.
+	if h, err := ParseHeadersReader(strings.NewReader(options + "999999\n-manual_thaw\n1\nr@example.net\n\n012  Subject: x\n")); err == nil {
+		t.Errorf("a variable longer than the file gave %+v, want an error", h)
 	}
 }
