@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -199,36 +200,33 @@ var errCleanLeavesNothing = errors.New("cleaning would leave nothing of the file
 func surgicalClean(data []byte) (string, []string, error) {
 	content := string(data)
 	var removals []string
+	unsafe := false
+	apply := func(remove func(string) (string, []string)) {
+		next, removed := remove(content)
+		unsafe = unsafe || len(removed) > 0 && next == content
+		content = next
+		removals = append(removals, removed...)
+	}
 
 	// Strategy 1: Remove @include injections (including variable-based)
-	content, removed := removeIncludeInjections(content)
-	removals = append(removals, removed...)
-
+	apply(removeIncludeInjections)
 	// Strategy 2: Remove prepend injections (with entropy validation)
-	content, removed = removePrependInjection(content)
-	removals = append(removals, removed...)
+	apply(removePrependInjection)
 	keptSuspect := suspectFirstBlock(content) != nil
-
 	// Strategy 3: Remove append injections (handles files with and without closing ?>)
-	content, removed = removeAppendInjection(content)
-	removals = append(removals, removed...)
-
+	apply(removeAppendInjection)
 	// Strategy 4: Remove inline eval(base64_decode(...)) injections
-	content, removed = removeInlineEvalInjections(content)
-	removals = append(removals, removed...)
-
+	apply(removeInlineEvalInjections)
 	// Strategy 5: Remove multi-layer base64 decode chains
-	content, removed = removeMultiLayerBase64(content)
-	removals = append(removals, removed...)
-
+	apply(removeMultiLayerBase64)
 	// Strategy 6: Remove chr()/pack() constructed code
-	content, removed = removeChrPackInjections(content)
-	removals = append(removals, removed...)
-
+	apply(removeChrPackInjections)
 	// Strategy 7: Remove hex-encoded variable injections
-	content, removed = removeHexVarInjections(content)
-	removals = append(removals, removed...)
+	apply(removeHexVarInjections)
 
+	if unsafe {
+		return "", nil, errors.New("removing the injection would change how PHP reads the rest of the file; manual review required")
+	}
 	// If nothing was removed, file couldn't be cleaned
 	if len(removals) == 0 || len(content) == len(data) {
 		return "", nil, errors.New("no known injection patterns found - manual review required")
@@ -741,19 +739,26 @@ func removeIncludeInjections(content string) (string, []string) {
 }
 
 // withoutPHPLines returns content without the given lines. A line that starts
-// or ends PHP code keeps its tags and page text, so that the code around it
-// does not become page text or the other way round.
+// or ends PHP code keeps its tags and page text. Content comes back unchanged,
+// for surgicalClean to refuse, when PHP would read the rest differently.
 func withoutPHPLines(content string, lines []string, drop map[int]bool) string {
 	if len(drop) == 0 {
 		return content
 	}
 	code := phpCodeBytes(content)
-	var kept []string
-	offset := 0
+	views := phpShortTagViews(content)
+	longTagCode := phpCodeBytes(views[len(views)-1])
+	var kept []byte
+	var keptCode []bool
+	end := -1
 	for i, line := range lines {
-		start := offset
-		offset += len(line) + 1
+		start := end + 1
+		end = start + len(line)
 		if drop[i] {
+			// The server's short tag setting decides what is code here.
+			if long := longTagCode[start:end]; slices.Contains(long, true) && !slices.Equal(long, code[start:end]) {
+				return content
+			}
 			var rest []byte
 			for j := range len(line) {
 				if !code[start+j] {
@@ -761,15 +766,27 @@ func withoutPHPLines(content string, lines []string, drop map[int]bool) string {
 				}
 			}
 			text := strings.TrimSpace(string(rest))
-			emptyBlock := strings.HasPrefix(text, "<?") && strings.HasSuffix(text, "?>") && cleanLeavesNothing(text)
-			if text == "" || emptyBlock || len(rest) == len(line) {
+			if text != "" && len(rest) == len(line) {
+				return content
+			}
+			if text == "" || strings.HasPrefix(text, "<?") && strings.HasSuffix(text, "?>") && cleanLeavesNothing(text) {
 				continue
 			}
-			line = string(rest)
+			kept = append(kept, rest...)
+			keptCode = append(keptCode, make([]bool, len(rest))...)
+		} else {
+			kept = append(kept, line...)
+			keptCode = append(keptCode, code[start:end]...)
 		}
-		kept = append(kept, line)
+		if end < len(content) {
+			kept = append(kept, '\n')
+			keptCode = append(keptCode, code[end])
+		}
 	}
-	return strings.Join(kept, "\n")
+	if !slices.Equal(keptCode, phpCodeBytes(string(kept))) {
+		return content
+	}
+	return string(kept)
 }
 
 // phpCodeBytes marks the bytes of content that are PHP code. Its tags are not,
@@ -1334,9 +1351,9 @@ func removeInlineEvalInjections(content string) (string, []string) {
 	var executable string
 	offset := 0
 	lines := strings.Split(content, "\n")
-	var clean []string
+	drop := map[int]bool{}
 
-	for _, line := range lines {
+	for i, line := range lines {
 		start := offset
 		offset += len(line) + 1
 		trimmedLine := strings.TrimSpace(line)
@@ -1356,7 +1373,6 @@ func removeInlineEvalInjections(content string) (string, []string) {
 					executable = stripPHPStringsFromCode(PHPExecutableCode(content))
 				}
 				if !cleanRegexpInlineEval.MatchString(executable[start : start+len(line)]) {
-					clean = append(clean, line)
 					continue
 				}
 				open := strings.IndexByte(normalized, '(')
@@ -1364,13 +1380,12 @@ func removeInlineEvalInjections(content string) (string, []string) {
 					mixed = true
 				}
 				removals = append(removals, fmt.Sprintf("removed inline eval injection (%d chars)", len(trimmedLine)))
-				continue
+				drop[i] = true
 			}
 		}
-		clean = append(clean, line)
 	}
 
-	result := strings.Join(clean, "\n")
+	result := withoutPHPLines(content, lines, drop)
 	if mixed && !cleanLeavesNothing(result) {
 		return content, nil
 	}

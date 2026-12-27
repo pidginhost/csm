@@ -679,7 +679,7 @@ The [action log](action-log.md) records each attempt as `respond.reapply_hardeni
 
 ### WordPress files
 
-WordPress core, plugin and theme files are cleaned in place, with nine exceptions:
+WordPress core, plugin and theme files are cleaned in place, with ten exceptions:
 
 | Case | What CSM does |
 |------|---------------|
@@ -690,6 +690,7 @@ WordPress core, plugin and theme files are cleaned in place, with nine exception
 | Any PHP block does one of these things when PHP loads the file | Leaves the file untouched for review. CSM follows direct calls between named functions in the file. Plugin main files and theme `functions.php` files that include their parts through a constant or a variable need this review. |
 | A first PHP block looked like an injection but could belong to the site, and after cleaning it holds more than plain settings, or any code in the file calls a function through a value or a callback, runs a command or writes a file | Leaves the file untouched for review, even when the code is the site's own. |
 | The code that stays builds text with a series of `chr()` calls | Leaves the file untouched for review, because the text cannot be read. This includes a site's own character tables. |
+| What looks like an injection is page text, or PHP would read the rest of the file differently without it | Leaves the file untouched for review. An XML declaration on the same line as the injection is one example. |
 | The file is larger than about 1 MiB after cleaning | Leaves the file untouched for review, because CSM cannot check all of it. |
 | The WordPress core release, or the wordpress.org plugin release, that the site runs does not ship the file | The file was planted. CSM quarantines it. |
 
