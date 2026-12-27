@@ -26,8 +26,9 @@ const (
 	// A backslash continues a line, and comment lines in between are skipped.
 	unitContinue = `\\` + unitNewline + `(?:[ \t]*[#;][^\r\n\x00]*` + unitNewline + `)*`
 	unitBin      = `(?:(?:/usr)?/s?bin/)?`
-	unitPrepare  = `(?:` + unitBin + `flock +-n +[\w./-]+ +)?` + unitBin + `(?:mkdir|rmdir|rm|touch|chown|chgrp|chmod|test|\[|true|install +-d)`
-	unitShellArg = "(?: [^;&|<>()$`\\\\]*)?"
+	unitPrepare  = `(?:` + unitBin + `flock +-n +[\w./][\w./-]* +)?` + unitBin + `(?:mkdir|rmdir|rm|touch|chown|chgrp|chmod|test|\[|true|install +-d)`
+	// % is out because an instance name can hold shell code.
+	unitShellArg = "(?: [^;&|<>()$%`\\\\]*)?"
 )
 
 var (
