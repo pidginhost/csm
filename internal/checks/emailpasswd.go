@@ -283,9 +283,10 @@ func readShadowFile(sf shadowFile) ([]mailboxEntry, error) {
 // tried again on the next call.
 func loadWeakPasswords() ([]string, error) {
 	weakPasswordMu.Lock()
-	defer weakPasswordMu.Unlock()
-	if weakPasswordsLoaded {
-		return weakPasswords, nil
+	cached, loaded := weakPasswords, weakPasswordsLoaded
+	weakPasswordMu.Unlock()
+	if loaded {
+		return cached, nil
 	}
 	f, err := osFS.Open("/opt/csm/configs/weak_passwords.txt")
 	if err != nil {
@@ -305,8 +306,12 @@ func loadWeakPasswords() ([]string, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
-	weakPasswords, weakPasswordsLoaded = words, true
-	return words, nil
+	weakPasswordMu.Lock()
+	defer weakPasswordMu.Unlock()
+	if !weakPasswordsLoaded {
+		weakPasswords, weakPasswordsLoaded = words, true
+	}
+	return weakPasswords, nil
 }
 
 // CheckEmailPasswords audits Dovecot email account passwords for weak/predictable

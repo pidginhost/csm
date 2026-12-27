@@ -493,6 +493,7 @@
     "internal/mime.parseSpool": "internal/mime.FuzzSpoolMessage",
     "internal/mime.reconstructEximHeaderBytes": "internal/mime.FuzzSpoolMessage",
     "internal/mime.splitMediaParams": "internal/mime.FuzzMediaHeader",
+    "internal/mime.transferEncoding": "internal/mime.FuzzSpoolMessage",
     "internal/modsec.ParseRulesFileAll": "internal/modsec.FuzzRulesFile",
     "internal/modsec.decodeConfigArgument": "internal/modsec.FuzzRulesFile",
     "internal/modsec.parseBlock": "internal/modsec.FuzzRulesFile",

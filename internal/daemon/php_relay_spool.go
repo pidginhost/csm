@@ -265,13 +265,15 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	if msgID == "" {
 		return
 	}
-	if p.rebuilding.Load() {
-		// A rewrite moves the file's ModTime but not the time Exim got the mail.
-		if !h.ReceivedAt.IsZero() && h.ReceivedAt.Before(at) {
-			at = h.ReceivedAt
+	// A rewritten message can be absent from the index after a restart,
+	// a capped rebuild or an eviction. Charge it to its original window
+	// while evaluating findings against the current clock.
+	now := at
+	if (p.rebuilding.Load() || p.msgIndex != nil) && !h.ReceivedAt.IsZero() && h.ReceivedAt.Before(at) {
+		at = h.ReceivedAt
+		if !p.rebuilding.Load() && !at.After(now.Add(-msgIndexMemoryTTL)) {
+			return
 		}
-	} else if p.msgIndex != nil && !h.ReceivedAt.IsZero() && h.ReceivedAt.Before(at.Add(-msgIndexMemoryTTL)) {
-		return // rewrite of a message the index no longer remembers
 	}
 	if p.msgIndex != nil && p.msgIndex.Has(msgID) {
 		return // queue-runner re-write dedup
@@ -286,13 +288,12 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		return
 	}
 
-	now := at
 	if p.msgIndex != nil {
 		p.msgIndex.Put(msgID, indexEntry{
 			ScriptKey: string(sig.ScriptKey),
 			SourceIP:  sig.SourceIP,
 			CPUser:    h.EnvelopeUser,
-			At:        now,
+			At:        at,
 		})
 	}
 
@@ -300,14 +301,14 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	// Path 2 includes cron-driven mail without an HTTP source IP, so every
 	// script event carries its recipient parse outcome into the script window.
 	state.appendMessage(scriptEvent{
-		At:               now,
+		At:               at,
 		MsgID:            msgID,
 		Subject:          truncateDaemon(h.Subject, phpRelayBreakdownSubjectMax),
 		FromMismatch:     sig.FromMismatch,
 		AdditionalSignal: sig.AdditionalSignal,
 		SourceIP:         sig.SourceIP,
 	}, h.Recipients)
-	state.recordActive(msgID, now)
+	state.recordActive(msgID, at)
 
 	if p.policies == nil || !p.policies.IsProxyIP(sig.SourceIP) {
 		fanoutRecipients := h.Recipients
@@ -316,9 +317,9 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 			// notifications suppress this message's fanout window.
 			fanoutRecipients = nil
 		}
-		p.eng.ips.appendMessage(sig.SourceIP, sig.ScriptKey, now, h.Subject, fanoutRecipients, auth)
+		p.eng.ips.appendMessage(sig.SourceIP, sig.ScriptKey, at, h.Subject, fanoutRecipients, auth)
 	}
-	formEligible := p.recordFormRelay(h, sig, auth, domainErr, msgID, now)
+	formEligible := p.recordFormRelay(h, sig, auth, domainErr, msgID, at)
 
 	if p.rebuilding.Load() {
 		return
@@ -386,8 +387,8 @@ func msgIDFromPath(path string) string {
 	return strings.TrimSuffix(base, "-H")
 }
 
-// runRecoveryScan walks every -H file in the spool, sorts by mtime
-// (oldest first), invokes onFile up to maxFiles. Returns the number scanned
+// runRecoveryScan walks every -H file in the spool, keeps the newest
+// maxFiles and replays those oldest first. Returns the number scanned
 // and whether the cap was hit.
 //
 //nolint:unused // consumed by daemon wiring (Task O2)
@@ -405,7 +406,7 @@ func runRecoveryScan(spoolRoot string, maxFiles int, onFile func(string)) (int, 
 	sort.Slice(entries, func(i, j int) bool { return entries[i].mod.Before(entries[j].mod) })
 	truncated := false
 	if len(entries) > maxFiles {
-		entries = entries[:maxFiles]
+		entries = entries[len(entries)-maxFiles:]
 		truncated = true
 	}
 	for _, e := range entries {

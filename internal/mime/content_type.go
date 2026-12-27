@@ -13,8 +13,9 @@ import (
 // mediaHeader is a Content-Type or Content-Disposition header, read the way
 // mail clients read it.
 type mediaHeader struct {
-	mediaType string
-	boundary  string
+	mediaType       string
+	boundary        string
+	otherBoundaries []string
 	// names holds every reading of the name parameters, the usual one first.
 	// Clients disagree on unusual ones, and any reading can name an archive.
 	names []string
@@ -38,6 +39,27 @@ var (
 // What cannot be read marks the message incompletely scanned.
 func parseMediaHeader(v string, result *ExtractionResult) mediaHeader {
 	v = strings.TrimSpace(v)
+	// The spool header byte limit alone allows millions of empty segments
+	// and continuation map entries. Bound both before splitting.
+	const maxParameters = 4096
+	if strings.Count(v, ";") > maxParameters {
+		markPartial(result, "message header has too many parameters")
+		v, _, _ = strings.Cut(v, ";")
+	}
+	h := readMediaHeader(v, result)
+	if strings.Contains(v, "(") {
+		if stripped := strings.TrimSpace(WithoutComments(v)); stripped != v {
+			other := readMediaHeader(stripped, result)
+			if other.mediaType != h.mediaType || other.boundary != h.boundary {
+				markPartial(result, "message header comment changes its meaning")
+			}
+			h.names = append(h.names, other.names...)
+		}
+	}
+	return h
+}
+
+func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 	end := strings.IndexAny(v, mediaTypeBreaks)
 	if end < 0 {
 		end = len(v)
@@ -67,7 +89,15 @@ func parseMediaHeader(v string, result *ExtractionResult) mediaHeader {
 			readings = nameReadings(raw, value)
 		}
 		if first, dup := forms[base][form]; dup {
-			if first != readings[0] {
+			if first != readings[0] || !clean {
+				if base == "boundary" {
+					switch form {
+					case "":
+						h.otherBoundaries = append(h.otherBoundaries, value)
+					case "*":
+						h.otherBoundaries = append(h.otherBoundaries, decodeExtendedValue(value, base, result))
+					}
+				}
 				// Clients disagree on which one counts.
 				markPartial(result, "message header repeats "+base+" with different values")
 			}
@@ -98,6 +128,7 @@ func parseMediaHeader(v string, result *ExtractionResult) mediaHeader {
 		if i == 0 {
 			h.boundary = value
 		} else if value != h.boundary {
+			h.otherBoundaries = append(h.otherBoundaries, value)
 			markPartial(result, "message header repeats boundary with different values")
 		}
 	}
@@ -108,6 +139,26 @@ func parseMediaHeader(v string, result *ExtractionResult) mediaHeader {
 		}
 	}
 	return h
+}
+
+// NormalizeContentHeaders recovers content fields with whitespace before
+// the colon. Some readers ignore them, so report the ambiguity as well.
+func NormalizeContentHeaders(headers textproto.MIMEHeader) bool {
+	changed := false
+	for name, values := range headers {
+		trimmed := strings.TrimRight(name, " \t")
+		if trimmed == name {
+			continue
+		}
+		key := textproto.CanonicalMIMEHeaderKey(trimmed)
+		switch key {
+		case "Content-Type", "Content-Disposition", "Content-Transfer-Encoding":
+			headers[key] = append(headers[key], values...)
+			delete(headers, name)
+			changed = true
+		}
+	}
+	return changed
 }
 
 // firstHeader returns the first value of a header. Mail clients disagree on
@@ -135,8 +186,8 @@ func headerEffect(key, value string, result *ExtractionResult) string {
 	switch key {
 	case "Content-Type":
 		h := parseMediaHeader(value, result)
-		if value == "" || strings.HasPrefix(h.mediaType, "text/") && len(h.names) == 0 {
-			return "text" // message text of any kind
+		if strings.HasPrefix(h.mediaType, "text/") && len(h.names) == 0 {
+			return "text/" // message text of any kind
 		}
 	case "Content-Transfer-Encoding":
 		value = ParseTransferEncoding(value)
@@ -155,7 +206,13 @@ func transferEncoding(hdrs textproto.MIMEHeader, result *ExtractionResult) strin
 	const key = "Content-Transfer-Encoding"
 	for _, value := range hdrs.Values(key) {
 		cte := ParseTransferEncoding(value)
-		whole, _, _ := strings.Cut(WithoutComments(value), ";")
+		whole, params, hasParams := strings.Cut(WithoutComments(value), ";")
+		if hasParams {
+			// A second encoding after a semicolon is not a parameter.
+			if _, _, err := mime.ParseMediaType("binary;" + params); err != nil {
+				markPartial(result, "message transfer encoding parameters cannot be read")
+			}
+		}
 		if len(strings.TrimSpace(whole)) != len(cte) || strings.TrimSpace(value) != "" && !knownTransferEncoding(cte) {
 			markPartial(result, "message transfer encoding cannot be read")
 		}
@@ -245,18 +302,22 @@ func closingParen(v string) int {
 	return -1
 }
 
-// ParseContentType returns the media type and the multipart boundary of a
-// Content-Type header, read as leniently as attachment extraction reads it.
-func ParseContentType(v string) (mediaType, boundary string) {
+// ParseContentType returns the preferred reading first. The outbound
+// content check follows conflicting boundaries within its walk budget.
+func ParseContentType(v string) (mediaType string, boundaries []string) {
 	h := parseContentType(v, &ExtractionResult{})
-	return h.mediaType, h.boundary
+	return h.mediaType, append([]string{h.boundary}, h.otherBoundaries...)
 }
 
 // parseContentType reads a Content-Type header. The type is empty, and the
 // message incompletely scanned, when no type can be read from it.
 func parseContentType(v string, result *ExtractionResult) mediaHeader {
 	h := parseMediaHeader(v, result)
-	if strings.Contains(h.mediaType, "/") {
+	if main, sub, ok := strings.Cut(h.mediaType, "/"); ok {
+		beforeParams, _, _ := strings.Cut(WithoutComments(v), ";")
+		if main == "" || sub == "" || strings.Contains(sub, "/") || strings.Contains(beforeParams, ",") {
+			markPartial(result, "message content type is ambiguous")
+		}
 		return h
 	}
 	// A bare word such as "text" is accepted when nothing malformed follows.
@@ -378,6 +439,10 @@ func joinParamPieces(forms map[string]string, base string, result *ExtractionRes
 		if !ok {
 			if piece, ok = forms[form+"*"]; !ok {
 				break
+			}
+			// Some clients join the pieces before decoding escapes.
+			if strings.HasSuffix(piece, "%") || len(piece) >= 2 && piece[len(piece)-2] == '%' && isHexDigit(piece[len(piece)-1]) {
+				markPartial(result, "message "+base+" has an unfinished escape")
 			}
 			piece = percentDecode(piece)
 			extended = extended || n == 0

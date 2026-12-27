@@ -633,7 +633,7 @@ func TestReleasedMessageIsRecognized(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = f.Close() }()
-		return q.Released(msgID, f)
+		return q.Released(msgID, filepath.Join(spool, msgID+"-H"), f)
 	}
 	for range 2 {
 		if err := q.QuarantineMessage(id, spool, &ScanResult{Infected: true}, QuarantineEnvelope{}); err != nil {
@@ -727,7 +727,7 @@ func TestReleaseFailureInAnyStepKeepsMessage(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = body.Close() }()
-			if _, err := os.Stat(filepath.Join(spool, id+"-H")); err != nil || !q.Released(id, body) {
+			if _, err := os.Stat(filepath.Join(spool, id+"-H")); err != nil || !q.Released(id, filepath.Join(spool, id+"-H"), body) {
 				t.Fatalf("message not back in the queue as released: %v", err)
 			}
 		})
@@ -895,10 +895,10 @@ func TestCleanExpiredKeepsUnfinishedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = body.Close() }()
-	if !q.Released(id, body) {
+	if !q.Released(id, filepath.Join(spool, id+"-H"), body) {
 		t.Fatal("the release record expired before the release finished")
 	}
-	if _, err := q.CleanExpired(-time.Hour); err != nil || q.Released(id, body) {
+	if _, err := q.CleanExpired(-time.Hour); err != nil || q.Released(id, filepath.Join(spool, id+"-H"), body) {
 		t.Fatalf("release record kept after the release finished: %v", err)
 	}
 }

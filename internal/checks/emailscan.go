@@ -83,9 +83,17 @@ var emailBrandInWords = regexp.MustCompile(`(?:^|\PL)(apple|amazon|chase|bank of
 func namesEmailBrand(fromLower, brand string) bool {
 	switch brand {
 	case "apple", "amazon", "chase", "bank of":
-		// Headers with two of these brands are too rare to look past the first.
-		m := emailBrandInWords.FindStringSubmatch(fromLower)
-		return m != nil && m[1] == brand
+		// Adjacent matches share the separating character.
+		for {
+			m := emailBrandInWords.FindStringSubmatchIndex(fromLower)
+			if m == nil {
+				return false
+			}
+			if fromLower[m[2]:m[3]] == brand {
+				return true
+			}
+			fromLower = fromLower[m[3]:]
+		}
 	}
 	return strings.Contains(fromLower, brand)
 }
@@ -328,11 +336,16 @@ func decodeBase64Body(raw []byte, contentTypes []string, transferEncoding string
 	var decodedParts []string
 	known := map[string]bool{}
 	left := maxMIMEWalkBytes
+	complete = true
 	plain := true
 	var walk func([]byte, []string, string, int)
 	walk = func(body []byte, types []string, cte string, depth int) {
 		// Match attachment extraction's nesting bound for attacker-written MIME.
-		if depth >= 16 || left < 0 {
+		if depth >= 16 && len(body) > 0 {
+			complete = false
+			return
+		}
+		if left < 0 {
 			return
 		}
 		if plain && len(types) > 1 {
@@ -356,37 +369,50 @@ func decodeBase64Body(raw []byte, contentTypes []string, transferEncoding string
 		}
 		seen := map[[2]string]bool{}
 		for _, ct := range types {
-			mediaType, boundary := emime.ParseContentType(emime.WithoutComments(ct))
-			multipart := strings.HasPrefix(mediaType, "multipart/") && boundary != ""
-			key := [2]string{mediaType, boundary}
-			if seen[key] || !multipart && mediaType != "message/rfc822" && mediaType != "message/global" {
-				continue
+			mediaType, boundaries := emime.ParseContentType(emime.WithoutComments(ct))
+			if plain {
+				boundaries = boundaries[:1]
 			}
-			seen[key] = true
-			visit := func(part []byte) {
-				reader := bufio.NewReader(bytes.NewReader(part))
-				headers, err := textproto.NewReader(reader).ReadMIMEHeader()
-				if err != nil {
-					// A damaged part must not hide its siblings.
-					return
+			for _, boundary := range boundaries {
+				multipart := strings.HasPrefix(mediaType, "multipart/") && boundary != ""
+				key := [2]string{mediaType, boundary}
+				if seen[key] || !multipart && mediaType != "message/rfc822" && mediaType != "message/global" {
+					continue
 				}
-				data, _ := io.ReadAll(reader)
-				partTypes := headers.Values("Content-Type")
-				if len(partTypes) == 0 && mediaType == "multipart/digest" {
-					partTypes = []string{"message/rfc822"}
-				}
-				walk(data, partTypes, bodyEncoding(headers), depth+1)
-			}
-			for _, reading := range readings {
-				if !plain {
-					if left -= len(reading) + 1; left < 0 {
+				seen[key] = true
+				visit := func(part []byte) {
+					reader := bufio.NewReader(bytes.NewReader(part))
+					headers, err := textproto.NewReader(reader).ReadMIMEHeader()
+					if err != nil {
+						// A damaged part must not hide its siblings.
 						return
 					}
+					data, _ := io.ReadAll(reader)
+					emime.NormalizeContentHeaders(headers)
+					partTypes := headers.Values("Content-Type")
+					if mediaType == "multipart/digest" {
+						if len(partTypes) == 0 {
+							partTypes = []string{"message/rfc822"}
+						}
+						for i, typ := range partTypes {
+							if typ == "" {
+								partTypes[i] = "message/rfc822"
+							}
+						}
+					}
+					walk(data, partTypes, bodyEncoding(headers), depth+1)
 				}
-				if multipart {
-					visitBase64MIMEParts(reading, boundary, visit)
-				} else {
-					visit(reading)
+				for _, reading := range readings {
+					if !plain {
+						if left -= len(reading) + 1; left < 0 {
+							return
+						}
+					}
+					if multipart {
+						visitBase64MIMEParts(reading, boundary, visit)
+					} else {
+						visit(reading)
+					}
 				}
 			}
 		}
@@ -394,13 +420,14 @@ func decodeBase64Body(raw []byte, contentTypes []string, transferEncoding string
 	walk(raw, contentTypes, transferEncoding, 0)
 	plain = false
 	walk(raw, contentTypes, transferEncoding, 0)
-	return strings.Join(decodedParts, "\n"), left >= 0
+	return strings.Join(decodedParts, "\n"), complete && left >= 0
 }
 
 // Frame parts before parsing their headers so malformed headers cannot stop
 // iteration at the next sibling. A clipped final part is still worth scanning.
 func visitBase64MIMEParts(body []byte, boundary string, visit func([]byte)) {
 	delimiter := "--" + boundary
+	closing := delimiter + "--"
 	start := -1
 	for offset := 0; offset < len(body); {
 		end := bytes.IndexByte(body[offset:], '\n')
@@ -409,11 +436,11 @@ func visitBase64MIMEParts(body []byte, boundary string, visit func([]byte)) {
 			next = offset + end + 1
 		}
 		line := strings.TrimRight(string(body[offset:next]), "\r\n \t")
-		if line == delimiter || line == delimiter+"--" {
+		if line == delimiter || line == closing {
 			if start >= 0 {
 				visit(body[start:offset])
 			}
-			if line == delimiter+"--" {
+			if line == closing {
 				return
 			}
 			start = next

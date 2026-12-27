@@ -648,12 +648,11 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 	msgID := strings.TrimSuffix(base, "-D")
 	spoolDir := filepath.Dir(evt.path)
 
-	if sw.operatorReleased(msgID, evt.fd) {
+	headerPath := filepath.Join(spoolDir, msgID+"-H")
+	if sw.operatorReleased(msgID, headerPath, evt.fd) {
 		fmt.Fprintf(os.Stderr, "[%s] spool watcher: allowing %s without a scan: an operator released it from quarantine\n", ts(), msgID)
 		return
 	}
-
-	headerPath := filepath.Join(spoolDir, msgID+"-H")
 
 	// MIME parse in a parse worker
 	limits := emime.Limits{
@@ -797,7 +796,7 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 
 // operatorReleased reports whether the open body is one an operator released
 // from quarantine. Scanning it again would only repeat the overruled verdict.
-func (sw *SpoolWatcher) operatorReleased(msgID string, fd int) bool {
+func (sw *SpoolWatcher) operatorReleased(msgID, headerPath string, fd int) bool {
 	if sw.quarantine == nil {
 		return false
 	}
@@ -806,7 +805,7 @@ func (sw *SpoolWatcher) operatorReleased(msgID string, fd int) bool {
 		return false
 	}
 	defer func() { _ = body.Close() }()
-	return sw.quarantine.Released(msgID, body)
+	return sw.quarantine.Released(msgID, headerPath, body)
 }
 
 func partialExtractionReason(extraction *emime.ExtractionResult) string {

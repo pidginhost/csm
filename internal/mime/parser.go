@@ -188,6 +188,9 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 // extractMessage extracts the attachments of one message, the spooled one or
 // one attached to it.
 func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, result *ExtractionResult, totalSize *int64, mimeDepth int) {
+	if NormalizeContentHeaders(hdrs) {
+		markPartial(result, "whitespace before content header colon")
+	}
 	ct := firstHeader(hdrs, "Content-Type", result)
 	if ct == "" {
 		ct = "text/plain"
@@ -470,6 +473,7 @@ func parseEximHeaderData(data []byte) (*envelope, textproto.MIMEHeader) {
 // are for attachment extraction.
 func ParseSpoolMIMEHeaders(data []byte) textproto.MIMEHeader {
 	_, headers := parseEximHeaderData(data)
+	NormalizeContentHeaders(headers)
 	return headers
 }
 
@@ -521,15 +525,26 @@ func reconstructEximHeaderBytes(data []byte) []byte {
 			haveLiveHeader = false
 			continue
 		}
-		if !isMIMEHeaderStart(rest) {
-			skippingDeleted = false
-			haveLiveHeader = false
-			continue
+		// Preserve the gap for NormalizeContentHeaders. textproto accepts
+		// spaces in a field name but stops the entire block at a tab.
+		if key, value, ok := strings.Cut(rest, ":"); ok {
+			if trimmed := strings.TrimRight(key, " \t"); trimmed != key && strings.HasPrefix(strings.ToLower(trimmed), "content-") && isMIMEHeaderStart(trimmed+":") {
+				rest = trimmed + " :" + value
+				ok = true
+			} else {
+				ok = isMIMEHeaderStart(rest)
+			}
+			if ok {
+				skippingDeleted = false
+				haveLiveHeader = true
+				out.WriteString(rest)
+				out.WriteString("\r\n")
+				continue
+			}
 		}
+
 		skippingDeleted = false
-		haveLiveHeader = true
-		out.WriteString(rest)
-		out.WriteString("\r\n")
+		haveLiveHeader = false
 	}
 	out.WriteString("\r\n") // terminate the header block for ReadMIMEHeader
 	return out.Bytes()
@@ -673,6 +688,9 @@ func extractMultipartNested(r io.Reader, multipartType mediaHeader, limits Limit
 		}
 
 		hdrs := textproto.MIMEHeader(part.Header)
+		if NormalizeContentHeaders(hdrs) {
+			markPartial(result, "whitespace before content header colon")
+		}
 		ct := firstHeader(hdrs, "Content-Type", result)
 		if ct == "" {
 			ct = defaultType
