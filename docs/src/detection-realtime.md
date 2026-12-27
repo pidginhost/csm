@@ -767,7 +767,7 @@ The incident finding names the script and its target. CSM leaves the script in p
 
 ### Outbound reputation deferrals
 
-When large providers refuse or defer this server's mail because of an address's reputation, the address is an `email_outbound_reputation` finding at most once a day. The finding names the authenticated mailbox that sent most of the refused mail.
+When large providers refuse or defer this server's mail because of an address's reputation, the address is an `email_outbound_reputation` finding at most once a day. Refusals over encrypted and unencrypted connections both count. The finding names the authenticated mailbox that sent most of the refused mail.
 
 A tie or an incomplete count leaves the finding at address level. If another mailbox leads a later burst, its ledger records that evidence even after the daily notice.
 
@@ -1367,7 +1367,7 @@ An ignore on a lowercase `host:/path` ending at the PHP file also covers that fi
 
 ### Startup scan and spool overflow
 
-The spool watcher, the startup walk and the recovery walk read the Exim queue with `split_spool_directory` on (the cPanel default) or off.
+The spool watcher, the startup walk and the recovery walk read the Exim queue with `split_spool_directory` on (the cPanel default) or off. When Exim creates a queue subdirectory, the watcher also reads the messages already in it.
 
 Exim rewrites the queue file of a message it cannot deliver yet. CSM counts such a message once, at the time Exim received it.
 
@@ -2174,5 +2174,7 @@ From the newest log alone, doctor says when Stalwart's spam classifier is still 
 The [PHP-relay](#php-relay-mail-abuse-cpanel-only) detector takes the source address and the script label from the `X-PHP-Script` Exim header.
 
 The source address is the final, server-observed address in `X-PHP-Script`. Client-supplied forwarding text cannot replace it. Behind a proxy this is the proxy's address. CSM does not recover a visitor address from untrusted forwarding text. A missing or invalid final address leaves IP attribution empty.
+
+A script can add its own `X-PHP-Script` header. CSM cannot tell which one PHP wrote, so a message with more than one is counted under the label `account:<user>` and has no source address. Freezing and `csm phprelay ignore-script` accept that label.
 
 The script label ends at the first ` for ` separator, which keeps forwarding text out of per-script counts and queue actions. PHP includes `PATH_INFO` in this header without escaping separators. Paths containing a literal ` for ` therefore share the label before that separator. The source address is parsed separately from the header's end.

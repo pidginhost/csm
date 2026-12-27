@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -298,11 +299,15 @@ func (a *EximAdapter) writeBadIPs(ips []string) error {
 
 	var buf bytes.Buffer
 	for _, ip := range ips {
-		ip = strings.TrimSpace(ip)
-		if ip == "" || strings.ContainsAny(ip, " \t\r\n:") {
-			continue // lsearch keys are one bare token per line
+		addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+		if err != nil || addr.Zone() != "" {
+			continue
 		}
-		fmt.Fprintf(&buf, "%s: 1\n", ip)
+		key := addr.Unmap().String()
+		if strings.Contains(key, ":") {
+			key = `"` + key + `"` // an unquoted lsearch key ends at a colon
+		}
+		fmt.Fprintf(&buf, "%s: 1\n", key)
 	}
 	return writeFileAtomic(a.badIPsPath, buf.Bytes())
 }

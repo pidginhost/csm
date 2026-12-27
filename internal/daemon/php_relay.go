@@ -713,7 +713,7 @@ type signals struct {
 // resolver error -- caller treats that as "skip From-mismatch contribution"
 // by passing isAuthDomainsKnown=false).
 func computeSignals(h emailspool.Headers, authDomains map[string]struct{}, pol *emailspool.Policies) signals {
-	sk, sourceIP := parseXPHPScript(h.XPHPScript)
+	sk, sourceIP := messageScript(h)
 	s := signals{
 		ScriptKey: sk,
 		SourceIP:  sourceIP,
@@ -747,6 +747,16 @@ func computeSignals(h emailspool.Headers, authDomains map[string]struct{}, pol *
 
 // maxScriptKeyBytes bounds a script key; longer ones share their prefix.
 const maxScriptKeyBytes = 4096
+
+// messageScript names the script and client a message is counted under. With
+// several X-PHP-Script headers the account stands in for the script, so a
+// script cannot pick a new name or another client for each message.
+func messageScript(h emailspool.Headers) (scriptKey, string) {
+	if h.RepeatedPHPScript {
+		return "account:" + h.EnvelopeUser, ""
+	}
+	return parseXPHPScript(h.XPHPScript)
+}
 
 // parseXPHPScript splits an X-PHP-Script header value into (scriptKey, sourceIP).
 // cPanel's EA-PHP header is `<SERVER_NAME><PHP_SELF> for <REMOTE_ADDR>`, or

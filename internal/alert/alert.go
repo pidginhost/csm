@@ -156,7 +156,7 @@ type Finding struct {
 	// zero values mean "this finding does not carry that dimension".
 	Path      string   `json:"path,omitempty"`       // path1 trigger label: "header" | "volume" | "volume_account" | "fanout" | "baseline" | "reputation"
 	MsgIDs    []string `json:"msg_ids,omitempty"`    // sample of in-flight msgIDs (auto-action acts on the live snapshot, not this list)
-	ScriptKey string   `json:"script_key,omitempty"` // host:path from X-PHP-Script
+	ScriptKey string   `json:"script_key,omitempty"` // host:path from X-PHP-Script, or account:user when a message has several
 	SourceIP  string   `json:"source_ip,omitempty"`  // IP after "for " in X-PHP-Script
 	CPUser    string   `json:"cp_user,omitempty"`    // cPanel user from spool -H line 2
 
@@ -263,7 +263,7 @@ type SiteBinding struct {
 
 // RelayScriptHit is one script's contribution to a PHP-relay finding.
 type RelayScriptHit struct {
-	ScriptKey     string    `json:"script_key"` // "host:/path" from X-PHP-Script
+	ScriptKey     string    `json:"script_key"` // see Finding.ScriptKey
 	Hits          int       `json:"hits"`       // messages counted in the path window
 	LastSeen      time.Time `json:"last_seen"`
 	SampleSubject string    `json:"sample_subject,omitempty"` // attacker-controlled; render escaped

@@ -39,6 +39,14 @@ Outside observe mode, CSM then requests deferral whatever `fail_mode` says. CSM 
 
 A decoding or multipart parsing error also marks the message as incompletely scanned; see [Decoding malformed attachments](#decoding-malformed-attachments).
 
+### Malware found in an incomplete scan
+
+When one engine finds malware and the other times out or fails, CSM raises the Critical finding and quarantines the message as usual. With quarantine off, `fail_mode: tempfail` still defers the message.
+
+### One engine down
+
+When one engine is unavailable and the other works, CSM scans mail with the working one and raises an `email_av_degraded` warning that names the engine that is down. `fail_mode` does not apply. The warning also appears on a host that has no ClamAV, because its mail is scanned with YARA-X only. A build without YARA-X, or one with no YARA rules, raises no warning for YARA-X.
+
 ### Attachment names
 
 Attachment names written to logs and the UI use sanitized, shortened base names. Archive detection uses the full name, so shortening a displayed name does not prevent unpacking.
@@ -50,6 +58,8 @@ An attachment can carry several names, for example one in the content type and o
 Quarantine and release preserve each queue file's ownership, permissions, and modification time, including when the move crosses filesystems.
 
 Release returns the message to the queue directory it came from. This includes the hash directory Exim uses when `split_spool_directory` is on.
+
+A released message is delivered without another scan, also when a signature still matches it. This applies only to the same message with the same body, for 30 days after the release.
 
 If a quarantine or a release completes only partially, inspect both the spool and quarantine locations before retrying. [Partly completed quarantine and release](#partly-completed-quarantine-and-release) lists what CSM keeps in each case.
 
@@ -145,6 +155,7 @@ The sections below are reference material for edge cases of attachment scanning 
 - If decoding or multipart parsing reports an error, recovered content and later attachments are still scanned, and the message is reported as incompletely scanned.
 - A malformed parameter in a message header does not stop extraction. If the content type cannot be read, the multipart boundary is malformed, a name cannot be decoded, or a name or boundary is given twice with different values, the message is reported as incompletely scanned.
 - When a content type, disposition or transfer encoding header repeats, the first one is used. If another one would make CSM handle the part differently, the message is reported as incompletely scanned.
+- Comments and parameters in a transfer encoding header are ignored. If the encoding is unknown or other text follows it, the message is reported as incompletely scanned.
 - An attached message whose headers cannot be read is scanned as one file, and the mail is reported as incompletely scanned.
 - Extraction size and MIME nesting limits still apply.
 
@@ -157,6 +168,8 @@ Release rejects other subdirectories, and hash-directory symlinks outside the tr
 ### Partly completed quarantine and release
 
 - Quarantine persists recovery metadata before moving spool files. It syncs file contents and directory changes.
+- If CSM stops before the metadata is written, the message stays in the spool. The next attempt reuses the empty quarantine entry.
+- An entry without readable metadata and without message files is removed after 30 days. One that holds a message file stays for inspection.
 - A failed rollback retains the remaining quarantine files.
 - Release restores the body before publishing the queue header.
 - Storage failures retain metadata and report the affected paths.

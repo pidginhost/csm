@@ -2,6 +2,7 @@ package mime
 
 import (
 	"encoding/base64"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -399,6 +400,59 @@ func TestDigestPartsAreMessages(t *testing.T) {
 	for where, result := range parseBothWays(t, []string{"Content-Type: multipart/digest; boundary=D"}, nested) {
 		if len(result.Parts) != 0 || result.Partial {
 			t.Errorf("%s: parts=%q partial=%v (%s)", where, partNames(result), result.Partial, result.PartialReason)
+		}
+	}
+}
+
+// Mail clients read the encoding without comments and parameters. A value no
+// client agrees on leaves the attachment scanned as it is, which may not be
+// what the recipient opens.
+func TestTransferEncodingReadAsClientsDo(t *testing.T) {
+	const payload = "cGF5bG9hZA==" // "payload"
+	for _, tc := range []struct {
+		cte              string
+		decoded, partial bool
+	}{
+		{"base64", true, false},
+		{"BASE64;", true, false},
+		{"base64 (note)", true, false},
+		{"(a (nested) note) base64 ; x=y", true, false},
+		{"base64 (unclosed", true, false},
+		{"base64 trailing", true, true},
+		{"base64, 7bit", true, true},
+		{`"base64"`, false, true},
+		{"x-uuencode", false, true},
+		{"base-64", false, true},
+		{"(base64)", false, true},
+		{"", false, false},
+		{"7bit", false, false},
+		{"8BIT;", false, false},
+		{"binary (raw)", false, false},
+		// Broken mailers write these for text they did not encode.
+		{"8bits", false, false},
+		{"7-bit", false, false},
+		{"utf-8", false, false},
+	} {
+		headers := []string{"Content-Type: application/octet-stream; name=x.bin", "Content-Transfer-Encoding: " + tc.cte}
+		for where, result := range parseBothWays(t, headers, payload) {
+			want := payload
+			if tc.decoded {
+				want = "payload"
+			}
+			if len(result.Parts) != 1 {
+				t.Fatalf("%s %q: parts=%q", where, tc.cte, partNames(result))
+			}
+			got, err := io.ReadAll(io.NewSectionReader(result.Parts[0].File, 0, result.Parts[0].Size))
+			if err != nil || strings.TrimSpace(string(got)) != want || result.Partial != tc.partial {
+				t.Errorf("%s %q: scanned %q partial=%v (%s), error=%v", where, tc.cte, got, result.Partial, result.PartialReason, err)
+			}
+		}
+	}
+	// The same word with and without a note is no contradiction.
+	headers := []string{"Content-Type: application/octet-stream; name=x.bin", "Content-Transfer-Encoding: base64", "Content-Transfer-Encoding: base64 (note)"}
+	for where, result := range parseBothWays(t, headers, payload) {
+		if result.Partial {
+			t.Errorf("%s: %s", where, result.PartialReason)
 		}
 	}
 }

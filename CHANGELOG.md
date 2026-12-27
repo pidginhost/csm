@@ -27,6 +27,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Crafted PHP files can no longer hold up a scan by making taint analysis slow.
 - One PHP file that keeps stopping the taint analyzer no longer pauses analysis of other accounts.
 - PHP taint analysis now covers more WordPress and socket functions that download content, and responses captured from page output.
+- Email AV now warns when one of its two scan engines is down, instead of only when both are.
+- With `email_av.fail_mode: tempfail`, malware is now reported and quarantined also when the other scan engine fails on the same message.
+- Email AV now decodes an attachment whose transfer encoding carries a comment or parameter, and reports a scan as incomplete when it cannot read the encoding.
+- The forward guard now also holds forwarded mail from IPv6 senders with a bad reputation.
+- Email AV now starts using ClamAV when ClamAV starts later than CSM on another socket path, without a CSM restart.
+- PHP relay detection now counts messages that reach a new mail queue folder before CSM starts watching it.
+- Changes to mail forwarders made during a large burst of changes are now checked at once instead of at the next scheduled scan.
+- PHP relay detection now counts a message whose script header was added twice under the hosting account, and no longer trusts its client address.
 
 ### Changed
 
@@ -94,6 +102,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Stolen logins that a phishing kit stores in a web page are now reported, as they are in text files.
 - Stolen logins stored by a phishing kit are now reported as soon as they are written, under every file name the deep scan checks.
 - WordPress settings saved as a text file or under another backup name are now reported when anyone can download them.
+- Messages an operator releases from the email quarantine are now delivered instead of being quarantined again.
+- Mail refused over an encrypted connection because of this server's address now counts toward the outbound reputation alert.
+- Outgoing mail refused by an SPF or DMARC policy is now reported when the refusal came over an unencrypted connection.
+- Infected mail is quarantined again after a crash interrupted an earlier attempt, and unfinished quarantine entries are removed after the retention period.
 
 ### Fixed
 

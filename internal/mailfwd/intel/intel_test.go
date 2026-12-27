@@ -409,3 +409,31 @@ func TestReputationUsesProviderReply(t *testing.T) {
 		}
 	}
 }
+
+// Exim writes connection fields between the server's address and the colon
+// that starts the error. They must not hide the refusal.
+func TestParseOutcomeReadsConnectionFields(t *testing.T) {
+	const host = "H=mx.partner.example [203.0.113.99]"
+	for _, fields := range []string{
+		` X=TLS1.3:TLS_AES_256_GCM_SHA384:256 CV=yes:`,
+		` X=TLS1.3:TLS_AES_256_GCM_SHA384:256 CV=yes :`,
+		` X=TLS1.2:ECDHE-RSA-AES256-GCM-SHA384:256 CV=no DN="/C=XX/O=Example: Mail [192.0.2.1]/CN=mx.partner.example":`,
+		`:25 X=TLS1.3:TLS_AES_256_GCM_SHA384:256 CV=dane:`,
+		` I=[198.51.100.9]:41000 TFO* DS X=TLS1.3:TLS_AES_256_GCM_SHA384:256 CV=yes:`,
+		` :`,
+	} {
+		for name, base := range map[string]string{"failure": spamhausFail, "deferral": strings.Replace(spamhausFail, " ** ", " == ", 1)} {
+			line := strings.Replace(base, host+":", host+fields, 1)
+			d, ok := ParseOutcome(line)
+			if !ok || d.OutboundIP != "198.51.100.20" || d.RemoteHost != "mx.partner.example" || d.RemoteIP != "203.0.113.99" ||
+				!d.Reputation || d.SMTPCode != "554" || !strings.HasPrefix(d.Text, "SMTP error from remote mail server ") {
+				t.Errorf("%s with %q: %+v, %v", name, fields, d, ok)
+			}
+		}
+	}
+	// Without the colon there is no error text to read an address from.
+	line := strings.Replace(spamhausFail, host+":", host+" CV=yes", 1)
+	if d, _ := ParseOutcome(line); d.OutboundIP != "" {
+		t.Errorf("address %q read without an error boundary", d.OutboundIP)
+	}
+}

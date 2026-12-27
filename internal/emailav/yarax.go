@@ -59,6 +59,17 @@ func (s *YaraXScanner) Available() bool {
 	return backend != nil && backend.RuleCount() > 0
 }
 
+// Idle reports an engine that has no rules to scan with. Rules that failed to
+// compile are a fault, not an idle engine.
+func (s *YaraXScanner) Idle() bool {
+	backend := s.currentBackend()
+	if backend == nil {
+		return true
+	}
+	c, ok := backend.(interface{ CompileError() string })
+	return backend.RuleCount() == 0 && (!ok || c.CompileError() == "")
+}
+
 // Scan matches the part against the backend's compiled rules. Returns the
 // first matching rule's verdict, with severity taken from the rule's
 // "severity" metadata (defaulting to "high" when absent).

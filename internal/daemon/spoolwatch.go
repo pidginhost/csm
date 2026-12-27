@@ -129,7 +129,7 @@ type SpoolWatcher struct {
 	fdClosed       int32 // atomic - guards sw.fd against double-close
 	runActive      int32 // atomic - Run owns scanCh shutdown while set
 	degradedMu     sync.Mutex
-	lastDegradedAt time.Time
+	lastDegradedAt map[string]time.Time // by condition
 
 	encryptedMu     sync.Mutex
 	lastEncryptedAt time.Time
@@ -648,6 +648,11 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 	msgID := strings.TrimSuffix(base, "-D")
 	spoolDir := filepath.Dir(evt.path)
 
+	if sw.operatorReleased(msgID, evt.fd) {
+		fmt.Fprintf(os.Stderr, "[%s] spool watcher: allowing %s without a scan: an operator released it from quarantine\n", ts(), msgID)
+		return
+	}
+
 	headerPath := filepath.Join(spoolDir, msgID+"-H")
 
 	// MIME parse in a parse worker
@@ -717,23 +722,34 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 			return
 		}
 		sw.emitDegradedWarning("engines_down_unscanned", fmt.Sprintf("All AV engines unavailable - message %s delivered unscanned", msgID))
+	} else if len(result.FailedEngines) > 0 {
+		down := strings.Join(result.FailedEngines, ", ")
+		sw.emitDegradedWarning("engine_down:"+down, fmt.Sprintf("AV engine %s unavailable - message %s scanned only by %s", down, msgID, strings.Join(result.EnginesUsed, ", ")))
 	}
+	// Malware one engine found stands even if another engine did not finish.
+	// Quarantine then settles the message; without it an incomplete scan
+	// still defers.
+	quarantining := result.Infected && sw.cfg.EmailAV.QuarantineInfected
 	if len(result.TimedOutEngines) > 0 {
 		sw.emitFinding("email_av_timeout", alert.Warning,
 			fmt.Sprintf("Scan timeout for message %s on engine(s): %s", msgID, strings.Join(result.TimedOutEngines, ", ")))
-		if shouldTempfailEmailDelivery(tempfail, result, nil) {
+		if !quarantining && shouldTempfailEmailDelivery(tempfail, result, nil) {
 			sw.emitDegradedWarning("scan_timeout_deferred", fmt.Sprintf("Incomplete AV scan - message %s deferred after engine timeout", msgID))
 			response = FAN_DENY
-			return
+			if !result.Infected {
+				return
+			}
 		}
 	}
 	if len(result.ErroredEngines) > 0 {
 		sw.emitFinding("email_av_scan_error", alert.Warning,
 			fmt.Sprintf("Scan error for message %s on engine(s): %s", msgID, strings.Join(result.ErroredEngines, ", ")))
-		if shouldTempfailEmailDelivery(tempfail, result, nil) {
+		if !quarantining && shouldTempfailEmailDelivery(tempfail, result, nil) {
 			sw.emitDegradedWarning("scan_error_deferred", fmt.Sprintf("Incomplete AV scan - message %s deferred after engine error", msgID))
 			response = FAN_DENY
-			return
+			if !result.Infected {
+				return
+			}
 		}
 	}
 
@@ -749,7 +765,7 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 		Direction: extraction.Direction,
 	}
 
-	if sw.cfg.EmailAV.QuarantineInfected {
+	if quarantining {
 		if err := sw.quarantineSpoolEvent(evt, msgID, spoolDir, result, env); err != nil {
 			fmt.Fprintf(os.Stderr, "[%s] spool watcher: quarantine failed for %s: %v\n", ts(), msgID, err)
 			sw.emitFinding("email_av_quarantine_error", alert.Warning,
@@ -777,6 +793,20 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 		strings.Join(sigNames, ", "), extraction.Subject)
 
 	sw.emitFinding("email_malware", alert.Critical, msg)
+}
+
+// operatorReleased reports whether the open body is one an operator released
+// from quarantine. Scanning it again would only repeat the overruled verdict.
+func (sw *SpoolWatcher) operatorReleased(msgID string, fd int) bool {
+	if sw.quarantine == nil {
+		return false
+	}
+	body, err := dupEventBody(fd)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = body.Close() }()
+	return sw.quarantine.Released(msgID, body)
 }
 
 func partialExtractionReason(extraction *emime.ExtractionResult) string {
@@ -865,13 +895,13 @@ func (sw *SpoolWatcher) emitEncryptedArchiveWarning(msgID string, entries []emim
 }
 
 // emitDegradedWarning emits an email_av_degraded finding, rate-limited to
-// once per minute to avoid flooding the alert channel when clamd is down.
-// kind names the condition and its outcome; the message names the message
+// once per minute and kind to avoid flooding the alert channel when clamd is
+// down. A lasting condition must not hide another one. kind names the condition and its outcome; the message names the message
 // that hit it, which differs on every report of the same condition.
 func (sw *SpoolWatcher) emitDegradedWarning(kind, message string) {
 	sw.degradedMu.Lock()
 	defer sw.degradedMu.Unlock()
-	if time.Since(sw.lastDegradedAt) < time.Minute {
+	if time.Since(sw.lastDegradedAt[kind]) < time.Minute {
 		return
 	}
 	now := time.Now()
@@ -882,7 +912,10 @@ func (sw *SpoolWatcher) emitDegradedWarning(kind, message string) {
 		DedupKey:  kind,
 		Timestamp: now,
 	}) {
-		sw.lastDegradedAt = now
+		if sw.lastDegradedAt == nil {
+			sw.lastDegradedAt = make(map[string]time.Time)
+		}
+		sw.lastDegradedAt[kind] = now
 	}
 }
 

@@ -87,6 +87,7 @@ func (fw *ForwarderWatcher) readEvents(buf []byte) {
 func (fw *ForwarderWatcher) processEvents(buf []byte) {
 	n := len(buf)
 	offset := 0
+	overflowed := false
 	for offset < n {
 		if offset+unix.SizeofInotifyEvent > n {
 			break
@@ -96,6 +97,7 @@ func (fw *ForwarderWatcher) processEvents(buf []byte) {
 		event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[offset]))
 		if event.Mask&unix.IN_Q_OVERFLOW != 0 {
 			fw.kernelQueue.losses.Lose(time.Now(), 1)
+			overflowed = true
 		}
 		nameLen := int(event.Len)
 		if nameLen > 0 && offset+unix.SizeofInotifyEvent+nameLen <= n {
@@ -107,6 +109,24 @@ func (fw *ForwarderWatcher) processEvents(buf []byte) {
 			}
 		}
 		offset += unix.SizeofInotifyEvent + nameLen
+	}
+	if overflowed {
+		fw.rescan()
+	}
+}
+
+// rescan checks every file, because lost events do not say what changed.
+// Files with a known hash stay quiet.
+func (fw *ForwarderWatcher) rescan() {
+	entries, err := os.ReadDir(valiasesDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[%s] forwarder watcher: rescan after lost events: %v\n", ts(), err)
+		return
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".") {
+			fw.handleFileChange(entry.Name())
+		}
 	}
 }
 

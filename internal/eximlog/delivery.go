@@ -27,6 +27,8 @@ func RouterFailure(text string) (router, diagnostic string) {
 // bounce, or "" when the line does not name one: the bracketed address after
 // the recipient is the address it was redirected from. Quoted addresses are
 // skipped whole, and nothing after the router's name can supply a sender.
+// The reason starts after a colon of its own or one that ends a field from
+// the router's name on; an address before it can hold a colon.
 func DeliveryFailure(text string) (sender, reason string, ok bool) {
 	marker, rest := nextField(text)
 	if marker != "**" {
@@ -42,11 +44,12 @@ func DeliveryFailure(text string) (sender, reason string, ok bool) {
 		end := envelopeEnd(rest)
 		field := rest[:end]
 		rest = rest[end:]
-		switch {
-		case field == ":":
-			return sender, strings.TrimSpace(rest), true
-		case strings.HasPrefix(field, "R="):
+		if strings.HasPrefix(field, "R=") {
 			inAddresses = false
+		}
+		switch {
+		case field == ":", !inAddresses && strings.HasSuffix(field, ":"):
+			return sender, strings.TrimSpace(rest), true
 		case inAddresses && sender == "" && strings.HasPrefix(field, "F=<") && strings.HasSuffix(field, ">"):
 			if sender = field[len("F=<") : len(field)-1]; sender == "" {
 				sender = "<>"

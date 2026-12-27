@@ -139,7 +139,7 @@ func headerEffect(key, value string) string {
 			return "text" // message text of any kind
 		}
 	case "Content-Transfer-Encoding":
-		value = strings.ToLower(value)
+		value = ParseTransferEncoding(value)
 		if value != "base64" && value != "quoted-printable" {
 			return ""
 		}
@@ -147,8 +147,87 @@ func headerEffect(key, value string) string {
 	return value
 }
 
+// transferEncoding returns how a part is encoded. Clients disagree on a value
+// that names no known encoding, or that has more text behind it, so the part
+// may open as something else than what is scanned.
 func transferEncoding(hdrs textproto.MIMEHeader, result *ExtractionResult) string {
-	return strings.ToLower(firstHeader(hdrs, "Content-Transfer-Encoding", result))
+	value := firstHeader(hdrs, "Content-Transfer-Encoding", result)
+	cte := ParseTransferEncoding(value)
+	whole, _, _ := strings.Cut(WithoutComments(value), ";")
+	if len(strings.TrimSpace(whole)) != len(cte) || strings.TrimSpace(value) != "" && !knownTransferEncoding(cte) {
+		markPartial(result, "message transfer encoding cannot be read")
+	}
+	return cte
+}
+
+// knownTransferEncoding also accepts what broken mailers write for a part
+// they did not encode: a misspelled bit count or the name of a charset.
+func knownTransferEncoding(cte string) bool {
+	switch strings.TrimSuffix(strings.Replace(cte, "-", "", 1), "s") {
+	case "":
+		return false
+	case "7bit", "8bit", "binary":
+		return true
+	}
+	return cte == "base64" || cte == "quoted-printable" || keepsASCII(cte)
+}
+
+// ParseTransferEncoding returns the encoding a Content-Transfer-Encoding
+// value names, in lower case. Like mail clients it reads the first word and
+// ignores comments and parameters.
+func ParseTransferEncoding(v string) string {
+	v = strings.TrimSpace(WithoutComments(v))
+	if end := strings.IndexAny(v, mediaTypeBreaks); end >= 0 {
+		v = v[:end]
+	}
+	return strings.ToLower(v)
+}
+
+// WithoutComments removes the comments from a MIME header value. They are
+// allowed around tokens, but parentheses inside quoted
+// parameters (notably boundary values) are literal. Keep a space where a
+// comment was removed so separate tokens cannot be joined accidentally.
+func WithoutComments(value string) string {
+	var out strings.Builder
+	depth := 0
+	quoted := false
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if depth > 0 {
+			switch b {
+			case '\\':
+				if i+1 < len(value) {
+					i++
+				}
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			continue
+		}
+		if quoted {
+			out.WriteByte(b)
+			if b == '\\' && i+1 < len(value) {
+				i++
+				out.WriteByte(value[i])
+			} else if b == '"' {
+				quoted = false
+			}
+			continue
+		}
+		switch b {
+		case '(':
+			depth = 1
+			out.WriteByte(' ')
+		case '"':
+			quoted = true
+			out.WriteByte(b)
+		default:
+			out.WriteByte(b)
+		}
+	}
+	return out.String()
 }
 
 // ParseContentType returns the media type and the multipart boundary of a

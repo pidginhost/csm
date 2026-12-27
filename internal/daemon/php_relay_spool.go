@@ -186,6 +186,9 @@ func (w *spoolWatcher) processEvents(buf []byte) {
 			if ev.Mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 {
 				if fi, err := os.Stat(full); err == nil && fi.IsDir() {
 					_ = w.addSubdir(full)
+					// Exim may have written here before the watch existed. A file
+					// seen twice is dropped by its message ID.
+					walkSpoolHeaders(full, w.onFile)
 					continue
 				}
 			}
@@ -255,7 +258,7 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		p.eng.metrics.SpoolReadErrors.Inc()
 	}
 	// A folded field at the limit does not invalidate later headers.
-	if err != nil || h.XPHPScript == "" {
+	if err != nil || h.XPHPScript == "" && !h.RepeatedPHPScript {
 		return
 	}
 	msgID := msgIDFromPath(path)

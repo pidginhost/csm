@@ -423,6 +423,23 @@ func TestParseSPFDMARCRejection_ValidSPF(t *testing.T) {
 	}
 }
 
+// Exim writes the reason straight after the last field. A reply that only
+// repeats a mailbox name such as dmarc@ is about that mailbox, not a policy.
+func TestParseSPFDMARCRejection_RemoteReply(t *testing.T) {
+	for _, tc := range []struct{ rcpt, reply, domain string }{
+		{"user@example.net", "550 5.7.26 Unauthenticated mail is not accepted due to the domain's DMARC policy", "example.com"},
+		{"user@example.net", "550 SPF check failed for user@example.com", "example.com"},
+		{"dmarc@example.net", "550 5.1.1 <dmarc@example.net>: Recipient address rejected: User unknown", ""},
+		{"spf-reports@example.net", "552 5.2.2 Mailbox full", ""},
+	} {
+		line := "2026-04-12 10:00:00 1cover-000456-AB ** " + tc.rcpt + " F=<user@example.com> R=dkim_lookuphost T=dkim_remote_smtp H=mx.example.net [203.0.113.5]: SMTP error from remote mail server after RCPT TO:<" + tc.rcpt + ">: " + tc.reply
+		domain, reason := parseSPFDMARCRejection(line)
+		if domain != tc.domain || (reason != "") != (tc.domain != "") {
+			t.Errorf("%s: domain %q, reason %q", line, domain, reason)
+		}
+	}
+}
+
 func TestParseSPFDMARCRejection_NoColonSeparator(t *testing.T) {
 	line := "2026-04-12 10:00:00 1cover-000456-AB ** user@example.net F=<user@example.com> SPF fail but no colon separator"
 	domain, reason := parseSPFDMARCRejection(line)

@@ -89,6 +89,7 @@ func TestScanEximMessage_Base64MIMEFraming(t *testing.T) {
 		{"clipped final part", `multipart/mixed; boundary="CaseSensitive"`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "QUJ"},
 		{"nested multipart", `multipart/mixed; boundary="outer"`, "", "--outer\nContent-Type: multipart/alternative; boundary=inner\n\n--inner\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--inner--\n--outer--\n"},
 		{"encoding comment", "text/html", "base64 (MIME encoding)", payload},
+		{"encoding parameter", "text/html", "Base64; x=y", payload},
 		{"multipart comment", `multipart/mixed (MIME body); boundary="Case(Sensitive)"`, "", "--Case(Sensitive)\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--Case(Sensitive)--\n"},
 		{"encapsulated message", "message/rfc822", "", "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload},
 		{"bare parameter", `multipart/mixed; foo; boundary="CaseSensitive"`, "", "--CaseSensitive\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + payload + "\n--CaseSensitive--\n"},

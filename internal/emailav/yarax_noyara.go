@@ -21,6 +21,9 @@ func NewActiveYaraXScanner() *YaraXScanner {
 
 func (s *YaraXScanner) Name() string    { return "yara-x" }
 func (s *YaraXScanner) Available() bool { return false }
+
+// Idle is always true: a build without YARA-X has no engine to fail.
+func (s *YaraXScanner) Idle() bool { return true }
 func (s *YaraXScanner) Scan(_ Part) (Verdict, error) {
 	return Verdict{}, nil
 }

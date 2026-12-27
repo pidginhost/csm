@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -787,5 +788,83 @@ func TestSpoolOverflowWatchesNewSubdirs(t *testing.T) {
 	case got := <-received:
 		t.Errorf("mail reported twice: %q", got)
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// Exim creates a hash directory and writes into it at once. A header file
+// that lands before the watch exists raises no event.
+func TestSpoolWatcherReadsFilesOlderThanTheirWatch(t *testing.T) {
+	root := t.TempDir()
+	received := make(chan string, 4)
+	w, err := newSpoolWatcher(root, func(path string) { received <- path })
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "k")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	early := filepath.Join(sub, "1early-H")
+	for _, path := range []string{early, filepath.Join(sub, "1early-D")} {
+		if err := os.WriteFile(path, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	select {
+	case got := <-received:
+		if got != early {
+			t.Fatalf("read %q, want %q", got, early)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a header file written before the watch was never read")
+	}
+}
+
+// A script can add its own X-PHP-Script header, with a new name for every
+// message. The account then stands in for the script, for counting and for
+// the freeze scan, and no client address is trusted.
+func TestRepeatedScriptHeaderCannotSplitTheCount(t *testing.T) {
+	header := func(value string) string { return eximHdrLine(' ', "X-PHP-Script: "+value) }
+	real := header("shop.example.com/contact.php for 192.0.2.10")
+	forged := func(i int) string { return header(fmt.Sprintf("other%d.example.net/a.php for 198.51.100.%d", i, i)) }
+	root := t.TempDir()
+	eng := newEvaluator(newPerScriptWindow(), newPerIPWindow(64), newPerAccountWindow(5000), defaultPHPRelayCfg(), nil)
+	p := newSpoolPipeline(eng, newUserDomainsResolverWithRoot(t.TempDir(), time.Minute), newTestPolicies(t), nil, nil, func(alert.Finding) {})
+
+	bodies := []string{
+		real + forged(1),
+		forged(2) + real,
+		// An empty first header must not hide the message.
+		header("") + real,
+		// Folding belongs to the header it follows.
+		real + strings.TrimSuffix(header("other.example.net/b.php"), "\n") + "\n for 198.51.100.9\n",
+	}
+	for i, body := range bodies {
+		id := fmt.Sprintf("1aBcDe-00000%d-XX", i)
+		path := filepath.Join(root, id+"-H")
+		if err := os.WriteFile(path, []byte(eximPreamble(id)+eximHdrLine('F', "From: a@shop.example.com")+body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.OnFile(path)
+	}
+	windows := eng.scripts.Snapshot()
+	if len(windows) != 1 {
+		t.Fatalf("%d counters for one account, want 1: %v", len(windows), windows)
+	}
+	for k, state := range windows {
+		if n := state.volumeCount(time.Now().Add(-time.Hour)); n != len(bodies) {
+			t.Fatalf("counted %d messages under %q, want %d", n, k, len(bodies))
+		}
+		if got := spoolScanMatchingScript(root, k); len(got) != len(bodies) {
+			t.Fatalf("freeze scan found %v", got)
+		}
+	}
+	for i := 1; i <= 2; i++ {
+		if n := eng.ips.distinctScriptsSince(fmt.Sprintf("198.51.100.%d", i), time.Now().Add(-time.Hour)); n != 0 {
+			t.Fatal("a forged client address was counted")
+		}
 	}
 }
