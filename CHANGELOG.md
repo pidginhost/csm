@@ -62,6 +62,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Large PHP web shells in upload folders or under known web shell names can no longer avoid realtime quarantine with a comment.
 - Realtime scans now quarantine PHP files that hide an encoded payload behind extra spaces, comments or line breaks.
 - Realtime and scheduled scans now find PHP web shells that take a shell command from a file upload, the raw request body or a server variable.
+- Realtime scans now find more kinds of web shell code placed further into large PHP files or at their end.
 
 ### Changed
 
@@ -284,6 +285,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - Realtime scans no longer quarantine PHP files that only declare a method named like a shell command or build commands from server paths.
+- Realtime scans no longer report obfuscated code in large PHP applications whose own functions have names ending in `eval`.
 
 ## [4.24.0] - 2026-12-26
 

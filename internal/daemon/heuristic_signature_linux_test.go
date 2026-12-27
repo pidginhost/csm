@@ -40,7 +40,7 @@ func countResponses(t *testing.T) (signature, confirmed *int) {
 func TestHeuristicHitDoesNotSkipSignatures(t *testing.T) {
 	useShippedRules(t)
 	signature, confirmed := countResponses(t)
-	filler := strings.Repeat("// filler line\n", 2400)
+	filler := strings.Repeat("// filler line\n", 5000)
 	for _, tc := range []struct{ name, body, heuristic string }{
 		{"site/x.php", packedShell, ""},
 		{"site/x.php", "// pastebin.com/raw\n" + packedShell, "php_dropper_realtime"},

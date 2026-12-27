@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -596,7 +598,7 @@ func (fm *FileMonitor) registerMetrics() {
 
 			contentScanTruncated = metrics.NewCounterVec(
 				"csm_realtime_content_scan_truncated_total",
-				"Real-time fanotify content checks whose file was larger than the main read window, so the full-rule pass saw only the leading window. Labels: check (phpcontent_inline, phpcontent_uploads, php_check, crontab, htaccess, user_ini, html_phishing, cgi_backdoor).",
+				"Real-time fanotify content checks whose file was larger than the main read window, so the full-rule pass saw only the leading window. Labels: check (php_check, crontab, htaccess, user_ini, html_phishing, cgi_backdoor).",
 				[]string{"check"},
 			)
 			metrics.MustRegister("csm_realtime_content_scan_truncated_total", contentScanTruncated)
@@ -1867,22 +1869,13 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	// Known webshell filenames (M1 - package-level var). Filename alone is
 	// too weak: WordPress core ships wp-includes/Text/Diff/Engine/shell.php
 	// (the Pear Text_Diff library using shell_exec to call Unix `diff`).
-	// Confirm with content: the file must also exhibit webshell markers
-	// (request superglobal flowing into a dangerous function, or an
-	// eval/assert wrapping a base64/gzinflate decoder).
+	// The name and the location only choose how a webshell is reported.
+	webshell := webshellContentAlert
+	inUploads := strings.Contains(path, "/wp-content/uploads/") && isPHPExtension(nameLower)
 	if knownWebshells[nameLower] {
-		recordReadTruncation(event.fd, 65536, "phpcontent_inline")
-		if data, scanned := readVersionedFileFromFd(event.fd, 65536); showsPHPWebshell(data) {
-			markDropperContentSuspicious()
-			message := fmt.Sprintf("Webshell file created: %s", path)
-			if confirmedPHPExecutionData(data) {
-				fm.sendConfirmedPHPFinding(event.fd, data, scanned, "webshell_realtime", message, "", path, procInfo)
-			} else {
-				fm.sendAlertWithPath(alert.Critical, "webshell_realtime", message, "", path, procInfo)
-				fm.scanPHPRules(event.fd, data, path, procInfo)
-			}
-			return
-		}
+		webshell = phpWebshellAlert{"webshell_realtime", "Webshell file created"}
+	} else if inUploads {
+		webshell = phpWebshellAlert{"php_in_uploads_realtime", "PHP file created in uploads"}
 	}
 
 	// Webshell extensions
@@ -1947,77 +1940,61 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	// refusal, so a decoy update directory cannot downgrade a webshell.
 	// Operators suppress legitimate caching daemons through the path-scoped
 	// suppressions_api, not an implicit substring allowlist in the daemon.
-	if strings.Contains(path, "/wp-content/uploads/") && isPHPExtension(nameLower) {
-		// Content-aware severity: PHP in uploads is anomalous but not
-		// always malicious (TinyMCE smile_fonts/charmap.php is glyph
-		// data shipped by WP's bundled editor). Emit Critical for
-		// direct webshell markers, otherwise run the broader PHP
-		// content/signature/YARA path before downgrading clean PHP to
-		// a Warning.
-		recordReadTruncation(event.fd, 65536, "phpcontent_uploads")
-		data, scanned := readVersionedFileFromFd(event.fd, 65536)
-		if showsPHPWebshell(data) {
+	if inUploads {
+		// PHP in uploads is anomalous but not always malicious (TinyMCE
+		// smile_fonts/charmap.php is glyph data shipped by WP's bundled
+		// editor), so clean PHP gets a Warning.
+		if fm.inspectPHPContent(event.fd, path, procInfo, webshell).matched {
 			markDropperContentSuspicious()
-			message := fmt.Sprintf("PHP file created in uploads: %s", path)
-			details := "Webshell markers in content (request superglobal -> dangerous function, or eval/assert + decoder chain)"
-			if confirmedPHPExecutionData(data) {
-				fm.sendConfirmedPHPFinding(event.fd, data, scanned, "php_in_uploads_realtime", message, details, path, procInfo)
-			} else {
-				fm.sendAlertWithPath(alert.Critical, "php_in_uploads_realtime", message, details, path, procInfo)
-				fm.scanPHPRules(event.fd, data, path, procInfo)
-			}
-		} else {
-			if fm.checkPHPContent(event.fd, path, procInfo) {
-				markDropperContentSuspicious()
-				return
-			}
-			// A cache can mirror the site's layout without serving uploads.
-			if cageTemp {
-				return
-			}
-			// Content-shape gate: file whose reachable code is
-			// whitespace+comments, or that terminates with
-			// die/exit/__halt_compiler before any statement,
-			// cannot execute attacker-controlled code via web
-			// request. BackWPup writes its working-job and
-			// folder-cache state files this way. The earlier
-			// signature/YARA pass and the path-only warning
-			// below are the layers that fire on real droppers;
-			// a structurally inert stub adds no signal.
-			if isBenignPHPStubData(event.fd, data) {
-				return
-			}
-			if looksLikePluginUpdate(path) {
-				// Verified plugin update - emit one low-severity alert per temp directory.
-				uploadsIdx := strings.Index(path, "/wp-content/uploads/")
-				afterUploads := path[uploadsIdx+len("/wp-content/uploads/"):]
-				tempDir := afterUploads
-				if slashIdx := strings.Index(afterUploads, "/"); slashIdx > 0 {
-					tempDir = afterUploads[:slashIdx]
-				}
-				updateDir := path[:uploadsIdx] + "/wp-content/uploads/" + tempDir
-				fm.sendAlertWithPath(alert.Warning, "php_in_uploads_realtime",
-					fmt.Sprintf("Plugin update in uploads: %s", updateDir),
-					"Verified: matching plugin exists in plugins/", updateDir, procInfo)
-				return
-			}
-			// Suppress the path-only "anomalous location" warning
-			// when the file is structurally a duplicate (cPanel
-			// restore staging) or a known plugin probe shape that
-			// never carries executable input. Signature/YARA scans
-			// already ran above, so any real malicious content is
-			// reported through its own pipeline.
-			if looksLikeCpanelRestoreStaging(path) {
-				return
-			}
-			if looksLikeWPOptimizeProbe(path, data) {
-				return
-			}
-			fm.sendAlertWithPath(alert.Warning, "php_in_uploads_realtime",
-				fmt.Sprintf("PHP file in uploads (no webshell markers): %s", path),
-				"Anomalous location for PHP, but content is clean",
-				path, procInfo)
+			return
 		}
+		data := readFromFd(event.fd, phpRealtimeHeadBytes)
+		// A cache can mirror the site's layout without serving uploads.
+		if cageTemp {
+			return
+		}
+		// Content-shape gate: file whose reachable code is
+		// whitespace+comments, or that terminates with
+		// die/exit/__halt_compiler before any statement,
+		// cannot execute attacker-controlled code via web
+		// request. BackWPup writes its working-job and
+		// folder-cache state files this way. The earlier
+		// signature/YARA pass and the path-only warning
+		// below are the layers that fire on real droppers;
+		// a structurally inert stub adds no signal.
+		if isBenignPHPStubData(event.fd, data) {
+			return
+		}
+		if looksLikePluginUpdate(path) {
+			// Verified plugin update - emit one low-severity alert per temp directory.
+			uploadsIdx := strings.Index(path, "/wp-content/uploads/")
+			afterUploads := path[uploadsIdx+len("/wp-content/uploads/"):]
+			tempDir := afterUploads
+			if slashIdx := strings.Index(afterUploads, "/"); slashIdx > 0 {
+				tempDir = afterUploads[:slashIdx]
+			}
+			updateDir := path[:uploadsIdx] + "/wp-content/uploads/" + tempDir
+			fm.sendAlertWithPath(alert.Warning, "php_in_uploads_realtime",
+				fmt.Sprintf("Plugin update in uploads: %s", updateDir),
+				"Verified: matching plugin exists in plugins/", updateDir, procInfo)
+			return
+		}
+		// Suppress the path-only "anomalous location" warning
+		// when the file is structurally a duplicate (cPanel
+		// restore staging) or a known plugin probe shape that
+		// never carries executable input. Signature/YARA scans
+		// already ran above, so any real malicious content is
+		// reported through its own pipeline.
+		if looksLikeCpanelRestoreStaging(path) {
+			return
+		}
+		if looksLikeWPOptimizeProbe(path, data) {
+			return
+		}
+		fm.sendAlertWithPath(alert.Warning, "php_in_uploads_realtime",
+			fmt.Sprintf("PHP file in uploads (no webshell markers): %s", path),
+			"Anomalous location for PHP, but content is clean",
+			path, procInfo)
 		return
 	}
 
@@ -2030,7 +2007,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	// index file.
 	if (strings.Contains(path, "/wp-content/languages/") || strings.Contains(path, "/wp-content/upgrade/")) &&
 		isPHPExtension(nameLower) {
-		if fm.checkPHPContent(event.fd, path, procInfo) {
+		if fm.inspectPHPContent(event.fd, path, procInfo, webshell).matched {
 			markDropperContentSuspicious()
 		} else {
 			// Keep package verification even when a loose cache file
@@ -2066,12 +2043,12 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		return
 	}
 
-	// PHP content analysis (C3 - read from fd; M4 - 32KB scan size).
+	// PHP content analysis (C3 - read from fd).
 	// .htaccess, .user.ini, and .config executable checks are handled
 	// earlier in this function (before the /tmp early-return) so specific
 	// file types take precedence over the /tmp generic block.
 	if isPHPSourceExtension(nameLower) {
-		result := fm.inspectPHPContent(event.fd, path, procInfo)
+		result := fm.inspectPHPContent(event.fd, path, procInfo, webshell)
 		if result.matched {
 			markDropperContentSuspicious()
 		} else if event.cacheable != nil {
@@ -2585,14 +2562,16 @@ func isPHPSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-// phpExecution is what the code of a PHP file shows without its comments and
-// strings, so neither can hide a call or fake one.
+// phpExecution is what PHP code shows without its comments and strings, so
+// neither can hide a call or fake one.
 type phpExecution struct {
 	flow   bool // request input reaches a built-in execution primitive
 	packed bool // a literal encoded payload is executed
-	// These two also count calls that a function of the script may answer.
+	// These also count calls that a function of the script may answer.
 	suspectFlow   bool
 	suspectDecode bool
+	shellCall     bool
+	decoder       string // named on the line of an eval or assert
 }
 
 func (e phpExecution) confirmed() bool { return e.flow || e.packed }
@@ -2601,35 +2580,91 @@ func (e phpExecution) confirmed() bool { return e.flow || e.packed }
 // checks.PHPRequestFlowStructure of one source, not lowered.
 func judgePHPExecution(source, structure string) phpExecution {
 	calls, builtins := maskUserDispatchedPHPCalls(lowerPHP(structure))
-	return phpExecution{
-		flow:          looksLikePHPWebshell([]byte(checks.MaskPHPServerValues(source, builtins))),
-		packed:        hasPackedLiteralPHPExecution(lowerPHP(source), builtins),
-		suspectFlow:   !checks.PHPReadsOnlyServerValues(source, structure) && looksLikePHPWebshell([]byte(calls)),
+	lowered := lowerPHP(source)
+	judged := phpExecution{
+		packed:        hasPackedLiteralPHPExecution(lowered, builtins),
+		suspectFlow:   looksLikePHPWebshell([]byte(calls)) && !checks.PHPReadsOnlyServerValues(source, structure),
 		suspectDecode: decodedPHPExecutionRE.MatchString(calls),
+		shellCall:     checks.PHPShellCallReadsRequest(source, structure),
 	}
+	judged.flow = judged.suspectFlow && looksLikePHPWebshell([]byte(checks.MaskPHPServerValues(source, builtins)))
+	// Same-line nesting only: plugins use these functions in unrelated places.
+	for line := range strings.SplitSeq(lowered, "\n") {
+		if !strings.Contains(line, "eval(") && !strings.Contains(line, "assert(") {
+			continue
+		}
+		for _, decoder := range realtimePHPDecoders {
+			if strings.Contains(line, decoder) {
+				judged.decoder = decoder
+				return judged
+			}
+		}
+	}
+	return judged
 }
 
-func judgePHPData(data []byte) phpExecution {
-	return judgePHPExecution(checks.PHPExecutableCode(string(data)), checks.PHPRequestFlowStructure(string(data)))
+// phpWindowAnchorRE finds text that is PHP code if it is a call of an execution
+// primitive or an assignment of request input.
+var phpWindowAnchorRE = regexp.MustCompile(`(?i)\b(?:eval|assert|create_function|system|passthru|exec|shell_exec|popen|proc_open|pcntl_exec)` + phpGap + `\(` +
+	`|\$\w+` + phpGap + `=` + phpGap + `@?` + phpGap + `(?:\$[_{G\s]|file_get_contents)`)
+
+// phpWindowReadings bounds the work on a window that keeps opening strings and
+// comments around calls.
+const phpWindowReadings = 16
+
+// judgePHPWindow judges a part of a PHP file that can open inside a string or a
+// comment. It reads the code again from every anchor that no earlier reading
+// shows as code, so a real call is always seen, and a quoted one may be too:
+// nothing here is proof.
+func judgePHPWindow(window string) phpExecution {
+	// The rest of the file may read any request input.
+	const tag = "<?php $_;"
+	type reading struct {
+		start int // offset in window of the first byte after the tag
+		code  string
+	}
+	var (
+		readings []reading
+		judged   phpExecution
+	)
+	for from := 0; from < len(window); {
+		match := phpWindowAnchorRE.FindStringIndex(window[from:])
+		if match == nil {
+			break
+		}
+		at := from + match[0]
+		from = at + 1
+		if slices.ContainsFunc(readings, func(r reading) bool {
+			offset := len(tag) + at - r.start
+			if r.code[offset] != window[at] {
+				return false
+			}
+			// A quoted "->" on an earlier line must not turn a call into a method.
+			line := r.code[strings.LastIndexByte(r.code[:offset], '\n')+1 : offset]
+			return strings.TrimSpace(line) != "" || checks.StartsPHPFunctionCall(r.code, offset)
+		}) {
+			continue
+		}
+		if len(readings) == phpWindowReadings {
+			judged.suspectFlow = true
+			break
+		}
+		// The rest of the line can hold request input for the call.
+		start := strings.LastIndexByte(window[:at], '\n') + 1
+		code := tag + phpUnquoted.Replace(window[start:at]) + window[at:]
+		readings = append(readings, reading{start, checks.PHPCodeOutsideStrings(code)})
+		seen := judgePHPExecution(checks.PHPExecutableCode(code), checks.PHPRequestFlowStructure(code))
+		judged.suspectFlow = judged.suspectFlow || seen.suspectFlow
+		judged.suspectDecode = judged.suspectDecode || seen.suspectDecode
+		judged.shellCall = judged.shellCall || seen.shellCall
+		judged.decoder = cmp.Or(judged.decoder, seen.decoder)
+	}
+	return judged
 }
 
-func confirmedPHPExecutionData(data []byte) bool {
-	return judgePHPData(data).confirmed()
-}
-
-// showsPHPWebshell also reads data without its comments, so one placed inside
-// a call cannot hide it.
-func showsPHPWebshell(data []byte) bool {
-	if looksLikePHPWebshell(data) {
-		return true
-	}
-	judged := judgePHPData(data)
-	if judged.suspectFlow {
-		return true
-	}
-	// checkPHPContent reports an encoded payload it can read under its own check.
-	return judged.packed && len(data) > phpRealtimeHeadBytes && !judgePHPData(data[:phpRealtimeHeadBytes]).packed
-}
+// phpUnquoted keeps the text before a call from opening a string, a comment or
+// inline HTML.
+var phpUnquoted = strings.NewReplacer("'", " ", `"`, " ", "`", " ", "/", ";", "*", ";", "#", ";", "<", ";", "?", ";")
 
 // lowerPHP lowers ASCII letters only. strings.ToLower changes the length of
 // some text, and offsets must name the same byte in every view of a source.
@@ -2643,10 +2678,16 @@ func lowerPHP(code string) string {
 	return string(lowered)
 }
 
+// phpWebshellAlert is how a file reports request input that reaches a PHP
+// execution primitive.
+type phpWebshellAlert struct{ check, message string }
+
+var webshellContentAlert = phpWebshellAlert{"webshell_content_realtime", "Webshell pattern detected"}
+
 // checkPHPContent reads PHP content from the event fd and checks for malicious patterns.
-// C3 - reads from fd, not path. M4 - 32KB scan size.
+// C3 - reads from fd, not path.
 func (fm *FileMonitor) checkPHPContent(fd int, path, procInfo string) bool {
-	return fm.inspectPHPContent(fd, path, procInfo).matched
+	return fm.inspectPHPContent(fd, path, procInfo, webshellContentAlert).matched
 }
 
 // A missing verdict is distinct from a clean scan: only the latter may be
@@ -2656,241 +2697,73 @@ type contentScanResult struct {
 	complete bool
 }
 
-// phpRealtimeHeadBytes is how much of a PHP file the realtime rules read.
-const phpRealtimeHeadBytes = 32768
+// Realtime reads the start and the end of a PHP file. Attackers append payloads
+// to large legitimate files. Signatures match loose words of a large plugin, so
+// they get less of it here; the scheduled scan reads the rest.
+const (
+	phpRealtimeHeadBytes      = 65536
+	phpRealtimeTailBytes      = 32768
+	phpRealtimeSignatureBytes = 32768
+)
 
-func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentScanResult {
+func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell phpWebshellAlert) contentScanResult {
 	recordReadTruncation(fd, phpRealtimeHeadBytes, "php_check")
 	data, scanned := readVersionedFileFromFd(fd, phpRealtimeHeadBytes)
 	if data == nil {
 		return contentScanResult{}
 	}
-	complete := scanned != nil && int64(len(data)) == min(scanned.Size(), phpRealtimeHeadBytes)
-	content := strings.ToLower(string(data))
-	source, sourceStructure := checks.PHPExecutableCode(string(data)), checks.PHPRequestFlowStructure(string(data))
-	judged := judgePHPExecution(source, sourceStructure)
+	whole := scanned != nil && scanned.Size() == int64(len(data))
+	complete := whole || scanned != nil && len(data) == phpRealtimeHeadBytes
 
-	// An unconfirmed heuristic only alerts, and a comment is enough to trigger
-	// one. The checks and rules after it can lead to a file response, so they
-	// still run. A confirmed finding has had its response and ends the scan.
+	// An unconfirmed finding only alerts, and a comment is enough to trigger
+	// one. The rules after it can lead to a file response, so they still run. A
+	// confirmed finding has had its response and ends the scan.
 	suspicious := false
-
-	// The judged flow is read without comments, so one placed before an
-	// argument cannot hide it.
-	if judged.suspectFlow || looksLikePHPWebshell(data) {
-		message := fmt.Sprintf("Webshell pattern detected: %s", path)
-		details := "Request input reaches a dangerous PHP execution primitive"
-		if judged.confirmed() {
-			fm.sendConfirmedPHPFinding(fd, data, scanned, "webshell_content_realtime", message, details, path, procInfo)
-			return contentScanResult{matched: true}
-		}
-		fm.sendAlertWithPath(alert.Critical, "webshell_content_realtime", message, details, path, procInfo)
-		suspicious = true
-	}
-
-	// Remote payload fetching — paste sites are always suspicious.
-	// GitHub raw URLs only flag when combined with a dangerous call on
-	// the same line (legitimate plugins use GitHub for update checks).
-	pasteURLs := []string{"pastebin.com/raw", "paste.ee/r/", "ghostbin.co/paste/", "hastebin.com/raw/"}
-	for _, p := range pasteURLs {
-		if strings.Contains(content, p) {
-			fm.sendAlertWithPath(alert.Critical, "php_dropper_realtime",
-				fmt.Sprintf("PHP dropper with paste site URL: %s", path),
-				fmt.Sprintf("Fetches from: %s", p), path, procInfo)
+	report := func(data []byte, judged phpExecution, where string) (confirmed bool) {
+		content := strings.ToLower(string(data))
+		send := func(check, message, details string) {
+			fm.sendAlertWithPath(alert.Critical, check, fmt.Sprintf("%s: %s", message, path), details+where, path, procInfo)
 			suspicious = true
-			break
 		}
-	}
-	githubURLs := []string{"gist.githubusercontent.com", "raw.githubusercontent.com"}
-	dangerousFns := []string{"file_put_contents(", "fwrite(", "shell_", "passthru(", "popen("}
-github:
-	for _, gh := range githubURLs {
-		if !strings.Contains(content, gh) {
-			continue
-		}
-		for _, line := range strings.Split(content, "\n") {
-			if !strings.Contains(line, gh) {
-				continue
+		const flow = "Request input reaches a dangerous PHP execution primitive"
+		if judged.suspectFlow || looksLikePHPWebshell(data) {
+			if judged.confirmed() {
+				fm.sendConfirmedPHPFinding(fd, data, scanned, webshell.check, fmt.Sprintf("%s: %s", webshell.message, path), flow, path, procInfo)
+				return true
 			}
-			for _, fn := range dangerousFns {
-				if strings.Contains(line, fn) {
-					fm.sendAlertWithPath(alert.Critical, "php_dropper_realtime",
-						fmt.Sprintf("PHP dropper fetching from GitHub with dangerous call: %s", path),
-						fmt.Sprintf("URL: %s, Function: %s", gh, fn), path, procInfo)
-					suspicious = true
-					break github
-				}
-			}
+			send(webshell.check, webshell.message, flow)
+		} else if line := shellLineWithRequest(content); line != "" {
+			send(webshellContentAlert.check, webshellContentAlert.message, "Shell execution with request input on same line: "+line)
+		} else if judged.shellCall {
+			send(webshellContentAlert.check, webshellContentAlert.message, "Shell execution with request input")
 		}
+		if message, details := phpDropperURL(content); message != "" {
+			fm.sendAlertWithPath(alert.Critical, "php_dropper_realtime", fmt.Sprintf("%s: %s", message, path), details+where, path, procInfo)
+			suspicious = true
+		}
+		if judged.packed {
+			fm.sendConfirmedPHPFinding(fd, data, scanned, "obfuscated_php_realtime",
+				fmt.Sprintf("Obfuscated PHP detected: %s", path),
+				"PHP code executes an encoded payload", path, procInfo)
+			return true
+		}
+		if message, details := phpObfuscation(content, judged); message != "" {
+			send("obfuscated_php_realtime", message, details)
+		}
+		return false
 	}
-
-	if judged.packed {
-		fm.sendConfirmedPHPFinding(fd, data, scanned, "obfuscated_php_realtime",
-			fmt.Sprintf("Obfuscated PHP detected: %s", path),
-			"PHP code executes an encoded payload", path, procInfo)
+	code := string(data)
+	if !whole {
+		// The rest of the file may read any request input.
+		code = "<?php $_; ?>" + code
+	}
+	if report(data, judgePHPExecution(checks.PHPExecutableCode(code), checks.PHPRequestFlowStructure(code)), "") {
 		return contentScanResult{matched: true}
 	}
-
-	// eval + decoder combo — require same-line nesting to avoid FPs on
-	// legitimate plugins that use these functions in unrelated contexts.
-	evalStr := "eval("     // search target for PHP eval function calls
-	assertStr := "assert(" // search target for PHP assert function calls
-	decoders := realtimePHPDecoders[:]
-	// Library docblocks show decoder usage examples on one line, so this
-	// test reads executable code only. The head starts at byte 0, where tag,
-	// string and comment boundaries are known; the tail check below stays on
-	// raw bytes because its window can open inside a string.
-	code := strings.ToLower(source)
-decoder:
-	for _, line := range strings.Split(code, "\n") {
-		lineHasEval := strings.Contains(line, evalStr) || strings.Contains(line, assertStr)
-		if !lineHasEval {
-			continue
-		}
-		for _, dec := range decoders {
-			if strings.Contains(line, dec) {
-				message := fmt.Sprintf("Obfuscated PHP detected: %s", path)
-				details := fmt.Sprintf("PHP code execution with %s on same line", dec)
-				fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime", message, details, path, procInfo)
-				suspicious = true
-				break decoder
-			}
-		}
-	}
-
-	// The literal names above miss a call with whitespace or a comment before
-	// its parenthesis.
-	if judged.suspectDecode {
-		fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
-			fmt.Sprintf("Obfuscated PHP detected: %s", path),
-			"PHP code execution with decoded text", path, procInfo)
-		suspicious = true
-	}
-
-	// Fragmented base64 evasion: $a="base"; $b="64_decode"; $c=$a.$b;
-	if strings.Contains(content, "\"base\"") || strings.Contains(content, "'base'") {
-		if strings.Contains(content, "64_dec") && strings.Contains(content, evalStr) {
-			fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
-				fmt.Sprintf("Fragmented base64_decode evasion detected: %s", path),
-				"base64_decode function name split across string variables", path, procInfo)
-			suspicious = true
-		}
-	}
-
-	// Massive variable concatenation payload ($z .= "xxxx"; repeated thousands of times)
-	concatCount := strings.Count(content, ".= \"")
-	if concatCount > 50 && strings.Contains(content, evalStr) {
-		fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
-			fmt.Sprintf("Concatenation payload detected: %s (%d concat ops)", path, concatCount),
-			"Variable built from hundreds of string concatenations then executed", path, procInfo)
-		suspicious = true
-	}
-
-	// Shell execution with request input
-	// Uses containsFunc to avoid substring false positives
-	// (e.g. "WP_Filesystem(" matching "exec(", "preg_match(" matching "exec(")
-	shellFuncs := []string{"system(", "passthru(", "exec(", "shell_exec(", "popen("}
-	requestVars := []string{"$_request", "$_post", "$_get", "$_cookie", "$_server"}
-	hasShell := false
-	hasInput := false
-	for _, sf := range shellFuncs {
-		if containsFunc(content, sf) {
-			hasShell = true
-		}
-	}
-	for _, rv := range requestVars {
-		if strings.Contains(content, rv) {
-			hasInput = true
-		}
-	}
-	if hasShell && hasInput {
-		// Require shell function + request variable on the SAME line.
-		// Same-line narrowing is the actual detection: admin panels with
-		// both tokens in unrelated contexts stay quiet because they never
-		// co-occur on one line. A file-wide allowlist (e.g. "skip when
-		// 'wp_filesystem' appears anywhere") would be forgeable by any
-		// webshell that pastes the token into a comment.
-		for _, line := range strings.Split(content, "\n") {
-			lineHasShell := false
-			lineHasInput := false
-			for _, sf := range shellFuncs {
-				if containsFunc(line, sf) {
-					lineHasShell = true
-					break
-				}
-			}
-			for _, rv := range requestVars {
-				if strings.Contains(line, rv) {
-					lineHasInput = true
-					break
-				}
-			}
-			if lineHasShell && lineHasInput {
-				fm.sendAlertWithPath(alert.Critical, "webshell_content_realtime",
-					fmt.Sprintf("Webshell pattern detected: %s", path),
-					fmt.Sprintf("Shell execution with request input on same line: %s", strings.TrimSpace(line)), path, procInfo)
-				suspicious = true
-				break
-			}
-		}
-	}
-
-	// The literal names above miss a call with whitespace or a comment before
-	// its parenthesis, and an argument list that spans lines.
-	if checks.PHPShellCallReadsRequest(source, sourceStructure) {
-		fm.sendAlertWithPath(alert.Critical, "webshell_content_realtime",
-			fmt.Sprintf("Webshell pattern detected: %s", path),
-			"Shell execution with request input", path, procInfo)
-		suspicious = true
-	}
-
-	// Tail scan: for large files, also check the last 32KB.
-	// Attackers append payloads (eval+base64) at the end of legitimate PHP files,
-	// beyond the head scan window. Only do the cheap heuristic checks, not full
-	// signature scanning (which would be too slow on every large PHP file).
-	tailData := readTailFromFd(fd, 32768)
-	if complete && scanned.Size() > 32768 && len(tailData) != 32768 {
-		complete = false
-	}
-	if tailData != nil {
-		tail := strings.ToLower(string(tailData))
-
-		// Check for eval+decoder on same line in tail
-	tailDecoder:
-		for _, line := range strings.Split(tail, "\n") {
-			lineHasEval := strings.Contains(line, evalStr) || strings.Contains(line, assertStr)
-			if !lineHasEval {
-				continue
-			}
-			for _, dec := range decoders {
-				if strings.Contains(line, dec) {
-					fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
-						fmt.Sprintf("Obfuscated PHP appended to file tail: %s", path),
-						fmt.Sprintf("PHP code execution with %s found at end of file", dec), path, procInfo)
-					suspicious = true
-					break tailDecoder
-				}
-			}
-		}
-
-		// Fragmented base64 in tail
-		if strings.Contains(tail, "\"base\"") || strings.Contains(tail, "'base'") {
-			if strings.Contains(tail, "64_dec") && strings.Contains(tail, evalStr) {
-				fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
-					fmt.Sprintf("Fragmented base64_decode evasion in file tail: %s", path),
-					"Payload appended at end of legitimate PHP file", path, procInfo)
-				suspicious = true
-			}
-		}
-
-		// Concat payload with eval in tail
-		tailConcatCount := strings.Count(tail, ".= \"")
-		if tailConcatCount > 50 && strings.Contains(tail, evalStr) {
-			fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
-				fmt.Sprintf("Concatenation payload in file tail: %s (%d concat ops)", path, tailConcatCount),
-				"Payload appended at end of legitimate PHP file", path, procInfo)
-			suspicious = true
-		}
+	if !whole {
+		tail := readTailFromFd(fd, phpRealtimeTailBytes)
+		complete = complete && len(tail) == phpRealtimeTailBytes
+		report(tail, judgePHPWindow(string(tail)), " (end of file)")
 	}
 
 	result := fm.scanPHPRules(fd, data, path, procInfo)
@@ -2899,10 +2772,79 @@ decoder:
 	return result
 }
 
+// phpObfuscation describes how lowered content hides the code it runs.
+func phpObfuscation(content string, judged phpExecution) (message, details string) {
+	if judged.decoder != "" {
+		return "Obfuscated PHP detected", fmt.Sprintf("PHP code execution with %s on same line", judged.decoder)
+	}
+	if judged.suspectDecode {
+		return "Obfuscated PHP detected", "PHP code execution with decoded text"
+	}
+	if !containsFunc(content, "eval(") {
+		return "", ""
+	}
+	// Fragmented base64 evasion: $a="base"; $b="64_decode"; $c=$a.$b;
+	if (strings.Contains(content, `"base"`) || strings.Contains(content, "'base'")) && strings.Contains(content, "64_dec") {
+		return "Fragmented base64_decode evasion detected", "base64_decode function name split across string variables"
+	}
+	// Massive variable concatenation payload ($z .= "xxxx"; repeated thousands of times)
+	if concats := strings.Count(content, ".= \""); concats > 50 {
+		return fmt.Sprintf("Concatenation payload detected (%d concat ops)", concats),
+			"Variable built from hundreds of string concatenations then executed"
+	}
+	return "", ""
+}
+
+// phpDropperURL reports remote payload fetching. Paste sites are always
+// suspicious. GitHub raw URLs only flag when combined with a dangerous call on
+// the same line (legitimate plugins use GitHub for update checks).
+func phpDropperURL(content string) (message, details string) {
+	for _, p := range []string{"pastebin.com/raw", "paste.ee/r/", "ghostbin.co/paste/", "hastebin.com/raw/"} {
+		if strings.Contains(content, p) {
+			return "PHP dropper with paste site URL", "Fetches from: " + p
+		}
+	}
+	for _, gh := range []string{"gist.githubusercontent.com", "raw.githubusercontent.com"} {
+		if !strings.Contains(content, gh) {
+			continue
+		}
+		for line := range strings.SplitSeq(content, "\n") {
+			if !strings.Contains(line, gh) {
+				continue
+			}
+			for _, fn := range []string{"file_put_contents(", "fwrite(", "shell_", "passthru(", "popen("} {
+				if strings.Contains(line, fn) {
+					return "PHP dropper fetching from GitHub with dangerous call", fmt.Sprintf("URL: %s, Function: %s", gh, fn)
+				}
+			}
+		}
+	}
+	return "", ""
+}
+
+// shellLineWithRequest returns the first line of lowered content with both a
+// shell function and a request variable. Same-line narrowing is the actual
+// detection: admin panels with both tokens in unrelated contexts stay quiet
+// because they never co-occur on one line. A file-wide allowlist (e.g. "skip
+// when 'wp_filesystem' appears anywhere") would be forgeable by any webshell
+// that pastes the token into a comment.
+func shellLineWithRequest(content string) string {
+	for line := range strings.SplitSeq(content, "\n") {
+		if !slices.ContainsFunc([]string{"$_request", "$_post", "$_get", "$_cookie", "$_server"}, func(v string) bool { return strings.Contains(line, v) }) {
+			continue
+		}
+		// containsFunc avoids substring false positives (e.g. "WP_Filesystem("
+		// matching "system(", "preg_exec(" matching "exec(")
+		if slices.ContainsFunc([]string{"system(", "passthru(", "exec(", "shell_exec(", "popen("}, func(fn string) bool { return containsFunc(line, fn) }) {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
 // scanPHPRules runs the signature and YARA rules over the start of a PHP file.
 func (fm *FileMonitor) scanPHPRules(fd int, data []byte, path, procInfo string) contentScanResult {
-	// Every route judges the same window, so none gets a weaker answer.
-	data = data[:min(len(data), phpRealtimeHeadBytes)]
+	data = data[:min(len(data), phpRealtimeSignatureBytes)]
 
 	// Skip signature/YARA scanning for verified CMS core files.
 	// The wp_core periodic check validates files against official checksums;

@@ -184,9 +184,7 @@ curl -o goroutine.txt 'http://127.0.0.1:<port>/debug/pprof/goroutine?debug=2'
 - `csm_realtime_content_scan_truncated_total{check}` (counter): cumulative real-time content checks where the underlying file was larger than the main read window, so the full-rule pass saw only the leading window.
   - The read cap protects RE2 cost on huge files. Sustained growth on a label means full-rule coverage is capped on large files.
   - Labels emitted:
-    - `phpcontent_inline`: known webshell filename
-    - `phpcontent_uploads`: PHP in uploads
-    - `php_check`: generic PHP content scan
+    - `php_check`: PHP content scan, uploads and known webshell filenames included
     - `crontab`: per-user /var/spool/cron write
     - `htaccess`: per-vhost .htaccess write
     - `user_ini`: per-vhost .user.ini write

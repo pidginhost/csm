@@ -14,6 +14,13 @@ func PHPRequestFlowStructure(src string) string {
 	return exposePHPInterpolations(stripPHPStringsKeeping(code, isPHPRequestBodyLiteral), code)
 }
 
+// PHPCodeOutsideStrings returns src with comments, inline HTML and all strings
+// blanked, keeping byte offsets. Reading on from any byte it shows gives the
+// same code as reading src from there, whatever came before.
+func PHPCodeOutsideStrings(src string) string {
+	return stripPHPStringsFromCode(PHPExecutableCode(src))
+}
+
 // exposePHPInterpolations returns structure, which is code with its strings
 // blanked, with the "{$...}" and "${...}" expressions of double-quoted strings,
 // heredocs and backticks put back. Strings and comments inside them are

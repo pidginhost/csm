@@ -170,27 +170,146 @@ func TestRealtimePackedPayloadToleratesSpaceAndComments(t *testing.T) {
 	}
 }
 
-// Uploads and known web shell names are read further than other PHP files.
-func TestCommentedShellPastTheHeadIsConfirmed(t *testing.T) {
+// Every part of a file that is read gets the same answer on every route. Only
+// the start of a file has a known context, so only it can prove a payload.
+func TestEveryWindowAndRouteJudgesAlike(t *testing.T) {
 	_, confirmed := countResponses(t)
-	filler := "<?php\n" + strings.Repeat("$a[] = 'some filler text';\n", 1500)
-	for name, check := range map[string]string{
+	const flow = "flow"
+	filler := func(n int) string { return strings.Repeat("$a[] = 'some filler text';\n", n/27) }
+	windows := map[string][2]string{
+		"start":          {"<?php\n", ""},
+		"start of large": {"<?php\n", filler(120000)},
+		"past 32 KB":     {"<?php\n" + filler(40000), filler(20000)},
+		"end":            {"<?php\n" + filler(120000), ""},
+		"near the end":   {"<?php\n" + filler(120000), filler(20000)},
+	}
+	for route, located := range map[string]string{
+		"site/x.php":               "webshell_content_realtime",
 		"wp-content/uploads/x.php": "php_in_uploads_realtime",
 		"site/c99.php":             "webshell_realtime",
 	} {
-		for _, call := range []string{
-			"system($_POST['c']);",
-			"system/**/($_POST['c']);",
-			"eval/**/(base64_decode('c3lzdGVtKCRfR0VUWzBdKTs='));",
+		for _, tc := range []struct {
+			body, check string
+			proof       bool
+		}{
+			{"system($_POST['c']);", flow, true},
+			{"system/**/($_POST['c']);", flow, true},
+			{"$c = $_POST['c'];\nsystem/**/($c);", flow, true},
+			{"$c/*x*/=/*x*/$_POST['c'];\nsystem($c);", flow, true},
+			{"eval#\n(file_get_contents('php://input'));", flow, true},
+			{"namespace a; system/**/($_POST['c']);", flow, false},
+			{"system(\"sh -c \".$_POST['c']);", "webshell_content_realtime", false},
+			{"system/**/(\"sh -c \".$_POST['c']);", "webshell_content_realtime", false},
+			{"system (\"sh -c \".$_POST['c']);", "webshell_content_realtime", false},
+			{"system(\n\"sh -c \".$_POST['c']\n);", "webshell_content_realtime", false},
+			{"foreach ($_POST as $c) exec/**/(\"sh -c $c\");", "webshell_content_realtime", false},
+			{"system (\"sh -c \".${'_POST'}['c']);", "webshell_content_realtime", false},
+			{"echo \"{${system (\"sh -c \".$_POST['c'])}}\";", "webshell_content_realtime", false},
+			{"system (\"sh \".$_FILES['f']['name']);", "webshell_content_realtime", false},
+			{"eval(base64_decode($x));", "obfuscated_php_realtime", false},
+			{"eval/**/(base64_decode($x));", "obfuscated_php_realtime", false},
+			{"eval(\ntrim(\nbase64_decode($x)));", "obfuscated_php_realtime", false},
+			{"eval/**/(base64_decode('c3lzdGVtKCRfR0VUWzBdKTs='));", "obfuscated_php_realtime", true},
 		} {
-			*confirmed = 0
-			got := analyzedChecks(t, name, filler+call)
-			if want := map[string]alert.Severity{check: alert.Critical}; !maps.Equal(got, want) || *confirmed != 1 {
-				t.Errorf("%s %s: findings %v, want %v; quarantine asked %d times", name, call, got, want, *confirmed)
+			for window, around := range windows {
+				check, asks := tc.check, 0
+				if check == flow {
+					check = located
+				}
+				if tc.proof && !strings.Contains(window, "end") {
+					asks = 1
+				}
+				*confirmed = 0
+				got := analyzedChecks(t, route, around[0]+tc.body+"\n"+around[1])
+				if want := map[string]alert.Severity{check: alert.Critical}; !maps.Equal(got, want) || *confirmed != asks {
+					t.Errorf("%s, %s, %q: findings %v, want %v; quarantine asked %d times, want %d", route, window, tc.body, got, want, *confirmed, asks)
+				}
 			}
 		}
-		if got := analyzedChecks(t, name, filler+"namespace a; system/**/($_POST['c']);"); got[check] != alert.Critical {
-			t.Errorf("%s: no Critical finding for a namespaced call: %v", name, got)
+	}
+}
+
+// The end of a large file can open inside a string or a comment, with text made
+// to leave a reader in the wrong one.
+func TestEndOfFileCallSurvivesItsOpening(t *testing.T) {
+	head := "<?php\n" + strings.Repeat("$a[] = 'some filler text';\n", 3000)
+	pad := strings.Repeat("x", 25000)
+	mix := " /* '\" /* \"/*' ` # <<<Z\n"
+	for name, opening := range map[string][2]string{
+		"code":          {"", ""},
+		"single quotes": {"$s = '", "';"},
+		"double quotes": {"$s = \"", "\";"},
+		"backticks":     {"$s = `", "`;"},
+		"comment":       {"/*", "*/"},
+		"heredoc":       {"$s = <<<X\n", "\nX;\n"},
+		"nowdoc":        {"$s = <<<'X'\n", "\nX;\n"},
+		"html":          {"?>", "<?php "},
+	} {
+		for _, call := range []string{
+			"system (\"sh -c \".$_POST[0]);",
+			"$c = $_POST[0];\nsystem/**/($c);",
+			"eval/**/(base64_decode($x));",
+		} {
+			text := mix
+			switch name {
+			case "code":
+				text = ""
+			case "single quotes":
+				text = strings.ReplaceAll(mix, "'", "")
+			case "double quotes":
+				text = strings.ReplaceAll(mix, `"`, "")
+			case "backticks":
+				text = strings.ReplaceAll(mix, "`", "")
+			}
+			body := head + opening[0] + strings.Repeat(pad, 2) + text + opening[1] + call + "\n" + strings.Repeat("$b = 1;\n", 100)
+			if name == "code" {
+				body = head + head[6:] + call + "\n"
+			}
+			if got := realtimePHPChecks(t, body); len(got) != 1 {
+				t.Errorf("%s: findings %v for %q", name, got, call)
+			}
+		}
+	}
+	// A quoted call must not lend its context to the real one after it.
+	for _, body := range []string{
+		"// system ( $o->\nsystem (\"sh -c \".$_POST[0]);",
+		"// system ( $o->\n/**/system (\"sh -c \".$_POST[0]);",
+		"// system ( function\nsystem (\"sh -c \".$_POST[0]);",
+		"if ($a) { // system (\"{$a[\n$c = $_POST[0]; }\nsystem/**/($c);",
+		"/* system (<<<X\n{$a[ */ system (\"sh -c \".\nX\n.$_POST[0]);",
+	} {
+		if got := realtimePHPChecks(t, head+head[6:]+body+"\n"); got["webshell_content_realtime"] != alert.Critical {
+			t.Errorf("findings %v for %q", got, body)
+		}
+	}
+	// Quoted calls that keep the reader busy must not hide the real one.
+	busy := strings.Repeat("$s = 'system (\"'; $s = \"system ('\"; /* system (<<<A\n */\n", 400)
+	if got := realtimePHPChecks(t, head+busy+"system (\"sh -c \".$_POST[0]);\n"); got["webshell_content_realtime"] != alert.Critical {
+		t.Errorf("findings %v behind quoted calls", got)
+	}
+}
+
+// The start of a file cannot show that the rest reads no request input.
+func TestServerValueWithRequestInputFurtherOn(t *testing.T) {
+	head := "<?php function f() { system (\"sh -c \".$_SERVER['REMOTE_ADDR']); }\n" + strings.Repeat("$a[] = 'some filler text';\n", 2800)
+	if got := realtimePHPChecks(t, head+"$_SERVER['REMOTE_ADDR'] = $_GET['c']; f();"); got["webshell_content_realtime"] != alert.Critical {
+		t.Errorf("findings %v", got)
+	}
+}
+
+func TestEndOfFileOrdinaryCodeStaysQuiet(t *testing.T) {
+	filler := "<?php\n" + strings.Repeat("$a[] = 'some filler text';\n", 4500)
+	for _, body := range []string{
+		"$db->exec ('DELETE '.$_GET['q']);",
+		"class A { function exec ($q) { return $_GET['q']; } }",
+		"exec ('uptime');\n$q = $_POST['q'];",
+		"/**\n * Runs system ( $cmd ) on the server.\n */\n$q = $_POST['q'];",
+		"echo 'Your operating system (' . $name . ')';\n$q = $_POST['q'];",
+		"eval ($template);\n$x = base64_decode($y);",
+		"dol_eval($x);\n" + strings.Repeat("$html .= \"<td>\";\n", 60),
+	} {
+		if got := realtimePHPChecks(t, filler+body+"\n"); len(got) != 0 {
+			t.Errorf("findings %v for %q", got, body)
 		}
 	}
 }

@@ -32,7 +32,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - PHP attempts to escape `open_basedir` restrictions by walking up parent directories. Reading the setting alone does not trigger this alert.
 - Fragmented base64 evasion (`$a="base"; $b="64_decode"`, where the function name is split across variables).
 - Concatenation payloads (hundreds of `$z .= "xxxx"` lines with eval at the end).
-- Payloads appended to the end of large legitimate PHP files (tail scanning). Realtime PHP checks scan the first and last 32KB. Periodic PHP content analysis scans a larger head window plus the tail.
+- Payloads appended to the end of large legitimate PHP files (tail scanning). Realtime PHP checks scan the first 64KB and the last 32KB of a file, with the same rules in every directory. The signature scan reads the first 32KB. A match at the end of a file raises an alert. Periodic PHP content analysis scans a larger head window plus the tail.
 - CGI backdoors: Perl, Python, Bash and Ruby scripts in web directories (for example the LEVIATHAN toolkit). A script in an image, style, script or font folder is also reported for its location. Both alerts come in addition to the signature scan.
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
 - Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. In a web page, a `<br>` tag also ends a line. Only the first 4KB is read.
