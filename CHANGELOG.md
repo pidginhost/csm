@@ -29,6 +29,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - One PHP file that keeps stopping the taint analyzer no longer pauses analysis of other accounts.
 - PHP taint analysis now covers more WordPress and socket functions that download content, and responses captured from page output.
 - Email AV now warns when one of its two scan engines is down, instead of only when both are.
+- Email AV now scans recovered attachments even when an incomplete scan defers delivery.
+- The outbound email check now reads quoted-printable messages and attachments.
 - With `email_av.fail_mode: tempfail`, malware is now reported and quarantined also when the other scan engine fails on the same message.
 - Email AV now decodes an attachment whose transfer encoding carries a comment or parameter, and reports a scan as incomplete when it cannot read the encoding.
 - Email AV and the outbound email check now read every copy of a repeated encoding header, so fewer attachments and messages go unchecked.
@@ -117,6 +119,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Email AV now reports a message as incompletely scanned when it repeats a content header with different values.
 - The email content check now reads encoded mail text behind malformed message headers.
 - The outbound email check now also reads encoded attached messages and messages that repeat their content type.
+- The outbound email check no longer raises a phishing alert for a single kind of warning sign repeated across message parts.
 - WordPress database checks now find an injected script behind any number of harmless ones, and one endless site can no longer hold up the others.
 - A small crafted PHP file can no longer hold up scans for minutes, and is still checked in full.
 - A small crafted JavaScript file can no longer hold up the keylogger scan; it is reported as not analyzed.

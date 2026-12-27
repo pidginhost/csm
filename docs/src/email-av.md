@@ -41,7 +41,7 @@ A decoding or multipart parsing error also marks the message as incompletely sca
 
 ### Malware found in an incomplete scan
 
-When one engine finds malware and the other times out or fails, CSM raises the Critical finding and quarantines the message as usual. With quarantine off, `fail_mode: tempfail` still defers the message.
+CSM scans recovered attachments even when incomplete extraction defers delivery. When one engine finds malware and the other times out or fails, CSM raises the Critical finding and quarantines the message as usual. With quarantine off, `fail_mode: tempfail` still defers the message.
 
 ### One engine down
 
@@ -61,7 +61,7 @@ Quarantine and release preserve each queue file's ownership, permissions, and mo
 
 Release returns the message to the queue directory it came from. This includes the hash directory Exim uses when `split_spool_directory` is on.
 
-A released message is delivered without another scan, also when a signature still matches it. This applies only to the same message with the same body, for 30 days after the release.
+For 30 days after release, CSM skips another scan only when the message ID, body and message headers still match. Exim can update the delivery envelope between attempts.
 
 If a quarantine or a release completes only partially, inspect both the spool and quarantine locations before retrying. [Partly completed quarantine and release](#partly-completed-quarantine-and-release) lists what CSM keeps in each case.
 
@@ -92,7 +92,7 @@ POST /api/v1/email/quarantine/   Release or delete quarantined email
 | `mail_queue` | Alerts on queue buildup, a spam outbreak indicator. |
 | `mail_per_account` | Reports per-account sending volume spikes. |
 
-`email_content` decodes every base64 body and part, attachments included. When the encoding header repeats, one that says base64 is enough. When the content type repeats, each one is followed. Attached messages and multiparts that are themselves base64 are opened too. A message built so that this takes too much work is reported as a finding. It decodes and reads the live MIME headers, malformed ones too, with the same tolerance as attachment scanning, and splits parts at the declared multipart boundaries.
+`email_content` reads raw, base64 and quoted-printable content, including attachments, attached messages and encoded multiparts. It follows each declared content type and encoding when headers repeat. It uses the live MIME headers and splits parts at the declared multipart boundaries. A message that takes too much work to read raises a finding. Each kind of phishing indicator counts once across the raw and decoded content.
 
 ## Email password audit
 
@@ -174,5 +174,6 @@ Release rejects other subdirectories, and hash-directory symlinks outside the tr
 - An entry without readable metadata and without message files is removed after 30 days. One that holds a message file stays for inspection.
 - A failed rollback retains the remaining quarantine files.
 - Release restores the body before publishing the queue header.
-- If a release or quarantine stopped halfway and the body is in the mail queue, the header stays in quarantine past 30 days. CSM logs an error every hour until you release the message again or delete it.
+- If quarantine stops with the body in the mail queue, CSM keeps the header past 30 days. Once a release starts, CSM keeps any files still in quarantine until you retry or delete the message. Cleanup logs an error for each expired message it keeps.
+- On retry, CSM checks the queued and quarantined copies against the original message before removing duplicates.
 - Storage failures retain metadata and report the affected paths.

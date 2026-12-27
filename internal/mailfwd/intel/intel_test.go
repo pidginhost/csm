@@ -416,6 +416,7 @@ func TestParseOutcomeReadsConnectionFields(t *testing.T) {
 	const host = "H=mx.partner.example [203.0.113.99]"
 	for _, fields := range []string{
 		` X=TLS1.3:TLS_AES_256_GCM_SHA384:256 CV=yes:`,
+		` X=TLS1.3:TLS_AES_256_GCM_SHA384:256 CV=yes DN="/O=Example \"Mail\"/CN=mx.partner.example":`,
 		` X=TLS1.3:TLS_AES_256_GCM_SHA384:256 CV=yes :`,
 		` X=TLS1.2:ECDHE-RSA-AES256-GCM-SHA384:256 CV=no DN="/C=XX/O=Example: Mail [192.0.2.1]/CN=mx.partner.example":`,
 		`:25 X=TLS1.3:TLS_AES_256_GCM_SHA384:256 CV=dane:`,

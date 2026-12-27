@@ -161,6 +161,10 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 		Subject: envelope.subject,
 	}
 
+	if envelope.incomplete {
+		markPartial(result, "message headers cannot be read")
+	}
+
 	// Determine direction from Received headers
 	result.Direction = detectDirection(hdrs)
 
@@ -188,6 +192,9 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 // extractMessage extracts the attachments of one message, the spooled one or
 // one attached to it.
 func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, result *ExtractionResult, totalSize *int64, mimeDepth int) {
+	if NormalizeContentHeaders(hdrs) {
+		markPartial(result, "whitespace before content header colon")
+	}
 	ct := firstHeader(hdrs, "Content-Type", result)
 	if ct == "" {
 		ct = "text/plain"
@@ -274,6 +281,12 @@ func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, re
 func attachmentNames(hdrs textproto.MIMEHeader, contentType mediaHeader, result *ExtractionResult) ([]string, bool) {
 	value := firstHeader(hdrs, "Content-Disposition", result)
 	disposition := parseMediaHeader(value, result)
+	if disposition.mediaType == "inline" {
+		token, _, _ := strings.Cut(WithoutComments(value), ";")
+		if !strings.EqualFold(strings.TrimSpace(token), "inline") && !strings.Contains(token, "=") {
+			markPartial(result, "message disposition is ambiguous")
+		}
+	}
 	names := slices.Concat(disposition.names, contentType.names)
 	// RFC 2183 treats an unknown disposition as an attachment.
 	return names, len(names) > 0 || value != "" && disposition.mediaType != "inline"
@@ -409,9 +422,10 @@ func decodeSinglePart(r io.Reader, limit int64) ([]byte, bool, error) {
 const maxHeaderFileBytes = 16 << 20
 
 type envelope struct {
-	from    string
-	to      []string
-	subject string
+	incomplete bool
+	from       string
+	to         []string
+	subject    string
 }
 
 // bodyMarkerFromHeader names the -D marker line after the message ID Exim
@@ -447,9 +461,9 @@ func parseEximHeaderData(data []byte) (*envelope, textproto.MIMEHeader) {
 
 	reconstructed := reconstructEximHeaderBytes(data)
 	tp := textproto.NewReader(bufio.NewReader(bytes.NewReader(reconstructed)))
-	// A malformed trailing line makes ReadMIMEHeader return an error alongside
-	// the headers it parsed before the fault; keep those and fail open.
-	parsed, _ := tp.ReadMIMEHeader()
+	// Keep earlier fields, but a malformed value can hide later MIME fields.
+	parsed, err := tp.ReadMIMEHeader()
+	env.incomplete = err != nil
 	if len(parsed) == 0 {
 		return env, hdrs // fail-open: no recognizable headers
 	}
@@ -470,6 +484,7 @@ func parseEximHeaderData(data []byte) (*envelope, textproto.MIMEHeader) {
 // are for attachment extraction.
 func ParseSpoolMIMEHeaders(data []byte) textproto.MIMEHeader {
 	_, headers := parseEximHeaderData(data)
+	NormalizeContentHeaders(headers)
 	return headers
 }
 
@@ -521,15 +536,26 @@ func reconstructEximHeaderBytes(data []byte) []byte {
 			haveLiveHeader = false
 			continue
 		}
-		if !isMIMEHeaderStart(rest) {
-			skippingDeleted = false
-			haveLiveHeader = false
-			continue
+		// Preserve the gap for NormalizeContentHeaders. textproto accepts
+		// spaces in a field name but stops the entire block at a tab.
+		if key, value, ok := strings.Cut(rest, ":"); ok {
+			if trimmed := strings.TrimRight(key, " \t"); trimmed != key && strings.HasPrefix(strings.ToLower(trimmed), "content-") && isMIMEHeaderStart(trimmed+":") {
+				rest = trimmed + " :" + value
+				ok = true
+			} else {
+				ok = isMIMEHeaderStart(rest)
+			}
+			if ok {
+				skippingDeleted = false
+				haveLiveHeader = true
+				out.WriteString(rest)
+				out.WriteString("\r\n")
+				continue
+			}
 		}
+
 		skippingDeleted = false
-		haveLiveHeader = true
-		out.WriteString(rest)
-		out.WriteString("\r\n")
+		haveLiveHeader = false
 	}
 	out.WriteString("\r\n") // terminate the header block for ReadMIMEHeader
 	return out.Bytes()
@@ -673,6 +699,9 @@ func extractMultipartNested(r io.Reader, multipartType mediaHeader, limits Limit
 		}
 
 		hdrs := textproto.MIMEHeader(part.Header)
+		if NormalizeContentHeaders(hdrs) {
+			markPartial(result, "whitespace before content header colon")
+		}
 		ct := firstHeader(hdrs, "Content-Type", result)
 		if ct == "" {
 			ct = defaultType

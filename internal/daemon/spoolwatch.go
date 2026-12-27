@@ -648,12 +648,11 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 	msgID := strings.TrimSuffix(base, "-D")
 	spoolDir := filepath.Dir(evt.path)
 
-	if sw.operatorReleased(msgID, evt.fd) {
+	headerPath := filepath.Join(spoolDir, msgID+"-H")
+	if sw.operatorReleased(msgID, headerPath, evt.fd) {
 		fmt.Fprintf(os.Stderr, "[%s] spool watcher: allowing %s without a scan: an operator released it from quarantine\n", ts(), msgID)
 		return
 	}
-
-	headerPath := filepath.Join(spoolDir, msgID+"-H")
 
 	// MIME parse in a parse worker
 	limits := emime.Limits{
@@ -690,29 +689,31 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 
 	sw.emitEncryptedArchiveWarning(msgID, extraction.EncryptedEntries, extraction.EncryptedEntriesOmitted)
 
-	if extraction.Partial {
-		partialResult := &emailav.ScanResult{PartialExtraction: true}
-		switch {
-		case messageFault && evt.needResp && !sw.cfg.ObserveMode():
-			// fail_mode open covers the host failing to scan. Mail built to
-			// break the worker would otherwise choose to pass unscanned.
-			response = FAN_DENY
-			sw.emitDegradedWarning("message_fault_deferred", fmt.Sprintf("Incomplete email attachment extraction for message %s (%q) - delivery deferred (the message made the parse worker fail)", msgID, partialExtractionReason(extraction)))
-			return
-		case shouldTempfailEmailDelivery(tempfail, partialResult, nil):
-			response = FAN_DENY
+	if extraction.Partial && messageFault && evt.needResp && !sw.cfg.ObserveMode() {
+		// fail_mode open covers the host failing to scan. Mail built to
+		// break the worker would otherwise choose to pass unscanned.
+		response = FAN_DENY
+		sw.emitDegradedWarning("message_fault_deferred", fmt.Sprintf("Incomplete email attachment extraction for message %s (%q) - delivery deferred (the message made the parse worker fail)", msgID, partialExtractionReason(extraction)))
+		return
+	}
+
+	// An incomplete extraction can still yield infected attachments.
+	// Keep the deferral until quarantine settles the message.
+	result := &emailav.ScanResult{PartialExtraction: extraction.Partial}
+	if shouldTempfailEmailDelivery(tempfail, result, nil) {
+		response = FAN_DENY
+	}
+	if len(extraction.Parts) > 0 {
+		result = sw.orchestrator.ScanParts(msgID, extraction.Parts, extraction.Partial)
+	}
+	quarantining := result.Infected && sw.cfg.EmailAV.QuarantineInfected
+	if extraction.Partial && !quarantining {
+		if response == FAN_DENY {
 			sw.emitDegradedWarning("partial_extraction_deferred", fmt.Sprintf("Incomplete email attachment extraction for message %s (%q) - delivery deferred (tempfail mode)", msgID, partialExtractionReason(extraction)))
-			return
+		} else {
+			sw.emitDegradedWarning("partial_extraction_allowed", fmt.Sprintf("Incomplete email attachment extraction for message %s (%q) - delivery allowed (fail-open mode)", msgID, partialExtractionReason(extraction)))
 		}
-		sw.emitDegradedWarning("partial_extraction_allowed", fmt.Sprintf("Incomplete email attachment extraction for message %s (%q) - delivery allowed (fail-open mode)", msgID, partialExtractionReason(extraction)))
 	}
-
-	if len(extraction.Parts) == 0 {
-		return // No attachments to scan - allow
-	}
-
-	// Scan
-	result := sw.orchestrator.ScanParts(msgID, extraction.Parts, extraction.Partial)
 
 	// Emit degraded/timeout findings for operator visibility
 	if result.AllEnginesDown {
@@ -726,10 +727,6 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 		down := strings.Join(result.FailedEngines, ", ")
 		sw.emitDegradedWarning("engine_down:"+down, fmt.Sprintf("AV engine %s unavailable - message %s scanned only by %s", down, msgID, strings.Join(result.EnginesUsed, ", ")))
 	}
-	// Malware one engine found stands even if another engine did not finish.
-	// Quarantine then settles the message; without it an incomplete scan
-	// still defers.
-	quarantining := result.Infected && sw.cfg.EmailAV.QuarantineInfected
 	if len(result.TimedOutEngines) > 0 {
 		sw.emitFinding("email_av_timeout", alert.Warning,
 			fmt.Sprintf("Scan timeout for message %s on engine(s): %s", msgID, strings.Join(result.TimedOutEngines, ", ")))
@@ -754,7 +751,7 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 	}
 
 	if !result.Infected {
-		return // Clean - allow
+		return // No malware finding. An incomplete scan may still defer.
 	}
 
 	// Infected - attempt quarantine
@@ -797,7 +794,7 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 
 // operatorReleased reports whether the open body is one an operator released
 // from quarantine. Scanning it again would only repeat the overruled verdict.
-func (sw *SpoolWatcher) operatorReleased(msgID string, fd int) bool {
+func (sw *SpoolWatcher) operatorReleased(msgID, headerPath string, fd int) bool {
 	if sw.quarantine == nil {
 		return false
 	}
@@ -806,7 +803,7 @@ func (sw *SpoolWatcher) operatorReleased(msgID string, fd int) bool {
 		return false
 	}
 	defer func() { _ = body.Close() }()
-	return sw.quarantine.Released(msgID, body)
+	return sw.quarantine.Released(msgID, headerPath, body)
 }
 
 func partialExtractionReason(extraction *emime.ExtractionResult) string {

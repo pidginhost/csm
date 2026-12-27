@@ -106,11 +106,11 @@ func (t *recipientTracker) record(recipients []string, at time.Time, max int, sk
 			if skipDomain != nil && skipDomain(domain) {
 				continue
 			}
-			if _, exists := t.recipients[r]; !exists && len(t.recipients) >= max {
-				evictOldestRecipient(t.recipients)
-			}
 			if at.After(t.recipients[r]) {
 				t.recipients[r] = at
+				if len(t.recipients) > max {
+					evictOldestRecipient(t.recipients)
+				}
 			}
 		}
 	}
@@ -171,10 +171,19 @@ func (s *scriptState) append(e scriptEvent) {
 }
 
 func (s *scriptState) appendLocked(e scriptEvent) {
+	// Exim rewrites arrive in file order, which can differ from
+	// acceptance order. Always evict the oldest acceptance.
 	if len(s.events) >= s.maxEvents {
+		if e.At.Before(s.events[0].At) {
+			return
+		}
 		s.events = s.events[1:]
 	}
-	s.events = append(s.events, e)
+	pos := len(s.events)
+	if e.At.Before(s.lastEvent) {
+		pos = sort.Search(pos, func(i int) bool { return s.events[i].At.After(e.At) })
+	}
+	s.events = slices.Insert(s.events, pos, e)
 	if e.At.After(s.lastEvent) {
 		s.lastEvent = e.At
 	}
@@ -261,10 +270,11 @@ func (s *scriptState) recordActive(msgID string, at time.Time) {
 				first = false
 			}
 		}
-		if oldestID != "" {
-			delete(s.activeMsgs, oldestID)
-		}
 		s.activeMsgsCapped = true
+		if at.Before(oldest) {
+			return
+		}
+		delete(s.activeMsgs, oldestID)
 	}
 	s.activeMsgs[msgID] = at
 }
@@ -435,6 +445,9 @@ func (s *ipState) appendLocked(k scriptKey, at time.Time, capPerIP int, subject 
 				oldest = ss.lastSeen
 				first = false
 			}
+		}
+		if at.Before(oldest) {
+			return
 		}
 		delete(s.scripts, oldestK)
 	}
