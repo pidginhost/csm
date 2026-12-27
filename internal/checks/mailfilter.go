@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -45,6 +46,8 @@ type filterAction struct {
 	// unresolved marks a destination, path or command the mail system works out
 	// at delivery.
 	unresolved bool
+	// variableLocal marks a Sieve redirect with a fixed domain but a computed recipient.
+	variableLocal bool
 	// expands marks text in which Exim is certain to fill in variables.
 	expands bool
 	// doubtful marks an item of a forward list that Exim may not read as one.
@@ -107,9 +110,8 @@ type filterFinding struct {
 	retainsLocalCopy bool
 	// partialCopy marks a kept copy next to a rule that discards mail.
 	partialCopy bool
-	unresolved  bool
-	// plain marks an address that is certain and can be compared.
-	plain bool
+	// recipient is the address we can compare across accounts, if known.
+	recipient string
 }
 
 // safePipeCommands are cPanel built-in pipe targets that are not attacker code.
@@ -351,6 +353,9 @@ var eximFilterTag = regexp.MustCompile(`^[ \t\r\n\v\f]*#[ \t]*(?:((?i:exim))|[sS
 // parseEximFilterFile reads a file in the language Exim takes it for. Without a
 // filter tag that is a plain forward list.
 func parseEximFilterFile(content string) ([]filterRule, error) {
+	if len(content) > maxFilterScriptBytes {
+		return nil, errAccountFileTooLarge
+	}
 	// Exim holds the file as a C string.
 	content, _, _ = strings.Cut(content, "\x00")
 	tag := eximFilterTag.FindStringSubmatch(content)
@@ -374,6 +379,9 @@ func parseEximForwardList(content string) ([]filterRule, error) {
 		before, first := len(rule.actions), true
 		closed := walkMailList(line, func(item string, certain bool) bool {
 			dest := unquoteValiasDest(item)
+			if dest == "" {
+				return true
+			}
 			action := filterAction{verb: "deliver", arg: dest, doubtful: directive || !certain}
 			isDirective := isMailDirective(bareMailItem(item))
 			directive, ended, first = directive || isDirective, isDirective && first, false
@@ -620,7 +628,7 @@ func (m filterMailbox) placeOf(a filterAction, localDomains map[string]bool) mai
 		return placeDiscard
 	case a.verb == "save":
 		return placeUnproven
-	case a.unresolved || destIsExternal(a.arg, m, localDomains):
+	case a.unresolved || destIsExternal(a, m, localDomains):
 		return placeOutside
 	}
 	return placeElsewhere
@@ -660,18 +668,81 @@ options:
 	}
 }
 
-// dropHarmlessMessageFiles removes the message files whose text cannot run a
-// command, or that do not exist. One outside the account's home, or not
-// readable, stays.
+// readFilterMessage accepts links within the home, including absolute ones.
+// Resolving a name only suggests a relative path. The file opened for reading
+// must match the one reached through the confined home directory.
+func readFilterMessage(home, path string, limit int) ([]byte, error) {
+	if _, production := osFS.(realOS); !production {
+		return osFS.ReadFile(path)
+	}
+	base, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return nil, err
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, os.ErrPermission
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Stat(rel)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errFileChanged
+	}
+	f, err := openSiteSettings(path, 0)
+	if err != nil {
+		return nil, errFileChanged
+	}
+	defer f.Close()
+	before, err := f.Stat()
+	if err != nil || !sameFileSnapshot(info, before) {
+		return nil, errFileChanged
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return data, err
+	}
+	after, err := f.Stat()
+	if err != nil || !sameFileSnapshot(before, after) {
+		return data, errFileChanged
+	}
+	return data, nil
+}
+
+// dropHarmlessMessageFiles removes files whose text cannot run a command or
+// that do not exist. Repeated references share one verdict and all the files
+// of one filter share its text budget.
 func dropHarmlessMessageFiles(rules []filterRule, mb filterMailbox) {
+	harmless := make(map[string]bool)
+	budget := newFilterBudget()
 	for i := range rules {
 		rules[i].actions = slices.DeleteFunc(rules[i].actions, func(a filterAction) bool {
-			rest, ok := mb.underHome(a.arg)
-			if a.verb != "message file" || !ok || mb.home == "" {
+			if a.verb != "message file" || mb.home == "" {
 				return false
 			}
-			text, err := readLinkedTenantFile(filepath.Join(mb.home, rest))
-			return errors.Is(err, os.ErrNotExist) || err == nil && !eximMayRunCommand(string(text))
+			rest, ok := mb.underHome(a.arg)
+			if !ok {
+				return false
+			}
+			path := filepath.Join(mb.home, rest)
+			if safe, checked := harmless[path]; checked {
+				return safe
+			}
+			if budget.text <= 0 || budget.steps <= 0 {
+				return false
+			}
+			text, err := readFilterMessage(mb.home, path, budget.text)
+			withinBudget := budget.take(1, len(text))
+			safe := errors.Is(err, os.ErrNotExist) || withinBudget && err == nil && !eximMayRunCommand(string(text))
+			harmless[path] = safe
+			return safe
 		})
 	}
 }
@@ -967,13 +1038,38 @@ func tokenLooksAddressOperand(token string) bool {
 // Scorer
 // ---------------------------------------------------------------------------
 
-// destIsExternal reports whether an Exim deliver destination leaves the local
-// mail system. Exim variables ($domain etc.) and same-domain/local-domain
-// addresses are not external.
-func destIsExternal(dest string, mb filterMailbox, localDomains map[string]bool) bool {
-	dest = mb.withOwnAddress(eximOwnAddress, dest)
+// Only Exim filter actions expand mailbox variables. A plain list or
+// Sieve redirect may use the same text literally.
+func destIsExternal(a filterAction, mb filterMailbox, localDomains map[string]bool) bool {
+	dest := a.arg
+	if a.expands {
+		dest = mb.withOwnAddress(eximOwnAddress, dest)
+	}
 	_, domain, ok := SplitMailAddress(dest)
 	return IsExternalDest(dest, localDomains) && (!ok || !strings.EqualFold(domain, mb.domain))
+}
+
+// recipient returns a comparable address and whether it is computed at
+// delivery. Keep the original text separately for the finding.
+func (m filterMailbox) recipient(a filterAction) (string, bool) {
+	if a.unresolved || a.variableLocal {
+		return "", true
+	}
+	dest := a.arg
+	if a.expands && strings.Contains(dest, "$") {
+		if m.localPart == "*" && strings.Contains(dest, "local_part") ||
+			strings.Contains(dest, ":$") && !eximPlainName.MatchString(m.localPart+"."+m.domain) {
+			return "", true
+		}
+		dest = m.withOwnAddress(eximExactAddress, dest)
+		if strings.Contains(dest, "$") {
+			return "", true
+		}
+	}
+	if _, _, ok := SplitMailAddress(dest); !ok {
+		return "", false
+	}
+	return dest, false
 }
 
 func isSafePipe(cmd string) bool {
@@ -1249,7 +1345,7 @@ func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string
 			case own.stopped >= 0 && own.stopped < p.pos:
 			case p.place == placeMailbox && same && steady:
 				left[p.place] = true
-				if own.saved < 0 {
+				if own.saved < 0 || p.pos < own.saved {
 					own.saved = p.pos
 				}
 			case p.place == placeElsewhere, p.place == placeUnproven, p.place == placeDiscard && (same || common):
@@ -1351,7 +1447,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		knownSuppressible bool
 		matchesAll        bool
 		unresolved        bool
-		plain             bool
+		recipient         string
 		inherited         bool
 		pos               int
 	}
@@ -1370,14 +1466,14 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 			switch a.verb {
 			case "deliver":
 				if place == placeOutside {
-					_, _, plain := SplitMailAddress(mb.withOwnAddress(eximOwnAddress, a.arg))
+					recipient, unresolved := mb.recipient(a)
 					external = append(external, externalDelivery{
-						plain:             plain,
+						recipient:         recipient,
 						dest:              printableMailText(a.arg),
 						unseen:            a.unseen,
 						knownSuppressible: a.knownSuppressible,
 						matchesAll:        a.matchesAll,
-						unresolved:        a.unresolved,
+						unresolved:        unresolved,
 						inherited:         a.inherited,
 						pos:               a.pos,
 					})
@@ -1430,14 +1526,14 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 				retainsLocalCopy := fate != copyFateLost
 				// A known forward names its address. The same expression can
 				// lead elsewhere tomorrow.
-				knownAllowed := !delivery.unresolved && (!stealth || (delivery.knownSuppressible && !hasDevNull && !uncertainSave))
+				knownAllowed := !delivery.unresolved && (!stealth || (delivery.knownSuppressible && retainsLocalCopy && !hasDevNull && !uncertainSave))
 				if knownAllowed && IsKnownForwarder(mb.localPart, mb.domain, delivery.dest, known) {
 					continue
 				}
 				note := ""
 				if delivery.unresolved {
 					note = "; the address is only known at delivery"
-				} else if !delivery.plain {
+				} else if delivery.recipient == "" {
 					note = "; CSM cannot tell for certain where the address leads"
 				}
 				if otherLocal && !retainsLocalCopy {
@@ -1458,18 +1554,17 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						reason:           stealthReason(retainsLocalCopy, hasDevNull, matchesAll) + note,
 						retainsLocalCopy: retainsLocalCopy,
 						partialCopy:      fate == copyFatePartial,
-						unresolved:       delivery.unresolved,
-						plain:            delivery.plain,
+						recipient:        delivery.recipient,
 					})
 				} else {
 					add(filterFinding{
-						severity:   alert.High,
-						check:      "email_filter_forwarder",
-						kind:       "forwarder",
-						dest:       delivery.dest,
-						reason:     "filter forwards mail to an external address" + note,
-						onlyIfNew:  true,
-						unresolved: delivery.unresolved,
+						severity:  alert.High,
+						check:     "email_filter_forwarder",
+						kind:      "forwarder",
+						dest:      delivery.dest,
+						reason:    "filter forwards mail to an external address" + note,
+						onlyIfNew: true,
+						recipient: delivery.recipient,
 					})
 				}
 			}
@@ -1722,11 +1817,6 @@ func mailFilterPendings(path string, mb filterMailbox, rules []filterRule, local
 		if ff.onlyIfNew && !isNew {
 			continue
 		}
-		dest := ff.dest
-		if ff.unresolved {
-			// The same expression in two mailboxes is not the same address.
-			dest = ""
-		}
 		out = append(out, mailFilterPending{
 			finding: alert.Finding{
 				Severity: ff.severity,
@@ -1737,11 +1827,11 @@ func mailFilterPendings(path string, mb filterMailbox, rules []filterRule, local
 				Domain:   mb.domain,
 				Mailbox:  mailboxField(mb),
 			},
-			dest:      dest,
+			dest:      ff.recipient,
 			mailbox:   mb.String(),
 			mechanism: mechanism,
 			// Without a certain address nothing can corroborate the forward later.
-			retainsLocalCopy: ff.retainsLocalCopy && !ff.unresolved && ff.plain,
+			retainsLocalCopy: ff.retainsLocalCopy && ff.recipient != "",
 		})
 	}
 	return out
@@ -2015,7 +2105,7 @@ func annotateCrossAccount(collected []mailFilterPending) {
 		collected[i].finding.Severity = alert.Critical
 		collected[i].finding.Details += fmt.Sprintf(
 			"\nCross-account: the same destination %s is used by %d mailboxes (also %s). This indicates a coordinated campaign.",
-			dest, len(boxes), strings.Join(others, ", "))
+			printableMailText(dest), len(boxes), strings.Join(others, ", "))
 	}
 }
 

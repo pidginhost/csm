@@ -357,6 +357,7 @@ func parseSieveScript(content string, exim bool) ([]filterRule, error) {
 	stack := []*sieveNode{top}
 	nodes := []*sieveNode{top}
 	var pendingChain *sieveBranchChain
+	headerVersion := 0
 
 	i := 0
 	for i < len(toks) {
@@ -406,6 +407,7 @@ func parseSieveScript(content string, exim bool) ([]filterRule, error) {
 			} else {
 				truth := budget.sieveExpressionTruth(toks[condStart:i], 0)
 				budget.readSieveCondition(&branch, toks[condStart:i])
+				branch.cond = strconv.Itoa(headerVersion) + ":" + branch.cond
 				branch.steady = branch.steady && keyword == "if"
 				if budget.steps < 0 {
 					return nil, errAccountFileTooLarge
@@ -430,6 +432,11 @@ func parseSieveScript(content string, exim bool) ([]filterRule, error) {
 			continue
 		}
 		pendingChain = nil
+		// The same header test can change its answer after an edit, even
+		// when the edit belongs to another branch.
+		if t.kind == sieveWord && (strings.EqualFold(t.text, "addheader") || strings.EqualFold(t.text, "deleteheader")) {
+			headerVersion++
+		}
 		if t.kind == sieveWord && sieveActions[strings.ToLower(t.text)] {
 			verb := strings.ToLower(t.text)
 			position := i
@@ -502,6 +509,7 @@ func sieveActionToFilter(verb string, args []sieveToken, exim bool) (filterActio
 			unseen:            copyRedirect,
 			knownSuppressible: copyRedirect,
 			unresolved:        unresolved,
+			variableLocal:     !unresolved && strings.Contains(dest, "${"),
 		}, true
 	case "fileinto":
 		dest := lastSieveString(args)
