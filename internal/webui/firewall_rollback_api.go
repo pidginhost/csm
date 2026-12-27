@@ -27,9 +27,29 @@ func (s *Server) apiFirewallTentativeApply(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// Read the body before the lock: a slow client must not hold up other saves.
+	var body struct {
+		Changes    map[string]json.RawMessage `json:"changes"`
+		TimeoutMin int                        `json:"timeout_min"`
+	}
+	if err := decodeJSONBodyLimited(w, r, 256*1024, &body); err != nil {
+		writeJSONError(w, "invalid body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// This handler rewrites csm.yaml like the settings and verified-bots
+	// saves do; it shares their lock so a concurrent save cannot be lost.
+	configMu := integrity.ConfigWriteMutex()
+	configMu.Lock()
+	defer configMu.Unlock()
+
 	mgr := rollback.Global()
 	if mgr == nil {
 		writeJSONError(w, "rollback manager not available", http.StatusServiceUnavailable)
+		return
+	}
+	if mgr.Status().Pending {
+		writeJSONError(w, "a firewall rollback is already pending; confirm or revert first", http.StatusConflict)
 		return
 	}
 
@@ -42,26 +62,6 @@ func (s *Server) apiFirewallTentativeApply(w http.ResponseWriter, r *http.Reques
 	ifMatch := r.Header.Get("If-Match")
 	if ifMatch == "" {
 		writeJSONError(w, "If-Match header required", http.StatusBadRequest)
-		return
-	}
-
-	var body struct {
-		Changes    map[string]json.RawMessage `json:"changes"`
-		TimeoutMin int                        `json:"timeout_min"`
-	}
-	if err := decodeJSONBodyLimited(w, r, 256*1024, &body); err != nil {
-		writeJSONError(w, "invalid body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	// This handler rewrites csm.yaml like the settings and verified-bots
-	// saves do; it shares their lock so a concurrent save cannot be lost.
-	// The body is read first: a slow client must not hold up those saves.
-	configMu := integrity.ConfigWriteMutex()
-	configMu.Lock()
-	defer configMu.Unlock()
-	if mgr.Status().Pending {
-		writeJSONError(w, "a firewall rollback is already pending; confirm or revert first", http.StatusConflict)
 		return
 	}
 

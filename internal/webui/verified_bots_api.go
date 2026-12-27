@@ -74,11 +74,7 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ifMatch := r.Header.Get("If-Match")
-	if ifMatch == "" {
-		writeJSONError(w, "If-Match header required", http.StatusBadRequest)
-		return
-	}
+	// Read the body before the lock: a slow client must not hold up other saves.
 	var body struct {
 		Bots *[]config.VerifiedBot `json:"bots"`
 	}
@@ -86,20 +82,24 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "invalid body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if body.Bots == nil {
-		writeJSONError(w, "bots is required", http.StatusBadRequest)
-		return
-	}
-	bots := normalizeVerifiedBotsForSave(*body.Bots)
-
-	// Serialize read-validate-write-reload so concurrent saves cannot race. The
-	// body is read first: a slow client must not hold up the other saves.
+	// Serialize read-validate-write-reload so concurrent saves cannot race.
 	configMu := integrity.ConfigWriteMutex()
 	configMu.Lock()
 	defer configMu.Unlock()
 	if rejectConfigWriteDuringRollback(w) {
 		return
 	}
+
+	ifMatch := r.Header.Get("If-Match")
+	if ifMatch == "" {
+		writeJSONError(w, "If-Match header required", http.StatusBadRequest)
+		return
+	}
+	if body.Bots == nil {
+		writeJSONError(w, "bots is required", http.StatusBadRequest)
+		return
+	}
+	bots := normalizeVerifiedBotsForSave(*body.Bots)
 
 	diskBytes, err := os.ReadFile(s.cfg.ConfigFile) // #nosec G304 -- operator-supplied config path
 	if err != nil {
