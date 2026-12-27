@@ -363,7 +363,7 @@ func TestCheckFilesystem_HiddenFileInTmp(t *testing.T) {
 	}
 }
 
-func TestCheckFilesystem_SafeHiddenPrefixSkipped(t *testing.T) {
+func TestCheckFilesystem_StockHiddenDirectorySkipped(t *testing.T) {
 	withMockOS(t, &mockOS{
 		glob: func(pattern string) ([]string, error) {
 			if pattern == "/tmp/.*" {
@@ -373,7 +373,7 @@ func TestCheckFilesystem_SafeHiddenPrefixSkipped(t *testing.T) {
 		},
 		stat: func(name string) (os.FileInfo, error) {
 			if name == "/tmp/.font-unix" {
-				return fakeFileInfo{name: ".font-unix", size: 0}, nil
+				return statWithMtime{name: ".font-unix", mode: os.ModeDir | os.ModeSticky | 0o777}, nil
 			}
 			return nil, os.ErrNotExist
 		},
@@ -382,7 +382,7 @@ func TestCheckFilesystem_SafeHiddenPrefixSkipped(t *testing.T) {
 	findings := CheckFilesystem(context.Background(), nil, nil)
 	for _, f := range findings {
 		if strings.Contains(f.Message, ".font-unix") {
-			t.Error("safe hidden prefix .font-unix should be skipped")
+			t.Error("the .font-unix directory should be skipped")
 		}
 	}
 }

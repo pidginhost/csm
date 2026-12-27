@@ -28,7 +28,7 @@ Both the packaged service unit and the installer-generated one give CSM a lower 
 | `php_content` | Suspicious PHP functions (exec, eval, system, passthru), including names a script hides. See [Hidden function names](#hidden-function-names). |
 | `group_writable_php` | World/group-writable PHP files (privilege escalation) |
 | `js_keylogger_dataflow` | JavaScript keystroke exfiltration found by AST data-flow analysis. See [JavaScript keylogger analysis](#javascript-keylogger-analysis). |
-| `symlink_attacks` | Links in a site folder to another account, to protected system files, or to a directory that contains them, such as `/` or `/home` |
+| `symlink_attacks` | Links in a site folder to another account, to protected system files, or to a directory that contains them, such as `/` or `/home`. Links to `/proc`, to a process directory in it, or through the working directory or an open file of a process count too. A link to a standard stream, such as `/dev/stdout`, does not. CSM follows every link in between, a document root that is itself a link, and links inside a linked folder. Outside the account, links that root owns do not count. An account whose links take too long to follow, or that has more than 100 dangerous links, is reported, and the rest of its links are not checked. Up to 100 of its earlier findings, the oldest first, stay while their links exist, until a scan can check the account in full. |
 | `exposed_files` | Web-downloadable sensitive files under document roots. See [Exposed files](#exposed-files). |
 
 ### Scans that run on every deep cycle
@@ -289,7 +289,7 @@ The filesystem check reports a hidden regular file in the shared temporary direc
 - ELF magic
 - a leading shebang, long PHP opening tag, or short echo tag
 
-Aliases of the same inode produce one finding. Distinct files remain separate even when their names match. Failed content reads leave the filesystem scan incomplete and preserve earlier alerts.
+The file name does not matter: a file named like a stock socket or lock file is checked like any other. Aliases of the same inode produce one finding. Distinct files remain separate even when their names match. Failed content reads leave the filesystem scan incomplete and preserve earlier alerts.
 
 An inert staged blob without these signals is outside this heuristic. Nothing else is guaranteed to detect it before it is made executable or interpreted: signature and runtime detection depend on recognizable content and activity. Changing its permissions to executable makes it eligible for the next filesystem scan. This check does not establish that every unreported temporary file is safe.
 

@@ -80,6 +80,16 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - When a mailbox is abused from cloud servers, a restart no longer blocks an address that only sent mail after the attack.
 - A solved challenge can no longer be sent again to pass a later one; a challenge page left open for hours needs a reload.
 - Suppression rules with a path now match process findings only when the server's own program at that path runs; review rules that name a script or argument.
+- CSM now finds backdoor loaders in shell startup files that contain NUL bytes and asks you to inspect them.
+- CSM now reports every account with root's user ID except root itself, also when it uses the name of a stock system account.
+- CSM now reports hidden programs in temporary directories also when they are named like system files.
+- CSM now reports DNS connections of hosting accounts named like a DNS server, and of other programs that run as a DNS server's account.
+- CSM now reports links in a site folder that reach another account or a protected system file through other links.
+- CSM now reports an account whose links take too long to follow, keeps its earlier link alerts, and goes on with the other accounts.
+- One hosting account with very many dangerous links can no longer push the alerts of other accounts out of the findings list.
+- CSM now reports links in a site folder that lead to a path too long to open directly.
+- CSM now reports dangerous links in a linked folder outside the account also when another user owns them.
+- CSM now reports links in a site folder to a process directory, or through a folder or file that a process has open.
 
 ### Changed
 
@@ -325,6 +335,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The account page and the finding panel now find older history entries on busy servers, and say when more exist than they list.
 - `csm scan --alert` now exits with status 1 when sending an alert fails, so scripts and cron jobs notice.
 - Suppressing a process finding in the Web UI now offers the program that runs and says when the rule covers every script of an interpreter.
+- BIND on Debian and Ubuntu no longer raises DNS connection alerts for its normal lookups.
+- Automatic process termination no longer stops Celery workers; CSM now reports them for review as High instead of Critical.
+- Fixed link alerts now clear while the folder of another account cannot be read.
 
 ## [4.24.0] - 2026-12-26
 

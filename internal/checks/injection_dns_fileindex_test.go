@@ -18,7 +18,9 @@ func TestResolveDNSServerUIDsParsesPasswdFile(t *testing.T) {
 				return []byte(strings.Join([]string{
 					"root:x:0:0:root:/root:/bin/bash",
 					"named:x:25:25:Named:/var/named:/sbin/nologin",
-					"unbound:x:1001:1001:Unbound:/var/lib/unbound:/sbin/nologin",
+					"unbound:x:995:992:Unbound:/var/lib/unbound:/sbin/nologin",
+					"bind:x:110:117::/var/cache/bind:/usr/sbin/nologin",
+					"dnsmasq:x:1001:1001::/home/dnsmasq:/bin/bash",
 					"pdns:x:953:953::/var/spool/powerdns:/sbin/nologin",
 					"knot:x:954:954:Knot DNS:/var/lib/knot:/usr/sbin/nologin",
 					"alice:x:1000:1000::/home/alice:/bin/bash",
@@ -30,12 +32,12 @@ func TestResolveDNSServerUIDsParsesPasswdFile(t *testing.T) {
 	})
 
 	got := resolveDNSServerUIDs()
-	for _, want := range []string{"25", "1001", "953", "954"} {
+	for _, want := range []string{"25", "995", "110", "953", "954"} {
 		if !got[want] {
 			t.Errorf("expected DNS server UID %s, got %v", want, got)
 		}
 	}
-	if got["0"] || got["1000"] {
+	if got["0"] || got["1000"] || got["1001"] {
 		t.Errorf("non-DNS UIDs should not appear, got %v", got)
 	}
 }

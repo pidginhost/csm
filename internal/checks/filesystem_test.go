@@ -43,23 +43,22 @@ func TestCheckFilesystemBackdoorRankingFiltersNonCandidateBeforeStat(t *testing.
 	}
 }
 
-func TestCheckFilesystemHiddenRankingSkipsSafePrefixesBeforeStat(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+// The X server's socket directories sit among the hidden files on many hosts.
+func TestCheckFilesystemHiddenRankingPassesOverNewerDirectory(t *testing.T) {
 	now := time.Date(2026, 5, 22, 18, 0, 0, 0, time.UTC)
-	safe := "/tmp/.font-unix"
+	stock := "/tmp/.font-unix"
 	suspicious := "/tmp/.malware_payload"
 
 	withMockOS(t, &mockOS{
 		glob: func(pattern string) ([]string, error) {
 			if pattern == "/tmp/.*" {
-				return []string{safe, suspicious}, nil
+				return []string{stock, suspicious}, nil
 			}
 			return nil, nil
 		},
 		stat: func(name string) (os.FileInfo, error) {
-			if name == safe {
-				cancel()
-				return statWithMtime{name: ".font-unix", modTime: now.Add(time.Minute)}, nil
+			if name == stock {
+				return statWithMtime{name: ".font-unix", modTime: now.Add(time.Minute), mode: os.ModeDir | os.ModeSticky | 0o777}, nil
 			}
 			if name == suspicious {
 				return statWithMtime{name: ".malware_payload", modTime: now, mode: 0o755}, nil
@@ -69,9 +68,9 @@ func TestCheckFilesystemHiddenRankingSkipsSafePrefixesBeforeStat(t *testing.T) {
 		readDir: func(name string) ([]os.DirEntry, error) { return nil, os.ErrNotExist },
 	})
 
-	findings := CheckFilesystem(ctx, nil, nil)
-	if !hasFindingPath(findings, "suspicious_file", suspicious) {
-		t.Fatalf("expected suspicious hidden-file finding for %s, got %+v", suspicious, findings)
+	findings := CheckFilesystem(context.Background(), nil, nil)
+	if got := findingPaths(findings, "suspicious_file"); len(got) != 1 || got[0] != suspicious {
+		t.Fatalf("suspicious files = %v, want only %s", got, suspicious)
 	}
 }
 

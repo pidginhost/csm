@@ -54,7 +54,13 @@ func loaderLines(content []byte, mode loaderScanMode) []shellLoaderHit {
 	cron := mode == crontabRemoval
 	uncertain := false
 	if bytes.IndexByte(content, 0) >= 0 {
-		return nil
+		if mode != startupInspection {
+			return nil
+		}
+		// The shell drops NUL bytes and runs the rest. The spans then refer to
+		// the stripped copy, so every hit asks for inspection.
+		content = bytes.ReplaceAll(content, []byte{0}, nil)
+		uncertain = true
 	}
 	var hits []shellLoaderHit
 	var joined strings.Builder

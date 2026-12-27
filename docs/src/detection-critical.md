@@ -30,7 +30,7 @@ If the mail queue cannot be read, CSM keeps the last buildup alert and shows onl
 
 | Check | Description |
 |-------|-------------|
-| `fake_kernel_threads` | Non-root processes masquerading as kernel threads (rootkit indicator) |
+| `fake_kernel_threads` | Non-root processes masquerading as kernel threads (rootkit indicator). A title in brackets that reads like a kernel thread name, such as `[kworker/0:1]`, is Critical. Any other title in brackets, such as the status text of a Celery worker, is High and never stops the process. |
 | `suspicious_processes` | A shell that takes its commands from a network connection is Critical, and so is a program named like GSocket (`gsocket`, `gs-netcat`, `gs-sftp`, `defunct`). A command line that only looks like a reverse shell or GSocket is High, and so is a program running from `/tmp/`, `/dev/shm/` or `/.config/`. For a suspicious path in a separate mount namespace, inspect `/proc/PID/exe` while the process runs. This link also works for a deleted executable. |
 | `detached_web_process` | A non-root process that a web request started and that outlived the request. A shell is Critical; anything else is a Warning. See [Processes left running by a web request](#processes-left-running-by-a-web-request). |
 | `detached_web_process_respawn` | A shell from `detached_web_process` came back after CSM stopped it. See [Shells that come back](#shells-that-come-back). |
@@ -38,7 +38,7 @@ If the mail queue cannot be read, CSM keeps the last buildup alert and shows onl
 | `java_spawned_shell` | A Java process started a shell, downloader or network tool. A shell is a Warning; a downloader, network tool, reverse shell or exploit payload is High. See [Shells started by Java](#shells-started-by-java). |
 | `php_processes` | `lsphp` processes whose command line contains `/tmp/`, `/dev/shm/`, `/.config/` or `/wp-content/uploads/`. Critical. |
 | `shadow_changes` | /etc/shadow modification outside maintenance windows |
-| `uid0_accounts` | Unauthorized root (UID 0) accounts |
+| `uid0_accounts` | Accounts other than `root` with user ID 0 |
 | `kernel_modules` | Kernel module loading (post-baseline). High, with two Warning cases. See [Kernel module severity](#kernel-module-severity). |
 | `af_alg_socket_use` | AF_ALG socket use that may indicate Copy Fail exploit activity |
 | `kernel_mitigation` | A kernel CVE mitigation from the [catalog](cve-mitigations.md#kernel-mitigation-catalog) refused or reported an exploit precondition |
@@ -148,7 +148,7 @@ If CSM cannot read the SSH server configuration, it keeps the last readable vers
 | `outbound_connections` | Established IPv4 and IPv6 connections of any user to an address in `c2_blocklist`, or using a port in `backdoor_ports` locally or remotely. See [Backdoor ports](#backdoor-ports). |
 | `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts), [Load balancers](#load-balancers) and [Container networks](#container-networks). |
 | `bad_asn_outbound` | Outbound connection whose destination resolves (via GeoLite2-ASN) to a bad or unexpected autonomous system. Off by default. See [Bad ASN egress](#bad-asn-egress). |
-| `dns_connections` | IPv4 and IPv6 connections to DNS servers the host is not configured to use |
+| `dns_connections` | IPv4 and IPv6 connections to DNS servers the host is not configured to use. A connection of a name server such as BIND, Unbound or PowerDNS is exempt when its own program runs under its own system account and no other program there shares the connection. |
 | `firewall` | Firewall status and rule integrity |
 
 ### Backdoor ports
@@ -264,7 +264,7 @@ These exclusions affect caller attribution only. File scanning is unchanged.
 
 `crontabs` raises `suspicious_crontab` (Critical) for known persistence markers, reverse shells, and commands that pipe a download or decoded base64 into a shell. It looks for the same text inside base64 values. Downloading a file, passing it to a named script or starting a shell only on failure (`||`) does not count as a pipe into a shell.
 
-`shell_startup` reads each account's bash and zsh startup files, such as `.bashrc`, `.profile` and `.zshrc`. It raises `shell_startup_backdoor` (Critical) for two things: the marker comment a known persistence installer leaves, and a line that decodes an embedded base64 command into a shell. The finding shows the decoded command for standalone loaders and asks for inspection when shell syntax makes the match uncertain. A startup file that is a symlink is not read. See [Shell startup files and crontabs](auto-response.md#shell-startup-files-and-crontabs) for the automatic response.
+`shell_startup` reads each account's bash and zsh startup files, such as `.bashrc`, `.profile` and `.zshrc`. It raises `shell_startup_backdoor` (Critical) for two things: the marker comment a known persistence installer leaves, and a line that decodes an embedded base64 command into a shell. The finding shows the decoded command for standalone loaders and asks for inspection when shell syntax or NUL bytes make the match uncertain. A startup file that is a symlink is not read. See [Shell startup files and crontabs](auto-response.md#shell-startup-files-and-crontabs) for the automatic response.
 
 The MySQL audit exempts `mysql@localhost` only when MariaDB confirms its stock socket authentication setup with password authentication disabled. These remain reportable:
 
