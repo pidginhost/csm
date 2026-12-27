@@ -207,7 +207,7 @@ func surgicalClean(data []byte) (string, []string, error) {
 	// Strategy 2: Remove prepend injections (with entropy validation)
 	content, removed = removePrependInjection(content)
 	removals = append(removals, removed...)
-	keptSuspect := len(removed) == 0 && suspectFirstBlock(content) != nil
+	keptSuspect := suspectFirstBlock(content) != nil
 
 	// Strategy 3: Remove append injections (handles files with and without closing ?>)
 	content, removed = removeAppendInjection(content)
@@ -272,7 +272,7 @@ func cleanedContentJudged(content string) error {
 // keptCodeNeedsReview reports whether a removal spared code that is still
 // suspect. A chain of chr() calls hides what it spells. keptBlock says that the
 // first PHP block looked like an injection and stays as possible site code. It
-// may then hold nothing but plain data.
+// may then hold nothing but plain data, and the code after it needs a check too.
 func keptCodeNeedsReview(content string, keptBlock bool) bool {
 	for _, view := range phpShortTagViews(content) {
 		code := PHPExecutableCode(view)
@@ -281,6 +281,9 @@ func keptCodeNeedsReview(content string, keptBlock bool) bool {
 		}
 		if !keptBlock {
 			continue
+		}
+		if codeNeedsReview(code) {
+			return true
 		}
 		block := code
 		for _, boundary := range cleanRegexpCloseOpen.FindAllStringIndex(view, -1) {
