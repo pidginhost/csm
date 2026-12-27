@@ -14,7 +14,7 @@ func TestWideValuesShareNoMutableState(t *testing.T) {
 	fields := &object{array: true}
 	args := make([]value, n)
 	for i := range args {
-		args[i] = value{scalar: taintSet{i: {"key"}}, allocs: allocSet{{site: i}: true}}
+		args[i] = value{scalar: taintSet{i: {name: "key", len: 1}}, allocs: allocSet{{site: i}: true}}
 		fields.setNamed(strconv.Itoa(i), args[i], true)
 	}
 	for name, collect := range map[string]func() value{
@@ -24,7 +24,7 @@ func TestWideValuesShareNoMutableState(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var got value
 			allocations := testing.AllocsPerRun(3, func() { got = collect() })
-			if len(got.scalar) != n || name == "all headers" && len(got.allocs) != n {
+			if len(got.scalar) != maxValueSources || name == "all headers" && len(got.allocs) != n {
 				t.Fatal("lost input values")
 			}
 			if allocations >= n {

@@ -96,9 +96,9 @@ const (
 	// seconds.
 	maxStateWork = 20_000_000
 	// maxKept bounds the references to objects that sets and lists of holders get,
-	// and also the properties and keys that are copied. All of these can stay in
-	// memory to the end, unlike most of what the work counts. The largest of the
-	// same scripts needs 780,000.
+	// and also the properties that are copied. All of these can stay in memory to
+	// the end, unlike most of what the work counts. The largest of the same scripts
+	// needs 780,000.
 	maxKept = 1_000_000
 )
 
@@ -145,8 +145,9 @@ type Report struct {
 	Status Status
 	// Results is non-empty only when Status is StatusAnalyzed.
 	Results []Result
-	// TotalResults counts every distinct flow before evidence truncation. It is
-	// non-zero only when Status is StatusAnalyzed.
+	// TotalResults counts every distinct flow before evidence truncation, but no
+	// more than maxValueSources for one sent value. It is non-zero only when Status
+	// is StatusAnalyzed.
 	TotalResults int
 	// Reason carries bounded diagnostic context for a non-analyzed status.
 	Reason string

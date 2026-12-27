@@ -10,7 +10,7 @@ import (
 // with the source occurrence and an empty laundering chain.
 func (a *analysis) srcValue(id int) value {
 	a.keyRead = true
-	return value{scalar: taintSet{id: taintChain{}}}
+	return value{scalar: taintSet{id: nil}}
 }
 
 // analyzeBlock threads the state through a statement list in source order.
@@ -641,7 +641,8 @@ func (a *analysis) evalExpr(expr js.IExpr, st *state) value {
 	}
 	// Every operator, assignment and sink copies its operands at least once.
 	a.budget.work += v.size()
-	return st.vars.keep(v)
+	v.allocs = st.vars.intern(v.allocs)
+	return v
 }
 
 func (a *analysis) evalNode(expr js.IExpr, st *state) value {

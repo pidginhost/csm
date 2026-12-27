@@ -12,7 +12,11 @@ import (
 // observable through any other state sharing its storage.
 
 func cowTaint(source int, via ...string) taintSet {
-	return taintSet{source: via}
+	ts := taintSet{source: nil}
+	for _, name := range via {
+		ts = appendVia(ts, name)
+	}
+	return ts
 }
 
 func cowValue(source int) value {

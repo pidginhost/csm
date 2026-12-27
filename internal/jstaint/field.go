@@ -227,7 +227,9 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 		switch {
 		case key.kind == fieldNamed || key.name != "":
 			o.setNamed(key.name, rhs, strong && !id.summary)
-			o.fields[key.name] = st.vars.keep(o.fields[key.name])
+			written := o.fields[key.name]
+			written.allocs = st.vars.intern(written.allocs)
+			o.fields[key.name] = written
 		case key.kind == fieldElem:
 			o.weakElem(rhs, strong && !id.summary)
 		default:

@@ -52,7 +52,7 @@ type value struct {
 func (v value) size() int {
 	n := len(v.scalar) + len(v.allocs) + min(len(v.fns), maxCallTargets)
 	for _, chain := range v.scalar {
-		n += len(chain) / 16
+		n += chain.size() / 16
 	}
 	return n
 }
@@ -201,14 +201,6 @@ type varNumbers struct {
 }
 
 func (x *varNumbers) full() bool { return max(x.refs, x.copies) > maxKept }
-
-// keep counts what v brings into memory and returns it with the shared copy of its
-// set of references.
-func (x *varNumbers) keep(v value) value {
-	v.allocs = x.intern(v.allocs)
-	x.copies += value{scalar: v.scalar}.size()
-	return v
-}
 
 // joinAllocs is mergeAllocs for the merges of states, which meet the same pairs
 // of sets over and over.
@@ -375,7 +367,7 @@ func (s *state) lookupEnv(cv *js.Var) (value, bool) {
 
 func (s *state) setEnv(cv *js.Var, v value) {
 	*s.work++
-	v = s.vars.keep(v)
+	v.allocs = s.vars.intern(v.allocs)
 	id := s.vars.id(cv)
 	s.note(varHolder(id), v)
 	s.env = s.env.set(id, &v)
@@ -412,7 +404,7 @@ func (s *state) ownObject(id allocID, least int) *object {
 	}
 	if o.owner != s.mut {
 		*s.work += 1 + len(o.fields)
-		s.vars.copies += max(len(o.fields), least) + len(o.elem.scalar) + len(o.wild.scalar)
+		s.vars.copies += max(len(o.fields), least)
 		o = o.clone()
 		o.owner = s.mut
 		s.heap = s.heap.set(heapKey(id), o)
@@ -495,7 +487,7 @@ func mergeCost(a, b value) int {
 		n += len(a.scalar) + len(b.scalar)
 		for _, ts := range []taintSet{a.scalar, b.scalar} {
 			for _, chain := range ts {
-				n += len(chain) / 16
+				n += chain.size() / 16
 			}
 		}
 	}
@@ -1023,7 +1015,7 @@ func (o *object) union(vars *varNumbers, work *int) value {
 	if o.all == nil {
 		*work += o.size()
 		all, _ := getField(o, fieldKey{kind: fieldWild})
-		all = vars.keep(all)
+		all.allocs = vars.intern(all.allocs)
 		o.all = &all
 	}
 	return *o.all
@@ -1178,6 +1170,6 @@ func (a *analysis) writeWild(o *object, v value, definite bool) {
 		if a.vars.full() {
 			return
 		}
-		o.fields[k] = a.vars.keep(joinValue(fv, v, a.vars, &a.budget.work))
+		o.fields[k] = joinValue(fv, v, a.vars, &a.budget.work)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/tdewolff/parse/v2/js"
 )
@@ -15,12 +16,41 @@ import (
 // permanent coverage gaps; it still rejects pathological synthetic nesting.
 const maxASTNodes = 800_000
 
-// taintChain is the shortest known list of via display names a captured value
-// passed through to reach a program point.
-type taintChain = []string
+// taintChain is the last link of the shortest known list of via display names a
+// captured value passed through to reach a program point. Chains share their
+// beginning, so another name costs one link. It is nil without names.
+type taintChain = *viaLink
 
-// taintSet maps a source to its shortest via chain.
+type viaLink struct {
+	prev taintChain
+	name string
+	len  int
+}
+
+// size is the length of the chain.
+func (c *viaLink) size() int {
+	if c == nil {
+		return 0
+	}
+	return c.len
+}
+
+func (c *viaLink) names() []string {
+	out := make([]string, c.size())
+	for ; c != nil; c = c.prev {
+		out[c.len-1] = c.name
+	}
+	return out
+}
+
+// taintSet maps a source to its shortest via chain. It keeps no more than
+// maxValueSources, those with the lowest numbers.
 type taintSet map[int]taintChain
+
+// maxValueSources bounds the sources of one value. A script can add thousands of
+// keys to a variable, and every version of it would list them all. One is enough
+// to report a leak.
+const maxValueSources = 64
 
 // flowKey is the identity of one source-to-sink flow: which source occurrence,
 // sink occurrence, sink kind, and argument. Multiple propagation routes to the
@@ -385,9 +415,9 @@ func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) 
 			return
 		}
 		key := flowKey{source: source, sink: sink, arg: arg, kind: sinkText}
-		cand := Result{Source: a.display[source], Via: append([]string(nil), chain...), Sink: sinkText}
+		cand := Result{Source: a.display[source], Via: chain.names(), Sink: sinkText}
 		if ex, ok := a.results[key]; ok {
-			if shorterChain(cand.Via, ex.Via) {
+			if len(cand.Via) < len(ex.Via) || len(cand.Via) == len(ex.Via) && slices.Compare(cand.Via, ex.Via) < 0 {
 				a.results[key] = cand
 			}
 			continue
@@ -399,11 +429,23 @@ func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) 
 	}
 }
 
-func shorterChain(cand, existing []string) bool {
-	if len(cand) != len(existing) {
-		return len(cand) < len(existing)
+func shorterChain(cand, existing taintChain) bool {
+	if cand.size() != existing.size() {
+		return cand.size() < existing.size()
 	}
-	return slices.Compare(cand, existing) < 0
+	return compareChains(cand, existing) < 0
+}
+
+// compareChains compares chains of one length by their first different name.
+func compareChains(a, b taintChain) int {
+	order := 0
+	for a != b {
+		if c := strings.Compare(a.name, b.name); c != 0 {
+			order = c
+		}
+		a, b = a.prev, b.prev
+	}
+	return order
 }
 
 func (a *analysis) fact() bool {
@@ -504,6 +546,16 @@ func (out *taintSet) include(src taintSet) {
 			(*out)[source] = ch
 		}
 	}
+	if len(*out) > maxValueSources {
+		sources := make([]int, 0, 2*maxValueSources)
+		for source := range *out {
+			sources = append(sources, source)
+		}
+		slices.Sort(sources)
+		for _, source := range sources[maxValueSources:] {
+			delete(*out, source)
+		}
+	}
 }
 
 // appendVia extends every chain in ts with name, skipping a redundant repeat so
@@ -514,14 +566,10 @@ func appendVia(ts taintSet, name string) taintSet {
 	}
 	out := make(taintSet, len(ts))
 	for source, ch := range ts {
-		if len(ch) > 0 && ch[len(ch)-1] == name {
-			out[source] = ch
-			continue
+		if ch == nil || ch.name != name {
+			ch = &viaLink{prev: ch, name: name, len: ch.size() + 1}
 		}
-		nc := make(taintChain, len(ch)+1)
-		copy(nc, ch)
-		nc[len(ch)] = name
-		out[source] = nc
+		out[source] = ch
 	}
 	return out
 }
@@ -535,19 +583,7 @@ func taintEqual(a, b taintSet) bool {
 	}
 	for source, ca := range a {
 		cb, ok := b[source]
-		if !ok || !chainEqual(ca, cb) {
-			return false
-		}
-	}
-	return true
-}
-
-func chainEqual(a, b taintChain) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
+		if !ok || ca.size() != cb.size() || compareChains(ca, cb) != 0 {
 			return false
 		}
 	}

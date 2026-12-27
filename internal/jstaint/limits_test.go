@@ -92,6 +92,30 @@ func TestLimits_KnownLeakStands(t *testing.T) {
 	firstResult(t, b.String())
 }
 
+// Reads of keys that lead nowhere do not hide a leak, wherever they are.
+func TestLimits_PaddingHidesNoLeak(t *testing.T) {
+	const send = `fetch("/c?k="+e.key);`
+	list := func(n int, format string) string {
+		var b strings.Builder
+		for i := range n {
+			b.WriteString(strings.ReplaceAll(strings.ReplaceAll(format, "#-", fmt.Sprint(i)), "#", fmt.Sprint(i+1)))
+		}
+		return b.String()
+	}
+	helpers := `function a(v){` + strings.Repeat(`v+1;`, 20) + `}function b(v){` + strings.Repeat(`a(v);`, 20) + `}function c(v){` + strings.Repeat(`b(v);`, 20) + `}`
+	for name, src := range map[string]string{
+		"helpers":         `document.onkeydown=function(e){` + send + `var x="";` + strings.Repeat(`x+=e.key;`, 50) + `c(x);};` + helpers,
+		"helpers before":  helpers + `document.onkeydown=function(e){var x="";` + strings.Repeat(`x+=e.key;`, 200) + `c(x);` + send + `};`,
+		"one variable":    `document.onkeydown=function(e){var x="";` + strings.Repeat(`x+=e.key;`, 6000) + `fetch("/c?k="+x);};`,
+		"another handler": `document.onkeyup=function(e){var y="";` + strings.Repeat(`y+=e.key;`, 6000) + `};document.onkeydown=function(e){` + send + `};`,
+		"dead branch":     `document.onkeydown=function(e){if(window.q){var x="";` + strings.Repeat(`x+=e.key;`, 6000) + `}` + send + `};`,
+		"conditions":      `var x="";document.onkeydown=function(e){` + strings.Repeat(`if(e.key=="a")x+=e.key;`, 1000) + `fetch("/c?k="+x);};`,
+		"names":           `document.onkeydown=function(e){var v0=e.key;` + list(6000, `var v#=v#-;`) + `fetch("/c?k="+v6000);};`,
+	} {
+		t.Run(name, func(t *testing.T) { firstResult(t, src) })
+	}
+}
+
 // A small file cannot make the analysis fill the memory: with variables that can
 // be one of many objects, with versions of a large object, or with many keys.
 func TestLimits_SmallFilesTakeLittleMemory(t *testing.T) {
