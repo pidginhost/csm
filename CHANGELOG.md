@@ -59,6 +59,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Re-check no longer clears a database injection that is still present when its option or setting name contains unusual characters.
 - Database triggers, events and routines that give a WordPress user the administrator role are now reported as Critical in more forms, and removed when database cleaning is on.
 - CSM now finds injected scripts that were saved through the OpenCart admin panel, in page and product descriptions and in settings.
+- CSM now finds injected scripts in the Drupal configuration whether they are written in capitals or small letters.
 
 ### Changed
 

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
@@ -111,5 +112,40 @@ func TestAdministratorGrantTriggersOnServer(t *testing.T) {
 			t.Errorf("malicious = %t, want %t: %s", got, want, body)
 		}
 		execCleanupSQL(t, root, "DROP TRIGGER grant_role")
+	}
+}
+
+func TestCMSContentFiltersOnServer(t *testing.T) {
+	creds, root := newCMSServerSite(t, `
+		CREATE TABLE config (collection varchar(255) DEFAULT '', name varchar(255), data longblob);
+		CREATE TABLE oc_product_description (product_id int, language_id int, description text);`)
+	drupal := drupalCreds{ctx: creds.queryCtx, dbName: creds.dbName, dbUser: creds.dbUser, dbPass: creds.dbPass, dbHost: creds.dbHost, queryState: creds.queryState}
+	for name, data := range map[string]string{
+		"lower":  `<script src="http://198.51.100.7/a.js"></script>`,
+		"upper":  `<SCRIPT SRC="http://198.51.100.7/a.js"></SCRIPT>`,
+		"binary": "\x00\xff\xfe EVAL(atob('x'))",
+		"clean":  "<b>Hello</b>",
+	} {
+		if _, err := root.Exec("INSERT INTO config (name, data) VALUES (?, ?)", name, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := scanDrupalConfig("olga", drupal); len(got) != 3 || creds.queryState.failed {
+		t.Errorf("Drupal config findings (failed=%t): %+v", creds.queryState.failed, got)
+	}
+
+	shop := opencartCreds{ctx: creds.queryCtx, dbName: creds.dbName, dbUser: creds.dbUser, dbPass: creds.dbPass, dbHost: creds.dbHost, dbPrefix: "oc_", queryState: creds.queryState}
+	for id, description := range map[int]string{
+		1: openCartEncodedLoader,
+		2: strings.Replace(openCartEncodedLoader, "script", "SCRIPT", 1),
+		3: "&#X3C;Script src=&quot;http://198.51.100.7/a.js&quot;>&lt;/script&gt;",
+		4: "A description with an apostrophe &#039; and a &lt;b&gt;subscription&lt;/b&gt;",
+	} {
+		if _, err := root.Exec("INSERT INTO oc_product_description VALUES (?, 2, ?)", id, description); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := scanOpenCartContentTable("olga", shop, "product_description", "description"); len(got) != 3 || creds.queryState.failed {
+		t.Errorf("OpenCart findings (failed=%t): %+v", creds.queryState.failed, got)
 	}
 }

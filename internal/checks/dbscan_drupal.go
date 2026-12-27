@@ -191,9 +191,10 @@ func parseDrupalSettings(ctx context.Context, path string) (drupalCreds, error) 
 // blob matches any malware pattern, then refines via
 // classifyMalwareRow (strict / config-storage variant).
 func scanDrupalConfig(account string, creds drupalCreds) []alert.Finding {
+	// Drupal stores data as a blob, which LIKE compares with its case.
 	query := fmt.Sprintf(
 		"SELECT name, data FROM config WHERE %s",
-		paramsLikeClause("data"))
+		paramsLikeClause("LOWER(CONVERT(data USING latin1))"))
 	rows, _ := runCMSQuery(creds.asWPDBCreds(), query)
 	var findings []alert.Finding
 	for _, row := range rows {
