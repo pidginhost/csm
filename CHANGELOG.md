@@ -48,6 +48,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
 - Saving one setting in the Web UI no longer turns off dry run, signed callback replies, the YARA sandbox or vulnerability data when csm.yaml leaves them out.
 - A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
+- Undoing a bulk whitelist no longer lifts a newer block or brings back an allow rule that was removed since; it names each address it skipped.
 
 ### Changed
 

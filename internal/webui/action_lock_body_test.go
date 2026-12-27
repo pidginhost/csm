@@ -36,6 +36,7 @@ func TestSlowRequestBodyDoesNotHoldOperatorActions(t *testing.T) {
 		"unblock":         {func(s *Server) http.HandlerFunc { return s.apiUnblockIP }, one},
 		"unblock bulk":    {func(s *Server) http.HandlerFunc { return s.apiUnblockBulk }, `{"ips":["203.0.113.7"]}`},
 		"allow":           {func(s *Server) http.HandlerFunc { return s.apiFirewallAllowIP }, one},
+		"remove allow":    {func(s *Server) http.HandlerFunc { return s.apiFirewallRemoveAllow }, one},
 		"unwhitelist":     {func(s *Server) http.HandlerFunc { return s.apiThreatUnwhitelistIP }, one},
 		"threat block":    {func(s *Server) http.HandlerFunc { return s.apiThreatBlockIP }, one},
 		"permanent block": {func(s *Server) http.HandlerFunc { return s.apiThreatBlockIPPermanent }, one},

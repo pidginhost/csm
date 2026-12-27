@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,21 @@ func (b *stateBlocker) RemoveAllowIP(ip string) error {
 
 func (b *stateBlocker) RemoveAllowIPBySource(ip, source string) error {
 	return b.dropAllow(ip, func(e firewall.AllowedEntry) bool { return e.Source == source })
+}
+
+func (b *stateBlocker) RestoreAllowIfUnchanged(ip, source string, expected []firewall.AllowedEntry, prior *firewall.AllowedEntry) error {
+	st := b.state()
+	switch {
+	case slices.ContainsFunc(st.Blocked, func(e firewall.BlockedEntry) bool { return e.IP == ip }):
+		return firewall.ErrBlockChanged
+	case !st.AllowsUnchanged(ip, expected, time.Now()):
+		return firewall.ErrAllowChanged
+	case prior == nil:
+		return b.RemoveAllowIPBySource(ip, source)
+	case prior.ExpiresAt.IsZero():
+		return b.AllowIP(ip, prior.Reason, source)
+	}
+	return b.TempAllowIP(ip, prior.Reason, source, time.Until(prior.ExpiresAt))
 }
 
 func (b *stateBlocker) state() firewall.FirewallState {

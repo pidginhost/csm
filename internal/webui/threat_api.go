@@ -296,6 +296,7 @@ const (
 	manualPermBlockReason    = "Permanently blocked via CSM Web UI"
 	bulkBlockReason          = "Bulk blocked via CSM Web UI"
 	bulkPermanentBlockReason = "Bulk permanently blocked via CSM Web UI"
+	bulkWhitelistReason      = "CSM bulk whitelist"
 )
 
 // POST /api/v1/threat/block-ip - manually block an IP for 24 hours.
@@ -581,20 +582,17 @@ func (s *Server) apiThreatTempWhitelistIP(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// whitelistPriorState holds what a whitelist overwrites, for its undo: blocks,
-// allow rules of an earlier whitelist, and whitelist entries with their end (a
-// zero time is permanent).
+// whitelistPriorState holds what an address had before a whitelist, for its
+// undo: blocks, allow rules, and whitelist entries with their end (a zero time
+// is permanent).
 type whitelistPriorState struct {
 	blocks    map[string]firewall.BlockedEntry
-	allows    map[string]firewall.AllowedEntry
+	allows    map[string][]firewall.AllowedEntry
 	whitelist map[string]time.Time
 }
 
 func (s *Server) whitelistPriorState() (whitelistPriorState, error) {
-	prior := whitelistPriorState{
-		allows:    make(map[string]firewall.AllowedEntry),
-		whitelist: make(map[string]time.Time),
-	}
+	prior := whitelistPriorState{allows: make(map[string][]firewall.AllowedEntry)}
 	if s.blocker != nil {
 		state, err := firewall.LoadState(s.cfg.StatePath)
 		if err != nil {
@@ -602,22 +600,30 @@ func (s *Server) whitelistPriorState() (whitelistPriorState, error) {
 		}
 		prior.blocks = blocksByIP(state)
 		for _, entry := range state.Allowed {
-			if ip := net.ParseIP(entry.IP); ip != nil && entry.Source == firewall.SourceWhitelist {
-				prior.allows[ip.String()] = entry
+			if ip := net.ParseIP(entry.IP); ip != nil {
+				prior.allows[ip.String()] = append(prior.allows[ip.String()], entry)
 			}
 		}
 	}
+	prior.whitelist = whitelistDeadlines()
+	return prior, nil
+}
+
+// whitelistDeadlines returns the end of each whitelist entry; a zero time is
+// permanent.
+func whitelistDeadlines() map[string]time.Time {
+	ends := make(map[string]time.Time)
 	if tdb := checks.GetThreatDB(); tdb != nil {
 		for _, entry := range tdb.WhitelistedIPs() {
 			switch {
 			case entry.Permanent:
-				prior.whitelist[entry.IP] = time.Time{}
+				ends[entry.IP] = time.Time{}
 			case entry.ExpiresAt != nil:
-				prior.whitelist[entry.IP] = *entry.ExpiresAt
+				ends[entry.IP] = *entry.ExpiresAt
 			}
 		}
 	}
-	return prior, nil
+	return ends
 }
 
 // threatBulkActionMax bounds the addresses one bulk threat action changes. Each
@@ -675,6 +681,7 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	priorAllows := make(map[string]firewall.AllowedEntry)
+	expectedAllows := make(map[string][]firewall.AllowedEntry)
 	priorWhitelist := make(map[string]time.Time)
 	seen := make(map[string]bool, len(req.IPs))
 
@@ -739,7 +746,7 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 			// restore it exactly, preserving source/expiry, instead of
 			// leaving a whitelisted attacker with no threat record.
 			row, hadThreat := captureUndoThreatRow(ipStr, false)
-			_, err := s.releaseIPLocked(ipStr, ipRelease{allow: releaseAllow, reason: "CSM bulk whitelist"})
+			_, err := s.releaseIPLocked(ipStr, ipRelease{allow: releaseAllow, reason: bulkWhitelistReason})
 			released = append(released, ipStr)
 			if err != nil {
 				warnings = append(warnings, ipStr+": "+err.Error())
@@ -751,8 +758,15 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 			if entry, ok := priorState.blocks[ipStr]; ok {
 				priorBlocks[ipStr] = entry
 			}
-			if entry, ok := priorState.allows[ipStr]; ok {
-				priorAllows[ipStr] = entry
+			// Name the rule the whitelist wrote instead of reading it back: a
+			// change made since then must not count as part of the whitelist.
+			expectedAllows[ipStr] = []firewall.AllowedEntry{{IP: ipStr, Reason: bulkWhitelistReason, Source: firewall.SourceWhitelist}}
+			for _, entry := range priorState.allows[ipStr] {
+				if entry.Source == firewall.SourceWhitelist {
+					priorAllows[ipStr] = entry
+				} else {
+					expectedAllows[ipStr] = append(expectedAllows[ipStr], entry)
+				}
 			}
 			if until, ok := priorState.whitelist[ipStr]; ok {
 				priorWhitelist[ipStr] = until
@@ -793,8 +807,8 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 			action = "threat_bulk_whitelist"
 		}
 		undoToken = s.recordUndoEntry(r, action, inverse, summary,
-			undoPayloadIPs{IPs: succeeded, RestoreThreats: removedThreats, BlockSnapshot: blockAction, RestoreBlocks: priorBlocks, ExpectedBlocks: expectedBlocks,
-				RestoreAllows: priorAllows, RestoreWhitelist: priorWhitelist})
+			undoPayloadIPs{IPs: succeeded, RestoreThreats: removedThreats, BlockSnapshot: true, RestoreBlocks: priorBlocks, ExpectedBlocks: expectedBlocks,
+				RestoreAllows: priorAllows, ExpectedAllows: expectedAllows, RestoreWhitelist: priorWhitelist})
 	}
 	unlock()
 	_ = flushCphulkIPs(released) // best effort

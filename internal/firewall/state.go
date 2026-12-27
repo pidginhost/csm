@@ -33,6 +33,9 @@ var ErrAdmissionOwnsBlock = errors.New("an admission action owns the block")
 // ErrBlockChanged prevents undo from replacing a later firewall decision.
 var ErrBlockChanged = errors.New("block changed since the action; undo is no longer available")
 
+// ErrAllowChanged is ErrBlockChanged for the allow rules of an address.
+var ErrAllowChanged = errors.New("allow rule changed since the action; undo is no longer available")
+
 // ErrStateNotKeptAside requires a new startup after unreadable state could
 // not be preserved. Retrying with a fresh engine can miss an unsynced rename.
 var ErrStateNotKeptAside = errors.New("firewall state unreadable and not kept aside")
@@ -43,6 +46,34 @@ func SameBlockedEntry(a, b BlockedEntry) bool {
 		a.BlockedAt.Equal(b.BlockedAt) && a.ExpiresAt.Equal(b.ExpiresAt) &&
 		a.ActionID == b.ActionID && a.Unverified == b.Unverified && a.Automatic == b.Automatic &&
 		a.LoginSpray == b.LoginSpray
+}
+
+// AllowsUnchanged reports whether the unexpired allow rules of ip are exactly
+// the unexpired ones in expected, in any order.
+func (s *FirewallState) AllowsUnchanged(ip string, expected []AllowedEntry, now time.Time) bool {
+	addr := net.ParseIP(ip)
+	type rule struct {
+		reason, source string
+		port           int
+		expires        int64
+	}
+	rules := make(map[rule]int)
+	count := func(entries []AllowedEntry, by int) {
+		for _, e := range entries {
+			if !addr.Equal(net.ParseIP(e.IP)) || (!e.ExpiresAt.IsZero() && !now.Before(e.ExpiresAt)) {
+				continue
+			}
+			rules[rule{e.Reason, e.Source, e.Port, e.ExpiresAt.UnixNano()}] += by
+		}
+	}
+	count(s.Allowed, 1)
+	count(expected, -1)
+	for _, n := range rules {
+		if n != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // LoadState reads the authoritative firewall state file directly without requiring
