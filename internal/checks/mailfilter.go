@@ -47,6 +47,8 @@ type filterAction struct {
 	unresolved bool
 	// expands marks text in which Exim is certain to fill in variables.
 	expands bool
+	// doubtful marks an item of a forward list that Exim may not read as one.
+	doubtful bool
 	// folder marks a save into a folder of the mailbox and not to a path.
 	folder bool
 	// pos orders the actions of one file. inherited marks one that belongs to
@@ -380,21 +382,22 @@ func parseEximForwardList(content string) ([]filterRule, error) {
 		return nil, errAccountFileTooLarge
 	}
 	rule := filterRule{matchesAll: true}
-	ended := false
+	directive, ended := false, false
 	for line := range strings.SplitSeq(content, "\n") {
-		before := len(rule.actions)
-		closed := walkMailList(line, func(item string) bool {
+		before, first := len(rule.actions), true
+		closed := walkMailList(line, func(item string, certain bool) bool {
 			dest := unquoteValiasDest(item)
-			action := filterAction{verb: "deliver", arg: dest}
-			ended = isMailDirective(bareMailItem(item))
+			action := filterAction{verb: "deliver", arg: dest, doubtful: directive || !certain}
+			isDirective := isMailDirective(bareMailItem(item))
+			directive, ended, first = directive || isDirective, isDirective && first, false
 			switch {
 			case isPipeDest(dest):
 				action.verb, action.unresolved = "pipe", IsPipeForwarder(dest)
 			case strings.HasPrefix(dest, ":include:"):
 				action.unresolved = true
-			case ended && strings.HasPrefix(dest, ":blackhole:"):
+			case isDirective && strings.HasPrefix(dest, ":blackhole:"):
 				action.verb, action.arg = "save", "/dev/null"
-			case ended:
+			case isDirective:
 				return true
 			case strings.HasPrefix(dest, "/") && !strings.Contains(dest, "@"):
 				action.verb = "save"
@@ -583,7 +586,7 @@ func (m filterMailbox) keepsCopy(a filterAction) bool {
 		arg = m.withOwnAddress(eximExactAddress, arg)
 	}
 	switch {
-	case a.unresolved, m.localPart == "*" && strings.Contains(a.arg, "*"):
+	case a.unresolved, a.doubtful, m.localPart == "*" && strings.Contains(a.arg, "*"):
 		// The "*" of a domain-wide filter stands for the mailbox and names none.
 		return false
 	case a.verb == "deliver":

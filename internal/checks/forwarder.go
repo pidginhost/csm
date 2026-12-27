@@ -200,17 +200,18 @@ func unquoteValiasDest(s string) string {
 // of commas can allocate a slice for every field.
 func SplitValiasDests(dest string) iter.Seq[string] {
 	return func(yield func(string) bool) {
-		walkMailList(dest, func(item string) bool { return yield(unquoteValiasDest(item)) })
+		walkMailList(dest, func(item string, _ bool) bool { return yield(unquoteValiasDest(item)) })
 	}
 }
 
 // ValiasAddresses visits the destinations of a raw valiases list that Exim may
-// read as an address, unquoted.
-func ValiasAddresses(dest string) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		walkMailList(dest, func(item string) bool {
+// read as an address, unquoted, and whether nothing in the list can keep
+// the mail from it.
+func ValiasAddresses(dest string) iter.Seq2[string, bool] {
+	return func(yield func(string, bool) bool) {
+		walkMailList(dest, func(item string, certain bool) bool {
 			// Look before escapes are gone: they can join a pipe into an address.
-			return !mayBeAddress(bareMailItem(item)) || yield(unquoteValiasDest(item))
+			return !mayBeAddress(bareMailItem(item)) || yield(unquoteValiasDest(item), certain)
 		})
 	}
 }
@@ -230,22 +231,32 @@ func isMailDirective(bare string) bool {
 	return strings.HasPrefix(bare, ":fail:") || strings.HasPrefix(bare, ":defer:") || strings.HasPrefix(bare, ":blackhole:")
 }
 
+// mayHideNext reports whether Exim can drop an item with the ones after it, as a
+// comment, a directive or a broken address does.
+func mayHideNext(item string) bool {
+	item = bareMailItem(item)
+	if strings.Contains(item, "<") {
+		_, _, plain := SplitMailAddress(item)
+		return !plain
+	}
+	return item != "" && strings.IndexByte("#:@", item[0]) >= 0
+}
+
 // walkMailList visits each item of an address list and reports whether the last
 // one is closed. Commas count for nothing after a backslash, in double quotes
 // and in comments, in which quotes mean nothing. Single quotes have no meaning.
-// An item that starts with "#" hides the rest of the line, and a directive is
-// the last item.
-func walkMailList(list string, visit func(item string) bool) (closed bool) {
+// A list that starts with "#" is a comment, and one that starts with a directive
+// ends there. After any other item both can be a part of a broken one, so the
+// items behind them are visited too, but not as certain to get the mail.
+func walkMailList(list string, visit func(item string, certain bool) bool) (closed bool) {
+	list = strings.TrimLeft(list, eximSpace+",")
+	if strings.HasPrefix(list, "#") {
+		return true
+	}
 	start, depth := 0, 0
-	quoted, escaped := false, false
-	blank := true
+	quoted, escaped, certain := false, false, true
 	for i := 0; i < len(list); i++ {
-		c := list[i]
-		if blank && c == '#' {
-			return true
-		}
-		blank = blank && strings.IndexByte(eximSpace, c) >= 0
-		switch {
+		switch c := list[i]; {
 		case c == '\\':
 			i++
 			escaped = i == len(list)
@@ -258,17 +269,19 @@ func walkMailList(list string, visit func(item string) bool) (closed bool) {
 		case c == '"':
 			quoted = !quoted
 		case c == ',' && !quoted:
-			if !visit(list[start:i]) {
+			item := list[start:i]
+			certain = certain && !mayHideNext(item)
+			if !visit(item, certain) {
 				return false
 			}
-			if isMailDirective(bareMailItem(list[start:i])) {
+			if start == 0 && isMailDirective(bareMailItem(item)) {
 				return true
 			}
-			start, blank = i+1, true
+			start = i + 1
 		}
 	}
 	last := list[start:]
-	return visit(last) && (!quoted && !escaped && depth == 0 || isMailDirective(bareMailItem(last)))
+	return visit(last, certain && !mayHideNext(last)) && (!quoted && !escaped && depth == 0 || start == 0 && isMailDirective(bareMailItem(last)))
 }
 
 // Exim delivers a pipe that is also a valid address to that address, as in
@@ -297,7 +310,7 @@ func isPipeDest(dest string) bool {
 // quote open in those.
 func IsPipeForwarder(dest string) bool {
 	return isPipeDest(dest) && (dest[0] != '|' || !isSafePipe(dest) || pipeReadAsAddress.MatchString(dest) ||
-		!walkMailList(dest, func(string) bool { return true }))
+		!walkMailList(dest, func(string, bool) bool { return true }))
 }
 
 // isDevNullForwarder returns true if the destination is /dev/null.

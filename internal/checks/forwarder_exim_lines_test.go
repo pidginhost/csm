@@ -97,6 +97,8 @@ func TestValiasDestsAreJudgedAsEximReadsThem(t *testing.T) {
 		`"|/home/u/x.sh" b"`:                                            pipe,
 		`"|/home/u/x.sh, y`:                                             pipe, // refused
 		`bob@example.com, |/home/u/x.sh (`:                              pipe,
+		`<sam,:fail: x>, |/home/u/x.sh`:                                 pipe,
+		`<sam, #x>, |/home/u/x.sh`:                                      pipe,
 		`|/usr/local/cpanel/bin/autorespond "x, |/home/u/x.sh`:          pipe, // unproven
 		`|/usr/local/cpanel/bin/autorespond <evil@drop.example>`:        pipe,
 		`|/usr/local/cpanel/bin/autorespond (c)@drop.example`:           pipe,
@@ -114,6 +116,8 @@ func TestValiasDestsAreJudgedAsEximReadsThem(t *testing.T) {
 		`"/x\(Bob <evil@drop.example>"`:                                             outside,
 		`"/home/u/mail/x\ y"`:                                                       quiet,
 		`"a"@example.com (@drop.example`:                                            outside, // unproven
+		`sam@example.com, :fail: closed, evil@drop.example`:                         outside, // unproven
+		`sam@example.com, #evil@drop.example`:                                       outside, // unproven
 		`"bob@example.com"`:                                                         quiet,
 		`"bob smith"@example.com`:                                                   quiet,
 		`bob@example.com (Bob, sales)`:                                              outside, // unproven

@@ -53,8 +53,24 @@ func TestEximFilterFileKinds(t *testing.T) {
 		// Exim ignores an item that starts with "#", and the rest of that line.
 		"evil@drop.example, #, /home/u/mail/example.com/bob/\n": "email_filter_exfil",
 		"evil@drop.example, #x, bob@example.com\n":              "email_filter_exfil",
-		"evil@drop.example, # it\"s (\nbob@example.com\n":       "email_filter_exfil kept",
-		"bob@example.com, # evil@drop.example, \"it's (\\\n":    "",
+		"evil@drop.example, # it\"s (\nbob@example.com\n":       "email_filter_exfil", // unproven
+		"bob@example.com, # evil@drop.example, \"it's (\\\n":    "email_filter_exfil", // unproven
+		// A broken item can hold the ones after it, so those prove no copy, but
+		// they count as destinations. Exim drops it, or refuses the list.
+		"evil@drop.example, bob@example.com\n":                         "email_filter_exfil kept",
+		"evil@drop.example\n:fail: x, bob@example.com\n":               "email_filter_exfil",
+		"evil@drop.example, :fail: x, bob@example.com\n":               "email_filter_exfil",
+		"evil@drop.example, :fail: x\nbob@example.com\n":               "email_filter_exfil",
+		"evil@drop.example, :fail: x, /home/u/mail/example.com/bob/\n": "email_filter_exfil",
+		"evil@drop.example, #a@example.com, bob@example.com\n":         "email_filter_exfil",
+		"<sam, bob@example.com, x>, evil@drop.example\n":               "email_filter_exfil",
+		"<sam, /home/u/mail/example.com/bob/, x>, evil@drop.example\n": "email_filter_exfil",
+		"@example.com, bob@example.com, evil@drop.example\n":           "email_filter_exfilemail_filter_exfil",
+		"<sam,:fail: x>\nsam@example.com\nevil@drop.example\n":         "email_filter_exfil",
+		"evil@drop.example, #x\nbob@example.com\n":                     "email_filter_exfil kept",
+		"<sam,:fail: x>, \"|/home/u/x.sh\"\n":                          "email_filter_pipe",
+		"sam@example.com, :fail: x, bob@example.com\n":                 "",
+		":fail: no such user,\n ask evil@drop.example\n":               "",
 		// It expands nothing in a list.
 		"evil@drop.example, $local_part@example.com\n":                     "email_filter_exfil",
 		":include:/home/u/list\n":                                          "email_filter_exfil",

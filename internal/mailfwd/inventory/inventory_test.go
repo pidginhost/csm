@@ -170,7 +170,10 @@ func TestParseForwarderLine(t *testing.T) {
 
 // isAddressDestination reports whether the inventory lists a destination.
 func isAddressDestination(dest string) bool {
-	return len(slices.Collect(checks.ValiasAddresses(dest))) > 0
+	for range checks.ValiasAddresses(dest) {
+		return true
+	}
+	return false
 }
 
 func TestIsAddressDestination_BounceAndTaggedAddresses(t *testing.T) {
@@ -262,6 +265,24 @@ func TestInventoryAgreesWithExim(t *testing.T) {
 		fwd, _ := parseForwarderLine("h.example", "bob@h.example: "+tc.List, map[string]bool{"h.example": true})
 		if fwd.HasExternal() != tc.Outside {
 			t.Errorf("%s: destinations = %+v, want outside %v", tc.List, fwd.Destinations, tc.Outside)
+		}
+	}
+}
+
+// An address after a broken item or a rejection may never get the mail.
+func TestInventoryCountsOnlyACertainLocalCopy(t *testing.T) {
+	for list, want := range map[string]bool{
+		`evil@drop.example, bob@h.example`:                                               true,
+		`"|/usr/local/cpanel/bin/autorespond bob@h.example /home/bob/.x", bob@h.example`: true,
+		`Evil <evil@drop.example>, bob@h.example`:                                        true,
+		`evil@drop.example, :fail: x, bob@h.example`:                                     false,
+		`evil@drop.example, #x, bob@h.example`:                                           false,
+		`<sam@h.example, bob@h.example, x>, evil@drop.example`:                           false,
+		`evil@drop.example, <x, bob@h.example, y>`:                                       false,
+		`@h.example, bob@h.example, evil@drop.example`:                                   false,
+	} {
+		if fwd, _ := parseForwarderLine("h.example", "bob@h.example: "+list, map[string]bool{"h.example": true}); fwd.KeepLocal != want || fwd.ForwardOnly == want {
+			t.Errorf("%s: keep local = %v, want %v", list, fwd.KeepLocal, want)
 		}
 	}
 }

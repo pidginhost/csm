@@ -171,21 +171,16 @@ func parseForwarder(domain, localPart, rest string, localDomains map[string]bool
 	}
 	// Pipe / :fail: / :blackhole: / /dev/null / autoresponder: not an address
 	// relay. Skip the target but keep the record.
-	for dest := range checks.ValiasAddresses(rest) {
-		fwd.Destinations = append(fwd.Destinations, newDestination(dest, localDomains))
+	for address, certain := range checks.ValiasAddresses(rest) {
+		dest := newDestination(address, localDomains)
+		fwd.Destinations = append(fwd.Destinations, dest)
+		fwd.KeepLocal = fwd.KeepLocal || certain && dest.Provider == ProviderLocal
 	}
 	if len(fwd.Destinations) == 0 {
 		return Forwarder{}, false
 	}
 
-	localCount := 0
-	for _, d := range fwd.Destinations {
-		if d.Provider == ProviderLocal {
-			localCount++
-		}
-	}
-	fwd.KeepLocal = localCount > 0
-	fwd.ForwardOnly = localCount == 0
+	fwd.ForwardOnly = !fwd.KeepLocal
 	return fwd, true
 }
 
