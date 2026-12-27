@@ -1074,9 +1074,9 @@ var reviewedSafetyContracts = map[string]SafetyContract{
 	},
 	"respond.remove_preload_entry": {
 		Authority: "requires auto_response.enabled, quarantine_files, dry_run off and non-observe mode, checked by the daemon and again by the worker; a suppression rule for the finding leaves the file alone",
-		Identity:  "only an entry added since CSM recorded the file, given as an absolute path to an existing regular file that a complete package query calls unowned; the worker compares the displaced file with the one it read and puts it back on a difference",
-		Recovery:  "a root-only copy is on disk before the change and the action log holds the command that restores it; the library itself is never touched",
-		Limit:     "one file and one worker at a time; an entry that stays or comes back is checked again every ten minutes",
+		Identity:  "only a new absolute path to a regular file can be removed. A second worker must confirm that no package owns it while unverified entries are off the list. The worker restores other entries and checks the displaced file for concurrent edits.",
+		Recovery:  "a root-only copy is on disk before the change and the action log holds the command that restores it; a check that a crash interrupts is finished at the next start; the library itself is never touched",
+		Limit:     "one file and one worker at a time; an entry that stays or comes back is checked again every ten minutes, but goes off the list for a second answer only once for each library content, or once a day without a trustworthy answer",
 	},
 	"respond.quarantine_file": {
 		Authority: "automatic quarantine requires auto_response.enabled, quarantine_files and non-observe mode; the batch path selects eligible Critical findings and realtime signatures pass the high-confidence validator; directories and special files are refused by the automatic gate",

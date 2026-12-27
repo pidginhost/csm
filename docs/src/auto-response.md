@@ -648,7 +648,7 @@ CSM removes an entry only when all of these hold:
 
 - The entry was added after CSM first recorded the file. Entries from before are never removed.
 - It is an absolute path to an existing regular file.
-- `rpm` or `dpkg` answers completely, and no package owns the file under any of its names.
+- `rpm` or `dpkg` answers completely, and no package owns the file under any of its names. See [False owners](#false-owners).
 
 Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. CSM checks the entry again every ten minutes, in case its library appears later. A path diverted with `dpkg-divert` counts as unowned unless a package lists it. CSM treats entries observed with the response off, in dry run or under suppression as known. Turning on live response later leaves them in place.
 
@@ -661,6 +661,28 @@ Other entries and comments stay, and the library stays in place so that you can 
 Some monitoring agents install a preload library without a package. Before you install one, add a suppression rule for `sensitive_file_modified` with the path `/etc/ld.so.preload`. Without the rule CSM checks the entry again each time it returns.
 
 The action finding and the action log hold the command that restores the previous file, from a copy in `/var/lib/csm-hardening-undo`. Add the suppression rule before you run it.
+
+#### False owners
+
+A library on this list loads into `rpm`, `dpkg` and CSM's first worker. It can claim an owner for itself or deny that another library has one. Only the independent check can authorize a removal.
+
+1. CSM saves the list and prepares a replacement for rollback before taking unverified new entries off the list. Previously confirmed libraries stay in place while their content is unchanged.
+2. A new process, which no longer loads those libraries, asks the package system again.
+3. An entry that belongs to a package goes back. An entry that no package owns stays off. CSM reports when this contradicts an earlier claim of ownership.
+
+This normally takes a few seconds. Programs that start in that time run without the new libraries. If the list was a link, the entries go back into a regular file. CSM remembers a confirmed owner across restarts. A change to the library's content prompts another check. CSM preserves read-only permissions and restores the original immutable or append-only flags when it puts the list back.
+
+CSM reports `CSM cannot verify a new entry in /etc/ld.so.preload` when no answer can be trusted. The entry then stays in place, except where noted:
+
+- The package system fails without the new entries as well.
+- An entry comes back, or somebody else changes the list, before the second answer.
+- The list is deleted before the second answer. CSM then writes a new list with only the entries that a package owns, and names the others in the finding. If the package system does not answer, no list is written, and CSM asks again every ten minutes. The finding has the command that restores the old list.
+- The entry is still on the list after CSM removed it.
+- CSM itself was started with the library loaded. This also happens to a packaged library when the server or CSM restarted before CSM confirmed the owner, or when the library was updated after such a restart. Add the suppression rule above if you trust the library.
+
+After an inconclusive check CSM waits a day before trying the same content again. If CSM stops while entries are off the list, it tries to finish before shutdown and resumes unfinished checks at startup. Turning the response off, suppressing the change or losing access to the settings causes CSM to restore the held entries. If it cannot restore them, CSM reports the problem and retries every ten minutes.
+
+The state and undo directories must belong to root. CSM refuses an unsafe directory or a damaged recovery record. An attacker with root who changes the package database itself is not covered. Neither is one who puts the entry back for just the moment between CSM's own look at the list and the start of the second process.
 
 ### Lost hardening fixes
 

@@ -287,12 +287,19 @@ func readUndoRecordFile(name string) ([]byte, error) {
 	if !knownHardeningFix(name) {
 		return nil, fmt.Errorf("unknown hardening fix %q", name)
 	}
+	return readUndoFile(name + ".json")
+}
+
+func readUndoFile(file string) ([]byte, error) {
+	return readUndoFileLimited(file, 0)
+}
+
+func readUndoFileLimited(file string, limit int64) ([]byte, error) {
 	root, err := openHardeningUndoDir(false)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	file := name + ".json"
 	f, err := openUndoFile(root, file, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
@@ -305,6 +312,16 @@ func readUndoRecordFile(name string) ([]byte, error) {
 	if err := checkUndoRecordStat(&st); err != nil {
 		return nil, err
 	}
+	if limit > 0 {
+		if st.Nlink != 1 || st.Size > limit {
+			return nil, errors.New("shared or oversized undo record")
+		}
+		data, err := io.ReadAll(io.LimitReader(f, limit+1))
+		if int64(len(data)) > limit {
+			return nil, errors.New("oversized undo record")
+		}
+		return data, err
+	}
 	return io.ReadAll(f)
 }
 
@@ -313,6 +330,10 @@ func deleteHardeningUndo(name string) error {
 	if !knownHardeningFix(name) {
 		return fmt.Errorf("unknown hardening fix %q", name)
 	}
+	return deleteUndoFile(name + ".json")
+}
+
+func deleteUndoFile(file string) error {
 	root, err := openHardeningUndoDir(false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -321,7 +342,7 @@ func deleteHardeningUndo(name string) error {
 		return err
 	}
 	defer root.Close()
-	if err := unix.Unlinkat(int(root.Fd()), name+".json", 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := unix.Unlinkat(int(root.Fd()), file, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	// Also sync a retry after an earlier unlink whose sync failed.

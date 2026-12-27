@@ -14,6 +14,7 @@ import (
 var (
 	respondToPreload  = checks.RespondToPreload
 	preloadRemovalDue = checks.PreloadRemovalDue
+	finishPreload     = checks.FinishPreloadCheck
 	preloadRecheck    = 10 * time.Minute
 )
 
@@ -40,6 +41,8 @@ func (d *Daemon) queuePreloadResponse(cfg *config.Config, findings []alert.Findi
 // not wait for it.
 func (d *Daemon) preloadResponder() {
 	defer d.wg.Done()
+	// A crash can have left a packaged entry off the list.
+	d.finishPreloadCheck()
 	recheck := time.NewTicker(preloadRecheck)
 	defer recheck.Stop()
 	for {
@@ -49,6 +52,7 @@ func (d *Daemon) preloadResponder() {
 		case f := <-d.preloadChanges:
 			d.answerPreloadChange(f)
 		case <-recheck.C:
+			d.finishPreloadCheck()
 			// An entry can stay after its finding was answered, and a finding
 			// that is still open is not raised again.
 			if preloadRemovalDue(d.scanContext(), d.currentCfg(), d.store) {
@@ -56,6 +60,10 @@ func (d *Daemon) preloadResponder() {
 			}
 		}
 	}
+}
+
+func (d *Daemon) finishPreloadCheck() {
+	d.enqueueScanAlerts(finishPreload(d.scanContext(), d.currentCfg(), d.store), "preload check")
 }
 
 func (d *Daemon) answerPreloadChange(f alert.Finding) {

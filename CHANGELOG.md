@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - An address already on the challenge list through a proxy is now blocked when it then attacks sites directly and does not pass the challenge.
 - Website accounts can no longer get addresses blocked, or hide attacks from CSM, by writing their own access logs.
 - A root or account password change is now reported even when your own systems also changed another account.
+- A preload library can no longer keep its place by faking a package owner, and CSM now says when it cannot verify who owns a new preload entry.
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - CSM now detects more login attacks, comment floods and user enumeration attempts in web requests with encoded addresses.
