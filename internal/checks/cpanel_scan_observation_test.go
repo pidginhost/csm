@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 // cpanelScanLog serves access as the cPanel access log, with an empty session
@@ -123,7 +124,7 @@ func TestAPIAuthFailureScanNamesItsNewestFailure(t *testing.T) {
 func TestWebmailScanNamesItsNewestAttempt(t *testing.T) {
 	var access []string
 	for i := 0; i <= webmailThreshold; i++ {
-		access = append(access, fmt.Sprintf(`203.0.113.5 - - [%s -0000] "POST /login/?session=2096 HTTP/1.1" 200 0 "-" "Mozilla/5.0" "-" "-" 2096`, cpanelStamp(i)))
+		access = append(access, fmt.Sprintf(`203.0.113.5 - - [%s -0000] "POST /login/?session=2096 HTTP/1.1" 401 0 "-" "Mozilla/5.0" "-" "-" 2096`, cpanelStamp(i)))
 	}
 	access = append(access, fmt.Sprintf(`203.0.113.5 - - [%s -0000] "GET /webmail HTTP/1.1" 200 0 "-" "Mozilla/5.0" "-" "-" 2096`, cpanelStamp(50)))
 	path := cpanelScanLog(t, access)
@@ -241,7 +242,7 @@ func TestCpanelScanCannotRefreshOldEvidenceWithUserTime(t *testing.T) {
 			return staleSessionAccessLine("203.0.113.9", user, cpanelUTCStamp(at), "/execute/Themes/list", "401")
 		}, func() []alert.Finding { return CheckAPIAuthFailures(context.Background(), &config.Config{}, nil) }},
 		"webmail_bruteforce": {webmailThreshold, func(user string, at time.Time) string {
-			return fmt.Sprintf(`203.0.113.9 - %s [%s -0000] "POST /login/?session=2096 HTTP/1.1" 200 0 "-" "Mozilla/5.0" "-" "-" 2096`, user, cpanelUTCStamp(at))
+			return fmt.Sprintf(`203.0.113.9 - %s [%s -0000] "POST /login/?session=2096 HTTP/1.1" 401 0 "-" "Mozilla/5.0" "-" "-" 2096`, user, cpanelUTCStamp(at))
 		}, func() []alert.Finding { return CheckWebmailLogins(context.Background(), &config.Config{}, nil) }},
 	}
 	for check, scan := range scans {
@@ -291,5 +292,61 @@ func TestCpanelScanCannotRefreshOldEvidenceWithUserTime(t *testing.T) {
 				t.Fatalf("current records: %v", err)
 			}
 		})
+	}
+}
+
+// Only failures close together are guessing. Logins that worked, and
+// failures spread over a working day, belong to an office behind one address.
+func TestCpanelScansCountOnlyFailuresCloseTogether(t *testing.T) {
+	start := time.Date(2026, 11, 9, 8, 0, 0, 0, time.UTC)
+	for _, scan := range []struct {
+		check, request, port string
+		threshold            int
+		run                  func(context.Context, *config.Config, *state.Store) []alert.Finding
+	}{
+		{"api_auth_failure", "GET /execute/Themes/list", "2083", apiFailThreshold, CheckAPIAuthFailures},
+		{"webmail_bruteforce", "POST /login/?login_only=1", "2096", webmailThreshold, CheckWebmailLogins},
+	} {
+		line := func(at time.Time, status string) string {
+			return `192.0.2.66 - - [` + cpanelUTCStamp(at) + ` -0000] "` + scan.request + ` HTTP/1.1" ` + status + ` 0 "-" "agent" "-" "-" ` + scan.port
+		}
+		burst := func(from time.Time, step time.Duration, status string, n int) (lines []string) {
+			for i := range n {
+				lines = append(lines, line(from.Add(time.Duration(i)*step), status))
+			}
+			return lines
+		}
+		for name, tc := range map[string]struct {
+			lines  []string
+			want   int
+			newest int // line the finding names
+		}{
+			"successes":             {lines: burst(start, time.Second, "200", 2*scan.threshold)},
+			"redirected logins":     {lines: burst(start, time.Second, "301", 2*scan.threshold)},
+			"one failure an hour":   {lines: burst(start, time.Hour, "401", 2*scan.threshold)},
+			"failures and success":  {lines: append(burst(start, time.Second, "401", scan.threshold-1), line(start.Add(time.Minute), "200"))},
+			"burst":                 {lines: burst(start, time.Second, "401", scan.threshold), want: scan.threshold, newest: scan.threshold - 1},
+			"burst, later mistake":  {lines: append(burst(start, time.Second, "401", scan.threshold), line(start.Add(5*time.Hour), "401")), want: scan.threshold, newest: scan.threshold - 1},
+			"earlier mistake":       {lines: append([]string{line(start.Add(-5*time.Hour), "401")}, burst(start, time.Second, "401", scan.threshold)...), want: scan.threshold, newest: scan.threshold},
+			"newest of two bursts":  {lines: append(burst(start, time.Second, "403", scan.threshold), burst(start.Add(5*time.Hour), time.Second, "401", scan.threshold)...), want: scan.threshold, newest: 2*scan.threshold - 1},
+			"burst across the hour": {lines: burst(start.Add(55*time.Minute), time.Minute, "401", scan.threshold), want: scan.threshold, newest: scan.threshold - 1},
+		} {
+			t.Run(scan.check+"/"+name, func(t *testing.T) {
+				path := cpanelScanLog(t, tc.lines)
+				got := scan.run(context.Background(), &config.Config{}, nil)
+				if tc.want == 0 {
+					if len(got) != 0 {
+						t.Fatalf("findings = %+v, want none", got)
+					}
+					return
+				}
+				f := oneScanFinding(t, got, scan.check)
+				if !strings.HasSuffix(f.Message, fmt.Sprintf(": %d attempts", tc.want)) {
+					t.Errorf("message = %q, want %d attempts", f.Message, tc.want)
+				}
+				at, _ := CPanelAccessLogTime(tc.lines[tc.newest])
+				wantScanObservation(t, f, ProducerCpanelScan, lineRef(t, path, tc.lines, tc.newest), at)
+			})
+		}
 	}
 }

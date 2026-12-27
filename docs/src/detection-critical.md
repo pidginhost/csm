@@ -145,11 +145,18 @@ If CSM cannot read the SSH server configuration, it keeps the last readable vers
 
 | Check | Description |
 |-------|-------------|
-| `outbound_connections` | Established IPv4 connections of any user to an address in `c2_blocklist`, or using a port in `backdoor_ports` locally or remotely |
+| `outbound_connections` | Established IPv4 and IPv6 connections of any user to an address in `c2_blocklist`, or using a port in `backdoor_ports` locally or remotely. See [Backdoor ports](#backdoor-ports). |
 | `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts), [Load balancers](#load-balancers) and [Container networks](#container-networks). |
 | `bad_asn_outbound` | Outbound connection whose destination resolves (via GeoLite2-ASN) to a bad or unexpected autonomous system. Off by default. See [Bad ASN egress](#bad-asn-egress). |
-| `dns_connections` | DNS exfiltration and suspicious queries |
+| `dns_connections` | IPv4 and IPv6 connections to DNS servers the host is not configured to use |
 | `firewall` | Firewall status and rule integrity |
+
+### Backdoor ports
+
+`outbound_connections` raises `backdoor_port` for a connection on a listed local port and `backdoor_port_outbound` for one to a listed remote port. Two ordinary cases raise nothing:
+
+- a client connection to a well-known service whose own port the kernel picked from its ephemeral range
+- a client connected to a listening service of root or a system account from a listed source port
 
 ### Exempt system accounts
 
@@ -206,8 +213,8 @@ This finding is the third leg of the `host_takeover` incident chain.
 | `webshell_caller` | A client that requested a PHP file CSM flagged as a webshell. cPanel hosts only. Alert only: no automatic response. See [Webshell callers](#webshell-callers). |
 | `webshell_path_public` | A flagged PHP file requested by many distinct clients across all domains serving it. See [Webshell callers](#webshell-callers). |
 | `ftp_logins` | FTP access patterns and failed auth |
-| `webmail_logins` | Roundcube/Horde access anomalies |
-| `api_auth_failures` | API authentication failure patterns |
+| `webmail_logins` | Ten or more refused webmail logins from one address within an hour. Successful logins do not count. |
+| `api_auth_failures` | Ten or more cPanel API authentication failures from one address within an hour |
 
 ### ASN crawl
 
@@ -254,6 +261,8 @@ These exclusions affect caller attribution only. File scanning is unchanged.
 | `mysql_users` | MySQL user accounts and privileges |
 | `database_dumps` | Database exfiltration attempts |
 | `exfiltration_paste` | Connections to pastebin/code-sharing sites |
+
+`crontabs` raises `suspicious_crontab` (Critical) for known persistence markers, reverse shells, and commands that pipe a download or decoded base64 into a shell. It looks for the same text inside base64 values. A job that only downloads a file, or passes a download to a named script, raises nothing.
 
 `shell_startup` reads each account's bash and zsh startup files, such as `.bashrc`, `.profile` and `.zshrc`. It raises `shell_startup_backdoor` (Critical) for two things: the marker comment a known persistence installer leaves, and a line that decodes an embedded base64 command into a shell. The finding shows the decoded command for standalone loaders and asks for inspection when shell syntax makes the match uncertain. A startup file that is a symlink is not read. See [Shell startup files and crontabs](auto-response.md#shell-startup-files-and-crontabs) for the automatic response.
 

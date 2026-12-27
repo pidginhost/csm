@@ -984,3 +984,37 @@ func TestCheckUnnecessaryServices_SingleResultStable(t *testing.T) {
 		t.Errorf("unexpected result shape: %+v", results[0])
 	}
 }
+
+// A link to a directory above the protected files exposes all of them, so it
+// is as bad as a link to one of them.
+func TestScanForMaliciousSymlinks_ParentOfProtectedPath(t *testing.T) {
+	withAccountHomeRoots(t, "/home", "/var/www/vhosts")
+	for target, want := range map[string]int{
+		"/": 1, "/home": 1, "/home/": 1, "/etc": 1, "/root": 1, "/root/.ssh": 1,
+		"../../..": 1, "/home/bob": 1, "/var/www": 1, "/var/www/vhosts": 1,
+		"/proc/self/root": 1, "/proc/1/root/": 1, "/proc/self/root/etc/passwd": 1,
+		"/proc/thread-self/root/home/bob/x": 1, "/proc/self/task/12/root/home": 1,
+		"/proc/self/root/proc/self/root/root": 1,
+
+		"/home/alice": 0, "/proc/self/root/home/alice/data": 0, "/opt": 0,
+		"/etc/localtime": 0, "/rootfs": 0, "/homepage": 0, "/usr/share/javascript": 0,
+		"/proc/self/rootless": 0, "/proc/cpuinfo": 0,
+	} {
+		withMockOS(t, &mockOS{
+			readDir: func(string) ([]os.DirEntry, error) {
+				return []os.DirEntry{symlinkDirEntry{name: "x.txt"}}, nil
+			},
+			readlink: func(string) (string, error) { return target, nil },
+		})
+		var findings []alert.Finding
+		scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 3, &findings)
+		if len(findings) != want {
+			t.Errorf("target %q: %d findings, want %d: %+v", target, len(findings), want, findings)
+		}
+		for _, f := range findings {
+			if f.Check != "symlink_attack" || f.Severity != alert.Critical || f.TenantID != "alice" {
+				t.Errorf("target %q: finding = %+v", target, f)
+			}
+		}
+	}
+}

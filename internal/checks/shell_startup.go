@@ -178,7 +178,7 @@ func prepareLoaderCleanup(path, root string, cron bool, cfg *config.Config, find
 func cronMatchesOnlyLoaders(original, cleaned []byte, cfg *config.Config) bool {
 	for _, reason := range MatchCrontabPatternsDeep(string(original), cfg) {
 		switch reason {
-		case "defunct-kernel", "SEED PRNG", "base64 -d|bash", "base64 -d | bash", "base64 --decode|bash":
+		case "defunct-kernel", "SEED PRNG", "base64 -d|bash", "base64 -d | bash", "base64 --decode|bash", base64ShellPattern:
 		default:
 			return false
 		}

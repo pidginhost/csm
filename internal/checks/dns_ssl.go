@@ -133,7 +133,7 @@ func CheckDNSZoneChanges(ctx context.Context, _ *config.Config, store *state.Sto
 		})
 	}
 
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && (len(findings) == 0 || !previewScan(ctx, store)) {
 		for name, value := range updates {
 			store.SetRaw("_dns_zone:"+name, value)
 		}
@@ -782,7 +782,7 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 		}
 	}
 	raw, _ := json.Marshal(done)
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && (len(findings) == 0 || !previewScan(ctx, store)) {
 		store.SetRaw(key, string(raw))
 	}
 	return findings

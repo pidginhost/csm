@@ -31,16 +31,31 @@ func storedScriptsKey(site string) []byte {
 // in escaped markup and SVG scripts. Releases that could not read them left
 // an inventory without them.
 func (db *DB) StoredScriptsKnown(site string) bool {
+	return db.hasExternalScriptKey(storedScriptsKey(site))
+}
+
+// ExternalScriptsBaselined reports whether the site's first scan is complete,
+// so that a host without a record counts as new.
+func (db *DB) ExternalScriptsBaselined(site string) bool {
+	return db.hasExternalScriptKey(externalScriptBaselineKey(site))
+}
+
+// ExternalScriptSeen reports whether host is recorded for (site, option).
+func (db *DB) ExternalScriptSeen(site, option, host string) bool {
+	return db.hasExternalScriptKey(externalScriptKey(site, option, host))
+}
+
+func (db *DB) hasExternalScriptKey(key []byte) bool {
 	if db == nil || db.bolt == nil {
 		return false
 	}
-	known := false
+	found := false
 	_ = db.bolt.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(externalScriptsBucket))
-		known = b != nil && b.Get(storedScriptsKey(site)) != nil
+		found = b != nil && b.Get(key) != nil
 		return nil
 	})
-	return known
+	return found
 }
 
 // MarkExternalScriptSeen records host for (site, option) and reports whether

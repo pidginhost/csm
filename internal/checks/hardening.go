@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -198,13 +199,17 @@ func scanForMaliciousSymlinks(ctx context.Context, dir, user, homeDir string, ma
 		}
 		target = filepath.Clean(target)
 
+		// /proc/<pid>/root is another name for the filesystem root.
+		resolved := filepath.Join("/", procRootPrefix.ReplaceAllString(target, ""))
+
 		// Check if target is outside the user's home
-		if isSymlinkSafe(target, homeDir) {
+		if isSymlinkSafe(resolved, homeDir) {
 			continue
 		}
 
-		// Check if target points to another user's home
-		if _, targetUser, ok := accountRootOf(target); ok {
+		// Check if target points to another user's home. The joined name makes
+		// the home directory itself count as inside the account.
+		if _, targetUser, ok := accountRootOf(filepath.Join(resolved, "x")); ok {
 			if targetUser != user {
 				*findings = append(*findings, alert.Finding{
 					Severity: alert.Critical,
@@ -218,22 +223,36 @@ func scanForMaliciousSymlinks(ctx context.Context, dir, user, homeDir string, ma
 			}
 		}
 
-		// Check if target points to sensitive system files
-		sensitiveTargets := []string{"/etc/shadow", "/etc/passwd", "/root/"}
-		for _, sens := range sensitiveTargets {
-			if strings.HasPrefix(target, sens) {
-				*findings = append(*findings, alert.Finding{
-					Severity: alert.Critical,
-					Check:    "symlink_attack",
-					Message:  fmt.Sprintf("Symlink to sensitive system file: %s -> %s", fullPath, target),
-					Details:  fmt.Sprintf("User: %s", user),
-					FilePath: fullPath,
-					TenantID: user,
-				})
-				break
-			}
+		// Check if target points to sensitive system files, or to a directory
+		// that contains them or the accounts
+		if symlinkTargetSensitive(resolved) {
+			*findings = append(*findings, alert.Finding{
+				Severity: alert.Critical,
+				Check:    "symlink_attack",
+				Message:  fmt.Sprintf("Symlink to sensitive system file: %s -> %s", fullPath, target),
+				Details:  fmt.Sprintf("User: %s", user),
+				FilePath: fullPath,
+				TenantID: user,
+			})
 		}
 	}
+}
+
+var procRootPrefix = regexp.MustCompile(`^(?:/proc/(?:self|thread-self|[0-9]+)(?:/task/[0-9]+)?/root)+(?:/|$)`)
+
+func symlinkTargetSensitive(target string) bool {
+	for _, prefix := range []string{"/etc/shadow", "/etc/passwd", "/root/"} {
+		if strings.HasPrefix(target, prefix) {
+			return true
+		}
+	}
+	parent := strings.TrimSuffix(target, "/") + "/"
+	for _, path := range append([]string{"/etc", "/root"}, AccountHomeRoots()...) {
+		if strings.HasPrefix(filepath.Clean(path)+"/", parent) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSymlinkSafe(target, homeDir string) bool {

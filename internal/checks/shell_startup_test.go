@@ -247,6 +247,23 @@ func TestAutoCleanShellLoadersCrontabKeepsJobs(t *testing.T) {
 	}
 }
 
+// Every spelling of the pipe that marks a crontab must stay removable.
+func TestAutoCleanShellLoadersCrontabPipeSpellings(t *testing.T) {
+	blob := base64.StdEncoding.EncodeToString([]byte("/home/alice/.config/htop/defunct --quiet --daemon"))
+	for _, pipe := range []string{"|base64 -d|sh", " | base64 --decode | /bin/bash", " | base64 -d | bash"} {
+		spool := shellTestDir(t)
+		withShellCleanRoots(t, t.TempDir(), spool)
+		path := filepath.Join(spool, "alice")
+		job := "0 3 * * * /usr/bin/php /home/alice/report.php\n"
+		writeShellTestFile(t, path, "@hourly echo "+blob+pipe+"\n"+job, 0600)
+		findings := []alert.Finding{{Check: "suspicious_crontab", Severity: alert.Critical, FilePath: path}}
+		if got := AutoCleanShellLoaders(shellCleanConfig(t), findings); len(got) != 1 {
+			t.Errorf("%q: actions = %+v, want one", pipe, got)
+		}
+		assertResponseFile(t, path, []byte(job))
+	}
+}
+
 func TestAutoCleanShellLoadersLeavesOtherCrontabFindings(t *testing.T) {
 	spool := shellTestDir(t)
 	backup := withShellCleanRoots(t, t.TempDir(), spool)

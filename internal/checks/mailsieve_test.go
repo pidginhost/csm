@@ -440,6 +440,7 @@ func TestParseSieveDeepNestingTerminates(t *testing.T) {
 }
 
 func TestMailboxFromSievePath(t *testing.T) {
+	withAccountHomeRoots(t, "/home", "/home2", "/srv/accounts/home")
 	tests := []struct {
 		path string
 		mb   filterMailbox
@@ -447,6 +448,11 @@ func TestMailboxFromSievePath(t *testing.T) {
 		{"/home/u/mail/example.com/alice/sieve/roundcube.sieve", filterMailbox{localPart: "alice", domain: "example.com"}},
 		{"/home/u/mail/example.com/alice/.dovecot.sieve", filterMailbox{localPart: "alice", domain: "example.com"}},
 		{"/home/mail/mail/example.com/alice/sieve/roundcube.sieve", filterMailbox{localPart: "alice", domain: "example.com"}},
+		{"/home2/u/mail/example.com/alice/sieve/roundcube.sieve", filterMailbox{localPart: "alice", domain: "example.com"}},
+		{"/srv/accounts/home/u/mail/example.com/alice/.dovecot.sieve", filterMailbox{localPart: "alice", domain: "example.com"}},
+		{"/home/home/mail/example.com/alice/.dovecot.sieve", filterMailbox{localPart: "alice", domain: "example.com"}},
+		{"/home/u/public_html/home/u/mail/example.com/alice.sieve", filterMailbox{localPart: "*"}},
+		{"/usr/share/dovecot/sieve/global.sieve", filterMailbox{localPart: "*"}},
 	}
 	for _, tt := range tests {
 		if got := mailboxFromSievePath(tt.path); got != tt.mb {

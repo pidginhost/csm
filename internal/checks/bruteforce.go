@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +52,9 @@ const (
 	ftpFailThreshold = 10
 	webmailThreshold = 10
 	apiFailThreshold = 10
+
+	// cpanelFailWindow is how close together the failures above must be.
+	cpanelFailWindow = time.Hour
 
 	// One address posting this many comments or reviews within the window,
 	// across all sites, is flooding them.
@@ -775,14 +779,14 @@ func CheckWebmailLogins(ctx context.Context, cfg *config.Config, _ *state.Store)
 
 	records := tailCheckedRecords(ctx, "webmail_logins", "/usr/local/cpanel/logs/access_log", 300)
 
-	loginAttempts := make(map[string]int)
+	failedLogins := make(map[string][]scanRecord)
 	newest := make(map[string]scanRecord)
 	now := time.Now()
 
 	for _, rec := range records {
-		// Count login attempts per IP on the webmail ports.
+		// Count refused logins per IP on the webmail ports.
 		access, ok := ParseCpanelAccessRecord(rec.text)
-		if !ok || !access.WebmailLogin() {
+		if !ok || !access.WebmailLogin() || !access.MayHaveStatus("401", "403") {
 			continue
 		}
 		ip := access.IP
@@ -793,12 +797,15 @@ func CheckWebmailLogins(ctx context.Context, cfg *config.Config, _ *state.Store)
 		if access.Proxy {
 			key = "proxy:" + ip
 		}
-		loginAttempts[key]++
-		keepNewest(newest, key, scanned(rec, access.At), now)
+		failedLogins[key] = append(failedLogins[key], scanned(rec, access.At))
 	}
 
-	for key, count := range loginAttempts {
+	for key, failures := range failedLogins {
+		count, burst := busiestFailures(failures)
 		if count >= webmailThreshold {
+			for _, r := range burst {
+				keepNewest(newest, key, r, now)
+			}
 			ip, proxied := strings.CutPrefix(key, "proxy:")
 			sourceIP, source, details, dedup := ip, ip, "", ""
 			if proxied {
@@ -842,7 +849,7 @@ func CheckAPIAuthFailures(ctx context.Context, cfg *config.Config, _ *state.Stor
 		}
 	}
 
-	failedAPI := make(map[string]int)
+	failedAPI := make(map[string][]scanRecord)
 	newest := make(map[string]scanRecord)
 	now := time.Now()
 
@@ -863,12 +870,15 @@ func CheckAPIAuthFailures(ctx context.Context, cfg *config.Config, _ *state.Stor
 		if access.Proxy {
 			key = "proxy:" + ip
 		}
-		failedAPI[key]++
-		keepNewest(newest, key, scanned(rec, access.At), now)
+		failedAPI[key] = append(failedAPI[key], scanned(rec, access.At))
 	}
 
-	for key, count := range failedAPI {
+	for key, failures := range failedAPI {
+		count, burst := busiestFailures(failures)
 		if count >= apiFailThreshold {
+			for _, r := range burst {
+				keepNewest(newest, key, r, now)
+			}
 			ip, proxied := strings.CutPrefix(key, "proxy:")
 			sourceIP, source, dedup := ip, ip, ""
 			details := "Possible API token brute force or unauthorized API access"
@@ -892,6 +902,29 @@ func CheckAPIAuthFailures(ctx context.Context, cfg *config.Config, _ *state.Stor
 	}
 
 	return findings
+}
+
+// busiestFailures returns the latest run of failures within cpanelFailWindow
+// that no other run outnumbers, and its size. A failure without a log time
+// cannot be placed, so it counts towards every run.
+func busiestFailures(failures []scanRecord) (int, []scanRecord) {
+	slices.SortFunc(failures, func(a, b scanRecord) int { return a.at.Compare(b.at) })
+	undated := 0
+	for undated < len(failures) && failures[undated].at.IsZero() {
+		undated++
+	}
+	dated := failures[undated:]
+	var best []scanRecord
+	first := 0
+	for i, r := range dated {
+		for r.at.Sub(dated[first].at) > cpanelFailWindow {
+			first++
+		}
+		if run := dated[first : i+1]; len(run) >= len(best) {
+			best = run
+		}
+	}
+	return undated + len(best), best
 }
 
 // A service-subdomain address lacks peer provenance even when the scan

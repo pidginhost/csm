@@ -28,7 +28,7 @@ Both the packaged service unit and the installer-generated one give CSM a lower 
 | `php_content` | Suspicious PHP functions (exec, eval, system, passthru), including names a script hides. See [Hidden function names](#hidden-function-names). |
 | `group_writable_php` | World/group-writable PHP files (privilege escalation) |
 | `js_keylogger_dataflow` | JavaScript keystroke exfiltration found by AST data-flow analysis. See [JavaScript keylogger analysis](#javascript-keylogger-analysis). |
-| `symlink_attacks` | Symlink-based privilege escalation attempts |
+| `symlink_attacks` | Links in a site folder to another account, to protected system files, or to a directory that contains them, such as `/` or `/home` |
 | `exposed_files` | Web-downloadable sensitive files under document roots. See [Exposed files](#exposed-files). |
 
 ### Scans that run on every deep cycle
@@ -989,6 +989,7 @@ A "Continue with Google" button can load Google's sign-in library or open its OA
 
 - Scanning covers any authenticated SMTP client, including logins Exim records without a mailbox, and local processes.
 - Messages are found in both flat and split Exim spool layouts.
+- A sender name counts as brand impersonation only when it names the brand. An ordinary word that contains the same letters does not count.
 - Oversized headers are checked from a bounded prefix, even if the entire value is on one line. Long padding lines do not discard readable evidence or stop body checks.
 - Quarantine and re-check act only on the message ID the finding names. The envelope sender is shown in the finding details and mailbox field.
 

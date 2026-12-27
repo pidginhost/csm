@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,5 +199,32 @@ func TestCpanelMultiIPLoginDoesNotAttributeSystemUser(t *testing.T) {
 	got := ownersByCheck(CheckCpanelLogins(context.Background(), &config.Config{}, nil), "cpanel_multi_ip_login")
 	if len(got) != 2 || got["alice"] != 1 || got[""] != 2 {
 		t.Fatalf("owners = %v, want alice and two unattributed rows", got)
+	}
+}
+
+// The address list is part of the finding's identity: another order would
+// read as a new finding on every scan.
+func TestCpanelMultiIPLoginKeepsItsIdentity(t *testing.T) {
+	var lines strings.Builder
+	stamp := time.Now().Format("2006-01-02 15:04:05 -0700")
+	for i := range 8 {
+		ip := fmt.Sprintf("203.0.113.%d", 19-i)
+		lines.WriteString("[" + stamp + "] info [cpaneld] " + ip + " NEW alice:fixture address=" + ip + ",app=cpaneld,method=handle_form_login\n")
+	}
+	withMockOS(t, &mockOS{open: openTempLog(t, lines.String())})
+	key := ""
+	for range 10 {
+		for _, f := range CheckCpanelLogins(context.Background(), &config.Config{}, nil) {
+			if f.Check != "cpanel_multi_ip_login" {
+				continue
+			}
+			if key != "" && f.Key() != key {
+				t.Fatalf("key %q, then %q for the same logins", key, f.Key())
+			}
+			key = f.Key()
+		}
+	}
+	if key == "" {
+		t.Fatal("no multi-IP finding")
 	}
 }

@@ -113,9 +113,11 @@ type domlogStats struct {
 	wpLogin  map[string]int
 	xmlrpc   map[string]int
 	userEnum map[string]int
-	httpReqs map[string]int
-	uaCat    map[string]map[uaKind]int
-	samples  map[string]httpSample
+	// userEnumIDs holds, per address, the users it looked up by site and id.
+	userEnumIDs map[string]map[string]struct{}
+	httpReqs    map[string]int
+	uaCat       map[string]map[uaKind]int
+	samples     map[string]httpSample
 	// commentPosts counts in-window WordPress comment and review posts per IP.
 	commentPosts  map[string]int
 	commentSites  map[string]map[string]struct{}
@@ -377,7 +379,10 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 		userEnumHit = true
 	} else if !answered && strings.Contains(rec.URI, "/wp-json/wp/v2/users") &&
 		!strings.Contains(rec.URI, "/users/me") {
-		s.userEnum[ip]++
+		if !s.repeatsUserLookup(ip, rec) {
+			s.userEnum[ip]++
+		}
+		// A repeat still dates the lookups that count.
 		userEnumHit = true
 	}
 	if userEnumHit {
@@ -419,6 +424,32 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
 		s.observeASNCrawl(ip, rec, cfg, r, direct)
 	}
+}
+
+// repeatsUserLookup reports whether ip already asked the site for this one
+// user. Editors ask for the author of a post again and again.
+func (s *domlogStats) repeatsUserLookup(ip string, rec accessLogRecord) bool {
+	_, rest, _ := strings.Cut(rec.URI, "/wp-json/wp/v2/users/")
+	id := rest[:len(rest)-len(strings.TrimLeft(rest, "0123456789"))]
+	if id == "" {
+		return false
+	}
+	key := rec.Domain + "\x00" + id
+	seen := s.userEnumIDs[ip]
+	if _, ok := seen[key]; ok {
+		return true
+	}
+	if seen == nil {
+		seen = make(map[string]struct{})
+		if s.userEnumIDs == nil {
+			s.userEnumIDs = make(map[string]map[string]struct{})
+		}
+		s.userEnumIDs[ip] = seen
+	}
+	if len(seen) < httpScannerMaxTrackedPaths {
+		seen[key] = struct{}{}
+	}
+	return false
 }
 
 func requestUAKind(rec accessLogRecord, ip string, bot botClassifier) uaKind {

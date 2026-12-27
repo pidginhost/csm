@@ -82,7 +82,7 @@ POST /api/v1/email/quarantine/   Release or delete quarantined email
 
 ## Email password audit
 
-The deep scan checks mailbox passwords against account-derived candidates and the bundled weak-password list.
+The deep scan checks mailbox passwords against account-derived candidates and the bundled weak-password list. It covers every account home location, and a finding names the account and the mailbox. A weak password stays reported until it is changed, and an unchanged one is not verified again. A password found strong is verified again once a year, because the passwords CSM tries include recent years. `csm baseline` accepts the passwords in use at that moment.
 
 Verification runs inside CSM. Passwords and stored hashes are never passed to subprocesses or included in findings. Confirmed matches can still use the HIBP range API for breach counts, sending only a SHA1 prefix.
 

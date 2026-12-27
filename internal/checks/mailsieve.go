@@ -2,6 +2,7 @@ package checks
 
 import (
 	"net/mail"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -814,12 +815,12 @@ func sieveAddressTestMatchesAll(test []sieveToken) bool {
 }
 
 // mailboxFromSievePath derives the mailbox from a sieve script path of the form
-// /home/<user>/mail/<domain>/<localpart>/... .
+// <root>/<user>/mail/<domain>/<localpart>/... .
 func mailboxFromSievePath(path string) filterMailbox {
-	parts := strings.Split(path, "/")
-	for i := 0; i+4 < len(parts); i++ {
-		if parts[i] == "home" && parts[i+1] != "" && parts[i+2] == "mail" && parts[i+3] != "" && parts[i+4] != "" {
-			return filterMailbox{localPart: parts[i+4], domain: parts[i+3]}
+	if root, account, ok := accountRootOf(path); ok {
+		rest, found := strings.CutPrefix(filepath.Clean(path), filepath.Join(root, account, "mail")+"/")
+		if parts := strings.Split(rest, "/"); found && len(parts) > 1 {
+			return filterMailbox{localPart: parts[1], domain: parts[0]}
 		}
 	}
 	return filterMailbox{localPart: "*", domain: ""}

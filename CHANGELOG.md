@@ -33,6 +33,16 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now splits `.htaccess` rewrite rules into arguments as Apache does, so more redirects to spam domains are reported.
 - CSM now reports every kind of `.htaccess` redirect to a spam domain. Redirects between an account's own domains stay quiet.
 - CSM now reports injected tracking headers in `.htaccess` whichever way the header is added.
+- CSM now raises a critical alert when ModSecurity is switched off for the whole server.
+- CSM now also sees ModSecurity switched off in an included Apache or Nginx file on servers without cPanel.
+- CSM now reports site links that expose the whole server or all accounts through a parent directory.
+- Changes that a manual `csm check` shows, such as new kernel modules, SSH keys, logins or API tokens, are still alerted by the next scheduled scan.
+- New mail forwarders, mail filters and external WordPress scripts that a manual `csm check-deep` shows are still alerted by the next scheduled scan.
+- Scheduled checks for command servers, backdoor ports and unknown DNS servers now also cover IPv6 connections.
+- Crontabs that pipe a download or decoded text into a shell are now reported, and encoded commands are found in more forms.
+- Mail filter findings now name the mailbox on servers with several account home locations, so campaigns across mailboxes are recognised.
+- Email passwords that contain a year are now checked again each year, so one that has become easy to guess is reported.
+- Weak email passwords now stay reported until they are changed, instead of disappearing after the next audit.
 
 ### Fixed
 
@@ -48,6 +58,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - After a crash or a full disk cuts an action log entry short, the next action stays readable in `csm actions`.
 - `csm db-clean --revoke-user` now counts every open session of the user, not only the first.
 - Cleaning an `.htaccess` file no longer leaves rewrite conditions or partial directives behind, which could break permalinks or the whole site.
+- Successful webmail logins no longer count as brute force, and failed webmail and cPanel API logins count only when close together.
+- Ordinary client connections that happen to use a listed backdoor port number no longer raise backdoor alerts.
+- Editors who repeatedly open posts by the same authors no longer raise WordPress user enumeration alerts.
+- Logins to one cPanel account from many addresses no longer raise a new alert on every scan.
+- Weak email password findings now name the right account and mailbox on servers with nested account home locations.
+- A manual `csm check` no longer delays the next scheduled run of checks that run at intervals, such as the mail password audit.
+- Outbound mail from senders such as a purchase department is no longer reported as impersonating a bank.
 
 ## [4.24.0] - 2026-12-26
 
