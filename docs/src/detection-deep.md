@@ -180,13 +180,36 @@ CSM limits the work it repeats for calls nested in each other. A file built to e
 
 `js_keylogger_dataflow` finds JavaScript that sends keystrokes away. It uses AST data-flow analysis: it follows a key-event value until it reaches a fetch, sendBeacon, XHR, WebSocket, or resource `.src` sink. For fetch and XHR that is the address, the body or a header. That includes flows laundered through variables, which regex rules cannot express.
 
+A key stays followed through string methods such as `toUpperCase` or `replace`, through array methods and the callbacks they run, and through an array that JavaScript turns into text. It also stays followed inside `FormData`, `URLSearchParams`, `URL`, `Blob`, `Headers` and `Request` objects, and in fetch options kept in a variable.
+
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 
 A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property or global variable, or a React key prop. Method and property names are read in dot form and as a string in brackets. A template string without substitutions counts as a string.
 
-The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. A function that nothing calls or registers is not analyzed.
+The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. Functions also run when they are:
 
-A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. `window.name` and the global variable `name` count as the same value. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict. Within the same function, it follows a thrown value into the corresponding `catch` binding.
+- started with `call`, `apply` or `bind`
+- passed to jQuery, to `then` or to another call
+- constructors or methods of an object
+- the `handleEvent` method of a listener object
+
+A function that nothing calls or registers is not analyzed.
+
+A variable can be assigned any number of functions; the analyzer follows a key into each of them. When an expression can be functions from several such variables, it follows keys and key handlers but not everything else given to them. If a key then goes somewhere unknown, the file counts as not completed.
+
+A script can pick a function or a queue entry by a name, such as the event type, also when the function is a method of a class. Before it reports a leak, the analyzer checks that the names it can read let the key through. When they do not, or when a shortcut map picks the function by the pressed key, the file counts as not completed instead of as a keylogger.
+
+In large scripts the analyzer limits repeated work on code that no key has reached. The limit is lifted when a key is stored or goes somewhere unknown, and raised when a key handler is unknown. When the whole analysis needs too much work, the file counts as not completed. Calls nested more than three deep are analyzed without their arguments.
+
+A key is followed through any number of helper functions that a handler calls one after another.
+
+A string that `setTimeout` or `setInterval` runs is read as code, including values joined with it. A string joined outside of quotes, or one that contains quotes itself, can change what the code does and counts as text that cannot be read. When a timer runs text that the analyzer cannot read, such as text decoded, converted or cut up while the page runs, and it finds no leak, the file counts as not completed.
+
+The analyzer recognises `document`, `window`, `fetch`, `FormData`, `encodeURIComponent` and similar built-ins, and the key event under another name, for example as a parameter of a wrapper function or in `var v = e || window.event`.
+
+A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. `window.name` and the global variable `name` count as the same value. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict. It follows a thrown value into the matching `catch`, also out of a called function or through a rejected promise. A value that a `try` block reads and then overwrites still reaches the `catch` and `finally` blocks, because an exception can come in between.
+
+Code after a call to an `async` function sees what that function wrote before its first `await`. What the function returns or throws later, and what a `then`, `catch` or `finally` callback hands on, is followed to the code that receives it.
 
 It runs inside the scheduled deep scan, on the same file snapshots as the YARA pass. It is independent of the YARA backend and has its own rolling cursor.
 
@@ -207,7 +230,7 @@ Classification uses content, not file extensions.
 
 PHP analysis and content rules do not provide equivalent JavaScript data-flow coverage for embedded JavaScript.
 
-A file the analyzer could not complete (oversize, parse failure, too much code to follow) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
+A file the analyzer could not complete (oversize, parse failure, too much code to follow, a timer that runs unreadable text, a leak that depends on a name) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
 
 ### Exposed files
 

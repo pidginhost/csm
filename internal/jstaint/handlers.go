@@ -2,16 +2,6 @@ package jstaint
 
 import "github.com/tdewolff/parse/v2/js"
 
-// funcInfo is a normalized view of a function expression, declaration, or arrow
-// function. The two AST shapes (FuncDecl and ArrowFunc) share nothing but these
-// fields for the analyzer's purposes.
-type funcInfo struct {
-	params    js.Params
-	body      *js.BlockStmt
-	generator bool
-	async     bool
-}
-
 // handlerSite is one discovered keyboard-event handler registration. eventVar is
 // the canonical identity of the handler's first parameter, or nil when that
 // parameter is not a plain identifier (a destructured or absent parameter).
@@ -25,7 +15,7 @@ type handlerSite struct {
 // When a handler identifier resolves to more than one function value, each is
 // returned so their analyses can be unioned.
 func discoverHandlers(ast *js.AST) []handlerSite {
-	funcs := collectFuncValues(ast)
+	funcs := collectFunctions(ast)
 	var sites []handlerSite
 	seen := map[*funcInfo]bool{}
 	v := &handlerVisitor{funcs: funcs, add: func(fn *funcInfo) {
@@ -33,14 +23,14 @@ func discoverHandlers(ast *js.AST) []handlerSite {
 			return
 		}
 		seen[fn] = true
-		sites = append(sites, handlerSite{fn: fn, eventVar: firstParamVar(fn.params)})
+		sites = append(sites, handlerSite{fn: fn, eventVar: paramVar(fn.params, 0)})
 	}}
 	js.Walk(v, ast)
 	return sites
 }
 
 type handlerVisitor struct {
-	funcs map[*js.Var][]*funcInfo
+	funcs *funcTable
 	add   func(*funcInfo)
 }
 
@@ -70,7 +60,7 @@ func (v *handlerVisitor) Enter(n js.INode) js.IVisitor {
 // emit resolves expr to zero or more concrete functions and records a handler
 // site for each. A generator is never a handler.
 func (v *handlerVisitor) emit(expr js.IExpr) {
-	for _, fn := range resolveFuncValues(expr, v.funcs) {
+	for _, fn := range v.funcs.resolve(expr) {
 		if !fn.generator {
 			v.add(fn)
 		}
@@ -169,109 +159,15 @@ func isGlobalRef(v *js.Var, name string) bool {
 	return ok && n == name
 }
 
-func firstParamVar(params js.Params) *js.Var {
-	if len(params.List) == 0 {
+// paramVar returns the parameter at index when it is a plain name.
+func paramVar(params js.Params, index int) *js.Var {
+	if index >= len(params.List) {
 		return nil
 	}
-	if v, ok := params.List[0].Binding.(*js.Var); ok {
+	if v, ok := params.List[index].Binding.(*js.Var); ok {
 		return canonicalVar(v)
 	}
 	return nil
-}
-
-// resolveFuncValues returns the concrete functions expr can denote: a direct,
-// possibly parenthesized function or arrow literal, or a same-file identifier
-// whose collected values are functions.
-func resolveFuncValues(expr js.IExpr, funcs map[*js.Var][]*funcInfo) []*funcInfo {
-	expr = ungroupExpr(expr)
-	if fn := literalFuncValue(expr); fn != nil {
-		return []*funcInfo{fn}
-	}
-	switch e := expr.(type) {
-	case *js.Var:
-		return funcs[canonicalVar(e)]
-	default:
-		return nil
-	}
-}
-
-// collectFuncValues maps each canonical variable to the function values assigned
-// to it anywhere in the file: named declarations, declaration initializers, and
-// plain assignments. Multiple values accumulate so a later union covers every
-// possibility.
-func collectFuncValues(ast *js.AST) map[*js.Var][]*funcInfo {
-	c := &funcValueCollector{funcs: map[*js.Var][]*funcInfo{}}
-	js.Walk(c, ast)
-	return c.funcs
-}
-
-type funcValueCollector struct {
-	funcs map[*js.Var][]*funcInfo
-}
-
-func (c *funcValueCollector) Exit(js.INode) {}
-
-func (c *funcValueCollector) Enter(n js.INode) js.IVisitor {
-	if walkComputedClassName(c, n) {
-		return c
-	}
-	switch e := n.(type) {
-	case *js.FuncDecl:
-		if e.Name != nil {
-			c.bind(e.Name, newFuncInfo(e.Params, &e.Body, e.Generator, e.Async))
-		}
-	case *js.VarDecl:
-		for i := range e.List {
-			be := e.List[i]
-			target, ok := be.Binding.(*js.Var)
-			if !ok || be.Default == nil {
-				continue
-			}
-			for _, fn := range literalFuncValues(be.Default) {
-				c.bind(target, fn)
-			}
-		}
-	case *js.BinaryExpr:
-		if e.Op != js.EqToken {
-			return c
-		}
-		if target, ok := e.X.(*js.Var); ok {
-			for _, fn := range literalFuncValues(e.Y) {
-				c.bind(target, fn)
-			}
-		}
-	}
-	return c
-}
-
-func (c *funcValueCollector) bind(v *js.Var, fn *funcInfo) {
-	key := canonicalVar(v)
-	c.funcs[key] = append(c.funcs[key], fn)
-}
-
-// literalFuncValues returns a function value only for a direct, possibly
-// parenthesized function or arrow literal. It does not chase identifier aliases,
-// so binding collection cannot recurse without bound.
-func literalFuncValues(expr js.IExpr) []*funcInfo {
-	if fn := literalFuncValue(ungroupExpr(expr)); fn != nil {
-		return []*funcInfo{fn}
-	}
-	return nil
-}
-
-func literalFuncValue(expr js.IExpr) *funcInfo {
-	switch e := expr.(type) {
-	case *js.FuncDecl:
-		return newFuncInfo(e.Params, &e.Body, e.Generator, e.Async)
-	case *js.ArrowFunc:
-		return newFuncInfo(e.Params, &e.Body, false, e.Async)
-	default:
-	}
-	return nil
-}
-
-func newFuncInfo(params js.Params, body *js.BlockStmt, generator, async bool) *funcInfo {
-	return &funcInfo{params: params, body: body, generator: generator, async: async}
 }
 
 // collectFunctionLocals records bindings owned by one invocation. They must not

@@ -156,6 +156,8 @@ func TestVerifyJSKeyloggerCoverageGapStatusesNotChecked(t *testing.T) {
 		jstaint.StatusResourceLimit,
 		jstaint.StatusCanceled,
 		jstaint.StatusPanic,
+		jstaint.StatusUnreadableCode,
+		jstaint.StatusUnclear,
 	} {
 		t.Run(status.String(), func(t *testing.T) {
 			prev := jsTaintAnalyze

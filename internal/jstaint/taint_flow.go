@@ -9,8 +9,8 @@ import (
 // srcValue is the abstract value of a keyboard-source read: scalar taint tagged
 // with the source occurrence and an empty laundering chain.
 func (a *analysis) srcValue(id int) value {
-	depth := uint8(a.callDepth) // #nosec G115 -- callDepth is 0 or 1 under the depth-1 interprocedural cap
-	return value{scalar: taintSet{{source: id, callDepth: depth}: taintChain{}}}
+	a.keyRead = true
+	return value{scalar: taintSet{id: taintChain{}}}
 }
 
 // analyzeBlock threads the state through a statement list in source order.
@@ -35,6 +35,7 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 	a.budget.work++
 	labels := a.stmtLabels
 	a.stmtLabels = nil
+	risks := a.risks
 	switch s := stmt.(type) {
 	case *js.VarDecl:
 		for i := range s.List {
@@ -42,18 +43,26 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		}
 	case *js.ClassDecl:
 		a.evalClass(s, st)
+	case *js.ExportStmt:
+		switch decl := s.Decl.(type) {
+		case *js.VarDecl:
+			st = a.analyzeStmt(decl, st)
+		case *js.FuncDecl:
+		default:
+			a.evalExpr(decl, st)
+		}
 	case *js.ExprStmt:
 		a.analyzeExprStmt(s.Value, st)
 	case *js.BlockStmt:
 		st = a.analyzeBlock(s, st)
 	case *js.IfStmt:
 		a.evalExpr(s.Cond, st)
-		thenSt := a.analyzeStmt(s.Body, st.clone())
-		var elseSt *state
+		thenSt, elseSt := st.clone(), st.clone()
+		a.narrow(s.Cond, true, thenSt)
+		a.narrow(s.Cond, false, elseSt)
+		thenSt = a.analyzeStmt(s.Body, thenSt)
 		if s.Else != nil {
-			elseSt = a.analyzeStmt(s.Else, st.clone())
-		} else {
-			elseSt = st.clone()
+			elseSt = a.analyzeStmt(s.Else, elseSt)
 		}
 		st = mergeState(thenSt, elseSt)
 	case *js.ForStmt:
@@ -65,9 +74,18 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		st = a.analyzeDoLoop(s.Body, s.Cond, labels, st)
 	case *js.ForInStmt:
 		a.evalExpr(s.Value, st)
-		st = a.analyzeIterationLoop(s.Body, s.Init, value{}, false, labels, st)
+		// The names of properties are text.
+		name := value{}
+		if a.timers.bare {
+			name.host = hostText
+		}
+		st = a.analyzeIterationLoop(s.Body, s.Init, name, false, labels, st)
 	case *js.ForOfStmt:
 		iter := a.evalExpr(s.Value, st)
+		a.risks++
+		if s.Await && !a.suspend(st) {
+			break
+		}
 		st = a.analyzeIterationLoop(s.Body, s.Init, iter, true, labels, st)
 	case *js.SwitchStmt:
 		st = a.analyzeSwitch(s, st)
@@ -84,12 +102,21 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		a.jump(st, js.ThrowToken, "", thrown)
 	case *js.WithStmt:
 		a.evalExpr(s.Cond, st)
+		a.risks++
 		bodySt := a.analyzeStmt(s.Body, st.clone())
 		st = mergeState(st, bodySt)
 	case *js.LabelledStmt:
 		st = a.analyzeLabelled(s, labels, st)
 	case *js.BranchStmt:
 		a.jump(st, s.Type, string(s.Label), value{})
+	}
+	switch stmt.(type) {
+	case *js.VarDecl, *js.ExportStmt, *js.ExprStmt, *js.BlockStmt:
+	default:
+		if a.risks != risks {
+			// A write on one path does not come after what another path ran.
+			a.risks++
+		}
 	}
 	return st
 }
@@ -115,10 +142,12 @@ func (a *analysis) analyzeInit(init js.IExpr, st *state) {
 func (a *analysis) analyzeBinding(be *js.BindingElement, st *state, clearAbsent bool) {
 	v, ok := be.Binding.(*js.Var)
 	if !ok {
+		var rhs value
 		if be.Default != nil {
-			a.evalExpr(be.Default, st)
+			rhs = a.evalExpr(be.Default, st)
 		}
-		a.evalBindingPattern(be.Binding, st)
+		a.risks++
+		a.bindParamPattern(be.Binding, rhs, st)
 		return
 	}
 	cv := canonicalVar(v)
@@ -135,9 +164,18 @@ func (a *analysis) analyzeBinding(be *js.BindingElement, st *state, clearAbsent 
 // bindVar performs a strong update binding a variable to a value, appending the
 // variable name to the laundering chain and preserving aliased allocations.
 func (a *analysis) bindVar(st *state, cv *js.Var, rhs value) {
-	nt := value{
-		scalar: appendVia(rhs.scalar, string(cv.Name())),
-		allocs: rhs.allocs, allocOnly: rhs.allocOnly, scheme: rhs.scheme,
+	nt := rhs
+	nt.scalar = appendVia(rhs.scalar, string(cv.Name()))
+	if len(nt.fns) != 0 && containsFuncs(a.funcs.vars[cv], nt.fns) {
+		// varValue adds these.
+		nt.fns = nil
+	}
+	if len(a.broken) != 0 {
+		var old value
+		if v, ok := st.env.get(st.vars.id(cv)); ok {
+			old = *v
+		}
+		a.beforeWrite(st, place{cv: cv}, old, nt)
 	}
 	if !storable(nt) {
 		st.delEnv(cv)
@@ -148,15 +186,17 @@ func (a *analysis) bindVar(st *state, cv *js.Var, rhs value) {
 }
 
 // storable reports whether a value carries information worth keeping in the
-// environment: taint, an allocation identity, or a definite URL scheme.
+// environment: taint, an allocation identity, a definite URL scheme, a function
+// or a browser object.
 func storable(v value) bool {
-	return len(v.scalar) != 0 || len(v.allocs) != 0 || v.scheme.set
+	return len(v.scalar) != 0 || len(v.allocs) != 0 || v.scheme.set || v.known != (nameState{}) || len(v.fns) != 0 || v.host != 0
 }
 
 func (a *analysis) analyzeExprStmt(expr js.IExpr, st *state) {
 	expr = ungroupExpr(expr)
 	if be, ok := expr.(*js.BinaryExpr); ok && isAssignOp(be.Op) {
 		a.handleAssign(be, st)
+		a.noteRisk(expr)
 		return
 	}
 	a.evalExpr(expr, st)
@@ -167,13 +207,24 @@ func (a *analysis) analyzeExprStmt(expr js.IExpr, st *state) {
 // combines it. A logical assignment writes only when its short-circuit condition
 // allows, so the write and its right side are may-state.
 func (a *analysis) handleAssign(be *js.BinaryExpr, st *state) value {
+	v := a.assign(be, st)
+	if name, ok := assignedPropName(be.X); ok && isEventProp(name) {
+		if _, literal := ungroupExpr(be.Y).(*js.LiteralExpr); !literal {
+			a.registerListener(value{fns: v.fns}, isDOMHandlerProp(name), st)
+		}
+	}
+	return v
+}
+
+func (a *analysis) assign(be *js.BinaryExpr, st *state) value {
 	target := ungroupExpr(be.X)
 	if isLogicalAssignOp(be.Op) {
 		return a.handleLogicalAssign(be, target, st)
 	}
 	if cv := a.namedVar(target, st); cv != nil {
-		old := st.env[cv]
+		previous := a.holdFor(st, st.getEnv(cv), be.Y)
 		rhs := a.evalExpr(be.Y, st)
+		old := st.release(previous)
 		return a.assignVar(st, cv, old, rhs, be.Op)
 	}
 	switch target.(type) {
@@ -187,16 +238,21 @@ func (a *analysis) handleAssign(be *js.BinaryExpr, st *state) value {
 
 func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenType) value {
 	name := string(cv.Name())
-	var nt value
+	unread := a.joinedMarks(st, old, rhs)
+	if op != js.EqToken {
+		old, rhs = a.asText(st, old), a.asText(st, rhs)
+	}
 	if op == js.EqToken {
-		nt = value{scalar: appendVia(rhs.scalar, name), allocs: rhs.allocs, allocOnly: rhs.allocOnly, scheme: rhs.scheme}
-	} else {
-		// A compound assignment coerces to a string or number, so the result is a
-		// scalar and carries no allocation identity.
-		nt = value{scalar: appendVia(mergeTaint(old.scalar, rhs.scalar), name)}
-		if op == js.AddEqToken {
-			nt.scheme = old.scheme
-		}
+		a.bindVar(st, cv, rhs)
+		rhs.scalar = appendVia(rhs.scalar, name)
+		return rhs
+	}
+	// A compound assignment coerces to a string or number, so the result is a
+	// scalar and carries no allocation identity.
+	nt := value{scalar: appendVia(mergeTaint(old.scalar, rhs.scalar), name)}
+	if op == js.AddEqToken {
+		nt.scheme, nt.known = old.scheme, joinKnown(old.known, rhs.known)
+		nt.host = unread
 	}
 	if !storable(nt) {
 		st.delEnv(cv)
@@ -209,21 +265,21 @@ func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenT
 
 func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) value {
 	recv, key := a.evalMemberTarget(target, st)
-	st.setCapture(be, recv)
 	var old value
 	if be.Op != js.EqToken {
 		// Compound assignment captures the current property value before the RHS
 		// runs. The RHS may overwrite the same field.
 		old = a.readField(st, recv, key)
 	}
+	object, previous := a.holdFor(st, recv, be.Y), a.holdFor(st, old, be.Y)
 	rhs := a.evalExpr(be.Y, st)
-	recv = st.captures[be]
-	st.delCapture(be)
+	recv, old = st.release(object), st.release(previous)
 	writeVal := rhs
 	if be.Op != js.EqToken {
-		writeVal = value{scalar: mergeTaint(old.scalar, rhs.scalar)}
+		writeVal = value{scalar: mergeTaint(a.text(st, old), a.text(st, rhs))}
 		if be.Op == js.AddEqToken {
-			writeVal.scheme = old.scheme
+			writeVal.scheme, writeVal.known = old.scheme, joinKnown(old.known, rhs.known)
+			writeVal.host = a.joinedMarks(st, old, rhs)
 		}
 	}
 	a.resourceSrcSink(recv, key, writeVal, be, st)
@@ -238,23 +294,20 @@ func (a *analysis) handleLogicalAssign(be *js.BinaryExpr, target js.IExpr, st *s
 		skipped := st.clone()
 		taken := st.clone()
 		rhs := a.evalExpr(be.Y, taken)
-		a.assignVar(taken, cv, taken.env[cv], rhs, js.EqToken)
+		a.assignVar(taken, cv, taken.getEnv(cv), rhs, js.EqToken)
 		st.replaceWith(mergeState(skipped, taken))
-		return st.env[cv]
+		return st.getEnv(cv)
 	}
 	recv, key := a.evalMemberTarget(target, st)
-	st.setCapture(be, recv)
+	object := a.holdFor(st, recv, be.Y)
 	skipped := st.clone()
 	taken := st.clone()
 	rhs := a.evalExpr(be.Y, taken)
-	takenRecv := taken.captures[be]
-	resultRecv := mergeValue(skipped.captures[be], takenRecv)
-	taken.delCapture(be)
-	skipped.delCapture(be)
+	takenRecv := taken.now(object)
 	a.resourceSrcSink(takenRecv, key, rhs, be, taken)
 	a.writeField(taken, takenRecv, key, rhs)
 	st.replaceWith(mergeState(skipped, taken))
-	return a.readField(st, resultRecv, key)
+	return a.readField(st, st.release(object), key)
 }
 
 // evalMemberTarget evaluates the receiver and key of a member assignment target
@@ -263,14 +316,17 @@ func (a *analysis) evalMemberTarget(target js.IExpr, st *state) (value, fieldKey
 	switch t := ungroupExpr(target).(type) {
 	case *js.DotExpr:
 		recv := a.evalExpr(t.X, st)
-		return recv, fieldKeyOf(ungroupExpr(t.Y))
+		return a.writableFuncObjects(st, recv), fieldKeyOf(ungroupExpr(t.Y))
 	case *js.IndexExpr:
 		recv := a.evalExpr(t.X, st)
-		st.setCapture(t, recv)
-		a.evalExpr(t.Y, st)
-		recv = st.captures[t]
-		st.delCapture(t)
-		return recv, fieldKeyOf(ungroupExpr(t.Y))
+		object := a.holdFor(st, recv, t.Y)
+		key := a.evalExpr(t.Y, st)
+		recv = st.release(object)
+		keys := propertyKeys(t.Y, key)
+		if len(keys) != 1 {
+			keys[0] = fieldKey{kind: fieldWild}
+		}
+		return a.writableFuncObjects(st, recv), keys[0]
 	}
 	return value{}, fieldKey{}
 }
@@ -285,11 +341,12 @@ func (a *analysis) analyzeLoop(body js.IStmt, cond, post js.IExpr, labels []stri
 		if !a.alive() {
 			return cur
 		}
+		tested := cur.clone()
 		if cond != nil {
-			a.evalExpr(cond, cur)
+			a.evalExpr(cond, tested)
 		}
 		var bodyOut *state
-		bodyOut, broken = a.analyzeLoopBody(body, labels, cur.clone(), broken)
+		bodyOut, broken = a.analyzeLoopBody(body, labels, tested.clone(), broken)
 		if post != nil {
 			a.evalExpr(post, bodyOut)
 		}
@@ -299,7 +356,7 @@ func (a *analysis) analyzeLoop(body js.IStmt, cond, post js.IExpr, labels []stri
 			if cond == nil {
 				return broken
 			}
-			return mergeState(merged, broken)
+			return mergeState(tested, broken)
 		}
 		cur = merged
 	}
@@ -348,22 +405,25 @@ func (a *analysis) analyzeIterationLoop(
 	a.loopDepth++
 	defer func() { a.loopDepth-- }()
 	broken := a.deadState()
+	list := st.hold(iter)
 	cur := st.clone()
 	for {
 		if !a.alive() {
 			return cur
 		}
 		bodyIn := cur.clone()
-		elem := value{}
+		elem := bodyIn.now(list)
 		if forOf {
-			elem = a.iterationElement(bodyIn, iter)
+			elem = a.iterationElement(bodyIn, elem)
 		}
 		a.applyIterationBinding(init, elem, bodyIn)
 		var bodyOut *state
 		bodyOut, broken = a.analyzeLoopBody(body, labels, bodyIn, broken)
 		merged := mergeState(cur, bodyOut)
 		if stateEqual(merged, cur) || !a.fact() {
-			return mergeState(merged, broken)
+			out := mergeState(merged, broken)
+			out.release(list)
+			return out
 		}
 		cur = merged
 	}
@@ -390,7 +450,9 @@ func (a *analysis) applyIterationBinding(init js.IExpr, elem value, st *state) {
 	target := ungroupExpr(init)
 	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
+		h := st.hold(elem)
 		recv, key := a.evalMemberTarget(target, st)
+		elem = st.release(h)
 		a.resourceSrcSink(recv, key, elem, target, st)
 		a.writeField(st, recv, key, elem)
 	default:
@@ -403,7 +465,7 @@ func (a *analysis) assignIterationVar(binding js.IBinding, elem value, st *state
 		a.bindVar(st, canonicalVar(v), elem)
 		return
 	}
-	a.evalBindingPattern(binding, st)
+	a.bindParamPattern(binding, elem, st)
 }
 
 // evalBindingPattern evaluates computed property names and nested defaults. This
@@ -476,10 +538,14 @@ func (a *analysis) analyzeSwitch(s *js.SwitchStmt, st *state) *state {
 
 // analyzeTry models that an exception can occur anywhere in the body, so the
 // catch clause sees the pre-body state merged with taint the body may have set,
+// also when the body overwrites it later,
 // and the finally clause applies to every outgoing edge.
 func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 	mark := a.exitMark()
-	bodySt := a.analyzeBlock(s.Body, st.clone())
+	bodySt, broken := a.analyzeProtected(s.Body, st.clone(), false)
+	if broken != nil {
+		a.mayThrow(broken, value{})
+	}
 	merged := bodySt
 	if s.Catch != nil {
 		// An implicit exception may precede any jump. Only explicit throws
@@ -492,19 +558,25 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 			if !a.alive() {
 				return st
 			}
-			catchIn = mergeState(catchIn, exit.state)
+			var result value
 			if exit.kind == js.ThrowToken {
 				a.budget.work += thrown.size() + exit.result.size()
-				thrown = mergeValue(thrown, exit.result)
+				result = exit.result
 			} else {
 				kept = append(kept, exit)
 			}
+			catchIn, thrown = mergeResults(catchIn, thrown, exit.state, result)
 		}
 		a.flowExits[n] = kept
 		if s.Binding != nil {
 			a.bindParamPattern(s.Binding, thrown, catchIn)
 		}
-		catchSt := a.analyzeBlock(s.Catch, catchIn)
+		var catchSt *state
+		if s.Finally == nil {
+			catchSt = a.analyzeHandler(s.Catch, catchIn)
+		} else if catchSt, broken = a.analyzeProtected(s.Catch, catchIn, true); broken != nil {
+			a.mayThrow(broken, value{})
+		}
 		merged = mergeState(bodySt, catchSt)
 	}
 	if s.Finally != nil {
@@ -512,10 +584,12 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 		pending := a.joinExits(a.flowExits[n][mark:])
 		a.flowExits[n] = a.flowExits[n][:mark]
 		if merged.continues {
-			merged = a.analyzeBlock(s.Finally, merged.clone())
+			merged = a.analyzeHandler(s.Finally, merged.clone())
 		}
 		for i := range pending {
-			pending[i].state = a.analyzeBlock(s.Finally, pending[i].state)
+			result := pending[i].state.hold(pending[i].result)
+			pending[i].state = a.analyzeHandler(s.Finally, pending[i].state)
+			pending[i].result = pending[i].state.release(result)
 			if pending[i].state.continues {
 				a.flowExits[n] = append(a.flowExits[n], pending[i])
 			}
@@ -526,6 +600,7 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 
 func (a *analysis) evalClass(class *js.ClassDecl, st *state) {
 	a.evalExpr(class.Extends, st)
+	a.risks++
 	// Every computed key is evaluated while the class elements are defined. Static
 	// fields and blocks initialize only after all keys have been computed.
 	for i := range class.List {
@@ -536,13 +611,19 @@ func (a *analysis) evalClass(class *js.ClassDecl, st *state) {
 			a.evalExpr(item.Name.Computed, st)
 		}
 	}
+	fn := a.funcs.nodes[class]
+	self := value{fns: funcSet{fn}}
+	a.defineClass(fn, st)
 	for i := range class.List {
 		item := &class.List[i]
-		if item.StaticBlock != nil {
+		switch {
+		case item.StaticBlock != nil:
+			st.setEnv(fn.static, self)
 			blockSt := a.analyzeBlock(item.StaticBlock, st.clone())
 			st.replaceWith(blockSt)
-		} else if item.Method == nil && item.Static {
-			a.evalExpr(item.Init, st)
+		case item.Method == nil && item.Static:
+			st.setEnv(fn.static, self)
+			a.initField(item, &invocation{this: a.writableFuncObjects(st, self)}, st)
 		}
 	}
 }
@@ -551,6 +632,13 @@ func (a *analysis) evalClass(class *js.ClassDecl, st *state) {
 // mutates state only through an assignment used as a value or a may-state merge.
 func (a *analysis) evalExpr(expr js.IExpr, st *state) value {
 	v := a.evalNode(expr, st)
+	a.noteRisk(expr)
+	if len(v.fns) == 0 && len(v.allocs) == 0 && a.timers.unreadText(expr) {
+		v.host |= hostCode
+	}
+	if a.timers.bare && isText(expr) {
+		v.host |= hostText
+	}
 	// Every operator, assignment and sink copies its operands at least once.
 	a.budget.work += v.size()
 	return v
@@ -565,35 +653,39 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 	case nil:
 		return value{}
 	case *js.Var:
-		return st.env[canonicalVar(x)]
+		return a.varValue(canonicalVar(x), st)
 	case *js.LiteralExpr:
-		return value{scheme: schemeOfLiteral(x)}
+		if x.TokenType == js.ThisToken {
+			return a.thisValue(x, st)
+		}
+		return value{scheme: schemeOfLiteral(x), known: a.nameOf(x)}
+	case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl:
+		return value{fns: funcSet{a.funcs.nodes[x]}}
 	case *js.DotExpr:
 		if occ, ok := a.sources[expr]; ok {
 			return a.srcValue(occ.id)
 		}
 		if cv := a.namedVar(expr, st); cv != nil {
-			return st.env[cv]
+			return a.varValue(cv, st)
 		}
 		base := a.evalExpr(x.X, st)
 		name, ok := staticStringOrIdent(ungroupExpr(x.Y))
 		if !ok {
 			return value{}
 		}
-		return a.readField(st, base, fieldKey{kind: fieldNamed, name: name})
+		return a.readMember(st, x, base, fieldKey{kind: fieldNamed, name: name})
 	case *js.IndexExpr:
 		if occ, ok := a.sources[expr]; ok {
 			return a.srcValue(occ.id)
 		}
 		if cv := a.namedVar(expr, st); cv != nil {
-			return st.env[cv]
+			return a.varValue(cv, st)
 		}
 		base := a.evalExpr(x.X, st)
-		st.setCapture(x, base)
+		object := a.holdFor(st, base, x.Y)
 		key := a.evalReadIndexKey(x, st)
-		base = st.captures[x]
-		st.delCapture(x)
-		return a.readField(st, base, key)
+		base = st.release(object)
+		return a.readIndexed(st, x, base, key)
 	case *js.BinaryExpr:
 		if isAssignOp(x.Op) {
 			return a.handleAssign(x, st)
@@ -601,12 +693,19 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		lx := a.evalExpr(x.X, st)
 		var rx value
 		if isLogicalOp(x.Op) {
+			left := a.holdFor(st, lx, x.Y)
 			skipped := st.clone()
 			taken := st.clone()
+			if x.Op != js.NullishToken {
+				a.narrow(x.X, x.Op == js.AndToken, taken)
+			}
 			rx = a.evalExpr(x.Y, taken)
 			st.replaceWith(mergeState(skipped, taken))
+			lx = st.release(left)
 		} else {
+			left := a.holdFor(st, lx, x.Y)
 			rx = a.evalExpr(x.Y, st)
+			lx = st.release(left)
 		}
 		if binaryOpPropagates(x.Op) {
 			if isLogicalOp(x.Op) {
@@ -614,13 +713,14 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 				// scalars can flow through. The operator itself is not one of the
 				// scheme-preserving forms, so destination classification is reset.
 				out := mergeValue(lx, rx)
-				out.scheme = schemeState{}
+				out.scheme, out.known = schemeState{}, nameState{}
 				return out
 			}
-			out := value{scalar: mergeTaint(lx.scalar, rx.scalar)}
+			out := value{scalar: mergeTaint(a.text(st, lx), a.text(st, rx))}
 			if x.Op == js.AddToken {
 				// A concatenation's URL scheme is fixed by its leftmost prefix.
-				out.scheme = lx.scheme
+				out.scheme, out.known = lx.scheme, joinKnown(lx.known, rx.known)
+				out.host = a.joinedMarks(st, lx, rx)
 			}
 			return out
 		}
@@ -631,10 +731,13 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		a.evalExpr(x.Cond, st)
 		thenSt := st.clone()
 		elseSt := st.clone()
+		a.narrow(x.Cond, true, thenSt)
+		a.narrow(x.Cond, false, elseSt)
 		thenVal := a.evalExpr(x.X, thenSt)
 		elseVal := a.evalExpr(x.Y, elseSt)
-		st.replaceWith(mergeState(thenSt, elseSt))
-		return mergeValue(thenVal, elseVal)
+		merged, v := mergeResults(thenSt, thenVal, elseSt, elseVal)
+		st.replaceWith(merged)
+		return v
 	case *js.TemplateExpr:
 		return a.evalTemplate(x, st)
 	case *js.CommaExpr:
@@ -642,7 +745,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		for i := range x.List {
 			last = a.evalExpr(x.List[i], st)
 		}
-		last.scheme = schemeState{}
+		last.scheme, last.known = schemeState{}, nameState{}
 		return last
 	case *js.CallExpr:
 		return a.evalCall(x, st)
@@ -654,7 +757,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		return a.evalObject(x, st)
 	case *js.ClassDecl:
 		a.evalClass(x, st)
-		return value{}
+		return value{fns: funcSet{a.funcs.nodes[x]}}
 	default:
 		return value{}
 	}
@@ -670,14 +773,14 @@ func (a *analysis) evalUnary(x *js.UnaryExpr, st *state) value {
 	}
 	xt := a.evalExpr(x.X, st)
 	if x.Op == js.AwaitToken {
-		if a.stopAtAwait {
-			st.continues = false
-			return xt
+		if !a.suspend(st) {
+			return value{}
 		}
-		if a.suspensions != nil {
-			a.suspensions = append(a.suspensions, st.clone())
+		if rejected := a.rejection(st, xt); storable(rejected) {
+			a.mayThrow(st, rejected)
 		}
-		xt.scheme = schemeState{}
+		xt = a.settle(st, xt)
+		xt.scheme, xt.known = schemeState{}, nameState{}
 		return xt
 	}
 	if unaryOpPropagates(x.Op) {
@@ -686,11 +789,26 @@ func (a *analysis) evalUnary(x *js.UnaryExpr, st *state) value {
 	return value{}
 }
 
+// suspend is where an async function gives up control. It reports whether the
+// analysis goes on after it.
+func (a *analysis) suspend(st *state) bool {
+	if a.stopAtAwait {
+		a.awaits = append(a.awaits, flowExit{state: st.clone()})
+		st.continues = false
+		return false
+	}
+	if a.suspensions != nil {
+		a.suspensions = append(a.suspensions, st.clone())
+	}
+	return true
+}
+
 func (a *analysis) evalDelete(target js.IExpr, st *state) {
 	target = ungroupExpr(target)
 	if cv := a.namedVar(target, st); cv != nil {
 		// A declared variable cannot be deleted.
 		if cv.Decl == js.NoDecl {
+			a.beforeWrite(st, place{cv: cv}, st.getEnv(cv), value{})
 			st.delEnv(cv)
 		}
 		return
@@ -715,7 +833,7 @@ func (a *analysis) evalDelete(target js.IExpr, st *state) {
 func (a *analysis) evalUpdate(target js.IExpr, op js.TokenType, st *state) value {
 	target = ungroupExpr(target)
 	if cv := a.namedVar(target, st); cv != nil {
-		return a.assignVar(st, cv, st.env[cv], value{}, op)
+		return a.assignVar(st, cv, st.getEnv(cv), value{}, op)
 	}
 	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
@@ -746,62 +864,90 @@ func (a *analysis) evalTemplate(x *js.TemplateExpr, st *state) value {
 		if x.Optional {
 			valuesSt = st.clone()
 		}
+		var raw value
 		for i := range x.List {
-			a.evalExpr(x.List[i].Expr, valuesSt)
+			v := a.evalExpr(x.List[i].Expr, valuesSt)
+			raw.scalar = mergeTaint(raw.scalar, a.text(valuesSt, v))
+			raw.host |= a.joinedMarks(valuesSt, v)
 		}
 		if x.Optional {
 			st.replaceWith(mergeState(st, valuesSt))
 		}
-		// A tag function's return value is not modeled, so the result is clean.
+		if name, base, ok := memberAccess(x.Tag); ok && name == "raw" && isGlobalNamed(base, "String") {
+			if a.timers.open {
+				raw.host |= hostText
+			}
+			return raw
+		}
+		// The return value of any other tag function is not modeled.
 		return value{}
 	}
 	var ts taintSet
+	var marks hostKind
 	var firstScheme schemeState
 	for i := range x.List {
 		v := a.evalExpr(x.List[i].Expr, st)
 		if i == 0 {
 			firstScheme = v.scheme
 		}
-		ts.include(v.scalar)
+		ts.include(a.text(st, v))
+		marks |= a.joinedMarks(st, v)
 	}
-	return value{scalar: ts, scheme: templateScheme(x, firstScheme)}
+	return value{scalar: ts, scheme: templateScheme(x, firstScheme), known: a.nameOf(x), host: marks}
 }
 
 // evalReadIndexKey evaluates a read index expression, honoring optional-chain
 // short-circuit for its side effects, and returns the field key it selects.
-func (a *analysis) evalReadIndexKey(x *js.IndexExpr, st *state) fieldKey {
+func (a *analysis) evalReadIndexKey(x *js.IndexExpr, st *state) value {
 	if x.Optional || optionalChainMaySkip(x.X) {
 		skipped := st.clone()
 		taken := st.clone()
-		a.evalExpr(x.Y, taken)
+		key := a.evalExpr(x.Y, taken)
 		st.replaceWith(mergeState(skipped, taken))
-	} else {
-		a.evalExpr(x.Y, st)
+		return key
 	}
-	return fieldKeyOf(ungroupExpr(x.Y))
+	return a.evalExpr(x.Y, st)
 }
 
 func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
-	isArray := a.isGlobalCallee(x.X, "Array")
-	a.evalExpr(x.X, st)
-	var args []value
-	if x.Args != nil {
-		args = make([]value, len(x.Args.List))
-		for i := range x.Args.List {
-			args[i] = a.evalExpr(x.Args.List[i].Value, st)
-		}
-	}
+	ctor := a.evalExpr(x.X, st)
 	site, ok := a.sites[x]
 	if !ok {
 		return value{}
 	}
-	if v, handled := a.evalNewSink(x, args, site, st); handled {
+	var given []heldValue
+	if x.Args != nil {
+		given = make([]heldValue, len(x.Args.List))
+		for i := range x.Args.List {
+			given[i] = st.hold(a.evalExpr(x.Args.List[i].Value, st))
+		}
+	}
+	st.promoteCurrent(site)
+	args := st.releaseAll(given)
+	if v, handled := a.evalNewSink(x, ctor, args, site, st); handled {
 		return v
 	}
-	if !isArray {
+	if !a.handlesKey(invocation{args: args}, st) && a.tooMany(ctor.fns) {
+		a.lostSetup = true
+		return a.startLater(ctor.fns, 0, st)
+	} else if len(ctor.fns) != 0 {
+		return a.construct(x, ctor.fns, args, site, st)
+	}
+	switch a.builtinName(x.X, ctor, st) {
+	case "Promise":
+		return a.runExecutor(x, args, site, st)
+	case "String":
+		v := a.asText(st, argValue(args, 0))
+		v.host = a.joinedMarks(st, argValue(args, 0))
+		return v
+	case "Array":
+	default:
+		// An observer or a library calls the functions it gets.
+		for _, v := range args {
+			a.registerListener(value{fns: v.fns}, false, st)
+		}
 		return a.allocate(st, site, a.loopDepth > 0)
 	}
-	a.promoteCurrent(st, site)
 	fresh := &object{array: true}
 	if len(args) != 1 || !isNumericLiteralExpr(x.Args.List[0].Value) {
 		for i := range args {
@@ -827,9 +973,7 @@ func (a *analysis) evalArray(x *js.ArrayExpr, st *state) value {
 		}
 		return value{}
 	}
-	a.promoteCurrent(st, site)
-	fresh := &object{array: true}
-	unknownIndex := false
+	elems := make([]heldValue, len(x.List))
 	for i := range x.List {
 		el := &x.List[i]
 		if el.Value == nil {
@@ -837,14 +981,24 @@ func (a *analysis) evalArray(x *js.ArrayExpr, st *state) value {
 		}
 		ev := a.evalExpr(el.Value, st)
 		if el.Spread {
-			fresh.weakElem(a.spreadElements(st, ev), false)
-			unknownIndex = true
-			a.fact()
-			continue
+			ev = a.spreadElements(st, ev)
 		}
-		if unknownIndex {
+		elems[i] = st.hold(ev)
+	}
+	st.promoteCurrent(site)
+	fresh := &object{array: true}
+	unknownIndex := false
+	for i, ev := range st.releaseAll(elems) {
+		el := &x.List[i]
+		switch {
+		case el.Value == nil:
+			continue
+		case el.Spread:
+			fresh.weakElem(ev, false)
+			unknownIndex = true
+		case unknownIndex:
 			fresh.weakElem(ev, true)
-		} else {
+		default:
 			fresh.setNamed(strconv.Itoa(i), ev, true)
 		}
 		a.fact()
@@ -858,10 +1012,10 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 		a.evalObjectSideEffects(x, st)
 		return value{}
 	}
-	// A literal's properties are evaluated into one fresh runtime object. Only
+	// A literal's properties are collected in one fresh runtime object. Only
 	// after the final property is known is that object merged into a loop summary.
-	a.promoteCurrent(st, site)
 	fresh := &object{}
+	var waiting []property
 	for i := range x.List {
 		if !a.alive() {
 			return value{}
@@ -869,15 +1023,26 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 		p := &x.List[i]
 		if p.Spread {
 			sv := a.evalExpr(p.Value, st)
+			// The copy is made now, so it waits together with what it overwrites.
+			fresh = a.addProperties(st, fresh, waiting)
 			a.spreadInto(st, fresh, sv)
+			a.park(st, fresh)
+			waiting = append(waiting[:0], property{parked: true})
 			continue
 		}
 		if p.Name != nil && p.Name.Computed != nil {
 			a.evalExpr(p.Name.Computed, st)
 		}
 		pv := a.evalExpr(p.Value, st)
+		if method, ok := p.Value.(*js.MethodDecl); ok && (method.Get || method.Set) {
+			// The property is what the accessor returns, not the accessor.
+			pv = value{}
+		}
 		if p.Init != nil {
 			a.evalExpr(p.Init, st)
+		}
+		if name, ok := propertyName(p.Name); ok && isReactHandlerProp(name) {
+			a.registerListener(value{fns: pv.fns}, true, st)
 		}
 		key := fieldKey{kind: fieldWild}
 		if p.Name != nil {
@@ -887,21 +1052,44 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 				key = fieldKeyOf(&p.Name.Literal)
 			}
 		}
-		switch key.kind {
+		waiting = append(waiting, property{key: key, heldValue: st.hold(pv)})
+	}
+	st.promoteCurrent(site)
+	fresh = a.addProperties(st, fresh, waiting)
+	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
+}
+
+// property is an evaluated property of an unfinished object literal, or all that
+// came before when parked is set.
+type property struct {
+	key fieldKey
+	heldValue
+	parked bool
+}
+
+// addProperties puts the properties into the object of the literal.
+func (a *analysis) addProperties(st *state, fresh *object, props []property) *object {
+	for _, p := range props {
+		if p.parked {
+			fresh = a.unpark(st)
+			continue
+		}
+		v := st.release(p.heldValue)
+		switch p.key.kind {
 		case fieldNamed:
-			fresh.setNamed(key.name, pv, true)
+			fresh.setNamed(p.key.name, v, true)
 		case fieldElem:
-			if key.name != "" {
-				fresh.setNamed(key.name, pv, true)
+			if p.key.name != "" {
+				fresh.setNamed(p.key.name, v, true)
 			} else {
-				fresh.weakElem(pv, true)
+				fresh.weakElem(v, true)
 			}
 		default:
-			a.writeWild(fresh, pv, true)
+			a.writeWild(fresh, v, true)
 		}
 		a.fact()
 	}
-	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
+	return fresh
 }
 
 // evalObjectSideEffects evaluates an object literal's expressions without
@@ -927,25 +1115,25 @@ func (a *analysis) spreadElements(st *state, src value) value {
 
 func (a *analysis) collectArrayElements(st *state, src value) value {
 	var out valueUnion
-	if len(src.scalar) != 0 {
-		out.add(value{scalar: src.scalar})
+	if len(src.scalar) != 0 || src.host&hostTexts != 0 {
+		out.add(value{scalar: src.scalar, host: src.host & hostTexts})
 	}
 	for ref := range src.allocs {
-		o := st.heap[ref.id]
+		o := st.object(ref)
 		if o == nil || !o.array {
 			continue
 		}
 		*st.work += o.size()
 		for name, fv := range o.fields {
 			if isArrayIndexName(name) {
-				out.add(applyRefDepth(fv, ref))
+				out.add(fv)
 			}
 		}
 		if o.elemMay {
-			out.add(applyRefDepth(o.elem, ref))
+			out.add(o.elem)
 		}
 		if o.wildMay {
-			out.add(applyRefDepth(o.wild, ref))
+			out.add(o.wild)
 		}
 	}
 	if !src.allocOnly {
@@ -967,13 +1155,15 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 	wildMay := false
 	wildReqSeen := false
 	for ref := range src.allocs {
-		so := st.heap[ref.id]
+		so := st.object(ref)
 		if so == nil {
 			continue
 		}
 		*st.work += so.size()
 		for k, fv := range so.fields {
-			fv = applyRefDepth(fv, ref)
+			if k == protoField {
+				continue
+			}
 			if old, ok := fields[k]; ok {
 				fields[k] = mergeValue(old, fv)
 			} else {
@@ -984,10 +1174,10 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 			}
 		}
 		if so.elemMay {
-			elem, elemMay = mergePresentValue(elem, elemMay, applyRefDepth(so.elem, ref)), true
+			elem, elemMay = mergePresentValue(elem, elemMay, so.elem), true
 		}
 		if so.wildMay {
-			wild, wildMay = mergePresentValue(wild, wildMay, applyRefDepth(so.wild, ref)), true
+			wild, wildMay = mergePresentValue(wild, wildMay, so.wild), true
 		}
 		if so.elemMust {
 			elemDefinite++
@@ -995,9 +1185,9 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 		if so.wildMust {
 			wildDefinite++
 			if wildReqSeen {
-				wildReq = mergeValue(wildReq, applyRefDepth(so.wildReq, ref))
+				wildReq = mergeValue(wildReq, so.wildReq)
 			} else {
-				wildReq = applyRefDepth(so.wildReq, ref)
+				wildReq = so.wildReq
 				wildReqSeen = true
 			}
 		}

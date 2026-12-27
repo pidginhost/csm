@@ -40,6 +40,12 @@ const (
 	StatusResourceLimit
 	StatusCanceled
 	StatusPanic
+	// StatusUnreadableCode means a timer runs a string that is not known or not
+	// valid code. The rest of the file was examined without a finding.
+	StatusUnreadableCode
+	// StatusUnclear means a key is only sent when a function or an object other
+	// than the one that a name selects gets it.
+	StatusUnclear
 )
 
 // String names the status for metrics labels and operator-facing text.
@@ -59,6 +65,10 @@ func (s Status) String() string {
 		return "canceled"
 	case StatusPanic:
 		return "panic"
+	case StatusUnreadableCode:
+		return "unreadable_code"
+	case StatusUnclear:
+		return "unclear"
 	}
 	return "unknown"
 }
@@ -79,12 +89,12 @@ const (
 	// limit so a parseable fixture can still distinguish this limit from a
 	// parser error.
 	maxAnalysisDepth   = 950
-	maxPropagatedFacts = 200_000
+	maxPropagatedFacts = 1_000_000
 	// maxStateWork bounds the statements run and the variables, objects, fields
-	// and facts copied, merged or walked. The largest of about 2,200 published
-	// scripts and bundles needs 100,000; a file at the limit takes one or two
+	// and facts copied, merged or walked. The largest of about 2,000 published
+	// scripts and bundles needs 18,000,000; a file at the limit takes two to six
 	// seconds.
-	maxStateWork = 2_000_000
+	maxStateWork = 20_000_000
 )
 
 type analysisLimitError uint8
@@ -94,6 +104,8 @@ const (
 	errFactLimit
 	errNodeLimit
 	errWorkLimit
+	errUnreadableCode
+	errUnclear
 )
 
 func (e analysisLimitError) Error() string {
@@ -104,6 +116,10 @@ func (e analysisLimitError) Error() string {
 		return "maximum AST node count exceeded"
 	case errWorkLimit:
 		return "maximum propagation work exceeded"
+	case errUnreadableCode:
+		return "a timer runs a string that is not readable code"
+	case errUnclear:
+		return "a name decides whether a key is sent"
 	default:
 		return "maximum propagated fact count exceeded"
 	}
@@ -347,6 +363,10 @@ func analysisErrorStatus(err error) Status {
 		return StatusCanceled
 	case errors.Is(err, errAnalysisDepthLimit), errors.Is(err, errFactLimit), errors.Is(err, errNodeLimit), errors.Is(err, errWorkLimit):
 		return StatusResourceLimit
+	case errors.Is(err, errUnreadableCode):
+		return StatusUnreadableCode
+	case errors.Is(err, errUnclear):
+		return StatusUnclear
 	default:
 		panic(fmt.Sprintf("unexpected analyzer error: %v", err))
 	}

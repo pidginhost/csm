@@ -8,15 +8,18 @@ import (
 )
 
 func TestCallbackExitWorkLimit(t *testing.T) {
-	// Every exit republishes the same global variables. The fixed point
-	// terminates in one pass, so a later iteration cannot catch the limit.
+	// Every exit republishes the same global variables with another version of
+	// the object they share. The fixed point terminates in one pass, so a later
+	// iteration cannot catch the limit.
 	var b strings.Builder
 	b.WriteString("var shared={};")
-	for i := range 500 {
+	for i := range 2000 {
 		b.WriteString("var a" + strconv.Itoa(i) + "=shared;")
 	}
 	b.WriteString("document.onkeydown=function(e){")
-	b.WriteString(strings.Repeat("if(c)return;", 1500))
+	for i := range 6000 {
+		b.WriteString("if(c){shared.p" + strconv.Itoa(i) + "=1;return;}")
+	}
 	b.WriteString("fetch(e.key);};")
 	if got := Analyze(context.Background(), []byte(b.String())); got.Status != StatusResourceLimit || !strings.Contains(got.Reason, errWorkLimit.Error()) || got.TotalResults != 0 {
 		t.Fatalf("expected a work limit without partial results, got %+v", got)
@@ -45,8 +48,8 @@ func TestWorkLimitCoversCallbackResolutionAndBindings(t *testing.T) {
 	// Repeated registrations of a variable with multiple possible values
 	// expand before the first handler runs.
 	for name, src := range map[string]string{
-		"registrations": "var f;" + strings.Repeat("f=e=>{};", 1500) + strings.Repeat("document.onkeydown=f;", 1500) + "fetch('/');",
-		"bindings":      "function f(" + strings.Repeat("[", 20) + "x" + strings.Repeat("=0]", 20) + "){} document.onkeydown=function(e){f([]);fetch(e.key);};",
+		"registrations": "var f;" + strings.Repeat("f=e=>{};", 4500) + strings.Repeat("document.onkeydown=f;", 4500) + "fetch('/');",
+		"bindings":      "function f(" + strings.Repeat("[", 23) + "x" + strings.Repeat("=0]", 23) + "){} document.onkeydown=function(e){f([]);fetch(e.key);};",
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := Analyze(context.Background(), []byte(src))

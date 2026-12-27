@@ -1,0 +1,403 @@
+package jstaint
+
+import "github.com/tdewolff/parse/v2/js"
+
+// text returns the taint a value carries once JavaScript turns it into a
+// string. An array joins its elements and a form object its entries; a plain
+// object becomes a fixed text.
+func (a *analysis) text(st *state, v value) taintSet {
+	if len(v.allocs) == 0 {
+		return v.scalar
+	}
+	return mergeTaint(v.scalar, a.serializeArray(st, v))
+}
+
+// asText is v converted to a string for an operand or an argument that takes one.
+func (a *analysis) asText(st *state, v value) value {
+	return value{scalar: a.text(st, v), scheme: v.scheme, known: v.known}
+}
+
+func (a *analysis) unionText(st *state, args []value) taintSet {
+	var out taintSet
+	for i := range args {
+		out.include(a.text(st, args[i]))
+	}
+	return out
+}
+
+// isTextObject reports whether name constructs a platform object that is sent as
+// the text put into it.
+func isTextObject(name string) bool {
+	switch name {
+	case "FormData", "URLSearchParams", "URL", "Blob", "File", "Headers", "Request":
+		return true
+	default:
+		return false
+	}
+}
+
+// evalNewText constructs a form object from its arguments, which can be text,
+// lists of pairs or plain objects.
+func (a *analysis) evalNewText(x *js.NewExpr, ctor value, args []value, site int, st *state) (value, bool) {
+	if !isTextObject(a.builtinName(x.X, ctor, st)) {
+		return value{}, false
+	}
+	content := a.unionText(st, args)
+	for i := range args {
+		content = mergeTaint(content, a.serializeStringify(st, args[i]))
+	}
+	v := a.allocateKinded(st, site, kindText)
+	a.addText(st, v, content)
+	return v, true
+}
+
+// addText puts text into the form objects among v.
+func (a *analysis) addText(st *state, v value, content taintSet) {
+	if len(content) == 0 {
+		return
+	}
+	for id := range v.allocs {
+		if o := st.object(id); o != nil && o.kind == kindText {
+			st.mutObject(id).weakElem(value{scalar: content}, false)
+		}
+	}
+	a.fact()
+}
+
+// textMethod applies a method call on a form object. Every method that is not
+// known to return something else may return its content.
+func (a *analysis) textMethod(c *callTarget, args []value, st *state) (value, bool) {
+	recv := c.recv
+	if c.prop == "" || !holdsText(st, recv) {
+		return value{}, false
+	}
+	switch c.prop {
+	case "append", "set":
+		a.addText(st, recv, a.unionText(st, args))
+		return value{}, true
+	case "has", "delete":
+		return value{}, true
+	}
+	return value{scalar: a.text(st, recv)}, true
+}
+
+func holdsText(st *state, v value) bool {
+	for ref := range v.allocs {
+		if o := st.object(ref); o != nil && o.kind == kindText {
+			return true
+		}
+	}
+	return false
+}
+
+// allocatingMethod reports whether a call of a method with this name makes an
+// array, or a promise, or an element in the case of createElement.
+func allocatingMethod(name string) bool {
+	switch name {
+	case "createElement", "split", "match", "matchAll", "concat", "slice", "splice", "filter", "flat",
+		"toReversed", "toSorted", "toSpliced", "with", "values", "entries", "from", "of",
+		"map", "flatMap", "create", "parse", "call", "apply", "then", "catch", "finally", "resolve", "reject":
+		return true
+	default:
+		return false
+	}
+}
+
+// newArray returns a new array with the given elements in an unknown order.
+func (a *analysis) newArray(st *state, call *js.CallExpr, elems value) value {
+	site, ok := a.sites[call]
+	if !ok {
+		return value{}
+	}
+	// An element may be the array this call made before.
+	h := st.hold(elems)
+	st.promoteCurrent(site)
+	fresh := &object{array: true}
+	fresh.weakElem(st.release(h), false)
+	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
+}
+
+// listItems is what an array holds after the values are added to it, with the
+// elements of an array among them in its place.
+func (a *analysis) listItems(st *state, vals ...value) value {
+	var out valueUnion
+	for _, v := range vals {
+		out.add(a.collectArrayElements(st, v))
+		for ref := range v.allocs {
+			if o := st.object(ref); o == nil || !o.array {
+				out.add(value{allocs: allocSet{ref: true}})
+			}
+		}
+	}
+	return out.value
+}
+
+// stringMethod returns the text a string or number method makes from its
+// receiver and arguments. Methods that only measure or test are left out.
+func (a *analysis) stringMethod(st *state, prop string, recv value, args []value) (taintSet, bool) {
+	switch prop {
+	case "toString", "toLocaleString", "valueOf", "toFixed", "toPrecision", "toExponential",
+		"trim", "trimStart", "trimEnd", "trimLeft", "trimRight", "normalize", "toWellFormed",
+		"toUpperCase", "toLowerCase", "toLocaleUpperCase", "toLocaleLowerCase",
+		"charAt", "charCodeAt", "codePointAt", "at", "slice", "substr", "substring", "repeat",
+		"split", "match", "matchAll",
+		"big", "blink", "bold", "fixed", "italics", "small", "strike", "sub", "sup":
+		return recv.scalar, true
+	case "anchor", "link", "fontcolor", "fontsize":
+		return mergeTaint(recv.scalar, a.text(st, argValue(args, 0))), true
+	case "join":
+		// The receiver may be an array of the page.
+		return a.text(st, argValue(args, 0)), true
+	case "replace", "replaceAll", "padStart", "padEnd":
+		return mergeTaint(recv.scalar, a.text(st, argValue(args, 1))), true
+	default:
+		return nil, false
+	}
+}
+
+// arrayMethod applies an array method to the arrays among recv and returns its
+// result.
+func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv value, args []value) value {
+	arrays := value{}
+	for ref := range recv.allocs {
+		if o := st.object(ref); o != nil && o.array {
+			arrays.allocs = mergeAllocs(arrays.allocs, allocSet{ref: true})
+		}
+	}
+	if len(arrays.allocs) == 0 {
+		return value{}
+	}
+	switch prop {
+	case "push":
+		a.arrayPush(st, recv, args)
+	case "unshift":
+		a.shuffleArrays(st, arrays)
+		a.arrayPush(st, recv, args)
+	case "fill":
+		a.arrayPush(st, recv, args[:min(1, len(args))])
+		return arrays
+	case "reverse", "sort", "copyWithin":
+		a.shuffleArrays(st, arrays)
+		return arrays
+	case "pop", "shift", "at", "find", "findLast":
+		if prop == "shift" {
+			a.shuffleArrays(st, arrays)
+		}
+		return a.collectArrayElements(st, arrays)
+	case "splice":
+		removed := a.collectArrayElements(st, arrays)
+		a.shuffleArrays(st, arrays)
+		if len(args) > 2 {
+			a.arrayPush(st, recv, args[2:])
+		}
+		return a.newArray(st, call, removed)
+	case "slice", "filter", "flat", "toReversed", "toSorted", "values", "entries":
+		elems := a.collectArrayElements(st, arrays)
+		if prop == "flat" {
+			elems = a.listItems(st, elems)
+		}
+		return a.newArray(st, call, elems)
+	case "concat":
+		return a.newArray(st, call, a.listItems(st, append([]value{arrays}, args...)...))
+	case "toSpliced", "with":
+		return a.newArray(st, call, a.listItems(st, arrays, value{scalar: unionArgScalars(args)}))
+	case "join":
+		return value{scalar: mergeTaint(a.serializeArray(st, arrays), a.text(st, argValue(args, 0)))}
+	case "toString", "toLocaleString":
+		return value{scalar: a.serializeArray(st, arrays)}
+	}
+	return value{}
+}
+
+// shuffleArrays forgets which index each element has. A later write to a known
+// index then does not clear the element that moved away from it.
+func (a *analysis) shuffleArrays(st *state, v value) {
+	for id := range v.allocs {
+		o := st.mutObject(id)
+		a.budget.work += o.size()
+		for name, field := range o.fields {
+			if isArrayIndexName(name) {
+				o.weakElem(field, o.must[name])
+				delete(o.fields, name)
+				delete(o.must, name)
+			}
+		}
+	}
+}
+
+// staticMethod returns the result of a function of Array or Object that copies
+// values.
+func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, bool) {
+	arg := argValue(args, 0)
+	switch owner, prop := a.staticName(c, st); {
+	case owner == "Array" && prop == "from":
+		elems := a.collectArrayElements(st, arg)
+		if ret, ok := a.runCallback(st, c, args, 1, []value{elems, {}}); ok {
+			elems = ret
+		}
+		return a.newArray(st, c.call, elems), true
+	case owner == "Array" && prop == "of":
+		var elems valueUnion
+		for _, v := range args {
+			elems.add(v)
+		}
+		return a.newArray(st, c.call, elems.value), true
+	case owner == "Object" && (prop == "values" || prop == "entries"):
+		return a.newArray(st, c.call, a.readField(st, arg, fieldKey{kind: fieldWild})), true
+	case owner == "Object" && prop == "keys" && a.timers.bare:
+		return value{host: hostText}, true
+	case owner == "Object" && prop == "assign" && len(args) != 0:
+		return a.objectAssign(st, args), true
+	case owner == "Object" && prop == "create" && len(arg.allocs) != 0:
+		site, ok := a.sites[c.call]
+		if !ok {
+			return value{}, false
+		}
+		h := st.hold(arg)
+		st.promoteCurrent(site)
+		fresh := &object{}
+		fresh.setNamed(protoField, value{allocs: st.release(h).allocs}, true)
+		return a.installLiteral(st, site, a.loopDepth > 0, fresh), true
+	case owner == "String" && (prop == "fromCharCode" || prop == "fromCodePoint"):
+		return value{scalar: a.unionText(st, args)}, true
+	case owner == "JSON" && prop == "stringify":
+		out := value{scalar: a.serializeStringify(st, arg), host: a.storedMarks(st, arg)}
+		if ret, ok := a.runCallback(st, c, args, 1, []value{{}, mergeValue(arg, a.readField(st, arg, fieldKey{kind: fieldWild}))}); ok {
+			out.scalar = mergeTaint(out.scalar, a.serializeStringify(st, ret))
+			out.host |= a.storedMarks(st, ret)
+		}
+		return out, true
+	case owner == "JSON" && prop == "parse":
+		out := a.parsedText(st, c.call, arg)
+		if ret, ok := a.runCallback(st, c, args, 1, []value{{}, out}); ok {
+			out = mergeValue(out, ret)
+		}
+		return out, true
+	}
+	return value{}, false
+}
+
+// storedMarks returns the kinds of text in the properties of v and of the objects
+// it directly holds.
+func (a *analysis) storedMarks(st *state, v value) hostKind {
+	marks := v.host & hostTexts
+	if !a.timers.open {
+		return 0
+	}
+	for ref := range v.allocs {
+		if o := st.object(ref); o != nil {
+			marks |= o.union(&a.budget.work).host & hostTexts
+		}
+	}
+	return marks
+}
+
+// parsedText returns what JSON.parse makes of a text: a value, or an object with
+// it in any property.
+func (a *analysis) parsedText(st *state, call *js.CallExpr, text value) value {
+	v := a.asText(st, text)
+	v.scheme, v.known, v.host = schemeState{}, nameState{}, a.textMarks(st, text)
+	site, ok := a.sites[call]
+	if !ok || !storable(v) {
+		return v
+	}
+	st.promoteCurrent(site)
+	fresh := &object{array: true, wild: v, wildMay: true}
+	return mergeValue(v, a.installLiteral(st, site, a.loopDepth > 0, fresh))
+}
+
+// runsCallback reports whether a method with this name calls its function before
+// it returns, for each element or match.
+func runsCallback(name string) bool {
+	switch name {
+	case "forEach", "map", "flatMap", "filter", "some", "every", "find", "findIndex", "findLast", "findLastIndex",
+		"reduce", "reduceRight", "sort", "toSorted", "replace", "replaceAll":
+		return true
+	default:
+		return false
+	}
+}
+
+// runCallback runs the function that a built-in gets as the argument with this
+// index and calls before it returns. It returns what the function returns, and
+// renews the receiver and the arguments of the call.
+func (a *analysis) runCallback(st *state, c *callTarget, args []value, index int, given []value) (value, bool) {
+	fns := argValue(args, index).fns
+	if len(fns) == 0 {
+		return value{}, false
+	}
+	list := c.call.Args.List
+	literal := c.via == "" && index < len(list) && functionLiteral(list[index].Value) != nil
+	// The function may not run at all.
+	outer := invocation{this: c.recv, args: args}
+	h := st.holdCall(&outer)
+	ran := st.clone()
+	ret, ok := a.callFuncs(fns, &invocation{args: given, literal: literal, site: c.call}, ran)
+	if ok {
+		st.replaceWith(mergeState(st, ran))
+	}
+	st.releaseCall(&outer, h)
+	c.recv = outer.this
+	copy(args, outer.args)
+	return ret, ok
+}
+
+// elementCallback runs the function that an array method calls for each element,
+// or that replace calls for each match. It returns the result of the methods
+// that build one from what the function returns.
+func (a *analysis) elementCallback(st *state, c *callTarget, args []value) (value, bool) {
+	index := 0
+	if c.prop == "replace" || c.prop == "replaceAll" {
+		index = 1
+	}
+	if len(argValue(args, index).fns) == 0 {
+		return value{}, false
+	}
+	elem := value{scalar: c.recv.scalar}
+	if index == 0 {
+		elem = a.collectArrayElements(st, c.recv)
+	}
+	given := []value{elem, {}, c.recv}
+	if c.prop == "reduce" || c.prop == "reduceRight" {
+		given = []value{mergeValue(elem, argValue(args, 1)), elem}
+	}
+	if !storable(elem) && !runsCallback(c.prop) {
+		return value{}, false
+	}
+	ret, ok := a.runCallback(st, c, args, index, given)
+	if !ok {
+		return value{}, false
+	}
+	switch c.prop {
+	case "map", "flatMap":
+		return a.newArray(st, c.call, a.settle(st, ret)), true
+	case "reduce", "reduceRight":
+		return mergeValue(ret, argValue(args, 1)), true
+	case "replace", "replaceAll":
+		return value{scalar: mergeTaint(c.recv.scalar, a.text(st, ret))}, true
+	}
+	return value{}, false
+}
+
+// objectAssign copies the properties of the later arguments into the first.
+func (a *analysis) objectAssign(st *state, args []value) value {
+	target := args[0]
+	for _, src := range args[1:] {
+		copied := &object{}
+		a.spreadInto(st, copied, src)
+		for name, v := range copied.fields {
+			key := fieldKeyOfName(name)
+			if !copied.must[name] {
+				v = mergeValue(a.readField(st, target, key), v)
+			}
+			a.writeField(st, target, key, v)
+		}
+		if copied.elemMay {
+			a.writeField(st, target, fieldKey{kind: fieldElem}, copied.elem)
+		}
+		if copied.wildMay {
+			a.writeField(st, target, fieldKey{kind: fieldWild}, copied.wild)
+		}
+	}
+	return target
+}

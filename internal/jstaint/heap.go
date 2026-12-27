@@ -4,9 +4,12 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/tdewolff/parse/v2/js"
 )
@@ -20,15 +23,7 @@ type allocID struct {
 	summary bool
 }
 
-// allocRef carries the call depth of the path through which an allocation was
-// obtained. Heap objects remain keyed by allocation identity.
-type allocRef struct {
-	id       allocID
-	minDepth uint8
-	advance  uint8
-}
-
-type allocSet map[allocRef]bool
+type allocSet map[allocID]bool
 
 // value is an abstract value at a program point: scalar taint carried directly
 // plus the set of allocation instances the value may reference. Network sinks
@@ -46,11 +41,16 @@ type value struct {
 	// destination, independent of taint. It gates whether a tainted URL is a
 	// network sink.
 	scheme schemeState
+	// known is what is definite about this value as a name.
+	known nameState
+	// fns and host are the functions and browser objects the value may be.
+	fns  funcSet
+	host hostKind
 }
 
 // size is the number of entries a merge or copy of v visits.
 func (v value) size() int {
-	n := len(v.scalar) + len(v.allocs)
+	n := len(v.scalar) + len(v.allocs) + min(len(v.fns), maxCallTargets)
 	for _, chain := range v.scalar {
 		n += len(chain) / 16
 	}
@@ -84,6 +84,16 @@ type object struct {
 	// definitely closed only when closed on every merged path.
 	wsMaybeOpen bool
 	wsClosed    bool
+	// wildPending is set when a property may lack the value written under an
+	// unknown key.
+	wildPending bool
+	// all caches the union of the properties, which reads with an unknown key
+	// need. Every write keeps it right or clears it.
+	all *value
+	// first and last are the lowest and the highest number of the instances that
+	// this may be, see analysis.number. They are zero for an object that has only
+	// one name. objectEqual ignores them.
+	first, last int
 	// owner is the writer token of the single state allowed to mutate this
 	// object in place. Zero means frozen: every state must copy before writing.
 	// clone() leaves it zero; installers set it. It is bookkeeping, not
@@ -116,6 +126,10 @@ func (o *object) clone() *object {
 		xhrScheme:   o.xhrScheme,
 		wsMaybeOpen: o.wsMaybeOpen,
 		wsClosed:    o.wsClosed,
+		wildPending: o.wildPending,
+		all:         o.all,
+		first:       o.first,
+		last:        o.last,
 	}
 	if len(o.fields) != 0 {
 		n.fields = make(map[string]value, len(o.fields))
@@ -139,206 +153,329 @@ var stateMutSeq atomic.Uint64
 func nextMut() uint64 { return stateMutSeq.Add(1) }
 
 // state is the flow-sensitive abstract store at a program point: per-variable
-// values, transient receiver captures, and the heap of allocation contents.
+// values and the heap of allocation contents.
 // Branch forks clone it; merges union it; loop fixed points compare it.
 //
-// Clones share the three maps copy-on-write, so clone is O(1) instead of a
-// deep heap copy at every branch fork. The shared flags mark maps another
-// state may still reach, and the per-object owner token marks objects this
-// state may mutate in place. Every write must go through setEnv/delEnv,
-// setCapture/delCapture, mutObject/installObject/shareObject/dropObject, or
-// an own* barrier; a direct map write on a shared state corrupts its siblings.
+// Clones share the variables and the heap as immutable trees, so clone is O(1)
+// instead of a deep heap copy at every branch fork. The per-object owner token
+// marks objects this state may mutate in place. Every write must go through
+// setEnv/delEnv or mutObject/installObject/shareObject/dropObject; a direct
+// write to a shared object corrupts its siblings.
 type state struct {
-	env map[*js.Var]value
-	// captures holds transient receivers across computed keys, right-hand sides,
-	// and call arguments. It is part of state so allocation promotion rewrites
-	// captured identities on every branch before the operation uses its receiver.
-	captures map[js.INode]value
-	heap     map[allocID]*object
+	env  pmap[*value]
+	heap pmap[*object]
+	// holders lists by allocation the variables and objects that may refer to it,
+	// so promotion need not search the whole heap. A listed holder may have lost
+	// its reference since. The first slots are not listed, see searchedSlots.
+	holders pmap[holderSet]
+	// promoted lists by site the current instances that became older ones. See
+	// alignInstances.
+	promoted pmap[*instances]
 	// mut is this state's writer token. An object is mutable in place only
-	// when o.owner == s.mut. Cloning hands the maps to a second state, so both
-	// sides take fresh tokens and thereby abandon in-place rights on every
-	// previously owned object. Invariant: heapShared implies no object has
-	// owner == s.mut, because installing an owned object first unshares the
-	// map and cloning re-tokens s.
-	mut uint64
-	// envVer, capsVer, and heapVer identify the underlying map storage. Two
-	// states with equal versions hold the same map, so merge and equality
-	// short-circuit; own* stamps a fresh version when it copies.
-	envVer     uint64
-	capsVer    uint64
-	heapVer    uint64
-	envShared  bool
-	capsShared bool
-	heapShared bool
-	continues  bool
+	// when o.owner == s.mut. Cloning and merging hand the heap to a second
+	// state, so every side takes a fresh token and thereby abandons in-place
+	// rights on every previously owned object.
+	mut       uint64
+	continues bool
 	// work counts the entries this analysis has copied, merged or walked.
-	// Every state of one analysis shares it.
+	// Every state of one analysis shares it, and the variable numbers.
 	work *int
+	vars *varNumbers
 }
 
-func newState() *state {
-	return &state{
-		env:       map[*js.Var]value{},
-		captures:  map[js.INode]value{},
-		heap:      map[allocID]*object{},
-		mut:       nextMut(),
-		envVer:    nextMut(),
-		capsVer:   nextMut(),
-		heapVer:   nextMut(),
-		continues: true,
-		work:      new(int),
+// varNumbers numbers variables for the environment tree. reads, when set, gets
+// the key of every entry that is read from a state.
+type varNumbers struct {
+	ids    map[*js.Var]uint32
+	list   []*js.Var
+	reads  map[entryKey]struct{}
+	unions map[[2]unsafe.Pointer]allocUnion
+	sets   map[uint64][]allocSet
+	// slots are the variables for held values, of which holding are in use.
+	// heldSites counts by allocation site the references that they hold.
+	slots     []uint32
+	holding   int
+	heldSites map[int]int
+}
+
+// joinAllocs is mergeAllocs for the merges of states, which meet the same pairs
+// of sets over and over.
+func (x *varNumbers) joinAllocs(a, b allocSet, work *int) allocSet {
+	if len(a) == 0 || len(b) == 0 || sameMap(a, b) {
+		return mergeAllocs(a, b)
+	}
+	key := [2]unsafe.Pointer{reflect.ValueOf(a).UnsafePointer(), reflect.ValueOf(b).UnsafePointer()}
+	known, ok := x.unions[key]
+	if !ok {
+		*work += len(a) + len(b)
+		// The sets stay with the result, so their addresses are not used again.
+		known = allocUnion{a, b, x.intern(mergeAllocs(a, b))}
+		x.unions[key] = known
+	}
+	return known.out
+}
+
+type allocUnion struct{ a, b, out allocSet }
+
+// intern returns the one copy of a set that is used for all equal ones.
+func (x *varNumbers) intern(s allocSet) allocSet {
+	var hash uint64
+	for id := range s {
+		h := uint64(heapKey(id)) * 0x9e3779b97f4a7c15
+		hash += h ^ h>>29
+	}
+	for _, known := range x.sets[hash] {
+		if allocsEqual(known, s) {
+			return known
+		}
+	}
+	x.sets[hash] = append(x.sets[hash], s)
+	return s
+}
+
+// entryKey names an entry of one of a state's trees.
+type entryKey struct {
+	tree entryTree
+	key  uint32
+}
+
+type entryTree uint8
+
+const (
+	envTree entryTree = iota
+	heapTree
+	holderTree
+)
+
+func (x *varNumbers) read(tree entryTree, key uint32) {
+	if x.reads != nil {
+		x.reads[entryKey{tree, key}] = struct{}{}
 	}
 }
 
+func newVarNumbers() *varNumbers {
+	return &varNumbers{ids: map[*js.Var]uint32{}, unions: map[[2]unsafe.Pointer]allocUnion{}, sets: map[uint64][]allocSet{}, heldSites: map[int]int{}}
+}
+
+func (x *varNumbers) id(cv *js.Var) uint32 {
+	id, ok := x.ids[cv]
+	if !ok {
+		id = uint32(len(x.list)) // #nosec G115 -- bounded by the AST node limit
+		x.ids[cv] = id
+		x.list = append(x.list, cv)
+	}
+	return id
+}
+
+// holderSet is a set of holderKeys; only the presence of an entry matters.
+type holderSet = pmap[*byte]
+
+var held = new(byte)
+
+// A variable and an object are holders under the number they have in their tree.
+func varHolder(varID uint32) uint32  { return varID << 1 }
+func objectHolder(id allocID) uint32 { return heapKey(id)<<1 | 1 }
+
+// note records that holder now has the references in v.
+func (s *state) note(holder uint32, v value) {
+	for ref := range v.allocs {
+		key := heapKey(ref)
+		in, _ := s.holders.get(key)
+		if _, known := in.get(holder); !known {
+			*s.work++
+			s.holders = s.holders.set(key, in.set(holder, held))
+		}
+	}
+}
+
+// heapKey numbers an allocation for the heap tree. Rest bindings have negative
+// sites.
+func heapKey(id allocID) uint32 {
+	site, key := id.site, uint32(0)
+	if site < 0 {
+		site, key = -site, 2
+	}
+	if id.summary {
+		key |= 1
+	}
+	return key | uint32(site)<<2 // #nosec G115 -- bounded by the AST node limit
+}
+
+func heapID(key uint32) allocID {
+	site := int(key >> 2)
+	if key&2 != 0 {
+		site = -site
+	}
+	return allocID{site: site, summary: key&1 != 0}
+}
+
+func newState() *state { return emptyState(new(int), newVarNumbers()) }
+
+func emptyState(work *int, vars *varNumbers) *state {
+	*work += stateCost
+	return &state{mut: nextMut(), continues: true, work: work, vars: vars}
+}
+
+// stateCost is the work of making a state, which is larger than most of the
+// entries that are copied or merged.
+const stateCost = 3
+
 func (s *state) clone() *state {
+	*s.work += stateCost
 	s.mut = nextMut()
-	s.envShared, s.capsShared, s.heapShared = true, true, true
 	return &state{
-		env: s.env, captures: s.captures, heap: s.heap,
-		mut:    nextMut(),
-		envVer: s.envVer, capsVer: s.capsVer, heapVer: s.heapVer,
-		envShared: true, capsShared: true, heapShared: true,
+		env: s.env, heap: s.heap, holders: s.holders, promoted: s.promoted,
+		mut:       nextMut(),
 		continues: s.continues,
 		work:      s.work,
+		vars:      s.vars,
 	}
 }
 
 // replaceWith overwrites s with the contents of src, keeping a stable *state
 // identity across a may-execute merge. It adopts src's storage and writer
 // token, so src must be a temporary that is never used again.
-func (s *state) replaceWith(src *state) {
-	s.env, s.captures, s.heap = src.env, src.captures, src.heap
-	s.mut = src.mut
-	s.envVer, s.capsVer, s.heapVer = src.envVer, src.capsVer, src.heapVer
-	s.envShared, s.capsShared, s.heapShared = src.envShared, src.capsShared, src.heapShared
-	s.continues = src.continues
+func (s *state) replaceWith(src *state) { *s = *src }
+
+func (s *state) getEnv(cv *js.Var) value {
+	v, _ := s.lookupEnv(cv)
+	return v
 }
 
-func (s *state) ownEnv() {
-	if !s.envShared {
-		return
+func (s *state) lookupEnv(cv *js.Var) (value, bool) {
+	id := s.vars.id(cv)
+	s.vars.read(envTree, id)
+	v, ok := s.env.get(id)
+	if !ok {
+		return value{}, false
 	}
-	*s.work += len(s.env)
-	env := make(map[*js.Var]value, len(s.env))
-	for k, v := range s.env {
-		env[k] = v
-	}
-	s.env = env
-	s.envVer = nextMut()
-	s.envShared = false
-}
-
-func (s *state) ownCaptures() {
-	if !s.capsShared {
-		return
-	}
-	*s.work += len(s.captures)
-	caps := make(map[js.INode]value, len(s.captures))
-	for k, v := range s.captures {
-		caps[k] = v
-	}
-	s.captures = caps
-	s.capsVer = nextMut()
-	s.capsShared = false
-}
-
-func (s *state) ownHeap() {
-	if !s.heapShared {
-		return
-	}
-	*s.work += len(s.heap)
-	heap := make(map[allocID]*object, len(s.heap))
-	for k, o := range s.heap {
-		heap[k] = o
-	}
-	s.heap = heap
-	s.heapVer = nextMut()
-	s.heapShared = false
+	return *v, true
 }
 
 func (s *state) setEnv(cv *js.Var, v value) {
-	s.ownEnv()
-	s.env[cv] = v
+	*s.work++
+	id := s.vars.id(cv)
+	s.note(varHolder(id), v)
+	s.env = s.env.set(id, &v)
 }
 
 func (s *state) delEnv(cv *js.Var) {
-	if _, ok := s.env[cv]; !ok {
-		return
+	if _, ok := s.lookupEnv(cv); ok {
+		*s.work++
+		s.env = s.env.del(s.vars.ids[cv])
 	}
-	s.ownEnv()
-	delete(s.env, cv)
 }
 
-func (s *state) setCapture(node js.INode, v value) {
-	s.ownCaptures()
-	s.captures[node] = v
-}
-
-func (s *state) delCapture(node js.INode) {
-	if _, ok := s.captures[node]; !ok {
-		return
-	}
-	s.ownCaptures()
-	delete(s.captures, node)
+// object returns the contents of an allocation for reading, or nil.
+func (s *state) object(id allocID) *object {
+	key := heapKey(id)
+	s.vars.read(heapTree, key)
+	o, _ := s.heap.get(key)
+	return o
 }
 
 // mutObject returns the object at id with in-place write rights for s, copying
-// it first when any other state may still reach it.
+// it first when any other state may still reach it. A caller that stores a value
+// with references in it must note them.
 func (s *state) mutObject(id allocID) *object {
-	o := s.heap[id]
+	o := s.object(id)
 	if o == nil {
 		return nil
 	}
 	if o.owner != s.mut {
-		*s.work += len(o.fields)
+		*s.work += 1 + len(o.fields)
 		o = o.clone()
 		o.owner = s.mut
-		s.ownHeap()
-		s.heap[id] = o
+		s.heap = s.heap.set(heapKey(id), o)
 	}
 	return o
+}
+
+// noteObject records every reference the object at id holds.
+func (s *state) noteObject(id allocID, o *object) {
+	holder := objectHolder(id)
+	*s.work += o.size()
+	for _, v := range o.fields {
+		s.note(holder, v)
+	}
+	s.note(holder, o.elem)
+	s.note(holder, o.wild)
+	s.note(holder, o.wildReq)
 }
 
 // installObject publishes an object s built or merged exclusively for itself,
 // granting in-place write rights.
 func (s *state) installObject(id allocID, o *object) {
 	o.owner = s.mut
-	s.ownHeap()
-	s.heap[id] = o
+	*s.work++
+	s.noteObject(id, o)
+	s.heap = s.heap.set(heapKey(id), o)
 }
 
 // shareObject publishes an object owned elsewhere without copying. Freezing
 // the owner makes every later writer, including s, copy first.
 func (s *state) shareObject(id allocID, o *object) {
 	o.owner = 0
-	s.ownHeap()
-	s.heap[id] = o
+	*s.work++
+	s.noteObject(id, o)
+	s.heap = s.heap.set(heapKey(id), o)
 }
 
 func (s *state) dropObject(id allocID) {
-	if _, ok := s.heap[id]; !ok {
-		return
-	}
-	s.ownHeap()
-	delete(s.heap, id)
+	*s.work++
+	s.heap = s.heap.del(heapKey(id))
 }
 
+// mergeAllocs unions two sets. It returns one of them when that holds the other,
+// so values that keep meeting stay cheap to compare.
 func mergeAllocs(a, b allocSet) allocSet {
-	if len(a) == 0 {
+	switch {
+	case len(b) == 0 || sameMap(a, b):
+		return a
+	case len(a) == 0:
+		return b
+	case coversAllocs(a, b):
+		return a
+	case coversAllocs(b, a):
 		return b
 	}
-	if len(b) == 0 {
-		return a
-	}
 	out := make(allocSet, len(a)+len(b))
-	for k := range a {
-		out[k] = true
-	}
-	for k := range b {
-		out[k] = true
-	}
+	maps.Copy(out, a)
+	maps.Copy(out, b)
 	return out
+}
+
+func coversAllocs(a, b allocSet) bool {
+	for id := range b {
+		if !a[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameMap[M ~map[K]V, K comparable, V any](a, b M) bool {
+	return len(a) == len(b) && reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
+}
+
+// mergeCost is the number of entries a merge of the values looks at.
+func mergeCost(a, b value) int {
+	n := 1
+	if !sameMap(a.scalar, b.scalar) {
+		n += len(a.scalar) + len(b.scalar)
+		for _, ts := range []taintSet{a.scalar, b.scalar} {
+			for _, chain := range ts {
+				n += len(chain) / 16
+			}
+		}
+	}
+	if !sameMap(a.allocs, b.allocs) {
+		n += len(a.allocs) + len(b.allocs)
+	}
+	if !a.fns.large() && !b.fns.large() {
+		n += len(a.fns) + len(b.fns)
+	}
+	return n
 }
 
 func mergeValue(a, b value) value {
@@ -347,7 +484,20 @@ func mergeValue(a, b value) value {
 		allocs:    mergeAllocs(a.allocs, b.allocs),
 		allocOnly: a.allocOnly && b.allocOnly,
 		scheme:    mergeScheme(a.scheme, b.scheme),
+		known:     mergeKnown(a.known, b.known),
+		fns:       mergeFuncs(a.fns, b.fns),
+		host:      a.host | b.host,
 	}
+}
+
+// joinValue is mergeValue for the merges of states.
+func joinValue(a, b value, vars *varNumbers, work *int) value {
+	x, y := a, b
+	x.allocs, y.allocs = nil, nil
+	*work += mergeCost(x, y)
+	out := mergeValue(x, y)
+	out.allocs = vars.joinAllocs(a.allocs, b.allocs, work)
+	return out
 }
 
 // valueUnion owns its maps. Folding many inputs with mergeValue would
@@ -359,10 +509,11 @@ type valueUnion struct {
 
 func (u *valueUnion) add(v value) {
 	if !u.have {
-		u.allocOnly, u.scheme, u.have = v.allocOnly, v.scheme, true
+		u.allocOnly, u.scheme, u.known, u.have = v.allocOnly, v.scheme, v.known, true
 	} else {
 		u.allocOnly = u.allocOnly && v.allocOnly
 		u.scheme = mergeScheme(u.scheme, v.scheme)
+		u.known = mergeKnown(u.known, v.known)
 	}
 	if len(v.allocs) != 0 {
 		if u.allocs == nil {
@@ -371,97 +522,16 @@ func (u *valueUnion) add(v value) {
 		maps.Copy(u.allocs, v.allocs)
 	}
 	u.scalar.include(v.scalar)
+	u.fns = mergeFuncs(u.fns, v.fns)
+	u.host |= v.host
 }
 
 // widenAbsentValue adds an untracked non-allocation alternative to v. A value
 // missing on one path cannot retain a definite allocation or URL scheme.
 func widenAbsentValue(v value) value {
 	v.allocOnly = false
-	v.scheme = schemeState{}
+	v.scheme, v.known = schemeState{}, nameState{}
 	return v
-}
-
-// advanceCallValue moves a value across one user-defined call edge. Facts past
-// depth 1 are discarded. Allocation identities remain available at a blocked
-// depth so the callee can still apply object mutations without propagating taint.
-func advanceCallValue(v value) value {
-	v.scalar = applyTaintDepth(v.scalar, 0, 1)
-	if len(v.allocs) != 0 {
-		refs := make(allocSet, len(v.allocs))
-		for ref := range v.allocs {
-			if ref.advance < 2 {
-				ref.advance++
-			}
-			refs[ref] = true
-		}
-		v.allocs = refs
-	}
-	return v
-}
-
-// returnValueAtDepthOne materializes the lazy allocation constraints accumulated
-// while a depth-1 callee used an argument, then records the return edge without
-// counting the same call twice.
-func returnValueAtDepthOne(v value) value {
-	v.scalar = applyTaintDepth(v.scalar, 1, 0)
-	if len(v.allocs) == 0 {
-		return v
-	}
-	refs := make(allocSet, len(v.allocs))
-	for ref := range v.allocs {
-		refs[composeAllocRef(ref, allocRef{minDepth: 1})] = true
-	}
-	v.allocs = refs
-	return v
-}
-
-func applyRefDepth(v value, parent allocRef) value {
-	v.scalar = applyTaintDepth(v.scalar, parent.minDepth, parent.advance)
-	if len(v.allocs) != 0 && (parent.minDepth != 0 || parent.advance != 0) {
-		refs := make(allocSet, len(v.allocs))
-		for ref := range v.allocs {
-			refs[composeAllocRef(ref, parent)] = true
-		}
-		v.allocs = refs
-	}
-	return v
-}
-
-// composeAllocRef applies parent after child. Each constraint represents
-// max(depth, minDepth) + advance, so a later minimum is discounted by an
-// advance the child has already applied.
-func composeAllocRef(child, parent allocRef) allocRef {
-	requiredMin := uint8(0)
-	if parent.minDepth > child.advance {
-		requiredMin = parent.minDepth - child.advance
-	}
-	if child.minDepth < requiredMin {
-		child.minDepth = requiredMin
-	}
-	child.advance += parent.advance
-	if child.advance > 2 {
-		child.advance = 2
-	}
-	return child
-}
-
-func applyTaintDepth(ts taintSet, minDepth, advance uint8) taintSet {
-	if len(ts) == 0 || (minDepth == 0 && advance == 0) {
-		return ts
-	}
-	out := make(taintSet, len(ts))
-	for fact, chain := range ts {
-		if fact.callDepth < minDepth {
-			fact.callDepth = minDepth
-		}
-		fact.callDepth += advance
-		if fact.callDepth <= 1 {
-			if existing, ok := out[fact]; !ok || shorterChain(chain, existing) {
-				out[fact] = chain
-			}
-		}
-	}
-	return out
 }
 
 func mergePresentValue(current value, present bool, next value) value {
@@ -471,7 +541,15 @@ func mergePresentValue(current value, present bool, next value) value {
 	return mergeValue(current, next)
 }
 
-func mergeObject(a, b *object) *object {
+func mergeObject(a, b *object, vars *varNumbers, work *int) *object {
+	join := func(x, y value) value { return joinValue(x, y, vars, work) }
+	joinPresent := func(x value, present bool, y value) value {
+		if !present {
+			return y
+		}
+		return join(x, y)
+	}
+	*work += len(a.fields) + len(b.fields)
 	n := &object{
 		elemMay:  a.elemMay || b.elemMay,
 		wildMay:  a.wildMay || b.wildMay,
@@ -487,28 +565,35 @@ func mergeObject(a, b *object) *object {
 		xhrScheme:   mergeXHRScheme(a, b),
 		wsMaybeOpen: a.wsMaybeOpen || b.wsMaybeOpen,
 		wsClosed:    a.wsClosed && b.wsClosed,
+		wildPending: a.wildPending || b.wildPending,
+		first:       min(a.first, b.first),
+		last:        max(a.last, b.last),
 	}
 	if a.elemMay {
 		n.elem = a.elem
 	}
 	if b.elemMay {
-		n.elem = mergePresentValue(n.elem, a.elemMay, b.elem)
+		n.elem = joinPresent(n.elem, a.elemMay, b.elem)
 	}
 	if a.wildMay {
 		n.wild = a.wild
 	}
 	if b.wildMay {
-		n.wild = mergePresentValue(n.wild, a.wildMay, b.wild)
+		n.wild = joinPresent(n.wild, a.wildMay, b.wild)
 	}
 	if n.wildMust {
-		n.wildReq = mergeValue(a.wildReq, b.wildReq)
+		n.wildReq = join(a.wildReq, b.wildReq)
+	}
+	if a.all != nil && b.all != nil {
+		all := join(*a.all, *b.all)
+		n.all = &all
 	}
 	n.fields = make(map[string]value, len(a.fields)+len(b.fields))
 	for k, v := range a.fields {
 		if bv, ok := b.fields[k]; ok {
-			n.fields[k] = mergeValue(v, bv)
+			n.fields[k] = join(v, bv)
 		} else if b.wildMay {
-			n.fields[k] = mergeValue(v, b.wild)
+			n.fields[k] = join(v, b.wild)
 		} else {
 			n.fields[k] = v
 		}
@@ -516,7 +601,7 @@ func mergeObject(a, b *object) *object {
 	for k, v := range b.fields {
 		if _, ok := n.fields[k]; !ok {
 			if a.wildMay {
-				n.fields[k] = mergeValue(a.wild, v)
+				n.fields[k] = join(a.wild, v)
 			} else {
 				n.fields[k] = v
 			}
@@ -547,6 +632,114 @@ func mergeXHRScheme(a, b *object) schemeState {
 	}
 }
 
+// instances lists the earlier current instances of a site, the last one first.
+type instances struct {
+	born, count int
+	older       *instances
+}
+
+func (x *instances) len() int {
+	if x == nil {
+		return 0
+	}
+	return x.count
+}
+
+// alignInstances gives an object that both states know the same name in both. A
+// path on which a site ran again calls the instance from before an older one, so
+// the other path has to call it that too. Otherwise it would become one object
+// with the new one. An instance that only one path made stays the current one, and
+// so does one that the other path replaced everywhere.
+func alignInstances(a, b *state) {
+	states := [2]*state{a, b}
+	var older [2][]int
+	// more is the longer list of a site, and count what the state of side has.
+	behind := func(side int, key uint32, more *instances, count int) (*instances, bool) {
+		if cur := states[side].object(heapID(key)); cur != nil {
+			*a.work += more.count - count
+			next := more
+			for next.count > count+1 {
+				next = next.older
+			}
+			if next.born == cur.last && !sameUsers(states[side], states[1-side], heapID(key).site) {
+				older[side] = append(older[side], heapID(key).site)
+			}
+		}
+		return more, true
+	}
+	lists := pmerge[*instances]{
+		work:  a.work,
+		onlyA: func(key uint32, x *instances) (*instances, bool) { return behind(1, key, x, 0) },
+		onlyB: func(key uint32, y *instances) (*instances, bool) { return behind(0, key, y, 0) },
+		both: func(key uint32, x, y *instances) (*instances, bool) {
+			if x.count < y.count {
+				return behind(0, key, y, x.count)
+			} else if y.count < x.count {
+				return behind(1, key, x, y.count)
+			}
+			return x, true
+		},
+	}
+	promoted := lists.merge(a.promoted, b.promoted)
+	for side, s := range states {
+		for _, site := range older[side] {
+			s.promoteCurrent(site)
+		}
+		s.promoted = promoted
+	}
+}
+
+// sameUsers reports whether the same variables and objects refer to the current
+// instance of the site in both states, and nothing in the state ahead refers to an
+// older one. One name then does for both instances, and a write to it is certain.
+func sameUsers(behind, ahead *state, site int) bool {
+	id := allocID{site: site}
+	return behind.vars.heldSites[site] == 0 && len(ahead.users(allocID{site: site, summary: true}, 1)) == 0 &&
+		slices.Equal(behind.users(id, math.MaxInt), ahead.users(id, math.MaxInt))
+}
+
+// users returns the holders that refer to the object now, but not more than limit.
+func (s *state) users(id allocID, limit int) []uint32 {
+	var out []uint32
+	refers := func(v value) bool { return v.allocs[id] }
+	in, _ := s.holders.get(heapKey(id))
+	in.each(func(holder uint32, _ *byte) {
+		if len(out) == limit {
+			return
+		}
+		*s.work++
+		used := false
+		if holder&1 == 0 {
+			v, ok := s.env.get(holder >> 1)
+			used = ok && refers(*v)
+		} else if o, ok := s.heap.get(holder >> 1); ok {
+			*s.work += len(o.fields)
+			used = refers(o.elem) || refers(o.wild) || refers(o.wildReq) || anyValue(o.fields, refers)
+		}
+		if used {
+			out = append(out, holder)
+		}
+	})
+	return out
+}
+
+// mergeResults is mergeState for two paths that each end with a value. The merge
+// can rename the objects of the value, so it waits in its state.
+func mergeResults(a *state, av value, b *state, bv value) (*state, value) {
+	if a.promoted != b.promoted && a.continues && b.continues && len(av.allocs)+len(bv.allocs) != 0 {
+		a, b = a.clone(), b.clone()
+		ah, bh := a.hold(av), b.hold(bv)
+		alignInstances(a, b)
+		bv, av = b.release(bh), a.release(ah)
+	}
+	return mergeState(a, b), mergeValue(av, bv)
+}
+
+// neutral returns a value that changes nothing when it is merged with v.
+func (v value) neutral() value {
+	return value{allocOnly: v.allocOnly, scheme: v.scheme, known: v.known}
+}
+
 func mergeState(a, b *state) *state {
 	if !a.continues && b.continues {
 		return b.clone()
@@ -554,98 +747,72 @@ func mergeState(a, b *state) *state {
 	if a.continues && !b.continues {
 		return a.clone()
 	}
-	n := &state{mut: nextMut(), continues: a.continues || b.continues, work: a.work}
-	// Equal versions mean both sides still hold the identical shared map, so
-	// its self-merge is itself and the result becomes one more holder.
-	if a.envVer == b.envVer {
-		n.env, n.envVer = a.env, a.envVer
-		n.envShared, a.envShared, b.envShared = true, true, true
-	} else {
-		*n.work += len(a.env) + len(b.env)
-		n.env = make(map[*js.Var]value, len(a.env)+len(b.env))
-		n.envVer = nextMut()
-		for k, v := range a.env {
-			*n.work += v.size()
-			if bv, ok := b.env[k]; ok {
-				if merged := mergeValue(v, bv); storable(merged) {
-					n.env[k] = merged
-				}
-			} else {
-				v = widenAbsentValue(v)
-				if storable(v) {
-					n.env[k] = v
-				}
-			}
-		}
-		for k, v := range b.env {
-			if _, ok := a.env[k]; !ok {
-				v = widenAbsentValue(v)
-				if storable(v) {
-					n.env[k] = v
-				}
-			}
-		}
+	if a.promoted != b.promoted {
+		a, b = a.clone(), b.clone()
+		alignInstances(a, b)
 	}
-	if a.capsVer == b.capsVer {
-		n.captures, n.capsVer = a.captures, a.capsVer
-		n.capsShared, a.capsShared, b.capsShared = true, true, true
-	} else {
-		*n.work += len(a.captures) + len(b.captures)
-		n.captures = make(map[js.INode]value, len(a.captures)+len(b.captures))
-		n.capsVer = nextMut()
-		for node, v := range a.captures {
-			*n.work += v.size()
-			if bv, ok := b.captures[node]; ok {
-				n.captures[node] = mergeValue(v, bv)
-			} else {
-				n.captures[node] = widenAbsentValue(v)
-			}
+	// The result shares the objects of both sides, so neither may write to them
+	// in place any more.
+	a.mut, b.mut = nextMut(), nextMut()
+	n := &state{mut: nextMut(), continues: a.continues || b.continues, promoted: a.promoted, work: a.work, vars: a.vars}
+	widen := func(_ uint32, v *value) (*value, bool) { return widenStored(v) }
+	env := pmerge[*value]{onlyA: widen, onlyB: widen, work: n.work, both: func(_ uint32, av, bv *value) (*value, bool) {
+		return mergeStored(av, bv, n.vars, n.work)
+	}}
+	n.env = env.merge(a.env, b.env)
+	// Objects present on one side only are shared into the merged state; only
+	// genuinely diverged objects are merged into a fresh object the result owns.
+	heap := pmerge[*object]{work: n.work, both: func(_ uint32, ao, bo *object) (*object, bool) {
+		m := mergeObject(ao, bo, n.vars, n.work)
+		switch {
+		case m.same(ao):
+			return ao, true
+		case m.same(bo):
+			return bo, true
 		}
-		for node, v := range b.captures {
-			if _, ok := a.captures[node]; !ok {
-				n.captures[node] = widenAbsentValue(v)
-			}
-		}
-	}
-	if a.heapVer == b.heapVer {
-		n.heap, n.heapVer = a.heap, a.heapVer
-		n.heapShared, a.heapShared, b.heapShared = true, true, true
-		return n
-	}
-	*n.work += len(a.heap) + len(b.heap)
-	n.heap = make(map[allocID]*object, len(a.heap)+len(b.heap))
-	n.heapVer = nextMut()
-	// Objects present on one side, or pointer-identical on both, are shared
-	// into the merged state frozen; only genuinely diverged objects are merged
-	// into a fresh object the result owns.
-	for k, oa := range a.heap {
-		if ob, ok := b.heap[k]; ok {
-			if oa == ob {
-				oa.owner = 0
-				n.heap[k] = oa
-			} else {
-				*n.work += oa.size() + ob.size()
-				m := mergeObject(oa, ob)
-				m.owner = n.mut
-				n.heap[k] = m
-			}
-		} else {
-			oa.owner = 0
-			n.heap[k] = oa
-		}
-	}
-	for k, ob := range b.heap {
-		if _, ok := a.heap[k]; !ok {
-			ob.owner = 0
-			n.heap[k] = ob
-		}
-	}
+		m.owner = n.mut
+		return m, true
+	}}
+	n.heap = heap.merge(a.heap, b.heap)
+	n.holders = mergeHolders(a.holders, b.holders, n.work)
 	return n
+}
+
+func mergeHolders(a, b pmap[holderSet], work *int) pmap[holderSet] {
+	sets := pmerge[*byte]{work: work, both: func(_ uint32, v, _ *byte) (*byte, bool) { return v, true }}
+	all := pmerge[holderSet]{work: work, both: func(_ uint32, x, y holderSet) (holderSet, bool) {
+		return sets.merge(x, y), true
+	}}
+	return all.merge(a, b)
+}
+
+// widenStored and mergeStored keep the stored value when it does not change, so
+// that later merges still see it as shared.
+func widenStored(v *value) (*value, bool) {
+	if v.allocOnly || v.scheme.set || v.known != (nameState{}) {
+		wide := widenAbsentValue(*v)
+		v = &wide
+	}
+	return v, storable(*v)
+}
+
+func mergeStored(a, b *value, vars *varNumbers, work *int) (*value, bool) {
+	merged := joinValue(*a, *b, vars, work)
+	switch {
+	case valueEqual(merged, *a):
+		return a, storable(*a)
+	case valueEqual(merged, *b):
+		return b, storable(*b)
+	}
+	return &merged, storable(merged)
 }
 
 func allocsEqual(a, b allocSet) bool {
 	if len(a) != len(b) {
 		return false
+	}
+	if sameMap(a, b) {
+		return true
 	}
 	for k := range a {
 		if !b[k] {
@@ -656,7 +823,7 @@ func allocsEqual(a, b allocSet) bool {
 }
 
 func valueEqual(a, b value) bool {
-	return a.allocOnly == b.allocOnly && a.scheme == b.scheme &&
+	return a.allocOnly == b.allocOnly && a.scheme == b.scheme && a.known == b.known && a.host == b.host && sameFuncs(a.fns, b.fns) &&
 		taintEqual(a.scalar, b.scalar) && allocsEqual(a.allocs, b.allocs)
 }
 
@@ -686,42 +853,18 @@ func objectEqual(a, b *object) bool {
 	return true
 }
 
+// same reports whether a and b are equal and may be the same instances.
+func (a *object) same(b *object) bool {
+	return a.first == b.first && a.last == b.last && objectEqual(a, b)
+}
+
 func stateEqual(a, b *state) bool {
-	if a.continues != b.continues || len(a.env) != len(b.env) ||
-		len(a.captures) != len(b.captures) || len(a.heap) != len(b.heap) {
+	if a.continues != b.continues {
 		return false
 	}
-	if a.envVer != b.envVer {
-		for k, va := range a.env {
-			vb, ok := b.env[k]
-			if !ok || !valueEqual(va, vb) {
-				return false
-			}
-		}
-	}
-	if a.capsVer != b.capsVer {
-		for node, va := range a.captures {
-			vb, ok := b.captures[node]
-			if !ok || !valueEqual(va, vb) {
-				return false
-			}
-		}
-	}
-	if a.heapVer != b.heapVer {
-		for k, oa := range a.heap {
-			ob, ok := b.heap[k]
-			if !ok {
-				return false
-			}
-			if oa == ob {
-				continue
-			}
-			if !objectEqual(oa, ob) {
-				return false
-			}
-		}
-	}
-	return true
+	sameValue := func(va, vb *value) bool { return va == vb || valueEqual(*va, *vb) }
+	sameObject := func(oa, ob *object) bool { return oa == ob || oa.same(ob) }
+	return pmapEqual(a.env, b.env, sameValue, a.work) && pmapEqual(a.heap, b.heap, sameObject, a.work)
 }
 
 // fieldKind selects which slot of an object a member access reaches.
@@ -744,18 +887,19 @@ type fieldKey struct {
 func fieldKeyOf(key js.IExpr) fieldKey {
 	key = ungroupExpr(key)
 	if name, ok := staticStringOrIdent(key); ok {
-		if isArrayIndexName(name) {
-			return fieldKey{kind: fieldElem, name: name}
-		}
-		return fieldKey{kind: fieldNamed, name: name}
+		return fieldKeyOfName(name)
 	}
 	if name, ok := numericPropertyNameOf(key); ok {
-		if isArrayIndexName(name) {
-			return fieldKey{kind: fieldElem, name: name}
-		}
-		return fieldKey{kind: fieldNamed, name: name}
+		return fieldKeyOfName(name)
 	}
 	return fieldKey{kind: fieldWild}
+}
+
+func fieldKeyOfName(name string) fieldKey {
+	if isArrayIndexName(name) {
+		return fieldKey{kind: fieldElem, name: name}
+	}
+	return fieldKey{kind: fieldNamed, name: name}
 }
 
 func numericPropertyNameOf(expr js.IExpr) (string, bool) {
@@ -844,6 +988,16 @@ func isArrayIndexName(name string) bool {
 	return err == nil && n < 1<<32-1
 }
 
+// union returns what a read with an unknown key can give.
+func (o *object) union(work *int) value {
+	if o.all == nil {
+		*work += o.size()
+		all, _ := getField(o, fieldKey{kind: fieldWild})
+		o.all = &all
+	}
+	return *o.all
+}
+
 // getField reads one field of an object. A static named read and a wildcard read
 // both consume the wildcard, because a wildcard write may have set any property.
 func getField(o *object, key fieldKey) (value, bool) {
@@ -872,6 +1026,9 @@ func getField(o *object, key fieldKey) (value, bool) {
 		}
 		return out, false
 	default:
+		if o.all != nil {
+			return *o.all, false
+		}
 		var out valueUnion
 		if o.elemMay {
 			out.add(o.elem)
@@ -879,19 +1036,39 @@ func getField(o *object, key fieldKey) (value, bool) {
 		if o.wildMay {
 			out.add(o.wild)
 		}
-		for _, fv := range o.fields {
-			out.add(fv)
+		for name, fv := range o.fields {
+			if name != protoField {
+				out.add(fv)
+			}
 		}
 		return out.value, false
 	}
 }
 
+// widenUnion adds a value written to a property to the cached union.
+func (o *object) widenUnion(v value) {
+	if o.all != nil {
+		all := mergeValue(*o.all, v)
+		o.all = &all
+	}
+}
+
 func (o *object) setNamed(name string, v value, strong bool) {
+	switch old, ok := o.fields[name]; {
+	case name == protoField:
+	case strong && ok && (old.size() != 0 || old.host != 0):
+		o.all = nil
+	case strong || ok:
+		o.widenUnion(v)
+	default:
+		o.widenUnion(mergeValue(o.wild, v))
+	}
 	if o.fields == nil {
 		o.fields = map[string]value{}
 	}
 	if strong {
 		o.fields[name] = v
+		o.wildPending = o.wildPending || o.wildMay
 		// A preceding wildcard write may have selected this exact property, so it
 		// is no longer certain that an unresolved field remains after overwrite.
 		o.wildMust = false
@@ -915,6 +1092,7 @@ func (o *object) setNamed(name string, v value, strong bool) {
 }
 
 func (o *object) deleteNamed(name string) {
+	o.all = nil
 	// The required unresolved property may be the deleted name. Other unresolved
 	// properties remain possible, but none remains certain after this delete.
 	o.wildMust = false
@@ -926,6 +1104,7 @@ func (o *object) deleteNamed(name string) {
 			o.fields = map[string]value{}
 		}
 		o.fields[name] = value{}
+		o.wildPending = true
 	} else {
 		delete(o.fields, name)
 	}
@@ -933,6 +1112,7 @@ func (o *object) deleteNamed(name string) {
 }
 
 func (o *object) weakElem(v value, definite bool) {
+	o.widenUnion(v)
 	o.elem, o.elemMay = mergePresentValue(o.elem, o.elemMay, v), true
 	if definite {
 		o.elemMust = true
@@ -943,17 +1123,26 @@ func (o *object) weakElem(v value, definite bool) {
 // absorb it because the key may select any of them; a later strong named write
 // can then replace that field without clearing the wildcard for other names.
 func (a *analysis) writeWild(o *object, v value, definite bool) {
-	a.budget.work += o.size() + len(o.fields)*v.size()
-	if !a.alive() {
-		return
-	}
-	o.wild, o.wildMay = mergePresentValue(o.wild, o.wildMay, v), true
+	wild := mergePresentValue(o.wild, o.wildMay, v)
+	absorbed := o.wildMay && !o.wildPending && valueEqual(wild, o.wild)
+	a.budget.work += o.wild.size() + v.size()
 	if definite {
 		o.wildMust = true
 		o.wildReq = v
 	} else if o.wildMust {
 		o.wildReq = mergeValue(o.wildReq, v)
 	}
+	if absorbed {
+		return
+	}
+	a.budget.work += o.size() + len(o.fields)*v.size()
+	if !a.alive() {
+		return
+	}
+	o.widenUnion(v)
+	o.wild, o.wildMay = wild, true
+	// A property that was overwritten since still lacks the earlier values.
+	o.wildPending = o.wildPending && !valueEqual(wild, v)
 	for k, fv := range o.fields {
 		o.fields[k] = mergeValue(fv, v)
 	}

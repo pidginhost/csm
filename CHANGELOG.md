@@ -65,6 +65,19 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The deep scan now also checks JavaScript that runs when a page loads, closes or is clicked for keyloggers.
 - The deep scan now also finds JavaScript keyloggers that send the keys in request headers.
 - The deep scan now also finds JavaScript keyloggers that store the keys in page-wide variables.
+- The deep scan now also finds JavaScript keyloggers that change the case or format of the keys, or send them as form data.
+- The deep scan now also finds JavaScript keyloggers that start from classes, promises, jQuery or listener objects, or that rename page objects.
+- The deep scan now also finds JavaScript keyloggers inside text that a timer runs as code, and names files where it cannot read such text.
+- The deep scan now also finds JavaScript keyloggers that pass keys through exceptions, rejected promises or interrupted `try` blocks.
+- The deep scan now also finds JavaScript keyloggers hidden behind a function name that the script assigns many times.
+- The deep scan now also finds JavaScript keyloggers that large scripts set up through shared helper functions or a long chain of callbacks.
+- The deep scan now names more JavaScript files in which a timer runs text that it cannot read, also when names or quotes are joined into it.
+- The deep scan now also finds JavaScript keyloggers that add the keys inside array or text callbacks, or that rename built-in functions.
+- The deep scan now also finds JavaScript keyloggers written as a class that picks its handler by the event type.
+- The deep scan now also finds JavaScript keyloggers that call a shared helper again while they put the keys together.
+- The deep scan now also finds JavaScript keyloggers that pass a key through several helper functions before they send it.
+- The deep scan now also finds JavaScript keyloggers that collect the rest of a list and of an object in the same variable.
+- The deep scan now also finds JavaScript keyloggers that put the keys into an object inside an `async` function or a promise callback.
 - CSM now reports a site PHP configuration file that switches off the `open_basedir` restriction with a word such as `none`.
 - CSM now reports WordPress login and XML-RPC floods when the client writes the script name in percent-encoded form.
 - The ModSecurity limits for WordPress login, XML-RPC and REST batch requests now work with Apache on cPanel, are gone on LiteSpeed, and `csm doctor` warns when they cannot work.
@@ -219,6 +232,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - WordPress database checks now find an injected script behind any number of harmless ones, and one endless site can no longer hold up the others.
 - A small crafted PHP file can no longer hold up scans for minutes, and is still checked in full.
 - A small crafted JavaScript file can no longer hold up the keylogger scan; it is reported as not analyzed.
+- The deep scan now finishes keylogger analysis of large scripts, including a stock WordPress one, instead of reporting them as not analyzed.
+- The deep scan now lists ordinary event dispatchers and event queues as not fully analyzed instead of reporting them as JavaScript keyloggers.
+- The deep scan no longer reports a shortcut handler as a JavaScript keylogger because it builds its request with the helper that also read the key.
 - Pages that only show a phishing site in a full-screen frame, or send their form to one, are now found however the HTML is written.
 - Stolen logins that a phishing kit stores in a web page are now reported, as they are in text files.
 - Stolen logins stored by a phishing kit are now reported as soon as they are written, under every file name the deep scan checks.

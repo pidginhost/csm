@@ -1,6 +1,10 @@
 package jstaint
 
-import "github.com/tdewolff/parse/v2/js"
+import (
+	"bytes"
+
+	"github.com/tdewolff/parse/v2/js"
+)
 
 // canonicalVar follows the parser's Link chain to the declaration identity. The
 // parser sets Link when it merges an undeclared use with its later declaration
@@ -58,6 +62,9 @@ func staticBytesOrIdent(expr js.IExpr) ([]byte, bool) {
 			return nil, false
 		}
 		return templateCooked(lit.Tail), true
+	case *js.Var:
+		// A private name is only ever a member name.
+		return lit.Data, bytes.HasPrefix(lit.Data, []byte("#"))
 	default:
 		return nil, false
 	}
