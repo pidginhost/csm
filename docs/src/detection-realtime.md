@@ -1922,9 +1922,13 @@ The panel process and everything between it and the writer must run as root. Som
 
 Cached executable evidence must come from a resolved procfs link. An exec-event filename or script argument does not qualify.
 
-Ancestry is available on every Linux build before monitoring starts. For writes in place, CSM checks both the real and effective users. For each cached process still running, CSM also checks the parent and any recorded start time. If a process drops root and exits between observations, the cache can still show it as root.
+Ancestry is available on every Linux build before monitoring starts. For writes in place, CSM checks both the real and effective users. For cached processes still running, CSM checks the name, parent, any recorded start time and the executable used to prove panel maintenance. A cached parent that started after its child cannot vouch for it.
 
-For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether each of the nearest ancestors was root at that moment, so a non-root ancestor that has already exited still ends the chain. This also applies to programs started by CSM. The event records only the writer's real user. CSM can check its effective user only while it is still running.
+If CSM sees a cached process drop root, its earlier credentials no longer count after exit. A process that drops root and exits between observations can still appear as root.
+
+For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether each of the nearest ancestors was root at that moment, so a non-root ancestor that has already exited still ends the chain. This also applies to programs started by CSM.
+
+The replacement event records only the writer's real user. CSM checks its effective user while it is still running. After exit, a matching cached record can rule out root, but CSM cannot verify the writer's effective user at the moment of replacement.
 
 ### cPanel session log fields
 

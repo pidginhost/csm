@@ -16,6 +16,7 @@ type Cache struct {
 	ttl       time.Duration
 	ll        *list.List            // front = most-recently-used
 	index     map[int]*list.Element // pid -> element holding *processEntry
+	version   uint64
 	now       func() time.Time
 	evictions atomic.Uint64
 	ttlPurges atomic.Uint64
@@ -49,6 +50,8 @@ func (c *Cache) Put(e processEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e.lastTouch = c.now()
+	c.version++
+	e.version = c.version
 	if el, ok := c.index[e.PID]; ok {
 		el.Value = &e
 		c.ll.MoveToFront(el)
@@ -58,6 +61,20 @@ func (c *Cache) Put(e processEntry) {
 	c.index[e.PID] = el
 	for c.ll.Len() > c.cap {
 		c.evictOldestLocked()
+	}
+}
+
+// RevokeRoot withdraws ancestry proof after a live observation contradicted
+// the cache. A concurrent exec or enrichment may have replaced this snapshot
+// while the caller read procfs, even without changing the PID or start time.
+func (c *Cache) RevokeRoot(snapshot *ProcessContext) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el := c.index[snapshot.PID]; el != nil {
+		entry := el.Value.(*processEntry)
+		if entry.version == snapshot.version {
+			entry.Root = false
+		}
 	}
 }
 

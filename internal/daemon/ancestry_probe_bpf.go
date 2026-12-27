@@ -24,17 +24,28 @@ func cacheAncestryEvidence(pid uint32, panelRoots []string) ancestryEvidence {
 		return ev
 	}
 	for cur := cache.Materialize(int(pid)); cur != nil && cur.PID > 1; cur = cur.Parent {
-		if !cachedProcessIsRoot(cur) {
+		if !cur.UIDKnown || !cur.Root {
+			ev.cacheRejected = true
+			break
+		}
+		root, panel := checkCachedProcess(cur, panelRoots)
+		if !root {
+			cache.RevokeRoot(cur)
 			ev.cacheRejected = true
 			break
 		}
 		if isPackageManagerComm(cur.Comm) {
 			ev.packageManager = true
 		}
-		if !ev.panelTool && cur.ExeResolved && exeInPanelRoot(cur.Exe, panelRoots) {
-			if mode, uid, err := exeStat(cur.Exe); err == nil {
-				ev.panelTool = panelToolExeTrusted(cur.Exe, panelRoots, mode, uid)
-			}
+		if panel {
+			ev.panelTool = true
+			panelRoots = nil
+		}
+		// PPIDs are just numbers. An entry newer than the child cannot
+		// establish who started it, even if both have since exited.
+		if cur.Parent != nil && cur.StartedAt != nil && cur.Parent.StartedAt != nil && cur.Parent.StartedAt.After(*cur.StartedAt) {
+			ev.cacheRejected = true
+			break
 		}
 	}
 	return ev
@@ -42,21 +53,27 @@ func cacheAncestryEvidence(pid uint32, panelRoots []string) ancestryEvidence {
 
 // A live process may have dropped root or its PID may have changed hands.
 // Only an exited process can rely on the cached credentials alone.
-func cachedProcessIsRoot(cur *processctx.ProcessContext) bool {
-	if !cur.UIDKnown || !cur.Root {
-		return false
+func checkCachedProcess(cur *processctx.ProcessContext, panelRoots []string) (root, panel bool) {
+	if !cur.ExeResolved || !exeInPanelRoot(cur.Exe, panelRoots) {
+		panelRoots = nil
 	}
 	// #nosec G115 -- Linux task IDs fit in a signed pid_t.
-	_, parent, root, err := readProcStatus(int32(cur.PID))
+	p, err := readProcStatus(int32(cur.PID), panelRoots)
 	if err != nil {
-		return procGone(err)
+		gone := procGone(err)
+		return gone, gone && trustedPanelExe(cur.Exe, panelRoots)
 	}
-	if !root || int(parent) != cur.PPID {
-		return false
+	if !p.root || int(p.ppid) != cur.PPID || p.comm != cur.Comm {
+		return false, false
 	}
-	if cur.StartedAt == nil {
-		return true
+	// Exec preserves the start time and can preserve the name too.
+	if len(panelRoots) != 0 && p.exe != cur.Exe {
+		return false, false
 	}
-	started, ok := processCtxReadStartedAt(cur.PID)
-	return ok && started.Equal(*cur.StartedAt)
+	if cur.StartedAt != nil {
+		if started, ok := processCtxReadStartedAt(cur.PID); !ok || !started.Equal(*cur.StartedAt) {
+			return false, false
+		}
+	}
+	return true, p.panelTool
 }

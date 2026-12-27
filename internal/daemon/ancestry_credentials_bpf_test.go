@@ -82,9 +82,11 @@ func TestCachedAncestryChecksLiveIdentity(t *testing.T) {
 		t.Errorf("different parent followed by exit: %+v", got)
 	}
 	processCtxReadStartedAt = func(int) (time.Time, bool) { return time.Unix(100, 0), true }
-	cache.PutFromExecStartedAt(writer, 99, 0, "dnf", "/usr/bin/dnf", time.Unix(10, 0))
-	if got := ancestryEvidenceFor(writer); got.vanished || !got.none() {
-		t.Errorf("reused writer PID inherited old proof: %+v", got)
+	for _, comm := range []string{"dnf", "cp"} {
+		cache.PutFromExecStartedAt(writer, 99, 0, comm, "/usr/bin/"+comm, time.Unix(10, 0))
+		if got := ancestryEvidenceFor(writer); got.vanished || !got.none() {
+			t.Errorf("reused writer PID inherited old %s proof: %+v", comm, got)
+		}
 	}
 }
 
@@ -165,4 +167,143 @@ func TestSensitiveFileRenameRootChain(t *testing.T) {
 	if ev.fromCSM() {
 		t.Error("credited a non-root writer to CSM")
 	}
+}
+
+func TestCachedAncestryRemembersObservedDropAfterExit(t *testing.T) {
+	old := ancestryCache.Load()
+	t.Cleanup(func() { wireAncestryCache(old) })
+	overridePanelToolRoots(t, nil)
+	const writer, shell, tool = 300, 200, 100
+	cache := processctx.NewCache(8, time.Minute)
+	wireAncestryCache(cache)
+	cache.PutFromProc(writer, shell, 0, "", "", "cp", "/usr/bin/cp", nil)
+	cache.PutFromProc(shell, tool, 0, "", "", "sh", "/usr/bin/sh", nil)
+	cache.PutFromProc(tool, 1, 0, "", "", "dnf", "/usr/bin/dnf", nil)
+	root := fakeProc(t, map[int32]struct {
+		comm string
+		ppid int32
+	}{shell: {"sh", tool}})
+	overrideProcRoot(t, root)
+	if !ancestryEvidenceFor(writer).packageManager {
+		t.Fatal("root shell did not qualify")
+	}
+	writeProcStatus(t, root, shell, tool, credentialLines["dropped"])
+	if ev := ancestryEvidenceFor(writer); !ev.none() || ev.vanished {
+		t.Fatalf("live shell after drop: %+v", ev)
+	}
+	overrideProcRoot(t, t.TempDir())
+	if ev := ancestryEvidenceFor(writer); !ev.none() || ev.vanished {
+		t.Errorf("exited shell regained proof: %+v", ev)
+	}
+}
+
+func TestCachedAncestryDoesNotFollowReusedParent(t *testing.T) {
+	old := ancestryCache.Load()
+	t.Cleanup(func() { wireAncestryCache(old) })
+	overrideProcRoot(t, t.TempDir())
+	overridePanelToolRoots(t, nil)
+	cache := processctx.NewCache(8, time.Minute)
+	wireAncestryCache(cache)
+	cache.PutFromProcStartedAt(300, 200, 0, "", "", "cp", "/usr/bin/cp", nil, time.Unix(10, 0))
+	for _, start := range []int64{9, 10, 11} {
+		cache.PutFromProcStartedAt(200, 1, 0, "", "", "dnf", "/usr/bin/dnf", nil, time.Unix(start, 0))
+		ev := ancestryEvidenceFor(300)
+		if ev.packageManager != (start <= 10) || start > 10 && ev.vanished {
+			t.Errorf("parent started at %d, child at 10: %+v", start, ev)
+		}
+	}
+}
+
+func TestCachedAncestryRecheckPreservesNewEntry(t *testing.T) {
+	old, started := ancestryCache.Load(), processCtxReadStartedAt
+	t.Cleanup(func() { wireAncestryCache(old); processCtxReadStartedAt = started })
+	overridePanelToolRoots(t, nil)
+	overrideProcRoot(t, fakeProc(t, map[int32]struct {
+		comm string
+		ppid int32
+	}{300: {"cp", 1}}))
+	cache := processctx.NewCache(8, time.Minute)
+	wireAncestryCache(cache)
+	cache.PutFromProcStartedAt(300, 1, 0, "", "", "cp", "/usr/bin/cp", nil, time.Unix(10, 0))
+	processCtxReadStartedAt = func(pid int) (time.Time, bool) {
+		cache.PutFromProcStartedAt(pid, 1, 0, "", "", "dnf", "/usr/bin/dnf", nil, time.Unix(20, 0))
+		return time.Unix(20, 0), true
+	}
+	if got := cacheAncestryEvidence(300, nil); !got.cacheRejected {
+		t.Fatal("accepted a different process")
+	}
+	overrideProcRoot(t, t.TempDir())
+	if !ancestryEvidenceFor(300).packageManager {
+		t.Fatal("rechecking the old process revoked the new process")
+	}
+}
+
+func TestSensitiveFileRenameWriterIdentity(t *testing.T) {
+	old, started, self := ancestryCache.Load(), processStartedAt, ownPID
+	t.Cleanup(func() { wireAncestryCache(old); processStartedAt, ownPID = started, self })
+	ownPID = 90
+	const writer, tool = 300, 200
+	const exe = "/usr/local/cpanel/bin/tool"
+	root := fakeProc(t, map[int32]struct {
+		comm string
+		ppid int32
+	}{writer: {"mv", tool}, tool: {"panel", 1}})
+	overrideProcRoot(t, root)
+	overridePanelToolRoots(t, cpanelRoots)
+	writeProcExe(t, root, tool, exe)
+	overrideExeStat(t, map[string]struct {
+		mode os.FileMode
+		uid  uint32
+	}{exe: {0o755, 0}})
+	ev := SensitiveFileEvent{PID: writer, Start: fakeStart}
+	ev.Ancestors[0] = sensitiveAncestor{Start: fakeStart, PID: tool, Root: true}
+	ev.Ancestors[1] = sensitiveAncestor{Start: fakeStart, PID: ownPID, Root: true}
+	processStartedAt = func(pid int) (time.Time, bool) {
+		if pid == writer {
+			return rootProcessClock.StartTimeFromBootNS(2 * fakeStart)
+		}
+		return rootProcessClock.StartTimeFromBootNS(fakeStart)
+	}
+	cache := processctx.NewCache(8, time.Minute)
+	wireAncestryCache(cache)
+	check := func(name string, want bool) {
+		t.Helper()
+		reason := ""
+		if want {
+			reason = panelToolAncestryReason
+		}
+		if got := ev.provenance(); got != reason {
+			t.Errorf("%s: panel reason %q, want %q", name, got, reason)
+		}
+		if got := ev.fromCSM(); got != want {
+			t.Errorf("%s: CSM child = %v, want %v", name, got, want)
+		}
+	}
+	check("reused live writer PID", false)
+	writeProcStatus(t, root, writer, tool, credentialLines["dropped"])
+	entry, err := processctx.NewProcReader(root, time.Second).Read(writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := fakeProc(t, map[int32]struct {
+		comm string
+		ppid int32
+	}{tool: {"panel", 1}})
+	writeProcExe(t, gone, tool, exe)
+	overrideProcRoot(t, gone)
+	for _, start := range []uint64{2 * fakeStart, fakeStart} {
+		var ok bool
+		entry.StartedAt, ok = rootProcessClock.StartTimeFromBootNS(start)
+		if !ok {
+			t.Fatal("no start time")
+		}
+		cache.Put(entry)
+		check("exited writer", start != fakeStart)
+	}
+	cache.PutFromProcStartedAt(writer, tool, 0, "", "", "mv", "/usr/bin/mv", nil, entry.StartedAt)
+	processStartedAt = func(int) (time.Time, bool) { return entry.StartedAt, true }
+	overrideProcRoot(t, root)
+	check("live writer dropped root", false)
+	overrideProcRoot(t, gone)
+	check("same writer after exit", false)
 }

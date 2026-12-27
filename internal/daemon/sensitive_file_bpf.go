@@ -1031,15 +1031,35 @@ func (a sensitiveAncestor) matchesProcess() bool {
 	return alive && now.Equal(started)
 }
 
-// The event carries only the writer's real UID. Check the effective UID
-// while the writer is still available, even when its parent supplies proof.
+// The event carries only the writer's real UID. Never borrow the effective
+// UID of a later occupant of the PID. After exit, a matching cached record
+// can contradict the event's apparent root credentials, never supply proof.
 func (ev SensitiveFileEvent) rootWriter() bool {
-	if ev.UID != 0 || ev.PID == 0 {
+	if ev.UID != 0 || ev.PID == 0 || ev.Start == 0 {
 		return false
 	}
 	// #nosec G115 -- Linux task IDs fit in a signed pid_t.
-	_, _, root, err := readProcStatus(int32(ev.PID))
-	return root || procGone(err)
+	p, err := readProcStatus(int32(ev.PID), nil)
+	if p.root {
+		return (sensitiveAncestor{Start: ev.Start, PID: ev.PID}).matchesProcess()
+	}
+	gone := procGone(err)
+	cache := ancestryCache.Load()
+	if cache == nil {
+		return gone
+	}
+	entry := cache.Materialize(int(ev.PID))
+	if entry == nil || entry.StartedAt == nil {
+		return gone
+	}
+	start, known := rootProcessClock.StartTimeFromBootNS(ev.Start)
+	if !known || !entry.StartedAt.Equal(start) {
+		return gone
+	}
+	if !gone {
+		cache.RevokeRoot(entry)
+	}
+	return gone && entry.Root
 }
 
 // A program started by CSM can change users. Only a root chain is our own.

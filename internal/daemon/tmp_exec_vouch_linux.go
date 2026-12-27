@@ -379,7 +379,7 @@ func provenOccupant(dev, ino uint64, now time.Time) (string, bool) {
 		if !tmpOccupantInside(cwdPath, dev, ino) {
 			continue
 		}
-		if _, _, root, err := readProcStatus(int32(pid)); err != nil || !root {
+		if p, err := readProcStatus(int32(pid), nil); err != nil || !p.root {
 			continue
 		}
 		if ok, reason := tmpExecDemote(0, tmpExecAncestry(int32(pid)), now); ok {

@@ -246,42 +246,68 @@ func TestCachedAncestryChecksRunningProcesses(t *testing.T) {
 		mode os.FileMode
 		uid  uint32
 	}{exe: {0o755, 0}})
-	cache := processctx.NewCache(8, time.Minute)
-	wireAncestryCache(cache)
-	cache.PutFromExec(writer, shell, 0, "cp", "/usr/bin/cp")
-	cache.PutFromExec(shell, tool, 0, "bash", "/usr/bin/bash")
-	cache.PutFromProc(tool, 1, 0, "", "", "rpm", exe, nil)
-
 	type proc = struct {
 		comm string
 		ppid int32
 	}
-	all := map[int32]proc{writer: {"cp", shell}, shell: {"bash", tool}, tool: {"perl", 1}}
+	all := map[int32]proc{writer: {"cp", shell}, shell: {"bash", tool}, tool: {"rpm", 1}}
 	proven := ancestryEvidence{packageManager: true, panelTool: true}
-	check := func(name string, root string, want ancestryEvidence) {
+	check := func(name string, root string, want ancestryEvidence, wantReason string) {
 		t.Run(name, func(t *testing.T) {
 			overrideProcRoot(t, root)
+			cache := processctx.NewCache(8, time.Minute)
+			wireAncestryCache(cache)
+			cache.PutFromExec(writer, shell, 0, "cp", "/usr/bin/cp")
+			cache.PutFromExec(shell, tool, 0, "bash", "/usr/bin/bash")
+			cache.PutFromProc(tool, 1, 0, "", "", "rpm", exe, nil)
 			if got := cachedAncestryEvidence(writer, cpanelRoots); got != want {
 				t.Errorf("evidence = %+v, want %+v", got, want)
 			}
-			if got, _ := ancestryProvenanceReason(writer); (got != "") != !want.none() {
-				t.Errorf("reason = %q", got)
+			if got, _ := ancestryProvenanceReason(writer); got != wantReason {
+				t.Errorf("reason = %q, want %q", got, wantReason)
 			}
 		})
 	}
-	check("all exited", t.TempDir(), proven)
-	check("all running as root", fakeProc(t, all), proven)
+	check("all exited", t.TempDir(), proven, panelToolAncestryReason)
+	running := fakeProc(t, all)
+	writeProcExe(t, running, tool, exe)
+	check("all running as root", running, proven, panelToolAncestryReason)
+	changed := fakeProc(t, map[int32]proc{tool: {"perl", 1}})
+	writeProcExe(t, changed, tool, "/usr/bin/perl")
+	check("tool executed another program", changed, ancestryEvidence{cacheRejected: true}, "")
+	renamed := fakeProc(t, all)
+	writeProcExe(t, renamed, tool, "/usr/bin/rpm")
+	// The panel executable is stale, but the live root chain still proves rpm.
+	check("same name with a different executable", renamed, ancestryEvidence{cacheRejected: true}, pkgAncestryReason)
 	for user, line := range credentialLines {
 		for pid, p := range all {
 			// The others have exited, so only this one can end the chain.
 			root := fakeProc(t, map[int32]proc{pid: p})
+			if pid == tool {
+				writeProcExe(t, root, tool, exe)
+			}
 			writeProcStatus(t, root, pid, p.ppid, line)
-			check(user+"/"+p.comm, root, ancestryEvidence{cacheRejected: true})
+			check(user+"/"+p.comm, root, ancestryEvidence{cacheRejected: true}, "")
 		}
 	}
 	unreadable := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(unreadable, strconv.Itoa(shell), "status"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	check("unreadable", unreadable, ancestryEvidence{cacheRejected: true})
+	check("unreadable", unreadable, ancestryEvidence{cacheRejected: true}, "")
+	// A root process whose executable cannot vouch for the panel can
+	// still have a trusted package manager above it.
+	cache := processctx.NewCache(8, time.Minute)
+	wireAncestryCache(cache)
+	cache.PutFromProc(writer, tool, 0, "", "", "cp", exe, nil)
+	cache.PutFromExec(tool, 1, 0, "rpm", "/usr/bin/rpm")
+	overrideExeStat(t, nil)
+	live := fakeProc(t, map[int32]proc{writer: {"cp", tool}})
+	writeProcExe(t, live, writer, exe)
+	for _, root := range []string{live, t.TempDir()} {
+		overrideProcRoot(t, root)
+		if got := cacheAncestryEvidence(writer, cpanelRoots); got != (ancestryEvidence{packageManager: true}) {
+			t.Errorf("unverified panel executable changed package proof: %+v", got)
+		}
+	}
 }

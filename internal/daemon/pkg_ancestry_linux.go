@@ -76,76 +76,89 @@ func procAncestryEvidence(pid int32, panelRoots []string) ancestryEvidence {
 func readProcAncestry(pid int32, panelRoots []string, limit int) ancestryEvidence {
 	var ev ancestryEvidence
 	for depth := 0; depth < limit && pid > 1; depth++ {
-		dir := fmt.Sprintf("%s/%d", procRootDir, pid)
-		panelTool := ev.panelTool || procExeIsPanelTool(dir, panelRoots)
-		comm, ppid, root, err := readProcStatus(pid)
+		p, err := readProcStatus(pid, panelRoots)
 		if err != nil {
 			ev.vanished = procGone(err)
 			return ev
 		}
 		// A privileged ancestor does not vouch for descendants that dropped
 		// privileges: one of them may have become root on its own.
-		if !root {
+		if !p.root {
 			return ev
 		}
-		ev.panelTool = panelTool
-		ev.packageManager = ev.packageManager || isPackageManagerComm(comm)
-		ev.initramfsBuilder = ev.initramfsBuilder || isInitramfsBuilderComm(comm)
+		if p.panelTool {
+			ev.panelTool = true
+			panelRoots = nil
+		}
+		ev.packageManager = ev.packageManager || isPackageManagerComm(p.comm)
+		ev.initramfsBuilder = ev.initramfsBuilder || isInitramfsBuilderComm(p.comm)
 		if ev.packageManager && ev.panelTool {
 			return ev
 		}
 		// The kernel prints parent 0 for a task it is releasing while the
 		// status is read. Only init and the kernel thread parent, PIDs 1
 		// and 2, really have no parent.
-		if ppid == 0 && pid > 2 {
+		if p.ppid == 0 && pid > 2 {
 			ev.vanished = true
 			return ev
 		}
-		pid = ppid
+		pid = p.ppid
 	}
 	return ev
 }
 
-// The name, parent and credentials must describe one occupant of the PID.
-func readProcStatus(pid int32) (comm string, ppid int32, root bool, err error) {
-	// #nosec G304 -- procfs pseudo-file under a fixed root and a numeric PID.
-	data, err := os.ReadFile(fmt.Sprintf("%s/%d/status", procRootDir, pid))
+type procStatus struct {
+	comm, exe       string
+	ppid            int32
+	root, panelTool bool
+}
+
+func readProcStatus(pid int32, panelRoots []string) (p procStatus, err error) {
+	dir := fmt.Sprintf("%s/%d", procRootDir, pid)
+	var data []byte
+	if len(panelRoots) == 0 {
+		// #nosec G304 -- procfs pseudo-file under a fixed root and a numeric PID.
+		data, err = os.ReadFile(dir + "/status")
+	} else {
+		// Pin both lookups to the same process even if the PID changes
+		// hands while checking the executable.
+		proc, openErr := os.OpenRoot(dir)
+		if openErr != nil {
+			return procStatus{}, openErr
+		}
+		defer func() { _ = proc.Close() }()
+		p.exe, _ = proc.Readlink("exe")
+		p.panelTool = trustedPanelExe(p.exe, panelRoots)
+		data, err = proc.ReadFile("status")
+	}
 	if err != nil {
-		return "", 0, false, err
+		return procStatus{}, err
 	}
 	status := string(data)
-	ppid = -1
+	p.ppid = -1
 	for line := range strings.SplitSeq(status, "\n") {
 		switch {
 		case strings.HasPrefix(line, "Name:"):
-			comm = strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
+			p.comm = strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
 		case strings.HasPrefix(line, "PPid:"):
 			n, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "PPid:")), 10, 32)
 			if err != nil {
-				return "", 0, false, err
+				return procStatus{}, err
 			}
-			ppid = int32(n)
+			p.ppid = int32(n)
 		}
 	}
-	return comm, ppid, processctx.StatusUIDIsRoot(status), nil
+	p.root = processctx.StatusUIDIsRoot(status)
+	return p, nil
 }
 
-// procExeIsPanelTool reports whether the process at procDir is running a
-// binary the control panel installed. The path is tested before the file is
-// stat()ed because an ancestor's exe can point anywhere.
-func procExeIsPanelTool(procDir string, roots []string) bool {
-	if len(roots) == 0 {
-		return false
-	}
-	exe, err := os.Readlink(procDir + "/exe")
-	if err != nil || !exeInPanelRoot(exe, roots) {
+// Check the path before stat because an ancestor's exe can point anywhere.
+func trustedPanelExe(exe string, roots []string) bool {
+	if !exeInPanelRoot(exe, roots) {
 		return false
 	}
 	mode, uid, err := exeStat(exe)
-	if err != nil {
-		return false
-	}
-	return panelToolExeTrusted(exe, roots, mode, uid)
+	return err == nil && panelToolExeTrusted(exe, roots, mode, uid)
 }
 
 // panelToolRoots returns the detected panel's own tool directories. Detection
