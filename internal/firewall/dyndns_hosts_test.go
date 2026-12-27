@@ -129,7 +129,10 @@ func TestDynDNSHostsReplacedDuringLookupsDelayRemovals(t *testing.T) {
 	d.resolveAll()
 
 	hosts := []string{"b.example"}
-	d.SetRefresh(func() { d.SetHosts(hosts, nil) })
+	d.SetRefresh(func(apply func()) {
+		d.SetHosts(hosts, nil)
+		apply()
+	})
 	d.lookupFn = func(ctx context.Context, host string) ([]string, error) {
 		hosts = []string{"a.example", "b.example"} // rolled back meanwhile
 		return dns.lookup(ctx, host)
@@ -148,7 +151,10 @@ func TestDynDNSWakeStartsACycle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cycles := 0
 		d := NewDynDNSResolver(nil, allowTable{})
-		d.SetRefresh(func() { cycles++ })
+		d.SetRefresh(func(apply func()) {
+			cycles++
+			apply()
+		})
 		stop := make(chan struct{})
 		done := make(chan struct{})
 		go func() { defer close(done); d.Run(stop) }()
@@ -164,4 +170,78 @@ func TestDynDNSWakeStartsACycle(t *testing.T) {
 		close(stop)
 		<-done
 	})
+}
+
+// A lookup started before a rollback cannot grant a new address or revoke
+// the address just restored. Even a temporary allow would remove a block.
+func TestDynDNSDiscardsLookupFromReplacedConfiguration(t *testing.T) {
+	const home = "192.0.2.1"
+	table := allowTable{home: "dyndns: home.example"}
+	hosts := []string{"home.example"}
+	d := restarted(table, nil, hosts...)
+	d.SetRefresh(func(apply func()) {
+		d.SetHosts(hosts, nil)
+		apply()
+	})
+	d.lookupFn = func(context.Context, string) ([]string, error) {
+		hosts = []string{"office.example"}
+		return []string{"192.0.2.2"}, nil
+	}
+	d.resolveAll()
+	wantAllowed(t, table, home)
+	d.lookupFn = answers{"office.example": {home}}.lookup
+	d.resolveAll()
+	wantAllowed(t, table, home)
+}
+
+// On rollback the same hostname may still be configured but the saved
+// allow has replaced the address learned during the confirmation window.
+func TestDynDNSRechecksRestoredRowsBeforeApplyingAnswer(t *testing.T) {
+	const host = "home.example"
+	table := allowTable{}
+	d := NewDynDNSResolver([]string{host}, table)
+	d.lookupFn = answers{host: {"192.0.2.2"}}.lookup
+	d.resolveAll()
+	restored := false
+	d.SetRefresh(func(apply func()) {
+		if restored {
+			d.RestoreAllowed([]AllowedEntry{{IP: "192.0.2.1", Reason: "dyndns: " + host, Source: SourceDynDNS}})
+			restored = false
+		}
+		apply()
+	})
+	d.lookupFn = func(context.Context, string) ([]string, error) {
+		clear(table)
+		table["192.0.2.1"] = "dyndns: " + host
+		restored = true
+		return []string{"192.0.2.2"}, nil
+	}
+	d.resolveAll()
+	wantAllowed(t, table, "192.0.2.2")
+}
+
+// A hostname that returns to infra_ips must regain its block protection
+// even if DNS is unavailable when the administrator needs access back.
+func TestDynDNSRestoresInfraGuardDuringOutage(t *testing.T) {
+	const host = "office.example"
+	hosts := []string{host}
+	table, infra := allowTable{}, infraTable{}
+	dns := answers{host: {"192.0.2.1"}}
+	d := hostsResolver(table, infra, dns)
+	d.SetHosts(hosts, nil)
+	d.resolveAll()
+	delete(dns, host)
+	d.SetHosts(hosts, hosts)
+	d.resolveAll()
+	wantInfra(t, infra, infraTable{host: {"192.0.2.1"}})
+
+	dns[host] = []string{"192.0.2.2"}
+	d.resolveAll()
+	wantInfra(t, infra, infraTable{host: {"192.0.2.2"}})
+	delete(dns, host)
+	delete(table, "192.0.2.2")
+	table["192.0.2.1"] = "dyndns: " + host
+	d.RestoreAllowed([]AllowedEntry{{IP: "192.0.2.1", Reason: table["192.0.2.1"], Source: SourceDynDNS}})
+	d.resolveAll()
+	wantInfra(t, infra, infraTable{host: {"192.0.2.1"}})
 }

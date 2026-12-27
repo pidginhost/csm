@@ -1653,11 +1653,13 @@ func shouldSkipAutoSubnet(cfg *config.Config, cidr string, logged map[string]str
 // them, and every visitor behind a proxy, all the same.
 func autoSubnetExemptReason(cidr string, dosNets []*net.IPNet, proxies clientaddr.Trusted) string {
 	_, ipnet, err := net.ParseCIDR(cidr)
+	// Crawl findings omit verified crawlers altogether, even when
+	// another exemption would leave the subnet in the suggestions.
+	if err == nil && threatintel.CIDRIntersectsAnyVerifiedBotRange(ipnet) {
+		return "verified_bot_range"
+	}
 	if err != nil || overlapsDOSExempt(ipnet, dosNets) {
 		return "dos_exempt_range"
-	}
-	if threatintel.CIDRIntersectsAnyVerifiedBotRange(ipnet) {
-		return "verified_bot_range"
 	}
 	// The masked network's text form names an IPv4-mapped range as IPv4.
 	p, err := netip.ParsePrefix(ipnet.String())

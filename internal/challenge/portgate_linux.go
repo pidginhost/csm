@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -18,10 +20,8 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
-// linuxPortGate owns the nftables `csm_chal` table. The table is kept
-// separate from the firewall package's `csm` table so the two can be
-// installed and torn down independently (challenge can run with or
-// without csm.firewall enabled).
+// Keep each port in its own table. When the port changes, the main
+// firewall still accepts the old port until its replacement commits.
 type linuxPortGate struct {
 	mu     sync.Mutex
 	conn   *nftables.Conn
@@ -51,20 +51,31 @@ func newPortGate(cfg PortGateConfig) (PortGate, error) {
 	return g, nil
 }
 
-// install lays down the table, sets, chain, and per-port rules. Any
-// pre-existing `csm_chal` table is deleted first so a daemon restart
-// always converges on a clean rule shape (and stale rules from a
-// crashed previous run do not linger).
+const gateTablePrefix = "csm_chal_"
+
+func gateTableName(port int) string { return gateTablePrefix + strconv.Itoa(port) }
+
+// Replace a previous gate for this port in one transaction. If the
+// installation fails the previous rules must still protect the port.
 func (g *linuxPortGate) install() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	g.dropExistingTableLocked()
-
-	g.table = g.conn.AddTable(&nftables.Table{
-		Family: nftables.TableFamilyINet,
-		Name:   "csm_chal",
-	})
+	name := gateTableName(g.cfg.ListenPort)
+	tables, err := g.conn.ListTables()
+	if err != nil {
+		return fmt.Errorf("port-gate: list tables: %w", err)
+	}
+	for _, t := range tables {
+		if t.Family == nftables.TableFamilyINet && t.Name == name {
+			if _, err := g.conn.ListChain(t, "challenge_gate"); err != nil {
+				return fmt.Errorf("port-gate: checking previous gate: %w", err)
+			}
+			g.conn.DelTable(t)
+			break
+		}
+	}
+	g.table = g.conn.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: name})
 
 	if g.family.v4 {
 		g.setChalIPs = &nftables.Set{
@@ -127,20 +138,38 @@ func (g *linuxPortGate) install() error {
 	return nil
 }
 
-// dropExistingTableLocked is idempotent: ListTables + DelTable so a
-// re-install does not stack rules on top of a stale chain.
-func (g *linuxPortGate) dropExistingTableLocked() {
-	tables, err := g.conn.ListTables()
+// RetirePortGates removes gates the main firewall no longer needs, including
+// the former single table. A zero port means no gate is active.
+func RetirePortGates(active int) error {
+	conn, err := nftables.New()
 	if err != nil {
-		return
+		return err
 	}
-	for _, t := range tables {
-		if t.Family == nftables.TableFamilyINet && t.Name == "csm_chal" {
-			g.conn.DelTable(t)
-			_ = g.conn.Flush()
-			return
+	chains, err := conn.ListChainsOfTableFamily(nftables.TableFamilyINet)
+	if err != nil {
+		return err
+	}
+	for _, chain := range chains {
+		if chain.Name == "challenge_gate" && retireGate(chain.Table, active) {
+			conn.DelTable(chain.Table)
 		}
 	}
+	return conn.Flush()
+}
+
+func retireGate(table *nftables.Table, active int) bool {
+	if table.Family != nftables.TableFamilyINet {
+		return false
+	}
+	if table.Name == "csm_chal" {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(table.Name, gateTablePrefix)
+	if !ok {
+		return false
+	}
+	port, err := strconv.Atoi(suffix)
+	return err == nil && port > 0 && port <= 65535 && port != active && table.Name == gateTableName(port)
 }
 
 func (g *linuxPortGate) addAcceptRules(chain *nftables.Chain) {
@@ -347,9 +376,11 @@ func parseCIDROrIP(raw string) *net.IPNet {
 
 func lastIPv4(n *net.IPNet) net.IP {
 	ip := n.IP.To4()
+	// A mapped CIDR carries a 128-bit mask even though To4 returns four bytes.
+	mask := n.Mask[len(n.Mask)-net.IPv4len:]
 	out := make(net.IP, 4)
 	for i := 0; i < 4; i++ {
-		out[i] = ip[i] | ^n.Mask[i]
+		out[i] = ip[i] | ^mask[i]
 	}
 	return out
 }

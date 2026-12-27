@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/admissionowner"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -53,6 +54,13 @@ func (d *Daemon) startFirewall() {
 		apply:     (*firewall.Engine).Apply,
 		delays:    []time.Duration{time.Second, 2 * time.Second},
 	})
+	// A pending rollback can still restore a ruleset that opens an old
+	// port. Keep its gate through that window and retire it on a later start.
+	if d.fwEngine != nil && firewallConfirmationStatus(d.cfg.StatePath) == nil {
+		if err := challenge.RetirePortGates(d.challengeGatePort); err != nil {
+			csmlog.Warn("could not remove old challenge port gates", "err", err)
+		}
+	}
 }
 
 // Retry before publishing the engine or starting its consumers. Each attempt
@@ -219,7 +227,28 @@ func (d *Daemon) newDynDNSResolver(cfg *firewall.FirewallConfig, engine dynDNSEn
 	resolver.SetInfraEngine(engine)
 	resolver.SetHosts(hosts, infraHosts)
 	resolver.RestoreAllowed(saved)
-	resolver.SetRefresh(func() { d.refreshDynDNSHosts(resolver) })
+	if d.fwEngine != nil {
+		resolver.SetRefresh(func(apply func()) {
+			firewallDeadmanMu.Lock()
+			defer firewallDeadmanMu.Unlock()
+			// A configuration swap publishes a new immutable pointer.
+			// Reuse the host list across answers in the same generation.
+			if live := d.fwEngine.Config(); live != cfg && live != nil {
+				resolver.SetHosts(dynDNSHostnames(live))
+				cfg = live
+			}
+			if d.dynDNSRestored {
+				st, err := firewall.LoadState(d.cfg.StatePath)
+				if err != nil {
+					csmlog.Warn("restored hostname allows unavailable", "err", err)
+					return
+				}
+				resolver.RestoreAllowed(st.Allowed)
+				d.dynDNSRestored = false
+			}
+			apply()
+		})
+	}
 	resolver.SetFindingSink(func(host string) {
 		if !alert.TryEnqueue(d.alertCh, dynDNSUnresolvableFinding(host)) {
 			atomic.AddInt64(&d.droppedAlerts, 1)
@@ -243,34 +272,6 @@ func dynDNSHostnames(cfg *firewall.FirewallConfig) (hosts, infraHosts []string) 
 		}
 	}
 	return hosts, infraHosts
-}
-
-// refreshDynDNSHosts gives the resolver the hostnames of the configuration in
-// force, read outside a prepare/apply/rollback sequence, and the saved allows
-// once a rollback replaced them.
-func (d *Daemon) refreshDynDNSHosts(resolver *firewall.DynDNSResolver) {
-	if d.fwEngine == nil {
-		return
-	}
-	firewallDeadmanMu.Lock()
-	cfg := d.fwEngine.Config()
-	var saved *firewall.FirewallState
-	if d.dynDNSRestored {
-		st, err := firewall.LoadState(d.cfg.StatePath)
-		if err != nil {
-			csmlog.Warn("restored hostname allows unavailable", "err", err)
-		} else {
-			saved, d.dynDNSRestored = st, false
-		}
-	}
-	firewallDeadmanMu.Unlock()
-	if cfg == nil {
-		return
-	}
-	resolver.SetHosts(dynDNSHostnames(cfg))
-	if saved != nil {
-		resolver.RestoreAllowed(saved.Allowed)
-	}
 }
 
 func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops firewallStartupOps) (*firewall.Engine, error) {

@@ -5,6 +5,7 @@ package challenge
 import (
 	"net"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,6 +33,42 @@ func isolatedNetns(t *testing.T) {
 		}
 		runtime.UnlockOSThread()
 	})
+}
+
+func TestKernelPortGateRestartRetiresOnlyOldPorts(t *testing.T) {
+	isolatedNetns(t)
+	var g *linuxPortGate
+	for _, port := range []int{8439, 8439, 8440} {
+		gate, err := NewPortGate(PortGateConfig{ListenAddr: "::", ListenPort: port})
+		if err != nil {
+			t.Fatalf("install gate for %d: %v", port, err)
+		}
+		g = gate.(*linuxPortGate)
+	}
+	checkTables := func(want ...string) {
+		t.Helper()
+		tables, err := g.conn.ListTables()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, table := range tables {
+			got = append(got, table.Name)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("tables %v, want %v", got, want)
+		}
+	}
+	checkTables("csm_chal_8439", "csm_chal_8440")
+	if err := RetirePortGates(8440); err != nil {
+		t.Fatal(err)
+	}
+	checkTables("csm_chal_8440")
+	if err := RetirePortGates(0); err != nil {
+		t.Fatal(err)
+	}
+	checkTables()
 }
 
 // infra_ips may name a range and an address inside it. The gate must install

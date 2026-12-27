@@ -175,9 +175,11 @@ If the port gate cannot be installed, the challenge server does not start and th
 
 If another program already holds the port, the challenge server does not start either, and the port gate keeps that program closed to everyone except loopback and `infra_ips`.
 
-The port gate is installed only when the daemon starts. After you enable it or change `challenge.listen_port`, restart the daemon: `csm firewall restart` alone does not open the port.
+Restart the daemon after enabling the port gate or changing `challenge.listen_port`. Running `csm firewall restart` alone does not open the new port.
 
-Port-gate rules follow the configured listener address family. An IPv6-only listener gates only IPv6 clients. IPv4 challenge entries stay in the webserver map but are ignored by the IPv6 nftables set.
+Stopping CSM leaves the gate in place while the firewall still accepts the port. Visitor access expires on its original timer. CSM removes obsolete gates at the next successful firewall startup without a pending confirmation.
+
+Wildcard listeners accept challenges from both IPv4 and IPv6 visitors on dual-stack hosts. A listener bound to a specific IP accepts challenges only from its own address family.
 
 ### TLS
 

@@ -123,3 +123,18 @@ func TestChallengePortStaysGatedWhenAnotherProgramHoldsIt(t *testing.T) {
 		t.Error("the gate was removed while the firewall accepts the port")
 	}
 }
+
+// Stopping the daemon does not remove its main firewall rules. A new
+// holder of the port must still be behind the gate.
+func TestChallengeGateSurvivesDaemonStop(t *testing.T) {
+	gate := &stubPortGate{}
+	stubChallengeGate(t, gate, nil)
+	d := New(gatedChallengeConfig(t, 8439), nil, nil, "")
+	if err := d.attachChallengePortGate(); err != nil {
+		t.Fatal(err)
+	}
+	d.stopChallengeServer()
+	if gate.closed || d.challengeGate != gate {
+		t.Fatal("shutdown removed the gate while the port was still accepted")
+	}
+}
