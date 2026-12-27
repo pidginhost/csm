@@ -427,6 +427,12 @@ function csm_shield_pass() {
         'base64_decode', 'str_rot13', 'strrev', 'hex2bin', 'htmlspecialchars', 'html_entity_decode'));
 }
 
+/** Report if a text function's argument at $j is not its text. A label decides before the position. */
+function csm_shield_other_argument($code, $j, $later) {
+    if ($code[$j][0] !== T_STRING || $code[$j + 1][1] !== ':') return $later;
+    return !in_array($code[$j][1], array('string', 'value'), true);
+}
+
 /** Find argument $n (zero based), or the closing parenthesis if $n is omitted. */
 function csm_shield_argument($code, $j, $n = null, $default = false) {
     for ($depth = 0; $n !== 0 && isset($code[$j + 3]); $j++) {
@@ -575,10 +581,14 @@ function csm_shield_targets($code, $i, $end) {
     }
     $pass = csm_shield_pass();
     $end = csm_shield_value_end($code, $i, $end, $pass);
+    // Joining an empty text does not change the name.
+    while ($code[$end][1] === '.' && $code[$end + 1][1] === '""') $end += 2;
     $after = $code[$end][1];
-    if (!in_array($after, array(';', ':', '??', ')', ',', ']'), true) && $code[$end][0] !== T_LOGICAL_OR && !($after === '?' && $code[$end + 1][1] === ':')) return $found;
+    // These bind weaker than an assignment, so they end its value.
+    $ends = array(T_LOGICAL_OR, T_LOGICAL_AND, T_LOGICAL_XOR, T_CLOSE_TAG);
+    if (!in_array($after, array(';', ':', '??', ')', ',', ']'), true) && !in_array($code[$end][0], $ends, true) && !($after === '?' && $code[$end + 1][1] === ':')) return $found;
     $list = false;
-    $later = false;
+    $other = null;
     // Walk back over the condition of a default to the assignment.
     for ($j = $i - 1, $depth = 0; $j > 0; $j--) {
         $text = $code[$j][1];
@@ -589,17 +599,18 @@ function csm_shield_targets($code, $i, $end) {
             if ($text === '[' ? $before[1] === '=' : $before[0] === T_ARRAY) {
                 $list = true;
             } elseif ($text === '(' && isset($pass[strtolower(ltrim($before[1], '\\'))])) {
-                // Only the first argument supplies the text, never a trim mask.
-                if ($later || !csm_shield_global_call($code, $j - 1, true)) return $found;
+                // Only the text argument supplies the name, never a trim mask.
+                if ($other === null) $other = csm_shield_other_argument($code, $j + 1, false);
+                if ($other || !csm_shield_global_call($code, $j - 1, true)) return $found;
             } elseif ($text === '[' || !in_array($before[1], array('=', '(', '@', '?', ':', '??', '??='), true)) {
                 return $found;
             }
-            $later = false;
+            $other = null;
         }
         if ($text === ';' || $text === '{' || $text === '}') return $found;
         if ($text === ',' && $depth === 0) {
             if ($after !== ',' && $after !== ')' && $after !== ']') return $found;
-            $later = true;
+            if ($other === null) $other = csm_shield_other_argument($code, $j + 1, true);
         }
         if (($text === '=' || $text === '??=') && $depth === 0) {
             if (!$list) return $code[$j - 1][0] === T_VARIABLE ? array($code[$j - 1][1]) : $found;
