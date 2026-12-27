@@ -1532,17 +1532,17 @@ func FuzzDecodeBase64Body(f *testing.F) {
 	f.Add([]byte(""), "x")
 
 	f.Fuzz(func(t *testing.T, raw []byte, text string) {
-		_ = decodeBase64Body(raw, `multipart/mixed; boundary="b"`, "")
-		_ = decodeBase64Body(raw, "text/html", "base64")
-		_ = decodeBase64Body(raw, text, text)
+		_, _ = decodeBase64Body(raw, []string{`multipart/mixed; boundary="b"`}, "")
+		_, _ = decodeBase64Body(raw, []string{"text/html"}, "base64")
+		_, _ = decodeBase64Body(raw, []string{text}, text)
 
 		wrapped := strings.ReplaceAll(base64Wrap(text), "\n", " \n ")
-		got := decodeBase64Body([]byte(wrapped+"\n"), "text/html", "base64")
+		got, _ := decodeBase64Body([]byte(wrapped+"\n"), []string{"text/html"}, "base64")
 		if got != text {
 			t.Fatalf("decoded %q, want %q", got, text)
 		}
 		multipart := "--b\nContent-Transfer-Encoding:\n\tbase64\n\n--" + wrapped + "\n--b--\n"
-		got = decodeBase64Body([]byte(multipart), `multipart/mixed; boundary="b"`, "")
+		got, _ = decodeBase64Body([]byte(multipart), []string{`multipart/mixed; boundary="b"`}, "")
 		if got != text {
 			t.Fatalf("decoded multipart %q, want %q", got, text)
 		}

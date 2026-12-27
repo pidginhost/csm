@@ -236,7 +236,11 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 		if marker, body, ok := bytes.Cut(bodyData, []byte("\n")); ok && string(bytes.TrimSuffix(marker, []byte("\r"))) == msgID+"-D" {
 			bodyData = body
 		}
-		if decoded := decodeBase64Body(bodyData, mimeHeaders.Get("Content-Type"), bodyEncoding(mimeHeaders)); decoded != "" {
+		decoded, complete := decodeBase64Body(bodyData, mimeHeaders.Values("Content-Type"), bodyEncoding(mimeHeaders))
+		if !complete {
+			markCheckIncomplete(ctx, "email_content")
+		}
+		if decoded != "" {
 			indicators = append(indicators, bodyContentIndicators(strings.ToLower(decoded))...)
 		}
 	}
@@ -306,53 +310,71 @@ func bodyEncoding(headers textproto.MIMEHeader) string {
 	return headers.Get("Content-Transfer-Encoding")
 }
 
+// maxMIMEWalkBytes bounds the body text one message can make the walk read.
+// Nested parts with several types each would otherwise double it per level.
+const maxMIMEWalkBytes = 64 * emailBodySampleSize
+
 // decodeBase64Body walks actual MIME parts instead of searching body text for
 // header names. Boundaries are case-sensitive and only delimit their enclosing
-// multipart; other dash lines remain part of the lenient base64 input.
-func decodeBase64Body(raw []byte, contentType, transferEncoding string) string {
+// multipart; other dash lines remain part of the lenient base64 input. Mail
+// clients disagree on which of several types counts, so each one is followed.
+// complete is false when the message needs more work than one is allowed.
+func decodeBase64Body(raw []byte, contentTypes []string, transferEncoding string) (decoded string, complete bool) {
 	var decodedParts []string
-	var walk func([]byte, string, string, int)
-	walk = func(body []byte, ct, cte string, depth int) {
+	left := maxMIMEWalkBytes
+	var walk func([]byte, []string, string, int)
+	walk = func(body []byte, types []string, cte string, depth int) {
 		// Match attachment extraction's nesting bound for attacker-written MIME.
-		if depth >= 16 {
+		if depth >= 16 || left < 0 {
 			return
 		}
-		encoding := emime.ParseTransferEncoding(cte)
-		mediaType, boundary := emime.ParseContentType(emime.WithoutComments(ct))
-		visit := func(part []byte) {
-			reader := bufio.NewReader(bytes.NewReader(part))
-			headers, err := textproto.NewReader(reader).ReadMIMEHeader()
-			if err != nil {
-				// A damaged part must not hide its siblings.
-				return
-			}
-			data, _ := io.ReadAll(reader)
-			partType := headers.Get("Content-Type")
-			if partType == "" && mediaType == "multipart/digest" {
-				partType = "message/rfc822"
-			}
-			walk(data, partType, bodyEncoding(headers), depth+1)
-		}
-		if strings.HasPrefix(mediaType, "multipart/") {
-			if boundary == "" {
-				return
-			}
-			visitBase64MIMEParts(body, boundary, visit)
-			return
-		}
-		if mediaType == "message/rfc822" || mediaType == "message/global" {
-			visit(body)
-		}
-		if encoding == "base64" {
+		readings := [][]byte{body}
+		if emime.ParseTransferEncoding(cte) == "base64" {
+			left -= len(body)
 			for _, variant := range emime.DecodeTransferVariants("base64", body) {
 				if len(variant) > 0 {
 					decodedParts = append(decodedParts, string(variant))
+					readings = append(readings, variant)
+				}
+			}
+		}
+		seen := map[[2]string]bool{}
+		for _, ct := range types {
+			mediaType, boundary := emime.ParseContentType(emime.WithoutComments(ct))
+			multipart := strings.HasPrefix(mediaType, "multipart/") && boundary != ""
+			key := [2]string{mediaType, boundary}
+			if seen[key] || !multipart && mediaType != "message/rfc822" && mediaType != "message/global" {
+				continue
+			}
+			seen[key] = true
+			visit := func(part []byte) {
+				reader := bufio.NewReader(bytes.NewReader(part))
+				headers, err := textproto.NewReader(reader).ReadMIMEHeader()
+				if err != nil {
+					// A damaged part must not hide its siblings.
+					return
+				}
+				data, _ := io.ReadAll(reader)
+				partTypes := headers.Values("Content-Type")
+				if len(partTypes) == 0 && mediaType == "multipart/digest" {
+					partTypes = []string{"message/rfc822"}
+				}
+				walk(data, partTypes, bodyEncoding(headers), depth+1)
+			}
+			for _, reading := range readings {
+				if left -= len(reading) + 1; left < 0 {
+					return
+				}
+				if multipart {
+					visitBase64MIMEParts(reading, boundary, visit)
+				} else {
+					visit(reading)
 				}
 			}
 		}
 	}
-	walk(raw, contentType, transferEncoding, 0)
-	return strings.Join(decodedParts, "\n")
+	walk(raw, contentTypes, transferEncoding, 0)
+	return strings.Join(decodedParts, "\n"), left >= 0
 }
 
 // Frame parts before parsing their headers so malformed headers cannot stop

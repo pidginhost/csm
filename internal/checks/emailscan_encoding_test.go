@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -169,7 +170,69 @@ func TestDecodeBase64BodyPreservesContentAndFraming(t *testing.T) {
 		"--Case\r\nContent-Type: text/plain\r\n\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64Wrap("not encoded") + "\r\n" +
 		"--case\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64Wrap("wrong case") + "\r\n" +
 		"--Case--\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64Wrap("epilogue")
-	if got := decodeBase64Body([]byte(body), `multipart/mixed; boundary="Case"`, ""); got != payload {
+	if got, _ := decodeBase64Body([]byte(body), []string{`multipart/mixed; boundary="Case"`}, ""); got != payload {
 		t.Fatalf("decoded %q, want only %q", got, payload)
+	}
+}
+
+func TestScanEximMessage_Base64ContainersDetected(t *testing.T) {
+	html := "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + base64Wrap(encodedPhishHTML) + "\n"
+	parts := "--in\n" + html + "--in--\n"
+	decoy := "--out\nContent-Type: text/plain\n\nhello\n"
+	for name, tc := range map[string]struct {
+		headers []string
+		body    string
+	}{
+		"attached message": {
+			[]string{"Content-Type: message/rfc822", "Content-Transfer-Encoding: base64"},
+			base64Wrap("Subject: x\n" + html),
+		},
+		"multipart": {
+			[]string{`Content-Type: multipart/mixed; boundary="in"`, "Content-Transfer-Encoding: base64"},
+			base64Wrap(parts),
+		},
+		"decoy type first": {
+			[]string{"Content-Type: text/plain", `Content-Type: multipart/mixed; boundary="in"`},
+			parts,
+		},
+		"decoy boundary first": {
+			[]string{`Content-Type: multipart/mixed; boundary="other"`, `Content-Type: multipart/mixed; boundary="in"`},
+			parts,
+		},
+		"decoy type on a part": {
+			[]string{`Content-Type: multipart/mixed; boundary="out"`},
+			decoy + "--out\nContent-Type: text/plain\nContent-Type: multipart/mixed; boundary=\"in\"\n\n" + parts + "--out--\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			msgID := "1aBcDe-000031-11"
+			header := eximHeader(msgID, append([]string{"From: shop@example.com"}, tc.headers...)...)
+			requireDecodedPhishing(t, msgID, header, msgID+"-D\n"+tc.body+"\n")
+		})
+	}
+}
+
+// Each level names two boundaries that both match, so the work doubles. Their
+// delimiter lines also read as headers.
+func TestDecodeBase64BodyBoundsRepeatedTypes(t *testing.T) {
+	types := func(level int) []string {
+		return []string{
+			fmt.Sprintf(`multipart/mixed; boundary="a%d:x"`, level),
+			fmt.Sprintf(`multipart/mixed; boundary="b%d:x"`, level),
+		}
+	}
+	body := strings.Repeat("x\n", 2000)
+	for level := 14; level >= 0; level-- {
+		if level < 14 {
+			next := types(level + 1)
+			body = "Content-Type: " + next[0] + "\nContent-Type: " + next[1] + "\n\n" + body
+		}
+		body = fmt.Sprintf("--a%d:x\n--b%d:x\n%s", level, level, body)
+	}
+	if _, complete := decodeBase64Body([]byte(body), types(0), ""); complete {
+		t.Error("a message over the work limit was reported as fully read")
+	}
+	if _, complete := decodeBase64Body([]byte("hello"), nil, ""); !complete {
+		t.Error("a plain message was reported as not fully read")
 	}
 }

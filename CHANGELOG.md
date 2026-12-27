@@ -112,6 +112,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Email AV and the email content check now also look inside the messages of a mail digest.
 - Email AV now reports a message as incompletely scanned when it repeats a content header with different values.
 - The email content check now reads encoded mail text behind malformed message headers.
+- The outbound email check now also reads encoded attached messages and messages that repeat their content type.
 - WordPress database checks now find an injected script behind any number of harmless ones, and one endless site can no longer hold up the others.
 - A small crafted PHP file can no longer hold up scans for minutes, and is still checked in full.
 - A small crafted JavaScript file can no longer hold up the keylogger scan; it is reported as not analyzed.
