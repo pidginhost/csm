@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -176,7 +175,7 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 	paths := checks.RequestPaths(path)
 	isWPLogin := checks.PathsNameScript(paths, "wp-login.php")
 	isXMLRPC := checks.PathsNameScript(paths, "xmlrpc.php")
-	isAdminPanel := isAdminPanelPath(path) || slices.ContainsFunc(paths, isAdminPanelPath)
+	isAdminPanel := isAdminPanelRequest(path, paths)
 	xmlrpcThreshold := effectiveAccessLogXMLRPCThreshold(cfg)
 	if isXMLRPC && xmlrpcThreshold <= 0 {
 		isXMLRPC = false
@@ -510,16 +509,28 @@ func isAccessLogSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
 }
 
-// isAdminPanelPath returns true for high-confidence non-WP admin panel login
-// paths suitable for hard-block auto-response. Drupal /user/login, Tomcat
-// /manager/html, generic /admin/login.php, /mysql/ are intentionally EXCLUDED
-// because they're either too generic (FP risk on shared hosting) or use a
-// different attack shape (Basic auth vs. POST forms).
-func isAdminPanelPath(path string) bool {
-	return strings.Contains(path, "/phpmyadmin/index.php") ||
-		strings.Contains(path, "/pma/index.php") ||
-		strings.Contains(path, "/phpMyAdmin/index.php") ||
-		strings.Contains(path, "/administrator/index.php")
+// adminPanelDirs hold high-confidence non-WP admin panel logins suitable for
+// hard-block auto-response. Drupal /user/login, Tomcat /manager/html, generic
+// /admin/login.php, /mysql/ are intentionally EXCLUDED because they're either
+// too generic (FP risk on shared hosting) or use a different attack shape
+// (Basic auth vs. POST forms).
+var adminPanelDirs = []string{"/phpmyadmin/", "/pma/", "/phpMyAdmin/", "/administrator/"}
+
+// isAdminPanelRequest reports a request for the index.php of an admin panel
+// directory, by name or by the directory itself. paths are the readings of
+// target's path; index.php also counts anywhere in target.
+func isAdminPanelRequest(target string, paths []string) bool {
+	for _, dir := range adminPanelDirs {
+		if strings.Contains(target, dir+"index.php") {
+			return true
+		}
+		for _, p := range paths {
+			if strings.HasSuffix(p, dir) || strings.Contains(p, dir+"index.php") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func pruneSlice(times []time.Time, cutoff time.Time) []time.Time {

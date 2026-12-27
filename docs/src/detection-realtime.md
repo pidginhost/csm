@@ -1181,6 +1181,8 @@ The covered endpoints are a tight set, to avoid false positives on shared hostin
 - phpMyAdmin: `/phpmyadmin/index.php`, `/pma/index.php`, `/phpMyAdmin/index.php`
 - Joomla: `/administrator/index.php`
 
+A request for the directory itself, such as `/administrator/`, runs the same script and counts too.
+
 When an IP reaches the POST-rate threshold, `admin_panel_bruteforce` fires and the attacker IP is auto-blocked.
 
 Drupal `/user/login` and Tomcat Manager `/manager/html` are intentionally out of scope here. Drupal's path is too generic on shared hosting. Tomcat Manager uses HTTP Basic auth (repeated GET requests with 401 responses), not POST form submissions. Both need different detectors and are tracked as follow-up work.

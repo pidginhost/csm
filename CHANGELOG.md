@@ -14,6 +14,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - WordPress login, XML-RPC, comment and admin panel attacks and user enumeration are now detected in every address spelling the web server accepts.
+- Login attacks on phpMyAdmin and Joomla that post to the admin directory are now detected and blocked.
 - CSM refuses YARA Forge updates that refer to other files.
 - CSM now detects short bursts of URL scanning that fall between two scans.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.

@@ -402,7 +402,8 @@ func TestAccessLog_AdminPanelBruteForce_Suppression(t *testing.T) {
 // Drupal (/user/login) and Tomcat (/manager/html) are intentionally NOT
 // covered by this detector. Drupal's path is too generic on shared hosting;
 // Tomcat's attack shape is Basic auth GET/401, not POST form submission.
-// This test pins the tight scope against future drift.
+// This test pins the tight scope against future drift. The panel directories
+// themselves do count: the server runs their index.php for "/administrator/".
 func TestAccessLog_AdminPanelBruteForce_DoesNotMatchBarePaths(t *testing.T) {
 	cfg := &config.Config{}
 	barePaths := []string{
@@ -410,9 +411,10 @@ func TestAccessLog_AdminPanelBruteForce_DoesNotMatchBarePaths(t *testing.T) {
 		"/manager/html",
 		"/admin/login.php",
 		"/mysql/",
-		"/phpmyadmin/",        // missing index.php
+		"/phpmyadmin",         // redirected, runs nothing
+		"/phpmyadmin/themes/", // wrong directory
 		"/phpmyadmin/foo.php", // wrong subpath
-		"/administrator/",     // missing index.php
+		"/administrator",      // redirected, runs nothing
 	}
 	for _, path := range barePaths {
 		resetAccessLogTrackerState()

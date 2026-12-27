@@ -35,3 +35,19 @@ func TestLiveLoginCountsEveryTargetSpelling(t *testing.T) {
 		}
 	}
 }
+
+// A directory request runs the directory's index.php.
+func TestAdminPanelDirectoryIsItsIndex(t *testing.T) {
+	defer resetAccessLogTrackerState()
+	for _, uri := range []string{"/administrator/index.php", "/administrator/", "/administrator/?x=1", "/site/administrator/index%2Ephp",
+		"/administrator/.", "/%61dministrator//", "/administrator/#x", "/phpmyadmin/", "/pma/", "/phpMyAdmin/"} {
+		if got := postsFinding(uri, 400); got["admin_panel_bruteforce"] != 1 {
+			t.Errorf("400 POST %s: %v, want one admin_panel_bruteforce", uri, got)
+		}
+	}
+	for _, uri := range []string{"/administrator", "/administrator/components/com_x/upload.php", "/administrator/components/", "/my-pma/", "/?next=/administrator/"} {
+		if got := postsFinding(uri, 400); len(got) != 0 {
+			t.Errorf("400 POST %s: %v, want none", uri, got)
+		}
+	}
+}
