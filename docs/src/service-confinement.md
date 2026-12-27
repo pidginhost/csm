@@ -120,11 +120,11 @@ If CSM cannot prepare those files, it stops that launch before starting `systemd
 
 The daemon hands these parsing jobs to separate workers:
 
-- One worker reads tenant zip listings for the phishing-kit check.
+- One worker reads tenant zip listings for the phishing-kit check, and splits PHP archives into their files for the YAML signature rules. When it is not available, those rules see a PHP archive as one piece.
 - Mail workers unpack email attachments when email AV is on.
 - Remote reply workers read downloaded address lists and the replies of reputation and RDAP services. Each kind of reply has a worker of its own: a hostile threat feed cannot change what CSM reads from AbuseIPDB. Sources of the same kind, such as the public threat feeds, share a worker.
 
-Each worker starts on demand as a transient unit with `systemd-run`. There is one unit for zip listings, one per `email_av.scan_concurrency` slot for mail, and one per kind of remote reply. A remote reply worker stops after a minute without work.
+Each worker starts on demand as a transient unit with `systemd-run`. There is one unit for zip listings and PHP archives, one per `email_av.scan_concurrency` slot for mail, and one per kind of remote reply. A remote reply worker stops after a minute without work.
 
 ### Unit properties
 
@@ -144,7 +144,7 @@ Each unit gets these properties:
 Notes on single properties:
 
 - The personality deny stands in for `LockPersonality=yes`, which `systemd-run` on systemd 239 rejects.
-- `LimitFSIZE=` is 64 MiB for zip listings and remote replies. For mail it is 1 MiB above `email_av.max_attachment_size`, and never below 64 MiB.
+- `LimitFSIZE=` is 64 MiB for zip listings, PHP archives and remote replies. For mail it is 1 MiB above `email_av.max_attachment_size`, and never below 64 MiB.
 - `OOMScoreAdjust=1000` makes parse workers preferred victims under host memory pressure.
 - `Slice=` is set to a slice of its own per unit name prefix, directly under `system.slice`. An example is `system-csm\x2dparse\x2dworker\x2dmail0.slice`.
 - `InaccessiblePaths=-` covers the account roots outside `/home` (for example `/var/www/vhosts` on Plesk) and the sibling volumes registered cPanel accounts live on, such as `/home2`. The list is read once when the daemon sets up its workers, or when `csm scan` starts one.
@@ -156,7 +156,7 @@ Notes on single properties:
 - Most host files are read-only. The worker can still read world-readable host files outside those directories and write in its private temporary directories.
 - The daemon does not forward its environment to the unit. systemd supplies the service environment.
 
-Input and output pass as open descriptors. The zip worker receives the zip as an open descriptor and returns entry names in a sealed memfd. A mail worker receives the message's spool header and body as open descriptors and returns each attachment in its own sealed memfd. The daemon scans those and closes them.
+Input and output pass as open descriptors. The zip worker receives the zip as an open descriptor and returns entry names in a sealed memfd. For a PHP archive it receives a copy and returns the parts the same way. A mail worker receives the message's spool header and body as open descriptors and returns each attachment in its own sealed memfd. The daemon scans those and closes them.
 
 ### Binary permissions
 

@@ -97,6 +97,28 @@ func tokenize(src string) ([]token, error) {
 	return l.out, nil
 }
 
+// EndsAtHalt reports whether PHP running src stops at a __halt_compiler
+// statement, so nothing after src runs with it. Source that PHP versions or
+// settings read differently does not count.
+func EndsAtHalt(src string) (halts bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if err, ok := r.(error); !ok || !errors.Is(err, errLimit) {
+				panic(r)
+			}
+			halts = false
+		}
+	}()
+	tokens, err := tokenize(src)
+	last := len(tokens) - 1
+	if err != nil || last < 0 || !tokens[last].word("__halt_compiler") {
+		return false
+	}
+	// Anywhere but at the start of a statement the name can be a method or
+	// a part of an expression.
+	return last == 0 || tokens[last-1].is(";") || tokens[last-1].is("}")
+}
+
 // inlineText skips to the next open tag. Tags that only some versions or
 // settings honour end the reading.
 func (l *lexer) inlineText() error {

@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/jstaint"
 	"github.com/pidginhost/csm/internal/metrics"
+	"github.com/pidginhost/csm/internal/phar"
 	"github.com/pidginhost/csm/internal/phptaint"
 	"github.com/pidginhost/csm/internal/signatures"
 	"github.com/pidginhost/csm/internal/state"
@@ -115,7 +116,7 @@ func scheduledYARAFinding(match yara.Match, path string, content []byte, content
 		Severity:      yaraMatchSeverity(match.Meta["severity"]),
 		Check:         "yara_match_scheduled",
 		Message:       fmt.Sprintf("YARA rule match [%s]: %s", match.RuleName, path),
-		Details:       scheduledYARADetails(match.RuleName, content),
+		Details:       scheduledYARADetails(match.RuleName, content) + phar.Detail(match.Part),
 		FilePath:      path,
 		ContentSHA256: contentSHA256,
 		DetectLogic:   ContentDetectionVersion(),

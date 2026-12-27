@@ -188,7 +188,7 @@ func TestInitYaraBackendCompileUnavailableFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, err := yara.ScanFileDescriptorChecked(backend, f, 4); err == nil {
+	if _, err := yara.ScanFileDescriptorChecked(backend, "", f, 4); err == nil {
 		t.Fatal("mail part scan read clean with no compiled rules")
 	}
 	attached, recorded := d.WatcherStatuses()[yaraWorkerWatcher]

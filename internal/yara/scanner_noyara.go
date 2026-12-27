@@ -13,6 +13,9 @@ type Scanner struct{}
 type Match struct {
 	RuleName string
 	Meta     map[string]string
+	// Part names the piece of a PHP archive that matched, and is empty when
+	// the file was scanned as a whole.
+	Part string
 }
 
 // NewScanner returns nil when YARA-X is not available.

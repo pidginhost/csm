@@ -191,6 +191,9 @@ func (r *Rules) Scan(data []byte) ([]Match, error) {
 type Match struct {
 	RuleName string
 	Meta     map[string]string
+	// Part names the piece of a PHP archive that matched, and is empty when
+	// the file was scanned as a whole.
+	Part string
 }
 
 // ScanBytes scans raw bytes against compiled YARA rules. A scan engine error
@@ -218,6 +221,11 @@ func (s *Scanner) ScanBytesChecked(data []byte) ([]Match, error) {
 	// boundary in ScanBytesChecked, which knows the file name; the worker
 	// process behind the IPC backend only ever sees bytes.
 	return (&Rules{rules: rules}).Scan(data)
+}
+
+// ScanPharChecked is ScanBytesChecked for a PHP archive.
+func (s *Scanner) ScanPharChecked(data []byte) ([]Match, error) {
+	return ScanPhar(data, s.ScanBytesChecked)
 }
 
 // extractStringMeta projects YARA-X metadata entries whose Value() is a

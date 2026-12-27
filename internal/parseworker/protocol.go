@@ -9,7 +9,7 @@ import (
 )
 
 // ProtocolVersion changes whenever a request or reply changes shape.
-const ProtocolVersion = 2
+const ProtocolVersion = 3
 
 // OpListZip lists a zip's central directory. The request carries the zip as
 // its one descriptor; the reply carries the listing as a memfd of records

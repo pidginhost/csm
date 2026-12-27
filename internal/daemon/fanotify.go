@@ -29,6 +29,7 @@ import (
 	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/obs"
+	"github.com/pidginhost/csm/internal/phar"
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/signatures"
@@ -3378,6 +3379,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				if len(others) != 0 {
 					finding.Details += "\nAlso matched: " + strings.Join(others, ", ")
 				}
+				finding.Details += phar.Detail(m.Part)
 				finding.Details += signatures.ReferencedPayloadDetail(data)
 				finding.ContentSHA256, finding.DetectLogic = fingerprint()
 			}
@@ -3427,7 +3429,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				Severity:      alert.Critical,
 				Check:         "yara_match_realtime",
 				Message:       fmt.Sprintf("YARA rule match [%s]: %s", matches[0].RuleName, path),
-				Details:       fmt.Sprintf("Matched %d YARA rule(s)", len(matches)) + signatures.ReferencedPayloadDetail(data),
+				Details:       fmt.Sprintf("Matched %d YARA rule(s)", len(matches)) + phar.Detail(matches[0].Part) + signatures.ReferencedPayloadDetail(data),
 				FilePath:      path,
 				ProcessInfo:   procInfo,
 				ContentSHA256: digest,

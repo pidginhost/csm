@@ -424,6 +424,23 @@ The skip has three limits:
 - Uncompressed tar files and executable PHP archives (PHAR) remain scannable.
 - Filename-based phishing-kit archive detection is unchanged.
 
+#### PHP archives
+
+A PHAR bundles many files, so strings from unrelated libraries can add up to a match that no single file would give. Both engines therefore judge each file in the archive alone, and unpack compressed ones first. The starting script, the file list with its metadata and the signature are judged as parts of their own.
+
+- The finding names the archive and the part that matched. Any action applies to the archive as a whole.
+- Malware spread over several files in an archive is seen as it would be over several files on disk.
+- Every part is judged by the archive's own file type, because PHP can run any file in it.
+
+CSM scans the archive as one piece in these cases:
+
+- The file list is damaged or untrue, or bytes are left over that it does not describe.
+- The archive holds more than 20,000 files, unpacks to more than 40 MiB or takes too long.
+- Only the start of the file was read, as in realtime scans of larger files.
+- The file does not have a PHP or `.phar` name. A script without an extension that starts with a PHP `#!` line counts as PHP.
+- The archive is in tar or ZIP format.
+- For the YAML rules, the [parse worker](service-confinement.md#parse-worker-units) is not available.
+
 ### When the YARA worker reports a file as not scanned
 
 These rules apply with `signatures.yara_worker_enabled: true`, which is the default.

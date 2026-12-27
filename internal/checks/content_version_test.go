@@ -161,3 +161,10 @@ func TestContentDetectionVersionTokenPHPTaintSensitivity(t *testing.T) {
 		t.Fatalf("tokens %q / %q do not carry their phptaint component", a, b)
 	}
 }
+
+func TestContentScannerVersionIncludesPharMembers(t *testing.T) {
+	const pharMembersVersion = 8
+	if ContentScannerVersion < pharMembersVersion {
+		t.Fatalf("ContentScannerVersion = %d, want at least %d so findings on whole PHP archives are re-checked", ContentScannerVersion, pharMembersVersion)
+	}
+}

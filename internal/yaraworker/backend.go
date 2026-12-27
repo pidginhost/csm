@@ -471,6 +471,15 @@ func (b *Backend) ScanBytes(data []byte) []yara.Match {
 // answers clean without a worker, as the in-process scanner does, unless the
 // rules failed to compile.
 func (b *Backend) ScanBytesChecked(data []byte) ([]yara.Match, error) {
+	return b.scanBytes(data, false)
+}
+
+// ScanPharChecked is ScanBytesChecked for a PHP archive.
+func (b *Backend) ScanPharChecked(data []byte) ([]yara.Match, error) {
+	return b.scanBytes(data, true)
+}
+
+func (b *Backend) scanBytes(data []byte, phar bool) ([]yara.Match, error) {
 	rules, compileErr, stopped := b.state()
 	if stopped {
 		return nil, workerproc.ErrStopped
@@ -490,12 +499,21 @@ func (b *Backend) ScanBytesChecked(data []byte) ([]yara.Match, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	return b.scan(f, len(data))
+	return b.scan(f, len(data), phar)
 }
 
 // ScanFDChecked scans the first size bytes of f, such as a mail part. The
 // worker gets its own read-only open. It requires at least one compiled rule.
 func (b *Backend) ScanFDChecked(f *os.File, size int64) ([]yara.Match, error) {
+	return b.scanFD(f, size, false)
+}
+
+// ScanPharFDChecked is ScanFDChecked for a PHP archive.
+func (b *Backend) ScanPharFDChecked(f *os.File, size int64) ([]yara.Match, error) {
+	return b.scanFD(f, size, true)
+}
+
+func (b *Backend) scanFD(f *os.File, size int64, phar bool) ([]yara.Match, error) {
 	if size <= 0 || size > int64(int(^uint(0)>>1)) {
 		return nil, fmt.Errorf("yaraworker: invalid descriptor scan size: %d", size)
 	}
@@ -516,14 +534,14 @@ func (b *Backend) ScanFDChecked(f *os.File, size int64) ([]yara.Match, error) {
 		return nil, err
 	}
 	defer func() { _ = ro.Close() }()
-	return b.scan(ro, int(size))
+	return b.scan(ro, int(size), phar)
 }
 
 // errStruckOut refuses content that kept making the scan worker fail: each
 // attempt would cost a worker restart, a rules load and up to a timeout.
 var errStruckOut = errors.New("yaraworker: not scanned: this content made the YARA worker fail repeatedly")
 
-func (b *Backend) scan(f *os.File, size int) ([]yara.Match, error) {
+func (b *Backend) scan(f *os.File, size int, phar bool) ([]yara.Match, error) {
 	key := ""
 	// Both callbacks run in the supervisor's request order. Checking before
 	// joining its queue would let queued copies bypass newly recorded strikes.
@@ -550,7 +568,7 @@ func (b *Backend) scan(f *os.File, size int) ([]yara.Match, error) {
 			}
 		}
 	}
-	payload, err := json.Marshal(yaraipc.ScanFDArgs{MaxBytes: size})
+	payload, err := json.Marshal(yaraipc.ScanFDArgs{MaxBytes: size, Phar: phar})
 	if err != nil {
 		return nil, err
 	}
@@ -668,7 +686,7 @@ func toYaraMatches(in []yaraipc.Match) []yara.Match {
 	}
 	out := make([]yara.Match, len(in))
 	for i := range in {
-		out[i] = yara.Match{RuleName: in[i].RuleName, Meta: in[i].Meta}
+		out[i] = yara.Match{RuleName: in[i].RuleName, Meta: in[i].Meta, Part: in[i].Part}
 	}
 	return out
 }

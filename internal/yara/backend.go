@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/pidginhost/csm/internal/contenttype"
+	"github.com/pidginhost/csm/internal/phar"
 )
 
 // Backend is the consumable scanning surface shared by the in-process
@@ -40,16 +41,31 @@ type CheckedFDScanner interface {
 	ScanFDChecked(f *os.File, size int64) ([]Match, error)
 }
 
+// PharScanner judges the parts of a PHP archive one by one, each match naming
+// its part. A backend without it gets the archive as one file.
+type PharScanner interface {
+	ScanPharChecked(data []byte) ([]Match, error)
+}
+
+// PharFDScanner is PharScanner for an open file the backend reads itself.
+type PharFDScanner interface {
+	ScanPharFDChecked(f *os.File, size int64) ([]Match, error)
+}
+
 // ScanFileDescriptorChecked scans the first size bytes of f, failing closed:
 // a backend that cannot take the descriptor returns an error, never a clean
 // result. A backend without the capability (in-process YARA) gets the bytes.
-// No name goes with them, so the archive-by-name skip does not apply.
-func ScanFileDescriptorChecked(b Backend, f *os.File, size int64) ([]Match, error) {
+// The archive-by-name skip does not apply: name only tells a PHP archive.
+func ScanFileDescriptorChecked(b Backend, name string, f *os.File, size int64) ([]Match, error) {
 	if size <= 0 {
 		return nil, fmt.Errorf("yara: invalid part size: %d", size)
 	}
 	if b == nil {
 		return nil, errors.New("yara: backend unavailable")
+	}
+	named := phar.Named(name)
+	if ps, ok := b.(PharFDScanner); ok && named {
+		return ps.ScanPharFDChecked(f, size)
 	}
 	if fs, ok := b.(CheckedFDScanner); ok {
 		return fs.ScanFDChecked(f, size)
@@ -61,7 +77,10 @@ func ScanFileDescriptorChecked(b Backend, f *os.File, size int64) ([]Match, erro
 	if int64(len(data)) != size {
 		return nil, fmt.Errorf("yara: read part: got %d of %d bytes: %w", len(data), size, io.ErrUnexpectedEOF)
 	}
-	return ScanBytesChecked(b, "", data)
+	if !named {
+		name = ""
+	}
+	return ScanBytesChecked(b, name, data)
 }
 
 // ScanBytesChecked scans data, read from the file called name, via b,
@@ -75,12 +94,18 @@ func ScanFileDescriptorChecked(b Backend, f *os.File, size int64) ([]Match, erro
 // trip rules with spurious tokens, so a file that is an archive by name and by
 // magic is left to the extraction-time scan. Magic alone is not enough -- PHP
 // executes past any leading bytes -- so an executable name is always scanned.
+//
+// A PHP archive is recognised here for the same reason: only a name that PHP
+// runs makes its members separate files.
 func ScanBytesChecked(b Backend, name string, data []byte) ([]Match, error) {
 	if b == nil {
 		return nil, errors.New("yara: backend unavailable")
 	}
 	if contenttype.IsArchiveFile(name, data) {
 		return nil, nil
+	}
+	if ps, ok := b.(PharScanner); ok && phar.Candidate(name, data) {
+		return ps.ScanPharChecked(data)
 	}
 	if cs, ok := b.(CheckedScanner); ok {
 		return cs.ScanBytesChecked(data)

@@ -1,0 +1,217 @@
+package phar
+
+import (
+	"bytes"
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/phar/phartest"
+)
+
+func labels(parts []Part) []string {
+	var out []string
+	for _, p := range parts {
+		out = append(out, p.Label)
+	}
+	return out
+}
+
+// checkCovers fails unless the parts are every byte of data once.
+func checkCovers(t *testing.T, data []byte, parts []Part) {
+	t.Helper()
+	at := 0
+	for _, p := range parts {
+		if p.Start != at || p.End <= p.Start {
+			t.Fatalf("part %s is %d to %d, want it to start at %d", p.Label, p.Start, p.End, at)
+		}
+		at = p.End
+	}
+	if at != len(data) {
+		t.Fatalf("parts end at %d of %d bytes", at, len(data))
+	}
+}
+
+func TestSplitReturnsEveryPart(t *testing.T) {
+	data := phartest.Archive{
+		Alias: "tool.phar", Meta: "archive metadata",
+		Members: []phartest.Member{
+			{Name: "index.php", Data: "<?php echo 1;", Meta: "member metadata"},
+			{Name: "src/", Data: ""},
+			{Name: "src/packed.php", Data: strings.Repeat("<?php echo 2;", 50), Gzip: true},
+			{Name: "empty.php", Data: "", Gzip: true},
+			{Name: "a\n\"b", Data: "last"},
+		},
+	}.Bytes()
+	parts, ok := Split(data)
+	if !ok {
+		t.Fatal("a well formed archive was not split")
+	}
+	want := []string{"stub", "file list", `member "index.php"`, `member "src/packed.php"`, `member "empty.php"`, `member "a\n\"b"`, "signature"}
+	if got := labels(parts); !slices.Equal(got, want) {
+		t.Fatalf("parts = %q, want %q", got, want)
+	}
+	checkCovers(t, data, parts)
+	for i, content := range map[int]string{0: phartest.Stub, 2: "<?php echo 1;", 3: strings.Repeat("<?php echo 2;", 50), 4: "", 5: "last"} {
+		if got := string(parts[i].Content(data)); got != content {
+			t.Errorf("%s = %q, want %q", parts[i].Label, got, content)
+		}
+	}
+	list := string(parts[1].Content(data))
+	for _, text := range []string{"tool.phar", "archive metadata", "member metadata"} {
+		if !strings.Contains(list, text) {
+			t.Errorf("the file list does not hold %q", text)
+		}
+	}
+}
+
+func TestSplitAcceptsUnsignedArchive(t *testing.T) {
+	data := phartest.Archive{Unsigned: true, Members: []phartest.Member{{Name: "a", Data: "1"}}}.Bytes()
+	parts, ok := Split(data)
+	if !ok {
+		t.Fatal("not split")
+	}
+	checkCovers(t, data, parts)
+}
+
+// The packed bytes are fixed, as Go cannot write bzip2.
+func TestSplitUnpacksBzip2(t *testing.T) {
+	packed, err := base64.StdEncoding.DecodeString("QlpoOTFBWSZTWer7x1MAADGZgEAAIAyKQMAAIABQgBgFKoaG02TCdk8JonpNk0TZPiYJhOC7kinChIdX3jqY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("<?php echo 1;", 20)
+	m := phartest.Member{Name: "a", Data: text, Flags: flagBzip2, Stored: packed}
+	parts, ok := Split(phartest.Archive{Members: []phartest.Member{m}}.Bytes())
+	if !ok || string(parts[2].Unpacked) != text {
+		t.Fatalf("split = %v, %q", ok, labels(parts))
+	}
+}
+
+// Every way a list can lie leaves the archive in one piece.
+func TestSplitRefusesForgedArchives(t *testing.T) {
+	code := "<?php system($_GET['c']);"
+	good := phartest.Member{Name: "a.php", Data: code}
+	packed := phartest.Member{Name: "b.php", Data: code, Gzip: true}
+	with := func(m phartest.Member, change func(*phartest.Member)) []phartest.Member {
+		change(&m)
+		return []phartest.Member{good, m}
+	}
+	stub := func(s string) []byte { return phartest.Archive{Stub: s, Members: []phartest.Member{good}}.Bytes() }
+	plain := phartest.Archive{Members: []phartest.Member{good}}.Bytes()
+	if _, ok := Split(plain); !ok {
+		t.Fatal("the sound archive the cases start from is not split")
+	}
+	zeros := strings.Repeat("\x00", MaxUnpacked+1)
+
+	cases := map[string][]byte{
+		"empty":                       nil,
+		"no list":                     []byte(phartest.Stub),
+		"truncated":                   plain[:len(plain)-9],
+		"bytes appended":              append(slices.Clone(plain), code...),
+		"no members":                  phartest.Archive{}.Bytes(),
+		"member missing":              phartest.Archive{Members: []phartest.Member{good}, CountDelta: 1}.Bytes(),
+		"member not listed":           phartest.Archive{Members: []phartest.Member{good, good}, CountDelta: -1}.Bytes(),
+		"bytes before the signature":  phartest.Archive{Members: []phartest.Member{good}, Extra: code}.Bytes(),
+		"bytes after the last member": phartest.Archive{Members: []phartest.Member{good}, Extra: code, Unsigned: true}.Bytes(),
+		"no name":                     phartest.Archive{Members: with(good, func(m *phartest.Member) { m.Name = "" })}.Bytes(),
+		"size too small":              phartest.Archive{Members: with(good, func(m *phartest.Member) { m.SizeDelta = -1 })}.Bytes(),
+		"members overlap":             phartest.Archive{Members: with(good, func(m *phartest.Member) { m.StoredDelta, m.SizeDelta = -5, -5 })}.Bytes(),
+		"member past the end":         phartest.Archive{Members: with(good, func(m *phartest.Member) { m.StoredDelta, m.SizeDelta = 1<<30, 1<<30 })}.Bytes(),
+		"negative size":               phartest.Archive{Members: with(good, func(m *phartest.Member) { m.StoredDelta, m.SizeDelta = -1000, -1000 })}.Bytes(),
+		"wrong checksum":              phartest.Archive{Members: with(good, func(m *phartest.Member) { m.BadSum = true })}.Bytes(),
+		"plain code marked as packed": phartest.Archive{Members: with(good, func(m *phartest.Member) { m.Flags = flagGzip })}.Bytes(),
+		"plain code marked as bzip2":  phartest.Archive{Members: with(good, func(m *phartest.Member) { m.Flags = flagBzip2 })}.Bytes(),
+		"both packings":               phartest.Archive{Members: with(packed, func(m *phartest.Member) { m.Flags = flagBzip2 })}.Bytes(),
+		"packed, wrong size":          phartest.Archive{Members: with(packed, func(m *phartest.Member) { m.SizeDelta = -1 })}.Bytes(),
+		"packed, wrong checksum":      phartest.Archive{Members: with(packed, func(m *phartest.Member) { m.BadSum = true })}.Bytes(),
+		"code after the packed data":  phartest.Archive{Members: with(packed, func(m *phartest.Member) { m.Stored = append(phartest.Deflate(code), code...) })}.Bytes(),
+		"packed data cut short":       phartest.Archive{Members: with(packed, func(m *phartest.Member) { m.Stored = phartest.Deflate(code)[:9] })}.Bytes(),
+		"unpacks past the budget":     phartest.Archive{Members: []phartest.Member{{Name: "a", Data: zeros, Gzip: true}}}.Bytes(),
+		"unpacks past its size":       phartest.Archive{Members: []phartest.Member{{Name: "a", Data: "1", Stored: phartest.Deflate(zeros), Flags: flagGzip}}}.Bytes(),
+		"budget shared by members": phartest.Archive{Members: []phartest.Member{
+			{Name: "a", Data: zeros[:MaxUnpacked/2+1], Gzip: true}, {Name: "b", Data: zeros[:MaxUnpacked/2+1], Gzip: true}}}.Bytes(),
+		"too many members": phartest.Archive{Members: slices.Repeat([]phartest.Member{{Name: "a", Data: "1"}}, MaxMembers+1)}.Bytes(),
+
+		// PHP runs past the halt token in all of these.
+		"token in a comment":       stub("<?php /* __HALT_COMPILER(); ?>\n"),
+		"token in a line comment":  stub("<?php # __HALT_COMPILER(); \n"),
+		"token in a string":        stub("<?php $a = '__HALT_COMPILER(); ?>\n"),
+		"token in a double string": stub("<?php $a = \"__HALT_COMPILER(); ?>\n"),
+		"token in a heredoc":       stub("<?php $a = <<<X\n__HALT_COMPILER(); ?>\n"),
+		"token as a method":        stub("<?php $a->__HALT_COMPILER(); ?>\n"),
+		"token ends another name":  stub("<?php my__HALT_COMPILER(); ?>\n"),
+		"token outside PHP":        stub("<?php ?> __HALT_COMPILER(); ?>\n"),
+		"very long stub":           stub("<?php /*" + strings.Repeat("x", maxStub) + "*/ __HALT_COMPILER(); ?>\n"),
+		"token before PHP":         stub("__HALT_COMPILER(); ?>\n"),
+		"second token":             stub("<?php /* __HALT_COMPILER(); */ system($_GET['c']); __HALT_COMPILER(); ?>\n"),
+		// Something else runs or shows these.
+		"web page first":     stub("<html><?php __HALT_COMPILER(); ?>\n"),
+		"shell script first": stub("#!/bin/sh\n<?php __HALT_COMPILER(); ?>\n"),
+	}
+	for name, data := range cases {
+		if parts, ok := Split(data); ok || parts != nil {
+			t.Errorf("%s: split into %q", name, labels(parts))
+		}
+	}
+}
+
+func TestSplitStopsWhenOutOfTime(t *testing.T) {
+	data := phartest.Archive{Members: []phartest.Member{{Name: "a", Data: "1", Gzip: true}}}.Bytes()
+	if _, ok := Split(data); !ok {
+		t.Fatal("not split in time")
+	}
+	defer func(d time.Duration) { splitTimeout = d }(splitTimeout)
+	splitTimeout = -time.Second
+	if _, ok := Split(data); ok {
+		t.Fatal("split after its time was up")
+	}
+}
+
+func TestCandidateNeedsANameThatPHPRuns(t *testing.T) {
+	member := []phartest.Member{{Name: "a", Data: "1"}}
+	data := phartest.Archive{Members: member}.Bytes()
+	tool := phartest.Archive{Stub: "#!/usr/bin/env php\n" + phartest.Stub, Members: member}.Bytes()
+	for name, want := range map[string]bool{
+		"tool.phar": true, "TOOL.PHAR": true, "x.php": true, ".php": true, "x.phtml": true,
+		"x.html": false, "x.js": false, "x.gif": false, "x.sh": false, "x.zip": false, "x": false, "": false,
+	} {
+		if got := Candidate(name, data); got != want {
+			t.Errorf("Candidate(%q) = %v, want %v", name, got, want)
+		}
+	}
+	if !Candidate("bin/tool", tool) {
+		t.Error("a command line tool without an extension is no candidate")
+	}
+	if Candidate("tool.phar", []byte("<?php echo 1;")) {
+		t.Error("a script without a halt token is a candidate")
+	}
+}
+
+func TestSplitCorpusArchives(t *testing.T) {
+	for sample, want := range map[string]bool{
+		"vendored_phar/csv-tools.phar.b64": true,
+		"phar_stub_shell/img.phar.b64":     true,
+		"gif_phar_polyglot/avatar.gif.b64": false,
+	} {
+		text, err := os.ReadFile(filepath.Join("../attackcorpus/testdata/corpus/archive", sample))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := base64.StdEncoding.DecodeString(string(bytes.Join(bytes.Fields(text), nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts, ok := Split(data)
+		if ok != want {
+			t.Errorf("%s: split = %v, want %v", sample, ok, want)
+		}
+		if ok {
+			checkCovers(t, data, parts)
+		}
+	}
+}
