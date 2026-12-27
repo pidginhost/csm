@@ -58,12 +58,12 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		st = a.analyzeBlock(s, st)
 	case *js.IfStmt:
 		a.evalExpr(s.Cond, st)
-		thenSt := a.analyzeStmt(s.Body, st.clone())
-		var elseSt *state
+		thenSt, elseSt := st.clone(), st.clone()
+		a.narrow(s.Cond, true, thenSt)
+		a.narrow(s.Cond, false, elseSt)
+		thenSt = a.analyzeStmt(s.Body, thenSt)
 		if s.Else != nil {
-			elseSt = a.analyzeStmt(s.Else, st.clone())
-		} else {
-			elseSt = st.clone()
+			elseSt = a.analyzeStmt(s.Else, elseSt)
 		}
 		st = mergeState(thenSt, elseSt)
 	case *js.ForStmt:
@@ -190,7 +190,7 @@ func (a *analysis) bindVar(st *state, cv *js.Var, rhs value) {
 // environment: taint, an allocation identity, a definite URL scheme, a function
 // or a browser object.
 func storable(v value) bool {
-	return len(v.scalar) != 0 || len(v.allocs) != 0 || v.scheme.set || len(v.fns) != 0 || v.host != 0
+	return len(v.scalar) != 0 || len(v.allocs) != 0 || v.scheme.set || v.known != (nameState{}) || len(v.fns) != 0 || v.host != 0
 }
 
 func (a *analysis) analyzeExprStmt(expr js.IExpr, st *state) {
@@ -251,7 +251,7 @@ func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenT
 	// scalar and carries no allocation identity.
 	nt := value{scalar: appendVia(mergeTaint(old.scalar, rhs.scalar), name)}
 	if op == js.AddEqToken {
-		nt.scheme = old.scheme
+		nt.scheme, nt.known = old.scheme, joinKnown(old.known, rhs.known)
 		nt.host = unread
 	}
 	if !storable(nt) {
@@ -279,7 +279,7 @@ func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) v
 	if be.Op != js.EqToken {
 		writeVal = value{scalar: mergeTaint(a.text(st, old), a.text(st, rhs))}
 		if be.Op == js.AddEqToken {
-			writeVal.scheme = old.scheme
+			writeVal.scheme, writeVal.known = old.scheme, joinKnown(old.known, rhs.known)
 			writeVal.host = a.joinedMarks(st, old, rhs)
 		}
 	}
@@ -324,10 +324,14 @@ func (a *analysis) evalMemberTarget(target js.IExpr, st *state) (value, fieldKey
 	case *js.IndexExpr:
 		recv := a.evalExpr(t.X, st)
 		st.setCapture(t, recv)
-		a.evalExpr(t.Y, st)
+		key := a.evalExpr(t.Y, st)
 		recv = st.captures[t]
 		st.delCapture(t)
-		return a.writableFuncObjects(st, recv), fieldKeyOf(ungroupExpr(t.Y))
+		keys := propertyKeys(t.Y, key)
+		if len(keys) != 1 {
+			keys[0] = fieldKey{kind: fieldWild}
+		}
+		return a.writableFuncObjects(st, recv), keys[0]
 	}
 	return value{}, fieldKey{}
 }
@@ -653,7 +657,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		if x.TokenType == js.ThisToken {
 			return a.thisValue(x, st)
 		}
-		return value{scheme: schemeOfLiteral(x)}
+		return value{scheme: schemeOfLiteral(x), known: a.nameOf(x)}
 	case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl:
 		return value{fns: funcSet{a.funcs.nodes[x]}}
 	case *js.DotExpr:
@@ -681,7 +685,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		key := a.evalReadIndexKey(x, st)
 		base = st.captures[x]
 		st.delCapture(x)
-		return a.readMember(st, x, base, key)
+		return a.readIndexed(st, x, base, key)
 	case *js.BinaryExpr:
 		if isAssignOp(x.Op) {
 			return a.handleAssign(x, st)
@@ -691,6 +695,9 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		if isLogicalOp(x.Op) {
 			skipped := st.clone()
 			taken := st.clone()
+			if x.Op != js.NullishToken {
+				a.narrow(x.X, x.Op == js.AndToken, taken)
+			}
 			rx = a.evalExpr(x.Y, taken)
 			st.replaceWith(mergeState(skipped, taken))
 		} else {
@@ -702,13 +709,13 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 				// scalars can flow through. The operator itself is not one of the
 				// scheme-preserving forms, so destination classification is reset.
 				out := mergeValue(lx, rx)
-				out.scheme = schemeState{}
+				out.scheme, out.known = schemeState{}, nameState{}
 				return out
 			}
 			out := value{scalar: mergeTaint(a.text(st, lx), a.text(st, rx))}
 			if x.Op == js.AddToken {
 				// A concatenation's URL scheme is fixed by its leftmost prefix.
-				out.scheme = lx.scheme
+				out.scheme, out.known = lx.scheme, joinKnown(lx.known, rx.known)
 				out.host = a.joinedMarks(st, lx, rx)
 			}
 			return out
@@ -720,6 +727,8 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		a.evalExpr(x.Cond, st)
 		thenSt := st.clone()
 		elseSt := st.clone()
+		a.narrow(x.Cond, true, thenSt)
+		a.narrow(x.Cond, false, elseSt)
 		thenVal := a.evalExpr(x.X, thenSt)
 		elseVal := a.evalExpr(x.Y, elseSt)
 		st.replaceWith(mergeState(thenSt, elseSt))
@@ -731,7 +740,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		for i := range x.List {
 			last = a.evalExpr(x.List[i], st)
 		}
-		last.scheme = schemeState{}
+		last.scheme, last.known = schemeState{}, nameState{}
 		return last
 	case *js.CallExpr:
 		return a.evalCall(x, st)
@@ -766,7 +775,7 @@ func (a *analysis) evalUnary(x *js.UnaryExpr, st *state) value {
 			a.mayThrow(st, rejected)
 		}
 		xt = a.settle(st, xt)
-		xt.scheme = schemeState{}
+		xt.scheme, xt.known = schemeState{}, nameState{}
 		return xt
 	}
 	if unaryOpPropagates(x.Op) {
@@ -879,21 +888,20 @@ func (a *analysis) evalTemplate(x *js.TemplateExpr, st *state) value {
 		ts.include(a.text(st, v))
 		marks |= a.joinedMarks(st, v)
 	}
-	return value{scalar: ts, scheme: templateScheme(x, firstScheme), host: marks}
+	return value{scalar: ts, scheme: templateScheme(x, firstScheme), known: a.nameOf(x), host: marks}
 }
 
 // evalReadIndexKey evaluates a read index expression, honoring optional-chain
 // short-circuit for its side effects, and returns the field key it selects.
-func (a *analysis) evalReadIndexKey(x *js.IndexExpr, st *state) fieldKey {
+func (a *analysis) evalReadIndexKey(x *js.IndexExpr, st *state) value {
 	if x.Optional || optionalChainMaySkip(x.X) {
 		skipped := st.clone()
 		taken := st.clone()
-		a.evalExpr(x.Y, taken)
+		key := a.evalExpr(x.Y, taken)
 		st.replaceWith(mergeState(skipped, taken))
-	} else {
-		a.evalExpr(x.Y, st)
+		return key
 	}
-	return fieldKeyOf(ungroupExpr(x.Y))
+	return a.evalExpr(x.Y, st)
 }
 
 func (a *analysis) evalNew(x *js.NewExpr, st *state) value {

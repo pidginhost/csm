@@ -14,7 +14,7 @@ func (a *analysis) text(st *state, v value) taintSet {
 
 // asText is v converted to a string for an operand or an argument that takes one.
 func (a *analysis) asText(st *state, v value) value {
-	return value{scalar: a.text(st, v), scheme: v.scheme}
+	return value{scalar: a.text(st, v), scheme: v.scheme, known: v.known}
 }
 
 func (a *analysis) unionText(st *state, args []value) taintSet {
@@ -302,7 +302,7 @@ func (a *analysis) storedMarks(st *state, v value) hostKind {
 // it in any property.
 func (a *analysis) parsedText(st *state, call *js.CallExpr, text value) value {
 	v := a.asText(st, text)
-	v.scheme, v.host = schemeState{}, a.textMarks(st, text)
+	v.scheme, v.known, v.host = schemeState{}, nameState{}, a.textMarks(st, text)
 	site, ok := a.sites[call]
 	if !ok || !storable(v) {
 		return v

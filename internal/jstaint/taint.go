@@ -89,6 +89,10 @@ type analysis struct {
 	keyLost bool
 	// handlerLost is set once an unknown value became a key handler.
 	handlerLost bool
+	// names is set when names select functions and objects. See taintPass.
+	names bool
+	// byKey counts the calls being analyzed whose function was picked by the key.
+	byKey int
 	// unfollowed is set once something that matters for keys was given to too many
 	// functions to follow.
 	unfollowed bool
@@ -117,6 +121,10 @@ type analysis struct {
 // taintPass is the production analysis pass wired into Analyze. It first enforces
 // the structural depth, node, and cancellation limits with a bounded walk, then
 // runs the taint analysis on the within-limit tree.
+//
+// Names are followed only to check a leak that was found without them. Code can
+// change a name in ways that are not seen, so a leak that needs another name than
+// the known one does not make the file clean.
 func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Result, int, bool, error) {
 	timers := expandCodeText(ast)
 	lv := &limitVisitor{ctx: ctx, budget: budget}
@@ -125,8 +133,27 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 		return nil, 0, false, lv.err
 	}
 
+	results, total, truncated, err := analyzeFlows(ctx, ast, budget, timers, false)
+	if total == 0 || err != nil {
+		return results, total, truncated, err
+	}
+	named, namedTotal, namedTruncated, err := analyzeFlows(ctx, ast, &resourceBudget{}, timers, true)
+	if ctx.Err() != nil {
+		return nil, 0, false, ctx.Err()
+	}
+	if err == nil {
+		// Without a complete check the leak stands.
+		if namedTotal == 0 {
+			return nil, 0, false, errUnclear
+		}
+		results, total, truncated = named, namedTotal, namedTruncated
+	}
+	return results, total, truncated, nil
+}
+
+func analyzeFlows(ctx context.Context, ast *js.AST, budget *resourceBudget, timers *codeTimers, names bool) ([]Result, int, bool, error) {
 	a := newAnalysis(ctx, ast, budget)
-	a.timers = timers
+	a.timers, a.names = timers, names
 	roots := a.discoverReachableRoots(ast)
 	eventVars := map[*js.Var]bool{}
 	for _, r := range roots {
@@ -360,6 +387,9 @@ func lessResult(x, y Result) bool {
 // route to the same endpoints already exists. Ties break lexicographically by
 // the via names so output does not depend on map iteration order.
 func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) {
+	if a.byKey != 0 {
+		return
+	}
 	for fact, chain := range ts {
 		if !a.alive() {
 			return

@@ -139,6 +139,8 @@ type passing struct {
 	step callStep
 	fn   *funcInfo
 	id   allocID
+	// anyName is set for a call that stands for all names it is given.
+	anyName bool
 }
 
 // passesNew reports whether a call hands over something relevant, itself or in an

@@ -125,7 +125,7 @@ func (a *analysis) inherited(st *state, v value, name string) (value, bool) {
 			}
 		}
 	}
-	out.allocOnly, out.scheme = false, schemeState{}
+	out.allocOnly, out.scheme, out.known = false, schemeState{}, nameState{}
 	return out, have
 }
 

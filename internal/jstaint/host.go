@@ -224,6 +224,9 @@ func (a *analysis) readMember(st *state, node js.INode, base value, key fieldKey
 		v = mergeValue(v, a.varValue(a.globalVar(key.name), st))
 	}
 	v.host |= hostProperty(base.host, key.name)
+	if a.names && key.name == "type" && base.host == hostKeyEvent && len(base.allocs) == 0 {
+		v.known = nameState{eventType: true}
+	}
 	return v
 }
 

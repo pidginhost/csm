@@ -48,6 +48,8 @@ type value struct {
 	// destination, independent of taint. It gates whether a tainted URL is a
 	// network sink.
 	scheme schemeState
+	// known is what is definite about this value as a name.
+	known nameState
 	// fns and host are the functions and browser objects the value may be.
 	fns  funcSet
 	host hostKind
@@ -539,6 +541,7 @@ func mergeValue(a, b value) value {
 		allocs:    mergeAllocs(a.allocs, b.allocs),
 		allocOnly: a.allocOnly && b.allocOnly,
 		scheme:    mergeScheme(a.scheme, b.scheme),
+		known:     mergeKnown(a.known, b.known),
 		fns:       mergeFuncs(a.fns, b.fns),
 		host:      a.host | b.host,
 	}
@@ -563,10 +566,11 @@ type valueUnion struct {
 
 func (u *valueUnion) add(v value) {
 	if !u.have {
-		u.allocOnly, u.scheme, u.have = v.allocOnly, v.scheme, true
+		u.allocOnly, u.scheme, u.known, u.have = v.allocOnly, v.scheme, v.known, true
 	} else {
 		u.allocOnly = u.allocOnly && v.allocOnly
 		u.scheme = mergeScheme(u.scheme, v.scheme)
+		u.known = mergeKnown(u.known, v.known)
 	}
 	if len(v.allocs) != 0 {
 		if u.allocs == nil {
@@ -583,7 +587,7 @@ func (u *valueUnion) add(v value) {
 // missing on one path cannot retain a definite allocation or URL scheme.
 func widenAbsentValue(v value) value {
 	v.allocOnly = false
-	v.scheme = schemeState{}
+	v.scheme, v.known = schemeState{}, nameState{}
 	return v
 }
 
@@ -834,7 +838,7 @@ func mergeHolders(a, b pmap[holderSet], work *int) pmap[holderSet] {
 // widenStored and mergeStored keep the stored value when it does not change, so
 // that later merges still see it as shared.
 func widenStored(v *value) (*value, bool) {
-	if v.allocOnly || v.scheme.set {
+	if v.allocOnly || v.scheme.set || v.known != (nameState{}) {
 		wide := widenAbsentValue(*v)
 		v = &wide
 	}
@@ -868,7 +872,7 @@ func allocsEqual(a, b allocSet) bool {
 }
 
 func valueEqual(a, b value) bool {
-	return a.allocOnly == b.allocOnly && a.scheme == b.scheme && a.host == b.host && sameFuncs(a.fns, b.fns) &&
+	return a.allocOnly == b.allocOnly && a.scheme == b.scheme && a.known == b.known && a.host == b.host && sameFuncs(a.fns, b.fns) &&
 		taintEqual(a.scalar, b.scalar) && allocsEqual(a.allocs, b.allocs)
 }
 

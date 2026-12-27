@@ -421,7 +421,7 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 	}
 	out.allocOnly = definiteAlloc
 	if !definiteField {
-		out.scheme = schemeState{}
+		out.scheme, out.known = schemeState{}, nameState{}
 	}
 	return out
 }

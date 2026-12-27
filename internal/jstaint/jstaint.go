@@ -43,6 +43,9 @@ const (
 	// StatusUnreadableCode means a timer runs a string that is not known or not
 	// valid code. The rest of the file was examined without a finding.
 	StatusUnreadableCode
+	// StatusUnclear means a key is only sent when a function or an object other
+	// than the one that a name selects gets it.
+	StatusUnclear
 )
 
 // String names the status for metrics labels and operator-facing text.
@@ -64,6 +67,8 @@ func (s Status) String() string {
 		return "panic"
 	case StatusUnreadableCode:
 		return "unreadable_code"
+	case StatusUnclear:
+		return "unclear"
 	}
 	return "unknown"
 }
@@ -100,6 +105,7 @@ const (
 	errNodeLimit
 	errWorkLimit
 	errUnreadableCode
+	errUnclear
 )
 
 func (e analysisLimitError) Error() string {
@@ -112,6 +118,8 @@ func (e analysisLimitError) Error() string {
 		return "maximum propagation work exceeded"
 	case errUnreadableCode:
 		return "a timer runs a string that is not readable code"
+	case errUnclear:
+		return "a name decides whether a key is sent"
 	default:
 		return "maximum propagated fact count exceeded"
 	}
@@ -357,6 +365,8 @@ func analysisErrorStatus(err error) Status {
 		return StatusResourceLimit
 	case errors.Is(err, errUnreadableCode):
 		return StatusUnreadableCode
+	case errors.Is(err, errUnclear):
+		return StatusUnclear
 	default:
 		panic(fmt.Sprintf("unexpected analyzer error: %v", err))
 	}

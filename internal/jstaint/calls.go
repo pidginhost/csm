@@ -106,7 +106,14 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 	}
 	inv := invocation{this: c.recv, hasThis: c.method || c.via != "", args: args, literal: functionLiteral(c.expr) != nil, site: c.call}
 	a.rejected = value{}
+	if c.fn.known.byKey {
+		// Which key it was tells only which function runs.
+		a.byKey++
+	}
 	ret, called := a.callFuncs(c.fn.fns, inv, st)
+	if c.fn.known.byKey {
+		a.byKey--
+	}
 	if called {
 		isAsync := func(fn *funcInfo) bool { return fn.async }
 		if slices.ContainsFunc(c.fn.fns, isAsync) {
@@ -143,13 +150,14 @@ func (a *analysis) knownBuiltin(c *callTarget, st *state) bool {
 
 // evalCallee evaluates the function a call names and the object it is called on.
 func (a *analysis) evalCallee(c *callTarget, st *state) {
+	var index value
 	switch x := c.expr.(type) {
 	case *js.DotExpr:
 		c.recv = a.evalExpr(x.X, st)
 	case *js.IndexExpr:
 		recv := a.evalExpr(x.X, st)
 		st.setCapture(x, recv)
-		a.evalReadIndexKey(x, st)
+		index = a.evalReadIndexKey(x, st)
 		c.recv = st.captures[x]
 		st.delCapture(x)
 	case *js.LiteralExpr:
@@ -180,14 +188,22 @@ func (a *analysis) evalCallee(c *callTarget, st *state) {
 		c.fn = a.varValue(cv, st)
 		return
 	}
-	key := fieldKey{kind: fieldWild}
+	var fn value
 	if x, ok := c.expr.(*js.IndexExpr); ok {
-		key = fieldKeyOf(x.Y)
-	} else if name, _, ok := memberAccess(c.expr); ok {
-		key = fieldKeyOfName(name)
+		fn = a.readIndexed(st, x, c.recv, index)
+		if index.known.eventType {
+			// The same handler can get other events, whose functions run without a key.
+			others := a.readMember(st, x, c.recv, fieldKey{kind: fieldWild}).fns
+			a.startLater(slices.DeleteFunc(slices.Clone(others), func(f *funcInfo) bool { return slices.Contains(fn.fns, f) }), 1, st)
+		}
+	} else {
+		key := fieldKey{kind: fieldWild}
+		if name, _, ok := memberAccess(c.expr); ok {
+			key = fieldKeyOfName(name)
+		}
+		fn = a.readMember(st, c.expr, c.recv, key)
 	}
-	fn := a.readMember(st, c.expr, c.recv, key)
-	c.fn = value{fns: fn.fns, host: fn.host &^ hostTexts, allocs: fn.allocs}
+	c.fn = value{fns: fn.fns, host: fn.host &^ hostTexts, allocs: fn.allocs, known: fn.known}
 }
 
 // unwrapCall looks through call, apply and bind to the function they act on.
@@ -509,6 +525,14 @@ func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool 
 		a.followed[step] = last
 		return true
 	}
+	if slices.ContainsFunc(inv.args, func(v value) bool { return v.known != (nameState{}) }) && !a.passed[passing{step: step, anyName: true}] {
+		// Later calls may differ in the name they give. This one stands for all.
+		a.passed[passing{step: step, anyName: true}] = true
+		for i := range inv.args {
+			inv.args[i].known = nameState{}
+		}
+		return true
+	}
 	return false
 }
 
@@ -616,7 +640,7 @@ func (a *analysis) callFuncs(fns funcSet, inv invocation, st *state) (value, boo
 	}
 	// A user call is not a scheme-preserving operation. Receiver allocations and
 	// scalar taint return, but destination classification becomes unknown.
-	ret.scheme = schemeState{}
+	ret.scheme, ret.known = schemeState{}, nameState{}
 	return ret, handled
 }
 
