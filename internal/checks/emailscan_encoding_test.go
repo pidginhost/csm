@@ -212,27 +212,55 @@ func TestScanEximMessage_Base64ContainersDetected(t *testing.T) {
 	}
 }
 
-// Each level names two boundaries that both match, so the work doubles. Their
-// delimiter lines also read as headers.
-func TestDecodeBase64BodyBoundsRepeatedTypes(t *testing.T) {
-	types := func(level int) []string {
+// repeatedTypesBody nests parts that each name two matching boundaries, so
+// following both doubles the work per level. The delimiter lines also read as
+// headers.
+func repeatedTypesBody() (types []string, body string) {
+	names := func(level int) []string {
 		return []string{
 			fmt.Sprintf(`multipart/mixed; boundary="a%d:x"`, level),
 			fmt.Sprintf(`multipart/mixed; boundary="b%d:x"`, level),
 		}
 	}
-	body := strings.Repeat("x\n", 2000)
+	body = strings.Repeat("x\n", 2000)
 	for level := 14; level >= 0; level-- {
 		if level < 14 {
-			next := types(level + 1)
+			next := names(level + 1)
 			body = "Content-Type: " + next[0] + "\nContent-Type: " + next[1] + "\n\n" + body
 		}
 		body = fmt.Sprintf("--a%d:x\n--b%d:x\n%s", level, level, body)
 	}
-	if _, complete := decodeBase64Body([]byte(body), types(0), ""); complete {
+	return names(0), body
+}
+
+func TestDecodeBase64BodyBoundsRepeatedTypes(t *testing.T) {
+	types, body := repeatedTypesBody()
+	if _, complete := decodeBase64Body([]byte(body), types, ""); complete {
 		t.Error("a message over the work limit was reported as fully read")
 	}
 	if _, complete := decodeBase64Body([]byte("hello"), nil, ""); !complete {
 		t.Error("a plain message was reported as not fully read")
+	}
+}
+
+func TestScanEximMessage_CostlyPartDoesNotHideItsSibling(t *testing.T) {
+	types, costly := repeatedTypesBody()
+	msgID := "1aBcDe-000034-11"
+	header := eximHeader(msgID, "From: shop@example.com", `Content-Type: multipart/mixed; boundary="top"`)
+	body := msgID + "-D\n--top\nContent-Type: " + types[0] + "\nContent-Type: " + types[1] + "\n\n" + costly +
+		"--top\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + base64Wrap(encodedPhishHTML) + "\n--top--\n"
+	requireDecodedPhishing(t, msgID, header, body)
+	if got := scanEximMessage(context.Background(), msgID, "shop@example.com"); !strings.Contains(got.Details, "too deeply") {
+		t.Errorf("the structure that exhausts the scan is not named: %q", got.Details)
+	}
+}
+
+func TestScanEximMessage_UnreadableStructureIsReported(t *testing.T) {
+	types, costly := repeatedTypesBody()
+	msgID := "1aBcDe-000035-11"
+	header := eximHeader(msgID, "From: shop@example.com", "Content-Type: "+types[0], "Content-Type: "+types[1])
+	mockEximSpool(t, msgID, header, msgID+"-D\n"+costly)
+	if got := scanEximMessage(context.Background(), msgID, "shop@example.com"); got == nil || !strings.Contains(got.Details, "too deeply") {
+		t.Errorf("a message built to exhaust the scan was not reported: %+v", got)
 	}
 }

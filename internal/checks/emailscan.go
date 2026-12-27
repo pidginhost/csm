@@ -221,6 +221,7 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 
 	// Read and analyze a bounded body sample; the rest of the body is never
 	// read into memory.
+	unreadable := false
 	bodyData, _, err := readRegularFileHead(bodyPath, emailBodySampleSize)
 	markScanReadError(ctx, "email_content", err)
 	if len(bodyData) > 0 {
@@ -239,6 +240,8 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 		decoded, complete := decodeBase64Body(bodyData, mimeHeaders.Values("Content-Type"), bodyEncoding(mimeHeaders))
 		if !complete {
 			markCheckIncomplete(ctx, "email_content")
+			unreadable = true
+			indicators = append(indicators, "message parts nested too deeply to read completely")
 		}
 		if decoded != "" {
 			indicators = append(indicators, bodyContentIndicators(strings.ToLower(decoded))...)
@@ -249,8 +252,9 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 
 	// Require at least two independent indicators before alerting. A lone weak
 	// signal (Reply-To mismatch, one brand word, one suspicious header) fires
-	// on ordinary legitimate mail, so a single indicator is not enough.
-	if len(indicators) < 2 {
+	// on ordinary legitimate mail, so a single indicator is not enough. Only a
+	// message built to exhaust the scan is unreadable.
+	if len(indicators) < 2 && !unreadable {
 		return nil
 	}
 
@@ -318,22 +322,34 @@ const maxMIMEWalkBytes = 64 * emailBodySampleSize
 // header names. Boundaries are case-sensitive and only delimit their enclosing
 // multipart; other dash lines remain part of the lenient base64 input. Mail
 // clients disagree on which of several types counts, so each one is followed.
-// complete is false when the message needs more work than one is allowed.
+// complete is false when those readings need more work than one message is
+// allowed. The plain reading of every part comes first and is never cut off.
 func decodeBase64Body(raw []byte, contentTypes []string, transferEncoding string) (decoded string, complete bool) {
 	var decodedParts []string
+	known := map[string]bool{}
 	left := maxMIMEWalkBytes
+	plain := true
 	var walk func([]byte, []string, string, int)
 	walk = func(body []byte, types []string, cte string, depth int) {
 		// Match attachment extraction's nesting bound for attacker-written MIME.
 		if depth >= 16 || left < 0 {
 			return
 		}
+		if plain && len(types) > 1 {
+			types = types[:1]
+		}
 		readings := [][]byte{body}
 		if emime.ParseTransferEncoding(cte) == "base64" {
-			left -= len(body)
 			for _, variant := range emime.DecodeTransferVariants("base64", body) {
-				if len(variant) > 0 {
+				if len(variant) == 0 {
+					continue
+				}
+				if !known[string(variant)] {
+					known[string(variant)] = true
 					decodedParts = append(decodedParts, string(variant))
+				}
+				if !plain {
+					left -= len(variant)
 					readings = append(readings, variant)
 				}
 			}
@@ -362,8 +378,10 @@ func decodeBase64Body(raw []byte, contentTypes []string, transferEncoding string
 				walk(data, partTypes, bodyEncoding(headers), depth+1)
 			}
 			for _, reading := range readings {
-				if left -= len(reading) + 1; left < 0 {
-					return
+				if !plain {
+					if left -= len(reading) + 1; left < 0 {
+						return
+					}
 				}
 				if multipart {
 					visitBase64MIMEParts(reading, boundary, visit)
@@ -373,6 +391,8 @@ func decodeBase64Body(raw []byte, contentTypes []string, transferEncoding string
 			}
 		}
 	}
+	walk(raw, contentTypes, transferEncoding, 0)
+	plain = false
 	walk(raw, contentTypes, transferEncoding, 0)
 	return strings.Join(decodedParts, "\n"), left >= 0
 }
