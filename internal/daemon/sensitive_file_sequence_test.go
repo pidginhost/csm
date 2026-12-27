@@ -313,7 +313,7 @@ func TestSensitiveFileRenameRequiresSelfStart(t *testing.T) {
 	processStartedAt = func(int) (time.Time, bool) { return rootProcessClock.StartTimeFromBootNS(2 * fakeStart) }
 	for _, start := range []uint64{0, fakeStart} {
 		ev := SensitiveFileEvent{PID: otherPID}
-		ev.Ancestors[0] = sensitiveAncestor{PID: ownPID, Start: start}
+		ev.Ancestors[0] = sensitiveAncestor{PID: ownPID, Start: start, Root: true}
 		if ev.fromCSM() {
 			t.Errorf("credited a different process to CSM with start %d", start)
 		}

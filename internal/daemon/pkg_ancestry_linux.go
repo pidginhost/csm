@@ -15,6 +15,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/processctx"
 )
 
 // procRootDir is the procfs mount used by the ancestry walker. A var so
@@ -47,6 +48,9 @@ type ancestryEvidence struct {
 	// exited, with no non-root or unknown credentials encountered first.
 	// Read errors alone do not establish exit: see procGone.
 	vanished bool
+	// A cache miss says nothing about an exited writer. An observed
+	// credential or identity mismatch rules out borrowing prior proof.
+	cacheRejected bool
 }
 
 // procGone reports whether a procfs read failed because the process no longer
@@ -74,33 +78,13 @@ func readProcAncestry(pid int32, panelRoots []string, limit int) ancestryEvidenc
 	for depth := 0; depth < limit && pid > 1; depth++ {
 		dir := fmt.Sprintf("%s/%d", procRootDir, pid)
 		panelTool := ev.panelTool || procExeIsPanelTool(dir, panelRoots)
-		// #nosec G304 -- procfs pseudo-files under a fixed root; pid is from the fanotify event.
-		status, err := os.ReadFile(dir + "/status")
+		comm, ppid, root, err := readProcStatus(pid)
 		if err != nil {
 			ev.vanished = procGone(err)
 			return ev
 		}
-		ppid := int32(-1)
-		root := false
-		comm := ""
-		for _, line := range strings.Split(string(status), "\n") {
-			switch {
-			case strings.HasPrefix(line, "Name:"):
-				comm = strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
-			case strings.HasPrefix(line, "PPid:"):
-				n, convErr := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "PPid:")), 10, 32)
-				if convErr != nil {
-					return ev
-				}
-				ppid = int32(n)
-			case strings.HasPrefix(line, "Uid:"):
-				root = statusUIDIsRoot(line)
-			}
-		}
 		// A privileged ancestor does not vouch for descendants that dropped
-		// privileges: one of them may have become root on its own. The name
-		// comes from the same read as the credentials, so both describe one
-		// occupant of the PID.
+		// privileges: one of them may have become root on its own.
 		if !root {
 			return ev
 		}
@@ -122,12 +106,28 @@ func readProcAncestry(pid int32, panelRoots []string, limit int) ancestryEvidenc
 	return ev
 }
 
-// statusUIDIsRoot reports whether a /proc status Uid line names root as both
-// the real and the effective user. A set-uid helper started by another user
-// keeps that user's real id, so it never qualifies.
-func statusUIDIsRoot(line string) bool {
-	ids := strings.Fields(strings.TrimPrefix(line, "Uid:"))
-	return len(ids) >= 2 && ids[0] == "0" && ids[1] == "0"
+// The name, parent and credentials must describe one occupant of the PID.
+func readProcStatus(pid int32) (comm string, ppid int32, root bool, err error) {
+	// #nosec G304 -- procfs pseudo-file under a fixed root and a numeric PID.
+	data, err := os.ReadFile(fmt.Sprintf("%s/%d/status", procRootDir, pid))
+	if err != nil {
+		return "", 0, false, err
+	}
+	status := string(data)
+	ppid = -1
+	for line := range strings.SplitSeq(status, "\n") {
+		switch {
+		case strings.HasPrefix(line, "Name:"):
+			comm = strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
+		case strings.HasPrefix(line, "PPid:"):
+			n, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "PPid:")), 10, 32)
+			if err != nil {
+				return "", 0, false, err
+			}
+			ppid = int32(n)
+		}
+	}
+	return comm, ppid, processctx.StatusUIDIsRoot(status), nil
 }
 
 // procExeIsPanelTool reports whether the process at procDir is running a
@@ -178,6 +178,7 @@ func ancestryEvidenceFor(pid int32) ancestryEvidence {
 	// chain. Only live procfs evidence can authorize initramfs demotion.
 	live := procAncestryEvidence(pid, roots)
 	live.packageManager = live.packageManager || cached.packageManager
+	live.vanished = live.vanished && !cached.cacheRejected
 	return live
 }
 
@@ -194,18 +195,18 @@ const (
 // the chain proves nothing. Panel tooling is reported first: its evidence is
 // an executable an unprivileged user cannot place, while a package-manager
 // comm is only a name.
-func ancestryProvenanceReason(pid uint32) string {
+func ancestryProvenanceReason(pid uint32) (string, bool) {
 	if pid == 0 || pid > math.MaxInt32 {
-		return ""
+		return "", false
 	}
 	ev := ancestryEvidenceFor(int32(pid))
 	switch {
 	case ev.panelTool:
-		return panelToolAncestryReason
+		return panelToolAncestryReason, false
 	case ev.packageManager:
-		return pkgAncestryReason
+		return pkgAncestryReason, false
 	default:
-		return ""
+		return "", ev.vanished
 	}
 }
 

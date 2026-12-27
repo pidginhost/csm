@@ -40,6 +40,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Changes to mail forwarders made during a large burst of changes are now checked at once instead of at the next scheduled scan.
 - PHP relay detection now counts a message whose script header was added twice under the hosting account, and no longer trusts its client address.
 - Changes to system files and programs in temporary folders now keep their full severity when a hosting user became root through a control panel shell.
+- System file changes and temporary programs keep their full alert severity when a maintenance process is seen running without root privileges.
 - When a file matches several signature rules, the realtime alert and automatic quarantine now follow the most serious one.
 - The deep scan now follows keystrokes through closures, so it finds more JavaScript keyloggers.
 - The deep scan now recognises more ways in which JavaScript keyloggers attach to the keyboard.

@@ -1609,7 +1609,7 @@ That proof has limits:
 - It is tied to the open file and its directory placement. Symlinks, mounts below the temporary root, renamed or replaced files and directories, and a file that was not owned by root when it was written cannot carry it.
 - A file the build itself has already removed keeps the proof.
 - The proof's lifetime starts when the proven write was seen, and exited writers cannot extend it.
-- Read errors and a known non-root process in the ancestry do not qualify as an exited root writer.
+- Read errors and non-root or unknown credentials rule out directory proof, even if the writer has exited and only the cache records those credentials.
 - Occupant scans are spaced per work directory. When scan capacity is full, findings without other proof stay Critical.
 
 When the writer has exited and there is no such proof, the finding says so and stays Critical. The finding also stays Critical when the writer is still running and its ancestry proves nothing.
@@ -1910,7 +1910,7 @@ CSM also reports a replacement that undoes its own restore. If two watched files
 
 CSM evaluates the first write immediately and checks again every second while the process keeps writing. For root persistence files and files that a scheduled check also reads, the first finding waits for the next of these checks so it describes the written content. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes. A write that is undone at once is still reported.
 
-The final check can use the same writer's proven ancestry after it exits. CSM evaluates the current content and package activity again. A replacement file gets a separate check without attributing its content to the previous writer.
+The final check can use the same writer's proven ancestry after it exits. If a later check finds a break in the root chain, CSM discards the earlier proof. CSM evaluates the current content and package activity again. A replacement file gets a separate check without attributing its content to the previous writer.
 
 If the alert queue fills, CSM retries the captured finding. It saves outstanding findings for replay at the next start if the retry queue fills or CSM stops.
 
@@ -1922,9 +1922,9 @@ The panel process and everything between it and the writer must run as root. Som
 
 Cached executable evidence must come from a resolved procfs link. An exec-event filename or script argument does not qualify.
 
-Ancestry is available on every Linux build before monitoring starts. For writes in place, a cached control-panel hit avoids a live ancestry walk, but every cached process that still runs must be root at that moment. Otherwise CSM also reads procfs and keeps cached package-manager evidence.
+Ancestry is available on every Linux build before monitoring starts. For writes in place, CSM checks both the real and effective users. For each cached process still running, CSM also checks the parent and any recorded start time. If a process drops root and exits between observations, the cache can still show it as root.
 
-For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether each of the nearest ancestors was root at that moment, so a non-root ancestor that has already exited still ends the chain.
+For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether each of the nearest ancestors was root at that moment, so a non-root ancestor that has already exited still ends the chain. This also applies to programs started by CSM. The event records only the writer's real user. CSM can check its effective user only while it is still running.
 
 ### cPanel session log fields
 

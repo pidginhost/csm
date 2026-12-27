@@ -219,14 +219,14 @@ func TestCachedAncestryStopsAtNonRoot(t *testing.T) {
 				}
 				cache.Put(entry)
 			}
-			want := ancestryEvidence{}
+			want := ancestryEvidence{cacheRejected: true}
 			if tc.at == 0 {
 				want = ancestryEvidence{packageManager: true, panelTool: true}
 			}
 			if got := cachedAncestryEvidence(writer, cpanelRoots); got != want {
 				t.Fatalf("evidence = %+v, want %+v", got, want)
 			}
-			if got := ancestryProvenanceReason(writer); (got != "") != (tc.at == 0) {
+			if got, _ := ancestryProvenanceReason(writer); (got != "") != (tc.at == 0) {
 				t.Fatalf("reason = %q", got)
 			}
 		})
@@ -264,7 +264,7 @@ func TestCachedAncestryChecksRunningProcesses(t *testing.T) {
 			if got := cachedAncestryEvidence(writer, cpanelRoots); got != want {
 				t.Errorf("evidence = %+v, want %+v", got, want)
 			}
-			if got := ancestryProvenanceReason(writer); (got != "") != !want.none() {
+			if got, _ := ancestryProvenanceReason(writer); (got != "") != !want.none() {
 				t.Errorf("reason = %q", got)
 			}
 		})
@@ -276,12 +276,12 @@ func TestCachedAncestryChecksRunningProcesses(t *testing.T) {
 			// The others have exited, so only this one can end the chain.
 			root := fakeProc(t, map[int32]proc{pid: p})
 			writeProcStatus(t, root, pid, p.ppid, line)
-			check(user+"/"+p.comm, root, ancestryEvidence{})
+			check(user+"/"+p.comm, root, ancestryEvidence{cacheRejected: true})
 		}
 	}
 	unreadable := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(unreadable, strconv.Itoa(shell), "status"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	check("unreadable", unreadable, ancestryEvidence{})
+	check("unreadable", unreadable, ancestryEvidence{cacheRejected: true})
 }

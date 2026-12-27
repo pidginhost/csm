@@ -719,7 +719,7 @@ func TestProcAncestryStopsAtNonRoot(t *testing.T) {
 					if got := procAncestryEvidence(writer, cpanelRoots); got != want {
 						t.Errorf("evidence = %+v, want %+v", got, want)
 					}
-					if got := ancestryProvenanceReason(writer); got != wantReason {
+					if got, _ := ancestryProvenanceReason(writer); got != wantReason {
 						t.Errorf("reason = %q, want %q", got, wantReason)
 					}
 					if ok, _ := demoteTmpExec(0, ancestryEvidenceFor(writer), time.Now()); ok != (at == 0) {

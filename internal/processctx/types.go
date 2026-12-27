@@ -14,6 +14,7 @@ type processEntry struct {
 	PPID      int
 	UID       int
 	UIDKnown  bool
+	Root      bool
 	User      string
 	Account   string
 	Comm      string
@@ -32,6 +33,7 @@ type ProcessContext struct {
 	PPID      int             `json:"ppid"`
 	UID       int             `json:"uid"`
 	UIDKnown  bool            `json:"-"` // false: UID 0 stands for unknown
+	Root      bool            `json:"-"`
 	User      string          `json:"user,omitempty"`
 	Account   string          `json:"account,omitempty"`
 	Comm      string          `json:"comm,omitempty"`

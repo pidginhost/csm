@@ -88,6 +88,7 @@ func toContext(e processEntry) *ProcessContext {
 		PPID:        e.PPID,
 		UID:         e.UID,
 		UIDKnown:    e.UIDKnown,
+		Root:        e.Root,
 		User:        e.User,
 		Account:     e.Account,
 		Comm:        e.Comm,

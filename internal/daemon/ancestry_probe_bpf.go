@@ -23,12 +23,9 @@ func cacheAncestryEvidence(pid uint32, panelRoots []string) ancestryEvidence {
 	if cache == nil || pid == 0 || pid > math.MaxInt32 {
 		return ev
 	}
-	// As in the live walk, a process that is not root ends the chain. The
-	// cache keeps the user a process had when it was recorded. It can have
-	// dropped root since, so one that still runs has to be root now as well.
-	for cur := cache.Materialize(int(pid)); cur != nil && cur.UIDKnown && cur.UID == 0; cur = cur.Parent {
-		// #nosec G115 -- Linux task IDs fit in a signed pid_t.
-		if root, err := procIsRoot(int32(cur.PID)); !root && !procGone(err) {
+	for cur := cache.Materialize(int(pid)); cur != nil && cur.PID > 1; cur = cur.Parent {
+		if !cachedProcessIsRoot(cur) {
+			ev.cacheRejected = true
 			break
 		}
 		if isPackageManagerComm(cur.Comm) {
@@ -41,4 +38,25 @@ func cacheAncestryEvidence(pid uint32, panelRoots []string) ancestryEvidence {
 		}
 	}
 	return ev
+}
+
+// A live process may have dropped root or its PID may have changed hands.
+// Only an exited process can rely on the cached credentials alone.
+func cachedProcessIsRoot(cur *processctx.ProcessContext) bool {
+	if !cur.UIDKnown || !cur.Root {
+		return false
+	}
+	// #nosec G115 -- Linux task IDs fit in a signed pid_t.
+	_, parent, root, err := readProcStatus(int32(cur.PID))
+	if err != nil {
+		return procGone(err)
+	}
+	if !root || int(parent) != cur.PPID {
+		return false
+	}
+	if cur.StartedAt == nil {
+		return true
+	}
+	started, ok := processCtxReadStartedAt(cur.PID)
+	return ok && started.Equal(*cur.StartedAt)
 }

@@ -33,10 +33,10 @@ var pkgManagerLogs = []string{
 // AncestryProvenance names the trusted system component that owns the process
 // tree rooted at pid -- a package transaction, or the control panel's own
 // maintenance -- and returns "" when nothing in the chain proves one. The
-// string is recorded in the finding, so an operator can tell which evidence
-// produced a demotion. Nil on hosts where the daemon has not wired it, in
-// which case the pkg-window and cron-content layers still apply.
-var AncestryProvenance func(pid uint32) string
+// second result permits reuse of a prior proof only when a process exited
+// before the chain could be read. When the hook is nil, package activity
+// and cron content still apply.
+var AncestryProvenance func(pid uint32) (reason string, vanished bool)
 
 // pkgManagerWindow returns true when any pkgManagerLogs file was modified
 // within window. Reads file mtime only; does not parse log contents.
@@ -253,7 +253,7 @@ func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, 
 		reason = "snap refresh near the unit change"
 	case w.pid != 0:
 		if AncestryProvenance != nil {
-			if current := AncestryProvenance(w.pid); current != "" {
+			if current, vanished := AncestryProvenance(w.pid); current != "" || !vanished {
 				w.ancestry = current
 			}
 		}

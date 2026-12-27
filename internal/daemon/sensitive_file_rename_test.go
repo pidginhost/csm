@@ -53,7 +53,18 @@ func newRenameFixture(t *testing.T, names ...string) *renameFixture {
 		checks.SetSelfWriteStore(oldStore)
 		renameAncestry = oldRename
 	})
-	renameAncestry = func(pid uint32, _ int) string { return checks.AncestryProvenance(pid) }
+	// These two PIDs supply real start times in some tests. The events
+	// represent root writers regardless of the user running the tests.
+	overrideProcRoot(t, fakeProc(t, map[int32]struct {
+		comm string
+		ppid int32
+	}{
+		int32(ownPID): {"csm", 1}, int32(os.Getppid()): {"tool", 1},
+	}))
+	renameAncestry = func(pid uint32, _ int) string {
+		reason, _ := checks.AncestryProvenance(pid)
+		return reason
+	}
 	old, oldStarted := checks.AncestryProvenance, processStartedAt
 	t.Cleanup(func() { checks.AncestryProvenance, processStartedAt = old, oldStarted })
 	processStartedAt = func(pid int) (time.Time, bool) {
@@ -62,11 +73,11 @@ func newRenameFixture(t *testing.T, names ...string) *renameFixture {
 		}
 		return oldStarted(pid)
 	}
-	checks.AncestryProvenance = func(pid uint32) string {
+	checks.AncestryProvenance = func(pid uint32) (string, bool) {
 		if pid == panelPID && h.panel {
-			return panelToolAncestryReason
+			return panelToolAncestryReason, false
 		}
-		return ""
+		return "", false
 	}
 	return h
 }
@@ -347,7 +358,7 @@ func TestSensitiveFileRenameByAPackageManager(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newRenameFixture(t, "passwd")
 			tmpExecPkgWindow = func(time.Time) bool { return tc.transaction }
-			checks.AncestryProvenance = func(uint32) string { return pkgAncestryReason }
+			checks.AncestryProvenance = func(uint32) (string, bool) { return pkgAncestryReason, false }
 			h.receive(h.replace("passwd", "changed\n", 0, otherPID))
 			h.flush()
 			h.refresh("passwd")
@@ -408,7 +419,7 @@ func TestSensitiveFileRenameByCSM(t *testing.T) {
 	self := uint32(os.Getpid())
 	h := newRenameFixture(t, "passwd")
 	child := h.replace("passwd", "more\n", 0, otherPID)
-	child.Ancestors[0] = sensitiveAncestor{Start: fakeStart, PID: self}
+	child.Ancestors[0] = sensitiveAncestor{Start: fakeStart, PID: self, Root: true}
 	h.receive(child, h.replace("passwd", "root:x:0:0\n", 0, self))
 	h.flush()
 	h.refresh("passwd")
@@ -687,7 +698,7 @@ func TestSensitiveFileRenameByAReusedPID(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newRenameFixture(t, "passwd")
-			checks.AncestryProvenance = func(uint32) string { return panelToolAncestryReason }
+			checks.AncestryProvenance = func(uint32) (string, bool) { return panelToolAncestryReason, false }
 			ev := h.replace("passwd", "changed\n", 0, uint32(running))
 			ev.Start = uint64(tc.start)
 			h.receive(ev)
@@ -710,7 +721,7 @@ func TestSensitiveFileUndoneRenameIgnoresAReusedPID(t *testing.T) {
 		h.replace("passwd", "intruder:x:0:0\n", 0, otherPID),
 		h.replace("passwd", "root:x:0:0\n", 0, otherPID))
 	h.flush()
-	checks.AncestryProvenance = func(uint32) string { return panelToolAncestryReason }
+	checks.AncestryProvenance = func(uint32) (string, bool) { return panelToolAncestryReason, false }
 	h.refresh("passwd")
 	h.expect("after the refresh", "passwd HIGH other")
 }
@@ -789,11 +800,11 @@ func TestSensitiveFileRenameByAToolThatIsGone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newRenameFixture(t, "passwd")
-			checks.AncestryProvenance = func(pid uint32) string {
+			checks.AncestryProvenance = func(pid uint32) (string, bool) {
 				if pid == panel.PID {
-					return panelToolAncestryReason
+					return panelToolAncestryReason, false
 				}
-				return ""
+				return "", false
 			}
 			ev := h.replace("passwd", "changed\n", tc.uid, otherPID)
 			ev.Ancestors = tc.ancestors

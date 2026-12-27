@@ -18,7 +18,7 @@ func TestRescoreSensitiveRecordsAncestryReason(t *testing.T) {
 	t.Cleanup(func() { pkgManagerLogs = oldPaths })
 
 	oldProbe := AncestryProvenance
-	AncestryProvenance = func(uint32) string { return "ancestor is control panel maintenance" }
+	AncestryProvenance = func(uint32) (string, bool) { return "ancestor is control panel maintenance", false }
 	t.Cleanup(func() { AncestryProvenance = oldProbe })
 
 	out := rescoreSensitive(alert.Finding{Severity: alert.High}, "cron", nil, 4242, false, time.Now())
@@ -38,7 +38,7 @@ func TestRescoreSensitiveEmptyAncestryReasonDoesNotDemote(t *testing.T) {
 	t.Cleanup(func() { pkgManagerLogs = oldPaths })
 
 	oldProbe := AncestryProvenance
-	AncestryProvenance = func(uint32) string { return "" }
+	AncestryProvenance = func(uint32) (string, bool) { return "", false }
 	t.Cleanup(func() { AncestryProvenance = oldProbe })
 
 	out := rescoreSensitive(alert.Finding{Severity: alert.High}, "cron", nil, 4242, false, time.Now())

@@ -119,7 +119,8 @@ func (c *Cache) removeLocked(el *list.Element) {
 }
 
 // PutFromExec is a minimal constructor for callers that have only
-// PID/UID/comm/exe from an exec event. UIDKnown is true even for UID 0.
+// PID/UID/comm/exe from an exec event. The daemon only caches non-root
+// exec events. Callers supplying root here assert both UIDs are root.
 func (c *Cache) PutFromExec(pid, ppid, uid int, comm, exe string) {
 	c.PutFromExecStartedAt(pid, ppid, uid, comm, exe, time.Time{})
 }
@@ -127,13 +128,13 @@ func (c *Cache) PutFromExec(pid, ppid, uid int, comm, exe string) {
 // PutFromExecStartedAt is PutFromExec with a detector-supplied process start
 // time for PID-reuse validation.
 func (c *Cache) PutFromExecStartedAt(pid, ppid, uid int, comm, exe string, startedAt time.Time) {
-	c.Put(processEntry{PID: pid, PPID: ppid, UID: uid, UIDKnown: true, Comm: comm, Exe: exe, StartedAt: startedAt})
+	c.Put(processEntry{PID: pid, PPID: ppid, UID: uid, UIDKnown: true, Root: uid == 0, Comm: comm, Exe: exe, StartedAt: startedAt})
 }
 
 // PutFromProc inserts a fully populated entry from /proc-style data. The
 // current enricher validates and writes inside processctx; this helper keeps a
 // public constructor for tests and future non-daemon callers without exposing
-// processEntry.
+// processEntry. The supplied UID represents both real and effective users.
 func (c *Cache) PutFromProc(pid, ppid, uid int, user, account, comm, exe string, cmdline []string) {
 	c.PutFromProcStartedAt(pid, ppid, uid, user, account, comm, exe, cmdline, time.Time{})
 }
@@ -141,7 +142,7 @@ func (c *Cache) PutFromProc(pid, ppid, uid int, user, account, comm, exe string,
 // PutFromProcStartedAt is PutFromProc with a known process start time.
 func (c *Cache) PutFromProcStartedAt(pid, ppid, uid int, user, account, comm, exe string, cmdline []string, startedAt time.Time) {
 	c.Put(processEntry{
-		PID: pid, PPID: ppid, UID: uid, UIDKnown: true,
+		PID: pid, PPID: ppid, UID: uid, UIDKnown: true, Root: uid == 0,
 		User: user, Account: account,
 		Comm: comm, Exe: exe, Cmdline: cmdline, StartedAt: startedAt, ProcRead: true,
 	})

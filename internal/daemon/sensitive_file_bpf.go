@@ -1031,10 +1031,31 @@ func (a sensitiveAncestor) matchesProcess() bool {
 	return alive && now.Equal(started)
 }
 
-// fromCSM reports whether this daemon, or a program it started, is the writer.
+// The event carries only the writer's real UID. Check the effective UID
+// while the writer is still available, even when its parent supplies proof.
+func (ev SensitiveFileEvent) rootWriter() bool {
+	if ev.UID != 0 || ev.PID == 0 {
+		return false
+	}
+	// #nosec G115 -- Linux task IDs fit in a signed pid_t.
+	_, _, root, err := readProcStatus(int32(ev.PID))
+	return root || procGone(err)
+}
+
+// A program started by CSM can change users. Only a root chain is our own.
 func (ev SensitiveFileEvent) fromCSM() bool {
-	self := func(a sensitiveAncestor) bool { return a.PID == ownPID && a.matchesProcess() }
-	return self(sensitiveAncestor{Start: ev.Start, PID: ev.PID}) || slices.ContainsFunc(ev.Ancestors[:], self)
+	if ev.PID == ownPID {
+		return ev.rootWriter() && (sensitiveAncestor{Start: ev.Start, PID: ev.PID}).matchesProcess()
+	}
+	for _, a := range ev.Ancestors {
+		if !a.Root {
+			break
+		}
+		if a.PID == ownPID {
+			return ev.rootWriter() && a.matchesProcess()
+		}
+	}
+	return false
 }
 
 // The PID-only cache can still describe a previous occupant even if
@@ -1055,7 +1076,7 @@ func liveRenameAncestry(pid uint32, limit int) string {
 // walk beyond the last slot of a full kernel snapshot. The kernel recorded
 // who was root, so a process that has exited can still end the chain.
 func (ev SensitiveFileEvent) provenance() string {
-	if ev.UID != 0 {
+	if !ev.rootWriter() {
 		return ""
 	}
 	chain := [1 + sensitiveAncestors]sensitiveAncestor{{Start: ev.Start, PID: ev.PID, Root: true}}
