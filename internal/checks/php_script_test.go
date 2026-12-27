@@ -71,15 +71,29 @@ func (w phpWorker) Readlink(name string) (string, error) {
 	return w.realOS.Readlink(name)
 }
 
-func (w phpWorker) inCwd(name string) string {
+// at follows the links the kernel shows for the process.
+func (w phpWorker) at(name string) string {
 	if rest, ok := strings.CutPrefix(name, "/proc/700/cwd"); ok && w.cwd != "" {
 		return w.cwd + rest
+	}
+	if rest, ok := strings.CutPrefix(name, "/proc/700/root"); ok {
+		// The /tmp of the test machine is not part of the fixture.
+		if isPathWithinOrEqual(rest, "/tmp") {
+			return "/proc/700/root"
+		}
+		return w.root + rest
 	}
 	return name
 }
 
-func (w phpWorker) Open(name string) (*os.File, error)     { return w.realOS.Open(w.inCwd(name)) }
-func (w phpWorker) Lstat(name string) (os.FileInfo, error) { return w.realOS.Lstat(w.inCwd(name)) }
+func (w phpWorker) Open(name string) (*os.File, error) {
+	if name == w.denied {
+		return nil, os.ErrPermission
+	}
+	return w.realOS.Open(w.at(name))
+}
+func (w phpWorker) Lstat(name string) (os.FileInfo, error) { return w.realOS.Lstat(w.at(name)) }
+func (w phpWorker) Stat(name string) (os.FileInfo, error)  { return w.realOS.Stat(w.at(name)) }
 
 // phpWorkerUID is not root, which is never stopped.
 func phpWorkerUID() int {
@@ -238,7 +252,18 @@ func TestPHPProcessJudgesWhereTheScriptIs(t *testing.T) {
 		{name: "short title without room, site script", title: "lsphp:dd/index.php\x00", cwd: h.tmp, argSize: 19, severity: none},
 		{name: "short title without room, system temp", title: "lsphp:/x.php\x00", cwd: filepath.Join(h.tmp, long), argSize: 13, severity: critical, stopped: true},
 
-		{name: "older title behind the current one", title: "lsphp:/srv/a.php\x00/tmp/old.php\x00", cwd: "/srv", severity: none},
+		// The end of an older title looks like the argument of a program that
+		// only claims to be a worker.
+		{name: "older title behind the current one", title: "lsphp:/srv/a.php\x00/tmp/old.php\x00", cwd: "/srv", severity: high},
+		{name: "older title of a site script", title: "lsphp:/srv/a.php\x00" + siteTmp + "\x00", cwd: "/srv", severity: high},
+		{name: "older title, no temp directory", title: "lsphp:/srv/a.php\x00l/old.php\x00", cwd: "/srv", severity: none},
+		{name: "worker title in front of a system temp script", title: "lsphp:" + filepath.Join(h.site, "a.php") + "\x00" + filepath.Join(h.tmp, "evil.php") + "\x00", cwd: "/", severity: critical, stopped: true},
+		{name: "worker title in front of options", title: "lsphp:/srv/a.php\x00-c\x00/srv\x00-q\x00" + filepath.Join(h.tmp, "evil.php") + "\x00", cwd: "/", severity: critical, stopped: true},
+		{name: "worker title in front of a relative name", title: "lsphp:/srv/a.php\x00evil.php\x00", cwd: h.tmp, severity: critical, stopped: true},
+		{name: "worker title in front of a link", title: "lsphp:/srv/a.php\x00" + filepath.Join(h.site, "ok.php") + "\x00", cwd: "/", severity: critical, stopped: true},
+		{name: "worker title in front of a deleted script", title: "lsphp:/srv/a.php\x00" + filepath.Join(h.tmp, "gone.php") + "\x00", cwd: "/", severity: high},
+		{name: "worker title in front of a directory", title: "lsphp:/srv/a.php\x00" + filepath.Join(h.tmp, long) + "\x00", cwd: "/", severity: high},
+		{name: "worker title of a system temp script in front of a site script", title: "lsphp:" + "/tmp/e.php\x00" + filepath.Join(h.site, "index.php") + "\x00", cwd: "/", severity: critical, stopped: true},
 		{name: "argument of a site script", title: "lsphp\x00" + filepath.Join(h.site, "cron.php") + "\x00" + filepath.Join(h.tmp, "out") + "\x00", severity: none},
 		{name: "settings file of a site script", title: "lsphp\x00-c\x00" + filepath.Join(h.tmp, "php.ini") + "\x00-q\x00" + filepath.Join(h.site, "cron.php") + "\x00", severity: none},
 		{name: "title without an end", title: "lsphp\x00" + filepath.Join(h.tmp, "evil.php"), cwd: "/", severity: high},
@@ -328,11 +353,13 @@ func TestPHPProcessIgnoresPlantedNames(t *testing.T) {
 	if err := errors.Join(os.WriteFile(path, nil, 0o644), os.Chown(path, phpWorkerUID(), -1)); err != nil {
 		t.Fatal(err)
 	}
-	title := "lsphp:tmp/planted.php\x00"
-	for uid, want := range map[int]bool{phpWorkerUID(): true, phpWorkerUID() + 1: false} {
-		severity, stopped := phpOutcome(t, h, phpWorker{cmdline: title, cwd: h.tmp, argSize: len(title), uid: uid})
-		if (severity == int(alert.Critical)) != want || stopped != want {
-			t.Errorf("uid %d: severity = %d, stopped = %v, want stopped %v", uid, severity, stopped, want)
+	cut := "lsphp:tmp/planted.php\x00"
+	for _, title := range []string{cut, "lsphp:/srv/a.php\x00" + path + "\x00"} {
+		for uid, want := range map[int]bool{phpWorkerUID(): true, phpWorkerUID() + 1: false} {
+			severity, stopped := phpOutcome(t, h, phpWorker{cmdline: title, cwd: h.tmp, argSize: len(title), uid: uid})
+			if (severity == int(alert.Critical)) != want || stopped != want {
+				t.Errorf("%q, uid %d: severity = %d, stopped = %v, want stopped %v", title, uid, severity, stopped, want)
+			}
 		}
 	}
 }

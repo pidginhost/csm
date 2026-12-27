@@ -126,10 +126,20 @@ func linkedScriptSite(home, target string) bool {
 	return err == nil && targetErr == nil && !os.SameFile(info, targetInfo)
 }
 
-// judge returns nil for a script in an ordinary place. Only a Critical risk
-// is evidence enough to stop the process.
+// judge returns the highest risk of the scripts a command line names, or nil
+// when all are in an ordinary place. Only a Critical risk is evidence enough
+// to stop the process.
 func (p *phpScripts) judge(pid string, cmdline []byte) *phpScriptRisk {
-	script := phpProcessScript(p.ctx, pid, cmdline)
+	var worst *phpScriptRisk
+	for _, script := range phpProcessScripts(p.ctx, pid, cmdline) {
+		if risk := p.judgeScript(pid, script); risk != nil && (worst == nil || risk.severity > worst.severity) {
+			worst = risk
+		}
+	}
+	return worst
+}
+
+func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 	if script.name == "" {
 		return nil
 	}
@@ -203,16 +213,19 @@ type phpScript struct {
 	whole bool
 	// tail marks a name from the title of a worker, which can lack its start.
 	tail bool
+	// behindTitle marks an argument that can be the end of an older title.
+	behindTitle bool
 }
 
-// phpProcessScript reads the script from a command line. A worker puts it in
-// its title and can leave the end of an older title behind it. On the command
-// line it is the first argument that is no option.
-func phpProcessScript(ctx context.Context, pid string, cmdline []byte) phpScript {
+// phpProcessScripts reads the scripts a command line can name. A worker puts
+// its script in its title and can leave the end of an older title behind it.
+// On the command line it is the first argument that is no option. Any program
+// can start with a name that looks like a title, so both count.
+func phpProcessScripts(ctx context.Context, pid string, cmdline []byte) (scripts []phpScript) {
 	args := strings.Split(string(cmdline), "\x00")
 	ended := len(args) - 1
 	if name, path, ok := strings.Cut(args[0], ":"); ok && isLSPHP(name) {
-		return phpScript{name: path, whole: ended > 0 && wholeLSPHPTitle(ctx, pid, args[0], path), tail: ended > 0}
+		scripts = append(scripts, phpScript{name: path, whole: ended > 0 && wholeLSPHPTitle(ctx, pid, args[0], path), tail: ended > 0})
 	}
 	for i := 1; i < len(args); i++ {
 		switch {
@@ -220,10 +233,10 @@ func phpProcessScript(ctx context.Context, pid string, cmdline []byte) phpScript
 			i++
 		case strings.HasPrefix(args[i], "-"):
 		default:
-			return phpScript{name: args[i], whole: i < ended}
+			return append(scripts, phpScript{name: args[i], whole: i < ended, behindTitle: len(scripts) > 0})
 		}
 	}
-	return phpScript{}
+	return scripts
 }
 
 // wholeLSPHPTitle reports whether a title had room for the full script path.
@@ -271,6 +284,9 @@ func procArgSize(stat []byte) uint64 {
 // when it is not certain.
 func (s phpScript) path(ctx context.Context, pid string) string {
 	if s.whole && filepath.IsAbs(s.name) {
+		if s.behindTitle && !ownScript(pid, s.name) {
+			return ""
+		}
 		return s.name
 	}
 	cwd := phpProcessCwd(ctx, pid)
@@ -373,6 +389,12 @@ func scriptInCwd(pid, cwd, name string) bool {
 		return true
 	}
 	return processOwns(pid, info)
+}
+
+// ownScript reports whether the process sees a file of its own account at path.
+func ownScript(pid, path string) bool {
+	info, err := osFS.Lstat("/proc/" + pid + "/root" + path)
+	return err == nil && !info.IsDir() && processOwns(pid, info)
 }
 
 func processOwns(pid string, info os.FileInfo) bool {
