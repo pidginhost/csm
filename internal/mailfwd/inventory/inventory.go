@@ -170,7 +170,7 @@ func parseForwarder(domain, localPart, rest string, localDomains map[string]bool
 		Domain: domain,
 	}
 	for dest := range checks.SplitValiasDests(rest) {
-		if !isAddressDestination(checks.StripAddressComments(dest)) {
+		if text, _ := checks.StripAddressComments(dest); !isAddressDestination(text) {
 			// Pipe / :fail: / :blackhole: / /dev/null / autoresponder:
 			// not an address relay. Skip the target but keep the record.
 			continue
@@ -231,8 +231,12 @@ func quotedLocalPartAddress(dest string) bool {
 
 // newDestination keeps the address as the alias file has it, so an operator
 // sees and can remove that exact entry, and classifies what Exim reads in it.
+// An unmatched quote leaves the domain unknown, and that counts as outside.
 func newDestination(addr string, localDomains map[string]bool) Destination {
-	address := checks.StripAddressComments(addr)
+	address, matched := checks.StripAddressComments(addr)
+	if !matched && strings.Contains(addr, "@") {
+		return Destination{Address: addr, Provider: ProviderExternal}
+	}
 	domain := ""
 	if at := strings.LastIndexByte(address, '@'); at >= 0 && at < len(address)-1 {
 		domain = normalizeDomain(address[at+1:])

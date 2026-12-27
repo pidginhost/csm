@@ -274,7 +274,7 @@ func IsExternalDest(dest string, localDomains map[string]bool) bool {
 	if strings.HasPrefix(dest, "|") {
 		return false
 	}
-	dest, matched := stripAddressComments(dest)
+	dest, matched := StripAddressComments(dest)
 	dest = strings.TrimSpace(dest)
 	atIdx := strings.LastIndexByte(dest, '@')
 	if atIdx < 0 || atIdx >= len(dest)-1 {
@@ -285,14 +285,9 @@ func IsExternalDest(dest string, localDomains map[string]bool) bool {
 }
 
 // StripAddressComments drops the comments Exim ignores in an address. One that
-// is never closed runs to the end.
-func StripAddressComments(address string) string {
-	text, _ := stripAddressComments(address)
-	return text
-}
-
-// stripAddressComments also reports whether every quote is matched.
-func stripAddressComments(address string) (text string, matched bool) {
+// is never closed runs to the end. It also reports whether every quote is
+// matched. If not, the text is no proof of where the mail goes.
+func StripAddressComments(address string) (text string, matched bool) {
 	var b strings.Builder
 	quoted, depth := false, 0
 	for i := 0; i < len(address); i++ {

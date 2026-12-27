@@ -777,7 +777,8 @@ func destIsLocalSelf(dest string, mb filterMailbox, localDomains map[string]bool
 }
 
 func splitDeliverDest(dest string) (string, string, bool) {
-	clean := strings.Trim(strings.TrimSpace(StripAddressComments(dest)), `"`)
+	text, _ := StripAddressComments(dest)
+	clean := strings.Trim(strings.TrimSpace(text), `"`)
 	at := strings.LastIndexByte(clean, '@')
 	if at < 0 || at == len(clean)-1 {
 		return "", "", false

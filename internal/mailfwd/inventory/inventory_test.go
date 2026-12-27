@@ -220,6 +220,10 @@ func TestParseForwarderReadsDestinationsAsEximDoes(t *testing.T) {
 		`bob@example.com: "|/usr/local/cpanel/bin/boxtrapper x"@drop.example`: {
 			{Address: `"|/usr/local/cpanel/bin/boxtrapper x"@drop.example`, Domain: "drop.example", Provider: ProviderExternal},
 		},
+		// Exim delivers to "a,b"@drop.example. The part CSM shows proves nothing.
+		`bob@example.com: "a,b"@drop.example (@example.com`: {
+			{Address: `b"@drop.example (@example.com`, Provider: ProviderExternal},
+		},
 		"bob@example.com: ext@gmail.com (Bob)": {
 			{Address: "ext@gmail.com (Bob)", Domain: "gmail.com", Provider: ProviderGmail},
 		},
