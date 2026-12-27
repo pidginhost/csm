@@ -343,6 +343,12 @@ func composeSieveFlow(first, second sieveTruth) sieveTruth {
 // level, with ancestor actions folded into each branch so a keep in an outer
 // block still pairs with a redirect in an inner branch.
 func parseSieveFilter(content string) ([]filterRule, error) {
+	return parseSieveScript(content, false)
+}
+
+// parseSieveScript also reads the scripts Exim runs, where fileinto names a
+// path and not a mailbox folder.
+func parseSieveScript(content string, exim bool) ([]filterRule, error) {
 	if len(content) > maxFilterScriptBytes {
 		return nil, errAccountFileTooLarge
 	}
@@ -442,7 +448,7 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 			if cur.flow == sieveNever {
 				continue
 			}
-			if act, ok := sieveActionToFilter(verb, args); ok {
+			if act, ok := sieveActionToFilter(verb, args, exim); ok {
 				act.matchesAll = cur.rule.matchesAll && cur.flow == sieveAlways
 				cur.actions = append(cur.actions, sieveOrderedAction{position: position, action: act})
 				if act.verb == "finish" {
@@ -470,7 +476,7 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 
 // sieveActionToFilter lowers one Sieve action into the Exim filterAction the
 // scorer understands. Returns ok=false for actions that carry no exfil signal.
-func sieveActionToFilter(verb string, args []sieveToken) (filterAction, bool) {
+func sieveActionToFilter(verb string, args []sieveToken, exim bool) (filterAction, bool) {
 	switch verb {
 	case "redirect":
 		dest := lastSieveString(args)
@@ -496,7 +502,13 @@ func sieveActionToFilter(verb string, args []sieveToken) (filterAction, bool) {
 		if dest == "" {
 			return filterAction{}, false
 		}
-		return filterAction{verb: "save", arg: dest}, true
+		return filterAction{
+			verb:   "save",
+			arg:    dest,
+			unseen: sieveHasTag(args, ":copy"),
+			// Exim does not expand the path.
+			unresolved: exim && (strings.Contains(dest, "$") || !eximSavesToMailbox(dest)),
+		}, true
 	case "keep":
 		return filterAction{verb: "save", arg: "$home/mail/INBOX"}, true
 	case "discard":

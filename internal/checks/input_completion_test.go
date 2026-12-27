@@ -96,7 +96,7 @@ func TestEximRepeatedTextIsBounded(t *testing.T) {
 		stat: mtimesByPath(map[string]time.Time{path: time.Now()}),
 		readFile: func(name string) ([]byte, error) {
 			if name == path {
-				return []byte("save \"" + strings.Repeat("a", 128<<10) + "\"\n" + strings.Repeat("if x then save inbox endif\n", 200)), nil
+				return []byte("# Exim filter\nsave \"" + strings.Repeat("a", 128<<10) + "\"\n" + strings.Repeat("if x then save inbox endif\n", 200)), nil
 			}
 			return nil, os.ErrNotExist
 		},

@@ -58,6 +58,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail filter checks now find forwards and pipes that an Exim filter disguises, including forwards to an address only known at delivery.
 - Mail filter checks now also report Sieve rules that redirect mail to an address held in a variable.
 - An outside mail forward is now Critical when its filter may discard the mailbox's own copy, instead of a warning for review.
+- Mail filter checks now also find forwards and pipes in mailbox filter files written as a Sieve script or a plain address list.
 
 ### Changed
 

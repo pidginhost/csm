@@ -1145,6 +1145,31 @@ func FuzzParseEximFilter(f *testing.F) {
 	})
 }
 
+func FuzzParseEximFilterFile(f *testing.F) {
+	f.Add("# Exim filter\nunseen deliver \"x@y.example\"")
+	f.Add("\n#sieveFILTER\nredirect :copy \"x@y.example\"; fileinto \"/tmp/x\";")
+	f.Add("# list\nx@y.example, \"|/bin/x a,b\"\n:include:/x\n/tmp/x\n:blackhole:")
+	f.Add(":fail: no\nx@y.example")
+	f.Add("\"x (\n,|/x <a@b.example>\x00# Exim filter")
+	f.Fuzz(func(t *testing.T, content string) {
+		rules, err := parseEximFilterFile(content)
+		if err != nil && len(rules) != 0 {
+			t.Fatalf("%d rules with error %v", len(rules), err)
+		}
+		mb := filterMailbox{localPart: "u", domain: "example.com"}
+		local := map[string]bool{"example.com": true}
+		_ = scoreFilterRules(rules, mb, local, nil)
+		list, err := parseEximFilterFile("evil@drop.example\n" + content)
+		if err != nil {
+			return
+		}
+		got := scoreFilterRules(list, mb, local, nil)
+		if !slices.ContainsFunc(got, func(f filterFinding) bool { return f.dest == "evil@drop.example" }) {
+			t.Fatalf("lost the first address: %+v", got)
+		}
+	})
+}
+
 func FuzzParseSieveFilter(f *testing.F) {
 	// Sieve scripts are attacker-controlled once a webmail account is
 	// compromised (Roundcube writes them from the filter UI). The tokenizer and

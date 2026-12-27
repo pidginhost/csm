@@ -282,6 +282,57 @@ func (b *filterBudget) take(steps, text int) bool {
 	return b.steps >= 0 && b.text >= 0
 }
 
+// eximFilterTag is the first line that makes a file a filter for Exim. A long
+// s also folds to "s" in Go, but not in Exim.
+var eximFilterTag = regexp.MustCompile(`^[ \t\r\n\v\f]*#[ \t]*(?:((?i:exim))|[sS](?i:ieve))[ \t]*(?i:filter)`)
+
+// parseEximFilterFile reads a file in the language Exim takes it for. Without a
+// filter tag that is a plain forward list.
+func parseEximFilterFile(content string) ([]filterRule, error) {
+	// Exim holds the file as a C string.
+	content, _, _ = strings.Cut(content, "\x00")
+	tag := eximFilterTag.FindStringSubmatch(content)
+	switch {
+	case tag == nil:
+		return parseEximForwardList(content)
+	case tag[1] != "":
+		return parseEximFilter(content)
+	}
+	return parseSieveScript(content, true)
+}
+
+// parseEximForwardList lowers a forward list to one rule for all mail.
+func parseEximForwardList(content string) ([]filterRule, error) {
+	if len(content) > maxFilterScriptBytes {
+		return nil, errAccountFileTooLarge
+	}
+	rule := filterRule{matchesAll: true}
+lines:
+	for line := range strings.SplitSeq(content, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(line, eximSpace), "#") {
+			continue
+		}
+		for dest := range SplitValiasDests(line) {
+			action := filterAction{verb: "deliver", arg: dest}
+			switch {
+			case strings.HasPrefix(dest, "|"):
+				action.verb, action.unresolved = "pipe", IsPipeForwarder(dest)
+			case strings.HasPrefix(dest, ":include:"):
+				action.unresolved = true
+			case strings.HasPrefix(dest, ":blackhole:"):
+				action.verb, action.arg = "save", "/dev/null"
+			case strings.HasPrefix(dest, ":fail:"), strings.HasPrefix(dest, ":defer:"):
+				// The rest is the message for the sender.
+				break lines
+			case strings.HasPrefix(dest, "/") && !strings.Contains(dest, "@"):
+				action.verb, action.unresolved = "save", !eximSavesToMailbox(dest)
+			}
+			rule.actions = append(rule.actions, action)
+		}
+	}
+	return []filterRule{rule}, nil
+}
+
 // parseEximFilter parses Exim filter source into a flat list of rules, one per
 // if/elif/else branch plus one for any unconditional top-level actions. Nested
 // branches include ancestor actions so split deliver/save patterns still score
@@ -965,7 +1016,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 				retainsLocalCopy := hasLocalCopy || !keepCanceled
 				// A known forward names its address. The same expression can
 				// lead elsewhere tomorrow.
-				knownAllowed := !delivery.unresolved && (!stealth || (delivery.knownSuppressible && !hasDevNull))
+				knownAllowed := !delivery.unresolved && (!stealth || (delivery.knownSuppressible && !hasDevNull && !uncertainSave))
 				if knownAllowed && IsKnownForwarder(mb.localPart, mb.domain, delivery.dest, known) {
 					continue
 				}
@@ -1133,7 +1184,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 		data, err := readLinkedTenantFile(path)
 		var rules []filterRule
 		if err == nil {
-			rules, err = parseEximFilter(string(data))
+			rules, err = parseEximFilterFile(string(data))
 		}
 		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromFilterPath(path), mailFilterMechanismExim, err); oversized {
 			collected = append(collected, pending)
