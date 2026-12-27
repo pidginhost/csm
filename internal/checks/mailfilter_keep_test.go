@@ -135,6 +135,8 @@ func TestForwardIsJudgedWithTheRulesForTheSameMail(t *testing.T) {
 		lost  = "exfil lost"
 		kept  = "exfil kept"
 		plain = "forwarder"
+
+		charset = `headers charset "UTF-16LE" `
 	)
 	local := map[string]bool{"example.com": true}
 	mb := filterMailbox{localPart: "bob", domain: "example.com", home: "/home/u"}
@@ -187,6 +189,14 @@ func TestForwardIsJudgedWithTheRulesForTheSameMail(t *testing.T) {
 		all + own[:len(own)-len("endif ")]:                                                                         kept,
 		"if (" + x + ") then deliver evil@drop.example endif if " + x + " then " + own:                             plain,
 		"if $h_to: contains y then if $n1 is 0 then deliver evil@drop.example endif endif if $n1 is 0 then " + own: plain,
+		// The charset decides what the same condition finds in a header.
+		charset + fwd + first + own:                                                                    kept,
+		fwd + "save /dev/null " + first + own:                                                          kept,
+		fwd + "save /dev/null endif " + charset + "if " + x + " then " + own:                           lost,
+		"if " + x + " then " + own + charset + fwd + "save /dev/null endif":                            lost,
+		fwd + "save /dev/null endif if $h_to: is y then " + charset + "endif if " + x + " then " + own: lost,
+		fwd + "endif " + charset + "if " + x + " then " + own:                                          plain,
+		"if $h_to: is y then finish endif " + charset + fwd + "save /dev/null " + first + own:          kept,
 		// The copy is not certain.
 		fwd + "endif if " + x + " and first_delivery then " + own:                                                                                plain,
 		fwd + "endif if $h_subject: CONTAINS X then " + own:                                                                                      plain,

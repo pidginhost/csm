@@ -1240,7 +1240,7 @@ Each Critical forward is also [compromise evidence](detection-realtime.md#mailbo
 
 A rule that forwards selected mail outside and also delivers it to another address on the server is Critical too, because a local address can lead back to the mailbox and hide the forward.
 
-Rules that handle the same mail are judged as one, so it makes no difference whether the outside forward and the local delivery stand in one rule or in two. A second rule proves a kept copy only when it has no condition, or exactly the condition of the forward, character by character, and that condition reads nothing the filter can change. Any other condition proves nothing, even if it seems to match all mail.
+Rules that handle the same mail are judged as one, so it makes no difference whether the outside forward and the local delivery stand in one rule or in two. A second rule proves a kept copy only when it has no condition, or exactly the condition of the forward, character by character, and that condition reads nothing the filter can change. A `headers charset` command between the two rules also ends the proof, because the same condition can then give another result. Any other condition proves nothing, even if it seems to match all mail.
 
 A second rule can also count against the forward. One that delivers to another local address, or saves to a path outside the mailbox, does so when its condition repeats the first one or a part of it, or may always hold. One that discards mail must have a test in common with the forward or no condition. One that files mail in the mailbox itself, such as a folder rule, never does. Two rules with different conditions stay apart, and the forward is then reported as High when it is new.
 

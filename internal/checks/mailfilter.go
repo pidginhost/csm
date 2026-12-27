@@ -63,8 +63,9 @@ type filterAction struct {
 type filterBranch struct {
 	chain, arm int
 	tests      []string
-	// cond is the condition as written, or "" for an else. steady says that
-	// nothing else decides, and that it holds again for the same message.
+	// cond is the condition as written, after what decides how it is read, or ""
+	// for an else. steady says that nothing else decides, and that it holds again
+	// for the same message.
 	cond   string
 	steady bool
 }
@@ -440,7 +441,8 @@ func parseEximFilter(content string) ([]filterRule, error) {
 		stack = append(stack, r)
 	}
 
-	pendingUnseen := false
+	// charsets counts the commands that change how later conditions read a header.
+	pendingUnseen, charsets := false, 0
 	for s.more() {
 		if s.src[s.pos] == '"' {
 			// A command is never quoted.
@@ -461,7 +463,7 @@ func parseEximFilter(content string) ([]filterRule, error) {
 				return nil, errAccountFileTooLarge
 			}
 			written := s.src[start:s.pos]
-			branch := conditionBranch(cond, written)
+			branch := conditionBranch(cond, fmt.Sprint(charsets, written))
 			branch.steady = branch.steady && verb == "if"
 			openBranch(filterRule{condition: written, matchesAll: conditionMatchesAll(cond)}, verb == "elif", branch)
 		case "else":
@@ -501,6 +503,7 @@ func parseEximFilter(content string) ([]filterRule, error) {
 		case "logfile", "logwrite", "testprint", "errors_to":
 			s.item(eximSpace)
 		case "headers":
+			charsets++
 			s.item(eximSpace)
 			s.item(eximSpace)
 		case "add":
