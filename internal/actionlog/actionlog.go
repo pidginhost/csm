@@ -393,9 +393,17 @@ func (f *FileSink) write(rs []Record, durable bool) error {
 			}
 		}
 	}
-	fh, err := openLogFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0640)
+	fh, err := openLogFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0640)
 	if err != nil {
 		return err
+	}
+	partial, err := endsInPartialLine(fh)
+	if err != nil {
+		_ = fh.Close()
+		return err
+	}
+	if partial {
+		data = append([]byte{'\n'}, data...)
 	}
 	if _, err := fh.Write(data); err != nil {
 		_ = fh.Close()
@@ -414,6 +422,20 @@ func (f *FileSink) write(rs []Record, durable bool) error {
 		return f.syncDirectories(filepath.Dir(path))
 	}
 	return nil
+}
+
+// A crash or a full disk can cut a record short. Appending to that line would
+// make the next record unreadable too.
+func endsInPartialLine(fh *os.File) (bool, error) {
+	info, err := fh.Stat()
+	if err != nil || info.Size() == 0 {
+		return false, err
+	}
+	var last [1]byte
+	if _, err := fh.ReadAt(last[:], info.Size()-1); err != nil {
+		return false, err
+	}
+	return last[0] != '\n', nil
 }
 
 // Sync the whole ancestor chain because MkdirAll may have created multiple

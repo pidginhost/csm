@@ -70,6 +70,8 @@ A refused action is recorded too. "The safety rules stopped this" and "CSM never
 
 Long reasons and error messages are truncated with an explicit marker, so one action cannot make the history unreadable. Targets and command arguments are preserved.
 
+A crash or a full disk can cut the last line short. The next record starts on a new line, and `csm actions` skips the incomplete one.
+
 ### File digests
 
 | Target | Digest |

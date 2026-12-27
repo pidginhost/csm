@@ -630,7 +630,7 @@ CSM audits the host once a day. When a setting you fixed from the Server Hardeni
 |---------|-------------|
 | `csm clean <path> [--preview]` | Clean an infected PHP file, or remove malicious directives from an `.htaccess` under a detected or configured account root, or in a [site found from the web server configuration](custom-account-roots.md#sites-without-an-entry) (backs up original). `--preview` prints the change as a unified diff and writes nothing; oversized or binary previews fail without writing. |
 | `csm db-clean --option <account> <option_name> [--preview]` | Sanitize malicious WordPress option values (e.g. injected `siteurl` / `home`). `--preview` prints the cleaned value as a unified diff. Apply preserves concurrent edits and reports any retained backup. |
-| `csm db-clean --revoke-user <account> <user_id> [--demote] [--preview]` | Revoke or demote a compromised WordPress admin and invalidate their sessions |
+| `csm db-clean --revoke-user <account> <user_id> [--demote] [--preview]` | Revoke or demote a compromised WordPress admin and invalidate their sessions. The preview counts every session stored for the user. |
 | `csm db-clean --delete-spam <account> [--preview]` | Delete published posts whose title or content matches a high-confidence spam keyword. See [Spam post deletion](#spam-post-deletion). |
 | `csm db-clean --drop-object <account> <schema> <type> <name> [--preview]` | Drop a MySQL trigger / event / stored procedure / stored function, after saving its CREATE SQL. Daemon must be stopped. See [Dropping a database object](#dropping-a-database-object). |
 | `csm virtual-patch [--apply]` | Re-scan web roots and preview reversible access-file deny rules as unified diffs. Requires root and manual or auto mode. See [Virtual patch](#virtual-patch). |
@@ -646,6 +646,7 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 - Some objects defined by an administrator require administrator access to back up or drop. CSM runs both steps as administrator and stops if the configured server address changes after the login check.
 - The server must check the password. CSM requires direct grants on the database. It refuses overlapping grant patterns, active roles, proxy logins and user names containing a single quote, backslash or `@`.
 - Option cleanup needs SELECT, INSERT and UPDATE. Session revocation needs SELECT and UPDATE. Spam removal needs SELECT and DELETE.
+- `--demote` changes the user's role on the main site and on every site of a WordPress network. If the database holds no role for the user, or refuses a change, the command fails and says that the sessions were revoked.
 - Dropping a trigger needs TRIGGER, dropping an event needs EVENT and dropping a procedure or function needs ALTER ROUTINE.
 - If the password in `wp-config.php` is out of date, correct it there and run the command again.
 

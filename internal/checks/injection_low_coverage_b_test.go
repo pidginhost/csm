@@ -2,15 +2,18 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
 // wpConfigFixture creates a mock that resolves a WP config for an account.
@@ -301,6 +304,37 @@ $table_prefix = 'wp_';
 	}
 }
 
+func TestDBRevokeUser_CountsEverySession(t *testing.T) {
+	withMockOS(t, wpConfigFixture(t, "alice",
+		"<?php define('DB_NAME','alice_wp'); define('DB_USER','site'); define('DB_PASSWORD','p'); $table_prefix='wp_';"))
+	withSiteLogin(t, nil)
+	session := `s:64:"` + strings.Repeat("a", 64) + `";a:4:{s:10:"expiration";i:1800000000;s:2:"ip";s:12:"198.51.100.9";s:2:"ua";s:60:"` +
+		strings.Repeat("u", 60) + `";s:5:"login";i:1700000000;}`
+	for stored, want := range map[string]int{
+		"a:3:{" + strings.Repeat(session, 3) + "}":   3,
+		"a:12:{" + strings.Repeat(session, 12) + "}": 12,
+		"a:0:{}": 0,
+		"":       0,
+		"junk":   0,
+	} {
+		mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+			switch {
+			case strings.HasPrefix(query, "SELECT user_login"):
+				return []string{"editor\te@example.com"}, nil
+			case strings.HasPrefix(query, "SELECT LEFT(meta_value, 200)"):
+				return []string{stored[:min(len(stored), 200)]}, nil
+			}
+			return []string{stored}, nil
+		})
+		res := DBRevokeUser("alice", 1, false, true)
+		if !res.Success || !slices.Contains(res.Details, fmt.Sprintf("Active sessions: %d", want)) ||
+			!strings.Contains(res.Message, fmt.Sprintf("Would revoke %d sessions", want)) {
+			t.Errorf("%.8s: result %+v, want %d sessions", stored, res, want)
+		}
+	}
+	mysqlclient.SetPerAccountQueryForTest(nil)
+}
+
 func TestDBRevokeUser_UserNotFound(t *testing.T) {
 	wpCfg := `<?php
 define( 'DB_NAME', 'revokedb2' );
@@ -380,6 +414,58 @@ $table_prefix = 'wp_';
 	}
 	if !foundDemote {
 		t.Errorf("expected demotion detail, details: %v", result.Details)
+	}
+}
+
+func TestDBRevokeUser_DemotesEverySiteOfTheNetwork(t *testing.T) {
+	withMockOS(t, wpConfigFixture(t, "alice",
+		"<?php define('DB_NAME','alice_wp'); define('DB_USER','site'); define('DB_PASSWORD','p'); $table_prefix='wp_';"))
+	withSiteLogin(t, nil)
+	for _, tc := range []struct {
+		name       string
+		keys, want []string
+		failAt     string
+		success    bool
+	}{
+		{"every blog", []string{"wp_capabilities", "wp_2_capabilities"}, []string{"wp_capabilities", "wp_2_capabilities"}, "", true},
+		{"plugin key first", []string{"acme_extra_capabilities", "wp_capabilities", "wp_x_capabilities"}, []string{"wp_capabilities"}, "", true},
+		{"site of another prefix", []string{"wpshop_capabilities", "xwp_capabilities"}, nil, "", false},
+		{"no role", nil, nil, "", false},
+		{"one blog refused", []string{"wp_capabilities", "wp_2_capabilities"}, []string{"wp_capabilities"}, "wp_2_capabilities", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+				switch {
+				case strings.HasPrefix(query, "SELECT user_login"):
+					return []string{"editor\te@example.com"}, nil
+				case strings.HasPrefix(query, "SELECT meta_key"):
+					return tc.keys, nil
+				}
+				return nil, nil
+			})
+			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+			var demoted []string
+			withOptionExec(t, func(_ string, args []any) (int64, error) {
+				if len(args) == 0 {
+					return 1, nil
+				}
+				if args[0] == tc.failAt {
+					return 0, errors.New("write refused")
+				}
+				demoted = append(demoted, args[0].(string))
+				return 1, nil
+			})
+			res := DBRevokeUser("alice", 1, true, false)
+			if !slices.Equal(demoted, tc.want) || res.Success != tc.success {
+				t.Fatalf("demoted %q, want %q; result %+v", demoted, tc.want, res)
+			}
+			if notes := strings.Count(strings.Join(res.Details, "\n"), "Demoted to subscriber role"); notes != len(tc.want) {
+				t.Errorf("details report %d demotions, want %d: %q", notes, len(tc.want), res.Details)
+			}
+			if !tc.success && !strings.Contains(res.Message, "sessions were revoked") {
+				t.Errorf("message does not say what was done: %q", res.Message)
+			}
+		})
 	}
 }
 
@@ -934,7 +1020,7 @@ func TestExtractSuspiciousSessionIPs_FiltersPrivateAndInfra(t *testing.T) {
 
 	creds := wpDBCreds{dbName: "sessdb", dbUser: "u", dbPass: "p", dbHost: "localhost", tablePrefix: "wp_"}
 	infraIPs := []string{"198.51.100.42"}
-	ips := extractSuspiciousSessionIPs(creds, "wp_", infraIPs)
+	ips, _ := extractSuspiciousSessionIPs(creds, "wp_", infraIPs)
 
 	if len(ips) != 1 {
 		t.Fatalf("expected 1 suspicious IP, got %d: %v", len(ips), ips)
@@ -951,7 +1037,7 @@ func TestExtractSuspiciousSessionIPs_EmptyResults(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "db", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	ips := extractSuspiciousSessionIPs(creds, "wp_", nil)
+	ips, _ := extractSuspiciousSessionIPs(creds, "wp_", nil)
 	if len(ips) != 0 {
 		t.Errorf("expected 0, got %v", ips)
 	}
@@ -966,7 +1052,7 @@ func TestExtractSuspiciousSessionIPs_DeduplicatesIPs(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "db", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	ips := extractSuspiciousSessionIPs(creds, "wp_", nil)
+	ips, _ := extractSuspiciousSessionIPs(creds, "wp_", nil)
 	if len(ips) != 1 {
 		t.Errorf("should deduplicate, got %d: %v", len(ips), ips)
 	}
@@ -991,7 +1077,7 @@ func TestRevokeCompromisedSessions_OnlySuspicious(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil)
 	if revoked != 1 {
 		t.Errorf("expected 1 revoked, got %d", revoked)
 	}
@@ -1004,7 +1090,7 @@ func TestRevokeCompromisedSessions_NoSuspicious(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb2", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil)
 	if revoked != 0 {
 		t.Errorf("expected 0, got %d", revoked)
 	}
@@ -1017,7 +1103,7 @@ func TestRevokeCompromisedSessions_MalformedLine(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb3", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil)
 	if revoked != 0 {
 		t.Errorf("expected 0, got %d", revoked)
 	}
@@ -1111,10 +1197,10 @@ func TestBackupAndCleanOption_RejectsRemainingAttackerScript(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// db_autoresponse.go — findCredsForDB
+// db_autoresponse.go — dbFindingSites
 // ---------------------------------------------------------------------------
 
-func TestFindCredsForDB_FoundInAddon(t *testing.T) {
+func TestDBFindingSites_FoundInAddon(t *testing.T) {
 	wpCfg := `<?php
 define( 'DB_NAME', 'target_db' );
 define( 'DB_USER', 'u' );
@@ -1149,21 +1235,20 @@ $table_prefix = 'wp_';
 		},
 	})
 
-	creds := findCredsForDB("target_db")
-	if creds.dbName != "target_db" {
-		t.Errorf("dbName = %q, want target_db", creds.dbName)
+	sites := dbFindingSites(alert.Finding{}, "target_db")
+	if len(sites) != 1 || sites[0].dbName != "target_db" {
+		t.Errorf("sites = %+v, want target_db", sites)
 	}
 }
 
-func TestFindCredsForDB_NotFound(t *testing.T) {
+func TestDBFindingSites_NotFound(t *testing.T) {
 	withMockOS(t, &mockOS{
 		glob: func(pattern string) ([]string, error) {
 			return nil, nil
 		},
 	})
-	creds := findCredsForDB("no_such_db")
-	if creds.dbName != "" {
-		t.Errorf("expected empty creds, got dbName=%q", creds.dbName)
+	if sites := dbFindingSites(alert.Finding{}, "no_such_db"); len(sites) != 0 {
+		t.Errorf("expected no sites, got %+v", sites)
 	}
 }
 

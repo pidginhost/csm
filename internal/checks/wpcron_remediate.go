@@ -2,10 +2,12 @@ package checks
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -339,9 +341,9 @@ func installUserWPCron(owner, docroot string, opts WPCronFixOptions) (bool, erro
 		return false, fmt.Errorf("refusing crontab edit for unsafe WP-Cron php binary %q", opts.PHPBin)
 	}
 
-	existing := ""
-	if out, err := cmdExec.RunAllowNonZero("crontab", "-u", owner, "-l"); err == nil {
-		existing = string(out)
+	existing, err := readUserCrontab(owner)
+	if err != nil {
+		return false, err
 	}
 	if !authoritativePHPBin {
 		if existingPHPBin := currentManagedWPCronPHPBin(existing, owner, docroot); existingPHPBin != "" {
@@ -385,12 +387,27 @@ func installUserWPCron(owner, docroot string, opts WPCronFixOptions) (bool, erro
 
 	expected := append([]byte(nil), buf.Bytes()...)
 	preRecordCrontabSelfWrite(owner, expected)
-	if _, err := cmdExec.Run("crontab", "-u", owner, tmpPath); err != nil {
+	// Run hides a timeout, and WP-Cron must stay on until the job exists.
+	if _, err := cmdExec.RunContext(context.Background(), "crontab", "-u", owner, tmpPath); err != nil {
 		forgetSelfWrites(crontabSpoolPaths(owner)...)
 		return false, fmt.Errorf("crontab install: %v", err)
 	}
 	recordCrontabSelfWrite(owner, expected)
 	return true, nil
+}
+
+// readUserCrontab returns "" only when crontab says the account has none. Any
+// other failure is an error: installing over it would lose the account's jobs.
+func readUserCrontab(owner string) (string, error) {
+	out, err := cmdExec.RunContextStdout(context.Background(), "crontab", "-u", owner, "-l")
+	if err == nil {
+		return string(out), nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && bytes.Contains(bytes.ToLower(exit.Stderr), []byte("no crontab for")) {
+		return "", nil
+	}
+	return "", fmt.Errorf("read crontab: %w", err)
 }
 
 func preRecordCrontabSelfWrite(owner string, expected []byte) {

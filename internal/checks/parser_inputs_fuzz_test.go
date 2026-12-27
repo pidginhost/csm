@@ -164,7 +164,7 @@ func FuzzDatabaseValues(f *testing.F) {
 			return []string{value, session}, nil
 		})
 		defer mysqlclient.SetPerAccountQueryForTest(nil)
-		ips := extractSuspiciousSessionIPs(wpDBCreds{dbName: "site", dbUser: "site"}, "wp_", []string{"203.0.113.0/24"})
+		ips, _ := extractSuspiciousSessionIPs(wpDBCreds{dbName: "site", dbUser: "site"}, "wp_", []string{"203.0.113.0/24"})
 		if !slices.Contains(ips, "198.51.100.7") {
 			t.Errorf("session address is missing from %q", ips)
 		}

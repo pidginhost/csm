@@ -234,7 +234,28 @@ func surgicalClean(data []byte) (string, []string, error) {
 		}
 		return "", nil, errCleanLeavesNothing
 	}
+	if err := cleanedContentJudged(content); err != nil {
+		return "", nil, err
+	}
 	return content, removals, nil
+}
+
+// cleanedContentJudged refuses a result that may still hold malicious code.
+func cleanedContentJudged(content string) error {
+	// Some checks take quadratic time on hostile input, so do not raise this.
+	if len(content) > phpContentReadSize+phpContentTailSize {
+		return errors.New("file is too large to check after cleaning; manual review required")
+	}
+	for _, view := range phpShortTagViews(content) {
+		indicators := PHPContentIndicators([]byte(view))
+		if len(indicators) > 1 || len(indicators) == 1 && phpIndicatorExecutes(indicators[0]) {
+			return errors.New("malicious code would remain after cleaning; manual review required")
+		}
+		if tailNeedsReview(view) {
+			return errors.New("code after the last closing tag could hide malware; manual review required")
+		}
+	}
+	return nil
 }
 
 // PreviewCleanInfectedFile shows the change CleanInfectedFile would make to
@@ -742,26 +763,10 @@ func removeAppendInjection(content string) (string, []string) {
 	var removals []string
 
 	// Case 1: File has closing ?> with malicious code after it
-	lastClose := strings.LastIndex(content, "?>")
-	if lastClose >= 0 {
-		after := content[lastClose+2:]
-		afterTrimmed := strings.TrimSpace(after)
-		if afterTrimmed != "" {
-			afterLower := strings.ToLower(afterTrimmed)
-			isMalicious := strings.Contains(afterLower, "eval(") ||
-				strings.Contains(afterLower, "base64_decode") ||
-				strings.Contains(afterLower, "gzinflate") ||
-				strings.Contains(afterLower, "system(") ||
-				strings.Contains(afterLower, "exec(") ||
-				strings.Contains(afterLower, "@include") ||
-				strings.Contains(afterLower, "<?php") // second PHP block appended
-
-			if isMalicious {
-				cleaned := content[:lastClose+2] + "\n"
-				removals = append(removals, fmt.Sprintf("removed %d-byte append injection (after ?>)", len(after)))
-				return cleaned, removals
-			}
-		}
+	if start := appendedCodeStart(content); start >= 0 {
+		cleaned := strings.TrimRight(content[:start], " \t\r\n") + "\n"
+		removals = append(removals, fmt.Sprintf("removed %d-byte append injection (after ?>)", len(content)-start))
+		return cleaned, removals
 	}
 
 	// Case 2: PSR-12 style file (no closing ?>) - check if there's a malicious
@@ -795,6 +800,179 @@ func removeAppendInjection(content string) (string, []string) {
 	}
 
 	return content, nil
+}
+
+// phpShortTagViews returns content as PHP reads it with short_open_tag on
+// and, where that differs, with it off. Offsets are the same in both.
+func phpShortTagViews(content string) []string {
+	var masked []byte
+	var code strings.Builder
+	for i := 0; ; {
+		open := strings.Index(content[i:], "<?")
+		if open < 0 {
+			break
+		}
+		tag := i + open
+		i = tag + 2
+		switch rest := content[i:]; {
+		case strings.HasPrefix(rest, "="):
+		case len(rest) >= 3 && strings.EqualFold(rest[:3], "php") && (len(rest) == 3 || isPHPOpenTagSpace(rest[3])):
+		default:
+			if masked == nil {
+				masked = []byte(content)
+			}
+			masked[tag+1] = ' '
+			continue
+		}
+		i = copyPHPModeRegion(&code, content, i)
+	}
+	if masked == nil {
+		return []string{content}
+	}
+	return []string{content, string(masked)}
+}
+
+// phpCloseTagEnds returns the offsets after the last two "?>" that end PHP
+// code, or -1. One inside a string or block comment ends nothing.
+func phpCloseTagEnds(content string) (previous, last int) {
+	previous, last = -1, -1
+	var code strings.Builder
+	for i := 0; ; {
+		open := strings.Index(content[i:], "<?")
+		if open < 0 {
+			return previous, last
+		}
+		start := i + open + 2
+		i = copyPHPModeRegion(&code, content, start)
+		if i-2 < start || content[i-2:i] != "?>" {
+			return previous, last
+		}
+		previous, last = last, i
+	}
+}
+
+const (
+	phpExecNames = `eval|exec|passthru|pcntl_exec|popen|proc_open|shell_exec|system`
+	// Group 1 is set when the name is a method, a variable or a declaration.
+	phpNotAFunction = `(\bfunction\s+&?\s*|(?:->|::)\s*|\$)?\b`
+	phpVariableName = `\$[\w\x{80}-\x{10FFFF}]+`
+)
+
+var (
+	appendedExecRe    = regexp.MustCompile(`(?i)` + phpNotAFunction + `(?:` + phpExecNames + `)\s*\(`)
+	appendedDecoderRe = regexp.MustCompile(`(?i)\b(?:base64_decode|gzinflate)\s*\(`)
+	appendedVarCallRe = regexp.MustCompile(phpVariableName + `\s*\(`)
+
+	// Calls that run, load or write what only the running site can name.
+	reviewCallRe = regexp.MustCompile(`(?i)` + phpNotAFunction + `(?:` + phpExecNames +
+		`|array_filter|array_map|array_reduce|array_walk|assert|call_user_func|call_user_func_array|copy|create_function|file_put_contents` +
+		`|fputs|fwrite|iterator_apply|move_uploaded_file|preg_replace_callback|register_shutdown_function|register_tick_function` +
+		`|reflectionfunction|rename|symlink|uasort|uksort|usort)\s*\(`)
+	// The same for a call through a value. Group 1 is a cast, which is no call.
+	reviewValueCallRe = regexp.MustCompile(`(?i)(\(\s*(?:array|bool|boolean|double|float|int|integer|object|string)\s*)?\)\s*\(` +
+		`|\]\s*\(|\}\(|(?:->|::|\$)\s*\{[^;]*\}\s*\(|` + phpVariableName + `\s*\(|\buse\s+function\b`)
+	phpInterpolationRe = regexp.MustCompile(`(?:\{\$|\$\{)[^}]*`)
+
+	// A path of literals and WordPress path helpers, to a page source file.
+	judgedIncludeRe = regexp.MustCompile(`(?i)^(?:[\s().,\d]|'[^'\\]*'|"[^"\\$]*"` +
+		`|\b(?:ABSPATH|DIRECTORY_SEPARATOR|STYLESHEETPATH|TEMPLATEPATH|WPINC|WP_CONTENT_DIR|WP_PLUGIN_DIR|__DIR__|__FILE__)\b` +
+		`|\b(?:dirname|get_parent_theme_file_path|get_stylesheet_directory|get_template_directory|get_theme_file_path|locate_template|plugin_dir_path)\s*\()+$`)
+	includeLiteralJoinRe = regexp.MustCompile(`['"][\s().]*['"]`)
+	pageSourceEndRe      = regexp.MustCompile(`(?i)\.(?:html?|inc|php|phtml|tpl)['"][\s)]*$`)
+	outsideSitePathRe    = regexp.MustCompile(`/(?:tmp|dev/shm)[/'"]|://`)
+)
+
+func callsFunction(re *regexp.Regexp, code string) bool {
+	for _, call := range re.FindAllStringSubmatchIndex(code, -1) {
+		if call[2] < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// appendedCodeStart returns where injected code starts after the last closing
+// tag of content, or -1. Templates often end in a PHP block of their own, and
+// page scripts also call exec() and eval().
+func appendedCodeStart(content string) int {
+	for _, view := range phpShortTagViews(content) {
+		_, closed := phpCloseTagEnds(view)
+		if closed < 0 {
+			continue
+		}
+		tail := view[closed:]
+		open := strings.Index(content[closed:], "<?")
+		if open < 0 {
+			// A payload pasted without its open tag is text and cannot run.
+			if !strings.Contains(tail, "<") && appendedDecoderRe.MatchString(tail) {
+				return closed
+			}
+			continue
+		}
+		code := stripPHPStringsFromCode(PHPExecutableCode(tail))
+		// Templates decode their own settings. A decoder needs a hidden call.
+		if len(PHPContentIndicators([]byte(tail))) > 0 || callsFunction(appendedExecRe, code) ||
+			appendedDecoderRe.MatchString(code) && appendedVarCallRe.MatchString(code) {
+			return closed + open
+		}
+	}
+	return -1
+}
+
+// tailNeedsReview reports whether the last PHP block after a closing tag,
+// where appended code goes, does something the cleaner cannot judge.
+func tailNeedsReview(content string) bool {
+	previous, last := phpCloseTagEnds(content)
+	// A block that closes itself leaves no tail.
+	if last >= 0 && !strings.Contains(content[last:], "<?") {
+		last = previous
+	}
+	return last >= 0 && codeNeedsReview(PHPExecutableCode(content[last:]))
+}
+
+func codeNeedsReview(code string) bool {
+	for i := 0; i < len(code); i++ {
+		if code[i] == '`' {
+			return true
+		}
+		var end int
+		if label, body, ok := phpHeredocOpen(code, i); ok {
+			end = phpHeredocEnd(code, body, label)
+		} else if isPHPQuote(code[i]) {
+			end = skipPHPString(code, i) + 1
+		} else {
+			continue
+		}
+		if next := skipPHPWhitespace(code, end); next < len(code) && code[next] == '(' {
+			return true
+		}
+		if code[i] != '\'' {
+			for _, inner := range phpInterpolationRe.FindAllString(code[i:end], -1) {
+				// Nothing legitimate nests this deep, and recursion must end.
+				if strings.Contains(inner[2:], "{") || codeNeedsReview(inner[2:]) || appendedVarCallRe.MatchString(inner) {
+					return true
+				}
+			}
+		}
+		i = end - 1
+	}
+	for from := 0; ; {
+		start, end, ok := nextIncludeExpression(code, from)
+		if !ok {
+			break
+		}
+		if !includeJudged(code[start:end]) {
+			return true
+		}
+		from = end
+	}
+	calls := stripPHPStringsFromCode(code)
+	return callsFunction(reviewCallRe, calls) || callsFunction(reviewValueCallRe, calls)
+}
+
+func includeJudged(path string) bool {
+	return judgedIncludeRe.MatchString(path) && pageSourceEndRe.MatchString(path) &&
+		!outsideSitePathRe.MatchString(includeLiteralJoinRe.ReplaceAllString(path, ""))
 }
 
 // removeInlineEvalInjections removes single-line eval(base64_decode("..."));

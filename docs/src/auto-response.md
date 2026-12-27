@@ -29,6 +29,12 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **Suspend mailbox** | After confirmed credential abuse, restricts logins and outgoing mail on cPanel or disables sign-in on Stalwart. See [Mailbox suspension](#mailbox-suspension). |
 | **Auto-freeze (PHP relay)** | On cPanel, freezes active Exim messages attributed to a high-confidence PHP-relay finding. It has its own dry-run control and rate limit. See [PHP-relay CLI](cli.md#php-relay-mail-abuse-cpanel-only). |
 
+With `clean_database` on, CSM also removes confirmed malicious scripts from WordPress options and ends the sessions that suspicious addresses hold on a hijacked site:
+
+- It acts only on the account, database and table prefix in the finding. When several copies of a site match, it tries each login and leaves a copy whose site address is clean.
+- When the database refuses to end a session, an `auto_response` finding names the users who stay logged in.
+- When CSM cannot read the session list, an `auto_response` finding says that an attacker may still be logged in.
+
 ## Configuration
 
 ```yaml
@@ -584,7 +590,7 @@ A quarantine or cleaning attempt ends in one of three ways:
 | Result | When | Counts toward the failure pause |
 |--------|------|-------------------------------|
 | Done | The file was quarantined or cleaned | No |
-| Refused | The file changed or disappeared before the change. This includes a socket swapped in and a parent path replaced after the quarantine copy. For a cleaner, also: it recognizes no injection or declines an unsupported target. | No, but it uses capacity |
+| Refused | The file changed or disappeared before the change. This includes a socket swapped in and a parent path replaced after the quarantine copy. For a cleaner, also: it recognizes no injection, would leave code behind that is malicious or that it cannot judge, or declines an unsupported target. | No, but it uses capacity |
 | Failed | A read, write, backup or durability error | Yes |
 
 A failed PHP cleaner leaves the file and any pre-clean backup for manual review. It does not fall back to whole-file quarantine.
@@ -670,12 +676,15 @@ The [action log](action-log.md) records each attempt as `respond.reapply_hardeni
 
 ### WordPress files
 
-WordPress core, plugin and theme files are cleaned in place, with three exceptions:
+WordPress core, plugin and theme files are cleaned in place, with six exceptions:
 
 | Case | What CSM does |
 |------|---------------|
 | Cleaning would leave nothing of a file that sends no page output | Quarantines the whole file. A stub would lose the same content, and quarantine keeps it for a restore. |
 | Cleaning would erase the file's page output | Leaves the file untouched for review. |
+| Malicious code the cleaner cannot remove would remain | Leaves the file untouched for review and does not report it as cleaned. One sign of such code is enough. |
+| The last PHP block after a closing tag includes a file by a computed or temporary path, calls a function through a value or a callback, runs a command or writes a file | Leaves the file untouched for review. Appended code goes there, and CSM cannot tell what such code does. |
+| The file is larger than about 1 MiB after cleaning | Leaves the file untouched for review, because CSM cannot check all of it. |
 | The WordPress core release, or the wordpress.org plugin release, that the site runs does not ship the file | The file was planted. CSM quarantines it. |
 
 Page output is any text outside PHP code, including short and echo tags.

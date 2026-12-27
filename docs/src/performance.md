@@ -134,7 +134,8 @@ A successful Fix clears only the finding for that file, and the finding alerts a
 
 Disabling WP-Cron alone would stop scheduled WordPress tasks. The fix therefore installs a system cron in the account owner's own crontab, where the customer can see and edit it.
 
-- The cron is installed before the define is written, so a crontab failure leaves WordPress scheduling unchanged.
+- The cron is installed before the define is written, so a crontab command that fails or does not finish leaves WordPress scheduling unchanged.
+- If CSM cannot read the account's crontab, the fix fails and changes nothing, so the account's own jobs are kept.
 - The define is inserted before the "stop editing" marker, or before the `wp-settings.php` require.
 - Insertion points inside multiline comments or heredocs are ignored.
 - The fix refuses a `wp-config.php` with no safe insertion point rather than corrupt it.

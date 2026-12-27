@@ -21,12 +21,22 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Changed
 
 - A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
+- Demoting a WordPress user now removes the role on every site of a network, and the command fails when it changed no role.
+- PHP cleaning now leaves a file for review, instead of reporting it cleaned, when it cannot tell whether the remaining code is safe.
 
 ### Fixed
 
 - Automatic process termination no longer stops a customer's program, such as a reverse proxy, because its command line looks suspicious.
 - Automatic process termination now spares a PHP worker that has moved on to normal work.
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
+- PHP cleaning keeps a template's own closing code, and leaves a file for review when malicious code would remain instead of reporting it cleaned.
+- The WP-Cron fix no longer replaces an account's cron jobs when it cannot read them. It reports a failure and changes nothing.
+- The WP-Cron fix now reports a failure and leaves WP-Cron on when installing the cron job does not finish in time.
+- Automatic database cleanup now acts on the site named in the finding when sites share a database, including secondary sites of a WordPress network.
+- CSM no longer reports WordPress sessions on a hijacked site as revoked when the database refused, and names the users who stay logged in.
+- CSM now reports when it cannot read the login sessions of a compromised WordPress site, instead of saying nothing.
+- After a crash or a full disk cuts an action log entry short, the next action stays readable in `csm actions`.
+- `csm db-clean --revoke-user` now counts every open session of the user, not only the first.
 
 ## [4.24.0] - 2026-12-26
 

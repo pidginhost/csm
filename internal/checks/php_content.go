@@ -2563,7 +2563,7 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	}
 	for _, host := range pasteHosts {
 		if strings.Contains(contentLower, host) {
-			indicators = append(indicators, fmt.Sprintf("remote payload URL: %s", host))
+			indicators = append(indicators, indicatorPasteURL+host)
 		}
 	}
 	githubHosts := []string{"gist.githubusercontent.com", "raw.githubusercontent.com"}
@@ -2789,7 +2789,7 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	hexStringCount := countOccurrences(content, `"\x`)
 	dotConcatCount := countOccurrences(content, `" . "`)
 	if hexStringCount > 20 && dotConcatCount > 10 {
-		indicators = append(indicators, fmt.Sprintf("heavy hex-encoded strings with concatenation (%d hex, %d concat - obfuscation pattern)", hexStringCount, dotConcatCount))
+		indicators = append(indicators, fmt.Sprintf(indicatorHexStrings+" (%d hex, %d concat - obfuscation pattern)", hexStringCount, dotConcatCount))
 	}
 	// The standalone "concat>30 alone" branch was removed: WordPress
 	// themes and page builders concatenate literal CSS/HTML tokens
@@ -2935,6 +2935,17 @@ func phpAnalysisFromIndicators(indicators []string, readOK bool) phpAnalysisResu
 		readOK:     readOK,
 		indicators: indicators,
 	}
+}
+
+const (
+	indicatorPasteURL   = "remote payload URL: "
+	indicatorHexStrings = "heavy hex-encoded strings with concatenation"
+)
+
+// phpIndicatorExecutes reports whether an indicator names code that runs
+// something. An address or odd strings alone do not.
+func phpIndicatorExecutes(indicator string) bool {
+	return !strings.HasPrefix(indicator, indicatorPasteURL) && !strings.HasPrefix(indicator, indicatorHexStrings)
 }
 
 func dedupePHPIndicators(indicators []string) []string {

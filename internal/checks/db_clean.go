@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
@@ -13,6 +14,10 @@ import (
 
 // spamPostIDRe guards the ID list interpolated into DELETE statements.
 var spamPostIDRe = regexp.MustCompile(`^[0-9]+$`)
+
+// storedSessionsRe reads how many sessions a serialized session_tokens value
+// holds. The sessions themselves can run far past the part CSM reads.
+var storedSessionsRe = regexp.MustCompile(`^a:([0-9]{1,9}):\{`)
 
 // DBCleanResult describes the outcome of a database cleanup operation.
 type DBCleanResult struct {
@@ -155,8 +160,10 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 		return result
 	}
 	sessionCount := 0
-	if len(sessLines) > 0 && sessLines[0] != "" {
-		sessionCount = strings.Count(sessLines[0], `"expiration"`)
+	if len(sessLines) > 0 {
+		if m := storedSessionsRe.FindStringSubmatch(sessLines[0]); m != nil {
+			sessionCount, _ = strconv.Atoi(m[1])
+		}
 	}
 	result.Details = append(result.Details, fmt.Sprintf("Active sessions: %d", sessionCount))
 
@@ -182,25 +189,36 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 
 	// Demote to subscriber.
 	if demote {
-		// Read current capabilities to find the meta_key (varies by prefix).
 		capQuery := fmt.Sprintf(
 			"SELECT meta_key FROM %susermeta WHERE user_id=%d AND meta_key LIKE '%%capabilities'",
 			prefix, userID)
 		capLines, err := mysqlclient.PerAccountQuery(ctx, conn, capQuery)
 		if err != nil {
-			result.Message = fmt.Sprintf("Failed to read capabilities: %v", err)
+			result.Message = fmt.Sprintf("Failed to read capabilities (sessions were revoked): %v", err)
 			return result
 		}
-		if len(capLines) > 0 {
-			capKey := mysqlclient.BatchUnescape(capLines[0])
+		// Each blog of a network holds its own role. Plugins and sites that
+		// share the table store keys that only look like one.
+		roleKey := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `(?:[0-9]+_)?capabilities$`)
+		demoted := false
+		for _, line := range capLines {
+			capKey := mysqlclient.BatchUnescape(line)
+			if !roleKey.MatchString(capKey) {
+				continue
+			}
 			demoteQuery := fmt.Sprintf(
 				"UPDATE %susermeta SET meta_value='a:1:{s:10:\"subscriber\";b:1;}' WHERE user_id=%d AND meta_key=?",
 				prefix, userID)
 			if _, err := execSiteWrite(ctx, conn, demoteQuery, capKey); err != nil {
-				result.Message = fmt.Sprintf("Failed to demote user: %v", err)
+				result.Message = fmt.Sprintf("Failed to demote user in %s (sessions were revoked): %v", capKey, err)
 				return result
 			}
-			result.Details = append(result.Details, "Demoted to subscriber role")
+			demoted = true
+			result.Details = append(result.Details, fmt.Sprintf("Demoted to subscriber role (%s)", capKey))
+		}
+		if !demoted {
+			result.Message = fmt.Sprintf("User %s (ID %d) was not demoted: no role found (sessions were revoked)", login, userID)
+			return result
 		}
 	}
 
