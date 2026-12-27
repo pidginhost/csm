@@ -327,7 +327,7 @@ This line warns when three or more scans in a row could not read a site or finis
 - Look for a document root that is a broken link, a configuration file without a database login, or a database that refuses the login.
 - For `phishing`, look for a damaged archive or a file that cannot be read.
 - For `exposed_files`, look for a file the web server gives no answer for, an archive CSM cannot read, or a domain without a serving address. A large or slow account that one scan could not finish is named too, and so is an account that several scans in a row had no time for. A document root with more than 4000 files or 4000 folders within the scan depth, or whose folders take over two minutes to list, is named too, because one scan does not cover all of it. Its fixed findings still clear.
-- `/etc/userdatadomains` is named when the panel's domain map cannot be read or has a malformed row. All earlier exposed-file findings then stay listed.
+- `/etc/userdatadomains` is named when the panel's domain map cannot be read, lists no sites or has a malformed row. All earlier exposed-file findings then stay listed.
 - When the document root is a broken link, the earlier database and WordPress findings of the whole account stay listed.
 - The count starts again when the daemon restarts, and ends at the first scan that reads the path.
 
@@ -682,7 +682,7 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 
 - A preview that cannot be shown exits nonzero.
 - The command scans every account within 30 minutes. Accounts that take longer than two minutes are finished after the others.
-- The command reads the sites from the cPanel domain map. Without a readable map it checks nothing and exits nonzero.
+- The command reads the sites from the cPanel domain map. If the map is unreadable or lists no sites, the command exits nonzero.
 - A partial scan applies only findings already confirmed reachable, names the paths it did not fully check and exits nonzero. An account with more than ten such paths is named by its home.
 - A scan is partial when it timed out, when the domain map has a damaged row or no address for a site, when a site has too many files or folders or an unreadable path, or when the web server gives no answer for a suspicious file. Dead or parked domains without such a file do not matter.
 

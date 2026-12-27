@@ -25,7 +25,7 @@ var exposedVerifiableChecks = []string{
 // exposedReverifyLogicVersion is part of the daemon sweep token. Bump it when
 // unattended exposure verification semantics change so existing findings are
 // revisited once after upgrade.
-const exposedReverifyLogicVersion = 1
+const exposedReverifyLogicVersion = 2
 
 // isExposedVerifiable reports whether check belongs to the web_exposed_* family,
 // whose findings the automatic sweep may re-probe and dismiss.
@@ -75,12 +75,15 @@ func loadExposureVhostIndex() exposureVhostIndex {
 	if err != nil {
 		return index
 	}
-	vhosts, complete := parseUserdataDomainsChecked(nameWildcardSites(content))
+	vhosts, complete := exposureVhosts(string(content))
 	index.complete = complete
 	for _, vh := range vhosts {
 		host := probeHost(vh)
 		if previous, exists := index.servingIPs[vh.domain]; exists {
-			if previous != host {
+			if vh.wildcard && host == "" {
+				// The probe name may now belong to an explicit site.
+				index.servingIPs[vh.domain] = ""
+			} else if previous != host {
 				index.complete = false
 			}
 			continue
