@@ -79,6 +79,27 @@ func (hangingScanner) Scan(emailav.Part) (emailav.Verdict, error) {
 	return emailav.Verdict{}, nil
 }
 
+// An engine that answers and then fails is not an engine that is down: the
+// scan is incomplete although the other engine found nothing.
+func TestFailingEngineFollowsFailMode(t *testing.T) {
+	const id = "1aBcDe-FAIL00-XX"
+	for name, failing := range map[string]emailav.Scanner{"error": erroringScanner{}, "timeout": hangingScanner{}} {
+		for mode, want := range map[string]uint32{"open": FAN_ALLOW, "tempfail": FAN_DENY} {
+			t.Run(name+" "+mode, func(t *testing.T) {
+				dir := t.TempDir()
+				buildEximSpoolWithAttachment(t, dir, id)
+				sw, _ := extractWatcher(mode, inProcessExtractor{})
+				sw.orchestrator = emailav.NewOrchestrator([]emailav.Scanner{cleanScanner{}, failing}, 50*time.Millisecond)
+				responses := captureResponses(t)
+				sw.handleSpoolEvent(bodyEvent(t, dir, id))
+				if got := responses(); len(got) != 1 || got[0].response != want {
+					t.Fatalf("responses %+v, want %d", got, want)
+				}
+			})
+		}
+	}
+}
+
 // Malware one engine found is reported and quarantined although the other
 // engine did not finish. Without quarantine the message stays deferred.
 func TestInfectedMailIsHandledWhenOtherEngineFails(t *testing.T) {
