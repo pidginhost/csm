@@ -119,7 +119,7 @@ func redactTokens(tokens []cmdToken, depth int) bool {
 			// A bare header label can precede another option. Let that
 			// option protect its value even in the flattened display.
 			if strings.HasPrefix(text, "-") {
-				if separatedSecretFlags[strings.ToLower(text)] || separatedPairFlags[strings.ToLower(text)] || headerFlags[strings.ToLower(text)] || text == "-H" || text == "-b" {
+				if isSeparatedSecretFlag(text) || separatedPairFlags[strings.ToLower(text)] || headerFlags[strings.ToLower(text)] || text == "-H" || text == "-b" {
 					break
 				}
 			}
@@ -189,12 +189,12 @@ func redactTokens(tokens []cmdToken, depth int) bool {
 			redactNext = true
 			continue
 		}
-		if separatedSecretFlags[strings.ToLower(text)] {
+		if isSeparatedSecretFlag(text) {
 			redactNext = true
 			continue
 		}
 		if eq := strings.IndexByte(text, '='); eq > 0 && eq < len(text)-1 &&
-			separatedSecretFlags[strings.ToLower(text[:eq])] && text[eq+1:] != Token {
+			isSeparatedSecretFlag(text[:eq]) && text[eq+1:] != Token {
 			tok.text = text[:eq+1] + Token
 			changed = true
 			continue
@@ -344,12 +344,24 @@ var mysqlFamily = map[string]bool{
 	"mariadb-binlog": true, "mydumper": true, "myloader": true,
 }
 
-// separatedSecretFlags take their secret as the following argument.
+const digits = "0123456789"
+
+// separatedSecretFlags take their secret as the following argument. They are
+// listed one by one because an option such as --no-password or --ask-pass
+// takes no value, and masking what follows would hide an ordinary argument.
 var separatedSecretFlags = map[string]bool{
 	"--password": true, "--passwd": true, "--pass": true, "--pw": true, "-pw": true,
 	"--token": true, "--secret": true, "--api-key": true, "--apikey": true,
 	"--access-token": true, "--auth-token": true, "--client-secret": true,
-	"--oauth2-bearer": true, "--cookie": true,
+	"--oauth2-bearer": true, "--cookie": true, "--passphrase": true,
+	"--dbpass": true, "--db-pass": true, "--db-password": true,
+	"--ftp-password": true, "--http-password": true, "--proxy-password": true,
+	"--admin-password": true,
+}
+
+// isSeparatedSecretFlag also accepts a numbered flag such as --password2.
+func isSeparatedSecretFlag(flag string) bool {
+	return separatedSecretFlags[strings.TrimRight(strings.ToLower(flag), digits)]
 }
 
 // headerFlags take an HTTP header as the next argument or after '='. -H is
@@ -595,15 +607,17 @@ func redactPair(v string) (string, bool) {
 
 // sensitiveKey reports whether an option or variable name denotes a secret.
 func sensitiveKey(key string) bool {
-	lower := strings.ToLower(key)
+	// A number only tells several secrets of one kind apart (password2, db_pass_1).
+	lower := strings.TrimRight(strings.ToLower(key), digits+"_-.")
 	parts := strings.FieldsFunc(lower, func(r rune) bool { return r == '_' || r == '-' || r == '.' })
 	hasKey := false
 	hasKeyQualifier := false
 	for i, p := range parts {
+		p = strings.TrimRight(p, digits)
 		switch {
 		case p == "password", strings.HasSuffix(p, "password"),
 			p == "passwd", strings.HasSuffix(p, "passwd"),
-			p == "pass" && i == len(parts)-1, p == "pwd", strings.HasSuffix(p, "pwd"),
+			i == len(parts)-1 && passSuffix(p), p == "pwd", strings.HasSuffix(p, "pwd"),
 			p == "secret", strings.HasSuffix(p, "secret"),
 			p == "token", strings.HasSuffix(p, "token"),
 			p == "apikey", p == "credential", p == "credentials":
@@ -615,6 +629,23 @@ func sensitiveKey(key string) bool {
 		}
 	}
 	return hasKey && hasKeyQualifier
+}
+
+// passSuffix reports a name such as dbpass or passphrase. Ordinary words
+// ending in "pass" are not credentials.
+func passSuffix(p string) bool {
+	if strings.HasSuffix(p, "passphrase") {
+		return true
+	}
+	if !strings.HasSuffix(p, "pass") {
+		return false
+	}
+	for _, word := range []string{"bypass", "compass", "trespass", "surpass", "overpass", "underpass"} {
+		if strings.HasSuffix(p, word) {
+			return false
+		}
+	}
+	return true
 }
 
 // redactURLToken masks the password in userinfo and the values of sensitive
