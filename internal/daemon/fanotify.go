@@ -478,8 +478,8 @@ const (
 	reconcileDirCap = 1024
 
 	// reconcileWindow scopes which files reconcileDrops will rescan: only
-	// files whose mtime is within this window of the first pass. The cutoff
-	// stays fixed across retries. Sized just over
+	// files changed within this window of the first pass. The cutoff stays
+	// fixed across retries. Sized just over
 	// the minute tick so a drop near the start of a tick is still picked
 	// up by the reconcile that runs at tick end.
 	reconcileWindow = 70 * time.Second
@@ -1116,7 +1116,7 @@ func (fm *FileMonitor) handleEventAt(fd int, pid int32, mask uint64, readAt time
 	event, admit := fm.classifyEvent(path, fd)
 	if fm.admitEvent(fd, event, admit, pid, mask, readAt) && closedWrite {
 		// A dropped close-write cannot replace the placement scan: its
-		// mtime-based recovery may exclude an old inode linked into place.
+		// age-based recovery may exclude an old inode linked into place.
 		fm.noteClosedWrite(uint64(st.Dev), st.Ino, path)
 	}
 }
@@ -3504,7 +3504,7 @@ func (fm *FileMonitor) claimAlert(key string, now time.Time) bool {
 //   - reconcileSig: out-of-cycle reconcile triggered by sendEvent when
 //     sustained drops cross eagerReconcileDropThreshold within the
 //     current tick. Closes the latency gap between a drop and its
-//     reconcile read so the file's mtime is still inside reconcileWindow.
+//     reconcile read so the file's change is still inside reconcileWindow.
 func (fm *FileMonitor) overflowReporter() {
 	defer fm.wg.Done()
 	ticker := time.NewTicker(1 * time.Minute)

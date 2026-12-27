@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/obs"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/safepath"
 )
@@ -289,7 +290,8 @@ func (fm *FileMonitor) reconcileDirectory(dir string, work *reconcileDirectory, 
 			}
 			continue
 		}
-		if info.ModTime().Before(work.cutoff) {
+		// The account can set mtime to any date, but only the kernel sets ctime.
+		if platform.FileChanged(info).Before(work.cutoff) {
 			continue
 		}
 		if !fm.reconcileFile(pinned, path) {
