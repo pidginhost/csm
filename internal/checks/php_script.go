@@ -781,7 +781,7 @@ func resolveScriptPath(path string) (real string, sure bool) {
 			real = next
 			continue
 		}
-		info, err := os.Lstat(next)
+		info, err := os.Lstat(next) // #nosec G703 -- reads only where a link leads.
 		if err != nil {
 			return next, true
 		}
