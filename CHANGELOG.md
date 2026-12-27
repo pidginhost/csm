@@ -137,6 +137,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The hardening audit now reports a distribution as end of life from the day its vendor's security support ends, including Ubuntu 20.04 and Debian 11.
 - Restarting or reloading the firewall now keeps the Cloudflare allow ranges, so visitors of proxied sites are no longer limited or dropped until the next refresh.
 - When two DynDNS hostnames share an address and one of them moves, the other now keeps its access.
+- DynDNS hostnames whose lookups hang no longer keep other hostnames from being refreshed and allowed.
 - A hanging ModSecurity reload command is now stopped after 30 seconds, so the ModSec Rules page no longer hangs with it.
 - When the mail server refuses one alert recipient, the others still get the alert. CSM reports the refused address.
 - A webhook address that redirects to a login or landing page now counts as a failed delivery, so its alerts are not lost silently.

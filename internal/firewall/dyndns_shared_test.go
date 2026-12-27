@@ -5,7 +5,10 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // allowTable is the engine's view: one dyndns allow per address.
@@ -134,4 +137,43 @@ func TestDynDNSRestoreIgnoresOtherAllows(t *testing.T) {
 	if len(d.resolved) != 0 {
 		t.Fatalf("tracked = %v, want none", d.resolved)
 	}
+}
+
+// Two hanging lookups use up a round. The hosts behind them are looked up in
+// the next one, and a removed host loses its allow all the same.
+func TestDynDNSHangingHostsDoNotStarveLaterOnes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		table := allowTable{"192.0.2.9": "dyndns: removed.example"}
+		dns := answers{"c.example": {"192.0.2.3"}, "d.example": {"192.0.2.4"}}
+		d := restarted(table, dns, "hung-a.example", "hung-b.example", "c.example", "d.example")
+		// Every host has resolved before, so none can still need the saved allow.
+		for _, host := range d.hosts {
+			d.markLastSuccess(host)
+		}
+		tried := map[string]int{}
+		d.lookupFn = func(ctx context.Context, host string) ([]string, error) {
+			tried[host]++
+			if !strings.HasPrefix(host, "hung-") {
+				return dns.lookup(ctx, host)
+			}
+			select {
+			case <-time.After(dyndnsTickBudget/2 + time.Second):
+				return nil, errors.New("server misbehaving")
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		d.runTick(t.Context())
+		wantAllowed(t, table)
+		d.runTick(t.Context())
+		wantAllowed(t, table, "192.0.2.3", "192.0.2.4")
+		for range 4 {
+			d.runTick(t.Context())
+		}
+		for _, host := range d.hosts {
+			if tried[host] < 3 {
+				t.Errorf("%s was looked up %d times in 6 rounds", host, tried[host])
+			}
+		}
+	})
 }

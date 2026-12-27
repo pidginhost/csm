@@ -795,6 +795,8 @@ While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudfl
 
 When a hostname in `dyndns_hosts` or `infra_ips` moves to a new address, CSM removes the allow for the old one. An address that another listed hostname still uses stays allowed.
 
+CSM looks hostnames up every 5 minutes, for at most 60 seconds in all. If lookups hang and the time runs out, the next round continues with the hostnames that are left.
+
 After a restart, CSM also removes saved addresses that no listed hostname uses any more, including those of hostnames you took out of the configuration. It waits until every other listed hostname has resolved once, because two hostnames may share an address. A hostname that never resolves therefore keeps old addresses allowed: correct it or remove it from the list. A failed lookup never removes an address.
 
 ### How ranges are merged
