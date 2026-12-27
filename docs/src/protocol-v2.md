@@ -206,8 +206,9 @@ and the id `ed25519-b695a9348735850d`.
 A reader trusts exactly two root public keys: the primary, root A, and the
 recovery root, root B. A signature by a root carries the root's key id as
 `kid`. A reader verifies a root signature under root A when its `kid` is
-root A's id and root A is not revoked, and under root B when its `kid` is
-root B's id. A root signature with any other `kid` does not verify.
+root A's id, and under root B when its `kid` is root B's id, but never when
+that id is revoked (see Root revocation). A root signature with any other
+`kid` does not verify.
 
 ### Signing certificates
 
@@ -255,9 +256,10 @@ A root revocation is a `csm-revocation` file. Its payload:
 
 Both are required. A revocation is valid only when it opens as a
 `csm-revocation` file through a signature whose `kid` is root B's id and
-that verifies under root B, and its `root_id` is root A's id. Readers MUST
-ignore every other revocation, without error: one that names root B, one
-signed by root A, one that does not verify or one whose payload is broken.
+that verifies under root B, root B's id has no stored revocation, and its
+`root_id` is root A's id. Readers MUST ignore every other revocation,
+without error: one that names root B, one signed by root A, one that does
+not verify or one whose payload is broken.
 Revocation is one-way: root B can revoke root A, and root A can never revoke
 root B.
 
@@ -265,9 +267,14 @@ A node stores a valid revocation of root A permanently: it keeps the
 revocation file, or the key id of the root it revoked, and applies it again
 at every start. For the configured root pair it now trusts root B alone.
 A certificate or discovery document signed by both roots still opens
-through a valid root B signature. On a root change, the node checks the new
-primary's key id against its stored revocations. Revocations travel in the
+through a valid root B signature. Revocations travel in the
 `root_revocations` of a discovery document.
+
+A key id with a stored revocation is untrusted for good, as the primary and
+as the recovery root. On a root change, the node MUST check the key ids of
+both new roots against its stored revocations, so an old root A that a later
+release ships as root B stays untrusted. CSM refuses to use central data at
+all when its configured root B is revoked.
 
 Applying a revocation also changes what a node holds. The node verifies its
 held discovery document again under the new trust and drops it if it no
@@ -622,7 +629,7 @@ holds no list leaves out `since` or sends `since=0`.
 | 401 | The envelope is refused. |
 | 403 | From the gateway, as above. |
 | 405 | The method is not GET. |
-| 429 | The node pulls too often. `Retry-After` gives the seconds to wait. |
+| 429 | The node pulls too often, or too many requests from its address failed authentication. `Retry-After` gives the seconds to wait. |
 | 503 | No list is published yet, the service is behind the node (N is above its current version), or a store the check needs is down. Retry later. |
 
 `POST /v2/report` with the report body below.
@@ -636,7 +643,7 @@ holds no list leaves out `since` or sends `since=0`.
 | 405 | The method is not POST. |
 | 413 | The body is over 64 KiB. |
 | 422 | The report decodes but is invalid: `ip` is missing, not an address or not a public one; `class` is missing or unknown; `count` is missing or below 1; `first_seen` or `last_seen` is missing; or `first_seen` is after `last_seen`. A member of JSON null counts as missing, and a body of JSON null as an object with every member missing. |
-| 429 | The node sends too fast, or it has reached its daily cap of new addresses. `Retry-After` gives the seconds to wait: until the next UTC midnight for the cap. |
+| 429 | The node sends too fast, it has reached its daily cap of new addresses, or too many requests from its address failed authentication. `Retry-After` gives the seconds to wait: until the next UTC midnight for the cap. |
 | 503 | A store is down. Retry later. |
 
 ## Report body
