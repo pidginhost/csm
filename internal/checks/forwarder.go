@@ -67,7 +67,19 @@ func ReadValiases(r io.Reader, visit func(key, rawDest string) error) error {
 		if key == "" || rawDest == "" {
 			return nil
 		}
-		budget -= len(rawDest) + (strings.Count(rawDest, ",")+1)*(destOverhead+len(key))
+		// Charge the key per actual destination. Quoted commas and
+		// rejection messages can occupy much of a single item.
+		budget -= len(rawDest)
+		if !strings.Contains(rawDest, ",") {
+			budget -= destOverhead + len(key)
+		} else {
+			walkMailList(rawDest, func(item string, _ bool) bool {
+				if strings.Trim(item, eximSpace) != "" {
+					budget -= destOverhead + len(key)
+				}
+				return budget >= 0
+			})
+		}
 		if budget < 0 {
 			return errAccountFileTooLarge
 		}
