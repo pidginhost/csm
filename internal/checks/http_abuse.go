@@ -624,11 +624,10 @@ func (s *domlogStats) countInWindow(rec accessLogRecord, ip string, r scanRecord
 	if _, ok := s.uaCat[ip]; !ok {
 		s.uaCat[ip] = make(map[uaKind]int)
 	}
-	if !copied {
+	// The tails can contain different subsets of requests to the same URL.
+	// Match each agent class independently, as for error statuses above.
+	if !s.siteCopy(copyAgent+copyUse(kind), rec, ip) {
 		s.uaCat[ip][kind]++
-		if kind != uaKindBrowser {
-			s.siteCopy(copyAgent+copyUse(kind), rec, ip)
-		}
 	}
 	s.observe(uaObservationKey(kind), ip, r, direct)
 	if rec.Domain != "" && kind != uaKindBrowser && kind != uaKindClaimedBotPending {

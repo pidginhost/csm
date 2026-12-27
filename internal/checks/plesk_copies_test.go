@@ -151,3 +151,75 @@ func TestPleskCopyStateIsDropped(t *testing.T) {
 		t.Errorf("after both logs: %d sites kept, %d requests, want 0 and 1", len(stats.siteCopies), stats.httpReqs["203.0.113.45"])
 	}
 }
+
+// A proxy can answer one request itself, while the origin serves another
+// on its own port. Different methods cannot be copies.
+func TestPleskDistinctMethods(t *testing.T) {
+	stats := newDomlogStatsAt(commentFloodNow)
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPFloodThreshold = 2
+	cfg.Thresholds.HTTPScannerMinRequests = 2
+	stats.commentCopies.site = make(map[commentRequest]int)
+	rec := pleskRecord(commentSiteTLS, "/?author=1", 404, commentFloodNow)
+	stats.scan(rec, cfg, nopBotClassifier{})
+	rec.Method, rec.commentLog = "HEAD", commentProxyTLS
+	stats.scan(rec, cfg, nopBotClassifier{})
+	rec.commentLog = commentCentral
+	rec.Domain = ""
+	stats.scan(rec, cfg, nopBotClassifier{})
+	rec.Method = "POST"
+	stats.scan(rec, cfg, nopBotClassifier{})
+	for name, got := range map[string]int{
+		"requests": stats.httpReqs[rec.RemoteIP],
+		"scanner":  stats.scannerReqs[rec.RemoteIP],
+		"errors":   stats.scannerErr[rec.RemoteIP],
+		"lookups":  stats.userEnum[rec.RemoteIP],
+	} {
+		want := 4
+		if name == "lookups" {
+			want = 3 // only HEAD has a central copy
+		}
+		if got != want {
+			t.Errorf("%s = %d, want %d", name, got, want)
+		}
+	}
+}
+
+// A scanner request visible in just one tail must still count, regardless
+// of how many browser requests reached the same URL in the other tail.
+func TestPleskCountsAgentsIndependently(t *testing.T) {
+	for _, kinds := range [][]commentLogKind{{commentSiteTLS, commentProxyTLS}, {commentProxyTLS, commentSiteTLS}} {
+		stats := newDomlogStatsAt(commentFloodNow)
+		cfg := &config.Config{}
+		for _, kind := range kinds {
+			rec := pleskRecord(kind, "/", 200, commentFloodNow)
+			if kind == commentProxyTLS {
+				rec.UserAgent = "sqlmap/1.7"
+			}
+			stats.scan(rec, cfg, nopBotClassifier{})
+		}
+		if got := stats.emit(cfg); len(got) != 1 || got[0].Check != "http_ua_spoof" {
+			t.Errorf("order %v: want scanner alert, got %+v", kinds, got)
+		}
+	}
+}
+
+// A proxy may log a disconnect while the origin records an archive
+// redirect. Either order must preserve the repeated archive probes.
+func TestPleskArchiveProbeCopies(t *testing.T) {
+	for _, kinds := range [][]commentLogKind{{commentSiteTLS, commentProxyTLS}, {commentProxyTLS, commentSiteTLS}} {
+		stats := newDomlogStatsAt(commentFloodNow)
+		for _, kind := range kinds {
+			status := 301
+			if kind == commentProxyTLS {
+				status = 499
+			}
+			for range 5 {
+				stats.scan(pleskRecord(kind, "/blog/?author=1", status, commentFloodNow), &config.Config{}, nopBotClassifier{})
+			}
+		}
+		if got := stats.userEnum["203.0.113.45"]; got != 5 {
+			t.Errorf("order %v: got %d archive probes, want 5", kinds, got)
+		}
+	}
+}

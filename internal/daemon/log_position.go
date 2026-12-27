@@ -46,15 +46,8 @@ var bootIDPath = "/proc/sys/kernel/random/boot_id"
 // line counts twice.
 type logPosition struct {
 	Source string `json:"source"`
-	// Ino, Offset and the hash of the TailLen bytes before Offset name a
-	// place in a file. The hash keeps log text, which can hold session
-	// tokens, out of the state directory.
-	Dev     uint64 `json:"dev,omitempty"`
-	Head    string `json:"head,omitempty"`
-	Ino     uint64 `json:"ino,omitempty"`
-	Offset  int64  `json:"offset,omitempty"`
-	TailLen int    `json:"tail_len,omitempty"`
-	Tail    string `json:"tail,omitempty"`
+	filePosition
+	Previous *rotatedPosition `json:"previous,omitempty"`
 	// Cursor names a journal entry instead of a place in a file.
 	Cursor string `json:"cursor,omitempty"`
 	// At is the time lines had been read up to.
@@ -64,6 +57,24 @@ type logPosition struct {
 	// stopped reading when it did.
 	Boot  string `json:"boot,omitempty"`
 	Clean bool   `json:"clean,omitempty"`
+}
+
+type filePosition struct {
+	// Ino, Offset and the hash of the TailLen bytes before Offset name a
+	// place in a file. The hash keeps log text, which can hold session
+	// tokens, out of the state directory.
+	Dev     uint64 `json:"dev,omitempty"`
+	Head    string `json:"head,omitempty"`
+	Ino     uint64 `json:"ino,omitempty"`
+	Offset  int64  `json:"offset,omitempty"`
+	TailLen int    `json:"tail_len,omitempty"`
+	Tail    string `json:"tail,omitempty"`
+}
+
+// Both offsets belong in the same write while two writers are active.
+type rotatedPosition struct {
+	filePosition
+	Until time.Time `json:"until"`
 }
 
 // maybeHandledUntil is the time up to which lines after the position may have
@@ -78,7 +89,7 @@ func (p logPosition) maybeHandledUntil(boot string) time.Time {
 // matches reports whether f holds the log the position was saved in, with the
 // position still in it. A copy made by copytruncate has another inode, so
 // enough matching content is proof too.
-func (p logPosition) matches(f *os.File, info os.FileInfo) bool {
+func (p filePosition) matches(f *os.File, info os.FileInfo) bool {
 	sameFile := p.sameFile(info)
 	if p.Offset == 0 {
 		return sameFile
@@ -96,7 +107,7 @@ func (p logPosition) matches(f *os.File, info os.FileInfo) bool {
 	return tailHash(tail) == p.Tail
 }
 
-func (p logPosition) sameFile(info os.FileInfo) bool {
+func (p filePosition) sameFile(info os.FileInfo) bool {
 	id := fileID(info)
 	return id.known && id.ino == p.Ino && (p.Dev == 0 || p.Dev == id.dev)
 }
@@ -222,13 +233,18 @@ func (pf *logPositionFile) read(source string) (logPosition, error) {
 	if err := json.Unmarshal(body, &p); err != nil {
 		return p, err
 	}
-	if p.Source != source || p.At.IsZero() || p.Offset < 0 ||
-		(p.Cursor == "" && (p.Ino == 0 || p.TailLen < 0 || p.TailLen > logWatcherOffsetMarkerBytes || int64(p.TailLen) > p.Offset ||
-			(p.Offset > 0 && (p.TailLen == 0 || len(p.Tail) != 32)))) ||
-		(p.Cursor != "" && (p.Offset != 0 || p.Ino != 0)) {
+	if p.Source != source || p.At.IsZero() ||
+		(p.Cursor == "" && !p.filePosition.valid()) ||
+		(p.Cursor != "" && (p.Offset != 0 || p.Ino != 0 || p.Previous != nil)) ||
+		(p.Previous != nil && (!p.Previous.valid() || p.Previous.Until.IsZero())) {
 		return p, errors.New("does not describe this log")
 	}
 	return p, nil
+}
+
+func (p filePosition) valid() bool {
+	return p.Ino != 0 && p.TailLen >= 0 && p.TailLen <= logWatcherOffsetMarkerBytes && int64(p.TailLen) <= p.Offset &&
+		(p.Offset == 0 || p.TailLen > 0 && len(p.Tail) == 32)
 }
 
 func positionSum(body []byte) string { return fmt.Sprintf("%08x", crc32.ChecksumIEEE(body)) }
@@ -318,15 +334,20 @@ func (p *logPositionFile) saveFile(ino uint64, offset int64, read string, at tim
 }
 
 func (p *logPositionFile) saveOffset(id logFileID, offset int64, read, head string, at time.Time) {
+	p.save(logPosition{filePosition: markFile(id, offset, read, head), At: at})
+}
+
+func markFile(id logFileID, offset int64, read, head string) filePosition {
 	tail := []byte(read[max(0, len(read)-logWatcherOffsetMarkerBytes):])
-	p.save(logPosition{Dev: id.dev, Ino: id.ino, Head: head, Offset: offset, TailLen: len(tail), Tail: tailHash(tail), At: at})
+	return filePosition{Dev: id.dev, Ino: id.ino, Head: head, Offset: offset, TailLen: len(tail), Tail: tailHash(tail)}
 }
 
 // atFile reports whether the last saved position is this one.
-func (p *logPositionFile) atFile(id logFileID, offset int64, marker []byte) bool {
+func (p *logPositionFile) atFile(id logFileID, offset int64, marker []byte, paired bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !p.last.At.IsZero() && p.last.Cursor == "" && p.last.Dev == id.dev && p.last.Ino == id.ino && p.last.Offset == offset &&
+	return !p.last.At.IsZero() && p.last.Cursor == "" && (p.last.Previous != nil) == paired &&
+		p.last.Dev == id.dev && p.last.Ino == id.ino && p.last.Offset == offset &&
 		p.last.TailLen <= len(marker) && p.last.Tail == tailHash(marker[len(marker)-p.last.TailLen:])
 }
 

@@ -319,7 +319,7 @@ Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections a
 
 An SPF or DMARC rejection names the domain in the message's envelope sender. CSM reads it from the failure line, or from the message's arrival line when `log_selector` lacks `sender_on_delivery`. Without either, it raises no finding.
 
-After rotation renames a log, CSM reads the new file and keeps reading the renamed one for a minute. Servers write to the renamed file until they reload. The mail log readers and the web peer log follow their own rules.
+After rotation renames a log, CSM reads the new file and keeps reading the renamed one for a minute. Servers write to the renamed file until they reload. If CSM restarts during that minute, it resumes both files at their saved positions. The mail log readers and the web peer log follow their own rules.
 
 ### Lines written while CSM is down
 
@@ -1191,7 +1191,7 @@ The covered endpoints are a tight set, to avoid false positives on shared hostin
 - phpMyAdmin: `/phpmyadmin/index.php`, `/pma/index.php`, `/phpMyAdmin/index.php`
 - Joomla: `/administrator/index.php`
 
-A request for the directory itself, such as `/administrator/`, runs the same script and counts too.
+A request for the directory itself, such as `/administrator/`, runs the same script and counts too. A panel URL in a query parameter or a different filename such as `index.php.bak` does not count.
 
 When an IP reaches the POST-rate threshold, `admin_panel_bruteforce` fires and the attacker IP is auto-blocked.
 
@@ -1468,15 +1468,15 @@ A real-time inotify tailer would need to hold per-IP state across log rotations 
 | `wp_comment_flood` | One source IP repeatedly posts to the WordPress comment or review handler on one or more sites. Only recent posts after the last challenge pass count |
 | `http_distributed_flood` | Many distinct already-abusive source IPs hit one vhost in a single scan window |
 
-On a Plesk site the HTTPS proxy and the origin each log the same request. Every count in this scan uses the higher of the two for each client and request target. The proxy records when the response ends, while the origin records when the request arrives.
+On a Plesk site the HTTPS proxy and the origin each log the same request. The scan uses the higher count for each client, HTTP method and request target. It compares error counts and each User-Agent category separately. The proxy records when the response ends, while the origin records when the request arrives.
 
-For comment posts, WordPress logins, XML-RPC and user enumeration, the central log also matches site records by client, time, request target and response status. An origin record can match even when CSM reads the proxy log first. Each counted request can match one central record. Repeated requests in one log still count separately.
+For comment posts, WordPress logins, XML-RPC and user enumeration, the central log also matches site records by client, time, HTTP method, request target and response status. An origin record can match even when CSM reads the proxy log first. Each counted request can match one central record. Repeated requests in one log still count separately.
 
 The alert names a single site only when every counted post can be attributed to it. Either site log can show that a post was recent enough to count toward a distributed flood.
 
 Each scan reads only the latest lines of each site log. On a very busy site, posts from early in the window may not count.
 
-The same scan counts WordPress login, XML-RPC and user enumeration requests in those lines, older ones included. Enumeration requests are the REST user list, in its `/wp-json/` or `rest_route` form, and an `author` number in the query. When `author` is not the first parameter, it counts on the front page, or elsewhere when the answer is a 301 or 404. Shop filters and REST post lists by author therefore do not count. Repeated requests for one user of a site count once, because the block editor makes them. A request that names more than one user counts every time. The author filter of the WordPress post and media lists in `wp-admin` does not count. It raises no alert for an address whose newest such request is already too old for an automatic response.
+The same scan counts WordPress login, XML-RPC and user enumeration requests in those lines, older ones included. Enumeration requests are the REST user list, in its `/wp-json/` or `rest_route` form, and an `author` number in the query. When `author` is not the first parameter, it counts on the front page, or elsewhere when the answer is a 301 or 404. Shop filters and REST post lists by author therefore do not count. Repeated REST requests for one user of a site count once, because the block editor makes them. A request that names more than one user counts every time. A directory index request with only an author number also counts every time, including on sites installed in a subdirectory. The author filter of the WordPress post and media lists in `wp-admin` does not count. It raises no alert for an address whose newest such request is already too old for an automatic response.
 
 The scan and the realtime log watcher recognise the script a request runs by its path as the web server reads it: percent-decoded once, with repeated slashes and dot segments removed. A WordPress script named only in the query does not count.
 

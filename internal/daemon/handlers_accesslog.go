@@ -175,7 +175,7 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 	paths := checks.RequestPaths(path)
 	isWPLogin := checks.PathsNameScript(paths, "wp-login.php")
 	isXMLRPC := checks.PathsNameScript(paths, "xmlrpc.php")
-	isAdminPanel := isAdminPanelRequest(path, paths)
+	isAdminPanel := isAdminPanelRequest(paths)
 	xmlrpcThreshold := effectiveAccessLogXMLRPCThreshold(cfg)
 	if isXMLRPC && xmlrpcThreshold <= 0 {
 		isXMLRPC = false
@@ -552,16 +552,13 @@ func isAccessLogSpace(b byte) bool {
 // (Basic auth vs. POST forms).
 var adminPanelDirs = []string{"/phpmyadmin/", "/pma/", "/phpMyAdmin/", "/administrator/"}
 
-// isAdminPanelRequest reports a request for the index.php of an admin panel
-// directory, by name or by the directory itself. paths are the readings of
-// target's path; index.php also counts anywhere in target.
-func isAdminPanelRequest(target string, paths []string) bool {
+// The index can have trailing path info. A longer filename or a redirect
+// parameter containing the script name does not run it.
+func isAdminPanelRequest(paths []string) bool {
 	for _, dir := range adminPanelDirs {
-		if strings.Contains(target, dir+"index.php") {
-			return true
-		}
+		index := dir + "index.php"
 		for _, p := range paths {
-			if strings.HasSuffix(p, dir) || strings.Contains(p, dir+"index.php") {
+			if strings.HasSuffix(p, dir) || strings.HasSuffix(p, index) || strings.Contains(p, index+"/") {
 				return true
 			}
 		}

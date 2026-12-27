@@ -223,3 +223,76 @@ func TestStoppedWatcherReadsTheRenamedLogLast(t *testing.T) {
 		t.Error("the renamed log is still open")
 	}
 }
+
+func TestRotatedLogRestartWithTwoActiveWriters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newLogHost(t)
+		h.write("log", "before")
+		h.watch(false, func() {
+			h.must(os.Rename(h.path("log"), h.path("log.1")))
+			h.write("log", "new")
+			time.Sleep(2 * logWatcherPollInterval)
+			synctest.Wait()
+			h.write("log.1", "last old")
+		}, "log")
+		h.want("first", "new", "last old")
+		old, cur := stamped(time.Now(), "while down"), stamped(time.Now(), "current")
+		h.write("log.1", old)
+		h.write("log", cur)
+		h.watch(false, func() {
+			if got := h.takeTexts(); !slices.Equal(got, []string{old, cur}) {
+				t.Errorf("backlog = %q, want %q followed by %q", got, old, cur)
+			}
+			h.write("log.1", "late")
+		}, "log")
+		h.want("live", "late")
+		h.watch(false, nil, "log")
+		h.want("restart")
+	})
+}
+
+func TestRotatedLogRestartKeepsOriginalDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newLogHost(t)
+		h.write("log", "before")
+		h.watch(false, func() {
+			h.must(os.Rename(h.path("log"), h.path("log.1")))
+			h.write("log", "new")
+		}, "log")
+		h.want("first", "new")
+		time.Sleep(rotatedLogGrace / 2)
+		h.watch(false, func() {
+			h.write("log.1", "in time")
+			time.Sleep(rotatedLogGrace/2 + 2*logWatcherPollInterval)
+			synctest.Wait()
+			h.write("log.1", "too late")
+		}, "log")
+		h.want("live", "in time")
+		h.watch(false, nil, "log")
+		h.want("restart")
+	})
+}
+
+// When the old file takes its name back on the final poll, its offset
+// still names the next unread byte.
+func TestRotatedLogReturnsOnLastPoll(t *testing.T) {
+	h := newLogHost(t)
+	h.write("log", "before")
+	w, err := newObservedLogWatcher(h.spec("log"), &config.Config{}, make(chan alert.Finding, 16))
+	h.must(err)
+	positions := openLogPositions(h.state)
+	defer positions.close()
+	defer w.Stop()
+	w.pos = positions.source(w.path)
+	w.savePosition()
+	h.must(os.Rename(h.path("log"), h.path("log.1")))
+	h.write("log", "new")
+	w.readNewLines()
+	h.want("switch", "new")
+	h.must(os.Rename(h.path("log"), h.path("log.2")))
+	h.must(os.Rename(h.path("log.1"), h.path("log")))
+	h.write("log", "last")
+	w.previous.until = time.Now()
+	w.readNewLines()
+	h.want("back", "last")
+}

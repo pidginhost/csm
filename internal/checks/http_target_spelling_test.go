@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -192,6 +193,66 @@ func TestDomlogAuthorFiltersAreNotEnumeration(t *testing.T) {
 		}
 		if n != tc.want {
 			t.Errorf("%s (%d): %d findings, want %d", tc.uri, tc.status, n, tc.want)
+		}
+	}
+}
+
+func TestDomlogAbsoluteTargetPath(t *testing.T) {
+	for _, target := range []string{"https://example.org/?x&author=2", "http://example.org?x&author=2", "HTTP://example.org/index.php?x&author=2"} {
+		if id, ok := wpUserLookup(RequestPaths(target), accessLogRecord{URI: target, Status: 200}); !ok || id != "2" {
+			t.Errorf("%q lookup = %q, %v, want user 2", target, id, ok)
+		}
+	}
+	if PathsNameScript(RequestPaths("https://wp-login.php.example.org/submit"), "wp-login.php.example.org") {
+		t.Error("treated an authority as a script")
+	}
+}
+
+// A WordPress install can live below the site root. Repeating a direct
+// archive probe there counts just as it does at the root.
+func TestDomlogSubdirectoryArchiveProbes(t *testing.T) {
+	for _, path := range []string{"/blog/?author=1", "/blog/index.php?author=1"} {
+		var lines []string
+		for i := range 5 {
+			lines = append(lines, domlogTestLine("203.0.113.61", i, "GET", path, 301, "Mozilla/5.0"))
+		}
+		_, got := scanDomlogFile(t, &config.Config{}, nopBotClassifier{}, lines)
+		if len(got) != 1 || got[0].Check != "wp_user_enumeration" {
+			t.Errorf("%s: want one enumeration alert, got %+v", path, got)
+		}
+	}
+}
+
+func TestRequestPathsQueryDoesNotSupplyAPath(t *testing.T) {
+	if got, want := RequestPaths("?page=1"), RequestPaths(""); !slices.Equal(got, want) {
+		t.Errorf("query changed path from %q to %q", want, got)
+	}
+	// The invalid authority must not consume the encoded script in an
+	// incomplete log line. This is also a FuzzRequestComponents invariant.
+	if !PathsNameScript(RequestPaths("http://wp%2dlogin.ph%70/"), "wp-login.php") {
+		t.Error("lost the encoded script in an incomplete target")
+	}
+}
+
+func TestDomlogRepeatedArchiveAndAuthorFilter(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{
+		{"/blog/?author=1", 1},
+		{"/blog/index.php?author=1", 1},
+		{"/books/?author=5&sort=price", 0},
+		{"/wp-json/wp/v2/posts?author=5", 0},
+		{"/search.php?author=bob7", 0},
+		{"/wp-json/wp/v2/posts?author=5&per_page=3", 0},
+	} {
+		var lines []string
+		for i := range 5 {
+			lines = append(lines, domlogTestLine("203.0.113.61", i, "GET", tc.target, 200, "Mozilla/5.0"))
+		}
+		_, got := scanDomlogFile(t, &config.Config{}, nopBotClassifier{}, lines)
+		if len(got) != tc.want || tc.want == 1 && got[0].Check != "wp_user_enumeration" {
+			t.Errorf("%s: want %d enumeration alerts, got %+v", tc.target, tc.want, got)
 		}
 	}
 }
