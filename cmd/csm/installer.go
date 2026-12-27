@@ -1454,6 +1454,14 @@ function csm_inspect_tokens($tokens, $count, &$facts) {
             }
         }
         if ($id === T_STRING_VARNAME && csm_is_request('$' . $text)) $facts['request'] = true;
+        // Before PHP 8 a leading backslash is a separate token. Keep the
+        // wrapper together so nested calls have the same boundaries.
+        $n = count($code);
+        if ($id === T_STRING && $n && $code[$n - 1][0] === T_NS_SEPARATOR && isset($pass[strtolower($text)]) &&
+            ($n === 1 || ($code[$n - 2][0] !== T_STRING && $code[$n - 2][0] !== T_NAMESPACE))) {
+            array_pop($code);
+            $text = '\\' . $text;
+        }
         $code[] = array($id, $text);
     }
     // The rules look at most two tokens past the one they judge.
@@ -1570,17 +1578,7 @@ function csm_element_end($code, $i) {
  * from inside parentheses.
  */
 function csm_is_called($code, $i, $end) {
-    $pass = csm_pass();
-    for ($start = $i - 1; $start >= 0 && isset($code[$end]); $start--) {
-        if ($code[$start][1] === '@') continue;
-        if ($code[$start][1] !== '(' || $code[$end][1] !== ')') break;
-        // The parentheses of a condition or a call do not hold a function name,
-        // unless the call returns the name it was given.
-        if ($start > 0 && isset($pass[strtolower(ltrim($code[$start - 1][1], '\\'))])) {
-            $start--;
-        } elseif ($start > 0 && in_array($code[$start - 1][0], array(T_IF, T_ELSEIF, T_WHILE, T_SWITCH, T_FOREACH, T_STRING, T_ISSET, T_EMPTY, T_VARIABLE, T_ARRAY, T_FUNCTION, T_USE, T_LIST), true)) return false;
-        $end++;
-    }
+    $end = csm_value_end($code, $i, $end, csm_pass(), true);
     return isset($code[$end]) && $code[$end][1] === '(';
 }
 
@@ -1591,11 +1589,13 @@ function csm_pass() {
 }
 
 /** Find argument $n (zero based), or the closing parenthesis if $n is omitted. */
-function csm_argument($code, $j, $n = null) {
+function csm_argument($code, $j, $n = null, $default = false) {
     for ($depth = 0; $n !== 0 && isset($code[$j + 3]); $j++) {
         $text = $code[$j][1];
         if ($text === '(' || $text === '[' || $text === '{') $depth++;
         if (($text === ')' || $text === ']' || $text === '}') && --$depth < 0) return $j;
+        // A full ternary uses the default as a condition, not as the name.
+        if ($default && !$depth && ($text === ',' || ($text === '?' && $code[$j + 1][1] !== ':'))) return $j;
         if ($text === ',' && $depth === 0 && $n !== null) $n--;
     }
     return $j;
@@ -1603,11 +1603,19 @@ function csm_argument($code, $j, $n = null) {
 
 // A test on a grouped or trimmed value still uses it as a condition.
 // Skip the other arguments of a wrapper, such as a trim mask.
-function csm_value_end($code, $i, $end, $pass) {
+function csm_value_end($code, $i, $end, $pass, $calling = false) {
     for ($j = $i - 1; $j >= 0 && isset($code[$end + 3]); $j--) {
         if ($code[$j][1] === '@') continue;
         if ($code[$j][1] !== '(') break;
-        if ($j > 0 && isset($pass[strtolower(ltrim($code[$j - 1][1], '\\'))])) {
+        $wrapper = $j > 0 && isset($pass[strtolower(ltrim($code[$j - 1][1], '\\'))]) && csm_global_call($code, $j - 1, true);
+        if (!$wrapper && $calling && $j > 0) {
+            // A condition or lookup can select an unrelated callable.
+            $before = $code[$j - 1];
+            if (strpos($before[1], '\\') !== false || in_array($before[0], array(T_IF, T_ELSEIF, T_WHILE, T_SWITCH, T_FOREACH,
+                T_STRING, T_ISSET, T_EMPTY, T_VARIABLE, T_ARRAY, T_FUNCTION, T_USE, T_LIST), true)) break;
+        }
+        if ($code[$end][1] === '??') $end = csm_argument($code, $end + 1, null, true);
+        if ($wrapper) {
             $j--;
             if ($code[$end][1] === ',') $end = csm_argument($code, $end + 1);
         }
@@ -1731,6 +1739,7 @@ function csm_targets($code, $i, $end) {
     $after = $code[$end][1];
     if (!in_array($after, array(';', ':', '??', ')', ',', ']'), true) && $code[$end][0] !== T_LOGICAL_OR && !($after === '?' && $code[$end + 1][1] === ':')) return $found;
     $list = false;
+    $later = false;
     // Walk back over the condition of a default to the assignment.
     for ($j = $i - 1, $depth = 0; $j > 0; $j--) {
         $text = $code[$j][1];
@@ -1740,12 +1749,19 @@ function csm_targets($code, $i, $end) {
             $before = $code[$j - 1];
             if ($text === '[' ? $before[1] === '=' : $before[0] === T_ARRAY) {
                 $list = true;
-            } elseif ($text === '[' || !(isset($pass[strtolower(ltrim($before[1], '\\'))]) || in_array($before[1], array('=', '(', '@', '?', ':', '??', '??='), true))) {
+            } elseif ($text === '(' && isset($pass[strtolower(ltrim($before[1], '\\'))])) {
+                // Only the first argument supplies the text, never a trim mask.
+                if ($later || !csm_global_call($code, $j - 1, true)) return $found;
+            } elseif ($text === '[' || !in_array($before[1], array('=', '(', '@', '?', ':', '??', '??='), true)) {
                 return $found;
             }
+            $later = false;
         }
         if ($text === ';' || $text === '{' || $text === '}') return $found;
-        if ($text === ',' && $depth === 0 && ($after !== ',' && $after !== ')' && $after !== ']')) return $found;
+        if ($text === ',' && $depth === 0) {
+            if ($after !== ',' && $after !== ')' && $after !== ']') return $found;
+            $later = true;
+        }
         if (($text === '=' || $text === '??=') && $depth === 0) {
             if (!$list) return $code[$j - 1][0] === T_VARIABLE ? array($code[$j - 1][1]) : $found;
             if ($code[$j - 1][1] !== ')' && $code[$j - 1][1] !== ']') return $found;

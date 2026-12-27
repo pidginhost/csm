@@ -45,7 +45,7 @@ func (m *netProcTable) Stat(name string) (os.FileInfo, error) {
 }
 
 func (m *netProcTable) Readlink(name string) (string, error) {
-	if strings.HasSuffix(name, "/ns/net") {
+	if strings.HasSuffix(name, "/ns/net") && name != "/proc/self/ns/net" {
 		return "net:[1]", nil
 	}
 	return m.webProcTable.Readlink(name)
@@ -65,6 +65,7 @@ const (
    4: 0A0200C0:0823 057100CB:D431 01 00000000:00000000 00:00000000 00000000  1001        0 9004 1 0
    5: 00000000:15B3 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 9101 1 0
    6: 0A0200C0:15B3 057100CB:D432 01 00000000:00000000 00:00000000 00000000  1001        0 9005 1 0
+   7: 0A0200C0:0824 057100CB:D434 01 00000000:00000000 00:00000000 00000000  1001        0 9009 1 0
 `
 )
 
@@ -74,6 +75,8 @@ const remoteShellTCP6 = `  sl  local_address                         remote_addr
    0: B80D012000000000000000000A000000:0823 B80D0120000000000000000014000000:115C 01 00000000:00000000 00:00000000 00000000  1001        0 9007 1 0
    1: 00000000000000000000000000000000:0824 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 9102 1 0
    2: 0000000000000000FFFF00000A0200C0:0824 0000000000000000FFFF0000057100CB:D433 01 00000000:00000000 00:00000000 00000000  1001        0 9008 1 0
+   3: 0000000000000000FFFF000000000000:0825 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 9103 1 0
+   4: B80D012000000000000000000A000000:0825 B80D0120000000000000000014000000:115C 01 00000000:00000000 00:00000000 00000000  1001        0 9010 1 0
 `
 
 // A UDP socket may use the number of a TCP port root listens on.
@@ -206,6 +209,7 @@ func TestRemoteShellIsCriticalAndStopped(t *testing.T) {
 		{name: "terminal with input and errors on the connection", exe: bashPath, argv: []string{""}, tty: 34817, fds: []string{remote, "/dev/pts/1", remote}},
 		{name: "busybox", exe: "/usr/bin/busybox", argv: []string{"busybox", "sh", "-i"}, fds: []string{remote, remote}},
 		{name: "ipv6 beside a root ipv4 listener", exe: bashPath, argv: []string{"bash", "-i"}, fds: []string{socketFD(9007), socketFD(9007)}, peer: "[2001:db8::14]:"},
+		{name: "ipv6 beside a mapped wildcard", exe: bashPath, argv: []string{"bash", "-i"}, fds: []string{socketFD(9010), socketFD(9010)}, peer: "[2001:db8::14]:4444"},
 		{name: "own listener", exe: bashPath, argv: []string{"bash"}, fds: []string{socketFD(9005), socketFD(9005)}},
 		{name: "web server account", exe: bashPath, argv: []string{"bash", "-i"}, fds: []string{remote, remote}, uid: "48"},
 	} {
@@ -260,6 +264,7 @@ func TestCommandLineAloneNeverStopsAProcess(t *testing.T) {
 			sibling: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/bin/ssh"}, sfds: []string{"/dev/pts/1", "/dev/pts/1", "/dev/pts/1", remote}}, true},
 		{remoteShellCase{name: "loopback peer", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{socketFD(9003), socketFD(9003)}}, true},
 		{remoteShellCase{name: "ipv4 client of a root ipv6 service", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{socketFD(9008), socketFD(9008)}}, true},
+		{remoteShellCase{name: "root service converted its client to ipv4", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{socketFD(9009), socketFD(9009)}}, true},
 		{remoteShellCase{name: "service run by root", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{socketFD(9004), socketFD(9004)}}, true},
 		{remoteShellCase{name: "script reading a connection", exe: "/home/alice/bin/bash", argv: []string{"bash", "handler.sh"}, fds: []string{remote, remote}}, false},
 		{remoteShellCase{name: "empty command line", exe: bashPath, fds: []string{remote, remote}}, false},
@@ -328,6 +333,20 @@ func TestRemoteShellRechecksTerminalOutput(t *testing.T) {
 	tc.install(t)
 	if got := autoKilled(t, findings); len(got) != 0 {
 		t.Fatalf("signaled %v after output returned to the terminal", got)
+	}
+}
+
+func TestRemoteShellRechecksConvertedClient(t *testing.T) {
+	tc := remoteShellCase{exe: bashPath, argv: []string{"bash"}, fds: []string{socketFD(9001), socketFD(9001)}}
+	tc.install(t)
+	findings := suspiciousProcessFindings(t)
+	if len(findings) != 1 || findings[0].Severity != alert.Critical {
+		t.Fatalf("findings = %+v", findings)
+	}
+	tc.fds = []string{socketFD(9009), socketFD(9009)}
+	tc.install(t)
+	if got := autoKilled(t, findings); len(got) != 0 {
+		t.Fatalf("signaled %v after the shell switched to a root service", got)
 	}
 }
 
@@ -527,8 +546,25 @@ func TestSuspiciousCmdlineNamesTheMatch(t *testing.T) {
 
 func TestConnectedPeersIgnoresMalformedRows(t *testing.T) {
 	rows := []string{"", "sl local", "0: zz:1 057100CB:115C 01 0 0 0 1001 0 9 1", "1: 0A0200C0:C001 057100CB 01 0 0 0 1001 0 9 1"}
-	if got := connectedPeers(rows); len(got) != 0 {
+	if got := connectedPeers(rows, nil); len(got) != 0 {
 		t.Fatalf("peers = %v", got)
+	}
+}
+
+func TestRemoteShellIPv4BesideIPv6OnlyListener(t *testing.T) {
+	rows := strings.Split(remoteShellTCP+remoteShellTCP6, "\n")
+	for _, tc := range []struct {
+		inode string
+		want  string
+	}{
+		{"9102", "203.0.113.5:54324"},
+		{"9103", ""},
+		{"", ""},
+	} {
+		peers := connectedPeers(rows, func(inode string) bool { return inode == tc.inode })
+		if got := peers["9009"]; got != tc.want {
+			t.Errorf("IPv6-only inode %q, peer = %q, want %q", tc.inode, got, tc.want)
+		}
 	}
 }
 
