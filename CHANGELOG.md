@@ -13,7 +13,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
 - Website accounts can no longer get addresses blocked, or hide attacks from CSM, by writing their own access logs.
-- A root or account password change is now reported even when your own systems change another account at the same time.
+- A root or account password change is now reported even when your own systems also changed another account.
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - CSM refuses YARA Forge updates that refer to other files.

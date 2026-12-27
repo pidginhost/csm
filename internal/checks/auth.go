@@ -25,7 +25,8 @@ func CheckShadowChanges(ctx context.Context, cfg *config.Config, store *state.St
 	return findings
 }
 
-func judgeShadow(_ context.Context, cfg *config.Config, store *state.Store, _ string) (fileJudgement, error) {
+func judgeShadow(ctx context.Context, cfg *config.Config, store *state.Store, _ string) (fileJudgement, error) {
+	look := newShadowLook(ctx)
 	info, err := osFS.Stat(shadowPath)
 	if err != nil {
 		return fileJudgement{}, err
@@ -39,6 +40,7 @@ func judgeShadow(_ context.Context, cfg *config.Config, store *state.Store, _ st
 	mtimeKey := "_shadow_mtime"
 	hashKey := "_shadow_hash"
 	eventsKey := "_shadow_events"
+	lookKey := "_shadow_look"
 
 	// Load current shadow entries (user:hash pairs, no sensitive data stored)
 	currentEntries := parseShadowUsers(data)
@@ -62,6 +64,8 @@ func judgeShadow(_ context.Context, cfg *config.Config, store *state.Store, _ st
 			}
 			eventsData, _ := json.Marshal(spent)
 			store.SetRaw(eventsKey, string(eventsData))
+			lookData, _ := json.Marshal(look)
+			store.SetRaw(lookKey, string(lookData))
 		},
 	}
 
@@ -91,11 +95,15 @@ func judgeShadow(_ context.Context, cfg *config.Config, store *state.Store, _ st
 	// Suppress alerts for password changes made by infra IPs
 	// (admin-initiated password resets via WHM/xml-api), but only
 	// when the explaining log event is newer than the shadow file's
-	// last-seen mtime. A stale infra event from a prior change must
-	// not mask a fresh, unexplained /etc/shadow edit.
+	// last-seen mtime and was not judged with an earlier change. A stale
+	// infra event must not mask a fresh, unexplained /etc/shadow edit.
 	events, allInfra := infraShadowEvents(cfg, lastMtime)
+	var last shadowLook
+	if raw, ok := store.GetRaw(lookKey); ok {
+		_ = json.Unmarshal([]byte(raw), &last)
+	}
 	var unexplained []string
-	unexplained, spent = explainShadowChanges(changed, events, spent)
+	unexplained, spent = explainShadowChanges(changed, events, spent, last)
 	if allInfra {
 		if len(unexplained) == 0 {
 			return j, nil
@@ -768,11 +776,48 @@ var shadowMutatingWHMEndpoints = []string{
 // account needs its own line, and other API calls share the log.
 const shadowLogTail = 5000
 
+const whmAPILogPath = "/usr/local/cpanel/logs/api_tokens_log"
+
+// shadowLogDelay is how long after its log line a request can still change
+// /etc/shadow.
+const shadowLogDelay = 2 * time.Minute
+
+// shadowLook is what a completed look at /etc/shadow leaves for the next one:
+// when it began and how much of each log there was.
+type shadowLook struct {
+	At      time.Time `json:"at"`
+	Session int64     `json:"session"`
+	API     int64     `json:"api"`
+}
+
+func newShadowLook(ctx context.Context) shadowLook {
+	size := func(path string) int64 {
+		info, err := osFS.Stat(path)
+		if err != nil {
+			markScanReadError(ctx, "shadow_changes", err)
+			return 0
+		}
+		return info.Size()
+	}
+	return shadowLook{At: time.Now(), Session: size(sessionLogPath), API: size(whmAPILogPath)}
+}
+
+// judged reports whether everything the request of e changed was there for
+// the look to judge. A line logged late was not, whatever its time says.
+func (l shadowLook) judged(e infraShadowEvent) bool {
+	size := l.API
+	if e.session {
+		size = l.Session
+	}
+	return e.offset < size && e.at.Before(l.At.Add(-shadowLogDelay))
+}
+
 // infraShadowEvent is one log line for a request that rewrites /etc/shadow.
 type infraShadowEvent struct {
 	id      string // when and where it was logged; the text can hold a password
 	account string // empty when the line does not name one account
 	at      time.Time
+	offset  int64
 	session bool // from the session log
 }
 
@@ -847,15 +892,16 @@ func infraShadowEvents(cfg *config.Config, since time.Time) (events []infraShado
 // the ids of the events that can explain nothing further. An event explains
 // the account it names. One that names none (the account of a POST is in the
 // body) explains one account, but never root, and none when a session line
-// names the account of the same request.
-func explainShadowChanges(changed []string, events []infraShadowEvent, spent map[string]bool) ([]string, map[string]bool) {
+// names the account of the same request. An event the last look at the file
+// judged explains nothing.
+func explainShadowChanges(changed []string, events []infraShadowEvent, spent map[string]bool, last shadowLook) ([]string, map[string]bool) {
 	next := make(map[string]bool)
 	named := make(map[string][]string)
 	var unnamed []string
 	twice := sessionNamedRequests(events)
 	for _, e := range events {
 		switch {
-		case spent[e.id] || twice[e.id]:
+		case spent[e.id] || twice[e.id] || last.judged(e):
 			next[e.id] = true
 		case e.account == "":
 			unnamed = append(unnamed, e.id)
@@ -937,7 +983,7 @@ func scanSessionLogShadow(cfg *config.Config, since time.Time) (events []infraSh
 		if ip != "internal" && !IsLocalOrInfraIP(ip, cfg) {
 			return events, false
 		}
-		events = append(events, infraShadowEvent{id: fmt.Sprintf("session %d %d", r.At.Unix(), records[i].offset), account: r.Account, at: r.At, session: true})
+		events = append(events, infraShadowEvent{id: fmt.Sprintf("session %d %d", r.At.Unix(), records[i].offset), account: r.Account, at: r.At, offset: records[i].offset, session: true})
 	}
 	return events, true
 }
@@ -946,7 +992,7 @@ func scanSessionLogShadow(cfg *config.Config, since time.Time) (events []infraSh
 // JSON-API endpoints that rewrite /etc/shadow. Its results have
 // the semantics of scanSessionLogShadow.
 func scanAPITokensLogShadow(cfg *config.Config, since time.Time) (events []infraShadowEvent, allInfra bool) {
-	records := tailFileRecords("/usr/local/cpanel/logs/api_tokens_log", shadowLogTail)
+	records := tailFileRecords(whmAPILogPath, shadowLogTail)
 	for i := len(records) - 1; i >= 0; i-- {
 		line := records[i].text
 		if !lineHitsShadowEndpoint(line) {
@@ -969,7 +1015,7 @@ func scanAPITokensLogShadow(cfg *config.Config, since time.Time) (events []infra
 		if ip != "internal" && !IsLocalOrInfraIP(ip, cfg) {
 			return events, false
 		}
-		events = append(events, infraShadowEvent{id: fmt.Sprintf("api %d %d", ts.Unix(), records[i].offset), account: apiTokensRequestAccount(line), at: ts})
+		events = append(events, infraShadowEvent{id: fmt.Sprintf("api %d %d", ts.Unix(), records[i].offset), account: apiTokensRequestAccount(line), at: ts, offset: records[i].offset})
 	}
 	return events, true
 }

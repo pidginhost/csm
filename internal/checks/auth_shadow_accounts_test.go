@@ -252,6 +252,8 @@ func TestInfraShadowRequestLoggedTwiceExplainsOneAccount(t *testing.T) {
 		h.cfg.InfraIPs = []string{"192.0.2.5/32"}
 		h.write(shadowPath, before)
 		h.scan(CheckShadowChanges)
+		// The scan reads the change as it is made.
+		h.stamp = time.Now().Add(-time.Minute)
 		h.write(shadowPath, alice)
 		at := h.stamp
 		h.write(sessionLogPath, purge(at, "alice:t1"))
@@ -265,12 +267,81 @@ func TestInfraShadowRequestLoggedTwiceExplainsOneAccount(t *testing.T) {
 		}
 	})
 
+	// Its lines can be further apart than a match allows. Once a scan has
+	// judged everything the request could have changed, it explains nothing.
+	for _, gap := range []time.Duration{6 * time.Second, 30 * time.Second, 3 * time.Minute} {
+		t.Run(fmt.Sprintf("another account hours after, request %v late", gap), func(t *testing.T) {
+			h := newTrackedHost(t)
+			h.cfg.InfraIPs = []string{"192.0.2.5/32"}
+			h.write(shadowPath, before)
+			h.scan(CheckShadowChanges)
+			h.write(shadowPath, alice)
+			at := h.stamp
+			h.write(sessionLogPath, purge(at, "alice:t1"))
+			h.write(apiTokensLogForTest, request(at.Add(gap), passwd))
+			for range 2 {
+				if got := h.scan(CheckShadowChanges); len(got) != 0 {
+					t.Fatalf("infra change reported: %v", got)
+				}
+			}
+			h.stamp = time.Now()
+			h.write(shadowPath, aliceBob)
+			if got := h.scan(CheckShadowChanges); len(got) != 1 || got[0].Check != "shadow_change" {
+				t.Fatalf("got %v, want shadow_change", got)
+			}
+		})
+	}
+
+	// A line logged after the last scan can still explain its change, however
+	// late it is. A scan that found nothing changed has judged it too.
+	for looks, want := range []int{0, 1} {
+		t.Run(fmt.Sprintf("request logged long after its time, %d scans before the change", looks), func(t *testing.T) {
+			h := newTrackedHost(t)
+			h.cfg.InfraIPs = []string{"192.0.2.5/32"}
+			h.write(shadowPath, before)
+			at := h.stamp
+			h.scan(CheckShadowChanges)
+			h.write(apiTokensLogForTest, request(at, passwd))
+			for range looks {
+				h.scan(CheckShadowChanges)
+			}
+			h.stamp = time.Now()
+			h.write(shadowPath, alice)
+			if got := h.scan(CheckShadowChanges); len(got) != want {
+				t.Fatalf("got %v, want %d findings", got, want)
+			}
+		})
+	}
+
+	// The two lines of one request can lie on both sides of what the last
+	// scan judged.
+	t.Run("another account, request half judged", func(t *testing.T) {
+		h := newTrackedHost(t)
+		h.cfg.InfraIPs = []string{"192.0.2.5/32"}
+		h.write(shadowPath, before)
+		h.scan(CheckShadowChanges)
+		at := time.Now().Add(-shadowLogDelay - 2*time.Second)
+		h.stamp = at.Add(-time.Minute)
+		h.write(shadowPath, alice)
+		h.write(sessionLogPath, purge(at, "alice:t1"))
+		h.write(apiTokensLogForTest, request(at.Add(4*time.Second), passwd))
+		if got := h.scan(CheckShadowChanges); len(got) != 0 {
+			t.Fatalf("infra change reported: %v", got)
+		}
+		h.write(shadowPath, aliceBob)
+		if got := h.scan(CheckShadowChanges); len(got) != 1 || got[0].Check != "shadow_change" {
+			t.Fatalf("got %v, want shadow_change", got)
+		}
+	})
+
 	// A request already in the log must stay free for the change it makes.
 	t.Run("next request keeps its own change", func(t *testing.T) {
 		h := newTrackedHost(t)
 		h.cfg.InfraIPs = []string{"192.0.2.5/32"}
 		h.write(shadowPath, before)
 		h.scan(CheckShadowChanges)
+		// The scan reads the change as it is made.
+		h.stamp = time.Now().Add(-time.Minute)
 		h.write(shadowPath, alice)
 		at := h.stamp
 		h.write(sessionLogPath, purge(at, "alice:t1"))
