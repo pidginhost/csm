@@ -56,6 +56,7 @@ func (d *Daemon) refreshFirewallFromDisk() (previous *firewall.FirewallConfig, e
 	cfg := d.currentCfg()
 	effective, err := loadEffectiveFirewallFromDisk(cfg.ConfigFile, cfg.ConfigDir, d.challengeGatePort)
 	if err != nil {
+		d.noteRejectedFirewallConfig(d.fwEngine.Config())
 		return nil, err
 	}
 	d.reportSMTPBlock(effective)

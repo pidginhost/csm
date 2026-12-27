@@ -125,9 +125,9 @@ type Daemon struct {
 	fwStartupError string // finalized before status servers start
 	fwStateAsideMu sync.RWMutex
 	fwStateAside   string
-	// fwRestored is set once a rejected firewall change was put back;
-	// fwSavedYAML caches the settings on disk for the comparison it asks for.
-	fwRestored     atomic.Bool
+	// The dumped rules can be restored at startup even without an engine.
+	// Keep their configuration for comparison with the settings on disk.
+	fwRestored     atomic.Pointer[firewall.FirewallConfig]
 	fwSavedMu      sync.Mutex
 	fwSavedKey     string
 	fwSavedYAML    []byte

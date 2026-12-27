@@ -255,6 +255,13 @@ func TestDoctorAndStatusReportRolledBackSettingsOnDisk(t *testing.T) {
 		if len(rows) != 1 || rows[0].Status != "warn" || !strings.Contains(rows[0].Message, "next") || !strings.Contains(rows[0].Fix, "apply-confirmed") {
 			t.Fatalf("doctor does not report the settings on disk: %+v", rows)
 		}
+		// A refused edit also sets this flag. Neither a rollback nor a
+		// successful load on the next start is guaranteed.
+		for _, message := range []string{status, rows[0].Message} {
+			if !strings.Contains(message, "may apply") || !strings.Contains(message, "next") {
+				t.Errorf("missing warning about a possible change on restart: %s", message)
+			}
+		}
 		if !strings.Contains(status, "firewall settings: the file differs from the running settings") {
 			t.Fatalf("status does not report the settings on disk:\n%s", status)
 		}

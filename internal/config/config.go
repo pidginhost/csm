@@ -2471,18 +2471,9 @@ func LoadWithDir(path, confDir string) (*Config, error) {
 
 // LoadWithDirOptions is LoadWithDir with the validation adjusted by opts.
 func LoadWithDirOptions(path, confDir string, opts LoadOptions) (*Config, error) {
-	// #nosec G304 -- path is operator-supplied (CLI flag).
-	f, err := os.Open(path)
+	mainData, err := readMainConfig(path)
 	if err != nil {
-		return nil, fmt.Errorf("reading config %s: %w", path, err)
-	}
-	defer f.Close()
-	mainData, err := readConfigBytesLimited(f)
-	if errors.Is(err, errConfigTooLarge) {
-		return nil, fmt.Errorf("config %s exceeds %d byte cap", path, MaxConfigBytes)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("reading config %s: %w", path, err)
+		return nil, err
 	}
 	cfg, err := loadBytesWithDir(mainData, confDir, path, opts)
 	if err != nil {
@@ -2515,18 +2506,35 @@ func MergeBytesWithDir(data []byte, confDir string) ([]byte, error) {
 	if len(data) > MaxConfigBytes {
 		return nil, fmt.Errorf("parsing config: input size %d exceeds %d byte cap", len(data), MaxConfigBytes)
 	}
-	return mergeBytesWithDir(data, confDir, "config input")
+	return mergeBytesWithDir(data, "config input", func() ([]confFragment, error) { return loadConfDirFragments(confDir) })
+}
+
+func readMainConfig(path string) ([]byte, error) {
+	// #nosec G304 -- path is operator-supplied (CLI flag).
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading config %s: %w", path, err)
+	}
+	defer f.Close()
+	mainData, err := readConfigBytesLimited(f)
+	if errors.Is(err, errConfigTooLarge) {
+		return nil, fmt.Errorf("config %s exceeds %d byte cap", path, MaxConfigBytes)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading config %s: %w", path, err)
+	}
+	return mainData, nil
 }
 
 func loadBytesWithDir(mainData []byte, confDir, source string, opts LoadOptions) (*Config, error) {
-	mergedBytes, err := mergeBytesWithDir(mainData, confDir, source)
+	mergedBytes, err := mergeBytesWithDir(mainData, source, func() ([]confFragment, error) { return loadConfDirFragments(confDir) })
 	if err != nil {
 		return nil, err
 	}
 	return LoadBytesWithOptions(mergedBytes, opts)
 }
 
-func mergeBytesWithDir(mainData []byte, confDir, source string) ([]byte, error) {
+func mergeBytesWithDir(mainData []byte, source string, fragments func() ([]confFragment, error)) ([]byte, error) {
 	var merged yaml.Node
 	if unmarshalErr := yaml.Unmarshal(mainData, &merged); unmarshalErr != nil {
 		return nil, fmt.Errorf("parsing %s: %w", source, unmarshalErr)
@@ -2537,7 +2545,7 @@ func mergeBytesWithDir(mainData []byte, confDir, source string) ([]byte, error) 
 	}
 	merged = *normalized
 
-	frags, err := loadConfDirFragments(confDir)
+	frags, err := fragments()
 	if err != nil {
 		return nil, err
 	}

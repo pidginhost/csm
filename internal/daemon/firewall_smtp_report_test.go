@@ -14,6 +14,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -183,5 +184,76 @@ func TestSMTPBlockNoticeSurvivesAFullQueue(t *testing.T) {
 	d.reportSMTPBlock(fw)
 	if len(d.alertCh) != 1 {
 		t.Fatal("the notice was lost with the full queue")
+	}
+}
+
+func TestSMTPBlockHistoryExcludesLocalDelivery(t *testing.T) {
+	t.Cleanup(netutil.SetHostAddressLookup(func() ([]net.IP, error) {
+		return []net.IP{net.ParseIP("192.0.2.10"), net.ParseIP("2001:db8::10")}, nil
+	}))
+	fw := &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25}, IPv6: true}
+	d := smtpReportDaemon(t, fw)
+	d.store.AppendHistory([]alert.Finding{
+		directMail(t, 4000000001, "local4", "192.0.2.10:25", time.Hour),
+		directMail(t, 4000000002, "local6", "[2001:db8::10]:25", time.Hour),
+		directMail(t, 4000000003, "remote", "[2001:db8::20]:25", time.Hour),
+	})
+	d.reportSMTPBlock(fw)
+	if len(d.alertCh) != 1 || !strings.Contains((<-d.alertCh).Message, "from: remote.") {
+		t.Fatal("only the user connecting to another host should be named")
+	}
+}
+
+func TestSMTPBlockNoticeFollowsEffectiveRestrictions(t *testing.T) {
+	fw := &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25}, SMTPAllowUsers: []string{"nobody"}}
+	d := smtpReportDaemon(t, fw)
+	d.reportSMTPBlock(fw)
+	if len(d.alertCh) != 1 {
+		t.Fatal("missing initial warning")
+	}
+	<-d.alertCh
+	fw.SMTPPorts = []int{25, 25}
+	fw.SMTPAllowUsers = []string{"root", "nobody"}
+	d.reportSMTPBlock(fw)
+	if len(d.alertCh) != 0 {
+		t.Error("duplicate ports and already allowed users do not change the restriction")
+		<-d.alertCh
+	}
+	fw.SMTPAllowUsers = nil
+	d.reportSMTPBlock(fw)
+	if len(d.alertCh) != 1 {
+		t.Error("removing a sender starts restricting that user even without detection history")
+	}
+}
+
+func TestSMTPBlockNoticeAfterFailedStartup(t *testing.T) {
+	fw := &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25}}
+	d := smtpReportDaemon(t, fw)
+	d.startFirewallUsing(firewallStartupOps{newEngine: func(*firewall.FirewallConfig, string) (*firewall.Engine, error) {
+		return nil, errors.New("failed startup")
+	}})
+	if len(d.alertCh) != 1 {
+		t.Fatal("missing pre-apply notice")
+	}
+	<-d.alertCh
+	d.reportSMTPBlock(fw)
+	if len(d.alertCh) != 1 {
+		t.Fatal("a failed startup suppressed the next notice")
+	}
+}
+
+func TestSMTPBlockNoticeExplainsMissingHistory(t *testing.T) {
+	fw := &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25, 587}}
+	d := smtpReportDaemon(t, fw)
+	d.cfg.Detection.DirectSMTPEgress.Enabled = true
+	d.cfg.Detection.DirectSMTPEgress.Ports = []int{25}
+	d.cfg.InfraIPs = []string{"relay.example.com"}
+	d.reportSMTPBlock(fw)
+	if len(d.alertCh) != 1 {
+		t.Fatal("missing initial warning")
+	}
+	msg := (<-d.alertCh).Message
+	if !strings.Contains(msg, "587") || strings.Contains(msg, "infra_ips") {
+		t.Fatalf("detection skips port 587 but does not skip hostnames: %s", msg)
 	}
 }

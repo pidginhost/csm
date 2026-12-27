@@ -162,3 +162,32 @@ func TestSMTPRestrictionFollowsTheLiveRules(t *testing.T) {
 		t.Fatalf("unverified rules reported as in force: %+v", got)
 	}
 }
+
+func TestSMTPRestrictionRequiresConsistentPortRules(t *testing.T) {
+	for name, rules := range map[string]string{
+		"no output hook":  strings.Replace(smtpRestrictedListing, "\t\ttype filter hook output priority filter; policy accept;\n", "", 1),
+		"missing drop":    strings.Replace(smtpRestrictedListing, "\t\ttcp dport 587 drop\n", "", 1),
+		"incomplete":      strings.Split(smtpRestrictedListing, "tcp dport 587 drop")[0],
+		"different users": strings.Replace(smtpRestrictedListing, "587 meta skuid 47", "587 meta skuid 48", 1),
+		"wrong order":     strings.Replace(smtpRestrictedListing, "tcp dport 25 meta skuid 0 accept", "tcp dport 25 drop", 1),
+		"early accept":    strings.Replace(smtpRestrictedListing, "ct state", "accept\n\t\tct state", 1),
+	} {
+		if got := parseSMTPRestriction(rules); got != nil {
+			t.Errorf("%s: reported %+v without a complete uniform restriction", name, got)
+		}
+	}
+}
+
+func TestSMTPRestrictionAlongsideOtherOutputRules(t *testing.T) {
+	rules := strings.NewReplacer(
+		`oifname "lo" accept`, `oifname "lo" tcp dport 8080 meta skuid 0 accept
+		oifname "lo" tcp dport 8080 reject with tcp reset
+		oifname "lo" accept`,
+		"meta nfproto ipv6 accept", "meta nfproto ipv4 meta l4proto vrrp ip daddr 192.0.2.1 accept",
+		"tcp dport 587 drop", "tcp dport 587 drop\n\t\tmeta nfproto ipv4 tcp dport 443 accept",
+	).Replace(smtpRestrictedListing)
+	want := &SMTPRestriction{Ports: []int{25, 587}, UIDs: []uint32{0, 47}, IPv6: true}
+	if got := parseSMTPRestriction(rules); !reflect.DeepEqual(got, want) {
+		t.Fatalf("restriction = %+v, want %+v", got, want)
+	}
+}

@@ -458,3 +458,44 @@ func TestOverviewOneSidedTo(t *testing.T) {
 		t.Errorf("overview with only from = %v .. %v, want from 12:00 to now", resp.From, resp.To)
 	}
 }
+
+func TestEmailSMTPSettingsFollowPendingEdits(t *testing.T) {
+	stubQueue(t, "0\n", "")
+	s := newTestServer(t, "tok")
+	s.cfg.Firewall = &firewall.FirewallConfig{
+		SMTPPorts: []int{465},
+		PortFlood: []firewall.PortFloodRule{{Port: 465, Proto: "tcp", Hits: 3, Seconds: 60}},
+	}
+	s.cfg.ConfigFile = filepath.Join(t.TempDir(), "csm.yaml")
+	s.cfg.ConfigDir = t.TempDir()
+	if err := os.WriteFile(s.cfg.ConfigFile, []byte("firewall:\n  smtp_block: false\n  smtp_ports: [25]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dropIn := filepath.Join(s.cfg.ConfigDir, "local.yaml")
+	if err := os.WriteFile(dropIn, []byte("firewall:\n  smtp_block: true\n  smtp_ports: [587]\n  smtp_allow_users: [relay]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false} {
+		if !enabled {
+			if err := os.Remove(dropIn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		overview, _ := getOverview(t, s, "")
+		rec := httptest.NewRecorder()
+		s.apiEmailStats(rec, httptest.NewRequest(http.MethodGet, "/api/v1/email/stats", nil))
+		var stats emailStatsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+			t.Fatal(err)
+		}
+		if len(stats.PortFlood) != 1 || stats.PortFlood[0].Port != 465 {
+			t.Errorf("pending SMTP edits changed the active flood settings: %v", stats.PortFlood)
+		}
+		if overview.SMTPConfigured != enabled || overview.SMTPRestricted || stats.SMTPBlock != enabled || stats.SMTPApplied != nil {
+			t.Errorf("saved setting %v, got overview %v, stats %v or claimed enforcement", enabled, overview.SMTPConfigured, stats.SMTPBlock)
+		}
+		if enabled && (!reflect.DeepEqual(stats.SMTPPorts, []int{25, 587}) || !reflect.DeepEqual(stats.SMTPAllowUsers, []string{"relay"})) {
+			t.Errorf("missing saved ports or users: %v %v", stats.SMTPPorts, stats.SMTPAllowUsers)
+		}
+	}
+}

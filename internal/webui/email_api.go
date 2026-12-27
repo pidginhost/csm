@@ -15,6 +15,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/emailav"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/mailfwd/intel"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/systemdrun"
@@ -66,6 +67,38 @@ func (s *Server) smtpApplied() *smtpApplied {
 	return applied
 }
 
+// A firewall edit awaits a restart and does not change the live config.
+// Keep only the saved firewall block between polls. If the file cannot be
+// loaded, the live settings remain the last known configuration.
+var emailFirewall struct {
+	sync.Mutex
+	key string
+	fw  *firewall.FirewallConfig
+}
+
+func emailFirewallSettings(cfg *config.Config) *firewall.FirewallConfig {
+	if cfg.ConfigFile != "" {
+		emailFirewall.Lock()
+		defer emailFirewall.Unlock()
+		key, load, err := config.SavedConfig(cfg.ConfigFile, cfg.ConfigDir)
+		if err == nil {
+			if key != emailFirewall.key {
+				emailFirewall.key, emailFirewall.fw = key, nil
+				if saved, err := load(); err == nil {
+					emailFirewall.fw = saved.Firewall
+				}
+			}
+			if emailFirewall.fw != nil {
+				return emailFirewall.fw
+			}
+		}
+	}
+	if cfg.Firewall == nil {
+		return &firewall.FirewallConfig{}
+	}
+	return cfg.Firewall
+}
+
 type portFloodEntry struct {
 	Port    int    `json:"port"`
 	Proto   string `json:"proto"`
@@ -90,7 +123,7 @@ func (s *Server) apiEmailStats(w http.ResponseWriter, _ *http.Request) {
 	resp.FrozenCount, resp.OldestAgeSeconds = q.Frozen, q.OldestAgeSeconds
 
 	resp.SMTPApplied = s.smtpApplied()
-	fw := cfg.Firewall
+	fw := emailFirewallSettings(cfg)
 	resp.SMTPBlock = fw.SMTPBlock
 	resp.SMTPAllowUsers = fw.SMTPAllowUsers
 	if resp.SMTPAllowUsers == nil {
@@ -103,7 +136,11 @@ func (s *Server) apiEmailStats(w http.ResponseWriter, _ *http.Request) {
 
 	// Port flood rules for SMTP ports only
 	smtpPorts := map[int]bool{25: true, 465: true, 587: true}
-	for _, pf := range fw.PortFlood {
+	var flood []firewall.PortFloodRule
+	if cfg.Firewall != nil {
+		flood = cfg.Firewall.PortFlood
+	}
+	for _, pf := range flood {
 		if smtpPorts[pf.Port] {
 			resp.PortFlood = append(resp.PortFlood, portFloodEntry{
 				Port:    pf.Port,

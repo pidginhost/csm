@@ -168,6 +168,10 @@ func loadConfDirFragments(dir string) ([]confFragment, error) {
 	if err != nil {
 		return nil, err
 	}
+	return confFragments(files)
+}
+
+func confFragments(files []confFragmentFile) ([]confFragment, error) {
 	out := make([]confFragment, 0, len(files))
 	for _, ff := range files {
 		node, ok, err := parseConfFragment(ff)

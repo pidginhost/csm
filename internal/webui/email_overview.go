@@ -116,7 +116,7 @@ func (s *Server) apiEmailOverview(w http.ResponseWriter, r *http.Request) {
 		Overview:       mailstats.Overview{From: from, To: to},
 		Mode:           antispamMode(cfg),
 		SMTPRestricted: s.smtpApplied() != nil,
-		SMTPConfigured: cfg.Firewall != nil && cfg.Firewall.SMTPBlock,
+		SMTPConfigured: emailFirewallSettings(cfg).SMTPBlock,
 		Queue:          s.mailQueueSnapshot(now),
 		Blocks:         mailBlockCounts(s.cfg.StatePath, from, to, now),
 	}
