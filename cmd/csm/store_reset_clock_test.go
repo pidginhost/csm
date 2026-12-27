@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/admissionowner"
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
@@ -246,5 +248,105 @@ func TestStoreResetClockRefusesAnUnsynchronisedClock(t *testing.T) {
 	}
 	if last := (*log)[len(*log)-1]; last.Result != actionlog.Applied || !strings.Contains(last.Reason, "not synchronised") {
 		t.Fatalf("a forced reset recorded as %+v", last)
+	}
+}
+
+func TestStoreResetClockRefusalRecordsBothClocks(t *testing.T) {
+	log := recordActions(t)
+	at := time.Now().UTC()
+	dir := aheadState(t, at, time.Hour)
+	for _, wall := range []time.Time{at, at.Add(2 * time.Hour)} {
+		read := func() (admission.ClockReading, error) {
+			return admission.ClockReading{Wall: wall, BootID: resetClockBoot}, nil
+		}
+		if _, err := runStoreResetClock(dir, true, false, read, func() bool { return false }); err == nil {
+			t.Fatal("reset succeeded")
+		}
+		rec := (*log)[len(*log)-1]
+		if rec.Result != actionlog.Refused || strings.Contains(rec.Reason, "moved") || !strings.Contains(rec.Reason, wall.Format(time.RFC3339)) || !strings.Contains(rec.Reason, at.Add(time.Hour).Format(time.RFC3339)) {
+			t.Errorf("refusal claims a move or omits a clock: %+v", rec)
+		}
+	}
+}
+
+func TestStoreResetClockPreviewDoesNotCreateDatabase(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := runStoreResetClock(dir, false, false, admissionowner.ReadClock, clockIsSynchronized); err == nil {
+		t.Fatal("preview accepted a missing ledger")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "csm.db")); !os.IsNotExist(err) {
+		t.Fatalf("preview created a database: %v", err)
+	}
+}
+
+// Run the daemon's once-only store initialisation in a separate process.
+// By its first tick the time before the reset may already have passed.
+func TestDaemonFinishesClockResetBeforeAdmission(t *testing.T) {
+	const env = "CSM_TEST_CLOCK_RESET_DIR"
+	if dir := os.Getenv(env); dir != "" {
+		if err := ensureGlobalStore(&config.Config{StatePath: dir}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Global().Close(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	at := time.Now().UTC().Add(-2 * time.Hour)
+	dir := aheadState(t, at, time.Hour)
+	if err := firewall.PrepareClockReset(dir, time.Hour, at.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SetAdmissionClockBack(db, admission.ClockReading{Wall: at, BootID: resetClockBoot, SinceBoot: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDaemonFinishesClockResetBeforeAdmission$")
+	cmd.Env = append(os.Environ(), env+"="+dir)
+	if data, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("startup: %v: %s", err, data)
+	}
+	if got := blockExpiry(t, dir); !got.Equal(at.Add(time.Hour)) {
+		t.Fatalf("expiry before the first tick = %v, want %v", got, at.Add(time.Hour))
+	}
+}
+
+func TestStoreResetClockUsesGlobalConfigPaths(t *testing.T) {
+	const env = "CSM_TEST_RESET_CLOCK_CONFIG"
+	if root := os.Getenv(env); root != "" {
+		controlSocketPath = filepath.Join(root, "stopped.sock")
+		os.Args = []string{"csm", "store", "reset-clock", "--config", filepath.Join(root, "csm.yaml"), "--config-dir=" + filepath.Join(root, "conf.d")}
+		runStoreCLI()
+		return
+	}
+	root := t.TempDir()
+	dir := aheadState(t, time.Now(), 48*time.Hour)
+	if err := os.Mkdir(filepath.Join(root, "conf.d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "csm.yaml"), []byte("state_path: "+dir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStoreResetClockUsesGlobalConfigPaths$")
+	cmd.Env = append(os.Environ(), env+"="+root)
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "saved clock:") || !strings.Contains(string(out), "rerun with --confirm") {
+		t.Fatalf("preview with explicit config: %v: %s", err, out)
+	}
+	past := aheadState(t, time.Now().Add(-48*time.Hour), time.Hour)
+	if err := os.WriteFile(filepath.Join(root, "conf.d", "state.yaml"), []byte("state_path: "+past+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command(os.Args[0], "-test.run=^TestStoreResetClockUsesGlobalConfigPaths$")
+	cmd.Env = append(os.Environ(), env+"="+root)
+	out, err = cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "not behind") || !strings.Contains(string(out), savedAdmissionClock(t, past).Format(time.RFC3339)) || !strings.Contains(string(out), "system clock:") {
+		t.Fatalf("preview with a past clock in the drop-in: %v: %s", err, out)
 	}
 }

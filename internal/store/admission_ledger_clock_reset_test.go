@@ -384,3 +384,25 @@ func TestAdmissionClockSetBackFromFarAhead(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmissionClockSetBackRejectsIncompleteLedger(t *testing.T) {
+	for _, name := range []string{admissionReportsBucket, admissionHistoryBucket, "adm:unexpected"} {
+		t.Run(name, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+				if name == "adm:unexpected" {
+					_, err := tx.CreateBucket([]byte(name))
+					return err
+				}
+				return tx.DeleteBucket([]byte(name))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before := f.everyRow()
+			err := SetAdmissionClockBack(f.db, admission.ClockReading{Wall: f.wall.Add(-time.Hour), BootID: ledgerBoot, SinceBoot: f.since})
+			if !errors.Is(err, admission.ErrCorruptRecord) || !reflect.DeepEqual(before, f.everyRow()) {
+				t.Fatalf("reset with an invalid bucket layout = %v, want refusal without changes", err)
+			}
+		})
+	}
+}

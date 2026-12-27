@@ -178,3 +178,37 @@ func TestClockResetMovesTheHeldMark(t *testing.T) {
 	}
 	wantClockReset(t, "marked rows", dir, after, at)
 }
+
+func TestClockResetMovesPendingRollbackOnce(t *testing.T) {
+	at := time.Now().UTC()
+	const back = 48 * time.Hour
+	dir, before, after := clockResetDir(t, at, back)
+	const snapshot = "rollback.nft.state.json"
+	before.Blocked[0].Reason = "prior block"
+	after.Blocked[0].Reason = "prior block"
+	writeClockResetFile(t, dir, snapshot, before)
+	if err := PrepareClockReset(dir, back, at.Add(back)); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "firewall", clockResetFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err = FinishClockReset(dir, at); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "firewall", snapshot))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var state FirewallState
+		if err = json.Unmarshal(got, &state); err != nil || !reflect.DeepEqual(state, after) {
+			t.Fatalf("rollback rows after reset = %+v, %v, want %+v", state, err, after)
+		}
+	}
+}

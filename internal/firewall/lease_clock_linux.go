@@ -136,13 +136,15 @@ func (e *Engine) SettleHeldRows() error {
 		return nil
 	}
 	// Apply is what keeps an unreadable file aside and reports it.
-	state, _, err := readClockResetState(e.statePath)
+	state, _, err := readClockResetState(e.statePath, "state.json")
 	if err != nil || !slices.ContainsFunc(state.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) &&
 		!slices.ContainsFunc(state.BlockedNet, func(row SubnetEntry) bool { return !row.Held.At.IsZero() }) {
 		return nil //nolint:nilerr // an unreadable file has nothing to move
 	}
-	if e.resumeLeaseLocked() != nil {
-		e.leaseResumed = false // Apply tries again and reports it.
+	if err := e.resumeLeaseLocked(); err != nil {
+		// A later write must not replace a floor we could not read.
+		e.leaseResumed = false
+		return fmt.Errorf("resuming the lease before moving held blocks: %w", err)
 	}
 	wall := e.expiryNow()
 	lease := e.leaseAtLocked(wall)
@@ -173,6 +175,11 @@ func (e *Engine) settleHeldRowsLocked(rangeJump, addressJump func(at time.Time) 
 	}
 	if !changed {
 		return nil
+	}
+	// As for a new block, save the clock before publishing deadlines
+	// that a restart could measure from an earlier checkpoint.
+	if err := e.saveLeaseLocked(); err != nil {
+		return fmt.Errorf("saving released block lease: %w", err)
 	}
 	if err := e.persistFirewallIntent(prior, next); err != nil {
 		return fmt.Errorf("moving blocks placed on the held clock: %w", err)

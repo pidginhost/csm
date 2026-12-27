@@ -2,12 +2,27 @@ package store
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
 	bolt "go.etcd.io/bbolt"
 )
+
+// OpenForClockReset opens only an existing, stopped database under the
+// daemon state lock. A preview must not create buckets or run migrations.
+func OpenForClockReset(statePath string, confirm bool) (*DB, error) {
+	path := filepath.Join(statePath, "csm.db")
+	if err := verifyStoppedDatabase(path, true); err != nil {
+		return nil, err
+	}
+	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: !confirm, Timeout: 5 * time.Second})
+	if err != nil {
+		return nil, err
+	}
+	return &DB{bolt: db, path: path}, nil
+}
 
 // SetAdmissionClockBack moves the admission clock back to r on an operator's
 // word that r is right. Every time the ledger recorded moves back by the same
@@ -19,6 +34,14 @@ func SetAdmissionClockBack(db *DB, r admission.ClockReading) error {
 	return db.bolt.Update(func(tx *bolt.Tx) error {
 		if current, err := currentLedger(tx); !current {
 			return errors.Join(errors.New("the state database holds no current admission ledger"), err)
+		}
+		if err := checkLedgerBuckets(tx); err != nil {
+			return err
+		}
+		for _, name := range admissionBuckets {
+			if tx.Bucket([]byte(name)) == nil {
+				return admission.ErrCorruptRecord
+			}
 		}
 		meta := tx.Bucket([]byte(admissionMetaBucket))
 		clock, err := loadLedgerClock(meta)

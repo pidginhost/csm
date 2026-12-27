@@ -275,15 +275,11 @@ func dynDNSHostnames(cfg *firewall.FirewallConfig) (hosts, infraHosts []string) 
 }
 
 func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops firewallStartupOps) (*firewall.Engine, error) {
-	// Before anything reads the rows.
-	if err := finishFirewallClockReset(d.cfg.StatePath); err != nil {
-		csmlog.Error("firewall rows keep the times of the clock that was set back", "err", err)
-	}
 	engine, err := ops.newEngine(effectiveFirewall, d.cfg.StatePath)
 	if err != nil {
 		return nil, fmt.Errorf("initializing firewall: %w", err)
 	}
-	if from, held := ops.readClockHold(); held {
+	if from, held := ops.readClockHold(); held && !from.IsZero() {
 		csmlog.Warn("system clock is far ahead since boot and not synchronised; temporary blocks count elapsed time until it is")
 		engine.HoldClock(from)
 	}
@@ -360,7 +356,11 @@ func (d *Daemon) firewallStateSetAside() string {
 // before the gate or Apply drops them as expired.
 func settleHeldFirewallRows(engine *firewall.Engine) {
 	if err := engine.SettleHeldRows(); err != nil {
-		csmlog.Warn("firewall blocks placed before the clock was synchronised may end early", "err", err)
+		// Apply retries a failed checkpoint read, but by then it may
+		// discard an unmoved block. Retry while the marks are still here.
+		if retryErr := engine.SettleHeldRows(); retryErr != nil {
+			csmlog.Warn("firewall blocks placed before the clock was synchronised may end early", "err", errors.Join(err, retryErr))
+		}
 	}
 }
 
@@ -457,7 +457,8 @@ func (ops firewallStartupOps) readClockHold() (time.Time, bool) {
 
 // readFirewallClockHold is the saved time the engine's clock must run from
 // while a new boot's clock cannot be trusted: the admission owner waits for
-// the same thing (admissionowner.TrustedReading).
+// the same thing (admissionowner.TrustedReading). On a read error, keep
+// an existing hold but give startup no time to start a new one from.
 func readFirewallClockHold() (time.Time, bool) {
 	db := store.Global()
 	if db == nil {
@@ -465,11 +466,14 @@ func readFirewallClockHold() (time.Time, bool) {
 	}
 	clock, err := store.ReadAdmissionClock(db)
 	if err != nil {
-		return time.Time{}, false
+		return time.Time{}, true
 	}
 	_, err = admissionowner.TrustedReading(clock, admissionowner.ReadClock, admissionowner.ClockSynchronized)
 	var held *admissionowner.ClockHeld
-	return clock.Now(), errors.As(err, &held)
+	if err != nil && !errors.As(err, &held) {
+		return time.Time{}, true
+	}
+	return clock.Now(), err != nil
 }
 
 // releaseFirewallClock ends the hold once the clock can be trusted. A release
@@ -495,20 +499,6 @@ func releaseFirewallClock(stop <-chan struct{}, poll time.Duration, release func
 		case <-tick.C:
 		}
 	}
-}
-
-// finishFirewallClockReset completes a clock reset the operator's command
-// could not finish.
-func finishFirewallClockReset(statePath string) error {
-	db := store.Global()
-	if db == nil {
-		return nil
-	}
-	clock, err := store.ReadAdmissionClock(db)
-	if err != nil || !clock.Initialized() {
-		return err
-	}
-	return firewall.FinishClockReset(statePath, clock.Now())
 }
 
 func readBootClock() (string, time.Duration, error) {

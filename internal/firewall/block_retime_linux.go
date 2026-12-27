@@ -55,10 +55,11 @@ func (e *Engine) retimeBlocksLocked() error {
 	e.overlayUnverifiedBlockActionsLocked(&state)
 	normalizeFirewallStateIPs(&state)
 	initial := e.initialBlockStateFromRowsLocked(state, e.expiryNow())
-	conn.FlushSet(e.setBlocked)
-	if err := addElementsChunked(conn, e.setBlocked, initial.blocked4); err != nil {
-		return err
+	type setUpdate struct {
+		set      *nftables.Set
+		elements []nftables.SetElement
 	}
+	updates := []setUpdate{{e.setBlocked, initial.blocked4}}
 	blocked6 := e.setBlocked6
 	if e.cfg.IPv6 {
 		// A restart inside a window with IPv6 disabled creates no IPv6
@@ -69,8 +70,22 @@ func (e *Engine) retimeBlocksLocked() error {
 				KeyType: nftables.TypeIP6Addr, HasTimeout: true,
 			}
 		}
-		conn.FlushSet(blocked6)
-		if err := addElementsChunked(conn, blocked6, initial.blocked6); err != nil {
+		updates = append(updates, setUpdate{blocked6, initial.blocked6})
+	}
+	if e.retimeDue {
+		// Ranges and allows restored during the hold have no kernel timer.
+		// Replace their unions in the same transaction as the addresses.
+		updates = append(updates, setUpdate{e.setBlockedNet, initial.blockedNet4}, setUpdate{e.setAllowed, initial.allowed4})
+		if e.cfg.IPv6 {
+			updates = append(updates, setUpdate{e.setBlockedNet6, initial.blockedNet6}, setUpdate{e.setAllowed6, initial.allowed6})
+		}
+	}
+	for _, update := range updates {
+		if update.set == nil {
+			continue
+		}
+		conn.FlushSet(update.set)
+		if err := addElementsChunked(conn, update.set, update.elements); err != nil {
 			return err
 		}
 	}

@@ -742,17 +742,17 @@ Check that the system clock is right, then:
 
 ```bash
 systemctl stop csm
-csm store reset-clock            # prints both clocks, changes nothing
+csm store reset-clock            # shows both clocks before a new reset
 csm store reset-clock --confirm
 systemctl start csm
 ```
 
 - Every time the admission ledger recorded moves back with the clock. Blocks end after the time they had left. The hourly budget is not refilled.
-- Firewall blocks written while the clock was ahead move too. Temporary allow rules do not: check an address with `csm firewall lookup <ip>`.
+- Firewall blocks written while the clock was ahead move too, including those saved for a pending rollback. Temporary allow rules keep their original deadlines. Check an address with `csm firewall lookup <ip>`.
 - The command refuses when the system clock is not behind the saved time.
 - With `--confirm` it also refuses while the system clock is not synchronised. A clock that is behind by mistake would end every temporary block once it is corrected. On a host without time sync, check the clock yourself and add `--force`.
-- With `--confirm`, the [action log](action-log.md) records the command, whether it worked or not, with both times.
-- If the command is interrupted, run it again or start the daemon. Either one finishes it.
+- With `--confirm`, the [action log](action-log.md) records the result and both times when available.
+- If the command is interrupted, even a preview finishes the previous reset first. The daemon stops at startup if it cannot finish the reset.
 
 ### Store export
 

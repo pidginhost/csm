@@ -51,7 +51,10 @@ func runStoreResetClock(statePath string, confirm, force bool, read func() (admi
 		return res, err
 	}
 	defer lock.Release()
-	db, err := store.Open(statePath)
+	db, err := store.OpenForClockReset(statePath, confirm)
+	if errors.Is(err, os.ErrNotExist) {
+		return res, errors.New("this host has no saved admission clock")
+	}
 	if err != nil {
 		return res, fmt.Errorf("opening state DB: %w", err)
 	}
@@ -100,8 +103,12 @@ func runStoreResetClock(statePath string, confirm, force bool, read func() (admi
 
 func recordClockReset(statePath string, res storeResetClockResult, err error) {
 	rec := actionlog.Record{Op: "operate.reset_clock", Action: "reset_clock", ActorDetail: "csm store reset-clock", Target: statePath, Result: actionlog.Applied}
-	if res.Back > 0 {
-		rec.Reason = fmt.Sprintf("saved clock moved from %s back to %s", res.Saved.Format(time.RFC3339), res.Now.Format(time.RFC3339))
+	if !res.Saved.IsZero() {
+		format := "saved clock %s, system clock %s"
+		if res.Done {
+			format = "saved clock moved from %s back to %s"
+		}
+		rec.Reason = fmt.Sprintf(format, res.Saved.Format(time.RFC3339), res.Now.Format(time.RFC3339))
 		if !res.Synchronized {
 			rec.Reason += "; the system clock was not synchronised"
 		}
@@ -116,26 +123,27 @@ func recordClockReset(statePath string, res storeResetClockResult, err error) {
 }
 
 func runStoreResetClockCLI() {
-	confirm, force := false, false
-	for _, arg := range os.Args[3:] {
-		switch arg {
-		case "--confirm":
-			confirm = true
-		case "--force":
-			force = true
-		case "--help", "-h":
-			printStoreResetClockUsage()
-			return
-		default:
-			fmt.Fprintf(os.Stderr, "csm store reset-clock: unknown flag %q\n", arg)
-			printStoreResetClockUsage()
-			os.Exit(2)
+	words, flags, err := strictArgs(os.Args[3:], "--confirm", "--force", "--help", "-h")
+	if err != nil || len(words) != 0 {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "csm store reset-clock: %v\n", err)
 		}
+		printStoreResetClockUsage()
+		os.Exit(2)
 	}
-	res, err := runStoreResetClock(loadConfigLite().StatePath, confirm, force, admissionowner.ReadClock, admissionowner.ClockSynchronized)
-	if res.Back > 0 {
+	if flags["--help"] || flags["-h"] {
+		printStoreResetClockUsage()
+		return
+	}
+	cfg := loadConfigLiteWith(secretFreeLoadOptions)
+	res, err := runStoreResetClock(cfg.StatePath, flags["--confirm"], flags["--force"], admissionowner.ReadClock, admissionowner.ClockSynchronized)
+	if !res.Saved.IsZero() {
 		fmt.Printf("saved clock:  %s\n", res.Saved.Format(time.RFC3339))
-		fmt.Printf("system clock: %s (%s behind)\n", res.Now.Format(time.RFC3339), res.Back.Round(time.Second))
+		fmt.Printf("system clock: %s", res.Now.Format(time.RFC3339))
+		if res.Back > 0 {
+			fmt.Printf(" (%s behind)", res.Back.Round(time.Second))
+		}
+		fmt.Println()
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "csm store reset-clock: %v\n", err)
@@ -155,11 +163,12 @@ func printStoreResetClockUsage() {
 	fmt.Fprintln(os.Stderr, `csm store reset-clock - set the saved admission clock back to the system time
 
 Usage:
-  csm store reset-clock [--confirm [--force]]
+  csm store reset-clock [--confirm [--force]] [--config <path>] [--config-dir <path>]
 
 Flags:
   --confirm   Set the clock back. Without it the command prints both
-              clocks and changes nothing.
+              clocks without starting a new reset. It finishes any
+              interrupted reset first.
   --force     Accept a system clock that is not synchronised, on a host
               without time sync. If that clock is wrong, every temporary
               block ends once it is corrected.
