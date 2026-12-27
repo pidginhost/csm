@@ -359,7 +359,10 @@ func TestTextPartIsStagedOnlyAsAttachment(t *testing.T) {
 }
 
 func TestRepeatedHeadersAreIncompleteScan(t *testing.T) {
-	const base64Header = "Content-Transfer-Encoding: base64"
+	const (
+		base64Header = "Content-Transfer-Encoding: base64"
+		octets       = "Content-Type: application/octet-stream; name=x.bin"
+	)
 	archive := encodedZip(t)
 	for _, tc := range []struct {
 		headers []string
@@ -374,6 +377,16 @@ func TestRepeatedHeadersAreIncompleteScan(t *testing.T) {
 		{[]string{"Content-Type: text/plain", "Content-Disposition: inline", "Content-Disposition: attachment; filename=x.zip", base64Header}, archive, true},
 		{[]string{"Content-Type: application/octet-stream; name=x.bin", "Content-Transfer-Encoding: 7bit", base64Header}, archive, true},
 		{[]string{"Content-Type: application/octet-stream; name=x.bin", "Content-Transfer-Encoding: 7bit", "Content-Transfer-Encoding: 8bit"}, "data", false},
+		// Any value a client could read otherwise counts, not only the first.
+		{[]string{octets, base64Header, base64Header + ", 7bit"}, archive, true},
+		{[]string{octets, base64Header + ", 7bit", base64Header}, archive, true},
+		{[]string{octets, base64Header, base64Header + " (unclosed, 7bit"}, archive, true},
+		{[]string{octets, "Content-Transfer-Encoding: 7bit", "Content-Transfer-Encoding: x-uuencode"}, "data", true},
+		{[]string{octets, "Content-Transfer-Encoding: x-uuencode", "Content-Transfer-Encoding: 7bit"}, "data", true},
+		{[]string{octets, "Content-Transfer-Encoding: 7bit", "Content-Transfer-Encoding: 8bit", "Content-Transfer-Encoding: 7bit \"; base64"}, "data", true},
+		{[]string{octets, base64Header, "Content-Transfer-Encoding: BASE64; x=y"}, archive, false},
+		{[]string{"Content-Type: text/plain", `Content-Type: text/plain; a="b" name=x.zip`, base64Header}, archive, true},
+		{[]string{`Content-Type: text/plain; a="b" name=x.zip`, "Content-Type: text/plain", base64Header}, archive, true},
 		// Sloppy but harmless: a text body whichever header counts.
 		{[]string{"Content-Type: text/plain; charset=utf-8", "Content-Type: text/html", "Content-Transfer-Encoding: 7bit", base64Header}, "hello", false},
 	} {
@@ -417,7 +430,8 @@ func TestTransferEncodingReadAsClientsDo(t *testing.T) {
 		{"BASE64;", true, false},
 		{"base64 (note)", true, false},
 		{"(a (nested) note) base64 ; x=y", true, false},
-		{"base64 (unclosed", true, false},
+		{"base64 (unclosed", true, true},
+		{"7bit (a (nested) note; base64", false, true},
 		{"base64 trailing", true, true},
 		{"base64, 7bit", true, true},
 		{`"base64"`, false, true},

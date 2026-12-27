@@ -119,9 +119,9 @@ func firstHeader(hdrs textproto.MIMEHeader, key string, result *ExtractionResult
 		return ""
 	}
 	if len(values) > 1 {
-		first := headerEffect(key, values[0])
+		first := headerEffect(key, values[0], result)
 		for _, value := range values[1:] {
-			if headerEffect(key, value) != first {
+			if headerEffect(key, value, result) != first {
 				markPartial(result, "message repeats its "+key+" header with different values")
 				break
 			}
@@ -131,10 +131,10 @@ func firstHeader(hdrs textproto.MIMEHeader, key string, result *ExtractionResult
 }
 
 // headerEffect reduces a header value to what decides how a part is handled.
-func headerEffect(key, value string) string {
+func headerEffect(key, value string, result *ExtractionResult) string {
 	switch key {
 	case "Content-Type":
-		h := parseMediaHeader(value, &ExtractionResult{})
+		h := parseMediaHeader(value, result)
 		if value == "" || strings.HasPrefix(h.mediaType, "text/") && len(h.names) == 0 {
 			return "text" // message text of any kind
 		}
@@ -149,15 +149,18 @@ func headerEffect(key, value string) string {
 
 // transferEncoding returns how a part is encoded. Clients disagree on a value
 // that names no known encoding, or that has more text behind it, so the part
-// may open as something else than what is scanned.
+// may open as something else than what is scanned. They also disagree on which
+// of several headers counts, so every value has to be readable.
 func transferEncoding(hdrs textproto.MIMEHeader, result *ExtractionResult) string {
-	value := firstHeader(hdrs, "Content-Transfer-Encoding", result)
-	cte := ParseTransferEncoding(value)
-	whole, _, _ := strings.Cut(WithoutComments(value), ";")
-	if len(strings.TrimSpace(whole)) != len(cte) || strings.TrimSpace(value) != "" && !knownTransferEncoding(cte) {
-		markPartial(result, "message transfer encoding cannot be read")
+	const key = "Content-Transfer-Encoding"
+	for _, value := range hdrs.Values(key) {
+		cte := ParseTransferEncoding(value)
+		whole, _, _ := strings.Cut(WithoutComments(value), ";")
+		if len(strings.TrimSpace(whole)) != len(cte) || strings.TrimSpace(value) != "" && !knownTransferEncoding(cte) {
+			markPartial(result, "message transfer encoding cannot be read")
+		}
 	}
-	return cte
+	return ParseTransferEncoding(firstHeader(hdrs, key, result))
 }
 
 // knownTransferEncoding also accepts what broken mailers write for a part
@@ -187,25 +190,12 @@ func ParseTransferEncoding(v string) string {
 // allowed around tokens, but parentheses inside quoted
 // parameters (notably boundary values) are literal. Keep a space where a
 // comment was removed so separate tokens cannot be joined accidentally.
+// An unclosed comment stays, so it cannot hide the text behind it.
 func WithoutComments(value string) string {
 	var out strings.Builder
-	depth := 0
 	quoted := false
 	for i := 0; i < len(value); i++ {
 		b := value[i]
-		if depth > 0 {
-			switch b {
-			case '\\':
-				if i+1 < len(value) {
-					i++
-				}
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
-			continue
-		}
 		if quoted {
 			out.WriteByte(b)
 			if b == '\\' && i+1 < len(value) {
@@ -218,7 +208,12 @@ func WithoutComments(value string) string {
 		}
 		switch b {
 		case '(':
-			depth = 1
+			end := closingParen(value[i:])
+			if end < 0 {
+				out.WriteString(value[i:])
+				return out.String()
+			}
+			i += end
 			out.WriteByte(' ')
 		case '"':
 			quoted = true
@@ -228,6 +223,26 @@ func WithoutComments(value string) string {
 		}
 	}
 	return out.String()
+}
+
+// closingParen returns the offset of the parenthesis that ends the comment v
+// starts with, or -1.
+func closingParen(v string) int {
+	depth := 0
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '\\':
+			i++
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // ParseContentType returns the media type and the multipart boundary of a

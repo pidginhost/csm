@@ -30,8 +30,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Email AV now warns when one of its two scan engines is down, instead of only when both are.
 - With `email_av.fail_mode: tempfail`, malware is now reported and quarantined also when the other scan engine fails on the same message.
 - Email AV now decodes an attachment whose transfer encoding carries a comment or parameter, and reports a scan as incomplete when it cannot read the encoding.
+- Email AV and the outbound email check now read every copy of a repeated encoding header, so fewer attachments and messages go unchecked.
 - The forward guard now also holds forwarded mail from IPv6 senders with a bad reputation.
-- Email AV now starts using ClamAV when ClamAV starts later than CSM on another socket path, without a CSM restart.
+- Email AV now starts using ClamAV when ClamAV starts later than CSM on another protected socket path, without a CSM restart.
 - PHP relay detection now counts messages that reach a new mail queue folder before CSM starts watching it.
 - Changes to mail forwarders made during a large burst of changes are now checked at once instead of at the next scheduled scan.
 - PHP relay detection now counts a message whose script header was added twice under the hosting account, and no longer trusts its client address.
@@ -121,6 +122,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail refused over an encrypted connection because of this server's address now counts toward the outbound reputation alert.
 - Outgoing mail refused by an SPF or DMARC policy is now reported when the refusal came over an unencrypted connection.
 - Infected mail is quarantined again after a crash interrupted an earlier attempt, and unfinished quarantine entries are removed after the retention period.
+- Email quarantine cleanup now keeps a message whose release stopped halfway, and logs an error until an operator releases or deletes it.
 - A full disk or a restart during a scan no longer makes old PHP files count as new ones and get quarantined.
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - PHP cleaning keeps a template's own closing code, and leaves a file for review when malicious code would remain instead of reporting it cleaned.
