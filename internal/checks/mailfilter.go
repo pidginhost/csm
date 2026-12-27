@@ -922,7 +922,7 @@ func tokenLooksAddressOperand(token string) bool {
 func destIsExternal(dest string, mb filterMailbox, localDomains map[string]bool) bool {
 	dest = mb.withOwnAddress(eximOwnAddress, dest)
 	_, domain, ok := SplitMailAddress(dest)
-	return IsExternalDest(dest, localDomains) && !(ok && strings.EqualFold(domain, mb.domain))
+	return IsExternalDest(dest, localDomains) && (!ok || !strings.EqualFold(domain, mb.domain))
 }
 
 func isSafePipe(cmd string) bool {
