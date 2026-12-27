@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
 	"sort"
@@ -1725,11 +1726,10 @@ func countTimesAtOrAfter(times []time.Time, cutoff time.Time) int {
 	return n
 }
 
-// dovecotFieldsEnd ends the request fields of a Dovecot log line.
-// dovecotFieldsEndRE includes the client's address and what may follow it.
-const dovecotFieldsEnd = "): "
-
-var dovecotFieldsEndRE = regexp.MustCompile(`,[0-9A-Fa-f.:]+(?:,master)?(?:,<[^<>]*>)?\): `)
+var (
+	dovecotWorkerPrefix = regexp.MustCompile(`^auth-worker(?:\([^()]*\)(?:<[^<>]*>)*)?: `)
+	dovecotWorkerConn   = regexp.MustCompile(`^(?:(?:Error|Warning|Fatal|Panic): )?conn unix:auth-worker \(pid=[0-9]+,uid=[0-9]+\): auth-worker<[0-9]+>: `)
+)
 
 // isMailAuthBackendError reports whether a dovecot log line shows the auth
 // backend itself failing (could not verify ANY credential), as opposed to an
@@ -1740,25 +1740,27 @@ func isMailAuthBackendError(line string) bool {
 		return false
 	}
 	msg := dovecotServiceMessage(line)
-	worker := strings.HasPrefix(msg, "auth-worker(") || strings.HasPrefix(msg, "auth-worker: ")
-	if !worker && !strings.HasPrefix(msg, "auth: ") {
-		return false
-	}
-	detail := authWorkerDetail(msg)
-	// Login text can sit in the request fields and be repeated after them. The
-	// address Dovecot writes ends the fields. With another end after it, the
-	// line proves nothing; the socket probe still sees a real outage.
-	end := dovecotFieldsEndRE.FindStringIndex(detail)
-	if end == nil {
-		if i := strings.Index(detail, dovecotFieldsEnd); i >= 0 {
-			end = []int{i, i + len(dovecotFieldsEnd)}
-		}
-	}
-	if end != nil {
-		if detail = detail[end[1]:]; strings.Contains(detail, dovecotFieldsEnd) {
+	detail, auth := strings.CutPrefix(msg, "auth: ")
+	worker := !auth
+	if worker {
+		prefix := dovecotWorkerPrefix.FindString(msg)
+		if prefix == "" {
 			return false
 		}
+		detail = msg[len(prefix):]
+		// A login in the worker prefix could itself have closed the prefix.
+		if strings.Contains(detail, ")<") {
+			return false
+		}
+		detail = strings.TrimPrefix(detail, dovecotWorkerConn.FindString(detail))
 	}
+	if strings.HasPrefix(detail, "Info: ") || strings.HasPrefix(detail, "Debug: ") {
+		return false
+	}
+	if isDovecotAuthDiagnostic(detail) {
+		_, detail, _ = strings.Cut(detail, ": ")
+	}
+	detail = authWorkerDetail(detail)
 	lowerDetail := strings.ToLower(detail)
 	lowerDetail = strings.TrimPrefix(lowerDetail, "error: ")
 	lowerDetail = strings.TrimPrefix(lowerDetail, "warning: ")
@@ -1782,31 +1784,40 @@ func dovecotServiceMessage(line string) string {
 	return checks.DovecotServiceMessage(line)
 }
 
-func authWorkerDetail(msg string) string {
-	parenDepth := 0
-	angleDepth := 0
-	for i := 0; i < len(msg); i++ {
-		switch msg[i] {
-		case '(':
-			if angleDepth == 0 {
-				parenDepth++
+// A rejection can quote the login again, complete with an apparent IP
+// and diagnostic. Never search the explanation for a better field ending.
+func authWorkerDetail(detail string) string {
+	const end = "): "
+	fields, diagnostic, found := strings.Cut(detail, end)
+	if !found {
+		return detail
+	}
+	driver, _, opened := strings.Cut(fields, "(")
+	if !opened || !isDovecotAuthRequestName(driver) || strings.Contains(driver, ": ") || strings.TrimSpace(driver) != driver {
+		return ""
+	}
+	tail, after, more := strings.Cut(diagnostic, end)
+	if !more {
+		return diagnostic
+	}
+	// A login can itself end in a complete passdb verdict. Only accept
+	// that ambiguity when nothing except server fields follows the verdict.
+	if strings.Contains(fields, ",") || strings.Contains(after, end) {
+		return ""
+	}
+	for _, verdict := range dovecotRejectionVerdicts {
+		client, ok := strings.CutPrefix(tail, strings.TrimPrefix(verdict.suffix, end)+",")
+		if !ok {
+			continue
+		}
+		if before, session, hasSession := strings.Cut(client, ",<"); hasSession {
+			if _, valid := dovecotSessionField("<" + session); !valid {
+				return ""
 			}
-		case ')':
-			if angleDepth == 0 && parenDepth > 0 {
-				parenDepth--
-			}
-		case '<':
-			if parenDepth == 0 {
-				angleDepth++
-			}
-		case '>':
-			if parenDepth == 0 && angleDepth > 0 {
-				angleDepth--
-			}
-		case ':':
-			if parenDepth == 0 && angleDepth == 0 {
-				return strings.TrimSpace(msg[i+1:])
-			}
+			client = before
+		}
+		if net.ParseIP(strings.TrimSuffix(client, ",master")) != nil {
+			return after
 		}
 	}
 	return ""

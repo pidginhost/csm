@@ -431,7 +431,7 @@ func TestVerifyCMSSettingsUnescapeNames(t *testing.T) {
 					// Outer spaces are gone from the finding. A clean row of
 					// the plain name must not answer for the flagged one.
 					rows := []string{"a clean row"}
-					if args[0] == row.stored || strings.Contains(query, "LIKE ?") && args[1] == "%lead%" {
+					if args[0] == row.stored || strings.Contains(query, "LOCATE(?, ") && len(args) == 2 && args[1] == "lead" {
 						rows = append(rows, payload)
 					}
 					return rows, nil
