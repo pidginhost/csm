@@ -1422,6 +1422,8 @@ function csm_inspect_tokens($tokens, $count, &$facts) {
         if (!is_array($tokens[$i])) {
             // Only a complete key counts, not the start of an expression.
             if ($tokens[$i] === ']' && $key === count($code) - 1) $code[$key - 2][1] = '$_SERVER_FIXED';
+            // namespace { ... } returns to the global namespace.
+            if ($tokens[$i] === '{' && $code && $code[count($code) - 1][0] === T_NAMESPACE) $named = false;
             $code[] = array(0, $tokens[$i]);
             continue;
         }
