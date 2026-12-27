@@ -65,6 +65,8 @@ Passwd home fallback accepts an account-named directory directly under a sibling
 
 Server-wide scans and scheduled deep checks follow registered accounts when they move between home partitions. On additional partitions, the default deep scan visits each registered home's `public_html`. An unreadable registry or passwd file makes discovery incomplete. Quarantine and restore on these partitions need a write grant. See [further home partitions](custom-account-roots.md#further-home-partitions).
 
+`csm scan` and `csm check` escape control characters and line breaks in file names and other text from an account, so a file name cannot change what the terminal shows.
+
 ### Scans on hosts without a panel
 
 A scan of an account covers its home and the sites it owns in the Apache and Nginx configuration and in `account_roots`. The account needs no home directory. With `--all`, the scan covers every home, every site owner and the sites without an owner. Not every check covers a site outside the home; see [Account scans of found sites](custom-account-roots.md#account-scans-of-found-sites).
@@ -446,6 +448,7 @@ Review logs and store data for older credentials, embedded backups, account name
 
 - It omits runtime lock files, in-progress export staging, and unconfirmed firewall rollback artifacts.
 - It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. A database file it cannot read cleanly is also left out, with a warning on stderr. `csm store export` and support bundles omit them too.
+- It follows a state, `conf.d` or learning directory that is itself a symlink. A symlink inside one of them is left out, with a warning on stderr.
 - It verifies both the control socket and the state lock before reading data.
 
 ### What restore does
@@ -529,7 +532,7 @@ Operator-driven mitigations applied to the host. Run `csm harden` with no argume
 |---------|-------------|
 | `csm harden` | Print the hardening menu for this host. |
 | `csm harden --copy-fail` | Apply the CVE-2026-31431 (Copy Fail) modprobe mitigation: blacklist `algif_aead` + `af_alg`, unload them. Refuses on built-in-AF_ALG kernels. |
-| `csm harden --copy-fail-seccomp` | Apply the CVE-2026-31431 seccomp mitigation: write systemd `RestrictAddressFamilies=~AF_ALG` drop-ins for LiteSpeed, Apache/Nginx, every PHP-FPM pool, cron, and mail units. The right path on built-in-AF_ALG kernels (typical cPanel/CloudLinux 8). |
+| `csm harden --copy-fail-seccomp [--remove]` | Apply the CVE-2026-31431 seccomp mitigation: write systemd `RestrictAddressFamilies=~AF_ALG` drop-ins for LiteSpeed, Apache/Nginx, every PHP-FPM pool, cron, and mail units. The right path on built-in-AF_ALG kernels (typical cPanel/CloudLinux 8). `--remove` takes the drop-ins out again. |
 
 ### Applying fixes from the Web UI
 
@@ -644,6 +647,8 @@ CSM audits the host once a day. When a setting you fixed from the Server Hardeni
 | `csm disable --php-shield` | Disable PHP runtime protection |
 | `csm disable --php-shield-overrides` | Put back the website prepend settings PHP Shield switched off (daemon stopped) |
 
+`csm db-clean` and `csm harden` refuse a word they do not know and change nothing, so a mistyped `--preview` or `--remove` stops the command.
+
 ### Database ownership
 
 A site's owner can name any database in `wp-config.php`. Before cleanup or preview, `csm db-clean` checks that the login in that file has the required grants on the named database. Automatic object cleanup makes the same check.
@@ -755,11 +760,13 @@ Operator controls for the email PHP-relay detector. They talk to the daemon's co
 | Command | Description |
 |---------|-------------|
 | `csm phprelay status` | Print the detector's current state as JSON. Use to confirm the watcher is wired on a fresh install. |
-| `csm phprelay ignore-script <scriptKey> [--for-hours N] [--persist] [--reason ...]` | Suppress every path for a `host:/path` scriptKey. Default TTL 168h (7d). |
+| `csm phprelay ignore-script <scriptKey> [--for-hours N] [--persist] [--reason ...]` | Suppress every path for a `host:/path` scriptKey. Default TTL 168h (7d). `N` must be above zero. |
 | `csm phprelay unignore <scriptKey> [--persist]` | Remove an active ignore. `--persist` also deletes the bbolt row. |
 | `csm phprelay ignore-list` | List all active ignores as JSON: scriptKey, expiresAt, addedBy, reason. |
 | `csm phprelay dry-run on\|off\|reset [--persist]` | Override the auto-freeze dry-run state at runtime. See [Dry-run override](#dry-run-override). |
 | `csm phprelay thaw <msgID>` | Manually thaw a frozen Exim message. |
+
+Flags can come before or after the key or mode.
 
 ### Status output
 

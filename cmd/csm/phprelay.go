@@ -42,6 +42,21 @@ func dispatchPHPRelay(args []string) error {
 	return fmt.Errorf("unknown phprelay subcommand %q", args[0])
 }
 
+// parseAroundWords parses flags on both sides of the words, which FlagSet.Parse
+// alone stops at, and returns the words.
+func parseAroundWords(fs *flag.FlagSet, args []string) (words []string, err error) {
+	for {
+		if err = fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return words, nil
+		}
+		words = append(words, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
 func phpRelayStatus() error {
 	raw := requireDaemon(control.CmdPHPRelayStatus, control.PHPRelayStatusRequest{})
 	var resp control.PHPRelayStatusResponse
@@ -56,12 +71,15 @@ func phpRelayIgnoreScript(args []string) error {
 	forHours := fs.Int("for-hours", 24*7, "TTL in hours")
 	persist := fs.Bool("persist", false, "Persist to bbolt")
 	reason := fs.String("reason", "", "Free-form reason")
-	if err := fs.Parse(args); err != nil {
+	rest, err := parseAroundWords(fs, args)
+	if err != nil {
 		return err
 	}
-	rest := fs.Args()
 	if len(rest) != 1 {
 		return errors.New("usage: csm phprelay ignore-script <scriptKey> [--for-hours N] [--persist] [--reason ...]")
+	}
+	if *forHours <= 0 {
+		return errors.New("--for-hours must be longer than zero")
 	}
 	raw := requireDaemon(control.CmdPHPRelayIgnoreScript, control.PHPRelayIgnoreScriptRequest{
 		ScriptKey: rest[0], ForHours: *forHours, Persist: *persist, Reason: *reason,
@@ -78,10 +96,10 @@ func phpRelayIgnoreScript(args []string) error {
 func phpRelayUnignore(args []string) error {
 	fs := flag.NewFlagSet("unignore", flag.ContinueOnError)
 	persist := fs.Bool("persist", false, "Also remove from bbolt")
-	if err := fs.Parse(args); err != nil {
+	rest, err := parseAroundWords(fs, args)
+	if err != nil {
 		return err
 	}
-	rest := fs.Args()
 	if len(rest) != 1 {
 		return errors.New("usage: csm phprelay unignore <scriptKey> [--persist]")
 	}
@@ -101,10 +119,10 @@ func phpRelayIgnoreList() error {
 func phpRelayDryRun(args []string) error {
 	fs := flag.NewFlagSet("dry-run", flag.ContinueOnError)
 	persist := fs.Bool("persist", false, "Write override to bbolt")
-	if err := fs.Parse(args); err != nil {
+	rest, err := parseAroundWords(fs, args)
+	if err != nil {
 		return err
 	}
-	rest := fs.Args()
 	if len(rest) != 1 || (rest[0] != "on" && rest[0] != "off" && rest[0] != "reset") {
 		return errors.New("usage: csm phprelay dry-run on|off|reset [--persist]")
 	}

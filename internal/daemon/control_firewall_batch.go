@@ -205,10 +205,19 @@ func (c *ControlListener) handleFirewallRestart(_ json.RawMessage) (any, error) 
 		c.d.fwEngine.SetConfig(previous)
 		return nil, fmt.Errorf("applying ruleset: %w", err)
 	}
-	state, _ := firewall.LoadState(cfg.StatePath)
 	return control.FirewallAckResult{
-		Message: fmt.Sprintf("Firewall restarted. %d blocked, %d allowed IPs restored.", len(state.Blocked), len(state.Allowed)),
+		Message: "Firewall restarted. " + savedFirewallCounts(cfg.StatePath, "%d blocked, %d allowed IPs restored."),
 	}, nil
+}
+
+// savedFirewallCounts fills format with the block and allow counts, or says
+// why they are missing. The caller has already applied the rules.
+func savedFirewallCounts(statePath, format string) string {
+	state, err := firewall.LoadState(statePath)
+	if err != nil {
+		return fmt.Sprintf("Block and allow counts are unavailable: %v.", err)
+	}
+	return fmt.Sprintf(format, len(state.Blocked), len(state.Allowed))
 }
 
 func (c *ControlListener) handleFirewallApplyConfirmed(argsRaw json.RawMessage) (any, error) {
@@ -219,7 +228,10 @@ func (c *ControlListener) handleFirewallApplyConfirmed(argsRaw json.RawMessage) 
 		}
 	}
 	minutes := args.Minutes
-	if minutes <= 0 || minutes > 60 {
+	if minutes < 0 || minutes > 60 {
+		return nil, fmt.Errorf("invalid minutes %d: use 1 to 60", minutes)
+	}
+	if minutes == 0 {
 		minutes = 3
 	}
 
@@ -241,9 +253,9 @@ func (c *ControlListener) handleFirewallApplyConfirmed(argsRaw json.RawMessage) 
 		return nil, err
 	}
 
-	state, _ := firewall.LoadState(cfg.StatePath)
 	return control.FirewallAckResult{
-		Message: fmt.Sprintf("Firewall applied with %d-minute rollback timer. %d blocked, %d allowed. Run `csm firewall confirm` to keep.", minutes, len(state.Blocked), len(state.Allowed)),
+		Message: fmt.Sprintf("Firewall applied with %d-minute rollback timer. %s Run `csm firewall confirm` to keep.", minutes,
+			savedFirewallCounts(cfg.StatePath, "%d blocked, %d allowed.")),
 	}, nil
 }
 

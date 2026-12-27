@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/build/packaging"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/integrity"
@@ -1318,7 +1319,7 @@ func TestDeployDefaultConfigDOSExemptFirewallDefaults(t *testing.T) {
 // has to use that and not `create`, which would leave the daemon writing to
 // the renamed inode.
 func TestLogrotateConfigRotatesTheAuditLog(t *testing.T) {
-	content := logrotateConfig()
+	content := packaging.LogrotateConfig
 	stanza, ok := logrotateStanzaFor(content, "/var/log/csm/audit.jsonl")
 	if !ok {
 		t.Fatalf("no logrotate stanza for the audit log:\n%s", content)
@@ -1338,10 +1339,24 @@ func TestLogrotateConfigRotatesTheAuditLog(t *testing.T) {
 
 // The stanzas that were already shipped must survive the addition.
 func TestLogrotateConfigKeepsExistingLogs(t *testing.T) {
-	content := logrotateConfig()
-	for _, path := range []string{"/var/log/csm/monitor.log", "/var/log/csm-php-shield/events.log"} {
-		if _, ok := logrotateStanzaFor(content, path); !ok {
-			t.Errorf("logrotate config lost the stanza for %s:\n%s", path, content)
+	content := packaging.LogrotateConfig
+	if _, ok := logrotateStanzaFor(content, "/var/log/csm-php-shield/events.log"); !ok {
+		t.Errorf("logrotate config lost the stanza for the PHP Shield log:\n%s", content)
+	}
+}
+
+// Nothing writes monitor.log: the daemon logs to the journal.
+func TestInstallersNameTheJournalAsTheLog(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "journalctl -u csm.service") {
+		t.Error("install.sh does not say where the daemon logs")
+	}
+	for name, text := range map[string]string{"install.sh": string(script), "logrotate config": packaging.LogrotateConfig} {
+		if strings.Contains(text, "monitor.log") {
+			t.Errorf("%s names monitor.log, which CSM never writes", name)
 		}
 	}
 }
@@ -1351,7 +1366,7 @@ func TestLogrotateConfigKeepsExistingLogs(t *testing.T) {
 // rotated away from and never writes to again, which keeps retention without
 // competing with the writer for the live file.
 func TestLogrotateRetainsRotatedActionLogs(t *testing.T) {
-	body, ok := logrotateStanzaFor(logrotateConfig(), "/var/log/csm/actions.jsonl.1")
+	body, ok := logrotateStanzaFor(packaging.LogrotateConfig, "/var/log/csm/actions.jsonl.1")
 	if !ok {
 		t.Fatal("rotated action logs are discarded at 20 MB with no retention")
 	}
@@ -1368,7 +1383,7 @@ func TestLogrotateRetainsRotatedActionLogs(t *testing.T) {
 func TestLogrotateLeavesActionRotationToFileSink(t *testing.T) {
 	// External rotation bypasses the action log's shared lock; copytruncate
 	// also discards writes and invalidates the reader's pinned snapshot.
-	if _, ok := logrotateStanzaFor(logrotateConfig(), "/var/log/csm/actions.jsonl"); ok {
+	if _, ok := logrotateStanzaFor(packaging.LogrotateConfig, "/var/log/csm/actions.jsonl"); ok {
 		t.Fatal("external rotation competes with the action log's own rotation")
 	}
 }

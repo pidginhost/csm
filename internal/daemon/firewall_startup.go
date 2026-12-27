@@ -147,11 +147,14 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	// outcomes AND spray blocks leave the standard evidence trail.
 	SetIncidentSprayBlocker(d.applyIncidentBlock)
 
-	fwState, _ := firewall.LoadState(d.cfg.StatePath)
-	csmlog.Info("firewall active",
-		"blocked_ips", len(fwState.Blocked),
-		"allowed_ips", len(fwState.Allowed),
-	)
+	if fwState, err := firewall.LoadState(d.cfg.StatePath); err != nil {
+		csmlog.Warn("firewall active, block and allow counts unavailable", "err", err)
+	} else {
+		csmlog.Info("firewall active",
+			"blocked_ips", len(fwState.Blocked),
+			"allowed_ips", len(fwState.Allowed),
+		)
+	}
 
 	if resolver := d.newDynDNSResolver(effectiveFirewall, engine, fwState.Allowed); resolver != nil {
 		d.wg.Add(1)

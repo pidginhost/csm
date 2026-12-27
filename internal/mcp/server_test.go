@@ -420,3 +420,14 @@ func TestBatchSharesOneDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockedEntryForMatchesAnyAddressSpelling(t *testing.T) {
+	body := json.RawMessage(`{"items":[{"ip":"bad"},{"ip":"2001:db8::1","reason":"test"}]}`)
+	for ip, want := range map[string]bool{
+		"2001:db8::1": true, "2001:DB8:0::1": true, "2001:db8::2": false, "not an address": false,
+	} {
+		if got := blockedEntryFor(body, ip); (got != nil) != want {
+			t.Errorf("%s: %v, want a match: %v", ip, got, want)
+		}
+	}
+}

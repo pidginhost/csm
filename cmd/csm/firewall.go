@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +19,10 @@ import (
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/geoip"
+	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/parseworker"
 	"github.com/pidginhost/csm/internal/workerproc"
+	"gopkg.in/yaml.v3"
 )
 
 func runFirewall() {
@@ -378,8 +382,8 @@ func fwRemovePort() {
 
 // fwRemove dispatches both Unblock and RemoveAllow and combines the output.
 // Preserves the old behaviour of "remove IP from both blocked and allow
-// lists" without a protocol-level combined op. Either side may legitimately
-// fail (IP not in that list); failure is only surfaced if BOTH fail.
+// lists" without a protocol-level combined op. The engine accepts an address
+// that is not in a list, so an error on either side is a real failure.
 func fwRemove() {
 	args := fwArgs()
 	if len(args) < 1 {
@@ -396,20 +400,18 @@ func fwRemove() {
 	rawUnblock, errUnblock := sendControl(control.CmdFirewallUnblock, control.FirewallIPArgs{IP: ip})
 	rawAllow, errAllow := sendControl(control.CmdFirewallRemoveAllow, control.FirewallIPArgs{IP: ip})
 
-	// "daemon not running" collapses both calls; surface it once.
-	if errUnblock != nil && errAllow != nil {
-		// Both errored — most likely "IP not in list" from the engine.
-		// Report both reasons so the operator can tell if the daemon is
-		// reachable at all.
-		fmt.Fprintf(os.Stderr, "csm: unblock: %v\n", errUnblock)
-		fmt.Fprintf(os.Stderr, "csm: remove-allow: %v\n", errAllow)
-		os.Exit(1)
-	}
 	if errUnblock == nil {
 		fmt.Println(decodeFirewallAck(rawUnblock).Message)
+	} else {
+		fmt.Fprintf(os.Stderr, "csm: unblock: %v\n", errUnblock)
 	}
 	if errAllow == nil {
 		fmt.Println(decodeFirewallAck(rawAllow).Message)
+	} else {
+		fmt.Fprintf(os.Stderr, "csm: remove-allow: %v\n", errAllow)
+	}
+	if errUnblock != nil || errAllow != nil {
+		os.Exit(1)
 	}
 }
 
@@ -528,18 +530,101 @@ func fwProfile() {
 			fmt.Fprintf(os.Stderr, "Profile not found: %s\n", name)
 			os.Exit(1)
 		}
-		dst := cfg.ConfigFile
-		if err := writeFileAtomic(dst, data, 0600); err != nil {
-			fmt.Fprintf(os.Stderr, "Error restoring config: %v\n", err)
+		if err := restoreFirewallProfile(cfg.ConfigFile, cfg.ConfigDir, data); err != nil {
+			fmt.Fprintf(os.Stderr, "Error restoring profile: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Config restored from profile: %s\n", name)
-		fmt.Println("Run 'csm firewall restart' to apply the restored config.")
+		fmt.Printf("Firewall settings restored from profile: %s\n", name)
+		fmt.Println("Run 'csm firewall restart' to apply them.")
 
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown profile command: %s\n", args[0])
 		os.Exit(1)
 	}
+}
+
+// restoreFirewallProfile puts the firewall section of a saved profile into the
+// current config. A profile is a copy of the whole config, and its other
+// sections are as old as the profile.
+func restoreFirewallProfile(cfgPath, confDir string, profile []byte) error {
+	section, saved, err := firewallSection(profile)
+	if err != nil {
+		return fmt.Errorf("reading profile: %w", err)
+	}
+
+	raw, err := sendControl(control.CmdFirewallRollbackStatus, nil)
+	if err != nil && !errors.Is(err, errDaemonNotRunning) {
+		return fmt.Errorf("checking for a pending rollback: %w", err)
+	}
+	if err == nil {
+		var st control.FirewallRollbackStatus
+		if decodeErr := json.Unmarshal(raw, &st); decodeErr != nil {
+			return fmt.Errorf("checking for a pending rollback: %w", decodeErr)
+		}
+		if st.Pending {
+			return errors.New("a firewall rollback is pending; run 'csm firewall rollback confirm' or 'csm firewall rollback revert' first")
+		}
+	}
+
+	// #nosec G304 -- operator-configured config path.
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return fmt.Errorf("reading config: %w", err)
+	}
+	disk, err := config.LoadBytes(data)
+	if err != nil {
+		return err
+	}
+	confdHash, err := integrity.HashConfDir(confDir, disk.ConfD.IntegrityExempt)
+	if err != nil {
+		return fmt.Errorf("hashing conf.d: %w", err)
+	}
+	// Saving signs the whole config, so it must not sign other edits unseen.
+	if integrity.HashConfigStableBytes(data) != disk.Integrity.ConfigHash || confdHash != disk.Integrity.ConfdHash {
+		return errors.New("the config or a drop-in changed since it was last signed; review it and run 'csm rehash' first")
+	}
+
+	edited, err := config.YAMLEdit(data, []config.YAMLChange{{Path: []string{"firewall"}, Value: section}})
+	if err != nil {
+		return err
+	}
+	if _, restored, sectionErr := firewallSection(edited); sectionErr != nil || !reflect.DeepEqual(restored, saved) {
+		return errors.New("the firewall section of the config could not be replaced; edit it by hand")
+	}
+	effective, err := config.LoadBytesWithDir(edited, confDir)
+	if err != nil {
+		return err
+	}
+	for _, r := range append(config.Validate(effective), config.ValidateDeepSection(effective, "firewall")...) {
+		if r.Level == "error" {
+			return errors.New(r.String())
+		}
+	}
+	clone, err := config.LoadBytes(edited)
+	if err != nil {
+		return err
+	}
+	clone.ConfigFile, clone.ConfigDir = cfgPath, confDir
+	return integrity.SignAndSavePreserving(cfgPath, confDir, edited, clone, disk.Integrity.BinaryHash)
+}
+
+// firewallSection returns the firewall section of a config, as written and
+// decoded.
+func firewallSection(data []byte) (*yaml.Node, map[string]any, error) {
+	var doc struct {
+		Firewall yaml.Node `yaml:"firewall"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, nil, err
+	}
+	var decoded map[string]any
+	if err := doc.Firewall.Decode(&decoded); err != nil {
+		return nil, nil, err
+	}
+	if len(decoded) == 0 {
+		return nil, nil, errors.New("no firewall section")
+	}
+	return &doc.Firewall, decoded, nil
 }
 
 func fwUpdateGeoIP() {
@@ -689,21 +774,25 @@ func fwLookup() {
 	fwCfg := config.EffectiveFirewallConfig(cfg)
 
 	// Check block status
-	state, _ := firewall.LoadState(cfg.StatePath)
+	state, err := firewall.LoadState(cfg.StatePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "csm: cannot read the firewall state: %v\n", err)
+		os.Exit(1)
+	}
 	for _, b := range state.Blocked {
-		if b.IP == ip {
+		if parsedIP.Equal(net.ParseIP(b.IP)) {
 			ago := time.Since(b.BlockedAt).Truncate(time.Minute)
 			fmt.Printf("BLOCKED  since %s ago  %s\n", ago, b.Reason)
 		}
 	}
 	for _, s := range state.BlockedNet {
 		_, network, err := net.ParseCIDR(s.CIDR)
-		if err == nil && network.Contains(net.ParseIP(ip)) {
+		if err == nil && network.Contains(parsedIP) {
 			fmt.Printf("SUBNET   %s  %s\n", s.CIDR, s.Reason)
 		}
 	}
 	for _, a := range state.Allowed {
-		if a.IP == ip {
+		if parsedIP.Equal(net.ParseIP(a.IP)) {
 			fmt.Printf("ALLOWED  %s\n", a.Reason)
 		}
 	}
@@ -770,21 +859,28 @@ func fwLookup() {
 func parseFWDuration(s string) (time.Duration, error) {
 	if strings.HasSuffix(s, "d") {
 		days, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
-		if err != nil || days <= 0 {
+		if err != nil || days <= 0 || days > int(math.MaxInt64/(24*time.Hour)) {
 			return 0, fmt.Errorf("invalid day count")
 		}
 		return time.Duration(days) * 24 * time.Hour, nil
 	}
-	return time.ParseDuration(s)
+	d, err := time.ParseDuration(s)
+	if err == nil && d <= 0 {
+		return 0, errors.New("must be longer than zero")
+	}
+	return d, err
 }
 
 func fwApplyConfirmed() {
 	args := fwArgs()
 	minutes := 3
 	if len(args) > 0 {
-		if n, err := strconv.Atoi(args[0]); err == nil && n > 0 && n <= 60 {
-			minutes = n
+		n, err := strconv.Atoi(args[0])
+		if err != nil || n < 1 || n > 60 {
+			fmt.Fprintf(os.Stderr, "Invalid minutes '%s': use a whole number from 1 to 60\n", args[0])
+			os.Exit(1)
 		}
+		minutes = n
 	}
 
 	raw := requireDaemon(control.CmdFirewallApplyConfirmed, control.FirewallApplyConfirmedArgs{
@@ -978,9 +1074,9 @@ func fwSendIPFile(verb, cmd, reason, done string) {
 	}
 	if failed > 0 {
 		fmt.Printf("%s %d, failed %d, skipped %d invalid\n", done, succeeded, failed, skipped)
-	} else {
-		fmt.Printf("%s %d, skipped %d invalid\n", done, succeeded, skipped)
+		os.Exit(1)
 	}
+	fmt.Printf("%s %d, skipped %d invalid\n", done, succeeded, skipped)
 }
 
 func fwAudit() {

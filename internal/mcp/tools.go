@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -375,8 +376,12 @@ func blockedEntryFor(body json.RawMessage, ip string) any {
 	if json.Unmarshal(body, &list) != nil {
 		return nil
 	}
+	want := net.ParseIP(ip)
+	if want == nil {
+		return nil
+	}
 	for _, item := range list.Items {
-		if v, _ := item["ip"].(string); v == ip {
+		if v, _ := item["ip"].(string); want.Equal(net.ParseIP(v)) {
 			return item
 		}
 	}

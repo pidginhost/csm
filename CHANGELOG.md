@@ -61,6 +61,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Syslog over UDP or a datagram socket now shortens an oversized audit event, marks the cut and keeps sending the rest.
 - The ModSecurity patches for the WP-Automatic, LayerSlider and Ultimate Member plugins now recognise more SQL injection attempts.
 - CSM's ModSecurity rules for webshells, uploads, configuration files and login limits now recognise more spellings of the same address.
+- `csm scan` and `csm check` now escape control characters and line breaks in reported text, so a file name cannot alter the terminal output.
+- The GitLab deploy script no longer exposes its access token to other local users while it downloads or saves it. Rotate the token on shared hosts.
 
 ### Fixed
 
@@ -135,6 +137,18 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A webhook address that redirects to a login or landing page now counts as a failed delivery, so its alerts are not lost silently.
 - Discord now receives large alerts, with the full text as an attached file, and the daily summary. Finding text can no longer mention people in Discord or Slack.
 - A full disk or a crash during an audit log write no longer makes the next audit record unreadable as well.
+- Restoring a firewall profile now changes only the firewall settings. Alert recipients, tokens and other settings stay as they are.
+- `csm backup` now includes the state and drop-in directories when they are symlinks. It names any symlink inside them that it leaves out.
+- `csm firewall tempban` and `tempallow` now refuse zero, negative and out-of-range durations. They used to create permanent entries.
+- `csm db-clean` and `csm harden` now refuse words they do not know. A mistyped `--preview` or `--remove` used to run the opposite action.
+- `csm phprelay` now accepts its flags after the script key or mode, as documented, and refuses an ignore time that is zero, negative or too large.
+- Reinstalling the Debian package after removing it now restores the WHM plugin and tells you to enable the service.
+- Upgrades and `csm rehash` now keep a log rotation config you edited, with a warning. Your own retention settings used to be overwritten.
+- The installer now says that CSM's log is in the systemd journal. It used to name a file that never appeared.
+- The GitLab deploy script now says when it cannot reach the server. It used to stop without a message.
+- Firewall lookup, restart and confirmed apply now report an unreadable saved state. They used to crash or give no answer.
+- Firewall lookups now find an IPv6 address however it is typed, in the CLI and over MCP.
+- Firewall remove and file imports now exit with an error when an address fails. Confirmed apply refuses an invalid number of minutes.
 
 ## [4.24.0] - 2026-12-26
 

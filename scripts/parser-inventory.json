@@ -635,8 +635,10 @@
     "operator": {
       "cmd/csm.configShow": "Command line flags; YAML decoded is CSM's own re-encoded config",
       "cmd/csm.extractBackupArchive": "Backup archive file named on the restore command line",
+      "cmd/csm.firewallSection": "Root-owned main config or saved firewall profile",
       "cmd/csm.fwRollback": "Command line subcommand; also decodes the daemon rollback status",
       "cmd/csm.loadEd25519PublicKey": "public verification material provided by the operator",
+      "cmd/csm.parseAroundWords": "Command line flags and words of csm phprelay",
       "cmd/csm.parseBackupRestoreArgs": "Command line arguments of csm backup and restore",
       "cmd/csm.parseFWDuration": "Command line duration of csm firewall commands",
       "cmd/csm.parseInstallFlags": "Command line flags of csm install",
@@ -650,6 +652,7 @@
       "cmd/csm.phpRelayIgnoreScript": "Command line flags; also decodes the daemon reply",
       "cmd/csm.phpRelayThaw": "Command line message ID; also decodes the daemon reply",
       "cmd/csm.readIPList": "IP list file named on the command line",
+      "cmd/csm.restoreFirewallProfile": "Saved firewall profile named on the command line, checked before it is written",
       "cmd/csm.runBaseline": "Command line --confirm flag; also decodes the daemon reply",
       "cmd/csm.runExportCLI": "Command line --since flag; also decodes the daemon history reply",
       "cmd/csm.runFirewallActions": "Command line arguments; also decodes the daemon reply",

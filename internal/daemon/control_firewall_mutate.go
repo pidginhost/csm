@@ -215,6 +215,10 @@ func (c *ControlListener) handleFirewallTempBan(argsRaw json.RawMessage) (any, e
 	if err != nil {
 		return nil, fmt.Errorf("parsing duration %q: %w", args.Timeout, err)
 	}
+	// The engine reads zero as permanent.
+	if timeout <= 0 {
+		return nil, fmt.Errorf("duration %q must be longer than zero", args.Timeout)
+	}
 	if net.ParseIP(args.IP) == nil {
 		return nil, fmt.Errorf("invalid ip: %q", args.IP)
 	}
@@ -247,6 +251,10 @@ func (c *ControlListener) handleFirewallTempAllow(argsRaw json.RawMessage) (any,
 	timeout, err := time.ParseDuration(args.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("parsing duration %q: %w", args.Timeout, err)
+	}
+	// The engine reads zero as permanent.
+	if timeout <= 0 {
+		return nil, fmt.Errorf("duration %q must be longer than zero", args.Timeout)
 	}
 	if net.ParseIP(args.IP) == nil {
 		return nil, fmt.Errorf("invalid ip: %q", args.IP)

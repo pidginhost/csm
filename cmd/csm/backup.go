@@ -250,7 +250,17 @@ func addBytes(tw *tar.Writer, name string, data []byte) error {
 	return err
 }
 
-func addDir(tw *tar.Writer, dir, prefix string, excludeAbs []string, skipRelPaths ...string) error {
+func addDir(tw *tar.Writer, dir, prefix string, excludePaths []string, skipRelPaths ...string) error {
+	// Walk does not descend into a root that is a link.
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		if _, linkErr := os.Lstat(dir); linkErr == nil {
+			// Callers skip a missing source, not one whose volume is not mounted.
+			return fmt.Errorf("backup source %s cannot be followed: %v", dir, err)
+		}
+		return err
+	}
+	dir = resolved
 	info, err := os.Stat(dir)
 	if err != nil {
 		return err
@@ -264,6 +274,14 @@ func addDir(tw *tar.Writer, dir, prefix string, excludeAbs []string, skipRelPath
 	skip := map[string]bool{}
 	for _, name := range skipRelPaths {
 		skip[name] = true
+	}
+	// Compared by identity: these paths may reach dir through a link.
+	var excluded []os.FileInfo
+	for _, name := range excludePaths {
+		// #nosec G703 -- output path the operator names on the command line.
+		if excludedInfo, statErr := os.Lstat(name); statErr == nil {
+			excluded = append(excluded, excludedInfo)
+		}
 	}
 	return filepath.Walk(dir, func(filePath string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -284,20 +302,15 @@ func addDir(tw *tar.Writer, dir, prefix string, excludeAbs []string, skipRelPath
 			return nil
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
+			fmt.Fprintf(os.Stderr, "backup: %s is a symlink and is not in the archive\n", path.Join(prefix, rel))
 			return nil
 		}
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		if len(excludeAbs) > 0 {
-			abs, absErr := filepath.Abs(filePath)
-			if absErr != nil {
-				return absErr
-			}
-			for _, excluded := range excludeAbs {
-				if abs == excluded {
-					return nil
-				}
+		for _, e := range excluded {
+			if os.SameFile(info, e) {
+				return nil
 			}
 		}
 		return addFile(tw, filePath, path.Join(prefix, rel))

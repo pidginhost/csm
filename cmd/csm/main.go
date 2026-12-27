@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -1025,7 +1026,7 @@ func runTieredChecks(tier checks.Tier, sendAlerts bool) {
 	}
 	if !sendAlerts {
 		for _, f := range r.FindingList {
-			fmt.Println(f.String())
+			fmt.Println(terminalFinding(f))
 		}
 	}
 	fmt.Printf("tier=%s findings=%d new=%d elapsed_ms=%d\n",
@@ -1367,12 +1368,6 @@ func runDBClean() {
 	}
 
 	subcmd := os.Args[2]
-	preview := false
-	for _, arg := range os.Args[3:] {
-		if arg == "--preview" || arg == "--dry-run" {
-			preview = true
-		}
-	}
 
 	switch subcmd {
 	case "--help", "help":
@@ -1384,21 +1379,12 @@ func runDBClean() {
 		}
 
 	case "--revoke-user":
-		if len(os.Args) < 5 {
-			fmt.Fprintf(os.Stderr, "Usage: csm db-clean --revoke-user <account> <user_id> [--demote] [--preview]\n")
+		words, preview, demote := dbCleanArgs(2, "--revoke-user <account> <user_id> [--demote] [--preview]", "--demote")
+		account := words[0]
+		userID, err := strconv.Atoi(words[1])
+		if err != nil || userID <= 0 {
+			fmt.Fprintf(os.Stderr, "Invalid user ID: %s\n", words[1])
 			os.Exit(1)
-		}
-		account := os.Args[3]
-		var userID int
-		if _, err := fmt.Sscanf(os.Args[4], "%d", &userID); err != nil || userID <= 0 {
-			fmt.Fprintf(os.Stderr, "Invalid user ID: %s\n", os.Args[4])
-			os.Exit(1)
-		}
-		demote := false
-		for _, arg := range os.Args[5:] {
-			if arg == "--demote" {
-				demote = true
-			}
 		}
 		result := checks.DBRevokeUser(account, userID, demote, preview)
 		fmt.Fprint(os.Stderr, checks.FormatDBCleanResult(result))
@@ -1407,23 +1393,15 @@ func runDBClean() {
 		}
 
 	case "--delete-spam":
-		if len(os.Args) < 4 {
-			fmt.Fprintf(os.Stderr, "Usage: csm db-clean --delete-spam <account> [--preview]\n")
-			os.Exit(1)
-		}
-		account := os.Args[3]
-		result := checks.DBDeleteSpam(account, preview)
+		words, preview, _ := dbCleanArgs(1, "--delete-spam <account> [--preview]")
+		result := checks.DBDeleteSpam(words[0], preview)
 		fmt.Fprint(os.Stderr, checks.FormatDBCleanResult(result))
 		if !result.Success {
 			os.Exit(1)
 		}
 
 	case "--drop-object":
-		if len(os.Args) < 7 {
-			fmt.Fprintf(os.Stderr, "Usage: csm db-clean --drop-object <account> <schema> <type> <name> [--preview]\n")
-			fmt.Fprintf(os.Stderr, "  <type> in {trigger, event, procedure, function}\n")
-			os.Exit(1)
-		}
+		words, preview, _ := dbCleanArgs(4, "--drop-object <account> <schema> <type> <name> [--preview]\n  <type> in {trigger, event, procedure, function}")
 		// The CLI keeps bbolt access through store.EnsureOpen because
 		// DBDropObject persists a backup record before issuing DROP.
 		// The daemon must be stopped while the operator runs this --
@@ -1435,11 +1413,7 @@ func runDBClean() {
 			fmt.Fprintln(os.Stderr, "Stop the daemon first: systemctl stop csm")
 			os.Exit(1)
 		}
-		account := os.Args[3]
-		schema := os.Args[4]
-		kind := os.Args[5]
-		name := os.Args[6]
-		result := checks.DBDropObject(account, schema, kind, name, preview)
+		result := checks.DBDropObject(words[0], words[1], words[2], words[3], preview)
 		fmt.Fprint(os.Stderr, checks.FormatDBCleanResult(result))
 		if !result.Success {
 			os.Exit(1)
@@ -1450,6 +1424,20 @@ func runDBClean() {
 		printDBCleanUsage()
 		os.Exit(1)
 	}
+}
+
+// dbCleanArgs reads the arguments of a db-clean subcommand that takes count
+// words, and exits with its usage when they do not fit.
+func dbCleanArgs(count int, usage string, flags ...string) (words []string, preview, demote bool) {
+	words, set, err := strictArgs(os.Args[3:], append(flags, "--preview", "--dry-run")...)
+	if err != nil || len(words) != count {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "csm db-clean: %v\n", err)
+		}
+		fmt.Fprintf(os.Stderr, "Usage: csm db-clean %s\n", usage)
+		os.Exit(1)
+	}
+	return words, set["--preview"] || set["--dry-run"], set["--demote"]
 }
 
 func printDBCleanUsage() {
