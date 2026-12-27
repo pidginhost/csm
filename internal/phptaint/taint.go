@@ -363,6 +363,15 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		}
 		assignments = append(assignments, taintAssignment{node: s.call, rhs: rhs, sent: true})
 	}
+	for _, w := range f.fileWrites {
+		if name := f.saved[w.data[0]]; name != "" {
+			rhs, ok := spanOf(w.data[0])
+			if !ok {
+				return nil, false
+			}
+			assignments = append(assignments, taintAssignment{target: name, node: w.data[0], rhs: rhs})
+		}
+	}
 	for i, arg := range f.passes {
 		rhs, ok := spanOf(arg.value)
 		if !ok {
@@ -701,6 +710,12 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 	for _, s := range f.sends {
 		assignments = append(assignments, taintAssignment{sent: true})
 		exprs = append(exprs, s.value)
+	}
+	for _, w := range f.fileWrites {
+		if name := f.saved[w.data[0]]; name != "" {
+			assignments = append(assignments, taintAssignment{target: name})
+			exprs = append(exprs, w.data[0])
+		}
 	}
 	for i, arg := range f.passes {
 		assignments = append(assignments, taintAssignment{passed: int32(i + 1)}) // #nosec G115 -- bounded by maxCollectedNodes
@@ -1451,7 +1466,7 @@ func (paths *filePaths) findFlows(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !paths.canRead(s.expr) {
+		if !includeSink(s.kind) && paths.isInert(inertCode, s.expr) || !paths.canRead(s.expr) {
 			continue
 		}
 		sub := paths.calls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
@@ -1541,8 +1556,13 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 		return sanitize(names[0], maxSegmentBytes)
 	}
 	vars := make([]string, 0, len(sub.vars)+len(sub.propNodes))
+	included := false
 	for _, read := range sub.variableReads(reads) {
 		if _, ok := summaries.read(read, st); ok {
+			if read.name == sub.saved[read.node] {
+				included = true
+				continue
+			}
 			name := strings.TrimSuffix(read.name, "->")
 			if sub.shared[read.node] != nil {
 				base, properties := accessPath(read.node)
@@ -1554,6 +1574,9 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 	sort.Strings(vars)
 	if len(vars) > 0 {
 		return sanitize("$"+vars[0], maxSegmentBytes)
+	}
+	if included {
+		return "include", false
 	}
 	if raised != nil {
 		return sanitize(functionLabel(raised), maxSegmentBytes)
@@ -1773,6 +1796,9 @@ func (paths *filePaths) taintedWritePaths(
 	}
 	handles := map[string]writtenEvidence{}
 	for _, w := range f.fileWrites {
+		if f.saved[w.data[0]] != "" {
+			continue // the include reads the value instead; see indexExports
+		}
 		// Every spread is a candidate for data. Select the evidence before
 		// rendering and hashing the shared path, which can itself be large.
 		var sub *scopeFacts

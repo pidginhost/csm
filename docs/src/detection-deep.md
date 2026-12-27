@@ -354,6 +354,16 @@ The analyzer does not know in which order functions run. A property or a global 
 
 A remote value that only decides something is not tracked: the condition of `? :`, a comparison, `!`, `isset`, a logical operator or a `match` test. None of its text can run. A value assigned inside such a test is still tracked.
 
+Remote content cannot run either when it stands directly in the code as a plain value:
+
+- The value is written by `var_export` with the word `true` as its second argument, or is a number or bool from `(int)`, `(float)`, `(bool)`, `intval`, `floatval`, `doubleval` or `boolval`.
+- One expression builds the whole code from quoted text and such values, and the code only returns them, alone or in arrays. It can start with a check such as `defined('X') or die;` and must end with `;` or `?>`.
+- A file written like this must start with `<?php`, and the call to `file_put_contents` must have no third argument.
+
+A language or settings cache usually looks like this: `file_put_contents($f, '<?php return ' . var_export($data, true) . ';'); $data = include $f;`.
+
+CSM keeps tracking the value in every other case. Examples are a value inside quotes or a comment, a value passed on to another function, code kept in a variable first, and the output of `json_encode` or `serialize`. What the code or the file returns is still remote content, so running it later is reported, decoded or not. An exported object can call a method of its class, so `var_export` does not count in a file that mentions `unserialize`, `__set_state` or a similar name. A written file does not count when the script mentions a `php:` address or its own stream wrappers or filters, because these can change what is written.
+
 Inside a function, CSM can ignore a read when every alternative in an `if` compares the same variable to quoted text and the branch only builds text in one assignment. For example, an XML-RPC wrapper may insert a type name only after checking it against known names.
 
 CSM keeps tracking the value when the text is a number compared with `==`, or when an object, a reference or a callback could change the value before the read. A file object can return different text on successive reads, so CSM also keeps tracking when it cannot tell which class PHP creates.

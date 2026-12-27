@@ -373,6 +373,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Documentation search indexes and password hash settings are no longer reported as miner configuration.
 - Plugin upload handlers that check the user's permission first are no longer reported as malicious uploaders.
 - PHP taint analysis no longer raises High alerts when a remote reply only chooses between fixed files or supplies a match count.
+- PHP taint analysis no longer reports scripts that save downloaded data as a plain PHP value and load it back.
 - New administrators and external scripts that an account scan or full scan job finds first in a site database are still alerted by the next scheduled scan.
 - An SSH hardening fix now stops and leaves the SSH configuration alone when the markers around CSM's settings are damaged.
 - Applying an SSH hardening fix no longer drops or changes other settings an administrator added next to CSM's own.

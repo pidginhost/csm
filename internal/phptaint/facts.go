@@ -161,7 +161,11 @@ type scopeFacts struct {
 	// It is the bridge the fetch-write-include dropper relies on:
 	// remote content lands in a local file that an include then executes
 	// by path, with no variable ever carrying the taint into the sink.
-	fileWrites     []fileWriteSite
+	fileWrites []fileWriteSite
+	// saved names the variable that stands for the value in a file of inert
+	// code, by the data of the write and the path of the include. Shared by
+	// every scope; see indexExports.
+	saved          map[ast.Vertex]string
 	precisionLoss  map[string]bool
 	visited        int
 	budgetExceeded bool
@@ -396,6 +400,8 @@ type fileWriteSite struct {
 	to     ast.Vertex
 	handle bool // to is what fopen returned, not a path
 	data   []ast.Vertex
+	// replaces is set when data becomes the whole content of the file.
+	replaces bool
 }
 
 // fileWriteCalls write their second argument to the file their first names.
@@ -410,11 +416,13 @@ func callFileWriteSites(name string, node ast.Vertex) []fileWriteSite {
 	if !certain {
 		return nil
 	}
-	data, _ := boundArg(call.Args, 1, "data")
+	data, known := boundArg(call.Args, 1, "data")
 	if len(data) == 0 {
 		return nil
 	}
-	return []fileWriteSite{{to: to[0], handle: name != "file_put_contents", data: data}}
+	handle := name != "file_put_contents"
+	// Any further argument can be a flag that appends.
+	return []fileWriteSite{{to: to[0], handle: handle, data: data, replaces: known && !handle && len(call.Args) == 2}}
 }
 
 func callSinkSites(name string, node ast.Vertex) []sinkSite {
@@ -835,6 +843,7 @@ type resolvedCallIndex struct {
 	helperTargets map[ast.Vertex]ast.Vertex
 	compared      map[*ast.ExprVariable]bool
 	declared      map[string]bool
+	saved         map[ast.Vertex]string
 }
 
 // resolve returns the call under its canonical name.
@@ -858,6 +867,7 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 		helperTargets: f.helperTargets,
 		compared:      f.compared,
 		declared:      f.declared,
+		saved:         f.saved,
 	}
 	if index.declared == nil {
 		index.declared = make(map[string]bool, len(f.funcs))
@@ -885,6 +895,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out.shared = index.shared
 	out.compared = index.compared
 	out.declared = index.declared
+	out.saved = index.saved
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
 	for i, call := range out.callNodes {
 		out.callNodes[i] = index.resolve(call)
@@ -1128,6 +1139,12 @@ func (f *scopeFacts) withoutNestedDeclarationVars(exclude *spanIndex) *scopeFact
 			out.writes = append(out.writes, n)
 		}
 	}
+	out.sinks = make([]sinkSite, 0, len(f.sinks))
+	for _, s := range f.sinks {
+		if keep(s.expr) {
+			out.sinks = append(out.sinks, s)
+		}
+	}
 	// vars feeds the evidence strings only, never a taint decision, but it is
 	// rebuilt from the surviving nodes anyway so a report never names a
 	// variable that belongs to a nested declaration and was excluded from the
@@ -1197,6 +1214,11 @@ func (f *scopeFacts) localReads(index regionIndex, groups map[ast.Vertex]string)
 		add(n, groups[n])
 		if ref := f.shared[n]; ref != nil {
 			add(n, ref.name)
+		}
+	}
+	if len(f.saved) > 0 {
+		for _, s := range f.sinks {
+			add(s.expr, f.saved[s.expr])
 		}
 	}
 	if f.calls["func_get_args"] || f.calls["func_get_arg"] {
