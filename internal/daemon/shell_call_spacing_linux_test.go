@@ -123,6 +123,51 @@ func TestRealtimeCommentedCallInNamespaceAlerts(t *testing.T) {
 	}
 }
 
+func TestRealtimePackedPayloadToleratesSpaceAndComments(t *testing.T) {
+	_, confirmed := countResponses(t)
+	long := strings.Repeat("c3lzdGVt", 9)
+	for _, body := range []string{
+		"<?php eval(base64_decode('c3lzdGVtKCRfR0VUWzBdKTs='));",
+		"<?php eval/**/(base64_decode('c3lzdGVtKCRfR0VUWzBdKTs='));",
+		"<?php eval/**/(base64_decode('" + long + "'));",
+		"<?php eval (base64_decode/**/('" + long + "'));",
+		"<?php eval#\n(gzinflate(base64_decode('" + long + "')));",
+		"<?php $a = ['x' => eval/**/(base64_decode('" + long + "'))];",
+		"<?php echo \"{${eval/**/(base64_decode('" + long + "'))}}\";",
+		"<?php $a = '\xff\xff\xff\u212a'; eval/**/(base64_decode('" + long + "'));",
+	} {
+		*confirmed = 0
+		if got := realtimePHPChecks(t, body); len(got) != 1 || *confirmed != 1 {
+			t.Errorf("%q: findings %v, quarantine asked %d times", body, got, *confirmed)
+		}
+	}
+	*confirmed = 0
+	for _, body := range []string{
+		"<?php eval (base64_decode($x));",
+		"<?php eval/**/(trim(base64_decode($x)));",
+		"<?php eval(//x\ntrim(gzinflate($x)));",
+		"<?php assert/**/(base64_decode($x));",
+		"<?php namespace a; assert/**/(base64_decode('" + long + "'));",
+	} {
+		if realtimePHPChecks(t, body)["obfuscated_php_realtime"] != alert.Critical {
+			t.Errorf("no Critical finding for %q", body)
+		}
+	}
+	for _, body := range []string{
+		"<?php assert(\n  strlen(base64_decode($key)) === 32\n);",
+		"<?php $o->eval (base64_decode($x)); function eval/**/(base64_decode $x) {}",
+		"<?php eval ($template);\n$x = base64_decode($y);",
+		"<?php echo 'eval (base64_decode($x))'; // eval (base64_decode($x))",
+	} {
+		if got := realtimePHPChecks(t, body); len(got) != 0 {
+			t.Errorf("%q: findings %v", body, got)
+		}
+	}
+	if *confirmed != 0 {
+		t.Errorf("quarantine asked %d times", *confirmed)
+	}
+}
+
 // Uploads and known web shell names are read further than other PHP files.
 func TestCommentedShellPastTheHeadIsConfirmed(t *testing.T) {
 	_, confirmed := countResponses(t)
@@ -134,6 +179,7 @@ func TestCommentedShellPastTheHeadIsConfirmed(t *testing.T) {
 		for _, call := range []string{
 			"system($_POST['c']);",
 			"system/**/($_POST['c']);",
+			"eval/**/(base64_decode('c3lzdGVtKCRfR0VUWzBdKTs='));",
 		} {
 			*confirmed = 0
 			got := analyzedChecks(t, name, filler+call)

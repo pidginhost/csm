@@ -2332,14 +2332,26 @@ var directPHPDecoderExecutionRE = regexp.MustCompile(
 		strings.Join(realtimePHPDecoders[:], "|") + `)\s*\(`,
 )
 
+// decodedPHPExecutionRE matches an eval of decoded text at any depth. An assert
+// can check a decoded value over several lines, so it needs one line or a
+// decoder as its direct argument.
+var decodedPHPExecutionRE = regexp.MustCompile(
+	`\b(?:eval\s*\([^;{}]*|assert\s*\((?:[^;{}\n]*|\s*@?\s*))\b(?:` +
+		strings.Join(realtimePHPDecoders[:], "|") + `)\s*\(`,
+)
+
 const packedPHPLiteral = `(?:'[a-z0-9+/=]{12,}'|"[a-z0-9+/=]{12,}")`
 
-var packedLiteralPHPExecutionRE = regexp.MustCompile(
-	`(?i)^(?:eval|assert)\s*\(\s*@?\s*` +
-		`(?:base64_decode\s*\(\s*` + packedPHPLiteral + `\s*\)` +
-		`|(?:gzinflate|gzuncompress|str_rot13|gzdecode)\s*\(\s*` +
-		`base64_decode\s*\(\s*` + packedPHPLiteral + `\s*\)\s*\))\s*\)`,
-)
+// phpGap is what PHP allows between two tokens. Comments inside an
+// interpolated string are still in the text this is matched against.
+const phpGap = `(?:\s|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|(?:#|//)[^\r\n]*)*`
+
+var packedLiteralPHPExecutionRE = regexp.MustCompile(strings.ReplaceAll(
+	`(?i)^(?:eval|assert)\s*\(\s*@?\s*`+
+		`(?:base64_decode\s*\(\s*`+packedPHPLiteral+`\s*\)`+
+		`|(?:gzinflate|gzuncompress|str_rot13|gzdecode)\s*\(\s*`+
+		`base64_decode\s*\(\s*`+packedPHPLiteral+`\s*\)\s*\))\s*\)`,
+	`\s*`, phpGap))
 
 var confirmedPHPExecNames = map[string]struct{}{
 	"assert": {}, "create_function": {}, "eval": {}, "exec": {},
@@ -2578,8 +2590,9 @@ func isPHPSpace(b byte) bool {
 type phpExecution struct {
 	flow   bool // request input reaches a built-in execution primitive
 	packed bool // a literal encoded payload is executed
-	// Also counts calls that a function of the script may answer.
-	suspectFlow bool
+	// These two also count calls that a function of the script may answer.
+	suspectFlow   bool
+	suspectDecode bool
 }
 
 func (e phpExecution) confirmed() bool { return e.flow || e.packed }
@@ -2589,9 +2602,10 @@ func (e phpExecution) confirmed() bool { return e.flow || e.packed }
 func judgePHPExecution(source, structure string) phpExecution {
 	calls, builtins := maskUserDispatchedPHPCalls(lowerPHP(checks.MaskPHPServerValues(source, structure)))
 	return phpExecution{
-		flow:        looksLikePHPWebshell([]byte(builtins)),
-		packed:      hasPackedLiteralPHPExecution(lowerPHP(source), builtins),
-		suspectFlow: looksLikePHPWebshell([]byte(calls)),
+		flow:          looksLikePHPWebshell([]byte(builtins)),
+		packed:        hasPackedLiteralPHPExecution(lowerPHP(source), builtins),
+		suspectFlow:   looksLikePHPWebshell([]byte(calls)),
+		suspectDecode: decodedPHPExecutionRE.MatchString(calls),
 	}
 }
 
@@ -2706,6 +2720,13 @@ github:
 		}
 	}
 
+	if judged.packed {
+		fm.sendConfirmedPHPFinding(fd, data, scanned, "obfuscated_php_realtime",
+			fmt.Sprintf("Obfuscated PHP detected: %s", path),
+			"PHP code executes an encoded payload", path, procInfo)
+		return contentScanResult{matched: true}
+	}
+
 	// eval + decoder combo — require same-line nesting to avoid FPs on
 	// legitimate plugins that use these functions in unrelated contexts.
 	evalStr := "eval("     // search target for PHP eval function calls
@@ -2726,15 +2747,20 @@ decoder:
 			if strings.Contains(line, dec) {
 				message := fmt.Sprintf("Obfuscated PHP detected: %s", path)
 				details := fmt.Sprintf("PHP code execution with %s on same line", dec)
-				if judged.confirmed() {
-					fm.sendConfirmedPHPFinding(fd, data, scanned, "obfuscated_php_realtime", message, details, path, procInfo)
-					return contentScanResult{matched: true}
-				}
 				fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime", message, details, path, procInfo)
 				suspicious = true
 				break decoder
 			}
 		}
+	}
+
+	// The literal names above miss a call with whitespace or a comment before
+	// its parenthesis.
+	if judged.suspectDecode {
+		fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
+			fmt.Sprintf("Obfuscated PHP detected: %s", path),
+			"PHP code execution with decoded text", path, procInfo)
+		suspicious = true
 	}
 
 	// Fragmented base64 evasion: $a="base"; $b="64_decode"; $c=$a.$b;
