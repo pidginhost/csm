@@ -293,6 +293,22 @@ func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 	}
 }
 
+func TestAnalyze_WorkLimitCountsLocalsOfRepeatedCalls(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`function f(){var z`)
+	for i := range 40_000 {
+		b.WriteString(",a" + strconv.Itoa(i))
+	}
+	b.WriteString(`}document.addEventListener("keydown",function(e){`)
+	b.WriteString(strings.Repeat("f();", 40_000))
+	b.WriteString(`fetch("/api/collect?k="+e.key);});`)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if got := Analyze(ctx, []byte(b.String())); got.Status != StatusResourceLimit {
+		t.Fatalf("Status = %v (%s), want a resource limit", got.Status, got.Reason)
+	}
+}
+
 func TestAnalyze_InternalPanicReportsPanicWithoutResults(t *testing.T) {
 	got := analyzeWithPass(context.Background(), []byte(candidateSrc),
 		func(context.Context, *js.AST, *resourceBudget) ([]Result, int, bool, error) {

@@ -329,8 +329,8 @@ func isScheduledCallbackName(name string) bool {
 	}
 }
 
-// sharedState projects a state onto its file-scope portion: the shared variables
-// plus the heap reachable from them. This is the may-state that callbacks publish
+// sharedState projects a state onto its shared portion: the file-scope and
+// captured variables plus the heap reachable from them. This is the may-state that callbacks publish
 // to and consume from one another.
 func (a *analysis) sharedState(src *state) *state {
 	out := a.newState()
@@ -519,6 +519,7 @@ func (a *analysis) analyzeCallee(fn *funcInfo, args []value, st *state) value {
 	a.inProgress[fn] = true
 	a.retStack = append(a.retStack, value{})
 	a.returnExits = append(a.returnExits, nil)
+	a.clearFunctionLocals(fn, sub)
 	a.bindParams(fn.params, args, sub)
 
 	sub = a.analyzeBlock(fn.body, sub)
@@ -560,6 +561,7 @@ func (a *analysis) analyzeAsyncPrefix(fn *funcInfo, args []value, caller *state)
 	a.stopAtAwait = true
 	a.retStack = append(a.retStack, value{})
 	a.returnExits = append(a.returnExits, nil)
+	a.clearFunctionLocals(fn, sub)
 	a.bindParams(fn.params, args, sub)
 	sub = a.analyzeBlock(fn.body, sub)
 	exits := a.popReturnExits(sub)
@@ -587,12 +589,22 @@ func (a *analysis) removeFunctionLocals(fn *funcInfo, st *state) {
 	}
 }
 
-func (a *analysis) functionLocals(fn *funcInfo) map[*js.Var]bool {
-	if locals, ok := a.localCache[fn.body]; ok {
-		return locals
+// clearFunctionLocals starts an invocation with its own bindings. A captured
+// variable stays in the state after a call, but a later call does not see it.
+func (a *analysis) clearFunctionLocals(fn *funcInfo, st *state) {
+	for cv := range a.functionLocals(fn) {
+		st.delEnv(cv)
 	}
-	locals := collectFunctionLocals(fn.body)
-	a.localCache[fn.body] = locals
+}
+
+func (a *analysis) functionLocals(fn *funcInfo) map[*js.Var]bool {
+	locals, ok := a.localCache[fn.body]
+	if !ok {
+		locals = collectFunctionLocals(fn.body)
+		a.localCache[fn.body] = locals
+	}
+	// Every caller visits all of them.
+	a.budget.work += len(locals)
 	return locals
 }
 

@@ -18,6 +18,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield now blocks more kinds of small web shells under `wp-content`, including ones padded with filler.
 - With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
 - When a file matches several signature rules, the realtime alert and automatic quarantine now follow the most serious one.
+- The deep scan now follows keystrokes through closures, so it finds more JavaScript keyloggers.
 
 ### Changed
 

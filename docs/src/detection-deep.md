@@ -174,6 +174,8 @@ CSM limits the work it repeats for calls nested in each other. A file built to e
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 
+A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function.
+
 It runs inside the scheduled deep scan, on the same file snapshots as the YARA pass. It is independent of the YARA backend and has its own rolling cursor.
 
 To turn it off, add `js_keylogger_dataflow` (or the owner ID `js_taint_deep`) to `disabled_checks`. Disabling the YARA scan does not disable this analyzer.

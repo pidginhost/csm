@@ -283,13 +283,74 @@ type functionLocalCollector struct {
 func (c *functionLocalCollector) Exit(js.INode) {}
 
 func (c *functionLocalCollector) Enter(n js.INode) js.IVisitor {
-	switch x := n.(type) {
-	case *js.BlockStmt:
-		for _, v := range x.Declared {
-			c.locals[canonicalVar(v)] = true
-		}
-	case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl:
+	for _, v := range declaredVars(n) {
+		c.locals[canonicalVar(v)] = true
+	}
+	if isFunctionNode(n) {
 		return nil
 	}
 	return c
+}
+
+// declaredVars returns the variables a node's own scope declares.
+func declaredVars(n js.INode) js.VarArray {
+	switch x := n.(type) {
+	case *js.BlockStmt:
+		return x.Declared
+	case *js.SwitchStmt:
+		return x.Declared
+	default:
+		return nil
+	}
+}
+
+func isFunctionNode(n js.INode) bool {
+	switch n.(type) {
+	case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl:
+		return true
+	default:
+		return false
+	}
+}
+
+// addCapturedVars adds every variable that a nested function uses to shared. A
+// closure keeps such a variable alive after the declaring call returns.
+func addCapturedVars(ast *js.AST, shared map[*js.Var]bool) {
+	js.Walk(&captureVisitor{owner: map[*js.Var]js.INode{}, shared: shared}, ast)
+}
+
+type captureVisitor struct {
+	functions []js.INode
+	owner     map[*js.Var]js.INode
+	shared    map[*js.Var]bool
+}
+
+func (c *captureVisitor) Enter(n js.INode) js.IVisitor {
+	if isFunctionNode(n) {
+		c.functions = append(c.functions, n)
+	}
+	for _, v := range declaredVars(n) {
+		c.owner[canonicalVar(v)] = c.function()
+	}
+	if v, ok := n.(*js.Var); ok {
+		cv := canonicalVar(v)
+		if owner, ok := c.owner[cv]; ok && owner != c.function() {
+			c.shared[cv] = true
+		}
+	}
+	walkComputedClassName(c, n)
+	return c
+}
+
+func (c *captureVisitor) Exit(n js.INode) {
+	if isFunctionNode(n) {
+		c.functions = c.functions[:len(c.functions)-1]
+	}
+}
+
+func (c *captureVisitor) function() js.INode {
+	if len(c.functions) == 0 {
+		return nil
+	}
+	return c.functions[len(c.functions)-1]
 }

@@ -87,6 +87,7 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	for _, v := range ast.Declared {
 		sharedVars[canonicalVar(v)] = true
 	}
+	addCapturedVars(ast, sharedVars)
 	a := &analysis{
 		ctx:        ctx,
 		budget:     budget,
@@ -116,7 +117,7 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 }
 
 // analyzeReachable runs the top level once, then every reachable callback root to
-// a fixed point over the file-scope may-state that callbacks publish to and read
+// a fixed point over the shared may-state that callbacks publish to and read
 // from one another.
 func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 	// The top level runs once with a clean published state, so a request that runs
@@ -136,6 +137,7 @@ func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 		for i := range roots {
 			st := global.clone()
 			a.suspensions = make([]*state, 0)
+			a.clearFunctionLocals(roots[i].fn, st)
 			a.bindRootParams(roots[i], st)
 			a.returnExits = append(a.returnExits, nil)
 			st = a.analyzeBlock(roots[i].fn.body, st)
