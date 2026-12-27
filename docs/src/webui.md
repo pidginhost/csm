@@ -100,6 +100,8 @@ A save edits only the values you changed in `csm.yaml`:
 
 - A setting you did not touch is never written, also when it is missing from the file. A switch that has its own default when unset shows **Default**, **Enabled** or **Disabled**.
 - A section missing from the file is added.
+- A number outside the limits of its field is refused. A value already in the file that is outside them stays as it is.
+- Clearing a field that has a built-in default brings the default back.
 - Comments beside a changed value stay. In a list, comments on the entries you keep stay, and comments on removed entries go.
 - When the file is written in a way CSM cannot edit without touching other settings, the save fails and the file stays as it was.
 

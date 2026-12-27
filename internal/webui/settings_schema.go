@@ -166,8 +166,8 @@ var settingsSections = []SettingsSection{
 		Group:    SectionGroupAlerting,
 		Restart:  false,
 		Fields: []SettingsField{
-			{YAMLPath: "mail_queue_warn", Type: "int", Label: "Mail queue warn", Min: int64p(0), FieldGroup: FieldGroupScanIntervals},
-			{YAMLPath: "mail_queue_crit", Type: "int", Label: "Mail queue critical", Min: int64p(0), FieldGroup: FieldGroupScanIntervals},
+			{YAMLPath: "mail_queue_warn", Type: "int", Label: "Mail queue warn", Min: int64p(1), FieldGroup: FieldGroupScanIntervals},
+			{YAMLPath: "mail_queue_crit", Type: "int", Label: "Mail queue critical", Min: int64p(1), FieldGroup: FieldGroupScanIntervals},
 			{YAMLPath: "deep_scan_interval_min", Type: "int", Label: "Deep scan interval (min)", Min: int64p(1), FieldGroup: FieldGroupScanIntervals},
 			{YAMLPath: "multi_ip_login_threshold", Type: "int", Label: "Multi-IP login threshold", Min: int64p(1), FieldGroup: FieldGroupAccountSpray},
 			{YAMLPath: "multi_ip_login_window_min", Type: "int", Label: "Multi-IP login window (min)", Min: int64p(1), FieldGroup: FieldGroupAccountSpray},
@@ -363,7 +363,7 @@ var settingsSections = []SettingsSection{
 		Fields: []SettingsField{
 			{YAMLPath: "enabled", Type: "bool", Label: "Challenge pages enabled"},
 			{YAMLPath: "listen_port", Type: "int", Label: "Listen port", Min: int64p(1), Max: int64p(65535)},
-			{YAMLPath: "difficulty", Type: "int", Label: "PoW difficulty (0-5)", Min: int64p(0), Max: int64p(5)},
+			{YAMLPath: "difficulty", Type: "int", Label: "PoW difficulty (1-5)", Min: int64p(1), Max: int64p(5)},
 			{YAMLPath: "trusted_proxies", Type: "[]string", Label: "Trusted proxy IPs"},
 			// challenge.secret is auto-generated at daemon startup; intentionally
 			// omitted so the UI cannot overwrite or leak the HMAC key.
@@ -437,7 +437,7 @@ var settingsSections = []SettingsSection{
 			{YAMLPath: "clamd_socket", Type: "string", Label: "clamd socket", FileOnly: true},
 			{YAMLPath: "scan_timeout", Type: "string", Label: "Scan timeout", Placeholder: "30s"},
 			{YAMLPath: "max_attachment_size", Type: "int", Label: "Max attachment bytes", Min: int64p(1024)},
-			{YAMLPath: "max_archive_depth", Type: "int", Label: "Max archive depth", Min: int64p(0)},
+			{YAMLPath: "max_archive_depth", Type: "int", Label: "Max archive depth", Min: int64p(1)},
 			{YAMLPath: "max_archive_files", Type: "int", Label: "Max archive files", Min: int64p(1)},
 			{YAMLPath: "max_extraction_size", Type: "int", Label: "Max extraction bytes", Min: int64p(1024)},
 			{YAMLPath: "quarantine_infected", Type: "bool", Label: "Quarantine infected"},

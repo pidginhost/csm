@@ -2065,7 +2065,7 @@ POST /api/v1/settings/firewall/revert           Revert tentative firewall change
 
 Sections map to top-level config keys: `alerts`, `auto_response`, `challenge`, `reputation`, `performance`, `infra_ips`, `sentry`, etc.
 
-A write persists to `csm.yaml`, re-records the integrity hash, and hot-reloads where possible. Restart-required changes are queued for `/api/v1/settings/restart`. Invalid field values return 422 and do not touch disk.
+A write persists to `csm.yaml`, re-records the integrity hash, and hot-reloads where possible. Restart-required changes are queued for `/api/v1/settings/restart`. Invalid field values return 422 and do not touch disk. That includes an integer outside the `min` and `max` the schema shows for its field. The limits apply to the values a request sends, not to values already in `csm.yaml`.
 
 Section writes, the firewall tentative apply and `/api/v1/verified-bots/apply` need the `etag` of the matching GET in an `If-Match` header. If `csm.yaml` changed since that GET, including by hand, the write returns 412. Read the current values and send the change again.
 

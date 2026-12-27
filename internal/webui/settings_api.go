@@ -493,6 +493,10 @@ func (s *Server) prepareSettingsCandidate(w http.ResponseWriter, section Setting
 		writeJSONError(w, "yaml edit: "+err.Error(), http.StatusInternalServerError)
 		return nil, false
 	}
+	if err = adoptDefaults(&clone, edited, section, changes); err != nil {
+		writeJSONError(w, "load edited config: "+err.Error(), http.StatusUnprocessableEntity)
+		return nil, false
+	}
 	effectiveClone, err := config.LoadBytesWithDir(edited, s.cfg.ConfigDir)
 	if err != nil {
 		writeJSONError(w, "load edited merged config: "+err.Error(), http.StatusUnprocessableEntity)
@@ -719,6 +723,13 @@ func buildChangeSet(section SettingsSection, clone *config.Config, changes map[s
 			raw = normalised
 		}
 
+		if field.Type == "int" {
+			if msg := outsideLimits(field, raw); msg != "" {
+				errs = append(errs, fieldError{Field: key, Message: msg})
+				continue
+			}
+		}
+
 		// For float fields, coerce JSON string -> JSON number so the downstream
 		// json.Unmarshal into *float64 (in applyToClone) succeeds.
 		if field.Type == "float" {
@@ -745,6 +756,49 @@ func buildChangeSet(section SettingsSection, clone *config.Config, changes map[s
 		}
 	}
 	return out, errs
+}
+
+// outsideLimits says why an integer does not fit the field, or "" when it
+// does. A value that is not an integer fails later, when it is decoded. Only
+// a save asks: a config written before the limits still loads.
+func outsideLimits(field *SettingsField, raw json.RawMessage) string {
+	var n int64
+	if err := json.Unmarshal(raw, &n); err != nil || string(raw) == "null" {
+		return ""
+	}
+	low, high := field.Min != nil && n < *field.Min, field.Max != nil && n > *field.Max
+	switch {
+	case (low || high) && field.Min != nil && field.Max != nil:
+		return fmt.Sprintf("must be between %d and %d", *field.Min, *field.Max)
+	case low:
+		return fmt.Sprintf("must be at least %d", *field.Min)
+	case high:
+		return fmt.Sprintf("must be at most %d", *field.Max)
+	}
+	return ""
+}
+
+// adoptDefaults sets each cleared field of clone to what the edited file loads
+// as: a 0, "" or [] may mean the built-in default. Every other field keeps the
+// requested value, so the save still notices a wrong rewrite.
+func adoptDefaults(clone *config.Config, edited []byte, section SettingsSection, changes map[string]json.RawMessage) error {
+	loaded, err := config.LoadBytes(edited)
+	if err != nil {
+		return err
+	}
+	cleared := make(map[string]json.RawMessage)
+	for key, raw := range changes {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return err
+		}
+		list, isList := v.([]any)
+		// max_blocks_per_hour also carries whether it came from the default.
+		if v == nil || (isList && len(list) == 0) || (!isList && reflect.ValueOf(v).IsZero()) || key == "max_blocks_per_hour" {
+			cleared[key] = raw
+		}
+	}
+	return copySettingsChangeValues(clone, loaded, section, cleared)
 }
 
 func validateEnumScalar(field *SettingsField, raw json.RawMessage) (bad string, ok bool) {

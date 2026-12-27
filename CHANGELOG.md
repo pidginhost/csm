@@ -185,6 +185,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Undoing a bulk whitelist now restores earlier firewall blocks and keeps older allow rules and whitelist entries.
 - Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
 - Applying ModSecurity rule changes no longer turns other rules on or off that were changed from another page or by another admin.
+- The Settings page now refuses numbers outside a field's limits and names the field. Clearing a field that has a default no longer fails.
 
 ## [4.24.0] - 2026-12-26
 
