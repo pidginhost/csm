@@ -21,14 +21,14 @@ type mediaHeader struct {
 }
 
 const (
-	mediaTokenBreaks = " \t\r\n;,()<>@:\\\"[]?="
+	mediaTypeBreaks  = " \t\r\n;,()<>@:\\\"[]?="
 	paramValueBreaks = " \t\r\n,()\\\""
-	mediaTokenChars  = "!#-'*+.0-9A-Z^-~-"
+	paramNameChars   = "!#-'*+.0-9A-Z^-~-"
 )
 
 var (
 	// A comment may stand on either side of the parameter name.
-	mediaParamKey = regexp.MustCompile(`(?i)(?:^|[^` + mediaTokenChars + `])(boundary|filename|name)(\*[` + mediaTokenChars + `]*)?(?:[^` + mediaTokenChars + `]|$)`)
+	mediaParamKey = regexp.MustCompile(`(?i)(?:^|[^` + paramNameChars + `])(boundary|filename|name)(\*[` + paramNameChars + `]*)?(?:[^` + paramNameChars + `]|$)`)
 	// strayMediaParam finds a parameter behind a missing semicolon.
 	strayMediaParam = regexp.MustCompile(`(?i)(?:boundary|name)[^;=]*=`)
 )
@@ -38,7 +38,7 @@ var (
 // What cannot be read marks the message incompletely scanned.
 func parseMediaHeader(v string, result *ExtractionResult) mediaHeader {
 	v = strings.TrimSpace(v)
-	end := strings.IndexAny(v, mediaTokenBreaks)
+	end := strings.IndexAny(v, mediaTypeBreaks)
 	if end < 0 {
 		end = len(v)
 	}
@@ -242,7 +242,7 @@ func readParamValue(raw string) (value, rest string, clean bool) {
 	var out strings.Builder
 	for i := 0; i < len(value); i++ {
 		// As in mime.ParseMediaType, other backslashes belong to a Windows path.
-		if value[i] == '\\' && i+1 < len(value) && strings.IndexByte(mediaTokenBreaks+"/", value[i+1]) >= 0 {
+		if value[i] == '\\' && i+1 < len(value) && strings.IndexByte(mediaTypeBreaks+"/", value[i+1]) >= 0 {
 			i++
 		}
 		out.WriteByte(value[i])
@@ -259,7 +259,7 @@ func nameReadings(raw, value string) []string {
 		return []string{value, unquoted, unescaped}
 	}
 	token := raw
-	if end := strings.IndexAny(raw, mediaTokenBreaks+"/"); end >= 0 {
+	if end := strings.IndexAny(raw, mediaTypeBreaks+"/"); end >= 0 {
 		token = raw[:end]
 	}
 	return []string{unquoted, value, unescaped, token}
