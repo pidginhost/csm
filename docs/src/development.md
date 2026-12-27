@@ -17,13 +17,13 @@ Some tests and builds need more than Go:
 | What you run | What it needs |
 |--------------|---------------|
 | Linux tests | PHP CLI and python3-cryptography, for the shipped PHP runtime and the release verification regressions. |
-| Web UI JavaScript tests | Node 24 or newer. |
+| Web UI and challenge page JavaScript tests | Node 24 or newer. |
 | Builds with `yara,journal,bpf` | CGO, pkg-config, YARA-X 1.25.0 and the systemd development library. Use the release builder or the documented test images. |
 
 Two of these tests skip when their dependency is missing, and CI turns that skip into a failure so a missing dependency cannot pass silently:
 
 - The release-verifier tests skip when the python3-cryptography module is absent. They fail when `CSM_REQUIRE_PYTHON_VERIFIER=1`, which the CI test jobs set.
-- The Web UI JavaScript tests skip without Node. They fail when `CSM_REQUIRE_NODE=1`, which the CI test job sets.
+- The Web UI and challenge page JavaScript tests skip without Node. They fail when `CSM_REQUIRE_NODE=1`, which the CI test job sets.
 
 ### Where the versions are pinned
 

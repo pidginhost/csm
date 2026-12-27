@@ -450,11 +450,16 @@ Configuration overrides accept both `--config <file>` and `--config=<file>`, and
 
 Three opt-in bypass mechanisms let legitimate traffic skip the PoW page entirely. All default off, so a `csm.yaml` without these blocks behaves the same after an upgrade.
 
-### CAPTCHA Fallback (JS-Disabled Visitors)
+### CAPTCHA Fallback
 
-The PoW solver requires JavaScript. Visitors with JS off (older mobile browsers, accessibility tooling, text browsers, scripted integrations) would otherwise be locked out.
+Some browsers cannot finish the puzzle. The usual case is a challenge page on plain HTTP: browsers offer the hash function the puzzle needs only over HTTPS. Without a fallback, such a visitor sees a failure message and stays on the challenge list.
 
-When configured, CSM renders a Cloudflare Turnstile or hCaptcha widget inside a `<noscript>` block. On completion the form posts to `/challenge/captcha-verify`, and CSM validates the token server-side against the provider's `siteverify` endpoint.
+When configured, the page shows a Cloudflare Turnstile or hCaptcha widget when the puzzle cannot run or fails. On completion the form posts to `/challenge/captcha-verify`, and CSM validates the token server-side against the provider's `siteverify` endpoint.
+
+- A visitor whose browser solves the puzzle never sees the widget, and the page does not contact the provider.
+- The widget needs JavaScript too. A visitor with JavaScript off cannot pass either check.
+- Allow every host name that serves the challenge page in the provider's settings for the site key.
+- Browsers do not store the verification cookie over plain HTTP. A visitor who passes there and is listed again has to pass again.
 
 Provider rejections do not spend the page nonce, so a visitor can retry the same challenge page after a mistyped, expired, or failed widget response.
 

@@ -943,8 +943,8 @@ type Config struct {
 		// LSWS proxy emulation does not honor it at server scope.
 		PublicURL string `yaml:"public_url"`
 
-		// CaptchaFallback shows a third-party CAPTCHA widget when JS is
-		// disabled. All fields default empty; the feature is off until
+		// CaptchaFallback shows a third-party CAPTCHA widget when the browser
+		// cannot finish the PoW. All fields default empty; the feature is off until
 		// the operator supplies provider + keys.
 		CaptchaFallback struct {
 			Provider  string        `yaml:"provider"`   // "turnstile" | "hcaptcha" | "" (off)

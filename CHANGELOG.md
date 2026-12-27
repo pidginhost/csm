@@ -107,6 +107,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- The challenge page now shows the configured CAPTCHA when a browser cannot finish the normal check, for example over plain HTTP.
 - The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
 - If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
 - Invalid cPanel update times no longer lower the severity of password change alerts.

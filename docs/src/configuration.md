@@ -571,7 +571,7 @@ challenge:
   trusted_proxies: []                   # proxies in front of this listener; HTTP checks trust them too
   port_gate:
     enabled: false                      # nftables gate for non-loopback challenge listener
-  captcha_fallback:                     # widget for JS-disabled visitors (default off)
+  captcha_fallback:                     # widget when the browser cannot finish the puzzle (default off)
     provider: ""                        # "turnstile" | "hcaptcha" | "" (off)
     site_key: ""                        # public key embedded in the widget
     secret_key: ""                      # verified server-side
