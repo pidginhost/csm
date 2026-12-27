@@ -105,7 +105,7 @@ func Candidate(name string, data []byte) bool {
 
 // Accept direct and env invocations. A mention of PHP in the arguments
 // to another interpreter says nothing about how it reads the file.
-var phpShebang = regexp.MustCompile(`^#![ \t]*(?:/(?:[^/ \t\r\n]+/)*env[ \t]+)?(?:/(?:[^/ \t\r\n]+/)*)?php(?:[0-9]+(?:\.[0-9]+)*|-cli)?(?:[ \t]|$)`)
+var phpShebang = regexp.MustCompile(`^#![ \t]*(?:/(?:[^/ \t\r\n]+/)*env[ \t]+(?:-S[ \t]+)?)?(?:/(?:[^/ \t\r\n]+/)*)?(?:ea-)?php(?:[0-9]+(?:\.[0-9]+)*|-cli)?(?:[ \t]|$)`)
 
 // startsAsPHP reports whether nothing but PHP runs data from its first byte.
 func startsAsPHP(data []byte) bool {

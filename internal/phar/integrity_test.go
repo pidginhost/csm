@@ -78,10 +78,13 @@ func TestSplitKeepsReadableBytesOnSizeMismatch(t *testing.T) {
 
 func TestSplitNeedsPHPInterpreter(t *testing.T) {
 	for line, want := range map[string]bool{
-		"#!/usr/bin/env php":   true,
-		"#!/usr/bin/php8.2 -q": true,
-		"#!/bin/sh php":        false,
-		"#!/usr/bin/phpunit":   false,
+		"#!/usr/bin/env php":                       true,
+		"#!/usr/bin/env -S php -d memory_limit=-1": true,
+		"#!/usr/local/bin/ea-php82":                true,
+		"#!/usr/local/bin/not-php82":               false,
+		"#!/usr/bin/php8.2 -q":                     true,
+		"#!/bin/sh php":                            false,
+		"#!/usr/bin/phpunit":                       false,
 	} {
 		data := phartest.Archive{Stub: line + "\n" + phartest.Stub, Members: []phartest.Member{{Name: "one", Data: "text"}}}.Bytes()
 		if parts, ok := Split(data, 0); ok != want || len(parts) != 4 {
