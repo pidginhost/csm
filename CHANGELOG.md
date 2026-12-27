@@ -104,6 +104,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The GitLab deploy script no longer exposes its access token to other local users while it downloads or saves it. Rotate the token on shared hosts.
 - Challenge pages now refuse oversized form posts, which could fill the temporary disk space of the server.
 - After a restart, new findings from a returning source join its most recent open incident again, so repeat blocks keep getting longer.
+- Admission now checks the 7-day second block of an incident or credential spray against the hourly ceiling.
 
 ### Fixed
 
@@ -276,6 +277,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The Performance page shows the current account names for PHP load after accounts are added or removed.
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
+- The action log guide now explains why earlier incident previews can still appear after an upgrade.
 
 ## [4.24.0] - 2026-12-26
 

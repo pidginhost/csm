@@ -413,7 +413,7 @@ Incident and spray blocks need a finding that identified the address as a threat
 The lifetimes in the table are what the older blocking path applies. Admission follows its own rules:
 
 - Each path keeps its own lifetime, at most 30 days or `auto_response.block_expiry` when that is longer. Dry-run forecasts show these lifetimes.
-- Lifetimes longer than `auto_response.block_expiry` stay with the older path while admission previews them.
+- Lifetimes longer than `auto_response.block_expiry` stay with the older path while admission previews them. The 7-day second block of an incident is the exception: admission applies it.
 - An unknown outcome that outlasts `auto_response.block_expiry` is checked once that time has passed since the block was reserved, and frees its slot when nothing of it remains. Shortening the lease brings this check forward. If the firewall still holds the block, recovery checks again at its original expiry.
 - When a block might have evicted another admission block, early retirement releases only the new block's slot. The earlier block stays claimed until its own expiry.
 - When several requests for one address wait together, the block lasts as long as the longest request admission applies. A request it only previews never lengthens the block.

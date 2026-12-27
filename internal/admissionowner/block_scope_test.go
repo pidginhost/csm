@@ -71,7 +71,10 @@ func TestOwnerExecutesBlocksPerEntryAndLifetime(t *testing.T) {
 	}{
 		{admission.EntryScan, 0, true},
 		{admission.EntryIncident, 24 * time.Hour, true},
-		{admission.EntryIncident, 7 * 24 * time.Hour, false},
+		{admission.EntryIncident, 7 * 24 * time.Hour, true},
+		{admission.EntryIncident, admission.LongLifetime, false},
+		// The entry list still decides first.
+		{admission.EntryIncidentSpray, 7 * 24 * time.Hour, false},
 		{admission.EntryScan, 720 * time.Hour, false},
 		{admission.EntryCentral, 24 * time.Hour, false},
 	} {
@@ -386,7 +389,7 @@ func TestScanBlockRunsAfterIncidentPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, admission.EntryIncident, 7*24*time.Hour) {
+	if checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, admission.EntryIncident, admission.LongLifetime) {
 		t.Fatal("long incident block was taken")
 	}
 	if !checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, admission.EntryScan, time.Hour) {
@@ -403,6 +406,53 @@ func TestScanBlockRunsAfterIncidentPreview(t *testing.T) {
 	if len(applied) != 1 || len(applied[0]) != 1 || applied[0][0].IP != targetOf(root) ||
 		!applied[0][0].ExpiresAt.Equal(blocks.LeaseNow().Add(time.Hour)) {
 		t.Fatalf("want one scan block for one hour, got %+v", applied)
+	}
+}
+
+// The week step of an incident ladder is admission's own under a day-long
+// lease. A scan block of the same finding waiting with it, in either order,
+// gives one block that lasts the week.
+func TestWeekIncidentBlockOutlastsItsScanBlock(t *testing.T) {
+	const week = 7 * 24 * time.Hour
+	for _, tc := range []struct {
+		name  string
+		first admission.Entry
+	}{
+		{"incident first", admission.EntryIncident},
+		{"scan first", admission.EntryScan},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			o, _, _ := policyOwner(t, f, blocks, validPolicy(1))
+			checks.SetResponseAdmission(o)
+			t.Cleanup(func() { checks.SetResponseAdmission(nil) })
+			turn(t, o)
+			root, err := o.Mint(sshFinding(f.host.now(), "offset=week", alert.High))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lifetime := map[admission.Entry]time.Duration{admission.EntryIncident: week, admission.EntryScan: time.Hour}
+			second := admission.EntryScan
+			if tc.first == admission.EntryScan {
+				second = admission.EntryIncident
+			}
+			for _, entry := range []admission.Entry{tc.first, second} {
+				if !checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, entry, lifetime[entry]) {
+					t.Fatalf("%v block of %v was left to legacy", entry, lifetime[entry])
+				}
+			}
+			if err = o.do(o.drain); err != nil {
+				t.Fatal(err)
+			}
+			turn(t, o)
+			_, applied := blocks.calls()
+			if len(applied) != 1 || len(applied[0]) != 1 || applied[0][0].IP != targetOf(root) ||
+				!applied[0][0].ExpiresAt.Equal(blocks.LeaseNow().Add(week)) {
+				t.Fatalf("want one block for a week, got %+v", applied)
+			}
+		})
 	}
 }
 

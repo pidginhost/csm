@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -276,5 +277,50 @@ func TestRefusedWeekBlockIsRetriedAtTheSameStep(t *testing.T) {
 	inc, _ = c.Get("inc_week")
 	if len(engine.applied) != 1 || !inc.AutoBlock.ExpiresAt.Equal(engine.applied[0].ExpiresAt) || inc.AutoBlock.ExpiresAt.Sub(inc.AutoBlock.LastAt) < week-time.Minute {
 		t.Fatalf("ladder %+v, applied %+v", inc.AutoBlock, engine.applied)
+	}
+}
+
+// Under the default day-long lease admission itself runs the week-long
+// second step of an incident ladder, and the status no longer lists it as a
+// preview. The 30-day step is still previewed.
+func TestWeekStepRunsUnderADayLease(t *testing.T) {
+	const week, ip = 7 * 24 * time.Hour, "203.0.113.84"
+	engine := &incidentEngine{}
+	d, c := startIncidentOwner(t, engine, "24h")
+	c.Restore([]incident.Incident{{
+		ID: "inc_day_lease", Kind: incident.KindWebAttack, Status: incident.StatusOpen, Severity: alert.Critical,
+		CorrelationKey: &incident.Key{RemoteIP: ip}, CreatedAt: time.Now().Add(-25 * time.Hour), UpdatedAt: time.Now(),
+		AutoBlock: incident.AutoBlockState{Count: 1, LastAt: time.Now().Add(-25 * time.Hour), ExpiresAt: time.Now().Add(-time.Hour)},
+	}})
+	at := time.Now().UTC()
+	id, _, err := c.OnFinding(alert.Finding{
+		Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
+		Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
+		Attribution: admission.AttributionHTTPPeer,
+	})
+	if err != nil || id != "inc_day_lease" {
+		t.Fatalf("finding joined %q: %v", id, err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if inc, _ := c.Get(id); inc.AutoBlock.Count == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			inc, _ := c.Get(id)
+			t.Fatalf("the week step never applied: ladder %+v, request %+v, owner %+v", inc.AutoBlock, inc.BlockRequest, d.AdmissionStatus().Owner)
+		}
+	}
+	flips := d.AdmissionStatus().Owner.PreviewFlips
+	d.stopAdmission()
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if len(engine.applied) != 1 || engine.applied[0].IP != ip {
+		t.Fatalf("admission applied %+v, want one block of %s", engine.applied, ip)
+	}
+	if lasts := engine.applied[0].ExpiresAt.Sub(at); lasts < week-time.Minute || lasts > week+time.Minute {
+		t.Fatalf("the block lasts %v, want a week", lasts)
+	}
+	if !slices.Equal(flips, []string{admission.FlipLong}) {
+		t.Fatalf("preview flips = %v, want only the 30-day step", flips)
 	}
 }

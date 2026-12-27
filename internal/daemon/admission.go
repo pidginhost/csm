@@ -236,7 +236,7 @@ func admissionBlockPaths(cfg *config.Config, lease time.Duration) (entries []adm
 				continue // Central has only this block lifetime.
 			}
 		case admission.EntryIncident, admission.EntryIncidentSpray:
-			addPreview(e, admission.IncidentSecondLifetime)
+			// Admission runs the week-long second step under any lease.
 			addPreview(e, admission.LongLifetime)
 		case admission.EntryScan:
 			spray := sprayConfigFromThresholds(cfg)
