@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Highlights
 
-- With `smtp_block` on, accounts can no longer send mail directly on hosts without an outbound port list. A firewall warning says when this starts and names the users CSM saw sending.
+- With `smtp_block` on, accounts can no longer send mail directly on hosts without an outbound port list; a firewall warning names the users CSM saw sending.
 
 ### Security
 
