@@ -133,11 +133,11 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 		maxSends, maxDistinctIPs, fireAt, peakPTR := acc.bestSends, acc.bestDistinctIPs, acc.bestAt, acc.bestPTR
 
 		// Persistent dedup: skip if we've already fired for this user
-		// and no send over a threshold has landed since then.
-		if alreadyReportedRetro(user, acc.firedAt) {
+		// and no new event has landed since then.
+		if alreadyReportedRetro(user, acc.latestEvent) {
 			continue
 		}
-		recentIP := acc.firedIP
+		recentIP := acc.recentIPs[0]
 
 		msg := fmt.Sprintf(
 			"RETRO: account %s sent %d authenticated messages from %d cloud-provider IPs (peak 60-min burst) in the last %d hours - credentials compromised - from %s",
@@ -172,14 +172,14 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 			SourceIP:  recentIP,
 			// Exim's H=... [ip] of the authenticated session.
 			Attribution: admission.AttributionPeer,
-			// The record behind recentIP.
+			// The newest counted send is the record behind recentIP.
 			Observation: acc.newest,
 			Mailbox:     mailbox,
 			Domain:      domain,
 		})
 		stampMailAccountOwner(findings[len(findings)-1:], user)
 
-		markReportedRetro(user, acc.firedAt)
+		markReportedRetro(user, acc.latestEvent)
 	}
 
 	return findings
@@ -193,7 +193,7 @@ func processCloudRelayScanLine(line string, cfg *config.Config, since time.Time,
 }
 
 // processCloudRelayScanRecord is processCloudRelayScanLine for a line read
-// at rec, which the finding names when the send is over a threshold.
+// at rec, which the newest counted send of its account then names.
 func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Time, byUser map[string]*cloudRelayScanAccumulator, rec cloudRelayRecord) {
 	if !strings.Contains(line, " <= ") || !strings.Contains(line, "A=dovecot_") {
 		return
@@ -233,10 +233,8 @@ func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Tim
 		acc = newCloudRelayScanAccumulator()
 		byUser[user] = acc
 	}
-	if !acc.record(cloudRelayScanEvent{at: ts, ip: ip, ptr: ptr}) {
-		return
-	}
-	// Forward order: the last such send is the newest. A send without a
+	acc.record(cloudRelayScanEvent{at: ts, ip: ip, ptr: ptr})
+	// Forward order: the last counted send is the newest. A send without a
 	// record leaves none, so the finding never names an older address's line.
 	acc.newest = alert.Observation{}
 	if rec.stream != "" {
@@ -288,12 +286,8 @@ type cloudRelayScanAccumulator struct {
 	bestAt          time.Time
 	bestPTR         string
 	reportable      bool
-	// The last send whose window was over a threshold. Ordinary sends after
-	// it are neither its address nor new evidence. newest is its record; zero
-	// without one.
-	firedAt time.Time
-	firedIP string
-	newest  alert.Observation
+	// newest names the last counted send's record; zero without one.
+	newest alert.Observation
 }
 
 func newCloudRelayScanAccumulator() *cloudRelayScanAccumulator {
@@ -302,9 +296,7 @@ func newCloudRelayScanAccumulator() *cloudRelayScanAccumulator {
 	}
 }
 
-// record counts event and reports whether the 60-minute window that ends with
-// it is over a threshold.
-func (acc *cloudRelayScanAccumulator) record(event cloudRelayScanEvent) bool {
+func (acc *cloudRelayScanAccumulator) record(event cloudRelayScanEvent) {
 	acc.total++
 	if acc.latestEvent.IsZero() || event.at.After(acc.latestEvent) {
 		acc.latestEvent = event.at
@@ -334,17 +326,15 @@ func (acc *cloudRelayScanAccumulator) record(event cloudRelayScanEvent) bool {
 	sends := len(acc.events)
 	distinctIPs := len(acc.ipCounts)
 	if sends < cloudRelayHighVolumeEvents && (sends < cloudRelayMinEvents || distinctIPs < cloudRelayMinDistinctIP) {
-		return false
+		return
 	}
 	acc.reportable = true
-	acc.firedAt, acc.firedIP = event.at, event.ip
 	if sends > acc.bestSends || (sends == acc.bestSends && distinctIPs > acc.bestDistinctIPs) {
 		acc.bestSends = sends
 		acc.bestDistinctIPs = distinctIPs
 		acc.bestAt = event.at
 		acc.bestPTR = event.ptr
 	}
-	return true
 }
 
 func (acc *cloudRelayScanAccumulator) removeWindowIP(ip string) {

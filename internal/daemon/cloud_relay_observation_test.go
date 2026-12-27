@@ -40,7 +40,7 @@ func offsetOf(lines []string, i int) int64 {
 	return offset
 }
 
-// The retrospective Exim scan names its finding by the newest send over a limit:
+// The retrospective Exim scan names its finding by the newest counted send:
 // the mainlog record at its offset and bytes, at the time Exim wrote it, read
 // as the session peer the finding names.
 func TestEximHistoryScanNamesItsNewestSend(t *testing.T) {
@@ -324,12 +324,7 @@ func TestEximHistoryObservationZoneAfterWhitespace(t *testing.T) {
 	for _, zone := range []string{"+0530", "-0700", "+2400", "-0060"} {
 		t.Run(zone, func(t *testing.T) {
 			lines := retroSends(base)
-			// The same minute in every zone, so the send stays in the burst.
-			at := base.Add(17 * time.Minute)
-			if stamp, err := time.Parse("-0700", zone); err == nil {
-				at = at.In(stamp.Location())
-			}
-			prefix := at.Format(time.DateTime) + ".125  " + zone
+			prefix := base.Add(17*time.Minute).Format(time.DateTime) + ".125  " + zone
 			lines[17] = stampedAs(lines[17], prefix)
 			path := writeEximFixture(t, lines)
 			withGlobalStore(t, func(*store.DB) {
