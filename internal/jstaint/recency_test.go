@@ -16,6 +16,28 @@ func recencyCases(bodies map[string]string) map[string]string {
 	return cases
 }
 
+// A variable that got its object on either of two paths still holds one object,
+// and a write to that reaches it.
+func TestRecency_WriteReachesTheObjectOfEitherPath(t *testing.T) {
+	ignoresKey(t, recencyCases(map[string]string{
+		"cleared":                `var o=box(e.key);if(z)o=box("x");o.k="";send(o);`,
+		"cleared, other order":   `var o=box("x");if(z)o=box(e.key);o.k="";send(o);`,
+		"cleared, either path":   `var o;if(z)o=box(e.key);else o=box("x");o.k="";send(o);`,
+		"cleared, in a property": `var o={p:box(e.key)};if(z)o.p=box("x");o.p.k="";send(o);`,
+		"deleted":                `var o=box(e.key);if(z)o=box("x");delete o.k;send(o);`,
+		"first one dropped":      `var a=box(e.key),b;if(z){a=null;b=box("x");}send(b);`,
+	}))
+	detectsKey(t, recencyCases(map[string]string{
+		"not cleared":         `var o=box(e.key);if(z)o=box("x");send(o);`,
+		"other property":      `var o=box(e.key);if(z)o=box("x");o.j="";send(o);`,
+		"second name":         `var a=box(e.key),o=a;if(z)o=box("x");o.k="";send(a);`,
+		"second name, listed": `var o=box(e.key),l=[o];if(z)o=box("x");o.k="";send(l);`,
+		"argument":            `function f(o){if(z)o=box("x");o.k="";}var a=box(e.key);f(a);send(a);`,
+		"one of two":          `var a=box(e.key),b=box(e.key),o=z?a:b;o.k="";send(b);`,
+		"loop":                `var l=[],o;for(var i=0;i<3;i++){o=box(e.key);l.push(o);}o.k="";send(l);`,
+	}))
+}
+
 // A helper returns an object of the same place in the code at every call. When
 // only one of two paths called it again, the object from before is another one.
 func TestRecency_ObjectOfALaterCallIsAnotherOne(t *testing.T) {

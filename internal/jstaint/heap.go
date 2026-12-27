@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -645,7 +646,8 @@ func (x *instances) len() int {
 // alignInstances gives an object that both states know the same name in both. A
 // path on which a site ran again calls the instance from before an older one, so
 // the other path has to call it that too. Otherwise it would become one object
-// with the new one. An instance that only one path made stays the current one.
+// with the new one. An instance that only one path made stays the current one, and
+// so does one that the other path replaced everywhere.
 // When b is what a becomes later, both have every instance, and the analysis may
 // have made it twice.
 func alignInstances(a, b *state, later bool) {
@@ -659,7 +661,7 @@ func alignInstances(a, b *state, later bool) {
 			for next.count > count+1 {
 				next = next.older
 			}
-			if later || next.born == cur.born {
+			if later || next.born == cur.born && !sameUsers(states[side], states[1-side], heapID(key).site) {
 				older[side] = append(older[side], heapID(key).site)
 			}
 		}
@@ -685,6 +687,40 @@ func alignInstances(a, b *state, later bool) {
 		}
 		s.promoted = promoted
 	}
+}
+
+// sameUsers reports whether the same variables and objects refer to the current
+// instance of the site in both states, and nothing in the state ahead refers to an
+// older one. One name then does for both instances, and a write to it is certain.
+func sameUsers(behind, ahead *state, site int) bool {
+	id := allocID{site: site}
+	return behind.vars.heldSites[site] == 0 && len(ahead.users(allocID{site: site, summary: true}, 1)) == 0 &&
+		slices.Equal(behind.users(id, math.MaxInt), ahead.users(id, math.MaxInt))
+}
+
+// users returns the holders that refer to the object now, but not more than limit.
+func (s *state) users(id allocID, limit int) []uint32 {
+	var out []uint32
+	refers := func(v value) bool { return v.allocs[id] }
+	in, _ := s.holders.get(heapKey(id))
+	in.each(func(holder uint32, _ *byte) {
+		if len(out) == limit {
+			return
+		}
+		*s.work++
+		used := false
+		if holder&1 == 0 {
+			v, ok := s.env.get(holder >> 1)
+			used = ok && refers(*v)
+		} else if o, ok := s.heap.get(holder >> 1); ok {
+			*s.work += len(o.fields)
+			used = refers(o.elem) || refers(o.wild) || refers(o.wildReq) || anyValue(o.fields, refers)
+		}
+		if used {
+			out = append(out, holder)
+		}
+	})
+	return out
 }
 
 // mergeResults is mergeState for two paths that each end with a value. The merge
