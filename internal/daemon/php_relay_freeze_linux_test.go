@@ -73,6 +73,13 @@ func (q *relayQueue) write(id, user, script, ip, options string) {
 	}
 }
 
+// sendLocked is send for a message Exim is delivering from the start.
+func (q *relayQueue) sendLocked(user, script, ip string) string {
+	q.t.Helper()
+	q.locked[fmt.Sprintf("1bcdea-%06d-XX", q.sent+1)] = true
+	return q.send(user, script, ip)
+}
+
 // send accepts one message and returns its ID.
 func (q *relayQueue) send(user, script, ip string) string {
 	q.t.Helper()
@@ -298,11 +305,11 @@ func TestRelayFreezeRetriesDoNotStarve(t *testing.T) {
 	q := newRelayQueue(t)
 	q.cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 40
 	for range 29 {
-		q.locked[q.send("usera", relayScript, relayClient)] = true
+		q.sendLocked("usera", relayScript, relayClient)
 	}
 	q.send("usera", relayScript, relayClient)
 	for range 30 {
-		q.locked[q.send("userb", "site-b.example/form.php", relayClient)] = true
+		q.sendLocked("userb", "site-b.example/form.php", relayClient)
 	}
 	q.tick(time.Minute)
 	var fresh []string
