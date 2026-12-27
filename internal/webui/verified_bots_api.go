@@ -74,14 +74,6 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// Serialize read-validate-write-reload so concurrent saves cannot race.
-	configMu := integrity.ConfigWriteMutex()
-	configMu.Lock()
-	defer configMu.Unlock()
-	if rejectConfigWriteDuringRollback(w) {
-		return
-	}
-
 	ifMatch := r.Header.Get("If-Match")
 	if ifMatch == "" {
 		writeJSONError(w, "If-Match header required", http.StatusBadRequest)
@@ -99,6 +91,15 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bots := normalizeVerifiedBotsForSave(*body.Bots)
+
+	// Serialize read-validate-write-reload so concurrent saves cannot race. The
+	// body is read first: a slow client must not hold up the other saves.
+	configMu := integrity.ConfigWriteMutex()
+	configMu.Lock()
+	defer configMu.Unlock()
+	if rejectConfigWriteDuringRollback(w) {
+		return
+	}
 
 	diskBytes, err := os.ReadFile(s.cfg.ConfigFile) // #nosec G304 -- operator-supplied config path
 	if err != nil {

@@ -1,12 +1,17 @@
 package webui
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/firewall/rollback"
+	"github.com/pidginhost/csm/internal/integrity"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // slowBody reports when the handler starts to read and then waits for the
@@ -70,6 +75,45 @@ func TestSlowRequestBodyDoesNotHoldOperatorActions(t *testing.T) {
 				}
 				s.threatActionMu.Unlock()
 			}
+			<-done
+		})
+	}
+}
+
+// A configuration save that waits for its request body must not hold up the
+// other saves.
+func TestSlowRequestBodyDoesNotHoldConfigWrites(t *testing.T) {
+	for name, handler := range map[string]func(*Server) http.HandlerFunc{
+		"settings":        func(s *Server) http.HandlerFunc { return s.apiSettingsPost },
+		"verified bots":   func(s *Server) http.HandlerFunc { return s.apiVerifiedBotsApply },
+		"tentative apply": func(s *Server) http.HandlerFunc { return s.apiFirewallTentativeApply },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestServerWithBbolt(t, "tok")
+			rollback.SetGlobal(rollback.NewManager(store.Global(), s.cfg.ConfigFile, func(context.Context) error { return nil }, nil))
+			t.Cleanup(func() { rollback.SetGlobal(nil) })
+			pr, pw := io.Pipe()
+			body := &slowBody{reading: make(chan struct{}, 1), PipeReader: pr}
+			req := bearerRequest("POST", settingsURLPrefix+"firewall", nil)
+			req.Header.Set("If-Match", "etag")
+			req.Body = body
+			w := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() { defer close(done); handler(s)(w, req) }()
+			select {
+			case <-body.reading:
+			case <-done:
+				t.Fatalf("did not read the body: %d %s", w.Code, w.Body.String())
+			}
+
+			mu := integrity.ConfigWriteMutex()
+			if mu.TryLock() {
+				mu.Unlock()
+			} else {
+				t.Error("other configuration saves wait for this request body")
+			}
+			_, _ = fmt.Fprint(pw, `{`)
+			_ = pw.Close()
 			<-done
 		})
 	}
