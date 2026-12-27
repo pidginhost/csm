@@ -40,9 +40,9 @@ func TestRunVirtualPatchCommandRequiresRootBeforeScan(t *testing.T) {
 			withVirtualPatchCLISeams(t)
 			virtualPatchEUID = func() int { return 1000 }
 			scanned := false
-			virtualPatchScan = func(context.Context, *config.Config) []alert.Finding {
+			virtualPatchScan = func(context.Context, *config.Config) ([]alert.Finding, []string) {
 				scanned = true
-				return nil
+				return nil, nil
 			}
 			var stderr bytes.Buffer
 			if code := runVirtualPatchCommand(args, &stderr); code != 1 {
@@ -62,9 +62,9 @@ func TestRunVirtualPatchCommandProcessesConfirmedPartialResults(t *testing.T) {
 	withVirtualPatchCLISeams(t)
 	virtualPatchTimeout = time.Millisecond
 	want := alert.Finding{Check: "web_exposed_config_leak", FilePath: filepath.Join(t.TempDir(), ".env")}
-	virtualPatchScan = func(ctx context.Context, _ *config.Config) []alert.Finding {
+	virtualPatchScan = func(ctx context.Context, _ *config.Config) ([]alert.Finding, []string) {
 		<-ctx.Done()
-		return []alert.Finding{want}
+		return []alert.Finding{want}, nil
 	}
 	applied := false
 	virtualPatchApply = func(_ *config.Config, findings []alert.Finding, apply bool) []alert.Finding {
@@ -85,10 +85,42 @@ func TestRunVirtualPatchCommandProcessesConfirmedPartialResults(t *testing.T) {
 	}
 }
 
+// Confirmed files are still handled, but a scan that left something out must
+// not look finished. Accounts choose the names, so they are printed quoted.
+func TestRunVirtualPatchCommandNamesWhatTheScanLeftOut(t *testing.T) {
+	withVirtualPatchCLISeams(t)
+	left := []string{"/home/a/public_html", "/home/b/public_html/x\nScan complete\x1b[2J.sql"}
+	virtualPatchScan = func(context.Context, *config.Config) ([]alert.Finding, []string) {
+		return []alert.Finding{{Check: "web_exposed_config_leak", FilePath: "/home/c/.env"}}, left
+	}
+	applied := 0
+	virtualPatchApply = func(_ *config.Config, findings []alert.Finding, apply bool) []alert.Finding {
+		if apply {
+			applied += len(findings)
+		}
+		return nil
+	}
+	var stderr bytes.Buffer
+	if code := runVirtualPatchCommand([]string{"--apply"}, &stderr); code != 1 || applied != 1 {
+		t.Errorf("exit code = %d with %d findings applied, want 1 with 1", code, applied)
+	}
+	out := stderr.String()
+	for _, want := range []string{"Scan incomplete", `"/home/a/public_html"`, `x\nScan complete\x1b[2J.sql`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	left = nil
+	stderr.Reset()
+	if code := runVirtualPatchCommand([]string{"--apply"}, &stderr); code != 0 || strings.Contains(stderr.String(), "incomplete") {
+		t.Errorf("complete scan: exit code = %d, output:\n%s", code, stderr.String())
+	}
+}
+
 func TestRunVirtualPatchCommandReturnsFailureWhenAnActionFails(t *testing.T) {
 	withVirtualPatchCLISeams(t)
-	virtualPatchScan = func(context.Context, *config.Config) []alert.Finding {
-		return []alert.Finding{{Check: "web_exposed_config_leak", FilePath: "/home/a/.env"}}
+	virtualPatchScan = func(context.Context, *config.Config) ([]alert.Finding, []string) {
+		return []alert.Finding{{Check: "web_exposed_config_leak", FilePath: "/home/a/.env"}}, nil
 	}
 	virtualPatchApply = func(*config.Config, []alert.Finding, bool) []alert.Finding {
 		return []alert.Finding{{Message: "VIRTUAL-PATCH failed: /home/a/.env"}}
@@ -104,8 +136,8 @@ func TestRunVirtualPatchCommandReturnsFailureWhenAnActionFails(t *testing.T) {
 
 func TestRunVirtualPatchCommandPrintsPreviewsAndFailsAnUnrenderableOne(t *testing.T) {
 	withVirtualPatchCLISeams(t)
-	virtualPatchScan = func(context.Context, *config.Config) []alert.Finding {
-		return []alert.Finding{{Check: "web_exposed_config_leak", FilePath: "/home/a/.env"}}
+	virtualPatchScan = func(context.Context, *config.Config) ([]alert.Finding, []string) {
+		return []alert.Finding{{Check: "web_exposed_config_leak", FilePath: "/home/a/.env"}}, nil
 	}
 	virtualPatchApply = func(_ *config.Config, _ []alert.Finding, apply bool) []alert.Finding {
 		if apply {
@@ -133,7 +165,7 @@ func TestRunVirtualPatchCommandPrintsPreviewsAndFailsAnUnrenderableOne(t *testin
 
 func TestVirtualPatchPreviewReportsOutputFailure(t *testing.T) {
 	withVirtualPatchCLISeams(t)
-	virtualPatchScan = func(context.Context, *config.Config) []alert.Finding { return nil }
+	virtualPatchScan = func(context.Context, *config.Config) ([]alert.Finding, []string) { return nil, nil }
 	virtualPatchApply = func(*config.Config, []alert.Finding, bool) []alert.Finding {
 		return []alert.Finding{{Message: "VIRTUAL-PATCH (preview)", Details: "diff"}}
 	}

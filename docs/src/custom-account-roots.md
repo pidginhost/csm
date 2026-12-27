@@ -31,7 +31,7 @@ On hosts without a panel, you can act on a file in a site that CSM found in the 
 | WP-Cron fix | Not offered; see [The WP-Cron fix](performance.md#the-wp-cron-fix) |
 | Restore from quarantine | Works when the quarantine record names the site and the site has not changed |
 | Scan of an account, with or without `--quarantine` | Covers the sites the account owns; see [Account scans of found sites](#account-scans-of-found-sites) |
-| `csm virtual-patch` | Does not work there. To use it, [list the site in `account_roots`](#before-you-list-a-site) |
+| `csm virtual-patch` | Not available; it needs the cPanel domain map. See [Virtual patch](cli.md#virtual-patch) |
 
 Records of older items and of PHP files cleaned with `csm clean` do not name the site. To restore one of those, first [list the site in `account_roots`](#before-you-list-a-site).
 

@@ -744,6 +744,165 @@ func TestExposureScanWithoutStoreLeavesNothingOut(t *testing.T) {
 	}
 }
 
+// The operator who runs one scan by hand has to learn what it left out.
+func TestExposureScanByHandNamesWhatItLeftOut(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(t *testing.T, h *exposureHost)
+		want  []string
+	}{
+		"nothing": {func(*testing.T, *exposureHost) {}, nil},
+		"damaged map": {func(t *testing.T, h *exposureHost) {
+			mustWrite(t, h.path("userdatadomains"), "no map\n")
+		}, []string{"userdatadomains"}},
+		"no map": {func(t *testing.T, h *exposureHost) {
+			if err := os.Remove(h.path("userdatadomains")); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"userdatadomains"}},
+		"no address": {func(t *testing.T, h *exposureHost) {
+			h.addSite(t, "carol", "")
+		}, []string{"carol/public_html"}},
+		"wildcard without an address": {func(t *testing.T, h *exposureHost) {
+			h.addVhost(t, "alice", "*.alice", "alice/wild", "")
+		}, []string{"alice/wild"}},
+		"no answer": {func(t *testing.T, h *exposureHost) {
+			delete(h.answers, "alice.example.com/dir/a.sql")
+		}, []string{"alice/public_html/dir/a.sql"}},
+		"no answer, but nothing suspicious": {func(t *testing.T, h *exposureHost) {
+			h.addSite(t, "carol", "192.0.2.99:443")
+			mustWrite(t, h.path("carol/public_html/index.html"), "parked")
+		}, nil},
+		"too many files": {func(t *testing.T, h *exposureHost) {
+			for i := range exposureMaxFilesPerRoot {
+				mustWrite(t, h.path(fmt.Sprintf("alice/public_html/%d.txt", i)), "")
+			}
+			mustWrite(t, h.path("alice/public_html/0.sql"), "-- dump")
+		}, []string{"alice/public_html", "alice/public_html/0.sql"}},
+		"many files without an answer": {func(t *testing.T, h *exposureHost) {
+			withAccountHomeRoots(t, h.root)
+			for i := range maxUnreadSitesPerAccount + 1 {
+				mustWrite(t, h.path(fmt.Sprintf("alice/public_html/%d.sql", i)), "-- dump")
+			}
+		}, []string{"alice"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newExposureHost(t)
+			for _, user := range []string{"alice", "bob"} {
+				mustWrite(t, h.path(user+"/public_html/dir/a.sql"), "-- dump")
+				h.answers[user+".example.com/dir/a.sql"] = blockedProbe
+			}
+			tc.setup(t, h)
+			_, left := ScanExposedFiles(t.Context(), &config.Config{})
+			var want []string
+			for _, rel := range tc.want {
+				want = append(want, h.path(rel))
+			}
+			if !slices.Equal(left, want) {
+				t.Errorf("left out %q, want %q", left, want)
+			}
+		})
+	}
+}
+
+// A wildcard subdomain is a site of its own when it has its own document root.
+func TestExposureScanCoversWildcardSites(t *testing.T) {
+	h := newExposureHost(t)
+	h.addVhost(t, "alice", "*.alice", "alice/wild", "192.0.2.10:443")
+	mustWrite(t, h.path("alice/wild/backup.sql"), "-- dump")
+	const page = "_.alice.example.com/backup.sql"
+	h.answers[page] = servedProbe
+	found, left := ScanExposedFiles(t.Context(), &config.Config{})
+	if len(found) != 1 || found[0].FilePath != h.path("alice/wild/backup.sql") || len(left) != 0 {
+		t.Fatalf("found %+v, left out %q", found, left)
+	}
+	for _, tc := range []struct {
+		answer   probeResult
+		resolved bool
+	}{{servedProbe, false}, {blockedProbe, true}} {
+		h.answers[page] = tc.answer
+		got := verifyExposedFile(VerifyInput{Check: found[0].Check, Message: found[0].Message, Path: found[0].FilePath})
+		if !got.Checked || got.Resolved != tc.resolved {
+			t.Errorf("verify after HTTP %d = %+v", tc.answer.status, got)
+		}
+	}
+	delete(h.answers, page)
+	if _, left = ScanExposedFiles(t.Context(), &config.Config{}); !slices.Equal(left, []string{h.path("alice/wild/backup.sql")}) {
+		t.Errorf("left out %q without an answer", left)
+	}
+}
+
+// An account must not damage the map for everyone with a name of full length.
+func TestLongestWildcardNameKeepsTheMapWhole(t *testing.T) {
+	h := newExposureHost(t)
+	name := "*." + strings.Repeat("a", 253-len("*..example.com"))
+	h.addVhost(t, "alice", name, "alice/wild", "192.0.2.10:443")
+	if _, left := ScanExposedFiles(t.Context(), &config.Config{}); len(left) != 0 {
+		t.Errorf("left out %q", left)
+	}
+	if !loadExposureVhostIndex().complete {
+		t.Error("no finding of any account can be checked again")
+	}
+}
+
+// Most wildcards share the main document root. The site keeps its own name.
+func TestExposureScanAsksSharedRootByItsOwnName(t *testing.T) {
+	h := newExposureHost(t)
+	mustWrite(t, h.path("userdatadomains"), "")
+	h.addVhost(t, "alice", "*.alice", "alice/public_html", "192.0.2.10:443")
+	h.addSite(t, "alice", "192.0.2.10:443")
+	mustWrite(t, h.path("alice/public_html/backup.sql"), "-- dump")
+	h.answers["alice.example.com/backup.sql"] = servedProbe
+	found, left := ScanExposedFiles(t.Context(), &config.Config{})
+	if len(found) != 1 || found[0].Domain != "alice.example.com" || len(left) != 0 || len(h.probes) != 1 {
+		t.Errorf("found %+v, left out %q, asked %v", found, left, h.probes)
+	}
+}
+
+// What an account had no time for in its first turn is checked in a later one
+// and so is not left out. A file without an answer is, whichever turn asked.
+func TestExposureScanByHandForgetsWhatLaterTurnsChecked(t *testing.T) {
+	h := newExposureHost(t)
+	h.addRoot(t, "alice", "second")
+	previous := exposureAccountTime
+	exposureAccountTime = 20 * time.Millisecond
+	t.Cleanup(func() { exposureAccountTime = previous })
+	h.delay = 30 * time.Millisecond
+	for i := range 5 {
+		mustWrite(t, h.path(fmt.Sprintf("alice/public_html/%d.sql", i)), "-- dump")
+		h.answers[fmt.Sprintf("alice.example.com/%d.sql", i)] = blockedProbe
+	}
+	mustWrite(t, h.path("alice/second/a.sql"), "-- dump")
+	h.answers["second.example.com/a.sql"] = servedProbe
+	delete(h.answers, "alice.example.com/0.sql")
+	found, left := ScanExposedFiles(t.Context(), &config.Config{})
+	if want := []string{h.path("alice/public_html/0.sql")}; len(found) != 1 || !slices.Equal(left, want) {
+		t.Errorf("%d findings, left out %q, want %q", len(found), left, want)
+	}
+	if h.probes["alice.example.com/0.sql"] != 1 {
+		t.Errorf("asked %v, want each once", h.probes)
+	}
+}
+
+// When the time is up, the accounts that are not finished are named.
+func TestExposureScanByHandNamesAccountsWithoutTime(t *testing.T) {
+	h := newExposureHost(t)
+	h.addSite(t, "carol", "192.0.2.10:443")
+	h.delay = 50 * time.Millisecond
+	mustWrite(t, h.path("alice/public_html/a.sql"), "-- dump")
+	h.answers["alice.example.com/a.sql"] = servedProbe
+	for i := range 100 {
+		mustWrite(t, h.path(fmt.Sprintf("bob/public_html/%d.sql", i)), "-- dump")
+		h.answers[fmt.Sprintf("bob.example.com/%d.sql", i)] = servedProbe
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	found, left := ScanExposedFiles(ctx, &config.Config{})
+	want := []string{h.path("bob/public_html"), h.path("carol/public_html")}
+	if len(found) < 2 || !slices.Equal(left, want) {
+		t.Errorf("%d findings, left out %q, want %q", len(found), left, want)
+	}
+}
+
 // A damaged or outdated position must not leave anything out.
 func TestExposureCursorThatDoesNotFit(t *testing.T) {
 	h := newExposureHost(t)

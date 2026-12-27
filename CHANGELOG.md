@@ -146,6 +146,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds injected scripts that were saved through the OpenCart admin panel, in page and product descriptions and in settings.
 - CSM now finds injected scripts in the Drupal configuration whether they are written in capitals or small letters.
 - CSM now reports new WordPress network super admins, and those with disposable email addresses, even without a role on the main site.
+- `csm virtual-patch` now names the sites and files it could not check and exits with an error, instead of reporting a finished scan.
+- The exposed-file check and `csm virtual-patch` now also cover wildcard subdomains that have their own document root.
 
 ### Changed
 

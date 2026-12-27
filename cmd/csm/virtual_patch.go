@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -17,10 +16,8 @@ var (
 	virtualPatchLoadConfig = loadConfigLite
 	virtualPatchEUID       = os.Geteuid
 	virtualPatchTimeout    = 30 * time.Minute
-	virtualPatchScan       = func(ctx context.Context, cfg *config.Config) []alert.Finding {
-		return checks.CheckExposedFiles(ctx, cfg, nil)
-	}
-	virtualPatchApply = checks.VirtualPatchExposedFindings
+	virtualPatchScan       = checks.ScanExposedFiles
+	virtualPatchApply      = checks.VirtualPatchExposedFindings
 )
 
 // runVirtualPatch is the operator-triggered ("manual" mode) entry point for
@@ -76,7 +73,7 @@ func runVirtualPatchCommand(args []string, stderr io.Writer) int {
 	defer cancel()
 
 	fmt.Fprintln(stderr, "Scanning document roots for web-exposed files (this can take several minutes)...")
-	findings := virtualPatchScan(ctx, cfg)
+	findings, left := virtualPatchScan(ctx, cfg)
 
 	// Findings returned before cancellation were individually confirmed by the
 	// reachability probe and remain safe to apply. Report the incomplete scan
@@ -107,8 +104,18 @@ func runVirtualPatchCommand(args []string, stderr io.Writer) int {
 	if apply && applied > 0 {
 		fmt.Fprintln(stderr, "\nRollback records saved under the quarantine pre_clean dir; revert via the quarantine-restore UI/API.")
 	}
-	if ctx.Err() != nil {
-		fmt.Fprintf(stderr, "\nScan incomplete: %v; confirmed partial results above were still processed.\n", ctx.Err())
+	if ctx.Err() != nil || len(left) > 0 {
+		reason := "too many files or folders, no answer from the web server, no known address or an unreadable path"
+		if ctx.Err() != nil {
+			reason = ctx.Err().Error()
+		}
+		fmt.Fprintf(stderr, "\nScan incomplete: %s; confirmed partial results above were still processed.\n", reason)
+		if len(left) > 0 {
+			fmt.Fprintln(stderr, "Not fully checked:")
+		}
+		for _, path := range left {
+			fmt.Fprintf(stderr, "  - %+q\n", path)
+		}
 		return 1
 	}
 	if failed > 0 {
