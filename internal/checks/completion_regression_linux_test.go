@@ -479,3 +479,17 @@ func TestCompletionHtaccessReplacedByLink(t *testing.T) {
 		t.Errorf("kept %v, want only the linked file", got)
 	}
 }
+
+func TestUnreadableHomeKeepsOnlyItsSymlinkFindings(t *testing.T) {
+	h := newSymlinkHost(t)
+	zoe := filepath.Join(h.home, "zoe", "public_html", "z")
+	h.link(h.victims, filepath.Join(h.web, "a"))
+	h.link(h.victims, zoe)
+	st := newCrontabTestStore(t)
+	const reaches = ": Symlink to another user's directory:"
+	h.wantStored(st, "first scan", "alice"+reaches, "zoe"+reaches)
+
+	denySitePaths(t, h.web)
+	h.remove(zoe)
+	h.wantStored(st, "one home unreadable", "alice"+reaches)
+}

@@ -59,7 +59,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports hidden programs in temporary directories also when they are named like system files.
 - CSM now reports DNS connections of hosting accounts named like a DNS server, and of other programs that run as a DNS server's account.
 - CSM now reports links in a site folder that reach another account or a protected system file through other links.
-- CSM now reports an account whose links take too long to follow, and goes on with the other accounts.
+- CSM now reports an account whose links take too long to follow, keeps its earlier link alerts, and goes on with the other accounts.
 - CSM now reports links in a site folder that lead to a path too long to open directly.
 - CSM now reports dangerous links in a linked folder outside the account also when another user owns them.
 - CSM now reports links in a site folder to a process directory, or through a folder or file that a process has open.
@@ -286,6 +286,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - BIND on Debian and Ubuntu no longer raises DNS connection alerts for its normal lookups.
 - Automatic process termination no longer stops Celery workers; CSM now reports them for review as High instead of Critical.
+- Fixed link alerts now clear while the folder of another account cannot be read.
 
 ## [4.24.0] - 2026-12-26
 

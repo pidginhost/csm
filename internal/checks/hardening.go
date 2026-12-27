@@ -213,22 +213,29 @@ func CheckSymlinkAttacks(ctx context.Context, _ *config.Config, _ *state.Store) 
 		if !homeEntry.IsDir() {
 			continue
 		}
-		user := homeEntry.Name()
 		homeDir := scanHomeDirPath(homeEntry)
-		docRoot := filepath.Join(homeDir, "public_html")
-
-		scan := newSymlinkScan(ctx, user, homeDir, &findings)
-		// The document root can be the link that leaves the account.
-		info, err := osFS.Lstat(docRoot)
-		markTenantReadError(ctx, "symlink_attacks", err)
-		if err == nil && info.Mode()&os.ModeSymlink != 0 {
-			if docRoot = scan.follow(docRoot); docRoot == "" {
-				continue
-			}
-		}
-		scan.directory(docRoot, 4, false)
+		findings = append(findings, scanSite(ctx, homeDir, func(ctx context.Context) []alert.Finding {
+			return accountSymlinkAttacks(ctx, homeEntry.Name(), homeDir)
+		})...)
 	}
 
+	return findings
+}
+
+func accountSymlinkAttacks(ctx context.Context, user, homeDir string) []alert.Finding {
+	var findings []alert.Finding
+	docRoot := filepath.Join(homeDir, "public_html")
+
+	scan := newSymlinkScan(ctx, user, homeDir, &findings)
+	// The document root can be the link that leaves the account.
+	info, err := osFS.Lstat(docRoot)
+	markTenantReadError(ctx, "symlink_attacks", err)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if docRoot = scan.follow(docRoot); docRoot == "" {
+			return findings
+		}
+	}
+	scan.directory(docRoot, 4, false)
 	return findings
 }
 
@@ -270,7 +277,8 @@ func (s *symlinkScan) spend(path string, n int) bool {
 	}
 	s.work += n
 	if s.spent() {
-		s.report("Symlinks take too long to follow, the rest were not checked: "+path, "User: "+s.user, path)
+		// Where it stops can differ at the next scan.
+		s.unread("Symlinks take too long to follow, the rest were not checked: "+s.homeDir, path)
 		return false
 	}
 	return true
@@ -334,7 +342,7 @@ func (s *symlinkScan) follow(link string) string {
 	hops := 0
 	for steps := 0; rest != ""; steps++ {
 		if steps == symlinkMaxSteps {
-			s.report("Symlink path too long to follow: "+link, "User: "+s.user, link)
+			s.unread("Symlink path too long to follow: "+link, link)
 			return ""
 		}
 		var name string
@@ -417,7 +425,7 @@ func (s *symlinkScan) beyondPathMax(link, path string, err error) bool {
 	if !errors.Is(err, syscall.ENAMETOOLONG) || len(path) < unix.PathMax {
 		return false // a single name is too long, so nothing can exist there
 	}
-	s.report("Symlink path too long to follow: "+link, "User: "+s.user, link)
+	s.unread("Symlink path too long to follow: "+link, link)
 	return true
 }
 
@@ -460,6 +468,13 @@ func (s *symlinkScan) judge(link, target string) bool {
 		return true
 	}
 	return false
+}
+
+// unread reports link as the reason that the check of the account is not
+// complete. What was found in it before stays.
+func (s *symlinkScan) unread(message, link string) {
+	s.report(message, "User: "+s.user, link)
+	markCheckIncomplete(s.ctx, "symlink_attacks")
 }
 
 func (s *symlinkScan) report(message, details, link string) {

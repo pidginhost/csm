@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 // symlinkHost is a home root with the accounts alice and victim.
@@ -435,4 +437,59 @@ func TestSlowSymlinksDoNotHoldUpOtherAccounts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (h symlinkHost) remove(path string) {
+	h.t.Helper()
+	if err := os.Remove(path); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// wantStored scans through the runner and compares the findings that st then
+// holds.
+func (h symlinkHost) wantStored(st *state.Store, when string, want ...string) {
+	h.t.Helper()
+	ctx, gaps := WithCoverageGaps(context.Background())
+	found, purge := runParallelWithContext(ctx, &config.Config{}, st, []namedCheck{{"symlink_attacks", CheckSymlinkAttacks}}, "test", true)
+	StoreLatestScanFindingsWithCoverage(st, purge, found, gaps.Snapshot())
+	got := []string{}
+	for _, f := range st.LatestFindings() {
+		got = append(got, f.TenantID+": "+strings.SplitAfter(f.Message, ":")[0])
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, append([]string{}, want...)) {
+		h.t.Errorf("%s: findings = %q, want %q", when, got, want)
+	}
+}
+
+// The rest of an account is not checked once its links take too long, so what
+// was found there before stays until it is. No other account's findings do.
+func TestSlowSymlinksKeepTheAccountsFindings(t *testing.T) {
+	old := symlinkMaxWork
+	symlinkMaxWork = 50_000
+	t.Cleanup(func() { symlinkMaxWork = old })
+	h := newSymlinkHost(t)
+	evil, zoe := filepath.Join(h.web, "z-evil"), filepath.Join(h.home, "zoe", "public_html", "z")
+	h.link(filepath.Join(h.victims, "wp-config.php"), evil)
+	h.link(filepath.Join(h.victims, "wp-config.php"), zoe)
+	st := newCrontabTestStore(t)
+	slow := func(i int) string { return filepath.Join(h.web, fmt.Sprint(i)) }
+	const reaches, stopped = ": Symlink to another user's directory:", ": Symlinks take too long to follow, the rest were not checked:"
+	h.wantStored(st, "first scan", "alice"+reaches, "zoe"+reaches)
+
+	for i := 10; i < 50; i++ {
+		h.link(fmt.Sprintf("%d/%s", i+1, strings.Repeat("p/", 2000)), slow(i))
+	}
+	h.remove(zoe)
+	h.wantStored(st, "slow links", "alice"+reaches, "alice"+stopped)
+	h.remove(slow(10))
+	h.wantStored(st, "stopped at another link", "alice"+reaches, "alice"+stopped)
+
+	for i := 11; i < 50; i++ {
+		h.remove(slow(i))
+	}
+	h.wantStored(st, "slow links gone", "alice"+reaches)
+	h.remove(evil)
+	h.wantStored(st, "all links gone")
 }
