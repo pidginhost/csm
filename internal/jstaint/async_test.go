@@ -126,10 +126,27 @@ func TestAsync_FinallyWithABrowserFunctionKeepsTheValue(t *testing.T) {
 		`document.onkeydown=e=>{Promise.resolve(e.key).finally(fetch).then(k=>fetch(k))};`,
 		`document.onkeydown=e=>{Promise.reject(e.key).finally(fetch).catch(k=>fetch(k))};`,
 		`document.onkeydown=e=>{Promise.resolve(e.key).finally(window.q?fetch:function(){}).then(k=>fetch(k))};`,
+		`document.onkeydown=e=>{Promise.resolve(e.key).finally(window.q?fetch:()=>{throw 0}).then(k=>fetch(k))};`,
+		`document.onkeydown=e=>{Promise.reject(e.key).finally(window.q?()=>{throw 0}:navigator.sendBeacon).catch(k=>fetch(k))};`,
 	} {
 		firstResult(t, src)
 	}
 	if got := Analyze(t.Context(), []byte(`document.onkeydown=e=>{Promise.resolve(e.key).finally(fetch)};`)); len(got.Results) != 0 {
 		t.Errorf("finally passes no value, got %+v", got.Results)
 	}
+}
+
+func TestAsync_TimerOnlyReceivesItsOwnPromiseArgument(t *testing.T) {
+	const start = `document.onkeydown=e=>{window.k=e.key;}; Promise.`
+	for _, call := range []string{
+		`resolve("fetch(window.k)").finally(setTimeout)`,
+		`reject("fetch(window.k)").finally(setInterval)`,
+		`resolve("fetch(window.k)").catch(setTimeout)`,
+		`reject("fetch(window.k)").then(setTimeout)`,
+		`resolve("fetch(window.k)").then(null,setTimeout)`,
+	} {
+		mustNotDetect(t, start+call)
+	}
+	mustNotExamine(t, start+`resolve("fetch(window.k)").then(setTimeout)`)
+	mustNotExamine(t, start+`reject("fetch(window.k)").catch(setTimeout)`)
 }

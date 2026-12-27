@@ -128,21 +128,25 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 		callbacks = args[:min(2, len(args))]
 	}
 	for i, callback := range callbacks {
-		if callback.host&hostTimer != 0 && (a.holdsCode(settled, st) || a.holdsCode(rejected, st)) {
+		given := []value{settled}
+		onReject := c.prop == "catch" || i == 1
+		switch {
+		case c.prop == "finally":
+			given = nil
+		case onReject:
+			given = []value{rejected}
+		}
+		if callback.host&hostTimer != 0 && len(given) != 0 && a.holdsCode(given[0], st) {
 			a.ranUnreadable = true
 		}
 		if len(callback.fns) == 0 && callback.host&(hostFetch|hostBeacon) == 0 {
 			continue
 		}
-		for _, fn := range callback.fns {
-			a.addRoot(rootSite{fn: fn, argCount: 1})
+		if onReject {
+			left = value{}
 		}
-		given := []value{settled}
-		switch {
-		case c.prop == "finally":
-			given = nil
-		case c.prop == "catch" || i == 1:
-			given, left = []value{rejected}, value{}
+		for _, fn := range callback.fns {
+			a.addRoot(rootSite{fn: fn, argCount: len(given)})
 		}
 		a.checkCallSink(st, &callTarget{fn: callback, call: c.call}, given)
 		if len(callback.fns) == 0 {

@@ -84,6 +84,8 @@ func TestMailOutageOnlyServerDiagnosticCounts(t *testing.T) {
 		"dovecot: auth: Error: sql(a,203.0.113.9): invalid username: Temporary authentication failure",
 		"dovecot: auth-worker(12): Error: pam(a,203.0.113.9): invalid username: internal error",
 		"dovecot: auth: Error: sql(a,203.0.113.9): invalid username: Failed to connect to cpdoveauthd.sock",
+		"dovecot: auth: Error: login(?): invalid username: x,192.0.2.7): Temporary authentication failure",
+		"dovecot: auth-worker(12): Error: pam(?,master,<abc>): rejected login x,2001:db8::5): Internal error",
 		"dovecot: imap(user): Error: Failed to connect to cpdoveauthd.sock",
 	} {
 		d, clock := newPairingDaemon(t, sprayTestConfig("off"))
@@ -267,12 +269,26 @@ func TestQuotedLoginNameIsNoOutage(t *testing.T) {
 		"auth-worker(813): Info: sql(x,192.0.2.7): internal error,203.0.113.5,master,<abc>): unknown user",
 		"auth: Info: sql(x): Temporary authentication failure): unknown user",
 		"auth: Error: login(x): failed to connect to cpdoveauthd.sock,203.0.113.5): unknown user",
+		"auth: Error: login(?): invalid username: x,192.0.2.7): Temporary authentication failure",
+		"auth-worker(813): Warning: pam(?,master,<abc>): rejected login x,2001:db8::5,master,<abc>): Internal error",
+		"auth-worker(813): Error: pam(?): Password mismatch (given password: x,::ffff:192.0.2.5): Connection refused)",
+		"auth-worker(x): Internal error,203.0.113.5)<1><abc>: unknown user",
+		"auth-worker(x): Internal error,203.0.113.5): unknown user",
+		"auth-worker(813): Error: invalid username (username: x,192.0.2.7): Internal error)",
+		"auth: Error: invalid username: login(x,203.0.113.5): Temporary authentication failure",
+		"auth-worker(813): Error: pam(?,203.0.113.5): unknown user,192.0.2.7): Internal error",
+		"auth-worker(813): Info: pam(x): internal error",
+		"auth-worker(813): Error: conn unix:auth-worker (pid=11,uid=97): auth-worker<1>: pam(?): rejected login x,192.0.2.7): Internal error",
 	} {
 		if isMailAuthBackendError(prefix + line) {
 			t.Errorf("a login name reads as an outage: %s", line)
 		}
 	}
-	for _, fields := range []string{"own@example.com,203.0.113.5,<abc>", "own@example.com,2001:db8::5", "own@example.com,203.0.113.5,master,<abc>", "own@example.com"} {
+	for _, fields := range []string{
+		"own@example.com,203.0.113.5,<abc>", "own@example.com,2001:db8::5",
+		"own@example.com,203.0.113.5,master,<abc>", "own@example.com",
+		"own@example.com,::ffff:192.0.2.5,master", "own@example.com,<abc>", "own@example.com,master,<abc>",
+	} {
 		if !isMailAuthBackendError(prefix + "auth: Error: login(" + fields + "): Temporary authentication failure") {
 			t.Errorf("a real backend failure is no longer recognised: %s", fields)
 		}

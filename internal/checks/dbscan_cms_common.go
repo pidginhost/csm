@@ -186,16 +186,20 @@ func adminGeneration(marker string) string {
 // Keep the marker and the IDs on the same generation throughout a comparison.
 // The blog check also uses this generation for users with another role.
 type cmsAdminInventory struct {
-	store                   *state.Store
-	account, cms            string
-	creds                   wpDBCreds
-	key, marker, generation string
+	store              *state.Store
+	account, cms       string
+	creds              wpDBCreds
+	marker, generation string
+}
+
+func (inv cmsAdminInventory) adminInventoryKey() string {
+	return cmsAdminBaselineKey(inv.account, inv.creds, inv.cms)
 }
 
 func loadCMSAdminInventory(store *state.Store, account string, creds wpDBCreds, cms string) cmsAdminInventory {
-	inv := cmsAdminInventory{store: store, account: account, cms: cms, creds: creds, key: cmsAdminBaselineKey(account, creds, cms)}
+	inv := cmsAdminInventory{store: store, account: account, cms: cms, creds: creds}
 	if store != nil {
-		inv.marker, _ = store.GetRaw(inv.key)
+		inv.marker, _ = store.GetRaw(inv.adminInventoryKey())
 		inv.generation = adminGeneration(inv.marker)
 		if inv.marker == "" && (store.Baselining() || cms == wpBlogsCMS) {
 			inv.generation = rand.Text()
@@ -207,8 +211,8 @@ func loadCMSAdminInventory(store *state.Store, account string, creds wpDBCreds, 
 // Read the marker after the ID. If the inventory changed while the query
 // ran, the value may already belong to the replacement. recordScanReference
 // checks for a subsequent change of the ID itself at delivery.
-func (inv cmsAdminInventory) record(key, previous string) {
-	if marker, _ := inv.store.GetRaw(inv.key); marker == inv.marker {
+func (inv cmsAdminInventory) recordCMSAdmin(key, previous string) {
+	if marker, _ := inv.store.GetRaw(inv.adminInventoryKey()); marker == inv.marker {
 		recordScanReference(inv.creds.queryCtx, inv.store, key, previous, inv.generation, true)
 	}
 }
@@ -266,7 +270,7 @@ func (inv cmsAdminInventory) findings(check string, rows []string, complete bool
 			continue
 		}
 		if complete {
-			inv.record(key, value)
+			inv.recordCMSAdmin(key, value)
 		}
 		finding := alert.Finding{
 			Severity: alert.High,
@@ -300,7 +304,7 @@ func (inv cmsAdminInventory) findings(check string, rows []string, complete bool
 		if generation == "seen" {
 			generation = "1"
 		}
-		store.SetRaw(inv.key, generation)
+		store.SetRaw(inv.adminInventoryKey(), generation)
 	}
 	return findings
 }
