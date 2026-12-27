@@ -158,11 +158,11 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 	if script.name == "" {
 		return nil
 	}
-	path := script.path(p.ctx, pid)
+	user, path := getProcessUID(pid), script.path(p.ctx, pid)
 	if path == "" {
-		path = p.pathBelowSite(pid, script)
-		if temp := p.pathBelowTemp(pid, script); temp != "" {
-			if held, sure := p.siteHolds(pid, script.name); !held && sure {
+		path = p.pathBelowSite(user, script)
+		if temp := p.pathBelowTemp(pid, user, script); temp != "" {
+			if held, sure := p.siteHolds(user, script.name); !held && sure {
 				path = temp
 				// Two scripts fit, so only a site script that is evidence
 				// itself counts for more than a review.
@@ -175,10 +175,10 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 		return script.unknownRisk(p.ctx, pid)
 	}
 	risk := p.judgePath(path)
-	if script.behindTitle && risk != nil && risk.severity == alert.Critical && !ownScript(pid, getProcessUID(pid), path) {
+	if script.behindTitle && risk != nil && risk.severity == alert.Critical && !ownScript(pid, user, path) {
 		// Anybody can put a title in front of a script and delete that script,
 		// so only a script the title can have named speaks for the process.
-		if held, _ := p.siteHolds(pid, script.name); held {
+		if held, _ := p.siteHolds(user, script.name); held {
 			return &phpScriptRisk{severity: alert.High, place: risk.place}
 		}
 	}
@@ -215,12 +215,12 @@ func (p *phpScripts) judgePath(path string) *phpScriptRisk {
 // directory has another name. Only sites of the worker's own account count. If
 // two scripts fit, or one in a site that can be of any account, the answer is
 // "".
-func (p *phpScripts) pathBelowSite(pid string, script phpScript) string {
+func (p *phpScripts) pathBelowSite(user string, script phpScript) string {
 	if !script.tail {
 		return ""
 	}
 	sites, _ := p.sites()
-	user, found := getProcessUID(pid), ""
+	found := ""
 	for root := range sites.roots {
 		for _, path := range pathsBelow(root, script.name) {
 			if _, err := osFS.Lstat(path); err != nil {
@@ -252,30 +252,16 @@ func pathsBelow(dir, name string) (paths []string) {
 
 // pathBelowTemp completes the name of a worker's script with a file of its own
 // account in a system temporary directory.
-func (p *phpScripts) pathBelowTemp(pid string, script phpScript) string {
-	if !script.tail {
+func (p *phpScripts) pathBelowTemp(pid, user string, script phpScript) string {
+	if !script.tail || user == "" {
 		return ""
 	}
-	user := getProcessUID(pid)
 	for _, dir := range quarantineExtraRoots {
-		found := p.search(user, filepath.Join("/proc", pid, "root", dir), dir, script.name, func(path string, link bool) (string, bool) {
-			if strings.HasSuffix(path, script.name) && ownScript(pid, user, path) {
-				return path, true
-			}
-			// Anybody can link to the files of another account.
-			if link && ownScript(pid, user, path) {
-				for _, path := range pathsBelow(path, script.name) {
-					if ownScript(pid, user, path) {
-						return path, true
-					}
-				}
-			}
-			return "", true
-		})
-		if found.path != "" {
-			return found.path
+		path, whole := p.search(user, filepath.Join("/proc", pid, "root", dir), dir, script.name)
+		if path != "" {
+			return path
 		}
-		if !found.whole {
+		if !whole {
 			markCheckIncomplete(p.ctx, "php_processes")
 		}
 	}
@@ -303,34 +289,20 @@ func workerSite(user, root string) (own, other bool) {
 // siteHolds reports whether a site that can be of the worker's account has a
 // script whose path ends in name. sure is false when a site can have one that
 // CSM does not find.
-func (p *phpScripts) siteHolds(pid, name string) (held, sure bool) {
+func (p *phpScripts) siteHolds(user, name string) (held, sure bool) {
 	sites, sure := p.sites()
-	user, owned := getProcessUID(pid), false
+	owned := false
 	for root := range sites.roots {
 		own, other := workerSite(user, root)
 		if other {
 			continue
 		}
 		owned = owned || own
-		found := p.search(user, root, root, name, func(path string, link bool) (string, bool) {
-			if strings.HasSuffix(path, name) {
-				return path, true
-			}
-			if !link {
-				return "", true
-			}
-			for _, path := range pathsBelow(path, name) {
-				if _, err := osFS.Lstat(path); err == nil {
-					return path, true
-				}
-			}
-			info, err := osFS.Stat(path)
-			return "", err != nil || !info.IsDir()
-		})
-		if found.path != "" {
+		path, whole := p.search(user, root, root, name)
+		if path != "" {
 			return true, true
 		}
-		sure = sure && found.whole
+		sure = sure && whole
 	}
 	return false, sure && owned
 }
@@ -338,36 +310,57 @@ func (p *phpScripts) siteHolds(pid, name string) (held, sure bool) {
 // phpSearch is a search below a directory for the script a user runs.
 type phpSearch struct {
 	info            os.FileInfo
+	mount           string // How the kernel names the mount of the directory.
 	user, dir, name string
 	path            string // The script, or "".
 	whole           bool   // Without a script, reports that there is none.
 }
 
-// search calls fits for everything below dir but directories, until it returns
-// a script. fits also reports false for a place it cannot look into. The
-// process sees dir as shown. Links are not followed. The answer is kept, not
-// the names: many workers can ask the same, an account can have many files.
-func (p *phpScripts) search(user, dir, shown, name string, fits func(path string, link bool) (string, bool)) *phpSearch {
+// search looks below dir for a script whose path ends in name. Without one,
+// whole reports that there is none. The process sees dir as shown, which
+// differs for a temporary directory. There the script must be of the user.
+// Links are not followed. The answer is kept, not the names: many workers can
+// ask the same, an account can have many files.
+func (p *phpScripts) search(user, dir, shown, name string) (path string, whole bool) {
 	// A name is part of a command line, which can be longer than any path.
 	if len(name) >= unix.PathMax {
-		return &phpSearch{whole: true}
+		return "", true
 	}
-	info, err := osFS.Stat(dir)
+	top, err := osFS.Open(dir + "/")
 	if err != nil {
-		return &phpSearch{whole: !procReadFailed(err)}
+		return "", !procReadFailed(err)
+	}
+	defer func() { _ = top.Close() }()
+	info, err := top.Stat()
+	fd := strconv.Itoa(int(top.Fd())) // #nosec G115 -- a descriptor fits.
+	// The same directory can have other mounts below it in another process.
+	mount, mountErr := osFS.ReadFile("/proc/self/fdinfo/" + fd)
+	if err != nil || mountErr != nil {
+		return "", false
+	}
+	temp := dir != shown
+	if temp {
+		dir = "/proc/self/fd/" + fd // The process can end during the search.
 	}
 	for _, s := range p.searches {
-		if s.user == user && s.dir == shown && s.name == name && os.SameFile(s.info, info) {
-			return s
+		if s.user == user && s.dir == shown && s.name == name && s.mount == string(mount) && os.SameFile(s.info, info) &&
+			(s.path != "" || s.whole || !temp) {
+			return s.path, s.whole
 		}
 	}
-	s := &phpSearch{info: info, user: user, dir: shown, name: strings.Clone(name), whole: true}
-	p.searches = append(p.searches, s)
+	s := &phpSearch{info: info, mount: string(mount), user: user, dir: shown, name: strings.Clone(name), whole: true}
+	if user != "" {
+		p.searches = append(p.searches, s)
+	}
 	left, started := p.left[user]
 	if !started {
 		left = lsphpSearchBytes
 	}
 	defer func() { p.left[user] = left }()
+	fits := func(path string) bool {
+		info, err := osFS.Lstat(dir + path)
+		return err == nil && (!temp || !info.IsDir() && userOwns(user, info))
+	}
 	for below := []string{"/"}; len(below) > 0; below = below[1:] {
 		d, err := osFS.Open(dir + below[0])
 		for err == nil {
@@ -378,27 +371,41 @@ func (p *phpScripts) search(user, dir, shown, name string, fits func(path string
 				if left -= len(path) + 64; left < 0 || p.ctx.Err() != nil {
 					_ = d.Close()
 					s.whole = false
-					return s
+					return "", false
 				}
 				if entry.IsDir() {
 					below = append(below, path+"/")
 					continue
 				}
-				path, sure := fits(shown+path, entry.Type()&os.ModeSymlink != 0)
-				if path != "" {
-					_ = d.Close()
-					s.path = path
-					return s
+				var paths []string
+				if strings.HasSuffix(shown+path, name) {
+					paths = append(paths, shown+path)
 				}
-				s.whole = s.whole && sure
+				// Anybody can link to the files of another account.
+				link := entry.Type()&os.ModeSymlink != 0
+				if link && (!temp || fits(path)) {
+					paths = append(paths, pathsBelow(shown+path, name)...)
+				}
+				for _, path := range paths {
+					if fits(strings.TrimPrefix(path, shown)) {
+						_ = d.Close()
+						s.path = path
+						return path, true
+					}
+				}
+				if link && !temp {
+					target, statErr := osFS.Stat(dir + path)
+					s.whole = s.whole && (statErr != nil || !target.IsDir())
+				}
 			}
 		}
 		_ = d.Close()
-		if err != io.EOF && procReadFailed(err) {
+		// A directory that is gone can be at another place now.
+		if err != io.EOF {
 			s.whole = false
 		}
 	}
-	return s
+	return "", s.whole
 }
 
 // phpScript is the script an lsphp process names.

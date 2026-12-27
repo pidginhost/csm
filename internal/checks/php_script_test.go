@@ -105,6 +105,11 @@ func (w phpWorker) Stat(name string) (os.FileInfo, error) {
 
 // owned shows the file as one of another user when the test names one.
 func (w phpWorker) owned(name string, info os.FileInfo) os.FileInfo {
+	if rest, ok := strings.CutPrefix(name, "/proc/self/fd/"); ok {
+		fd, below, _ := strings.Cut(rest, "/")
+		dir, _ := os.Readlink("/proc/self/fd/" + fd)
+		name = filepath.Join(strings.TrimPrefix(dir, w.root), below)
+	}
 	uid, ok := w.owners[strings.TrimPrefix(name, "/proc/700/root")]
 	if !ok || info == nil {
 		return info
@@ -607,6 +612,101 @@ func TestPHPProcessSearchMemory(t *testing.T) {
 	}
 	if risk := scripts.judge("700", []byte(lsphpTitleOf(script+"5"))); risk != nil || !collector.hasFailed("php_processes") {
 		t.Errorf("no room: risk = %+v, incomplete = %v", risk, collector.hasFailed("php_processes"))
+	}
+}
+
+// vanishingWorker is gone for every read of it after the first ones.
+type vanishingWorker struct {
+	phpWorker
+	reads int
+	gone  string // A directory that is no longer there when it is opened.
+	mount string // What the kernel says of an open directory, when not empty.
+}
+
+func (w *vanishingWorker) alive(name string) bool {
+	if strings.HasPrefix(name, "/proc/700/") {
+		w.reads--
+	}
+	return w.reads >= 0 || !strings.HasPrefix(name, "/proc/700/")
+}
+
+func (w *vanishingWorker) ReadFile(name string) ([]byte, error) {
+	if w.mount != "" && strings.HasPrefix(name, "/proc/self/fdinfo/") {
+		return []byte(w.mount), nil
+	}
+	if !w.alive(name) {
+		return nil, syscall.ESRCH
+	}
+	return w.phpWorker.ReadFile(name)
+}
+
+func (w *vanishingWorker) Readlink(name string) (string, error) {
+	if !w.alive(name) {
+		return "", os.ErrNotExist
+	}
+	return w.phpWorker.Readlink(name)
+}
+
+func (w *vanishingWorker) Open(name string) (*os.File, error) {
+	if !w.alive(name) || w.gone != "" && strings.HasSuffix(name, w.gone) {
+		return nil, os.ErrNotExist
+	}
+	return w.phpWorker.Open(name)
+}
+
+func (w *vanishingWorker) Lstat(name string) (os.FileInfo, error) {
+	if !w.alive(name) {
+		return nil, os.ErrNotExist
+	}
+	return w.phpWorker.Lstat(name)
+}
+
+func (w *vanishingWorker) Stat(name string) (os.FileInfo, error) {
+	if !w.alive(name) {
+		return nil, os.ErrNotExist
+	}
+	return w.phpWorker.Stat(name)
+}
+
+// An account can start a worker that ends while CSM looks for its script. What
+// CSM could not see of that one says nothing about the next worker.
+func TestPHPProcessSearchOutlivesTheWorker(t *testing.T) {
+	h := newPHPHost(t)
+	script := filepath.Join(h.tmp, strings.Repeat("d", 60), "x.php")
+	if err := errors.Join(os.WriteFile(script, nil, 0o644), os.Chown(script, phpWorkerUID(), -1)); err != nil {
+		t.Fatal(err)
+	}
+	title := []byte(lsphpTitleOf(script))
+	next := func(name string, first *vanishingWorker) *phpScriptRisk {
+		t.Helper()
+		scripts := newPHPScripts(context.Background(), h.cfg)
+		withMockOS(t, first)
+		risk := scripts.judge("700", title)
+		withMockOS(t, phpWorker{cwd: "/"})
+		if again := scripts.judge("700", title); again == nil || again.severity != alert.Critical {
+			t.Errorf("%s: the next worker: risk = %+v", name, again)
+		}
+		return risk
+	}
+	const most = 100
+	reads := 0
+	for ; reads < most; reads++ {
+		w := &vanishingWorker{phpWorker: phpWorker{cwd: "/"}, reads: reads}
+		next(fmt.Sprintf("gone after %d reads", reads), w)
+		if w.reads >= 0 {
+			break // It lived to the end.
+		}
+	}
+	if reads < 3 || reads == most {
+		t.Errorf("a worker is read %d times", reads)
+	}
+	alive := phpWorker{cwd: "/"}
+	next("renamed directory", &vanishingWorker{phpWorker: alive, reads: most, gone: strings.Repeat("d", 60) + "/"})
+	// A process can cover a part of the directory with a mount of its own.
+	hidden := alive
+	hidden.owners = map[string]int{script: phpWorkerUID() + 1}
+	if risk := next("other mount", &vanishingWorker{phpWorker: hidden, reads: most, mount: "mnt_id:\t1\n"}); risk != nil {
+		t.Errorf("fixture: the first worker sees the script: %+v", risk)
 	}
 }
 
