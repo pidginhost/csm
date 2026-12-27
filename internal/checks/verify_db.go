@@ -125,13 +125,16 @@ func dbVerifyNotLocatable(kind string) VerifyResult {
 // findingNameMatch is the condition for the row a finding names. Findings keep
 // the batch-escaped name without its outer spaces. Remove one occurrence
 // and require whitespace on both sides. REPLACE would erase repeated names.
-// The bytes are compared because [[:space:]] is ASCII only before MySQL 8.
+// Search and remove bytes in the same encoding. The server collation may
+// ignore characters or equate names of different lengths. A failed search
+// must yield NULL since INSERT at position zero leaves the input unchanged.
+// The hex pattern covers Unicode whitespace even on MySQL 5.7.
 func findingNameMatch(column, name string) (string, []any) {
 	name = mysqlclient.BatchUnescape(name)
-	return fmt.Sprintf("(%[1]s = ? OR (%[1]s LIKE ? AND "+
-			"HEX(CONVERT(INSERT(%[1]s, LOCATE(?, %[1]s), CHAR_LENGTH(?), '') USING utf8mb4)) "+
-			"REGEXP '^(09|0A|0B|0C|0D|20|C285|C2A0|E19A80|E2808[0-9A]|E280A[89F]|E2819F|E38080)*$'))", column),
-		[]any{name, likeContains(name), name, name}
+	raw := "CAST(CONVERT(" + column + " USING utf8mb4) AS BINARY)"
+	return fmt.Sprintf("HEX(INSERT(%[1]s, NULLIF(LOCATE(?, %[1]s), 0), OCTET_LENGTH(?), '')) "+
+			"REGEXP '^(09|0A|0B|0C|0D|20|C285|C2A0|E19A80|E2808[0-9A]|E280A[89F]|E2819F|E38080)*$'", raw),
+		[]any{name, name}
 }
 
 // findWPVerifySites re-discovers the WordPress installs for account whose

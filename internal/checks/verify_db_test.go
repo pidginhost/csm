@@ -486,7 +486,7 @@ func TestVerifyDBOptionsInjectionUnescapesName(t *testing.T) {
 					// Outer spaces are gone from the finding. A clean row of
 					// the plain name must not answer for the flagged one.
 					rows := []string{"a clean row"}
-					if args[0] == stored || strings.Contains(q, "option_name LIKE ?") {
+					if args[0] == stored || strings.Contains(q, "LOCATE(?, CAST(CONVERT(option_name ") && len(args) == 2 && args[1] == args[0] {
 						rows = append(rows, payload)
 					}
 					return rows, nil
