@@ -191,7 +191,7 @@ A variable can be assigned any number of functions; the analyzer follows a key i
 
 A script can pick a function or a queue entry by a name, such as the event type, also when the function is a method of a class. Before it reports a leak, the analyzer checks that the names it can read let the key through. When they do not, or when a shortcut map picks the function by the pressed key, the file counts as not completed instead of as a keylogger.
 
-In large scripts the analyzer limits repeated work on code that no key has reached. The limit is lifted when a key is stored or goes somewhere unknown, and raised when a key handler is unknown. When the whole analysis needs too much work or memory, the file counts as not completed. Calls nested more than three deep are analyzed without their arguments.
+Once the analyzer has found a leak in a large script, it limits repeated work on code that no key has reached, so it may not list every leak. When the whole analysis needs too much work or memory, the file counts as not completed. Calls nested more than three deep are analyzed without their arguments.
 
 A key is followed through any number of helper functions that a handler calls one after another.
 

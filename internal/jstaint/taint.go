@@ -83,8 +83,6 @@ type analysis struct {
 	coldWork int
 	// keyLost is set once a key went to an unknown function or object.
 	keyLost bool
-	// handlerLost is set once an unknown value became a key handler.
-	handlerLost bool
 	// names is set when names select functions and objects. See taintPass.
 	names bool
 	// byKey counts the calls being analyzed whose function was picked by the key.
@@ -264,11 +262,7 @@ func (a *analysis) analyzeReachable(ast *js.AST) {
 
 // coldDone reports whether callbacks that have handled no key run no more.
 func (a *analysis) coldDone() bool {
-	limit := maxColdWork
-	if a.handlerLost {
-		limit = maxStateWork / 2
-	}
-	return a.coldWork > limit && !a.keyLost && !a.reach.keyKept
+	return a.coldWork > maxColdWork && len(a.results) != 0
 }
 
 // analyzeRoot runs one callback on the shared state and returns the state with

@@ -474,9 +474,6 @@ func lacksMethod(st *state, v value, name string) bool {
 // registerListener starts the handler of an event: a function, or an object
 // with a handleEvent method.
 func (a *analysis) registerListener(handler value, key bool, st *state) {
-	if key && len(handler.fns) == 0 && len(handler.allocs) == 0 {
-		a.handlerLost = true
-	}
 	for _, fn := range handler.fns {
 		a.addRoot(rootSite{fn: fn, key: key, event: true, argCount: 1})
 	}
