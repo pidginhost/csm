@@ -70,8 +70,11 @@ type AdmissionOwner struct {
 	TickError string `json:"tick_error,omitempty"`
 	// ClockDegraded is set while the wall clock is behind the ledger's
 	// high-water mark or disagrees with the time since boot.
-	ClockDegraded bool      `json:"clock_degraded"`
-	LastTick      time.Time `json:"last_tick,omitempty"`
+	ClockDegraded bool `json:"clock_degraded"`
+	// ClockDegradedSeconds is how long this process has seen it so without
+	// a break.
+	ClockDegradedSeconds int64     `json:"clock_degraded_seconds,omitempty"`
+	LastTick             time.Time `json:"last_tick,omitempty"`
 	// CeilingSource says whether the ceiling is max_blocks_per_hour, its
 	// default or the largest ceiling the ledger accepts.
 	CeilingSource string `json:"ceiling_source,omitempty"`

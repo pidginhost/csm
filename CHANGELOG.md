@@ -377,6 +377,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 #### Firewall
 
+- `csm doctor` now fails when a wrong system clock keeps automatic blocks waiting for ten minutes, and says that they wait.
 - With the firewall turned off, `csm firewall status` and `csm doctor` now say when its old rules still enforce and how to remove them.
 
 #### Packages

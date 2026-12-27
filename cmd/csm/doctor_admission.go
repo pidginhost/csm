@@ -105,11 +105,15 @@ func admissionExecuting(a *health.AdmissionStatus) bool {
 	return a != nil && a.Owner != nil && a.Owner.Executing
 }
 
+// admissionClockGrace is how long a degraded clock only warns. A small
+// correction, which passes by itself, is over by then.
+const admissionClockGrace = 10 * time.Minute
+
 // ownerDoctorChecks renders what only the ledger's owner knows: whether it
 // runs, its clock, its turns, the ceiling's source, the legacy import and
 // the inventory reads. Once admission executes, a stopped owner, a refused
-// clock reading, a failing turn and discarded responses stop automatic
-// blocks and fail.
+// clock reading, a clock that stays degraded, a failing turn and discarded
+// responses stop automatic blocks and fail.
 func ownerDoctorChecks(a *health.AdmissionStatus) []DoctorCheck {
 	o := a.Owner
 	if o == nil {
@@ -137,9 +141,17 @@ func ownerDoctorChecks(a *health.AdmissionStatus) []DoctorCheck {
 	case o.ClockDegraded:
 		clock = DoctorCheck{
 			Name: "admission clock", Status: "warn",
-			Message: "the wall clock is behind the ledger's time or disagrees with the time since boot; wall time alone proves nothing new until they agree; " + closing,
+			Message: "the wall clock is behind the ledger's time or disagrees with the time since boot; wall time alone proves nothing new until they agree; ",
 			Fix:     "check time synchronisation",
 		}
+		if o.Executing {
+			clock.Message += "automatic blocks wait until then; "
+		}
+		if lasted := time.Duration(o.ClockDegradedSeconds) * time.Second; lasted >= admissionClockGrace {
+			clock.Status = outage
+			clock.Message += "this has lasted " + lasted.String() + "; "
+		}
+		clock.Message += closing
 	}
 	rows := []DoctorCheck{owner, clock}
 	if o.TurnError != "" {

@@ -13,6 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -333,6 +334,41 @@ func TestOwnerTickFailureStopsAdmission(t *testing.T) {
 	}
 	if st = o.status(); !st.Owner.ClockDegraded {
 		t.Fatalf("a wall clock behind the high-water mark is not degraded: %+v", st.Owner)
+	}
+}
+
+// Doctor needs to know how long the clock has been degraded. The wall clock
+// is what is wrong, so the time comes from the monotonic one, and a good
+// reading starts it over.
+func TestOwnerReportsHowLongTheClockIsDegraded(t *testing.T) {
+	f := newOwnerFixture(t)
+	mono := &fakeMono{now: time.Now()}
+	prev := monoNow
+	monoNow = mono.read
+	t.Cleanup(func() { monoNow = prev })
+	o := f.start(f.options())
+	step := func(d time.Duration) health.AdmissionOwner {
+		t.Helper()
+		f.host.set(func(h *fakeHost) { h.wall = h.wall.Add(d) })
+		if err := o.do(o.tick); err != nil {
+			t.Fatal(err)
+		}
+		return *o.status().Owner
+	}
+	step(-time.Hour)
+	mono.advance(20 * time.Minute)
+	if st := step(0); !st.ClockDegraded || st.ClockDegradedSeconds != 1200 {
+		t.Fatalf("after 20 minutes: degraded %v for %d s", st.ClockDegraded, st.ClockDegradedSeconds)
+	}
+	// The first step forward still disagrees with the elapsed time.
+	step(2 * time.Hour)
+	if st := step(0); st.ClockDegraded || st.ClockDegradedSeconds != 0 {
+		t.Fatalf("after a good reading: degraded %v for %d s", st.ClockDegraded, st.ClockDegradedSeconds)
+	}
+	step(-time.Hour)
+	mono.advance(time.Minute)
+	if st := step(0); st.ClockDegradedSeconds != 60 {
+		t.Fatalf("a new step back counts from %d s, want 60", st.ClockDegradedSeconds)
 	}
 }
 
