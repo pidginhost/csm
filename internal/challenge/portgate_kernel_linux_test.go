@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/nftables"
 	"golang.org/x/sys/unix"
 )
 
@@ -121,5 +122,45 @@ func TestKernelPortGateAllowExtendsTimeout(t *testing.T) {
 				t.Fatalf("gate elements %+v, want one that closes with the extended challenge", elems)
 			}
 		})
+	}
+}
+
+// The released version kept one table. Its drop rule outlives the accept rules
+// of a new table, so a challenged visitor of the same port would stay locked
+// out. A table for another port still guards that port until it is retired.
+func TestKernelPortGateReplacesFormerTable(t *testing.T) {
+	for _, tc := range []struct {
+		former int
+		want   []string
+	}{
+		{8439, []string{"csm_chal_8439"}},
+		{8440, []string{"csm_chal", "csm_chal_8439"}},
+	} {
+		isolatedNetns(t)
+		conn, err := nftables.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := &linuxPortGate{conn: conn, cfg: PortGateConfig{ListenPort: tc.former}}
+		g.table = conn.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: "csm_chal"})
+		g.addDropRule(conn.AddChain(&nftables.Chain{Name: "challenge_gate", Table: g.table}))
+		if err = conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = NewPortGate(PortGateConfig{ListenAddr: "0.0.0.0", ListenPort: 8439}); err != nil {
+			t.Fatal(err)
+		}
+		tables, err := conn.ListTables()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, table := range tables {
+			got = append(got, table.Name)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("former table for %d: tables %v, want %v", tc.former, got, tc.want)
+		}
 	}
 }

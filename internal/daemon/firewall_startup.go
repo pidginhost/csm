@@ -66,6 +66,10 @@ func (d *Daemon) retireChallengeGates() {
 	if firewallConfirmationStatus(d.cfg.StatePath) != nil {
 		return
 	}
+	// Without the new gate an earlier one can be all that guards an open port.
+	if d.challengeGateErr != nil {
+		return
+	}
 	if d.fwEngine == nil {
 		// The rules of a disabled firewall still accept the port until the
 		// operator removes them. After that a gate only keeps it closed.
@@ -73,6 +77,10 @@ func (d *Daemon) retireChallengeGates() {
 			return
 		}
 		if left, unknown := d.firewallRulesLeft(false); left || unknown != "" {
+			return
+		}
+		// Asking for tables would load the kernel module.
+		if possible, _ := firewallTablesPossible(); !possible {
 			return
 		}
 	}

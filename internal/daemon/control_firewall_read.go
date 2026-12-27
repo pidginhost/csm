@@ -46,6 +46,9 @@ func (c *ControlListener) firewallReadConfig(cfg *config.Config) *firewall.Firew
 
 var firewallTablePresent = firewall.TablePresent
 
+// firewallTablesPossible is replaced by tests.
+var firewallTablesPossible = firewall.TablesPossible
+
 // firewallRulesLeft reports whether rules of an earlier run still enforce
 // while the firewall is off, or why it cannot tell. The daemon never removes
 // them by itself: opening the host is the operator's decision.

@@ -3,6 +3,7 @@
 package challenge
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
@@ -51,7 +52,10 @@ func newPortGate(cfg PortGateConfig) (PortGate, error) {
 	return g, nil
 }
 
-const gateTablePrefix = "csm_chal_"
+const (
+	formerGateTable = "csm_chal" // One table for any port, in earlier versions.
+	gateTablePrefix = formerGateTable + "_"
+)
 
 func gateTableName(port int) string { return gateTablePrefix + strconv.Itoa(port) }
 
@@ -67,13 +71,24 @@ func (g *linuxPortGate) install() error {
 		return fmt.Errorf("port-gate: list tables: %w", err)
 	}
 	for _, t := range tables {
-		if t.Family == nftables.TableFamilyINet && t.Name == name {
-			if _, err := g.conn.ListChain(t, "challenge_gate"); err != nil {
-				return fmt.Errorf("port-gate: checking previous gate: %w", err)
-			}
-			g.conn.DelTable(t)
-			break
+		if t.Family != nftables.TableFamilyINet || t.Name != name && t.Name != formerGateTable {
+			continue
 		}
+		chain, err := g.conn.ListChain(t, "challenge_gate")
+		if err != nil {
+			return fmt.Errorf("port-gate: checking previous gate: %w", err)
+		}
+		if t.Name == formerGateTable {
+			// Its drop rule would also stop the visitors this gate lets in.
+			same, err := g.guardsPort(chain)
+			if err != nil {
+				return fmt.Errorf("port-gate: checking former gate: %w", err)
+			}
+			if !same {
+				continue
+			}
+		}
+		g.conn.DelTable(t)
 	}
 	g.table = g.conn.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: name})
 
@@ -138,12 +153,34 @@ func (g *linuxPortGate) install() error {
 	return nil
 }
 
-// RetirePortGates removes gates the main firewall no longer needs, including
-// the former single table. A zero port means no gate is active.
-func RetirePortGates(active int) error {
-	if possible, err := firewall.TablesPossible(); !possible {
-		return err
+// guardsPort reports whether chain drops connections to the port of this gate.
+func (g *linuxPortGate) guardsPort(chain *nftables.Chain) (bool, error) {
+	rules, err := g.conn.GetRules(chain.Table, chain)
+	if err != nil {
+		return false, err
 	}
+	port := binaryutil.BigEndian.PutUint16(portU16(g.cfg.ListenPort))
+	for _, rule := range rules {
+		var matches, drops bool
+		for _, e := range rule.Exprs {
+			switch e := e.(type) {
+			case *expr.Cmp:
+				matches = matches || e.Op == expr.CmpOpEq && bytes.Equal(e.Data, port)
+			case *expr.Verdict:
+				drops = drops || e.Kind == expr.VerdictDrop
+			}
+		}
+		if matches && drops {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// RetirePortGates removes gates the main firewall no longer needs, including
+// the former single table. A zero port means no gate is active. It loads the
+// nftables kernel module when that is not loaded yet.
+func RetirePortGates(active int) error {
 	conn, err := nftables.New()
 	if err != nil {
 		return err
@@ -164,7 +201,7 @@ func retireGate(table *nftables.Table, active int) bool {
 	if table.Family != nftables.TableFamilyINet {
 		return false
 	}
-	if table.Name == "csm_chal" {
+	if table.Name == formerGateTable {
 		return true
 	}
 	suffix, ok := strings.CutPrefix(table.Name, gateTablePrefix)
