@@ -201,6 +201,8 @@ type Engine struct {
 	// held, when set, is the time the clock was held at and the elapsed
 	// sample of that moment (HoldClock).
 	held leaseReading
+	// retimeDue is set when a release left the blocked sets to be retimed.
+	retimeDue bool
 	// addressJump is how far the last release moved the addresses' times, for
 	// a snapshot taken during the hold (RestoreBlockIfUnchanged).
 	addressJump time.Duration

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -202,6 +203,40 @@ func TestBlocksPlacedOnAHeldClockKeepTheirLength(t *testing.T) {
 		t.Errorf("a second release sent %d messages, %v", len(*sent), err)
 	}
 	check("after a second release", e)
+}
+
+// A block that ended while the host was down is restored during the hold.
+// The release takes it out of the kernel, and the ones that remain keep only
+// the time their rows have left.
+func TestReleasedClockEndsBlocksThatExpiredWhileDown(t *testing.T) {
+	const down = 72 * time.Hour
+	saved := time.Now().Add(-down).Round(0)
+	e, _, _, elapsed, sent := heldEngine(t, down, FirewallState{Blocked: []BlockedEntry{
+		{IP: "203.0.113.2", Reason: "ended", ExpiresAt: saved.Add(23 * time.Hour)},
+		{IP: "203.0.113.3", Reason: "running", ExpiresAt: saved.Add(down + 5*time.Hour)},
+	}})
+	e.HoldClock(saved)
+	if got := seededTimeouts(t, e); len(got) != 2 {
+		t.Fatalf("restored during the hold = %v", got)
+	}
+	*elapsed = time.Minute
+	dials := e.conn
+	e.conn = nil
+	if err := e.ReleaseClock(); err == nil || e.ClockHeld() {
+		t.Fatalf("a release whose sets could not be sent = %v, held %v", err, e.ClockHeld())
+	}
+	e.conn = dials
+	*sent = nil
+	if err := e.ReleaseClock(); err != nil {
+		t.Fatal(err)
+	}
+	if got := setChanges(t, *sent, "blocked_ips"); !slices.Equal(got, []string{"flush", "add"}) {
+		t.Fatalf("the release changed the set by %v", got)
+	}
+	got := retimedTimeouts(t, *sent, "blocked_ips")
+	if len(got) != 1 || (got[0]-(5*time.Hour-time.Minute)).Abs() > time.Second {
+		t.Fatalf("kernel timeouts after the release = %v, want the 4h59m of the running block", got)
+	}
 }
 
 // A release that cannot save the moved rows keeps the clock held, so no

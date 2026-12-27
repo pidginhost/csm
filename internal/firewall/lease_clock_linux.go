@@ -99,25 +99,30 @@ func (e *Engine) ClockHeld() bool {
 // ReleaseClock ends HoldClock: the wall clock counts again, and the lease
 // clock keeps what it reached. Rows written on the held clock move by the
 // jump first, so none loses the time the host was down; if they cannot be
-// saved the clock stays held and the caller tries again.
+// saved the clock stays held. Then the blocked sets are retimed: a block that
+// ended while the host was down was restored during the hold and must go. The
+// caller repeats a failed release.
 func (e *Engine) ReleaseClock() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.held.now.IsZero() {
+	if !e.held.now.IsZero() {
+		held, before := e.held, e.lease
+		heldWall, heldLease := e.expiryNow(), e.leaseNowLocked()
+		e.held = leaseReading{}
+		at := e.expiryNow()
+		e.lease = leaseReading{now: heldLease, at: at}
+		wall, lease := at.Sub(heldWall), e.leaseAtLocked(at).Sub(heldLease)
+		if err := e.settleHeldRowsLocked(func(time.Time) time.Duration { return wall }, func(time.Time) time.Duration { return lease }); err != nil {
+			e.held, e.lease = held, before
+			return err
+		}
+		// Without sets no Apply has given a block a timer.
+		e.retimeDue, e.addressJump = e.setBlocked != nil, lease
+	}
+	if !e.retimeDue {
 		return nil
 	}
-	held, before := e.held, e.lease
-	heldWall, heldLease := e.expiryNow(), e.leaseNowLocked()
-	e.held = leaseReading{}
-	at := e.expiryNow()
-	e.lease = leaseReading{now: heldLease, at: at}
-	wall, lease := at.Sub(heldWall), e.leaseAtLocked(at).Sub(heldLease)
-	if err := e.settleHeldRowsLocked(func(time.Time) time.Duration { return wall }, func(time.Time) time.Duration { return lease }); err != nil {
-		e.held, e.lease = held, before
-		return err
-	}
-	e.addressJump = lease
-	return nil
+	return e.retimeBlocksLocked()
 }
 
 // SettleHeldRows moves the rows an earlier hold left marked: the daemon
