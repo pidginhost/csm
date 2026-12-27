@@ -104,123 +104,141 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 		}
 	}
 
-	// A client can stay below the limits of every single log. Logs that show
-	// it over the limit do not count here: their writer may have added it to
-	// make this alert look like a repeat of its own.
+	for _, kind := range spreadKinds {
+		out = append(out, s.emitSpread(kind, keys, cfg)...)
+	}
+	return out
+}
+
+// emitSpread returns the attacks of one kind that show only over several
+// logs. Logs that show the client over the limit do not count here: their
+// writer may have added it to make this alert look like a repeat of its own.
+func (s *domlogStats) emitSpread(kind string, keys []string, cfg *config.Config) []alert.Finding {
+	logs := make(map[string][]spreadPart)
+	for _, key := range keys {
+		l := s.accountLogs[key]
+		counts := l.stats.counted(kind)
+		alone := s.newUnverified()
+		for ip, n := range counts {
+			alone.add(kind, ip, cfg, []spreadPart{{l, n}})
+		}
+		over := make(map[string]bool)
+		for _, f := range emitUnverified(alone, cfg) {
+			over[f.SourceIP] = true
+		}
+		for ip, n := range counts {
+			if !over[ip] {
+				logs[ip] = append(logs[ip], spreadPart{l, n})
+			}
+		}
+	}
+	total := s.newUnverified()
+	for ip, from := range logs {
+		if len(from) > 1 {
+			logs[ip] = total.add(kind, ip, cfg, from)
+		}
+	}
+
 	type spread struct {
 		finding alert.Finding
 		sites   []string // the alert names the first ones
-		// beside is what stays without the logs of the owner with the most.
-		beside int
+		owner   string   // set when one owner writes all logs
+		// all is the size, beside what stays of it without the logs of the
+		// owner with the most.
+		all, beside int
 	}
-	spreads := make(map[string][]spread)
-	for _, kind := range spreadKinds {
-		logs := make(map[string][]spreadPart)
-		for _, key := range keys {
-			l := s.accountLogs[key]
-			counts := l.stats.counted(kind)
-			alone := s.newUnverified()
-			for ip, n := range counts {
-				alone.add(kind, ip, cfg, []spreadPart{{l, n}})
-			}
-			over := make(map[string]bool)
-			for _, f := range emitUnverified(alone, cfg) {
-				over[f.SourceIP] = true
-			}
-			for ip, n := range counts {
-				if !over[ip] {
-					logs[ip] = append(logs[ip], spreadPart{l, n})
-				}
-			}
-		}
-		total := s.newUnverified()
-		for ip, from := range logs {
-			if len(from) > 1 {
-				logs[ip] = total.add(kind, ip, cfg, from)
-			}
-		}
-		seen := make(map[string]bool)
-		for _, f := range emitUnverified(total, cfg) {
-			if f.SourceIP == "" {
-				continue
-			}
-			from := logs[f.SourceIP]
-			var sites []string
-			writers := make(map[string]int)
-			all, most := 0, 0
-			for _, l := range from {
-				sites = append(sites, l.label())
-				writers[l.writer] += l.n
-				all, most = all+l.n, max(most, writers[l.writer])
-			}
-			slices.Sort(sites)
-			sites = slices.Compact(sites)
-			key := "unverified:spread:" + kind + ":" + hashBytes([]byte(f.SourceIP))
-			if len(writers) == 1 {
-				// One owner can invent any number of clients.
-				key = "unverified:spread:" + kind + ":" + from[0].writer
-			}
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			f = withoutClient(f)
-			f.Domain = ""
-			if kind == "wp_comment_flood" {
-				f.Details = "" // The same sites.
-			}
-			f.Message += " (over " + itoa(len(from)) + " access logs)"
-			shown, more := sites, ""
-			if len(shown) > spreadSites {
-				shown, more = shown[:spreadSites], " (+"+itoa(len(sites)-spreadSites)+" more)"
-			}
-			f.Details = withNote(f.Details, "Sites: "+strings.Join(shown, ", ")+more+spreadNote)
-			f.DedupKey = key
-			spreads[kind] = append(spreads[kind], spread{f, sites, all - most})
-		}
-	}
-	for _, kind := range spreadKinds {
-		found := spreads[kind]
-		// An owner invents clients in its own logs for free. In all others
-		// it has to send the requests.
-		slices.SortStableFunc(found, func(a, b spread) int { return b.beside - a.beside })
-		shown := len(found)
-		if shown > accountLogAlertSites {
-			shown = accountLogAlertSites - 1
-		}
-		named := make(map[string]bool)
-		for _, sp := range found[:shown] {
-			out = append(out, sp.finding)
-			for _, site := range sp.sites[:min(len(sp.sites), spreadSites)] {
-				named[site] = true
-			}
-		}
-		if shown == len(found) {
+	var found []spread
+	for _, f := range emitUnverified(total, cfg) {
+		if f.SourceIP == "" {
 			continue
 		}
-		// Owners that work together can still take every place, so the last
-		// alert names each site no other one does.
-		unnamed := make(map[string]bool)
-		for _, sp := range found {
-			for _, site := range sp.sites {
-				if !named[site] {
-					unnamed[site] = true
-				}
+		from := logs[f.SourceIP]
+		sp := spread{}
+		writers := make(map[string]int)
+		most := 0
+		for _, l := range from {
+			sp.sites = append(sp.sites, l.label())
+			writers[l.writer] += l.n
+			sp.all, most = sp.all+l.n, max(most, writers[l.writer])
+		}
+		sp.beside = sp.all - most
+		slices.Sort(sp.sites)
+		sp.sites = slices.Compact(sp.sites)
+		id := f.SourceIP
+		if len(writers) == 1 {
+			// One owner can invent any number of clients.
+			sp.owner = from[0].writer
+			id = sp.owner + strings.Join(sp.sites, ",")
+		}
+		f = withoutClient(f)
+		f.Domain = ""
+		if kind == "wp_comment_flood" {
+			f.Details = "" // The same sites.
+		}
+		f.Message += " (over " + itoa(len(from)) + " access logs)"
+		shown, more := sp.sites, ""
+		if len(shown) > spreadSites {
+			shown, more = shown[:spreadSites], " (+"+itoa(len(sp.sites)-spreadSites)+" more)"
+		}
+		f.Details = withNote(f.Details, "Sites: "+strings.Join(shown, ", ")+more+spreadNote)
+		f.DedupKey = "unverified:spread:" + kind + ":" + hashBytes([]byte(id))
+		sp.finding = f
+		found = append(found, sp)
+	}
+
+	// An owner invents clients in its own logs for free. In all others it has
+	// to send the requests.
+	slices.SortStableFunc(found, func(a, b spread) int { return cmp.Or(b.beside-a.beside, b.all-a.all) })
+	var shown, rest []spread
+	owners := make(map[string]bool)
+	for _, sp := range found {
+		if sp.owner != "" && owners[sp.owner] {
+			rest = append(rest, sp)
+			continue
+		}
+		owners[sp.owner] = true
+		shown = append(shown, sp)
+	}
+	if len(shown)+min(len(rest), 1) > accountLogAlertSites {
+		rest = append(rest, shown[accountLogAlertSites-1:]...)
+		shown = shown[:accountLogAlertSites-1]
+	}
+	var out []alert.Finding
+	named := make(map[string]bool)
+	for _, sp := range shown {
+		out = append(out, sp.finding)
+		for _, site := range sp.sites[:min(len(sp.sites), spreadSites)] {
+			named[site] = true
+		}
+	}
+	if len(rest) == 0 {
+		return out
+	}
+	// Owners that work together can still take every place, so the last alert
+	// names each site no other one does.
+	unnamed := make(map[string]bool)
+	for _, sp := range found {
+		for _, site := range sp.sites {
+			if !named[site] {
+				unnamed[site] = true
 			}
 		}
-		sites := strings.Join(sortedKeys(unnamed), ", ")
-		if sites == "" {
-			sites = "all named in the other alerts"
-		}
-		out = append(out, alert.Finding{
-			Check:    found[shown].finding.Check,
-			Severity: found[shown].finding.Severity,
-			Message:  itoa(len(found)-shown) + " more attacks spread over several access logs",
-			Details:  "Sites: " + sites + spreadNote,
-			DedupKey: "unverified:spread:more:" + kind + ":" + hashBytes([]byte(sites)),
-		})
 	}
-	return out
+	sites := strings.Join(sortedKeys(unnamed), ", ")
+	if sites == "" {
+		sites = "all named in the other alerts"
+	}
+	attacks := " more attacks"
+	if len(rest) == 1 {
+		attacks = " more attack"
+	}
+	return append(out, alert.Finding{
+		Check:    rest[0].finding.Check,
+		Severity: rest[0].finding.Severity,
+		Message:  itoa(len(rest)) + attacks + " spread over several access logs",
+		Details:  "Sites: " + sites + spreadNote,
+		DedupKey: "unverified:spread:more:" + kind + ":" + hashBytes([]byte(sites)),
+	})
 }
 
 // counted returns, by address, how many records count toward kind.

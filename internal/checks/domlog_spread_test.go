@@ -161,3 +161,44 @@ func TestSpreadCommentsCountCopiesOnce(t *testing.T) {
 		}
 	}
 }
+
+// Several attacks on the sites of one owner give one alert, for the largest,
+// and the others are counted and their sites named.
+func TestSpreadAttacksOnOneOwner(t *testing.T) {
+	l := newAccountLogs(t)
+	s := newDomlogStatsAt(l.now)
+	feed := func(domain, ip string, n int) {
+		for _, line := range l.requests(ip, "POST /wp-login.php", n) {
+			rec, _ := parseAccessLogRecord(line)
+			rec.Domain, rec.writer, rec.path = domain, "uid:1001", "/logs/"+domain
+			rec.ref = syslogRecord{text: line, stream: "test"}
+			s.scan(rec, l.cfg, nil)
+		}
+	}
+	key := func() (string, []alert.Finding) {
+		out := s.emit(l.cfg)
+		if len(out) == 0 {
+			t.Fatal("no alert")
+		}
+		return out[0].Key(), out
+	}
+	feed("a.example.net", "198.51.100.7", 10)
+	feed("b.example.net", "198.51.100.7", 10)
+	small, _ := key()
+	for i := range 6 {
+		feed(fmt.Sprintf("shop%d.example.org", i), "203.0.113.9", 19)
+	}
+	large, got := key()
+	if len(got) != 2 {
+		t.Fatalf("alerts = %+v, want the largest attack and the rest", got)
+	}
+	if !strings.Contains(got[0].Message, " 114 attempts (over 6 access logs)") || !strings.Contains(got[0].Details, "shop0.example.org") {
+		t.Errorf("alert = %+v, want the largest attack", got[0])
+	}
+	if !strings.HasPrefix(got[1].Message, "1 more attack spread") || !strings.Contains(got[1].Details, "Sites: a.example.net, b.example.net\n") {
+		t.Errorf("alert = %+v, want the other attack and its sites", got[1])
+	}
+	if small == large {
+		t.Errorf("a larger attack on other sites repeats the alert %q", small)
+	}
+}
