@@ -22,13 +22,8 @@ CSM.savedViews = (function() {
     }
 
     function listViews(page) {
-        return CSM.request('/api/v1/prefs/views?page=' + encodeURIComponent(page), {
-            headers: { Accept: 'application/json' },
-            allowNonOK: true,
-            silent: true
-        }).then(function(r) {
-            return r && r.ok ? r.json().then(function(data) { return data.items; }) : [];
-        }).catch(function() { return []; });
+        return CSM.get('/api/v1/prefs/views?page=' + encodeURIComponent(page), { silent: true })
+            .then(function(data) { return data.items; });
     }
 
     function saveView(page, name, params) {
@@ -72,7 +67,8 @@ CSM.savedViews = (function() {
         window.location.assign(window.location.pathname + (qs ? '?' + qs : ''));
     }
 
-    function buildDropdown(host, page, views) {
+    // err is why the views did not load; views is empty then.
+    function buildDropdown(host, page, views, err) {
         host.replaceChildren();
         host.classList.add('csm-saved-views', 'dropdown');
 
@@ -93,7 +89,19 @@ CSM.savedViews = (function() {
         menu.className = 'dropdown-menu dropdown-menu-end csm-saved-views__menu';
         host.appendChild(menu);
 
-        if (views.length === 0) {
+        if (err) {
+            var failed = document.createElement('div');
+            failed.className = 'dropdown-item-text text-danger small';
+            failed.textContent = 'Could not load saved views: ' + CSM.errorText(err);
+            menu.appendChild(failed);
+            var retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'dropdown-item';
+            retry.textContent = 'Retry';
+            retry.addEventListener('click', function() { refreshHost(host, page); });
+            menu.appendChild(retry);
+            menu.appendChild(divider());
+        } else if (views.length === 0) {
             var empty = document.createElement('div');
             empty.className = 'dropdown-item-text text-muted small';
             empty.textContent = 'No saved views yet';
@@ -189,7 +197,8 @@ CSM.savedViews = (function() {
     function refreshHost(host, page) {
         return listViews(page).then(function(views) {
             buildDropdown(host, page, views);
-            return views;
+        }).catch(function(err) {
+            buildDropdown(host, page, [], err);
         });
     }
 
