@@ -449,6 +449,16 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"shell_names.sh": []byte("mkfifo p\n" + strings.Repeat("sh -c ", 100_000)),
 			"paths.sh":       []byte("mkfifo p\n" + strings.Repeat("| /bin/", 85_000)),
 		}},
+		{"backdoor_bashrc_injection", map[string][]byte{
+			"substitutions.sh":     []byte(strings.Repeat("eval $(", 85_000)),
+			"open_substitution.sh": []byte("eval $(" + strings.Repeat("base64 ", 85_000)),
+			"decoder_flags.sh":     []byte("eval $(base64" + strings.Repeat(" -i", 200_000)),
+			"launch_chain.sh":      []byte(strings.Repeat("nohup setsid ", 45_000)),
+			"launch_flags.sh":      []byte("nohup" + strings.Repeat(" -a 1 A=b", 65_000)),
+			"hidden_paths.sh":      []byte("nohup " + strings.Repeat("/.a", 200_000)),
+			"hidden_programs.sh":   []byte(strings.Repeat("nohup /home/u/.a/b/c/d x\n", 24_000)),
+			"background_marks.sh":  []byte("nohup /tmp/a " + strings.Repeat("&x ", 200_000)),
+		}},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			requireRuleScanBudget(t, tc.rule, tc.inputs)

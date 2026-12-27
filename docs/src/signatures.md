@@ -478,6 +478,8 @@ The miner cron signature has these rules:
 
 The other bounded spans are measured in bytes by the YARA-X rules and in characters by the YAML rules. The two engines can therefore disagree on a line with non-ASCII text in the span. Measuring characters in YARA-X slowed scans of crafted lines too much. A finding is re-checked by the engine that raised it.
 
+A program started in the background counts in the shell startup file signature only when it sits in a temporary directory or a hidden one. Deep inside a hidden directory, where tools install themselves, the YARA-X rule also needs other startup file content.
+
 #### Unauthenticated uploader
 
 The unauthenticated uploader signature skips a framework helper class. That is a file holding only a direct-access guard that exits and one class declaration, which writes the upload through the object and creates no object itself. Code after the class, or syntax the check cannot read, keeps the alert.
