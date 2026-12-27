@@ -190,6 +190,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Settings now warns when a drop-in file keeps a saved change from taking effect, instead of reporting it as applied.
 - The Rules page and the state export now report suppression rules that cannot be read, instead of showing none.
 - Settings and Verified Bots keep your edits when a save is refused because the configuration changed, and say what to do next.
+- The Audit Log export now holds every loaded entry that matches the filters, not only the page you are on.
 
 ## [4.24.0] - 2026-12-26
 
