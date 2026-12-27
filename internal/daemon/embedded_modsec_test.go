@@ -116,6 +116,11 @@ func TestEmbeddedModSecRateLimitsRESTBatchEndpoint(t *testing.T) {
 			{uri: "/?rest_route=/batch/v1", match: true},
 			{uri: "/?rest_route=batch/v1&context=edit", match: true},
 			{uri: "/?rest_route=%2Fbatch%2Fv1", match: true},
+			{uri: "/WP-JSON/Batch/V1", match: true},
+			{uri: "/?rest_route=/Batch/V1", match: true},
+			{uri: "/?a=1&+rest.route=/batch/v1", match: true},
+			{uri: "/?rest%5Broute=/batch/v1", match: true},
+			{uri: "/?my_rest_route=/batch/v1", match: false},
 			{uri: "/wp-json/batch/v10", match: false},
 			{uri: "/?rest_route=/batch/v10", match: false},
 			{uri: "/?next=/batch/v1", match: false},
@@ -177,8 +182,8 @@ func TestModSecSyncedCopyPreservesEmbeddedProtections(t *testing.T) {
 		"SecRule IP:XMLRPC_COUNT \"@gt 10\" \\\n" +
 			"    \"id:9900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\\\n" +
 			"    chain\"",
-		`id:9900120,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,msg:'CSM: Blocked wp-coder preview endpoint'`,
-		`id:9900121,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,msg:'CSM: Blocked wp-coder attributes endpoint'`,
+		`id:9900120,phase:2,deny,status:403,log,t:none,msg:'CSM: Blocked wp-coder preview endpoint'`,
+		`id:9900121,phase:2,deny,status:403,log,t:none,msg:'CSM: Blocked wp-coder attributes endpoint'`,
 	} {
 		if got := strings.Count(conf, want); got != 1 {
 			t.Errorf("found %d copies of synced protection %q, want 1", got, want)

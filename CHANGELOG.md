@@ -92,6 +92,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Syslog over UDP or a datagram socket now shortens an oversized audit event, marks the cut and keeps sending the rest.
 - The ModSecurity patches for the WP-Automatic, LayerSlider and Ultimate Member plugins now recognise more SQL injection attempts.
 - CSM's ModSecurity rules for webshells, uploads, configuration files, comments and login limits now recognise more spellings of the same address.
+- CSM's ModSecurity rules for the WP Coder and Really Simple Security flaws and the REST batch limit now recognise every form of a WordPress REST address.
 - `csm scan` and `csm check` now escape control characters and line breaks in reported text, so a file name cannot alter the terminal output.
 - The GitLab deploy script no longer exposes its access token to other local users while it downloads or saves it. Rotate the token on shared hosts.
 - Challenge pages now refuse oversized form posts, which could fill the temporary disk space of the server.
