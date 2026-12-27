@@ -194,6 +194,8 @@ func holdsKnownLoader(path string, content []byte) bool {
 	if row == nil || row.runner != "" || len(content) == 0 {
 		return false
 	}
+	// The shell drops NUL bytes and runs the rest.
+	content = bytes.ReplaceAll(content, []byte{0}, nil)
 	return slices.ContainsFunc(MatchCrontabPatternsDeep(string(content), nil), func(pattern string) bool {
 		return !slices.Contains(ordinaryScriptPatterns, pattern)
 	}) || slices.ContainsFunc(shellLoaderLines(content), func(hit shellLoaderHit) bool { return !hit.Inspect })
