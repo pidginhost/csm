@@ -16,31 +16,57 @@ func (a *analysis) prototype(fn *funcInfo) allocID {
 	return allocID{site: len(a.sites) + 2*fn.id + 1, summary: true}
 }
 
+// tooMany reports whether an expression can be so many functions that following
+// each of them costs too much. Those that the file assigns to one variable are
+// still followed.
+func (a *analysis) tooMany(fns funcSet) bool { return fns.large() && !a.funcs.listed(fns) }
+
 // withFuncObjects adds to v the properties of the functions it may be.
 func (a *analysis) withFuncObjects(st *state, v value) value {
-	if v.fns.many() {
-		return v
-	}
-	for _, fn := range v.fns {
-		if id := a.funcObject(fn); st.object(id) != nil {
-			v.allocs = mergeAllocs(v.allocs, allocSet{{id: id}: true})
-			v.allocOnly = false
-		}
-	}
-	return v
+	return v.orAllocs(a.ownObjects(st, v.fns, a.funcObject, false))
 }
 
 // writableFuncObjects is withFuncObjects for a write, which needs the objects to
 // exist and to stay in the state.
 func (a *analysis) writableFuncObjects(st *state, v value) value {
-	if v.fns.many() {
-		return v
+	return v.orAllocs(a.ownObjects(st, v.fns, a.funcObject, true))
+}
+
+// ownObjects returns the objects of the functions, given by objectOf. When these
+// are too many, a write goes nowhere and a read covers only the objects that
+// matter for keys. writeField reports a write that matters.
+func (a *analysis) ownObjects(st *state, fns funcSet, objectOf func(*funcInfo) allocID, write bool) allocSet {
+	many := a.tooMany(fns)
+	if many && write {
+		return nil
 	}
-	for _, fn := range v.fns {
-		id := a.funcObject(fn)
-		a.keepObject(st, id)
-		v.allocs = mergeAllocs(v.allocs, allocSet{{id: id}: true})
-		v.allocOnly = false
+	var own allocSet
+	a.budget.work += len(fns)
+	for _, fn := range fns {
+		id := objectOf(fn)
+		if write {
+			a.keepObject(st, id)
+		}
+		if o := st.object(id); o != nil && (!many || a.relevant(o, st)) {
+			own = own.with(id)
+		}
+	}
+	return own
+}
+
+// with adds an object to a set that nothing else holds yet.
+func (s allocSet) with(id allocID) allocSet {
+	if s == nil {
+		s = allocSet{}
+	}
+	s[allocRef{id: id}] = true
+	return s
+}
+
+// orAllocs adds objects v may also be.
+func (v value) orAllocs(own allocSet) value {
+	if len(own) != 0 {
+		v.allocs, v.allocOnly = mergeAllocs(v.allocs, own), false
 	}
 	return v
 }
@@ -57,16 +83,9 @@ func (a *analysis) keepObject(st *state, id allocID) {
 
 // prototypes returns the prototype objects of the functions.
 func (a *analysis) prototypes(st *state, fns funcSet) value {
-	var out value
-	if fns.many() {
-		return out
-	}
-	for _, fn := range fns {
-		id := a.prototype(fn)
-		a.keepObject(st, id)
-		out.allocs = mergeAllocs(out.allocs, allocSet{{id: id}: true})
-	}
-	return out
+	many := a.tooMany(fns)
+	a.lostSetup = a.lostSetup || many
+	return value{allocs: a.ownObjects(st, fns, a.prototype, !many)}
 }
 
 // parentClasses returns what a class extends, when the file defines it.

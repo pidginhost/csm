@@ -115,8 +115,14 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 	}
 	if len(c.fn.fns) == 0 {
 		a.registerCallbacks(c, args, st)
+		if !a.knownBuiltin(c, st) && slices.ContainsFunc(args, func(v value) bool { return len(v.scalar) != 0 }) {
+			a.keyLost = true
+		}
 	}
 	v := a.evalCallReturn(st, c, args)
+	if storable(ret) {
+		v = mergeValue(v, ret)
+	}
 	if a.timers.open && len(v.fns) == 0 && len(v.allocs) == 0 && makesText(c) {
 		v.host |= hostText
 		if a.holdsCode(c.recv, st) || slices.ContainsFunc(args, func(v value) bool { return a.holdsCode(v, st) }) {
@@ -124,6 +130,13 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 		}
 	}
 	return v
+}
+
+// knownBuiltin reports whether a call without functions of the file goes to the
+// browser: a global function, or a method of a value the analysis knows.
+func (a *analysis) knownBuiltin(c *callTarget, st *state) bool {
+	return c.fn.host != 0 || c.recv.host != 0 || len(c.recv.allocs) != 0 || len(c.recv.scalar) != 0 ||
+		a.globalFuncName(c.expr, st) != "" || isText(c.base)
 }
 
 // evalCallee evaluates the function a call names and the object it is called on.
@@ -300,9 +313,6 @@ func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
 				a.callLater(c.call, v.fns, args[2:], c.via == "" && functionLiteral(c.call.Args.List[0].Value) != nil, st)
 			}
 		}
-		if v.fns.many() {
-			a.startLater(v.fns, 0)
-		}
 		for _, fn := range v.fns {
 			a.addRoot(rootSite{fn: fn, event: timer && i == 0, argCount: provided})
 		}
@@ -346,20 +356,16 @@ func (a *analysis) holdsCode(v value, st *state) bool {
 	return v.host&hostCode != 0 || len(v.allocs) != 0 && a.collectArrayElements(st, v).host&hostCode != 0
 }
 
-// startLater leaves functions to their own analysis. Of many functions only
-// those kept in some object or array can be meant.
-func (a *analysis) startLater(fns funcSet, provided int) {
-	if fns.many() {
-		if a.reach.storedStarted {
-			return
-		}
-		a.reach.storedStarted = true
-		fns, provided = a.funcs.stored, 0
-	}
+// startLater leaves the functions to their own analysis. It returns the keys that
+// this finds them to return.
+func (a *analysis) startLater(fns funcSet, provided int, st *state) value {
 	a.budget.work += len(fns)
+	var ret value
 	for _, fn := range fns {
 		a.reach.addCalled(fn, provided)
+		ret = mergeValue(ret, st.getEnv(fn.result))
 	}
+	return returnValueAtDepthOne(ret)
 }
 
 // lacksMethod reports whether v is an object of this file without the method.
@@ -382,9 +388,6 @@ func lacksMethod(st *state, v value, name string) bool {
 // registerListener starts the handler of an event: a function, or an object
 // with a handleEvent method.
 func (a *analysis) registerListener(handler value, key bool, st *state) {
-	if handler.fns.many() {
-		a.startLater(handler.fns, 0)
-	}
 	for _, fn := range handler.fns {
 		a.addRoot(rootSite{fn: fn, key: key, event: true, argCount: 1})
 	}
@@ -436,8 +439,7 @@ func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool 
 		a.followed[step] = stepRun{root: a.root, run: a.run, again: last.again}
 		return true
 	}
-	if a.carriesKey(st, inv.this) ||
-		slices.ContainsFunc(inv.args, func(v value) bool { return v.host&^(hostTexts|hostTimer) != 0 || a.carriesKey(st, v) }) {
+	if a.handlesKey(inv, st) || slices.ContainsFunc(inv.args, func(v value) bool { return v.host&^(hostTexts|hostTimer) != 0 }) {
 		return true
 	}
 	if last.again < maxFollowAgain && (len(inv.this.allocs) != 0 ||
@@ -447,6 +449,11 @@ func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool 
 		return true
 	}
 	return false
+}
+
+// handlesKey reports whether a call is made with a key or its event.
+func (a *analysis) handlesKey(inv invocation, st *state) bool {
+	return a.carriesKey(st, inv.this) || slices.ContainsFunc(inv.args, func(v value) bool { return a.carriesKey(st, v) })
 }
 
 // carriesKey reports whether v is or directly holds a key or its event.
@@ -486,20 +493,27 @@ func (o *object) hot() bool {
 
 // callFuncs analyzes the functions a call may reach. It returns the call's value
 // and true when at least one was analyzed; otherwise the caller falls back to
-// built-in handling.
+// built-in handling, and the value holds only the keys known to be returned.
 func (a *analysis) callFuncs(fns funcSet, inv invocation, st *state) (value, bool) {
 	inv.literal = inv.literal && len(fns) == 1
 	if len(fns) == 0 {
 		return value{}, false
 	}
-	if fns.many() || !inv.literal && a.nesting >= maxCallNesting {
-		a.startLater(fns, len(inv.args))
-		return value{}, false
-	}
 	var ret value
 	haveRet := false
-	handled := false
 	unmodeledAlternative := false
+	if !inv.literal && a.nesting >= maxCallNesting {
+		return a.startLater(fns, len(inv.args), st), false
+	}
+	if a.tooMany(fns) && !a.handlesKey(inv, st) {
+		called := fns
+		if fns = a.tooManyCalled(fns, inv, st); len(fns) == 0 {
+			return a.startLater(called, len(inv.args), st), false
+		}
+		ret = a.startLater(called, len(inv.args), st)
+		haveRet = storable(ret)
+	}
+	handled := false
 	// The exit states are joined with the state before the call. Both must name
 	// the objects of earlier calls alike, or every one of them changes each time.
 	values := append([]value{inv.this}, inv.args...)
@@ -516,7 +530,11 @@ func (a *analysis) callFuncs(fns funcSet, inv invocation, st *state) (value, boo
 	base := st.clone()
 	effects := base.clone()
 	for _, fn := range fns {
-		if fn.generator || fn.body == nil || a.inProgress[fn] || a.nesting > 0 && !a.worthFollowing(fn, inv, st) {
+		if fn.generator || fn.body == nil || a.inProgress[fn] {
+			unmodeledAlternative = true
+			continue
+		}
+		if a.nesting > 0 && !a.worthFollowing(fn, inv, st) {
 			unmodeledAlternative = true
 			continue
 		}

@@ -893,8 +893,9 @@ func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
 	if v, handled := a.evalNewSink(x, ctor, args, site, st); handled {
 		return v
 	}
-	if ctor.fns.many() {
-		a.startLater(ctor.fns, 0)
+	if !a.handlesKey(invocation{args: args}, st) && a.tooMany(ctor.fns) {
+		a.lostSetup = true
+		return a.startLater(ctor.fns, 0, st)
 	} else if len(ctor.fns) != 0 {
 		return a.construct(x, ctor.fns, args, site, st)
 	}

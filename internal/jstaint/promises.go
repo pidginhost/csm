@@ -109,9 +109,6 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 		if len(args[i].fns) == 0 {
 			continue
 		}
-		if args[i].fns.many() {
-			a.startLater(args[i].fns, 0)
-		}
 		for _, fn := range args[i].fns {
 			a.addRoot(rootSite{fn: fn, argCount: 1})
 		}

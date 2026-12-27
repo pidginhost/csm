@@ -21,27 +21,43 @@ type funcInfo struct {
 	// class is set for a class, and static then holds the class itself.
 	class  *js.ClassDecl
 	static *js.Var
+	// result keeps the keys that the function returns when it starts on its own.
+	result *js.Var
+	// relevant is set for code that takes part in reading or sending keys, also
+	// through functions it names; reads and installs for code that itself reads
+	// a key and that installs a handler. queued serves the search for these.
+	relevant, reads, installs, queued bool
+
+	table *funcTable
 }
 
-// funcSet is an immutable set of functions ordered by id, or manyFuncs.
+// funcSet is an immutable set of functions ordered by id.
 type funcSet []*funcInfo
 
-// maxCallTargets bounds the functions one value is known to be. A call that can
-// reach more of them says little about any; they are analyzed on their own.
+// maxCallTargets is the size above which a set of functions is large. A call that
+// can reach that many is followed into each only for a key or its event, unless
+// the set is what the file assigns to one variable.
 const maxCallTargets = 8
 
-// manyFuncs is every set of more than maxCallTargets functions.
-var manyFuncs = funcSet{{id: -1}}
+func (s funcSet) large() bool { return len(s) > maxCallTargets }
 
-func (s funcSet) many() bool { return len(s) == 1 && s[0].id < 0 }
+func sameFuncs(a, b funcSet) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0] || slices.Equal(a, b))
+}
 
 func mergeFuncs(a, b funcSet) funcSet {
-	if a.many() || b.many() {
-		return manyFuncs
-	}
-	if len(a) == 0 || len(a) == len(b) && &a[0] == &b[0] {
+	switch {
+	case len(b) == 0 || len(a) == len(b) && &a[0] == &b[0]:
+		return a
+	case len(a) == 0:
 		return b
+	case a.large() || b.large():
+		return a[0].table.join(a, b)
 	}
+	return unionFuncs(a, b)
+}
+
+func unionFuncs(a, b funcSet) funcSet {
 	if containsFuncs(a, b) {
 		return a
 	}
@@ -50,15 +66,47 @@ func mergeFuncs(a, b funcSet) funcSet {
 	}
 	out := slices.Concat(a, b)
 	slices.SortFunc(out, func(x, y *funcInfo) int { return x.id - y.id })
-	return capFuncs(slices.Compact(out))
+	return slices.Clip(slices.Compact(out))
 }
 
-func capFuncs(fns funcSet) funcSet {
-	if len(fns) > maxCallTargets {
-		return manyFuncs
-	}
-	return fns
+// funcPair names two sets by the storage they have.
+type funcPair struct {
+	a, b       **funcInfo
+	lenA, lenB int
 }
+
+type funcUnion struct{ a, b, out funcSet }
+
+// join is unionFuncs for large sets, which meet over and over. Equal results
+// share their storage.
+func (t *funcTable) join(a, b funcSet) funcSet {
+	key := funcPair{&a[0], &b[0], len(a), len(b)}
+	known, ok := t.unions[key]
+	if !ok {
+		*t.work += len(a) + len(b)
+		// The sets stay with the result, so their addresses are not used again.
+		known = funcUnion{a, b, unionFuncs(a, b)}
+		var hash uint64
+		for _, fn := range known.out {
+			hash = (hash ^ uint64(fn.id)) * 0x100000001b3 // #nosec G115 -- a hash
+		}
+		same := false
+		for _, other := range t.large[hash] {
+			if slices.Equal(other, known.out) {
+				known.out, same = other, true
+				break
+			}
+		}
+		if !same {
+			t.large[hash] = append(t.large[hash], known.out)
+		}
+		t.unions[key] = known
+	}
+	return known.out
+}
+
+// listed reports whether a large set is all that the file assigns to a variable.
+func (t *funcTable) listed(fns funcSet) bool { return t.lists[&fns[0]] == len(fns) }
 
 // containsFuncs reports whether every function in b is in a.
 func containsFuncs(a, b funcSet) bool {
@@ -80,8 +128,13 @@ type funcTable struct {
 	// property of any object, anywhere in the file.
 	vars  map[*js.Var]funcSet
 	props map[string]funcSet
-	// stored lists the functions that are kept in an object or an array.
-	stored funcSet
+	// unions and large keep the joins of large sets, and work counts what they
+	// cost.
+	unions map[funcPair]funcUnion
+	// lists holds the large sets in vars by their first entry.
+	lists map[**funcInfo]int
+	large map[uint64][]funcSet
+	work  *int
 	// this maps each use of this to the variable that holds it. At the top level
 	// there is none.
 	this map[*js.LiteralExpr]*js.Var
@@ -95,6 +148,10 @@ func collectFunctions(ast *js.AST) *funcTable {
 		nodes:  map[js.INode]*funcInfo{},
 		vars:   map[*js.Var]funcSet{},
 		props:  map[string]funcSet{},
+		unions: map[funcPair]funcUnion{},
+		lists:  map[**funcInfo]int{},
+		large:  map[uint64][]funcSet{},
+		work:   new(int),
 		this:   map[*js.LiteralExpr]*js.Var{},
 		supers: map[*js.LiteralExpr]*funcInfo{},
 	}}
@@ -103,15 +160,16 @@ func collectFunctions(ast *js.AST) *funcTable {
 		bind()
 	}
 	normalizeFuncs(c.t.vars)
+	for _, fns := range c.t.vars {
+		if fns.large() {
+			c.t.lists[&fns[0]] = len(fns)
+		}
+	}
 	for _, bind := range c.props {
 		bind()
 	}
 	normalizeFuncs(c.t.props)
-	for _, fns := range c.t.props {
-		c.t.stored = append(c.t.stored, fns...)
-	}
-	slices.SortFunc(c.t.stored, func(x, y *funcInfo) int { return x.id - y.id })
-	c.t.stored = slices.Compact(c.t.stored)
+	c.t.markRelevant(ast)
 	return c.t
 }
 
@@ -124,7 +182,7 @@ type funcCollector struct {
 }
 
 func (c *funcCollector) add(node js.INode, params js.Params, body *js.BlockStmt, generator, async bool) *funcInfo {
-	fn := &funcInfo{id: len(c.t.nodes), params: params, body: body, generator: generator, async: async}
+	fn := &funcInfo{id: len(c.t.nodes), params: params, body: body, generator: generator, async: async, table: c.t, result: &js.Var{Data: []byte("result"), Decl: js.VariableDecl}}
 	c.t.nodes[node] = fn
 	c.t.async = c.t.async || async
 	return fn
@@ -176,10 +234,9 @@ func (c *funcCollector) Enter(n js.INode) js.IVisitor {
 			c.bindProp(name, e.Y)
 		}
 	case *js.Property:
-		name, _ := propertyName(e.Name)
-		c.bindProp(name, e.Value)
-	case *js.Element:
-		c.bindProp("", e.Value)
+		if name, ok := propertyName(e.Name); ok {
+			c.bindProp(name, e.Value)
+		}
 	}
 	return c
 }

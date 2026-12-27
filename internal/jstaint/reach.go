@@ -56,8 +56,6 @@ type reachability struct {
 	dropped map[*funcInfo]bool
 	// namesCalled holds the property names whose functions are in called.
 	namesCalled map[string]bool
-	// storedStarted is set once an unknown function was called.
-	storedStarted bool
 
 	queue           []reachableFunction
 	bodyScanned     map[*funcInfo]bool

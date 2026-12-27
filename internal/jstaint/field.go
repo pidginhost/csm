@@ -280,6 +280,12 @@ func allocsConstrained(s allocSet) bool {
 // elements and wildcard writes stay weak because they can represent many keys.
 func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 	ids := uniqueAllocIDs(recv.allocs)
+	if len(ids) == 0 && len(rhs.scalar) != 0 {
+		a.keyLost = true
+	}
+	if a.tooMany(recv.fns) && a.keysOrSends(rhs, st) {
+		a.unfollowed = true
+	}
 	strong := recv.allocOnly && len(ids) == 1 && soleCurrent(recv.allocs)
 	if strong {
 		a.beforeFieldWrite(st, ids, key, rhs)

@@ -81,6 +81,14 @@ type analysis struct {
 	// sockets is set once the file opens a WebSocket.
 	sockets bool
 	awaits  []flowExit
+	// keyLost is set once a key went to an unknown function or object.
+	keyLost bool
+	// unfollowed is set once something that matters for keys was given to too many
+	// functions to follow.
+	unfollowed bool
+	// lostSetup is set once something that a lost key could depend on was given to
+	// too many functions to follow.
+	lostSetup bool
 	// broken holds, for each block being analyzed whose exceptions are handled,
 	// the states in which an exception may leave it. See beforeWrite.
 	broken []*state
@@ -127,6 +135,9 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 		return nil, 0, false, a.err
 	}
 	results, total, truncated := a.finalizeResults()
+	if total == 0 && (a.unfollowed || a.lostSetup && a.keyLost) {
+		return nil, 0, false, errWorkLimit
+	}
 	if total == 0 && a.ranUnreadable {
 		return nil, 0, false, errUnreadableCode
 	}
@@ -140,8 +151,9 @@ func newAnalysis(ctx context.Context, ast *js.AST, budget *resourceBudget) *anal
 	}
 	addCapturedVars(ast, sharedVars)
 	funcs := collectFunctions(ast)
+	funcs.work = &budget.work
 	for _, fn := range funcs.nodes {
-		sharedVars[fn.this], sharedVars[fn.static] = true, true
+		sharedVars[fn.this], sharedVars[fn.static], sharedVars[fn.result] = true, true, true
 	}
 	funcHome := &js.Var{Data: []byte("function"), Decl: js.VariableDecl}
 	sharedVars[funcHome] = true
@@ -243,6 +255,9 @@ func (a *analysis) analyzeRoot(index int, global *state) *state {
 	for _, exit := range exits {
 		if !a.alive() {
 			return nil
+		}
+		if exit.kind == js.ReturnToken && a.carriesKey(exit.state, exit.result) {
+			exit.state.setEnv(root.fn.result, exit.result)
 		}
 		next = a.publishShared(next, exit.state)
 	}

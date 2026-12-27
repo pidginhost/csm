@@ -187,6 +187,8 @@ The analyzer reads code that can run: the top level, functions it calls, listene
 
 A function that nothing calls or registers is not analyzed.
 
+A variable can be assigned any number of functions; the analyzer follows a key into each of them. When an expression can be functions from several such variables, it follows keys and key handlers but not everything else given to them. If a key then goes somewhere unknown, the file counts as not completed.
+
 A string that `setTimeout` or `setInterval` runs is read as code, including values joined with it. When a timer runs text that the analyzer cannot read, such as text decoded while the page runs, and it finds no leak, the file counts as not completed.
 
 The analyzer recognises `document`, `window`, `fetch` and the key event under another name, for example as a parameter of a wrapper function or in `var v = e || window.event`.

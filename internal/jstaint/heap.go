@@ -5,7 +5,6 @@ import (
 	"math"
 	"math/big"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -56,7 +55,7 @@ type value struct {
 
 // size is the number of entries a merge or copy of v visits.
 func (v value) size() int {
-	n := len(v.scalar) + len(v.allocs) + len(v.fns)
+	n := len(v.scalar) + len(v.allocs) + min(len(v.fns), maxCallTargets)
 	for _, chain := range v.scalar {
 		n += len(chain) / 16
 	}
@@ -528,7 +527,7 @@ func mergeCost(a, b value) int {
 	if !sameMap(a.allocs, b.allocs) {
 		n += len(a.allocs) + len(b.allocs)
 	}
-	if len(a.fns) != len(b.fns) || len(a.fns) != 0 && &a.fns[0] != &b.fns[0] {
+	if !a.fns.large() && !b.fns.large() {
 		n += len(a.fns) + len(b.fns)
 	}
 	return n
@@ -869,7 +868,7 @@ func allocsEqual(a, b allocSet) bool {
 }
 
 func valueEqual(a, b value) bool {
-	return a.allocOnly == b.allocOnly && a.scheme == b.scheme && a.host == b.host && slices.Equal(a.fns, b.fns) &&
+	return a.allocOnly == b.allocOnly && a.scheme == b.scheme && a.host == b.host && sameFuncs(a.fns, b.fns) &&
 		taintEqual(a.scalar, b.scalar) && allocsEqual(a.allocs, b.allocs)
 }
 

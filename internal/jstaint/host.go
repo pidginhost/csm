@@ -28,6 +28,9 @@ const hostTexts = hostCode | hostText
 
 const hostCallable = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImage | hostSettle | hostReject | hostTimer
 
+// hostSends are the kinds that send data or make something that does.
+const hostSends = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImage
+
 // hostGlobal returns the browser object a global variable holds.
 func hostGlobal(name string) hostKind {
 	switch name {
@@ -74,7 +77,7 @@ func hostProperty(base hostKind, name string) hostKind {
 // it and the browser object it names.
 func (a *analysis) varValue(cv *js.Var, st *state) value {
 	v := st.getEnv(cv)
-	v.fns = mergeFuncs(v.fns, capFuncs(a.funcs.vars[cv]))
+	v.fns = mergeFuncs(v.fns, a.funcs.vars[cv])
 	if cv.Decl == js.NoDecl && len(v.allocs) == 0 {
 		v.host |= hostGlobal(string(cv.Name()))
 	}
