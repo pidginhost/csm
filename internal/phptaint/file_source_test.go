@@ -101,3 +101,75 @@ func TestPrefilterAdmitsFileOnlyAsAFunctionName(t *testing.T) {
 		}
 	}
 }
+
+// A script or a text that only mentions PHP tags is not PHP, and parsing it
+// reports a file the analyzer could not finish.
+func TestPrefilterRejectsFileNamedOutsidePHPCode(t *testing.T) {
+	const use = "include $x; file('x');"
+	for name, src := range map[string]string{
+		"regex then File object": "const a = s.search(/\\(<?\\s*>? ?(['\"].*['\"])?\\)$/m) > -1;\nlet b = require('b');\nconst f = new window.File([b], n, { type });",
+		"tag in a comment":       " * > | <?>\n * > | <!q>\n *\n * Path of a file (used throughout).\nrequire('x')",
+		"comment after a member": "// <?> marks the tag\nlet x = require('x');\nthis.file\n\n// next field\n",
+		"prose after the code":   "<?php include 'a.php'; ?>\nSave the file (required) first.",
+		"catalogue":              "Use <?php foo(); ?> in the theme\x00include the file (optional)\x00<?php bar(); ?>",
+		"binary":                 "\x7fELF\x00<?\x01\x90\x90 zz\x00include file (%s)\x00",
+		"line comment":           "<?php include $x; // the file (required)\n",
+		"hash comment":           "<?php include $x; # the file (required)\n",
+		"block comment":          "<?php include $x; /* the file (required) */",
+		"single quotes":          `<?php include $x; echo 'the \'file (required)';`,
+		"double quotes":          `<?php include $x; echo "the \"file (required)";`,
+		"unclosed string":        `<?php file('x'); include $x; echo 'a`,
+		"two names in a row":     "<?php " + use + " foo bar();",
+		"error before the end":   "<? foo bar ?><?= " + use + " baz qux;",
+	} {
+		if IsCandidate([]byte(src)) {
+			t.Errorf("%s: IsCandidate(%q) = true", name, src)
+		}
+	}
+}
+
+// Everything here runs in some PHP version or configuration, so refusing it
+// would hide a loader.
+func TestPrefilterAdmitsFileWhereverPHPRunsIt(t *testing.T) {
+	const use = "include $x; file('x');"
+	for name, src := range map[string]string{
+		"short tags off":          "<? foo bar's ?><?php " + use,
+		"XML then code":           "<?xml version='1.0' encoding='UTF-8' ?>\n<?php " + use,
+		"short tag":               "<?" + use,
+		"upper tag":               "<?PHP\r" + use,
+		"text before the tag":     "it's a file, no more <?php " + use,
+		"text between tags":       "<?php $a = 1 ?>it's plain text<?php " + use,
+		"comment ends at the tag": "<?php // it's done ?>it's text<?php " + use,
+		"carriage return":         "<?php // it's done\r" + use,
+		"unclosed comment":        "<?php " + use + " /* it's foo bar",
+		"after halt":              "<?php " + use + " __HALT_COMPILER(); foo bar 'baz",
+		"halt then a file":        "<?php " + use + " __halt_compiler() ?>foo <? bar baz",
+		"old attribute comment":   "<?php #[ it's foo bar\n" + use,
+		"old comment before args": "<?php include $x; file #[ foo bar\n('x');",
+		"heredoc":                 "<?php $a = <<<A\nit's foo bar\nA;\n" + use,
+		"indented heredoc end":    "<?php $a = <<<'A'\n  A foo bar\nA;\n" + use,
+		"quoted call":             `<?php include $x; echo "{$a[file('x')[0]]}";`,
+		"quotes in a string":      `<?php echo "{$a["b c"]} it's ${d["e f"]}"; ` + use,
+		"use before a string":     `<?php include $x; file('x'); echo "{$a["b c"]}";`,
+		"backticks":               "<?php echo `ls it's`; " + use,
+		"keywords":                "<?php if ($a and $b xor $c instanceof D) echo file('x'); else return include $x;",
+		"echo":                    "<?php include $x; ECHO file('x')[0];",
+		"concatenation":           "<?php include $x; eval(X.file('x')[0]);",
+		"decrement":               "<?php include $x; $a-->file('x');",
+		"typed constants":         "<?php class A { const string B = 'x'; const \\C\\D|null E = null; } " + use,
+		"modern declarations":     "<?php enum A: string { case B = 'b'; } final readonly class C { public private(set) ?D $d; } " + use,
+		"yield from":              "<?php function g() { yield from file('x'); } include $x;",
+		"numbers":                 "<?php $a = 0x1F and 1_000 or 1e3; " + use,
+		"number then a word":      "<?php include $x; 1_0or file('x'); 0x1Fxor file('x'); 1e3and file('x');",
+		"halt as a name":          "<?php include $x; \\__halt_compiler(); file('x');",
+		"halt as a method":        "<?php include $x; $a->__halt_compiler(); file('x');",
+		"control characters":      "<?php\x01\x00 " + use,
+		"import after an import":  "<?php use A\\B as C, D; use function strlen as s, file as f; include $x; f('x');",
+		"goto label":              "<?php goto a; a: " + use,
+		"names as members":        "<?php $a->for->list; A::class; " + use,
+	} {
+		if !IsCandidate([]byte(src)) {
+			t.Errorf("%s: IsCandidate(%q) = false", name, src)
+		}
+	}
+}

@@ -42,7 +42,7 @@ func (s *corpusGateStats) observe(path string, mayBePHP bool, report Report) {
 	}
 }
 
-// TestCorpusGate asserts zero findings across real benign PHP. Point
+// TestCorpusGate asserts zero findings and zero unfinished files across real benign PHP. Point
 // PHPTAINT_CORPUS at a tree of unpacked WordPress core and plugins:
 //
 //	PHPTAINT_CORPUS=/path/to/corpus go test ./internal/phptaint/ -run TestCorpusGate -v
@@ -77,6 +77,10 @@ func TestCorpusGate(t *testing.T) {
 		rep := Analyze(context.Background(), src)
 		stats.observe(path, MayBePHPSource(src), rep)
 		report.Statuses[rep.Status.String()]++
+		// An unfinished file is a warning on every site that ships it.
+		if rep.Status != StatusAnalyzed && rep.Status != StatusNotCandidate {
+			t.Errorf("%s: %s", path, rep.Status)
+		}
 		if rep.TotalResults > 0 || len(rep.Results) > 0 {
 			report.Hits["remote_exec"]++
 		}

@@ -3,6 +3,7 @@ package phptaint
 import (
 	"bytes"
 	"regexp"
+	"strings"
 )
 
 // sinkKeywords and sourceKeywords drive admission only. They are language
@@ -86,7 +87,7 @@ func IsCandidate(src []byte) bool {
 	if !MayBePHPSource(src) {
 		return false
 	}
-	return containsAnyFold(src, sinkKeywords) && (containsAnyFold(src, sourceKeywords) || namesFileFunction(src))
+	return containsAnyFold(src, sinkKeywords) && (containsAnyFold(src, sourceKeywords) || usesFileFunction(src))
 }
 
 // fileUse matches what PHP allows after the name of the file() builtin where
@@ -95,25 +96,132 @@ func IsCandidate(src []byte) bool {
 var fileUse = regexp.MustCompile(`(?i)^[ \t\r\n]*(?:\(|#|/[/*]|` +
 	`as(?:[ \t\r\n]*(?:#|/[/*])|[ \t\r\n]+[^\s;,#/?(]+[ \t\r\n]*(?:[;,#]|/[/*]|\?>)))`)
 
-// xmlDeclaration is never PHP: where short tags are on, it is a syntax error
-// that keeps the whole file from running.
-var xmlDeclaration = regexp.MustCompile(`(?i)^<\?xml[ \t\r\n]+version`)
+// phpWords are the words PHP allows next to another name. Any other two names
+// in a row are a syntax error.
+var phpWords = wordSet(`abstract and array as break callable case catch class clone const continue
+	declare default die do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile
+	enum eval exit extends final finally fn for foreach from function global goto if implements include
+	include_once instanceof insteadof interface isset list match namespace new or print private protected
+	public readonly require require_once return static switch throw trait try unset use var while xor yield`)
 
-// namesFileFunction reports whether src can call file() or import it. The word
-// is too common to admit a file on its own, and text before the first open tag
-// cannot be a call.
-func namesFileFunction(src []byte) bool {
-	for {
-		tag := bytes.Index(src, []byte("<?"))
-		if tag < 0 {
-			return false
+func wordSet(words string) map[string]bool {
+	set := map[string]bool{}
+	for _, w := range strings.Fields(words) {
+		set[w] = true
+	}
+	return set
+}
+
+// usesFileFunction reports whether PHP can run src and find a call or import
+// of file() in its code. The word is too common to admit a file on its own.
+// "<?" opens PHP only where short tags are on, so both readings count.
+func usesFileFunction(src []byte) bool {
+	return namesFileFunction(src) && (codeUsesFile(src, true) || codeUsesFile(src, false))
+}
+
+// codeUsesFile walks the PHP tokens of src. PHP compiles a file before it runs
+// any of it, so a syntax error anywhere means no call in it ever happens. The
+// walk stops at syntax that PHP versions read differently or that nests code
+// in a string, and lets the plain text search decide about the rest.
+func codeUsesFile(src []byte, shortTags bool) bool {
+	var before, prev []byte // the last two tokens
+	found, constant := false, false
+	i := afterOpenTag(src, 0, shortTags)
+	for i < len(src) {
+		start, c := i, src[i]
+		rest := src[i:]
+		i++
+		switch {
+		case c <= ' ': // PHP before 7.3 skips control characters
+			continue
+		case bytes.HasPrefix(rest, []byte("?>")):
+			before, prev, constant = nil, nil, false
+			i = afterOpenTag(src, i+1, shortTags)
+			continue
+		case bytes.HasPrefix(rest, []byte("#[")), bytes.HasPrefix(rest, []byte("<<<")):
+			return found || bytes.EqualFold(prev, []byte("file")) || namesFileFunction(rest)
+		case c == '#', bytes.HasPrefix(rest, []byte("//")):
+			for i < len(src) && src[i] != '\n' && src[i] != '\r' && !bytes.HasPrefix(src[i:], []byte("?>")) {
+				i++
+			}
+			continue
+		case bytes.HasPrefix(rest, []byte("/*")):
+			end := bytes.Index(rest[2:], []byte("*/"))
+			if end < 0 {
+				return found
+			}
+			i = start + 2 + end + 2
+			continue
+		case c == '\'' || c == '"' || c == '`':
+			for ; i < len(src) && src[i] != c; i++ {
+				if src[i] == '\\' {
+					i++
+				} else if c != '\'' && (bytes.HasPrefix(src[i:], []byte("{$")) || bytes.HasPrefix(src[i:], []byte("${"))) {
+					return found || namesFileFunction(src[i:])
+				}
+			}
+			if i >= len(src) {
+				return false
+			}
+			i++
+		case c == '$' || isNameByte(c): // a number takes a word that touches it, as in "1or"
+			for i < len(src) && isNameByte(src[i]) {
+				i++
+			}
 		}
-		src = src[tag:]
-		if !xmlDeclaration.Match(src) {
+		token := src[start:i]
+		switch {
+		case c == '(':
+			found = found || bytes.EqualFold(prev, []byte("file"))
+		case c == '=' || c == ';':
+			constant = false
+		case isWord(token):
+			// The code ends here, unless this is only the name of a method.
+			if bytes.EqualFold(token, []byte("__halt_compiler")) {
+				return found || namesFileFunction(rest)
+			}
+			// Only a constant can have a type and a name in a row.
+			if isWord(prev) && !constant && !phpWords[string(bytes.ToLower(prev))] && !phpWords[string(bytes.ToLower(token))] {
+				return false
+			}
+			constant = constant || bytes.EqualFold(token, []byte("const"))
+			if bytes.EqualFold(token, []byte("as")) && bytes.EqualFold(prev, []byte("file")) {
+				found = found || bytes.EqualFold(before, []byte("function")) || string(before) == "," || string(before) == "\\"
+			}
+		}
+		before, prev = prev, token
+	}
+	return found
+}
+
+func isWord(token []byte) bool {
+	return len(token) > 0 && isNameByte(token[0]) && (token[0] < '0' || token[0] > '9')
+}
+
+// afterOpenTag returns the offset of the first code byte at or after i.
+func afterOpenTag(src []byte, i int, shortTags bool) int {
+	for i < len(src) {
+		tag := bytes.Index(src[i:], []byte("<?"))
+		if tag < 0 {
 			break
 		}
-		src = src[len("<?"):]
+		i += tag + len("<?")
+		rest := src[i:]
+		switch {
+		case len(rest) > 0 && rest[0] == '=':
+			return i + 1
+		case len(rest) > 3 && bytes.EqualFold(rest[:3], []byte("php")) && bytes.IndexByte([]byte(" \t\r\n"), rest[3]) >= 0:
+			return i + 3
+		case shortTags:
+			return i
+		}
 	}
+	return len(src)
+}
+
+// namesFileFunction is the plain text search: it reads no syntax, so a comment
+// or a string can match too.
+func namesFileFunction(src []byte) bool {
 	const size = len("file")
 	for i := 0; i+size < len(src); i++ {
 		if lowerASCII(src[i]) != 'f' || lowerASCII(src[i+1]) != 'i' ||
