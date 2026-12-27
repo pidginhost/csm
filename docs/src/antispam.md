@@ -576,7 +576,7 @@ On a host without cPanel that runs Postfix, CSM manages rspamd only. Postfix alr
 
 1. Postfix must pass mail to rspamd's proxy worker. `smtpd_milters` must name the address of an rspamd proxy worker that has `milter = yes`. CSM checks this read-only with `postconf` and rspamd's worker settings. Without this wiring CSM reports a definite `postfix_milter` precondition and installs nothing.
 
-   When smtpd runs chrooted, a `unix:` milter path is resolved inside Postfix's queue directory, as Postfix does.
+   When smtpd runs chrooted, a `unix:` milter path is resolved inside Postfix's queue directory, as Postfix does. Otherwise `/var/run` and `/run` name the same socket.
 
    `milter_mail_macros` must also include `{auth_authen}`, with the braces, as Postfix's default does. rspamd knows authenticated mail by it. Without it CSM reports the same precondition, because customers' outbound mail would be filtered as remote mail.
 

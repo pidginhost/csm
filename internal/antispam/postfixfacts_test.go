@@ -212,6 +212,12 @@ func TestMilterWired(t *testing.T) {
 		{"remote milter, wildcard bind", []string{"inet:198.51.100.7:11332"}, []string{"*:11332"}, false},
 		{"same unix path", []string{"unix:/run/rspamd/milter.sock"}, []string{"/run/rspamd/milter.sock mode=0666"}, true},
 		{"another unix path", []string{"unix:/run/rspamd/other.sock"}, []string{"/run/rspamd/milter.sock"}, false},
+		// /var/run is a link to /run.
+		{"/var/run milter, /run bind", []string{"unix:/var/run/rspamd/milter.sock"}, []string{"/run/rspamd/milter.sock mode=0660"}, true},
+		{"/run milter, /var/run bind", []string{"unix:/run/rspamd/milter.sock"}, []string{"/var/run/rspamd/milter.sock"}, true},
+		{"/var/run milter, another /run bind", []string{"unix:/var/run/rspamd/other.sock"}, []string{"/run/rspamd/milter.sock"}, false},
+		{"/var/run only as a prefix", []string{"unix:/var/runner/milter.sock"}, []string{"/runner/milter.sock"}, false},
+		{"chrooted /var/run milter", []string{"unix:/var/spool/postfix/var/run/rspamd/milter.sock"}, []string{"/run/rspamd/milter.sock"}, false},
 		{"unix milter, TCP bind", []string{"unix:/run/rspamd/milter.sock"}, []string{"localhost:11332"}, false},
 		{"relative unix milter, TCP bind", []string{"unix:localhost:11332"}, []string{"localhost:11332"}, false},
 		{"TCP milter, unix bind", []string{"inet:127.0.0.1:11332"}, []string{"/run/rspamd/milter.sock"}, false},
@@ -257,6 +263,10 @@ func TestPostfixScanSource(t *testing.T) {
 		{"chrooted unix milters", HostFacts{RspamdLog: log, Postconf: CommandResult{Stdout: postconfOut("{ unix:/rspamd/milter.sock, connect_timeout=10s }, unix:rspamd/milter.sock", "0")},
 			PostfixMaster: chrooted, RspamdWorkers: CommandResult{Stdout: unixProxy}},
 			ScanSource{Stack: StackPostfix, Log: "/var/log/rspamd/rspamd.log", Milters: []string{"unix:/rspamd/milter.sock", "unix:rspamd/milter.sock"}, MilterAction: "accept"}, true},
+		{"/var/run milter", HostFacts{RspamdLog: log, Postconf: CommandResult{Stdout: postconfOut("unix:/var/run/rspamd/milter.sock", "0")},
+			PostfixMaster: CommandResult{Stdout: "smtp/inet/command = smtpd\nsmtp/inet/chroot = n\n"},
+			RspamdWorkers: CommandResult{Stdout: `{"rspamd_proxy": {"bind_socket": "/run/rspamd/milter.sock mode=0660", "milter": true}}`}},
+			ScanSource{Stack: StackPostfix, Log: "/var/log/rspamd/rspamd.log", Milters: []string{"unix:/var/run/rspamd/milter.sock"}, MilterAction: "accept"}, true},
 		// Mail that never reaches rspamd leaves no failure to read.
 		{"not wired", HostFacts{RspamdLog: log, Postconf: CommandResult{Stdout: postconfOut("inet:localhost:8891", "0")}, RspamdWorkers: CommandResult{Stdout: proxyWorkers}},
 			ScanSource{Stack: StackPostfix, Log: "/var/log/rspamd/rspamd.log", MilterAction: "accept"}, true},
