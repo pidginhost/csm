@@ -208,7 +208,7 @@ func TestPHPProcessJudgesWhereTheScriptIs(t *testing.T) {
 	}
 	link := func(target, path string) string {
 		t.Helper()
-		if err := os.Symlink(target, path); err != nil {
+		if err := errors.Join(os.Symlink(target, path), os.Lchown(path, phpWorkerUID(), -1)); err != nil {
 			t.Fatal(err)
 		}
 		return path
@@ -412,7 +412,7 @@ func TestPHPProcessCutTitleInSystemTemp(t *testing.T) {
 	}
 	link := func(t *testing.T, target, path string) {
 		t.Helper()
-		if err := os.Symlink(target, path); err != nil {
+		if err := errors.Join(os.Symlink(target, path), os.Lchown(path, phpWorkerUID(), -1)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -581,6 +581,12 @@ func TestPHPProcessSearchMemory(t *testing.T) {
 	runtime.KeepAlive(scripts)
 	if risk == nil || risk.severity != alert.Critical || collector.hasFailed("php_processes") {
 		t.Errorf("risk = %+v, incomplete = %v", risk, collector.hasFailed("php_processes"))
+	}
+
+	// A command line can be much longer than any path.
+	asked := len(scripts.searches)
+	if risk := scripts.judge("700", []byte("lsphp:"+strings.Repeat("n", 1<<16)+"\x00")); risk != nil || len(scripts.searches) != asked {
+		t.Errorf("long name: risk = %+v, %d searches kept", risk, len(scripts.searches)-asked)
 	}
 
 	// What is left is for all searches of the user together.
