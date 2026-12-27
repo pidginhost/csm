@@ -1131,6 +1131,8 @@ func anywhereGrantBodies() []string {
 	g := `'a:1:{s:13:"administrator";b:1;}'`
 	declare := "BEGIN DECLARE v TEXT DEFAULT " + g + "; "
 	return []string{
+		// DUPLICATE is no reserved word.
+		"BEGIN DECLARE duplicate TEXT DEFAULT " + g + "; UPDATE wp_usermeta SET meta_value = duplicate WHERE user_id = 5; END",
 		// Comments between the words, and quotes and semicolons in comments.
 		"UPDATE wp_usermeta -- ;\n SET meta_value = " + g + " WHERE user_id = 5",
 		"INSERT/**/INTO/**/wp_usermeta/**/VALUES/**/(NULL,5,'wp_capabilities'," + g + ")",
@@ -1163,6 +1165,7 @@ func preparedGrantBodies() []string {
 
 func TestBodyHasMalwarePattern_GrantsFromOtherReadings(t *testing.T) {
 	bodies := slices.Concat(foreignRowGrantBodies(), preparedGrantBodies(), []string{
+		"BEGIN DECLARE duplicate TEXT DEFAULT 'a:1:{s:13:\"administrator\";b:1;}'; SET NEW.meta_value = duplicate; END",
 		`SET/**/NEW/**/./**/meta_value/**/= 'a:1:{s:13:"administrator";b:1;}'`,
 	})
 	for _, b := range anywhereGrantBodies() {

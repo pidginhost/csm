@@ -272,9 +272,10 @@ func (c dbObjectCode) plainValues(statement, i, end int) bool {
 		switch {
 		case c.keyword(i, "where", "order", "limit"):
 			return true
-		case c.keyword(i, "update"):
+		case c.keyword(i, "on") && c.keyword(i+1, "duplicate") && c.keyword(i+2, "key") && c.keyword(i+3, "update"):
 			moves = true
-		case c.is(i, "(),=:+-"), c.keyword(i, "on", "duplicate", "key", "null", "default", "true", "false", "current_timestamp"):
+			i += 3
+		case c.is(i, "(),=:+-"), c.keyword(i, "null", "default", "true", "false", "current_timestamp"):
 		case c.is(i, "w") && !c.is(i-1, ".") && last == i && (isAllDigits(c.tokens[i].text) || strings.HasSuffix(c.tokens[i].text, "()")):
 		case c.is(i, "w`\"") && c.is(last+1, "=:"):
 			if moves && c.named(last, "user_id", "meta_key") {
