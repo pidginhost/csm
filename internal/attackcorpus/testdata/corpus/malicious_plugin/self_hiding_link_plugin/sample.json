@@ -3,7 +3,7 @@
   "category": "malicious_plugin",
   "kind": "malicious",
   "source": "fixture",
-  "description": "A plugin that hides itself from the plugin list unless a reveal flag is set and prints stored footer links. Left in place on every path: realtime moves only webshell or dropper signature matches on high-entropy files of 512 bytes or more and never moves on a YARA match, and yara_match_scheduled is on neither scan quarantine list.",
+  "description": "A plugin that hides itself from the plugin list unless a reveal flag is set and prints stored footer links. Left in place on every path: a rule match moves only webshell or dropper files that are high-entropy and 512 bytes or more.",
   "provenance": "internal/signatures/detect_wp_plugin_backdoor_test.go TestWPPluginSelfHidingMatchesAllPluginsFilter, with a plugin header and footer output",
   "files": [
     {

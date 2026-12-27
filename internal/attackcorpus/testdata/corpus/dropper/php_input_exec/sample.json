@@ -3,7 +3,7 @@
   "category": "dropper",
   "kind": "malicious",
   "source": "fixture",
-  "description": "Runs the raw request body as a shell command, in a .well-known validation directory. Realtime quarantines it. Scans leave it in place: yara_match_scheduled is on neither scan quarantine list.",
+  "description": "Runs the raw request body as a shell command, in a .well-known validation directory. Realtime quarantines it. Scans leave it in place: a YARA match moves only webshell or dropper files that are high-entropy and 512 bytes or more.",
   "provenance": "internal/signatures/loader_test.go TestRepoDropperPHPInputRuleRequiresPHPInputPattern",
   "files": [
     {

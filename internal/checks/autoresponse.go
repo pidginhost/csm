@@ -37,7 +37,7 @@ const RemovedFileRestoredCheck = "removed_file_restored_realtime"
 
 // autoQuarantineChecks are the findings the scheduled auto-responder may
 // quarantine on its own: the manual move set plus the kill-and-quarantine
-// family, and the realtime signature match, which must
+// family, and the realtime signature match and the YARA matches, which must
 // additionally pass isHighConfidenceRealtimeMatch. Membership is pinned by
 // test against the check registry.
 var autoQuarantineChecks = map[string]bool{
@@ -52,6 +52,8 @@ var autoQuarantineChecks = map[string]bool{
 	"phishing_page":            true,
 	"phishing_directory":       true,
 	"signature_match_realtime": true,
+	"yara_match_realtime":      true,
+	"yara_match_scheduled":     true,
 	RemovedFileRestoredCheck:   true,
 }
 
@@ -270,6 +272,11 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		if path == "" {
 			continue
 		}
+		// Most YARA matches are for review. Leave those unmarked, or they
+		// would keep another detector's response away from the file.
+		if yaraMatchChecks[f.Check] && (!yaraMatchMayAct(cfg, f) || !yaraMatchConfirmed(f, path)) {
+			continue
+		}
 		findings[i].AutoFileResponseEvaluated = true
 		key := filepath.Clean(path)
 		if seen[key] {
@@ -410,7 +417,7 @@ func (c judgedContent) move(path, qPath string, info os.FileInfo, meta Quarantin
 // responseContent runs only inside an admitted attempt. Recheck the verdict
 // on the same bytes that will identify the file during the move.
 func responseContent(f alert.Finding, path string, info os.FileInfo, removed RemovedFile) (judgedContent, error) {
-	if f.Check == "signature_match_realtime" {
+	if f.Check == "signature_match_realtime" || yaraMatchChecks[f.Check] {
 		return signatureContent(f, path, info, nil)
 	}
 	changed := refuseFileResponse(errors.New("the file no longer has the detected content"))
@@ -677,7 +684,13 @@ func RealtimeQuarantineCategory(category string) bool {
 }
 
 func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.FileInfo) bool {
-	if !RealtimeQuarantineCategory(extractCategory(f.Details)) {
+	// The rule already decided for a YARA match. Its finding text names no
+	// category, and text is not proof of where a rule came from.
+	if yaraMatchChecks[f.Check] {
+		if !f.RuleMayQuarantine {
+			return false
+		}
+	} else if !RealtimeQuarantineCategory(extractCategory(f.Details)) {
 		return false
 	}
 
@@ -891,8 +904,13 @@ func InlineQuarantineGatedIdentified(cfg *config.Config, f *alert.Finding, path 
 	if f == nil || cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.QuarantineFiles || cfg.ObserveMode() {
 		return "", false, nil
 	}
+	// The batch cleans a WordPress file in place. Moving it takes the site down.
+	if yaraMatchChecks[f.Check] && (!yaraMatchMayAct(cfg, *f) || ShouldCleanInsteadOfQuarantine(path)) {
+		return "", false, nil
+	}
 	info, ok := inlineQuarantineInfo(*f, path, data, scanned)
-	if !ok {
+	// Without a digest to compare, a YARA match would only use up an attempt.
+	if !ok || yaraMatchChecks[f.Check] && (f.ContentSHA256 == "" || !CanFingerprintContent(info.Size())) {
 		return "", false, nil
 	}
 	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, -1, func() (judgedContent, error) {
@@ -1011,11 +1029,19 @@ func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.
 // the bytes supplied by the detector.
 func signatureContent(f alert.Finding, path string, info os.FileInfo, data []byte) (judgedContent, error) {
 	if !info.Mode().IsRegular() {
+		if yaraMatchChecks[f.Check] {
+			return judgedContent{}, refuseFileResponse(errors.New("not a regular file"))
+		}
 		return judgedContent{}, nil
 	}
 	whole, identity, err := readJudgedContent(path, info)
 	if err != nil {
 		return judgedContent{}, err
+	}
+	// A YARA rule judged the whole file or a part of it. Without the digest
+	// of that file nothing says these are the same bytes.
+	if yaraMatchChecks[f.Check] && (identity == "" || identity != contentIdentity(info, f.ContentSHA256)) {
+		return judgedContent{}, refuseFileResponse(errChangedSinceScan)
 	}
 	if data == nil {
 		data = whole

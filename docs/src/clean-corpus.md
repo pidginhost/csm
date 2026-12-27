@@ -12,7 +12,7 @@ Run the same gate locally with `jq`, the Go toolchain from `go.mod` and the matc
 bash scripts/clean-corpus-test.sh
 ```
 
-The script compares the installed C library version with both the Go binding pin and the production builder pin. It then runs six gates: YARA, YAML signatures, PHP taint, JavaScript taint, PHP content analysis and the library releases.
+The script compares the installed C library version with both the Go binding pin and the production builder pin. It then runs seven gates: YARA, YAML signatures, PHP taint, JavaScript taint, PHP content analysis, the library releases and the automatic response to YARA matches.
 
 Ordinary unit tests can run without the downloaded corpus. The required job sets `CSM_CORPUS_REQUIRED=1`, so a missing corpus is fatal there. The script requires a pass from each selected test and a fresh report from each engine.
 
@@ -46,6 +46,12 @@ The gate also compiles deliberately overbroad YARA and YAML rules and verifies t
 
 Both taint gates also need their corpus inventory checks to pass. [How many files each engine reads](#how-many-files-each-engine-reads) has the coverage numbers.
 
+## Automatic response to YARA matches
+
+[Some YARA matches](signatures.md#yara-matches-that-act-on-a-file) act on a file without review. This gate is their dry run. It applies the production bar to every file of the applications above and of the library releases below, and requires that no file would be moved or cleaned.
+
+Each file is judged twice: whole, as scans read it, and by the first 32 KiB, as real-time detection reads code. A file that would be acted on fails the gate, which names the rule and the file.
+
 ## Library releases
 
 `scripts/clean-corpus/libraries.json` pins 16 more releases: template engines, SDKs, plugins and applications that load and run their own files. They show how often PHP taint analysis cannot tell whether a fetched path is local. YARA checks the unresolved flows.
@@ -70,6 +76,7 @@ Library manifests use `library_version` instead of the CMS manifest field `versi
 - `inventory.json` lists every extracted CMS file, its size and SHA-256.
 - `engines.txt` records the commit, toolchain, YARA-X and parser versions.
 - `phptaint-libraries.json` lists the counts, unresolved files, matching rules and unfinished files per library release, and `libraries.json` identifies those archives.
+- `yara-response.json` counts the clean files each shipped YARA rule would act on.
 - Engine JSON reports include counts, per-rule hits including zeroes, thresholds, and taint status counts.
 - `tests.jsonl` records execution.
 

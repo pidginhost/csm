@@ -120,6 +120,8 @@ func scheduledYARAFinding(match yara.Match, path string, content []byte, content
 		ContentSHA256: contentSHA256,
 		DetectLogic:   ContentDetectionVersion(),
 		CoverageScope: deepFileCoverageScope(path),
+
+		RuleMayQuarantine: yaraRuleMayAct(match),
 	}
 }
 

@@ -9,7 +9,8 @@ import (
 )
 
 // eligibleFullScanChecks is the set of check types that map to a pure file
-// quarantine (fixQuarantine) in ApplyFix. These are the only checks eligible
+// quarantine (fixQuarantine) in ApplyFix, and the YARA match, which must also
+// pass the bar of the automatic response. These are the only checks eligible
 // for full-scan --quarantine remediation.
 //
 // Explicitly excluded:
@@ -27,6 +28,7 @@ var eligibleFullScanChecks = map[string]bool{
 	"new_php_in_upgrade":     true,
 	"phishing_page":          true,
 	"phishing_directory":     true,
+	"yara_match_scheduled":   true,
 }
 
 const changedSinceScan = "The file changed after detection. Check the file, then scan again"
@@ -50,6 +52,9 @@ var errChangedSinceScan = fmt.Errorf("%s", changedSinceScan)
 // With s it can also clean a file in a found site, or move it out.
 func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 	if !eligibleFullScanChecks[f.Check] || f.FilePath == "" || f.Severity != alert.Critical {
+		return RemediationResult{}, false
+	}
+	if yaraMatchChecks[f.Check] && !f.RuleMayQuarantine {
 		return RemediationResult{}, false
 	}
 	info, err := osFS.Lstat(f.FilePath)
@@ -79,6 +84,18 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	}
 	if cleanedSinceScan(f, f.FilePath, info, content) {
 		return RemediationResult{}, false
+	}
+	if yaraMatchChecks[f.Check] {
+		// Too large to compare with what the scan judged.
+		if scanned == "" {
+			return RemediationResult{}, false
+		}
+		if scanned != contentIdentity(info, f.ContentSHA256) {
+			return RemediationResult{Refused: true, Error: changedSinceScan}, true
+		}
+		if !realtimeMatchAt(f, f.FilePath, content, info) {
+			return RemediationResult{}, false
+		}
 	}
 	// The package lookup may take time. Verify the file after it returns.
 	shouldClean := ShouldCleanInsteadOfQuarantine(f.FilePath)

@@ -246,6 +246,24 @@ Read [Before you list a site](custom-account-roots.md#before-you-list-a-site) be
 
 Scheduled findings and real-time fanotify findings have separate ownership, so one path cannot purge the other's results.
 
+### YARA matches that act on a file
+
+Most YARA matches are findings for review. With [automatic quarantine](auto-response.md#what-is-quarantined-automatically) on, a match acts on the file when all of these hold:
+
+- The rule comes from the `malware.yar` file that ships with the running CSM version, and nobody has edited that file.
+- The rule has severity `critical` and category `webshell` or `dropper`.
+- The file passes the content check in [Safety guards](auto-response.md#safety-guards).
+- The file still has the content that was scanned, and is at most 16 MiB.
+- No suppression rule covers the finding, and CSM can read the suppression rules.
+
+WordPress core, plugin and theme files are cleaned in place, with the [same exceptions](cli.md#full-scans) as for other findings. Other files move to quarantine.
+
+`csm scan <user> --full --quarantine` applies the same bar to the rule and the file. As for all other findings, it needs no `auto_response` setting and does not read suppression rules.
+
+Rules from YARA Forge and your own rules never act, whatever severity and category they declare. If you edit `malware.yar`, none of its rules act any more, and the daemon log says so at each rule load. Put your own rules in a separate `.yar` file and turn a shipped rule off with [`signatures.disabled_rules`](#disabling-rules) instead. The other shipped rules then keep acting.
+
+A real-time finding names the strongest matching rule and takes its severity. The details list the other rules.
+
 ### When a scan cannot finish
 
 | Case | Finding |

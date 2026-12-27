@@ -6,7 +6,7 @@ output="${CSM_CORPUS_REPORT_DIR:-$PWD/corpus-results}"
 mkdir -p "$output" .cache
 output=$(cd "$output" && pwd)
 # Old local reports must never satisfy the current run after a missing test.
-for report in yara.json yaml.json phptaint.json jstaint.json phpcontent.json phptaint-libraries.json \
+for report in yara.json yaml.json phptaint.json jstaint.json phpcontent.json phptaint-libraries.json yara-response.json \
     manifest.json inventory.json libraries.json engines.txt tests.jsonl; do
     : > "$output/$report"
 done
@@ -53,6 +53,7 @@ required=(
     checks.TestPHPTaintLibraryInventory
     checks.TestPHPTaintLibraryCorpus
     checks.TestPHPTaintUnresolvedShapesWithShippedRules
+    checks.TestYARAResponseAgainstCleanCorpus
 )
 tests=("${required[@]#*.}")
 pattern=$(IFS='|'; echo "${tests[*]}")
@@ -64,6 +65,6 @@ jq -es --args '
     | $ARGS.positional - $passed
     | if length == 0 then true else error("missing test passes: " + join(", ")) end
 ' "${required[@]}" < "$output/tests.jsonl" > /dev/null
-for engine in yara yaml phptaint jstaint phpcontent phptaint-libraries; do
+for engine in yara yaml phptaint jstaint phpcontent phptaint-libraries yara-response; do
     [[ -s "$output/$engine.json" ]]
 done
