@@ -14,7 +14,10 @@ import (
 func MatchRefuted(rule string, content []byte) bool {
 	switch rule {
 	case "phishing_workers_dev_exfil", "phishing_credential_exfil":
-		return workersOwnAPI(content)
+		// Scripts and YARA count \v as white space, Go patterns and addresses do
+		// not. Both readings must be harmless.
+		return workersOwnAPI(content) && (bytes.IndexByte(content, '\v') < 0 ||
+			workersOwnAPI(bytes.ReplaceAll(content, []byte{'\v'}, []byte{' '})))
 	case "backdoor_systemd_service", "backdoor_systemd_service_malicious":
 		return !suspiciousUnit(content)
 	}
@@ -182,8 +185,6 @@ var (
 // workers.dev: the browser posts every login form itself, no script reads what
 // the visitor types, and none near the address sends a password.
 func workersOwnAPI(content []byte) bool {
-	// Scripts and YARA count \v as white space and Go patterns do not.
-	content = bytes.ReplaceAll(content, []byte{'\v'}, []byte{' '})
 	// The rules match a page that reads any field, not only one with a login.
 	if !workersLogin.Match(content) && !workersRedirect.Match(content) {
 		return true
