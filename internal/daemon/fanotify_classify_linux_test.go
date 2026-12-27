@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // classifyFixture writes name under dir with mode and returns its path and a
@@ -129,5 +130,25 @@ func TestClassifyEventSkipsQuarantineCopies(t *testing.T) {
 	path, fd := classifyFixture(t, quarantine+"-other", "x.php", 0o644)
 	if _, admit := fm.classifyEvent(path, fd); !admit {
 		t.Errorf("classifyEvent rejected %s, which is outside the quarantine", path)
+	}
+}
+
+// The unit signature treats every temporary path and netcat call as evidence,
+// and packages ship units with both. Real-time scans never read those units.
+func TestClassifyEventSkipsPackagedUnits(t *testing.T) {
+	t.Cleanup(platform.ResetForTest)
+	_, fd := classifyFixture(t, t.TempDir(), "a.service", 0o644)
+	for _, panel := range []platform.Panel{platform.PanelNone, platform.PanelCPanel, platform.PanelPlesk, platform.PanelDA} {
+		platform.ResetForTest()
+		if !platform.SetOverrides(platform.Overrides{Panel: &panel}) {
+			t.Fatal("platform was already detected")
+		}
+		fm := newFileMonitorCore(&config.Config{StatePath: t.TempDir()}, make(chan alert.Finding, 1))
+		for _, dir := range []string{"/usr/lib/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/user", "/etc/systemd/system"} {
+			path := dir + "/xfs_scrub@.service"
+			if _, admit := fm.classifyEvent(path, fd); admit {
+				t.Errorf("panel %q: classifyEvent admitted %s", panel, path)
+			}
+		}
 	}
 }

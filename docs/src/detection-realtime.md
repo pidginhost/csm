@@ -36,6 +36,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - CGI backdoors: Perl, Python, Bash and Ruby scripts in web directories (for example the LEVIATHAN toolkit). A script in an image, style, script or font folder is also reported for its location. Both alerts come in addition to the signature scan.
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
 - Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. In a web page, a `<br>` tag also ends a line. Only the first 4KB is read.
+- Every HTML page under a document root is checked against the signature rules, with or without a form and whatever its size. The rules see the first 16KB.
 - Phishing kit ZIP archives.
 - PHP in a file that an `.htaccess` handler maps to PHP, whatever its extension and permissions. The file meets the same PHP checks and signature rules as a `.php` file. A re-check judges the file the same way, even after the mapping is removed. Web pages, scripts and archives also keep the checks for their own type, and are judged by those alone when they contain no PHP.
 - PHP carried inside a file served as an image. Finding: `php_in_image_realtime`. See [PHP inside images](#php-inside-images).

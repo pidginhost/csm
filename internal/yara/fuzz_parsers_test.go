@@ -1,0 +1,28 @@
+package yara
+
+import (
+	"bytes"
+	"testing"
+)
+
+func FuzzUnitCommand(f *testing.F) {
+	for _, command := range []string{
+		`"/tm"p/x`, `"\x2ftmp\x2fx"`, `/\164mp/x`, `/\u0074m\U00000070/x`, `'/\\tmp/x'`, `exec\scurl`, `\777\Uffffffff\`,
+	} {
+		f.Add([]byte(command))
+	}
+	f.Fuzz(func(t *testing.T, command []byte) {
+		plain := unquoted(command)
+		if bytes.ContainsAny(plain, `"'\`) {
+			t.Errorf("unquoted(%q) = %q keeps a quote or a backslash", command, plain)
+		}
+		if bytes.ContainsAny(command, "\r\n\x00") {
+			return
+		}
+		// Neither reading may hide what the other shows.
+		want := unitSuspect.Match(command) || unitSuspect.Match(plain)
+		if got := suspiciousUnit([]byte("ExecStart=/x " + string(command) + "\n")); got != want {
+			t.Errorf("suspiciousUnit(%q) = %t, want %t", command, got, want)
+		}
+	})
+}

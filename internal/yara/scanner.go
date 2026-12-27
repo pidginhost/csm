@@ -170,6 +170,9 @@ func (r *Rules) Scan(data []byte) ([]Match, error) {
 	}
 	var matches []Match
 	for _, m := range results.MatchingRules() {
+		if MatchRefuted(m.Identifier(), data) {
+			continue
+		}
 		matches = append(matches, Match{
 			RuleName: m.Identifier(),
 			Meta:     extractStringMeta(m.Metadata()),

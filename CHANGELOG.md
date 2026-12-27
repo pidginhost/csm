@@ -118,6 +118,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - After a burst of file changes, CSM now also re-checks files that a site runs as PHP under another extension.
 - A re-check no longer clears a malware finding on an unchanged large file, web page, or file a site ran as PHP under another extension.
 - A re-check no longer clears a malware finding on a file that changed while CSM was scanning it.
+- CSM now checks every HTML page of a site against its malware signatures as soon as the page is written, with or without a login form.
+- Scheduled scans now report a suspicious systemd unit command however long its line is, and crafted unit files no longer slow them down.
+- Systemd units that run a temporary program or a network tool before or after the main command, or on a continued line, are now reported.
+- Systemd units that hide a temporary path or a network tool behind quotes or escapes in a command are now reported.
 
 ### Changed
 
@@ -382,6 +386,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - IPv6 visitors can reach the challenge page when `tcp6_in` is set, instead of timing out and being blocked.
 - Block replies and alerts no longer say web traffic is still accepted from Cloudflare addresses after Cloudflare support is turned off.
 - Signature rules with a file size limit now count the whole web page or script, as they already did for PHP files.
+- CSM no longer reports pages about deliveries, bank payments or a site's own Cloudflare Workers API as phishing pages.
+- Ordinary Chinese shop, company and news pages are no longer reported as search spam, and neither are Japanese pages with ad slots.
 
 ## [4.24.0] - 2026-12-26
 

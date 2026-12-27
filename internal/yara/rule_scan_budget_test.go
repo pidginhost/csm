@@ -189,14 +189,18 @@ func shippedRule(t *testing.T, name string) *yara_x.Rules {
 }
 
 // requireRuleScanBudget scans each input against one shipped rule compiled on
-// its own, so a slow rule cannot hide inside the whole-ruleset budget.
+// its own, so a slow rule cannot hide inside the whole-ruleset budget. The Go
+// check of a match counts too, whether or not the input matches.
 func requireRuleScanBudget(t *testing.T, rule string, inputs map[string][]byte) {
 	t.Helper()
 	rules := shippedRule(t, rule)
 	for name, content := range inputs {
 		t.Run(name, func(t *testing.T) {
 			warmup, best, err := measureScanBudget(func() (time.Duration, error) {
-				return scanWithBudgetTimeout(rules, content)
+				elapsed, err := scanWithBudgetTimeout(rules, content)
+				start := time.Now()
+				csmyara.MatchRefuted(rule, content)
+				return elapsed + time.Since(start), err
 			})
 			if err != nil {
 				t.Fatalf("scan failed: %v (warm-up %s)", err, warmup.Round(time.Millisecond))
@@ -462,6 +466,52 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 		{"miner_xmrig_config", map[string][]byte{
 			"user_keys.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 65_000)),
 			"far_pools.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 30_000) + strings.Repeat(" ", 800) + strings.Repeat(`"pool":1,`, 30_000)),
+		}},
+		{"backdoor_systemd_service_malicious", map[string][]byte{
+			"one_line.service":    []byte(strings.Repeat("ExecStart=/bin/sh -c 'a ", 25_000) + "/tmp/"),
+			"longer_line.service": []byte(strings.Repeat("ExecStart=/bin/sh -c 'a ", 100_000)),
+			"lines.service":       []byte(strings.Repeat("ExecStart=/bin/true\n", 30_000)),
+			"long_lines.service":  []byte(strings.Repeat("\nExecStart=/bin/sh -c "+strings.Repeat("a ", 2_000), 150)),
+			"continued.service":   []byte(strings.Repeat("ExecStart=\\\n", 50_000)),
+			"comments.service":    []byte(strings.Repeat("ExecStart=\\\n#\n", 42_000)),
+			"sockets.service":     []byte("ExecStart=/bin/x " + strings.Repeat("nc -U /a ; ", 54_000)),
+			"temp_paths.service":  []byte("ExecStart=/bin/x -a " + strings.Repeat("/tmp/a ", 85_000)),
+			"quoted.service":      []byte(strings.Repeat("\"ExecStart=/bin/sh nc ", 28_000)),
+			"preparing.service":   []byte("ExecStartPre=/bin/sh -c '" + strings.Repeat("mkdir -p /tmp/a;", 40_000)),
+			"prepared.service":    []byte(strings.Repeat("ExecStartPre=mkdir -p /tmp/a\n", 22_000)),
+			"backslashes.service": []byte("ExecStart=/bin/x " + strings.Repeat(`\`, 600_000) + " a"),
+			"escapes.service":     []byte("ExecStart=/bin/x " + strings.Repeat(`\x41\n\\s`, 65_000)),
+			"split.service":       []byte("ExecStartPost=/bin/x " + strings.Repeat(`/t"m"p`, 100_000)),
+			"names.service":       []byte(strings.Repeat("ExecA'", 100_000)),
+			"local.service":       []byte("ExecStartPost=/usr/bin/wget " + strings.Repeat("-q http://localhost/ ", 28_000) + "x"),
+		}},
+		{"spam_chinese_seo", map[string][]byte{
+			"open_hidden.html":   []byte("<html>" + strings.Repeat("display:none ", 45_000) + "\u535a\u5f69 href='https://a'"),
+			"hidden_terms.html":  []byte("<html>href=//a " + strings.Repeat("display:none></d \u535a\u5f69 ", 24_000)),
+			"near_limit.html":    []byte("<html>href=//a" + strings.Repeat("display:none></d", 140) + strings.Repeat("\u535a\u5f69", 142)),
+			"meta_terms.html":    []byte("<html>display:none " + strings.Repeat("<meta \u535a\u5f69 ", 45_000)),
+			"goods.html":         []byte("<html>" + strings.Repeat("display:none>\u4f1f\u54e5 casino ", 18_000) + "href=//a"),
+			"linked.html":        []byte("<html>" + strings.Repeat("display:none> href=//a ", 26_000) + "\u535a\u5f69"),
+			"far_links.html":     []byte("<html>display:none " + strings.Repeat("href=//a>\u535a\u5f69</a"+strings.Repeat(" ", 1_900), 300)),
+			"english_terms.html": []byte("<html>display:none href=//a " + strings.Repeat("casino ", 85_000)),
+			"hidden_text.html":   []byte("<html>" + strings.Repeat("display:none>\u4e2d\u6587\u5185\u5bb9", 24_000) + "href=//a"),
+		}},
+		{"phishing_credential_exfil", map[string][]byte{
+			"addresses.html":     []byte(strings.Repeat(".workers.dev ", 45_000) + strings.Repeat(" ", 3_000) + "<input type=password> .post("),
+			"requests.html":      []byte(strings.Repeat(".post( ", 85_000) + strings.Repeat(" ", 3_000) + "<input type=password> .workers.dev"),
+			"calls.html":         []byte(strings.Repeat("fetch(a.get(b.open(", 30_000) + "<input type=password> .workers.dev"),
+			"sources.html":       []byte(strings.Repeat("a.src=b;location=c ", 30_000) + "<input type=password> .workers.dev"),
+			"open_urls.html":     []byte(strings.Repeat("//a.workers.dev'+", 35_000) + "<input type=password>"),
+			"open_redirect.html": []byte(strings.Repeat("location='//a.workers.dev'+", 22_000) + "<input type=email>"),
+		}},
+		{"phishing_dhl_fedex", map[string][]byte{
+			"fields.html":   []byte(strings.Repeat("DHL <input type=password> tracking number ", 14_000)),
+			"requests.html": []byte(strings.Repeat("<input type=password> fetch( ", 20_000) + "DHL tracking number"),
+			"forms.html":    []byte(strings.Repeat("<form action='/a'> <input type=password> ", 14_000) + strings.Repeat(" ", 3_000) + "DHL tracking number"),
+			"logins.html":   []byte(strings.Repeat("<form action='/a'>DHL tracking number <input type=password> ", 9_000)),
+			"titles.html":   []byte(strings.Repeat("<title>a|", 60_000) + "<form action='/a'>DHL tracking number <input type=password>"),
+			"parcels.html":  []byte(strings.Repeat("package ", 70_000) + "<form action='/a'>DHL tracking number <input type=password>"),
+			"ajax.html":     []byte(strings.Repeat(".ajax({ ", 75_000) + "DHL tracking number <input type=password>"),
 		}},
 		{"dropper_uploader_no_auth", map[string][]byte{
 			"open_blocks.php":   []byte("<?php " + strings.Repeat("{", 600_000)),

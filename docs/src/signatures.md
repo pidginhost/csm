@@ -610,12 +610,49 @@ Apache applies a condition to the next rewrite rule only. The crawler redirect s
 
 The gambling link signature is YAML-only. Words that also have an ordinary meaning, such as `slot`, need a second gambling term or a gambling address in the same link.
 
+#### Chinese search spam
+
+Nearly every Chinese shop or company page hides an element somewhere and links to other sites, so those two together are not evidence. The signature needs one of these:
+
+- A hidden element that starts with Chinese text followed by an external link.
+- A phrase that advertises gambling, betting, illegal drugs, forged documents or pirate game servers, with an external link in the same hidden element.
+- A hidden element that starts with a potency drug or casino word followed by an external link.
+- Two neighbouring external links named after a betting phrase, or two such phrases in the title or description, on a page that hides something.
+
+A news page about gambling is not evidence. Neither is a hidden menu in which a pharmacy lists a potency drug, a hotel names a casino, or an accountant offers to issue invoices.
+
+#### Phishing pages
+
+The phishing signatures need a way to collect a login, not only the words of a brand or a trade:
+
+- The carrier signature needs two of these at a password or card form: a carrier name, "tracking number" and "delivery notification". The page must also pose as the carrier in its title or heading, or say that a parcel is held. A password field beside an off-site script call needs neither. A shop login or checkout that names its carriers is not evidence, and neither is a page that only asks for an email address.
+- The Workers signature needs a password field and a request that submits data next to a `workers.dev` address, or a redirect that carries what the visitor typed. When the browser posts the login form itself, the request must carry the password or the whole form. A site that calls its own API there for a cart, a search or a newsletter is not evidence.
+- The bank signature needs two of its words near the login form, in both engines.
+
 #### Reverse shell scripts
 
 The reverse shell signatures need a shell that takes its commands from the network. A script that opens a network socket for a health check, and only reads the answer, is not evidence. Neither is:
 
 - A Python program that connects to a server and also runs commands of its own.
 - A backup script that writes through a named pipe.
+
+#### Systemd units
+
+A unit is judged by its commands, with continued lines read the way systemd reads them. Versions before 240 treat a comment line inside a continued command as part of it, so CSM checks that text too.
+
+- In `ExecStart`, a path in a temporary or shared memory directory is evidence. So is `curl`, `wget` or netcat. CSM does not guess whether the use is harmless.
+- The other `Exec` lines follow the same rule, with three exceptions:
+  - A line that only creates, removes or changes permissions of files.
+  - An application's own `tmp` directory, such as `/srv/app/tmp/pids`.
+  - One plain `curl` or `wget` call to `localhost`, `127.0.0.0/8` or `[::1]`, such as a health check.
+- Quotes and escapes do not hide a path or a tool. CSM checks each command as written and again with its quotes and escapes resolved.
+
+A local call is reported when CSM cannot tell that it stays on this machine and leaves no file:
+
+- It uses an option that CSM does not know as harmless, such as `curl -L` or `curl -o` with a file. `wget` must have `--spider`, `-O -` or `-O /dev/null`, because it writes a file by default.
+- It uses a variable such as `${PORT}`, runs in a shell, or shares its line with another command.
+
+CSM reads units in site directories. It does not scan the units that packages install.
 
 #### Cryptocurrency miners
 
