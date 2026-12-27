@@ -27,7 +27,14 @@ var alwaysRemote = map[string]bool{
 	"curl_multi_getcontent":   true,
 	"wp_remote_get":           true,
 	"wp_remote_retrieve_body": true,
+	"wp_remote_post":          true,
+	"wp_remote_request":       true,
+	"wp_safe_remote_get":      true,
+	"wp_safe_remote_post":     true,
+	"wp_safe_remote_request":  true,
 	"fsockopen":               true,
+	"pfsockopen":              true,
+	"stream_socket_client":    true,
 }
 
 // dualUse functions return either local or remote content, so their argument

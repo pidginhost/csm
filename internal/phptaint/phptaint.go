@@ -450,6 +450,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	} else if err != nil {
 		return incomplete(err)
 	}
+	paths.bufferedResponses(all, &resolved)
 	all.fetches = resolved.returned
 	all.helperTargets = resolved.targets
 	if len(all.fileWrites) == 0 && len(all.iterators) == 0 {

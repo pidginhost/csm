@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP taint analysis now finds code cut out of a downloaded page before it runs.
 - Crafted PHP files can no longer hold up a scan by making taint analysis slow.
 - One PHP file that keeps stopping the taint analyzer no longer pauses analysis of other accounts.
+- PHP taint analysis now covers more WordPress and socket functions that download content, and responses captured from page output.
 
 ### Changed
 

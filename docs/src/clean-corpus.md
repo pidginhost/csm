@@ -139,7 +139,7 @@ Command tests check the full archived manifest and every inventory record. These
 
 The signature engines apply the production default 16 MiB bound and archive admission policy. 10,157 inputs reach each signature engine.
 
-PHP taint reads 10,171 inputs within its source limit, including 163 that complete analysis.
+PHP taint reads 10,171 inputs within its source limit, including 181 that complete analysis.
 
 PHP content analysis reads every file that contains a PHP opening tag.
 

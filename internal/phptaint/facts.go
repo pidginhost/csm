@@ -143,6 +143,7 @@ type scopeFacts struct {
 	iterators  map[*ast.StmtForeach]iteratorCall
 	writes     []ast.Vertex
 	choices    []ast.Vertex // see factVisitor.choice
+	discarded  []ast.Vertex // calls that are a whole statement
 	// fetches grades the whole file's calls whose fetch path was resolved: the
 	// fetch itself, or the call to a helper that returns the content. Shared
 	// by every scope; see sourceGrades and callGrades.
@@ -308,6 +309,16 @@ func (v *factVisitor) ExprNullsafePropertyFetch(n *ast.ExprNullsafePropertyFetch
 		return
 	}
 	v.f.propNodes = append(v.f.propNodes, n)
+}
+
+func (v *factVisitor) StmtExpression(n *ast.StmtExpression) {
+	expr := unparenthesized(n.Expr)
+	if quiet, ok := expr.(*ast.ExprErrorSuppress); ok {
+		expr = unparenthesized(quiet.Expr)
+	}
+	if _, ok := expr.(*ast.ExprFunctionCall); ok && v.f.count() && !v.excluded(expr) {
+		v.f.discarded = append(v.f.discarded, expr)
+	}
 }
 
 func (v *factVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
