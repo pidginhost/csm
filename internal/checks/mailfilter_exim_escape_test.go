@@ -148,11 +148,17 @@ func TestEximForwardKeepsCopyOnlyWhenProven(t *testing.T) {
 		deliver + `deliver "\"$local_part+Archive\"@$domain"`:                true,
 		deliver + `deliver Bob@Example.com`:                                  true,
 		// A folder of another mailbox, or one the owner's mail program does not show.
-		deliver + `save ${home}/mail/inbox`:                                                   false,
-		deliver + `save $home/mail/example.com/other/`:                                        false,
-		deliver + `save $home/mail/nobody.example/hidden/`:                                    false,
-		deliver + `save $home/mail/example.com/bob/hidden/`:                                   false,
-		deliver + `save $home/mail/example.com/bob/.Archive`:                                  false,
+		deliver + `save ${home}/mail/inbox`:                  false,
+		deliver + `save $home/mail/example.com/other/`:       false,
+		deliver + `save $home/mail/nobody.example/hidden/`:   false,
+		deliver + `save $home/mail/example.com/bob/hidden/`:  false,
+		deliver + `save $home/mail/example.com/bob/.Archive`: false,
+		// Exim saves to BOB, to no mailbox when a value is empty, and to the alias
+		// the mail came through.
+		deliver + `save $home/mail/example.com/${uc:$local_part}/`:                            false,
+		deliver + `save $home/mail/example.com/$local_part_data/`:                             false,
+		deliver + `save $home/mail/$domain_data/bob/`:                                         false,
+		deliver + `save $home/mail/example.com/$original_local_part/`:                         false,
 		deliver + `save $home/mail/example.com/bobby/`:                                        false,
 		deliver + `save /home/v/mail/example.com/bob/`:                                        false,
 		deliver + `deliver nobody@example.com`:                                                false,
@@ -189,6 +195,17 @@ func TestEximForwardKeepsCopyOnlyWhenProven(t *testing.T) {
 		}
 		if got[0].retainsLocalCopy != want || strings.Contains(got[0].reason, "keeping a local copy") != want {
 			t.Errorf("%s: finding = %+v, want copy kept %v", script, got[0], want)
+		}
+	}
+}
+
+// The operators change these names, so the paths are not the mailbox's folder.
+func TestEximOperatorOnOddMailboxNameKeepsNoCopy(t *testing.T) {
+	for name, path := range map[string]string{"Bob": "${lc:$local_part}", "b,b": "${quote_local_part:$local_part}"} {
+		script := "unseen deliver evil@drop.example save $home/mail/example.com/" + path + "/"
+		got := scoreFilterRules(mustParseEximFilter(t, script), filterMailbox{localPart: name, domain: "example.com", home: "/home/u"}, nil, nil)
+		if len(got) != 1 || got[0].retainsLocalCopy {
+			t.Errorf("%s of %s: findings = %+v, want no kept copy", path, name, got)
 		}
 	}
 }

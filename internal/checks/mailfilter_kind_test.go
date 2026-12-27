@@ -51,10 +51,12 @@ func TestEximFilterFileKinds(t *testing.T) {
 		"# \u017fieve filter\nevil@drop.example\n":                "email_filter_exfil",
 		"\ufeff# Exim filter" + deliver:                           "email_filter_exfil", // refused
 		// Exim ignores an item that starts with "#", and the rest of that line.
-		"evil@drop.example, #, /home/u/mail/example.com/bob/\n":            "email_filter_exfil",
-		"evil@drop.example, #x, bob@example.com\n":                         "email_filter_exfil",
-		"evil@drop.example, # it\"s (\nbob@example.com\n":                  "email_filter_exfil kept",
-		"bob@example.com, # evil@drop.example, \"it's (\\\n":               "",
+		"evil@drop.example, #, /home/u/mail/example.com/bob/\n": "email_filter_exfil",
+		"evil@drop.example, #x, bob@example.com\n":              "email_filter_exfil",
+		"evil@drop.example, # it\"s (\nbob@example.com\n":       "email_filter_exfil kept",
+		"bob@example.com, # evil@drop.example, \"it's (\\\n":    "",
+		// It expands nothing in a list.
+		"evil@drop.example, $local_part@example.com\n":                     "email_filter_exfil",
 		":include:/home/u/list\n":                                          "email_filter_exfil",
 		"bob@example.com, \"|/home/u/x.sh a,b\"\n":                         "email_filter_pipe",
 		"|/usr/local/cpanel/bin/autorespond <evil@drop.example>\n":         "email_filter_pipe",

@@ -45,6 +45,8 @@ type filterAction struct {
 	// unresolved marks a destination, path or command the mail system works out
 	// at delivery.
 	unresolved bool
+	// expands marks text in which Exim fills in variables.
+	expands bool
 	// folder marks a save into a folder of the mailbox and not to a path.
 	folder bool
 	// pos orders the actions of one file. inherited marks one that belongs to
@@ -477,7 +479,7 @@ func parseEximFilter(content string) ([]filterRule, error) {
 			// Any command can end the implicit delivery this way.
 			addAction(filterAction{verb: verb})
 		case "deliver", "save", "pipe", "finish", "mail", "vacation":
-			action := filterAction{verb: verb, unseen: pendingUnseen}
+			action := filterAction{verb: verb, unseen: pendingUnseen, expands: true}
 			switch verb {
 			case "deliver":
 				action.arg = expandEximEscapes(s.item(eximSpace).text)
@@ -549,9 +551,9 @@ func (m filterMailbox) underHome(path string) (string, bool) {
 	return rest, ok && !strings.ContainsAny(rest, `$\`) && !strings.Contains(rest, "..")
 }
 
-// withOwnAddress fills in the variables that hold the mailbox's own address.
-func (m filterMailbox) withOwnAddress(text string) string {
-	return eximOwnAddress.ReplaceAllStringFunc(text, func(name string) string {
+// withOwnAddress fills in the given variables with the mailbox's own address.
+func (m filterMailbox) withOwnAddress(variables *regexp.Regexp, text string) string {
+	return variables.ReplaceAllStringFunc(text, func(name string) string {
 		if strings.Contains(name, "domain") {
 			return m.domain
 		}
@@ -562,11 +564,19 @@ func (m filterMailbox) withOwnAddress(text string) string {
 // keepsCopy reports whether an action is certain to leave the mail where the
 // owner of the mailbox reads it.
 func (m filterMailbox) keepsCopy(a filterAction) bool {
+	arg := a.arg
+	if a.expands {
+		// An operator can change any other name.
+		if strings.Contains(arg, ":$") && !eximPlainName.MatchString(m.localPart+"."+m.domain) {
+			return false
+		}
+		arg = m.withOwnAddress(eximExactAddress, arg)
+	}
 	switch {
 	case a.unresolved:
 		return false
 	case a.verb == "deliver":
-		local, domain, ok := SplitMailAddress(m.withOwnAddress(a.arg))
+		local, domain, ok := SplitMailAddress(arg)
 		own := len(local) >= len(m.localPart) && strings.EqualFold(local[:len(m.localPart)], m.localPart)
 		// cPanel files mail for "bob+Folder" in that folder of bob.
 		return ok && own && (len(local) == len(m.localPart) || local[len(m.localPart)] == '+') && strings.EqualFold(domain, m.domain)
@@ -575,7 +585,7 @@ func (m filterMailbox) keepsCopy(a filterAction) bool {
 	case a.folder:
 		return true
 	}
-	rest, ok := m.underHome(m.withOwnAddress(a.arg))
+	rest, ok := m.underHome(arg)
 	folder, own := strings.CutPrefix(rest, "mail/"+m.domain+"/"+m.localPart+"/")
 	// A Maildir folder starts with a dot, and nothing else in there is shown.
 	return ok && own && (folder == "" || folder[0] == '.' && strings.Index(folder, "/") == len(folder)-1)
@@ -630,6 +640,13 @@ func dropHarmlessMessageFiles(rules []filterRule, mb filterMailbox) {
 		})
 	}
 }
+
+// eximExactAddress matches the variables that hold the mailbox's address letter
+// for letter. The others can be empty, in upper case, or name an alias.
+var eximExactAddress = regexp.MustCompile(`\$(?:\{(?:(?:lc|quote_local_part):\$)?(?:local_part|domain)\}|(?:local_part|domain)\b)`)
+
+// eximPlainName matches a name that lc and quote_local_part leave as it is.
+var eximPlainName = regexp.MustCompile(`^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$`)
 
 // eximOwnAddress matches the variables that hold the address a filter runs for.
 var eximOwnAddress = regexp.MustCompile(`\$(?:\{(?:(?:lc|uc|quote_local_part):\$)?(?:original_)?(?:local_part|domain)(?:_data)?\}|(?:original_)?(?:local_part|domain)(?:_data)?\b)`)
@@ -903,7 +920,7 @@ func tokenLooksAddressOperand(token string) bool {
 // mail system. Exim variables ($domain etc.) and same-domain/local-domain
 // addresses are not external.
 func destIsExternal(dest string, mb filterMailbox, localDomains map[string]bool) bool {
-	dest = mb.withOwnAddress(dest)
+	dest = mb.withOwnAddress(eximOwnAddress, dest)
 	_, domain, ok := SplitMailAddress(dest)
 	return IsExternalDest(dest, localDomains) && !(ok && strings.EqualFold(domain, mb.domain))
 }
@@ -1219,7 +1236,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 					if !a.inherited {
 						fates[a.pos] = judge.fate(i, a.pos)
 					}
-					_, _, plain := SplitMailAddress(mb.withOwnAddress(a.arg))
+					_, _, plain := SplitMailAddress(mb.withOwnAddress(eximOwnAddress, a.arg))
 					external = append(external, externalDelivery{
 						plain:             plain,
 						dest:              printableMailText(a.arg),

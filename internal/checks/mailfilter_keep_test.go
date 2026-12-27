@@ -107,6 +107,8 @@ func TestSieveForwardCopyDependsOnTheWholeScript(t *testing.T) {
 		ifX + fwd + `} discard;`:                                                                                    copyLost,
 		fwd + `if not header :is "Subject" "zz" { discard; }`:                                                       copyLost,
 		fwd + ifX + `keep; } else { discard; }`:                                                                     copyLost,
+		// A Sieve script knows no Exim variables, so this names another mailbox.
+		fwd + `redirect "$local_part@example.com";`: copyLost,
 	} {
 		rules, err := parseSieveFilter(script)
 		if err != nil {
