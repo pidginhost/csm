@@ -463,6 +463,13 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"user_keys.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 65_000)),
 			"far_pools.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 30_000) + strings.Repeat(" ", 800) + strings.Repeat(`"pool":1,`, 30_000)),
 		}},
+		{"dropper_uploader_no_auth", map[string][]byte{
+			"open_blocks.php":   []byte("<?php " + strings.Repeat("{", 600_000)),
+			"block_pairs.php":   []byte("<?php " + strings.Repeat("{{}}", 150_000)),
+			"open_strings.php":  []byte("<?php " + strings.Repeat(`'\'`, 200_000)),
+			"line_comments.php": []byte("<?php " + strings.Repeat("#//\n", 150_000)),
+			"checks.php":        []byte("<?php " + strings.Repeat("if (!current_user_can('a')) { exit; }\n", 16_000)),
+		}},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			requireRuleScanBudget(t, tc.rule, tc.inputs)

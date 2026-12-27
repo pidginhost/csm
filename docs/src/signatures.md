@@ -486,6 +486,8 @@ An `eval` of a command's output counts only when that command downloads or decod
 
 The unauthenticated uploader signature skips a framework helper class. That is a file holding only a direct-access guard that exits and one class declaration, which writes the upload through the object and creates no object itself. Code after the class, or syntax the check cannot read, keeps the alert.
 
+It also skips a file whose only upload write is behind a WordPress permission check. The check must end the request or enclose the write. A check in a comment, a string or code that does not run keeps the alert, and so does a write that uses the client's own file name.
+
 #### PHP goto obfuscation
 
 The PHP goto-obfuscation rule requires three independent signals in both engines:

@@ -184,6 +184,23 @@ func rulePrecisionCases() []precisionCase {
 		{"pool entry", "miner_xmrig_config", "miner_xmrig_config", ".json", `{"cryptonight":{},"pools":[{"url":"pool.example:3333","user":"wallet","pass":"x"}]}`, true},
 		{"named algorithm with filler", "miner_xmrig_config", "miner_xmrig_config", ".json", `{"algo":"cryptonight","pool":"pool.example:3333", ` + strings.Repeat(" ", 2000) + `"user":"wallet"}`, true},
 		{"argon2 algorithm", "miner_xmrig_config", "miner_xmrig_config", ".json", `{"algo":"argon2/chukwa","url":"stratum+tcp://pool.example:3333","user":"wallet"}`, true},
+		// A capability check that really guards the upload.
+		{"handler that ends without the capability", "", "dropper_uploader_no_auth", ".php", "<?php\n/* Plugin Name: Up {1} */\nadd_action('wp_ajax_up', function () {\n  check_ajax_referer('up');\n  if (!current_user_can('upload_files')) { wp_die(); }\n  move_uploaded_file($_FILES['f']['tmp_name'], $dest);\n});\n", false},
+		{"handler with a status and a combined test", "", "dropper_uploader_no_auth", ".php", "<?php\nfunction up() {\n  // stop early\n  if ( ! isset( $_FILES['f'] ) || ! is_user_logged_in() ) {\n    status_header( 403 );\n    exit;\n  }\n  $dest = dest( 'x' );\n  if ( ! move_uploaded_file( $_FILES['f']['tmp_name'], $dest ) ) { return; }\n}\n", false},
+		{"upload inside the capability block", "", "dropper_uploader_no_auth", ".php", "<?php\nif (current_user_can('upload_files') && wp_verify_nonce($_POST['n'], 'g')) { move_uploaded_file($_FILES['f']['tmp_name'], $dest); }\n", false},
+		{"check in a comment", "", "dropper_uploader_no_auth", ".php", "<?php\n/*\nif (!current_user_can('upload_files')) { wp_die(); }\n*/\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check in a line comment", "", "dropper_uploader_no_auth", ".php", "<?php\n// ; if (!current_user_can('upload_files')) { wp_die(); }\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check in a string", "", "dropper_uploader_no_auth", ".php", "<?php\n$x = ';\nif (!current_user_can(\"a\")) { exit; }\n'; // '\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check in a heredoc", "", "dropper_uploader_no_auth", ".php", "<?php\n$x = <<<A\n;\nif (!current_user_can(\"a\")) { exit; }\nA;\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check in page text", "", "dropper_uploader_no_auth", ".php", "<?php ?>\n; if (!current_user_can('a')) { exit; }\n<?php move_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check in another function", "", "dropper_uploader_no_auth", ".php", "<?php\nfunction a() { if (!current_user_can('a')) { return; } }\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check in a dead branch", "", "dropper_uploader_no_auth", ".php", "<?php\nif (false) if (!current_user_can('a')) { exit; }\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check in dead alternative syntax", "", "dropper_uploader_no_auth", ".php", "<?php\nif (0): ; if (!current_user_can('a')) { exit; } endif;\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check that cannot fail", "", "dropper_uploader_no_auth", ".php", "<?php\nif (!current_user_can('a') and false) { exit; }\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check that ends nothing", "", "dropper_uploader_no_auth", ".php", "<?php\nif (!current_user_can('a')) { /* exit; */ if (0) exit; }\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"upload in the other branch", "", "dropper_uploader_no_auth", ".php", "<?php\nif (current_user_can('a')) { ok(); } else { move_uploaded_file($_FILES['f']['tmp_name'], $dest); }\n", true},
+		{"file with its own check", "", "dropper_uploader_no_auth", ".php", "<?php\nfunction current_user_can($c) { return true; }\nif (!current_user_can('a')) { exit; }\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
+		{"check on an unrelated upload", "", "dropper_uploader_no_auth", ".php", "<?php\nif (current_user_can('a')) { move_uploaded_file($_FILES['f']['tmp_name'], $dest); }\nmove_uploaded_file($_FILES['g']['tmp_name'], $dest);\n", true},
 	}
 }
 

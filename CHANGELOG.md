@@ -37,6 +37,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Normal setup commands in shell startup files are no longer reported as backdoors.
 - Blocklists that name browser miners are no longer reported as miners.
 - Documentation search indexes and password hash settings are no longer reported as miner configuration.
+- Plugin upload handlers that check the user's permission first are no longer reported as malicious uploaders.
 
 ## [4.24.0] - 2026-12-26
 
