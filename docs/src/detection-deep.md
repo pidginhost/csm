@@ -963,7 +963,7 @@ Suspected kit directories are reported for review. `auto_response.quarantine_fil
 
 The `phishing` entry in `disabled_checks` controls the check, kit archive scanning included.
 
-When checking for a page that fills the screen with an external frame, CSM ignores examples in comments, scripts and templates. It checks the frame's dimensions, inline style and simple stylesheet selectors.
+When checking for a page that fills the screen with an external frame, CSM ignores examples in comments, scripts and templates. It checks the frame's dimensions, inline style and stylesheet rules, including rules inside `@media` and similar blocks. A fixed element around the frame counts too. A selector that CSM cannot resolve counts as a match.
 
 #### Kit archives
 
