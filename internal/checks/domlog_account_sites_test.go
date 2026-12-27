@@ -104,17 +104,60 @@ func TestAccountLogsAlertPerSite(t *testing.T) {
 	}
 }
 
-// Attempts spread over sites to stay below the limit of each still count, on
-// the sites that got them.
+// Attempts spread over sites to stay below the limit of each still count. A
+// log that shows the same client over the limit must not hide them.
 func TestAccountLogsAlertOnSpreadAttack(t *testing.T) {
-	l := newAccountLogs(t)
 	const login = "POST /wp-login.php"
-	l.write("a.example.net_log", 0o666, l.requests("203.0.113.9", login, 12)...)
-	l.write("b.example.org_log", 0o666, l.requests("203.0.113.9", login, 12)...)
-	l.write("c.example.com_log", 0o666, l.requests("203.0.113.9", "GET /", 12)...)
-	got := accountAlerts(t, CheckWPBruteForce(context.Background(), l.cfg, nil), "wp_login_bruteforce")
-	if len(got) != 2 || got["a.example.net"].Check == "" || got["b.example.org"].Check == "" {
-		t.Errorf("alerts = %+v, want one for each attacked site", got)
+	for _, forged := range []int{0, 20} {
+		l := newAccountLogs(t)
+		l.write("a.example.net_log", 0o666, l.requests("203.0.113.9", login, 12)...)
+		l.write("b.example.org_log", 0o666, l.requests("203.0.113.9", login, 12)...)
+		l.write("c.example.com_log", 0o666, l.requests("203.0.113.9", "GET /", 12)...)
+		if forged > 0 {
+			l.write("evil.example.com_log", 0o666, l.requests("203.0.113.9", login, forged)...)
+		}
+		got := accountAlerts(t, CheckWPBruteForce(context.Background(), l.cfg, nil), "wp_login_bruteforce")
+		f := got[""]
+		if len(got) != 1+forged/20 || !strings.Contains(f.Details, "Sites: a.example.net, b.example.org\n") || strings.Contains(f.Message+f.Details, "203.0.113.") {
+			t.Errorf("with %d forged: alerts = %+v, want one that names the two attacked sites", forged, got)
+		}
+	}
+}
+
+// Invented clients spread over an account's own logs cannot crowd out a real
+// attack on many owners.
+func TestAccountLogSpreadAlertsAreBounded(t *testing.T) {
+	l := newAccountLogs(t)
+	s := newDomlogStatsAt(l.now)
+	feed := func(writer, domain, ip string, n int) {
+		for _, line := range l.requests(ip, "POST /wp-login.php", n) {
+			rec, _ := parseAccessLogRecord(line)
+			rec.Domain, rec.writer, rec.path = domain, writer, "/logs/"+domain
+			rec.ref = syslogRecord{text: line, stream: "test"}
+			s.scan(rec, l.cfg, nil)
+		}
+	}
+	for i := range 50 {
+		// One account alone, then two that work together.
+		feed("uid:1001", "e1.example.com", fmt.Sprintf("198.51.100.%d", i), 12)
+		feed("uid:1001", "e2.example.com", fmt.Sprintf("198.51.100.%d", i), 12)
+		feed("uid:1001", "e1.example.com", fmt.Sprintf("192.0.2.%d", i), 12)
+		feed("uid:1002", "e3.example.com", fmt.Sprintf("192.0.2.%d", i), 12)
+	}
+	for i := range 4 {
+		feed(fmt.Sprintf("uid:%d", 2000+i), fmt.Sprintf("v%d.example.net", i), "203.0.113.9", 6)
+	}
+	alerts, victims := 0, 0
+	keys := map[string]bool{}
+	for _, f := range s.emit(l.cfg) {
+		alerts++
+		keys[f.Key()] = true
+		if strings.Contains(f.Details, "v0.example.net, v1.example.net, v2.example.net, v3.example.net") {
+			victims++
+		}
+	}
+	if alerts != accountLogAlertSites || victims != 1 || len(keys) != alerts {
+		t.Errorf("%d alerts with %d keys, %d for the real attack; want %d and 1", alerts, len(keys), victims, accountLogAlertSites)
 	}
 }
 
@@ -145,6 +188,7 @@ func TestAccountLogAlertsPerOwnerAreBounded(t *testing.T) {
 		for _, line := range l.requests("198.51.100.77", "POST /wp-login.php", 20) {
 			rec, _ := parseAccessLogRecord(line)
 			rec.Domain, rec.writer, rec.path = domain, writer, "/logs/"+domain
+			rec.ref = syslogRecord{text: line, stream: "test"}
 			s.scan(rec, l.cfg, nil)
 		}
 	}

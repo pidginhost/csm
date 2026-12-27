@@ -13,16 +13,24 @@ import (
 )
 
 // accountLogAlertSites bounds the alerts of one check for the logs of one
-// owner, which can create any number of them.
+// owner, which can create any number of them, and for attacks spread over
+// several logs, which owners can invent.
 const accountLogAlertSites = 10
 
 // accountLog is a site's logs that an account can write. Whoever writes one
 // can invent every line of it, so its counts stay apart from all others.
 type accountLog struct {
 	writer string
-	site   string // the domain, or the path when the name holds none
+	domain string // empty when the log's name holds none
 	path   string // the first log read
 	stats  *domlogStats
+}
+
+func (l *accountLog) label() string {
+	if l.domain != "" {
+		return l.domain
+	}
+	return fmt.Sprintf("%q", l.path)
 }
 
 // accountLogWriter names who can write a log an account can write: the owning
@@ -43,7 +51,7 @@ func (s *domlogStats) accountLogFor(rec accessLogRecord) *accountLog {
 	key := rec.writer + ":" + site
 	l := s.accountLogs[key]
 	if l == nil {
-		l = &accountLog{writer: rec.writer, site: site, path: rec.path, stats: s.newUnverified()}
+		l = &accountLog{writer: rec.writer, domain: rec.Domain, path: rec.path, stats: s.newUnverified()}
 		if s.accountLogs == nil {
 			s.accountLogs = make(map[string]*accountLog)
 			s.accountTotal = s.newUnverified()
@@ -57,53 +65,88 @@ func (s *domlogStats) accountLogFor(rec accessLogRecord) *accountLog {
 	return l
 }
 
-// emitAccountLogs returns one alert per check and site, without an address.
+// emitAccountLogs returns, without an address, one alert per check and site
+// and the attacks that show only over several logs.
 func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
-	var out []alert.Finding
-	alerted := make(map[string]bool)
-	perWriter := make(map[string]int)
-	add := func(key string, f alert.Finding, others string) {
-		l := s.accountLogs[key]
-		if alerted[f.Check+":"+key] || perWriter[f.Check+":"+l.writer] >= accountLogAlertSites {
-			return
-		}
-		alerted[f.Check+":"+key] = true
-		perWriter[f.Check+":"+l.writer]++
-		f = withoutClient(f)
-		if l.site == l.path {
-			f.Message += fmt.Sprintf(" (access log %q%s)", l.path, others)
-		} else {
-			f.Domain = l.site
-			f.Message += " (access log of " + l.site + others + ")"
-		}
-		if f.Details == legacyDomlogDetails {
-			f.Details = ""
-		}
-		f.Details = strings.TrimLeft(f.Details+fmt.Sprintf("\nA site account can write this log, so CSM blocked nobody: %q", l.path), "\n")
-		f.DedupKey = "unverified:log:" + key
-		out = append(out, f)
+	if s.accountTotal == nil {
+		return nil
 	}
-
-	single := make(map[string]bool)
+	var out []alert.Finding
+	perWriter := make(map[string]int)
+	overLimit := make(map[string]bool)
 	keys := sortedKeys(s.accountLogs)
 	for _, key := range keys {
-		for _, f := range emitUnverified(s.accountLogs[key].stats, cfg) {
-			single[f.Check+":"+f.SourceIP] = true
-			add(key, f, "")
+		l := s.accountLogs[key]
+		alerted := make(map[string]bool)
+		for _, f := range emitUnverified(l.stats, cfg) {
+			overLimit[key+":"+f.Check+":"+f.SourceIP] = true
+			if alerted[f.Check] || perWriter[f.Check+":"+l.writer] >= accountLogAlertSites {
+				continue
+			}
+			alerted[f.Check] = true
+			perWriter[f.Check+":"+l.writer]++
+			f = withoutClient(f)
+			f.Domain = l.domain
+			f.Message += " (access log of " + l.label() + ")"
+			f.Details = withNote(f.Details, fmt.Sprintf("A site account can write this log, so CSM blocked nobody: %q", l.path))
+			f.DedupKey = "unverified:log:" + key
+			out = append(out, f)
 		}
 	}
-	if s.accountTotal == nil {
-		return out
+
+	// A client can stay below the limits of every single log. Logs that show
+	// it over the limit do not count here: their writer may have added it to
+	// make this alert look like a repeat of its own.
+	type spread struct {
+		finding alert.Finding
+		writers int
 	}
-	// A client can also stay below the limits of every single log.
+	spreads := make(map[string][]spread)
+	seen := make(map[string]bool)
 	for _, f := range emitUnverified(s.accountTotal, cfg) {
-		if f.SourceIP == "" || single[f.Check+":"+f.SourceIP] {
+		var sites []string
+		writers := make(map[string]bool)
+		for _, key := range keys {
+			l := s.accountLogs[key]
+			if f.SourceIP == "" || !l.stats.contributed(f.Check, f.SourceIP) || overLimit[key+":"+f.Check+":"+f.SourceIP] {
+				continue
+			}
+			sites = append(sites, l.label())
+			writers[l.writer] = true
+		}
+		if len(sites) < 2 {
 			continue
 		}
-		for _, key := range keys {
-			if s.accountLogs[key].stats.contributed(f.Check, f.SourceIP) {
-				add(key, f, " and others")
-			}
+		logs := itoa(len(sites))
+		slices.Sort(sites)
+		sites = slices.Compact(sites)
+		key := "unverified:spread:" + hashBytes([]byte(f.SourceIP))
+		if len(writers) == 1 {
+			// One owner can invent any number of clients.
+			key = "unverified:spread:" + sortedKeys(writers)[0]
+		}
+		if seen[f.Check+key] {
+			continue
+		}
+		seen[f.Check+key] = true
+		f = withoutClient(f)
+		f.Domain = ""
+		f.Message += " (over " + logs + " access logs)"
+		shown, more := sites, ""
+		if len(shown) > 10 {
+			shown, more = shown[:10], " (+"+itoa(len(sites)-10)+" more)"
+		}
+		f.Details = withNote(f.Details, "Sites: "+strings.Join(shown, ", ")+more+"\nSite accounts can write these logs, so CSM blocked nobody.")
+		f.DedupKey = key
+		spreads[f.Check] = append(spreads[f.Check], spread{f, len(writers)})
+	}
+	for _, check := range sortedKeys(spreads) {
+		found := spreads[check]
+		// Accounts working together can invent clients too, but not more
+		// owners than they are.
+		slices.SortStableFunc(found, func(a, b spread) int { return b.writers - a.writers })
+		for _, sp := range found[:min(len(found), accountLogAlertSites)] {
+			out = append(out, sp.finding)
 		}
 	}
 	return out
@@ -145,6 +188,15 @@ func emitUnverified(u *domlogStats, cfg *config.Config) []alert.Finding {
 	})
 	slices.SortFunc(out, func(a, b alert.Finding) int { return strings.Compare(a.Check+a.SourceIP, b.Check+b.SourceIP) })
 	return out
+}
+
+// withNote ends the details of an alert from an account's log. How many logs
+// the whole scan read says nothing about it.
+func withNote(details, note string) string {
+	if details == "" || details == legacyDomlogDetails {
+		return note
+	}
+	return strings.TrimSuffix(details, "\n") + "\n" + note
 }
 
 // withoutClient keeps what f says happened. The alert carries no address,
