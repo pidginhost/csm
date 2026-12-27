@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,6 +83,11 @@ func TestBulkWhitelistRaceAllowFailure(t *testing.T) {
 		Blocked: []firewall.BlockedEntry{{IP: ip, Reason: "earlier", BlockedAt: time.Now()}},
 	})
 	s.blocker = failedWhitelistBlocker{b}
+	history := filepath.Join(s.cfg.StatePath, "netblock_history.json")
+	const before = `{"ips":{"192.0.2.2":"2026-01-01T00:00:00Z"},"active":{"192.0.2.2":true}}`
+	if err := os.WriteFile(history, []byte(before), 0600); err != nil {
+		t.Fatal(err)
+	}
 	checks.GetThreatDB().AddPermanent(ip, "earlier")
 	w := postJSON(s.apiThreatBulkAction, `{"ips":["192.0.2.2"],"action":"whitelist"}`)
 	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "allow failed") {
@@ -92,6 +98,9 @@ func TestBulkWhitelistRaceAllowFailure(t *testing.T) {
 	}
 	if _, found := store.Global().GetPermanentBlock(ip); !found || store.Global().IsWhitelisted(ip) {
 		t.Error("lost evidence on allow failure")
+	}
+	if data, err := os.ReadFile(history); err != nil || string(data) != before {
+		t.Errorf("refused whitelist changed subnet history: %s (%v)", data, err)
 	}
 }
 
@@ -200,6 +209,70 @@ func TestUndoPreservesEvidenceRecordedDuringFirewallCall(t *testing.T) {
 			}
 			if row, found := store.Global().GetPermanentBlock(ip); !found || row.Reason != "during undo" {
 				t.Errorf("overwrote a newer decision: %+v", row)
+			}
+		})
+	}
+}
+
+type changeDuringAllow struct {
+	*stateBlocker
+	change func()
+}
+
+func (b changeDuringAllow) RestoreAllowIfUnchanged(ip, source string, expected []firewall.AllowedEntry, prior *firewall.AllowedEntry) error {
+	if err := b.stateBlocker.RestoreAllowIfUnchanged(ip, source, expected, prior); err != nil {
+		return err
+	}
+	b.change()
+	return nil
+}
+
+func TestBulkWhitelistPreservesEvidenceDuringFirewallCall(t *testing.T) {
+	const ip = "192.0.2.4"
+	s, b := newStateBlockerServer(t, firewall.FirewallState{
+		Blocked: []firewall.BlockedEntry{{IP: ip, Reason: "earlier", BlockedAt: time.Now()}},
+	})
+	checks.GetThreatDB().AddPermanent(ip, "earlier")
+	s.blocker = changeDuringAllow{b, sync.OnceFunc(func() {
+		checks.GetThreatDB().AddPermanent(ip, "during whitelist")
+	})}
+	w := postJSON(s.apiThreatBulkAction, `{"ips":["192.0.2.4"],"action":"whitelist"}`)
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "threat evidence changed") {
+		t.Errorf("missing conflict: %d %s", w.Code, w.Body.String())
+	}
+	if row, found := store.Global().GetPermanentBlock(ip); !found || row.Reason != "during whitelist" || store.Global().IsWhitelisted(ip) || checks.GetThreatDB().IsWhitelisted(ip) {
+		t.Error("overwrote a newer decision")
+	}
+	if st := b.state(); len(st.Allowed) != 0 || len(st.Blocked) != 1 || st.Blocked[0].Reason != "earlier" {
+		t.Errorf("did not roll back firewall change: %+v", st)
+	}
+}
+
+func TestBulkWhitelistKeepsNewerWhitelistDeadline(t *testing.T) {
+	const ip = "192.0.2.5"
+	for _, action := range []string{"apply", "undo"} {
+		t.Run(action, func(t *testing.T) {
+			s, b := newStateBlockerServer(t, firewall.FirewallState{})
+			var token string
+			if action == "undo" {
+				token = runBulkWhitelist(t, s, []string{ip})
+			}
+			s.blocker = changeDuringAllow{b, sync.OnceFunc(func() {
+				checks.GetThreatDB().TempWhitelist(ip, time.Hour)
+			})}
+			if action == "undo" {
+				if code, _, body := runUndoStatus(t, s, token); code != http.StatusInternalServerError || !strings.Contains(body, "whitelist entry changed") {
+					t.Errorf("missing undo conflict: %d %s", code, body)
+				}
+			} else {
+				w := postJSON(s.apiThreatBulkAction, `{"ips":["192.0.2.5"],"action":"whitelist"}`)
+				if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "whitelist entry changed") {
+					t.Errorf("missing whitelist conflict: %d %s", w.Code, w.Body.String())
+				}
+			}
+			entries := store.Global().ListWhitelist()
+			if len(entries) != 1 || entries[0].IP != ip || !entries[0].ExpiresAt.After(time.Now()) || !whitelistDeadlines()[ip].Equal(entries[0].ExpiresAt) {
+				t.Errorf("lost timed whitelist: %+v", entries)
 			}
 		})
 	}

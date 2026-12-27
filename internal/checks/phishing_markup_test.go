@@ -53,6 +53,8 @@ func TestIframePhishingFollowsStylesheetStructure(t *testing.T) {
 		"split selector":     `<svg><style><!-- -->iframe{width:100%}</style></svg>` + frame,
 		"selector list":      `<style>:is(p > a, iframe){width:100%}</style>` + frame,
 		"attribute selector": `<style>[class="hero"]{width:100%}</style>` + frame,
+		"non-ASCII class":    "<style>.her\u00f3{width:100%}</style><iframe src='//evil.example/login' class='her\u00f3'></iframe>",
+		"first class":        `<style>.hero{width:100%}</style><iframe src="//evil.example/login" class="hero" class="other"></iframe>`,
 		"selector case":      `<style>.HERO{width:100%}</style>` + frame,
 		"fixed wrapper":      `<style>#w{position:fixed}</style><div id="w">` + frame + `</div>`,
 		"wrapper style":      `<div style="top:0;position:fixed">` + frame + `</div>`,
@@ -65,11 +67,15 @@ func TestIframePhishingFollowsStylesheetStructure(t *testing.T) {
 	}
 	const small = `<iframe src="//video.example/embed" width="560"></iframe>`
 	for name, page := range map[string]string{
-		"commented rule":  `<style>/* iframe{width:100%} */</style>` + small,
-		"other element":   `<style>@media screen{img{width:100%}.menu{position:fixed}}</style>` + small,
-		"text in string":  `<style>p:after{content:"iframe{width:100%}"}</style>` + small,
-		"full-width page": `<style>html,body{width:100%;height:100%}</style>` + small,
-		"fixed neighbour": `<style>#menu{position:fixed}</style><div id="menu"></div>` + small,
+		"commented rule":     `<style>/* iframe{width:100%} */</style>` + small,
+		"other element":      `<style>@media screen{img{width:100%}.menu{position:fixed}}</style>` + small,
+		"text in string":     `<style>p:after{content:"iframe{width:100%}"}</style>` + small,
+		"full-width page":    `<style>html,body{width:100%;height:100%}</style>` + small,
+		"image animation":    `<style>@keyframes grow{100%{width:100%}}img{animation:grow 2s}</style>` + small,
+		"nested condition":   `<style>.menu{@media screen{width:100%}}</style><div class="menu"></div>` + small,
+		"quoted declaration": `<style>iframe{--example:"x;width:100%"}</style>` + small,
+		"duplicate width":    `<iframe src="//video.example/embed" width="560" width="100%"></iframe>`,
+		"fixed neighbour":    `<style>#menu{position:fixed}</style><div id="menu"></div>` + small,
 	} {
 		if got := iframePhishing([]byte(page)); got != "" {
 			t.Errorf("%s: small frame reported as %q", name, got)

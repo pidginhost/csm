@@ -795,7 +795,7 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 				Domain:   f.Domain,
 				Message:  strings.Replace(f.Message, f.SourceIP, "an unverified client", 1),
 				Details:  f.Details,
-				DedupKey: "unverified:" + f.SourceIP,
+				DedupKey: "unverified:" + hashBytes([]byte(f.SourceIP)),
 			})
 		}
 	}

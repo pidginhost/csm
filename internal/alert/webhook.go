@@ -90,14 +90,23 @@ func SendWebhook(cfg *config.Config, subject, body string) error {
 	return err
 }
 
-// sendWebhookFindings records only whole findings in the accepted message.
+// sendWebhookFindings counts whole findings and an oversized first finding.
 // Severity order can differ from input order, and Slack escapes text before
 // cutting it. Measure each span once, only on a truncated delivery.
 func sendWebhookFindings(cfg *config.Config, findings []Finding) ([]Finding, error) {
-	subject := buildSubject(cfg.Hostname, findings)
+	hostname := cfg.Hostname
+	// The hostname appears in both the title and the preamble. Limit a
+	// custom label to DNS name length so the first finding always starts.
+	switch cfg.Alerts.Webhook.Type {
+	case "slack", "discord":
+		if len(hostname) > 255 {
+			hostname = strings.ToValidUTF8(hostname[:255], "") + "..."
+		}
+	}
+	subject := buildSubject(hostname, findings)
 	type span struct{ index, end int }
 	var spans []span
-	body := formatAlert(cfg.Hostname, findings, func(index, end int) {
+	body := formatAlert(hostname, findings, func(index, end int) {
 		spans = append(spans, span{index, end})
 	})
 	room, err := sendWebhook(cfg, subject, body)
@@ -115,16 +124,20 @@ func sendWebhookFindings(cfg *config.Config, findings []Finding) ([]Finding, err
 			text = slackEscape.Replace(strings.ToValidUTF8(text, "\uFFFD"))
 		}
 		room -= len(text)
-		// A first finding over the limit never fits. Waiting for it would
-		// repeat it forever and hold back the rest.
-		if room < 0 && len(sent) > 0 {
+		if room < 0 {
 			break
 		}
 		sent = append(sent, findings[part.index])
 		start = part.end
 	}
 	if len(sent) < len(findings) {
-		return sent, fmt.Errorf("message cut before %d findings were fully delivered", len(findings)-len(sent))
+		incomplete := len(findings) - len(sent)
+		// Waiting for an oversized first finding to fit would repeat it
+		// forever and hold back the rest. Still report the truncation.
+		if len(sent) == 0 && len(spans) > 0 {
+			sent = append(sent, findings[spans[0].index])
+		}
+		return sent, fmt.Errorf("message cut before %d findings were fully delivered", incomplete)
 	}
 	return sent, nil
 }

@@ -92,7 +92,7 @@ POST /api/v1/email/quarantine/   Release or delete quarantined email
 | `mail_queue` | Alerts on queue buildup, a spam outbreak indicator. |
 | `mail_per_account` | Reports per-account sending volume spikes. |
 
-`email_content` reads raw, base64 and quoted-printable content, including attachments, attached messages and encoded multiparts. It follows each declared content type and encoding when headers repeat. It uses the live MIME headers and splits parts at the declared multipart boundaries. A message that takes too much work to read raises a finding. Each kind of phishing indicator counts once across the raw and decoded content.
+`email_content` reads raw, base64 and quoted-printable content, including attachments, attached messages and encoded multiparts. It follows each declared content type and encoding when headers repeat. It uses the live MIME headers and splits parts at the declared multipart boundaries. CSM raises a finding if the scan exceeds its work limit or cannot follow every plausible multipart boundary. Each kind of phishing indicator counts once across the raw and decoded content.
 
 ## Email password audit
 

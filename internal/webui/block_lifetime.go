@@ -101,7 +101,11 @@ func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool) 
 			continue
 		}
 		rows := threatRowsForIP(payload.RestoreThreats, ip)
-		err := payload.undoFirewall(ip, clearEvidence || len(rows) > 0, func() error {
+		var change *store.ThreatChange
+		if clearEvidence || len(rows) > 0 {
+			change = payload.restoreChange(ip, rows)
+		}
+		err := payload.undoFirewall(ip, change, func() error {
 			return s.restoreBlock(ip, blockPointer(payload.ExpectedBlocks, ip), prior)
 		})
 		if err != nil {
@@ -109,12 +113,6 @@ func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool) 
 			continue
 		}
 
-		if clearEvidence {
-			if tdb := checks.GetThreatDB(); tdb != nil {
-				tdb.RemovePermanent(ip)
-			}
-		}
-		restoreUndoThreatRows(rows)
 		if clearEvidence && prior == nil {
 			unblocked = append(unblocked, ip)
 		}

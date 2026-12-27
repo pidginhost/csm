@@ -38,7 +38,7 @@ var (
 	// strayMediaParam finds a parameter behind a missing semicolon.
 	strayMediaParam = regexp.MustCompile(`(?i)(?:boundary|name)[^;=]*=`)
 	strayMediaType  = regexp.MustCompile(`(?i)(?:^|[,\s])[a-z][a-z0-9.+-]*/`)
-	containerType   = regexp.MustCompile(`(?i)multipart|message`)
+	containerType   = regexp.MustCompile(`(?i)(?:^|[,;\s])(?:multipart|message)\s*/`)
 	strayAttachment = regexp.MustCompile(`(?i),\s*attachment(?:\s|,|$)`)
 )
 
@@ -79,6 +79,7 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 	}
 	h := mediaHeader{mediaType: strings.ToLower(strings.TrimSpace(v[:end]))}
 
+	multipart := strings.HasPrefix(h.mediaType, "multipart/")
 	// Raw values by parameter and by what follows its name: "", "*", "*0", "*0*".
 	forms := map[string]map[string]string{"boundary": {}, "filename": {}, "name": {}}
 	extended, plain := map[string][]string{}, map[string][]string{}
@@ -93,18 +94,22 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 	}
 	for _, segment := range splitMediaParams(v[end:]) {
 		key, raw, ok := strings.Cut(segment, "=")
+		if containerType.MatchString(key) {
+			markPartial(result, "message header has another content type")
+			h.unclear = true
+		}
 		if !ok {
 			continue
 		}
 		raw = strings.TrimSpace(raw)
 		value, rest, clean := readParamValue(raw)
-		if strayMediaType.MatchString(rest) || h.mediaType == "inline" && strayAttachment.MatchString(rest) {
+		if strayMediaType.MatchString(rest) || containerType.MatchString(rest) || h.mediaType == "inline" && strayAttachment.MatchString(rest) {
 			markPartial(result, "message header has another type or disposition")
 			h.unclear = h.unclear || containerType.MatchString(rest)
 		}
 		if strayMediaParam.MatchString(rest) || rest != "" && strings.Contains(value, ";") && strayMediaParam.MatchString(value) {
 			markPartial(result, "message header parameter cannot be read")
-			h.unclear = h.unclear || strings.Contains(strings.ToLower(raw), "boundary")
+			h.unclear = h.unclear || multipart && strings.Contains(strings.ToLower(raw), "boundary")
 		}
 		match := mediaParamKey.FindStringSubmatch(key)
 		if match == nil {
@@ -112,7 +117,34 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 		}
 		base, form := strings.ToLower(match[1]), match[2]
 		readings := []string{value}
-		if base != "boundary" {
+		if base == "boundary" && multipart {
+			// A single quote is legal boundary text, but some readers
+			// also accept a pair as delimiters.
+			if strings.HasPrefix(raw, "'") {
+				if quoted, _, closed := strings.Cut(raw[1:], "'"); closed && quoted != "" {
+					if form == "" {
+						h.otherBoundaries = append(h.otherBoundaries, quoted)
+					} else {
+						h.unclear = true
+					}
+				}
+			}
+			if form == "" && rest != "" && strings.Contains(value, `\`) {
+				h.otherBoundaries = append(h.otherBoundaries, strings.ReplaceAll(value, `\`, ""))
+			}
+			// Some readers stop an unquoted value at a MIME special,
+			// others keep it. Avoid multiplying readings across pieces.
+			if end := strings.IndexAny(raw, mediaTypeBreaks+"/"); end > 0 && end < len(value) {
+				switch form {
+				case "":
+					h.otherBoundaries = append(h.otherBoundaries, raw[:end])
+				case "*":
+					h.otherBoundaries = append(h.otherBoundaries, decodeExtendedValue(raw[:end], base, &boundaryProblems))
+				default:
+					h.unclear = true
+				}
+			}
+		} else if base != "boundary" {
 			readings = nameReadings(raw, value)
 			// Joining all interpretations of numbered pieces would
 			// multiply the work at each ambiguous piece.
@@ -139,7 +171,7 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 				}
 				// Clients disagree on which one counts.
 				markPartial(result, "message header repeats "+base+" with different values")
-				h.unclear = h.unclear || base == "boundary" && form != "" && (form != "*" || !clean)
+				h.unclear = h.unclear || multipart && base == "boundary" && form != "" && (form != "*" || !clean)
 			}
 			if base == "boundary" || form != "" && form != "*" {
 				continue
@@ -160,7 +192,7 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 			if base == "boundary" && form == "" {
 				h.otherBoundaries = append(h.otherBoundaries, nameReadings(raw, value)...)
 			} else {
-				h.unclear = h.unclear || base == "boundary"
+				h.unclear = h.unclear || multipart && base == "boundary"
 			}
 		}
 	}
@@ -182,7 +214,7 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 	}
 	if boundaryProblems.Partial {
 		markPartial(result, boundaryProblems.PartialReason)
-		h.unclear = true
+		h.unclear = h.unclear || multipart
 	}
 	h.names = append(values("filename"), values("name")...)
 	for _, name := range h.names {
@@ -297,8 +329,8 @@ func ParseTransferEncoding(v string) string {
 	return strings.ToLower(v)
 }
 
-// CommentReadings yields both ways clients remove MIME comments. Most
-// headers have no comments and only need one pass.
+// CommentReadings yields both ways clients remove comments, followed by
+// the literal text for readers that keep parentheses in unquoted values.
 func CommentReadings(values []string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for _, value := range values {
@@ -306,7 +338,7 @@ func CommentReadings(values []string) iter.Seq[string] {
 			if !yield(spaced) {
 				return
 			}
-			if spaced != value && !yield(removeComments(value, "")) {
+			if spaced != value && (!yield(removeComments(value, "")) || !yield(value)) {
 				return
 			}
 		}
@@ -384,6 +416,9 @@ func closingParen(v string) int {
 // complete is false when a client can find parts that these readings miss.
 func ParseContentType(v string) (mediaType string, boundaries []string, complete bool) {
 	h := parseContentType(v, &ExtractionResult{})
+	if strings.HasPrefix(h.mediaType, "multipart/") && h.boundary == "" && len(h.otherBoundaries) == 0 {
+		h.unclear = true
+	}
 	return h.mediaType, append([]string{h.boundary}, h.otherBoundaries...), !h.unclear
 }
 
@@ -410,7 +445,7 @@ func parseContentType(v string, result *ExtractionResult) mediaHeader {
 	if _, _, err := mime.ParseMediaType(v); err != nil {
 		markPartial(result, "message content type cannot be read")
 		h.mediaType = ""
-		h.unclear = containerType.MatchString(v)
+		h.unclear = h.unclear || containerType.MatchString(v)
 	}
 	return h
 }

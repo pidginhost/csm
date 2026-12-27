@@ -505,13 +505,51 @@ func (db *ThreatDB) TempWhitelist(ip string, ttl time.Duration) {
 	db.addWhitelistEntry(ip, time.Now().Add(ttl))
 }
 
-func (db *ThreatDB) addWhitelistEntry(ip string, expiresAt time.Time) {
+// ApplyThreatChange orders the comparison, durable replacement and local
+// publication with other threat writers. The firewall runs outside this lock.
+func (db *ThreatDB) ApplyThreatChange(sdb *store.DB, ip string, change store.ThreatChange) error {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	if err := sdb.ApplyThreatChange(ip, change); err != nil {
+		return err
+	}
 	db.mu.Lock()
+	defer db.mu.Unlock()
+	if w := change.Whitelist; w != nil {
+		if w.After != nil {
+			db.setWhitelistLocked(ip, *w.After)
+		} else {
+			delete(db.whitelist, ip)
+			delete(db.whitelistMeta, ip)
+		}
+	}
+	delete(db.badIPs, ip)
+	db.forgetTempLocked(ip)
+	if entry := change.Block; entry != nil {
+		db.badIPs[ip] = entry.Reason
+		if !entry.ExpiresAt.IsZero() {
+			db.badIPExpiry[ip] = entry.ExpiresAt
+			db.markOperatorTempLocked(ip, entry.Source == store.ThreatSourceOperator)
+		}
+	} else if !db.whitelist[ip] {
+		db.restoreFeedLocked(ip)
+	}
+	return nil
+}
+
+func (db *ThreatDB) setWhitelistLocked(ip string, expiresAt time.Time) {
 	db.whitelist[ip] = true
 	if db.whitelistMeta == nil {
 		db.whitelistMeta = make(map[string]*whitelistEntry)
 	}
 	db.whitelistMeta[ip] = &whitelistEntry{ExpiresAt: expiresAt}
+}
+
+func (db *ThreatDB) addWhitelistEntry(ip string, expiresAt time.Time) {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	db.mu.Lock()
+	db.setWhitelistLocked(ip, expiresAt)
 	delete(db.badIPs, ip)
 	db.forgetTempLocked(ip)
 	db.mu.Unlock()
@@ -528,6 +566,8 @@ func (db *ThreatDB) addWhitelistEntry(ip string, expiresAt time.Time) {
 // RemoveWhitelist removes an operator-managed whitelist entry. Config-managed
 // entries are replaced only by SetConfigWhitelist.
 func (db *ThreatDB) RemoveWhitelist(ip string) {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
 	db.mu.Lock()
 	delete(db.whitelist, ip)
 	delete(db.whitelistMeta, ip)
@@ -545,6 +585,8 @@ func (db *ThreatDB) RemoveWhitelist(ip string) {
 // PruneExpiredWhitelist removes expired temporary whitelist entries.
 // Called periodically from the daemon heartbeat.
 func (db *ThreatDB) PruneExpiredWhitelist() int {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
 	now := time.Now()
 	pruned := 0
 	db.mu.Lock()
