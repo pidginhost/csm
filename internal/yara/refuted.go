@@ -158,6 +158,12 @@ var (
 	workersFormTag = regexp.MustCompile(`(?i)<form` + workersFormAttr + `*?\s+(?:action\s*=\s*(?:"\s*` + workersFormURL + `\s*"|'\s*` + workersFormURL + `\s*'|` + workersFormURL + `)|method\s*=\s*["']?post["']?)` + workersFormAttr + `*\s*/?>`)
 	workersFormEnd = regexp.MustCompile(`(?i)</form`)
 	workersField   = regexp.MustCompile(`(?i)(?:^|[^\[\w-])type\s*=\s*["']?password\b|<(?:input|textarea)\b[^>]{0,500}\s(?:name|id|autocomplete)\s*=\s*["']?(?:(?:current-)?password|passwd|pwd|pass)\b`)
+	// The login field and the redirect of the rules.
+	workersLogin    = regexp.MustCompile("(?i)" + `(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:(?:current-)?password|passwd|pwd|pass)\b`)
+	workersRedirect = regexp.MustCompile("(?i)" + `\blocation(?:\.href)?(?:\.(?:replace|assign)\s*\(|\s*=)\s*["'` + "`" + `](?:https?:)?//[^"'` + "`" + `<>\s]{1,200}\.workers\.dev[^"'` + "`" + `<>\s]{0,200}(?:["'` + "`" + `]\s*(?:\+|\.\s*concat)|\$\{)[^;\n]{0,120}(?:mail|pass|pwd|user|login|\.value|\bval\s*\()`)
+	// What a script does to learn what the visitor typed. Where the text goes
+	// from there cannot be followed.
+	workersReads = regexp.MustCompile("(?i)" + `\.\s*(?:value|elements)\b|\[\s*["'` + "`" + `]value["'` + "`" + `]|\bFormData\b|\.serialize(?:Array)?\s*\(|\bval\s*\(|\bon(?:submit|input|change|paste|key(?:down|up|press))\s*=|\baddEventListener\s*\(\s*["'` + "`" + `](?:submit|input|change|paste|key)|\.\s*on\s*\(\s*["'` + "`" + `](?:submit|input|change|paste|key)|\{[^{}]{0,80}\bvalue\b[^{}]{0,80}\}\s*[=)]`)
 	// A request that carries the password, the whole form or one field value,
 	// or a form that a script points at the address.
 	workersPassword = regexp.MustCompile("(?i)" +
@@ -173,9 +179,16 @@ var (
 )
 
 // workersOwnAPI reports whether a page with a login only calls its own API on
-// workers.dev: the browser posts every login form itself, and no script near
-// the address sends a password.
+// workers.dev: the browser posts every login form itself, no script reads what
+// the visitor types, and none near the address sends a password.
 func workersOwnAPI(content []byte) bool {
+	// The rules match a page that reads any field, not only one with a login.
+	if !workersLogin.Match(content) && !workersRedirect.Match(content) {
+		return true
+	}
+	if workersLogin.Match(content) && workersReads.Match(content) {
+		return false
+	}
 	rest := content
 	for len(rest) > 0 {
 		form := workersFormTag.FindIndex(rest)

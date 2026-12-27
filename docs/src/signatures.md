@@ -589,7 +589,7 @@ A news page about gambling is not evidence. Neither is a hidden menu in which a 
 The phishing signatures need a way to collect a login, not only the words of a brand or a trade:
 
 - The carrier signature needs two of these at a password or card form: a carrier name, "tracking number" and "delivery notification". The page must also pose as the carrier in its title or heading, or say that a parcel is held. A password field beside an off-site script call needs neither. A shop login or checkout that names its carriers is not evidence, and neither is a page that only asks for an email address.
-- The Workers signature needs a password field and a request that submits data next to a `workers.dev` address, or a redirect that carries what the visitor typed. When the browser posts the login form itself, the request must carry the password or the whole form. A site that calls its own API there for a cart, a search or a newsletter is not evidence.
+- The Workers signature needs a password field and a request that submits data next to a `workers.dev` address, or a redirect that carries what the visitor typed. When a script on a page with a password field also reads fields or keys, the address can be anywhere, because CSM cannot follow where the text goes. When no script does and the browser posts the login form itself, the request must carry the password or the whole form. A site that calls its own API there for a cart or a newsletter is not evidence. A page with both a login and a script that searches such an API is reported.
 - The bank signature needs two of its words near the login form, in both engines.
 
 #### Reverse shell scripts
