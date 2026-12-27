@@ -1220,6 +1220,8 @@ Exim runs a filter file as an Exim filter, a Sieve script or a plain list of for
 
 A filter pipe to a cPanel mail program is reported when its arguments hold an escape or an expansion other than the mailbox's own address, because an expansion can run any command.
 
+An expansion anywhere else in an Exim filter, such as in a condition, a save path or the text of an automatic reply, can also run a command. CSM reports the filter when a text holds an expansion that runs a command or an access list, loads code or connects to a server.
+
 A filter can build a forwarding address from a variable or an expansion. CSM treats a forward as external when its address is only known at delivery, and says so in the finding. Exim variables that hold the mailbox's own address do not count. A Sieve redirect whose domain is written out is judged by that domain, unless the address also holds a comment. A forward to an address only known at delivery cannot be listed in `known_forwarders`; write the address into the filter instead.
 
 A forward that leaves the mailbox its own copy is what a webmail forward rule produces. Its severity depends on corroboration:

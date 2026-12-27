@@ -106,6 +106,8 @@ type eximToken struct {
 type eximScanner struct {
 	src string
 	pos int
+	// runs holds the texts whose expansion can run a command.
+	runs []filterAction
 }
 
 // Brackets end a word only inside a condition.
@@ -133,8 +135,21 @@ func (s *eximScanner) more() bool {
 	return false
 }
 
-// item reads a quoted string with its escapes decoded, or a word.
+// eximRunsCommand matches the expansions that run a command or code, talk to a
+// server, or can hide one of these from the reader.
+var eximRunsCommand = regexp.MustCompile(`\$\{(?:(?:acl|dlfunc|expand|perl|readsocket|run)\b|(?s:.*)\bacl\s*\{)`)
+
+// item reads the next text and records it when its expansion can run a command.
 func (s *eximScanner) item(stops string) eximToken {
+	t := s.read(stops)
+	if eximRunsCommand.MatchString(t.text) {
+		s.runs = append(s.runs, filterAction{verb: "run", arg: t.text})
+	}
+	return t
+}
+
+// read returns a quoted string with its escapes decoded, or a word.
+func (s *eximScanner) read(stops string) eximToken {
 	if !s.more() {
 		return eximToken{}
 	}
@@ -155,7 +170,7 @@ func (s *eximScanner) item(stops string) eximToken {
 
 func (s *eximScanner) peek(stops string) eximToken {
 	ahead := *s
-	return ahead.item(stops)
+	return ahead.read(stops)
 }
 
 // eximComparisons are the comparison words Exim accepts, in these spellings.
@@ -450,6 +465,9 @@ func parseEximFilter(content string) ([]filterRule, error) {
 			}
 			out = append(out, rule)
 		}
+	}
+	if len(s.runs) > 0 {
+		out = append(out, filterRule{actions: s.runs})
 	}
 	return out, nil
 }
@@ -1003,6 +1021,14 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						reason:   fmt.Sprintf("filter pipes mail to a command: %s", printableMailText(a.arg)),
 					})
 				}
+			case "run":
+				add(filterFinding{
+					severity: alert.Critical,
+					check:    "email_filter_pipe",
+					kind:     "pipe",
+					dest:     printableMailText(a.arg),
+					reason:   fmt.Sprintf("filter runs a command while it reads mail: %s", printableMailText(a.arg)),
+				})
 			}
 		}
 
