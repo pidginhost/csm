@@ -85,6 +85,7 @@ var baselineRules = []baselineRule{
 	{key: "_perf_wp_loopback", action: baselineKeep, reason: "request counts so far; a reset would delay the finding"},
 	{key: "_perf_error_log_sizes", action: baselineKeep, reason: "sizes that give the growth rate shown in a finding"},
 	{key: "_wpcron_scan_cursor", action: baselineKeep, reason: "position of a scan that takes several runs"},
+	{key: "_exposed_files_cursor", action: baselineKeep, reason: "position of a scan that takes several runs"},
 
 	{key: "_throttle:", action: baselineClear, reason: "the next scan runs every check, so a new change does not wait out an interval"},
 	{key: "_watched_files_reported", action: baselineClear, reason: "the baseline accepts the files as they are, so no report is outstanding"},

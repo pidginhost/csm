@@ -111,7 +111,7 @@ func TestScanVhostsDocrootAbsence(t *testing.T) {
 
 			findings := scanVhostsForExposure(ctx, []vhost{{
 				domain: "example.com", user: "alice", typ: "sub", docroot: docroot, ip: "192.0.2.10",
-			}}, nil)
+			}}, nil, exposureCursor{})
 
 			if len(findings) != 0 {
 				t.Fatalf("findings = %+v, want none", findings)
@@ -137,7 +137,7 @@ func TestScanVhostsMissingDocrootKeepsOtherFindings(t *testing.T) {
 	findings := scanVhostsForExposure(ctx, []vhost{
 		{domain: "gone.example.com", user: "alice", typ: "sub", docroot: filepath.Join(base, "alice", "gone.example.com"), ip: "192.0.2.10"},
 		{domain: "example.com", user: "alice", typ: "main", docroot: live, ip: "192.0.2.10"},
-	}, nil)
+	}, nil, exposureCursor{})
 
 	if len(findings) != 1 || findings[0].Check != "web_exposed_db_dump" {
 		t.Fatalf("findings = %+v, want the live docroot's dump only", findings)
@@ -214,7 +214,7 @@ func TestScanVhostsLiveSymlinkDocroot(t *testing.T) {
 	ctx, collector := withIncompleteCheckCollector(context.Background())
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", user: "alice", typ: "main", docroot: link, ip: "192.0.2.10",
-	}}, nil)
+	}}, nil, exposureCursor{})
 	if len(findings) != 1 || findings[0].Check != "web_exposed_db_dump" || findings[0].FilePath != filepath.Join(link, "backup.sql") {
 		t.Fatalf("findings = %+v, want the symlinked docroot's dump", findings)
 	}

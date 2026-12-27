@@ -62,7 +62,7 @@ func TestExposureDocrootProcessRelativeSymlink(t *testing.T) {
 			ctx, collector := withIncompleteCheckCollector(context.Background())
 			findings := scanVhostsForExposure(ctx, []vhost{{
 				domain: "example.com", user: "alice", typ: "main", docroot: root, ip: "192.0.2.10",
-			}}, nil)
+			}}, nil, exposureCursor{})
 			if len(findings) != 0 {
 				t.Fatalf("findings = %+v, want none", findings)
 			}

@@ -543,6 +543,95 @@ func TestSlowListingCountsForItsAccount(t *testing.T) {
 	wantFiles(t, h.scan(t, "web_exposed_db_dump", fixed, second, h.path("bob/public_html/gone.sql")), second)
 }
 
+// Whatever one scan of a slow account leaves out, a later one gets to, also
+// when the daemon restarts in between.
+func TestLaterScansReachTheRestOfASlowAccount(t *testing.T) {
+	h := newExposureHost(t)
+	for _, name := range []string{"second", "third"} {
+		h.addRoot(t, "alice", name)
+	}
+	previous := exposureAccountTime
+	exposureAccountTime = 20 * time.Millisecond
+	t.Cleanup(func() { exposureAccountTime = previous })
+	h.delay = 30 * time.Millisecond
+	want := map[string]int{}
+	for i := range 3 {
+		mustWrite(t, h.path(fmt.Sprintf("alice/public_html/%d.sql", i)), "-- dump")
+		mustWrite(t, h.path(fmt.Sprintf("alice/second/%d.sql", i)), "-- dump")
+		want[fmt.Sprintf("alice.example.com/%d.sql", i)] = 1
+		want[fmt.Sprintf("second.example.com/%d.sql", i)] = 1
+	}
+	leak := h.path("alice/third/leak.sql")
+	mustWrite(t, leak, "-- dump")
+	want["third.example.com/leak.sql"] = 3
+	h.answers["third.example.com/leak.sql"] = servedProbe
+	dir, asked := t.TempDir(), map[string]int{}
+	for scan := range 9 {
+		st, err := state.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := func(dryRun bool) []alert.Finding {
+			clear(h.probes)
+			found, _ := runParallelWithContext(t.Context(), &config.Config{}, st, []namedCheck{{h.check, h.fn}}, "deep", dryRun)
+			return found
+		}
+		if scan == 0 {
+			// The findings of a preview are not kept, so it must not count.
+			run(true)
+		}
+		found := run(false)
+		for path := range h.probes {
+			asked[path]++
+		}
+		if scan == 2 && !hasFindingPath(found, "web_exposed_db_dump", leak) {
+			t.Error("the third site was not checked by the third scan")
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !maps.Equal(asked, want) {
+		t.Errorf("asked %v, want %v", asked, want)
+	}
+}
+
+// A damaged or outdated position must not leave anything out.
+func TestExposureCursorThatDoesNotFit(t *testing.T) {
+	h := newExposureHost(t)
+	docroot := h.path("alice/public_html")
+	mustWrite(t, filepath.Join(docroot, "a.sql"), "-- dump")
+	for _, raw := range []string{"null", "[]", "{", fmt.Sprintf(`{"alice": 7, %q: -1, "gone": 2}`, docroot), fmt.Sprintf(`{%q: 1}`, docroot)} {
+		clear(h.probes)
+		h.st.SetRaw(exposureCursorKey, raw)
+		h.scan(t, "web_exposed_db_dump")
+		if h.probes["alice.example.com/a.sql"] != 1 {
+			t.Errorf("%s: asked %v", raw, h.probes)
+		}
+		if left, ok := h.st.GetRaw(exposureCursorKey); ok && left != `{"alice":7}` {
+			t.Errorf("%s: position %s is left", raw, left)
+		}
+	}
+}
+
+// The runner drops what an interrupted scan found, so the next one has to
+// start where this one did.
+func TestInterruptedExposureScanKeepsItsStart(t *testing.T) {
+	h := newExposureHost(t)
+	docroot := h.path("alice/public_html")
+	mustWrite(t, filepath.Join(docroot, "a.sql"), "-- dump")
+	mustWrite(t, filepath.Join(docroot, "b.sql"), "-- dump")
+	want := fmt.Sprintf(`{%q:1}`, docroot)
+	h.st.SetRaw(exposureCursorKey, want)
+	h.delay = 300 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	CheckExposedFiles(ctx, &config.Config{}, h.st)
+	if got, _ := h.st.GetRaw(exposureCursorKey); got != want {
+		t.Errorf("position %s, want %s", got, want)
+	}
+}
+
 func TestFixedExposureOfEveryKindClears(t *testing.T) {
 	h := newExposureHost(t)
 	file := h.path("alice/public_html/gone")

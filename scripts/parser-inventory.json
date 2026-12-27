@@ -821,6 +821,7 @@
       "internal/checks.loadAllBlockedIPs": "CSM's own firewall state.json and blocked_ips.json",
       "internal/checks.loadDirCache": "dircache.json in CSM's state directory",
       "internal/checks.loadErrorLogSizes": "CSM's own state store record of log sizes",
+      "internal/checks.loadExposureCursor": "CSM's own state store scan cursor",
       "internal/checks.loadFTPFailTracker": "FTP failure tracker JSON in CSM's state store",
       "internal/checks.loadHardeningDrift": "CSM's own state store record of hardening history",
       "internal/checks.loadJVMCVEs": "JVM advisory table embedded in CSM",

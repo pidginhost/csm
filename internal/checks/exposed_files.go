@@ -5,10 +5,12 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -77,7 +79,56 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 			}
 		}
 	}
-	return scanVhostsForExposure(ctx, dedupVhostsByDocroot(vhosts), cfg, earlier...)
+	next := loadExposureCursor(st)
+	findings := scanVhostsForExposure(ctx, dedupVhostsByDocroot(vhosts), cfg, next, earlier...)
+	// The findings of an interrupted scan or a preview are not stored, so the
+	// next scan has to look at the same files again.
+	if st != nil && ctx.Err() == nil && !previewScan(ctx, st) {
+		storeExposureCursor(st, next)
+	}
+	return findings
+}
+
+const exposureCursorKey = "_exposed_files_cursor"
+
+// exposureCursor says where the next scan starts with what this one had no
+// time for: by account the index of the document root, and by document root
+// the index of the file.
+type exposureCursor map[string]int
+
+func (c exposureCursor) start(key string, count int) int {
+	if at := c[key]; at >= 0 && at < count {
+		return at
+	}
+	return 0
+}
+
+func loadExposureCursor(st *state.Store) exposureCursor {
+	next := exposureCursor{}
+	if st == nil {
+		return next
+	}
+	if raw, ok := st.GetRaw(exposureCursorKey); ok {
+		if err := json.Unmarshal([]byte(raw), &next); err != nil || next == nil {
+			return exposureCursor{}
+		}
+	}
+	return next
+}
+
+func storeExposureCursor(st *state.Store, next exposureCursor) {
+	var err error
+	if len(next) == 0 {
+		err = st.DeleteRawAndSave(exposureCursorKey)
+	} else {
+		var raw []byte
+		if raw, err = json.Marshal(next); err == nil {
+			err = st.SetRawAndSave(exposureCursorKey, string(raw))
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "exposed_files: cursor write: %v\n", err)
+	}
 }
 
 func vhostMapFailureIsIncomplete(readErr error) bool {
@@ -137,25 +188,56 @@ var exposureAccountTime = 2 * time.Minute
 
 // scanVhostsForExposure walks each vhost's docroot, classifies candidate files,
 // confirms the server serves them, and emits a finding per confirmed exposure.
+// It starts where next says and leaves there where the next scan has to start.
 // earlier names the files that already have a finding.
-func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config, earlier ...string) []alert.Finding {
+func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config, next exposureCursor, earlier ...string) []alert.Finding {
 	depth := exposureScanDepth(cfg)
-	spent := make(map[string]time.Duration)
-	var findings []alert.Finding
+	var users []string
+	sites := make(map[string][]vhost)
+	known := make(map[string]bool)
 	for _, vh := range vhosts {
-		if ctx.Err() != nil {
-			return findings
+		if sites[vh.user] == nil {
+			users = append(users, vh.user)
 		}
-		findings = append(findings, scanVhostForExposure(withUnreadPaths(ctx, vh.docroot), vh, depth, spent, earlier)...)
+		sites[vh.user] = append(sites[vh.user], vh)
+		known[vh.user], known[vh.docroot] = true, true
+	}
+	maps.DeleteFunc(next, func(key string, _ int) bool { return !known[key] })
+	var findings []alert.Finding
+	for _, user := range users {
+		findings = append(findings, scanAccountForExposure(ctx, sites[user], depth, next, earlier)...)
 	}
 	return findings
 }
 
-func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent map[string]time.Duration, earlier []string) []alert.Finding {
-	if spent[vh.user] >= exposureAccountTime {
-		markCheckIncomplete(ctx, "exposed_files")
-		return nil
+// scanAccountForExposure scans the sites of one account for as long as an
+// account may take. When it cannot get to all of them, the next scan starts
+// with the first one left out, so one slow site never hides the others.
+func scanAccountForExposure(ctx context.Context, vhosts []vhost, depth int, next exposureCursor, earlier []string) []alert.Finding {
+	var findings []alert.Finding
+	var spent time.Duration
+	user, leftOut := vhosts[0].user, false
+	first := next.start(user, len(vhosts))
+	for i := range vhosts {
+		if ctx.Err() != nil {
+			return findings
+		}
+		at := (first + i) % len(vhosts)
+		vh := vhosts[at]
+		siteCtx := withUnreadPaths(ctx, vh.docroot)
+		if spent < exposureAccountTime {
+			findings = append(findings, scanVhostForExposure(siteCtx, vh, depth, &spent, next, earlier)...)
+			continue
+		}
+		markCheckIncomplete(siteCtx, "exposed_files")
+		if !leftOut {
+			next[user], leftOut = at, true
+		}
 	}
+	return findings
+}
+
+func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.Duration, next exposureCursor, earlier []string) []alert.Finding {
 	host := probeHost(vh)
 	if host == "" {
 		// A loopback fallback is not a meaningful reachability check:
@@ -173,12 +255,16 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent map[st
 	// The listing counts for the sites that follow. A site that takes long to
 	// list would otherwise never get to its first file.
 	listed := time.Since(walkStart)
-	defer func() { spent[vh.user] += listed }()
+	defer func() { *spent += listed }()
 	var findings []alert.Finding
-	for _, path := range paths {
+	first, leftOut := next.start(vh.docroot, len(paths)), false
+	delete(next, vh.docroot)
+	for i := range paths {
 		if ctx.Err() != nil {
 			return findings
 		}
+		at := (first + i) % len(paths)
+		path := paths[at]
 		class := classifyExposedPath(path)
 		if class == classNone && !isZipName(path) {
 			continue
@@ -187,13 +273,16 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent map[st
 		if rel == "" {
 			continue
 		}
-		if spent[vh.user] >= exposureAccountTime {
+		if *spent >= exposureAccountTime {
 			markUnreadPath(ctx, "exposed_files", path)
+			if !leftOut {
+				next[vh.docroot], leftOut = at, true
+			}
 			continue
 		}
 		start := time.Now()
 		finding, exposed, answered := probeExposure(ctx, vh, host, path, rel, demoteSampleSQL(class, rel))
-		spent[vh.user] += time.Since(start)
+		*spent += time.Since(start)
 		if exposed {
 			findings = append(findings, finding)
 		} else if !answered {

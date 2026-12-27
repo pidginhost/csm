@@ -278,6 +278,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - `csm doctor` and the status API now name the files, folders and sites that the phishing and exposed-file checks could not finish.
+- The exposed-file check now covers a very large or slow account over several scans.
 - Findings about exposed version-control folders now clear after the folder is removed or blocked.
 
 ## [4.24.0] - 2026-12-26
