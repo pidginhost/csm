@@ -127,6 +127,20 @@ func TestYARAResponseLeavesInertMatches(t *testing.T) {
  function_exists('shell_exec'); function_exists('exec'); function_exists('system'); function_exists('popen');
  echo ini_get('disable_functions');`,
 		"loader.php": "<?php // eval(base64_decode(\n echo 1;",
+		"patterns.php": `<?php return array(
+ 'c99' => 'c99shell', 'command' => 'system($_GET["c"]);', 'packed' => 'eval(base64_decode($_POST["x"]));',
+ 'upload' => "passthru(\$_REQUEST['cmd']);");`,
+		"security-plugin.php": `<?php
+/* Plugin Name: Example Scanner */
+class Example_Scanner {
+	private $signatures = array('system($_GET["c"]);', 'eval(base64_decode($_POST["x"]));', "passthru(\$_REQUEST['cmd']);");
+	public function filter($callback, $text) {
+		return $callback($text);
+	}
+	public function scan($file) {
+		return str_replace($this->signatures, '', $this->filter('trim', file_get_contents($file)), $found) && $found;
+	}
+}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := append([]byte(body+"\n"), makeHighEntropyContent(t, 4096)...)
