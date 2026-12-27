@@ -799,7 +799,7 @@ Removing one allow source preserves any other active source for that address. Th
 
 Every 10 minutes, CSM removes expired temporary allows and timed range blocks from the firewall. Other firewall changes in between do not affect this.
 
-While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudflare ranges in place. At startup, CSM accepts the last downloaded ranges until the first refresh completes.
+While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudflare ranges in place. At startup, CSM accepts the last downloaded ranges until the first refresh completes. After you turn it off and restart the daemon, a block of a Cloudflare address also stops its web traffic, and CSM no longer reports ports 80 and 443 as still accepted.
 
 When a hostname in `dyndns_hosts` or `infra_ips` moves to a new address, CSM removes the allow for the old one. An address that another listed hostname still uses stays allowed.
 

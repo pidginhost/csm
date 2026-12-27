@@ -40,20 +40,26 @@ func TestEngineCloudflareIPsReadsSaved(t *testing.T) {
 	}
 }
 
-func TestEngineCloudflareCoversReadsSavedRanges(t *testing.T) {
+// Only installed ranges leave a blocked address its web ports. The saved list
+// outlives cloudflare.enabled, so it alone covers nothing.
+func TestEngineCloudflareCoversReadsInstalledRanges(t *testing.T) {
 	dir := t.TempDir()
 	if err := SaveCFState(dir, []string{"198.51.100.0/24"}, []string{"2001:db8:100::/48"}, time.Now()); err != nil {
 		t.Fatalf("SaveCFState: %v", err)
 	}
 	e := &Engine{statePath: dir}
+	if e.CloudflareCovers("198.51.100.7") || e.CloudflareCovers("2001:db8:100::7") {
+		t.Error("CloudflareCovers returned true for ranges the firewall does not hold")
+	}
+	e.SetCloudflareRanges(LoadCFState(dir))
 	if !e.CloudflareCovers("198.51.100.7") {
-		t.Error("CloudflareCovers returned false for saved IPv4 range")
+		t.Error("CloudflareCovers returned false for installed IPv4 range")
 	}
 	if !e.CloudflareCovers("2001:db8:100::7") {
-		t.Error("CloudflareCovers returned false for saved IPv6 range")
+		t.Error("CloudflareCovers returned false for installed IPv6 range")
 	}
 	if e.CloudflareCovers("203.0.113.7") {
-		t.Error("CloudflareCovers returned true outside saved ranges")
+		t.Error("CloudflareCovers returned true outside installed ranges")
 	}
 }
 

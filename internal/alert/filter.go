@@ -154,9 +154,10 @@ func (h *handledSet) answers(policy IPResponsePolicy, web func(Finding) bool, cf
 	// 192.0.2.1 answer a finding about the unrelated 192.0.2.10. A finding
 	// with no parseable IP is never handled (fail open to alerting).
 	// The Cloudflare accept on TCP 80/443 precedes the blocked drop, so a
-	// block of a covered address leaves its web traffic flowing.
+	// block of a covered address leaves its web traffic flowing. The saved
+	// ranges outlive cloudflare.enabled, which decides whether it exists.
 	if ipBlocked(ip, h.blocked, h.subnets) && ipResponseAnswers(policy, cfg, f, true) &&
-		(web == nil || !web(f) || !h.cloudflareCovers(ip)) {
+		(web == nil || !web(f) || !cfg.Cloudflare.Enabled || !h.cloudflareCovers(ip)) {
 		return true
 	}
 	// A challenge counts only for findings a challenge answers. Critical
