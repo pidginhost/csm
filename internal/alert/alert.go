@@ -169,6 +169,10 @@ type Finding struct {
 	SourceIP  string   `json:"source_ip,omitempty"`  // IP after "for " in X-PHP-Script
 	CPUser    string   `json:"cp_user,omitempty"`    // cPanel user from spool -H line 2
 
+	// RelayFromNetwork keeps SMTP findings advisory, including after a
+	// restart. CPUser names Exim itself for these messages.
+	RelayFromNetwork bool `json:"relay_from_network,omitempty"`
+
 	// RelayTotal is the trigger count for the PHP-relay path that fired
 	// (qualifying/volume/fanout/account-window count). RelayBreakdown lists
 	// the scripts that contributed, with per-script hit counts and a sample

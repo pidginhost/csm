@@ -50,8 +50,18 @@ type scriptKey = string
 // the script from a header any local user can write, so an account naming
 // another account's script fills only its own window.
 type scriptOwner struct {
-	script scriptKey
-	user   string
+	script  scriptKey
+	user    string
+	network bool
+}
+
+// Envelope logins are a single field. Keep SMTP separate even when
+// Exim also submits local mail under its own login.
+func (o scriptOwner) fanoutUser() string {
+	if o.network {
+		return "smtp " + o.user
+	}
+	return o.user
 }
 
 // scriptEvent is one accepted outbound mail from a PHP script. The booleans
@@ -330,6 +340,15 @@ func (s *scriptState) isActive(msgID string) bool {
 	return ok
 }
 
+// A finding can trigger a freeze after the sweep collected its work.
+// A refusal leaves the message active but changes its retry deadline.
+func (s *scriptState) sameAttempt(m activeMsg) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.activeMsgs[m.id]
+	return ok && current.tried.Equal(m.tried)
+}
+
 // markTried records a failed freeze.
 func (s *scriptState) markTried(msgID string, now time.Time) {
 	s.mu.Lock()
@@ -338,14 +357,6 @@ func (s *scriptState) markTried(msgID string, now time.Time) {
 		m.tried = now
 		s.activeMsgs[msgID] = m
 	}
-}
-
-// clearCapped starts a new record of evictions. Called before the spool is
-// read back, so an eviction during the read is kept.
-func (s *scriptState) clearCapped() {
-	s.mu.Lock()
-	s.activeMsgsCapped = false
-	s.mu.Unlock()
 }
 
 // pruneActiveMsgsOlderThan drops activeMsgs entries older than cutoff.
@@ -394,7 +405,10 @@ type perScriptWindow struct {
 func newPerScriptWindow() *perScriptWindow { return &perScriptWindow{} }
 
 func (w *perScriptWindow) getOrCreate(k scriptKey, user string) *scriptState {
-	owner := scriptOwner{k, user}
+	return w.window(scriptOwner{script: k, user: user})
+}
+
+func (w *perScriptWindow) window(owner scriptOwner) *scriptState {
 	if v, ok := w.states.Load(owner); ok {
 		return v.(*scriptState)
 	}
@@ -405,7 +419,11 @@ func (w *perScriptWindow) getOrCreate(k scriptKey, user string) *scriptState {
 
 // load returns nil for a script with no window.
 func (w *perScriptWindow) load(k scriptKey, user string) *scriptState {
-	v, ok := w.states.Load(scriptOwner{k, user})
+	return w.lookup(scriptOwner{script: k, user: user})
+}
+
+func (w *perScriptWindow) lookup(owner scriptOwner) *scriptState {
+	v, ok := w.states.Load(owner)
 	if !ok {
 		return nil
 	}
@@ -1184,12 +1202,17 @@ func (e *evaluator) relayLimit(cfg *config.Config, s *scriptState, path, sourceI
 // returns the set of findings that fire at this moment. Cooldowns prevent
 // duplicate emissions per (script, path).
 func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time.Time) []alert.Finding {
+	return e.evaluateOwner(scriptOwner{script: k, user: cpuser}, sourceIP, now)
+}
+
+func (e *evaluator) evaluateOwner(owner scriptOwner, sourceIP string, now time.Time) []alert.Finding {
 	cfg := e.config()
 	if !cfg.EmailProtection.PHPRelay.Enabled {
 		return nil
 	}
 	var findings []alert.Finding
-	s := e.scripts.getOrCreate(k, cpuser)
+	k, cpuser := owner.script, owner.user
+	s := e.scripts.window(owner)
 
 	if qualifying, win, over := e.relayLimit(cfg, s, "header", sourceIP, "", now); over && e.claimPath(s, "header", now) {
 		f := e.makeFinding(k, "header", sourceIP, cpuser, s, fmtHeaderMessage(qualifying, win), now)
@@ -1208,8 +1231,11 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 
 	// Mail sent to this host over SMTP is only in its submitter's own window.
 	user := ""
+	if owner.network {
+		user = owner.fanoutUser()
+	}
 	distinct, win, over := e.relayLimit(cfg, s, "fanout", sourceIP, user, now)
-	if !over {
+	if !over && !owner.network {
 		user = cpuser
 		distinct, win, over = e.relayLimit(cfg, s, "fanout", sourceIP, user, now)
 	}
@@ -1221,6 +1247,12 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 		findings = append(findings, f)
 	}
 
+	if owner.network {
+		for i := range findings {
+			findings[i].RelayFromNetwork = true
+			findings[i].TenantID = ""
+		}
+	}
 	return findings
 }
 
@@ -1351,7 +1383,7 @@ func (e *evaluator) finishFinding(f alert.Finding, queued bool) {
 	case "form_relay_script":
 		e.form.releaseScript(f.ScriptKey, f.Timestamp)
 	default:
-		if s := e.scripts.load(f.ScriptKey, f.CPUser); s != nil {
+		if s := e.scripts.lookup(scriptOwner{f.ScriptKey, f.CPUser, f.RelayFromNetwork}); s != nil {
 			s.release(f.Path, f.Timestamp)
 		}
 	}
@@ -1449,7 +1481,11 @@ func (e *evaluator) fanoutRelayBreakdown(user, sourceIP string, since time.Time)
 	}
 	if e.scripts != nil {
 		e.scripts.states.Range(func(k, v any) bool {
-			script := k.(scriptOwner).script
+			owner := k.(scriptOwner)
+			if user == "" && owner.network || user != "" && owner.fanoutUser() != user {
+				return true
+			}
+			script := owner.script
 			total, wanted := counted[script]
 			if !wanted {
 				return true

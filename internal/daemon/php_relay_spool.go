@@ -283,7 +283,11 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		return // queue-runner re-write dedup
 	}
 
-	auth, domainErr := p.domains.Domains(h.EnvelopeUser)
+	var auth map[string]struct{}
+	var domainErr error
+	if !h.FromNetwork {
+		auth, domainErr = p.domains.Domains(h.EnvelopeUser)
+	}
 	sig := computeSignals(h, auth, p.policies)
 	if sig.ScriptKey == "" {
 		return
@@ -301,7 +305,8 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		})
 	}
 
-	state := p.eng.scripts.getOrCreate(sig.ScriptKey, h.EnvelopeUser)
+	owner := scriptOwner{sig.ScriptKey, h.EnvelopeUser, h.FromNetwork}
+	state := p.eng.scripts.window(owner)
 	// Path 2 includes cron-driven mail without an HTTP source IP, so every
 	// script event carries its recipient parse outcome into the script window.
 	state.appendMessage(scriptEvent{
@@ -325,7 +330,7 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 			// notifications suppress this message's fanout window.
 			fanoutRecipients = nil
 		}
-		windows := []string{h.EnvelopeUser}
+		windows := []string{owner.fanoutUser()}
 		if !h.FromNetwork {
 			// The shared window can get any account's mail frozen.
 			windows = append(windows, "")
@@ -339,7 +344,7 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	if p.rebuilding.Load() {
 		return
 	}
-	findings := p.eng.evaluatePaths(sig.ScriptKey, sig.SourceIP, h.EnvelopeUser, now)
+	findings := p.eng.evaluateOwner(owner, sig.SourceIP, now)
 	relayCfg := p.eng.config().EmailProtection.PHPRelay
 	if formEligible && relayCfg.Enabled && relayCfg.IPRecipientSpread > 0 {
 		window := time.Duration(relayCfg.IPRecipientWindowHours) * time.Hour
@@ -511,7 +516,7 @@ func runStartupSpoolWalker(spoolRoot string, p *spoolPipeline) {
 		// means the per-script Path 4 finding doesn't carry an IP -- the
 		// window itself still triggers correctly via direct OnFile calls
 		// during normal operation.
-		for _, f := range p.eng.evaluatePaths(k.script, "", k.user, now) {
+		for _, f := range p.eng.evaluateOwner(k, "", now) {
 			p.alerter(f)
 		}
 	}

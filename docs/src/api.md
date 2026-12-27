@@ -2216,7 +2216,7 @@ Undo skips findings changed by a later dismissal, a successful re-check or a bas
 
 ## Finding fields
 
-Findings in `/api/v1/history` and `/api/v1/events` carry these optional correlation fields when CSM can attribute them. The JSONL audit log carries all of them except `relay_total` and `relay_breakdown`. `/api/v1/findings` does not send them:
+Findings in `/api/v1/history` and `/api/v1/events` carry these optional correlation fields when CSM can attribute them. The JSONL audit log omits the three `relay_` fields below. `/api/v1/findings` does not send these correlation fields.
 
 | Field | Meaning |
 |---|---|
@@ -2225,6 +2225,7 @@ Findings in `/api/v1/history` and `/api/v1/events` carry these optional correlat
 | `mailbox` | Mailbox attribution (e.g. mail brute-force target, PHP-relay envelope-from) |
 | `cidrs` | Offending subnets the finding names (e.g. a distributed crawl's collapsed subnets, or a mail or SMTP password spray's /24; sprays leave `source_ip` empty) |
 | `relay_total` | PHP-relay trigger count for the path that fired |
+| `relay_from_network` | True for PHP relay mail submitted over local SMTP. Exim cannot identify the hosting account, so CSM reports the mail without freezing it. |
 | `relay_breakdown` | PHP-relay script samples that contributed to the alert, with script key, hit count, last seen time, and a bounded sample subject when available |
 
 Fields are omitted when the daemon could not attribute them. Orchestrators should treat absence as "unknown," not "global."
