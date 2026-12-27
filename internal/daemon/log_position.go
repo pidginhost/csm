@@ -234,7 +234,7 @@ func (pf *logPositionFile) read(source string) (logPosition, error) {
 		return p, err
 	}
 	if p.Source != source || p.At.IsZero() ||
-		(p.Cursor == "" && !p.filePosition.valid()) ||
+		(p.Cursor == "" && !p.valid()) ||
 		(p.Cursor != "" && (p.Offset != 0 || p.Ino != 0 || p.Previous != nil)) ||
 		(p.Previous != nil && (!p.Previous.valid() || p.Previous.Until.IsZero())) {
 		return p, errors.New("does not describe this log")

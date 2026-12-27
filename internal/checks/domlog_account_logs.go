@@ -364,7 +364,7 @@ func (s *domlogStats) add(kind, ip string, cfg *config.Config, from []spreadPart
 			} else {
 				for agent := range l.stats.uaCat[ip] {
 					if agent != uaKindBrowser && agent != uaKindClaimedBotPending {
-						from[i].n -= copies[copyAgent+copyUse(agent)]
+						from[i].n -= copies[copyAgent+copyUse(agent)] // #nosec G602 -- i ranges over from
 					}
 				}
 			}
@@ -387,7 +387,7 @@ func (s *domlogStats) add(kind, ip string, cfg *config.Config, from []spreadPart
 					s.countWPRequest(kind, post)
 				}
 			}
-			from[i].n += counts[ip] - before
+			from[i].n += counts[ip] - before // #nosec G602 -- i ranges over from
 		}
 	}
 	return slices.DeleteFunc(from, func(l spreadPart) bool { return l.n == 0 })

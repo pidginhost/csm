@@ -340,7 +340,7 @@ func TestStoreResetClockUsesGlobalConfigPaths(t *testing.T) {
 		t.Fatalf("preview with explicit config: %v: %s", err, out)
 	}
 	past := aheadState(t, time.Now().Add(-48*time.Hour), time.Hour)
-	if err := os.WriteFile(filepath.Join(root, "conf.d", "state.yaml"), []byte("state_path: "+past+"\n"), 0o600); err != nil {
+	if err = os.WriteFile(filepath.Join(root, "conf.d", "state.yaml"), []byte("state_path: "+past+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd = exec.Command(os.Args[0], "-test.run=^TestStoreResetClockUsesGlobalConfigPaths$")
