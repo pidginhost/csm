@@ -494,6 +494,9 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"fields.html":   []byte(strings.Repeat("DHL <input type=password> tracking number ", 14_000)),
 			"requests.html": []byte(strings.Repeat("<input type=password> fetch( ", 20_000) + "DHL tracking number"),
 			"forms.html":    []byte(strings.Repeat("<form action='/a'> <input type=password> ", 14_000) + strings.Repeat(" ", 3_000) + "DHL tracking number"),
+			"logins.html":   []byte(strings.Repeat("<form action='/a'>DHL tracking number <input type=password> ", 9_000)),
+			"titles.html":   []byte(strings.Repeat("<title>a|", 60_000) + "<form action='/a'>DHL tracking number <input type=password>"),
+			"parcels.html":  []byte(strings.Repeat("package ", 70_000) + "<form action='/a'>DHL tracking number <input type=password>"),
 			"ajax.html":     []byte(strings.Repeat(".ajax({ ", 75_000) + "DHL tracking number <input type=password>"),
 		}},
 		{"dropper_uploader_no_auth", map[string][]byte{

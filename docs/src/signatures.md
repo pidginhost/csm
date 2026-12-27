@@ -587,7 +587,7 @@ A news page about gambling, or a pharmacy that lists a potency drug, is not evid
 
 The phishing signatures need a way to collect a login, not only the words of a brand or a trade:
 
-- The carrier signature needs two of these at a password form or an off-site script call: a carrier name, "tracking number" and "delivery notification". A page with shipping questions is not evidence, with or without a newsletter form.
+- The carrier signature needs two of these at a password or card form: a carrier name, "tracking number" and "delivery notification". The page must also pose as the carrier in its title or heading, or say that a parcel is held. A password field beside an off-site script call needs neither. A shop login or checkout that names its carriers is not evidence, and neither is a page that only asks for an email address.
 - The Workers signature needs a password field and a request that submits data next to a `workers.dev` address, or a redirect that carries what the visitor typed. When the browser posts the login form itself, the request must carry the password or the whole form. A site that calls its own API there for a cart, a search or a newsletter is not evidence.
 - The bank signature needs two of its words near the login form, in both engines.
 
