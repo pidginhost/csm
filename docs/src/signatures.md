@@ -625,9 +625,10 @@ A news page about gambling is not evidence. Neither is a hidden menu in which a 
 
 The phishing signatures need a way to collect a login, not only the words of a brand or a trade:
 
-- The carrier signature needs two of these at a password or card form: a carrier name, "tracking number" and "delivery notification". The page must also pose as the carrier in its title or heading, or say that a parcel is held. A password field beside an off-site script call needs neither. A shop login or checkout that names its carriers is not evidence, and neither is a page that only asks for an email address.
-- The Workers signature needs a password field and a request that submits data next to a `workers.dev` address, or a redirect that carries what the visitor typed. When a script on a page with a password field also reads fields or keys, the address can be anywhere, because CSM cannot follow where the text goes. When no script does and the browser posts the login form itself, the request must carry the password or the whole form. A site that calls its own API there for a cart or a newsletter is not evidence. A page with both a login and a script that searches such an API is reported.
-- The bank signature needs two of its words near the login form, in both engines.
+- The carrier signature needs two clues near the same password or card field. The clues are a carrier name, "tracking number" and "delivery notification". A request does not count as a clue. The page must also pose as the carrier or say that a parcel is held, unless a script submits the login off site or sends the card details to a bot.
+- The Workers signature checks for a password field and a submission near a `workers.dev` address, or a redirect that carries input from an email or password field. A script that reads fields or keys, or changes the form destination, can use an address elsewhere on the page.
+- A cart or newsletter can use a Workers API alongside a login that the browser submits separately. CSM checks the login form and its submit buttons before dismissing the alert. A page with both a login and a script that searches such an API is reported.
+- The bank signature needs two banking phrases near the same password field and a way to submit it.
 
 #### Reverse shell scripts
 
@@ -641,7 +642,7 @@ The reverse shell signatures need a shell that takes its commands from the netwo
 A unit is judged by its commands, with continued lines read the way systemd reads them. Versions before 240 treat a comment line inside a continued command as part of it, so CSM checks that text too.
 
 - In `ExecStart`, a path in a temporary or shared memory directory is evidence. So is `curl`, `wget` or netcat. CSM does not guess whether the use is harmless.
-- The other `Exec` lines follow the same rule, with three exceptions:
+- Other unit commands and the executable search path follow the same rule, with three exceptions:
   - A line that only creates, removes or changes permissions of files.
   - An application's own `tmp` directory, such as `/srv/app/tmp/pids`.
   - One plain `curl` or `wget` call to `localhost`, `127.0.0.0/8` or `[::1]`, such as a health check.
@@ -650,7 +651,7 @@ A unit is judged by its commands, with continued lines read the way systemd read
 A local call is reported when CSM cannot tell that it stays on this machine and leaves no file:
 
 - It uses an option that CSM does not know as harmless, such as `curl -L` or `curl -o` with a file. `wget` must have `--spider`, `-O -` or `-O /dev/null`, because it writes a file by default.
-- It uses a variable such as `${PORT}`, runs in a shell, or shares its line with another command.
+- It uses a variable such as `${PORT}`, changes the program name with `@`, runs in a shell, or shares its line with another command.
 
 CSM reads units in site directories. It does not scan the units that packages install.
 

@@ -1278,8 +1278,7 @@ func (fm *FileMonitor) isInteresting(path string) bool {
 	}
 
 	// HTML files in an account or explicitly configured document tree.
-	if fm.underAccountOrConfiguredDocRoot(path) &&
-		(strings.HasSuffix(lower, ".html") || strings.HasSuffix(lower, ".htm")) {
+	if isHTMLPage(lower) && fm.underAccountOrConfiguredDocRoot(path) {
 		return true
 	}
 
@@ -1457,6 +1456,16 @@ func (fm *FileMonitor) isAccountHome(dir string) bool {
 	return false
 }
 
+func isHTMLPage(lower string) bool {
+	return strings.HasSuffix(lower, ".html") || strings.HasSuffix(lower, ".htm")
+}
+
+// Every temporary path passes isInteresting. Apply the same account
+// boundary as other HTML pages before using the public_html fallback.
+func (fm *FileMonitor) hostedHTMLPage(path, nameLower string) bool {
+	return isHTMLPage(nameLower) && fm.underAccountOrConfiguredDocRoot(path) && fm.underDocRoot(path)
+}
+
 // tempRootEventNeedsAnalysis decides from the descriptor the reader already
 // holds whether a write under a temp root can produce a finding. The analyzer
 // reaches the same verdict, but only after the event has taken a queue slot, a
@@ -1481,6 +1490,7 @@ func (fm *FileMonitor) tempRootEventNeedsAnalysis(path string, fd int) bool {
 		strings.HasSuffix(lower, ".haxor"), strings.HasSuffix(lower, ".cgix"),
 		strings.Contains(content, "/.config/"),
 		isPHPExtension(name) && fm.sensitivePHPDir(content) != "",
+		fm.hostedHTMLPage(content, name),
 		(contenttype.IsImageExt(filepath.Ext(lower)) || isCGIExtension(name)) && fm.underAccountOrConfiguredDocRoot(content):
 		return true
 	}
@@ -1938,9 +1948,10 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		if !inConfigDir {
 			fm.checkTmpExecutable(event, procInfo)
 		}
-		// A temporary document root can serve images, CGI and mapped PHP.
+		// A temporary document root can serve pages, images, CGI and mapped PHP.
 		// PHP source files need analysis anywhere.
-		if !isPHPSourceExtension(nameLower) && !imageInHostedTree && !hostedCGI && !mapped {
+		if !isPHPSourceExtension(nameLower) && !imageInHostedTree && !hostedCGI && !mapped &&
+			!fm.hostedHTMLPage(contentPath, nameLower) {
 			return
 		}
 	}
@@ -2076,7 +2087,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	}
 
 	// HTML phishing page detection (uses event fd for content, unix.Fstat for size)
-	if strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm") {
+	if isHTMLPage(nameLower) {
 		fm.checkHTMLPhishing(event.fd, path, procInfo)
 		return
 	}
