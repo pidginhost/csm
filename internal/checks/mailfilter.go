@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -683,6 +684,42 @@ func pipeCommandEscape(s string) (byte, int) {
 		value = value*base + digit
 	}
 	return value, i
+}
+
+// readEximQuoted decodes the quoted string at the start of s and returns it with
+// the text after its closing quote.
+func readEximQuoted(s string) (text, rest string) {
+	var b strings.Builder
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '"' {
+			return b.String(), s[i+1:]
+		}
+		if c == '\\' && i+1 < len(s) {
+			// A backslash at the end of a line joins the next one.
+			after := strings.TrimLeft(s[i+1:], " \t\r\v\f")
+			if after != "" && after[0] == '\n' {
+				i = len(s) - len(strings.TrimLeft(after[1:], " \t\r\v\f")) - 1
+				continue
+			}
+			var consumed int
+			c, consumed = pipeCommandEscape(s[i+1:])
+			i += consumed
+		}
+		b.WriteByte(c)
+	}
+	return b.String(), ""
+}
+
+// printableMailText keeps escapes a mail user wrote from adding lines to a
+// finding.
+func printableMailText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 // scoreFilterRules evaluates one mailbox's parsed filter rules and returns the

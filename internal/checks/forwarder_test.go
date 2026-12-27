@@ -25,7 +25,8 @@ func TestParseValiasLine(t *testing.T) {
 		{"  info :  admin@example.com  ", "info", "admin@example.com"},
 		{"# comment line", "", ""},
 		{"", "", ""},
-		{"nocolon", "", ""},
+		// Exim takes a line without a colon as a key.
+		{"nocolon", "nocolon", ""},
 	}
 
 	for _, tt := range tests {

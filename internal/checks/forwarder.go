@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -17,19 +18,103 @@ import (
 	"github.com/pidginhost/csm/internal/store"
 )
 
-// splitValiasLine splits a valiases line "key: destinations" into its key
-// and raw, still-quoted destination list. Returns empty strings for
-// comments, blank lines, or malformed lines.
+const eximSpace = " \t\r\n\v\f"
+
+// splitValiasLine splits the first line of a valiases entry into its key and
+// raw, still-quoted destination list. As in Exim's lsearch lookup, the key ends
+// at a colon or white space unless it is quoted, and the colon is optional.
+// Returns empty strings for comments and blank lines.
 func splitValiasLine(line string) (key, rawDest string) {
-	line = strings.Trim(line, " \t\r\n\v\f")
-	if line == "" || strings.HasPrefix(line, "#") {
+	line = strings.Trim(line, eximSpace)
+	if line == "" || line[0] == '#' {
 		return "", ""
 	}
-	idx := strings.IndexByte(line, ':')
-	if idx < 0 {
-		return "", ""
+	if line[0] == '"' {
+		key, line = readEximQuoted(line)
+		key = printableMailText(key)
+	} else {
+		end := strings.IndexAny(line, ":"+eximSpace)
+		if end < 0 {
+			return line, ""
+		}
+		key, line = line[:end], line[end:]
 	}
-	return strings.TrimSpace(line[:idx]), strings.Trim(line[idx+1:], " \t\r\n\v\f")
+	line = strings.TrimPrefix(strings.TrimLeft(line, eximSpace), ":")
+	return key, strings.TrimLeft(line, eximSpace)
+}
+
+// ReadValiases calls visit with the key and raw, still-quoted destination list
+// of every valiases entry, joining lines the way Exim's lsearch lookup does: a
+// line that starts with white space continues the entry above it.
+func ReadValiases(r io.Reader, visit func(key, rawDest string) error) error {
+	// Exim reads a line in pieces of this size and sees each only up to a NUL.
+	// A piece that lost its line end that way is joined to the next one.
+	const eximPiece = 4095
+
+	reader := bufio.NewReader(r)
+	var key string
+	var dest strings.Builder
+	flush := func() error {
+		rawDest := strings.Trim(dest.String(), eximSpace)
+		dest.Reset()
+		if key == "" || rawDest == "" {
+			return nil
+		}
+		return visit(key, rawDest)
+	}
+	lineStart, comment := true, false
+	var err error
+	for err == nil {
+		// Callers already bound the file. A smaller line limit would drop
+		// every alias following a long line.
+		var line string
+		line, err = reader.ReadString('\n')
+		for line != "" {
+			piece := line
+			if strings.IndexByte(line, 0) >= 0 {
+				piece = line[:min(len(line), eximPiece)]
+			}
+			line = line[len(piece):]
+			text, _, cut := strings.Cut(piece, "\x00")
+			ended := !cut && strings.HasSuffix(text, "\n")
+			if ended {
+				text = strings.TrimRight(text, eximSpace)
+			}
+			switch {
+			case !lineStart:
+				if !comment {
+					dest.WriteString(text)
+				}
+			case text == "" || text[0] == '#':
+				// Keep the key: Exim documents these lines as ignored inside
+				// an entry, so a line continuing it is still reported.
+				comment = true
+				if visitErr := flush(); visitErr != nil {
+					return visitErr
+				}
+			case strings.IndexByte(eximSpace, text[0]) >= 0:
+				comment = false
+				dest.WriteByte(' ')
+				dest.WriteString(strings.TrimLeft(text, eximSpace))
+			default:
+				comment = false
+				if visitErr := flush(); visitErr != nil {
+					return visitErr
+				}
+				var rest string
+				key, rest = splitValiasLine(text)
+				dest.WriteString(rest)
+			}
+			lineStart = ended
+		}
+	}
+	if visitErr := flush(); visitErr != nil {
+		return visitErr
+	}
+	if err == io.EOF {
+		err = nil
+	}
+	return err
 }
 
 // ValiasEntry is one destination of one valiases alias.
@@ -48,17 +133,7 @@ func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 	const entryOverhead = 128
 	budget := accountFileMaxBytes
 	var entries []ValiasEntry
-	// Callers already bound the file. A smaller line limit would drop
-	// every alias following a long line.
-	reader := bufio.NewReader(r)
-	var err error
-	for err == nil {
-		var line string
-		line, err = reader.ReadString('\n')
-		key, rawDest := splitValiasLine(line)
-		if key == "" || rawDest == "" {
-			continue
-		}
+	err := ReadValiases(r, func(key, rawDest string) error {
 		localPart, domain := key, fileDomain
 		if at := strings.LastIndexByte(key, '@'); at > 0 && at < len(key)-1 {
 			localPart, domain = key[:at], key[at+1:]
@@ -68,13 +143,14 @@ func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 				continue
 			}
 			if budget -= entryOverhead + len(localPart) + len(domain) + len(d); budget < 0 {
-				return nil, errAccountFileTooLarge
+				return errAccountFileTooLarge
 			}
 			entries = append(entries, ValiasEntry{LocalPart: localPart, Domain: domain, Dest: d})
 		}
-	}
-	if err == io.EOF {
-		err = nil
+		return nil
+	})
+	if errors.Is(err, errAccountFileTooLarge) {
+		return nil, err
 	}
 	return entries, err
 }
@@ -127,26 +203,31 @@ func splitValiasDests(dest string) iter.Seq[string] {
 	}
 }
 
+// walkValiasCommas visits each comma that ends an address, and the end of dest.
+// Exim skips escaped characters, double-quoted text and comments, in which
+// quotes mean nothing. It gives single quotes no meaning.
 func walkValiasCommas(dest string, visit func(int) bool) bool {
-	var quote byte
+	quoted, depth := false, 0
 	for i := 0; i < len(dest); i++ {
-		c := dest[i]
-		switch {
-		case quote != 0:
-			if quote == '"' && c == '\\' {
-				i++
-			} else if c == quote {
-				quote = 0
+		switch c := dest[i]; {
+		case c == '\\':
+			i++
+		case c == '(' && !quoted:
+			depth++
+		case depth > 0:
+			if c == ')' {
+				depth--
 			}
-		case c == '"' || c == '\'':
-			quote = c
+		case c == '"':
+			quoted = !quoted
+		case quoted:
 		case c == ',':
 			if !visit(i) {
 				return false
 			}
 		}
 	}
-	return quote == 0 && visit(len(dest))
+	return !quoted && depth == 0 && visit(len(dest))
 }
 
 // IsPipeForwarder returns true if the destination is a pipe forwarder,
@@ -167,12 +248,49 @@ func IsExternalDest(dest string, localDomains map[string]bool) bool {
 	if strings.HasPrefix(dest, "|") {
 		return false
 	}
+	dest = strings.TrimSpace(stripAddressComments(dest))
 	atIdx := strings.LastIndexByte(dest, '@')
 	if atIdx < 0 || atIdx >= len(dest)-1 {
 		return false
 	}
 	domain := strings.ToLower(dest[atIdx+1:])
 	return !localDomains[domain]
+}
+
+// stripAddressComments drops the comments Exim ignores in an address. One that
+// is never closed runs to the end.
+func stripAddressComments(address string) string {
+	if strings.IndexByte(address, '(') < 0 {
+		return address
+	}
+	var b strings.Builder
+	quoted, depth := false, 0
+	for i := 0; i < len(address); i++ {
+		c := address[i]
+		switch {
+		case c == '\\' && i+1 < len(address):
+			i++
+			if depth == 0 {
+				b.WriteByte(c)
+				c = address[i]
+			}
+		case depth > 0:
+			if c == '(' {
+				depth++
+			} else if c == ')' {
+				depth--
+				continue
+			}
+		case c == '"':
+			quoted = !quoted
+		case c == '(' && !quoted:
+			depth++
+		}
+		if depth == 0 {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // parseVfilterExternalDests extracts external email destinations from vfilter content.

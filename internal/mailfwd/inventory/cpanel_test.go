@@ -262,3 +262,23 @@ func TestCPanelSource_SkipsUnreadableValiasFile(t *testing.T) {
 		t.Fatalf("unreadable valias file should be skipped, got %+v", fwds)
 	}
 }
+
+// Exim joins indented lines to the entry above and does not need a colon.
+func TestCPanelSourceFollowsEximLineRules(t *testing.T) {
+	fs := fakeFS{files: map[string]string{
+		"/etc/valiases/example.com": "bob@example.com: bob@example.com,\n ext@gmail.com\ncarol@example.com ext@yahoo.com\n",
+		"/etc/localdomains":         "example.com\n",
+	}}
+	src := NewCPanelSource()
+	src.fs = fs
+	got, err := src.Forwarders()
+	if err != nil || len(got) != 2 {
+		t.Fatalf("forwarders = %+v, err = %v", got, err)
+	}
+	if got[0].Source != "bob@example.com" || len(got[0].Destinations) != 2 || !got[0].KeepLocal || !got[0].HasFreeProvider() {
+		t.Errorf("continued entry = %+v", got[0])
+	}
+	if got[1].Source != "carol@example.com" || len(got[1].Destinations) != 1 || !got[1].ForwardOnly {
+		t.Errorf("entry without a colon = %+v", got[1])
+	}
+}

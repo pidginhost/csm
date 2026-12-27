@@ -1201,7 +1201,7 @@ CSM checks each new AutoSSL log separately. If a read fails, CSM retries that lo
 
 ### Forwarders
 
-`email_forwarder_audit` does not report pipes that run cPanel's autoresponder, BoxTrapper or Mailman list software. Scheduled and real-time scans interpret command quoting and escaped destination quotes using Exim's rules.
+`email_forwarder_audit` does not report pipes that run cPanel's autoresponder, BoxTrapper or Mailman list software. Scheduled and real-time scans interpret command quoting and escaped destination quotes using Exim's rules. As Exim does, they join an indented line to the entry above it and accept an entry without a colon. The Web UI forwarder list reads entries the same way.
 
 If the real-time watcher loses events in a burst of changes, it checks every forwarder file again. Unchanged files raise nothing.
 

@@ -418,6 +418,8 @@ func FuzzParseValiasEntries(f *testing.F) {
 		"list-admin@example.test: \"|/usr/local/cpanel/3rdparty/mailman/mail/wrapper mailowner list_example.test\"\n",
 		"*: :fail: No Such User Here\n# comment\nplain: a@example.test, \"|/tmp/run --to a,b\"\n",
 		"@: x\nbob@: y\n",
+		"bob@example.test:\n \"|/tmp/run\"\n# c\n x@example.test\n",
+		"\"b\\x6fb\" \"|/tmp/run\"\x00\n.sh\n",
 		"",
 	} {
 		f.Add(seed)

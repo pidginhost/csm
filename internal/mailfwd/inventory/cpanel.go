@@ -1,9 +1,12 @@
 package inventory
 
 import (
+	"bytes"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 // FS is the minimal filesystem surface the enumerator needs. Injected so the
@@ -67,14 +70,14 @@ func (s *CPanelSource) Forwarders() ([]Forwarder, error) {
 			continue
 		}
 		owner := owners[domain]
-		for _, line := range strings.Split(string(content), "\n") {
-			fwd, ok := parseForwarderLine(domain, line, localDomains)
-			if !ok {
-				continue
+		// Reading from memory cannot fail.
+		_ = checks.ReadValiases(bytes.NewReader(content), func(key, rawDest string) error {
+			if fwd, ok := parseForwarder(domain, key, rawDest, localDomains); ok {
+				fwd.Owner = owner
+				out = append(out, fwd)
 			}
-			fwd.Owner = owner
-			out = append(out, fwd)
-		}
+			return nil
+		})
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Source < out[j].Source })

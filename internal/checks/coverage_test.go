@@ -914,9 +914,10 @@ func TestParseValiasLineBlank(t *testing.T) {
 }
 
 func TestParseValiasLineNoColon(t *testing.T) {
-	local, dest := splitValiasLine("invalid line")
-	if local != "" || dest != "" {
-		t.Errorf("no colon should return empty, got (%q, %q)", local, dest)
+	// Exim ends the key at white space and does not need the colon.
+	local, dest := splitValiasLine("alice evil@example.net")
+	if local != "alice" || dest != "evil@example.net" {
+		t.Errorf("got (%q, %q)", local, dest)
 	}
 }
 

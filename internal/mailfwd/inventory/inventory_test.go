@@ -1,7 +1,10 @@
 package inventory
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 func TestClassifyProvider(t *testing.T) {
@@ -35,6 +38,15 @@ func TestClassifyProvider(t *testing.T) {
 			t.Errorf("classifyProvider(%q) = %q, want %q", c.addr, got, c.want)
 		}
 	}
+}
+
+// parseForwarderLine runs one line through the reader the inventory uses.
+func parseForwarderLine(domain, line string, localDomains map[string]bool) (fwd Forwarder, ok bool) {
+	_ = checks.ReadValiases(strings.NewReader(line), func(key, rawDest string) error {
+		fwd, ok = parseForwarder(domain, key, rawDest, localDomains)
+		return nil
+	})
+	return fwd, ok
 }
 
 func TestParseForwarderLine(t *testing.T) {

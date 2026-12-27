@@ -147,28 +147,14 @@ func normalizeDomain(domain string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
 }
 
-// parseForwarderLine parses one alias/valias line ("local_part: dest[, dest]")
-// for the given hosting domain. Returns ok=false for blanks, comments,
-// malformed lines, and non-address forwarders (pipes, :fail:, :blackhole:,
-// /dev/null) -- those are not mail relayed to a mailbox and carry no
-// reputation risk. A line is still returned for purely local aliases so the
-// inventory is complete; callers filter on HasExternal as needed.
-func parseForwarderLine(domain, line string, localDomains map[string]bool) (Forwarder, bool) {
+// parseForwarder reads one alias key and its raw destination list for the given
+// hosting domain. Returns ok=false for non-address forwarders (pipes, :fail:,
+// :blackhole:, /dev/null) -- those are not mail relayed to a mailbox and carry
+// no reputation risk. An entry is still returned for purely local aliases so
+// the inventory is complete; callers filter on HasExternal as needed.
+func parseForwarder(domain, localPart, rest string, localDomains map[string]bool) (Forwarder, bool) {
 	domain = normalizeDomain(domain)
 	if domain == "" {
-		return Forwarder{}, false
-	}
-	line = strings.TrimSpace(line)
-	if line == "" || strings.HasPrefix(line, "#") {
-		return Forwarder{}, false
-	}
-	colon := strings.IndexByte(line, ':')
-	if colon < 0 {
-		return Forwarder{}, false
-	}
-	localPart := strings.TrimSpace(line[:colon])
-	rest := strings.TrimSpace(line[colon+1:])
-	if localPart == "" || rest == "" {
 		return Forwarder{}, false
 	}
 
