@@ -61,6 +61,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Realtime and scheduled scans now find PHP web shells that run request input from code placed inside a text string.
 - Large PHP web shells in upload folders or under known web shell names can no longer avoid realtime quarantine with a comment.
 - Realtime scans now quarantine PHP files that hide an encoded payload behind extra spaces, comments or line breaks.
+- Realtime and scheduled scans now find PHP web shells that take a shell command from a file upload, the raw request body or a server variable.
 
 ### Changed
 

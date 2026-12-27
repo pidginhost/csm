@@ -128,29 +128,22 @@ func phpTokenBefore(structure string, end int) (int, string) {
 	return last, strings.ToLower(structure[start : last+1])
 }
 
-const phpServerOwnValue = `\$_SERVER\s*\[\s*['"]?(?:DOCUMENT_ROOT|SCRIPT_FILENAME|REMOTE_ADDR|SERVER_ADDR)['"]?\s*\]`
-
 var (
-	phpRequestInputRE = regexp.MustCompile(`\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\b`)
-	phpRequestAnyRE   = regexp.MustCompile(`\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b`)
+	phpRequestInputRE = regexp.MustCompile(`\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b`)
 	phpRequestBodyRE  = regexp.MustCompile(`(?i)['"]php://input['"]`)
 	// The web server sets these itself. A client cannot put text in them.
-	phpServerOwnValueRE = regexp.MustCompile(phpServerOwnValue)
-	phpServerWriteRE    = regexp.MustCompile(`(?:` + phpServerOwnValue + `|\$_SERVER)\s*[.+?]*=[^=>]`)
-	phpStatementEndRE   = regexp.MustCompile(`;|\)\s*\{`)
+	phpServerOwnValueRE = regexp.MustCompile(`\$_SERVER\s*\[\s*(['"]?)(?:DOCUMENT_ROOT|SCRIPT_FILENAME|REMOTE_ADDR|SERVER_ADDR)['"]?\s*\]`)
+	phpOtherSourceRE    = regexp.MustCompile(`(?i)\$(?:_|GLOBALS\b|HTTP_)|input|getenv|headers\s*\(`)
+	phpVariableNameRE   = regexp.MustCompile(`\$[\s${]`)
 )
 
 // phpSpansReadRequest reports whether any span of executable reads request
 // input.
 func phpSpansReadRequest(executable, structure string, spans []phpSpan) bool {
-	if len(spans) == 0 {
+	if len(spans) == 0 || PHPReadsOnlyServerValues(executable, structure) {
 		return false
 	}
-	reads := phpRequestReads(executable, phpRequestInputRE)
-	if _, trusted := phpServerOwnReads(executable, structure); !trusted {
-		reads = append(reads, matchOffsets(phpServerOwnValueRE, executable)...)
-		sort.Ints(reads)
-	}
+	reads := phpRequestReads(executable, structure)
 	for _, span := range spans {
 		if n := sort.SearchInts(reads, span.from); n < len(reads) && reads[n] < span.to {
 			return true
@@ -159,17 +152,55 @@ func phpSpansReadRequest(executable, structure string, spans []phpSpan) bool {
 	return false
 }
 
+// PHPReadsOnlyServerValues reports whether the script has no request source but
+// the values the web server sets itself. With another source, those values may
+// hold request text too: a script can put it there in more ways than a scanner
+// can list.
+func PHPReadsOnlyServerValues(executable, structure string) bool {
+	_, rest := phpServerOwnValues(executable, structure)
+	return !phpOtherSourceRE.MatchString(rest) && !phpVariableNameRE.MatchString(structure)
+}
+
 // MaskPHPServerValues returns structure with the values the web server sets
-// itself blanked, so a command built from them is not taken for request input.
-// A value stays when more request input follows in its statement, and all of
-// them stay when the script puts request input in one.
+// itself blanked, so a command built from them is not proof of request input.
+// A value stays when a request source follows in its statement.
 func MaskPHPServerValues(executable, structure string) string {
-	own, trusted := phpServerOwnReads(executable, structure)
-	if len(own) == 0 || !trusted {
+	own, rest := phpServerOwnValues(executable, structure)
+	if len(own) == 0 {
 		return structure
 	}
-	out := []byte(structure)
+	reads := phpRequestReads(rest, structure)
+	var alone []int
+	end := -1
 	for _, at := range own {
+		if end < at {
+			end = len(structure)
+			if n := strings.IndexByte(structure[at:], ';'); n >= 0 {
+				end = at + n
+			}
+		}
+		if n := sort.SearchInts(reads, at); n == len(reads) || reads[n] > end {
+			alone = append(alone, at)
+		}
+	}
+	return blankPHPServerNames(structure, alone)
+}
+
+// phpServerOwnValues lists the offsets of values the web server sets itself,
+// and returns executable without their variable names. Outside a string, a key
+// without quotes is a constant that can hold any other key.
+func phpServerOwnValues(executable, structure string) (own []int, rest string) {
+	for _, m := range phpServerOwnValueRE.FindAllStringSubmatchIndex(executable, -1) {
+		if m[2] < m[3] || structure[m[0]] != '$' {
+			own = append(own, m[0])
+		}
+	}
+	return own, blankPHPServerNames(executable, own)
+}
+
+func blankPHPServerNames(code string, offsets []int) string {
+	out := []byte(code)
+	for _, at := range offsets {
 		for i := at; i < at+len("$_SERVER"); i++ {
 			out[i] = ' '
 		}
@@ -177,61 +208,23 @@ func MaskPHPServerValues(executable, structure string) string {
 	return string(out)
 }
 
-// phpServerOwnReads lists the offsets of values the web server sets itself, in
-// statements that read no request input after them. trusted is false when the
-// script puts request input in such a value.
-func phpServerOwnReads(executable, structure string) (own []int, trusted bool) {
-	values := matchOffsets(phpServerOwnValueRE, executable)
-	if len(values) == 0 {
-		return nil, true
-	}
-	reads := append(phpRequestReads(executable, phpRequestAnyRE), matchOffsets(phpRequestBodyRE, executable)...)
-	sort.Ints(reads)
-	ends := matchOffsets(phpStatementEndRE, structure)
-	requestFollows := func(at int) bool {
-		n := sort.SearchInts(reads, at+1)
-		end := sort.SearchInts(ends, at)
-		return n < len(reads) && (end == len(ends) || reads[n] < ends[end])
-	}
-	for _, at := range matchOffsets(phpServerWriteRE, executable) {
-		if structure[at] == '$' && requestFollows(at) {
-			return nil, false
-		}
-	}
-	for _, at := range values {
-		if !requestFollows(at) {
-			own = append(own, at)
-		}
-	}
-	return own, true
-}
-
-func matchOffsets(re *regexp.Regexp, code string) []int {
-	var offsets []int
-	for _, m := range re.FindAllStringIndex(code, -1) {
-		offsets = append(offsets, m[0])
-	}
-	return offsets
-}
-
-// phpRequestReads lists the offsets where code without comments reads the
-// request input that input matches, without the values the web server sets
-// itself. Single-quoted strings and nowdocs only name it; double-quoted
-// strings, heredocs and backticks read it unless its dollar sign is escaped.
-func phpRequestReads(code string, input *regexp.Regexp) []int {
-	if !strings.Contains(code, "$_") {
-		return nil
-	}
-	server := make(map[int]bool)
-	for _, at := range matchOffsets(phpServerOwnValueRE, code) {
-		server[at] = true
-	}
+// phpRequestReads lists the offsets where code without comments reads request
+// input. Single-quoted strings and nowdocs only name it; double-quoted strings,
+// heredocs and backticks read it unless its dollar sign is escaped. structure
+// keeps the one string that is a source, the request body.
+func phpRequestReads(code, structure string) []int {
 	var reads []int
+	for _, m := range phpRequestBodyRE.FindAllStringIndex(structure, -1) {
+		reads = append(reads, m[0])
+	}
+	if !strings.Contains(code, "$_") {
+		return reads
+	}
 	collect := func(from, to int) {
-		for _, m := range input.FindAllStringIndex(code[from:to], -1) {
+		for _, m := range phpRequestInputRE.FindAllStringIndex(code[from:to], -1) {
 			at := from + m[0]
 			escapes := at - from - len(strings.TrimRight(code[from:at], `\`))
-			if escapes%2 == 0 && !server[at] {
+			if escapes%2 == 0 {
 				reads = append(reads, at)
 			}
 		}
@@ -251,5 +244,6 @@ func phpRequestReads(code string, input *regexp.Regexp) []int {
 		i = end
 	}
 	collect(live, len(code))
+	sort.Ints(reads)
 	return reads
 }

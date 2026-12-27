@@ -2600,11 +2600,11 @@ func (e phpExecution) confirmed() bool { return e.flow || e.packed }
 // judgePHPExecution takes the checks.PHPExecutableCode and
 // checks.PHPRequestFlowStructure of one source, not lowered.
 func judgePHPExecution(source, structure string) phpExecution {
-	calls, builtins := maskUserDispatchedPHPCalls(lowerPHP(checks.MaskPHPServerValues(source, structure)))
+	calls, builtins := maskUserDispatchedPHPCalls(lowerPHP(structure))
 	return phpExecution{
-		flow:          looksLikePHPWebshell([]byte(builtins)),
+		flow:          looksLikePHPWebshell([]byte(checks.MaskPHPServerValues(source, builtins))),
 		packed:        hasPackedLiteralPHPExecution(lowerPHP(source), builtins),
-		suspectFlow:   looksLikePHPWebshell([]byte(calls)),
+		suspectFlow:   !checks.PHPReadsOnlyServerValues(source, structure) && looksLikePHPWebshell([]byte(calls)),
 		suspectDecode: decodedPHPExecutionRE.MatchString(calls),
 	}
 }

@@ -93,7 +93,9 @@ func TestConfirmedFlowNeedsACallWithRequestInput(t *testing.T) {
 		{"<?php $sql = $_POST['q'];\nclass A { public function exec($sql) {} }", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 0},
 		{"<?php $c = $_SERVER['DOCUMENT_ROOT'] . ' ' . $_POST['c'];\nsystem(/**/$c);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
 		{"<?php $c = $_SERVER['DOCUMENT_ROOT'] . \"; $_FILES[c]\";\nsystem(/**/$c);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
-		{"<?php $_SERVER['DOCUMENT_ROOT'] = $_POST['c'];\nsystem(/**/$_SERVER['DOCUMENT_ROOT']);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
+		// Request text can reach a server value in too many ways to prove, so
+		// this alerts and leaves the file.
+		{"<?php $_SERVER['DOCUMENT_ROOT'] = $_POST['c'];\nsystem(/**/$_SERVER['DOCUMENT_ROOT']);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 0},
 		{"<?php $function & eval/**/($_POST['c']);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
 		{"<?php $a = ['x' => eval/**/($_POST['c'])];", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
 		{"<?php $a = $b ? 1:eval/**/($_POST['c']);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},

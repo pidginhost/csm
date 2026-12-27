@@ -24,6 +24,10 @@ func TestPHPShellCallReadsRequest(t *testing.T) {
 		`<?php pcntl_exec ('/bin/sh', ['-c', $_GET['c']]);`,
 		"<?php system (<<<X\ndon't {$_GET['c']}\nX\n);",
 		"<?php system (`echo ' $_GET[c]`);",
+		`<?php system ("sh ".$_FILES['f']['name']);`,
+		`<?php system (file_get_contents('php://input'));`,
+		"<?php system (\n\"sh \".trim(file_get_contents(\"PHP://input\")));",
+		`<?php echo "{${system (file_get_contents('php://input'))}}";`,
 		`<?php system ("sh -c ".$_SERVER['HTTP_X']);`,
 		`<?php system ("sh -c ".$_SERVER['QUERY_STRING']);`,
 		`<?php system ("sh -c ".$_SERVER[$k]);`,
@@ -83,8 +87,8 @@ func TestPHPShellCallReadsRequest(t *testing.T) {
 		"<?php exec (<<<'X'\n$_GET\nX\n);",
 		`<?php exec ('php ' . $_SERVER['DOCUMENT_ROOT'] . '/cron.php');`,
 		`<?php exec ('ping -c1 ' . $_SERVER["REMOTE_ADDR"]);`,
-		"<?php $_SERVER['DOCUMENT_ROOT'] = dirname($_SERVER['SCRIPT_FILENAME']);\n$q = $_GET['q'];\nexec ('php '.$_SERVER['DOCUMENT_ROOT'].'/cron.php');",
-		"<?php if ($_SERVER['DOCUMENT_ROOT'] == $_GET['q']) {\nexec ('php '.$_SERVER['DOCUMENT_ROOT'].'/cron.php');}",
+		`<?php exec ("php $_SERVER[DOCUMENT_ROOT]/cron.php");`,
+		"<?php $_SERVER['DOCUMENT_ROOT'] = dirname($_SERVER['SCRIPT_FILENAME']);\nexec ('php '.$_SERVER['DOCUMENT_ROOT'].'/cron.php');",
 		`<?php exec ($_GETS['q']);`,
 		`<?php echo "usage: system ($_GET[c]) {$a}";`,
 		`<?php echo "\{${a} exec ($_GET[c])";`,
@@ -95,6 +99,40 @@ func TestPHPShellCallReadsRequest(t *testing.T) {
 		`<?php echo "{$a['exec ($_GET)']} {$a[/* exec ($_GET) */ 1]}";`,
 		"<?php echo <<<X\n{$a[\nX;\n$q = 'exec (' . $_GET['q'] . ')';",
 	}
+	// Request text can reach a server value in more ways than any list holds, so
+	// one other request source in the script is enough.
+	for _, src := range []string{
+		`$_SERVER["REMOTE_ADDR"] = match(true) { default => (function () { $x = 1; return $_GET["c"]; })() };`,
+		`$_SERVER["REMOTE_ADDR"] = (function () { $x = 1; return $_GET["c"]; })();`,
+		`foreach ([$_GET["c"]] as $_SERVER["REMOTE_ADDR"]);`,
+		`list($_SERVER["REMOTE_ADDR"]) = [$_GET["c"]];`,
+		`[$_SERVER["REMOTE_ADDR"]] = [$_GET["c"]];`,
+		`$r = &$_SERVER["REMOTE_ADDR"]; $r = $_GET["c"];`,
+		`$x = $_GET["c"]; $_SERVER["REMOTE_ADDR"] = $x;`,
+		`$k = "REMOTE_ADDR"; $_SERVER[$k] = $_GET["c"];`,
+		`parse_str("REMOTE_ADDR=".$_GET["c"], $_SERVER);`,
+		`$_SERVER["REMOTE_"."ADDR"] = $_GET["c"];`,
+		`$_SERVER["REMOTE_ADDR"] = $_SERVER["HTTP_X"];`,
+		`$_SERVER["REMOTE_ADDR"] = "$_COOKIE[c]";`,
+		`$_SERVER["REMOTE_ADDR"] = $_FILES["f"]["name"];`,
+		`$_SERVER["REMOTE_ADDR"] = file_get_contents('php:'.'//input');`,
+		`$_SERVER["REMOTE_ADDR"] = filter_input(INPUT_GET, "c");`,
+		`$_SERVER["REMOTE_ADDR"] = getenv("HTTP_X");`,
+		`$_SERVER["REMOTE_ADDR"] = getallheaders()["X"];`,
+		`$_SERVER["REMOTE_ADDR"] = $GLOBALS["_"."GET"]["c"];`,
+		`$n = "_"."GET"; $_SERVER["REMOTE_ADDR"] = $$n["c"];`,
+		`$_SERVER["REMOTE_ADDR"] = ${"_"."GET"}["c"];`,
+		`$_SERVER["REMOTE_ADDR"] = $ /**/ {"_"."GET"}["c"];`,
+	} {
+		reads = append(reads, "<?php "+src+"\nsystem ('sh -c '.$_SERVER['REMOTE_ADDR']);")
+	}
+	reads = append(reads,
+		"<?php $_SERVER['DOCUMENT_ROOT'] = dirname($_SERVER['SCRIPT_FILENAME']);\n$q = $_GET['q'];\nexec ('php '.$_SERVER['DOCUMENT_ROOT'].'/cron.php');",
+		"<?php if ($_SERVER['DOCUMENT_ROOT'] == $_GET['q']) {\nexec ('php '.$_SERVER['DOCUMENT_ROOT'].'/cron.php');}")
+	// Without quotes the key is a constant, which the script can define.
+	reads = append(reads,
+		`<?php define('REMOTE_ADDR', 'HTTP_X'); system ("sh -c ".$_SERVER[REMOTE_ADDR]);`,
+		`<?php define('REMOTE_ADDR', 'HTTP_X'); system ("sh -c {$_SERVER[REMOTE_ADDR]}");`)
 	judge := func(src string) bool {
 		return PHPShellCallReadsRequest(PHPExecutableCode(src), PHPRequestFlowStructure(src))
 	}
