@@ -589,10 +589,14 @@ func mergeObject(a, b *object, vars *varNumbers, work *int) *object {
 		first:       min(a.first, b.first),
 		last:        max(a.last, b.last),
 	}
-	if a.elemMay {
+	if n.kind == kindCollection {
+		// Collection entries are internal. They are reachable but do not
+		// supply enumerable array elements.
+		n.elem = join(a.elem, b.elem)
+	} else if a.elemMay {
 		n.elem = a.elem
 	}
-	if b.elemMay {
+	if b.elemMay && n.kind != kindCollection {
 		n.elem = joinPresent(n.elem, a.elemMay, b.elem)
 	}
 	if a.wildMay {

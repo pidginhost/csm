@@ -37,6 +37,9 @@ func (a *analysis) checkCallSink(st *state, c *callTarget, args []value) {
 	}
 	if c.fn.host&hostFetch != 0 {
 		a.recordURL(st, args[0], c.call, 0, sinkFetchURL)
+		if len(args) > 1 {
+			a.checkFetchOptions(st, c.call, args[0], args[1])
+		}
 		return
 	}
 	if c.fn.host&hostBeacon != 0 {
@@ -55,15 +58,26 @@ func (a *analysis) checkFetchOptions(st *state, call *js.CallExpr, dest, init va
 		return a.readMember(st, call, st.now(options), fieldKey{kind: fieldNamed, name: name})
 	}
 	a.recordBody(st, dest, read("body"), call, 1, sinkFetchBody)
-	a.recordBody(st, dest, read("referrer"), call, 1, sinkFetchReferrer)
+	// RequestInit properties are read in dictionary order. Getters can
+	// change what later properties return even on options we do not send.
+	for _, name := range []string{"cache", "credentials", "duplex"} {
+		read(name)
+	}
 	headers := read("headers")
-	st.release(options)
 	for ref := range headers.allocs {
 		if o := st.object(ref); o != nil {
 			a.skipGetters(st, o)
 		}
 	}
 	a.recordBody(st, dest, a.readField(st, headers, fieldKey{kind: fieldWild}), call, 1, sinkFetchHeader)
+	for _, name := range []string{"integrity", "keepalive", "method", "mode", "priority", "redirect"} {
+		read(name)
+	}
+	a.recordBody(st, dest, read("referrer"), call, 1, sinkFetchReferrer)
+	for _, name := range []string{"referrerPolicy", "signal", "window"} {
+		read(name)
+	}
+	st.release(options)
 }
 
 // convertsArgument reports whether a global function of this name returns its

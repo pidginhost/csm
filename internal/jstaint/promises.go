@@ -97,6 +97,12 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 	}
 	switch c.prop {
 	case "then", "catch", "finally":
+	case "all", "allSettled", "any", "race":
+		if a.builtinName(c.base, c.recv, st) != "Promise" {
+			return value{}, false
+		}
+		a.unsupportedValues(st, args[:min(1, len(args))])
+		return value{}, true
 	case "resolve", "reject":
 		if a.builtinName(c.base, c.recv, st) != "Promise" {
 			return value{}, false
@@ -117,14 +123,18 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 			later, promise = mergeResults(later, promise, st, next)
 		}
 	}
-	for i := range args[:min(2, len(args))] {
-		if args[i].host&hostTimer != 0 && (a.holdsCode(settled, st) || a.holdsCode(rejected, st)) {
+	callbacks := args[:min(1, len(args))]
+	if c.prop == "then" {
+		callbacks = args[:min(2, len(args))]
+	}
+	for i, callback := range callbacks {
+		if callback.host&hostTimer != 0 && (a.holdsCode(settled, st) || a.holdsCode(rejected, st)) {
 			a.ranUnreadable = true
 		}
-		if len(args[i].fns) == 0 {
+		if len(callback.fns) == 0 && callback.host&(hostFetch|hostBeacon) == 0 {
 			continue
 		}
-		for _, fn := range args[i].fns {
+		for _, fn := range callback.fns {
 			a.addRoot(rootSite{fn: fn, argCount: 1})
 		}
 		given := []value{settled}
@@ -134,12 +144,16 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 		case c.prop == "catch" || i == 1:
 			given, left = []value{rejected}, value{}
 		}
-		literal := c.via == "" && functionLiteral(c.call.Args.List[i].Value) != nil
+		a.checkCallSink(st, &callTarget{fn: callback, call: c.call}, given)
+		if len(callback.fns) == 0 {
+			continue
+		}
+		literal := c.via == "" && !c.expanded && functionLiteral(c.call.Args.List[i].Value) != nil
 		before, recv := st.clone(), heldValue{}
 		if c.prop == "finally" {
 			recv = before.hold(before.setAside(c.recv))
 		}
-		for _, end := range a.callLater(c.call, args[i].fns, given, literal, before) {
+		for _, end := range a.callLater(c.call, callback.fns, given, literal, before) {
 			if c.prop != "finally" || end.kind == js.ThrowToken {
 				add(end.state, a.promiseOf(c.call, end))
 				continue
@@ -151,7 +165,8 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 		}
 		before.release(recv)
 	}
-	if len(argValue(args, 0).fns) != 0 && c.prop != "catch" {
+	first := argValue(args, 0)
+	if (len(first.fns) != 0 || first.host&(hostFetch|hostBeacon) != 0) && c.prop != "catch" {
 		settled = value{}
 		if c.prop == "finally" {
 			left = value{}

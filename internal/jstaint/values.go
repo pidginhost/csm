@@ -245,13 +245,45 @@ func (a *analysis) shuffleArrays(st *state, v value) {
 	}
 }
 
+// Array.from and apply also read indexed properties of array-like objects.
+func (a *analysis) arrayLikeElements(st *state, v value) value {
+	seen := map[allocID]bool{}
+	stack := []value{v}
+	for len(stack) != 0 {
+		next := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		*st.work += len(next.allocs)
+		for ref := range next.allocs {
+			o := st.object(ref)
+			if o == nil || seen[ref] {
+				continue
+			}
+			seen[ref] = true
+			if len(o.proto.allocs) != 0 {
+				stack = append(stack, o.proto)
+			}
+			if len(o.union(st.vars, st.work).getters) == 0 {
+				continue
+			}
+			for name, f := range o.fields.all {
+				*st.work++
+				if name == "length" || isArrayIndexName(name) {
+					a.skipAccessors(st, f.value.getters)
+				}
+			}
+			a.skipAccessors(st, o.wild.getters)
+		}
+	}
+	return a.collectArrayElements(st, v)
+}
+
 // staticMethod returns the result of a function of Array or Object that copies
 // values.
 func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, bool) {
 	arg := argValue(args, 0)
 	switch owner, prop := a.staticName(c, st); {
 	case owner == "Array" && prop == "from":
-		elems := a.collectArrayElements(st, arg)
+		elems := a.arrayLikeElements(st, arg)
 		if ret, ok := a.runCallback(st, c, args, 1, []value{elems, {}}); ok {
 			elems = ret
 		}
@@ -263,7 +295,10 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		}
 		return a.newArray(st, c.call, elems.finish()), true
 	case owner == "Object" && (prop == "values" || prop == "entries"):
-		return a.newArray(st, c.call, a.readField(st, arg, fieldKey{kind: fieldWild})), true
+		elems := a.readField(st, arg, fieldKey{kind: fieldWild})
+		a.skipAccessors(st, elems.getters)
+		elems.getters = nil
+		return a.newArray(st, c.call, elems), true
 	case owner == "Object" && prop == "keys" && a.timers.bare:
 		return value{host: hostText}, true
 	case owner == "Object" && prop == "assign" && len(args) != 0:
@@ -421,4 +456,43 @@ func (a *analysis) objectAssign(st *state, args []value) value {
 		}
 	}
 	return st.releaseAll(held)[0]
+}
+
+// storeEntries keeps references alive for the depth check even if a script
+// adds a sender to an entry only after storing it. The analyzer cannot
+// replay a lookup or iteration, so a transfer of key data is incomplete.
+func (a *analysis) storeEntries(st *state, recv value, args []value) bool {
+	stored := false
+	for ref := range recv.allocs {
+		if o := st.object(ref); o != nil && o.kind == kindCollection {
+			stored = true
+			o = st.mutObject(ref)
+			for _, v := range args {
+				st.note(objectHolder(ref), v)
+				o.elem = joinValue(o.elem, v, st.vars, st.work)
+			}
+		}
+	}
+	if stored {
+		a.unfollowed = a.unfollowed || a.transfersData(st, args)
+	}
+	return stored
+}
+
+// collectionMethod reports whether a mutator returns the collection.
+// At a read, an entry may have changed through another reference.
+func (a *analysis) collectionMethod(c *callTarget, args []value, st *state) bool {
+	switch c.prop {
+	case "add":
+		return a.storeEntries(st, c.recv, args[:min(1, len(args))])
+	case "set":
+		return a.storeEntries(st, c.recv, args[:min(2, len(args))])
+	case "get", "values", "entries", "keys", "forEach":
+		for ref := range c.recv.allocs {
+			if o := st.object(ref); o != nil && o.kind == kindCollection {
+				a.unfollowed = a.unfollowed || a.transfersData(st, []value{o.elem})
+			}
+		}
+	}
+	return false
 }

@@ -37,6 +37,7 @@ const (
 	hostListOf
 	hostListFrom
 	hostAssign
+	hostCollection
 )
 
 // hostTexts are the kinds that text joined with more text keeps.
@@ -47,7 +48,7 @@ const hostCallable = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImag
 
 // hostBuiltins are the kinds that say nothing about the page.
 const hostBuiltins = hostConvert | hostForm | hostError | hostString | hostArray | hostObject | hostJSON | hostPromise |
-	hostFromCharCode | hostStringify | hostParse | hostListOf | hostListFrom | hostAssign
+	hostFromCharCode | hostStringify | hostParse | hostListOf | hostListFrom | hostAssign | hostCollection
 
 // hostSends are the kinds that send data or make something that does.
 const hostSends = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImage
@@ -79,6 +80,8 @@ func hostGlobal(name string) hostKind {
 		return hostObject
 	case "JSON":
 		return hostJSON
+	case "Map", "Set", "WeakMap", "WeakSet":
+		return hostCollection
 	case "Promise":
 		return hostPromise
 	}
@@ -210,7 +213,9 @@ func (a *analysis) propertyValue(st *state, node js.INode, base, v value) value 
 		return v
 	}
 	result, called := a.callFuncs(v.getters, &invocation{this: base, hasThis: true, site: node}, st)
-	a.unfollowed = a.unfollowed || !called
+	if !called && a.relevantValue(value{getters: v.getters}, st) {
+		a.unfollowed = true
+	}
 	v.getters = nil
 	return mergeValue(v, result)
 }

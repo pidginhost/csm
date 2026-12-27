@@ -247,6 +247,7 @@ func (a *analysis) analyzeReachable(ast *js.AST) {
 	// The top level runs once with a clean published state, so a request that runs
 	// before any event cannot observe a taint a later handler produces.
 	top := a.newState()
+	a.suspensions = make([]*state, 0)
 	a.flowExits = append(a.flowExits, nil)
 	top = a.analyzeBlock(&ast.BlockStmt, top)
 	// Callbacks registered before an uncaught throw still run.
@@ -255,6 +256,15 @@ func (a *analysis) analyzeReachable(ast *js.AST) {
 		return
 	}
 	global := a.sharedState(top)
+	// A top-level promise callback can install a handler that captures
+	// its argument. Only later callbacks see the deferred writes.
+	for _, suspended := range a.suspensions {
+		if !a.alive() {
+			return
+		}
+		global = a.publishShared(global, suspended)
+	}
+	a.suspensions = nil
 	// A socket that survives to file-scope state can be observed open by a later
 	// callback, which is when a send on it becomes a network sink.
 	a.exposeSockets(global)
