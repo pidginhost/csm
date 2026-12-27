@@ -232,11 +232,11 @@ func accountSymlinkAttacks(ctx context.Context, st *state.Store, user, homeDir s
 	info, err := osFS.Lstat(docRoot)
 	markTenantReadError(ctx, "symlink_attacks", err)
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		if docRoot = scan.follow(docRoot); docRoot == "" {
-			return findings
-		}
+		docRoot = scan.follow(docRoot)
 	}
-	scan.directory(docRoot, 4, false)
+	if docRoot != "" {
+		scan.directory(docRoot, 4, scan.outside(docRoot))
+	}
 	if scan.stopped {
 		scan.keepEarlier(st)
 	}
@@ -269,12 +269,16 @@ type symlinkScan struct {
 	user, homeDir string
 	findings      *[]alert.Finding
 	scanned       map[string]int // directory -> depth it was scanned to
-	work          int            // counts up to symlinkMaxWork
-	stopped       bool           // the rest of the account is not checked
+	reported      map[string]bool
+	work          int  // counts up to symlinkMaxWork
+	stopped       bool // the rest of the account is not checked
 }
 
 func newSymlinkScan(ctx context.Context, user, homeDir string, findings *[]alert.Finding) *symlinkScan {
-	return &symlinkScan{ctx: ctx, user: user, homeDir: homeDir, findings: findings, scanned: make(map[string]int)}
+	return &symlinkScan{
+		ctx: ctx, user: user, homeDir: homeDir, findings: findings,
+		scanned: make(map[string]int), reported: make(map[string]bool),
+	}
 }
 
 // spend counts n bytes of path handled. It returns false, after a
@@ -302,10 +306,6 @@ func (s *symlinkScan) keepEarlier(st *state.Store) {
 	if st == nil {
 		return
 	}
-	reported := make(map[string]bool)
-	for _, f := range *s.findings {
-		reported[f.FilePath] = true
-	}
 	earlier := st.LatestFindings()
 	slices.SortStableFunc(earlier, func(a, b alert.Finding) int { return a.FirstSeen.Compare(b.FirstSeen) })
 	kept := 0
@@ -313,10 +313,9 @@ func (s *symlinkScan) keepEarlier(st *state.Store) {
 		if kept == symlinkMaxFindings {
 			return
 		}
-		if f.Check != "symlink_attack" || f.TenantID != s.user || reported[f.FilePath] {
+		if f.Check != "symlink_attack" || f.TenantID != s.user || s.reported[f.FilePath] {
 			continue
 		}
-		reported[f.FilePath] = true
 		info, err := osFS.Lstat(f.FilePath)
 		markTenantReadError(s.ctx, "symlink_attacks", err)
 		if err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -324,6 +323,11 @@ func (s *symlinkScan) keepEarlier(st *state.Store) {
 			kept++
 		}
 	}
+}
+
+func (s *symlinkScan) outside(dir string) bool {
+	_, user, _ := accountRootOf(filepath.Join(dir, "x"))
+	return user != s.user && !strings.HasPrefix(dir+"/", s.homeDir+"/")
 }
 
 // directory scans dir. Outside the account, root's own links do not count. Any
@@ -354,7 +358,9 @@ func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
 			}
 			continue
 		}
-		if outside && rootOwnsLink(fullPath) {
+		// A shorter route to the directory can reveal more children,
+		// but links reported on the first visit have already counted.
+		if s.reported[fullPath] || outside && rootOwnsLink(fullPath) {
 			continue
 		}
 		target := s.follow(fullPath)
@@ -367,9 +373,7 @@ func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
 			continue
 		}
 		// What a linked directory holds is within reach too.
-		_, targetUser, _ := accountRootOf(filepath.Join(target, "x"))
-		inside := targetUser == s.user || strings.HasPrefix(target+"/", s.homeDir+"/")
-		s.directory(target, maxDepth-1, !inside)
+		s.directory(target, maxDepth-1, s.outside(target))
 	}
 }
 
@@ -380,6 +384,14 @@ func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
 func (s *symlinkScan) follow(link string) string {
 	cur, rest := filepath.Dir(link), filepath.Base(link)
 	hops := 0
+	// Cleaning before expanding a directory link can put its parent in
+	// another account. Judge each hop as soon as its last ".." resolves.
+	// Every expanded target has a trailing slash, even at the last hop.
+	pending := false
+	judgeHop := func() bool {
+		pending = strings.HasPrefix(rest, "../") || strings.Contains(rest, "/../")
+		return !pending && s.judge(link, filepath.Join(cur, rest))
+	}
 	for steps := 0; rest != ""; steps++ {
 		if steps == symlinkMaxSteps {
 			s.report("Symlink path too long to follow: "+link, "User: "+s.user, link)
@@ -395,6 +407,9 @@ func (s *symlinkScan) follow(link string) string {
 			continue
 		case "..":
 			cur = filepath.Dir(cur)
+			if pending && judgeHop() {
+				return ""
+			}
 			continue
 		}
 		next := filepath.Join(cur, name)
@@ -406,14 +421,17 @@ func (s *symlinkScan) follow(link string) string {
 			cur = "/"
 		case next == "/proc/thread-self":
 			cur = "/proc/self/task/0"
-		case procOpen.MatchString(next) && (rest != "" || !procStdio.MatchString(next)):
+		case procOpen.MatchString(next):
+			if rest == "" && procStdio.MatchString(next) {
+				return ""
+			}
 			s.report("Symlink through the working directory or an open file of a process: "+link, "User: "+s.user+"\nWhat it opens depends on the process that follows it", link)
 			return ""
 		default:
 			procLink = false
 		}
 		if procLink {
-			if s.judge(link, filepath.Join(cur, rest)) {
+			if judgeHop() {
 				return ""
 			}
 			continue
@@ -432,6 +450,9 @@ func (s *symlinkScan) follow(link string) string {
 		if err != nil {
 			if !s.beyondPathMax(link, next, err) {
 				markTenantReadError(s.ctx, "symlink_attacks", err)
+				if pending {
+					s.judge(link, filepath.Join(next, rest))
+				}
 			}
 			return ""
 		}
@@ -450,9 +471,10 @@ func (s *symlinkScan) follow(link string) string {
 			return ""
 		}
 		if moved {
+			pending = false
 			continue
 		}
-		if s.judge(link, filepath.Join(cur, rest)) {
+		if judgeHop() {
 			return ""
 		}
 	}
@@ -519,6 +541,7 @@ func (s *symlinkScan) report(message, details, link string) {
 }
 
 func (s *symlinkScan) add(message, details, path string) {
+	s.reported[path] = true
 	*s.findings = append(*s.findings, alert.Finding{
 		Severity: alert.Critical,
 		Check:    "symlink_attack",

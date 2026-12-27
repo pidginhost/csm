@@ -218,6 +218,8 @@ func runsFromHostMount(pid int) bool {
 	return err == nil && id != "" && strings.Contains("\n"+string(mounts), "\n"+id+" ")
 }
 
+const commMaxBytes = 15 // Linux TASK_COMM_LEN includes a trailing NUL.
+
 // EvaluateExec returns findings for a single execve event observed by the
 // BPF live backend. Inputs are the (UID, PID, comm, exe, parentComm)
 // tuple the kernel hook collects. It stamps the detection time because these
@@ -231,7 +233,8 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 
 	// At exec comm is the name of the program file, which the kernel may have
 	// cut short of its closing bracket.
-	if uid != 0 && strings.HasPrefix(comm, "[") && (strings.HasSuffix(comm, "]") || passesForKernelThread(comm, nil)) {
+	truncated := len(comm) == commMaxBytes && !strings.Contains(comm, "]")
+	if uid != 0 && strings.HasPrefix(comm, "[") && (strings.HasSuffix(comm, "]") || truncated && passesForKernelThread(comm, nil)) {
 		out = append(out, alert.Finding{
 			Severity:  alert.Critical,
 			Check:     "fake_kernel_thread",
@@ -315,9 +318,14 @@ func passesForKernelThread(title string, running map[string]bool) bool {
 	if !found {
 		return false
 	}
-	name, _, _ = strings.Cut(name, "]")
+	name, tail, _ := strings.Cut(name, "]")
 	words := strings.Fields(name)
-	return len(words) == 1 || len(words) > 1 && running[kernelThreadFamily(words[0])]
+	if len(words) == 0 {
+		return false
+	}
+	// Brackets embedded in a file name are not a standalone title.
+	standalone := tail == "" || strings.TrimLeftFunc(tail, unicode.IsSpace) != tail
+	return len(words) == 1 && standalone || running[kernelThreadFamily(words[0])]
 }
 
 // kernelThreadFamily cuts the CPU, device or queue off a thread name:
@@ -340,13 +348,16 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 			continue
 		}
 
-		var name, uid, ppid string
+		var name, uid, ppid, kthread string
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.HasPrefix(line, "Name:\t") {
 				name = strings.TrimPrefix(line, "Name:\t")
 			}
 			if strings.HasPrefix(line, "PPid:\t") {
 				ppid = strings.TrimPrefix(line, "PPid:\t")
+			}
+			if strings.HasPrefix(line, "Kthread:\t") {
+				kthread = strings.TrimPrefix(line, "Kthread:\t")
 			}
 			if strings.HasPrefix(line, "Uid:\t") {
 				fields := strings.Fields(strings.TrimPrefix(line, "Uid:\t"))
@@ -359,8 +370,10 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 		// Kernel threads run as root (uid 0). Non-root process with
 		// a name that looks like a kernel thread is suspicious.
 		if uid == "0" || uid == "" {
-			// Every kernel thread is a child of kthreadd, PID 2.
-			if uid == "0" && ppid == "2" {
+			// Older kernels omit Kthread. Count the thread manager itself
+			// as well as its children there.
+			legacyThread := kthread == "" && (ppid == "2" || pid == "2" && ppid == "0")
+			if uid == "0" && (kthread == "1" || legacyThread) {
 				running[kernelThreadFamily(name)] = true
 			}
 			continue
@@ -393,9 +406,12 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 
 	// Judge the titles once the whole process table has named the threads.
 	for i, title := range titles {
-		if !passesForKernelThread(title[0], running) && !passesForKernelThread(title[1], running) {
+		cmd, comm := title[0], title[1]
+		// A truncated copy of the full title can lose its second word.
+		truncated := len(comm) == commMaxBytes && strings.HasPrefix(cmd, comm)
+		if !passesForKernelThread(cmd, running) && (truncated || !passesForKernelThread(comm, running)) {
 			findings[i].Severity = alert.High
-			findings[i].Message = fmt.Sprintf("Non-root process with a title in brackets: %s", title[1])
+			findings[i].Message = fmt.Sprintf("Non-root process with a title in brackets: %s", comm)
 		}
 	}
 

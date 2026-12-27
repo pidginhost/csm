@@ -19,8 +19,7 @@ import (
 )
 
 // System accounts of DNS servers that legitimately connect to many resolvers
-// (e.g. BIND doing recursive resolution on a cPanel server). The programs they
-// run carry the same names.
+// (e.g. BIND doing recursive resolution on a cPanel server).
 var dnsServerUsers = map[string]bool{
 	"named":           true, // BIND
 	"bind":            true, // BIND on Debian and Ubuntu
@@ -167,7 +166,18 @@ func socketsOfOtherPrograms(ctx context.Context, uids map[string]bool, sockets m
 		if ctx.Err() != nil {
 			break
 		}
-		if !uids[getProcessUID(pid)] || runsDNSServer(pid) {
+		status, ok := readProcessFile(ctx, "dns_connections", pid, "status")
+		if !ok {
+			continue
+		}
+		// The real UID identifies the account even when the program kept
+		// privileged credentials. The process termination policy is stricter.
+		uid, ok := processStatusUID(status)
+		if !ok {
+			markCheckIncomplete(ctx, "dns_connections")
+			continue
+		}
+		if !uids[strconv.Itoa(uid)] || runsDNSServer(pid) {
 			continue
 		}
 		for _, inode := range heldSockets(ctx, "dns_connections", pid, sockets) {
@@ -183,21 +193,21 @@ func socketsOfOtherPrograms(ctx context.Context, uids map[string]bool, sockets m
 // runsDNSServer judges the executable, not the title the process gave itself.
 // Only root's copy counts: the account can write a file with the same name.
 func runsDNSServer(pid string) bool {
-	exe := filepath.Base(getProcessExe(pid))
+	// Server utilities share the daemon's prefix. Only an exact daemon
+	// name counts, including the kernel suffix after a package upgrade.
+	exe := getProcessExe(pid)
+	switch strings.TrimSuffix(filepath.Base(exe), " (deleted)") {
+	case "named", "named-sdb", "knotd", "kresd", "unbound", "pdns_server", "pdns_recursor", "systemd-resolved", "dnsmasq":
+	default:
+		return false
+	}
 	info, err := osFS.Stat(filepath.Join("/proc", pid, "exe"))
 	if err != nil {
 		return false
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != 0 {
-		return false
-	}
-	for user := range dnsServerUsers {
-		if strings.HasPrefix(exe, user) {
-			return true
-		}
-	}
-	return false
+	// A socket can survive an exec between the name and owner lookups.
+	return ok && st.Uid == 0 && getProcessExe(pid) == exe
 }
 
 // parseResolvers returns the configured nameservers. When /etc/resolv.conf
