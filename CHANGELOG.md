@@ -176,6 +176,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - GeoIP updates now download a database again when its file is missing or damaged, instead of reporting it up to date.
 - Address lookups, login alerts and trusted countries now use paid GeoIP databases, and databases CSM cannot read are no longer offered.
 - The central address list recovers by itself after the central database is restored from a backup, without a CSM restart.
+- On cPanel hosts, spam learning now forgets folders of deleted mailboxes and accounts after 90 days, which frees their share of the message limit.
+- On Postfix hosts, antispam changes now apply with a long `exempt` list. `csm validate` warns when the list is too long to apply.
+- On Postfix hosts, the rspamd outage alert now says whether mail may be delivered unfiltered, deferred, rejected or held.
+- `csm antispam learn --status` no longer lists deferred requests as unfinished; look one up by its ID.
+- On Postfix hosts, CSM accepts rspamd's milter socket when one side names it under `/var/run` and the other under `/run`.
 
 ## [4.24.0] - 2026-12-26
 

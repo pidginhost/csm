@@ -29,7 +29,7 @@ type Health struct {
 	// scanErrors counts failed scans since the last successful one.
 	scanErrors        int
 	firstErr, lastErr time.Time
-	// stack and milterAction word the scan error finding.
+	// stack and milterAction word the outage and scan error findings.
 	stack        antispam.MailStack
 	milterAction string
 }
@@ -49,9 +49,9 @@ func (h *Health) SetEnabled(enabled bool, socket string) {
 	h.enabled, h.socket = enabled, socket
 }
 
-// SetStack words failed scans for the host's mail stack: on Postfix by
-// what milterAction, postfix's milter_default_action, does with mail while
-// rspamd's milter fails.
+// SetStack words outages and failed scans for the host's mail stack: on
+// Postfix by what milterAction, postfix's milter_default_action, does with
+// mail while rspamd's milter fails.
 func (h *Health) SetStack(stack antispam.MailStack, milterAction string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -73,7 +73,7 @@ func (h *Health) Ping(socket string, err error, now time.Time) []alert.Finding {
 		h.fails++
 		if h.fails >= pingDown && !h.down {
 			h.down, h.downSince = true, now
-			return []alert.Finding{rspamdDownFinding(h.socket, now)}
+			return []alert.Finding{rspamdDownFinding(h.socket, now, h.stack, h.milterAction)}
 		}
 		return nil
 	}
@@ -124,7 +124,7 @@ func (h *Health) Active() []alert.Finding {
 	defer h.mu.Unlock()
 	var out []alert.Finding
 	if h.down {
-		out = append(out, rspamdDownFinding(h.socket, h.downSince))
+		out = append(out, rspamdDownFinding(h.socket, h.downSince, h.stack, h.milterAction))
 	}
 	if h.scanErrors > 0 {
 		out = append(out, scanErrorFinding(h.scanErrors, h.firstErr, h.lastErr, h.stack, h.milterAction))

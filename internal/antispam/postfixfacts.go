@@ -345,6 +345,15 @@ func MilterWired(milters, proxyAddrs []string) bool {
 	return false
 }
 
+// runPath spells a /var/run path under /run, where systemd hosts link it.
+// A chrooted milter path starts with the queue directory, so it is unchanged.
+func runPath(p string) string {
+	if rest, ok := strings.CutPrefix(p, "/var/run/"); ok {
+		return "/run/" + rest
+	}
+	return p
+}
+
 // milterReaches matches a unix: milter to the same socket path, and an
 // inet: milter to a listener on the same port that accepts its address.
 func milterReaches(milter, bind string) bool {
@@ -354,7 +363,7 @@ func milterReaches(milter, bind string) bool {
 		return false
 	}
 	if sock, ok := strings.CutPrefix(milter, "unix:"); ok {
-		return strings.HasPrefix(fields[0], "/") && sock == fields[0]
+		return strings.HasPrefix(fields[0], "/") && runPath(sock) == runPath(fields[0])
 	}
 	hostPort, ok := strings.CutPrefix(milter, "inet:")
 	if !ok {

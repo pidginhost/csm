@@ -20,6 +20,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/antispam"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/phpshield"
@@ -66,6 +67,12 @@ func Validate(cfg *Config) []ValidationResult {
 	results = append(results, infraIPEntryResults("warn", "infra_ips", cfg.InfraIPs)...)
 	if cfg.Firewall != nil {
 		results = append(results, infraIPEntryResults("warn", "firewall.infra_ips", cfg.Firewall.InfraIPs)...)
+	}
+
+	// A warning only: exempt is not on the Settings page, so an error would
+	// block every other edit there and stop a running daemon's restart.
+	if as := cfg.EmailProtection.Antispam; as.Enabled && !antispam.ListsFit(as.Exempt, antispam.ParseInfraNets(cfg.InfraIPs)) {
+		results = append(results, ValidationResult{"warn", "email_protection.antispam.exempt", "exempt and infra_ips together are too long, so a Postfix host cannot apply antispam settings; list domains instead of mailboxes"})
 	}
 
 	if cfg.ObserveMode() {

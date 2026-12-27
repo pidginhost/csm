@@ -133,7 +133,7 @@ Antispam stays inactive on a host that is neither a cPanel host running Exim nor
 
 On a Postfix host CSM's rspamd files already apply in dry run, and the host's own action thresholds decide on CSM's scores. See [Dry run and enforce](#dry-run-and-enforce).
 
-`exempt` takes entries such as `example.com` or `postmaster@example.net`. CSM never learns from the Junk folders of exempt recipients. Entries are lower-cased, and only plain domains and mailboxes are accepted. On cPanel hosts each account's Spam Filters switch decides. See [Which mail is filtered](#which-mail-is-filtered).
+`exempt` takes entries such as `example.com` or `postmaster@example.net`. CSM never learns from the Junk folders of exempt recipients. Entries are lower-cased, and only plain domains and mailboxes are accepted. The list can hold tens of thousands of entries; `csm validate` warns when it is too long together with `infra_ips`. On cPanel hosts each account's Spam Filters switch decides. See [Which mail is filtered](#which-mail-is-filtered).
 
 `rspamd_socket` is not the `reputation.rspamd` controller URL. That optional setting reads rspamd's scan history for IP reputation and is unrelated to filtering.
 
@@ -576,7 +576,7 @@ On a host without cPanel that runs Postfix, CSM manages rspamd only. Postfix alr
 
 1. Postfix must pass mail to rspamd's proxy worker. `smtpd_milters` must name the address of an rspamd proxy worker that has `milter = yes`. CSM checks this read-only with `postconf` and rspamd's worker settings. Without this wiring CSM reports a definite `postfix_milter` precondition and installs nothing.
 
-   When smtpd runs chrooted, a `unix:` milter path is resolved inside Postfix's queue directory, as Postfix does.
+   When smtpd runs chrooted, a `unix:` milter path is resolved inside Postfix's queue directory, as Postfix does. Otherwise `/var/run` and `/run` name the same socket.
 
    `milter_mail_macros` must also include `{auth_authen}`, with the braces, as Postfix's default does. rspamd knows authenticated mail by it. Without it CSM reports the same precondition, because customers' outbound mail would be filtered as remote mail.
 
@@ -1227,6 +1227,8 @@ What the account already contributed stays until the cluster expires or an opera
 
 Folders absent for 90 days are forgotten with their pending reports. Unresolved accounts, unreadable homes, incomplete mailbox lists and unsafe or unreadable folders keep their state until they can be checked again.
 
+cPanel's own `system` record has no system user, so it does not count as an unresolved account.
+
 Links in an account's `etc` directory, such as cPanel's Roundcube database link, are not mail domains. CSM does not follow them and they do not hold back this cleanup.
 
 #### Reports that fail
@@ -1307,7 +1309,7 @@ If the daemon's deadline expires after it reserves the file, the reply shows the
 
 #### Checking a request
 
-`csm antispam learn --status <request-id>` shows what the daemon recorded for a request, including clusters still publishing and their phase. Without an ID it lists the requests that are not finished.
+`csm antispam learn --status <request-id>` shows what the daemon recorded for a request, including clusters still publishing and their phase. Without an ID it lists the requests that are not finished. A `deferred` request changed nothing and appears only when you ask for its ID.
 
 Status only reads the ledger. It works with learning disabled or in observe mode.
 
@@ -1408,7 +1410,7 @@ With `account_capacity`, new reports from that account, or from the operator, ar
 | `antispam_precondition` | Warning | A required condition is not met. The message names the cause, such as `rspamd_socket` or `spamassassin_enabled`. A temporary cause keeps an installed integration; a definite one removes it when that is safe. |
 | `antispam_apply_failed` | Warning, or Critical when the previous state could not be confirmed | An install, update or removal failed at the named step, or pending changes could not be canceled. |
 | `antispam_file_replaced` | Warning | CSM replaced your own file at one of its paths and kept a copy. Deleting the copy clears it, and so does CSM putting the copy back on a Postfix host. See [Replaced files](#replaced-files). |
-| `antispam_rspamd_down` | Warning | Three probes of the scan socket in a row failed. CSM probes every 20 seconds while antispam is enabled. |
+| `antispam_rspamd_down` | Warning | Three probes of the scan socket in a row failed. CSM probes every 20 seconds while antispam is enabled. On a Postfix host the details say what `milter_default_action` does with mail if the milter fails too. |
 | `antispam_rspamd_recovered` | Warning | Two probes in a row succeeded after an outage. |
 | `antispam_scan_error` | Warning | The mail server logged a failed scan. One finding covers every failure until a scan succeeds. |
 | `antispam_controller_open` | Warning | Other users may reach rspamd's admin or read-only interface, or CSM cannot verify isolation. See [rspamd admin interface](#rspamd-admin-interface). |
