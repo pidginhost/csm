@@ -18,7 +18,8 @@ import (
 )
 
 // relayQueue is an Exim queue under the freezer, on a clock the test moves.
-// It answers exim -Mf the way Exim does: a frozen message is refused.
+// It answers exim -Mf the way Exim does: a frozen or missing message is refused,
+// with nothing on stderr.
 type relayQueue struct {
 	t       *testing.T
 	root    string
@@ -95,13 +96,10 @@ func (q *relayQueue) Run(_ context.Context, _ string, args []string) (string, er
 	q.calls++
 	id := args[1]
 	q.tries[id]++
-	if q.frozen[id] || q.locked[id] {
+	body, err := os.ReadFile(q.path(id))
+	if err != nil || q.frozen[id] || q.locked[id] {
 		q.refused++
 		return "", errors.New("exit status 1")
-	}
-	body, err := os.ReadFile(q.path(id))
-	if err != nil {
-		return "Message not found", errors.New("exit status 1")
 	}
 	q.frozen[id] = true
 	if err := os.WriteFile(q.path(id), []byte(strings.Replace(string(body), "-local\n", "-frozen 1777409000\n-local\n", 1)), 0o600); err != nil {
@@ -367,6 +365,78 @@ func TestRelayFreezeSkipsSettledMail(t *testing.T) {
 	q.requireFrozen(true, last)
 	if q.calls != calls+1 {
 		t.Errorf("%d exim calls, want 1", q.calls-calls)
+	}
+}
+
+// The queue read at startup holds mail that needs no freeze: it must not use up
+// the first batch, raise a failure or undo an administrator's thaw.
+func TestRelayFreezeSkipsSettledMailAtStartup(t *testing.T) {
+	q := newRelayQueue(t)
+	q.cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 5
+	put := func(options string) string {
+		q.sent++
+		id := fmt.Sprintf("1bcdea-%06d-XX", q.sent)
+		q.write(id, "usera", relayScript, relayClient, options)
+		return id
+	}
+	var thawed []string
+	for range 12 {
+		q.frozen[put("-frozen 1777409000\n")] = true
+		thawed = append(thawed, put("-manual_thaw\n"))
+	}
+	runStartupSpoolWalker(q.root, q.p)
+	var fresh []string
+	for range 5 {
+		fresh = append(fresh, put(""))
+	}
+	for _, id := range fresh {
+		q.p.onFileAt(q.path(id), q.now)
+	}
+	q.af.Apply([]alert.Finding{{Check: "email_php_relay_abuse", Path: "volume", ScriptKey: "site-a.example:/form.php", CPUser: "usera", Timestamp: q.now}})
+	q.requireFrozen(true, fresh...)
+	q.requireFrozen(false, thawed...)
+	if q.refused != 0 {
+		t.Errorf("%d frozen messages were frozen again", q.refused)
+	}
+	for _, f := range q.outcome {
+		t.Errorf("unexpected report: %+v", f)
+	}
+	// They still count toward the limit.
+	if n := q.eng.scripts.getOrCreate("site-a.example:/form.php", "usera").volumeCount(q.now.Add(-time.Hour)); n != 29 {
+		t.Errorf("%d messages counted, want 29", n)
+	}
+}
+
+// Exim answers a freeze of a settled message with an error, and explains it on
+// stdout only. The queue file says whether the message still needs one.
+func TestRelayFreezeRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		settle func(q *relayQueue, id string)
+		failed bool
+	}{
+		"frozen by someone else": {func(q *relayQueue, id string) {
+			q.write(id, "usera", relayScript, relayClient, "-frozen 1777409000\n")
+			q.frozen[id] = true
+		}, false},
+		"delivered":       {func(q *relayQueue, id string) { _ = os.Remove(q.path(id)) }, false},
+		"being delivered": {func(q *relayQueue, id string) { q.locked[id] = true }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := newRelayQueue(t)
+			id := q.send("usera", relayScript, relayClient)
+			tc.settle(q, id)
+			f := alert.Finding{Check: "email_php_relay_abuse", Path: "volume", ScriptKey: "site-a.example:/form.php", CPUser: "usera", Timestamp: q.now}
+			out := q.af.Apply([]alert.Finding{f})
+			if q.refused != 1 {
+				t.Fatalf("%d refusals, want 1", q.refused)
+			}
+			if got := len(out) == 1 && out[0].Check == "email_php_relay_action_failed"; got != tc.failed || len(out) > 1 {
+				t.Errorf("reports = %+v, want a failure: %t", out, tc.failed)
+			}
+			if active := q.eng.scripts.getOrCreate(f.ScriptKey, f.CPUser).isActive(id); active != tc.failed {
+				t.Errorf("still waiting = %t, want %t", active, tc.failed)
+			}
+		})
 	}
 }
 

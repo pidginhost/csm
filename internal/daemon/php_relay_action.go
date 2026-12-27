@@ -119,16 +119,6 @@ func (rl *actionRateLimiter) consumeUpToLocked(n, maxPerMin int) int {
 	return grant
 }
 
-// freezeErrIsAlreadyGone matches the Exim stderr fragments emitted when
-// the message has already left the queue between snapshot and freeze.
-// Those are not action failures -- they are normal queue churn.
-func freezeErrIsAlreadyGone(stderr string) bool {
-	s := strings.ToLower(stderr)
-	return strings.Contains(s, "message not found") ||
-		strings.Contains(s, "spool file not found") ||
-		strings.Contains(s, "no such message")
-}
-
 // scanFreezable calls fn for every PHP message under spoolRoot that can still
 // be frozen. Frozen ones are done, one an administrator thawed stays so, and
 // no account is known to have sent mail from the network.
@@ -424,7 +414,8 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 
 // freeze runs exim -Mf on one message and records the outcome. A message that
 // is frozen or gone leaves the active set; false means it is still there.
-// Callers hold a.mu.
+// Exim refuses a settled message and explains why on stdout only, so the queue
+// file decides. Callers hold a.mu.
 func (a *autoFreezer) freeze(ctx context.Context, s *scriptState, id string, f alert.Finding, now time.Time) bool {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -433,8 +424,8 @@ func (a *autoFreezer) freeze(ctx context.Context, s *scriptState, id string, f a
 		Ts: time.Now(), MsgID: id, ScriptKey: f.ScriptKey,
 		Path: f.Path, DryRun: false, Stderr: stderr, Action: "freeze",
 	}
-	gone := err != nil && freezeErrIsAlreadyGone(stderr)
-	failed := err != nil && !gone
+	failed := err != nil && a.freezable(id)
+	gone := err != nil && !failed
 	if failed {
 		entry.Exit = 1
 	}

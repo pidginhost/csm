@@ -312,7 +312,10 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		AdditionalSignal: sig.AdditionalSignal,
 		SourceIP:         sig.SourceIP,
 	}, h.Recipients)
-	state.recordActive(msgID, at, sig.SourceIP)
+	// Settled mail counts, but needs no freeze.
+	if !h.Frozen && !h.ManualThaw {
+		state.recordActive(msgID, at, sig.SourceIP)
+	}
 
 	if p.policies == nil || !p.policies.IsProxyIP(sig.SourceIP) {
 		fanoutRecipients := h.Recipients

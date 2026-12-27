@@ -1378,7 +1378,7 @@ With `auto_response.php_relay.freeze: true`, a finding from Path 1, 2 or 4 puts 
 
 Only mail of the hosting account that went over the limit is frozen, even when another account sends under the same script name. For Path 4, freezing after the first batch covers only mail that a client over the limit caused, and only while that client goes over the limit with this account's scripts alone. A finding raised by scripts of several accounts freezes one batch each time it repeats.
 
-Mail CSM has not tried yet comes first, newest first. Hosting accounts take turns, and so do the scripts of one account. Exim refuses to freeze a message it is delivering at that moment. CSM tries it again after a minute or later, using only the part of the rate that new mail leaves over. A message an administrator thawed is not frozen again.
+Mail CSM has not tried yet comes first, newest first. Hosting accounts take turns, and so do the scripts of one account. Exim refuses to freeze a message it is delivering at that moment. CSM tries it again after a minute or later, using only the part of the rate that new mail leaves over. A message an administrator thawed is not frozen again, also after CSM restarts.
 
 An `ignore-script`, a suppression rule for the finding or a dry run also stops the freezing.
 
