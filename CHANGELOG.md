@@ -152,6 +152,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Firewall lookup, restart and confirmed apply now report an unreadable saved state. They used to crash or give no answer.
 - Firewall lookups now find an IPv6 address however it is typed, in the CLI and over MCP.
 - Firewall remove and file imports now exit with an error when an address fails. Confirmed apply refuses an invalid number of minutes.
+- `csm firewall audit` now refuses a limit that is not a positive number. It used to show the default 50 entries.
 - Firewall changes applied with the rollback timer are refused when drop-in files make them invalid, and undone even if the daemon cannot start.
 - After a hand edit of the configuration, verified bots and the firewall rollback timer refuse a save from an outdated page and accept it once reloaded.
 - Saving verified bots in the Web UI no longer drops crawlers defined in drop-in files until the next restart.

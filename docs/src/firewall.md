@@ -196,7 +196,7 @@ csm firewall restart                             # Reapply full ruleset
 csm firewall profile save|list|restore <name>    # Profile management
 
 # Audit
-csm firewall audit [limit]                       # View audit log
+csm firewall audit [limit]                       # View the last entries of the audit log (default 50, a positive number)
 
 # GeoIP
 csm firewall update-geoip                        # Update the lists of the blocked countries

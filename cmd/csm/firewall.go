@@ -1083,9 +1083,12 @@ func fwAudit() {
 	args := fwArgs()
 	limit := 50
 	if len(args) > 0 {
-		if n, err := strconv.Atoi(args[0]); err == nil && n > 0 {
-			limit = n
+		n, err := strconv.Atoi(args[0])
+		if err != nil || n < 1 {
+			fmt.Fprintf(os.Stderr, "Invalid limit '%s': use a positive whole number\n", args[0])
+			os.Exit(1)
 		}
+		limit = n
 	}
 
 	raw := requireDaemon(control.CmdFirewallAudit, control.FirewallAuditArgs{Limit: limit})
