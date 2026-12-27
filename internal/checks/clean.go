@@ -766,11 +766,12 @@ func phpWithoutOutput(src string) bool {
 func removeIncludeInjections(content string) (string, []string) {
 	var removals []string
 	lines := strings.Split(content, "\n")
-	var clean []string
+	drop := map[int]bool{}
 
 	for i, line := range lines {
 		if cleanRegexpMaliciousInclude.MatchString(line) {
 			removals = append(removals, fmt.Sprintf("removed @include injection: %s", trimCleanRemovalLine(line)))
+			drop[i] = true
 			continue
 		}
 
@@ -785,14 +786,74 @@ func removeIncludeInjections(content string) (string, []string) {
 				strings.Count(contextLower, ". ") > 5 // heavy string concatenation
 			if isObfuscated {
 				removals = append(removals, fmt.Sprintf("removed obfuscated @include: %s", trimCleanRemovalLine(line)))
-				continue
+				drop[i] = true
 			}
 		}
-
-		clean = append(clean, line)
 	}
 
-	return strings.Join(clean, "\n"), removals
+	return withoutPHPLines(content, lines, drop), removals
+}
+
+// withoutPHPLines returns content without the given lines. A line that starts
+// or ends PHP code keeps its tags and page text, so that the code around it
+// does not become page text or the other way round.
+func withoutPHPLines(content string, lines []string, drop map[int]bool) string {
+	if len(drop) == 0 {
+		return content
+	}
+	code := phpCodeBytes(content)
+	var kept []string
+	offset := 0
+	for i, line := range lines {
+		start := offset
+		offset += len(line) + 1
+		if drop[i] {
+			var rest []byte
+			for j := range len(line) {
+				if !code[start+j] {
+					rest = append(rest, line[j])
+				}
+			}
+			text := strings.TrimSpace(string(rest))
+			emptyBlock := strings.HasPrefix(text, "<?") && strings.HasSuffix(text, "?>") && cleanLeavesNothing(text)
+			if text == "" || emptyBlock || len(rest) == len(line) {
+				continue
+			}
+			line = string(rest)
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
+// phpCodeBytes marks the bytes of content that are PHP code. Its tags are not,
+// except those of an echo block, which would be invalid without its value.
+func phpCodeBytes(content string) []bool {
+	marked := make([]bool, len(content))
+	var code strings.Builder
+	for i := 0; ; {
+		open := strings.Index(content[i:], "<?")
+		if open < 0 {
+			return marked
+		}
+		tag := i + open
+		start := tag + 2
+		rest := content[start:]
+		echo := strings.HasPrefix(rest, "=")
+		if len(rest) > 3 && strings.EqualFold(rest[:3], "php") && isPHPOpenTagSpace(rest[3]) {
+			start += 4
+		}
+		i = copyPHPModeRegion(&code, content, start)
+		end := i
+		if echo {
+			start = tag
+		} else if i-2 >= start && content[i-2:i] == "?>" {
+			end -= 2
+		}
+		for ; start < end; start++ {
+			marked[start] = true
+		}
+	}
 }
 
 func trimCleanRemovalLine(line string) string {
@@ -1471,22 +1532,17 @@ func FormatCleanResult(r CleanResult) string {
 func removeMultiLayerBase64(content string) (string, []string) {
 	var removals []string
 	lines := strings.Split(content, "\n")
-	var clean []string
+	drop := map[int]bool{}
 
-	for _, line := range lines {
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if len(trimmed) < 80 {
-			clean = append(clean, line)
-			continue
-		}
-		if cleanRegexpMultiB64.MatchString(trimmed) || cleanRegexpChainedB64.MatchString(trimmed) {
+		if len(trimmed) >= 80 && (cleanRegexpMultiB64.MatchString(trimmed) || cleanRegexpChainedB64.MatchString(trimmed)) {
 			removals = append(removals, fmt.Sprintf("removed multi-layer base64 chain (%d chars)", len(trimmed)))
-			continue
+			drop[i] = true
 		}
-		clean = append(clean, line)
 	}
 
-	return strings.Join(clean, "\n"), removals
+	return withoutPHPLines(content, lines, drop), removals
 }
 
 // --- Strategy 6: chr()/pack() constructed code ---
@@ -1513,7 +1569,6 @@ func removeChrPackInjections(content string) (string, []string) {
 		}
 	}
 
-	var clean []string
 	for i, line := range lines {
 		if dropLine[i] {
 			removals = append(removals, fmt.Sprintf("removed chr() chain injection (line %d, %d chars)", i+1, len(strings.TrimSpace(line))))
@@ -1527,14 +1582,12 @@ func removeChrPackInjections(content string) (string, []string) {
 			if strings.Contains(lower, "eval") || strings.Contains(lower, "$_") ||
 				strings.Contains(lower, "system") || strings.Contains(lower, "exec") {
 				removals = append(removals, fmt.Sprintf("removed pack() code construction (line %d)", i+1))
-				continue
+				dropLine[i] = true
 			}
 		}
-
-		clean = append(clean, line)
 	}
 
-	return strings.Join(clean, "\n"), removals
+	return withoutPHPLines(content, lines, dropLine), removals
 }
 
 var (
@@ -1694,12 +1747,11 @@ func lineIndexForOffset(offsets []int, byteOffset int) int {
 func removeHexVarInjections(content string) (string, []string) {
 	var removals []string
 	lines := strings.Split(content, "\n")
-	var clean []string
+	drop := map[int]bool{}
 
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if len(trimmed) < 30 {
-			clean = append(clean, line)
 			continue
 		}
 
@@ -1711,12 +1763,10 @@ func removeHexVarInjections(content string) (string, []string) {
 				strings.Contains(lower, "assert(") || strings.Contains(lower, "$_post") ||
 				strings.Contains(lower, "$_request") || strings.Contains(lower, "$_get") {
 				removals = append(removals, fmt.Sprintf("removed hex-encoded variable injection (line %d, %d chars)", i+1, len(trimmed)))
-				continue
+				drop[i] = true
 			}
 		}
-
-		clean = append(clean, line)
 	}
 
-	return strings.Join(clean, "\n"), removals
+	return withoutPHPLines(content, lines, drop), removals
 }

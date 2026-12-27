@@ -693,7 +693,7 @@ WordPress core, plugin and theme files are cleaned in place, with nine exception
 | The file is larger than about 1 MiB after cleaning | Leaves the file untouched for review, because CSM cannot check all of it. |
 | The WordPress core release, or the wordpress.org plugin release, that the site runs does not ship the file | The file was planted. CSM quarantines it. |
 
-CSM removes a first PHP block as a whole only when nothing in it could belong to the site, and a chain of `chr()` calls only when the file runs its value. A chain that stays may only serve as a table to search in, otherwise the file is left untouched for review. It checks that an appended call stands alone before removing it. A blank line or a suspicious string alone does not identify the end of the site's code.
+CSM removes a first PHP block as a whole only when nothing in it could belong to the site, and a chain of `chr()` calls only when the file runs its value. A chain that stays may only serve as a table to search in, otherwise the file is left untouched for review. It checks that an appended call stands alone before removing it. A blank line or a suspicious string alone does not identify the end of the site's code. A removed line leaves its PHP tags and page text in the file.
 
 Page output is any text outside PHP code, including short and echo tags.
 

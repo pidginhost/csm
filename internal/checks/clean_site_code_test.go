@@ -410,3 +410,30 @@ func TestAutoCleanKeepsTableBesideUnrelatedVariable(t *testing.T) {
 		}
 	}
 }
+
+// A removed line can hold the tag that starts or ends the PHP code around it.
+func TestSurgicalCleanKeepsTagsOfRemovedLines(t *testing.T) {
+	double := "eval(base64_decode(base64_decode('" + strings.Repeat("QUJDREVGRw==", 8) + "')));"
+	chain := "eval(chr(115).chr(121).chr(115).chr(116).chr(101).chr(109));"
+	for name, tc := range map[string]struct{ content, want string }{
+		"double decode":     {"<?php " + double + "\n$host = 'db.example';\n", "<?php \n$host = 'db.example';\n"},
+		"uppercase tag":     {"<?PHP\t" + double + "\r\n$host = 'db.example';\r\n", "<?PHP\t\n$host = 'db.example';\r\n"},
+		"character chain":   {"<?php " + chain + "\n$host = 'db.example';\n", "<?php \n$host = 'db.example';\n"},
+		"split chain":       {"<?php eval(\nchr(115).chr(121).chr(115).chr(116).chr(101)\n);\n$host = 'db.example';\n", "<?php \n$host = 'db.example';\n"},
+		"packed":            {"<?php $f = pack('H*', '73797374656d'); eval($f);\n$host = 'db.example';\n", "<?php \n$host = 'db.example';\n"},
+		"hex variable":      {"<?php $GLOBALS[\"\\x61\\x64\\x6d\\x69\"] = eval($q);\n$host = 'db.example';\n", "<?php \n$host = 'db.example';\n"},
+		"end tag":           {"<?php\n$host = 'db.example';\n" + double + " ?>\n<h1>Shop</h1>\n", "<?php\n$host = 'db.example';\n?>\n<h1>Shop</h1>\n"},
+		"include, end tag":  {"<?php\n$host = 'db.example';\n@include('/tmp/x.php'); ?>\n<h1>Shop</h1>\n", "<?php\n$host = 'db.example';\n?>\n<h1>Shop</h1>\n"},
+		"page text on line": {"<h1>My Shop</h1><?php " + double + " ?><p>x</p>\n<?php echo 'site';\n", "<h1>My Shop</h1><?php ?><p>x</p>\n<?php echo 'site';\n"},
+		"echo tag":          {"<h1>My <?= base64_decode(base64_decode('" + strings.Repeat("QUJDREVGRw==", 8) + "')) ?>Shop</h1>\n<?php echo 'site';\n", "<h1>My Shop</h1>\n<?php echo 'site';\n"},
+		"block on own line": {"<h1>Shop</h1>\n<?php " + double + " ?>\n<?php echo 'site';\n", "<h1>Shop</h1>\n<?php echo 'site';\n"},
+		"own line":          {"<?php\n" + double + "\n$host = 'db.example';\n", "<?php\n$host = 'db.example';\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, _, err := surgicalClean([]byte(tc.content))
+			if err != nil || got != tc.want {
+				t.Fatalf("error %v, cleaned content:\n%s\nwant:\n%s", err, got, tc.want)
+			}
+		})
+	}
+}
