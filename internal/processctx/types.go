@@ -14,7 +14,6 @@ type processEntry struct {
 	PPID      int
 	UID       int
 	UIDKnown  bool
-	Root      bool
 	User      string
 	Account   string
 	Comm      string
@@ -23,7 +22,6 @@ type processEntry struct {
 	StartedAt time.Time
 	ProcRead  bool
 	lastTouch time.Time
-	version   uint64
 }
 
 // ProcessContext is the wire/serialization shape. Built at read time by
@@ -33,8 +31,6 @@ type ProcessContext struct {
 	PID       int             `json:"pid"`
 	PPID      int             `json:"ppid"`
 	UID       int             `json:"uid"`
-	UIDKnown  bool            `json:"-"` // false: UID 0 stands for unknown
-	Root      bool            `json:"-"`
 	User      string          `json:"user,omitempty"`
 	Account   string          `json:"account,omitempty"`
 	Comm      string          `json:"comm,omitempty"`
@@ -45,7 +41,6 @@ type ProcessContext struct {
 	// Exec events carry the requested filename, which can name a symlink or
 	// script. Only procfs enrichment supplies the resolved executable.
 	ExeResolved bool `json:"-"`
-	version     uint64
 }
 
 // MaxParentDepth caps the parent chain walked during materialization.

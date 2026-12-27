@@ -11,7 +11,6 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	bpfprog "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
-	"github.com/pidginhost/csm/internal/processctx"
 )
 
 func TestSensitiveFileRenameAfterDeliveredWrite(t *testing.T) {
@@ -114,34 +113,6 @@ func TestSensitiveFileRenameScanCannotCoverDifferentWriter(t *testing.T) {
 	f := h.s.attribute(alert.Finding{FilePath: path, Severity: alert.High}, cur[path], contents)
 	if digest := h.s.renames[path].describes(h.s.digests[path], cur[path]); digest != first.ContentDigest || f.Severity != alert.High || !strings.Contains(f.Details, "PID: 1073741825,") {
 		t.Fatalf("finding for the first writer describes the wrong version: %q, %s", digest, f.Details)
-	}
-}
-
-func TestSensitiveFileRenameIgnoresStaleAncestryCache(t *testing.T) {
-	old := ancestryCache.Load()
-	t.Cleanup(func() { wireAncestryCache(old) })
-	cache := processctx.NewCache(8, time.Minute)
-	wireAncestryCache(cache)
-	const exe = "/usr/local/cpanel/bin/tool"
-	overridePanelToolRoots(t, cpanelRoots)
-	overrideExeStat(t, map[string]struct {
-		mode os.FileMode
-		uid  uint32
-	}{exe: {0o755, 0}})
-	pid := os.Getppid()
-	stat, err := os.ReadFile("/proc/self/stat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	started, ok := processctx.ProcStartOffset(stat)
-	if !ok {
-		t.Fatal("no process start")
-	}
-	cache.PutFromProcStartedAt(os.Getpid(), pid, 0, "", "", "tool", exe, nil, time.Unix(1, 0))
-	overrideProcRoot(t, t.TempDir())
-	ev := SensitiveFileEvent{PID: uint32(os.Getpid()), Start: uint64(started) + 1}
-	if got := ev.provenance(); got != "" {
-		t.Fatalf("accepted stale proof: %q", got)
 	}
 }
 

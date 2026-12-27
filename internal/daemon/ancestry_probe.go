@@ -1,7 +1,7 @@
 package daemon
 
-// Provenance must be available before any detector starts, even when the
-// optional BPF monitors never initialize the process-context cache.
+// Provenance must be available before any detector starts, with or without the
+// optional BPF monitors.
 func init() { wireAncestryProvenance() }
 
 // pkgManagerComms are the process names CSM treats as evidence that an

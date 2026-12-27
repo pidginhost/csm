@@ -1594,7 +1594,7 @@ A root-owned file receives a Warning when its writer has one of these ancestries
 - package-manager ancestry during an active package window
 - verified live root ancestry of an initramfs build
 
-Each of these requires root from the writer through the process that proves the ancestry. A non-root process or an unknown user in between keeps the finding Critical. An initramfs build also needs live credentials, so cached names do not qualify.
+Each of these requires root from the writer through the process that proves the ancestry. A non-root process or an unknown user in between keeps the finding Critical.
 
 #### When the writer has already exited
 
@@ -1609,7 +1609,7 @@ That proof has limits:
 - It is tied to the open file and its directory placement. Symlinks, mounts below the temporary root, renamed or replaced files and directories, and a file that was not owned by root when it was written cannot carry it.
 - A file the build itself has already removed keeps the proof.
 - The proof's lifetime starts when the proven write was seen, and exited writers cannot extend it.
-- Read errors and non-root or unknown credentials rule out directory proof, even if the writer has exited and only the cache records those credentials.
+- Read errors and a known non-root process in the ancestry do not qualify as an exited root writer.
 - Occupant scans are spaced per work directory. When scan capacity is full, findings without other proof stay Critical.
 
 When the writer has exited and there is no such proof, the finding says so and stays Critical. The finding also stays Critical when the writer is still running and its ancestry proves nothing.
@@ -1918,17 +1918,11 @@ If the alert queue fills, CSM retries the captured finding. It saves outstanding
 
 Control-panel ancestry is read from the executable a parent process actually runs, not from the name it reports. The executable must be a root-owned file inside the panel's own directory that no other user can write.
 
-The panel process and everything between it and the writer must run as root. Someone who opens a shell through the panel and becomes root there is not panel maintenance, so the alert keeps its severity. The same holds for a package manager. What started the panel process or package manager does not matter.
+The panel process and everything between it and the writer must run as root, by both real and effective user. Someone who opens a shell through the panel and becomes root there is not panel maintenance, so the alert keeps its severity. The same holds for a package manager. What started the panel process or package manager does not matter.
 
-Cached executable evidence must come from a resolved procfs link. An exec-event filename or script argument does not qualify.
+Ancestry is available on every Linux build before monitoring starts. CSM reads it from procfs while the processes run. A process that has already exited proves nothing.
 
-Ancestry is available on every Linux build before monitoring starts. For writes in place, CSM checks both the real and effective users. For cached processes still running, CSM checks the name, parent, any recorded start time and the executable used to prove panel maintenance. A cached parent that started after its child cannot vouch for it.
-
-If CSM sees a cached process drop root, its earlier credentials no longer count after exit. A process that drops root and exits between observations can still appear as root.
-
-For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether each of the nearest ancestors was root at that moment, so a non-root ancestor that has already exited still ends the chain. This also applies to programs started by CSM.
-
-The replacement event records only the writer's real user. CSM checks its effective user while it is still running. After exit, a matching cached record can rule out root, but CSM cannot verify the writer's effective user at the moment of replacement.
+For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether each of the nearest ancestors was root at that moment, so a non-root ancestor that has already exited still ends the chain. The same rule decides whether a program was started by CSM itself.
 
 ### cPanel session log fields
 

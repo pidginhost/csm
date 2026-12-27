@@ -49,7 +49,6 @@ func (r *ProcReader) Read(pid int) (processEntry, error) {
 	if data, ok := readFileWithDeadline(filepath.Join(dir, "status"), r.perFileDeadline); ok {
 		e.PPID = parseStatusPPID(string(data))
 		e.UID, e.UIDKnown = parseStatusUIDKnown(string(data))
-		e.Root = StatusUIDIsRoot(string(data))
 		e.Comm = parseStatusName(string(data))
 	}
 	if data, ok := readFileWithDeadline(filepath.Join(dir, "cmdline"), r.perFileDeadline); ok {
@@ -216,18 +215,6 @@ func parseStatusPPID(s string) int {
 		}
 	}
 	return 0
-}
-
-// StatusUIDIsRoot requires both real and effective root in the same
-// procfs status snapshot. Missing credentials cannot prove ancestry.
-func StatusUIDIsRoot(status string) bool {
-	for line := range strings.SplitSeq(status, "\n") {
-		if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
-			ids := strings.Fields(rest)
-			return len(ids) >= 2 && ids[0] == "0" && ids[1] == "0"
-		}
-	}
-	return false
 }
 
 func parseStatusUID(s string) int {

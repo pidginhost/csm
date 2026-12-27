@@ -15,7 +15,6 @@ import (
 
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/platform"
-	"github.com/pidginhost/csm/internal/processctx"
 )
 
 // procRootDir is the procfs mount used by the ancestry walker. A var so
@@ -48,9 +47,6 @@ type ancestryEvidence struct {
 	// exited, with no non-root or unknown credentials encountered first.
 	// Read errors alone do not establish exit: see procGone.
 	vanished bool
-	// A cache miss says nothing about an exited writer. An observed
-	// credential or identity mismatch rules out borrowing prior proof.
-	cacheRejected bool
 }
 
 // procGone reports whether a procfs read failed because the process no longer
@@ -107,8 +103,9 @@ func readProcAncestry(pid int32, panelRoots []string, limit int) ancestryEvidenc
 	return ev
 }
 
+// procStatus is what one look at a process in procfs showed.
 type procStatus struct {
-	comm, exe       string
+	comm            string
 	ppid            int32
 	root, panelTool bool
 }
@@ -127,16 +124,15 @@ func readProcStatus(pid int32, panelRoots []string) (p procStatus, err error) {
 			return procStatus{}, openErr
 		}
 		defer func() { _ = proc.Close() }()
-		p.exe, _ = proc.Readlink("exe")
-		p.panelTool = trustedPanelExe(p.exe, panelRoots)
+		exe, _ := proc.Readlink("exe")
+		p.panelTool = trustedPanelExe(exe, panelRoots)
 		data, err = proc.ReadFile("status")
 	}
 	if err != nil {
 		return procStatus{}, err
 	}
-	status := string(data)
 	p.ppid = -1
-	for line := range strings.SplitSeq(status, "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		switch {
 		case strings.HasPrefix(line, "Name:"):
 			p.comm = strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
@@ -146,10 +142,19 @@ func readProcStatus(pid int32, panelRoots []string) (p procStatus, err error) {
 				return procStatus{}, err
 			}
 			p.ppid = int32(n)
+		case strings.HasPrefix(line, "Uid:"):
+			p.root = statusUIDIsRoot(line)
 		}
 	}
-	p.root = processctx.StatusUIDIsRoot(status)
 	return p, nil
+}
+
+// statusUIDIsRoot reports whether a /proc status Uid line names root as both
+// the real and the effective user. A set-uid helper started by another user
+// keeps that user's real id, so it never qualifies.
+func statusUIDIsRoot(line string) bool {
+	ids := strings.Fields(strings.TrimPrefix(line, "Uid:"))
+	return len(ids) >= 2 && ids[0] == "0" && ids[1] == "0"
 }
 
 // Check the path before stat because an ancestor's exe can point anywhere.
@@ -168,36 +173,18 @@ var panelToolRoots = func() []string { return platform.Detect().PanelToolRoots()
 
 // wireAncestryProvenance installs the ancestry hook the checks package uses to
 // rescore sensitive-file findings. The /proc walk needs no BPF, so this runs
-// on every Linux host; wireAncestryCache only adds a cache that survives
-// process exit.
+// on every Linux host.
 func wireAncestryProvenance() { checks.AncestryProvenance = ancestryProvenanceReason }
 
-// ancestryEvidenceFor preserves cached panel and package evidence after
-// process exit. Initramfs evidence requires a live root process chain;
-// missing credentials leave that arm at the original severity.
+// ancestryEvidenceFor reads the evidence for a file event's writer. It does not
+// ask the process-context cache: that one holds only processes started by other
+// users than root, so it can never prove a root chain.
 func ancestryEvidenceFor(pid int32) ancestryEvidence {
 	if pid <= 0 {
 		return ancestryEvidence{}
 	}
-	roots := panelToolRoots()
-	var cached ancestryEvidence
-	if probe := cachedAncestryEvidence; probe != nil {
-		cached = probe(uint32(pid), roots)
-		if cached.panelTool {
-			return cached
-		}
-	}
-	// The cache has neither both current credentials nor a pinned parent
-	// chain. Only live procfs evidence can authorize initramfs demotion.
-	live := procAncestryEvidence(pid, roots)
-	live.packageManager = live.packageManager || cached.packageManager
-	live.vanished = live.vanished && !cached.cacheRejected
-	return live
+	return procAncestryEvidence(pid, panelToolRoots())
 }
-
-// cachedAncestryEvidence reads the same evidence out of the BPF processctx
-// cache. Nil on hosts built or running without BPF.
-var cachedAncestryEvidence func(pid uint32, panelRoots []string) ancestryEvidence
 
 const (
 	pkgAncestryReason       = "ancestor is package manager"

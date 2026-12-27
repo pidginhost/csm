@@ -1031,35 +1031,19 @@ func (a sensitiveAncestor) matchesProcess() bool {
 	return alive && now.Equal(started)
 }
 
-// The event carries only the writer's real UID. Never borrow the effective
-// UID of a later occupant of the PID. After exit, a matching cached record
-// can contradict the event's apparent root credentials, never supply proof.
+// The event carries only the writer's real UID. While that process still runs,
+// its effective UID has to be root too. A later occupant of the PID proves
+// nothing about it.
 func (ev SensitiveFileEvent) rootWriter() bool {
 	if ev.UID != 0 || ev.PID == 0 || ev.Start == 0 {
 		return false
 	}
 	// #nosec G115 -- Linux task IDs fit in a signed pid_t.
 	p, err := readProcStatus(int32(ev.PID), nil)
-	if p.root {
-		return (sensitiveAncestor{Start: ev.Start, PID: ev.PID}).matchesProcess()
+	if err != nil {
+		return procGone(err)
 	}
-	gone := procGone(err)
-	cache := ancestryCache.Load()
-	if cache == nil {
-		return gone
-	}
-	entry := cache.Materialize(int(ev.PID))
-	if entry == nil || entry.StartedAt == nil {
-		return gone
-	}
-	start, known := rootProcessClock.StartTimeFromBootNS(ev.Start)
-	if !known || !entry.StartedAt.Equal(start) {
-		return gone
-	}
-	if !gone {
-		cache.RevokeRoot(entry)
-	}
-	return gone && entry.Root
+	return p.root && (sensitiveAncestor{Start: ev.Start, PID: ev.PID}).matchesProcess()
 }
 
 // A program started by CSM can change users. Only a root chain is our own.
@@ -1078,8 +1062,7 @@ func (ev SensitiveFileEvent) fromCSM() bool {
 	return false
 }
 
-// The PID-only cache can still describe a previous occupant even if
-// /proc now agrees with the event. Use live evidence for a rename.
+// liveRenameAncestry names what up to limit processes from pid upwards prove.
 func liveRenameAncestry(pid uint32, limit int) string {
 	ev := readProcAncestry(int32(pid), panelToolRoots(), limit) // #nosec G115 -- Linux task IDs fit in a signed pid_t.
 	switch {

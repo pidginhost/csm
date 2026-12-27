@@ -16,7 +16,6 @@ type Cache struct {
 	ttl       time.Duration
 	ll        *list.List            // front = most-recently-used
 	index     map[int]*list.Element // pid -> element holding *processEntry
-	version   uint64
 	now       func() time.Time
 	evictions atomic.Uint64
 	ttlPurges atomic.Uint64
@@ -50,8 +49,6 @@ func (c *Cache) Put(e processEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e.lastTouch = c.now()
-	c.version++
-	e.version = c.version
 	if el, ok := c.index[e.PID]; ok {
 		el.Value = &e
 		c.ll.MoveToFront(el)
@@ -61,20 +58,6 @@ func (c *Cache) Put(e processEntry) {
 	c.index[e.PID] = el
 	for c.ll.Len() > c.cap {
 		c.evictOldestLocked()
-	}
-}
-
-// RevokeRoot withdraws ancestry proof after a live observation contradicted
-// the cache. A concurrent exec or enrichment may have replaced this snapshot
-// while the caller read procfs, even without changing the PID or start time.
-func (c *Cache) RevokeRoot(snapshot *ProcessContext) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if el := c.index[snapshot.PID]; el != nil {
-		entry := el.Value.(*processEntry)
-		if entry.version == snapshot.version {
-			entry.Root = false
-		}
 	}
 }
 
@@ -136,8 +119,7 @@ func (c *Cache) removeLocked(el *list.Element) {
 }
 
 // PutFromExec is a minimal constructor for callers that have only
-// PID/UID/comm/exe from an exec event. The daemon only caches non-root
-// exec events. Callers supplying root here assert both UIDs are root.
+// PID/UID/comm/exe from an exec event. UIDKnown is true even for UID 0.
 func (c *Cache) PutFromExec(pid, ppid, uid int, comm, exe string) {
 	c.PutFromExecStartedAt(pid, ppid, uid, comm, exe, time.Time{})
 }
@@ -145,13 +127,13 @@ func (c *Cache) PutFromExec(pid, ppid, uid int, comm, exe string) {
 // PutFromExecStartedAt is PutFromExec with a detector-supplied process start
 // time for PID-reuse validation.
 func (c *Cache) PutFromExecStartedAt(pid, ppid, uid int, comm, exe string, startedAt time.Time) {
-	c.Put(processEntry{PID: pid, PPID: ppid, UID: uid, UIDKnown: true, Root: uid == 0, Comm: comm, Exe: exe, StartedAt: startedAt})
+	c.Put(processEntry{PID: pid, PPID: ppid, UID: uid, UIDKnown: true, Comm: comm, Exe: exe, StartedAt: startedAt})
 }
 
 // PutFromProc inserts a fully populated entry from /proc-style data. The
 // current enricher validates and writes inside processctx; this helper keeps a
 // public constructor for tests and future non-daemon callers without exposing
-// processEntry. The supplied UID represents both real and effective users.
+// processEntry.
 func (c *Cache) PutFromProc(pid, ppid, uid int, user, account, comm, exe string, cmdline []string) {
 	c.PutFromProcStartedAt(pid, ppid, uid, user, account, comm, exe, cmdline, time.Time{})
 }
@@ -159,7 +141,7 @@ func (c *Cache) PutFromProc(pid, ppid, uid int, user, account, comm, exe string,
 // PutFromProcStartedAt is PutFromProc with a known process start time.
 func (c *Cache) PutFromProcStartedAt(pid, ppid, uid int, user, account, comm, exe string, cmdline []string, startedAt time.Time) {
 	c.Put(processEntry{
-		PID: pid, PPID: ppid, UID: uid, UIDKnown: true, Root: uid == 0,
+		PID: pid, PPID: ppid, UID: uid, UIDKnown: true,
 		User: user, Account: account,
 		Comm: comm, Exe: exe, Cmdline: cmdline, StartedAt: startedAt, ProcRead: true,
 	})

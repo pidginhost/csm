@@ -188,28 +188,7 @@ func TestProcAncestryDepthCap(t *testing.T) {
 	}
 }
 
-func TestAncestryEvidencePreservesCachedPackageProbe(t *testing.T) {
-	// Package evidence survives process exit even when live credentials are gone.
-	overrideProcRoot(t, t.TempDir())
-	oldProbe := cachedAncestryEvidence
-	cachedAncestryEvidence = func(pid uint32, _ []string) ancestryEvidence {
-		return ancestryEvidence{packageManager: pid == 555}
-	}
-	t.Cleanup(func() { cachedAncestryEvidence = oldProbe })
-
-	if !ancestryEvidenceFor(555).packageManager {
-		t.Fatal("cached probe hit must qualify")
-	}
-	if !ancestryEvidenceFor(556).none() {
-		t.Fatal("probe miss with empty /proc must not qualify")
-	}
-}
-
-func TestAncestryEvidenceFallsBackToProcWalk(t *testing.T) {
-	oldProbe := cachedAncestryEvidence
-	cachedAncestryEvidence = nil
-	t.Cleanup(func() { cachedAncestryEvidence = oldProbe })
-
+func TestAncestryEvidenceForWalksProc(t *testing.T) {
 	root := fakeProc(t, map[int32]struct {
 		comm string
 		ppid int32
@@ -220,7 +199,7 @@ func TestAncestryEvidenceFallsBackToProcWalk(t *testing.T) {
 	overrideProcRoot(t, root)
 
 	if !ancestryEvidenceFor(300).packageManager {
-		t.Fatal("nil cached probe must fall back to /proc walk")
+		t.Fatal("cpio under dnf must be recognized")
 	}
 }
 
@@ -537,22 +516,6 @@ func TestProcInitramfsDoesNotMixProcessNames(t *testing.T) {
 	}
 }
 
-func TestCachedPackageEvidenceDoesNotHideLiveInitramfs(t *testing.T) {
-	oldProbe := cachedAncestryEvidence
-	cachedAncestryEvidence = func(uint32, []string) ancestryEvidence { return ancestryEvidence{packageManager: true} }
-	t.Cleanup(func() { cachedAncestryEvidence = oldProbe })
-	root := fakeProc(t, map[int32]struct {
-		comm string
-		ppid int32
-	}{300: {"dracut", 1}})
-	writeProcStatus(t, root, 300, 1, "Uid:\t0\t0\t0\t0\n")
-	overrideProcRoot(t, root)
-	got := ancestryEvidenceFor(300)
-	if !got.packageManager || !got.initramfsBuilder {
-		t.Fatalf("lost independent ancestry evidence: %+v", got)
-	}
-}
-
 // A walk that stops at an exited process says so: only then may the writer be
 // judged by what its work directory already proved.
 func TestProcAncestryReportsVanishedProcess(t *testing.T) {
@@ -686,11 +649,9 @@ var credentialLines = map[string]string{
 // maintenance. An ancestor vouches only through processes that are all root.
 func TestProcAncestryStopsAtNonRoot(t *testing.T) {
 	const writer, shell, tool = 300, 200, 100
-	oldProbe := cachedAncestryEvidence
-	cachedAncestryEvidence = nil
 	oldWindow := tmpExecPkgWindow
 	tmpExecPkgWindow = func(time.Time) bool { return true }
-	t.Cleanup(func() { cachedAncestryEvidence, tmpExecPkgWindow = oldProbe, oldWindow })
+	t.Cleanup(func() { tmpExecPkgWindow = oldWindow })
 	overridePanelToolRoots(t, cpanelRoots)
 	const exe = "/usr/local/cpanel/bin/jailshell"
 	overrideExeStat(t, map[string]struct {
@@ -742,5 +703,30 @@ func TestProcAncestryPackageManagerStartedByUser(t *testing.T) {
 	overrideProcRoot(t, root)
 	if got := procAncestryEvidence(300, nil); got != (ancestryEvidence{packageManager: true}) {
 		t.Fatalf("evidence = %+v, want the package manager", got)
+	}
+}
+
+// The other tests read a made-up tree. This one reads the real procfs.
+func TestReadProcStatusOfARunningProcess(t *testing.T) {
+	exe, err := os.Readlink("/proc/self/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrideExeStat(t, map[string]struct {
+		mode os.FileMode
+		uid  uint32
+	}{exe: {0o755, 0}})
+	pid := int32(os.Getpid())
+	for name, roots := range map[string][]string{"panel": {filepath.Dir(exe)}, "other panel": cpanelRoots, "no panel": nil} {
+		p, err := readProcStatus(pid, roots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.panelTool != (name == "panel") || p.ppid != int32(os.Getppid()) || p.root != (os.Getuid() == 0 && os.Geteuid() == 0) || p.comm == "" {
+			t.Errorf("%s: %+v", name, p)
+		}
+		if _, err := readProcStatus(1<<30, roots); !procGone(err) {
+			t.Errorf("%s: missing process gave %v", name, err)
+		}
 	}
 }
