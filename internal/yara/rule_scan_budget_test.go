@@ -412,3 +412,67 @@ func TestRuleScanBudgetArchiveLoaderMatchCap(t *testing.T) {
 		"saturated_disjoint_matches.php": content,
 	})
 }
+
+// These rules parse commands, tokens or neighbouring lines. Dense runs of one
+// piece must not multiply into the others.
+func TestRuleScanBudgetStructuredRules(t *testing.T) {
+	for _, tc := range []struct {
+		rule   string
+		inputs map[string][]byte
+	}{
+		{"spam_htaccess_redirect", map[string][]byte{
+			"conditions.htaccess": []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\n", 15_000)),
+			"redirects.htaccess":  []byte(strings.Repeat("RewriteRule ^ https://example.test/ [R=301,L]\n", 13_000)),
+			"blocks.htaccess":     []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\nRewriteRule ^ https://example.test/ [R]\n", 6_000)),
+			"near_limit.htaccess": []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\nRewriteRule ^ https://example.test/ [R]\n", 499)),
+			"one_line.htaccess":   []byte("RewriteCond " + strings.Repeat("HTTP_USER_AGENT RewriteRule https://a.test ", 7_000)),
+			"flags.htaccess":      []byte("RewriteRule ^ https://a.test/ [" + strings.Repeat("NC,", 200_000)),
+		}},
+		{"revshell_bash_tcp", map[string][]byte{
+			"shell_flags.sh":  []byte("bash" + strings.Repeat(" -i", 200_000)),
+			"shell_words.sh":  []byte(strings.Repeat("bash -i ", 75_000)),
+			"descriptors.sh":  []byte(strings.Repeat("exec 3<>/dev/tcp/localhost/80\n", 20_000)),
+			"shell_reads.sh":  []byte(strings.Repeat("sh <&3 ", 85_000)),
+			"device_names.sh": []byte(strings.Repeat("/dev/tcp/", 65_000)),
+		}},
+		{"revshell_python", map[string][]byte{
+			"imports.py":    []byte(strings.Repeat("import ", 85_000)),
+			"commands.py":   []byte("import socket\ns.connect(a)\n" + strings.Repeat("d = s.recv(9)\ndef f():\n subprocess.run(c, shell=True)\n", 10_000)),
+			"near_limit.py": []byte("import socket\ns.connect(a)\n" + strings.Repeat("d = s.recv(9)\ndef f():\n subprocess.run(c, shell=True)\n", 999)),
+			"open_calls.py": []byte("import socket\ns.connect(a)\n" + strings.Repeat("subprocess.run(c, ", 33_000)),
+			"names.py":      []byte("stdin=" + strings.Repeat("a.", 300_000)),
+			"shells.py":     []byte(strings.Repeat("'/bin/sh', ", 55_000)),
+		}},
+		{"revshell_nc_mkfifo", map[string][]byte{
+			"pipes.sh":       []byte("mkfifo p\n" + strings.Repeat("| nc ", 120_000)),
+			"tool_names.sh":  []byte("mkfifo p\n" + strings.Repeat("nc ", 200_000)),
+			"shell_names.sh": []byte("mkfifo p\n" + strings.Repeat("sh -c ", 100_000)),
+			"paths.sh":       []byte("mkfifo p\n" + strings.Repeat("| /bin/", 85_000)),
+		}},
+		{"backdoor_bashrc_injection", map[string][]byte{
+			"substitutions.sh":     []byte(strings.Repeat("eval $(", 85_000)),
+			"open_substitution.sh": []byte("eval $(" + strings.Repeat("base64 ", 85_000)),
+			"decoder_flags.sh":     []byte("eval $(base64" + strings.Repeat(" -i", 200_000)),
+			"launch_chain.sh":      []byte(strings.Repeat("nohup setsid ", 45_000)),
+			"launch_flags.sh":      []byte("nohup" + strings.Repeat(" -a 1 A=b", 65_000)),
+			"hidden_paths.sh":      []byte("nohup " + strings.Repeat("/.a", 200_000)),
+			"hidden_programs.sh":   []byte(strings.Repeat("nohup /home/u/.a/b/c/d x\n", 24_000)),
+			"background_marks.sh":  []byte("nohup /tmp/a " + strings.Repeat("&x ", 200_000)),
+		}},
+		{"miner_xmrig_config", map[string][]byte{
+			"user_keys.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 65_000)),
+			"far_pools.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 30_000) + strings.Repeat(" ", 800) + strings.Repeat(`"pool":1,`, 30_000)),
+		}},
+		{"dropper_uploader_no_auth", map[string][]byte{
+			"open_blocks.php":   []byte("<?php " + strings.Repeat("{", 600_000)),
+			"block_pairs.php":   []byte("<?php " + strings.Repeat("{{}}", 150_000)),
+			"open_strings.php":  []byte("<?php " + strings.Repeat(`'\'`, 200_000)),
+			"line_comments.php": []byte("<?php " + strings.Repeat("#//\n", 150_000)),
+			"checks.php":        []byte("<?php " + strings.Repeat("if (!current_user_can('a')) { exit; }\n", 16_000)),
+		}},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			requireRuleScanBudget(t, tc.rule, tc.inputs)
+		})
+	}
+}

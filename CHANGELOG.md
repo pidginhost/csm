@@ -17,6 +17,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - PHP Shield now blocks more kinds of small web shells under `wp-content`, including ones padded with filler.
 - With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
+- CSM now detects more forms of reverse shell scripts.
+- CSM now finds hidden background programs among normal lines in shell startup files.
+- Scheduled scans now find more web shells written as Bash, Perl and Python CGI scripts.
 
 ### Changed
 
@@ -181,6 +184,15 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - On Postfix hosts, the rspamd outage alert now says whether mail may be delivered unfiltered, deferred, rejected or held.
 - `csm antispam learn --status` no longer lists deferred requests as unfinished; look one up by its ID.
 - On Postfix hosts, CSM accepts rspamd's milter socket when one side names it under `/var/run` and the other under `/run`.
+- CSM no longer reports clean plugins and themes as web shells when their functions have similar names.
+- Ordinary words, service files and socket code no longer raise false findings for miners, drug spam or remote access tools.
+- Sites that block crawlers and redirect visitors in the same file are no longer reported as redirect spam.
+- Links to booking and tool pages are no longer reported as gambling spam.
+- Network clients and backup scripts that use named pipes are no longer reported as reverse shells.
+- Normal setup commands in shell startup files are no longer reported as backdoors.
+- Blocklists that name browser miners are no longer reported as miners.
+- Documentation search indexes and password hash settings are no longer reported as miner configuration.
+- Plugin upload handlers that check the user's permission first are no longer reported as malicious uploaders.
 
 ## [4.24.0] - 2026-12-26
 

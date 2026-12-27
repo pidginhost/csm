@@ -31,7 +31,7 @@ import (
 var realtimeOnlyRules = map[string]string{
 	"backdoor_cron_reverse_shell":     "Rename, not a gap: byte-identical regex already ships as backdoor_cron_downloader, so the detection runs on every scan. Porting it would double-report",
 	"backdoor_php_auto_append":        "Tier 2: htaccess-scoped; the directive also appears as a string literal in security-plugin PHP, giving 7 port-induced live hits",
-	"backdoor_systemd_service":        "Tier 2: min_match 1 with a single generic literal (the ExecStart directive) and require_regex false, so the regex is decorative and ANY systemd unit satisfies the rule. Caught by a benign-unit control sample, not by corpus measurement",
+	"backdoor_systemd_service":        "Rename, not a gap: backdoor_systemd_service_malicious reads the same ExecStart commands",
 	"backdoor_wp_muplugin_loader":     "Rename, not a gap: the decoded-include arm already ships under backdoor_wp_muplugin. The narrower case-insensitive variant belongs in that rule to avoid double-reporting",
 	"cgi_bash_webshell":               "Rename, and the .yar side is the HARDENED one: cgi_webshell_bash requires the bash shebang at offset 0, which is what keeps the four bare substrings from matching any large bundle. Porting this .yml version by name would replace a hardened rule with the weak original",
 	"cgi_haxor_extension":             "Tier 2: content signal is the literal shebang, which occurs by chance in binary; 473 live hits across 22 file types including .jpg, .pdf, .zip and fonts. Real detection is the .haxor filename and belongs in internal/checks",
@@ -48,7 +48,7 @@ var realtimeOnlyRules = map[string]string{
 	"mailer_bombermail":               "Tier 2: silent on both samples, yet fires on a malware scanner's mail-bomb signature catalogue without any mail-sending behavior. Redesign before porting",
 	"mailer_exim_exploit":             "Tier 2: 268 port-induced live hits, almost all on plugin .js assets; also already a live realtime false positive on the PHPMailer SMTP class in WordPress core",
 	"miner_coinhive_js":               "Rename, not a gap: identical regexes already ship as miner_coinhive",
-	"miner_cryptoloot_js":             "Rename, not a gap: miner_cryptoloot covers the same case-insensitive brand token and hyphenated domain; the Anonymous arm is subsumed by the brand token in both engines",
+	"miner_cryptoloot_js":             "Rename, not a gap: miner_cryptoloot covers the same library, start call and site domain",
 	"miner_monero_wallet":             "Tier 2: silent on both samples, yet fires on a project support page showing a donation address. Redesign before porting",
 	"miner_shell_script":              "Rename, not a gap: miner_shell_downloader matches the same downloader-to-miner span in either case now that its case gap is closed",
 	"network_brute_force":             "Covered and HARDENED under another name: network_brute_force_tool requires the connection in the same loop span as either the credential-list header or a list-consuming operation. This .yml form is bare co-occurrence and fires when an FTP plugin defines separate stored-password and connection helpers",
@@ -71,7 +71,7 @@ var realtimeOnlyRules = map[string]string{
 	"spam_link_injector":              "Covered and HARDENED under another name: spam_wp_footer_injection requires the hide directive inside an inline style attribute, which is what keeps a plugin echoing a style block beside a visible link from matching. This .yml form has no such requirement",
 	"spam_pharma_generic":             "Covered under another name: spam_pharma reads the same drug list with the exact shared-anchor window; the realtime regex uses a conservative chain because RE2 cannot express that position check",
 	"spam_redirect_chain":             "Tier 2: silent on both samples, yet fires on a mobile and desktop redirect keyed on the user agent. Redesign before porting",
-	"spam_seo_link_injection":         "Tier 2: silent on both samples; dofollow beside the generic word slot is ambiguous, but no realistic benign control reproduces it. Validate against real code before porting",
+	"spam_seo_link_injection":         "Tier 2: redesigned to require a gambling term beside the ordinary words slot, toto, duit, juara and mancing inside one link, so a booking link stays silent. Not yet measured on the clean corpus or the live sample; measure before porting",
 	"spam_sitemap_hijack":             "Tier 2: silent on both samples, yet fires on a sitemap listing a legitimate .xyz URL. Redesign before porting",
 	"spam_wp_options_inject":          "Tier 2: silent on both samples, yet fires on an authenticated migration step updating a staged default-prefix options table. Redesign before porting",
 	"spam_wp_post_injector":           "Tier 2: silent on both samples, yet fires on an authenticated gaming-review theme demo importer. Redesign before porting",
@@ -112,6 +112,7 @@ func coveredByAnotherRule(reason string) bool {
 
 var renamedYARARules = map[string]string{
 	"backdoor_cron_reverse_shell": "backdoor_cron_downloader",
+	"backdoor_systemd_service":    "backdoor_systemd_service_malicious",
 	"backdoor_wp_muplugin_loader": "backdoor_wp_muplugin",
 	"credential_mailer":           "credential_harvester_php",
 	"cgi_bash_webshell":           "cgi_webshell_bash",
