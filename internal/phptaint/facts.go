@@ -146,8 +146,7 @@ type scopeFacts struct {
 	// by every scope; see sourceGrades and callGrades.
 	fetches       fetchGrades
 	helperTargets map[ast.Vertex]ast.Vertex
-	// fileWrites holds every file_put_contents(path, data) call in this
-	// scope. It is the bridge the fetch-write-include dropper relies on:
+	// fileWrites holds every call in this scope that writes data to a file. It is the bridge the fetch-write-include dropper relies on:
 	// remote content lands in a local file that an include then executes
 	// by path, with no variable ever carrying the taint into the sink.
 	fileWrites     []fileWriteSite
@@ -333,21 +332,22 @@ func (v *factVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
 	v.f.fileWrites = append(v.f.fileWrites, callFileWriteSites(name, n)...)
 }
 
-// fileWriteSite is one file_put_contents(path, data) call.
+// fileWriteSite is one call that writes data to a file.
 type fileWriteSite struct {
-	path ast.Vertex
-	data []ast.Vertex
+	to     ast.Vertex
+	handle bool // to is what fopen returned, not a path
+	data   []ast.Vertex
 }
 
-// fileWriteCalls write their second argument to the path in their first.
-var fileWriteCalls = map[string]bool{"file_put_contents": true}
+// fileWriteCalls write their second argument to the file their first names.
+var fileWriteCalls = map[string]string{"file_put_contents": "filename", "fwrite": "stream", "fputs": "stream"}
 
 func callFileWriteSites(name string, node ast.Vertex) []fileWriteSite {
 	call, ok := node.(*ast.ExprFunctionCall)
-	if !ok || !fileWriteCalls[name] {
+	if !ok || fileWriteCalls[name] == "" {
 		return nil
 	}
-	path, certain := boundArg(call.Args, 0, "filename")
+	to, certain := boundArg(call.Args, 0, fileWriteCalls[name])
 	if !certain {
 		return nil
 	}
@@ -355,7 +355,7 @@ func callFileWriteSites(name string, node ast.Vertex) []fileWriteSite {
 	if len(data) == 0 {
 		return nil
 	}
-	return []fileWriteSite{{path: path[0], data: data}}
+	return []fileWriteSite{{to: to[0], handle: name != "file_put_contents", data: data}}
 }
 
 func callSinkSites(name string, node ast.Vertex) []sinkSite {

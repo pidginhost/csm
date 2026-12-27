@@ -19,7 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
 - PHP taint analysis now finds downloaded code in more kinds of variable assignment.
 - PHP taint analysis now finds downloaded code that runs through more forms of quoted text.
-- PHP taint analysis now finds more scripts that save downloaded code to a file and then include that file.
+- PHP taint analysis now finds more scripts that save downloaded code to a file, in one step or several, and then include that file.
 - PHP taint analysis now finds code cut out of a downloaded page before it runs.
 
 ### Changed

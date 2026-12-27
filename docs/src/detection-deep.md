@@ -301,7 +301,7 @@ It follows the value through:
 - string concatenation and variables in quoted text, including `"${name}"`
 - decoding calls
 - function and method boundaries
-- a `file_put_contents` write into an `include` of the same path expression, however the text in it is quoted, joined or interpolated
+- a `file_put_contents` write, or an `fwrite` or `fputs` write to a file opened with `fopen`, into an `include` of the same path expression, however the text in it is quoted, joined or interpolated
 
 Inside a function, CSM can ignore a read when every alternative in an `if` compares the same variable to quoted text and the branch only builds text in one assignment. For example, an XML-RPC wrapper may insert a type name only after checking it against known names.
 
@@ -1580,7 +1580,7 @@ Separately from the outcome, an analyzed file can still report reduced precision
 - functions in the same file that call each other in a circle
 - a value a closure or arrow function captures from its enclosing scope
 - text a listed decoding function cannot decode, or that a loop builds, when a source call uses it
-- remote content written to a path that is not plain text and variables, such as a property, when the same code also includes a file
+- remote content written to a path that is not plain text and variables, such as a property, or through a handle that cannot be traced to `fopen`, when the same code also includes a file
 
 CSM records each one alongside the result. A recorded loss means tracking stopped at that point and the file may hold a flow that was not followed. It is never left implicit.
 

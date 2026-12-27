@@ -1634,9 +1634,9 @@ type writtenEvidence struct {
 	truncated bool
 }
 
-// taintedWritePaths maps the path key of every file_put_contents whose data
-// argument is tainted in this scope to the evidence of that taint. deep is set
-// when some path was too deep to render.
+// taintedWritePaths maps the path key of every file this scope writes tainted
+// data to, to the evidence of that taint. deep is set when some path was too
+// deep to render.
 func (paths *filePaths) taintedWritePaths(
 	f *scopeFacts, st taintState, summaries summaryTables,
 	exclude *spanIndex,
@@ -1646,6 +1646,37 @@ func (paths *filePaths) taintedWritePaths(
 	}
 	includes := slices.ContainsFunc(f.sinks, func(s sinkSite) bool { return includeSink(s.kind) })
 	out = make(map[string]writtenEvidence, len(f.fileWrites))
+	record := func(to map[string]writtenEvidence, key string, value grade, label func() (string, bool)) {
+		if prev, ok := to[key]; ok {
+			if !value.stronger(prev.value) {
+				return
+			}
+			if value.conf == prev.value.conf {
+				// Keep the first strongest-confidence endpoint as before;
+				// only its explanation changes when another basis wins.
+				prev.value = value
+				to[key] = prev
+				return
+			}
+		}
+		source, truncated := label()
+		to[key] = writtenEvidence{source: source, value: value, truncated: truncated}
+	}
+	recordPath := func(path ast.Vertex, value grade, label func() (string, bool)) {
+		key, err := "", error(nil)
+		if path != nil {
+			key, err = paths.pathExprKey(path)
+		}
+		switch {
+		case err != nil:
+			deep = err
+		case key == "":
+			paths.lostWrite = paths.lostWrite || includes
+		default:
+			record(out, key, value, label)
+		}
+	}
+	handles := map[string]writtenEvidence{}
 	for _, w := range f.fileWrites {
 		// Every spread is a candidate for data. Select the evidence before
 		// rendering and hashing the shared path, which can itself be large.
@@ -1667,31 +1698,65 @@ func (paths *filePaths) taintedWritePaths(
 		if sub == nil {
 			continue
 		}
-		key, err := paths.pathExprKey(w.path)
-		if err != nil {
-			deep = err
-			continue
-		}
-		if key == "" {
-			paths.lostWrite = paths.lostWrite || includes
-			continue
-		}
-		if prev, ok := out[key]; ok {
-			if !c.stronger(prev.value) {
+		label := func() (string, bool) { return sourceLabel(sub, st, summaries) }
+		path := w.to
+		if w.handle {
+			if v, ok := unparenthesized(w.to).(*ast.ExprVariable); ok && varName(v.Name) != "" {
+				record(handles, varName(v.Name), c, label)
 				continue
 			}
-			if c.conf == prev.value.conf {
-				// Keep the first strongest-confidence endpoint as before;
-				// only its explanation changes when another basis wins.
-				prev.value = c
-				out[key] = prev
-				continue
-			}
+			path = paths.openedPath(w.to)
 		}
-		source, truncated := sourceLabel(sub, st, summaries)
-		out[key] = writtenEvidence{source: source, value: c, truncated: truncated}
+		recordPath(path, c, label)
 	}
+	if len(handles) == 0 {
+		return out, deep
+	}
+	// One handle can serve many writes and many files. Join its writes first
+	// so the two are never multiplied.
+	opened := map[string]bool{}
+	for _, a := range f.assigns {
+		v, ok := a.Var.(*ast.ExprVariable)
+		if !ok {
+			continue
+		}
+		name := varName(v.Name)
+		content, written := handles[name]
+		if !written {
+			continue
+		}
+		if path := paths.openedPath(a.Expr); path != nil {
+			opened[name] = true
+			recordPath(path, content.value, func() (string, bool) { return content.source, content.truncated })
+		}
+	}
+	paths.lostWrite = paths.lostWrite || includes && len(opened) < len(handles)
 	return out, deep
+}
+
+// openedPath is the path of an fopen call that can write, or nil.
+func (paths *filePaths) openedPath(expr ast.Vertex) ast.Vertex {
+	for {
+		quiet, ok := unparenthesized(expr).(*ast.ExprErrorSuppress)
+		if !ok {
+			break
+		}
+		expr = quiet.Expr
+	}
+	call, ok := unparenthesized(expr).(*ast.ExprFunctionCall)
+	if !ok || calleeName(paths.calls.resolve(call).Function) != "fopen" {
+		return nil
+	}
+	path, certain := boundArg(call.Args, 0, "filename")
+	if !certain {
+		return nil
+	}
+	if mode, known := boundArg(call.Args, 1, "mode"); known {
+		if text, exact := literalText(mode[0]); exact && !strings.ContainsAny(text, "waxc+") {
+			return nil
+		}
+	}
+	return path[0]
 }
 
 func includeSink(kind string) bool {
