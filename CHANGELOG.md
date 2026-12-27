@@ -156,7 +156,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail filter checks now also find forwards and pipes in mailbox filter files written as a Sieve script or a plain address list.
 - Mail filter checks now report Exim filters that can run a command from a condition, a save path, a lookup list or a reply.
 - Spam filter history can no longer clear an address that your upstream reputation service lists.
-- CSM now warns when a new domain on a cPanel host gets its first AutoSSL certificate, and stays quiet about renewals.
+- CSM warns once per new AutoSSL domain, keeps renewals quiet after account restores, and reports gaps when it cannot identify every name.
 
 ### Changed
 

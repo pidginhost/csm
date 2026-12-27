@@ -248,7 +248,7 @@ func TestAutoSSLReportsHiddenAlias(t *testing.T) {
 		"one name":                {autoSSLRenew(shop) + autoSSLCertificate("shop.example.org") + autoSSLInstall("shop.example.org", "Success!"), nil},
 		"one new name":            {autoSSLRenew(shop) + autoSSLCertificate("trap.example.net") + autoSSLInstall("shop.example.org", "Success!"), []string{"trap.example.net shop.example.org bob"}},
 		"failed installation":     {autoSSLRenew(shop, old) + autoSSLCertificate("old.example.com", "1", "2") + autoSSLInstall("old.example.com", "Failed."), nil},
-		"names of an earlier one": {autoSSLRenew(shop) + autoSSLRenew(blog) + hidden("blog.example.org"), nil},
+		"names of an earlier one": {autoSSLRenew(shop) + autoSSLRenew(blog+" mail.blog.example.org") + hidden("blog.example.org"), nil},
 	} {
 		h := autoSSLHost(t, "old.example.com: alice", "shop.example.org: bob", "blog.example.org: bob")
 		h.wantCertificates("first scan")
@@ -347,12 +347,18 @@ func TestAutoSSLUnreadNamesAreAGap(t *testing.T) {
 	renewed := autoSSLInstalled("alice", "old.example.com", "phish.example.net")
 	hidden := autoSSLInstalled("alice", "old.example.com", "www.old.example.com", "phish.example.net")
 	const quoted, group = "“old.example.com” and “phish.example.net”", "(old.example.com: old.example.com www.old.example.com phish.example.net)"
+	var listed strings.Builder
+	listed.WriteString(autoSSLRenew("old.example.com: " + strings.Join(many, " ")))
+	for i, name := range many {
+		fmt.Fprintf(&listed, "%sCertificate #%d: “%s” only\n", autoSSLStamp, i+1, name)
+	}
+	listed.WriteString(autoSSLInstall("old.example.com", "Success!") + autoSSLCompleted("alice"))
 	for name, tc := range map[string]struct {
 		log      string
 		findings int
 	}{
 		"too many names":        {autoSSLInstalled("alice", "old.example.com", many...), maxAutoSSLFindings + 1},
-		"too many quoted names": {strings.Replace(renewed, quoted, "“"+strings.Join(many, "”, “")+"”", 1), maxAutoSSLFindings + 1},
+		"too many quoted names": {listed.String(), maxAutoSSLFindings + 1},
 		"too many in two lists": {autoSSLRenew("old.example.com: "+strings.Join(many[:600], " "), "b.example.com: "+strings.Join(many[600:], " ")) +
 			autoSSLCertificate("old.example.com", "1", "2") + autoSSLInstall("old.example.com", "Success!") + autoSSLCompleted("alice"), maxAutoSSLFindings + 1},
 		// The line before still has the names.
@@ -584,4 +590,275 @@ func TestAutoSSLUnreadableRunIsRetried(t *testing.T) {
 	}
 	h.hosts("a.example.com: alice", "b.example.com: bob")
 	h.wantCertificates("both readable", "b.example.com")
+}
+
+func TestAutoSSLInstallationsAreIndependent(t *testing.T) {
+	const a, b = "one.example.com", "two.example.com"
+	const x, y = "first.example.net", "second.example.net"
+	renew := autoSSLRenew(a+": "+a+" www."+a+" "+x, b+": "+b+" www."+b+" "+y)
+	first, second := autoSSLCertificate(a, x), autoSSLCertificate(b, "www."+b)
+	for label, tc := range map[string]struct {
+		before, after string
+		want          []string
+	}{
+		"failed first":               {first + autoSSLInstall(a, "Failed."), second + autoSSLInstall(b, "Success!"), nil},
+		"hidden then quoted":         {autoSSLCertificate(a, "www."+a, x) + autoSSLInstall(a, "Success!"), second + autoSSLInstall(b, "Success!"), []string{x}},
+		"both listed before results": {first + second, autoSSLInstall(b, "Success!") + autoSSLInstall(a, "Failed."), nil},
+		"only first listed":          {first, autoSSLInstall(b, "Success!") + autoSSLInstall(a, "Failed."), []string{y}},
+	} {
+		h := autoSSLHost(t, a+": alice", b+": bob")
+		h.wantCertificates("baseline")
+		h.hosts(a+": alice", b+": bob", x+": alice", y+": bob")
+		h.run("run", renew+tc.before)
+		got, _, gap := h.certificates()
+		h.run("run", renew+tc.before+tc.after)
+		rest, _, moreGap := h.certificates()
+		if gap || moreGap || !slices.Equal(append(got, rest...), tc.want) {
+			t.Errorf("%s: %v then %v, gaps %v %v, want %v", label, got, rest, gap, moreGap, tc.want)
+		}
+	}
+}
+
+func TestAutoSSLRejectsEmbeddedMessages(t *testing.T) {
+	const a, x = "old.example.com", "fake.example.net"
+	install := autoSSLInstall(x, "Success!")
+	for _, log := range []string{
+		strings.Replace(install, "certificate …", "certificate … rejected by remote host", 1),
+		strings.Replace(install, autoSSLStamp, "[response from remote] ", 1),
+		autoSSLRenew(a+": "+a) + autoSSLStamp + "Certificate #1: remote error: “" + x + "” only\n" + autoSSLInstall(a, "Success!"),
+		autoSSLStamp + "The system will attempt to renew the SSL certificate for error (" + a + ": " + x + ").\n" + autoSSLInstall(a, "Success!"),
+	} {
+		h := autoSSLHost(t, a+": alice")
+		h.wantCertificates("baseline")
+		h.run("run", log)
+		if got, _, _ := h.certificates(); len(got) != 0 {
+			t.Errorf("reported %q for %q", got, log)
+		}
+	}
+}
+
+func TestAutoSSLRestoredBaselineAndPendingRenewal(t *testing.T) {
+	const site = "old.example.com"
+	log := autoSSLInstalled("alice", site)
+	for _, cut := range []int{strings.Index(log, autoSSLStamp+"\tSuccess!"), len(log)} {
+		h := autoSSLHost(t, "kept.example.com: bob")
+		if cut < len(log) {
+			h.hosts(site+": alice", "kept.example.com: bob")
+		}
+		h.st.SetRaw("_ssl_autossl_count", "2")
+		h.run("run", log[:cut])
+		h.wantCertificates("upgrade")
+		h.run("run", log)
+		h.hosts(site+": alice", "kept.example.com: bob")
+		h.wantCertificates("end of prior run")
+		h.run("later", log)
+		h.wantCertificates("restored domain")
+	}
+}
+
+func TestAutoSSLCanonicalDomainHistory(t *testing.T) {
+	h := autoSSLHost(t, "münchen.example.com: alice", "webmail.site.example.org: bob")
+	h.wantCertificates("baseline")
+	h.hosts("münchen.example.com: alice")
+	h.run("run", autoSSLInstalled("alice", "xn--mnchen-3ya.example.com.")+autoSSLInstalled("bob", "webmail.site.example.org"))
+	h.wantCertificates("renewals during restore")
+}
+
+func TestAutoSSLServiceAliasOwnershipAtInstallation(t *testing.T) {
+	const site, alias = "old.example.com", "mail.old.example.com"
+	h := autoSSLHost(t, site+": alice")
+	h.wantCertificates("baseline")
+	log := autoSSLRenew(site+": "+site+" "+alias) + autoSSLCertificate(site, alias)
+	h.run("run", log)
+	h.wantCertificates("request")
+	h.hosts(site+": alice", alias+": alice")
+	h.run("run", log+autoSSLInstall(site, "Success!"))
+	h.wantCertificates("alias became a site", alias)
+}
+
+func TestAutoSSLIncompleteInstallationIsAGap(t *testing.T) {
+	for _, log := range []string{
+		autoSSLInstall(strings.Repeat("x.", 130)+"example.org", "Success!"),
+		autoSSLRenew("old.example.com: old.example.com") + autoSSLCertificate("old.example.com", "a", "b") + autoSSLInstall("old.example.com", "Success!"),
+	} {
+		h := autoSSLHost(t, "old.example.com: alice")
+		h.wantCertificates("baseline")
+		h.run("run", log)
+		if got, _, gap := h.certificates(); !gap || len(got) > 0 {
+			t.Errorf("got %q gap %t", got, gap)
+		}
+	}
+}
+
+func TestAutoSSLBudgetCannotSplitLongLineIntoMessages(t *testing.T) {
+	h := autoSSLHost(t, "old.example.com: alice")
+	h.wantCertificates("baseline")
+	previous := autoSSLReadBudget
+	t.Cleanup(func() { autoSSLReadBudget = previous })
+	autoSSLReadBudget = maxLogLineBytes + 16
+	h.run("run", strings.Repeat("x", int(autoSSLReadBudget))+autoSSLInstall("fake.example.net", "Success!")+autoSSLInstalled("bob", "real.example.org"))
+	if got, _, gap := h.certificates(); !gap || len(got) > 0 {
+		t.Fatalf("got %q gap %t", got, gap)
+	}
+	h.wantCertificates("next complete line", "real.example.org")
+}
+
+func TestAutoSSLBoundsPendingNamesAcrossRuns(t *testing.T) {
+	h := autoSSLHost(t, "old.example.com: alice")
+	h.wantCertificates("baseline")
+	var groups []string
+	for i := range 2500 {
+		site := fmt.Sprintf("s%d.example.net", i)
+		groups = append(groups, site+": "+site)
+	}
+	for i := range 24 {
+		h.run(fmt.Sprintf("run%d", i), autoSSLRenew(groups...))
+	}
+	if got, _, gap := h.certificates(); len(got) != 0 || !gap {
+		t.Fatalf("overflow: %q, gap %v", got, gap)
+	}
+	raw, _ := h.st.GetRaw("_ssl_autossl_count")
+	if len(raw) > 1<<20 {
+		t.Errorf("pending runs retained %d bytes", len(raw))
+	}
+	h.run("z", autoSSLInstalled("bob", "other.example.org"))
+	if got, _, _ := h.certificates(); !slices.Equal(got, []string{"other.example.org"}) {
+		t.Errorf("other account got %q", got)
+	}
+}
+
+func TestAutoSSLFirstRunAfterAbsentDirectory(t *testing.T) {
+	h := newTrackedHost(t)
+	h.hosts("old.example.com: alice")
+	h.wantCertificates("no logs yet")
+	h.hosts("old.example.com: alice", "new.example.net: bob")
+	h.run("run", autoSSLInstalled("alice", "old.example.com")+autoSSLInstalled("bob", "new.example.net"))
+	h.wantCertificates("first run", "new.example.net")
+}
+
+func TestAutoSSLRemovedDomainsStayKnownAfterOverflow(t *testing.T) {
+	previous := maxAutoSSLDomains
+	maxAutoSSLDomains = 3
+	t.Cleanup(func() { maxAutoSSLDomains = previous })
+	h := autoSSLHost(t, "a.example.com: alice", "b.example.com: alice", "c.example.com: alice")
+	h.wantCertificates("baseline")
+	h.hosts("a.example.com: alice", "b.example.com: alice", "c.example.com: alice", "d.example.com: alice")
+	h.run("run", autoSSLInstalled("alice", "d.example.com"))
+	h.certificates()
+	h.hosts("a.example.com: alice")
+	h.certificates()
+	h.hosts("a.example.com: alice", "b.example.com: alice", "x.example.org: bob")
+	h.run("next", autoSSLInstalled("alice", "b.example.com")+autoSSLInstalled("bob", "x.example.org"))
+	got, _, _ := h.certificates()
+	if !slices.Equal(got, []string{"x.example.org"}) {
+		t.Fatalf("after pruning: %q", got)
+	}
+}
+
+func TestAutoSSLUnknownAccountOverflowIsVisible(t *testing.T) {
+	previous := maxAutoSSLDomains
+	maxAutoSSLDomains = 2
+	t.Cleanup(func() { maxAutoSSLDomains = previous })
+	h := autoSSLHost(t, "old.example.com: alice")
+	h.wantCertificates("baseline")
+	var log string
+	for i := range 5 {
+		log += autoSSLInstalled("alice", fmt.Sprintf("s%d.example.net", i))
+	}
+	h.run("run", log)
+	h.certificates()
+	h.run("next", log)
+	got, _, gap := h.certificates()
+	if !gap || slices.Contains(got, "s0.example.net") {
+		t.Fatalf("renewals %q gap %t", got, gap)
+	}
+}
+
+func TestAutoSSLGrowingRunCannotStarveOtherAccounts(t *testing.T) {
+	h := autoSSLHost(t, "old.example.com: alice")
+	h.wantCertificates("baseline")
+	h.hosts("old.example.com: alice", "new.example.org: bob")
+	previous := autoSSLReadBudget
+	t.Cleanup(func() { autoSSLReadBudget = previous })
+	autoSSLReadBudget = 1000
+	h.run("b", autoSSLInstalled("bob", "new.example.org"))
+	var got []string
+	for i := 1; i <= 4; i++ {
+		h.run("a", strings.Repeat("ordinary line\n", 100*i))
+		domains, _, gap := h.certificates()
+		if !gap {
+			t.Fatal("no gap with an unread backlog")
+		}
+		got = append(got, domains...)
+	}
+	if !slices.Equal(got, []string{"new.example.org"}) {
+		t.Fatalf("second account got %q", got)
+	}
+}
+
+func TestAutoSSLRemovedSiteUsesLastKnownOwner(t *testing.T) {
+	h := autoSSLHost(t, "old.example.com: alice", "other.example.org: bob")
+	h.wantCertificates("baseline")
+	h.hosts("other.example.org: bob")
+	h.run("run", autoSSLInstalled("alice", "old.example.com", "gone.example.net"))
+	got, found, gap := h.certificates()
+	if gap || !slices.Equal(got, []string{"gone.example.net"}) || found[0].TenantID != "alice" {
+		t.Fatalf("removed site: %+v gap %v", found, gap)
+	}
+}
+
+func TestAutoSSLUnfinishedResultCannotLeakNames(t *testing.T) {
+	const site = "old.example.com"
+	h := autoSSLHost(t, site+": alice")
+	h.wantCertificates("baseline")
+	log := autoSSLRenew(site+": "+site+" refused.example.net") + autoSSLCertificate(site, "refused.example.net")
+	h.run("run", log+strings.Replace(autoSSLInstall(site, "Failed."), autoSSLStamp+"\tFailed.", "Failed.", 1)+autoSSLInstall(site, "Success!"))
+	if got, _, gap := h.certificates(); len(got) != 0 || !gap {
+		t.Fatalf("got %q gap %v", got, gap)
+	}
+}
+
+func TestAutoSSLPrunedHistoryFollowsMovedDomain(t *testing.T) {
+	previous := maxAutoSSLDomains
+	maxAutoSSLDomains = 2
+	t.Cleanup(func() { maxAutoSSLDomains = previous })
+	h := autoSSLHost(t, "a.example.com: alice", "b.example.com: alice", "c.example.com: alice")
+	h.certificates()
+	h.hosts("b.example.com: bob", "new.example.org: bob")
+	h.run("run", autoSSLInstalled("alice", "a.example.com")+autoSSLInstalled("bob", "b.example.com")+autoSSLInstalled("bob", "new.example.org"))
+	got, _, gap := h.certificates()
+	if !gap || !slices.Equal(got, []string{"new.example.org"}) {
+		t.Fatalf("restored account: got %q gap %v", got, gap)
+	}
+}
+
+func TestAutoSSLFullHistoryCanRecover(t *testing.T) {
+	previous := maxAutoSSLDomains
+	maxAutoSSLDomains = 2
+	t.Cleanup(func() { maxAutoSSLDomains = previous })
+	h := autoSSLHost(t, "a.example.com: alice", "b.example.com: alice", "c.example.com: alice", "d.example.com: alice", "e.example.com: alice")
+	h.certificates()
+	h.hosts("a.example.com: alice")
+	stored := autoSSLStored(t, h)
+	expiry := stored.Overflow["alice"].Until - 1
+	stored.Overflow["alice"].Until = expiry
+	raw, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.st.SetRaw("_ssl_autossl_count", string(raw))
+	h.certificates()
+	if got := autoSSLStored(t, h).Overflow["alice"].Until; got != expiry {
+		t.Fatalf("quiet scan renewed overflow from %d to %d", expiry, got)
+	}
+	stored.Overflow["alice"].Until = time.Now().Add(-time.Hour).Unix()
+	raw, err = json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.st.SetRaw("_ssl_autossl_count", string(raw))
+	h.wantCertificates("history expired")
+	h.hosts("a.example.com: alice", "new.example.org: alice")
+	h.run("run", autoSSLInstalled("alice", "a.example.com")+autoSSLInstalled("alice", "new.example.org"))
+	h.wantCertificates("after recovery", "new.example.org")
 }
