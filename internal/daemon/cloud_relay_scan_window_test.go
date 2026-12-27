@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/eximlog"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -60,44 +60,60 @@ func TestScanRetroJudgesEveryWindow(t *testing.T) {
 	}
 }
 
-// A stolen mailbox that slows down after a burst is still in use. The finding
-// names its newest send, fresh enough to block, and more mail raises it again.
-func TestScanRetroNamesTheNewestSendAfterABurst(t *testing.T) {
+// A stolen mailbox that slows down after a burst is still in use, so each new
+// cloud send raises it again and dates the mailbox response. Only an address
+// that took part in a burst is named as the attacker: a later sender can be the
+// customer's own server.
+func TestScanRetroNamesOnlyBurstAddresses(t *testing.T) {
 	const user = "info@example.com"
 	now := time.Now().Truncate(time.Second)
 	var lines []string
-	send := func(at time.Time, ip string) {
-		lines = append(lines, eximLine(at, user, retroTestPTR, ip, "x"))
+	var times []time.Time
+	send := func(age time.Duration, ip string) {
+		times = append(times, now.Add(-age))
+		lines = append(lines, eximLine(now.Add(-age), user, retroTestPTR, ip, "x"))
 	}
 	for i := range 6 {
-		send(now.Add(-5*time.Hour+time.Duration(i)*time.Minute), fmt.Sprintf("192.0.2.%d", 10+i))
-	}
-	for i := range 5 {
-		send(now.Add(-4*time.Hour+time.Duration(i)*40*time.Minute), fmt.Sprintf("198.51.100.%d", 10+i))
+		send(5*time.Hour-time.Duration(i)*time.Minute, fmt.Sprintf("192.0.2.%d", 10+i))
 	}
 	withGlobalStore(t, func(*store.DB) {
-		for _, last := range []struct {
-			ip string
-			at time.Time
-		}{{"198.51.100.14", now.Add(-80 * time.Minute)}, {"198.51.100.77", now.Add(-time.Minute)}} {
-			if last.ip == "198.51.100.77" {
-				send(last.at, last.ip)
+		for _, step := range []struct {
+			name string
+			age  time.Duration
+			ip   string
+			line int // the send the finding names
+		}{
+			{"other address, hours later", 3 * time.Hour, "198.51.100.77", 5},
+			{"first burst address, still in use", 90 * time.Minute, "192.0.2.10", 7},
+			{"other address after that", 20 * time.Minute, "198.51.100.78", 7},
+			// Two addresses in this hour are below the limit, three sends are not.
+			{"third send within the hour", time.Minute, "198.51.100.79", 9},
+		} {
+			if step.line == 9 {
+				send(10*time.Minute, "198.51.100.78")
+				step.line = len(lines)
 			}
+			send(step.age, step.ip)
 			path := writeEximFixture(t, lines)
 			got := ScanEximHistoryForCloudRelay(&config.Config{}, path, now, 24*time.Hour)
 			if len(got) != 1 {
-				t.Fatalf("%d findings after the send from %s, want one", len(got), last.ip)
+				t.Fatalf("%s: %d findings, want one", step.name, len(got))
 			}
-			n := len(lines) - 1
-			if f := got[0]; f.SourceIP != last.ip || !f.Observation.ObservedAt.Equal(last.at) ||
-				!sameRef(f.Observation, recordRef(t, path, offsetOf(lines, n), lines[n])) {
-				t.Errorf("finding names %s at %v, want the newest send, %s at %v", f.SourceIP, f.Observation.ObservedAt, last.ip, last.at)
+			f, n := got[0], step.line
+			if want := eximlog.ClientIP(lines[n]); f.SourceIP != want || !strings.HasSuffix(f.Message, "from "+want) {
+				t.Errorf("%s: finding names %s (%s), want %s", step.name, f.SourceIP, f.Message, want)
 			}
-			if age := now.Sub(got[0].Observation.ObservedAt); age >= admission.RootFreshness {
-				t.Errorf("evidence is %v old, too old to act on", age)
+			if !f.Observation.ObservedAt.Equal(times[n]) || !sameRef(f.Observation, recordRef(t, path, offsetOf(lines, n), lines[n])) {
+				t.Errorf("%s: evidence of %v, want line %d of %v", step.name, f.Observation.ObservedAt, n, times[n])
+			}
+			if !f.LastSendAt.Equal(now.Add(-step.age)) {
+				t.Errorf("%s: last send %v, want %v", step.name, f.LastSendAt, now.Add(-step.age))
+			}
+			if !strings.Contains(f.Details, step.ip) {
+				t.Errorf("%s: details leave out %s:\n%s", step.name, step.ip, f.Details)
 			}
 			if got := ScanEximHistoryForCloudRelay(&config.Config{}, path, now, 24*time.Hour); len(got) != 0 {
-				t.Errorf("no new mail raised it again: %+v", got)
+				t.Errorf("%s: no new mail raised it again: %+v", step.name, got)
 			}
 		}
 	})

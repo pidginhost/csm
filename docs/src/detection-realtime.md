@@ -635,7 +635,7 @@ Limits of the lookup:
 
 This check detects authenticated outbound Exim deliveries where the same mailbox is sending through public-cloud relay sources. The finding is `email_cloud_relay_abuse`.
 
-The realtime Exim mainlog watcher evaluates new accepted deliveries. A bounded startup replay covers recent lines already on disk. The replay reads the time zone and process ID that Exim's `log_timezone` and `pid` log selector add. It checks every 60-minute window with the same limits as the realtime watcher. The finding names the newest cloud send of the mailbox, which can be later than the burst. A restart repeats the alert only when the mailbox has sent more cloud mail since.
+The realtime Exim mainlog watcher evaluates new accepted deliveries. A bounded startup replay covers recent lines already on disk. The replay reads the time zone and process ID that Exim's `log_timezone` and `pid` log selector add. It checks every 60-minute window with the same limits as the realtime watcher. The finding names the newest send from an address that took part in a burst. Later cloud sends from other addresses are listed in the details and never block their address. A restart repeats the alert only when the mailbox has sent more cloud mail since.
 
 Under the global auto-response and dry-run settings, CSM suspends the abused mailbox's logins and outgoing mail. The account-wide mail hold is the fallback.
 

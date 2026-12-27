@@ -345,7 +345,7 @@ func handleCloudRelayCredentialAbuse(cfg *config.Config, authUser string, at tim
 // released mailbox again.
 func retroCloudRelayResponse(cfg *config.Config, f alert.Finding) {
 	if sender := extractSenderFromCloudRelayMessage(f.Message); sender != "" {
-		handleCloudRelayCredentialAbuse(cfg, sender, f.Observation.ObservedAt)
+		handleCloudRelayCredentialAbuse(cfg, sender, f.LastSendAt)
 	}
 }
 

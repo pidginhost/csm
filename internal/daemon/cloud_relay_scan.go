@@ -137,11 +137,11 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 		if alreadyReportedRetro(user, acc.latestEvent) {
 			continue
 		}
-		recentIP := acc.recentIPs[0]
+		sourceIP := acc.sourceIP
 
 		msg := fmt.Sprintf(
 			"RETRO: account %s sent %d authenticated messages from %d cloud-provider IPs (peak 60-min burst) in the last %d hours - credentials compromised - from %s",
-			user, maxSends, maxDistinctIPs, int(lookback.Hours()), recentIP,
+			user, maxSends, maxDistinctIPs, int(lookback.Hours()), sourceIP,
 		)
 		details := fmt.Sprintf(
 			"Retrospective exim_mainlog scan at %s found a cloud-relay pattern:\n"+
@@ -151,8 +151,9 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 				"  peak PTR: %s\n"+
 				"  distinct source IPs observed: %s\n\n"+
 				"Outgoing mail hold and source-IP blocking follow the configured "+
-				"auto-response and dry-run settings. Older IPs are left as context "+
-				"because rented-fleet addresses tend to be recycled outside a 2-hour window.",
+				"auto-response and dry-run settings. The other IPs are context: older "+
+				"rented addresses tend to be recycled, and one that only sent after the "+
+				"burst may be legitimate.",
 			now.Format("2006-01-02 15:04:05"),
 			user,
 			int(lookback.Hours()),
@@ -169,11 +170,12 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 			Message:   msg,
 			Details:   truncateDaemon(details, 900),
 			Timestamp: now,
-			SourceIP:  recentIP,
+			SourceIP:  sourceIP,
 			// Exim's H=... [ip] of the authenticated session.
 			Attribution: admission.AttributionPeer,
-			// The newest counted send is the record behind recentIP.
-			Observation: acc.newest,
+			// The record behind sourceIP.
+			Observation: acc.source,
+			LastSendAt:  acc.latestEvent,
 			Mailbox:     mailbox,
 			Domain:      domain,
 		})
@@ -193,7 +195,7 @@ func processCloudRelayScanLine(line string, cfg *config.Config, since time.Time,
 }
 
 // processCloudRelayScanRecord is processCloudRelayScanLine for a line read
-// at rec, which the newest counted send of its account then names.
+// at rec, which the finding names when the send comes from a burst address.
 func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Time, byUser map[string]*cloudRelayScanAccumulator, rec cloudRelayRecord) {
 	if !strings.Contains(line, " <= ") || !strings.Contains(line, "A=dovecot_") {
 		return
@@ -234,11 +236,14 @@ func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Tim
 		byUser[user] = acc
 	}
 	acc.record(cloudRelayScanEvent{at: ts, ip: ip, ptr: ptr})
-	// Forward order: the last counted send is the newest. A send without a
+	if _, ok := acc.burstIPs[ip]; !ok {
+		return
+	}
+	// Forward order: the last such send is the newest. A send without a
 	// record leaves none, so the finding never names an older address's line.
-	acc.newest = alert.Observation{}
+	acc.sourceIP, acc.source = ip, alert.Observation{}
 	if rec.stream != "" {
-		acc.newest = alert.Observation{Producer: string(checks.ProducerEximHistory), Stream: rec.stream,
+		acc.source = alert.Observation{Producer: string(checks.ProducerEximHistory), Stream: rec.stream,
 			Cursor: alert.RecordCursor(rec.offset, line), ObservedAt: ts.UTC()}
 	}
 }
@@ -286,13 +291,20 @@ type cloudRelayScanAccumulator struct {
 	bestAt          time.Time
 	bestPTR         string
 	reportable      bool
-	// newest names the last counted send's record; zero without one.
-	newest alert.Observation
+	// The addresses of every window over a threshold. Only these are named as
+	// the attacker: a later sender can be the customer's own server.
+	burstIPs map[string]struct{}
+	// The newest send from one of them, and its record; zero without one.
+	sourceIP string
+	source   alert.Observation
+	// lastOver says that the previous send's window was over a threshold.
+	lastOver bool
 }
 
 func newCloudRelayScanAccumulator() *cloudRelayScanAccumulator {
 	return &cloudRelayScanAccumulator{
 		ipCounts: make(map[string]int),
+		burstIPs: make(map[string]struct{}),
 	}
 }
 
@@ -326,9 +338,18 @@ func (acc *cloudRelayScanAccumulator) record(event cloudRelayScanEvent) {
 	sends := len(acc.events)
 	distinctIPs := len(acc.ipCounts)
 	if sends < cloudRelayHighVolumeEvents && (sends < cloudRelayMinEvents || distinctIPs < cloudRelayMinDistinctIP) {
+		acc.lastOver = false
 		return
 	}
 	acc.reportable = true
+	acc.burstIPs[event.ip] = struct{}{}
+	if !acc.lastOver {
+		// A window that was not over a threshold before is a short one.
+		for ip := range acc.ipCounts {
+			acc.burstIPs[ip] = struct{}{}
+		}
+	}
+	acc.lastOver = true
 	if sends > acc.bestSends || (sends == acc.bestSends && distinctIPs > acc.bestDistinctIPs) {
 		acc.bestSends = sends
 		acc.bestDistinctIPs = distinctIPs

@@ -151,6 +151,9 @@ type Finding struct {
 	// WriterObservedAt binds those PIDs to the event, not the later finding
 	// timestamp. A replacement born while analysis runs is not the writer.
 	WriterObservedAt time.Time `json:"-"`
+	// LastSendAt is the newest cloud send a mail log replay counted. It dates the
+	// mailbox response, and can be later than the send SourceIP comes from.
+	LastSendAt time.Time `json:"-"`
 
 	// PHP-relay structured fields (Stage 1 email_php_relay_abuse). All optional;
 	// zero values mean "this finding does not carry that dimension".

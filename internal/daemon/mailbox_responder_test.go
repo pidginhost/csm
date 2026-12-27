@@ -759,13 +759,14 @@ func TestRetroCloudRelayResponse_UsesLoggedTime(t *testing.T) {
 	retro := alert.Finding{
 		Check:       "email_cloud_relay_abuse",
 		Message:     "RETRO: account real@victim.example sent 12 authenticated messages from 4 cloud-provider IPs (peak 60-min burst) in the last 24 hours - credentials compromised - from 203.0.113.9",
-		Observation: alert.Observation{ObservedAt: releasedAt.Add(-2 * time.Hour)},
+		Observation: alert.Observation{ObservedAt: releasedAt.Add(-3 * time.Hour)},
+		LastSendAt:  releasedAt.Add(-2 * time.Hour),
 	}
 	retroCloudRelayResponse(eximAutoHoldConfig(), retro)
 	if len(*calls) != 0 {
 		t.Fatalf("a send logged before the release suspended again: %v", *calls)
 	}
-	retro.Observation.ObservedAt = releasedAt.Add(30 * time.Minute)
+	retro.LastSendAt = releasedAt.Add(30 * time.Minute)
 	retroCloudRelayResponse(eximAutoHoldConfig(), retro)
 	if got := uapiFns(*calls); !reflect.DeepEqual(got, []string{"suspend_login", "suspend_outgoing"}) {
 		t.Fatalf("a send logged after the release: uapi calls = %v", got)
