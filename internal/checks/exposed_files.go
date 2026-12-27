@@ -5,10 +5,12 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -48,22 +50,97 @@ var walkSkipDirs = map[string]bool{
 // dumps, backup archives, config/source backups, phpinfo) that the web server
 // actually serves, and reports each confirmed exposure. It reads only response
 // headers except for a bounded phpinfo body used to reject empty stubs.
-func CheckExposedFiles(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
+	// Without the map no site is known, so every earlier finding stays.
+	markMapIncomplete := func() {
+		markCheckIncomplete(ctx, "exposed_files")
+		markSiteUnread(ctx, "exposed_files", userdataDomainsPath)
+	}
 	content, err := osFS.ReadFile(userdataDomainsPath)
 	if err != nil {
 		// Absence is an expected no-op only on a non-cPanel host. Other failures
 		// make the run incomplete: retaining prior findings is safer than
 		// clearing them because the map was temporarily unreadable.
 		if vhostMapFailureIsIncomplete(err) {
-			markCheckIncomplete(ctx, "exposed_files")
+			markMapIncomplete()
 		}
 		return nil
 	}
-	vhosts, complete := parseUserdataDomainsChecked(string(content))
+	// A row without a serving address holds back only its own document root.
+	vhosts, complete := parseUserdataDomainRootsChecked(string(content))
 	if !complete {
-		markCheckIncomplete(ctx, "exposed_files")
+		markMapIncomplete()
 	}
-	return scanVhostsForExposure(ctx, dedupVhostsByDocroot(vhosts), cfg)
+	if st == nil {
+		return scanEveryVhostForExposure(ctx, dedupVhostsByDocroot(vhosts), cfg)
+	}
+	var earlier []string
+	for _, f := range st.LatestFindings() {
+		if isExposedVerifiable(f.Check) {
+			earlier = append(earlier, f.FilePath)
+		}
+	}
+	next := loadExposureCursor(st)
+	findings := scanVhostsForExposure(ctx, dedupVhostsByDocroot(vhosts), cfg, next, earlier...)
+	// The findings of a preview or of a scan that the daemon cancels are not
+	// stored, so the next scan has to look at the same files again. After its
+	// timeout a check keeps what it found.
+	if !errors.Is(ctx.Err(), context.Canceled) && !previewScan(ctx, st) {
+		storeExposureCursor(st, next)
+	}
+	return findings
+}
+
+const exposureCursorKey = "_exposed_files_cursor"
+
+// exposureCursor says where the next scan starts with what this one had no
+// time for.
+type exposureCursor struct {
+	// Account is the first account left out. A name, unlike an index, still
+	// fits after accounts are added or removed.
+	Account string `json:"account,omitempty"`
+	// At holds by account the index of the document root, and by document
+	// root the index of the file.
+	At map[string]int `json:"at,omitempty"`
+
+	// round and asked are for a scan without a store: how often the time of
+	// an account was doubled, and the URLs that are done.
+	round uint
+	asked map[string]bool
+}
+
+func (c *exposureCursor) accountTime() time.Duration { return exposureAccountTime << c.round }
+
+func (c *exposureCursor) start(key string, count int) int {
+	if at := c.At[key]; at >= 0 && at < count {
+		return at
+	}
+	return 0
+}
+
+func loadExposureCursor(st *state.Store) *exposureCursor {
+	next := &exposureCursor{}
+	if raw, ok := st.GetRaw(exposureCursorKey); ok {
+		if err := json.Unmarshal([]byte(raw), next); err != nil {
+			return &exposureCursor{}
+		}
+	}
+	return next
+}
+
+func storeExposureCursor(st *state.Store, next *exposureCursor) {
+	var err error
+	if next.Account == "" && len(next.At) == 0 {
+		err = st.DeleteRawAndSave(exposureCursorKey)
+	} else {
+		var raw []byte
+		if raw, err = json.Marshal(next); err == nil {
+			err = st.SetRawAndSave(exposureCursorKey, string(raw))
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "exposed_files: cursor write: %v\n", err)
+	}
 }
 
 func vhostMapFailureIsIncomplete(readErr error) bool {
@@ -116,80 +193,238 @@ func preferredProbeVhost(vh vhost) bool {
 	}
 }
 
-// scanVhostsForExposure walks each vhost's docroot, classifies candidate files,
-// confirms the server serves them, and emits a finding per confirmed exposure.
-func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config) []alert.Finding {
-	depth := exposureScanDepth(cfg)
-	var findings []alert.Finding
+// exposureAccountTime is how long one scan works on the sites of one account.
+// The account decides how slowly its server answers and how many files and
+// archives there are, and must not use up the time of the check.
+var exposureAccountTime = 2 * time.Minute
+
+// exposureScanTime is how long one scan starts with further accounts. The one
+// it is at when the time is up still gets its share, so the rest of the
+// timeout has to cover that.
+var exposureScanTime = 10 * time.Minute
+
+// exposureAccounts returns the sites by account and the accounts by name. The
+// order of the domain map depends on the domains an account adds. By name,
+// every account gets its turn.
+func exposureAccounts(vhosts []vhost) (map[string][]vhost, []string) {
+	sites := make(map[string][]vhost)
 	for _, vh := range vhosts {
-		if ctx.Err() != nil {
-			return findings
-		}
-		host := probeHost(vh)
-		if host == "" {
-			// A loopback fallback is not a meaningful reachability check:
-			// LiteSpeed rejects loopback-originated requests even when the same
-			// vhost serves the file on its configured address. Skip this vhost
-			// and preserve findings from the last complete scan instead.
-			markCheckIncomplete(ctx, "exposed_files")
-			continue
-		}
-		paths, complete := walkExposureCandidates(ctx, vh.docroot, depth)
-		if !complete {
-			markCheckIncomplete(ctx, "exposed_files")
-		}
-		for _, path := range paths {
+		sites[vh.user] = append(sites[vh.user], vh)
+	}
+	return sites, slices.Sorted(maps.Keys(sites))
+}
+
+// scanEveryVhostForExposure is for a caller without a store. No later scan
+// takes over from this one, so only ctx may end it early. Accounts that need
+// more time get it after all the others had their turn.
+func scanEveryVhostForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config) []alert.Finding {
+	depth := exposureScanDepth(cfg)
+	next := &exposureCursor{At: make(map[string]int), asked: make(map[string]bool)}
+	var findings []alert.Finding
+	for sites, users := exposureAccounts(vhosts); len(users) > 0; next.round++ {
+		var slow []string
+		for _, user := range users {
+			started := time.Now()
+			findings = append(findings, scanAccountForExposure(ctx, sites[user], depth, next, nil)...)
 			if ctx.Err() != nil {
 				return findings
 			}
-			class := classifyExposedPath(path)
-			if class == classNone {
-				// An archive named after the site it holds carries no backup
-				// token, so the name tells us nothing. Its entry list does.
-				holdsSite, complete := archiveSiteBackupStatus(ctx, path)
-				if !complete {
-					markCheckIncomplete(ctx, "exposed_files")
-				}
-				if holdsSite {
-					class = classBackupArchive
-				}
+			if time.Since(started) >= next.accountTime() {
+				slow = append(slow, user)
 			}
-			if class == classNone {
-				continue
+		}
+		users = slow
+	}
+	return findings
+}
+
+// scanVhostsForExposure walks each vhost's docroot, classifies candidate files,
+// confirms the server serves them, and emits a finding per confirmed exposure.
+// It starts where next says and leaves there where the next scan has to start.
+// earlier names the files that already have a finding.
+func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config, next *exposureCursor, earlier ...string) []alert.Finding {
+	depth := exposureScanDepth(cfg)
+	sites, users := exposureAccounts(vhosts)
+	known := make(map[string]bool)
+	for _, vh := range vhosts {
+		known[vh.user], known[vh.docroot] = true, true
+	}
+	maps.DeleteFunc(next.At, func(key string, _ int) bool { return !known[key] })
+	if next.At == nil {
+		next.At = make(map[string]int)
+	}
+	first, _ := slices.BinarySearch(users, next.Account)
+	next.Account = ""
+	var findings []alert.Finding
+	started := time.Now()
+	for i := range users {
+		user := users[(first+i)%len(users)]
+		if time.Since(started) < exposureScanTime {
+			findings = append(findings, scanAccountForExposure(ctx, sites[user], depth, next, earlier)...)
+			if ctx.Err() != nil {
+				// The account that used up the timeout must not do so first again.
+				next.Account = users[(first+i+1)%len(users)]
+				return findings
 			}
-			rel := relURLPath(vh.docroot, path)
-			if rel == "" {
-				continue
-			}
-			class = demoteSampleSQL(class, rel)
-			pr := webProber.probe(ctx, vh.domain, host, rel)
-			confirmed := confirmExposure(class, pr)
-			if !confirmed && (!pr.reachable || pr.partial) {
-				// A transport failure cannot prove that a previous exposure was
-				// fixed. Keep prior findings until a later probe gets a response.
-				markCheckIncomplete(ctx, "exposed_files")
-			}
-			if !confirmed {
-				continue
-			}
-			if class == classPHPInfo {
-				// Headers cannot distinguish a real dump from a stub whose
-				// phpinfo() call is commented out or guarded: both answer 200
-				// text/html. Only a body carrying actual phpinfo output is an
-				// information disclosure.
-				scheme, exposed, complete := confirmPHPInfoBody(ctx, pr.scheme, vh.domain, host, rel)
-				if !complete {
-					markCheckIncomplete(ctx, "exposed_files")
-				}
-				if !exposed {
-					continue
-				}
-				pr.scheme = scheme
-			}
-			findings = append(findings, buildExposedFinding(vh, path, rel, class, pr))
+			continue
+		}
+		for _, vh := range sites[user] {
+			markCheckIncomplete(withScannedSite(ctx, vh.docroot), "exposed_files")
+		}
+		if next.Account == "" {
+			next.Account = user
 		}
 	}
 	return findings
+}
+
+// scanAccountForExposure scans the sites of one account for as long as an
+// account may take. When it cannot get to all of them, the next scan starts
+// with the first one left out, so one slow site never hides the others.
+func scanAccountForExposure(ctx context.Context, vhosts []vhost, depth int, next *exposureCursor, earlier []string) []alert.Finding {
+	var findings []alert.Finding
+	var spent time.Duration
+	user, leftOut := vhosts[0].user, false
+	first := next.start(user, len(vhosts))
+	for i := range vhosts {
+		if ctx.Err() != nil {
+			return findings
+		}
+		at := (first + i) % len(vhosts)
+		vh := vhosts[at]
+		siteCtx := withUnreadPaths(ctx, vh.docroot)
+		if spent < next.accountTime() {
+			findings = append(findings, scanVhostForExposure(siteCtx, vh, depth, &spent, next, earlier)...)
+			continue
+		}
+		markCheckIncomplete(siteCtx, "exposed_files")
+		if !leftOut {
+			next.At[user], leftOut = at, true
+		}
+	}
+	return findings
+}
+
+func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.Duration, next *exposureCursor, earlier []string) []alert.Finding {
+	host := probeHost(vh)
+	if host == "" {
+		// A loopback fallback is not a meaningful reachability check:
+		// LiteSpeed rejects loopback-originated requests even when the same
+		// vhost serves the file on its configured address. Skip this vhost
+		// and preserve its findings from the last complete scan instead.
+		markCheckIncomplete(ctx, "exposed_files")
+		return nil
+	}
+	walkStart := time.Now()
+	paths, complete := walkExposureCandidates(ctx, vh.docroot, depth, next.accountTime())
+	if !complete {
+		paths = append(paths, unlistedExposures(ctx, vh.docroot, paths, earlier)...)
+	}
+	// The listing counts for the sites that follow. A site that takes long to
+	// list would otherwise never get to its first file.
+	listed := time.Since(walkStart)
+	defer func() { *spent += listed }()
+	var findings []alert.Finding
+	first, leftOut := next.start(vh.docroot, len(paths)), false
+	delete(next.At, vh.docroot)
+	for i := range paths {
+		if ctx.Err() != nil {
+			return findings
+		}
+		at := (first + i) % len(paths)
+		path := paths[at]
+		class := classifyExposedPath(path)
+		if class == classNone && !isZipName(path) {
+			continue
+		}
+		rel := relURLPath(vh.docroot, path)
+		if rel == "" || next.asked[vh.domain+rel] {
+			continue
+		}
+		if *spent >= next.accountTime() {
+			markUnreadPath(ctx, "exposed_files", path)
+			if !leftOut {
+				next.At[vh.docroot], leftOut = at, true
+			}
+			continue
+		}
+		start := time.Now()
+		finding, exposed, answered := probeExposure(ctx, vh, host, path, rel, demoteSampleSQL(class, rel))
+		*spent += time.Since(start)
+		if next.asked != nil {
+			next.asked[vh.domain+rel] = true
+		}
+		if exposed {
+			findings = append(findings, finding)
+		} else if !answered {
+			// A failed read or request cannot prove that a previous exposure
+			// was fixed. Keep it until a later scan gets an answer.
+			markUnreadPath(ctx, "exposed_files", path)
+		}
+	}
+	return findings
+}
+
+// probeExposure asks the server for one candidate. Without an exposure,
+// answered says whether it could read the archive and got every reply it needed.
+func probeExposure(ctx context.Context, vh vhost, host, path, rel string, class exposedClass) (finding alert.Finding, exposed, answered bool) {
+	if class == classNone {
+		// An archive named after the site it holds carries no backup
+		// token, so the name tells us nothing. Its entry list does.
+		holdsSite, complete := archiveSiteBackupStatus(ctx, path)
+		if !holdsSite {
+			return finding, false, complete
+		}
+		class = classBackupArchive
+	}
+	pr := webProber.probe(ctx, vh.domain, host, rel)
+	if !confirmExposure(class, pr) {
+		return finding, false, pr.reachable && !pr.partial
+	}
+	if class == classPHPInfo {
+		// Headers cannot distinguish a real dump from a stub whose
+		// phpinfo() call is commented out or guarded: both answer 200
+		// text/html. Only a body carrying actual phpinfo output is an
+		// information disclosure.
+		scheme, dumped, complete := confirmPHPInfoBody(ctx, pr.scheme, vh.domain, host, rel)
+		if !dumped {
+			return finding, false, complete
+		}
+		pr.scheme = scheme
+	}
+	return buildExposedFinding(vh, path, rel, class, pr), true, true
+}
+
+// unlistedExposures returns the earlier findings' files that an unfinished
+// walk of docroot did not get to. Like the walk it follows no directory link.
+func unlistedExposures(ctx context.Context, docroot string, listed, earlier []string) []string {
+	seen := make(map[string]bool, len(listed))
+	for _, path := range listed {
+		seen[path] = true
+	}
+	docroot = filepath.Clean(docroot)
+	var out []string
+next:
+	for _, path := range earlier {
+		if seen[path] || !strings.HasPrefix(path, docroot+string(filepath.Separator)) {
+			continue
+		}
+		seen[path] = true
+		for part := path; part != docroot; part = filepath.Dir(part) {
+			info, err := osFS.Lstat(part)
+			if err != nil {
+				if !userDirFolderAbsent(err) {
+					markUnreadPath(ctx, "exposed_files", path)
+				}
+				continue next
+			}
+			if info.IsDir() == (part == path) {
+				continue next
+			}
+		}
+		out = append(out, path)
+	}
+	return out
 }
 
 func exposureScanDepth(cfg *config.Config) int {
@@ -204,14 +439,15 @@ func exposureScanDepth(cfg *config.Config) int {
 }
 
 // walkExposureCandidates returns files under docroot down to maxDepth directory
-// levels, capped at exposureMaxFilesPerRoot to bound I/O on large trees. It
-// visits shallower directories first so a large cache subtree cannot consume
-// the cap before root-level leaks are considered.
-func walkExposureCandidates(ctx context.Context, docroot string, maxDepth int) ([]string, bool) {
-	return walkExposureCandidatesLimit(ctx, docroot, maxDepth, exposureMaxFilesPerRoot)
+// levels, capped at exposureMaxFilesPerRoot and the time limit to bound
+// I/O on large trees, and reports whether that was all of them. It marks what
+// it could not read. It visits shallower directories first so a large cache
+// subtree cannot consume the cap before root-level leaks are considered.
+func walkExposureCandidates(ctx context.Context, docroot string, maxDepth int, limit time.Duration) ([]string, bool) {
+	return walkExposureCandidatesLimit(ctx, docroot, maxDepth, exposureMaxFilesPerRoot, limit)
 }
 
-func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, maxFiles int) ([]string, bool) {
+func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, maxFiles int, limit time.Duration) ([]string, bool) {
 	if maxFiles <= 0 {
 		return nil, false
 	}
@@ -222,8 +458,9 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 	queue := []pendingDir{{path: docroot}}
 	queuedDirs := 1
 	var out []string
-	complete := true
-	for len(queue) > 0 && len(out) < maxFiles {
+	complete, capped := true, false
+	started := time.Now()
+	for len(queue) > 0 && len(out) < maxFiles && time.Since(started) < limit {
 		if ctx.Err() != nil {
 			return out, false
 		}
@@ -234,8 +471,13 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 			// Only a proven absent root is a complete negative. A subdirectory
 			// that vanished after its listing may have moved, so it stays a gap.
 			if dir.depth == 0 && errors.Is(err, fs.ErrNotExist) {
-				return nil, exposureDocrootAbsent(ctx, docroot)
+				absent := exposureDocrootAbsent(ctx, docroot)
+				if !absent {
+					markCheckIncomplete(ctx, "exposed_files")
+				}
+				return nil, absent
 			}
+			markUnreadPath(ctx, "exposed_files", dir.path)
 			complete = false
 			continue
 		}
@@ -244,7 +486,7 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 				return out, false
 			}
 			if len(out) >= maxFiles {
-				complete = false
+				capped = true
 				break
 			}
 			if e.IsDir() {
@@ -254,13 +496,17 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 				// source and, routinely, its credentials.
 				for _, marker := range repoMetadataMarkers(e.Name()) {
 					markerPath := filepath.Join(dir.path, e.Name(), marker)
-					if info, statErr := osFS.Stat(markerPath); statErr == nil && info.Mode().IsRegular() {
+					info, statErr := osFS.Stat(markerPath)
+					if statErr == nil && info.Mode().IsRegular() {
 						out = append(out, markerPath)
+					} else if statErr != nil && !userDirFolderAbsent(statErr) {
+						markUnreadPath(ctx, "exposed_files", markerPath)
+						complete = false
 					}
 				}
 				if dir.depth < maxDepth && !walkSkipDirs[e.Name()] {
 					if queuedDirs >= exposureMaxDirsPerRoot {
-						complete = false
+						capped = true
 						continue
 					}
 					queue = append(queue, pendingDir{
@@ -274,7 +520,8 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 			out = append(out, filepath.Join(dir.path, e.Name()))
 		}
 	}
-	if len(queue) > 0 {
+	if capped || len(queue) > 0 {
+		markSiteCapped(ctx, "exposed_files", docroot)
 		complete = false
 	}
 	return out, complete

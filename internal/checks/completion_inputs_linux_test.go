@@ -970,7 +970,7 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 	// that they cannot follow as a gap.
 	recorded := map[string]bool{
 		"wp_core public_html": true, "wp_core public_html/wp-config.php": true,
-		"exposed_files public_html": true, "php_config_changes public_html": true,
+		"php_config_changes public_html": true,
 	}
 	h := newFullInputHost(t)
 	for _, tc := range inputCases() {

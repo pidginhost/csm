@@ -122,6 +122,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Scheduled scans now report a suspicious systemd unit command however long its line is, and crafted unit files no longer slow them down.
 - Systemd units that run a temporary program or a network tool before or after the main command, or on a continued line, are now reported.
 - Systemd units that hide a temporary path or a network tool behind quotes or escapes in a command are now reported.
+- One account can no longer keep fixed phishing and exposed-file findings of other accounts listed with a file CSM cannot read.
+- Accounts with slow websites or many large archives can no longer stop the exposed-file check for other accounts.
 
 ### Changed
 
@@ -388,6 +390,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Signature rules with a file size limit now count the whole web page or script, as they already did for PHP files.
 - CSM no longer reports pages about deliveries, bank payments or a site's own Cloudflare Workers API as phishing pages.
 - Ordinary Chinese shop, company and news pages are no longer reported as search spam, and neither are Japanese pages with ad slots.
+- `csm doctor` and the status API now name the files, folders and sites that the phishing and exposed-file checks could not finish.
+- The exposed-file check now covers a very large or slow account over several scans.
+- Findings about exposed version-control folders now clear after the folder is removed or blocked.
 
 ## [4.24.0] - 2026-12-26
 

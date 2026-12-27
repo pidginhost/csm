@@ -248,9 +248,10 @@ func CheckPhishing(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 		}
 
 		homeDir := scanHomeDirPath(homeEntry)
+		homeCtx := withUnreadPaths(ctx, homeDir)
 		docRoots := []string{filepath.Join(homeDir, "public_html")}
 		subDirs, err := osFS.ReadDir(homeDir)
-		markScanReadError(ctx, "phishing", err)
+		markScanReadError(homeCtx, "phishing", err)
 		for _, sd := range subDirs {
 			if sd.IsDir() && sd.Name() != "public_html" && sd.Name() != "mail" &&
 				!strings.HasPrefix(sd.Name(), ".") && sd.Name() != "etc" &&
@@ -260,7 +261,7 @@ func CheckPhishing(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 		}
 
 		for _, docRoot := range docRoots {
-			scanForPhishing(ctx, docRoot, phishingScanMaxDepth, user, cfg, &findings)
+			scanForPhishing(homeCtx, docRoot, phishingScanMaxDepth, user, cfg, &findings)
 			if ctx.Err() != nil {
 				return findings
 			}
@@ -1123,9 +1124,14 @@ func looksLikeBusinessName(name string) bool {
 // phishing kits in scope while letting tutorials and trivial forms drop
 // out without consulting any path-name allowlist.
 func quickPhishingCheck(ctx context.Context, path string) bool {
+	unread := path
+	if siteReadGapsFrom(ctx) == nil {
+		// The finding names the directory, so a gap has to hold that one too.
+		unread = filepath.Dir(path)
+	}
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
-		markPathReadError(ctx, "phishing", path, err)
+		markPathReadError(ctx, "phishing", unread, err)
 		return false
 	}
 	defer func() { _ = f.Close() }()
@@ -1133,7 +1139,7 @@ func quickPhishingCheck(ctx context.Context, path string) bool {
 	buf := make([]byte, 4096) // first 4KB is enough for the head, form attrs, brand strings
 	n, err := io.ReadFull(f, buf)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		markPathIncomplete(ctx, "phishing", path)
+		markPathIncomplete(ctx, "phishing", unread)
 	}
 	if n == 0 {
 		return false

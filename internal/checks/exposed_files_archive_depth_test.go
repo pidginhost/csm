@@ -139,7 +139,7 @@ func TestExposedArchiveJoomlaPairing(t *testing.T) {
 	withFakeProbe(t, probe)
 	findings := scanVhostsForExposure(context.Background(), []vhost{{
 		domain: "example.com", docroot: root, ip: "192.0.2.10",
-	}}, nil)
+	}}, nil, &exposureCursor{})
 	if len(findings) != 1 || findings[0].Check != "web_exposed_backup_archive" || findings[0].FilePath != filepath.Join(root, "example.com.zip") {
 		t.Fatalf("expected only the reachable Joomla site archive, got %+v", findings)
 	}

@@ -111,7 +111,7 @@ func TestScanVhostsDocrootAbsence(t *testing.T) {
 
 			findings := scanVhostsForExposure(ctx, []vhost{{
 				domain: "example.com", user: "alice", typ: "sub", docroot: docroot, ip: "192.0.2.10",
-			}}, nil)
+			}}, nil, &exposureCursor{})
 
 			if len(findings) != 0 {
 				t.Fatalf("findings = %+v, want none", findings)
@@ -137,7 +137,7 @@ func TestScanVhostsMissingDocrootKeepsOtherFindings(t *testing.T) {
 	findings := scanVhostsForExposure(ctx, []vhost{
 		{domain: "gone.example.com", user: "alice", typ: "sub", docroot: filepath.Join(base, "alice", "gone.example.com"), ip: "192.0.2.10"},
 		{domain: "example.com", user: "alice", typ: "main", docroot: live, ip: "192.0.2.10"},
-	}, nil)
+	}, nil, &exposureCursor{})
 
 	if len(findings) != 1 || findings[0].Check != "web_exposed_db_dump" {
 		t.Fatalf("findings = %+v, want the live docroot's dump only", findings)
@@ -160,7 +160,7 @@ func TestWalkExposureCandidatesVanishedSubdirIsAGap(t *testing.T) {
 		return os.ReadDir(name)
 	}})
 
-	_, complete := walkExposureCandidates(context.Background(), root, 3)
+	_, complete := walkExposureCandidates(context.Background(), root, 3, exposureAccountTime)
 	if complete {
 		t.Fatal("a subdirectory that vanished mid-walk must leave the walk incomplete")
 	}
@@ -176,7 +176,7 @@ func TestWalkExposureCandidatesRootReadErrors(t *testing.T) {
 				},
 				open: os.Open,
 			})
-			paths, complete := walkExposureCandidates(context.Background(), root, 3)
+			paths, complete := walkExposureCandidates(context.Background(), root, 3, exposureAccountTime)
 			if len(paths) != 0 || complete {
 				t.Fatalf("walk = (%v, %v), want empty incomplete result for a root that exists", paths, complete)
 			}
@@ -195,7 +195,7 @@ func TestWalkExposureCandidatesCancelledRootAbsence(t *testing.T) {
 		},
 		open: os.Open,
 	})
-	if _, complete := walkExposureCandidates(ctx, root, 3); complete {
+	if _, complete := walkExposureCandidates(ctx, root, 3, exposureAccountTime); complete {
 		t.Fatal("cancellation during the root read must leave the walk incomplete")
 	}
 }
@@ -214,7 +214,7 @@ func TestScanVhostsLiveSymlinkDocroot(t *testing.T) {
 	ctx, collector := withIncompleteCheckCollector(context.Background())
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", user: "alice", typ: "main", docroot: link, ip: "192.0.2.10",
-	}}, nil)
+	}}, nil, &exposureCursor{})
 	if len(findings) != 1 || findings[0].Check != "web_exposed_db_dump" || findings[0].FilePath != filepath.Join(link, "backup.sql") {
 		t.Fatalf("findings = %+v, want the symlinked docroot's dump", findings)
 	}

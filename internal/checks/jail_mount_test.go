@@ -320,7 +320,7 @@ func TestScheduledWalksPruneNestedJail(t *testing.T) {
 		return real.ReadDir(path)
 	}})
 	ctx := context.Background()
-	got, complete := walkExposureCandidates(ctx, home, 3)
+	got, complete := walkExposureCandidates(ctx, home, 3, exposureAccountTime)
 	want := []string{filepath.Join(home, "alice", "error_log")}
 	if !complete || !slices.Equal(got, want) {
 		t.Errorf("exposure paths = %v, %v", got, complete)

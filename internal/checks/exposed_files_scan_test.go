@@ -74,7 +74,7 @@ func TestScanVhostsForExposure(t *testing.T) {
 	}}
 	withFakeProbe(t, probe)
 
-	findings := scanVhostsForExposure(context.Background(), vhosts, nil)
+	findings := scanVhostsForExposure(context.Background(), vhosts, nil, &exposureCursor{})
 
 	if len(findings) != 2 {
 		t.Fatalf("expected 2 confirmed findings, got %d: %+v", len(findings), findings)
@@ -118,7 +118,7 @@ func TestScanVhostsRespectsContextCancellation(t *testing.T) {
 
 	findings := scanVhostsForExposure(ctx, []vhost{
 		{domain: "alice.example.com", user: "alice", docroot: site},
-	}, nil)
+	}, nil, &exposureCursor{})
 	if len(findings) != 0 {
 		t.Errorf("cancelled scan should emit nothing, got %d", len(findings))
 	}
@@ -131,7 +131,7 @@ func TestWalkExposureCandidatesPrioritizesShallowFiles(t *testing.T) {
 	rootLeak := filepath.Join(root, "z-backup.sql")
 	mustWrite(t, rootLeak, "-- dump\n")
 
-	paths, complete := walkExposureCandidatesLimit(context.Background(), root, 2, 2)
+	paths, complete := walkExposureCandidatesLimit(context.Background(), root, 2, 2, exposureAccountTime)
 	if complete {
 		t.Fatal("capped walk must report incomplete so prior findings are preserved")
 	}
@@ -144,7 +144,7 @@ func TestWalkExposureCandidatesPrioritizesShallowFiles(t *testing.T) {
 }
 
 func TestWalkExposureCandidatesRejectsNonPositiveLimit(t *testing.T) {
-	paths, complete := walkExposureCandidatesLimit(context.Background(), t.TempDir(), 2, 0)
+	paths, complete := walkExposureCandidatesLimit(context.Background(), t.TempDir(), 2, 0, exposureAccountTime)
 	if complete || len(paths) != 0 {
 		t.Fatalf("zero-limit walk = (%v, %v), want empty incomplete result", paths, complete)
 	}
@@ -213,7 +213,7 @@ func TestScanVhostsPreservesFindingsWhenProbeIsUnreachable(t *testing.T) {
 
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", user: "alice", typ: "main", docroot: root, ip: "192.0.2.10",
-	}}, nil)
+	}}, nil, &exposureCursor{})
 
 	if len(findings) != 0 {
 		t.Fatalf("unreachable probe findings = %+v, want none", findings)
@@ -236,7 +236,7 @@ func TestScanVhostsPreservesFindingsWhenProbeIsPartial(t *testing.T) {
 
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", user: "alice", typ: "main", docroot: root, ip: "192.0.2.10",
-	}}, nil)
+	}}, nil, &exposureCursor{})
 
 	if len(findings) != 0 {
 		t.Fatalf("partial blocked probe findings = %+v, want none", findings)
@@ -255,7 +255,7 @@ func TestScanVhostsPreservesFindingsWhenDocrootIsUnreadable(t *testing.T) {
 
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", user: "alice", typ: "main", docroot: docroot, ip: "192.0.2.10",
-	}}, nil)
+	}}, nil, &exposureCursor{})
 
 	if len(findings) != 0 {
 		t.Fatalf("unreadable docroot findings = %+v, want none", findings)
