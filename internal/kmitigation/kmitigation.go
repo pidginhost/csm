@@ -7,7 +7,8 @@
 //
 // An entry defaults to block only when it refuses something with no
 // legitimate use and a kernel test proves the refusal on a real kernel.
-// Otherwise it ships detect-first and moves to block after a clean soak.
+// Otherwise it ships detect-first. It can move to block once a soak shows
+// that nothing legitimate needs it.
 package kmitigation
 
 import "github.com/cilium/ebpf"
