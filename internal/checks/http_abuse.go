@@ -433,10 +433,12 @@ func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot 
 		if wpLoginHit {
 			s.wpLogin[ip]++
 			s.observe("wp_login_bruteforce", ip, r, direct)
+			s.recordAbuseDomain(anyAge+"wp_login_bruteforce", ip, rec.Domain)
 		}
 		if xmlrpcHit {
 			s.xmlrpc[ip]++
 			s.observe("xmlrpc_abuse", ip, r, direct)
+			s.recordAbuseDomain(anyAge+"xmlrpc_abuse", ip, rec.Domain)
 		}
 	}
 	if !answered && strings.Contains(rec.URI, "?author=") {
@@ -452,6 +454,7 @@ func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot 
 	}
 	if userEnumHit {
 		s.observe("wp_user_enumeration", ip, r, direct)
+		s.recordAbuseDomain(anyAge+"wp_user_enumeration", ip, rec.Domain)
 	}
 	if rec.Method == "POST" && !answered && withinCommentFloodWindow(rec.Time, s.scanTime) {
 		s.countCommentPost(rec, ip, r, direct, cfg)

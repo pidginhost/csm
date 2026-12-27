@@ -28,12 +28,15 @@ var spreadKinds = []string{
 	"wp_login_bruteforce", "wp_user_enumeration", "xmlrpc_abuse",
 }
 
-const spreadNote = "\nSite accounts can write these logs, so CSM blocked nobody."
+const spreadNote = "\nSite accounts can write at least one of these logs, so CSM blocked nobody."
+
+// anyAge marks the sites of an attack whatever the time of the requests.
+const anyAge = "any age: "
 
 // accountLog is a site's logs that an account can write. Whoever writes one
 // can invent every line of it, so its counts stay apart from all others.
 type accountLog struct {
-	writer string
+	writer string // empty for the server's own logs, all in one
 	domain string // empty when the log's name holds none
 	path   string // the first log read
 	stats  *domlogStats
@@ -44,6 +47,45 @@ func (l *accountLog) label() string {
 		return l.domain
 	}
 	return fmt.Sprintf("%q", l.path)
+}
+
+// sites names where the requests of ip that count toward kind went.
+func (l *accountLog) sites(kind, ip string) []string {
+	if l.writer != "" {
+		return []string{l.label()}
+	}
+	found := make(map[string]bool)
+	add := func(domain string) {
+		if domain == "" {
+			domain = "a site the server's log does not name"
+		}
+		found[domain] = true
+	}
+	switch kind {
+	case "http_scanner_profile":
+		for domain := range l.stats.scannerDomainErr[ip] {
+			add(domain)
+		}
+		for _, w := range l.stats.scannerWindows {
+			for domain := range w.scannerDomainErr[ip] {
+				add(domain)
+			}
+		}
+	case "wp_comment_flood":
+		for domain := range l.stats.commentSites[ip] {
+			add(domain)
+		}
+	default:
+		for _, check := range []string{kind, anyAge + kind} {
+			for domain := range l.stats.abuseDomains[check][ip] {
+				add(domain)
+			}
+		}
+	}
+	if len(found) == 0 {
+		add("")
+	}
+	return sortedKeys(found)
 }
 
 // accountLogWriter names who can write a log an account can write: the owning
@@ -111,13 +153,27 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 }
 
 // emitSpread returns the attacks of one kind that show only over several
-// logs. Logs that show the client over the limit do not count here: their
-// writer may have added it to make this alert look like a repeat of its own.
+// logs, the server's own included. Logs that show the client over the limit do
+// not count here: their writer may have added it to make this alert look like a
+// repeat of its own.
 func (s *domlogStats) emitSpread(kind string, keys []string, cfg *config.Config) []alert.Finding {
-	logs := make(map[string][]spreadPart)
+	var sources []*accountLog
 	for _, key := range keys {
-		l := s.accountLogs[key]
-		counts := l.stats.counted(kind)
+		sources = append(sources, s.accountLogs[key])
+	}
+	// The server's logs come last: a central one can hold copies.
+	sources = append(sources, &accountLog{stats: s})
+	if s.unverified != nil {
+		sources = append(sources, &accountLog{stats: s.unverified})
+	}
+	logs := make(map[string][]spreadPart)
+	for _, l := range sources {
+		counts := make(map[string]int)
+		for ip, n := range l.stats.counted(kind) {
+			if l.writer != "" || logs[ip] != nil {
+				counts[ip] = n
+			}
+		}
 		alone := s.newUnverified()
 		for ip, n := range counts {
 			alone.add(kind, ip, cfg, []spreadPart{{l, n}})
@@ -155,17 +211,22 @@ func (s *domlogStats) emitSpread(kind string, keys []string, cfg *config.Config)
 		from := logs[f.SourceIP]
 		sp := spread{}
 		writers := make(map[string]int)
-		most := 0
+		most, read := 0, 0
 		for _, l := range from {
-			sp.sites = append(sp.sites, l.label())
-			writers[l.writer] += l.n
-			sp.all, most = sp.all+l.n, max(most, writers[l.writer])
+			sites := l.sites(kind, f.SourceIP)
+			sp.sites = append(sp.sites, sites...)
+			read += len(sites)
+			sp.all += l.n
+			if l.writer != "" {
+				writers[l.writer] += l.n
+				most = max(most, writers[l.writer])
+			}
 		}
 		sp.beside = sp.all - most
 		slices.Sort(sp.sites)
 		sp.sites = slices.Compact(sp.sites)
 		id := f.SourceIP
-		if len(writers) == 1 {
+		if sp.beside == 0 {
 			// One owner can invent any number of clients.
 			sp.owner = from[0].writer
 			id = sp.owner + strings.Join(sp.sites, ",")
@@ -175,7 +236,7 @@ func (s *domlogStats) emitSpread(kind string, keys []string, cfg *config.Config)
 		if kind == "wp_comment_flood" {
 			f.Details = "" // The same sites.
 		}
-		f.Message += " (over " + itoa(len(from)) + " access logs)"
+		f.Message += " (over " + itoa(read) + " access logs)"
 		shown, more := sp.sites, ""
 		if len(shown) > spreadSites {
 			shown, more = shown[:spreadSites], " (+"+itoa(len(sp.sites)-spreadSites)+" more)"
@@ -334,7 +395,8 @@ func (s *domlogStats) addTraffic(o *domlogStats, ip string, pending bool) {
 // addScans adds, in each window, the owners whose logs have the highest error
 // rates while they keep the total at the limit. An owner at the limit by itself
 // always counts, so invented successful requests cannot hide what the logs of
-// others show. When most owners show an ordinary visitor, it is one.
+// others show. When most owners show an ordinary visitor, it is one. The
+// server's own logs always count: nobody invents requests there.
 func (s *domlogStats) addScans(ip string, cfg *config.Config, from []spreadPart) []spreadPart {
 	type owner struct {
 		name       string
@@ -369,12 +431,15 @@ func (s *domlogStats) addScans(ip string, cfg *config.Config, from []spreadPart)
 	counted := make(map[int]bool)
 	for n, byName := range windows {
 		owners := slices.SortedFunc(maps.Values(byName), func(a, b *owner) int {
+			if a.name == "" || b.name == "" {
+				return strings.Compare(a.name, b.name)
+			}
 			return cmp.Or(b.errs*a.reqs-a.errs*b.reqs, strings.Compare(a.name, b.name))
 		})
 		var scanned []*owner
 		errs, reqs := 0, 0
 		for _, o := range owners {
-			if (errs+o.errs)*100 >= (reqs+o.reqs)*pct {
+			if o.name == "" || o.errs*100 >= o.reqs*pct || (errs+o.errs)*100 >= (reqs+o.reqs)*pct {
 				errs, reqs = errs+o.errs, reqs+o.reqs
 				scanned = append(scanned, o)
 			}

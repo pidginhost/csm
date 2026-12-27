@@ -202,3 +202,114 @@ func TestSpreadAttacksOnOneOwner(t *testing.T) {
 		t.Errorf("a larger attack on other sites repeats the alert %q", small)
 	}
 }
+
+// An attack can hit sites whose logs the server owns and sites whose logs an
+// account can write. The mixed count names no address.
+func TestSpreadOverServerAndAccountLogs(t *testing.T) {
+	const login = "POST /wp-login.php"
+	for _, tc := range []struct {
+		name            string
+		server, account []string
+		want            string // check of the unnamed alert
+		count           string
+		named           bool // the server's own log is enough
+	}{
+		{"login", []string{login, "19"}, []string{login, "19"}, "wp_login_bruteforce", " 38 attempts (over 2 access logs)", false},
+		{"few", []string{login, "9"}, []string{login, "9"}, "", "", false},
+		{"server log alone", []string{login, "25"}, []string{login, "19"}, "", "", true},
+		{"flood", []string{"GET /", "60"}, []string{"GET /", "60"}, "http_request_flood", " 120 requests across 2 vhosts (over 2 access logs)", false},
+		{"comments", []string{"POST /wp-comments-post.php", "6"}, []string{"POST /wp-comments-post.php", "6"}, "wp_comment_flood", " 12 posts", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newAccountLogs(t)
+			l.cfg.Thresholds.HTTPFloodThreshold = 100
+			got := l.spread(
+				l.write("a.example.net_log", 0o644, l.requests("203.0.113.9", tc.server[0], atoiSafe(tc.server[1]))...),
+				l.write("b.example.org_log", 0o666, l.requests("203.0.113.9", tc.account[0], atoiSafe(tc.account[1]))...))
+			var unnamed []alert.Finding
+			named := false
+			for _, f := range got {
+				if f.SourceIP != "" {
+					named = true
+				} else {
+					unnamed = append(unnamed, f)
+				}
+			}
+			if named != tc.named {
+				t.Errorf("findings = %+v, address named %v", got, named)
+			}
+			unnamed = alertsOn(t, unnamed)
+			if tc.want == "" {
+				if len(unnamed) != 0 {
+					t.Errorf("alerts = %+v, want none", unnamed)
+				}
+				return
+			}
+			if len(unnamed) != 1 || unnamed[0].Check != tc.want || !strings.Contains(unnamed[0].Message, tc.count) {
+				t.Errorf("alerts = %+v, want one %s with%q", unnamed, tc.want, tc.count)
+			}
+		})
+	}
+
+	// A central log can hold copies of a site's posts.
+	posts := newAccountLogs(t)
+	const comment = "POST /wp-comments-post.php"
+	posts.write("b.example.org_log", 0o666, posts.requests("203.0.113.9", comment, 6)...)
+	central := posts.write("none", 0o644, posts.requests("203.0.113.9", comment, 6)...)
+	if got := CheckWPBruteForce(context.Background(), posts.cfg, nil); len(got) != 0 {
+		t.Errorf("copies in the central log raised %+v", got)
+	}
+	writeAccessLogLines(t, central, posts.now, posts.requests("203.0.113.9", "POST /shop/wp-comments-post.php", 6)...)
+	if got := CheckWPBruteForce(context.Background(), posts.cfg, nil); len(got) != 1 || !strings.Contains(got[0].Message, " 12 posts") {
+		t.Errorf("alerts = %+v, want one for 12 posts", got)
+	}
+
+	// Loopback claims through a proxy.
+	proxied := newAccountLogs(t)
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive})
+	if got := alertsOn(t, proxied.spread(
+		proxied.write("a.example.net_log", 0o644, proxied.requests("127.0.0.1", login, 19)...),
+		proxied.write("b.example.org_log", 0o666, proxied.requests("127.0.0.1", login, 19)...))); len(got) != 1 || !strings.Contains(got[0].Message, " 38 attempts") {
+		t.Errorf("alerts = %+v, want one for the proxied client", got)
+	}
+
+	// Successful requests in the server's log are real, those in others may not be.
+	for hits, want := range map[int]int{0: 1, 60: 0} {
+		l := newAccountLogs(t)
+		var paths []string
+		for site, mode := range map[string]os.FileMode{"a.example.net": 0o644, "b.example.org": 0o666, "c.example.com": 0o666} {
+			lines := l.lines(site, "Mozilla/5.0", 404, 15, time.Minute)
+			if mode == 0o644 {
+				lines = append(lines, l.lines("found", "Mozilla/5.0", 200, hits, time.Minute)...)
+			}
+			paths = append(paths, l.write(site+"_log", mode, lines...))
+		}
+		if got := l.spread(paths...); len(got) != want {
+			t.Errorf("%d successful requests: alerts = %+v, want %d", hits, got, want)
+		}
+	}
+
+	// The scan and older logins, which no current request dates to a site.
+	l := newAccountLogs(t)
+	a := l.lines("a.example.net", "Mozilla/5.0", 404, 15, time.Minute)
+	old := l.now.Add(-20 * time.Minute).Format("02/Jan/2006:15:04:05 -0700")
+	b := l.lines("b.example.org", "Mozilla/5.0", 404, 15, time.Minute)
+	for i := range 20 {
+		line := fmt.Sprintf(`203.0.113.9 - - [%s] "POST /wp-login.php HTTP/1.1" 200 1 "-" "Mozilla/5.0"`, old)
+		if i < 15 {
+			a = append(a, line)
+		} else {
+			b = append(b, line)
+		}
+	}
+	got := alertsOn(t, l.spread(
+		l.write("a.example.net_log", 0o644, a...),
+		l.write("b.example.org_log", 0o666, b...)))
+	checks := map[string]string{}
+	for _, f := range got {
+		checks[f.Check] = f.Message
+	}
+	if len(got) != 2 || !strings.Contains(checks["wp_login_bruteforce"], " 20 attempts") || !strings.Contains(checks["http_scanner_profile"], " 30 of 30 ") {
+		t.Errorf("alerts = %+v, want the logins and the scan", got)
+	}
+}
