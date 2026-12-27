@@ -433,6 +433,15 @@ function csm_shield_other_argument($code, $j, $later) {
     return !in_array($code[$j][1], array('string', 'value'), true);
 }
 
+// Earlier named arguments can contain calls and assignments of their own.
+function csm_shield_argument_open($code, $j) {
+    for ($depth = 0; $j > 0; $j--) {
+        if ($code[$j][1] === ')') $depth++;
+        if ($code[$j][1] === '(' && --$depth < 0) break;
+    }
+    return $j;
+}
+
 /** Find argument $n (zero based), or the closing parenthesis if $n is omitted. */
 function csm_shield_argument($code, $j, $n = null, $default = false) {
     for ($depth = 0; $n !== 0 && isset($code[$j + 3]); $j++) {
@@ -448,23 +457,36 @@ function csm_shield_argument($code, $j, $n = null, $default = false) {
 
 // A test on a grouped or trimmed value still uses it as a condition.
 // Skip the other arguments of a wrapper, such as a trim mask.
-function csm_shield_value_end($code, $i, $end, $pass, $calling = false) {
+function csm_shield_value_end($code, $i, $end, $pass, $calling = false, &$start = null) {
+    $start = $i;
     for ($j = $i - 1; $j >= 0 && isset($code[$end + 3]); $j--) {
+        // Empty suffixes can be inside the parentheses of a condition.
+        while ($code[$end][1] === '.' && $code[$end + 1][1] === '""') $end += 2;
         if ($code[$j][1] === '@') continue;
+        $label = $code[$j][1] === ':' && $j >= 3 && $code[$j - 1][0] === T_STRING &&
+            ($code[$j - 2][1] === '(' || $code[$j - 2][1] === ',');
+        if ($label) {
+            if (csm_shield_other_argument($code, $j - 1, false)) break;
+            $j = csm_shield_argument_open($code, $j - 2);
+        }
         if ($code[$j][1] !== '(') break;
         $wrapper = $j > 0 && isset($pass[strtolower(ltrim($code[$j - 1][1], '\\'))]) && csm_shield_global_call($code, $j - 1, true);
+        if ($label && !$wrapper) break;
         if (!$wrapper && $calling && $j > 0) {
             // A condition or lookup can select an unrelated callable.
             $before = $code[$j - 1];
             if (strpos($before[1], '\\') !== false || in_array($before[0], array(T_IF, T_ELSEIF, T_WHILE, T_SWITCH, T_FOREACH,
                 T_STRING, T_ISSET, T_EMPTY, T_VARIABLE, T_ARRAY, T_FUNCTION, T_USE, T_LIST), true)) break;
         }
-        if ($code[$end][1] === '??') $end = csm_shield_argument($code, $end + 1, null, true);
+        if ($code[$end][1] === '??' || ($code[$end][1] === '?' && $code[$end + 1][1] === ':')) {
+            $end = csm_shield_argument($code, $end + ($code[$end][1] === '?' ? 2 : 1), null, true);
+        }
         if ($wrapper) {
             $j--;
             if ($code[$end][1] === ',') $end = csm_shield_argument($code, $end + 1);
         }
         if ($code[$end][1] !== ')') break;
+        $start = $j;
         $end++;
     }
     return $end;
@@ -566,6 +588,12 @@ function csm_shield_callback($code, $start, $pass, $assertion, &$facts) {
     }
 }
 
+function csm_shield_assignment_end($code, $end, $ends) {
+    $after = $code[$end][1];
+    return in_array($after, array(';', ':', '??', ')', ',', ']'), true) ||
+        in_array($code[$end][0], $ends, true) || ($after === '?' && $code[$end + 1][1] === ':');
+}
+
 /**
  * Return the variables that receive the value from $i up to $end: by an
  * assignment, alone or as one side of a default, or by foreach.
@@ -580,13 +608,10 @@ function csm_shield_targets($code, $i, $end) {
         return $found;
     }
     $pass = csm_shield_pass();
-    $end = csm_shield_value_end($code, $i, $end, $pass);
-    // Joining an empty text does not change the name.
-    while ($code[$end][1] === '.' && $code[$end + 1][1] === '""') $end += 2;
-    $after = $code[$end][1];
-    // These bind weaker than an assignment, so they end its value.
+    $end = csm_shield_value_end($code, $i, $end, $pass, false, $start);
+    // A close tag ends the statement. The word operators bind more loosely than assignment.
     $ends = array(T_LOGICAL_OR, T_LOGICAL_AND, T_LOGICAL_XOR, T_CLOSE_TAG);
-    if (!in_array($after, array(';', ':', '??', ')', ',', ']'), true) && !in_array($code[$end][0], $ends, true) && !($after === '?' && $code[$end + 1][1] === ':')) return $found;
+    if (!csm_shield_assignment_end($code, $end, $ends)) return $found;
     $list = false;
     $other = null;
     // Walk back over the condition of a default to the assignment.
@@ -605,12 +630,24 @@ function csm_shield_targets($code, $i, $end) {
             } elseif ($text === '[' || !in_array($before[1], array('=', '(', '@', '?', ':', '??', '??='), true)) {
                 return $found;
             }
+            // An earlier arm may separate the value from its opening parenthesis.
+            // Check whether the whole group is just a condition.
+            if (!$list && $j < $start) {
+                if (in_array($code[$end][0], $ends, true)) return $found;
+                if ($code[$end][1] === ':') $end = csm_shield_argument($code, $end + 1, null, true);
+                $end = csm_shield_value_end($code, $j + 1, $end, $pass, false, $start);
+                if (!csm_shield_assignment_end($code, $end, $ends)) return $found;
+            }
             $other = null;
         }
-        if ($text === ';' || $text === '{' || $text === '}') return $found;
+        if ($text === ';' || $text === '{' || $text === '}' || (!$depth && in_array($code[$j][0], $ends, true))) return $found;
         if ($text === ',' && $depth === 0) {
-            if ($after !== ',' && $after !== ')' && $after !== ']') return $found;
             if ($other === null) $other = csm_shield_other_argument($code, $j + 1, true);
+            if (!$other) {
+                $j = csm_shield_argument_open($code, $j) + 1;
+                continue;
+            }
+            if (!in_array($code[$end][1], array(',', ')', ']'), true)) return $found;
         }
         if (($text === '=' || $text === '??=') && $depth === 0) {
             if (!$list) return $code[$j - 1][0] === T_VARIABLE ? array($code[$j - 1][1]) : $found;
