@@ -31,12 +31,14 @@ var errSharedLimit = errors.New("shared-content-limit")
 const globalVars = "$GLOBALS"
 
 // superglobals are visible in every body. Their entries are separate places.
-// All others are entries of $GLOBALS. A key of it that is not known
+// All others are entries of $GLOBALS. A key of it that can name any of them
 // stands for $GLOBALS as a whole.
 var superglobals = map[string]bool{
 	"GLOBALS": true, globalVars: true, "_SESSION": true, "_SERVER": true, "_REQUEST": true, "_GET": true,
 	"_POST": true, "_COOKIE": true, "_FILES": true, "_ENV": true,
 }
+
+var superglobalNames = strings.Join(slices.Sorted(maps.Keys(superglobals)), " ")
 
 // superEntry is one entry of a superglobal. The key is empty with known false
 // when the file does not spell it out.
@@ -161,7 +163,7 @@ func resolveEntry(array string, dims []ast.Vertex) superEntry {
 				array = key
 				continue
 			}
-			if !known {
+			if !known && canNameSuperglobal(dims[i]) {
 				break
 			}
 			array = globalVars
@@ -169,6 +171,37 @@ func resolveEntry(array string, dims []ast.Vertex) superEntry {
 		return superEntry{array, key, known}
 	}
 	return superEntry{array: array}
+}
+
+// canNameSuperglobal reports whether a key that is not spelled out can be the
+// name of a superglobal. Text the key is joined from has to be part of the name.
+func canNameSuperglobal(dim ast.Vertex) bool {
+	if dim == nil {
+		return false // $GLOBALS[] = $x appends under a number
+	}
+	work := []ast.Vertex{dim}
+	for len(work) > 0 {
+		n := unparenthesized(work[len(work)-1])
+		work = work[:len(work)-1]
+		var text string
+		var exact bool
+		switch n := n.(type) {
+		case *ast.ExprBinaryConcat:
+			work = append(work, n.Left, n.Right)
+		case *ast.ScalarEncapsed:
+			work = append(work, n.Parts...)
+		case *ast.ScalarString:
+			text, exact = literalText(n)
+		case *ast.ScalarEncapsedStringPart:
+			var part []byte
+			part, exact = unescape(n.Value, '"')
+			text = string(part)
+		}
+		if exact && !strings.Contains(superglobalNames, text) {
+			return false
+		}
+	}
+	return true
 }
 
 // entryKey returns the key as PHP stores it, or known false. A key left

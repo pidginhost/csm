@@ -217,6 +217,16 @@ func TestSuperglobalAliases(t *testing.T) {
 		`$_SESSION['o']->x = REMOTE; foreach ($GLOBALS[$k] as $m) { eval($m); }`,
 		`$GLOBALS['o']->x = REMOTE; eval($GLOBALS[$k]->x);`,
 		`foreach ($GLOBALS as $g) { $g->y = 1; } $GLOBALS[$k]->x->y = REMOTE; [$a] = $_SESSION['m']; eval($a);`,
+		`$GLOBALS['_' . $k]['x'] = REMOTE; eval($_SESSION['x']);`,
+		`$GLOBALS["_SES$k"]['x'] = REMOTE; eval($_SESSION['x']);`,
+		`$GLOBALS[$k . 'SION']['x'] = REMOTE; eval($_SESSION['x']);`,
+		`$GLOBALS["\x5f$k"]['x'] = REMOTE; eval($_SESSION['x']);`,
+		`$GLOBALS['GLO' . $k]['x'] = REMOTE; eval($GLOBALS['x']);`,
+		`$GLOBALS['cache_' . $i] = REMOTE; eval($GLOBALS['cache_1']);`,
+		`$GLOBALS['cache_1'] = REMOTE; eval($GLOBALS["cache_$i"]);`,
+		`$GLOBALS["cache_$i"] = REMOTE; eval($GLOBALS[$k]);`,
+		`$GLOBALS[$k] = REMOTE; eval($GLOBALS["cache_$i"]);`,
+		`$GLOBALS[] = REMOTE; eval($GLOBALS[0]);`,
 	} {
 		for fetch, want := range map[string]Confidence{`curl_exec($c)`: ConfidenceHigh, `base64_decode(file_get_contents($p))`: ConfidenceCertain} {
 			code := strings.ReplaceAll(src, "REMOTE", fetch)
@@ -233,6 +243,9 @@ func TestSuperglobalAliases(t *testing.T) {
 		`function a($k) { $GLOBALS[$k]['x'] = curl_exec($c); } function b($i) { eval($_SESSION[$i]); }`,
 		`function a() { $_SESSION['x'] = curl_exec($c); } function b($k) { eval($GLOBALS[$k]['x']); }`,
 		`function a($i) { $_SESSION[$i] = curl_exec($c); } function b($k) { eval($GLOBALS[$k]['x']); }`,
+		`function a($i) { $GLOBALS["cache_$i"] = curl_exec($c); } function b() { global $cache_1; eval($cache_1); }`,
+		`function a() { global $cache_1; $cache_1 = curl_exec($c); } function b($i) { eval($GLOBALS["cache_$i"]); }`,
+		`function a($i) { $GLOBALS["cache_$i"] = curl_exec($c); } function b($k) { eval($GLOBALS[$k]); }`,
 		`function a() { global $x; $_SESSION = &$x; } function b() { $_SESSION['a'] = curl_exec($c); } function c() { global $x; eval($x['a']); }`,
 	} {
 		if r := Analyze(context.Background(), []byte("<?php "+src)); r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != ConfidenceHigh {
@@ -253,6 +266,13 @@ func TestSuperglobalAliases(t *testing.T) {
 		`$_SESSION['user']->last = curl_exec($c); foreach ($GLOBALS['files'] as $f) { include $f; }`,
 		`$GLOBALS['x']->r = file_get_contents('http://192.0.2.1/'); foreach ($_SERVER['argv'] as $a) { require $a; }`,
 		`$GLOBALS['conf']->file = base64_decode(file_get_contents($p)); include $_SESSION['tpl']->file;`,
+		`$GLOBALS["cache_$id"] = curl_exec($c); require $_SERVER['DOCUMENT_ROOT'].'/footer.php';`,
+		`$GLOBALS['cache_'.$id] = json_decode(curl_exec($c), true); require $_SERVER['DOCUMENT_ROOT'].'/footer.php';`,
+		`$GLOBALS[$id.'_cache'] = curl_exec($c); require $_SERVER['DOCUMENT_ROOT'].'/footer.php';`,
+		`function load($id) { $GLOBALS['cache_'.$id] = curl_exec($c); } function foot() { include $_SERVER['DOCUMENT_ROOT'].'/footer.php'; }`,
+		`$_SESSION['token'] = json_decode(curl_exec($c), true); $lang = $GLOBALS['lang_'.$l]; include 'lang/'.$lang.'.php';`,
+		`$GLOBALS[] = curl_exec($c); include $_SERVER['DOCUMENT_ROOT'].'/a.php';`,
+		`$GLOBALS["cache_$i"]->x = curl_exec($c); foreach ($_SESSION['m'] as $m) { include $m; }`,
 	} {
 		if r := Analyze(context.Background(), []byte("<?php "+src)); r.Status != StatusAnalyzed || len(r.Results) != 0 {
 			t.Errorf("%s: got %+v, want no flow", src, r)

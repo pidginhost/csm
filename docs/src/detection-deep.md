@@ -313,7 +313,7 @@ It follows the value through:
 - decoding calls
 - function and method boundaries: what a function returns, and what it receives as an argument and then runs or stores
 - object properties that one method fills and another runs, properties a constructor declares as parameters, and properties set or read from outside the class
-- global variables, `$GLOBALS` and other superglobals such as `$_SESSION`, entry by entry; `$GLOBALS` with a computed key can stand for any of them
+- global variables, `$GLOBALS` and other superglobals such as `$_SESSION`, entry by entry; `$GLOBALS` with a computed key can stand for any of them, unless text in the key rules that out
 - a `file_put_contents` write, or an `fwrite` or `fputs` write to a file opened with `fopen`, into an `include` of the same path expression, however the text in it is quoted, joined or interpolated
 
 The analyzer does not know in which order functions run. A property or a global can therefore hold whatever any function in the file puts there. Content whose origin is unresolved stays Low after it moves between functions this way, even behind a decoding call. If it is then used only as the path of an `include`, CSM records reduced precision instead of a finding, because ordinary code often keeps its own file names like that.
