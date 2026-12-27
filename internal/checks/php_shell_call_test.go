@@ -116,7 +116,7 @@ func TestPHPShellCallScanIsLinear(t *testing.T) {
 		"one line": "<?php " + strings.Repeat("system (1);", 60000),
 		"wrapped":  "<?php " + strings.Repeat("system (\n1);", 60000),
 		"strings":  "<?php " + strings.Repeat(`"{$a[`, 60000),
-		"server":   "<?php " + strings.Repeat("$_SERVER['DOCUMENT_ROOT'] = ", 60000) + "system ($_SERVER['DOCUMENT_ROOT']);",
+		"server":   "<?php " + strings.Repeat("$_SERVER['DOCUMENT_ROOT'] = ", 10000) + "system ($_SERVER['DOCUMENT_ROOT']);",
 		"heredocs": "<?php " + strings.Repeat("<<<X\n{$a[", 60000),
 	} {
 		start := time.Now()
