@@ -10,7 +10,7 @@ import (
 // dbObjectToken is one token of a trigger, an event or a routine.
 type dbObjectToken struct {
 	kind byte   // 'w' word, '`' quoted name, '\'' or '"' string, else the character
-	text string // without quotes and escapes, a word or quoted name in small letters
+	text string // without quotes and escapes, a quoted name in small letters, a word with only A to Z made small
 }
 
 // dbObjectTokens matches what is not quoted. Comments have no group. NOW() is the
@@ -62,12 +62,12 @@ func lexDBObject(sql, mode string) dbObjectCode {
 			}
 			c.tokens = append(c.tokens, dbObjectToken{quote[0], strings.ReplaceAll(text, quote+quote, quote)})
 		case m[2] != "":
-			c.tokens = append(c.tokens, dbObjectToken{'w', strings.ToLower(m[2])})
+			c.tokens = append(c.tokens, dbObjectToken{'w', lowerASCII(m[2])})
 		case m[3] != "":
 			c.tokens = append(c.tokens, dbObjectToken{'w', "0"})
 			c.unclear = c.unclear || m[4] != ""
 		case m[5] != "":
-			for i, name := range strings.Split(strings.ToLower(m[5]), ".") {
+			for i, name := range strings.Split(lowerASCII(m[5]), ".") {
 				if i > 0 {
 					c.tokens = append(c.tokens, dbObjectToken{kind: '.'})
 				}
@@ -215,15 +215,16 @@ func (c dbObjectCode) statementCall(i int) bool {
 		(name == 0 || c.is(name-1, ";") || c.keyword(name-1, "call", "begin", "then", "else", "loop", "repeat", "do"))
 }
 
+func foreignName(name string) bool {
+	return strings.ContainsFunc(name, func(r rune) bool { return r > unicode.MaxASCII })
+}
+
 // accountFunction reports whether the list at i can be the arguments of a
 // function of the account. The server ignores accents in its name.
 func (c dbObjectCode) accountFunction(i int) bool {
-	foreign := func(name string) bool {
-		return strings.ContainsFunc(name, func(r rune) bool { return r > unicode.MaxASCII })
-	}
 	name := c.tokens[i-1].text
-	return c.is(i-2, ".") || foreign(name) ||
-		slices.ContainsFunc(c.functions, func(f string) bool { return foreign(f) || strings.EqualFold(f, name) })
+	return c.is(i-2, ".") || foreignName(name) ||
+		slices.ContainsFunc(c.functions, func(f string) bool { return foreignName(f) || strings.EqualFold(f, name) })
 }
 
 // writtenValues returns the tokens that hold the values when the statement at i
@@ -314,7 +315,7 @@ func (c dbObjectCode) plainValues(statement, i, end int) bool {
 			moves = true
 			i += 3
 		case c.is(i, "(),=:+-"), c.keyword(i, "null", "default", "true", "false", "current_timestamp"):
-		case c.is(i, "w") && !c.is(i-1, ".") && last == i && (isAllDigits(c.tokens[i].text) || strings.HasSuffix(c.tokens[i].text, "()")):
+		case c.is(i, "w") && !c.is(i-1, ".") && last == i && (isAllDigits(c.tokens[i].text) || strings.HasSuffix(c.tokens[i].text, "()") && !foreignName(c.tokens[i].text)):
 		case c.is(i, "w`\"") && c.is(last+1, "=:"):
 			if moves && c.named(last, "user_id", "meta_key") {
 				return false

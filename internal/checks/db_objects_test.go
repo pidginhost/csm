@@ -1163,6 +1163,9 @@ func anywhereGrantBodies() []string {
 		declare + `SET @a = 'x\' OR '; UPDATE wp_usermeta ` + "`a;b`" + ` SET ` + "`a;b`" + `.meta_value = v WHERE user_id = 5; SET @b = ' OR \''; END`,
 		declare + `SET @a = 'x\' OR '; INSERT/**/` + "`wp_usermeta`" + `VALUES(NULL,5,'wp_capabilities',v); SET @b = ' OR \''; END`,
 		declare + `INSERT INTO wp_usermeta (meta_key,meta_value,user_id) VALUES ('y\';',v,5); END`,
+		// Names that read like KEY and LIMIT once all letters are small.
+		"BEGIN DECLARE \u212aey CONDITION FOR SQLSTATE '45000'; DECLARE CONTINUE HANDLER FOR \u212aey UPDATE wp_usermeta SET meta_value = " + g + "; SIGNAL SQLSTATE '45000'; END",
+		"BEGIN DECLARE l\u0130m\u0130t INT DEFAULT 1; UPDATE wp_usermeta SET meta_value = l\u0130m\u0130t, meta_value = " + g + "; END",
 	}
 }
 
@@ -1246,6 +1249,10 @@ func TestBodyHasMalwarePattern_AccountFunctions(t *testing.T) {
 			!bodyHasMalwarePattern(body, dbObjectSQL{functions: []string{"regexp_like", "substring", "copy it", "copy_text"}}) {
 			t.Errorf("a call counts as a grant only if the account has the function: %s", body)
 		}
+	}
+	// Not the server's own function: the first letter is a long s.
+	if body := "BEGIN SET @a = 'administrator'; UPDATE wp_usermeta SET meta_value = \u017fysdate(); END"; !bodyHasMalwarePattern(body) {
+		t.Errorf("a function of the account: %s", body)
 	}
 	for _, body := range []string{`SET @r = other_db.f('s:13:"administrator"', NEW.meta_value)`, `SET @r = fä('s:13:"administrator"', NEW.meta_value)`} {
 		if !bodyHasMalwarePattern(body) {

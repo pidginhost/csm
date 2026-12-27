@@ -213,6 +213,9 @@ func TestAdministratorGrantsRunOnServer(t *testing.T) {
 		check("TRIGGER", trigger("seen"), body, "INSERT INTO seen VALUES (1)")
 		check("PROCEDURE", "CREATE PROCEDURE grant_role() ", body, "CALL grant_role()")
 	}
+	execCleanupSQL(t, root, "CREATE FUNCTION \u017fysdate() RETURNS TEXT DETERMINISTIC RETURN '"+role+"'")
+	check("PROCEDURE", "CREATE PROCEDURE grant_role() ",
+		"BEGIN SET @a = 'administrator'; UPDATE wp_usermeta SET meta_value = \u017fysdate(); END", "CALL grant_role()")
 	for _, body := range preparedGrantBodies() {
 		check("PROCEDURE", "CREATE PROCEDURE grant_role() ", body, "CALL grant_role()")
 	}
