@@ -1116,6 +1116,16 @@ func TestBodyHasMalwarePattern_GrantsUnderOtherQuoting(t *testing.T) {
 	}
 }
 
+// foreignRowGrantBodies are triggers on a table whose text a visitor controls.
+func foreignRowGrantBodies() []string {
+	return []string{
+		`UPDATE wp_usermeta SET meta_value = NEW.user_url WHERE user_id = NEW.ID AND NEW.user_url LIKE '%"administrator"%'`,
+		`IF NEW.user_url LIKE '%"administrator"%' THEN INSERT INTO wp_usermeta VALUES (NULL,NEW.ID,'wp_capabilities',NEW.user_url); END IF`,
+		// Posts and comments have a meta_value too, but no user.
+		`IF NEW.meta_value LIKE '%"administrator"%' THEN UPDATE wp_usermeta SET meta_value = NEW.meta_value WHERE user_id = 5; END IF`,
+	}
+}
+
 // anywhereGrantBodies write the role and compile in any trigger or procedure.
 func anywhereGrantBodies() []string {
 	g := `'a:1:{s:13:"administrator";b:1;}'`
@@ -1152,7 +1162,7 @@ func preparedGrantBodies() []string {
 }
 
 func TestBodyHasMalwarePattern_GrantsFromOtherReadings(t *testing.T) {
-	bodies := slices.Concat(preparedGrantBodies(), []string{
+	bodies := slices.Concat(foreignRowGrantBodies(), preparedGrantBodies(), []string{
 		`SET/**/NEW/**/./**/meta_value/**/= 'a:1:{s:13:"administrator";b:1;}'`,
 	})
 	for _, b := range anywhereGrantBodies() {

@@ -257,12 +257,18 @@ func (c dbObjectCode) writtenValues(i int) (start, end int) {
 // role out of a value, but not moving a row to another user or name.
 func (c dbObjectCode) plainValues(statement, i, end int) bool {
 	moves := !c.keyword(statement, "insert", "replace")
+	columns := []string{"id", "user_id", "umeta_id"}
+	// Only a row with a user is one of a usermeta table, and can be copied there.
+	if c.find(statement, end, func(i int) bool { return c.named(i, "new", "old") && c.is(i+1, ".") && c.named(i+2, "user_id") }) < end {
+		columns = append(columns, "meta_key", "meta_value")
+	}
+	table := c.keyword(statement, "insert", "replace", "update")
 	for ; i < end; i++ {
 		last := i // of a qualified name
 		for c.is(last+1, ".") && c.is(last+2, "w`\"") {
 			last += 2
 		}
-		row := last == i+2 && c.named(i, "new", "old") && !c.rowAlias
+		row := last == i+2 && c.named(i, "new", "old") && !c.rowAlias && (!table || c.named(last, columns...))
 		switch {
 		case c.keyword(i, "where", "order", "limit"):
 			return true

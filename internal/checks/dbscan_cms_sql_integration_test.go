@@ -193,6 +193,13 @@ func TestAdministratorGrantsRunOnServer(t *testing.T) {
 	trigger := func(table string) string {
 		return "CREATE TRIGGER grant_role AFTER INSERT ON " + table + " FOR EACH ROW "
 	}
+	for _, body := range foreignRowGrantBodies() {
+		if strings.Contains(body, "NEW.user_url") {
+			check("TRIGGER", trigger("wp_users"), body, "INSERT INTO wp_users VALUES (5, '"+role+"')")
+		} else {
+			check("TRIGGER", trigger("wp_postmeta"), body, "INSERT INTO wp_postmeta VALUES (1, 'k', '"+role+"')")
+		}
+	}
 	for _, body := range anywhereGrantBodies() {
 		check("TRIGGER", trigger("seen"), body, "INSERT INTO seen VALUES (1)")
 		check("PROCEDURE", "CREATE PROCEDURE grant_role() ", body, "CALL grant_role()")
