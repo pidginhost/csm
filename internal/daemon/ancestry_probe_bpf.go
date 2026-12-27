@@ -23,10 +23,14 @@ func cacheAncestryEvidence(pid uint32, panelRoots []string) ancestryEvidence {
 	if cache == nil || pid == 0 || pid > math.MaxInt32 {
 		return ev
 	}
-	// As in the live walk, a user below the ancestor ends the chain. The cache
-	// holds the real user only, but a process that is still root there can
-	// take root back by itself.
+	// As in the live walk, a process that is not root ends the chain. The
+	// cache keeps the user a process had when it was recorded. It can have
+	// dropped root since, so one that still runs has to be root now as well.
 	for cur := cache.Materialize(int(pid)); cur != nil && cur.UIDKnown && cur.UID == 0; cur = cur.Parent {
+		// #nosec G115 -- Linux task IDs fit in a signed pid_t.
+		if root, err := procIsRoot(int32(cur.PID)); !root && !procGone(err) {
+			break
+		}
 		if isPackageManagerComm(cur.Comm) {
 			ev.packageManager = true
 		}

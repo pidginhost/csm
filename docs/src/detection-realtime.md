@@ -1922,7 +1922,7 @@ The panel process and everything between it and the writer must run as root. Som
 
 Cached executable evidence must come from a resolved procfs link. An exec-event filename or script argument does not qualify.
 
-Ancestry is available on every Linux build before monitoring starts. For writes in place, a cached control-panel hit avoids a live ancestry walk. Otherwise CSM also reads procfs and keeps cached package-manager evidence.
+Ancestry is available on every Linux build before monitoring starts. For writes in place, a cached control-panel hit avoids a live ancestry walk, but every cached process that still runs must be root at that moment. Otherwise CSM also reads procfs and keeps cached package-manager evidence.
 
 For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether each of the nearest ancestors was root at that moment, so a non-root ancestor that has already exited still ends the chain.
 

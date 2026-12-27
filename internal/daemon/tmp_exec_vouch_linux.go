@@ -376,7 +376,10 @@ func provenOccupant(dev, ino uint64, now time.Time) (string, bool) {
 		if unix.Lstat(work, &st) != nil || uint64(st.Dev) != dev || st.Ino != ino {
 			continue
 		}
-		if !tmpOccupantInside(cwdPath, dev, ino) || !procIsRoot(int32(pid)) {
+		if !tmpOccupantInside(cwdPath, dev, ino) {
+			continue
+		}
+		if root, err := procIsRoot(int32(pid)); err != nil || !root {
 			continue
 		}
 		if ok, reason := tmpExecDemote(0, tmpExecAncestry(int32(pid)), now); ok {
@@ -420,17 +423,18 @@ func tmpOccupantInside(cwdPath string, dev, ino uint64) bool {
 	}
 }
 
-// procIsRoot reports whether pid runs as root by real and effective user.
-func procIsRoot(pid int32) bool {
+// procIsRoot reports whether pid runs as root by real and effective user. An
+// error says that its status cannot be read, see procGone.
+func procIsRoot(pid int32) (bool, error) {
 	// #nosec G304 -- procfs pseudo-file under a fixed root; pid is a numeric procfs entry.
 	status, err := os.ReadFile(filepath.Join(procRootDir, strconv.Itoa(int(pid)), "status"))
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, line := range strings.Split(string(status), "\n") {
 		if strings.HasPrefix(line, "Uid:") {
-			return statusUIDIsRoot(line)
+			return statusUIDIsRoot(line), nil
 		}
 	}
-	return false
+	return false, nil
 }

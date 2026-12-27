@@ -4,6 +4,8 @@ package daemon
 
 import (
 	"os"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -229,4 +231,57 @@ func TestCachedAncestryStopsAtNonRoot(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A panel process can start as root and then become the hosting user. The
+// cache keeps the user it started with, so a process that still runs has to be
+// root now. One that has exited is known from the cache alone.
+func TestCachedAncestryChecksRunningProcesses(t *testing.T) {
+	oldCache := ancestryCache.Load()
+	t.Cleanup(func() { ancestryCache.Store(oldCache) })
+	const writer, shell, tool = 987712, 987711, 987710
+	const exe = "/usr/local/cpanel/bin/tool"
+	overridePanelToolRoots(t, cpanelRoots)
+	overrideExeStat(t, map[string]struct {
+		mode os.FileMode
+		uid  uint32
+	}{exe: {0o755, 0}})
+	cache := processctx.NewCache(8, time.Minute)
+	wireAncestryCache(cache)
+	cache.PutFromExec(writer, shell, 0, "cp", "/usr/bin/cp")
+	cache.PutFromExec(shell, tool, 0, "bash", "/usr/bin/bash")
+	cache.PutFromProc(tool, 1, 0, "", "", "rpm", exe, nil)
+
+	type proc = struct {
+		comm string
+		ppid int32
+	}
+	all := map[int32]proc{writer: {"cp", shell}, shell: {"bash", tool}, tool: {"perl", 1}}
+	proven := ancestryEvidence{packageManager: true, panelTool: true}
+	check := func(name string, root string, want ancestryEvidence) {
+		t.Run(name, func(t *testing.T) {
+			overrideProcRoot(t, root)
+			if got := cachedAncestryEvidence(writer, cpanelRoots); got != want {
+				t.Errorf("evidence = %+v, want %+v", got, want)
+			}
+			if got := ancestryProvenanceReason(writer); (got != "") != !want.none() {
+				t.Errorf("reason = %q", got)
+			}
+		})
+	}
+	check("all exited", t.TempDir(), proven)
+	check("all running as root", fakeProc(t, all), proven)
+	for user, line := range credentialLines {
+		for pid, p := range all {
+			// The others have exited, so only this one can end the chain.
+			root := fakeProc(t, map[int32]proc{pid: p})
+			writeProcStatus(t, root, pid, p.ppid, line)
+			check(user+"/"+p.comm, root, ancestryEvidence{})
+		}
+	}
+	unreadable := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(unreadable, strconv.Itoa(shell), "status"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check("unreadable", unreadable, ancestryEvidence{})
 }
