@@ -499,28 +499,40 @@ func TestSlowSymlinksKeepTheAccountsFindings(t *testing.T) {
 }
 
 // The list of findings is shared, so an account must not be able to fill it
-// with links that it removes after they were reported.
+// with links that it removes or changes after they were reported.
 func TestChangingSymlinksDoNotPileUp(t *testing.T) {
 	const links = 60
 	bad := func(h symlinkHost, round, i int) (string, string) {
 		return filepath.Join(h.victims, fmt.Sprint(round)), filepath.Join(h.web, fmt.Sprintf("b%d-%d", round, i))
+	}
+	slow := func(h symlinkHost, prefix string) {
+		for i := range 100 {
+			h.link(fmt.Sprintf("%s%d/%s", prefix, i+1, strings.Repeat("p/", 2000)), filepath.Join(h.web, prefix+fmt.Sprint(i)))
+		}
 	}
 	rename := func(h symlinkHost, round, i int) {
 		_, at := bad(h, round-1, i)
 		h.remove(at)
 		h.link(bad(h, round, i))
 	}
+	retarget := func(h symlinkHost, round, i int) {
+		target, _ := bad(h, round, i)
+		_, at := bad(h, 0, i)
+		h.remove(at)
+		h.link(target, at)
+	}
 	tooLong := strings.Repeat("./", symlinkMaxSteps) + "x"
 	for name, tc := range map[string]struct {
-		block  func(h symlinkHost) // what cannot be checked
+		work   int
+		block  func(h symlinkHost) // what keeps the account from being checked
 		change func(h symlinkHost, round, i int)
 		left   int // findings about that
 	}{
 		"renamed, one link too long": {
-			func(h symlinkHost) { h.link(tooLong, filepath.Join(h.web, "a")) }, rename, 1,
+			symlinkMaxWork, func(h symlinkHost) { h.link(tooLong, filepath.Join(h.web, "a")) }, rename, 1,
 		},
 		"renamed, all too long": {
-			func(symlinkHost) {},
+			symlinkMaxWork, func(symlinkHost) {},
 			func(h symlinkHost, round, i int) {
 				_, at := bad(h, round-1, i)
 				h.remove(at)
@@ -528,8 +540,14 @@ func TestChangingSymlinksDoNotPileUp(t *testing.T) {
 				h.link(tooLong, at)
 			}, 0,
 		},
+		"renamed, slow links after them":       {300_000, func(h symlinkHost) { slow(h, "z") }, rename, 1},
+		"other target, slow links after them":  {300_000, func(h symlinkHost) { slow(h, "z") }, retarget, 1},
+		"other target, slow links before them": {300_000, func(h symlinkHost) { slow(h, "a") }, retarget, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			old := symlinkMaxWork
+			symlinkMaxWork = tc.work
+			t.Cleanup(func() { symlinkMaxWork = old })
 			h := newSymlinkHost(t)
 			st := newCrontabTestStore(t)
 			for i := range links {
@@ -558,5 +576,39 @@ func TestChangingSymlinksDoNotPileUp(t *testing.T) {
 				t.Errorf("%d findings after the links are gone, want %d", got, tc.left)
 			}
 		})
+	}
+}
+
+// New bad links cannot take the place of one that was reported before.
+func TestManySymlinksKeepTheFirstAlerts(t *testing.T) {
+	h := newSymlinkHost(t)
+	st := newCrontabTestStore(t)
+	evil, other := filepath.Join(h.web, "z-evil"), filepath.Join(h.home, "aaron", "public_html", "a")
+	h.link(filepath.Join(h.victims, "wp-config.php"), evil)
+	h.link(filepath.Join(h.victims, "wp-config.php"), other)
+	if got := len(h.stored(st)); got != 2 {
+		t.Fatalf("%d findings, want 2", got)
+	}
+	reported := func(rows []alert.Finding, path, user string) bool {
+		return slices.ContainsFunc(rows, func(f alert.Finding) bool { return f.FilePath == path && f.TenantID == user })
+	}
+	for round, prefix := range []string{"c", "b", "a"} {
+		for i := range 2 * symlinkMaxFindings {
+			h.link(h.victims, filepath.Join(h.web, fmt.Sprint(prefix, i)))
+		}
+		rows := h.stored(st)
+		// The new ones, the earlier ones, the reason that not all are there and
+		// the other account's.
+		if want := symlinkMaxFindings + min(1+round*symlinkMaxFindings, symlinkMaxFindings) + 2; len(rows) != want {
+			t.Errorf("round %d: %d findings, want %d", round, len(rows), want)
+		}
+		if !reported(rows, evil, "alice") || !reported(rows, other, "aaron") {
+			t.Errorf("round %d: a first link is no longer reported", round)
+		}
+	}
+	h.remove(evil)
+	h.file(evil, "x")
+	if reported(h.stored(st), evil, "alice") {
+		t.Error("the first link is still reported after a file replaced it")
 	}
 }

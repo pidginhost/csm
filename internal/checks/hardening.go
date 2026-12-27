@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -206,7 +207,7 @@ func htaccessOpenBasedir(content []byte) (restricted, lifted bool) {
 // CheckSymlinkAttacks detects symbolic links inside user public_html
 // directories that point outside the account's own directory.
 // This is a classic shared hosting attack to read other users' files.
-func CheckSymlinkAttacks(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
+func CheckSymlinkAttacks(ctx context.Context, _ *config.Config, st *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
 	for _, homeEntry := range scanHomeDirsWithCoverage(ctx, "symlink_attacks") {
@@ -215,14 +216,14 @@ func CheckSymlinkAttacks(ctx context.Context, _ *config.Config, _ *state.Store) 
 		}
 		homeDir := scanHomeDirPath(homeEntry)
 		findings = append(findings, scanSite(ctx, homeDir, func(ctx context.Context) []alert.Finding {
-			return accountSymlinkAttacks(ctx, homeEntry.Name(), homeDir)
+			return accountSymlinkAttacks(ctx, st, homeEntry.Name(), homeDir)
 		})...)
 	}
 
 	return findings
 }
 
-func accountSymlinkAttacks(ctx context.Context, user, homeDir string) []alert.Finding {
+func accountSymlinkAttacks(ctx context.Context, st *state.Store, user, homeDir string) []alert.Finding {
 	var findings []alert.Finding
 	docRoot := filepath.Join(homeDir, "public_html")
 
@@ -236,6 +237,9 @@ func accountSymlinkAttacks(ctx context.Context, user, homeDir string) []alert.Fi
 		}
 	}
 	scan.directory(docRoot, 4, false)
+	if scan.stopped {
+		scan.keepEarlier(st)
+	}
 	return findings
 }
 
@@ -248,6 +252,9 @@ const (
 	// symlinkMaxSteps bounds the path components looked up for one link. No
 	// ordinary link comes near it.
 	symlinkMaxSteps = 1024
+	// symlinkMaxFindings bounds what one account can put in the list of
+	// findings, which all accounts share.
+	symlinkMaxFindings = 100
 )
 
 // symlinkMaxWork bounds the bytes of path handled for the links of one account,
@@ -263,33 +270,66 @@ type symlinkScan struct {
 	findings      *[]alert.Finding
 	scanned       map[string]int // directory -> depth it was scanned to
 	work          int            // counts up to symlinkMaxWork
+	stopped       bool           // the rest of the account is not checked
 }
 
 func newSymlinkScan(ctx context.Context, user, homeDir string, findings *[]alert.Finding) *symlinkScan {
 	return &symlinkScan{ctx: ctx, user: user, homeDir: homeDir, findings: findings, scanned: make(map[string]int)}
 }
 
-// spend counts n bytes of path handled at path. It returns false, after a
+// spend counts n bytes of path handled. It returns false, after a
 // finding, when the account has used up its share.
-func (s *symlinkScan) spend(path string, n int) bool {
-	if s.spent() {
+func (s *symlinkScan) spend(n int) bool {
+	if s.stopped {
 		return false
 	}
-	s.work += n
-	if s.spent() {
-		// Where it stops can differ at the next scan.
-		s.unread("Symlinks take too long to follow, the rest were not checked: "+s.homeDir, path)
-		return false
+	if s.work += n; s.work > symlinkMaxWork {
+		s.stop("Symlinks take too long to follow")
 	}
-	return true
+	return !s.stopped
 }
 
-func (s *symlinkScan) spent() bool { return s.work > symlinkMaxWork }
+// stop ends the check of the account. The finding names the home, because the
+// link where it stops can differ at the next scan.
+func (s *symlinkScan) stop(reason string) {
+	s.stopped = true
+	s.add(reason+", the rest were not checked: "+s.homeDir, "User: "+s.user, s.homeDir)
+}
+
+// keepEarlier reports again what was found in the account before, the oldest
+// first, because the scan stopped before it could look at every link.
+func (s *symlinkScan) keepEarlier(st *state.Store) {
+	if st == nil {
+		return
+	}
+	reported := make(map[string]bool)
+	for _, f := range *s.findings {
+		reported[f.FilePath] = true
+	}
+	earlier := st.LatestFindings()
+	slices.SortStableFunc(earlier, func(a, b alert.Finding) int { return a.FirstSeen.Compare(b.FirstSeen) })
+	kept := 0
+	for _, f := range earlier {
+		if kept == symlinkMaxFindings {
+			return
+		}
+		if f.Check != "symlink_attack" || f.TenantID != s.user || reported[f.FilePath] {
+			continue
+		}
+		reported[f.FilePath] = true
+		info, err := osFS.Lstat(f.FilePath)
+		markTenantReadError(s.ctx, "symlink_attacks", err)
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			s.add(f.Message, f.Details, f.FilePath)
+			kept++
+		}
+	}
+}
 
 // directory scans dir. Outside the account, root's own links do not count. Any
 // other user's do: it can be a second account of the same attacker.
 func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
-	if maxDepth <= s.scanned[dir] || s.ctx.Err() != nil || s.spent() {
+	if maxDepth <= s.scanned[dir] || s.ctx.Err() != nil || s.stopped {
 		return
 	}
 	s.scanned[dir] = maxDepth
@@ -301,11 +341,11 @@ func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
 	}
 
 	for _, entry := range entries {
-		if s.ctx.Err() != nil || s.spent() {
+		if s.ctx.Err() != nil || s.stopped {
 			return
 		}
 		fullPath := filepath.Join(dir, entry.Name())
-		if outside && !s.spend(fullPath, len(fullPath)) {
+		if outside && !s.spend(len(fullPath)) {
 			return
 		}
 		if entry.Type()&os.ModeSymlink == 0 {
@@ -347,7 +387,7 @@ func (s *symlinkScan) follow(link string) string {
 		}
 		var name string
 		name, rest, _ = strings.Cut(rest, "/")
-		if !s.spend(link, len(cur)+len(name)) {
+		if !s.spend(len(cur) + len(name)) {
 			return ""
 		}
 		switch name {
@@ -406,7 +446,7 @@ func (s *symlinkScan) follow(link string) string {
 		moved := isSystemLinkTarget(filepath.Join(next, rest)) &&
 			!symlinkTargetSensitive(filepath.Join(cur, target)) && rootOwnsLink(next)
 		rest = target + "/" + rest
-		if !s.spend(link, len(rest)) {
+		if !s.spend(len(rest)) {
 			return ""
 		}
 		if moved {
@@ -470,20 +510,21 @@ func (s *symlinkScan) judge(link, target string) bool {
 	return false
 }
 
-// unread reports link as the reason that the check of the account is not
-// complete. What was found in it before stays.
-func (s *symlinkScan) unread(message, link string) {
-	s.report(message, "User: "+s.user, link)
-	markCheckIncomplete(s.ctx, "symlink_attacks")
+func (s *symlinkScan) report(message, details, link string) {
+	if len(*s.findings) == symlinkMaxFindings {
+		s.stop("Too many dangerous symlinks")
+		return
+	}
+	s.add(message, details, link)
 }
 
-func (s *symlinkScan) report(message, details, link string) {
+func (s *symlinkScan) add(message, details, path string) {
 	*s.findings = append(*s.findings, alert.Finding{
 		Severity: alert.Critical,
 		Check:    "symlink_attack",
 		Message:  message,
 		Details:  details,
-		FilePath: link,
+		FilePath: path,
 		TenantID: s.user,
 	})
 }
