@@ -54,7 +54,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
-- With PHP relay freezing on, CSM now keeps freezing a script's mail for as long as the script stays over a relay limit.
+- With PHP relay freezing on, CSM now keeps freezing a script's mail for as long as its hosting account stays over a relay limit.
 - PHP relay limits now count each script separately for every hosting account.
 
 ### Changed

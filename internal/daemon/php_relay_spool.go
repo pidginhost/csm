@@ -317,7 +317,9 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 			// notifications suppress this message's fanout window.
 			fanoutRecipients = nil
 		}
-		p.eng.ips.appendMessage(sig.SourceIP, sig.ScriptKey, at, h.Subject, fanoutRecipients, auth)
+		for _, user := range []string{"", h.EnvelopeUser} {
+			p.eng.ips.appendMessage(fanoutClient(user, sig.SourceIP), sig.ScriptKey, at, h.Subject, fanoutRecipients, auth)
+		}
 	}
 	formEligible := p.recordFormRelay(h, sig, auth, domainErr, msgID, at)
 

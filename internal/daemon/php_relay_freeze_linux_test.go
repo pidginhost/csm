@@ -239,13 +239,66 @@ func TestRelayFreezeLeavesOtherAccounts(t *testing.T) {
 	}
 }
 
+// The client address is in a header any local user can write, so another
+// account's mail must not keep this account's mail for that client frozen.
+func TestRelayFreezeIgnoresForgedClients(t *testing.T) {
+	q := newRelayQueue(t)
+	forge := func(user string) {
+		for _, script := range []string{"x", "y", "z"} {
+			q.send(user, "site-b.example/"+script+".php", relayClient)
+		}
+	}
+	forge("userb")
+	forge("userc")
+	q.send("usera", relayScript, relayClient)
+	if f := q.found[len(q.found)-1]; f.Path != "fanout" || f.CPUser != "usera" {
+		t.Fatalf("finding = %+v, want fanout for usera", f)
+	}
+	for range 20 {
+		forge("userb")
+		forge("userc")
+		shop := q.send("usera", relayScript, relayClient)
+		q.tick(time.Minute)
+		q.requireFrozen(false, shop)
+	}
+
+	// Own evidence still counts, and forged mail cannot push it out of the
+	// client's window.
+	q.send("usera", "site-a.example/2.php", relayClient)
+	own := q.send("usera", "site-a.example/3.php", relayClient)
+	for i := range 100 {
+		q.send("userb", fmt.Sprintf("site-b.example/%d.php", i), relayClient)
+	}
+	last := q.send("usera", relayScript, relayClient)
+	q.cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 1000
+	q.tick(time.Minute)
+	q.requireFrozen(true, own, last)
+}
+
+// Notices to a few owners are not a relay, whatever recipients another account
+// adds under the same client address.
+func TestRelayFreezeIgnoresForgedRecipients(t *testing.T) {
+	p, _ := fanoutPipeline(t, "a", "b")
+	now := time.Now()
+	for i, script := range []string{"/1.php", "/2.php", "/3.php"} {
+		feedScriptMail(t, p, fmt.Sprintf("a%d", i), "a", script, relayClient, now, "owner@example.net")
+		feedScriptMail(t, p, fmt.Sprintf("b%d", i), "b", script, relayClient, now, fmt.Sprintf("r%d@example.net", i), fmt.Sprintf("s%d@example.net", i))
+	}
+	s := p.eng.scripts.getOrCreate("site-a.example:/1.php", "usera")
+	for user, want := range map[string]bool{"": true, "usera": false, "userb": true} {
+		if _, _, over := p.eng.relayLimit(p.eng.config(), s, "fanout", relayClient, user, now); over != want {
+			t.Errorf("over the fanout limit for %q = %t, want %t", user, over, want)
+		}
+	}
+}
+
 // One client over the fanout limit does not hold the script's other visitors.
 func TestRelayFreezeLeavesOtherVisitors(t *testing.T) {
 	q := newRelayQueue(t)
 	send := func(ip string) string { return q.send("usera", relayScript, ip) }
-	for _, site := range []string{"b", "c"} {
+	for _, page := range []string{"b", "c"} {
 		for range 3 {
-			q.send("user"+site, "site-"+site+".example/form.php", relayClient)
+			q.send("usera", "site-a.example/"+page+".php", relayClient)
 		}
 	}
 	send(relayClient)

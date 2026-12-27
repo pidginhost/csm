@@ -474,7 +474,9 @@ func (a *autoFreezer) run(ctx context.Context, eng *evaluator, exempt func(alert
 // sweep freezes the queued mail of every held script that is over its limit
 // now, within the configured rate and without a new finding. A hold ends once
 // the script is below the limit and its cooldown is over: until then a new
-// crossing raises no finding, so only the hold can answer it.
+// crossing raises no finding, so only the hold can answer it. For fanout only
+// the account's own scripts count, or another account could keep its mail
+// frozen by naming one of its visitors.
 func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(alert.Finding) bool, now time.Time) {
 	a.mu.Lock()
 	holds := maps.Clone(a.holds)
@@ -502,7 +504,7 @@ func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(ale
 			}
 			v, ok := known[ip]
 			if !ok {
-				_, _, v = eng.relayLimit(cfg, s, h.path, ip, now)
+				_, _, v = eng.relayLimit(cfg, s, h.path, ip, h.owner.user, now)
 				known[ip] = v
 			}
 			return v

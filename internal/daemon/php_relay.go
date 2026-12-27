@@ -471,6 +471,7 @@ type ipScriptState struct {
 	sampleSubject string
 }
 
+// perIPWindow keeps an ipState per fanoutClient.
 type perIPWindow struct {
 	states   sync.Map // map[string]*ipState
 	capPerIP int
@@ -481,6 +482,17 @@ func newPerIPWindow(capPerIP int) *perIPWindow {
 		capPerIP = 64
 	}
 	return &perIPWindow{capPerIP: capPerIP}
+}
+
+// fanoutClient keys the scripts reached from ip: all of them for an empty user,
+// else only those whose mail that user submitted. The address comes from a
+// header any local user can write, so only the user's own window is evidence
+// other accounts cannot forge, push out or dilute.
+func fanoutClient(user, ip string) string {
+	if user == "" || ip == "" {
+		return ip
+	}
+	return user + " " + ip
 }
 
 func (w *perIPWindow) append(ip string, k scriptKey, at time.Time, subject ...string) {
@@ -1138,8 +1150,8 @@ func relayQualifies(ev scriptEvent) bool { return ev.FromMismatch && ev.Addition
 
 // relayLimit returns the count path compares with its limit, the window it is
 // counted over and whether the script is at or over that limit now. Only
-// fanout depends on sourceIP.
-func (e *evaluator) relayLimit(cfg *config.Config, s *scriptState, path, sourceIP string, now time.Time) (count int, window time.Duration, over bool) {
+// fanout depends on sourceIP, and on user as fanoutClient does.
+func (e *evaluator) relayLimit(cfg *config.Config, s *scriptState, path, sourceIP, user string, now time.Time) (count int, window time.Duration, over bool) {
 	relayCfg := cfg.EmailProtection.PHPRelay
 	if !relayCfg.Enabled {
 		return 0, 0, false
@@ -1160,9 +1172,10 @@ func (e *evaluator) relayLimit(cfg *config.Config, s *scriptState, path, sourceI
 			return 0, 0, false
 		}
 		window = time.Duration(relayCfg.FanoutWindowMin) * time.Minute
-		count = e.ips.distinctScriptsSince(sourceIP, now.Add(-window))
+		client := fanoutClient(user, sourceIP)
+		count = e.ips.distinctScriptsSince(client, now.Add(-window))
 		over = count >= relayCfg.FanoutDistinctScripts &&
-			!e.fanoutIsLowDiversityNotification(sourceIP, now.Add(-window), relayCfg.FanoutDistinctRecipients)
+			!e.fanoutIsLowDiversityNotification(client, now.Add(-window), relayCfg.FanoutDistinctRecipients)
 	}
 	return count, window, over
 }
@@ -1178,14 +1191,14 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 	var findings []alert.Finding
 	s := e.scripts.getOrCreate(k, cpuser)
 
-	if qualifying, win, over := e.relayLimit(cfg, s, "header", sourceIP, now); over && e.claimPath(s, "header", now) {
+	if qualifying, win, over := e.relayLimit(cfg, s, "header", sourceIP, "", now); over && e.claimPath(s, "header", now) {
 		f := e.makeFinding(k, "header", sourceIP, cpuser, s, fmtHeaderMessage(qualifying, win), now)
 		f.RelayTotal = qualifying
 		f.RelayBreakdown = scriptRelayBreakdown(s, k, now.Add(-win), relayQualifies)
 		findings = append(findings, f)
 	}
 
-	if absVol, win, over := e.relayLimit(cfg, s, "volume", sourceIP, now); over && e.claimPath(s, "volume", now) {
+	if absVol, win, over := e.relayLimit(cfg, s, "volume", sourceIP, "", now); over && e.claimPath(s, "volume", now) {
 		f := e.makeFinding(k, "volume", sourceIP, cpuser, s,
 			fmt.Sprintf("Path 2: %d outbound mails from one script in last 60 min", absVol), now)
 		f.RelayTotal = absVol
@@ -1193,7 +1206,7 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 		findings = append(findings, f)
 	}
 
-	if distinct, win, over := e.relayLimit(cfg, s, "fanout", sourceIP, now); over && e.claimPath(s, "fanout", now) {
+	if distinct, win, over := e.relayLimit(cfg, s, "fanout", sourceIP, "", now); over && e.claimPath(s, "fanout", now) {
 		f := e.makeFinding(k, "fanout", sourceIP, cpuser, s,
 			fmt.Sprintf("Path 4: HTTP source IP %s triggered %d distinct scripts in last %s", sourceIP, distinct, win), now)
 		f.RelayTotal = distinct
@@ -1375,12 +1388,13 @@ func (e *evaluator) scriptIsLowDiversityNotification(s *scriptState, since time.
 // when recipient data is known AND the distinct recipient count is below the
 // configured minimum, so Path 4 still fires whenever recipients are diverse
 // (real relay) or unknown (recipient parsing gap -- fail open). A non-positive
-// threshold disables the gate and preserves the original behavior.
-func (e *evaluator) fanoutIsLowDiversityNotification(sourceIP string, since time.Time, minRcpt int) bool {
+// threshold disables the gate and preserves the original behavior. client is a
+// fanoutClient.
+func (e *evaluator) fanoutIsLowDiversityNotification(client string, since time.Time, minRcpt int) bool {
 	if minRcpt <= 0 || e.ips == nil {
 		return false
 	}
-	count, known := e.ips.distinctRecipientsSince(sourceIP, since)
+	count, known := e.ips.distinctRecipientsSince(client, since)
 	return known && count < minRcpt
 }
 
