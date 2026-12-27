@@ -2,15 +2,18 @@ package daemon
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
+	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -188,5 +191,96 @@ func TestHandleBaselineIsolatesLiveUpdates(t *testing.T) {
 	}
 	if _, ok := d.store.EntryForKey(f.Key()); !ok {
 		t.Error("live alert state lost")
+	}
+}
+
+// A SIGHUP that applies a new setting while the baseline scans must stay live
+// after the baseline signs the file.
+func TestHandleBaselineKeepsSettingsReloadedDuringItsScan(t *testing.T) {
+	d := newDaemonForListener(t)
+	dir := t.TempDir()
+	d.binaryPath = filepath.Join(dir, "csm")
+	if err := os.WriteFile(d.binaryPath, []byte("binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "csm.yaml")
+	body := "hostname: host.example.com\nalerts:\n  email:\n    enabled: false\nthresholds:\n  mail_queue_warn: 111\n  mail_queue_crit: 900\ninfra_ips:\n  - 192.0.2.1\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := integrity.SignConfigFilePreserving(cfgPath, "", "sha256:old"); err != nil {
+		t.Fatal(err)
+	}
+	live, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.ConfigFile = cfgPath
+	d.cfg = live
+	config.SetActive(live)
+
+	previous := baselineScan
+	t.Cleanup(func() { baselineScan = previous })
+	baselineScan = func(*config.Config, *state.Store) ([]alert.Finding, []string) {
+		data, readErr := os.ReadFile(cfgPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if writeErr := os.WriteFile(cfgPath, []byte(strings.Replace(string(data), "mail_queue_warn: 111", "mail_queue_warn: 222", 1)), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		d.reloadConfig()
+		if got := d.currentCfg().Thresholds.MailQueueWarn; got != 222 {
+			t.Fatalf("setup: the reload left mail_queue_warn at %d", got)
+		}
+		return nil, nil
+	}
+	if _, baselineErr := (&ControlListener{d: d}).handleBaseline(nil); baselineErr != nil {
+		t.Fatal(baselineErr)
+	}
+	disk, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := d.currentCfg()
+	if got.Integrity != disk.Integrity {
+		t.Errorf("live integrity %+v differs from disk %+v", got.Integrity, disk.Integrity)
+	}
+	if got.Thresholds.MailQueueWarn != 222 || disk.Thresholds.MailQueueWarn != 222 {
+		t.Errorf("mail_queue_warn live=%d disk=%d, want 222 in both", got.Thresholds.MailQueueWarn, disk.Thresholds.MailQueueWarn)
+	}
+}
+
+// The baseline must not sign csm.yaml while another writer holds the lock.
+func TestHandleBaselineSignsUnderConfigWriteLock(t *testing.T) {
+	d := newDaemonForListener(t)
+	dir := t.TempDir()
+	d.binaryPath = filepath.Join(dir, "csm")
+	cfgPath := filepath.Join(dir, "csm.yaml")
+	for p, b := range map[string]string{d.binaryPath: "binary", cfgPath: "hostname: host.example.com\n"} {
+		if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := &config.Config{ConfigFile: cfgPath}
+	d.cfg = live
+	config.SetActive(live)
+	previous := baselineScan
+	t.Cleanup(func() { baselineScan = previous })
+	baselineScan = func(*config.Config, *state.Store) ([]alert.Finding, []string) { return nil, nil }
+
+	mu := integrity.ConfigWriteMutex()
+	mu.Lock()
+	done := make(chan error, 1)
+	go func() { _, err := (&ControlListener{d: d}).handleBaseline(nil); done <- err }()
+	select {
+	case err := <-done:
+		mu.Unlock()
+		t.Fatalf("baseline signed the config while another writer held the lock (err=%v)", err)
+	case <-time.After(2 * time.Second):
+		mu.Unlock()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
 	}
 }
