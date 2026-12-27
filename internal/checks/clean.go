@@ -244,7 +244,7 @@ func surgicalClean(data []byte) (string, []string, error) {
 	if err := cleanedContentJudged(content); err != nil {
 		return "", nil, err
 	}
-	if (keptSuspect || cleanRegexpChrChain.MatchString(content)) && keptCodeNeedsReview(content) {
+	if keptCodeNeedsReview(content, keptSuspect) {
 		return "", nil, errors.New("code kept as site code could hide malware; manual review required")
 	}
 	return content, removals, nil
@@ -269,11 +269,15 @@ func cleanedContentJudged(content string) error {
 }
 
 // keptCodeNeedsReview applies when a removal spared code that looked like an
-// injection. Function bodies count too, because only a hook may call them, and
+// injection: a first block, as keptBlock says, or a chain of chr() calls that
+// PHP runs. Function bodies count too, because only a hook may call them, and
 // so does encoded text, because nobody can see what it prints.
-func keptCodeNeedsReview(content string) bool {
+func keptCodeNeedsReview(content string, keptBlock bool) bool {
 	for _, view := range phpShortTagViews(content) {
 		code := PHPExecutableCode(view)
+		if !keptBlock && !cleanRegexpChrChain.MatchString(code) {
+			continue
+		}
 		if codeNeedsReview(code) || cleanRegexpLiteralDecode.MatchString(code) || containsLongEncodedString(code, 100) {
 			return true
 		}

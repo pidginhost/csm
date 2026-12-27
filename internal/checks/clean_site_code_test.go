@@ -204,3 +204,11 @@ func TestRemovePrependInjectionProvesTheWholeBlock(t *testing.T) {
 		}
 	}
 }
+
+// A comment runs nothing, so it must not stop the cleanup.
+func TestAutoCleanIgnoresCharacterChainInComment(t *testing.T) {
+	const site = "<?php\n// chr(1).chr(2).chr(3).chr(4).chr(5)\nfunction a($cb) { return $cb(1); }\necho 'site';\n"
+	if got := autoCleanSample(t, site+remoteLoaderLine+"\n"); got != site {
+		t.Fatalf("want only the injected line gone, file is now:\n%s", got)
+	}
+}
