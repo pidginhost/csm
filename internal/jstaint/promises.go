@@ -166,11 +166,11 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 		before.release(recv)
 	}
 	first := argValue(args, 0)
-	if (len(first.fns) != 0 || first.host&(hostFetch|hostBeacon) != 0) && c.prop != "catch" {
+	switch {
+	case c.prop == "finally" && len(first.fns) != 0:
+		settled, left = value{}, value{}
+	case c.prop == "then" && (len(first.fns) != 0 || first.host&(hostFetch|hostBeacon) != 0):
 		settled = value{}
-		if c.prop == "finally" {
-			left = value{}
-		}
 	}
 	passed := st.clone()
 	add(passed, a.newPromise(passed, c.call, settled, left))

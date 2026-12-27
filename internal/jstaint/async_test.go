@@ -117,3 +117,19 @@ func TestAsync_FinallyKeepsItsObjectsApart(t *testing.T) {
 		"added, then new": `var a=box("i");Promise.resolve(a).finally(()=>{a.k=e.key;box("y");}).then(o=>send(o));`,
 	}))
 }
+
+// A browser function given to finally ends with no code of the script to run,
+// and the promise keeps its value.
+func TestAsync_FinallyWithABrowserFunctionKeepsTheValue(t *testing.T) {
+	for _, src := range []string{
+		`document.onkeydown=e=>{Promise.resolve(e.key).finally(fetch.bind(null,"/p")).then(k=>fetch(k))};`,
+		`document.onkeydown=e=>{Promise.resolve(e.key).finally(fetch).then(k=>fetch(k))};`,
+		`document.onkeydown=e=>{Promise.reject(e.key).finally(fetch).catch(k=>fetch(k))};`,
+		`document.onkeydown=e=>{Promise.resolve(e.key).finally(window.q?fetch:function(){}).then(k=>fetch(k))};`,
+	} {
+		firstResult(t, src)
+	}
+	if got := Analyze(t.Context(), []byte(`document.onkeydown=e=>{Promise.resolve(e.key).finally(fetch)};`)); len(got.Results) != 0 {
+		t.Errorf("finally passes no value, got %+v", got.Results)
+	}
+}
