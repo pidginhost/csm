@@ -3,6 +3,7 @@ package webui
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -160,7 +161,11 @@ func (s *Server) apiIncident(w http.ResponseWriter, r *http.Request) {
 
 	// Search UI audit log
 	const auditScanLimit = 500
-	auditEntries := readUIAuditLog(s.cfg.StatePath, auditScanLimit+1)
+	auditEntries, err := loadUIAuditLog(s.cfg.StatePath, auditScanLimit+1)
+	if err != nil {
+		log.Printf("webui: audit log not read in full: %v", err)
+		truncated = true
+	}
 	if len(auditEntries) > auditScanLimit {
 		truncated = true
 		auditEntries = auditEntries[:auditScanLimit]

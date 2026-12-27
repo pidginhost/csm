@@ -292,7 +292,7 @@ GET  /api/v1/db-object-backup-preview Preview captured CREATE SQL (?key=)
 GET  /api/v1/blocked-ips         Blocked IPs with reason and expiry
 GET  /api/v1/accounts            Accounts a server-wide scan covers
 GET  /api/v1/account             Per-account findings, quarantine, history (?name=)
-GET  /api/v1/audit               Newest 200 UI audit log entries; truncated marks older ones. Each entry names the credential that acted (actor) and whether it came as an API token or a browser login (via)
+GET  /api/v1/audit               Newest 200 UI audit log entries, also across a log rotation; truncated marks older ones. Each entry names the credential that acted (actor) and whether it came as an API token or a browser login (via)
 GET  /api/v1/export              Export state (suppressions, whitelist)
 GET  /api/v1/incident            Incident timeline (?ip=&account=&hours=)
 GET  /api/v1/performance         Performance metrics snapshot (admin scope)
