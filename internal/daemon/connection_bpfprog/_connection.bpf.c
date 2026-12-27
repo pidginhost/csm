@@ -8,7 +8,7 @@
 // Phase 4 adds an optional in-kernel deny path. When the userspace policy
 // (in the `policy` map) sets enforce=1 and dry_run=0, a connect to a
 // protected port from a UID not in the safe_uids map returns 0 (deny),
-// unless the destination is this host or listed in infra_dests.
+// unless the destination is loopback or listed in infra_dests.
 // In dry-run mode the same match emits decision=DECISION_DRY_RUN_DENY but
 // returns 1 (allow) so userspace can observe the would-be-denied connects
 // without affecting traffic.

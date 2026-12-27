@@ -1,6 +1,6 @@
 # BPF cgroup-deny enforcement
 
-CSM can deny outbound TCP connections to protected SMTP ports on remote servers for users outside the configured exemptions. The feature is optional and off by default. Direct SMTP egress is currently the only enforcement gate.
+CSM can deny outbound TCP connections to protected SMTP ports for users and destinations outside the configured exemptions. The feature is optional and off by default. Direct SMTP egress is currently the only enforcement gate.
 
 Every layer starts in dry run, so you can review telemetry before you allow live denial.
 
@@ -75,11 +75,13 @@ CSM rereads `/etc/passwd` every 5 minutes and drops the exemption of hosted acco
 
 The program never denies a connection to:
 
-- A loopback address, such as `127.0.0.1` or `::1`. Sites can keep sending through the mail server on the same host.
+- A loopback address, such as `127.0.0.1` or `::1`. Sites that use `localhost` as their SMTP host can keep sending through the mail server on the same host.
 - The unspecified address, `0.0.0.0` or `::`. Linux connects it to the local host.
 - An address or CIDR in the top-level `infra_ips`, for example a mail relay.
 
 An IPv4-mapped IPv6 address, such as `::ffff:192.0.2.7`, is treated as its IPv4 address, also when `infra_ips` holds a wide IPv6 range. Direct SMTP findings skip the same destinations, and dry run does not count them as would-be denials.
+
+The server's own public and private addresses are not exempt. A site whose SMTP host is a name such as `mail.example.com` that resolves to this server is denied, and dry run counts it as a would-be denial. Before you allow live denial, check the direct SMTP findings for the server's own addresses. Then set those sites to `localhost`, or list the address in `infra_ips`. That list also protects the address from blocking and grants it full firewall access.
 
 Hostnames in `infra_ips` and entries only in `firewall.infra_ips` do not count here. List the relay's address. The kernel list is rebuilt from the running configuration at startup and on every reload. A change to `infra_ips` itself needs a CSM restart, because a reload does not accept it.
 
