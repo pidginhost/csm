@@ -1910,19 +1910,19 @@ CSM also reports a replacement that undoes its own restore. If two watched files
 
 CSM evaluates the first write immediately and checks again every second while the process keeps writing. For root persistence files and files that a scheduled check also reads, the first finding waits for the next of these checks so it describes the written content. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes. A write that is undone at once is still reported.
 
-The final check can use the same writer's proven ancestry after it exits. If a later check finds a break in the root chain, CSM discards the earlier proof. CSM evaluates the current content and package activity again. A replacement file gets a separate check without attributing its content to the previous writer.
+The final check can use the same writer's proven ancestry after it exits. CSM discards that proof if a later check finds a break in the root chain, even when the file has moved or contains CSM's own changes. CSM evaluates the current content and package activity again. A replacement file gets a separate check without attributing its content to the previous writer.
 
 If the alert queue fills, CSM retries the captured finding. It saves outstanding findings for replay at the next start if the retry queue fills or CSM stops.
 
 #### Proving control-panel ancestry
 
-Control-panel ancestry is read from the executable a parent process actually runs, not from the name it reports. The executable must be a root-owned file inside the panel's own directory that no other user can write.
+CSM identifies panel maintenance by the executable the writer or an ancestor runs. The executable must be a root-owned file inside the panel's own directory that no other user can write. A process name alone does not qualify.
 
 The panel process and everything between it and the writer must run as root, by both real and effective user. Someone who opens a shell through the panel and becomes root there is not panel maintenance, so the alert keeps its severity. The same holds for a package manager. What started the panel process or package manager does not matter.
 
 Ancestry is available on every Linux build before monitoring starts. CSM reads it from procfs while the processes run. A process that has already exited proves nothing.
 
-For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. The kernel records whether the writer and each of its nearest ancestors were root at that moment, so a non-root process that has already exited still ends the chain. The same rule decides whether a program was started by CSM itself.
+For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor. For the writer and its nearest ancestors, the kernel records who was root at the time of replacement. A later change of user does not affect that decision. A non-root process that has already exited still ends the chain. For ancestors beyond that record, CSM checks the current real and effective users. The same root requirement applies when identifying programs started by CSM itself.
 
 ### cPanel session log fields
 

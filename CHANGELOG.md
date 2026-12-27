@@ -40,6 +40,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Changes to mail forwarders made during a large burst of changes are now checked at once instead of at the next scheduled scan.
 - PHP relay detection now counts a message whose script header was added twice under the hosting account, and no longer trusts its client address.
 - Changes to system files and programs in temporary folders now keep their full severity unless the panel or package manager process behind them, and everything below it, runs as root.
+- Later writes to sensitive files no longer count as maintenance if a process gives up root privileges between writes.
 - When a file matches several signature rules, the realtime alert and automatic quarantine now follow the most serious one.
 - The deep scan now follows keystrokes through closures, so it finds more JavaScript keyloggers.
 - The deep scan now recognises more ways in which JavaScript keyloggers attach to the keyboard.
@@ -107,6 +108,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- File replacements by a panel tool running as root still count as maintenance if the tool drops privileges afterward.
 - The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
 - If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
 - Invalid cPanel update times no longer lower the severity of password change alerts.

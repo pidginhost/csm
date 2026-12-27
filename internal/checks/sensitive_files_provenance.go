@@ -238,6 +238,22 @@ func rescoreSensitive(f alert.Finding, class string, content []byte, pid uint32,
 	return w.rescore(f, class, content, scheduleOnly, now)
 }
 
+// RecheckAncestry revisits prior proof when there is no new finding to score.
+// A skipped snapshot cannot earn a demotion for a later write.
+func (w *SensitiveWrite) RecheckAncestry() {
+	if w.ancestry != "" {
+		w.refreshAncestry()
+	}
+}
+
+func (w *SensitiveWrite) refreshAncestry() {
+	if w.pid != 0 && AncestryProvenance != nil {
+		if current, vanished := AncestryProvenance(w.pid); current != "" || !vanished {
+			w.ancestry = current
+		}
+	}
+}
+
 func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, scheduleOnly bool, now time.Time) alert.Finding {
 	if f.Severity != alert.High {
 		return f
@@ -247,11 +263,7 @@ func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, 
 	}
 	// Ask also when other evidence decides now: a chain that broke meanwhile
 	// must not count again once that evidence is gone.
-	if w.pid != 0 && AncestryProvenance != nil {
-		if current, vanished := AncestryProvenance(w.pid); current != "" || !vanished {
-			w.ancestry = current
-		}
-	}
+	w.refreshAncestry()
 	var reason string
 	switch {
 	case pkgManagerWindow(now, pkgWindowDefault):

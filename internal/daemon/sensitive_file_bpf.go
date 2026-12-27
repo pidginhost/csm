@@ -1052,13 +1052,19 @@ func (ev SensitiveFileEvent) chain() [1 + sensitiveAncestors]sensitiveAncestor {
 	return chain
 }
 
-// liveRenameAncestry names what up to limit processes from pid upwards prove.
+// The kernel proved pid was root at the rename. Use procfs to identify it,
+// and to check credentials only above the captured chain.
 func liveRenameAncestry(pid uint32, limit int) string {
-	ev := readProcAncestry(int32(pid), panelToolRoots(), limit) // #nosec G115 -- Linux task IDs fit in a signed pid_t.
+	roots := panelToolRoots()
+	p, err := readProcStatus(int32(pid), roots) // #nosec G115 -- Linux task IDs fit in a signed pid_t.
+	if err != nil {
+		return ""
+	}
+	ev := readProcAncestry(p.ppid, roots, limit-1)
 	switch {
-	case ev.panelTool:
+	case p.panelTool || ev.panelTool:
 		return panelToolAncestryReason
-	case ev.packageManager:
+	case isPackageManagerComm(p.comm) || ev.packageManager:
 		return pkgAncestryReason
 	}
 	return ""
@@ -1107,6 +1113,7 @@ func (s *sensitiveFileBPF) evaluateWrite(ev SensitiveFileEvent, last checks.Sens
 			replaced(path)
 		}
 		if last.Check != "" && !last.Held {
+			last.RecheckAncestry()
 			return last
 		}
 		// The event belongs to an inode that is no longer at this path.
@@ -1124,6 +1131,7 @@ func (s *sensitiveFileBPF) evaluateWrite(ev SensitiveFileEvent, last checks.Sens
 		write.DedupKey += " version=" + state[path].OversizedVersion
 	}
 	if !emit {
+		last.RecheckAncestry()
 		return last
 	}
 	if !last.Held && sensitiveWriteRepeats(last.Finding, write.Finding, settled) {

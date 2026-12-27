@@ -260,3 +260,48 @@ func TestSensitiveFileBPFRepeatDropsBrokenAncestry(t *testing.T) {
 		t.Errorf("broken chain after exit = %v, want High", got)
 	}
 }
+
+func TestSensitiveFileBPFRechecksAncestryWithoutFinding(t *testing.T) {
+	t.Cleanup(checks.SwapPackageEvidenceForTest())
+	old := checks.AncestryProvenance
+	t.Cleanup(func() { checks.AncestryProvenance = old })
+	s, ev, alerts, path := sensitiveBurstFixture(t, 4)
+	ev = located(s, ev)
+	checks.AncestryProvenance = func(uint32) (string, bool) { return panelToolAncestryReason, false }
+	first := s.reportWrite(ev, checks.SensitiveWrite{}, false)
+	if first.Severity != alert.Warning || len(alerts) != 1 {
+		t.Fatalf("first write = %+v, want one warning", first.Finding)
+	}
+
+	managed := []byte("# managed\n")
+	if err := os.WriteFile(path, managed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks.RecordSelfWrite(path, managed)
+	intact := s.reportWrite(ev, first, false)
+	checks.AncestryProvenance = func(uint32) (string, bool) { return "", false }
+	broken := s.reportWrite(ev, first, false)
+	if err := os.Rename(path, path+".away"); err != nil {
+		t.Fatal(err)
+	}
+	moved := s.reportWrite(ev, first, false)
+	if len(alerts) != 1 || !broken.Timestamp.Equal(first.Timestamp) || !moved.Timestamp.Equal(first.Timestamp) {
+		t.Fatal("an intermediate check changed the reported finding")
+	}
+
+	if err := os.Rename(path+".away", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("# finished\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks.AncestryProvenance = func(uint32) (string, bool) { return "", true }
+	if got := s.reportWrite(ev, intact, true).Severity; got != alert.Warning {
+		t.Errorf("proven writer after exit = %v, want Warning", got)
+	}
+	for name, prior := range map[string]checks.SensitiveWrite{"managed content": broken, "file moved": moved} {
+		if got := s.reportWrite(ev, prior, true).Severity; got != alert.High {
+			t.Errorf("%s: broken chain after exit = %v, want High", name, got)
+		}
+	}
+}

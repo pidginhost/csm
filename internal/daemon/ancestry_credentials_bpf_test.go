@@ -105,3 +105,46 @@ func TestSensitiveFileRenameRootChain(t *testing.T) {
 		})
 	}
 }
+
+func TestSensitiveFileRenamePanelDropsRootAfterReplacement(t *testing.T) {
+	const tool, shell, login = 200, 190, 180
+	const exe = "/usr/local/cpanel/bin/tool"
+	root := fakeProc(t, map[int32]struct {
+		comm string
+		ppid int32
+	}{tool: {"tool", login}, shell: {"sh", tool}, login: {"bash", 1}})
+	overrideProcRoot(t, root)
+	overridePanelToolRoots(t, cpanelRoots)
+	overrideExeStat(t, map[string]struct {
+		mode os.FileMode
+		uid  uint32
+	}{exe: {0o755, 0}})
+	writeProcExe(t, root, tool, exe)
+	writeProcStatus(t, root, tool, login, credentialLines["dropped"])
+	writeProcStatus(t, root, login, 1, credentialLines["user"])
+	started := processStartedAt
+	t.Cleanup(func() { processStartedAt = started })
+	processStartedAt = func(int) (time.Time, bool) { return rootProcessClock.StartTimeFromBootNS(fakeStart) }
+
+	ev := SensitiveFileEvent{PID: tool, Start: fakeStart, Root: true, Comm: "tool"}
+	if got := ev.provenance(); got != panelToolAncestryReason {
+		t.Errorf("panel writer = %q, want panel maintenance", got)
+	}
+	ev = SensitiveFileEvent{PID: 300, Start: fakeStart, Root: true, Comm: "mv"}
+	ev.Ancestors[0] = sensitiveAncestor{PID: tool, Start: fakeStart, Root: true}
+	if got := ev.provenance(); got != panelToolAncestryReason {
+		t.Errorf("panel parent = %q, want panel maintenance", got)
+	}
+	// Beyond the kernel snapshot only current credentials can prove root.
+	for i := range ev.Ancestors {
+		ev.Ancestors[i] = sensitiveAncestor{PID: uint32(290 - i), Start: fakeStart, Root: true}
+	}
+	ev.Ancestors[sensitiveAncestors-1].PID = shell
+	if got := ev.provenance(); got != "" {
+		t.Errorf("uncaptured non-root panel process credited as %q", got)
+	}
+	writeProcStatus(t, root, tool, login, rootUIDLine)
+	if got := ev.provenance(); got != panelToolAncestryReason {
+		t.Errorf("live panel parent above snapshot = %q, want panel maintenance", got)
+	}
+}
