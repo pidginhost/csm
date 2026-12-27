@@ -41,7 +41,7 @@ func exposureVhosts(content string) ([]vhost, bool) {
 	hosts, complete := parseUserdataDomainRootsChecked(content)
 	wild, wildComplete := parseWildcardUserdataDomainRootsChecked(content)
 	if len(wild) == 0 {
-		return hosts, complete && wildComplete && len(hosts) > 0
+		return hosts, complete && wildComplete
 	}
 
 	// An explicit host answers before a wildcard, even on the same IP.
@@ -79,18 +79,22 @@ var walkSkipDirs = map[string]bool{
 // actually serves, and reports each confirmed exposure. It reads only response
 // headers except for a bounded phpinfo body used to reject empty stubs.
 func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
-	vhosts, err := loadExposureSites(ctx)
+	var earlier []string
+	if st != nil {
+		for _, f := range st.LatestFindings() {
+			if isExposedVerifiable(f.Check) {
+				earlier = append(earlier, earlierExposurePath(f))
+			}
+		}
+	}
+	// A new server has no sites. Its empty map is a gap only for findings that
+	// it would clear.
+	vhosts, err := loadExposureSites(ctx, st != nil && len(earlier) == 0)
 	if err != nil || len(vhosts) == 0 {
 		return nil
 	}
 	if st == nil {
 		return scanEveryVhostForExposure(ctx, vhosts, cfg)
-	}
-	var earlier []string
-	for _, f := range st.LatestFindings() {
-		if isExposedVerifiable(f.Check) {
-			earlier = append(earlier, earlierExposurePath(f))
-		}
 	}
 	next := loadExposureCursor(st)
 	findings := scanVhostsForExposure(ctx, vhosts, cfg, next, earlier...)
@@ -105,7 +109,7 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 
 // A missing map is normal off cPanel for scheduled scans. The manual
 // command needs the actual read result even if the panel replaces the map.
-func loadExposureSites(ctx context.Context) ([]vhost, error) {
+func loadExposureSites(ctx context.Context, mayBeEmpty bool) ([]vhost, error) {
 	content, err := osFS.ReadFile(userdataDomainsPath)
 	if err != nil {
 		if vhostMapFailureIsIncomplete(err) {
@@ -115,7 +119,7 @@ func loadExposureSites(ctx context.Context) ([]vhost, error) {
 		return nil, err
 	}
 	vhosts, complete := exposureVhosts(string(content))
-	if !complete {
+	if !complete || len(vhosts) == 0 && !mayBeEmpty {
 		markCheckIncomplete(ctx, "exposed_files")
 		markSiteUnread(ctx, "exposed_files", userdataDomainsPath)
 	}
@@ -126,7 +130,7 @@ func loadExposureSites(ctx context.Context) ([]vhost, error) {
 // later scan takes over from it, so it also returns the paths it left out.
 func ScanExposedFiles(ctx context.Context, cfg *config.Config) ([]alert.Finding, []string) {
 	ctx, gaps := withCoveragePathCollector(ctx)
-	vhosts, err := loadExposureSites(ctx)
+	vhosts, err := loadExposureSites(ctx, false)
 	findings := scanEveryVhostForExposure(ctx, vhosts, cfg)
 	left := gaps.reportedSites("exposed_files")
 	// Without a panel the check has nothing to do. The operator still has to

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -150,6 +151,37 @@ func TestExposureEmptyDomainMapIsIncomplete(t *testing.T) {
 	wantFiles(t, h.scan(t, "web_exposed_db_dump", file), file)
 	if _, left := ScanExposedFiles(t.Context(), nil); !slices.Equal(left, []string{userdataDomainsPath}) {
 		t.Errorf("left out %q, want the empty map", left)
+	}
+}
+
+// A new panel server has no sites yet. With no earlier finding to protect, its
+// empty map is a finished scan, not a gap that holds back the first baseline.
+func TestExposureEmptyDomainMapOnNewServer(t *testing.T) {
+	newExposureHost(t)
+	for name, tc := range map[string]struct {
+		content string
+		earlier []alert.Finding
+		gap     bool
+	}{
+		"no sites yet":    {content: "# no domain rows\n"},
+		"other finding":   {content: "", earlier: []alert.Finding{{Check: "webshell", FilePath: "/home/bob/a.php"}}},
+		"earlier finding": {content: "", earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: "/home/bob/public_html/a.sql"}}, gap: true},
+		"damaged row":     {content: "damaged\n", gap: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mustWrite(t, userdataDomainsPath, tc.content)
+			st, err := state.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			st.SetLatestFindings(tc.earlier)
+			ctx, gaps := withCoveragePathCollector(t.Context())
+			CheckExposedFiles(ctx, nil, st)
+			if got := gaps.reportedSites("exposed_files")[userdataDomainsPath]; got != tc.gap {
+				t.Errorf("map reported as unread = %v, want %v", got, tc.gap)
+			}
+		})
 	}
 }
 

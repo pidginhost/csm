@@ -76,7 +76,7 @@ func loadExposureVhostIndex() exposureVhostIndex {
 		return index
 	}
 	vhosts, complete := exposureVhosts(string(content))
-	index.complete = complete
+	index.complete = complete && len(vhosts) > 0
 	for _, vh := range vhosts {
 		host := probeHost(vh)
 		if previous, exists := index.servingIPs[vh.domain]; exists {
