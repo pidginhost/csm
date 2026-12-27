@@ -281,7 +281,7 @@ func TestCleanInfectedFileRemovesChrChain(t *testing.T) {
 	// path (chrChain regex itself has no length gate but the function does).
 	content := "<?php\n" +
 		"// legit header comment that should survive cleaning operations safely\n" +
-		"$x = " + chrLine + " // long padding to ensure >80 char detection threshold met\n" +
+		"$x = " + chrLine + " eval($x); // long padding to ensure >80 char detection threshold met\n" +
 		"echo 'app body';\n"
 	path := writeTempPHP(t, content)
 
@@ -302,6 +302,7 @@ func TestCleanInfectedFileRemovesChrChain(t *testing.T) {
 func TestCleanInfectedFileRemovesSplitChrChainStatement(t *testing.T) {
 	withQuarantineDirT(t, t.TempDir())
 	content := "<?php\n" +
+		"function run_it($c) {\n" +
 		"$fn =\n" +
 		"chr(115)\n" +
 		".chr(121)\n" +
@@ -310,6 +311,7 @@ func TestCleanInfectedFileRemovesSplitChrChainStatement(t *testing.T) {
 		".chr(101)\n" +
 		".chr(109)\n" +
 		";\n" +
+		"return $fn($c);\n}\n" +
 		"echo 'app body';\n"
 	path := writeTempPHP(t, content)
 

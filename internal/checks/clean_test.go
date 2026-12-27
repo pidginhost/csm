@@ -209,7 +209,7 @@ func TestRemoveIncludeInjectionsObfuscatedVar(t *testing.T) {
 
 func TestRemovePrependInjectionMalicious(t *testing.T) {
 	// High-entropy obfuscated prefix followed by ?><?php and legitimate code.
-	payload := "<?php $x=base64_decode('" + strings.Repeat("QUJDREVGRw==", 20) + "');"
+	payload := "<?php $x=base64_decode('" + strings.Repeat("QUJDREVGRw==", 20) + "'); eval($x);"
 	input := payload + "?><?php echo 'real code'; ?>"
 	out, removed := removePrependInjection(input)
 	if len(removed) == 0 {
@@ -347,7 +347,7 @@ func TestRemoveMultiLayerBase64ShortLine(t *testing.T) {
 
 func TestRemoveChrPackInjectionsChrChain(t *testing.T) {
 	// 5+ chr() calls concatenated — obfuscated function name construction.
-	payload := "chr(115).chr(121).chr(115).chr(116).chr(101).chr(109);"
+	payload := "eval(chr(115).chr(121).chr(115).chr(116).chr(101).chr(109));"
 	input := "<?php\n" + payload + "\necho 1;\n"
 	out, removed := removeChrPackInjections(input)
 	if len(removed) == 0 {
@@ -365,7 +365,7 @@ func TestRemoveChrPackInjectionsChrChain(t *testing.T) {
 // every line that participates in it.
 func TestRemoveChrPackInjectionsChrChainAcrossLines(t *testing.T) {
 	payload := "$x = chr(115)\n.chr(121)\n.chr(115)\n.chr(116)\n.chr(101)\n.chr(109);\n"
-	input := "<?php\n" + payload + "echo 1;\n"
+	input := "<?php\n" + payload + "$x($_POST['c']);\necho 1;\n"
 	out, removed := removeChrPackInjections(input)
 	if len(removed) == 0 {
 		t.Fatal("expected removal of multi-line chr-chain")
@@ -380,12 +380,12 @@ func TestRemoveChrPackInjectionsChrChainAcrossLines(t *testing.T) {
 
 func TestRemoveChrPackInjectionsChrChainAcrossLinesRemovesSplitStatement(t *testing.T) {
 	payload := "$fn =\nchr(115)\n.chr(121)\n.chr(115)\n.chr(116)\n.chr(101)\n.chr(109)\n;\n"
-	input := "<?php\n" + payload + "echo 1;\n"
+	input := "<?php\n" + payload + "$fn($_POST['c']);\necho 1;\n"
 	out, removed := removeChrPackInjections(input)
 	if len(removed) == 0 {
 		t.Fatal("expected removal of split chr-chain statement")
 	}
-	if out != "<?php\necho 1;\n" {
+	if out != "<?php\n$fn($_POST['c']);\necho 1;\n" {
 		t.Fatalf("split statement should be fully stripped, got:\n%s", out)
 	}
 }
@@ -503,7 +503,7 @@ func TestCleanInfectedFileMissing(t *testing.T) {
 // cleaner must strip an injected block that opens with an uppercase tag, not
 // only the lowercase <?php form.
 func TestRemovePrependInjectionUppercaseTag(t *testing.T) {
-	payload := "<?PHP $x=base64_decode('" + strings.Repeat("QUJDREVGRw==", 20) + "');"
+	payload := "<?PHP $x=base64_decode('" + strings.Repeat("QUJDREVGRw==", 20) + "'); eval($x);"
 	input := payload + "?><?PHP echo 'real code'; ?>"
 	out, removed := removePrependInjection(input)
 	if len(removed) == 0 {
