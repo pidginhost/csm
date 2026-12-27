@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/redact"
 )
 
 // ErrProcessGone is returned by ProcReader.Read when the /proc/<pid> tree
@@ -252,6 +254,8 @@ func parseCmdline(b []byte) []string {
 	return sanitizeCmdline(out)
 }
 
+const redactedArg = "<redacted>"
+
 const maxCmdlineArgLen = 256
 
 var sensitiveCmdlineKeys = []string{"password", "passwd", "secret", "token", "api_key", "apikey"}
@@ -262,7 +266,7 @@ func sanitizeCmdline(args []string) []string {
 	for _, arg := range args {
 		lower := strings.ToLower(arg)
 		if redactNext {
-			out = append(out, "<redacted>")
+			out = append(out, redactedArg)
 			// A secret flag here may have a value of its own.
 			redactNext = isSecretFlag(lower)
 			continue
@@ -271,7 +275,7 @@ func sanitizeCmdline(args []string) []string {
 		for _, key := range sensitiveCmdlineKeys {
 			if strings.Contains(lower, key+"=") {
 				prefix, _, _ := strings.Cut(arg, "=")
-				out = append(out, truncateCmdlineArg(prefix+"=<redacted>"))
+				out = append(out, prefix+"="+redactedArg)
 				redacted = true
 				break
 			}
@@ -280,7 +284,12 @@ func sanitizeCmdline(args []string) []string {
 			continue
 		}
 		redactNext = isSecretFlag(lower)
-		out = append(out, truncateCmdlineArg(arg))
+		out = append(out, arg)
+	}
+	// Truncate last: a cut credential no longer looks like one.
+	out = redact.Args(out)
+	for i, arg := range out {
+		out[i] = truncateCmdlineArg(strings.ReplaceAll(arg, redact.Token, redactedArg))
 	}
 	return out
 }

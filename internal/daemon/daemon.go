@@ -304,6 +304,10 @@ type Daemon struct {
 	// bot verification is disabled or no store is available.
 	botVerifier *threatintel.AsyncBotVerifier
 
+	// bpfEnforcer is the connection tracker that holds the kernel deny
+	// policy. Nil until it starts, and when the tracker does not use BPF.
+	bpfEnforcer atomic.Pointer[bpfEnforcer]
+
 	// PHP-relay components wired by startPHPRelay (Linux only). The fields are
 	// declared cross-platform but stay nil on non-cPanel or non-Linux hosts.
 	autoFreezer      *autoFreezer
@@ -1343,6 +1347,7 @@ func (d *Daemon) Run() error {
 
 	if mon := StartConnectionTracker(d.alertCh, d.cfg); mon != nil {
 		d.registerBackendQueues("bpf.connection", mon)
+		d.adoptBPFEnforcer(mon)
 		csmlog.Info("connection_tracker: started", "backend", mon.Mode())
 		d.wg.Add(1)
 		obs.Go("connection-tracker", func() {

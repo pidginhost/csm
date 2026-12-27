@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/processhandle"
@@ -76,5 +77,33 @@ func TestAFAlgReactionVerifiesAfterAcquiringHandle(t *testing.T) {
 				t.Fatalf("open/verify/signal=%d/%d/%d want=1/%d/%d", opened, verified, signaled, wantVerify, wantSignals)
 			}
 		})
+	}
+}
+
+// Both live backends keep the startup config; the reaction must follow a
+// reload in either direction.
+func TestAFAlgReactionFollowsReload(t *testing.T) {
+	captureActionRecords(t)
+	old := signalAFAlgProcess
+	prev := config.Active()
+	t.Cleanup(func() { signalAFAlgProcess = old; config.SetActive(prev) })
+	signals := 0
+	signalAFAlgProcess = func(context.Context, int, syscall.Signal, func() error) error { signals++; return nil }
+
+	for _, kill := range []bool{true, false} {
+		startup, live := &config.Config{}, &config.Config{}
+		startup.AutoResponse.CopyFailKillProcess = !kill
+		live.AutoResponse.CopyFailKillProcess = kill
+		config.SetActive(live)
+		signals = 0
+		l := &AFAlgAuditListener{cfg: startup, alertCh: make(chan alert.Finding, 1)}
+		l.handleLine(sampleAFAlgLine)
+		want := 0
+		if kill {
+			want = 1
+		}
+		if signals != want {
+			t.Errorf("live copy_fail_kill_process=%v: signals = %d, want %d", kill, signals, want)
+		}
 	}
 }

@@ -43,6 +43,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail filter findings now name the mailbox on servers with several account home locations, so campaigns across mailboxes are recognised.
 - Email passwords that contain a year are now checked again each year, so one that has become easy to guess is reported.
 - Weak email passwords now stay reported until they are changed, instead of disappearing after the next audit.
+- Process details in findings and the audit log no longer show passwords, authorization headers or URL credentials from command lines.
+- After a burst of file changes, CSM no longer follows links during recovery. Links to system programs no longer raise false critical alerts.
+- After a burst of file changes, CSM now re-checks only the original directories and counts files it could no longer reach as missed.
 
 ### Fixed
 
@@ -83,6 +86,12 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Weak email password findings now name the right account and mailbox on servers with nested account home locations.
 - A manual `csm check` no longer delays the next scheduled run of checks that run at intervals, such as the mail password audit.
 - Outbound mail from senders such as a purchase department is no longer reported as impersonating a bank.
+- Reloading CSM now turns kernel blocking of direct SMTP on or off. Before, the change waited for a restart while status reported it as active.
+- When kernel blocking of direct SMTP cannot be fully set up, CSM now turns it off, logs an error and no longer reports it as active.
+- CSM now warns when the direct SMTP port list is longer than the kernel can block, and names the ports it only reports.
+- Reloading CSM now turns the automatic kill for kernel crypto socket use on or off without a restart.
+- Changing a live monitor's backend, poll interval or dropper settings now reports that a restart is needed. Before, a reload accepted the change without applying it.
+- Renaming a large directory outside every site, such as a backup rotation, no longer raises a high alert about an unfinished directory check.
 
 ## [4.24.0] - 2026-12-26
 

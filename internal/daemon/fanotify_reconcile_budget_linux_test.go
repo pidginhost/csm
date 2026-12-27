@@ -3,13 +3,17 @@
 package daemon
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Drop recovery re-reads whole directories and scans them inline. Under a
@@ -282,13 +286,133 @@ func TestReconcileBudgetMergesNewDropBehindCursor(t *testing.T) {
 	})
 }
 
+// An ordinary write event never names a symlink, so recovery must not report
+// or read the target under the link's path. A FIFO's mode still counts.
+func TestReconcileRecoversFIFOsButNotSymlinks(t *testing.T) {
+	fm := reconcileQueueTestMonitor()
+	// The name decides interest, and /tmp paths are always interesting.
+	dir, err := os.MkdirTemp("/tmp", "csm-reconcile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	target := filepath.Join(t.TempDir(), "python3")
+	if err := os.WriteFile(target, []byte("\x7fELF"), 0o755); err != nil { // #nosec G306 -- the executable bit is under test.
+		t.Fatal(err)
+	}
+	for _, name := range []string{"python", "x.php"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fifo := filepath.Join(dir, "pipe.php")
+	if err := unix.Mkfifo(fifo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previous := fileAnalyzer
+	defer func() { fileAnalyzer = previous }()
+	var analyzed []string
+	fileAnalyzer = func(_ *FileMonitor, event fileEvent) { analyzed = append(analyzed, event.path) }
+	fm.recordDroppedDir(fifo)
+	fm.reconcileDrops()
+	if want := []string{fifo}; !slices.Equal(analyzed, want) {
+		t.Fatalf("analyzed %v, want %v", analyzed, want)
+	}
+	if got := requireReconcileQueue(t, fm); got.Depth != 0 || got.DroppedTotal != 0 {
+		t.Fatalf("a symlink counted as lost work: %+v", got)
+	}
+}
+
+// An account can put a link where the recorded directory was. Recovery must not
+// report another tree's files under the recorded path, and the files it could
+// not reach are lost work.
+func TestReconcileDoesNotFollowReplacedDirectory(t *testing.T) {
+	for _, placed := range []bool{false, true} {
+		for _, swapped := range []string{"uploads", "."} {
+			t.Run(fmt.Sprintf("placed=%v/%s", placed, swapped), func(t *testing.T) {
+				fm := reconcileQueueTestMonitor()
+				root := t.TempDir()
+				site, other := filepath.Join(root, "site"), filepath.Join(root, "other")
+				for _, dir := range []string{site, other} {
+					if err := os.MkdirAll(filepath.Join(dir, "uploads"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "uploads", "x.php"), []byte("<?php return true;"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				event := fileEvent{path: filepath.Join(site, "uploads", "x.php")}
+				if placed {
+					event.mask = eventPlacedIn
+				}
+				fm.recordDroppedEvent(event)
+				link := filepath.Join(site, swapped)
+				if err := os.Rename(link, filepath.Join(root, "moved")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(other, swapped), link); err != nil {
+					t.Fatal(err)
+				}
+				previous := fileAnalyzer
+				defer func() { fileAnalyzer = previous }()
+				fileAnalyzer = func(_ *FileMonitor, event fileEvent) {
+					t.Errorf("analyzed the link target as %s", event.path)
+				}
+				fm.reconcileDrops()
+				if got := requireReconcileQueue(t, fm); got.Depth != 0 || got.DroppedTotal != 1 {
+					t.Errorf("unreachable files were not counted as lost: %+v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestReconcileKeepsReadingTheDirectoryItListed(t *testing.T) {
+	fm := reconcileQueueTestMonitor()
+	root := t.TempDir()
+	site, other := filepath.Join(root, "site"), filepath.Join(root, "other")
+	for _, dir := range []string{site, other} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"a.php", "b.php"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(filepath.Base(dir)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	previous := fileAnalyzer
+	defer func() { fileAnalyzer = previous }()
+	var analyzed []string
+	fileAnalyzer = func(_ *FileMonitor, event fileEvent) {
+		content := make([]byte, 16)
+		n, err := unix.Pread(event.fd, content, 0)
+		if err != nil {
+			t.Error(err)
+		}
+		analyzed = append(analyzed, filepath.Base(event.path)+":"+string(content[:n]))
+		if len(analyzed) > 1 {
+			return
+		}
+		if err := os.Rename(site, filepath.Join(root, "moved")); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(other, site); err != nil {
+			t.Error(err)
+		}
+	}
+	fm.recordDroppedDir(filepath.Join(site, "a.php"))
+	fm.reconcileDrops()
+	if want := []string{"a.php:site", "b.php:site"}; !slices.Equal(analyzed, want) {
+		t.Fatalf("analyzed %v, want %v", analyzed, want)
+	}
+}
+
 func TestReconcileBudgetRetainsReadFailureAcrossPasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fm := reconcileQueueTestMonitor()
 		dir := t.TempDir()
-		if err := os.Symlink("a.php", filepath.Join(dir, "a.php")); err != nil {
-			t.Fatal(err)
-		}
+		unreadableCandidate(t, filepath.Join(dir, "a.php"))
 		for _, name := range []string{"b.php", "c.php"} {
 			path := filepath.Join(dir, name)
 			if err := os.WriteFile(path, []byte("<?php return true;"), 0o600); err != nil {

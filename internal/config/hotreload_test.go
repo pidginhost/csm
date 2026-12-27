@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestActiveRoundTrip(t *testing.T) {
@@ -200,6 +201,29 @@ func TestBlockDigestChangeRequiresRestart(t *testing.T) {
 	changes := Diff(oldCfg, newCfg)
 	if !RestartRequired(changes) {
 		t.Fatalf("block_digest change must require restart; changes=%+v", changes)
+	}
+}
+
+// The daemon reads these keys once, when it starts the monitor they
+// configure, so a reload must not report them as applied.
+func TestStartupOnlyMonitorSettingsRequireRestart(t *testing.T) {
+	for field, mutate := range map[string]func(*Config){
+		"detection.af_alg_backend":                func(c *Config) { c.Detection.AFAlgBackend = "auditd" },
+		"detection.connection_tracker_backend":    func(c *Config) { c.Detection.ConnectionTrackerBackend = "legacy" },
+		"detection.connection_poll_interval":      func(c *Config) { c.Detection.ConnectionPollInterval = time.Minute },
+		"detection.exec_monitor_backend":          func(c *Config) { c.Detection.ExecMonitorBackend = "legacy" },
+		"detection.exec_monitor_poll_interval":    func(c *Config) { c.Detection.ExecMonitorPollInterval = time.Minute },
+		"detection.sensitive_files_backend":       func(c *Config) { c.Detection.SensitiveFilesBackend = "legacy" },
+		"detection.sensitive_files_poll_interval": func(c *Config) { c.Detection.SensitiveFilesPollInterval = time.Minute },
+		"thresholds.dropper_detection":            func(c *Config) { c.Thresholds.DropperDetection = true },
+		"thresholds.dropper_unlink_ttl_sec":       func(c *Config) { c.Thresholds.DropperUnlinkTTLSec = 60 },
+	} {
+		changed := &Config{}
+		mutate(changed)
+		want := []Change{{Field: field, Tag: TagRestart}}
+		if got := Diff(&Config{}, changed); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: diff = %+v, want %+v", field, got, want)
+		}
 	}
 }
 

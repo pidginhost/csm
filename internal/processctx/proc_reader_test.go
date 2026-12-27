@@ -195,6 +195,26 @@ func TestParseCmdlineRedactsSensitiveArgs(t *testing.T) {
 	}
 }
 
+func TestParseCmdlineRedactsCredentialForms(t *testing.T) {
+	long := strings.Repeat("x", maxCmdlineArgLen)
+	for _, tc := range []struct{ name, in, want string }{
+		{"attached mysql password", "/usr/bin/mysql|-ushop|-pEXAMPLEPASS|shopdb", "/usr/bin/mysql|-ushop|-p<redacted>|shopdb"},
+		{"user pair", "curl|-u|user:EXAMPLEPASS|https://example.com", "curl|-u|user:<redacted>|https://example.com"},
+		{"authorization header", "curl|-H|Authorization: Bearer EXAMPLETOKEN|https://example.com", "curl|-H|Authorization: Bearer <redacted>|https://example.com"},
+		{"URL userinfo", "wget|https://user:EXAMPLEPASS@example.com/x", "wget|https://user:<redacted>@example.com/x"},
+		{"URL userinfo before a query secret", "wget|https://user:EXAMPLEPASS@example.com/?token=EXAMPLETOKEN", "wget|https://user:<redacted>@example.com/?token=<redacted>"},
+		{"environment assignment", "env|DB_PASS=EXAMPLEPASS|php|cron.php", "env|DB_PASS=<redacted>|php|cron.php"},
+		{"shell string", "sh|-c|mysqldump -ushop -pEXAMPLEPASS shopdb > /tmp/x", "sh|-c|mysqldump -ushop -p<redacted> shopdb > /tmp/x"},
+		{"password past the truncation limit", "wget|https://user:EXAMPLEPASS" + long + "@example.com/x", "wget|https://user:<redacted>@example.com/x"},
+		{"port flag of another program", "php|-p8080|-u|www-data|/home/shop/run.php", "php|-p8080|-u|www-data|/home/shop/run.php"},
+	} {
+		got := strings.Join(parseCmdline([]byte(strings.ReplaceAll(tc.in, "|", "\x00")+"\x00")), "|")
+		if got != tc.want {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestParseCmdlineTruncatesLongArgs(t *testing.T) {
 	long := strings.Repeat("x", maxCmdlineArgLen+20)
 	got := parseCmdline([]byte("cmd\x00" + long + "\x00"))

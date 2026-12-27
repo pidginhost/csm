@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cilium/ebpf"
+	"github.com/pidginhost/csm/internal/config"
 	connection "github.com/pidginhost/csm/internal/daemon/connection_bpfprog"
 	execution "github.com/pidginhost/csm/internal/daemon/exec_bpfprog"
 	placement "github.com/pidginhost/csm/internal/daemon/placement_bpfprog"
@@ -78,5 +79,23 @@ func TestBPFProgramsCarryKernelLossCounters(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The config promises this many enforced ports; both shipped objects must hold
+// them.
+func TestProtectedPortsMapHoldsConfiguredLimit(t *testing.T) {
+	objects, err := filepath.Glob("connection_bpfprog/*_bpfel.o")
+	if err != nil || len(objects) != 2 {
+		t.Fatalf("architecture objects=%v err=%v", objects, err)
+	}
+	for _, path := range objects {
+		spec, err := ebpf.LoadCollectionSpec(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := spec.Maps[connection.ConnectionMapProtectedPorts].MaxEntries; got != config.MaxSMTPEnforcePorts {
+			t.Errorf("%s holds %d ports, config allows %d", path, got, config.MaxSMTPEnforcePorts)
+		}
 	}
 }

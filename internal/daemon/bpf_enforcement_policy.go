@@ -34,7 +34,8 @@ func BuildBPFEnforcementPolicy(cfg *config.Config) BPFEnforcementPolicy {
 		p.DryRun = 1
 	}
 	if cfg.BPFEnforcement.DirectSMTPEgress && checks.DirectSMTPEgressBackendEnabled(cfg, "bpf") {
-		for _, port := range cfg.Detection.DirectSMTPEgress.Ports {
+		ports, _ := cfg.SMTPEnforcePorts()
+		for _, port := range ports {
 			if port > 0 && port <= 65535 {
 				p.Ports = append(p.Ports, uint16(port))
 			}

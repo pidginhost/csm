@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -257,5 +258,23 @@ func TestSafeUIDsFromPasswdUsesDefaultAllowList(t *testing.T) {
 				t.Errorf("safe UIDs = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// A port past the kernel table must not cost the ports that do fit.
+func TestBuildPolicyKeepsPortsWithinKernelTable(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.BPFEnforcement.Enabled = true
+	cfg.BPFEnforcement.DirectSMTPEgress = true
+	cfg.Detection.DirectSMTPEgress.Enabled = true
+	want := []uint16{25}
+	cfg.Detection.DirectSMTPEgress.Ports = []int{25, 25}
+	for port := 2000; len(want) < config.MaxSMTPEnforcePorts; port++ {
+		want = append(want, uint16(port))
+		cfg.Detection.DirectSMTPEgress.Ports = append(cfg.Detection.DirectSMTPEgress.Ports, port)
+	}
+	cfg.Detection.DirectSMTPEgress.Ports = append(cfg.Detection.DirectSMTPEgress.Ports, 25, 465)
+	if p := BuildBPFEnforcementPolicy(cfg); p.Enforce != 1 || !slices.Equal(p.Ports, want) {
+		t.Fatalf("policy = %+v, want ports %v", p, want)
 	}
 }

@@ -126,7 +126,7 @@ For both placement and sensitive files, a `bpf_unavailable` finding includes the
 
 ### Directories moved in
 
-A directory moved into a watched tree is walked, because its files raised no events of their own. Each file gets the same identity check and analysis as a placed file.
+A directory moved into a watched tree is walked, because its files raised no events of their own. A directory moved outside every watched tree is not. Each file gets the same identity check and analysis as a placed file.
 
 The walk never follows symlinks and runs on its own worker. It waits for analyzer room, so live writes keep priority, and works through a large tree in bounded passes.
 
@@ -1757,6 +1757,8 @@ Queue overflow schedules a directory rescan of files that remain on disk:
 
 - Recovery runs one pass at a time, under a time budget and with a minimum gap between passes.
 - Unfinished directories stay queued and retry even after new drops stop.
+- Recovery skips symbolic links. A write through a link is recovered in the directory of the real file.
+- If a link has replaced the recorded directory or one above it, recovery does not follow it. The directory counts as dropped work in the queue status.
 - Recovery resumes within a directory and retains its original scan window, so deferred files do not age out while waiting.
 
 Kernel notification loss still relies on the next deep scan.

@@ -1412,6 +1412,9 @@ These sub-keys sit under a safe section but do not simply apply on the next tick
 | `detection.af_alg_backend`, `detection.connection_tracker_backend`, `detection.exec_monitor_backend`, `detection.sensitive_files_backend` and the monitors' poll intervals | SIGHUP accepts the edit, but the monitors start once with the daemon. Restart after you edit them. |
 | `auto_response.mail_auth_recovery` | Restart-required. |
 | `alerts.block_digest` | Restart-required. |
+| `detection.af_alg_backend`, `detection.connection_tracker_backend`, `detection.exec_monitor_backend`, `detection.sensitive_files_backend`, `detection.placement_backend` | Restart-required. CSM picks each monitor's backend at startup. |
+| `detection.connection_poll_interval`, `detection.exec_monitor_poll_interval`, `detection.sensitive_files_poll_interval` | Restart-required. |
+| `thresholds.dropper_detection`, `thresholds.dropper_unlink_ttl_sec` | Restart-required. |
 
 A reload that changes a restart-required sub-key emits `config_reload_restart_required` and leaves the live config unchanged.
 
@@ -1563,7 +1566,7 @@ A corrupt record never authorizes a fallback to a full rehash. A successful star
 
 ## detection.direct_smtp_egress
 
-The direct SMTP detector's `backend` accepts `auto`, `bpf`, `legacy` or `none`. `ports` must contain TCP ports in the 1-65535 range. See [Direct SMTP egress](direct-smtp-egress.md).
+The direct SMTP detector's `backend` accepts `auto`, `bpf`, `legacy` or `none`. `ports` must contain TCP ports in the 1-65535 range. Kernel denial covers the first 16 distinct ports. See [Direct SMTP egress](direct-smtp-egress.md).
 
 ## kernel_mitigations
 

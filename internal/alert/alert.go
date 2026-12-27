@@ -19,6 +19,7 @@ import (
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/processctx"
 	"github.com/pidginhost/csm/internal/queuehealth"
+	"github.com/pidginhost/csm/internal/redact"
 )
 
 const alertDispatchFailuresMetric = "csm_alert_dispatch_failures_total"
@@ -456,6 +457,9 @@ func SanitizeFinding(f Finding) Finding {
 	return f
 }
 
+// RedactCommandLine masks credentials in a command line or text quoting one.
+func RedactCommandLine(s string) string { return redact.CommandLine(s) }
+
 // redactSensitive replaces password values and tokens in text with [REDACTED].
 func redactSensitive(s string) string {
 	if s == "" {
@@ -525,9 +529,9 @@ func redactCredentialFields(s string) string {
 			}
 			end++
 		}
-		if end > start && s[start:end] != redactedToken {
+		if end > start && s[start:end] != redact.Token {
 			b.WriteString(s[last:start])
-			b.WriteString(redactedToken)
+			b.WriteString(redact.Token)
 			last = end
 		}
 		i = end
@@ -585,9 +589,9 @@ func redactSessionLogLine(s string) string {
 		if tokenStart == fieldEnd {
 			continue
 		}
-		if s[tokenStart:fieldEnd] != redactedToken {
+		if s[tokenStart:fieldEnd] != redact.Token {
 			b.WriteString(s[last:tokenStart])
-			b.WriteString(redactedToken)
+			b.WriteString(redact.Token)
 			last = fieldEnd
 		}
 		i = fieldEnd - 1
