@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -318,10 +319,30 @@ func TestOpenCartEncodedLoader(t *testing.T) {
 			t.Errorf("setting %s: %d findings, want %d", tc.value, len(got), tc.want)
 		}
 		for _, q := range *queries {
-			for _, tag := range []string{"&lt;script", "&#60;script", "&#x3c;script"} {
-				if !strings.Contains(q, "LIKE '%"+tag+"%'") {
-					t.Errorf("SQL filter cannot select %s: %s", tag, q)
-				}
+			if !strings.Contains(q, "LIKE '%&lt;script%'") || !strings.Contains(q, "REGEXP '"+openCartEncodedToken("<script")+"'") {
+				t.Errorf("SQL filter cannot select encoded tags: %s", q)
+			}
+		}
+	}
+}
+
+// The row limit applies to what the SQL filter selects, so it must take every
+// spelling the page decodes and leave out ordinary references.
+func TestOpenCartEncodedTokenSpellings(t *testing.T) {
+	for token, values := range map[string]map[string]bool{
+		"<script": {
+			"&#60;script": true, "&#0060;script": true, "&#X3C;Script": true, "&#x003c;script": true,
+			"&lt;&#115;cript": true, "<s&#0099;ript": true, "&lt;SCRIP&#x54;": true,
+			"&#60;&#115;&#99;&#114;&#105;&#112;&#116;": true,
+			"It&#039;s a subscription &#8217;":         false, "&lt;b&gt;&#115;ales": false, "&#60;b&#62;script": false,
+		},
+		"eval(":        {"&#101;val(": true, "eval&#40;": true, "&#101;valuation (": false},
+		".workers.dev": {"a&#46;workers&#x2E;dev": true, "aworkersxdev&#46;": false},
+	} {
+		re := regexp.MustCompile("(?i)" + openCartEncodedToken(token))
+		for value, want := range values {
+			if got := re.MatchString(value); got != want {
+				t.Errorf("%s selects %q = %t, want %t", token, value, got, want)
 			}
 		}
 	}

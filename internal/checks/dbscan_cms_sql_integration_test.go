@@ -174,6 +174,32 @@ func TestCMSContentFiltersOnServer(t *testing.T) {
 	if got := scanOpenCartContentTable("olga", shop, "product_description", "description"); len(got) != 3 || creds.queryState.failed {
 		t.Errorf("OpenCart findings (failed=%t): %+v", creds.queryState.failed, got)
 	}
+
+	// More ordinary rows with references than the row limit, and rows that make
+	// a careless regular expression fail the whole query.
+	execCleanupSQL(t, root, "DELETE FROM oc_product_description; ALTER TABLE oc_product_description MODIFY description mediumtext")
+	ordinary := `It&#039;s &#8217;new&#8217;, write to &#115;ales&#64;example.com &lt;b&gt;now&lt;/b&gt;`
+	loader := ` src="http://198.51.100.7/a.js"></script>`
+	bodies := slices.Repeat([]string{ordinary}, cmsScanRowLimit+50)
+	hostile := []string{
+		"&#101;&#" + strings.Repeat("0", 200000), "&#101;" + strings.Repeat("e", 29000), "&#101;" + strings.Repeat("e", 2000000),
+		"&#101;" + strings.Repeat("&#0", 9000), "&#101;" + strings.Repeat("gist.githubusercontent.co", 1150),
+		"&#101;" + strings.Repeat("&#00000000", 2900), "&#101;" + strings.Repeat("&#101;", 4900), "&#101;" + strings.Repeat("&lt;", 7400),
+	}
+	bodies = append(bodies, hostile...)
+	encoded := []string{
+		"&#0060;script" + loader, "&#000000000000000000060;script" + loader, "&#x0000000000000003C;script" + loader,
+		"&lt;&#115;cript" + loader, "<s&#X43;ript" + loader, "&#101;val(1)", "https://pastebin&#46;com/raw/x",
+		strings.Repeat("e", 100000) + "&#0060;script" + loader,
+	}
+	for i, body := range append(bodies, encoded...) {
+		if _, err := root.Exec("INSERT INTO oc_product_description VALUES (?, 1, ?)", i, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := scanOpenCartContentTable("olga", shop, "product_description", "description"); len(got) != len(encoded) || creds.queryState.failed {
+		t.Errorf("OpenCart findings = %d, want %d (failures %v)", len(got), len(encoded), creds.queryState.failures)
+	}
 }
 
 // The tables use different collations, as on networks upgraded over the years.

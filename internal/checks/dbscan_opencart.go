@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/cmsconfig"
@@ -168,13 +169,36 @@ func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error
 }
 
 // openCartLikeClause is paramsLikeClause for a column that the admin panel
-// fills with HTML-encoded text. A direct write can use numeric references.
+// fills with HTML-encoded text. A direct write can spell any character of a
+// pattern as a numeric reference.
 func openCartLikeClause(column string) string {
-	clause := paramsLikeClause(column)
-	for _, bracket := range []string{"&lt;", "&#60;", "&#060;", "&#x3c;", "&#x03c;"} {
-		clause += fmt.Sprintf(" OR %s LIKE '%%%sscript%%'", column, bracket)
+	tokens := make([]string, len(dbMalwarePatterns))
+	for i, p := range dbMalwarePatterns {
+		tokens[i] = fmt.Sprintf("%s REGEXP '%s'", column, openCartEncodedToken(p.candidateToken()))
 	}
-	return clause
+	// MySQL 8 fails the whole query when a value takes a regular expression too
+	// long, so long values and long runs of zeros skip the match. The first
+	// expression keeps the rest away from ordinary quotes and accents.
+	return fmt.Sprintf("%[1]s OR %[2]s LIKE '%%&lt;script%%' OR %[2]s LIKE '%%&#%%' AND (CHAR_LENGTH(%[2]s) > 30000"+
+		" OR %[2]s LIKE '%%&#00000000%%' OR %[2]s LIKE '%%&#x00000000%%'"+
+		" OR %[2]s REGEXP '&#(0{0,8}([4-9][0-9]|1[0-2][0-9])|[xX]0{0,8}[2-7][0-9a-fA-F]);' AND (%[3]s))",
+		paramsLikeClause(column), column, strings.Join(tokens, " OR "))
+}
+
+// openCartEncodedToken is a regular expression for token with any of its
+// characters written as a reference that OpenCart decodes. The column's
+// collation ignores case.
+func openCartEncodedToken(token string) string {
+	var re strings.Builder
+	for _, c := range strings.ToLower(token) {
+		named := ""
+		if c == '<' {
+			named = "|&lt;"
+		}
+		upper := unicode.ToUpper(c)
+		fmt.Fprintf(&re, "([%c]%s|&#(0{0,8}(%d|%d)|[xX]0{0,8}(%x|%x));)", c, named, c, upper, c, upper)
+	}
+	return re.String()
 }
 
 // classifyOpenCartRow is classifyMalwareRow for the stored text and for the
