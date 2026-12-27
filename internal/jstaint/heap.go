@@ -22,15 +22,7 @@ type allocID struct {
 	summary bool
 }
 
-// allocRef carries the call depth of the path through which an allocation was
-// obtained. Heap objects remain keyed by allocation identity.
-type allocRef struct {
-	id       allocID
-	minDepth uint8
-	advance  uint8
-}
-
-type allocSet map[allocRef]bool
+type allocSet map[allocID]bool
 
 // value is an abstract value at a program point: scalar taint carried directly
 // plus the set of allocation instances the value may reference. Network sinks
@@ -218,9 +210,8 @@ type allocUnion struct{ a, b, out allocSet }
 // intern returns the one copy of a set that is used for all equal ones.
 func (x *varNumbers) intern(s allocSet) allocSet {
 	var hash uint64
-	for ref := range s {
-		h := uint64(heapKey(ref.id))<<4 | uint64(ref.minDepth)<<2 | uint64(ref.advance)
-		h *= 0x9e3779b97f4a7c15
+	for id := range s {
+		h := uint64(heapKey(id)) * 0x9e3779b97f4a7c15
 		hash += h ^ h>>29
 	}
 	for _, known := range x.sets[hash] {
@@ -278,7 +269,7 @@ func objectHolder(id allocID) uint32 { return heapKey(id)<<1 | 1 }
 // note records that holder now has the references in v.
 func (s *state) note(holder uint32, v value) {
 	for ref := range v.allocs {
-		key := heapKey(ref.id)
+		key := heapKey(ref)
 		in, _ := s.holders.get(key)
 		if _, known := in.get(holder); !known {
 			*s.work++
@@ -439,43 +430,18 @@ func mergeAllocs(a, b allocSet) allocSet {
 		return b
 	}
 	out := make(allocSet, len(a)+len(b))
-	for k := range a {
-		if !b.covers(k, true) {
-			out[k] = true
-		}
-	}
-	for k := range b {
-		if !out.covers(k, false) {
-			out[k] = true
-		}
-	}
+	maps.Copy(out, a)
+	maps.Copy(out, b)
 	return out
 }
 
 func coversAllocs(a, b allocSet) bool {
-	for ref := range b {
-		if !a.covers(ref, false) {
+	for id := range b {
+		if !a[id] {
 			return false
 		}
 	}
 	return true
-}
-
-// covers reports whether the set reaches the allocation of ref over a path that
-// blocks no more facts. With strict, ref itself does not count.
-func (s allocSet) covers(ref allocRef, strict bool) bool {
-	if !strict && s[ref] {
-		return true
-	}
-	for depth := range ref.minDepth + 1 {
-		for advance := range ref.advance + 1 {
-			other := allocRef{id: ref.id, minDepth: depth, advance: advance}
-			if other != ref && s[other] {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func sameMap[M ~map[K]V, K comparable, V any](a, b M) bool {
@@ -556,91 +522,6 @@ func widenAbsentValue(v value) value {
 	v.allocOnly = false
 	v.scheme, v.known = schemeState{}, nameState{}
 	return v
-}
-
-// advanceCallValue moves a value across one user-defined call edge. Allocation
-// identities remain available at a blocked depth so the callee can still apply
-// object mutations.
-func advanceCallValue(v value) value {
-	v.scalar = applyTaintDepth(v.scalar, 0, 1)
-	if len(v.allocs) != 0 {
-		refs := make(allocSet, len(v.allocs))
-		for ref := range v.allocs {
-			if ref.advance < 2 {
-				ref.advance++
-			}
-			refs[ref] = true
-		}
-		v.allocs = refs
-	}
-	return v
-}
-
-// returnValueAtDepthOne materializes the lazy allocation constraints accumulated
-// while a depth-1 callee used an argument, then records the return edge without
-// counting the same call twice.
-func returnValueAtDepthOne(v value) value {
-	v.scalar = applyTaintDepth(v.scalar, 1, 0)
-	if len(v.allocs) == 0 {
-		return v
-	}
-	refs := make(allocSet, len(v.allocs))
-	for ref := range v.allocs {
-		refs[composeAllocRef(ref, allocRef{minDepth: 1})] = true
-	}
-	v.allocs = refs
-	return v
-}
-
-func applyRefDepth(v value, parent allocRef) value {
-	v.scalar = applyTaintDepth(v.scalar, parent.minDepth, parent.advance)
-	if len(v.allocs) != 0 && (parent.minDepth != 0 || parent.advance != 0) {
-		refs := make(allocSet, len(v.allocs))
-		for ref := range v.allocs {
-			refs[composeAllocRef(ref, parent)] = true
-		}
-		v.allocs = refs
-	}
-	return v
-}
-
-// composeAllocRef applies parent after child. Each constraint represents
-// max(depth, minDepth) + advance, so a later minimum is discounted by an
-// advance the child has already applied.
-func composeAllocRef(child, parent allocRef) allocRef {
-	requiredMin := uint8(0)
-	if parent.minDepth > child.advance {
-		requiredMin = parent.minDepth - child.advance
-	}
-	if child.minDepth < requiredMin {
-		child.minDepth = requiredMin
-	}
-	child.advance += parent.advance
-	if child.advance > 2 {
-		child.advance = 2
-	}
-	return child
-}
-
-// tooDeep is the depth of a fact that crossed more calls than a leak may. Such a
-// fact is kept to tell a file that sends it from a clean one.
-const tooDeep = 2
-
-func applyTaintDepth(ts taintSet, minDepth, advance uint8) taintSet {
-	if len(ts) == 0 || (minDepth == 0 && advance == 0) {
-		return ts
-	}
-	out := make(taintSet, len(ts))
-	for fact, chain := range ts {
-		if fact.callDepth < minDepth {
-			fact.callDepth = minDepth
-		}
-		fact.callDepth = min(fact.callDepth+advance, tooDeep)
-		if existing, ok := out[fact]; !ok || shorterChain(chain, existing) {
-			out[fact] = chain
-		}
-	}
-	return out
 }
 
 func mergePresentValue(current value, present bool, next value) value {

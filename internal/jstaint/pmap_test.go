@@ -162,9 +162,9 @@ func TestHoldersCoverEveryReference(t *testing.T) {
 			check := func(holder uint32, v value) {
 				for ref := range v.allocs {
 					refs++
-					in, _ := st.holders.get(heapKey(ref.id))
+					in, _ := st.holders.get(heapKey(ref))
 					if _, ok := in.get(holder); !ok {
-						t.Errorf("reference to %+v in holder %d is not listed", ref.id, holder)
+						t.Errorf("reference to %+v in holder %d is not listed", ref, holder)
 					}
 				}
 			}

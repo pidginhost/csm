@@ -44,8 +44,7 @@ const (
 	// valid code. The rest of the file was examined without a finding.
 	StatusUnreadableCode
 	// StatusUnclear means a key is only sent when a function or an object other
-	// than the one that a name selects gets it, or after more calls than are
-	// followed.
+	// than the one that a name selects gets it.
 	StatusUnclear
 )
 
@@ -107,7 +106,6 @@ const (
 	errWorkLimit
 	errUnreadableCode
 	errUnclear
-	errDeepCalls
 )
 
 func (e analysisLimitError) Error() string {
@@ -122,8 +120,6 @@ func (e analysisLimitError) Error() string {
 		return "a timer runs a string that is not readable code"
 	case errUnclear:
 		return "a name decides whether a key is sent"
-	case errDeepCalls:
-		return "a key is sent after more calls than are followed"
 	default:
 		return "maximum propagated fact count exceeded"
 	}
@@ -369,7 +365,7 @@ func analysisErrorStatus(err error) Status {
 		return StatusResourceLimit
 	case errors.Is(err, errUnreadableCode):
 		return StatusUnreadableCode
-	case errors.Is(err, errUnclear), errors.Is(err, errDeepCalls):
+	case errors.Is(err, errUnclear):
 		return StatusUnclear
 	default:
 		panic(fmt.Sprintf("unexpected analyzer error: %v", err))

@@ -8,10 +8,9 @@ import (
 
 // srcValue is the abstract value of a keyboard-source read: scalar taint tagged
 // with the source occurrence and an empty laundering chain.
-func (a *analysis) srcValue(id, callDepth int) value {
-	depth := uint8(callDepth) // #nosec G115 -- callDepth is 0 or 1 under the depth-1 interprocedural cap
+func (a *analysis) srcValue(id int) value {
 	a.keyRead = true
-	return value{scalar: taintSet{{source: id, callDepth: depth}: taintChain{}}}
+	return value{scalar: taintSet{id: taintChain{}}}
 }
 
 // analyzeBlock threads the state through a statement list in source order.
@@ -665,7 +664,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		return value{fns: funcSet{a.funcs.nodes[x]}}
 	case *js.DotExpr:
 		if occ, ok := a.sources[expr]; ok {
-			return a.srcValue(occ.id, a.callDepth)
+			return a.srcValue(occ.id)
 		}
 		if cv := a.namedVar(expr, st); cv != nil {
 			return a.varValue(cv, st)
@@ -678,7 +677,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		return a.readMember(st, x, base, fieldKey{kind: fieldNamed, name: name})
 	case *js.IndexExpr:
 		if occ, ok := a.sources[expr]; ok {
-			return a.srcValue(occ.id, a.callDepth)
+			return a.srcValue(occ.id)
 		}
 		if cv := a.namedVar(expr, st); cv != nil {
 			return a.varValue(cv, st)
@@ -1118,21 +1117,21 @@ func (a *analysis) collectArrayElements(st *state, src value) value {
 		out.add(value{scalar: src.scalar, host: src.host & hostTexts})
 	}
 	for ref := range src.allocs {
-		o := st.object(ref.id)
+		o := st.object(ref)
 		if o == nil || !o.array {
 			continue
 		}
 		*st.work += o.size()
 		for name, fv := range o.fields {
 			if isArrayIndexName(name) {
-				out.add(applyRefDepth(fv, ref))
+				out.add(fv)
 			}
 		}
 		if o.elemMay {
-			out.add(applyRefDepth(o.elem, ref))
+			out.add(o.elem)
 		}
 		if o.wildMay {
-			out.add(applyRefDepth(o.wild, ref))
+			out.add(o.wild)
 		}
 	}
 	if !src.allocOnly {
@@ -1154,7 +1153,7 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 	wildMay := false
 	wildReqSeen := false
 	for ref := range src.allocs {
-		so := st.object(ref.id)
+		so := st.object(ref)
 		if so == nil {
 			continue
 		}
@@ -1163,7 +1162,6 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 			if k == protoField {
 				continue
 			}
-			fv = applyRefDepth(fv, ref)
 			if old, ok := fields[k]; ok {
 				fields[k] = mergeValue(old, fv)
 			} else {
@@ -1174,10 +1172,10 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 			}
 		}
 		if so.elemMay {
-			elem, elemMay = mergePresentValue(elem, elemMay, applyRefDepth(so.elem, ref)), true
+			elem, elemMay = mergePresentValue(elem, elemMay, so.elem), true
 		}
 		if so.wildMay {
-			wild, wildMay = mergePresentValue(wild, wildMay, applyRefDepth(so.wild, ref)), true
+			wild, wildMay = mergePresentValue(wild, wildMay, so.wild), true
 		}
 		if so.elemMust {
 			elemDefinite++
@@ -1185,9 +1183,9 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 		if so.wildMust {
 			wildDefinite++
 			if wildReqSeen {
-				wildReq = mergeValue(wildReq, applyRefDepth(so.wildReq, ref))
+				wildReq = mergeValue(wildReq, so.wildReq)
 			} else {
-				wildReq = applyRefDepth(so.wildReq, ref)
+				wildReq = so.wildReq
 				wildReqSeen = true
 			}
 		}

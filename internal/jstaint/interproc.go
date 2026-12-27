@@ -90,8 +90,7 @@ func reachableAllocs(st *state, roots []value, known pmap[*object]) []allocID {
 	var order []allocID
 	var stack []allocID
 	push := func(v value) {
-		for ref := range v.allocs {
-			id := ref.id
+		for id := range v.allocs {
 			if seen[id] {
 				continue
 			}
@@ -338,7 +337,7 @@ func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int,
 	}
 	ustart := uint64(start) // #nosec G115 -- start is a parameter index, always non-negative
 	for ref := range arg.allocs {
-		o := st.object(ref.id)
+		o := st.object(ref)
 		if o == nil || !o.array {
 			continue
 		}
@@ -350,13 +349,13 @@ func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int,
 			if err != nil || index < ustart {
 				continue
 			}
-			fresh.setNamed(strconv.FormatUint(index-ustart, 10), applyRefDepth(field, ref), false)
+			fresh.setNamed(strconv.FormatUint(index-ustart, 10), field, false)
 		}
 		if o.elemMay {
-			fresh.weakElem(applyRefDepth(o.elem, ref), false)
+			fresh.weakElem(o.elem, false)
 		}
 		if o.wildMay {
-			fresh.weakElem(applyRefDepth(o.wild, ref), false)
+			fresh.weakElem(o.wild, false)
 		}
 	}
 	a.bindRestObject(binding, fresh, st)
@@ -369,7 +368,7 @@ func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded 
 		a.writeWild(fresh, value{scalar: arg.scalar}, false)
 	}
 	for ref := range arg.allocs {
-		o := st.object(ref.id)
+		o := st.object(ref)
 		if o == nil {
 			continue
 		}
@@ -377,13 +376,13 @@ func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded 
 			if excluded[name] {
 				continue
 			}
-			fresh.setNamed(name, applyRefDepth(field, ref), false)
+			fresh.setNamed(name, field, false)
 		}
 		if o.elemMay {
-			fresh.weakElem(applyRefDepth(o.elem, ref), false)
+			fresh.weakElem(o.elem, false)
 		}
 		if o.wildMay {
-			a.writeWild(fresh, applyRefDepth(o.wild, ref), false)
+			a.writeWild(fresh, o.wild, false)
 		}
 	}
 	a.bindRestObject(binding, fresh, st)

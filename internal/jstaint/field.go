@@ -1,6 +1,7 @@
 package jstaint
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"unsafe"
@@ -31,7 +32,7 @@ func (a *analysis) installLiteral(st *state, site int, inLoop bool, fresh *objec
 	}
 	st.installObject(id, fresh)
 	a.fact()
-	return value{allocs: st.vars.intern(allocSet{{id: id}: true}), allocOnly: true}
+	return value{allocs: st.vars.intern(allocSet{id: true}), allocOnly: true}
 }
 
 // promoteCurrent moves any current instance at site into the summary class and
@@ -56,7 +57,7 @@ func (a *analysis) promoteCurrent(st *state, site int) {
 
 func rewriteAlloc(st *state, from, to allocID) {
 	rewriteRefs(st, from, func(refs allocSet) (allocSet, bool) {
-		if !hasAllocID(refs, from) {
+		if !refs[from] {
 			return refs, false
 		}
 		return st.vars.intern(replaceAlloc(refs, from, to)), true
@@ -154,127 +155,10 @@ func anyValue(fields map[string]value, match func(value) bool) bool {
 }
 
 func replaceAlloc(s allocSet, from, to allocID) allocSet {
-	out := make(allocSet, len(s))
-	for ref := range s {
-		if ref.id == from {
-			ref.id = to
-			out[ref] = true
-		} else {
-			out[ref] = true
-		}
-	}
+	out := maps.Clone(s)
+	delete(out, from)
+	out[to] = true
 	return out
-}
-
-func valueCarriesDepthZero(st *state, v value) bool {
-	if taintCarriesDepthZero(v.scalar) {
-		return true
-	}
-	seen := map[allocRef]bool{}
-	stack := make([]allocRef, 0, len(v.allocs))
-	for ref := range v.allocs {
-		stack = append(stack, ref)
-	}
-	push := func(parent allocRef, child value) bool {
-		child = applyRefDepth(child, parent)
-		for fact := range child.scalar {
-			if fact.callDepth == 0 {
-				return true
-			}
-		}
-		for ref := range child.allocs {
-			if !seen[ref] {
-				stack = append(stack, ref)
-			}
-		}
-		return false
-	}
-	for len(stack) > 0 {
-		ref := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if seen[ref] {
-			continue
-		}
-		seen[ref] = true
-		o := st.object(ref.id)
-		if o == nil {
-			continue
-		}
-		*st.work += o.size()
-		for _, field := range o.fields {
-			if push(ref, field) {
-				return true
-			}
-		}
-		if push(ref, o.elem) || push(ref, o.wild) || push(ref, o.wildReq) {
-			return true
-		}
-	}
-	return false
-}
-
-func taintCarriesDepth(ts taintSet, depth int) bool {
-	for fact := range ts {
-		if int(fact.callDepth) == depth {
-			return true
-		}
-	}
-	return false
-}
-
-func taintCarriesDepthZero(ts taintSet) bool {
-	return taintCarriesDepth(ts, 0)
-}
-
-// renewRefs resets the references to the objects v was stored in when v carries a
-// fact of the current invocation.
-func (a *analysis) renewRefs(st *state, refs allocSet, ids map[allocID]bool, v value) {
-	if a.keyRead && a.callDepth == 0 && allocsConstrained(refs) && valueCarriesDepthZero(st, v) {
-		resetAllocRefDepth(st, ids)
-	}
-}
-
-// resetAllocRefDepth records that an allocation now carries a fact created in
-// the current invocation. Existing field facts retain their own depth, but
-// aliases must no longer impose an older return-path barrier on the new write.
-func resetAllocRefDepth(st *state, ids map[allocID]bool) {
-	for id := range ids {
-		rewriteRefs(st, id, func(refs allocSet) (allocSet, bool) {
-			constrained := false
-			for ref := range refs {
-				constrained = constrained || ref.id == id && ref != allocRef{id: id}
-			}
-			if !constrained {
-				return refs, false
-			}
-			out := make(allocSet, len(refs))
-			for ref := range refs {
-				if ref.id == id {
-					ref = allocRef{id: id}
-				}
-				out[ref] = true
-			}
-			return st.vars.intern(out), true
-		})
-	}
-}
-
-func hasAllocID(s allocSet, id allocID) bool {
-	for ref := range s {
-		if ref.id == id {
-			return true
-		}
-	}
-	return false
-}
-
-func allocsConstrained(s allocSet) bool {
-	for ref := range s {
-		if ref.minDepth != 0 || ref.advance != 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // writeField taints one field on the receiver's allocations. A clean write is a
@@ -284,7 +168,7 @@ func allocsConstrained(s allocSet) bool {
 // carries. Statically known array indexes are distinct fields; unresolved array
 // elements and wildcard writes stay weak because they can represent many keys.
 func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
-	ids := uniqueAllocIDs(recv.allocs)
+	ids := recv.allocs
 	if len(ids) == 0 && len(rhs.scalar) != 0 {
 		a.keyLost = true
 	}
@@ -322,7 +206,6 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 			}
 		}
 	}
-	a.renewRefs(st, recv.allocs, ids, rhs)
 	a.fact()
 }
 
@@ -342,7 +225,7 @@ func (a *analysis) beforeFieldWrite(st *state, ids map[allocID]bool, key fieldKe
 // current instance. A delete through a summary or ambiguous receiver is a weak
 // update, so it cannot prove that every represented runtime field disappeared.
 func (a *analysis) deleteField(st *state, recv value, key fieldKey) {
-	ids := uniqueAllocIDs(recv.allocs)
+	ids := recv.allocs
 	if len(ids) != 1 || !soleCurrent(recv.allocs) {
 		return
 	}
@@ -369,19 +252,11 @@ func (a *analysis) deleteField(st *state, recv value, key fieldKey) {
 
 func soleCurrent(s allocSet) bool {
 	for ref := range s {
-		if ref.id.summary {
+		if ref.summary {
 			return false
 		}
 	}
 	return len(s) != 0
-}
-
-func uniqueAllocIDs(s allocSet) map[allocID]bool {
-	ids := make(map[allocID]bool, len(s))
-	for ref := range s {
-		ids[ref.id] = true
-	}
-	return ids
 }
 
 // readField reads one field across every allocation the receiver may reference.
@@ -392,7 +267,7 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 	definiteAlloc := recv.allocOnly && len(recv.allocs) != 0
 	definiteField := definiteAlloc
 	for ref := range recv.allocs {
-		o := st.object(ref.id)
+		o := st.object(ref)
 		if o == nil {
 			definiteAlloc = false
 			definiteField = false
@@ -404,11 +279,10 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 		fv, definite := getField(o, key)
 		if o.kind == kindText {
 			// Part of the content, or a view of the object such as searchParams.
-			fv, definite = value{scalar: o.elem.scalar, allocs: allocSet{{id: ref.id}: true}}, false
+			fv, definite = value{scalar: o.elem.scalar, allocs: allocSet{ref: true}}, false
 		}
-		fv = applyRefDepth(fv, ref)
 		if !definite && key.kind == fieldNamed && len(o.fields[protoField].allocs) != 0 {
-			parents.add(applyRefDepth(o.fields[protoField], ref))
+			parents.add(o.fields[protoField])
 		}
 		out, have = mergePresentValue(out, have, fv), true
 		if !definite || !fv.allocOnly {
@@ -435,13 +309,8 @@ func fieldDefinitelyPresent(st *state, recv value, key fieldKey) bool {
 	if !recv.allocOnly || len(recv.allocs) == 0 {
 		return false
 	}
-	seen := map[allocID]bool{}
 	for ref := range recv.allocs {
-		if seen[ref.id] {
-			continue
-		}
-		seen[ref.id] = true
-		o := st.object(ref.id)
+		o := st.object(ref)
 		if o == nil {
 			return false
 		}
@@ -449,7 +318,7 @@ func fieldDefinitelyPresent(st *state, recv value, key fieldKey) bool {
 			return false
 		}
 	}
-	return len(seen) != 0
+	return true
 }
 
 // serializeStringify returns the scalar taint JSON.stringify(v) would carry.
@@ -476,34 +345,33 @@ type stringifySlot struct {
 	collection bool
 }
 
-func stringifyValues(o *object, ref allocRef) []stringifySlot {
+func stringifyValues(o *object) []stringifySlot {
 	values := make([]stringifySlot, 0, len(o.fields)+3)
 	for name, fv := range o.fields {
 		if name != protoField && (!o.array || isArrayIndexName(name)) {
-			values = append(values, stringifySlot{value: applyRefDepth(fv, ref), optional: !o.must[name]})
+			values = append(values, stringifySlot{value: fv, optional: !o.must[name]})
 		}
 	}
 	if o.elemMay {
 		values = append(values, stringifySlot{
-			value: applyRefDepth(o.elem, ref), optional: !o.elemMust, collection: true,
+			value: o.elem, optional: !o.elemMust, collection: true,
 		})
 	}
 	if o.wildMay {
-		values = append(values, stringifySlot{value: applyRefDepth(o.wild, ref), optional: true})
+		values = append(values, stringifySlot{value: o.wild, optional: true})
 	}
 	if o.wildMust && !o.array {
-		values = append(values, stringifySlot{value: applyRefDepth(o.wildReq, ref)})
+		values = append(values, stringifySlot{value: o.wildReq})
 	}
 	return values
 }
 
-func arrayNeighbors(o *object, ref allocRef, addScalar func(taintSet)) []allocRef {
+func arrayNeighbors(o *object, addScalar func(taintSet)) []allocID {
 	if !o.array {
 		return nil
 	}
-	var nbrs []allocRef
+	var nbrs []allocID
 	collect := func(v value) {
-		v = applyRefDepth(v, ref)
 		addScalar(v.scalar)
 		for aid := range v.allocs {
 			nbrs = append(nbrs, aid)
@@ -523,13 +391,13 @@ func arrayNeighbors(o *object, ref allocRef, addScalar func(taintSet)) []allocRe
 	return nbrs
 }
 
-func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
+func (a *analysis) walkStringify(st *state, root allocID) (taintSet, bool) {
 	// Preserve each field's allocation set as one group: its members are runtime
 	// alternatives, while separate fields and collected array elements must all
 	// serialize. Starting with leaf allocations and satisfying dependent groups
 	// computes the acyclic choices without mistaking a diamond for a cycle.
-	nodes := map[allocRef][]stringifySlot{}
-	stack := []allocRef{root}
+	nodes := map[allocID][]stringifySlot{}
+	stack := []allocID{root}
 	for len(stack) > 0 {
 		if !a.alive() {
 			return nil, false
@@ -540,9 +408,9 @@ func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
 			continue
 		}
 		var values []stringifySlot
-		if o := st.object(ref.id); o != nil {
+		if o := st.object(ref); o != nil {
 			*st.work += o.size()
-			values = stringifyValues(o, ref)
+			values = stringifyValues(o)
 		}
 		nodes[ref] = values
 		for _, slot := range values {
@@ -555,12 +423,12 @@ func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
 	}
 
 	type dependencyGroup struct {
-		owner     allocRef
+		owner     allocID
 		satisfied bool
 	}
 	var groups []dependencyGroup
-	pending := make(map[allocRef]int, len(nodes))
-	reverse := map[allocRef][]int{}
+	pending := make(map[allocID]int, len(nodes))
+	reverse := map[allocID][]int{}
 	for ref, values := range nodes {
 		for _, slot := range values {
 			fv := slot.value
@@ -588,8 +456,8 @@ func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
 		}
 	}
 
-	serializable := make(map[allocRef]bool, len(nodes))
-	queue := make([]allocRef, 0, len(nodes))
+	serializable := make(map[allocID]bool, len(nodes))
+	queue := make([]allocID, 0, len(nodes))
 	for ref := range nodes {
 		if pending[ref] == 0 {
 			queue = append(queue, ref)
@@ -622,7 +490,7 @@ func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
 	}
 
 	var out taintSet
-	done := map[allocRef]bool{}
+	done := map[allocID]bool{}
 	stack = append(stack, root)
 	for len(stack) > 0 {
 		if !a.alive() {
@@ -653,8 +521,8 @@ func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
 // iterative for the same stack-safety reason as serializeStringify.
 func (a *analysis) serializeArray(st *state, v value) taintSet {
 	var out taintSet
-	done := map[allocRef]bool{}
-	stack := make([]allocRef, 0, len(v.allocs))
+	done := map[allocID]bool{}
+	stack := make([]allocID, 0, len(v.allocs))
 	for ref := range v.allocs {
 		stack = append(stack, ref)
 	}
@@ -668,20 +536,20 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 			continue
 		}
 		done[ref] = true
-		o := st.object(ref.id)
+		o := st.object(ref)
 		if o != nil && o.kind == kindText {
-			out.include(applyTaintDepth(o.elem.scalar, ref.minDepth, ref.advance))
+			out.include(o.elem.scalar)
 			continue
 		}
 		if o != nil && o.kind == kindError {
-			out.include(applyTaintDepth(o.fields["message"].scalar, ref.minDepth, ref.advance))
+			out.include(o.fields["message"].scalar)
 			continue
 		}
 		if o == nil || !o.array {
 			continue
 		}
 		*st.work += o.size()
-		for _, aid := range arrayNeighbors(o, ref, out.include) {
+		for _, aid := range arrayNeighbors(o, out.include) {
 			if !done[aid] {
 				stack = append(stack, aid)
 			}

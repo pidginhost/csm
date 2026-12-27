@@ -19,16 +19,8 @@ const maxASTNodes = 800_000
 // passed through to reach a program point.
 type taintChain = []string
 
-// taintFact identifies one source at one permitted user-call depth. Depth is
-// part of the fact so a returned value cannot enter a second user-defined
-// callee after control returns to a root.
-type taintFact struct {
-	source    int
-	callDepth uint8
-}
-
-// taintSet maps a source/depth fact to its shortest via chain.
-type taintSet map[taintFact]taintChain
+// taintSet maps a source to its shortest via chain.
+type taintSet map[int]taintChain
 
 // flowKey is the identity of one source-to-sink flow: which source occurrence,
 // sink occurrence, sink kind, and argument. Multiple propagation routes to the
@@ -67,9 +59,8 @@ type analysis struct {
 	results     map[flowKey]Result
 	loopDepth   int
 	// parked counts the unfinished object literals in the state.
-	parked    int
-	callDepth int
-	nesting   int
+	parked  int
+	nesting int
 	// root is the callback being analyzed, or -1 at the top level, and run counts
 	// all runs.
 	root, run   int
@@ -117,8 +108,6 @@ type analysis struct {
 	eventVar *js.Var
 	// funcHome is a variable that keeps the properties of functions in the state.
 	funcHome *js.Var
-	// deepLeak is set once a key was sent that crossed too many calls.
-	deepLeak bool
 	err      error
 }
 
@@ -145,11 +134,11 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	if ctx.Err() != nil {
 		return nil, 0, false, ctx.Err()
 	}
-	if err == errDeepCalls || err == nil && namedTotal == 0 {
-		return nil, 0, false, errUnclear
-	}
 	if err == nil {
 		// Without a complete check the leak stands.
+		if namedTotal == 0 {
+			return nil, 0, false, errUnclear
+		}
 		results, total, truncated = named, namedTotal, namedTruncated
 	}
 	return results, total, truncated, nil
@@ -177,9 +166,6 @@ func analyzeFlows(ctx context.Context, ast *js.AST, budget *resourceBudget, time
 	}
 	if total == 0 && a.ranUnreadable {
 		return nil, 0, false, errUnreadableCode
-	}
-	if total == 0 && a.deepLeak {
-		return nil, 0, false, errDeepCalls
 	}
 	return results, total, truncated, nil
 }
@@ -397,16 +383,12 @@ func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) 
 	if a.byKey != 0 {
 		return
 	}
-	for fact, chain := range ts {
+	for source, chain := range ts {
 		if !a.alive() {
 			return
 		}
-		if fact.callDepth == tooDeep {
-			a.deepLeak = true
-			continue
-		}
-		key := flowKey{source: fact.source, sink: sink, arg: arg, kind: sinkText}
-		cand := Result{Source: a.display[fact.source], Via: append([]string(nil), chain...), Sink: sinkText}
+		key := flowKey{source: source, sink: sink, arg: arg, kind: sinkText}
+		cand := Result{Source: a.display[source], Via: append([]string(nil), chain...), Sink: sinkText}
 		if ex, ok := a.results[key]; ok {
 			if shorterChain(cand.Via, ex.Via) {
 				a.results[key] = cand
@@ -505,8 +487,8 @@ func mergeTaint(a, b taintSet) taintSet {
 		return a
 	}
 	out := make(taintSet, len(a)+len(b))
-	for fact, ch := range a {
-		out[fact] = ch
+	for source, ch := range a {
+		out[source] = ch
 	}
 	out.include(b)
 	return out
@@ -520,9 +502,9 @@ func (out *taintSet) include(src taintSet) {
 	if *out == nil {
 		*out = make(taintSet, len(src))
 	}
-	for fact, ch := range src {
-		if ex, ok := (*out)[fact]; !ok || shorterChain(ch, ex) {
-			(*out)[fact] = ch
+	for source, ch := range src {
+		if ex, ok := (*out)[source]; !ok || shorterChain(ch, ex) {
+			(*out)[source] = ch
 		}
 	}
 }
@@ -534,15 +516,15 @@ func appendVia(ts taintSet, name string) taintSet {
 		return nil
 	}
 	out := make(taintSet, len(ts))
-	for fact, ch := range ts {
+	for source, ch := range ts {
 		if len(ch) > 0 && ch[len(ch)-1] == name {
-			out[fact] = ch
+			out[source] = ch
 			continue
 		}
 		nc := make(taintChain, len(ch)+1)
 		copy(nc, ch)
 		nc[len(ch)] = name
-		out[fact] = nc
+		out[source] = nc
 	}
 	return out
 }
@@ -554,8 +536,8 @@ func taintEqual(a, b taintSet) bool {
 	if sameMap(a, b) {
 		return true
 	}
-	for fact, ca := range a {
-		cb, ok := b[fact]
+	for source, ca := range a {
+		cb, ok := b[source]
 		if !ok || !chainEqual(ca, cb) {
 			return false
 		}

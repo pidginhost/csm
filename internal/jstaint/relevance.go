@@ -163,12 +163,12 @@ func (a *analysis) passesNew(step callStep, inv invocation, st *state) bool {
 	for _, v := range append([]value{inv.this}, inv.args...) {
 		noteFuncs(v.fns)
 		for ref := range v.allocs {
-			o := st.object(ref.id)
+			o := st.object(ref)
 			if o == nil {
 				continue
 			}
 			if o.sends() {
-				note(passing{step: step, id: ref.id})
+				note(passing{step: step, id: ref})
 			}
 			noteFuncs(o.union(&a.budget.work).fns)
 		}
@@ -190,7 +190,7 @@ func (a *analysis) keysOrSends(v value, st *state) bool {
 	}
 	a.budget.work += len(v.allocs)
 	for ref := range v.allocs {
-		if held := st.object(ref.id); held != nil && held.sends() {
+		if held := st.object(ref); held != nil && held.sends() {
 			return true
 		}
 	}

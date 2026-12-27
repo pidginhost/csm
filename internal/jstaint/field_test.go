@@ -524,10 +524,10 @@ func TestPromoteCurrentMovesEveryReferenceToSummary(t *testing.T) {
 	other := allocID{site: 9, summary: false}
 
 	st := newState()
-	st.installObject(from, &object{fields: map[string]value{"k": {scalar: taintSet{{source: 0}: nil}}}})
-	st.installObject(other, &object{fields: map[string]value{"ref": {allocs: allocSet{{id: from}: true}}}})
-	st.setEnv(va, value{allocs: allocSet{{id: from}: true}})
-	st.setEnv(vb, value{allocs: allocSet{{id: from}: true}})
+	st.installObject(from, &object{fields: map[string]value{"k": {scalar: taintSet{0: nil}}}})
+	st.installObject(other, &object{fields: map[string]value{"ref": {allocs: allocSet{from: true}}}})
+	st.setEnv(va, value{allocs: allocSet{from: true}})
+	st.setEnv(vb, value{allocs: allocSet{from: true}})
 
 	a := &analysis{}
 	a.promoteCurrent(st, site)
@@ -541,11 +541,11 @@ func TestPromoteCurrentMovesEveryReferenceToSummary(t *testing.T) {
 		t.Fatalf("summary instance missing promoted field taint: %+v", summary)
 	}
 	for name, v := range map[string]value{"va": st.getEnv(va), "vb": st.getEnv(vb)} {
-		if hasAllocID(v.allocs, from) || !hasAllocID(v.allocs, to) {
+		if v.allocs[from] || !v.allocs[to] {
 			t.Fatalf("%s still references the current instance: %+v", name, v.allocs)
 		}
 	}
-	if ref := st.object(other).fields["ref"]; hasAllocID(ref.allocs, from) || !hasAllocID(ref.allocs, to) {
+	if ref := st.object(other).fields["ref"]; ref.allocs[from] || !ref.allocs[to] {
 		t.Fatalf("heap field reference not rewritten: %+v", ref.allocs)
 	}
 }

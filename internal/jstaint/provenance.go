@@ -230,7 +230,7 @@ func (a *analysis) xhrOrWSMethod(c *callTarget, args []value, st *state) bool {
 	if len(ids) == 0 {
 		return false
 	}
-	strong := recv.allocOnly && len(uniqueAllocIDs(recv.allocs)) == 1 && soleCurrent(recv.allocs)
+	strong := recv.allocOnly && len(recv.allocs) == 1 && soleCurrent(recv.allocs)
 	text := make([]value, len(args))
 	for i := range args {
 		text[i] = a.asText(st, args[i])
@@ -240,7 +240,7 @@ func (a *analysis) xhrOrWSMethod(c *callTarget, args []value, st *state) bool {
 		o := st.mutObject(id)
 		switch o.kind {
 		case kindXHR:
-			handled = a.applyXHRMethod(st, o, prop, call, text, recv, id, strong && !id.summary) || handled
+			handled = a.applyXHRMethod(o, prop, call, text, strong && !id.summary) || handled
 		case kindWebSocket:
 			handled = a.applyWSMethod(o, prop, call, text, strong && !id.summary) || handled
 		}
@@ -253,26 +253,23 @@ func (a *analysis) xhrOrWSMethod(c *callTarget, args []value, st *state) bool {
 func xhrWSTargets(st *state, recv value) map[allocID]bool {
 	var ids map[allocID]bool
 	for ref := range recv.allocs {
-		o := st.object(ref.id)
+		o := st.object(ref)
 		if o == nil || (o.kind != kindXHR && o.kind != kindWebSocket) {
 			continue
 		}
 		if ids == nil {
 			ids = map[allocID]bool{}
 		}
-		ids[ref.id] = true
+		ids[ref] = true
 	}
 	return ids
 }
 
 func (a *analysis) applyXHRMethod(
-	st *state,
 	o *object,
 	prop string,
 	call *js.CallExpr,
 	args []value,
-	recv value,
-	id allocID,
 	strong bool,
 ) bool {
 	switch prop {
@@ -296,19 +293,17 @@ func (a *analysis) applyXHRMethod(
 			o.xhrURL = mergeTaint(o.xhrURL, argScalar(args, 1))
 			o.xhrScheme = mergeScheme(o.xhrScheme, args[1].scheme)
 		}
-		a.resetReceiverDepth(st, id, argScalar(args, 1))
 		return true
 	case "setRequestHeader":
 		if o.xhrOpened {
 			o.xhrHeader = mergeTaint(o.xhrHeader, argScalar(args, 1))
-			a.resetReceiverDepth(st, id, argScalar(args, 1))
 		}
 		return true
 	case "send":
 		if o.xhrOpened && !o.xhrScheme.isNonNetwork() {
 			a.record(argScalar(args, 0), call, 0, sinkXHRBody)
-			a.record(receiverTaint(recv, id, o.xhrURL), call, 1, sinkXHRURL)
-			a.record(receiverTaint(recv, id, o.xhrHeader), call, 2, sinkXHRHeader)
+			a.record(o.xhrURL, call, 1, sinkXHRURL)
+			a.record(o.xhrHeader, call, 2, sinkXHRHeader)
 		}
 		return true
 	case "abort":
@@ -321,24 +316,6 @@ func (a *analysis) applyXHRMethod(
 		return true
 	}
 	return false
-}
-
-func (a *analysis) resetReceiverDepth(st *state, id allocID, ts taintSet) {
-	if taintCarriesDepth(ts, a.callDepth) {
-		resetAllocRefDepth(st, map[allocID]bool{id: true})
-	}
-}
-
-// receiverTaint applies every call-depth constraint carried by receiver aliases
-// to state stored on one allocation.
-func receiverTaint(recv value, id allocID, ts taintSet) taintSet {
-	var out taintSet
-	for ref := range recv.allocs {
-		if ref.id == id {
-			out = mergeTaint(out, applyTaintDepth(ts, ref.minDepth, ref.advance))
-		}
-	}
-	return out
 }
 
 func (a *analysis) applyWSMethod(o *object, prop string, call *js.CallExpr, args []value, strong bool) bool {
@@ -387,7 +364,7 @@ func (a *analysis) resourceSrcSink(recv value, key fieldKey, rhs value, node js.
 		return
 	}
 	for ref := range recv.allocs {
-		if o := st.object(ref.id); o != nil && o.kind == kindResource {
+		if o := st.object(ref); o != nil && o.kind == kindResource {
 			a.recordURL(st, rhs, node, 0, sinkResourceSrc)
 			return
 		}

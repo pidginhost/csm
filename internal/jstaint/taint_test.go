@@ -32,15 +32,6 @@ func mustNotDetect(t *testing.T, src string) {
 	}
 }
 
-// mustBeUnclear requires that the file counts as not completed: no leak is
-// reported, but it is not called clean either.
-func mustBeUnclear(t *testing.T, src string) {
-	t.Helper()
-	if got := Analyze(t.Context(), []byte(src)); got.Status != StatusUnclear || len(got.Results) != 0 {
-		t.Fatalf("got %v (%s) with %+v, want an unclear file without flows", got.Status, got.Reason, got.Results)
-	}
-}
-
 func TestScalar_DirectSourceToFetch(t *testing.T) {
 	r := firstResult(t, `document.onkeydown=function(e){fetch("/c?k="+e.key);};`)
 	if r.Source != "e.key" {
@@ -506,7 +497,7 @@ func TestScalar_ResultInsertionHonorsFactLimit(t *testing.T) {
 		display: map[int]string{0: "e.key"},
 		results: map[flowKey]Result{},
 	}
-	a.record(taintSet{{source: 0}: nil}, nil, 0, sinkFetchURL)
+	a.record(taintSet{0: nil}, nil, 0, sinkFetchURL)
 	if a.err != errFactLimit {
 		t.Fatalf("error = %v, want %v", a.err, errFactLimit)
 	}

@@ -216,9 +216,8 @@ func (a *analysis) readMember(st *state, node js.INode, base value, key fieldKey
 		return v
 	}
 	if base.host&hostKeyEvent != 0 && isKeyboardProp([]byte(key.name)) {
-		// Helpers often get the event and read the key themselves, so the key
-		// starts here however many calls the event went through.
-		v = mergeValue(v, a.srcValue(a.lateSource(node, key.name), 0))
+		// Helpers often get the event and read the key themselves.
+		v = mergeValue(v, a.srcValue(a.lateSource(node, key.name)))
 	}
 	if base.host&hostWindow != 0 {
 		v = mergeValue(v, a.varValue(a.globalVar(key.name), st))

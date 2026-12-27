@@ -24,8 +24,8 @@ const searchedSlots = 16
 // holding others, so the slots in use are always the first ones.
 func (s *state) hold(v value) heldValue {
 	for ref := range v.allocs {
-		if ref == (allocRef{id: allocID{site: ref.id.site, summary: true}}) {
-			// It keeps this name. See resetAllocRefDepth for the depth.
+		if ref.summary {
+			// It keeps this name.
 			continue
 		}
 		x := s.vars
@@ -38,7 +38,7 @@ func (s *state) hold(v value) heldValue {
 		}
 		x.holding++
 		for ref := range v.allocs {
-			x.heldSites[ref.id.site]++
+			x.heldSites[ref.site]++
 		}
 		*s.work += 1 + len(v.allocs)
 		s.env = s.env.set(slot, &v)
@@ -66,7 +66,7 @@ func (s *state) release(h heldValue) value {
 		s.env = s.env.del(h.slot)
 		s.vars.holding--
 		for ref := range h.allocs {
-			s.vars.heldSites[ref.id.site]--
+			s.vars.heldSites[ref.site]--
 		}
 	}
 	return v

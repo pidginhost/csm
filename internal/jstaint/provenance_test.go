@@ -33,11 +33,11 @@ func TestXHR_HelperReturnedReceiverCanStronglyReopen(t *testing.T) {
 	mustNotDetect(t, src)
 }
 
-func TestXHR_ReturnedStateCannotCrossSecondHelper(t *testing.T) {
+func TestXHR_ReturnedStateCrossesSecondHelper(t *testing.T) {
 	src := `function request(k){var x=new XMLHttpRequest();x.open("POST","/c?k="+k);return x;}` +
 		`function send(x){x.send("d");}` +
 		`document.onkeydown=function(e){send(request(e.key));};`
-	mustBeUnclear(t, src)
+	firstResult(t, src)
 }
 
 func TestXHR_ReturnedStateCanReachCallerSink(t *testing.T) {
@@ -429,13 +429,13 @@ func TestScheme_RewriteAllocationPreservesScheme(t *testing.T) {
 	st := newState()
 	st.installObject(from, &object{})
 	st.installObject(holder, &object{fields: map[string]value{
-		"url": {allocs: allocSet{{id: from}: true}, allocOnly: true, scheme: wantScheme},
+		"url": {allocs: allocSet{from: true}, allocOnly: true, scheme: wantScheme},
 	}})
 
 	rewriteAlloc(st, from, to)
 
 	got := st.object(holder).fields["url"]
-	if got.scheme != wantScheme || !hasAllocID(got.allocs, to) || hasAllocID(got.allocs, from) {
+	if got.scheme != wantScheme || !got.allocs[to] || got.allocs[from] {
 		t.Fatalf("rewritten value = %+v, want preserved scheme and summary allocation", got)
 	}
 }

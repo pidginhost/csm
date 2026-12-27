@@ -59,7 +59,7 @@ func (s allocSet) with(id allocID) allocSet {
 	if s == nil {
 		s = allocSet{}
 	}
-	s[allocRef{id: id}] = true
+	s[id] = true
 	return s
 }
 
@@ -77,7 +77,7 @@ func (a *analysis) keepObject(st *state, id allocID) {
 	}
 	st.installObject(id, &object{})
 	kept := st.getEnv(a.funcHome)
-	kept.allocs = mergeAllocs(kept.allocs, allocSet{{id: id}: true})
+	kept.allocs = mergeAllocs(kept.allocs, allocSet{id: true})
 	st.setEnv(a.funcHome, kept)
 }
 
@@ -103,14 +103,14 @@ const protoField = "__proto__"
 func (a *analysis) inherited(st *state, v value, key fieldKey) (value, bool) {
 	var out value
 	have := false
-	seen := map[allocRef]bool{}
+	seen := map[allocID]bool{}
 	stack := []value{v}
 	for len(stack) != 0 {
 		next := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		a.budget.work += len(next.allocs)
 		for ref := range next.allocs {
-			o := st.object(ref.id)
+			o := st.object(ref)
 			if o == nil || seen[ref] {
 				continue
 			}
@@ -121,10 +121,10 @@ func (a *analysis) inherited(st *state, v value, key fieldKey) (value, bool) {
 			}
 			field, own := getField(o, key)
 			if own || storable(field) {
-				out, have = mergePresentValue(out, have, applyRefDepth(field, ref)), true
+				out, have = mergePresentValue(out, have, field), true
 			}
 			if !own {
-				stack = append(stack, applyRefDepth(o.fields[protoField], ref))
+				stack = append(stack, o.fields[protoField])
 			}
 		}
 	}

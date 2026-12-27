@@ -26,20 +26,20 @@ func (a *analysis) newPromise(st *state, node js.INode, v, rejected value) value
 func (a *analysis) settle(st *state, v value) value {
 	promises := false
 	for ref := range v.allocs {
-		o := st.object(ref.id)
+		o := st.object(ref)
 		promises = promises || o != nil && o.kind == kindPromise
 	}
 	if !promises {
 		return v
 	}
 	out := value{scalar: v.scalar, fns: v.fns, host: v.host}
-	seen := map[allocRef]bool{}
+	seen := map[allocID]bool{}
 	stack := []value{v}
 	for len(stack) != 0 {
 		next := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		for ref := range next.allocs {
-			o := st.object(ref.id)
+			o := st.object(ref)
 			if o == nil || o.kind != kindPromise {
 				out.allocs = mergeAllocs(out.allocs, allocSet{ref: true})
 				continue
@@ -49,7 +49,7 @@ func (a *analysis) settle(st *state, v value) value {
 			}
 			seen[ref] = true
 			*st.work += o.size()
-			elem := applyRefDepth(o.elem, ref)
+			elem := o.elem
 			out = mergeValue(out, value{scalar: elem.scalar, fns: elem.fns, host: elem.host})
 			stack = append(stack, elem)
 		}
@@ -60,20 +60,20 @@ func (a *analysis) settle(st *state, v value) value {
 // rejection returns what await throws for v, when v is a promise.
 func (a *analysis) rejection(st *state, v value) value {
 	var out value
-	seen := map[allocRef]bool{}
+	seen := map[allocID]bool{}
 	stack := []value{v}
 	for len(stack) != 0 {
 		next := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		for ref := range next.allocs {
-			o := st.object(ref.id)
+			o := st.object(ref)
 			if seen[ref] || o == nil || o.kind != kindPromise {
 				continue
 			}
 			seen[ref] = true
 			*st.work += o.size()
-			out = mergeValue(out, applyRefDepth(o.fields[rejectField], ref))
-			stack = append(stack, applyRefDepth(o.elem, ref))
+			out = mergeValue(out, o.fields[rejectField])
+			stack = append(stack, o.elem)
 		}
 	}
 	return out
@@ -154,7 +154,7 @@ func (a *analysis) runExecutor(x *js.NewExpr, args []value, site int, st *state)
 
 // settlePromises gives the promises that fn settles or rejects their value.
 func (a *analysis) settlePromises(fn, v value, st *state) {
-	for id := range uniqueAllocIDs(fn.allocs) {
+	for id := range fn.allocs {
 		if o := st.object(id); o != nil && o.kind == kindPromise {
 			st.note(objectHolder(id), v)
 			o = st.mutObject(id)

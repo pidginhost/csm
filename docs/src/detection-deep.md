@@ -193,7 +193,7 @@ A script can pick a function or a queue entry by a name, such as the event type,
 
 In large scripts the analyzer limits repeated work on code that no key has reached. The limit is lifted when a key is stored or goes somewhere unknown, and raised when a key handler is unknown. When the whole analysis needs too much work, the file counts as not completed. Calls nested more than three deep are analyzed without their arguments.
 
-The analyzer follows a key through one helper function. When a key is sent only after it passed through more of them, the file counts as not completed.
+A key is followed through any number of helper functions that a handler calls one after another.
 
 A string that `setTimeout` or `setInterval` runs is read as code, including values joined with it. A string joined outside of quotes, or one that contains quotes itself, can change what the code does and counts as text that cannot be read. When a timer runs text that the analyzer cannot read, such as text decoded, converted or cut up while the page runs, and it finds no leak, the file counts as not completed.
 
@@ -222,7 +222,7 @@ Classification uses content, not file extensions.
 
 PHP analysis and content rules do not provide equivalent JavaScript data-flow coverage for embedded JavaScript.
 
-A file the analyzer could not complete (oversize, parse failure, too much code to follow, a timer that runs unreadable text, a leak that depends on a name, a key sent through several helper functions) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
+A file the analyzer could not complete (oversize, parse failure, too much code to follow, a timer that runs unreadable text, a leak that depends on a name) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
 
 ### Exposed files
 

@@ -122,7 +122,7 @@ func (a *analysis) arrayPush(st *state, recv value, args []value) {
 }
 
 func (a *analysis) writeArrayElements(st *state, recv value, v value, definite bool) {
-	ids := uniqueAllocIDs(recv.allocs)
+	ids := recv.allocs
 	strong := len(ids) == 1 && soleCurrent(recv.allocs)
 	for id := range ids {
 		if o := st.object(id); o == nil || !o.array {
@@ -131,7 +131,6 @@ func (a *analysis) writeArrayElements(st *state, recv value, v value, definite b
 		st.note(objectHolder(id), v)
 		st.mutObject(id).weakElem(v, definite && strong && !id.summary)
 	}
-	a.renewRefs(st, recv.allocs, ids, v)
 	a.fact()
 }
 

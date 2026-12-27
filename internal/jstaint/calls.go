@@ -8,7 +8,7 @@ import (
 )
 
 // maxCallNesting bounds how deep calls are followed from where a callback or the
-// top level starts. Facts still cross only one call edge.
+// top level starts.
 const maxCallNesting = 3
 
 // callTarget is what one call expression calls.
@@ -243,7 +243,7 @@ func (a *analysis) unwrapCall(c *callTarget) {
 func (a *analysis) argumentList(st *state, list value) []value {
 	if len(list.allocs) == 1 && list.allocOnly {
 		for ref := range list.allocs {
-			o := st.object(ref.id)
+			o := st.object(ref)
 			if o == nil || !o.array || o.elemMay || o.wildMay {
 				break
 			}
@@ -456,7 +456,7 @@ func (a *analysis) startLater(fns funcSet, provided int, st *state) value {
 		a.reach.addCalled(fn, provided)
 		ret = mergeValue(ret, st.getEnv(fn.result))
 	}
-	return returnValueAtDepthOne(ret)
+	return ret
 }
 
 // lacksMethod reports whether v is an object of this file without the method.
@@ -465,7 +465,7 @@ func lacksMethod(st *state, v value, name string) bool {
 		return false
 	}
 	for ref := range v.allocs {
-		o := st.object(ref.id)
+		o := st.object(ref)
 		if o == nil || o.wildMay || o.array || o.kind != kindGeneric {
 			return false
 		}
@@ -565,7 +565,7 @@ func (a *analysis) carriesKey(st *state, v value) bool {
 		return true
 	}
 	for ref := range v.allocs {
-		if o := st.object(ref.id); o != nil {
+		if o := st.object(ref); o != nil {
 			a.budget.work++
 			if o.union(&a.budget.work).hot() || o.hot() {
 				return true
@@ -680,16 +680,8 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 	caller := st.clone()
 	sub := st.clone()
 	suspensionStart := len(a.suspensions)
-	args := inv.args
-
-	previousDepth := a.callDepth
 	if !inv.literal {
-		a.callDepth = 1
 		a.nesting++
-		args = make([]value, len(inv.args))
-		for i := range args {
-			args[i] = advanceCallValue(inv.args[i])
-		}
 	}
 	a.inProgress[fn] = true
 	previousStop := a.stopAtAwait
@@ -703,7 +695,7 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 		a.broken = append(a.broken, nil)
 	}
 	a.flowExits = append(a.flowExits, nil)
-	a.enterFunction(fn, inv, args, sub)
+	a.enterFunction(fn, inv, sub)
 
 	sub = a.analyzeBlock(fn.body, sub)
 
@@ -749,16 +741,12 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 		// can run later. A second pass stops each path at its first await and keeps
 		// no-await alternatives, which is the state visible when the promise returns.
 		a.suspensions = append(a.suspensions, effects)
-		effects = a.analyzeAsyncPrefix(fn, inv, args, caller)
+		effects = a.analyzeAsyncPrefix(fn, inv, caller)
 	}
 	a.broken = previousBroken
 	a.inProgress[fn] = false
 	if !inv.literal {
 		a.nesting--
-	}
-	a.callDepth = previousDepth
-	if !inv.literal {
-		thrown = returnValueAtDepthOne(thrown)
 	}
 	a.rejected = previousRejected
 	if fn.async {
@@ -774,11 +762,11 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 		return ret
 	}
 	st.replaceWith(mergeState(caller, effects))
-	return returnValueAtDepthOne(ret)
+	return ret
 }
 
 // enterFunction binds what a call gives a function.
-func (a *analysis) enterFunction(fn *funcInfo, inv invocation, args []value, st *state) {
+func (a *analysis) enterFunction(fn *funcInfo, inv invocation, st *state) {
 	a.clearFunctionLocals(fn, st)
 	if fn.this != nil {
 		switch {
@@ -793,17 +781,17 @@ func (a *analysis) enterFunction(fn *funcInfo, inv invocation, args []value, st 
 			st.setEnv(fn.this, value{host: hostWindow})
 		}
 	}
-	a.bindParams(fn.params, args, st)
+	a.bindParams(fn.params, inv.args, st)
 }
 
 // analyzeAsyncPrefix returns the state when an async function first gives up
 // control: at an await, or at its end on a path without one.
-func (a *analysis) analyzeAsyncPrefix(fn *funcInfo, inv invocation, args []value, caller *state) *state {
+func (a *analysis) analyzeAsyncPrefix(fn *funcInfo, inv invocation, caller *state) *state {
 	sub := caller.clone()
 	previousStop, previousAwaits := a.stopAtAwait, a.awaits
 	a.stopAtAwait, a.awaits = true, nil
 	a.flowExits = append(a.flowExits, nil)
-	a.enterFunction(fn, inv, args, sub)
+	a.enterFunction(fn, inv, sub)
 	sub = a.analyzeBlock(fn.body, sub)
 	exits := append(a.popFlowExits(sub), a.awaits...)
 	a.stopAtAwait, a.awaits = previousStop, previousAwaits

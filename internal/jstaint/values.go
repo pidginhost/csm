@@ -56,13 +56,10 @@ func (a *analysis) addText(st *state, v value, content taintSet) {
 	if len(content) == 0 {
 		return
 	}
-	for id := range uniqueAllocIDs(v.allocs) {
+	for id := range v.allocs {
 		if o := st.object(id); o != nil && o.kind == kindText {
 			st.mutObject(id).weakElem(value{scalar: content}, false)
 		}
-	}
-	if a.callDepth == 0 && allocsConstrained(v.allocs) && taintCarriesDepthZero(content) {
-		resetAllocRefDepth(st, uniqueAllocIDs(v.allocs))
 	}
 	a.fact()
 }
@@ -86,7 +83,7 @@ func (a *analysis) textMethod(c *callTarget, args []value, st *state) (value, bo
 
 func holdsText(st *state, v value) bool {
 	for ref := range v.allocs {
-		if o := st.object(ref.id); o != nil && o.kind == kindText {
+		if o := st.object(ref); o != nil && o.kind == kindText {
 			return true
 		}
 	}
@@ -127,7 +124,7 @@ func (a *analysis) listItems(st *state, vals ...value) value {
 	for _, v := range vals {
 		out.add(a.collectArrayElements(st, v))
 		for ref := range v.allocs {
-			if o := st.object(ref.id); o == nil || !o.array {
+			if o := st.object(ref); o == nil || !o.array {
 				out.add(value{allocs: allocSet{ref: true}})
 			}
 		}
@@ -163,7 +160,7 @@ func (a *analysis) stringMethod(st *state, prop string, recv value, args []value
 func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv value, args []value) value {
 	arrays := value{}
 	for ref := range recv.allocs {
-		if o := st.object(ref.id); o != nil && o.array {
+		if o := st.object(ref); o != nil && o.array {
 			arrays.allocs = mergeAllocs(arrays.allocs, allocSet{ref: true})
 		}
 	}
@@ -215,7 +212,7 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 // shuffleArrays forgets which index each element has. A later write to a known
 // index then does not clear the element that moved away from it.
 func (a *analysis) shuffleArrays(st *state, v value) {
-	for id := range uniqueAllocIDs(v.allocs) {
+	for id := range v.allocs {
 		o := st.mutObject(id)
 		a.budget.work += o.size()
 		for name, field := range o.fields {
@@ -288,7 +285,7 @@ func (a *analysis) storedMarks(st *state, v value) hostKind {
 		return 0
 	}
 	for ref := range v.allocs {
-		if o := st.object(ref.id); o != nil {
+		if o := st.object(ref); o != nil {
 			marks |= o.union(&a.budget.work).host & hostTexts
 		}
 	}

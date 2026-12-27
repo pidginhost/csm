@@ -14,7 +14,7 @@ func TestWideValuesShareNoMutableState(t *testing.T) {
 	fields := &object{array: true}
 	args := make([]value, n)
 	for i := range args {
-		args[i] = value{scalar: taintSet{{source: i}: {"key"}}, allocs: allocSet{{id: allocID{site: i}}: true}}
+		args[i] = value{scalar: taintSet{i: {"key"}}, allocs: allocSet{{site: i}: true}}
 		fields.setNamed(strconv.Itoa(i), args[i], true)
 	}
 	for name, collect := range map[string]func() value{
