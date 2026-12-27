@@ -317,7 +317,6 @@
     "internal/checks.splitTopLevel": "internal/checks.FuzzParseEximFilter",
     "internal/checks.splitValiasDests": "internal/checks.FuzzParseValiasEntries",
     "internal/checks.splitValiasLine": "internal/checks.FuzzParseValiasEntries",
-    "internal/checks.tokenizeExim": "internal/checks.FuzzParseEximFilter",
     "internal/checks.tokenizeSieve": "internal/checks.FuzzParseSieveFilter",
     "internal/checks.unescapeStoredSlashes": "internal/checks.FuzzDatabaseValues",
     "internal/checks.unquoteApacheOption": "internal/checks.FuzzHtaccessPieces",

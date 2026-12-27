@@ -55,6 +55,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 - Mail forwarder checks and the Web UI forwarder list now find forwards and pipes in more of the alias file layouts that Exim accepts.
+- Mail filter checks now find forwards and pipes that an Exim filter disguises, including forwards to an address only known at delivery.
 
 ### Changed
 

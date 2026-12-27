@@ -210,7 +210,9 @@ func TestConditionMatchesAll(t *testing.T) {
 		{`not first_delivery and error_message`, false},
 	}
 	for _, tt := range tests {
-		if got := conditionMatchesAll(tokenizeExim(tt.cond)); got != tt.all {
+		budget := newFilterBudget()
+		cond, _ := (&eximScanner{src: tt.cond}).readCondition(&budget)
+		if got := conditionMatchesAll(cond); got != tt.all {
 			t.Errorf("conditionMatchesAll(%q) = %v, want %v", tt.cond, got, tt.all)
 		}
 	}

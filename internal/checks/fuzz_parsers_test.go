@@ -1129,6 +1129,8 @@ func FuzzParseEximFilter(f *testing.F) {
 	f.Add("elif else endif endif")   // stack underflow attempts
 	f.Add("")                        // empty
 	f.Add("# comment only\n")        // comment, no tokens
+	f.Add("if a#b is not then then unseen deliver \"x\\\\N@\\\\Ny.example\\0\" endif")
+	f.Add("mail to if subject \"\\ \n x\" return message fail text if")
 	f.Fuzz(func(t *testing.T, content string) {
 		rules, err := parseEximFilter(content)
 		if err != nil && len(rules) != 0 {

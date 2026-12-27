@@ -1214,7 +1214,9 @@ If the real-time watcher loses events in a burst of changes, it checks every for
 - pipe to a command
 - blackhole all mail
 
-CSM scans both Exim and Sieve filters. In Exim conditions, quoted text stays literal even when it contains escaped quotes. If a filter exceeds the size or work limit, CSM reports the scan as incomplete.
+CSM scans both Exim and Sieve filters. In Exim conditions, quoted text stays literal even when it contains escaped quotes. CSM reads words, escapes and comments in Exim filters as Exim does. If a filter exceeds the size or work limit, CSM reports the scan as incomplete.
+
+A filter can build a forwarding address from a variable or an expansion. CSM treats a forward as external when its address is only known at delivery, and says so in the finding. Exim variables that hold the mailbox's own address do not count. Such a forward cannot be listed in `known_forwarders`: write the address into the filter instead.
 
 A forward that leaves the mailbox its own copy is what a webmail forward rule produces. Its severity depends on corroboration:
 
