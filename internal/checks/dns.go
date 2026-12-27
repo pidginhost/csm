@@ -197,7 +197,7 @@ func runsDNSServer(pid string) bool {
 	// name counts, including the kernel suffix after a package upgrade.
 	exe := getProcessExe(pid)
 	switch strings.TrimSuffix(filepath.Base(exe), " (deleted)") {
-	case "named", "named-sdb", "knotd", "kresd", "unbound", "pdns_server", "pdns_recursor", "systemd-resolved", "dnsmasq":
+	case "named", "named-sdb", "named-pkcs11", "knotd", "kresd", "unbound", "pdns_server", "pdns_recursor", "systemd-resolved", "dnsmasq":
 	default:
 		return false
 	}
