@@ -118,7 +118,7 @@ Each pass is logged as `CHALLENGE-PASS: <ip> passed (<method>)` and counted in `
 
 A remembered pass has two effects.
 
-First, a challenge that times out within 4 hours of the address's last pass expires without a block. A returning browser is waved through by its verification cookie for the same 4 hours.
+First, a challenge that times out within 4 hours of the address's last pass expires without a block. CSM uses the challenge deadline even if it checks for timeouts later. A pass during processing also prevents a block for the finding that triggered the challenge. A returning browser is waved through by its verification cookie for the same 4 hours.
 
 Second, it changes which log lines the WordPress login, XML-RPC and user enumeration checks count. These checks read each site's last log lines, which on a quiet site can be days old. Lines are counted as follows:
 

@@ -186,8 +186,7 @@ type smtpAuthTracker struct {
 	// sees the mail auth backend down. SMTP-AUTH (exim->dovecot) fails the same
 	// way during a cpdoveauthd outage, so suppress brute/subnet auto-block then.
 	backendDownFn func() bool
-	// outageAt is the last failure during an outage of the auth backend.
-	outageAt time.Time
+	outage        authOutage
 
 	// spray, when set, is the long-memory login spray detector shared with
 	// the IMAP/POP tracker. It holds per-mailbox login trust. Set once at
@@ -342,9 +341,11 @@ func (t *smtpAuthTracker) RecordHiddenFailure(peers string) []alert.Finding {
 	defer t.mu.Unlock()
 	t.recordCalls++
 	now := t.now()
+	if t.backendDegraded(now) {
+		return nil
+	}
 	t.hiddenTimes = append(pruneTimes(t.hiddenTimes, now.Add(-t.window)), now)
-	degraded := t.backendDownFn != nil && t.backendDownFn()
-	if t.perIPThreshold <= 0 || len(t.hiddenTimes) < t.perIPThreshold || degraded || now.Before(t.hiddenSuppressed) {
+	if t.perIPThreshold <= 0 || len(t.hiddenTimes) < t.perIPThreshold || now.Before(t.hiddenSuppressed) {
 		return nil
 	}
 	t.hiddenSuppressed = now.Add(t.suppression)
@@ -376,11 +377,10 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	// During a mail-auth-backend outage exim->dovecot SMTP AUTH fails for every
 	// user regardless of password, so the failure-rate signals would mass-block
 	// legitimate senders. Suppress them while the probe reports the backend down.
-	degraded := t.backendDownFn != nil && t.backendDownFn()
-	cutoff := failuresSince(now.Add(-t.window), t.outageAt)
-	if degraded {
-		t.outageAt, cutoff = now, now.Add(-t.window)
+	if t.backendDegraded(now) {
+		return nil
 	}
+	cutoff := now.Add(-t.window)
 
 	// --- Per-IP tracker ---
 	e, ok := t.ips[ip]
@@ -395,7 +395,7 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	}
 	e.times = append(e.times, now)
 	// Only a password that failed counts, and not during an outage.
-	if !degraded && credential && account != "" {
+	if credential && account != "" {
 		t.standing.NoteFailure(ip, account, now)
 	}
 	limit := standingFailureCap * t.perIPThreshold
@@ -426,7 +426,7 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 		return standingStart
 	}
 
-	if t.perIPThreshold > 0 && len(e.times) >= t.perIPThreshold && !degraded {
+	if t.perIPThreshold > 0 && len(e.times) >= t.perIPThreshold {
 		switch {
 		case standingConfined(t.standing, ip, e.fastAccounts, e.fastUnvouched, standingAsOf(), overCap):
 			// Every failure names a mailbox this address has login standing
@@ -459,69 +459,56 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	// saved password, which fails against a single mailbox no matter how long
 	// it runs.
 	if t.slowThreshold > 0 && t.slowWindow > 0 {
-		if degraded {
-			// Backend failures say nothing about credentials. Discard the
-			// long-lived evidence so outage traffic cannot trigger a delayed
-			// block as soon as the backend recovers.
-			e.slowTimes = nil
-			e.slowAccounts = nil
+		slowCutoff := now.Add(-t.slowWindow)
+		e.slowTimes = pruneTimes(e.slowTimes, slowCutoff)
+		e.slowTimes = appendSlowFailure(e.slowTimes, now)
+		var trackedAccount bool
+		e.slowAccounts, trackedAccount = recordSlowAccount(e.slowAccounts, normalizeMailAuthAccount(account), now, slowCutoff)
+		if !trackedAccount {
+			e.slowUnvouched = now
+		}
+		if e.slowUnvouched.Before(slowCutoff) {
 			e.slowUnvouched = time.Time{}
-		} else {
-			slowCutoff := now.Add(-t.slowWindow)
-			e.slowTimes = pruneTimes(e.slowTimes, slowCutoff)
-			e.slowTimes = appendSlowFailure(e.slowTimes, now)
-			var trackedAccount bool
-			e.slowAccounts, trackedAccount = recordSlowAccount(e.slowAccounts, normalizeMailAuthAccount(account), now, slowCutoff)
-			if !trackedAccount {
-				e.slowUnvouched = now
-			}
-			if e.slowUnvouched.Before(slowCutoff) {
-				e.slowUnvouched = time.Time{}
-			}
-			if (len(e.slowTimes) >= t.slowThreshold || len(e.slowAccounts) >= slowBruteWalkAccounts) &&
-				len(e.slowAccounts) >= slowBruteMinAccounts {
-				switch {
-				case slowTrusted(t.spray, ip, e.slowAccounts, e.slowUnvouched):
-					// Aged login trust on every mailbox: silent, as before.
-				case standingConfined(t.standing, ip, e.slowAccounts, e.slowUnvouched, standingAsOf(), overCap):
-					if !now.Before(e.suspectedSuppressed) {
-						e.suspectedSuppressed = now.Add(t.suppression)
-						findings = append(findings, loginStandingAdvisory("SMTP", ip,
-							fmt.Sprintf("%d paced auth failures across %d mailboxes in %v", len(e.slowTimes), len(e.slowAccounts), t.slowWindow),
-							formatStandingTargets(e.slowAccounts), now))
-					}
-				case !now.Before(e.suppressed):
-					e.suppressed = now.Add(t.suppression)
-					findings = append(findings, alert.Finding{
-						Severity: alert.Critical,
-						Check:    "smtp_bruteforce",
-						Message: fmt.Sprintf("SMTP brute force from %s: %d failed auths across %d mailboxes in %v",
-							ip, len(e.slowTimes), len(e.slowAccounts), t.slowWindow),
-						Details:     "Long-horizon detection of paced dovecot_login auth failures that stay below the fast per-IP window",
-						Timestamp:   now,
-						SourceIP:    ip,
-						Attribution: admission.AttributionPeer,
-					})
+		}
+		if (len(e.slowTimes) >= t.slowThreshold || len(e.slowAccounts) >= slowBruteWalkAccounts) &&
+			len(e.slowAccounts) >= slowBruteMinAccounts {
+			switch {
+			case slowTrusted(t.spray, ip, e.slowAccounts, e.slowUnvouched):
+				// Aged login trust on every mailbox: silent, as before.
+			case standingConfined(t.standing, ip, e.slowAccounts, e.slowUnvouched, standingAsOf(), overCap):
+				if !now.Before(e.suspectedSuppressed) {
+					e.suspectedSuppressed = now.Add(t.suppression)
+					findings = append(findings, loginStandingAdvisory("SMTP", ip,
+						fmt.Sprintf("%d paced auth failures across %d mailboxes in %v", len(e.slowTimes), len(e.slowAccounts), t.slowWindow),
+						formatStandingTargets(e.slowAccounts), now))
 				}
+			case !now.Before(e.suppressed):
+				e.suppressed = now.Add(t.suppression)
+				findings = append(findings, alert.Finding{
+					Severity: alert.Critical,
+					Check:    "smtp_bruteforce",
+					Message: fmt.Sprintf("SMTP brute force from %s: %d failed auths across %d mailboxes in %v",
+						ip, len(e.slowTimes), len(e.slowAccounts), t.slowWindow),
+					Details:     "Long-horizon detection of paced dovecot_login auth failures that stay below the fast per-IP window",
+					Timestamp:   now,
+					SourceIP:    ip,
+					Attribution: admission.AttributionPeer,
+				})
 			}
 		}
 	}
 
 	// --- Long-memory login spray (shared with IMAP/POP) ---
-	if degraded && t.spray != nil {
-		// The outage may have begun a while before it was detected.
-		t.spray.ForgetRecentFailures(ip, cutoff)
-	}
 	// The spray memory is shared with IMAP: a line any local user could
 	// write must not add evidence a real failure would complete.
-	if !degraded && credential && t.spray != nil && (t.fileLines || trustedMailLogin(obs)) {
+	if credential && t.spray != nil && (t.fileLines || trustedMailLogin(obs)) {
 		if names == nil {
 			names = []string{normalizeSprayMailbox(account)}
 		}
 		var v *sprayVerdict
 		for _, name := range names {
 			// Every name is evidence; one failure still raises one verdict.
-			if nv := t.spray.failureInEpisode(ip, name, exist, e.episodeStart, max(t.window, t.slowWindow)); v == nil {
+			if nv := t.spray.trackerFailure(ip, name, exist, e.episodeStart, max(t.window, t.slowWindow), &t.outage); v == nil {
 				v = nv
 			}
 		}
@@ -551,7 +538,7 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 		s.ips[ip] = subnetSighting{at: now, obs: obs}
 		s.lastSeen = now
 
-		if t.subnetThreshold > 0 && len(s.ips) >= t.subnetThreshold && !now.Before(s.suppressed) && !degraded {
+		if t.subnetThreshold > 0 && len(s.ips) >= t.subnetThreshold && !now.Before(s.suppressed) {
 			s.suppressed = now.Add(t.suppression)
 			cidr := prefix + ".0/24"
 			findings = append(findings, alert.Finding{
@@ -699,7 +686,7 @@ func aliasEntries[E any](ips map[string]E, ip string, aliased bool) []E {
 // standingFailureOverCap counts one mailbox across spellings of the same
 // address. Alias entries may not have been pruned yet. Caller holds t.mu.
 func (t *smtpAuthTracker) standingFailureOverCap(ip, account string, now time.Time) bool {
-	limit, cutoff := standingFailureCap*t.perIPThreshold, failuresSince(now.Add(-t.window), t.outageAt)
+	limit, cutoff := standingFailureCap*t.perIPThreshold, now.Add(-t.window)
 	n := 0
 	for _, e := range aliasEntries(t.ips, ip, t.aliased) {
 		n += countTimesAtOrAfter(e.fastAccounts[account], cutoff)

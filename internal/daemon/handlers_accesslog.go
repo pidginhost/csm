@@ -269,9 +269,10 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 		}
 	}
 
-	if isAdminPanel && now.Sub(tracker.adminPanelAlertedAt) >= accessLogBlockCooldown {
+	// Only the last window of the cooldown can contribute to the next alert.
+	if isAdminPanel && now.Sub(tracker.adminPanelAlertedAt) >= accessLogBlockCooldown-accessLogWindow {
 		tracker.adminPanelTimes = newestTimes(pruneAndAppend(tracker.adminPanelTimes, cutoff, now), accessLogAdminPanelThreshold)
-		if len(tracker.adminPanelTimes) >= accessLogAdminPanelThreshold {
+		if len(tracker.adminPanelTimes) >= accessLogAdminPanelThreshold && now.Sub(tracker.adminPanelAlertedAt) >= accessLogBlockCooldown {
 			tracker.adminPanelAlertedAt = now
 			results = append(results, alert.Finding{
 				Severity:    alert.Critical,

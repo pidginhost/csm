@@ -239,10 +239,17 @@ func (l *IPList) CentralIPs() []string {
 
 // ContainsLocal reports whether a local challenge already answers this address.
 func (l *IPList) ContainsLocal(ip string) bool {
+	return l.CoversLocal(ip, time.Time{})
+}
+
+// CoversLocal checks membership and completion together. A pass between
+// routing and the block decision answers the finding that prompted it.
+func (l *IPList) CoversLocal(ip string, observed time.Time) bool {
+	ip = canonicalIP(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	e, listed := l.ips[canonicalIP(ip)]
-	return listed && !e.Central
+	e, listed := l.ips[ip]
+	return listed && !e.Central || !observed.IsZero() && !l.passes[ip].Before(observed)
 }
 
 func (l *IPList) put(ip string, e challengeEntry, duration time.Duration, replaceLocal bool) bool {
@@ -345,7 +352,6 @@ func (l *IPList) ExpiredEntries() []ExpiredEntry {
 	l.gateMu.Lock()
 	l.mu.Lock()
 	now := time.Now()
-	graceStart := now.Add(-passEscalationGrace)
 	forgetBefore := now.Add(-PassMemory)
 	for ip, at := range l.passes {
 		if !at.After(forgetBefore) {
@@ -356,7 +362,8 @@ func (l *IPList) ExpiredEntries() []ExpiredEntry {
 	removed := false
 	for ip, entry := range l.ips {
 		if now.After(entry.ExpiresAt) {
-			if !entry.NonEscalating && !l.passes[ip].After(graceStart) {
+			// A delayed sweep cannot turn a timeout inside grace into a block.
+			if !entry.NonEscalating && !l.passes[ip].Add(passEscalationGrace).After(entry.ExpiresAt) {
 				expired = append(expired, ExpiredEntry{IP: ip, Reason: entry.Reason, FindingID: entry.FindingID, Check: entry.Check, Root: entry.Root, RootErr: entry.RootErr})
 			}
 			delete(l.ips, ip)

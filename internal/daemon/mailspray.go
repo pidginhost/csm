@@ -180,6 +180,13 @@ type sprayName struct {
 // evidence. One IP may sit in both. Evidence is kept per IPv4 address and
 // per IPv6 /64; trust is kept per address.
 type mailSpray struct {
+	// probeMu orders probe readings across protocols. Take it before mu.
+	// The generation changes under both locks so a delayed writer can
+	// check it under mu alone.
+	probeMu          sync.Mutex
+	probeDown        bool
+	outageGeneration uint64
+
 	mu    sync.Mutex
 	cfg   sprayConfig
 	now   func() time.Time
@@ -291,10 +298,16 @@ func (m *mailSpray) Failure(ip, mailbox string, exist mailboxExistence) *sprayVe
 // failureInEpisode carries the tracker's episode through the shared memory
 // without changing the longer history used by spray verdicts.
 func (m *mailSpray) failureInEpisode(ip, mailbox string, exist mailboxExistence, episode time.Time, within time.Duration) *sprayVerdict {
+	return m.trackerFailure(ip, mailbox, exist, episode, within, nil)
+}
+
+func (m *mailSpray) trackerFailure(ip, mailbox string, exist mailboxExistence, episode time.Time, within time.Duration, outage *authOutage) *sprayVerdict {
 	ip = sprayAddr(ip)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.cfg.Window <= 0 {
+	// The other protocol may have observed an outage after this
+	// failure was counted but before it reached the shared memory.
+	if m.cfg.Window <= 0 || outage != nil && outage.generation != m.outageGeneration {
 		return nil
 	}
 	if mailbox == "" {
@@ -515,11 +528,44 @@ func (m *mailSpray) ForgetRecentFailures(ip string, since time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := sprayEvidenceKey(ip)
-	e := m.ips[key]
-	if e == nil {
-		return
+	if e := m.ips[key]; e != nil {
+		m.forgetRecentFailures(key, e, since)
 	}
+}
+
+// The first failure after detection may be from any client. Remove recent
+// evidence once for the whole backend, including missing-name corroboration.
+// Older spray history and repeat-block markers survive.
+func (m *mailSpray) forgetOutageFailures(since time.Time) {
+	for key, e := range m.ips {
+		m.forgetRecentFailures(key, e, since)
+	}
+	for name, n := range m.names {
+		if n.last.Before(since) {
+			continue
+		}
+		n.last = time.Time{}
+		for network, at := range n.networks {
+			if !at.Before(since) {
+				delete(n.networks, network)
+			} else if at.After(n.last) {
+				n.last = at
+			}
+		}
+		if len(n.networks) == 0 {
+			delete(m.names, name)
+		}
+		m.markName(name)
+	}
+	m.ipFloor, m.nameFloor = 0, 0
+}
+
+func (m *mailSpray) forgetRecentFailures(key string, e *sprayIP, since time.Time) {
 	changed := false
+	if !e.untracked.IsZero() && !e.untracked.Before(since) {
+		e.untracked = time.Time{}
+		changed = true
+	}
 	for name, f := range e.failed {
 		switch {
 		case f.last.Before(since):
