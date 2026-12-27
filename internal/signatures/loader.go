@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -355,7 +356,9 @@ func (s *Scanner) ScanContent(content []byte, fileExt string) []Match {
 // size of the open file represented by the prefix; ordinary callers should use
 // ScanContent. A size smaller than the supplied bytes is raised to len(content)
 // so a bad caller cannot turn a bounded rule back on for oversized content.
-func (s *Scanner) ScanContentWithSize(content []byte, fileExt string, contentSize int64) []Match {
+// Rules for any of alsoExts apply too: a file run as another type than its name
+// says is judged by the rules for both.
+func (s *Scanner) ScanContentWithSize(content []byte, fileExt string, contentSize int64, alsoExts ...string) []Match {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -379,7 +382,8 @@ func (s *Scanner) ScanContentWithSize(content []byte, fileExt string, contentSiz
 
 	for _, rule := range s.rules {
 		// Check if this rule applies to this file type
-		if !ruleMatchesExt(rule, extLower) {
+		if !ruleMatchesExt(rule, extLower) &&
+			!slices.ContainsFunc(alsoExts, func(ext string) bool { return ruleMatchesExt(rule, ext) }) {
 			continue
 		}
 

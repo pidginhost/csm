@@ -1792,7 +1792,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	// strongest cheap content signal for the later deletion verdict.
 	if event.dropperOnly {
 		if event.phpExecutable {
-			if fm.checkPHPContent(event.fd, path, procInfo) {
+			if fm.checkMappedPHP(event, nameLower, procInfo) {
 				markDropperContentSuspicious()
 			}
 		} else if cand != nil && looksLikePHPWebshell(cand.Head) {
@@ -2080,6 +2080,15 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		fm.checkCredentialLog(event.fd, path, procInfo)
 	}
 
+	// The handler decides how the file runs, not its extension. Other checks
+	// for its type still run: planted PHP must not hide a phishing page.
+	if event.phpExecutable && fm.checkMappedPHP(event, nameLower, procInfo) {
+		markDropperContentSuspicious()
+		if !hasOwnContentCheck(nameLower) {
+			return
+		}
+	}
+
 	// HTML phishing page detection (uses event fd for content, unix.Fstat for size)
 	if strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm") {
 		fm.checkHTMLPhishing(event.fd, path, procInfo)
@@ -2088,12 +2097,6 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 
 	// PHP carried inside an image file (uses event fd for content).
 	if contenttype.IsImageExt(filepath.Ext(nameLower)) {
-		// Handler-mapped images previously entered through dropperOnly and
-		// received the full PHP scan. Content admission must retain it.
-		if event.phpExecutable && fm.checkPHPContent(event.fd, path, procInfo) {
-			markDropperContentSuspicious()
-			return
-		}
 		if fm.checkImagePayload(event.fd, path, procInfo) {
 			markDropperContentSuspicious()
 		}
@@ -2114,13 +2117,9 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	}
 
 	// Every .config file and credential log name is admitted for content,
-	// which takes it out of the dropper-only route that would have scanned a
-	// custom PHP extension and judged an executable.
-	if event.phpExecutable {
-		if fm.checkPHPContent(event.fd, path, procInfo) {
-			markDropperContentSuspicious()
-		}
-	} else if cand != nil && looksLikePHPWebshell(cand.Head) {
+	// which takes it out of the dropper-only route that would have judged an
+	// executable.
+	if !event.phpExecutable && cand != nil && looksLikePHPWebshell(cand.Head) {
 		markDropperContentSuspicious()
 	}
 }
@@ -2825,7 +2824,7 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 	// External signature + YARA scanning. The YAML engine sees the complete
 	// event-file size even though realtime analysis scans a bounded prefix, so
 	// per-rule file-size limits cannot be defeated by prefix truncation.
-	result := fm.scanSignatures(data, contentSize, path, filepath.Ext(path), procInfo, fd, scannedIdentity(fd))
+	result := fm.scanSignatures(data, contentSize, path, phpRuleExt(path, data), procInfo, fd, scannedIdentity(fd))
 	result.complete = result.complete && complete
 	return result
 }
@@ -3180,7 +3179,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	// the .yml path already moved to quarantine is not handed to YARA.
 	matched := false
 	if scanner := signatures.Global(); scanner != nil {
-		matches := scanner.ScanContentWithSize(data, ext, contentSize)
+		matches := scanner.ScanContentWithSize(data, ext, contentSize, filepath.Ext(path))
 		if len(matches) > 0 {
 			matched = true
 			m, others := strongestMatch(matches)
@@ -3238,7 +3237,8 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	}
 
 	if yaraScanner := yara.Active(); yaraScanner != nil {
-		matches, err := yara.ScanBytesChecked(yaraScanner, path, data)
+		// The name only tells an archive, which PHP mapped to it is not.
+		matches, err := yara.ScanBytesChecked(yaraScanner, strings.TrimSuffix(path, filepath.Ext(path))+ext, data)
 		if err != nil {
 			fm.reportYARAScanError(path, err)
 			return contentScanResult{matched: matched}

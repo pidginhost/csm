@@ -110,11 +110,8 @@ func (fm *FileMonitor) dropperInterestingAt(docroot, path string, fd int) (inter
 	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return false, false
 	}
-	if st.Mode&0o111 != 0 {
-		return true, false
-	}
 	phpExecutable = fm.dropperPHPHandlerFor(docroot, filepath.Dir(path)).Executes(name)
-	return phpExecutable, phpExecutable
+	return phpExecutable || st.Mode&0o111 != 0, phpExecutable
 }
 
 func (fm *FileMonitor) invalidateDropperPHPHandlerCache(path string) {
