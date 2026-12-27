@@ -127,3 +127,27 @@ func TestSMTPDelayedFailureAcrossOutage(t *testing.T) {
 		t.Fatalf("first retry after recovery raised %+v", got)
 	}
 }
+
+// Any local user can write the mail log file. Lines there must not pause
+// SMTP detection or reset what real failures already count.
+func TestFileOutageKeepsSMTPGuesses(t *testing.T) {
+	built := New(sprayTestConfig("enforce"), nil, nil, "")
+	if built.smtpAuthTracker.mail != built.mailAuthTracker || built.fileSMTPAuthTracker.mail != built.fileMailAuthTracker {
+		t.Fatal("an SMTP tracker reads outages from lines of another trust")
+	}
+	d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
+	for range 4 {
+		d.smtpAuthTracker.RecordFailure(crackIP, standingBox, mailboxExists, trustedMailObs)
+	}
+	for range mailBackendDegradedThreshold {
+		clock.advance(time.Second)
+		d.handleMailLine("dovecot: auth: Error: sql(alice@example.net,203.0.113.161): Temporary authentication failure", fileMailObs, d.currentCfg())
+	}
+	if !d.fileMailAuthTracker.backendDegraded(clock.Now()) {
+		t.Fatal("the file lines report no outage, so this proves nothing")
+	}
+	d.fileSMTPAuthTracker.RecordFailure("192.0.2.90", standingBox, mailboxExists, fileMailObs)
+	if got := d.smtpAuthTracker.RecordFailure(crackIP, standingBox, mailboxExists, trustedMailObs); findCheck(got, "smtp_bruteforce") == nil {
+		t.Fatalf("the fifth failure raised %+v, want a block", got)
+	}
+}
