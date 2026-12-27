@@ -120,6 +120,16 @@ These points also hold:
 
 These rules apply to startup, scheduled and real-time scans, control-socket runs with alerts enabled, and replay after restart.
 
+### Path patterns for process findings
+
+These findings describe a process: `suspicious_process`, `fake_kernel_thread`, `php_suspicious_execution`, `detached_web_process`, `detached_web_process_respawn`, `database_dump` and `exfiltration_paste_site`. For them the path pattern matches only the full path of the running program, the one `/proc/PID/exe` shows. It never matches a path in the command line, because the account that starts the process writes it.
+
+- A pattern for an interpreter such as `/usr/bin/bash` or `/usr/bin/python3` covers every process of that interpreter. A pattern for the script it runs does not apply.
+- If a process has a user namespace of its own, such as a rootless container, the pattern applies only when the path is the same file on the host.
+- Path patterns do not apply to `kernel_mitigation`, `unexplained_root` and `af_alg_socket_use`, which do not name a verified program path.
+
+After an upgrade from a version that also matched the command line, review saved path rules for these checks. A listed finding from before the upgrade returns until the next scan refreshes it.
+
 ### Muting email for a check
 
 To suppress email alerts for specific checks while keeping them visible in the Web UI, use `disabled_checks` in your config:

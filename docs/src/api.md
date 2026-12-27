@@ -1815,6 +1815,7 @@ When the stored rules cannot be read, `GET /api/v1/suppressions` and `GET /api/v
 `POST /api/v1/suppressions` takes `{"check", "path_pattern", "reason"}`.
 
 - The path pattern is a glob and must be valid. A path pattern for `java_spawned_shell` returns 400. Dismiss its account finding by key to silence a build shell.
+- For findings about a process the pattern matches only the running program. See [Path patterns for process findings](signatures.md#path-patterns-for-process-findings).
 - A rule that covers every path of a check hides all its findings and stops their remediation. Such a rule needs `"all_paths": true` and no `path_pattern`. An empty pattern without it returns 400.
 - `check` must be a check name, not a pattern: letters, digits, `_`, `.`, `:` and `-`.
 - A name that is neither a known check nor the check of a current finding is saved. The response then carries a `warning` that says the rule matches nothing yet.

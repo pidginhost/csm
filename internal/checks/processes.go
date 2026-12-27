@@ -105,6 +105,51 @@ func foreignRootNote(pid int, path string) string {
 	return note
 }
 
+// suppressionProgram returns path when it names the program of pid on this
+// host, for suppression rules to match, and "" otherwise. Only root can mount
+// or chroot within the host's user namespace, a CageFS jail included. In one of
+// its own an account can put any file at the path, so the file must be the same.
+// A process that has exited leaves nothing to compare and keeps its path.
+func suppressionProgram(pid int, path string) string {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return ""
+	}
+	host, err := osFS.Readlink("/proc/1/ns/user")
+	if errors.Is(err, os.ErrNotExist) {
+		return path // the kernel has no user namespaces
+	}
+	if err != nil {
+		return ""
+	}
+	ns, err := osFS.Readlink(fmt.Sprintf("/proc/%d/ns/user", pid))
+	if procReadFailed(err) {
+		return ""
+	}
+	if err != nil || ns == host {
+		return path
+	}
+	running, err := osFS.Stat(procExePath(pid))
+	if err != nil {
+		return ""
+	}
+	named, err := osFS.Stat(path)
+	if err != nil || !os.SameFile(running, named) {
+		return ""
+	}
+	return path
+}
+
+// linkedProgram is suppressionProgram for a /proc/PID/exe link, which the
+// kernel marks once the file is deleted. A file can carry the mark as its name.
+func linkedProgram(pid int, link string) string {
+	if path, marked := strings.CutSuffix(link, " (deleted)"); marked {
+		if _, err := osFS.Lstat(link); errors.Is(err, os.ErrNotExist) {
+			link = path
+		}
+	}
+	return suppressionProgram(pid, link)
+}
+
 // EvaluateExec returns findings for a single execve event observed by the
 // BPF live backend. Inputs are the (UID, PID, comm, exe, parentComm)
 // tuple the kernel hook collects. It stamps the detection time because these
@@ -123,6 +168,7 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 			Message:   fmt.Sprintf("Non-root process masquerading as kernel thread: %s", comm),
 			Details:   fmt.Sprintf("PID: %d, UID: %d, exe: %s, parent: %s", pid, uid, exe, parentComm),
 			PID:       pidInt,
+			Program:   suppressionProgram(pidInt, exe),
 			Timestamp: detectedAt,
 		})
 	}
@@ -141,6 +187,7 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 				Message:   fmt.Sprintf("Suspicious process name: %s", exeName),
 				Details:   fmt.Sprintf("PID: %d, UID: %d, exe: %s, comm: %s, parent: %s", pid, uid, exe, comm, parentComm),
 				PID:       pidInt,
+				Program:   suppressionProgram(pidInt, exe),
 				Timestamp: detectedAt,
 			})
 			break
@@ -155,6 +202,7 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 				Message:   fmt.Sprintf("Process running from suspicious path: %s", exe),
 				Details:   fmt.Sprintf("PID: %d, UID: %d, comm: %s, parent: %s", pid, uid, comm, parentComm) + foreignRootNote(pidInt, exe),
 				PID:       pidInt,
+				Program:   suppressionProgram(pidInt, exe),
 				Timestamp: detectedAt,
 			})
 			break
@@ -239,6 +287,7 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 				Message:   fmt.Sprintf("Non-root process masquerading as kernel thread: [%s]", name),
 				Details:   fmt.Sprintf("PID: %s, UID: %d, exe: %s, cmdline: %s", pid, uidInt, exe, safeCmdStr),
 				PID:       pidInt,
+				Program:   linkedProgram(pidInt, exe),
 			})
 		}
 	}
@@ -324,6 +373,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 					Timestamp: time.Now(),
 					Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s", pid, uid, exe, safeCmdStr),
 					PID:       pidInt,
+					Program:   linkedProgram(pidInt, exe),
 				})
 			}
 		}
@@ -336,6 +386,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 				Timestamp: time.Now(),
 				Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s\nTakes its commands from %s", pid, uid, exe, safeCmdStr, peer),
 				PID:       pidInt,
+				Program:   linkedProgram(pidInt, exe),
 			})
 		} else if s := suspiciousCmdline(cmdStr); s != "" {
 			findings = append(findings, alert.Finding{
@@ -345,6 +396,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 				Timestamp: time.Now(),
 				Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s", pid, uid, exe, safeCmdStr),
 				PID:       pidInt,
+				Program:   linkedProgram(pidInt, exe),
 			})
 		}
 
@@ -358,6 +410,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 					Timestamp: time.Now(),
 					Details:   fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uid, safeCmdStr) + foreignRootNote(pidInt, exe),
 					PID:       pidInt,
+					Program:   linkedProgram(pidInt, exe),
 				})
 				break
 			}
@@ -489,6 +542,7 @@ func CheckPHPProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []
 			Message:  fmt.Sprintf("PHP executing from suspicious path: %s", sus),
 			Details:  fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uidText, safeCmdStr),
 			PID:      pidInt,
+			Program:  linkedProgram(pidInt, exe),
 			Process:  proc,
 		})
 	}

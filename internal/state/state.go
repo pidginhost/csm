@@ -1999,7 +1999,29 @@ func (s *Store) IsSuppressed(f alert.Finding, rules []SuppressionRule) bool {
 	return false
 }
 
+// processTextChecks names the checks that report a process with a command line
+// or command name in their text. The account that started the process wrote it,
+// so a path rule matches the program alone.
+var processTextChecks = map[string]bool{
+	"af_alg_socket_use":            true,
+	"database_dump":                true,
+	"detached_web_process":         true,
+	"detached_web_process_respawn": true,
+	"exfiltration_paste_site":      true,
+	"fake_kernel_thread":           true,
+	"kernel_mitigation":            true,
+	"php_suspicious_execution":     true,
+	"suspicious_process":           true,
+	"unexplained_root":             true,
+}
+
 func suppressionPathCandidates(f alert.Finding) []string {
+	if processTextChecks[f.Check] {
+		if f.Program == "" {
+			return nil
+		}
+		return []string{f.Program}
+	}
 	if f.FilePath != "" {
 		return []string{f.FilePath}
 	}
