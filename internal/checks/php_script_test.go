@@ -320,6 +320,9 @@ func TestPHPProcessJudgesWhereTheScriptIs(t *testing.T) {
 // Without these reads CSM cannot tell where the script is.
 func TestPHPProcessUnreadableLocation(t *testing.T) {
 	h := newPHPHost(t)
+	if err := os.WriteFile(filepath.Join(h.site, "index.php"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		denied, title string
 		severity      int
@@ -610,7 +613,8 @@ func TestPHPProcessSearchMemory(t *testing.T) {
 	if risk := scripts.judge("700", []byte(lsphpTitleOf(script))); risk == nil || risk.severity != alert.High {
 		t.Errorf("again: risk = %+v", risk)
 	}
-	if risk := scripts.judge("700", []byte(lsphpTitleOf(script+"5"))); risk != nil || !collector.hasFailed("php_processes") {
+	scripts.left[uid+" "+h.tmp] = 0
+	if risk := scripts.judge("700", []byte(lsphpTitleOf(script+"5"))); risk == nil || risk.severity != alert.High || !collector.hasFailed("php_processes") {
 		t.Errorf("no room: risk = %+v, incomplete = %v", risk, collector.hasFailed("php_processes"))
 	}
 }
@@ -707,6 +711,121 @@ func TestPHPProcessSearchOutlivesTheWorker(t *testing.T) {
 	hidden.owners = map[string]int{script: phpWorkerUID() + 1}
 	if risk := next("other mount", &vanishingWorker{phpWorker: hidden, reads: most, mount: "mnt_id:\t1\n"}); risk != nil {
 		t.Errorf("fixture: the first worker sees the script: %+v", risk)
+	}
+}
+
+// phpCrowd shows a worker for each command line, from PID 700 on.
+type phpCrowd struct {
+	phpWorker
+	cmdlines []string
+}
+
+func (c phpCrowd) ReadDir(name string) ([]os.DirEntry, error) {
+	if name != "/proc" {
+		return c.phpWorker.ReadDir(name)
+	}
+	var pids []string
+	for i := range c.cmdlines {
+		pids = append(pids, strconv.Itoa(700+i))
+	}
+	return procDir(pids...)(name)
+}
+
+// as returns the worker a /proc path is about, and the path for that worker.
+func (c phpCrowd) as(name string) (phpWorker, string) {
+	w := c.phpWorker
+	if rest, ok := strings.CutPrefix(name, "/proc/7"); ok {
+		pid, file, _ := strings.Cut(rest, "/")
+		i, _ := strconv.Atoi(pid)
+		w.cmdline = c.cmdlines[i]
+		return w, "/proc/700/" + file
+	}
+	return w, name
+}
+
+func (c phpCrowd) ReadFile(name string) ([]byte, error) {
+	w, name := c.as(name)
+	return w.ReadFile(name)
+}
+func (c phpCrowd) Readlink(name string) (string, error) {
+	w, name := c.as(name)
+	return w.Readlink(name)
+}
+func (c phpCrowd) Open(name string) (*os.File, error) {
+	w, name := c.as(name)
+	return w.Open(name)
+}
+func (c phpCrowd) Lstat(name string) (os.FileInfo, error) {
+	w, name := c.as(name)
+	return w.Lstat(name)
+}
+func (c phpCrowd) Stat(name string) (os.FileInfo, error) {
+	w, name := c.as(name)
+	return w.Stat(name)
+}
+
+// More titles must not use up what a search can read. When it cannot read
+// everything, a script that no site has is still worth a review.
+func TestPHPProcessSearchBudget(t *testing.T) {
+	h := newPHPHost(t)
+	put := func(path string) string {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, nil, 0o644), os.Chown(path, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	long := strings.Repeat("d", 60)
+	planted := lsphpTitleOf(put(filepath.Join(h.tmp, long, "planted.php")))
+	// The site script has moved away from its directory, so its title is cut.
+	inSite := lsphpTitleOf(put(filepath.Join(h.site, long, "front/index.php")))
+	missing := lsphpTitleOf(filepath.Join(h.site, long, "front/gone.php"))
+	for _, dir := range []string{h.tmp, h.site} {
+		deep := filepath.Join(dir, strings.Repeat("/"+strings.Repeat("s", 200), 15))
+		for i := range 300 {
+			put(filepath.Join(deep, strconv.Itoa(i)))
+		}
+	}
+	const decoys = 40 // Each search of its own would read about 1 MB.
+	crowd := phpCrowd{phpWorker: phpWorker{cwd: "/"}}
+	for i := range decoys {
+		crowd.cmdlines = append(crowd.cmdlines,
+			fmt.Sprintf("lsphp:%s/decoy%d.php\x00", long[:30], i),
+			fmt.Sprintf("lsphp:/srv/a.php\x00/tmp/decoy%d.php\x00", i))
+	}
+	crowd.cmdlines = append(crowd.cmdlines, inSite, planted)
+	withMockOS(t, crowd)
+	ctx, collector := withIncompleteCheckCollector(context.Background())
+	severities := make(map[int]alert.Severity)
+	for _, f := range CheckPHPProcesses(ctx, h.cfg, nil) {
+		severities[f.PID-700] = f.Severity
+	}
+	last := len(crowd.cmdlines) - 1
+	if got, ok := severities[last]; !ok || got != alert.Critical || collector.hasFailed("php_processes") {
+		t.Errorf("behind %d decoys: severity = %v, found = %v, incomplete = %v", last-1, got, ok, collector.hasFailed("php_processes"))
+	}
+	if got, ok := severities[last-1]; ok {
+		t.Errorf("site script: severity = %v", got)
+	}
+
+	// Without room for the temporary directory.
+	for title, want := range map[string]bool{planted: true, missing: true, inSite: false} {
+		ctx, collector := withIncompleteCheckCollector(context.Background())
+		scripts := newPHPScripts(ctx, h.cfg)
+		scripts.left[strconv.Itoa(phpWorkerUID())+" "+h.tmp] = 10
+		risk := scripts.judge("700", []byte(title))
+		if (risk != nil) != want || !collector.hasFailed("php_processes") {
+			t.Errorf("%q: risk = %+v, incomplete = %v, want a finding %v", title, risk, collector.hasFailed("php_processes"), want)
+		}
+		if risk != nil && (risk.severity != alert.High || risk.place != h.tmp+"/" || risk.path != "") {
+			t.Errorf("%q: risk = %+v", title, risk)
+		}
+		// A scan that is stopped has not looked at the sites either.
+		stopped, cancel := context.WithCancel(ctx)
+		cancel()
+		if risk := newPHPScripts(stopped, h.cfg).judge("700", []byte(title)); risk != nil {
+			t.Errorf("%q: stopped scan: risk = %+v", title, risk)
+		}
 	}
 }
 
