@@ -222,11 +222,14 @@ func ValiasAddresses(dest string) iter.Seq[string] {
 // walkMailList visits each item of an address list and reports whether the last
 // one is closed. Commas count for nothing after a backslash, in double quotes
 // and in comments, in which quotes mean nothing. Single quotes have no meaning.
+// An item that starts with "#" hides the rest of the line.
 func walkMailList(list string, visit func(item string) bool) (closed bool) {
 	start, depth := 0, 0
 	quoted, escaped := false, false
 	for i := 0; i < len(list); i++ {
 		switch c := list[i]; {
+		case c == '#' && strings.TrimLeft(list[start:i], eximSpace) == "":
+			return true
 		case c == '\\':
 			i++
 			escaped = i == len(list)

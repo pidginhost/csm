@@ -40,16 +40,21 @@ func TestEximFilterFileKinds(t *testing.T) {
 		"# list\n\nbob@example.com, \"a,b\"@drop.example\n": "email_filter_exfil kept",
 		// Exim can join an open quote, comment or backslash with the next lines,
 		// so nothing after it is proof of a copy, or of a local address.
-		"x@example.com (\nevil@drop.example\n":                             "email_filter_exfil",
-		"\"a,b\"@drop.example (@example.com\n":                             "email_filter_exfil",
-		"/home/u/mail/example.com/bob/\\\n#, evil@drop.example\n":          "email_filter_exfil",
-		"bob@example.com (\\\n#), evil@drop.example\n":                     "email_filter_exfil",
-		"bob@example.com, \"a\nb\"@drop.example\n":                         "email_filter_exfil", // refused
-		"Bob <bob@example.com>, \"b, c\"@example.com\n":                    "",
-		"bob@example.com (Bob)\n":                                          "email_filter_exfil", // unproven
-		":fail: it's closed (for good\n":                                   "",
-		"# \u017fieve filter\nevil@drop.example\n":                         "email_filter_exfil",
-		"\ufeff# Exim filter" + deliver:                                    "email_filter_exfil", // refused
+		"x@example.com (\nevil@drop.example\n":                    "email_filter_exfil",
+		"\"a,b\"@drop.example (@example.com\n":                    "email_filter_exfil",
+		"/home/u/mail/example.com/bob/\\\n#, evil@drop.example\n": "email_filter_exfil",
+		"bob@example.com (\\\n#), evil@drop.example\n":            "email_filter_exfil",
+		"bob@example.com, \"a\nb\"@drop.example\n":                "email_filter_exfil", // refused
+		"Bob <bob@example.com>, \"b, c\"@example.com\n":           "",
+		"bob@example.com (Bob)\n":                                 "email_filter_exfil", // unproven
+		":fail: it's closed (for good\n":                          "",
+		"# \u017fieve filter\nevil@drop.example\n":                "email_filter_exfil",
+		"\ufeff# Exim filter" + deliver:                           "email_filter_exfil", // refused
+		// Exim ignores an item that starts with "#", and the rest of that line.
+		"evil@drop.example, #, /home/u/mail/example.com/bob/\n":            "email_filter_exfil",
+		"evil@drop.example, #x, bob@example.com\n":                         "email_filter_exfil",
+		"evil@drop.example, # it\"s (\nbob@example.com\n":                  "email_filter_exfil kept",
+		"bob@example.com, # evil@drop.example, \"it's (\\\n":               "",
 		":include:/home/u/list\n":                                          "email_filter_exfil",
 		"bob@example.com, \"|/home/u/x.sh a,b\"\n":                         "email_filter_pipe",
 		"|/usr/local/cpanel/bin/autorespond <evil@drop.example>\n":         "email_filter_pipe",

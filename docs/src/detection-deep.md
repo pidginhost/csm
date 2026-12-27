@@ -1203,7 +1203,7 @@ CSM checks each new AutoSSL log separately. If a read fails, CSM retries that lo
 
 `email_forwarder_audit` does not report pipes that run cPanel's autoresponder, BoxTrapper or Mailman list software. Scheduled and real-time scans interpret command quoting and escaped destination quotes using Exim's rules. A pipe to these programs is still reported when a quoted entry holds a backslash or its quotes do not enclose the whole entry, because Exim can read that as an address. As Exim does, they join an indented line to the entry above it and accept an entry without a colon. The Web UI forwarder list reads entries the same way.
 
-An address counts as local only when it is written plainly: `name@domain`, with or without quotes, or a name followed by the address in angle brackets. Any other address, such as one with a comment, a backslash or an open quote, is reported and listed as external, because Exim can read it differently than it looks.
+An address counts as local only when it is written plainly: `name@domain`, with or without quotes, or a name followed by the address in angle brackets. Any other address, such as one with a comment, a backslash or an open quote, is reported and listed as external, because Exim can read it differently than it looks. Text after an item that starts with `#` is ignored, as Exim does.
 
 If the real-time watcher loses events in a burst of changes, it checks every forwarder file again. Unchanged files raise nothing.
 
