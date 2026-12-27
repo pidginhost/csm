@@ -477,13 +477,10 @@ func sieveActionToFilter(verb string, args []sieveToken) (filterAction, bool) {
 		if dest == "" {
 			return filterAction{}, false
 		}
-		if address, err := mail.ParseAddress(dest); err == nil {
+		unresolved := sieveAddressUnresolved(dest)
+		if address, err := mail.ParseAddress(dest); err == nil && !unresolved {
 			dest = address.Address
 		}
-		// Variables are filled in at delivery. They cannot move the mail while
-		// the domain itself is written out.
-		address := stripAddressComments(dest)
-		unresolved := strings.Contains(address, "${") && strings.Contains(address[strings.LastIndexByte(address, '@')+1:], "$")
 		// :copy keeps the implicit local copy alongside the forward -- the same
 		// stealth signal as Exim's `unseen`.
 		copyRedirect := sieveHasTag(args, ":copy")
@@ -508,6 +505,15 @@ func sieveActionToFilter(verb string, args []sieveToken) (filterAction, bool) {
 		return filterAction{verb: "finish"}, true
 	}
 	return filterAction{}, false
+}
+
+// sieveAddressUnresolved reports whether the variables in a redirect address can
+// change where the mail goes. They are filled in before the address is read, so
+// a value can end a comment early and put another address in front of it.
+// Without a comment, nothing before the written domain can replace it.
+func sieveAddressUnresolved(address string) bool {
+	return strings.Contains(address, "${") && (strings.ContainsAny(address, "()") ||
+		strings.Contains(address[strings.LastIndexByte(address, '@')+1:], "$"))
 }
 
 func lastSieveString(args []sieveToken) string {
