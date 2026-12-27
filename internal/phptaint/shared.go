@@ -99,12 +99,35 @@ func (f *scopeFacts) entryOf(v *ast.ExprVariable) superEntry {
 	return superEntry{array: varName(v.Name)}
 }
 
-func superEntryOf(array string, dim ast.Vertex) (superEntry, bool) {
-	if !superglobals[array] {
-		return superEntry{}, false
+// superEntryOf resolves a chain of array accesses. It returns the variable the
+// chain starts from, or nil, and the entry if that is a superglobal. Before PHP
+// 8.1 $GLOBALS also holds itself, and it holds the other superglobals.
+func superEntryOf(n ast.Vertex) (*ast.ExprVariable, superEntry) {
+	var dims []ast.Vertex
+	for {
+		switch v := n.(type) {
+		case *ast.ExprBrackets:
+			n = v.Expr
+		case *ast.ExprArrayDimFetch:
+			dims, n = append(dims, v.Dim), v.Var
+		case *ast.ExprVariable:
+			return v, resolveEntry(varName(v.Name), dims)
+		default:
+			return nil, superEntry{}
+		}
 	}
-	key, known := entryKey(dim)
-	return superEntry{array, key, known}, true
+}
+
+// resolveEntry takes the keys from the last one to the first.
+func resolveEntry(array string, dims []ast.Vertex) superEntry {
+	for i := len(dims) - 1; i >= 0 && superglobals[array]; i-- {
+		key, known := entryKey(dims[i])
+		if array != "GLOBALS" || !superglobals[key] {
+			return superEntry{array, key, known}
+		}
+		array = key
+	}
+	return superEntry{array: array}
 }
 
 // entryKey returns the key as PHP stores it, or known false. A key left
@@ -132,40 +155,33 @@ func entryKey(dim ast.Vertex) (key string, known bool) {
 // accessRoot names the variable a chain of array accesses starts from: an
 // entry of a superglobal counts as a variable of its own.
 func accessRoot(n ast.Vertex) string {
-	var dim ast.Vertex
-	for {
-		switch v := n.(type) {
-		case *ast.ExprBrackets:
-			n = v.Expr
-		case *ast.ExprArrayDimFetch:
-			dim, n = v.Dim, v.Var
-		case *ast.ExprVariable:
-			name := varName(v.Name)
-			if entry, ok := superEntryOf(name, dim); ok && entry.known {
-				return entry.name()
-			}
-			return name
-		default:
-			return ""
-		}
+	_, entry := superEntryOf(n)
+	if entry.known {
+		return entry.name()
 	}
+	return entry.array
 }
 
 func (v *factVisitor) ExprArrayDimFetch(n *ast.ExprArrayDimFetch) {
-	base, ok := unparenthesized(n.Var).(*ast.ExprVariable)
-	if !ok || !superglobals[varName(base.Name)] || !v.f.count() || v.excluded(n) {
+	// The traverser goes from an access straight to the one inside it, so the
+	// outermost one resolves the whole chain once.
+	inner := v.innerFetch == n
+	v.innerFetch, _ = unparenthesized(n.Var).(*ast.ExprArrayDimFetch)
+	if inner {
 		return
 	}
-	v.f.entry(base, n.Dim)
+	base, entry := superEntryOf(n)
+	if base == nil || !superglobals[entry.array] || !v.f.count() || v.excluded(n) {
+		return
+	}
+	v.f.entry(base, entry)
 }
 
-func (f *scopeFacts) entry(base *ast.ExprVariable, dim ast.Vertex) {
-	if entry, ok := superEntryOf(varName(base.Name), dim); ok && entry.known {
-		if f.entries == nil {
-			f.entries = map[*ast.ExprVariable]superEntry{}
-		}
-		f.entries[base] = entry
+func (f *scopeFacts) entry(base *ast.ExprVariable, entry superEntry) {
+	if f.entries == nil {
+		f.entries = map[*ast.ExprVariable]superEntry{}
 	}
+	f.entries[base] = entry
 }
 
 func (v *factVisitor) ExprNew(n *ast.ExprNew) {
@@ -919,17 +935,17 @@ func (b *sharedBuilder) bindBodies(passes map[ast.Vertex][]passedArg) {
 			writes.add(v.name, v.ref)
 		}
 		for _, v := range facts.varNodes {
-			array := varName(v.Name)
-			if !superglobals[array] {
+			if !superglobals[varName(v.Name)] {
 				continue
 			}
 			entry := facts.entryOf(v)
 			ref := b.superglobal(entry)
 			reads.add(entry.name(), ref)
 			if entry.known {
-				array = entry.name()
+				writes.add(entry.name(), ref)
+			} else {
+				writes.add(entry.array, ref)
 			}
-			writes.add(array, ref)
 		}
 		body := sharedScope{facts: facts}
 		for _, n := range facts.propNodes {

@@ -380,7 +380,7 @@ func (g *loopGraph) writeBack(reverse map[int]int) {
 	writers := map[string][]int{}
 	for id, back := range reverse {
 		name := g.assignments[id].target
-		writers[name] = nil
+		writers[readName(name)] = nil
 		if base, _, ok := strings.Cut(name, "->"); ok {
 			group, found := computed[base]
 			if !found {
@@ -392,12 +392,13 @@ func (g *loopGraph) writeBack(reverse map[int]int) {
 	}
 	for id, a := range g.assignments {
 		if a.computed {
-			if group, ok := computed[a.target]; ok {
+			if group, ok := computed[arrayName(a.target)]; ok {
 				g.link(group, id)
 			}
 		}
-		if _, ok := writers[a.target]; ok {
-			writers[a.target] = append(writers[a.target], id)
+		name := readName(a.target)
+		if _, ok := writers[name]; ok {
+			writers[name] = append(writers[name], id)
 		}
 	}
 	for _, ids := range writers {
@@ -501,7 +502,7 @@ func (s summaryTables) forScope(f *scopeFacts) summaryTables {
 	record := func(values map[ast.Vertex]gradeSet, receiver ast.Vertex) {
 		receiver = unparenthesized(receiver)
 		if key := assignedTargetKey(receiver); key != "" {
-			values[accessBase(receiver)] = st[key]
+			values[accessBase(receiver)] = st[readName(key)]
 		} else if c, ok := calls[receiver]; ok {
 			values[receiver], _ = s.terminal.lookup(c)
 		}

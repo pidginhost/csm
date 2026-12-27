@@ -182,6 +182,57 @@ func TestSuperglobalInOneBody(t *testing.T) {
 	}
 }
 
+func TestSuperglobalAliases(t *testing.T) {
+	for _, src := range []string{
+		`$_SESSION = &$x; $_SESSION['a'] = REMOTE; eval($x['a']);`,
+		`$_SESSION = &$x['s']; $_SESSION['a'] = REMOTE; eval($x['s']['a']);`,
+		`$_POST = &$_SESSION; $_POST['a'] = REMOTE; eval($_SESSION['a']);`,
+		`$_POST = &$_SESSION; $_SESSION['a'] = REMOTE; eval($_POST['a']);`,
+		`$x = &$_SESSION; $_SESSION['a'] = REMOTE; eval($x['a']);`,
+		`$x = &$_SESSION; $x['a'] = REMOTE; eval($_SESSION['a']);`,
+		`$_SESSION[$k] = &$x; $_SESSION['a'] = REMOTE; eval($x);`,
+		`foreach ($x as &$_SESSION[$k]) { $_SESSION['a'] = REMOTE; } eval($x[0]);`,
+		`$g = &$GLOBALS; $g['x'] = REMOTE; eval($GLOBALS['x']);`,
+		`$GLOBALS['GLOBALS']['x'] = REMOTE; eval($GLOBALS['x']);`,
+		`$GLOBALS['x'] = REMOTE; eval($GLOBALS['GLOBALS']['x']);`,
+		`$GLOBALS['GLOBALS']['x'] = REMOTE; eval($GLOBALS[('GLOBALS')]['GLOBALS']['x']['y']);`,
+		`$GLOBALS['GLOBALS'][$k] = REMOTE; eval($GLOBALS['x']);`,
+		`$GLOBALS[$k]['x'] = REMOTE; eval($GLOBALS['x']);`,
+		`$GLOBALS['x'] = REMOTE; eval($GLOBALS[$k]['x']);`,
+		`$GLOBALS['_SESSION']['x'] = REMOTE; eval($_SESSION['x']);`,
+		`$_SESSION['x'] = REMOTE; eval($GLOBALS['_SESSION']['x']);`,
+		`$GLOBALS['GLOBALS']['o']->x = REMOTE; eval($GLOBALS['o']->x);`,
+		`$_SESSION[$k] = REMOTE; foreach ($_SESSION['g'] as $v) {} eval($v);`,
+		`$_SESSION['g'] = g(); function g() { yield 1; return REMOTE; } eval($_SESSION[$k]->getReturn());`,
+	} {
+		for fetch, want := range map[string]Confidence{`curl_exec($c)`: ConfidenceHigh, `base64_decode(file_get_contents($p))`: ConfidenceCertain} {
+			code := strings.ReplaceAll(src, "REMOTE", fetch)
+			r := Analyze(context.Background(), []byte("<?php "+code))
+			if r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != want {
+				t.Errorf("%s: got %+v, want one %v flow", code, r, want)
+			}
+		}
+	}
+	for _, src := range []string{
+		`function a() { $GLOBALS['GLOBALS']['x'] = curl_exec($c); } function b() { global $x; eval($x); }`,
+		`function a() { $GLOBALS['_SESSION']['x'] = curl_exec($c); } function b() { eval($_SESSION['x']); }`,
+		`function a() { global $x; $_SESSION = &$x; } function b() { $_SESSION['a'] = curl_exec($c); } function c() { global $x; eval($x['a']); }`,
+	} {
+		if r := Analyze(context.Background(), []byte("<?php "+src)); r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != ConfidenceHigh {
+			t.Errorf("%s: got %+v, want one high flow", src, r)
+		}
+	}
+	for _, src := range []string{
+		`$GLOBALS['GLOBALS']['x'] = curl_exec($c); eval($GLOBALS['y']);`,
+		`$GLOBALS['_SESSION']['x'] = curl_exec($c); eval($_SESSION['y']); eval($GLOBALS['x']);`,
+		`$x = &$_SESSION['a']; $_SESSION['b'] = curl_exec($c); eval($x);`,
+	} {
+		if r := Analyze(context.Background(), []byte("<?php "+src)); r.Status != StatusAnalyzed || len(r.Results) != 0 {
+			t.Errorf("%s: got %+v, want no flow", src, r)
+		}
+	}
+}
+
 // Code that shares content between bodies without running any of it.
 func TestContentSharedWithoutRunning(t *testing.T) {
 	for name, src := range map[string]string{

@@ -420,7 +420,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 	// concrete assignment expression has received its own RHS origins.
 	for _, reference := range f.references {
 		target := assignedTargetKey(reference.Expr)
-		source := assignedTargetKey(reference.Var)
+		source := readName(assignedTargetKey(reference.Var))
 		if target == "" || source == "" {
 			continue
 		}

@@ -205,6 +205,7 @@ type factVisitor struct {
 	f               *scopeFacts
 	functionAliases map[string]string
 	joinedNames     *nameJoiner
+	innerFetch      *ast.ExprArrayDimFetch // see ExprArrayDimFetch
 }
 
 // excluded reports whether n's position falls inside a nested declaration
@@ -299,7 +300,7 @@ func (v *factVisitor) ScalarEncapsedStringVar(n *ast.ScalarEncapsedStringVar) {
 	variable := &ast.ExprVariable{Position: n.Position, Name: n.Name}
 	v.ExprVariable(variable)
 	if superglobals[varName(n.Name)] && !v.excluded(n) {
-		v.f.entry(variable, n.Dim)
+		v.f.entry(variable, resolveEntry(varName(n.Name), []ast.Vertex{n.Dim}))
 	}
 }
 
