@@ -12,12 +12,11 @@ import (
 
 const uidCacheMissTTL = time.Minute
 
-// uidCache caches uid -> username from /etc/passwd. The first Lookup of an
-// unknown uid reads and parses the file; subsequent lookups return from the
-// in-memory map. Process-lifetime: callers that need fresh data after a
-// useradd should call Refresh().
+// uidCache caches uid -> username from /etc/passwd. A Lookup reads the file
+// again only after it changed: a new account can get a removed account's uid.
 type uidCache struct {
 	lastHomeRead time.Time
+	parsed       os.FileInfo // the file m was read from, nil before the first read
 	path         string
 	mu           sync.RWMutex
 	m            map[uint32]string
@@ -37,8 +36,8 @@ func LookupUser(uid uint32) string { return defaultUIDCache.Lookup(uid) }
 // swapDefaultUIDCacheForTest replaces defaultUIDCache with a cache pointed at
 // path and returns a function that restores the original. Test-only helper:
 // existing tests stub /etc/passwd via osFS, but the cache reads the real file
-// directly (so the daemon never burns syscalls per-event). This shim lets the
-// tests stage a fixture file and have LookupUser read from it.
+// directly. This shim lets the tests stage a fixture file and have LookupUser
+// read from it.
 func swapDefaultUIDCacheForTest(path string) func() {
 	prev := defaultUIDCache
 	defaultUIDCache = newUIDCache(path)
@@ -50,25 +49,29 @@ func swapDefaultUIDCacheForTest(path string) func() {
 func SwapUIDCacheForTest(path string) func() { return swapDefaultUIDCacheForTest(path) }
 
 func (c *uidCache) Lookup(uid uint32) string {
+	info, err := os.Stat(c.path)
 	c.mu.RLock()
-	if name, ok := c.m[uid]; ok {
-		c.mu.RUnlock()
-		return name
-	}
+	name, known := c.m[uid]
+	stale := err == nil && !c.readFrom(info)
 	c.mu.RUnlock()
+	if stale {
+		c.mu.Lock()
+		if !c.readFrom(info) {
+			_ = c.parseLocked()
+		}
+		name, known = c.m[uid]
+		c.mu.Unlock()
+	}
+	if !known {
+		return fmt.Sprintf("uid:%d", uid)
+	}
+	return name
+}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if name, ok := c.m[uid]; ok {
-		return name
-	}
-	_ = c.parseLocked()
-	if name, ok := c.m[uid]; ok {
-		return name
-	}
-	miss := fmt.Sprintf("uid:%d", uid)
-	c.m[uid] = miss
-	return miss
+// readFrom reports whether the cache holds the file that info describes.
+// Caller holds the lock.
+func (c *uidCache) readFrom(info os.FileInfo) bool {
+	return c.parsed != nil && os.SameFile(c.parsed, info) && c.parsed.Size() == info.Size() && c.parsed.ModTime().Equal(info.ModTime())
 }
 
 // Refresh drops the cache. The next Lookup re-reads /etc/passwd.
@@ -77,6 +80,7 @@ func (c *uidCache) Refresh() {
 	c.m = map[uint32]string{}
 	c.homes = map[string]string{}
 	c.lastHomeRead = time.Time{}
+	c.parsed = nil
 	c.mu.Unlock()
 }
 
@@ -113,10 +117,17 @@ func (c *uidCache) refreshHomes() (map[string]string, error) {
 // write lock.
 func (c *uidCache) parseLocked() error {
 	c.lastHomeRead = time.Now()
+	// Before the read: a change during it is then seen by the next Lookup.
+	info, err := os.Stat(c.path)
+	if err != nil {
+		return err
+	}
 	data, err := os.ReadFile(c.path)
 	if err != nil {
 		return err
 	}
+	c.parsed = info
+	c.m = make(map[uint32]string)
 	c.homes = make(map[string]string)
 	for uid, fields := range passwdEntries(data) {
 		c.m[uid] = fields[0]

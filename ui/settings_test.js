@@ -120,6 +120,35 @@ test('an enum value outside the options is kept and never sent unless changed', 
     assert.deepEqual(post(page, '/api/v1/settings/alerts').body, { changes: { 'alerts.enabled': true } });
 });
 
+// The page shows where a value comes from when csm.yaml does not decide it.
+test('a value from a drop-in names its source, and an unset switch its default', async () => {
+    const page = await settingsPage('alerts');
+    page.window.dispatchEvent(new page.window.Event('csm:refresh-now'));
+    await settle();
+    const triState = path => ({ yaml_path: path, label: path, type: 'bool', nullable: true });
+    page.respond('/api/v1/settings/alerts', 200, {
+        etag: 'e2',
+        section: { id: 'alerts', title: 'Alerts', fields: [triState('dry_run'), triState('suspend'),
+            { yaml_path: 'enabled', label: 'Enabled', type: 'bool' },
+            { yaml_path: 'names', label: 'Names', type: '[]string' }] },
+        values: { dry_run: false, suspend: null, enabled: true, names: ['a'] },
+        drop_in_fields: ['dry_run', 'enabled', 'names']
+    });
+    await settle();
+    const field = id => page.document.getElementById(id).closest('.settings-field');
+    const shown = id => {
+        const select = page.document.getElementById(id);
+        return Array.from(select.children).find(option => option.value === select.value).textContent;
+    };
+    assert.equal(shown('f_dry_run'), 'Disabled');
+    assert.equal(shown('f_suspend'), 'Default (enabled)');
+    for (const id of ['f_dry_run', 'f_enabled']) {
+        assert.match(field(id).textContent, /Set by a drop-in file in conf\.d\. Change it there\./);
+    }
+    assert.match(field('f_names').textContent, /A drop-in file in conf\.d adds entries to this list\./);
+    assert.doesNotMatch(field('f_suspend').textContent, /conf\.d/);
+});
+
 test('save shows the server warnings', async () => {
     const page = await settingsPage('alerts');
     toggle(page, 'f_alerts_enabled');

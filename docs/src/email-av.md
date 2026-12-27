@@ -69,7 +69,7 @@ If a quarantine or a release completes only partially, inspect both the spool an
 
 The Email page (`/email`) shows:
 
-- AV watcher status (active, engine health).
+- AV watcher status (active, engine health). ClamAV shows as the running scanner sees it, with the socket it uses.
 - Scan statistics (scanned, infected, quarantined).
 - The quarantined email list, with release/delete actions.
 

@@ -94,11 +94,13 @@ CSM captures the audit attribution when it authorizes the action. The attributio
 
 The editor is searchable and groups large sections. It shows field-level validation errors and restart notices, accepts redacted secret updates, and applies firewall changes tentatively with a rollback timer.
 
+The page shows the values in effect. A note under a field says when its value or list entries come from a drop-in file in `conf.d`.
+
 Commands, file paths, sockets and environment variable names are shown read-only and change only in `csm.yaml`. Changing the rspamd or upstream address requires entering its credential again.
 
 A save edits only the values you changed in `csm.yaml`:
 
-- A setting you did not touch is never written, also when it is missing from the file. A switch that has its own default when unset shows **Default**, **Enabled** or **Disabled**.
+- A setting you did not touch is never written, also when it is missing from the file. A switch that has its own default when unset shows **Default (enabled)**, **Enabled** or **Disabled**.
 - A section missing from the file is added.
 - A number outside the limits of its field is refused. A value already in the file that is outside them stays as it is.
 - Clearing a field that has a built-in default brings the default back.

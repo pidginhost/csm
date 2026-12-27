@@ -107,6 +107,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- The Settings page now marks values and list entries that come from a `conf.d` drop-in file, and shows that unset default-on switches are enabled.
+- Findings now name the current account when a new account gets the user ID of a removed one.
+- The Email page now shows ClamAV as down whenever the email scanner cannot reach it.
 - The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
 - If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
 - Invalid cPanel update times no longer lower the severity of password change alerts.

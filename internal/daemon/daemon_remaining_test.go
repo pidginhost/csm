@@ -316,6 +316,9 @@ func TestStartSpoolWatcher_EnabledOnMacOS(t *testing.T) {
 	if !ok || status.Status != "ok" || !status.CapacityUnavailable || status.Depth != 0 || status.InFlight != 0 || status.DroppedTotal != 0 {
 		t.Fatalf("email AV queue health was not published: found=%v status=%+v", ok, status)
 	}
+	if d.emailClamd == nil || d.emailClamd.Socket() != cfg.EmailAV.ClamdSocket {
+		t.Error("the Web UI has no running ClamAV scanner to ask")
+	}
 	// On macOS, NewSpoolWatcher returns error. Should not panic.
 	if d.getSpoolWatcher() != nil {
 		t.Error("spoolWatcher should be nil on macOS")

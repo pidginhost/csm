@@ -2,9 +2,14 @@ package webui
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/emailav"
 )
 
 // The daemon falls back to a discovered clamd socket when the configured one is
@@ -69,5 +74,45 @@ func TestAPIEmailAVStatusKeepsAWorkingConfiguredSocket(t *testing.T) {
 	}
 	if !resp.ClamdAvailable || resp.ClamdSocket != configured {
 		t.Errorf("available=%v socket=%q, want true and %q", resp.ClamdAvailable, resp.ClamdSocket, configured)
+	}
+}
+
+// The scanner keeps the socket it trusted while that is down. The card asks the
+// scanner, so it cannot call another socket available that mail never uses.
+func TestAPIEmailAVStatusAsksTheRunningScanner(t *testing.T) {
+	previousResolve, previousProbe := resolveClamdSocket, clamdSocketAvailable
+	resolveClamdSocket = func(string) (string, bool) { return "/tmp/clamd.sock", false }
+	clamdSocketAvailable = func(string) bool { return true }
+	t.Cleanup(func() { resolveClamdSocket, clamdSocketAvailable = previousResolve, previousProbe })
+
+	dir, err := os.MkdirTemp("", "clamd") // t.TempDir is too long for a socket path
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	protected := filepath.Join(dir, "clamd.sock")
+	s := newTestServer(t, "tok")
+	s.cfg.EmailAV.Enabled = true
+	s.SetEmailClamd(emailav.NewDiscoveringClamdScanner("/tmp/clamd.sock", func() string { return protected }))
+	status := func() emailAVStatusResponse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.apiEmailAVStatus(w, httptest.NewRequest("GET", "/", nil))
+		var resp emailAVStatusResponse
+		if jsonErr := json.Unmarshal(w.Body.Bytes(), &resp); jsonErr != nil {
+			t.Fatalf("bad JSON: %v", jsonErr)
+		}
+		return resp
+	}
+	if resp := status(); resp.ClamdAvailable || resp.ClamdSocket != protected {
+		t.Errorf("scanner down: available=%v socket=%q, want false and %q", resp.ClamdAvailable, resp.ClamdSocket, protected)
+	}
+	l, err := net.Listen("unix", protected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	if resp := status(); !resp.ClamdAvailable || resp.ClamdSocket != protected {
+		t.Errorf("scanner up: available=%v socket=%q, want true and %q", resp.ClamdAvailable, resp.ClamdSocket, protected)
 	}
 }

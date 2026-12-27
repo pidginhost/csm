@@ -93,6 +93,7 @@ type Daemon struct {
 	spoolWatcherMu   sync.Mutex
 	forwarderWatcher *ForwarderWatcher
 	emailQuarantine  *emailav.Quarantine
+	emailClamd       *emailav.ClamdScanner
 	webServer        *webui.Server
 	challengeServer  *challenge.Server
 	ipList           *challenge.IPList
@@ -3576,6 +3577,7 @@ func (d *Daemon) startSpoolWatcher() {
 	// Create quarantine
 	quar := emailav.NewQuarantine("/opt/csm/quarantine/email")
 	d.emailQuarantine = quar
+	d.emailClamd = clamScanner
 
 	// Create and start spool watcher
 	sw, err := NewSpoolWatcher(d.cfg, d.alertCh, orch, quar, d.mailStats.RecordQuarantine, d.spoolExtractor(), &d.parseFindings) //nolint:staticcheck // The Linux constructor is fallible; the non-Linux stub always returns an error.
@@ -3712,6 +3714,7 @@ func (d *Daemon) syncEmailAVWebState() {
 		return
 	}
 	d.webServer.SetEmailQuarantine(d.emailQuarantine)
+	d.webServer.SetEmailClamd(d.emailClamd)
 	if sw := d.getSpoolWatcher(); sw != nil {
 		if sw.PermissionMode() {
 			d.webServer.SetEmailAVWatcherMode("permission")

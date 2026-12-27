@@ -114,11 +114,12 @@ type Server struct {
 	logWatcherCount func() int  // live daemon reader; nil outside the daemon
 	blocker         IPBlocker
 	geoIPDB         atomic.Pointer[geoip.DB]
-	// emailQuarantine, emailAVWatcherMode and the mail decision counter
-	// mailStats are installed by the daemon after the listener already
+	// emailQuarantine, emailClamd, emailAVWatcherMode and the mail decision
+	// counter mailStats are installed by the daemon after the listener already
 	// serves; request goroutines read them, so they are held atomically and
 	// read through the accessors below.
 	emailQuarantine    atomic.Pointer[emailav.Quarantine]
+	emailClamd         atomic.Pointer[emailav.ClamdScanner]
 	emailAVWatcherMode atomic.Value // string
 	mailStats          atomic.Pointer[mailstats.Counter]
 	forwarderSource    inventory.Source
@@ -817,6 +818,12 @@ func (s *Server) logWatchersRunning() int {
 // SetEmailQuarantine sets the email quarantine for the email AV API endpoints.
 func (s *Server) SetEmailQuarantine(q *emailav.Quarantine) {
 	s.emailQuarantine.Store(q)
+}
+
+// SetEmailClamd sets the ClamAV scanner whose state the email AV status API
+// reports.
+func (s *Server) SetEmailClamd(c *emailav.ClamdScanner) {
+	s.emailClamd.Store(c)
 }
 
 // SetEmailAVWatcherMode sets the watcher mode string for the email AV status API.
