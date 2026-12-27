@@ -127,37 +127,43 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 	return e.unblockIPLocked(ip)
 }
 
+type allowUndo struct {
+	expected  []AllowedEntry
+	expiresAt time.Time
+}
+
 // RestoreAllowIfUnchanged puts back the allow rule of source that an action
 // replaced, or removes the one it added when prior is nil or has lapsed. It
 // refuses once the address is blocked or its allow rules differ from expected.
 func (e *Engine) RestoreAllowIfUnchanged(ip, source string, expected []AllowedEntry, prior *AllowedEntry) error {
-	unchanged := func(ip string) error {
-		state := e.loadStateFile()
-		if e.stateReadErr != nil {
-			return e.stateReadErr
-		}
-		if _, blocked := blockedStateEntry(state, ip); blocked {
-			return ErrBlockChanged
-		}
-		live, err := e.isBlockedLiveLocked(ip)
-		if err != nil {
-			return err
-		}
-		if live {
-			return ErrBlockChanged
-		}
-		if !state.AllowsUnchanged(ip, expected, time.Now()) {
-			return ErrAllowChanged
-		}
-		return nil
+	undo := &allowUndo{expected: expected}
+	if prior == nil {
+		return e.changeAllow(ip, "", source, 0, "remove_allow", undo)
 	}
-	if prior != nil && prior.ExpiresAt.IsZero() {
-		return e.allowIP(ip, prior.Reason, source, 0, "allow", unchanged)
+	if prior.ExpiresAt.IsZero() {
+		return e.changeAllow(ip, prior.Reason, source, 0, "allow", undo)
 	}
-	if prior != nil {
-		if ttl := time.Until(prior.ExpiresAt); ttl > 0 {
-			return e.allowIP(ip, prior.Reason, source, ttl, "temp_allow", unchanged)
-		}
+	undo.expiresAt = prior.ExpiresAt
+	return e.changeAllow(ip, prior.Reason, source, 0, "temp_allow", undo)
+}
+
+func (e *Engine) checkAllowUndoLocked(ip string, expected []AllowedEntry) error {
+	state := e.loadStateFile()
+	if e.stateReadErr != nil {
+		return e.stateReadErr
 	}
-	return e.removeAllowIPBySource(ip, source, unchanged)
+	if _, blocked := blockedStateEntry(state, ip); blocked {
+		return ErrBlockChanged
+	}
+	live, err := e.isBlockedLiveLocked(ip)
+	if err != nil {
+		return err
+	}
+	if live {
+		return ErrBlockChanged
+	}
+	if !state.AllowsUnchanged(ip, expected, time.Now()) {
+		return ErrAllowChanged
+	}
+	return nil
 }

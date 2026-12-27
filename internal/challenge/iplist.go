@@ -101,8 +101,8 @@ type IPList struct {
 	lastPassPrune time.Time
 	mu            sync.Mutex
 	gate          PortGate
-	// Take gateMu before mu so Allow and Revoke follow membership changes
-	// in order without holding the list lock during netlink calls.
+	// Take gateMu before mu. It orders all membership changes, map writes
+	// and port gate updates without making lookups wait for disk or netlink.
 	gateMu sync.Mutex
 }
 
@@ -167,11 +167,11 @@ func (l *IPList) SetNginxMap(path string, reload func() error) {
 	if strings.TrimSpace(path) == "" {
 		path = DefaultNginxMapPath
 	}
-	l.mu.Lock()
+	l.gateMu.Lock()
 	l.nginxPath = path
 	l.nginxReload = reload
 	changed := l.flush()
-	l.mu.Unlock()
+	l.gateMu.Unlock()
 	l.reloadNginx(changed, reload)
 }
 
@@ -255,11 +255,11 @@ func (l *IPList) put(ip string, e challengeEntry, duration time.Duration, replac
 	}
 	e.ExpiresAt = time.Now().Add(duration)
 	l.ips[ip] = e
-	changed := l.flush()
 	gate := l.gate
 	reload := l.nginxReload
 	l.mu.Unlock()
 
+	changed := l.flush()
 	if gate != nil {
 		if err := gate.Allow(ip, duration); err != nil {
 			fmt.Fprintf(os.Stderr, "challenge: port-gate allow %s: %v\n", ip, err)
@@ -296,12 +296,12 @@ func (l *IPList) remove(ip string, passedAt time.Time, centralOnly bool) bool {
 	if !passedAt.IsZero() && passedAt.After(l.passes[ip]) {
 		l.passes[ip] = passedAt
 	}
-	changed := l.flush()
 	gate := l.gate
 	reload := l.nginxReload
 	store := l.passStore
 	l.mu.Unlock()
 
+	changed := l.flush()
 	// Only revoke the kernel gate for an IP that was actually on the list: the
 	// gate element is created alongside the entry (Add -> Allow), so an IP that
 	// was never listed has no element to delete. Without this guard, verified
@@ -341,6 +341,7 @@ func (l *IPList) Count() int {
 // The caller is expected to hard-block returned IPs. An address that passed
 // within passEscalationGrace is not returned: it proved a browser and left.
 func (l *IPList) ExpiredEntries() []ExpiredEntry {
+	l.gateMu.Lock()
 	l.mu.Lock()
 	now := time.Now()
 	graceStart := now.Add(-passEscalationGrace)
@@ -361,11 +362,8 @@ func (l *IPList) ExpiredEntries() []ExpiredEntry {
 			removed = true
 		}
 	}
-	var changed bool
-	if removed || l.mapErr != nil {
-		changed = l.flush()
-	}
-	changed = changed || l.nginxReloadErr != nil
+	writeMaps := removed || l.mapErr != nil
+	changed := l.nginxReloadErr != nil
 	reload := l.nginxReload
 	ps := l.passStore
 	prune := ps != nil && now.Sub(l.lastPassPrune) >= time.Hour
@@ -373,6 +371,10 @@ func (l *IPList) ExpiredEntries() []ExpiredEntry {
 		l.lastPassPrune = now
 	}
 	l.mu.Unlock()
+	if writeMaps {
+		changed = l.flush() || changed
+	}
+	l.gateMu.Unlock()
 	l.reloadNginx(changed, reload)
 	// Reuse the store's time-based cleanup during normal maintenance, not
 	// only at startup. Never evict a live pass to make room for another IP.
@@ -402,8 +404,8 @@ func (l *IPList) MapError() error {
 }
 
 // flush writes the IP list to disk in each configured webserver format and
-// keeps a failure in l.mapErr. The caller must hold l.mu. It returns true
-// when the Nginx include changed and needs a reload.
+// keeps a failure in l.mapErr. The caller holds gateMu so the membership
+// stays stable. It returns true when the Nginx include needs a reload.
 func (l *IPList) flush() bool {
 	ips := sortedIPKeys(l.ips)
 
@@ -420,13 +422,16 @@ func (l *IPList) flush() bool {
 		reload, nginxErr = l.flushNginx(ips)
 		err = errors.Join(err, nginxErr)
 	}
+	l.mu.Lock()
+	previous := l.mapErr
+	l.mapErr = err
+	l.mu.Unlock()
 	// Log the change of state only: retries repeat every minute.
-	if err != nil && l.mapErr == nil {
+	if err != nil && previous == nil {
 		fmt.Fprintf(os.Stderr, "challenge: web server map not written, listed visitors may not be challenged: %v\n", err)
-	} else if err == nil && l.mapErr != nil {
+	} else if err == nil && previous != nil {
 		fmt.Fprintln(os.Stderr, "challenge: web server maps are current again")
 	}
-	l.mapErr = err
 	return reload
 }
 
@@ -546,17 +551,19 @@ func (l *IPList) reloadNginx(changed bool, reload func() error) {
 	l.mu.Unlock()
 	err := reload()
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	// A reload that started later read a map at least as new.
 	if started < l.reloadSettled {
+		l.mu.Unlock()
 		return
 	}
 	l.reloadSettled = started
+	previous := l.nginxReloadErr
+	l.nginxReloadErr = err
+	l.mu.Unlock()
 	// Log the change of state only: retries repeat every minute.
-	if err != nil && l.nginxReloadErr == nil {
+	if err != nil && previous == nil {
 		fmt.Fprintf(os.Stderr, "challenge: nginx reload failed, listed visitors may not be challenged: %v\n", err)
-	} else if err == nil && l.nginxReloadErr != nil {
+	} else if err == nil && previous != nil {
 		fmt.Fprintln(os.Stderr, "challenge: nginx has loaded the current map again")
 	}
-	l.nginxReloadErr = err
 }

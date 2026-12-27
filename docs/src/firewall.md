@@ -241,7 +241,9 @@ Rollback state survives daemon restarts: the snapshot and its firewall configura
 - Otherwise it restores the running firewall configuration and rearms the timer for the remaining window.
 - If the daemon refuses to start because the config is invalid, the first start after the deadline still restores the previous config.
 
-If the previous config cannot be restored when the timer expires, the rollback stays pending and CSM retries it, first after seconds and then at most 5 minutes apart. A failed `csm firewall rollback revert` returns the error and is retried the same way.
+If CSM cannot save your confirmation, the timer stays armed. Check the rollback status and confirm again before the deadline to keep the change.
+
+If the previous config cannot be restored when the timer expires, the rollback stays pending and CSM retries it, first after seconds and then at most 5 minutes apart. A failed `csm firewall rollback revert` starts the same retries immediately, even before the deadline.
 
 If the previous config is restored but the restart fails, the rollback is no longer pending, but the unconfirmed settings stay live until CSM restarts. CSM retries the restart on the same schedule until it succeeds, you stop CSM, or you start a new tentative apply.
 

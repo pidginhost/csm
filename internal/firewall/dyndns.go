@@ -98,8 +98,15 @@ func (d *DynDNSResolver) RestoreAllowed(rows []AllowedEntry) int {
 		if !ok || row.Source != SourceDynDNS {
 			continue
 		}
-		d.resolved[host] = append(d.resolved[host], row.IP)
-		d.restored[row.IP] = true
+		// The engine keys allows by address, even for an older row that
+		// spells an IPv4 address as mapped IPv6.
+		ip := net.ParseIP(row.IP)
+		if ip == nil {
+			continue
+		}
+		key := ip.String()
+		d.resolved[host] = append(d.resolved[host], key)
+		d.restored[key] = true
 	}
 	return len(d.restored)
 }
@@ -273,7 +280,13 @@ func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
 		d.updateGuardFailure(host)
 		return
 	}
+	for i, ip := range newIPs {
+		if addr := net.ParseIP(ip); addr != nil {
+			newIPs[i] = addr.String()
+		}
+	}
 	sort.Strings(newIPs)
+	newIPs = slices.Compact(newIPs)
 
 	d.mu.Lock()
 	oldIPs := d.resolved[host]
@@ -304,6 +317,11 @@ func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
 		}
 		if err := d.engine.AllowIP(ip, reason, SourceDynDNS); err != nil {
 			fmt.Fprintf(os.Stderr, "dyndns: error allowing %s (%s): %v\n", ip, host, err)
+			// A shared allow already exists. Losing this claim would let
+			// the previous host remove it when that host retires.
+			if held, _ := d.otherClaims(host, ip); held {
+				successIPs = append(successIPs, ip)
+			}
 			continue
 		}
 		successIPs = append(successIPs, ip)

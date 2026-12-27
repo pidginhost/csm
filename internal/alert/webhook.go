@@ -4,16 +4,18 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -37,7 +39,14 @@ const maxWebhookResponseDrainDuration = 250 * time.Millisecond
 // backed by the shared transport, so the keepalive pool is shared
 // across dispatches without losing per-call timeout configurability.
 func httpClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, Transport: webhookTransport}
+	return &http.Client{Timeout: timeout, Transport: webhookTransport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		// Redirect targets commonly log Referer, including its path and query.
+		req.Header.Del("Referer")
+		if len(via) >= 10 || req.Method != via[0].Method {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}
 }
 
 // SetWebhookTransportForTest lets tests inject a fake RoundTripper.
@@ -77,10 +86,57 @@ func closeWebhookResponseBody(resp *http.Response) {
 }
 
 func SendWebhook(cfg *config.Config, subject, body string) error {
+	_, err := sendWebhook(cfg, subject, body)
+	return err
+}
+
+// sendWebhookFindings records only whole findings in the accepted message.
+// Severity order can differ from input order, and Slack escapes text before
+// cutting it. Measure each span once, only on a truncated delivery.
+func sendWebhookFindings(cfg *config.Config, findings []Finding) ([]Finding, error) {
+	subject := buildSubject(cfg.Hostname, findings)
+	type span struct{ index, end int }
+	var spans []span
+	body := formatAlert(cfg.Hostname, findings, func(index, end int) {
+		spans = append(spans, span{index, end})
+	})
+	room, err := sendWebhook(cfg, subject, body)
+	if err != nil {
+		return nil, err
+	}
+	if room < 0 {
+		return findings, nil
+	}
+	var sent []Finding
+	start := 0
+	for _, part := range spans {
+		text := body[start:part.end]
+		if cfg.Alerts.Webhook.Type == "slack" {
+			text = slackEscape.Replace(strings.ToValidUTF8(text, "\uFFFD"))
+		}
+		room -= len(text)
+		// A first finding over the limit never fits. Waiting for it would
+		// repeat it forever and hold back the rest.
+		if room < 0 && len(sent) > 0 {
+			break
+		}
+		sent = append(sent, findings[part.index])
+		start = part.end
+	}
+	if len(sent) < len(findings) {
+		return sent, fmt.Errorf("message cut before %d findings were fully delivered", len(findings)-len(sent))
+	}
+	return sent, nil
+}
+
+// room is the number of body bytes retained on truncation, or -1 for a
+// complete delivery. For Slack these are bytes after escaping.
+func sendWebhook(cfg *config.Config, subject, body string) (int, error) {
 	endpoint := cfg.Alerts.Webhook.URL
 	if endpoint == "" {
-		return fmt.Errorf("no webhook URL configured")
+		return 0, fmt.Errorf("no webhook URL configured")
 	}
+	room := -1
 
 	contentType := "application/json"
 	var payload []byte
@@ -88,9 +144,14 @@ func SendWebhook(cfg *config.Config, subject, body string) error {
 
 	switch cfg.Alerts.Webhook.Type {
 	case "slack":
-		payload, err = json.Marshal(map[string]string{"text": slackText(subject, body)})
+		var text string
+		text, room = slackText(subject, body)
+		payload, err = json.Marshal(map[string]string{"text": text})
 	case "discord":
 		contentType, payload, err = discordMessage(subject, body)
+		if len(body) > discordFileLimit {
+			room = discordFileLimit - len(discordFileNotice)
+		}
 	default:
 		payload, err = json.Marshal(map[string]string{
 			"subject": subject,
@@ -98,10 +159,10 @@ func SendWebhook(cfg *config.Config, subject, body string) error {
 		})
 	}
 	if err != nil {
-		return fmt.Errorf("marshaling webhook payload: %w", err)
+		return 0, fmt.Errorf("marshaling webhook payload: %w", err)
 	}
 
-	return postWebhook(endpoint, contentType, payload)
+	return room, postWebhook(endpoint, contentType, payload)
 }
 
 // Chat services limit a message in characters. Counting bytes is never lower.
@@ -113,12 +174,16 @@ const (
 
 const allFindingsInWebUI = "The CSM Web UI has all findings."
 
+const discordFileNotice = "\n\nText cut. " + allFindingsInWebUI + "\n"
+
+var slackEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 // slackText escapes what Slack parses, so finding text cannot mention people
 // or add links.
-func slackText(subject, body string) string {
-	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
-	text, _ := codeBlock("*"+escape(subject)+"*", escape(body), "Text cut. "+allFindingsInWebUI, slackTextLimit)
-	return text
+func slackText(subject, body string) (string, int) {
+	title := "*" + slackEscape.Replace(subject) + "*"
+	const notice = "Text cut. " + allFindingsInWebUI
+	return formatCodeBlock(title, slackEscape.Replace(body), notice, slackTextLimit)
 }
 
 // discordMessage sends text over the message limit as an attached file, with
@@ -142,8 +207,7 @@ func discordMessage(subject, body string) (contentType string, payload []byte, e
 		return "", nil, err
 	}
 	if len(body) > discordFileLimit {
-		notice := "\n\nText cut. " + allFindingsInWebUI + "\n"
-		body = strings.ToValidUTF8(body[:discordFileLimit-len(notice)], "") + notice
+		body = strings.ToValidUTF8(body[:discordFileLimit-len(discordFileNotice)], "") + discordFileNotice
 	}
 	if _, err = io.WriteString(file, body); err != nil {
 		return "", nil, err
@@ -157,26 +221,34 @@ func discordMessage(subject, body string) (contentType string, payload []byte, e
 // codeBlock puts body in a code block it cannot close. A message over limit
 // bytes loses the end of body and closes with notice.
 func codeBlock(title, body, notice string, limit int) (text string, cut bool) {
-	title += "\n```\n"
+	text, kept := formatCodeBlock(title, body, notice, limit)
+	return text, kept >= 0
+}
+
+// formatCodeBlock returns the number of body bytes retained when cut,
+// or -1 if the entire body fits.
+func formatCodeBlock(title, body, notice string, limit int) (string, int) {
+	const open, closeBlock = "\n```\n", "\n```"
 	// Dropping an invalid byte later could join backticks into a new fence.
-	body = strings.ReplaceAll(strings.ToValidUTF8(body, "\uFFFD"), "```", "'''")
-	if len(title)+len(body)+len("\n```") <= limit {
-		return title + body + "\n```", false
+	escape := func(s string) string {
+		return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "```", "'''")
 	}
-	room := max(0, limit-len(title)-len("\n```\n")-len(notice))
-	return title + strings.ToValidUTF8(body[:min(len(body), room)], "") + "\n```\n" + notice, true
+	title, body = escape(title), escape(body)
+	suffix := closeBlock + "\n" + notice
+	if len(title)+len(open)+len(suffix) > limit {
+		title = "[CSM]"
+	}
+	title += open
+	if len(title)+len(body)+len(closeBlock) <= limit {
+		return title + body + closeBlock, -1
+	}
+	room := max(0, limit-len(title)-len(suffix))
+	body = strings.ToValidUTF8(body[:min(len(body), room)], "")
+	return title + body + suffix, len(body)
 }
 
 func postWebhook(endpoint, contentType string, body []byte) error {
 	client := httpClient(10 * time.Second)
-	// A 301, 302 or 303 turns the POST into a GET without the findings, so its
-	// target cannot acknowledge them. A 307 or 308 repeats the POST.
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if req.Method != http.MethodPost || len(via) >= 10 {
-			return http.ErrUseLastResponse
-		}
-		return nil
-	}
 	resp, err := client.Post(endpoint, contentType, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("webhook POST: %w", withoutURL(err))
@@ -188,14 +260,26 @@ func postWebhook(endpoint, contentType string, body []byte) error {
 	return nil
 }
 
-// withoutURL drops the request URL a client error quotes. Webhook and
-// heartbeat URLs carry their credential in the path or query.
+// A malformed redirect or peer response can quote the URL even inside
+// url.Error.Err. Report only known causes, never peer-supplied text.
 func withoutURL(err error) error {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		return ue.Err
+	var cert *tls.CertificateVerificationError
+	var dns *net.DNSError
+	var network net.Error
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errors.New("connection refused")
+	case errors.As(err, &cert):
+		return errors.New("certificate verification failed")
+	case errors.As(err, &network) && network.Timeout():
+		return errors.New("timeout")
+	case errors.As(err, &dns):
+		return errors.New("name resolution failed")
+	case strings.Contains(err.Error(), "invalid control character"):
+		return errors.New("invalid control character in URL")
+	default:
+		return errors.New("HTTP request failed")
 	}
-	return err
 }
 
 // SendWebhookJSON posts a pre-built JSON payload to the configured webhook

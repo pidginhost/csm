@@ -410,6 +410,10 @@ func Deduplicate(findings []Finding) []Finding {
 // FormatAlert formats a list of findings into a human-readable alert body.
 // Sensitive data (passwords, tokens) is redacted before sending.
 func FormatAlert(hostname string, findings []Finding) string {
+	return formatAlert(hostname, findings, nil)
+}
+
+func formatAlert(hostname string, findings []Finding, onFinding func(index, end int)) string {
 	var b strings.Builder
 
 	critCount := 0
@@ -432,9 +436,12 @@ func FormatAlert(hostname string, findings []Finding) string {
 	b.WriteString(strings.Repeat("─", 60) + "\n\n")
 
 	for _, sev := range []Severity{Critical, High, Warning} {
-		for _, f := range findings {
+		for i, f := range findings {
 			if f.Severity == sev {
 				b.WriteString(SanitizeFinding(f).String())
+				if onFinding != nil {
+					onFinding(i, b.Len())
+				}
 				b.WriteString("\n\n")
 			}
 		}
@@ -1158,14 +1165,12 @@ func dispatchWithSources(cfg *config.Config, findings, sources, enforcement, can
 	}
 
 	if len(webhookFindings) > 0 {
-		subject := buildSubject(cfg.Hostname, webhookFindings)
-		body := FormatAlert(cfg.Hostname, webhookFindings)
-		if err := SendWebhook(cfg, subject, body); err != nil {
+		sent, err := sendWebhookFindings(cfg, webhookFindings)
+		if err != nil {
 			addDispatchError(&errs, fmt.Errorf("webhook: %w", err))
-		} else {
-			delivered = append(delivered, webhookFindings...)
-			routineDispatched = routineDispatched || hasRoutineFinding(webhookFindings)
 		}
+		delivered = append(delivered, sent...)
+		routineDispatched = routineDispatched || hasRoutineFinding(sent)
 	}
 
 	// An urgent-only email can succeed while the webhook carrying the routine
