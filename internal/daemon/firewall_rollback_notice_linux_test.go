@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,7 +141,7 @@ func TestFailedApplyReportsTheChangeLeftOnDisk(t *testing.T) {
 	for name, run := range map[string]func(json.RawMessage) (any, error){
 		"restart": c.handleFirewallRestart, "apply-confirmed": c.handleFirewallApplyConfirmed,
 	} {
-		d.fwRestored.Store(false)
+		d.fwRestored.Store(nil)
 		if _, err := run(nil); err == nil {
 			t.Fatalf("%s: a failed apply reported success", name)
 		}
@@ -150,5 +151,83 @@ func TestFailedApplyReportsTheChangeLeftOnDisk(t *testing.T) {
 		if !d.AutomationStatus().FirewallConfigDiffers {
 			t.Errorf("%s: the change left in the config file is not reported", name)
 		}
+	}
+}
+
+func TestSMTPBlockNoticeAfterRollback(t *testing.T) {
+	d, write := noticeDaemon(t)
+	report := smtpReportDaemon(t, d.fwEngine.Config())
+	d.store, d.alertCh = report.store, report.alertCh
+	write("  enabled: true\n  smtp_block: true\n  smtp_allow_users: []\n")
+	rollBackNotice(t, d)
+	if len(d.alertCh) != 1 {
+		t.Fatal("missing candidate warning")
+	}
+	<-d.alertCh
+	if _, err := d.refreshFirewallFromDisk(); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.alertCh) != 1 {
+		t.Fatal("a rolled-back restriction suppressed the next warning")
+	}
+}
+
+func TestRollbackNoticeUsesGatedFirewallConfig(t *testing.T) {
+	d, write := noticeDaemon(t)
+	write("  enabled: true\n  tcp_in: [22, 443]\n  restricted_tcp: [8439]\n" +
+		"challenge:\n  enabled: true\n  listen_addr: 192.0.2.10\n  listen_port: 8439\n  port_gate:\n    enabled: true\n")
+	running, err := loadEffectiveFirewallFromDisk(d.cfg.ConfigFile, d.cfg.ConfigDir, d.challengeGatePort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.restoreFirewallConfig(running)
+	if d.firewallConfigDiffers() {
+		t.Fatal("a challenge port with no installed gate was mistaken for a disk edit")
+	}
+}
+
+func TestRollbackNoticeTracksEntireMainFile(t *testing.T) {
+	d, write := noticeDaemon(t)
+	prefix := "  enabled: true\n  #" + strings.Repeat("x", 1<<20) + "\n"
+	write(prefix + "  tcp_in: [22, 443]\n")
+	d.restoreFirewallConfig(d.fwEngine.Config())
+	if d.firewallConfigDiffers() {
+		t.Fatal("unchanged firewall reported as different")
+	}
+	write(prefix + "  tcp_in: [443]\n")
+	if !d.firewallConfigDiffers() {
+		t.Fatal("missed a change after a long comment in a valid configuration")
+	}
+}
+
+func TestRollbackNoticeWithoutEngine(t *testing.T) {
+	d, write := noticeDaemon(t)
+	confirm, rollback, _ := firewallRollbackFiles(d.cfg.StatePath)
+	if err := snapshotFirewallConfig(rollback, d.fwEngine.Config()); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, rollback, "flush ruleset\n")
+	writeTestFile(t, confirm, string(newFirewallConfirmMarker(time.Now().Add(-time.Minute))))
+	write("  enabled: true\n  tcp_in: [443]\n")
+	d.fwEngine = nil // Startup failed but the kernel dump can still be restored.
+	d.recoverFirewallApplyConfirmed()
+	requirePathMissing(t, confirm)
+	if status := d.AutomationStatus(); !status.FirewallConfigDiffers || status.FirewallManaged {
+		t.Fatal("an unmanaged rollback must still warn about the file")
+	}
+	write("  enabled: true\n  tcp_in: [22, 443]\n")
+	if d.AutomationStatus().FirewallConfigDiffers {
+		t.Fatal("the file matches the restored snapshot again")
+	}
+}
+
+func TestRollbackNoticeWhenRestartRefusesDiskSettings(t *testing.T) {
+	d, write := noticeDaemon(t)
+	write("  enabled: false\n")
+	if _, err := (&ControlListener{d: d}).handleFirewallRestart(nil); err == nil {
+		t.Fatal("a restart must not disable the running firewall")
+	}
+	if !d.AutomationStatus().FirewallConfigDiffers {
+		t.Fatal("a restart refused the edit but the next daemon start still disables the firewall")
 	}
 }

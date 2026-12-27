@@ -167,7 +167,7 @@ type AutomationStatus struct {
 	// FirewallConfirmation is a pending `csm firewall apply-confirmed`
 	// window; nil when none is.
 	FirewallConfirmation *FirewallConfirmation `json:"firewall_confirmation,omitempty"`
-	// FirewallConfigDiffers is set after a firewall change was rolled back
+	// FirewallConfigDiffers is set after a refused change or rollback
 	// while the config file still differs from the running settings.
 	FirewallConfigDiffers bool              `json:"firewall_config_differs,omitempty"`
 	LastAction            *AutomationAction `json:"last_action,omitempty"`

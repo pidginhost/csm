@@ -113,6 +113,7 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 		}
 	}
 	if err != nil {
+		d.forgetSMTPNoticeUnlessApplied(nil)
 		d.fwStartupError = err.Error()
 		csmlog.Error("firewall remains unmanaged after startup attempts", "err", err)
 		return

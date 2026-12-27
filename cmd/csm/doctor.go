@@ -276,7 +276,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	if sr.Snapshot.Automation.FirewallConfigDiffers {
 		report.Checks = append(report.Checks, DoctorCheck{
 			Name: "firewall settings", Status: "warn",
-			Message: "a firewall change was rolled back, but the settings on disk still differ from the running ones and apply at the next daemon start",
+			Message: "the firewall settings on disk differ from the running ones and may apply at the next daemon start",
 			Fix:     "put the previous firewall settings back in csm.yaml or its conf.d drop-ins, or correct the change and run `csm firewall apply-confirmed`",
 		})
 	}

@@ -7,7 +7,6 @@ import (
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
-	"github.com/pidginhost/csm/internal/integrity"
 	csmlog "github.com/pidginhost/csm/internal/log"
 )
 
@@ -15,27 +14,33 @@ import (
 // change replaced. The change stays in the config file, so the next daemon
 // start applies it unless the operator edits the file first.
 func (d *Daemon) restoreFirewallConfig(cfg *firewall.FirewallConfig) {
-	if d.fwEngine == nil {
-		return
+	d.forgetSMTPNoticeUnlessApplied(cfg)
+	if d.fwEngine != nil {
+		d.setFirewallConfigLocked(cfg)
 	}
-	d.setFirewallConfigLocked(cfg)
-	d.fwRestored.Store(true)
+	d.noteRejectedFirewallConfig(cfg)
+}
+
+func (d *Daemon) noteRejectedFirewallConfig(running *firewall.FirewallConfig) {
+	d.fwRestored.Store(running)
 	if d.firewallConfigDiffers() {
-		csmlog.Warn("firewall change rolled back, but the config file still holds it and the next daemon start applies it")
+		csmlog.Warn("firewall change rejected, but the settings on disk may apply at the next daemon start")
 	}
 }
 
-// firewallConfigDiffers reports, once a change was rolled back, whether the
-// next daemon start would apply other firewall settings than the running
-// ones. A file that cannot be loaded is not proven to match.
+// After a rejection, compare against the latest running settings so a later
+// successful apply clears the warning. An unreadable file cannot prove a match.
 func (d *Daemon) firewallConfigDiffers() bool {
-	engine := d.fwEngine
-	if engine == nil || !d.fwRestored.Load() {
+	running := d.fwRestored.Load()
+	if running == nil {
 		return false
 	}
+	if d.fwEngine != nil {
+		running = d.fwEngine.Config()
+	}
 	saved := d.savedFirewallYAML()
-	running, err := yaml.Marshal(engine.Config())
-	return err != nil || saved == nil || !bytes.Equal(running, saved)
+	raw, err := yaml.Marshal(running)
+	return err != nil || saved == nil || !bytes.Equal(raw, saved)
 }
 
 // savedFirewallYAML renders the firewall settings on disk, or nil when they
@@ -43,18 +48,17 @@ func (d *Daemon) firewallConfigDiffers() bool {
 // loader logs every drop-in override, and status is polled.
 func (d *Daemon) savedFirewallYAML() []byte {
 	cfg := d.currentCfg()
-	main, mainErr := integrity.HashConfigStable(cfg.ConfigFile)
-	confd, confdErr := integrity.HashConfDir(cfg.ConfigDir, nil)
-	if mainErr != nil || confdErr != nil {
-		return nil
-	}
 	d.fwSavedMu.Lock()
 	defer d.fwSavedMu.Unlock()
-	if key := main + " " + confd; key != d.fwSavedKey {
+	key, load, err := config.SavedConfig(cfg.ConfigFile, cfg.ConfigDir)
+	if err != nil {
+		return nil
+	}
+	if key != d.fwSavedKey {
 		d.fwSavedKey, d.fwSavedYAML = key, nil
-		if disk, err := config.LoadWithDir(cfg.ConfigFile, cfg.ConfigDir); err == nil {
+		if disk, err := load(); err == nil {
 			// A marshal failure leaves nil, which counts as different.
-			d.fwSavedYAML, _ = yaml.Marshal(config.EffectiveFirewallConfig(disk))
+			d.fwSavedYAML, _ = yaml.Marshal(gatedFirewallConfig(disk, d.challengeGatePort))
 		}
 	}
 	return d.fwSavedYAML

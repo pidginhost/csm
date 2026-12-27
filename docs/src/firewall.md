@@ -154,9 +154,10 @@ Downloads require a free MaxMind account. See [GeoIP](geoip.md). Without an acco
 Before you turn it on, or restart into a version that starts to apply it, see which accounts it cuts off:
 
 - `csm doctor`, `csm validate --deep` and the Web UI firewall save name the users with a mail connection open to another host at that moment.
-- The daemon raises a firewall warning before it applies the rules. It also names the users that [direct SMTP detection](direct-smtp-egress.md) saw in the last 7 days, including a web server or application user such as `www-data`. When the restriction starts to apply, the warning comes once even if CSM saw nobody. It says when the list may be incomplete: detection was off, or `infra_ips` is set, because detection does not record mail to those addresses. Turn that detection on first for a fuller list.
+- The daemon raises a firewall warning before it applies the rules. It also names users that [direct SMTP detection](direct-smtp-egress.md) saw sending to other hosts on those ports in the last 7 days. This includes service users such as `www-data`. Detection can miss senders if it is off, omits a restricted port or skips addresses and networks listed in `infra_ips`.
+- Even without known senders, CSM warns once when a restriction starts or the allowed users change. If the change fails or rolls back, CSM warns again when you retry it.
 
-The Email page shows the restriction the live rules enforce, with its ports and users. It says so when the setting is on but not applied, for example while the firewall is off or not restarted since the change. `automation.firewall_smtp_block` in the status API holds the same data.
+The Email page reads the saved setting, including drop-ins, so it shows pending edits before a restart. If CSM cannot load the files, it uses the daemon's settings. The page shows the ports and users of the restriction CSM can verify in the live rules. It says when the setting is on but not applied. The status API reports the verified restriction in `automation.firewall_smtp_block`.
 
 ### Passive FTP range
 
@@ -277,7 +278,7 @@ Rollback does not edit `csm.yaml` or its drop-ins. The rejected settings stay th
 - Put the previous firewall settings back in the file.
 - Correct the change and run `csm firewall apply-confirmed` again.
 
-The same applies when `csm firewall restart` or `apply-confirmed` fails and the previous settings stay in use.
+CSM also warns if `csm firewall restart` or `apply-confirmed` rejects the saved settings, or if it restores the previous rules after the firewall engine fails to start.
 
 The window also survives a power loss or hard reset: CSM stores the previous rules and the deadline on disk before it applies the change, and settles the window at the next start. If the clock is behind after the restart, the rollback runs at most 60 minutes later. If the copy of the saved blocks is empty, CSM restores the rules, keeps the current saved blocks and allows, and logs a warning.
 

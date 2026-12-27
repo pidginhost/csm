@@ -380,11 +380,11 @@ These findings are separate from queue health. A command that completed with a r
 
 This window is separate from the Web UI configuration rollback timer.
 
-`automation.firewall_config_differs` is `true` after a firewall change was rolled back while the settings on disk still differ from the running ones. The next daemon start applies the settings on disk. It is absent when they match.
+`automation.firewall_config_differs` is `true` after a refused change or rollback if the settings on disk differ from the running ones or CSM cannot read them. The settings on disk may apply at the next daemon start. The field is absent when the settings match.
 
 ### Outbound mail restriction
 
-`automation.firewall_smtp_block` is the `smtp_block` policy the live firewall rules enforce: `ports`, the `uids` still allowed to open them, and `ipv6` when IPv6 is covered too. It is absent when no mail port is restricted, or when the live rules no longer match what CSM installed.
+`automation.firewall_smtp_block` is the `smtp_block` policy the live firewall rules enforce: `ports`, the `uids` still allowed to open them, and `ipv6` when IPv6 is covered too. CSM omits it if it cannot verify a single restriction with the same allowed users on every restricted port.
 
 ### Challenge map errors
 
@@ -1836,7 +1836,7 @@ When the stored rules cannot be read, `GET /api/v1/suppressions` and `GET /api/v
 ## Email
 
 ```
-GET  /api/v1/email/stats         Mail queue, top senders and SMTP limits; smtp_applied is the outbound mail restriction the firewall enforces (ports, users, ipv6) and is left out when there is none, while smtp_block, smtp_ports and smtp_allow_users are the settings
+GET  /api/v1/email/stats         Mail queue, top senders and SMTP limits; smtp_applied is the outbound mail restriction the firewall enforces (ports, users, ipv6) and is omitted if unverified. smtp_block, smtp_ports and smtp_allow_users include saved edits and drop-ins
 GET  /api/v1/email/forwarders    Mail forwarder inventory with destination providers and local-copy flags (read scope)
 POST /api/v1/email/forwarders/delete  Delete one destination of a forwarder on cPanel hosts through uapi, as the account that owns it; takes {"source", "destination"} as the inventory lists them; 404 when the inventory has no such pair, 500 when cPanel or command execution fails, 503 when unavailable (admin scope, CSRF)
 GET  /api/v1/email/deferrals     Outbound deferral rollup by provider and sending IP with reason codes and last_seen, parsed from exim_mainlog; each provider has a sample error text; lines is the number of log lines read and window_start/window_end the times of the first and last of them; one read is reused for 60 s (read scope)
@@ -1852,7 +1852,7 @@ GET  /api/v1/email/suspensions   Mailboxes and accounts CSM suspended, with live
 POST /api/v1/email/suspensions/{id}/release  Release a suspension; optional {"false_alarm": true} keeps the sending history; 404 when unknown, 409 when already released, 503 when unavailable (admin scope, CSRF)
 GET  /api/v1/email/checks        Email checks the Email page shows, each with its group kind ("" = never grouped) (read scope)
 GET  /api/v1/email/groups        Server-grouped action rows (kind=compromised_account|spam_outbreak|auth_failure|queue_alert|malware) with from/to/limit (read scope)
-GET  /api/v1/email/overview      Mail decision totals and 15-minute chart series for from/to (default the last 24 h), antispam mode, live queue and mail-related block counts, smtp_restricted (the firewall restricts outbound mail) and smtp_configured (smtp_block is on), and Stalwart's filter verdicts: totals delivered, junk, filter_rejected, discarded and unmatched, series delivered, junk, filter_rejected and discarded, and filter_rejects_seen (read scope)
+GET  /api/v1/email/overview      Mail decision totals and 15-minute chart series for from/to (default the last 24 h), antispam mode, live queue and mail-related block counts, smtp_restricted (the firewall restricts outbound mail) and smtp_configured (the saved smtp_block setting is on), and Stalwart's filter verdicts: totals delivered, junk, filter_rejected, discarded and unmatched, series delivered, junk, filter_rejected and discarded, and filter_rejects_seen (read scope)
 GET  /api/v1/email/rejects       Recent rejected mail (time, class, sender, recipient, source IP, detail), newest first, kept 7 days; class=content (spam and malware, default)|all|<class>[,<class>...], from/to (default the last 24 h), limit (default 50, max 200); totals has the permanent rejects of every class in the range (admin scope)
 GET  /api/v1/email/senders       Messages each hosting account sent in from/to (default the last 24 h), busiest first, up to 100 rows, with total, unresolved and abuse_events, the outbound abuse events relay-abuse lists for the range, counted up to 5,000 like relay-abuse, with abuse_events_truncated true when that cap cut the count, and abuse_by_account, those events counted per account they name and per kind, before any list limit (admin scope)
 GET  /api/v1/email/relay-abuse   Outbound PHP-mail abuse detections (spam outbreaks, high-volume scripts/accounts) with per-site script breakdown; from/to/limit; total counts up to 5,000 and total_truncated is true when that cap cut it, while truncated is also set when only limit cut the list (read scope)
