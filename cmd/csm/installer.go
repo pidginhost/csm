@@ -1654,7 +1654,7 @@ function csm_callback($code, $start, $pass, $assertion, &$facts) {
     $tests = array('===', '!==', '==', '!=', '<>', '<', '>', '<=', '>=', '<=>', '&&', '||', 'and', 'or', 'xor', 'instanceof');
     $values = array();
     $depth = 0;
-    $groups = array();
+    $groups = $skips = array();
     // A comparison applies to one operand of a default. A ternary
     // condition includes the whole default expression.
     $arm = $operand = 0;
@@ -1668,7 +1668,7 @@ function csm_callback($code, $start, $pass, $assertion, &$facts) {
                 continue;
             }
             if ($text === '(') {
-                $groups[] = array($arm, $operand);
+                $groups[] = array($arm, $operand, $i);
                 $arm = $operand = count($values);
                 $start++;
                 continue;
@@ -1689,7 +1689,11 @@ function csm_callback($code, $start, $pass, $assertion, &$facts) {
         if ($depth !== 0) continue;
         if ($text === ',') {
             if (!$groups) break;
-            $i = csm_argument($code, $i + 1) - 1;
+            // Later arguments do not change the text, unless this one is the mask.
+            $group = end($groups);
+            $close = csm_argument($code, $i + 1);
+            if (!csm_other_argument($code, $group[2] + 1, false)) $skips[$i] = $close;
+            $i = $close - 1;
             continue;
         }
         if (csm_takes_rest($code[$i])) $arm = $operand = count($values);
@@ -1721,9 +1725,7 @@ function csm_callback($code, $start, $pass, $assertion, &$facts) {
         // A group around the whole conditional opens before its first arm.
         while ($after < $i) {
             if ($code[$after][1] === ')') $after++;
-            elseif ($code[$after][1] === ',' && !csm_other_argument($code, csm_argument_open($code, $after) + 1, false)) {
-                $after = csm_argument($code, $after + 1);
-            }
+            elseif (!empty($skips[$after])) $after = $skips[$after];
             elseif ($code[$after][1] === '.' && $code[$after + 1][1] === '""') $after += 2;
             else break;
         }
@@ -1758,13 +1760,16 @@ function csm_is_label($code, $j) {
 
 /** Return the first token of the target assigned at $j, such as $a, $a['k'] or $o->k. */
 function csm_target_start($code, $j) {
-    $links = array('->', '?->', '::', '$');
+    $members = array('->', '?->', '::');
     for ($depth = 0, $j--; $j > 0; $j--) {
         $text = $code[$j][1];
         if ($text === ']' || $text === '}') $depth++;
-        elseif ($text === '[' || $text === '{') $depth--;
-        elseif (!$depth && !in_array($text, $links, true) && !in_array($code[$j - 1][1], $links, true)) break;
-        if ($depth < 0) break;
+        $previous = $code[$j - 1];
+        if ($text === '[' || $text === '{') {
+            // A bracket that follows no value opens a list of targets.
+            if (--$depth < 0 || (!$depth && $text === '[' && $previous[0] !== T_VARIABLE && $previous[0] !== T_STRING &&
+                !in_array($previous[1], array(']', '}', ')'), true))) break;
+        } elseif (!$depth && !in_array($text, $members, true) && $previous[1] !== '$' && !in_array($previous[1], $members, true)) break;
     }
     return $j;
 }
