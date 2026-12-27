@@ -16,8 +16,10 @@ func TestPHPProcessArgumentBoundaries(t *testing.T) {
 		name, args string
 		want       int
 	}{
-		{"inline settings", "-c/srv/php.ini\x00/tmp/run.php", int(alert.Critical)},
-		{"inline settings only", "-c/tmp/php.ini\x00/srv/site.php", -1},
+		// lsphp reads only the letter, so the next argument is the settings file.
+		{"text behind the settings option", "-cX\x00/srv/site.php\x00/tmp/run.php", int(alert.Critical)},
+		{"settings file in a temporary directory", "-cX\x00/tmp/php.ini\x00/srv/site.php", -1},
+		{"text behind the quiet option", "-qX\x00/tmp/run.php", int(alert.Critical)},
 		{"unknown option with value", "-d\x00memory_limit=64M\x00/tmp/run.php", int(alert.High)},
 		{"unknown option with attached value", "-f/tmp/run.php", int(alert.High)},
 		{"unstructured title", " /tmp/run.php", int(alert.High)},

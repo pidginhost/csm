@@ -607,9 +607,11 @@ func phpProcessScripts(ctx context.Context, pid string, cmdline []byte) (scripts
 	}
 	for i := 1; i < len(args); i++ {
 		switch {
-		case args[i] == "-b", args[i] == "-c":
-			i++ // A separate option value.
-		case strings.HasPrefix(args[i], "-b"), strings.HasPrefix(args[i], "-c"), args[i] == "-q":
+		// lsphp reads only the letter of an option. Text behind it is not the
+		// value, which is always the next argument.
+		case strings.HasPrefix(args[i], "-b"), strings.HasPrefix(args[i], "-c"):
+			i++
+		case strings.HasPrefix(args[i], "-q"):
 			continue
 		case args[i] == "" || strings.HasPrefix(args[i], "-"):
 			if len(scripts) == 0 && i == 1 {
