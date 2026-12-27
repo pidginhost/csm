@@ -139,23 +139,10 @@ func Split(data []byte, spare int) (parts []Part, complete bool) {
 }
 
 func split(data []byte, spare int, deadline time.Time) (parts []Part, complete bool) {
-	stub := 0
-	// Overlap windows so a call on a chunk boundary is still visible.
-	for {
-		if !time.Now().Before(deadline) {
-			return nil, false
-		}
-		end := min(len(data), stub+workChunk+len(haltCall)-1)
-		if i := bytes.Index(data[stub:end], []byte(haltCall)); i >= 0 {
-			stub += i
-			break
-		}
-		if end == len(data) {
-			return nil, false
-		}
-		stub += workChunk
+	stub := haltEnd(data, deadline)
+	if stub == 0 {
+		return nil, false
 	}
-	stub += len(haltCall)
 	// The words can also stand in a comment or a string. PHP then runs on
 	// into the list and the members as one script.
 	complete = stub <= maxStub && startsAsPHP(data[:stub]) && !isTar(data) && cmsconfig.EndsAtHalt(string(data[:stub]), deadline)
@@ -227,24 +214,50 @@ func split(data []byte, spare int, deadline time.Time) (parts []Part, complete b
 	return parts, bytes.Equal(h.Sum(nil), data[offset:len(data)-8]) && time.Now().Before(deadline)
 }
 
+// haltEnd returns the end of the first haltCall, or 0 without one.
+func haltEnd(data []byte, deadline time.Time) int {
+	// Overlap windows so a call on a chunk boundary is still visible.
+	for start := 0; time.Now().Before(deadline); start += workChunk {
+		end := min(len(data), start+workChunk+len(haltCall)-1)
+		if i := bytes.Index(data[start:end], []byte(haltCall)); i >= 0 {
+			return start + i + len(haltCall)
+		}
+		if end == len(data) {
+			break
+		}
+	}
+	return 0
+}
+
 // Metadata returns the global metadata of the archive in data, or nil unless
 // data is one whole archive with a matching digest. Bytes before the stub are
 // allowed, as PHP opens such files. A message or a backup that only contains an
-// archive has other bytes under the digest or behind it.
+// archive has other bytes under the digest or behind it. PHP reads the metadata
+// of an archive with damaged members too, so they are neither judged nor
+// unpacked.
 func Metadata(data []byte) []byte {
 	deadline := time.Now().Add(SplitTimeout)
-	parts, _ := split(data, 0, deadline)
-	if len(parts) == 0 || parts[len(parts)-1].Label != "signature" {
-		return nil
+	for _, size := range []int{md5.Size, sha1.Size, sha256.Size, sha512.Size} {
+		end := len(data) - 8 - size
+		if end < 0 {
+			break
+		}
+		h, ok := signatureDigest(data[end:])
+		if !ok || h == nil {
+			continue
+		}
+		stub := haltEnd(data[:end], deadline)
+		if stub == 0 {
+			return nil
+		}
+		r := reader{data: data[:end], pos: stub + closingTag(data[stub:end])}
+		_, flags, meta, ok := r.head()
+		if !ok || flags&flagSigned == 0 || !hashInTime(h, data[:end], deadline) || !bytes.Equal(h.Sum(nil), data[end:len(data)-8]) {
+			return nil
+		}
+		return meta
 	}
-	end := parts[len(parts)-1].Start
-	h, _ := signatureDigest(data[end:])
-	if h == nil || !hashInTime(h, data[:end], deadline) || !bytes.Equal(h.Sum(nil), data[end:len(data)-8]) {
-		return nil
-	}
-	r := reader{data: data, pos: parts[1].Start}
-	_, _, meta, _ := r.head()
-	return meta
+	return nil
 }
 
 // signatureDigest recognizes the trailer independently of digest validity.

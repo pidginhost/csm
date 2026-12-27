@@ -8,6 +8,7 @@ import (
 	"crypto/sha512"
 	"encoding/binary"
 	"hash"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +121,24 @@ func TestMetadataNeedsOneWholeArchive(t *testing.T) {
 			if got := Metadata(bad); got != nil {
 				t.Errorf("%s, %s: metadata %q", name, what, got)
 			}
+		}
+	}
+	// A damaged list of members must not hide the metadata.
+	for name, change := range map[string]func(*phartest.Archive){
+		"padding": func(a *phartest.Archive) { a.Extra = "padding" },
+		"length": func(a *phartest.Archive) {
+			a.Members = []phartest.Member{{Name: "one", Data: "x", StoredDelta: 1 << 20}}
+		},
+		"too many": func(a *phartest.Archive) { a.Members = slices.Repeat([]phartest.Member{{Name: "one"}}, MaxMembers+1) },
+		"packed nonsense": func(a *phartest.Archive) {
+			a.Members = []phartest.Member{{Name: "one", Data: "x", Gzip: true, Stored: []byte("?")}}
+		},
+	} {
+		damaged := a
+		damaged.Unsigned, damaged.Flags = false, 0
+		change(&damaged)
+		if got := string(Metadata(damaged.Bytes())); got != meta {
+			t.Errorf("%s: metadata %q", name, got)
 		}
 	}
 	a.Unsigned, a.Flags, a.Key = false, 0, "0123456789abcdef"
