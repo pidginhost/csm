@@ -129,7 +129,7 @@ These findings describe a process: `suspicious_process`, `fake_kernel_thread`, `
 - A program that only a jail or a container has stays reported, for example one in a CageFS `/tmp`.
 - A program that exits right after it starts keeps its rule. The exceptions are a CageFS copy and a program on Btrfs, which match only while they run.
 - A program that was deleted or replaced while it runs keeps its rule outside jails and containers. Inside them it is reported until it restarts.
-- Path patterns do not apply to `kernel_mitigation`, `unexplained_root` and `af_alg_socket_use`, which do not name a verified program path.
+- Path patterns do not apply to `kernel_mitigation`, `unexplained_root`, `af_alg_socket_use`, `java_spawned_shell`, `direct_smtp_egress` and `perf_php_processes`, which do not name a verified program path.
 
 After an upgrade from a version that also matched the command line, review saved path rules for these checks. A listed finding from before the upgrade returns until the next scan refreshes it.
 

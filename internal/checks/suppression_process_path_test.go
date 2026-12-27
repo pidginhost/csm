@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,6 +168,49 @@ func TestPathSuppressionMatchesTheRunningProgram(t *testing.T) {
 				t.Errorf("the rule for the running program %s does not apply: %+v", program, findings[0])
 			}
 		})
+	}
+}
+
+// A finding about a connection or about many processes names no program, so a
+// path in a command name or command line selects no rule.
+func TestPathSuppressionIgnoresQuotedProcessText(t *testing.T) {
+	const trusted = "/opt/agent"
+	smtp, ok := EvaluateDirectSMTPEgress(sampleDirectSMTPCfg(), DirectSMTPEgressInput{
+		UID: 1001, User: "bob", PID: 500, Comm: "x " + trusted, DstIP: net.ParseIP("203.0.113.5"), DstPort: 25, MTA: sampleMTA(),
+	})
+	if !ok {
+		t.Fatal("no SMTP finding")
+	}
+	withMockOS(t, &mockOS{
+		readDir: procDir("500", "501"),
+		readFile: func(name string) ([]byte, error) {
+			switch filepath.Base(name) {
+			case "cmdline":
+				return []byte("lsphp\x00" + trusted + "\x00"), nil
+			case "status":
+				return []byte("Name:\tlsphp\nUid:\t1001\t1001\t1001\t1001\n"), nil
+			}
+			return nil, os.ErrNotExist
+		},
+	})
+	cfg := &config.Config{}
+	cfg.Performance.PHPProcessCriticalTotalMult = 100
+	cfg.Performance.PHPProcessWarnPerUser = 1
+	findings := append(CheckPHPProcessLoad(context.Background(), cfg, nil), smtp)
+	if len(findings) != 2 {
+		t.Fatalf("findings = %+v, want one per check", findings)
+	}
+	st := suppressionStore(t)
+	for _, f := range findings {
+		if !strings.Contains(f.Details, trusted) {
+			t.Fatalf("%s does not quote the process text: %s", f.Check, f.Details)
+		}
+		if st.IsSuppressed(f, []state.SuppressionRule{{Check: f.Check, PathPattern: trusted}}) {
+			t.Errorf("%s: account text selected the rule for %s: %s", f.Check, trusted, f.Details)
+		}
+		if !st.IsSuppressed(f, []state.SuppressionRule{{Check: f.Check}}) {
+			t.Errorf("%s: check-wide rule no longer applies", f.Check)
+		}
 	}
 }
 

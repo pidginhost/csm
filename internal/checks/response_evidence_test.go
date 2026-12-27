@@ -483,34 +483,7 @@ func scanAddressProducersReviewed(t *testing.T, root string, reviewed map[string
 	}
 	var producers []addressProducer
 	var unresolved []string
-	fset := token.NewFileSet()
-	byDir := map[string][]*ast.File{}
-	for _, top := range []string{"internal", "cmd"} {
-		dir := filepath.Join(root, top)
-		err := filepath.WalkDir(dir, sourcewalk.IgnoreVanished(dir, func(path string, info fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if info.IsDir() {
-				if info.Name() == "testdata" {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			f, perr := parser.ParseFile(fset, path, nil, 0)
-			if perr != nil {
-				return perr
-			}
-			byDir[filepath.Dir(path)] = append(byDir[filepath.Dir(path)], f)
-			return nil
-		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	fset, byDir := parseProductionSources(t, root)
 	sources := newProducerSources(root, byDir)
 	for dir, files := range byDir {
 		consts, returns := packageStringValues(files)
@@ -590,6 +563,41 @@ func scanAddressProducersReviewed(t *testing.T, root string, reviewed map[string
 		}
 	}
 	return producers, unresolved, restored
+}
+
+// parseProductionSources parses the Go files of internal and cmd by directory,
+// every build variant included.
+func parseProductionSources(t *testing.T, root string) (*token.FileSet, map[string][]*ast.File) {
+	t.Helper()
+	fset := token.NewFileSet()
+	byDir := map[string][]*ast.File{}
+	for _, top := range []string{"internal", "cmd"} {
+		dir := filepath.Join(root, top)
+		err := filepath.WalkDir(dir, sourcewalk.IgnoreVanished(dir, func(path string, info fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				if info.Name() == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			f, perr := parser.ParseFile(fset, path, nil, 0)
+			if perr != nil {
+				return perr
+			}
+			byDir[filepath.Dir(path)] = append(byDir[filepath.Dir(path)], f)
+			return nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return fset, byDir
 }
 
 // A fresh file set discards layout, keeping formatting and comments out

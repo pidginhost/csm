@@ -1981,10 +1981,6 @@ func (s *Store) IsSuppressed(f alert.Finding, rules []SuppressionRule) bool {
 		if rule.PathPattern == "" {
 			return true
 		}
-		// Java evidence quotes process arguments, which can name any path.
-		if f.Check == "java_spawned_shell" {
-			continue
-		}
 		// This row stands for several sites. A rule for one of the sites it
 		// lists must not hide the others.
 		if f.Check == "site_dropped" && f.FilePath == "" {
@@ -2007,9 +2003,12 @@ var processTextChecks = map[string]bool{
 	"database_dump":                true,
 	"detached_web_process":         true,
 	"detached_web_process_respawn": true,
+	"direct_smtp_egress":           true,
 	"exfiltration_paste_site":      true,
 	"fake_kernel_thread":           true,
+	"java_spawned_shell":           true,
 	"kernel_mitigation":            true,
+	"perf_php_processes":           true,
 	"php_suspicious_execution":     true,
 	"suspicious_process":           true,
 	"unexplained_root":             true,
