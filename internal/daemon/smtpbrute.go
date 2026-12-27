@@ -525,7 +525,7 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	// The spray memory is shared with IMAP: a line any local user could
 	// write must not add evidence a real failure would complete.
 	if credential && t.spray != nil && (t.fileLines || trustedMailLogin(obs)) {
-		if generation, enabled := t.spray.smtpHistory(); enabled && t.mail != nil {
+		if generation, enabled := t.spray.smtpHistory(&t.outage); enabled && t.mail != nil {
 			e.syncCrackHistory(generation)
 			e.failedAccounts, _ = recordFastAccount(e.failedAccounts, crackMailbox(account), now, cutoff, max(slowBruteMaxTimesPerIP, limit+1))
 		}
@@ -706,10 +706,10 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 	}
 	now := t.now()
 	if (t.backendDownFn != nil && t.backendDownFn()) || (t.mail != nil && t.mail.backendDegraded(now)) {
-		t.spray.resetSMTPCracks()
+		t.spray.noteOutageLogin()
 		return nil
 	}
-	generation, enabled := t.spray.smtpHistory()
+	generation, enabled := t.spray.smtpHistory(nil)
 	if !enabled {
 		return nil
 	}

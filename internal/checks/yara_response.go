@@ -24,7 +24,8 @@ var yaraMatchChecks = map[string]bool{
 // has measured them against clean sites. A missing severity is reported as
 // Critical and never acts.
 func yaraRuleMayAct(m yara.Match) bool {
-	return m.Shipped && m.Meta["severity"] == "critical" && RealtimeQuarantineCategory(m.Meta["category"])
+	// The content proof covers the file window, never a separately scanned part.
+	return m.Part == "" && m.Shipped && m.Meta["severity"] == "critical" && RealtimeQuarantineCategory(m.Meta["category"])
 }
 
 // StrongestYARAMatch picks the match a finding of several rules reports and

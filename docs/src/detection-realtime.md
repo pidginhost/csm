@@ -608,7 +608,7 @@ Some Exim configurations (`helo_accept_junk_hosts`) accept a greeting that imita
 - Exim's temporary authentication failures (a 4xx reply, logged when Dovecot cannot answer).
 - Failures withheld by pairing.
 
-An outage is detected a little late, so a failure during one also discards that address's spray failures from the fast detection window before it. Successful SMTP logins during an outage leave spray memory unchanged.
+When a probe, backend errors or a failed login reveal an outage, CSM drops spray failures from the recent fast detection window across all addresses. Successful SMTP logins during an outage leave spray memory unchanged.
 
 #### IPv6 sources
 
@@ -882,7 +882,7 @@ When the mail authentication backend itself fails (for example dovecot cannot re
 
 IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The IMAP and POP compromise detector still uses recorded failures. SMTP detection pauses in the same way, and SMTP logins during the outage raise no compromise alert and earn no trust. Detection resumes automatically once the backend recovers.
 
-The fast, slow and SMTP crack counters start fresh after the last failure seen during the outage. This applies even to clients that stopped retrying before CSM detected the outage. CSM drops recent spray evidence but keeps older spray history and previous blocks.
+After recovery, the fast, slow and SMTP crack counters start fresh for every client, even if the outage fell between login attempts. CSM keeps older spray history and previous blocks.
 
 ### Attribution and the reputation exemption
 

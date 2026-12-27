@@ -12,30 +12,50 @@ type authOutage struct {
 
 // observe runs under the tracker's lock. Reset by observation order because
 // a replay can give the last outage failure and several real retries the
-// same timestamp. Only the mail tracker reads outages from the log.
-func (o *authOutage) observe(spray *mailSpray, probe func() bool, logDown bool, now time.Time, window time.Duration) (down, reset bool) {
+// same timestamp. Both trackers consult the mail log and the socket probe.
+func (o *authOutage) observe(spray *mailSpray, probe func() bool, knownDown bool, now time.Time, window time.Duration) (down, reset bool) {
 	if spray != nil {
 		spray.probeMu.Lock()
 		defer spray.probeMu.Unlock()
 	}
-	probeDown := probe != nil && probe()
-	down = logDown || probeDown
+	down = knownDown || probe != nil && probe()
 	reset = down && !o.active
-	o.active = down
 	if spray != nil {
-		if probeDown && !spray.probeDown || logDown && reset {
-			spray.mu.Lock()
-			if probeDown && !spray.probeDown {
-				spray.outageGeneration++
-			}
-			spray.forgetOutageFailures(now.Add(-max(window, spray.cfg.TrustAge)))
-			spray.mu.Unlock()
+		if down {
+			spray.beginOutage(now, window)
+		} else {
+			spray.backendDown = false
 		}
-		spray.probeDown = probeDown
-		reset = reset || o.generation != spray.outageGeneration
+		reset = reset || !o.active && o.generation != spray.outageGeneration
 		o.generation = spray.outageGeneration
 	}
+	o.active = down
 	return down, reset
+}
+
+// Only the first observation needs to walk spray memory. No new failures
+// can enter until a reader sees recovery. Caller holds probeMu.
+func (m *mailSpray) beginOutage(now time.Time, window time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.smtpGeneration++
+	if !m.backendDown {
+		m.backendDown = true
+		m.outageGeneration++
+		m.forgetOutageFailures(now.Add(-max(window, m.cfg.TrustAge)))
+	}
+}
+
+// A login during an outage cannot change spray evidence. Invalidate the
+// short counters for both readers, even if neither sees a failed login
+// before recovery. An already paused tracker has no counts to clear.
+func (m *mailSpray) noteOutageLogin() {
+	m.probeMu.Lock()
+	defer m.probeMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.outageGeneration++
+	m.smtpGeneration++
 }
 
 // A short-window compromise still needs the failures preceding a login.
@@ -73,18 +93,18 @@ func (t *mailAuthTracker) resetOutageCounts(cutoff time.Time) {
 
 // Caller must hold t.mu but not the mail tracker's lock.
 func (t *smtpAuthTracker) backendDegraded(now time.Time) bool {
-	logDown := false
+	knownDown := false
 	// A probe that sees the outage must not wait for the mail tracker, whose
 	// failure in progress it makes void.
-	if t.mail != nil && (t.backendDownFn == nil || !t.backendDownFn()) {
-		t.mail.mu.Lock()
-		logDown = t.mail.backendDegraded(now)
-		t.mail.mu.Unlock()
+	if t.mail != nil {
+		knownDown = t.backendDownFn != nil && t.backendDownFn()
+		if !knownDown {
+			t.mail.mu.Lock()
+			defer t.mail.mu.Unlock()
+			knownDown = t.mail.backendDegraded(now)
+		}
 	}
-	down, reset := t.outage.observe(t.spray, t.backendDownFn, logDown, now, t.window)
-	if down && t.spray != nil {
-		t.spray.resetSMTPCracks()
-	}
+	down, reset := t.outage.observe(t.spray, t.backendDownFn, knownDown, now, t.window)
 	if reset {
 		t.hiddenTimes = nil
 		for _, e := range t.ips {

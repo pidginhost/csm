@@ -191,7 +191,7 @@ type mailSpray struct {
 	// The generation changes under both locks so a delayed writer can
 	// check it under mu alone.
 	probeMu          sync.Mutex
-	probeDown        bool
+	backendDown      bool
 	outageGeneration uint64
 
 	mu    sync.Mutex
@@ -671,16 +671,21 @@ func (m *mailSpray) TrustedAll(ip string, mailboxes []string) bool {
 	return true
 }
 
+// A probe or log diagnostic may be the only sign of an outage between
+// attempts. Invalidate the rate counters and spray evidence along with
+// the SMTP guesses, as for a failed login that sees the outage.
 func (m *mailSpray) resetSMTPCracks() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.smtpGeneration++
+	m.probeMu.Lock()
+	defer m.probeMu.Unlock()
+	m.beginOutage(m.now(), 0)
 }
 
-func (m *mailSpray) smtpHistory() (uint64, bool) {
+// Like trackerFailure, reject a failure that waited on standing while the
+// other reader observed an outage. A login reads the current generation.
+func (m *mailSpray) smtpHistory(failure *authOutage) (uint64, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.smtpGeneration, m.cfg.Window > 0
+	return m.smtpGeneration, m.cfg.Window > 0 && (failure == nil || failure.generation == m.outageGeneration)
 }
 
 // smtpGoodSource combines the exact address's spray trust and restored

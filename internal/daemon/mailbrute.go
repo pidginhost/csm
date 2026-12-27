@@ -1401,6 +1401,9 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 	compromise := passwordCracked(failures, successes, established)
 	// A guessed-password success should not train the long-lived good-source cache.
 	degraded := t.backendDegraded(now) || (t.backendDownFn != nil && t.backendDownFn())
+	if degraded && t.spray != nil {
+		t.spray.noteOutageLogin()
+	}
 	recordGoodSource := !degraded && trusted && !compromise
 	var sprayed *alert.Finding
 	if !degraded && (trusted || t.fileLines) && t.spray != nil {

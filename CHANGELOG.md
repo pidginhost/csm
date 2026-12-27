@@ -18,7 +18,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Changing the challenge port keeps the previous port protected until the firewall switches over.
 - An empty domain list no longer clears exposed-file alerts when the web server may still reach a file through a link.
 - Mail protection stays active when login names resemble backend errors, and administrators who pass a challenge avoid an unwarranted block.
-- Automatic quarantine can now move or clean PHP web shells and droppers that only the shipped YARA rules recognize; samples in documents and backups stay for review.
+- Automatic quarantine can now move or clean more PHP web shells and droppers while leaving samples in documents and archives for review.
 - Quarantine leaves the original in place when CSM cannot verify its contents during a concurrent write.
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
