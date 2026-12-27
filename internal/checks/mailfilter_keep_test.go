@@ -196,6 +196,9 @@ func TestForwardIsJudgedWithTheRulesForTheSameMail(t *testing.T) {
 		"if $h_to: is y then finish elif " + x + " then deliver evil@drop.example endif if $h_from: is z then finish elif " + x + " then " + own: plain,
 		// Another rule stops the filter before the copy.
 		fwd + "endif if $h_to: contains y then seen finish endif if " + x + " then " + own: lost,
+		// It loses nothing when it has filed the mail itself.
+		fwd + "endif if $h_to: contains y then save $home/mail/example.com/bob/.y/ finish endif if " + x + " then " + own: kept,
+		fwd + "endif if $h_to: contains y then save /dev/null finish endif if " + x + " then " + own:                      lost,
 		// The second rule never runs for this mail.
 		fwd + "finish " + first + sam:      plain,
 		fwd + "finish " + first + own:      plain,
