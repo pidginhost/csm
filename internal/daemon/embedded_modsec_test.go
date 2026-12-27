@@ -177,8 +177,8 @@ func TestModSecSyncedCopyPreservesEmbeddedProtections(t *testing.T) {
 		"SecRule IP:XMLRPC_COUNT \"@gt 10\" \\\n" +
 			"    \"id:9900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\\\n" +
 			"    chain\"",
-		`id:9900120,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,t:normalizePath,msg:'CSM: Blocked wp-coder preview endpoint'`,
-		`id:9900121,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,t:normalizePath,msg:'CSM: Blocked wp-coder attributes endpoint'`,
+		`id:9900120,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,msg:'CSM: Blocked wp-coder preview endpoint'`,
+		`id:9900121,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,msg:'CSM: Blocked wp-coder attributes endpoint'`,
 	} {
 		if got := strings.Count(conf, want); got != 1 {
 			t.Errorf("found %d copies of synced protection %q, want 1", got, want)
@@ -714,54 +714,89 @@ func TestModSecLowercasedRulesHaveLowercaseOperands(t *testing.T) {
 }
 
 // pathRules returns the rules that decide whether id refuses a request path:
-// the rule itself, or the helper that reads the path and sets its flag.
-func pathRules(t *testing.T, id int) string {
+// the rule itself, or the helpers that read the path and set its flag.
+func pathRules(t *testing.T, id int) []string {
 	t.Helper()
 	chain := commentPayloadChainByID(t, id)
 	flag := regexp.MustCompile(`^SecRule TX:(\w+) "@eq 1"`).FindStringSubmatch(chain)
 	if flag == nil {
-		return chain
+		return []string{chain}
 	}
 	rules, err := modsec.ParseRulesFile("configs/csm_modsec_custom.conf")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var helpers []string
 	for _, rule := range rules {
 		raw := ruleDirectives(rule.Raw)
 		if strings.Contains(raw, "setvar:tx."+flag[1]+"=1") && strings.HasPrefix(raw, "SecRule REQUEST_FILENAME ") {
-			return raw
+			helpers = append(helpers, raw)
 		}
 	}
-	t.Fatalf("no rule reads the path alone and sets tx.%s for rule %d", flag[1], id)
-	return ""
+	if len(helpers) == 0 {
+		t.Fatalf("no rule reads the path alone and sets tx.%s for rule %d", flag[1], id)
+	}
+	return helpers
 }
 
 // REQUEST_URI carries the query string and stays percent-encoded, so a rule
 // that anchors a file name there misses /shell.php?cmd=id and /shell.ph%70.
 // scripts/test-litespeed-modsec.py sends the same requests to a real engine.
 func TestModSecPathRulesSurviveQueryEncodingAndPathInfo(t *testing.T) {
-	directive := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME\S*) +"(!?)(?:@rx )?([^"]+)" +"([^"]*)"`)
+	directive := regexp.MustCompile(`(?m)^SecRule REQUEST_FILENAME +"(!?)(?:@rx )?([^"]+)" +"([^"]*)"`)
+	captured := regexp.MustCompile(`(?m)^SecRule TX:\w+_tail "@contains ([^"]+)"`)
 	other := regexp.MustCompile(`(?m)^SecRule (?:IP:|REQUEST_METHOD |REQUEST_BODY |ARGS[ |:])`)
-	blocks := func(id int, uri string) bool {
-		path, _, _ := strings.Cut(uri, "?")
-		path, err := url.PathUnescape(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		chain := strings.ReplaceAll(pathRules(t, id), "\\\n", " ")
+	matches := func(id int, chain, path string) bool {
+		chain = strings.ReplaceAll(chain, "\\\n", " ")
 		rules := directive.FindAllStringSubmatch(chain, -1)
-		if len(rules) == 0 || len(rules) != strings.Count(chain, "SecRule ")-len(other.FindAllString(chain, -1)) {
+		tails := captured.FindAllStringSubmatch(chain, -1)
+		if len(rules) == 0 || len(rules)+len(tails) != strings.Count(chain, "SecRule ")-len(other.FindAllString(chain, -1)) {
 			t.Fatalf("rule %d reads something other than the request path:\n%s", id, chain)
 		}
+		tail := ""
 		for _, rule := range rules {
-			if !strings.Contains(rule[4], "t:none,t:urlDecodeUni") {
-				t.Fatalf("rule %d does not decode the path", id)
+			if strings.Contains(rule[3], "t:normalizePath") {
+				t.Fatalf("rule %d resolves dot segments, which can hide the script", id)
 			}
-			if regexp.MustCompile(rule[3]).MatchString(path) == (rule[2] == "!") {
+			value := path
+			if strings.Contains(rule[3], "t:none,t:urlDecodeUni") {
+				if decoded, err := url.PathUnescape(path); err == nil {
+					value = decoded
+				}
+			}
+			match := regexp.MustCompile(rule[2]).FindStringSubmatch(value)
+			if (match == nil) == (rule[1] == "") {
+				return false
+			}
+			if len(match) > 1 {
+				tail = match[1]
+			}
+		}
+		for _, want := range tails {
+			if !strings.Contains(tail, want[1]) {
 				return false
 			}
 		}
 		return true
+	}
+	// LiteSpeed and early Apache phases hand the path over as sent, later Apache
+	// phases and ModSecurity 3 decoded. Both must give the same answer.
+	blocks := func(id int, uri string) bool {
+		sent, _, _ := strings.Cut(uri, "?")
+		decoded, err := url.PathUnescape(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got [2]bool
+		for i, path := range []string{sent, decoded} {
+			for _, chain := range pathRules(t, id) {
+				got[i] = got[i] || matches(id, chain, path)
+			}
+		}
+		if got[0] != got[1] {
+			t.Errorf("rule %d on %s: refused = %v as sent, %v decoded", id, uri, got[0], got[1])
+		}
+		return got[0]
 	}
 	for _, tc := range []struct {
 		id   int
@@ -780,6 +815,8 @@ func TestModSecPathRulesSurviveQueryEncodingAndPathInfo(t *testing.T) {
 		end := len(tc.path) - 1
 		uris := []string{tc.path, tc.path + "?cmd=id", tc.path + "/x?cmd=id", tc.path[:end] + "%" + strconv.FormatInt(int64(tc.path[end]), 16)}
 		uris = append(uris, "/%"+strconv.FormatInt(int64(tc.path[1]), 16)+tc.path[2:])
+		// Dot segments encoded twice are plain names behind the script that runs.
+		uris = append(uris, tc.path+strings.Repeat("/%252e%252e", strings.Count(tc.path, "/"))+"/x")
 		for _, uri := range uris {
 			if !blocks(tc.id, uri) {
 				t.Errorf("rule %d misses %s", tc.id, uri)
@@ -795,6 +832,9 @@ func TestModSecPathRulesSurviveQueryEncodingAndPathInfo(t *testing.T) {
 	}
 	if !blocks(9900004, "/wp-content/languages/evil.php"+translation) || !blocks(9900004, "/wp-content/languages/evil..php") {
 		t.Error("a further path or a double dot excuses a script in the languages folder")
+	}
+	if !blocks(9900004, "/wp-content/languages/a%252fb.php") {
+		t.Error("a script named with an encoded slash passes in the languages folder")
 	}
 	if blocks(9900003, "/wp-content/uploads/photo.jpg?back=/index.php") {
 		t.Error("query text joins the path of an uploaded image")

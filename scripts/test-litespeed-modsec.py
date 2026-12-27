@@ -134,14 +134,36 @@ PLUGIN_PATCHES = ("9900100", "9900101", "9900103", "9900104", "9900106")
 
 
 def spellings(path):
-    """The path as sent, with one encoded letter, a further path and doubled or dotted slashes."""
+    """The path as sent, with one encoded letter, a further path and doubled or dotted slashes.
+
+    Dot segments encoded twice are plain names to the server, so the script in
+    front of them still runs.
+    """
     last = path.rindex("/") + 1
+    tail = "/%252e%252e" * path.count("/") + "/x"
     yield path
     yield path[:last] + "%%%02x" % ord(path[last]) + path[last + 1:]
     yield "/%%%02x" % ord(path[1]) + path[2:]
     yield path + "/x"
     yield path[:last] + "/" + path[last:]
     yield path[:last] + "./" + path[last:]
+    yield path + tail
+    yield path[:last] + "%%%02x" % ord(path[last]) + path[last + 1:] + tail
+    yield path[:last] + "/" + path[last:] + tail
+    yield path[:last] + "./" + path[last:] + tail
+    yield path[:last] + "x/../" + path[last:] + tail
+
+
+def encoded_slash_cases():
+    # AllowEncodedSlashes NoDecode passes %2f on, so the dot segments stay part
+    # of one name and the script in front of them runs.
+    for path in ("/wp-content/uploads/evil.php", "/wp-content/upgrade/x/evil.php", "/wp-content/languages/evil.php", "/vendor/phpunit/x/eval-stdin.php",
+                 "/wp-content/plugins/backup-backup/includes/backup-heart.php", "/wp-content/plugins/wp-file-manager/lib/php/connector.minimal.php"):
+        tail = "/" + "..%2f" * path.count("/") + "x"
+        yield "encoded slash " + path, "GET", path + tail, "", {}, True
+        yield "encoded slash and letter " + path, "GET", "/%%%02x" % ord(path[1]) + path[2:] + tail, "", {}, True
+        # Apache resolves these to the script with "/x" behind it.
+        yield "mixed dots " + path, "GET", path + "//.%2f../../%2e%252e//../x", "", {}, True
 
 
 def plugin_patch_probes(port, error_log):
@@ -228,6 +250,16 @@ def path_only_cases():
     for path in ("/wp-content/uploads/evil.php", "/wp-content/upgrade/x/evil.php", "/wp-content/languages/evil.php", "/wp-content/languages/" + "a." * 120 + "php"):
         for tail in ("/" + "a" * 6000, "/" + "a." * 3000, "?x=" + "a" * 6000):
             yield "padded " + (path + tail)[:60], "GET", path + tail, "", {}, True
+    for path in ("/wp-content/uploads/evil.php", "/wp-content/upgrade/evil.php", "/wp-content/languages/evil.php"):
+        for uri in spellings(path):
+            yield "script " + uri, "GET", uri, "", {}, True
+        for part in path.split("/")[1:]:
+            for junk in ("x/../", "a/b/../../", "/" * 6000, "./" * 3000, "x/../" * 1200, "a" * 6000 + "/../", "a." * 3000 + "/../"):
+                yield "padded " + junk[:12] + " before " + part + " " + path, "GET", path.replace(part, junk + part), "", {}, True
+        for junk in ("a" * 3000, "a." * 1500, ".php" * 700):
+            yield "padded around " + junk[:12] + " " + path, "GET", path.replace("evil", junk + "/../evil") + "/%252e%252e/%252e%252e/" + junk, "", {}, True
+    # A name holding an encoded slash is one file name to the server.
+    yield "spelling encoded name", "GET", "/wp-content/languages/a%252fb.php", "", {}, True
     for path in ("/LEVIATHAN/x", "/blog/LEVIATHAN/index.php", "/wp-json/reallysimplessl/v1/two_fa/skip_onboarding", "/wp-json/wpcoder/v1/preview",
                  "/blog/wp-json/wpcoder/v1/attributes", "/wp-content/plugins/backup-backup/includes/backup-heart.php",
                  "/wp-content/plugins/wp-file-manager/lib/php/connector.minimal.php", "/.git/config", "/.svn/entries", "/.hg/store",
@@ -243,7 +275,10 @@ def path_only_cases():
                 "/.github/", "/.gitignore", "/blog/git/config", "/wp-content/themes/shop/vendor/autoload.php", "/?url=https%3A%2F%2Fexample.com%2Fvendor%2Fphpunit%2F",
                 "/.well-known/acme-challenge/abc"):
         yield "ordinary " + uri, "GET", uri, "", {}, False
-    for uri in ("/wp-content/languages/ro_RO.l10n.php", "/wp-content/languages/ro_RO.l10n.php?ver=1", "/example.com/wp-content/languages/ro_RO.l10n.php",
+    for uri in ("/wp-content/languages/ro_RO.l10n.php", "/wp-content/languages/ro_RO.l10n.php?ver=1", "/wp-content//languages/ro_RO.l10n.php",
+                "/wp-content/plugins/shop/languages/index.php", "/wp-content/plugins/shop/uploads/form.php", "/wp-content/plugins/shop/upgrade/index.php",
+                "/wp-content/languages/loco/plugins/shop-ro_RO.l10n.php", "/download.php/wp-content/uploads/2026/12/doc.pdf", "/skins/default/style.css", "/debug/", "/phpunit/",
+                "/wp-content/plugins/backup-backup/includes/x.css", "/lib/connector.minimal.php", "/example.com/wp-content/languages/ro_RO.l10n.php",
                 "/wp-content/languages/ro_RO.mo", "/wp-content/languages/plugins/shop-ro_RO.l10n.php", "/wp-content/uploads/2026/12/photo.jpg?ver=1",
                 "/wp-content/uploads/2026/12/photo.jpg?back=/index.php", "/wp-content/uploads/php-guide.pdf", "/wp-content/uploads/%C8%99coal%C4%83+1.jpg",
                 "/wp-login.php?redirect_to=https%3A%2F%2Fexample.com%2Fwp-content%2Fuploads%2Fdoc.pdf&ref=%2Findex.php",
@@ -263,7 +298,7 @@ def rate_limit_probes(port, _, method, uri, limited):
 ENUM_HELPERS = ("9900130", "9900131", "9900132")
 PATH_RULES = ("9900001", "9900002", "9900003", "9900004", "9900005", "9900008", "9900102", "9900105", "9900107", "9900111",
               "9900115", "9900116", "9900120", "9900121")
-PATH_HELPERS = ("9900138", "9900140", "9900142", "9900144", "9900146")
+PATH_HELPERS = ("9900138", "9900140", "9900142", "9900144", "9900146", "9900148", "9900149", "9900150")
 QUERY_HELPERS = ("9900139", "9900141", "9900143", "9900145", "9900147")
 GROUPS = (
     ("role simulation", ("9900128", "9900129"), role_simulation_cases),
@@ -272,6 +307,7 @@ GROUPS = (
     ("combined protections", ("9900112", "9900128", "9900129", *ENUM_HELPERS), combined_cases),
     ("crawler action links", ("9900137",), crawler_action_cases),
     ("paths", (*PATH_RULES, *PATH_HELPERS, *QUERY_HELPERS), path_cases),
+    ("encoded slashes", (*PATH_RULES, *PATH_HELPERS), encoded_slash_cases),
     # An engine that refuses the query helpers must still match the paths.
     ("paths without the query helpers", (*PATH_RULES, *PATH_HELPERS), path_only_cases),
 )
@@ -417,6 +453,7 @@ def comment_payload_probes(port, error_log, enabled):
          {"Content-Type": f"multipart/form-data; boundary={boundary}"}, multipart, "9900135"),
         ("subdirectory install", "POST", "/blog/wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), "9900135"),
         ("path info", "POST", "/wp-comments-post.php/x", form, post({"comment": COMMENT_PAYLOADS[0]}), "9900135"),
+        ("path info with encoded dots", "POST", "/wp-comments-post.php/%252e%252e/x", form, post({"comment": COMMENT_PAYLOADS[0]}), "9900135"),
     ]
     cases += [(f"ordinary {i}", "POST", "/wp-comments-post.php", form, post({"comment": c}), None)
               for i, c in enumerate(ORDINARY_COMMENTS)]
@@ -506,6 +543,7 @@ DocumentRoot "{base}"
         SetHandler application/x-httpd-php
     </Files>
 </Directory>
+AllowEncodedSlashes NoDecode
 RewriteEngine On
 RewriteRule ^ /index.php [END]
 SecRuleEngine On
@@ -658,6 +696,8 @@ def main():
     conf = args.conf.resolve()
     failed = False
     for label, enabled, cases in GROUPS:
+        if args.nginx and cases is encoded_slash_cases:
+            continue  # Nginx resolves these to another path
         count, failures = run_group(conf, enabled, cases, nginx=args.nginx)
         for failure in failures:
             print(f"FAIL [{label}]:", failure)

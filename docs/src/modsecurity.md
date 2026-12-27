@@ -197,7 +197,7 @@ Disabling rule `9900112` disables this filter for both route forms. Its helper r
 
 ### Blocked paths
 
-These rules look at the decoded request path, so the query string, a percent-encoded letter or a further path after the file name makes no difference.
+These rules look at the decoded request path, so the query string, a percent-encoded letter, repeated slashes, dot segments or a further path after the file name make no difference.
 
 | Rule | Refuses |
 |------|---------|
