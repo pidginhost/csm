@@ -63,6 +63,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Realtime scans now quarantine PHP files that hide an encoded payload behind extra spaces, comments or line breaks.
 - Realtime and scheduled scans now find PHP web shells that take a shell command from a file upload, the raw request body or a server variable.
 - Realtime scans now find more kinds of web shell code placed further into large PHP files or at their end.
+- Realtime scans now find PHP payloads joined from many text pieces when the code that runs them has extra spaces or comments.
 
 ### Changed
 

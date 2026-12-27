@@ -2570,6 +2570,7 @@ type phpExecution struct {
 	suspectFlow   bool
 	suspectDecode bool
 	shellCall     bool
+	eval          bool   // the eval construct is used
 	decoder       string // named on the line of an eval or assert
 }
 
@@ -2585,11 +2586,14 @@ func judgePHPExecution(source, structure string) phpExecution {
 		suspectFlow:   looksLikePHPWebshell([]byte(calls)) && !checks.PHPReadsOnlyServerValues(source, structure),
 		suspectDecode: decodedPHPExecutionRE.MatchString(calls),
 		shellCall:     checks.PHPShellCallReadsRequest(source, structure),
+		eval:          phpEvalRE.MatchString(calls),
 		decoder:       phpDecoderByExecution(lowered),
 	}
 	judged.flow = judged.suspectFlow && looksLikePHPWebshell([]byte(checks.MaskPHPServerValues(source, builtins)))
 	return judged
 }
+
+var phpEvalRE = regexp.MustCompile(`\beval\s*\(`)
 
 // phpDecoderByExecution returns the decoder that lowered code names on the line
 // of an eval or assert. Same-line nesting only: plugins use these functions in
@@ -2663,6 +2667,7 @@ func judgePHPWindow(window string) phpExecution {
 		judged.suspectFlow = judged.suspectFlow || seen.suspectFlow
 		judged.suspectDecode = judged.suspectDecode || seen.suspectDecode
 		judged.shellCall = judged.shellCall || seen.shellCall
+		judged.eval = judged.eval || seen.eval
 	}
 	return judged
 }
@@ -2783,13 +2788,16 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 		// The rest of the file may read any request input.
 		code = "<?php $_; ?>" + code
 	}
-	if report(data, judgePHPExecution(checks.PHPExecutableCode(code), checks.PHPRequestFlowStructure(code)), "") {
+	start := judgePHPExecution(checks.PHPExecutableCode(code), checks.PHPRequestFlowStructure(code))
+	if report(data, start, "") {
 		return contentScanResult{matched: true}
 	}
 	if !whole {
 		tail := readTailFromFd(fd, phpRealtimeTailBytes)
 		complete = complete && len(tail) == phpRealtimeTailBytes
-		report(tail, judgePHPWindow(string(tail)), " (end of file)")
+		end := judgePHPWindow(string(tail))
+		end.eval = end.eval || start.eval
+		report(tail, end, " (end of file)")
 	}
 
 	result := fm.scanPHPRules(fd, data, path, procInfo)
@@ -2806,15 +2814,12 @@ func phpObfuscation(content string, judged phpExecution) (message, details strin
 	if judged.suspectDecode {
 		return "Obfuscated PHP detected", "PHP code execution with decoded text"
 	}
-	if !containsFunc(content, "eval(") {
-		return "", ""
-	}
 	// Fragmented base64 evasion: $a="base"; $b="64_decode"; $c=$a.$b;
-	if (strings.Contains(content, `"base"`) || strings.Contains(content, "'base'")) && strings.Contains(content, "64_dec") {
+	if (judged.eval || strings.Contains(content, "eval(")) && (strings.Contains(content, `"base"`) || strings.Contains(content, "'base'")) && strings.Contains(content, "64_dec") {
 		return "Fragmented base64_decode evasion detected", "base64_decode function name split across string variables"
 	}
 	// Massive variable concatenation payload ($z .= "xxxx"; repeated thousands of times)
-	if concats := strings.Count(content, ".= \""); concats > 50 {
+	if concats := strings.Count(content, ".= \""); concats > 50 && (judged.eval || containsFunc(content, "eval(")) {
 		return fmt.Sprintf("Concatenation payload detected (%d concat ops)", concats),
 			"Variable built from hundreds of string concatenations then executed"
 	}

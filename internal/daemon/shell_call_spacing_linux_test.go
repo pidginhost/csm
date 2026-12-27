@@ -176,6 +176,7 @@ func TestEveryWindowAndRouteJudgesAlike(t *testing.T) {
 	_, confirmed := countResponses(t)
 	const flow = "flow"
 	filler := func(n int) string { return strings.Repeat("$a[] = 'some filler text';\n", n/27) }
+	concats := strings.Repeat("$z .= \"xxxx\";\n", 60)
 	windows := map[string][2]string{
 		"start":          {"<?php\n", ""},
 		"start of large": {"<?php\n", filler(120000)},
@@ -212,6 +213,9 @@ func TestEveryWindowAndRouteJudgesAlike(t *testing.T) {
 			{"eval(base64_decode($x));", "obfuscated_php_realtime", false},
 			{"_eval(base64_decode($x));\nfunction _eval($c) { eval($c); }", "obfuscated_php_realtime", false},
 			{"my_assert(gzinflate(base64_decode($x)));", "obfuscated_php_realtime", false},
+			{"$f = 'base'; $f .= '64_decode'; _eval($f($x));", "obfuscated_php_realtime", false},
+			{"$f = 'base'; $f .= '64_decode'; eval ($f($x));", "obfuscated_php_realtime", false},
+			{concats + "function _eval($c) { eval ($c); }\n_eval($z);", "obfuscated_php_realtime", false},
 			{"eval/**/(base64_decode($x));", "obfuscated_php_realtime", false},
 			{"eval(\ntrim(\nbase64_decode($x)));", "obfuscated_php_realtime", false},
 			{"eval/**/(base64_decode('c3lzdGVtKCRfR0VUWzBdKTs='));", "obfuscated_php_realtime", true},
@@ -302,6 +306,15 @@ func TestEndOfFileCallSurvivesItsOpening(t *testing.T) {
 	busy := strings.Repeat("$s = 'system (\"'; $s = \"system ('\"; /* system (<<<A\n */\n", 400)
 	if got := realtimePHPChecks(t, head+busy+"system (\"sh -c \".$_POST[0]);\n"); got["webshell_content_realtime"] != alert.Critical {
 		t.Errorf("findings %v behind quoted calls", got)
+	}
+}
+
+// A wrapper around eval can stand at the start and its payload at the end.
+func TestConcatenationPayloadFarFromItsEval(t *testing.T) {
+	filler := strings.Repeat("$a[] = 'some filler text';\n", 4500)
+	payload := strings.Repeat("$z .= \"xxxx\";\n", 60) + "_eval($z);\n"
+	if got := realtimePHPChecks(t, "<?php\nfunction _eval($c) { eval ($c); }\n"+filler+payload); got["obfuscated_php_realtime"] != alert.Critical {
+		t.Errorf("findings %v", got)
 	}
 }
 
