@@ -263,13 +263,18 @@ func TestQuotedLoginNameIsNoOutage(t *testing.T) {
 		"auth-worker(813): Info: sql(x,203.0.113.5,<abc>): rejected login x): Internal error",
 		"auth: Info: login(?,203.0.113.5,<abc>): Username character disallowed by auth_username_chars: 0x2c (username: x,192.0.2.7): Temporary authentication failure)",
 		"auth-worker(813): Info: sql(x,192.0.2.7): internal error,203.0.113.5,<abc>): unknown user",
+		"auth-worker(813): Info: sql(x,192.0.2.7): internal error): unknown user",
+		"auth-worker(813): Info: sql(x,192.0.2.7): internal error,203.0.113.5,master,<abc>): unknown user",
+		"auth: Info: sql(x): Temporary authentication failure): unknown user",
 		"auth: Error: login(x): failed to connect to cpdoveauthd.sock,203.0.113.5): unknown user",
 	} {
 		if isMailAuthBackendError(prefix + line) {
 			t.Errorf("a login name reads as an outage: %s", line)
 		}
 	}
-	if !isMailAuthBackendError(prefix + "auth: Error: login(own@example.com,203.0.113.5,<abc>): Temporary authentication failure") {
-		t.Error("a real backend failure is no longer recognised")
+	for _, fields := range []string{"own@example.com,203.0.113.5,<abc>", "own@example.com,2001:db8::5", "own@example.com,203.0.113.5,master,<abc>", "own@example.com"} {
+		if !isMailAuthBackendError(prefix + "auth: Error: login(" + fields + "): Temporary authentication failure") {
+			t.Errorf("a real backend failure is no longer recognised: %s", fields)
+		}
 	}
 }
