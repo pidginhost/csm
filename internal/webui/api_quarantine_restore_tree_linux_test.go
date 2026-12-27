@@ -182,3 +182,82 @@ func TestQuarantineRestoreDirectoryAcrossMountsKeepsEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestQuarantineRestoreDirectoryKeepsLateEvidence(t *testing.T) {
+	item, destination := newMountedQuarantine(t, "")
+	sync := syncQuarantineRestoredParent
+	t.Cleanup(func() { syncQuarantineRestoredParent = sync })
+	late := filepath.Join(item, "sub", "late")
+	syncQuarantineRestoredParent = func(parent *safepath.Dir) error {
+		if err := os.WriteFile(late, []byte("late"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return sync(parent)
+	}
+	w := restoreItem(t)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "metadata retained") {
+		t.Errorf("restore = %d %s", w.Code, w.Body.String())
+	}
+	if data, err := os.ReadFile(late); err != nil || string(data) != "late" {
+		t.Errorf("late evidence lost: %v", err)
+	}
+	if _, err := os.Stat(item + ".meta"); err != nil {
+		t.Errorf("recovery record lost: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(destination, "sub", "page.php")); err != nil || string(data) != "page" {
+		t.Errorf("restored copy: %v", err)
+	}
+}
+
+func TestQuarantineRestoreReportsBothLosses(t *testing.T) {
+	const previous = "extended attributes on 1 entries"
+	item, destination := newMountedQuarantine(t, previous)
+	data, err := json.Marshal(checks.QuarantineMeta{
+		OriginalPath: destination, Owner: os.Getuid(), Group: os.Getgid(),
+		Mode: (os.ModeDir | os.ModeSetgid | 0750).String(), NotKept: previous,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(item+".meta", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	chmod := chmodRestoredDirectory
+	t.Cleanup(func() { chmodRestoredDirectory = chmod })
+	chmodRestoredDirectory = func(dir *os.File, mode os.FileMode) error {
+		if mode&os.ModeSetgid != 0 {
+			return unix.EPERM
+		}
+		return chmod(dir, mode)
+	}
+	w := restoreItem(t)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), previous+", setuid or setgid permission on the directory") {
+		t.Fatalf("restore = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestQuarantineRestoreRollbackKeepsNewFiles(t *testing.T) {
+	item, destination := newMountedQuarantine(t, "")
+	sync := syncQuarantineRestoredParent
+	t.Cleanup(func() { syncQuarantineRestoredParent = sync })
+	syncQuarantineRestoredParent = func(*safepath.Dir) error {
+		if err := os.WriteFile(filepath.Join(destination, "late"), []byte("late"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return syscall.EIO
+	}
+	w := restoreItem(t)
+	if w.Code != http.StatusConflict {
+		t.Errorf("restore = %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(item + ".meta"); err != nil {
+		t.Errorf("recovery record lost: %v", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(filepath.Dir(destination), ".csm-restore-*", "discard", "late"))
+	if err != nil || len(matches) != 1 || !strings.Contains(w.Body.String(), filepath.Base(filepath.Dir(filepath.Dir(matches[0])))) {
+		t.Fatalf("new file not retained and reported: %v, %v, %s", matches, err, w.Body.String())
+	}
+	if data, err := os.ReadFile(matches[0]); err != nil || string(data) != "late" {
+		t.Errorf("new file: %v", err)
+	}
+}

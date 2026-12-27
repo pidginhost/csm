@@ -24,3 +24,5 @@ func (t *TreeCopy) Missed() int { return 0 }
 func (d *Dir) SameMount(*Dir) bool { return true }
 
 func (d *Dir) SyncTree(string) error { return errTreeUnsupported }
+
+func (d *Dir) TrackTree(string) (*TreeCopy, error) { return nil, errTreeUnsupported }

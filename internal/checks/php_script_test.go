@@ -70,7 +70,7 @@ func (w phpWorker) Readlink(name string) (string, error) {
 	case "/proc/700/root":
 		return filepath.Join("/", w.root), nil
 	}
-	return w.realOS.Readlink(name)
+	return w.realOS.Readlink(w.at(name))
 }
 
 // at follows the links the kernel shows for the process.

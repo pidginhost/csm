@@ -37,7 +37,8 @@ type treeState struct {
 	links   map[treeInode]*linkedFile
 	pass    int
 	entries int
-	bytes   int64
+	bytes   int64 // Allocated in the source, including files already copied.
+	written int64 // Data extents copied during this pass.
 	mount   string
 	missed  int
 }
@@ -57,11 +58,12 @@ type treeInode struct{ dev, ino uint64 }
 
 // linkedFile is a source file with several names, copied once.
 type linkedFile struct {
-	st    syscall.Stat_t
-	node  *treeNode
-	saved treeInode
-	pass  int
-	names uint64 // Names found inside the tree in this pass.
+	st          syscall.Stat_t
+	node        *treeNode
+	saved       treeInode
+	pass        int
+	names       uint64           // Names found inside the tree in this pass.
+	afterUnlink syscall.Timespec // Change time after removing a copied name.
 }
 
 type lostAttr uint8
@@ -76,6 +78,21 @@ func (t *TreeCopy) Measure(src *Dir, name string) (int64, error) {
 	t.start()
 	err := t.copyDir(src, name, nil, "", nil, 0)
 	return t.bytes, err
+}
+
+// TrackTree records a private copy before publication. On rollback Remove
+// can then distinguish the published entries from later writes.
+func (d *Dir) TrackTree(name string) (*TreeCopy, error) {
+	t := &TreeCopy{}
+	t.start()
+	t.root = &treeNode{}
+	if err := t.copyDir(d, name, nil, "", t.root, 0); err != nil {
+		return nil, err
+	}
+	if t.missed != 0 {
+		return nil, fmt.Errorf("could not record %d entries for rollback", t.missed)
+	}
+	return t, nil
 }
 
 // Copy brings dstName up to date with the directory srcName. Both parents are
@@ -98,13 +115,13 @@ func (t *TreeCopy) Copy(src *Dir, srcName string, dst *Dir, dstName string) erro
 
 func (t *TreeCopy) start() {
 	t.pass++
-	t.entries, t.bytes, t.mount, t.missed = 0, 0, "", 0
+	t.entries, t.bytes, t.written, t.mount, t.missed = 0, 0, 0, "", 0
 	if t.links == nil {
 		t.links = map[treeInode]*linkedFile{}
 	}
 }
 
-// copyDir only measures without dst.
+// Without dst, measure the tree and, when node is set, record it for rollback.
 func (t *TreeCopy) copyDir(src *Dir, name string, dst *Dir, dstName string, node *treeNode, depth int) error {
 	if depth > maxTreeDepth {
 		return fmt.Errorf("%w: more than %d levels", ErrTreeLimit, maxTreeDepth)
@@ -141,6 +158,10 @@ func (t *TreeCopy) copyDir(src *Dir, name string, dst *Dir, dstName string, node
 			}
 		}
 	}
+	if dst == nil && node != nil {
+		node.entries = make(map[string]*treeNode)
+		node.st, node.pass = *info.Sys().(*syscall.Stat_t), t.pass
+	}
 	names, err := from.names(t.MaxEntries)
 	if err != nil {
 		return err
@@ -153,8 +174,18 @@ func (t *TreeCopy) copyDir(src *Dir, name string, dst *Dir, dstName string, node
 	if dst == nil {
 		return nil
 	}
+	// Only the final pass describes what a restore may put back. A name
+	// can disappear, or become unreadable, between the two passes.
+	for entry, child := range node.entries {
+		if child.pass != t.pass {
+			if err = to.RemoveAll(entry); err != nil {
+				return err
+			}
+			delete(node.entries, entry)
+		}
+	}
 	st := *info.Sys().(*syscall.Stat_t)
-	if node.lost, err = copyAttrs(src, name, dst, dstName, st); err != nil {
+	if node.lost, err = copyAttrs(from, ".", dst, dstName, st); err != nil {
 		return err
 	}
 	node.st, node.pass = st, t.pass
@@ -172,17 +203,25 @@ func (t *TreeCopy) copyEntry(from *Dir, name string, to *Dir, parent *treeNode, 
 	}
 	st := *info.Sys().(*syscall.Stat_t)
 	var linked *linkedFile
-	if info.Mode().IsRegular() && st.Nlink > 1 {
+	if !info.IsDir() && st.Nlink > 1 {
 		linked = t.countLink(st)
 	}
+	if !info.IsDir() && (linked == nil || linked.names == 1) {
+		t.bytes += st.Blocks * 512
+		if err := t.checkBytes(t.bytes); err != nil {
+			return err
+		}
+	}
 	if to == nil {
+		var child *treeNode
+		if parent != nil {
+			child = &treeNode{st: st, pass: t.pass}
+			parent.entries[name] = child
+		}
 		if info.IsDir() {
-			return t.skipMissing(t.copyDir(from, name, nil, "", nil, depth+1))
+			return t.skipMissing(t.copyDir(from, name, nil, "", child, depth+1))
 		}
-		if linked != nil && linked.names > 1 {
-			return nil
-		}
-		return t.addBytes(st.Blocks * 512)
+		return nil
 	}
 
 	node := parent.entries[name]
@@ -194,7 +233,7 @@ func (t *TreeCopy) copyEntry(from *Dir, name string, to *Dir, parent *treeNode, 
 		}
 		return t.leaveOut(parent, name, to, t.copyDir(from, name, to, name, node, depth+1))
 	}
-	if node != nil && node.entries == nil && sameEntry(node.st, st, false) {
+	if node != nil && node.entries == nil && sameEntry(node.st, st) {
 		node.pass = t.pass
 		return nil
 	}
@@ -233,11 +272,11 @@ func (t *TreeCopy) copyOther(from *Dir, name string, to *Dir, parent *treeNode, 
 	}
 	node.st = st
 
+	if linked != nil && linked.node.attached() && sameEntry(linked.st, st) && t.link(linked, to, name) {
+		node.lost, node.pass = linked.node.lost, t.pass
+		return nil
+	}
 	if in != nil {
-		if linked != nil && linked.node.attached() && sameEntry(linked.st, st, false) && t.link(linked, to, name) {
-			node.lost, node.pass = linked.node.lost, t.pass
-			return nil
-		}
 		out, createErr := to.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if createErr != nil {
 			return createErr
@@ -249,29 +288,27 @@ func (t *TreeCopy) copyOther(from *Dir, name string, to *Dir, parent *treeNode, 
 		if err = errors.Join(err, out.Close()); err != nil {
 			return err
 		}
-		if linked != nil {
-			saved, statErr := to.Lstat(name)
-			if statErr != nil {
-				return statErr
-			}
-			linked.st, linked.node, linked.saved = st, node, inodeOf(*saved.Sys().(*syscall.Stat_t))
-		}
-		node.pass = t.pass
-		return nil
-	}
-
-	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
-		err = symlinkat(target, fileFD(to.file), name)
 	} else {
-		// A pipe or socket is only a name. It must not keep the rest online.
-		err = unix.Mknodat(fileFD(to.file), name, st.Mode&unix.S_IFMT|0600, int(st.Rdev)) // #nosec G115 -- the kernel reported this device number.
+		if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+			err = symlinkat(target, fileFD(to.file), name)
+		} else {
+			// A pipe or socket is only a name. It must not keep the rest online.
+			err = unix.Mknodat(fileFD(to.file), name, st.Mode&unix.S_IFMT|0600, int(st.Rdev)) // #nosec G115 -- the kernel reported this device number.
+		}
+		runtime.KeepAlive(to)
+		if err != nil {
+			return &os.PathError{Op: "create", Path: name, Err: err}
+		}
+		if node.lost, err = copyAttrs(from, name, to, name, st); err != nil {
+			return err
+		}
 	}
-	runtime.KeepAlive(to)
-	if err != nil {
-		return &os.PathError{Op: "create", Path: name, Err: err}
-	}
-	if node.lost, err = copyAttrs(from, name, to, name, st); err != nil {
-		return err
+	if linked != nil {
+		saved, statErr := to.Lstat(name)
+		if statErr != nil {
+			return statErr
+		}
+		linked.st, linked.node, linked.saved = st, node, inodeOf(*saved.Sys().(*syscall.Stat_t))
 	}
 	node.pass = t.pass
 	return nil
@@ -297,7 +334,8 @@ func (t *TreeCopy) copyData(out, in *os.File, size int64) error {
 			return err
 		}
 		length := min(end, size) - start
-		if err = t.addBytes(length); err != nil {
+		t.written += length
+		if err = t.checkBytes(t.written); err != nil {
 			return err
 		}
 		if _, err = in.Seek(start, io.SeekStart); err != nil {
@@ -318,9 +356,8 @@ func (t *TreeCopy) copyData(out, in *os.File, size int64) error {
 	return nil
 }
 
-func (t *TreeCopy) addBytes(n int64) error {
-	t.bytes += n
-	if t.MaxBytes > 0 && t.bytes > t.MaxBytes {
+func (t *TreeCopy) checkBytes(n int64) error {
+	if t.MaxBytes > 0 && n > t.MaxBytes {
 		return fmt.Errorf("%w: more than %d MiB", ErrTreeLimit, t.MaxBytes>>20)
 	}
 	return nil
@@ -414,6 +451,21 @@ func copyAttrs(src *Dir, srcName string, dst *Dir, dstName string, st syscall.St
 	var lost lostAttr
 	from := fmt.Sprintf("/proc/self/fd/%d/%s", fileFD(src.file), srcName)
 	to := fmt.Sprintf("/proc/self/fd/%d/%s", fd, dstName)
+	// Directories are reused across passes. Drop account attributes from
+	// the previous copy before applying the current ones.
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+		old, err := readXattr(func(buf []byte) (int, error) { return unix.Llistxattr(to, buf) })
+		if err != nil && !errors.Is(err, unix.ENOTSUP) {
+			return fail("listxattr", err)
+		}
+		for attr := range strings.SplitSeq(string(old), "\x00") {
+			if strings.HasPrefix(attr, "user.") {
+				if err := unix.Lremovexattr(to, attr); err != nil {
+					return fail("removexattr", err)
+				}
+			}
+		}
+	}
 	// A parent with a default ACL has already given the copy entries.
 	_ = unix.Lremovexattr(to, "system.posix_acl_access")
 	_ = unix.Lremovexattr(to, "system.posix_acl_default")
@@ -492,11 +544,33 @@ func (t *TreeCopy) removeCopied(dir *Dir, name string, node *treeNode) (int, err
 		return 1, nil
 	}
 	if !info.IsDir() {
-		if node.entries != nil || !sameEntry(node.st, st, node.st.Nlink > 1) {
+		want := node.st
+		linked := t.links[inodeOf(want)]
+		if linked != nil && linked.afterUnlink != (syscall.Timespec{}) {
+			want.Ctim = linked.afterUnlink
+		}
+		if node.entries != nil || !sameEntry(want, st) {
 			return 1, nil
+		}
+		// Unlink changes ctime on the other names. Only accept that exact
+		// change, since even a same-size write can restore the old mtime.
+		var pin *os.File
+		if linked != nil && st.Nlink > 1 {
+			pin, err = dir.OpenFile(name, unix.O_PATH, 0)
+			if err != nil {
+				return 1, err
+			}
+			defer func() { _ = pin.Close() }()
 		}
 		if err = dir.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return 1, err
+		}
+		if pin != nil {
+			after, err := pin.Stat()
+			if err != nil {
+				return 1, err
+			}
+			linked.afterUnlink = after.Sys().(*syscall.Stat_t).Ctim
 		}
 		return 0, nil
 	}
@@ -653,12 +727,8 @@ func (n *treeNode) path() string {
 func inodeOf(st syscall.Stat_t) treeInode { return treeInode{st.Dev, st.Ino} }
 
 // sameEntry reports whether the source is still the version that was copied.
-// Deleting another name of the same file changes only its change time.
-func sameEntry(was, now syscall.Stat_t, ignoreCtime bool) bool {
+func sameEntry(was, now syscall.Stat_t) bool {
 	now.Atim, now.Blocks, now.Nlink = was.Atim, was.Blocks, was.Nlink
-	if ignoreCtime {
-		now.Ctim = was.Ctim
-	}
 	return was == now
 }
 

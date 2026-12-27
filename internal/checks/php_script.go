@@ -3,6 +3,7 @@ package checks
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -203,7 +204,7 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 				path = temp
 				// Two scripts fit, so only a site script that is evidence
 				// itself counts for more than a review.
-			} else if risk := p.judgePath(path); risk == nil || risk.severity != alert.Critical {
+			} else if risk := p.judgePath(pid, path); risk == nil || risk.severity != alert.Critical {
 				return &phpScriptRisk{severity: alert.High, place: systemTempDir(temp) + "/"}
 			}
 		}
@@ -212,7 +213,7 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 	if path == "" {
 		risk = script.unknownRisk(p.ctx, pid)
 	} else {
-		risk = p.judgePath(path)
+		risk = p.judgePath(pid, path)
 	}
 	if risk == nil && filled != "" && p.ctx.Err() == nil {
 		// It can be in the part that CSM did not read. A script in a site is
@@ -229,11 +230,14 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 	return risk
 }
 
-func (p *phpScripts) judgePath(path string) *phpScriptRisk {
+func (p *phpScripts) judgePath(pid, path string) *phpScriptRisk {
 	// A link can lead out of a site, and a script can be deleted while it
 	// runs, so the name and what it leads to both count.
 	named := filepath.Clean(path)
-	real, sure := resolveScriptPath(path)
+	real, sure := resolveScriptPath("/proc/"+pid+"/root", path)
+	if !sure {
+		return &phpScriptRisk{severity: alert.High, place: filepath.Dir(named) + "/"}
+	}
 	for _, path := range []string{named, real} {
 		if dir := systemTempDir(path); dir != "" {
 			return &phpScriptRisk{alert.Critical, dir + "/", real}
@@ -251,9 +255,6 @@ func (p *phpScripts) judgePath(path string) *phpScriptRisk {
 			}
 		}
 		return &phpScriptRisk{alert.Critical, place, real}
-	}
-	if !sure {
-		return &phpScriptRisk{alert.High, filepath.Dir(named) + "/", real}
 	}
 	return nil
 }
@@ -425,6 +426,16 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 	for _, s := range p.searches {
 		if s.user == user && s.dir == shown && s.names[name] && s.mount == string(mount) && os.SameFile(s.info, info) &&
 			(s.found[name] != "" || !s.unread) {
+			// A second look before a signal must still find the worker's
+			// file. Reuse the walk only while that evidence remains.
+			if found := s.found[name]; temp && found != "" {
+				current, err := osFS.Lstat(dir + strings.TrimPrefix(found, shown))
+				if err != nil || current.IsDir() || !userOwns(user, current) {
+					delete(s.found, name)
+					s.unread = true
+					continue
+				}
+			}
 			return s.found[name], !s.linked
 		}
 	}
@@ -545,8 +556,15 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 		// A directory that is gone can be at another place now.
 		if err != io.EOF {
 			s.unread = true
-			if temp && procReadFailed(err) && owns(filepath.Dir(strings.TrimSuffix(below[0], "/"))) {
-				b.unreadable = true
+			if temp && procReadFailed(err) {
+				// Only a path beyond the kernel's limit needs attribution
+				// from its last reachable parent.
+				path := strings.TrimSuffix(below[0], "/")
+				info, statErr := osFS.Lstat(dir + path)
+				if statErr == nil && userOwns(user, info) ||
+					errors.Is(statErr, unix.ENAMETOOLONG) && owns(filepath.Dir(path)) {
+					b.unreadable = true
+				}
 			}
 		}
 	}
@@ -575,14 +593,35 @@ func phpProcessScripts(ctx context.Context, pid string, cmdline []byte) (scripts
 	if name, path, ok := strings.Cut(args[0], ":"); ok && isLSPHP(name) {
 		scripts = append(scripts, phpScript{name: path, whole: ended > 0 && wholeLSPHPTitle(ctx, pid, args[0], path), tail: ended > 0})
 	}
+	// An unrecognised layout can still carry evidence, but it does not
+	// establish a script path well enough to stop a worker.
+	review := func(parts []string) []phpScript {
+		for _, part := range parts {
+			for _, place := range phpScriptPlaces {
+				if strings.Contains(part, place) {
+					return append(scripts, phpScript{name: part})
+				}
+			}
+		}
+		return scripts
+	}
 	for i := 1; i < len(args); i++ {
 		switch {
-		case strings.HasPrefix(args[i], "-b"), strings.HasPrefix(args[i], "-c"):
-			i++
-		case strings.HasPrefix(args[i], "-"):
+		case args[i] == "-b", args[i] == "-c":
+			i++ // A separate option value.
+		case strings.HasPrefix(args[i], "-b"), strings.HasPrefix(args[i], "-c"), args[i] == "-q":
+			continue
+		case args[i] == "" || strings.HasPrefix(args[i], "-"):
+			if len(scripts) == 0 && i == 1 {
+				return review(args)
+			}
+			return review(args[i:])
 		default:
 			return append(scripts, phpScript{name: args[i], whole: i < ended, behindTitle: len(scripts) > 0})
 		}
+	}
+	if len(scripts) == 0 {
+		return review(args[:1])
 	}
 	return scripts
 }
@@ -631,11 +670,14 @@ func procArgSize(stat []byte) uint64 {
 // path returns the absolute path of the script as the process sees it, or ""
 // when it is not certain.
 func (s phpScript) path(ctx context.Context, pid string) string {
+	if !s.whole && !s.tail {
+		return ""
+	}
 	if s.whole && filepath.IsAbs(s.name) {
 		return s.name
 	}
 	cwd := phpProcessCwd(ctx, pid)
-	if cwd == "" || !s.whole && !s.tail {
+	if cwd == "" {
 		return ""
 	}
 	name := s.name
@@ -753,7 +795,7 @@ const maxScriptPathParts = 256
 
 // followScriptPath is resolveScriptPath for a path that needs no certain answer.
 func followScriptPath(path string) string {
-	real, _ := resolveScriptPath(path)
+	real, _ := resolveScriptPath("", path)
 	return real
 }
 
@@ -761,7 +803,7 @@ func followScriptPath(path string) string {
 // at the first missing name with the links before it already followed, so a
 // deleted script still tells its directory. sure is false when the way is too
 // long, and real is then the path as given.
-func resolveScriptPath(path string) (real string, sure bool) {
+func resolveScriptPath(root, path string) (real string, sure bool) {
 	if !filepath.IsAbs(path) {
 		return path, true
 	}
@@ -781,7 +823,9 @@ func resolveScriptPath(path string) (real string, sure bool) {
 			real = next
 			continue
 		}
-		info, err := os.Lstat(next) // #nosec G703 -- reads only where a link leads.
+		// Absolute link targets start again at the worker's root. The host
+		// can have a different file under the same name.
+		info, err := osFS.Lstat(root + next)
 		if err != nil {
 			return next, true
 		}
@@ -789,7 +833,7 @@ func resolveScriptPath(path string) (real string, sure bool) {
 			real = next
 			continue
 		}
-		target, err := os.Readlink(next)
+		target, err := osFS.Readlink(root + next)
 		if err != nil {
 			return next, true
 		}

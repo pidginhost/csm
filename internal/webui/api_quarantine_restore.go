@@ -256,7 +256,7 @@ func restoreQuarantineFile(itemPath, restorePath string, target *safepath.Target
 	keepDestination := false
 	defer func() {
 		if !keepDestination {
-			if err := discardQuarantineRestore(target, createdInfo, stage, stageName); err != nil {
+			if err := discardQuarantineRestore(target, createdInfo, stage, stageName, nil); err != nil {
 				log.Printf("webui: restore cleanup failed: %v", err)
 			}
 		}
@@ -331,11 +331,12 @@ var syncQuarantineRestoredParent = (*safepath.Dir).Sync
 var syncRestoredCopy = (*safepath.Dir).SyncTree
 var removeRestoredQuarantineEvidence = quarantinefs.RemoveEvidence
 var restoreQuarantineModTime = safepath.SetModTime
+var chmodRestoredDirectory = (*os.File).Chmod
 
 // Isolate the name before testing its inode: checking and then unlinking in
 // a tenant-writable parent would allow a replacement between those operations.
 // Cleanup uses the pinned parent even if its original pathname was renamed.
-func discardQuarantineRestore(target *safepath.Target, want os.FileInfo, stage *safepath.Dir, stageName string) error {
+func discardQuarantineRestore(target *safepath.Target, want os.FileInfo, stage *safepath.Dir, stageName string, tree *safepath.TreeCopy) error {
 	if quarantineRestoreBeforeDiscardForTest != nil {
 		quarantineRestoreBeforeDiscardForTest()
 	}
@@ -353,7 +354,11 @@ func discardQuarantineRestore(target *safepath.Target, want os.FileInfo, stage *
 		}
 		return nil
 	}
-	if err := stage.RemoveAll(name); err != nil {
+	if tree != nil {
+		if left, err := tree.Remove(stage, name); left > 0 || err != nil {
+			return errors.Join(fmt.Errorf("restore changed during rollback, %d entries retained in %s/%s", left, stageName, name), err, target.Parent.Sync())
+		}
+	} else if err := stage.Remove(name); err != nil {
 		return err
 	}
 	return target.Parent.Sync()
@@ -401,6 +406,16 @@ func openQuarantineRestoreTarget(path string, roots []string, createParents bool
 	return safepath.OpenTarget(root, relative, createParents)
 }
 
+func appendRestoreLoss(previous, current string) string {
+	if previous == "" {
+		return current
+	}
+	if current == "" {
+		return previous
+	}
+	return previous + ", " + current
+}
+
 func restoreQuarantineDirectory(path string, target *safepath.Target, mode os.FileMode, meta checks.QuarantineMeta) (string, error) {
 	// Quarantine is daemon-owned. Both sides of the rename still use pinned
 	// parents so destination swaps cannot redirect the transaction.
@@ -433,13 +448,11 @@ func restoreQuarantineDirectory(path string, target *safepath.Target, mode os.Fi
 		return "", err
 	}
 	special := mode & (os.ModeSetuid | os.ModeSetgid)
-	modeErr := dir.Chmod(mode)
+	modeErr := chmodRestoredDirectory(dir, mode)
 	if special != 0 && errors.Is(modeErr, os.ErrPermission) {
 		// The service sandbox refuses these two bits.
-		if meta.NotKept == "" {
-			meta.NotKept = "setuid or setgid permission on the directory"
-		}
-		modeErr = dir.Chmod(mode &^ special)
+		meta.NotKept = appendRestoreLoss(meta.NotKept, "setuid or setgid permission on the directory")
+		modeErr = chmodRestoredDirectory(dir, mode&^special)
 	}
 	if modeErr != nil {
 		return "", modeErr
@@ -527,6 +540,10 @@ func copyRestoredDirectory(source *safepath.Dir, name string, target *safepath.T
 	if err = syncRestoredCopy(stage, safepath.StagedTree); err != nil {
 		return "", fmt.Errorf("syncing the restored directory: %w", err)
 	}
+	rollback, err := stage.TrackTree(safepath.StagedTree)
+	if err != nil {
+		return "", err
+	}
 	copied, err := stage.Stat(safepath.StagedTree)
 	if err != nil {
 		return "", err
@@ -549,15 +566,14 @@ func copyRestoredDirectory(source *safepath.Dir, name string, target *safepath.T
 		err = ensureTargetStillNamesInfo(target, copied)
 	}
 	if err != nil {
-		return "", errors.Join(err, discardQuarantineRestore(target, copied, stage, stageName))
+		return "", errors.Join(err, discardQuarantineRestore(target, copied, stage, stageName, rollback))
 	}
-	if err = source.RemoveAll(name); err != nil {
-		return "", fmt.Errorf("directory restored, but quarantine content remains; metadata retained: %w", err)
+	// A directory originally moved by rename can still have open writers.
+	// Retain anything that arrived or changed while restoring the copy.
+	if left, removeErr := tree.Remove(source, name); left > 0 || removeErr != nil {
+		return "", errors.Join(fmt.Errorf("directory restored, but %d quarantine entries remain, metadata retained", left), removeErr)
 	}
-	if meta.NotKept == "" {
-		meta.NotKept = tree.NotKept()
-	}
-	return meta.NotKept, nil
+	return appendRestoreLoss(meta.NotKept, tree.NotKept()), nil
 }
 
 var quarantineRestoreAfterDirectoryMoveForTest func()
