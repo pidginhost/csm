@@ -172,9 +172,10 @@ func verifyOpenCartContentInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("OpenCart site")
 	}
+	// The finding does not name a language, and the scan can report any.
 	return cmsVerifyEveryInstall(installs, true, func(prefix string) (string, error) {
 		quoted, err := QuoteIdent(prefix + table)
-		return fmt.Sprintf("SELECT description FROM %s WHERE %s = ? AND language_id = 1", quoted, idCol), err
+		return fmt.Sprintf("SELECT description FROM %s WHERE %s = ?", quoted, idCol), err
 	}, rowID)
 }
 

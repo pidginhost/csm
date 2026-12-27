@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,6 +161,29 @@ func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error
 	return creds, nil
 }
 
+// openCartLikeClause is paramsLikeClause for a column that the admin panel
+// fills with HTML-encoded text. A direct write can use numeric references.
+func openCartLikeClause(column string) string {
+	clause := paramsLikeClause(column)
+	for _, bracket := range []string{"&lt;", "&#60;", "&#060;", "&#x3c;", "&#x03c;"} {
+		clause += fmt.Sprintf(" OR %s LIKE '%%%sscript%%'", column, bracket)
+	}
+	return clause
+}
+
+// classifyOpenCartRow is classifyMalwareRow for the stored text and for the
+// page OpenCart makes of it. It decodes once, as OpenCart does: a tag encoded
+// twice is shown as text.
+func classifyOpenCartRow(body string, inPostContext bool) (alert.Severity, string, bool) {
+	sev, desc, ok := classifyMalwareRow(body, inPostContext)
+	if page := html.UnescapeString(body); page != body {
+		if pageSev, pageDesc, found := classifyMalwareRow(page, inPostContext); found && (!ok || pageSev > sev) {
+			return pageSev, pageDesc, true
+		}
+	}
+	return sev, desc, ok
+}
+
 // scanOpenCartSettings walks oc_setting k/v rows. The value column
 // is a JSON-serialized blob; same external-script post-filter as
 // the other CMS settings scanners (strict variant -- this is
@@ -167,7 +191,7 @@ func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error
 func scanOpenCartSettings(account string, creds opencartCreds) []alert.Finding {
 	query := fmt.Sprintf(
 		"SELECT `key`, value FROM %ssetting WHERE %s",
-		creds.dbPrefix, paramsLikeClause("value"))
+		creds.dbPrefix, openCartLikeClause("value"))
 	rows, _ := runCMSQuery(creds.asWPDBCreds(), query)
 	var findings []alert.Finding
 	for _, row := range rows {
@@ -175,7 +199,7 @@ func scanOpenCartSettings(account string, creds opencartCreds) []alert.Finding {
 		if key == "" {
 			continue
 		}
-		sev, desc, ok := classifyMalwareRow(mysqlclient.BatchUnescape(body), false)
+		sev, desc, ok := classifyOpenCartRow(mysqlclient.BatchUnescape(body), false)
 		if !ok {
 			continue
 		}
@@ -210,7 +234,7 @@ func scanOpenCartContentTable(account string, creds opencartCreds, table, valueC
 	}
 	query := fmt.Sprintf(
 		"SELECT %s, %s FROM %s%s WHERE language_id = 1 AND %s",
-		idCol, valueCol, creds.dbPrefix, table, paramsLikeClause(valueCol))
+		idCol, valueCol, creds.dbPrefix, table, openCartLikeClause(valueCol))
 	rows, _ := runCMSQuery(creds.asWPDBCreds(), query)
 	var findings []alert.Finding
 	for _, row := range rows {
@@ -218,7 +242,7 @@ func scanOpenCartContentTable(account string, creds opencartCreds, table, valueC
 		if id == "" {
 			continue
 		}
-		sev, desc, ok := classifyMalwareRow(mysqlclient.BatchUnescape(body), true)
+		sev, desc, ok := classifyOpenCartRow(mysqlclient.BatchUnescape(body), true)
 		if !ok {
 			continue
 		}

@@ -290,3 +290,39 @@ func TestCheckOpenCartContentFiltersLanguageID(t *testing.T) {
 		}
 	}
 }
+
+const openCartEncodedLoader = `&lt;script src=&quot;http://198.51.100.7/a.js&quot;&gt;&lt;/script&gt;`
+
+// OpenCart stores what the admin panel receives HTML-encoded and decodes it
+// once when it prints the page.
+func TestOpenCartEncodedLoader(t *testing.T) {
+	creds := opencartCreds{dbName: "oc", dbPrefix: "oc_"}
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{openCartEncodedLoader, 1},
+		{`&#60;script src="http://198.51.100.7/a.js"></script>`, 1},
+		{`<script src="http://198.51.100.7/a.js"></script>`, 1},
+		{`&amp;lt;script src=&amp;quot;http://198.51.100.7/a.js&amp;quot;&amp;gt;`, 0},
+		{`&lt;script async src=&quot;https://www.googletagmanager.com/gtag/js?id=G-X&quot;&gt;&lt;/script&gt;`, 0},
+		{`&lt;script&gt;window.dataLayer=window.dataLayer||[];&lt;/script&gt;`, 0},
+		{`&lt;script src=&quot;//code.jivosite.com/widget/abc&quot; async&gt;&lt;/script&gt;`, 0},
+		{`&lt;script src=&quot;https://embed.tawk.to/abc/default&quot;&gt;&lt;/script&gt;`, 0},
+	} {
+		queries := withCapturedQueries(t, func(string) []string { return []string{"42\t" + tc.value} })
+		if got := scanOpenCartContentTable("alice", creds, "product_description", "description"); len(got) != tc.want {
+			t.Errorf("description %s: %d findings, want %d", tc.value, len(got), tc.want)
+		}
+		if got := scanOpenCartSettings("alice", creds); len(got) != tc.want {
+			t.Errorf("setting %s: %d findings, want %d", tc.value, len(got), tc.want)
+		}
+		for _, q := range *queries {
+			for _, tag := range []string{"&lt;script", "&#60;script", "&#x3c;script"} {
+				if !strings.Contains(q, "LIKE '%"+tag+"%'") {
+					t.Errorf("SQL filter cannot select %s: %s", tag, q)
+				}
+			}
+		}
+	}
+}

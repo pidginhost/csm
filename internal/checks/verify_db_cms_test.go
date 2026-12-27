@@ -463,3 +463,32 @@ func writeCMSVerifyInstall(t *testing.T, root, name string) {
 		}
 	}
 }
+
+// The re-check has to read OpenCart rows the way the scan does, or it clears
+// the scan's findings at once. No other CMS decodes them.
+func TestVerifyOpenCartEncodedLoader(t *testing.T) {
+	root := t.TempDir()
+	withAccountHomeRoots(t, root)
+	writeCMSVerifyInstall(t, root, "opencart")
+	writeCMSVerifyInstall(t, root, "drupal")
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+		// The scan reports a page in any language.
+		if strings.Contains(query, "language_id") {
+			return nil, nil
+		}
+		return []string{openCartEncodedLoader}, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	for name, tc := range map[string]struct {
+		got      VerifyResult
+		resolved bool
+	}{
+		"setting":        {verifyOpenCartSettingsInjection("", "Account: alice\nSetting key: config_x"), false},
+		"description":    {verifyOpenCartContentInjection("", "Account: alice\nTable: product_description\nRow id: 42"), false},
+		"Drupal setting": {verifyDrupalSettingsInjection("", "Account: alice\nConfig name: x"), true},
+	} {
+		if !tc.got.Checked || tc.got.Resolved != tc.resolved {
+			t.Errorf("%s re-check = %+v, want resolved %t", name, tc.got, tc.resolved)
+		}
+	}
+}

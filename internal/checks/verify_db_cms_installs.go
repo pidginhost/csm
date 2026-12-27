@@ -148,6 +148,10 @@ func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(
 		if err != nil {
 			return VerifyResult{Checked: false, Detail: "could not validate the tables from the finding"}
 		}
+		classify := classifyMalwareRow
+		if creds.queryOwner == "db_content_opencart" {
+			classify = classifyOpenCartRow
+		}
 		rows, err := runDBVerifyQueryAs(creds, q, args...)
 		if err != nil {
 			return dbVerifyQueryError()
@@ -156,7 +160,7 @@ func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(
 			if creds.queryCtx.Err() != nil {
 				return dbVerifyQueryError()
 			}
-			if _, _, ok := classifyMalwareRow(mysqlclient.BatchUnescape(row), inPostContext); ok {
+			if _, _, ok := classify(mysqlclient.BatchUnescape(row), inPostContext); ok {
 				injected = true
 				break
 			}

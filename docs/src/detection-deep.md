@@ -812,6 +812,8 @@ CSM reaches each database the way the site's own PHP does. A site configured wit
 | OpenCart | `<prefix>setting` (`config_url` / `config_ssl` are canonical hijack targets), `<prefix>product_description`, `<prefix>information_description`, and `<prefix>user` (admin/staff). |
 | PrestaShop | See [PrestaShop](#prestashop). |
 
+OpenCart stores settings and descriptions HTML-encoded and decodes them when it prints a page. CSM checks both the stored and the decoded text.
+
 #### Findings
 
 | CMS | Findings |
