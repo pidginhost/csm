@@ -90,6 +90,10 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	if effectiveFirewall == nil || !effectiveFirewall.Enabled {
 		return
 	}
+	if err := d.attachChallengePortGate(); err != nil {
+		csmlog.Error("challenge port-gate install failed; the firewall leaves the challenge port closed", "err", err)
+	}
+	effectiveFirewall = gatedFirewallConfig(d.cfg, d.challengeGatePort)
 
 	engine, err := retryFirewallStartup(d.stopCh, ops.delays, func() (*firewall.Engine, error) {
 		return d.prepareFirewall(effectiveFirewall, ops)

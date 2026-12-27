@@ -18,7 +18,7 @@ func TestLoadEffectiveFirewallFromDiskReadsEditedBlock(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	effective, err := loadEffectiveFirewallFromDisk(cfgPath, "")
+	effective, err := loadEffectiveFirewallFromDisk(cfgPath, "", 0)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
