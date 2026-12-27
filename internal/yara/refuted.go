@@ -15,9 +15,8 @@ func MatchRefuted(rule string, content []byte) bool {
 	switch rule {
 	case "phishing_workers_dev_exfil", "phishing_credential_exfil":
 		// Scripts and YARA count \v as white space, Go patterns and addresses do
-		// not. Both readings must be harmless.
-		return workersOwnAPI(content) && (bytes.IndexByte(content, '\v') < 0 ||
-			workersOwnAPI(bytes.ReplaceAll(content, []byte{'\v'}, []byte{' '})))
+		// not. Pages do not need one, so a page that has one is never cleared.
+		return bytes.IndexByte(content, '\v') < 0 && workersOwnAPI(content)
 	case "backdoor_systemd_service", "backdoor_systemd_service_malicious":
 		return !suspiciousUnit(content)
 	}
