@@ -12,6 +12,7 @@ const (
 	kindXHR
 	kindWebSocket
 	kindResource // Image or a typed resource element from createElement
+	kindText     // FormData and the like, whose text is what was put into them
 )
 
 func mergeKind(a, b objectKind) objectKind {
@@ -177,17 +178,16 @@ func (a *analysis) evalNewSink(x *js.NewExpr, args []value, site int, st *state)
 		if len(args) == 0 {
 			return value{}, true
 		}
-		a.recordURL(args[0], x, 0, sinkWSURL)
+		a.recordURL(st, args[0], x, 0, sinkWSURL)
 		if args[0].scheme.isNonNetwork() {
 			return value{}, true
 		}
 		if len(args) >= 2 {
-			a.record(argScalar(args, 1), x, 1, sinkWSProtocol)
-			a.record(a.serializeArray(st, args[1]), x, 1, sinkWSProtocol)
+			a.record(a.text(st, args[1]), x, 1, sinkWSProtocol)
 		}
 		return a.allocateKinded(st, site, kindWebSocket), true
 	}
-	return value{}, false
+	return a.evalNewText(x, args, site, st)
 }
 
 // createElementValue returns a typed resource-element allocation when the call is
@@ -236,14 +236,18 @@ func (a *analysis) xhrOrWSMethod(call *js.CallExpr, recv value, args []value, st
 		return false
 	}
 	strong := recv.allocOnly && len(uniqueAllocIDs(recv.allocs)) == 1 && soleCurrent(recv.allocs)
+	text := make([]value, len(args))
+	for i := range args {
+		text[i] = a.asText(st, args[i])
+	}
 	handled := false
 	for id := range ids {
 		o := st.mutObject(id)
 		switch o.kind {
 		case kindXHR:
-			handled = a.applyXHRMethod(st, o, prop, call, args, recv, id, strong && !id.summary) || handled
+			handled = a.applyXHRMethod(st, o, prop, call, text, recv, id, strong && !id.summary) || handled
 		case kindWebSocket:
-			handled = a.applyWSMethod(o, prop, call, args, strong && !id.summary) || handled
+			handled = a.applyWSMethod(o, prop, call, text, strong && !id.summary) || handled
 		}
 	}
 	return handled
@@ -382,7 +386,7 @@ func (a *analysis) resourceSrcSink(recv value, key fieldKey, rhs value, node js.
 	}
 	for ref := range recv.allocs {
 		if o := st.object(ref.id); o != nil && o.kind == kindResource {
-			a.recordURL(rhs, node, 0, sinkResourceSrc)
+			a.recordURL(st, rhs, node, 0, sinkResourceSrc)
 			return
 		}
 	}
@@ -390,19 +394,19 @@ func (a *analysis) resourceSrcSink(recv value, key fieldKey, rhs value, node js.
 
 // recordURL records a destination-URL sink unless the destination is proven to
 // use a non-network scheme.
-func (a *analysis) recordURL(dest value, sink js.INode, arg int, text string) {
+func (a *analysis) recordURL(st *state, dest value, sink js.INode, arg int, text string) {
 	if dest.scheme.isNonNetwork() {
 		return
 	}
-	a.record(dest.scalar, sink, arg, text)
+	a.record(a.text(st, dest), sink, arg, text)
 }
 
 // recordBody records a body, data, or header sink carried alongside a
 // destination. A proven non-network destination controls the whole operation, so
 // its body is not exfiltrated either.
-func (a *analysis) recordBody(dest, payload value, sink js.INode, arg int, text string) {
+func (a *analysis) recordBody(st *state, dest, payload value, sink js.INode, arg int, text string) {
 	if dest.scheme.isNonNetwork() {
 		return
 	}
-	a.record(payload.scalar, sink, arg, text)
+	a.record(a.text(st, payload), sink, arg, text)
 }

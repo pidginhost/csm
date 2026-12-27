@@ -322,9 +322,12 @@ func TestScalar_BuiltinsIgnoreUnusedArguments(t *testing.T) {
 	}
 }
 
-func TestScalar_ArrayAndObjectMethodsDoNotCreateScalarTaint(t *testing.T) {
+func TestScalar_ArrayConcatReachesTheAddressAsText(t *testing.T) {
+	firstResult(t, `document.onkeydown=function(e){fetch([].concat(e.key));};`)
+}
+
+func TestScalar_ObjectMethodsDoNotCreateScalarTaint(t *testing.T) {
 	for _, expr := range []string{
-		`[].concat(e.key)`,
 		`({concat:function(x){return x;}}).concat(e.key)`,
 		`(/x/).concat(e.key)`,
 		`null?.concat(e.key)`,

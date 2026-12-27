@@ -187,6 +187,9 @@ func (a *analysis) handleAssign(be *js.BinaryExpr, st *state) value {
 
 func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenType) value {
 	name := string(cv.Name())
+	if op != js.EqToken {
+		old, rhs = a.asText(st, old), a.asText(st, rhs)
+	}
 	var nt value
 	if op == js.EqToken {
 		nt = value{scalar: appendVia(rhs.scalar, name), allocs: rhs.allocs, allocOnly: rhs.allocOnly, scheme: rhs.scheme}
@@ -221,7 +224,7 @@ func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) v
 	st.delCapture(be)
 	writeVal := rhs
 	if be.Op != js.EqToken {
-		writeVal = value{scalar: mergeTaint(old.scalar, rhs.scalar)}
+		writeVal = value{scalar: mergeTaint(a.text(st, old), a.text(st, rhs))}
 		if be.Op == js.AddEqToken {
 			writeVal.scheme = old.scheme
 		}
@@ -617,7 +620,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 				out.scheme = schemeState{}
 				return out
 			}
-			out := value{scalar: mergeTaint(lx.scalar, rx.scalar)}
+			out := value{scalar: mergeTaint(a.text(st, lx), a.text(st, rx))}
 			if x.Op == js.AddToken {
 				// A concatenation's URL scheme is fixed by its leftmost prefix.
 				out.scheme = lx.scheme
@@ -762,7 +765,7 @@ func (a *analysis) evalTemplate(x *js.TemplateExpr, st *state) value {
 		if i == 0 {
 			firstScheme = v.scheme
 		}
-		ts.include(v.scalar)
+		ts.include(a.text(st, v))
 	}
 	return value{scalar: ts, scheme: templateScheme(x, firstScheme)}
 }

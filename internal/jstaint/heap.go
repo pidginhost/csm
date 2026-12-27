@@ -770,18 +770,19 @@ type fieldKey struct {
 func fieldKeyOf(key js.IExpr) fieldKey {
 	key = ungroupExpr(key)
 	if name, ok := staticStringOrIdent(key); ok {
-		if isArrayIndexName(name) {
-			return fieldKey{kind: fieldElem, name: name}
-		}
-		return fieldKey{kind: fieldNamed, name: name}
+		return fieldKeyOfName(name)
 	}
 	if name, ok := numericPropertyNameOf(key); ok {
-		if isArrayIndexName(name) {
-			return fieldKey{kind: fieldElem, name: name}
-		}
-		return fieldKey{kind: fieldNamed, name: name}
+		return fieldKeyOfName(name)
 	}
 	return fieldKey{kind: fieldWild}
+}
+
+func fieldKeyOfName(name string) fieldKey {
+	if isArrayIndexName(name) {
+		return fieldKey{kind: fieldElem, name: name}
+	}
+	return fieldKey{kind: fieldNamed, name: name}
 }
 
 func numericPropertyNameOf(expr js.IExpr) (string, bool) {

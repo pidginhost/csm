@@ -372,9 +372,10 @@ func TestField_ArraySerializersIgnoreNamedProperties(t *testing.T) {
 	}
 }
 
-func TestField_ArrayAliasConcatDoesNotCreateScalarTaint(t *testing.T) {
+func TestField_ArrayAliasConcatReachesTheAddressAsText(t *testing.T) {
+	// fetch turns the array into the address "x" when the key is x.
 	src := `document.onkeydown=function(e){var a=[];fetch(a.concat(e.key));};`
-	mustNotDetect(t, src)
+	firstResult(t, src)
 }
 
 func TestField_DefinitelyCyclicStringifyProducesNoValue(t *testing.T) {

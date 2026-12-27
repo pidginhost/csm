@@ -247,6 +247,10 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 			o = &object{}
 			st.installObject(id, o)
 		}
+		if o.kind == kindText {
+			o.weakElem(value{scalar: a.text(st, rhs)}, false)
+			continue
+		}
 		st.note(objectHolder(id), rhs)
 		switch key.kind {
 		case fieldNamed:
@@ -332,6 +336,10 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			*st.work += o.size()
 		}
 		fv, definite := getField(o, key)
+		if o.kind == kindText {
+			// Part of the content, or a view of the object such as searchParams.
+			fv, definite = value{scalar: o.elem.scalar, allocs: allocSet{{id: ref.id}: true}}, false
+		}
 		fv = applyRefDepth(fv, ref)
 		out, have = mergePresentValue(out, have, fv), true
 		if !definite || !fv.allocOnly {
@@ -567,7 +575,7 @@ func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
 	return out, false
 }
 
-// serializeArray returns the scalar taint a join or array serialization carries.
+// serializeArray returns the scalar taint an array or form object carries as text.
 // A self-referential element contributes no taint when revisited, but other
 // tainted elements still propagate and the walk always terminates. It is
 // iterative for the same stack-safety reason as serializeStringify.
@@ -589,6 +597,10 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 		}
 		done[ref] = true
 		o := st.object(ref.id)
+		if o != nil && o.kind == kindText {
+			out.include(applyTaintDepth(o.elem.scalar, ref.minDepth, ref.advance))
+			continue
+		}
 		if o == nil || !o.array {
 			continue
 		}
@@ -603,7 +615,7 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 }
 
 // numberAllocSites assigns a deterministic site id to every object, array, new
-// expression, and modeled createElement call in source order. The ids drive the
+// expression, and call of a method that makes one in source order. The ids drive the
 // two-class recency model.
 func numberAllocSites(ast *js.AST) map[js.INode]int {
 	n := &siteNumberer{sites: map[js.INode]int{}}
@@ -627,9 +639,7 @@ func (n *siteNumberer) Enter(node js.INode) js.IVisitor {
 		n.sites[node] = n.next
 		n.next++
 	case *js.CallExpr:
-		// A createElement call allocates a fresh element, so it needs its own site
-		// for the resource-element receiver model.
-		if prop, _, ok := memberAccess(ungroupExpr(e.X)); ok && prop == "createElement" {
+		if prop, _, ok := memberAccess(e.X); ok && allocatingMethod(prop) {
 			n.sites[node] = n.next
 			n.next++
 		}

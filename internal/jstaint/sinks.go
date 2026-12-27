@@ -41,9 +41,12 @@ func (a *analysis) evalCall(call *js.CallExpr, st *state) value {
 	recv = st.captures[call]
 	st.delCapture(call)
 
-	a.checkCallSink(call, args, isFetch, isBeacon)
+	a.checkCallSink(st, call, args, isFetch, isBeacon)
 	if a.xhrOrWSMethod(call, recv, args, st) {
 		return value{}
+	}
+	if v, ok := a.textMethod(call, recv, args, st); ok {
+		return v
 	}
 	if v, ok := a.createElementValue(call, st); ok {
 		return v
@@ -51,7 +54,7 @@ func (a *analysis) evalCall(call *js.CallExpr, st *state) value {
 	if ret, ok := a.evalUserCall(callee, args, st); ok {
 		return ret
 	}
-	return a.evalCallReturn(st, callee, args, recv)
+	return a.evalCallReturn(st, call, args, recv)
 }
 
 func optionalChainMaySkip(expr js.IExpr) bool {
@@ -95,52 +98,49 @@ func (a *analysis) evalCallCallee(callee js.IExpr, st *state) value {
 	}
 }
 
-// checkCallSink records a finding when a network-call sink receives a tainted
-// scalar. Only the scalar part of an argument counts: a URL or data argument must
-// be a string, so an unserialized object never taints a sink.
-func (a *analysis) checkCallSink(call *js.CallExpr, args []value, isFetch, isBeacon bool) {
+// checkCallSink records a finding when a network-call sink receives tainted
+// text. A URL or data argument is turned into a string, so an unserialized plain
+// object never taints a sink.
+func (a *analysis) checkCallSink(st *state, call *js.CallExpr, args []value, isFetch, isBeacon bool) {
 	if isFetch {
 		if len(args) >= 1 {
-			a.recordURL(args[0], call, 0, sinkFetchURL)
+			a.recordURL(st, args[0], call, 0, sinkFetchURL)
 		}
 		return
 	}
 	if isBeacon {
 		if len(args) >= 1 {
-			a.recordURL(args[0], call, 0, sinkBeaconURL)
+			a.recordURL(st, args[0], call, 0, sinkBeaconURL)
 		}
 		if len(args) >= 2 {
-			a.recordBody(argValue(args, 0), args[1], call, 1, sinkBeaconData)
+			a.recordBody(st, argValue(args, 0), args[1], call, 1, sinkBeaconData)
 		}
 	}
 }
 
-// evalFetchInit records a tainted scalar body, referrer or header value in
-// fetch's second argument, which must be a plain object literal in version 1.
-// Evaluating the literal through the heap preserves computed, spread, and
-// duplicate-property semantics without evaluating any property twice.
+// evalFetchInit records tainted body, referrer or header text in fetch's second
+// argument. It reads the options before later arguments run, as the call does.
 func (a *analysis) evalFetchInit(call *js.CallExpr, dest value, initExpr js.IExpr, st *state) {
-	_, ok := ungroupExpr(initExpr).(*js.ObjectExpr)
-	if !ok {
-		a.evalExpr(initExpr, st)
-		return
-	}
 	init := a.evalExpr(initExpr, st)
 	body := a.readField(st, init, fieldKey{kind: fieldNamed, name: "body"})
 	referrer := a.readField(st, init, fieldKey{kind: fieldNamed, name: "referrer"})
 	headers := a.readField(st, init, fieldKey{kind: fieldNamed, name: "headers"})
-	a.recordBody(dest, body, call, 1, sinkFetchBody)
-	a.recordBody(dest, referrer, call, 1, sinkFetchReferrer)
-	a.recordBody(dest, a.readField(st, headers, fieldKey{kind: fieldWild}), call, 1, sinkFetchHeader)
+	a.recordBody(st, dest, body, call, 1, sinkFetchBody)
+	a.recordBody(st, dest, referrer, call, 1, sinkFetchReferrer)
+	a.recordBody(st, dest, a.readField(st, headers, fieldKey{kind: fieldWild}), call, 1, sinkFetchHeader)
 }
 
 // evalCallReturn returns the value a call propagates for the value-preserving
-// built-ins and serializers version 1 models, and applies the array-mutating
-// effect of push. Any other call returns clean.
-func (a *analysis) evalCallReturn(st *state, callee js.IExpr, args []value, recv value) value {
-	for _, name := range []string{"String", "encodeURIComponent", "encodeURI", "escape", "btoa"} {
+// built-ins and serializers the analyzer models, and applies the effect of a
+// method that changes its array. Any other call returns clean.
+func (a *analysis) evalCallReturn(st *state, call *js.CallExpr, args []value, recv value) value {
+	callee := ungroupExpr(call.X)
+	for _, name := range []string{
+		"String", "encodeURIComponent", "encodeURI", "escape", "btoa", "atob",
+		"decodeURIComponent", "decodeURI", "unescape", "Number", "BigInt", "parseInt", "parseFloat",
+	} {
 		if a.isGlobalCallee(callee, name) {
-			return value{scalar: argScalar(args, 0)}
+			return value{scalar: a.text(st, argValue(args, 0))}
 		}
 	}
 
@@ -148,28 +148,30 @@ func (a *analysis) evalCallReturn(st *state, callee js.IExpr, args []value, recv
 	if !ok {
 		return value{}
 	}
-	if prop == "fromCharCode" && a.isGlobalCallee(base, "String") {
-		return value{scalar: unionArgScalars(args)}
+	if (prop == "fromCharCode" || prop == "fromCodePoint") && a.isGlobalCallee(base, "String") {
+		return value{scalar: a.unionText(st, args)}
 	}
 	if prop == "stringify" && a.isGlobalCallee(base, "JSON") {
 		return value{scalar: a.serializeStringify(st, argValue(args, 0))}
 	}
-	switch prop {
-	case "toString", "trim", "charAt", "slice", "substr", "substring":
-		return value{scalar: recv.scalar}
-	case "concat":
-		if isDefiniteNonString(base) || (recv.allocOnly && len(recv.allocs) != 0) {
-			return value{}
-		}
-		return value{scalar: mergeTaint(recv.scalar, unionArgScalars(args))}
-	case "push":
-		a.arrayPush(st, recv, args)
-		return value{}
-	case "join":
-		return value{scalar: a.serializeArray(st, recv)}
-	default:
-		return value{}
+	if v, ok := a.staticMethod(st, call, prop, base, args); ok {
+		return v
 	}
+	out := a.arrayMethod(st, call, prop, recv, args)
+	if prop == "concat" {
+		if !isDefiniteNonString(base) && (!recv.allocOnly || len(recv.allocs) == 0) {
+			out.scalar = mergeTaint(out.scalar, mergeTaint(recv.scalar, a.unionText(st, args)))
+		}
+		return out
+	}
+	if text, ok := a.stringMethod(st, prop, recv, args); ok && len(text) != 0 {
+		switch prop {
+		case "split", "match", "matchAll":
+			return mergeValue(out, a.newArray(st, call, value{scalar: text}))
+		}
+		out.scalar = mergeTaint(out.scalar, text)
+	}
+	return out
 }
 
 // arrayPush taints the array-element field of the receiver's allocations with the
