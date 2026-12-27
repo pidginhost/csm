@@ -52,14 +52,14 @@ type analysis struct {
 	vars        *varNumbers
 	sources     map[js.IExpr]sourceOccurrence
 	sites       map[js.INode]int
-	funcs       map[*js.Var][]*funcInfo
+	funcs       *funcTable
+	reach       *reachability
 	sharedVars  map[*js.Var]bool
 	globals     map[string]*js.Var
 	inProgress  map[*funcInfo]bool
 	localCache  map[*js.BlockStmt]map[*js.Var]bool
 	siteCache   map[*js.BlockStmt][]int
 	restSites   map[js.IBinding]int
-	retStack    []value
 	flowExits   [][]flowExit
 	stmtLabels  []string
 	suspensions []*state
@@ -67,8 +67,23 @@ type analysis struct {
 	results     map[flowKey]Result
 	loopDepth   int
 	callDepth   int
+	nesting     int
+	// root is the callback being analyzed, or -1 at the top level, and run counts
+	// all runs.
+	root, run   int
+	followed    map[callStep]stepRun
 	stopAtAwait bool
-	err         error
+	// keyRead is set once any key was read. Until then nothing can carry one.
+	keyRead bool
+	// sockets is set once the file opens a WebSocket.
+	sockets     bool
+	awaits      []flowExit
+	lateSources map[js.INode]int
+	// eventVar is the global variable event, set only while a key is handled.
+	eventVar *js.Var
+	// funcHome is a variable that keeps the properties of functions in the state.
+	funcHome *js.Var
+	err      error
 }
 
 // taintPass is the production analysis pass wired into Analyze. It first enforces
@@ -91,7 +106,7 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	}
 	a.sources, a.display = numberSources(ast, eventVars)
 
-	a.analyzeReachable(ast, roots)
+	a.analyzeReachable(ast)
 	if !a.alive() {
 		return nil, 0, false, a.err
 	}
@@ -105,25 +120,40 @@ func newAnalysis(ctx context.Context, ast *js.AST, budget *resourceBudget) *anal
 		sharedVars[canonicalVar(v)] = true
 	}
 	addCapturedVars(ast, sharedVars)
-	return &analysis{
-		ctx:        ctx,
-		budget:     budget,
-		sites:      numberAllocSites(ast),
-		funcs:      collectFuncValues(ast),
-		sharedVars: sharedVars,
-		globals:    collectGlobals(ast),
-		inProgress: map[*funcInfo]bool{},
-		localCache: map[*js.BlockStmt]map[*js.Var]bool{},
-		siteCache:  map[*js.BlockStmt][]int{},
-		restSites:  numberRestSites(ast),
-		results:    map[flowKey]Result{},
+	funcs := collectFunctions(ast)
+	for _, fn := range funcs.nodes {
+		sharedVars[fn.this], sharedVars[fn.static] = true, true
 	}
+	funcHome := &js.Var{Data: []byte("function"), Decl: js.VariableDecl}
+	sharedVars[funcHome] = true
+	a := &analysis{
+		ctx:         ctx,
+		budget:      budget,
+		sites:       numberAllocSites(ast, funcs.async),
+		funcs:       funcs,
+		reach:       newReachability(),
+		funcHome:    funcHome,
+		followed:    map[callStep]stepRun{},
+		root:        -1,
+		lateSources: map[js.INode]int{},
+		sharedVars:  sharedVars,
+		globals:     collectGlobals(ast),
+		inProgress:  map[*funcInfo]bool{},
+		localCache:  map[*js.BlockStmt]map[*js.Var]bool{},
+		siteCache:   map[*js.BlockStmt][]int{},
+		restSites:   numberRestSites(ast),
+		results:     map[flowKey]Result{},
+	}
+	if cv := a.globalVar("event"); cv.Decl == js.NoDecl {
+		a.eventVar = cv
+	}
+	return a
 }
 
 // analyzeReachable runs the top level once, then every reachable callback root to
 // a fixed point over the shared may-state that callbacks publish to and read
 // from one another.
-func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
+func (a *analysis) analyzeReachable(ast *js.AST) {
 	// The top level runs once with a clean published state, so a request that runs
 	// before any event cannot observe a taint a later handler produces.
 	top := a.newState()
@@ -137,56 +167,85 @@ func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 	global := a.sharedState(top)
 	// A socket that survives to file-scope state can be observed open by a later
 	// callback, which is when a send on it becomes a network sink.
-	markSocketsObservable(global)
+	a.exposeSockets(global)
 
 	for a.alive() {
-		changed := false
-		for i := range roots {
-			st := global.clone()
-			a.suspensions = make([]*state, 0)
-			a.flowExits = append(a.flowExits, nil)
-			a.clearFunctionLocals(roots[i].fn, st)
-			a.bindRootParams(roots[i], st)
-			st = a.analyzeBlock(roots[i].fn.body, st)
-			exits := a.popFlowExits(st)
-			if !a.alive() {
+		ran := false
+		for i := 0; i < len(a.reach.roots); i++ {
+			root := &a.reach.roots[i]
+			if root.waiting && !root.urgent() && a.budget.work > maxColdWork {
+				root.settled = true
+			}
+			if root.settled {
+				continue
+			}
+			ran = true
+			if global = a.analyzeRoot(i, global); global == nil {
 				return
 			}
-			next := global
-			for _, exit := range exits {
-				if !a.alive() {
-					return
-				}
-				next = a.publishShared(next, exit.state)
-			}
-			for _, suspended := range a.suspensions {
-				if !a.alive() {
-					return
-				}
-				next = a.publishShared(next, suspended)
-			}
-			a.suspensions = nil
-			markSocketsObservable(next)
-			if !stateEqual(next, global) {
-				global = next
-				changed = true
+		}
+		if !ran {
+			// Nothing a callback reads has changed since it was analyzed.
+			before := len(a.reach.roots)
+			a.addUnfollowedRoots()
+			if len(a.reach.roots) == before && (a.budget.work > maxColdWork || !a.reach.wake()) {
+				return
 			}
 		}
-		if !changed || !a.fact() {
+		if !a.fact() {
 			return
 		}
 	}
 }
 
+// analyzeRoot runs one callback on the shared state and returns the state with
+// the callback's effects, or nil when the analysis has to stop.
+func (a *analysis) analyzeRoot(index int, global *state) *state {
+	a.reach.roots[index].settled, a.reach.roots[index].waiting = true, false
+	root := a.reach.roots[index] // a copy, because the run can add roots
+	a.root = index
+	a.run++
+	a.vars.reads = map[entryKey]struct{}{}
+	st := global.clone()
+	a.suspensions = make([]*state, 0)
+	a.flowExits = append(a.flowExits, nil)
+	a.reach.ran[root.fn] = true
+	a.clearFunctionLocals(root.fn, st)
+	a.bindRootParams(root, st)
+	st = a.analyzeBlock(root.fn.body, st)
+	exits := a.popFlowExits(st)
+	a.reach.recordReads(index, a.vars.reads, global)
+	a.budget.work += len(a.vars.reads)
+	a.vars.reads = nil
+
+	next := global
+	for _, exit := range exits {
+		if !a.alive() {
+			return nil
+		}
+		next = a.publishShared(next, exit.state)
+	}
+	for _, suspended := range a.suspensions {
+		if !a.alive() {
+			return nil
+		}
+		next = a.publishShared(next, suspended)
+	}
+	a.suspensions = nil
+	a.exposeSockets(next)
+	if !a.alive() {
+		return nil
+	}
+	a.reach.unsettle(global, next)
+	return next
+}
+
 // newState returns an empty state whose copies count against the budget.
 func (a *analysis) newState() *state {
-	st := newState()
-	st.work = &a.budget.work
 	if a.vars == nil {
-		a.vars = st.vars
+		a.vars = newVarNumbers()
 	}
-	st.vars = a.vars
-	return st
+	return emptyState(&a.budget.work, a.vars)
 }
 
 // popFlowExits closes the current function-flow frame. Explicit return and throw
@@ -202,20 +261,23 @@ func (a *analysis) popFlowExits(normalExit *state) []flowExit {
 	return exits
 }
 
-// bindRootParams binds a callback's parameters before its body. A keyboard
-// handler's first parameter is the event object whose keystroke reads are the
-// numbered sources, so only its later parameters are bound here.
+// bindRootParams binds a callback's parameters before its body. The event of a
+// keyboard handler is also the global variable event.
 func (a *analysis) bindRootParams(r rootSite, st *state) {
-	start := 0
-	if r.eventVar != nil {
-		start = 1
+	event := value{host: hostKeyEvent}
+	if r.key && a.eventVar != nil {
+		st.setEnv(a.eventVar, event)
 	}
-	for i := start; i < len(r.fn.params.List); i++ {
-		if i < r.argCount {
-			a.bindParamPattern(r.fn.params.List[i].Binding, value{}, st)
-			continue
+	for i := range r.fn.params.List {
+		p := &r.fn.params.List[i]
+		switch {
+		case r.key && i == r.eventIndex:
+			a.bindParamPattern(p.Binding, event, st)
+		case i < r.argCount || r.key && i < r.eventIndex:
+			a.bindParamPattern(p.Binding, value{}, st)
+		default:
+			a.analyzeBinding(p, st, true)
 		}
-		a.analyzeBinding(&r.fn.params.List[i], st, true)
 	}
 }
 
@@ -340,7 +402,7 @@ func (n *sourceNumberer) resolves(base js.IExpr) bool {
 
 // mergeTaint unions two taint sets, keeping the shortest chain per source.
 func mergeTaint(a, b taintSet) taintSet {
-	if len(a) == 0 {
+	if sameMap(a, b) || len(a) == 0 {
 		return b
 	}
 	if len(b) == 0 {
@@ -392,6 +454,9 @@ func appendVia(ts taintSet, name string) taintSet {
 func taintEqual(a, b taintSet) bool {
 	if len(a) != len(b) {
 		return false
+	}
+	if sameMap(a, b) {
+		return true
 	}
 	for fact, ca := range a {
 		cb, ok := b[fact]

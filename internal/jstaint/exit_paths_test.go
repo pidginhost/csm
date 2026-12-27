@@ -13,11 +13,11 @@ func TestCallbackExitWorkLimit(t *testing.T) {
 	// iteration cannot catch the limit.
 	var b strings.Builder
 	b.WriteString("var shared={};")
-	for i := range 500 {
+	for i := range 2000 {
 		b.WriteString("var a" + strconv.Itoa(i) + "=shared;")
 	}
 	b.WriteString("document.onkeydown=function(e){")
-	for i := range 1500 {
+	for i := range 6000 {
 		b.WriteString("if(c){shared.p" + strconv.Itoa(i) + "=1;return;}")
 	}
 	b.WriteString("fetch(e.key);};")
@@ -48,8 +48,8 @@ func TestWorkLimitCoversCallbackResolutionAndBindings(t *testing.T) {
 	// Repeated registrations of a variable with multiple possible values
 	// expand before the first handler runs.
 	for name, src := range map[string]string{
-		"registrations": "var f;" + strings.Repeat("f=e=>{};", 1500) + strings.Repeat("document.onkeydown=f;", 1500) + "fetch('/');",
-		"bindings":      "function f(" + strings.Repeat("[", 20) + "x" + strings.Repeat("=0]", 20) + "){} document.onkeydown=function(e){f([]);fetch(e.key);};",
+		"registrations": "var f;" + strings.Repeat("f=e=>{};", 4500) + strings.Repeat("document.onkeydown=f;", 4500) + "fetch('/');",
+		"bindings":      "function f(" + strings.Repeat("[", 23) + "x" + strings.Repeat("=0]", 23) + "){} document.onkeydown=function(e){f([]);fetch(e.key);};",
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := Analyze(context.Background(), []byte(src))

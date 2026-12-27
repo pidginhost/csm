@@ -1,0 +1,588 @@
+package jstaint
+
+import (
+	"slices"
+	"strconv"
+
+	"github.com/tdewolff/parse/v2/js"
+)
+
+// maxCallNesting bounds how deep calls are followed from where a callback or the
+// top level starts. Facts still cross only one call edge.
+const maxCallNesting = 3
+
+// callTarget is what one call expression calls.
+type callTarget struct {
+	call *js.CallExpr
+	// expr denotes the function. For f.call(x) that is f.
+	expr js.IExpr
+	// prop and base split a method's expression.
+	prop string
+	base js.IExpr
+	// recv is the object the function is called on, and fn the function.
+	recv value
+	fn   value
+	// method is set when fn was read from recv, and super for super(...).
+	method bool
+	super  bool
+	// via is call, apply or bind when the call goes through one of them.
+	via string
+}
+
+// evalCall evaluates a call's receiver and arguments once, records any network
+// sink the call represents, and returns the value the call propagates.
+func (a *analysis) evalCall(call *js.CallExpr, st *state) value {
+	c := &callTarget{call: call, expr: ungroupExpr(call.X)}
+	a.evalCallee(c, st)
+	c.prop, c.base, _ = memberAccess(c.expr)
+	a.unwrapCall(c)
+
+	st.setCapture(call, c.recv)
+	argsSt := st
+	argsMayBeSkipped := call.Optional || optionalChainMaySkip(call.X)
+	if argsMayBeSkipped {
+		argsSt = st.clone()
+	}
+	// The options of fetch are read before later arguments run.
+	options := -1
+	isFetch := c.fn.host&hostFetch != 0
+	if isFetch && c.via != "apply" {
+		options = 1
+		if c.via == "call" {
+			options = 2
+		}
+	}
+	args := make([]value, len(call.Args.List))
+	for i := range call.Args.List {
+		args[i] = a.evalExpr(call.Args.List[i].Value, argsSt)
+		if i == options {
+			a.checkFetchOptions(argsSt, call, args[i-1], args[i])
+		}
+	}
+	if argsMayBeSkipped {
+		st.replaceWith(mergeState(st, argsSt))
+	}
+	c.recv = st.captures[call]
+	st.delCapture(call)
+
+	switch c.via {
+	case "call":
+		c.recv, args = argValue(args, 0), args[min(1, len(args)):]
+	case "apply":
+		c.recv, args = argValue(args, 0), a.argumentList(st, argValue(args, 1))
+		if isFetch && len(args) > 1 {
+			a.checkFetchOptions(st, call, args[0], args[1])
+		}
+	case "bind":
+		return a.bindFunction(c, args, st)
+	}
+	return a.callFunction(c, args, st)
+}
+
+// callFunction applies the call once its receiver and arguments are known.
+func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
+	a.checkCallSink(st, c, args)
+	if c.fn.host&hostSettle != 0 {
+		a.settlePromises(c.fn, argValue(args, 0), st)
+		return value{}
+	}
+	if a.xhrOrWSMethod(c, args, st) {
+		return value{}
+	}
+	if v, ok := a.textMethod(c, args, st); ok {
+		return v
+	}
+	if v, ok := a.createElementValue(c, st); ok {
+		return v
+	}
+	if v, ok := a.promiseMethod(c, args, st); ok {
+		return v
+	}
+	if c.super {
+		for _, fn := range c.fn.fns {
+			a.runConstructor(c.call, fn, c.recv, args, false, st, 0)
+		}
+		return value{}
+	}
+	inv := invocation{this: c.recv, hasThis: c.method || c.via != "", args: args, literal: functionLiteral(c.expr) != nil, site: c.call}
+	ret, called := a.callFuncs(c.fn.fns, inv, st)
+	if called {
+		if c.fn.fns[0].async {
+			ret = a.newPromise(st, c.call, ret)
+		}
+		return ret
+	}
+	if len(c.fn.fns) == 0 {
+		a.registerCallbacks(c, args, st)
+	}
+	return a.evalCallReturn(st, c, args)
+}
+
+// evalCallee evaluates the function a call names and the object it is called on.
+func (a *analysis) evalCallee(c *callTarget, st *state) {
+	switch x := c.expr.(type) {
+	case *js.DotExpr:
+		c.recv = a.evalExpr(x.X, st)
+	case *js.IndexExpr:
+		recv := a.evalExpr(x.X, st)
+		st.setCapture(x, recv)
+		a.evalReadIndexKey(x, st)
+		c.recv = st.captures[x]
+		st.delCapture(x)
+	case *js.LiteralExpr:
+		if class := a.funcs.supers[x]; class != nil {
+			c.recv = st.getEnv(class.this)
+			c.fn.fns = a.parentClasses(class, st)
+			c.super = true
+		}
+		return
+	default:
+		c.fn = a.evalExpr(c.expr, st)
+		return
+	}
+	c.method = true
+	if name, base, ok := memberAccess(c.expr); ok {
+		if literal, ok := ungroupExpr(base).(*js.LiteralExpr); ok && a.funcs.supers[literal] != nil {
+			// super.f() runs the method of the parent on the same object.
+			class := a.funcs.supers[literal]
+			c.recv = st.getEnv(class.this)
+			for _, parent := range a.parentClasses(class, st) {
+				method, _ := a.inherited(st, a.prototypeOf(st, parent), name)
+				c.fn.fns = mergeFuncs(c.fn.fns, method.fns)
+			}
+			return
+		}
+	}
+	if cv := a.namedVar(c.expr, st); cv != nil {
+		c.fn = a.varValue(cv, st)
+		return
+	}
+	key := fieldKey{kind: fieldWild}
+	if x, ok := c.expr.(*js.IndexExpr); ok {
+		key = fieldKeyOf(x.Y)
+	} else if name, _, ok := memberAccess(c.expr); ok {
+		key = fieldKeyOfName(name)
+	}
+	fn := a.readMember(st, c.expr, c.recv, key)
+	c.fn = value{fns: fn.fns, host: fn.host, allocs: fn.allocs}
+}
+
+// unwrapCall looks through call, apply and bind to the function they act on.
+func (a *analysis) unwrapCall(c *callTarget) {
+	if c.prop != "call" && c.prop != "apply" && c.prop != "bind" || len(c.fn.fns) != 0 {
+		return
+	}
+	known := len(c.recv.fns) != 0 || c.recv.host&hostCallable != 0
+	inner := ungroupExpr(c.base)
+	prop, base, isMember := memberAccess(inner)
+	if !known && (!isMember || c.prop == "bind") {
+		return
+	}
+	c.via, c.expr, c.fn = c.prop, inner, c.recv
+	c.prop, c.base = prop, base
+}
+
+// argumentList returns the arguments an array passed to apply stands for.
+func (a *analysis) argumentList(st *state, list value) []value {
+	if len(list.allocs) == 1 && list.allocOnly {
+		for ref := range list.allocs {
+			o := st.object(ref.id)
+			if o == nil || !o.array || o.elemMay || o.wildMay {
+				break
+			}
+			args := []value{}
+			for i := range len(o.fields) {
+				args = append(args, a.readField(st, list, fieldKeyOfName(strconv.Itoa(i))))
+			}
+			return args
+		}
+	}
+	elem := a.collectArrayElements(st, list)
+	return []value{elem, elem, elem, elem}
+}
+
+// bindFunction returns the function with its receiver remembered. Bound
+// arguments reach the body in a later call.
+func (a *analysis) bindFunction(c *callTarget, args []value, st *state) value {
+	if len(args) != 0 {
+		a.rememberThis(c.fn.fns, args[0], st)
+		if anyStorable(args[1:]) {
+			a.callLater(c.call, c.fn.fns, args[1:], functionLiteral(c.expr) != nil, st)
+		}
+	}
+	return c.fn
+}
+
+func anyStorable(args []value) bool {
+	return slices.ContainsFunc(args, storable)
+}
+
+// rememberThis adds an object the functions may be called on.
+func (a *analysis) rememberThis(fns funcSet, this value, st *state) {
+	if len(this.allocs) == 0 && this.host == 0 && len(this.fns) == 0 {
+		return
+	}
+	for _, fn := range fns {
+		if fn.this != nil {
+			st.setEnv(fn.this, mergeValue(st.getEnv(fn.this), this))
+		}
+	}
+}
+
+// callLater runs functions that are called with these arguments at some later
+// time, so the code after the call does not see their effects.
+func (a *analysis) callLater(site js.INode, fns funcSet, args []value, literal bool, st *state) value {
+	branch := st.clone()
+	ret, _ := a.callFuncs(fns, invocation{args: args, literal: literal, site: site}, branch)
+	if a.suspensions != nil {
+		a.suspensions = append(a.suspensions, branch)
+	}
+	return ret
+}
+
+// registerCallbacks makes the functions passed to a call that is not followed
+// start on their own, as events, timers and libraries do.
+func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
+	name := c.prop
+	if name == "" {
+		name = a.globalFuncName(c.expr, st)
+	}
+	if name == "addEventListener" && len(args) > 1 && c.via != "apply" {
+		// With call, the receiver precedes the arguments.
+		first := c.call.Args.List[len(c.call.Args.List)-len(args)]
+		if event, ok := staticStringOrIdent(ungroupExpr(first.Value)); ok {
+			a.registerListener(args[1], isDOMEventName(event), st)
+			return
+		}
+	}
+	timer := isScheduledCallbackName(name)
+	if timer && lacksMethod(st, c.recv, name) {
+		// The call throws, so a function written out here never runs.
+		for i := range c.call.Args.List {
+			if node := functionLiteral(c.call.Args.List[i].Value); node != nil {
+				a.reach.dropped[a.funcs.nodes[node]] = true
+			}
+		}
+		return
+	}
+	for i, v := range args {
+		if len(v.fns) == 0 {
+			continue
+		}
+		provided := 0
+		if timer && i == 0 {
+			provided = scheduledArgCount(name, len(args))
+			if len(args) > 2 && anyStorable(args[2:]) {
+				a.callLater(c.call, v.fns, args[2:], false, st)
+			}
+		}
+		if v.fns.many() {
+			a.startLater(v.fns, 0)
+		}
+		for _, fn := range v.fns {
+			a.addRoot(rootSite{fn: fn, event: timer && i == 0, argCount: provided})
+		}
+	}
+}
+
+// startLater leaves functions to their own analysis. Of many functions only
+// those kept in some object or array can be meant.
+func (a *analysis) startLater(fns funcSet, provided int) {
+	if fns.many() {
+		if a.reach.storedStarted {
+			return
+		}
+		a.reach.storedStarted = true
+		fns, provided = a.funcs.stored, 0
+	}
+	a.budget.work += len(fns)
+	for _, fn := range fns {
+		a.reach.addCalled(fn, provided)
+	}
+}
+
+// lacksMethod reports whether v is an object of this file without the method.
+func lacksMethod(st *state, v value, name string) bool {
+	if !v.allocOnly || len(v.allocs) == 0 || v.host != 0 || len(v.fns) != 0 {
+		return false
+	}
+	for ref := range v.allocs {
+		o := st.object(ref.id)
+		if o == nil || o.wildMay || o.array || o.kind != kindGeneric {
+			return false
+		}
+		if _, ok := o.fields[name]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+// registerListener starts the handler of an event: a function, or an object
+// with a handleEvent method.
+func (a *analysis) registerListener(handler value, key bool, st *state) {
+	if handler.fns.many() {
+		a.startLater(handler.fns, 0)
+	}
+	for _, fn := range handler.fns {
+		a.addRoot(rootSite{fn: fn, key: key, event: true, argCount: 1})
+	}
+	if len(handler.allocs) == 0 {
+		return
+	}
+	method := a.readField(st, value{allocs: handler.allocs}, fieldKey{kind: fieldNamed, name: "handleEvent"})
+	a.rememberThis(method.fns, value{allocs: handler.allocs}, st)
+	for _, fn := range method.fns {
+		a.addRoot(rootSite{fn: fn, key: key, event: true, argCount: 1})
+	}
+}
+
+// invocation is one call of known functions.
+type invocation struct {
+	this    value
+	hasThis bool
+	args    []value
+	// literal is set when the function is written out where it is called. It then
+	// runs as part of the code around it, not as a call.
+	literal bool
+	// site is the expression that makes the call.
+	site js.INode
+}
+
+// callStep is one call edge.
+type callStep struct {
+	site js.INode
+	fn   *funcInfo
+}
+
+// stepRun says which root follows a call edge, in which of its runs it did, and
+// how often others or the same run followed it since.
+type stepRun struct{ root, run, again int }
+
+// maxFollowAgain bounds how often a call inside a called function is followed
+// again for the sake of other functions or objects.
+const maxFollowAgain = 2
+
+// worthFollowing decides whether a call inside a called function is analyzed.
+// One callback follows each such call, once in every run, which finds what the
+// call sets up. After that a key, its event or a browser object is always worth
+// it, and other functions and objects a few times, because the number of paths
+// through nested calls has no useful bound.
+func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool {
+	step := callStep{site: inv.site, fn: fn}
+	last, known := a.followed[step]
+	if !known || last.root < 0 && a.root >= 0 || last.root == a.root && last.run != a.run {
+		a.followed[step] = stepRun{root: a.root, run: a.run, again: last.again}
+		return true
+	}
+	if a.carriesKey(st, inv.this) ||
+		slices.ContainsFunc(inv.args, func(v value) bool { return v.host != 0 || a.carriesKey(st, v) }) {
+		return true
+	}
+	if last.again < maxFollowAgain && (len(inv.this.allocs) != 0 ||
+		slices.ContainsFunc(inv.args, func(v value) bool { return len(v.fns) != 0 || len(v.allocs) != 0 })) {
+		last.again++
+		a.followed[step] = last
+		return true
+	}
+	return false
+}
+
+// carriesKey reports whether v is or directly holds a key or its event.
+func (a *analysis) carriesKey(st *state, v value) bool {
+	if v.hot() {
+		return true
+	}
+	for ref := range v.allocs {
+		if o := st.object(ref.id); o != nil {
+			a.budget.work++
+			if o.union(&a.budget.work).hot() || o.hot() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hot reports whether v is a key or its event.
+func (v value) hot() bool { return len(v.scalar) != 0 || v.host&hostKeyEvent != 0 }
+
+// hot reports whether a property of o is a key or its event.
+func (o *object) hot() bool {
+	if o.elem.hot() || o.wild.hot() || len(o.xhrURL) != 0 || len(o.xhrHeader) != 0 {
+		return true
+	}
+	if o.all != nil {
+		return o.all.hot()
+	}
+	for _, v := range o.fields {
+		if v.hot() {
+			return true
+		}
+	}
+	return false
+}
+
+// callFuncs analyzes the functions a call may reach. It returns the call's value
+// and true when at least one was analyzed; otherwise the caller falls back to
+// built-in handling.
+func (a *analysis) callFuncs(fns funcSet, inv invocation, st *state) (value, bool) {
+	inv.literal = inv.literal && len(fns) == 1
+	if len(fns) == 0 {
+		return value{}, false
+	}
+	if fns.many() || !inv.literal && a.nesting >= maxCallNesting {
+		a.startLater(fns, len(inv.args))
+		return value{}, false
+	}
+	var ret value
+	haveRet := false
+	handled := false
+	unmodeledAlternative := false
+	// The exit states are joined with the state before the call. Both must name
+	// the objects of earlier calls alike, or every one of them changes each time.
+	values := append([]value{inv.this}, inv.args...)
+	for _, fn := range fns {
+		a.promoteSites(fn, values, st)
+	}
+	inv.this, inv.args = values[0], values[1:]
+	if inv.literal {
+		if fn := fns[0]; !fn.generator && fn.body != nil && !a.inProgress[fn] {
+			return a.analyzeCallee(fn, inv, st), true
+		}
+		return value{}, false
+	}
+	base := st.clone()
+	effects := base.clone()
+	for _, fn := range fns {
+		if fn.generator || fn.body == nil || a.inProgress[fn] || a.nesting > 0 && !a.worthFollowing(fn, inv, st) {
+			unmodeledAlternative = true
+			continue
+		}
+		handled = true
+		branch := base.clone()
+		branchRet := a.analyzeCallee(fn, inv, branch)
+		ret, haveRet = mergePresentValue(ret, haveRet, branchRet), true
+		effects = mergeState(effects, branch)
+		if !a.alive() {
+			break
+		}
+	}
+	if handled {
+		st.replaceWith(effects)
+		if unmodeledAlternative {
+			ret = mergeValue(ret, value{})
+		}
+	}
+	// A user call is not a scheme-preserving operation. Receiver allocations and
+	// scalar taint return, but destination classification becomes unknown.
+	ret.scheme = schemeState{}
+	return ret, handled
+}
+
+// analyzeCallee analyzes one callee body with its parameters bound to the
+// argument values, then publishes its heap effects back to the caller and
+// returns the union of its return values.
+func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value {
+	a.markRun(fn, len(inv.args))
+	caller := st.clone()
+	sub := st.clone()
+	suspensionStart := len(a.suspensions)
+	args := inv.args
+
+	previousDepth := a.callDepth
+	if !inv.literal {
+		a.callDepth = 1
+		a.nesting++
+		args = make([]value, len(inv.args))
+		for i := range args {
+			args[i] = advanceCallValue(inv.args[i])
+		}
+	}
+	a.inProgress[fn] = true
+	previousStop := a.stopAtAwait
+	a.stopAtAwait = false
+	a.flowExits = append(a.flowExits, nil)
+	a.enterFunction(fn, inv, args, sub)
+
+	sub = a.analyzeBlock(fn.body, sub)
+
+	exits := a.popFlowExits(sub)
+	a.stopAtAwait = previousStop
+	var ret value
+	haveRet := false
+	for i := range exits {
+		if exits[i].kind == js.ThrowToken {
+			continue
+		}
+		a.budget.work += ret.size() + exits[i].result.size()
+		if !a.alive() {
+			break
+		}
+		ret, haveRet = mergePresentValue(ret, haveRet, exits[i].result), true
+	}
+
+	// The callee shares the caller's heap identities, so its object mutations and
+	// outer-variable writes flow back by unioning its exit state. Invocation-local
+	// bindings are removed so they cannot seed a later call.
+	effects := a.deadState()
+	if len(exits) != 0 {
+		effects = a.mergeExitStates(exits)
+	}
+	if fn.async && len(a.suspensions) > suspensionStart {
+		// The complete exit state is callback-published because the continuation
+		// can run later. A second pass stops each path at its first await and keeps
+		// no-await alternatives, which is the state visible when the promise returns.
+		a.suspensions = append(a.suspensions, effects)
+		effects = a.analyzeAsyncPrefix(fn, inv, args, caller)
+	}
+	a.inProgress[fn] = false
+	if !inv.literal {
+		a.nesting--
+	}
+	a.callDepth = previousDepth
+	a.removeFunctionLocals(fn, effects)
+	if inv.literal {
+		// The code runs exactly once, so what it overwrites is gone.
+		st.replaceWith(effects)
+		return ret
+	}
+	st.replaceWith(mergeState(caller, effects))
+	return returnValueAtDepthOne(ret)
+}
+
+// enterFunction binds what a call gives a function.
+func (a *analysis) enterFunction(fn *funcInfo, inv invocation, args []value, st *state) {
+	a.clearFunctionLocals(fn, st)
+	if fn.this != nil {
+		switch {
+		case inv.hasThis:
+			if storable(inv.this) {
+				st.setEnv(fn.this, inv.this)
+			} else {
+				st.delEnv(fn.this)
+			}
+		case !storable(st.getEnv(fn.this)):
+			// A plain call runs on the global object, unless bind chose another.
+			st.setEnv(fn.this, value{host: hostWindow})
+		}
+	}
+	a.bindParams(fn.params, args, st)
+}
+
+// analyzeAsyncPrefix returns the state when an async function first gives up
+// control: at an await, or at its end on a path without one.
+func (a *analysis) analyzeAsyncPrefix(fn *funcInfo, inv invocation, args []value, caller *state) *state {
+	sub := caller.clone()
+	previousStop, previousAwaits := a.stopAtAwait, a.awaits
+	a.stopAtAwait, a.awaits = true, nil
+	a.flowExits = append(a.flowExits, nil)
+	a.enterFunction(fn, inv, args, sub)
+	sub = a.analyzeBlock(fn.body, sub)
+	exits := append(a.popFlowExits(sub), a.awaits...)
+	a.stopAtAwait, a.awaits = previousStop, previousAwaits
+	if len(exits) == 0 {
+		return a.deadState()
+	}
+	return a.mergeExitStates(exits)
+}

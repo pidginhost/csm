@@ -79,12 +79,12 @@ const (
 	// limit so a parseable fixture can still distinguish this limit from a
 	// parser error.
 	maxAnalysisDepth   = 950
-	maxPropagatedFacts = 200_000
+	maxPropagatedFacts = 1_000_000
 	// maxStateWork bounds the statements run and the variables, objects, fields
 	// and facts copied, merged or walked. The largest of about 2,000 published
-	// scripts and bundles needs 1,400,000; a file at the limit takes one or two
+	// scripts and bundles needs 18,000,000; a file at the limit takes two to six
 	// seconds.
-	maxStateWork = 2_000_000
+	maxStateWork = 20_000_000
 )
 
 type analysisLimitError uint8

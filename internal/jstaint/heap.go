@@ -4,9 +4,12 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/tdewolff/parse/v2/js"
 )
@@ -46,11 +49,14 @@ type value struct {
 	// destination, independent of taint. It gates whether a tainted URL is a
 	// network sink.
 	scheme schemeState
+	// fns and host are the functions and browser objects the value may be.
+	fns  funcSet
+	host hostKind
 }
 
 // size is the number of entries a merge or copy of v visits.
 func (v value) size() int {
-	n := len(v.scalar) + len(v.allocs)
+	n := len(v.scalar) + len(v.allocs) + len(v.fns)
 	for _, chain := range v.scalar {
 		n += len(chain) / 16
 	}
@@ -84,6 +90,12 @@ type object struct {
 	// definitely closed only when closed on every merged path.
 	wsMaybeOpen bool
 	wsClosed    bool
+	// wildPending is set when a property may lack the value written under an
+	// unknown key.
+	wildPending bool
+	// all caches the union of the properties, which reads with an unknown key
+	// need. Every write keeps it right or clears it.
+	all *value
 	// owner is the writer token of the single state allowed to mutate this
 	// object in place. Zero means frozen: every state must copy before writing.
 	// clone() leaves it zero; installers set it. It is bookkeeping, not
@@ -116,6 +128,8 @@ func (o *object) clone() *object {
 		xhrScheme:   o.xhrScheme,
 		wsMaybeOpen: o.wsMaybeOpen,
 		wsClosed:    o.wsClosed,
+		wildPending: o.wildPending,
+		all:         o.all,
 	}
 	if len(o.fields) != 0 {
 		n.fields = make(map[string]value, len(o.fields))
@@ -175,13 +189,75 @@ type state struct {
 	vars *varNumbers
 }
 
-// varNumbers numbers variables for the environment tree.
+// varNumbers numbers variables for the environment tree. reads, when set, gets
+// the key of every entry that is read from a state.
 type varNumbers struct {
-	ids  map[*js.Var]uint32
-	list []*js.Var
+	ids    map[*js.Var]uint32
+	list   []*js.Var
+	reads  map[entryKey]struct{}
+	unions map[[2]unsafe.Pointer]allocUnion
+	sets   map[uint64][]allocSet
 }
 
-func newVarNumbers() *varNumbers { return &varNumbers{ids: map[*js.Var]uint32{}} }
+// joinAllocs is mergeAllocs for the merges of states, which meet the same pairs
+// of sets over and over.
+func (x *varNumbers) joinAllocs(a, b allocSet, work *int) allocSet {
+	if len(a) == 0 || len(b) == 0 || sameMap(a, b) {
+		return mergeAllocs(a, b)
+	}
+	key := [2]unsafe.Pointer{reflect.ValueOf(a).UnsafePointer(), reflect.ValueOf(b).UnsafePointer()}
+	known, ok := x.unions[key]
+	if !ok {
+		*work += len(a) + len(b)
+		// The sets stay with the result, so their addresses are not used again.
+		known = allocUnion{a, b, x.intern(mergeAllocs(a, b))}
+		x.unions[key] = known
+	}
+	return known.out
+}
+
+type allocUnion struct{ a, b, out allocSet }
+
+// intern returns the one copy of a set that is used for all equal ones.
+func (x *varNumbers) intern(s allocSet) allocSet {
+	var hash uint64
+	for ref := range s {
+		h := uint64(heapKey(ref.id))<<4 | uint64(ref.minDepth)<<2 | uint64(ref.advance)
+		h *= 0x9e3779b97f4a7c15
+		hash += h ^ h>>29
+	}
+	for _, known := range x.sets[hash] {
+		if allocsEqual(known, s) {
+			return known
+		}
+	}
+	x.sets[hash] = append(x.sets[hash], s)
+	return s
+}
+
+// entryKey names an entry of one of a state's trees.
+type entryKey struct {
+	tree entryTree
+	key  uint32
+}
+
+type entryTree uint8
+
+const (
+	envTree entryTree = iota
+	heapTree
+	holderTree
+)
+
+func (x *varNumbers) read(tree entryTree, key uint32) {
+	if x.reads != nil {
+		x.reads[entryKey{tree, key}] = struct{}{}
+	}
+}
+
+func newVarNumbers() *varNumbers {
+	return &varNumbers{ids: map[*js.Var]uint32{}, unions: map[[2]unsafe.Pointer]allocUnion{}, sets: map[uint64][]allocSet{}}
+}
 
 func (x *varNumbers) id(cv *js.Var) uint32 {
 	id, ok := x.ids[cv]
@@ -235,18 +311,19 @@ func heapID(key uint32) allocID {
 	return allocID{site: site, summary: key&1 != 0}
 }
 
-func newState() *state {
-	return &state{
-		captures:  map[js.INode]value{},
-		mut:       nextMut(),
-		capsVer:   nextMut(),
-		continues: true,
-		work:      new(int),
-		vars:      newVarNumbers(),
-	}
+func newState() *state { return emptyState(new(int), newVarNumbers()) }
+
+func emptyState(work *int, vars *varNumbers) *state {
+	*work += stateCost
+	return &state{mut: nextMut(), capsShared: true, continues: true, work: work, vars: vars}
 }
 
+// stateCost is the work of making a state, which is larger than most of the
+// entries that are copied or merged.
+const stateCost = 3
+
 func (s *state) clone() *state {
+	*s.work += stateCost
 	s.mut = nextMut()
 	s.capsShared = true
 	return &state{
@@ -284,10 +361,8 @@ func (s *state) getEnv(cv *js.Var) value {
 }
 
 func (s *state) lookupEnv(cv *js.Var) (value, bool) {
-	id, ok := s.vars.ids[cv]
-	if !ok {
-		return value{}, false
-	}
+	id := s.vars.id(cv)
+	s.vars.read(envTree, id)
 	v, ok := s.env.get(id)
 	if !ok {
 		return value{}, false
@@ -324,7 +399,9 @@ func (s *state) delCapture(node js.INode) {
 
 // object returns the contents of an allocation for reading, or nil.
 func (s *state) object(id allocID) *object {
-	o, _ := s.heap.get(heapKey(id))
+	key := heapKey(id)
+	s.vars.read(heapTree, key)
+	o, _ := s.heap.get(key)
 	return o
 }
 
@@ -348,6 +425,7 @@ func (s *state) mutObject(id allocID) *object {
 // noteObject records every reference the object at id holds.
 func (s *state) noteObject(id allocID, o *object) {
 	holder := objectHolder(id)
+	*s.work += o.size()
 	for _, v := range o.fields {
 		s.note(holder, v)
 	}
@@ -379,21 +457,81 @@ func (s *state) dropObject(id allocID) {
 	s.heap = s.heap.del(heapKey(id))
 }
 
+// mergeAllocs unions two sets. It returns one of them when that holds the other,
+// so values that keep meeting stay cheap to compare.
 func mergeAllocs(a, b allocSet) allocSet {
-	if len(a) == 0 {
-		return b
-	}
-	if len(b) == 0 {
+	switch {
+	case len(b) == 0 || sameMap(a, b):
 		return a
+	case len(a) == 0:
+		return b
+	case coversAllocs(a, b):
+		return a
+	case coversAllocs(b, a):
+		return b
 	}
 	out := make(allocSet, len(a)+len(b))
 	for k := range a {
-		out[k] = true
+		if !b.covers(k, true) {
+			out[k] = true
+		}
 	}
 	for k := range b {
-		out[k] = true
+		if !out.covers(k, false) {
+			out[k] = true
+		}
 	}
 	return out
+}
+
+func coversAllocs(a, b allocSet) bool {
+	for ref := range b {
+		if !a.covers(ref, false) {
+			return false
+		}
+	}
+	return true
+}
+
+// covers reports whether the set reaches the allocation of ref over a path that
+// blocks no more facts. With strict, ref itself does not count.
+func (s allocSet) covers(ref allocRef, strict bool) bool {
+	if !strict && s[ref] {
+		return true
+	}
+	for depth := range ref.minDepth + 1 {
+		for advance := range ref.advance + 1 {
+			other := allocRef{id: ref.id, minDepth: depth, advance: advance}
+			if other != ref && s[other] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sameMap[M ~map[K]V, K comparable, V any](a, b M) bool {
+	return len(a) == len(b) && reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
+}
+
+// mergeCost is the number of entries a merge of the values looks at.
+func mergeCost(a, b value) int {
+	n := 1
+	if !sameMap(a.scalar, b.scalar) {
+		n += len(a.scalar) + len(b.scalar)
+		for _, ts := range []taintSet{a.scalar, b.scalar} {
+			for _, chain := range ts {
+				n += len(chain) / 16
+			}
+		}
+	}
+	if !sameMap(a.allocs, b.allocs) {
+		n += len(a.allocs) + len(b.allocs)
+	}
+	if len(a.fns) != len(b.fns) || len(a.fns) != 0 && &a.fns[0] != &b.fns[0] {
+		n += len(a.fns) + len(b.fns)
+	}
+	return n
 }
 
 func mergeValue(a, b value) value {
@@ -402,7 +540,19 @@ func mergeValue(a, b value) value {
 		allocs:    mergeAllocs(a.allocs, b.allocs),
 		allocOnly: a.allocOnly && b.allocOnly,
 		scheme:    mergeScheme(a.scheme, b.scheme),
+		fns:       mergeFuncs(a.fns, b.fns),
+		host:      a.host | b.host,
 	}
+}
+
+// joinValue is mergeValue for the merges of states.
+func joinValue(a, b value, vars *varNumbers, work *int) value {
+	x, y := a, b
+	x.allocs, y.allocs = nil, nil
+	*work += mergeCost(x, y)
+	out := mergeValue(x, y)
+	out.allocs = vars.joinAllocs(a.allocs, b.allocs, work)
+	return out
 }
 
 // valueUnion owns its maps. Folding many inputs with mergeValue would
@@ -426,6 +576,8 @@ func (u *valueUnion) add(v value) {
 		maps.Copy(u.allocs, v.allocs)
 	}
 	u.scalar.include(v.scalar)
+	u.fns = mergeFuncs(u.fns, v.fns)
+	u.host |= v.host
 }
 
 // widenAbsentValue adds an untracked non-allocation alternative to v. A value
@@ -526,7 +678,15 @@ func mergePresentValue(current value, present bool, next value) value {
 	return mergeValue(current, next)
 }
 
-func mergeObject(a, b *object) *object {
+func mergeObject(a, b *object, vars *varNumbers, work *int) *object {
+	join := func(x, y value) value { return joinValue(x, y, vars, work) }
+	joinPresent := func(x value, present bool, y value) value {
+		if !present {
+			return y
+		}
+		return join(x, y)
+	}
+	*work += len(a.fields) + len(b.fields)
 	n := &object{
 		elemMay:  a.elemMay || b.elemMay,
 		wildMay:  a.wildMay || b.wildMay,
@@ -542,28 +702,33 @@ func mergeObject(a, b *object) *object {
 		xhrScheme:   mergeXHRScheme(a, b),
 		wsMaybeOpen: a.wsMaybeOpen || b.wsMaybeOpen,
 		wsClosed:    a.wsClosed && b.wsClosed,
+		wildPending: a.wildPending || b.wildPending,
 	}
 	if a.elemMay {
 		n.elem = a.elem
 	}
 	if b.elemMay {
-		n.elem = mergePresentValue(n.elem, a.elemMay, b.elem)
+		n.elem = joinPresent(n.elem, a.elemMay, b.elem)
 	}
 	if a.wildMay {
 		n.wild = a.wild
 	}
 	if b.wildMay {
-		n.wild = mergePresentValue(n.wild, a.wildMay, b.wild)
+		n.wild = joinPresent(n.wild, a.wildMay, b.wild)
 	}
 	if n.wildMust {
-		n.wildReq = mergeValue(a.wildReq, b.wildReq)
+		n.wildReq = join(a.wildReq, b.wildReq)
+	}
+	if a.all != nil && b.all != nil {
+		all := join(*a.all, *b.all)
+		n.all = &all
 	}
 	n.fields = make(map[string]value, len(a.fields)+len(b.fields))
 	for k, v := range a.fields {
 		if bv, ok := b.fields[k]; ok {
-			n.fields[k] = mergeValue(v, bv)
+			n.fields[k] = join(v, bv)
 		} else if b.wildMay {
-			n.fields[k] = mergeValue(v, b.wild)
+			n.fields[k] = join(v, b.wild)
 		} else {
 			n.fields[k] = v
 		}
@@ -571,7 +736,7 @@ func mergeObject(a, b *object) *object {
 	for k, v := range b.fields {
 		if _, ok := n.fields[k]; !ok {
 			if a.wildMay {
-				n.fields[k] = mergeValue(a.wild, v)
+				n.fields[k] = join(a.wild, v)
 			} else {
 				n.fields[k] = v
 			}
@@ -615,14 +780,13 @@ func mergeState(a, b *state) *state {
 	n := &state{mut: nextMut(), continues: a.continues || b.continues, work: a.work, vars: a.vars}
 	widen := func(_ uint32, v *value) (*value, bool) { return widenStored(v) }
 	env := pmerge[*value]{onlyA: widen, onlyB: widen, work: n.work, both: func(_ uint32, av, bv *value) (*value, bool) {
-		return mergeStored(av, bv, n.work)
+		return mergeStored(av, bv, n.vars, n.work)
 	}}
 	n.env = env.merge(a.env, b.env)
 	// Objects present on one side only are shared into the merged state; only
 	// genuinely diverged objects are merged into a fresh object the result owns.
 	heap := pmerge[*object]{work: n.work, both: func(_ uint32, ao, bo *object) (*object, bool) {
-		*n.work += ao.size() + bo.size()
-		m := mergeObject(ao, bo)
+		m := mergeObject(ao, bo, n.vars, n.work)
 		switch {
 		case objectEqual(m, ao):
 			return ao, true
@@ -678,9 +842,8 @@ func widenStored(v *value) (*value, bool) {
 	return v, storable(*v)
 }
 
-func mergeStored(a, b *value, work *int) (*value, bool) {
-	*work += a.size() + b.size()
-	merged := mergeValue(*a, *b)
+func mergeStored(a, b *value, vars *varNumbers, work *int) (*value, bool) {
+	merged := joinValue(*a, *b, vars, work)
 	switch {
 	case valueEqual(merged, *a):
 		return a, storable(*a)
@@ -694,6 +857,9 @@ func allocsEqual(a, b allocSet) bool {
 	if len(a) != len(b) {
 		return false
 	}
+	if sameMap(a, b) {
+		return true
+	}
 	for k := range a {
 		if !b[k] {
 			return false
@@ -703,7 +869,7 @@ func allocsEqual(a, b allocSet) bool {
 }
 
 func valueEqual(a, b value) bool {
-	return a.allocOnly == b.allocOnly && a.scheme == b.scheme &&
+	return a.allocOnly == b.allocOnly && a.scheme == b.scheme && a.host == b.host && slices.Equal(a.fns, b.fns) &&
 		taintEqual(a.scalar, b.scalar) && allocsEqual(a.allocs, b.allocs)
 }
 
@@ -871,6 +1037,16 @@ func isArrayIndexName(name string) bool {
 	return err == nil && n < 1<<32-1
 }
 
+// union returns what a read with an unknown key can give.
+func (o *object) union(work *int) value {
+	if o.all == nil {
+		*work += o.size()
+		all, _ := getField(o, fieldKey{kind: fieldWild})
+		o.all = &all
+	}
+	return *o.all
+}
+
 // getField reads one field of an object. A static named read and a wildcard read
 // both consume the wildcard, because a wildcard write may have set any property.
 func getField(o *object, key fieldKey) (value, bool) {
@@ -899,6 +1075,9 @@ func getField(o *object, key fieldKey) (value, bool) {
 		}
 		return out, false
 	default:
+		if o.all != nil {
+			return *o.all, false
+		}
 		var out valueUnion
 		if o.elemMay {
 			out.add(o.elem)
@@ -906,19 +1085,39 @@ func getField(o *object, key fieldKey) (value, bool) {
 		if o.wildMay {
 			out.add(o.wild)
 		}
-		for _, fv := range o.fields {
-			out.add(fv)
+		for name, fv := range o.fields {
+			if name != protoField {
+				out.add(fv)
+			}
 		}
 		return out.value, false
 	}
 }
 
+// widenUnion adds a value written to a property to the cached union.
+func (o *object) widenUnion(v value) {
+	if o.all != nil {
+		all := mergeValue(*o.all, v)
+		o.all = &all
+	}
+}
+
 func (o *object) setNamed(name string, v value, strong bool) {
+	switch old, ok := o.fields[name]; {
+	case name == protoField:
+	case strong && ok && (old.size() != 0 || old.host != 0):
+		o.all = nil
+	case strong || ok:
+		o.widenUnion(v)
+	default:
+		o.widenUnion(mergeValue(o.wild, v))
+	}
 	if o.fields == nil {
 		o.fields = map[string]value{}
 	}
 	if strong {
 		o.fields[name] = v
+		o.wildPending = o.wildPending || o.wildMay
 		// A preceding wildcard write may have selected this exact property, so it
 		// is no longer certain that an unresolved field remains after overwrite.
 		o.wildMust = false
@@ -942,6 +1141,7 @@ func (o *object) setNamed(name string, v value, strong bool) {
 }
 
 func (o *object) deleteNamed(name string) {
+	o.all = nil
 	// The required unresolved property may be the deleted name. Other unresolved
 	// properties remain possible, but none remains certain after this delete.
 	o.wildMust = false
@@ -953,6 +1153,7 @@ func (o *object) deleteNamed(name string) {
 			o.fields = map[string]value{}
 		}
 		o.fields[name] = value{}
+		o.wildPending = true
 	} else {
 		delete(o.fields, name)
 	}
@@ -960,6 +1161,7 @@ func (o *object) deleteNamed(name string) {
 }
 
 func (o *object) weakElem(v value, definite bool) {
+	o.widenUnion(v)
 	o.elem, o.elemMay = mergePresentValue(o.elem, o.elemMay, v), true
 	if definite {
 		o.elemMust = true
@@ -970,17 +1172,26 @@ func (o *object) weakElem(v value, definite bool) {
 // absorb it because the key may select any of them; a later strong named write
 // can then replace that field without clearing the wildcard for other names.
 func (a *analysis) writeWild(o *object, v value, definite bool) {
-	a.budget.work += o.size() + len(o.fields)*v.size()
-	if !a.alive() {
-		return
-	}
-	o.wild, o.wildMay = mergePresentValue(o.wild, o.wildMay, v), true
+	wild := mergePresentValue(o.wild, o.wildMay, v)
+	absorbed := o.wildMay && !o.wildPending && valueEqual(wild, o.wild)
+	a.budget.work += o.wild.size() + v.size()
 	if definite {
 		o.wildMust = true
 		o.wildReq = v
 	} else if o.wildMust {
 		o.wildReq = mergeValue(o.wildReq, v)
 	}
+	if absorbed {
+		return
+	}
+	a.budget.work += o.size() + len(o.fields)*v.size()
+	if !a.alive() {
+		return
+	}
+	o.widenUnion(v)
+	o.wild, o.wildMay = wild, true
+	// A property that was overwritten since still lacks the earlier values.
+	o.wildPending = o.wildPending && !valueEqual(wild, v)
 	for k, fv := range o.fields {
 		o.fields[k] = mergeValue(fv, v)
 	}

@@ -1,0 +1,166 @@
+package jstaint
+
+import "github.com/tdewolff/parse/v2/js"
+
+// hostKind is the set of browser objects a value may be. A script can hand each
+// of them to a function or keep it under another name.
+type hostKind uint16
+
+const (
+	hostWindow hostKind = 1 << iota
+	hostDocument
+	hostNavigator
+	hostKeyEvent // the event of a keyboard handler
+	hostFetch
+	hostBeacon
+	hostXHR
+	hostWebSocket
+	hostImage
+	hostSettle // the function that settles the promises among the allocations
+)
+
+const hostCallable = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImage | hostSettle
+
+// hostGlobal returns the browser object a global variable holds.
+func hostGlobal(name string) hostKind {
+	switch name {
+	case "window", "self", "globalThis", "top", "parent", "frames":
+		return hostWindow
+	case "document":
+		return hostDocument
+	case "navigator":
+		return hostNavigator
+	case "fetch":
+		return hostFetch
+	case "XMLHttpRequest":
+		return hostXHR
+	case "WebSocket":
+		return hostWebSocket
+	case "Image":
+		return hostImage
+	default:
+		return 0
+	}
+}
+
+// hostProperty returns the browser object kept in a property of another.
+func hostProperty(base hostKind, name string) hostKind {
+	var out hostKind
+	if base&hostWindow != 0 {
+		out |= hostGlobal(name)
+	}
+	if base&hostDocument != 0 && name == "defaultView" {
+		out |= hostWindow
+	}
+	if base&hostNavigator != 0 && name == "sendBeacon" {
+		out |= hostBeacon
+	}
+	if base&hostKeyEvent != 0 && isEventWrapperProp([]byte(name)) {
+		out |= hostKeyEvent
+	}
+	return out
+}
+
+// varValue returns what a variable holds, with the functions the file assigns to
+// it and the browser object it names.
+func (a *analysis) varValue(cv *js.Var, st *state) value {
+	v := st.getEnv(cv)
+	v.fns = mergeFuncs(v.fns, capFuncs(a.funcs.vars[cv]))
+	if cv.Decl == js.NoDecl && len(v.allocs) == 0 {
+		v.host |= hostGlobal(string(cv.Name()))
+	}
+	return v
+}
+
+// thisValue returns the object a function was called on.
+func (a *analysis) thisValue(this *js.LiteralExpr, st *state) value {
+	cv := a.funcs.this[this]
+	if cv == nil {
+		return value{host: hostWindow}
+	}
+	return st.getEnv(cv)
+}
+
+// readMember reads a property, including those of functions and browser objects.
+// node identifies the read.
+func (a *analysis) readMember(st *state, node js.INode, base value, key fieldKey) value {
+	base = a.withFuncObjects(st, base)
+	v := a.readField(st, base, key)
+	if key.name == "prototype" && len(base.fns) != 0 {
+		v = mergeValue(v, a.prototypes(st, base.fns))
+	}
+	if base.host == 0 || key.kind == fieldWild {
+		return v
+	}
+	if base.host&hostKeyEvent != 0 && isKeyboardProp([]byte(key.name)) {
+		// Helpers often get the event and read the key themselves, so the key
+		// starts here however many calls the event went through.
+		v = mergeValue(v, a.srcValue(a.lateSource(node, key.name), 0))
+	}
+	if base.host&hostWindow != 0 {
+		v = mergeValue(v, a.varValue(a.globalVar(key.name), st))
+	}
+	v.host |= hostProperty(base.host, key.name)
+	return v
+}
+
+// lateSource numbers a keyboard property read off a value that turned out to be
+// the event.
+func (a *analysis) lateSource(node js.INode, name string) int {
+	id, ok := a.lateSources[node]
+	if !ok {
+		id = len(a.display)
+		a.lateSources[node] = id
+		if expr, isExpr := node.(js.IExpr); isExpr {
+			name = memberDisplay(expr)
+		}
+		a.display[id] = name
+	}
+	return id
+}
+
+// peek returns the value of a variable, this, or a property of one, without
+// running anything.
+func (a *analysis) peek(expr js.IExpr, st *state) value {
+	a.budget.work++
+	if !a.alive() {
+		return value{}
+	}
+	switch x := ungroupExpr(expr).(type) {
+	case *js.Var:
+		return a.varValue(canonicalVar(x), st)
+	case *js.LiteralExpr:
+		if x.TokenType == js.ThisToken {
+			return a.thisValue(x, st)
+		}
+	case *js.DotExpr, *js.IndexExpr:
+		if name, base, ok := memberAccess(x); ok {
+			return a.readMember(st, x, a.peek(base, st), fieldKeyOfName(name))
+		}
+	case *js.BinaryExpr:
+		if isLogicalOp(x.Op) {
+			return mergeValue(a.peek(x.X, st), a.peek(x.Y, st))
+		}
+	case *js.CondExpr:
+		return mergeValue(a.peek(x.X, st), a.peek(x.Y, st))
+	}
+	return value{}
+}
+
+func (a *analysis) isWindow(expr js.IExpr, st *state) bool {
+	return isGlobalObject(expr) || a.peek(expr, st).host&hostWindow != 0
+}
+
+// globalFuncName returns the name of the global function callee refers to.
+func (a *analysis) globalFuncName(callee js.IExpr, st *state) string {
+	switch c := ungroupExpr(callee).(type) {
+	case *js.Var:
+		name, _ := globalName(c)
+		return name
+	case *js.DotExpr, *js.IndexExpr:
+		if name, base, ok := memberAccess(c); ok && a.isWindow(base, st) {
+			return name
+		}
+	}
+	return ""
+}

@@ -40,14 +40,21 @@ func TestWideValuesShareNoMutableState(t *testing.T) {
 }
 
 func TestObjectLiteralComputedWritesRespectWorkLimit(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("document.onkeydown=e=>{let h={")
-	for i := range 1600 {
-		b.WriteString("a" + strconv.Itoa(i) + ":0,")
+	build := func(written string) []byte {
+		var b strings.Builder
+		b.WriteString("document.onkeydown=e=>{let h={")
+		for i := range 1600 {
+			b.WriteString("a" + strconv.Itoa(i) + ":0,")
+		}
+		b.WriteString(strings.Repeat("[x]:"+written+",", 1600))
+		b.WriteString("};fetch('/');};")
+		return []byte(b.String())
 	}
-	b.WriteString(strings.Repeat("[x]:0,", 1600))
-	b.WriteString("};fetch('/');};")
-	if got := Analyze(context.Background(), []byte(b.String())); got.Status != StatusResourceLimit || !strings.Contains(got.Reason, errWorkLimit.Error()) {
+	if got := Analyze(context.Background(), build("{}")); got.Status != StatusResourceLimit || !strings.Contains(got.Reason, errWorkLimit.Error()) {
 		t.Fatalf("got %+v, want work limit", got)
+	}
+	// The same value again changes nothing.
+	if got := Analyze(context.Background(), build("0")); got.Status != StatusAnalyzed || len(got.Results) != 0 {
+		t.Fatalf("got %+v, want a complete analysis", got)
 	}
 }

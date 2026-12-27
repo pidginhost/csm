@@ -1,6 +1,12 @@
 package jstaint
 
-import "github.com/tdewolff/parse/v2/js"
+import (
+	"reflect"
+	"slices"
+	"unsafe"
+
+	"github.com/tdewolff/parse/v2/js"
+)
 
 // allocate installs a fresh instance at site and returns a value referencing it.
 // Inside a loop the instance is summarized, because the site can produce many
@@ -20,12 +26,12 @@ func (a *analysis) installLiteral(st *state, site int, inLoop bool, fresh *objec
 	id := allocID{site: site, summary: inLoop}
 	if inLoop {
 		if old := st.object(id); old != nil {
-			fresh = mergeObject(old, fresh)
+			fresh = mergeObject(old, fresh, st.vars, st.work)
 		}
 	}
 	st.installObject(id, fresh)
 	a.fact()
-	return value{allocs: allocSet{{id: id}: true}, allocOnly: true}
+	return value{allocs: st.vars.intern(allocSet{{id: id}: true}), allocOnly: true}
 }
 
 // promoteCurrent moves any current instance at site into the summary class and
@@ -40,8 +46,7 @@ func (a *analysis) promoteCurrent(st *state, site int) {
 	}
 	to := allocID{site: site, summary: true}
 	if ex := st.object(to); ex != nil {
-		*st.work += ex.size() + cur.size()
-		st.installObject(to, mergeObject(ex, cur))
+		st.installObject(to, mergeObject(ex, cur, st.vars, st.work))
 	} else {
 		st.shareObject(to, cur)
 	}
@@ -50,65 +55,93 @@ func (a *analysis) promoteCurrent(st *state, site int) {
 }
 
 func rewriteAlloc(st *state, from, to allocID) {
-	rewriteRefs(st, from, func(v value) (value, bool) {
-		if !hasAllocID(v.allocs, from) {
-			return v, false
+	rewriteRefs(st, from, func(refs allocSet) (allocSet, bool) {
+		if !hasAllocID(refs, from) {
+			return refs, false
 		}
-		v.allocs = replaceAlloc(v.allocs, from, to)
-		return v, true
+		return st.vars.intern(replaceAlloc(refs, from, to)), true
 	})
-	st.holders = st.holders.del(heapKey(from))
+	// What referred to one now refers to the other.
+	old, _ := st.holders.get(heapKey(from))
+	in, _ := st.holders.get(heapKey(to))
+	sets := pmerge[*byte]{work: st.work, both: func(_ uint32, v, _ *byte) (*byte, bool) { return v, true }}
+	st.holders = st.holders.set(heapKey(to), sets.merge(in, old)).del(heapKey(from))
 }
 
-// rewriteRefs applies rewrite to every value that may refer to id.
-func rewriteRefs(st *state, id allocID, rewrite func(value) (value, bool)) {
+// rewriteRefs applies rewrite to every set of references that may contain id.
+// Many values share one set, which is rewritten once.
+func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool)) {
+	type outcome struct {
+		// The old set stays here, so its address is not used again.
+		old, refs allocSet
+		changed   bool
+	}
+	known := map[unsafe.Pointer]outcome{}
+	apply := func(v *value) bool {
+		if len(v.allocs) == 0 {
+			return false
+		}
+		key := reflect.ValueOf(v.allocs).UnsafePointer()
+		out, ok := known[key]
+		if !ok {
+			*st.work += len(v.allocs)
+			out.old = v.allocs
+			out.refs, out.changed = rewrite(v.allocs)
+			known[key] = out
+		}
+		v.allocs = out.refs
+		return out.changed
+	}
 	*st.work += len(st.captures)
 	for node, v := range st.captures {
-		if nv, changed := rewrite(v); changed {
-			st.setCapture(node, nv)
+		if apply(&v) {
+			st.setCapture(node, v)
 		}
 	}
+	st.vars.read(holderTree, heapKey(id))
 	in, _ := st.holders.get(heapKey(id))
 	in.each(func(holder uint32, _ *byte) {
 		*st.work++
 		key := holder >> 1
 		if holder&1 == 0 {
-			if v, ok := st.env.get(key); ok {
-				if nv, changed := rewrite(*v); changed {
-					st.setEnv(st.vars.list[key], nv)
+			st.vars.read(envTree, key)
+			if stored, ok := st.env.get(key); ok {
+				if v := *stored; apply(&v) {
+					st.env = st.env.set(key, &v)
 				}
 			}
 			return
 		}
+		st.vars.read(heapTree, key)
 		o, ok := st.heap.get(key)
 		if !ok {
 			return
 		}
 		*st.work += len(o.fields)
-		if !objectNeedsRewrite(o, rewrite) {
+		if !slices.ContainsFunc([]value{o.elem, o.wild, o.wildReq}, func(v value) bool { return apply(&v) }) &&
+			!anyValue(o.fields, func(v value) bool { return apply(&v) }) {
 			return
 		}
 		o = st.mutObject(heapID(key))
+		if o.all != nil {
+			all := *o.all
+			apply(&all)
+			o.all = &all
+		}
 		for name, v := range o.fields {
-			if nv, changed := rewrite(v); changed {
-				o.fields[name] = nv
+			if apply(&v) {
+				o.fields[name] = v
 			}
 		}
-		o.elem, _ = rewrite(o.elem)
-		o.wild, _ = rewrite(o.wild)
-		o.wildReq, _ = rewrite(o.wildReq)
-		st.noteObject(heapID(key), o)
+		apply(&o.elem)
+		apply(&o.wild)
+		apply(&o.wildReq)
 	})
 }
 
-func objectNeedsRewrite(o *object, rewrite func(value) (value, bool)) bool {
-	for _, v := range o.fields {
-		if _, changed := rewrite(v); changed {
-			return true
-		}
-	}
-	for _, v := range []value{o.elem, o.wild, o.wildReq} {
-		if _, changed := rewrite(v); changed {
+func anyValue(fields map[string]value, match func(value) bool) bool {
+	for _, v := range fields {
+		if match(v) {
 			return true
 		}
 	}
@@ -188,28 +221,35 @@ func taintCarriesDepthZero(ts taintSet) bool {
 	return taintCarriesDepth(ts, 0)
 }
 
+// renewRefs resets the references to the objects v was stored in when v carries a
+// fact of the current invocation.
+func (a *analysis) renewRefs(st *state, refs allocSet, ids map[allocID]bool, v value) {
+	if a.keyRead && a.callDepth == 0 && allocsConstrained(refs) && valueCarriesDepthZero(st, v) {
+		resetAllocRefDepth(st, ids)
+	}
+}
+
 // resetAllocRefDepth records that an allocation now carries a fact created in
 // the current invocation. Existing field facts retain their own depth, but
 // aliases must no longer impose an older return-path barrier on the new write.
 func resetAllocRefDepth(st *state, ids map[allocID]bool) {
 	for id := range ids {
-		rewriteRefs(st, id, func(v value) (value, bool) {
+		rewriteRefs(st, id, func(refs allocSet) (allocSet, bool) {
 			constrained := false
-			for ref := range v.allocs {
+			for ref := range refs {
 				constrained = constrained || ref.id == id && ref != allocRef{id: id}
 			}
 			if !constrained {
-				return v, false
+				return refs, false
 			}
-			refs := make(allocSet, len(v.allocs))
-			for ref := range v.allocs {
+			out := make(allocSet, len(refs))
+			for ref := range refs {
 				if ref.id == id {
 					ref = allocRef{id: id}
 				}
-				refs[ref] = true
+				out[ref] = true
 			}
-			v.allocs = refs
-			return v, true
+			return st.vars.intern(out), true
 		})
 	}
 }
@@ -268,9 +308,7 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 			}
 		}
 	}
-	if a.callDepth == 0 && allocsConstrained(recv.allocs) && valueCarriesDepthZero(st, rhs) {
-		resetAllocRefDepth(st, ids)
-	}
+	a.renewRefs(st, recv.allocs, ids, rhs)
 	a.fact()
 }
 
@@ -322,6 +360,7 @@ func uniqueAllocIDs(s allocSet) map[allocID]bool {
 // readField reads one field across every allocation the receiver may reference.
 func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 	var out value
+	var parents valueUnion
 	have := false
 	definiteAlloc := recv.allocOnly && len(recv.allocs) != 0
 	definiteField := definiteAlloc
@@ -333,7 +372,7 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			continue
 		}
 		if key.kind == fieldWild {
-			*st.work += o.size()
+			*st.work += o.union(st.work).size()
 		}
 		fv, definite := getField(o, key)
 		if o.kind == kindText {
@@ -341,6 +380,9 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			fv, definite = value{scalar: o.elem.scalar, allocs: allocSet{{id: ref.id}: true}}, false
 		}
 		fv = applyRefDepth(fv, ref)
+		if !definite && key.kind == fieldNamed && len(o.fields[protoField].allocs) != 0 {
+			parents.add(applyRefDepth(o.fields[protoField], ref))
+		}
 		out, have = mergePresentValue(out, have, fv), true
 		if !definite || !fv.allocOnly {
 			definiteAlloc = false
@@ -348,6 +390,9 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 		if !definite {
 			definiteField = false
 		}
+	}
+	if v, ok := a.inherited(st, parents.value, key.name); ok {
+		out, have = mergePresentValue(out, have, v), true
 	}
 	if !have {
 		return value{}
@@ -407,7 +452,7 @@ type stringifySlot struct {
 func stringifyValues(o *object, ref allocRef) []stringifySlot {
 	values := make([]stringifySlot, 0, len(o.fields)+3)
 	for name, fv := range o.fields {
-		if !o.array || isArrayIndexName(name) {
+		if name != protoField && (!o.array || isArrayIndexName(name)) {
 			values = append(values, stringifySlot{value: applyRefDepth(fv, ref), optional: !o.must[name]})
 		}
 	}
@@ -617,13 +662,15 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 // numberAllocSites assigns a deterministic site id to every object, array, new
 // expression, and call of a method that makes one in source order. The ids drive the
 // two-class recency model.
-func numberAllocSites(ast *js.AST) map[js.INode]int {
-	n := &siteNumberer{sites: map[js.INode]int{}}
+// With async functions in the file, any call can make a promise.
+func numberAllocSites(ast *js.AST, async bool) map[js.INode]int {
+	n := &siteNumberer{sites: map[js.INode]int{}, async: async}
 	js.Walk(n, ast)
 	return n.sites
 }
 
 type siteNumberer struct {
+	async bool
 	sites map[js.INode]int
 	next  int
 }
@@ -639,7 +686,7 @@ func (n *siteNumberer) Enter(node js.INode) js.IVisitor {
 		n.sites[node] = n.next
 		n.next++
 	case *js.CallExpr:
-		if prop, _, ok := memberAccess(e.X); ok && allocatingMethod(prop) {
+		if prop, _, ok := memberAccess(e.X); n.async || ok && allocatingMethod(prop) {
 			n.sites[node] = n.next
 			n.next++
 		}

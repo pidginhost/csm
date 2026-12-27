@@ -13,6 +13,7 @@ const (
 	kindWebSocket
 	kindResource // Image or a typed resource element from createElement
 	kindText     // FormData and the like, whose text is what was put into them
+	kindPromise  // elem is what it settles to
 )
 
 func mergeKind(a, b objectKind) objectKind {
@@ -168,13 +169,13 @@ func (a *analysis) allocateKinded(st *state, site int, kind objectKind) value {
 // evalNewSink handles new-expression receivers with network provenance. It
 // returns the constructed value and true when it recognized one; the caller
 // evaluates arguments before calling this.
-func (a *analysis) evalNewSink(x *js.NewExpr, args []value, site int, st *state) (value, bool) {
+func (a *analysis) evalNewSink(x *js.NewExpr, ctor value, args []value, site int, st *state) (value, bool) {
 	switch {
-	case a.isGlobalCallee(x.X, "XMLHttpRequest"):
+	case ctor.host&hostXHR != 0:
 		return a.allocateKinded(st, site, kindXHR), true
-	case a.isGlobalCallee(x.X, "Image"):
+	case ctor.host&hostImage != 0:
 		return a.allocateKinded(st, site, kindResource), true
-	case a.isGlobalCallee(x.X, "WebSocket"):
+	case ctor.host&hostWebSocket != 0:
 		if len(args) == 0 {
 			return value{}, true
 		}
@@ -185,6 +186,7 @@ func (a *analysis) evalNewSink(x *js.NewExpr, args []value, site int, st *state)
 		if len(args) >= 2 {
 			a.record(a.text(st, args[1]), x, 1, sinkWSProtocol)
 		}
+		a.sockets = true
 		return a.allocateKinded(st, site, kindWebSocket), true
 	}
 	return a.evalNewText(x, args, site, st)
@@ -192,9 +194,9 @@ func (a *analysis) evalNewSink(x *js.NewExpr, args []value, site int, st *state)
 
 // createElementValue returns a typed resource-element allocation when the call is
 // document.createElement with a static resource tag, and true when it applied.
-func (a *analysis) createElementValue(call *js.CallExpr, st *state) (value, bool) {
-	prop, base, ok := memberAccess(ungroupExpr(call.X))
-	if !ok || prop != "createElement" || !a.isDocument(base) {
+func (a *analysis) createElementValue(c *callTarget, st *state) (value, bool) {
+	call := c.call
+	if c.prop != "createElement" || c.via != "" || c.recv.host&hostDocument == 0 {
 		return value{}, false
 	}
 	if len(call.Args.List) == 0 {
@@ -211,24 +213,11 @@ func (a *analysis) createElementValue(call *js.CallExpr, st *state) (value, bool
 	return a.allocateKinded(st, site, kindResource), true
 }
 
-// isDocument reports whether expr is the unshadowed global document object.
-func (a *analysis) isDocument(expr js.IExpr) bool {
-	switch v := ungroupExpr(expr).(type) {
-	case *js.Var:
-		return isGlobalRef(v, "document")
-	case *js.DotExpr, *js.IndexExpr:
-		prop, base, ok := memberAccess(expr)
-		return ok && prop == "document" && isGlobalObject(base)
-	default:
-		return false
-	}
-}
-
 // xhrOrWSMethod applies a method call on an XHR or WebSocket receiver and records
 // any sink. It returns true when the receiver's provenance claimed the call.
-func (a *analysis) xhrOrWSMethod(call *js.CallExpr, recv value, args []value, st *state) bool {
-	prop, _, ok := memberAccess(ungroupExpr(call.X))
-	if !ok {
+func (a *analysis) xhrOrWSMethod(c *callTarget, args []value, st *state) bool {
+	call, prop, recv := c.call, c.prop, c.recv
+	if prop == "" {
 		return false
 	}
 	ids := xhrWSTargets(st, recv)
@@ -360,6 +349,13 @@ func (a *analysis) applyWSMethod(o *object, prop string, call *js.CallExpr, args
 		return true
 	}
 	return false
+}
+
+// exposeSockets lets later callbacks send on the sockets in a shared state.
+func (a *analysis) exposeSockets(st *state) {
+	if a.sockets {
+		markSocketsObservable(st)
+	}
 }
 
 // markSocketsObservable marks every WebSocket allocation in a shared state as

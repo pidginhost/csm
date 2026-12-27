@@ -39,14 +39,7 @@ func isTextObject(name string) bool {
 // evalNewText constructs a form object from its arguments, which can be text,
 // lists of pairs or plain objects.
 func (a *analysis) evalNewText(x *js.NewExpr, args []value, site int, st *state) (value, bool) {
-	named := false
-	if prop, _, ok := memberAccess(x.X); ok {
-		named = isTextObject(prop) && a.isGlobalCallee(x.X, prop)
-	} else if v, ok := ungroupExpr(x.X).(*js.Var); ok {
-		name, global := globalName(v)
-		named = global && isTextObject(name)
-	}
-	if !named {
+	if !isTextObject(a.globalFuncName(x.X, st)) {
 		return value{}, false
 	}
 	content := a.unionText(st, args)
@@ -76,12 +69,12 @@ func (a *analysis) addText(st *state, v value, content taintSet) {
 
 // textMethod applies a method call on a form object. Every method that is not
 // known to return something else may return its content.
-func (a *analysis) textMethod(call *js.CallExpr, recv value, args []value, st *state) (value, bool) {
-	prop, _, ok := memberAccess(call.X)
-	if !ok || !holdsText(st, recv) {
+func (a *analysis) textMethod(c *callTarget, args []value, st *state) (value, bool) {
+	recv := c.recv
+	if c.prop == "" || !holdsText(st, recv) {
 		return value{}, false
 	}
-	switch prop {
+	switch c.prop {
 	case "append", "set":
 		a.addText(st, recv, a.unionText(st, args))
 		return value{}, true
@@ -101,11 +94,12 @@ func holdsText(st *state, v value) bool {
 }
 
 // allocatingMethod reports whether a call of a method with this name makes an
-// array, or an element in the case of createElement.
+// array, or a promise, or an element in the case of createElement.
 func allocatingMethod(name string) bool {
 	switch name {
 	case "createElement", "split", "match", "matchAll", "concat", "slice", "splice", "filter", "flat",
-		"toReversed", "toSorted", "toSpliced", "with", "values", "entries", "from", "of":
+		"toReversed", "toSorted", "toSpliced", "with", "values", "entries", "from", "of",
+		"map", "flatMap", "create", "call", "apply", "then", "catch", "finally", "resolve", "reject":
 		return true
 	default:
 		return false
@@ -233,20 +227,78 @@ func (a *analysis) shuffleArrays(st *state, v value) {
 
 // staticMethod returns the result of a function of Array or Object that copies
 // values.
-func (a *analysis) staticMethod(st *state, call *js.CallExpr, prop string, base js.IExpr, args []value) (value, bool) {
-	switch {
-	case prop == "from" && a.isGlobalCallee(base, "Array"):
-		return a.newArray(st, call, a.collectArrayElements(st, argValue(args, 0))), true
-	case prop == "of" && a.isGlobalCallee(base, "Array"):
+func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, bool) {
+	arg := argValue(args, 0)
+	switch owner := a.globalFuncName(c.base, st); {
+	case owner == "Array" && c.prop == "from":
+		return a.newArray(st, c.call, a.collectArrayElements(st, arg)), true
+	case owner == "Array" && c.prop == "of":
 		var elems valueUnion
 		for _, v := range args {
 			elems.add(v)
 		}
-		return a.newArray(st, call, elems.value), true
-	case (prop == "values" || prop == "entries") && a.isGlobalCallee(base, "Object"):
-		return a.newArray(st, call, a.readField(st, argValue(args, 0), fieldKey{kind: fieldWild})), true
-	case prop == "assign" && a.isGlobalCallee(base, "Object") && len(args) != 0:
+		return a.newArray(st, c.call, elems.value), true
+	case owner == "Object" && (c.prop == "values" || c.prop == "entries"):
+		return a.newArray(st, c.call, a.readField(st, arg, fieldKey{kind: fieldWild})), true
+	case owner == "Object" && c.prop == "assign" && len(args) != 0:
 		return a.objectAssign(st, args), true
+	case owner == "Object" && c.prop == "create" && len(arg.allocs) != 0:
+		site, ok := a.sites[c.call]
+		if !ok {
+			return value{}, false
+		}
+		st.setCapture(c.call, arg)
+		a.promoteCurrent(st, site)
+		fresh := &object{}
+		fresh.setNamed(protoField, value{allocs: st.captures[c.call].allocs}, true)
+		st.delCapture(c.call)
+		return a.installLiteral(st, site, a.loopDepth > 0, fresh), true
+	case owner == "String" && (c.prop == "fromCharCode" || c.prop == "fromCodePoint"):
+		return value{scalar: a.unionText(st, args)}, true
+	case owner == "JSON" && c.prop == "stringify":
+		return value{scalar: a.serializeStringify(st, arg)}, true
+	}
+	return value{}, false
+}
+
+// elementCallback runs the function that an array method calls for each element,
+// or that replace calls for each match. It returns the result of the methods
+// that build one from what the function returns.
+func (a *analysis) elementCallback(st *state, c *callTarget, args []value) (value, bool) {
+	index := 0
+	if c.prop == "replace" || c.prop == "replaceAll" {
+		index = 1
+	}
+	fns := argValue(args, index).fns
+	if len(fns) == 0 {
+		return value{}, false
+	}
+	elem := value{scalar: c.recv.scalar}
+	if index == 0 {
+		elem = a.collectArrayElements(st, c.recv)
+	}
+	given := []value{elem, {}, c.recv}
+	if c.prop == "reduce" || c.prop == "reduceRight" {
+		given = []value{mergeValue(elem, argValue(args, 1)), elem}
+	}
+	if !storable(elem) {
+		return value{}, false
+	}
+	literal := c.via == "" && functionLiteral(c.call.Args.List[index].Value) != nil
+	// The function may not run at all.
+	ran := st.clone()
+	ret, ok := a.callFuncs(fns, invocation{args: given, literal: literal, site: c.call}, ran)
+	if !ok {
+		return value{}, false
+	}
+	st.replaceWith(mergeState(st, ran))
+	switch c.prop {
+	case "map", "flatMap":
+		return a.newArray(st, c.call, a.settle(st, ret)), true
+	case "reduce", "reduceRight":
+		return mergeValue(ret, argValue(args, 1)), true
+	case "replace", "replaceAll":
+		return value{scalar: mergeTaint(c.recv.scalar, a.text(st, ret))}, true
 	}
 	return value{}, false
 }

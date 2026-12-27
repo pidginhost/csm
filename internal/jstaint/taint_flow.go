@@ -8,8 +8,9 @@ import (
 
 // srcValue is the abstract value of a keyboard-source read: scalar taint tagged
 // with the source occurrence and an empty laundering chain.
-func (a *analysis) srcValue(id int) value {
-	depth := uint8(a.callDepth) // #nosec G115 -- callDepth is 0 or 1 under the depth-1 interprocedural cap
+func (a *analysis) srcValue(id, callDepth int) value {
+	depth := uint8(callDepth) // #nosec G115 -- callDepth is 0 or 1 under the depth-1 interprocedural cap
+	a.keyRead = true
 	return value{scalar: taintSet{{source: id, callDepth: depth}: taintChain{}}}
 }
 
@@ -42,6 +43,14 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		}
 	case *js.ClassDecl:
 		a.evalClass(s, st)
+	case *js.ExportStmt:
+		switch decl := s.Decl.(type) {
+		case *js.VarDecl:
+			st = a.analyzeStmt(decl, st)
+		case *js.FuncDecl:
+		default:
+			a.evalExpr(decl, st)
+		}
 	case *js.ExprStmt:
 		a.analyzeExprStmt(s.Value, st)
 	case *js.BlockStmt:
@@ -115,10 +124,11 @@ func (a *analysis) analyzeInit(init js.IExpr, st *state) {
 func (a *analysis) analyzeBinding(be *js.BindingElement, st *state, clearAbsent bool) {
 	v, ok := be.Binding.(*js.Var)
 	if !ok {
+		var rhs value
 		if be.Default != nil {
-			a.evalExpr(be.Default, st)
+			rhs = a.evalExpr(be.Default, st)
 		}
-		a.evalBindingPattern(be.Binding, st)
+		a.bindParamPattern(be.Binding, rhs, st)
 		return
 	}
 	cv := canonicalVar(v)
@@ -135,9 +145,11 @@ func (a *analysis) analyzeBinding(be *js.BindingElement, st *state, clearAbsent 
 // bindVar performs a strong update binding a variable to a value, appending the
 // variable name to the laundering chain and preserving aliased allocations.
 func (a *analysis) bindVar(st *state, cv *js.Var, rhs value) {
-	nt := value{
-		scalar: appendVia(rhs.scalar, string(cv.Name())),
-		allocs: rhs.allocs, allocOnly: rhs.allocOnly, scheme: rhs.scheme,
+	nt := rhs
+	nt.scalar = appendVia(rhs.scalar, string(cv.Name()))
+	if len(nt.fns) != 0 && containsFuncs(a.funcs.vars[cv], nt.fns) {
+		// varValue adds these.
+		nt.fns = nil
 	}
 	if !storable(nt) {
 		st.delEnv(cv)
@@ -148,9 +160,10 @@ func (a *analysis) bindVar(st *state, cv *js.Var, rhs value) {
 }
 
 // storable reports whether a value carries information worth keeping in the
-// environment: taint, an allocation identity, or a definite URL scheme.
+// environment: taint, an allocation identity, a definite URL scheme, a function
+// or a browser object.
 func storable(v value) bool {
-	return len(v.scalar) != 0 || len(v.allocs) != 0 || v.scheme.set
+	return len(v.scalar) != 0 || len(v.allocs) != 0 || v.scheme.set || len(v.fns) != 0 || v.host != 0
 }
 
 func (a *analysis) analyzeExprStmt(expr js.IExpr, st *state) {
@@ -167,6 +180,16 @@ func (a *analysis) analyzeExprStmt(expr js.IExpr, st *state) {
 // combines it. A logical assignment writes only when its short-circuit condition
 // allows, so the write and its right side are may-state.
 func (a *analysis) handleAssign(be *js.BinaryExpr, st *state) value {
+	v := a.assign(be, st)
+	if len(v.fns) != 0 {
+		if name, ok := assignedPropName(be.X); ok && isEventProp(name) {
+			a.registerListener(value{fns: v.fns}, isDOMHandlerProp(name), st)
+		}
+	}
+	return v
+}
+
+func (a *analysis) assign(be *js.BinaryExpr, st *state) value {
 	target := ungroupExpr(be.X)
 	if isLogicalAssignOp(be.Op) {
 		return a.handleLogicalAssign(be, target, st)
@@ -190,16 +213,16 @@ func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenT
 	if op != js.EqToken {
 		old, rhs = a.asText(st, old), a.asText(st, rhs)
 	}
-	var nt value
 	if op == js.EqToken {
-		nt = value{scalar: appendVia(rhs.scalar, name), allocs: rhs.allocs, allocOnly: rhs.allocOnly, scheme: rhs.scheme}
-	} else {
-		// A compound assignment coerces to a string or number, so the result is a
-		// scalar and carries no allocation identity.
-		nt = value{scalar: appendVia(mergeTaint(old.scalar, rhs.scalar), name)}
-		if op == js.AddEqToken {
-			nt.scheme = old.scheme
-		}
+		a.bindVar(st, cv, rhs)
+		rhs.scalar = appendVia(rhs.scalar, name)
+		return rhs
+	}
+	// A compound assignment coerces to a string or number, so the result is a
+	// scalar and carries no allocation identity.
+	nt := value{scalar: appendVia(mergeTaint(old.scalar, rhs.scalar), name)}
+	if op == js.AddEqToken {
+		nt.scheme = old.scheme
 	}
 	if !storable(nt) {
 		st.delEnv(cv)
@@ -266,14 +289,14 @@ func (a *analysis) evalMemberTarget(target js.IExpr, st *state) (value, fieldKey
 	switch t := ungroupExpr(target).(type) {
 	case *js.DotExpr:
 		recv := a.evalExpr(t.X, st)
-		return recv, fieldKeyOf(ungroupExpr(t.Y))
+		return a.writableFuncObjects(st, recv), fieldKeyOf(ungroupExpr(t.Y))
 	case *js.IndexExpr:
 		recv := a.evalExpr(t.X, st)
 		st.setCapture(t, recv)
 		a.evalExpr(t.Y, st)
 		recv = st.captures[t]
 		st.delCapture(t)
-		return recv, fieldKeyOf(ungroupExpr(t.Y))
+		return a.writableFuncObjects(st, recv), fieldKeyOf(ungroupExpr(t.Y))
 	}
 	return value{}, fieldKey{}
 }
@@ -288,11 +311,12 @@ func (a *analysis) analyzeLoop(body js.IStmt, cond, post js.IExpr, labels []stri
 		if !a.alive() {
 			return cur
 		}
+		tested := cur.clone()
 		if cond != nil {
-			a.evalExpr(cond, cur)
+			a.evalExpr(cond, tested)
 		}
 		var bodyOut *state
-		bodyOut, broken = a.analyzeLoopBody(body, labels, cur.clone(), broken)
+		bodyOut, broken = a.analyzeLoopBody(body, labels, tested.clone(), broken)
 		if post != nil {
 			a.evalExpr(post, bodyOut)
 		}
@@ -302,7 +326,7 @@ func (a *analysis) analyzeLoop(body js.IStmt, cond, post js.IExpr, labels []stri
 			if cond == nil {
 				return broken
 			}
-			return mergeState(merged, broken)
+			return mergeState(tested, broken)
 		}
 		cur = merged
 	}
@@ -406,7 +430,7 @@ func (a *analysis) assignIterationVar(binding js.IBinding, elem value, st *state
 		a.bindVar(st, canonicalVar(v), elem)
 		return
 	}
-	a.evalBindingPattern(binding, st)
+	a.bindParamPattern(binding, elem, st)
 }
 
 // evalBindingPattern evaluates computed property names and nested defaults. This
@@ -539,13 +563,19 @@ func (a *analysis) evalClass(class *js.ClassDecl, st *state) {
 			a.evalExpr(item.Name.Computed, st)
 		}
 	}
+	fn := a.funcs.nodes[class]
+	self := value{fns: funcSet{fn}}
+	a.defineClass(fn, st)
 	for i := range class.List {
 		item := &class.List[i]
-		if item.StaticBlock != nil {
+		switch {
+		case item.StaticBlock != nil:
+			st.setEnv(fn.static, self)
 			blockSt := a.analyzeBlock(item.StaticBlock, st.clone())
 			st.replaceWith(blockSt)
-		} else if item.Method == nil && item.Static {
-			a.evalExpr(item.Init, st)
+		case item.Method == nil && item.Static:
+			st.setEnv(fn.static, self)
+			a.initField(item, a.writableFuncObjects(st, self), st)
 		}
 	}
 }
@@ -568,35 +598,40 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 	case nil:
 		return value{}
 	case *js.Var:
-		return st.getEnv(canonicalVar(x))
+		return a.varValue(canonicalVar(x), st)
 	case *js.LiteralExpr:
+		if x.TokenType == js.ThisToken {
+			return a.thisValue(x, st)
+		}
 		return value{scheme: schemeOfLiteral(x)}
+	case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl:
+		return value{fns: funcSet{a.funcs.nodes[x]}}
 	case *js.DotExpr:
 		if occ, ok := a.sources[expr]; ok {
-			return a.srcValue(occ.id)
+			return a.srcValue(occ.id, a.callDepth)
 		}
 		if cv := a.namedVar(expr, st); cv != nil {
-			return st.getEnv(cv)
+			return a.varValue(cv, st)
 		}
 		base := a.evalExpr(x.X, st)
 		name, ok := staticStringOrIdent(ungroupExpr(x.Y))
 		if !ok {
 			return value{}
 		}
-		return a.readField(st, base, fieldKey{kind: fieldNamed, name: name})
+		return a.readMember(st, x, base, fieldKey{kind: fieldNamed, name: name})
 	case *js.IndexExpr:
 		if occ, ok := a.sources[expr]; ok {
-			return a.srcValue(occ.id)
+			return a.srcValue(occ.id, a.callDepth)
 		}
 		if cv := a.namedVar(expr, st); cv != nil {
-			return st.getEnv(cv)
+			return a.varValue(cv, st)
 		}
 		base := a.evalExpr(x.X, st)
 		st.setCapture(x, base)
 		key := a.evalReadIndexKey(x, st)
 		base = st.captures[x]
 		st.delCapture(x)
-		return a.readField(st, base, key)
+		return a.readMember(st, x, base, key)
 	case *js.BinaryExpr:
 		if isAssignOp(x.Op) {
 			return a.handleAssign(x, st)
@@ -657,7 +692,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		return a.evalObject(x, st)
 	case *js.ClassDecl:
 		a.evalClass(x, st)
-		return value{}
+		return value{fns: funcSet{a.funcs.nodes[x]}}
 	default:
 		return value{}
 	}
@@ -674,12 +709,14 @@ func (a *analysis) evalUnary(x *js.UnaryExpr, st *state) value {
 	xt := a.evalExpr(x.X, st)
 	if x.Op == js.AwaitToken {
 		if a.stopAtAwait {
+			a.awaits = append(a.awaits, flowExit{state: st.clone()})
 			st.continues = false
-			return xt
+			return value{}
 		}
 		if a.suspensions != nil {
 			a.suspensions = append(a.suspensions, st.clone())
 		}
+		xt = a.settle(st, xt)
 		xt.scheme = schemeState{}
 		return xt
 	}
@@ -785,8 +822,12 @@ func (a *analysis) evalReadIndexKey(x *js.IndexExpr, st *state) fieldKey {
 }
 
 func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
-	isArray := a.isGlobalCallee(x.X, "Array")
-	a.evalExpr(x.X, st)
+	ctor := a.evalExpr(x.X, st)
+	site, ok := a.sites[x]
+	if !ok {
+		return value{}
+	}
+	a.promoteCurrent(st, site)
 	var args []value
 	if x.Args != nil {
 		args = make([]value, len(x.Args.List))
@@ -794,14 +835,23 @@ func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
 			args[i] = a.evalExpr(x.Args.List[i].Value, st)
 		}
 	}
-	site, ok := a.sites[x]
-	if !ok {
-		return value{}
-	}
-	if v, handled := a.evalNewSink(x, args, site, st); handled {
+	if v, handled := a.evalNewSink(x, ctor, args, site, st); handled {
 		return v
 	}
-	if !isArray {
+	if ctor.fns.many() {
+		a.startLater(ctor.fns, 0)
+	} else if len(ctor.fns) != 0 {
+		return a.construct(x, ctor.fns, args, site, st)
+	}
+	switch a.globalFuncName(x.X, st) {
+	case "Promise":
+		return a.runExecutor(x, args, site, st)
+	case "Array":
+	default:
+		// An observer or a library calls the functions it gets.
+		for _, v := range args {
+			a.registerListener(value{fns: v.fns}, false, st)
+		}
 		return a.allocate(st, site, a.loopDepth > 0)
 	}
 	a.promoteCurrent(st, site)
@@ -879,8 +929,15 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 			a.evalExpr(p.Name.Computed, st)
 		}
 		pv := a.evalExpr(p.Value, st)
+		if method, ok := p.Value.(*js.MethodDecl); ok && (method.Get || method.Set) {
+			// The property is what the accessor returns, not the accessor.
+			pv = value{}
+		}
 		if p.Init != nil {
 			a.evalExpr(p.Init, st)
+		}
+		if name, ok := propertyName(p.Name); ok && isReactHandlerProp(name) {
+			a.registerListener(value{fns: pv.fns}, true, st)
 		}
 		key := fieldKey{kind: fieldWild}
 		if p.Name != nil {
@@ -976,6 +1033,9 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 		}
 		*st.work += so.size()
 		for k, fv := range so.fields {
+			if k == protoField {
+				continue
+			}
 			fv = applyRefDepth(fv, ref)
 			if old, ok := fields[k]; ok {
 				fields[k] = mergeValue(old, fv)

@@ -178,7 +178,16 @@ The analyzer also detects keystroke leaks in modules that use import or export a
 
 A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property or global variable, or a React key prop. Method and property names are read in dot form and as a string in brackets. A template string without substitutions counts as a string.
 
-The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. A function that nothing calls or registers is not analyzed.
+The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. Functions also run when they are:
+
+- started with `call`, `apply` or `bind`
+- passed to jQuery, to `then` or to another call
+- constructors or methods of an object
+- the `handleEvent` method of a listener object
+
+A function that nothing calls or registers is not analyzed.
+
+The analyzer recognises `document`, `window`, `fetch` and the key event under another name, for example as a parameter of a wrapper function or in `var v = e || window.event`.
 
 A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. `window.name` and the global variable `name` count as the same value. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict. Within the same function, it follows a thrown value into the corresponding `catch` binding.
 

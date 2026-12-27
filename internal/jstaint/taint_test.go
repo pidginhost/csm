@@ -326,9 +326,14 @@ func TestScalar_ArrayConcatReachesTheAddressAsText(t *testing.T) {
 	firstResult(t, `document.onkeydown=function(e){fetch([].concat(e.key));};`)
 }
 
+func TestScalar_OwnMethodReturnsTheKey(t *testing.T) {
+	firstResult(t, `document.onkeydown=function(e){fetch(({concat:function(x){return x;}}).concat(e.key));};`)
+}
+
 func TestScalar_ObjectMethodsDoNotCreateScalarTaint(t *testing.T) {
 	for _, expr := range []string{
-		`({concat:function(x){return x;}}).concat(e.key)`,
+		`({concat:function(x){return "";}}).concat(e.key)`,
+		`({concat:pick}).concat(e.key)`,
 		`(/x/).concat(e.key)`,
 		`null?.concat(e.key)`,
 	} {
@@ -528,4 +533,15 @@ func TestScalar_FetchHeaderValueIsASink(t *testing.T) {
 			mustNotDetect(t, `document.onkeydown=function(e){`+body+`};`)
 		})
 	}
+}
+
+// A loop whose test overwrites what the body assigned settles after a few rounds.
+func TestScalar_LoopTestThatAssigns(t *testing.T) {
+	const src = `var o={},node;
+document.onkeydown=function(e){var key;
+while(node=read()){node=o;}
+for(;key=read();){key=e.key;}
+fetch("/c?k="+key);};`
+	mustNotDetect(t, src)
+	firstResult(t, strings.Replace(src, "key=read()", "key=key||e.key", 1))
 }
