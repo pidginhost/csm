@@ -224,13 +224,18 @@ func unquoted(command []byte) []byte {
 
 const workersURL = "(?:https?:)?//[^\"'`<>\\s]{1,200}\\.workers\\.dev"
 
+// notFixed is the start of a script value that is not one plain text.
+const notFixed = `\s*(?:[^\s"'` + "`" + `]|"[^"]*"\s*[+.]|'[^']*'\s*[+.]|` + "`[^`]*\\$\\{)"
+
 var (
 	workersAddress = regexp.MustCompile(`(?i)\.workers\.dev`)
 	// A call that has the whole address as its text. Its reply can name an address
 	// too, but so can the reply of any other host.
-	workersCall   = regexp.MustCompile("(?i)" + `(?:(?:\b(?:fetch|axios)|\.\s*(?:get|post|ajax|getJSON))\s*\(|\.\s*open\s*\(\s*["'](?:get|post)["']\s*,)\s*(?:"https?://[^"<>\s]*\.workers\.dev[^"<>\s]*"|'https?://[^'<>\s]*\.workers\.dev[^'<>\s]*')\s*[,)]`)
-	workersField  = regexp.MustCompile(`(?i)(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:e-?mail|(?:current-)?password|passwd|pwd|pass)\b`)
-	workersAction = regexp.MustCompile(`(?i)\.\s*(?:form)?action\s*=\s*[A-Za-z_$]|["'` + "`" + `](?:form)?action["'` + "`" + `]\s*(?:,|\]\s*=)\s*[A-Za-z_$]`)
+	workersCall  = regexp.MustCompile("(?i)" + `(?:(?:\b(?:fetch|axios)|\.\s*(?:get|post|ajax|getJSON))\s*\(|\.\s*open\s*\(\s*["'](?:get|post)["']\s*,)\s*(?:"https?://[^"<>\s]*\.workers\.dev[^"<>\s]*"|'https?://[^'<>\s]*\.workers\.dev[^'<>\s]*')\s*[,)]`)
+	workersField = regexp.MustCompile(`(?i)(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:e-?mail|(?:current-)?password|passwd|pwd|pass)\b`)
+	// A script that writes where a form goes, except as a fixed property such
+	// as the action of an ajax call.
+	workersAction = regexp.MustCompile("(?i)" + `\.\s*(?:form)?action\s*(?:=[^=]|/[*/])|["'` + "`" + `](?:form)?action["'` + "`" + `]\s*(?:\]|,` + notFixed + `)|(?:^|[^\w-])(?:form)?action["'` + "`" + `]?\s*:` + notFixed)
 	// The login field and the redirect of the rules.
 	workersLogin    = regexp.MustCompile("(?i)" + `(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:(?:current-)?password|passwd|pwd|pass)\b`)
 	workersRedirect = regexp.MustCompile("(?i)" + `\blocation(?:\.href)?(?:\.(?:replace|assign)\s*\(|\s*=)\s*["'` + "`" + `](?:https?:)?//[^"'` + "`" + `<>\s]{1,200}\.workers\.dev[^"'` + "`" + `<>\s]{0,200}(?:["'` + "`" + `]\s*(?:\+|\.\s*concat)|\$\{)[^;\n]{0,120}(?:mail|pass|pwd|user|login|\.value|\bval\s*\()`)
