@@ -2359,35 +2359,10 @@ type phpNamespaceScope struct {
 	named      bool
 }
 
-func directPHPDecoderExecutionMatches(code string) [][]int {
-	var confirmed [][]int
-	for _, match := range directPHPDecoderExecutionRE.FindAllStringIndex(code, -1) {
-		previous := match[0] - 1
-		for previous >= 0 {
-			switch code[previous] {
-			case ' ', '\t', '\n', '\r':
-				previous--
-				continue
-			}
-			break
-		}
-		if previous >= 0 {
-			switch code[previous] {
-			case '$', '>', ':':
-				continue
-			case '\\':
-				if strings.HasPrefix(code[match[0]:], "eval") || !isExplicitGlobalPHPCall(code, match[0]) {
-					continue
-				}
-			}
-		}
-		confirmed = append(confirmed, match)
-	}
-	return confirmed
-}
-
+// hasPackedLiteralPHPExecution needs a structure whose eval and assert names
+// are all calls of the built-in functions.
 func hasPackedLiteralPHPExecution(executable, structure string) bool {
-	for _, match := range directPHPDecoderExecutionMatches(structure) {
+	for _, match := range directPHPDecoderExecutionRE.FindAllStringIndex(structure, -1) {
 		if packedLiteralPHPExecutionRE.MatchString(executable[match[0]:]) {
 			return true
 		}
@@ -2395,8 +2370,11 @@ func hasPackedLiteralPHPExecution(executable, structure string) bool {
 	return false
 }
 
-func maskUserDispatchedPHPCalls(code string) string {
-	masked := []byte(code)
+// maskUserDispatchedPHPCalls blanks the names of execution primitives where
+// they are not one. calls keeps every function call, and builtins only those
+// that no function of the script can answer. code must be lowered.
+func maskUserDispatchedPHPCalls(code string) (calls, builtins string) {
+	masked, maskedUser := []byte(code), []byte(code)
 	scopes := phpNamespaceScopes(code)
 	importedAliases := importedPHPFunctionAliases(code, scopes)
 	for i := 0; i < len(code); {
@@ -2425,7 +2403,8 @@ func maskUserDispatchedPHPCalls(code string) string {
 			i = end
 			continue
 		}
-		unsafeDispatch := previous >= 0 && strings.ContainsRune("$>:", rune(code[previous]))
+		call := checks.StartsPHPFunctionCall(code, i)
+		unsafeDispatch := !call
 		qualified := previous >= 0 && code[previous] == '\\'
 		if qualified && (name == "eval" || !isExplicitGlobalPHPCall(code, i)) {
 			unsafeDispatch = true
@@ -2436,14 +2415,17 @@ func maskUserDispatchedPHPCalls(code string) string {
 				unsafeDispatch = true
 			}
 		}
-		if unsafeDispatch {
-			for j := i; j < end; j++ {
+		for j := i; j < end; j++ {
+			if !call {
 				masked[j] = ' '
+			}
+			if unsafeDispatch {
+				maskedUser[j] = ' '
 			}
 		}
 		i = end
 	}
-	return string(masked)
+	return string(masked), string(maskedUser)
 }
 
 func importedPHPFunctionAliases(code string, scopes []phpNamespaceScope) map[int]map[string]bool {
@@ -2591,18 +2573,46 @@ func isPHPSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-// confirmedPHPExecution reports request input that reaches an execution
-// primitive, and an executable packed payload.
-func confirmedPHPExecution(executable, structure string) (flow, packed bool) {
-	requestFlow := maskUserDispatchedPHPCalls(structure)
-	return looksLikePHPWebshell([]byte(requestFlow)), hasPackedLiteralPHPExecution(executable, requestFlow)
+// phpExecution is what the code of a PHP file shows without its comments and
+// strings, so neither can hide a call or fake one.
+type phpExecution struct {
+	flow   bool // request input reaches a built-in execution primitive
+	packed bool // a literal encoded payload is executed
+	// Also counts calls that a function of the script may answer.
+	suspectFlow bool
+}
+
+func (e phpExecution) confirmed() bool { return e.flow || e.packed }
+
+// judgePHPExecution takes the checks.PHPExecutableCode and
+// checks.PHPRequestFlowStructure of one source, not lowered.
+func judgePHPExecution(source, structure string) phpExecution {
+	calls, builtins := maskUserDispatchedPHPCalls(lowerPHP(checks.MaskPHPServerValues(source, structure)))
+	return phpExecution{
+		flow:        looksLikePHPWebshell([]byte(builtins)),
+		packed:      hasPackedLiteralPHPExecution(lowerPHP(source), builtins),
+		suspectFlow: looksLikePHPWebshell([]byte(calls)),
+	}
+}
+
+func judgePHPData(data []byte) phpExecution {
+	return judgePHPExecution(checks.PHPExecutableCode(string(data)), checks.PHPRequestFlowStructure(string(data)))
 }
 
 func confirmedPHPExecutionData(data []byte) bool {
-	executable := strings.ToLower(checks.PHPExecutableCode(string(data)))
-	structure := strings.ToLower(checks.PHPRequestFlowStructure(string(data)))
-	flow, packed := confirmedPHPExecution(executable, structure)
-	return flow || packed
+	return judgePHPData(data).confirmed()
+}
+
+// lowerPHP lowers ASCII letters only. strings.ToLower changes the length of
+// some text, and offsets must name the same byte in every view of a source.
+func lowerPHP(code string) string {
+	lowered := []byte(code)
+	for i, c := range lowered {
+		if c >= 'A' && c <= 'Z' {
+			lowered[i] = c + 'a' - 'A'
+		}
+	}
+	return string(lowered)
 }
 
 // checkPHPContent reads PHP content from the event fd and checks for malicious patterns.
@@ -2629,24 +2639,20 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 	}
 	complete := scanned != nil && int64(len(data)) == min(scanned.Size(), phpRealtimeHeadBytes)
 	content := strings.ToLower(string(data))
-	// Lowering can change the length of invalid UTF-8, so offsets are only
-	// comparable between these two.
 	source, sourceStructure := checks.PHPExecutableCode(string(data)), checks.PHPRequestFlowStructure(string(data))
-	executable := strings.ToLower(source)
-	confirmedFlow, confirmedPacked := confirmedPHPExecution(executable, strings.ToLower(sourceStructure))
-	confirmedExecution := confirmedFlow || confirmedPacked
+	judged := judgePHPExecution(source, sourceStructure)
 
 	// An unconfirmed heuristic only alerts, and a comment is enough to trigger
 	// one. The checks and rules after it can lead to a file response, so they
 	// still run. A confirmed finding has had its response and ends the scan.
 	suspicious := false
 
-	// The confirmed flow is read without comments, so one placed before an
+	// The judged flow is read without comments, so one placed before an
 	// argument cannot hide it.
-	if confirmedFlow || looksLikePHPWebshell(data) {
+	if judged.suspectFlow || looksLikePHPWebshell(data) {
 		message := fmt.Sprintf("Webshell pattern detected: %s", path)
 		details := "Request input reaches a dangerous PHP execution primitive"
-		if confirmedExecution {
+		if judged.confirmed() {
 			fm.sendConfirmedPHPFinding(fd, data, scanned, "webshell_content_realtime", message, details, path, procInfo)
 			return contentScanResult{matched: true}
 		}
@@ -2699,7 +2705,7 @@ github:
 	// test reads executable code only. The head starts at byte 0, where tag,
 	// string and comment boundaries are known; the tail check below stays on
 	// raw bytes because its window can open inside a string.
-	code := executable
+	code := strings.ToLower(source)
 decoder:
 	for _, line := range strings.Split(code, "\n") {
 		lineHasEval := strings.Contains(line, evalStr) || strings.Contains(line, assertStr)
@@ -2710,7 +2716,7 @@ decoder:
 			if strings.Contains(line, dec) {
 				message := fmt.Sprintf("Obfuscated PHP detected: %s", path)
 				details := fmt.Sprintf("PHP code execution with %s on same line", dec)
-				if confirmedExecution {
+				if judged.confirmed() {
 					fm.sendConfirmedPHPFinding(fd, data, scanned, "obfuscated_php_realtime", message, details, path, procInfo)
 					return contentScanResult{matched: true}
 				}

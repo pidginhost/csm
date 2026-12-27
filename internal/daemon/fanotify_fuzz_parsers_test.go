@@ -26,9 +26,9 @@ func FuzzPHPNamespaceScopes(f *testing.F) {
 			return
 		}
 		structure := strings.ToLower(checks.PHPRequestFlowStructure(source))
-		masked := maskUserDispatchedPHPCalls(structure)
-		if len(masked) != len(structure) {
-			t.Fatalf("masked length=%d, want %d", len(masked), len(structure))
+		calls, builtins := maskUserDispatchedPHPCalls(structure)
+		if len(calls) != len(structure) || len(builtins) != len(structure) {
+			t.Fatalf("masked lengths=%d and %d, want %d", len(calls), len(builtins), len(structure))
 		}
 		for _, scope := range phpNamespaceScopes(structure) {
 			if scope.id < 1 || scope.start < 0 || scope.start > scope.end || scope.end > len(structure) {

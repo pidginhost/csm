@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -56,25 +57,67 @@ func TestRealtimeShellCallToleratesSpaceAndComments(t *testing.T) {
 // A comment between the name and its argument proves the same flow, so the
 // file must reach the same automatic response.
 func TestRealtimeCommentedShellCallIsConfirmed(t *testing.T) {
-	asked := 0
-	old := inlineQuarantineConfirmedPHP
-	t.Cleanup(func() { inlineQuarantineConfirmedPHP = old })
-	inlineQuarantineConfirmedPHP = func(*config.Config, *alert.Finding, string, []byte, os.FileInfo, int) (string, bool, *alert.Finding) {
-		asked++
-		return "", false, nil
-	}
+	_, asked := countResponses(t)
 	for i, body := range []string{
 		`<?php system($_POST['c']);`,
 		`<?php system/**/($_POST['c']);`,
 		"<?php system(#x\n$_POST['c']);",
 	} {
 		realtimePHPChecks(t, body)
-		if asked != i+1 {
-			t.Fatalf("quarantine asked %d times after %q, want %d", asked, body, i+1)
+		if *asked != i+1 {
+			t.Fatalf("quarantine asked %d times after %q, want %d", *asked, body, i+1)
 		}
 	}
 	realtimePHPChecks(t, `<?php namespace a; system/**/($_POST['c']);`)
-	if asked != 3 {
+	if *asked != 3 {
 		t.Fatal("a call that may reach a namespaced function was confirmed")
+	}
+}
+
+// Harmless code must not lose its file to a comment before an argument, and a
+// server value must not cover for request input.
+func TestConfirmedFlowNeedsACallWithRequestInput(t *testing.T) {
+	_, confirmed := countResponses(t)
+	for _, tc := range []struct {
+		body string
+		want map[string]alert.Severity
+		asks int
+	}{
+		{"<?php $cmd = $_SERVER['DOCUMENT_ROOT'] . '/bin/export.sh';\nexec(\n // nightly export\n $cmd, $out);", nil, 0},
+		{"<?php exec(/* cron */ $_SERVER['DOCUMENT_ROOT'] . '/x.sh', $out);\n$q = $_POST['q'];", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 0},
+		{"<?php $sql = $_POST['q'];\nclass A { public function exec(/* string */ $sql) {} }", nil, 0},
+		{"<?php $sql = $_POST['q'];\nclass A { function &exec(/* string */ $sql) {} }", nil, 0},
+		{"<?php $q = $_POST['q'];\n$o->exec(/* sql */ $q); A::exec(/* sql */ $q); new system(/**/ $q);", nil, 0},
+		{"<?php $cmd = $_SERVER['DOCUMENT_ROOT'] . '/bin/export.sh'; exec($cmd, $out);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 0},
+		{"<?php $sql = $_POST['q'];\nclass A { public function exec($sql) {} }", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 0},
+		{"<?php $c = $_SERVER['DOCUMENT_ROOT'] . ' ' . $_POST['c'];\nsystem(/**/$c);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
+		{"<?php $c = $_SERVER['DOCUMENT_ROOT'] . \"; $_FILES[c]\";\nsystem(/**/$c);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
+		{"<?php $_SERVER['DOCUMENT_ROOT'] = $_POST['c'];\nsystem(/**/$_SERVER['DOCUMENT_ROOT']);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
+		{"<?php $function & eval/**/($_POST['c']);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
+		{"<?php $a = ['x' => eval/**/($_POST['c'])];", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
+		{"<?php $a = $b ? 1:eval/**/($_POST['c']);", map[string]alert.Severity{"webshell_content_realtime": alert.Critical}, 1},
+	} {
+		*confirmed = 0
+		if got := realtimePHPChecks(t, tc.body); !maps.Equal(got, tc.want) || *confirmed != tc.asks {
+			t.Errorf("%q: findings %v, want %v; quarantine asked %d times, want %d", tc.body, got, tc.want, *confirmed, tc.asks)
+		}
+	}
+}
+
+// A call that a namespaced function may answer only alerts, with or without a
+// comment in it.
+func TestRealtimeCommentedCallInNamespaceAlerts(t *testing.T) {
+	_, confirmed := countResponses(t)
+	for _, body := range []string{
+		"<?php namespace a;\n$c = $_POST['c'];\nsystem/**/($c);",
+		"<?php namespace a; assert/**/($_POST['c']);",
+		"<?php use function b\\system;\n$c = $_POST['c'];\nsystem/**/($c);",
+	} {
+		if realtimePHPChecks(t, body)["webshell_content_realtime"] != alert.Critical {
+			t.Errorf("no Critical finding for %q", body)
+		}
+	}
+	if *confirmed != 0 {
+		t.Errorf("quarantine asked %d times", *confirmed)
 	}
 }
