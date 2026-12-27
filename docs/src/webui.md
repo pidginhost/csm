@@ -106,7 +106,8 @@ A save edits only the values you changed in `csm.yaml`:
 - Comments beside a changed value stay. In a list, comments on the entries you keep stay, and comments on removed entries go.
 - When the configuration changed since the page loaded, the save is refused and your edits stay in the form, on top of the current values. Check them and save again.
 - When files in `conf.d` changed since the configuration was signed, saves are refused until you review the files and run `csm rehash`.
-- When the file is written in a way CSM cannot edit without touching other settings, the save fails and the file stays as it was.
+- Wait for a save or tentative apply to finish before switching sections.
+- CSM refuses an edit that could change other settings or lose comments. This includes editing a value in a mapping shared through a YAML alias.
 
 ## Findings and History
 

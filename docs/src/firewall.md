@@ -339,7 +339,9 @@ An operator block carries the lifetime the operator chose. The block list identi
 
 The Web UI 24 hour action refuses to shorten a permanent or longer block. Unblock explicitly before changing its lifetime.
 
-Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action.
+Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action. Undo skips an address if newer threat evidence has replaced the record it would change. If the evidence changes while the firewall applies the undo, CSM reports the partial change and keeps the new evidence.
+
+A bulk whitelist skips an address if its firewall block, allow rules or threat evidence have changed during the operation. If the firewall refuses the allow rule, CSM keeps the threat evidence and tries to put back the previous block. If the whitelist succeeds but clearing subnet history fails, the page shows a warning and still offers Undo.
 
 Undo of a bulk whitelist removes only the allow rule that whitelist added. It restores the address's earlier block and an earlier whitelist entry with its end, and leaves other allow rules in place. It skips an address that was blocked since, or whose allow rules or whitelist entry changed since, and names it in the warning.
 

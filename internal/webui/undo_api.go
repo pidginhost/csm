@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -45,6 +46,9 @@ type undoPayloadIPs struct {
 	// RestoreThreats carries the threat-DB rows a bulk action removed so the
 	// matching undo can put them back exactly.
 	RestoreThreats []undoThreatRow `json:"restore_threats,omitempty"`
+	// ExpectedThreats records the generation of each row left by a block.
+	// An unblock or whitelist expects the removed row to remain absent.
+	ExpectedThreats map[string]time.Time `json:"expected_threats,omitempty"`
 	// RestoreAllows and RestoreWhitelist carry the whitelist allow rule and the
 	// whitelist entry an address already had before a bulk whitelist. A zero
 	// time is a permanent entry.
@@ -382,10 +386,47 @@ func (s *Server) runUndoEntry(entry store.UndoEntry) (undoRunResponse, error) {
 		return undoRunResponse{}, fmt.Errorf("unknown inverse action %q", entry.Inverse)
 	}
 	if resp.Count == 0 && len(warnings) > 0 {
-		return undoRunResponse{}, fmt.Errorf("nothing was undone: %s", strings.Join(warnings, "; "))
+		return undoRunResponse{}, fmt.Errorf("no undo completed: %s", strings.Join(warnings, "; "))
 	}
 	resp.Warnings = append(resp.Warnings, warnings...)
 	return resp, nil
+}
+
+// A later write invalidates pending undos, but cannot retire an entry
+// already consumed by a request or one still being assembled.
+func checkThreat(ip string, versions map[string]time.Time) error {
+	db := store.Global()
+	if db == nil {
+		return nil
+	}
+	row, found, err := db.ReadPermanentBlock(ip)
+	if err != nil {
+		return fmt.Errorf("read threat evidence: %w", err)
+	}
+	stamp, expected := versions[ip]
+	live := found && !row.Expired(time.Now())
+	if live != expected || live && !row.BlockedAt.Equal(stamp) {
+		return errors.New("threat evidence changed since the action")
+	}
+	return nil
+}
+
+// A daemon write can finish while the firewall is applying the inverse.
+// Check on both sides so it cannot be overwritten by the evidence restore.
+func (p undoPayloadIPs) undoFirewall(ip string, touchesEvidence bool, apply func() error) error {
+	if !p.BlockSnapshot || !touchesEvidence {
+		return apply()
+	}
+	if err := checkThreat(ip, p.ExpectedThreats); err != nil {
+		return err
+	}
+	if err := apply(); err != nil {
+		return err
+	}
+	if err := checkThreat(ip, p.ExpectedThreats); err != nil {
+		return fmt.Errorf("firewall changed but threat records left alone: %w", err)
+	}
+	return nil
 }
 
 // captureUndoThreatRow snapshots the live threat row for ip. With
@@ -518,8 +559,11 @@ func (s *Server) undoBulkWhitelist(payload undoPayloadIPs) (count int, warnings 
 		}
 		// Leaving the rule the whitelist added would let a mis-whitelisted
 		// attacker bypass every future block.
-		if err := s.restoreWhitelistAllow(ip, payload, priorAllow); err != nil {
-			warnings = append(warnings, ip+": firewall allow rule not put back: "+err.Error())
+		err := payload.undoFirewall(ip, true, func() error {
+			return s.restoreWhitelistAllow(ip, payload, priorAllow)
+		})
+		if err != nil {
+			warnings = append(warnings, ip+": "+err.Error())
 			continue
 		}
 		if tdb := checks.GetThreatDB(); tdb != nil {

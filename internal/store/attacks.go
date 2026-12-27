@@ -135,31 +135,53 @@ func (db *DB) RecordAttackEvents(events []AttackEvent, counter int) ([]error, er
 		if count <= maxAttackEvents {
 			return nil
 		}
-		c := primary.Cursor()
-		k, v := c.First()
-		for excess := count - maxAttackEvents; k != nil && excess > 0; excess-- {
-			if err := deleteAttackEvent(c, secondary, k, v); err != nil {
-				return err
-			}
-			// Re-seek after delete (bbolt cursor behavior).
-			k, v = c.First()
+		_, err := pruneAttackEvents(primary, secondary, func(_ []byte, deleted int) bool {
+			return deleted < count-maxAttackEvents
+		})
+		if err != nil {
+			return err
 		}
 		return setCounter(tx, "attacks:events:count", maxAttackEvents)
 	})
 	return refused, err
 }
 
-// deleteAttackEvent removes the event under the cursor and its index entry.
-// A damaged row names no address, so only the row goes: readers skip an index
-// entry without one, and an error would keep the row and block the caller.
-func deleteAttackEvent(c *bolt.Cursor, secondary *bolt.Bucket, k, v []byte) error {
-	var ev AttackEvent
-	if json.Unmarshal(v, &ev) == nil {
-		if err := secondary.Delete([]byte(ev.IP + "/" + string(k))); err != nil {
-			return err
+// pruneAttackEvents deletes the oldest rows and both forms of index entry.
+// A damaged primary has no reliable IP. Match those keys in one index walk
+// or an older index carrying its own copy can still return a deleted event.
+func pruneAttackEvents(primary, secondary *bolt.Bucket, remove func([]byte, int) bool) (int, error) {
+	var deleted int
+	damaged := make(map[string]bool)
+	c := primary.Cursor()
+	for k, v := c.First(); k != nil && remove(k, deleted); k, v = c.First() {
+		if secondary != nil {
+			var ev AttackEvent
+			if json.Unmarshal(v, &ev) != nil || ev.IP == "" {
+				damaged[string(k)] = true
+			} else if err := secondary.Delete([]byte(ev.IP + "/" + string(k))); err != nil {
+				return 0, err
+			}
+		}
+		if err := c.Delete(); err != nil {
+			return 0, err
+		}
+		deleted++
+	}
+	if len(damaged) > 0 {
+		var stale [][]byte
+		index := secondary.Cursor()
+		for k, _ := index.First(); k != nil; k, _ = index.Next() {
+			if i := bytes.LastIndexByte(k, '/'); i >= 0 && damaged[string(k[i+1:])] {
+				stale = append(stale, bytes.Clone(k))
+			}
+		}
+		for _, k := range stale {
+			if err := secondary.Delete(k); err != nil {
+				return 0, err
+			}
 		}
 	}
-	return c.Delete()
+	return deleted, nil
 }
 
 // QueryAttackEvents returns up to limit attack events for the given IP,

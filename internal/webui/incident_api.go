@@ -68,7 +68,7 @@ func (s *Server) apiIncident(w http.ResponseWriter, r *http.Request) {
 	matchesHistoryQuery := func(f alert.Finding) bool {
 		var matched bool
 		if alert.IsModSecLogFinding(f.Check) {
-			matched = (account != "" && f.TenantID == account) || (ip != "" && extractModSecIP(f) == ip)
+			matched = (account != "" && f.TenantID == account) || (ip != "" && query.sameIP(extractModSecIP(f)))
 		} else {
 			matched = query.matches(f)
 		}
@@ -126,7 +126,7 @@ func (s *Server) apiIncident(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				match := false
-				if ip != "" && ev.RemoteIP == ip {
+				if ip != "" && query.sameIP(ev.RemoteIP) {
 					match = true
 				}
 				if !match && incMatches {
@@ -227,6 +227,7 @@ func newTimelineQuery(ip, account string, roots []string) timelineQuery {
 	q := timelineQuery{ip: ip, account: account}
 	if addr, err := netip.ParseAddr(ip); err == nil {
 		q.addr = addr.Unmap()
+		q.ip = q.addr.String()
 	}
 	if validateAccountName(account) == nil {
 		for _, prefix := range accountPathPrefixes(roots, account) {
@@ -244,23 +245,45 @@ func (q timelineQuery) matchesIP(f alert.Finding) bool {
 	if q.ip == "" {
 		return false
 	}
-	return f.SourceIP == q.ip || q.textNamesIP(f.Message) || q.textNamesIP(f.Details)
+	return q.sameIP(f.SourceIP) || q.textNamesIP(f.Message) || q.textNamesIP(f.Details)
+}
+
+func (q timelineQuery) sameIP(ip string) bool {
+	if ip == "" {
+		return false
+	}
+	if ip == q.ip {
+		return true
+	}
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && addr.Unmap() == q.addr
 }
 
 func (q timelineQuery) textNamesIP(text string) bool {
-	if !strings.Contains(text, q.ip) {
-		return false
-	}
 	if !q.addr.IsValid() {
 		return containsWholeName(text, q.ip)
 	}
-	for _, token := range strings.FieldsFunc(text, func(r rune) bool {
+	if !strings.Contains(text, ":") && (!q.addr.Is4() || !strings.Contains(text, q.ip)) {
+		return false
+	}
+	// IPv6 spelling varies. Scan one token at a time so long log messages
+	// do not need a second copy of the word list.
+	for token := range strings.FieldsFuncSeq(text, func(r rune) bool {
 		return r != '.' && r != ':' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
-		trimmed := strings.TrimRight(token, ".:")
+		token = strings.TrimSuffix(token, ".")
+		if token == q.ip {
+			return true
+		}
+		if !strings.Contains(token, ":") || !strings.Contains(token, ".") && strings.Count(token, ":") < 2 {
+			continue
+		}
+		if !strings.HasSuffix(token, "::") {
+			token = strings.TrimSuffix(token, ":")
+		}
 		// A label can be glued to the address, as in "source:192.0.2.1".
-		_, labeled, _ := strings.Cut(trimmed, ":")
-		for _, candidate := range []string{token, trimmed, labeled} {
+		_, labeled, _ := strings.Cut(token, ":")
+		for _, candidate := range []string{token, labeled} {
 			addr, err := netip.ParseAddr(candidate)
 			if err != nil {
 				var withPort netip.AddrPort
@@ -305,6 +328,7 @@ func (q timelineQuery) matchesAccount(f alert.Finding) bool {
 // '_' or '-' extends it, and where it is not the start of a mailbox or host
 // name.
 func containsWholeName(text, name string) bool {
+	domain := strings.Contains(name, ".") && !strings.Contains(name, "@")
 	for start := 0; ; {
 		i := strings.Index(text[start:], name)
 		if i < 0 {
@@ -312,8 +336,10 @@ func containsWholeName(text, name string) bool {
 		}
 		i += start
 		rest := text[i+len(name):]
-		extended := i > 0 && isNameByte(text[i-1]) && isNameByte(name[0]) ||
-			rest != "" && (isNameByte(rest[0]) || rest[0] == '@') ||
+		// A domain can follow @ in a mailbox. A bare account name cannot.
+		extended := i > 0 && isNameByte(name[0]) && (isNameByte(text[i-1]) ||
+			text[i-1] == '.' || text[i-1] == '+' || text[i-1] == '@' && !domain) ||
+			rest != "" && (isNameByte(rest[0]) || rest[0] == '@' || rest[0] == '+') ||
 			len(rest) > 1 && rest[0] == '.' && isNameByte(rest[1])
 		if !extended {
 			return true

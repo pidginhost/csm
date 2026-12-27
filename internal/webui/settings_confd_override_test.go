@@ -59,3 +59,18 @@ func TestSettingsPOSTNamesValuesADropInOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestDropInWarningsNameEachExtraListValueOnce(t *testing.T) {
+	var main, merged config.Config
+	main.Reputation.Whitelist = []string{"192.0.2.1"}
+	merged.Reputation.Whitelist = []string{"192.0.2.1", "192.0.2.2", "192.0.2.2", "192.0.2.3"}
+	section := SettingsSection{YAMLPath: "reputation", Fields: []SettingsField{{YAMLPath: "whitelist", Type: "[]string"}}}
+	warnings, err := dropInWarnings(section, &main, &merged, map[string]json.RawMessage{"whitelist": nil})
+	if err != nil || len(warnings) != 1 {
+		t.Fatalf("warnings: %v, %v", warnings, err)
+	}
+	msg := warnings[0].Message
+	if strings.Contains(msg, "192.0.2.1") || strings.Count(msg, "192.0.2.2") != 1 || strings.Count(msg, "192.0.2.3") != 1 {
+		t.Errorf("want only distinct added entries: %q", msg)
+	}
+}

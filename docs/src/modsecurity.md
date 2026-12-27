@@ -317,6 +317,8 @@ The page counts hits immediately. CSM saves them every 30 seconds, when 1,000 di
 
 Escalation exclusions are listed and edited here even when rule management (`modsec.rules_file`, `modsec.overrides_file`, `modsec.reload_command`) is not configured, since the daemon applies them either way.
 
+To apply individual changes, send `disable` or `enable` or both as arrays of rule IDs. To replace the full list of disabled visible rules, send only `disabled`. An empty `disabled` array enables all visible rules. CSM rejects a request without either form.
+
 ## API Endpoints
 
 ```

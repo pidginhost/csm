@@ -413,3 +413,31 @@ test('a tentative apply refused as stale keeps the edits', async () => {
     assert.equal(page.document.getElementById('f_firewall_enabled').checked, true);
     assert.ok(page.toasts.some(t => /edits are kept/i.test(t[0])), JSON.stringify(page.toasts));
 });
+
+for (const [section, other, button] of [
+    ['alerts', 'firewall', 'settings-save'],
+    ['firewall', 'alerts', 'settings-tentative-apply']
+]) {
+    test(button + ' keeps the section until the request finishes', async () => {
+        const page = await settingsPage(section);
+        toggle(page, 'f_' + section + '_enabled');
+        page.document.getElementById(button).click();
+        await settle();
+        const link = page.document.querySelector('[data-section="' + other + '"]');
+        link.click();
+        await settle();
+        assert.equal(page.pending('/api/v1/settings/' + other).length, 0);
+        if (section === 'firewall') {
+            page.respond('/api/v1/status', 200, { started_at_token: 'old' });
+            await settle();
+        }
+        page.respond('/api/v1/settings/' + section, 412, {});
+        await settle();
+        page.respond('/api/v1/settings/' + section, 200, section === 'firewall' ? FIREWALL : ALERTS);
+        await settle();
+        assert.equal(page.document.getElementById('f_' + section + '_enabled').checked, true);
+        link.click();
+        await settle();
+        assert.equal(page.pending('/api/v1/settings/' + other).length, 1);
+    });
+}

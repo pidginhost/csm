@@ -49,7 +49,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
 - Saving one setting in the Web UI no longer turns off dry run, signed callback replies, the YARA sandbox or vulnerability data when csm.yaml leaves them out.
 - A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
-- Undoing a bulk whitelist no longer lifts a newer block or brings back an allow rule that was removed since; it names each address it skipped.
+- Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 
 ### Changed
@@ -202,7 +202,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Saving verified bots in the Web UI no longer drops crawlers defined in drop-in files until the next restart.
 - A slow or hung cPanel command no longer blocks other Web UI block, unblock, whitelist and undo actions.
 - The Web UI can now unblock, unban or remove private addresses that the firewall lists as blocked or allowed.
-- The incident timeline search no longer lists events of other addresses or accounts whose name starts the same way.
+- Incident searches match equivalent IP addresses and no longer confuse accounts, mailboxes or domains with similar names.
 - With verified crawlers enabled, a slow DNS resolver no longer delays or fails requests from visitors who have no challenge pending.
 - CSM now retries and reports when it cannot give the web server its challenge list, so visitors are no longer silently left unchallenged.
 - When Nginx cannot reload the challenge list, CSM now retries until it can, and `csm doctor` reports the failure.
@@ -211,14 +211,16 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Restore, compaction and daemon starts that happen at the same moment can no longer change the state database together.
 - CSM's own MySQL checks keep working after the MySQL root password changes, without a daemon restart.
 - A shared threat-intel server now gets one lookup per address within the cache time, and CSM pauses lookups while that server is failing.
-- A damaged entry in the attack history no longer stops CSM from saving new attack events.
+- Damaged attack records no longer prevent new events from being saved or leave old events visible after cleanup.
 - One damaged sending history no longer stops CSM from removing expired sending history and mailbox evidence for all other mailboxes.
 - CSM saves large bursts of attack events in groups, so a flood no longer slows the state database or delays a restart.
 - A mail attachment scan timeout of zero or less no longer turns scanning off. CSM uses 30 seconds instead and warns about the setting.
 - GeoIP credentials can now be saved in Settings before the databases exist. The save warns about missing databases instead of refusing.
 - Settings pages can now save values whose section is missing from the config file, such as GeoIP, Cloudflare or central reputation.
 - `csm rehash`, reloads and Settings saves now work on a config file that has no integrity section.
-- Saving a setting no longer removes the comment beside it, or the comments on list entries you keep.
+- Saving a setting keeps comments beside the value and on list entries you keep.
+- Settings refuses an edit that would also change another setting.
+- Settings waits for a save to finish before switching sections.
 - Settings can now clear a list written without indentation and edit a list that spans several lines.
 - GeoIP updates now download a database again when its file is missing or damaged, instead of reporting it up to date.
 - Address lookups, login alerts and trusted countries now use paid GeoIP databases, and databases CSM cannot read are no longer offered.
@@ -249,8 +251,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - When CSM cannot read a WordPress option it was going to clean, it now reports that a malicious script may still be in it.
 - When CSM cannot remove a malicious script from a WordPress option, it now reports that and gives the reason.
 - Undoing a bulk whitelist now restores earlier firewall blocks and keeps older allow rules and whitelist entries.
+- A bulk whitelist still offers Undo when subnet history cannot be cleared.
 - Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
-- Applying ModSecurity rule changes no longer turns other rules on or off that were changed from another page or by another admin.
+- Applying ModSecurity changes keeps other administrators' changes and rejects empty requests.
 - The Settings page now refuses numbers outside a field's limits and names the field. Clearing a field that has a default no longer fails.
 - Settings now warns when a drop-in file keeps a saved change from taking effect, instead of reporting it as applied.
 - The Rules page and the state export now report suppression rules that cannot be read, instead of showing none.

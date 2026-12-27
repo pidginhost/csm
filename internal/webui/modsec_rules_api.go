@@ -173,17 +173,6 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Serialize apply operations - the write+reload+rollback sequence
-	// must not interleave with concurrent applies.
-	s.modSecApplyMu.Lock()
-	defer s.modSecApplyMu.Unlock()
-
-	paths, installed := s.modSecPaths()
-	if paths.Rules == "" || paths.Overrides == "" || paths.Reload == "" {
-		writeJSONError(w, "ModSecurity not configured", http.StatusBadRequest)
-		return
-	}
-
 	// Disabled is the whole list. Disable and Enable change only the named
 	// rules, so a rule switched elsewhere in the meantime keeps its state.
 	var req struct {
@@ -196,8 +185,17 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partial := req.Disable != nil || req.Enable != nil
-	if partial && req.Disabled != nil {
+	if partial == (req.Disabled != nil) {
 		writeJSONError(w, "Send either disabled, or disable and enable", http.StatusBadRequest)
+		return
+	}
+
+	// Serialize the write, reload and rollback only after the body arrives.
+	s.modSecApplyMu.Lock()
+	defer s.modSecApplyMu.Unlock()
+	paths, installed := s.modSecPaths()
+	if paths.Rules == "" || paths.Overrides == "" || paths.Reload == "" {
+		writeJSONError(w, "ModSecurity not configured", http.StatusBadRequest)
 		return
 	}
 
