@@ -201,7 +201,7 @@ The analyzer recognises `document`, `window`, `fetch`, `FormData`, `encodeURICom
 
 A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. `window.name` and the global variable `name` count as the same value. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict. It follows a thrown value into the matching `catch`, also out of a called function or through a rejected promise. A value that a `try` block reads and then overwrites still reaches the `catch` and `finally` blocks, because an exception can come in between.
 
-Code after a call to an `async` function sees what that function wrote before its first `await`.
+Code after a call to an `async` function sees what that function wrote before its first `await`. What the function returns or throws later, and what a `then`, `catch` or `finally` callback hands on, is followed to the code that receives it.
 
 It runs inside the scheduled deep scan, on the same file snapshots as the YARA pass. It is independent of the YARA backend and has its own rolling cursor.
 

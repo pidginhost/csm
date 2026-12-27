@@ -21,6 +21,14 @@ func (a *analysis) newPromise(st *state, node js.INode, v, rejected value) value
 	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
 }
 
+// promiseOf returns the promise, made by node, of a function that ends like this.
+func (a *analysis) promiseOf(node js.INode, end flowExit) value {
+	if end.kind == js.ThrowToken {
+		return a.newPromise(end.state, node, value{}, end.result)
+	}
+	return a.newPromise(end.state, node, end.result, value{})
+}
+
 // settle returns what await makes of v: the value of a promise, also when that
 // is a promise again, or v itself.
 func (a *analysis) settle(st *state, v value) value {
@@ -98,10 +106,14 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 		return value{}, false
 	}
 	settled, rejected := a.settle(st, c.recv), a.rejection(st, c.recv)
-	var out value
-	followed := false
-	var failed value
 	left := rejected
+	// Each function goes on in a state of its own, with the objects it makes.
+	later, promise := a.deadState(), value{}
+	add := func(st *state, next value) {
+		if st.continues && storable(next) {
+			later, promise = mergeResults(later, promise, st, next)
+		}
+	}
 	for i := range args[:min(2, len(args))] {
 		if args[i].host&hostTimer != 0 && (a.holdsCode(settled, st) || a.holdsCode(rejected, st)) {
 			a.ranUnreadable = true
@@ -120,14 +132,25 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 			given, left = []value{rejected}, value{}
 		}
 		literal := c.via == "" && functionLiteral(c.call.Args.List[i].Value) != nil
-		ret, thrown := a.callLater(c.call, args[i].fns, given, literal, st)
-		out, followed = mergePresentValue(out, followed, ret), true
-		failed = mergeValue(failed, thrown)
+		for _, end := range a.callLater(c.call, args[i].fns, given, literal, st) {
+			if c.prop != "finally" || end.kind == js.ThrowToken {
+				add(end.state, a.promiseOf(c.call, end))
+				continue
+			}
+			// The promise passes on, unless the function returns a rejected one.
+			failed := mergeValue(a.rejection(end.state, end.result), end.state.adopt(st, left))
+			add(end.state, a.newPromise(end.state, c.call, end.state.adopt(st, settled), failed))
+		}
 	}
-	if !followed || c.prop != "then" {
-		out = mergeValue(out, settled)
+	if len(argValue(args, 0).fns) != 0 && c.prop != "catch" {
+		settled = value{}
+		if c.prop == "finally" {
+			left = value{}
+		}
 	}
-	return a.newPromise(st, c.call, out, mergeValue(left, failed)), true
+	passed := st.clone()
+	add(passed, a.newPromise(passed, c.call, settled, left))
+	return st.adopt(later, promise), true
 }
 
 // runExecutor runs the function given to new Promise, which gets the functions

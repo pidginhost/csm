@@ -98,11 +98,9 @@ type analysis struct {
 	// risks counts the operations that may have thrown, written holds the count
 	// at the last write to a place, and handling the count when the innermost
 	// catch or finally block began.
-	risks    int
-	written  map[place]int
-	handling int
-	// rejected collects what async functions throw, for the promise they return.
-	rejected    value
+	risks       int
+	written     map[place]int
+	handling    int
 	lateSources map[js.INode]int
 	// eventVar is the global variable event, set only while a key is handled.
 	eventVar *js.Var

@@ -30,6 +30,8 @@ func (a *analysis) installLiteral(st *state, site int, inLoop bool, fresh *objec
 			fresh = mergeObject(old, fresh, st.vars, st.work)
 		}
 	}
+	st.vars.births++
+	fresh.born = st.vars.births
 	st.installObject(id, fresh)
 	a.fact()
 	return value{allocs: st.vars.intern(allocSet{id: true}), allocOnly: true}
@@ -54,8 +56,8 @@ func (s *state) promoteCurrent(site int) {
 	s.dropObject(from)
 	rewriteAlloc(s, from, to)
 	key := heapKey(from)
-	n, _ := s.promoted.get(key)
-	s.promoted = s.promoted.set(key, n+1)
+	older, _ := s.promoted.get(key)
+	s.promoted = s.promoted.set(key, &instances{born: cur.born, count: older.len() + 1, older: older})
 }
 
 func rewriteAlloc(st *state, from, to allocID) {

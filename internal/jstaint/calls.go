@@ -116,8 +116,7 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 		}
 		return value{}
 	}
-	inv := &invocation{this: c.recv, hasThis: c.method || c.via != "", args: args, literal: functionLiteral(c.expr) != nil, site: c.call}
-	a.rejected = value{}
+	inv := &invocation{this: c.recv, hasThis: c.method || c.via != "", args: args, literal: functionLiteral(c.expr) != nil, site: c.call, promise: true}
 	if c.fn.known.byKey {
 		// Which key it was tells only which function runs.
 		a.byKey++
@@ -128,14 +127,6 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 		a.byKey--
 	}
 	if called {
-		isAsync := func(fn *funcInfo) bool { return fn.async }
-		if slices.ContainsFunc(c.fn.fns, isAsync) {
-			promise := a.newPromise(st, c.call, ret, a.rejected)
-			if slices.ContainsFunc(c.fn.fns, func(fn *funcInfo) bool { return !fn.async }) {
-				promise = mergeValue(promise, ret)
-			}
-			return promise
-		}
 		return ret
 	}
 	if len(c.fn.fns) == 0 {
@@ -290,20 +281,24 @@ func (a *analysis) rememberThis(fns funcSet, this value, st *state) {
 }
 
 // callLater runs functions that are called with these arguments at some later
-// time, so the code after the call does not see their effects. It returns what
-// they return and what they throw.
-func (a *analysis) callLater(site js.INode, fns funcSet, args []value, literal bool, st *state) (ret, thrown value) {
+// time, so the code after the call does not see their effects. It returns how
+// they end.
+func (a *analysis) callLater(site js.INode, fns funcSet, args []value, literal bool, st *state) []flowExit {
 	branch := st.clone()
+	var ret value
 	thrown, broken := a.contain(func() {
-		ret, _ = a.callFuncs(fns, &invocation{args: args, literal: literal, site: site}, branch)
+		ret, _ = a.callFuncs(fns, &invocation{args: args, literal: literal, site: site, promise: true}, branch)
 	})
+	ends := []flowExit{{state: branch, result: ret}}
+	if broken != nil {
+		ends = append(ends, flowExit{state: broken, kind: js.ThrowToken, result: thrown})
+	}
 	if a.suspensions != nil {
-		a.suspensions = append(a.suspensions, branch)
-		if broken != nil {
-			a.suspensions = append(a.suspensions, broken)
+		for _, end := range ends {
+			a.suspensions = append(a.suspensions, end.state)
 		}
 	}
-	return ret, thrown
+	return ends
 }
 
 // registerCallbacks makes the functions passed to a call that is not followed
@@ -505,6 +500,9 @@ type invocation struct {
 	literal bool
 	// site is the expression that makes the call.
 	site js.INode
+	// promise is set when an async function returns its promise, and not what that
+	// settles to.
+	promise bool
 }
 
 // callStep is one call edge.
@@ -690,7 +688,7 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 	a.stopAtAwait = false
 	// The exceptions of an async function go to its promise.
 	handled := len(a.broken) != 0 && !fn.async
-	previousBroken, previousRejected := a.broken, a.rejected
+	previousBroken := a.broken
 	if fn.async {
 		a.broken = []*state{nil}
 	} else if handled {
@@ -709,10 +707,8 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 	}
 	var thrown value
 	var thrownSt *state
-	if handled || fn.async {
-		thrown, thrownSt = a.thrownFrom(exits)
-	}
 	if handled {
+		thrown, thrownSt = a.thrownFrom(exits)
 		// The statement that handles the exception goes on from there, and not
 		// the code after the call.
 		exits = slices.DeleteFunc(exits, func(exit flowExit) bool { return exit.kind == js.ThrowToken })
@@ -729,8 +725,15 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 		if !a.alive() {
 			break
 		}
-		result := exit.result
-		if exit.kind == js.ThrowToken {
+		result, returns := exit.result, exit.kind != js.ThrowToken
+		if fn.async && inv.promise {
+			if !inv.literal {
+				exit.result.scheme, exit.result.known = schemeState{}, nameState{}
+			}
+			result = a.promiseOf(inv.site, exit)
+			returns = returns || storable(result)
+		}
+		if !returns {
 			result = ret.neutral()
 		} else if !haveRet {
 			ret, haveRet = result.neutral(), true
@@ -742,17 +745,16 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 		// can run later. A second pass stops each path at its first await and keeps
 		// no-await alternatives, which is the state visible when the promise returns.
 		a.suspensions = append(a.suspensions, effects)
+		finished := effects
 		effects = a.analyzeAsyncPrefix(fn, inv, caller)
+		ret = effects.adopt(finished, ret)
 	}
 	a.broken = previousBroken
 	a.inProgress[fn] = false
 	if !inv.literal {
 		a.nesting--
 	}
-	a.rejected = previousRejected
-	if fn.async {
-		a.rejected = mergeValue(a.rejected, thrown)
-	} else if handled && thrownSt != nil {
+	if thrownSt != nil {
 		a.removeFunctionLocals(fn, thrownSt)
 		a.mayThrow(thrownSt, thrown)
 	}

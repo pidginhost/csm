@@ -89,6 +89,8 @@ type object struct {
 	// all caches the union of the properties, which reads with an unknown key
 	// need. Every write keeps it right or clears it.
 	all *value
+	// born tells the instances of a site apart. objectEqual ignores it.
+	born int
 	// owner is the writer token of the single state allowed to mutate this
 	// object in place. Zero means frozen: every state must copy before writing.
 	// clone() leaves it zero; installers set it. It is bookkeeping, not
@@ -123,6 +125,7 @@ func (o *object) clone() *object {
 		wsClosed:    o.wsClosed,
 		wildPending: o.wildPending,
 		all:         o.all,
+		born:        o.born,
 	}
 	if len(o.fields) != 0 {
 		n.fields = make(map[string]value, len(o.fields))
@@ -161,9 +164,9 @@ type state struct {
 	// so promotion need not search the whole heap. A listed holder may have lost
 	// its reference since. The first slots are not listed, see searchedSlots.
 	holders pmap[holderSet]
-	// promoted counts by site how often its current instance became an older one.
-	// See alignInstances.
-	promoted pmap[int]
+	// promoted lists by site the current instances that became older ones. See
+	// alignInstances.
+	promoted pmap[*instances]
 	// mut is this state's writer token. An object is mutable in place only
 	// when o.owner == s.mut. Cloning and merging hand the heap to a second
 	// state, so every side takes a fresh token and thereby abandons in-place
@@ -184,6 +187,8 @@ type varNumbers struct {
 	reads  map[entryKey]struct{}
 	unions map[[2]unsafe.Pointer]allocUnion
 	sets   map[uint64][]allocSet
+	// births counts the objects made.
+	births int
 	// slots are the variables for held values, of which holding are in use.
 	// heldSites counts by allocation site the references that they hold.
 	slots     []uint32
@@ -559,6 +564,7 @@ func mergeObject(a, b *object, vars *varNumbers, work *int) *object {
 		wsMaybeOpen: a.wsMaybeOpen || b.wsMaybeOpen,
 		wsClosed:    a.wsClosed && b.wsClosed,
 		wildPending: a.wildPending || b.wildPending,
+		born:        a.born,
 	}
 	if a.elemMay {
 		n.elem = a.elem
@@ -623,28 +629,57 @@ func mergeXHRScheme(a, b *object) schemeState {
 	}
 }
 
-// alignInstances makes the current instance of every site the same one in both
-// states. A path on which a site ran again calls the instance from before an older
-// one, so the other path has to call it that too. Otherwise the two would become
-// one object.
-func alignInstances(a, b *state) {
-	var older [2][]int
-	behind := func(side int) func(uint32, int) (int, bool) {
-		return func(key uint32, n int) (int, bool) {
-			older[side] = append(older[side], heapID(key).site)
-			return n, true
-		}
+// instances lists the earlier current instances of a site, the last one first.
+type instances struct {
+	born, count int
+	older       *instances
+}
+
+func (x *instances) len() int {
+	if x == nil {
+		return 0
 	}
-	counts := pmerge[int]{work: a.work, onlyA: behind(1), onlyB: behind(0), both: func(key uint32, x, y int) (int, bool) {
-		if x < y {
-			return behind(0)(key, y)
-		} else if y < x {
-			return behind(1)(key, x)
+	return x.count
+}
+
+// alignInstances gives an object that both states know the same name in both. A
+// path on which a site ran again calls the instance from before an older one, so
+// the other path has to call it that too. Otherwise it would become one object
+// with the new one. An instance that only one path made stays the current one.
+// When b is what a becomes later, both have every instance, and the analysis may
+// have made it twice.
+func alignInstances(a, b *state, later bool) {
+	states := [2]*state{a, b}
+	var older [2][]int
+	// more is the longer list of a site, and count what the state of side has.
+	behind := func(side int, key uint32, more *instances, count int) (*instances, bool) {
+		if cur := states[side].object(heapID(key)); cur != nil {
+			*a.work += more.count - count
+			next := more
+			for next.count > count+1 {
+				next = next.older
+			}
+			if later || next.born == cur.born {
+				older[side] = append(older[side], heapID(key).site)
+			}
 		}
-		return x, true
-	}}
-	promoted := counts.merge(a.promoted, b.promoted)
-	for side, s := range []*state{a, b} {
+		return more, true
+	}
+	lists := pmerge[*instances]{
+		work:  a.work,
+		onlyA: func(key uint32, x *instances) (*instances, bool) { return behind(1, key, x, 0) },
+		onlyB: func(key uint32, y *instances) (*instances, bool) { return behind(0, key, y, 0) },
+		both: func(key uint32, x, y *instances) (*instances, bool) {
+			if x.count < y.count {
+				return behind(0, key, y, x.count)
+			} else if y.count < x.count {
+				return behind(1, key, x, y.count)
+			}
+			return x, true
+		},
+	}
+	promoted := lists.merge(a.promoted, b.promoted)
+	for side, s := range states {
 		for _, site := range older[side] {
 			s.promoteCurrent(site)
 		}
@@ -658,10 +693,35 @@ func mergeResults(a *state, av value, b *state, bv value) (*state, value) {
 	if a.promoted != b.promoted && a.continues && b.continues && len(av.allocs)+len(bv.allocs) != 0 {
 		a, b = a.clone(), b.clone()
 		ah, bh := a.hold(av), b.hold(bv)
-		alignInstances(a, b)
+		alignInstances(a, b, false)
 		bv, av = b.release(bh), a.release(ah)
 	}
 	return mergeState(a, b), mergeValue(av, bv)
+}
+
+// adopt adds the objects that v refers to in src, a later state, and returns v
+// as s calls it.
+func (s *state) adopt(src *state, v value) value {
+	if len(v.allocs) == 0 {
+		return v
+	}
+	if s.promoted != src.promoted {
+		src = src.clone()
+		h := src.hold(v)
+		alignInstances(s, src, true)
+		v = src.release(h)
+	}
+	for _, id := range reachableAllocs(src, []value{v}, pmap[*object]{}) {
+		o, known := src.object(id), s.object(id)
+		switch {
+		case o == nil || o == known:
+		case known == nil:
+			s.shareObject(id, o)
+		default:
+			s.installObject(id, mergeObject(known, o, s.vars, s.work))
+		}
+	}
+	return v
 }
 
 // neutral returns a value that changes nothing when it is merged with v.
@@ -678,7 +738,7 @@ func mergeState(a, b *state) *state {
 	}
 	if a.promoted != b.promoted {
 		a, b = a.clone(), b.clone()
-		alignInstances(a, b)
+		alignInstances(a, b, false)
 	}
 	// The result shares the objects of both sides, so neither may write to them
 	// in place any more.
