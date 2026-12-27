@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/phpshield"
@@ -293,6 +295,9 @@ func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
 
 	entries, err := osFS.ReadDir(dir)
 	markTenantReadError(s.ctx, "symlink_attacks", err)
+	if s.beyondPathMax(dir, dir, err) {
+		return
+	}
 
 	for _, entry := range entries {
 		if s.ctx.Err() != nil || s.spent() {
@@ -378,7 +383,9 @@ func (s *symlinkScan) follow(link string) string {
 			continue
 		}
 		if err != nil {
-			markTenantReadError(s.ctx, "symlink_attacks", err)
+			if !s.beyondPathMax(link, next, err) {
+				markTenantReadError(s.ctx, "symlink_attacks", err)
+			}
 			return ""
 		}
 		if hops++; hops > symlinkMaxHops {
@@ -403,6 +410,16 @@ func (s *symlinkScan) follow(link string) string {
 		}
 	}
 	return cur
+}
+
+// beyondPathMax reports link when err says that path is longer than the kernel
+// takes. Links still lead there, because each one starts at its own directory.
+func (s *symlinkScan) beyondPathMax(link, path string, err error) bool {
+	if !errors.Is(err, syscall.ENAMETOOLONG) || len(path) < unix.PathMax {
+		return false // a single name is too long, so nothing can exist there
+	}
+	s.report("Symlink path too long to follow: "+link, "User: "+s.user, link)
+	return true
 }
 
 func rootOwnsLink(path string) bool {

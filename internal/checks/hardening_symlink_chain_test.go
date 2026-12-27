@@ -237,6 +237,54 @@ func TestSymlinkThroughSystemDirectories(t *testing.T) {
 	}
 }
 
+// The kernel resolves a link from the directory it is in, so a chain can reach
+// a place whose absolute path no system call accepts.
+func TestSymlinkBelowPathMaxIsReported(t *testing.T) {
+	far := strings.Repeat("e", 250)
+	for name, tc := range map[string]struct {
+		near string // what the document root links to, below a 3900 byte path
+		far  string // the link to the victim, below the same path
+		read string
+	}{
+		"second link":                      {"M", far + "/L", "a"},
+		"link in a linked directory":       {"", far, "a/" + far},
+		"directory in a linked directory":  {"", far + "/L", "a/" + far + "/L"},
+		"directory linked from outside it": {"N", far + "/L", "a/L"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newSymlinkHost(t)
+			deep := filepath.Join(h.alice, "x")
+			for len(deep) < 3900 {
+				deep += "/" + strings.Repeat("d", min(250, 3900-len(deep)))
+			}
+			if err := os.MkdirAll(deep, 0755); err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(deep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			if err := root.MkdirAll(filepath.Dir(tc.far), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := root.Symlink(filepath.Join(h.victims, "wp-config.php"), tc.far); err != nil {
+				t.Fatal(err)
+			}
+			h.link(far+"/L", filepath.Join(deep, "M"))
+			h.link(far, filepath.Join(deep, "N"))
+			h.link(filepath.Join(deep, tc.near), filepath.Join(h.web, "a"))
+			if b, err := os.ReadFile(filepath.Join(h.web, tc.read)); err != nil || string(b) != "SECRET" {
+				t.Fatalf("read %q, %v", b, err)
+			}
+			got := CheckSymlinkAttacks(context.Background(), nil, nil)
+			if len(got) == 0 || got[0].Severity != alert.Critical || got[0].TenantID != "alice" {
+				t.Errorf("%d findings, want the path reported", len(got))
+			}
+		})
+	}
+}
+
 // Links that are slow to follow use up only their own account's share of the
 // check.
 func TestSlowSymlinksDoNotHoldUpOtherAccounts(t *testing.T) {
