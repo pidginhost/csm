@@ -53,8 +53,8 @@ var (
 	// PHP reads 'false' in quotes as true, but nobody writes it to mean that.
 	wpCronFalseRe = regexp.MustCompile(`(?i)^(false|0|null|'(?:false|0)?'|"(?:false|0)?")\s*[,);]`)
 	// A definition that only waits for an earlier one.
-	wpCronGuardRe = regexp.MustCompile(`(?i)(?:\bif\s*\(\s*!\s*defined\s*\(\s*['"]DISABLE_WP_CRON['"]\s*\)\s*\)\s*\{?` +
-		`|\bdefined\s*\(\s*['"]DISABLE_WP_CRON['"]\s*\)\s*(?:\|\||or\b))[\s@\\]*$`)
+	wpCronGuardRe = regexp.MustCompile(`(?i)(?:\bif\s*\(\s*!\s*defined\s*\(\s*['"](?-i:DISABLE_WP_CRON)['"]\s*\)\s*\)\s*\{?` +
+		`|\bdefined\s*\(\s*['"](?-i:DISABLE_WP_CRON)['"]\s*\)\s*(?:\|\||or\b))[\s@\\]*$`)
 	phpBlockEndWordRe = regexp.MustCompile(`(?i)\bend(?:for|foreach|if|switch|while)\b`)
 )
 
@@ -174,6 +174,7 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 	}
 
 	if needsDefine {
+		target.original = data
 		if werr := writeCleanedFileAtomic(target, rewritten); werr != nil {
 			if cronInstalled {
 				return RemediationResult{Error: fmt.Sprintf("system cron installed but wp-config.php update failed: %v", werr)}
@@ -230,48 +231,80 @@ type wpCronDefinition struct {
 	disabled             bool
 	// laterDisabled: a further definition disables WP-Cron.
 	laterDisabled bool
+	// A scan can accept a conditional setting without authorizing an edit.
+	certain                  bool
+	managedStart, managedEnd int
 }
 
-// findWPCronDefinition returns nil when no code in data defines the constant.
+// findWPCronDefinition returns nil only when PHP code makes no mention
+// of the setting. An unclear mention needs review before an insertion.
 func findWPCronDefinition(data []byte) *wpCronDefinition {
 	if !bytes.Contains(data, []byte("DISABLE_WP_CRON")) {
 		return nil
 	}
-	code := PHPExecutableCode(string(data))
+	code := stripPHPCommentsFromCode(phpCodeRegions(string(data)))
 	plain := stripPHPStringsFromCode(code)
 	var first *wpCronDefinition
+	depth, offset := 0, 0
 	for _, m := range wpCronDefinitionRe.FindAllStringSubmatchIndex(code, -1) {
 		if m[2] >= 0 || plain[m[0]] == ' ' {
 			continue
 		}
+		// A class constant is not the global setting WordPress reads.
+		// Track scope once, even in a file with many definitions.
+		before := plain[offset:m[0]]
+		depth += strings.Count(before, "{") - strings.Count(before, "}")
+		offset = m[0]
 		value := code[m[1]:]
-		disabled := wpCronTrueRe.MatchString(value)
+		localConst := depth != 0 && strings.EqualFold(code[m[0]:m[0]+5], "const")
+		disabled := !localConst && wpCronTrueRe.MatchString(value)
 		if first != nil {
 			first.laterDisabled = first.laterDisabled || disabled
+			// Only a complete, unconditional statement can be removed. In
+			// particular, dropping the body of an if would move the next
+			// statement into that branch.
+			start := m[0]
+			if first.certain && data[start-1] == '\n' && bytes.HasPrefix(data[start:], []byte(wpCronDefineLine)) {
+				line, _, _ := bytes.Cut(data[start:], []byte("\n"))
+				if string(bytes.TrimSuffix(line, []byte("\r"))) == wpCronDefineLine {
+					first.certain = first.managedEnd == 0 && wpCronTopLevel(plain, start)
+					first.managedStart, first.managedEnd = start, min(start+len(line)+1, len(data))
+				}
+			}
 			continue
 		}
-		first = &wpCronDefinition{line: 1 + strings.Count(code[:m[0]], "\n"), disabled: disabled}
-		if literal := wpCronFalseRe.FindStringSubmatchIndex(value); literal != nil && wpCronAlwaysDefined(code, plain, m[0]) {
+		start := m[0]
+		if guard := wpCronGuardRe.FindStringIndex(code[:start]); guard != nil {
+			start = guard[0]
+		}
+		top := wpCronTopLevel(plain, start)
+		first = &wpCronDefinition{
+			line: 1 + strings.Count(code[:m[0]], "\n"), disabled: disabled,
+			certain: top && !strings.Contains(code[:start], "DISABLE_WP_CRON"),
+		}
+		if literal := wpCronFalseRe.FindStringSubmatchIndex(value); literal != nil && top {
 			first.valueStart, first.valueEnd = m[1]+literal[2], m[1]+literal[3]
+		}
+	}
+	if first == nil {
+		// An unfamiliar mention could itself be a definition. Never insert
+		// another one on the assumption that it cannot be.
+		if at := strings.Index(code, "DISABLE_WP_CRON"); at >= 0 {
+			return &wpCronDefinition{line: 1 + strings.Count(code[:at], "\n")}
 		}
 	}
 	return first
 }
 
-// wpCronAlwaysDefined reports whether the definition at start is a statement of
-// its own outside every block, so that no condition decides its value.
-func wpCronAlwaysDefined(code, plain string, start int) bool {
-	if guard := wpCronGuardRe.FindStringIndex(code[:start]); guard != nil {
-		start = guard[0]
-	}
+func wpCronTopLevel(plain string, start int) bool {
 	before := strings.TrimRight(plain[:start], " \t\r\n\v\f@\\")
 	return (before == "" || strings.HasSuffix(before, ";") || strings.HasSuffix(before, "}")) &&
-		strings.Count(before, "{") == strings.Count(before, "}") && !phpBlockEndWordRe.MatchString(plain[start:])
+		strings.Count(before, "{") == strings.Count(before, "}") &&
+		strings.Count(before, "(") == strings.Count(before, ")") && !phpBlockEndWordRe.MatchString(plain[start:])
 }
 
-// wpCronHasActiveDisableDefine is what the scan and the fix take for "already
-// disabled". Where a condition or a computed value decides, any definition that
-// disables WP-Cron is enough.
+// The scan accepts a possible disable in a conditional configuration.
+// The fix needs an unconditional setting before installing a cron job.
 func wpCronHasActiveDisableDefine(data []byte) bool {
 	definition := findWPCronDefinition(data)
 	return definition != nil && (definition.disabled || definition.valueEnd == 0 && definition.laterDisabled)
@@ -280,31 +313,31 @@ func wpCronHasActiveDisableDefine(data []byte) bool {
 // disableWPCronIn returns wp-config.php with WP-Cron disabled, or nil when it
 // already is. The error says why the file has to be edited by hand.
 func disableWPCronIn(data []byte) ([]byte, error) {
-	if wpCronHasActiveDisableDefine(data) {
-		return nil, nil
-	}
 	definition := findWPCronDefinition(data)
 	if definition == nil {
 		rewritten, ok := insertDisableWPCron(data)
-		if !ok {
+		inserted := findWPCronDefinition(rewritten)
+		if !ok || inserted == nil || !inserted.certain || !inserted.disabled {
 			return nil, errors.New("could not find a safe insertion point in wp-config.php (no \"stop editing\" marker or wp-settings.php require)")
 		}
 		return rewritten, nil
 	}
-	if definition.valueEnd == 0 {
+	if definition.certain && definition.disabled {
+		return nil, nil
+	}
+	if !definition.certain || definition.valueEnd == 0 {
 		return nil, fmt.Errorf("line %d of wp-config.php sets DISABLE_WP_CRON by a condition or a computed value. Nothing was changed. To do it by hand, set DISABLE_WP_CRON to true there and add a cron job for wp-cron.php", definition.line)
 	}
 	// An earlier version of this fix added its line below the one that counts,
 	// where PHP only warns about it.
-	var rest [][]byte
-	for _, line := range bytes.Split(data[definition.valueEnd:], []byte("\n")) {
-		if string(bytes.TrimRight(line, "\r")) != wpCronDefineLine {
-			rest = append(rest, line)
-		}
-	}
 	rewritten := append([]byte(nil), data[:definition.valueStart]...)
 	rewritten = append(rewritten, "true"...)
-	return append(rewritten, bytes.Join(rest, []byte("\n"))...), nil
+	from := definition.valueEnd
+	if definition.managedEnd != 0 {
+		rewritten = append(rewritten, data[from:definition.managedStart]...)
+		from = definition.managedEnd
+	}
+	return append(rewritten, data[from:]...), nil
 }
 
 func wpCronInsertionLine(lines [][]byte) int {

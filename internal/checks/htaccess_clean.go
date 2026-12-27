@@ -1523,7 +1523,7 @@ func uaCloakConds(group []string) int {
 // in these TLDs need a per-path suppression.
 func detectSpamRedirect(content []byte, path string) []htaccessMatch {
 	var out []htaccessMatch
-	ownDomains := sync.OnceValue(func() []string { return accountDomains(path) })
+	ownDomains := sync.OnceValue(func() map[string]bool { return accountDomains(path) })
 	for _, line := range htaccessLogicalByteLines(content) {
 		switch htaccessDirectiveName(line.text) {
 		case "rewriterule":
@@ -1556,18 +1556,28 @@ func detectSpamRedirect(content []byte, path string) []htaccessMatch {
 	return out
 }
 
-// hostInDomains reports whether host is one of domains or a subdomain of one.
-func hostInDomains(host string, domains []string) bool {
-	return slices.ContainsFunc(domains, func(domain string) bool {
-		return host == domain || strings.HasSuffix(host, "."+domain)
-	})
+// A subdomain can belong to a different account. The most specific
+// entry wins, including an explicit mapping to another owner.
+func hostInDomains(host string, domains map[string]bool) bool {
+	if len(host) > 253 {
+		return false
+	}
+	for {
+		if own, found := domains[host]; found {
+			return own
+		}
+		_, suffix, ok := strings.Cut(host, ".")
+		if !ok {
+			return false
+		}
+		host = suffix
+	}
 }
 
-// accountDomains returns the domains that belong to the account holding
-// htaccessPath. A folder name counts only where root made the folder; the
-// tenant chooses every other one.
-func accountDomains(htaccessPath string) []string {
-	var domains []string
+// accountDomains records which domains belong to the account holding
+// htaccessPath. A folder name counts only where root made the folder.
+func accountDomains(htaccessPath string) map[string]bool {
+	domains := make(map[string]bool)
 	for dir := filepath.Dir(htaccessPath); dir != "/" && dir != "."; dir = filepath.Dir(dir) {
 		// An account named "xyz" does not own every .xyz domain.
 		if !strings.Contains(filepath.Base(dir), ".") {
@@ -1575,7 +1585,10 @@ func accountDomains(htaccessPath string) []string {
 		}
 		parent, err := osFS.Stat(filepath.Dir(dir))
 		if err == nil && fileOwnerTrusted(parent) && parent.Mode().Perm()&0o022 == 0 {
-			domains = append(domains, strings.TrimPrefix(strings.ToLower(filepath.Base(dir)), "www."))
+			domain := strings.TrimPrefix(strings.ToLower(filepath.Base(dir)), "www.")
+			if strings.Contains(domain, ".") {
+				domains[domain] = true
+			}
 		}
 	}
 	data, err := osFS.ReadFile(userdataDomainsPath)
@@ -1583,15 +1596,24 @@ func accountDomains(htaccessPath string) []string {
 		return domains
 	}
 	vhosts, _ := parseUserdataDomainRootsChecked(string(data))
-	users := make(map[string]bool)
+	var user string
+	depth := 0
 	for _, vh := range vhosts {
-		if isPathWithinOrEqual(htaccessPath, vh.docroot) {
-			users[vh.user] = true
+		if len(vh.docroot) >= depth && isPathWithinOrEqual(htaccessPath, vh.docroot) {
+			if len(vh.docroot) == depth && user != vh.user {
+				user = ""
+			} else {
+				user, depth = vh.user, len(vh.docroot)
+			}
 		}
 	}
-	for _, vh := range vhosts {
-		if users[vh.user] {
-			domains = append(domains, vh.domain)
+	if user != "" {
+		for _, vh := range vhosts {
+			domain := strings.TrimSuffix(vh.domain, ".")
+			if strings.Contains(domain, ".") {
+				own, known := domains[domain]
+				domains[domain] = vh.user == user && (!known || own)
+			}
 		}
 	}
 	return domains
@@ -2037,7 +2059,7 @@ func splitAlnumTokens(s string) []string {
 // always flagged regardless of any brand match.
 func detectErrorDocumentHijack(content []byte, path string) []htaccessMatch {
 	var out []htaccessMatch
-	ownDomains := sync.OnceValue(func() []string { return accountDomains(path) })
+	ownDomains := sync.OnceValue(func() map[string]bool { return accountDomains(path) })
 	for _, line := range htaccessLogicalByteLines(content) {
 		if htaccessDirectiveName(line.text) != "errordocument" {
 			continue

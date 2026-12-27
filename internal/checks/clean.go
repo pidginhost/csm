@@ -87,8 +87,8 @@ var cleanMaxFileSize int64 = 8 << 20
 // while preserving the legitimate content. Always creates a backup first.
 //
 // Cleaning strategies (tried in order):
-// 1. @include injection - remove @include lines pointing to /tmp, eval, base64, or via variables
-// 2. Prepend injection - remove malicious code blocks at start of file (entropy-validated)
+// 1. Prepend injection - remove malicious code blocks at start of file (entropy-validated)
+// 2. @include injection - remove @include lines pointing to /tmp, eval, base64, or via variables
 // 3. Append injection - remove malicious code after closing ?> or end of PSR-12 file
 // 4. Inline eval injection - remove eval(base64_decode(...)) single-line injections
 func CleanInfectedFile(path string) CleanResult {
@@ -208,12 +208,12 @@ func surgicalClean(data []byte) (string, []string, error) {
 		removals = append(removals, removed...)
 	}
 
-	// Strategy 1: Remove @include injections (including variable-based)
-	apply(removeIncludeInjections)
-	// Strategy 2: Remove prepend injections (with entropy validation)
+	// Judge the whole block before any individual line can remove the
+	// evidence that made it suspect.
 	apply(removePrependInjection)
 	keptSuspect := suspectFirstBlock(content) != nil
-	// Strategy 3: Remove append injections (handles files with and without closing ?>)
+	apply(removeIncludeInjections)
+	// Remove append injections (handles files with and without closing ?>)
 	apply(removeAppendInjection)
 	// Strategy 4: Remove inline eval(base64_decode(...)) injections
 	apply(removeInlineEvalInjections)
@@ -738,6 +738,9 @@ func removeIncludeInjections(content string) (string, []string) {
 	return withoutPHPLines(content, lines, drop), removals
 }
 
+// Each assigned name needs a search through the rest of the file.
+const cleanMaxNames = 50
+
 // withoutPHPLines returns content without the given lines. A line that starts
 // or ends PHP code keeps its tags and page text. Content comes back unchanged,
 // for surgicalClean to refuse, when PHP would read the rest differently.
@@ -748,8 +751,13 @@ func withoutPHPLines(content string, lines []string, drop map[int]bool) string {
 	code := phpCodeBytes(content)
 	views := phpShortTagViews(content)
 	longTagCode := phpCodeBytes(views[len(views)-1])
+	executable := stripPHPCommentsFromCode(phpCodeRegions(content))
+	plain := stripPHPStringsFromCode(executable)
 	var kept []byte
 	var keptCode []bool
+	var keptPHP []byte
+	assigned := make(map[string]bool)
+	mixed := false
 	end := -1
 	for i, line := range lines {
 		start := end + 1
@@ -759,34 +767,134 @@ func withoutPHPLines(content string, lines []string, drop map[int]bool) string {
 			if long := longTagCode[start:end]; slices.Contains(long, true) && !slices.Equal(long, code[start:end]) {
 				return content
 			}
-			var rest []byte
-			for j := range len(line) {
-				if !code[start+j] {
-					rest = append(rest, line[j])
+			// A split chain is one statement. Read it in the lexer state
+			// of the entire file, including comments and multiline strings.
+			keepUntil := start
+			if !drop[i-1] {
+				stop := end
+				for j := i + 1; drop[j]; j++ {
+					stop += 1 + len(lines[j])
+				}
+				// A function declaration can share the assignment line.
+				if decl := strings.TrimLeft(plain[start:end], " \t"); phpDeclarationRe.MatchString(decl) {
+					if brace := strings.IndexByte(decl, '{'); brace >= 0 {
+						keepUntil = end - len(decl) + brace + 1
+					}
+				}
+				if !startsPHPStatement(executable[:keepUntil]) ||
+					!isolatedPHPRemoval(executable[keepUntil:stop], plain[keepUntil:stop], assigned) {
+					mixed = true
 				}
 			}
-			text := strings.TrimSpace(string(rest))
-			if text != "" && len(rest) == len(line) {
+			pos := len(kept)
+			for at := start; at < end; at++ {
+				if at < keepUntil || !code[at] {
+					kept = append(kept, content[at])
+					keptCode = append(keptCode, code[at])
+					keptPHP = append(keptPHP, executable[at])
+				}
+			}
+			text := strings.TrimSpace(string(kept[pos:]))
+			if text != "" && len(kept)-pos == len(line) {
 				return content
 			}
 			if text == "" || strings.HasPrefix(text, "<?") && strings.HasSuffix(text, "?>") && cleanLeavesNothing(text) {
+				kept, keptCode, keptPHP = kept[:pos], keptCode[:pos], keptPHP[:pos]
 				continue
 			}
-			kept = append(kept, rest...)
-			keptCode = append(keptCode, make([]bool, len(rest))...)
 		} else {
 			kept = append(kept, line...)
 			keptCode = append(keptCode, code[start:end]...)
+			keptPHP = append(keptPHP, executable[start:end]...)
 		}
 		if end < len(content) {
 			kept = append(kept, '\n')
 			keptCode = append(keptCode, code[end])
+			keptPHP = append(keptPHP, executable[end])
 		}
 	}
-	if !slices.Equal(keptCode, phpCodeBytes(string(kept))) {
+	result := string(kept)
+	// As with a whole block, bound the number of lookups in the file.
+	if len(assigned) > cleanMaxNames {
 		return content
 	}
-	return string(kept)
+	for name := range assigned {
+		if phpNameIn(result, name) {
+			return content
+		}
+	}
+	if mixed && !cleanLeavesNothing(result) || !slices.Equal(keptCode, phpCodeBytes(result)) ||
+		string(keptPHP) != stripPHPCommentsFromCode(phpCodeRegions(result)) {
+		return content
+	}
+	return result
+}
+
+func startsPHPStatement(before string) bool {
+	before = strings.TrimRight(before, " \t\r\n\v\f")
+	return before == "" || strings.ContainsAny(before[len(before)-1:], ";{}")
+}
+
+// A signature selects candidate lines, never the surrounding statements.
+// Accept a complete call, or a constructed value and its own call.
+func isolatedPHPRemoval(code, plain string, assigned map[string]bool) bool {
+	code = trimCleanRemovalLine(code)
+	plain = strings.Trim(trimCleanRemovalLine(plain), "; \t\r\n")
+	if plain == "" || strings.ContainsAny(plain, "{}") {
+		return false
+	}
+	stmt, rest, _ := strings.Cut(plain, ";")
+	stmt, rest = strings.TrimSpace(stmt), strings.TrimSpace(rest)
+	if cleanRegexpMaliciousInclude.MatchString(code) || cleanRegexpVarInclude.MatchString(code) ||
+		cleanRegexpInlineEval.MatchString(stmt) || standaloneExec(stmt+";") {
+		return rest == "" && completePHPCall(stmt) && !phpAssignmentRe.MatchString(stmt)
+	}
+
+	left, value, assignment := strings.Cut(stmt, "=")
+	if !assignment {
+		// A short echo tag can hold just the decoder itself.
+		return rest == "" && cleanRegexpMultiB64.MatchString(stmt) &&
+			strings.HasPrefix(strings.ToLower(stmt), "base64_decode") && completePHPCall(stmt)
+	}
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(left, "$GLOBALS[") && cleanRegexpHexVar.MatchString(code) {
+		return rest == "" && completePHPCall(value) &&
+			(standaloneExec(value+";") || strings.HasPrefix(strings.ToLower(value), "base64_decode"))
+	}
+	name, ok := singlePHPVariableExpr(left)
+	if !ok {
+		return false
+	}
+	if chain := cleanRegexpChrChain.FindString(value); chain != "" && chain == value {
+		// The chain strategy already checked the first use in this scope.
+		if rest == "" {
+			return true
+		}
+	} else {
+		if !completePHPCall(value) {
+			return false
+		}
+		open := strings.IndexByte(value, '(')
+		switch strings.ToLower(strings.TrimSpace(value[:open])) {
+		case "base64_decode":
+			if !cleanRegexpMultiB64.MatchString(value) {
+				return false
+			}
+		case "pack":
+			if rest == "" || !cleanRegexpPackHex.MatchString(code) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	assigned[name] = true
+	return rest == "" || runsDecodedValue(rest+";", "$"+name)
+}
+
+func completePHPCall(stmt string) bool {
+	open := strings.IndexByte(stmt, '(')
+	return open > 0 && matchingParen(stmt, open) == len(stmt)-1
 }
 
 // phpCodeBytes marks the bytes of content that are PHP code. Its tags are not,
@@ -836,8 +944,18 @@ func suspectFirstBlock(content string) []int {
 		return nil
 	}
 
-	loc := cleanRegexpCloseOpen.FindStringIndex(content)
-	if loc == nil {
+	if !cleanRegexpCloseOpen.MatchString(content) {
+		return nil
+	}
+	regions := phpCodeRegions(content)
+	var loc []int
+	for _, boundary := range cleanRegexpCloseOpen.FindAllStringIndex(content, -1) {
+		if regions[boundary[0]] == ';' {
+			loc = boundary
+			break
+		}
+	}
+	if loc == nil || loc[1] < len(content) && !isPHPOpenTagSpace(content[loc[1]]) {
 		return nil
 	}
 
@@ -869,13 +987,17 @@ func removePrependInjection(content string) (string, []string) {
 	prefix := content[:loc[0]]
 	code := PHPExecutableCode(prefix)
 	if !phpWithoutOutput(prefix) || cleanRegexpWPHeader.MatchString(prefix) ||
-		!standaloneExec(code) && !standaloneDecodedCall(code) && !holdsOnlyInjection(code, content[loc[1]:]) {
+		!standaloneExec(code) && !holdsOnlyInjection(code, content[loc[1]:]) {
 		return content, nil
 	}
 
-	// Remove everything before the second <?php
-	cleaned := "<?php" + content[loc[1]:]
-	return cleaned, []string{fmt.Sprintf("removed %d-byte prepend injection (entropy: %.2f)", loc[1], shannonEntropy(prefix))}
+	// PHP consumes one line ending with the closing tag. All other
+	// whitespace outside this block is page output.
+	start := strings.Index(prefix, "<?")
+	rest := content[loc[0]+2:]
+	rest = strings.TrimPrefix(strings.TrimPrefix(rest, "\r"), "\n")
+	cleaned := content[:start] + rest
+	return cleaned, []string{fmt.Sprintf("removed %d-byte prepend injection (entropy: %.2f)", len(content)-len(cleaned), shannonEntropy(prefix))}
 }
 
 var (
@@ -945,12 +1067,12 @@ func holdsOnlyInjection(code, rest string) bool {
 		}
 	}
 	// Each name is looked up in the whole file; an injection needs few.
-	if len(uses) > 50 {
+	if len(uses) > cleanMaxNames {
 		return false
 	}
 	rest = strings.ToLower(rest)
 	for name, n := range uses {
-		if strings.HasPrefix(name, "$_") {
+		if strings.HasPrefix(name, "$") && isRequestSuperglobalVariable(name[1:]) {
 			continue
 		}
 		if n <= 0 || phpNameIn(rest, strings.TrimPrefix(name, "$")) {
@@ -1020,8 +1142,12 @@ func removeAppendInjection(content string) (string, []string) {
 			cleaned := strings.Join(lines[:blankLineIdx], "\n") + "\n"
 			// A blank line alone cannot separate an injection from site
 			// code. An empty result goes to whole-file review above.
-			if !cleanLeavesNothing(cleaned) && !standaloneDecodedCall(tailBlock) {
-				return content, nil
+			if !cleanLeavesNothing(cleaned) {
+				start := len(content) - len(tailBlock)
+				code := PHPExecutableCode(content)
+				if !startsPHPStatement(code[:start]) || code[start:] != tailBlock || !standaloneDecodedCall(tailBlock) {
+					return content, nil
+				}
 			}
 			removals = append(removals, fmt.Sprintf("removed %d-byte PSR-12 append injection", len(tailBlock)))
 			return cleaned, removals
@@ -1150,6 +1276,12 @@ func appendedCodeStart(content string) int {
 		// Only remove a standalone call or a decoder and its own call.
 		code := PHPExecutableCode(tail)
 		if standaloneExec(code) || standaloneDecodedCall(code) {
+			// A short tag can start a comment enclosing the entire call.
+			// Remove that wrapper with the call, but never consume text
+			// or site code when the two readings disagree.
+			if open != strings.Index(tail, "<?") && strings.TrimSpace(PHPExecutableCode(content[closed:])) != "" {
+				continue
+			}
 			return closed + open
 		}
 	}
@@ -1162,7 +1294,7 @@ func standaloneExec(code string) bool {
 		return false
 	}
 	args, ok := standaloneCallArgs(code, len(m[0])-1)
-	if !ok {
+	if !ok || phpAssignmentRe.MatchString(stripPHPStringsFromCode(args)) {
 		return false
 	}
 	// A site can run a command computed by its own code. Leave that
@@ -1184,13 +1316,16 @@ func standaloneDecodedCall(code string) bool {
 	if m == nil || m[1] == "" {
 		return false
 	}
-	rest := code[len(m[0]):]
+	return runsDecodedValue(code[len(m[0]):], m[1])
+}
+
+func runsDecodedValue(rest, variable string) bool {
 	call := decodedCallRe.FindStringSubmatch(rest)
 	if call == nil {
 		return false
 	}
 	args, ok := standaloneCallArgs(rest, len(call[0])-1)
-	return ok && (call[1] == m[1] || strings.EqualFold(call[1], "eval") && args == m[1])
+	return ok && (call[1] == variable || strings.EqualFold(call[1], "eval") && args == variable)
 }
 
 // A harmless footer cannot vouch for the code in preceding blocks.
@@ -1603,10 +1738,11 @@ func chrChainExecuted(code string, start, end int) bool {
 		if from < len(scope) && isPHPIdentifierPart(scope[from]) {
 			continue
 		}
-		if next := skipPHPWhitespace(scope, from); next < len(scope) && scope[next] == '(' ||
-			callsFunction(runsValueRe, scope[max(end, use-256):use]) {
-			return true
-		}
+		// Once another operation reads or reassigns this name we cannot
+		// attribute a later call to the original chain.
+		next := skipPHPWhitespace(scope, from)
+		return next < len(scope) && scope[next] == '(' ||
+			callsFunction(runsValueRe, scope[max(end, use-256):use])
 	}
 	return false
 }

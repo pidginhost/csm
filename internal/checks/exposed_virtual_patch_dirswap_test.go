@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // The account owns the patched directory, so it can put a link to another
@@ -81,5 +83,77 @@ func TestVirtualPatchRefusesDirectorySwappedAfterPathCheck(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dir, ".htaccess")); !os.IsNotExist(err) {
 		t.Errorf("rule written in the unchecked directory: %v", err)
+	}
+}
+
+func TestVirtualPatchRefusesSameFileInDifferentDirectory(t *testing.T) {
+	root := vpTestEnv(t)
+	dir := filepath.Join(root, "site", "public")
+	target := filepath.Join(dir, "dump.sql")
+	mustWrite(t, target, "-- dump\n")
+	previous := fixAfterPathResolved
+	t.Cleanup(func() { fixAfterPathResolved = previous })
+	fixAfterPathResolved = func(string) {
+		if err := os.Rename(dir, dir+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(filepath.Join(dir+".old", "dump.sql"), target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res := VirtualPatchExposedFile(target); res.Success || !strings.Contains(res.Error, "directory changed") {
+		t.Errorf("wrong directory accepted: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".htaccess")); !os.IsNotExist(err) {
+		t.Errorf("patched replacement: %v", err)
+	}
+}
+
+func TestVirtualPatchDoesNotFollowReplacedPluginParent(t *testing.T) {
+	root := vpTestEnv(t)
+	archive, _ := ai1wmSite(t, root)
+	parent := filepath.Dir(filepath.Dir(archive))
+	original := syncVirtualPatchDirectory
+	t.Cleanup(func() { syncVirtualPatchDirectory = original })
+	syncVirtualPatchDirectory = func(d *safepath.Dir) error {
+		syncVirtualPatchDirectory = original
+		if err := os.Rename(parent, parent+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(parent, 0755); err != nil {
+			t.Fatal(err)
+		}
+		return original(d)
+	}
+	if res := VirtualPatchExposedFile(archive); res.Success || !strings.Contains(res.Error, "directory changed") {
+		t.Errorf("replacement accepted: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(parent, ".htaccess")); !os.IsNotExist(err) {
+		t.Errorf("patched replacement: %v", err)
+	}
+}
+
+func TestVirtualPatchTempFailureKeepsReplacement(t *testing.T) {
+	root := vpTestEnv(t)
+	target := filepath.Join(root, "site", "dump.sql")
+	mustWrite(t, target, "-- dump\n")
+	var replacement string
+	chownFunc = func(tmp *os.File, _, _ int) error {
+		replacement = filepath.Join(filepath.Dir(target), filepath.Base(tmp.Name()))
+		if err := os.Rename(replacement, replacement+".old"); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, replacement, "other file")
+		return os.ErrPermission
+	}
+	res := VirtualPatchExposedFile(target)
+	if res.Success || !strings.Contains(res.Error, "setting owner") {
+		t.Fatalf("expected owner error: %+v", res)
+	}
+	if got := readFile(t, replacement); got != "other file" {
+		t.Errorf("replacement changed: %q", got)
 	}
 }

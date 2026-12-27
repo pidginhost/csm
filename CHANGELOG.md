@@ -397,7 +397,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Automatic PHP cleaning now keeps a site's own code beside an injection, and leaves files with code it cannot judge for review.
 - Cleaning no longer turns a site file into plain text when the injection shares a line with a PHP tag.
 - CSM no longer reports or removes an `.htaccess` error page that points to one of the account's own domains.
-- The WP-Cron fix now works on sites that already set `DISABLE_WP_CRON` to false, and CSM reports earlier fixes that had no effect.
+- Sites that explicitly enable scheduled tasks can now switch to system scheduling, and ambiguous settings are left for manual review.
 - `csm antispam learn --status` now shows a request that failed as failed, instead of listing it as unfinished forever.
 - Settings saved or reloaded while `csm baseline` runs now stay in effect after it finishes.
 - History and the last automation action in status now include automatic quarantines, process kills and database cleanups; fixes applied at startup are always reported.

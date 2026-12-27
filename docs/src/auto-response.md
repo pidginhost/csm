@@ -696,7 +696,7 @@ WordPress core, plugin and theme files are cleaned in place, with ten exceptions
 | The file is larger than about 1 MiB after cleaning | Leaves the file untouched for review, because CSM cannot check all of it. |
 | The WordPress core release, or the wordpress.org plugin release, that the site runs does not ship the file | The file was planted. CSM quarantines it. |
 
-CSM removes a first PHP block as a whole only when nothing in it could belong to the site, and a chain of `chr()` calls only when the file runs its value. It checks that an appended call stands alone before removing it. A blank line or a suspicious string alone does not identify the end of the site's code. A removed line leaves its PHP tags and page text in the file.
+CSM removes a first PHP block as a whole only when nothing in it could belong to the site, and a chain of `chr()` calls only when the file runs its value. It checks that an appended call stands alone before removing it. If a removal could take a site setting with it or change which statement a condition controls, CSM leaves the file for review. A blank line or a suspicious string alone does not identify the end of the site's code. A removed line leaves its PHP tags and page text in the file.
 
 Page output is any text outside PHP code, including short and echo tags.
 
@@ -788,7 +788,7 @@ A preview comes from `csm virtual-patch` without `--apply`, or from `auto` mode 
 - The local command shows context. Automatic alerts show only the proposed deny rules and mask any existing line that needs a final newline.
 - A file that cannot be shown as text fails the preview.
 
-CSM writes only in the directory that held the exposed file when it was checked. If the account replaces that directory meanwhile, CSM undoes the change and reports the patch as failed. The next scan tries again.
+CSM checks the directory holding the exposed file and any parent directory that needs a rule. If the account replaces a directory during the write, CSM rolls back that write and reports the failure. If a directory moves after a write finishes, CSM keeps the backup and reports the failure. The next scan tries again.
 
 Each applied deny keeps a rollback copy under `/opt/csm/quarantine/pre_clean/`. Applying the same rollback state again reuses that copy. A change in content, ownership, permissions, modification time, or between remove and replace, keeps a separate restore point. A later edit with identical bytes but a new modification time therefore gets its own.
 

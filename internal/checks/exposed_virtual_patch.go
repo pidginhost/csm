@@ -170,20 +170,46 @@ type htaccessDenyFunc func(dir string, pinned *safepath.Dir, block []byte) (bool
 // virtualPatchExposedFile resolves which deny blocks filePath needs and hands
 // each to deny, which writes it or previews it.
 func virtualPatchExposedFile(filePath string, deny htaccessDenyFunc) RemediationResult {
-	resolved, targetInfo, err := resolveExistingFixPath(filePath, effectiveFixRoots(fixHtaccessAllowedRoots))
+	roots := effectiveFixRoots(fixHtaccessAllowedRoots)
+	path, err := sanitizeFixPath(filePath, roots)
+	if err != nil {
+		return RemediationResult{Error: err.Error()}
+	}
+	// A hard link can keep the file identity through a directory swap.
+	// Pin both write destinations before checking the file itself.
+	dir := filepath.Dir(path)
+	var parent, pinned *safepath.Dir
+	if isKnownBackupPluginDir(dir) {
+		parent, err = safepath.OpenDirNoFollow(filepath.Dir(dir))
+		if err == nil {
+			defer parent.Close()
+			pinned, err = parent.Walk(filepath.Base(dir))
+		}
+	} else {
+		pinned, err = safepath.OpenDirNoFollow(dir)
+	}
+	if err != nil {
+		return RemediationResult{Error: fmt.Sprintf("opening target directory: %v", err)}
+	}
+	defer pinned.Close()
+	resolved, targetInfo, err := resolveExistingFixPath(path, roots)
 	if err != nil {
 		return RemediationResult{Error: err.Error()}
 	}
 	if !targetInfo.Mode().IsRegular() {
 		return RemediationResult{Error: "virtual-patch target is not a regular file"}
 	}
-	target, err := openFixTarget(resolved, targetInfo)
-	if err != nil {
-		return RemediationResult{Error: fmt.Sprintf("cannot open: %v", err)}
+	if resolved != path {
+		return RemediationResult{Error: "directory changed while checking virtual-patch"}
 	}
-	defer target.Close()
-	name := filepath.Base(resolved)
-	dir := filepath.Dir(resolved)
+	if err := virtualPatchDirUnchanged(dir, pinned); err != nil {
+		return RemediationResult{Error: err.Error()}
+	}
+	name := filepath.Base(path)
+	current, err := pinned.Stat(name)
+	if err != nil || !sameFileIdentity(current, targetInfo) {
+		return RemediationResult{Error: "file changed while checking virtual-patch"}
+	}
 	// A repository directory is denied whole: denying only the marker file
 	// would leave objects, refs and config downloadable.
 	dirDeny := isKnownBackupPluginDir(dir) || isRepoMetadataDir(dir)
@@ -195,7 +221,7 @@ func virtualPatchExposedFile(filePath string, deny htaccessDenyFunc) Remediation
 	}
 
 	block := buildDenyBlock(name, dirDeny)
-	reverted, err := deny(dir, target.Dir, block)
+	reverted, err := deny(dir, pinned, block)
 	primaryChanged := err == nil
 	if err != nil && !errors.Is(err, errVirtualPatchAlreadyApplied) {
 		return RemediationResult{Error: err.Error()}
@@ -207,8 +233,14 @@ func virtualPatchExposedFile(filePath string, deny htaccessDenyFunc) Remediation
 	}
 	parentChanged := false
 	parentNote := ""
-	if dirDeny && isKnownBackupPluginDir(dir) {
-		parentChanged, parentNote = denyArchiveExtensionInParent(dir, deny)
+	if parent != nil {
+		if err := virtualPatchDirUnchanged(dir, pinned); err != nil {
+			return RemediationResult{Error: err.Error()}
+		}
+		parentChanged, parentNote = denyArchiveExtensionInParent(dir, parent, deny)
+	}
+	if err := virtualPatchDirUnchanged(dir, pinned); err != nil {
+		return RemediationResult{Error: err.Error()}
 	}
 	if !primaryChanged && !parentChanged && parentNote == "" {
 		return RemediationResult{Error: virtualPatchAlreadyApplied}
@@ -314,18 +346,13 @@ var backupPluginArchiveExt = map[string]string{
 // the parent directory, which the plugin does not own. It never fails the
 // caller: the plugin-directory deny is the immediate protection and must not
 // be given up because the parent could not be written.
-func denyArchiveExtensionInParent(dir string, deny htaccessDenyFunc) (bool, string) {
+func denyArchiveExtensionInParent(dir string, pinned *safepath.Dir, deny htaccessDenyFunc) (bool, string) {
 	ext, ok := backupPluginArchiveExt[strings.ToLower(filepath.Base(dir))]
 	if !ok {
 		return false, ""
 	}
 	parent := filepath.Dir(dir)
-	reverted := false
-	pinned, err := safepath.OpenDirNoFollow(parent)
-	if err == nil {
-		defer func() { _ = pinned.Close() }()
-		reverted, err = deny(parent, pinned, buildParentExtensionDenyBlock(ext))
-	}
+	reverted, err := deny(parent, pinned, buildParentExtensionDenyBlock(ext))
 	switch {
 	case err == nil:
 		if reverted {
@@ -495,11 +522,19 @@ func writeVirtualPatchTemp(dir *safepath.Dir, content []byte, state htaccessStat
 		return "", htaccessState{}, fmt.Errorf("creating temporary .htaccess: %v", err)
 	}
 	remove := true
+	var tmpInfo os.FileInfo
 	defer func() {
-		_ = tmp.Close()
 		if remove {
-			_ = dir.Remove(name)
+			// The account can move even an open temporary file.
+			if tmpInfo == nil {
+				tmpInfo, _ = tmp.Stat()
+			}
+			current, lookupErr := dir.Stat(name)
+			if tmpInfo != nil && lookupErr == nil && os.SameFile(tmpInfo, current) {
+				_ = dir.Remove(name)
+			}
 		}
+		_ = tmp.Close()
 	}()
 	if _, writeErr := tmp.Write(content); writeErr != nil {
 		return "", htaccessState{}, fmt.Errorf("writing temporary .htaccess: %v", writeErr)
@@ -516,7 +551,7 @@ func writeVirtualPatchTemp(dir *safepath.Dir, content []byte, state htaccessStat
 	if syncErr := tmp.Sync(); syncErr != nil {
 		return "", htaccessState{}, fmt.Errorf("syncing temporary .htaccess metadata: %v", syncErr)
 	}
-	tmpInfo, err := tmp.Stat()
+	tmpInfo, err = tmp.Stat()
 	if err != nil {
 		return "", htaccessState{}, fmt.Errorf("stating temporary .htaccess: %v", err)
 	}
