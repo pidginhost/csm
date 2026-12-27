@@ -25,7 +25,9 @@ var dnsServerUsers = map[string]bool{
 	"bind":            true, // BIND on Debian and Ubuntu
 	"knot":            true, // Knot DNS
 	"unbound":         true, // Unbound
+	"knot-resolver":   true, // Knot Resolver
 	"pdns":            true, // PowerDNS
+	"pdns-recursor":   true, // PowerDNS Recursor on Red Hat systems
 	"systemd-resolve": true, // systemd-resolved forwarding to its upstreams
 	"dnsmasq":         true, // dnsmasq forwarding to its upstreams
 }

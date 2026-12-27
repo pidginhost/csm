@@ -164,3 +164,13 @@ func TestCheckDNSConnectionsIncompleteWithoutHolders(t *testing.T) {
 		})
 	}
 }
+
+// Some distributions run the resolver under an account of its own.
+func TestResolverPackageAccountsAreServers(t *testing.T) {
+	withMockOS(t, &mockOS{readFile: func(string) ([]byte, error) {
+		return []byte("pdns-recursor:x:110:110::/:/sbin/nologin\nknot-resolver:x:111:111::/:/sbin/nologin\npdns-recursor:x:1001:1001::/home/a:/bin/sh\n"), nil
+	}})
+	if got := resolveDNSServerUIDs(); len(got) != 2 || !got["110"] || !got["111"] {
+		t.Errorf("UIDs = %v, want the two system accounts", got)
+	}
+}
