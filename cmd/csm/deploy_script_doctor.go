@@ -25,7 +25,7 @@ const maxDeployScriptBytes = 1 << 20
 func deployScriptStatus(path, resolved string, data []byte) string {
 	switch fmt.Sprintf("%x", sha256.Sum256(data)) {
 	case "4a6f56ab0e6a61c2f14fc540cc80661623de1166d2f98b89a8c81cb02afa697d", // deploy.sh
-		"110dac7d01d957b529a53778be9bee277c56fb059020e29b9dca613eb4b5a045": // deploy-gitlab.sh
+		"0b2bad3998530f10509f42d68def57f8e9e8b4776d0d4fdecfd7f3e3cf0e747f": // deploy-gitlab.sh
 		return "ok"
 	}
 	body := string(data)

@@ -148,7 +148,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Reinstalling the Debian package after removing it now restores the WHM plugin and tells you to enable the service.
 - Upgrades and `csm rehash` now keep a log rotation config you edited, with a warning. Your own retention settings used to be overwritten.
 - The installer now says that CSM's log is in the systemd journal. It used to name a file that never appeared.
-- The GitLab deploy script now says when it cannot reach the server. It used to stop without a message.
+- The GitLab deploy script now says when it cannot reach the server or a download breaks off. It used to stop without a message.
 - Firewall lookup, restart and confirmed apply now report an unreadable saved state. They used to crash or give no answer.
 - Firewall lookups now find an IPv6 address however it is typed, in the CLI and over MCP.
 - Firewall remove and file imports now exit with an error when an address fails. Confirmed apply refuses an invalid number of minutes.
