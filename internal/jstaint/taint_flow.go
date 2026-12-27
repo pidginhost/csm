@@ -210,6 +210,7 @@ func (a *analysis) assign(be *js.BinaryExpr, st *state) value {
 
 func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenType) value {
 	name := string(cv.Name())
+	unread := (old.host | rhs.host) & hostCode
 	if op != js.EqToken {
 		old, rhs = a.asText(st, old), a.asText(st, rhs)
 	}
@@ -223,6 +224,7 @@ func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenT
 	nt := value{scalar: appendVia(mergeTaint(old.scalar, rhs.scalar), name)}
 	if op == js.AddEqToken {
 		nt.scheme = old.scheme
+		nt.host = unread
 	}
 	if !storable(nt) {
 		st.delEnv(cv)
@@ -584,6 +586,9 @@ func (a *analysis) evalClass(class *js.ClassDecl, st *state) {
 // mutates state only through an assignment used as a value or a may-state merge.
 func (a *analysis) evalExpr(expr js.IExpr, st *state) value {
 	v := a.evalNode(expr, st)
+	if len(v.fns) == 0 && len(v.allocs) == 0 && a.timers.unreadText(expr) {
+		v.host |= hostCode
+	}
 	// Every operator, assignment and sink copies its operands at least once.
 	a.budget.work += v.size()
 	return v
@@ -659,6 +664,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 			if x.Op == js.AddToken {
 				// A concatenation's URL scheme is fixed by its leftmost prefix.
 				out.scheme = lx.scheme
+				out.host = (lx.host | rx.host) & hostCode
 			}
 			return out
 		}

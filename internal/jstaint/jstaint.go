@@ -40,6 +40,9 @@ const (
 	StatusResourceLimit
 	StatusCanceled
 	StatusPanic
+	// StatusUnreadableCode means a timer runs a string that is not known or not
+	// valid code. The rest of the file was examined without a finding.
+	StatusUnreadableCode
 )
 
 // String names the status for metrics labels and operator-facing text.
@@ -59,6 +62,8 @@ func (s Status) String() string {
 		return "canceled"
 	case StatusPanic:
 		return "panic"
+	case StatusUnreadableCode:
+		return "unreadable_code"
 	}
 	return "unknown"
 }
@@ -94,6 +99,7 @@ const (
 	errFactLimit
 	errNodeLimit
 	errWorkLimit
+	errUnreadableCode
 )
 
 func (e analysisLimitError) Error() string {
@@ -104,6 +110,8 @@ func (e analysisLimitError) Error() string {
 		return "maximum AST node count exceeded"
 	case errWorkLimit:
 		return "maximum propagation work exceeded"
+	case errUnreadableCode:
+		return "a timer runs a string that is not readable code"
 	default:
 		return "maximum propagated fact count exceeded"
 	}
@@ -347,6 +355,8 @@ func analysisErrorStatus(err error) Status {
 		return StatusCanceled
 	case errors.Is(err, errAnalysisDepthLimit), errors.Is(err, errFactLimit), errors.Is(err, errNodeLimit), errors.Is(err, errWorkLimit):
 		return StatusResourceLimit
+	case errors.Is(err, errUnreadableCode):
+		return StatusUnreadableCode
 	default:
 		panic(fmt.Sprintf("unexpected analyzer error: %v", err))
 	}

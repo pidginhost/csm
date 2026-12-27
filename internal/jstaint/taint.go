@@ -73,6 +73,9 @@ type analysis struct {
 	root, run   int
 	followed    map[callStep]stepRun
 	stopAtAwait bool
+	timers      *codeTimers
+	// ranUnreadable is set once a timer started code that was not read.
+	ranUnreadable bool
 	// keyRead is set once any key was read. Until then nothing can carry one.
 	keyRead bool
 	// sockets is set once the file opens a WebSocket.
@@ -90,6 +93,7 @@ type analysis struct {
 // the structural depth, node, and cancellation limits with a bounded walk, then
 // runs the taint analysis on the within-limit tree.
 func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Result, int, bool, error) {
+	timers := expandCodeText(ast)
 	lv := &limitVisitor{ctx: ctx, budget: budget}
 	js.Walk(lv, ast)
 	if lv.err != nil {
@@ -97,6 +101,7 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	}
 
 	a := newAnalysis(ctx, ast, budget)
+	a.timers = timers
 	roots := a.discoverReachableRoots(ast)
 	eventVars := map[*js.Var]bool{}
 	for _, r := range roots {
@@ -111,6 +116,9 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 		return nil, 0, false, a.err
 	}
 	results, total, truncated := a.finalizeResults()
+	if total == 0 && a.ranUnreadable {
+		return nil, 0, false, errUnreadableCode
+	}
 	return results, total, truncated, nil
 }
 
@@ -135,6 +143,7 @@ func newAnalysis(ctx context.Context, ast *js.AST, budget *resourceBudget) *anal
 		funcHome:    funcHome,
 		followed:    map[callStep]stepRun{},
 		root:        -1,
+		timers:      &codeTimers{},
 		lateSources: map[js.INode]int{},
 		sharedVars:  sharedVars,
 		globals:     collectGlobals(ast),

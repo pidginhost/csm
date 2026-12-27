@@ -205,6 +205,9 @@ func (a *analysis) argumentList(st *state, list value) []value {
 // arguments reach the body in a later call.
 func (a *analysis) bindFunction(c *callTarget, args []value, st *state) value {
 	if len(args) != 0 {
+		if c.fn.host&hostTimer != 0 {
+			a.registerCallbacks(c, args[1:], st)
+		}
 		a.rememberThis(c.fn.fns, args[0], st)
 		if anyStorable(args[1:]) {
 			a.callLater(c.call, c.fn.fns, args[1:], functionLiteral(c.expr) != nil, st)
@@ -255,8 +258,12 @@ func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
 			return
 		}
 	}
+	renamed := c.fn.host&hostTimer != 0 && !isScheduledCallbackName(name)
+	if renamed {
+		name = "setTimeout"
+	}
 	timer := isScheduledCallbackName(name)
-	if timer && lacksMethod(st, c.recv, name) {
+	if timer && !renamed && lacksMethod(st, c.recv, name) {
 		// The call throws, so a function written out here never runs.
 		for i := range c.call.Args.List {
 			if node := functionLiteral(c.call.Args.List[i].Value); node != nil {
@@ -264,6 +271,9 @@ func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
 			}
 		}
 		return
+	}
+	if a.isCodeText(c, args, st) {
+		a.ranUnreadable = true
 	}
 	for i, v := range args {
 		if len(v.fns) == 0 {
@@ -273,7 +283,7 @@ func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
 		if timer && i == 0 {
 			provided = scheduledArgCount(name, len(args))
 			if len(args) > 2 && anyStorable(args[2:]) {
-				a.callLater(c.call, v.fns, args[2:], false, st)
+				a.callLater(c.call, v.fns, args[2:], c.via == "" && functionLiteral(c.call.Args.List[0].Value) != nil, st)
 			}
 		}
 		if v.fns.many() {
@@ -283,6 +293,43 @@ func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
 			a.addRoot(rootSite{fn: fn, event: timer && i == 0, argCount: provided})
 		}
 	}
+}
+
+// isCodeText reports whether a timer runs text that was not turned into a
+// function.
+func (a *analysis) isCodeText(c *callTarget, args []value, st *state) bool {
+	if c.fn.host&hostTimer == 0 {
+		// A built-in such as forEach may call a timer with what it gets.
+		return slices.ContainsFunc(args, func(v value) bool { return v.host&hostTimer != 0 }) &&
+			(a.holdsCode(c.recv, st) || slices.ContainsFunc(args, func(v value) bool { return a.holdsCode(v, st) }))
+	}
+	if a.timers.unreadable[c.call] {
+		return true
+	}
+	list := c.call.Args.List
+	if first, ok := a.timers.joined[c.call]; ok && c.via == "" {
+		// A joined value that is code itself changes what the text means.
+		return slices.ContainsFunc(args[min(first, len(args)):], func(v value) bool { return a.holdsCode(v, st) })
+	}
+	code := argValue(args, 0)
+	if c.via == "" && len(list) != 0 && list[0].Rest {
+		return a.holdsCode(code, st)
+	}
+	if len(code.fns) == 0 {
+		return code.host&hostCode != 0 || len(code.scalar) != 0
+	}
+	// A property with a known function may only seem to hold text, when text was
+	// stored in the object under an unknown name.
+	isMember := false
+	if c.via == "" && len(list) != 0 {
+		_, _, isMember = memberAccess(list[0].Value)
+	}
+	return code.host&hostCode != 0 && !isMember
+}
+
+// holdsCode reports whether v, or an element of it, is text that was not read.
+func (a *analysis) holdsCode(v value, st *state) bool {
+	return v.host&hostCode != 0 || len(v.allocs) != 0 && a.collectArrayElements(st, v).host&hostCode != 0
 }
 
 // startLater leaves functions to their own analysis. Of many functions only
@@ -376,7 +423,7 @@ func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool 
 		return true
 	}
 	if a.carriesKey(st, inv.this) ||
-		slices.ContainsFunc(inv.args, func(v value) bool { return v.host != 0 || a.carriesKey(st, v) }) {
+		slices.ContainsFunc(inv.args, func(v value) bool { return v.host&^(hostCode|hostTimer) != 0 || a.carriesKey(st, v) }) {
 		return true
 	}
 	if last.again < maxFollowAgain && (len(inv.this.allocs) != 0 ||

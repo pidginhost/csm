@@ -187,6 +187,8 @@ The analyzer reads code that can run: the top level, functions it calls, listene
 
 A function that nothing calls or registers is not analyzed.
 
+A string that `setTimeout` or `setInterval` runs is read as code, including values joined with it. When a timer runs text that the analyzer cannot read, such as text decoded while the page runs, and it finds no leak, the file counts as not completed.
+
 The analyzer recognises `document`, `window`, `fetch` and the key event under another name, for example as a parameter of a wrapper function or in `var v = e || window.event`.
 
 A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. `window.name` and the global variable `name` count as the same value. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict. Within the same function, it follows a thrown value into the corresponding `catch` binding.
@@ -210,7 +212,7 @@ Classification uses content, not file extensions.
 
 PHP analysis and content rules do not provide equivalent JavaScript data-flow coverage for embedded JavaScript.
 
-A file the analyzer could not complete (oversize, parse failure, too much code to follow) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
+A file the analyzer could not complete (oversize, parse failure, too much code to follow, a timer that runs unreadable text) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
 
 ### Exposed files
 
