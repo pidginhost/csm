@@ -332,7 +332,8 @@ func newFullInputHost(t *testing.T) *inputHost {
 	h.write(t, "/var/named/example.com.db", "@ IN NS ns1.example.com.\n")
 	h.write(t, "/etc/cagefs/cagefs.mp", "/usr\n")
 	h.write(t, "/var/cpanel/users/alice", "USER=alice\n")
-	h.write(t, "/var/cpanel/logs/autossl/a.log", "certificate installed\n")
+	h.write(t, "/etc/userdomains", "example.com: alice\n")
+	h.write(t, "/var/cpanel/logs/autossl/a.log", "certificate installed for example.com\n")
 	h.write(t, platform.Detect().ModSecAuditLogPaths[0], "x\n")
 	h.write(t, "/etc/shadow", "root:a:1\nbob:b:1\n")
 	h.write(t, "/etc/passwd", "root:x:0:0::/root:/bin/bash\nx:x:0:0::/:/bin/bash\n")
@@ -572,7 +573,7 @@ func inputCases() []inputCase {
 		}},
 		{"perf_wp_config", []string{"read /home/alice/public_html/wp-config.php", "read /home/alice/public_html/.htaccess"}, nil},
 		{"perf_wp_transients", []string{"read from /home/alice/public_html/wp-config.php"}, []harmlessInput{{"run mysql -N -B -u *", "one site cannot use its database although the server answers"}}},
-		{"ssl_certs", []string{"list /var/cpanel/logs/autossl"}, nil},
+		{"ssl_certs", []string{"list /var/cpanel/logs/autossl", "stat /var/cpanel/logs/autossl/a.log", "read /etc/userdomains"}, nil},
 		{"user_outbound", []string{"read /proc/net/tcp", "read /proc/net/tcp6"}, nil},
 		{"admin_overlap", []string{"read from " + wpConfig, "run mysql -N -B -u a -h  a -e SELECT DISTINCT LOWER(u.user_email) *"}, nil},
 		{"credential_reuse", []string{"read from " + wpConfig, "run mysql -N -B -u a -h  a -e SELECT DISTINCT u.user_pass *"}, nil},

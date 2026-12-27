@@ -38,13 +38,13 @@ func openTestState(t *testing.T) *state.Store {
 	return st
 }
 
-// The count of log files says that a certificate is new. It must not move past
-// a log that nobody read.
+// The stored position in a log must not move past text that nobody read.
 func TestUnreadAutoSSLLogIsReportedByTheNextScan(t *testing.T) {
 	for _, input := range []string{"open /var/cpanel/logs/autossl/b.log", "read from /var/cpanel/logs/autossl/b.log"} {
 		h, st := newFullInputHost(t), openTestState(t)
 		runWithState(t, "ssl_certs", st)
-		h.write(t, "/var/cpanel/logs/autossl/b.log", "certificate installed\n")
+		h.write(t, "/etc/userdomains", "example.com: alice\nb.example.com: alice\n")
+		h.write(t, "/var/cpanel/logs/autossl/b.log", "certificate installed for b.example.com\n")
 		if err := os.Remove(filepath.Join(h.root, "var/cpanel/logs/autossl/a.log")); err != nil {
 			t.Fatal(err)
 		}

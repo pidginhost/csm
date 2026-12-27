@@ -163,6 +163,7 @@ func FuzzAutoSSLLog(f *testing.F) {
 	}
 	f.Cleanup(func() { _ = st.Close() })
 	f.Add([]byte("Certificate for site.example issued\nnothing\ncertificate INSTALLED\n"))
+	f.Add([]byte("installed onto “alice”’s website “www.gone.example.com”.\nissued “münchen.example.net”\n"))
 	f.Add([]byte("installed\x00\xff"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		const dir = "/var/cpanel/logs/autossl"
@@ -172,6 +173,8 @@ func FuzzAutoSSLLog(f *testing.F) {
 				info, statErr := os.Stat(path)
 				return []os.DirEntry{fs.FileInfoToDirEntry(info)}, statErr
 			},
+			readFile: func(string) ([]byte, error) { return []byte("site.example: alice\nold.example: alice\n"), nil },
+			stat:     func(string) (os.FileInfo, error) { return os.Stat(path) },
 			open: func(name string) (*os.File, error) {
 				if name != dir+"/1" {
 					return nil, os.ErrNotExist
@@ -179,14 +182,15 @@ func FuzzAutoSSLLog(f *testing.F) {
 				return os.Open(path)
 			},
 		})
-		st.SetRaw("_ssl_autossl_count", "{}")
+		st.SetRaw("_ssl_autossl_count", `{"domains":{"alice":{"old.example":0}}}`)
 		found := CheckSSLCertIssuance(context.Background(), &config.Config{}, st)
-		if len(found) > 50 {
+		if len(found) > 2*(maxAutoSSLFindings+1) {
 			t.Errorf("%d findings from one log", len(found))
 		}
 		for _, finding := range found {
 			lower := strings.ToLower(finding.Details)
-			if len(finding.Details) > 303 || !strings.HasSuffix(finding.Details, "...") && !strings.Contains(lower, "issued") && !strings.Contains(lower, "installed") {
+			counted := finding.Domain == "" && strings.Contains(finding.Message, " more new domains of ")
+			if len(finding.Details) > 303 || finding.Domain == "old.example" || !counted && !strings.HasSuffix(finding.Details, "...") && !strings.Contains(lower, "issued") && !strings.Contains(lower, "installed") {
 				t.Errorf("finding %q", finding.Details)
 			}
 		}

@@ -1828,6 +1828,10 @@ func TestCheckDNSZoneChangesBulkSuppressed(t *testing.T) {
 
 func TestCheckSSLCertIssuanceNewActivity(t *testing.T) {
 	callCount := 0
+	log := filepath.Join(t.TempDir(), "autossl.log")
+	if err := os.WriteFile(log, []byte("Certificate for example.com issued successfully\nSSL installed for example.net\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	withMockOS(t, &mockOS{
 		readDir: func(name string) ([]os.DirEntry, error) {
 			if name == "/var/cpanel/logs/autossl" {
@@ -1846,15 +1850,14 @@ func TestCheckSSLCertIssuanceNewActivity(t *testing.T) {
 			}
 			return nil, os.ErrNotExist
 		},
-		open: func(name string) (*os.File, error) {
-			if strings.Contains(name, "autossl") {
-				tmp := t.TempDir() + "/autossl.log"
-				content := "Certificate for example.com issued successfully\nSSL installed for test.com\n"
-				_ = os.WriteFile(tmp, []byte(content), 0644)
-				return os.Open(tmp)
+		readFile: func(string) ([]byte, error) {
+			if callCount <= 1 {
+				return []byte("example.com: alice\n"), nil
 			}
-			return nil, os.ErrNotExist
+			return []byte("example.com: alice\nexample.net: alice\n"), nil
 		},
+		stat: func(string) (os.FileInfo, error) { return os.Stat(log) },
+		open: func(string) (*os.File, error) { return os.Open(log) },
 	})
 
 	store, err := state.Open(t.TempDir())
@@ -1869,8 +1872,8 @@ func TestCheckSSLCertIssuanceNewActivity(t *testing.T) {
 	}
 
 	findings2 := CheckSSLCertIssuance(context.Background(), &config.Config{}, store)
-	if len(findings2) == 0 {
-		t.Error("expected findings for new SSL certificate issuance")
+	if len(findings2) != 1 || findings2[0].Domain != "example.net" {
+		t.Errorf("findings %+v, want the new domain", findings2)
 	}
 	for _, f := range findings2 {
 		if f.Check != "ssl_cert_issued" {
@@ -1889,6 +1892,8 @@ func TestCheckSSLCertIssuanceNoChange(t *testing.T) {
 			}
 			return nil, os.ErrNotExist
 		},
+		readFile: func(string) ([]byte, error) { return []byte("example.com: alice\n"), nil },
+		stat:     func(string) (os.FileInfo, error) { return fakeFileInfo{name: "autossl.log", size: 10}, nil },
 	})
 
 	store, err := state.Open(t.TempDir())
