@@ -44,12 +44,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The deep scan now also finds JavaScript keyloggers that send the keys in request headers.
 - The deep scan now also finds JavaScript keyloggers that store the keys in page-wide variables.
 - CSM now reports a site PHP configuration file that switches off the `open_basedir` restriction with a word such as `none`.
+- CSM's ModSecurity rules for vulnerable WordPress plugins and scanner probes now recognise more spellings of the same address and more SQL injection.
+- CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
 
 ### Changed
 
 - A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
 - Demoting a WordPress user now removes the role on every site of a network, and the command fails when it changed no role.
-- PHP cleaning now leaves a file for review, instead of reporting it cleaned, when it cannot tell whether the remaining code is safe.
+- PHP cleaning now leaves a file for review when it cannot tell whether the remaining code is safe. Some plugin and theme main files need this.
 - CSM now finds malicious `.htaccess` redirects, crawler cloaks, headers, access grants and prepend settings however their lines are split.
 - CSM now reports and cleans `.htaccess` prepend settings that load a security plugin's file name from a temporary directory.
 - CSM now reads a `#` inside an `.htaccess` handler list as Apache does, so every file type mapped to PHP or CGI is reported.
@@ -184,10 +186,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Reinstalling the Debian package after removing it now restores the WHM plugin and tells you to enable the service.
 - Upgrades and `csm rehash` now keep a log rotation config you edited, with a warning. Your own retention settings used to be overwritten.
 - The installer now says that CSM's log is in the systemd journal. It used to name a file that never appeared.
-- The GitLab deploy script now says when it cannot reach the server. It used to stop without a message.
+- The GitLab deploy script now says when it cannot reach the server or a download breaks off. It used to stop without a message.
 - Firewall lookup, restart and confirmed apply now report an unreadable saved state. They used to crash or give no answer.
 - Firewall lookups now find an IPv6 address however it is typed, in the CLI and over MCP.
 - Firewall remove and file imports now exit with an error when an address fails. Confirmed apply refuses an invalid number of minutes.
+- `csm firewall audit` now refuses a limit that is not a positive number. It used to show the default 50 entries.
 - Firewall changes applied with the rollback timer are refused when drop-in files make them invalid, and undone even if the daemon cannot start.
 - After a hand edit of the configuration, verified bots and the firewall rollback timer refuse a save from an outdated page and accept it once reloaded.
 - Saving verified bots in the Web UI no longer drops crawlers defined in drop-in files until the next restart.

@@ -252,7 +252,7 @@ func cleanedContentJudged(content string) error {
 			return errors.New("malicious code would remain after cleaning; manual review required")
 		}
 		if tailNeedsReview(view) {
-			return errors.New("code after the last closing tag could hide malware; manual review required")
+			return errors.New("code that stays could hide malware; manual review required")
 		}
 	}
 	return nil
@@ -855,7 +855,8 @@ const (
 	phpExecNames = `eval|exec|passthru|pcntl_exec|popen|proc_open|shell_exec|system`
 	// Group 1 is set when the name is a method, a variable or a declaration.
 	phpNotAFunction = `(\bfunction\s+&?\s*|(?:->|::)\s*|\$)?\b`
-	phpVariableName = `\$[\w\x{80}-\x{10FFFF}]+`
+	phpName         = `[\w\x{80}-\x{10FFFF}]+`
+	phpVariableName = `\$` + phpName
 )
 
 var (
@@ -871,6 +872,12 @@ var (
 	// The same for a call through a value. Group 1 is a cast, which is no call.
 	reviewValueCallRe = regexp.MustCompile(`(?i)(\(\s*(?:array|bool|boolean|double|float|int|integer|object|string)\s*)?\)\s*\(` +
 		`|\]\s*\(|\}\(|(?:->|::|\$)\s*\{[^;]*\}\s*\(|` + phpVariableName + `\s*\(|\buse\s+function\b`)
+	// Group 1 names a function. Group 2 is set for a class without a name, which
+	// runs where it stands.
+	phpDeclarationRe = regexp.MustCompile(`(?i)^(?:function\s+&?\s*(` + phpName + `)\s*\(` +
+		`|(class\s*(?:[({]|\s(?:extends|implements)\b))` +
+		`|(?:class|enum|interface|trait)\s+` + phpName + `[\s\w\\,:\x{80}-\x{10FFFF}]*\{)`)
+	phpNamedCallRe     = regexp.MustCompile(`(` + phpName + `)\s*\(`)
 	phpInterpolationRe = regexp.MustCompile(`(?:\{\$|\$\{)[^}]*`)
 
 	// A path of literals and WordPress path helpers, to a page source file.
@@ -919,15 +926,103 @@ func appendedCodeStart(content string) int {
 	return -1
 }
 
-// tailNeedsReview reports whether the last PHP block after a closing tag,
-// where appended code goes, does something the cleaner cannot judge.
+// tailNeedsReview reports whether the code where an injection is appended does
+// something the cleaner cannot judge: the last PHP block after a closing tag,
+// or in a file of one block the code that runs when PHP loads it.
 func tailNeedsReview(content string) bool {
 	previous, last := phpCloseTagEnds(content)
 	// A block that closes itself leaves no tail.
 	if last >= 0 && !strings.Contains(content[last:], "<?") {
 		last = previous
 	}
-	return last >= 0 && codeNeedsReview(PHPExecutableCode(content[last:]))
+	if last < 0 {
+		return codeNeedsReview(phpCodeRunOnLoad(PHPExecutableCode(content)))
+	}
+	return codeNeedsReview(PHPExecutableCode(content[last:]))
+}
+
+// phpCodeRunOnLoad blanks the named functions and classes in code, because
+// plugins include computed paths there. A function that the rest of the code
+// calls by name stays. Code it cannot split comes back whole.
+func phpCodeRunOnLoad(code string) string {
+	type span struct{ start, end int }
+	functions := map[string][]span{}
+	loaded := []byte(code)
+	for i := 0; i < len(code); i++ {
+		if end := phpStringEnd(code, i); end > i {
+			i = end - 1
+			continue
+		}
+		if i > 0 && (isPHPIdentifierPart(code[i-1]) || strings.IndexByte("$:>", code[i-1]) >= 0) {
+			continue
+		}
+		m := phpDeclarationRe.FindStringSubmatch(code[i:min(i+1024, len(code))])
+		if m == nil {
+			continue
+		}
+		end, ok := phpDeclarationEnd(code, i)
+		if !ok {
+			return code
+		}
+		if m[2] != "" {
+			i = end - 1
+			continue
+		}
+		if m[1] != "" {
+			name := strings.ToLower(m[1])
+			functions[name] = append(functions[name], span{i, end})
+		}
+		for ; i < end; i++ {
+			loaded[i] = ' '
+		}
+		i--
+	}
+	for _, call := range phpNamedCallRe.FindAllStringSubmatch(stripPHPStringsFromCode(string(loaded)), -1) {
+		name := strings.ToLower(call[1])
+		for _, body := range functions[name] {
+			copy(loaded[body.start:body.end], code[body.start:body.end])
+		}
+		delete(functions, name)
+	}
+	return string(loaded)
+}
+
+// phpDeclarationEnd returns the offset after the body of the declaration at
+// start, or false when the body does not close.
+func phpDeclarationEnd(code string, start int) (int, bool) {
+	depth := 0
+	for i := start; i < len(code); i++ {
+		if end := phpStringEnd(code, i); end > i {
+			i = end - 1
+			continue
+		}
+		switch code[i] {
+		case '(', '{':
+			depth++
+		case ')':
+			depth--
+		case '}':
+			if depth--; depth <= 0 {
+				return i + 1, depth == 0
+			}
+		case ';':
+			if depth <= 0 {
+				return 0, false
+			}
+		}
+	}
+	return 0, false
+}
+
+// phpStringEnd returns the offset after the string or heredoc at i, or i.
+func phpStringEnd(code string, i int) int {
+	if label, body, ok := phpHeredocOpen(code, i); ok {
+		return phpHeredocEnd(code, body, label)
+	}
+	if isPHPQuote(code[i]) || code[i] == '`' {
+		return min(skipPHPString(code, i)+1, len(code))
+	}
+	return i
 }
 
 func codeNeedsReview(code string) bool {

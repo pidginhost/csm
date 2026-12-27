@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/modsec"
 )
 
 // The wp2shell mass-exploit campaign (2026-07-23) identified itself by a
@@ -175,8 +177,8 @@ func TestModSecSyncedCopyPreservesEmbeddedProtections(t *testing.T) {
 		"SecRule IP:XMLRPC_COUNT \"@gt 10\" \\\n" +
 			"    \"id:9900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\\\n" +
 			"    chain\"",
-		`id:9900120,phase:1,deny,status:403,log,msg:'CSM: Blocked wp-coder preview endpoint'`,
-		`id:9900121,phase:1,deny,status:403,log,msg:'CSM: Blocked wp-coder attributes endpoint'`,
+		`id:9900120,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,t:normalizePath,msg:'CSM: Blocked wp-coder preview endpoint'`,
+		`id:9900121,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,t:normalizePath,msg:'CSM: Blocked wp-coder attributes endpoint'`,
 	} {
 		if got := strings.Count(conf, want); got != 1 {
 			t.Errorf("found %d copies of synced protection %q, want 1", got, want)
@@ -711,20 +713,44 @@ func TestModSecLowercasedRulesHaveLowercaseOperands(t *testing.T) {
 	}
 }
 
+// pathRules returns the rules that decide whether id refuses a request path:
+// the rule itself, or the helper that reads the path and sets its flag.
+func pathRules(t *testing.T, id int) string {
+	t.Helper()
+	chain := commentPayloadChainByID(t, id)
+	flag := regexp.MustCompile(`^SecRule TX:(\w+) "@eq 1"`).FindStringSubmatch(chain)
+	if flag == nil {
+		return chain
+	}
+	rules, err := modsec.ParseRulesFile("configs/csm_modsec_custom.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range rules {
+		raw := ruleDirectives(rule.Raw)
+		if strings.Contains(raw, "setvar:tx."+flag[1]+"=1") && strings.HasPrefix(raw, "SecRule REQUEST_FILENAME ") {
+			return raw
+		}
+	}
+	t.Fatalf("no rule reads the path alone and sets tx.%s for rule %d", flag[1], id)
+	return ""
+}
+
 // REQUEST_URI carries the query string and stays percent-encoded, so a rule
 // that anchors a file name there misses /shell.php?cmd=id and /shell.ph%70.
 // scripts/test-litespeed-modsec.py sends the same requests to a real engine.
 func TestModSecPathRulesSurviveQueryEncodingAndPathInfo(t *testing.T) {
 	directive := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME\S*) +"(!?)(?:@rx )?([^"]+)" +"([^"]*)"`)
+	other := regexp.MustCompile(`(?m)^SecRule (?:IP:|REQUEST_METHOD |REQUEST_BODY |ARGS[ |:])`)
 	blocks := func(id int, uri string) bool {
 		path, _, _ := strings.Cut(uri, "?")
 		path, err := url.PathUnescape(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		chain := strings.ReplaceAll(commentPayloadChainByID(t, id), "\\\n", " ")
+		chain := strings.ReplaceAll(pathRules(t, id), "\\\n", " ")
 		rules := directive.FindAllStringSubmatch(chain, -1)
-		if len(rules) == 0 || len(rules) != strings.Count(chain, "SecRule ")-strings.Count(chain, "SecRule IP:")-strings.Count(chain, "SecRule REQUEST_METHOD") {
+		if len(rules) == 0 || len(rules) != strings.Count(chain, "SecRule ")-len(other.FindAllString(chain, -1)) {
 			t.Fatalf("rule %d reads something other than the request path:\n%s", id, chain)
 		}
 		for _, rule := range rules {
@@ -744,12 +770,23 @@ func TestModSecPathRulesSurviveQueryEncodingAndPathInfo(t *testing.T) {
 		{9900001, "/x.haxor"}, {9900001, "/x.cgix"}, {9900003, "/wp-content/uploads/2026/evil.php"}, {9900004, "/wp-content/languages/evil.php"},
 		{9900005, "/wp-config.php"}, {9900007, "/xmlrpc.php"}, {9900008, "/shell.php"}, {9900111, "/wp-content/upgrade/x/evil.php"},
 		{9900113, "/wp-login.php"}, {9900114, "/wp-login.php"}, {9900115, "/.env"},
+		{9900002, "/LEVIATHAN/x"}, {9900100, "/wp-content/plugins/wp-automatic/inc/csv.php"}, {9900101, "/wp-admin/admin-ajax.php"},
+		{9900102, "/wp-json/reallysimplessl/v1/two_fa/skip_onboarding"}, {9900103, "/wp-content/plugins/litespeed-cache/x.php"},
+		{9900104, "/wp-admin/admin-ajax.php"}, {9900105, "/wp-content/plugins/backup-backup/includes/backup-heart.php"},
+		{9900106, "/wp-admin/admin-ajax.php"}, {9900107, "/wp-content/plugins/wp-file-manager/lib/php/connector.minimal.php"},
+		{9900116, "/.git/config"}, {9900116, "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php"},
+		{9900120, "/wp-json/wpcoder/v1/preview"}, {9900121, "/wp-json/wpcoder/v1/attributes"},
 	} {
 		end := len(tc.path) - 1
-		for _, uri := range []string{tc.path, tc.path + "?cmd=id", tc.path + "/x?cmd=id", tc.path[:end] + "%" + strconv.FormatInt(int64(tc.path[end]), 16)} {
+		uris := []string{tc.path, tc.path + "?cmd=id", tc.path + "/x?cmd=id", tc.path[:end] + "%" + strconv.FormatInt(int64(tc.path[end]), 16)}
+		uris = append(uris, "/%"+strconv.FormatInt(int64(tc.path[1]), 16)+tc.path[2:])
+		for _, uri := range uris {
 			if !blocks(tc.id, uri) {
 				t.Errorf("rule %d misses %s", tc.id, uri)
 			}
+		}
+		if blocks(tc.id, "/?next="+tc.path) {
+			t.Errorf("rule %d refuses a page whose query names %s", tc.id, tc.path)
 		}
 	}
 	const translation = "/wp-content/languages/ro_RO.l10n.php"
@@ -761,5 +798,29 @@ func TestModSecPathRulesSurviveQueryEncodingAndPathInfo(t *testing.T) {
 	}
 	if blocks(9900003, "/wp-content/uploads/photo.jpg?back=/index.php") {
 		t.Error("query text joins the path of an uploaded image")
+	}
+}
+
+// An engine that does not know a variable in a list drops the whole rule, so
+// the query fields never share a rule with the path. LiteSpeed is not proven
+// to take ARGS_GET_NAMES|ARGS_GET.
+func TestModSecQueryFileRulesCannotDisablePathRules(t *testing.T) {
+	conf := strings.ReplaceAll(string(embeddedModSec), "\\\n", " ")
+	if strings.Contains(conf, "REQUEST_FILENAME|ARGS_GET_NAMES") {
+		t.Error("a path rule also lists the query fields")
+	}
+	for id, query := range map[int]string{
+		9900003: "../wp-content/uploads/evil.php", 9900005: "../../wp-config.php", 9900111: "wp-content/upgrade/x/evil.php",
+		9900115: "../.env", 9900116: "../.git/config",
+	} {
+		flag := regexp.MustCompile(`^SecRule TX:(\w+) "@eq 1"`).FindStringSubmatch(commentPayloadChainByID(t, id))
+		if flag == nil {
+			t.Errorf("rule %d does not read a flag", id)
+			continue
+		}
+		helper := regexp.MustCompile(`(?m)^SecRule ARGS_GET_NAMES\|ARGS_GET "([^"]+)" +"id:\d+,phase:1,pass,nolog,[^"]*setvar:tx\.` + flag[1] + `=1"`).FindStringSubmatch(conf)
+		if helper == nil || !regexp.MustCompile(helper[1]).MatchString(query) {
+			t.Errorf("no helper of rule %d matches the query value %s", id, query)
+		}
 	}
 }

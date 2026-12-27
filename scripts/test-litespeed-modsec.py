@@ -129,10 +129,22 @@ def crawler_action_cases():
 
 AJAX = "/wp-admin/admin-ajax.php"
 CSV = "/wp-content/plugins/wp-automatic/inc/csv.php"
-SQL_PATCHES = ("9900100", "9900101", "9900104")
+CACHE = "/wp-content/plugins/litespeed-cache/guest.vary.php"
+PLUGIN_PATCHES = ("9900100", "9900101", "9900103", "9900104", "9900106")
 
 
-def sql_patch_probes(port, error_log):
+def spellings(path):
+    """The path as sent, with one encoded letter, a further path and doubled or dotted slashes."""
+    last = path.rindex("/") + 1
+    yield path
+    yield path[:last] + "%%%02x" % ord(path[last]) + path[last + 1:]
+    yield "/%%%02x" % ord(path[1]) + path[2:]
+    yield path + "/x"
+    yield path[:last] + "/" + path[last:]
+    yield path[:last] + "./" + path[last:]
+
+
+def plugin_patch_probes(port, error_log):
     popup = {"action": "ls_get_popup_markup"}
     members = {"action": "um_get_members", "directory_id": "b9238", "page": "1", "nonce": "0123456789"}
     cases = [(CSV, {"q": q}, "9900100") for q in (
@@ -145,13 +157,26 @@ def sql_patch_probes(port, error_log):
     cases += [(AJAX, {**members, key: value}, "9900104") for key, value in (
         ("sorting", "user_login UNION SELECT 1"), ("sorting", "user_login union/**/all/**/select 1"),
         ("sorting", "1 /*!50000UNION*/ /*!50000SELECT*/ 1"), ("search", "x') UNION(SELECT 1)"),
-        ("sorting", "x UNION" + " " * 40000 + "SELECT 1"), ("sorting", "x ORDER BY a,b,c"), ("sorting", "x order by a,b,c"), ("sorting", "INFORMATION_SCHEMA"))]
+        ("sorting", "x UNION" + " " * 40000 + "SELECT 1"), ("sorting", "x ORDER BY a,b,c"), ("sorting", "x order by a,b,c"), ("sorting", "INFORMATION_SCHEMA"),
+        ("sorting", "user_login' AND SLEEP(5)-- -"), ("sorting", "x' AND (SELECT 6416 FROM (SELECT(SLEEP(5)))nEiK)-- vqlq"), ("sorting", "x' or sleep/**/(5)#"),
+        ("sorting", "x' or sleep/*a*/(5)#"), ("sorting", "x' or /*!50000sleep*/(5)#"), ("sorting", "x' OR IF(1=1,BENCHMARK(5000000,MD5(1)),0)#"), ("sorting", "x' or\tget_lock ('a',5)#"),
+        ("sorting", "x' or sleep" + " " * 40000 + "(5)#"), ("sorting", "sleep " * 6000 + "sleep(5)"))]
+    # Every spelling of the address that reaches the script.
+    cases += [(path, fields, rule) for target, fields, rule in (
+        (CSV, {"q": "1 union select 1"}, "9900100"), (AJAX, {**popup, "id": "1) union select 1"}, "9900101"), (CACHE, {"file": "../../wp-config"}, "9900103"),
+        (AJAX, {**members, "sorting": "x' or sleep(5)#"}, "9900104")) for path in spellings(target)]
+    cases += [("/blog" + AJAX, {**members, "sorting": "x' or sleep(5)#"}, "9900104")]
     # What the plugins themselves send, and visitors searching for these words.
     cases += [(CSV, {"q": "SELECT * FROM wp_automatic_log", "auth": "0123456789abcdef"}, None)]
     cases += [(AJAX, {**popup, "id": slug}, None) for slug in (
         "5", "newsletter", "select-shop", "black-friday-update", "dropdown", "reunion-2026", "spring_update", "union")]
     cases += [(AJAX, {**members, "search": text, "sorting": "user_registered_desc"}, None) for text in (
-        "", "Union College", "European Union", "credit union, select members", "Reunion", "order by phone, email")]
+        "", "Union College", "European Union", "credit union, select members", "Reunion", "order by phone, email",
+        "Sleep Clinic (Boston)", "asleep(", "sleep", "benchmark, sales", "John (Jack) Sleep")]
+    cases += [(AJAX, {**members, "sorting": key}, None) for key in (
+        "user_registered_desc", "username", "last_first_name", "last_login", "sleep_hours_desc", "benchmark", "my field")]
+    cases += [("/", {"redirect_to": CSV, "s": "1 union select 1"}, None), ("/", {"redirect_to": AJAX, **popup, "id": "1) union select 1"}, None),
+              (CACHE, {"ver": "6.2"}, None), (AJAX, {"action": "give_process_donation", "give_title": "O: 8"}, None)]
     cases += [(AJAX, {"action": "heartbeat", "data": "UNION SELECT"}, None),
               ("/", {"s": "union select committee"}, None)]
     failures = []
@@ -170,10 +195,25 @@ def sql_patch_probes(port, error_log):
                 ids = re.findall(r'\[id "(\d+)"\]', log.read())
             if status != (403 if rule else 200) or ids != ([rule] if rule else []):
                 failures.append(f"{location} {path} {data[:200]}: HTTP {status}, IDs {ids}, expected {rule or 'pass'}")
+    donation = urlencode({"action": "give_process_donation", "give_title": 'O:8:"stdClass":0:{}'}).encode()
+    for path in spellings(AJAX):
+        count += 1
+        status, _ = request(port, "POST", path, "", {"Content-Type": "application/x-www-form-urlencoded"}, donation)
+        if status != 403:
+            failures.append(f"donation {path}: HTTP {status}, expected 403")
     return count, failures
 
 
 def path_cases():
+    yield from path_only_cases()
+    # Scripts that read a file named in the query.
+    for query in ("file=../../../wp-config.php", "file=..%2F..%2Fwp-config.php", "a=1&file=/home/x/wp-config.php&b=2", "../../wp-config.php",
+                  "file=../.env", "file=../../wp-content/uploads/evil.php", "file=wp-content%2Fupgrade%2Fx%2Fevil.php",
+                  "file=../.git/config", "file=..%2F.svn%2Fentries", "../../.git/config"):
+        yield "file in query " + query, "GET", "/download.php?" + query, "", {}, True
+
+
+def path_only_cases():
     paths = ("/shell.php", "/tools/c99.php", "/x.haxor", "/cgi/x.cgix", "/wp-content/languages/evil.php", "/wp-content/languages/evil..php",
              "/wp-content/uploads/evil.php", "/wp-content/uploads/2026/12/evil.php", "/blog/wp-content/uploads/evil.php",
              "/wp-content/upgrade/plugin/evil.php", "/wp-config.php", "/blog/wp-config.php", "/wp-config.php.bak", "/.env", "/app/.env.local")
@@ -188,10 +228,21 @@ def path_cases():
     for path in ("/wp-content/uploads/evil.php", "/wp-content/upgrade/x/evil.php", "/wp-content/languages/evil.php", "/wp-content/languages/" + "a." * 120 + "php"):
         for tail in ("/" + "a" * 6000, "/" + "a." * 3000, "?x=" + "a" * 6000):
             yield "padded " + (path + tail)[:60], "GET", path + tail, "", {}, True
-    # Scripts that read a file named in the query.
-    for query in ("file=../../../wp-config.php", "file=..%2F..%2Fwp-config.php", "a=1&file=/home/x/wp-config.php&b=2", "../../wp-config.php",
-                  "file=../.env", "file=../../wp-content/uploads/evil.php", "file=wp-content%2Fupgrade%2Fx%2Fevil.php"):
-        yield "file in query " + query, "GET", "/download.php?" + query, "", {}, True
+    for path in ("/LEVIATHAN/x", "/blog/LEVIATHAN/index.php", "/wp-json/reallysimplessl/v1/two_fa/skip_onboarding", "/wp-json/wpcoder/v1/preview",
+                 "/blog/wp-json/wpcoder/v1/attributes", "/wp-content/plugins/backup-backup/includes/backup-heart.php",
+                 "/wp-content/plugins/wp-file-manager/lib/php/connector.minimal.php", "/.git/config", "/.svn/entries", "/.hg/store",
+                 "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php", "/debug/default/view", "/telescope/requests"):
+        for uri in spellings(path):
+            yield "patch " + uri, "GET", uri, "", {}, True
+            yield "patch " + uri + "?x=1", "GET", uri + "?x=1", "", {}, True
+    for uri in ("/?s=/telescope/", "/wp-login.php?redirect_to=https%3A%2F%2Fexample.com%2Fshop%2Ftelescope%2F", "/shop/telescopes/", "/shop/telescope-90mm/",
+                "/?next=/LEVIATHAN/", "/leviathan-book/", "/wp-json/", "/wp-json/wp/v2/posts?per_page=5", "/wp-json/contact-form-7/v1/contact-forms/5/feedback",
+                "/wp-json/wc/store/v1/cart", "/wp-json/reallysimplessl/v1/tests", "/wp-content/plugins/wp-automatic/css/wp-automatic.css?ver=3",
+                "/wp-content/plugins/litespeed-cache/assets/js/guest.min.js?ver=6.2", "/wp-content/plugins/backup-backup/readme.txt",
+                "/wp-content/plugins/wp-file-manager/lib/js/elfinder.min.js?ver=7", "/wp-content/plugins/wp-coder/assets/css/front.css",
+                "/.github/", "/.gitignore", "/blog/git/config", "/wp-content/themes/shop/vendor/autoload.php", "/?url=https%3A%2F%2Fexample.com%2Fvendor%2Fphpunit%2F",
+                "/.well-known/acme-challenge/abc"):
+        yield "ordinary " + uri, "GET", uri, "", {}, False
     for uri in ("/wp-content/languages/ro_RO.l10n.php", "/wp-content/languages/ro_RO.l10n.php?ver=1", "/example.com/wp-content/languages/ro_RO.l10n.php",
                 "/wp-content/languages/ro_RO.mo", "/wp-content/languages/plugins/shop-ro_RO.l10n.php", "/wp-content/uploads/2026/12/photo.jpg?ver=1",
                 "/wp-content/uploads/2026/12/photo.jpg?back=/index.php", "/wp-content/uploads/php-guide.pdf", "/wp-content/uploads/%C8%99coal%C4%83+1.jpg",
@@ -210,13 +261,19 @@ def rate_limit_probes(port, _, method, uri, limited):
 
 
 ENUM_HELPERS = ("9900130", "9900131", "9900132")
+PATH_RULES = ("9900001", "9900002", "9900003", "9900004", "9900005", "9900008", "9900102", "9900105", "9900107", "9900111",
+              "9900115", "9900116", "9900120", "9900121")
+PATH_HELPERS = ("9900138", "9900140", "9900142", "9900144", "9900146")
+QUERY_HELPERS = ("9900139", "9900141", "9900143", "9900145", "9900147")
 GROUPS = (
     ("role simulation", ("9900128", "9900129"), role_simulation_cases),
     ("user enumeration", ("9900112", *ENUM_HELPERS), user_enumeration_cases),
     ("user enumeration disabled", ENUM_HELPERS, user_enumeration_disabled_cases),
     ("combined protections", ("9900112", "9900128", "9900129", *ENUM_HELPERS), combined_cases),
     ("crawler action links", ("9900137",), crawler_action_cases),
-    ("paths", ("9900001", "9900003", "9900004", "9900005", "9900008", "9900111", "9900115"), path_cases),
+    ("paths", (*PATH_RULES, *PATH_HELPERS, *QUERY_HELPERS), path_cases),
+    # An engine that refuses the query helpers must still match the paths.
+    ("paths without the query helpers", (*PATH_RULES, *PATH_HELPERS), path_only_cases),
 )
 
 
@@ -611,10 +668,10 @@ def main():
         print("FAIL [upload progress]:", failure)
     print(f"upload progress: {count} ModSecurity request cases; {len(failures)} failures")
     failed = failed or bool(failures)
-    count, failures = run_group(conf, SQL_PATCHES, lambda: (), sql_patch_probes, args.nginx)
+    count, failures = run_group(conf, PLUGIN_PATCHES, lambda: (), plugin_patch_probes, args.nginx)
     for failure in failures:
-        print("FAIL [SQL injection patches]:", failure)
-    print(f"SQL injection patches: {count} ModSecurity request cases; {len(failures)} failures")
+        print("FAIL [plugin patches]:", failure)
+    print(f"plugin patches: {count} ModSecurity request cases; {len(failures)} failures")
     failed = failed or bool(failures)
     # Nothing shipped opens the collection the rate limits count in, so the test
     # configuration does. The rules file itself is what CSM installs on cPanel.

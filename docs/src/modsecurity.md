@@ -202,14 +202,22 @@ These rules look at the decoded request path, so the query string, a percent-enc
 | Rule | Refuses |
 |------|---------|
 | `9900001` | `.haxor` and `.cgix` files. |
+| `9900002` | Anything under a `LEVIATHAN` directory. |
 | `9900003` | PHP files under `wp-content/uploads`. |
 | `9900004` | PHP files directly in `wp-content/languages`, except `.l10n.php` translation files. |
 | `9900005` | `wp-config.php` and copies such as `wp-config.php.bak`. |
 | `9900008` | Common webshell names such as `shell.php` and `c99.php`. |
+| `9900102` | The Really Simple Security two-factor onboarding route. |
+| `9900105` | The Backup Migration heartbeat script. |
+| `9900107` | The WP File Manager upload connector. |
 | `9900111` | PHP files under `wp-content/upgrade`. |
 | `9900115` | `.env` files. |
+| `9900116` | Version control folders, PHPUnit, and debug and Telescope panels. |
+| `9900120`, `9900121` | The WP Coder preview and attributes routes. |
 
-Rules `9900003`, `9900005`, `9900111` and `9900115` also refuse a query field that names such a file, because vulnerable download scripts take a file name there.
+Rules `9900003`, `9900005`, `9900111` and `9900115` also refuse a query field that names such a file, because vulnerable download scripts take a file name there. Rule `9900116` does the same for version control folders. Disabling one of these rules disables both checks. Their helper rules only set transaction-local flags and do not block requests.
+
+The rules for vulnerable plugins below read the path the same way. They were tested on Apache with ModSecurity 2 and Nginx with ModSecurity 3, not on LiteSpeed.
 
 ### WordPress SQL injection patches
 
@@ -221,7 +229,7 @@ Three rules refuse SQL injection against known plugin vulnerabilities. They read
 | `9900101` | LayerSlider | The popup request to `admin-ajax.php`. |
 | `9900104` | Ultimate Member | The member directory request to `admin-ajax.php`. |
 
-A popup slug such as `select-shop` and a member search for `Union College` pass. A LayerSlider slug that holds an SQL word between spaces gets a 403. These are stopgaps: update the plugin.
+Rule `9900104` also refuses SQL delay functions such as `SLEEP()`, which attackers put in the sort order. A popup slug such as `select-shop` and a member search for `Union College` pass. A LayerSlider slug that holds an SQL word between spaces gets a 403. These are stopgaps: update the plugin.
 
 ### PHP session upload-progress filter
 

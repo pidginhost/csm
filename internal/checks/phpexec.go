@@ -488,18 +488,7 @@ func openPHPHandlerContext(line string) (phpHandlerOverlay, bool) {
 	lower := strings.ToLower(line)
 	switch {
 	case strings.HasPrefix(lower, "<files"):
-		arg := apacheContainerText(line)
-		fields, complete := parseApacheDirectiveFields(arg)
-		// In a Files container httpd takes an unterminated quoted
-		// argument up to the closing bracket.
-		if !complete {
-			for _, quote := range []string{`"`, "'"} {
-				if parts, ok := parseApacheDirectiveFields(arg + quote); ok {
-					fields = parts
-					break
-				}
-			}
-		}
+		fields := apacheArguments(apacheContainerText(line))
 		if strings.HasPrefix(lower, "<filesmatch") {
 			return overlayForFilesMatch(strings.Join(fields, " ")), true
 		}

@@ -650,6 +650,50 @@ func TestCleanInfectedFileKeepsJudgedTail(t *testing.T) {
 	}
 }
 
+// Appended code in a file of one PHP block has no closing tag before it.
+func TestCleanInfectedFileJudgesFileOfOneBlock(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	const injected = "@include(\"/tmp/payload.txt\");\n"
+	for _, code := range []string{
+		"include $widget;",
+		"include get_option('footer') . '.php';",
+		"$hook('id');",
+		"if (true) { include $widget; }" + strings.Repeat("\n$pad = 1;", 20),
+		"add_action('init', function () { include $GLOBALS['widget']; });",
+		"function load_part() { include $GLOBALS['widget']; }\nLOAD_PART();",
+		"new class extends Part { function __construct() { include $this->path; } };",
+		"$part = new class($widget) { function __construct($p) { include $p; } };",
+		"echo '{'; include $widget; echo '}';",
+	} {
+		t.Run(code, func(t *testing.T) {
+			for _, end := range []string{"\n", "\n?>\n", ""} {
+				requireCleanRefused(t, "<?php\n"+injected+"function site() { return 1; }\n"+code+end)
+			}
+		})
+	}
+	for _, code := range []string{
+		"require_once __DIR__ . '/inc/setup.php';\nadd_action('init', 'site_init');",
+		"function load_part($part) { include $part; }\nadd_action('init', 'site_init');",
+		"function &load_part(array $a = array()): ?string { echo \"{$a['}']}\"; include $a[0]; }",
+		"if (!function_exists('load_part')) { function load_part($part) { include $part; } }",
+		"final class Site extends Base implements Part, \\Countable { function run($f) { return $f(); } }",
+		"trait Parts { function part($p) { include $p; } }\necho 'site';",
+		"enum Part: string { case A = 'a'; function load() { include $this->value; } }",
+	} {
+		t.Run(code, func(t *testing.T) {
+			for _, end := range []string{"\n", "\n?>\n"} {
+				path := writeTempPHP(t, "<?php\n"+injected+code+end)
+				if res := CleanInfectedFile(path); !res.Cleaned {
+					t.Fatalf("expected cleaned, got %+v", res)
+				}
+				if got, err := os.ReadFile(path); err != nil || string(got) != "<?php\n"+code+end {
+					t.Fatalf("site code changed, err %v:\n%s", err, got)
+				}
+			}
+		})
+	}
+}
+
 // One sign is not enough for quarantine, but it is enough not to call the
 // file clean.
 func TestCleanInfectedFileRefusesWhenOneIndicatorRemains(t *testing.T) {
