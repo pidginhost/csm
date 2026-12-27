@@ -620,7 +620,7 @@ function fixOne(btn) {
             message: row.getAttribute('data-message'),
             details: row.getAttribute('data-details') || '',
             file_path: row.getAttribute('data-filepath') || ''
-        }).then(function() {
+        }, { timeoutMs: 0 }).then(function() {
             row.style.opacity = '0.3';
             btn.innerHTML = '<i class="ti ti-check"></i>';
             btn.className = 'btn btn-success btn-sm me-1';
@@ -874,7 +874,7 @@ function bulkAction(action) {
         if (!fixItems) return;
         CSM.confirm('Fix ' + fixable.length + ' finding(s)?\n\nThis will apply automated fixes (chmod, quarantine, etc.) to the selected items.').then(function() {
             if (!selectionMatches(items)) return CSM.toast('Selection changed. Review the findings and try again.', 'warning');
-            CSM.post('/api/v1/fix-bulk', fixItems).then(function(data) {
+            CSM.post('/api/v1/fix-bulk', fixItems, { timeoutMs: 0 }).then(function(data) {
                 var why = bulkFixFailures(data.results);
                 CSM.toast('Fixed ' + data.succeeded + ' of ' + data.total + (data.failed > 0 ? ' (' + data.failed + ' failed)' : '') + why,
                     why ? 'warning' : 'success');

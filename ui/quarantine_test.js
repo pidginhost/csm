@@ -182,6 +182,25 @@ test('Quarantine filters by an entry account field outside /home', async () => {
     assert.equal(row(page, 'a').getAttribute('data-account'), 'bob');
 });
 
+test('Quarantine restore waits for the server and names lost attributes', async () => {
+    const page = await quarantinePage([file('a')]);
+    const post = page.window.CSM.post;
+    const opts = [], toasts = [];
+    page.window.CSM.post = (url, body, options) => { opts.push(options); return post(url, body, options); };
+    page.window.CSM.toast = (message, kind) => toasts.push({ message, kind });
+    row(page, 'a').querySelector('.restore-btn').click();
+    await settle();
+    page.respond('/api/v1/quarantine-restore', 200, { path: '/home/alice/x', not_kept: 'extended attributes on 1 entries' });
+    await settle();
+    assert.deepEqual(toasts, [{ message: 'Restored: /home/alice/x. Not kept: extended attributes on 1 entries', kind: 'warning' }]);
+    page.respond('/api/v1/quarantine', 200, items([file('a')]));
+    await settle();
+    tick(page, page.document.querySelector('.q-cb'));
+    page.document.getElementById('bulk-restore-btn').click();
+    await settle();
+    assert.deepEqual(opts.map(o => o && o.timeoutMs), [0, 0], 'a restore keeps the 30s timeout');
+});
+
 test('Quarantine restore asks as a dangerous action', async () => {
     const page = await quarantinePage([file('a'), file('b')]);
     const asked = [];

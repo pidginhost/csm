@@ -87,6 +87,7 @@ func TestCustomAccountRootsInSystemdService(t *testing.T) {
 	t.Setenv("TMPDIR", root)
 	dir := t.TempDir()
 	quarantineAndRestore(t, server, dir, 1001, 1002)
+	t.Run("directory", func(t *testing.T) { quarantineAndRestoreDirectory(t, server, dir, 1001, 1002) })
 	t.Run("home partition", func(t *testing.T) {
 		volumeRoot := os.Getenv("CSM_TEST_HOME_VOLUME_ROOT")
 		if !strings.HasPrefix(volumeRoot, "/home2/carol/") {
@@ -100,7 +101,9 @@ func TestCustomAccountRootsInSystemdService(t *testing.T) {
 			t.Fatalf("scan accounts %q lack carol: %v", accounts, err)
 		}
 		t.Setenv("TMPDIR", volumeRoot)
-		quarantineAndRestore(t, server, t.TempDir(), 1003, 100)
+		partition := t.TempDir()
+		quarantineAndRestore(t, server, partition, 1003, 100)
+		quarantineAndRestoreDirectory(t, server, partition, 1003, 100)
 	})
 
 	for _, attack := range []bool{false, true} {
@@ -234,6 +237,77 @@ func quarantineAndRestore(t *testing.T, server *Server, dir string, uid, gid int
 		}
 	}
 
+}
+
+// quarantineAndRestoreDirectory does the same for a phishing directory. The
+// service sees the account and the quarantine as separate mounts.
+func quarantineAndRestoreDirectory(t *testing.T, server *Server, parent string, uid, gid int) {
+	t.Helper()
+	dir := filepath.Join(parent, "login-verify")
+	stamp := time.Date(2024, 2, 3, 4, 5, 6, 123456789, time.UTC)
+	entries := []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"assets/style.css", 0640}, {"index.php", 0604}, {"assets", os.ModeDir | 0711}, {"shared", os.ModeDir | 0755}, {".", os.ModeDir | 0750},
+	}
+	if err := errors.Join(
+		os.MkdirAll(filepath.Join(dir, "assets"), 0755), os.Mkdir(filepath.Join(dir, "shared"), 0755),
+		os.WriteFile(filepath.Join(dir, "assets/style.css"), []byte("body{}"), 0600),
+		os.WriteFile(filepath.Join(dir, "index.php"), []byte("fake login"), 0600),
+		os.Symlink("/etc/passwd", filepath.Join(dir, "link")), unix.Mkfifo(filepath.Join(dir, "pipe"), 0600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.name)
+		if err := errors.Join(os.Chown(path, uid, gid), os.Chmod(path, entry.mode), os.Chtimes(path, stamp, stamp)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(root string) {
+		t.Helper()
+		for _, entry := range entries {
+			info, err := os.Lstat(filepath.Join(root, entry.name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stat := info.Sys().(*syscall.Stat_t)
+			if int(stat.Uid) != uid || int(stat.Gid) != gid || info.Mode() != entry.mode || !info.ModTime().Equal(stamp) {
+				t.Errorf("%s: %v %d:%d %v", entry.name, info.Mode(), stat.Uid, stat.Gid, info.ModTime())
+			}
+		}
+		if data, err := os.ReadFile(filepath.Join(root, "index.php")); err != nil || string(data) != "fake login" {
+			t.Errorf("content = %q, %v", data, err)
+		}
+		if target, err := os.Readlink(filepath.Join(root, "link")); err != nil || target != "/etc/passwd" {
+			t.Errorf("link = %q, %v", target, err)
+		}
+	}
+	site := checks.SiteTarget{Actions: checks.NewSiteActions(context.Background(), server.cfg)}
+	result := site.ApplyFix(context.Background(), "phishing_directory", "", "", dir)
+	if !result.Success {
+		t.Fatalf("directory fix = %+v", result)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("directory is still online: %v", err)
+	}
+	_, qpath, found := strings.Cut(result.Action, " -> ")
+	if !found {
+		t.Fatalf("action = %q", result.Action)
+	}
+	check(qpath)
+	restored := httptest.NewRecorder()
+	server.apiQuarantineRestore(restored, newRestoreRequest(t, map[string]string{"id": filepath.Base(qpath)}))
+	if restored.Code != http.StatusOK {
+		t.Fatalf("directory restore=%d %s", restored.Code, restored.Body.String())
+	}
+	check(dir)
+	for _, evidence := range []string{qpath, qpath + ".meta"} {
+		if _, err := os.Lstat(evidence); !os.IsNotExist(err) {
+			t.Errorf("restored evidence remains: %s %v", evidence, err)
+		}
+	}
 }
 
 func testServiceConfigurationWrites(t *testing.T) {

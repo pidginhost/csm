@@ -984,6 +984,8 @@ func (s *Server) apiFix(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// A directory can be copied to the quarantine file by file.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(longRequestTimeout))
 	resolve := s.store.PrepareFindingResolution(stored)
 	site := storedSiteTarget(checks.NewSiteActions(r.Context(), s.liveCfg()), stored, found)
 	result := s.applyFix(site, r.Context(), req.Check, message, details, filePath)
@@ -1134,6 +1136,8 @@ func (s *Server) apiBulkFix(w http.ResponseWriter, r *http.Request) {
 	// One discovery serves the request; every file still checks its site.
 	sites := checks.NewSiteActions(r.Context(), s.liveCfg())
 	results := make([]bulkFixItem, 0, len(reqs))
+	// A directory can be copied to the quarantine file by file.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(longRequestTimeout))
 	for _, req := range reqs {
 		if !checks.HasFix(req.Check) {
 			results = append(results, bulkFixItem{Check: req.Check, Error: fmt.Sprintf("no fix for %s", req.Check)})

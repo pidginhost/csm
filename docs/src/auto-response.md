@@ -757,6 +757,13 @@ When a restore fails or is interrupted:
 - A failure after a move or unlink reports partial completion and keeps the recovery metadata where it can. Inspect both the original and the quarantine locations named in the error. A copy may already be restored while the quarantine cleanup is incomplete.
 - An ownership or timestamp failure keeps the recovery evidence and reports an error.
 
+A whole directory can be quarantined and restored too. When CSM has to copy it, because it cannot be renamed into the quarantine:
+
+- Owners, permissions, times, extended attributes, hard links, symbolic links, pipes, sockets and sparse files are kept. The service sandbox cannot set setuid and setgid bits. If anything is lost, the fix result, the quarantine record and the restore name it.
+- A directory with more than 100,000 entries, 10 GiB on disk or 256 levels, one with a mount point inside, and one that does not fit in the free space is refused before anything is moved. Handle it by hand.
+- If entries change while the original is being deleted, the finding stays open. The error names the private directory beside the original location that holds them. They are offline. Review them there.
+- A restore copies the directory back in the same way and then deletes the quarantine copy.
+
 Custom account roots take part in manual remediation and restore. Set up [service write access](custom-account-roots.md) for roots outside the packaged grants before using these operations.
 
 Older quarantine entries:
@@ -1153,7 +1160,8 @@ Quarantine:
 
 - For a regular file, quarantine and pre-clean backup write and sync the private content copy, the metadata and the directory entries before the original is removed or changed.
 - Quarantine checks the saved restore record before removing the original file.
-- Directory quarantine syncs the tree and metadata before moving it on the same filesystem. A directory move across filesystems is refused and leaves the source in place.
+- Directory quarantine syncs the tree and metadata before a rename.
+- The packaged service sees account and quarantine directories as separate mounts, so no rename can connect them. CSM then copies the directory and syncs the copy, moves the original into a private directory next to it, copies what changed meanwhile, and only then deletes the original.
 - A storage failure never counts as a successful remediation.
 - New quarantine and pre-clean records store the original modification time, owner, group, permissions and size.
 

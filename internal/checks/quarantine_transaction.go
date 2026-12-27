@@ -150,6 +150,11 @@ func quarantineDirectoryIn(source *safepath.Dir, path, qPath string, expected os
 	if !os.SameFile(info, expected) {
 		return errors.New("quarantine directory changed before capture")
 	}
+	// The service sees the account and quarantine directories as separate
+	// mounts, even on one filesystem.
+	if !source.SameMount(quarantine) {
+		return copyQuarantineDirectory(source, quarantine, path, qPath, info, metadata, inPlace)
+	}
 	if err := syncQuarantineTree(path, info); err != nil {
 		return fmt.Errorf("syncing quarantine directory: %w", err)
 	}
@@ -164,8 +169,16 @@ func quarantineDirectoryIn(source *safepath.Dir, path, qPath string, expected os
 			return errors.Join(err, os.Remove(qPath+".meta"))
 		}
 	}
-	if err := renameQuarantineDirectory(source, sourceName, quarantine, name); err != nil {
-		return errors.Join(fmt.Errorf("moving quarantine directory: %w", err), os.Remove(qPath+".meta"))
+	moveErr := renameQuarantineDirectory(source, sourceName, quarantine, name)
+	// Overlay filesystems and project quotas refuse a rename within a mount.
+	if errors.Is(moveErr, unix.EXDEV) {
+		if err := os.Remove(qPath + ".meta"); err != nil {
+			return err
+		}
+		return copyQuarantineDirectory(source, quarantine, path, qPath, info, metadata, inPlace)
+	}
+	if moveErr != nil {
+		return errors.Join(fmt.Errorf("moving quarantine directory: %w", moveErr), os.Remove(qPath+".meta"))
 	}
 	got, statErr := quarantine.Stat(name)
 	var locationErr error
