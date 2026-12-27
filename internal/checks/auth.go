@@ -772,6 +772,49 @@ const shadowLogTail = 5000
 type infraShadowEvent struct {
 	id      string // when and where it was logged; the text can hold a password
 	account string // empty when the line does not name one account
+	at      time.Time
+	session bool // from the session log
+}
+
+// sameShadowRequest is how far apart cPanel can log one request in its two
+// logs, or the end of each session of one account.
+const sameShadowRequest = 5 * time.Second
+
+// sessionNamedRequests returns the ids of the API lines that name no account
+// but whose request a session line already names. One request ends every
+// session of its account.
+func sessionNamedRequests(events []infraShadowEvent) map[string]bool {
+	events = slices.Clone(events)
+	slices.SortStableFunc(events, func(a, b infraShadowEvent) int { return a.at.Compare(b.at) })
+	taken := make(map[string]bool)
+	last := make(map[string]time.Time)
+	for _, s := range events {
+		// A webmail account is not in /etc/shadow.
+		if !s.session || strings.Contains(s.account, "@") {
+			continue
+		}
+		if at, ok := last[s.account]; ok && s.at.Sub(at) <= sameShadowRequest {
+			continue
+		}
+		last[s.account] = s.at
+		request := ""
+		for _, e := range events {
+			if e.session || taken[e.id] || e.at.Sub(s.at).Abs() > sameShadowRequest {
+				continue
+			}
+			if e.account == s.account {
+				request = ""
+				break
+			}
+			if e.account == "" && request == "" {
+				request = e.id
+			}
+		}
+		if request != "" {
+			taken[request] = true
+		}
+	}
+	return taken
 }
 
 // infraShadowEvents returns the recent log signals that could explain a
@@ -803,14 +846,16 @@ func infraShadowEvents(cfg *config.Config, since time.Time) (events []infraShado
 // explainShadowChanges returns the changed accounts no event accounts for and
 // the ids of the events that can explain nothing further. An event explains
 // the account it names. One that names none (the account of a POST is in the
-// body) explains one account, but never root.
+// body) explains one account, but never root, and none when a session line
+// names the account of the same request.
 func explainShadowChanges(changed []string, events []infraShadowEvent, spent map[string]bool) ([]string, map[string]bool) {
 	next := make(map[string]bool)
 	named := make(map[string][]string)
 	var unnamed []string
+	twice := sessionNamedRequests(events)
 	for _, e := range events {
 		switch {
-		case spent[e.id]:
+		case spent[e.id] || twice[e.id]:
 			next[e.id] = true
 		case e.account == "":
 			unnamed = append(unnamed, e.id)
@@ -820,12 +865,8 @@ func explainShadowChanges(changed []string, events []infraShadowEvent, spent map
 	}
 
 	var root, others []string
-	users := 0
 	for _, c := range changed {
 		account := strings.TrimSuffix(c, " (new)")
-		if account != "root" {
-			users++
-		}
 		ids := named[account]
 		for _, id := range ids {
 			next[id] = true
@@ -838,12 +879,12 @@ func explainShadowChanges(changed []string, events []infraShadowEvent, spent map
 			others = append(others, c)
 		}
 	}
+	// The oldest lines belong to the changes seen so far.
+	for i := range min(len(others), len(unnamed)) {
+		next[unnamed[len(unnamed)-1-i]] = true
+	}
 	if len(others) <= len(unnamed) {
 		others = nil
-	}
-	// The oldest lines belong to the changes seen so far.
-	for i := range min(users, len(unnamed)) {
-		next[unnamed[len(unnamed)-1-i]] = true
 	}
 	return append(root, others...), next
 }
@@ -896,7 +937,7 @@ func scanSessionLogShadow(cfg *config.Config, since time.Time) (events []infraSh
 		if ip != "internal" && !IsLocalOrInfraIP(ip, cfg) {
 			return events, false
 		}
-		events = append(events, infraShadowEvent{id: fmt.Sprintf("session %d %d", r.At.Unix(), records[i].offset), account: r.Account})
+		events = append(events, infraShadowEvent{id: fmt.Sprintf("session %d %d", r.At.Unix(), records[i].offset), account: r.Account, at: r.At, session: true})
 	}
 	return events, true
 }
@@ -928,7 +969,7 @@ func scanAPITokensLogShadow(cfg *config.Config, since time.Time) (events []infra
 		if ip != "internal" && !IsLocalOrInfraIP(ip, cfg) {
 			return events, false
 		}
-		events = append(events, infraShadowEvent{id: fmt.Sprintf("api %d %d", ts.Unix(), records[i].offset), account: apiTokensRequestAccount(line)})
+		events = append(events, infraShadowEvent{id: fmt.Sprintf("api %d %d", ts.Unix(), records[i].offset), account: apiTokensRequestAccount(line), at: ts})
 	}
 	return events, true
 }

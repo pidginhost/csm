@@ -171,3 +171,116 @@ func TestInfraShadowEventsOfABusyInterval(t *testing.T) {
 		t.Fatalf("infra change reported: %v", got)
 	}
 }
+
+// cPanel logs one password request twice: in its own log, which can lack the
+// account, and as the end of the account's sessions. Together they explain
+// one account.
+func TestInfraShadowRequestLoggedTwiceExplainsOneAccount(t *testing.T) {
+	disableSensitiveProvenanceForTest(t)
+	const (
+		before   = "root:a:1\nalice:a:1\nbob:b:1\ncarol:c:1\n"
+		passwd   = "/json-api/passwd"
+		alice    = "root:a:1\nalice:c:1\nbob:b:1\ncarol:c:1\n"
+		aliceBob = "root:a:1\nalice:c:1\nbob:EVIL:1\ncarol:c:1\n"
+	)
+	purge := func(at time.Time, session string) string {
+		return fmt.Sprintf("[%s] info [xml-api] 192.0.2.5 PURGE %s password_change\n", at.Format("2006-01-02 15:04:05 -0700"), session)
+	}
+	request := func(at time.Time, target string) string {
+		return fmt.Sprintf("[%s] info [whostmgrd] Host: ['192.0.2.5'] HTTP Status: ['200'], User: ['root'], Token Name: ['portal'], Request: ['POST %s HTTP/1.1']\n",
+			at.Format("2006-01-02 15:04:05 -0700"), target)
+	}
+	type lines struct{ session, api func(at time.Time) string }
+	none := func(time.Time) string { return "" }
+	for _, tc := range []struct {
+		name, after string
+		log         lines
+		want        string
+	}{
+		{"its own change", alice, lines{
+			func(at time.Time) string { return purge(at, "alice:t1") },
+			func(at time.Time) string { return request(at.Add(2*time.Second), passwd) },
+		}, ""},
+		{"another account", aliceBob, lines{
+			func(at time.Time) string { return purge(at, "alice:t1") },
+			func(at time.Time) string { return request(at.Add(2*time.Second), passwd) },
+		}, "shadow_change"},
+		{"another account, request logged first", aliceBob, lines{
+			func(at time.Time) string { return purge(at.Add(2*time.Second), "alice:t1") },
+			func(at time.Time) string { return request(at, passwd) },
+		}, "shadow_change"},
+		{"another account alone", "root:a:1\nalice:a:1\nbob:EVIL:1\ncarol:c:1\n", lines{
+			func(at time.Time) string { return purge(at, "alice:t1") },
+			func(at time.Time) string { return request(at, passwd) },
+		}, "shadow_change"},
+		{"two requests, two sessions of one account", aliceBob, lines{
+			func(at time.Time) string { return purge(at, "alice:t1") + purge(at.Add(time.Second), "alice:t2") },
+			func(at time.Time) string { return request(at, passwd) + request(at.Add(time.Second), passwd) },
+		}, ""},
+		{"the request names the account", aliceBob, lines{
+			func(at time.Time) string { return purge(at, "alice:t1") },
+			func(at time.Time) string { return request(at, passwd+"?user=alice") + request(at, passwd) },
+		}, ""},
+		{"a request minutes later", aliceBob, lines{
+			func(at time.Time) string { return purge(at, "alice:t1") },
+			func(at time.Time) string { return request(at.Add(3*time.Minute), passwd) },
+		}, ""},
+		{"no session", alice, lines{none, func(at time.Time) string { return request(at, passwd) }}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTrackedHost(t)
+			h.cfg.InfraIPs = []string{"192.0.2.5/32"}
+			h.write(shadowPath, before)
+			h.scan(CheckShadowChanges)
+			h.write(shadowPath, tc.after)
+			at := h.stamp
+			h.write(sessionLogPath, tc.log.session(at))
+			h.write(apiTokensLogForTest, tc.log.api(at))
+			var got string
+			for _, f := range h.scan(CheckShadowChanges) {
+				got += f.Check
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// The request can be logged after the change was read.
+	t.Run("request logged after the scan", func(t *testing.T) {
+		h := newTrackedHost(t)
+		h.cfg.InfraIPs = []string{"192.0.2.5/32"}
+		h.write(shadowPath, before)
+		h.scan(CheckShadowChanges)
+		h.write(shadowPath, alice)
+		at := h.stamp
+		h.write(sessionLogPath, purge(at, "alice:t1"))
+		if got := h.scan(CheckShadowChanges); len(got) != 0 {
+			t.Fatalf("infra change reported: %v", got)
+		}
+		h.write(apiTokensLogForTest, request(at.Add(2*time.Second), passwd))
+		h.write(shadowPath, aliceBob)
+		if got := h.scan(CheckShadowChanges); len(got) != 1 || got[0].Check != "shadow_change" {
+			t.Fatalf("got %v, want shadow_change", got)
+		}
+	})
+
+	// A request already in the log must stay free for the change it makes.
+	t.Run("next request keeps its own change", func(t *testing.T) {
+		h := newTrackedHost(t)
+		h.cfg.InfraIPs = []string{"192.0.2.5/32"}
+		h.write(shadowPath, before)
+		h.scan(CheckShadowChanges)
+		h.write(shadowPath, alice)
+		at := h.stamp
+		h.write(sessionLogPath, purge(at, "alice:t1"))
+		h.write(apiTokensLogForTest, request(at, passwd)+request(at.Add(time.Second), passwd))
+		if got := h.scan(CheckShadowChanges); len(got) != 0 {
+			t.Fatalf("infra change reported: %v", got)
+		}
+		h.write(shadowPath, aliceBob)
+		if got := h.scan(CheckShadowChanges); len(got) != 0 {
+			t.Fatalf("second infra change reported: %v", got)
+		}
+	})
+}

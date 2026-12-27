@@ -1934,7 +1934,7 @@ cPanel session log readers match fields by position, so login names and address 
 - API-created sessions never count as direct logins for multi-address or hijack correlation.
 - A login that names its method twice counts as a direct login.
 - A password change entry with an unreadable header or timestamp cannot suppress a shadow-file alert.
-- A WHM or session log entry from `infra_ips` suppresses the shadow-file alert only for the account it names, and only for one change. A request that names no account can explain one change, never one of the root password.
+- A WHM or session log entry from `infra_ips` suppresses the shadow-file alert only for the account it names, and only for one change. A request that names no account can explain one change, never one of the root password. If the session log names the account of that request, it explains no other account.
 
 ### cPanel API authentication failures
 
