@@ -1223,11 +1223,7 @@ func (d *Daemon) Run() error {
 	initialFindings, initialPurge := checks.RunTierWithContext(initialCtx, initialCfg, d.store, checks.TierCritical)
 
 	// Seed the attack database with initial scan findings
-	if adb := attackdb.Global(); adb != nil {
-		for _, f := range initialFindings {
-			adb.RecordFinding(f)
-		}
-	}
+	recordAttackFindings(initialFindings, nil)
 
 	newFindings, permFixedKeys := d.respondToInitialScan(initialCfg, initialFindings)
 
@@ -1865,6 +1861,39 @@ func operatorAlertableFindings(findings []alert.Finding) []alert.Finding {
 	return alertable
 }
 
+func recordAttackFindings(findings, observations []alert.Finding) {
+	adb := attackdb.Global()
+	if adb == nil {
+		return
+	}
+	for _, f := range findings {
+		if kind, ok := attackdb.AttackTypeFor(f.Check); ok && kind != attackdb.AttackWAFBlock && !expiredLogFinding(f) {
+			adb.RecordFinding(f)
+		}
+	}
+
+	// Only the realtime watcher raises WAF escalations. Different log
+	// positions can share one alert key, so score the original observations
+	// and let the database deduplicate by position across batches.
+	type candidate struct {
+		index   int
+		address checks.WebAddress
+	}
+	var waf []candidate
+	for i, f := range observations {
+		if kind, _ := attackdb.AttackTypeFor(f.Check); kind == attackdb.AttackWAFBlock && !expiredLogFinding(f) {
+			waf = append(waf, candidate{i, checks.WebAddressFor(f)})
+		}
+	}
+	// Queue the whole batch before verification to share a settled peer read.
+	var reads checks.WebPeerReads
+	for _, c := range waf {
+		if _, err := c.address.Verify(&reads); err == nil {
+			adb.RecordFinding(observations[c.index])
+		}
+	}
+}
+
 func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	defer alert.FinishQueued(findings)
 	// Realtime producers may hand over findings without a Timestamp; stamp
@@ -1917,13 +1946,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Record ALL findings in attack database (before filtering -
 	// repeated attacks from the same IP must still be counted even if
 	// the alert is suppressed by FilterNew or a suppression rule).
-	if adb := attackdb.Global(); adb != nil {
-		for _, f := range findings {
-			if !expiredLogFinding(f) {
-				adb.RecordFinding(f)
-			}
-		}
-	}
+	recordAttackFindings(findings, auditSources)
 
 	// Auto-block and permission fix run on ALL findings (not just new ones).
 	// These must execute BEFORE FilterNew because repeat offender IPs and

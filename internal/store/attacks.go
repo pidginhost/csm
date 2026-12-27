@@ -41,16 +41,17 @@ type MailEvidence struct {
 
 // IPRecord is the store-layer representation of an IP attack record.
 type IPRecord struct {
-	IP                  string         `json:"ip"`
-	FirstSeen           time.Time      `json:"first_seen"`
-	LastSeen            time.Time      `json:"last_seen"`
-	EventCount          int            `json:"event_count"`
-	AttackCounts        map[string]int `json:"attack_counts,omitempty"`
-	Accounts            map[string]int `json:"accounts,omitempty"`
-	AuthSuccessAccounts map[string]int `json:"auth_success_accounts,omitempty"`
-	ThreatScore         int            `json:"threat_score"`
-	AutoBlocked         bool           `json:"auto_blocked,omitempty"`
-	Mail                *MailEvidence  `json:"mail,omitempty"`
+	IP                  string               `json:"ip"`
+	FirstSeen           time.Time            `json:"first_seen"`
+	LastSeen            time.Time            `json:"last_seen"`
+	EventCount          int                  `json:"event_count"`
+	AttackCounts        map[string]int       `json:"attack_counts,omitempty"`
+	Accounts            map[string]int       `json:"accounts,omitempty"`
+	AuthSuccessAccounts map[string]int       `json:"auth_success_accounts,omitempty"`
+	WAFObservations     map[string]time.Time `json:"waf_observations,omitempty"`
+	ThreatScore         int                  `json:"threat_score"`
+	AutoBlocked         bool                 `json:"auto_blocked,omitempty"`
+	Mail                *MailEvidence        `json:"mail,omitempty"`
 	// NeedsRewrite marks retired persisted state even when rescoring leaves
 	// the score unchanged. It is load metadata, never part of the record.
 	NeedsRewrite bool `json:"-"`
