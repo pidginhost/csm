@@ -74,7 +74,7 @@ func (c *connectionLog) note(peer string, now time.Time) {
 }
 
 // only returns the one peer with an open connection. Several connections of
-// one address name it too, but not which of them logged the line.
+// one address name it too.
 func (c *connectionLog) only(peers []loggedPeer, now time.Time) *loggedPeer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -93,7 +93,7 @@ func (c *connectionLog) only(peers []loggedPeer, now time.Time) *loggedPeer {
 		if found.ip != p.ip {
 			return nil
 		}
-		found.end = 0
+		found.end, found.repeated = max(found.end, p.end), true
 	}
 	return found
 }
@@ -118,7 +118,10 @@ func NoteConnection(line string) {
 type loggedPeer struct {
 	text string // "[IP]:port" as logged
 	ip   string
-	end  int // offset just past the closing bracket, 0 when unsettled
+	end  int // offset just past the last closing bracket
+	// repeated is set when the client logged this address more than once, so
+	// which copy is Exim's own depends on what else it could write.
+	repeated bool
 }
 
 // peerAt reads the "[IP]:port" that starts at s[at].
@@ -148,17 +151,23 @@ func greetedPeers(s string) []loggedPeer {
 		return nil
 	}
 	var peers []loggedPeer
-	seen := make(map[string]bool)
+	seen := make(map[string]int)
 	for at := open; ; {
 		n := strings.Index(s[at:], ") [")
 		if n < 0 {
 			return peers
 		}
 		at += n + len(") ")
-		if p, ok := peerAt(s, at); ok && !seen[p.text] {
-			seen[p.text] = true
-			peers = append(peers, p)
+		p, ok := peerAt(s, at)
+		if !ok {
+			continue
 		}
+		if i, ok := seen[p.text]; ok {
+			peers[i].end, peers[i].repeated = p.end, true
+			continue
+		}
+		seen[p.text] = len(peers)
+		peers = append(peers, p)
 	}
 }
 

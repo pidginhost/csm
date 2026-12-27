@@ -89,9 +89,39 @@ func TestJunkHeloNamingOwnConnection(t *testing.T) {
 	NoteConnection(fmt.Sprintf(junkConnected, junkRealPeer))
 	NoteConnection(fmt.Sprintf(junkConnected, "[198.51.100.7]:5433"))
 	line := junkFailure + `(junk) [198.51.100.7]:5433: 535 x (set_id=a@example.com) (tail) [198.51.100.7]:5432: 535 Incorrect authentication data (set_id=v@example.com)`
-	want := AuthFailureRecord{Authenticator: "dovecot_login", ClientIP: "198.51.100.7"}
+	want := AuthFailureRecord{Authenticator: "dovecot_login", ClientIP: "198.51.100.7", Code: "535", Account: "v@example.com"}
 	if got := AuthFailure(line); got != want {
-		t.Errorf("failure = %+v, want the address without a login name %+v", got, want)
+		t.Errorf("failure = %+v, want the attempted login %+v", got, want)
+	}
+}
+
+// Nor may naming its own address and port again choose the reply or the
+// login name.
+func TestJunkHeloRepeatingOwnPeer(t *testing.T) {
+	const own = junkFailure + `(junk) [198.51.100.7]:5432: 435 x (set_id=a@example.com) (tail) [198.51.100.7]:5432: 535 Incorrect authentication data`
+	junkHeloExim(t, true)
+	for line, want := range map[string]AuthFailureRecord{
+		own + ` (set_id=v@example.com)`: {Authenticator: "dovecot_login", ClientIP: "198.51.100.7", Code: "535", Account: "v@example.com"},
+		own:                             {Authenticator: "dovecot_login", ClientIP: "198.51.100.7", Code: "535"},
+		// No mailbox has such a name, but the address still failed.
+		own + ` (set_id=x) [198.51.100.7]:5432z)`: {Authenticator: "dovecot_login", ClientIP: "198.51.100.7"},
+	} {
+		if got := AuthFailure(line); got != want {
+			t.Errorf("AuthFailure(%q) = %+v, want %+v", line, got, want)
+		}
+	}
+}
+
+// On an arrival the fields after the client hold sender text too, so a
+// repeated address settles who connected but not where its fields start.
+func TestJunkHeloRepeatingOwnPeerOnArrival(t *testing.T) {
+	const line = `2026-04-14 12:00:00 1abc23-000456-AB <= s@example.com H=(junk) [198.51.100.7]:5432 P=esmtpsa A=dovecot_login:victim@example.com S=9 (tail) [198.51.100.7]:5432 P=esmtp S=100`
+	junkHeloExim(t, true)
+	if got := ClientIP(line); got != "198.51.100.7" {
+		t.Errorf("ClientIP = %q, want 198.51.100.7", got)
+	}
+	if got := AuthenticatedUser(line); got != "" {
+		t.Errorf("AuthenticatedUser = %q, read from the greeting", got)
 	}
 }
 

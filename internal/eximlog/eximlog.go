@@ -100,20 +100,29 @@ func HFieldStart(line string) (int, bool) {
 
 // HFieldClientIP returns the connecting address inside an H= value.
 func HFieldClientIP(s string) string {
-	ip, _ := HFieldClientIPAndEnd(s)
-	return ip
+	ip, end := hFieldPeer(s)
+	settled, hidden := settlePeer(s, end)
+	switch {
+	case settled == nil && hidden == nil:
+		return ip
+	case settled == nil || !settled.repeated && !hFieldClientIPTerminated(s[settled.end:]):
+		return ""
+	}
+	return settled.ip
 }
 
 // HFieldClientIPAndEnd returns the connecting address and the byte offset
 // immediately after its closing bracket. The offset lets callers discard the
 // entire attacker-controlled H= value before parsing later Exim fields.
+// An address the client repeated gives neither: those fields hold sender text
+// too, so no copy is known to be the one they follow.
 func HFieldClientIPAndEnd(s string) (string, int) {
 	ip, end := hFieldPeer(s)
 	settled, hidden := settlePeer(s, end)
 	switch {
 	case settled == nil && hidden == nil:
 		return ip, end
-	case settled == nil || settled.end == 0 || !hFieldClientIPTerminated(s[settled.end:]):
+	case settled == nil || settled.repeated || !hFieldClientIPTerminated(s[settled.end:]):
 		return "", 0
 	}
 	return settled.ip, settled.end
@@ -262,12 +271,10 @@ func hostAndIdentClient(s string) (ip, details string, hidden []loggedPeer) {
 		return ip, details, nil
 	case settled == nil:
 		return "", "", hidden
-	case settled.end == 0:
-		// The login name may be the greeting's.
-		return settled.ip, "", nil
-	case !hostAndIdentClientIPTerminated(s[settled.end:]):
-		return "", "", nil
 	}
+	// The greeting comes before Exim's own copy of the address and the login
+	// name after it. A login name with another copy is no mailbox, so the
+	// details of a real attempt follow the last one.
 	details, _ = failureDetails(s[settled.end:])
 	return settled.ip, details, nil
 }

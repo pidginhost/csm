@@ -54,3 +54,41 @@ func TestEximHandler_GreetingCannotChooseTheBruteForceAddress(t *testing.T) {
 		})
 	}
 }
+
+// A greeting that repeats the client's own address must not hide which
+// mailbox many addresses try.
+func TestEximHandler_GreetingCannotHideAccountSpray(t *testing.T) {
+	eximlog.SetJunkHeloProbe(func() bool { return true })
+	t.Cleanup(func() { eximlog.SetJunkHeloProbe(func() bool { return false }) })
+	for name, greeting := range map[string]string{
+		"plain":             "helo.example",
+		"own address":       "junk) [%[1]s]:%[2]d: 535 x (set_id=r%[2]d@example.com) (tail",
+		"own address, code": "junk) [%[1]s]:%[2]d: 435 x (tail",
+		"second connection": "junk) [%[1]s]:1: 435 x (set_id=r%[2]d@example.com) (tail",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{}
+			clock := &staticClock{t: time.Date(2026, 4, 14, 12, 0, 0, 0, time.UTC)}
+			h := buildEximHandler(cfg, newTestTracker(t, clock))
+			sprays := 0
+			for i := range 21 {
+				ip, port := fmt.Sprintf("%s.%d", []string{"192.0.2", "198.51.100", "203.0.113"}[i%3], 10+i), 41000+i
+				for _, p := range []int{1, port} {
+					h(fmt.Sprintf("2026-04-14 11:59:58 SMTP connection from [%s]:%d (TCP/IP connection count = 1)", ip, p), cfg)
+				}
+				helo := greeting
+				if strings.Contains(helo, "%") {
+					helo = fmt.Sprintf(greeting, ip, port)
+				}
+				for _, f := range h(fmt.Sprintf("2026-04-14 12:00:00 dovecot_login authenticator failed for (%s) [%s]:%d: 535 Incorrect authentication data (set_id=v@example.com)", helo, ip, port), cfg) {
+					if f.Check == "smtp_account_spray" && strings.Contains(f.Message, "v@example.com") {
+						sprays++
+					}
+				}
+			}
+			if sprays != 1 {
+				t.Errorf("smtp_account_spray findings = %d, want 1", sprays)
+			}
+		})
+	}
+}
