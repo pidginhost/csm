@@ -286,6 +286,7 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 	out.ChallengePortGateActive = d.challengeGate != nil
 	if cfg != nil {
 		out.FirewallConfirmation = firewallConfirmationStatus(cfg.StatePath)
+		out.FirewallConfigDiffers = d.firewallConfigDiffers()
 	}
 	if cfg != nil && cfg.Firewall != nil {
 		out.FirewallEnabled = cfg.Firewall.Enabled
@@ -314,6 +315,7 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 			out.FirewallLocalPortLocks = append(out.FirewallLocalPortLocks, port)
 		}
 		slices.Sort(out.FirewallLocalPortLocks)
+		out.FirewallSMTPBlock = (*health.FirewallSMTPBlock)(engine.SMTPRestriction())
 	}
 	if mgr := rollback.Global(); mgr != nil {
 		st := mgr.Status()

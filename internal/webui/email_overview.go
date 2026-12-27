@@ -25,8 +25,9 @@ type emailBlockCounts struct {
 // counter's fields stay at the top level.
 type emailOverviewResponse struct {
 	mailstats.Overview
-	Mode           string           `json:"mode"` // enforce | dry-run | off
-	SMTPRestricted bool             `json:"smtp_restricted"`
+	Mode           string           `json:"mode"`            // enforce | dry-run | off
+	SMTPRestricted bool             `json:"smtp_restricted"` // by the live firewall rules
+	SMTPConfigured bool             `json:"smtp_configured"` // by firewall.smtp_block
 	Queue          emailQueueState  `json:"queue"`
 	Blocks         emailBlockCounts `json:"blocks"`
 }
@@ -114,7 +115,8 @@ func (s *Server) apiEmailOverview(w http.ResponseWriter, r *http.Request) {
 	resp := emailOverviewResponse{
 		Overview:       mailstats.Overview{From: from, To: to},
 		Mode:           antispamMode(cfg),
-		SMTPRestricted: cfg.Firewall != nil && cfg.Firewall.SMTPBlock,
+		SMTPRestricted: s.smtpApplied() != nil,
+		SMTPConfigured: cfg.Firewall != nil && cfg.Firewall.SMTPBlock,
 		Queue:          s.mailQueueSnapshot(now),
 		Blocks:         mailBlockCounts(s.cfg.StatePath, from, to, now),
 	}

@@ -1506,28 +1506,17 @@ func (e *Engine) createInputChain() {
 	// Default policy is DROP - anything not matched above is dropped
 }
 
-// createOutputChain builds the output filter chain.
-// Restricts outbound to configured ports only (prevents C2 on non-standard ports).
+// createOutputChain builds the output filter chain. Outbound port lists
+// restrict it to those ports (prevents C2 on non-standard ports); without
+// one it accepts everything smtp_block does not refuse.
 func (e *Engine) createOutputChain() {
 	tcp6Out := effectiveIPv6Ports(e.cfg.TCPOut, e.cfg.TCP6Out)
 	udp6Out := effectiveIPv6Ports(e.cfg.UDPOut, e.cfg.UDP6Out)
-	if len(e.cfg.TCPOut) == 0 && len(e.cfg.UDPOut) == 0 && (!e.cfg.IPv6 || len(tcp6Out) == 0 && len(udp6Out) == 0) {
-		// No outbound restrictions configured - accept all
-		policy := nftables.ChainPolicyAccept
-		e.chainOut = e.conn.AddChain(&nftables.Chain{
-			Name:     "output",
-			Table:    e.table,
-			Type:     nftables.ChainTypeFilter,
-			Hooknum:  nftables.ChainHookOutput,
-			Priority: nftables.ChainPriorityFilter,
-			Policy:   &policy,
-		})
-		e.addLocalPortLockRules()
-		return
+	filtered := len(e.cfg.TCPOut) > 0 || len(e.cfg.UDPOut) > 0 || e.cfg.IPv6 && (len(tcp6Out) > 0 || len(udp6Out) > 0)
+	policy := nftables.ChainPolicyAccept
+	if filtered {
+		policy = nftables.ChainPolicyDrop
 	}
-
-	// Outbound filtering enabled
-	policy := nftables.ChainPolicyDrop
 	e.chainOut = e.conn.AddChain(&nftables.Chain{
 		Name:     "output",
 		Table:    e.table,
@@ -1536,6 +1525,10 @@ func (e *Engine) createOutputChain() {
 		Priority: nftables.ChainPriorityFilter,
 		Policy:   &policy,
 	})
+	if !filtered && !e.cfg.SMTPRestricted() {
+		e.addLocalPortLockRules()
+		return
+	}
 
 	// Allow established/related outbound
 	e.conn.AddRule(&nftables.Rule{
@@ -1580,12 +1573,12 @@ func (e *Engine) createOutputChain() {
 	}
 
 	// SMTP block - restrict outbound mail to allowed users only.
-	// resolveSMTPAllowedUIDs unconditionally includes root and mailnull
-	// (exim's queue runner); without mailnull on the allow list queued
-	// mail is silently dropped while CSM still reports healthy.
+	// SMTPAllowedUIDs unconditionally includes root and the host's mail
+	// server users; without them queued mail is silently dropped while CSM
+	// still reports healthy.
 	smtpBlocked := make(map[int]bool)
-	if e.cfg.SMTPBlock && len(e.cfg.SMTPPorts) > 0 {
-		allowedUIDs := resolveSMTPAllowedUIDs(e.cfg.SMTPAllowUsers)
+	if e.cfg.SMTPRestricted() {
+		allowedUIDs := SMTPAllowedUIDs(e.cfg.SMTPAllowUsers)
 
 		for _, port := range e.cfg.SMTPPorts {
 			smtpBlocked[port] = true
@@ -1618,6 +1611,10 @@ func (e *Engine) createOutputChain() {
 				},
 			})
 		}
+	}
+
+	if !filtered {
+		return // the accept policy covers the rest
 	}
 
 	// The operator restricted egress for another family (e.g. IPv6 only) but

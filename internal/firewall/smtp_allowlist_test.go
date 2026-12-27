@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"os/user"
 	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/platform"
 )
 
-// fixtureLookupUser builds a Lookup-shaped stub for resolveSMTPAllowedUIDs
+// fixtureLookupUser builds a Lookup-shaped stub for SMTPAllowedUIDs
 // tests so they do not depend on /etc/passwd entries that may not exist on
 // every test host.
 func fixtureLookupUser(t *testing.T, table map[string]string) func(string) (*user.User, error) {
@@ -21,24 +24,24 @@ func fixtureLookupUser(t *testing.T, table map[string]string) func(string) (*use
 	}
 }
 
-func TestResolveSMTPAllowedUIDsAlwaysIncludesRoot(t *testing.T) {
+func TestSMTPAllowedUIDsAlwaysIncludesRoot(t *testing.T) {
 	prev := smtpAllowlistLookupUser
 	smtpAllowlistLookupUser = fixtureLookupUser(t, map[string]string{})
 	t.Cleanup(func() { smtpAllowlistLookupUser = prev })
 
-	got := resolveSMTPAllowedUIDs(nil)
+	got := SMTPAllowedUIDs(nil)
 	if len(got) == 0 || got[0] != 0 {
-		t.Fatalf("resolveSMTPAllowedUIDs([]) = %v, want first entry 0 (root)", got)
+		t.Fatalf("SMTPAllowedUIDs([]) = %v, want first entry 0 (root)", got)
 	}
 }
 
-// TestResolveSMTPAllowedUIDsAlwaysIncludesMailnull is the regression guard
+// TestSMTPAllowedUIDsAlwaysIncludesMailnull is the regression guard
 // for the scenario where smtp_allow_users lists cpanel + a handful of
 // cpanel accounts + root but NOT mailnull. Exim's queue runner switches to
 // mailnull for delivery, so its SYN packets to port 25 are dropped by the
 // engine's allow-list. The queue grinds to a halt while CSM keeps
 // reporting healthy.
-func TestResolveSMTPAllowedUIDsAlwaysIncludesMailnull(t *testing.T) {
+func TestSMTPAllowedUIDsAlwaysIncludesMailnull(t *testing.T) {
 	prev := smtpAllowlistLookupUser
 	smtpAllowlistLookupUser = fixtureLookupUser(t, map[string]string{
 		"mailnull": "47",
@@ -46,7 +49,7 @@ func TestResolveSMTPAllowedUIDsAlwaysIncludesMailnull(t *testing.T) {
 	})
 	t.Cleanup(func() { smtpAllowlistLookupUser = prev })
 
-	got := resolveSMTPAllowedUIDs([]string{"cpanel"})
+	got := SMTPAllowedUIDs([]string{"cpanel"})
 	has := func(uid uint32) bool {
 		for _, x := range got {
 			if x == uid {
@@ -56,17 +59,17 @@ func TestResolveSMTPAllowedUIDsAlwaysIncludesMailnull(t *testing.T) {
 		return false
 	}
 	if !has(47) {
-		t.Errorf("resolveSMTPAllowedUIDs = %v, missing mailnull (UID 47) -- queued mail will be silently dropped by the OUTPUT chain", got)
+		t.Errorf("SMTPAllowedUIDs = %v, missing mailnull (UID 47) -- queued mail will be silently dropped by the OUTPUT chain", got)
 	}
 	if !has(0) {
-		t.Errorf("resolveSMTPAllowedUIDs = %v, missing root (UID 0)", got)
+		t.Errorf("SMTPAllowedUIDs = %v, missing root (UID 0)", got)
 	}
 	if !has(201) {
-		t.Errorf("resolveSMTPAllowedUIDs = %v, missing operator-supplied cpanel (UID 201)", got)
+		t.Errorf("SMTPAllowedUIDs = %v, missing operator-supplied cpanel (UID 201)", got)
 	}
 }
 
-func TestResolveSMTPAllowedUIDsDedupsRootMailnullAndConfig(t *testing.T) {
+func TestSMTPAllowedUIDsDedupsRootMailnullAndConfig(t *testing.T) {
 	prev := smtpAllowlistLookupUser
 	smtpAllowlistLookupUser = fixtureLookupUser(t, map[string]string{
 		"mailnull": "47",
@@ -75,14 +78,14 @@ func TestResolveSMTPAllowedUIDsDedupsRootMailnullAndConfig(t *testing.T) {
 	})
 	t.Cleanup(func() { smtpAllowlistLookupUser = prev })
 
-	got := resolveSMTPAllowedUIDs([]string{"root", "mailnull", "alice", "alice"})
+	got := SMTPAllowedUIDs([]string{"root", "mailnull", "alice", "alice"})
 	want := []uint32{0, 47, 1001}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("resolveSMTPAllowedUIDs = %v, want %v (root + mailnull + alice, no duplicates)", got, want)
+		t.Errorf("SMTPAllowedUIDs = %v, want %v (root + mailnull + alice, no duplicates)", got, want)
 	}
 }
 
-func TestResolveSMTPAllowedUIDsSkipsUnknownUsers(t *testing.T) {
+func TestSMTPAllowedUIDsSkipsUnknownUsers(t *testing.T) {
 	prev := smtpAllowlistLookupUser
 	smtpAllowlistLookupUser = fixtureLookupUser(t, map[string]string{
 		"mailnull": "47",
@@ -90,24 +93,24 @@ func TestResolveSMTPAllowedUIDsSkipsUnknownUsers(t *testing.T) {
 	})
 	t.Cleanup(func() { smtpAllowlistLookupUser = prev })
 
-	got := resolveSMTPAllowedUIDs([]string{"valid", "ghost", "alsoghost"})
+	got := SMTPAllowedUIDs([]string{"valid", "ghost", "alsoghost"})
 	want := []uint32{0, 47, 1001}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("resolveSMTPAllowedUIDs = %v, want %v (unknown users skipped, not fatal)", got, want)
+		t.Errorf("SMTPAllowedUIDs = %v, want %v (unknown users skipped, not fatal)", got, want)
 	}
 }
 
-func TestResolveSMTPAllowedUIDsMailnullAbsentDoesNotCrash(t *testing.T) {
+func TestSMTPAllowedUIDsMailnullAbsentDoesNotCrash(t *testing.T) {
 	prev := smtpAllowlistLookupUser
 	smtpAllowlistLookupUser = fixtureLookupUser(t, map[string]string{
 		"cpanel": "201",
 	})
 	t.Cleanup(func() { smtpAllowlistLookupUser = prev })
 
-	got := resolveSMTPAllowedUIDs([]string{"cpanel"})
+	got := SMTPAllowedUIDs([]string{"cpanel"})
 	want := []uint32{0, 201}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("resolveSMTPAllowedUIDs = %v, want %v (mailnull absent on host -> only root + cpanel)", got, want)
+		t.Errorf("SMTPAllowedUIDs = %v, want %v (mailnull absent on host -> only root + cpanel)", got, want)
 	}
 }
 
@@ -122,7 +125,31 @@ func TestDefaultSMTPAllowUsersWithoutCPanelUsers(t *testing.T) {
 	smtpAllowlistLookupUser = fixtureLookupUser(t, map[string]string{"mailnull": "47"})
 	t.Cleanup(func() { smtpAllowlistLookupUser = prev })
 
-	if got, want := resolveSMTPAllowedUIDs(def), []uint32{0, 47}; !reflect.DeepEqual(got, want) {
-		t.Errorf("resolveSMTPAllowedUIDs(default) = %v, want %v", got, want)
+	if got, want := SMTPAllowedUIDs(def), []uint32{0, 47}; !reflect.DeepEqual(got, want) {
+		t.Errorf("SMTPAllowedUIDs(default) = %v, want %v", got, want)
+	}
+}
+
+// A mail server that runs as its own system user keeps sending without an
+// operator listing it. A hosted account that took such a name does not.
+func TestSMTPAllowedUIDsIncludeTheHostMailServer(t *testing.T) {
+	platform.ResetForTest()
+	none := platform.PanelNone
+	platform.SetOverrides(platform.Overrides{Panel: &none})
+	t.Cleanup(platform.ResetForTest)
+	withUsers := func(table map[string]string) {
+		prev := smtpAllowlistLookupUser
+		smtpAllowlistLookupUser = fixtureLookupUser(t, table)
+		t.Cleanup(func() { smtpAllowlistLookupUser = prev })
+	}
+	withUsers(map[string]string{"postfix": "89", "Debian-exim": "101", "stalwart": "998"})
+	got := SMTPAllowedUIDs([]string{})
+	slices.Sort(got)
+	if want := []uint32{0, 89, 101, 998}; !reflect.DeepEqual(got, want) {
+		t.Errorf("system mail users: SMTPAllowedUIDs = %v, want %v", got, want)
+	}
+	withUsers(map[string]string{"postfix": "1500", "Debian-exim": "1501", "dovenull": "1000"})
+	if got := SMTPAllowedUIDs([]string{}); !reflect.DeepEqual(got, []uint32{0}) {
+		t.Errorf("hosted accounts with mail user names: SMTPAllowedUIDs = %v, want only root", got)
 	}
 }

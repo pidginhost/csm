@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/firewall"
@@ -34,6 +35,7 @@ const maxOpenConnectionWarnings = 10
 
 type tcpSocket struct {
 	local, remote netip.AddrPort
+	uid           uint32
 	inbound       bool
 }
 
@@ -53,7 +55,7 @@ func readTCPTable(name string) []tcpSocket {
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
-		if len(fields) < 4 || (fields[3] != "01" && fields[3] != "0A") {
+		if len(fields) < 8 || (fields[3] != "01" && fields[3] != "0A") {
 			continue
 		}
 		local, err := netutil.ParseProcSocketAddress(fields[1])
@@ -75,7 +77,11 @@ func readTCPTable(name string) []tcpSocket {
 		if err != nil || remote.Port() == 0 || remote.Addr().IsUnspecified() || local.Addr().Is4() != remote.Addr().Is4() {
 			continue
 		}
-		sockets = append(sockets, tcpSocket{local: local, remote: remote})
+		uid, err := strconv.ParseUint(fields[7], 10, 32)
+		if err != nil {
+			continue
+		}
+		sockets = append(sockets, tcpSocket{local: local, remote: remote, uid: uint32(uid)})
 	}
 	if scanner.Err() != nil {
 		return nil
@@ -283,7 +289,7 @@ func (p *connPolicy) outboundFamilyRefuses(ip net.IP, port int, ipv6 bool) bool 
 	if (ipv6 && !ipv6Filtered) || (!ipv6 && !ipv4Filtered) {
 		return false
 	}
-	// smtp_block decides mail ports per user, which this table cannot judge.
+	// smtp_block decides mail ports per user; probeSMTPBlock judges those.
 	if p.fw.SMTPBlock && containsPort(p.fw.SMTPPorts, port) {
 		return false
 	}

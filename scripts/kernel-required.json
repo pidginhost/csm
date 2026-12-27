@@ -232,6 +232,10 @@
     "Name": "TestKernelGateSurvivesRulesetReload"
   },
   {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelSMTPBlockWithoutAPortList"
+  },
+  {
     "Package": "github.com/pidginhost/csm/internal/checks",
     "Name": "TestKernelLockedPreloadFileIsReplaced"
   }

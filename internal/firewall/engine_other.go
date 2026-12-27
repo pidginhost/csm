@@ -234,3 +234,5 @@ func (e *Engine) SettleHeldRows() error { return nil }
 func (e *Engine) SetBootClock(_ func() (string, time.Duration, error)) {}
 
 func (e *Engine) LockedLocalPortUIDs() map[int][]uint32 { return nil }
+
+func (e *Engine) SMTPRestriction() *SMTPRestriction { return nil }

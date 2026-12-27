@@ -601,7 +601,7 @@ firewall:
   deny_ip_limit: 3000           # max permanent blocks (0 = unlimited)
   deny_temp_ip_limit: 500       # max temporary blocks
   smtp_block: false             # restrict outbound SMTP to allowed users only
-  smtp_allow_users:             # users allowed to send mail (root always allowed)
+  smtp_allow_users:             # users allowed to send mail (root and the mail server always allowed)
     - cpanel
     - mailman
   smtp_ports:

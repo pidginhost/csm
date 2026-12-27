@@ -177,12 +177,13 @@ func firewallEgressResults(cfg *Config) []ValidationResult {
 	}
 
 	ipv4Filtered, ipv6Filtered, tcp6Out := egressFilter(fw)
-	if !ipv4Filtered && !ipv6Filtered {
+	if !ipv4Filtered && !ipv6Filtered && !fw.SMTPRestricted() {
 		return nil
 	}
 
 	// smtp_block installs per-UID accepts and then a drop for each mail port
-	// ahead of both the IPv4 bypass and the configured port rules. The daemon
+	// ahead of both the IPv4 bypass and the configured port rules, and does
+	// so on an output chain that filters nothing else too. The daemon
 	// runs as root, which is always accepted; required_tcp_out describes a
 	// separate service whose UID this validator cannot prove is allowed.
 	smtpRestricted := func(port int) bool {
@@ -204,7 +205,7 @@ func firewallEgressResults(cfg *Config) []ValidationResult {
 		if outAllowReachesAnyDst(fw, dep.port, true) {
 			return false
 		}
-		return !containsPort(tcp6Out, dep.port)
+		return ipv6Filtered && !containsPort(tcp6Out, dep.port)
 	}
 
 	deps := outboundDependencies(cfg)
@@ -231,7 +232,7 @@ func firewallEgressResults(cfg *Config) []ValidationResult {
 		// warning above covers both families only when IPv4 is filtered too.
 		// With only udp6_out configured, the engine bypasses IPv4 wholesale
 		// but still drops IPv6 TCP, so that shape needs a tcp6_out warning.
-		isBlocked6 := wantV6 && ipv6Filtered && blocked6(dep)
+		isBlocked6 := wantV6 && fw.IPv6 && blocked6(dep)
 		if isBlocked6 && (len(fw.TCP6Out) > 0 || !isBlocked4) {
 			results = append(results, ValidationResult{"warn", "firewall.tcp6_out",
 				egressBlockedMessage(dep, "tcp6_out", smtpRestricted(dep.port)) +

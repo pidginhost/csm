@@ -226,3 +226,37 @@ func TestFirewallStatusNamesRulesLeft(t *testing.T) {
 		}
 	}
 }
+
+// After a rollback the rejected settings stay in the config file and come
+// back at the next start. Status and doctor say so while they differ.
+func TestDoctorAndStatusReportRolledBackSettingsOnDisk(t *testing.T) {
+	for _, differs := range []bool{false, true} {
+		automation := health.AutomationStatus{FirewallEnabled: true, FirewallManaged: true, FirewallConfigDiffers: differs}
+		payload, err := json.Marshal(control.StatusResult{Snapshot: &health.Snapshot{
+			StartedAt: time.Now(), StoreHealthy: true, Watchers: map[string]bool{"file": true}, Automation: automation,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := buildDoctorReport(func() (*config.Config, error) { return validDoctorConfig(), nil }, func() ([]byte, error) { return payload, nil }, integrityOK)
+		var rows []DoctorCheck
+		for _, check := range report.Checks {
+			if check.Name == "firewall settings" {
+				rows = append(rows, check)
+			}
+		}
+		status := captureStdout(t, func() { printAutomationStatusHuman(automation) })
+		if !differs {
+			if len(rows) != 0 || strings.Contains(status, "firewall settings") {
+				t.Fatalf("matching settings reported: %+v\n%s", rows, status)
+			}
+			continue
+		}
+		if len(rows) != 1 || rows[0].Status != "warn" || !strings.Contains(rows[0].Message, "next") || !strings.Contains(rows[0].Fix, "apply-confirmed") {
+			t.Fatalf("doctor does not report the settings on disk: %+v", rows)
+		}
+		if !strings.Contains(status, "firewall settings: the file differs from the running settings") {
+			t.Fatalf("status does not report the settings on disk:\n%s", status)
+		}
+	}
+}

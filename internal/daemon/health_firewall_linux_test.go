@@ -78,3 +78,19 @@ func TestAutomationStatusLocalPortLocks(t *testing.T) {
 		t.Fatalf("without an engine FirewallLocalPortLocks = %v, want none", got)
 	}
 }
+
+// A configured smtp_block that no applied rules enforce is not reported.
+func TestAutomationStatusSMTPBlockUnapplied(t *testing.T) {
+	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25}}}
+	prev := config.Active()
+	config.SetActive(cfg)
+	t.Cleanup(func() { config.SetActive(prev) })
+
+	eng, err := firewall.NewEngine(cfg.Firewall, t.TempDir())
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if got := (&Daemon{cfg: cfg, fwEngine: eng}).AutomationStatus().FirewallSMTPBlock; got != nil {
+		t.Fatalf("unapplied FirewallSMTPBlock = %+v, want none", got)
+	}
+}

@@ -157,13 +157,27 @@ type AutomationStatus struct {
 	// users open new local connections to; empty without a live engine.
 	FirewallLocalPortLocks []int `json:"firewall_local_port_locks,omitempty"`
 	// FirewallLocalPortLockUIDs are the UIDs admitted by those installed locks.
-	FirewallLocalPortLockUIDs     map[int][]uint32 `json:"firewall_local_port_lock_uids,omitempty"`
-	FirewallRollbackPending       bool             `json:"firewall_rollback_pending"`
-	FirewallRollbackSecondsRemain int64            `json:"firewall_rollback_remaining_seconds,omitempty"`
+	FirewallLocalPortLockUIDs map[int][]uint32 `json:"firewall_local_port_lock_uids,omitempty"`
+	// FirewallSMTPBlock is the outbound mail restriction the live rules
+	// enforce; nil when they enforce none, whatever the setting says.
+	FirewallSMTPBlock             *FirewallSMTPBlock `json:"firewall_smtp_block,omitempty"`
+	FirewallRollbackPending       bool               `json:"firewall_rollback_pending"`
+	FirewallRollbackSecondsRemain int64              `json:"firewall_rollback_remaining_seconds,omitempty"`
 	// FirewallConfirmation is a pending `csm firewall apply-confirmed`
 	// window; nil when none is.
 	FirewallConfirmation *FirewallConfirmation `json:"firewall_confirmation,omitempty"`
-	LastAction           *AutomationAction     `json:"last_action,omitempty"`
+	// FirewallConfigDiffers is set after a firewall change was rolled back
+	// while the config file still differs from the running settings.
+	FirewallConfigDiffers bool              `json:"firewall_config_differs,omitempty"`
+	LastAction            *AutomationAction `json:"last_action,omitempty"`
+}
+
+// FirewallSMTPBlock is the outbound mail restriction in force: the ports
+// only UIDs may open, and whether it covers IPv6 as well as IPv4.
+type FirewallSMTPBlock struct {
+	Ports []int    `json:"ports"`
+	UIDs  []uint32 `json:"uids"`
+	IPv6  bool     `json:"ipv6"`
 }
 
 // FirewallConfirmation is a pending CLI confirmation window: when its

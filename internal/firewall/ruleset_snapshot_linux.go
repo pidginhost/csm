@@ -32,6 +32,22 @@ func (e *Engine) AppliedRuleset() string {
 	return e.appliedRuleset
 }
 
+// SMTPRestriction reports the smtp_block policy in force, read from the
+// rules CSM installed or a rollback restored, not from the configuration.
+// It is nil when there is none or the live rules no longer match.
+func (e *Engine) SMTPRestriction() *SMTPRestriction {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	applied := parseSMTPRestriction(e.appliedRuleset)
+	if applied == nil {
+		return nil
+	}
+	if current, err := e.readRulesetLocked(); err != nil || current != e.appliedRuleset {
+		return nil
+	}
+	return applied
+}
+
 // RestoreRuleset serializes the kernel replacement and its proofs with Apply
 // and lock readers. A monitoring failure must not undo a successful restore.
 func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreErr, monitorErr error) {

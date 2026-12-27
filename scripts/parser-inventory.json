@@ -1128,6 +1128,7 @@
       "internal/daemon.whmapi1ResultError": "whmapi1 hold or release outgoing mail reply status",
       "internal/firewall.decodeBlockExpressions": "Kernel nftables netlink rule dump",
       "internal/firewall.decodeBlockRule": "nftables rule from the kernel",
+      "internal/firewall.parseSMTPRestriction": "nft listing of CSM's own table",
       "internal/kmitigation.parseKernelConfig": "running kernel's build config text",
       "internal/sdnotify.parseWatchdogTimeout": "WATCHDOG_USEC variable set by systemd",
       "internal/stalwartapi.listenOwners": "/proc/net/tcp and tcp6 listening socket rows",

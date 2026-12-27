@@ -46,6 +46,7 @@ func (d *Daemon) refreshFirewallFromDisk() (previous *firewall.FirewallConfig, e
 	if err != nil {
 		return nil, err
 	}
+	d.reportSMTPBlock(effective)
 	previous = d.fwEngine.Config()
 	d.fwEngine.SetConfig(effective)
 	return previous, nil

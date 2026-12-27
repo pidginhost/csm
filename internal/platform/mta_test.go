@@ -79,3 +79,17 @@ func TestIsMTAUserDoesNotTrustHostedStalwartNames(t *testing.T) {
 		}
 	}
 }
+
+// Exim delivers as its own user off cPanel too, under the distribution's
+// name for it. Hosted accounts can hold neither name's exemption.
+func TestLocalMTAIdentitiesIncludesEximOffCpanel(t *testing.T) {
+	got := LocalMTAIdentities(Info{OS: OSUbuntu})
+	for _, name := range []string{"exim", "Debian-exim"} {
+		if !got.IsMTAUser(name, 101) {
+			t.Errorf("expected %q in MTA system users; got %+v", name, got.SystemUsers)
+		}
+		if got.IsMTAUser(name, 1000) {
+			t.Errorf("hosted account %q must not receive an automatic MTA exemption", name)
+		}
+	}
+}

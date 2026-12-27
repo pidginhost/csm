@@ -80,7 +80,7 @@ func (m MTAIdents) IsMTAProcess(basename string) bool {
 // LocalMTAIdentities returns the MTA users and process basenames that
 // should be considered legitimate on the detected platform. cPanel
 // hosts get exim variants; non-cPanel hosts get the postfix/dovecot
-// baseline plus Stalwart.
+// baseline plus Exim and Stalwart system users.
 func LocalMTAIdentities(info Info) MTAIdents {
 	users := []string{
 		"mail",
@@ -109,7 +109,7 @@ func LocalMTAIdentities(info Info) MTAIdents {
 		processes = append(processes, "exim", "exim4")
 	} else {
 		// Hosting accounts can claim these names on non-cPanel hosts too.
-		systemUsers = []string{"stalwart", "stalwart-mail"}
+		systemUsers = []string{"exim", "Debian-exim", "stalwart", "stalwart-mail"}
 	}
 	return MTAIdents{Users: users, SystemUsers: systemUsers, Processes: processes}
 }

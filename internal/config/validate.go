@@ -1091,6 +1091,11 @@ func firewallValueResults(fw *firewall.FirewallConfig) []ValidationResult {
 		}
 	}
 
+	if fw.SMTPBlock && len(fw.SMTPPorts) == 0 {
+		results = append(results, ValidationResult{"warn", "firewall.smtp_ports",
+			"smtp_block is on but no port is listed, so outgoing mail is not restricted"})
+	}
+
 	// The engine only builds the range rule when both ends are set, so a
 	// half-configured range is silently inert rather than wrong.
 	if fw.PassiveFTPStart != 0 || fw.PassiveFTPEnd != 0 {
@@ -1686,6 +1691,7 @@ func ValidateDeep(cfg *Config) []ValidationResult {
 	// SSH reachability and open connections under the configured firewall policy
 	results = append(results, probeSSHLockout(cfg)...)
 	results = append(results, probeOpenConnections(cfg)...)
+	results = append(results, probeSMTPBlock(cfg)...)
 
 	return results
 }
@@ -1723,7 +1729,7 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 	case "infra_ips":
 		return infraIPEntryResults("error", "infra_ips", cfg.InfraIPs)
 	case "firewall":
-		return append(probeSSHLockout(cfg), probeOpenConnections(cfg)...)
+		return slices.Concat(probeSSHLockout(cfg), probeOpenConnections(cfg), probeSMTPBlock(cfg))
 	case "php_shield":
 		return phpShieldExemptAccountResults(cfg, "error")
 	case "challenge":

@@ -89,6 +89,7 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 		csmlog.Error("auto-block retry state unreadable", "err", err)
 	}
 	effectiveFirewall := config.EffectiveFirewallConfig(d.cfg)
+	d.reportSMTPBlock(effectiveFirewall)
 	if effectiveFirewall == nil || !effectiveFirewall.Enabled {
 		return
 	}

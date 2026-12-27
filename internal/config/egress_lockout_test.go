@@ -170,14 +170,19 @@ func TestValidateEgressSilentWithoutOutboundPolicy(t *testing.T) {
 		t.Errorf("no outbound policy means nothing is refused, got %v", got)
 	}
 
-	// createOutputChain returns its accept-all chain before smtp_block rules
-	// are added when every outbound list is empty.
+	// smtp_block restricts its ports without an outbound list too, so a
+	// port another service declares is refused to an unlisted user. Root's
+	// own mail and every other declared port stay reachable.
 	cfg.Firewall.SMTPBlock = true
 	cfg.Firewall.SMTPPorts = []int{25, 465, 587}
-	cfg.Firewall.RequiredTCPOut = []int{587}
-	if got := egressWarnings(cfg); len(got) != 0 {
-		t.Errorf("smtp_block does not alter an accept-all output chain, got %v", got)
+	cfg.Firewall.RequiredTCPOut = []int{587, 8443}
+	cfg.Alerts.Email.Enabled = true
+	cfg.Alerts.Email.SMTP = "relay.example.com:587"
+	got := egressWarnings(cfg)
+	if len(got) != 1 {
+		t.Fatalf("want only the declared mail port reported, got %v", got)
 	}
+	assertWarnMentions(t, got, "firewall.tcp_out", "required_tcp_out", "smtp_block", "587")
 }
 
 func TestValidateEgressUDPOnlyPolicyStillRestrictsTCP(t *testing.T) {

@@ -939,7 +939,9 @@
                 else if (_rspamd.status !== 'up') spam = 'warn';
             }
             setProtection('prot-antispam', spam, spamText);
-            setProtection('prot-smtp', _overview.smtp_restricted ? 'ok' : 'off', _overview.smtp_restricted ? 'restricted' : 'open');
+            if (_overview.smtp_restricted) setProtection('prot-smtp', 'ok', 'restricted');
+            else if (_overview.smtp_configured) setProtection('prot-smtp', 'bad', 'open, setting not applied');
+            else setProtection('prot-smtp', 'off', 'open');
         }
         if (_av) {
             var up = (_av.clamd_available ? 1 : 0) + (_av.yarax_available ? 1 : 0);
@@ -952,7 +954,7 @@
 
     // ---------- Sending accounts tab: SMTP firewall ----------
 
-    // The stats call reads the SMTP firewall settings and the last 500 log
+    // The stats call reads the applied SMTP restriction and the last 500 log
     // lines, so it runs only once the Sending accounts tab opens.
     var statsLoaded = false;
     var _statsSeq = 0;
@@ -1033,20 +1035,24 @@
         return el;
     }
 
-    // renderSMTPFirewall says on one line whether outbound SMTP is
-    // restricted, who may still send, and the SMTP port flood limits.
+    // renderSMTPFirewall says on one line whether the firewall restricts
+    // outbound SMTP now, who may still send, and the SMTP port flood limits.
     function renderSMTPFirewall(data) {
         var el = document.getElementById('email-sending-firewall');
         if (!el) return;
         var line = node('div', 'd-flex flex-wrap align-items-center column-gap-3 row-gap-1');
         var state = node('span', 'd-inline-flex align-items-center gap-2');
-        state.appendChild(node('span', 'status-dot ' + (data.smtp_block ? 'status-green' : 'status-secondary')));
+        var applied = data.smtp_applied;
+        var dot = applied ? 'ok' : (data.smtp_block ? 'bad' : 'off');
+        state.appendChild(node('span', 'status-dot ' + PROTECTION_DOTS[dot]));
         state.appendChild(node('span', 'text-muted', 'Outbound SMTP'));
-        state.appendChild(node('strong', null, data.smtp_block ? 'restricted' : 'open'));
+        var label = applied ? (applied.ipv6 ? 'restricted' : 'restricted for IPv4 only') : 'open';
+        if (!applied && data.smtp_block) label = 'open, setting not applied';
+        state.appendChild(node('strong', null, label));
         line.appendChild(state);
-        if (data.smtp_block) {
-            line.appendChild(fact('Ports', (data.smtp_ports || []).join(', ') || 'none'));
-            line.appendChild(fact('Allowed users', (data.smtp_allow_users || []).join(', ') || 'none'));
+        if (applied) {
+            line.appendChild(fact('Ports', (applied.ports || []).join(', ')));
+            line.appendChild(fact('Allowed users', (applied.users || []).join(', ')));
         }
         var limits = (data.port_flood || []).map(function(pf) {
             return 'Port ' + pf.port + ': ' + pf.hits + ' / ' + pf.window_seconds + 's';
