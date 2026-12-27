@@ -26,7 +26,7 @@ func TestRewriteSSHDConfigPrependsBlockAndDisablesGlobals(t *testing.T) {
 		"Match User backup",
 		"    X11Forwarding yes",
 	}, "\n")
-	got, _ := rewriteSSHDConfig(in, []keyValue{{"UseDNS", "no"}, {"MaxAuthTries", "4"}}, nil)
+	got, _, _ := rewriteSSHDConfig(in, []keyValue{{"UseDNS", "no"}, {"MaxAuthTries", "4"}}, nil)
 	lines := strings.Split(got, "\n")
 	want := []string{sshdBlockBegin, "MaxAuthTries 4", "UseDNS no", sshdBlockEnd, "Include /etc/ssh/sshd_config.d/*.conf"}
 	for i, w := range want {
@@ -42,8 +42,8 @@ func TestRewriteSSHDConfigPrependsBlockAndDisablesGlobals(t *testing.T) {
 }
 
 func TestRewriteSSHDConfigMergesExistingBlock(t *testing.T) {
-	first, _ := rewriteSSHDConfig("Port 2222\n", []keyValue{{"UseDNS", "no"}}, nil)
-	second, _ := rewriteSSHDConfig(first, []keyValue{{"X11Forwarding", "no"}}, nil)
+	first, _, _ := rewriteSSHDConfig("Port 2222\n", []keyValue{{"UseDNS", "no"}}, nil)
+	second, _, _ := rewriteSSHDConfig(first, []keyValue{{"X11Forwarding", "no"}}, nil)
 	if strings.Count(second, sshdBlockBegin) != 1 {
 		t.Fatalf("block duplicated:\n%s", second)
 	}
@@ -52,7 +52,7 @@ func TestRewriteSSHDConfigMergesExistingBlock(t *testing.T) {
 			t.Errorf("missing %q in\n%s", w, second)
 		}
 	}
-	if third, _ := rewriteSSHDConfig(second, []keyValue{{"X11Forwarding", "no"}}, nil); third != second {
+	if third, _, _ := rewriteSSHDConfig(second, []keyValue{{"X11Forwarding", "no"}}, nil); third != second {
 		t.Errorf("rewrite not idempotent:\n%s\n---\n%s", second, third)
 	}
 }
@@ -181,6 +181,36 @@ func TestApplySSHFixesValidatesAndReloads(t *testing.T) {
 	}
 	if bak, _ := os.ReadFile(path + ".csm-bak"); string(bak) != "UseDNS yes\n" {
 		t.Errorf("backup = %q", bak)
+	}
+}
+
+// Without intact markers the block's extent is unknown, and rewriting it can
+// take over the admin's own settings.
+func TestApplySSHFixesRefusesDamagedBlock(t *testing.T) {
+	const block = sshdBlockBegin + "\nUseDNS no\n"
+	for name, content := range map[string]string{
+		"no end marker": block + "Port 22\nPort 2222\nAllowUsers alice\nAllowUsers bob\n",
+		"match inside":  block + "PasswordAuthentication no\nMatch User backup\nPasswordAuthentication yes\n" + sshdBlockEnd + "\n",
+		"nested":        sshdBlockBegin + "\n" + block + sshdBlockEnd + "\n",
+		"second block":  block + sshdBlockEnd + "\nPort 22\n" + block + sshdBlockEnd + "\n",
+		"below a match": "Match User backup\n" + block + sshdBlockEnd + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			withHardeningUndoDir(t)
+			path := withTempSSHDConfig(t, content)
+			calls := recordCommands(t)
+			out := applySSHFixes([]store.AuditResult{{Name: "ssh_x11_forwarding", Category: "ssh"}})
+			if len(out) != 1 || out[0].Status != "failed" || !strings.Contains(out[0].Message, "CSM block") {
+				t.Fatalf("results = %+v", out)
+			}
+			if got := fileText(t, path); got != content || len(*calls) != 0 {
+				t.Fatalf("damaged block touched: %q, commands %q", got, *calls)
+			}
+			if got := fileText(t, path+".csm-bak"); got != "<absent>" {
+				t.Fatalf("backup replaced: %q", got)
+			}
+			wantNoUndoRecord(t, "ssh_x11_forwarding")
+		})
 	}
 }
 

@@ -182,6 +182,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm antispam learn --status` no longer lists deferred requests as unfinished; look one up by its ID.
 - On Postfix hosts, CSM accepts rspamd's milter socket when one side names it under `/var/run` and the other under `/run`.
 - New administrators and external scripts that an account scan or full scan job finds first in a site database are still alerted by the next scheduled scan.
+- An SSH hardening fix now stops and leaves the SSH configuration alone when the markers around CSM's settings are damaged.
 
 ## [4.24.0] - 2026-12-26
 
