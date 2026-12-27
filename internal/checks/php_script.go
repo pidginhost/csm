@@ -34,25 +34,96 @@ type phpScriptRisk struct {
 // of the host once, and only when a script needs them.
 type phpScripts struct {
 	ctx context.Context
-	// sites holds every known site. known reports that no site is missing.
+	// sites holds every place where a site can be. known reports that no
+	// other place can hold one.
 	sites func() (sites *DocrootIndex, known bool)
 }
 
 func newPHPScripts(ctx context.Context, cfg *config.Config) *phpScripts {
 	return &phpScripts{ctx: ctx, sites: sync.OnceValues(func() (*DocrootIndex, bool) {
-		roots, unread, complete := validatedDocrootSet(ctx, cfg)
-		paths := unread
-		for _, root := range roots {
-			paths = append(paths, root.path)
+		list := panelScriptSites
+		if platform.Detect().Panel == platform.PanelNone {
+			list = plainScriptSites
 		}
-		for _, path := range paths {
-			paths = append(paths, followScriptPath(path))
-		}
-		// Of the panels, only cPanel lists every site. account_roots can name
-		// some of them.
-		panel := platform.Detect().Panel
-		return NewDocrootIndex(paths), complete && (panel == platform.PanelCPanel || panel == platform.PanelNone)
+		paths, known := list(ctx, cfg)
+		return NewDocrootIndex(paths), known
 	})}
+}
+
+func panelScriptSites(_ context.Context, cfg *config.Config) (paths []string, known bool) {
+	roots, unread, complete := configuredDocrootSet(cfg)
+	paths = unread
+	for _, root := range roots {
+		paths = append(paths, root.path)
+	}
+	for _, path := range paths {
+		home, target := homeAccountRoot(path), followScriptPath(path)
+		if home == "" || !linkedScriptSite(home, target) {
+			continue
+		}
+		owner, err := osFS.Stat(home)
+		info, targetErr := osFS.Stat(target)
+		if err != nil || targetErr != nil {
+			continue
+		}
+		// Another account's directory is no site of this one.
+		uid, _, err := ownerFromInfo(owner)
+		targetUID, _, targetErr := ownerFromInfo(info)
+		if err == nil && targetErr == nil && uid == targetUID {
+			paths = append(paths, target)
+		}
+	}
+	// Only cPanel lists every site. account_roots can name some of them.
+	return paths, complete && platform.Detect().IsCPanel()
+}
+
+// plainScriptSites lists the sites the web servers declare. An account can
+// make its own site unusable. Its declared path still says where that site is,
+// so only a problem without one leaves other places in doubt.
+func plainScriptSites(ctx context.Context, cfg *config.Config) (paths []string, known bool) {
+	found := siteRootsFrom(ctx, cfg)
+	accounts, err := siteAccounts()
+	homes := make(map[uint32]string, len(accounts))
+	for _, account := range accounts {
+		homes[account.UID] = account.Home
+	}
+	known = err == nil
+	for _, root := range found.Roots {
+		for _, src := range root.Sources {
+			paths = append(paths, src.mapped, src.Path)
+			// Root can put a site anywhere, an account cannot.
+			home := homes[src.chooser]
+			if src.chooser == 0 || src.chooser == root.UID && home != "" && linkedScriptSite(home, root.Path) {
+				paths = append(paths, root.Path)
+			}
+		}
+	}
+	for _, place := range found.boundaries {
+		if place.uid == 0 {
+			paths = append(paths, place.path)
+		}
+	}
+	for _, issue := range found.Issues {
+		paths = append(append(paths, issue.Source.mapped), issue.Source.folders...)
+		// Every other problem of account_roots has a boundary.
+		located := issue.Source.mapped != "" || issue.Source.Kind == "account_roots" && issue.Remedy != remedySitePattern
+		known = known && (located || issue.Severity != SiteIssueGap)
+	}
+	return paths, known
+}
+
+// linkedScriptSite reports whether a site of the account with this home can be
+// at target, where the account's own link leads. The link must not turn the
+// home, what is above it, or a directory that is judged here into a site.
+func linkedScriptSite(home, target string) bool {
+	inside := target + "/"
+	if isPathWithinOrEqual(followScriptPath(home), target) || strings.Contains(inside, "/tmp/") || strings.Contains(inside, "/.config/") {
+		return false
+	}
+	// A home can have a second path, such as in a jailed shell.
+	info, err := osFS.Stat(home)
+	targetInfo, targetErr := osFS.Stat(target)
+	return err == nil && targetErr == nil && !os.SameFile(info, targetInfo)
 }
 
 // judge returns nil for a script in an ordinary place. Only a Critical risk

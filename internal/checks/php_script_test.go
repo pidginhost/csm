@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -441,5 +442,105 @@ func TestPHPProcessOnPanelsWithoutASiteList(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// sharedHost shows the directory of as at path, like a bind mount, and home
+// as the directory of another user.
+type sharedHost struct {
+	phpWorker
+	path, as, home string
+}
+
+func (h sharedHost) Stat(name string) (os.FileInfo, error) {
+	if name == h.path {
+		name = h.as
+	}
+	info, err := h.phpWorker.Stat(name)
+	if err != nil || name != h.home {
+		return info, err
+	}
+	st := *info.Sys().(*syscall.Stat_t)
+	st.Uid++
+	return otherOwner{info, &st}, nil
+}
+
+type otherOwner struct {
+	os.FileInfo
+	st *syscall.Stat_t
+}
+
+func (o otherOwner) Sys() any { return o.st }
+
+// An account chooses what stands at its document root. A link there must not
+// turn a private directory, of this or of another account, into a site.
+func TestPHPProcessLinkedDocroot(t *testing.T) {
+	h := newPHPHost(t)
+	h.cfg.AccountRoots = nil
+	base := filepath.Dir(filepath.Dir(h.home))
+	bob := filepath.Join(filepath.Dir(h.home), "bob")
+	alias, disk := filepath.Join(base, "alias"), filepath.Join(base, "disk/alice")
+	hidden := filepath.Join(h.home, ".config/htop/x.php")
+	temp := filepath.Join(h.home, "tmp/app/tmp/x.php")
+	release := filepath.Join(h.home, "releases/3/tmp/x.php")
+	moved := filepath.Join(disk, "tmp/x.php")
+	for _, dir := range []string{
+		filepath.Join(bob, "public_html"), alias, filepath.Join(disk, "tmp"), filepath.Dir(temp), filepath.Dir(release),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, home, target, script string
+		stopped                    bool
+	}{
+		{"no link", h.home, "", hidden, true},
+		{"own home", h.home, h.home, hidden, true},
+		{"own home, relative", h.home, ".", hidden, true},
+		{"above the homes", h.home, filepath.Dir(h.home), hidden, true},
+		{"root, from another account", bob, "/", hidden, true},
+		{"another home", bob, h.home, hidden, true},
+		{"release directory of another home", bob, filepath.Join(h.home, "releases/3"), release, true},
+		{"the hidden directory", h.home, filepath.Join(h.home, ".config"), hidden, true},
+		{"below the hidden directory", h.home, filepath.Join(h.home, ".config/htop"), hidden, true},
+		{"below the temp directory", h.home, filepath.Join(h.home, "tmp/app"), temp, true},
+		{"home behind a bind mount", h.home, alias, filepath.Join(alias, ".config/x.php"), true},
+		{"release directory", h.home, filepath.Join(h.home, "releases/3"), release, false},
+		{"other disk", h.home, disk, moved, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docroot := filepath.Join(tc.home, "public_html")
+			if tc.target != "" {
+				if err := errors.Join(os.Rename(docroot, docroot+".old"), os.Symlink(tc.target, docroot)); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := errors.Join(os.Remove(docroot), os.Rename(docroot+".old", docroot)); err != nil {
+						t.Fatal(err)
+					}
+				}()
+			}
+			// The scan and the signal use the same judge.
+			withMockOS(t, sharedHost{phpWorker{}, alias, h.home, bob})
+			risk := newPHPScripts(context.Background(), h.cfg).judge("700", []byte("lsphp\x00"+tc.script+"\x00"))
+			if risk == nil || (risk.severity == alert.Critical) != tc.stopped {
+				t.Errorf("risk = %+v, want stopped %v", risk, tc.stopped)
+			}
+		})
+	}
+}
+
+// A link that leads to itself in one account says nothing about the others.
+func TestPHPProcessLoopInAnotherAccount(t *testing.T) {
+	h := newPHPHost(t)
+	bob := filepath.Join(filepath.Dir(h.home), "bob")
+	h.cfg.AccountRoots = []string{filepath.Join(filepath.Dir(h.home), "*/domains/*/public_html")}
+	if err := errors.Join(os.Mkdir(bob, 0o755), os.Symlink("domains", filepath.Join(bob, "domains"))); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(h.home, ".config/htop/x.php")
+	if severity, stopped := phpOutcome(t, h, phpWorker{cmdline: "lsphp\x00" + script + "\x00"}); severity != int(alert.Critical) || !stopped {
+		t.Errorf("severity = %d, stopped = %v", severity, stopped)
 	}
 }
