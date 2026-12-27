@@ -155,13 +155,65 @@ func TestSignatureMatchWithoutResponseKeepsEscalation(t *testing.T) {
 	signature.Details = "Category: webshell\nDescription: sample\nMatched: sample"
 	php := realtimePHPFinding("obfuscated_php_realtime", path)
 	for _, batch := range [][]alert.Finding{{signature, php}, {php, signature}} {
-		if got := AutoQuarantineFiles(escalationConfig(), []alert.Finding{signature}); len(got) != 0 {
+		if got := AutoQuarantineFiles(escalationConfig(), batch); len(got) != 0 {
 			t.Fatalf("the signature response acted: %+v", got)
 		}
 		got := EscalateRealtimePHP(escalationConfig(), batch)
 		if len(got) != 1 || got[0].Check != "obfuscated_php" || got[0].FilePath != path {
 			t.Fatalf("escalated = %+v, want the scheduled verdict for %s", got, path)
 		}
+	}
+}
+
+func TestCoveredSignatureSkipsPathLookup(t *testing.T) {
+	withMockOS(t, failingOS{t})
+	signature := realtimePHPFinding("signature_match_realtime", filepath.Join(t.TempDir(), "x.php"))
+	handled := signature
+	handled.AutoFileResponseEvaluated = true
+	for _, batch := range [][]alert.Finding{{signature, handled}, {handled, signature}} {
+		if got := AutoQuarantineFiles(escalationConfig(), batch); len(got) != 0 {
+			t.Fatalf("covered path got %d actions", len(got))
+		}
+		if !batch[0].AutoFileResponseEvaluated || !batch[1].AutoFileResponseEvaluated {
+			t.Fatal("duplicate signature lost the earlier response")
+		}
+	}
+}
+
+func TestFailedSignatureResponseStillCoversPHP(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "  max_file_actions_per_hour: 1\n")
+	if err := os.WriteFile(quarantineDir, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	body := makeHighEntropyContent(t, 2048)
+	signature := responseFile(t, homes, "alice", "x.php", body)
+	signature.Check, signature.Details = "signature_match_realtime", "Category: webshell\n"
+	php := realtimePHPFinding("obfuscated_php_realtime", signature.FilePath)
+	batch := []alert.Finding{php, signature, signature}
+	for range 2 {
+		if actions := AutoQuarantineFiles(cfg, batch); len(actions) != 0 {
+			t.Fatalf("unexpected actions after failure: %+v", actions)
+		}
+		if !batch[1].AutoFileResponseEvaluated || !batch[2].AutoFileResponseEvaluated {
+			t.Fatal("failed response left a signature open for retry")
+		}
+		if got := RealtimePHPEscalationCandidates(cfg, batch); len(got) != 0 {
+			t.Fatalf("failed response queued %d further analyses", len(got))
+		}
+	}
+	assertResponseFile(t, signature.FilePath, body)
+
+	// A later detection can reach the limit. The refusal also covers PHP.
+	batch = []alert.Finding{signature, php}
+	if actions := AutoQuarantineFiles(cfg, batch); len(actions) != 1 || actions[0].Check != "auto_response_paused" {
+		t.Fatalf("expected a budget refusal, got %+v", actions)
+	}
+	if !batch[0].AutoFileResponseEvaluated || len(RealtimePHPEscalationCandidates(cfg, batch)) != 0 {
+		t.Fatal("budget refusal left the signature open for another response")
+	}
+	state, err := readFileResponseState(filepath.Join(cfg.StatePath, fileResponseStateName), time.Now())
+	if err != nil || len(state.Attempts) != 1 || !state.Attempts[0].Failed {
+		t.Fatalf("want one failed attempt, got %+v, %v", state.Attempts, err)
 	}
 }
 
@@ -308,8 +360,12 @@ func TestWeakRuleMatchesLeaveTheFileToTheAnalysis(t *testing.T) {
 	batch := []alert.Finding{signature, realtimePHPFinding("yara_match_realtime", path), realtimePHPFinding("obfuscated_php_realtime", path)}
 	cfg := escalationConfig()
 	cfg.StatePath = t.TempDir()
+	cfg.AutoResponse.MaxFileActionsPerHour = 1
 	if got := AutoQuarantineFiles(cfg, batch); len(got) != 0 {
 		t.Fatalf("a weak match moved the file: %+v", got)
+	}
+	if batch[0].AutoFileResponseEvaluated || batch[1].AutoFileResponseEvaluated {
+		t.Fatal("weak rule match claimed the file response")
 	}
 	verdict := EscalateRealtimePHP(cfg, batch)
 	if len(verdict) != 1 || verdict[0].Check != "obfuscated_php" {

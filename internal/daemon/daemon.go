@@ -1966,8 +1966,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 				}
 			}
 		}
-		candidates := checks.RealtimePHPEscalationCandidates(cfg, escalationSources)
-		d.queuePHPEscalations(filterUnsuppressedFindings(d.store, d.store.FilterNew(candidates), suppressions))
+		candidates := checks.FilterRealtimePHPEscalations(cfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
+			return filterUnsuppressedFindings(d.store, d.store.FilterNew(reports), suppressions)
+		})
+		d.queuePHPEscalations(candidates)
 	}
 
 	// Auto-block and permission fix run on ALL findings (not just new ones).

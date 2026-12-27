@@ -283,17 +283,21 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			continue
 		}
 		key := filepath.Clean(path)
+		if seen[key] {
+			findings[i].AutoFileResponseEvaluated = true
+			continue
+		}
 		realtime := f.Check == "signature_match_realtime"
 		info, err := osFS.Lstat(path)
 		found := err == nil && info.Mode()&os.ModeSymlink == 0
 		// Judge first what needs the bytes, so that an outdated finding uses
 		// no attempt. A signature match too weak to act stays unmarked for the
 		// same reason. responseContent judges the bytes that are moved.
-		if realtime && !seen[key] && (!found || !realtimeMatchAt(f, path, nil, info)) {
+		if realtime && (!found || !realtimeMatchAt(f, path, nil, info)) {
 			continue
 		}
 		findings[i].AutoFileResponseEvaluated = true
-		if seen[key] || !found {
+		if !found {
 			continue
 		}
 		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {

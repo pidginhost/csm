@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -184,6 +185,51 @@ func TestDispatchBatchEscalatesPHPBesideSignatureMatch(t *testing.T) {
 	})
 	if len(d.phpEscalations) != 1 {
 		t.Fatalf("queued %d analyses, want 1", len(d.phpEscalations))
+	}
+}
+
+func TestWeakSignatureLeavesNewPHPFindingEligible(t *testing.T) {
+	for _, order := range []string{"seen first", "new first"} {
+		t.Run(order, func(t *testing.T) {
+			cfg, hook := emailRepeatSetup(t)
+			cfg.AutoResponse.Enabled = true
+			cfg.AutoResponse.QuarantineFiles = true
+			d := openRepeatDaemon(t, cfg)
+			path := filepath.Join(t.TempDir(), "x.php")
+			if err := os.WriteFile(path, []byte("<?php echo 1;"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			seen := alert.Finding{Severity: alert.Critical, Check: "php_dropper_realtime", Message: "previous dropper", FilePath: path}
+			fresh := alert.Finding{Severity: alert.Critical, Check: "obfuscated_php_realtime", Message: "new obfuscation", FilePath: path}
+			weak := alert.Finding{Severity: alert.Critical, Check: "signature_match_realtime", Message: "weak signature", Details: "Category: webshell", FilePath: path}
+			d.store.Update([]alert.Finding{seen})
+			batch := []alert.Finding{seen, fresh, weak}
+			if order == "new first" {
+				slices.Reverse(batch)
+			}
+			hook.status = http.StatusServiceUnavailable
+			d.dispatchBatch(batch)
+			if len(d.phpEscalations) != 1 {
+				t.Fatalf("queued %d analyses, want one for the new finding", len(d.phpEscalations))
+			}
+			if got := <-d.phpEscalations; got.Check != fresh.Check || got.FilePath != path {
+				t.Fatalf("queued %q for %q", got.Check, got.FilePath)
+			}
+			beforeWeak, beforeFresh := hook.count(weak.Message), hook.count(fresh.Message)
+			if beforeWeak == 0 || beforeFresh == 0 {
+				t.Fatal("initial webhook missed a new alert")
+			}
+			hook.status = http.StatusOK
+			for i := range 2 {
+				d.dispatchBatch(batch)
+				if hook.count(weak.Message) != beforeWeak+1 || hook.count(fresh.Message) != beforeFresh+1 {
+					t.Fatalf("dispatch %d after failure: want one successful retry per alert", i+1)
+				}
+				if len(d.phpEscalations) != 0 {
+					t.Fatal("alert delivery repeated PHP analysis")
+				}
+			}
+		})
 	}
 }
 
