@@ -465,8 +465,14 @@
             .then(function(inc) {
                 if (seq === detailSeq && selectedID === id) renderIncidentDetail(inc, onClose);
             })
-            .catch(function() {
+            .catch(function(err) {
                 if (seq !== detailSeq || selectedID !== id) return;
+                if (err.status !== 404) {
+                    var box = document.createElement('div');
+                    CSM.loadError(box, function() { loadIncidentDetail(id); }, { title: 'Failed to load the incident', error: err });
+                    CSM.detailPanel.open({ title: 'Incident', bodyNode: box, onClose: onClose });
+                    return;
+                }
                 CSM.detailPanel.open({
                     title: 'Incident',
                     bodyHTML: CSM.emptyStateBlock({

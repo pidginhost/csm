@@ -276,3 +276,29 @@ test('changing the incident link after a list failure keeps its Retry button', a
     assert.equal(page.document.getElementById('incidents-correlated-table'), null);
     assert.equal(page.pending('/api/v1/incidents/inc_a').length, 1);
 });
+
+async function openIncident(status, body) {
+    const page = incidentPage('https://192.0.2.1/incident#inc_a');
+    page.respond('/api/v1/incidents/inc_a', status, body);
+    await settle();
+    page.panel = page.window.CSM.detailPanel.element();
+    return page;
+}
+
+test('an incident that did not load is not called missing', async () => {
+    const page = await openIncident(500, { error: 'store unavailable' });
+    assert.doesNotMatch(page.panel.textContent, /not found|compacted/);
+    assert.match(page.panel.textContent, /Failed to load the incident/);
+    assert.match(page.panel.textContent, /store unavailable/);
+    page.panel.querySelector('.csm-retry-btn').click();
+    await settle();
+    page.respond('/api/v1/incidents/inc_a', 200, incident('inc_a'));
+    await settle();
+    assert.match(page.panel.textContent, /Web attack/);
+});
+
+test('an incident the server does not know is shown as not found', async () => {
+    const page = await openIncident(404, { error: 'Incident not found' });
+    assert.match(page.panel.textContent, /may have been compacted/);
+    assert.ok(page.panel.querySelector('[data-incident-retry]'));
+});
