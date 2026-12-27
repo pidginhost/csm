@@ -674,7 +674,19 @@ CSM rejects incomplete MySQL replies and results with more than 4096 columns. A 
 
 The scan is multisite-aware. When `wp-config.php` declares `define('MULTISITE', true)`, CSM scans up to 100 active secondary blogs alongside the unprefixed main-site tables. The blog tables are `wp_<N>_options` / `wp_<N>_posts`, for blog IDs from `wp_blogs`.
 
-For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and checks its posts against the network-wide users table. CSM also checks the super admins of the network, even those with no role on the main site. Larger networks emit `db_content_scan_incomplete` and retain prior findings.
+For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and checks its posts against the network-wide users table. CSM also checks the super admins of the network, even those with no role on the main site, and [new administrators of the secondary blogs](#administrators-of-secondary-blogs). Larger networks emit `db_content_scan_incomplete` and retain prior findings.
+
+#### Administrators of secondary blogs
+
+CSM reports a new administrator of a secondary blog as `db_rogue_admin`, once per user, when the network is closed to public sign-up. It is closed when the network setting `registration` is `none`. On an open network everyone who starts a blog is its administrator, so CSM does not report them.
+
+- The first scan of a closed network records the existing administrators and reports none.
+- Later, a new administrator who registered in the last 7 days or has no valid registration date is Critical. Any other new one is High.
+- An administrator of the main site or the network is not reported again for a blog.
+- Changing the database host in `wp-config.php` does not start a new baseline here. Networks of one account with the same database name and prefix on different servers therefore share it.
+- When a closed network is opened, the next scan still reports the administrators added since the last one. It also raises a Warning that sign-up is no longer closed. When the network is closed again, CSM records its administrators anew.
+- A missing or unknown setting counts as open and leaves the scan incomplete. If the setting cannot be read at all, the scan is incomplete and the recorded administrators stay as they are.
+- One scan reads up to 1000 of these administrators. More than that leave the scan incomplete.
 
 #### External scripts in options
 
@@ -876,7 +888,7 @@ OpenCart stores settings and descriptions HTML-encoded and decodes them when it 
 
 On the first pass CSM records the administrators that exist. Only an administrator that appears later is reported, once, as High. Later additions produce one High finding per new administrator. Finding details identify the affected database and prefix.
 
-Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix.
+Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix. The baseline for the secondary blogs of a WordPress network leaves out the database host.
 
 - Two sites under one account keep separate baselines when they use different databases or prefixes.
 - Paths that share the same database and prefix share the same administrator set. A second path does not repeat a new administrator finding at the same severity.
@@ -885,6 +897,7 @@ Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are s
 - New IDs in a partial result can still be reported against an existing baseline.
 - Joomla, Drupal, Magento, OpenCart and PrestaShop scans read administrators before settings and content. WordPress checks recent accounts and disposable email addresses before comparing the full administrator list.
 - If a scan is interrupted before it delivers its findings, the next scan reports its new administrators.
+- On a WordPress network, the main site, the super admins and the [secondary blogs](#administrators-of-secondary-blogs) have separate baselines.
 - On WordPress, an administrator that the 7-day check already reports as High or Critical gets no second finding.
 
 #### Accounts and copies that are skipped

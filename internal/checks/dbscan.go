@@ -467,6 +467,8 @@ func scanWPInstall(ctx context.Context, user string, creds wpDBCreds, prefix str
 	if creds.multisite {
 		installFindings = append(installFindings, checkWPSuperAdmins(user, creds.withQueryStage("super_admins"), prefix, admins...)...)
 		installFindings = append(installFindings, scanMultisiteSecondaryBlogs(ctx, user, creds, prefix)...)
+		// Last: a timeout of this wide query ends the scan of the install.
+		installFindings = append(installFindings, checkWPBlogAdmins(user, creds.withQueryStage("blog_admins"), prefix)...)
 	}
 	return installFindings
 }
@@ -785,7 +787,7 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 	// Trimming a row can shift an empty ID into the next column. Dropping
 	// a blank row can hide a blog or make a full page look like EOF.
 	switch creds.queryStage {
-	case "spam_posts", "multisite_discovery", "admin_list", "super_admins":
+	case "spam_posts", "multisite_discovery", "admin_list", "super_admins", "blog_admins":
 		return rows
 	}
 	out := make([]string, 0, len(rows))

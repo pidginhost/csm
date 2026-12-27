@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,13 +15,20 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
-// newCMSServerSite creates the database olga_cms with a login of its own. Same
-// server setup as TestDatabaseCleanupStaysInsideTheAccount.
+// newCMSServerSite creates a database with a login of its own. Same server
+// setup as TestDatabaseCleanupStaysInsideTheAccount.
 func newCMSServerSite(t *testing.T, schema string) (wpDBCreds, *sql.DB) {
 	t.Helper()
+	return newCMSServerSiteFor(t, "olga", schema)
+}
+
+func newCMSServerSiteFor(t *testing.T, account, schema string) (wpDBCreds, *sql.DB) {
+	t.Helper()
+	user, db := account+"_u", account+"_cms"
 	socket := os.Getenv("CSM_TEST_MYSQL_SOCKET")
 	if socket == "" {
 		t.Fatal("CSM_TEST_MYSQL_SOCKET is required")
@@ -34,13 +42,13 @@ func newCMSServerSite(t *testing.T, schema string) (wpDBCreds, *sql.DB) {
 	t.Cleanup(func() { _ = root.Close() })
 	root.SetMaxOpenConns(1) // keeps USE in effect
 	password := rand.Text()
-	execCleanupSQL(t, root, "CREATE USER 'olga_u'@'localhost' IDENTIFIED BY '"+password+"'")
-	t.Cleanup(func() { execCleanupSQL(t, root, "DROP USER 'olga_u'@'localhost'") })
-	execCleanupSQL(t, root, "CREATE DATABASE olga_cms DEFAULT CHARACTER SET utf8mb4")
-	t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE olga_cms") })
-	execCleanupSQL(t, root, "GRANT ALL ON olga_cms.* TO 'olga_u'@'localhost'; USE olga_cms; "+schema)
+	execCleanupSQL(t, root, "CREATE USER '"+user+"'@'localhost' IDENTIFIED BY '"+password+"'")
+	t.Cleanup(func() { execCleanupSQL(t, root, "DROP USER '"+user+"'@'localhost'") })
+	execCleanupSQL(t, root, "CREATE DATABASE "+db+" DEFAULT CHARACTER SET utf8mb4")
+	t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE "+db) })
+	execCleanupSQL(t, root, "GRANT ALL ON "+db+".* TO '"+user+"'@'localhost'; USE "+db+"; "+schema)
 	return wpDBCreds{
-		dbHost: "localhost:" + socket, dbName: "olga_cms", dbUser: "olga_u", dbPass: password,
+		dbHost: "localhost:" + socket, dbName: db, dbUser: user, dbPass: password,
 		queryCtx: t.Context(), queryState: new(dbQueryState),
 	}, root
 }
@@ -406,5 +414,101 @@ func TestSuperAdminQueriesOnServer(t *testing.T) {
 	checkWPSuperAdmins("olga", creds, "ms_")
 	if !creds.queryState.failed || creds.queryState.halted {
 		t.Errorf("missing table: %+v", creds.queryState)
+	}
+}
+
+// Only a real server shows which roles the pattern selects, and how the
+// sign-up setting reads back from the text column it is stored in.
+func TestBlogAdminQueriesOnServer(t *testing.T) {
+	creds, root := newCMSServerSiteFor(t, "nina", `
+		SET sql_mode = '';
+		CREATE TABLE ms_users (ID bigint, user_login varchar(60), user_pass varchar(255), user_email varchar(100), user_registered datetime) COLLATE utf8mb4_unicode_ci;
+		CREATE TABLE ms_usermeta (user_id bigint, meta_key varchar(255), meta_value longtext, KEY meta_key (meta_key(191))) COLLATE utf8mb4_unicode_ci;
+		CREATE TABLE ms_sitemeta (site_id bigint, meta_key varchar(255), meta_value longtext) CHARACTER SET latin1;
+		INSERT INTO ms_users VALUES (1, 'owner', '', 'owner@example.com', '2019-01-01'), (2, 'editor', '', 'two@example.com', '2020-01-01');
+		INSERT INTO ms_usermeta VALUES
+			(1, 'ms_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+			(2, 'ms_2_capabilities', 'a:1:{s:13:"administrator";b:1;}');
+		INSERT INTO ms_sitemeta VALUES (1, 'site_admins', 'a:2:{i:0;s:5:"owner";i:1;s:5:"super";}'), (1, 'registration', 'none');`)
+	creds.multisite = true
+	ctx := context.WithValue(t.Context(), wpAdminStoreKey{}, newCrontabTestStore(t))
+	scan := func() (got []string, findings []alert.Finding) {
+		scanCtx, gaps := withIncompleteCheckCollector(ctx)
+		creds.queryCtx, creds.queryState = scanCtx, new(dbQueryState)
+		for _, f := range checkWPBlogAdmins("nina", creds, "ms_") {
+			got = append(got, fmt.Sprintf("%v %s", f.Severity, detailField(f.Details, "User ID")))
+			findings = append(findings, f)
+		}
+		if gaps.contains("db_content") {
+			got = append(got, "incomplete")
+		}
+		return got, findings
+	}
+	expect := func(name string, want ...string) []alert.Finding {
+		t.Helper()
+		got, findings := scan()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q (failures %v)", name, got, want, creds.queryState.failures)
+		}
+		return findings
+	}
+	expect("first run")
+	execCleanupSQL(t, root, `
+		INSERT INTO ms_users VALUES
+			(3, 'recent', '', 'three@example.com', NOW()),
+			(4, 'dated', '', 'four@example.com', '2019-01-01'),
+			(5, 'super', '', 'five@example.com', NOW()),
+			(6, 'shop', '', 'six@example.com', NOW()),
+			(7, 'writer', '', 'seven@example.com', NOW()),
+			(8, 'suffix', '', 'eight@example.com', NOW());
+		INSERT INTO ms_usermeta VALUES
+			(3, 'ms_3_capabilities', 'a:1:{s:13:"administrator";b:1;}'), (3, 'ms_12_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+			(4, 'ms_4500_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+			(5, 'ms_3_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+			(6, 'ms_shop_capabilities', 'a:1:{s:13:"administrator";b:1;}'), (6, 'msx3_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+			(7, 'ms_3_capabilities', 'a:1:{s:6:"author";b:1;}'),
+			(8, 'ms_3_capabilities_old', 'a:1:{s:13:"administrator";b:1;}');`)
+	findings := expect("new administrators", "CRITICAL 3", "HIGH 4")
+	expect("again")
+	// The same server under another name.
+	host := creds.dbHost
+	creds.dbHost = strings.Replace(host, ":/", ":/./", 1)
+	execCleanupSQL(t, root, `INSERT INTO ms_users VALUES (9, 'respelled', '', 'nine@example.com', NOW());
+		INSERT INTO ms_usermeta VALUES (9, 'ms_2_capabilities', 'a:1:{s:13:"administrator";b:1;}')`)
+	expect("host spelled differently", "CRITICAL 9")
+	creds.dbHost = host
+	expect("host changed back")
+	site := creds
+	site.tablePrefix = "ms_"
+	for id, want := range map[string]bool{"3": true, "4": true, "6": false, "7": false, "8": false} {
+		if listed, err := verifyWPBlogAdmin(site, id); err != nil || listed != want {
+			t.Errorf("user %s: blog administrator %t, %v", id, listed, err)
+		}
+	}
+	if len(findings) == 2 && detailField(findings[0].Details, "Login") != "recent" {
+		t.Errorf("details: %q", findings[0].Details)
+	}
+
+	add := "INSERT INTO ms_users VALUES (%d, 'late', '', 'late@example.com', '2019-01-01'); INSERT INTO ms_usermeta VALUES (%[1]d, 'ms_2_capabilities', 'a:1:{s:13:\"administrator\";b:1;}')"
+	for i, tc := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"opened", "UPDATE ms_sitemeta SET meta_value = 'all' WHERE meta_key = 'registration'", []string{"HIGH 20", "WARNING "}},
+		{"still open", "UPDATE ms_sitemeta SET meta_value = 'blog' WHERE meta_key = 'registration'", nil},
+		{"closed again", "UPDATE ms_sitemeta SET meta_value = 'none' WHERE meta_key = 'registration'", nil},
+		{"closed", "DO 1", []string{"HIGH 23"}},
+		{"second network open", "INSERT INTO ms_sitemeta VALUES (2, 'registration', 'user')", []string{"HIGH 24", "WARNING "}},
+		{"both closed", "UPDATE ms_sitemeta SET meta_value = 'none' WHERE meta_key = 'registration'", nil},
+		{"unknown value", "UPDATE ms_sitemeta SET meta_value = 'None' WHERE meta_key = 'registration'", []string{"HIGH 26", "WARNING ", "incomplete"}},
+		{"no value", "UPDATE ms_sitemeta SET meta_value = NULL WHERE meta_key = 'registration'", []string{"incomplete"}},
+		{"no row", "DELETE FROM ms_sitemeta WHERE meta_key = 'registration'", []string{"incomplete"}},
+		{"no table", "DROP TABLE ms_sitemeta", []string{"incomplete"}},
+	} {
+		execCleanupSQL(t, root, tc.sql+"; "+fmt.Sprintf(add, 20+i))
+		expect(tc.name, tc.want...)
+	}
+	if creds.queryState.halted {
+		t.Errorf("a missing table stops the scan: %+v", creds.queryState)
 	}
 }
