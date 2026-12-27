@@ -71,8 +71,16 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 	}
 	return admissionowner.Options{
 		DB: db, StatePath: d.cfg.StatePath,
-		Ceiling:        func() (uint32, string) { return d.currentCfg().AdmissionCeiling() },
-		Clock:          admissionowner.ReadClock,
+		Ceiling: func() (uint32, string) { return d.currentCfg().AdmissionCeiling() },
+		Clock:   admissionowner.ReadClock,
+
+		ClockSynchronized: admissionowner.ClockSynchronized,
+		ClockTrusted: func() {
+			if e := d.blockEngine.Load(); e != nil {
+				_ = e.ReleaseClock() // releaseFirewallClock repeats and reports it
+			}
+		},
+
 		Inventory:      admissionowner.Inventory,
 		LegacySpend:    checks.LegacyBlockSpend,
 		LegacyHandover: checks.LegacyHandover,

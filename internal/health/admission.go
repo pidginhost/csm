@@ -73,8 +73,14 @@ type AdmissionOwner struct {
 	ClockDegraded bool `json:"clock_degraded"`
 	// ClockDegradedSeconds is how long this process has seen it so without
 	// a break.
-	ClockDegradedSeconds int64     `json:"clock_degraded_seconds,omitempty"`
-	LastTick             time.Time `json:"last_tick,omitempty"`
+	ClockDegradedSeconds int64 `json:"clock_degraded_seconds,omitempty"`
+	// ClockHeld is set while a clock far ahead of the last saved time since
+	// boot waits for time synchronisation; the owner has not started.
+	ClockHeld bool `json:"clock_held,omitempty"`
+	// ClockWaitSeconds is how long blocks wait for the clock: until it
+	// passes the saved time again, or at most while it is held.
+	ClockWaitSeconds int64     `json:"clock_wait_seconds,omitempty"`
+	LastTick         time.Time `json:"last_tick,omitempty"`
 	// CeilingSource says whether the ceiling is max_blocks_per_hour, its
 	// default or the largest ceiling the ledger accepts.
 	CeilingSource string `json:"ceiling_source,omitempty"`

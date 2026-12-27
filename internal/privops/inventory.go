@@ -1012,6 +1012,18 @@ var operations = []Op{
 		WithoutPrivilege: "configuration and state cannot be restored",
 	},
 	{
+		ID:               "operate.reset_clock",
+		Risk:             RiskObserve,
+		Subsystem:        "operator commands",
+		Summary:          "set the saved admission clock, and the times of the ledger and firewall rows with it, back to the system time while the daemon is stopped",
+		Privileges:       []Privilege{Root},
+		Trigger:          Operator,
+		Unsandboxed:      true,
+		Audited:          true,
+		Writes:           []string{"/var/lib/csm"},
+		WithoutPrivilege: "automatic blocks wait until the system time passes the saved time",
+	},
+	{
 		ID: "operate.rehash", Subsystem: "operator commands",
 		Risk:        RiskDestructive,
 		RecoveryGap: "This inventory does not specify an action-wide snapshot and verified rollback of configuration, service and external-tool side effects.",

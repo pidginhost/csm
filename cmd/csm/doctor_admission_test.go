@@ -155,6 +155,44 @@ func TestDoctorFailsForALastingDegradedClock(t *testing.T) {
 	}
 }
 
+// Doctor says that blocks wait for the clock, for how long, and what ends a
+// wait that is not over by itself. The bounded wait after a boot is no outage
+// and nothing to report.
+func TestDoctorSaysHowLongBlocksWaitForTheClock(t *testing.T) {
+	const reset = "csm store reset-clock"
+	for _, tc := range []struct {
+		name       string
+		owner      health.AdmissionOwner
+		status     string
+		message    string
+		fix, notIn string
+	}{
+		{"behind", health.AdmissionOwner{Executing: true, ClockDegraded: true, ClockDegradedSeconds: 7200, ClockWaitSeconds: 3 * 86400}, "fail",
+			"automatic blocks wait 72h0m0s more, until the system clock passes the saved time", reset, "report"},
+		{"behind, preview", health.AdmissionOwner{ClockDegraded: true, ClockWaitSeconds: 3 * 86400}, "warn",
+			"the system clock passes the saved time in 72h0m0s", reset, "automatic blocks wait"},
+		{"a little behind", health.AdmissionOwner{Executing: true, ClockDegraded: true, ClockWaitSeconds: 90}, "warn",
+			"automatic blocks wait 1m30s more", "check time synchronisation", reset},
+		{"held after boot", health.AdmissionOwner{Executing: true, ClockHeld: true, ClockWaitSeconds: 280, Error: "clock far ahead", TickError: "clock far ahead"}, "warn",
+			"automatic blocks wait up to 4m40s", "time synchronisation", "report the error"},
+		{"held after boot, preview", health.AdmissionOwner{ClockHeld: true, ClockWaitSeconds: 280, Error: "clock far ahead", TickError: "clock far ahead"}, "warn",
+			"admission starts within 4m40s", "time synchronisation", "automatic blocks wait"},
+	} {
+		tc.owner.Settled = true
+		rows := ownerDoctorChecks(&health.AdmissionStatus{Owner: &tc.owner})
+		clock := rows[1]
+		if clock.Name != "admission clock" || clock.Status != tc.status || !strings.Contains(clock.Message, tc.message) || !strings.Contains(clock.Fix, tc.fix) {
+			t.Errorf("%s: %+v, want %s saying %q", tc.name, clock, tc.status, tc.message)
+		}
+		if text := clock.Message + clock.Fix; strings.Contains(text, tc.notIn) {
+			t.Errorf("%s: %q says %q", tc.name, text, tc.notIn)
+		}
+		if owner := rows[0]; tc.owner.ClockHeld && (owner.Status != "warn" || strings.Contains(owner.Fix, "report")) {
+			t.Errorf("%s: owner row = %+v", tc.name, owner)
+		}
+	}
+}
+
 // Owner rows never advise stopping the daemon or restoring the state
 // database while admission previews: legacy blocking still enforces from
 // that database.

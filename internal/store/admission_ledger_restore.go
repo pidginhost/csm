@@ -13,9 +13,9 @@ import (
 // CheckLedgerRestore returns ErrLedgerBehind when putting the database at
 // archive, or the firewall state saved beside it, in place of the database
 // at target would move a ledger that started live back: the archive's
-// ledger never started live or its clock is behind. An older ledger would
-// spend an hour's charges again and run the live start a second time from
-// stale blocks. A target whose ledger never started live is never refused,
+// ledger never started live, or its clock is behind or ahead of the present.
+// An older ledger would spend an hour's charges again and run the live start
+// a second time from stale blocks. A target whose ledger never started live is never refused,
 // so recovery onto a fresh host keeps working. A target this binary cannot
 // read is not refused either: restoring over it is the repair. An archive
 // ledger it cannot read counts as behind. Neither file needs a ledger.
@@ -36,6 +36,11 @@ func checkArchiveLedger(archive string, targetClock time.Time) error {
 	case clock.Before(targetClock):
 		return fmt.Errorf("%w: its clock reads %s, this host's %s; use --force to restore it anyway",
 			ErrLedgerBehind, clock.Format(time.RFC3339Nano), targetClock.Format(time.RFC3339Nano))
+	case clock.After(time.Now()):
+		// Taken before the operator set a wrong clock back, so its later
+		// clock does not make it newer.
+		return fmt.Errorf("%w: its clock reads %s, which is still to come; use --force to restore it anyway",
+			ErrLedgerBehind, clock.Format(time.RFC3339Nano))
 	}
 	return nil
 }

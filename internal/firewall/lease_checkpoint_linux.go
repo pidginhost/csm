@@ -14,22 +14,6 @@ import (
 	"github.com/pidginhost/csm/internal/atomicio"
 )
 
-// leaseCheckpointFile, beside the state file, keeps the lease clock across
-// restarts. Older builds ignore it.
-const leaseCheckpointFile = "lease.json"
-
-// leaseCheckpoint is the lease clock as last saved, with the boot it was
-// read in and the time since that boot. Within one boot a restart resumes
-// at the checkpoint plus the time elapsed since it, whatever the wall clock
-// did meanwhile; a new boot proves no downtime and resumes at the
-// checkpoint itself. Clock sampling latency can only shorten
-// restoration.
-type leaseCheckpoint struct {
-	Lease     time.Time     `json:"lease"`
-	BootID    string        `json:"boot_id"`
-	SinceBoot time.Duration `json:"since_boot"`
-}
-
 // SetBootClock gives the engine the boot identity and the time since boot,
 // read together. Without it the engine keeps no lease checkpoint.
 func (e *Engine) SetBootClock(read func() (bootID string, sinceBoot time.Duration, err error)) {

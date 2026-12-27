@@ -146,7 +146,7 @@ func TestAdmissionLedgerReadmitsAnEvictedBlock(t *testing.T) {
 }
 
 // Re-admission never outlives the block's original expiry:
-// after a reboot leaves the episode open on elapsed time past that end,
+// after a reboot a remaining record leaves the episode open past that end,
 // a return is answered until the episode ends on both clocks, even while
 // the block's record, which a lease lead keeps past the end, says gone.
 func TestAdmissionLedgerNoReadmissionAfterTheVerifiedEnd(t *testing.T) {
@@ -298,17 +298,15 @@ func TestAdmissionLedgerReadmissionRetirementKeepsTheBoundary(t *testing.T) {
 	if f.l, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
 		t.Fatal(err)
 	}
-	f.wall, f.since = before.Verified, time.Minute
-	if _, err = f.l.Tick(admission.ClockReading{Wall: f.wall, BootID: ledgerRebootID, SinceBoot: f.since}); err != nil {
-		t.Fatal(err)
-	}
+	f.stepWall(before.Verified.Sub(f.wall), 0)
+	f.tickAt(f.wall)
 	forget(first.Attempt.Candidate, original)
 	if row, found = f.episodeAt("192.0.2.10"); !found || row.EndElapsed != before.EndElapsed {
 		t.Fatalf("wall expiry alone discarded retained proof: %+v", row)
 	}
 	f.ackAll()
 	f.wall, f.since = f.wall.Add(admission.HistoryTarget+time.Hour), f.since+time.Hour
-	if _, err = f.l.Tick(admission.ClockReading{Wall: f.wall, BootID: ledgerRebootID, SinceBoot: f.since}); err != nil {
+	if _, err = f.l.Tick(admission.ClockReading{Wall: f.wall, BootID: ledgerBoot, SinceBoot: f.since}); err != nil {
 		t.Fatal(err)
 	}
 	if _, found = f.historyEntry(first.Attempt.Candidate); found {

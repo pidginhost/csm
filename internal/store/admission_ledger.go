@@ -363,65 +363,8 @@ func OpenAdmissionLedger(db *DB, reg *admission.Registry) (*AdmissionLedger, err
 				return ErrAdmissionSchema
 			}
 		}
-		if err := validateStateKeys(tx); err != nil {
-			return err
-		}
-		bits, featureErr := loadFeatures(tx)
-		if featureErr != nil {
-			return featureErr
-		}
-		if tx.Bucket([]byte(admissionLongBucket)) != nil && bits&featureLongBlocks == 0 {
-			return admission.ErrCorruptRecord
-		}
-		if tx.Bucket([]byte(admissionNetblockBucket)) != nil && bits&featureNetblock == 0 {
-			return admission.ErrCorruptRecord
-		}
-		_, live, liveErr := loadLiveStart(tx)
-		if liveErr != nil {
-			return liveErr
-		}
-		l.live = live
-		if _, err := loadQueueState(tx); err != nil {
-			return err
-		}
-		if _, err := loadQueueCounters(tx); err != nil {
-			return err
-		}
-		if _, err := loadScheduleState(tx); err != nil {
-			return err
-		}
-		if _, err := loadIngressState(tx); err != nil {
-			return err
-		}
-		ceiling, ceilingErr := loadCeilingWithFeatures(tx, bits)
-		if ceilingErr != nil {
-			return ceilingErr
-		}
-		l.elapsed = ceiling.Elapsed
-		if _, err := loadStorage(tx); err != nil {
-			return err
-		}
-		if err := proveEpisodes(tx); err != nil {
-			return err
-		}
-		if err := proveEffects(tx); err != nil {
-			return err
-		}
-		held, err := proveIntents(tx)
-		if err != nil {
-			return err
-		}
-		l.held = held
-		meta := tx.Bucket([]byte(admissionMetaBucket))
-		c, err := loadLedgerClock(meta)
-		if err != nil {
-			return err
-		}
-		if err = proveOutcomes(tx, c.Now()); err != nil {
-			return err
-		}
-		l.now = c.Now()
-		published, err = loadLedgerInventory(meta)
+		var err error
+		published, err = l.prove(tx)
 		return err
 	})
 	if err != nil {
@@ -429,6 +372,70 @@ func OpenAdmissionLedger(db *DB, reg *admission.Registry) (*AdmissionLedger, err
 	}
 	l.inv.Store(&published)
 	return l, nil
+}
+
+// prove checks every record of the ledger in tx against the others and
+// takes the handle's fields from them.
+func (l *AdmissionLedger) prove(tx *bolt.Tx) (ledgerInventory, error) {
+	if err := validateStateKeys(tx); err != nil {
+		return ledgerInventory{}, err
+	}
+	bits, featureErr := loadFeatures(tx)
+	if featureErr != nil {
+		return ledgerInventory{}, featureErr
+	}
+	if tx.Bucket([]byte(admissionLongBucket)) != nil && bits&featureLongBlocks == 0 {
+		return ledgerInventory{}, admission.ErrCorruptRecord
+	}
+	if tx.Bucket([]byte(admissionNetblockBucket)) != nil && bits&featureNetblock == 0 {
+		return ledgerInventory{}, admission.ErrCorruptRecord
+	}
+	_, live, liveErr := loadLiveStart(tx)
+	if liveErr != nil {
+		return ledgerInventory{}, liveErr
+	}
+	l.live = live
+	if _, err := loadQueueState(tx); err != nil {
+		return ledgerInventory{}, err
+	}
+	if _, err := loadQueueCounters(tx); err != nil {
+		return ledgerInventory{}, err
+	}
+	if _, err := loadScheduleState(tx); err != nil {
+		return ledgerInventory{}, err
+	}
+	if _, err := loadIngressState(tx); err != nil {
+		return ledgerInventory{}, err
+	}
+	ceiling, ceilingErr := loadCeilingWithFeatures(tx, bits)
+	if ceilingErr != nil {
+		return ledgerInventory{}, ceilingErr
+	}
+	l.elapsed = ceiling.Elapsed
+	if _, err := loadStorage(tx); err != nil {
+		return ledgerInventory{}, err
+	}
+	if err := proveEpisodes(tx); err != nil {
+		return ledgerInventory{}, err
+	}
+	if err := proveEffects(tx); err != nil {
+		return ledgerInventory{}, err
+	}
+	held, err := proveIntents(tx)
+	if err != nil {
+		return ledgerInventory{}, err
+	}
+	l.held = held
+	meta := tx.Bucket([]byte(admissionMetaBucket))
+	c, err := loadLedgerClock(meta)
+	if err != nil {
+		return ledgerInventory{}, err
+	}
+	if err = proveOutcomes(tx, c.Now()); err != nil {
+		return ledgerInventory{}, err
+	}
+	l.now = c.Now()
+	return loadLedgerInventory(meta)
 }
 
 // raiseSchema records, in tx, that the ledger holds a record only schema n
@@ -601,6 +608,11 @@ func (l *AdmissionLedger) Tick(r admission.ClockReading) (admission.ClockTick, e
 		}
 		if err = sweepEffects(tx, t); err != nil {
 			return err
+		}
+		if t.NewBoot {
+			if err = rebootEpisodes(tx, admission.EpisodeClock{Now: t.Now, Elapsed: elapsed}); err != nil {
+				return err
+			}
 		}
 		retireAfter, err = l.meterStorage(tx, t)
 		return err

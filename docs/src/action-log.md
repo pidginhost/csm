@@ -97,6 +97,7 @@ The [capability matrix](capability-matrix.md) has an "Action record" column. Tha
 - Lifting Stalwart's ban of an address unblocked in CSM (`operate.clear_stalwart_ban`), with one record per ban.
 - Each undo of a Server Hardening fix that reaches the root worker (`operate.undo_hardening`), with one record per undo, refused ones included. Applying fixes from the page does not write here.
 - Each lost Server Hardening fix that CSM tried to apply again (`respond.reapply_hardening`), with one record per fix.
+- Each `csm store reset-clock --confirm` (`operate.reset_clock`), refused and failed ones included.
 
 Antispam learning and forgetting on an operator's request also write here (`integrate.antispam_learn`). Everything else appears in the daemon log only. Tests exercise the operation paths, including failures and concurrent blocks.
 

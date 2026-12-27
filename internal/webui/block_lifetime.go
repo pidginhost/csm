@@ -121,10 +121,12 @@ func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool) 
 	return count, unblocked, warnings, nil
 }
 
-// unexpiredBlock returns the recorded block of ip unless it has lapsed.
+// unexpiredBlock returns the recorded block of ip unless it has lapsed. A row
+// written on the held firewall clock is not dated in system time: the engine
+// judges it.
 func unexpiredBlock(blocks map[string]firewall.BlockedEntry, ip string) *firewall.BlockedEntry {
 	entry := blockPointer(blocks, ip)
-	if entry != nil && !entry.ExpiresAt.IsZero() && time.Until(entry.ExpiresAt) <= 0 {
+	if entry != nil && entry.Held.At.IsZero() && !entry.ExpiresAt.IsZero() && time.Until(entry.ExpiresAt) <= 0 {
 		return nil
 	}
 	return entry

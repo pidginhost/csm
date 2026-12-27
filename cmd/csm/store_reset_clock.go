@@ -1,0 +1,173 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/admissionowner"
+	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
+)
+
+// storeResetClockResult is the saved clock before the reset, the system time
+// it moves back to and the step between them. Done is false for a preview.
+type storeResetClockResult struct {
+	Saved, Now time.Time
+	Back       time.Duration
+	// Synchronized is whether the host's clock counts as synchronised.
+	Synchronized bool
+	Done         bool
+}
+
+// errClockNotBehind refuses a reset that would move the saved clock forward
+// or nowhere: only a tick does that.
+var errClockNotBehind = errors.New("the system clock is not behind the saved admission clock; there is nothing to reset")
+
+// errClockUnsynchronized refuses a reset to a clock nothing vouches for: if it
+// is the wrong one, every block would end once it is corrected.
+var errClockUnsynchronized = errors.New("the system clock is not synchronised, so it may be the wrong one; synchronise it first, or add --force if this host has no time sync and the clock is right")
+
+// runStoreResetClock moves the saved admission clock back to the system time,
+// and with it every time the ledger and the firewall rows recorded. Without
+// confirm it only reports the step. A clock that is not synchronised needs
+// force: the operator says it is right. The daemon must be stopped: both files
+// have one writer.
+func runStoreResetClock(statePath string, confirm, force bool, read func() (admission.ClockReading, error), synchronized func() bool) (res storeResetClockResult, err error) {
+	if statePath == "" {
+		return res, errors.New("state path is empty")
+	}
+	if confirm {
+		defer func() { recordClockReset(statePath, res, err) }()
+	}
+	if isDaemonLive() {
+		return res, errRestoreDaemonLive
+	}
+	lock, err := acquireStoppedDaemonStateLock(statePath)
+	if err != nil {
+		return res, err
+	}
+	defer lock.Release()
+	db, err := store.Open(statePath)
+	if err != nil {
+		return res, fmt.Errorf("opening state DB: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+	clock, err := store.ReadAdmissionClock(db)
+	if err != nil {
+		return res, err
+	}
+	if !clock.Initialized() {
+		return res, errors.New("this host has no saved admission clock")
+	}
+	// An interrupted reset is finished before another is considered.
+	if err = firewall.FinishClockReset(statePath, clock.Now()); err != nil {
+		return res, err
+	}
+	// Asked before the reading, so a correction between them is in it.
+	vouched := synchronized()
+	reading, err := read()
+	if err != nil {
+		return res, err
+	}
+	reading.Wall = reading.Wall.Round(0).UTC()
+	res = storeResetClockResult{Saved: clock.Now(), Now: reading.Wall, Back: clock.Behind(reading), Synchronized: vouched}
+	if res.Back == 0 {
+		return res, errClockNotBehind
+	}
+	if !confirm {
+		return res, nil
+	}
+	if !vouched && !force {
+		return res, errClockUnsynchronized
+	}
+	if err = firewall.PrepareClockReset(statePath, res.Back, res.Saved); err != nil {
+		return res, err
+	}
+	if err = store.SetAdmissionClockBack(db, reading); err != nil {
+		// The ledger did not move, so this drops the prepared step.
+		return res, errors.Join(err, firewall.FinishClockReset(statePath, res.Saved))
+	}
+	res.Done = true
+	if err = firewall.FinishClockReset(statePath, res.Now); err != nil {
+		return res, fmt.Errorf("the saved clock was set back, but the firewall rows still have to move; the daemon retries at its next start: %w", err)
+	}
+	return res, nil
+}
+
+func recordClockReset(statePath string, res storeResetClockResult, err error) {
+	rec := actionlog.Record{Op: "operate.reset_clock", Action: "reset_clock", ActorDetail: "csm store reset-clock", Target: statePath, Result: actionlog.Applied}
+	if res.Back > 0 {
+		rec.Reason = fmt.Sprintf("saved clock moved from %s back to %s", res.Saved.Format(time.RFC3339), res.Now.Format(time.RFC3339))
+		if !res.Synchronized {
+			rec.Reason += "; the system clock was not synchronised"
+		}
+	}
+	if err != nil {
+		rec.Result, rec.Error = actionlog.Failed, err.Error()
+		if errors.Is(err, errClockNotBehind) || errors.Is(err, errClockUnsynchronized) || errors.Is(err, errRestoreDaemonLive) {
+			rec.Result = actionlog.Refused
+		}
+	}
+	actionlog.Write(rec)
+}
+
+func runStoreResetClockCLI() {
+	confirm, force := false, false
+	for _, arg := range os.Args[3:] {
+		switch arg {
+		case "--confirm":
+			confirm = true
+		case "--force":
+			force = true
+		case "--help", "-h":
+			printStoreResetClockUsage()
+			return
+		default:
+			fmt.Fprintf(os.Stderr, "csm store reset-clock: unknown flag %q\n", arg)
+			printStoreResetClockUsage()
+			os.Exit(2)
+		}
+	}
+	res, err := runStoreResetClock(loadConfigLite().StatePath, confirm, force, admissionowner.ReadClock, admissionowner.ClockSynchronized)
+	if res.Back > 0 {
+		fmt.Printf("saved clock:  %s\n", res.Saved.Format(time.RFC3339))
+		fmt.Printf("system clock: %s (%s behind)\n", res.Now.Format(time.RFC3339), res.Back.Round(time.Second))
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "csm store reset-clock: %v\n", err)
+		os.Exit(1)
+	}
+	if res.Done {
+		fmt.Println("reset-clock done: start the daemon to resume: systemctl start csm")
+		return
+	}
+	if !res.Synchronized {
+		fmt.Println("The system clock is NOT synchronised. Correct it first; --confirm refuses it without --force.")
+	}
+	fmt.Println("If the system clock is right, rerun with --confirm to set the saved clock back to it.")
+}
+
+func printStoreResetClockUsage() {
+	fmt.Fprintln(os.Stderr, `csm store reset-clock - set the saved admission clock back to the system time
+
+Usage:
+  csm store reset-clock [--confirm [--force]]
+
+Flags:
+  --confirm   Set the clock back. Without it the command prints both
+              clocks and changes nothing.
+  --force     Accept a system clock that is not synchronised, on a host
+              without time sync. If that clock is wrong, every temporary
+              block ends once it is corrected.
+
+Automatic blocks wait while the system clock is behind the time CSM last
+saved. That happens after the clock ran ahead and was corrected. Check that
+the system clock is right first. Blocks keep the time they had left, and the
+hourly block budget is not refilled.
+
+Requires the daemon to be stopped (systemctl stop csm).`)
+}

@@ -495,6 +495,43 @@ func TestEpisodeRecordCarriesItsElapsedEnd(t *testing.T) {
 	}
 }
 
+// A new boot moves a verified block's elapsed end to the wall time it has
+// left, never later, and moves nothing no block vouches for.
+func TestEpisodeRebootEndsWithItsBlock(t *testing.T) {
+	const elapsed = 10 * time.Hour
+	verified := testEpisodeRecord(t)
+	verified.Verified, verified.EndElapsed = t0.Add(time.Hour), elapsed+time.Hour
+	quiet, legacy, bare := testEpisodeRecord(t), testEpisodeRecord(t), verified
+	quiet.EndElapsed = elapsed + time.Hour
+	legacy.Verified = t0.Add(time.Hour)
+	bare.Lines = []EpisodeLine{{Kind: KindBlockIP, Generation: 1, Observed: t0, Answered: true}}
+	for _, c := range []struct {
+		name string
+		e    Episode
+		now  time.Time
+		held time.Time
+		at   time.Duration
+		want time.Duration
+	}{
+		{"expired", verified, t0.Add(2 * time.Hour), time.Time{}, elapsed, elapsed},
+		{"still running", verified, t0.Add(20 * time.Minute), time.Time{}, elapsed, elapsed + 40*time.Minute},
+		{"record outlasts the block", verified, t0.Add(2 * time.Hour), t0.Add(130 * time.Minute), elapsed, elapsed + 10*time.Minute},
+		{"never later", verified, t0.Add(20 * time.Minute), t0.Add(5 * time.Hour), elapsed, verified.EndElapsed},
+		{"already past", verified, t0.Add(2 * time.Hour), time.Time{}, elapsed + 2*time.Hour, verified.EndElapsed},
+		{"quiet", quiet, t0.Add(5 * time.Hour), time.Time{}, elapsed, quiet.EndElapsed},
+		{"legacy", legacy, t0.Add(5 * time.Hour), time.Time{}, elapsed, 0},
+		{"no candidates, nothing elapsed", bare, t0.Add(2 * time.Hour), time.Time{}, 0, 1},
+	} {
+		got := c.e.Reboot(c.held, EpisodeClock{Now: c.now, Elapsed: c.at})
+		if got.EndElapsed != c.want || !got.Verified.Equal(c.e.Verified) {
+			t.Errorf("%s: end %v at %v, want %v", c.name, got.EndElapsed, got.Verified, c.want)
+		}
+		if _, err := got.MarshalBinary(); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
 // I3: an episode ends only once the wall and the ceiling's elapsed time
 // both pass its end. A forward wall step moves admission time but not
 // elapsed time, so the episode holds; elapsed time alone does not end it

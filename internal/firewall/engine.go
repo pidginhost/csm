@@ -198,6 +198,14 @@ type Engine struct {
 	// without the other.
 	lease      leaseReading
 	leaseClock func() (wall, elapsed time.Time)
+	// held, when set, is the time the clock was held at and the elapsed
+	// sample of that moment (HoldClock).
+	held leaseReading
+	// retimeDue is set when a release left the blocked sets to be retimed.
+	retimeDue bool
+	// addressJump is how far the last release moved the addresses' times, for
+	// a snapshot taken during the hold (RestoreBlockIfUnchanged).
+	addressJump time.Duration
 	// leaseLeadReported is set once a lead over the wall clock is logged.
 	leaseLeadReported bool
 	// bootClock reads the boot ID and the time since boot for the lease
@@ -295,6 +303,9 @@ type BlockedEntry struct {
 	// LoginSpray marks an automatic row a mail spray block wrote. These rows
 	// are evicted first at the temporary cap. Older builds ignore it.
 	LoginSpray bool `json:"login_spray,omitempty"`
+	// Held is set on a row written while the clock was held, until the
+	// release moves its times. Older builds ignore it.
+	Held HeldStamp `json:"held,omitzero"`
 }
 
 // AllowedEntry represents an allowed IP with metadata.
@@ -321,6 +332,9 @@ type SubnetEntry struct {
 	// Unverified marks a row whose kernel effect is unproven. It is not
 	// restored into the kernel.
 	Unverified bool `json:"unverified,omitempty"`
+	// Held is set on a row written while the clock was held, until the
+	// release moves its times. Older builds ignore it.
+	Held HeldStamp `json:"held,omitzero"`
 }
 
 // PortAllowEntry represents a port-specific IP allow (e.g. tcp|in|d=PORT|s=IP).
@@ -2674,6 +2688,12 @@ func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Durati
 			return BlockOutcomeNoop, fmt.Errorf("saving block lease: %w", err)
 		}
 		entry.ExpiresAt = expiresAt
+		// A row already marked keeps its start: that moves too.
+		at := entry.Held.At
+		if at.IsZero() {
+			at = e.leaseNowLocked()
+		}
+		entry.Held = e.heldStampLocked(at, expiresAt)
 	} else {
 		if !entry.ExpiresAt.IsZero() && e.cfg != nil && e.cfg.DenyIPLimit > 0 {
 			perm, _, _, ok := e.livePermTempCountsLocked(active)
@@ -2834,8 +2854,11 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	if timeout > 0 {
 		entry.ExpiresAt = at.Add(timeout)
 	}
+	entry.Held = e.heldStampLocked(at, entry.ExpiresAt)
 	auditSource := entry.Source
 	if restore != nil {
+		// The restored deadline is on the held clock only if it was set there.
+		entry.Held.Until = restore.Held.Until
 		entry.ExpiresAt = restore.ExpiresAt
 		entry.Source = restore.Source
 		if entry.Source == "" {
@@ -4279,6 +4302,9 @@ func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (Fi
 		if !row.ExpiresAt.IsZero() && (until.IsZero() || until.After(row.ExpiresAt)) {
 			row.ExpiresAt = until
 		}
+		if !row.Held.At.IsZero() && entry.Held.Until.After(row.Held.Until) {
+			row.Held.Until = entry.Held.Until
+		}
 	}
 	next = append(next, row)
 	state.BlockedNet = next
@@ -4376,6 +4402,7 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	if timeout > 0 {
 		entry.ExpiresAt = entry.BlockedAt.Add(timeout)
 	}
+	entry.Held = e.heldStampLocked(entry.BlockedAt, entry.ExpiresAt)
 	next, expires, changed := e.planSubnetBlockLocked(priorState, entry)
 	if !changed && e.lifecycle != nil {
 		return nil
@@ -5148,11 +5175,17 @@ func (e *Engine) applyExpiryAtLocked(now time.Time) {
 	e.expiryDue = nextExpiryDeadline(s)
 }
 
+// expiryNow is the time rows expire against. While the clock is held it runs
+// from the saved time on elapsed time alone (HoldClock).
 func (e *Engine) expiryNow() time.Time {
+	now := time.Now()
 	if e.expiryClock != nil {
-		return e.expiryClock()
+		now = e.expiryClock()
 	}
-	return time.Now()
+	if !e.held.now.IsZero() {
+		return e.held.now.Add(now.Sub(e.held.at))
+	}
+	return now
 }
 
 // expiryDeadline is bound to the cache snapshot it was computed for, so

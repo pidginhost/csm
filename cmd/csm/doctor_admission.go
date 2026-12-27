@@ -132,7 +132,20 @@ func ownerDoctorChecks(a *health.AdmissionStatus) []DoctorCheck {
 		}
 	}
 	clock := DoctorCheck{Name: "admission clock", Status: "ok", Message: closing}
+	wait := time.Duration(o.ClockWaitSeconds) * time.Second
 	switch {
+	case o.ClockHeld:
+		// Bounded, and over by itself: neither an outage nor an error.
+		owner.Status, owner.Fix = "warn", "none needed: the wait is short and ends by itself"
+		clock = DoctorCheck{
+			Name: "admission clock", Status: "warn", Message: "the system clock is far ahead of the last saved time and not synchronised since boot; ",
+			Fix: "check time synchronisation if the system clock is wrong",
+		}
+		if o.Executing {
+			clock.Message += "automatic blocks wait up to " + wait.String() + "; " + closing
+		} else {
+			clock.Message += "admission starts within " + wait.String() + "; " + closing
+		}
 	case o.TickError != "":
 		clock = DoctorCheck{
 			Name: "admission clock", Status: outage, Message: "the last clock reading was refused: " + o.TickError + "; " + closing,
@@ -144,8 +157,16 @@ func ownerDoctorChecks(a *health.AdmissionStatus) []DoctorCheck {
 			Message: "the wall clock is behind the ledger's time or disagrees with the time since boot; wall time alone proves nothing new until they agree; ",
 			Fix:     "check time synchronisation",
 		}
-		if o.Executing {
+		switch {
+		case wait > 0 && o.Executing:
+			clock.Message += "automatic blocks wait " + wait.String() + " more, until the system clock passes the saved time; "
+		case wait > 0:
+			clock.Message += "the system clock passes the saved time in " + wait.String() + "; "
+		case o.Executing:
 			clock.Message += "automatic blocks wait until then; "
+		}
+		if wait > admissionClockGrace {
+			clock.Fix += "; if the system clock is right and synchronised now and ran ahead before, stop csm.service, run `csm store reset-clock` and start it again"
 		}
 		if lasted := time.Duration(o.ClockDegradedSeconds) * time.Second; lasted >= admissionClockGrace {
 			clock.Status = outage

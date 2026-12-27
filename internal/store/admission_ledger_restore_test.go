@@ -98,6 +98,7 @@ func TestImportRefusesALedgerBehindALiveTarget(t *testing.T) {
 		{"archive clock behind", ledgerT0, later, true, true, "all", false, "clock reads 2024-01-02T12:00:00Z, this host's 2024-01-02T13:00:00Z"},
 		{"same clock", ledgerT0, ledgerT0, true, true, "all", false, ""},
 		{"archive newer", later, ledgerT0, true, true, "all", false, ""},
+		{"archive from a wrong clock", time.Now().Add(24 * time.Hour), later, true, true, "all", false, "which is still to come"},
 		{"target not live", ledgerT0, later, false, false, "all", false, ""},
 		{"forced", ledgerT0, later, false, true, "all", true, ""},
 		{"baseline behind", ledgerT0, later, true, true, "baseline", false, "clock reads"},

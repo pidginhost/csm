@@ -100,6 +100,11 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 			return ErrBlockChanged
 		}
 	}
+	if prior != nil && e.held.now.IsZero() {
+		row := *prior
+		row.Held.settle(&row.BlockedAt, &row.ExpiresAt, func(time.Time) time.Duration { return e.addressJump })
+		prior = &row
+	}
 	if prior != nil {
 		ttl := time.Duration(0)
 		if !prior.ExpiresAt.IsZero() {

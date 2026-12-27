@@ -444,7 +444,9 @@ The ledger owner is the daemon component that works through the ledger in turns.
 
 The owner also reports whether the clock is degraded, and the last inventory read.
 
-`clock_degraded` means the system time is behind the ledger's time or disagrees with the time since boot. Automatic blocks that admission runs wait until they agree again. `clock_degraded_seconds` is how long this has lasted since the daemon started, and is omitted while the clock is good. `csm doctor` warns for the first ten minutes and then fails, or keeps warning while admission only previews.
+`clock_degraded` means the system time is behind the ledger's time or disagrees with the time since boot. Automatic blocks that admission runs wait until they agree again. `clock_degraded_seconds` is how long this has lasted since the daemon started, and is omitted while the clock is good. `csm doctor` warns for the first ten minutes and then fails, or keeps warning while admission only previews. `clock_wait_seconds` is how long until the system time passes the saved time, and is omitted when it already has. [`csm store reset-clock`](cli.md#resetting-the-saved-clock) ends a wait caused by a clock that ran ahead.
+
+`clock_held` is set after a boot whose clock is far ahead of the saved time and not synchronised. Admission starts once the clock is synchronised, or a few minutes after boot at the latest. `clock_wait_seconds` is then the longest it can still take.
 
 The first completed turn publishes `settled: true` and clears any earlier `turn_error`. Later failed turns and policy reloads do not reset `settled`. A daemon restart does.
 

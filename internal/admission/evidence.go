@@ -255,6 +255,21 @@ func (p *Producer) Mint(in EvidenceInput) (Evidence, error) {
 	return e, nil
 }
 
+// Redated is e with move applied to its times, for a clock an operator set
+// back. The observation it names, and so its ID, stays the same.
+func (e Evidence) Redated(move func(time.Time) time.Time) (Evidence, error) {
+	var err error
+	if e.rec.ObservedAt, err = evidenceTime(move(e.ObservedAt())); err != nil {
+		return Evidence{}, err
+	}
+	if e.rec.IntelExpires != 0 {
+		if e.rec.IntelExpires, err = evidenceTime(move(time.Unix(0, e.rec.IntelExpires).UTC())); err != nil {
+			return Evidence{}, err
+		}
+	}
+	return e, nil
+}
+
 // UnixNano is undefined outside its representable range. Refuse such input
 // instead of persisting a different observation time or intel expiry.
 func evidenceTime(t time.Time) (int64, error) {

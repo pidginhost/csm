@@ -90,3 +90,42 @@ func TestKernelRetimeBlocksRestoresRowLifetimes(t *testing.T) {
 		t.Fatal("an element no row names survived the retiming")
 	}
 }
+
+// Over a real ruleset: a block that ended while the host was down is in the
+// kernel during the hold and gone after the release, a range and an address
+// placed during it stay, and the address keeps its row's time.
+func TestKernelReleasedClockCorrectsTheBlockedSets(t *testing.T) {
+	e := newKernelBatchEngine(t)
+	const down = 72 * time.Hour
+	saved := time.Now().Add(-down).Round(0)
+	writeRawFirewallState(t, e, FirewallState{Blocked: []BlockedEntry{{IP: "203.0.113.75", Reason: "ended", ExpiresAt: saved.Add(23 * time.Hour)}}})
+	e.HoldClock(saved)
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if _, held := kernelBlockElements(t, e, e.setBlocked)["203.0.113.75"]; !held {
+		t.Fatal("the block was not restored during the hold")
+	}
+	if err := e.BlockIPForce("203.0.113.76", "operator", "", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.BlockSubnet("198.51.100.0/24", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ReleaseClock(); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.CleanExpiredSubnets(); n != 0 || !e.IsSubnetBlocked("198.51.100.0/24") {
+		t.Errorf("the cleanup ended %d ranges", n)
+	}
+	elements := kernelBlockElements(t, e, e.setBlocked)
+	if _, held := elements["203.0.113.75"]; held {
+		t.Error("a block that ended while the host was down is still in the kernel")
+	}
+	if left := elements["203.0.113.76"].Expires; left <= 59*time.Minute || left > time.Hour {
+		t.Errorf("the new block has %v left, want its hour", left)
+	}
+	if !kernelRowProvesElement(t, e, "203.0.113.76") {
+		t.Error("the new block's row does not prove its element")
+	}
+}

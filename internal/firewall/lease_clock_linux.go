@@ -3,8 +3,10 @@
 package firewall
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -72,4 +74,134 @@ func (e *Engine) raiseLeaseLocked(floor time.Time) {
 	if now := e.leaseNowLocked(); floor.After(now) {
 		e.lease.now = floor.Round(0)
 	}
+}
+
+// HoldClock makes the engine's clock run from from on elapsed time alone
+// until ReleaseClock. The daemon holds it before the first Apply when a new
+// boot's wall clock is far ahead of the saved time and not yet synchronised:
+// a clock that is wrong would end every timed block, and the lease clock
+// never comes back.
+func (e *Engine) HoldClock(from time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.held = leaseReading{}
+	e.held = leaseReading{now: from.Round(0), at: e.expiryNow()}
+	e.lease = leaseReading{}
+}
+
+// ClockHeld reports whether HoldClock is in effect.
+func (e *Engine) ClockHeld() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.held.now.IsZero()
+}
+
+// ReleaseClock ends HoldClock: the wall clock counts again, and the lease
+// clock keeps what it reached. Rows written on the held clock move by the
+// jump first, so none loses the time the host was down; if they cannot be
+// saved the clock stays held. Then the blocked sets are retimed: a block that
+// ended while the host was down was restored during the hold and must go. The
+// caller repeats a failed release.
+func (e *Engine) ReleaseClock() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.held.now.IsZero() {
+		held, before := e.held, e.lease
+		heldWall, heldLease := e.expiryNow(), e.leaseNowLocked()
+		e.held = leaseReading{}
+		at := e.expiryNow()
+		e.lease = leaseReading{now: heldLease, at: at}
+		wall, lease := at.Sub(heldWall), e.leaseAtLocked(at).Sub(heldLease)
+		if err := e.settleHeldRowsLocked(func(time.Time) time.Duration { return wall }, func(time.Time) time.Duration { return lease }); err != nil {
+			e.held, e.lease = held, before
+			return err
+		}
+		// Without sets no Apply has given a block a timer.
+		e.retimeDue, e.addressJump = e.setBlocked != nil, lease
+	}
+	if !e.retimeDue {
+		return nil
+	}
+	return e.retimeBlocksLocked()
+}
+
+// SettleHeldRows moves the rows an earlier hold left marked: the daemon
+// stopped before the release, or a rollback restored them after it. How long
+// ago they were written is not proven, so each gets its full length from now.
+// It runs before anything drops expired rows, and does nothing during a hold.
+func (e *Engine) SettleHeldRows() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.held.now.IsZero() {
+		return nil
+	}
+	// Apply is what keeps an unreadable file aside and reports it.
+	state, _, err := readClockResetState(e.statePath)
+	if err != nil || !slices.ContainsFunc(state.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) &&
+		!slices.ContainsFunc(state.BlockedNet, func(row SubnetEntry) bool { return !row.Held.At.IsZero() }) {
+		return nil //nolint:nilerr // an unreadable file has nothing to move
+	}
+	if e.resumeLeaseLocked() != nil {
+		e.leaseResumed = false // Apply tries again and reports it.
+	}
+	wall := e.expiryNow()
+	lease := e.leaseAtLocked(wall)
+	return e.settleHeldRowsLocked(wall.Sub, lease.Sub)
+}
+
+// settleHeldRowsLocked moves the times of the marked rows and saves them.
+// Ranges are dated on the engine's clock and addresses on the lease clock,
+// so each has its own jump.
+func (e *Engine) settleHeldRowsLocked(rangeJump, addressJump func(at time.Time) time.Duration) error {
+	if e.lifecycle != nil {
+		return nil
+	}
+	prior, ok := e.loadStateFileRawLocked()
+	if !ok {
+		return errors.Join(errors.New("firewall state unreadable"), e.stateAsideErr)
+	}
+	e.overlayUnverifiedBlockActionsLocked(&prior)
+	next := copyFirewallState(prior)
+	changed := false
+	for i := range next.Blocked {
+		row := &next.Blocked[i]
+		changed = row.Held.settle(&row.BlockedAt, &row.ExpiresAt, addressJump) || changed
+	}
+	for i := range next.BlockedNet {
+		row := &next.BlockedNet[i]
+		changed = row.Held.settle(&row.BlockedAt, &row.ExpiresAt, rangeJump) || changed
+	}
+	if !changed {
+		return nil
+	}
+	if err := e.persistFirewallIntent(prior, next); err != nil {
+		return fmt.Errorf("moving blocks placed on the held clock: %w", err)
+	}
+	return nil
+}
+
+// settle moves a marked row by jump and clears the mark. A deadline that
+// already stood and is later wins, and a permanent block stays permanent.
+func (h *HeldStamp) settle(blocked, expires *time.Time, jump func(at time.Time) time.Duration) bool {
+	if h.At.IsZero() {
+		return false
+	}
+	by := max(jump(h.At), 0)
+	if !blocked.Before(h.At) {
+		*blocked = blocked.Add(by)
+	}
+	if until := h.Until.Add(by); !h.Until.IsZero() && !expires.IsZero() && until.After(*expires) {
+		*expires = until
+	}
+	*h = HeldStamp{}
+	return true
+}
+
+// heldStampLocked marks a row written at at with the deadline until; empty
+// when the clock is not held.
+func (e *Engine) heldStampLocked(at, until time.Time) HeldStamp {
+	if e.held.now.IsZero() || e.lifecycle != nil {
+		return HeldStamp{}
+	}
+	return HeldStamp{At: at, Until: until}
 }

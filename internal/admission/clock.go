@@ -32,6 +32,10 @@ type ClockTick struct {
 	// disagrees with elapsed time by more than maxClockSkew, or elapsed
 	// time ran backward. Wall time alone proves nothing new while it holds.
 	Degraded bool
+	// NewBoot is set on the first reading of a new boot that is not behind
+	// the mark: the first proof of how much time passed while the host was
+	// down.
+	NewBoot bool
 }
 
 type clockRecord struct {
@@ -72,6 +76,47 @@ func (c Clock) Proven(r ClockReading) time.Time {
 	return at
 }
 
+// NewBootAhead is how far r, taken on another boot than the saved clock, is
+// ahead of the high-water mark: the host's downtime, or the error of a clock
+// that is wrong. Zero within a boot, behind the mark and before the first
+// reading.
+func (c Clock) NewBootAhead(r ClockReading) time.Duration {
+	if !c.Initialized() || r.BootID == c.rec.BootID {
+		return 0
+	}
+	return max(r.Wall.Sub(c.Now()), 0)
+}
+
+// Behind is how far r is behind the high-water mark, zero when it is not.
+func (c Clock) Behind(r ClockReading) time.Duration {
+	if !c.Initialized() {
+		return 0
+	}
+	return max(c.Now().Sub(r.Wall), 0)
+}
+
+// SetBack is the clock with its mark moved back to r, for an operator who
+// says r is right: nothing else ever lowers the mark. The caller moves every
+// time the ledger dated by Behind(r) too, so none changes its age. The
+// elapsed checkpoint stays, so time already credited is not credited again.
+func (c Clock) SetBack(r ClockReading) (Clock, error) {
+	wall, ok := unixNano(r.Wall)
+	if !ok || wall <= 0 || !validBootID(r.BootID) || r.SinceBoot < 0 {
+		return c, refuse(ReasonInvalid, "clock reading is malformed")
+	}
+	if c.Behind(r) == 0 {
+		return c, refuse(ReasonInvalid, "the system clock is not behind the admission clock")
+	}
+	next := c.rec
+	next.HighWater = wall
+	if since := int64(r.SinceBoot); r.BootID == next.BootID && since >= next.CheckSince {
+		next.CheckWall = wall - (since - next.CheckSince)
+	} else {
+		next.CheckWall = min(next.CheckWall, wall)
+	}
+	return Clock{rec: next}, nil
+}
+
 func validBootID(id string) bool {
 	if len(id) != 36 {
 		return false
@@ -94,7 +139,9 @@ func validBootID(id string) bool {
 
 // Advance folds r into the clock. Within one boot, elapsed time is the
 // truth and a wall step beyond maxClockSkew is degraded coverage. Across
-// boots nothing elapsed is credited. The high-water mark only moves forward.
+// boots nothing elapsed is credited, and a boot whose wall clock is still
+// behind the mark is not taken over yet, so NewBoot is reported once, on a
+// reading that can be trusted. The high-water mark only moves forward.
 func (c Clock) Advance(r ClockReading) (Clock, ClockTick, error) {
 	wall, ok := unixNano(r.Wall)
 	switch {
@@ -108,6 +155,12 @@ func (c Clock) Advance(r ClockReading) (Clock, ClockTick, error) {
 	since := int64(r.SinceBoot)
 	next := clockRecord{V: clockVersion, HighWater: c.rec.HighWater, BootID: r.BootID, CheckWall: wall, CheckSince: since}
 	var tick ClockTick
+	if c.Initialized() && r.BootID != c.rec.BootID {
+		if wall < c.rec.HighWater {
+			return c, ClockTick{Now: c.Now(), Degraded: true}, nil
+		}
+		tick.NewBoot = true
+	}
 	if c.Initialized() && r.BootID == c.rec.BootID {
 		if since < c.rec.CheckSince {
 			// Keep the elapsed checkpoint until it is reached again, so a

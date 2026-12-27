@@ -24,7 +24,12 @@ import (
 func (e *Engine) RetimeBlocks() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.retimeBlocksLocked()
+}
+
+func (e *Engine) retimeBlocksLocked() error {
 	if e.lifecycle != nil {
+		e.retimeDue = false
 		return nil
 	}
 	if e.setBlocked == nil {
@@ -73,5 +78,6 @@ func (e *Engine) RetimeBlocks() error {
 		return fmt.Errorf("retiming blocked sets: %w", err)
 	}
 	e.setBlocked6 = blocked6
+	e.retimeDue = false
 	return nil
 }

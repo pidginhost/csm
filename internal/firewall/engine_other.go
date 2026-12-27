@@ -21,6 +21,9 @@ type BlockedEntry struct {
 	Unverified bool      `json:"unverified,omitempty"`
 	Automatic  bool      `json:"automatic,omitempty"`
 	LoginSpray bool      `json:"login_spray,omitempty"`
+	// Held is set on a row written while the clock was held, until the
+	// release moves its times. Older builds ignore it.
+	Held HeldStamp `json:"held,omitzero"`
 }
 
 type AllowedEntry struct {
@@ -40,6 +43,9 @@ type SubnetEntry struct {
 	Automatic  bool      `json:"automatic,omitempty"`
 	ActionID   string    `json:"action_id,omitempty"`
 	Unverified bool      `json:"unverified,omitempty"`
+	// Held is set on a row written while the clock was held, until the
+	// release moves its times. Older builds ignore it.
+	Held HeldStamp `json:"held,omitzero"`
 }
 
 type PortAllowEntry struct {
@@ -219,6 +225,11 @@ func (e *Engine) RestoreRuleset(_ string, _ func() error) (error, error) {
 func (e *Engine) SetLeaseFloor(_ time.Time) {}
 
 func (e *Engine) LeaseNow() time.Time { return time.Now() }
+
+func (e *Engine) HoldClock(_ time.Time) {}
+func (e *Engine) ClockHeld() bool       { return false }
+func (e *Engine) ReleaseClock() error   { return nil }
+func (e *Engine) SettleHeldRows() error { return nil }
 
 func (e *Engine) SetBootClock(_ func() (string, time.Duration, error)) {}
 
