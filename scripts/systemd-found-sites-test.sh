@@ -230,12 +230,14 @@ plant_named() {
 plugin_code='<?php
 function sample_title() { return "Sample"; }'
 # Plugin code with one added line that the PHP rules rate critical and the
-# cleaner removes. The line only prints a digit.
+# cleaner removes. The call stands alone, because the cleaner leaves a line
+# with other code on it for review. It only prints a digit.
 plant_plugin() {
   mkdir -p "$(dirname "$1")"
   # Set the mode first, so the write is the last change.
   install -m 0640 /dev/null "$1"
-  printf '%s\n%s\n' "$plugin_code" 'eval(base64_decode("ZWNobyAxOw==")); $f = "base64_decode"; $f("AAAA");' > "$1"
+  printf '%s\n%s\n' "$plugin_code" \
+    'eval(base64_decode("\x5a" . "\x57" . "\x4e" . "\x6f" . "\x62" . "\x79" . "\x41" . "\x78" . "\x4f" . "\x79" . "\x41" . "\x67" . "\x49" . "\x43" . "\x41" . "\x67" . "\x49" . "\x43" . "\x41" . "\x67" . "\x49" . "\x41" . "\x3d" . "\x3d"));' > "$1"
 }
 plant_wordpress() {
   mkdir -p "$1"

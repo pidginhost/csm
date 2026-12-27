@@ -65,10 +65,19 @@ func TestApplyFirewallDeadmanStoresWindowBeforeApply(t *testing.T) {
 func TestFirewallRollbackKeepsStateOnShortWrite(t *testing.T) {
 	if rollbackFile := os.Getenv("CSM_SHORT_STATE_RESTORE"); rollbackFile != "" {
 		signal.Ignore(unix.SIGXFSZ)
-		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: 4096, Max: 4096}); err != nil {
+		var whole unix.Rlimit
+		if err := unix.Getrlimit(unix.RLIMIT_FSIZE, &whole); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := restoreFirewallStateSnapshot(rollbackFile); !errors.Is(err, unix.EFBIG) {
+		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: 4096, Max: whole.Max}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := restoreFirewallStateSnapshot(rollbackFile)
+		// The process still has a coverage report to write at exit.
+		if limitErr := unix.Setrlimit(unix.RLIMIT_FSIZE, &whole); limitErr != nil {
+			t.Fatal(limitErr)
+		}
+		if !errors.Is(err, unix.EFBIG) {
 			t.Fatalf("restore error = %v, want the write failure", err)
 		}
 		return

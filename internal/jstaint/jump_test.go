@@ -94,12 +94,10 @@ func TestJump_NestedBodiesAreBounded(t *testing.T) {
 	}
 	for name, body := range shapes {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), limitDeadline(30*time.Second))
 			defer cancel()
 			src := `document.onkeydown=function(e){var c=1;` + body + `fetch("/c?k="+e.key);};`
-			if got := Analyze(ctx, []byte(src)); got.Status != StatusResourceLimit {
-				t.Fatalf("Status = %v (%s), want a resource limit", got.Status, got.Reason)
-			}
+			requireWorkLimit(t, Analyze(ctx, []byte(src)))
 		})
 	}
 	// Pending jumps with the same target are replayed together.

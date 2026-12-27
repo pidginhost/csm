@@ -7,9 +7,23 @@ import (
 	"time"
 )
 
+// phpContentFloodSize is half the analysis window. With race detection the
+// coverage counters slow the scan about 50 times, so there it is smaller, but
+// still past the scan budget.
+func phpContentFloodSize() int {
+	if testing.CoverMode() != "" {
+		return phpContentReadSize / 8
+	}
+	return phpContentReadSize / 2
+}
+
 // A tenant can repeat any of these shapes through the whole analysis window.
 // Reading the rest of the file again for each one takes minutes there.
 func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
+	limit := 10 * time.Second
+	if testing.CoverMode() != "" {
+		limit = time.Minute
+	}
 	const gates = "<?php base64_decode($x); call_user_func($x);\n"
 	for _, shape := range []string{
 		"call_user_func('gzinflate',",
@@ -26,10 +40,10 @@ func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
 		"\"${#\n#",
 		"<<<A\n${",
 	} {
-		src := gates + strings.Repeat(shape, phpContentReadSize/2/len(shape))
+		src := gates + strings.Repeat(shape, phpContentFloodSize()/len(shape))
 		start := time.Now()
 		PHPContentIndicators([]byte(src))
-		if took := time.Since(start); took > 10*time.Second {
+		if took := time.Since(start); took > limit {
 			t.Errorf("%q: %v for %d bytes", shape, took, len(src))
 		}
 	}
@@ -37,7 +51,7 @@ func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
 
 // Past the scan budget the detectors must report more, never less.
 func TestPHPContentFloodHidesNothing(t *testing.T) {
-	const size = phpContentReadSize / 2
+	size := phpContentFloodSize()
 	flood := func(shape string) string { return strings.Repeat(shape, size/len(shape)) }
 	nested := func(open, inner string) string {
 		n := size / (len(open) + 1)
@@ -47,14 +61,25 @@ func TestPHPContentFloodHidesNothing(t *testing.T) {
 		callback = "exec/decoder function name passed as a callback"
 		preg     = "preg_replace with /e modifier (code execution)"
 		target   = "call_user_func with obfuscated function names"
+		hidden   = `call_user_func("\x65"."\x78"."\x65", 1);`
 	)
+	// Only the first argument counts towards the budget. Nest the calls
+	// there so the detector must use the whole line to see the last target.
+	targets := nested("call_user_func(", "$a") + ";" + hidden
+	if !slices.Contains(phpCallUserFuncTargetArgs(targets), targets) {
+		t.Error("call targets did not exhaust the scan budget and fall back to the whole line")
+	}
 	for name, tc := range map[string]struct{ code, want string }{
 		"unclosed decoders":  {flood("call_user_func('gzinflate',") + "$_POST['x']", callback},
 		"nested decoders":    {nested("call_user_func('gzinflate',", "$_POST['x']"), callback},
 		"request after them": {nested("call_user_func('gzinflate',", "1") + ";array_map('gzinflate', $_POST);", callback},
 		"exec after them":    {flood("call_user_func('gzinflate',") + "array_map('system', $x);", callback},
 		"many preg_replace":  {flood("preg_replace('/a/e','b',1);") + "$z=$_POST['x'];preg_replace('/a/e',$z,1);", preg},
-		"call targets":       {"call_user_func(\"\\x65\".\"\\x78\".\"\\x65\", 1);" + flood("call_user_func_array($a,"), target},
+		"call targets":       {hidden + flood("call_user_func_array($a,"), target},
+		"nested targets":     {targets, target},
+		// These indirect inputs need the conservative checks after the budget runs out.
+		"callback variable": {nested("call_user_func('gzinflate',", "1") + ";$z=$_POST;array_map('gzinflate', $z);", callback},
+		"preg variable":     {flood("preg_replace('/a/e','b',1);") + "extract($_POST);preg_replace('/a/e',$z,1);", preg},
 	} {
 		if got := PHPContentIndicators([]byte("<?php " + tc.code)); !slices.Contains(got, tc.want) {
 			t.Errorf("%s: %q", name, got)
