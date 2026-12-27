@@ -1138,6 +1138,8 @@ func anywhereGrantBodies() []string {
 		"INSERT/**/INTO/**/wp_usermeta/**/VALUES/**/(NULL,5,'wp_capabilities'," + g + ")",
 		declare + "/* ' */ UPDATE wp_usermeta SET meta_value = v WHERE user_id = 5; /* ' */ END",
 		declare + "# it's\n UPDATE wp_usermeta SET meta_value = v WHERE user_id = 5; -- it's\n END",
+		// A number can end in a dot.
+		"UPDATE wp_usermeta m JOIN wp_users u ON u.ID > 0. SET m.meta_value = " + g + " WHERE m.user_id = 5",
 		// Code that looks like a string or a comment in the catalog of MySQL.
 		declare + `SET @a = 'x\' OR '; UPDATE` + "`wp_usermeta`" + `SET meta_value = v WHERE user_id = 5; SET @b = ' OR \''; END`,
 		declare + `SET @a = 'x\' OR '; UPDATE` + "`wp_usermeta`" + `SET meta_value = ` + g + ` WHERE user_id = 5; SET @b = ' OR \''; END`,
@@ -1148,6 +1150,16 @@ func anywhereGrantBodies() []string {
 		declare + `SET @a = 'x\' OR '; UPDATE wp_usermeta ` + "`a;b`" + ` SET ` + "`a;b`" + `.meta_value = v WHERE user_id = 5; SET @b = ' OR \''; END`,
 		declare + `SET @a = 'x\' OR '; INSERT/**/` + "`wp_usermeta`" + `VALUES(NULL,5,'wp_capabilities',v); SET @b = ' OR \''; END`,
 		declare + `INSERT INTO wp_usermeta (meta_key,meta_value,user_id) VALUES ('y\';',v,5); END`,
+	}
+}
+
+// mariaDBGrantBodies compile only there: it takes a name with a dot in front.
+func mariaDBGrantBodies() []string {
+	g := `'a:1:{s:13:"administrator";b:1;}'`
+	return []string{
+		"UPDATE .wp_usermeta SET meta_value = " + g + " WHERE user_id = 5",
+		"INSERT .wp_usermeta VALUES (NULL,5,'wp_capabilities'," + g + ")",
+		"UPDATE wp_usermeta SET .wp_usermeta.meta_value = " + g + " WHERE user_id = 5",
 	}
 }
 
@@ -1164,7 +1176,7 @@ func preparedGrantBodies() []string {
 }
 
 func TestBodyHasMalwarePattern_GrantsFromOtherReadings(t *testing.T) {
-	bodies := slices.Concat(foreignRowGrantBodies(), preparedGrantBodies(), []string{
+	bodies := slices.Concat(foreignRowGrantBodies(), mariaDBGrantBodies(), preparedGrantBodies(), []string{
 		"BEGIN DECLARE duplicate TEXT DEFAULT 'a:1:{s:13:\"administrator\";b:1;}'; SET NEW.meta_value = duplicate; END",
 		`SET/**/NEW/**/./**/meta_value/**/= 'a:1:{s:13:"administrator";b:1;}'`,
 	})

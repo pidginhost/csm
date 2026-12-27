@@ -200,7 +200,11 @@ func TestAdministratorGrantsRunOnServer(t *testing.T) {
 			check("TRIGGER", trigger("wp_postmeta"), body, "INSERT INTO wp_postmeta VALUES (1, 'k', '"+role+"')")
 		}
 	}
-	for _, body := range anywhereGrantBodies() {
+	anywhere := anywhereGrantBodies()
+	if strings.Contains(version, "MariaDB") {
+		anywhere = append(anywhere, mariaDBGrantBodies()...)
+	}
+	for _, body := range anywhere {
 		check("TRIGGER", trigger("seen"), body, "INSERT INTO seen VALUES (1)")
 		check("PROCEDURE", "CREATE PROCEDURE grant_role() ", body, "CALL grant_role()")
 	}

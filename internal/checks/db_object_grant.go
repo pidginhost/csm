@@ -15,9 +15,9 @@ type dbObjectToken struct {
 
 var (
 	// Comments have no group. NOW() is the server's own function only without a
-	// space.
+	// space, and a number can end in a dot.
 	dbObjectTokenRe = regexp.MustCompile(`(?s)('(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|` + "`(?:[^`]|``)*`)" +
-		`|((?i:now|curdate|sysdate|current_timestamp|unix_timestamp|utc_timestamp)\(\)|[\w$@\x{80}-\x{10ffff}]+)` +
+		`|((?i:now|curdate|sysdate|current_timestamp|unix_timestamp|utc_timestamp)\(\)|\d+\.|[\w$@\x{80}-\x{10ffff}]+)` +
 		`|/\*(?:\*/|[^!].*?\*/)|#[^\n]*|--(?:\n|[\x00-\x20][^\n]*)|\S`)
 	dbEscapeRe        = regexp.MustCompile(`(?s)\\(.)`)
 	dbReadStatementRe = regexp.MustCompile(`(?i)^\s*(?:select|create\s+table)\s`)
@@ -125,9 +125,11 @@ func (c dbObjectCode) is(i int, kinds string) bool {
 	return i >= 0 && i < len(c.tokens) && strings.IndexByte(kinds, c.tokens[i].kind) >= 0
 }
 
-// keyword leaves out the parts of a qualified name.
+// keyword leaves out the parts of a qualified name. MariaDB also takes a name
+// with a dot in front, so of the words here only VALUE can be a name before one.
 func (c dbObjectCode) keyword(i int, words ...string) bool {
-	return c.is(i, "w") && !c.is(i-1, ".") && !c.is(i+1, ".") && slices.Contains(words, c.tokens[i].text)
+	return c.is(i, "w") && !c.is(i-1, ".") && slices.Contains(words, c.tokens[i].text) &&
+		(c.tokens[i].text != "value" || !c.is(i+1, "."))
 }
 
 func (c dbObjectCode) named(i int, names ...string) bool {
