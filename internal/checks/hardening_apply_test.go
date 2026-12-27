@@ -214,6 +214,26 @@ func TestApplySSHFixesRefusesDamagedBlock(t *testing.T) {
 	}
 }
 
+// Another fix leaves every other setting in the block and the file in effect.
+func TestApplySSHFixesKeepsOtherBlockLines(t *testing.T) {
+	withHardeningUndoDir(t)
+	path := withTempSSHDConfig(t, strings.Join([]string{
+		sshdBlockBegin, "# tightened by hand", "UseDNS no", "MaxAuthTries=3", "maxauthtries 5", "Port 22", "Port 2222", sshdBlockEnd,
+		"Port 2200", "MaxAuthTries 6", "x11forwarding yes", "",
+	}, "\n"))
+	recordCommands(t)
+	for range 2 {
+		applyOK(t, applySSHFixes([]store.AuditResult{{Name: "ssh_x11_forwarding", Category: "ssh"}}))
+		want := strings.Join([]string{
+			sshdBlockBegin, "X11Forwarding no", "# tightened by hand", "UseDNS no", "MaxAuthTries=3", "maxauthtries 5", "Port 22", "Port 2222", sshdBlockEnd,
+			"Port 2200", sshdDisabledBy + "MaxAuthTries 6", sshdDisabledBy + "x11forwarding yes", "",
+		}, "\n")
+		if got := fileText(t, path); got != want {
+			t.Fatalf("config = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestApplySSHFixesRestoresOnValidationFailure(t *testing.T) {
 	path := withTempSSHDConfig(t, "UseDNS yes\n")
 	reloaded := false
