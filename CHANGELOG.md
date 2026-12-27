@@ -244,7 +244,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - WordPress database checks now find an injected script behind any number of harmless ones, and one endless site can no longer hold up the others.
 - A small crafted PHP file can no longer hold up scans for minutes, and is still checked in full.
 - A small crafted JavaScript file can no longer hold up the keylogger scan; it is reported as not analyzed.
-- The deep scan now finishes keylogger analysis of more large scripts instead of reporting them as not analyzed.
 - The deep scan now counts large scripts that it cannot finish, including some stock WordPress and WooCommerce ones, as not analyzed instead of clean.
 - The deep scan now lists ordinary event dispatchers and event queues as not fully analyzed instead of reporting them as JavaScript keyloggers.
 - The deep scan no longer reports a shortcut handler as a JavaScript keylogger because it builds its request with the helper that also read the key.
