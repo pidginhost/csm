@@ -29,6 +29,15 @@ func exposePHPInterpolations(structure, code string) string {
 	if !strings.Contains(code, "{$") && !strings.Contains(code, "${") {
 		return structure
 	}
+	out := []byte(structure)
+	walkPHPInterpolations(code, out, nil)
+	return string(out)
+}
+
+// Walk the same lexical contexts for both code and variable reads. A dollar
+// sign in a double-quoted string can interpolate, but a comment or literal
+// inside its nested PHP expression cannot.
+func walkPHPInterpolations(code string, out []byte, dollar func(int)) {
 	// The open contexts: 0 is top-level code, '{' an expression in a string,
 	// '<' a heredoc and any other byte the quote of a string. Each one ends no
 	// later than the heredoc around it.
@@ -37,13 +46,15 @@ func exposePHPInterpolations(structure, code string) string {
 		end  int
 	}
 	contexts := []context{{end: len(code)}}
-	out := []byte(structure)
 	heredocs := indexPHPHeredocEnds(code)
 	for i := 0; i < len(code); {
 		current := contexts[len(contexts)-1]
 		if i >= current.end {
 			contexts = contexts[:len(contexts)-1]
 			continue
+		}
+		if dollar != nil && code[i] == '$' {
+			dollar(i)
 		}
 		if current.kind != 0 && current.kind != '{' {
 			switch {
@@ -56,7 +67,9 @@ func exposePHPInterpolations(structure, code string) string {
 				contexts = append(contexts, context{'{', current.end})
 				// The brace of "{$" opens the expression, not a block in it.
 				next := i + strings.IndexByte(code[i:], '{') + 1
-				copy(out[i:next], code[i:next])
+				if out != nil {
+					copy(out[i:next], code[i:next])
+				}
 				i = next
 			default:
 				i++
@@ -76,13 +89,13 @@ func exposePHPInterpolations(structure, code string) string {
 		switch {
 		case code[i] == '\'':
 			end := min(skipPHPString(code, i)+1, len(code))
-			if current.kind != 0 && isPHPRequestBodyLiteral(code[i:end]) {
+			if out != nil && current.kind != 0 && isPHPRequestBodyLiteral(code[i:end]) {
 				copy(out[i:end], code[i:end])
 			}
 			i = end
 			continue
 		case code[i] == '"' || code[i] == '`':
-			if end := i + len(`"php://input"`); current.kind != 0 && end <= len(code) && isPHPRequestBodyLiteral(code[i:end]) {
+			if end := i + len(`"php://input"`); out != nil && current.kind != 0 && end <= len(code) && isPHPRequestBodyLiteral(code[i:end]) {
 				copy(out[i:end], code[i:end])
 			}
 			contexts = append(contexts, context{code[i], current.end})
@@ -91,7 +104,7 @@ func exposePHPInterpolations(structure, code string) string {
 		case strings.HasPrefix(code[i:], "/*"):
 			end := strings.Index(code[i+2:], "*/")
 			if end < 0 {
-				return string(out)
+				return
 			}
 			i += end + 4
 			continue
@@ -100,7 +113,9 @@ func exposePHPInterpolations(structure, code string) string {
 			continue
 		}
 		if current.kind == '{' {
-			out[i] = code[i]
+			if out != nil {
+				out[i] = code[i]
+			}
 			switch code[i] {
 			case '{':
 				contexts = append(contexts, current)
@@ -110,7 +125,6 @@ func exposePHPInterpolations(structure, code string) string {
 		}
 		i++
 	}
-	return string(out)
 }
 
 func isPHPRequestBodyLiteral(token string) bool {

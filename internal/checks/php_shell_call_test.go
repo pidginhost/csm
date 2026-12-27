@@ -219,3 +219,28 @@ func TestObfuscatedExecutionSignalToleratesSpace(t *testing.T) {
 		t.Error("a method named eval counted as execution")
 	}
 }
+
+func TestScheduledShellRequestSources(t *testing.T) {
+	for _, src := range []string{
+		`<?php exec ('convert '.escapeshellarg($_FILES['photo']['tmp_name']));`,
+		`<?php exec (file_get_contents('php://input'));`,
+		`<?php exec (file_get_contents("PHP://input"));`,
+	} {
+		got := scheduledPHP(src)
+		if len(got.indicators) != 1 || !containsAny(got.indicators, "shell function with request input") || got.severity != alert.High {
+			t.Errorf("%q: indicators %q severity %v", src, got.indicators, got.severity)
+		}
+	}
+}
+
+func TestPHPShellIgnoresInertTextInInterpolations(t *testing.T) {
+	for _, src := range []string{
+		`<?php echo "{$a['$_GET']}"; exec ('uptime');`,
+		`<?php echo "{$a[/* $_GET */ 0]}"; exec ('uptime');`,
+		`<?php echo "{$a['$_GET']} {$a[exec ('uptime')]}";`,
+	} {
+		if PHPShellCallReadsRequest(PHPExecutableCode(src), PHPRequestFlowStructure(src)) {
+			t.Errorf("inert text counted as input in %q", src)
+		}
+	}
+}

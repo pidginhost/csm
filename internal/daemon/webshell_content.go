@@ -16,6 +16,30 @@ import "regexp"
 // non-attack contexts (Pear Text_Diff/Engine/shell.php's shell_exec call
 // to Unix `diff`, TinyMCE charmap.php's static glyph data array).
 func looksLikePHPWebshell(data []byte) bool {
+	return suspectedPHPFlow.matches(data)
+}
+
+type phpFlowPatterns struct {
+	direct, assignment *regexp.Regexp
+}
+
+// Keep the broad text heuristic for alerts. A file response requires
+// PHP's exact spelling for a superglobal, even in a mixed-case call.
+const requestVariable = `\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b`
+
+var (
+	suspectedPHPFlow = phpFlowWithSource(requestVariable)
+	confirmedPHPFlow = phpFlowWithSource(`(?-i:` + requestVariable + `)`)
+)
+
+func phpFlowWithSource(source string) phpFlowPatterns {
+	return phpFlowPatterns{
+		direct:     regexp.MustCompile(`(?i)\b(?:eval|assert|system|passthru|exec|shell_exec|proc_open|popen|create_function)\s*\(\s*(?:gzinflate\s*\(\s*|str_rot13\s*\(\s*|base64_decode\s*\(\s*|@\s*)*\s*` + source),
+		assignment: regexp.MustCompile(`(?is)\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:@?\s*)?(?:` + source + `(?:\s*\[[^\]]{0,200}\])?|file_get_contents\s*\(\s*['"]php://input['"]\s*\))[^;]{0,200};`),
+	}
+}
+
+func (patterns phpFlowPatterns) matches(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
@@ -24,20 +48,20 @@ func looksLikePHPWebshell(data []byte) bool {
 	// shorten any caller that legitimately passed a larger buffer, hiding
 	// truncation from that caller without adding protection beyond the
 	// upstream reader limit.
+	if patterns.direct.Match(data) {
+		return true
+	}
 	for _, re := range webshellContentRegexes {
 		if re.Match(data) {
 			return true
 		}
 	}
-	return requestVariableFlowsToDangerousFunction(data)
+	return patterns.requestVariableFlowsToDangerousFunction(data)
 }
 
 // webshellContentRegexes are the realtime-detection-grade content patterns
 // for looksLikePHPWebshell. Compiled once at package init.
 var webshellContentRegexes = []*regexp.Regexp{
-	// Request superglobal directly piped into a code-execution primitive
-	// in the same expression (with optional decoder layers).
-	regexp.MustCompile(`(?i)\b(?:eval|assert|system|passthru|exec|shell_exec|proc_open|popen|create_function)\s*\(\s*(?:gzinflate\s*\(\s*|str_rot13\s*\(\s*|base64_decode\s*\(\s*|@\s*)*\s*\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b`),
 	// php://input piped into eval/assert/system in the same expression.
 	regexp.MustCompile(`(?i)\b(?:eval|assert|system|passthru|exec|shell_exec|proc_open|popen|create_function)\s*\(\s*(?:gzinflate\s*\(\s*|str_rot13\s*\(\s*|base64_decode\s*\(\s*|@\s*)*\s*file_get_contents\s*\(\s*['"]php://input`),
 	// eval/assert wrapping a base64/gzinflate/str_rot13 decoder of a
@@ -45,13 +69,10 @@ var webshellContentRegexes = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:eval|assert)\s*\(\s*(?:gzinflate\s*\(\s*|str_rot13\s*\(\s*)?base64_decode\s*\(\s*['"][A-Za-z0-9+/=]{40,}`),
 }
 
-var (
-	requestAssignmentRegex     = regexp.MustCompile(`(?is)\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:@?\s*)?(?:\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b(?:\s*\[[^\]]{0,200}\])?|file_get_contents\s*\(\s*['"]php://input['"]\s*\))[^;]{0,200};`)
-	dangerousVariableCallRegex = regexp.MustCompile(`(?is)\b(?:eval|assert|system|passthru|exec|shell_exec|proc_open|popen|create_function)\s*\(\s*(?:@?\s*)?\$([A-Za-z_][A-Za-z0-9_]*)\b`)
-)
+var dangerousVariableCallRegex = regexp.MustCompile(`(?is)\b(?:eval|assert|system|passthru|exec|shell_exec|proc_open|popen|create_function)\s*\(\s*(?:@?\s*)?\$([A-Za-z_][A-Za-z0-9_]*)\b`)
 
-func requestVariableFlowsToDangerousFunction(data []byte) bool {
-	matches := requestAssignmentRegex.FindAllSubmatchIndex(data, -1)
+func (patterns phpFlowPatterns) requestVariableFlowsToDangerousFunction(data []byte) bool {
+	matches := patterns.assignment.FindAllSubmatchIndex(data, -1)
 	for _, match := range matches {
 		if len(match) < 4 {
 			continue

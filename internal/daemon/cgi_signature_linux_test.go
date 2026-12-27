@@ -61,3 +61,30 @@ func TestCGIHeuristicDoesNotSkipSignatures(t *testing.T) {
 		}
 	}
 }
+
+func TestCGISignatureInTemporaryDocumentRoot(t *testing.T) {
+	useShippedRules(t)
+	t.Setenv("TMPDIR", "/tmp")
+	root := t.TempDir()
+	path := filepath.Join(root, "images", "a.pl")
+	if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const body = "#!/usr/bin/perl\nuse Socket;\nsocket(S,PF_INET,SOCK_STREAM,0);\nconnect(S,$a);\nexec(\"/bin/sh\");\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fm := newDropperWiringTestMonitor(root, time.Minute)
+	ch := make(chan alert.Finding, 8)
+	fm.alertCh = ch
+	fm.docRootPatterns = newWebRootSet([]string{root})
+	ev, admitted := fm.classifyEvent(path, openRawFd(t, path))
+	if !admitted {
+		t.Fatal("hosted script was filtered as a private temporary file")
+	}
+	fm.analyzeFile(ev)
+	want := map[string]alert.Severity{"signature_match_realtime": alert.Critical, "cgi_suspicious_location_realtime": alert.High}
+	if got := drainChecks(ch); !maps.Equal(got, want) {
+		t.Fatalf("findings %v, want %v", got, want)
+	}
+}

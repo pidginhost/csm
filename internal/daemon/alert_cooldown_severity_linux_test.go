@@ -110,3 +110,32 @@ func TestOversizedHtaccessDoesNotMuteInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestDroppedEscalationKeepsDeliveredCooldown(t *testing.T) {
+	ch := make(chan alert.Finding, 1)
+	fm := &FileMonitor{alertCh: ch}
+	send := func(sev alert.Severity) bool {
+		return fm.sendAlertWithPath(sev, "c", "m", "", "/a.php", "")
+	}
+	if !send(alert.Warning) || send(alert.Critical) || fm.droppedAlerts != 1 {
+		t.Fatal("expected a queued Warning and a dropped Critical")
+	}
+	<-ch
+	if send(alert.Warning) {
+		t.Fatal("dropped escalation erased the Warning cooldown")
+	}
+	if !send(alert.Critical) {
+		t.Fatal("retry of the dropped Critical was muted")
+	}
+}
+
+func TestAlertOvertakenDuringPreparationStaysMuted(t *testing.T) {
+	ch := make(chan alert.Finding, 2)
+	fm := &FileMonitor{alertCh: ch}
+	sent := fm.withAlertCooldown("c", alert.Warning, time.Now(), func() {
+		fm.sendAlertWithPath(alert.Critical, "c", "worse", "", "/a.php", "")
+	}, func() bool { return true }, "/a.php")
+	if sent || len(ch) != 1 || (<-ch).Severity != alert.Critical {
+		t.Fatal("sent stale Warning after Critical")
+	}
+}

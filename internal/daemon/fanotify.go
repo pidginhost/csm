@@ -376,7 +376,8 @@ type FileMonitor struct {
 	stopCh    chan struct{} // internal stop channel
 	wg        sync.WaitGroup
 
-	// Per-path alert deduplication: "check:filepath" maps to the last alert time.
+	// Delivered alerts use "check:filepath". Pending alerts reserve the
+	// same key at their own severity until delivery finishes.
 	alertDedup sync.Map
 
 	// tmpVouches holds the temp work directories a proven writer wrote into.
@@ -1262,12 +1263,8 @@ func (fm *FileMonitor) isInteresting(path string) bool {
 
 	// CGI scripts in hosted trees - detect Perl/Python/Bash backdoors.
 	// An explicit document root may live outside the platform's account homes.
-	if fm.underAccountOrConfiguredDocRoot(path) {
-		if strings.HasSuffix(lower, ".pl") || strings.HasSuffix(lower, ".cgi") ||
-			strings.HasSuffix(lower, ".py") || strings.HasSuffix(lower, ".sh") ||
-			strings.HasSuffix(lower, ".rb") {
-			return true
-		}
+	if isCGIExtension(lower) && fm.underAccountOrConfiguredDocRoot(path) {
+		return true
 	}
 
 	// .htaccess and .user.ini files (any location), and php.ini under a
@@ -1484,7 +1481,7 @@ func (fm *FileMonitor) tempRootEventNeedsAnalysis(path string, fd int) bool {
 		strings.HasSuffix(lower, ".haxor"), strings.HasSuffix(lower, ".cgix"),
 		strings.Contains(content, "/.config/"),
 		isPHPExtension(name) && fm.sensitivePHPDir(content) != "",
-		contenttype.IsImageExt(filepath.Ext(lower)) && fm.underAccountOrConfiguredDocRoot(content):
+		(contenttype.IsImageExt(filepath.Ext(lower)) || isCGIExtension(name)) && fm.underAccountOrConfiguredDocRoot(content):
 		return true
 	}
 	var st unix.Stat_t
@@ -1781,6 +1778,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	contentPath := atomicWriteContentPath(path)
 	name := filepath.Base(contentPath)
 	nameLower := strings.ToLower(name)
+	hostedCGI := isCGIExtension(nameLower) && fm.underAccountOrConfiguredDocRoot(contentPath)
 	imageInHostedTree := contenttype.IsImageExt(filepath.Ext(nameLower)) && fm.underAccountOrConfiguredDocRoot(contentPath)
 
 	// Resolve process info from PID (best-effort - process may have exited)
@@ -1940,9 +1938,9 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		if !inConfigDir {
 			fm.checkTmpExecutable(event, procInfo)
 		}
-		// A temporary document root can serve images and mapped PHP.
+		// A temporary document root can serve images, CGI and mapped PHP.
 		// PHP source files need analysis anywhere.
-		if !isPHPSourceExtension(nameLower) && !imageInHostedTree && !mapped {
+		if !isPHPSourceExtension(nameLower) && !imageInHostedTree && !hostedCGI && !mapped {
 			return
 		}
 	}
@@ -2099,7 +2097,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 
 	// CGI scripts in web-accessible directories (Perl, Python, Bash, Ruby)
 	// Detect backdoor toolkits like LEVIATHAN that use non-PHP scripts.
-	if fm.underAccountOrConfiguredDocRoot(path) && isCGIExtension(nameLower) {
+	if hostedCGI {
 		fm.checkCGIBackdoor(event.fd, path, procInfo)
 		return
 	}
@@ -2313,13 +2311,57 @@ var directPHPDecoderExecutionRE = regexp.MustCompile(
 		strings.Join(realtimePHPDecoders[:], "|") + `)\s*\(`,
 )
 
-// decodedPHPExecutionRE matches an eval of decoded text at any depth. An assert
-// can check a decoded value over several lines, so it needs one line or a
-// decoder as its direct argument.
-var decodedPHPExecutionRE = regexp.MustCompile(
-	`\b(?:eval\s*\([^;{}]*|assert\s*\((?:[^;{}\n]*|\s*@?\s*))\b(?:` +
-		strings.Join(realtimePHPDecoders[:], "|") + `)\s*\(`,
-)
+// A decoder must be inside the argument list. A second expression in
+// the same statement can be unrelated. For assert, keep the same-line
+// restriction except for a decoder passed directly.
+func hasDecodedPHPExecution(calls string) bool {
+	if directPHPDecoderExecutionRE.MatchString(calls) {
+		return true
+	}
+	depth, evalDepth, assertDepth := 0, 0, 0
+	for i := 0; i < len(calls); i++ {
+		switch calls[i] {
+		case '(':
+			depth++
+			end := i
+			for end > 0 && isPHPSpace(calls[end-1]) {
+				end--
+			}
+			start := end
+			for start > 0 && isPHPIdentifierPart(calls[start-1]) {
+				start--
+			}
+			name := calls[start:end]
+			switch name {
+			case "eval":
+				if evalDepth == 0 {
+					evalDepth = depth
+				}
+			case "assert":
+				if assertDepth == 0 {
+					assertDepth = depth
+				}
+			default:
+				if (evalDepth > 0 || assertDepth > 0) && slices.Contains(realtimePHPDecoders[:], name) {
+					return true
+				}
+			}
+		case ')':
+			if depth == evalDepth {
+				evalDepth = 0
+			}
+			if depth == assertDepth {
+				assertDepth = 0
+			}
+			depth = max(depth-1, 0)
+		case '\n':
+			assertDepth = 0
+		case ';', '{', '}':
+			depth, evalDepth, assertDepth = 0, 0, 0
+		}
+	}
+	return false
+}
 
 const packedPHPLiteral = `(?:'[a-z0-9+/=]{12,}'|"[a-z0-9+/=]{12,}")`
 
@@ -2337,13 +2379,14 @@ var packedLiteralPHPExecutionRE = regexp.MustCompile(strings.ReplaceAll(
 var confirmedPHPExecNames = map[string]struct{}{
 	"assert": {}, "create_function": {}, "eval": {}, "exec": {},
 	"passthru": {}, "popen": {}, "proc_open": {}, "shell_exec": {},
-	"system": {},
+	"system": {}, "file_get_contents": {},
 }
 
 var (
 	phpFunctionImportRE = regexp.MustCompile(`(?is)\buse\s+function\s+([^;]+);`)
-	phpGroupImportRE    = regexp.MustCompile(`(?is)\buse\s+[a-z_\\][a-z0-9_\\]*\s*\{([^{}]*)\}\s*;`)
-	phpIdentifierRE     = regexp.MustCompile(`[a-z_][a-z0-9_]*`)
+	// Only the clauses matter. A namespace prefix need not be ASCII.
+	phpGroupImportRE = regexp.MustCompile(`(?is)\buse\s+[^;{}()]+\{([^{}]*)\}\s*;`)
+	phpIdentifierRE  = regexp.MustCompile(`[a-z_][a-z0-9_]*`)
 )
 
 type phpNamespaceScope struct {
@@ -2352,11 +2395,13 @@ type phpNamespaceScope struct {
 	named      bool
 }
 
-// hasPackedLiteralPHPExecution needs a structure whose eval and assert names
-// are all calls of the built-in functions.
-func hasPackedLiteralPHPExecution(executable, structure string) bool {
-	for _, match := range directPHPDecoderExecutionRE.FindAllStringIndex(structure, -1) {
-		if packedLiteralPHPExecutionRE.MatchString(executable[match[0]:]) {
+// Every call in a packed expression must resolve to a built-in, including
+// inner decoders that can be imported independently of the outer one.
+func hasPackedLiteralPHPExecution(executable, structure, builtins string) bool {
+	for _, match := range directPHPDecoderExecutionRE.FindAllStringIndex(builtins, -1) {
+		start := match[0]
+		if span := packedLiteralPHPExecutionRE.FindStringIndex(executable[start:]); span != nil &&
+			structure[start:start+span[1]] == builtins[start:start+span[1]] {
 			return true
 		}
 	}
@@ -2365,9 +2410,10 @@ func hasPackedLiteralPHPExecution(executable, structure string) bool {
 
 // maskUserDispatchedPHPCalls blanks the names of execution primitives where
 // they are not one. calls keeps every function call, and builtins only those
-// that no function of the script can answer. code must be lowered.
-func maskUserDispatchedPHPCalls(code string) (calls, builtins string) {
-	masked, maskedUser := []byte(code), []byte(code)
+// that no function of the script can answer. Variable names are case-sensitive.
+func maskUserDispatchedPHPCalls(structure string) (calls, builtins string) {
+	code := lowerPHP(structure)
+	masked, maskedUser := []byte(code), []byte(structure)
 	scopes := phpNamespaceScopes(code)
 	importedAliases := importedPHPFunctionAliases(code, scopes)
 	for i := 0; i < len(code); {
@@ -2380,7 +2426,14 @@ func maskUserDispatchedPHPCalls(code string) (calls, builtins string) {
 			end++
 		}
 		name := code[i:end]
-		if _, dangerous := confirmedPHPExecNames[name]; !dangerous {
+		// PHP includes high bytes in identifiers. The regexp word boundary
+		// does not, so an ASCII suffix must not prove a built-in call.
+		if strings.IndexFunc(name, func(r rune) bool { return r >= 128 }) >= 0 {
+			for j := i; j < end; j++ {
+				masked[j], maskedUser[j] = ' ', ' '
+			}
+		}
+		if _, dangerous := confirmedPHPExecNames[name]; !dangerous && !slices.Contains(realtimePHPDecoders[:], name) {
 			i = end
 			continue
 		}
@@ -2482,7 +2535,7 @@ func phpNamespaceScopes(code string) []phpNamespaceScope {
 		for previous >= 0 && isPHPSpace(code[previous]) {
 			previous--
 		}
-		if previous >= 0 && code[previous] == '\\' {
+		if previous >= 0 && strings.ContainsRune("$>:\\", rune(code[previous])) {
 			i = end
 			continue
 		}
@@ -2555,7 +2608,7 @@ func isExplicitGlobalPHPCall(code string, nameStart int) bool {
 }
 
 func isPHPIdentifierStart(b byte) bool {
-	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+	return b >= 0x80 || b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
 func isPHPIdentifierPart(b byte) bool {
@@ -2584,17 +2637,17 @@ func (e phpExecution) confirmed() bool { return e.flow || e.packed }
 // judgePHPExecution takes the checks.PHPExecutableCode and
 // checks.PHPRequestFlowStructure of one source, not lowered.
 func judgePHPExecution(source, structure string) phpExecution {
-	calls, builtins := maskUserDispatchedPHPCalls(lowerPHP(structure))
+	calls, builtins := maskUserDispatchedPHPCalls(structure)
 	lowered := lowerPHP(source)
 	judged := phpExecution{
-		packed:        hasPackedLiteralPHPExecution(lowered, builtins),
+		packed:        hasPackedLiteralPHPExecution(lowered, structure, builtins),
 		suspectFlow:   looksLikePHPWebshell([]byte(calls)) && !checks.PHPReadsOnlyServerValues(source, structure),
-		suspectDecode: decodedPHPExecutionRE.MatchString(calls),
+		suspectDecode: hasDecodedPHPExecution(calls),
 		shellCall:     checks.PHPShellCallReadsRequest(source, structure),
 		eval:          phpEvalRE.MatchString(calls),
 		decoder:       phpDecoderByExecution(lowered),
 	}
-	judged.flow = judged.suspectFlow && looksLikePHPWebshell([]byte(checks.MaskPHPServerValues(source, builtins)))
+	judged.flow = judged.suspectFlow && confirmedPHPFlow.matches([]byte(checks.MaskPHPServerValues(source, builtins)))
 	return judged
 }
 
@@ -2654,15 +2707,21 @@ func judgePHPWindow(window string) phpExecution {
 			offset := len(read) - len(after)
 			// Text before it does not change an assignment. A call needs its
 			// line as it is, and no quoted "->" further up that makes it a method.
-			if window[at] == '$' || strings.HasSuffix(read[:offset], before) &&
-				(checks.StartsPHPFunctionCall(read, offset) || !checks.StartsPHPFunctionCall(before, len(before))) {
+			if window[at] == '$' || !checks.StartsPHPFunctionCall(before, len(before)) ||
+				strings.HasSuffix(read[:offset], before) && checks.StartsPHPFunctionCall(read, offset) {
 				continue
 			}
 			after = after[:phpCallLinesEnd(read[offset:])]
 		}
 		code := tag + phpUnquoted.Replace(phpInputRE.ReplaceAllString(before, "$$_POST")) + after
 		if budget -= len(code); budget < 0 {
-			judged.suspectFlow = true
+			// A long generated line of ordinary calls can exhaust the
+			// budget too. It takes input or a decoder to warrant an alert.
+			judged.suspectFlow = judged.suspectFlow || !checks.PHPReadsOnlyServerValues(window, window)
+			lowered := lowerPHP(window)
+			judged.suspectDecode = judged.suspectDecode || slices.ContainsFunc(realtimePHPDecoders[:], func(name string) bool {
+				return strings.Contains(lowered, name)
+			})
 			break
 		}
 		if shown < 0 {
@@ -3557,19 +3616,19 @@ type alertClaim struct {
 	severity alert.Severity
 }
 
-// Claim all cooldown keys before doing file I/O. Other workers skip a
-// pending alert without waiting. Only a queued alert keeps its claims.
-func (fm *FileMonitor) withAlertCooldown(check string, severity alert.Severity, now time.Time, prepare func(), send func() bool, paths ...string) (queued bool) {
+// Keep preparation separate from the delivered cooldown. A failed upgrade
+// must leave both a queued Warning and a slower worker's claim intact.
+type pendingAlertKey struct {
+	key      string
+	severity alert.Severity
+}
+
+func (fm *FileMonitor) withAlertCooldown(check string, severity alert.Severity, now time.Time, prepare func(), send func() bool, paths ...string) bool {
 	keys := make([]string, 0, len(paths))
 	claim := alertClaim{now, severity}
 	defer func() {
-		sent := alertClaim{time.Now(), severity}
 		for _, key := range keys {
-			if queued {
-				fm.alertDedup.CompareAndSwap(key, claim, sent)
-			} else {
-				fm.alertDedup.CompareAndDelete(key, claim)
-			}
+			fm.alertDedup.CompareAndDelete(pendingAlertKey{key, severity}, claim)
 		}
 	}()
 	for _, path := range paths {
@@ -3577,10 +3636,31 @@ func (fm *FileMonitor) withAlertCooldown(check string, severity alert.Severity, 
 			continue
 		}
 		key := check + ":" + path
-		if !fm.claimAlert(key, claim) {
+		if !fm.claimAlert(pendingAlertKey{key, severity}, claim) {
 			return false
 		}
 		keys = append(keys, key)
+	}
+	// Check after taking the reservation so an earlier sender cannot
+	// finish and release it between the cooldown check and the claim.
+	blocked := func(at time.Time) bool {
+		for _, key := range keys {
+			for higher := severity + 1; higher <= alert.Critical; higher++ {
+				if value, ok := fm.alertDedup.Load(pendingAlertKey{key, higher}); ok && at.Sub(value.(alertClaim).at) < alertDedupTTL {
+					return true
+				}
+			}
+			if value, ok := fm.alertDedup.Load(key); ok {
+				held := value.(alertClaim)
+				if held.severity >= severity && at.Sub(held.at) < alertDedupTTL {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if blocked(now) {
+		return false
 	}
 	if prepare != nil {
 		prepare()
@@ -3590,14 +3670,22 @@ func (fm *FileMonitor) withAlertCooldown(check string, severity alert.Severity, 
 		if time.Since(now) >= alertDedupTTL {
 			return fm.withAlertCooldown(check, severity, time.Now(), nil, send, paths...)
 		}
+		if blocked(time.Now()) {
+			return false
+		}
 	}
-	return send()
+	if !send() {
+		return false
+	}
+	sent := alertClaim{time.Now(), severity}
+	for _, key := range keys {
+		fm.claimAlert(key, sent)
+	}
+	return true
 }
 
-// claimAlert takes key unless an alert at least as severe holds it. A worse
-// finding must not wait: an account could write a harmless file first to mute
-// the alert for the shell that replaces it.
-func (fm *FileMonitor) claimAlert(key string, claim alertClaim) bool {
+// claimAlert takes key unless an alert at least as severe holds it.
+func (fm *FileMonitor) claimAlert(key any, claim alertClaim) bool {
 	for {
 		value, loaded := fm.alertDedup.LoadOrStore(key, claim)
 		if !loaded {
