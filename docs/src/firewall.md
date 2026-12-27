@@ -315,7 +315,7 @@ The drop in step 5 comes before the accept in step 6. An allowlisted address tha
 - has a port-specific allow, set by `csm firewall allow-port`;
 - is in a verified-bot range, built-in or from `reputation.verified_bots`.
 
-CSM skips automatic subnet blocks that overlap verified crawler ranges. If a distributed crawl's proposed IPv4 /16 overlaps a crawler range, CSM considers the observed /24s individually. It excludes overlapping /24s and IPv6 /64s before applying the prefix limit.
+CSM skips automatic subnet blocks that overlap verified crawler ranges, built-in CDN edges, trusted proxies or [DoS-exempt ranges](#dos-exempt-ranges). If a distributed crawl's proposed IPv4 /16 overlaps one of them, CSM considers the observed /24s individually. Overlapping /24s and IPv6 /64s do not use up the prefix limit. Single attacking addresses beside a proxy or an edge are still blocked.
 
 While IP auto-response is live, CSM removes overlapping blocks that it recorded as automatic. Manual blocks and older blocks with unproven ownership stay in place.
 

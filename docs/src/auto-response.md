@@ -286,7 +286,7 @@ An operator block that goes away and returns starts fresh history once CSM has s
 
 CSM reads the spray classification from the firewall state, so a missing or stale scan tracker cannot turn IPv4 spray blocks into range evidence. If block metadata cannot be read, subnet escalation waits while single-address blocks continue.
 
-Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses.
+Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses. Automatic subnet blocks also skip any range that overlaps a built-in CDN or website-firewall edge, or a proxy in `web_server.trusted_proxies` or `challenge.trusted_proxies`.
 
 Admission checks each mail spray or ASN crawl subnet before applying, previewing or forecasting a block. A known CDN edge in the finding always protects its subnet from both admission and the legacy writer. In a mail spray subnet, a client behind a trusted proxy has the same effect. Admission can still preview other evidence for the protected subnet.
 

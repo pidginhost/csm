@@ -103,6 +103,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The GitLab deploy script no longer exposes its access token to other local users while it downloads or saves it. Rotate the token on shared hosts.
 - Challenge pages now refuse oversized form posts, which could fill the temporary disk space of the server.
 - After a restart, new findings from a returning source join its most recent open incident again, so repeat blocks keep getting longer.
+- Automatic subnet blocks no longer cut off visitors behind a trusted proxy or a known CDN edge, and existing ones that do are removed.
 
 ### Fixed
 

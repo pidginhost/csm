@@ -626,7 +626,7 @@ func TestASNCrawlRespondRootsPerCIDR(t *testing.T) {
 // paths whenever admission runs, preview and dry run included. A client
 // behind a trusted proxy does not while other addresses in the subnet
 // supply evidence. The other subnet is unaffected. Without admission
-// nothing checks the addresses and legacy blocks both.
+// legacy's own range guard spares the edge's subnet.
 func TestASNCrawlRefusedAddressWithholdsRange(t *testing.T) {
 	both := []string{"198.51.100.0/24", "203.0.113.0/24"}
 	for _, tc := range []struct {
@@ -640,7 +640,7 @@ func TestASNCrawlRefusedAddressWithholdsRange(t *testing.T) {
 		{"unreachable in preview", true, true, false, both},
 		{"edge while not live", true, false, true, both[1:]},
 		{"unreachable while not live", true, false, false, both},
-		{"no admission", false, false, true, both},
+		{"no admission", false, false, true, both[1:]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _ := withCrawlAdmission(t)
