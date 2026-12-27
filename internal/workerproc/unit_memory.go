@@ -148,6 +148,10 @@ func (c memoryCgroup) usage(procRoot string) (uint64, error) {
 	return used, err
 }
 
+// farOverCap reports usage no enforced limit explains. The kernel lets a
+// cgroup pass its limit for a moment, by pages it could not refuse.
+func farOverCap(used, limit uint64) bool { return used > limit && used-limit > limit/16 }
+
 // oomKills is how many processes the kernel OOM-killed in the cgroup.
 func (c memoryCgroup) oomKills() (uint64, error) {
 	name := "memory.oom_control"

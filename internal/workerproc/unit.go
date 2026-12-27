@@ -369,7 +369,7 @@ func (p *unitProcess) start(ctx context.Context, cfg UnitConfig, h *unitHooks) e
 	if err != nil {
 		return fmt.Errorf("cannot measure worker memory: %w", err)
 	}
-	if used > cfg.MemoryLimit {
+	if farOverCap(used, cfg.MemoryLimit) {
 		return fmt.Errorf("worker memory %d over cap %d", used, cfg.MemoryLimit)
 	}
 	// Stop the startup cancellation hook before handing out the socket.
@@ -422,14 +422,15 @@ func waitForUnitSlice(ctx context.Context, dir, unit string, interval time.Durat
 	}
 }
 
-// watch kills the worker once its memory and swap pass the cap, in case the
-// kernel's own limit did not take effect. It fails closed: usage that cannot
-// be read while the worker is alive kills it too. It also kills a worker
-// stalled at its cap, but only on proof: an unreadable pressure counter
-// never kills.
+// watch kills the worker once its memory and swap pass the cap for good, or by
+// more than the kernel lets a limited cgroup slip, in case the kernel's own
+// limit did not take effect. It fails closed: usage that cannot be read while
+// the worker is alive kills it too. It also kills a worker stalled at its cap,
+// but only on proof: an unreadable pressure counter never kills.
 func (p *unitProcess) watch(interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	over := 0 // readings over the cap since the last one within it
 	for {
 		select {
 		case <-p.done:
@@ -452,6 +453,12 @@ func (p *unitProcess) watch(interval time.Duration) {
 			continue
 		}
 		if err == nil && used <= p.limit {
+			over = 0
+		} else if err == nil {
+			over++
+		}
+		// One reading more than a stall needs, so a stall is named as such.
+		if err == nil && over <= capStallSamples+1 && !farOverCap(used, p.limit) {
 			now, pressureErr := p.pressure()
 			if pressureErr != nil {
 				p.resetStall()
