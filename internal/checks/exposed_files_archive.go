@@ -51,12 +51,14 @@ func archiveHoldsSiteBackup(p string) bool {
 	return holds
 }
 
+func isZipName(p string) bool { return strings.HasSuffix(strings.ToLower(p), ".zip") }
+
 // archiveSiteBackupStatus also reports whether the result is complete. A
 // resource-limited or interrupted inspection must retain an earlier finding.
 // Malformed zip data without readable evidence is a complete negative result:
 // a file merely ending in .zip must not hold the whole check incomplete forever.
 func archiveSiteBackupStatus(ctx context.Context, p string) (holds, complete bool) {
-	if !strings.HasSuffix(strings.ToLower(p), ".zip") {
+	if !isZipName(p) {
 		return false, true
 	}
 

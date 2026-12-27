@@ -130,28 +130,32 @@ func preferredProbeVhost(vh vhost) bool {
 	}
 }
 
-// exposureAccountProbeTime is how long one scan waits for the answers of the
-// sites of one account. The account decides how slowly its server answers, and
-// must not use up the time of the check.
-var exposureAccountProbeTime = 2 * time.Minute
+// exposureAccountTime is how long one scan works on the sites of one account.
+// The account decides how slowly its server answers and how many files and
+// archives there are, and must not use up the time of the check.
+var exposureAccountTime = 2 * time.Minute
 
 // scanVhostsForExposure walks each vhost's docroot, classifies candidate files,
 // confirms the server serves them, and emits a finding per confirmed exposure.
 // earlier names the files that already have a finding.
 func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config, earlier ...string) []alert.Finding {
 	depth := exposureScanDepth(cfg)
-	waited := make(map[string]time.Duration)
+	spent := make(map[string]time.Duration)
 	var findings []alert.Finding
 	for _, vh := range vhosts {
 		if ctx.Err() != nil {
 			return findings
 		}
-		findings = append(findings, scanVhostForExposure(withUnreadPaths(ctx, vh.docroot), vh, depth, waited, earlier)...)
+		findings = append(findings, scanVhostForExposure(withUnreadPaths(ctx, vh.docroot), vh, depth, spent, earlier)...)
 	}
 	return findings
 }
 
-func scanVhostForExposure(ctx context.Context, vh vhost, depth int, waited map[string]time.Duration, earlier []string) []alert.Finding {
+func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent map[string]time.Duration, earlier []string) []alert.Finding {
+	if spent[vh.user] >= exposureAccountTime {
+		markCheckIncomplete(ctx, "exposed_files")
+		return nil
+	}
 	host := probeHost(vh)
 	if host == "" {
 		// A loopback fallback is not a meaningful reachability check:
@@ -161,45 +165,40 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, waited map[s
 		markCheckIncomplete(ctx, "exposed_files")
 		return nil
 	}
+	walkStart := time.Now()
 	paths, complete := walkExposureCandidates(ctx, vh.docroot, depth)
 	if !complete {
 		paths = append(paths, unlistedExposures(ctx, vh.docroot, paths, earlier)...)
 	}
+	// The listing counts for the sites that follow. A site that takes long to
+	// list would otherwise never get to its first file.
+	listed := time.Since(walkStart)
+	defer func() { spent[vh.user] += listed }()
 	var findings []alert.Finding
 	for _, path := range paths {
 		if ctx.Err() != nil {
 			return findings
 		}
 		class := classifyExposedPath(path)
-		if class == classNone {
-			// An archive named after the site it holds carries no backup
-			// token, so the name tells us nothing. Its entry list does.
-			holdsSite, complete := archiveSiteBackupStatus(ctx, path)
-			if holdsSite {
-				class = classBackupArchive
-			} else if !complete {
-				markUnreadPath(ctx, "exposed_files", path)
-			}
-		}
-		if class == classNone {
+		if class == classNone && !isZipName(path) {
 			continue
 		}
 		rel := relURLPath(vh.docroot, path)
 		if rel == "" {
 			continue
 		}
-		if waited[vh.user] >= exposureAccountProbeTime {
+		if spent[vh.user] >= exposureAccountTime {
 			markUnreadPath(ctx, "exposed_files", path)
 			continue
 		}
 		start := time.Now()
 		finding, exposed, answered := probeExposure(ctx, vh, host, path, rel, demoteSampleSQL(class, rel))
-		waited[vh.user] += time.Since(start)
+		spent[vh.user] += time.Since(start)
 		if exposed {
 			findings = append(findings, finding)
 		} else if !answered {
-			// A transport failure cannot prove that a previous exposure was
-			// fixed. Keep it until a later probe gets a response.
+			// A failed read or request cannot prove that a previous exposure
+			// was fixed. Keep it until a later scan gets an answer.
 			markUnreadPath(ctx, "exposed_files", path)
 		}
 	}
@@ -207,8 +206,17 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, waited map[s
 }
 
 // probeExposure asks the server for one candidate. Without an exposure,
-// answered says whether every reply it needed arrived.
+// answered says whether it could read the archive and got every reply it needed.
 func probeExposure(ctx context.Context, vh vhost, host, path, rel string, class exposedClass) (finding alert.Finding, exposed, answered bool) {
+	if class == classNone {
+		// An archive named after the site it holds carries no backup
+		// token, so the name tells us nothing. Its entry list does.
+		holdsSite, complete := archiveSiteBackupStatus(ctx, path)
+		if !holdsSite {
+			return finding, false, complete
+		}
+		class = classBackupArchive
+	}
 	pr := webProber.probe(ctx, vh.domain, host, rel)
 	if !confirmExposure(class, pr) {
 		return finding, false, pr.reachable && !pr.partial

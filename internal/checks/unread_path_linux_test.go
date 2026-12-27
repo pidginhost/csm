@@ -274,7 +274,18 @@ func newExposureHost(t *testing.T) *exposureHost {
 
 func (h *exposureHost) addSite(t *testing.T, user, address string) {
 	t.Helper()
-	docroot := h.path(user + "/public_html")
+	h.addVhost(t, user, user, user+"/public_html", address)
+}
+
+// addRoot gives user a further document root, served as <name>.example.com.
+func (h *exposureHost) addRoot(t *testing.T, user, name string) {
+	t.Helper()
+	h.addVhost(t, user, name, user+"/"+name, "192.0.2.10:443")
+}
+
+func (h *exposureHost) addVhost(t *testing.T, user, name, dir, address string) {
+	t.Helper()
+	docroot := h.path(dir)
 	if err := os.MkdirAll(docroot, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +293,7 @@ func (h *exposureHost) addSite(t *testing.T, user, address string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = fmt.Fprintf(f, "%[1]s.example.com: %[1]s==root==main==%[1]s.example.com==%[2]s====%[3]s\n", user, docroot, address)
+	_, err = fmt.Fprintf(f, "%[1]s.example.com: %[4]s==root==main==%[1]s.example.com==%[2]s====%[3]s\n", name, docroot, address, user)
 	if err = errors.Join(err, f.Close()); err != nil {
 		t.Fatal(err)
 	}
@@ -449,9 +460,9 @@ func TestExposureLimitsDoNotHoldFixedFindings(t *testing.T) {
 // use up the time of the other accounts.
 func TestSlowSiteDoesNotHoldOtherAccounts(t *testing.T) {
 	h := newExposureHost(t)
-	previous := exposureAccountProbeTime
-	exposureAccountProbeTime = 20 * time.Millisecond
-	t.Cleanup(func() { exposureAccountProbeTime = previous })
+	previous := exposureAccountTime
+	exposureAccountTime = 20 * time.Millisecond
+	t.Cleanup(func() { exposureAccountTime = previous })
 	h.delay = 30 * time.Millisecond
 	var files []string
 	for i := range 5 {
@@ -470,6 +481,66 @@ func TestSlowSiteDoesNotHoldOtherAccounts(t *testing.T) {
 	if !hasFindingPath(h.st.LatestFindings(), "web_exposed_db_dump", h.path("bob/public_html/b.sql")) {
 		t.Error("the other account was not checked")
 	}
+}
+
+// An account also decides how many archives there are and how long it takes to
+// read them.
+func TestManyArchivesDoNotHoldOtherAccounts(t *testing.T) {
+	h := newExposureHost(t)
+	previous := exposureAccountTime
+	exposureAccountTime = 20 * time.Millisecond
+	t.Cleanup(func() { exposureAccountTime = previous })
+	opened := map[string]int{}
+	withMockOS(t, &mockOS{
+		readFile: os.ReadFile, readDir: os.ReadDir, stat: os.Stat, lstat: os.Lstat,
+		open: func(name string) (*os.File, error) {
+			if strings.HasSuffix(name, ".zip") {
+				opened[filepath.Base(name)]++
+				time.Sleep(30 * time.Millisecond)
+			}
+			return os.Open(name)
+		},
+	})
+	var files []string
+	for i := range 5 {
+		file := h.path(fmt.Sprintf("alice/public_html/%d.zip", i))
+		mustWrite(t, file, "no archive")
+		files = append(files, file)
+	}
+	mustWrite(t, h.path("alice/public_html/z.txt"), "text")
+	mustWrite(t, h.path("alice/public_html/z.sql"), "-- dump")
+	files = append(files, h.path("alice/public_html/z.sql"))
+	mustWrite(t, h.path("bob/public_html/bob.zip"), "no archive")
+	other := []string{h.path("alice/public_html/z.txt"), h.path("bob/public_html/bob.zip")}
+	wantFiles(t, h.scan(t, "web_exposed_backup_archive", append(slices.Clone(files), other...)...), files[1:]...)
+	if want := map[string]int{"0.zip": 1, "bob.zip": 1}; !maps.Equal(opened, want) || len(h.probes) != 0 {
+		t.Errorf("read %v and asked %v, want one archive of each account", opened, h.probes)
+	}
+}
+
+// A site that takes long to list still gets its files checked, but it uses the
+// time of the other sites of its account.
+func TestSlowListingCountsForItsAccount(t *testing.T) {
+	h := newExposureHost(t)
+	h.addRoot(t, "alice", "second")
+	previous := exposureAccountTime
+	exposureAccountTime = 20 * time.Millisecond
+	t.Cleanup(func() { exposureAccountTime = previous })
+	withMockOS(t, &mockOS{
+		readFile: os.ReadFile, stat: os.Stat, lstat: os.Lstat, open: os.Open,
+		readDir: func(name string) ([]os.DirEntry, error) {
+			if strings.HasPrefix(name, h.path("alice")) {
+				time.Sleep(30 * time.Millisecond)
+			}
+			return os.ReadDir(name)
+		},
+	})
+	fixed, second := h.path("alice/public_html/a.sql"), h.path("alice/second/a.sql")
+	mustWrite(t, fixed, "-- dump")
+	mustWrite(t, second, "-- dump")
+	h.answers["alice.example.com/a.sql"] = blockedProbe
+	h.answers["second.example.com/a.sql"] = blockedProbe
+	wantFiles(t, h.scan(t, "web_exposed_db_dump", fixed, second, h.path("bob/public_html/gone.sql")), second)
 }
 
 func TestFixedExposureOfEveryKindClears(t *testing.T) {

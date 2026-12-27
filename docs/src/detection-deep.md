@@ -260,7 +260,7 @@ The exposed-file scan runs in the deep tier on its own interval, because it conf
 
 - A cycle that skips the scan on that interval leaves its existing findings in place.
 - The interval starts after a scan that could read the panel's domain map. Paths that could not be read are tried again after the interval. A scan without the map, or one that timed out, retries on the next cycle, whether or not the realtime monitor is active.
-- One scan waits at most two minutes for the web server answers of one account. Files it did not ask for in that time keep their findings and are reported as unread.
+- One scan spends about two minutes at most on the sites of one account. That covers listing the files, reading the archives and waiting for the web server. Files and sites it did not get to keep their findings and are reported as unread.
 - A deleted document root does not make the exposure scan incomplete, even if the panel still lists its domain.
 - A missing root reached through a symbolic link, and a subdirectory that disappears during the walk, keep their own earlier findings until a later scan can read them.
 
