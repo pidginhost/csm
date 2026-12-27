@@ -32,7 +32,8 @@ func (f *scopeFacts) readIndex(kind readContext) regionIndex {
 }
 
 func (f *scopeFacts) readRegions(kind readContext, extra int) []region {
-	size := len(f.writes) + extra
+	writes := f.writeTargets()
+	size := len(writes) + extra
 	if kind == generatorOutput {
 		size += len(f.yieldValues)
 	}
@@ -42,7 +43,7 @@ func (f *scopeFacts) readRegions(kind readContext, extra int) []region {
 			regions = append(regions, region{span, blocked})
 		}
 	}
-	for _, target := range f.writes {
+	for _, target := range writes {
 		add(target, true)
 	}
 	// Outside a target a plain yield keeps its operand either way: send() can
@@ -86,8 +87,10 @@ func (f *scopeFacts) decoderIndex(spans []nodeSpan, kind readContext) regionInde
 		return nil
 	}
 	size := len(spans)
+	var writes []ast.Vertex
 	if kind == generatorOutput {
-		size += len(f.writes) + len(f.delegates)
+		writes = f.writeTargets()
+		size += len(writes) + len(f.delegates)
 	}
 	regions := make([]region, 0, size)
 	for _, span := range spans {
@@ -99,7 +102,7 @@ func (f *scopeFacts) decoderIndex(spans []nodeSpan, kind readContext) regionInde
 				regions = append(regions, region{span, false})
 			}
 		}
-		for _, target := range f.writes {
+		for _, target := range writes {
 			block(target)
 		}
 		for _, d := range f.delegates {

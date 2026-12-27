@@ -49,7 +49,7 @@ func (f *scopeFacts) propertyKeys() map[ast.Vertex]string {
 		add(assignedTargetKey(n.Var))
 		add(assignedTargetKey(n.Expr))
 	}
-	for _, n := range f.compounds {
+	for _, n := range append(f.outputs(), f.compounds...) {
 		add(assignedTargetKey(n.target))
 	}
 	for _, b := range f.bindings() {

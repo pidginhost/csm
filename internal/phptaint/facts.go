@@ -82,8 +82,8 @@ type sinkSite struct {
 	expr ast.Vertex
 }
 
-// compoundAssign is an assignment that also keeps what its target held.
-type compoundAssign struct{ node, target, expr ast.Vertex }
+// assignSite is a construct other than = or =& that gives its target a value.
+type assignSite struct{ node, target, expr ast.Vertex }
 
 type callSite struct {
 	name string
@@ -96,7 +96,7 @@ type scopeFacts struct {
 	exclude     *spanIndex // nested declarations excluded on both initial and fallback walks
 	assigns     []*ast.ExprAssign
 	references  []*ast.ExprAssignReference
-	compounds   []compoundAssign
+	compounds   []assignSite // these also keep what the target held
 	loops       []*ast.StmtForeach
 	returns     []*ast.StmtReturn
 	yields      []*ast.StmtReturn
@@ -471,7 +471,7 @@ func (v *factVisitor) compound(n, target, expr ast.Vertex) {
 	if !v.f.count() || v.excluded(n) {
 		return
 	}
-	v.f.compounds = append(v.f.compounds, compoundAssign{n, target, expr})
+	v.f.compounds = append(v.f.compounds, assignSite{n, target, expr})
 	// These read the previous contents. Indexes and dynamic names only
 	// select the destination, even when a yield supplies the name.
 	for {

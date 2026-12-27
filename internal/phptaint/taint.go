@@ -341,7 +341,13 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			})
 		}
 	}
-
+	for _, a := range f.outputs() {
+		var ok bool
+		assignments, _, ok = appendAssignment(assignments, a.node, a.target, a.expr)
+		if !ok {
+			return nil, false
+		}
+	}
 	for _, s := range f.sends {
 		rhs, ok := spanOf(s.value)
 		if !ok {
@@ -637,7 +643,7 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		add(a.Var, a.Expr)
 		add(a.Expr, a.Var)
 	}
-	for _, a := range f.compounds {
+	for _, a := range append(f.outputs(), f.compounds...) {
 		add(a.target, a.expr)
 	}
 	// An implicit getIterator call belongs to the loop, outside the
@@ -1192,7 +1198,7 @@ func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, er
 			out = append(out, a.Expr)
 		}
 	}
-	for _, a := range f.compounds {
+	for _, a := range append(f.outputs(), f.compounds...) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -1219,7 +1225,7 @@ func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, er
 // operator could act on. Gating on the RHS's own taint is what makes the
 // marker mean "we dropped taint here" instead of "this file uses PHP".
 //
-// f.assigns/f.references/f.compounds are scanned for an unresolvable target
+// The assignments of f are scanned for an unresolvable target
 // FIRST (see unresolvableAssignRHS), before the per-scope taint fixpoint
 // below runs at all, so the (relatively expensive) taintedLocals call is
 // skipped entirely for the overwhelming majority of scopes that have no

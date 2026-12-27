@@ -296,6 +296,7 @@ It follows the value through:
 
 - variable assignment, including `??=`, `.=` and the bitwise `^=`, `|=` and `&=`
 - `foreach` keys, values, list bindings and references
+- text that `preg_match`, `preg_match_all`, `parse_str` and `mb_parse_str` store in an argument
 - values and keys yielded by generators, and values sent to them
 - string concatenation and variables in quoted text, including `"${name}"`
 - decoding calls

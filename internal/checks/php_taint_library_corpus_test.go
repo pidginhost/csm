@@ -35,6 +35,8 @@ var libraryLowPaths = []string{
 	"opencart/opencart-4.0.2.3/upload/system/library/template/template.php",
 	"prestashop/PrestaShop-8.1.7/classes/module/Module.php",
 	"smarty/smarty-4.5.4/libs/sysplugins/smarty_internal_cacheresource_file.php",
+	// Cuts a template function out of its own compiled file with preg_match.
+	"smarty/smarty-4.5.4/libs/sysplugins/smarty_internal_runtime_tplfunction.php",
 	"smarty/smarty-4.5.4/libs/sysplugins/smarty_template_compiled.php",
 	"woocommerce/woocommerce/src/Internal/ReceiptRendering/ReceiptRenderingEngine.php",
 	"wp-cli/wp-cli-2.11.0/php/WP_CLI/Runner.php",
