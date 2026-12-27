@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The forward guard now also holds forwarded mail from IPv6 senders with a bad reputation.
 - Email AV now starts using ClamAV when ClamAV starts later than CSM on another socket path, without a CSM restart.
 - PHP relay detection now counts messages that reach a new mail queue folder before CSM starts watching it.
+- Changes to mail forwarders made during a large burst of changes are now checked at once instead of at the next scheduled scan.
 
 ### Changed
 

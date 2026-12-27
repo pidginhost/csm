@@ -1189,6 +1189,8 @@ CSM checks each new AutoSSL log separately. If a read fails, CSM retries that lo
 
 `email_forwarder_audit` does not report pipes that run cPanel's autoresponder, BoxTrapper or Mailman list software. Scheduled and real-time scans interpret command quoting and escaped destination quotes using Exim's rules.
 
+If the real-time watcher loses events in a burst of changes, it checks every forwarder file again. Unchanged files raise nothing.
+
 ### Mail filters
 
 `email_mail_filters` reports Exim mail filters and dovecot/Roundcube Sieve scripts that do any of these:

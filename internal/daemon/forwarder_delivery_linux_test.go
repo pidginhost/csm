@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -103,5 +104,48 @@ func TestForwarderWatcherUsesReloadedKnownForwarders(t *testing.T) {
 		if got := len(d.alertCh); got != step.want {
 			t.Errorf("%s: %d findings, want %d", step.name, got, step.want)
 		}
+	}
+}
+
+// Events lost to a full kernel queue name no file, so every file is checked
+// again. Files that did not change stay quiet.
+func TestForwarderWatcherRescansAfterOverflow(t *testing.T) {
+	db := withMailboxStore(t)
+	if err := db.SetMetaString("email:fwd_last_refresh", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	withValiasesDir(t, dir)
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alerts := make(chan alert.Finding, 8)
+	fw := &ForwarderWatcher{alertCh: alerts}
+	write("unchanged.example", "info: user@example.net\n")
+	write("changed.example", "info: user@example.net\n")
+	fw.handleFileChange("unchanged.example")
+	fw.handleFileChange("changed.example")
+	for len(alerts) > 0 {
+		<-alerts
+	}
+	write("changed.example", "info: |/tmp/collect\n")
+	write(".hidden", "info: |/tmp/collect\n")
+
+	marker := make([]byte, 2*unix.SizeofInotifyEvent)
+	for offset := 0; offset < len(marker); offset += unix.SizeofInotifyEvent {
+		binary.NativeEndian.PutUint32(marker[offset+4:], unix.IN_Q_OVERFLOW)
+	}
+	fw.initQueueHealth()
+	for range 2 {
+		fw.processEvents(marker)
+	}
+	if len(alerts) != 1 {
+		t.Fatalf("%d findings, want the changed file once", len(alerts))
+	}
+	if f := <-alerts; f.Check != "email_pipe_forwarder" || f.Domain != "changed.example" {
+		t.Fatalf("finding %+v", f)
 	}
 }
