@@ -1,6 +1,9 @@
 package phptaint
 
-import "bytes"
+import (
+	"bytes"
+	"regexp"
+)
 
 // sinkKeywords and sourceKeywords drive admission only. They are language
 // constructs and library function names, never variable or file names.
@@ -83,7 +86,52 @@ func IsCandidate(src []byte) bool {
 	if !MayBePHPSource(src) {
 		return false
 	}
-	return containsAnyFold(src, sinkKeywords) && containsAnyFold(src, sourceKeywords)
+	return containsAnyFold(src, sinkKeywords) && (containsAnyFold(src, sourceKeywords) || namesFileFunction(src))
+}
+
+// fileUse matches what PHP allows after the name of the file() builtin where
+// it is called or imported under another name: an argument list, a comment,
+// which can hide either, or "as" and an alias that ends the import entry.
+var fileUse = regexp.MustCompile(`(?i)^[ \t\r\n]*(?:\(|#|/[/*]|` +
+	`as(?:[ \t\r\n]*(?:#|/[/*])|[ \t\r\n]+[^\s;,#/?(]+[ \t\r\n]*(?:[;,#]|/[/*]|\?>)))`)
+
+// xmlDeclaration is never PHP: where short tags are on, it is a syntax error
+// that keeps the whole file from running.
+var xmlDeclaration = regexp.MustCompile(`(?i)^<\?xml[ \t\r\n]+version`)
+
+// namesFileFunction reports whether src can call file() or import it. The word
+// is too common to admit a file on its own, and text before the first open tag
+// cannot be a call.
+func namesFileFunction(src []byte) bool {
+	for {
+		tag := bytes.Index(src, []byte("<?"))
+		if tag < 0 {
+			return false
+		}
+		src = src[tag:]
+		if !xmlDeclaration.Match(src) {
+			break
+		}
+		src = src[len("<?"):]
+	}
+	const size = len("file")
+	for i := 0; i+size < len(src); i++ {
+		if lowerASCII(src[i]) != 'f' || lowerASCII(src[i+1]) != 'i' ||
+			lowerASCII(src[i+2]) != 'l' || lowerASCII(src[i+3]) != 'e' {
+			continue
+		}
+		if i > 0 && (src[i-1] == '$' || isNameByte(src[i-1])) {
+			continue
+		}
+		if fileUse.Match(src[i+size:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNameByte(b byte) bool {
+	return b == '_' || b >= 0x80 || '0' <= b && b <= '9' || 'a' <= lowerASCII(b) && lowerASCII(b) <= 'z'
 }
 
 // containsAnyFold reports whether any needle occurs in hay under ASCII case
