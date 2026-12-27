@@ -271,3 +271,36 @@ func TestEscalatedPHPRefusedCleanDoesNotQuarantine(t *testing.T) {
 		t.Fatalf("refused clean changed file: %q, %v", got, err)
 	}
 }
+
+// Both rule engines can report a file that only the scheduled analysis
+// confirms. A match too weak for a response leaves the file to that analysis.
+func TestWeakRuleMatchesLeaveTheFileToTheAnalysis(t *testing.T) {
+	root := realTempDir(t)
+	t.Cleanup(SetAccountHomeRootsForTest([]string{root}))
+	t.Cleanup(SetQuarantineDirForTest(filepath.Join(realTempDir(t), "quarantine")))
+	path := filepath.Join(root, "alice", "public_html", "x.php")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(escalationCriticalPHP), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	signature := realtimePHPFinding("signature_match_realtime", path)
+	signature.Details = "Category: webshell\nDescription: sample\nMatched: sample"
+	batch := []alert.Finding{signature, realtimePHPFinding("yara_match_realtime", path), realtimePHPFinding("obfuscated_php_realtime", path)}
+	cfg := escalationConfig()
+	cfg.StatePath = t.TempDir()
+	if got := AutoQuarantineFiles(cfg, batch); len(got) != 0 {
+		t.Fatalf("a weak match moved the file: %+v", got)
+	}
+	verdict := EscalateRealtimePHP(cfg, batch)
+	if len(verdict) != 1 || verdict[0].Check != "obfuscated_php" {
+		t.Fatalf("escalated = %+v, want the scheduled verdict", verdict)
+	}
+	if got := AutoQuarantineFiles(cfg, verdict); len(got) != 1 {
+		t.Fatalf("actions = %+v, want one quarantine", got)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("the file is still in place: %v", err)
+	}
+}

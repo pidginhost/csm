@@ -27,15 +27,16 @@ var realtimePHPChecks = map[string]bool{
 // RealtimePHPEscalationCandidates selects files not already covered by a file
 // response in this batch. Another detector may have evaluated the same file,
 // including a refused attempt, so inspect the whole batch first.
+// Realtime already judged a signature or YARA match for a response. One that it
+// did not evaluate was too weak for that and says nothing about the file.
 func RealtimePHPEscalationCandidates(cfg *config.Config, findings []alert.Finding) []alert.Finding {
 	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.QuarantineFiles || cfg.ObserveMode() {
 		return nil
 	}
 	seen := make(map[string]bool)
 	for _, f := range findings {
-		// Most Critical YARA matches are for review and cover nothing.
 		if f.FilePath != "" && (f.AutoFileResponseEvaluated ||
-			(autoQuarantineChecks[f.Check] && !yaraMatchChecks[f.Check] && f.Severity == alert.Critical)) {
+			(autoQuarantineChecks[f.Check] && f.Check != "signature_match_realtime" && !yaraMatchChecks[f.Check] && f.Severity == alert.Critical)) {
 			seen[filepath.Clean(f.FilePath)] = true
 		}
 	}

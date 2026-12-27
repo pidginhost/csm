@@ -282,19 +282,18 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		if yaraMatchChecks[f.Check] && (!yaraMatchMayAct(cfg, f) || !yaraMatchConfirmed(f, path)) {
 			continue
 		}
-		findings[i].AutoFileResponseEvaluated = true
 		key := filepath.Clean(path)
-		if seen[key] {
-			continue
-		}
 		realtime := f.Check == "signature_match_realtime"
 		info, err := osFS.Lstat(path)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		found := err == nil && info.Mode()&os.ModeSymlink == 0
+		// Judge first what needs the bytes, so that an outdated finding uses
+		// no attempt. A signature match too weak to act stays unmarked for the
+		// same reason. responseContent judges the bytes that are moved.
+		if realtime && !seen[key] && (!found || !realtimeMatchAt(f, path, nil, info)) {
 			continue
 		}
-		// Judge first what needs the bytes, so that an outdated finding uses
-		// no attempt. responseContent judges the bytes that are moved.
-		if realtime && !realtimeMatchAt(f, path, nil, info) {
+		findings[i].AutoFileResponseEvaluated = true
+		if seen[key] || !found {
 			continue
 		}
 		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {
