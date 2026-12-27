@@ -20,6 +20,8 @@ type mediaHeader struct {
 	// names holds every reading of the name parameters, the usual one first.
 	// Clients disagree on unusual ones, and any reading can name an archive.
 	names []string
+	// unclear means clients can split the message in a way not listed here.
+	unclear bool
 }
 
 const (
@@ -36,6 +38,7 @@ var (
 	// strayMediaParam finds a parameter behind a missing semicolon.
 	strayMediaParam = regexp.MustCompile(`(?i)(?:boundary|name)[^;=]*=`)
 	strayMediaType  = regexp.MustCompile(`(?i)(?:^|[,\s])[a-z][a-z0-9.+-]*/`)
+	containerType   = regexp.MustCompile(`(?i)multipart|message`)
 	strayAttachment = regexp.MustCompile(`(?i),\s*attachment(?:\s|,|$)`)
 )
 
@@ -88,9 +91,11 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 		value, rest, clean := readParamValue(raw)
 		if strayMediaType.MatchString(rest) || h.mediaType == "inline" && strayAttachment.MatchString(rest) {
 			markPartial(result, "message header has another type or disposition")
+			h.unclear = h.unclear || containerType.MatchString(rest)
 		}
 		if strayMediaParam.MatchString(rest) || rest != "" && strings.Contains(value, ";") && strayMediaParam.MatchString(value) {
 			markPartial(result, "message header parameter cannot be read")
+			h.unclear = h.unclear || strings.Contains(strings.ToLower(raw), "boundary")
 		}
 		match := mediaParamKey.FindStringSubmatch(key)
 		if match == nil {
@@ -118,13 +123,14 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 				if base == "boundary" {
 					switch form {
 					case "":
-						h.otherBoundaries = append(h.otherBoundaries, value)
+						h.otherBoundaries = append(h.otherBoundaries, nameReadings(raw, value)...)
 					case "*":
 						h.otherBoundaries = append(h.otherBoundaries, decodeExtendedValue(value, base, result))
 					}
 				}
 				// Clients disagree on which one counts.
 				markPartial(result, "message header repeats "+base+" with different values")
+				h.unclear = h.unclear || base == "boundary" && form != "" && form != "*"
 			}
 			if base == "boundary" || form != "" && form != "*" {
 				continue
@@ -142,6 +148,11 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 		}
 		if !clean && (base == "boundary" || form != "" && form != "*") {
 			markPartial(result, "message "+base+" cannot be read")
+			if base == "boundary" && form == "" {
+				h.otherBoundaries = append(h.otherBoundaries, nameReadings(raw, value)...)
+			} else {
+				h.unclear = h.unclear || base == "boundary"
+			}
 		}
 	}
 
@@ -357,9 +368,10 @@ func closingParen(v string) int {
 
 // ParseContentType returns the preferred reading first. The outbound
 // content check follows conflicting boundaries within its walk budget.
-func ParseContentType(v string) (mediaType string, boundaries []string) {
+// complete is false when a client can find parts that these readings miss.
+func ParseContentType(v string) (mediaType string, boundaries []string, complete bool) {
 	h := parseContentType(v, &ExtractionResult{})
-	return h.mediaType, append([]string{h.boundary}, h.otherBoundaries...)
+	return h.mediaType, append([]string{h.boundary}, h.otherBoundaries...), !h.unclear
 }
 
 // parseContentType reads a Content-Type header. The type is empty, and the
@@ -374,6 +386,7 @@ func parseContentType(v string, result *ExtractionResult) mediaHeader {
 		if main == "" || sub == "" || strings.Count(typeText, "/") != 1 || strings.Contains(beforeParams, ",") ||
 			!assignment && !strings.EqualFold(strings.TrimSpace(typeText), h.mediaType) {
 			markPartial(result, "message content type is ambiguous")
+			h.unclear = h.unclear || containerType.MatchString(v)
 		}
 		return h
 	}
@@ -384,6 +397,7 @@ func parseContentType(v string, result *ExtractionResult) mediaHeader {
 	if _, _, err := mime.ParseMediaType(v); err != nil {
 		markPartial(result, "message content type cannot be read")
 		h.mediaType = ""
+		h.unclear = containerType.MatchString(v)
 	}
 	return h
 }

@@ -361,7 +361,8 @@ func decodeBase64Body(raw []byte, contentTypes []string, transferEncodings ...st
 				complete = false
 				continue
 			}
-			mediaType, boundaries := emime.ParseContentType(ct)
+			mediaType, boundaries, all := emime.ParseContentType(ct)
+			complete = complete && all
 			if plain {
 				boundaries = boundaries[:1]
 			}

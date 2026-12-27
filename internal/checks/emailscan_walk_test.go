@@ -78,3 +78,31 @@ func TestMailWalkRequiresIndependentIndicators(t *testing.T) {
 		}
 	}
 }
+
+// A type that clients can join or cut in different ways is either followed or
+// reported, never passed over in silence.
+func TestMailWalkUnclearBoundaryIsReported(t *testing.T) {
+	part := "\nContent-Transfer-Encoding: base64\n\n" + base64Wrap(encodedPhishHTML) + "\n--"
+	for name, tc := range map[string]struct{ ct, boundary string }{
+		"repeated first piece":  {"multipart/mixed; boundary*0=A; boundary*0=X; boundary*1=B", "XB"},
+		"repeated second piece": {"multipart/mixed; boundary*0=A; boundary*1=B; boundary*1=Y", "AY"},
+		"boundary behind value": {"multipart/mixed; charset=utf-8 boundary=B", "B"},
+		"spaced boundary":       {"multipart/mixed; boundary=A B", "A B"},
+		"escaped boundary":      {`multipart/mixed; boundary="A\B"`, "AB"},
+		"two types":             {"text/plain, multipart/mixed; boundary=B", "B"},
+		"padded before":         {"multipart/mixed" + strings.Repeat("; x=a", 5000) + "; boundary=B", "B"},
+		"padded behind":         {"multipart/mixed; boundary=B" + strings.Repeat(";", 5000), "B"},
+	} {
+		body := "--" + tc.boundary + part + tc.boundary + "--\n"
+		decoded, complete := decodeBase64Body([]byte(body), []string{tc.ct})
+		if complete && !strings.Contains(decoded, encodedPhishHTML) {
+			t.Errorf("%s: unread part reported as complete", name)
+		}
+	}
+	for _, ct := range []string{"multipart/mixed; boundary*0=A; boundary*1=B", `multipart/mixed; boundary="AB"; charset=utf-8`, `multipart/mixed; boundary="AB" charset=utf-8`, "multipart/mixed; boundary=AB charset=utf-8", "text/plain; charset=us-ascii (plain)", "", "text/html UTF-8", "text/html; charset=utf-8, text/plain", "text/html charset=UTF-8", "html"} {
+		decoded, complete := decodeBase64Body([]byte("--AB"+part+"AB--\n"), []string{ct})
+		if !complete || strings.HasPrefix(ct, "multipart") != strings.Contains(decoded, encodedPhishHTML) {
+			t.Errorf("ordinary type %q: complete=%t", ct, complete)
+		}
+	}
+}
