@@ -383,3 +383,20 @@ func TestWPCommandUserHomeLinkChain(t *testing.T) {
 		t.Fatalf("accepted non-root intermediate link for %q", got)
 	}
 }
+
+// An account's command must not share the terminal of whoever started CSM.
+func TestAccountCommandsRunInTheirOwnSession(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho $$ $(cut -d' ' -f6 /proc/$$/stat)\n"
+	if err := os.WriteFile(filepath.Join(dir, "runuser"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	out, err := runWPCLIStdout(context.Background(), "alice", "wp plugin list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := strings.Fields(string(out)); len(ids) != 2 || ids[0] != ids[1] {
+		t.Errorf("process and session = %q, want the process to lead its session", out)
+	}
+}
