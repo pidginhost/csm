@@ -58,17 +58,22 @@ var preloadFile = "/etc/ld.so.preload"
 type PreloadRequest struct {
 	Known     []string `json:"known"`
 	FindingID string   `json:"finding_id,omitempty"`
-	// Settled entries were asked about twice before.
+	// Settled entries have a current package confirmation.
 	Settled []string `json:"settled,omitempty"`
-	// Hold lets the worker take entries off the list to ask again.
+	// Hold requires a second, independent answer before permanent removal.
 	Hold bool `json:"hold,omitempty"`
+	// Snapshot binds the hold to the list the daemon checked.
+	Snapshot string `json:"snapshot,omitempty"`
 	// Finish asks again about the entries an earlier worker took off.
 	Finish bool `json:"finish,omitempty"`
+	// RestoreOnly carries the daemon's refusal into the finishing unit.
+	RestoreOnly bool `json:"restore_only,omitempty"`
 }
 
 // PreloadResult is what the worker did. Status is an action log result, or
 // "unchanged" when the file has no new entry.
 type PreloadResult struct {
+	verified map[string]string       // daemon observations before starting the second worker
 	Status   string                  `json:"status"`
 	Written  *durableSelfWriteRecord `json:"written,omitempty"`
 	Removed  []string                `json:"removed,omitempty"`
@@ -256,11 +261,8 @@ func decodePreloadNames(names []string) bool {
 	return true
 }
 
-// RemoveNewPreloadEntries takes out the entries that are not known and name an
-// existing file no package owns. It records the decision and leaves the library
-// in place. Any doubt leaves the entry as well, unless the request allows to
-// hold it: the libraries on the list are loaded into the package tools and can
-// answer for them, so the question is asked again without them.
+// RemoveNewPreloadEntries records a preview or applies a removal plan.
+// Live worker requests require a hold even for a negative first answer.
 func RemoveNewPreloadEntries(ctx context.Context, info platform.Info, req PreloadRequest, dryRun bool) PreloadResult {
 	rec := actionlog.Record{
 		Op: preloadOp, Actor: actionlog.Daemon, Target: preloadFile,
@@ -283,6 +285,16 @@ func RemoveNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 
 func removeNewPreloadEntries(ctx context.Context, info platform.Info, req PreloadRequest, dryRun bool, rec *actionlog.Record) (PreloadResult, error) {
 	var result PreloadResult
+	if !dryRun {
+		lock, err := lockPreloadUndo(true)
+		if err != nil {
+			return result, err
+		}
+		defer lock.Close()
+		if preloadCheckOpen() {
+			return result, errors.New("an earlier check is still open")
+		}
+	}
 	entry, err := os.Lstat(preloadFile)
 	if errors.Is(err, os.ErrNotExist) {
 		result.Status = preloadUnchanged
@@ -299,13 +311,18 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 	if before, statErr := file.Stat(); statErr == nil {
 		rec.Before = actionlog.FromInfo(before)
 	}
-	fresh := newPreloadEntries(content, req.Known)
+	if req.Snapshot != "" && req.Snapshot != preloadCopyName(content) {
+		return result, errors.New("the preload list changed before the worker started")
+	}
+	fresh := newPreloadEntries(content, slices.Concat(req.Known, req.Settled))
 	if len(fresh) == 0 {
 		result.Status = preloadUnchanged
 		return result, nil
 	}
-	plan, err := foreignLibraries(ctx, info, fresh)
-	hold := req.Hold && !dryRun && ctx.Err() == nil && preloadPackages(info) != nil && len(plan.doubted(req.Settled)) > 0
+	askCtx, cancel := context.WithTimeout(ctx, preloadAskTimeout)
+	plan, err := foreignLibraries(askCtx, info, fresh)
+	cancel()
+	hold := req.Hold && !dryRun && ctx.Err() == nil && preloadPackages(info) != nil && len(plan.libraries) > 0
 	if err != nil && !hold {
 		return result, err
 	}
@@ -330,14 +347,14 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 	rec.RecoveryPath = filepath.Join(hardeningUndoDir, saved)
 	rec.Undo = preloadUndo(rec.RecoveryPath)
 	if hold {
-		if err = plan.holdEntries(saved, file, fresh, req.FindingID); err != nil {
+		if err = plan.holdEntries(saved, file, entry, fresh, req.FindingID); err != nil {
 			return result, fmt.Errorf("recording the check: %w", err)
 		}
 	}
 	after, err := plan.replace(ctx, entry, file, content, &result)
 	if err != nil {
 		if hold {
-			err = errors.Join(err, dropUnusedPreloadCheck(fresh))
+			err = errors.Join(err, plan.check.dropUnused())
 		}
 		return result, err
 	}
@@ -515,6 +532,8 @@ type preloadPlan struct {
 	names     []string // entries no package owns
 	owned     []string
 	held      []string // entries to take off until the second answer
+	reserve   string   // prepared rollback for an exact restoration
+	check     *preloadCheck
 	libraries map[string]preloadLibrary
 	spellings map[string][]string
 	undecided map[string]bool // paths whose names could not be looked up
@@ -587,11 +606,11 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 		case !ok:
 		case slices.ContainsFunc(lib.names, func(path string) bool { return plan.undecided[path] }):
 			plan.left = append(plan.left, name+" cannot be checked for an owner")
+		case !plan.unchanged(name):
+			plan.left = append(plan.left, name+" changed during the package query")
 		case slices.ContainsFunc(lib.names, func(path string) bool { return !free[path] }):
 			plan.left = append(plan.left, name+" belongs to a package")
 			plan.owned = append(plan.owned, name)
-		case !plan.unchanged(name):
-			plan.left = append(plan.left, name+" changed during the package query")
 		default:
 			plan.names = append(plan.names, name)
 		}
@@ -899,8 +918,18 @@ func stagePreload(dir *safepath.Dir, file *os.File, cleaned []byte) (*os.File, o
 	}
 	if err == nil {
 		// Last, because it also limits an access list copied above.
-		// #nosec G302 -- the loader reads this file in every user's programs.
-		err = staged.Chmod(0o644)
+		mode := os.FileMode(0644)
+		if file != nil {
+			var info os.FileInfo
+			info, err = file.Stat()
+			if err == nil {
+				mode &= info.Mode().Perm()
+			}
+		}
+		if err == nil {
+			// #nosec G302 -- retain existing loader access, capped at root-writable 0644.
+			err = staged.Chmod(mode)
+		}
 	}
 	if err == nil {
 		err = staged.Sync()
@@ -937,7 +966,15 @@ func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *o
 			return nil, err
 		}
 		cleaned = plan.text()
-		if len(plan.held) > 0 || !blankPreload(cleaned) {
+		if plan.reserve != "" {
+			// The saved, digest-checked undo copy remains authoritative.
+			// A damaged reservation costs another allocation, not recovery.
+			staged, prepared, err = openReservedPreload(dir, plan.reserve, preloadCopyName(cleaned))
+			if err != nil {
+				plan.reserve = ""
+			}
+		}
+		if staged == nil && (len(plan.held) > 0 || !blankPreload(cleaned)) {
 			staged, prepared, err = stagePreload(dir, file, cleaned)
 			if err != nil {
 				return nil, err
@@ -969,7 +1006,7 @@ func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *o
 		defer staged.Close()
 		displaced = staged.Name()
 		defer func() {
-			if !captured {
+			if !captured && displaced != plan.reserve {
 				_ = dir.Remove(displaced)
 			}
 		}()
@@ -983,6 +1020,16 @@ func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *o
 			result.Written = &durableSelfWriteRecord{Version: durableSelfWriteVersion, Hash: fmt.Sprintf("%x", sha256.Sum256(cleaned)), Identity: identity}
 		}
 		return info, nil
+	}
+	if plan.check != nil {
+		if len(plan.held) > 0 {
+			plan.check.Held = preloadStagedIdentity(prepared)
+		} else {
+			plan.check.Final = preloadCopyName(cleaned)
+		}
+		if err = plan.check.save(); err != nil {
+			return nil, err
+		}
 	}
 	if file == nil {
 		if err = dir.RenameTo(displaced, dir, name); err != nil {
@@ -1081,6 +1128,7 @@ func HandlePreload(in io.Reader, out io.Writer, remove func(PreloadRequest) (Pre
 	var req PreloadRequest
 	if len(body) > requestLimit ||
 		jsonv2.Unmarshal(body, &req, jsonv2.RejectUnknownMembers(true)) != nil ||
+		req.Snapshot != "" && !preloadCopyPattern.MatchString(req.Snapshot) ||
 		!decodePreloadNames(req.Known) || req.Settled != nil && !decodePreloadNames(req.Settled) || !privilegeBitsFindingID.MatchString(req.FindingID) {
 		return errors.New("invalid preload request")
 	}
@@ -1123,7 +1171,12 @@ var runPreloadWorker = func(ctx context.Context, cfg *config.Config, req Preload
 	if err != nil {
 		return PreloadResult{}, err
 	}
-	return launchPreloadWorker(ctx, binary, cfg, exec.LookPath, RunWorkerCommand, req)
+	return launchPreloadWorker(ctx, binary, cfg, exec.LookPath, func(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
+		// #nosec G204 -- runRootUnit selects systemd-run or this executable with fixed worker arguments.
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Stdin = bytes.NewReader(input)
+		return boundedOutput(cmd)
+	}, req)
 }
 
 func launchPreloadWorker(ctx context.Context, binary string, cfg *config.Config, lookPath systemdrun.LookPathFunc, run systemdrun.InputRunnerFunc, req PreloadRequest) (PreloadResult, error) {
@@ -1152,7 +1205,7 @@ func PreloadRemovalDue(ctx context.Context, cfg *config.Config, st *state.Store)
 }
 
 func preloadRemovalDue(ctx context.Context, info platform.Info, cfg *config.Config, st *state.Store) bool {
-	if ctx.Err() != nil {
+	if st == nil || ctx.Err() != nil || preloadCheckOpen() || CheckPreloadState(st.Directory(), hardeningUndoOwner) != nil {
 		return false
 	}
 	_, content, fresh := unknownPreloadEntries(st)
@@ -1167,12 +1220,19 @@ func preloadRemovalDue(ctx context.Context, info platform.Info, cfg *config.Conf
 		acceptPreloadSnapshot(st, content)
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, preloadTimeout)
-	defer cancel()
-	// An error is an answer that a library on the list can give as well.
-	plan, _ := foreignLibraries(ctx, info, fresh)
+	if preloadPackages(info) == nil {
+		return false
+	}
+	// No package reply obtained with the entry loaded can make it due.
 	settled, _ := settledPreload(st, fresh)
-	return ctx.Err() == nil && preloadPackages(info) != nil && (len(plan.names) > 0 || len(plan.doubted(settled)) > 0)
+	for _, name := range fresh {
+		if !slices.Contains(settled, name) {
+			if _, why := judgePreload(name); why == "" {
+				return ctx.Err() == nil
+			}
+		}
+	}
+	return false
 }
 
 // unknownPreloadEntries returns the recorded entries, the present content and

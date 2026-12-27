@@ -81,7 +81,40 @@ func TestPreloadWorkerHonorsNewSuppression(t *testing.T) {
 	}
 	platform.ResetForTest()
 	os.Args = []string{"csm", checks.PreloadWorkerCommand, "--config", path}
-	if _, err := preloadWorkerConfig(); err == nil || !strings.Contains(err.Error(), "suppress") {
+	if _, err := preloadWorkerConfig(); err == nil || err.Error() != "preload change is suppressed" {
 		t.Errorf("expected suppression, got %v", err)
+	}
+}
+
+func TestPreloadFinishWhenConfigDisappears(t *testing.T) {
+	original := os.Args
+	t.Cleanup(func() { os.Args = original; platform.ResetForTest() })
+	os.Args = []string{"csm", checks.PreloadWorkerCommand, "--config", filepath.Join(t.TempDir(), "missing.yaml")}
+	if _, err := removePreloadWithConfig(checks.PreloadRequest{}); err == nil {
+		t.Fatal("authorized a removal without config")
+	}
+	if got, err := removePreloadWithConfig(checks.PreloadRequest{Finish: true}); err != nil || got.Status == "" {
+		t.Fatalf("rollback unavailable: %+v %v", got, err)
+	}
+}
+
+func TestPreloadWorkerRequiresIndependentConfirmation(t *testing.T) {
+	original := os.Args
+	t.Cleanup(func() { os.Args = original; platform.ResetForTest() })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "csm.yaml")
+	if err := os.WriteFile(path, []byte("state_path: "+dir+"\nauto_response:\n  enabled: true\n  quarantine_files: true\n  dry_run: false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	platform.ResetForTest()
+	os.Args = []string{"csm", checks.PreloadWorkerCommand, "--config", path}
+	if _, err := removePreloadWithConfig(checks.PreloadRequest{}); err == nil || !strings.Contains(err.Error(), "independent confirmation") {
+		t.Fatalf("missing hold: got %v", err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "suppressions.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := preloadWorkerConfig(); err == nil {
+		t.Error("allowed unsafe suppression file")
 	}
 }

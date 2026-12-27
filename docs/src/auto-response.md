@@ -664,13 +664,13 @@ The action finding and the action log hold the command that restores the previou
 
 #### False owners
 
-A library on this list is loaded into `rpm`, `dpkg` and CSM's own worker, so it can name an owner for itself. CSM therefore believes only the answer that no package owns the library. After any other answer it asks again:
+A library on this list loads into `rpm`, `dpkg` and CSM's first worker. It can claim an owner for itself or deny that another library has one. Only the independent check can authorize a removal.
 
-1. CSM saves the file and takes all new entries off the list.
+1. CSM saves the list and prepares a replacement for rollback before taking unverified new entries off the list. Previously confirmed libraries stay in place while their content is unchanged.
 2. A new process, which no longer loads those libraries, asks the package system again.
-3. An entry that belongs to a package goes back. An entry that no package owns stays off, and the action finding says that the first answer was false.
+3. An entry that belongs to a package goes back. An entry that no package owns stays off. CSM reports when this contradicts an earlier claim of ownership.
 
-This normally takes a few seconds. Programs that start in that time run without the new libraries. If the list was a link, the entries go back into a regular file. CSM remembers the outcome and asks again only when the library's content changes.
+This normally takes a few seconds. Programs that start in that time run without the new libraries. If the list was a link, the entries go back into a regular file. CSM remembers a confirmed owner across restarts. A change to the library's content prompts another check. CSM preserves read-only permissions and restores the original immutable or append-only flags when it puts the list back.
 
 CSM reports `CSM cannot verify a new entry in /etc/ld.so.preload` when no answer can be trusted. The entry then stays in place, except where noted:
 
@@ -680,7 +680,9 @@ CSM reports `CSM cannot verify a new entry in /etc/ld.so.preload` when no answer
 - The entry is still on the list after CSM removed it.
 - CSM itself was started with the library loaded. This also happens to a packaged library when the server or CSM restarted before CSM confirmed the owner, or when the library was updated after such a restart. Add the suppression rule above if you trust the library.
 
-After such a check CSM leaves the entry on the list for a day before it tries again. If CSM stops while entries are off the list, it finishes the check at the next start, whatever the settings are then. An attacker with root who changes the package database itself is not covered. Neither is one who puts the entry back for just the moment between CSM's own look at the list and the start of the second process.
+After an inconclusive check CSM waits a day before trying the same content again. If CSM stops while entries are off the list, it tries to finish before shutdown and resumes unfinished checks at startup. Turning the response off, suppressing the change or losing access to the settings causes CSM to restore the held entries. If it cannot restore them, CSM reports the problem and retries every ten minutes.
+
+The state and undo directories must belong to root. CSM refuses an unsafe directory or a damaged recovery record. An attacker with root who changes the package database itself is not covered. Neither is one who puts the entry back for just the moment between CSM's own look at the list and the start of the second process.
 
 ### Lost hardening fixes
 

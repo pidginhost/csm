@@ -12,3 +12,7 @@ func SuppressedAt(path string, f alert.Finding) (bool, error) {
 	}
 	return st.IsSuppressed(f, rules), nil
 }
+
+// Directory is the state directory opened by the daemon. A reloaded
+// configuration may already name another one.
+func (s *Store) Directory() string { return s.path }

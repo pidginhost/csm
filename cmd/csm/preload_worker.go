@@ -22,12 +22,17 @@ func runPreloadWorker() {
 // to the daemon's action log, as removePrivilegeBitsWithConfig does.
 func removePreloadWithConfig(req checks.PreloadRequest) (checks.PreloadResult, error) {
 	cfg, err := preloadWorkerConfig()
-	if cfg == nil || err != nil && !req.Finish {
+	if err != nil && !req.Finish {
 		return checks.PreloadResult{}, err
 	}
-	actionlog.SetSink(actionlog.NewFileSink(func() string { return actionLogFileFor(cfg) }, func(err error) { fmt.Fprintf(os.Stderr, "action log write failed: %v\n", err) }), cfg.Hostname)
+	if cfg != nil {
+		actionlog.SetSink(actionlog.NewFileSink(func() string { return actionLogFileFor(cfg) }, func(err error) { fmt.Fprintf(os.Stderr, "action log write failed: %v\n", err) }), cfg.Hostname)
+	}
 	if req.Finish {
-		return checks.FinishPreloadEntries(context.Background(), platform.Detect(), err), nil
+		return req.FinishEntries(context.Background(), platform.Detect(), err), nil
+	}
+	if !req.Hold || req.Snapshot == "" {
+		return checks.PreloadResult{}, errors.New("preload removal requires a snapshot and independent confirmation")
 	}
 	return checks.RemoveNewPreloadEntries(context.Background(), platform.Detect(), req, false), nil
 }
@@ -41,6 +46,9 @@ func preloadWorkerConfig() (*config.Config, error) {
 	}
 	if !checks.PreloadRemovalEnabled(cfg) || cfg.AutoResponseDryRunEnabled() {
 		return cfg, errors.New("current configuration does not permit removing preload entries")
+	}
+	if err = checks.CheckPreloadState(cfg.StatePath, os.Geteuid()); err != nil {
+		return cfg, fmt.Errorf("checking suppression directory: %w", err)
 	}
 	suppressed, err := state.SuppressedAt(cfg.StatePath, checks.PreloadEntryFinding())
 	if err != nil {

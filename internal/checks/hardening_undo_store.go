@@ -291,6 +291,10 @@ func readUndoRecordFile(name string) ([]byte, error) {
 }
 
 func readUndoFile(file string) ([]byte, error) {
+	return readUndoFileLimited(file, 0)
+}
+
+func readUndoFileLimited(file string, limit int64) ([]byte, error) {
 	root, err := openHardeningUndoDir(false)
 	if err != nil {
 		return nil, err
@@ -307,6 +311,16 @@ func readUndoFile(file string) ([]byte, error) {
 	}
 	if err := checkUndoRecordStat(&st); err != nil {
 		return nil, err
+	}
+	if limit > 0 {
+		if st.Nlink != 1 || st.Size > limit {
+			return nil, errors.New("shared or oversized undo record")
+		}
+		data, err := io.ReadAll(io.LimitReader(f, limit+1))
+		if int64(len(data)) > limit {
+			return nil, errors.New("oversized undo record")
+		}
+		return data, err
 	}
 	return io.ReadAll(f)
 }

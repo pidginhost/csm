@@ -369,7 +369,7 @@ func stubPreloadWorkerOn(t *testing.T, info platform.Info) *int {
 		calls++
 		var result PreloadResult
 		if req.Finish {
-			result = FinishPreloadEntries(ctx, info, nil)
+			result = req.FinishEntries(ctx, info, nil)
 		} else {
 			result = RemoveNewPreloadEntries(ctx, info, req, false)
 		}
@@ -417,7 +417,7 @@ func TestPreloadResponseTakesOnlyWhatWasAdded(t *testing.T) {
 	if f, report := EvaluateSensitiveFileAppearance(h.file); report {
 		t.Errorf("own write reported: %+v", f)
 	}
-	if again := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file)); len(again) != 0 || *calls != 1 {
+	if again := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file)); len(again) != 0 || *calls != 2 {
 		t.Errorf("nothing new, but the worker ran again: %+v", again)
 	}
 }
@@ -572,7 +572,7 @@ func TestPreloadWorkerFailureIsRecorded(t *testing.T) {
 	}
 	t.Cleanup(func() { runPreloadWorker = old })
 	got := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file))
-	if len(got) != 1 || got[0].Check == "auto_response" || !strings.Contains(got[0].Details, "systemd-run is missing") || h.content(t) != body {
+	if len(got) != 1 || got[0].Check == "auto_response" || !strings.Contains(got[0].Details, "failed without a trusted reply") || strings.Contains(got[0].Details, "systemd-run is missing") || h.content(t) != body {
 		t.Errorf("findings = %+v, want one that says the owner is not verified", got)
 	}
 	if len(sink.records) != 1 || sink.records[0].Result != actionlog.Failed || !strings.Contains(sink.records[0].Error, "not confirmed") {

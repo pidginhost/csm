@@ -315,7 +315,7 @@ func TestPreloadDaemonStartedWithTheLibrary(t *testing.T) {
 			putFile(t, preloadMaps, "7f1-7f2 rw-p 00000000 00:00 0\n"+fmt.Sprintf(line, liar))
 
 			removed, unverified := h.respond(t, st)
-			if h.content(t) != body || len(removed) != 0 || *calls != 1 {
+			if h.content(t) != body || len(removed) != 0 || *calls != 0 {
 				t.Fatalf("content %q, removed %q, %d workers", h.content(t), removed, *calls)
 			}
 			if len(unverified) != 1 || !strings.Contains(unverified[0], "CSM was started with "+entry+" loaded") {
@@ -327,9 +327,9 @@ func TestPreloadDaemonStartedWithTheLibrary(t *testing.T) {
 			if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
 				t.Error("due again at once")
 			}
-			// A library gains nothing by saying that nobody owns it.
+			// Even a negative reply could be forged against a different library.
 			h.liars = nil
-			if removed, _ = h.respond(t, st); len(removed) != 1 || h.content(t) != known {
+			if removed, _ = h.respond(t, st); len(removed) != 0 || h.content(t) != body || *calls != 0 {
 				t.Errorf("removed %q, content %q", removed, h.content(t))
 			}
 		})
@@ -401,7 +401,7 @@ func TestPreloadCrashDuringTheCheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			FinishPreloadEntries(t.Context(), info, nil)
+			PreloadRequest{}.FinishEntries(t.Context(), info, nil)
 			if err := writeUndoFile(preloadCheckFile, record); err != nil {
 				t.Fatal(err)
 			}
@@ -493,14 +493,14 @@ func TestPreloadOpenCheckIsNotOverwritten(t *testing.T) {
 		t.Fatalf("result %+v, content %q", got, h.content(t))
 	}
 	// Both the later entry and the one that was off stay.
-	FinishPreloadEntries(t.Context(), debianHost, nil)
+	PreloadRequest{}.FinishEntries(t.Context(), debianHost, nil)
 	if want := known + h.owned[1] + "\n" + h.owned[0] + "\n"; h.content(t) != want {
 		t.Errorf("content %q, want %q", h.content(t), want)
 	}
 }
 
 // The operator can turn the response off while an entry is off the list. What
-// the first answer called unowned was removed with permission and stays off.
+// the first answer called unowned has no independent confirmation either.
 func TestPreloadRefusedDuringTheCheckGoesBack(t *testing.T) {
 	h, st, sink, _, known := preloadAttack(t, debianHost)
 	liar, plain := h.library(t, "liar.so"), h.library(t, "plain.so")
@@ -509,8 +509,8 @@ func TestPreloadRefusedDuringTheCheckGoesBack(t *testing.T) {
 	list, _, _ := unknownPreloadEntries(st)
 	RemoveNewPreloadEntries(t.Context(), debianHost, PreloadRequest{Known: list, Hold: true}, false)
 	queries := h.queries
-	got := FinishPreloadEntries(t.Context(), debianHost, errors.New("preload change is suppressed"))
-	if h.content(t) != known+liar+"\n" || !slices.Equal(got.Removed, []string{plain}) || h.queries != queries || !strings.Contains(got.Doubt, "suppressed") {
+	got := PreloadRequest{}.FinishEntries(t.Context(), debianHost, errors.New("preload change is suppressed"))
+	if h.content(t) != known+liar+"\n"+plain+"\n" || len(got.Removed) != 0 || h.queries != queries || !strings.Contains(got.Doubt, "suppressed") {
 		t.Errorf("content %q, result %+v, %d queries", h.content(t), got, h.queries-queries)
 	}
 	if last := sink.records[len(sink.records)-1]; last.Result != actionlog.Applied || !strings.Contains(last.Reason, "suppressed") {
@@ -526,7 +526,7 @@ func TestPreloadEditDuringTheCheckIsKept(t *testing.T) {
 	list, _, _ := unknownPreloadEntries(st)
 	RemoveNewPreloadEntries(t.Context(), almaHost, PreloadRequest{Known: list, Hold: true}, false)
 	putFile(t, h.file, known+"# edited")
-	FinishPreloadEntries(t.Context(), almaHost, nil)
+	PreloadRequest{}.FinishEntries(t.Context(), almaHost, nil)
 	if want := known + "# edited\n" + packaged + "\n"; h.content(t) != want {
 		t.Errorf("content %q, want %q", h.content(t), want)
 	}
@@ -689,7 +689,9 @@ func TestPreloadUnreadableLibraryHasNoDigest(t *testing.T) {
 	h, st, _, _, _ := preloadAttack(t, debianHost)
 	library := h.library(t, "liar.so")
 	names := []string{library}
-	settlePreload(st, names, names, true)
+	if err := rememberPreload(st, names, names, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, owned := settledPreload(st, names); len(owned) != 1 {
 		t.Fatal("a readable library is not remembered")
 	}
@@ -704,7 +706,9 @@ func TestPreloadUnreadableLibraryHasNoDigest(t *testing.T) {
 	if settled, _ := settledPreload(st, names); len(settled) != 0 {
 		t.Error("an answer about other content counts for a library nobody can read")
 	}
-	settlePreload(st, names, names, true)
+	if err := rememberPreload(st, names, names, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	settled, owned := settledPreload(st, names)
 	if len(owned) != 0 || len(settled) != 1 {
 		t.Errorf("settled %q, owned %q, want a doubt that limits repeats", settled, owned)
