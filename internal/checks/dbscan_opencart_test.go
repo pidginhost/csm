@@ -271,9 +271,9 @@ func TestCheckOpenCartContentFiltersLanguageID(t *testing.T) {
 			joined := strings.Join(args, " ")
 			switch {
 			case strings.Contains(joined, "FROM oc_product_description"):
-				seenProduct = joined
+				seenProduct += joined
 			case strings.Contains(joined, "FROM oc_information_description"):
-				seenInformation = joined
+				seenInformation += joined
 			}
 			return nil, nil
 		},
@@ -318,9 +318,10 @@ func TestOpenCartEncodedLoader(t *testing.T) {
 		if got := scanOpenCartSettings("alice", creds); len(got) != tc.want {
 			t.Errorf("setting %s: %d findings, want %d", tc.value, len(got), tc.want)
 		}
-		for _, q := range *queries {
-			if !strings.Contains(q, "LIKE '%&lt;script%'") || !strings.Contains(q, "REGEXP '"+openCartEncodedToken("<script")+"'") {
-				t.Errorf("SQL filter cannot select encoded tags: %s", q)
+		all := strings.Join(*queries, "\n")
+		for _, column := range []string{"description", "value"} {
+			if !strings.Contains(all, column+" LIKE '%&lt;script%'") || !strings.Contains(all, column+" REGEXP '"+openCartEncodedToken("<script")+"'") {
+				t.Errorf("SQL filter cannot select encoded tags in %s: %s", column, all)
 			}
 		}
 	}

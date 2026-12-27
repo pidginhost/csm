@@ -168,21 +168,33 @@ func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error
 	return creds, nil
 }
 
-// openCartLikeClause is paramsLikeClause for a column that the admin panel
-// fills with HTML-encoded text. A direct write can spell any character of a
-// pattern as a numeric reference.
-func openCartLikeClause(column string) string {
+// openCartRows runs query with a filter for column, which the admin panel fills
+// with HTML-encoded text. A direct write can spell any character of a pattern
+// as a numeric reference. Plain matches, which language limits, encoded matches
+// and rows that only Go can judge each have the row limit to themselves.
+func openCartRows(creds opencartCreds, query, language, column string) []string {
 	tokens := make([]string, len(dbMalwarePatterns))
 	for i, p := range dbMalwarePatterns {
 		tokens[i] = fmt.Sprintf("%s REGEXP '%s'", column, openCartEncodedToken(p.candidateToken()))
 	}
-	// MySQL 8 fails the whole query when a value takes a regular expression too
-	// long, so long values and long runs of zeros skip the match. The first
-	// expression keeps the rest away from ordinary quotes and accents.
-	return fmt.Sprintf("%[1]s OR %[2]s LIKE '%%&lt;script%%' OR %[2]s LIKE '%%&#%%' AND (CHAR_LENGTH(%[2]s) > 30000"+
-		" OR %[2]s LIKE '%%&#00000000%%' OR %[2]s LIKE '%%&#x00000000%%'"+
-		" OR %[2]s REGEXP '&#(0{0,8}([4-9][0-9]|1[0-2][0-9])|[xX]0{0,8}[2-7][0-9a-fA-F]);' AND (%[3]s))",
-		paramsLikeClause(column), column, strings.Join(tokens, " OR "))
+	// MySQL 8 fails the whole query when a regular expression takes too long on
+	// one value. The one for all patterns needs short values, and the one that
+	// finds a letter or sign in a reference needs few references.
+	zeros := fmt.Sprintf("(%[1]s LIKE '%%&#00000000%%' OR %[1]s LIKE '%%&#x00000000%%')", column)
+	many := fmt.Sprintf("CHAR_LENGTH(%[1]s) - CHAR_LENGTH(REPLACE(%[1]s, '&#', '')) > 20000", column)
+	letter := column + " REGEXP '&#(0{0,8}([4-9][0-9]|1[0-2][0-9])|[xX]0{0,8}(2[89a-fA-F]|[3-7][0-9a-fA-F]));'"
+	var rows []string
+	for _, filter := range []string{
+		language + paramsLikeClause(column),
+		fmt.Sprintf("%[1]s LIKE '%%&lt;script%%' OR %[1]s LIKE '%%&#%%' AND CHAR_LENGTH(%[1]s) <= 30000 AND NOT %[2]s AND %[3]s AND (%[4]s)",
+			column, zeros, letter, strings.Join(tokens, " OR ")),
+		fmt.Sprintf("%[1]s LIKE '%%&#%%' AND (%[2]s OR CHAR_LENGTH(%[1]s) > 30000 AND (%[3]s OR %[4]s))",
+			column, zeros, many, letter),
+	} {
+		found, _ := runCMSQuery(creds.asWPDBCreds(), query+" WHERE "+filter)
+		rows = append(rows, found...)
+	}
+	return uniqueStrings(rows)
 }
 
 // openCartEncodedToken is a regular expression for token with any of its
@@ -219,12 +231,9 @@ func classifyOpenCartRow(body string, inPostContext bool) (alert.Severity, strin
 // the other CMS settings scanners (strict variant -- this is
 // config storage, not author-written content).
 func scanOpenCartSettings(account string, creds opencartCreds) []alert.Finding {
-	query := fmt.Sprintf(
-		"SELECT `key`, value FROM %ssetting WHERE %s",
-		creds.dbPrefix, openCartLikeClause("value"))
-	rows, _ := runCMSQuery(creds.asWPDBCreds(), query)
+	query := fmt.Sprintf("SELECT `key`, value FROM %ssetting", creds.dbPrefix)
 	var findings []alert.Finding
-	for _, row := range rows {
+	for _, row := range openCartRows(creds, query, "", "value") {
 		key, body := splitTabRow(row)
 		if key == "" {
 			continue
@@ -262,12 +271,9 @@ func scanOpenCartContentTable(account string, creds opencartCreds, table, valueC
 	if table == "information_description" {
 		idCol = "information_id"
 	}
-	query := fmt.Sprintf(
-		"SELECT %s, %s FROM %s%s WHERE language_id = 1 AND %s",
-		idCol, valueCol, creds.dbPrefix, table, openCartLikeClause(valueCol))
-	rows, _ := runCMSQuery(creds.asWPDBCreds(), query)
+	query := fmt.Sprintf("SELECT %s, %s FROM %s%s", idCol, valueCol, creds.dbPrefix, table)
 	var findings []alert.Finding
-	for _, row := range rows {
+	for _, row := range openCartRows(creds, query, "language_id = 1 AND ", valueCol) {
 		id, body := splitTabRow(row)
 		if id == "" {
 			continue

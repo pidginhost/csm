@@ -204,6 +204,23 @@ func TestCMSContentFiltersOnServer(t *testing.T) {
 	if got := scanOpenCartContentTable("olga", shop, "product_description", "description"); len(got) != len(encoded) || creds.queryState.failed {
 		t.Errorf("OpenCart findings = %d, want %d (failures %v)", len(got), len(encoded), creds.queryState.failures)
 	}
+
+	// Long rows with an embedded image must not keep an injected row out of the
+	// scan, not even when only CSM itself can judge them.
+	image := `<img src="data:image/png;base64,` + strings.Repeat("iVBORw0KGgo", 3000) + `">`
+	injected := []string{"<script" + loader, "&#0060;script" + loader}
+	for cover, complete := range map[string]bool{"<p>It&#39;s &#x27;new&#x27; &#8217;</p>" + image: true, "<p>sales&#64;example.com</p>" + image: false} {
+		execCleanupSQL(t, root, "DELETE FROM oc_product_description")
+		for i, body := range append(slices.Repeat([]string{cover}, cmsScanRowLimit+1), injected...) {
+			if _, err := root.Exec("INSERT INTO oc_product_description VALUES (?, 1, ?)", i, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		*creds.queryState = dbQueryState{}
+		if got := scanOpenCartContentTable("olga", shop, "product_description", "description"); len(got) != len(injected) || creds.queryState.failed == complete {
+			t.Errorf("OpenCart findings behind %.40q = %d, want %d (incomplete %t, failures %v)", cover, len(got), len(injected), creds.queryState.failed, creds.queryState.failures)
+		}
+	}
 }
 
 // The tables use different collations, as on networks upgraded over the years.
