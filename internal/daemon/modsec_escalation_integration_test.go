@@ -280,14 +280,15 @@ func TestParseModSec_WP2ShellEscalatesOnFirstDeny(t *testing.T) {
 	}
 }
 
-// The shipped URI-only rule also denies benign references and diagnostic
-// requests. Those denies must retain the normal escalation policy.
+// The shipped path-only rule also denies diagnostic requests, and older rules
+// denied benign references in the query. Those denies must retain the normal
+// escalation policy.
 func TestParseModSec_FileManagerRequiresRepeatedDenies(t *testing.T) {
-	match := regexp.MustCompile(`SecRule REQUEST_URI "([^"]+)" \\\n\s+"id:9900107,`).FindStringSubmatch(string(embeddedModSec))
+	match := regexp.MustCompile(`SecRule REQUEST_FILENAME "([^"]+)" \\\n\s+"id:9900107,`).FindStringSubmatch(string(embeddedModSec))
 	if len(match) != 2 {
-		t.Fatal("missing WP File Manager URI rule")
+		t.Fatal("missing WP File Manager path rule")
 	}
-	uriRE, err := regexp.Compile(match[1])
+	pathRE, err := regexp.Compile(match[1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,16 +304,16 @@ func TestParseModSec_FileManagerRequiresRepeatedDenies(t *testing.T) {
 			t.Run(tc.name+"/"+server, func(t *testing.T) {
 				resetModSecState()
 				t.Cleanup(resetModSecState)
-				if !uriRE.MatchString(tc.uri) {
-					t.Fatalf("shipped URI rule does not match fixture %q", tc.uri)
+				path, query, _ := strings.Cut(tc.uri, "?")
+				if got, want := pathRE.MatchString(path), query == ""; got != want {
+					t.Fatalf("shipped path rule matches %q = %v, want %v", tc.uri, got, want)
 				}
 				installModSecRegistryForTest(t, map[int]string{9900107: "deny"})
 				cfg := &config.Config{}
 				cfg.Thresholds.ModSecEscalationHits = 10
 				cfg.Thresholds.ModSecEscalationWindowMin = 120
 				line := modsecApacheLine("203.0.113.66", "9900107", "CSM VP: WP File Manager arbitrary upload", "")
-				uri, _, _ := strings.Cut(tc.uri, "?")
-				line = strings.Replace(line, `[uri "/checkout"]`, `[uri "`+uri+`"]`, 1)
+				line = strings.Replace(line, `[uri "/checkout"]`, `[uri "`+path+`"]`, 1)
 				if server == "litespeed" {
 					// Native LiteSpeed logs no request data with a trigger.
 					line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"9900107"`, 1)
