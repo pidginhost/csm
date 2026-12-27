@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,5 +203,30 @@ func TestForwarderHasExternal(t *testing.T) {
 	}
 	if !f.HasFreeProvider() {
 		t.Error("gmail dest must count as a free provider")
+	}
+}
+
+// Exim ignores comments in an address, and a comma inside one ends nothing.
+func TestParseForwarderReadsDestinationsAsEximDoes(t *testing.T) {
+	local := map[string]bool{"example.com": true}
+	for line, want := range map[string][]Destination{
+		"bob@example.com: ext@gmail.com (@example.com": {
+			{Address: "ext@gmail.com (@example.com", Domain: "gmail.com", Provider: ProviderGmail},
+		},
+		"bob@example.com: bob@example.com (a, b), ext@gmail.com": {
+			{Address: "bob@example.com (a, b)", Domain: "example.com", Provider: ProviderLocal},
+			{Address: "ext@gmail.com", Domain: "gmail.com", Provider: ProviderGmail},
+		},
+		"bob@example.com: ext@gmail.com (Bob)": {
+			{Address: "ext@gmail.com (Bob)", Domain: "gmail.com", Provider: ProviderGmail},
+		},
+		`bob@example.com: "a,b"@example.net, "|/usr/bin/x a,b@example.net", (note)`: {
+			{Address: `"a,b"@example.net`, Domain: "example.net", Provider: ProviderExternal},
+		},
+	} {
+		fwd, ok := parseForwarderLine("example.com", line, local)
+		if !ok || !slices.Equal(fwd.Destinations, want) {
+			t.Errorf("%s: destinations = %+v, want %+v", line, fwd.Destinations, want)
+		}
 	}
 }

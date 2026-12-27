@@ -374,12 +374,12 @@ func FuzzSplitValiasDests(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, input string) {
-		_ = slices.Collect(splitValiasDests(input))
+		_ = slices.Collect(SplitValiasDests(input))
 		// A quoted command can contain commas and escaped quotes without
 		// inventing destinations or absorbing the next forwarder.
 		command := "|/home/bob/" + input + "/relay"
 		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(command)
-		got := slices.Collect(splitValiasDests(`"` + escaped + `", second@example.test`))
+		got := slices.Collect(SplitValiasDests(`"` + escaped + `", second@example.test`))
 		if len(got) != 2 || got[0] != command || got[1] != "second@example.test" {
 			t.Fatalf("quoted pipe did not round-trip: input=%q destinations=%q", command, got)
 		}

@@ -10,6 +10,7 @@ package inventory
 import (
 	"strings"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -168,9 +169,8 @@ func parseForwarder(domain, localPart, rest string, localDomains map[string]bool
 		Source: source,
 		Domain: domain,
 	}
-	for _, raw := range strings.Split(rest, ",") {
-		dest := strings.TrimSpace(raw)
-		if dest == "" || !isAddressDestination(dest) {
+	for dest := range checks.SplitValiasDests(rest) {
+		if !isAddressDestination(checks.StripAddressComments(dest)) {
 			// Pipe / :fail: / :blackhole: / /dev/null / autoresponder:
 			// not an address relay. Skip the target but keep the record.
 			continue
@@ -229,26 +229,17 @@ func quotedLocalPartAddress(dest string) bool {
 	return closing+1 < len(dest) && dest[closing+1] == '@'
 }
 
+// newDestination keeps the address as the alias file has it, so an operator
+// sees and can remove that exact entry, and classifies what Exim reads in it.
 func newDestination(addr string, localDomains map[string]bool) Destination {
-	addr = normalizeAddressDestination(addr)
+	address := checks.StripAddressComments(addr)
 	domain := ""
-	if at := strings.LastIndexByte(addr, '@'); at >= 0 && at < len(addr)-1 {
-		domain = normalizeDomain(addr[at+1:])
+	if at := strings.LastIndexByte(address, '@'); at >= 0 && at < len(address)-1 {
+		domain = normalizeDomain(address[at+1:])
 	}
 	return Destination{
 		Address:  addr,
 		Domain:   domain,
-		Provider: classifyProvider(addr, localDomains),
+		Provider: classifyProvider(address, localDomains),
 	}
-}
-
-func normalizeAddressDestination(addr string) string {
-	addr = strings.TrimSpace(addr)
-	if len(addr) >= 2 && addr[0] == '"' && addr[len(addr)-1] == '"' {
-		inner := strings.TrimSpace(addr[1 : len(addr)-1])
-		if strings.Contains(inner, "@") {
-			return inner
-		}
-	}
-	return addr
 }

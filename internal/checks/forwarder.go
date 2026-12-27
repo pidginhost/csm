@@ -138,7 +138,7 @@ func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 		if at := strings.LastIndexByte(key, '@'); at > 0 && at < len(key)-1 {
 			localPart, domain = key[:at], key[at+1:]
 		}
-		for d := range splitValiasDests(rawDest) {
+		for d := range SplitValiasDests(rawDest) {
 			if d == "" {
 				continue
 			}
@@ -179,10 +179,11 @@ func unquoteValiasDest(s string) string {
 	return s
 }
 
+// SplitValiasDests visits every destination in a raw valiases list, unquoted.
 // Stream the destinations so the entry budget applies before a long list
 // of commas can allocate a slice for every field. An unmatched quote makes
 // every comma a separator, including those before the unmatched quote.
-func splitValiasDests(dest string) iter.Seq[string] {
+func SplitValiasDests(dest string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		balanced := walkValiasCommas(dest, func(int) bool { return true })
 		if !balanced {
@@ -248,7 +249,7 @@ func IsExternalDest(dest string, localDomains map[string]bool) bool {
 	if strings.HasPrefix(dest, "|") {
 		return false
 	}
-	dest = strings.TrimSpace(stripAddressComments(dest))
+	dest = strings.TrimSpace(StripAddressComments(dest))
 	atIdx := strings.LastIndexByte(dest, '@')
 	if atIdx < 0 || atIdx >= len(dest)-1 {
 		return false
@@ -257,9 +258,9 @@ func IsExternalDest(dest string, localDomains map[string]bool) bool {
 	return !localDomains[domain]
 }
 
-// stripAddressComments drops the comments Exim ignores in an address. One that
+// StripAddressComments drops the comments Exim ignores in an address. One that
 // is never closed runs to the end.
-func stripAddressComments(address string) string {
+func StripAddressComments(address string) string {
 	if strings.IndexByte(address, '(') < 0 {
 		return address
 	}
