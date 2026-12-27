@@ -256,10 +256,13 @@ func localLogStamp(producer admission.ProducerID, line string) bool {
 
 // logPart is one file of a backlog and where to read it from.
 type logPart struct {
-	f      *os.File
-	id     logFileID
-	offset int64
-	size   int64
+	// following preserves the newer file's checkpoint while the last
+	// writer to the renamed file is replayed.
+	following *rotatedPosition
+	f         *os.File
+	id        logFileID
+	offset    int64
+	size      int64
 }
 
 // logBacklog is what a watcher has to read before it goes live.
@@ -329,11 +332,39 @@ func openLogBacklog(path, base string, pos logPosition, boot string, open func(s
 	}
 	_, offset := pos.At.In(time.Local).Zone()
 	b := &logBacklog{last: pos.At, handledUntil: pos.maybeHandledUntil(boot), started: time.Now(), zoneChanged: pos.LocalOffset != nil && *pos.LocalOffset != offset}
-	if pos.Offset > 0 && pos.sameFile(info) && pos.matches(cur.f, info) {
+	if prev := pos.Previous; prev != nil && prev.sameFile(info) && prev.matches(cur.f, info) {
+		// The two files traded names again while the daemon was down.
+		pos.filePosition, prev.filePosition = prev.filePosition, pos.filePosition
+	}
+	var files []fs.FileInfo
+	dir := filepath.Dir(path)
+	currentMatches := pos.Offset > 0 && pos.sameFile(info) && pos.matches(cur.f, info)
+	if pos.Previous != nil || !currentMatches {
+		files = rotatedLogs(dir, base, info)
+	}
+	var previous *logPart
+	if prev := pos.Previous; prev != nil {
+		// Only the saved inode can still have a writer. Do not follow a
+		// different log just because it repeats the same prefix.
+		for i := len(files) - 1; i >= 0; i-- {
+			if !prev.sameFile(files[i]) {
+				continue
+			}
+			if part, ok := openSavedRotation(dir, files[i], prev.filePosition); ok {
+				part.following = &rotatedPosition{pos.filePosition, prev.Until}
+				previous = &part
+			}
+			// Older rotations have already been drained, even if a late
+			// write left them with a newer modification time.
+			files = files[i+1:]
+			break
+		}
+	}
+	if currentMatches {
 		cur.offset = pos.Offset
 		b.parts = []logPart{cur}
 	} else {
-		rotated, found := openRotatedParts(filepath.Dir(path), base, info, pos)
+		rotated, found := openRotatedParts(dir, files, info, pos)
 		if !found && pos.matches(cur.f, info) {
 			// A restored copy can have a new inode. Prefer a rotated
 			// original when available, even if the new prefix repeats.
@@ -348,6 +379,9 @@ func openLogBacklog(path, base string, pos logPosition, boot string, open func(s
 			b.replacedBefore = pos.At.Truncate(time.Second)
 		}
 		b.parts = slices.Concat(rotated, []logPart{cur})
+	}
+	if previous != nil {
+		b.parts = slices.Insert(b.parts, 0, *previous)
 	}
 	b.limit(path)
 	return b, nil
@@ -392,13 +426,11 @@ func openRegularLog(path string) (*os.File, error) {
 	return f, nil
 }
 
-// openRotatedParts opens the rotated file pos was saved in, from pos on, and
-// the ones rotated after it. current is the file now being written.
-func openRotatedParts(dir, base string, current os.FileInfo, pos logPosition) ([]logPart, bool) {
+func rotatedLogs(dir, base string, current os.FileInfo) []fs.FileInfo {
 	listing, err := os.Open(dir) // #nosec G304 -- parent of the configured log.
 	if err != nil {
 		csmlog.Warn("cannot look for rotated logs", "dir", dir, "err", err)
-		return nil, false
+		return nil
 	}
 	defer listing.Close()
 	// Keep memory and the number of open descriptors independent of the
@@ -430,6 +462,12 @@ func openRotatedParts(dir, base string, current os.FileInfo, pos logPosition) ([
 			break
 		}
 	}
+	return files
+}
+
+// openRotatedParts opens the rotated file pos was saved in, from pos on, and
+// the ones rotated after it. current is the file now being written.
+func openRotatedParts(dir string, files []fs.FileInfo, current os.FileInfo, pos logPosition) ([]logPart, bool) {
 	if pos.Offset == 0 && pos.sameFile(current) {
 		// Copytruncate leaves an empty checkpoint on the very same
 		// inode. There is no prefix to match. Only copies written
@@ -444,23 +482,31 @@ func openRotatedParts(dir, base string, current os.FileInfo, pos logPosition) ([
 		if exact && !pos.sameFile(candidate) {
 			continue
 		}
-		name := filepath.Join(dir, candidate.Name())
-		if isCompressedLog(name) {
-			skipLogBytes(name, candidate.Size(), "the rotated log is compressed")
+		part, ok := openSavedRotation(dir, candidate, pos.filePosition)
+		if !ok {
 			continue
 		}
-		part, info, err := openLogPart(name, openRegularLog)
-		if err != nil {
-			continue
-		}
-		if !os.SameFile(info, candidate) || !pos.matches(part.f, info) {
-			_ = part.f.Close()
-			continue
-		}
-		part.offset = pos.Offset
 		return openLaterRotations(dir, files[i+1:], []logPart{part}), true
 	}
 	return nil, false
+}
+
+func openSavedRotation(dir string, candidate fs.FileInfo, pos filePosition) (logPart, bool) {
+	name := filepath.Join(dir, candidate.Name())
+	if isCompressedLog(name) {
+		skipLogBytes(name, candidate.Size(), "the rotated log is compressed")
+		return logPart{}, false
+	}
+	part, info, err := openLogPart(name, openRegularLog)
+	if err != nil {
+		return logPart{}, false
+	}
+	if !os.SameFile(info, candidate) || !pos.matches(part.f, info) {
+		_ = part.f.Close()
+		return logPart{}, false
+	}
+	part.offset = pos.Offset
+	return part, true
 }
 
 func openLaterRotations(dir string, files []fs.FileInfo, parts []logPart) []logPart {

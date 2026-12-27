@@ -51,3 +51,15 @@ func TestAdminPanelDirectoryIsItsIndex(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminPanelIndexMustBeTheScript(t *testing.T) {
+	defer resetAccessLogTrackerState()
+	for _, path := range []string{"/submit?next=/administrator/index.php", "/phpmyadmin/index.php.bak", "/pma/index.php5", "/administrator/index%2ephp.txt"} {
+		if got := postsFinding(path, accessLogWPLoginThreshold); len(got) != 0 {
+			t.Errorf("ordinary POST %q raised %v", path, got)
+		}
+	}
+	if got := postsFinding("/site/administrator/index.php/path", accessLogWPLoginThreshold); got["admin_panel_bruteforce"] != 1 {
+		t.Errorf("lost index.php with path info: %v", got)
+	}
+}

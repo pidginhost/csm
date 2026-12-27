@@ -239,7 +239,7 @@ func (s *domlogStats) recordWPRequest(check string, rec accessLogRecord, ip, use
 // loggedPost is what the copies of a request that counts toward check share.
 func loggedPost(check string, rec accessLogRecord, ip string) commentPost {
 	// Keep a digest rather than retaining request strings and their backing log lines.
-	target := maphash.String(commentTargetSeed, check+"\x00"+rec.target())
+	target := maphash.Comparable(commentTargetSeed, [3]string{check, rec.Method, rec.target()})
 	return commentPost{
 		commentRequest: commentRequest{ip: ip, second: rec.Time.Unix(), target: target, status: rec.Status},
 		log:            rec.commentLog, domain: rec.Domain,
@@ -265,7 +265,7 @@ func (s *domlogStats) siteCopy(use copyUse, rec accessLogRecord, ip string) bool
 		}
 		s.siteCopies[rec.Domain] = site
 	}
-	key := siteRequest{ip, maphash.String(commentTargetSeed, rec.target()), use}
+	key := siteRequest{ip, maphash.Comparable(commentTargetSeed, [2]string{rec.Method, rec.target()}), use}
 	site[key] += delta
 	return tlsCopy(rec.commentLog, site[key])
 }

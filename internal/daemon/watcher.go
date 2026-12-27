@@ -231,12 +231,12 @@ func (w *LogWatcher) openPath(path string) (*os.File, error) {
 
 // savePosition records where the next read starts, unless it is recorded.
 func (w *LogWatcher) savePosition() {
-	if w.pos == nil || w.pos.atFile(w.fileID, w.offset, w.marker) {
-		return
-	}
-	// A restart continues with the replaced log and then reads this one, so
-	// the position moves here only with this log's first line.
-	if w.previous != nil && w.offset == 0 {
+	w.saveReadPosition(nil)
+}
+
+// following is the position in the newer log when reading its predecessor.
+func (w *LogWatcher) saveReadPosition(following *rotatedPosition) {
+	if w.pos == nil || following == nil && w.pos.atFile(w.fileID, w.offset, w.marker, w.previous != nil) {
 		return
 	}
 	at := time.Now()
@@ -246,7 +246,23 @@ func (w *LogWatcher) savePosition() {
 			at = w.backlog.started
 		}
 	}
-	w.pos.saveOffset(w.fileID, w.offset, string(w.marker), maillog.FileHead(w.file, w.offset), at)
+	w.saveReadOffset(w.offset, maillog.FileHead(w.file, w.offset), at, w.previous.position(), following)
+}
+
+func (w *LogWatcher) saveReadOffset(offset int64, head string, at time.Time, previous, following *rotatedPosition) {
+	pos := logPosition{filePosition: markFile(w.fileID, offset, string(w.marker), head), At: at, Previous: previous}
+	if following != nil {
+		pos.Previous = &rotatedPosition{pos.filePosition, following.Until}
+		pos.filePosition = following.filePosition
+	}
+	w.pos.save(pos)
+}
+
+func (r *rotatedLog) position() *rotatedPosition {
+	if r == nil {
+		return nil
+	}
+	return &rotatedPosition{markFile(r.fileID, r.offset, string(r.marker), maillog.FileHead(r.file, r.offset)), r.until}
 }
 
 // replayBacklog reads the lines written before this start. next waits for
@@ -261,11 +277,14 @@ func (w *LogWatcher) replayBacklog(next func(time.Time) bool) {
 		w.file, w.fileID, w.offset = part.f, part.id, part.offset
 		w.refreshOffsetMarker()
 		w.unframed = len(w.marker) > 0 && w.marker[len(w.marker)-1] != '\n'
-		if !w.readLines(io.LimitReader(w.file, part.size-part.offset)) || len(b.parts) == 0 {
+		if !w.readLines(io.LimitReader(w.file, part.size-part.offset), part.following) || len(b.parts) == 0 {
 			break
 		}
 		if len(b.parts) == 1 && w.deliver == nil && w.onReset == nil {
 			w.keepRotated()
+			if part.following != nil {
+				w.previous.until = part.following.Until
+			}
 		} else {
 			_ = part.f.Close()
 		}
@@ -511,7 +530,9 @@ func (w *LogWatcher) readNewLines() {
 			return
 		}
 	}
-	w.readRotated()
+	if w.previous != nil && (!w.readRotated() || !time.Now().Before(w.previous.until)) {
+		w.dropRotated()
+	}
 
 	info, err := w.file.Stat()
 	if err != nil {
@@ -547,13 +568,13 @@ func (w *LogWatcher) readNewLines() {
 		// Finishing pending notices on shutdown must not chase new writes.
 		source = io.LimitReader(w.file, info.Size()-w.offset)
 	}
-	w.readLines(source)
+	w.readLines(source, nil)
 	w.truncateIfFull()
 }
 
 // readLines handles every complete line of source, which reads the open file
 // from the current offset. It reports false when the replay was stopped.
-func (w *LogWatcher) readLines(source io.Reader) bool {
+func (w *LogWatcher) readLines(source io.Reader, following *rotatedPosition) bool {
 	if _, err := w.file.Seek(w.offset, io.SeekStart); err != nil {
 		w.reset()
 		return true
@@ -562,6 +583,11 @@ func (w *LogWatcher) readLines(source io.Reader) bool {
 	reader := bufio.NewReaderSize(source, 64*1024)
 	committedOffset := w.offset
 	markerUnknown := false
+	// The other offset is fixed for this batch. Hash its prefix once.
+	var previous *rotatedPosition
+	if following == nil {
+		previous = w.previous.position()
+	}
 	var head string
 	lineLimit := logWatcherMaxLineBytes
 	if w.deliver != nil {
@@ -634,7 +660,7 @@ func (w *LogWatcher) readLines(source io.Reader) bool {
 				if head == "" || lineStart < logWatcherOffsetMarkerBytes {
 					head = maillog.FileHead(w.file, committedOffset)
 				}
-				w.pos.saveOffset(w.fileID, committedOffset, string(w.marker), head, later(readTo, now))
+				w.saveReadOffset(committedOffset, head, later(readTo, now), previous, following)
 			}
 			if w.backlog != nil && w.deliver != nil {
 				if !w.deliver(w.mailLine(rawLine, lineStart, dated, now)) {
@@ -677,7 +703,7 @@ func (w *LogWatcher) readLines(source io.Reader) bool {
 	case !w.offsetMarkerMatches(w.file):
 		w.reset()
 	}
-	w.savePosition()
+	w.saveReadPosition(following)
 	return !stopped
 }
 
@@ -832,30 +858,20 @@ func (w *LogWatcher) swapRotated() {
 	w.unframed, p.unframed = p.unframed, w.unframed
 }
 
-// readRotated reads what was added to the replaced log, and lets go of it once
-// its time is over.
-func (w *LogWatcher) readRotated() {
-	if w.previous == nil {
-		return
-	}
-	over := !time.Now().Before(w.previous.until)
+// readRotated drains the old writer and reports whether its offset is
+// still valid. Reopen needs that offset even at the end of the grace
+// period if the old file took its name back.
+func (w *LogWatcher) readRotated() bool {
 	w.swapRotated()
-	pos := w.pos
-	if w.previous.offset > 0 {
-		// The position is in the new log already.
-		w.pos = nil
-	}
+	defer w.swapRotated()
 	info, err := w.file.Stat()
 	if err != nil || info.Size() < w.offset || !w.offsetMarkerMatches(w.file) {
-		over = true
-	} else if info.Size() > w.offset {
-		w.readLines(io.LimitReader(w.file, info.Size()-w.offset))
+		return false
 	}
-	w.pos = pos
-	w.swapRotated()
-	if over {
-		w.dropRotated()
+	if info.Size() > w.offset {
+		w.readLines(io.LimitReader(w.file, info.Size()-w.offset), w.previous.position())
 	}
+	return true
 }
 
 func (w *LogWatcher) reopen() {
@@ -882,14 +898,14 @@ func (w *LogWatcher) reopen() {
 	id := fileID(info)
 	kept, back := false, false
 	if w.file != nil {
-		if !w.fileID.same(id) {
-			w.readRotated()
+		if !w.fileID.same(id) && w.previous != nil && !w.readRotated() {
+			w.dropRotated()
 		}
 		// Pin the old descriptor until a replacement is open. Bytes
 		// appended between the last poll and rename still belong to it.
 		if !w.fileID.same(id) && w.offsetMarkerMatches(w.file) {
 			if old, statErr := w.file.Stat(); statErr == nil && old.Size() > w.offset {
-				w.readLines(io.LimitReader(w.file, old.Size()-w.offset))
+				w.readLines(io.LimitReader(w.file, old.Size()-w.offset), nil)
 			}
 		}
 		kept = w.onReset == nil && w.fileID.known && id.known && !w.fileID.same(id)
@@ -914,8 +930,9 @@ func (w *LogWatcher) reopen() {
 		// Rotated by rename+create: new file, read from the start regardless
 		// of its size.
 		w.offset = 0
-	case info.Size() < w.offset:
-		// Truncated in place (copytruncate rotation).
+	case !back && info.Size() < w.offset:
+		// A returning file may have grown during readRotated after
+		// the Stat above. Its marker below checks the latest size too.
 		w.offset = 0
 	case !w.offsetMarkerMatches(f):
 		// The saved offset now points into different content. This catches a

@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -28,7 +29,20 @@ func decodeURLText(s string, plusSpace bool) string {
 // decoded, cleaned, and cut and cleaned. A cleaned path keeps its final slash.
 func RequestPaths(target string) []string {
 	raw, _, _ := strings.Cut(target, "?")
-	decoded := decodeURLText(raw, false)
+	var decoded string
+	if !strings.HasPrefix(raw, "/") {
+		// In absolute form the authority is not a path component. A log
+		// can also contain an incomplete target, so keep the raw fallback.
+		if u, err := url.ParseRequestURI(raw); err == nil && u.Host != "" {
+			decoded = u.Path
+			if decoded == "" {
+				decoded = "/"
+			}
+		}
+	}
+	if decoded == "" {
+		decoded = decodeURLText(raw, false)
+	}
 	paths := []string{decoded}
 	add := func(p string) {
 		clean := path.Clean("/" + p)
@@ -83,7 +97,8 @@ func wpUserLookup(paths []string, rec accessLogRecord) (id string, ok bool) {
 		}
 	}
 	restUser, idParam := len(ids) > 0, false
-	last := strings.TrimSuffix(paths[len(paths)-1], "/")
+	routed := paths[len(paths)-1]
+	last := strings.TrimSuffix(routed, "/")
 	frontPage := last == "" || last == "/index.php"
 	authorFirst, restAnswers := false, false
 	_, query, _ := strings.Cut(rec.target(), "?")
@@ -118,8 +133,14 @@ func wpUserLookup(paths []string, rec accessLogRecord) (id string, ok bool) {
 	// Shops, themes and REST clients filter by author as well, among other
 	// parameters. Away from the front page only the redirect to an author's
 	// archive, or the 404 for an unknown one, shows that WordPress looked.
-	if authorFirst || frontPage && !restAnswers || rec.Status == 301 || rec.Status == 404 {
-		if authorFirst && frontPage && len(authors) == 1 {
+	archiveResponse := rec.Status == 301 || rec.Status == 404
+	if authorFirst || frontPage && !restAnswers || archiveResponse {
+		// A directory index can be the home of a site below the root.
+		// Only a bare number there is unambiguous enough to count on
+		// every visit. The proxy and origin can log different statuses.
+		_, file := path.Split(routed)
+		bare := (file == "" || file == "index.php") && !strings.Contains(query, "&")
+		if authorFirst && len(authors) == 1 && (frontPage || bare && strings.Trim(authors[0], "0123456789") == "") {
 			authors[0] = ""
 		}
 		ids = append(ids, authors...)
