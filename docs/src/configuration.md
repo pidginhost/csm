@@ -870,7 +870,7 @@ email_protection:
       bounce_backscatter: true          # null-sender bounce backscatter (enforceable)
       spam_flagged: true                # message carries X-Spam-Status: Yes (enforceable)
       malware: true                     # message carries malware (dry-run/accounting only)
-      bad_sender_ip: true               # originating IP has bad reputation (enforceable)
+      bad_sender_ip: true               # originating IPv4 or IPv6 address has bad reputation (enforceable)
       auth_fail: true                   # sender failed SPF/DKIM/DMARC auth (dry-run/accounting only)
 
   # Inbound spam filtering through rspamd on cPanel and Postfix hosts. Opt-in.

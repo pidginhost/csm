@@ -20,6 +20,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Email AV now warns when one of its two scan engines is down, instead of only when both are.
 - With `email_av.fail_mode: tempfail`, malware is now reported and quarantined also when the other scan engine fails on the same message.
 - Email AV now decodes an attachment whose transfer encoding carries a comment or parameter, and reports a scan as incomplete when it cannot read the encoding.
+- The forward guard now also holds forwarded mail from IPv6 senders with a bad reputation.
 
 ### Changed
 
