@@ -166,7 +166,7 @@ func ownerDoctorChecks(a *health.AdmissionStatus) []DoctorCheck {
 			clock.Message += "automatic blocks wait until then; "
 		}
 		if wait > admissionClockGrace {
-			clock.Fix += "; if the system clock is right now and ran ahead before, stop csm.service, run `csm store reset-clock` and start it again"
+			clock.Fix += "; if the system clock is right and synchronised now and ran ahead before, stop csm.service, run `csm store reset-clock` and start it again"
 		}
 		if lasted := time.Duration(o.ClockDegradedSeconds) * time.Second; lasted >= admissionClockGrace {
 			clock.Status = outage

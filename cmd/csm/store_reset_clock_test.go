@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,8 @@ func recordActions(t *testing.T) *actionRecords {
 	t.Cleanup(func() { actionlog.SetSink(nil, ""); actionlog.SetDefaultActor(actionlog.Daemon) })
 	return got
 }
+
+func clockIsSynchronized() bool { return true }
 
 const resetClockBoot = "0f5e3c2a-1b4d-4e6f-8a9b-0c1d2e3f4a5b"
 
@@ -104,14 +107,14 @@ func TestStoreResetClock(t *testing.T) {
 	read := func() (admission.ClockReading, error) {
 		return admission.ClockReading{Wall: at, BootID: resetClockBoot, SinceBoot: time.Hour}, nil
 	}
-	res, err := runStoreResetClock(dir, false, read)
+	res, err := runStoreResetClock(dir, false, false, read, clockIsSynchronized)
 	if err != nil || res.Done || res.Back != back || !res.Saved.Equal(at.Add(back)) || !res.Now.Equal(at) {
 		t.Fatalf("without --confirm = %+v, %v", res, err)
 	}
 	if got := savedAdmissionClock(t, dir); !got.Equal(at.Add(back)) || len(*log) != 0 {
 		t.Fatalf("a preview changed the clock to %v or was logged: %+v", got, *log)
 	}
-	if res, err = runStoreResetClock(dir, true, read); err != nil || !res.Done {
+	if res, err = runStoreResetClock(dir, true, false, read, clockIsSynchronized); err != nil || !res.Done {
 		t.Fatalf("with --confirm = %+v, %v", res, err)
 	}
 	if got := savedAdmissionClock(t, dir); !got.Equal(at) {
@@ -125,7 +128,7 @@ func TestStoreResetClock(t *testing.T) {
 		t.Fatalf("action log = %+v", *log)
 	}
 	// Repeated, it has nothing to do and moves nothing.
-	if _, err = runStoreResetClock(dir, true, read); err == nil || !strings.Contains(err.Error(), "not behind") {
+	if _, err = runStoreResetClock(dir, true, false, read, clockIsSynchronized); err == nil || !strings.Contains(err.Error(), "not behind") {
 		t.Fatalf("repeated reset = %v", err)
 	}
 	if got := blockExpiry(t, dir); !got.Equal(at.Add(time.Hour)) || len(*log) != 2 || (*log)[1].Result != actionlog.Refused {
@@ -147,7 +150,7 @@ func TestStoreResetClockFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = runStoreResetClock(dir, true, read); err == nil || !strings.Contains(err.Error(), "daemon is running") {
+	if _, err = runStoreResetClock(dir, true, false, read, clockIsSynchronized); err == nil || !strings.Contains(err.Error(), "daemon is running") {
 		t.Fatalf("with the daemon's lock held = %v", err)
 	}
 	lock.Release()
@@ -160,7 +163,7 @@ func TestStoreResetClockFailures(t *testing.T) {
 	if err = os.WriteFile(statePath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = runStoreResetClock(dir, true, read); err == nil {
+	if _, err = runStoreResetClock(dir, true, false, read, clockIsSynchronized); err == nil {
 		t.Fatal("unreadable firewall rows were accepted")
 	}
 	if got := savedAdmissionClock(t, dir); !got.Equal(at.Add(back)) {
@@ -187,16 +190,61 @@ func TestStoreResetClockFailures(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = runStoreResetClock(dir, false, read); err == nil || !strings.Contains(err.Error(), "not behind") {
+	if _, err = runStoreResetClock(dir, false, false, read, clockIsSynchronized); err == nil || !strings.Contains(err.Error(), "not behind") {
 		t.Fatalf("after the crash = %v", err)
 	}
 	if got := blockExpiry(t, dir); !got.Equal(at.Add(time.Hour)) {
 		t.Fatalf("block ends %v, want %v", got, at.Add(time.Hour))
 	}
-	if _, err = runStoreResetClock("", true, read); err == nil {
+	if _, err = runStoreResetClock("", true, false, read, clockIsSynchronized); err == nil {
 		t.Fatal("an empty state path was accepted")
 	}
-	if _, err = runStoreResetClock(t.TempDir(), true, read); err == nil || !strings.Contains(err.Error(), "no saved admission clock") {
+	if _, err = runStoreResetClock(t.TempDir(), true, false, read, clockIsSynchronized); err == nil || !strings.Contains(err.Error(), "no saved admission clock") {
 		t.Fatalf("without a ledger = %v", err)
+	}
+}
+
+// A clock nothing vouches for may itself be the wrong one: moving every
+// expiry back to it would end the blocks once it is corrected. The command
+// refuses it unless the operator overrides, for a host without time sync.
+func TestStoreResetClockRefusesAnUnsynchronisedClock(t *testing.T) {
+	log := recordActions(t)
+	at := time.Now().Round(0).UTC()
+	const back = 30 * 24 * time.Hour
+	dir := aheadState(t, at, back)
+	var asked, readAfter bool
+	unsynchronised := func() bool { asked = true; return false }
+	read := func() (admission.ClockReading, error) {
+		readAfter = asked
+		return admission.ClockReading{Wall: at, BootID: resetClockBoot, SinceBoot: time.Hour}, nil
+	}
+	if res, err := runStoreResetClock(dir, false, false, read, unsynchronised); err != nil || res.Synchronized || res.Done {
+		t.Fatalf("preview = %+v, %v", res, err)
+	}
+	res, err := runStoreResetClock(dir, true, false, read, unsynchronised)
+	if !errors.Is(err, errClockUnsynchronized) || res.Done {
+		t.Fatalf("with --confirm = %+v, %v", res, err)
+	}
+	// A correction between the two must be in the reading that is used.
+	if !readAfter {
+		t.Error("the clock was read before it was known to be synchronised")
+	}
+	if got := savedAdmissionClock(t, dir); !got.Equal(at.Add(back)) {
+		t.Fatalf("a refused reset moved the clock to %v", got)
+	}
+	if got := blockExpiry(t, dir); !got.Equal(at.Add(back + time.Hour)) {
+		t.Fatalf("a refused reset moved a block to %v", got)
+	}
+	if len(*log) != 1 || (*log)[0].Result != actionlog.Refused {
+		t.Fatalf("action log = %+v", *log)
+	}
+	if res, err = runStoreResetClock(dir, true, true, read, unsynchronised); err != nil || !res.Done {
+		t.Fatalf("with --force = %+v, %v", res, err)
+	}
+	if got := savedAdmissionClock(t, dir); !got.Equal(at) {
+		t.Fatalf("saved clock = %v, want %v", got, at)
+	}
+	if last := (*log)[len(*log)-1]; last.Result != actionlog.Applied || !strings.Contains(last.Reason, "not synchronised") {
+		t.Fatalf("a forced reset recorded as %+v", last)
 	}
 }

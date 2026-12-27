@@ -725,7 +725,7 @@ Shields before 2.2.0 let any account switch the Shield off with a `.csm-shield-d
 | `csm store export <path>` | Write a tar+zstd backup containing the bbolt store, the state directory, and the signature-rules cache. Daemon must be running. See [Store export](#store-export). |
 | `csm store import <path>` | Restore from a backup archive. Daemon must be stopped. Default restores everything. See [Store import flags](#store-import-flags). |
 | `csm store reset-bot-verify` | Drop cached bot PTR verification results and missing-PTR records so the next scan re-runs reverse DNS checks. Requires the daemon to be stopped because bbolt holds an exclusive file lock while running. |
-| `csm store reset-clock` | Print the saved admission clock beside the system time. Add `--confirm` to set the saved clock back. Requires the daemon to be stopped. See [Resetting the saved clock](#resetting-the-saved-clock). |
+| `csm store reset-clock` | Print the saved admission clock beside the system time. Add `--confirm` to set the saved clock back, and `--force` on a host without time sync. Requires the daemon to be stopped. See [Resetting the saved clock](#resetting-the-saved-clock). |
 | `csm export --since <when>` | Dump audit-log events for SIEM backfill. Daemon must be running. See [Audit export](#audit-export). |
 
 ### Resetting the saved clock
@@ -744,6 +744,7 @@ systemctl start csm
 - Every time the admission ledger recorded moves back with the clock. Blocks end after the time they had left. The hourly budget is not refilled.
 - Firewall blocks written while the clock was ahead move too. Temporary allow rules do not: check an address with `csm firewall lookup <ip>`.
 - The command refuses when the system clock is not behind the saved time.
+- With `--confirm` it also refuses while the system clock is not synchronised. A clock that is behind by mistake would end every temporary block once it is corrected. On a host without time sync, check the clock yourself and add `--force`.
 - With `--confirm`, the [action log](action-log.md) records the command, whether it worked or not, with both times.
 - If the command is interrupted, run it again or start the daemon. Either one finishes it.
 
