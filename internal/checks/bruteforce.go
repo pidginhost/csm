@@ -137,7 +137,7 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 	findings := stats.finishScan(ctx, cfg)
 	// Replace the generic legacy Details with the actual scanned-file count.
 	for i := range findings {
-		if findings[i].Details == "Aggregated across per-vhost access logs" {
+		if findings[i].Details == legacyDomlogDetails {
 			findings[i].Details = "Aggregated across " + itoa(scanned) + " per-vhost access logs"
 		}
 	}
@@ -160,8 +160,8 @@ var knownCentralAccessLogPaths = []string{
 // discoverFreshDomlogs returns per-vhost access-log paths ready to tail.
 // It globs platform.DomlogGlobs, dedupes by resolved-symlink real path,
 // excludes the well-known central logs (so they are not double-counted),
-// drops files untouched in the last maxAge, ranks survivors
-// most-recent-first, and caps the result at maxFiles.
+// drops files untouched in the last maxAge, ranks survivors with
+// rankDomlogs, and caps the result at maxFiles.
 //
 // Mtime-desc + cap is the fairness invariant: lexical glob order plus a
 // hard cap would systematically hide brute force on late-alphabet
@@ -272,10 +272,7 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 		domlogs = append(domlogs, matches...)
 	}
 
-	type domlogEntry struct {
-		path  string
-		mtime time.Time
-	}
+	firstUID := firstAccountUID()
 	fresh := make([]domlogEntry, 0, len(domlogs))
 	seen := make(map[string]bool)
 	cutoff := time.Now().Add(-maxAge)
@@ -308,6 +305,10 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 			continue
 		}
 		seen[real] = true
+		// A link an account placed can lead to another service's log.
+		if platformInfo.CPanelDomlogNames && !cPanelAccessLogName(filepath.Base(real)) {
+			continue
+		}
 
 		// Inactive sites add no signal; filter before the cap so they
 		// cannot crowd active sites out of the budget.
@@ -323,19 +324,15 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 			continue
 		}
 
-		fresh = append(fresh, domlogEntry{path: real, mtime: info.ModTime()})
+		uid, _, _ := sensitiveFileOwnership(info)
+		fresh = append(fresh, domlogEntry{path: real, mtime: info.ModTime(), writer: uid, byAccount: accountWritableLog(info, firstUID)})
 	}
 
 	if err := ctx.Err(); err != nil {
 		return nil
 	}
 
-	sort.Slice(fresh, func(i, j int) bool {
-		if fresh[i].mtime.Equal(fresh[j].mtime) {
-			return fresh[i].path < fresh[j].path
-		}
-		return fresh[i].mtime.After(fresh[j].mtime)
-	})
+	rankDomlogs(fresh)
 	if len(fresh) > maxFiles {
 		fresh = fresh[:maxFiles]
 	}
@@ -345,6 +342,66 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 		out[i] = e.path
 	}
 	return out
+}
+
+type domlogEntry struct {
+	path  string
+	mtime time.Time
+	// writer owns the file; byAccount is set when a site account can write it.
+	writer    uint32
+	byAccount bool
+	turn      int
+}
+
+// rankDomlogs orders logs newest first, the server's own before any an
+// account can write. Those take turns by owner, so an account that creates
+// many files gives up only its own place under the file cap.
+func rankDomlogs(logs []domlogEntry) {
+	sort.Slice(logs, func(i, j int) bool {
+		if logs[i].mtime.Equal(logs[j].mtime) {
+			return logs[i].path < logs[j].path
+		}
+		return logs[i].mtime.After(logs[j].mtime)
+	})
+	turns := make(map[uint32]int)
+	for i := range logs {
+		if logs[i].byAccount {
+			turns[logs[i].writer]++
+			logs[i].turn = turns[logs[i].writer]
+		}
+	}
+	sort.SliceStable(logs, func(i, j int) bool { return logs[i].turn < logs[j].turn })
+}
+
+// firstAccountUID is the lowest UID a site account can have here. A raised
+// UID_MIN does not move accounts created before it.
+func firstAccountUID() uint32 {
+	const usual = 1000
+	uid, err := platform.FirstRegularUID()
+	if err != nil {
+		return usual
+	}
+	return min(uid, usual)
+}
+
+// accountWritableLog reports whether someone other than the server can write
+// the log. Such a log names whatever address its writer likes.
+func accountWritableLog(info os.FileInfo, firstUID uint32) bool {
+	if info.Mode()&0o002 != 0 {
+		return true
+	}
+	uid, gid, ok := sensitiveFileOwnership(info)
+	if !ok {
+		return false
+	}
+	return accountID(uid, os.Geteuid(), firstUID) || info.Mode()&0o020 != 0 && accountID(gid, os.Getegid(), firstUID)
+}
+
+// accountID reports whether a user or group ID can be a site account's. own
+// is CSM's ID, which is root except in tests.
+func accountID(id uint32, own int, firstUID uint32) bool {
+	const nobody = 65534 // LiteSpeed logs as nobody.
+	return id >= firstUID && id != nobody && int64(id) != int64(own)
 }
 
 // cPanel keeps separate HTTP and HTTPS files. Older layouts can use _log.
@@ -422,6 +479,7 @@ func effectiveDomlogMaxAge(cfg *config.Config) time.Duration {
 func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, stats *domlogStats, classifier botClassifier, tailLines int, onError func(error)) int {
 	scanned := 0
 	tlsRead := make(map[string]bool)
+	firstUID := firstAccountUID()
 	for _, p := range paths {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -434,6 +492,19 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 				onError(err)
 			}
 			continue
+		}
+		// Judge the open file: an account can swap the path after discovery.
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			if onError != nil {
+				onError(err)
+			}
+			continue
+		}
+		writer := ""
+		if accountWritableLog(info, firstUID) {
+			writer = accountLogWriter(info, p, firstUID)
 		}
 		records, err := tailOpenFileRecords(f, tailLines)
 		_ = f.Close()
@@ -451,6 +522,7 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 			rec.ref = r
 			rec.Domain = domain
 			rec.commentLog = logKind
+			rec.writer, rec.path = writer, p
 			rec.Account = account
 			stats.scan(rec, cfg, classifier)
 		}

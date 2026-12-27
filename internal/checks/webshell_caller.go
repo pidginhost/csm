@@ -33,6 +33,9 @@ type webshellCallers struct {
 	// docroots maps a vhost to its document root.
 	docroots map[string]string
 	flagged  map[string]bool
+	// invented is set for a log whose writer may have made up its clients, so
+	// their number cannot show that a file is public.
+	invented bool
 	// paths holds the hits per flagged file, then per client.
 	paths map[string]*webshellPathHits
 }
@@ -165,7 +168,7 @@ func (w *webshellCallers) emit() []alert.Finding {
 			domains[source.domain] = true
 			accounts[source.account] = true
 		}
-		if len(clients) >= webshellPublicClients {
+		if len(clients) >= webshellPublicClients && !w.invented {
 			domain, account := "", ""
 			if len(domains) == 1 {
 				for d := range domains {

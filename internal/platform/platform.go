@@ -884,9 +884,11 @@ func populateDomlogGlobs(i *Info) {
 	i.CPanelDomlogNames = i.IsCPanel()
 	switch i.Panel {
 	case PanelCPanel:
-		// A site's plain-HTTP log is named after the bare domain, its HTTPS
+		// The server's own <account>/<log> tree. ~/access-logs links to it,
+		// but the account can replace that link with logs of its own. A
+		// site's plain-HTTP log is named after the bare domain, its HTTPS
 		// log adds -ssl_log.
-		i.DomlogGlobs = []string{"/home/*/access-logs/*"}
+		i.DomlogGlobs = []string{"/usr/local/apache/domlogs/*/*"}
 	case PanelPlesk:
 		i.DomlogGlobs = []string{
 			"/var/www/vhosts/*/logs/access_ssl_log",

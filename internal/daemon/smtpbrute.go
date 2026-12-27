@@ -177,6 +177,11 @@ type smtpAuthTracker struct {
 	recordCalls     int64
 	findingsEmitted int64
 
+	// hiddenTimes and hiddenSuppressed are times and suppressed of an
+	// smtpIPEntry for the failures whose client hid its address.
+	hiddenTimes      []time.Time
+	hiddenSuppressed time.Time
+
 	// backendDownFn, when set, reports whether the active socket probe currently
 	// sees the mail auth backend down. SMTP-AUTH (exim->dovecot) fails the same
 	// way during a cpdoveauthd outage, so suppress brute/subnet auto-block then.
@@ -326,6 +331,31 @@ func (t *smtpAuthTracker) RecordAmbiguousFailure(ip string, names []string, obs 
 // counts as before but is never spray evidence.
 func (t *smtpAuthTracker) RecordTemporaryFailure(ip, account string, obs alert.Observation) []alert.Finding {
 	return t.recordFailure(ip, account, mailboxExistenceUnknown, obs, false, nil)
+}
+
+// RecordHiddenFailure counts a failure whose client cannot be told from an
+// address its greeting imitates; peers lists them. No address is accused.
+func (t *smtpAuthTracker) RecordHiddenFailure(peers string) []alert.Finding {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.recordCalls++
+	now := t.now()
+	t.hiddenTimes = append(pruneTimes(t.hiddenTimes, now.Add(-t.window)), now)
+	degraded := t.backendDownFn != nil && t.backendDownFn()
+	if t.perIPThreshold <= 0 || len(t.hiddenTimes) < t.perIPThreshold || degraded || now.Before(t.hiddenSuppressed) {
+		return nil
+	}
+	t.hiddenSuppressed = now.Add(t.suppression)
+	t.findingsEmitted++
+	return []alert.Finding{{
+		Severity: alert.High,
+		Check:    "smtp_bruteforce",
+		Message: fmt.Sprintf("SMTP brute force from a client that hides its address: %d failed auths in %v",
+			len(t.hiddenTimes), t.window),
+		Details:   "The greeting imitates a client address, so CSM blocked nobody. The client is one of: " + peers,
+		Timestamp: now,
+		DedupKey:  "hidden",
+	}}
 }
 
 func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExistence, obs alert.Observation, credential bool, names []string) []alert.Finding {

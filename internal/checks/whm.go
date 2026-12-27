@@ -32,7 +32,8 @@ func CheckWHMAccess(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 
 	for _, line := range lines {
 		rec, ok := ParseCpanelAccessRecord(line)
-		if !ok || rec.Port != "2087" {
+		// A definite refusal changed nothing; an ambiguous line has no status.
+		if !ok || rec.Port != "2087" || rec.Status == "401" || rec.Status == "403" {
 			continue
 		}
 		ip := rec.IP

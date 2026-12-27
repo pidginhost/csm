@@ -3052,6 +3052,7 @@ func (d *Daemon) handleMailLogSourceRestored() {
 // probe-and-disconnect without ever reaching AUTH). obs names the line, so a
 // subnet spray can name the line that last counted each address.
 func (d *Daemon) handleEximLine(line string, obs alert.Observation, cfg *config.Config) []alert.Finding {
+	eximlog.NoteConnection(line)
 	findings := parseEximLogLine(line, cfg)
 	at := lineReadAt(obs)
 	d.recordMailStatsExim(line, at)
@@ -3076,6 +3077,9 @@ func (d *Daemon) handleEximLine(line string, obs alert.Observation, cfg *config.
 
 	if failure := eximlog.AuthFailure(line); strings.HasPrefix(failure.Authenticator, "dovecot_") {
 		ip, account := failure.ClientIP, failure.Account
+		if failure.HiddenPeers != "" && trackers.smtpAuthTracker != nil {
+			findings = append(findings, trackers.smtpAuthTracker.RecordHiddenFailure(failure.HiddenPeers)...)
+		}
 
 		// Canonicalize IPv4-mapped IPv6 (::ffff:a.b.c.d) to plain IPv4 so the
 		// tracker doesn't double-count the same attacker as two IPs.

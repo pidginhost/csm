@@ -345,11 +345,15 @@ These are skipped on plain Ubuntu/AlmaLinux:
 | `webmail_logins`, `api_auth_failures` | `/usr/local/cpanel/logs/access_log` |
 | `mail_per_account` | `/var/log/exim_mainlog` |
 
-The checks of the cPanel access log skip direct requests from the host itself, on any loopback address, and from `infra_ips`. A request through a service subdomain still counts, but its logged address cannot identify the peer. Webmail and API alerts describe the latest group of failures that reached the threshold within an hour.
+The checks of the cPanel access log skip direct requests from the host itself, on any loopback address, and from `infra_ips`. A request through a service subdomain still counts, but its logged address cannot identify the peer. WHM and File Manager actions that the server refused are not reported. Webmail and API alerts describe the latest group of failures that reached the threshold within an hour.
 
 Web access logs can show a loopback address supplied by a proxy or a request header. When CSM cannot confirm a direct connection, it still reports login, XML-RPC, user enumeration, comment and URL scanning attacks and known attack tools, without naming that address as a block target. It does not report request volume or other user agents, because the server's own crawlers and cron jobs look the same.
 
-The `wp_bruteforce` domlog pass ranks recent logs first and honors `thresholds.domlog_max_files`, `thresholds.domlog_tail_lines`, and `thresholds.domlog_max_age_min`. On cPanel it reads each site's plain-HTTP log as well as its HTTPS log, so an active site can use two of the `domlog_max_files` slots.
+The `wp_bruteforce` domlog pass ranks recent logs first and honors `thresholds.domlog_max_files`, `thresholds.domlog_tail_lines`, and `thresholds.domlog_max_age_min`. On cPanel it reads each site's plain-HTTP log as well as its HTTPS log, so an active site can use two of the `domlog_max_files` slots. These come from the server's own `/usr/local/apache/domlogs`, not from the account's home.
+
+A log that a site account can write, by owner, group or world permission, is read after the server's own logs. Attacks in it raise one alert per site and kind, for at most ten sites of one log owner. The alert names the site and the log but no address, and never blocks anyone. An attack that crosses a limit only over several such logs, or over such logs and the server's own together, raises an alert that lists the sites and blocks nobody. Attacks on the sites of one log owner share one such alert, which describes the largest. There are at most ten alerts of one kind. When attacks are left out, the last alert gives their number and names every site the others do not. This includes request floods and clients of a flagged file. A crawl from one network names the network operator but no subnets, and its severity ignores the PHP worker load. Such a log cannot mark a flagged file as public.
+
+Successful requests in a log an account can write do not hide a URL scan that other logs show. When the logs of most owners show an ordinary visitor, CSM reports no scan. It leaves one such owner out of that count, because it may have invented its visitor. The alert counts every request in the logs it names, so its error rate can be below the limit.
 
 The default cPanel scan skips directories, special files, and numbered or compressed rotations. Multiple names for the same file use one slot. An explicitly configured limit still applies after upgrade.
 

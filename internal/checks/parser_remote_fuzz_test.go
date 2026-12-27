@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,6 +68,14 @@ func FuzzAPITokenLogLine(f *testing.F) {
 		}
 		if host := extractAPITokensHost(request); !strings.Contains(request, host) {
 			t.Errorf("host %q", host)
+		}
+		_ = apiTokensRequestAccount(line)
+		named := `Request: ['GET /json-api/passwd?user=` + url.QueryEscape(request)
+		if account := apiTokensRequestAccount(named + ` HTTP/1.1']`); account != request {
+			t.Errorf("account %q, want %q", account, request)
+		}
+		if account := apiTokensRequestAccount(named + `&username=other HTTP/1.1']`); account != "" {
+			t.Errorf("two names gave account %q", account)
 		}
 	})
 }

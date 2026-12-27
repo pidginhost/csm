@@ -333,7 +333,7 @@ func (s *domlogStats) emitASNCrawl(cfg *config.Config) []alert.Finding {
 				sev = alert.High
 			}
 			account, domain := asnCrawlScopeParts(scopeKey, a)
-			if account != "" {
+			if account != "" && !s.accountLog {
 				if !workersLoaded {
 					workers = phpWorkersByUserFn()
 					workersLoaded = true
@@ -342,7 +342,10 @@ func (s *domlogStats) emitASNCrawl(cfg *config.Config) []alert.Finding {
 					sev = alert.Critical
 				}
 			}
-			cidrs := dropFirewallAllowedCIDRs(collapseASNCrawlCIDRs(a, cfg), a)
+			var cidrs []string
+			if !s.accountLog {
+				cidrs = dropFirewallAllowedCIDRs(collapseASNCrawlCIDRs(a, cfg), a)
+			}
 			out = append(out, alert.Finding{
 				Severity:          sev,
 				Check:             "http_asn_crawl",

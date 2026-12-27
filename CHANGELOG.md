@@ -16,6 +16,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Security
 
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
+- An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
+- Website accounts can no longer get addresses blocked, or hide attacks from CSM, by writing their own access logs.
+- A root or account password change is now reported even when your own systems also changed another account.
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - WordPress login, XML-RPC, comment and admin panel attacks and user enumeration are now detected in every address spelling the web server accepts.
@@ -177,6 +180,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - On cPanel servers with LiteSpeed, CSM again reports PHP versions that run through slow CGI, and doctor no longer lists that check as incomplete.
 - Visitors above the ModSecurity login or XML-RPC limit can now pass the challenge instead of getting blocked in the firewall.
 - The challenge page now shows the configured CAPTCHA when a browser cannot finish the normal check, for example over plain HTTP.
+- CSM no longer reports a WHM password change or account action when WHM refused the request.
 - The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
 - If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
 - Invalid cPanel update times no longer lower the severity of password change alerts.

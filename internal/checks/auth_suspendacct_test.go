@@ -37,6 +37,12 @@ func mockShadowLogs(t *testing.T, sessionLog, apiTokensLog string) {
 	})
 }
 
+// isInfraShadowChange reports whether infra requests can explain a change.
+func isInfraShadowChange(cfg *config.Config, since time.Time) bool {
+	_, allInfra := infraShadowEvents(cfg, since)
+	return allInfra
+}
+
 func TestIsInfraShadowChange_SuspendAcctFromInfraIP(t *testing.T) {
 	apiTokens := `[2026-05-19 10:01:10 +0300] info [whostmgrd] Host: ['10.0.0.1'] HTTP Status: ['200'], User: ['root'], Token Name: ['phclient'], Request: ['GET /json-api/suspendacct?user=avocatbeleutaro&reason=Suspend&api.version=1 HTTP/1.1']` + "\n"
 	mockShadowLogs(t, "", apiTokens)

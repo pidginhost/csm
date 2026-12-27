@@ -8,7 +8,6 @@ package checks
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -49,6 +48,9 @@ type accessLogRecord struct {
 	Account    string // cPanel account owning Domain; empty when unknown/non-cPanel
 	// Central is set only for a recognized central access log on cPanel.
 	Central bool
+	// writer names who, other than the server, can write the log at path and
+	// so may have invented the line; empty for the server's own logs.
+	writer, path string
 	// proxyPath is classified before the URI is truncated for aggregation.
 	proxyPath bool
 	// ref is the log record the line was read from; zero when the caller
@@ -118,9 +120,15 @@ type httpSample struct {
 // invocation. Every counter is map[ip] -> int so emit can produce findings
 // per source IP without a second pass.
 type domlogStats struct {
-	// Requests that claim loopback through a proxy can raise alerts, but
-	// cannot identify a client for enforcement or distributed counts.
+	// Requests that claim loopback through a proxy, or stand in a log an
+	// account can write, can raise alerts, but cannot identify a client for
+	// enforcement or distributed counts.
 	unverified *domlogStats
+	// accountLogs holds the counters of each log an account can write.
+	accountLogs map[string]*accountLog
+	// accountLog marks the counters of one such log. A crawl it shows names
+	// no subnet and is not held responsible for the load of an account.
+	accountLog bool
 	wpLogin    map[string]int
 	xmlrpc     map[string]int
 	userEnum   map[string]int
@@ -136,6 +144,8 @@ type domlogStats struct {
 	// siteCopies matches the two records Plesk can log for one HTTPS request,
 	// per site, among those that fall inside the windows counted here.
 	siteCopies map[string]map[siteRequest]int
+	// comments holds the posts by address, copies too, in reading order.
+	comments map[string][]commentPost
 	// domains tracks the set of distinct vhosts each IP touched, so the
 	// per-IP aggregate findings can report cross-site spread (one IP
 	// scanning many vhosts on a shared host). Empty-domain records (the
@@ -345,28 +355,29 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	ip := client.Client.String()
 	if client.Client.IsLoopback() {
 		if client.Chained || CurrentHTTPRewrite().State != RewriteNone {
-			if s.unverified == nil {
-				u := newDomlogStatsWithClock(s.now)
-				u.scanTime = s.scanTime
-				u.previous.at = s.previous.at
-				if s.commentCopies.site != nil {
-					u.commentCopies.site = make(map[commentRequest]int)
-				}
-				s.unverified = u
-			}
-			s.unverified.countRequest(rec, cfg, nil, ip, false)
+			s.countUnverified(rec, cfg, nil, ip)
 		}
 		return
 	}
 	infra := cfg != nil && isInfraIP(ip, cfg.InfraIPs)
 	verifiedBot := !infra && bot != nil && bot.IsVerifiedBot(ip, rec.UserAgent)
+	callers := s.callers
+	if rec.writer != "" {
+		callers = s.accountLogFor(rec).stats.callers
+	}
 	// Exempt clients still show that a URL is public, but never get caller findings.
-	s.callers.record(rec, ip, s.scanTime, !infra && !verifiedBot)
+	callers.record(rec, ip, s.scanTime, !infra && !verifiedBot)
 	if infra {
 		return
 	}
 	if verifiedBot {
-		removeChallengeIP(ip)
+		if rec.writer == "" {
+			removeChallengeIP(ip)
+		}
+		return
+	}
+	if rec.writer != "" {
+		s.countUnverified(rec, cfg, bot, ip)
 		return
 	}
 	direct := !client.Chained
@@ -375,6 +386,33 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
 		s.observeASNCrawl(ip, rec, cfg, r, direct)
 	}
+}
+
+// countUnverified counts a record whose address may be anyone's apart from
+// the records that identify a client.
+func (s *domlogStats) countUnverified(rec accessLogRecord, cfg *config.Config, bot botClassifier, ip string) {
+	if rec.writer != "" {
+		u := s.accountLogFor(rec).stats
+		r := u.countRequest(rec, cfg, bot, ip, false)
+		if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
+			u.observeASNCrawl(ip, rec, cfg, r, false)
+		}
+		return
+	}
+	if s.unverified == nil {
+		s.unverified = s.newUnverified()
+	}
+	s.unverified.countRequest(rec, cfg, bot, ip, false)
+}
+
+func (s *domlogStats) newUnverified() *domlogStats {
+	u := newDomlogStatsWithClock(s.now)
+	u.scanTime = s.scanTime
+	u.previous.at = s.previous.at
+	if s.commentCopies.site != nil {
+		u.commentCopies.site = make(map[commentRequest]int)
+	}
+	return u
 }
 
 func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot botClassifier, ip string, direct bool) scanRecord {
@@ -407,12 +445,14 @@ func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot 
 				s.wpLogin[ip]++
 			}
 			s.observe("wp_login_bruteforce", ip, r, direct)
+			s.recordAbuseDomain(anyAge+"wp_login_bruteforce", ip, rec.Domain)
 		}
 		if xmlrpcHit {
 			if !s.loggedTwice("xmlrpc_abuse", rec, ip) {
 				s.xmlrpc[ip]++
 			}
 			s.observe("xmlrpc_abuse", ip, r, direct)
+			s.recordAbuseDomain(anyAge+"xmlrpc_abuse", ip, rec.Domain)
 		}
 	}
 	userEnumHit := false
@@ -426,6 +466,7 @@ func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot 
 	// A repeat still dates the lookups that count.
 	if userEnumHit {
 		s.observe("wp_user_enumeration", ip, r, direct)
+		s.recordAbuseDomain(anyAge+"wp_user_enumeration", ip, rec.Domain)
 	}
 	if rec.Method == "POST" && !answered && withinCommentFloodWindow(rec.Time, s.scanTime) {
 		s.countCommentPost(rec, ip, r, direct, cfg)
@@ -634,6 +675,10 @@ func (s *domlogStats) recordScannerDomainError(ip, domain string) {
 	byDomain[domain]++
 }
 
+// legacyDomlogDetails stands for the number of logs read, which only the
+// scan knows.
+const legacyDomlogDetails = "Aggregated across per-vhost access logs"
+
 // emitLegacy returns the three pre-existing finding kinds. Kept
 // separate from the new emit() (Tasks 3/4) so the parity test can
 // assert "no new findings yet".
@@ -658,7 +703,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 				Check:    "wp_login_bruteforce",
 				SourceIP: ip,
 				Message:  formatLegacyMessage("WordPress login brute force", ip, count, "attempts"),
-				Details:  "Aggregated across per-vhost access logs",
+				Details:  legacyDomlogDetails,
 			}
 			s.stamp(&f, f.Check)
 			out = append(out, f)
@@ -671,7 +716,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 				Check:    "xmlrpc_abuse",
 				SourceIP: ip,
 				Message:  formatLegacyMessage("XML-RPC abuse", ip, count, "requests"),
-				Details:  "Aggregated across per-vhost access logs",
+				Details:  legacyDomlogDetails,
 			}
 			s.stamp(&f, f.Check)
 			out = append(out, f)
@@ -794,29 +839,19 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 	setDomlogClaims(out)
 	out = append(out, s.emitASNCrawl(cfg)...)
 	if s.unverified != nil {
-		// The server's own crawlers and cron jobs also look like this, so
-		// request volume and unusual user agents say nothing here. An attack
-		// tool names itself.
-		for _, byKind := range s.unverified.uaCat {
-			maps.DeleteFunc(byKind, func(kind uaKind, _ int) bool { return kind != uaKindKnownScanner })
-		}
-		for _, f := range s.unverified.emit(cfg) {
+		for _, f := range emitUnverified(s.unverified, cfg) {
 			// Distinct claims do not establish distinct visitors.
-			if f.SourceIP == "" || f.Check == "http_request_flood" || f.Check == "http_claimed_bot_unverified" {
+			if f.SourceIP == "" {
 				continue
 			}
-			// The logged value groups repeat alerts only. Carry no
-			// address, attribution or observation into the alert.
-			out = append(out, alert.Finding{
-				Check:    f.Check,
-				Severity: f.Severity,
-				Domain:   f.Domain,
-				Message:  strings.Replace(f.Message, f.SourceIP, "an unverified client", 1),
-				Details:  f.Details,
-				DedupKey: "unverified:" + hashBytes([]byte(f.SourceIP)),
-			})
+			// The logged value groups repeat alerts only.
+			key := "unverified:" + hashBytes([]byte(f.SourceIP))
+			f = withoutClient(f)
+			f.DedupKey = key
+			out = append(out, f)
 		}
 	}
+	out = append(out, s.emitAccountLogs(cfg)...)
 	return out
 }
 

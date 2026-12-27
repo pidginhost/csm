@@ -27,6 +27,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/daemon"
+	"github.com/pidginhost/csm/internal/eximlog"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/firewall/rollback"
 	"github.com/pidginhost/csm/internal/geoip"
@@ -81,6 +82,8 @@ func main() {
 	ensureHomeEnv()
 	// The firewall checks compare the policy with what haproxy serves and dials.
 	config.SetProxyPortsProbe(checks.HAProxyPorts)
+	// Daemon and one-off checks both read addresses from the Exim log.
+	eximlog.SetJunkHeloProbe(checks.EximAcceptsJunkHelo)
 
 	if len(os.Args) < 2 {
 		printUsage()

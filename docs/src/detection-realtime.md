@@ -583,6 +583,8 @@ The `thresholds.mail_spray_*` keys control the mode, the memory window and both 
 
 Exim spray evidence comes from authentication failure records. Greetings, subjects and SMTP commands cannot supply a failure record or replace its attempted mailbox.
 
+Some Exim configurations (`helo_accept_junk_hosts`) accept a greeting that imitates the client address Exim logs. CSM then takes the address from the connection record Exim wrote before the greeting. It reads the reply and the attempted login after the last copy of that address, so a greeting that repeats it cannot hide which mailbox is under attack. If no single connection matches, it blocks nobody. It raises a High `smtp_bruteforce` without a source address once such failures reach the threshold, and lists the possible addresses in the details.
+
 #### What never counts as spray evidence
 
 - Failures during an authentication backend outage.
@@ -1966,6 +1968,7 @@ cPanel session log readers match fields by position, so login names and address 
 - API-created sessions never count as direct logins for multi-address or hijack correlation.
 - A login that names its method twice counts as a direct login.
 - A password change entry with an unreadable header or timestamp cannot suppress a shadow-file alert.
+- A WHM or session log entry from `infra_ips` suppresses the shadow-file alert only for the account it names, and only for one change. A request that names no account can explain one change, never one of the root password. If the session log names the account of that request, it explains no other account. An entry that was already there minutes before the previous check of the file explains no later change.
 
 ### cPanel API authentication failures
 
