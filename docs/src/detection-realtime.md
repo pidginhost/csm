@@ -76,7 +76,7 @@ The daemon filters delivered file events before it queues them for analysis. It 
 
 Other writes are dropped without analysis. In the shared temporary trees (`/tmp`, `/var/tmp`, `/dev/shm`) the decision uses the event descriptor. A descriptor that cannot be inspected is analyzed, not skipped.
 
-Staging names written by an atomic save are resolved first, so a configuration file saved through one is still analyzed. Files retained for tracking keep their normal analyzer route, including suppression and WordPress checksum checks.
+Staging names written by an atomic save are resolved first, so a configuration file saved through one is still analyzed. A staging name whose final name would have no extension is judged by its own extension. Files retained for tracking keep their normal analyzer route, including suppression and WordPress checksum checks.
 
 Three metrics count these decisions:
 
