@@ -255,7 +255,9 @@ CSM stops before applying the change if it cannot list the tables or save a comp
 
 If the timer runs out, CSM rolls back. CSM restores its own firewall table and saved blocks from the start of the window, then restores the engine configuration. Rollback leaves other tools' rules, including Docker's published ports, untouched.
 
-If the rollback fails, CSM raises a Critical `firewall` finding and retries it, first after seconds and then at most 5 minutes apart, until it succeeds or you run `csm firewall confirm`. `csm status` and `csm doctor` show the error.
+The window also survives a power loss or hard reset: CSM stores the previous rules and the deadline on disk before it applies the change, and settles the window at the next start. If the clock is behind after the restart, the rollback runs at most 60 minutes later. If the copy of the saved blocks is empty, CSM restores the rules, keeps the current saved blocks and allows, and logs a warning.
+
+If the rollback fails, CSM raises a Critical `firewall` finding and retries it, first after seconds and then at most 5 minutes apart, until it succeeds or you run `csm firewall confirm`. `csm status` and `csm doctor` show the error. If it cannot write the saved blocks, for example on a full disk, the current ones stay complete until the retry succeeds.
 
 An older version may have saved every table. If CSM cannot isolate its table after an upgrade, it logs a warning and loads the original snapshot to recover access. This can undo changes to other tables. An empty or incomplete snapshot header leaves the window pending for inspection.
 
@@ -792,6 +794,8 @@ Every 10 minutes, CSM removes expired temporary allows and timed range blocks fr
 While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudflare ranges in place. At startup, CSM accepts the last downloaded ranges until the first refresh completes.
 
 When a hostname in `dyndns_hosts` or `infra_ips` moves to a new address, CSM removes the allow for the old one. An address that another listed hostname still uses stays allowed.
+
+CSM looks hostnames up every 5 minutes, for at most 60 seconds in all. If lookups hang and the time runs out, the next round continues with the hostnames that are left.
 
 After a restart, CSM also removes saved addresses that no listed hostname uses any more, including those of hostnames you took out of the configuration. It waits until every other listed hostname has resolved once, because two hostnames may share an address. A hostname that never resolves therefore keeps old addresses allowed: correct it or remove it from the list. A failed lookup never removes an address.
 

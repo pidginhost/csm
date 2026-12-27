@@ -241,7 +241,10 @@ type Owner struct {
 	// settled is set by the first turn that completes in this process.
 	settled  bool
 	degraded bool
-	lastTick time.Time
+	// degradedSince, on the monotonic clock, is the first of the degraded
+	// readings in a row.
+	degradedSince time.Time
+	lastTick      time.Time
 	// now is the admission time of the last reading.
 	now time.Time
 	// scheduleDue asks the next schedule turn to run; wakeAt, on the
@@ -724,6 +727,11 @@ func (o *Owner) readTick() (admission.ClockReading, error) {
 		return reading, fmt.Errorf("reading the admission clock: %w", err)
 	}
 	o.tickErr, o.degraded, o.lastTick, o.now = nil, t.Degraded, reading.Wall, t.Now
+	if !t.Degraded {
+		o.degradedSince = time.Time{}
+	} else if o.degradedSince.IsZero() {
+		o.degradedSince = monoNow()
+	}
 	o.noteMode()
 	// A forecast meters the committed clock as the ledger's ceiling does.
 	// One that cannot starts over at its next turn.
@@ -1803,6 +1811,9 @@ func (o *Owner) refreshStatus() {
 		ClockDegraded: o.degraded, LastTick: o.lastTick, CeilingSource: o.source,
 		Import: o.imported, InventoryAt: o.inventoryAt,
 	}}
+	if o.degraded && !o.degradedSince.IsZero() {
+		s.Owner.ClockDegradedSeconds = int64(monoNow().Sub(o.degradedSince) / time.Second)
+	}
 	switch {
 	case o.startErr != nil:
 		s.Owner.Error = o.startErr.Error()

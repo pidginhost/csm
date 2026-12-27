@@ -173,7 +173,7 @@ Chat messages have a size limit:
 | `discord` | The message shows the start of the text. The whole text is attached as a file. |
 | `slack` | The message is cut after about 40,000 characters and says so. The Web UI has all findings. |
 
-Text quoted from a finding cannot mention people in either service.
+The daily summary and customer block alerts follow the same limits. Text quoted from a finding cannot mention people in either service.
 
 ## Full Reference
 

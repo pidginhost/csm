@@ -813,6 +813,40 @@ func (s RootSchema) Exec(ctx context.Context, stmt string, args ...any) (int64, 
 	return changed, nil
 }
 
+// ExecSession runs stmts in order as administrator on one connection, so a SET
+// SESSION applies to those after it. It stops at the first error.
+func (s RootSchema) ExecSession(ctx context.Context, stmts ...string) error {
+	if fn := getRootExecMock(); fn != nil {
+		for _, stmt := range stmts {
+			if _, err := fn(ctx, s.Name, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	creds, err := s.credentials()
+	if err != nil {
+		return err
+	}
+	err = withAccount(ctx, creds, maxResultBytes, func(ctx context.Context, db *sql.DB) error {
+		conn, connErr := db.Conn(ctx)
+		if connErr != nil {
+			return connErr
+		}
+		defer func() { _ = conn.Close() }()
+		for _, stmt := range stmts {
+			if _, execErr := conn.ExecContext(ctx, stmt); execErr != nil {
+				return execErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("mysqlclient: exec %s: %w", s.Name, err)
+	}
+	return nil
+}
+
 // RootQueryFunc is the signature SetRootQueryForTest accepts. schema is
 // empty for RootQuery, non-empty for RootQuerySchema.
 type RootQueryFunc func(ctx context.Context, schema, query string, args ...any) ([]string, error)
@@ -836,8 +870,8 @@ func SetRootQueryForTest(fn RootQueryFunc) {
 	rootQueryMock = fn
 }
 
-// SetRootExecForTest installs an interceptor for RootSchema.Exec. Pass nil
-// to clear and restore the real database/sql path. Production code paths
+// SetRootExecForTest installs an interceptor for RootSchema.Exec and
+// ExecSession. Pass nil to clear and restore the real database/sql path. Production code paths
 // must NOT call this.
 func SetRootExecForTest(fn RootExecFunc) {
 	rootExecMockMu.Lock()

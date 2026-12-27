@@ -327,3 +327,44 @@ func TestBackfillStatsDailyEmptyHistoryIsNoOp(t *testing.T) {
 		t.Errorf("expected no daily keys after backfilling empty history, got %d", len(got))
 	}
 }
+
+// Some mail servers stamp their log lines in UTC. The chart and the history
+// page both show the server's days, so a finding counts on that day.
+func TestStatsDailyUsesTheServersDay(t *testing.T) {
+	prev := time.Local
+	time.Local = time.FixedZone("east", 14*3600)
+	t.Cleanup(func() { time.Local = prev })
+	db := openTestDB(t)
+	at := time.Date(2026, 12, 27, 0, 30, 0, 0, time.Local)
+	writeFindings(t, db, []alert.Finding{
+		{Timestamp: at, Severity: alert.High, Check: "a"},
+		{Timestamp: at.UTC(), Severity: alert.High, Check: "b"},
+	})
+	check := func(when string) {
+		t.Helper()
+		if keys := dailyKeys(t, db); len(keys) != 1 || keys[0] != "2026-12-27" {
+			t.Errorf("%s: days %v, want only the server's day", when, keys)
+		}
+		if sb, _ := readDaily(t, db, "2026-12-27"); sb.Total != 2 {
+			t.Errorf("%s: %+v, want both findings", when, sb)
+		}
+	}
+	check("on append")
+
+	// An upgrade builds the counts from history instead.
+	if err := db.bolt.Update(func(tx *bolt.Tx) error {
+		if err := tx.DeleteBucket([]byte(bucketStatsDaily)); err != nil {
+			return err
+		}
+		if _, err := tx.CreateBucket([]byte(bucketStatsDaily)); err != nil {
+			return err
+		}
+		return tx.Bucket([]byte("meta")).Delete([]byte(metaStatsDailyBackfilled))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BackfillStatsDaily(); err != nil {
+		t.Fatal(err)
+	}
+	check("on backfill")
+}

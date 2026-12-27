@@ -858,7 +858,7 @@ func (d *Daemon) Run() error {
 	defer alert.RegisterQueue(d.alertCh, d.alertQueue)()
 	// Config saves go through a helper from here on: the sandbox cannot
 	// write the config's directory.
-	routeConfigWrites()
+	RouteConfigWrites()
 	defer integrity.SetConfigWriter(nil)
 	if err := d.checkObserveStartupRecovery(); err != nil {
 		return err

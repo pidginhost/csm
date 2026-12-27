@@ -785,11 +785,25 @@ func TestModSecPruneDoesNotDeleteConcurrentHit(t *testing.T) {
 	}
 }
 
-// writeModSecHit counts a hit and puts it on disk, where pruning works.
+// writeModSecHit counts a hit on disk, where the reader prunes. It keeps the
+// row's old hours, as they are once a rule stops getting hits.
 func writeModSecHit(t *testing.T, db *DB, ruleID int, at time.Time) {
 	t.Helper()
-	db.IncrModSecRuleHit(ruleID, at)
-	if err := db.FlushModSecRuleHits(); err != nil {
+	if err := db.bolt.Update(func(tx *bolt.Tx) error {
+		b, key := tx.Bucket([]byte("meta")), []byte(modsecHitKey(ruleID))
+		var row ruleHitData
+		if raw := b.Get(key); raw != nil {
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return err
+			}
+		}
+		row.add(ruleHitData{Buckets: map[string]int{hourBucket(at): 1}, LastHit: at})
+		raw, err := json.Marshal(row)
+		if err != nil {
+			return err
+		}
+		return b.Put(key, raw)
+	}); err != nil {
 		t.Fatal(err)
 	}
 }

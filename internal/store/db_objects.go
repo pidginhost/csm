@@ -19,6 +19,8 @@ type DBObjectBackup struct {
 	Kind       string    `json:"kind"` // trigger | event | procedure | function
 	Name       string    `json:"name"`
 	CreateSQL  string    `json:"create_sql"`
+	SQLMode    *string   `json:"sql_mode,omitempty"`  // nil in records that never saved it
+	TimeZone   string    `json:"time_zone,omitempty"` // events only
 	DroppedAt  time.Time `json:"dropped_at"`
 	DroppedBy  string    `json:"dropped_by"` // operator login or "csm" for daemon-driven
 	FindingID  string    `json:"finding_id,omitempty"`

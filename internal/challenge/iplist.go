@@ -88,7 +88,13 @@ type IPList struct {
 	// nginxReloadOwed marks a failed Nginx map write: the file may have
 	// changed anyway, so the retry reloads even when it finds it current.
 	nginxReloadOwed bool
-	ips             map[string]challengeEntry
+	// nginxReloadErr is why the last Nginx reload failed; maintenance retries
+	// until nil.
+	nginxReloadErr error
+	// reloadsStarted numbers the reloads, which can overlap; reloadSettled is
+	// the newest one whose outcome is known.
+	reloadsStarted, reloadSettled uint64
+	ips                           map[string]challengeEntry
 	// passes holds when each address last passed a challenge.
 	passes        map[string]time.Time
 	passStore     PassStore
@@ -359,6 +365,7 @@ func (l *IPList) ExpiredEntries() []ExpiredEntry {
 	if removed || l.mapErr != nil {
 		changed = l.flush()
 	}
+	changed = changed || l.nginxReloadErr != nil
 	reload := l.nginxReload
 	ps := l.passStore
 	prune := ps != nil && now.Sub(l.lastPassPrune) >= time.Hour
@@ -386,12 +393,12 @@ func (l *IPList) CleanExpired() {
 	_ = l.ExpiredEntries()
 }
 
-// MapError reports why the webserver maps are stale, or nil when they are
-// current. While it is set, a listed visitor may never see the challenge.
+// MapError reports why the webserver maps are stale or not loaded, or nil when
+// they are current. While it is set, a listed visitor may never see the challenge.
 func (l *IPList) MapError() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.mapErr
+	return errors.Join(l.mapErr, l.nginxReloadErr)
 }
 
 // flush writes the IP list to disk in each configured webserver format and
@@ -533,7 +540,23 @@ func (l *IPList) reloadNginx(changed bool, reload func() error) {
 	if !changed || reload == nil {
 		return
 	}
-	if err := reload(); err != nil {
-		fmt.Fprintf(os.Stderr, "challenge: nginx reload after map update: %v\n", err)
+	l.mu.Lock()
+	l.reloadsStarted++
+	started := l.reloadsStarted
+	l.mu.Unlock()
+	err := reload()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// A reload that started later read a map at least as new.
+	if started < l.reloadSettled {
+		return
 	}
+	l.reloadSettled = started
+	// Log the change of state only: retries repeat every minute.
+	if err != nil && l.nginxReloadErr == nil {
+		fmt.Fprintf(os.Stderr, "challenge: nginx reload failed, listed visitors may not be challenged: %v\n", err)
+	} else if err == nil && l.nginxReloadErr != nil {
+		fmt.Fprintln(os.Stderr, "challenge: nginx has loaded the current map again")
+	}
+	l.nginxReloadErr = err
 }

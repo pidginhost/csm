@@ -1,10 +1,12 @@
 package challenge
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -496,5 +498,62 @@ func TestIPListReloadsNginxAfterAFailedWriteThatLanded(t *testing.T) {
 	l.ExpiredEntries()
 	if reloads != 1 {
 		t.Fatalf("nginx reloads = %d, want 1", reloads)
+	}
+}
+
+// Nginx keeps the old map after a failed reload, so a listed visitor is not
+// challenged. The failure must be visible, and the next maintenance pass must
+// retry even when no address changed.
+func TestIPListRetriesFailedNginxReload(t *testing.T) {
+	dir := t.TempDir()
+	l := NewIPList(filepath.Join(dir, "ips.txt"))
+	reloads := 0
+	var reloadErr error
+	l.SetNginxMap(filepath.Join(dir, "ips.map"), func() error { reloads++; return reloadErr })
+	reloadErr = errors.New("fixture reload failure")
+	l.Add("203.0.113.5", "test", time.Hour)
+	if err := l.MapError(); !errors.Is(err, reloadErr) {
+		t.Errorf("map error = %v, want the reload failure", err)
+	}
+	l.CleanExpired()
+	if err := l.MapError(); reloads != 3 || err == nil {
+		t.Errorf("after a failed retry: %d reloads, error %v, want 3 and the failure", reloads, err)
+	}
+	reloadErr = nil
+	l.CleanExpired()
+	if err := l.MapError(); reloads != 4 || err != nil {
+		t.Errorf("after a good retry: %d reloads, error %v, want 4 and none", reloads, err)
+	}
+	l.CleanExpired()
+	if reloads != 4 {
+		t.Errorf("reloads = %d, want no more once Nginx has the map", reloads)
+	}
+}
+
+// Reloads can overlap. One that started before a later change may have read
+// the old map, so its late success must not hide that the later one failed.
+func TestIPListKeepsTheLatestReloadOutcome(t *testing.T) {
+	dir := t.TempDir()
+	l := NewIPList(filepath.Join(dir, "ips.txt"))
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	l.SetNginxMap(filepath.Join(dir, "ips.map"), func() error {
+		switch calls.Add(1) {
+		case 2:
+			close(entered)
+			<-release
+		case 3:
+			return errors.New("fixture reload failure")
+		}
+		return nil
+	})
+	done := make(chan struct{})
+	go func() { l.Add("203.0.113.5", "test", time.Hour); close(done) }()
+	<-entered
+	l.Add("203.0.113.6", "test", time.Hour)
+	close(release)
+	<-done
+	if l.MapError() == nil {
+		t.Error("an older reload hid the failure of the latest one")
 	}
 }

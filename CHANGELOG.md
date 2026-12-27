@@ -125,6 +125,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - When a timed firewall settings rollback cannot restore the previous config, CSM now retries until it succeeds instead of leaving the unconfirmed settings live.
 - When the restart after a firewall settings rollback fails, CSM now retries it instead of running with the unconfirmed settings.
 - A failed `csm firewall apply-confirmed` rollback now raises a Critical finding and is retried until it succeeds or you confirm.
+- After a power loss or hard reset during `csm firewall apply-confirmed`, CSM still rolls the change back and keeps the saved blocks and allows.
+- A full disk during a firewall rollback no longer damages the saved blocks and allows.
+- An unconfirmed `csm firewall apply-confirmed` now rolls back even if the server restarts with a wrong system clock.
 - Scan jobs started after a reload now use the new thresholds, ignore paths and retention without a daemon restart.
 - SPF and DMARC rejection findings now name the sender's domain instead of the recipient's or the forwarding mailbox's.
 - A YARA Forge update that does not load now leaves the host with its previous Forge rules instead of none.
@@ -144,11 +147,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The hardening audit now reports a distribution as end of life from the day its vendor's security support ends, including Ubuntu 20.04 and Debian 11.
 - Restarting or reloading the firewall now keeps the Cloudflare allow ranges, so visitors of proxied sites are no longer limited or dropped until the next refresh.
 - When two DynDNS hostnames share an address and one of them moves, the other now keeps its access.
+- DynDNS hostnames whose lookups hang no longer keep other hostnames from being refreshed and allowed.
 - A hanging ModSecurity reload command is now stopped after 30 seconds, so the ModSec Rules page no longer hangs with it.
 - When the mail server refuses one alert recipient, the others still get the alert. CSM reports the refused address.
 - A webhook address that redirects to a login or landing page now counts as a failed delivery, so its alerts are not lost silently.
 - Discord now receives large alerts, with the full text as an attached file, and the daily summary. Finding text can no longer mention people in Discord or Slack.
+- Daily summaries and customer block alerts sent to Slack no longer mention people or fail for being too long.
 - A full disk or a crash during an audit log write no longer makes the next audit record unreadable as well.
+- The firewall, Web UI and mail freeze audit logs also keep the next record readable after a full disk or a crash.
 - Restoring a firewall profile now changes only the firewall settings. Alert recipients, tokens and other settings stay as they are.
 - `csm backup` now includes the state and drop-in directories when they are symlinks. It names any symlink inside them that it leaves out.
 - `csm firewall tempban` and `tempallow` now refuse zero, negative and out-of-range durations. They used to create permanent entries.
@@ -169,6 +175,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident timeline search no longer lists events of other addresses or accounts whose name starts the same way.
 - With verified crawlers enabled, a slow DNS resolver no longer delays or fails requests from visitors who have no challenge pending.
 - CSM now retries and reports when it cannot give the web server its challenge list, so visitors are no longer silently left unchallenged.
+- When Nginx cannot reload the challenge list, CSM now retries until it can, and `csm doctor` reports the failure.
 - Bulk-closing incidents now resets their block history, so a reopened incident starts again with the shortest block.
 - Adding, deleting or importing a suppression rule now fails with an error when the saved rules cannot be read, and leaves them untouched.
 - Restore, compaction and daemon starts that happen at the same moment can no longer change the state database together.
@@ -276,6 +283,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reads downloaded address lists and reputation replies in a locked-down process instead of as root, and keeps the previous data when it cannot.
 - Escaped quotes in a mail filter no longer change which messages CSM thinks the filter matches.
 - A flood of requests that trigger ModSecurity rules no longer makes CSM write to disk for every hit.
+- ModSecurity rule hit counts no longer grow the state database when nobody opens the ModSec Rules page.
+- The 30-day severity chart now counts every finding on the server's own day, as the History page does. Days already counted stay as they are.
 
 ### Fixed
 
@@ -303,6 +312,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Realtime monitoring now follows bind mounts whose names contain nonbreaking spaces.
 - Checks against your own advisory file now handle prereleases and npm aliases, and name the fix for the installed version.
 - `csm db-clean --option` can read and clean site options again.
+- Restoring a dropped database trigger, event or routine now keeps its SQL mode and time zone. Backups from older versions restore as before.
 
 #### Firewall and reputation
 
@@ -391,6 +401,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 #### Firewall
 
+- `csm doctor` now fails when a wrong system clock keeps automatic blocks waiting for long, and says that they wait.
 - With the firewall turned off, `csm firewall status` and `csm doctor` now say when its old rules still enforce and how to remove them.
 
 #### Packages

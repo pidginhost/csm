@@ -378,7 +378,7 @@ This window is separate from the Web UI configuration rollback timer.
 
 ### Challenge map errors
 
-`automation.challenge_map_error` says why CSM could not write the challenge list for the web server. It is absent when the maps are current. See [Map files](challenge.md#map-files).
+`automation.challenge_map_error` says why CSM could not write the challenge list for the web server, or why Nginx could not reload it. It is absent when the maps are current. See [Map files](challenge.md#map-files).
 
 ### Rules left by a disabled firewall
 
@@ -443,6 +443,8 @@ The ledger owner is the daemon component that works through the ledger in turns.
 | `damage_error` | Why responses naming a damaged record were discarded. |
 
 The owner also reports whether the clock is degraded, and the last inventory read.
+
+`clock_degraded` means the system time is behind the ledger's time or disagrees with the time since boot. Automatic blocks that admission runs wait until they agree again. `clock_degraded_seconds` is how long this has lasted since the daemon started, and is omitted while the clock is good. `csm doctor` warns for the first ten minutes and then fails, or keeps warning while admission only previews.
 
 The first completed turn publishes `settled: true` and clears any earlier `turn_error`. Later failed turns and policy reloads do not reset `settled`. A daemon restart does.
 
@@ -1616,7 +1618,7 @@ Disabling delivery preserves the durable backlog and the cumulative loss. Enabli
 
 The generic alert webhook gets two events of CSM's own: the [daily summary](configuration.md#daily-summary) and the [known-customer block alert](auto-response.md#known-customer-block-alert). A phpanel webhook gets neither.
 
-Each event is one JSON object. `text` holds the email body, for chat tools, and `csm` holds the data. With `alerts.webhook.type: discord` CSM sends the text as a Discord message instead, without the data.
+Each event is one JSON object. `text` holds the email body, for chat tools, and `csm` holds the data. With `alerts.webhook.type` set to `discord` or `slack`, CSM sends the text as a chat message instead, without the data.
 
 #### The `daily_summary` event
 

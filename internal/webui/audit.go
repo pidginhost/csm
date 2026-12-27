@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pidginhost/csm/internal/actionlog"
 )
 
 const (
@@ -97,9 +99,13 @@ func appendUIAudit(statePath string, entry UIAuditEntry) error {
 	}
 
 	// #nosec G304 -- filepath.Join under operator-configured StatePath.
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return fmt.Errorf("audit open failed for %s: %w", path, err)
+	}
+	// A failed check must not cost the record.
+	if partial, _ := actionlog.EndsInPartialLine(f); partial {
+		data = append([]byte{'\n'}, data...)
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()

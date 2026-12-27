@@ -24,6 +24,7 @@ type hostHealth struct {
 type DynDNSResolver struct {
 	mu       sync.Mutex
 	hosts    []string
+	next     int                 // host the next cycle starts with; only the cycle uses it
 	resolved map[string][]string // hostname -> all resolved IPs
 	// restored holds the addresses allowed before this start. Each saved
 	// allow names one host, although others may have shared the address.
@@ -222,18 +223,22 @@ const (
 // The periodic Run loop calls this; tests can call it directly. The
 // context bounds the whole cycle so a single stuck DNS server cannot
 // hold the tick for the resolver's implicit timeout (~30s) and pile
-// late ticks on top of the configured 5-minute period.
+// late ticks on top of the configured 5-minute period. A cycle that runs out
+// of time leaves off where the next one starts, so hosts that hang delay the
+// others but never keep them from being looked up.
 func (d *DynDNSResolver) tickOnce(ctx context.Context) {
 	d.mu.Lock()
 	hosts := make([]string, len(d.hosts))
 	copy(hosts, d.hosts)
 	d.mu.Unlock()
 
-	for _, host := range hosts {
-		if ctx.Err() != nil {
-			return
-		}
-		d.resolveHost(ctx, host)
+	for start, i := d.next, 0; i < len(hosts) && ctx.Err() == nil; i++ {
+		at := (start + i) % len(hosts)
+		d.resolveHost(ctx, hosts[at])
+		d.next = (at + 1) % len(hosts)
+	}
+	if ctx.Err() == context.Canceled {
+		return
 	}
 
 	// What remains belongs to hosts that left the configuration.

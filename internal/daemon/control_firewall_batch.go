@@ -25,6 +25,9 @@ import (
 	"github.com/pidginhost/csm/internal/obs"
 )
 
+// maxFirewallConfirmWindow is the longest window an operator can ask for.
+const maxFirewallConfirmWindow = time.Hour
+
 var (
 	firewallDeadmanMu  sync.Mutex
 	firewallDeadmanSeq atomic.Uint64
@@ -228,7 +231,7 @@ func (c *ControlListener) handleFirewallApplyConfirmed(argsRaw json.RawMessage) 
 		}
 	}
 	minutes := args.Minutes
-	if minutes < 0 || minutes > 60 {
+	if minutes < 0 || minutes > int(maxFirewallConfirmWindow/time.Minute) {
 		return nil, fmt.Errorf("invalid minutes %d: use 1 to 60", minutes)
 	}
 	if minutes == 0 {
@@ -290,10 +293,10 @@ func (c *ControlListener) handleFirewallConfirm(_ json.RawMessage) (any, error) 
 
 // applyFirewallDeadman runs the tentative-apply protocol: snapshot the live
 // ruleset, persist the confirm deadline, then apply the candidate. The
-// marker is written BEFORE the kernel apply on purpose: a crash between the
-// two leaves a valid deadline on disk for startup recovery to settle,
-// whereas the reverse order would leave the candidate applied with no
-// record that it was never confirmed (a permanent lockout).
+// marker is synced BEFORE the kernel apply on purpose: a crash or power loss
+// between the two leaves a valid deadline on disk for startup recovery to
+// settle, whereas the reverse order would leave the candidate applied with
+// no record that it was never confirmed (a permanent lockout).
 func applyFirewallDeadman(confirmFile, rollbackFile, legacyRollbackFile string, window time.Duration, apply func() error) error {
 	return applyFirewallDeadmanPrepared(confirmFile, rollbackFile, legacyRollbackFile, window, nil, nil, apply)
 }
@@ -354,7 +357,7 @@ func applyFirewallDeadmanPrepared(confirmFile, rollbackFile, legacyRollbackFile 
 
 	deadline := time.Now().Add(window)
 	marker := newFirewallConfirmMarker(deadline)
-	if err := os.WriteFile(confirmFile, marker, 0600); err != nil {
+	if err := atomicio.AtomicWrite(confirmFile, 0600, marker); err != nil {
 		_ = removeFirewallRollbackFiles(confirmFile, rollbackFile)
 		restorePrepared()
 		return fmt.Errorf("writing confirm marker: %w", err)
@@ -696,8 +699,9 @@ func (d *Daemon) recoverFirewallApplyConfirmed() {
 		// startFirewall already re-applied the candidate, matching the
 		// kernel state from before the restart, so the operator keeps the
 		// verification window they asked for; the re-armed deadman still
-		// bounds it with the original deadline.
-		armFirewallDeadman(confirmFile, rollbackFile, marker, remaining)
+		// bounds it with the original deadline. More time left than any
+		// window has means the boot clock is behind.
+		armFirewallDeadman(confirmFile, rollbackFile, marker, min(remaining, maxFirewallConfirmWindow))
 		csmlog.Info("firewall apply-confirmed window resumed after restart",
 			"deadline", deadline.Format(time.RFC3339))
 		return
@@ -794,8 +798,7 @@ func writeFirewallRollbackFile(rollbackFile string) error {
 		return fmt.Errorf("capturing rollback ruleset: %w", err)
 	}
 
-	// #nosec G306 -- root-only state dir; this is data, not an executable.
-	if err := os.WriteFile(rollbackFile, payload, 0600); err != nil {
+	if err := atomicio.AtomicWrite(rollbackFile, 0600, payload); err != nil {
 		_ = removeFileIfExists(rollbackFile)
 		return fmt.Errorf("writing rollback ruleset: %w", err)
 	}

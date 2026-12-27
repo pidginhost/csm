@@ -23,10 +23,11 @@ var (
 	configWriterRun      systemdrun.InputRunnerFunc = checks.RunWorkerCommand
 )
 
-// routeConfigWrites sends every config save the daemon makes (web UI
+// RouteConfigWrites sends every config save the daemon makes (web UI
 // settings, baseline, the reload re-sign) to csm config-write: the daemon's
-// sandbox cannot write the config's directory.
-func routeConfigWrites() {
+// sandbox cannot write the config's directory. A refused start uses it too,
+// before Run would.
+func RouteConfigWrites() {
 	integrity.SetConfigWriter(func(c integrity.SignedConfig) error {
 		binary, err := os.Executable()
 		if err != nil {
