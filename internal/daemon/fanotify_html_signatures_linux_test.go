@@ -93,3 +93,41 @@ func TestHTMLPagesAgainstShippedRules(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLSignatureInTemporaryDocRoot(t *testing.T) {
+	t.Setenv("TMPDIR", "/tmp")
+	useRealtimeRules(t, strings.ReplaceAll(realtimeHighRule, ".php", ".html"))
+	for _, name := range []string{"page.html", ".temp.42.page.HTM"} {
+		for _, mode := range []os.FileMode{0o644, 0o755} {
+			t.Run(name+"/"+mode.String(), func(t *testing.T) {
+				root := t.TempDir()
+				path := filepath.Join(root, name)
+				if err := os.WriteFile(path, []byte("EVIL_MARKER_A"), mode); err != nil {
+					t.Fatal(err)
+				}
+				ch := make(chan alert.Finding, 8)
+				fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch, docRootPatterns: newWebRootSet([]string{root})}
+				event, admit := fm.classifyEvent(path, openRawFd(t, path))
+				if !admit || event.dropperOnly {
+					t.Fatal("page did not reach content analysis")
+				}
+				fm.analyzeFile(event)
+				got := drainChecks(ch)
+				if got["signature_match_realtime"] != alert.High {
+					t.Errorf("missing page signature in %v", got)
+				}
+				if _, ok := got["executable_in_tmp_realtime"]; ok != (mode&0o111 != 0) {
+					t.Errorf("wrong executable verdict in %v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestTemporaryPublicHTMLNeedsHostedTree(t *testing.T) {
+	fm := tempAdmissionMonitor(t)
+	fd := tempRootFile(t, "public_html/index.html", 0o644)
+	if admitTempEvent(t, fm, fd) {
+		t.Error("a directory name alone made temporary files a site")
+	}
+}

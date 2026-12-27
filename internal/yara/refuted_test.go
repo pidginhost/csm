@@ -53,3 +53,61 @@ func TestVerticalTabHidesNoWorkersLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestUnitCommandScope(t *testing.T) {
+	for name, tc := range map[string]struct {
+		line string
+		want bool
+	}{
+		"unrelated settings":      {"ExecuteCommand=/tmp/cache", false},
+		"desktop launcher":        {"Exec=/tmp/app\nExecArg=quiet", false},
+		"indented creation":       {"ExecStartPre=/bin/mkdir\t-p\t/tmp/app", false},
+		"aligned cleanup":         {"ExecStopPost=/bin/rm\t-f /tmp/app.pid", false},
+		"quoted health check":     {"ExecStartPost=\"/usr/bin/curl\" -s http://localhost/health", false},
+		"invalid loopback":        {"ExecStartPost=curl http://127.0.0.999/", true},
+		"alternate argument zero": {"ExecStartPost=@wget --spider http://localhost/", true},
+		"application named dev":   {"ExecStop=/bin/app /home/dev/tmp/state", false},
+		"normal stop":             {"ExecStopPost=/usr/bin/app /tmp/file", true},
+		"condition":               {"ExecCondition=/tmp/check", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := suspiciousUnit([]byte(tc.line + "\nExecStart=/bin/app\n")); got != tc.want {
+				t.Errorf("suspiciousUnit = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUnitCommandWorkspace(t *testing.T) {
+	command := []byte(strings.Repeat(" /srv/app/tmp/state", 4096))
+	if n := testing.AllocsPerRun(3, func() {
+		if suspiciousWords(command) {
+			t.Fatal("application state reported")
+		}
+	}); n > 100 {
+		t.Errorf("judging one command allocated %.0f objects", n)
+	}
+}
+
+func TestWorkersBrowserSubmission(t *testing.T) {
+	const post = `<script>fetch("https://api.example.workers.dev/cart", {method:"POST",body:cart})</script>`
+	for name, tc := range map[string]struct {
+		page string
+		own  bool
+	}{
+		"ordinary cart":       {`<form action="/login"><input type=password></form>`, true},
+		"other form":          {`<form action="#"><input name="search"></form><form action="/login"><input type=password></form>`, true},
+		"cart variable":       {`<form action="/login"><input type=password></form><script>transaction="https://api.example.workers.dev/order"</script>`, true},
+		"unclosed form":       {`<form action="/login"><input type=password>`, false},
+		"missing destination": {`<form method=post action="#"><input type=password></form>`, false},
+		"explicit owner":      {`<form action="/login"><input type=password form=other></form>`, false},
+		"button override":     {`<form action="/login"><input type=password><button formaction="https://api.example.workers.dev/"></button></form>`, false},
+		"unrelated text":      {`<!-- <form method=post> --><input type=password><!-- </form> -->`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := workersOwnAPI([]byte(tc.page + post)); got != tc.own {
+				t.Errorf("workersOwnAPI = %v, want %v", got, tc.own)
+			}
+		})
+	}
+}

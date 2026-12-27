@@ -15,7 +15,6 @@ import (
 
 	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/corpusgate"
-	"github.com/pidginhost/csm/internal/yara"
 )
 
 // referenceScan is the rule evaluation as it stood before regexes were gated
@@ -88,7 +87,7 @@ func referenceScan(s *Scanner, content []byte, fileExt string, contentSize int64
 				regexMatched = true
 			}
 		}
-		if len(matched) >= rule.MinMatch && (!rule.RequireRegex || regexMatched) && !yara.MatchRefuted(rule.Name, content) {
+		if len(matched) >= rule.MinMatch && (!rule.RequireRegex || regexMatched) && !rule.matchRefuted(content) {
 			matches = append(matches, Match{
 				RuleName:    rule.Name,
 				Description: rule.Description,

@@ -415,7 +415,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - IPv6 visitors can reach the challenge page when `tcp6_in` is set, instead of timing out and being blocked.
 - Block replies and alerts no longer say web traffic is still accepted from Cloudflare addresses after Cloudflare support is turned off.
 - Signature rules with a file size limit now count the whole web page or script, as they already did for PHP files.
-- CSM no longer reports pages about deliveries, bank payments or a site's own Cloudflare Workers API as phishing pages.
+- Delivery instructions, payment help and calls to a site's own API alone no longer trigger phishing alerts.
 - Ordinary Chinese shop, company and news pages are no longer reported as search spam, and neither are Japanese pages with ad slots.
 - `csm doctor` and the status API now name the files, folders and sites that the phishing and exposed-file checks could not finish.
 - The exposed-file check now covers a very large or slow account over several scans.
