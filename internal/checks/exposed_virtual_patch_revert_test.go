@@ -201,7 +201,7 @@ func TestFindExistingPrePatchBackup_RejectsOversizedMetadata(t *testing.T) {
 
 	htaccess := filepath.Join(root, "site", ".htaccess")
 	mustWrite(t, htaccess, "customer rules\n")
-	state, stateErr := readHtaccessState(htaccess, filepath.Dir(htaccess))
+	state, stateErr := readHtaccessState(htaccess, openTestDir(t, filepath.Dir(htaccess)))
 	if stateErr != nil {
 		t.Fatal(stateErr)
 	}
@@ -246,7 +246,7 @@ func TestFindExistingPrePatchBackup_RejectsSymlinkedArchive(t *testing.T) {
 
 	htaccess := filepath.Join(root, "site", ".htaccess")
 	mustWrite(t, htaccess, "customer rules\n")
-	state, stateErr := readHtaccessState(htaccess, filepath.Dir(htaccess))
+	state, stateErr := readHtaccessState(htaccess, openTestDir(t, filepath.Dir(htaccess)))
 	if stateErr != nil {
 		t.Fatal(stateErr)
 	}

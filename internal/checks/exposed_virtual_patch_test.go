@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // vpTestEnv redirects the remediation roots, backup dir, and chown to a
@@ -38,6 +39,16 @@ func vpTestEnv(t *testing.T) string {
 		virtualPatchBeforeCommitForTest = prevBeforeCommit
 	})
 	return root
+}
+
+func openTestDir(t *testing.T, path string) *safepath.Dir {
+	t.Helper()
+	dir, err := safepath.OpenDirNoFollow(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	return dir
 }
 
 func readFile(t *testing.T, p string) string {

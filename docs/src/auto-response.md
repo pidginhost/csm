@@ -776,6 +776,8 @@ A preview comes from `csm virtual-patch` without `--apply`, or from `auto` mode 
 - The local command shows context. Automatic alerts show only the proposed deny rules and mask any existing line that needs a final newline.
 - A file that cannot be shown as text fails the preview.
 
+CSM writes only in the directory that held the exposed file when it was checked. If the account replaces that directory meanwhile, CSM undoes the change and reports the patch as failed. The next scan tries again.
+
 Each applied deny keeps a rollback copy under `/opt/csm/quarantine/pre_clean/`. Applying the same rollback state again reuses that copy. A change in content, ownership, permissions, modification time, or between remove and replace, keeps a separate restore point. A later edit with identical bytes but a new modification time therefore gets its own.
 
 Rollback replaces or removes the access file only when the saved content, owner and permissions still match, so later customer edits are preserved. It uses the same directory confinement as restore.
