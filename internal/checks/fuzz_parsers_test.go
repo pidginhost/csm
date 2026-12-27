@@ -2191,6 +2191,7 @@ func FuzzSurgicalClean(f *testing.F) {
 		injectedSite("<? /* ?>\n<?php include $part; /* */\n"),
 		injectedSite("<?php echo \"{$a['b']('c')}\" . <<<X\n${d}\nX;\n?>\n"),
 		"<?php\necho 'site';\n?>\n<? system('id');\n",
+		"<?php\nfunction a($x = ')') { include $x; }\nenum B: int { case C = 1; }\nnew class { function d() {} };\na();\n",
 		"<?", "<?php ?><?=", "<?php \"{$",
 	} {
 		f.Add(seed)

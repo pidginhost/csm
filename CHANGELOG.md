@@ -24,7 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
 - Demoting a WordPress user now removes the role on every site of a network, and the command fails when it changed no role.
-- PHP cleaning now leaves a file for review, instead of reporting it cleaned, when it cannot tell whether the remaining code is safe.
+- PHP cleaning now leaves a file for review when it cannot tell whether the remaining code is safe. Some plugin and theme main files need this.
 - CSM now finds malicious `.htaccess` redirects, crawler cloaks, headers, access grants and prepend settings however their lines are split.
 - CSM now reports and cleans `.htaccess` prepend settings that load a security plugin's file name from a temporary directory.
 - CSM now reads a `#` inside an `.htaccess` handler list as Apache does, so every file type mapped to PHP or CGI is reported.
