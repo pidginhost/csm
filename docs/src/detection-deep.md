@@ -457,6 +457,7 @@ Panics and timeouts are reported in a separate aggregate, so hard analyzer failu
 A single file can put the underlying PHP parser into a state it never returns from, and no in-process deadline can interrupt that. So analysis happens in a supervised child process. CSM kills the child outright when a file exceeds its deadline, reports that file as reduced coverage, and continues the scan.
 
 - Repeated failures are rate-limited, so no single account can consume the scan budget.
+- Content that fails twice within 24 hours is not sent to the worker again until 24 hours after its last failure. It stays reported as unexamined and does not pause analysis of other files. The record is held in memory, and a daemon restart clears it.
 - The analyzer recovers without operator action.
 - A file that cannot be examined is reported as unexamined, never as clean. That includes the case where no worker is available.
 
