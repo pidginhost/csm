@@ -74,7 +74,7 @@ func (w *LogWatcher) holdModSecTwin(line string, start int64, now time.Time, cfg
 	// Log order and timestamp order can differ between the two writers.
 	// Compare server times, never the time at which a backlog was read.
 	for i, pending := range w.modsecPending {
-		if client == pending.client && rule.ID == pending.rule &&
+		if client == pending.client && rule.ID == pending.rule && obs.Stream == pending.obs.Stream &&
 			obs.ObservedAt.Sub(pending.obs.ObservedAt).Abs() <= modsecTwinWindow {
 			w.modsecPending = slices.Delete(w.modsecPending, i, i+1)
 			break

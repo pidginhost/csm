@@ -313,6 +313,8 @@ Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections a
 
 An SPF or DMARC rejection names the domain in the message's envelope sender. CSM reads it from the failure line, or from the message's arrival line when `log_selector` lacks `sender_on_delivery`. Without either, it raises no finding.
 
+After rotation renames a log, CSM reads the new file and keeps reading the renamed one for a minute. Servers write to the renamed file until they reload. The mail log readers and the web peer log follow their own rules.
+
 ### Lines written while CSM is down
 
 CSM saves how far it read each log and continues there after a restart, before it follows the logs again. A log it has not read before starts at its end.
