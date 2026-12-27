@@ -1,9 +1,11 @@
 package store
 
 import (
+	"errors"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // externalScriptsBucket remembers every external <script src> host seen in
@@ -91,6 +93,34 @@ func (db *DB) MarkExternalScriptSeen(site, option, host string, now time.Time) (
 		return b.Put(key, []byte(now.UTC().Format(time.RFC3339)))
 	})
 	return isNew, err
+}
+
+// ExternalScript is one script host in one option of a site.
+type ExternalScript struct{ Site, Option, Host string }
+
+// MarkExternalScriptsSeen records hosts that were already reported, all in
+// one write. A host too long for a key is left out and counts as new again.
+func (db *DB) MarkExternalScriptsSeen(scripts []ExternalScript, now time.Time) error {
+	if db == nil || db.bolt == nil {
+		return nil
+	}
+	return db.bolt.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists([]byte(externalScriptsBucket))
+		if err != nil {
+			return err
+		}
+		for _, s := range scripts {
+			key := externalScriptKey(s.Site, s.Option, s.Host)
+			if b.Get(key) != nil {
+				continue
+			}
+			err = b.Put(key, []byte(now.UTC().Format(time.RFC3339)))
+			if err != nil && !errors.Is(err, bolterrors.ErrKeyTooLarge) {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // FinishExternalScriptBaseline marks the site's first scan as complete, so

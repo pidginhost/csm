@@ -114,7 +114,7 @@ func keepsScriptInventory(ctx context.Context, db *store.DB, site string) bool {
 // storeFirstSeen adapts the bbolt store to the firstSeen callback; without a
 // store nothing is ever new, so the scan stays silent rather than reporting
 // every host on every cycle. A reported host is recorded only once the scan
-// delivers its finding.
+// delivers its finding, in one write for the whole check.
 func storeFirstSeen(ctx context.Context, site string) func(option, host string, report bool) bool {
 	db := store.Global()
 	if db == nil {
@@ -122,15 +122,27 @@ func storeFirstSeen(ctx context.Context, site string) func(option, host string, 
 	}
 	baselined := db.ExternalScriptsBaselined(site)
 	keep := keepsScriptInventory(ctx, db, site)
+	var claims *checkClaims
+	if ctx != nil {
+		claims, _ = ctx.Value(checkClaimsKey{}).(*checkClaims)
+	}
+	if claims == nil {
+		claims = &checkClaims{}
+	}
 	return func(option, host string, report bool) bool {
 		if db.ExternalScriptSeen(site, option, host) {
 			return false
 		}
-		record := func() { _, _ = db.MarkExternalScriptSeen(site, option, host, time.Now()) }
 		if baselined && report {
-			onScanDelivery(ctx, nil, record)
+			claims.newScripts = append(claims.newScripts, store.ExternalScript{Site: site, Option: option, Host: host})
+			if len(claims.newScripts) == 1 {
+				onScanDelivery(ctx, nil, func() {
+					_ = db.MarkExternalScriptsSeen(claims.newScripts, time.Now())
+					claims.newScripts = nil
+				})
+			}
 		} else if !keep {
-			record()
+			_, _ = db.MarkExternalScriptSeen(site, option, host, time.Now())
 		}
 		return baselined
 	}

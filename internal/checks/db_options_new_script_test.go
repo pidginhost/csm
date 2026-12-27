@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -160,5 +161,49 @@ func TestInterruptedScanKeepsNewExternalScripts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The runner accepts a scan's hosts after every check has returned, where no
+// time limit applies. One synced write per host would let an account hold back
+// the findings of all others.
+func TestDeliveredExternalScriptsShareOneWrite(t *testing.T) {
+	st := newCrontabTestStore(t)
+	withFreshStore(t)
+	const blogs, hosts = 3, 5
+	added := false
+	withCapturedQueries(t, func(q string) []string {
+		if !added || !strings.Contains(q, "option_value LIKE '%<script%src%'") {
+			return nil
+		}
+		// No key can hold this host. It must not cost the others their record.
+		value := `<script src="https://` + strings.Repeat("a", 40000) + `.example.org/a.js"></script>`
+		for i := range hosts {
+			value += fmt.Sprintf(`<script src="https://h%d.example.org/a.js"></script>`, i)
+		}
+		return []string{"widget_text\t" + value}
+	})
+	scan := func() (found, writes int) {
+		returned := 0
+		check := namedCheck{"db_content", func(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
+			var all []alert.Finding
+			for blog := range blogs {
+				all = append(all, checkWPOptions("alice", wpDBCreds{dbName: "alice_wp", queryCtx: ctx}, fmt.Sprintf("wp_%d_", blog+2))...)
+			}
+			returned = store.Global().WriteTxID()
+			return all
+		}}
+		findings, _ := runParallelWithContext(context.Background(), &config.Config{}, st, []namedCheck{check}, "test", false)
+		return len(findings), store.Global().WriteTxID() - returned
+	}
+	if found, _ := scan(); found != 0 {
+		t.Fatalf("first scan: %d findings", found)
+	}
+	added = true
+	if found, writes := scan(); found != blogs*(hosts+1) || writes != 1 {
+		t.Fatalf("%d findings and %d writes after the check, want %d and 1", found, writes, blogs*(hosts+1))
+	}
+	if found, _ := scan(); found != blogs {
+		t.Fatalf("next scan: %d findings, want only the %d unrecordable hosts", found, blogs)
 	}
 }
