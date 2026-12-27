@@ -461,8 +461,9 @@ func scanWPInstall(ctx context.Context, user string, creds wpDBCreds, prefix str
 	// indefinitely.
 	if creds.multisite {
 		installFindings = append(installFindings, checkWPSuperAdmins(user, creds.withQueryStage("super_admins"), prefix, admins...)...)
-		installFindings = append(installFindings, checkWPBlogAdmins(user, creds.withQueryStage("blog_admins"), prefix)...)
 		installFindings = append(installFindings, scanMultisiteSecondaryBlogs(ctx, user, creds, prefix)...)
+		// Last: a timeout of this wide query ends the scan of the install.
+		installFindings = append(installFindings, checkWPBlogAdmins(user, creds.withQueryStage("blog_admins"), prefix)...)
 	}
 	return installFindings
 }

@@ -268,3 +268,29 @@ func TestOnlyANetworkIsAskedForItsBlogAdmins(t *testing.T) {
 		}
 	}
 }
+
+// A timeout ends the scan of an install. The widest query must not cost the
+// secondary blogs their content scan.
+func TestBlogContentIsReadBeforeTheBlogAdmins(t *testing.T) {
+	ctx := context.WithValue(t.Context(), wpAdminStoreKey{}, newCrontabTestStore(t))
+	creds := wpDBCreds{dbName: "n", multisite: true, queryCtx: ctx, queryState: new(dbQueryState)}
+	contents, admins := 0, 0
+	withCapturedQueries(t, func(query string) []string {
+		switch {
+		case strings.Contains(query, "SELECT blog_id FROM"):
+			return []string{"2"}
+		case strings.Contains(query, "'registration'"):
+			return []string{"closed"}
+		case strings.Contains(query, "[0-9]+_capabilities"):
+			admins++
+			creds.queryState.record("blog_admins", context.DeadlineExceeded)
+		case strings.Contains(query, "wp_2_posts") && admins == 0:
+			contents++
+		}
+		return nil
+	})
+	scanWPInstall(ctx, "alice", creds, "wp_")
+	if contents == 0 || admins == 0 {
+		t.Fatalf("content queries before the administrators = %d, administrator queries = %d", contents, admins)
+	}
+}
