@@ -193,6 +193,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The Audit Log export now holds every loaded entry that matches the filters, not only the page you are on.
 - The Audit Log page, search and incident timeline keep showing older actions after the log rotates, and the page reports a log it cannot read.
 - The firewall IP lookup always shows the address you asked for last, so its buttons act on that address.
+- The dashboard trend chart always shows the period you picked last, also when an older request answers later.
 
 ## [4.24.0] - 2026-12-26
 

@@ -801,16 +801,20 @@
         }
     }
 
+    var trendSeq = 0;
+
     function loadTrend() {
         var canvas = document.getElementById('trend-chart');
         if (!canvas) return;
 
+        var seq = ++trendSeq;
         var days = trendDays;
         var title = document.getElementById('trend-title');
         if (title) title.textContent = days + '-Day Trend';
 
         CSM.get('/api/v1/stats/trend?days=' + days)
             .then(function(data) {
+                if (seq !== trendSeq) return;
                 var rows = data.items;
                 CSM.clearLoadError(canvas.parentElement);
                 if (!rows || !rows.length) return;
@@ -926,6 +930,7 @@
                 }
             })
             .catch(function(err) {
+                if (seq !== trendSeq) return;
                 console.error('loadTrend:', err);
                 CSM.loadError(canvas.parentElement, loadTrend, { title: 'Failed to load trend data', error: err });
             });
