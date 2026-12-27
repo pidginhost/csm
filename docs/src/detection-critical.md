@@ -351,7 +351,7 @@ Web access logs can show a loopback address supplied by a proxy or a request hea
 
 The `wp_bruteforce` domlog pass ranks recent logs first and honors `thresholds.domlog_max_files`, `thresholds.domlog_tail_lines`, and `thresholds.domlog_max_age_min`. On cPanel it reads each site's plain-HTTP log as well as its HTTPS log, so an active site can use two of the `domlog_max_files` slots. These come from the server's own `/usr/local/apache/domlogs`, not from the account's home.
 
-A log that a site account can write, by owner, group or world permission, is read after the server's own logs. Attacks in it raise one alert per site and kind, for at most ten sites of one log owner. The alert names the site and the log but no address, and never blocks anyone.
+A log that a site account can write, by owner, group or world permission, is read after the server's own logs. Attacks in it raise one alert per site and kind, for at most ten sites of one log owner. The alert names the site and the log but no address, and never blocks anyone. This includes request floods and clients of a flagged file. A crawl from one network names the network operator but no subnets, and its severity ignores the PHP worker load. Such a log cannot mark a flagged file as public.
 
 The default cPanel scan skips directories, special files, and numbered or compressed rotations. Multiple names for the same file use one slot. An explicitly configured limit still applies after upgrade.
 

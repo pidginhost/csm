@@ -157,3 +157,82 @@ func TestAccountLogAlertsPerOwnerAreBounded(t *testing.T) {
 		t.Errorf("got %d alerts, other account alerted %v; want %d and its alert", len(got), got["z.example.net"].Check != "", accountLogAlertSites+1)
 	}
 }
+
+// A log an account can write still shows floods, spoofed user agents and
+// distributed attacks.
+func TestAccountLogsKeepVolumeAlerts(t *testing.T) {
+	l := newAccountLogs(t)
+	l.cfg.Thresholds.HTTPFloodThreshold = 100
+	l.cfg.Thresholds.HTTPUAScriptingEnabled = true
+	l.cfg.Thresholds.HTTPDistributedMinIPs = 3
+	var lines []string
+	for i := range 3 {
+		lines = append(lines, l.requests(fmt.Sprintf("203.0.113.%d", 10+i), "GET /", 120)...)
+	}
+	for _, line := range l.requests("203.0.113.20", "GET /feed", 40) {
+		lines = append(lines, strings.Replace(line, "Mozilla/5.0", "python-requests/2.31", 1))
+	}
+	l.write("a.example.net_log", 0o666, lines...)
+	findings := CheckWPBruteForce(context.Background(), l.cfg, nil)
+	for _, check := range []string{"http_request_flood", "http_ua_spoof", "http_distributed_flood"} {
+		got := accountAlerts(t, findings, check)
+		if len(got) != 1 || strings.Contains(got["a.example.net"].Message+got["a.example.net"].Details, "203.0.113.") {
+			t.Errorf("%s alerts = %+v, want one for a.example.net without an address", check, got)
+		}
+	}
+}
+
+// The host's own cron and health checks use loopback, in any log.
+func TestAccountLogsIgnoreLoopbackVolume(t *testing.T) {
+	l := newAccountLogs(t)
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive})
+	l.cfg.Thresholds.HTTPFloodThreshold = 100
+	l.cfg.Thresholds.HTTPUAScriptingEnabled = true
+	var lines []string
+	for _, line := range l.requests("127.0.0.1", "GET /wp-cron.php", 200) {
+		lines = append(lines, strings.Replace(line, "Mozilla/5.0", "curl/8.0", 1))
+	}
+	l.write("a.example.net_log", 0o666, lines...)
+	if got := CheckWPBruteForce(context.Background(), l.cfg, nil); len(got) != 0 {
+		t.Errorf("own requests raised %+v", got)
+	}
+}
+
+// Callers of a flagged file still alert, and invented ones cannot pass it off
+// as a public page.
+func TestAccountLogsKeepWebshellCallers(t *testing.T) {
+	for _, clients := range []int{1, 30} {
+		l := newAccountLogs(t)
+		var lines []string
+		for i := range clients {
+			lines = append(lines, l.requests(fmt.Sprintf("203.0.113.%d", 10+i), "POST /x/shell.php", 1)...)
+		}
+		path := l.write("alice.example_log", 0o666, lines...)
+		s := newDomlogStatsAt(l.now)
+		s.callers = &webshellCallers{docroots: map[string]string{"alice.example": callerDocroot}, flagged: map[string]bool{callerShell: false}}
+		tailDomlogsInto(context.Background(), []string{path}, l.cfg, s, nil, 500, nil)
+		findings := s.emit(l.cfg)
+		got := accountAlerts(t, findings, "webshell_caller")
+		if len(findings) != 1 || !strings.Contains(got["alice.example"].Details, callerShell) || strings.Contains(got["alice.example"].Message, "203.0.113.") {
+			t.Errorf("%d clients: findings = %+v, want one webshell_caller alert without an address", clients, findings)
+		}
+	}
+}
+
+func TestAccountLogsKeepASNCrawl(t *testing.T) {
+	l := newAccountLogs(t)
+	prev := CurrentASNLookup()
+	t.Cleanup(func() { SetASNLookup(prev) })
+	SetASNLookup(func(string) (uint, string) { return 64496, "DocNet" })
+	l.cfg.Thresholds.HTTPASNCrawlMinIPs = 5
+	l.cfg.Thresholds.HTTPASNCrawlMinExpensive = 10
+	var lines []string
+	for i := range 20 {
+		lines = append(lines, l.requests(fmt.Sprintf("203.0.113.%d", 10+i), "GET /shop/?filter=x&page="+itoa(i), 1)...)
+	}
+	l.write("a.example.net_log", 0o666, lines...)
+	got := accountAlerts(t, CheckWPBruteForce(context.Background(), l.cfg, nil), "http_asn_crawl")
+	if len(got) != 1 || strings.Contains(got["a.example.net"].Details, "203.0.113.") {
+		t.Errorf("alerts = %+v, want one for a.example.net without a subnet", got)
+	}
+}

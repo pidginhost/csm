@@ -3,6 +3,7 @@ package checks
 import (
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -47,6 +48,10 @@ func (s *domlogStats) accountLogFor(rec accessLogRecord) *accountLog {
 			s.accountLogs = make(map[string]*accountLog)
 			s.accountTotal = s.newUnverified()
 		}
+		l.stats.accountLog = true
+		if s.callers != nil {
+			l.stats.callers = &webshellCallers{docroots: s.callers.docroots, flagged: s.callers.flagged, invented: true}
+		}
 		s.accountLogs[key] = l
 	}
 	return l
@@ -57,7 +62,7 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 	var out []alert.Finding
 	alerted := make(map[string]bool)
 	perWriter := make(map[string]int)
-	add := func(key string, f alert.Finding) {
+	add := func(key string, f alert.Finding, others string) {
 		l := s.accountLogs[key]
 		if alerted[f.Check+":"+key] || perWriter[f.Check+":"+l.writer] >= accountLogAlertSites {
 			return
@@ -66,10 +71,10 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 		perWriter[f.Check+":"+l.writer]++
 		f = withoutClient(f)
 		if l.site == l.path {
-			f.Message += fmt.Sprintf(" (access log %q)", l.path)
+			f.Message += fmt.Sprintf(" (access log %q%s)", l.path, others)
 		} else {
 			f.Domain = l.site
-			f.Message += " (access log of " + l.site + ")"
+			f.Message += " (access log of " + l.site + others + ")"
 		}
 		if f.Details == legacyDomlogDetails {
 			f.Details = ""
@@ -84,7 +89,7 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 	for _, key := range keys {
 		for _, f := range emitUnverified(s.accountLogs[key].stats, cfg) {
 			single[f.Check+":"+f.SourceIP] = true
-			add(key, f)
+			add(key, f, "")
 		}
 	}
 	if s.accountTotal == nil {
@@ -92,12 +97,12 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 	}
 	// A client can also stay below the limits of every single log.
 	for _, f := range emitUnverified(s.accountTotal, cfg) {
-		if single[f.Check+":"+f.SourceIP] {
+		if f.SourceIP == "" || single[f.Check+":"+f.SourceIP] {
 			continue
 		}
 		for _, key := range keys {
 			if s.accountLogs[key].stats.contributed(f.Check, f.SourceIP) {
-				add(key, f)
+				add(key, f, " and others")
 			}
 		}
 	}
@@ -109,11 +114,11 @@ func (s *domlogStats) contributed(check, ip string) bool {
 	if _, ok := s.newest[check][ip]; ok {
 		return true
 	}
-	if check == "http_ua_spoof" {
-		for kind := range s.uaCat[ip] {
-			if kind != uaKindBrowser && kind != uaKindClaimedBotPending {
-				return true
-			}
+	// These two are recorded by kind of user agent.
+	for kind := range s.uaCat[ip] {
+		if check == "http_claimed_bot_unverified" && kind == uaKindClaimedBotPending ||
+			check == "http_ua_spoof" && kind != uaKindBrowser && kind != uaKindClaimedBotPending {
+			return true
 		}
 	}
 	for _, w := range s.scannerWindows {
@@ -127,15 +132,16 @@ func (s *domlogStats) contributed(check, ip string) bool {
 // emitUnverified returns, by address, the findings of counters whose
 // addresses may be anyone's.
 func emitUnverified(u *domlogStats, cfg *config.Config) []alert.Finding {
-	// The server's own crawlers and cron jobs also look like this, so
-	// request volume and unusual user agents say nothing here. An attack
-	// tool names itself.
-	for _, byKind := range u.uaCat {
-		maps.DeleteFunc(byKind, func(kind uaKind, _ int) bool { return kind != uaKindKnownScanner })
+	loopback := func(ip string) bool { return net.ParseIP(ip).IsLoopback() }
+	// The server's own crawlers and cron jobs use loopback, so request volume
+	// and unusual user agents say nothing there. An attack tool names itself.
+	for ip, byKind := range u.uaCat {
+		if loopback(ip) {
+			maps.DeleteFunc(byKind, func(kind uaKind, _ int) bool { return kind != uaKindKnownScanner })
+		}
 	}
 	out := slices.DeleteFunc(u.emit(cfg), func(f alert.Finding) bool {
-		// Distinct claims do not establish distinct visitors.
-		return f.SourceIP == "" || f.Check == "http_request_flood" || f.Check == "http_claimed_bot_unverified"
+		return loopback(f.SourceIP) && (f.Check == "http_request_flood" || f.Check == "http_claimed_bot_unverified")
 	})
 	slices.SortFunc(out, func(a, b alert.Finding) int { return strings.Compare(a.Check+a.SourceIP, b.Check+b.SourceIP) })
 	return out
@@ -144,11 +150,14 @@ func emitUnverified(u *domlogStats, cfg *config.Config) []alert.Finding {
 // withoutClient keeps what f says happened. The alert carries no address,
 // attribution or observation.
 func withoutClient(f alert.Finding) alert.Finding {
+	if f.SourceIP != "" {
+		f.Message = strings.Replace(f.Message, f.SourceIP, "an unverified client", 1)
+	}
 	return alert.Finding{
 		Check:    f.Check,
 		Severity: f.Severity,
 		Domain:   f.Domain,
-		Message:  strings.Replace(f.Message, f.SourceIP, "an unverified client", 1),
+		Message:  f.Message,
 		Details:  f.Details,
 	}
 }

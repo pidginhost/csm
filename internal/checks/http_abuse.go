@@ -121,9 +121,12 @@ type domlogStats struct {
 	// accountTotal those of all of them together.
 	accountLogs  map[string]*accountLog
 	accountTotal *domlogStats
-	wpLogin      map[string]int
-	xmlrpc       map[string]int
-	userEnum     map[string]int
+	// accountLog marks the counters of one such log. A crawl it shows names
+	// no subnet and is not held responsible for the load of an account.
+	accountLog bool
+	wpLogin    map[string]int
+	xmlrpc     map[string]int
+	userEnum   map[string]int
 	// userEnumIDs holds, per address, the users it looked up by site and id.
 	userEnumIDs map[string]map[string]struct{}
 	httpReqs    map[string]int
@@ -342,17 +345,18 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	ip := client.Client.String()
 	if client.Client.IsLoopback() {
 		if client.Chained || CurrentHTTPRewrite().State != RewriteNone {
-			s.countUnverified(rec, cfg, ip)
+			s.countUnverified(rec, cfg, nil, ip)
 		}
 		return
 	}
 	infra := cfg != nil && isInfraIP(ip, cfg.InfraIPs)
 	verifiedBot := !infra && bot != nil && bot.IsVerifiedBot(ip, rec.UserAgent)
-	// Exempt clients still show that a URL is public, but never get caller
-	// findings. Invented clients must not make a webshell look public.
-	if rec.writer == "" {
-		s.callers.record(rec, ip, s.scanTime, !infra && !verifiedBot)
+	callers := s.callers
+	if rec.writer != "" {
+		callers = s.accountLogFor(rec).stats.callers
 	}
+	// Exempt clients still show that a URL is public, but never get caller findings.
+	callers.record(rec, ip, s.scanTime, !infra && !verifiedBot)
 	if infra {
 		return
 	}
@@ -363,7 +367,7 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 		return
 	}
 	if rec.writer != "" {
-		s.countUnverified(rec, cfg, ip)
+		s.countUnverified(rec, cfg, bot, ip)
 		return
 	}
 	direct := !client.Chained
@@ -376,16 +380,20 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 
 // countUnverified counts a record whose address may be anyone's apart from
 // the records that identify a client.
-func (s *domlogStats) countUnverified(rec accessLogRecord, cfg *config.Config, ip string) {
+func (s *domlogStats) countUnverified(rec accessLogRecord, cfg *config.Config, bot botClassifier, ip string) {
 	if rec.writer != "" {
-		s.accountLogFor(rec).stats.countRequest(rec, cfg, nil, ip, false)
-		s.accountTotal.countRequest(rec, cfg, nil, ip, false)
+		u := s.accountLogFor(rec).stats
+		r := u.countRequest(rec, cfg, bot, ip, false)
+		if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
+			u.observeASNCrawl(ip, rec, cfg, r, false)
+		}
+		s.accountTotal.countRequest(rec, cfg, bot, ip, false)
 		return
 	}
 	if s.unverified == nil {
 		s.unverified = s.newUnverified()
 	}
-	s.unverified.countRequest(rec, cfg, nil, ip, false)
+	s.unverified.countRequest(rec, cfg, bot, ip, false)
 }
 
 func (s *domlogStats) newUnverified() *domlogStats {
@@ -812,6 +820,10 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 	out = append(out, s.emitASNCrawl(cfg)...)
 	if s.unverified != nil {
 		for _, f := range emitUnverified(s.unverified, cfg) {
+			// Distinct claims do not establish distinct visitors.
+			if f.SourceIP == "" {
+				continue
+			}
 			// The logged value groups repeat alerts only.
 			key := "unverified:" + hashBytes([]byte(f.SourceIP))
 			f = withoutClient(f)
