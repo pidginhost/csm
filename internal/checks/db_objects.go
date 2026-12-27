@@ -335,8 +335,11 @@ func dbObjectSource(ctx context.Context, admin mysqlclient.RootSchema, schema st
 	}
 	quote := func(name string) string { return "`" + strings.ReplaceAll(name, "`", "``") + "`" }
 	rows, err := admin.Query(ctx, fmt.Sprintf("SHOW CREATE %s %s.%s", strings.ToUpper(string(kind)), quote(schema), quote(name)))
-	if err != nil || len(rows) == 0 {
+	if err != nil {
 		return sql, err
+	}
+	if len(rows) != 1 {
+		return sql, errors.New("SHOW CREATE did not return one row")
 	}
 	cols := strings.Split(rows[0], "\t")
 	column := showCreateColumn(string(kind))

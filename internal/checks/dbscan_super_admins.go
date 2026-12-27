@@ -2,10 +2,12 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/mysqlclient"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 // maxWPSuperAdmins bounds the super admins one scan reads. Real networks have
@@ -25,26 +27,31 @@ func wpSuperAdminCondition(prefix string) string {
 		prefix)
 }
 
-// wpOnlySuperAdminCondition leaves out administrators of the main site, which
-// the queries on the capabilities key already return.
-func wpOnlySuperAdminCondition(prefix string) string {
-	return wpSuperAdminCondition(prefix) + fmt.Sprintf(
-		" AND NOT EXISTS (SELECT 1 FROM `%susermeta` m WHERE m.user_id = u.ID "+
+func wpMainAdminCondition(prefix string) string {
+	return fmt.Sprintf(
+		"EXISTS (SELECT 1 FROM `%susermeta` m WHERE m.user_id = u.ID "+
 			"AND m.meta_key = '%scapabilities' AND m.meta_value LIKE '%%administrator%%')",
 		prefix, prefix)
 }
 
 // checkWPSuperAdmins applies the rules of checkWPUsers to the super admins of
 // a network. Call it only for multisite: a single site has no sitemeta table.
-func checkWPSuperAdmins(user string, creds wpDBCreds, prefix string) []alert.Finding {
+func checkWPSuperAdmins(user string, creds wpDBCreds, prefix string, main ...alert.Finding) []alert.Finding {
+	// Keep both roles in the baseline. Losing the main site's role does not
+	// make an existing super admin new. Give network-only users the first
+	// slots so the row limit cannot displace them with main site admins.
+	if creds.queryState == nil {
+		creds.queryState = new(dbQueryState)
+	}
+	before := creds.queryState.failureCount()
 	rows := runMySQLQuery(creds, fmt.Sprintf(
 		"SELECT u.ID, u.user_login, u.user_email, u.user_registered, "+
 			"(SELECT CASE WHEN COUNT(*) <> COUNT(user_registered) "+
 			"THEN NULL ELSE MIN(user_registered) END FROM `%susers`), "+
 			"(u.user_registered IS NULL OR CAST(u.user_registered AS CHAR) = '0000-00-00 00:00:00' "+
-			"OR u.user_registered >= DATE_SUB(NOW(), INTERVAL 7 DAY)) AS is_recent "+
-			"FROM `%susers` u WHERE %s ORDER BY is_recent DESC, u.ID DESC LIMIT %d",
-		prefix, prefix, wpOnlySuperAdminCondition(prefix), maxWPSuperAdmins+1))
+			"OR u.user_registered >= DATE_SUB(NOW(), INTERVAL 7 DAY)) AS is_recent, %s AS is_main "+
+			"FROM `%susers` u WHERE %s ORDER BY is_main, is_recent DESC, u.ID DESC LIMIT %d",
+		prefix, wpMainAdminCondition(prefix), prefix, wpSuperAdminCondition(prefix), maxWPSuperAdmins+1))
 	if len(rows) > maxWPSuperAdmins {
 		rows = rows[:maxWPSuperAdmins]
 		creds.queryState.record(creds.queryStage, mysqlclient.ErrResultTooLarge)
@@ -52,9 +59,18 @@ func checkWPSuperAdmins(user string, creds wpDBCreds, prefix string) []alert.Fin
 	}
 
 	var findings []alert.Finding
+	complete := !creds.queryState.halted && creds.queryState.failureCount() == before
+	var valid []string
 	for _, row := range rows {
 		parts := strings.Split(row, "\t")
-		if len(parts) != 6 {
+		if len(parts) != 7 || !isAllDigits(parts[0]) || (parts[5] != "0" && parts[5] != "1") || (parts[6] != "0" && parts[6] != "1") {
+			creds.queryState.failed = true
+			complete = false
+			markCheckIncomplete(creds.queryCtx, creds.queryCheck())
+			continue
+		}
+		valid = append(valid, row)
+		if parts[6] == "1" {
 			continue
 		}
 		login, email, registered := parts[1], parts[2], parts[3]
@@ -81,24 +97,53 @@ func checkWPSuperAdmins(user string, creds wpDBCreds, prefix string) []alert.Fin
 			})
 		}
 	}
-	return findings
+	if creds.queryCtx == nil || creds.queryCtx.Err() != nil {
+		return findings
+	}
+	known, _ := creds.queryCtx.Value(wpAdminStoreKey{}).(*state.Store)
+	if known == nil {
+		return findings
+	}
+	creds.tablePrefix = prefix
+	added := cmsAdminFindings(known, "wordpress-network", "db_rogue_admin", user, creds, valid, complete, func(fields []string) (string, string) {
+		return fmt.Sprintf("WordPress network super admin on %s: %s", user, fields[0]),
+			fmt.Sprintf("Account: %s\nUser ID: %s\nLogin: %s\nEmail: %s\nRegistered: %s\nRole: network super admin",
+				user, fields[0], fields[1], fields[2], fields[3])
+	})
+	// Record every ID, including those already reported this scan.
+	reported := make(map[string]bool)
+	for _, group := range [][]alert.Finding{main, findings} {
+		for _, f := range group {
+			if f.Check == "db_rogue_admin" && f.Severity >= alert.High {
+				reported[detailField(f.Details, "User ID")] = true
+			}
+		}
+	}
+	added = slices.DeleteFunc(added, func(f alert.Finding) bool {
+		return reported[detailField(f.Details, "User ID")]
+	})
+	return append(findings, added...)
 }
 
 // wpSuperAdminQuery selects one users column for the super admins that have no
 // administrator role on the main site.
 func wpSuperAdminQuery(prefix, column string) string {
 	return fmt.Sprintf("SELECT DISTINCT %s FROM `%susers` u WHERE %s",
-		column, prefix, wpOnlySuperAdminCondition(prefix))
+		column, prefix, wpSuperAdminCondition(prefix)+" AND NOT "+wpMainAdminCondition(prefix))
 }
 
 // verifyWPSuperAdmin reports whether a super admin of the network still has
 // the value in the given users column.
 func verifyWPSuperAdmin(site wpDBCreds, column, value string) (bool, error) {
+	return verifyWPSuperAdminMatch(site, column+" = ?", value)
+}
+
+func verifyWPSuperAdminMatch(site wpDBCreds, match string, args ...any) (bool, error) {
 	if !site.multisite {
 		return false, nil
 	}
 	rows, err := runDBVerifyQueryAs(site, fmt.Sprintf(
-		"SELECT u.ID FROM `%susers` u WHERE %s = ? AND %s",
-		site.tablePrefix, column, wpSuperAdminCondition(site.tablePrefix)), value)
+		"SELECT u.ID FROM `%susers` u WHERE %s AND %s",
+		site.tablePrefix, match, wpSuperAdminCondition(site.tablePrefix)), args...)
 	return len(rows) > 0, err
 }

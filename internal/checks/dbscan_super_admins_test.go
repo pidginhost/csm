@@ -3,9 +3,11 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
@@ -25,7 +27,11 @@ func TestMultisiteSuperAdminFindings(t *testing.T) {
 		t.Helper()
 		withCapturedQueries(t, func(query string) []string {
 			if strings.Contains(query, "site_admins") {
-				return rows
+				network := make([]string, len(rows))
+				for i, row := range rows {
+					network[i] = row + "\t0" // no main site role
+				}
+				return network
 			}
 			return nil
 		})
@@ -176,4 +182,146 @@ func TestDBRevokeUserReportsSuperAdmin(t *testing.T) {
 		}
 	}
 	mysqlclient.SetPerAccountQueryForTest(nil)
+}
+
+func TestNetworkAdminBaseline(t *testing.T) {
+	const old = wpBackdated + wpFirstUser + "\t0"
+	const recent = wpFreshAdmin + wpFirstUser + "\t1"
+	var rows []string
+	withCapturedQueries(t, func(query string) []string {
+		if strings.Contains(query, "site_admins") {
+			return rows
+		}
+		return nil
+	})
+	ctx := context.WithValue(t.Context(), wpAdminStoreKey{}, newCrontabTestStore(t))
+	scan := func(state *dbQueryState, preview bool) []alert.Finding {
+		creds := wpDBCreds{dbName: "network", multisite: true, queryCtx: ctx, queryState: state}
+		if preview {
+			creds.queryCtx = context.WithValue(ctx, scanDryRunKey{}, true)
+		}
+		return checkWPSuperAdmins("alice", creds, "wp_")
+	}
+	scan(&dbQueryState{halted: true, failed: true}, false)
+	rows = []string{wpOldAdmin + wpFirstUser + "\t0\t1"}
+	if got := scan(&dbQueryState{failed: true}, false); len(got) != 0 {
+		t.Fatalf("first readable list reported %+v", got)
+	}
+	// The owner has lost the main site's role but is still a super admin.
+	rows = []string{wpOldAdmin + wpFirstUser + "\t0\t0", old + "\t0", recent + "\t0"}
+	for _, preview := range []bool{true, false} {
+		got := scan(&dbQueryState{}, preview)
+		if len(got) != 2 || got[0].Severity != alert.Critical || detailField(got[0].Details, "User ID") != "58" ||
+			got[1].Check != "db_rogue_admin" || got[1].Severity != alert.High || got[1].DedupKey == "" ||
+			detailField(got[1].Details, "User ID") != "57" || detailField(got[1].Details, "Table prefix") != "wp_" ||
+			dbFindingAccount(got[1].Message, got[1].Details) != "alice" {
+			t.Fatalf("preview %t: want one recent and one newly observed network administrator, got %+v", preview, got)
+		}
+	}
+	rows[2] = wpFreshAdmin + wpFirstUser + "\t0\t0"
+	if got := scan(&dbQueryState{}, false); len(got) != 0 {
+		t.Fatalf("reported known network admins again: %+v", got)
+	}
+}
+
+func TestNetworkAdminBaselineRejectsPartialLists(t *testing.T) {
+	var rows []string
+	withCapturedQueries(t, func(string) []string { return rows })
+	ctx := context.WithValue(t.Context(), wpAdminStoreKey{}, newCrontabTestStore(t))
+	scan := func(wantFailed bool) []alert.Finding {
+		state := new(dbQueryState)
+		got := checkWPSuperAdmins("alice", wpDBCreds{queryCtx: ctx, queryState: state}, "wp_")
+		if state.failed != wantFailed {
+			t.Errorf("query failed = %t, want %t", state.failed, wantFailed)
+		}
+		return got
+	}
+	rows = []string{"1\tincomplete"}
+	scan(true)
+	rows = []string{wpOldAdmin + wpFirstUser + "\t0\t0"}
+	if got := scan(false); len(got) != 0 {
+		t.Fatalf("partial result became a baseline: %+v", got)
+	}
+	rows = append(rows, wpBackdated+wpFirstUser+"\t0\t0")
+	for len(rows) <= maxWPSuperAdmins {
+		rows = append(rows, rows[0])
+	}
+	for _, partial := range []bool{true, false} {
+		if got := scan(partial); len(got) != 1 || detailField(got[0].Details, "User ID") != "57" {
+			t.Fatalf("partial %t: expected the new network administrator, got %+v", partial, got)
+		}
+		rows = rows[:2]
+	}
+}
+
+func TestNetworkAdminPromotionAndDuplicateReports(t *testing.T) {
+	ctx := context.WithValue(t.Context(), wpAdminStoreKey{}, newCrontabTestStore(t))
+	var network []string
+	main := []string{wpOldAdmin}
+	withCapturedQueries(t, func(query string) []string {
+		switch {
+		case strings.Contains(query, "site_admins"):
+			return network
+		case wpAdminListQuery(query):
+			return main
+		}
+		return nil
+	})
+	scan := func() []alert.Finding {
+		creds := wpDBCreds{dbName: "network", multisite: true, queryCtx: ctx, queryState: new(dbQueryState)}
+		var admins []alert.Finding
+		for _, f := range scanWPInstall(ctx, "alice", creds, "wp_") {
+			if f.Check == "db_rogue_admin" {
+				admins = append(admins, f)
+			}
+		}
+		return admins
+	}
+	if got := scan(); len(got) != 0 {
+		t.Fatalf("first scan: %+v", got)
+	}
+	network = []string{wpOldAdmin + wpFirstUser + "\t0\t1", wpBackdated + wpFirstUser + "\t0\t1"}
+	main = append(main, wpBackdated)
+	got := scan()
+	if len(got) != 2 || detailField(got[0].Details, "User ID") != "57" || detailField(got[1].Details, "User ID") != "1" || detailField(got[1].Details, "Role") != "network super admin" {
+		t.Fatalf("want one new administrator and one promotion, got %+v", got)
+	}
+}
+
+func TestNetworkAdminOverlapCountsEachAddressOnce(t *testing.T) {
+	main := make([]string, maxAdminEmailsPerSite)
+	for i := range main {
+		main[i] = fmt.Sprintf("admin%d@example.com", i)
+	}
+	withSiteQuery(t, func(_, query string, _ ...any) ([]string, error) {
+		if strings.Contains(query, "site_admins") {
+			return []string{main[0]}, nil
+		}
+		return main, nil
+	})
+	got, err := adminEmailsForSite(t.Context(), wpDBCreds{multisite: true, dbUser: "site"}, "wp_")
+	if err != nil || len(got) != len(main) || got[len(main)-1] != main[len(main)-1] {
+		t.Fatalf("shared address displaced a main site administrator: %d addresses, %v", len(got), err)
+	}
+}
+
+func TestNetworkAdminRecheckUsesStoredEmail(t *testing.T) {
+	withWPVerifyMultisiteDiscovery(t, "alice", "alice_wp", "wp_")
+	const email = `site\name@mailinator.example`
+	for _, network := range []bool{false, true} {
+		withSiteQuery(t, func(_, query string, args ...any) ([]string, error) {
+			if strings.Contains(query, "site_admins") == network {
+				for _, arg := range args {
+					if arg == email {
+						return []string{"9"}, nil
+					}
+				}
+			}
+			return nil, nil
+		})
+		res := verifyDBSuspiciousAdminEmail("(account: alice)", "Database: alice_wp\nTable prefix: wp_\nEmail: "+`site\\name@mailinator.example`)
+		if !res.Checked || res.Resolved {
+			t.Errorf("network %t: re-check cleared the live address: %+v", network, res)
+		}
+	}
 }

@@ -27,14 +27,15 @@ var (
 
 // dbObjectCode is a stored object in tokens.
 type dbObjectCode struct {
-	tokens    []dbObjectToken
-	functions []string // of the account
-	role      bool     // names the administrator role
-	row       bool     // names the columns of a usermeta row of its own
-	ansi      bool     // double quotes can hold a name
-	declares  bool     // a column name can be a variable
-	rowAlias  bool     // new or old can be a table
-	unclear   bool     // a number runs into a word, which the servers split in their own ways
+	tokens     []dbObjectToken
+	functions  []string // of the account
+	role       bool     // names the administrator role
+	row        bool     // names the columns of a usermeta row of its own
+	ansi       bool     // double quotes can hold a name
+	declares   bool     // a column name can be a variable
+	rowAlias   bool     // new or old can be a table
+	foreignRow bool     // the trigger belongs to a table other than usermeta
+	unclear    bool     // a number runs into a word, which the servers split in their own ways
 }
 
 // lexDBObject reads the statement that creates an object, or only its body, in
@@ -86,6 +87,11 @@ func lexDBObject(sql, mode string) dbObjectCode {
 	// The event and the table of a trigger are no code.
 	for i := range c.tokens {
 		if c.keyword(i, "each") && c.keyword(i+1, "row") {
+			// A user_id column alone does not establish that the text
+			// being copied comes from another site's user metadata.
+			if i >= 2 && c.keyword(i-1, "for") {
+				c.foreignRow = !c.usermetaTable(i-2, i-1)
+			}
 			c.tokens = c.tokens[i+2:]
 			break
 		}
@@ -300,8 +306,8 @@ func (c dbObjectCode) writtenValues(i int) (start, end int) {
 func (c dbObjectCode) plainValues(statement, i, end int) bool {
 	moves := !c.keyword(statement, "insert", "replace")
 	columns := []string{"id", "user_id", "umeta_id"}
-	// Only a row with a user is one of a usermeta table, and can be copied there.
-	if c.find(statement, end, func(i int) bool { return c.named(i, "new", "old") && c.is(i+1, ".") && c.named(i+2, "user_id") }) < end {
+	// A metadata mirror also copies the user ID.
+	if !c.foreignRow && c.find(statement, end, func(i int) bool { return c.named(i, "new", "old") && c.is(i+1, ".") && c.named(i+2, "user_id") }) < end {
 		columns = append(columns, "meta_key", "meta_value")
 	}
 	table := c.keyword(statement, "insert", "replace", "update")

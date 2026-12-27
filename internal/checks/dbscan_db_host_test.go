@@ -118,3 +118,37 @@ func TestPrestaShopSocketIgnoresItsHost(t *testing.T) {
 		t.Errorf("settings.inc.php host = %q, %v; want %q", creds.dbHost, err, want)
 	}
 }
+
+func TestDrupalSocketIgnoresUnusedConnectionFields(t *testing.T) {
+	for _, fields := range []string{
+		"'host' => getenv('DB_HOST')",
+		"'host' => 'localhost:/ignored.sock'",
+		"'host' => 'db.example.com', 'port' => getenv('DB_PORT')",
+	} {
+		path := writeDBHostConfig(t, "<?php $databases['default']['default'] = ['database'=>'d', 'username'=>'u', 'unix_socket'=>'/run/mysql/site.sock', "+fields+"];")
+		creds, err := parseDrupalSettings(t.Context(), path)
+		if err != nil || creds.dbHost != "localhost:/run/mysql/site.sock" {
+			t.Errorf("%s: host %q, err %v", fields, creds.dbHost, err)
+		}
+	}
+}
+
+func TestOpenCartLegacyHostWithSeparatePort(t *testing.T) {
+	for _, host := range []string{"localhost:3307", "localhost:/run/mysql/site.sock", "db.example.com:3307"} {
+		path := writeDBHostConfig(t, "<?php define('DB_DRIVER','mysql'); define('DB_HOSTNAME','"+host+"'); define('DB_PORT','3306');")
+		creds, err := parseOpenCartConfig(t.Context(), path)
+		if err != nil || creds.dbHost != host {
+			t.Errorf("host %q, err %v, want %q", creds.dbHost, err, host)
+		}
+	}
+}
+
+func TestOpenCartLegacyIPv6KeepsSeparatePort(t *testing.T) {
+	for _, host := range []string{"2001:db8::1", "[2001:db8::1]"} {
+		path := writeDBHostConfig(t, "<?php define('DB_DRIVER','mysql'); define('DB_HOSTNAME','"+host+"'); define('DB_PORT','3307');")
+		creds, err := parseOpenCartConfig(t.Context(), path)
+		if err != nil || creds.dbHost != "[2001:db8::1]:3307" {
+			t.Errorf("IPv6 host %q, err %v", creds.dbHost, err)
+		}
+	}
+}
