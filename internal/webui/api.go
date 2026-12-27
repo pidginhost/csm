@@ -2103,7 +2103,7 @@ func (s *Server) apiFindingDetail(w http.ResponseWriter, r *http.Request) {
 	actions := s.searchAuditEntries(check, 20)
 
 	// Search history for related findings (same check type, last 50)
-	allHistory, _ := s.store.ReadHistory(2000, 0)
+	matching, relatedTruncated := s.newestHistory(50, func(f alert.Finding) bool { return f.Check == check })
 	type histEntry struct {
 		Severity  string    `json:"severity"`
 		Check     string    `json:"check"`
@@ -2111,25 +2111,21 @@ func (s *Server) apiFindingDetail(w http.ResponseWriter, r *http.Request) {
 		Timestamp time.Time `json:"timestamp"`
 	}
 	var related []histEntry
-	for _, f := range allHistory {
-		if len(related) >= 50 {
-			break
-		}
-		if f.Check == check {
-			related = append(related, histEntry{
-				Severity:  f.Severity.String(),
-				Check:     f.Check,
-				Message:   f.Message,
-				Timestamp: f.Timestamp.UTC(),
-			})
-		}
+	for _, f := range matching {
+		related = append(related, histEntry{
+			Severity:  f.Severity.String(),
+			Check:     f.Check,
+			Message:   f.Message,
+			Timestamp: f.Timestamp.UTC(),
+		})
 	}
 
 	detail := map[string]interface{}{
-		"check":   check,
-		"message": message,
-		"actions": actions,
-		"related": related,
+		"check":             check,
+		"message":           message,
+		"actions":           actions,
+		"related":           related,
+		"related_truncated": relatedTruncated,
 	}
 	if !firstSeen.IsZero() {
 		detail["first_seen"] = firstSeen

@@ -276,7 +276,8 @@ GET  /api/v1/findings/enriched   Enriched findings with GeoIP, accounts, fix inf
                                  ?fields=version returns only {version, total}, for change polling.
                                  block_ip is set only for checks that report an attacker address,
                                  the same evidence auto-block acts on
-GET  /api/v1/finding-detail      Finding detail with action history (?check=&message=)
+GET  /api/v1/finding-detail      Finding detail with action history (?check=&message=). related holds the
+                                 newest 50 history entries of the check; related_truncated marks older ones
 GET  /api/v1/history             Paginated history (?limit=&offset=&from=&to=&severity=&search=&checks=&scope=).
                                  checks is a comma-separated list of check names to include.
                                  scope=email limits results to the /api/v1/email/checks list when checks is absent.
@@ -291,7 +292,8 @@ GET  /api/v1/db-object-backups   db_object_backups bucket (MySQL trigger/event/p
 GET  /api/v1/db-object-backup-preview Preview captured CREATE SQL (?key=)
 GET  /api/v1/blocked-ips         Blocked IPs with reason and expiry
 GET  /api/v1/accounts            Accounts a server-wide scan covers
-GET  /api/v1/account             Per-account findings, quarantine, history (?name=)
+GET  /api/v1/account             Per-account findings, quarantine, history (?name=). history holds the
+                                 account's newest 100 entries; history_truncated marks older ones
 GET  /api/v1/audit               Newest 200 UI audit log entries, also across a log rotation; truncated marks older ones. Each entry names the credential that acted (actor) and whether it came as an API token or a browser login (via)
 GET  /api/v1/export              Export state (suppressions, whitelist)
 GET  /api/v1/incident            Incident timeline (?ip=&account=&hours=)

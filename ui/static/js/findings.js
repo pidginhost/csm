@@ -1294,7 +1294,7 @@ function toggleFindingDetail(row) {
             }
             var related = data.related || [];
             if (related.length > 0) {
-                html += '<div><strong>Recent ' + CSM.esc(check) + ' findings in history:</strong> ' + related.length + '</div>';
+                html += '<div><strong>Recent ' + CSM.esc(check) + ' findings in history:</strong> ' + related.length + (data.related_truncated ? ' or more' : '') + '</div>';
             }
             html += '</div>';
 

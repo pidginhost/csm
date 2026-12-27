@@ -74,7 +74,7 @@
         } else if (tab === 'quarantine') {
             renderQuarantine(data.quarantined || []);
         } else if (tab === 'history') {
-            renderHistory(data.history || []);
+            renderHistory(data.history || [], data.history_truncated);
         }
     }
 
@@ -193,7 +193,7 @@
         return bar;
     }
 
-    function renderHistory(history) {
+    function renderHistory(history, truncated) {
         tabTables.history = null;
         var html = '<div class="card mb-3"><div class="card-header"><h2 class="card-title">Recent History (' + history.length + ')</h2></div>';
         html += _buildHistoryToolbar();
@@ -207,6 +207,7 @@
                 html += '<td class="text-nowrap"><span class="text-muted small" data-timestamp="' + CSM.esc(e.timestamp) + '" data-time-ago="' + CSM.esc(e.timestamp) + '">' + CSM.esc(CSM.timeAgo(e.timestamp)) + '</span></td></tr>';
             }
             html += '</tbody></table></div>';
+            if (truncated) html += '<div class="card-body text-muted small py-2">Only the newest ' + history.length + ' entries are listed. Findings &gt; History holds the older ones.</div>';
         } else {
             html += '<div class="card-body text-center text-muted py-3">No history entries.</div>';
         }

@@ -2,6 +2,7 @@ package webui
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -941,5 +942,82 @@ func TestAPIAccountFindingsShowShieldOverride(t *testing.T) {
 	}
 	if len(data.Findings) != 1 || data.Findings[0].Check != "php_shield_override" {
 		t.Fatalf("findings = %+v, want the Shield override", data.Findings)
+	}
+}
+
+func TestAPIAccountDetailHistoryReachesPastOtherAccounts(t *testing.T) {
+	s := newTestServerWithBbolt(t, "tok")
+	now := time.Now()
+	rows := []alert.Finding{{Severity: alert.Critical, Check: "webshell", Message: "Found /home/alice/public_html/shell.php", Timestamp: now.Add(-3 * time.Hour)}}
+	for i := 0; i < 2000; i++ {
+		rows = append(rows, alert.Finding{Severity: alert.Warning, Check: "noise", Message: fmt.Sprintf("Found /home/bob/public_html/%d.php", i), Timestamp: now.Add(-time.Hour + time.Duration(i)*time.Millisecond)})
+	}
+	s.store.AppendHistory(rows)
+	w := httptest.NewRecorder()
+	s.apiAccountDetail(w, httptest.NewRequest("GET", "/?name=alice", nil))
+	var data struct {
+		History []struct {
+			Check string `json:"check"`
+		} `json:"history"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.History) != 1 || data.History[0].Check != "webshell" {
+		t.Fatalf("history = %+v, want alice's webshell from 3 hours ago", data.History)
+	}
+}
+
+// The list is cut at 100 rows and says so.
+func TestAPIAccountDetailHistoryReportsTheCut(t *testing.T) {
+	for _, stored := range []int{100, 101} {
+		s := newTestServerWithBbolt(t, "tok")
+		var rows []alert.Finding
+		for i := 0; i < stored; i++ {
+			rows = append(rows, alert.Finding{Check: "webshell", Message: fmt.Sprintf("Found /home/alice/%d.php", i), Timestamp: time.Now().Add(time.Duration(i-stored) * time.Minute)})
+		}
+		s.store.AppendHistory(rows)
+		w := httptest.NewRecorder()
+		s.apiAccountDetail(w, httptest.NewRequest("GET", "/?name=alice", nil))
+		var data struct {
+			History []struct {
+				Message string `json:"message"`
+			} `json:"history"`
+			Truncated bool `json:"history_truncated"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+			t.Fatal(err)
+		}
+		if len(data.History) != 100 || data.Truncated != (stored > 100) || data.History[0].Message != rows[stored-1].Message {
+			t.Errorf("%d stored: %d rows, truncated %v, newest %q", stored, len(data.History), data.Truncated, data.History[0].Message)
+		}
+	}
+}
+
+// The finding panel looks past other checks the same way.
+func TestAPIFindingDetailHistoryReachesPastOtherChecks(t *testing.T) {
+	s := newTestServerWithBbolt(t, "tok")
+	now := time.Now()
+	var rows []alert.Finding
+	for i := 0; i < 51; i++ {
+		rows = append(rows, alert.Finding{Check: "webshell", Message: fmt.Sprintf("Found /home/alice/%d.php", i), Timestamp: now.Add(-3*time.Hour + time.Duration(i)*time.Second)})
+	}
+	for i := 0; i < 2000; i++ {
+		rows = append(rows, alert.Finding{Check: "noise", Message: fmt.Sprint(i), Timestamp: now.Add(-time.Hour + time.Duration(i)*time.Millisecond)})
+	}
+	s.store.AppendHistory(rows)
+	w := httptest.NewRecorder()
+	s.apiFindingDetail(w, httptest.NewRequest("GET", "/?check=webshell&message=x", nil))
+	var data struct {
+		Related []struct {
+			Message string `json:"message"`
+		} `json:"related"`
+		Truncated bool `json:"related_truncated"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Related) != 50 || !data.Truncated || data.Related[0].Message != rows[50].Message {
+		t.Fatalf("%d related rows, truncated %v, want the newest 50 and true", len(data.Related), data.Truncated)
 	}
 }
