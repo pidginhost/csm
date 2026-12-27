@@ -20,10 +20,13 @@ const pharSpare = 8 << 20
 // piece as well when whole is set, when it cannot be split completely, or when
 // the parts take too long: a forged list hides nothing.
 func ScanPhar(data []byte, whole bool, scan func([]byte) ([]Match, error)) ([]Match, error) {
-	deadline := time.Now().Add(pharScanBudget)
+	return scanPhar(data, whole, func(b []byte, _ string, _ time.Time) ([]Match, error) { return scan(b) })
+}
+
+func scanPhar(data []byte, whole bool, scan func([]byte, string, time.Time) ([]Match, error)) ([]Match, error) {
+	deadline := time.Now().Add(min(pharScanBudget, phar.ScanBudget(len(data))))
 	parts, complete := phar.Split(data, pharSpare)
-	return phar.Scan(data, parts, whole || !complete, deadline,
-		func(b []byte, _ string) ([]Match, error) { return scan(b) },
+	return phar.Scan(data, parts, whole || !complete, deadline, scan,
 		func(m Match) string { return m.RuleName },
 		func(m *Match, part string) { m.Part = part })
 }

@@ -15,6 +15,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- PHP archive scans avoid false alarms from unrelated libraries, name matching files and check the whole archive when verification fails or time runs out.
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
 - Website accounts can no longer get addresses blocked, or hide attacks from CSM, by writing their own access logs.
@@ -432,7 +433,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail filter checks no longer report some Exim filters that deliver mail back to the mailbox's own address.
 - Mail forwarder and filter checks no longer report a local address written with a name, or an address inside a rejection message.
 - The Web UI forwarder list now names the domains whose forwarders it could not read, instead of leaving them out silently.
-- Tools shipped as a PHP archive are no longer reported because of unrelated bundled libraries, and findings name the bundled file that matched, compressed ones included.
 
 ## [4.24.0] - 2026-12-26
 

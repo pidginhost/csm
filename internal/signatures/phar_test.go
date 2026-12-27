@@ -136,7 +136,7 @@ func TestPharShowsPackedCodeOfUnusualArchives(t *testing.T) {
 
 // A fixed budget would judge a large tool as one piece again.
 func TestPharBudgetGrowsWithTheArchive(t *testing.T) {
-	if small, large := pharScanBudget(32<<10), pharScanBudget(20<<20); small > 3*time.Second || large < time.Minute {
+	if small, large := phar.ScanBudget(32<<10), phar.ScanBudget(20<<20); small > 3*time.Second || large < time.Minute {
 		t.Errorf("budgets %v and %v", small, large)
 	}
 }

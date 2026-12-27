@@ -6,13 +6,17 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/flate"
+	"crypto/md5"  // #nosec G501 -- PHP format checksum, never authentication.
+	"crypto/sha1" // #nosec G505 -- PHP 7 writes SHA-1 by default.
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
+	"hash"
 	"hash/crc32"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -99,16 +103,26 @@ func Candidate(name string, data []byte) bool {
 		bytes.Contains(data, []byte(haltCall))
 }
 
+// Accept direct and env invocations. A mention of PHP in the arguments
+// to another interpreter says nothing about how it reads the file.
+var phpShebang = regexp.MustCompile(`^#![ \t]*(?:/(?:[^/ \t\r\n]+/)*env[ \t]+)?(?:/(?:[^/ \t\r\n]+/)*)?php(?:[0-9]+(?:\.[0-9]+)*|-cli)?(?:[ \t]|$)`)
+
 // startsAsPHP reports whether nothing but PHP runs data from its first byte.
 func startsAsPHP(data []byte) bool {
 	if bytes.HasPrefix(data, []byte("#!")) {
 		line, rest, ok := bytes.Cut(data, []byte("\n"))
-		if !ok || !bytes.Contains(line, []byte("php")) || bytes.IndexByte(line, '<') >= 0 {
+		if !ok || bytes.ContainsAny(line, "<\r\x00") || !phpShebang.Match(line) {
 			return false
 		}
 		data = rest
 	}
 	return bytes.HasPrefix(data, []byte("<?php"))
+}
+
+// UnpackLimit is shared by the splitter and the receiver of its reply.
+// Cap both inputs before arithmetic so the result fits on every platform.
+func UnpackLimit(size uint64, spare int) int {
+	return min(MaxUnpacked, min(max(spare, 0), MaxUnpacked)+maxRatio*int(min(size, MaxUnpacked)))
 }
 
 // Split returns the parts of the PHP archive in data: the stub, the file list
@@ -125,14 +139,26 @@ func Split(data []byte, spare int) (parts []Part, complete bool) {
 }
 
 func split(data []byte, spare int, deadline time.Time) (parts []Part, complete bool) {
-	stub := bytes.Index(data, []byte(haltCall))
-	if stub < 0 {
-		return nil, false
+	stub := 0
+	// Overlap windows so a call on a chunk boundary is still visible.
+	for {
+		if !time.Now().Before(deadline) {
+			return nil, false
+		}
+		end := min(len(data), stub+workChunk+len(haltCall)-1)
+		if i := bytes.Index(data[stub:end], []byte(haltCall)); i >= 0 {
+			stub += i
+			break
+		}
+		if end == len(data) {
+			return nil, false
+		}
+		stub += workChunk
 	}
 	stub += len(haltCall)
 	// The words can also stand in a comment or a string. PHP then runs on
 	// into the list and the members as one script.
-	complete = stub <= maxStub && startsAsPHP(data) && !isTar(data) && cmsconfig.EndsAtHalt(string(data[:stub]))
+	complete = stub <= maxStub && startsAsPHP(data[:stub]) && !isTar(data) && cmsconfig.EndsAtHalt(string(data[:stub]), deadline)
 	stub += closingTag(data[stub:])
 
 	r := reader{data: data, pos: stub}
@@ -151,23 +177,18 @@ func split(data []byte, spare int, deadline time.Time) (parts []Part, complete b
 	if r.bad || count == 0 || version[0] < 0x10 {
 		return nil, false
 	}
-	membersEnd, signed := signatureStart(data, flags)
-	if !signed {
-		membersEnd, complete = len(data), false
-	}
-
 	parts = []Part{
 		{Label: "stub", End: stub},
 		{Label: "file list", Start: stub, End: listEnd},
 	}
-	u := unpacker{left: min(MaxUnpacked, int64(spare)+maxRatio*int64(len(data))), deadline: deadline}
+	u := unpacker{left: int64(UnpackLimit(uint64(len(data)), spare)), deadline: deadline}
 	labels := map[string]bool{}
 	offset := listEnd
 	for i := range count {
 		nameLen := r.length()
 		name := r.bytes(nameLen)
 		fixed := r.bytes(entryFixed)
-		if r.bad || nameLen == 0 || i == MaxMembers || time.Now().After(deadline) {
+		if r.bad || nameLen == 0 || i == MaxMembers || !time.Now().Before(deadline) {
 			return parts, false
 		}
 		size := binary.LittleEndian.Uint32(fixed)
@@ -175,36 +196,70 @@ func split(data []byte, spare int, deadline time.Time) (parts []Part, complete b
 		sum := binary.LittleEndian.Uint32(fixed[12:])
 		packing := binary.LittleEndian.Uint32(fixed[16:]) & flagCompression
 		r.skip(int(binary.LittleEndian.Uint32(fixed[20:])))
-		if r.bad || int64(stored) > int64(membersEnd-offset) {
+		if r.bad || int64(stored) > int64(len(data)-offset) {
 			return parts, false
 		}
 		p := Part{Label: memberLabel(name), Start: offset, End: offset + int(stored)}
 		// Two members of one name, or a name PHP cannot be asked for, make a
 		// finding ambiguous.
-		if labels[p.Label] || bytes.IndexByte(name, 0) >= 0 {
+		suffix := string(name[max(0, len(name)-maxLabel):])
+		if labels[suffix] || bytes.IndexByte(name, 0) >= 0 {
 			complete = false
 		}
-		labels[p.Label] = true
+		labels[suffix] = true
 		offset = p.End
 		sound := size == stored
 		if packing != 0 {
 			p.Unpacked, sound = u.unpack(data[p.Start:p.End], packing, size)
 		}
-		if !sound || crc32.ChecksumIEEE(p.Content(data)) != sum {
-			complete = false
-		}
+		complete = complete && sound && validCRC(p.Content(data), sum, deadline)
 		if p.Start != p.End {
 			parts = append(parts, p)
 		}
 	}
 	// Bytes that the list does not account for could hold anything.
-	if r.pos != listEnd || offset != membersEnd {
+	if r.pos != listEnd {
+		complete = false
+	}
+	if flags&flagSigned == 0 {
+		return parts, complete && offset == len(data) && time.Now().Before(deadline)
+	}
+	// The trailer must agree with the list. Its length alone cannot take
+	// bytes away from a readable member.
+	h, ok := signatureDigest(data[offset:])
+	if !ok {
 		return parts, false
 	}
-	if signed && membersEnd != len(data) {
-		parts = append(parts, Part{Label: "signature", Start: membersEnd, End: len(data)})
+	parts = append(parts, Part{Label: "signature", Start: offset, End: len(data)})
+	if !complete || h == nil || !hashInTime(h, data[:offset], deadline) {
+		return parts, false
 	}
-	return parts, complete
+	return parts, bytes.Equal(h.Sum(nil), data[offset:len(data)-8]) && time.Now().Before(deadline)
+}
+
+// signatureDigest recognizes the trailer independently of digest validity.
+// OpenSSL signatures need an external public key unavailable in a snapshot.
+func signatureDigest(data []byte) (hash.Hash, bool) {
+	end := len(data) - 8
+	if end < 0 || !bytes.HasSuffix(data, []byte("GBMB")) {
+		return nil, false
+	}
+	var h hash.Hash
+	switch binary.LittleEndian.Uint32(data[end:]) {
+	case 1:
+		h = md5.New() // #nosec G401 -- legacy PHAR format checksum.
+	case 2:
+		h = sha1.New() // #nosec G401 -- PHP 7 format checksum.
+	case 3:
+		h = sha256.New()
+	case 4:
+		h = sha512.New()
+	case 0x10, 0x11, 0x12:
+		return nil, end >= 4 && int64(binary.LittleEndian.Uint32(data[end-4:])) == int64(end-4)
+	default:
+		return nil, false
+	}
+	return h, h.Size() == end
 }
 
 // isTar reports whether PHP opens data as a tar archive, with another file list
@@ -245,57 +300,34 @@ func closingTag(s []byte) int {
 	return 3
 }
 
-// signatureStart is where the members have to end.
-func signatureStart(data []byte, flags uint32) (int, bool) {
-	if flags&flagSigned == 0 {
-		return len(data), true
+const workChunk = 256 << 10
+
+func hashInTime(h hash.Hash, data []byte, deadline time.Time) bool {
+	for len(data) > 0 {
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		n := min(len(data), workChunk)
+		if _, err := h.Write(data[:n]); err != nil {
+			return false
+		}
+		data = data[n:]
 	}
-	end := len(data) - 8 // signature type, magic
-	if end < 0 || !bytes.HasSuffix(data, []byte("GBMB")) {
-		return 0, false
-	}
-	var size int64
-	switch binary.LittleEndian.Uint32(data[end:]) {
-	case 1: // MD5
-		size = 16
-	case 2: // SHA-1
-		size = 20
-	case 3: // SHA-256
-		size = sha256.Size
-		if end < sha256.Size {
-			return 0, false
-		}
-		sum := sha256.Sum256(data[:end-sha256.Size])
-		if !bytes.Equal(sum[:], data[end-sha256.Size:end]) {
-			return 0, false
-		}
-	case 4: // SHA-512
-		size = sha512.Size
-		if end < sha512.Size {
-			return 0, false
-		}
-		sum := sha512.Sum512(data[:end-sha512.Size])
-		if !bytes.Equal(sum[:], data[end-sha512.Size:end]) {
-			return 0, false
-		}
-	case 0x10, 0x11, 0x12: // OpenSSL, with the length written after it
-		if end < 4 {
-			return 0, false
-		}
-		size = 4 + int64(binary.LittleEndian.Uint32(data[end-4:]))
-	default:
-		return 0, false
-	}
-	if size > int64(end) {
-		return 0, false
-	}
-	return end - int(size), true
+	return true
+}
+
+func validCRC(data []byte, sum uint32, deadline time.Time) bool {
+	h := crc32.NewIEEE()
+	return hashInTime(h, data, deadline) && h.Sum32() == sum
 }
 
 // memberLabel quotes a name the archive's author chose, so it can neither
 // break a line nor pass for another part. The end of a long name has its type.
 func memberLabel(name []byte) string {
-	return "member " + strconv.QuoteToASCII(string(name[max(0, len(name)-maxLabel):]))
+	if len(name) > maxLabel {
+		return "member ..." + strconv.QuoteToASCII(string(name[len(name)-maxLabel:]))
+	}
+	return "member " + strconv.QuoteToASCII(string(name))
 }
 
 // reader reads the file list. Any read past its end makes it bad, and every
@@ -364,7 +396,9 @@ func (u *unpacker) unpack(packed []byte, packing, size uint32) ([]byte, bool) {
 	}
 	// Not nil even when empty: nil means the member is not compressed.
 	out := bytes.NewBuffer([]byte{})
-	n, err := io.Copy(out, io.LimitReader(deadlineReader{r, u.deadline}, min(int64(size), u.left)+1))
+	// Only the shared budget bounds the output. A wrong advertised size
+	// makes the split incomplete, but the rest of the member is readable.
+	n, err := io.Copy(out, io.LimitReader(deadlineReader{r, u.deadline}, u.left+1))
 	kept := min(n, u.left)
 	u.left -= kept
 	return out.Bytes()[:kept], err == nil && n == int64(size) && kept == n && src.r.Len() == 0
@@ -381,7 +415,7 @@ type source struct {
 }
 
 func (s *source) check() error {
-	if s.calls++; s.calls%1024 == 0 && time.Now().After(s.deadline) {
+	if s.calls++; s.calls%1024 == 0 && !time.Now().Before(s.deadline) {
 		return errTime
 	}
 	return nil
@@ -407,7 +441,7 @@ type deadlineReader struct {
 }
 
 func (d deadlineReader) Read(p []byte) (int, error) {
-	if time.Now().After(d.deadline) {
+	if !time.Now().Before(d.deadline) {
 		return 0, errTime
 	}
 	return d.r.Read(p)

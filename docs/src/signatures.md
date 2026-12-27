@@ -428,18 +428,19 @@ The skip has three limits:
 
 A PHP archive (PHAR) bundles many files, so strings from unrelated libraries can add up to a match that no single file would give. Both engines therefore judge each file in the archive alone, and unpack compressed ones first. The starting script, the file list with its metadata and the signature are judged as parts of their own.
 
-- A finding names the first part that matched the rule. The path, the digest and any quarantine action refer to the whole archive.
+- A finding names the first part that matched the rule. An ellipsis before a quoted name marks a shortened path. The path, the digest and any quarantine action refer to the whole archive.
 - Malware spread over several files in an archive is seen as it would be over several files on disk.
 - Each file is checked at its own size. YAML rules for PHP, for the archive extension and for the file's own extension all apply.
 
 CSM also scans the archive as one piece in these cases. A match that only the whole file gives then has no part name:
 
 - The parts do not account for every byte, or something in the list is wrong. PHP opens many such archives, so the files that can be read are still judged alone.
-- PHP would run past the end of the starting script, or opens the file as a tar archive.
+- PHP may stop at a different point in the starting script or open the file as a tar archive.
+- A digest does not match or CSM cannot verify the signature. This includes OpenSSL signatures that need an external public key.
 - The archive holds more files, unpacks to more content or takes longer than CSM allows.
 - A page such as `.html` is mapped to PHP. PHP can open it as an archive, and a browser shows it as one page.
 
-The limits are fixed. Archived tools stay well below them. Compressed content past the unpacking limit is not scanned in readable form, for example files that follow a large padded one.
+Larger archives get more time for member scans. If time runs out, CSM keeps the matches already found and scans the whole file. Compressed content beyond the time or unpacking limit is not scanned in readable form.
 
 These files are only scanned as one piece:
 

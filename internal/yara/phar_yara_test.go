@@ -107,3 +107,24 @@ func TestPharUnderAnotherNameIsOnePiece(t *testing.T) {
 		}
 	}
 }
+
+func TestPharCompiledRulesKeepFirstMember(t *testing.T) {
+	rules, err := CompileIsolatedSources([]Source{{Name: "test.yar", Text: []byte(`rule one { strings: $text = "first phrase" condition: $text }
+rule two { strings: $text = "second phrase" condition: $text }`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rules.Destroy()
+	ps, ok := any(rules).(PharScanner)
+	if !ok {
+		t.Fatal("compiled rules lack an archive scanner")
+	}
+	data := phartest.Archive{Members: []phartest.Member{
+		{Name: "first", Data: "first phrase", Gzip: true},
+		{Name: "second", Data: "second phrase"},
+	}}.Bytes()
+	hits, err := ps.ScanPharChecked(data, true)
+	if err != nil || len(hits) != 2 || hits[0].RuleName != "one" || hits[0].Part != `member "first"` || hits[1].RuleName != "two" || hits[1].Part != `member "second"` {
+		t.Fatalf("matches %+v, %v", hits, err)
+	}
+}

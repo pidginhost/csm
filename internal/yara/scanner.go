@@ -3,10 +3,13 @@
 package yara
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"sync"
+	"time"
 
 	yara_x "github.com/VirusTotal/yara-x/go"
 )
@@ -164,7 +167,35 @@ func (w *rulesWriter) Write(p []byte) (int, error) {
 // Scan scans data and returns the matching rules with their string metadata.
 // An engine error is returned, never flattened to no matches.
 func (r *Rules) Scan(data []byte) ([]Match, error) {
-	results, err := r.rules.Scan(data)
+	scanner := yara_x.NewScanner(r.rules)
+	defer scanner.Destroy()
+	return scanRules(scanner, data)
+}
+
+// ScanPharChecked reuses one native scanner for all members of this archive.
+// The fallback uses a fresh scanner without the part timeout.
+func (r *Rules) ScanPharChecked(data []byte, whole bool) ([]Match, error) {
+	scanner := yara_x.NewScanner(r.rules)
+	defer scanner.Destroy()
+	return scanPhar(data, whole, func(b []byte, _ string, deadline time.Time) ([]Match, error) {
+		if deadline.IsZero() {
+			return r.Scan(b)
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil, context.DeadlineExceeded
+		}
+		scanner.SetTimeout(left)
+		matches, err := scanRules(scanner, b)
+		if errors.Is(err, yara_x.ErrTimeout) {
+			return nil, context.DeadlineExceeded
+		}
+		return matches, err
+	})
+}
+
+func scanRules(scanner *yara_x.Scanner, data []byte) ([]Match, error) {
+	results, err := scanner.Scan(data)
 	if err != nil {
 		return nil, fmt.Errorf("yara scan: %w", err)
 	}
@@ -231,7 +262,7 @@ func (s *Scanner) ScanPharChecked(data []byte, whole bool) ([]Match, error) {
 	if rules == nil {
 		return nil, nil
 	}
-	return ScanPhar(data, whole, (&Rules{rules: rules}).Scan)
+	return (&Rules{rules: rules}).ScanPharChecked(data, whole)
 }
 
 // extractStringMeta projects YARA-X metadata entries whose Value() is a

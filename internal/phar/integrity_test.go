@@ -1,0 +1,91 @@
+package phar
+
+import (
+	"bytes"
+	"crypto/md5"  // #nosec G501 -- PHP archive format compatibility.
+	"crypto/sha1" // #nosec G505 -- PHP 7 writes SHA-1 by default.
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/binary"
+	"hash"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/phar/phartest"
+)
+
+func TestSplitChecksEachArchiveDigest(t *testing.T) {
+	body := phartest.Archive{Members: []phartest.Member{{Name: "one", Data: "hello", Gzip: true}}}.Bytes()
+	body = body[:len(body)-sha256.Size-8]
+	for i, h := range []hash.Hash{md5.New(), sha1.New(), sha256.New(), sha512.New()} { // #nosec G401 -- format identifiers are fixed by PHP.
+		_, _ = h.Write(body)
+		data := binary.LittleEndian.AppendUint32(h.Sum(bytes.Clone(body)), uint32(i+1)) // #nosec G115 -- four digest types.
+		data = append(data, "GBMB"...)
+		for _, good := range []bool{true, false} {
+			parts, ok := Split(data, 0)
+			if ok != good || len(parts) != 4 || string(parts[2].Unpacked) != "hello" || parts[3].Label != "signature" || parts[3].Start != len(body) {
+				t.Errorf("digest %d, good %v: complete %v, parts %q", i+1, good, ok, labels(parts))
+			}
+			data[len(body)] ^= 1
+		}
+	}
+}
+
+func TestSplitKeepsUnverifiedSignature(t *testing.T) {
+	data := phartest.Archive{Key: "test signature", Members: []phartest.Member{{Name: "a", Data: "text"}}}.Bytes()
+	parts, ok := Split(data, 0)
+	if ok || len(parts) != 4 || parts[3].Label != "signature" {
+		t.Fatalf("complete %v, parts %q", ok, labels(parts))
+	}
+}
+
+func TestSplitRequiresTheSameHaltPosition(t *testing.T) {
+	data := phartest.Archive{Stub: "<?php __halt_compiler();\n__HALT_COMPILER(); ?>\n", Members: []phartest.Member{{Name: "a", Data: "text"}}}.Bytes()
+	parts, ok := Split(data, 0)
+	if ok || len(parts) != 4 || parts[2].MemberName() != "a" {
+		t.Fatalf("complete %v, parts %q", ok, labels(parts))
+	}
+}
+
+func TestSplitExpiredBeforeStub(t *testing.T) {
+	parts, ok := split(phartest.Vendored(false), 0, time.Now().Add(-time.Second))
+	if ok || len(parts) != 0 {
+		t.Fatalf("parsed the stub and list after expiry: %q, complete %v", labels(parts), ok)
+	}
+}
+
+func TestSplitMarksShortenedNames(t *testing.T) {
+	name := strings.Repeat("x", maxLabel) + "/one.js"
+	data := phartest.Archive{Members: []phartest.Member{{Name: name, Data: "text"}}}.Bytes()
+	parts, ok := Split(data, 0)
+	if !ok || len(parts) != 4 || !strings.HasPrefix(parts[2].Label, "member ...") || !strings.HasSuffix(parts[2].MemberName(), "/one.js") || !ValidLabel(parts[2].Label) {
+		t.Fatalf("complete %v, parts %q", ok, labels(parts))
+	}
+}
+
+func TestSplitKeepsReadableBytesOnSizeMismatch(t *testing.T) {
+	const text = "the whole contents of a packed file"
+	data := phartest.Archive{Members: []phartest.Member{
+		{Name: "one", Data: text, SizeDelta: -8, Gzip: true},
+		{Name: "two", Data: "second", Gzip: true},
+	}}.Bytes()
+	parts, ok := Split(data, 0)
+	if ok || len(parts) != 5 || string(parts[2].Unpacked) != text || string(parts[3].Unpacked) != "second" {
+		t.Fatalf("complete %v, parts %+v", ok, parts)
+	}
+}
+
+func TestSplitNeedsPHPInterpreter(t *testing.T) {
+	for line, want := range map[string]bool{
+		"#!/usr/bin/env php":   true,
+		"#!/usr/bin/php8.2 -q": true,
+		"#!/bin/sh php":        false,
+		"#!/usr/bin/phpunit":   false,
+	} {
+		data := phartest.Archive{Stub: line + "\n" + phartest.Stub, Members: []phartest.Member{{Name: "one", Data: "text"}}}.Bytes()
+		if parts, ok := Split(data, 0); ok != want || len(parts) != 4 {
+			t.Errorf("%s: complete %v, parts %q", line, ok, labels(parts))
+		}
+	}
+}

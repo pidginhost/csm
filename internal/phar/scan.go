@@ -1,6 +1,8 @@
 package phar
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,11 +12,12 @@ import (
 // MemberName recovers the name from the quoted wire label.
 func (p Part) MemberName() string {
 	quoted, ok := strings.CutPrefix(p.Label, "member ")
+	quoted, trimmed := strings.CutPrefix(quoted, "...")
 	if !ok || len(quoted) > 4*maxLabel+2 {
 		return ""
 	}
 	name, err := strconv.Unquote(quoted)
-	if err != nil || len(name) > maxLabel || memberLabel([]byte(name)) != p.Label {
+	if err != nil || len(name) > maxLabel || trimmed && len(name) != maxLabel || strconv.QuoteToASCII(name) != quoted {
 		return ""
 	}
 	return name
@@ -29,17 +32,24 @@ func ValidLabel(label string) bool {
 	return (Part{Label: label}).MemberName() != ""
 }
 
+// ScanBudget gives large tools time proportional to the work of scanning
+// the original bytes. Small realtime snapshots get only a few seconds.
+func ScanBudget(size int) time.Duration {
+	return 2*time.Second + time.Duration(size)*10*time.Microsecond
+}
+
 // Scan judges each part alone and reports a rule once, with the first part it
 // matched. With whole set it judges data as one piece too, and so it does when
 // the deadline leaves parts out. Key tells rules apart, as YAML permits
 // duplicate names, and scan gets the extension of a member's name.
+// Only part scans get a deadline. An interrupted part requires a whole scan.
 func Scan[T any, K comparable](data []byte, parts []Part, whole bool, deadline time.Time,
-	scan func([]byte, string) ([]T, error), key func(T) K, label func(*T, string),
+	scan func([]byte, string, time.Time) ([]T, error), key func(T) K, label func(*T, string),
 ) ([]T, error) {
 	var out []T
 	seen := map[K]bool{}
-	add := func(content []byte, ext, part string) error {
-		found, err := scan(content, ext)
+	add := func(content []byte, ext, part string, until time.Time) error {
+		found, err := scan(content, ext, until)
 		for _, m := range found {
 			if k := key(m); !seen[k] {
 				seen[k] = true
@@ -50,16 +60,20 @@ func Scan[T any, K comparable](data []byte, parts []Part, whole bool, deadline t
 		return err
 	}
 	for _, p := range parts {
-		if time.Now().After(deadline) {
+		if !time.Now().Before(deadline) {
 			whole = true
 			break
 		}
-		if err := add(p.Content(data), filepath.Ext(p.MemberName()), p.Label); err != nil {
+		if err := add(p.Content(data), filepath.Ext(p.MemberName()), p.Label, deadline); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				whole = true
+				break
+			}
 			return nil, err
 		}
 	}
-	if whole {
-		if err := add(data, "", ""); err != nil {
+	if whole || !time.Now().Before(deadline) {
+		if err := add(data, "", "", time.Time{}); err != nil {
 			return nil, err
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/phar"
@@ -402,15 +403,19 @@ func (s *Scanner) ScanContentWithSize(content []byte, fileExt string, contentSiz
 		}
 	}
 	var matches []Match
-	scanContent(rules, content, extLower, contentSize, alsoExts, func(_ int, m Match) { matches = append(matches, m) })
+	scanContent(rules, content, extLower, contentSize, alsoExts, time.Time{}, func(_ int, m Match) { matches = append(matches, m) })
 	return matches
 }
 
-func scanContent(rules []Rule, content []byte, extLower string, contentSize int64, alsoExts []string, hit func(int, Match)) {
+func scanContent(rules []Rule, content []byte, extLower string, contentSize int64, alsoExts []string, deadline time.Time, hit func(int, Match)) {
 	contentLower := strings.ToLower(string(content))
 	eval := newRegexEval(content)
 
 	for i, rule := range rules {
+		// A single unpacked member can take the entire archive budget.
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return
+		}
 		// Check if this rule applies to this file type
 		if !ruleMatchesExt(rule, extLower) &&
 			!slices.ContainsFunc(alsoExts, func(ext string) bool { return ruleMatchesExt(rule, ext) }) {

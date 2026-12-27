@@ -9,7 +9,9 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/phar"
 	"github.com/pidginhost/csm/internal/phar/phartest"
+	"github.com/pidginhost/csm/internal/signatures"
 	"github.com/pidginhost/csm/internal/yara"
 )
 
@@ -91,6 +93,48 @@ func TestReverifyJudgesPharMembersAlone(t *testing.T) {
 		got := reverifyContentFinding(VerifyInput{Check: "yara_match_scheduled", Path: path, ContentSHA256: FileContentSHA256(path)})
 		if !got.Checked || got.Resolved != tc.clears {
 			t.Errorf("%s: %+v, want resolved=%v", name, got, tc.clears)
+		}
+	}
+}
+
+type reverifyPharSplitter struct{}
+
+func (reverifyPharSplitter) SplitPhar(data []byte) ([]phar.Part, bool) {
+	return phar.Split(data, 0)
+}
+
+func TestReverifyPharMappedPage(t *testing.T) {
+	root := t.TempDir()
+	withQuarantineAllowedRoots(t, root)
+	usePharBackend(t)
+	s := signatures.NewScanner("../../configs")
+	if err := s.LoadError(); err != nil {
+		t.Fatal(err)
+	}
+	previous := contentSignatureScanner
+	contentSignatureScanner = func() *signatures.Scanner { return s }
+	signatures.SetPharSplitter(reverifyPharSplitter{})
+	t.Cleanup(func() {
+		contentSignatureScanner = previous
+		signatures.SetPharSplitter(nil)
+	})
+	for _, tc := range []struct {
+		name, data string
+		resolved   bool
+	}{
+		{"whole.html", string(phartest.Vendored(false)), false},
+		{"member.html", pharWithProxy(), false},
+		{"tool.php", string(phartest.Vendored(false)), true},
+	} {
+		path := writeYARADeepFile(t, root, tc.name, tc.data)
+		for _, check := range []string{"signature_match_realtime", "yara_match_realtime"} {
+			got := reverifyContentFinding(VerifyInput{
+				Check: check, Path: path, ContentSHA256: FileContentSHA256(path),
+				DetectLogic: ContentDetectionVersionAs(path, ".php", len(tc.data)),
+			})
+			if !got.Checked || got.Resolved != tc.resolved {
+				t.Errorf("%s %s: %+v, want resolved=%v", check, tc.name, got, tc.resolved)
+			}
 		}
 	}
 }

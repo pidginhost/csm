@@ -245,11 +245,14 @@ func (w *worker) scan(req workerproc.Frame, f *os.File) (workerproc.Frame, []*os
 	if _, err = io.ReadFull(io.NewSectionReader(f, 0, int64(args.MaxBytes)), data); err != nil {
 		return fail("read descriptor: %v", err)
 	}
-	scan := w.rules.Scan
-	if args.Phar {
-		scan = func(data []byte) ([]yara.Match, error) { return yara.ScanPhar(data, args.Whole, w.rules.Scan) }
+	var matches []yara.Match
+	if !args.Phar {
+		matches, err = w.rules.Scan(data)
+	} else if ps, ok := w.rules.(yara.PharScanner); ok {
+		matches, err = ps.ScanPharChecked(data, args.Whole)
+	} else {
+		matches, err = yara.ScanPhar(data, args.Whole, w.rules.Scan)
 	}
-	matches, err := scan(data)
 	if err != nil {
 		return fail("scan: %v", err)
 	}

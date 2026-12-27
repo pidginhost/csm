@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/phar"
@@ -35,8 +36,10 @@ const (
 	pharSpare = 256 << 10
 	// maxPartLabel covers the longest member name quoted in full.
 	maxPartLabel = 1024
+	// Each part adds one 26-byte header and a label to the unpacked data.
+	maxPartsOverhead = (phar.MaxMembers + 3) * (maxPartLabel + 26)
 	// maxPartsReply stays below the worker's 64 MiB file size limit.
-	maxPartsReply = phar.MaxUnpacked + (phar.MaxMembers+3)*(maxPartLabel+26)
+	maxPartsReply = phar.MaxUnpacked + maxPartsOverhead
 )
 
 // partHead precedes each part's label and unpacked bytes. Unpacked is 0 for a
@@ -73,7 +76,8 @@ func (l *Lister) SplitPhar(data []byte) (parts []phar.Part, complete bool) {
 			if *res.Whole && len(fds) == 0 {
 				return false, nil
 			}
-			raw, readErr := readSealed(fds, maxPartsReply)
+			limit := phar.UnpackLimit(uint64(len(data)), pharSpare)
+			raw, readErr := readSealed(fds, int64(maxPartsOverhead+limit))
 			if readErr != nil {
 				return false, readErr
 			}
@@ -96,8 +100,7 @@ func (l *Lister) SplitPhar(data []byte) (parts []phar.Part, complete bool) {
 	return parts, complete
 }
 
-// validPartLabels accepts what Split can name. Only an incomplete split has two
-// members of one name.
+// Only an incomplete split can have duplicate names or embedded NULs.
 func validPartLabels(parts []phar.Part, complete bool) bool {
 	if len(parts) < 2 || parts[0].Label != "stub" || parts[0].Unpacked != nil || parts[1].Label != "file list" || parts[1].Unpacked != nil {
 		return false
@@ -112,7 +115,7 @@ func validPartLabels(parts []phar.Part, complete bool) bool {
 	seen := map[string]bool{}
 	for _, p := range members {
 		name := p.MemberName()
-		if name == "" || complete && seen[name] {
+		if name == "" || complete && (seen[name] || strings.IndexByte(name, 0) >= 0) {
 			return false
 		}
 		seen[name] = true
@@ -143,7 +146,8 @@ func writeParts(w io.Writer, parts []phar.Part) error {
 // of which complete parts have to cover. The parts share raw's memory.
 func readParts(raw []byte, size uint64, complete bool) ([]phar.Part, error) {
 	var parts []phar.Part
-	var at, unpacked uint64
+	var at uint64
+	unpacked, limit := 0, phar.UnpackLimit(size, pharSpare)
 	for headLen := binary.Size(partHead{}); len(raw) > 0; {
 		if len(parts) >= phar.MaxMembers+3 {
 			return nil, errors.New("too many archive parts")
@@ -168,11 +172,11 @@ func readParts(raw []byte, size uint64, complete bool) ([]phar.Part, error) {
 			if n > uint64(len(raw)) {
 				return nil, fmt.Errorf("archive part %d is cut short", len(parts))
 			}
-			unpacked += n
-			if unpacked > phar.MaxUnpacked {
+			p.Unpacked, raw = raw[:n:n], raw[n:]
+			unpacked += len(p.Unpacked)
+			if unpacked > limit {
 				return nil, errors.New("archive parts exceed unpacked size limit")
 			}
-			p.Unpacked, raw = raw[:n:n], raw[n:]
 		}
 		parts = append(parts, p)
 	}

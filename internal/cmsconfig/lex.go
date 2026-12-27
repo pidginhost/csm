@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // errUnsupported marks a file PHP refuses, or that PHP versions and settings
@@ -86,12 +87,22 @@ func (l *lexer) add(t token) {
 
 func tokenize(src string) ([]token, error) {
 	l := &lexer{rest: src}
+	return l.run(time.Time{})
+}
+
+func (l *lexer) run(deadline time.Time) ([]token, error) {
 	if err := l.inlineText(); err != nil {
 		return nil, err
 	}
-	for l.rest != "" {
+	for steps := 0; l.rest != ""; steps++ {
+		if steps%1024 == 0 && !deadline.IsZero() && !time.Now().Before(deadline) {
+			return nil, errLimit
+		}
 		if err := l.next(); err != nil {
 			return nil, err
+		}
+		if n := len(l.out); n > 0 && l.out[n-1].word("__halt_compiler") {
+			break
 		}
 	}
 	return l.out, nil
@@ -100,7 +111,7 @@ func tokenize(src string) ([]token, error) {
 // EndsAtHalt reports whether PHP running src stops at a __halt_compiler
 // statement, so nothing after src runs with it. Source that PHP versions or
 // settings read differently does not count.
-func EndsAtHalt(src string) (halts bool) {
+func EndsAtHalt(src string, deadline time.Time) (halts bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			if err, ok := r.(error); !ok || !errors.Is(err, errLimit) {
@@ -109,9 +120,11 @@ func EndsAtHalt(src string) (halts bool) {
 			halts = false
 		}
 	}()
-	tokens, err := tokenize(src)
+	l := &lexer{rest: src}
+	tokens, err := l.run(deadline)
 	last := len(tokens) - 1
-	if err != nil || last < 0 || !tokens[last].word("__halt_compiler") {
+	// The archive reader and the PHP lexer must stop at the same call.
+	if err != nil || l.rest != "();" || last < 0 || !tokens[last].word("__halt_compiler") {
 		return false
 	}
 	// Anywhere but at the start of a statement the name can be a method or
@@ -254,12 +267,7 @@ func (l *lexer) name() {
 	}
 	name := l.rest[:n]
 	l.rest = l.rest[n:]
-	t := token{kind: identifier, s: name}
-	l.add(t)
-	if t.word("__halt_compiler") {
-		// Nothing after this is PHP.
-		l.rest = ""
-	}
+	l.add(token{kind: identifier, s: name})
 }
 
 func (l *lexer) number() {

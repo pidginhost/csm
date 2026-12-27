@@ -8,13 +8,6 @@ import (
 	"github.com/pidginhost/csm/internal/phar"
 )
 
-// pharScanBudget bounds the scans of the parts of an archive of size bytes. It
-// grows with the archive, as the scan in one piece does and takes about as
-// long: a fixed budget would send large tools back to that scan.
-func pharScanBudget(size int) time.Duration {
-	return 2*time.Second + time.Duration(size)*10*time.Microsecond
-}
-
 // PharSplitter runs phar.Split outside this process. It reports false for any
 // failure of its own too.
 type PharSplitter interface {
@@ -45,19 +38,19 @@ func splitPhar(data []byte) (parts []phar.Part, complete bool) {
 // scanPhar judges the parts of a PHP archive alone, and the archive as one
 // piece with whole or when it cannot be split completely.
 func scanPhar(rules []Rule, content []byte, whole bool, extLower string, exts []string) []Match {
-	deadline := time.Now().Add(pharScanBudget(len(content)))
+	deadline := time.Now().Add(phar.ScanBudget(len(content)))
 	parts, complete := splitPhar(content)
 	type ruleHit struct {
 		Match
 		index int
 	}
-	scan := func(data []byte, memberExt string) ([]ruleHit, error) {
+	scan := func(data []byte, memberExt string, until time.Time) ([]ruleHit, error) {
 		var hits []ruleHit
 		types := exts
 		if memberExt != "" {
 			types = append(slices.Clip(exts), memberExt)
 		}
-		scanContent(rules, data, extLower, int64(len(data)), types, func(i int, m Match) {
+		scanContent(rules, data, extLower, int64(len(data)), types, until, func(i int, m Match) {
 			hits = append(hits, ruleHit{m, i})
 		})
 		return hits, nil
