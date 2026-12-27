@@ -8,6 +8,7 @@ package checks
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -110,9 +111,12 @@ type httpSample struct {
 // invocation. Every counter is map[ip] -> int so emit can produce findings
 // per source IP without a second pass.
 type domlogStats struct {
-	wpLogin  map[string]int
-	xmlrpc   map[string]int
-	userEnum map[string]int
+	// Requests that claim loopback through a proxy can raise alerts, but
+	// cannot identify a client for enforcement or distributed counts.
+	unverified *domlogStats
+	wpLogin    map[string]int
+	xmlrpc     map[string]int
+	userEnum   map[string]int
 	// userEnumIDs holds, per address, the users it looked up by site and id.
 	userEnumIDs map[string]map[string]struct{}
 	httpReqs    map[string]int
@@ -325,10 +329,25 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	// A record no client can be resolved for counts against nobody: a
 	// trusted proxy's own address names a shared transport (L6).
 	client, err := recordClient(rec, s.trustedFor(cfg))
-	if err != nil || client.Client.IsLoopback() || client.Client.IsUnspecified() {
+	if err != nil || client.Client.IsUnspecified() {
 		return
 	}
 	ip := client.Client.String()
+	if client.Client.IsLoopback() {
+		if client.Chained || CurrentHTTPRewrite().State != RewriteNone {
+			if s.unverified == nil {
+				u := newDomlogStatsWithClock(s.now)
+				u.scanTime = s.scanTime
+				u.previous.at = s.previous.at
+				if s.commentCopies.site != nil {
+					u.commentCopies.site = make(map[commentRequest]int)
+				}
+				s.unverified = u
+			}
+			s.unverified.countRequest(rec, cfg, nil, ip, false)
+		}
+		return
+	}
 	infra := cfg != nil && isInfraIP(ip, cfg.InfraIPs)
 	verifiedBot := !infra && bot != nil && bot.IsVerifiedBot(ip, rec.UserAgent)
 	// Exempt clients still show that a URL is public, but never get caller findings.
@@ -340,10 +359,18 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 		removeChallengeIP(ip)
 		return
 	}
+	direct := !client.Chained
+	r := s.countRequest(rec, cfg, bot, ip, direct)
+	// ASN crawling has a wider lookback than the flood window.
+	if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
+		s.observeASNCrawl(ip, rec, cfg, r, direct)
+	}
+}
+
+func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot botClassifier, ip string, direct bool) scanRecord {
 	// The record the counters below name. Its address is the HTTP peer only
 	// when no trusted proxy chain supplied it; stamp reads a count with any
 	// chained record as a trusted chain.
-	direct := !client.Chained
 	if direct {
 		if s.seenDirect == nil {
 			s.seenDirect = make(map[string]bool)
@@ -415,15 +442,7 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	} else if w := s.earlierWindow(rec.Time, ip, cfg); w != nil && !answered {
 		w.countInWindow(rec, ip, r, direct, cfg, requestUAKind(rec, ip, bot))
 	}
-
-	// http_asn_crawl uses its OWN lookback window (default 60 min), which is
-	// wider than the flood window (default 5 min), so it must gate on its own
-	// window OUTSIDE the flood block; nesting it would cap the detector at the
-	// flood window. ip is already infra/verified-bot
-	// filtered and proxy-resolved above, so it is valid here.
-	if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
-		s.observeASNCrawl(ip, rec, cfg, r, direct)
-	}
+	return r
 }
 
 // repeatsUserLookup reports whether ip already asked the site for this one
@@ -756,6 +775,30 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 	}
 	setDomlogClaims(out)
 	out = append(out, s.emitASNCrawl(cfg)...)
+	if s.unverified != nil {
+		// The server's own crawlers and cron jobs also look like this, so
+		// request volume and unusual user agents say nothing here. An attack
+		// tool names itself.
+		for _, byKind := range s.unverified.uaCat {
+			maps.DeleteFunc(byKind, func(kind uaKind, _ int) bool { return kind != uaKindKnownScanner })
+		}
+		for _, f := range s.unverified.emit(cfg) {
+			// Distinct claims do not establish distinct visitors.
+			if f.SourceIP == "" || f.Check == "http_request_flood" || f.Check == "http_claimed_bot_unverified" {
+				continue
+			}
+			// The logged value groups repeat alerts only. Carry no
+			// address, attribution or observation into the alert.
+			out = append(out, alert.Finding{
+				Check:    f.Check,
+				Severity: f.Severity,
+				Domain:   f.Domain,
+				Message:  strings.Replace(f.Message, f.SourceIP, "an unverified client", 1),
+				Details:  f.Details,
+				DedupKey: "unverified:" + f.SourceIP,
+			})
+		}
+	}
 	return out
 }
 

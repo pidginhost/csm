@@ -1080,7 +1080,10 @@ func rewriteSSHDConfig(content string, directives []keyValue, priors []undoPrior
 			}
 			inBlock, seenBlock = true, true
 			continue
-		case inBlock && t == sshdBlockEnd:
+		case t == sshdBlockEnd:
+			if !inBlock {
+				return damaged("an end marker has no matching start")
+			}
 			inBlock = false
 			continue
 		case inBlock:

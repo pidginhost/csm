@@ -1899,6 +1899,15 @@ func FuzzC2SocketDestination(f *testing.F) {
 		if stamped := c2[0].Observation.Cursor != ""; stamped != (err == nil && n > 0) || (stamped && c2[0].Observation.Cursor != inode) {
 			t.Fatalf("inode %q stamped %+v", inode, c2[0].Observation)
 		}
+		if c2[0].Observation.Cursor != "" {
+			st := newTestStore(t)
+			first := c2Findings(CheckOutboundConnections(t.Context(), cfg, st))
+			again := c2Findings(CheckOutboundConnections(t.Context(), cfg, st))
+			if len(first) != 1 || len(again) != 1 || first[0].Observation.Cursor != inode ||
+				first[0].Observation.ObservedAt.IsZero() || first[0].Observation != again[0].Observation {
+				t.Fatalf("repeated scan changed the observation for inode %q", inode)
+			}
+		}
 		if strings.ContainsAny(c2[0].Details, "\r\n") {
 			t.Fatalf("details %q hold a raw line break", c2[0].Details)
 		}

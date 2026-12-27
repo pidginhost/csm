@@ -793,15 +793,12 @@ func CheckWebmailLogins(ctx context.Context, cfg *config.Config, _ *state.Store)
 		if !access.Proxy && IsLocalOrInfraIP(ip, cfg) {
 			continue
 		}
-		key := ip
-		if access.Proxy {
-			key = "proxy:" + ip
-		}
-		failedLogins[key] = append(failedLogins[key], scanned(rec, access.At))
+		key, failure := cpanelFailure(access, rec)
+		failedLogins[key] = append(failedLogins[key], failure)
 	}
 
 	for key, failures := range failedLogins {
-		count, burst := busiestFailures(failures)
+		count, burst := latestFailures(failures, webmailThreshold)
 		if count >= webmailThreshold {
 			for _, r := range burst {
 				keepNewest(newest, key, r, now)
@@ -866,15 +863,12 @@ func CheckAPIAuthFailures(ctx context.Context, cfg *config.Config, _ *state.Stor
 			continue
 		}
 
-		key := ip
-		if access.Proxy {
-			key = "proxy:" + ip
-		}
-		failedAPI[key] = append(failedAPI[key], scanned(rec, access.At))
+		key, failure := cpanelFailure(access, rec)
+		failedAPI[key] = append(failedAPI[key], failure)
 	}
 
 	for key, failures := range failedAPI {
-		count, burst := busiestFailures(failures)
+		count, burst := latestFailures(failures, apiFailThreshold)
 		if count >= apiFailThreshold {
 			for _, r := range burst {
 				keepNewest(newest, key, r, now)
@@ -904,27 +898,34 @@ func CheckAPIAuthFailures(ctx context.Context, cfg *config.Config, _ *state.Stor
 	return findings
 }
 
-// busiestFailures returns the latest run of failures within cpanelFailWindow
-// that no other run outnumbers, and its size. A failure without a log time
-// cannot be placed, so it counts towards every run.
-func busiestFailures(failures []scanRecord) (int, []scanRecord) {
+func cpanelFailure(access CpanelAccessRecord, rec syslogRecord) (string, scanRecord) {
+	if access.Proxy {
+		at, _ := cpanelRequestTime(access.rest)
+		return "proxy:" + access.IP, scanRecord{at: at}
+	}
+	return access.IP, scanned(rec, access.At)
+}
+
+// A larger old burst must not hide a new one that also qualifies. Undated
+// failures count toward the threshold but never supply a timestamp.
+func latestFailures(failures []scanRecord, threshold int) (int, []scanRecord) {
 	slices.SortFunc(failures, func(a, b scanRecord) int { return a.at.Compare(b.at) })
 	undated := 0
 	for undated < len(failures) && failures[undated].at.IsZero() {
 		undated++
 	}
 	dated := failures[undated:]
-	var best []scanRecord
+	var latest []scanRecord
 	first := 0
 	for i, r := range dated {
 		for r.at.Sub(dated[first].at) > cpanelFailWindow {
 			first++
 		}
-		if run := dated[first : i+1]; len(run) >= len(best) {
-			best = run
+		if run := dated[first : i+1]; undated+len(run) >= threshold {
+			latest = run
 		}
 	}
-	return undated + len(best), best
+	return undated + len(latest), latest
 }
 
 // A service-subdomain address lacks peer provenance even when the scan

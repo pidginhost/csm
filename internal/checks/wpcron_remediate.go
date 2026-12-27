@@ -404,7 +404,8 @@ func readUserCrontab(owner string) (string, error) {
 		return string(out), nil
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && bytes.Contains(bytes.ToLower(exit.Stderr), []byte("no crontab for")) {
+	if len(out) == 0 && errors.As(err, &exit) && exit.ExitCode() == 1 &&
+		strings.EqualFold(strings.TrimSpace(string(exit.Stderr)), "no crontab for "+owner) {
 		return "", nil
 	}
 	return "", fmt.Errorf("read crontab: %w", err)

@@ -324,7 +324,8 @@ const (
 
 // pipedShell matches a pipe into a shell that runs its input. A shell given a
 // script or a -c command reads the pipe as data.
-const pipedShell = `[^\n]*\|&?[ \t]*` +
+// The second bar in a shell fallback (||) cannot start a pipeline.
+const pipedShell = `(?:[^\n]*[^\n|])?\|&?[ \t]*` +
 	`(?:(?:[^ \t|]*/)?(?:sudo|env|exec|nohup|nice|timeout|busybox)(?:[ \t]+(?:-u[ \t]+[^ \t|]+|-[^ \t|]+|[0-9.]+[smhd]?|\w+=[^ \t|]*))*[ \t]+)*` +
 	`(?:[^ \t|]*/)?(?:ba|z|da|k|a)?sh(?:[ \t]+-(?:-[a-z-]+|[abd-rt-z]+)?)*` +
 	`(?:[ \t]+-[abd-z]*s\b|[ \t]+/dev/stdin\b|[ \t]*(?:$|[;&|<>(){}"'` + "`" + `]|[ \t]#|[ \t][0-9][<>]))`

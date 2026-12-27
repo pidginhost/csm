@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,14 +28,19 @@ func CheckOutboundConnections(ctx context.Context, cfg *config.Config, store *st
 	return findings
 }
 
-// A socket snapshot and its first-seen update must stay ordered across scans.
-// Process lookup happens after saving so it cannot delay another snapshot.
+// Serialize only the comparison and update of first-seen times. Reading
+// socket tables or resolving an account can outlive a scan's deadline.
 var c2ScanMu sync.Mutex
 
 func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *state.Store) ([]alert.Finding, map[string][]int) {
-	c2ScanMu.Lock()
-	defer c2ScanMu.Unlock()
-
+	var low, high int
+	if len(cfg.BackdoorPorts) != 0 {
+		low, high = ephemeralPortRange()
+	}
+	var previous string
+	if store != nil {
+		previous, _ = store.GetRaw(c2SocketsSeenKey)
+	}
 	var findings []alert.Finding
 
 	// Parse /proc/net/tcp and tcp6 for established connections. A dual-stack
@@ -51,6 +57,7 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 	// A host with IPv6 turned off has no tcp6 file.
 	data6, err := osFS.ReadFile("/proc/net/tcp6")
 	markScanReadError(ctx, "outbound_connections", err)
+	partial := err != nil && !os.IsNotExist(err)
 	lines6 := strings.Split(string(data6), "\n")
 	listeners4, listeners6 := collectListenSockets(lines, false), collectListenSockets(lines6, true)
 	// Separate boots; sampled inode reuse keeps its earlier sighting.
@@ -61,7 +68,6 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 		stream = alert.SocketStream(boot)
 	}
 	now := time.Now()
-	firstSeen := loadC2SocketsSeen(store, boot)
 	seen := make(map[string]int64)
 	sockets := make(map[string][]int)
 
@@ -157,15 +163,9 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 					DedupKey: identity,
 				}
 				if stream != "" && inode != "" {
-					// A later scan of the same socket rereads the same
-					// observation: it keeps the time first seen.
-					at, known := firstSeen[inode]
-					if !known {
-						at = now.UnixNano()
-					}
-					seen[inode] = at
+					seen[inode] = now.UnixNano()
 					if outbound {
-						f.Observation = alert.Observation{Producer: string(ProducerConnectionScan), Stream: stream, Cursor: inode, ObservedAt: time.Unix(0, at).UTC()}
+						f.Observation = alert.Observation{Producer: string(ProducerConnectionScan), Stream: stream, Cursor: inode}
 						f.Attribution = admission.AttributionSocketDestination
 					}
 				}
@@ -181,7 +181,7 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 		// unless this is the port the kernel picked for a client of ours.
 		toService := !listening && (remotePort < 1024 || knownServicePorts[remotePort])
 		for _, bp := range cfg.BackdoorPorts {
-			if localPort == bp && (!toService || !ephemeralPort(localPort)) {
+			if localPort == bp && (!toService || localPort < low || localPort > high) {
 				findings = append(findings, alert.Finding{
 					Severity: alert.Critical,
 					Check:    "backdoor_port",
@@ -219,7 +219,15 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 			}
 		}
 	}
-	saveC2SocketsSeen(store, boot, seen)
+	if boot != "" {
+		updateC2SocketsSeen(store, previous, boot, seen, partial)
+		for i := range findings {
+			o := &findings[i].Observation
+			if o.Cursor != "" {
+				o.ObservedAt = time.Unix(0, seen[o.Cursor]).UTC()
+			}
+		}
+	}
 
 	return findings, sockets
 }
@@ -229,38 +237,64 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 const c2SocketsSeenKey = "_c2_sockets_seen"
 
 type c2SocketsSeen struct {
-	Boot string           `json:"boot"`
-	Seen map[string]int64 `json:"seen"`
+	Boot    string           `json:"boot"`
+	Seen    map[string]int64 `json:"seen"`
+	Partial map[string]int64 `json:"partial,omitempty"`
 }
 
-func loadC2SocketsSeen(store *state.Store, boot string) map[string]int64 {
-	if store == nil || boot == "" {
-		return nil
-	}
-	raw, ok := store.GetRaw(c2SocketsSeenKey)
-	if !ok {
-		return nil
-	}
+func loadC2SocketsSeen(raw, boot string) c2SocketsSeen {
 	var saved c2SocketsSeen
-	if json.Unmarshal([]byte(raw), &saved) != nil || saved.Boot != boot {
-		return nil
+	if raw != "" && (json.Unmarshal([]byte(raw), &saved) != nil || saved.Boot != boot) {
+		return c2SocketsSeen{}
 	}
-	return saved.Seen
+	return saved
 }
 
-// saveC2SocketsSeen keeps only this scan's matched inodes. Reuse after an
-// absent scan gets a new time, which cannot replace retained evidence.
-func saveC2SocketsSeen(store *state.Store, boot string, seen map[string]int64) {
+func (saved c2SocketsSeen) reuseTimes(seen map[string]int64) {
+	for inode := range seen {
+		if at, ok := saved.Seen[inode]; ok {
+			seen[inode] = at
+		} else if at, ok := saved.Partial[inode]; ok {
+			seen[inode] = at
+		}
+	}
+}
+
+func updateC2SocketsSeen(store *state.Store, previous, boot string, seen map[string]int64, partial bool) {
 	if store == nil {
 		return
 	}
-	if len(seen) == 0 {
+	saved := loadC2SocketsSeen(previous, boot)
+	c2ScanMu.Lock()
+	defer c2ScanMu.Unlock()
+	raw, _ := store.GetRaw(c2SocketsSeenKey)
+	if raw != previous {
+		// Prefer the time we started with for a socket that went away
+		// during our read. A concurrent scan may have seen a new one.
+		loadC2SocketsSeen(raw, boot).reuseTimes(seen)
+		saved.reuseTimes(seen)
+		return
+	}
+	saved.reuseTimes(seen)
+	next := c2SocketsSeen{Boot: boot, Seen: seen}
+	if partial {
+		// An unreadable tcp6 cannot prove a socket went away. Retain the
+		// last full and latest partial set, bounding memory during outages.
+		next.Seen, next.Partial = saved.Seen, seen
+	}
+	saveC2SocketsSeen(store, next)
+}
+
+// saveC2SocketsSeen retires missing inodes on a complete scan. Reuse after an
+// absent scan gets a new time, which cannot replace retained evidence.
+func saveC2SocketsSeen(store *state.Store, snapshot c2SocketsSeen) {
+	if len(snapshot.Seen) == 0 && len(snapshot.Partial) == 0 {
 		if _, ok := store.GetRaw(c2SocketsSeenKey); ok {
 			store.DeleteRaw(c2SocketsSeenKey)
 		}
 		return
 	}
-	data, err := json.Marshal(c2SocketsSeen{Boot: boot, Seen: seen})
+	data, err := json.Marshal(snapshot)
 	if err != nil {
 		return
 	}
@@ -376,16 +410,15 @@ func isCloudflareIP(ip net.IP) bool {
 	return false
 }
 
-// ephemeralPort reports whether the kernel may pick port for a client socket.
-func ephemeralPort(port int) bool {
-	low, high := 32768, 60999
+func ephemeralPortRange() (low, high int) {
+	low, high = 32768, 60999
 	if data, err := osFS.ReadFile("/proc/sys/net/ipv4/ip_local_port_range"); err == nil {
 		var l, h int
 		if n, _ := fmt.Sscan(string(data), &l, &h); n == 2 {
 			low, high = l, h
 		}
 	}
-	return port >= low && port <= high
+	return low, high
 }
 
 // procSocketAddr reads an address of /proc/net/tcp or tcp6. An IPv4 address

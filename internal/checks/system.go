@@ -53,16 +53,15 @@ func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.St
 		return nil
 	}
 
+	lastScan, _ := store.GetRaw(kmodLastScanKey)
 	now := time.Now()
 	pkgActive := filesModifiedSince(kmodPkgTransactionFiles, kmodPkgCutoff(store, now))
 	ownFirewall := firewallOwnModules(cfg.StatePath)
 	if ctx.Err() != nil {
 		return nil
 	}
-	preview := previewScan(ctx, store)
-	if !preview {
-		store.SetRaw(kmodLastScanKey, now.UTC().Format(time.RFC3339Nano))
-	}
+	// A retry needs the same package activity window as the original scan.
+	recordScanReference(ctx, store, kmodLastScanKey, lastScan, now.UTC().Format(time.RFC3339Nano), true)
 
 	// Check for modules not seen at baseline
 	for _, mod := range modules {
@@ -88,9 +87,7 @@ func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.St
 				f.Details += " [demoted: loaded while CSM installed its own firewall rules]"
 			}
 			findings = append(findings, f)
-			if !preview {
-				store.SetRaw(key, status)
-			}
+			recordScanReference(ctx, store, key, previous, status, true)
 		}
 	}
 

@@ -552,7 +552,7 @@ func auditAlgifAEADState(kernelState AFAlgKernelState) store.AuditResult {
 		seccomp := SummarizeAFAlgSeccompCoverage()
 		unanswered := ""
 		if len(seccomp.Unknown) > 0 {
-			unanswered = fmt.Sprintf("; systemctl did not answer in time for %s, which may be unprotected", strings.Join(seccomp.Unknown, ", "))
+			unanswered = fmt.Sprintf("; systemctl could not confirm installation of %s, which may be unprotected", strings.Join(seccomp.Unknown, ", "))
 		}
 		if len(seccomp.Covered) > 0 && len(seccomp.Uncovered) == 0 {
 			if unanswered != "" {

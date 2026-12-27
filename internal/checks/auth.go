@@ -211,8 +211,6 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 	}
 	var findings []alert.Finding
 
-	preview := previewScan(ctx, store)
-
 	// Check root authorized_keys
 	if hash, err := hashFileContent(rootAuthorizedKeys); err == nil {
 		key := "_ssh_root_keys_hash"
@@ -227,9 +225,7 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 				FilePath: rootAuthorizedKeys,
 			})
 		}
-		if !changed || !preview {
-			store.SetRaw(key, hash)
-		}
+		recordScanReference(ctx, store, key, prev, hash, changed)
 	} else if !os.IsNotExist(err) {
 		markCheckIncomplete(ctx, "ssh_keys")
 	} else if store.Baselining() {
@@ -265,9 +261,7 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 				Message:  fmt.Sprintf("User authorized_keys modified: %s", keyFile),
 			})
 		}
-		if !changed || !preview {
-			store.SetRaw(key, hash)
-		}
+		recordScanReference(ctx, store, key, prev, hash, changed)
 	}
 	if store.Baselining() && complete && ctx.Err() == nil && len(ranked) == len(homes) {
 		store.SetRaw("_ssh_user_keys_complete", "1")
@@ -406,8 +400,8 @@ func checkWHMRootAPITokensLegacyHash(ctx context.Context, store *state.Store) (a
 }
 
 func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cur tokenSig, legacyOut []byte) (alert.Finding, bool) {
-	_, hadStructuredState := store.GetRaw(whmAPITokensStateKey)
-	_, hadLegacyState := store.GetRaw(whmAPITokensHashKey)
+	structured, hadStructuredState := store.GetRaw(whmAPITokensStateKey)
+	legacy, hadLegacyState := store.GetRaw(whmAPITokensHashKey)
 	finding, fire := diffWHMTokens(store, cur)
 	switch {
 	case !hadStructuredState && hadLegacyState:
@@ -434,12 +428,9 @@ func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cu
 		// operator tokens for review.
 		finding, fire = baselineWHMTokens(cur)
 	}
-	if fire && previewScan(ctx, store) {
-		return finding, fire
-	}
-	store.SetRaw(whmAPITokensStateKey, marshalTokenSig(cur))
+	recordScanReference(ctx, store, whmAPITokensStateKey, structured, marshalTokenSig(cur), fire)
 	if legacyOut != nil {
-		store.SetRaw(whmAPITokensHashKey, hashBytes(legacyOut))
+		recordScanReference(ctx, store, whmAPITokensHashKey, legacy, hashBytes(legacyOut), fire)
 	}
 	return finding, fire
 }
@@ -448,9 +439,7 @@ func checkWHMRootAPITokensLegacyHashOutput(ctx context.Context, store *state.Sto
 	hash := hashBytes(out)
 	prev, exists := store.GetRaw(whmAPITokensHashKey)
 	changed := exists && prev != hash
-	if !changed || !previewScan(ctx, store) {
-		store.SetRaw(whmAPITokensHashKey, hash)
-	}
+	recordScanReference(ctx, store, whmAPITokensHashKey, prev, hash, changed)
 	if changed {
 		return alert.Finding{
 			Severity: alert.Critical,
@@ -940,30 +929,22 @@ func IsLocalOrInfraIP(ip string, cfg *config.Config) bool {
 // inUPCPWindow reports whether now is in the cPanel update window. A window
 // whose end is earlier than its start runs past midnight.
 func inUPCPWindow(windowStart, windowEnd string, now time.Time) bool {
-	if windowStart == "" {
+	start, startOK := parseTimeMin(windowStart)
+	end, endOK := parseTimeMin(windowEnd)
+	if !startOK || !endOK {
 		return false
 	}
 	nowMin := now.Hour()*60 + now.Minute()
-	start, end := parseTimeMin(windowStart), parseTimeMin(windowEnd)
 	if start <= end {
 		return nowMin >= start && nowMin <= end
-	}
-	// A missing or malformed end also reads as 0. It must not open the window
-	// for the rest of the day.
-	if _, err := time.Parse("15:04", strings.TrimSpace(windowEnd)); err != nil {
-		return false
 	}
 	return nowMin >= start || nowMin <= end
 }
 
-func parseTimeMin(s string) int {
-	parts := strings.Split(s, ":")
-	if len(parts) != 2 {
-		return 0
+func parseTimeMin(s string) (int, bool) {
+	t, err := time.Parse("15:04", strings.TrimSpace(s))
+	if err != nil {
+		return 0, false
 	}
-	h := 0
-	m := 0
-	fmt.Sscanf(parts[0], "%d", &h)
-	fmt.Sscanf(parts[1], "%d", &m)
-	return h*60 + m
+	return t.Hour()*60 + t.Minute(), true
 }
