@@ -20,6 +20,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - When a file matches several signature rules, the realtime alert and automatic quarantine now follow the most serious one.
 - The deep scan now follows keystrokes through closures, so it finds more JavaScript keyloggers.
 - The deep scan now recognises more ways in which JavaScript keyloggers attach to the keyboard.
+- The deep scan now reads names written as template strings, so it finds more keyloggers in minified JavaScript.
 
 ### Changed
 

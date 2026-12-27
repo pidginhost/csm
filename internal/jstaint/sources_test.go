@@ -133,3 +133,24 @@ func TestUnaryOpPropagates(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplateLiteralWithoutSubstitutionNamesMembers(t *testing.T) {
+	cases := map[string]string{
+		"source property": "document.onkeydown=function(e){fetch('/c?k='+e[`key`]);};",
+		"sink method":     "document.onkeydown=function(e){window[`fetch`](`/c?k=`+e.key);};",
+		"object field":    "document.onkeydown=function(e){var o={};o[`k`]=e.key;fetch('/c?k='+o.k);};",
+		"element tag":     "document.onkeydown=function(e){var i=document.createElement(`img`);i.src='/c?k='+e.key;};",
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) { firstResult(t, src) })
+	}
+	clean := map[string]string{
+		"other property":     "document.onkeydown=function(e){fetch('/c?k='+e[`type`]);};",
+		"overwritten field":  "document.onkeydown=function(e){var o={k:e.key};o[`k`]='';fetch('/c?k='+o.k);};",
+		"substituted member": "document.onkeydown=function(e){fetch('/c?k='+e[`${p}`]);};",
+		"empty":              "document.onkeydown=function(e){fetch('/c?k='+e[``]);};",
+	}
+	for name, src := range clean {
+		t.Run(name, func(t *testing.T) { mustNotDetect(t, src) })
+	}
+}

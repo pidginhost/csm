@@ -27,10 +27,11 @@ func walkComputedClassName(v js.IVisitor, node js.INode) bool {
 }
 
 // staticStringOrIdent returns the literal identifier or string value of expr, if
-// expr is a literal. It accepts both concrete literal forms the AST uses: a
-// DotExpr member name arrives as a LiteralExpr value, while a bracket index or
-// call argument arrives as a *LiteralExpr pointer. Handling only the pointer
-// form would silently drop every dotted member name.
+// expr is a literal or a template literal without substitutions. It accepts both
+// concrete literal forms the AST uses: a DotExpr member name arrives as a
+// LiteralExpr value, while a bracket index or call argument arrives as a
+// *LiteralExpr pointer. Handling only the pointer form would silently drop every
+// dotted member name.
 //
 // String tokens are unquoted but not unescaped: escape spellings such as
 // \x6b are out of version 1 scope, so the raw bytes between the quotes are
@@ -51,6 +52,12 @@ func staticBytesOrIdent(expr js.IExpr) ([]byte, bool) {
 		return literalBytes(lit.TokenType, lit.Data)
 	case js.LiteralExpr:
 		return literalBytes(lit.TokenType, lit.Data)
+	case *js.TemplateExpr:
+		// Some minifiers write every string as a template without substitutions.
+		if lit.Tag != nil || len(lit.List) != 0 {
+			return nil, false
+		}
+		return templateCooked(lit.Tail), true
 	default:
 		return nil, false
 	}
