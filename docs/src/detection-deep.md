@@ -312,7 +312,7 @@ It follows the value through:
 - string concatenation and variables in quoted text, including `"${name}"`
 - decoding calls
 - function and method boundaries: what a function returns, and what it receives as an argument and then runs or stores
-- object properties that one method fills and another runs, and properties set or read from outside the class
+- object properties that one method fills and another runs, properties a constructor declares as parameters, and properties set or read from outside the class
 - global variables, `$GLOBALS` and other superglobals such as `$_SESSION`, entry by entry
 - a `file_put_contents` write, or an `fwrite` or `fputs` write to a file opened with `fopen`, into an `include` of the same path expression, however the text in it is quoted, joined or interpolated
 

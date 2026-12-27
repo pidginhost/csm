@@ -233,6 +233,31 @@ func TestSuperglobalAliases(t *testing.T) {
 	}
 }
 
+func TestPromotedProperties(t *testing.T) {
+	for src, want := range map[string]int{
+		`final class A { function __construct(protected readonly string $x) {} function run() { eval($this->x); } } (new A(REMOTE))->run();`:                                           1,
+		`class A { function __construct(public $x) {} } $a = new A(REMOTE); eval($a->x);`:                                                                                              1,
+		`class A { function __construct(private $a, private string $x = '') {} function run() { eval($this->x); } } new A(x: REMOTE);`:                                                 1,
+		`class A { function __construct(public $x) {} } class B extends A { function run() { eval($this->x); } } new B(REMOTE);`:                                                       1,
+		`trait T { function __construct(readonly array $x) {} } class B { use T; function run() { eval($this->x[0]); } } new B([REMOTE]);`:                                             1,
+		`class A { function __construct(public $x) {} function run() { eval($this->x); } } class B extends A { function __construct($y) { parent::__construct($y); } } new B(REMOTE);`: 1,
+		`new class(REMOTE) { function __construct(private $x) { $this->run(); } function run() { eval($this->x); } };`:                                                                 1,
+		`class A { function __construct(public &$x) { $x = REMOTE; } function run() { eval($this->x); } } new A($y);`:                                                                  1,
+		`class A { function __construct(public $x, public $y) {} function run() { eval($this->y); } } new A(REMOTE, '1;');`:                                                            0,
+		`class A { public $x; function __construct($x) {} function run() { eval($this->x); } } new A(REMOTE);`:                                                                         0,
+		`class A { function __construct(public $x) { $x = REMOTE; } function run() { eval($this->x); } } new A('1;');`:                                                                 0,
+		`class A { function __construct(public $x) {} } class B { public $x; function run() { eval($this->x); } } new A(REMOTE);`:                                                      0,
+	} {
+		for _, fetch := range []string{`curl_exec($c)`, `file_get_contents($p)`} {
+			code := strings.ReplaceAll(src, "REMOTE", fetch)
+			r := Analyze(context.Background(), []byte("<?php "+code))
+			if r.Status != StatusAnalyzed || len(r.Results) != want || want == 0 && len(r.PrecisionLoss) != 0 {
+				t.Errorf("%s: got %+v, want %d flows", code, r, want)
+			}
+		}
+	}
+}
+
 // Code that shares content between bodies without running any of it.
 func TestContentSharedWithoutRunning(t *testing.T) {
 	for name, src := range map[string]string{

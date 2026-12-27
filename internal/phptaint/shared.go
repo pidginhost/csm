@@ -898,6 +898,39 @@ func (b *sharedBuilder) parameters(decl ast.Vertex, facts *scopeFacts) []sharedV
 	return out
 }
 
+// promote stores what a constructor receives in the properties its parameters
+// declare. PHP does that before the body runs, so a value the body gives the
+// parameter later is not stored, unless the two are one reference.
+func (b *sharedBuilder) promote(decl ast.Vertex, received *[]sharedVar, reads, writes *boundVars) {
+	class := b.this[decl]
+	if class == nil {
+		return
+	}
+	properties := map[string]*sharedRef{}
+	for name, p := range b.parametersOf(decl) {
+		if !p.promoted {
+			continue
+		}
+		ref := b.property(b.receiver(receiverKey{class: class}), name)
+		if ref == nil {
+			return
+		}
+		properties[name] = ref
+		if p.reference {
+			reads.add(name, ref)
+			writes.add(name, ref)
+		}
+	}
+	for _, v := range *received {
+		if ref := properties[v.name]; ref != nil {
+			// No variable of the file can have this name.
+			stored := "\x00" + v.name
+			*received = append(*received, sharedVar{stored, v.ref})
+			writes.add(stored, ref)
+		}
+	}
+}
+
 // boundVars collects bindings without repeats.
 type boundVars struct {
 	list []sharedVar
@@ -960,8 +993,10 @@ func (b *sharedBuilder) bindBodies(passes map[ast.Vertex][]passedArg) {
 		if class := b.this[decl]; class != nil && body.computes {
 			body.this = b.property(b.receiver(receiverKey{class: class}), "")
 		}
+		received := b.parameters(decl, facts)
+		b.promote(decl, &received, &reads, &writes)
 		b.flow.imports[decl] = reads.list
-		facts.imports = append(slices.Clip(reads.list), b.parameters(decl, facts)...)
+		facts.imports = append(slices.Clip(reads.list), received...)
 		facts.passes, body.exports = passes[decl], writes.list
 		bodies[i] = body
 	}
