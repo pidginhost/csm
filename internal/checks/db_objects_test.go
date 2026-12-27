@@ -1190,6 +1190,10 @@ func mySQLGrantBodies() []string {
 		"UPDATE wp_usermeta SET meta_key = 'x', wp_usermeta 1.e+.meta_value = " + g,
 		"INSERT INTO wp_usermeta VALUES 1.e(NULL,5,'wp_capabilities'," + g + ")",
 		"UPDATE wp_usermeta SET meta_value = CONCAT .5e-(" + g + ")",
+		// It reads the dot behind the number as part of a name.
+		"UPDATE (SELECT 1 5set, 1 5char) b JOIN (SELECT 1 q) c ON b 1.e.5set JOIN wp_usermeta m ON b 1.e.5char SET m.meta_value = " + g,
+		"UPDATE (SELECT 1 5set, 1 5char) b JOIN (SELECT 1 q) c ON b 1.e+.5set JOIN wp_usermeta m ON b 1.e+.5char SET m.meta_value = " + g,
+		"UPDATE (SELECT 1 5set, 1 5char) b JOIN (SELECT 1 q) c ON `b`.5e-.5set JOIN wp_usermeta m ON `b`1.5E.5char SET m.meta_value = " + g,
 	}
 }
 

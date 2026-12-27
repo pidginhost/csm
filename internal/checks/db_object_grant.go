@@ -14,11 +14,10 @@ type dbObjectToken struct {
 }
 
 // dbObjectTokens matches what is not quoted. Comments have no group. NOW() is the
-// server's own function only without a space. As on the server, a letter ends a
-// number with a fraction or an exponent, and only a letter or digit after the dot
-// continues a name.
+// server's own function only without a space. A number with a fraction or an
+// exponent has a group of its own for a letter right behind it.
 const dbObjectTokens = `|((?i:now|curdate|sysdate|current_timestamp|unix_timestamp|utc_timestamp)\(\)|@[\w$@.\x{80}-\x{10ffff}]*)` +
-	`|((?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d*)?|\d+[eE][+-]?\d+)|([\w$\x{80}-\x{10ffff}]+(?:\.[\w$\x{80}-\x{10ffff}]+)*)` +
+	`|((?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)([\w$\x{80}-\x{10ffff}])?|([\w$\x{80}-\x{10ffff}]+(?:\.[\w$\x{80}-\x{10ffff}]+)*)` +
 	`|/\*(?:\*/|[^!].*?\*/)|#[^\n]*|--(?:\n|[\x00-\x20][^\n]*)|\S`
 
 var (
@@ -35,6 +34,7 @@ type dbObjectCode struct {
 	ansi      bool     // double quotes can hold a name
 	declares  bool     // a column name can be a variable
 	rowAlias  bool     // new or old can be a table
+	unclear   bool     // a number runs into a word, which the servers split in their own ways
 }
 
 // lexDBObject reads the statement that creates an object, or only its body, in
@@ -64,12 +64,10 @@ func lexDBObject(sql, mode string) dbObjectCode {
 		case m[2] != "":
 			c.tokens = append(c.tokens, dbObjectToken{'w', strings.ToLower(m[2])})
 		case m[3] != "":
-			// MySQL skips a number with an empty exponent.
-			if !strings.ContainsAny(m[3][len(m[3])-1:], "eE+-") {
-				c.tokens = append(c.tokens, dbObjectToken{'w', "0"})
-			}
-		case m[4] != "":
-			for i, name := range strings.Split(strings.ToLower(m[4]), ".") {
+			c.tokens = append(c.tokens, dbObjectToken{'w', "0"})
+			c.unclear = c.unclear || m[4] != ""
+		case m[5] != "":
+			for i, name := range strings.Split(strings.ToLower(m[5]), ".") {
 				if i > 0 {
 					c.tokens = append(c.tokens, dbObjectToken{kind: '.'})
 				}
@@ -122,6 +120,9 @@ func grantsAdministrator(sql dbObjectSQL) bool {
 	c.functions = sql.functions
 	if !c.role {
 		return false
+	}
+	if c.unclear {
+		return true
 	}
 	writes := 0
 	for i := range c.tokens {
