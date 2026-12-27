@@ -11,7 +11,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- The Threat page counts each verified web firewall escalation once and ignores account names in request text.
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - CSM refuses YARA Forge updates that refer to other files.
@@ -59,6 +58,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
+- Addresses that repeatedly trip web application firewall rules now appear on the Threat page with an attack score.
 - A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
 - Demoting a WordPress user now removes the role on every site of a network, and the command fails when it changed no role.
 - PHP cleaning now leaves a file for review when it cannot tell whether the remaining code is safe. Some plugin and theme main files need this.
