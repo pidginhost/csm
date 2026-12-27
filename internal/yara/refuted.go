@@ -21,7 +21,8 @@ func MatchRefuted(rule string, content []byte) bool {
 
 const (
 	// \v is named because YARA counts it as \s and Go does not.
-	unitEvidence = "(?:/tmp/|/shm/|%[TV]/|\\b(?:curl|wget|ncat|netcat|nc(?:\\.(?:traditional|openbsd))?)(?:[\\s\\v;\"'`|&<>$)\\\\]|$))"
+	unitEvidence = "(?:/tmp/|" + unitOther + ")"
+	unitOther    = "(?:/shm/|%[TV]/|\\b(?:curl|wget|ncat|netcat|nc(?:\\.(?:traditional|openbsd))?)(?:[\\s\\v;\"'`|&<>$)\\\\]|$))"
 	unitBin      = `(?:(?:/usr)?/s?bin/)?`
 	unitPrepare  = `(?:` + unitBin + `flock +-n +[\w./][\w./-]* +)?` + unitBin + `(?:mkdir|rmdir|rm|touch|chown|chgrp|chmod|test|\[|true|install +-d)`
 	// % is out because an instance name can hold shell code.
@@ -33,6 +34,12 @@ var (
 	// that writes a unit.
 	unitStart   = regexp.MustCompile(`ExecStart=.*` + unitEvidence)
 	unitSuspect = regexp.MustCompile(unitEvidence)
+	unitTmp     = regexp.MustCompile(`(\S*?)/tmp/`)
+	// What leads to an application's own tmp directory: a plain path of at least
+	// two parts. The system's have fewer, or go through a process.
+	unitOwnDir  = regexp.MustCompile(`^(?:[\w-]+=)?["']?(?:/\w[\w@.-]*|%h)(?:/\w[\w@.-]*)+$`)
+	unitProcess = regexp.MustCompile(`/(?:proc|dev)/`)
+	unitElse    = regexp.MustCompile(unitOther)
 	unitCommand = regexp.MustCompile(`^\s*(Exec[A-Z][A-Za-z]*)\s*=(.*)`)
 	unitComment = regexp.MustCompile(`^[ \t]*[#;]`)
 	// Line ends of systemd 240 and newer, and of older versions.
@@ -44,8 +51,9 @@ var (
 )
 
 // suspiciousUnit reports whether a unit command names a temporary directory or
-// a network tool. Outside ExecStart, preparing files is no evidence. The host's
-// systemd version is not known here, so either reading counts.
+// a network tool. Outside ExecStart, preparing files is no evidence, and neither
+// is a tmp directory that belongs to an application. The host's systemd version
+// is not known here, so either reading counts.
 func suspiciousUnit(content []byte) bool {
 	return unitStart.Match(content) ||
 		suspiciousDirective(content, unitNewline, true) ||
@@ -67,13 +75,27 @@ func suspiciousDirective(content []byte, newline *regexp.Regexp, skipComments bo
 			line[end-1] = ' '
 			continue
 		}
-		if m := unitCommand.FindSubmatch(line); m != nil && unitSuspect.Match(m[2]) &&
-			(string(m[1]) == "ExecStart" || !unitPrepares.Match(m[2])) {
+		if m := unitCommand.FindSubmatch(line); m != nil && suspiciousCommand(string(m[1]), m[2]) {
 			return true
 		}
 		line = line[:0]
 	}
 	return false
+}
+
+func suspiciousCommand(directive string, command []byte) bool {
+	if directive == "ExecStart" {
+		return unitSuspect.Match(command)
+	}
+	if unitPrepares.Match(command) {
+		return false
+	}
+	for _, m := range unitTmp.FindAllSubmatch(command, -1) {
+		if !unitOwnDir.Match(m[1]) || unitProcess.Match(m[1]) {
+			return true
+		}
+	}
+	return unitElse.Match(command)
 }
 
 const (
