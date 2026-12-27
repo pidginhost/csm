@@ -6,13 +6,11 @@ import (
 )
 
 // MatchRefuted reports whether a rule match on content is disproved. A few
-// rules only select candidates, because the verdict takes a parser or an
-// exception that patterns cannot express. Both engines call this, so they give
+// rules only select candidates, because the verdict takes an exception that
+// patterns cannot express. Both engines call this, so they give
 // the same verdict.
 func MatchRefuted(rule string, content []byte) bool {
 	switch rule {
-	case "backdoor_systemd_service", "backdoor_systemd_service_malicious":
-		return !suspiciousUnit(content)
 	case "phishing_workers_dev_exfil", "phishing_credential_exfil":
 		return workersOwnAPI(content)
 	}

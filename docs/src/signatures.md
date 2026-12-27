@@ -563,7 +563,7 @@ The web shell signatures that look for a PHP call beside request input, a plugin
 
 #### Tool, drug and group names
 
-Signatures that look for a tool, drug or group name need the name itself, not a longer word that contains it. `rsync` is not `nc`, and `specialist` is not a drug.
+Signatures that look for a tool, drug or group name need the name itself, not a longer word that contains it. `rsync` is not `nc`, and `specialist` is not a drug. A systemd unit also needs a suspicious command, not only an `ExecStart` line.
 
 #### Crawler redirects
 
@@ -598,16 +598,6 @@ The reverse shell signatures need a shell that takes its commands from the netwo
 
 - A Python program that connects to a server and also runs commands of its own.
 - A backup script that writes through a named pipe.
-
-#### Systemd units
-
-A unit is judged by its commands. CSM reads continued lines and quotes the way systemd does.
-
-- In `ExecStart`, any temporary path is evidence unless its use is known to be harmless: a socket, process, lock or log file option, a temporary directory setting, the lock file of `flock`, or the log of a single shell command.
-- `curl`, `wget` and netcat in `ExecStart` are evidence. Netcat that only talks to a local socket is not.
-- In the other `Exec` lines, only a temporary program that the command starts is evidence. Preparing or removing a temporary file is not.
-
-An `ExecStart` command that also holds inline shell code or a variable gets no exception for its temporary paths.
 
 #### Cryptocurrency miners
 

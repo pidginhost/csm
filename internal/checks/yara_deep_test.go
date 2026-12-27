@@ -62,6 +62,28 @@ func TestCheckYARADeepFindsDormantFile(t *testing.T) {
 	}
 }
 
+// The unit signature treats every temporary path and netcat call as evidence,
+// and packages ship units with both. The deep scan reads only site files and
+// does not follow links out of a site, so it never reads those units.
+func TestCheckYARADeepSkipsPackagedUnits(t *testing.T) {
+	host := t.TempDir()
+	site := filepath.Join(host, "home/alice/public_html")
+	packaged := writeYARADeepFile(t, host, "usr/lib/systemd/system/a.service", "dormant malware")
+	copied := writeYARADeepFile(t, site, "copy.service", "dormant malware")
+	for name, target := range map[string]string{"linked.service": packaged, "units": filepath.Dir(packaged)} {
+		if err := os.Symlink(target, filepath.Join(site, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yara.SetActive(&deepYARATestBackend{})
+	t.Cleanup(func() { yara.SetActive(nil) })
+
+	findings := CheckYARADeep(context.Background(), &config.Config{AccountRoots: []string{site}}, nil)
+	if len(findings) != 1 || findings[0].FilePath != copied {
+		t.Fatalf("findings = %+v, want only the copy in the site", findings)
+	}
+}
+
 func TestCheckYARADeepReportsIncompleteScan(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "index.php"), []byte("clean"), 0o600); err != nil {
