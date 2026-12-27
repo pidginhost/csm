@@ -578,10 +578,11 @@ The gambling link signature is YAML-only. Words that also have an ordinary meani
 Nearly every Chinese shop or company page hides an element somewhere and links to other sites, so those two together are not evidence. The signature needs one of these:
 
 - A hidden element that starts with Chinese text followed by an external link.
-- A gambling, betting, potency drug or invoice spam phrase inside a hidden element, on a page with an external link.
+- A phrase that advertises gambling, betting, illegal drugs, forged documents or pirate game servers, with an external link in the same hidden element.
+- A hidden element that starts with a potency drug or casino word followed by an external link.
 - Two neighbouring external links named after a betting phrase, or two such phrases in the title or description, on a page that hides something.
 
-A news page about gambling, or a pharmacy that lists a potency drug, is not evidence.
+A news page about gambling is not evidence. Neither is a hidden menu in which a pharmacy lists a potency drug, a hotel names a casino, or an accountant offers to issue invoices.
 
 #### Phishing pages
 

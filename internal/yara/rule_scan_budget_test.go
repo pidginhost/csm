@@ -478,6 +478,8 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"hidden_terms.html":  []byte("<html>href=//a " + strings.Repeat("display:none></d \u535a\u5f69 ", 24_000)),
 			"near_limit.html":    []byte("<html>href=//a" + strings.Repeat("display:none></d", 140) + strings.Repeat("\u535a\u5f69", 142)),
 			"meta_terms.html":    []byte("<html>display:none " + strings.Repeat("<meta \u535a\u5f69 ", 45_000)),
+			"goods.html":         []byte("<html>" + strings.Repeat("display:none>\u4f1f\u54e5 casino ", 18_000) + "href=//a"),
+			"linked.html":        []byte("<html>" + strings.Repeat("display:none> href=//a ", 26_000) + "\u535a\u5f69"),
 			"far_links.html":     []byte("<html>display:none " + strings.Repeat("href=//a>\u535a\u5f69</a"+strings.Repeat(" ", 1_900), 300)),
 			"english_terms.html": []byte("<html>display:none href=//a " + strings.Repeat("casino ", 85_000)),
 			"hidden_text.html":   []byte("<html>" + strings.Repeat("display:none>\u4e2d\u6587\u5185\u5bb9", 24_000) + "href=//a"),
