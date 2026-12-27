@@ -2,6 +2,7 @@ package checks
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -51,6 +52,38 @@ func TestRequestLimitsFollowTheWebServer(t *testing.T) {
 	}
 }
 
+func TestRequestLimitsNeedCPanel(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "modsec2.user.conf")
+	old := userConfPlatform
+	t.Cleanup(func() { userConfPlatform = old })
+	userConfPlatform = func() platform.Info { return platform.Info{WebServer: platform.WSApache} }
+	DeployModSecUserConf([]string{dest}, shippedModSecRules(t))
+	got := readString(t, dest)
+	if strings.Contains(got, "initcol:") || !strings.Contains(got, "id:9900115,") {
+		t.Fatal("Apache outside cPanel must receive only the ordinary rules")
+	}
+}
+
+func TestRequestLimitDirectoryUsesApplicablePermissionBits(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for mode, want := range map[os.FileMode]bool{0o700: true, 0o503: false, 0o570: false} {
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := webServerCanWrite(info, []string{u.Username}, false); got != want {
+			t.Errorf("directory owned by web server with mode %o: writable = %v, want %v", mode, got, want)
+		}
+	}
+}
+
 func TestRequestLimitRulesNameTheWholeBlock(t *testing.T) {
 	_, block, _ := strings.Cut(string(shippedModSecRules(t)), "# BEGIN cPanel only")
 	block, _, _ = strings.Cut(block, "# END cPanel only")
@@ -94,7 +127,16 @@ func TestCheckModSecRequestLimits(t *testing.T) {
 		// One record for everything the vendor and CSM count can be put back by a
 		// request held open.
 		{name: "address key first", user: "SecAction phase:1,nolog,pass,id:5000134,initcol:ip=%{REMOTE_ADDR}\n", mode: 0o733, want: dest + ":1 opens the ip collection first"},
+		{name: "disabled vendor first", user: "<IfModule !security2_module>\n" + crs + "</IfModule>\n", mode: 0o733},
+		{name: "disabled removal", end: "<IfModule !security2_module>\nSecRuleRemoveById 9900114\n</IfModule>\n", mode: 0o733},
+		{name: "disabled data directory", end: "<IfModule !security2_module>\nSecDataDir /missing\n</IfModule>\n", mode: 0o733},
+		{name: "one site opens a collection", user: "<VirtualHost *:80>\n" + crs + "</VirtualHost>\n", mode: 0o733},
+		{name: "message mentions a collection", user: "SecAction \"id:12,phase:1,pass,msg:'initcol:ip=foo'\"\n", mode: 0o733},
+		{name: "message mentions a later phase", user: "SecAction \"id:12,phase:1,pass,msg:'phase:2',initcol:ip=%{REMOTE_ADDR}\"\n", mode: 0o733, want: dest + ":1 opens the ip collection first"},
 		{name: "commented vendor first", user: "# " + crs, mode: 0o733},
+		{name: "later phase chain", user: "SecRule ARGS x \"id:12,phase:2,pass,chain\"\nSecRule ARGS y \"initcol:ip=%{REMOTE_ADDR}\"\n", mode: 0o733},
+		{name: "unknown condition", end: "<IfDefine EXTRA>\nSecRuleRemoveById 9900114\n</IfDefine>\n", mode: 0o733, want: "conditional"},
+		{name: "missing include", end: "Include missing.conf\n", mode: 0o733, want: "cannot read"},
 		{name: "later phase first", user: strings.Replace(crs, "phase:1", "phase:2", 1), mode: 0o733},
 		{name: "other key first", user: crs, mode: 0o733, want: dest + ":1 opens the ip collection first"},
 		{name: "no data directory", mode: 0o733, want: "SecDataDir is not set"},
@@ -172,6 +214,22 @@ func TestCheckModSecRequestLimits(t *testing.T) {
 		}
 	}
 	for name, body := range map[string]string{
+		"inactive login deny":       strings.Replace(strings.Replace(section, "SecRule IP:WP_LOGIN_COUNT \"@gt", "<IfModule !security2_module>\nSecRule IP:WP_LOGIN_COUNT \"@gt", 1), "# --- Rate-limit WordPress REST", "</IfModule>\n# --- Rate-limit WordPress REST", 1),
+		"inactive include":          "<IfModule !security2_module>\n" + section + "\n</IfModule>\n",
+		"included only on one site": "<VirtualHost *:80>\n" + section + "\n</VirtualHost>\n",
+		"missing end marker":        strings.Replace(section, vpEndMarker, "", 1),
+		"nonblocking login rule":    strings.Replace(section, "id:9900114,phase:1,deny", "id:9900114,phase:1,pass", 1),
+		"missing login deny":        strings.Replace(section, "id:9900114,", "id:1234,", 1),
+		"missing window":            strings.Replace(section, "id:9900160,", "id:1234,", 1),
+		"missing login collection":  strings.Replace(section, "initcol:ip=%{REMOTE_ADDR}_login_%{tx.csm_window},", "", 1),
+	} {
+		writeUserConf(body)
+		if got, found := CheckModSecRequestLimits(info); !found || got.Problem == "" || got.Fix == "" {
+			t.Errorf("%s: want warning, got %+v, %v", name, got, found)
+		}
+	}
+	for name, body := range map[string]string{
+		"old number":     strings.Replace(strings.Replace(section, "id:9900114,", "id:900114,", 1), vpEndMarker, "SecRuleRemoveById 900114\n"+vpEndMarker, 1),
 		"overrides file": section + "\nInclude " + conf("conf.d/modsec/modsec2.csm-overrides.conf") + "\n",
 		"inline":         strings.Replace(section, vpEndMarker, "SecRuleRemoveById 9900114\n"+vpEndMarker, 1),
 	} {
@@ -181,6 +239,16 @@ func TestCheckModSecRequestLimits(t *testing.T) {
 		}
 	}
 	writeUserConf(section)
+
+	unreadable := conf("directory")
+	if err := os.Mkdir(unreadable, 0700); err != nil {
+		t.Fatal(err)
+	}
+	vpDestPaths = []string{unreadable}
+	if got, found := CheckModSecRequestLimits(info); !found || got.Problem == "" || got.Fix == "" {
+		t.Errorf("unreadable rules file: want warning, got %+v, %v", got, found)
+	}
+	vpDestPaths = []string{dest}
 
 	lite := info
 	lite.WebServer = platform.WSLiteSpeed

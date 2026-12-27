@@ -358,6 +358,22 @@ func pickDisposition(actionStr string) string {
 	return ""
 }
 
+// CollectionActions describes the phase and chaining of a rule and whether
+// it opens the IP collection. Message text can quote any of these actions.
+func CollectionActions(actions string) (phase int, chained, opensIP bool) {
+	for _, token := range tokenizeActionString(actions) {
+		name, value, _ := strings.Cut(token, ":")
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "chain":
+			chained = true
+		case "initcol":
+			collection, _, ok := strings.Cut(strings.Trim(strings.TrimSpace(value), "'"), "=")
+			opensIP = opensIP || ok && strings.EqualFold(collection, "ip")
+		}
+	}
+	return actionPhase(actions), chained, opensIP
+}
+
 // actionPhase returns the phase an action list names, or 0 if it names none.
 // ModSecurity also accepts request, response and logging for 2, 4 and 5.
 func actionPhase(actionStr string) int {

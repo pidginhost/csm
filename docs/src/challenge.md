@@ -107,6 +107,8 @@ When a client passes the challenge:
 
 Passing the challenge changes nothing in the firewall. The visitor is treated like any other client from then on: normal rate limits and blocks still apply, and a later attack signal can list the IP again.
 
+After solving the puzzle or CAPTCHA at the public challenge URL, visitors see a confirmation and can retry the original request on the site.
+
 The challenge page, the verify endpoint and the CAPTCHA fallback answer only for IPs currently on the challenge list. Anyone else gets 404.
 
 ### Passed challenges

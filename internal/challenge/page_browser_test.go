@@ -208,3 +208,48 @@ func TestNeitherCheckAcceptsTheProofOfTheOther(t *testing.T) {
 		})
 	}
 }
+
+// A missing field is not a submitted proof, even when any solution would pass.
+func TestChallengeRequiresSubmittedSolution(t *testing.T) {
+	const ip = "192.0.2.7"
+	s, list := newTestServer(t, baseCfg())
+	list.Add(ip, "test", time.Hour)
+	form := servedChallenge(t, s, ip)
+	form.Del("solution")
+	form.Set("captcha-token", "widget-response")
+	if code := submitChallenge(s, ip, form); code != http.StatusForbidden || !list.Contains(ip) {
+		t.Fatalf("missing solution returned %d, still listed %v", code, list.Contains(ip))
+	}
+	form.Set("solution", "0")
+	if code := submitChallenge(s, ip, form); code != http.StatusOK || list.Contains(ip) {
+		t.Fatalf("resubmission returned %d, still listed %v", code, list.Contains(ip))
+	}
+}
+
+// The public integration redirects to the listener. Its page URL stops
+// working the moment the verification succeeds.
+func TestChallengeCompletionOnPublicListener(t *testing.T) {
+	const ip = "192.0.2.7"
+	for _, endpoint := range []string{"/challenge/captcha-verify", "/challenge/verify"} {
+		s, list := newTestServer(t, baseCfg())
+		configureCaptcha(t, s, true)
+		list.Add(ip, "test", time.Hour)
+		form := servedChallenge(t, s, ip)
+		if endpoint == "/challenge/captcha-verify" {
+			form.Del("solution")
+			form.Set("captcha-token", "widget-response")
+		}
+		const host = "https://challenge.example.com:8439"
+		form.Set("dest", host+"/challenge?dest=https://shop.example.com/cart")
+		req := httptest.NewRequest(http.MethodPost, host+endpoint, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.RemoteAddr = ip + ":55000"
+		rr := httptest.NewRecorder()
+		s.srv.Handler.ServeHTTP(rr, req)
+		body := rr.Body.String()
+		if rr.Code != http.StatusOK || list.Contains(ip) || !strings.Contains(body, "Verified") ||
+			strings.Contains(body, "refresh") || strings.Contains(body, "shop.example.com") {
+			t.Errorf("%s: status %d, still listed %v, want confirmation without redirect", endpoint, rr.Code, list.Contains(ip))
+		}
+	}
+}
