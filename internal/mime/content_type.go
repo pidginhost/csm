@@ -82,6 +82,15 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 	// Raw values by parameter and by what follows its name: "", "*", "*0", "*0*".
 	forms := map[string]map[string]string{"boundary": {}, "filename": {}, "name": {}}
 	extended, plain := map[string][]string{}, map[string][]string{}
+	// Names and boundaries share one reader, but only a boundary decides
+	// where the parts are.
+	var boundaryProblems ExtractionResult
+	problems := func(base string) *ExtractionResult {
+		if base == "boundary" {
+			return &boundaryProblems
+		}
+		return result
+	}
 	for _, segment := range splitMediaParams(v[end:]) {
 		key, raw, ok := strings.Cut(segment, "=")
 		if !ok {
@@ -125,12 +134,12 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 					case "":
 						h.otherBoundaries = append(h.otherBoundaries, nameReadings(raw, value)...)
 					case "*":
-						h.otherBoundaries = append(h.otherBoundaries, decodeExtendedValue(value, base, result))
+						h.otherBoundaries = append(h.otherBoundaries, decodeExtendedValue(value, base, problems(base)))
 					}
 				}
 				// Clients disagree on which one counts.
 				markPartial(result, "message header repeats "+base+" with different values")
-				h.unclear = h.unclear || base == "boundary" && form != "" && form != "*"
+				h.unclear = h.unclear || base == "boundary" && form != "" && (form != "*" || !clean)
 			}
 			if base == "boundary" || form != "" && form != "*" {
 				continue
@@ -143,7 +152,7 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 			plain[base] = append(plain[base], readings...)
 		case "*":
 			for _, reading := range readings {
-				extended[base] = append(extended[base], decodeExtendedValue(reading, base, result))
+				extended[base] = append(extended[base], decodeExtendedValue(reading, base, problems(base)))
 			}
 		}
 		if !clean && (base == "boundary" || form != "" && form != "*") {
@@ -158,7 +167,7 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 
 	values := func(base string) []string {
 		list := extended[base]
-		if joined, ok := joinParamPieces(forms[base], base, result); ok {
+		if joined, ok := joinParamPieces(forms[base], base, problems(base)); ok {
 			list = append(list, joined)
 		}
 		return append(list, plain[base]...)
@@ -170,6 +179,10 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 			h.otherBoundaries = append(h.otherBoundaries, value)
 			markPartial(result, "message header repeats boundary with different values")
 		}
+	}
+	if boundaryProblems.Partial {
+		markPartial(result, boundaryProblems.PartialReason)
+		h.unclear = true
 	}
 	h.names = append(values("filename"), values("name")...)
 	for _, name := range h.names {

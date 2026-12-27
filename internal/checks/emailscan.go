@@ -422,7 +422,8 @@ func decodeBase64Body(raw []byte, contentTypes []string, transferEncodings ...st
 // Frame parts before parsing their headers so malformed headers cannot stop
 // iteration at the next sibling. A clipped final part is still worth scanning.
 func visitBase64MIMEParts(body []byte, boundary string, visit func([]byte)) {
-	delimiter := "--" + boundary
+	// Readers drop spaces at the end of a delimiter line.
+	delimiter := "--" + strings.TrimRight(boundary, "\r\n \t")
 	closing := delimiter + "--"
 	start := -1
 	for offset := 0; offset < len(body); {

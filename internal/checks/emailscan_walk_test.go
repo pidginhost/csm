@@ -89,6 +89,13 @@ func TestMailWalkUnclearBoundaryIsReported(t *testing.T) {
 		"boundary behind value": {"multipart/mixed; charset=utf-8 boundary=B", "B"},
 		"spaced boundary":       {"multipart/mixed; boundary=A B", "A B"},
 		"escaped boundary":      {`multipart/mixed; boundary="A\B"`, "AB"},
+		"mixed piece forms":     {"multipart/mixed; boundary*0=A; boundary*0*=X; boundary*1=B", "XB"},
+		"missing piece":         {"multipart/mixed; boundary*0=A; boundary*2=B", "AB"},
+		"split escape":          {"multipart/mixed; boundary*0*=A%4; boundary*1*=2", "AB"},
+		"unknown charset":       {"multipart/mixed; boundary*=utf-16''AB", "A?B"},
+		"repeated encoded":      {"multipart/mixed; boundary*=''A; boundary*=''A B", "A B"},
+		"space at the end":      {`multipart/mixed; boundary="B "`, "B"},
+		"encoded space":         {"multipart/mixed; boundary*=''B%20", "B"},
 		"two types":             {"text/plain, multipart/mixed; boundary=B", "B"},
 		"padded before":         {"multipart/mixed" + strings.Repeat("; x=a", 5000) + "; boundary=B", "B"},
 		"padded behind":         {"multipart/mixed; boundary=B" + strings.Repeat(";", 5000), "B"},
@@ -99,7 +106,7 @@ func TestMailWalkUnclearBoundaryIsReported(t *testing.T) {
 			t.Errorf("%s: unread part reported as complete", name)
 		}
 	}
-	for _, ct := range []string{"multipart/mixed; boundary*0=A; boundary*1=B", `multipart/mixed; boundary="AB"; charset=utf-8`, `multipart/mixed; boundary="AB" charset=utf-8`, "multipart/mixed; boundary=AB charset=utf-8", "text/plain; charset=us-ascii (plain)", "", "text/html UTF-8", "text/html; charset=utf-8, text/plain", "text/html charset=UTF-8", "html"} {
+	for _, ct := range []string{"multipart/mixed; boundary*0=A; boundary*1=B", `multipart/mixed; boundary="AB"; charset=utf-8`, `multipart/mixed; boundary="AB" charset=utf-8`, "multipart/mixed; boundary=AB charset=utf-8", "multipart/mixed; boundary*0*=us-ascii''%41; boundary*1=B", "text/plain; charset=us-ascii (plain)", "", "text/html UTF-8", "text/html; charset=utf-8, text/plain", "text/html charset=UTF-8", "html"} {
 		decoded, complete := decodeBase64Body([]byte("--AB"+part+"AB--\n"), []string{ct})
 		if !complete || strings.HasPrefix(ct, "multipart") != strings.Contains(decoded, encodedPhishHTML) {
 			t.Errorf("ordinary type %q: complete=%t", ct, complete)
