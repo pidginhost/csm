@@ -145,7 +145,9 @@ func (s *state) changedAllocs(src *state, ids []allocID) map[allocID]bool {
 		*s.work += o.size()
 		note := func(v value) bool {
 			for ref := range v.allocs {
-				leading[ref] = append(leading[ref], id)
+				if in := leading[ref]; len(in) == 0 || in[len(in)-1] != id {
+					leading[ref] = append(in, id)
+				}
 			}
 			return false
 		}

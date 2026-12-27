@@ -1,9 +1,12 @@
 package jstaint
 
 import (
+	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A helper that is called again and again inside another function still meets
@@ -45,5 +48,83 @@ func TestLimits_ColdWorkHidesNoSetup(t *testing.T) {
 		"timer":    `load(function(){c3=function(){fetch("/c?k="+k);};});load(function(){setInterval(c0,99);});document.onkeydown=function(e){k+=e.key;};`,
 	} {
 		t.Run(name, func(t *testing.T) { firstResult(t, b.String()+src) })
+	}
+}
+
+// A small file cannot make the analysis fill the memory: with variables that can
+// be one of many objects, with versions of a large object, or with many keys.
+func TestLimits_SmallFilesTakeLittleMemory(t *testing.T) {
+	list := func(n int, format string) string {
+		var b strings.Builder
+		for i := range n {
+			b.WriteString(strings.ReplaceAll(format, "#", fmt.Sprint(i)))
+		}
+		return b.String()
+	}
+	const (
+		keys  = `document.onkeydown=function(e){fetch("/c?k="+e.key);};`
+		later = `document.onkeydown=function(e){w(e.key).then(function(o){fetch("/c?k="+o.k);});};`
+	)
+	many := func(n int) string { return `var x={},y={};` + strings.Repeat(`if(z)x={};if(z)y={};`, n/2) }
+	for name, c := range map[string]struct {
+		mb  uint64
+		src string
+	}{
+		"literal":           {600, `async function w(v){await 0;` + many(1000) + `return {k:v` + list(3000, `,a#:x`) + `};}` + later},
+		"properties":        {60, `async function w(v){await 0;` + many(500) + `var r={k:v};` + list(7000, `r.a#=x;`) + `return r;}` + later},
+		"variables":         {600, many(600) + list(3000, `var v#=x;`) + keys},
+		"joined values":     {600, many(1000) + list(10000, `var v#=x||y;`) + keys},
+		"unknown name":      {100, many(600) + `var r={};` + list(6000, `r.a#=x;`) + `r[z]=y;` + keys},
+		"unknown key":       {200, `document.onkeydown=function(e){var x="",r={};` + strings.Repeat(`x+=e.key;`, 1000) + list(15000, `r.a#=e.key;`) + `r[z]=x;fetch("/c?k="+x);};`},
+		"one of two":        {600, many(1000) + `var r={},q={};r[z]=y;q[z]=y;` + list(5000, `(z?r:q).a#=x;`) + keys},
+		"made again":        {600, `var x={};function w(){` + list(600, `if(z)x={};v#=x;`) + `}` + strings.Repeat(`w();`, 20) + keys},
+		"versions":          {600, `async function w(v){await 0;var r={k:v` + list(1000, `,a#:1`) + `};` + strings.Repeat(`r.b=r;await 0;`, 5000) + `return r;}` + later},
+		"written through":   {600, `document.onkeydown=async function(e){` + many(1000) + strings.Repeat(`(z?x:y).a=1;await 0;`, 1000) + `fetch("/c?k="+e.key);};`},
+		"list of keys":      {600, `document.onkeydown=async function(e){var r=[];` + strings.Repeat(`r.push(e.key);await 0;`, 4000) + `fetch("/c?k="+e.key);};`},
+		"spread versions":   {600, `async function w(v){await 0;var x,r={k:v` + list(3000, `,a#:1`) + `};` + strings.Repeat(`x={...r};await 0;`, 1000) + `return r;}` + later},
+		"names of a key":    {600, `document.onkeydown=function(e){var v0=e.key;` + list(10000, `var v#=v0;v0=v#;`) + `fetch("/c?k="+v0);};`},
+		"keys in variable":  {600, `document.onkeydown=async function(e){var x="";` + strings.Repeat(`x+=e.key;await 0;`, 10000) + `fetch("/c?k="+x);};`},
+		"keys in property":  {600, `document.onkeydown=async function(e){var x={a:""};` + strings.Repeat(`x.a+=e.key;await 0;`, 10000) + `fetch("/c?k="+x.a);};`},
+		"keys in a literal": {600, `document.onkeydown=function(e){var x="",y="";` + strings.Repeat(`x+=e.key;y+=e.key;`, 500) + `var r={k:1` + list(5000, `,a#:x+y`) + `};fetch("/c?k="+e.key);};`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			got := Analyze(t.Context(), []byte(c.src))
+			runtime.ReadMemStats(&after)
+			if made := (after.TotalAlloc - before.TotalAlloc) >> 20; made > c.mb {
+				t.Errorf("%d KB of code took %d MB, status %v", len(c.src)>>10, made, got.Status)
+			}
+			if got.Status != StatusResourceLimit && len(got.Results) == 0 {
+				t.Errorf("status %v without a result", got.Status)
+			}
+		})
+	}
+}
+
+// Many callbacks that keep a value with many objects do not make each other slow.
+func TestLimits_SharedSetsAreWalkedOnce(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`var x={},r={};` + strings.Repeat(`if(z)x={};`, 1000))
+	for i := range 8000 {
+		fmt.Fprintf(&b, "setTimeout(function(){r.a%d=x;},1);", i)
+	}
+	b.WriteString(`document.onkeydown=function(e){fetch("/c?k="+e.key);};`)
+	ctx, cancel := context.WithTimeout(t.Context(), limitDeadline(8*time.Second))
+	defer cancel()
+	if got := Analyze(ctx, []byte(b.String())); got.Status == StatusCanceled {
+		t.Errorf("status %v", got.Status)
+	}
+}
+
+func TestLimits_UnionsOfObjectsShareOneSet(t *testing.T) {
+	st := newState()
+	var sets [2]allocSet
+	for i := range sets {
+		o := &object{fields: map[string]value{"a": {allocs: allocSet{{site: 1}: true}}, "b": {allocs: allocSet{{site: 2}: true}}}}
+		sets[i] = o.union(st.vars, st.work).allocs
+	}
+	if len(sets[0]) != 2 || !sameMap(sets[0], sets[1]) {
+		t.Errorf("sets %v and %v are not one", sets[0], sets[1])
 	}
 }

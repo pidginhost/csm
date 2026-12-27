@@ -1,7 +1,9 @@
 package jstaint
 
 import (
+	"reflect"
 	"strconv"
+	"unsafe"
 
 	"github.com/tdewolff/parse/v2/js"
 )
@@ -89,7 +91,14 @@ func reachableAllocs(st *state, roots []value, known pmap[*object]) []allocID {
 	seen := map[allocID]bool{}
 	var order []allocID
 	var stack []allocID
+	// Many values share one set.
+	pushed := map[unsafe.Pointer]bool{}
 	push := func(v value) {
+		set := reflect.ValueOf(v.allocs).UnsafePointer()
+		if pushed[set] {
+			return
+		}
+		pushed[set] = true
 		for id := range v.allocs {
 			if seen[id] {
 				continue

@@ -565,7 +565,7 @@ func (a *analysis) carriesKey(st *state, v value) bool {
 	for ref := range v.allocs {
 		if o := st.object(ref); o != nil {
 			a.budget.work++
-			if o.union(&a.budget.work).hot() || o.hot() {
+			if o.union(a.vars, &a.budget.work).hot() || o.hot() {
 				return true
 			}
 		}

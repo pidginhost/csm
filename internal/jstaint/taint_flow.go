@@ -641,7 +641,7 @@ func (a *analysis) evalExpr(expr js.IExpr, st *state) value {
 	}
 	// Every operator, assignment and sink copies its operands at least once.
 	a.budget.work += v.size()
-	return v
+	return st.vars.keep(v)
 }
 
 func (a *analysis) evalNode(expr js.IExpr, st *state) value {

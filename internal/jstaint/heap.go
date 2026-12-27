@@ -196,6 +196,18 @@ type varNumbers struct {
 	slots     []uint32
 	holding   int
 	heldSites map[int]int
+	// refs and copies count what maxKept bounds.
+	refs, copies int
+}
+
+func (x *varNumbers) full() bool { return max(x.refs, x.copies) > maxKept }
+
+// keep counts what v brings into memory and returns it with the shared copy of its
+// set of references.
+func (x *varNumbers) keep(v value) value {
+	v.allocs = x.intern(v.allocs)
+	x.copies += value{scalar: v.scalar}.size()
+	return v
 }
 
 // joinAllocs is mergeAllocs for the merges of states, which meet the same pairs
@@ -219,6 +231,9 @@ type allocUnion struct{ a, b, out allocSet }
 
 // intern returns the one copy of a set that is used for all equal ones.
 func (x *varNumbers) intern(s allocSet) allocSet {
+	if len(s) == 0 {
+		return s
+	}
 	var hash uint64
 	for id := range s {
 		h := uint64(heapKey(id)) * 0x9e3779b97f4a7c15
@@ -230,6 +245,7 @@ func (x *varNumbers) intern(s allocSet) allocSet {
 		}
 	}
 	x.sets[hash] = append(x.sets[hash], s)
+	x.refs += len(s)
 	return s
 }
 
@@ -283,6 +299,11 @@ func (s *state) note(holder uint32, v value) {
 		in, _ := s.holders.get(key)
 		if _, known := in.get(holder); !known {
 			*s.work++
+			if len(v.allocs) > 1 {
+				// It takes more than an entry of a set. Values with one object add
+				// no more than the code that makes them.
+				s.vars.refs += 3
+			}
 			s.holders = s.holders.set(key, in.set(holder, held))
 		}
 	}
@@ -354,6 +375,7 @@ func (s *state) lookupEnv(cv *js.Var) (value, bool) {
 
 func (s *state) setEnv(cv *js.Var, v value) {
 	*s.work++
+	v = s.vars.keep(v)
 	id := s.vars.id(cv)
 	s.note(varHolder(id), v)
 	s.env = s.env.set(id, &v)
@@ -378,12 +400,19 @@ func (s *state) object(id allocID) *object {
 // it first when any other state may still reach it. A caller that stores a value
 // with references in it must note them.
 func (s *state) mutObject(id allocID) *object {
+	// A small map takes as much memory as one with eight properties.
+	return s.ownObject(id, 8)
+}
+
+// ownObject is mutObject for a copy that counts as at least that many properties.
+func (s *state) ownObject(id allocID, least int) *object {
 	o := s.object(id)
 	if o == nil {
 		return nil
 	}
 	if o.owner != s.mut {
 		*s.work += 1 + len(o.fields)
+		s.vars.copies += max(len(o.fields), least) + len(o.elem.scalar) + len(o.wild.scalar)
 		o = o.clone()
 		o.owner = s.mut
 		s.heap = s.heap.set(heapKey(id), o)
@@ -408,6 +437,7 @@ func (s *state) noteObject(id allocID, o *object) {
 func (s *state) installObject(id allocID, o *object) {
 	o.owner = s.mut
 	*s.work++
+	s.vars.copies += len(o.fields)
 	s.noteObject(id, o)
 	s.heap = s.heap.set(heapKey(id), o)
 }
@@ -989,10 +1019,11 @@ func isArrayIndexName(name string) bool {
 }
 
 // union returns what a read with an unknown key can give.
-func (o *object) union(work *int) value {
+func (o *object) union(vars *varNumbers, work *int) value {
 	if o.all == nil {
 		*work += o.size()
 		all, _ := getField(o, fieldKey{kind: fieldWild})
+		all = vars.keep(all)
 		o.all = &all
 	}
 	return *o.all
@@ -1144,6 +1175,9 @@ func (a *analysis) writeWild(o *object, v value, definite bool) {
 	// A property that was overwritten since still lacks the earlier values.
 	o.wildPending = o.wildPending && !valueEqual(wild, v)
 	for k, fv := range o.fields {
-		o.fields[k] = mergeValue(fv, v)
+		if a.vars.full() {
+			return
+		}
+		o.fields[k] = a.vars.keep(joinValue(fv, v, a.vars, &a.budget.work))
 	}
 }

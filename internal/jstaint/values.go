@@ -286,7 +286,7 @@ func (a *analysis) storedMarks(st *state, v value) hostKind {
 	}
 	for ref := range v.allocs {
 		if o := st.object(ref); o != nil {
-			marks |= o.union(&a.budget.work).host & hostTexts
+			marks |= o.union(a.vars, &a.budget.work).host & hostTexts
 		}
 	}
 	return marks

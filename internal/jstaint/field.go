@@ -56,6 +56,10 @@ func (s *state) promoteCurrent(site int) {
 // rename moves the object at from to another name, or into the object that has
 // that name. One that nothing refers to is gone.
 func (s *state) rename(from, to allocID) {
+	if s.vars.full() {
+		// Each one can copy every set again.
+		return
+	}
 	if rewriteAlloc(s, from, to) {
 		// The object can refer to itself.
 		s.addObject(to, s.object(from))
@@ -156,7 +160,8 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 			return
 		}
 		used = true
-		o = st.mutObject(heapID(key))
+		// A reference gets another name once, so this adds up to little.
+		o = st.ownObject(heapID(key), 1)
 		if o.all != nil {
 			all := *o.all
 			apply(&all)
@@ -219,15 +224,12 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 			continue
 		}
 		st.note(objectHolder(id), rhs)
-		switch key.kind {
-		case fieldNamed:
+		switch {
+		case key.kind == fieldNamed || key.name != "":
 			o.setNamed(key.name, rhs, strong && !id.summary)
-		case fieldElem:
-			if key.name != "" {
-				o.setNamed(key.name, rhs, strong && !id.summary)
-			} else {
-				o.weakElem(rhs, strong && !id.summary)
-			}
+			o.fields[key.name] = st.vars.keep(o.fields[key.name])
+		case key.kind == fieldElem:
+			o.weakElem(rhs, strong && !id.summary)
 		default:
 			a.writeWild(o, rhs, strong && !id.summary)
 			if !a.alive() {
@@ -303,7 +305,7 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			continue
 		}
 		if key.kind == fieldWild {
-			*st.work += o.union(st.work).size()
+			*st.work += o.union(st.vars, st.work).size()
 		}
 		fv, definite := getField(o, key)
 		if o.kind == kindText {

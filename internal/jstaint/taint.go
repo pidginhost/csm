@@ -431,7 +431,7 @@ func (a *analysis) alive() bool {
 		a.err = err
 		return false
 	}
-	if a.budget.work > maxStateWork {
+	if a.budget.work > maxStateWork || a.vars != nil && a.vars.full() {
 		a.err = errWorkLimit
 		return false
 	}

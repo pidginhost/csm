@@ -117,7 +117,7 @@ func (a *analysis) inherited(st *state, v value, key fieldKey) (value, bool) {
 			seen[ref] = true
 			*st.work++
 			if key.kind == fieldWild {
-				*st.work += o.union(st.work).size()
+				*st.work += o.union(st.vars, st.work).size()
 			}
 			field, own := getField(o, key)
 			if own || storable(field) {

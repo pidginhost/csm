@@ -95,6 +95,11 @@ const (
 	// scripts and bundles needs 18,000,000; a file at the limit takes two to six
 	// seconds.
 	maxStateWork = 20_000_000
+	// maxKept bounds the references to objects that sets and lists of holders get,
+	// and also the properties and keys that are copied. All of these can stay in
+	// memory to the end, unlike most of what the work counts. The largest of the
+	// same scripts needs 780,000.
+	maxKept = 1_000_000
 )
 
 type analysisLimitError uint8
