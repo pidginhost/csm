@@ -2,6 +2,7 @@ package phptaintworker
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -42,6 +43,9 @@ type SupervisorConfig struct {
 type Supervisor struct {
 	cfg  SupervisorConfig
 	proc *workerproc.Supervisor
+	// strikes remembers content that made the worker fail, by failure status
+	// and SHA-256, so such a file keeps its status once it is refused.
+	strikes *workerproc.Strikes
 
 	mu   sync.Mutex
 	mode string
@@ -56,7 +60,7 @@ func NewSupervisor(cfg SupervisorConfig) (*Supervisor, error) {
 	if cfg.Timeout <= 0 {
 		return nil, errors.New("phptaintworker: timeout must be positive")
 	}
-	s := &Supervisor{cfg: cfg}
+	s := &Supervisor{cfg: cfg, strikes: workerproc.NewStrikes()}
 	proc, err := workerproc.New(workerproc.Config{
 		Name:    "phptaint worker",
 		Launch:  s.launch,
@@ -132,8 +136,28 @@ func (s *Supervisor) Analyze(ctx context.Context, src []byte) phptaint.Report {
 		// so it is the answer whatever state the worker side is in.
 		return gap(phptaint.StatusOversize, err.Error())
 	}
+	var refused phptaint.Status
+	// Both callbacks run in request order, so copies already waiting for the
+	// worker see the failures of those before them.
+	before := func() error {
+		if s.strikes.Len() == 0 {
+			return nil
+		}
+		for _, status := range []phptaint.Status{phptaint.StatusTimeout, phptaint.StatusWorkerFailure} {
+			if s.strikes.Blocked(strikeKey(status, src)) {
+				refused = status
+				return errStruckOut
+			}
+		}
+		return nil
+	}
+	after := func(err error) {
+		if errors.Is(err, workerproc.ErrWorkerFailed) {
+			s.strikes.Record(strikeKey(failureStatus(err), src))
+		}
+	}
 	var report phptaint.Report
-	_, _, err = s.proc.Call(ctx, req, nil, func(reply workerproc.Frame, _ []*os.File) (bool, error) {
+	_, _, err = s.proc.CallGuarded(ctx, req, nil, func(reply workerproc.Frame, _ []*os.File) (bool, error) {
 		var out phptaintipc.AnalyzeResult
 		if decodeErr := phptaintipc.DecodePayload(reply, &out); decodeErr != nil {
 			return false, decodeErr
@@ -143,10 +167,12 @@ func (s *Supervisor) Analyze(ctx context.Context, src []byte) phptaint.Report {
 		}
 		report = out.Report
 		return report.Status == phptaint.StatusPanic, nil
-	})
+	}, before, after)
 	switch {
 	case err == nil:
 		return report
+	case errors.Is(err, errStruckOut):
+		return gap(refused, err.Error())
 	case errors.Is(err, workerproc.ErrStopped):
 		return gap(phptaint.StatusWorkerFailure, "supervisor stopped")
 	case errors.Is(err, workerproc.ErrTimeout):
@@ -156,6 +182,22 @@ func (s *Supervisor) Analyze(ctx context.Context, src []byte) phptaint.Report {
 	default:
 		return gap(phptaint.StatusWorkerFailure, err.Error())
 	}
+}
+
+// errStruckOut refuses content without starting a worker, so it does not
+// count toward the breaker that every other file shares.
+var errStruckOut = errors.New("the worker repeatedly failed on this content; not tried again for now")
+
+func failureStatus(err error) phptaint.Status {
+	if errors.Is(err, workerproc.ErrTimeout) {
+		return phptaint.StatusTimeout
+	}
+	return phptaint.StatusWorkerFailure
+}
+
+func strikeKey(status phptaint.Status, src []byte) string {
+	sum := sha256.Sum256(src)
+	return status.String() + ":" + string(sum[:])
 }
 
 func gap(status phptaint.Status, reason string) phptaint.Report {

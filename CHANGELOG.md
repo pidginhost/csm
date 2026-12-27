@@ -20,6 +20,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now detects more forms of reverse shell scripts.
 - CSM now finds hidden background programs among normal lines in shell startup files.
 - Scheduled scans now find more web shells written as Bash, Perl and Python CGI scripts.
+- PHP taint analysis now finds downloaded code in more kinds of variable assignment.
+- PHP taint analysis now finds downloaded code that runs through more forms of quoted text.
+- PHP taint analysis now finds more scripts that save downloaded code to a file, in one step or several, and then include that file.
+- PHP taint analysis now finds code cut out of a downloaded page before it runs.
+- Crafted PHP files can no longer hold up a scan by making taint analysis slow.
+- One PHP file that keeps stopping the taint analyzer no longer pauses analysis of other accounts.
+- PHP taint analysis now covers more WordPress and socket functions that download content, and responses captured from page output.
 
 ### Changed
 
@@ -193,6 +200,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Blocklists that name browser miners are no longer reported as miners.
 - Documentation search indexes and password hash settings are no longer reported as miner configuration.
 - Plugin upload handlers that check the user's permission first are no longer reported as malicious uploaders.
+- PHP taint analysis no longer raises High alerts when a remote reply only chooses between fixed files.
 
 ## [4.24.0] - 2026-12-26
 

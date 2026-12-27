@@ -82,6 +82,9 @@ type sinkSite struct {
 	expr ast.Vertex
 }
 
+// assignSite is a construct other than = or =& that gives its target a value.
+type assignSite struct{ node, target, expr ast.Vertex }
+
 type callSite struct {
 	name string
 	node ast.Vertex
@@ -93,7 +96,7 @@ type scopeFacts struct {
 	exclude     *spanIndex // nested declarations excluded on both initial and fallback walks
 	assigns     []*ast.ExprAssign
 	references  []*ast.ExprAssignReference
-	concats     []*ast.ExprAssignConcat
+	compounds   []assignSite // these also keep what the target held
 	loops       []*ast.StmtForeach
 	returns     []*ast.StmtReturn
 	yields      []*ast.StmtReturn
@@ -124,6 +127,7 @@ type scopeFacts struct {
 	callNodes  []*ast.ExprFunctionCall
 	callSites  []callSite
 	calls      map[string]bool
+	declared   map[string]bool // bare names of the functions of the whole file
 	vars       map[string]bool
 	varNodes   []*ast.ExprVariable
 	// compared holds the reads StmtIf proved equal to a quoted string.
@@ -138,13 +142,15 @@ type scopeFacts struct {
 	properties map[ast.Vertex]string
 	iterators  map[*ast.StmtForeach]iteratorCall
 	writes     []ast.Vertex
+	choices    []ast.Vertex // see factVisitor.choice
+	discarded  []ast.Vertex // calls that are a whole statement
 	// fetches grades the whole file's calls whose fetch path was resolved: the
 	// fetch itself, or the call to a helper that returns the content. Shared
 	// by every scope; see sourceGrades and callGrades.
 	fetches       fetchGrades
 	helperTargets map[ast.Vertex]ast.Vertex
-	// fileWrites holds every file_put_contents(path, data) call in this
-	// scope. It is the bridge the fetch-write-include dropper relies on:
+	// fileWrites holds every call in this scope that writes data to a file.
+	// It is the bridge the fetch-write-include dropper relies on:
 	// remote content lands in a local file that an include then executes
 	// by path, with no variable ever carrying the taint into the sink.
 	fileWrites     []fileWriteSite
@@ -280,6 +286,11 @@ func (v *factVisitor) ExprVariable(n *ast.ExprVariable) {
 	}
 }
 
+// "${name}" has a node of its own. "${expression}" is a variable variable.
+func (v *factVisitor) ScalarEncapsedStringVar(n *ast.ScalarEncapsedStringVar) {
+	v.ExprVariable(&ast.ExprVariable{Position: n.Position, Name: n.Name})
+}
+
 // ExprPropertyFetch and ExprNullsafePropertyFetch record every "->"/"?->"
 // property fetch this scope contains, whether it is a read or (for the
 // non-nullsafe form; nullsafe cannot appear as a write target in valid PHP)
@@ -299,6 +310,16 @@ func (v *factVisitor) ExprNullsafePropertyFetch(n *ast.ExprNullsafePropertyFetch
 		return
 	}
 	v.f.propNodes = append(v.f.propNodes, n)
+}
+
+func (v *factVisitor) StmtExpression(n *ast.StmtExpression) {
+	expr := unparenthesized(n.Expr)
+	if quiet, ok := expr.(*ast.ExprErrorSuppress); ok {
+		expr = unparenthesized(quiet.Expr)
+	}
+	if _, ok := expr.(*ast.ExprFunctionCall); ok && v.f.count() && !v.excluded(expr) {
+		v.f.discarded = append(v.f.discarded, expr)
+	}
 }
 
 func (v *factVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
@@ -325,21 +346,22 @@ func (v *factVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
 	v.f.fileWrites = append(v.f.fileWrites, callFileWriteSites(name, n)...)
 }
 
-// fileWriteSite is one file_put_contents(path, data) call.
+// fileWriteSite is one call that writes data to a file.
 type fileWriteSite struct {
-	path ast.Vertex
-	data []ast.Vertex
+	to     ast.Vertex
+	handle bool // to is what fopen returned, not a path
+	data   []ast.Vertex
 }
 
-// fileWriteCalls write their second argument to the path in their first.
-var fileWriteCalls = map[string]bool{"file_put_contents": true}
+// fileWriteCalls write their second argument to the file their first names.
+var fileWriteCalls = map[string]string{"file_put_contents": "filename", "fwrite": "stream", "fputs": "stream"}
 
 func callFileWriteSites(name string, node ast.Vertex) []fileWriteSite {
 	call, ok := node.(*ast.ExprFunctionCall)
-	if !ok || !fileWriteCalls[name] {
+	if !ok || fileWriteCalls[name] == "" {
 		return nil
 	}
-	path, certain := boundArg(call.Args, 0, "filename")
+	to, certain := boundArg(call.Args, 0, fileWriteCalls[name])
 	if !certain {
 		return nil
 	}
@@ -347,7 +369,7 @@ func callFileWriteSites(name string, node ast.Vertex) []fileWriteSite {
 	if len(data) == 0 {
 		return nil
 	}
-	return []fileWriteSite{{path: path[0], data: data}}
+	return []fileWriteSite{{to: to[0], handle: name != "file_put_contents", data: data}}
 }
 
 func callSinkSites(name string, node ast.Vertex) []sinkSite {
@@ -442,14 +464,30 @@ func (v *factVisitor) ExprAssignReference(n *ast.ExprAssignReference) {
 	v.f.writes = append(v.f.writes, n.Var)
 }
 
-func (v *factVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) {
+func (v *factVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) { v.compound(n, n.Var, n.Expr) }
+
+func (v *factVisitor) ExprAssignCoalesce(n *ast.ExprAssignCoalesce) { v.compound(n, n.Var, n.Expr) }
+
+// On two strings the bitwise operators combine bytes, so a key can hide code.
+func (v *factVisitor) ExprAssignBitwiseXor(n *ast.ExprAssignBitwiseXor) {
+	v.compound(n, n.Var, n.Expr)
+}
+
+func (v *factVisitor) ExprAssignBitwiseOr(n *ast.ExprAssignBitwiseOr) {
+	v.compound(n, n.Var, n.Expr)
+}
+
+func (v *factVisitor) ExprAssignBitwiseAnd(n *ast.ExprAssignBitwiseAnd) {
+	v.compound(n, n.Var, n.Expr)
+}
+
+func (v *factVisitor) compound(n, target, expr ast.Vertex) {
 	if !v.f.count() || v.excluded(n) {
 		return
 	}
-	v.f.concats = append(v.f.concats, n)
-	// .= reads the previous contents. Indexes and dynamic names only
+	v.f.compounds = append(v.f.compounds, assignSite{n, target, expr})
+	// These read the previous contents. Indexes and dynamic names only
 	// select the destination, even when a yield supplies the name.
-	target := n.Var
 	for {
 		switch t := unparenthesized(target).(type) {
 		case *ast.ExprArrayDimFetch:
@@ -735,6 +773,7 @@ type resolvedCallIndex struct {
 	fetches       fetchGrades
 	helperTargets map[ast.Vertex]ast.Vertex
 	compared      map[*ast.ExprVariable]bool
+	declared      map[string]bool
 }
 
 // resolve returns the call under its canonical name.
@@ -756,6 +795,13 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 		fetches:       f.fetches,
 		helperTargets: f.helperTargets,
 		compared:      f.compared,
+		declared:      f.declared,
+	}
+	if index.declared == nil {
+		index.declared = make(map[string]bool, len(f.funcs))
+		for _, fn := range f.funcs {
+			index.declared[calleeName(fn.Name)] = true
+		}
 	}
 	for _, call := range f.callNodes {
 		if span, ok := spanOf(call); ok {
@@ -775,6 +821,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out.fetches = index.fetches
 	out.properties = index.properties
 	out.compared = index.compared
+	out.declared = index.declared
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
 	for i, call := range out.callNodes {
 		out.callNodes[i] = index.resolve(call)

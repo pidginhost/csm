@@ -52,11 +52,11 @@ Both taint gates also need their corpus inventory checks to pass. [How many file
 
 The gate checks that every release is present and reads the exact file count pinned for each one, 29,226 files in total. For oversized files it reads one byte past the analysis limit. It requires all of the following.
 
-- Exactly 8 known files have unresolved flows. No other file may have a flow.
+- Exactly 10 known files have unresolved flows. No other file may have a flow.
 - Exactly 13 known files have unfinished analyses, each with its expected reason.
 - Every release has at least one completed analysis.
 
-It also runs the [reporting decision](detection-deep.md#unresolved-sources) for unresolved flows. None of the 8 files matches a high or critical shipped rule, so none may be reported. Without YARA exactly those 8 must be reported as Warnings.
+It also runs the [reporting decision](detection-deep.md#unresolved-sources) for unresolved flows. None of the 10 files matches a high or critical shipped rule, so none may be reported. Without YARA exactly those 10 must be reported as Warnings.
 
 Two sets of small test files go with it. Downloaders with an address the analyzer can read must grade High without YARA. Downloaders with an address it cannot read record which of them the shipped rules catch.
 
@@ -139,7 +139,7 @@ Command tests check the full archived manifest and every inventory record. These
 
 The signature engines apply the production default 16 MiB bound and archive admission policy. 10,157 inputs reach each signature engine.
 
-PHP taint reads 10,171 inputs within its source limit, including 163 that complete analysis.
+PHP taint reads 10,171 inputs within its source limit, including 181 that complete analysis.
 
 PHP content analysis reads every file that contains a PHP opening tag.
 

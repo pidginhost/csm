@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -230,7 +231,7 @@ func TestSupervisorBreakerStopsRespawnStorm(t *testing.T) {
 	defer func() { _ = s.Stop() }()
 
 	for i := 0; i < ConsecutiveFailureLimit; i++ {
-		if got := s.Analyze(context.Background(), []byte("<?php eval(curl_exec($c));")); got.Status != phptaint.StatusTimeout {
+		if got := s.Analyze(context.Background(), []byte(fmt.Sprintf("<?php eval(curl_exec($c%d));", i))); got.Status != phptaint.StatusTimeout {
 			t.Fatalf("request %d status = %v, want StatusTimeout", i, got.Status)
 		}
 	}
@@ -573,5 +574,59 @@ func TestAnalyzeLaunchFailureIsGap(t *testing.T) {
 		if rep := s.Analyze(context.Background(), []byte(workerInput)); rep.Status != phptaint.StatusWorkerFailure {
 			t.Fatalf("call %d: status %s", i, rep.Status)
 		}
+	}
+}
+
+// One file sent again and again must not pause analysis for every other file.
+func TestSupervisorStopsRetryingAFileThatKillsTheWorker(t *testing.T) {
+	const bad = "<?php eval(curl_exec($c)); ?><"
+	for mode, want := range map[string]phptaint.Status{"hang": phptaint.StatusTimeout, "exit": phptaint.StatusWorkerFailure} {
+		t.Run(mode, func(t *testing.T) {
+			s, err := NewSupervisor(helperChild(t, mode))
+			if err != nil {
+				t.Fatalf("new: %v", err)
+			}
+			defer func() { _ = s.Stop() }()
+
+			for i := range 2 * ConsecutiveFailureLimit {
+				rep := s.Analyze(context.Background(), []byte(bad))
+				if rep.Status != want || len(rep.Results) != 0 {
+					t.Fatalf("request %d = %+v, want %v", i, rep, want)
+				}
+				if blocked := strings.Contains(rep.Reason, "failed on this content"); blocked != (i >= workerproc.StrikeLimit) {
+					t.Fatalf("request %d reason = %q", i, rep.Reason)
+				}
+			}
+			if got := s.SpawnCount(); got != workerproc.StrikeLimit {
+				t.Errorf("spawns = %d, want %d", got, workerproc.StrikeLimit)
+			}
+			s.SetMode("ok")
+			if rep := s.Analyze(context.Background(), []byte(workerInput)); rep.Status != phptaint.StatusAnalyzed || len(rep.Results) != 1 {
+				t.Errorf("another file = %+v, want it analyzed", rep)
+			}
+		})
+	}
+}
+
+// A worker that cannot start says nothing about the file.
+func TestSupervisorLaunchFailureIsNotHeldAgainstAFile(t *testing.T) {
+	good := helperChild(t, "ok")
+	fail := true
+	s, err := NewSupervisor(SupervisorConfig{Timeout: 5 * time.Second, Launch: func(ctx context.Context) (workerproc.Process, error) {
+		if fail {
+			return nil, errors.New("no unit")
+		}
+		return workerproc.ExecLauncher(good.Command, good.Args, good.Env)(ctx)
+	}})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	defer func() { _ = s.Stop() }()
+	for range workerproc.StrikeLimit {
+		s.Analyze(context.Background(), []byte(workerInput))
+	}
+	fail = false
+	if rep := s.Analyze(context.Background(), []byte(workerInput)); rep.Status != phptaint.StatusAnalyzed {
+		t.Errorf("got %+v, want the file analyzed", rep)
 	}
 }

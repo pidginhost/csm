@@ -1,6 +1,7 @@
 package phptaint
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"sort"
@@ -302,7 +303,7 @@ func (f *scopeFacts) markDecoded(origins []positionedOrigin, kind readContext, r
 
 // compileOrigins links every assignment of a scope to what flows into it.
 func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool) {
-	assignments := make([]taintAssignment, 0, len(f.assigns)+len(f.references)*2+len(f.concats))
+	assignments := make([]taintAssignment, 0, len(f.assigns)+len(f.references)*2+len(f.compounds))
 	var bound []binding
 	for _, a := range f.assigns {
 		if isList(a) {
@@ -327,20 +328,26 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			return nil, false
 		}
 	}
-	for _, a := range f.concats {
+	for _, a := range f.compounds {
 		var index int
 		var ok bool
-		assignments, index, ok = appendAssignment(assignments, a, a.Var, a.Expr)
+		assignments, index, ok = appendAssignment(assignments, a.node, a.target, a.expr)
 		if !ok {
 			return nil, false
 		}
 		if index >= 0 {
 			assignments[index].origins = append(assignments[index].origins, taintOrigin{
-				variable: assignedTargetKey(a.Var), assignment: -1,
+				variable: assignedTargetKey(a.target), assignment: -1,
 			})
 		}
 	}
-
+	for _, a := range f.outputs() {
+		var ok bool
+		assignments, _, ok = appendAssignment(assignments, a.node, a.target, a.expr)
+		if !ok {
+			return nil, false
+		}
+	}
 	for _, s := range f.sends {
 		rhs, ok := spanOf(s.value)
 		if !ok {
@@ -636,8 +643,8 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		add(a.Var, a.Expr)
 		add(a.Expr, a.Var)
 	}
-	for _, a := range f.concats {
-		add(a.Var, a.Expr)
+	for _, a := range append(f.outputs(), f.compounds...) {
+		add(a.target, a.expr)
 	}
 	// An implicit getIterator call belongs to the loop, outside the
 	// expression the fallback collects for the iterable.
@@ -1167,8 +1174,8 @@ func hasDroppedCapture(
 }
 
 // unresolvableAssignRHS returns the right-hand-side expression of every
-// assignment (=, =&, .=) in f whose target assignedTargetKey cannot resolve
-// to a taint-state key: a method-call result mid-chain (`$a->b()->c = X`),
+// assignment (=, =&, .= and the like) in f whose target assignedTargetKey
+// cannot resolve to a taint-state key: a method-call result mid-chain (`$a->b()->c = X`),
 // a static property (`Foo::$cache = X`), or a variable-variable base. This is
 // a purely structural scan (no taint fixpoint), used to cheaply decide whether hasUnresolvableTaintedTarget
 // needs to do any further work at all.
@@ -1191,12 +1198,12 @@ func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, er
 			out = append(out, a.Expr)
 		}
 	}
-	for _, a := range f.concats {
+	for _, a := range append(f.outputs(), f.compounds...) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if assignedTargetKey(a.Var) == "" {
-			out = append(out, a.Expr)
+		if assignedTargetKey(a.target) == "" {
+			out = append(out, a.expr)
 		}
 	}
 	return out, nil
@@ -1218,7 +1225,7 @@ func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, er
 // operator could act on. Gating on the RHS's own taint is what makes the
 // marker mean "we dropped taint here" instead of "this file uses PHP".
 //
-// f.assigns/f.references/f.concats are scanned for an unresolvable target
+// The assignments of f are scanned for an unresolvable target
 // FIRST (see unresolvableAssignRHS), before the per-scope taint fixpoint
 // below runs at all, so the (relatively expensive) taintedLocals call is
 // skipped entirely for the overwhelming majority of scopes that have no
@@ -1363,6 +1370,9 @@ func (paths *filePaths) findFlows(
 	for _, s := range f.sinks {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if !paths.canRead(s.expr) {
+			continue
 		}
 		sub := paths.calls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
 		set, tainted := exprTaintFacts(sub, st, summaries, expressionValue)
@@ -1627,9 +1637,9 @@ type writtenEvidence struct {
 	truncated bool
 }
 
-// taintedWritePaths maps the path key of every file_put_contents whose data
-// argument is tainted in this scope to the evidence of that taint. deep is set
-// when some path was too deep to render.
+// taintedWritePaths maps the path key of every file this scope writes tainted
+// data to, to the evidence of that taint. deep is set when some path was too
+// deep to render.
 func (paths *filePaths) taintedWritePaths(
 	f *scopeFacts, st taintState, summaries summaryTables,
 	exclude *spanIndex,
@@ -1637,13 +1647,48 @@ func (paths *filePaths) taintedWritePaths(
 	if len(f.fileWrites) == 0 {
 		return nil, nil
 	}
+	includes := slices.ContainsFunc(f.sinks, func(s sinkSite) bool { return includeSink(s.kind) })
 	out = make(map[string]writtenEvidence, len(f.fileWrites))
+	record := func(to map[string]writtenEvidence, key string, value grade, label func() (string, bool)) {
+		if prev, ok := to[key]; ok {
+			if !value.stronger(prev.value) {
+				return
+			}
+			if value.conf == prev.value.conf {
+				// Keep the first strongest-confidence endpoint as before;
+				// only its explanation changes when another basis wins.
+				prev.value = value
+				to[key] = prev
+				return
+			}
+		}
+		source, truncated := label()
+		to[key] = writtenEvidence{source: source, value: value, truncated: truncated}
+	}
+	recordPath := func(path ast.Vertex, value grade, label func() (string, bool)) {
+		key, err := "", error(nil)
+		if path != nil {
+			key, err = paths.pathExprKey(path)
+		}
+		switch {
+		case err != nil:
+			deep = err
+		case key == "":
+			paths.lostWrite = paths.lostWrite || includes
+		default:
+			record(out, key, value, label)
+		}
+	}
+	handles := map[string]writtenEvidence{}
 	for _, w := range f.fileWrites {
 		// Every spread is a candidate for data. Select the evidence before
 		// rendering and hashing the shared path, which can itself be large.
 		var sub *scopeFacts
 		var c grade
 		for _, data := range w.data {
+			if !paths.canRead(data) {
+				continue
+			}
 			candidate := paths.calls.apply(collectScope(data)).withoutNestedDeclarationVars(exclude)
 			set, tainted := exprTaintFacts(candidate, st, summaries, expressionValue)
 			if !tainted {
@@ -1659,30 +1704,65 @@ func (paths *filePaths) taintedWritePaths(
 		if sub == nil {
 			continue
 		}
-		key, err := paths.pathExprKey(w.path)
-		if err != nil {
-			deep = err
-			continue
-		}
-		if key == "" {
-			continue
-		}
-		if prev, ok := out[key]; ok {
-			if !c.stronger(prev.value) {
+		label := func() (string, bool) { return sourceLabel(sub, st, summaries) }
+		path := w.to
+		if w.handle {
+			if v, ok := unparenthesized(w.to).(*ast.ExprVariable); ok && varName(v.Name) != "" {
+				record(handles, varName(v.Name), c, label)
 				continue
 			}
-			if c.conf == prev.value.conf {
-				// Keep the first strongest-confidence endpoint as before;
-				// only its explanation changes when another basis wins.
-				prev.value = c
-				out[key] = prev
-				continue
-			}
+			path = paths.openedPath(w.to)
 		}
-		source, truncated := sourceLabel(sub, st, summaries)
-		out[key] = writtenEvidence{source: source, value: c, truncated: truncated}
+		recordPath(path, c, label)
 	}
+	if len(handles) == 0 {
+		return out, deep
+	}
+	// One handle can serve many writes and many files. Join its writes first
+	// so the two are never multiplied.
+	opened := map[string]bool{}
+	for _, a := range f.assigns {
+		v, ok := a.Var.(*ast.ExprVariable)
+		if !ok {
+			continue
+		}
+		name := varName(v.Name)
+		content, written := handles[name]
+		if !written {
+			continue
+		}
+		if path := paths.openedPath(a.Expr); path != nil {
+			opened[name] = true
+			recordPath(path, content.value, func() (string, bool) { return content.source, content.truncated })
+		}
+	}
+	paths.lostWrite = paths.lostWrite || includes && len(opened) < len(handles)
 	return out, deep
+}
+
+// openedPath is the path of an fopen call that can write, or nil.
+func (paths *filePaths) openedPath(expr ast.Vertex) ast.Vertex {
+	for {
+		quiet, ok := unparenthesized(expr).(*ast.ExprErrorSuppress)
+		if !ok {
+			break
+		}
+		expr = quiet.Expr
+	}
+	call, ok := unparenthesized(expr).(*ast.ExprFunctionCall)
+	if !ok || calleeName(paths.calls.resolve(call).Function) != "fopen" {
+		return nil
+	}
+	path, certain := boundArg(call.Args, 0, "filename")
+	if !certain {
+		return nil
+	}
+	if mode, known := boundArg(call.Args, 1, "mode"); known {
+		if text, exact := literalText(mode[0]); exact && !strings.ContainsAny(text, "waxc+") {
+			return nil
+		}
+	}
+	return path[0]
 }
 
 func includeSink(kind string) bool {
@@ -1695,26 +1775,45 @@ func includeSink(kind string) bool {
 
 // pathExprKey renders a path expression into a canonical string so a write
 // and an include of the same path match syntactically: literals, magic
-// constants, constants, variables, concatenations and argument-less or
-// keyable calls. Anything else (a property, an array element, an unresolved
+// constants, constants, variables, joined or interpolated text and
+// argument-less or keyable calls. Quoting and grouping do not change the
+// key. Anything else (a property, an array element, an unresolved
 // call) yields "" and never matches, so no guess can produce a flow. A path
 // nested too deeply to render is an error: whoever wrote the file chose the
 // depth, so it must not read as two different paths.
 func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 	type part struct {
-		node  ast.Vertex
+		node  ast.Vertex // nil at the end of an argument
 		depth int
+		quote byte // the string an interpolated text part belongs to
+		raw   bool
 	}
 	var key strings.Builder
-	// Lengths keep punctuation inside strings distinct from syntax. Prefix
-	// order and call arity make the encoding unambiguous in one pass.
-	field := func(kind byte, text string) {
+	var text []byte // literal text not written yet, joined over its parts
+	// Lengths keep punctuation inside strings distinct from syntax. Call
+	// arity and argument ends make the encoding unambiguous in one pass.
+	put := func(kind byte, text string) {
 		key.WriteByte(kind)
 		key.WriteString(strconv.Itoa(len(text)))
 		key.WriteByte(':')
 		key.WriteString(text)
 	}
-	work := []part{{n, 0}}
+	flush := func() {
+		if len(text) > 0 {
+			put('s', string(text))
+			text = text[:0]
+		}
+	}
+	field := func(kind byte, text string) {
+		flush()
+		put(kind, text)
+	}
+	work := []part{{node: n}}
+	parts := func(nodes []ast.Vertex, depth int, quote byte, raw bool) {
+		for i := len(nodes) - 1; i >= 0; i-- {
+			work = append(work, part{nodes[i], depth, quote, raw})
+		}
+	}
 	for len(work) > 0 {
 		p := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -1722,8 +1821,38 @@ func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 			return "", errLocalityDepth
 		}
 		switch v := p.node.(type) {
+		case nil:
+			flush()
+			key.WriteByte(')')
 		case *ast.ScalarString:
-			field('s', string(v.Value))
+			literal, quote := quoted(v.Value)
+			literal, ok := unescape(literal, quote)
+			if !ok {
+				return "", nil
+			}
+			text = append(text, literal...)
+		case *ast.ScalarEncapsedStringPart:
+			literal, ok := v.Value, true
+			if !p.raw {
+				literal, ok = unescape(literal, p.quote)
+			}
+			if !ok {
+				return "", nil
+			}
+			text = append(text, literal...)
+		case *ast.ScalarEncapsed:
+			parts(v.Parts, p.depth+1, '"', false)
+		case *ast.ScalarHeredoc:
+			nowdoc := v.OpenHeredocTkn != nil && bytes.IndexByte(v.OpenHeredocTkn.Value, '\'') >= 0
+			parts(heredocParts(v.Parts), p.depth+1, 0, nowdoc)
+		case *ast.ScalarEncapsedStringBrackets:
+			work = append(work, part{node: v.Var, depth: p.depth + 1})
+		case *ast.ScalarEncapsedStringVar:
+			name := varName(v.Name)
+			if name == "" || v.Dim != nil {
+				return "", nil
+			}
+			field('v', name)
 		case *ast.ScalarMagicConstant:
 			field('m', foldName(string(v.Value)))
 		case *ast.ExprConstFetch:
@@ -1741,10 +1870,9 @@ func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 			}
 			field('v', name)
 		case *ast.ExprBrackets:
-			work = append(work, part{v.Expr, p.depth + 1})
+			work = append(work, part{node: v.Expr, depth: p.depth + 1})
 		case *ast.ExprBinaryConcat:
-			key.WriteByte('.')
-			work = append(work, part{v.Right, p.depth + 1}, part{v.Left, p.depth + 1})
+			work = append(work, part{node: v.Right, depth: p.depth + 1}, part{node: v.Left, depth: p.depth + 1})
 		case *ast.ExprFunctionCall:
 			name := calleeName(v.Function)
 			if name == "" {
@@ -1752,18 +1880,17 @@ func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 			}
 			field('f', name)
 			field('n', strconv.Itoa(len(v.Args)))
-			for i := len(v.Args) - 1; i >= 0; i-- {
-				work = append(work, part{v.Args[i], p.depth})
-			}
+			parts(v.Args, p.depth, 0, false)
 		case *ast.Argument:
 			if v.VariadicTkn != nil {
 				key.WriteByte('*')
 			}
 			field('a', identifierText(v.Name))
-			work = append(work, part{v.Expr, p.depth + 1})
+			work = append(work, part{depth: p.depth}, part{node: v.Expr, depth: p.depth + 1})
 		default:
 			return "", nil
 		}
 	}
+	flush()
 	return key.String(), nil
 }

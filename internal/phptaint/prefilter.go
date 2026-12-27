@@ -14,7 +14,10 @@ var (
 		[]byte("file_get_contents"), []byte("fopen"), []byte("fread"),
 		[]byte("fgets"), []byte("stream_get_contents"), []byte("readfile"),
 		[]byte("wp_remote_retrieve_body"), []byte("wp_remote_get"),
-		[]byte("fsockopen"),
+		[]byte("wp_remote_post"), []byte("wp_remote_request"),
+		[]byte("wp_safe_remote_get"), []byte("wp_safe_remote_post"),
+		[]byte("wp_safe_remote_request"),
+		[]byte("fsockopen"), []byte("stream_socket_client"),
 	}
 	phpOpenTags = [][]byte{[]byte("<?php"), []byte("<?="), []byte("<?")}
 )

@@ -299,13 +299,16 @@ The analyzer parses PHP source. It tracks whether a value returned by a remote-f
 
 It follows the value through:
 
-- variable assignment
+- variable assignment, including `??=`, `.=` and the bitwise `^=`, `|=` and `&=`
 - `foreach` keys, values, list bindings and references
+- text that `preg_match`, `preg_match_all`, `parse_str` and `mb_parse_str` store in an argument
 - values and keys yielded by generators, and values sent to them
-- string concatenation
+- string concatenation and variables in quoted text, including `"${name}"`
 - decoding calls
 - function and method boundaries
-- a `file_put_contents` write into an `include` of the same path expression
+- a `file_put_contents` write, or an `fwrite` or `fputs` write to a file opened with `fopen`, into an `include` of the same path expression, however the text in it is quoted, joined or interpolated
+
+A remote value that only decides something is not tracked: the condition of `? :`, a comparison, `!`, `isset`, a logical operator or a `match` test. None of its text can run. A value assigned inside such a test is still tracked.
 
 Inside a function, CSM can ignore a read when every alternative in an `if` compares the same variable to quoted text and the branch only builds text in one assignment. For example, an XML-RPC wrapper may insert a type name only after checking it against known names.
 
@@ -317,7 +320,9 @@ When comparing the write and include paths, CSM resolves constants using the nam
 
 | Call | When it is a remote source |
 |------|----------------------------|
-| `curl_exec`, `curl_multi_getcontent`, `wp_remote_get`, `wp_remote_retrieve_body`, `fsockopen` | Always, whatever the argument. |
+| `curl_exec`, `curl_multi_getcontent`, `fsockopen`, `pfsockopen`, `stream_socket_client` | Always, whatever the argument. |
+| `wp_remote_get`, `wp_remote_post`, `wp_remote_request`, their `wp_safe_remote_` forms, `wp_remote_retrieve_body` | Always, whatever the argument. |
+| `ob_get_clean`, `ob_get_contents`, `ob_get_flush` | After a `curl_exec` in the same function whose result is not used, because the response is then in the output buffer. |
 | `file_get_contents`, `fopen` | When the path can carry an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme, or starts with a value the requester sends. |
 
 `file_get_contents` and `fopen` are dual-use. Only these two calls have their path inspected. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way needs a second opinion from YARA (see [Severity](#severity)).
@@ -445,7 +450,7 @@ Every other outcome is a coverage gap, not a clean result: oversize, a parse fai
 
 The scheduled scan keeps earlier PHP findings if a file shrinks between the first size check and the end of the read. Growth within the size limit counts as a gap only if the bytes read contain a PHP opening tag.
 
-A file too complex to follow every path in it, or with too much text to decode, is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
+A file too complex to follow every path in it, with too much text to decode, or with too many sinks nested inside each other, is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
 
 Coverage the scan could not reach is reported as `php_taint_scan_incomplete`. It names how many files were affected and why:
 
@@ -459,6 +464,7 @@ Panics and timeouts are reported in a separate aggregate, so hard analyzer failu
 A single file can put the underlying PHP parser into a state it never returns from, and no in-process deadline can interrupt that. So analysis happens in a supervised child process. CSM kills the child outright when a file exceeds its deadline, reports that file as reduced coverage, and continues the scan.
 
 - Repeated failures are rate-limited, so no single account can consume the scan budget.
+- Content that fails twice within 24 hours is not sent to the worker again until 24 hours after its last failure. It stays reported as unexamined and does not pause analysis of other files. The record is held in memory, and a daemon restart clears it.
 - The analyzer recovers without operator action.
 - A file that cannot be examined is reported as unexamined, never as clean. That includes the case where no worker is available.
 
@@ -1608,6 +1614,7 @@ Separately from the outcome, an analyzed file can still report reduced precision
 - functions in the same file that call each other in a circle
 - a value a closure or arrow function captures from its enclosing scope
 - text a listed decoding function cannot decode, or that a loop builds, when a source call uses it
+- remote content written to a path that is not plain text and variables, such as a property, or through a handle that cannot be traced to `fopen`, when the same code also includes a file
 
 CSM records each one alongside the result. A recorded loss means tracking stopped at that point and the file may hold a flow that was not followed. It is never left implicit.
 
