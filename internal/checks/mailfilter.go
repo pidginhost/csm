@@ -46,6 +46,18 @@ type filterAction struct {
 	unresolved bool
 	// folder marks a save into a folder of the mailbox and not to a path.
 	folder bool
+	// pos orders the actions of one file. inherited marks one that belongs to
+	// an enclosing branch.
+	pos       int
+	inherited bool
+}
+
+// filterBranch is one enclosing branch of a rule: its if chain, its place in
+// that chain, and the tests that can keep it from running for a message. A
+// condition that may always hold has none.
+type filterBranch struct {
+	chain, arm int
+	tests      []string
 }
 
 // filterRule is one branch of an Exim filter: the condition that guards it and
@@ -55,6 +67,7 @@ type filterRule struct {
 	condition  string
 	matchesAll bool
 	actions    []filterAction
+	when       []filterBranch
 }
 
 // filterMailbox identifies the mailbox a filter file belongs to. localPart is
@@ -82,7 +95,9 @@ type filterFinding struct {
 	// retainsLocalCopy marks an external delivery the mailbox still receives a
 	// copy of. Alone that is indistinguishable from a user-created forward.
 	retainsLocalCopy bool
-	unresolved       bool
+	// partialCopy marks a kept copy next to a rule that discards mail.
+	partialCopy bool
+	unresolved  bool
 }
 
 // safePipeCommands are cPanel built-in pipe targets that are not attacker code.
@@ -377,6 +392,25 @@ func parseEximFilter(content string) ([]filterRule, error) {
 	stack := []*filterRuleNode{top}
 	rules := []*filterRuleNode{top}
 
+	addAction := func(action filterAction) {
+		action.pos = s.pos
+		cur := stack[len(stack)-1]
+		cur.rule.actions = append(cur.rule.actions, action)
+	}
+	// openBranch starts a chain, or continues the one of the branch it closes.
+	openBranch := func(rule filterRule, next bool, tests []string) {
+		branch := filterBranch{chain: len(rules), tests: tests}
+		if next && len(stack) > 1 {
+			closed := stack[len(stack)-1].rule.when[0]
+			branch.chain, branch.arm = closed.chain, closed.arm+1
+			stack = stack[:len(stack)-1]
+		}
+		rule.when = []filterBranch{branch}
+		r := &filterRuleNode{rule: rule, parent: stack[len(stack)-1]}
+		rules = append(rules, r)
+		stack = append(stack, r)
+	}
+
 	pendingUnseen := false
 	for s.more() {
 		if s.src[s.pos] == '"' {
@@ -392,31 +426,13 @@ func parseEximFilter(content string) ([]filterRule, error) {
 		verb := strings.ToLower(s.item(stops).text)
 		switch verb {
 		case "if", "elif":
-			if verb == "elif" && len(stack) > 1 {
-				stack = stack[:len(stack)-1]
-			}
-			parent := stack[len(stack)-1]
 			cond, ok := s.readCondition(&budget)
 			if !ok {
 				return nil, errAccountFileTooLarge
 			}
-			r := &filterRuleNode{
-				rule:   filterRule{condition: renderCondition(cond), matchesAll: conditionMatchesAll(cond)},
-				parent: parent,
-			}
-			rules = append(rules, r)
-			stack = append(stack, r)
+			openBranch(filterRule{condition: renderCondition(cond), matchesAll: conditionMatchesAll(cond)}, verb == "elif", messageTests(cond))
 		case "else":
-			if len(stack) > 1 {
-				stack = stack[:len(stack)-1]
-			}
-			parent := stack[len(stack)-1]
-			r := &filterRuleNode{
-				rule:   filterRule{condition: "else"},
-				parent: parent,
-			}
-			rules = append(rules, r)
-			stack = append(stack, r)
+			openBranch(filterRule{condition: "else"}, true, nil)
 		case "endif":
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]
@@ -426,8 +442,7 @@ func parseEximFilter(content string) ([]filterRule, error) {
 			continue
 		case "seen":
 			// Any command can end the implicit delivery this way.
-			cur := stack[len(stack)-1]
-			cur.rule.actions = append(cur.rule.actions, filterAction{verb: verb})
+			addAction(filterAction{verb: verb})
 		case "deliver", "save", "pipe", "finish", "mail", "vacation":
 			action := filterAction{verb: verb, unseen: pendingUnseen}
 			switch verb {
@@ -446,8 +461,7 @@ func parseEximFilter(content string) ([]filterRule, error) {
 			case "mail", "vacation":
 				s.skipMailOptions()
 			}
-			cur := stack[len(stack)-1]
-			cur.rule.actions = append(cur.rule.actions, action)
+			addAction(action)
 		case "logfile", "logwrite", "testprint", "errors_to":
 			s.item(eximSpace)
 		case "headers":
@@ -458,6 +472,7 @@ func parseEximFilter(content string) ([]filterRule, error) {
 			s.item(eximSpace)
 			s.item(eximSpace)
 		case "defer", "fail", "freeze":
+			addAction(filterAction{verb: "fail"})
 			if tokenIs(s.peek(eximSpace), "text") {
 				s.item(eximSpace)
 				s.item(eximSpace)
@@ -607,8 +622,14 @@ func flattenRuleNode(node *filterRuleNode, budget *filterBudget) (filterRule, bo
 		if !r.matchesAll {
 			out.matchesAll = false
 		}
-		out.actions = append(out.actions, r.actions...)
+		out.when = append(out.when, r.when...)
+		for _, action := range r.actions {
+			action.inherited = i > 0
+			out.actions = append(out.actions, action)
+		}
 	}
+	// A branch runs before the actions that follow it in its parent.
+	slices.SortStableFunc(out.actions, func(a, b filterAction) int { return a.pos - b.pos })
 	out.condition = strings.Join(conditions, " && ")
 	return out, true
 }
@@ -618,6 +639,28 @@ func flattenRuleNode(node *filterRuleNode, budget *filterBudget) (filterRule, bo
 // header comparison is true for every normal email address.
 func conditionMatchesAll(cond []eximToken) bool {
 	return len(cond) == 0 || tokenExpressionMatchesAll(cond)
+}
+
+// eximMessageText matches the variables whose value comes from the message.
+var eximMessageText = regexp.MustCompile(`(?i)\$\{?(?:[blr]?h(?:eader)?_|message_|reply_address|return_path|sender|thisaddress)`)
+
+// messageTests returns the parts of a condition that select mail by its text.
+// A part that is negated or looks at nothing in the message may always hold.
+func messageTests(cond []eximToken) []string {
+	var tests []string
+	for _, part := range splitTopLevel(trimOuterParens(cond), "and") {
+		texts := make([]string, len(part))
+		negated := false
+		for i, t := range part {
+			texts[i] = strings.ToLower(t.text)
+			negated = negated || tokenIs(t, "not")
+		}
+		text := strings.Join(texts, " ")
+		if !negated && eximMessageText.MatchString(text) && !tokenExpressionMatchesAll(part) {
+			tests = append(tests, text)
+		}
+	}
+	return tests
 }
 
 func tokenExpressionMatchesAll(toks []eximToken) bool {
@@ -960,6 +1003,121 @@ func printableMailText(s string) string {
 	}, s)
 }
 
+// mailCopy is where a rule first files a copy for the owner, cancels the normal
+// delivery and stops the filter, or -1.
+type mailCopy struct {
+	saved, canceled, stopped int
+}
+
+func (c mailCopy) kept() bool { return c.saved >= 0 || c.canceled < 0 }
+
+func (m filterMailbox) copyOf(r filterRule) mailCopy {
+	c := mailCopy{saved: -1, canceled: -1, stopped: -1}
+	for _, a := range r.actions {
+		if c.saved < 0 && m.keepsCopy(a) {
+			c.saved = a.pos
+		}
+		switch a.verb {
+		case "deliver", "save", "pipe", "seen", "fail":
+			if c.canceled < 0 && !a.unseen {
+				c.canceled = a.pos
+			}
+		}
+		if a.verb == "finish" || a.verb == "fail" {
+			c.stopped = a.pos
+			break
+		}
+	}
+	return c
+}
+
+type copyFate int
+
+const (
+	copyFateLost copyFate = iota
+	copyFatePartial
+	copyFateKept
+)
+
+// copyJudge tells whether the owner keeps a copy of forwarded mail, also when
+// other rules of the same file discard mail.
+type copyJudge struct {
+	rules  []filterRule
+	copies []mailCopy
+	// others are the rules that discard mail or stop the filter.
+	others []int
+	budget filterBudget
+}
+
+func newCopyJudge(rules []filterRule, mb filterMailbox) *copyJudge {
+	j := &copyJudge{rules: rules, budget: newFilterBudget()}
+	for i, r := range rules {
+		c := mb.copyOf(r)
+		j.copies = append(j.copies, c)
+		if !c.kept() || c.stopped >= 0 {
+			j.others = append(j.others, i)
+		}
+	}
+	return j
+}
+
+// fate judges the forward at pos in the branch it belongs to.
+func (j *copyJudge) fate(rule, pos int) copyFate {
+	own := j.copies[rule]
+	if !own.kept() {
+		return copyFateLost
+	}
+	arms, tests := map[int]int{}, map[string]bool{}
+	for _, b := range j.rules[rule].when {
+		arms[b.chain] = b.arm
+		for _, t := range b.tests {
+			tests[t] = true
+		}
+	}
+	fate := copyFateKept
+	for _, i := range j.others {
+		if !j.budget.take(1, 0) {
+			return copyFateLost
+		}
+		other := j.copies[i]
+		discards := !other.kept()
+		if discards {
+			fate = copyFatePartial
+		}
+		applies := discards && !(other.stopped >= 0 && other.stopped < pos) &&
+			!(own.stopped >= 0 && own.stopped < other.canceled)
+		if own.saved >= 0 {
+			// The copy is filed later on, unless this rule stops the filter first.
+			applies = other.stopped > pos && other.stopped < own.saved &&
+				(discards || own.canceled >= 0 && own.canceled < own.saved)
+		}
+		if !applies {
+			continue
+		}
+		loses := true
+		for _, b := range j.rules[i].when {
+			if !j.budget.take(1+len(b.tests), 0) {
+				return copyFateLost
+			}
+			if arm, shared := arms[b.chain]; shared {
+				if arm != b.arm {
+					loses = false
+					break
+				}
+				continue
+			}
+			for _, t := range b.tests {
+				// Filing the copy after a rule that may stop is never certain.
+				loses = loses && (tests[t] || own.saved >= 0)
+			}
+		}
+		if loses {
+			return copyFateLost
+		}
+	}
+	return fate
+}
+
 // scoreFilterRules evaluates one mailbox's parsed filter rules and returns the
 // dangerous patterns found. Suppression entries in known (format
 // "local@domain: dest") drop matching expected plain destinations and Sieve
@@ -971,7 +1129,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		key := f.kind + "|" + f.dest
 		if i, ok := seen[key]; ok {
 			// A destructive delivery outranks an earlier copy to the same address.
-			if f.kind == "exfil" && !f.retainsLocalCopy {
+			if f.kind == "exfil" && (!f.retainsLocalCopy || f.partialCopy && out[i].retainsLocalCopy) {
 				out[i] = f
 			}
 			return
@@ -999,32 +1157,35 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		knownSuppressible bool
 		matchesAll        bool
 		unresolved        bool
+		fate              copyFate
 	}
 
-	for _, r := range rules {
+	judge := newCopyJudge(rules, mb)
+	// An enclosing branch comes before the branches that inherit its forwards.
+	fates := map[int]copyFate{}
+	for i, r := range rules {
 		var external []externalDelivery
 		hasLocalCopy := false
 		hasDevNull := false
 		hasMatchAllDevNull := false
 		uncertainSave := false
-		keepCanceled := false
 
 		for _, a := range r.actions {
-			switch a.verb {
-			case "deliver", "save", "pipe", "seen":
-				keepCanceled = keepCanceled || !a.unseen
-			}
 			kept := mb.keepsCopy(a)
 			hasLocalCopy = hasLocalCopy || kept
 			switch a.verb {
 			case "deliver":
 				if a.unresolved || destIsExternal(a.arg, mb, localDomains) {
+					if !a.inherited {
+						fates[a.pos] = judge.fate(i, a.pos)
+					}
 					external = append(external, externalDelivery{
 						dest:              printableMailText(a.arg),
 						unseen:            a.unseen,
 						knownSuppressible: a.knownSuppressible,
 						matchesAll:        a.matchesAll,
 						unresolved:        a.unresolved,
+						fate:              fates[a.pos],
 					})
 				}
 			case "save":
@@ -1061,10 +1222,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 			for _, delivery := range external {
 				matchesAll := r.matchesAll || delivery.matchesAll
 				stealth := hasLocalCopy || hasDevNull || uncertainSave || matchesAll || delivery.unseen
-				// An explicit local delivery still happens alongside /dev/null.
-				// Only an implicit keep created by unseen/:copy is canceled by
-				// another action in the same rule.
-				retainsLocalCopy := hasLocalCopy || !keepCanceled
+				retainsLocalCopy := delivery.fate != copyFateLost
 				// A known forward names its address. The same expression can
 				// lead elsewhere tomorrow.
 				knownAllowed := !delivery.unresolved && (!stealth || (delivery.knownSuppressible && !hasDevNull && !uncertainSave))
@@ -1078,6 +1236,9 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 				if uncertainSave && !retainsLocalCopy {
 					note += "; the copy it saves may not reach the mailbox"
 				}
+				if delivery.fate == copyFatePartial {
+					note += "; another rule can keep some mail out of the mailbox"
+				}
 				if stealth {
 					add(filterFinding{
 						severity:         alert.Critical,
@@ -1086,6 +1247,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						dest:             delivery.dest,
 						reason:           stealthReason(retainsLocalCopy, hasDevNull, matchesAll) + note,
 						retainsLocalCopy: retainsLocalCopy,
+						partialCopy:      delivery.fate == copyFatePartial,
 						unresolved:       delivery.unresolved,
 					})
 				} else {
