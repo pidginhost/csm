@@ -82,11 +82,7 @@ func CheckFilesystem(ctx context.Context, cfg *config.Config, _ *state.Store) []
 	}
 
 	if AccountFromContext(ctx) == "" {
-		// Hidden files in /tmp, /dev/shm, /var/tmp - glob (instant)
-		safeHiddenPrefixes := []string{
-			".s.PGSQL", ".font-unix", ".ICE-unix", ".X11-unix",
-			".XIM-unix", ".crontab.", ".Test-unix",
-		}
+		// Hidden files in /tmp, /dev/shm, /var/tmp - glob (instant).
 		// One candidate set across all three roots: on CloudLinux /var/tmp is
 		// the same filesystem as /tmp, so the same physical file is reachable
 		// through two of these patterns and was reported once per pattern.
@@ -97,23 +93,7 @@ func CheckFilesystem(ctx context.Context, cfg *config.Config, _ *state.Store) []
 			}
 			matches, err := osFS.Glob(pattern)
 			markScanReadError(ctx, "filesystem", err)
-			for _, match := range matches {
-				if ctx.Err() != nil {
-					return findings
-				}
-				base := filepath.Base(match)
-				safe := false
-				for _, prefix := range safeHiddenPrefixes {
-					if strings.HasPrefix(base, prefix) {
-						safe = true
-						break
-					}
-				}
-				if safe {
-					continue
-				}
-				candidates = append(candidates, match)
-			}
+			candidates = append(candidates, matches...)
 		}
 		// These are global temp locations, not account paths; do not let
 		// account_scan_max_files hide older suspicious files here.

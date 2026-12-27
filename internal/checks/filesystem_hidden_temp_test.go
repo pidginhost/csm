@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,6 +80,49 @@ func TestHiddenTempFileReportsExecutableCandidates(t *testing.T) {
 	got := hiddenFileFindings(t, tempGlobOS{roots: map[string]string{"/tmp/.*": dir}})
 	if len(got) != 4 {
 		t.Fatalf("executable-capable hidden files = %d, want 4: %+v", len(got), got)
+	}
+}
+
+// An account can give a payload the name of a stock socket or lock file. Only
+// the type and content of a file say whether it can run.
+func TestHiddenTempFileNameIsNoExemption(t *testing.T) {
+	dir := t.TempDir()
+	want := map[string]bool{}
+	for _, f := range []struct {
+		name, content string
+		mode          os.FileMode
+		reported      bool
+	}{
+		{".ICE-unix-x", "\x7fELF\x02\x01\x01\x00", 0o755, true},
+		{".font-unixd", "\x7fELF\x02\x01\x01\x00", 0o644, true},
+		{".s.PGSQL.1", "\x7fELF\x02\x01\x01\x00", 0o755, true},
+		{".crontab.x", "#!/bin/sh\nid\n", 0o600, true},
+		{".crontab.edit", "# m h dom mon dow command\n0 3 * * * /usr/bin/true\n", 0o600, false},
+		{".s.PGSQL.5432.lock", "123\n/var/lib/pgsql\n", 0o600, false},
+	} {
+		path := filepath.Join(dir, f.name)
+		if err := os.WriteFile(path, []byte(f.content), f.mode); err != nil {
+			t.Fatal(err)
+		}
+		if f.reported {
+			want[path] = true
+		}
+	}
+	for _, name := range []string{".ICE-unix", ".X11-unix", ".font-unix"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := unix.Mknod(filepath.Join(dir, ".s.PGSQL.5432"), unix.S_IFSOCK|0o777, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string]bool{}
+	for _, f := range hiddenFileFindings(t, tempGlobOS{roots: map[string]string{"/tmp/.*": dir}}) {
+		got[f.FilePath] = true
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("reported %v, want %v", got, want)
 	}
 }
 

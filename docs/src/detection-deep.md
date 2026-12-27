@@ -287,7 +287,7 @@ The filesystem check reports a hidden regular file in the shared temporary direc
 - ELF magic
 - a leading shebang, long PHP opening tag, or short echo tag
 
-Aliases of the same inode produce one finding. Distinct files remain separate even when their names match. Failed content reads leave the filesystem scan incomplete and preserve earlier alerts.
+The file name does not matter: a file named like a stock socket or lock file is checked like any other. Aliases of the same inode produce one finding. Distinct files remain separate even when their names match. Failed content reads leave the filesystem scan incomplete and preserve earlier alerts.
 
 An inert staged blob without these signals is outside this heuristic. Nothing else is guaranteed to detect it before it is made executable or interpreted: signature and runtime detection depend on recognizable content and activity. Changing its permissions to executable makes it eligible for the next filesystem scan. This check does not establish that every unreported temporary file is safe.
 
