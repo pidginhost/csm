@@ -63,6 +63,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The deep scan now also finds JavaScript keyloggers that send the keys in request headers.
 - The deep scan now also finds JavaScript keyloggers that store the keys in page-wide variables.
 - CSM now reports a site PHP configuration file that switches off the `open_basedir` restriction with a word such as `none`.
+- CSM now reports WordPress login and XML-RPC floods when the client writes the script name in percent-encoded form.
+- The ModSecurity limits for WordPress login, XML-RPC and REST batch requests now work with Apache on cPanel, are gone on LiteSpeed, and `csm doctor` warns when they cannot work.
 - CSM's ModSecurity rules for vulnerable WordPress plugins and scanner probes now recognise more spellings of the same address and more SQL injection.
 - CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
 - Saving one setting in the Web UI no longer turns off dry run, signed callback replies, the YARA sandbox or vulnerability data when csm.yaml leaves them out.
@@ -169,6 +171,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A scan worker that passes its memory limit only for a moment is no longer stopped.
 - On cPanel, WordPress plugin checks now run with the PHP version set for each site, so they cover more sites with an old WordPress.
 - On cPanel servers with LiteSpeed, CSM again reports PHP versions that run through slow CGI, and doctor no longer lists that check as incomplete.
+- Visitors above the ModSecurity login or XML-RPC limit can now pass the challenge instead of getting blocked in the firewall.
+- The challenge page now shows the configured CAPTCHA when a browser cannot finish the normal check, for example over plain HTTP.
 - The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
 - If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
 - Invalid cPanel update times no longer lower the severity of password change alerts.

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -185,6 +186,49 @@ func TestOpenSeedsBrowserCommentPayloadNoEscalateOnce(t *testing.T) {
 		t.Fatal(readErr)
 	} else if got[defaultModSecNoEscalateBrowserCommentID] {
 		t.Fatalf("operator-enabled browser comment escalation was re-seeded: %v", got)
+	}
+}
+
+// The access log check answers these floods, so refusals must not add a
+// firewall block, also on an install seeded before the rules did.
+func TestOpenSeedsRequestLimitNoEscalateOnce(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := []int{defaultModSecNoEscalateLoginLimitID, defaultModSecNoEscalateXMLRPCLimitID}
+	if setErr := db.SetModSecNoEscalateRules(map[int]bool{9900500: true}); setErr != nil {
+		t.Fatal(setErr)
+	}
+	if updateErr := db.bolt.Update(func(tx *bolt.Tx) error {
+		meta := tx.Bucket([]byte("meta"))
+		return errors.Join(meta.Delete([]byte(modsecNoEscalateLoginLimitSeededKey)), meta.Delete([]byte(modsecNoEscalateXMLRPCLimitSeededKey)))
+	}); updateErr != nil {
+		t.Fatal(updateErr)
+	}
+	for _, want := range []int{3, 1} {
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if db, err = Open(dir); err != nil {
+			t.Fatal(err)
+		}
+		got, readErr := db.GetModSecNoEscalateRules()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if len(got) != want || !got[9900500] {
+			t.Fatalf("no-escalate rules = %v, want %d with the operator's own", got, want)
+		}
+		for _, id := range limits {
+			if err = db.RemoveModSecNoEscalateRule(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -84,11 +84,29 @@ If the configuration test fails, CSM reports the error type and file location wh
 
 CSM does not install its rules on LiteSpeed without cPanel.
 
-### Rate limits outside cPanel
+### Request limits
 
-The rules that limit XML-RPC, `wp-login.php` and REST batch requests per address are installed only on cPanel. They count connecting addresses, which visitors behind one proxy share, and some ModSecurity 3 releases never reset the count. Elsewhere, CSM detects login and XML-RPC floods from the access log. It has no REST batch limit there.
+With Apache on cPanel, CSM answers requests from one address with `429` above these limits:
 
-The XML-RPC and `wp-login.php` limits count a request whatever its query string. Login forms that post with a query, such as two-factor steps and password-protected posts, count too. XML-RPC requests marked as Jetpack in the query are not counted, because WordPress.com calls all sites on a host from a few addresses. CSM's access log detection still sees them.
+| Request | Limit |
+|---------|-------|
+| `POST` to `wp-login.php` | 10 in 5 minutes |
+| `xmlrpc.php` | 100 in 5 minutes |
+| `POST` to the REST batch endpoint | 20 in 1 minute |
+
+- The time follows the server clock, for example from 10:05 to 10:10. Refused requests do not extend it.
+- CSM opens ModSecurity's `ip` collection for these requests only. You do not need a vendor ruleset for that. Each limit has a record of its own for every address and time window, so a request that a client keeps open cannot take back counts. OWASP CRS shares this collection for the same requests.
+- ModSecurity stores a count when the request ends. Requests that are open at the same time can therefore pass together. CSM's access log detection counts every `POST` to `wp-login.php` and `xmlrpc.php`.
+- The login and XML-RPC limits count a request whatever its query string. Login forms that post with a query, such as two-factor steps and password-protected posts, count too.
+- XML-RPC requests marked as Jetpack in the query are not counted, because WordPress.com calls all sites on a host from a few addresses. CSM's access log detection still sees them.
+- The limits count connecting addresses. If a proxy or CDN stands in front of Apache, set up `mod_remoteip`, or its visitors share one count.
+- The limits do not follow `thresholds.xmlrpc_threshold`. If your sites need more XML-RPC requests, turn off rule `9900007` on the ModSec Rules page.
+
+CSM leaves the limits out on LiteSpeed, where they are not proven to work, and on every server without cPanel. Some ModSecurity 3 releases never reset the count. There, CSM detects login and XML-RPC floods from the access log and has no REST batch limit. When a cPanel server changes between Apache and LiteSpeed, the next WAF check adds or removes the limits.
+
+`csm doctor` warns when a limit cannot work, for example when `SecDataDir` is missing or the web server cannot write to it, when another rule opens the `ip` collection first, when a later line removes a limit rule, when Apache does not load ModSecurity, or when the engine does not block. It also warns when it finds no `SecRuleEngine` setting for the whole server. A limit rule you turned off on the ModSec Rules page gives no warning, and the check names it.
+
+A request refused by the login or XML-RPC limit does not count toward a firewall block, because the access log detection already acts on these floods and can offer a challenge first. Repeated refusals by the REST batch limit do count. See [Default escalation exclusions](#default-escalation-exclusions).
 
 ### Rule numbers
 
@@ -130,7 +148,7 @@ Repeated ModSecurity deny events from one IP emit an escalation finding that fee
 
 ### Default escalation exclusions
 
-CSM adds the default escalation exclusions for browser-marked upload progress requests, browser-marked comment submissions and the [crawler action-link filter](#crawler-action-link-filter) once, including on upgrade, and keeps later operator changes. A new install also starts with the WordPress user enumeration rule `9900112` excluded. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
+CSM adds the default escalation exclusions for browser-marked upload progress requests, browser-marked comment submissions, the [crawler action-link filter](#crawler-action-link-filter), and the login and XML-RPC [request limits](#request-limits) once, including on upgrade, and keeps later operator changes. A new install also starts with the WordPress user enumeration rule `9900112` excluded. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
 
 If the saved exclusions cannot be read, CSM keeps running and blocking requests but pauses ModSecurity firewall escalation. The rules page reports the error and does not overwrite the exclusions. The next start retries the default update.
 
@@ -434,4 +452,4 @@ CSM checks the rule-action registry every five minutes and rebuilds it when rule
 
 For Apache ModSecurity v2 regression validation, run `python3 scripts/test-litespeed-modsec.py` in a disposable Debian Linux environment with `apache2`, `libapache2-mod-security2`, `libapache2-mod-php`, and `python3` installed. For ModSecurity 3, add `--nginx` in an environment with `nginx`, its ModSecurity module, the PHP command line and `python3`. Use `--conf` to test the rules file CSM installed.
 
-The test loads the complete shipped configuration and exercises HTTP requests through the actual engine and PHP parser. It does not establish LiteSpeed runtime compatibility. Verify changed rules on the supported LiteSpeed engine before deployment.
+The test loads the complete shipped configuration and exercises HTTP requests through the actual engine and PHP parser. It shortens the time of the request limits to a few seconds. It does not establish LiteSpeed runtime compatibility. Verify changed rules on the supported LiteSpeed engine before deployment.

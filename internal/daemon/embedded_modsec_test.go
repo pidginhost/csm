@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -82,7 +83,8 @@ func TestEmbeddedModSecRateLimitsRESTBatchEndpoint(t *testing.T) {
 		t.Errorf("found %d batch URI normalizers, want 2", got)
 	}
 	const incrementGuard = "SecRule REQUEST_METHOD \"@streq POST\" \\\n" +
-		"    \"setvar:ip.batch_count=+1,expirevar:ip.batch_count=60\""
+		"    \"initcol:ip=%{REMOTE_ADDR}_batch_%{TIME_DAY}_%{TIME_HOUR}:%{TIME_MIN},setvar:ip.batch_count=+1,chain\"\n" +
+		"SecRule IP:BATCH_COUNT \"@eq 1\" \"t:none,expirevar:ip.batch_count=60\""
 	if !strings.Contains(batchBlock, incrementGuard) {
 		t.Error("batch counter update is not guarded by the final POST chain rule")
 	}
@@ -177,9 +179,9 @@ func TestModSecSyncedCopyPreservesEmbeddedProtections(t *testing.T) {
 		"SecRule REQUEST_FILENAME \"/xmlrpc\\.php(?:/|$)\" \\\n" +
 			"    \"id:9900006,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"\n" +
 			"SecRule REQUEST_URI \"!@rx [?&]for=jetpack(?:&|$)\" \\\n" +
-			"    \"t:none,setvar:ip.xmlrpc_count=+1,\\\n" +
-			"    expirevar:ip.xmlrpc_count=600\"",
-		"SecRule IP:XMLRPC_COUNT \"@gt 10\" \\\n" +
+			"    \"t:none,initcol:ip=%{REMOTE_ADDR}_xmlrpc_%{tx.csm_window},setvar:ip.xmlrpc_count=+1,chain\"\n" +
+			"SecRule IP:XMLRPC_COUNT \"@eq 1\" \"t:none,expirevar:ip.xmlrpc_count=300\"",
+		"SecRule IP:XMLRPC_COUNT \"@gt 100\" \\\n" +
 			"    \"id:9900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\\\n" +
 			"    chain\"",
 		`id:9900120,phase:2,deny,status:403,log,t:none,msg:'CSM: Blocked wp-coder preview endpoint'`,
@@ -188,6 +190,39 @@ func TestModSecSyncedCopyPreservesEmbeddedProtections(t *testing.T) {
 		if got := strings.Count(conf, want); got != 1 {
 			t.Errorf("found %d copies of synced protection %q, want 1", got, want)
 		}
+	}
+}
+
+// A request writes its whole record back when it ends, so two counts in one
+// record let a client that holds one request open undo the other count. A path
+// that names two scripts opens only the record of the first rule, which must
+// have the lowest limit.
+func TestModSecRequestLimitsKeepSeparateRecords(t *testing.T) {
+	var got []string
+	for _, m := range regexp.MustCompile(`initcol:ip=(\S+?),setvar:ip\.(\w+)=`).FindAllStringSubmatch(string(embeddedModSec), -1) {
+		got = append(got, m[2]+" "+m[1])
+	}
+	want := []string{
+		"wp_login_count %{REMOTE_ADDR}_login_%{tx.csm_window}",
+		"batch_count %{REMOTE_ADDR}_batch_%{TIME_DAY}_%{TIME_HOUR}:%{TIME_MIN}",
+		"xmlrpc_count %{REMOTE_ADDR}_xmlrpc_%{tx.csm_window}",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("records = %q, want %q", got, want)
+	}
+	// The windows are 5 minutes, and 1 minute for batch requests. TIME is no
+	// clock time in ModSecurity 2, so the parts come from the other variables.
+	const window = `SecRule TIME_MIN "@rx ^(\d)(\d)$" \
+    "id:9900160,phase:1,pass,nolog,t:none,capture,\
+    setvar:tx.csm_window=%{TIME_DAY}_%{TIME_HOUR}:%{tx.1},setvar:tx.csm_minute=%{tx.2}"
+SecRule TX:csm_minute "@ge 5" \
+    "id:9900161,phase:1,pass,nolog,t:none,setvar:tx.csm_window=%{tx.csm_window}5"
+`
+	if before, _, ok := strings.Cut(string(embeddedModSec), window); !ok || strings.Contains(before, "initcol:") {
+		t.Error("the clock window is not set before the records are opened")
+	}
+	if n := strings.Count(string(embeddedModSec), "initcol:"); n != len(want) {
+		t.Errorf("%d rules open a collection, want %d", n, len(want))
 	}
 }
 

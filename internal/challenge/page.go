@@ -2,9 +2,10 @@ package challenge
 
 // challengePageHTML is the challenge page served to gray-listed IPs.
 // It uses a JavaScript proof-of-work that runs in the browser.
-// Template args (in order): %s=IP, %s=captchaNoscriptBlock (empty when
-// no provider configured), %s=nonce, %s=token, %d=difficulty,
-// %d=difficulty.
+// Browsers offer crypto.subtle only over HTTPS and on localhost; without it, or
+// when the proof fails, the page shows the CAPTCHA instead.
+// Template args (in order): %s=IP, %s=captchaHTML (empty when no provider
+// configured), %s=nonce, %s=token, %d=difficulty, %d=difficulty.
 const challengePageHTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -35,7 +36,8 @@ noscript .warn{background:#d63939;color:#fff;padding:16px;border-radius:8px;marg
   <div class="progress-wrap"><div class="progress-bar" id="bar"></div></div>
   <p class="status" id="status">Verifying...</p>
   <p class="ip">Your IP: %s</p>
-  <noscript><div class="warn">JavaScript is required to complete this security check.</div>%s</noscript>
+  <noscript><div class="warn">JavaScript is required to complete this security check.</div></noscript>
+  %s
 </div>
 <script>
 (function(){
@@ -49,6 +51,30 @@ noscript .warn{background:#d63939;color:#fff;padding:16px;border-radius:8px;marg
   var status = document.getElementById("status");
   var counter = 0;
   var batchSize = 50000;
+
+  // The provider's script loads only for a visitor who needs it.
+  function fail(){
+    var captcha = document.getElementById("captcha");
+    status.className = "status fail";
+    if(!captcha){
+      status.textContent = "Verification failed. Please try again over HTTPS or in another browser.";
+      return;
+    }
+    status.textContent = "Please complete the CAPTCHA to continue.";
+    captcha.elements["dest"].value = window.location.href;
+    captcha.hidden = false;
+    window.csmCaptchaDone = function(t){
+      captcha.elements["captcha-token"].value = t;
+      captcha.submit();
+    };
+    var script = document.createElement("script");
+    script.async = true;
+    script.onerror = function(){
+      status.textContent = "The CAPTCHA could not be loaded. Please reload the page.";
+    };
+    script.src = captcha.getAttribute("data-script");
+    document.body.appendChild(script);
+  }
 
   function sha256(msg){
     var buf = new TextEncoder().encode(msg);
@@ -90,16 +116,19 @@ noscript .warn{background:#d63939;color:#fff;padding:16px;border-radius:8px;marg
       bar.style.width = pct + "%%";
       status.textContent = "Verifying... (" + Math.floor(counter/1000) + "k attempts)";
       if(counter > 10000000){
-        status.textContent = "Verification failed. Please try again.";
-        status.className = "status fail";
+        fail();
         return;
       }
-      requestAnimationFrame(solve);
-    });
+      requestAnimationFrame(run);
+    }).catch(fail);
+  }
+
+  function run(){
+    try{ solve(); }catch(e){ fail(); }
   }
 
   // Start after short delay (let page render)
-  setTimeout(solve, 200);
+  setTimeout(run, 200);
 })();
 </script>
 </body>

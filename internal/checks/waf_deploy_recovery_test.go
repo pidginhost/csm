@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/modsec"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 func TestOldExclusionsSecLang(t *testing.T) {
@@ -129,6 +130,7 @@ func TestUserConfPreservesUnmarkedOperatorTail(t *testing.T) {
 }
 
 func TestUserConfMigrationWithChains(t *testing.T) {
+	setUserConfPlatform(t, platform.WSApache)
 	src, err := os.ReadFile("../../configs/csm_modsec_custom.conf")
 	if err != nil {
 		t.Fatal(err)

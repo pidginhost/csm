@@ -327,7 +327,7 @@ func (s *Server) handleChallenge(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 
-	captchaBlock := s.captchaNoscriptHTML(token, nonce)
+	captchaBlock := s.captchaHTML(token, nonce)
 
 	// #nosec G705 -- All interpolated values are constrained to non-HTML
 	// character sets: ip is validated via net.ParseIP / net.SplitHostPort
@@ -632,45 +632,35 @@ func (s *Server) markVerified(w http.ResponseWriter, r *http.Request, ip, destOv
 </head><body><div class="ok"><h1>&#10003;</h1><p>Verified - redirecting...</p></div></body></html>`, html.EscapeString(dest))
 }
 
-// captchaNoscriptHTML renders the CAPTCHA fallback widget. Returns the
-// empty string when no provider is configured, in which case the
-// challenge page's <noscript> block falls back to the existing
-// "JavaScript is required" message.
+// captchaHTML renders the hidden CAPTCHA form that the page's script shows
+// when the proof-of-work cannot run or fails. Returns the empty string when
+// no provider is configured.
 //
 // token and nonce are guaranteed hex by upstream constructors; siteKey
 // is operator-supplied so we escape it to keep a typo from breaking
 // the page (an attacker would need write access to csm.yaml to inject
 // HTML here, which is already game-over, but defence-in-depth is
 // cheap).
-func (s *Server) captchaNoscriptHTML(token, nonce string) string {
+func (s *Server) captchaHTML(token, nonce string) string {
 	if s.captcha == nil {
 		return ""
 	}
-	siteKey := html.EscapeString(s.cfg.Challenge.CaptchaFallback.SiteKey)
+	var script, class string
 	switch s.captcha.Name() {
 	case "turnstile":
-		return fmt.Sprintf(`<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
-<form method="POST" action="/challenge/captcha-verify">
-<input type="hidden" name="token" value="%s">
-<input type="hidden" name="nonce" value="%s">
-<div class="cf-turnstile" data-sitekey="%s" data-callback="csmCaptchaCallback"></div>
-<input type="hidden" name="captcha-token" id="captchaToken">
-</form>
-<script>function csmCaptchaCallback(t){document.getElementById('captchaToken').value=t;document.forms[0].submit();}</script>`,
-			token, nonce, siteKey)
+		script, class = "https://challenges.cloudflare.com/turnstile/v0/api.js", "cf-turnstile"
 	case "hcaptcha":
-		return fmt.Sprintf(`<script src="https://js.hcaptcha.com/1/api.js" async defer></script>
-<form method="POST" action="/challenge/captcha-verify">
-<input type="hidden" name="token" value="%s">
-<input type="hidden" name="nonce" value="%s">
-<div class="h-captcha" data-sitekey="%s" data-callback="csmCaptchaCallback"></div>
-<input type="hidden" name="captcha-token" id="captchaToken">
-</form>
-<script>function csmCaptchaCallback(t){document.getElementById('captchaToken').value=t;document.forms[0].submit();}</script>`,
-			token, nonce, siteKey)
+		script, class = "https://js.hcaptcha.com/1/api.js", "h-captcha"
 	default:
 		return ""
 	}
+	return fmt.Sprintf(`<form id="captcha" method="POST" action="/challenge/captcha-verify" data-script="%s" hidden>
+<input type="hidden" name="token" value="%s">
+<input type="hidden" name="nonce" value="%s">
+<input type="hidden" name="dest">
+<input type="hidden" name="captcha-token">
+<div class="%s" data-sitekey="%s" data-callback="csmCaptchaDone"></div>
+</form>`, script, token, nonce, class, html.EscapeString(s.cfg.Challenge.CaptchaFallback.SiteKey))
 }
 
 func (s *Server) makeToken(ip, nonce string) string {

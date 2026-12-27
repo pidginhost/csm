@@ -18,7 +18,7 @@ var doctorModSec = func(cfg *config.Config) []DoctorCheck {
 	info := platform.Detect()
 	if info.IsCPanel() {
 		refs, err := checks.OldRuleNumberExclusions("/etc/apache2/conf.d")
-		return modSecNumbersDoctorCheck(refs, err)
+		return append(modSecNumbersDoctorCheck(refs, err), modSecLimitsDoctorCheck(checks.CheckModSecRequestLimits(info))...)
 	}
 	own, ok := modsec.DefaultPaths(info)
 	if !ok {
@@ -65,6 +65,25 @@ func modSecDoctorCheck(res webserver.Result, observe bool) DoctorCheck {
 		check.Fix = "correct the web server configuration, then run " + install
 	}
 	return check
+}
+
+// modSecLimitsDoctorCheck tells whether the request limits in CSM's cPanel
+// rules can work here.
+func modSecLimitsDoctorCheck(limits checks.ModSecRequestLimits, found bool) []DoctorCheck {
+	if !found {
+		return nil
+	}
+	check := DoctorCheck{Name: "modsecurity request limits", Status: "ok",
+		Message: "login, XML-RPC and REST batch requests are limited per client address"}
+	switch {
+	case limits.Problem != "":
+		check.Status, check.Message, check.Fix = "warn", limits.Problem, limits.Fix
+	case len(limits.Disabled) > 0:
+		check.Message += fmt.Sprintf(", except where you turned a rule off in CSM: %s", strings.Trim(fmt.Sprint(limits.Disabled), "[]"))
+	case !limits.Installed:
+		check.Message = "not installed on this web server; CSM detects login and XML-RPC floods from the access log"
+	}
+	return []DoctorCheck{check}
 }
 
 // modSecNumbersDoctorCheck names operator exclusions that still use a number

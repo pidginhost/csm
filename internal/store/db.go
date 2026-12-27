@@ -223,16 +223,22 @@ const (
 	modsecNoEscalateBrowserSeededKey        = "modsec:no_escalate_seeded_900134"
 	modsecNoEscalateCommentBrowserSeededKey = "modsec:no_escalate_seeded_900136"
 	modsecNoEscalateCrawlerActionSeededKey  = "modsec:no_escalate_seeded_900137"
+	modsecNoEscalateLoginLimitSeededKey     = "modsec:no_escalate_seeded_9900114"
+	modsecNoEscalateXMLRPCLimitSeededKey    = "modsec:no_escalate_seeded_9900007"
 	defaultModSecNoEscalateWPEnumerationID  = 9900112
 	defaultModSecNoEscalateBrowserUploadID  = 9900134
 	defaultModSecNoEscalateBrowserCommentID = 9900136
 	defaultModSecNoEscalateCrawlerActionID  = 9900137
+	defaultModSecNoEscalateLoginLimitID     = 9900114
+	defaultModSecNoEscalateXMLRPCLimitID    = 9900007
 )
 
 // denyOnlyRuleSeeds are rules whose denies must not ban the sender. A
 // third-party page can trip the first two from a visitor's browser: upload
 // progress fields and comment payloads. The third refuses named crawlers on
 // shop action links, and a crawler's addresses also carry its link previews.
+// The last two refuse requests above the login and XML-RPC limits, a flood that
+// the access log check already answers, with a challenge first.
 // Each is added once, also on upgrade; an operator can turn its escalation
 // back on.
 var denyOnlyRuleSeeds = []struct {
@@ -242,6 +248,8 @@ var denyOnlyRuleSeeds = []struct {
 	{modsecNoEscalateBrowserSeededKey, defaultModSecNoEscalateBrowserUploadID},
 	{modsecNoEscalateCommentBrowserSeededKey, defaultModSecNoEscalateBrowserCommentID},
 	{modsecNoEscalateCrawlerActionSeededKey, defaultModSecNoEscalateCrawlerActionID},
+	{modsecNoEscalateLoginLimitSeededKey, defaultModSecNoEscalateLoginLimitID},
+	{modsecNoEscalateXMLRPCLimitSeededKey, defaultModSecNoEscalateXMLRPCLimitID},
 }
 
 func (db *DB) seedDefaultModSecNoEscalateRules() error {
