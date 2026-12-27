@@ -41,9 +41,11 @@ type filterAction struct {
 	unseen            bool
 	knownSuppressible bool
 	matchesAll        bool
-	// unresolved marks a destination or command the mail system works out at
-	// delivery, and a save that is not certain to reach the mailbox.
+	// unresolved marks a destination, path or command the mail system works out
+	// at delivery.
 	unresolved bool
+	// folder marks a save into a folder of the mailbox and not to a path.
+	folder bool
 }
 
 // filterRule is one branch of an Exim filter: the condition that guards it and
@@ -60,6 +62,8 @@ type filterRule struct {
 type filterMailbox struct {
 	localPart string
 	domain    string
+	// home is the account's home directory, or "" when the path names none.
+	home string
 }
 
 func (m filterMailbox) String() string {
@@ -348,7 +352,7 @@ lines:
 				// The rest is the message for the sender.
 				break lines
 			case strings.HasPrefix(dest, "/") && !strings.Contains(dest, "@"):
-				action.verb, action.unresolved = "save", !eximSavesToMailbox(dest)
+				action.verb = "save"
 			}
 			rule.actions = append(rule.actions, action)
 		}
@@ -433,7 +437,7 @@ func parseEximFilter(content string) ([]filterRule, error) {
 			case "save":
 				path := s.item(eximSpace).text
 				action.arg = expandEximEscapes(path)
-				action.unresolved = !eximSavesToMailbox(path)
+				action.unresolved = strings.Contains(path, `\`)
 			case "pipe":
 				action.arg = s.item(eximSpace).text
 				// Exim expands the arguments of a filter pipe after it has
@@ -484,22 +488,49 @@ func tokenIs(t eximToken, word string) bool {
 	return !t.str && strings.EqualFold(t.text, word)
 }
 
-// eximSavesToMailbox reports whether a save path is certain to lie in the mail
-// folders of an account. Everything else may discard the message.
-func eximSavesToMailbox(path string) bool {
-	path = eximOwnAddress.ReplaceAllLiteralString(path, "x")
+// underHome returns a filter path relative to the account's home directory. It
+// refuses a path that can lead anywhere else.
+func (m filterMailbox) underHome(path string) (string, bool) {
 	rest, ok := strings.CutPrefix(path, "$home/")
 	if !ok {
 		rest, ok = strings.CutPrefix(path, "${home}/")
 	}
-	if !ok {
-		root, account, inAccount := accountRootOf(path)
-		if !inAccount {
-			return false
-		}
-		rest = strings.TrimPrefix(path, filepath.Join(root, account)+"/")
+	if !ok && m.home != "" {
+		rest, ok = strings.CutPrefix(path, m.home+"/")
 	}
-	return strings.HasPrefix(rest, "mail/") && !strings.ContainsAny(rest, `$\`) && !strings.Contains(rest, "..")
+	return rest, ok && !strings.ContainsAny(rest, `$\`) && !strings.Contains(rest, "..")
+}
+
+// withOwnAddress fills in the variables that hold the mailbox's own address.
+func (m filterMailbox) withOwnAddress(text string) string {
+	return eximOwnAddress.ReplaceAllStringFunc(text, func(name string) string {
+		if strings.Contains(name, "domain") {
+			return m.domain
+		}
+		return m.localPart
+	})
+}
+
+// keepsCopy reports whether an action is certain to leave the mail where the
+// owner of the mailbox reads it.
+func (m filterMailbox) keepsCopy(a filterAction) bool {
+	switch {
+	case a.unresolved:
+		return false
+	case a.verb == "deliver":
+		local, domain, ok := splitDeliverDest(m.withOwnAddress(a.arg))
+		own := len(local) >= len(m.localPart) && strings.EqualFold(local[:len(m.localPart)], m.localPart)
+		// cPanel files mail for "bob+Folder" in that folder of bob.
+		return ok && own && (len(local) == len(m.localPart) || local[len(m.localPart)] == '+') && strings.EqualFold(domain, m.domain)
+	case a.verb != "save":
+		return false
+	case a.folder:
+		return true
+	}
+	rest, ok := m.underHome(m.withOwnAddress(a.arg))
+	folder, own := strings.CutPrefix(rest, "mail/"+m.domain+"/"+m.localPart+"/")
+	// A Maildir folder starts with a dot, and nothing else in there is shown.
+	return ok && own && (folder == "" || folder[0] == '.' && strings.Index(folder, "/") == len(folder)-1)
 }
 
 // skipMailOptions reads past the options of mail and vacation, whose values can
@@ -771,16 +802,6 @@ func destIsExternal(dest string, mb filterMailbox, localDomains map[string]bool)
 	return ok && !deliverDomainIsLocal(dom, mb, localDomains)
 }
 
-// destIsLocalSelf reports whether a deliver destination routes back into the
-// local mail system (a self re-delivery that keeps a copy for the victim).
-func destIsLocalSelf(dest string, mb filterMailbox, localDomains map[string]bool) bool {
-	_, dom, ok := splitDeliverDest(dest)
-	if !ok {
-		return false
-	}
-	return deliverDomainIsLocal(dom, mb, localDomains)
-}
-
 func splitDeliverDest(dest string) (string, string, bool) {
 	text, _ := StripAddressComments(dest)
 	clean := strings.Trim(strings.TrimSpace(text), `"`)
@@ -993,10 +1014,11 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 			case "deliver", "save", "pipe", "seen":
 				keepCanceled = keepCanceled || !a.unseen
 			}
+			kept := mb.keepsCopy(a)
+			hasLocalCopy = hasLocalCopy || kept
 			switch a.verb {
 			case "deliver":
-				switch {
-				case a.unresolved || destIsExternal(a.arg, mb, localDomains):
+				if a.unresolved || destIsExternal(a.arg, mb, localDomains) {
 					external = append(external, externalDelivery{
 						dest:              printableMailText(a.arg),
 						unseen:            a.unseen,
@@ -1004,18 +1026,14 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						matchesAll:        a.matchesAll,
 						unresolved:        a.unresolved,
 					})
-				case destIsLocalSelf(a.arg, mb, localDomains):
-					hasLocalCopy = true
 				}
 			case "save":
 				switch {
 				case strings.TrimSpace(a.arg) == "/dev/null":
 					hasDevNull = true
 					hasMatchAllDevNull = hasMatchAllDevNull || a.matchesAll
-				case a.unresolved:
+				case !kept:
 					uncertainSave = true
-				default:
-					hasLocalCopy = true
 				}
 			case "pipe":
 				// An expansion can run any command, whatever the program is.
@@ -1127,10 +1145,14 @@ func mailboxFromFilterPath(path string) filterMailbox {
 	if dir := filepath.Dir(path); dir == "/etc/vfilters" {
 		return filterMailbox{localPart: "*", domain: filepath.Base(path)}
 	}
+	var home string
+	if root, account, ok := accountRootOf(path); ok {
+		home = filepath.Join(root, account)
+	}
 	parts := strings.Split(path, "/")
 	for i := 0; i+2 < len(parts); i++ {
 		if parts[i] == "etc" && parts[i+1] != "" && parts[i+2] != "" {
-			return filterMailbox{localPart: parts[i+2], domain: parts[i+1]}
+			return filterMailbox{localPart: parts[i+2], domain: parts[i+1], home: home}
 		}
 	}
 	return filterMailbox{localPart: "*", domain: filepath.Base(filepath.Dir(path))}

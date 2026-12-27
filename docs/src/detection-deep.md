@@ -1234,7 +1234,7 @@ A forward that leaves the mailbox its own copy is what a webmail forward rule pr
 
 Each Critical forward is also [compromise evidence](detection-realtime.md#mailbox-compromise-evidence) for its mailbox. An uncorroborated forward that keeps a copy is not.
 
-CSM counts a copy as kept when the filter delivers to the mailbox, saves into the account's own mail folders, or leaves the normal delivery in place. A save to any other path, or to a path only known at delivery, is no proof of a kept copy, so the forward is Critical.
+CSM counts a copy as kept when the filter delivers to the mailbox, saves into the mailbox's own mail folders, or leaves the normal delivery in place. A save to any other path, or to a path only known at delivery, is no proof of a kept copy, so the forward is Critical.
 
 The full audit runs on the email audit interval. The next deep scan picks up edits to a Sieve script, including the target of an active script link.
 

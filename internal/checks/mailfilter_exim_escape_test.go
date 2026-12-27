@@ -124,18 +124,31 @@ func TestEximFilterReadsEscapedDiscard(t *testing.T) {
 }
 
 // The mailbox keeps its copy only when exim -bf ends with "Normal delivery will
-// occur" or saves into the account's own mail folders.
+// occur", delivers to the mailbox or saves into the mailbox's own folders.
 func TestEximForwardKeepsCopyOnlyWhenProven(t *testing.T) {
 	const deliver = "unseen deliver evil@drop.example "
 	for script, want := range map[string]bool{
 		deliver: true,
-		deliver + `logfile /home/u/l logwrite "x"`:                                   true,
-		deliver + `mail to $reply_address text "away"`:                               true,
-		deliver + `finish`:                                                           true,
-		deliver + `unseen save /tmp/x`:                                               true,
-		deliver + `unseen save /dev/null`:                                            true,
-		deliver + `save "$home/mail/example.com/bob/.Archive/" 660`:                  true,
-		deliver + `save ${home}/mail/inbox`:                                          true,
+		deliver + `logfile /home/u/l logwrite "x"`:                  true,
+		deliver + `mail to $reply_address text "away"`:              true,
+		deliver + `finish`:                                          true,
+		deliver + `unseen save /tmp/x`:                              true,
+		deliver + `unseen save /dev/null`:                           true,
+		deliver + `save "$home/mail/example.com/bob/.Archive/" 660`: true,
+		deliver + `save ${home}/mail/$domain/${local_part}/`:        true,
+		deliver + `save /home/u/mail/example.com/bob/`:              true,
+		deliver + `deliver "\"$local_part+Archive\"@$domain"`:       true,
+		deliver + `deliver Bob@Example.com`:                         true,
+		// A folder of another mailbox, or one the owner's mail program does not show.
+		deliver + `save ${home}/mail/inbox`:                                          false,
+		deliver + `save $home/mail/example.com/other/`:                               false,
+		deliver + `save $home/mail/nobody.example/hidden/`:                           false,
+		deliver + `save $home/mail/example.com/bob/hidden/`:                          false,
+		deliver + `save $home/mail/example.com/bob/.Archive`:                         false,
+		deliver + `save $home/mail/example.com/bobby/`:                               false,
+		deliver + `save /home/v/mail/example.com/bob/`:                               false,
+		deliver + `deliver nobody@example.com`:                                       false,
+		deliver + `deliver "${local_part}-old@$domain"`:                              false,
 		deliver + `deliver "$local_part@$domain"`:                                    true,
 		`deliver evil@drop.example save "$home/mail/example.com/bob/" 660`:           true,
 		`if personal then ` + deliver + `endif if a is b then save /dev/null endif`:  true,
@@ -158,7 +171,7 @@ func TestEximForwardKeepsCopyOnlyWhenProven(t *testing.T) {
 		deliver + `deliver other@drop.example`:                                       false,
 		deliver + `pipe "/usr/local/cpanel/bin/autorespond bob@example.com /home/u"`: false,
 	} {
-		got := scoreFilterRules(mustParseEximFilter(t, script), filterMailbox{localPart: "bob", domain: "example.com"}, map[string]bool{"example.com": true}, nil)
+		got := scoreFilterRules(mustParseEximFilter(t, script), filterMailbox{localPart: "bob", domain: "example.com", home: "/home/u"}, map[string]bool{"example.com": true}, nil)
 		if len(got) == 0 || got[0].kind != "exfil" || got[0].dest != "evil@drop.example" {
 			t.Errorf("%s: findings = %+v", script, got)
 			continue

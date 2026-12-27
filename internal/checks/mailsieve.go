@@ -507,10 +507,11 @@ func sieveActionToFilter(verb string, args []sieveToken, exim bool) (filterActio
 			arg:    dest,
 			unseen: sieveHasTag(args, ":copy"),
 			// Exim does not expand the path.
-			unresolved: exim && (strings.Contains(dest, "$") || !eximSavesToMailbox(dest)),
+			unresolved: exim && strings.Contains(dest, "$"),
+			folder:     !exim,
 		}, true
 	case "keep":
-		return filterAction{verb: "save", arg: "$home/mail/INBOX"}, true
+		return filterAction{verb: "save", arg: "$home/mail/INBOX", folder: true}, true
 	case "discard":
 		return filterAction{verb: "save", arg: "/dev/null"}, true
 	case "stop", "return":

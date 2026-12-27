@@ -510,7 +510,7 @@ func TestMailboxFromFilterPath(t *testing.T) {
 		path string
 		mb   filterMailbox
 	}{
-		{"/home/u/etc/example.com/alice/filter", filterMailbox{localPart: "alice", domain: "example.com"}},
+		{"/home/u/etc/example.com/alice/filter", filterMailbox{localPart: "alice", domain: "example.com", home: "/home/u"}},
 		{"/etc/vfilters/example.com", filterMailbox{localPart: "*", domain: "example.com"}},
 	}
 	for _, tt := range tests {
@@ -544,6 +544,16 @@ func TestLoneCopyForwardNeedsCorroborationBeforeCritical(t *testing.T) {
 	}
 	if !strings.HasPrefix(collected[0].finding.Details, "base\n") {
 		t.Fatalf("annotation overwrote details: %q", collected[0].finding.Details)
+	}
+}
+
+// A rule that sends selected mail outside and to a colleague keeps no copy and
+// hides nothing, so it is the same plain forward as without the colleague.
+func TestSelectiveForwardWithLocalColleagueIsPlainForward(t *testing.T) {
+	const script = `if $h_subject: contains "order" then deliver "sales@partner.example" deliver "sales@example.com" endif`
+	got := scoreFilterRules(mustParseEximFilter(t, script), filterMailbox{localPart: "bob", domain: "example.com"}, map[string]bool{"example.com": true}, nil)
+	if len(got) != 1 || got[0].kind != "forwarder" || !got[0].onlyIfNew {
+		t.Fatalf("findings = %+v, want one plain forward", got)
 	}
 }
 
