@@ -17,7 +17,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Changing the challenge port keeps the previous port protected until the firewall switches over.
 - An empty domain list no longer clears exposed-file alerts when the web server may still reach a file through a link.
-- CSM now recognizes suspicious PHP scripts after more LiteSpeed command line options.
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
 - Website accounts can no longer get addresses blocked, or hide attacks from CSM, by writing their own access logs.
@@ -218,7 +217,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - CSM no longer stops a LiteSpeed PHP listener when its arguments include a temporary file.
-- Exposed-file alerts now clear after the last site and its files are gone, even for filenames with invalid text encoding.
 - After a firewall rollback, `csm status` and `csm doctor` warn while the settings on disk still differ and would apply at the next start.
 - The Email page now shows the outbound mail restriction the firewall applies, and says when the setting is on but not applied.
 - `smtp_block` no longer stops the host's own Postfix, Exim or Stalwart server from sending mail when its user is not listed.
