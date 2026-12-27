@@ -147,6 +147,7 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	// outcomes AND spray blocks leave the standard evidence trail.
 	SetIncidentSprayBlocker(d.applyIncidentBlock)
 
+	var allowed []firewall.AllowedEntry
 	if fwState, err := firewall.LoadState(d.cfg.StatePath); err != nil {
 		csmlog.Warn("firewall active, block and allow counts unavailable", "err", err)
 	} else {
@@ -154,9 +155,10 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 			"blocked_ips", len(fwState.Blocked),
 			"allowed_ips", len(fwState.Allowed),
 		)
+		allowed = fwState.Allowed
 	}
 
-	if resolver := d.newDynDNSResolver(effectiveFirewall, engine, fwState.Allowed); resolver != nil {
+	if resolver := d.newDynDNSResolver(effectiveFirewall, engine, allowed); resolver != nil {
 		d.wg.Add(1)
 		obs.Go("dyndns-resolver", func() {
 			defer d.wg.Done()
