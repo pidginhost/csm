@@ -263,6 +263,12 @@ func withScannedSite(ctx context.Context, root string) context.Context {
 // markSiteUnread keeps the findings that owner has for the sites in and below
 // a directory it could not read.
 func markSiteUnread(ctx context.Context, owner, root string) {
+	recordUnreadSite(ctx, owner, root, "")
+}
+
+// A check can use a file as evidence for a finding on its parent. Protect
+// that folder only for the corresponding finding, within the same path cap.
+func recordUnreadSite(ctx context.Context, owner, root, parentFinding string) {
 	if ctx == nil {
 		return
 	}
@@ -280,6 +286,23 @@ func markSiteUnread(ctx context.Context, owner, root string) {
 		collector.sitesByOwner[owner] = make(map[string]bool)
 	}
 	root = filepath.Clean(root)
+	// Several detectors can fail to read the same page. Charge only
+	// distinct paths, while holding the same lock as the path set.
+	if count, ok := ctx.Value(unreadPathsKey{}).(*int); ok && !collector.sitesByOwner[owner][root] {
+		site := ctx.Value(scannedSiteKey{}).(string)
+		if *count >= maxUnreadPathsPerRoot {
+			root = filepath.Clean(site)
+			parentFinding = ""
+		} else if root != site {
+			*count++
+		}
+	}
+	if parentFinding != "" {
+		if collector.sitesByOwner[parentFinding] == nil {
+			collector.sitesByOwner[parentFinding] = make(map[string]bool)
+		}
+		collector.sitesByOwner[parentFinding][filepath.Dir(root)] = true
+	}
 	collector.sitesByOwner[owner][root] = true
 	for _, alias := range collector.siteAliases[owner][root] {
 		collector.sitesByOwner[owner][alias] = true
@@ -337,11 +360,9 @@ func withUnreadPaths(ctx context.Context, root string) context.Context {
 // markUnreadPath keeps the findings of a file, or of what is in a directory.
 // A check that did not ask for single paths becomes incomplete.
 func markUnreadPath(ctx context.Context, owner, path string) {
-	if count, ok := ctx.Value(unreadPathsKey{}).(*int); ok {
-		if *count++; *count <= maxUnreadPathsPerRoot {
-			markSiteUnread(ctx, owner, path)
-			return
-		}
+	if ctx.Value(unreadPathsKey{}) != nil {
+		markSiteUnread(ctx, owner, path)
+		return
 	}
 	markCheckIncomplete(ctx, owner)
 }

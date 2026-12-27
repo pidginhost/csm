@@ -53,7 +53,7 @@ The same rules apply to every scheduled check, including the [critical checks](d
 
 When a database, plugin, WP-Cron or error log check cannot read one site, it keeps the earlier findings of that site. Fixed findings on other sites clear. A shared finding can clear after each site checks clean, even across separate scans. Older findings without a known site stay until the check completes.
 
-The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. A page that cannot be read also keeps the suspected phishing folder it is in. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
+The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. An unread page also keeps the finding for its suspected phishing folder. Fixed findings for other files in that folder clear. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
 
 `csm doctor` and the status API name sites and paths that several scans in a row could not read. See [sites readable](cli.md#sites-readable).
 
@@ -253,7 +253,7 @@ The scan goes at most `thresholds.exposed_file_scan_depth` directories deep (def
 CSM reports a candidate only after a reachability probe confirms that the server serves it.
 
 - The probe is pinned to the vhost's configured serving IP. It keeps the domain for HTTP Host and TLS SNI, and bypasses DNS and front-end proxies.
-- A wildcard subdomain with its own document root is asked for as `_.<domain>`, and findings show that address.
+- CSM probes a wildcard subdomain with its own document root as `_.<domain>`. If a site already has that name, CSM reports the wildcard root as unchecked. A shared root keeps its explicit domain when that domain has a serving address.
 - The probe is headers-only. It reads status and content type, never the file body.
 - HTTP 200 or 206 with a non-executed body confirms the exposure.
 - Files the server already blocks (403) are never flagged.
@@ -289,7 +289,7 @@ Optionally, `auto_response.virtual_patch_exposed_files` writes reversible `.htac
 The exposed-file scan runs in the deep tier on its own interval, because it confirms each candidate with a live request to the site and not by reading the file.
 
 - A cycle that skips the scan on that interval leaves its existing findings in place.
-- The interval starts after a scan that could read the panel's domain map. Paths that could not be read are tried again after the interval. A scan without the map, or one that timed out, retries on the next cycle, whether or not the realtime monitor is active.
+- The interval starts after a scan that could read the panel's domain map and find sites in it. Paths that could not be read are tried again after the interval. A scan without the map, or one that timed out, retries on the next cycle, whether or not the realtime monitor is active.
 - One scan spends about two minutes at most on the sites of one account. That covers listing the files, reading the archives and waiting for the web server. Files and sites it did not get to keep their findings and are reported as unread. The next scan of that account starts with them.
 - One scan goes on to further accounts for ten minutes. When slow accounts use up that time, the accounts left out keep their findings, and the next scan starts with them. The findings of all other accounts are updated.
 - A deleted document root does not make the exposure scan incomplete, even if the panel still lists its domain.
@@ -301,7 +301,7 @@ Findings in this family can be re-checked. The version-triggered startup sweep a
 
 A finding clears only after all of these are true:
 
-- A complete vhost map provides an unambiguous current serving address.
+- The domain map is readable and well formed, and gives this domain an unambiguous serving address. A missing address for a different domain does not prevent the re-check.
 - Both origin protocols answer there.
 - The shared detection rule does not confirm an exposure any more. A phpinfo re-check repeats the bounded body confirmation too.
 

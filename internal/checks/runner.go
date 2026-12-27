@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -1228,6 +1229,12 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 						continue
 					}
 					unreadSiteNames[name] = sites
+					if name == "phishing_directory" {
+						if folders := coveragePaths.unreadSites(name); len(folders) > 0 {
+							maps.Copy(folders, sites)
+							unreadSiteNames[name] = folders
+						}
+					}
 					if len(units) > 0 {
 						unreadUnits[name] = units
 					}

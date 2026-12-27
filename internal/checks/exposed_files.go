@@ -16,13 +16,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/state"
 	"golang.org/x/sys/unix"
 )
@@ -33,16 +34,30 @@ var userdataDomainsPath = "/etc/userdatadomains"
 
 const cpanelInstallPath = "/usr/local/cpanel"
 
-// wildcardProbeLabel asks for a wildcard site by a name that no ordinary site has.
-// It is as long as "*.", so the longest valid name stays valid.
+// Keep the wildcard label the same length so a full-length name still fits.
 const wildcardProbeLabel = "_."
 
-var wildcardRowRe = regexp.MustCompile(`(?m)^[ \t]*\*\.`)
+func exposureVhosts(content string) ([]vhost, bool) {
+	hosts, complete := parseUserdataDomainRootsChecked(content)
+	wild, wildComplete := parseWildcardUserdataDomainRootsChecked(content)
+	if len(wild) == 0 {
+		return hosts, complete && wildComplete && len(hosts) > 0
+	}
 
-// nameWildcardSites gives the wildcard rows of the domain map a name that a
-// request can ask for. The parser skips them otherwise.
-func nameWildcardSites(content []byte) string {
-	return string(wildcardRowRe.ReplaceAll(content, []byte(wildcardProbeLabel)))
+	// An explicit host answers before a wildcard, even on the same IP.
+	explicit := make(map[string]bool, len(hosts))
+	for _, vh := range hosts {
+		explicit[vh.domain] = true
+	}
+	for i := range wild {
+		vh := &wild[i]
+		vh.wildcard = true
+		vh.domain = wildcardProbeLabel + strings.TrimPrefix(vh.domain, "*.")
+		if explicit[vh.domain] || !validProbeDomain(vh.domain) {
+			vh.ip = ""
+		}
+	}
+	return append(hosts, wild...), complete && wildComplete
 }
 
 // Bounds so the deep scan stays cheap on a host with hundreds of docroots.
@@ -64,37 +79,21 @@ var walkSkipDirs = map[string]bool{
 // actually serves, and reports each confirmed exposure. It reads only response
 // headers except for a bounded phpinfo body used to reject empty stubs.
 func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
-	// Without the map no site is known, so every earlier finding stays.
-	markMapIncomplete := func() {
-		markCheckIncomplete(ctx, "exposed_files")
-		markSiteUnread(ctx, "exposed_files", userdataDomainsPath)
-	}
-	content, err := osFS.ReadFile(userdataDomainsPath)
-	if err != nil {
-		// Absence is an expected no-op only on a non-cPanel host. Other failures
-		// make the run incomplete: retaining prior findings is safer than
-		// clearing them because the map was temporarily unreadable.
-		if vhostMapFailureIsIncomplete(err) {
-			markMapIncomplete()
-		}
+	vhosts, err := loadExposureSites(ctx)
+	if err != nil || len(vhosts) == 0 {
 		return nil
 	}
-	// A row without a serving address holds back only its own document root.
-	vhosts, complete := parseUserdataDomainRootsChecked(nameWildcardSites(content))
-	if !complete {
-		markMapIncomplete()
-	}
 	if st == nil {
-		return scanEveryVhostForExposure(ctx, dedupVhostsByDocroot(vhosts), cfg)
+		return scanEveryVhostForExposure(ctx, vhosts, cfg)
 	}
 	var earlier []string
 	for _, f := range st.LatestFindings() {
 		if isExposedVerifiable(f.Check) {
-			earlier = append(earlier, f.FilePath)
+			earlier = append(earlier, earlierExposurePath(f))
 		}
 	}
 	next := loadExposureCursor(st)
-	findings := scanVhostsForExposure(ctx, dedupVhostsByDocroot(vhosts), cfg, next, earlier...)
+	findings := scanVhostsForExposure(ctx, vhosts, cfg, next, earlier...)
 	// The findings of a preview or of a scan that the daemon cancels are not
 	// stored, so the next scan has to look at the same files again. After its
 	// timeout a check keeps what it found.
@@ -104,15 +103,35 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 	return findings
 }
 
+// A missing map is normal off cPanel for scheduled scans. The manual
+// command needs the actual read result even if the panel replaces the map.
+func loadExposureSites(ctx context.Context) ([]vhost, error) {
+	content, err := osFS.ReadFile(userdataDomainsPath)
+	if err != nil {
+		if vhostMapFailureIsIncomplete(err) {
+			markCheckIncomplete(ctx, "exposed_files")
+			markSiteUnread(ctx, "exposed_files", userdataDomainsPath)
+		}
+		return nil, err
+	}
+	vhosts, complete := exposureVhosts(string(content))
+	if !complete {
+		markCheckIncomplete(ctx, "exposed_files")
+		markSiteUnread(ctx, "exposed_files", userdataDomainsPath)
+	}
+	return dedupVhostsByDocroot(vhosts), nil
+}
+
 // ScanExposedFiles is one complete scan for an operator who runs it by hand. No
 // later scan takes over from it, so it also returns the paths it left out.
 func ScanExposedFiles(ctx context.Context, cfg *config.Config) ([]alert.Finding, []string) {
 	ctx, gaps := withCoveragePathCollector(ctx)
-	findings := CheckExposedFiles(ctx, cfg, nil)
+	vhosts, err := loadExposureSites(ctx)
+	findings := scanEveryVhostForExposure(ctx, vhosts, cfg)
 	left := gaps.reportedSites("exposed_files")
 	// Without a panel the check has nothing to do. The operator still has to
 	// learn that no site was looked at.
-	if _, err := osFS.Stat(userdataDomainsPath); err != nil {
+	if err != nil {
 		left[userdataDomainsPath] = true
 	}
 	for home, named := range crowdedAccountHomes(maps.Keys(left)) {
@@ -220,7 +239,7 @@ func betterProbeVhost(candidate, current vhost) bool {
 }
 
 func preferredProbeVhost(vh vhost) bool {
-	if strings.HasPrefix(vh.domain, wildcardProbeLabel) {
+	if vh.wildcard {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(vh.typ)) {
@@ -248,6 +267,11 @@ func exposureAccounts(vhosts []vhost) (map[string][]vhost, []string) {
 	sites := make(map[string][]vhost)
 	for _, vh := range vhosts {
 		sites[vh.user] = append(sites[vh.user], vh)
+	}
+	// The panel can reorder rows between scans. The per-account cursor
+	// indexes this list, so its order must also be stable.
+	for _, roots := range sites {
+		slices.SortFunc(roots, func(a, b vhost) int { return strings.Compare(a.docroot, b.docroot) })
 	}
 	return sites, slices.Sorted(maps.Keys(sites))
 }
@@ -335,6 +359,7 @@ func scanAccountForExposure(ctx context.Context, vhosts []vhost, depth int, next
 	var spent time.Duration
 	user, leftOut := vhosts[0].user, false
 	first := next.start(user, len(vhosts))
+	delete(next.At, user)
 	for i := range vhosts {
 		if ctx.Err() != nil {
 			return findings
@@ -367,7 +392,7 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.
 	walkStart := time.Now()
 	paths, complete := walkExposureCandidates(ctx, vh.docroot, depth, next.accountTime())
 	if !complete {
-		paths = append(paths, unlistedExposures(ctx, vh.docroot, paths, earlier)...)
+		paths = append(paths, unlistedExposures(ctx, vh.docroot, depth, paths, earlier)...)
 	}
 	// The listing counts for the sites that follow. A site that takes long to
 	// list would otherwise never get to its first file.
@@ -450,36 +475,107 @@ func probeExposure(ctx context.Context, vh vhost, host, path, rel string, class 
 	return buildExposedFinding(vh, path, rel, class, pr), true, true
 }
 
+// JSON replaces invalid filename bytes on restart. The escaped URL keeps
+// them intact. Recover only the suffix that round-trips to the stored path.
+func earlierExposurePath(f alert.Finding) string {
+	if !strings.ContainsRune(f.FilePath, utf8.RuneError) {
+		return f.FilePath
+	}
+	u, err := url.Parse(exposureURLFromMessage(f.Message))
+	if err != nil || utf8.ValidString(u.Path) || !filepath.IsAbs(u.Path) || filepath.Clean(u.Path) != u.Path {
+		return f.FilePath
+	}
+	root, ok := strings.CutSuffix(f.FilePath, string([]rune(u.Path)))
+	if !ok {
+		return f.FilePath
+	}
+	return root + u.Path
+}
+
 // unlistedExposures returns the earlier findings' files that an unfinished
 // walk of docroot did not get to. Like the walk it follows no directory link.
-func unlistedExposures(ctx context.Context, docroot string, listed, earlier []string) []string {
+func unlistedExposures(ctx context.Context, docroot string, depth int, listed, earlier []string) []string {
 	seen := make(map[string]bool, len(listed))
 	for _, path := range listed {
 		seen[path] = true
 	}
 	docroot = filepath.Clean(docroot)
 	var out []string
-next:
 	for _, path := range earlier {
-		if seen[path] || !strings.HasPrefix(path, docroot+string(filepath.Separator)) {
+		if ctx.Err() != nil {
+			break
+		}
+		rel, inside := strings.CutPrefix(path, docroot+string(filepath.Separator))
+		if !inside || seen[path] || filepath.Clean(path) != path || InJailMount(path) {
 			continue
 		}
 		seen[path] = true
-		for part := path; part != docroot; part = filepath.Dir(part) {
-			info, err := osFS.Lstat(part)
-			if err != nil {
-				if !userDirFolderAbsent(err) {
-					markUnreadPath(ctx, "exposed_files", path)
-				}
-				continue next
+		if !exposureWalkIncludes(rel, depth) {
+			continue
+		}
+		info, err := exposureCandidateInfo(docroot, rel)
+		if err != nil {
+			if !userDirFolderAbsent(err) {
+				markUnreadPath(ctx, "exposed_files", path)
 			}
-			if info.IsDir() == (part == path) {
-				continue next
+			continue
+		}
+		if !info.IsDir() {
+			out = append(out, path)
+		}
+	}
+	// Latest findings are ordered by observation time, which changes
+	// after each probe. Keep the file cursor independent of that order.
+	slices.Sort(out)
+	return out
+}
+
+// Repository markers are checked from the containing directory, even at
+// the depth limit. Other files must be reachable by the ordinary walk.
+func exposureWalkIncludes(rel string, depth int) bool {
+	dir, name := filepath.Dir(rel), filepath.Base(rel)
+	if slices.Contains(repoMetadataMarkers(filepath.Base(dir)), name) {
+		dir = filepath.Dir(dir)
+	}
+	for ; dir != "."; dir = filepath.Dir(dir) {
+		if depth == 0 || walkSkipDirs[filepath.Base(dir)] {
+			return false
+		}
+		depth--
+	}
+	return true
+}
+
+// Like the listing, accept a linked document root and final file, but
+// never look up a descendant through an intervening directory link.
+func exposureCandidateInfo(root, rel string) (os.FileInfo, error) {
+	if _, production := osFS.(realOS); !production {
+		for part := range strings.SplitSeq(filepath.Dir(rel), string(filepath.Separator)) {
+			if part == "." {
+				break
+			}
+			root = filepath.Join(root, part)
+			info, err := osFS.Lstat(root)
+			if err != nil {
+				return nil, err
+			}
+			if !info.IsDir() {
+				return nil, unix.ENOTDIR
 			}
 		}
-		out = append(out, path)
+		return osFS.Lstat(filepath.Join(root, filepath.Base(rel)))
 	}
-	return out
+	dir, err := safepath.OpenDir(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	parent, err := dir.Walk(filepath.Dir(rel))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	return parent.Lstat(filepath.Base(rel))
 }
 
 func exposureScanDepth(cfg *config.Config) int {
@@ -1006,6 +1102,7 @@ func (c exposedClass) findingName() string {
 // the docroot it serves. Parsed from /etc/userdatadomains, which -- unlike the
 // /home/*/public_html glob -- covers addon and subdomain docroots too.
 type vhost struct {
+	wildcard   bool
 	domain     string
 	user       string
 	typ        string
