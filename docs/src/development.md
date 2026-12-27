@@ -106,6 +106,8 @@ The separate [kernel gate](production-tests.md#kernel-runner) requires an isolat
 
 A few tests are written in a way that looks odd until you know the reason.
 
+Coverage counters slow down the race detector. With coverage on, the PHP tests use smaller inputs that still exhaust the scan and nesting budgets. The JavaScript tests allow more time but still require the work limit. Run without coverage to exercise the full inputs and original deadlines.
+
 Scratch folders and source inventories:
 
 - Some tests keep scratch folders under their package directory, because system temporary directories change the behavior they test.

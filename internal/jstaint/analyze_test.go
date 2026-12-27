@@ -252,8 +252,6 @@ func TestAnalyze_FactLimitReportsResourceLimitWithoutResults(t *testing.T) {
 	}
 }
 
-// Each shape makes every statement copy, merge or walk a state that grows with
-// the file. Without a work limit the runs below take minutes.
 // limitDeadline is how long a file may take to reach a limit. Coverage counters
 // together with race detection slow the analysis over 50 times.
 func limitDeadline(d time.Duration) time.Duration {
@@ -263,6 +261,15 @@ func limitDeadline(d time.Duration) time.Duration {
 	return d
 }
 
+func requireWorkLimit(t *testing.T, got Report) {
+	t.Helper()
+	if got.Status != StatusResourceLimit || !strings.Contains(got.Reason, errWorkLimit.Error()) {
+		t.Fatalf("Status = %v (%s), want the work limit", got.Status, got.Reason)
+	}
+}
+
+// Each shape makes every statement copy, merge or walk a state that grows with
+// the file. Without a work limit the runs below take minutes.
 func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 	const (
 		head = `var x,y,a,o={},c=1;document.addEventListener("keydown",function(e){x=e.key;`
@@ -294,10 +301,7 @@ func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), limitDeadline(time.Minute))
 			defer cancel()
-			large := Analyze(ctx, build(512<<10))
-			if large.Status != StatusResourceLimit {
-				t.Fatalf("large file: %v (%s), want a resource limit", large.Status, large.Reason)
-			}
+			requireWorkLimit(t, Analyze(ctx, build(512<<10)))
 		})
 	}
 }
@@ -313,9 +317,7 @@ func TestAnalyze_WorkLimitCountsLocalsOfRepeatedCalls(t *testing.T) {
 	b.WriteString(`fetch("/api/collect?k="+e.key);});`)
 	ctx, cancel := context.WithTimeout(context.Background(), limitDeadline(time.Minute))
 	defer cancel()
-	if got := Analyze(ctx, []byte(b.String())); got.Status != StatusResourceLimit {
-		t.Fatalf("Status = %v (%s), want a resource limit", got.Status, got.Reason)
-	}
+	requireWorkLimit(t, Analyze(ctx, []byte(b.String())))
 }
 
 func TestAnalyze_InternalPanicReportsPanicWithoutResults(t *testing.T) {

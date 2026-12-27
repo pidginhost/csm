@@ -61,14 +61,25 @@ func TestPHPContentFloodHidesNothing(t *testing.T) {
 		callback = "exec/decoder function name passed as a callback"
 		preg     = "preg_replace with /e modifier (code execution)"
 		target   = "call_user_func with obfuscated function names"
+		hidden   = `call_user_func("\x65"."\x78"."\x65", 1);`
 	)
+	// Only the first argument counts towards the budget. Nest the calls
+	// there so the detector must use the whole line to see the last target.
+	targets := nested("call_user_func(", "$a") + ";" + hidden
+	if !slices.Contains(phpCallUserFuncTargetArgs(targets), targets) {
+		t.Error("call targets did not exhaust the scan budget and fall back to the whole line")
+	}
 	for name, tc := range map[string]struct{ code, want string }{
 		"unclosed decoders":  {flood("call_user_func('gzinflate',") + "$_POST['x']", callback},
 		"nested decoders":    {nested("call_user_func('gzinflate',", "$_POST['x']"), callback},
 		"request after them": {nested("call_user_func('gzinflate',", "1") + ";array_map('gzinflate', $_POST);", callback},
 		"exec after them":    {flood("call_user_func('gzinflate',") + "array_map('system', $x);", callback},
 		"many preg_replace":  {flood("preg_replace('/a/e','b',1);") + "$z=$_POST['x'];preg_replace('/a/e',$z,1);", preg},
-		"call targets":       {"call_user_func(\"\\x65\".\"\\x78\".\"\\x65\", 1);" + flood("call_user_func_array($a,"), target},
+		"call targets":       {hidden + flood("call_user_func_array($a,"), target},
+		"nested targets":     {targets, target},
+		// These indirect inputs need the conservative checks after the budget runs out.
+		"callback variable": {nested("call_user_func('gzinflate',", "1") + ";$z=$_POST;array_map('gzinflate', $z);", callback},
+		"preg variable":     {flood("preg_replace('/a/e','b',1);") + "extract($_POST);preg_replace('/a/e',$z,1);", preg},
 	} {
 		if got := PHPContentIndicators([]byte("<?php " + tc.code)); !slices.Contains(got, tc.want) {
 			t.Errorf("%s: %q", name, got)
