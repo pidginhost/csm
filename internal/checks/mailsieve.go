@@ -480,6 +480,10 @@ func sieveActionToFilter(verb string, args []sieveToken) (filterAction, bool) {
 		if address, err := mail.ParseAddress(dest); err == nil {
 			dest = address.Address
 		}
+		// Variables are filled in at delivery. They cannot move the mail while
+		// the domain itself is written out.
+		address := stripAddressComments(dest)
+		unresolved := strings.Contains(address, "${") && strings.Contains(address[strings.LastIndexByte(address, '@')+1:], "$")
 		// :copy keeps the implicit local copy alongside the forward -- the same
 		// stealth signal as Exim's `unseen`.
 		copyRedirect := sieveHasTag(args, ":copy")
@@ -488,6 +492,7 @@ func sieveActionToFilter(verb string, args []sieveToken) (filterAction, bool) {
 			arg:               dest,
 			unseen:            copyRedirect,
 			knownSuppressible: copyRedirect,
+			unresolved:        unresolved,
 		}, true
 	case "fileinto":
 		dest := lastSieveString(args)
