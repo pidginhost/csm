@@ -138,3 +138,32 @@ func TestNonEscalatingLocalChallengeKeepsOwnership(t *testing.T) {
 		t.Fatalf("expired = %+v, want removal without a block", expired)
 	}
 }
+
+// A listing that never ends in a block must not shelter the address from
+// one that does.
+func TestEscalatingRouteReplacesNonEscalatingListing(t *testing.T) {
+	const ip = "203.0.113.47"
+	list := NewIPList(filepath.Join(t.TempDir(), "challenge.txt"))
+	route := func(id string, nonEscalating bool) bool {
+		return list.RouteLocal(ip, id, time.Hour, id, "admin_panel_bruteforce", admission.Evidence{}, nil, nonEscalating)
+	}
+	for _, step := range []struct {
+		id            string
+		nonEscalating bool
+		want          bool
+	}{
+		{"forwarded", true, true},
+		{"forwarded again", true, false},
+		{"direct", false, true},
+		{"direct again", false, false},
+		{"forwarded later", true, false},
+	} {
+		if got := route(step.id, step.nonEscalating); got != step.want {
+			t.Fatalf("route %q = %v, want %v", step.id, got, step.want)
+		}
+	}
+	expireAll(list)
+	if expired := list.ExpiredEntries(); len(expired) != 1 || expired[0].FindingID != "direct" {
+		t.Fatalf("expired = %+v, want only the first direct finding", expired)
+	}
+}
