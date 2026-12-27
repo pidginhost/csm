@@ -80,6 +80,17 @@ func (rl *actionRateLimiter) available(maxPerMin int) int {
 	return rl.bucket
 }
 
+// consumeSpare takes one token for a retry, and only one that new mail arriving
+// at the full rate for the rest of the minute would not need.
+func (rl *actionRateLimiter) consumeSpare(maxPerMin int) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	rl.consumeUpToLocked(0, maxPerMin)
+	left := time.Minute - rl.now().Sub(rl.refilledAt)
+	reserved := int((left*time.Duration(rl.maxPerMin) + time.Minute/2) / time.Minute)
+	return rl.bucket > reserved && rl.consumeUpToLocked(1, maxPerMin) == 1
+}
+
 func (rl *actionRateLimiter) consumeUpToLocked(n, maxPerMin int) int {
 	if maxPerMin <= 0 {
 		maxPerMin = 60
@@ -325,8 +336,16 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 		}
 		a.holds[freezeHold{scriptOwner{f.ScriptKey, f.CPUser}, f.Path}] = f
 		s := a.scripts.getOrCreate(f.ScriptKey, f.CPUser)
-		ids, capped := s.snapshotActiveMsgs()
-		if capped || (len(ids) == 0 && f.Path == "reputation") {
+		msgs, capped := s.activeMessages()
+		var ids, refused []string
+		for _, m := range msgs {
+			if m.tried.IsZero() {
+				ids = append(ids, m.id)
+			} else {
+				refused = append(refused, m.id)
+			}
+		}
+		if capped || (len(msgs) == 0 && f.Path == "reputation") {
 			if a.metrics != nil {
 				if capped {
 					a.metrics.SpoolScanFallbacks.With("capped").Inc()
@@ -335,13 +354,14 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 				}
 			}
 			extra := spoolScanMatchingScript(a.spoolRoot, f.ScriptKey, f.CPUser)
-			ids = unionStrings(ids, extra)
+			ids = append(ids, slices.DeleteFunc(extra, s.isActive)...)
 		}
-		if len(ids) == 0 {
+		requested := len(ids) + len(refused)
+		if requested == 0 {
 			continue
 		}
 		if dryRun {
-			for _, id := range ids {
+			for _, id := range append(ids, refused...) {
 				a.auditor.Write(auditEntry{
 					Ts: time.Now(), MsgID: id, ScriptKey: f.ScriptKey,
 					Path: f.Path, DryRun: true, Action: "freeze_dry_run",
@@ -351,28 +371,32 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 				Severity:  alert.Warning,
 				Check:     "email_php_relay_action_dry_run",
 				Path:      f.Path,
-				Message:   fmt.Sprintf("AutoFreeze dry-run: would freeze %d msgs from %s", len(ids), f.ScriptKey),
+				Message:   fmt.Sprintf("AutoFreeze dry-run: would freeze %d msgs from %s", requested, f.ScriptKey),
 				ScriptKey: f.ScriptKey,
 				Timestamp: time.Now(),
 			})
 			continue
 		}
-		requested := len(ids)
-		grant := a.rateLim.consumeUpToLimit(requested, cfg.AutoResponse.PHPRelay.MaxActionsPerMinute)
-		if grant < requested {
+		// An alert repeats every cooldown. Mail Exim already refused to freeze
+		// must not use up the rate each time.
+		limit := cfg.AutoResponse.PHPRelay.MaxActionsPerMinute
+		ids = ids[:a.rateLim.consumeUpToLimit(len(ids), limit)]
+		for _, id := range refused {
+			if !a.rateLim.consumeSpare(limit) {
+				break
+			}
+			ids = append(ids, id)
+		}
+		if len(ids) < requested {
 			emitted = append(emitted, alert.Finding{
 				Severity:  alert.Warning,
 				Check:     "email_php_relay_rate_limit_hit",
 				Path:      f.Path,
-				Message:   fmt.Sprintf("AutoFreeze rate limit deferred %d of %d freezes for %s", requested-grant, requested, f.ScriptKey),
+				Message:   fmt.Sprintf("AutoFreeze rate limit deferred %d of %d freezes for %s", requested-len(ids), requested, f.ScriptKey),
 				ScriptKey: f.ScriptKey,
 				Timestamp: time.Now(),
 			})
 		}
-		if grant == 0 {
-			continue
-		}
-		ids = ids[:grant]
 		var failed []string
 		for _, id := range ids {
 			if !msgIDPattern.MatchString(id) {
@@ -463,12 +487,7 @@ func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(ale
 	act := cfg.AutoResponse.Enabled && cfg.PHPRelayFreezeEnabled() && a.eximBin != "" &&
 		!a.dryRunFn(cfg) && a.rateLim.available(limit) > 0
 
-	type queue struct {
-		s    *scriptState
-		f    alert.Finding
-		msgs []activeMsg
-	}
-	var queues []queue
+	pending := make(map[string]heldMsg) // by ID: a script can be held for several limits
 	evicted := make(map[scriptOwner]*scriptState)
 	for h, f := range holds {
 		if exempt(f) {
@@ -504,17 +523,13 @@ func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(ale
 		if capped && !slices.ContainsFunc(msgs, func(m activeMsg) bool { return m.tried.IsZero() }) {
 			evicted[h.owner] = s
 		}
-		// Mail Exim is delivering right now cannot be frozen. Trying it again
-		// at once would use up the rate.
-		msgs = slices.DeleteFunc(msgs, func(m activeMsg) bool {
-			return !m.tried.IsZero() && now.Sub(m.tried) < time.Minute
-		})
-		// Newest first, so undeliverable mail queued earlier cannot use up
-		// the rate; a failed freeze waits behind everything else.
-		slices.SortFunc(msgs, func(x, y activeMsg) int {
-			return cmp.Or(x.tried.Compare(y.tried), y.at.Compare(x.at))
-		})
-		queues = append(queues, queue{s, f, msgs})
+		for _, m := range msgs {
+			// Mail Exim is delivering right now cannot be frozen. Trying it
+			// again at once would use up the rate.
+			if m.tried.IsZero() || now.Sub(m.tried) >= time.Minute {
+				pending[m.id] = heldMsg{m, h.owner, s, f}
+			}
+		}
 	}
 
 	if len(evicted) > 0 && now.Sub(a.lastScan) >= time.Minute {
@@ -522,23 +537,56 @@ func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(ale
 		a.reloadEvicted(evicted)
 	}
 
-	// One message per script and turn, so a flood through one script does not
-	// use up the rate. Stop after an interval: limits and settings may change.
+	// Stop after an interval: limits and settings may change.
 	started := time.Now()
-	for len(queues) > 0 {
-		for i := range queues {
-			q := &queues[i]
-			if len(q.msgs) == 0 {
-				continue
-			}
-			id := q.msgs[0].id
-			q.msgs = q.msgs[1:]
-			if ctx.Err() != nil || time.Since(started) >= relayFreezeInterval || !a.freezeHeld(ctx, q.s, id, q.f, limit, now) {
-				return
-			}
+	for _, m := range freezeOrder(slices.Collect(maps.Values(pending))) {
+		if ctx.Err() != nil || time.Since(started) >= relayFreezeInterval || !a.freezeHeld(ctx, m, limit, now) {
+			return
 		}
-		queues = slices.DeleteFunc(queues, func(q queue) bool { return len(q.msgs) == 0 })
 	}
+}
+
+// heldMsg is queued mail of a script under freeze.
+type heldMsg struct {
+	activeMsg
+	owner scriptOwner
+	s     *scriptState
+	f     alert.Finding
+}
+
+// freezeOrder puts mail not tried yet before every retry, newest first, so
+// mail that cannot be frozen or delivered does not use up the rate. In both
+// parts accounts take turns, and so do the scripts of one account: any local
+// user can put as many script names in the header as they like.
+func freezeOrder(msgs []heldMsg) []heldMsg {
+	slices.SortFunc(msgs, func(x, y heldMsg) int {
+		return cmp.Or(x.tried.Compare(y.tried), y.at.Compare(x.at))
+	})
+	retries := slices.IndexFunc(msgs, func(m heldMsg) bool { return !m.tried.IsZero() })
+	if retries < 0 {
+		retries = len(msgs)
+	}
+	turns := func(msgs []heldMsg) []heldMsg {
+		msgs = takeTurns(msgs, func(m heldMsg) scriptOwner { return m.owner })
+		return takeTurns(msgs, func(m heldMsg) scriptOwner { return scriptOwner{user: m.owner.user} })
+	}
+	return append(turns(msgs[:retries]), turns(msgs[retries:])...)
+}
+
+// takeTurns returns the first message of every group, then every second one,
+// and so on, keeping the order inside a group.
+func takeTurns(msgs []heldMsg, group func(heldMsg) scriptOwner) []heldMsg {
+	taken := make(map[scriptOwner]int)
+	var turns [][]heldMsg
+	for _, m := range msgs {
+		n := taken[group(m)]
+		taken[group(m)]++
+		if n == len(turns) {
+			turns = append(turns, nil)
+		}
+		turns[n] = append(turns[n], m)
+	}
+	return slices.Concat(turns...)
 }
 
 // release ends a hold unless a newer finding renewed it.
@@ -553,20 +601,21 @@ func (a *autoFreezer) release(h freezeHold, f alert.Finding) {
 // freezeHeld freezes one message of a held script. It returns false once the
 // rate is used up. Failures reach the audit log and the metrics only: the
 // finding that started the freeze already reported the script.
-func (a *autoFreezer) freezeHeld(ctx context.Context, s *scriptState, id string, f alert.Finding, limit int, now time.Time) bool {
+func (a *autoFreezer) freezeHeld(ctx context.Context, m heldMsg, limit int, now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !s.isActive(id) {
+	if !m.s.isActive(m.id) {
 		return true
 	}
-	if !a.freezable(id) {
-		s.removeActive(id)
+	if !a.freezable(m.id) {
+		m.s.removeActive(m.id)
 		return true
 	}
-	if a.rateLim.consumeUpToLimit(1, limit) == 0 {
+	if m.tried.IsZero() && a.rateLim.consumeUpToLimit(1, limit) == 0 ||
+		!m.tried.IsZero() && !a.rateLim.consumeSpare(limit) {
 		return false
 	}
-	a.freeze(ctx, s, id, f, now)
+	a.freeze(ctx, m.s, m.id, m.f, now)
 	return true
 }
 
@@ -613,20 +662,6 @@ func canActOnPath(p string) bool {
 		return true
 	}
 	return false
-}
-
-//nolint:unused // wired in O2 by daemon controller
-func unionStrings(a, b []string) []string {
-	seen := make(map[string]struct{}, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
-	for _, s := range append(a, b...) {
-		if _, ok := seen[s]; ok {
-			continue
-		}
-		seen[s] = struct{}{}
-		out = append(out, s)
-	}
-	return out
 }
 
 type structuredAuditor struct {

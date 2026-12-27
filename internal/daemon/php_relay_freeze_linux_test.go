@@ -31,6 +31,7 @@ type relayQueue struct {
 	frozen  map[string]bool
 	locked  map[string]bool // being delivered: -Mf fails
 	calls   int
+	tries   map[string]int
 	refused int
 	found   []alert.Finding // detections
 	outcome []alert.Finding // what Apply reported
@@ -41,7 +42,7 @@ func newRelayQueue(t *testing.T) *relayQueue {
 	t.Helper()
 	q := &relayQueue{
 		t: t, root: t.TempDir(), cfg: defaultPHPRelayCfg(), now: time.Now(),
-		frozen: map[string]bool{}, locked: map[string]bool{},
+		frozen: map[string]bool{}, locked: map[string]bool{}, tries: map[string]int{},
 		exempt: func(alert.Finding) bool { return false },
 	}
 	if err := os.Mkdir(filepath.Join(q.root, "a"), 0o700); err != nil {
@@ -93,6 +94,7 @@ func (q *relayQueue) send(user, script, ip string) string {
 func (q *relayQueue) Run(_ context.Context, _ string, args []string) (string, error) {
 	q.calls++
 	id := args[1]
+	q.tries[id]++
 	if q.frozen[id] || q.locked[id] {
 		q.refused++
 		return "", errors.New("exit status 1")
@@ -320,15 +322,130 @@ func TestRelayFreezeRetriesDoNotStarve(t *testing.T) {
 	q.requireFrozen(true, fresh...)
 
 	q.cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 200
-	calls := q.calls
-	q.tick(time.Minute)
-	if q.calls != calls+59 {
-		t.Errorf("%d of 59 refused messages were tried again after a minute", q.calls-calls)
+	q.now = q.now.Add(time.Minute)
+	clear(q.tries)
+	for range 60 {
+		q.tick(time.Second)
 	}
-	calls = q.calls
+	for id := range q.locked {
+		if n := q.tries[id]; n != 1 {
+			t.Errorf("refused message %s was tried %d times in the next minute, want 1", id, n)
+		}
+	}
+}
+
+// Scripts whose mail only waits to be retried must not delay another script's
+// new mail, however many of them one account names.
+func TestRelayFreezeServesNewMailFirst(t *testing.T) {
+	q := newRelayQueue(t)
+	for i := range 10 {
+		for range 30 {
+			q.sendLocked("userb", fmt.Sprintf("site-b.example/%d.php", i), relayClient)
+		}
+	}
+	for range 30 {
+		q.send("usera", relayScript, relayClient)
+	}
+	for range 6 * 60 { // first tries, at 60 a minute
+		q.tick(time.Second)
+	}
+	for i := range 5 * 30 {
+		id := q.send("usera", relayScript, relayClient)
+		q.tick(2 * time.Second)
+		if !q.frozen[id] {
+			t.Fatalf("new message %d waited behind retries", i)
+		}
+	}
+	calls := q.calls
+	for range 60 {
+		q.tick(time.Second)
+	}
+	if got := q.calls - calls; got < 50 || got > 61 {
+		t.Errorf("%d retries in a quiet minute, want the whole rate", got)
+	}
+}
+
+// An alert repeats after its cooldown. That must not try refused mail again
+// ahead of new mail either.
+func TestRelayFreezeAlertsDoNotRetryFirst(t *testing.T) {
+	q := newRelayQueue(t)
+	q.cfg.EmailProtection.PHPRelay.AbsoluteVolumePerHour = 60
+	for range 60 {
+		q.sendLocked("userb", "site-b.example/form.php", relayClient)
+	}
+	q.tick(time.Minute)
+	refused := q.calls
+	q.now = q.now.Add(time.Minute)
+	f := q.found[0]
+	f.Timestamp = q.now
+	q.af.Apply([]alert.Finding{f})
+	if q.calls != refused {
+		t.Errorf("a repeated alert retried %d refused messages at the start of the minute", q.calls-refused)
+	}
+}
+
+// One account flooding through many script names gets one account's share.
+func TestRelayFreezeSharesTheRateBetweenAccounts(t *testing.T) {
+	q := newRelayQueue(t)
+	q.cfg.EmailProtection.PHPRelay.AbsoluteVolumePerHour = 2
+	flood := func() {
+		for i := range 40 {
+			q.send("userb", fmt.Sprintf("site-b.example/%d.php", i), relayClient)
+		}
+	}
+	flood()
+	flood()
+	q.send("usera", relayScript, relayClient)
+	q.send("usera", relayScript, relayClient)
+	flood()
+	flood()
+	var own []string
+	for range 25 {
+		own = append(own, q.send("usera", relayScript, relayClient))
+	}
+	q.tick(time.Minute)
+	q.requireFrozen(true, own...)
+}
+
+// Within one account a flood through one script leaves the others their share.
+func TestRelayFreezeSharesTheRateBetweenScripts(t *testing.T) {
+	q := newRelayQueue(t)
+	q.cfg.EmailProtection.PHPRelay.AbsoluteVolumePerHour = 2
+	flood := func(n int) {
+		for range n {
+			q.send("usera", "site-a.example/flood.php", relayClient)
+		}
+	}
+	flood(80)
+	var other []string
+	for range 25 {
+		other = append(other, q.send("usera", relayScript, relayClient))
+	}
+	q.now = q.now.Add(time.Second)
+	flood(80)
+	q.tick(time.Minute)
+	q.requireFrozen(true, other...)
+}
+
+// A script over two limits is held twice. A refused message still costs one
+// call.
+func TestRelayFreezeTriesAMessageOnce(t *testing.T) {
+	q := newRelayQueue(t)
+	id := ""
+	for range 31 {
+		id = q.sendLocked("usera", relayScript, relayClient)
+	}
+	f := q.found[0]
+	f.Path = "header"
+	q.af.holds[freezeHold{scriptOwner{f.ScriptKey, f.CPUser}, f.Path}] = f
+	s := q.eng.scripts.getOrCreate(f.ScriptKey, f.CPUser)
+	for range 5 {
+		s.append(scriptEvent{At: q.now, FromMismatch: true, AdditionalSignal: true})
+	}
+	calls := q.calls
 	q.tick(time.Second)
-	if q.calls != calls {
-		t.Errorf("%d refused messages were tried again within a second", q.calls-calls)
+	if q.calls != calls+1 {
+		t.Errorf("message %s was tried %d times in one turn", id, q.calls-calls)
 	}
 }
 
