@@ -278,6 +278,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - Automatic PHP cleaning now keeps a site's own code and character tables beside an injection, and leaves unclear files for review.
 - CSM no longer reports or removes an `.htaccess` error page that points to one of the account's own domains.
+- The WP-Cron fix now works on sites that already set `DISABLE_WP_CRON` to false, and CSM reports earlier fixes that had no effect.
 
 ## [4.24.0] - 2026-12-26
 

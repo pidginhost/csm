@@ -39,14 +39,24 @@ const (
 	// wpCronEditMarker tags the line CSM inserts so the customer can see why
 	// WP-Cron was disabled and so re-running the fix stays idempotent.
 	wpCronEditMarker = "// CSM: WP-Cron disabled, served by system cron instead"
+	wpCronDefineLine = "define( 'DISABLE_WP_CRON', true ); " + wpCronEditMarker
 	// wpCronJobMarker prefixes the managed crontab block for a given docroot.
 	wpCronJobMarker  = "# CSM WP-Cron "
 	wpCronStopMarker = "stop editing"
 )
 
-// wpCronDefineRe matches a define of DISABLE_WP_CRON set to a truthy value,
-// matching the detector's view of "already disabled".
-var wpCronDefineRe = regexp.MustCompile(`(?i)define\s*\(\s*['"]DISABLE_WP_CRON['"]\s*,\s*['"]?(true|1)['"]?\s*\)`)
+var (
+	// wpCronDefinitionRe ends where the value starts. Group 1 is set for a
+	// method, a variable or a declaration of that name.
+	wpCronDefinitionRe = regexp.MustCompile(`(?i:` + phpNotAFunction + `define)\s*\(\s*['"]DISABLE_WP_CRON['"]\s*,\s*|\b(?i:const)\s+DISABLE_WP_CRON\s*=\s*`)
+	wpCronTrueRe       = regexp.MustCompile(`(?i)^(?:true|1|'(?:true|1)'|"(?:true|1)")\s*[,);]`)
+	// PHP reads 'false' in quotes as true, but nobody writes it to mean that.
+	wpCronFalseRe = regexp.MustCompile(`(?i)^(false|0|null|'(?:false|0)?'|"(?:false|0)?")\s*[,);]`)
+	// A definition that only waits for an earlier one.
+	wpCronGuardRe = regexp.MustCompile(`(?i)(?:\bif\s*\(\s*!\s*defined\s*\(\s*['"]DISABLE_WP_CRON['"]\s*\)\s*\)\s*\{?` +
+		`|\bdefined\s*\(\s*['"]DISABLE_WP_CRON['"]\s*\)\s*(?:\|\||or\b))[\s@\\]*$`)
+	phpBlockEndWordRe = regexp.MustCompile(`(?i)\bend(?:for|foreach|if|switch|while)\b`)
+)
 
 // validCPUser guards the username passed to `crontab -u`. cPanel usernames are
 // lowercase alnum starting with a letter; rejecting anything else keeps a
@@ -146,15 +156,11 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 	}
 
 	var actions []string
-	needsDefine := !wpCronHasActiveDisableDefine(data)
-	var rewritten []byte
-	if needsDefine {
-		var ok bool
-		rewritten, ok = insertDisableWPCron(data)
-		if !ok {
-			return RemediationResult{Refused: true, Error: "could not find a safe insertion point in wp-config.php (no \"stop editing\" marker or wp-settings.php require)"}
-		}
+	rewritten, err := disableWPCronIn(data)
+	if err != nil {
+		return RemediationResult{Refused: true, Error: err.Error()}
 	}
+	needsDefine := rewritten != nil
 
 	docroot := filepath.Dir(resolved)
 	owner, err := wpCronOwnerName(info)
@@ -203,7 +209,6 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 // define into an unfamiliar PHP file.
 func insertDisableWPCron(data []byte) ([]byte, bool) {
 	lines := bytes.Split(data, []byte("\n"))
-	defineLine := []byte("define( 'DISABLE_WP_CRON', true ); " + wpCronEditMarker)
 
 	insertAt := wpCronInsertionLine(lines)
 	if insertAt < 0 {
@@ -212,21 +217,94 @@ func insertDisableWPCron(data []byte) ([]byte, bool) {
 
 	out := make([][]byte, 0, len(lines)+1)
 	out = append(out, lines[:insertAt]...)
-	out = append(out, defineLine)
+	out = append(out, []byte(wpCronDefineLine))
 	out = append(out, lines[insertAt:]...)
 	return bytes.Join(out, []byte("\n")), true
 }
 
-func wpCronHasActiveDisableDefine(data []byte) bool {
-	inBlockComment := false
-	heredocLabel := ""
-	for _, line := range strings.Split(string(data), "\n") {
-		code := wpCronActivePHPCode(line, &inBlockComment, &heredocLabel)
-		if wpCronDefineRe.MatchString(code) {
-			return true
+// wpCronDefinition is the definition of DISABLE_WP_CRON that counts: PHP keeps
+// the first one and ignores the rest.
+type wpCronDefinition struct {
+	line                 int
+	valueStart, valueEnd int // set only for a value that can be replaced
+	disabled             bool
+	// laterDisabled: a further definition disables WP-Cron.
+	laterDisabled bool
+}
+
+// findWPCronDefinition returns nil when no code in data defines the constant.
+func findWPCronDefinition(data []byte) *wpCronDefinition {
+	if !bytes.Contains(data, []byte("DISABLE_WP_CRON")) {
+		return nil
+	}
+	code := PHPExecutableCode(string(data))
+	plain := stripPHPStringsFromCode(code)
+	var first *wpCronDefinition
+	for _, m := range wpCronDefinitionRe.FindAllStringSubmatchIndex(code, -1) {
+		if m[2] >= 0 || plain[m[0]] == ' ' {
+			continue
+		}
+		value := code[m[1]:]
+		disabled := wpCronTrueRe.MatchString(value)
+		if first != nil {
+			first.laterDisabled = first.laterDisabled || disabled
+			continue
+		}
+		first = &wpCronDefinition{line: 1 + strings.Count(code[:m[0]], "\n"), disabled: disabled}
+		if literal := wpCronFalseRe.FindStringSubmatchIndex(value); literal != nil && wpCronAlwaysDefined(code, plain, m[0]) {
+			first.valueStart, first.valueEnd = m[1]+literal[2], m[1]+literal[3]
 		}
 	}
-	return false
+	return first
+}
+
+// wpCronAlwaysDefined reports whether the definition at start is a statement of
+// its own outside every block, so that no condition decides its value.
+func wpCronAlwaysDefined(code, plain string, start int) bool {
+	if guard := wpCronGuardRe.FindStringIndex(code[:start]); guard != nil {
+		start = guard[0]
+	}
+	before := strings.TrimRight(plain[:start], " \t\r\n\v\f@\\")
+	return (before == "" || strings.HasSuffix(before, ";") || strings.HasSuffix(before, "}")) &&
+		strings.Count(before, "{") == strings.Count(before, "}") && !phpBlockEndWordRe.MatchString(plain[start:])
+}
+
+// wpCronHasActiveDisableDefine is what the scan and the fix take for "already
+// disabled". Where a condition or a computed value decides, any definition that
+// disables WP-Cron is enough.
+func wpCronHasActiveDisableDefine(data []byte) bool {
+	definition := findWPCronDefinition(data)
+	return definition != nil && (definition.disabled || definition.valueEnd == 0 && definition.laterDisabled)
+}
+
+// disableWPCronIn returns wp-config.php with WP-Cron disabled, or nil when it
+// already is. The error says why the file has to be edited by hand.
+func disableWPCronIn(data []byte) ([]byte, error) {
+	if wpCronHasActiveDisableDefine(data) {
+		return nil, nil
+	}
+	definition := findWPCronDefinition(data)
+	if definition == nil {
+		rewritten, ok := insertDisableWPCron(data)
+		if !ok {
+			return nil, errors.New("could not find a safe insertion point in wp-config.php (no \"stop editing\" marker or wp-settings.php require)")
+		}
+		return rewritten, nil
+	}
+	if definition.valueEnd == 0 {
+		return nil, fmt.Errorf("line %d of wp-config.php sets DISABLE_WP_CRON by a condition or a computed value. Nothing was changed. To do it by hand, set DISABLE_WP_CRON to true there and add a cron job for wp-cron.php", definition.line)
+	}
+	// An earlier version of this fix added its line below the one that counts,
+	// where PHP only warns about it.
+	var rest [][]byte
+	for _, line := range bytes.Split(data[definition.valueEnd:], []byte("\n")) {
+		if string(bytes.TrimRight(line, "\r")) != wpCronDefineLine {
+			rest = append(rest, line)
+		}
+	}
+	rewritten := append([]byte(nil), data[:definition.valueStart]...)
+	rewritten = append(rewritten, "true"...)
+	return append(rewritten, bytes.Join(rest, []byte("\n"))...), nil
 }
 
 func wpCronInsertionLine(lines [][]byte) int {
