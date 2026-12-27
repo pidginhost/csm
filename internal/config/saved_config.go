@@ -26,7 +26,7 @@ func SavedConfig(path, dir string) (key string, load func() (*Config, error), er
 		h.Write(f.data)
 	}
 	return string(h.Sum(nil)), func() (*Config, error) {
-		data, err := mergeBytesWithDir(main, path, func() ([]confFragment, error) { return confFragments(files) })
+		data, err := mergeBytesWithDir(main, path, func() ([]confFragment, error) { return confFragments(files) }, nil)
 		if err != nil {
 			return nil, err
 		}

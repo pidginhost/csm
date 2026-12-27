@@ -2503,10 +2503,25 @@ func LoadBytesWithDir(data []byte, confDir string) (*Config, error) {
 // MergeBytesWithDir merges an in-memory main config with the current confDir
 // fragments and returns YAML that still preserves whether fields were omitted.
 func MergeBytesWithDir(data []byte, confDir string) ([]byte, error) {
+	merged, _, err := MergeBytesWithDirTracked(data, confDir, nil)
+	return merged, err
+}
+
+// MergeBytesWithDirTracked also records which requested fields the very
+// same fragments set. A second directory read could describe another config.
+func MergeBytesWithDirTracked(data []byte, confDir string, paths []string) ([]byte, DropInFields, error) {
 	if len(data) > MaxConfigBytes {
-		return nil, fmt.Errorf("parsing config: input size %d exceeds %d byte cap", len(data), MaxConfigBytes)
+		return nil, nil, fmt.Errorf("parsing config: input size %d exceeds %d byte cap", len(data), MaxConfigBytes)
 	}
-	return mergeBytesWithDir(data, "config input", func() ([]confFragment, error) { return loadConfDirFragments(confDir) })
+	var fields DropInFields
+	if len(paths) > 0 {
+		fields = make(DropInFields, len(paths))
+		for _, path := range paths {
+			fields[path] = NoDropIn
+		}
+	}
+	merged, err := mergeBytesWithDir(data, "config input", func() ([]confFragment, error) { return loadConfDirFragments(confDir) }, fields)
+	return merged, fields, err
 }
 
 func readMainConfig(path string) ([]byte, error) {
@@ -2527,14 +2542,14 @@ func readMainConfig(path string) ([]byte, error) {
 }
 
 func loadBytesWithDir(mainData []byte, confDir, source string, opts LoadOptions) (*Config, error) {
-	mergedBytes, err := mergeBytesWithDir(mainData, source, func() ([]confFragment, error) { return loadConfDirFragments(confDir) })
+	mergedBytes, err := mergeBytesWithDir(mainData, source, func() ([]confFragment, error) { return loadConfDirFragments(confDir) }, nil)
 	if err != nil {
 		return nil, err
 	}
 	return LoadBytesWithOptions(mergedBytes, opts)
 }
 
-func mergeBytesWithDir(mainData []byte, source string, fragments func() ([]confFragment, error)) ([]byte, error) {
+func mergeBytesWithDir(mainData []byte, source string, fragments func() ([]confFragment, error), fields DropInFields) ([]byte, error) {
 	var merged yaml.Node
 	if unmarshalErr := yaml.Unmarshal(mainData, &merged); unmarshalErr != nil {
 		return nil, fmt.Errorf("parsing %s: %w", source, unmarshalErr)
@@ -2550,6 +2565,7 @@ func mergeBytesWithDir(mainData []byte, source string, fragments func() ([]confF
 		return nil, err
 	}
 	for _, frag := range frags {
+		fields.observe(&merged, frag.node)
 		DeepMergeTracked(&merged, frag.node, func(keyPath, oldVal, newVal string) {
 			fmt.Fprintf(os.Stderr, "confd: %s overrides %s: %q -> %q\n",
 				frag.path,

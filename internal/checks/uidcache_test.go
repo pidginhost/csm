@@ -114,3 +114,20 @@ func TestLookupUserRefreshRereads(t *testing.T) {
 		t.Fatalf("after Refresh, uid 1000 = %q, want carol", got)
 	}
 }
+
+// An extra FTP login can share the hosting account's UID. The account
+// lookup and wpCommandAccounts must agree on the primary login.
+func TestLookupUserSharedUID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "passwd")
+	data := "alice:x:1001:1001::/home/alice:/bin/sh\nftp:x:1001:1001::/home/alice/files:/bin/false\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache := newUIDCache(path)
+	if got := cache.Lookup(1001); got != "alice" {
+		t.Errorf("shared uid = %q, want alice", got)
+	}
+	if got := cache.HomeDir("ftp"); got != "/home/alice/files" {
+		t.Errorf("extra login home = %q", got)
+	}
+}

@@ -553,17 +553,20 @@
     }
 
     function fieldCell(field, data) {
-        const cell = fieldRow(field, lookupValue(data.values || {}, field.yaml_path));
+        const fromDropIn = (data.drop_in_fields || []).includes(field.yaml_path);
+        const cell = fieldRow(field, lookupValue(data.values || {}, field.yaml_path), fromDropIn);
         const wide = isWideField(field);
         cell.classList.add(wide ? "settings-field-wide" : "settings-field-half");
-        if ((data.drop_in_fields || []).indexOf(field.yaml_path) >= 0) {
+        if ((data.drop_in_resets || []).includes(field.yaml_path)) {
+            appendHint(cell, "Reset by a drop-in file in conf.d. Change it there.");
+        } else if (fromDropIn) {
             appendHint(cell, wide ? "A drop-in file in conf.d adds entries to this list. Remove them there."
                 : "Set by a drop-in file in conf.d. Change it there.");
         }
         return cell;
     }
 
-    function fieldRow(field, value) {
+    function fieldRow(field, value, fromDropIn) {
         const wrapper = document.createElement("div");
         wrapper.className = "settings-field";
         const id = fieldId(field);
@@ -681,7 +684,7 @@
         wrapper.appendChild(inp);
         if (field.file_only) {
             inp.readOnly = true;
-            appendHint(wrapper, "Set in csm.yaml. The web UI cannot change this setting.");
+            if (!fromDropIn) appendHint(wrapper, "Set in csm.yaml. The web UI cannot change this setting.");
         }
         if (field.secret) {
             const secretBtn = btnWithIcon("Set new value", "key", "btn btn-outline-secondary btn-sm mt-2 settings-secret-set");

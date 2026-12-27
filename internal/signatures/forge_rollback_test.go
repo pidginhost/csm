@@ -199,3 +199,112 @@ func TestCompareForgeTags(t *testing.T) {
 		}
 	}
 }
+
+func TestForgeUpdateKeepsNewestInstalledDate(t *testing.T) {
+	const url = "https://mirror.example/{version}/{tier}.zip"
+	offer := func(t *testing.T, dir, tag string, compile func(string) error) error {
+		t.Helper()
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, err := zw.Create(forgeTierAsset["core"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(forgeRelease("2026-12-20", "offered"))); err != nil {
+			t.Fatal(err)
+		}
+		if err = zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		pub, priv := genSigningKey(t)
+		swapDefaultTransport(t, &forgeRoundTripper{latestPointer: []byte("20261220"), zipBody: buf.Bytes(), sigBody: sign(priv, buf.Bytes())})
+		_, _, err = ForgeUpdateFromURL(dir, "core", tag, pub, url, nil, compile)
+		return err
+	}
+	install := func(t *testing.T, dir, tier, date string) string {
+		t.Helper()
+		path := filepath.Join(dir, "yara-forge-"+tier+".yar")
+		if err := os.WriteFile(path, []byte(forgeRelease(date, tier)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("tier changed during compile", func(t *testing.T) {
+		dir := t.TempDir()
+		path := install(t, dir, "core", "2026-12-13")
+		err := offer(t, dir, "20261213", func(string) error {
+			install(t, dir, "core", "2026-12-27")
+			return nil
+		})
+		if !errors.Is(err, ErrUpdateRollback) {
+			t.Errorf("err = %v, want rollback refusal", err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != forgeRelease("2026-12-27", "core") {
+			t.Errorf("newer tier overwritten: %v", err)
+		}
+	})
+	t.Run("tag no longer describes the installed file", func(t *testing.T) {
+		dir := t.TempDir()
+		path := install(t, dir, "core", "2026-12-13")
+		err := offer(t, dir, "20261213", func(string) error {
+			return forgeAtomicWrite(path, 0o600, []byte(forgeRelease("2026-12-20", "later")))
+		})
+		if err == nil {
+			t.Error("overwrote a same-day release without its tag")
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != forgeRelease("2026-12-20", "later") {
+			t.Errorf("concurrent update lost: %v", err)
+		}
+	})
+	t.Run("failed replacement", func(t *testing.T) {
+		dir := t.TempDir()
+		install(t, dir, "core", "2026-12-06")
+		path := install(t, dir, "extended", "2026-12-13")
+		prev := forgeAtomicWrite
+		t.Cleanup(func() { forgeAtomicWrite = prev })
+		full := errors.New("disk full")
+		forgeAtomicWrite = func(string, os.FileMode, []byte) error { return full }
+		if err := offer(t, dir, "20261206", yara.TestCompile); !errors.Is(err, full) {
+			t.Fatalf("install error = %v", err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != forgeRelease("2026-12-13", "extended") {
+			t.Errorf("lost newest tier on write failure: %v", err)
+		}
+	})
+	t.Run("cleanup failed with a newer inactive tier", func(t *testing.T) {
+		dir := t.TempDir()
+		active := install(t, dir, "core", "2026-12-06")
+		newest := install(t, dir, "extended", "2026-12-13")
+		if err := os.MkdirAll(filepath.Join(dir, "yara-forge-full.yar", "child"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := offer(t, dir, "20261206", yara.TestCompile); err == nil || !strings.Contains(err.Error(), "removing inactive") {
+			t.Fatalf("cleanup error = %v", err)
+		}
+		for path, want := range map[string]string{
+			active: forgeRelease("2026-12-06", "core"),
+			newest: forgeRelease("2026-12-13", "extended"),
+		} {
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Errorf("changed %s on cleanup failure: %v", filepath.Base(path), err)
+			}
+		}
+	})
+	t.Run("tag belongs to older tier", func(t *testing.T) {
+		dir := t.TempDir()
+		install(t, dir, "core", "2026-12-13")
+		install(t, dir, "extended", "2026-12-20")
+		if err := offer(t, dir, "99999999", yara.TestCompile); err != nil {
+			t.Fatalf("a stale tag blocked a newer release: %v", err)
+		}
+	})
+	t.Run("signed date advances past all tiers", func(t *testing.T) {
+		dir := t.TempDir()
+		install(t, dir, "core", "")
+		install(t, dir, "extended", "2026-12-13")
+		if err := offer(t, dir, "99999999", yara.TestCompile); err != nil {
+			t.Fatalf("a stale tag blocked a newer dated release: %v", err)
+		}
+	})
+}

@@ -94,9 +94,9 @@ CSM captures the audit attribution when it authorizes the action. The attributio
 
 The editor is searchable and groups large sections. It shows field-level validation errors and restart notices, accepts redacted secret updates, and applies firewall changes tentatively with a rollback timer.
 
-The page shows the values in effect. A note under a field says when its value or list entries come from a drop-in file in `conf.d`.
+The page shows the saved values with `conf.d` merged. A note under a field says when a drop-in sets or resets the value or adds list entries.
 
-Commands, file paths, sockets and environment variable names are shown read-only and change only in `csm.yaml`. Changing the rspamd or upstream address requires entering its credential again.
+Commands, file paths, sockets and environment variable names are read-only here. Edit them in `csm.yaml` or the drop-in that sets them. Changing the rspamd or upstream address requires entering its credential again.
 
 A save edits only the values you changed in `csm.yaml`:
 
@@ -104,7 +104,7 @@ A save edits only the values you changed in `csm.yaml`:
 - A section missing from the file is added.
 - A number outside the limits of its field is refused. A value already in the file that is outside them stays as it is.
 - Clearing a field that has a built-in default brings the default back.
-- When a drop-in file in `conf.d` sets the same value, or adds a list entry you removed, the page says that the drop-in still decides. Change it in that file.
+- When a drop-in file in `conf.d` overrides a value, resets a list or adds back an entry you removed, the page says that the drop-in still decides. Change it in that file.
 - Comments beside a changed value stay. In a list, comments on the entries you keep stay, and comments on removed entries go.
 - When the configuration changed since the page loaded, the save is refused and your edits stay in the form, on top of the current values. Check them and save again.
 - When files in `conf.d` changed since the configuration was signed, saves are refused until you review the files and run `csm rehash`.

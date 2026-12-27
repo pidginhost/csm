@@ -470,3 +470,25 @@ for (const [section, other, button] of [
         assert.equal(page.pending('/api/v1/settings/' + other).length, 1);
     });
 }
+
+test('drop-in hints distinguish resets and show the right file for read-only fields', async () => {
+    const page = await settingsPage('alerts');
+    page.window.dispatchEvent(new page.window.Event('csm:refresh-now'));
+    await settle();
+    page.respond('/api/v1/settings/alerts', 200, {
+        etag: 'e2',
+        section: { id: 'alerts', title: 'Alerts', fields: [
+            { yaml_path: 'names', label: 'Names', type: '[]string' },
+            { yaml_path: 'path', label: 'Path', type: 'string', file_only: true }
+        ] },
+        values: { names: [], path: '/example' },
+        drop_in_fields: ['names', 'path'], drop_in_resets: ['names']
+    });
+    await settle();
+    const field = id => page.document.getElementById(id).closest('.settings-field').textContent;
+    assert.doesNotMatch(field('f_path'), /Set in csm\.yaml/);
+    assert.match(field('f_path'), /conf\.d/);
+    assert.equal(page.document.getElementById('f_path').readOnly, true);
+    assert.match(field('f_names'), /reset.*conf\.d/i);
+    assert.doesNotMatch(field('f_names'), /adds entries/);
+});

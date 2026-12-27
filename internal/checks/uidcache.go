@@ -71,7 +71,7 @@ func (c *uidCache) Lookup(uid uint32) string {
 // readFrom reports whether the cache holds the file that info describes.
 // Caller holds the lock.
 func (c *uidCache) readFrom(info os.FileInfo) bool {
-	return c.parsed != nil && os.SameFile(c.parsed, info) && c.parsed.Size() == info.Size() && c.parsed.ModTime().Equal(info.ModTime())
+	return SameFileVersion(c.parsed, info)
 }
 
 // Refresh drops the cache. The next Lookup re-reads /etc/passwd.
@@ -130,7 +130,10 @@ func (c *uidCache) parseLocked() error {
 	c.m = make(map[uint32]string)
 	c.homes = make(map[string]string)
 	for uid, fields := range passwdEntries(data) {
-		c.m[uid] = fields[0]
+		// The first login owns the UID. Additional FTP logins can share it.
+		if _, shared := c.m[uid]; !shared {
+			c.m[uid] = fields[0]
+		}
 		if len(fields) >= 6 {
 			c.homes[fields[0]] = fields[5]
 		}
