@@ -186,6 +186,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - An SSH hardening fix now stops and leaves the SSH configuration alone when the markers around CSM's settings are damaged.
 - Applying an SSH hardening fix no longer drops or changes other settings an administrator added next to CSM's own.
 - Panel, webmail, website and ModSecurity requests that come from the server itself, also over IPv6, no longer raise attack alerts.
+- CSM no longer says ModSecurity is off for the whole server when some sites turn it on; that is now a High finding.
 
 ## [4.24.0] - 2026-12-26
 
