@@ -1032,19 +1032,39 @@ func (a sensitiveAncestor) matchesProcess() bool {
 }
 
 // fromCSM reports whether this daemon, or a program it started, is the writer.
+// A program can change users, so only a chain of root processes counts.
 func (ev SensitiveFileEvent) fromCSM() bool {
-	self := func(a sensitiveAncestor) bool { return a.PID == ownPID && a.matchesProcess() }
-	return self(sensitiveAncestor{Start: ev.Start, PID: ev.PID}) || slices.ContainsFunc(ev.Ancestors[:], self)
+	for _, a := range ev.chain() {
+		if !a.Root {
+			break
+		}
+		if a.PID == ownPID {
+			return a.matchesProcess()
+		}
+	}
+	return false
 }
 
-// The PID-only cache can still describe a previous occupant even if
-// /proc now agrees with the event. Use live evidence for a rename.
+// chain is the process behind a rename and its ancestors.
+func (ev SensitiveFileEvent) chain() [1 + sensitiveAncestors]sensitiveAncestor {
+	chain := [1 + sensitiveAncestors]sensitiveAncestor{{Start: ev.Start, PID: ev.PID, Root: ev.Root}}
+	copy(chain[1:], ev.Ancestors[:])
+	return chain
+}
+
+// The kernel proved pid was root at the rename. Use procfs to identify it,
+// and to check credentials only above the captured chain.
 func liveRenameAncestry(pid uint32, limit int) string {
-	ev := readProcAncestry(int32(pid), panelToolRoots(), limit) // #nosec G115 -- Linux task IDs fit in a signed pid_t.
+	roots := panelToolRoots()
+	p, err := readProcStatus(int32(pid), roots) // #nosec G115 -- Linux task IDs fit in a signed pid_t.
+	if err != nil {
+		return ""
+	}
+	ev := readProcAncestry(p.ppid, roots, limit-1)
 	switch {
-	case ev.panelTool:
+	case p.panelTool || ev.panelTool:
 		return panelToolAncestryReason
-	case ev.packageManager:
+	case isPackageManagerComm(p.comm) || ev.packageManager:
 		return pkgAncestryReason
 	}
 	return ""
@@ -1052,14 +1072,13 @@ func liveRenameAncestry(pid uint32, limit int) string {
 
 // Check each captured process separately. A walk starting at its child
 // must not bypass a missing or mismatched start time. Only extend the
-// walk beyond the last slot of a full kernel snapshot.
+// walk beyond the last slot of a full kernel snapshot. The kernel recorded
+// who was root, so a process that has exited can still end the chain.
 func (ev SensitiveFileEvent) provenance() string {
-	if ev.UID != 0 {
-		return ""
-	}
-	chain := [1 + sensitiveAncestors]sensitiveAncestor{{Start: ev.Start, PID: ev.PID}}
-	copy(chain[1:], ev.Ancestors[:])
-	for i, a := range chain {
+	for i, a := range ev.chain() {
+		if !a.Root {
+			return ""
+		}
 		if a.PID <= 1 || a.Start == 0 {
 			continue
 		}
@@ -1094,6 +1113,7 @@ func (s *sensitiveFileBPF) evaluateWrite(ev SensitiveFileEvent, last checks.Sens
 			replaced(path)
 		}
 		if last.Check != "" && !last.Held {
+			last.RecheckAncestry()
 			return last
 		}
 		// The event belongs to an inode that is no longer at this path.
@@ -1110,8 +1130,14 @@ func (s *sensitiveFileBPF) evaluateWrite(ev SensitiveFileEvent, last checks.Sens
 		write.Message = "File is too large to check: " + path
 		write.DedupKey += " version=" + state[path].OversizedVersion
 	}
-	if !emit || !last.Held && sensitiveWriteRepeats(last.Finding, write.Finding, settled) {
+	if !emit {
+		last.RecheckAncestry()
 		return last
+	}
+	if !last.Held && sensitiveWriteRepeats(last.Finding, write.Finding, settled) {
+		// Nothing new to report, but keep what this look at the writer proved.
+		write.Finding = last.Finding
+		return write
 	}
 	if !settled && last.FilePath == "" && (checks.JudgedByScheduledCheck(path) || checks.IsRootPersistence(path)) {
 		// The hook runs before the bytes land. Reporting now and again for the

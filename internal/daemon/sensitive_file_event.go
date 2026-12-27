@@ -12,6 +12,8 @@ type SensitiveFileEvent struct {
 	UID  uint32
 	PID  uint32
 	Mask uint32
+	// Root says that the process behind a rename was root, see sensitiveAncestor.
+	Root bool
 	Dev  uint64
 	Ino  uint64
 	// Replaced is the inode a rename put Ino in place of, or 0 for a write.
@@ -34,6 +36,7 @@ type SensitiveFileEvent struct {
 type sensitiveAncestor struct {
 	Start uint64 // nanoseconds since boot
 	PID   uint32
+	Root  bool // real and effective user were root
 }
 
 // sensitiveAncestors reaches past a tool and the shells around it to the
@@ -50,6 +53,7 @@ func decodeSensitiveFileEvent(b []byte) (SensitiveFileEvent, error) {
 		UID:      binary.LittleEndian.Uint32(b[0:4]),
 		PID:      binary.LittleEndian.Uint32(b[4:8]),
 		Mask:     binary.LittleEndian.Uint32(b[8:12]),
+		Root:     binary.LittleEndian.Uint32(b[12:16]) != 0,
 		Dev:      binary.LittleEndian.Uint64(b[16:24]),
 		Ino:      binary.LittleEndian.Uint64(b[24:32]),
 		Replaced: binary.LittleEndian.Uint64(b[32:40]),
@@ -57,7 +61,7 @@ func decodeSensitiveFileEvent(b []byte) (SensitiveFileEvent, error) {
 	}
 	b = b[48:]
 	for i := range ev.Ancestors {
-		ev.Ancestors[i] = sensitiveAncestor{Start: binary.LittleEndian.Uint64(b[0:8]), PID: binary.LittleEndian.Uint32(b[8:12])}
+		ev.Ancestors[i] = sensitiveAncestor{Start: binary.LittleEndian.Uint64(b[0:8]), PID: binary.LittleEndian.Uint32(b[8:12]), Root: binary.LittleEndian.Uint32(b[12:16]) != 0}
 		b = b[16:]
 	}
 	ev.Comm = nullTerm(b[:16])

@@ -33,10 +33,10 @@ var pkgManagerLogs = []string{
 // AncestryProvenance names the trusted system component that owns the process
 // tree rooted at pid -- a package transaction, or the control panel's own
 // maintenance -- and returns "" when nothing in the chain proves one. The
-// string is recorded in the finding, so an operator can tell which evidence
-// produced a demotion. Nil on hosts where the daemon has not wired it, in
-// which case the pkg-window and cron-content layers still apply.
-var AncestryProvenance func(pid uint32) string
+// second result permits reuse of a prior proof only when a process exited
+// before the chain could be read. When the hook is nil, package activity
+// and cron content still apply.
+var AncestryProvenance func(pid uint32) (reason string, vanished bool)
 
 // pkgManagerWindow returns true when any pkgManagerLogs file was modified
 // within window. Reads file mtime only; does not parse log contents.
@@ -66,9 +66,9 @@ var packageTransactionFiles = kmodPkgTransactionFiles
 
 // SwapPackageEvidenceForTest hides the package activity of the test host and
 // returns a function that restores it.
-func SwapPackageEvidenceForTest() func() {
+func SwapPackageEvidenceForTest(newLogs ...string) func() {
 	logs, files := pkgManagerLogs, packageTransactionFiles
-	pkgManagerLogs, packageTransactionFiles = nil, nil
+	pkgManagerLogs, packageTransactionFiles = newLogs, nil
 	return func() { pkgManagerLogs, packageTransactionFiles = logs, files }
 }
 
@@ -238,6 +238,22 @@ func rescoreSensitive(f alert.Finding, class string, content []byte, pid uint32,
 	return w.rescore(f, class, content, scheduleOnly, now)
 }
 
+// RecheckAncestry revisits prior proof when there is no new finding to score.
+// A skipped snapshot cannot earn a demotion for a later write.
+func (w *SensitiveWrite) RecheckAncestry() {
+	if w.ancestry != "" {
+		w.refreshAncestry()
+	}
+}
+
+func (w *SensitiveWrite) refreshAncestry() {
+	if w.pid != 0 && AncestryProvenance != nil {
+		if current, vanished := AncestryProvenance(w.pid); current != "" || !vanished {
+			w.ancestry = current
+		}
+	}
+}
+
 func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, scheduleOnly bool, now time.Time) alert.Finding {
 	if f.Severity != alert.High {
 		return f
@@ -245,6 +261,9 @@ func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, 
 	if sensitiveContentVetoes(class, content) {
 		return f
 	}
+	// Ask also when other evidence decides now: a chain that broke meanwhile
+	// must not count again once that evidence is gone.
+	w.refreshAncestry()
 	var reason string
 	switch {
 	case pkgManagerWindow(now, pkgWindowDefault):
@@ -252,11 +271,6 @@ func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, 
 	case class == "systemd" && (w.pid == 0 || w.comm == "snapd") && snapUnit(f.FilePath) && transactionNearChange(f.FilePath, snapTransactionFiles):
 		reason = "snap refresh near the unit change"
 	case w.pid != 0:
-		if AncestryProvenance != nil {
-			if current := AncestryProvenance(w.pid); current != "" {
-				w.ancestry = current
-			}
-		}
 		reason = w.ancestry
 	case f.FilePath != "" && slices.Contains(packageRunVouches, class) && transactionNearChange(f.FilePath, packageTransactionFiles):
 		reason = "package transaction ran when the file changed"

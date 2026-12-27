@@ -209,11 +209,11 @@ func TestRescoreSensitiveAncestryHookDemotes(t *testing.T) {
 	t.Cleanup(func() { pkgManagerLogs = oldPaths })
 
 	oldProbe := AncestryProvenance
-	AncestryProvenance = func(pid uint32) string {
+	AncestryProvenance = func(pid uint32) (string, bool) {
 		if pid == 4242 {
-			return "ancestor is package manager"
+			return "ancestor is package manager", false
 		}
-		return ""
+		return "", false
 	}
 	t.Cleanup(func() { AncestryProvenance = oldProbe })
 
@@ -242,7 +242,7 @@ func TestRescoreSensitiveAncestryHookNilSafe(t *testing.T) {
 
 func TestRescoreSensitiveAncestryDangerVeto(t *testing.T) {
 	oldProbe := AncestryProvenance
-	AncestryProvenance = func(uint32) string { return "ancestor is package manager" }
+	AncestryProvenance = func(uint32) (string, bool) { return "ancestor is package manager", false }
 	t.Cleanup(func() { AncestryProvenance = oldProbe })
 
 	in := alert.Finding{Severity: alert.High}

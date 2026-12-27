@@ -53,7 +53,7 @@ func TestWireAncestryProvenanceInstallsProcWalk(t *testing.T) {
 	if checks.AncestryProvenance == nil {
 		t.Fatal("AncestryProvenance not wired")
 	}
-	if got := checks.AncestryProvenance(700); got != panelToolAncestryReason {
+	if got, _ := checks.AncestryProvenance(700); got != panelToolAncestryReason {
 		t.Fatalf("provenance = %q, want %q", got, panelToolAncestryReason)
 	}
 }

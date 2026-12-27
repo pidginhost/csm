@@ -30,7 +30,7 @@ type SensitiveFileSensitiveEvent struct {
 	Uid         uint32
 	Pid         uint32
 	Mask        uint32
-	_           [4]byte
+	Root        uint32
 	Dev         uint64
 	Ino         uint64
 	Replaced    uint64
@@ -39,7 +39,7 @@ type SensitiveFileSensitiveEvent struct {
 		_           structs.HostLayout
 		StartBootNs uint64
 		Pid         uint32
-		Pad         uint32
+		Root        uint32
 	}
 	Comm [16]uint8
 }

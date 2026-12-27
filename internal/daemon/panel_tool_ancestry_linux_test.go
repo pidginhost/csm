@@ -85,6 +85,31 @@ func TestProcAncestryEvidenceIgnoresSpoofedComm(t *testing.T) {
 	}
 }
 
+func TestProcAncestryPanelCredentialsBelongToExecutable(t *testing.T) {
+	root := fakeProc(t, map[int32]struct {
+		comm string
+		ppid int32
+	}{300: {"tool", 1}, 400: {"sh", 1}})
+	overrideProcRoot(t, root)
+	writeProcExe(t, root, 300, "/usr/local/cpanel/bin/tool")
+	writeProcStatus(t, root, 300, 1, credentialLines["dropped"])
+	old := exeStat
+	t.Cleanup(func() { exeStat = old })
+	exeStat = func(string) (os.FileMode, uint32, error) {
+		// The panel process exits during the lookup. A root shell gets its PID.
+		if err := os.Rename(filepath.Join(root, "300"), filepath.Join(root, "old")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(root, "400"), filepath.Join(root, "300")); err != nil {
+			t.Fatal(err)
+		}
+		return 0o755, 0, nil
+	}
+	if ev := procAncestryEvidence(300, cpanelRoots); !ev.none() || ev.vanished {
+		t.Fatalf("panel executable inherited the next process's credentials: %+v", ev)
+	}
+}
+
 // The package-manager arm keeps working on hosts with no panel root, and a
 // chain with no exe link at all must not fault the walk.
 func TestProcAncestryEvidenceStillFindsPackageManager(t *testing.T) {

@@ -57,11 +57,11 @@ func TestReReportKeepsEmailIdentity(t *testing.T) {
 		// same file while the first is still remembered.
 		{name: "sensitive_file_modified demoted then undemoted", distinct: true, build: func(t *testing.T) (alert.Finding, alert.Finding) {
 			disableSensitiveProvenanceForTest(t)
-			AncestryProvenance = func(pid uint32) string {
+			AncestryProvenance = func(pid uint32) (string, bool) {
 				if pid == 4242 {
-					return "writer descends from the panel updater"
+					return "writer descends from the panel updater", false
 				}
-				return ""
+				return "", false
 			}
 			demoted, full := sensitiveWrite(t, "/etc/passwd", 0, 4242, "useradd", nil), sensitiveWrite(t, "/etc/passwd", 0, 5353, "useradd", nil)
 			if demoted.Severity != alert.Warning || full.Severity != alert.High {
