@@ -73,15 +73,12 @@ func (db *DB) SweepAttackEventsOlderThan(cutoff time.Time) (int, error) {
 		if primary == nil {
 			return nil
 		}
-		c := primary.Cursor()
-		for k, v := c.First(); k != nil && string(k) < cutoffKey; k, v = c.First() {
-			if err := deleteAttackEvent(c, secondary, k, v); err != nil {
-				return err
-			}
-			deleted++
-		}
-		if deleted == 0 {
-			return nil
+		var err error
+		deleted, err = pruneAttackEvents(primary, secondary, func(k []byte, _ int) bool {
+			return string(k) < cutoffKey
+		})
+		if err != nil || deleted == 0 {
+			return err
 		}
 		current := 0
 		if v := tx.Bucket([]byte("meta")).Get([]byte("attacks:events:count")); v != nil {

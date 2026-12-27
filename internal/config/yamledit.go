@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -35,7 +36,13 @@ func buildLineIndex(data []byte) lineIndex {
 
 // offset returns the byte offset where a node starts.
 func (li lineIndex) offset(n *yaml.Node, data []byte) int {
-	return min(li.lineStart(n.Line)+max(n.Column, 1)-1, len(data))
+	// yaml.v3 counts characters, including those in preceding flow entries.
+	pos := li.lineStart(n.Line)
+	for col := 1; col < n.Column && pos < len(data); col++ {
+		_, size := utf8.DecodeRune(data[pos:])
+		pos += size
+	}
+	return pos
 }
 
 // lineStart returns the byte offset of the start of 1-based line.
@@ -56,7 +63,7 @@ type yamlTarget struct {
 	missing          []string
 }
 
-func findTarget(root *yaml.Node, path []string) (yamlTarget, error) {
+func findTarget(root *yaml.Node, path []string, shared map[*yaml.Node]bool) (yamlTarget, error) {
 	if len(path) == 0 {
 		return yamlTarget{}, errors.New("empty path")
 	}
@@ -66,6 +73,9 @@ func findTarget(root *yaml.Node, path []string) (yamlTarget, error) {
 	}
 	cur := root.Content[0]
 	for i, seg := range path {
+		if shared[cur] {
+			return yamlTarget{}, fmt.Errorf("path %v: editing a mapping referenced by an alias would change other settings", path)
+		}
 		if cur.Kind != yaml.MappingNode {
 			return yamlTarget{}, fmt.Errorf("path %v: segment %q: expected mapping, got kind %d", path[:i+1], seg, cur.Kind)
 		}
@@ -316,6 +326,19 @@ func YAMLEdit(data []byte, changes []YAMLChange) ([]byte, error) {
 	}
 
 	li := buildLineIndex(data)
+	// The output tree can still have the same aliases even though a change
+	// inside an anchor would alter the settings they supply elsewhere.
+	shared := make(map[*yaml.Node]bool)
+	var collectAliases func(*yaml.Node)
+	collectAliases = func(n *yaml.Node) {
+		if n.Alias != nil {
+			shared[n.Alias] = true
+		}
+		for _, child := range n.Content {
+			collectAliases(child)
+		}
+	}
+	collectAliases(&root)
 
 	// Changes that miss the same place share one new block there.
 	type addition struct {
@@ -336,7 +359,7 @@ func YAMLEdit(data []byte, changes []YAMLChange) ([]byte, error) {
 	}
 
 	for _, ch := range changes {
-		target, err := findTarget(&root, ch.Path)
+		target, err := findTarget(&root, ch.Path, shared)
 		if err != nil {
 			return nil, fmt.Errorf("yamledit: %w", err)
 		}
@@ -450,12 +473,23 @@ func sameYAMLData(a, b *yaml.Node) bool {
 	return true
 }
 
+// Removing an anchor nested in a list can silently redirect an alias to
+// an earlier anchor of the same name.
+func containsYAMLAnchor(n *yaml.Node) bool {
+	return n.Anchor != "" || slices.ContainsFunc(n.Content, containsYAMLAnchor)
+}
+
 // buildReplaceEdit computes the splice for replacing an existing value node.
 func buildReplaceEdit(data []byte, li lineIndex, target yamlTarget, value *yaml.Node) (edit, error) {
 	keyN, valN := target.key, target.val
 	keyStart, start := li.offset(keyN, data), li.offset(valN, data)
 	if start < keyStart {
 		return edit{}, errors.New("unusual YAML layout")
+	}
+	// A tag or anchor may be separated from its value by comments. The
+	// node position points to the property, not the value after it.
+	if valN.Style&yaml.TaggedStyle != 0 || containsYAMLAnchor(valN) {
+		return edit{}, errors.New("cannot replace a tagged or anchored value without losing its properties")
 	}
 	end, err := yamlValueEnd(data, li, valN, keyN.Column-1, target.parent.Style&yaml.FlowStyle != 0)
 	if err != nil {
@@ -464,8 +498,11 @@ func buildReplaceEdit(data []byte, li lineIndex, target yamlTarget, value *yaml.
 	if valN.Kind == yaml.SequenceNode && value.Kind == yaml.SequenceNode {
 		keepListItems(valN, value)
 	}
+	if target.parent.Style&yaml.FlowStyle != 0 {
+		value.Style |= yaml.FlowStyle
+	}
 
-	if valN.Kind != yaml.ScalarNode && valN.Style&yaml.FlowStyle == 0 && valN.Line > keyN.Line {
+	if (valN.Kind == yaml.SequenceNode || valN.Kind == yaml.MappingNode) && valN.Style&yaml.FlowStyle == 0 && valN.Line > keyN.Line {
 		// Block sequence or mapping: replace its whole lines.
 		column := valN.Column
 		if column <= keyN.Column && (value.Kind != yaml.SequenceNode || len(value.Content) == 0) {
@@ -523,13 +560,26 @@ func keepListItems(old, updated *yaml.Node) {
 	if len(old.Content) == 0 {
 		return
 	}
-	// These comments lie outside the replaced lines and stay by themselves.
-	old.Content[0].HeadComment = ""
-	old.Content[len(old.Content)-1].FootComment = ""
+	if old.Style&yaml.FlowStyle == 0 {
+		// In a block list these comments lie outside the replaced lines.
+		old.Content[0].HeadComment = ""
+		old.Content[len(old.Content)-1].FootComment = ""
+	}
+	byValue := make(map[string][]*yaml.Node, len(old.Content))
+	for _, item := range old.Content {
+		byValue[item.Value] = append(byValue[item.Value], item)
+	}
 	for i, item := range updated.Content {
-		for _, kept := range old.Content {
+		matches := byValue[item.Value]
+		for j, kept := range matches {
 			if sameYAMLData(item, kept) {
 				updated.Content[i] = kept
+				// Each duplicate has its own comments. Consume it only once.
+				if j == 0 {
+					byValue[item.Value] = matches[1:]
+				} else {
+					byValue[item.Value] = slices.Delete(matches, j, j+1)
+				}
 				break
 			}
 		}

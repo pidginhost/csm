@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -675,9 +674,16 @@ func dropInWarnings(section SettingsSection, main, effective *config.Config, cha
 			}
 			continue
 		}
+		// Settings lists hold strings or integers. Index the main list once
+		// so a large save does not compare every pair under the write lock.
+		seen := make(map[any]bool, len(wantList))
+		for _, entry := range wantList {
+			seen[entry] = true
+		}
 		var kept []string
 		for _, entry := range gotList {
-			if !slices.ContainsFunc(wantList, func(v interface{}) bool { return reflect.DeepEqual(v, entry) }) {
+			if !seen[entry] {
+				seen[entry] = true
 				kept = append(kept, fmt.Sprint(entry))
 			}
 		}

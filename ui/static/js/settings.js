@@ -211,6 +211,10 @@
     // shared modal is async, so every caller branches on the promise rather
     // than a synchronous boolean.
     function confirmLeaveIfDirty() {
+        if (saving || tentativeApplyRunning) {
+            CSM.toast("Wait for the current settings request to finish.", "info");
+            return Promise.reject();
+        }
         if (!dirty) return Promise.resolve();
         if (pendingLeaveConfirm) return pendingLeaveConfirm;
         pendingLeaveConfirm = CSM.confirm("You have unsaved changes in this section. Discard them?", { danger: true, okLabel: "Discard" })
@@ -1017,6 +1021,7 @@
 
     async function save() {
         if (saving) return;
+        if (tentativeApplyRunning || pendingLeaveConfirm) return;
         const changes = computeChanges();
         clearValidationErrors();
         if (Object.keys(changes).length === 0) {
@@ -1221,6 +1226,7 @@
 
     async function tentativeApplyFirewall() {
         if (tentativeApplyRunning || saving) return;
+        if (pendingLeaveConfirm) return;
         tentativeApplyRunning = true;
         setPanelBusy(true);
         try {

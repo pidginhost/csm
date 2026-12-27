@@ -39,6 +39,7 @@ func TestSlowRequestBodyDoesNotHoldOperatorActions(t *testing.T) {
 	}{
 		"block":           {func(s *Server) http.HandlerFunc { return s.apiBlockIP }, one},
 		"unblock":         {func(s *Server) http.HandlerFunc { return s.apiUnblockIP }, one},
+		"unban":           {func(s *Server) http.HandlerFunc { return s.apiFirewallUnban }, one},
 		"unblock bulk":    {func(s *Server) http.HandlerFunc { return s.apiUnblockBulk }, `{"ips":["203.0.113.7"]}`},
 		"allow":           {func(s *Server) http.HandlerFunc { return s.apiFirewallAllowIP }, one},
 		"remove allow":    {func(s *Server) http.HandlerFunc { return s.apiFirewallRemoveAllow }, one},
@@ -116,5 +117,33 @@ func TestSlowRequestBodyDoesNotHoldConfigWrites(t *testing.T) {
 			_ = pw.Close()
 			<-done
 		})
+	}
+}
+
+func TestModSecApplyReadsBeforeLocking(t *testing.T) {
+	s := newTestServer(t, "tok")
+	s.cfg.ModSec.RulesFile, s.cfg.ModSec.OverridesFile, s.cfg.ModSec.ReloadCommand = "rules", "overrides", "true"
+	pr, pw := io.Pipe()
+	body := &slowBody{reading: make(chan struct{}, 1), PipeReader: pr}
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.apiModSecRulesApply(w, httptest.NewRequest(http.MethodPost, "/", body))
+	}()
+	select {
+	case <-body.reading:
+	case <-done:
+		t.Fatalf("body not read: %d", w.Code)
+	}
+	if s.modSecApplyMu.TryLock() {
+		s.modSecApplyMu.Unlock()
+	} else {
+		t.Error("waiting for body with apply lock held")
+	}
+	_ = pw.Close()
+	<-done
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("empty body: %d", w.Code)
 	}
 }

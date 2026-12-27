@@ -756,6 +756,8 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// address's mail failure history, so renewed spraying is blocked again.
 	// Only an admin credential makes this an operator release.
 	admin := s.adminCredential(r)
+	unlock := s.lockThreatActions()
+	defer unlock()
 	if s.blocker != nil {
 		var unblockErr error
 		if admin {
@@ -814,9 +816,6 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. Flush from cphulk
-	_ = flushCphulk(req.IP) // best effort: the unblock is what was asked
-
 	// "success" is the deprecated alias phclient reads; see apiFirewallCheck.
 	result := map[string]interface{}{"ok": true, "success": true, "ip": req.IP}
 	details := "unblock, clear auto-block state, flush cPHulk"
@@ -833,6 +832,8 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 		details += ", kept subnet " + cidr
 	}
 	s.auditLog(r, "firewall_unban", req.IP, details)
+	unlock()
+	_ = flushCphulk(req.IP) // best effort: the unblock is what was asked
 	writeJSON(w, result)
 }
 
