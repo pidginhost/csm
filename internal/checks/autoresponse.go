@@ -658,11 +658,14 @@ func isHighConfidenceRealtimeMatch(f alert.Finding, path string, data []byte) bo
 	return realtimeMatchAt(f, path, data, nil)
 }
 
+// RealtimeQuarantineCategory reports whether a Critical realtime match of a
+// rule in this category may move the file.
+func RealtimeQuarantineCategory(category string) bool {
+	return category == "dropper" || category == "webshell"
+}
+
 func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.FileInfo) bool {
-	cat := extractCategory(f.Details)
-	switch cat {
-	case "dropper", "webshell":
-	default:
+	if !RealtimeQuarantineCategory(extractCategory(f.Details)) {
 		return false
 	}
 

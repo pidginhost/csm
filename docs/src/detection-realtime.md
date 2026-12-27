@@ -46,6 +46,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - File alerts have a 30s cooldown per check and path. It starts when an alert enters the queue, even after a slow scan. Workers skip concurrent duplicates without waiting. Each attempt that finds the queue full counts as one drop. The next match can alert as soon as space is available.
 - Each alert is enriched with process information: PID, command and UID.
 - With automatic quarantine enabled, CSM can quarantine a file on a high-confidence realtime signature match. The match is validated by category, size, entropy and hex/execution checks.
+- A file that matches several YAML rules raises one finding for the strongest match. A Critical rule wins over a High one, and among Critical rules one that allows quarantine wins. The finding lists the other rules under `Also matched`.
 - CSM also quarantines automatically on confirmed PHP request-to-execution flows and executable packed payloads. It uses the stable file version that was inspected.
 
 A Critical `obfuscated_php_realtime`, `webshell_content_realtime` or `php_dropper_realtime` alert also queues the scheduled content analysis of that file, unless the file already had a file response. See [Follow-up analysis after a Critical alert](#follow-up-analysis-after-a-critical-alert).

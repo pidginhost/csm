@@ -5,6 +5,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -94,5 +95,85 @@ func TestRealtimeScanDedupDoesNotSkipYARA(t *testing.T) {
 	}
 	if got["yara_match_realtime"] != alert.Critical {
 		t.Fatalf("YARA skipped for the deduplicated file: %v", got)
+	}
+}
+
+const realtimeOrderedRules = `
+version: 1
+rules:
+  - name: test_tool_comment
+    description: "high rule listed first"
+    severity: high
+    category: webshell
+    file_types: [".php"]
+    patterns: ["TOOL_COMMENT"]
+    min_match: 1
+  - name: test_backdoor
+    description: "critical rule outside the quarantine categories"
+    severity: critical
+    category: backdoor
+    file_types: [".php"]
+    patterns: ["EVIL_MARKER_B"]
+    min_match: 1
+  - name: test_dropper
+    description: "critical rule in a quarantine category"
+    severity: critical
+    category: dropper
+    file_types: [".php"]
+    patterns: ["EVIL_MARKER_C"]
+    min_match: 1
+`
+
+// Rules match in file order. A weaker rule listed first must not decide the
+// severity, the shared cooldown or the quarantine of a stronger match.
+func TestRealtimeScanActsOnStrongestYAMLMatch(t *testing.T) {
+	useRealtimeRules(t, realtimeOrderedRules)
+	var offered []string
+	previous := inlineQuarantineSignature
+	t.Cleanup(func() { inlineQuarantineSignature = previous })
+	inlineQuarantineSignature = func(_ *config.Config, f *alert.Finding, _ string, _ []byte, _ os.FileInfo) (string, bool, *alert.Finding) {
+		offered = append(offered, f.Details)
+		return "", false, nil
+	}
+	tests := []struct {
+		name, body, rule, others string
+		severity                 alert.Severity
+	}{
+		{"high before critical", "TOOL_COMMENT EVIL_MARKER_C", "test_dropper", "test_tool_comment", alert.Critical},
+		{"backdoor before dropper", "EVIL_MARKER_B EVIL_MARKER_C", "test_dropper", "test_backdoor", alert.Critical},
+		{"all three", "TOOL_COMMENT EVIL_MARKER_B EVIL_MARKER_C", "test_dropper", "test_tool_comment, test_backdoor", alert.Critical},
+		{"high before backdoor", "TOOL_COMMENT EVIL_MARKER_B", "test_backdoor", "test_tool_comment", alert.Critical},
+		{"only high", "TOOL_COMMENT", "test_tool_comment", "", alert.High},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			offered = nil
+			alerts := make(chan alert.Finding, 8)
+			fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts}
+			dir := "/home/alice/public_html/x"
+			for _, name := range []string{"a.php", "b.php"} {
+				fm.runSignatureScan([]byte("<?php /* "+tt.body+" */"), filepath.Join(dir, name), ".php", "")
+			}
+			want := 2
+			if tt.severity != alert.Critical {
+				want = 1
+			}
+			if len(alerts) != want {
+				t.Fatalf("%d findings for two files, want %d", len(alerts), want)
+			}
+			f := <-alerts
+			if f.Severity != tt.severity || !strings.Contains(f.Message, "["+tt.rule+"]") {
+				t.Errorf("finding = %v %q, want %v from %s", f.Severity, f.Message, tt.severity, tt.rule)
+			}
+			if got := strings.Contains(f.Details, "\nAlso matched: "); got != (tt.others != "") {
+				t.Errorf("details list other rules = %v: %q", got, f.Details)
+			}
+			if tt.others != "" && !strings.HasSuffix(f.Details, "\nAlso matched: "+tt.others) {
+				t.Errorf("details = %q, want other rules %q", f.Details, tt.others)
+			}
+			if tt.severity == alert.Critical && len(offered) != 2 {
+				t.Errorf("quarantine considered %d files, want 2", len(offered))
+			}
+		})
 	}
 }
