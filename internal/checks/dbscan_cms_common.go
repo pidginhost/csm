@@ -12,8 +12,9 @@ import (
 )
 
 // cmsScanRowLimit bounds every non-WordPress CMS content, settings and
-// admin query. The WordPress scanner caps each of its selects; these
-// adapters used to pull whole tables through the mysql client.
+// admin query, and the WordPress administrator list. The WordPress scanner
+// caps each of its other selects; these adapters used to pull whole tables
+// through the mysql client.
 const cmsScanRowLimit = 200
 
 // One extra row distinguishes a complete result at the cap from a truncated

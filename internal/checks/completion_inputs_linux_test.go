@@ -576,7 +576,7 @@ func inputCases() []inputCase {
 		{"admin_overlap", []string{"read from " + wpConfig, "run mysql -N -B -u a -h  a -e SELECT DISTINCT LOWER(u.user_email) *"}, nil},
 		{"credential_reuse", []string{"read from " + wpConfig, "run mysql -N -B -u a -h  a -e SELECT DISTINCT u.user_pass *"}, nil},
 		{"db_objects", []string{"read from " + wpConfig, "run mysql -N -B a -e SELECT TRIGGER_NAME*", "run mysql -N -B a -e SELECT EVENT_NAME*", "run mysql -N -B a -e SELECT ROUTINE_NAME*"}, []harmlessInput{{"stat " + wpConfig, onlyOrder}}},
-		{"db_content", []string{"read from " + wpConfig, wpQuery + "(SELECT 'site' AS kind*", wpQuery + "(SELECT 'opt' AS kind*", wpQuery + "SELECT u.user_login, u.user_email *"}, []harmlessInput{
+		{"db_content", []string{"read from " + wpConfig, wpQuery + "(SELECT 'site' AS kind*", wpQuery + "(SELECT 'opt' AS kind*", wpQuery + "SELECT u.ID, u.user_login, u.user_email, u.user_registered FROM *", wpQuery + "SELECT u.user_login, u.user_email *"}, []harmlessInput{
 			{"stat /var/cpanel/suspended/alice", suspended},
 		}},
 		{"db_content_joomla", []string{"run mysql -N -B -u joomla_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/joomla/configuration.php", onlyOrder}}},

@@ -55,6 +55,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 - An account's shell startup files can no longer replace the WP-CLI program that the WordPress plugin checks run.
+- CSM now reports a WordPress administrator added after its first scan of the site, whatever registration date the account carries.
 
 ### Changed
 

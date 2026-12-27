@@ -368,7 +368,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		// mask this one's. The scanner keeps the outer context for multisite
 		// limits, which already emit a separate account-specific finding.
 		queryCtx, contentIncomplete := withIncompleteCheckCollector(ctx)
-		creds.queryCtx = queryCtx
+		creds.queryCtx = context.WithValue(queryCtx, wpAdminStoreKey{}, st)
 		group := spamGroups[scope]
 		if group == nil {
 			group = loadSpamGroup(user, scope)
@@ -1370,7 +1370,8 @@ func wpInstallEraAdmin(registered, firstRegistered string) bool {
 	return diff >= 0 && diff <= wpInstallAdminGrace
 }
 
-// checkWPUsers checks for rogue admin accounts created recently.
+// checkWPUsers checks for rogue admin accounts: created recently, or absent
+// when this site was first scanned.
 func checkWPUsers(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	var findings []alert.Finding
 
@@ -1396,6 +1397,8 @@ func checkWPUsers(user string, creds wpDBCreds, prefix string) []alert.Finding {
 		prefix, prefix, prefix, prefix)
 	lines := runMySQLQuery(creds, query)
 
+	// Administrators already reported here at least as severe as a new one.
+	var reported []string
 	for _, line := range lines {
 		parts := strings.SplitN(line, "\t", 5)
 		if len(parts) < 3 {
@@ -1437,7 +1440,11 @@ func checkWPUsers(user string, creds wpDBCreds, prefix string) []alert.Finding {
 			Message:  message,
 			Details:  details,
 		})
+		if severity >= alert.High {
+			reported = append(reported, parts[0])
+		}
 	}
+	findings = append(findings, checkWPNewAdmins(user, creds, prefix, reported)...)
 
 	// Check for admin users with suspicious email patterns
 	query = fmt.Sprintf(
@@ -1473,6 +1480,49 @@ func checkWPUsers(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	}
 
 	return findings
+}
+
+// wpAdminStoreKey carries the store with the known administrators in the query
+// context of a scan. Without one only the registration dates are checked.
+type wpAdminStoreKey struct{}
+
+// checkWPNewAdmins compares the administrators with those known for this site,
+// as on the other CMSs. The registration date is no evidence: whoever inserts
+// an account in the database also writes its date.
+func checkWPNewAdmins(user string, creds wpDBCreds, prefix string, reported []string) []alert.Finding {
+	if creds.queryCtx == nil {
+		return nil
+	}
+	known, _ := creds.queryCtx.Value(wpAdminStoreKey{}).(*state.Store)
+	if known == nil {
+		return nil
+	}
+	creds.tablePrefix = prefix
+	if creds.queryState == nil {
+		creds.queryState = new(dbQueryState)
+	}
+	// Only this list decides whether it can be the reference. A site whose
+	// other tables never answer would otherwise never get one. A halted
+	// connection answers with no rows at all.
+	earlier := creds.queryState.failed
+	creds.queryState.failed = creds.queryState.halted
+	rows, complete := runCMSQuery(creds, fmt.Sprintf(
+		"SELECT u.ID, u.user_login, u.user_email, u.user_registered FROM %susers u "+
+			"WHERE u.ID IN (SELECT m.user_id FROM %susermeta m "+
+			"WHERE m.meta_key = '%scapabilities' AND m.meta_value LIKE '%%administrator%%')",
+		prefix, prefix, prefix))
+	creds.queryState.failed = creds.queryState.failed || earlier
+
+	reportedKeys := make(map[string]bool, len(reported))
+	for _, id := range reported {
+		reportedKeys[cmsAdminSeenKey(user, creds, "wordpress", id)] = true
+	}
+	added := cmsAdminFindings(known, "wordpress", "db_rogue_admin", user, creds, rows, complete, func(fields []string) (string, string) {
+		return fmt.Sprintf("WordPress administrator account on %s: %s", user, fields[0]),
+			fmt.Sprintf("Account: %s\nUser ID: %s\nLogin: %s\nEmail: %s\nRegistered: %s\nReview: confirm this is a legitimate site administrator.",
+				user, fields[0], safeGet(fields, 1), safeGet(fields, 2), safeGet(fields, 3))
+	})
+	return slices.DeleteFunc(added, func(f alert.Finding) bool { return reportedKeys[cmsAdminSeenPrefix+f.DedupKey] })
 }
 
 func safeGet(parts []string, idx int) string {

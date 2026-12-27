@@ -591,6 +591,7 @@ The check is alert-only. CSM never auto-quarantines TimThumb, since deleting it 
 
 | Finding | What it reports |
 |---------|-----------------|
+| `db_rogue_admin` | A WordPress administrator registered in the last 7 days or without a valid registration date, normally Critical. Also an administrator that was not there when CSM first scanned the site, whatever its date. High. See [Administrator baselines](#administrator-baselines). |
 | `db_options_new_external_script` | An external script loader in an option, on an ordinary HTTPS host that carries no attacker marker. Warning. |
 | `db_options_plugin_notice_injection` | Markup that executes inside a plugin status option that WordPress renders as a dashboard notice. Critical. |
 | `db_post_injection` | Injected scripts in published posts. A script that spells out only quotes, ampersands or line breaks with simple character codes does not trigger an obfuscation finding. |
@@ -826,13 +827,14 @@ These rules apply to all five:
 
 On the first pass CSM records the administrators that exist. Only an administrator that appears later is reported, once, as High. Later additions produce one High finding per new administrator. Finding details identify the affected database and prefix.
 
-Baselines for Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix.
+Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix.
 
 - Two sites under one account keep separate baselines when they use different databases or prefixes.
 - Paths that share the same database and prefix share the same administrator set.
 - Upgrading from account-wide baselines starts a fresh baseline for each installation on its first complete administrator query.
 - Administrator baselines and recorded IDs change only after a complete result. A successful empty administrator result also establishes a baseline.
 - New IDs in a partial result can still be reported against an existing baseline.
+- On WordPress, an administrator that the 7-day check already reports as High or Critical gets no second finding.
 
 #### Accounts and copies that are skipped
 
