@@ -714,6 +714,48 @@ func TestPHPProcessSearchOutlivesTheWorker(t *testing.T) {
 	}
 }
 
+// An account chooses how many links a search meets, where they lead and how long
+// its titles are. A search must not take longer than its limits say.
+func TestPHPProcessSearchLinks(t *testing.T) {
+	const links = 2000
+	// It is below the temporary directory, so the sites are searched too.
+	const title = "lsphp:p/x.php\x00"
+	uid := strconv.Itoa(phpWorkerUID())
+	for _, inSite := range []bool{false, true} {
+		h := newPHPHost(t)
+		script := filepath.Join(h.tmp, "x.php")
+		if err := errors.Join(os.WriteFile(script, nil, 0o644), os.Chown(script, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+		top, budget := h.tmp, uid+" "+h.tmp
+		if inSite {
+			top, budget = h.site, uid
+		}
+		// Every start of a title that ends in a slash is nearly the end of
+		// every link.
+		deep := top + strings.Repeat("/a", 1800)
+		first := filepath.Join(deep, "9999b")
+		if err := errors.Join(os.MkdirAll(deep, 0o755), os.Symlink("nothing", first), os.Lchown(first, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range links {
+			if err := os.Link(first, filepath.Join(deep, fmt.Sprintf("%04db", i))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		crowd := phpCrowd{phpWorker: phpWorker{cwd: "/"}, cmdlines: []string{title}}
+		for i := range 50 {
+			crowd.cmdlines = append(crowd.cmdlines, "lsphp:"+strings.Repeat("a/", 1990)+strconv.Itoa(i)+"\x00")
+		}
+		withMockOS(t, crowd)
+		scripts := newPHPScripts(context.Background(), h.cfg)
+		scripts.judge("700", []byte(title))
+		if left := scripts.left[budget]; left > 0 {
+			t.Errorf("in site %v: %d links and %d long titles leave %d bytes", inSite, links, len(crowd.cmdlines), left)
+		}
+	}
+}
+
 // phpCrowd shows a worker for each command line, from PID 700 on.
 type phpCrowd struct {
 	phpWorker

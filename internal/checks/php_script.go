@@ -400,9 +400,11 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 	if !names[name] {
 		names = map[string]bool{strings.Clone(name): true}
 	}
-	each := 0 // What it costs to compare a path with all names.
+	each, eachLink := 0, 0 // What it costs to compare a path with all names.
 	for name := range names {
 		each += len(name)
+		// A link is compared once for each directory in the name.
+		eachLink += len(name) * (32 + strings.Count(name, "/")) / 512
 	}
 	each = 64 + each/128
 	s := &phpSearch{info: info, mount: string(mount), user: user, dir: shown, names: names, found: make(map[string]string)}
@@ -440,7 +442,13 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 				// Anybody can link to the files of another account.
 				link = link && (!temp || fits(path))
 				path = shown + path
+				if link {
+					left -= eachLink
+				}
 				for name := range names {
+					if left < 0 {
+						break
+					}
 					ends := strings.HasSuffix(path, name)
 					if !ends && !link || s.found[name] != "" {
 						continue
