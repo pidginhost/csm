@@ -153,36 +153,12 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 		"allowed_ips", len(fwState.Allowed),
 	)
 
-	// Start Dynamic DNS resolver if configured. The same resolver
-	// loop also services hostnames listed under infra_ips so they get
-	// DNS-refreshed into the engine's infra-block guard; otherwise the
-	// hostname entries would only protect operators whose IPs never
-	// move, which defeats the point of listing them by name.
-	infraHosts := infraHostnames(effectiveFirewall.InfraIPs)
-	dynHosts := append([]string{}, effectiveFirewall.DynDNSHosts...)
-	for _, h := range infraHosts {
-		if !containsString(dynHosts, h) {
-			dynHosts = append(dynHosts, h)
-		}
-	}
-	if len(dynHosts) > 0 {
-		resolver := firewall.NewDynDNSResolver(dynHosts, engine)
-		resolver.SetInfraEngine(engine)
-		for _, h := range infraHosts {
-			resolver.RegisterInfraHost(h)
-		}
-		resolver.SetFindingSink(func(host string) {
-			if !alert.TryEnqueue(d.alertCh, dynDNSUnresolvableFinding(host)) {
-				atomic.AddInt64(&d.droppedAlerts, 1)
-				fmt.Fprintf(os.Stderr, "[%s] alert channel full, dropping dyndns guard finding: %s\n", ts(), host)
-			}
-		})
+	if resolver := d.newDynDNSResolver(effectiveFirewall, engine, fwState.Allowed); resolver != nil {
 		d.wg.Add(1)
 		obs.Go("dyndns-resolver", func() {
 			defer d.wg.Done()
 			resolver.Run(d.stopCh)
 		})
-		csmlog.Info("DynDNS resolver active", "hosts", len(dynHosts), "infra_hosts", len(infraHosts))
 	}
 
 	// Start Cloudflare IP whitelist refresh if configured
@@ -191,6 +167,45 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 		obs.Go("cloudflare-refresh", d.cloudflareRefreshLoop)
 		csmlog.Info("cloudflare IP whitelist enabled", "refresh_hours", d.cfg.Cloudflare.RefreshHours)
 	}
+}
+
+type dynDNSEngine interface {
+	AllowIP(ip, reason, source string) error
+	RemoveAllowIPBySource(ip, source string) error
+	UpdateInfraResolved(host string, ips []string)
+	DropInfraResolved(host string)
+}
+
+// newDynDNSResolver returns nil when no hostname is configured and no saved
+// allow is left to remove. The same resolver loop also services hostnames
+// listed under infra_ips so they get DNS-refreshed into the engine's
+// infra-block guard; otherwise the hostname entries would only protect
+// operators whose IPs never move, which defeats the point of listing them by
+// name.
+func (d *Daemon) newDynDNSResolver(cfg *firewall.FirewallConfig, engine dynDNSEngine, saved []firewall.AllowedEntry) *firewall.DynDNSResolver {
+	infraHosts := infraHostnames(cfg.InfraIPs)
+	dynHosts := append([]string{}, cfg.DynDNSHosts...)
+	for _, h := range infraHosts {
+		if !containsString(dynHosts, h) {
+			dynHosts = append(dynHosts, h)
+		}
+	}
+	resolver := firewall.NewDynDNSResolver(dynHosts, engine)
+	if resolver.RestoreAllowed(saved) == 0 && len(dynHosts) == 0 {
+		return nil
+	}
+	resolver.SetInfraEngine(engine)
+	for _, h := range infraHosts {
+		resolver.RegisterInfraHost(h)
+	}
+	resolver.SetFindingSink(func(host string) {
+		if !alert.TryEnqueue(d.alertCh, dynDNSUnresolvableFinding(host)) {
+			atomic.AddInt64(&d.droppedAlerts, 1)
+			fmt.Fprintf(os.Stderr, "[%s] alert channel full, dropping dyndns guard finding: %s\n", ts(), host)
+		}
+	})
+	csmlog.Info("DynDNS resolver active", "hosts", len(dynHosts), "infra_hosts", len(infraHosts))
+	return resolver
 }
 
 func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops firewallStartupOps) (*firewall.Engine, error) {
@@ -227,6 +242,12 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	// first nftables transaction. initMailRanges() runs before startFirewall()
 	// so ProviderNets() always returns the cached or embedded snapshot here.
 	engine.SetDOSExemptProviderNets(mailranges.ProviderNets())
+
+	// The first refresh runs after Apply and waits on the network. The cached
+	// ranges keep Cloudflare edges accepted until then.
+	if d.cfg.Cloudflare.Enabled {
+		engine.SetCloudflareRanges(firewall.LoadCFState(d.cfg.StatePath))
+	}
 
 	// Apply is itself a mutation and refuses pending actions. Recover first,
 	// retaining the boundary for operator resolution even if Apply fails.

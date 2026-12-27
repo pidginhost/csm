@@ -85,7 +85,7 @@ After rollback, the firewall check follows the restored gate. If only one of its
 | Meter | Coverage |
 |-------|----------|
 | SYN flood, UDP flood and per-IP connection rate | Dual-stack. IPv6 is metered per /64. |
-| Per-port flood meters | Dual-stack, per source address. |
+| Per-port flood meters | Dual-stack, per source address. IPv6 is metered per /64. |
 | Concurrent connection limit | IPv4-only. |
 
 ## Configuration
@@ -777,6 +777,14 @@ This section is reference material: exact rules, edge cases and rare failure mod
 ### Allow sources
 
 Removing one allow source preserves any other active source for that address. Threat-page allows keep the Whitelist label. The action log records the Web UI as the actor.
+
+Every 10 minutes, CSM removes expired temporary allows and timed range blocks from the firewall. Other firewall changes in between do not affect this.
+
+While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudflare ranges in place. At startup, CSM accepts the last downloaded ranges until the first refresh completes.
+
+When a hostname in `dyndns_hosts` or `infra_ips` moves to a new address, CSM removes the allow for the old one. An address that another listed hostname still uses stays allowed.
+
+After a restart, CSM also removes saved addresses that no listed hostname uses any more, including those of hostnames you took out of the configuration. It waits until every other listed hostname has resolved once, because two hostnames may share an address. A hostname that never resolves therefore keeps old addresses allowed: correct it or remove it from the list. A failed lookup never removes an address.
 
 ### How ranges are merged
 

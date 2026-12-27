@@ -10,6 +10,14 @@ import (
 	"github.com/google/nftables"
 )
 
+// SetCloudflareRanges stores the ranges the next Apply installs. The daemon
+// calls this with the cached list before the first Apply.
+func (e *Engine) SetCloudflareRanges(ipv4, ipv6 []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cloudflare4, e.cloudflare6 = ipv4, ipv6
+}
+
 // UpdateCloudflareSet flushes and repopulates the Cloudflare nftables sets.
 func (e *Engine) UpdateCloudflareSet(ipv4, ipv6 []string) error {
 	e.mu.Lock()
@@ -28,8 +36,23 @@ func (e *Engine) UpdateCloudflareSet(ipv4, ipv6 []string) error {
 	e.conn.FlushSet(e.setCFWhitelist)
 	e.conn.FlushSet(e.setCFWhitelist6)
 
-	// Populate IPv4 CIDRs
-	var elems4 []nftables.SetElement
+	if err := e.fillCloudflareSets(ipv4, ipv6); err != nil {
+		return err
+	}
+
+	if err := e.conn.Flush(); err != nil {
+		return fmt.Errorf("flushing CF whitelist: %w", err)
+	}
+
+	e.cloudflare4, e.cloudflare6 = ipv4, ipv6
+	fmt.Fprintf(os.Stderr, "firewall: cloudflare whitelist updated: %d IPv4, %d IPv6 CIDRs\n",
+		len(ipv4), len(ipv6))
+	return nil
+}
+
+// fillCloudflareSets queues the ranges for both sets on e.conn.
+func (e *Engine) fillCloudflareSets(ipv4, ipv6 []string) error {
+	var elems4, elems6 []nftables.SetElement
 	for _, cidr := range ipv4 {
 		_, network, err := net.ParseCIDR(cidr)
 		if err != nil {
@@ -42,14 +65,6 @@ func (e *Engine) UpdateCloudflareSet(ipv4, ipv6 []string) error {
 		}
 		elems4 = appendIntervalSetElements(elems4, start, end)
 	}
-	if len(elems4) > 0 {
-		if err := e.conn.SetAddElements(e.setCFWhitelist, normalizeIntervalElements(elems4)); err != nil {
-			return fmt.Errorf("adding CF IPv4 elements: %w", err)
-		}
-	}
-
-	// Populate IPv6 CIDRs
-	var elems6 []nftables.SetElement
 	for _, cidr := range ipv6 {
 		_, network, err := net.ParseCIDR(cidr)
 		if err != nil {
@@ -65,18 +80,16 @@ func (e *Engine) UpdateCloudflareSet(ipv4, ipv6 []string) error {
 		}
 		elems6 = appendIntervalSetElements(elems6, start, end)
 	}
+	if len(elems4) > 0 {
+		if err := e.conn.SetAddElements(e.setCFWhitelist, normalizeIntervalElements(elems4)); err != nil {
+			return fmt.Errorf("adding CF IPv4 elements: %w", err)
+		}
+	}
 	if len(elems6) > 0 {
 		if err := e.conn.SetAddElements(e.setCFWhitelist6, normalizeIntervalElements(elems6)); err != nil {
 			return fmt.Errorf("adding CF IPv6 elements: %w", err)
 		}
 	}
-
-	if err := e.conn.Flush(); err != nil {
-		return fmt.Errorf("flushing CF whitelist: %w", err)
-	}
-
-	fmt.Fprintf(os.Stderr, "firewall: cloudflare whitelist updated: %d IPv4, %d IPv6 CIDRs\n",
-		len(ipv4), len(ipv6))
 	return nil
 }
 

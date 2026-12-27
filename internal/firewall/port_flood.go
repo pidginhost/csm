@@ -12,20 +12,18 @@ import (
 )
 
 type portFloodIPFamily struct {
-	name         string
-	nfproto      byte
-	sourceOffset uint32
-	sourceLen    uint32
+	name    string
+	nfproto byte
 }
 
 var (
-	portFloodIPv4 = portFloodIPFamily{name: "v4", nfproto: 2, sourceOffset: 12, sourceLen: 4}
-	portFloodIPv6 = portFloodIPFamily{name: "v6", nfproto: 10, sourceOffset: 8, sourceLen: 16}
+	portFloodIPv4 = portFloodIPFamily{name: "v4", nfproto: 2}
+	portFloodIPv6 = portFloodIPFamily{name: "v6", nfproto: 10}
 )
 
 // buildPortFloodExprs returns the nftables expressions for one per-port
 // flood-protection rule. The rule rate-limits new TCP/UDP connections to
-// pf.Port per source address by updating a dynamic meter set. The caller
+// pf.Port per source (an IPv6 /64) by updating a dynamic meter set. The caller
 // supplies a family-specific meter, so IPv4 and IPv6 do not share buckets.
 //
 // Returning nil signals the caller to skip rule creation (zero rate, missing
@@ -50,7 +48,12 @@ func buildPortFloodExprs(pf PortFloodRule, meter *nftables.Set, family portFlood
 		burst = 2
 	}
 
-	return []expr.Any{
+	source := []expr.Any{&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4}}
+	if family == portFloodIPv6 {
+		source = ipv6Saddr64Key()
+	}
+
+	exprs := []expr.Any{
 		// Restrict to the family that matches the meter key type.
 		&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{family.nfproto}},
@@ -68,9 +71,11 @@ func buildPortFloodExprs(pf PortFloodRule, meter *nftables.Set, family portFlood
 		// Destination port.
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(portU16(pf.Port))},
-		// Load source address into reg1; this is the meter key.
-		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: family.sourceOffset, Len: family.sourceLen},
-		// Update meter entry for this source IP, evaluating its own token bucket.
+	}
+	// Load the source into reg1; this is the meter key.
+	exprs = append(exprs, source...)
+	return append(exprs,
+		// Update meter entry for this source, evaluating its own token bucket.
 		&expr.Dynset{
 			SrcRegKey: 1,
 			SetName:   meter.Name,
@@ -81,7 +86,7 @@ func buildPortFloodExprs(pf PortFloodRule, meter *nftables.Set, family portFlood
 			},
 		},
 		&expr.Verdict{Kind: expr.VerdictDrop},
-	}
+	)
 }
 
 func (e *Engine) portFloodRuleExprs(pf PortFloodRule, meter *nftables.Set, family portFloodIPFamily) []expr.Any {

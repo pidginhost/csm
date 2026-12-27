@@ -53,6 +53,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - An address listed by a public threat feed counts as known bad again as soon as its temporary whitelist entry ends.
 - CSM now reports accounts without PHP isolation when their `open_basedir` setting is inactive or restricts nothing.
 - The mailbox password audit now warns when it cannot read its weak-password list, and checks those mailboxes again once it can.
+- Expired temporary allows and timed range blocks now always leave the firewall at the next cleanup, within about 10 minutes.
+- After a restart, CSM now removes saved DynDNS allows for addresses that no configured hostname uses any more.
+- Per-port flood limits now count each IPv6 /64 as one source. Raise `firewall.port_flood` limits if many legitimate clients share one.
 
 ### Fixed
 
@@ -120,6 +123,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The DNS connection check now recognizes resolvers whose address follows a tab in the resolver configuration.
 - CSM now warns when a single public threat feed stops updating, and names it.
 - The hardening audit now reports a distribution as end of life from the day its vendor's security support ends, including Ubuntu 20.04 and Debian 11.
+- Restarting or reloading the firewall now keeps the Cloudflare allow ranges, so visitors of proxied sites are no longer limited or dropped until the next refresh.
+- When two DynDNS hostnames share an address and one of them moves, the other now keeps its access.
+- A hanging ModSecurity reload command is now stopped after 30 seconds, so the ModSec Rules page no longer hangs with it.
 
 ## [4.24.0] - 2026-12-26
 
