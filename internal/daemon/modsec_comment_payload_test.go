@@ -61,9 +61,9 @@ func commentPayloadRule(t *testing.T) (pathRE, argsRE *regexp.Regexp) {
 	}
 	operand := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME|ARGS) "@rx ([^"]+)" "([^"]+)"$`)
 	rules := operand.FindAllStringSubmatch(chain, -1)
-	if len(rules) != 2 || rules[0][1] != "REQUEST_FILENAME" || rules[0][3] != "t:none,t:urlDecodeUni,t:normalizePath,chain" ||
+	if len(rules) != 2 || rules[0][1] != "REQUEST_FILENAME" || rules[0][3] != "t:none,t:urlDecodeUni,chain" ||
 		rules[1][1] != "ARGS" || rules[1][3] != "t:none,t:lowercase" {
-		t.Fatal("9900135 must check the decoded, normalized path then the lowercased fields")
+		t.Fatal("9900135 must check the decoded path, dot segments unresolved, then the lowercased fields")
 	}
 	return regexp.MustCompile(rules[0][2]), regexp.MustCompile(rules[1][2])
 }
