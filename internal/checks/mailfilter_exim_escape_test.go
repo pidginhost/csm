@@ -56,6 +56,20 @@ func TestEximFilterHiddenDestinationsAreReported(t *testing.T) {
 		"own local part":   {`unseen deliver "$local_part@drop.example"`, exfil},
 		"own domain part":  {`unseen deliver "$local_part@$domain.drop.example"`, exfil},
 		"local as domain":  {`unseen deliver "evil@$local_part"`, exfil},
+		// Exim takes "is", "does" and "not" after an operand in any case and
+		// every other keyword only in lower case.
+		"Then as text":     {`if not Then is add then ` + deliver + ` endif`, exfil},
+		"Then, then elif":  {`if "Then" is "add" then finish elif not Then is add then ` + deliver + ` endif`, exfil},
+		"Then in brackets": {`if (THEN is THEN) then ` + deliver + ` endif`, exfil},
+		"And as text":      {`if And is And or OR is or then ` + deliver + ` endif`, exfil},
+		"Personal as text": {`if Personal is Personal then ` + deliver + ` endif`, exfil},
+		"Delivered text":   {`if not Delivered is then then ` + deliver + ` endif`, exfil},
+		"Error text":       {`if not Error_message is then and not First_delivery is then and not Manually_thawed is then then ` + deliver + ` endif`, exfil},
+		"Foranyaddress":    {`if not Foranyaddress is then then ` + deliver + ` endif`, exfil},
+		"Is then as text":  {`if a Is then or a IS NOT then then ` + deliver + ` endif`, exfil},
+		"Does Not":         {`if a Does Not contain then then ` + deliver + ` endif`, exfil},
+		"IS then as text":  {`if not a is then and not a is Contains then ` + deliver + ` endif`, exfil},
+		"quoted not":       {`if "not" a is then then ` + deliver + ` endif`, exfil},
 		"split in a word":  {`pipe /home/u/x(1).sh`, pipe},
 	} {
 		t.Run(name, func(t *testing.T) {

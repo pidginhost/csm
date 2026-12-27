@@ -196,7 +196,8 @@ func (s *eximScanner) readCondition(budget *filterBudget) ([]eximToken, bool) {
 			continue
 		}
 		t := s.item(eximConditionStops)
-		if next != right && tokenIs(t, "then") {
+		// Exim refuses "THEN" after a condition, but takes it as text before one.
+		if next == joint && tokenIs(t, "then") || next != right && !t.str && t.text == "then" {
 			return toks, true
 		}
 		toks = append(toks, t)
