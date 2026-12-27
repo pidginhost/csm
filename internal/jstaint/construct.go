@@ -99,8 +99,8 @@ func (a *analysis) parentClasses(class *funcInfo, st *state) funcSet {
 // protoField is the property that holds the object another one inherits from.
 const protoField = "__proto__"
 
-// inherited reads a named property from the objects v inherits from.
-func (a *analysis) inherited(st *state, v value, name string) (value, bool) {
+// inherited reads a property from the objects v inherits from.
+func (a *analysis) inherited(st *state, v value, key fieldKey) (value, bool) {
 	var out value
 	have := false
 	seen := map[allocRef]bool{}
@@ -116,11 +116,14 @@ func (a *analysis) inherited(st *state, v value, name string) (value, bool) {
 			}
 			seen[ref] = true
 			*st.work++
-			field, own := o.fields[name]
-			if own {
+			if key.kind == fieldWild {
+				*st.work += o.union(st.work).size()
+			}
+			field, own := getField(o, key)
+			if own || storable(field) {
 				out, have = mergePresentValue(out, have, applyRefDepth(field, ref)), true
 			}
-			if !o.must[name] {
+			if !own {
 				stack = append(stack, applyRefDepth(o.fields[protoField], ref))
 			}
 		}

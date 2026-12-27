@@ -413,7 +413,7 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			definiteField = false
 		}
 	}
-	if v, ok := a.inherited(st, parents.value, key.name); ok {
+	if v, ok := a.inherited(st, parents.value, key); ok {
 		out, have = mergePresentValue(out, have, v), true
 	}
 	if !have {

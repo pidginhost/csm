@@ -106,3 +106,30 @@ func TestNames_UnseenChangeIsNotClean(t *testing.T) {
 		})
 	}
 }
+
+// A method picked by a name can come from a class or another prototype.
+func TestNames_InheritedMethods(t *testing.T) {
+	const send = `(e){fetch("/c?k="+e.key);}`
+	const call = `document.onkeydown=function(e){p.handleEvent(e);};`
+	for name, src := range map[string]string{
+		"class":          `class X{keydown` + send + `handleEvent(e){this[e.type](e);}}var p=new X();` + call,
+		"class, joined":  `class X{onkeydown` + send + `handleEvent(e){this["on"+e.type](e);}}var p=new X();` + call,
+		"parent class":   `class A{keydown` + send + `}class X extends A{handleEvent(e){this[e.type](e);}}var p=new X();` + call,
+		"prototype":      `function P(){}P.prototype.keydown=function` + send + `;var p=new P();document.onkeydown=function(e){p[e.type](e);};`,
+		"other name":     `class X{send(k){fetch("/c?k="+k);}}var p=new X(),n=["send"];document.onkeydown=function(e){p[n[0]](e.key);};`,
+		"stored by name": `function P(){}["keydown"].forEach(function(n){P.prototype[n]=function` + send + `;});var p=new P();document.onkeydown=function(e){p.keydown(e);};`,
+	} {
+		t.Run(name, func(t *testing.T) { firstResult(t, src) })
+	}
+	for name, src := range map[string]string{
+		"by event": `class X{click(e){fetch("/c?b="+e.which);}keydown(e){hide();}handleEvent(e){this[e.type](e);}}var p=new X();` +
+			`document.addEventListener("click",e=>p.handleEvent(e));` + call,
+		"by key": `class X{s(e){fetch("/save?b="+e.which);}handleEvent(e){this[e.key](e);}}var p=new X();` + call,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Analyze(t.Context(), []byte(src)); got.Status != StatusUnclear {
+				t.Fatalf("got %+v, want an unclear result", got)
+			}
+		})
+	}
+}

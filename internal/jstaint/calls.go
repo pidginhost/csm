@@ -178,7 +178,7 @@ func (a *analysis) evalCallee(c *callTarget, st *state) {
 			class := a.funcs.supers[literal]
 			c.recv = st.getEnv(class.this)
 			for _, parent := range a.parentClasses(class, st) {
-				method, _ := a.inherited(st, a.prototypeOf(st, parent), name)
+				method, _ := a.inherited(st, a.prototypeOf(st, parent), fieldKeyOfName(name))
 				c.fn.fns = mergeFuncs(c.fn.fns, method.fns)
 			}
 			return
@@ -191,6 +191,12 @@ func (a *analysis) evalCallee(c *callTarget, st *state) {
 	var fn value
 	if x, ok := c.expr.(*js.IndexExpr); ok {
 		fn = a.readIndexed(st, x, c.recv, index)
+		if keys := propertyKeys(x.Y, index); keys[0].kind == fieldWild {
+			// Other reads leave out what is inherited under an unknown name.
+			method, _ := a.inherited(st, c.recv, keys[0])
+			fn.fns = mergeFuncs(fn.fns, method.fns)
+			fn.known = a.pickedBy(index, fn)
+		}
 		if index.known.eventType {
 			// The same handler can get other events, whose functions run without a key.
 			others := a.readMember(st, x, c.recv, fieldKey{kind: fieldWild}).fns

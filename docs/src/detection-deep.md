@@ -189,7 +189,7 @@ A function that nothing calls or registers is not analyzed.
 
 A variable can be assigned any number of functions; the analyzer follows a key into each of them. When an expression can be functions from several such variables, it follows keys and key handlers but not everything else given to them. If a key then goes somewhere unknown, the file counts as not completed.
 
-A script can pick a function or a queue entry by a name, such as the event type. Before it reports a leak, the analyzer checks that the names it can read let the key through. When they do not, or when a shortcut map picks the function by the pressed key, the file counts as not completed instead of as a keylogger.
+A script can pick a function or a queue entry by a name, such as the event type, also when the function is a method of a class. Before it reports a leak, the analyzer checks that the names it can read let the key through. When they do not, or when a shortcut map picks the function by the pressed key, the file counts as not completed instead of as a keylogger.
 
 In large scripts the analyzer limits repeated work on code that no key has reached. The limit is lifted when a key is stored or goes somewhere unknown, and raised when a key handler is unknown. When the whole analysis needs too much work, the file counts as not completed. Calls nested more than three deep are analyzed without their arguments.
 

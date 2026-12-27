@@ -87,10 +87,15 @@ func (a *analysis) readIndexed(st *state, x *js.IndexExpr, base, key value) valu
 	for _, other := range keys[1:] {
 		v = mergeValue(v, a.readMember(st, x, base, other))
 	}
-	if a.names && keys[0].kind == fieldWild && len(key.scalar) != 0 && len(v.fns) != 0 {
-		v.known = nameState{byKey: true}
+	if keys[0].kind == fieldWild {
+		v.known = a.pickedBy(key, v)
 	}
 	return v
+}
+
+// pickedBy is what is known about v, read under the unknown name key.
+func (a *analysis) pickedBy(key, v value) nameState {
+	return nameState{byKey: a.names && len(key.scalar) != 0 && len(v.fns) != 0}
 }
 
 // narrow drops from st what cannot be when cond is truth: the objects of a
