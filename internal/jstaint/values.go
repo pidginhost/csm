@@ -99,7 +99,7 @@ func allocatingMethod(name string) bool {
 	switch name {
 	case "createElement", "split", "match", "matchAll", "concat", "slice", "splice", "filter", "flat",
 		"toReversed", "toSorted", "toSpliced", "with", "values", "entries", "from", "of",
-		"map", "flatMap", "create", "call", "apply", "then", "catch", "finally", "resolve", "reject":
+		"map", "flatMap", "create", "parse", "call", "apply", "then", "catch", "finally", "resolve", "reject":
 		return true
 	default:
 		return false
@@ -256,9 +256,40 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 	case owner == "String" && (c.prop == "fromCharCode" || c.prop == "fromCodePoint"):
 		return value{scalar: a.unionText(st, args)}, true
 	case owner == "JSON" && c.prop == "stringify":
-		return value{scalar: a.serializeStringify(st, arg)}, true
+		return value{scalar: a.serializeStringify(st, arg), host: a.storedMarks(st, arg)}, true
+	case owner == "JSON" && c.prop == "parse" && storable(arg):
+		return a.parsedText(st, c.call, arg), true
 	}
 	return value{}, false
+}
+
+// storedMarks returns the kinds of text in the properties of v and of the objects
+// it directly holds.
+func (a *analysis) storedMarks(st *state, v value) hostKind {
+	marks := v.host & hostTexts
+	if !a.timers.open {
+		return 0
+	}
+	for ref := range v.allocs {
+		if o := st.object(ref.id); o != nil {
+			marks |= o.union(&a.budget.work).host & hostTexts
+		}
+	}
+	return marks
+}
+
+// parsedText returns what JSON.parse makes of a text: a value, or an object with
+// it in any property.
+func (a *analysis) parsedText(st *state, call *js.CallExpr, text value) value {
+	v := a.asText(st, text)
+	v.scheme, v.host = schemeState{}, a.textMarks(st, text)
+	site, ok := a.sites[call]
+	if !ok || !storable(v) {
+		return v
+	}
+	a.promoteCurrent(st, site)
+	fresh := &object{array: true, wild: v, wildMay: true}
+	return mergeValue(v, a.installLiteral(st, site, a.loopDepth > 0, fresh))
 }
 
 // elementCallback runs the function that an array method calls for each element,

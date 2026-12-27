@@ -2,6 +2,7 @@ package jstaint
 
 import (
 	"bytes"
+	"regexp"
 	"strconv"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -477,11 +478,36 @@ func escapedRune(s []byte) (rune, int) {
 // codeChars are the characters without which text does nothing when it runs.
 const codeChars = "(=`"
 
+// looksLikeCode reports whether the text of a string can do something when it
+// runs.
+func looksLikeCode(raw []byte) bool {
+	text := unescape(raw)
+	return bytes.ContainsAny(text, codeChars) || newWord.Match(text)
+}
+
+// newWord finds a constructor that runs without brackets.
+var newWord = regexp.MustCompile(`\bnew\b`)
+
+func isGlobalNamed(expr js.IExpr, want string) bool {
+	v, ok := ungroupExpr(expr).(*js.Var)
+	if !ok {
+		return false
+	}
+	name, ok := globalName(v)
+	return ok && name == want
+}
+
 // makesText reports whether a call puts text together from other text.
 func makesText(c *callTarget) bool {
 	switch c.prop {
-	case "join", "concat", "replace", "replaceAll", "slice", "substr", "substring", "toString", "trim":
+	case "join", "concat", "replace", "replaceAll", "slice", "substr", "substring", "toString", "trim",
+		"trimStart", "trimEnd", "trimLeft", "trimRight", "repeat", "normalize", "padStart", "padEnd", "charAt",
+		"toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase", "split", "match", "matchAll":
 		return true
+	case "parse", "stringify":
+		return isGlobalNamed(c.base, "JSON")
+	case "valueOf":
+		return isText(c.base)
 	case "":
 		if v, ok := c.expr.(*js.Var); ok {
 			name, _ := globalName(v)
@@ -504,14 +530,14 @@ func (t *codeTimers) unreadText(expr js.IExpr) bool {
 	}
 	switch e := expr.(type) {
 	case *js.LiteralExpr:
-		return e.TokenType == js.StringToken && bytes.ContainsAny(e.Data, codeChars)
+		return e.TokenType == js.StringToken && looksLikeCode(e.Data)
 	case *js.TemplateExpr:
 		for i := range e.List {
-			if bytes.ContainsAny(e.List[i].Value, codeChars) {
+			if looksLikeCode(templateCooked(e.List[i].Value)) {
 				return true
 			}
 		}
-		return e.Tag == nil && bytes.ContainsAny(e.Tail, codeChars)
+		return e.Tag == nil && looksLikeCode(templateCooked(e.Tail))
 	case *js.CallExpr:
 		if v, ok := ungroupExpr(e.X).(*js.Var); ok {
 			name, _ := globalName(v)

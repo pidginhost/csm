@@ -110,6 +110,67 @@ func TestCodeText_UnreadableCodeIsAGap(t *testing.T) {
 	})
 }
 
+// Text stays unread code however a script takes it apart or converts it.
+func TestCodeText_ConvertedTextIsAGap(t *testing.T) {
+	for name, text := range map[string]string{
+		"valueOf":          `P.valueOf()`,
+		"repeat":           `P.repeat(1)`,
+		"normalize":        `P.normalize()`,
+		"padEnd":           `P.padEnd(1)`,
+		"padStart":         `"".padStart(9,P)`,
+		"trimStart":        `P.trimStart()`,
+		"lower case":       `P.toLowerCase()`,
+		"text object":      `new String(P)`,
+		"array":            `[P]`,
+		"new array":        `new Array(P)`,
+		"flat array":       `[P].flat()[0]`,
+		"split":            `("x|"+P).split("|")[1]`,
+		"split and pop":    `("x|"+P).split("|").pop()`,
+		"split and loop":   `(()=>{for(var x of P.split("|"))return x;})()`,
+		"split and spread": `[...P.split("|")][0]`,
+		"match":            `P.match(/.*/)[0]`,
+		"match all":        `P.matchAll(/.*/g).next().value[0]`,
+		"template":         "`${P}`",
+		"parsed":           `JSON.parse(JSON.stringify(P))`,
+		"parsed property":  `JSON.parse(JSON.stringify({a:P})).a`,
+		"own conversion":   `{toString:function(){return P;}}`,
+		"property":         `(o.p="x=1;",o.p+=P,o.p)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mustNotExamine(t, `var o={},P="go()";document.onkeydown=function(e){x=e.key;};fetch("/a");setTimeout(`+text+`,9);`)
+		})
+	}
+	for name, src := range map[string]string{
+		"raw template":     "setTimeout(String.raw`go()`,9);",
+		"parsed literal":   `setTimeout(JSON.parse('"go()"'),9);`,
+		"function text":    `function h(){}setTimeout("("+h.toString()+")()",9);`,
+		"function joined":  `function h(){}var s="("+h+")()";setTimeout(s,9);`,
+		"escaped brackets": `function f(c){setTimeout(c,9);}f("go\x28\x29");`,
+		"no brackets":      `function f(c){setTimeout(c,9);}f("new go");`,
+		"promise":          `Promise.resolve("go()").then(setTimeout);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mustNotExamine(t, src+`document.onkeydown=function(e){x=e.key;};fetch("/a");`)
+		})
+	}
+}
+
+func TestCodeText_OtherTextIsNoGap(t *testing.T) {
+	for name, src := range map[string]string{
+		"option":        `function T(o){this.o=o;}T.prototype.go=function(){setTimeout(this.o.done,9);};new T({html:"<a onclick='x()'>",done:cb}).go();`,
+		"spread call":   `function later(...a){setTimeout(...a);}later(function(){x=1;},9);`,
+		"text argument": `function say(t){setTimeout(function(){show(t.trim().split("(")[0]);},9);}say("a (b)");`,
+		"measured":      `var s="a (b)";setTimeout(function(){},s.split(" ").length);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := Analyze(t.Context(), []byte(src+`document.onkeydown=function(e){x=e.key;};fetch("/a");`))
+			if got.Status != StatusAnalyzed || len(got.Results) != 0 {
+				t.Fatalf("got %+v, want a clean result", got)
+			}
+		})
+	}
+}
+
 func TestCodeText_NestingIsBounded(t *testing.T) {
 	code := keyHook
 	for range 12 {

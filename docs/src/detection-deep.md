@@ -191,7 +191,7 @@ A variable can be assigned any number of functions; the analyzer follows a key i
 
 In large scripts the analyzer limits repeated work on code that no key has reached. The limit is lifted when a key is stored or goes somewhere unknown, and raised when a key handler is unknown. When the whole analysis needs too much work, the file counts as not completed. Calls nested more than three deep are analyzed without their arguments.
 
-A string that `setTimeout` or `setInterval` runs is read as code, including values joined with it. When a timer runs text that the analyzer cannot read, such as text decoded while the page runs, and it finds no leak, the file counts as not completed.
+A string that `setTimeout` or `setInterval` runs is read as code, including values joined with it. When a timer runs text that the analyzer cannot read, such as text decoded, converted or cut up while the page runs, and it finds no leak, the file counts as not completed.
 
 The analyzer recognises `document`, `window`, `fetch` and the key event under another name, for example as a parameter of a wrapper function or in `var v = e || window.event`.
 

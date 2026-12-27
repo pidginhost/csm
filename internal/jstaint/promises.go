@@ -106,6 +106,9 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 	var failed value
 	left := rejected
 	for i := range args[:min(2, len(args))] {
+		if args[i].host&hostTimer != 0 && (a.holdsCode(settled, st) || a.holdsCode(rejected, st)) {
+			a.ranUnreadable = true
+		}
 		if len(args[i].fns) == 0 {
 			continue
 		}

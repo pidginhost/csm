@@ -101,6 +101,10 @@ func (a *analysis) readMember(st *state, node js.INode, base value, key fieldKey
 	if key.name == "prototype" && len(base.fns) != 0 {
 		v = mergeValue(v, a.prototypes(st, base.fns))
 	}
+	if key.kind != fieldNamed || isArrayIndexName(key.name) || key.name == "value" {
+		// A character or a match of a text is still that text, also from an iterator.
+		v.host |= base.host & hostTexts
+	}
 	if base.host == 0 || key.kind == fieldWild {
 		return v
 	}

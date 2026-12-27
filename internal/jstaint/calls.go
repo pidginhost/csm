@@ -123,11 +123,8 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 	if storable(ret) {
 		v = mergeValue(v, ret)
 	}
-	if a.timers.open && len(v.fns) == 0 && len(v.allocs) == 0 && makesText(c) {
-		v.host |= hostText
-		if a.holdsCode(c.recv, st) || slices.ContainsFunc(args, func(v value) bool { return a.holdsCode(v, st) }) {
-			v.host |= hostCode
-		}
+	if a.timers.open && len(v.fns) == 0 {
+		v.host |= a.callTextMarks(c, args, st)
 	}
 	return v
 }
@@ -185,7 +182,7 @@ func (a *analysis) evalCallee(c *callTarget, st *state) {
 		key = fieldKeyOfName(name)
 	}
 	fn := a.readMember(st, c.expr, c.recv, key)
-	c.fn = value{fns: fn.fns, host: fn.host, allocs: fn.allocs}
+	c.fn = value{fns: fn.fns, host: fn.host &^ hostTexts, allocs: fn.allocs}
 }
 
 // unwrapCall looks through call, apply and bind to the function they act on.
@@ -340,7 +337,7 @@ func (a *analysis) isCodeText(c *callTarget, args []value, st *state) bool {
 		return a.holdsCode(code, st)
 	}
 	if len(code.fns) == 0 {
-		return code.host&hostTexts != 0 || len(code.scalar) != 0
+		return a.textMarks(st, code) != 0 || len(code.scalar) != 0 || a.convertsToText(st, code)
 	}
 	// A property with a known function may only seem to hold text, when text was
 	// stored in the object under an unknown name.
@@ -352,8 +349,57 @@ func (a *analysis) isCodeText(c *callTarget, args []value, st *state) bool {
 }
 
 // holdsCode reports whether v, or an element of it, is text that was not read.
-func (a *analysis) holdsCode(v value, st *state) bool {
-	return v.host&hostCode != 0 || len(v.allocs) != 0 && a.collectArrayElements(st, v).host&hostCode != 0
+func (a *analysis) holdsCode(v value, st *state) bool { return a.textMarks(st, v)&hostCode != 0 }
+
+// textMarks returns the kinds of text that the values are or, for an array,
+// become.
+func (a *analysis) textMarks(st *state, vals ...value) hostKind {
+	if !a.timers.open {
+		return 0
+	}
+	var marks hostKind
+	for _, v := range vals {
+		if len(v.allocs) != 0 {
+			v = mergeValue(v, a.collectArrayElements(st, v))
+		}
+		marks |= v.host & hostTexts
+	}
+	return marks
+}
+
+// joinedMarks is textMarks for values that are put together as text. The text of
+// a function is code.
+func (a *analysis) joinedMarks(st *state, vals ...value) hostKind {
+	marks := a.textMarks(st, vals...)
+	for _, v := range vals {
+		if a.timers.open && (len(v.fns) != 0 || len(v.allocs) != 0 && len(a.collectArrayElements(st, v).fns) != 0) {
+			marks |= hostCode
+		}
+	}
+	return marks
+}
+
+// callTextMarks returns the kinds of text that a built-in makes. What a string
+// method returns is still that text, also in an array or an iterator.
+func (a *analysis) callTextMarks(c *callTarget, args []value, st *state) hostKind {
+	marks := c.recv.host & hostTexts
+	if !makesText(c) {
+		return marks
+	}
+	if c.prop == "replace" || c.prop == "replaceAll" {
+		args = args[min(1, len(args)):]
+	}
+	return marks | hostText | a.joinedMarks(st, append([]value{c.recv}, args...)...)
+}
+
+// convertsToText reports whether v is an object that says itself what its text is.
+func (a *analysis) convertsToText(st *state, v value) bool {
+	for _, name := range []string{"toString", "valueOf"} {
+		if len(v.allocs) != 0 && len(a.readField(st, value{allocs: v.allocs}, fieldKeyOfName(name)).fns) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // startLater leaves the functions to their own analysis. It returns the keys that

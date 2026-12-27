@@ -233,7 +233,7 @@ func (a *analysis) assign(be *js.BinaryExpr, st *state) value {
 
 func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenType) value {
 	name := string(cv.Name())
-	unread := (old.host | rhs.host) & hostTexts
+	unread := a.joinedMarks(st, old, rhs)
 	if op != js.EqToken {
 		old, rhs = a.asText(st, old), a.asText(st, rhs)
 	}
@@ -275,6 +275,7 @@ func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) v
 		writeVal = value{scalar: mergeTaint(a.text(st, old), a.text(st, rhs))}
 		if be.Op == js.AddEqToken {
 			writeVal.scheme = old.scheme
+			writeVal.host = a.joinedMarks(st, old, rhs)
 		}
 	}
 	a.resourceSrcSink(recv, key, writeVal, be, st)
@@ -700,7 +701,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 			if x.Op == js.AddToken {
 				// A concatenation's URL scheme is fixed by its leftmost prefix.
 				out.scheme = lx.scheme
-				out.host = (lx.host | rx.host) & hostTexts
+				out.host = a.joinedMarks(st, lx, rx)
 			}
 			return out
 		}
@@ -841,16 +842,26 @@ func (a *analysis) evalTemplate(x *js.TemplateExpr, st *state) value {
 		if x.Optional {
 			valuesSt = st.clone()
 		}
+		var raw value
 		for i := range x.List {
-			a.evalExpr(x.List[i].Expr, valuesSt)
+			v := a.evalExpr(x.List[i].Expr, valuesSt)
+			raw.scalar = mergeTaint(raw.scalar, a.text(valuesSt, v))
+			raw.host |= a.joinedMarks(valuesSt, v)
 		}
 		if x.Optional {
 			st.replaceWith(mergeState(st, valuesSt))
 		}
-		// A tag function's return value is not modeled, so the result is clean.
+		if name, base, ok := memberAccess(x.Tag); ok && name == "raw" && isGlobalNamed(base, "String") {
+			if a.timers.open {
+				raw.host |= hostText
+			}
+			return raw
+		}
+		// The return value of any other tag function is not modeled.
 		return value{}
 	}
 	var ts taintSet
+	var marks hostKind
 	var firstScheme schemeState
 	for i := range x.List {
 		v := a.evalExpr(x.List[i].Expr, st)
@@ -858,8 +869,9 @@ func (a *analysis) evalTemplate(x *js.TemplateExpr, st *state) value {
 			firstScheme = v.scheme
 		}
 		ts.include(a.text(st, v))
+		marks |= a.joinedMarks(st, v)
 	}
-	return value{scalar: ts, scheme: templateScheme(x, firstScheme)}
+	return value{scalar: ts, scheme: templateScheme(x, firstScheme), host: marks}
 }
 
 // evalReadIndexKey evaluates a read index expression, honoring optional-chain
@@ -902,6 +914,10 @@ func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
 	switch a.globalFuncName(x.X, st) {
 	case "Promise":
 		return a.runExecutor(x, args, site, st)
+	case "String":
+		v := a.asText(st, argValue(args, 0))
+		v.host = a.joinedMarks(st, argValue(args, 0))
+		return v
 	case "Array":
 	default:
 		// An observer or a library calls the functions it gets.
@@ -1043,8 +1059,8 @@ func (a *analysis) spreadElements(st *state, src value) value {
 
 func (a *analysis) collectArrayElements(st *state, src value) value {
 	var out valueUnion
-	if len(src.scalar) != 0 {
-		out.add(value{scalar: src.scalar})
+	if len(src.scalar) != 0 || src.host&hostTexts != 0 {
+		out.add(value{scalar: src.scalar, host: src.host & hostTexts})
 	}
 	for ref := range src.allocs {
 		o := st.object(ref.id)

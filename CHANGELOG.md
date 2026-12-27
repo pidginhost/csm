@@ -53,6 +53,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The deep scan now also finds JavaScript keyloggers that pass keys through exceptions, rejected promises or interrupted `try` blocks.
 - The deep scan now also finds JavaScript keyloggers hidden behind a function name that the script assigns many times.
 - The deep scan now also finds JavaScript keyloggers that large scripts set up through shared helper functions or a long chain of callbacks.
+- The deep scan now names more JavaScript files in which a timer runs text that it cannot read.
 - CSM now reports a site PHP configuration file that switches off the `open_basedir` restriction with a word such as `none`.
 - CSM's ModSecurity rules for vulnerable WordPress plugins and scanner probes now recognise more spellings of the same address and more SQL injection.
 - CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
