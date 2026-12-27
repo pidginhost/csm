@@ -16,7 +16,7 @@ import (
 // class first, so a re-allocation cannot clear taint on an earlier instance that
 // was aliased or published.
 func (a *analysis) allocate(st *state, site int, inLoop bool) value {
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	return a.installLiteral(st, site, inLoop, &object{})
 }
 
@@ -39,20 +39,23 @@ func (a *analysis) installLiteral(st *state, site int, inLoop bool, fresh *objec
 // rewrites every reference to it. This is how two recency classes model an
 // unbounded number of runtime objects: the escaped or aliased earlier object
 // survives in the summary while a fresh current instance takes its place.
-func (a *analysis) promoteCurrent(st *state, site int) {
+func (s *state) promoteCurrent(site int) {
 	from := allocID{site: site, summary: false}
-	cur := st.object(from)
+	cur := s.object(from)
 	if cur == nil {
 		return
 	}
 	to := allocID{site: site, summary: true}
-	if ex := st.object(to); ex != nil {
-		st.installObject(to, mergeObject(ex, cur, st.vars, st.work))
+	if ex := s.object(to); ex != nil {
+		s.installObject(to, mergeObject(ex, cur, s.vars, s.work))
 	} else {
-		st.shareObject(to, cur)
+		s.shareObject(to, cur)
 	}
-	st.dropObject(from)
-	rewriteAlloc(st, from, to)
+	s.dropObject(from)
+	rewriteAlloc(s, from, to)
+	key := heapKey(from)
+	n, _ := s.promoted.get(key)
+	s.promoted = s.promoted.set(key, n+1)
 }
 
 func rewriteAlloc(st *state, from, to allocID) {

@@ -161,6 +161,9 @@ type state struct {
 	// so promotion need not search the whole heap. A listed holder may have lost
 	// its reference since. The first slots are not listed, see searchedSlots.
 	holders pmap[holderSet]
+	// promoted counts by site how often its current instance became an older one.
+	// See alignInstances.
+	promoted pmap[int]
 	// mut is this state's writer token. An object is mutable in place only
 	// when o.owner == s.mut. Cloning and merging hand the heap to a second
 	// state, so every side takes a fresh token and thereby abandons in-place
@@ -314,7 +317,7 @@ func (s *state) clone() *state {
 	*s.work += stateCost
 	s.mut = nextMut()
 	return &state{
-		env: s.env, heap: s.heap, holders: s.holders,
+		env: s.env, heap: s.heap, holders: s.holders, promoted: s.promoted,
 		mut:       nextMut(),
 		continues: s.continues,
 		work:      s.work,
@@ -620,6 +623,52 @@ func mergeXHRScheme(a, b *object) schemeState {
 	}
 }
 
+// alignInstances makes the current instance of every site the same one in both
+// states. A path on which a site ran again calls the instance from before an older
+// one, so the other path has to call it that too. Otherwise the two would become
+// one object.
+func alignInstances(a, b *state) {
+	var older [2][]int
+	behind := func(side int) func(uint32, int) (int, bool) {
+		return func(key uint32, n int) (int, bool) {
+			older[side] = append(older[side], heapID(key).site)
+			return n, true
+		}
+	}
+	counts := pmerge[int]{work: a.work, onlyA: behind(1), onlyB: behind(0), both: func(key uint32, x, y int) (int, bool) {
+		if x < y {
+			return behind(0)(key, y)
+		} else if y < x {
+			return behind(1)(key, x)
+		}
+		return x, true
+	}}
+	promoted := counts.merge(a.promoted, b.promoted)
+	for side, s := range []*state{a, b} {
+		for _, site := range older[side] {
+			s.promoteCurrent(site)
+		}
+		s.promoted = promoted
+	}
+}
+
+// mergeResults is mergeState for two paths that each end with a value. The merge
+// can rename the objects of the value, so it waits in its state.
+func mergeResults(a *state, av value, b *state, bv value) (*state, value) {
+	if a.promoted != b.promoted && a.continues && b.continues && len(av.allocs)+len(bv.allocs) != 0 {
+		a, b = a.clone(), b.clone()
+		ah, bh := a.hold(av), b.hold(bv)
+		alignInstances(a, b)
+		bv, av = b.release(bh), a.release(ah)
+	}
+	return mergeState(a, b), mergeValue(av, bv)
+}
+
+// neutral returns a value that changes nothing when it is merged with v.
+func (v value) neutral() value {
+	return value{allocOnly: v.allocOnly, scheme: v.scheme, known: v.known}
+}
+
 func mergeState(a, b *state) *state {
 	if !a.continues && b.continues {
 		return b.clone()
@@ -627,10 +676,14 @@ func mergeState(a, b *state) *state {
 	if a.continues && !b.continues {
 		return a.clone()
 	}
+	if a.promoted != b.promoted {
+		a, b = a.clone(), b.clone()
+		alignInstances(a, b)
+	}
 	// The result shares the objects of both sides, so neither may write to them
 	// in place any more.
 	a.mut, b.mut = nextMut(), nextMut()
-	n := &state{mut: nextMut(), continues: a.continues || b.continues, work: a.work, vars: a.vars}
+	n := &state{mut: nextMut(), continues: a.continues || b.continues, promoted: a.promoted, work: a.work, vars: a.vars}
 	widen := func(_ uint32, v *value) (*value, bool) { return widenStored(v) }
 	env := pmerge[*value]{onlyA: widen, onlyB: widen, work: n.work, both: func(_ uint32, av, bv *value) (*value, bool) {
 		return mergeStored(av, bv, n.vars, n.work)

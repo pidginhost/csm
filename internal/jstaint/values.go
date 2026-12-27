@@ -111,7 +111,7 @@ func (a *analysis) newArray(st *state, call *js.CallExpr, elems value) value {
 	}
 	// An element may be the array this call made before.
 	h := st.hold(elems)
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	fresh := &object{array: true}
 	fresh.weakElem(st.release(h), false)
 	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
@@ -254,7 +254,7 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 			return value{}, false
 		}
 		h := st.hold(arg)
-		a.promoteCurrent(st, site)
+		st.promoteCurrent(site)
 		fresh := &object{}
 		fresh.setNamed(protoField, value{allocs: st.release(h).allocs}, true)
 		return a.installLiteral(st, site, a.loopDepth > 0, fresh), true
@@ -301,7 +301,7 @@ func (a *analysis) parsedText(st *state, call *js.CallExpr, text value) value {
 	if !ok || !storable(v) {
 		return v
 	}
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	fresh := &object{array: true, wild: v, wildMay: true}
 	return mergeValue(v, a.installLiteral(st, site, a.loopDepth > 0, fresh))
 }

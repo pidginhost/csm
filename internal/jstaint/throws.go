@@ -95,11 +95,10 @@ func (a *analysis) thrownFrom(exits []flowExit) (value, *state) {
 			continue
 		}
 		a.budget.work += thrown.size() + exit.result.size()
-		thrown = mergeValue(thrown, exit.result)
 		if st == nil {
-			st = exit.state
+			st, thrown = exit.state, mergeValue(thrown, exit.result)
 		} else {
-			st = mergeState(st, exit.state)
+			st, thrown = mergeResults(st, thrown, exit.state, exit.result)
 		}
 	}
 	return thrown, st
@@ -138,7 +137,7 @@ func (a *analysis) newError(st *state, node js.INode, args []value) (value, bool
 	if len(text) == 0 || !ok {
 		return value{}, false
 	}
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	fresh := &object{kind: kindError}
 	fresh.setNamed("message", value{scalar: text}, true)
 	fresh.setNamed("stack", value{scalar: text}, true)

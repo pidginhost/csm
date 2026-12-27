@@ -11,7 +11,7 @@ func (a *analysis) newPromise(st *state, node js.INode, v, rejected value) value
 	}
 	// v may hold the promise this call made before.
 	settled, failed := st.hold(v), st.hold(rejected)
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	v, rejected = st.release(settled), st.release(failed)
 	fresh := &object{kind: kindPromise}
 	fresh.weakElem(v, false)
@@ -145,7 +145,9 @@ func (a *analysis) runExecutor(x *js.NewExpr, args []value, site int, st *state)
 	})
 	if broken != nil {
 		// The code after new goes on, with what the function did until then.
-		st.replaceWith(mergeState(st, broken))
+		var merged *state
+		merged, thrown = mergeResults(st, value{}, broken, thrown)
+		st.replaceWith(merged)
 	}
 	made = st.release(promise)
 	a.settlePromises(value{host: hostReject, allocs: made.allocs}, thrown, st)

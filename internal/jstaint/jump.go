@@ -63,9 +63,8 @@ func (a *analysis) joinExits(exits []flowExit) []flowExit {
 			out = append(out, exit)
 			continue
 		}
-		out[i].state = mergeState(out[i].state, exit.state)
 		a.budget.work += out[i].result.size() + exit.result.size()
-		out[i].result = mergeValue(out[i].result, exit.result)
+		out[i].state, out[i].result = mergeResults(out[i].state, out[i].result, exit.state, exit.result)
 	}
 	return out
 }

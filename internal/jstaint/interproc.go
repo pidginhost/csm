@@ -166,7 +166,7 @@ func (a *analysis) promoteSites(fn *funcInfo, st *state) {
 	}
 	a.budget.work += len(sites)
 	for _, site := range sites {
-		a.promoteCurrent(st, site)
+		st.promoteCurrent(site)
 	}
 }
 
@@ -403,7 +403,7 @@ func (a *analysis) promoteRest(binding restBinding, from []value, st *state) []v
 		return from
 	}
 	h := st.holdAll(from)
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	return st.releaseAll(h)
 }
 

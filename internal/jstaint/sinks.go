@@ -87,10 +87,10 @@ func (a *analysis) evalCallReturn(st *state, c *callTarget, args []value) value 
 	if c.prop == "" {
 		return value{}
 	}
-	prop, recv := c.prop, c.recv
 	if v, ok := a.elementCallback(st, c, args); ok {
 		return v
 	}
+	prop, recv := c.prop, c.recv
 	out := a.arrayMethod(st, c.call, prop, recv, args)
 	if prop == "concat" {
 		if !isDefiniteNonString(c.base) && (!recv.allocOnly || len(recv.allocs) == 0) {

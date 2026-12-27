@@ -162,7 +162,7 @@ func resourceElementTag(name string) bool {
 // retained inside loops because constructor-local protocol state must not inherit
 // from older instances; promoteCurrent still bounds each site to two identities.
 func (a *analysis) allocateKinded(st *state, site int, kind objectKind) value {
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	fresh := &object{kind: kind}
 	return a.installLiteral(st, site, false, fresh)
 }

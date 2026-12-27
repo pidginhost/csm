@@ -529,8 +529,7 @@ func TestPromoteCurrentMovesEveryReferenceToSummary(t *testing.T) {
 	st.setEnv(va, value{allocs: allocSet{from: true}})
 	st.setEnv(vb, value{allocs: allocSet{from: true}})
 
-	a := &analysis{}
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 
 	to := allocID{site: site, summary: true}
 	if st.object(from) != nil {

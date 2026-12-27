@@ -614,8 +614,8 @@ func (a *analysis) callFuncs(fns funcSet, inv *invocation, st *state) (value, bo
 		}
 		ret = a.startLater(called, len(inv.args), st)
 	}
-	// The exit states are joined with the state before the call. Both must name
-	// the objects of earlier calls alike, or every one of them changes each time.
+	// The exit states are joined with the state before the call. That costs less
+	// when both name the objects of earlier calls alike from the start.
 	h := st.holdCall(inv)
 	for _, fn := range fns {
 		a.promoteSites(fn, st)
@@ -654,8 +654,10 @@ func (a *analysis) runFuncs(fns funcSet, inv invocation, ret value, st *state) (
 		handled = true
 		branch := base.clone()
 		branchRet := a.analyzeCallee(fn, inv, branch)
-		ret, haveRet = mergePresentValue(ret, haveRet, branchRet), true
-		effects = mergeState(effects, branch)
+		if !haveRet {
+			ret, haveRet = branchRet.neutral(), true
+		}
+		effects, ret = mergeResults(effects, ret, branch, branchRet)
 		if !a.alive() {
 			break
 		}
@@ -716,25 +718,24 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 		exits = slices.DeleteFunc(exits, func(exit flowExit) bool { return exit.kind == js.ThrowToken })
 	}
 	a.stopAtAwait = previousStop
-	var ret value
-	haveRet := false
-	for i := range exits {
-		if exits[i].kind == js.ThrowToken {
-			continue
-		}
-		a.budget.work += ret.size() + exits[i].result.size()
-		if !a.alive() {
-			break
-		}
-		ret, haveRet = mergePresentValue(ret, haveRet, exits[i].result), true
-	}
-
 	// The callee shares the caller's heap identities, so its object mutations and
 	// outer-variable writes flow back by unioning its exit state. Invocation-local
 	// bindings are removed so they cannot seed a later call.
 	effects := a.deadState()
-	if len(exits) != 0 {
-		effects = a.mergeExitStates(exits)
+	var ret value
+	haveRet := false
+	for _, exit := range exits {
+		a.budget.work += ret.size() + exit.result.size()
+		if !a.alive() {
+			break
+		}
+		result := exit.result
+		if exit.kind == js.ThrowToken {
+			result = ret.neutral()
+		} else if !haveRet {
+			ret, haveRet = result.neutral(), true
+		}
+		effects, ret = mergeResults(effects, ret, exit.state, result)
 	}
 	if fn.async && len(a.suspensions) > suspensionStart {
 		// The complete exit state is callback-published because the continuation

@@ -304,12 +304,10 @@ func (a *analysis) handleLogicalAssign(be *js.BinaryExpr, target js.IExpr, st *s
 	taken := st.clone()
 	rhs := a.evalExpr(be.Y, taken)
 	takenRecv := taken.now(object)
-	resultRecv := mergeValue(skipped.now(object), takenRecv)
 	a.resourceSrcSink(takenRecv, key, rhs, be, taken)
 	a.writeField(taken, takenRecv, key, rhs)
 	st.replaceWith(mergeState(skipped, taken))
-	st.release(object)
-	return a.readField(st, resultRecv, key)
+	return a.readField(st, st.release(object), key)
 }
 
 // evalMemberTarget evaluates the receiver and key of a member assignment target
@@ -560,13 +558,14 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 			if !a.alive() {
 				return st
 			}
-			catchIn = mergeState(catchIn, exit.state)
+			var result value
 			if exit.kind == js.ThrowToken {
 				a.budget.work += thrown.size() + exit.result.size()
-				thrown = mergeValue(thrown, exit.result)
+				result = exit.result
 			} else {
 				kept = append(kept, exit)
 			}
+			catchIn, thrown = mergeResults(catchIn, thrown, exit.state, result)
 		}
 		a.flowExits[n] = kept
 		if s.Binding != nil {
@@ -694,6 +693,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		lx := a.evalExpr(x.X, st)
 		var rx value
 		if isLogicalOp(x.Op) {
+			left := a.holdFor(st, lx, x.Y)
 			skipped := st.clone()
 			taken := st.clone()
 			if x.Op != js.NullishToken {
@@ -701,6 +701,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 			}
 			rx = a.evalExpr(x.Y, taken)
 			st.replaceWith(mergeState(skipped, taken))
+			lx = st.release(left)
 		} else {
 			left := a.holdFor(st, lx, x.Y)
 			rx = a.evalExpr(x.Y, st)
@@ -734,8 +735,9 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 		a.narrow(x.Cond, false, elseSt)
 		thenVal := a.evalExpr(x.X, thenSt)
 		elseVal := a.evalExpr(x.Y, elseSt)
-		st.replaceWith(mergeState(thenSt, elseSt))
-		return mergeValue(thenVal, elseVal)
+		merged, v := mergeResults(thenSt, thenVal, elseSt, elseVal)
+		st.replaceWith(merged)
+		return v
 	case *js.TemplateExpr:
 		return a.evalTemplate(x, st)
 	case *js.CommaExpr:
@@ -920,7 +922,7 @@ func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
 			given[i] = st.hold(a.evalExpr(x.Args.List[i].Value, st))
 		}
 	}
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	args := st.releaseAll(given)
 	if v, handled := a.evalNewSink(x, ctor, args, site, st); handled {
 		return v
@@ -983,7 +985,7 @@ func (a *analysis) evalArray(x *js.ArrayExpr, st *state) value {
 		}
 		elems[i] = st.hold(ev)
 	}
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	fresh := &object{array: true}
 	unknownIndex := false
 	for i, ev := range st.releaseAll(elems) {
@@ -1052,7 +1054,7 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 		}
 		waiting = append(waiting, property{key: key, heldValue: st.hold(pv)})
 	}
-	a.promoteCurrent(st, site)
+	st.promoteCurrent(site)
 	fresh = a.addProperties(st, fresh, waiting)
 	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
 }
