@@ -300,7 +300,7 @@ CSM tails auth, access, and mail logs in real time. It chooses the exact file pa
 | cPanel access log (`/usr/local/cpanel/logs/access_log`) | cPanel only | cPanel-API auth patterns |
 | Auth log | All | SSH logins and failures. See [Auth log source](#auth-log-source) |
 | Exim mainlog (`/var/log/exim_mainlog`) | cPanel; non-cPanel when the file exists | Mail anomalies, queue issues, SMTP brute force, probe abuse, and cloud relay abuse |
-| Apache/LiteSpeed/Nginx access log | All | WordPress brute force (wp-login.php, xmlrpc.php), real-time. See [Web access log selection](#web-access-log-selection) |
+| Apache/LiteSpeed/Nginx access log | All | WordPress brute force (wp-login.php, xmlrpc.php, percent-encoded or not), real-time. See [Web access log selection](#web-access-log-selection) |
 | haproxy log (journal) | Hosts running the packaged haproxy | WordPress, XML-RPC and admin panel brute force, real-time. See [haproxy log source](#haproxy-log-source) |
 | Mail log (platform file or journal) | All hosts with Postfix/Dovecot logs | IMAP/POP3/ManageSieve account compromise and mail brute-force; SMTP brute force on Postfix hosts with Dovecot. See [Mail log source](#mail-log-source) |
 | FTP log | All with journald, otherwise cPanel only | FTP logins and failures. See [FTP logins and blocking](#ftp-logins-and-blocking) |

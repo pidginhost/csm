@@ -172,8 +172,8 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 		return nil
 	}
 
-	isWPLogin := strings.Contains(path, "wp-login.php")
-	isXMLRPC := strings.Contains(path, "xmlrpc.php")
+	isWPLogin := checks.RequestNamesScript(path, "wp-login.php")
+	isXMLRPC := checks.RequestNamesScript(path, "xmlrpc.php")
 	isAdminPanel := isAdminPanelPath(path)
 	xmlrpcThreshold := effectiveAccessLogXMLRPCThreshold(cfg)
 	if isXMLRPC && xmlrpcThreshold <= 0 {

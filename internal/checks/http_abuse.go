@@ -388,8 +388,12 @@ func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot 
 	// These counts read each site's last log lines, which can be days old;
 	// lines from before an address passed a challenge are what it answered.
 	answered := s.answeredBefore(ip, rec.Time)
-	wpLoginHit := rec.Method == "POST" && strings.Contains(rec.URI, "wp-login.php")
-	xmlrpcHit := rec.Method == "POST" && strings.Contains(rec.URI, "xmlrpc.php")
+	target := rec.URI
+	if rec.fullURI != "" {
+		target = rec.fullURI
+	}
+	wpLoginHit := rec.Method == "POST" && RequestNamesScript(target, "wp-login.php")
+	xmlrpcHit := rec.Method == "POST" && RequestNamesScript(target, "xmlrpc.php")
 	userEnumHit := false
 	if rec.Method == "POST" && !answered {
 		if wpLoginHit {

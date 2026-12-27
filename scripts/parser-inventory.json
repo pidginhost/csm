@@ -159,6 +159,7 @@
     "internal/checks.ParseWebPeerLine": "internal/checks.FuzzParseWebPeerLine",
     "internal/checks.ReadHardeningApplyRequest": "internal/checks.FuzzHardeningApplyRequest",
     "internal/checks.ReadHardeningUndoRequest": "internal/checks.FuzzHardeningUndoRequest",
+    "internal/checks.RequestNamesScript": "internal/checks.FuzzRequestComponents",
     "internal/checks.apacheLogFormats.parse": "internal/checks.FuzzApacheVariableLogTarget",
     "internal/checks.appendScriptTags": "internal/checks.FuzzDatabaseValues",
     "internal/checks.decodeBase64Body": "internal/checks.FuzzDecodeBase64Body",

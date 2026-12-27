@@ -2169,6 +2169,10 @@ func FuzzRequestComponents(f *testing.F) {
 	f.Fuzz(func(t *testing.T, path, query string) {
 		path, _, _ = strings.Cut(path, "?")
 		uri := path + "?" + query
+		// The scheduled scan and the log watcher must see a script however its name is encoded.
+		if !RequestNamesScript(path+"/wp%2dlogin.ph%70/"+path, "wp-login.php") {
+			t.Fatalf("encoded script name hidden by %q", path)
+		}
 		if isDisplayAssetProbe(path) != isDisplayAssetProbe(uri) || isCommentPost(path) != isCommentPost(uri) || IsProxiedPanelRequest(uri, true) != IsProxiedPanelRequest(path, true) || IsProxiedPanelRequest(uri, false) {
 			t.Fatal("query or non-central request changed path classification")
 		}

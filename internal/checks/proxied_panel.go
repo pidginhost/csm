@@ -30,3 +30,22 @@ func IsProxiedPanelRequest(uri string, central bool) bool {
 	}
 	return strings.HasPrefix(path.Clean(decoded), proxySubdomainPath)
 }
+
+// RequestNamesScript reports whether a logged request target names script. The
+// server decodes the path before it runs a script, but logs it as sent.
+func RequestNamesScript(uri, script string) bool {
+	if strings.Contains(uri, script) {
+		return true
+	}
+	path, _, _ := strings.Cut(uri, "?")
+	if !strings.Contains(path, "%") {
+		return false
+	}
+	// Decode each name on its own: a bad escape behind the script hides nothing.
+	for name := range strings.SplitSeq(path, "/") {
+		if decoded, err := url.PathUnescape(name); err == nil && strings.Contains(decoded, script) {
+			return true
+		}
+	}
+	return false
+}
