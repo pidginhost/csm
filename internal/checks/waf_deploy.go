@@ -32,7 +32,7 @@ var userConfPlatform = platform.DetectFreshWithOverrides
 //
 // Apache alone gets the request limits. LiteSpeed reads the same file.
 func DeployModSecUserConf(dests []string, src []byte) string {
-	if userConfPlatform().WebServer != platform.WSApache {
+	if info := userConfPlatform(); !info.IsCPanel() || info.WebServer != platform.WSApache {
 		src = webserver.WithoutRequestLimits(src)
 	}
 	for _, dest := range dests {

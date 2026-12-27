@@ -62,12 +62,15 @@ func FuzzRuleOperatorCannotChangeDisposition(f *testing.F) {
 }
 
 func FuzzRuleMessageCannotChangeDisposition(f *testing.F) {
-	for _, message := range []string{"match", "it's a match", "text,phase:2", `text\',pass`, `"id:99,phase:2,block"`} {
+	for _, message := range []string{"match", "it's a match", "text,phase:2", "initcol:ip=x,chain", `text\',pass`, `"id:99,phase:2,block"`} {
 		f.Add(message)
 	}
 	f.Fuzz(func(t *testing.T, message string) {
 		literal := strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", `\n`, "\r", `\r`).Replace(message)
 		actions := `id:5401,phase:1,block,msg:'` + literal + `',deny`
+		if phase, chain, opens := CollectionActions(actions); phase != 1 || chain || opens {
+			t.Fatal("message changed collection actions")
+		}
 		quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(actions)
 		rule, ok := parseBlock(`SecRule ARGS "x" "` + quoted + `"`)
 		if !ok || rule.ID != 5401 || rule.Phase != 1 || rule.Action != "deny" {

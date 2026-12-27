@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,77 +28,115 @@ type ModSecRequestLimits struct {
 // window that the others count in.
 var requestLimitRules = []int{9900006, 9900007, 9900113, 9900114, 9900123, 9900124, 9900160, 9900161}
 
-var (
-	ipCollectionKey  = regexp.MustCompile(`(?i)\binitcol:'?ip=([^,"'\s]+)`)
-	laterModSecPhase = regexp.MustCompile(`(?i)\bphase:'?(?:[2-5]|request|response|logging)\b`)
-)
-
 // CheckModSecRequestLimits returns false when the host has no CSM section.
 func CheckModSecRequestLimits(info platform.Info) (ModSecRequestLimits, bool) {
 	for _, dest := range vpDestPaths {
 		data, err := osFS.ReadFile(dest)
-		if err != nil {
+		if os.IsNotExist(err) {
 			continue
+		}
+		if err != nil {
+			return ModSecRequestLimits{Problem: "cannot read " + dest, Fix: "check the file and run csm doctor as root"}, true
 		}
 		begin, _, ok := markerLineBounds(data, vpBeginMarker)
 		if !ok {
 			continue
 		}
 		section := data[begin:]
-		if end := vpSectionEnd(section); end >= 0 {
-			section = section[:end]
+		end := vpSectionEnd(section)
+		if end < 0 {
+			return ModSecRequestLimits{Problem: "incomplete CSM section in " + dest, Fix: "restore the missing end marker and restart csm"}, true
 		}
-		l := ModSecRequestLimits{Installed: ipCollectionKey.Match(section)}
-		apache := info.WebServer == platform.WSApache
+		rules, err := modsec.ParseCSMRules(bytes.NewReader(section[:end]))
+		ids := make(map[int]int)
+		complete := true
+		for _, rule := range rules {
+			if !slices.Contains(requestLimitRules, rule.ID) {
+				continue
+			}
+			complete = complete && rule.Phase == 1 && ids[rule.ID] == 0
+			switch rule.ID {
+			case 9900007, 9900114, 9900124:
+				complete = complete && rule.Action == "deny" && rule.StatusCode == 429
+			default:
+				complete = complete && rule.Action == "pass"
+			}
+			ids[rule.ID] = rule.LoadedID
+		}
+		l := ModSecRequestLimits{Installed: len(ids) != 0}
 		switch {
-		case l.Installed && !apache:
-			l.Problem = fmt.Sprintf("%s still holds request limits that are not proven to work without Apache", dest)
-			l.Fix = "restart csm, which rewrites its rules for this web server, then reload the web server"
-		case !l.Installed && apache:
+		case err != nil:
+			l.Problem, l.Fix = "cannot read the rules in "+dest, "check the ModSecurity configuration and restart csm"
+		case info.WebServer != platform.WSApache:
+			if l.Installed {
+				l.Problem = fmt.Sprintf("%s still holds request limits that are not proven to work without Apache", dest)
+				l.Fix = "restart csm, which rewrites its rules for this web server, then reload the web server"
+			}
+		case !complete || len(ids) != len(requestLimitRules):
 			l.Problem = fmt.Sprintf("%s holds no working request limits", dest)
+			if l.Installed {
+				l.Problem = fmt.Sprintf("%s has incomplete or outdated request limits", dest)
+			}
 			l.Fix = "restart csm, which installs its current rules, then reload the web server"
-		case l.Installed:
+		default:
 			first := bytes.Count(data[:begin], []byte("\n")) + 1
-			l.Disabled, l.Problem, l.Fix = requestLimitProblem(info, dest, section, first)
+			last := first + bytes.Count(section[:end], []byte("\n"))
+			l.Disabled, l.Problem, l.Fix = requestLimitProblem(info, dest, ids, first, last)
 		}
 		return l, true
 	}
 	return ModSecRequestLimits{}, false
 }
 
-// requestLimitProblem checks what the counters need from the rest of the
-// Apache configuration. The CSM section starts at sectionLine of dest.
-func requestLimitProblem(info platform.Info, dest string, section []byte, sectionLine int) (disabled []int, problem, fix string) {
-	mode := includedEngineMode(info, nil)
-	if mode == "off" || mode == "detectiononly" {
-		return nil, "SecRuleEngine is " + mode + ", so no request is refused",
-			"set SecRuleEngine On in WHM > Security Center > ModSecurity"
-	}
+// requestLimitProblem checks the host-wide Apache settings in include order.
+// A site or an inactive section cannot establish or remove a host-wide limit.
+func requestLimitProblem(info platform.Info, dest string, ids map[int]int, first, last int) (disabled []int, problem, fix string) {
 	conf := assembleApacheConfigFrom(auditWebConfigInput{}, findWebServerConfigPath(info))
+	if len(conf.Issues) != 0 {
+		issue := conf.Issues[0]
+		return nil, fmt.Sprintf("cannot read the full Apache configuration at %s:%d", issue.File, issue.Line),
+			"check the Apache includes and run csm doctor as root"
+	}
+	if !slices.ContainsFunc(conf.Lines, func(line apacheConfigLine) bool { return line.File == dest }) {
+		return nil, "the Apache configuration does not include the rules in " + dest,
+			"include the file from the ModSecurity configuration, then reload Apache"
+	}
 	overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
-	sectionEnd := sectionLine + bytes.Count(section, []byte("\n"))
-	var dataDir string
+	var mode, dataDir string
 	var opened, removal *apacheConfigLine
-	removed, siteScopes := 0, 0
-	perAccount, loaded, module := false, false, false
-	for i := range conf.Lines {
-		line := conf.Lines[i]
+	removed, collections, chainPhase := 0, 0, 0
+	perAccount, module := false, false
+	type scope struct{ skip, conditional bool }
+	stack := []scope{{}}
+	for _, line := range conf.Lines {
+		current := stack[len(stack)-1]
+		inside := line.File == dest && line.Line > first && line.Line < last
 		text := stripApacheComment(line.Text)
 		if tag, isContainer, _ := parseApacheContainerTag(text); isContainer {
-			switch {
-			case !apacheEngineScopedContainer(tag.name):
-			case tag.closing:
-				siteScopes = max(siteScopes-1, 0)
-			default:
-				siteScopes++
+			if tag.closing {
+				stack = stack[:len(stack)-1]
+				continue
 			}
+			switch {
+			case apacheEngineScopedContainer(tag.name):
+				current.skip = true
+			case strings.EqualFold(tag.name, "IfModule"):
+				positive, known := activeModSecurityIfModule(tag.label)
+				current.skip = current.skip || known && positive != module
+				current.conditional = current.conditional || !known
+			default:
+				current.conditional = true
+			}
+			// The managed rules have one scope. Counting the openers alone
+			// cannot confirm a deny hidden inside a narrower section.
+			if inside && (current.skip || current.conditional) {
+				return nil, fmt.Sprintf("cannot confirm the scope of CSM rules at %s:%d", dest, line.Line),
+					"keep local sections outside the CSM rules and restart csm"
+			}
+			stack = append(stack, current)
 			continue
 		}
-		if ipCollectionKey.MatchString(text) {
-			loaded = loaded || line.File == dest && line.Line > sectionLine
-			if !loaded && opened == nil && !laterModSecPhase.MatchString(text) {
-				opened = &line
-			}
+		if current.skip {
 			continue
 		}
 		fields, _ := parseApacheDirectiveFields(text)
@@ -106,35 +144,77 @@ func requestLimitProblem(info platform.Info, dest string, section []byte, sectio
 			continue
 		}
 		switch strings.ToLower(fields[0]) {
+		case "secrule", "secaction":
+			var actions string
+			if strings.EqualFold(fields[0], "SecAction") {
+				actions = fields[1]
+			} else if len(fields) >= 4 {
+				actions = fields[3]
+			}
+			phase, chain, opens := modsec.CollectionActions(actions)
+			if chainPhase != 0 {
+				phase = chainPhase
+			}
+			chainPhase = 0
+			if chain {
+				chainPhase = phase
+			}
+			if !opens || phase > 1 {
+				continue
+			}
+			switch {
+			case inside:
+				collections++
+			case collections == 0 && opened == nil:
+				opened = &line
+			default:
+				continue
+			}
+		case "secruleengine":
+			mode = strings.ToLower(strings.Join(fields[1:], " "))
 		case "secdatadir":
 			dataDir = fields[1]
 		case "loadmodule":
-			module = module || strings.EqualFold(fields[1], "security2_module")
-			// These run each site's requests as its account.
-			perAccount = perAccount || strings.EqualFold(fields[1], "ruid2_module") || strings.EqualFold(fields[1], "mpm_itk_module")
-		case "secruleremovebyid":
-			// It takes away only rules read before it, and inside one site only
-			// that site loses them.
-			ids := removedLimitRules(strings.Join(fields[1:], " "), section)
-			switch {
-			case !loaded || siteScopes > 0 || len(ids) == 0:
-			case line.File == overrides || line.File == dest && line.Line < sectionEnd:
-				disabled = append(disabled, ids...)
-			case removal == nil:
-				removal, removed = &line, ids[0]
+			switch strings.ToLower(fields[1]) {
+			case "security2_module":
+				module = true
+			case "ruid2_module", "mpm_itk_module":
+				perAccount = true
+			default:
+				continue
 			}
+		case "secruleremovebyid":
+			removedIDs := removedLimitRules(strings.Join(fields[1:], " "), ids)
+			switch {
+			case collections == 0 || len(removedIDs) == 0:
+				continue
+			case line.File == overrides || inside:
+				disabled = append(disabled, removedIDs...)
+			case removal == nil:
+				removal, removed = &line, removedIDs[0]
+			}
+		default:
+			continue
+		}
+		if current.conditional {
+			return nil, fmt.Sprintf("cannot confirm conditional ModSecurity settings at %s:%d", line.File, line.Line),
+				"check whether Apache applies this section"
 		}
 	}
 	slices.Sort(disabled)
 	disabled = slices.Compact(disabled)
 	switch {
-	case !loaded:
-		return disabled, "the Apache configuration does not include the rules in " + dest,
-			"include the file from the ModSecurity configuration, then reload Apache"
 	case !module:
 		return disabled, "the Apache configuration does not load ModSecurity (security2_module), so no request is refused",
 			"install ModSecurity with EasyApache 4, then restart Apache"
-	case mode == "":
+	case collections == 0:
+		return disabled, "Apache does not load the request limits server-wide", "check the scope of the include for " + dest
+	case collections != 3:
+		return disabled, "incomplete request counters in " + dest, "restart csm to install its current rules, then reload Apache"
+	case mode == "off" || mode == "detectiononly":
+		return disabled, "SecRuleEngine is " + mode + ", so no request is refused",
+			"set SecRuleEngine On in WHM > Security Center > ModSecurity"
+	case mode != "on":
 		return disabled, "CSM finds no host-wide SecRuleEngine setting it can read, and without one ModSecurity refuses nothing",
 			"set SecRuleEngine On in WHM > Security Center > ModSecurity"
 	case removal != nil:
@@ -162,9 +242,8 @@ func requestLimitProblem(info platform.Info, dest string, section []byte, sectio
 	return disabled, "", ""
 }
 
-// removedLimitRules returns the limit rules in section that a
-// SecRuleRemoveById argument list names under the number they have there.
-func removedLimitRules(args string, section []byte) []int {
+// Match only the numbering actually installed on this host.
+func removedLimitRules(args string, installed map[int]int) []int {
 	var ids []int
 	for _, m := range ruleIDOrRange.FindAllStringSubmatch(args, -1) {
 		first, _ := strconv.Atoi(m[1])
@@ -173,10 +252,8 @@ func removedLimitRules(args string, section []byte) []int {
 			last, _ = strconv.Atoi(m[2])
 		}
 		for _, id := range requestLimitRules {
-			for _, form := range modsec.RuleIDForms(id) {
-				if first <= form && form <= last && bytes.Contains(section, fmt.Appendf(nil, "id:%d,", form)) {
-					ids = append(ids, id)
-				}
+			if form := installed[id]; first <= form && form <= last {
+				ids = append(ids, id)
 			}
 		}
 	}
@@ -185,11 +262,11 @@ func removedLimitRules(args string, section []byte) []int {
 
 func webServerCanWrite(dir fs.FileInfo, users []string, everyAccount bool) bool {
 	mode := dir.Mode().Perm()
-	if mode&0003 == 0003 {
-		return true
+	if everyAccount {
+		return mode&0003 == 0003
 	}
 	owner, ok := dir.Sys().(*syscall.Stat_t)
-	if everyAccount || !ok {
+	if !ok {
 		return false
 	}
 	for _, name := range users {
@@ -197,8 +274,21 @@ func webServerCanWrite(dir fs.FileInfo, users []string, everyAccount bool) bool 
 		if err != nil {
 			continue
 		}
-		if mode&0300 == 0300 && u.Uid == strconv.FormatUint(uint64(owner.Uid), 10) ||
-			mode&0030 == 0030 && u.Gid == strconv.FormatUint(uint64(owner.Gid), 10) {
+		// POSIX selects one class. An owner cannot fall back to group
+		// or other permissions when its own bits deny access.
+		bits := mode
+		if u.Uid == strconv.FormatUint(uint64(owner.Uid), 10) {
+			bits >>= 6
+		} else {
+			groups, err := u.GroupIds()
+			if err != nil {
+				continue
+			}
+			if slices.Contains(groups, strconv.FormatUint(uint64(owner.Gid), 10)) {
+				bits >>= 3
+			}
+		}
+		if bits&0003 == 0003 {
 			return true
 		}
 	}

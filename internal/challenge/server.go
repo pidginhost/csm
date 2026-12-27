@@ -414,7 +414,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Verify proof-of-work solution
-	if !verifyPoW(nonce, solution, s.cfg.Challenge.Difficulty) {
+	if solution == "" || !verifyPoW(nonce, solution, s.cfg.Challenge.Difficulty) {
 		http.Error(w, "Invalid solution", http.StatusForbidden)
 		return
 	}
@@ -626,6 +626,12 @@ func (s *Server) markVerified(w http.ResponseWriter, r *http.Request, ip, destOv
 
 	dest := sanitizeRedirectDest(destOverride, r.Host)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// With a public listener the browser submits the challenge page itself.
+	// It now returns 404, and its query is no authority to redirect to a site.
+	if u, err := url.Parse(dest); err == nil && u.Path == "/challenge" {
+		_, _ = fmt.Fprint(w, `<!DOCTYPE html><html lang="en"><title>Verified</title><p>Verified. Return to the site and retry your request.</p></html>`)
+		return
+	}
 	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta http-equiv="refresh" content="2;url=%s">
 <style>body{font-family:system-ui;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#1a2234;color:#c8d3e0}
 .ok{text-align:center}.ok h1{color:#2fb344;font-size:3em}p{font-size:1.2em}</style>
