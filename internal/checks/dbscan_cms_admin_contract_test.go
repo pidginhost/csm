@@ -1,11 +1,14 @@
 package checks
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 func TestCMSAdminLegacyContract(t *testing.T) {
@@ -68,5 +71,54 @@ func TestCMSAdminLegacyContract(t *testing.T) {
 				t.Fatalf("unchanged administrator findings repeated: %+v", got)
 			}
 		})
+	}
+}
+
+func TestInterruptedScanKeepsNewCMSAdmins(t *testing.T) {
+	type change struct{ name, before, after string }
+	for _, adapter := range cmsAdminScanners() {
+		changes := []change{{"added", "", "2\tstaff\tstaff@example.test"}}
+		if adapter.name == "prestashop" {
+			changes = []change{
+				{"added", "", "2\t4\tstaff@example.test"},
+				{"added SuperAdmin", "", "2\t1\tstaff@example.test"},
+				{"promoted", "2\t4\tstaff@example.test", "2\t1\tstaff@example.test"},
+			}
+		}
+		for _, tc := range changes {
+			t.Run(adapter.name+"/"+tc.name, func(t *testing.T) {
+				st := newCrontabTestStore(t)
+				rows := []string{"1\t1\tadmin@example.test"}
+				if tc.before != "" {
+					rows = append(rows, tc.before)
+				}
+				withCapturedQueries(t, func(string) []string { return rows })
+				scan := func(interrupt bool) []alert.Finding {
+					parent, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					check := namedCheck{adapter.name + "_content", func(ctx context.Context, _ *config.Config, st *state.Store) []alert.Finding {
+						found := adapter.scan(st, "alice", wpDBCreds{dbHost: "localhost", dbName: "site", tablePrefix: "cms_", queryCtx: ctx})
+						if interrupt {
+							cancel()
+						}
+						return found
+					}}
+					findings, _ := runParallelWithContext(parent, &config.Config{}, st, []namedCheck{check}, "test", false)
+					return findings
+				}
+				if got := scan(false); len(got) != 0 {
+					t.Fatalf("first run: %+v", got)
+				}
+				rows = []string{rows[0], tc.after}
+				if got := scan(true); len(got) != 0 {
+					t.Fatalf("the interrupted scan returned findings: %+v", got)
+				}
+				for _, want := range []int{1, 0} {
+					if got := scan(false); len(got) != want {
+						t.Fatalf("findings after the interruption = %+v, want %d", got, want)
+					}
+				}
+			})
+		}
 	}
 }

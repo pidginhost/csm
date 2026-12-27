@@ -834,6 +834,7 @@ Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are s
 - Upgrading from account-wide baselines starts a fresh baseline for each installation on its first complete administrator query.
 - Administrator baselines and recorded IDs change only after a complete result. A successful empty administrator result also establishes a baseline.
 - New IDs in a partial result can still be reported against an existing baseline.
+- If a scan is interrupted before it delivers its findings, the next scan reports its new administrators.
 - On WordPress, an administrator that the 7-day check already reports as High or Critical gets no second finding.
 
 #### Accounts and copies that are skipped

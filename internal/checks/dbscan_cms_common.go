@@ -208,14 +208,18 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 			continue
 		}
 		key := cmsAdminSeenPrefix + dedupKey
-		if value, seen := store.GetRaw(key); seen && value == generation {
+		value, seen := store.GetRaw(key)
+		if seen && value == generation {
 			continue
-		}
-		if complete && (!baselined || !previewScan(creds.queryCtx, store)) {
-			store.SetRaw(key, generation)
 		}
 		if !baselined {
+			if complete {
+				store.SetRaw(key, generation)
+			}
 			continue
+		}
+		if complete {
+			recordScanReference(creds.queryCtx, store, key, value, generation, true)
 		}
 		finding := alert.Finding{
 			Severity: alert.High,
