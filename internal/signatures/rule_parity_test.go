@@ -31,7 +31,7 @@ import (
 var realtimeOnlyRules = map[string]string{
 	"backdoor_cron_reverse_shell":     "Rename, not a gap: byte-identical regex already ships as backdoor_cron_downloader, so the detection runs on every scan. Porting it would double-report",
 	"backdoor_php_auto_append":        "Tier 2: htaccess-scoped; the directive also appears as a string literal in security-plugin PHP, giving 7 port-induced live hits",
-	"backdoor_systemd_service":        "Tier 2: min_match 1 with a single generic literal (the ExecStart directive) and require_regex false, so the regex is decorative and ANY systemd unit satisfies the rule. Caught by a benign-unit control sample, not by corpus measurement",
+	"backdoor_systemd_service":        "Rename, not a gap: backdoor_systemd_service_malicious reads the same ExecStart commands",
 	"backdoor_wp_muplugin_loader":     "Rename, not a gap: the decoded-include arm already ships under backdoor_wp_muplugin. The narrower case-insensitive variant belongs in that rule to avoid double-reporting",
 	"cgi_bash_webshell":               "Rename, and the .yar side is the HARDENED one: cgi_webshell_bash requires the bash shebang at offset 0, which is what keeps the four bare substrings from matching any large bundle. Porting this .yml version by name would replace a hardened rule with the weak original",
 	"cgi_haxor_extension":             "Tier 2: content signal is the literal shebang, which occurs by chance in binary; 473 live hits across 22 file types including .jpg, .pdf, .zip and fonts. Real detection is the .haxor filename and belongs in internal/checks",
@@ -112,6 +112,7 @@ func coveredByAnotherRule(reason string) bool {
 
 var renamedYARARules = map[string]string{
 	"backdoor_cron_reverse_shell": "backdoor_cron_downloader",
+	"backdoor_systemd_service":    "backdoor_systemd_service_malicious",
 	"backdoor_wp_muplugin_loader": "backdoor_wp_muplugin",
 	"credential_mailer":           "credential_harvester_php",
 	"cgi_bash_webshell":           "cgi_webshell_bash",

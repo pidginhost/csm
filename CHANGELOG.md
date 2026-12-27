@@ -28,6 +28,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Automatic process termination now spares a PHP worker that has moved on to normal work.
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - CSM no longer reports clean plugins and themes as web shells when their functions have similar names.
+- Ordinary words, service files and socket code no longer raise false findings for miners, drug spam or remote access tools.
 
 ## [4.24.0] - 2026-12-26
 

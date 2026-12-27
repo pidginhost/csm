@@ -555,6 +555,10 @@ Findings include up to five distinct non-executable path literals near an includ
 
 The web shell signatures that look for a PHP call beside request input, a plugin header or a sensitive file need the call itself. A method with the same name, or a longer function name with the same ending, is not evidence.
 
+#### Tool, drug and group names
+
+Signatures that look for a tool, drug or group name need the name itself, not a longer word that contains it. `rsync` is not `nc`, and `specialist` is not a drug. A systemd unit also needs a suspicious command, not only an `ExecStart` line.
+
 #### Native Linux droppers
 
 Native Linux programs are judged by content too. CSM reports a program as a Critical dropper, wherever it sits, when it carries a `wget` or `curl` download command with an open output path together with either of these:
