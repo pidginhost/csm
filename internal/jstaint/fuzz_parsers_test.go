@@ -3,8 +3,11 @@ package jstaint
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/tdewolff/parse/v2"
 	"github.com/tdewolff/parse/v2/js"
@@ -95,6 +98,40 @@ func FuzzLiteralText(f *testing.F) {
 		default:
 			if ok || got != "" {
 				t.Fatalf("non-literal token %d = (%q,%t), want (\"\",false)", tt, got, ok)
+			}
+		}
+	})
+}
+
+func FuzzUnescape(f *testing.F) {
+	for _, seed := range []string{"", "key", `\x6bey`, `\u006b\u{65}y`, `\ud83d\ude00`, `\ud83d`, `\153ey`, `\`, `\x`, `\u{`, `\u{110000}`, "a\\\r\nb", "a\\\u2028b"} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		before := bytes.Clone(raw)
+		got := unescape(raw)
+		if !bytes.Equal(raw, before) {
+			t.Fatal("unescape modified its input")
+		}
+		if len(got) > len(raw) || !bytes.Contains(raw, []byte(`\`)) && !bytes.Equal(got, raw) {
+			t.Fatalf("unescape(%q) = %q", raw, got)
+		}
+		if !utf8.Valid(raw) {
+			return
+		}
+		var braces, units bytes.Buffer
+		for _, r := range string(raw) {
+			fmt.Fprintf(&braces, `\u{%x}`, r)
+			if r < 0x10000 {
+				fmt.Fprintf(&units, `\u%04x`, r)
+			} else {
+				high, low := utf16.EncodeRune(r)
+				fmt.Fprintf(&units, `\u%04x\u%04x`, high, low)
+			}
+		}
+		for _, escaped := range [][]byte{braces.Bytes(), units.Bytes()} {
+			if back := unescape(escaped); !bytes.Equal(back, raw) {
+				t.Fatalf("unescape(%q) = %q, want %q", escaped, back, raw)
 			}
 		}
 	})
