@@ -36,7 +36,7 @@ const JSTaintLogicVersion = 13
 // change to its parser, pre-filter, propagation, sinks, resource limits, or
 // evidence semantics so existing findings are re-verified by the isolated
 // worker under the new logic.
-const PHPTaintLogicVersion = 25
+const PHPTaintLogicVersion = 26
 
 // These classifiers can run again on the current bytes. A present file
 // clears only on a verified release match or an unchanged fingerprint

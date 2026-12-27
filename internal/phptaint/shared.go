@@ -49,7 +49,13 @@ type superEntry struct {
 
 // name is the variable a read of the entry uses, and a write to a known one.
 // A write with an unknown key uses the name of the array.
-func (e superEntry) name() string { return e.array + "[" + e.key + "]" }
+func (e superEntry) name() string {
+	// The aggregate read must not alias PHP's valid empty string key.
+	if e.known && (e.key == "" || strings.HasPrefix(e.key, `"`)) {
+		return e.array + "[" + strconv.Quote(e.key) + "]"
+	}
+	return e.array + "[" + e.key + "]"
+}
 
 // readName is the variable to read back what target stands for.
 func readName(target string) string {
@@ -285,8 +291,7 @@ type passedArg struct {
 type sharedScope struct {
 	facts    *scopeFacts
 	exports  []sharedVar
-	computes bool       // it has a property whose name is computed
-	this     *sharedRef // where $this->$name = $x stores its content
+	computed map[string]*sharedRef // destination of a write by computed name
 }
 
 // sharedFlow is the state of all cells of a file and the bodies that write
@@ -294,6 +299,7 @@ type sharedScope struct {
 type sharedFlow struct {
 	values    []gradeSet
 	scopes    []sharedScope
+	exports   map[ast.Vertex][]sharedVar
 	imports   map[ast.Vertex][]sharedVar // what a body reads apart from its arguments
 	work      int
 	grew      bool // since the last time this was cleared
@@ -311,7 +317,7 @@ func (s *sharedFlow) value(ref *sharedRef) gradeSet {
 
 // charge accounts for one more solution of a body.
 func (s *sharedFlow) charge(f *scopeFacts) bool {
-	s.work += 1 + len(f.varNodes) + len(f.propNodes) + len(f.callSites) + len(f.assigns) + len(f.imports)
+	s.work += 1 + len(f.varNodes) + len(f.propNodes) + len(f.callSites) + len(f.assigns) + len(f.imports) + len(f.passes)
 	s.exhausted = s.exhausted || s.work > maxSharedWork
 	return !s.exhausted
 }
@@ -341,8 +347,8 @@ func (s *sharedFlow) store(scope sharedScope, tables summaryTables) []int32 {
 		put(scope.facts.passes[i].ref, set)
 	}
 	for target, set := range solution.computed {
-		if target == "this" && scope.this != nil {
-			put(scope.this, set)
+		if ref := scope.computed[target]; ref != nil {
+			put(ref, set)
 		} else {
 			s.lost = true
 		}
@@ -364,6 +370,8 @@ const (
 	cellNamed                     // one property of any object
 	cellForeigns                  // every property of objects of unknown class
 	cellComputeds                 // properties of known objects whose name is not known
+	cellStored                    // property of an object held in a property or superglobal
+	cellClass                     // property of a known class
 	cellArgument                  // one argument, by position
 	cellNamedArg                  // one argument, by name
 	cellRest                      // arguments past the last parameter
@@ -386,7 +394,7 @@ type object struct {
 }
 
 // maxSharedClasses bounds the classes one method is taken to run on. Above
-// it, the classes of the file share their properties.
+// it, only that receiver loses its class identity.
 const maxSharedClasses = 8
 
 type receiverKey struct {
@@ -395,7 +403,11 @@ type receiverKey struct {
 	exact bool
 }
 
-type receiver struct{ objects []object }
+type receiver struct {
+	read, write []object
+	path        int
+	global      bool
+}
 
 type propertyKey struct {
 	receiver *receiver
@@ -414,11 +426,12 @@ type sharedBuilder struct {
 	entries    map[superEntry]*sharedRef
 	globals    map[ast.Vertex][]sharedVar
 	this       map[ast.Vertex]ast.Vertex // the class $this belongs to, by body
-	wide       bool
-	groups     map[ast.Vertex]ast.Vertex // declarations one call can reach
+	groups     declGroups                // declarations one call can reach
+	families   declGroups                // only class families with wide receivers
 	arity      map[ast.Vertex]int
 	members    map[ast.Vertex]int
 	arguments  map[cellKey]*sharedRef
+	spreads    map[ast.Vertex][]cellKey
 }
 
 // shareContent finds the cells of a file. It returns nil when no content can
@@ -430,11 +443,13 @@ func (p *filePaths) shareContent(ctx context.Context, all *scopeFacts) (*sharedF
 	}
 	b := &sharedBuilder{
 		pathGraph: newPathGraph(ctx, p.definitions(), p.tree, p.calls), paths: p, all: all,
-		flow: &sharedFlow{imports: map[ast.Vertex][]sharedVar{}}, globals: map[ast.Vertex][]sharedVar{},
-		cells: map[cellKey]int32{}, receivers: map[receiverKey]*receiver{}, locals: map[varKey]*receiver{},
+		flow:    &sharedFlow{exports: map[ast.Vertex][]sharedVar{}, imports: map[ast.Vertex][]sharedVar{}},
+		globals: map[ast.Vertex][]sharedVar{},
+		cells:   map[cellKey]int32{}, receivers: map[receiverKey]*receiver{}, locals: map[varKey]*receiver{},
 		properties: map[propertyKey]*sharedRef{}, entries: map[superEntry]*sharedRef{},
-		this: map[ast.Vertex]ast.Vertex{}, groups: map[ast.Vertex]ast.Vertex{},
-		arity: map[ast.Vertex]int{}, members: map[ast.Vertex]int{}, arguments: map[cellKey]*sharedRef{},
+		this: map[ast.Vertex]ast.Vertex{}, groups: declGroups{},
+		arity: map[ast.Vertex]int{}, members: map[ast.Vertex]int{},
+		arguments: map[cellKey]*sharedRef{}, spreads: map[ast.Vertex][]cellKey{},
 	}
 	b.findClasses()
 	b.shareProperties()
@@ -454,7 +469,7 @@ func (f *scopeFacts) hasSource() bool {
 		return true
 	}
 	for _, call := range f.callNodes {
-		if _, ok := sourceGrade(call); ok {
+		if name := calleeName(call.Function); alwaysRemote[name] || dualUse[name] || name == "readfile" {
 			return true
 		}
 	}
@@ -481,8 +496,7 @@ func (b *sharedBuilder) ref(read, write []cellKey) *sharedRef {
 	return ref
 }
 
-// findClasses gives every body the class its $this belongs to, and checks
-// whether methods can be told apart by the classes that run them.
+// findClasses gives every body the class its $this belongs to.
 func (b *sharedBuilder) findClasses() {
 	for _, d := range b.tree.ordered {
 		switch d.node.(type) {
@@ -493,10 +507,27 @@ func (b *sharedBuilder) findClasses() {
 			b.this[d.node] = b.this[b.tree.parent[d.node]]
 		}
 	}
-	for class := range b.index.classes {
-		if b.runsOn(class) == nil {
-			b.wide = true
-			return
+	// Only wide receivers need an aggregate. A family consists of
+	// declarations connected by inheritance, trait use or a common name.
+	groups := declGroups{}
+	for name, decls := range b.index.classNames {
+		groups.join(decls)
+		for _, edges := range [][]ast.Vertex{b.index.subclasses[name], b.index.traitUsers[name]} {
+			for _, next := range edges {
+				groups.join([]ast.Vertex{decls[0], next})
+			}
+		}
+	}
+	wide := map[ast.Vertex]bool{}
+	for class, def := range b.index.classes {
+		if len(b.index.classNames[def.name]) > maxSharedClasses || b.runsOn(class) == nil {
+			wide[groups.find(class)] = true
+		}
+	}
+	b.families = declGroups{}
+	for class := range groups {
+		if root := groups.find(class); wide[root] {
+			b.families[class] = root
 		}
 	}
 }
@@ -540,15 +571,29 @@ func (b *sharedBuilder) receiver(key receiverKey) *receiver {
 	}
 	switch {
 	case len(declared) == 0:
-		r.objects = []object{{name: key.name}}
-	case b.wide || len(declared) > maxSharedClasses:
-		r.objects = []object{{}}
-	case key.exact:
+		r.read = []object{{name: key.name}}
+	case !key.exact:
+		r.read = b.runsOn(key.class)
+	case len(declared) <= maxSharedClasses:
 		for _, class := range declared {
-			r.objects = append(r.objects, object{class: class})
+			r.read = append(r.read, object{class: class})
 		}
-	default:
-		r.objects = b.runsOn(key.class)
+	}
+	r.write = r.read
+	// Wide reads see every write in their family. Exact reads see
+	// wide writes and their own class, never a sibling's writes.
+	if len(declared) > 0 {
+		if family := b.families[declared[0]]; family != nil {
+			all := object{class: family, name: "all"}
+			broad := object{class: family, name: "wide"}
+			if len(r.read) == 0 {
+				r.read = []object{all}
+				r.write = []object{all, broad}
+			} else {
+				r.read = append(slices.Clip(r.read), broad)
+				r.write = append(r.write, all)
+			}
+		}
 	}
 	b.receivers[key] = r
 	return r
@@ -625,11 +670,43 @@ func (b *sharedBuilder) shareProperties() {
 		return
 	}
 	b.all.shared = make(map[ast.Vertex]*sharedRef, len(b.all.propNodes))
-	for i, scope := range b.tree.scopesOf(b.all.propNodes) {
-		n := b.all.propNodes[i]
+	// Intern a nested receiver by its parent and property. The visitor
+	// sees the outer fetch first. Walking backwards keeps even a long
+	// chain linear and distinguishes $this->api->file from $this->tpl->file.
+	type edge struct {
+		parent int
+		name   string
+	}
+	nested := map[edge]int{}
+	contents := map[ast.Vertex]*receiver{}
+	globals := map[string]*receiver{}
+	scopes := b.tree.scopesOf(b.all.propNodes)
+	for i, n := range slices.Backward(b.all.propNodes) {
 		base, prop, _ := propertyFetchParts(n)
-		if ref := b.property(b.receiverOf(base, scope), propertyName(prop)); ref != nil {
+		r := b.receiverOf(base, scopes[i])
+		if inner := contents[accessBase(base)]; inner != nil {
+			r = inner
+		} else if v, entry := superEntryOf(base); v != nil && superglobals[entry.array] && entry.array != "GLOBALS" {
+			// A global can hold an instance of a class, but a different
+			// superglobal is not another spelling of the same storage.
+			if globals[entry.array] == nil {
+				objects := []object{{name: "$" + entry.array}}
+				globals[entry.array] = &receiver{global: true, read: objects, write: objects}
+			}
+			r = globals[entry.array]
+		}
+		name := propertyName(prop)
+		if ref := b.property(r, name); ref != nil {
 			b.all.shared[n] = ref
+		}
+		if r != nil && name != "" {
+			k := edge{r.path, name}
+			if nested[k] == 0 {
+				nested[k] = len(nested) + 1
+			}
+			child := *r
+			child.path = nested[k]
+			contents[n] = &child
 		}
 	}
 	b.calls.shared = b.all.shared
@@ -652,15 +729,20 @@ func (b *sharedBuilder) property(r *receiver, name string) *sharedRef {
 		write = []cellKey{{kind: cellForeign, name: name}, {kind: cellNamed, name: name}, {kind: cellForeigns}}
 	} else {
 		at := func(kind cellKind, o object, name string) cellKey {
-			return cellKey{kind: kind, owner: o.class, class: o.name, name: name}
+			return cellKey{kind: kind, owner: o.class, class: o.name, index: r.path, name: name}
 		}
-		for _, o := range r.objects {
-			write = append(write, at(cellAny, o, ""))
+		for _, o := range r.read {
 			if name == "" {
 				read = append(read, at(cellAny, o, ""))
-				write = append(write, at(cellComputed, o, ""))
 			} else {
 				read = append(read, at(cellProperty, o, name), at(cellComputed, o, ""))
+			}
+		}
+		for _, o := range r.write {
+			write = append(write, at(cellAny, o, ""))
+			if name == "" {
+				write = append(write, at(cellComputed, o, ""))
+			} else {
 				write = append(write, at(cellProperty, o, name))
 			}
 		}
@@ -668,7 +750,15 @@ func (b *sharedBuilder) property(r *receiver, name string) *sharedRef {
 			read = append(read, cellKey{kind: cellForeigns})
 			write = append(write, cellKey{kind: cellComputeds})
 		} else {
-			read = append(read, cellKey{kind: cellForeign, name: name})
+			// An object in storage can be the receiver of a method.
+			// Keep the directions separate so different storage paths
+			// do not also become aliases of one another.
+			from, to := cellStored, cellClass
+			if r.global || r.path != 0 {
+				from, to = to, from
+			}
+			read = append(read, cellKey{kind: cellForeign, name: name}, cellKey{kind: from, name: name})
+			write = append(write, cellKey{kind: to, name: name})
 			write = append(write, cellKey{kind: cellNamed, name: name})
 		}
 	}
@@ -728,23 +818,25 @@ func (b *sharedBuilder) shareVariables() {
 	}
 }
 
-// find returns the declaration that stands for all a call can reach.
-func (b *sharedBuilder) find(decl ast.Vertex) ast.Vertex {
-	for b.groups[decl] != nil && b.groups[decl] != decl {
-		if next := b.groups[b.groups[decl]]; next != nil {
-			b.groups[decl] = next
+type declGroups map[ast.Vertex]ast.Vertex
+
+// find returns the representative of a group of declarations.
+func (groups declGroups) find(decl ast.Vertex) ast.Vertex {
+	for groups[decl] != nil && groups[decl] != decl {
+		if next := groups[groups[decl]]; next != nil {
+			groups[decl] = next
 		}
-		decl = b.groups[decl]
+		decl = groups[decl]
 	}
 	return decl
 }
 
-func (b *sharedBuilder) join(decls []ast.Vertex) {
+func (groups declGroups) join(decls []ast.Vertex) {
 	for _, decl := range decls {
-		if b.groups[decl] == nil {
-			b.groups[decl] = decl
+		if groups[decl] == nil {
+			groups[decl] = decl
 		}
-		b.groups[b.find(decl)] = b.find(decls[0])
+		groups[groups.find(decl)] = groups.find(decls[0])
 	}
 }
 
@@ -808,9 +900,9 @@ func (c *constructors) of(n *ast.ExprNew, scope ast.Vertex) (decls, args []ast.V
 	if class, ok := n.Class.(*ast.StmtClass); ok {
 		return c.find([]ast.Vertex{class}), class.Args
 	}
-	switch calleeName(n.Class) {
+	switch keyword := calleeName(n.Class); keyword {
 	case "self", "static":
-		return c.find([]ast.Vertex{c.b.this[scope]}), n.Args
+		return c.find(c.hosts(scope, keyword == "static")), n.Args
 	case "parent":
 		return c.parent(scope), n.Args
 	}
@@ -820,11 +912,33 @@ func (c *constructors) of(n *ast.ExprNew, scope ast.Vertex) (decls, args []ast.V
 	return nil, nil
 }
 
-func (c *constructors) parent(scope ast.Vertex) []ast.Vertex {
-	if class := c.b.index.classes[c.b.this[scope]]; class != nil {
-		return c.byName(class.parent)
+// A trait runs in the class using it. Late binding can also select
+// the constructor of a subclass that inherited the factory method.
+func (c *constructors) hosts(scope ast.Vertex, late bool) []ast.Vertex {
+	class := c.b.this[scope]
+	if class == nil {
+		return nil
 	}
-	return nil
+	hosts := []ast.Vertex{class}
+	if _, trait := class.(*ast.StmtTrait); trait {
+		hosts = c.b.descendants(hosts, c.b.index.traitUsers)
+		hosts = slices.DeleteFunc(hosts, func(n ast.Vertex) bool { _, trait := n.(*ast.StmtTrait); return trait })
+	}
+	if late {
+		hosts = c.b.descendants(hosts, c.b.index.subclasses)
+	}
+	return hosts
+}
+
+func (c *constructors) parent(scope ast.Vertex) []ast.Vertex {
+	var decls []ast.Vertex
+	for _, host := range c.hosts(scope, false) {
+		class := c.b.index.classes[host]
+		if class != nil {
+			decls = append(decls, c.byName(class.parent)...)
+		}
+	}
+	return decls
 }
 
 func (c *constructors) byName(name string) []ast.Vertex {
@@ -842,6 +956,9 @@ func (b *sharedBuilder) argument(kind cellKind, decl ast.Vertex, index int, name
 	if !ok {
 		ref = b.ref(nil, []cellKey{key, {kind: cellArguments, owner: decl}})
 		b.arguments[key] = ref
+		if kind == cellSpread {
+			b.spreads[decl] = append(b.spreads[decl], key)
+		}
 	}
 	return ref
 }
@@ -850,21 +967,32 @@ func (b *sharedBuilder) argument(kind cellKind, decl ast.Vertex, index int, name
 // the parameters it can bind to.
 func (b *sharedBuilder) passArguments() map[ast.Vertex][]passedArg {
 	type target struct {
-		decl  ast.Vertex
+		decls []ast.Vertex
 		args  []ast.Vertex
 		scope ast.Vertex
 	}
 	var calls []target
 	add := func(decls, args []ast.Vertex, scope ast.Vertex) {
-		if len(decls) > 0 && len(args) > 0 {
-			b.join(decls)
-			calls = append(calls, target{decls[0], args, scope})
+		// A factory can construct several classes. Each gets the factory's
+		// arguments, but direct calls to them have independent arguments.
+		if len(args) == 0 || len(decls) == 0 || !b.reserve(len(decls)) {
+			return
 		}
+		for _, decl := range decls {
+			if !b.reserve(len(args)) {
+				return
+			}
+			if b.groups[decl] == nil {
+				b.groups[decl] = decl
+			}
+		}
+		calls = append(calls, target{decls, args, scope})
 	}
 	helpers := b.indexHelpers(b.all)
+	b.all.helperTargets = helpers.targets
 	for _, fn := range b.all.funcs {
 		if first := helpers.targets[fn]; first != nil {
-			b.join([]ast.Vertex{first, fn})
+			b.groups.join([]ast.Vertex{first, fn})
 		}
 	}
 	nodes := make([]ast.Vertex, 0, len(b.all.callSites)+len(b.all.created))
@@ -896,33 +1024,47 @@ func (b *sharedBuilder) passArguments() map[ast.Vertex][]passedArg {
 		add(decls, args, scope)
 	}
 	for decl := range b.groups {
-		root := b.find(decl)
+		root := b.groups.find(decl)
 		b.members[root]++
 		b.arity[root] = max(b.arity[root], len(declaredParams(decl)))
 	}
 
 	passes := map[ast.Vertex][]passedArg{}
 	for _, call := range calls {
-		root := b.find(call.decl)
-		spread := false
+		firstSpread := len(call.args)
 		for i, node := range call.args {
 			arg, ok := node.(*ast.Argument)
 			if !ok || !b.step() {
 				continue
 			}
-			ref := (*sharedRef)(nil)
+			if arg.VariadicTkn != nil {
+				firstSpread = min(firstSpread, i)
+			}
 			name := identifierText(arg.Name)
-			_, declared := b.parametersOf(root)[name]
-			switch {
-			case arg.VariadicTkn != nil || spread:
-				spread = true
-				ref = b.argument(cellSpread, root, 0, "")
-			case arg.Name != nil && (declared || b.members[root] > 1):
-				ref = b.argument(cellNamedArg, root, 0, name)
-			case arg.Name == nil && i < b.arity[root]:
-				ref = b.argument(cellArgument, root, i, "")
-			default:
-				ref = b.argument(cellRest, root, 0, "")
+			var ref *sharedRef
+			for _, decl := range call.decls {
+				root := b.groups.find(decl)
+				_, declared := b.parametersOf(root)[name]
+				var dest *sharedRef
+				switch {
+				case arg.VariadicTkn != nil:
+					dest = b.argument(cellSpread, root, firstSpread, "")
+				case arg.Name != nil && (declared || b.members[root] > 1):
+					dest = b.argument(cellNamedArg, root, 0, name)
+				case arg.Name == nil && i < b.arity[root]:
+					dest = b.argument(cellArgument, root, i, "")
+				default:
+					dest = b.argument(cellRest, root, 0, "")
+				}
+				if len(call.decls) == 1 {
+					ref = dest
+				} else {
+					// Each expression has one interval in the assignment graph.
+					if ref == nil {
+						ref = &sharedRef{}
+					}
+					ref.write = append(ref.write, dest.write...)
+				}
 			}
 			passes[call.scope] = append(passes[call.scope], passedArg{arg.Expr, ref})
 		}
@@ -952,14 +1094,23 @@ func (b *sharedBuilder) parameters(decl ast.Vertex, facts *scopeFacts) []sharedV
 	if b.groups[decl] == nil {
 		return nil
 	}
-	root := b.find(decl)
+	root := b.groups.find(decl)
 	everything := cellKey{kind: cellArguments, owner: root}
 	var out []sharedVar
 	for name, p := range b.parametersOf(decl) {
 		read := []cellKey{
 			{kind: cellArgument, owner: root, index: p.index},
 			{kind: cellNamedArg, owner: root, name: name},
-			{kind: cellSpread, owner: root},
+		}
+		// A spread can be empty, but it cannot replace an argument
+		// already supplied by position. Named arguments stay exact.
+		if !b.reserve(len(b.spreads[root])) {
+			return out
+		}
+		for _, key := range b.spreads[root] {
+			if p.variadic || p.index >= key.index {
+				read = append(read, key)
+			}
 		}
 		if p.variadic {
 			read = append(read, cellKey{kind: cellRest, owner: root})
@@ -1059,16 +1210,23 @@ func (b *sharedBuilder) bindBodies(passes map[ast.Vertex][]passedArg) {
 		}
 		body := sharedScope{facts: facts}
 		for _, n := range facts.propNodes {
-			if _, prop, _ := propertyFetchParts(n); propertyName(prop) == "" {
-				body.computes = true
+			ref := b.all.shared[n]
+			base, prop, _ := propertyFetchParts(n)
+			if propertyName(prop) == "" {
+				if body.computed == nil {
+					body.computed = map[string]*sharedRef{}
+					if class := b.this[decl]; class != nil {
+						body.computed["this"] = b.property(b.receiver(receiverKey{class: class}), "")
+					}
+				}
+				if v, ok := unparenthesized(base).(*ast.ExprVariable); ok && ref != nil {
+					body.computed[varName(v.Name)] = ref
+				}
 			}
-			if ref := b.all.shared[n]; ref != nil {
+			if ref != nil {
 				reads.add(ref.name, ref)
 				writes.add(facts.properties[n], ref)
 			}
-		}
-		if class := b.this[decl]; class != nil && body.computes {
-			body.this = b.property(b.receiver(receiverKey{class: class}), "")
 		}
 		received := b.parameters(decl, facts)
 		b.promote(decl, &received, &reads, &writes)
@@ -1100,8 +1258,10 @@ func (b *sharedBuilder) bindBodies(passes map[ast.Vertex][]passedArg) {
 		for _, arg := range body.facts.passes {
 			mark(written, arg.ref.write)
 		}
-		if body.this != nil {
-			mark(written, body.this.write)
+		for _, ref := range body.computed {
+			if ref != nil {
+				mark(written, ref.write)
+			}
 		}
 	}
 	unwritten := func(v sharedVar) bool { return !used(written, v.ref.read) }
@@ -1114,7 +1274,8 @@ func (b *sharedBuilder) bindBodies(passes map[ast.Vertex][]passedArg) {
 		body.facts.imports = slices.DeleteFunc(body.facts.imports, unwritten)
 		body.facts.passes = slices.DeleteFunc(body.facts.passes, func(arg passedArg) bool { return !used(read, arg.ref.write) })
 		body.exports = slices.DeleteFunc(body.exports, unread)
-		if len(body.exports) > 0 || len(body.facts.passes) > 0 || body.computes {
+		if len(body.exports) > 0 || len(body.facts.passes) > 0 || body.computed != nil {
+			b.flow.exports[decls[i]] = body.exports
 			b.flow.scopes = append(b.flow.scopes, body)
 		}
 	}

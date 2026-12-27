@@ -44,6 +44,7 @@ type route struct {
 // dropped here.
 func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolvedPaths, error) {
 	fetches := undecidedFetches(all)
+	fetches = p.appendBufferedFetches(fetches, all)
 	if len(fetches) == 0 {
 		return resolvedPaths{}, nil
 	}
@@ -98,7 +99,9 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 			out.returned[span] = setOf(directGrade(ConfidenceHigh, BasisRequest))
 		case value.starts&startsParam != 0:
 			open = append(open, int32(i)) // #nosec G115 -- bounded by maxCollectedNodes
-			r.items[span] = true
+			if calleeName(call.Function) != "readfile" {
+				r.items[span] = true
+			}
 		}
 	}
 	if err == nil && (len(open) > 0 || decodedBody) {
@@ -361,21 +364,19 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 		return nil
 	}
 	exclude := r.tree.exclusionFor(scope)
-	var facts *scopeFacts
-	switch d := scope.(type) {
-	case nil:
-		facts = collectTopLevel(r.paths.root, &exclude)
-	case *ast.StmtFunction:
-		facts = collectOwnStmts(d.Stmts, &exclude)
-	case *ast.StmtClassMethod:
-		facts = collectOwnStmts(methodStmts(d.Stmt), &exclude)
+	switch scope.(type) {
+	case nil, *ast.StmtFunction, *ast.StmtClassMethod:
 	default:
 		return nil
 	}
+	facts := r.paths.executionFacts(scope)
 	if !r.reserve(3 * facts.visited) {
 		return nil
 	}
-	facts = r.calls.apply(facts)
+	var exports []sharedVar
+	if flow := r.paths.shared; flow != nil {
+		exports = flow.exports[scope]
+	}
 	out := &contentSlice{}
 	r.slices[scope] = out
 	items := &routeItems{finder: r}
@@ -404,8 +405,13 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 	sends := len(r.paths.yields) > 0
 	walk := func(roots []ast.Vertex, returns bool) map[nodeSpan]reach {
 		w := sliceWalk{assignments: assignments, writers: writers, items: items, found: map[nodeSpan]reach{}, seen: map[sliceStep]bool{}}
+		if !returns {
+			for _, v := range exports {
+				w.visit(taintOrigin{variable: v.name, assignment: -1}, false)
+			}
+		}
 		for i, a := range assignments {
-			if returns && a.yielded || !returns && a.sent && sends {
+			if returns && a.yielded || !returns && (a.sent && sends || a.passed > 0 || a.computed) {
 				w.visit(taintOrigin{assignment: i}, false)
 			}
 		}
@@ -436,6 +442,7 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 			items.spans = items.spans[:base]
 		}
 		w.run(r.pathGraph)
+		r.paths.buffers.trace(scope, w.found)
 		return w.found
 	}
 	out.returned, out.executed = walk(returned, true), walk(executed, false)
@@ -465,7 +472,7 @@ func (o *routeItems) read(v namedNodeSpan) (taintOrigin, bool) {
 }
 
 func (o *routeItems) source(call *ast.ExprFunctionCall) int32 {
-	if span, ok := spanOf(call); ok && o.finder.items[span] {
+	if span, ok := spanOf(call); ok && (o.finder.items[span] || bufferReads[calleeName(call.Function)]) {
 		return o.ref(span)
 	}
 	return 0

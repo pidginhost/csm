@@ -302,6 +302,7 @@ type filePaths struct {
 	yields       []*ast.StmtReturn
 	factsByScope map[ast.Vertex]*scopeFacts
 	shared       *sharedFlow
+	buffers      outputBuffers
 	// lostWrite is set when a scope that includes a file writes remote
 	// content to a path no include can be compared with.
 	lostWrite bool
@@ -448,28 +449,36 @@ func analyze(ctx context.Context, src []byte) Report {
 	// does not need them, so it goes on and may still prove a flow.
 	var gap error
 	var depthGap bool
-	resolved, err := paths.resolveFetches(ctx, all)
+	// Paths can reach another body through a store or an argument.
+	// Identify those destinations before tracing paths back to callers.
+	paths.buffers = paths.indexBuffers(all)
+	var err error
+	paths.shared, err = paths.shareContent(ctx, all)
 	if isPathLimit(err) {
 		gap = err
 	} else if err != nil {
 		return incomplete(err)
 	}
-	paths.bufferedResponses(all, &resolved)
-	all.fetches = resolved.returned
-	all.helperTargets = resolved.targets
-	for span, g := range resolved.returned {
-		resolved.executed.raise(span, g)
-	}
-	// Sends and sinks use this index. summaryBodies builds its own
-	// from all.fetches, which still holds just the returned grades.
-	paths.calls.fetches = resolved.executed
-	paths.shared, err = paths.shareContent(ctx, all)
+	resolved, err := paths.resolveFetches(ctx, all)
 	if isPathLimit(err) {
 		if gap == nil {
 			gap = err
 		}
 	} else if err != nil {
 		return incomplete(err)
+	}
+	paths.bufferedResponses(&resolved)
+	all.fetches = resolved.returned
+	if resolved.targets != nil {
+		all.helperTargets = resolved.targets
+	}
+	for span, g := range resolved.returned {
+		resolved.executed.raise(span, g)
+	}
+	// Execution sees caller-specific proofs. Return summaries do not.
+	paths.calls.fetches = resolved.executed
+	for _, facts := range paths.factsByScope {
+		facts.fetches = resolved.executed
 	}
 	if len(all.fileWrites) == 0 && len(all.iterators) == 0 {
 		paths.index = nil

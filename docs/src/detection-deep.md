@@ -369,7 +369,7 @@ When comparing the write and include paths, CSM resolves constants using the nam
 | `ob_get_clean`, `ob_get_contents`, `ob_get_flush` | After a `curl_exec` in the same function whose result is not used, because the response is then in the output buffer. After a `readfile` in the same function, the path of `readfile` decides. |
 | `file_get_contents`, `file`, `fopen` | When the path can carry an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme, or starts with a value the requester sends. |
 
-`file_get_contents`, `file` and `fopen` are dual-use. Only these three calls have their path inspected. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way needs a second opinion from YARA (see [Severity](#severity)).
+`file_get_contents`, `file` and `fopen` are dual-use. CSM also checks the path passed to `readfile` when the same function reads the output buffer. The byte count returned by `readfile` carries no file content. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way needs a second opinion from YARA (see [Severity](#severity)).
 
 #### How the path is followed
 
@@ -393,7 +393,7 @@ The path does not have to be written in the call. The analyzer follows it throug
 
 CSM computes the same result as PHP and runs no code from the file. A function of the same name defined in the file is followed as an ordinary function instead. Consecutive `.=` statements build one text. Each statement reads the text built so far. When a list repeats a key, decoding uses its last value at its original position.
 
-Each call of a helper is judged by its own arguments. If one call passes a remote address, another call of the same helper with a local path stays unresolved. When two classes define a method with the same name, calls to that method are not followed.
+CSM follows a remote address supplied by a caller even when the helper passes the downloaded content to another function or stores it in a property or global. Each call of a helper is judged by its own arguments. If one call passes a remote address, another call of the same helper with a local path stays unresolved. When two classes define a method with the same name, calls to that method are not followed.
 
 When a helper calls itself, CSM follows changes to its arguments. After repeated unpacking, several values may fit the same position. If the arguments nest too deeply to compare, CSM keeps any proven High or Critical finding and reports reduced precision. Without such a finding it reports a coverage gap.
 

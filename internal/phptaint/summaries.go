@@ -439,7 +439,7 @@ func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryT
 		}
 	}
 
-	arg, unresolved := basisRank(BasisCallArgument), basisRank(BasisUnresolved)
+	arg := basisRank(BasisCallArgument)
 	decoded := basisRank(BasisDecoded)
 	for head := 0; head < len(queue); head++ {
 		if err := ctx.Err(); err != nil {
@@ -467,15 +467,25 @@ func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryT
 		// namespaces can each declare it, and an imported call can spell
 		// the same function differently.
 		if id := tables.targets[b.decl]; id != nil {
-			var exact gradeSet
-			exact.entries[arg] = best.entries[arg]
-			exact.entries[decoded] = best.entries[decoded]
-			// A qualified or imported call may have no bare-name summary.
-			exact.entries[unresolved] = best.entries[unresolved]
+			// Imported and qualified calls may have no bare-name summary.
 			cur := tables.helpers[id]
-			if cur.add(exact) {
+			if cur.add(best) {
 				tables.helpers[id] = cur
 				enqueue(dependents[summaryKey{helper: id}])
+			}
+		}
+		// A bare name may also denote an unrelated class or namespace.
+		// Keep the original local proofs there. Only resolved calls can
+		// borrow a value from another body's storage.
+		if flow != nil && len(b.facts.imports) > 0 {
+			local := tables
+			local.flow = nil
+			best, found, err = evalBodySummary(ctx, b, local)
+			if err != nil {
+				return summaryTables{}, err
+			}
+			if !found {
+				continue
 			}
 		}
 		best.entries[arg] = [confidenceLevels]gradeEntry{}
