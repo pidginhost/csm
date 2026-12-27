@@ -244,8 +244,8 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	if mapErr := sr.Snapshot.Automation.ChallengeMapError; mapErr != "" {
 		report.Checks = append(report.Checks, DoctorCheck{
 			Name: "challenge maps", Status: "fail",
-			Message: "CSM cannot write the challenge list for the web server, so listed visitors may not see the challenge before their timeout block: " + mapErr,
-			Fix:     "free disk space or repair the map directory; CSM retries every minute",
+			Message: "CSM cannot give the web server its challenge list, so listed visitors may not see the challenge before their timeout block: " + mapErr,
+			Fix:     "free disk space or repair the map directory, or the Nginx configuration if its reload failed; CSM retries every minute",
 		})
 	}
 

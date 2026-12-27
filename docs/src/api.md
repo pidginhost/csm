@@ -378,7 +378,7 @@ This window is separate from the Web UI configuration rollback timer.
 
 ### Challenge map errors
 
-`automation.challenge_map_error` says why CSM could not write the challenge list for the web server. It is absent when the maps are current. See [Map files](challenge.md#map-files).
+`automation.challenge_map_error` says why CSM could not write the challenge list for the web server, or why Nginx could not reload it. It is absent when the maps are current. See [Map files](challenge.md#map-files).
 
 ### Rules left by a disabled firewall
 

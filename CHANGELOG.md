@@ -164,6 +164,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident timeline search no longer lists events of other addresses or accounts whose name starts the same way.
 - With verified crawlers enabled, a slow DNS resolver no longer delays or fails requests from visitors who have no challenge pending.
 - CSM now retries and reports when it cannot give the web server its challenge list, so visitors are no longer silently left unchallenged.
+- When Nginx cannot reload the challenge list, CSM now retries until it can, and `csm doctor` reports the failure.
 - Bulk-closing incidents now resets their block history, so a reopened incident starts again with the shortest block.
 - Adding, deleting or importing a suppression rule now fails with an error when the saved rules cannot be read, and leaves them untouched.
 - Restore, compaction and daemon starts that happen at the same moment can no longer change the state database together.
