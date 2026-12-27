@@ -224,18 +224,16 @@ func unquoted(command []byte) []byte {
 
 const workersURL = "(?:https?:)?//[^\"'`<>\\s]{1,200}\\.workers\\.dev"
 
-// notFixed is the start of a script value that is not one plain text.
-const notFixed = `\s*(?:[^\s"'` + "`" + `]|"[^"]*"\s*[+.]|'[^']*'\s*[+.]|` + "`[^`]*\\$\\{)"
-
 var (
 	workersAddress = regexp.MustCompile(`(?i)\.workers\.dev`)
 	// A call that has the whole address as its text. Its reply can name an address
 	// too, but so can the reply of any other host.
 	workersCall  = regexp.MustCompile("(?i)" + `(?:(?:\b(?:fetch|axios)|\.\s*(?:get|post|ajax|getJSON))\s*\(|\.\s*open\s*\(\s*["'](?:get|post)["']\s*,)\s*(?:"https?://[^"<>\s]*\.workers\.dev[^"<>\s]*"|'https?://[^'<>\s]*\.workers\.dev[^'<>\s]*')\s*[,)]`)
 	workersField = regexp.MustCompile(`(?i)(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:e-?mail|(?:current-)?password|passwd|pwd|pass)\b`)
-	// A script that writes where a form goes, except as a fixed property such
-	// as the action of an ajax call.
-	workersAction = regexp.MustCompile("(?i)" + `\.\s*(?:form)?action\s*(?:=[^=]|/[*/])|["'` + "`" + `](?:form)?action["'` + "`" + `]\s*(?:\]|,` + notFixed + `)|(?:^|[^\w-])(?:form)?action["'` + "`" + `]?\s*:` + notFixed)
+	// A script can write where a form goes in many ways, so each time it names
+	// the action it has to be a fixed value of its own or a comparison.
+	scriptAction = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:form)?action\b`)
+	fixedAction  = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:form)?action(?:\s*[!=]==?|["']?\s*[:,]\s*(?:"[^"\\]*"|'[^'\\]*')\s*[,)}])`)
 	// The login field and the redirect of the rules.
 	workersLogin    = regexp.MustCompile("(?i)" + `(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:(?:current-)?password|passwd|pwd|pass)\b`)
 	workersRedirect = regexp.MustCompile("(?i)" + `\blocation(?:\.href)?(?:\.(?:replace|assign)\s*\(|\s*=)\s*["'` + "`" + `](?:https?:)?//[^"'` + "`" + `<>\s]{1,200}\.workers\.dev[^"'` + "`" + `<>\s]{0,200}(?:["'` + "`" + `]\s*(?:\+|\.\s*concat)|\$\{)[^;\n]{0,120}(?:mail|pass|pwd|user|login|\.value|\bval\s*\()`)
@@ -267,7 +265,7 @@ func workersOwnAPI(content []byte) bool {
 	if !workersLogin.Match(content) {
 		return true
 	}
-	if workersReads.Match(content) || workersAction.Match(content) {
+	if workersReads.Match(content) || !fixedFormTargets(content) {
 		return false
 	}
 	// An address in a variable, a tag or another text can become where the
@@ -276,6 +274,31 @@ func workersOwnAPI(content []byte) bool {
 		return false
 	}
 	return browserPostsLogin(content) && !near(content, workersAddress, workersPassword, 2000)
+}
+
+// fixedFormTargets reports whether no script changes where a form goes under a
+// name that can be read.
+func fixedFormTargets(content []byte) bool {
+	fixed := func(script string) bool {
+		return len(scriptAction.FindAllStringIndex(script, -1)) == len(fixedAction.FindAllStringIndex(script, -1))
+	}
+	z := html.NewTokenizer(bytes.NewReader(content))
+	for inScript := false; ; {
+		if z.Next() == html.ErrorToken {
+			return z.Err() == io.EOF
+		}
+		token := z.Token()
+		if inScript && token.Type == html.TextToken && !fixed(token.Data) {
+			return false
+		}
+		inScript = token.Type == html.StartTagToken && token.Data == "script"
+		for _, attr := range token.Attr {
+			script := strings.HasPrefix(attr.Key, "on") || attr.Key == "srcdoc" || strings.Contains(strings.ToLower(attr.Val), "script:")
+			if script && !fixed(attr.Val) {
+				return false
+			}
+		}
+	}
 }
 
 // A tag in a comment or script cannot own an input. Only clear a page when

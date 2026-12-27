@@ -629,7 +629,7 @@ The phishing signatures need a way to collect a login, not only the words of a b
 
 - The carrier signature needs two clues near the same password or card field. The clues are a carrier name, "tracking number" and "delivery notification". A request does not count as a clue. The page must also pose as the carrier or say that a parcel is held, unless a script submits the login off site or sends the card details to a bot.
 - The Workers signature checks for a password field and a submission near a `workers.dev` address, or a redirect that carries input from an email or password field. A script that reads fields or keys, or changes the form destination, can use an address elsewhere on the page.
-- A cart or newsletter can use a Workers API alongside a login that the browser submits separately. CSM checks the login form and its submit buttons before dismissing the alert. It also needs every `workers.dev` address written directly in the call that uses it. An address in a variable is reported. A page with both a login and a script that searches such an API is reported.
+- A cart or newsletter can use a Workers API alongside a login that the browser submits separately. CSM checks the login form and its submit buttons before dismissing the alert. It also needs every `workers.dev` address written directly in the call that uses it. An address in a variable is reported. So is a script that may change where a form goes. A page with both a login and a script that searches such an API is reported.
 - The bank signature needs two banking phrases near the same password field and a way to submit it.
 
 #### Reverse shell scripts
