@@ -22,7 +22,7 @@ const ContentLogicVersion = 6
 // ContentScannerVersion identifies scanner behavior that is not represented by
 // the loaded YAML signature version or YARA rule count. Bump it when shared
 // content classification changes so the daemon re-checks stale findings.
-const ContentScannerVersion = 5
+const ContentScannerVersion = 6
 
 // JSTaintLogicVersion identifies the current semantics of the JavaScript
 // keystroke taint analyzer (internal/jstaint). BUMP IT in the same commit as
@@ -88,17 +88,20 @@ func ContentDetectionVersion() string {
 	)
 }
 
-const detectedExtMarker = ";ext="
+const (
+	detectedExtMarker  = ";ext="
+	detectedHeadMarker = ";head="
+)
 
-// ContentDetectionVersionAs is ContentDetectionVersion for a scan that judged
-// path by the rules for ext. A type other than the name's own is recorded: a
-// handler can run the file as PHP, and its owner can remove that handler
-// before the re-check.
-func ContentDetectionVersionAs(path, ext string) string {
-	if strings.EqualFold(ext, filepath.Ext(path)) {
-		return ContentDetectionVersion()
+// ContentDetectionVersionAs records the rule scan that produced a realtime
+// finding. A handler can disappear before re-check, and the same page can
+// meet two different read limits even under the same extension.
+func ContentDetectionVersionAs(path, ext string, scannedBytes int) string {
+	version := fmt.Sprintf("%s%s%d", ContentDetectionVersion(), detectedHeadMarker, scannedBytes)
+	if !strings.EqualFold(ext, filepath.Ext(path)) {
+		version += detectedExtMarker + ext
 	}
-	return ContentDetectionVersion() + detectedExtMarker + ext
+	return version
 }
 
 // detectedExt returns the extension the scan behind detectLogic judged path by.
@@ -106,7 +109,13 @@ func detectedExt(detectLogic, path string) string {
 	if _, ext, ok := strings.Cut(detectLogic, detectedExtMarker); ok {
 		return ext
 	}
-	return filepath.Ext(path)
+	ext := filepath.Ext(path)
+	// Page scans used .html for either spelling before the type was
+	// recorded. A new mapped scan may deliberately use .htm.
+	if strings.EqualFold(ext, ".htm") && !strings.Contains(detectLogic, detectedHeadMarker) {
+		return ".html"
+	}
+	return ext
 }
 
 // reverifySweepLogicVersion identifies the sweep's own semantics, as opposed to
