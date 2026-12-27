@@ -136,6 +136,52 @@ func TestSuperglobalKeySpelling(t *testing.T) {
 	}
 }
 
+// A superglobal read back in the body that filled it keeps the full grade, for
+// every spelling of the key. Only the include of a local file name is Low.
+func TestSuperglobalInOneBody(t *testing.T) {
+	keys := map[string]struct{ write, read string }{
+		"joined key":           {`$_SESSION['x'] = REMOTE;`, `$_SESSION['x'.'']`},
+		"constant key":         {`$_SESSION['x'] = REMOTE;`, `$_SESSION[K]`},
+		"variable key":         {`$_SESSION['x'] = REMOTE;`, `$_SESSION[$k]`},
+		"GLOBALS key":          {`$GLOBALS['x'] = REMOTE;`, `$GLOBALS[$k]`},
+		"last entry":           {`$_SESSION['x'] = REMOTE;`, `end($_SESSION)`},
+		"iterated":             {`$_SESSION['x'] = REMOTE; foreach ($_SESSION as $v) {}`, `$v`},
+		"listed":               {`$_SESSION['x'] = REMOTE; ['x' => $v] = $_SESSION;`, `$v`},
+		"appended to":          {`$_SESSION['x'] = REMOTE;`, `$_SESSION[$k] .= ''`},
+		"unknown, appended to": {`$_SESSION[$k] = REMOTE;`, `$_SESSION['x'] .= ''`},
+		"list target":          {`[$_SESSION['x']] = [REMOTE];`, `$_SESSION[$k]`},
+		"loop target":          {`foreach ([REMOTE] as $_SESSION['x']) {}`, `$_SESSION[$k]`},
+		"written by reference": {`foreach ($_SESSION as &$v) { $v = REMOTE; }`, `$_SESSION['x']`},
+		"global variable":      {`$x = REMOTE;`, `$GLOBALS['x']`},
+		"any global variable":  {`$x = REMOTE;`, `$GLOBALS[$k]`},
+		"GLOBALS to variable":  {`$GLOBALS['x'] = REMOTE;`, `$x`},
+		"GLOBALS by any key":   {`$GLOBALS[$k] = REMOTE;`, `$x`},
+		"property":             {`$_SESSION['o']->x = REMOTE;`, `$_SESSION[$k]->x`},
+		"property, unknown":    {`$_SESSION[$k]->x = REMOTE;`, `$_SESSION['o']->x`},
+		"property iterated":    {`$_SESSION[$k]->x = REMOTE; foreach ($_SESSION['o'] as $v) {}`, `$v`},
+	}
+	for name, tc := range keys {
+		for _, body := range []string{"%s", "function f($p, $c, $k) { global $x; %s }"} {
+			for fetch, want := range map[string]Confidence{
+				`curl_exec($c)`: ConfidenceHigh, `file_get_contents($p)`: ConfidenceLow,
+				`base64_decode(file_get_contents($p))`: ConfidenceCertain,
+			} {
+				for _, sink := range []string{"eval(%s);", "include %s;"} {
+					src := "<?php " + fmt.Sprintf(body, strings.ReplaceAll(tc.write, "REMOTE", fetch)+" "+fmt.Sprintf(sink, tc.read))
+					r := Analyze(context.Background(), []byte(src))
+					if r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != want || len(r.PrecisionLoss) != 0 {
+						t.Errorf("%s: %s\ngot %+v, want one %v flow", name, src, r, want)
+					}
+				}
+			}
+		}
+	}
+	src := `<?php $_SESSION['x'] = file_get_contents($p); eval(base64_decode($_SESSION[$k]));`
+	if r := Analyze(context.Background(), []byte(src)); len(r.Results) != 1 || r.Results[0].Confidence != ConfidenceCertain {
+		t.Errorf("decoded at the sink: got %+v", r)
+	}
+}
+
 // Code that shares content between bodies without running any of it.
 func TestContentSharedWithoutRunning(t *testing.T) {
 	for name, src := range map[string]string{

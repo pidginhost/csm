@@ -39,9 +39,65 @@ type superEntry struct {
 	known      bool
 }
 
-// name is what a read or write of the entry uses as its variable. A read with
-// an unknown key can return any entry, which no write is named after.
+// name is the variable a read of the entry uses, and a write to a known one.
+// A write with an unknown key uses the name of the array.
 func (e superEntry) name() string { return e.array + "[" + e.key + "]" }
+
+// readName is the variable to read back what target stands for.
+func readName(target string) string {
+	if superglobals[target] {
+		return superEntry{array: target}.name()
+	}
+	return target
+}
+
+// arrayName is the variable an entry of a superglobal belongs to. Properties
+// are kept by array: which object an entry holds is not known.
+func arrayName(target string) string {
+	name, _, _ := strings.Cut(target, "[")
+	return name
+}
+
+// entryLinks connects the names one body uses for the same superglobal. What
+// is stored with an unknown key is in every entry, and a read with an unknown
+// key returns every entry. A global variable is an entry of $GLOBALS.
+func (f *scopeFacts) entryLinks(assignments []taintAssignment) []taintAssignment {
+	seen := map[superEntry]bool{}
+	link := func(from, to string) {
+		assignments = append(assignments, taintAssignment{target: to, origins: []taintOrigin{{variable: from, assignment: -1}}})
+	}
+	add := func(e superEntry) {
+		if seen[e] {
+			return
+		}
+		seen[e] = true
+		link(e.array, e.name())
+		if e.known {
+			link(e.name(), readName(e.array))
+		}
+	}
+	for _, v := range f.varNodes {
+		if array := varName(v.Name); superglobals[array] {
+			add(f.entryOf(v))
+		}
+	}
+	for _, v := range f.imports {
+		if global := (superEntry{"GLOBALS", v.name, true}); v.ref.name == global.name() {
+			add(global)
+			link(v.name, global.name())
+			link(global.name(), v.name)
+		}
+	}
+	return assignments
+}
+
+// entryOf returns the entry a variable node of a superglobal is used for.
+func (f *scopeFacts) entryOf(v *ast.ExprVariable) superEntry {
+	if entry, ok := f.entries[v]; ok {
+		return entry
+	}
+	return superEntry{array: varName(v.Name)}
+}
 
 func superEntryOf(array string, dim ast.Vertex) (superEntry, bool) {
 	if !superglobals[array] {
@@ -546,6 +602,7 @@ func (b *sharedBuilder) superglobal(e superEntry) *sharedRef {
 	} else {
 		ref = b.ref([]cellKey{anyEntry}, []cellKey{unknown, anyEntry})
 	}
+	ref.name = e.name()
 	b.entries[e] = ref
 	return ref
 }
@@ -866,13 +923,10 @@ func (b *sharedBuilder) bindBodies(passes map[ast.Vertex][]passedArg) {
 			if !superglobals[array] {
 				continue
 			}
-			entry, known := facts.entries[v]
-			if !known {
-				entry = superEntry{array: array}
-			}
+			entry := facts.entryOf(v)
 			ref := b.superglobal(entry)
 			reads.add(entry.name(), ref)
-			if known {
+			if entry.known {
 				array = entry.name()
 			}
 			writes.add(array, ref)

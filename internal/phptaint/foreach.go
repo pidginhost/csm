@@ -173,7 +173,7 @@ func walkIterable(expr ast.Vertex, kind readContext, read func(ast.Vertex, strin
 				continue
 			}
 			if key := assignedTargetKey(current.node); key != "" {
-				read(accessBase(current.node), key)
+				read(accessBase(current.node), arrayName(key))
 			}
 		}
 	}
@@ -335,7 +335,7 @@ func (f *scopeFacts) appendTargets(assignments []taintAssignment, bound []bindin
 				back = g.add(taintAssignment{target: dest, dropped: dest == "", computed: computedProperty(b.expr, dest)})
 			}
 			reverse[id] = back
-			g.link(back, g.propertyGroup(t.name))
+			g.link(back, g.propertyGroup(arrayName(t.name)))
 		}
 	}
 	if len(f.yieldValues) > 0 {

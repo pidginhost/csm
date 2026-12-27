@@ -431,7 +431,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			}},
 		})
 	}
-	return f.appendTargets(assignments, bound), true
+	return f.appendTargets(f.entryLinks(assignments), bound), true
 }
 
 func appendAssignment(assignments []taintAssignment, node, target, expr ast.Vertex) ([]taintAssignment, int, bool) {
@@ -665,7 +665,7 @@ func taintedLocalsFallback(f *scopeFacts, summaries summaryTables) taintState {
 }
 
 // For an AST without usable positions, evaluate the original expressions
-// directly. Only the links between loop bindings are position independent.
+// directly. Only links that name a variable or an assignment need no position.
 func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 	var exprs []ast.Vertex
 	var assignments []taintAssignment
@@ -706,7 +706,7 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		assignments = append(assignments, taintAssignment{passed: int32(i + 1)}) // #nosec G115 -- bounded by maxCollectedNodes
 		exprs = append(exprs, arg.value)
 	}
-	assignments = f.appendTargets(assignments, bound)
+	assignments = f.appendTargets(f.entryLinks(assignments), bound)
 	calls := newResolvedCallIndex(f)
 	outputs := make([]gradeSet, len(assignments))
 	result := scopeSolution{state: taintState{}}
@@ -724,7 +724,11 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 				g.add(implicit[i])
 			}
 			for _, o := range a.origins {
-				g.add(outputs[o.assignment])
+				if o.variable != "" {
+					g.add(result.state[o.variable])
+				} else {
+					g.add(outputs[o.assignment])
+				}
 			}
 			if !outputs[i].add(g) {
 				continue
@@ -845,6 +849,15 @@ func propertyFetchParts(n ast.Vertex) (base, prop ast.Vertex, ok bool) {
 // assignedVarName's base-variable over-approximation, rather than a
 // partially-keyed name nothing else would ever match.
 func assignedTargetKey(target ast.Vertex) string {
+	base, props := accessPath(target)
+	if props == "" {
+		return base
+	}
+	return arrayName(base) + props
+}
+
+// accessPath splits that key into the variable and the properties after it.
+func accessPath(target ast.Vertex) (base, properties string) {
 	var props []string
 	node := target
 	for {
@@ -853,7 +866,7 @@ func assignedTargetKey(target ast.Vertex) string {
 		if base, prop, ok := propertyFetchParts(node); ok {
 			name := propertyName(prop)
 			if name == "" {
-				return assignedVarName(target)
+				return assignedVarName(target), ""
 			}
 			props = append(props, name)
 			node = base
@@ -862,14 +875,14 @@ func assignedTargetKey(target ast.Vertex) string {
 		node = root
 		break
 	}
-	base := assignedVarName(node)
+	base = assignedVarName(node)
 	if base == "" || len(props) == 0 {
-		return base
+		return base, ""
 	}
 	for i, j := 0, len(props)-1; i < j; i, j = i+1, j-1 {
 		props[i], props[j] = props[j], props[i]
 	}
-	return base + "->" + strings.Join(props, "->")
+	return base, "->" + strings.Join(props, "->")
 }
 
 // exprTaint reports whether an expression carries remote content, and with
@@ -1532,7 +1545,8 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 		if _, ok := summaries.read(read, st); ok {
 			name := strings.TrimSuffix(read.name, "->")
 			if sub.shared[read.node] != nil {
-				name = assignedTargetKey(read.node)
+				base, properties := accessPath(read.node)
+				name = base + properties
 			}
 			vars = append(vars, name)
 		}

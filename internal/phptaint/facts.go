@@ -1146,11 +1146,7 @@ func (f *scopeFacts) localReads(index regionIndex, groups map[ast.Vertex]string)
 			add(n, name)
 		}
 		if superglobals[name] {
-			entry, known := f.entries[n]
-			if !known {
-				entry.array = name
-			}
-			add(n, entry.name())
+			add(n, f.entryOf(n).name())
 		}
 		add(n, groups[n])
 	}
