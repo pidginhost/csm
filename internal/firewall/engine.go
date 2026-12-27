@@ -198,6 +198,9 @@ type Engine struct {
 	// without the other.
 	lease      leaseReading
 	leaseClock func() (wall, elapsed time.Time)
+	// held, when set, is the time the clock was held at and the elapsed
+	// sample of that moment (HoldClock).
+	held leaseReading
 	// leaseLeadReported is set once a lead over the wall clock is logged.
 	leaseLeadReported bool
 	// bootClock reads the boot ID and the time since boot for the lease
@@ -5148,11 +5151,17 @@ func (e *Engine) applyExpiryAtLocked(now time.Time) {
 	e.expiryDue = nextExpiryDeadline(s)
 }
 
+// expiryNow is the time rows expire against. While the clock is held it runs
+// from the saved time on elapsed time alone (HoldClock).
 func (e *Engine) expiryNow() time.Time {
+	now := time.Now()
 	if e.expiryClock != nil {
-		return e.expiryClock()
+		now = e.expiryClock()
 	}
-	return time.Now()
+	if !e.held.now.IsZero() {
+		return e.held.now.Add(now.Sub(e.held.at))
+	}
+	return now
 }
 
 // expiryDeadline is bound to the cache snapshot it was computed for, so

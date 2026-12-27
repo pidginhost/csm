@@ -107,6 +107,14 @@ type Options struct {
 	Ceiling func() (uint32, string)
 	// Clock reads the host clocks (ReadClock).
 	Clock func() (admission.ClockReading, error)
+	// ClockSynchronized reports whether the host's clock is synchronised;
+	// nil when nothing can tell. A new boot's clock far ahead of the saved
+	// one waits for it (TrustedReading).
+	ClockSynchronized func() bool
+	// ClockTrusted, when set, runs once the first good reading is saved,
+	// before anything is admitted on it: the firewall held its own clock
+	// for the same wait.
+	ClockTrusted func()
 	// Inventory is one complete read of the hosting inventory (Inventory).
 	Inventory func() (admission.InventoryObservation, error)
 	// LegacySpend reads the legacy hourly counter (checks.LegacyBlockSpend).
@@ -245,6 +253,11 @@ type Owner struct {
 	// readings in a row.
 	degradedSince time.Time
 	lastTick      time.Time
+	// clockSaved is set once this process saved a good reading: only a first
+	// one can jump ahead across a boot. clockBehind is how far the last
+	// reading was behind the saved mark.
+	clockSaved  bool
+	clockBehind time.Duration
 	// now is the admission time of the last reading.
 	now time.Time
 	// scheduleDue asks the next schedule turn to run; wakeAt, on the
@@ -711,9 +724,32 @@ func (o *Owner) startLive() error {
 	return nil
 }
 
+// readClock reads the host clocks. Until one good reading is saved, a reading
+// must be one TrustedReading accepts.
+func (o *Owner) readClock() (admission.ClockReading, error) {
+	if o.clockSaved {
+		return o.opts.Clock()
+	}
+	saved, err := store.ReadAdmissionClock(o.opts.DB)
+	if err != nil {
+		return admission.ClockReading{}, err
+	}
+	return TrustedReading(saved, o.opts.Clock, o.opts.ClockSynchronized)
+}
+
+// clockHeld is the hold that keeps the owner from starting or ticking, nil
+// when nothing does.
+func (o *Owner) clockHeld() *ClockHeld {
+	var held *ClockHeld
+	if !errors.As(o.startErr, &held) {
+		errors.As(o.tickErr, &held)
+	}
+	return held
+}
+
 // readTick records one clock reading.
 func (o *Owner) readTick() (admission.ClockReading, error) {
-	reading, err := o.opts.Clock()
+	reading, err := o.readClock()
 	var t admission.ClockTick
 	if err == nil {
 		// A wall-only source needs a separate monotonic sample.
@@ -727,6 +763,13 @@ func (o *Owner) readTick() (admission.ClockReading, error) {
 		return reading, fmt.Errorf("reading the admission clock: %w", err)
 	}
 	o.tickErr, o.degraded, o.lastTick, o.now = nil, t.Degraded, reading.Wall, t.Now
+	o.clockBehind = max(t.Now.Sub(reading.Wall), 0)
+	if !o.clockSaved && !t.Degraded {
+		o.clockSaved = true
+		if o.opts.ClockTrusted != nil {
+			o.opts.ClockTrusted()
+		}
+	}
 	if !t.Degraded {
 		o.degradedSince = time.Time{}
 	} else if o.degradedSince.IsZero() {
@@ -1813,6 +1856,10 @@ func (o *Owner) refreshStatus() {
 	}}
 	if o.degraded && !o.degradedSince.IsZero() {
 		s.Owner.ClockDegradedSeconds = int64(monoNow().Sub(o.degradedSince) / time.Second)
+	}
+	s.Owner.ClockWaitSeconds = int64((o.clockBehind + time.Second - 1) / time.Second)
+	if held := o.clockHeld(); held != nil {
+		s.Owner.ClockHeld, s.Owner.ClockWaitSeconds = true, int64(held.Wait/time.Second)
 	}
 	switch {
 	case o.startErr != nil:

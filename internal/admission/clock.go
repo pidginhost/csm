@@ -72,6 +72,47 @@ func (c Clock) Proven(r ClockReading) time.Time {
 	return at
 }
 
+// NewBootAhead is how far r, taken on another boot than the saved clock, is
+// ahead of the high-water mark: the host's downtime, or the error of a clock
+// that is wrong. Zero within a boot, behind the mark and before the first
+// reading.
+func (c Clock) NewBootAhead(r ClockReading) time.Duration {
+	if !c.Initialized() || r.BootID == c.rec.BootID {
+		return 0
+	}
+	return max(r.Wall.Sub(c.Now()), 0)
+}
+
+// Behind is how far r is behind the high-water mark, zero when it is not.
+func (c Clock) Behind(r ClockReading) time.Duration {
+	if !c.Initialized() {
+		return 0
+	}
+	return max(c.Now().Sub(r.Wall), 0)
+}
+
+// SetBack is the clock with its mark moved back to r, for an operator who
+// says r is right: nothing else ever lowers the mark. The caller moves every
+// time the ledger dated by Behind(r) too, so none changes its age. The
+// elapsed checkpoint stays, so time already credited is not credited again.
+func (c Clock) SetBack(r ClockReading) (Clock, error) {
+	wall, ok := unixNano(r.Wall)
+	if !ok || wall <= 0 || !validBootID(r.BootID) || r.SinceBoot < 0 {
+		return c, refuse(ReasonInvalid, "clock reading is malformed")
+	}
+	if c.Behind(r) == 0 {
+		return c, refuse(ReasonInvalid, "the system clock is not behind the admission clock")
+	}
+	next := c.rec
+	next.HighWater = wall
+	if since := int64(r.SinceBoot); r.BootID == next.BootID && since >= next.CheckSince {
+		next.CheckWall = wall - (since - next.CheckSince)
+	} else {
+		next.CheckWall = min(next.CheckWall, wall)
+	}
+	return Clock{rec: next}, nil
+}
+
 func validBootID(id string) bool {
 	if len(id) != 36 {
 		return false

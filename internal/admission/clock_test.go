@@ -249,3 +249,78 @@ func TestClockProvenForwardCheckpointAndRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// A new boot's first reading can be far ahead of the saved mark because the
+// host was down or because its clock is wrong. Within a boot, and with
+// nothing saved, there is no jump to question.
+func TestClockNewBootAhead(t *testing.T) {
+	c, _ := advance(t, Clock{}, reading(t0, bootA, time.Hour))
+	for _, tc := range []struct {
+		name string
+		c    Clock
+		r    ClockReading
+		want time.Duration
+	}{
+		{"nothing saved", Clock{}, reading(t0.Add(time.Hour), bootB, time.Second), 0},
+		{"same boot", c, reading(t0.Add(time.Hour), bootA, time.Hour+time.Second), 0},
+		{"new boot ahead", c, reading(t0.Add(time.Hour), bootB, time.Second), time.Hour},
+		{"new boot behind", c, reading(t0.Add(-time.Hour), bootB, time.Second), 0},
+	} {
+		if got := tc.c.NewBootAhead(tc.r); got != tc.want {
+			t.Errorf("%s: ahead %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Only an operator moves the mark back. The next tick is then good again,
+// and the elapsed time since the last checkpoint is credited once.
+func TestClockSetBack(t *testing.T) {
+	ahead, _ := advance(t, Clock{}, reading(t0.Add(48*time.Hour), bootA, time.Hour))
+	stalled, tick := advance(t, ahead, reading(t0, bootA, time.Hour+time.Minute))
+	if !tick.Degraded || stalled.Behind(reading(t0, bootA, time.Hour+time.Minute)) != 48*time.Hour {
+		t.Fatalf("stalled tick = %+v", tick)
+	}
+	for _, tc := range []struct {
+		name    string
+		c       Clock
+		now     ClockReading
+		elapsed time.Duration
+	}{
+		{"checkpoint after the correction", stalled, reading(t0.Add(9*time.Minute), bootA, time.Hour+10*time.Minute), 10 * time.Minute},
+		{"checkpoint before the correction", ahead, reading(t0.Add(9*time.Minute), bootA, time.Hour+10*time.Minute), 11 * time.Minute},
+		{"another boot", stalled, reading(t0.Add(9*time.Minute), bootB, time.Minute), 0},
+	} {
+		back, err := tc.c.SetBack(tc.now)
+		if err != nil || !back.Now().Equal(tc.now.Wall) {
+			t.Fatalf("%s: mark %v, %v; want %v", tc.name, back.Now(), err, tc.now.Wall)
+		}
+		data, err := back.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back, err = UnmarshalClock(data); err != nil {
+			t.Fatalf("%s: a clock set back does not decode: %v", tc.name, err)
+		}
+		if proven := back.Proven(tc.now); proven.After(tc.now.Wall) {
+			t.Errorf("%s: proven %v is after the reading", tc.name, proven)
+		}
+		next := tc.now
+		next.Wall, next.SinceBoot = next.Wall.Add(time.Minute), next.SinceBoot+time.Minute
+		if _, tick := advance(t, back, next); tick.Degraded || tick.Elapsed != tc.elapsed || !tick.Now.Equal(next.Wall) {
+			t.Errorf("%s: next tick = %+v, want elapsed %v", tc.name, tick, tc.elapsed)
+		}
+	}
+	for name, r := range map[string]ClockReading{
+		"not behind": reading(t0.Add(48*time.Hour), bootA, 2*time.Hour),
+		"ahead":      reading(t0.Add(49*time.Hour), bootA, 2*time.Hour),
+		"no wall":    reading(time.Time{}, bootA, 2*time.Hour),
+		"bad boot":   reading(t0, "x", 2*time.Hour),
+	} {
+		if got, err := stalled.SetBack(r); refusalReason(err) != ReasonInvalid || got != stalled {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+	if _, err := (Clock{}).SetBack(reading(t0, bootA, 0)); refusalReason(err) != ReasonInvalid {
+		t.Errorf("a clock without a mark was set back: %v", err)
+	}
+}

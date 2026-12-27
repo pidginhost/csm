@@ -265,6 +265,7 @@ Commands:
   store export <path>   Back up bbolt + state + signatures to a tar+zstd archive
   store import <path>   Restore from a backup archive (daemon must be stopped)
   store reset-bot-verify  Drop cached bot PTR verification results (daemon must be stopped)
+  store reset-clock     Set a saved clock that ran ahead back to the system time (daemon must be stopped)
   export --since <when> Dump audit-log events for SIEM backfill (RFC 3339 ts or duration)
   scan <user>   Scan a single account (add --alert to send alerts)
   antispam learn --spam|--forget <file>...  Learn files as spam, or forget what they taught
@@ -928,7 +929,7 @@ func printAdmissionStatusHuman(s *health.Snapshot) {
 		return
 	}
 	o := a.Owner
-	if o.Error != "" {
+	if o.Error != "" && !o.ClockHeld {
 		fmt.Println("admission:        not running; csm doctor names the cause")
 		return
 	}
@@ -954,7 +955,10 @@ func admissionModeHuman(a *health.AdmissionStatus) string {
 	}
 
 	var issue string
+	wait := (time.Duration(o.ClockWaitSeconds) * time.Second).String()
 	switch {
+	case o.ClockHeld:
+		issue = "waiting up to " + wait + " for the clock"
 	case o.ExecutionHeld != "":
 		if o.Executing {
 			return "runs " + paths + "; blocks held" + doctor
@@ -964,6 +968,9 @@ func admissionModeHuman(a *health.AdmissionStatus) string {
 		issue = "clock failed"
 	case o.ClockDegraded:
 		issue = "clock degraded"
+		if o.ClockWaitSeconds > 0 {
+			issue += ", blocks wait " + wait
+		}
 	case o.TurnError != "":
 		issue = "last turn failed"
 	case a.Ingress != nil && !a.Ingress.Admitting:

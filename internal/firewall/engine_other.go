@@ -220,6 +220,10 @@ func (e *Engine) SetLeaseFloor(_ time.Time) {}
 
 func (e *Engine) LeaseNow() time.Time { return time.Now() }
 
+func (e *Engine) HoldClock(_ time.Time) {}
+func (e *Engine) ClockHeld() bool       { return false }
+func (e *Engine) ReleaseClock()         {}
+
 func (e *Engine) SetBootClock(_ func() (string, time.Duration, error)) {}
 
 func (e *Engine) LockedLocalPortUIDs() map[int][]uint32 { return nil }

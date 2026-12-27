@@ -248,7 +248,7 @@ To compare a dry-run window again before admission blocks, keep `auto_response.d
 
 Most operator commands that need live state route through the control socket at `/var/run/csm/control.sock`. This error should only appear in two cases:
 
-- A command intentionally opens the bbolt file directly, such as `csm store compact`, `csm store import`, `csm store reset-bot-verify` or `csm db-clean --drop-object`.
+- A command intentionally opens the bbolt file directly, such as `csm store compact`, `csm store import`, `csm store reset-bot-verify`, `csm store reset-clock` or `csm db-clean --drop-object`.
 - A second daemon starts while one daemon already owns the database.
 
 Fix: stop the daemon before direct-store maintenance commands, then retry:

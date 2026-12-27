@@ -42,7 +42,9 @@ type firewallStartupOps struct {
 	// setBootClock, when set, replaces (*firewall.Engine).SetBootClock.
 	setBootClock func(*firewall.Engine, func() (string, time.Duration, error))
 	leaseWarning func(error)
-	delays       []time.Duration
+	// clockHold, when set, replaces readFirewallClockHold.
+	clockHold func() (time.Time, bool)
+	delays    []time.Duration
 }
 
 func (d *Daemon) startFirewall() {
@@ -123,6 +125,13 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	engine.SetShutdownContext(verdictCtx)
 
 	d.setFirewallEngine(engine)
+	if engine.ClockHeld() {
+		d.wg.Add(1)
+		obs.Go("firewall-clock-hold", func() {
+			defer d.wg.Done()
+			releaseFirewallClock(d.stopCh, clockHoldPoll, engine, ops.readClockHold)
+		})
+	}
 	// A rollback restores the rows of its window's start; they are gated
 	// again as they were here, and the restored blocks are retimed.
 	retime := ops.retime
@@ -214,9 +223,17 @@ func (d *Daemon) newDynDNSResolver(cfg *firewall.FirewallConfig, engine dynDNSEn
 }
 
 func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops firewallStartupOps) (*firewall.Engine, error) {
+	// Before anything reads the rows.
+	if err := finishFirewallClockReset(d.cfg.StatePath); err != nil {
+		csmlog.Error("firewall rows keep the times of the clock that was set back", "err", err)
+	}
 	engine, err := ops.newEngine(effectiveFirewall, d.cfg.StatePath)
 	if err != nil {
 		return nil, fmt.Errorf("initializing firewall: %w", err)
+	}
+	if from, held := ops.readClockHold(); held {
+		csmlog.Warn("system clock is far ahead since boot and not synchronised; temporary blocks count elapsed time until it is")
+		engine.HoldClock(from)
 	}
 
 	// Wire dry-run + verdict callbacks BEFORE Apply() and before the
@@ -364,6 +381,65 @@ func seedFirewallLease(engine *firewall.Engine, ops firewallStartupOps) {
 		return
 	}
 	set(engine, floor)
+}
+
+// clockHoldPoll is how often a held firewall clock asks whether the system
+// clock can be trusted again.
+const clockHoldPoll = 5 * time.Second
+
+func (ops firewallStartupOps) readClockHold() (time.Time, bool) {
+	if ops.clockHold != nil {
+		return ops.clockHold()
+	}
+	return readFirewallClockHold()
+}
+
+// readFirewallClockHold is the saved time the engine's clock must run from
+// while a new boot's clock cannot be trusted: the admission owner waits for
+// the same thing (admissionowner.TrustedReading).
+func readFirewallClockHold() (time.Time, bool) {
+	db := store.Global()
+	if db == nil {
+		return time.Time{}, false
+	}
+	clock, err := store.ReadAdmissionClock(db)
+	if err != nil {
+		return time.Time{}, false
+	}
+	_, err = admissionowner.TrustedReading(clock, admissionowner.ReadClock, admissionowner.ClockSynchronized)
+	var held *admissionowner.ClockHeld
+	return clock.Now(), errors.As(err, &held)
+}
+
+// releaseFirewallClock ends the hold once the clock can be trusted.
+func releaseFirewallClock(stop <-chan struct{}, poll time.Duration, engine *firewall.Engine, hold func() (time.Time, bool)) {
+	tick := time.NewTicker(poll)
+	defer tick.Stop()
+	for {
+		if _, held := hold(); !held {
+			engine.ReleaseClock()
+			return
+		}
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// finishFirewallClockReset completes a clock reset the operator's command
+// could not finish.
+func finishFirewallClockReset(statePath string) error {
+	db := store.Global()
+	if db == nil {
+		return nil
+	}
+	clock, err := store.ReadAdmissionClock(db)
+	if err != nil || !clock.Initialized() {
+		return err
+	}
+	return firewall.FinishClockReset(statePath, clock.Now())
 }
 
 func readBootClock() (string, time.Duration, error) {

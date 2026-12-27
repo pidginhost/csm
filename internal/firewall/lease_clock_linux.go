@@ -73,3 +73,36 @@ func (e *Engine) raiseLeaseLocked(floor time.Time) {
 		e.lease.now = floor.Round(0)
 	}
 }
+
+// HoldClock makes the engine's clock run from from on elapsed time alone
+// until ReleaseClock. The daemon holds it before the first Apply when a new
+// boot's wall clock is far ahead of the saved time and not yet synchronised:
+// a clock that is wrong would end every timed block, and the lease clock
+// never comes back.
+func (e *Engine) HoldClock(from time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.held = leaseReading{}
+	e.held = leaseReading{now: from.Round(0), at: e.expiryNow()}
+	e.lease = leaseReading{}
+}
+
+// ClockHeld reports whether HoldClock is in effect.
+func (e *Engine) ClockHeld() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.held.now.IsZero()
+}
+
+// ReleaseClock ends HoldClock: the wall clock counts again, and the lease
+// clock keeps what it reached.
+func (e *Engine) ReleaseClock() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.held.now.IsZero() {
+		return
+	}
+	now := e.leaseNowLocked()
+	e.held = leaseReading{}
+	e.lease = leaseReading{now: now, at: e.expiryNow()}
+}

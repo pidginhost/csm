@@ -503,6 +503,7 @@ Once this host's admission ledger has started live, restore and `csm store impor
 |------|--------|
 | `--only=baseline`, and the archive carries the firewall state | Refused too, because it puts that file beside the newer ledger. |
 | `--only=firewall` | Not refused. |
+| The archive's clock is later than the present, because it was made while the system clock ran ahead | Refused too. |
 | The host ledger never started live, or the host has none | Not subject to this comparison. |
 | This build cannot read the host ledger, including a truncated database | Not refused, so a restore can repair it. |
 
@@ -724,7 +725,27 @@ Shields before 2.2.0 let any account switch the Shield off with a `.csm-shield-d
 | `csm store export <path>` | Write a tar+zstd backup containing the bbolt store, the state directory, and the signature-rules cache. Daemon must be running. See [Store export](#store-export). |
 | `csm store import <path>` | Restore from a backup archive. Daemon must be stopped. Default restores everything. See [Store import flags](#store-import-flags). |
 | `csm store reset-bot-verify` | Drop cached bot PTR verification results and missing-PTR records so the next scan re-runs reverse DNS checks. Requires the daemon to be stopped because bbolt holds an exclusive file lock while running. |
+| `csm store reset-clock` | Print the saved admission clock beside the system time. Add `--confirm` to set the saved clock back. Requires the daemon to be stopped. See [Resetting the saved clock](#resetting-the-saved-clock). |
 | `csm export --since <when>` | Dump audit-log events for SIEM backfill. Daemon must be running. See [Audit export](#audit-export). |
+
+### Resetting the saved clock
+
+CSM saves the latest system time it admitted blocks at and never lowers it by itself. Otherwise someone who can set the clock back could free up block budget. If the clock ran ahead and was then corrected, automatic blocks wait until the system time passes the saved time. `csm doctor` says so and for how long.
+
+Check that the system clock is right, then:
+
+```bash
+systemctl stop csm
+csm store reset-clock            # prints both clocks, changes nothing
+csm store reset-clock --confirm
+systemctl start csm
+```
+
+- Every time the admission ledger recorded moves back with the clock. Blocks end after the time they had left. The hourly budget is not refilled.
+- Firewall blocks written while the clock was ahead move too. Temporary allow rules do not: check an address with `csm firewall lookup <ip>`.
+- The command refuses when the system clock is not behind the saved time.
+- With `--confirm`, the [action log](action-log.md) records the command, whether it worked or not, with both times.
+- If the command is interrupted, run it again or start the daemon. Either one finishes it.
 
 ### Store export
 

@@ -234,6 +234,7 @@ func (s *sender) announceStop() bool {
 		return true
 	}
 	h := admission.IngressHealth{}
+	held := false
 	cause := "the owner has not started"
 	// Read stop state and its cause together: a recovery between them
 	// must not report a healthy ingress as stopped.
@@ -241,6 +242,7 @@ func (s *sender) announceStop() bool {
 		if s.o.ingress != nil {
 			h = s.o.ingress.Health()
 		}
+		held = s.o.clockHeld() != nil
 		for _, err := range []error{s.o.startErr, s.o.drainErr, s.o.tickErr, s.o.snapshotErr} {
 			if err != nil {
 				cause = err.Error()
@@ -248,7 +250,8 @@ func (s *sender) announceStop() bool {
 			}
 		}
 		return nil
-	}); err != nil || s.o.stopping.Load() {
+	}); err != nil || held || s.o.stopping.Load() {
+		// The wait for the clock is bounded and status shows it.
 		return false
 	}
 	if h.Admitting {
