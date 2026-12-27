@@ -1,6 +1,7 @@
 package eximlog
 
 import (
+	"hash/maphash"
 	"net"
 	"strings"
 	"sync"
@@ -16,13 +17,15 @@ import (
 // Exim logs it before the client has sent anything.
 
 const (
-	// connectionMemory is how long a logged connection counts as open.
+	// connectionMemory is how long a logged connection counts as open, at
+	// least. It can count for twice as long.
 	// shortcut: a client connected for longer, or since before CSM started,
 	// is unknown, so guessing the port of another client's live connection
 	// names that client; track closed connections if Exim logs them safely.
 	connectionMemory = 2 * time.Hour
-	// maxConnections bounds the connections remembered in that time.
-	maxConnections = 100000
+	// connectionBits is the size of one filter. A million connections set
+	// two fifths of it.
+	connectionBits = 1 << 23
 )
 
 var junkHeloProbe atomic.Pointer[func() bool]
@@ -37,40 +40,68 @@ func acceptsJunkHelo() bool {
 	return probe != nil && (*probe)()
 }
 
+// connectionLog holds two Bloom filters, of the current period and the one
+// before. They can take a stranger for connected, which names nobody, but
+// never forget a client, which would leave an imitated one as the only
+// candidate. A flood therefore cannot make room by pushing clients out.
 type connectionLog struct {
-	mu   sync.Mutex
-	seen map[string]time.Time
-	// lost is when connections were last dropped to stay within bounds.
-	lost time.Time
+	mu            sync.Mutex
+	since         time.Time // start of the current period
+	recent, older [connectionBits / 64]uint64
 }
 
-var connections connectionLog
+var (
+	connections    connectionLog
+	connectionSeed = maphash.MakeSeed()
+)
 
 func (c *connectionLog) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seen, c.lost = nil, time.Time{}
+	// The next use starts over.
+	c.since = time.Time{}
+}
+
+// turn starts a new period once the current one is over.
+func (c *connectionLog) turn(now time.Time) {
+	age := now.Sub(c.since)
+	if age < connectionMemory {
+		return
+	}
+	if age < 2*connectionMemory {
+		c.older = c.recent
+	} else {
+		clear(c.older[:])
+	}
+	clear(c.recent[:])
+	c.since = now
+}
+
+// connectionSlots returns the four bits of a peer.
+func connectionSlots(peer string) (slots [4]uint64) {
+	h := maphash.String(connectionSeed, peer)
+	for i := range slots {
+		slots[i] = (h + uint64(i)*(h>>32|1)) % connectionBits
+	}
+	return slots
 }
 
 func (c *connectionLog) note(peer string, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.seen) >= maxConnections {
-		for old, at := range c.seen {
-			if now.Sub(at) > connectionMemory {
-				delete(c.seen, old)
-			}
-		}
-		if len(c.seen) >= maxConnections {
-			// Dropping only some could leave an imitated client as the only
-			// one of a line that is known.
-			c.seen, c.lost = nil, now
-		}
+	c.turn(now)
+	for _, n := range connectionSlots(peer) {
+		c.recent[n/64] |= 1 << (n % 64)
 	}
-	if c.seen == nil {
-		c.seen = make(map[string]time.Time)
+}
+
+func (c *connectionLog) connected(peer string) bool {
+	recent, older := true, true
+	for _, n := range connectionSlots(peer) {
+		recent = recent && c.recent[n/64]&(1<<(n%64)) != 0
+		older = older && c.older[n/64]&(1<<(n%64)) != 0
 	}
-	c.seen[peer] = now
+	return recent || older
 }
 
 // only returns the one peer with an open connection. Several connections of
@@ -78,12 +109,10 @@ func (c *connectionLog) note(peer string, now time.Time) {
 func (c *connectionLog) only(peers []loggedPeer, now time.Time) *loggedPeer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.lost.IsZero() && now.Sub(c.lost) <= connectionMemory {
-		return nil
-	}
+	c.turn(now)
 	var found *loggedPeer
 	for _, p := range peers {
-		if at, ok := c.seen[p.text]; !ok || now.Sub(at) > connectionMemory {
+		if !c.connected(p.text) {
 			continue
 		}
 		if found == nil {

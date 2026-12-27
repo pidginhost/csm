@@ -171,28 +171,63 @@ func TestOrdinaryPeersNeedNoEvidence(t *testing.T) {
 	}
 }
 
-// Filling the memory must not leave an imitated client as the only one known.
-func TestConnectionFloodSettlesNothing(t *testing.T) {
+// A busy server or a flood must neither stop lines from being settled nor make
+// an imitated client the only one known.
+func TestConnectionFloodKeepsSettling(t *testing.T) {
 	junkHeloExim(t, true)
 	line := junkHeloLines["failure"]
 	now := time.Now()
 	connections.note(junkRealPeer, now)
-	for i := range maxConnections {
-		connections.note(fmt.Sprintf("[192.0.2.1]:%d", i), now)
+	for i := range 200000 {
+		connections.note(fmt.Sprintf("[2001:db8::%x]:%d", i>>8, 1024+i&255), now)
+	}
+	if got := ClientIP(line); got != "198.51.100.7" {
+		t.Errorf("after a flood ClientIP = %q, want 198.51.100.7", got)
 	}
 	connections.note(junkFakePeer, now)
 	if got := ClientIP(line); got != "" {
-		t.Errorf("after a flood ClientIP = %q, want none", got)
+		t.Errorf("with both connected ClientIP = %q, want none", got)
 	}
-	if n := len(connections.seen); n > maxConnections {
-		t.Errorf("remembers %d connections, more than %d", n, maxConnections)
+}
+
+// With every bit set each address may be connected, so none is named.
+func TestFullConnectionLogNamesNobody(t *testing.T) {
+	junkHeloExim(t, true)
+	NoteConnection(fmt.Sprintf(junkConnected, junkRealPeer))
+	for i := range connections.recent {
+		connections.recent[i] = ^uint64(0)
 	}
-	// Old connections leave without a trace.
-	connections.reset()
-	connections.note(junkFakePeer, now.Add(-2*connectionMemory))
-	connections.note(junkRealPeer, now)
-	if got := ClientIP(line); got != "198.51.100.7" {
-		t.Errorf("a closed connection still counts: ClientIP = %q", got)
+	if got := ClientIP(junkHeloLines["failure"]); got != "" {
+		t.Errorf("ClientIP = %q, want none", got)
+	}
+}
+
+func TestConnectionMemory(t *testing.T) {
+	line := junkHeloLines["failure"]
+	for _, tc := range []struct {
+		age  time.Duration // of the imitated client's connection
+		busy bool          // other connections came in between
+		want string
+	}{
+		{connectionMemory - time.Minute, true, ""},
+		{connectionMemory - time.Minute, false, ""},
+		{2*connectionMemory + time.Minute, true, "198.51.100.7"},
+		{2*connectionMemory + time.Minute, false, "198.51.100.7"},
+	} {
+		junkHeloExim(t, true)
+		now := time.Now()
+		// An earlier connection starts the period the next one falls into.
+		connections.note("[192.0.2.1]:25", now.Add(-tc.age-connectionMemory+2*time.Minute))
+		connections.note(junkFakePeer, now.Add(-tc.age))
+		if tc.busy {
+			for at := tc.age; at > 0; at -= 10 * time.Minute {
+				connections.note("[192.0.2.1]:26", now.Add(-at))
+			}
+		}
+		connections.note(junkRealPeer, now)
+		if got := ClientIP(line); got != tc.want {
+			t.Errorf("connected %v ago, busy %v: ClientIP = %q, want %q", tc.age, tc.busy, got, tc.want)
+		}
 	}
 }
 
