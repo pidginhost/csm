@@ -1002,12 +1002,13 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 					hasLocalCopy = true
 				}
 			case "save":
-				if strings.TrimSpace(a.arg) == "/dev/null" {
+				switch {
+				case strings.TrimSpace(a.arg) == "/dev/null":
 					hasDevNull = true
 					hasMatchAllDevNull = hasMatchAllDevNull || a.matchesAll
-				} else if a.unresolved {
+				case a.unresolved:
 					uncertainSave = true
-				} else {
+				default:
 					hasLocalCopy = true
 				}
 			case "pipe":
