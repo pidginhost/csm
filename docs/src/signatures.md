@@ -604,7 +604,16 @@ The reverse shell signatures need a shell that takes its commands from the netwo
 A unit is judged by its commands, with continued lines read the way systemd reads them. Versions before 240 treat a comment line inside a continued command as part of it, so CSM checks that text too.
 
 - In `ExecStart`, a path in a temporary or shared memory directory is evidence. So is `curl`, `wget` or netcat. CSM does not guess whether the use is harmless.
-- The other `Exec` lines follow the same rule, with two exceptions. A line that only creates, removes or changes permissions of files is not evidence. Neither is an application's own `tmp` directory, such as `/srv/app/tmp/pids`.
+- The other `Exec` lines follow the same rule, with three exceptions:
+  - A line that only creates, removes or changes permissions of files.
+  - An application's own `tmp` directory, such as `/srv/app/tmp/pids`.
+  - One plain `curl` or `wget` call to `localhost`, `127.0.0.0/8` or `[::1]`, such as a health check.
+- Quotes and escapes do not hide a path or a tool. CSM checks each command as written and again with its quotes and escapes resolved.
+
+A local call is reported when CSM cannot tell that it stays on this machine and leaves no file:
+
+- It uses an option that CSM does not know as harmless, such as `curl -L` or `curl -o` with a file. `wget` must have `--spider`, `-O -` or `-O /dev/null`, because it writes a file by default.
+- It uses a variable such as `${PORT}`, runs in a shell, or shares its line with another command.
 
 CSM reads units in site directories. It does not scan the units that packages install.
 
