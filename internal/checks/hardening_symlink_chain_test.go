@@ -46,6 +46,12 @@ func (h symlinkHost) link(target, at string) {
 	if err := os.Symlink(target, at); err != nil {
 		h.t.Fatal(err)
 	}
+	// Root's own links outside the account do not count.
+	if os.Getuid() == 0 {
+		if err := os.Lchown(at, 1000, 1000); err != nil {
+			h.t.Fatal(err)
+		}
+	}
 }
 
 // want scans and compares the flagged links, given relative to the home root.
@@ -280,6 +286,31 @@ func TestSymlinkBelowPathMaxIsReported(t *testing.T) {
 			got := CheckSymlinkAttacks(context.Background(), nil, nil)
 			if len(got) == 0 || got[0].Severity != alert.Critical || got[0].TenantID != "alice" {
 				t.Errorf("%d findings, want the path reported", len(got))
+			}
+		})
+	}
+}
+
+// Only root's own links in a linked directory outside the account are ordinary.
+func TestSymlinkInLinkedDirectoryCountsForEveryOwner(t *testing.T) {
+	withAccountHomeRoots(t, "/home")
+	withJailMountRoots(t)
+	for name, tc := range map[string]struct{ home, link uint32 }{
+		"the account's":           {1000, 1000},
+		"another account's":       {1000, 1001},
+		"account in a root home":  {0, 1000},
+		"root's, in a system dir": {1000, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withMockOS(t, &linkedOS{
+				links: map[string]string{"/home/alice/public_html/a": "/srv/d", "/srv/d/b": "/home/bob/f"},
+				owner: map[string]uint32{"/home/alice": tc.home, "/srv/d/b": tc.link},
+				dirs:  map[string]string{"/home/alice/public_html": "a", "/srv/d": "b"},
+			})
+			var findings []alert.Finding
+			scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 4, &findings)
+			if want := min(int(tc.link), 1); len(findings) != want {
+				t.Errorf("findings = %+v, want %d", findings, want)
 			}
 		})
 	}

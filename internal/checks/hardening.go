@@ -253,20 +253,13 @@ var symlinkMaxWork = 1 << 28
 type symlinkScan struct {
 	ctx           context.Context
 	user, homeDir string
-	uid           uint32 // owner of the home, 0 when unknown
 	findings      *[]alert.Finding
 	scanned       map[string]int // directory -> depth it was scanned to
 	work          int            // counts up to symlinkMaxWork
 }
 
 func newSymlinkScan(ctx context.Context, user, homeDir string, findings *[]alert.Finding) *symlinkScan {
-	s := &symlinkScan{ctx: ctx, user: user, homeDir: homeDir, findings: findings, scanned: make(map[string]int)}
-	info, err := osFS.Stat(homeDir)
-	markTenantReadError(ctx, "symlink_attacks", err)
-	if err == nil {
-		s.uid, _, _ = sensitiveFileOwnership(info)
-	}
-	return s
+	return &symlinkScan{ctx: ctx, user: user, homeDir: homeDir, findings: findings, scanned: make(map[string]int)}
 }
 
 // spend counts n bytes of path handled at path. It returns false, after a
@@ -285,8 +278,8 @@ func (s *symlinkScan) spend(path string, n int) bool {
 
 func (s *symlinkScan) spent() bool { return s.work > symlinkMaxWork }
 
-// directory scans dir. Outside the account, only links the account itself put
-// there count.
+// directory scans dir. Outside the account, root's own links do not count. Any
+// other user's do: it can be a second account of the same attacker.
 func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
 	if maxDepth <= s.scanned[dir] || s.ctx.Err() != nil || s.spent() {
 		return
@@ -313,7 +306,7 @@ func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
 			}
 			continue
 		}
-		if outside && !s.owns(fullPath) {
+		if outside && rootOwnsLink(fullPath) {
 			continue
 		}
 		target := s.follow(fullPath)
@@ -330,16 +323,6 @@ func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
 		inside := targetUser == s.user || strings.HasPrefix(target+"/", s.homeDir+"/")
 		s.directory(target, maxDepth-1, !inside)
 	}
-}
-
-func (s *symlinkScan) owns(path string) bool {
-	info, err := osFS.Lstat(path)
-	markTenantReadError(s.ctx, "symlink_attacks", err)
-	if err != nil {
-		return false
-	}
-	owner, _, ok := sensitiveFileOwnership(info)
-	return ok && s.uid != 0 && owner == s.uid
 }
 
 // follow resolves link the way the kernel does and judges the path after every

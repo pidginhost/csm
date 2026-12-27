@@ -28,7 +28,7 @@ Both the packaged service unit and the installer-generated one give CSM a lower 
 | `php_content` | Suspicious PHP functions (exec, eval, system, passthru), including names a script hides. See [Hidden function names](#hidden-function-names). |
 | `group_writable_php` | World/group-writable PHP files (privilege escalation) |
 | `js_keylogger_dataflow` | JavaScript keystroke exfiltration found by AST data-flow analysis. See [JavaScript keylogger analysis](#javascript-keylogger-analysis). |
-| `symlink_attacks` | Links in a site folder to another account, to protected system files, or to a directory that contains them, such as `/` or `/home`. CSM follows every link in between, a document root that is itself a link, and links inside a linked folder. An account whose links take too long to follow is reported, and the rest of its links are not checked. |
+| `symlink_attacks` | Links in a site folder to another account, to protected system files, or to a directory that contains them, such as `/` or `/home`. CSM follows every link in between, a document root that is itself a link, and links inside a linked folder. Outside the account, links that root owns do not count. An account whose links take too long to follow is reported, and the rest of its links are not checked. |
 | `exposed_files` | Web-downloadable sensitive files under document roots. See [Exposed files](#exposed-files). |
 
 ### Scans that run on every deep cycle

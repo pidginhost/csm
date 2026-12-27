@@ -61,6 +61,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports links in a site folder that reach another account or a protected system file through other links.
 - CSM now reports an account whose links take too long to follow, and goes on with the other accounts.
 - CSM now reports links in a site folder that lead to a path too long to open directly.
+- CSM now reports dangerous links in a linked folder outside the account also when another user owns them.
 
 ### Changed
 
