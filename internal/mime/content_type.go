@@ -180,6 +180,12 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 			markPartial(result, "message header repeats boundary with different values")
 		}
 	}
+	for _, value := range append(h.otherBoundaries, h.boundary) {
+		// Some readers drop spaces at the end, others look for them.
+		if strings.TrimRight(value, " \t\r\n") != value {
+			markPartial(&boundaryProblems, "message boundary ends in a space")
+		}
+	}
 	if boundaryProblems.Partial {
 		markPartial(result, boundaryProblems.PartialReason)
 		h.unclear = true

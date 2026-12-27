@@ -106,6 +106,11 @@ func TestMailWalkUnclearBoundaryIsReported(t *testing.T) {
 			t.Errorf("%s: unread part reported as complete", name)
 		}
 	}
+	// One reader ends the message at the first closing line, another goes on.
+	body := "--B\n\nhello\n--B--\n--B " + part + "B --\n"
+	if decoded, complete := decodeBase64Body([]byte(body), []string{`multipart/mixed; boundary="B "`}); complete && !strings.Contains(decoded, encodedPhishHTML) {
+		t.Error("part behind an early closing line reported as complete")
+	}
 	for _, ct := range []string{"multipart/mixed; boundary*0=A; boundary*1=B", `multipart/mixed; boundary="AB"; charset=utf-8`, `multipart/mixed; boundary="AB" charset=utf-8`, "multipart/mixed; boundary=AB charset=utf-8", "multipart/mixed; boundary*0*=us-ascii''%41; boundary*1=B", "text/plain; charset=us-ascii (plain)", "", "text/html UTF-8", "text/html; charset=utf-8, text/plain", "text/html charset=UTF-8", "html"} {
 		decoded, complete := decodeBase64Body([]byte("--AB"+part+"AB--\n"), []string{ct})
 		if !complete || strings.HasPrefix(ct, "multipart") != strings.Contains(decoded, encodedPhishHTML) {

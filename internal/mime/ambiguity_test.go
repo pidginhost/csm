@@ -150,3 +150,16 @@ func TestDispositionWordInFilename(t *testing.T) {
 		}
 	}
 }
+
+// Readers disagree on spaces at the end of a boundary.
+func TestBoundaryEndingInSpace(t *testing.T) {
+	for _, header := range []string{`boundary="B "`, "boundary*=''B%20", "boundary*0=B; boundary*1=\" \"", `boundary=B; boundary="B "`} {
+		for _, body := range []string{zipPart(t), "--B\r\n\r\nhello\r\n--B--\r\n" + zipPart(t), "--B \r\n\r\nhello\r\n" + zipPart(t) + "\r\n--B --\r\n"} {
+			for where, r := range parseBothWays(t, []string{"Content-Type: multipart/mixed; " + header}, body) {
+				if !r.Partial && !slices.Contains(partNames(r), "run.exe") {
+					t.Errorf("%s %s: complete without archive contents: %v", where, header, partNames(r))
+				}
+			}
+		}
+	}
+}
