@@ -301,8 +301,11 @@ func TestSymlinkThroughProcessDirectories(t *testing.T) {
 		"/proc/self/cwd": 1, "/proc/self/cwd/home/bob/f": 1, "/proc/self/cwd/../../bob/f": 1, "/proc/self/task/12/cwd/f": 1,
 		"/proc/thread-self/cwd/f": 1, "/proc/123/cwd/f": 1, "/dev/fd/../cwd/f": 1, "/proc/thread-self/../../cwd/home/bob/f": 1,
 		"/proc/self/root/../home/bob/f": 1, "/proc/thread-self/../../../self/root/home/bob/f": 1,
+		"/proc/self/fd": 1, "/dev/fd": 1, "/proc/123/task/123/fd": 1, "/proc/self/fd/5": 1, "/proc/self/fd/1/../5/bob/f": 1,
+		"/proc/self/fd/1/bob/f": 1, "/proc/self/root/dev/fd/12/../bob/f": 1,
 
 		"/proc/cpuinfo": 0, "/proc/self/mounts": 0, "/proc/self/fd/1": 0, "/dev/fd/1": 0, "/proc/self/cwdx": 0,
+		"/proc/123/fd/2": 0, "/proc/thread-self/fd/0": 0, "/proc/self/fdinfo/5": 0,
 		"/proc/self/root/../home/alice/x": 0, "/process": 0,
 	} {
 		links := map[string]string{"/home/alice/public_html/a": target, "/dev/fd": "/proc/self/fd"}
@@ -315,6 +318,51 @@ func TestSymlinkThroughProcessDirectories(t *testing.T) {
 			t.Errorf("target %q: findings = %+v, want %d", target, findings, want)
 		}
 	}
+}
+
+// A web server that has a folder above the accounts open lends it to every link
+// it follows.
+func TestSymlinkThroughOpenDirectoryOfAProcess(t *testing.T) {
+	const below = "/victim/public_html/wp-config.php"
+	pid := os.Getpid()
+	for name, tc := range map[string]struct{ target, request string }{
+		"own process":          {"/proc/self/fd/N" + below, ""},
+		"device name":          {"/dev/fd/N" + below, ""},
+		"thread":               {"/proc/thread-self/fd/N" + below, ""},
+		"process number":       {fmt.Sprintf("/proc/%d/fd/N%s", pid, below), ""},
+		"thread number":        {fmt.Sprintf("/proc/%d/task/%d/fd/N%s", pid, pid, below), ""},
+		"directory alone":      {"/proc/self/fd/N", below},
+		"list of what is open": {"/proc/self/fd", "/N" + below},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newSymlinkHost(t)
+			dir, err := os.Open(h.home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = dir.Close() }()
+			number := strings.NewReplacer("/N", fmt.Sprint("/", dir.Fd()))
+			at := filepath.Join(h.web, "a")
+			h.link(number.Replace(tc.target), at)
+			if b, err := os.ReadFile(at + number.Replace(tc.request)); err != nil || string(b) != "SECRET" {
+				t.Fatalf("read %q, %v", b, err)
+			}
+			h.want("alice/public_html/a")
+		})
+	}
+}
+
+// The process can start after the scan.
+func TestSymlinkThroughProcessThatIsNotRunning(t *testing.T) {
+	h := newSymlinkHost(t)
+	want := []string{}
+	for i, place := range []string{"cwd/home/bob/f", "fd/5/bob/f", "task/999999999/cwd/f", "fd", "task", "root" + h.victims} {
+		h.link("/proc/999999999/"+place, filepath.Join(h.web, fmt.Sprint(i)))
+		want = append(want, fmt.Sprint("alice/public_html/", i))
+	}
+	h.link("/proc/999999999/fd/1", filepath.Join(h.web, "log"))
+	h.link("/proc/999999999/status", filepath.Join(h.web, "status"))
+	h.want(want...)
 }
 
 // Only root's own links in a linked directory outside the account are ordinary.

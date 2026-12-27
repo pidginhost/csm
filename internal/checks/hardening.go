@@ -358,8 +358,8 @@ func (s *symlinkScan) follow(link string) string {
 			cur = "/"
 		case next == "/proc/thread-self":
 			cur = "/proc/self/task/0"
-		case procCwd.MatchString(next):
-			s.report("Symlink through the working directory of a process: "+link, "User: "+s.user+"\nWhat it opens depends on the process that follows it", link)
+		case procOpen.MatchString(next) && (rest != "" || !procStdio.MatchString(next)):
+			s.report("Symlink through the working directory or an open file of a process: "+link, "User: "+s.user+"\nWhat it opens depends on the process that follows it", link)
 			return ""
 		default:
 			procLink = false
@@ -370,8 +370,9 @@ func (s *symlinkScan) follow(link string) string {
 			}
 			continue
 		}
-		// A home can itself be root's link to another volume.
-		if strings.HasPrefix(s.homeDir+"/", next+"/") || strings.HasPrefix(next, "/proc/self") {
+		// A home can itself be root's link to another volume. A process that is
+		// not running now can be when the link is opened.
+		if strings.HasPrefix(s.homeDir+"/", next+"/") || strings.HasPrefix(next, "/proc/self") || procDirectory.MatchString(next) {
 			cur = next
 			continue
 		}
@@ -474,8 +475,11 @@ func (s *symlinkScan) report(message, details, link string) {
 
 var (
 	procRootPrefix = regexp.MustCompile(`^(?:/proc/(?:self|thread-self|[0-9]+)(?:/task/[0-9]+)?/root)+(?:/|$)`)
-	procCwd        = regexp.MustCompile(`^/proc/(?:self|[0-9]+)(?:/task/[0-9]+)?/cwd$`)
-	procDirectory  = regexp.MustCompile(`^/proc(?:/(?:self|thread-self|[0-9]+)(?:/task(?:/[0-9]+)?)?)?$`)
+	procOpen       = regexp.MustCompile(`^/proc/(?:self|[0-9]+)(?:/task/[0-9]+)?/(?:cwd|fd/[0-9]+)$`)
+	// procStdio names the standard streams. They are no directory, and log
+	// files are often links to them.
+	procStdio     = regexp.MustCompile(`/fd/[012]$`)
+	procDirectory = regexp.MustCompile(`^/proc(?:/(?:self|thread-self|[0-9]+)(?:/task(?:/[0-9]+)?|(?:/task/[0-9]+)?/fd)?)?$`)
 )
 
 func symlinkTargetSensitive(target string) bool {
