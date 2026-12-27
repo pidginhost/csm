@@ -95,6 +95,7 @@ var firewallSites = map[string]string{
 	"internal/webui/block_lifetime.go:Server.blockIPForUndo":                                  "funnel",
 	"internal/webui/block_lifetime.go:Server.blockIPPreservingLifetime":                       "funnel",
 	"internal/webui/block_lifetime.go:Server.unblockIPForUndo":                                "funnel",
+	"internal/webui/block_lifetime.go:Server.undoSnapshotBlocks":                              "funnel",
 	"internal/webui/block_lifetime.go:Server.restoreBlock":                                    "funnel",
 	"internal/webui/firewall_api.go:Server.apiFirewallAllowIP":                                "manual",
 	"internal/webui/firewall_api.go:Server.apiFirewallDenySubnet":                             "manual",
