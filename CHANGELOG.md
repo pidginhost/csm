@@ -88,6 +88,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - WordPress settings saved as a text file or under another backup name are now reported when anyone can download them.
 - Messages an operator releases from the email quarantine are now delivered instead of being quarantined again.
 - Mail refused over an encrypted connection because of this server's address now counts toward the outbound reputation alert.
+- Outgoing mail refused by an SPF or DMARC policy is now reported when the refusal came over an unencrypted connection.
 
 ### Fixed
 

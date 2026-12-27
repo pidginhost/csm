@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1487,6 +1488,10 @@ func parseDKIMFailureDomain(line string) string {
 	return rest[:end]
 }
 
+// mailAddressRe matches a word holding a mail address. Exim and the remote
+// server repeat the recipient, and dmarc@ or spf@ there is only a mailbox.
+var mailAddressRe = regexp.MustCompile(`\S*@\S*`)
+
 // parseSPFDMARCRejection extracts the sender domain and rejection reason from
 // an exim ** permanent failure line. Exim names the sender there only when
 // asked to, so the message's arrival is the fallback.
@@ -1496,7 +1501,7 @@ func parseSPFDMARCRejection(line string) (senderDomain, reason string) {
 		return "", ""
 	}
 	sender, reason, ok := eximlog.DeliveryFailure(text)
-	if !ok || !isSPFDMARCRelated(reason) {
+	if !ok || !isSPFDMARCRelated(mailAddressRe.ReplaceAllString(reason, " ")) {
 		return "", ""
 	}
 	domain := extractDomainFromEmail(sender)
