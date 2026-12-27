@@ -18,7 +18,7 @@ A load or PHP process warning stays one finding while the condition lasts, even 
 
 | Check | What it monitors |
 |-------|-----------------|
-| `perf_php_handler` | PHP handler type (DSO vs CGI vs FPM) and configuration |
+| `perf_php_handler` | On LiteSpeed, PHP versions whose handler in use is CGI |
 | `perf_mysql_config` | MySQL my.cnf settings (buffer pool, connections, query cache) |
 | `perf_redis_config` | Redis memory limits, persistence, eviction policy |
 | `perf_error_logs` | Bloated `error_log` files in every document root, with growth rate |

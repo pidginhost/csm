@@ -597,22 +597,24 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 	// Try whmapi1 first
 	out, err := runCmd("whmapi1", "php_get_handlers", "--output=json")
 	if err == nil && len(out) > 0 {
-		// Parse JSON: look for handler entries with type "cgi"
 		var result struct {
 			Metadata whmMetadata `json:"metadata"`
 			Data     struct {
-				Handlers []struct {
+				Versions []struct {
 					Version string `json:"version"`
-					Handler string `json:"handler"`
-					Type    string `json:"type"`
-				} `json:"handlers"`
+					// WHM also lists the handlers a version could use, and
+					// cgi is always among them.
+					Current string `json:"current_handler"`
+				} `json:"version_handlers"`
 			} `json:"data"`
 		}
-		if jsonErr := json.Unmarshal(out, &result); jsonErr == nil && result.Data.Handlers != nil && !result.Metadata.failed() {
-			for _, h := range result.Data.Handlers {
-				t := strings.ToLower(h.Handler + " " + h.Type)
-				if strings.Contains(t, "cgi") && !strings.Contains(t, "lsapi") && !strings.Contains(t, "fpm") {
-					cgiVersions = append(cgiVersions, h.Version)
+		if jsonErr := json.Unmarshal(out, &result); jsonErr == nil && result.Data.Versions != nil && !result.Metadata.failed() {
+			for _, v := range result.Data.Versions {
+				switch v.Current {
+				case "":
+					markCheckIncomplete(ctx, "perf_php_handler")
+				case "cgi":
+					cgiVersions = append(cgiVersions, v.Version)
 				}
 			}
 		} else {
@@ -621,6 +623,7 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 	} else {
 		// Fallback: read /etc/cpanel/ea4/ea4.conf
 		data, readErr := osFS.ReadFile("/etc/cpanel/ea4/ea4.conf")
+		answered := false
 		if readErr == nil {
 			for _, line := range strings.Split(string(data), "\n") {
 				line = strings.TrimSpace(line)
@@ -632,13 +635,15 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 				if len(parts) != 2 {
 					continue
 				}
+				answered = true
 				val := strings.TrimSpace(parts[1])
 				if val == "cgi" {
 					versionPart := strings.TrimSpace(parts[0])
 					cgiVersions = append(cgiVersions, versionPart)
 				}
 			}
-		} else if !commandAbsent(err) || !os.IsNotExist(readErr) {
+		}
+		if !answered && (!commandAbsent(err) || !os.IsNotExist(readErr)) {
 			// Neither WHM nor its settings file answered. A LiteSpeed host
 			// without cPanel has neither.
 			markCheckIncomplete(ctx, "perf_php_handler")

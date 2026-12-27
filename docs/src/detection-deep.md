@@ -1231,7 +1231,7 @@ The full audit runs on the email audit interval. The next deep scan picks up edi
 
 | Check | Description |
 |-------|-------------|
-| `perf_php_handler` | PHP handler configuration (DSO vs CGI vs FPM) |
+| `perf_php_handler` | On LiteSpeed, PHP versions whose handler in use is CGI |
 | `perf_mysql_config` | MySQL my.cnf optimization |
 | `perf_redis_config` | Redis configuration |
 | `perf_error_logs` | Error log file growth (bloat) |

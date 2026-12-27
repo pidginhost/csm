@@ -406,7 +406,7 @@ func newFullInputHost(t *testing.T) *inputHost {
 			{"whmapi1 modsec_is_installed", "installed: 1\n"},
 			{"whmapi1 modsec_get_configs", `{"data":{"configs":[{"active":1,"config":"modsec_vendor_configs/OWASP/a.conf","vendor_id":"OWASP"}]},"metadata":{"result":1}}`},
 			{"whmapi1 modsec_get_vendors", `{"data":{"vendors":[{"enabled":1,"vendor_id":"OWASP","path":"/etc/apache2/conf.d/modsec_vendor_configs/OWASP"}]},"metadata":{"result":1}}`},
-			{"whmapi1 php_get_handlers", `{"data":{"handlers":[{"version":"ea-php81","handler":"cgi"}]}}`},
+			{"whmapi1 php_get_handlers", `{"metadata":{"result":1},"data":{"version_handlers":[{"version":"ea-php81","current_handler":"cgi","available_handlers":["cgi","lsapi"]}]}}`},
 			{"mysql -N -B -e SELECT user, host FROM mysql.user", "mysql\tlocalhost\n"},
 			{"mysql -N -B -e SELECT TABLE_SCHEMA", ""},
 			{"mysql -N -B -u a -h localhost a -e (SELECT 'site' AS kind", "site\tsiteurl\thttps://example.com\t\t19\tsite\n"},
@@ -1106,14 +1106,30 @@ func TestWAFStatusWithoutPanelIsIncompleteWhenAFileFails(t *testing.T) {
 func TestUnusableAnswerIsNoAnswer(t *testing.T) {
 	h := newFullInputHost(t)
 	answers := h.commands
+	for _, reply := range []string{
+		"<html>busy</html>",
+		`{"metadata":{"result":1},"data":{}}`,
+		`{"metadata":{"result":1},"data":{"version_handlers":[{"version":"ea-php81","available_handlers":["cgi","lsapi"]}]}}`,
+	} {
+		h.commands = func(call string) ([]byte, error) {
+			if strings.HasPrefix(call, "whmapi1 php_get_handlers") {
+				return []byte(reply), nil
+			}
+			return answers(call)
+		}
+		if incomplete, _ := h.scan(t, "perf_php_handler", CheckPHPHandler); !incomplete {
+			t.Errorf("complete although WHM did not say which handlers are in use: %s", reply)
+		}
+	}
 	h.commands = func(call string) ([]byte, error) {
 		if strings.HasPrefix(call, "whmapi1 php_get_handlers") {
-			return []byte("<html>busy</html>"), nil
+			return nil, syscall.EIO
 		}
 		return answers(call)
 	}
+	h.write(t, "/etc/cpanel/ea4/ea4.conf", "{\"timeout\": 300}\n")
 	if incomplete, _ := h.scan(t, "perf_php_handler", CheckPHPHandler); !incomplete {
-		t.Error("complete although WHM did not answer with a list of handlers")
+		t.Error("complete although WHM failed and its settings file names no handler")
 	}
 	for _, call := range []string{"whmapi1 modsec_get_configs", "whmapi1 modsec_get_vendors --output=json"} {
 		h.commands = func(got string) ([]byte, error) {
