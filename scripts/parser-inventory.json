@@ -203,6 +203,7 @@
     "internal/checks.inventoryWPSiteWithDomain": "internal/checks.FuzzWPCLIReplies",
     "internal/checks.isCommentPost": "internal/checks.FuzzRequestComponents",
     "internal/checks.isDisplayAssetProbe": "internal/checks.FuzzRequestComponents",
+    "internal/checks.lexDBObject": "internal/checks.FuzzDatabaseValues",
     "internal/checks.loadC2SocketsSeen": "internal/checks.FuzzC2SocketDestination",
     "internal/checks.loadIndex": "internal/checks.FuzzForwarderAndIndexFiles",
     "internal/checks.loadSupplyChainAdvisories": "internal/checks.FuzzLockFiles",

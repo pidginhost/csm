@@ -112,10 +112,11 @@ func scanJoomlaInstall(ctx context.Context, path string, store *state.Store) []a
 	creds.queryState = new(dbQueryState)
 	prefix := creds.dbPrefix
 
-	var findings []alert.Finding
+	// Record administrators before settings or content limits mark the
+	// installation incomplete and prevent baseline updates.
+	findings := scanJoomlaSuperUsers(store, account, creds, prefix)
 	findings = append(findings, scanJoomlaExtensions(account, creds, prefix)...)
 	findings = append(findings, scanJoomlaContent(account, creds, prefix)...)
-	findings = append(findings, scanJoomlaSuperUsers(store, account, creds, prefix)...)
 	if owner, ok := installOwner(path); ok {
 		findings = stampTenantIDIfEmpty(findings, owner)
 	}

@@ -648,7 +648,7 @@ CSM rejects incomplete MySQL replies and results with more than 4096 columns. A 
 
 The scan is multisite-aware. When `wp-config.php` declares `define('MULTISITE', true)`, CSM scans up to 100 active secondary blogs alongside the unprefixed main-site tables. The blog tables are `wp_<N>_options` / `wp_<N>_posts`, for blog IDs from `wp_blogs`.
 
-For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and checks its posts against the network-wide users table. Larger networks emit `db_content_scan_incomplete` and retain prior findings.
+For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and checks its posts against the network-wide users table. CSM also checks the super admins of the network, even those with no role on the main site. Larger networks emit `db_content_scan_incomplete` and retain prior findings.
 
 #### External scripts in options
 
@@ -814,8 +814,10 @@ These rules apply to all five:
 | Joomla | `configuration.php` containing `class JConfig` | The public properties of the `JConfig` class. |
 | Drupal 8+ | `sites/default/settings.php` plus the `core/lib/Drupal.php` marker | The `default` connection in `$databases`. Connections with a table prefix or a list of servers are reported as incomplete. |
 | Magento 1.x and 2.x | `app/etc/env.php` (M2, preferred within each site) or `app/etc/local.xml` (M1) | Parsed via `encoding/xml` for M1 (CDATA-aware) or from the array the file returns for M2. |
-| OpenCart | The `config.php` + `admin/config.php` pair, both containing `define('DB_DRIVER'` | The `DB_HOSTNAME` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` / `DB_PORT` / `DB_PREFIX` constants. |
+| OpenCart | The `config.php` + `admin/config.php` pair, both containing `define('DB_DRIVER'` | The `DB_DRIVER` / `DB_HOSTNAME` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` / `DB_PORT` / `DB_PREFIX` constants. |
 | PrestaShop | `config/defines.inc.php` containing `_PS_ROOT_DIR_` | See [PrestaShop](#prestashop). |
+
+CSM reaches each database the way the site's own PHP does. A site configured with `localhost` is read through the MySQL socket, even when the setting also names a port. OpenCart and Drupal are the exception: a port inside the host name selects TCP, except with OpenCart's old `mysql` driver. A Drupal `unix_socket` setting replaces the host.
 
 #### What is scanned
 
@@ -826,6 +828,8 @@ These rules apply to all five:
 | Magento | `core_config_data`, `catalog_product_entity_text`, `cms_block`, `cms_page`, and `admin_user` (with the configured `db.prefix`). |
 | OpenCart | `<prefix>setting` (`config_url` / `config_ssl` are canonical hijack targets), `<prefix>product_description`, `<prefix>information_description`, and `<prefix>user` (admin/staff). |
 | PrestaShop | See [PrestaShop](#prestashop). |
+
+OpenCart stores settings and descriptions HTML-encoded and decodes them when it prints a page. CSM checks both the stored and the decoded text.
 
 #### Findings
 
@@ -848,6 +852,7 @@ Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are s
 - Upgrading from account-wide baselines starts a fresh baseline for each installation on its first complete administrator query.
 - Administrator baselines and recorded IDs change only after a complete result. A successful empty administrator result also establishes a baseline.
 - New IDs in a partial result can still be reported against an existing baseline.
+- Each scan reads administrators first, so settings or content limits do not prevent a baseline or a new administrator finding.
 - If a scan is interrupted before it delivers its findings, the next scan reports its new administrators.
 - On WordPress, an administrator that the 7-day check already reports as High or Critical gets no second finding.
 
@@ -890,7 +895,7 @@ Back-office employees are baselined on the first pass.
 
 An employee demoted and later promoted again is reported again.
 
-PrestaShop scans employees first, so settings or content limits do not prevent employee baselines or SuperAdmin alerts. When the employee query returns more rows than the limit, coverage stays incomplete and the recorded employee baseline and SuperAdmin set are left unchanged. Settings and content queries still run within their own row limits and the scan deadline.
+When the employee query returns more rows than the limit, coverage stays incomplete and the recorded employee baseline and SuperAdmin set are left unchanged. Settings and content queries still run within their own row limits and the scan deadline.
 
 #### Re-checking a CMS finding
 
@@ -929,6 +934,7 @@ Re-checks inspect every relevant database even after finding an injection, so a 
 | Case | Severity |
 |------|----------|
 | The body matches known-malware patterns (`sys_`+`exec`, `INTO OUTFILE`, `LOAD_FILE`, etc.) | Critical |
+| The body gives a WordPress user the administrator role, or names the role and either writes user metadata with a value CSM cannot tell apart from it or runs a prepared statement that is not plainly a read. A number that runs into a word, such as `0.5SET`, also counts, because servers read it differently. Code that only checks for the role does not count. | Critical |
 | An object exists at all (vanilla CMSes ship none) | Warning |
 
 - `detection.db_object_scanning` turns the check on or off.

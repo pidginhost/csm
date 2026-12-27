@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/cmsconfig"
@@ -95,11 +97,12 @@ func scanOpenCartInstall(ctx context.Context, path string, store *state.Store) [
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
 
-	var findings []alert.Finding
+	// Record administrators before settings or content limits mark the
+	// installation incomplete and prevent baseline updates.
+	findings := scanOpenCartAdmins(store, account, creds)
 	findings = append(findings, scanOpenCartSettings(account, creds)...)
 	findings = append(findings, scanOpenCartContentTable(account, creds, "product_description", "description")...)
 	findings = append(findings, scanOpenCartContentTable(account, creds, "information_description", "description")...)
-	findings = append(findings, scanOpenCartAdmins(store, account, creds)...)
 	if owner, ok := installOwner(path); ok {
 		findings = stampTenantIDIfEmpty(findings, owner)
 	}
@@ -139,15 +142,21 @@ func configContainsDBDriver(ctx context.Context, path string) (bool, error) {
 // parseOpenCartConfig returns the login config.php defines.
 func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error) {
 	config, err := evalCMSConfig(ctx, path, cmsconfig.Options{
-		Consts: []string{"DB_HOSTNAME", "DB_USERNAME", "DB_PASSWORD", "DB_DATABASE", "DB_PORT", "DB_PREFIX"},
+		Consts: []string{"DB_DRIVER", "DB_HOSTNAME", "DB_USERNAME", "DB_PASSWORD", "DB_DATABASE", "DB_PORT", "DB_PREFIX"},
 	})
 	if err != nil {
 		return opencartCreds{path: path}, err
 	}
 	var text configText
+	resolve := text.unparsedHost
+	// The mysql driver uses ext/mysql, which splits the host as WordPress does.
+	// The driver makes no difference to a host without a colon.
+	if strings.Contains(text.get(config.Const("DB_HOSTNAME"), ""), ":") && strings.EqualFold(text.get(config.Const("DB_DRIVER"), ""), "mysql") {
+		resolve = text.host
+	}
 	creds := opencartCreds{
 		path:     path,
-		dbHost:   text.host(config.Const("DB_HOSTNAME"), config.Const("DB_PORT")),
+		dbHost:   resolve(config.Const("DB_HOSTNAME"), config.Const("DB_PORT")),
 		dbUser:   text.get(config.Const("DB_USERNAME"), ""),
 		dbPass:   text.get(config.Const("DB_PASSWORD"), ""),
 		dbName:   text.get(config.Const("DB_DATABASE"), ""),
@@ -159,22 +168,77 @@ func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error
 	return creds, nil
 }
 
+// openCartRows runs query with a filter for column, which the admin panel fills
+// with HTML-encoded text. A direct write can spell any character of a pattern
+// as a numeric reference. Plain matches, which language limits, encoded matches
+// and rows that only Go can judge each have the row limit to themselves.
+func openCartRows(creds opencartCreds, query, language, column string) []string {
+	tokens := make([]string, len(dbMalwarePatterns))
+	for i, p := range dbMalwarePatterns {
+		tokens[i] = fmt.Sprintf("%s REGEXP '%s'", column, openCartEncodedToken(p.candidateToken()))
+	}
+	// MySQL 8 fails the whole query when a regular expression takes too long on
+	// one value. The one for all patterns needs short values, and the one that
+	// finds a letter or sign in a reference needs few references.
+	zeros := fmt.Sprintf("(%[1]s LIKE '%%&#00000000%%' OR %[1]s LIKE '%%&#x00000000%%')", column)
+	many := fmt.Sprintf("CHAR_LENGTH(%[1]s) - CHAR_LENGTH(REPLACE(%[1]s, '&#', '')) > 20000", column)
+	letter := column + " REGEXP '&#(0{0,8}([4-9][0-9]|1[0-2][0-9])|[xX]0{0,8}(2[89a-fA-F]|[3-7][0-9a-fA-F]));'"
+	var rows []string
+	for _, filter := range []string{
+		language + paramsLikeClause(column),
+		fmt.Sprintf("%[1]s LIKE '%%&lt;script%%' OR %[1]s LIKE '%%&#%%' AND CHAR_LENGTH(%[1]s) <= 30000 AND NOT %[2]s AND %[3]s AND (%[4]s)",
+			column, zeros, letter, strings.Join(tokens, " OR ")),
+		fmt.Sprintf("%[1]s LIKE '%%&#%%' AND (%[2]s OR CHAR_LENGTH(%[1]s) > 30000 AND (%[3]s OR %[4]s))",
+			column, zeros, many, letter),
+	} {
+		found, _ := runCMSQuery(creds.asWPDBCreds(), query+" WHERE "+filter)
+		rows = append(rows, found...)
+	}
+	return uniqueStrings(rows)
+}
+
+// openCartEncodedToken is a regular expression for token with any of its
+// characters written as a reference that OpenCart decodes. The column's
+// collation ignores case.
+func openCartEncodedToken(token string) string {
+	var re strings.Builder
+	for _, c := range strings.ToLower(token) {
+		named := ""
+		if c == '<' {
+			named = "|&lt;"
+		}
+		upper := unicode.ToUpper(c)
+		fmt.Fprintf(&re, "([%c]%s|&#(0{0,8}(%d|%d)|[xX]0{0,8}(%x|%x));)", c, named, c, upper, c, upper)
+	}
+	return re.String()
+}
+
+// classifyOpenCartRow is classifyMalwareRow for the stored text and for the
+// page OpenCart makes of it. It decodes once, as OpenCart does: a tag encoded
+// twice is shown as text.
+func classifyOpenCartRow(body string, inPostContext bool) (alert.Severity, string, bool) {
+	sev, desc, ok := classifyMalwareRow(body, inPostContext)
+	if page := html.UnescapeString(body); page != body {
+		if pageSev, pageDesc, found := classifyMalwareRow(page, inPostContext); found && (!ok || pageSev > sev) {
+			return pageSev, pageDesc, true
+		}
+	}
+	return sev, desc, ok
+}
+
 // scanOpenCartSettings walks oc_setting k/v rows. The value column
 // is a JSON-serialized blob; same external-script post-filter as
 // the other CMS settings scanners (strict variant -- this is
 // config storage, not author-written content).
 func scanOpenCartSettings(account string, creds opencartCreds) []alert.Finding {
-	query := fmt.Sprintf(
-		"SELECT `key`, value FROM %ssetting WHERE %s",
-		creds.dbPrefix, paramsLikeClause("value"))
-	rows, _ := runCMSQuery(creds.asWPDBCreds(), query)
+	query := fmt.Sprintf("SELECT `key`, value FROM %ssetting", creds.dbPrefix)
 	var findings []alert.Finding
-	for _, row := range rows {
+	for _, row := range openCartRows(creds, query, "", "value") {
 		key, body := splitTabRow(row)
 		if key == "" {
 			continue
 		}
-		sev, desc, ok := classifyMalwareRow(mysqlclient.BatchUnescape(body), false)
+		sev, desc, ok := classifyOpenCartRow(mysqlclient.BatchUnescape(body), false)
 		if !ok {
 			continue
 		}
@@ -207,17 +271,14 @@ func scanOpenCartContentTable(account string, creds opencartCreds, table, valueC
 	if table == "information_description" {
 		idCol = "information_id"
 	}
-	query := fmt.Sprintf(
-		"SELECT %s, %s FROM %s%s WHERE language_id = 1 AND %s",
-		idCol, valueCol, creds.dbPrefix, table, paramsLikeClause(valueCol))
-	rows, _ := runCMSQuery(creds.asWPDBCreds(), query)
+	query := fmt.Sprintf("SELECT %s, %s FROM %s%s", idCol, valueCol, creds.dbPrefix, table)
 	var findings []alert.Finding
-	for _, row := range rows {
+	for _, row := range openCartRows(creds, query, "language_id = 1 AND ", valueCol) {
 		id, body := splitTabRow(row)
 		if id == "" {
 			continue
 		}
-		sev, desc, ok := classifyMalwareRow(mysqlclient.BatchUnescape(body), true)
+		sev, desc, ok := classifyOpenCartRow(mysqlclient.BatchUnescape(body), true)
 		if !ok {
 			continue
 		}

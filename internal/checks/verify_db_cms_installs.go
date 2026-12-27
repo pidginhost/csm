@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,6 +148,10 @@ func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(
 		if err != nil {
 			return VerifyResult{Checked: false, Detail: "could not validate the tables from the finding"}
 		}
+		classify := classifyMalwareRow
+		if creds.queryOwner == "db_content_opencart" {
+			classify = classifyOpenCartRow
+		}
 		rows, err := runDBVerifyQueryAs(creds, q, args...)
 		if err != nil {
 			return dbVerifyQueryError()
@@ -155,7 +160,7 @@ func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(
 			if creds.queryCtx.Err() != nil {
 				return dbVerifyQueryError()
 			}
-			if _, _, ok := classifyMalwareRow(mysqlclient.BatchUnescape(row), inPostContext); ok {
+			if _, _, ok := classify(mysqlclient.BatchUnescape(row), inPostContext); ok {
 				injected = true
 				break
 			}
@@ -168,6 +173,16 @@ func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(
 		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged row still contains injected content"}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged row no longer contains injected content"}
+}
+
+// cmsVerifyNamedRow is cmsVerifyEveryInstall for a settings row that the
+// finding identifies by name.
+func cmsVerifyNamedRow(installs []wpDBCreds, table, nameCol, valueCol, name string) VerifyResult {
+	match, args := findingNameMatch(nameCol, name)
+	return cmsVerifyEveryInstall(installs, false, func(prefix string) (string, error) {
+		quoted, err := QuoteIdent(prefix + table)
+		return fmt.Sprintf("SELECT %s FROM %s WHERE %s", valueCol, quoted, match), err
+	}, args...)
 }
 
 func drupalVerifyInstall(ctx context.Context, path string) (wpDBCreds, bool, error) {

@@ -114,10 +114,11 @@ func scanDrupalInstall(ctx context.Context, path string, store *state.Store) []a
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
 
-	var findings []alert.Finding
+	// Record administrators before settings or content limits mark the
+	// installation incomplete and prevent baseline updates.
+	findings := scanDrupalAdmins(store, account, creds)
 	findings = append(findings, scanDrupalConfig(account, creds)...)
 	findings = append(findings, scanDrupalContent(account, creds)...)
-	findings = append(findings, scanDrupalAdmins(store, account, creds)...)
 	if owner, ok := installOwner(path); ok {
 		findings = stampTenantIDIfEmpty(findings, owner)
 	}
@@ -173,7 +174,16 @@ func parseDrupalSettings(ctx context.Context, path string) (drupalCreds, error) 
 		dbName: text.get(field("database"), ""),
 		dbUser: text.get(field("username"), ""),
 		dbPass: text.get(field("password"), ""),
-		dbHost: text.host(field("host"), field("port")),
+		dbHost: text.unparsedHost(field("host"), field("port")),
+	}
+	// Drupal then connects through the socket and never uses the host. PDO reads
+	// a semicolon in the path as the start of another setting.
+	if socket := field("unix_socket"); socket.Set() {
+		path := text.get(socket, "")
+		if !strings.HasPrefix(path, "/") || strings.Contains(path, ";") || strings.TrimSpace(path) != path {
+			text.err = cmsconfig.ErrUndecidable
+		}
+		found.dbHost = "localhost:" + path
 	}
 	// The queries here use plain table names, and Drupal picks a random one
 	// when the connection is a list.
@@ -190,9 +200,10 @@ func parseDrupalSettings(ctx context.Context, path string) (drupalCreds, error) 
 // blob matches any malware pattern, then refines via
 // classifyMalwareRow (strict / config-storage variant).
 func scanDrupalConfig(account string, creds drupalCreds) []alert.Finding {
+	// Drupal stores data as a blob, which LIKE compares with its case.
 	query := fmt.Sprintf(
 		"SELECT name, data FROM config WHERE %s",
-		paramsLikeClause("data"))
+		paramsLikeClause("LOWER(CONVERT(data USING latin1))"))
 	rows, _ := runCMSQuery(creds.asWPDBCreds(), query)
 	var findings []alert.Finding
 	for _, row := range rows {

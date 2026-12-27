@@ -40,8 +40,10 @@ func TestCMSContentQueriesAreBounded(t *testing.T) {
 	scanDrupalContent("alice", drupalCreds{dbName: "d"})
 	scanPrestaShopSettings("alice", prestashopCreds{dbName: "ps", dbPrefix: "ps_"})
 	scanPrestaShopContent("alice", prestashopCreds{dbName: "ps", dbPrefix: "ps_"})
-	if len(*queries) != 14 {
-		t.Fatalf("expected the fourteen content queries, got %d", len(*queries))
+	// OpenCart sends three for each table, so that one kind of row cannot fill
+	// the limit of another.
+	if len(*queries) != 18 {
+		t.Fatalf("expected 18 content queries, got %d", len(*queries))
 	}
 	for _, q := range *queries {
 		if !strings.Contains(q, "LIMIT ") {

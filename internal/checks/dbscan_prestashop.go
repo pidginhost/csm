@@ -233,10 +233,19 @@ func parsePrestaShopParameters(ctx context.Context, path string) (prestashopCred
 		dbName:   value("database_name"),
 		dbUser:   value("database_user"),
 		dbPass:   value("database_password"),
-		dbHost:   host,
+		dbHost:   prestashopDBHost(host),
 		dbPrefix: value("database_prefix"),
 		path:     path,
 	}, nil
+}
+
+// prestashopDBHost drops the host in front of a socket: PrestaShop opens the
+// socket after the last ":/" and never uses that host.
+func prestashopDBHost(host string) string {
+	if i := strings.LastIndex(host, ":/"); i >= 0 {
+		return "localhost" + host[i:]
+	}
+	return host
 }
 
 // parsePrestaShopParameterValues accepts the returned parameters array only.
@@ -495,7 +504,7 @@ func parsePrestaShopSettingsInc(ctx context.Context, path string) (prestashopCre
 	var text configText
 	creds := prestashopCreds{
 		path:     path,
-		dbHost:   text.host(config.Const("_DB_SERVER_"), cmsconfig.Value{}),
+		dbHost:   prestashopDBHost(text.host(config.Const("_DB_SERVER_"), cmsconfig.Value{})),
 		dbName:   text.get(config.Const("_DB_NAME_"), ""),
 		dbUser:   text.get(config.Const("_DB_USER_"), ""),
 		dbPass:   text.get(config.Const("_DB_PASSWD_"), ""),

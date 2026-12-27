@@ -143,6 +143,11 @@ func FuzzDatabaseValues(f *testing.F) {
 				t.Errorf("token %q", token)
 			}
 		}
+		// A string in front must not hide a grant.
+		literal := strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(value)
+		if body := "SET @a = '" + literal + `'; UPDATE wp_usermeta SET meta_value='a:1:{s:13:"administrator";b:1;}'`; !grantsAdministrator(dbObjectSQL{create: body}) {
+			t.Errorf("no grant in %q", body)
+		}
 		plain := unescapeStoredSlashes(value)
 		if strings.Contains(plain, `\/`) || unescapeStoredSlashes(plain) != plain {
 			t.Errorf("slashes left in %q", plain)

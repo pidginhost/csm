@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -58,20 +59,13 @@ var magicTokenRegex = regexp.MustCompile(`(?i)display_name\s+like\s+['"]%([A-Za-
 var validTablePrefix = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 // dbPersistenceMalwareRegexes catches multi-token shapes that no
-// substring set can match cleanly: role-escalation writes and
-// password-hash exfiltration reads. Pre-compiled at package init time
+// substring set can match cleanly: password-hash exfiltration reads.
+// Role-escalation writes are in grantsAdministrator. Pre-compiled at package init time
 // -- a regex parse error here is a build-time bug, not a runtime one.
 //
 // Patterns intentionally case-insensitive ((?i) prefix) and tolerant of
-// whitespace / line breaks across MySQL trigger bodies. The role-write
-// pattern requires the literal string "administrator" inside the
-// serialized capabilities payload -- promotion to subscriber/customer
-// is the legitimate WP-signup shape and must not match.
+// whitespace / line breaks across MySQL trigger bodies.
 var dbPersistenceMalwareRegexes = []*regexp.Regexp{
-	// Role escalation: UPDATE on *_usermeta writing administrator caps.
-	// The (?s) flag lets `.` match newlines so multi-line trigger
-	// bodies with the UPDATE split across lines still hit.
-	regexp.MustCompile(`(?is)update\s+` + "`?" + `\w*usermeta` + "`?" + `\s+set\s+meta_value\s*=.*?(?:s:13:["\x60]administrator["\x60]|["\x60]administrator["\x60])`),
 	// Password-hash exfil read: SELECT user_pass FROM <users-like>
 	// table. Real WP code goes through wp_check_password() in PHP, never
 	// raw SELECT user_pass from SQL.
@@ -243,9 +237,19 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// The other objects can call the functions. A failed query still leaves
+	// their own code to check.
+	routines, functions, routinesErr := dbRoutines(ctx, admin, schema)
 	var hits []dbObjectFinding
+	var sourceErr error
 	add := func(kind dbObjectKind, name, body string) {
-		h := classifyDBObject(account, schema, kind, mysqlclient.BatchUnescape(name), body)
+		name = mysqlclient.BatchUnescape(name)
+		source, sqlErr := dbObjectSource(ctx, admin, schema, kind, name, body)
+		if sqlErr != nil {
+			sourceErr = sqlErr
+		}
+		source.functions = functions
+		h := classifyDBObject(account, schema, kind, name, body, source)
 		h.Server = server
 		hits = append(hits, h)
 	}
@@ -278,12 +282,10 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	}
 
 	// ROUTINES (procedures + functions)
-	rows, err = admin.Query(ctx,
-		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE `+exactSchema("ROUTINE_SCHEMA"), schema, schema, schema)
-	if err != nil {
-		return hits, err
+	if routinesErr != nil {
+		return hits, routinesErr
 	}
-	for _, row := range rows {
+	for _, row := range routines {
 		name, rtype, body := splitTabRow3(row)
 		if name == "" {
 			continue
@@ -295,7 +297,54 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 		add(kind, name, body)
 	}
 
-	return hits, nil
+	return hits, sourceErr
+}
+
+// dbObjectSQL is what the catalog's copy of an object's code leaves out.
+type dbObjectSQL struct {
+	create    string   // the statement that creates the object, empty if unknown
+	mode      string   // the SQL mode that the server reads it in
+	functions []string // the stored functions of its database, which can write to a column that they receive
+}
+
+// dbRoutines reads the stored routines of a database, and the names of those
+// that are functions.
+func dbRoutines(ctx context.Context, admin mysqlclient.RootSchema, schema string) (rows, functions []string, err error) {
+	rows, err = admin.Query(ctx,
+		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE `+exactSchema("ROUTINE_SCHEMA"), schema, schema, schema)
+	for _, row := range rows {
+		if name, rtype, _ := splitTabRow3(row); strings.EqualFold(rtype, "FUNCTION") {
+			functions = append(functions, mysqlclient.BatchUnescape(name))
+		}
+	}
+	return rows, functions, err
+}
+
+// dbObjectSource reads the statement that creates an object, if its body can
+// name the administrator role. The catalog removes the escapes from the body, so
+// there a string can look like code and code like a string.
+func dbObjectSource(ctx context.Context, admin mysqlclient.RootSchema, schema string, kind dbObjectKind, name, body string) (dbObjectSQL, error) {
+	var sql dbObjectSQL
+	rest := strings.ToLower(body)
+	for _, letter := range "administrator" { // in one string or in several
+		_, after, found := strings.Cut(rest, string(letter))
+		if !found {
+			return sql, nil
+		}
+		rest = after
+	}
+	quote := func(name string) string { return "`" + strings.ReplaceAll(name, "`", "``") + "`" }
+	rows, err := admin.Query(ctx, fmt.Sprintf("SHOW CREATE %s %s.%s", strings.ToUpper(string(kind)), quote(schema), quote(name)))
+	if err != nil || len(rows) == 0 {
+		return sql, err
+	}
+	cols := strings.Split(rows[0], "\t")
+	column := showCreateColumn(string(kind))
+	if len(cols) <= column || !strings.HasPrefix(cols[column], "CREATE ") {
+		return sql, errors.New("SHOW CREATE returned no statement")
+	}
+	sql.create, sql.mode = mysqlclient.BatchUnescape(cols[column]), cols[1]
+	return sql, nil
 }
 
 // exactSchema matches a schema column with one name, bound three times. The first
@@ -307,29 +356,39 @@ func exactSchema(column string) string {
 
 // classifyDBObject decides whether a row matches the malware
 // patterns (Critical) or merely exists (Warning).
-func classifyDBObject(account, schema string, kind dbObjectKind, name, body string) dbObjectFinding {
+func classifyDBObject(account, schema string, kind dbObjectKind, name, body string, source ...dbObjectSQL) dbObjectFinding {
 	return dbObjectFinding{
 		Account: account,
 		Schema:  schema,
 		Kind:    kind,
 		Name:    name,
 		Body:    body,
-		IsMalw:  bodyHasMalwarePattern(body),
+		IsMalw:  bodyHasMalwarePattern(body, source...),
 	}
 }
 
 // bodyHasMalwarePattern returns true when the SQL body matches any of
-// the three classifier tiers:
+// the four classifier tiers:
 //
 //  1. dbMalwarePatterns / dbPersistenceMalwarePatterns: substring tokens
 //     for OS-exec UDFs and file-IO sinks (sys_exec, INTO OUTFILE, etc.).
 //  2. extractMagicTokens: high-entropy display_name activation gates.
-//  3. dbPersistenceMalwareRegexes: multi-token shapes for role-escalation
-//     writes and password-hash exfiltration reads.
+//  3. grantsAdministrator: role-escalation writes.
+//  4. dbPersistenceMalwareRegexes: multi-token shapes for password-hash
+//     exfiltration reads.
+//
+// body is the catalog's copy of the code, which tier 3 only reads without a source.
 //
 // Substring matching stays case-insensitive via ToLower; the regex tier
 // keeps its own `(?i)` flags so its semantics travel with the pattern.
-func bodyHasMalwarePattern(body string) bool {
+func bodyHasMalwarePattern(body string, source ...dbObjectSQL) bool {
+	sql := dbObjectSQL{create: mysqlclient.BatchUnescape(body)}
+	if len(source) > 0 {
+		if source[0].create != "" {
+			sql = source[0]
+		}
+		sql.functions = source[0].functions
+	}
 	body = normalizeDBPatternBody(body)
 	lower := strings.ToLower(body)
 	for _, p := range dbMalwarePatterns {
@@ -342,7 +401,7 @@ func bodyHasMalwarePattern(body string) bool {
 			return true
 		}
 	}
-	if len(extractMagicTokens(body)) > 0 {
+	if len(extractMagicTokens(body)) > 0 || grantsAdministrator(sql) {
 		return true
 	}
 	for _, re := range dbPersistenceMalwareRegexes {

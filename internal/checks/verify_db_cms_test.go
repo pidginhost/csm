@@ -396,3 +396,99 @@ func TestVerifyPrestaShopDecodesBatchRows(t *testing.T) {
 		t.Fatalf("batch-escaped injection = %+v, want unresolved", res)
 	}
 }
+
+func TestVerifyCMSSettingsUnescapeNames(t *testing.T) {
+	payload := `<script src="https://loader.example.tk/a.js"></script>`
+	verify := map[string]func(string, string) VerifyResult{
+		"drupal": verifyDrupalSettingsInjection, "joomla": verifyJoomlaExtensionsInjection,
+		"magento": verifyMagentoSettingsInjection, "opencart": verifyOpenCartSettingsInjection}
+	scan := map[string]func() string{
+		"drupal":   func() string { return scanDrupalConfig("alice", drupalCreds{dbName: "d"})[0].Details },
+		"joomla":   func() string { return scanJoomlaExtensions("alice", jConfigCreds{dbName: "d"}, "jos_")[0].Details },
+		"magento":  func() string { return scanMagentoSettings("alice", magentoCreds{dbName: "d"})[0].Details },
+		"opencart": func() string { return scanOpenCartSettings("alice", opencartCreds{dbName: "d"})[0].Details },
+	}
+	rows := []struct {
+		label, stored, escaped string
+		gone                   bool // the row was deleted since the scan
+	}{
+		{"backslash", `Vendor\Plugin`, `Vendor\\Plugin`, false},
+		{"outer space", " lead", " lead", false},
+		{"deleted", `Vendor\Plugin`, `Vendor\\Plugin`, true},
+	}
+	for name := range verify {
+		for _, row := range rows {
+			t.Run(name+"/"+row.label, func(t *testing.T) {
+				withCapturedQueries(t, func(string) []string { return []string{row.escaped + "\t" + payload} })
+				details := scan[name]()
+				root := t.TempDir()
+				withAccountHomeRoots(t, root)
+				writeCMSVerifyInstall(t, root, name)
+				mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, args ...any) ([]string, error) {
+					if row.gone || args[0] != strings.TrimSpace(row.stored) {
+						return nil, nil
+					}
+					// Outer spaces are gone from the finding. A clean row of
+					// the plain name must not answer for the flagged one.
+					rows := []string{"a clean row"}
+					if args[0] == row.stored || strings.Contains(query, "LIKE ?") && args[1] == "%lead%" {
+						rows = append(rows, payload)
+					}
+					return rows, nil
+				})
+				t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+				if res := verify[name]("", details); !res.Checked || res.Resolved != row.gone {
+					t.Fatalf("re-check = %+v, want resolved %t", res, row.gone)
+				}
+			})
+		}
+	}
+}
+
+func writeCMSVerifyInstall(t *testing.T, root, name string) {
+	t.Helper()
+	files := map[string]map[string]string{
+		"drupal":   {"sites/default/settings.php": canonicalDrupalSettings(), "core/lib/Drupal.php": "<?php"},
+		"joomla":   {"configuration.php": canonicalJConfigBody("jos_")},
+		"magento":  {"app/etc/env.php": canonicalM2EnvPHP()},
+		"opencart": {"config.php": canonicalOpenCartConfig(), "admin/config.php": canonicalOpenCartConfig()},
+	}[name]
+	for rel, body := range files {
+		p := filepath.Join(root, "alice", "public_html", rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The re-check has to read OpenCart rows the way the scan does, or it clears
+// the scan's findings at once. No other CMS decodes them.
+func TestVerifyOpenCartEncodedLoader(t *testing.T) {
+	root := t.TempDir()
+	withAccountHomeRoots(t, root)
+	writeCMSVerifyInstall(t, root, "opencart")
+	writeCMSVerifyInstall(t, root, "drupal")
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+		// The scan reports a page in any language.
+		if strings.Contains(query, "language_id") {
+			return nil, nil
+		}
+		return []string{openCartEncodedLoader}, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	for name, tc := range map[string]struct {
+		got      VerifyResult
+		resolved bool
+	}{
+		"setting":        {verifyOpenCartSettingsInjection("", "Account: alice\nSetting key: config_x"), false},
+		"description":    {verifyOpenCartContentInjection("", "Account: alice\nTable: product_description\nRow id: 42"), false},
+		"Drupal setting": {verifyDrupalSettingsInjection("", "Account: alice\nConfig name: x"), true},
+	} {
+		if !tc.got.Checked || tc.got.Resolved != tc.resolved {
+			t.Errorf("%s re-check = %+v, want resolved %t", name, tc.got, tc.resolved)
+		}
+	}
+}

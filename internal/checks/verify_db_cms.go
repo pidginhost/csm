@@ -27,9 +27,7 @@ func verifyDrupalSettingsInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("Drupal site")
 	}
-	return cmsVerifyEveryInstall(installs, false, func(string) (string, error) {
-		return "SELECT data FROM config WHERE name = ?", nil
-	}, name)
+	return cmsVerifyNamedRow(installs, "config", "name", "data", name)
 }
 
 func verifyDrupalContentInjection(message, details string) VerifyResult {
@@ -61,10 +59,7 @@ func verifyJoomlaExtensionsInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("Joomla site")
 	}
-	return cmsVerifyEveryInstall(installs, false, func(prefix string) (string, error) {
-		table, err := QuoteIdent(prefix + "extensions")
-		return fmt.Sprintf("SELECT params FROM %s WHERE name = ?", table), err
-	}, name)
+	return cmsVerifyNamedRow(installs, "extensions", "name", "params", name)
 }
 
 func verifyJoomlaContentInjection(message, details string) VerifyResult {
@@ -97,10 +92,7 @@ func verifyMagentoSettingsInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("Magento site")
 	}
-	return cmsVerifyEveryInstall(installs, false, func(prefix string) (string, error) {
-		table, err := QuoteIdent(prefix + "core_config_data")
-		return fmt.Sprintf("SELECT value FROM %s WHERE path = ?", table), err
-	}, cfgPath)
+	return cmsVerifyNamedRow(installs, "core_config_data", "path", "value", cfgPath)
 }
 
 // magentoContentTableCols maps a Magento content table to its (idColumn,
@@ -151,10 +143,7 @@ func verifyOpenCartSettingsInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("OpenCart site")
 	}
-	return cmsVerifyEveryInstall(installs, false, func(prefix string) (string, error) {
-		table, err := QuoteIdent(prefix + "setting")
-		return fmt.Sprintf("SELECT value FROM %s WHERE `key` = ?", table), err
-	}, key)
+	return cmsVerifyNamedRow(installs, "setting", "`key`", "value", key)
 }
 
 // openCartContentTableCols maps an OpenCart content table to its id column. Both
@@ -183,9 +172,10 @@ func verifyOpenCartContentInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("OpenCart site")
 	}
+	// The finding does not name a language, and the scan can report any.
 	return cmsVerifyEveryInstall(installs, true, func(prefix string) (string, error) {
 		quoted, err := QuoteIdent(prefix + table)
-		return fmt.Sprintf("SELECT description FROM %s WHERE %s = ? AND language_id = 1", quoted, idCol), err
+		return fmt.Sprintf("SELECT description FROM %s WHERE %s = ?", quoted, idCol), err
 	}, rowID)
 }
 

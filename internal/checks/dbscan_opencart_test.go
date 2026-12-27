@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -270,9 +271,9 @@ func TestCheckOpenCartContentFiltersLanguageID(t *testing.T) {
 			joined := strings.Join(args, " ")
 			switch {
 			case strings.Contains(joined, "FROM oc_product_description"):
-				seenProduct = joined
+				seenProduct += joined
 			case strings.Contains(joined, "FROM oc_information_description"):
-				seenInformation = joined
+				seenInformation += joined
 			}
 			return nil, nil
 		},
@@ -287,6 +288,63 @@ func TestCheckOpenCartContentFiltersLanguageID(t *testing.T) {
 		}
 		if !strings.Contains(q, "language_id = 1") {
 			t.Errorf("%s description query missing language_id filter (multilingual sites would emit duplicates):\n%s", label, q)
+		}
+	}
+}
+
+const openCartEncodedLoader = `&lt;script src=&quot;http://198.51.100.7/a.js&quot;&gt;&lt;/script&gt;`
+
+// OpenCart stores what the admin panel receives HTML-encoded and decodes it
+// once when it prints the page.
+func TestOpenCartEncodedLoader(t *testing.T) {
+	creds := opencartCreds{dbName: "oc", dbPrefix: "oc_"}
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{openCartEncodedLoader, 1},
+		{`&#60;script src="http://198.51.100.7/a.js"></script>`, 1},
+		{`<script src="http://198.51.100.7/a.js"></script>`, 1},
+		{`&amp;lt;script src=&amp;quot;http://198.51.100.7/a.js&amp;quot;&amp;gt;`, 0},
+		{`&lt;script async src=&quot;https://www.googletagmanager.com/gtag/js?id=G-X&quot;&gt;&lt;/script&gt;`, 0},
+		{`&lt;script&gt;window.dataLayer=window.dataLayer||[];&lt;/script&gt;`, 0},
+		{`&lt;script src=&quot;//code.jivosite.com/widget/abc&quot; async&gt;&lt;/script&gt;`, 0},
+		{`&lt;script src=&quot;https://embed.tawk.to/abc/default&quot;&gt;&lt;/script&gt;`, 0},
+	} {
+		queries := withCapturedQueries(t, func(string) []string { return []string{"42\t" + tc.value} })
+		if got := scanOpenCartContentTable("alice", creds, "product_description", "description"); len(got) != tc.want {
+			t.Errorf("description %s: %d findings, want %d", tc.value, len(got), tc.want)
+		}
+		if got := scanOpenCartSettings("alice", creds); len(got) != tc.want {
+			t.Errorf("setting %s: %d findings, want %d", tc.value, len(got), tc.want)
+		}
+		all := strings.Join(*queries, "\n")
+		for _, column := range []string{"description", "value"} {
+			if !strings.Contains(all, column+" LIKE '%&lt;script%'") || !strings.Contains(all, column+" REGEXP '"+openCartEncodedToken("<script")+"'") {
+				t.Errorf("SQL filter cannot select encoded tags in %s: %s", column, all)
+			}
+		}
+	}
+}
+
+// The row limit applies to what the SQL filter selects, so it must take every
+// spelling the page decodes and leave out ordinary references.
+func TestOpenCartEncodedTokenSpellings(t *testing.T) {
+	for token, values := range map[string]map[string]bool{
+		"<script": {
+			"&#60;script": true, "&#0060;script": true, "&#X3C;Script": true, "&#x003c;script": true,
+			"&lt;&#115;cript": true, "<s&#0099;ript": true, "&lt;SCRIP&#x54;": true,
+			"&#60;&#115;&#99;&#114;&#105;&#112;&#116;": true,
+			"It&#039;s a subscription &#8217;":         false, "&lt;b&gt;&#115;ales": false, "&#60;b&#62;script": false,
+		},
+		"eval(":        {"&#101;val(": true, "eval&#40;": true, "&#101;valuation (": false},
+		".workers.dev": {"a&#46;workers&#x2E;dev": true, "aworkersxdev&#46;": false},
+	} {
+		re := regexp.MustCompile("(?i)" + openCartEncodedToken(token))
+		for value, want := range values {
+			if got := re.MatchString(value); got != want {
+				t.Errorf("%s selects %q = %t, want %t", token, value, got, want)
+			}
 		}
 	}
 }

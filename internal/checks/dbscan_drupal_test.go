@@ -275,3 +275,17 @@ func TestScanDrupalAdminsFiltersDefaultLangcode(t *testing.T) {
 		t.Errorf("admin query missing default_langcode filter (multilingual sites would emit duplicates):\n%s", seenQuery)
 	}
 }
+
+func TestDrupalConfigFilterIgnoresCaseOnBlob(t *testing.T) {
+	qs := withCapturedQueries(t, func(string) []string { return nil })
+	scanDrupalConfig("alice", drupalCreds{dbName: "d"})
+	if strings.Contains((*qs)[0], "data LIKE '%<script%'") {
+		t.Fatalf("binary column compared with its case: %s", (*qs)[0])
+	}
+	// The column is lowered, so a token with a capital would never match.
+	for _, p := range dbMalwarePatterns {
+		if token := p.candidateToken(); token != strings.ToLower(token) {
+			t.Errorf("token %q has capitals", token)
+		}
+	}
+}

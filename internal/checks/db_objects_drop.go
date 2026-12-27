@@ -21,10 +21,7 @@ import (
 // time, after the object is already gone, so anything else is rejected.
 func showCreateStatement(kind, row string) (string, error) {
 	cols := strings.Split(row, "\t")
-	idx := 2
-	if strings.EqualFold(kind, "event") {
-		idx = 3
-	}
+	idx := showCreateColumn(kind)
 	if len(cols) <= idx {
 		return "", fmt.Errorf("expected at least %d columns, got %d", idx+1, len(cols))
 	}
@@ -44,6 +41,14 @@ func showCreateStatement(kind, row string) (string, error) {
 		return "", fmt.Errorf("CREATE statement is not for a %s", kind)
 	}
 	return stmt, nil
+}
+
+// showCreateColumn is the column of the statement in a SHOW CREATE row.
+func showCreateColumn(kind string) int {
+	if strings.EqualFold(kind, "event") {
+		return 3
+	}
+	return 2
 }
 
 // Values SHOW CREATE reports for sql_mode and time_zone. A restore puts them
