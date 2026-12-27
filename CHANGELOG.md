@@ -20,6 +20,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail protection stays active when login names resemble backend errors, and administrators who pass a challenge avoid an unwarranted block.
 - Automatic quarantine can now move or clean more PHP web shells and droppers while leaving samples in documents and archives for review.
 - Quarantine leaves the original in place when CSM cannot verify its contents during a concurrent write.
+- A repeated alert for a PHP file no longer keeps CSM from checking and quarantining the file after a new detection.
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
 - CSM now blocks password guessing over IMAP and POP also when the same address keeps logging in to a mailbox of its own.
