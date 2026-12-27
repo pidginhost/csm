@@ -22,6 +22,9 @@ func FuzzSplit(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		before := bytes.Clone(data)
 		parts, ok := Split(data, 1<<10)
+		if !bytes.Contains(data, Metadata(data)) {
+			t.Fatal("metadata from outside the archive")
+		}
 		if !bytes.Equal(before, data) {
 			t.Fatal("the input was changed")
 		}

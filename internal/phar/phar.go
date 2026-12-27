@@ -162,21 +162,11 @@ func split(data []byte, spare int, deadline time.Time) (parts []Part, complete b
 	stub += closingTag(data[stub:])
 
 	r := reader{data: data, pos: stub}
-	listLen := r.length()
-	if r.bad || listLen > len(data)-r.pos {
+	count, flags, _, ok := r.head()
+	if !ok {
 		return nil, false
 	}
-	listEnd := r.pos + listLen
-	r.data = data[:listEnd]
-	count := r.length()
-	version := r.bytes(2)
-	flags := r.uint32()
-	r.skip(r.length()) // alias
-	r.skip(r.length()) // metadata
-	// PHP opens every version from 1.0.0 on and ignores flags it does not know.
-	if r.bad || count == 0 || version[0] < 0x10 {
-		return nil, false
-	}
+	listEnd := len(r.data)
 	parts = []Part{
 		{Label: "stub", End: stub},
 		{Label: "file list", Start: stub, End: listEnd},
@@ -235,6 +225,26 @@ func split(data []byte, spare int, deadline time.Time) (parts []Part, complete b
 		return parts, false
 	}
 	return parts, bytes.Equal(h.Sum(nil), data[offset:len(data)-8]) && time.Now().Before(deadline)
+}
+
+// Metadata returns the global metadata of the archive in data, or nil unless
+// data is one whole archive with a matching digest. Bytes before the stub are
+// allowed, as PHP opens such files. A message or a backup that only contains an
+// archive has other bytes under the digest or behind it.
+func Metadata(data []byte) []byte {
+	deadline := time.Now().Add(SplitTimeout)
+	parts, _ := split(data, 0, deadline)
+	if len(parts) == 0 || parts[len(parts)-1].Label != "signature" {
+		return nil
+	}
+	end := parts[len(parts)-1].Start
+	h, _ := signatureDigest(data[end:])
+	if h == nil || !hashInTime(h, data[:end], deadline) || !bytes.Equal(h.Sum(nil), data[end:len(data)-8]) {
+		return nil
+	}
+	r := reader{data: data, pos: parts[1].Start}
+	_, _, meta, _ := r.head()
+	return meta
 }
 
 // signatureDigest recognizes the trailer independently of digest validity.
@@ -336,6 +346,22 @@ type reader struct {
 	data []byte
 	pos  int
 	bad  bool
+}
+
+// head reads the start of the file list and ends r at the end of the list.
+func (r *reader) head() (count int, flags uint32, meta []byte, ok bool) {
+	size := r.length()
+	if r.bad || size > len(r.data)-r.pos {
+		return 0, 0, nil, false
+	}
+	r.data = r.data[:r.pos+size]
+	count = r.length()
+	version := r.bytes(2)
+	flags = r.uint32()
+	r.skip(r.length()) // alias
+	meta = r.bytes(r.length())
+	// PHP opens every version from 1.0.0 on and ignores flags it does not know.
+	return count, flags, meta, !r.bad && count != 0 && version[0] >= 0x10
 }
 
 func (r *reader) bytes(n int) []byte {

@@ -92,3 +92,38 @@ func TestSplitNeedsPHPInterpreter(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataNeedsOneWholeArchive(t *testing.T) {
+	const meta = `O:4:"Tool":0:{}`
+	a := phartest.Archive{Stub: "GIF89a<?php __HALT_COMPILER(); ?>\r\n", Meta: meta, Members: []phartest.Member{{Name: "one", Data: meta}}, Unsigned: true, Flags: flagSigned}
+	body := a.Bytes()
+	sign := func(kind uint32, sum []byte) []byte {
+		out := append(bytes.Clone(body), sum...)
+		return append(binary.LittleEndian.AppendUint32(out, kind), "GBMB"...)
+	}
+	md5Sum, sha1Sum, sha256Sum, sha512Sum := md5.Sum(body), sha1.Sum(body), sha256.Sum256(body), sha512.Sum512(body)
+	good := map[string][]byte{
+		"MD5": sign(1, md5Sum[:]), "SHA-1": sign(2, sha1Sum[:]), "SHA-256": sign(3, sha256Sum[:]), "SHA-512": sign(4, sha512Sum[:]),
+	}
+	for name, data := range good {
+		if got := string(Metadata(data)); got != meta {
+			t.Errorf("%s: metadata %q", name, got)
+		}
+		changed := bytes.Clone(data)
+		changed[2] ^= 1
+		for what, bad := range map[string][]byte{
+			"after a message": append([]byte("Subject: sample\n\n"), data...),
+			"before a backup": append(bytes.Clone(data), "more"...),
+			"changed":         changed,
+			"cut":             data[:len(data)-1],
+		} {
+			if got := Metadata(bad); got != nil {
+				t.Errorf("%s, %s: metadata %q", name, what, got)
+			}
+		}
+	}
+	a.Unsigned, a.Flags, a.Key = false, 0, "0123456789abcdef"
+	if got := Metadata(a.Bytes()); got != nil {
+		t.Errorf("OpenSSL signature: metadata %q", got)
+	}
+}

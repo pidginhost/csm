@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/contenttype"
+	"github.com/pidginhost/csm/internal/phar"
 )
 
 // BindYARAResponse ties the response to the file descriptor and window the
@@ -78,7 +79,7 @@ var (
 func yaraExecutableEvidence(path string, data []byte, size int64) bool {
 	// A PHAR can run its deserialization gadget without a PHP handler for
 	// its extension. An image containing example PHP alone is not a gadget.
-	if metadata := contenttype.ParsePHARMetadata(data); metadata != nil && int64(len(data)) == size {
+	if metadata := phar.Metadata(data); metadata != nil && int64(len(data)) == size {
 		jar, ok := bytes.CutPrefix(metadata, []byte(`O:31:"GuzzleHttp\Cookie\FileCookieJar":`))
 		if !ok || !yaraCookieFile.Match(jar) {
 			return false
