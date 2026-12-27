@@ -648,7 +648,7 @@ CSM removes an entry only when all of these hold:
 
 - The entry was added after CSM first recorded the file. Entries from before are never removed.
 - It is an absolute path to an existing regular file.
-- `rpm` or `dpkg` answers completely, and no package owns the file under any of its names.
+- `rpm` or `dpkg` answers completely, and no package owns the file under any of its names. See [False owners](#false-owners).
 
 Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. CSM checks the entry again every ten minutes, in case its library appears later. A path diverted with `dpkg-divert` counts as unowned unless a package lists it. CSM treats entries observed with the response off, in dry run or under suppression as known. Turning on live response later leaves them in place.
 
@@ -661,6 +661,25 @@ Other entries and comments stay, and the library stays in place so that you can 
 Some monitoring agents install a preload library without a package. Before you install one, add a suppression rule for `sensitive_file_modified` with the path `/etc/ld.so.preload`. Without the rule CSM checks the entry again each time it returns.
 
 The action finding and the action log hold the command that restores the previous file, from a copy in `/var/lib/csm-hardening-undo`. Add the suppression rule before you run it.
+
+#### False owners
+
+A library on this list is loaded into `rpm`, `dpkg` and CSM's own worker, so it can name an owner for itself. CSM therefore believes only the answer that no package owns the library. After any other answer it asks again:
+
+1. CSM saves the file and takes all new entries off the list.
+2. A new process, which no longer loads those libraries, asks the package system again.
+3. An entry that belongs to a package goes back. An entry that no package owns stays off, and the action finding says that the first answer was false.
+
+This normally takes a few seconds. Programs that start in that time run without the new libraries. If the list was a link, the entries go back into a regular file. CSM remembers the outcome and asks again only when the library's content changes.
+
+CSM reports `CSM cannot verify a new entry in /etc/ld.so.preload` and leaves the entry in place when no answer can be trusted:
+
+- The package system fails without the new entries as well.
+- An entry comes back, or somebody else changes the list, before the second answer.
+- The entry is still on the list after CSM removed it.
+- CSM itself was started with the library loaded. This also happens to a packaged library when the server or CSM restarted before CSM confirmed the owner, or when the library was updated after such a restart. Add the suppression rule above if you trust the library.
+
+After such a check CSM leaves the entry on the list for a day before it tries again. If CSM stops while entries are off the list, it finishes the check at the next start, whatever the settings are then. An attacker with root who changes the package database itself is not covered.
 
 ### Lost hardening fixes
 

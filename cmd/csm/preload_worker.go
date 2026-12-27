@@ -22,27 +22,32 @@ func runPreloadWorker() {
 // to the daemon's action log, as removePrivilegeBitsWithConfig does.
 func removePreloadWithConfig(req checks.PreloadRequest) (checks.PreloadResult, error) {
 	cfg, err := preloadWorkerConfig()
-	if err != nil {
+	if cfg == nil || err != nil && !req.Finish {
 		return checks.PreloadResult{}, err
 	}
 	actionlog.SetSink(actionlog.NewFileSink(func() string { return actionLogFileFor(cfg) }, func(err error) { fmt.Fprintf(os.Stderr, "action log write failed: %v\n", err) }), cfg.Hostname)
+	if req.Finish {
+		return checks.FinishPreloadEntries(context.Background(), platform.Detect(), err), nil
+	}
 	return checks.RemoveNewPreloadEntries(context.Background(), platform.Detect(), req, false), nil
 }
 
+// preloadWorkerConfig returns the configuration also when it no longer permits
+// a removal. Entries that are off the list still have to go back then.
 func preloadWorkerConfig() (*config.Config, error) {
 	cfg, err := loadHardeningWorkerConfig()
 	if err != nil {
 		return nil, err
 	}
 	if !checks.PreloadRemovalEnabled(cfg) || cfg.AutoResponseDryRunEnabled() {
-		return nil, errors.New("current configuration does not permit removing preload entries")
+		return cfg, errors.New("current configuration does not permit removing preload entries")
 	}
 	suppressed, err := state.SuppressedAt(cfg.StatePath, checks.PreloadEntryFinding())
 	if err != nil {
-		return nil, fmt.Errorf("reading suppressions: %w", err)
+		return cfg, fmt.Errorf("reading suppressions: %w", err)
 	}
 	if suppressed {
-		return nil, errors.New("preload change is suppressed")
+		return cfg, errors.New("preload change is suppressed")
 	}
 	return cfg, nil
 }

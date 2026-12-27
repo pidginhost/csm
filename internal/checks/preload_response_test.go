@@ -27,6 +27,7 @@ type preloadHost struct {
 	diverted  []string // paths an administrator diverted with dpkg-divert
 	broken    bool     // the package database has lost its records
 	fails     bool     // the package system does not answer
+	liars     []string // libraries that name an owner for themselves while they are on the list
 	queries   int
 	onQuery   func()
 }
@@ -59,6 +60,8 @@ func (h *preloadHost) query(_ context.Context, name string, args ...string) ([]b
 	}
 	var out, diagnostics strings.Builder
 	missing := false
+	list, _ := os.ReadFile(h.file)
+	loaded := preloadEntries(list)
 	for _, arg := range args {
 		if !strings.HasPrefix(arg, "/") {
 			continue
@@ -66,7 +69,8 @@ func (h *preloadHost) query(_ context.Context, name string, args ...string) ([]b
 		path := strings.ReplaceAll(arg, `\`, "")
 		// dpkg-query reads an unescaped bracket or star as a pattern.
 		answers := name == "rpm" || path != arg || !strings.ContainsAny(arg, "[*?")
-		owned := !h.broken && answers && (path == packageQueryControl || slices.Contains(h.owned, path))
+		owned := !h.broken && answers && (path == packageQueryControl || slices.Contains(h.owned, path) ||
+			slices.Contains(h.liars, path) && slices.Contains(loaded, path))
 		missing = missing || !owned
 		if name != "rpm" && slices.Contains(h.diverted, path) {
 			out.WriteString("local diversion from: " + path + "\nlocal diversion to: " + path + ".distrib\n")
@@ -356,21 +360,30 @@ func preloadCfg() *config.Config {
 }
 
 // stubPreloadWorker runs the worker's part in this process.
-func stubPreloadWorker(t *testing.T) *int {
+func stubPreloadWorker(t *testing.T) *int { return stubPreloadWorkerOn(t, almaHost) }
+
+func stubPreloadWorkerOn(t *testing.T, info platform.Info) *int {
 	t.Helper()
 	calls, old := 0, runPreloadWorker
 	runPreloadWorker = func(ctx context.Context, _ *config.Config, req PreloadRequest) (PreloadResult, error) {
 		calls++
-		result := RemoveNewPreloadEntries(ctx, almaHost, req, false)
+		var result PreloadResult
+		if req.Finish {
+			result = FinishPreloadEntries(ctx, info, nil)
+		} else {
+			result = RemoveNewPreloadEntries(ctx, info, req, false)
+		}
 		// A watcher can look before the answer arrives.
-		if _, err := os.Stat(preloadFile); err == nil && result.Status == string(actionlog.Applied) {
+		if _, err := os.Stat(preloadFile); err == nil && result.Status == string(actionlog.Applied) && !result.Unwritten {
 			if f, report := EvaluateSensitiveFileAppearance(preloadFile); report {
 				t.Errorf("own write reported: %+v", f)
 			}
 		}
 		// In production the two processes do not share the ledger.
 		// The daemon must use the identity in the reply.
-		forgetSelfWrites(preloadFile)
+		if !result.Unwritten {
+			forgetSelfWrites(preloadFile)
+		}
 		return result, nil
 	}
 	t.Cleanup(func() { runPreloadWorker = old })
@@ -475,6 +488,12 @@ func TestPreloadEntryWhoseLibraryAppearsLater(t *testing.T) {
 		t.Fatal("not due although no package owns the library")
 	}
 	h.owned = []string{later}
+	if !preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+		t.Error("the library was believed when it named its own owner")
+	}
+	if got := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file)); len(got) != 0 || h.content(t) != later+"\n" {
+		t.Errorf("actions = %+v, content %q", got, h.content(t))
+	}
 	if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
 		t.Error("due although a package owns the library")
 	}
@@ -552,8 +571,9 @@ func TestPreloadWorkerFailureIsRecorded(t *testing.T) {
 		return PreloadResult{}, errors.New("systemd-run is missing")
 	}
 	t.Cleanup(func() { runPreloadWorker = old })
-	if got := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file)); len(got) != 0 {
-		t.Errorf("actions = %+v, want none", got)
+	got := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file))
+	if len(got) != 1 || got[0].Check == "auto_response" || !strings.Contains(got[0].Details, "systemd-run is missing") || h.content(t) != body {
+		t.Errorf("findings = %+v, want one that says the owner is not verified", got)
 	}
 	if len(sink.records) != 1 || sink.records[0].Result != actionlog.Failed || !strings.Contains(sink.records[0].Error, "not confirmed") {
 		t.Errorf("records = %+v", sink.records)

@@ -1,0 +1,581 @@
+//go:build linux
+
+package checks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+var preloadFamilies = map[string]platform.Info{"rpm": almaHost, "dpkg": debianHost}
+
+// preloadAttack is a host with a known entry and what a test adds to it.
+func preloadAttack(t *testing.T, info platform.Info) (h *preloadHost, st *state.Store, sink *recordSink, calls *int, known string) {
+	t.Helper()
+	h, st, sink = newPreloadHost(t), newTestStore(t), captureActions(t)
+	calls = stubPreloadWorkerOn(t, info)
+	known = "# kept\n" + h.library(t, "known.so") + "\n"
+	putFile(t, h.file, known)
+	RecordPreloadEntries(st)
+	return h, st, sink, calls, known
+}
+
+func (h *preloadHost) respond(t *testing.T, st *state.Store) (removed, unverified []string) {
+	t.Helper()
+	for _, f := range RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file)) {
+		switch {
+		case f.Check == "auto_response" && strings.HasPrefix(f.Message, "AUTO-FIX"):
+			removed = append(removed, f.Message+"\n"+f.Details)
+		case strings.HasPrefix(f.Message, preloadUnverified):
+			if IsPreloadChange(f) {
+				t.Error("the finding would start the next check")
+			}
+			unverified = append(unverified, f.Details)
+		default:
+			t.Errorf("unexpected finding %+v", f)
+		}
+	}
+	return removed, unverified
+}
+
+func TestPreloadFalseOwnerIsRemoved(t *testing.T) {
+	for family, info := range preloadFamilies {
+		for name, onlyEntry := range map[string]bool{"beside a known entry": false, "only entry": true} {
+			t.Run(family+"/"+name, func(t *testing.T) {
+				h, st, sink, calls, before := preloadAttack(t, info)
+				want := before
+				if onlyEntry {
+					before, want = "", "(no file)"
+					putFile(t, h.file, "")
+				}
+				liar := h.library(t, "liar.so")
+				h.liars = []string{liar}
+				body := before + liar + "\n"
+				putFile(t, h.file, body)
+
+				removed, unverified := h.respond(t, st)
+				if h.content(t) != want || *calls != 2 {
+					t.Fatalf("content %q after %d workers, want %q after 2", h.content(t), *calls, want)
+				}
+				if len(removed) != 1 || !strings.Contains(removed[0], liar) || !strings.Contains(removed[0], "answer of the package system was false") || len(unverified) != 0 {
+					t.Errorf("removed %q, unverified %q", removed, unverified)
+				}
+				if preloadCheckOpen() {
+					t.Error("the check is still open")
+				}
+				if _, err := os.Stat(liar); err != nil {
+					t.Errorf("the library is evidence and must stay: %v", err)
+				}
+				if f, report := EvaluateSensitiveFileAppearance(h.file); report && !onlyEntry {
+					t.Errorf("own write reported: %+v", f)
+				}
+				if len(sink.records) != 2 {
+					t.Fatalf("records = %+v, want one for each worker", sink.records)
+				}
+				for _, rec := range sink.records {
+					putFile(t, h.file, "")
+					if err := runShell(rec.Undo); err != nil || h.content(t) != body || rec.Result != actionlog.Applied {
+						t.Errorf("%s undo %q: %v, content %q, want %q", rec.Result, rec.Undo, err, h.content(t), body)
+					}
+				}
+				// It is new again after the undo, and lies again.
+				if h.respond(t, st); h.content(t) != want {
+					t.Errorf("content %q after its return, want %q", h.content(t), want)
+				}
+			})
+		}
+	}
+}
+
+func TestPreloadPackagedEntryIsPutBackAndRemembered(t *testing.T) {
+	for family, info := range preloadFamilies {
+		t.Run(family, func(t *testing.T) {
+			h, st, sink, calls, known := preloadAttack(t, info)
+			packaged := h.library(t, "packaged.so")
+			h.owned = []string{packaged}
+			body := known + "  " + packaged + " # agent\n"
+			putFile(t, h.file, body)
+			offList := false
+			h.onQuery = func() { offList = offList || h.content(t) == known+" # agent\n" }
+
+			removed, unverified := h.respond(t, st)
+			if h.content(t) != body || len(removed)+len(unverified) != 0 || !offList || *calls != 2 {
+				t.Fatalf("content %q, removed %q, unverified %q, asked without it %v, %d workers", h.content(t), removed, unverified, offList, *calls)
+			}
+			if last := sink.records[len(sink.records)-1]; !strings.Contains(last.Reason, packaged+" belongs to a package") {
+				t.Errorf("reason = %q", last.Reason)
+			}
+			if f, report := EvaluateSensitiveFileAppearance(h.file); report {
+				t.Errorf("own write reported: %+v", f)
+			}
+
+			onList := true
+			h.onQuery = func() { onList = onList && h.content(t) == body }
+			for range 3 {
+				if preloadRemovalDue(t.Context(), info, preloadCfg(), st) {
+					t.Fatal("due again")
+				}
+				h.respond(t, st)
+			}
+			if !onList || h.content(t) != body {
+				t.Error("the entry went off the list again")
+			}
+			// Another library behind the same name is another question.
+			putFile(t, packaged, "\x7fELF other")
+			if !preloadRemovalDue(t.Context(), info, preloadCfg(), st) {
+				t.Error("the outcome outlived the library")
+			}
+		})
+	}
+}
+
+// One entry that lies must not take a packaged one with it, and an entry that
+// names no file must not answer for the others.
+func TestPreloadMixedEntriesAreJudgedOneByOne(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, debianHost)
+	liar, packaged := h.library(t, "liar.so"), h.library(t, "packaged.so")
+	plain := h.library(t, "plain.so")
+	h.liars, h.owned = []string{liar}, []string{packaged}
+	putFile(t, h.file, known+liar+"\n"+packaged+"\n"+plain+"\nbare.so\n")
+	var lists []string
+	h.onQuery = func() { lists = append(lists, h.content(t)) }
+	removed, _ := h.respond(t, st)
+	if len(lists) != 2 || lists[1] != known {
+		t.Errorf("asked with the lists %q, want the second without any new entry", lists)
+	}
+	if want := known + packaged + "\nbare.so\n"; h.content(t) != want {
+		t.Errorf("content %q, want %q", h.content(t), want)
+	}
+	if len(removed) != 1 || !strings.Contains(removed[0], liar+", "+plain) || !strings.Contains(removed[0], "loaded: "+liar+"\n") {
+		t.Errorf("removed %q", removed)
+	}
+}
+
+// Without a trustworthy second answer the entry goes back, the finding says
+// so, and no scan takes it off again before a day has passed.
+func TestPreloadWithoutTrustworthyAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, why string
+		disturb   func(t *testing.T, h *preloadHost, body string)
+	}{
+		{"database fails", "failed", func(_ *testing.T, h *preloadHost, _ string) { h.fails = true }},
+		{"entry comes back", "came back on the list", func(t *testing.T, h *preloadHost, body string) { putFile(t, h.file, body) }},
+		{"other entry appears", "came back on the list", func(t *testing.T, h *preloadHost, _ string) {
+			putFile(t, h.file, h.content(t)+h.library(t, "second.so")+"\n")
+		}},
+		{"list is deleted", "list was deleted", func(t *testing.T, h *preloadHost, _ string) {
+			if err := os.Remove(h.file); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		for family, info := range preloadFamilies {
+			t.Run(tc.name+"/"+family, func(t *testing.T) {
+				h, st, _, calls, known := preloadAttack(t, info)
+				liar := h.library(t, "liar.so")
+				h.liars = []string{liar}
+				body := known + liar + "\n"
+				putFile(t, h.file, body)
+				run, disturb := runPreloadWorker, tc.disturb
+				runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
+					if req.Finish {
+						disturb(t, h, body)
+					}
+					return run(ctx, cfg, req)
+				}
+				removed, unverified := h.respond(t, st)
+				if !slices.Contains(preloadEntries([]byte(h.content(t))), liar) || len(removed) != 0 {
+					t.Errorf("content %q, removed %q", h.content(t), removed)
+				}
+				if len(unverified) != 1 || !strings.Contains(unverified[0], liar) || !strings.Contains(unverified[0], tc.why) {
+					t.Fatalf("unverified = %q, want %q", unverified, tc.why)
+				}
+				if preloadCheckOpen() || *calls != 2 {
+					t.Errorf("open %v after %d workers", preloadCheckOpen(), *calls)
+				}
+
+				h.fails = false
+				disturb = func(*testing.T, *preloadHost, string) { t.Error("taken off again") }
+				putFile(t, h.file, body)
+				if preloadRemovalDue(t.Context(), info, preloadCfg(), st) {
+					t.Error("due again at once")
+				}
+				if _, unverified = h.respond(t, st); len(unverified) != 0 {
+					t.Errorf("said again: %q", unverified)
+				}
+				raw, _ := st.GetRaw(preloadAnswersKey)
+				old := time.Now().Add(-preloadDoubtTTL).Format("2006-01-02")
+				st.SetRaw(preloadAnswersKey, strings.ReplaceAll(raw, time.Now().Format("2006-01-02"), old))
+				if !preloadRemovalDue(t.Context(), info, preloadCfg(), st) {
+					t.Error("never asked again")
+				}
+			})
+		}
+	}
+}
+
+// A library that runs in the first worker can answer in its place.
+func TestPreloadDaemonReadsTheListItself(t *testing.T) {
+	for name, reply := range map[string]PreloadResult{
+		"claims a removal": {Status: string(actionlog.Applied), Removed: []string{"LIAR"}},
+		"claims nothing":   {Status: preloadUnchanged},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, st, _, _, known := preloadAttack(t, debianHost)
+			liar := h.library(t, "liar.so")
+			body := known + liar + "\n"
+			putFile(t, h.file, body)
+			if len(reply.Removed) > 0 {
+				reply.Removed = []string{liar}
+			}
+			runPreloadWorker = func(context.Context, *config.Config, PreloadRequest) (PreloadResult, error) { return reply, nil }
+			removed, unverified := h.respond(t, st)
+			if len(removed) != 0 || len(unverified) != 1 || !strings.Contains(unverified[0], liar) {
+				t.Errorf("removed %q, unverified %q", removed, unverified)
+			}
+			if !preloadRemovalDue(t.Context(), debianHost, preloadCfg(), st) {
+				t.Error("not tried again although the entry never left the list")
+			}
+		})
+	}
+}
+
+// The second worker loads what is back on the list, so its word is worth no
+// more than the first one's.
+func TestPreloadForgedSecondAnswerIsNotBelieved(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, debianHost)
+	liar := h.library(t, "liar.so")
+	h.liars = []string{liar}
+	body := known + liar + "\n"
+	putFile(t, h.file, body)
+	run := runPreloadWorker
+	runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
+		result, err := run(ctx, cfg, req)
+		if req.Finish {
+			result.Owned, result.Doubt = []string{liar}, ""
+		} else {
+			putFile(t, h.file, body)
+		}
+		return result, err
+	}
+	if _, unverified := h.respond(t, st); len(unverified) != 1 || !strings.Contains(unverified[0], "came back") {
+		t.Errorf("unverified = %q", unverified)
+	}
+}
+
+func TestPreloadDaemonStartedWithTheLibrary(t *testing.T) {
+	for name, line := range map[string]string{
+		"path":     "7f0000000000-7f0000001000 r-xp 00000000 fd:01 1 %s\n",
+		"replaced": "7f0000000000-7f0000001000 r-xp 00000000 fd:01 1 %s (deleted)\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, st, sink, calls, known := preloadAttack(t, almaHost)
+			liar := h.library(t, "a liar.so")
+			if name == "path" {
+				liar = h.library(t, "liar.so")
+			} else if err := os.Symlink(liar, h.dir+"/link.so"); err != nil {
+				t.Fatal(err)
+			}
+			entry := liar
+			if name != "path" {
+				entry = h.dir + "/link.so"
+			}
+			h.liars = []string{entry}
+			body := known + entry + "\n"
+			putFile(t, h.file, body)
+			old := preloadMaps
+			t.Cleanup(func() { preloadMaps = old })
+			preloadMaps = filepath.Join(h.dir, "maps")
+			putFile(t, preloadMaps, "7f1-7f2 rw-p 00000000 00:00 0\n"+fmt.Sprintf(line, liar))
+
+			removed, unverified := h.respond(t, st)
+			if h.content(t) != body || len(removed) != 0 || *calls != 1 {
+				t.Fatalf("content %q, removed %q, %d workers", h.content(t), removed, *calls)
+			}
+			if len(unverified) != 1 || !strings.Contains(unverified[0], "CSM was started with "+entry+" loaded") {
+				t.Errorf("unverified = %q", unverified)
+			}
+			if len(sink.records) != 1 || sink.records[0].Result != actionlog.Refused {
+				t.Errorf("records = %+v", sink.records)
+			}
+			if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+				t.Error("due again at once")
+			}
+			// A library gains nothing by saying that nobody owns it.
+			h.liars = nil
+			if removed, _ = h.respond(t, st); len(removed) != 1 || h.content(t) != known {
+				t.Errorf("removed %q, content %q", removed, h.content(t))
+			}
+		})
+	}
+}
+
+func TestPreloadLoadedReadsItsOwnMappings(t *testing.T) {
+	maps, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.Executable()
+	if err != nil || !strings.Contains(string(maps), binary) {
+		t.Fatalf("%s is not mapped: %v", binary, err)
+	}
+	if err := preloadLoaded([]string{"/nonexistent/x.so", binary}); err == nil {
+		t.Error("did not find a mapped file")
+	}
+	library := newPreloadHost(t).library(t, "x.so")
+	if err := preloadLoaded([]string{library}); err != nil {
+		t.Errorf("reported a file that is not mapped: %v", err)
+	}
+	// The mapping can show another name of the same file.
+	var st unix.Stat_t
+	if err := unix.Stat(library, &st); err != nil {
+		t.Fatal(err)
+	}
+	old := preloadMaps
+	t.Cleanup(func() { preloadMaps = old })
+	preloadMaps = library + ".maps"
+	putFile(t, preloadMaps, fmt.Sprintf("7f1-7f2 r-xp 00000000 %02x:%02x %d  /other.so\n", unix.Major(st.Dev), unix.Minor(st.Dev), st.Ino))
+	if err := preloadLoaded([]string{library}); err == nil {
+		t.Error("did not find a mapped file under its other name")
+	}
+	preloadMaps = library + ".missing"
+	if err := preloadLoaded([]string{library}); err == nil {
+		t.Error("nothing is loaded, although CSM could not look")
+	}
+}
+
+// Whatever point a crash hits, the next start puts the packaged entry back and
+// the recorded command restores the old list.
+func TestPreloadCrashDuringTheCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop func(t *testing.T, h *preloadHost, req PreloadRequest, info platform.Info)
+	}{
+		{"before the list changes", func(t *testing.T, _ *preloadHost, req PreloadRequest, info platform.Info) {
+			old := hardeningUndoSync
+			defer func() { hardeningUndoSync = old; _ = recover() }()
+			hardeningUndoSync = func(f *os.File) error {
+				if err := old(f); err != nil {
+					return err
+				}
+				if preloadCheckOpen() {
+					panic("crash")
+				}
+				return nil
+			}
+			RemoveNewPreloadEntries(t.Context(), info, req, false)
+			t.Error("did not crash")
+		}},
+		{"after the entries went", func(t *testing.T, _ *preloadHost, req PreloadRequest, info platform.Info) {
+			RemoveNewPreloadEntries(t.Context(), info, req, false)
+		}},
+		{"after the entry went back", func(t *testing.T, h *preloadHost, req PreloadRequest, info platform.Info) {
+			RemoveNewPreloadEntries(t.Context(), info, req, false)
+			record, err := readUndoFile(preloadCheckFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			FinishPreloadEntries(t.Context(), info, nil)
+			if err := writeUndoFile(preloadCheckFile, record); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		for family, info := range preloadFamilies {
+			t.Run(tc.name+"/"+family, func(t *testing.T) {
+				h, st, sink, _, known := preloadAttack(t, info)
+				packaged := h.library(t, "packaged.so")
+				h.owned = []string{packaged}
+				body := known + packaged + "\n"
+				putFile(t, h.file, body)
+				list, _, _ := unknownPreloadEntries(st)
+				tc.stop(t, h, PreloadRequest{Known: list, Hold: true}, info)
+				if !preloadCheckOpen() {
+					t.Fatal("no record of the check")
+				}
+
+				// The settings at the next start do not matter.
+				off := preloadCfg()
+				off.AutoResponse.Enabled = false
+				if got := FinishPreloadCheck(t.Context(), off, st); len(got) != 0 || h.content(t) != body || preloadCheckOpen() {
+					t.Fatalf("findings %+v, content %q, want %q, open %v", got, h.content(t), body, preloadCheckOpen())
+				}
+				for _, rec := range sink.records {
+					putFile(t, h.file, "")
+					if err := runShell(rec.Undo); err != nil || h.content(t) != body {
+						t.Errorf("undo %q: %v, content %q", rec.Undo, err, h.content(t))
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPreloadCrashDoesNotKeepAHostileEntry(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, almaHost)
+	liar := h.library(t, "liar.so")
+	h.liars = []string{liar}
+	putFile(t, h.file, known+liar+"\n")
+	list, _, _ := unknownPreloadEntries(st)
+	RemoveNewPreloadEntries(t.Context(), almaHost, PreloadRequest{Known: list, Hold: true}, false)
+	got := FinishPreloadCheck(t.Context(), preloadCfg(), st)
+	if len(got) != 1 || !strings.Contains(got[0].Details, liar) || h.content(t) != known {
+		t.Errorf("findings %+v, content %q", got, h.content(t))
+	}
+}
+
+// The second worker does not start. The entry is off the list until the next
+// try, and the finding says so.
+func TestPreloadUnfinishedCheckIsReportedAndRetried(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, debianHost)
+	packaged := h.library(t, "packaged.so")
+	h.owned = []string{packaged}
+	body := known + packaged + "\n"
+	putFile(t, h.file, body)
+	run := runPreloadWorker
+	runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
+		if req.Finish {
+			return PreloadResult{}, errors.New("no unit")
+		}
+		return run(ctx, cfg, req)
+	}
+	if _, unverified := h.respond(t, st); len(unverified) != 1 || !strings.Contains(unverified[0], "no unit") {
+		t.Errorf("unverified = %q", unverified)
+	}
+	// A new change must not start a check over the open one.
+	if h.respond(t, st); h.content(t) != known || !preloadCheckOpen() {
+		t.Fatalf("content %q, open %v", h.content(t), preloadCheckOpen())
+	}
+	runPreloadWorker = run
+	if got := FinishPreloadCheck(t.Context(), preloadCfg(), st); len(got) != 0 || h.content(t) != body {
+		t.Errorf("findings %+v, content %q, want %q", got, h.content(t), body)
+	}
+	if preloadRemovalDue(t.Context(), debianHost, preloadCfg(), st) {
+		t.Error("due after the answer")
+	}
+}
+
+func TestPreloadOpenCheckIsNotOverwritten(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, debianHost)
+	h.owned = []string{h.library(t, "packaged.so"), h.library(t, "later.so")}
+	list, _, _ := unknownPreloadEntries(st)
+	putFile(t, h.file, known+h.owned[0]+"\n")
+	RemoveNewPreloadEntries(t.Context(), debianHost, PreloadRequest{Known: list, Hold: true}, false)
+	putFile(t, h.file, known+h.owned[1]+"\n")
+	got := RemoveNewPreloadEntries(t.Context(), debianHost, PreloadRequest{Known: list, Hold: true}, false)
+	if !strings.Contains(got.Error, "still open") || h.content(t) != known+h.owned[1]+"\n" {
+		t.Fatalf("result %+v, content %q", got, h.content(t))
+	}
+	// Both the later entry and the one that was off stay.
+	FinishPreloadEntries(t.Context(), debianHost, nil)
+	if want := known + h.owned[1] + "\n" + h.owned[0] + "\n"; h.content(t) != want {
+		t.Errorf("content %q, want %q", h.content(t), want)
+	}
+}
+
+// The operator can turn the response off while an entry is off the list. What
+// the first answer called unowned was removed with permission and stays off.
+func TestPreloadRefusedDuringTheCheckGoesBack(t *testing.T) {
+	h, st, sink, _, known := preloadAttack(t, debianHost)
+	liar, plain := h.library(t, "liar.so"), h.library(t, "plain.so")
+	h.liars = []string{liar}
+	putFile(t, h.file, known+liar+"\n"+plain+"\n")
+	list, _, _ := unknownPreloadEntries(st)
+	RemoveNewPreloadEntries(t.Context(), debianHost, PreloadRequest{Known: list, Hold: true}, false)
+	queries := h.queries
+	got := FinishPreloadEntries(t.Context(), debianHost, errors.New("preload change is suppressed"))
+	if h.content(t) != known+liar+"\n" || !slices.Equal(got.Removed, []string{plain}) || h.queries != queries || !strings.Contains(got.Doubt, "suppressed") {
+		t.Errorf("content %q, result %+v, %d queries", h.content(t), got, h.queries-queries)
+	}
+	if last := sink.records[len(sink.records)-1]; last.Result != actionlog.Applied || !strings.Contains(last.Reason, "suppressed") {
+		t.Errorf("record = %+v", last)
+	}
+}
+
+func TestPreloadEditDuringTheCheckIsKept(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, almaHost)
+	packaged, liar := h.library(t, "packaged.so"), h.library(t, "liar.so")
+	h.owned, h.liars = []string{packaged}, []string{liar}
+	putFile(t, h.file, known+packaged+"\n"+liar+"\n")
+	list, _, _ := unknownPreloadEntries(st)
+	RemoveNewPreloadEntries(t.Context(), almaHost, PreloadRequest{Known: list, Hold: true}, false)
+	putFile(t, h.file, known+"# edited")
+	FinishPreloadEntries(t.Context(), almaHost, nil)
+	if want := known + "# edited\n" + packaged + "\n"; h.content(t) != want {
+		t.Errorf("content %q, want %q", h.content(t), want)
+	}
+}
+
+// Nothing on the way may keep the check open after a write that did not happen.
+func TestPreloadFailedHoldLeavesNoCheck(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, almaHost)
+	liar := h.library(t, "liar.so")
+	h.liars = []string{liar}
+	putFile(t, h.file, known+liar+"\n")
+	later := known + "# edited\n" + liar + "\n"
+	h.onQuery = func() { putFile(t, h.file, later) }
+	list, _, _ := unknownPreloadEntries(st)
+	got := RemoveNewPreloadEntries(t.Context(), almaHost, PreloadRequest{Known: list, Hold: true}, false)
+	if got.Error == "" || h.content(t) != later || preloadCheckOpen() {
+		t.Errorf("result %+v, content %q, open %v", got, h.content(t), preloadCheckOpen())
+	}
+}
+
+func TestPreloadReplyKeepsByteNames(t *testing.T) {
+	name := "/opt/agent-\xff.so"
+	var out strings.Builder
+	err := HandlePreload(strings.NewReader(`{"known":[],"finish":true}`), &out, func(req PreloadRequest) (PreloadResult, error) {
+		if !req.Finish {
+			t.Error("the request lost its step")
+		}
+		return PreloadResult{Status: "applied", Removed: []string{name}, Owned: []string{name}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(context.Context, []byte, string, ...string) ([]byte, error) { return []byte(out.String()), nil }
+	lookPath := func(string) (string, error) { return "/usr/bin/systemd-run", nil }
+	got, err := launchPreloadWorker(t.Context(), "/usr/sbin/csm", preloadCfg(), lookPath, run, PreloadRequest{Known: []string{}, Settled: []string{name}})
+	if err != nil || !slices.Equal(got.Removed, []string{name}) || !slices.Equal(got.Owned, []string{name}) {
+		t.Errorf("result %+v, %v", got, err)
+	}
+}
+
+// A restart loads a packaged library into CSM. Once its owner is confirmed, it
+// must not shield a later entry.
+func TestPreloadConfirmedLibraryDoesNotShieldALaterOne(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, debianHost)
+	packaged, liar := h.library(t, "packaged.so"), h.library(t, "liar.so")
+	h.owned, h.liars = []string{packaged}, []string{liar}
+	putFile(t, h.file, known+packaged+"\n")
+	h.respond(t, st)
+	old := preloadMaps
+	t.Cleanup(func() { preloadMaps = old })
+	preloadMaps = filepath.Join(h.dir, "maps")
+	putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 fd:01 1 "+packaged+"\n")
+	putFile(t, h.file, known+packaged+"\n"+liar+"\n")
+	calls := 0
+	run := runPreloadWorker
+	runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
+		calls++
+		putFile(t, preloadMaps, "") // each worker is a new process
+		return run(ctx, cfg, req)
+	}
+	if removed, _ := h.respond(t, st); len(removed) != 1 || h.content(t) != known+packaged+"\n" || calls != 2 {
+		t.Errorf("removed %q, content %q, %d workers", removed, h.content(t), calls)
+	}
+}

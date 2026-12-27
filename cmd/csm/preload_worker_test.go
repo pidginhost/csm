@@ -61,6 +61,10 @@ func TestPreloadWorkerObeysTheCurrentConfiguration(t *testing.T) {
 		if got, err := removePreloadWithConfig(checks.PreloadRequest{}); err == nil || !strings.Contains(err.Error(), "does not permit") {
 			t.Errorf("%q: result %+v, err %v", settings, got, err)
 		}
+		// Entries that are off the list go back whatever the settings are.
+		if got, err := removePreloadWithConfig(checks.PreloadRequest{Finish: true}); err != nil || got.Status == "" {
+			t.Errorf("%q: finish: result %+v, err %v", settings, got, err)
+		}
 	}
 }
 
