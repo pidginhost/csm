@@ -91,6 +91,26 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 	return findings
 }
 
+// ScanExposedFiles is one complete scan for an operator who runs it by hand. No
+// later scan takes over from it, so it also returns the paths it left out.
+func ScanExposedFiles(ctx context.Context, cfg *config.Config) ([]alert.Finding, []string) {
+	ctx, gaps := withCoveragePathCollector(ctx)
+	findings := CheckExposedFiles(ctx, cfg, nil)
+	left := gaps.reportedSites("exposed_files")
+	// Without a panel the check has nothing to do. The operator still has to
+	// learn that no site was looked at.
+	if _, err := osFS.Stat(userdataDomainsPath); err != nil {
+		left[userdataDomainsPath] = true
+	}
+	for home, named := range crowdedAccountHomes(maps.Keys(left)) {
+		for _, path := range named {
+			delete(left, path)
+		}
+		left[home] = true
+	}
+	return findings, slices.Sorted(maps.Keys(left))
+}
+
 const exposureCursorKey = "_exposed_files_cursor"
 
 // exposureCursor says where the next scan starts with what this one had no
@@ -104,7 +124,8 @@ type exposureCursor struct {
 	At map[string]int `json:"at,omitempty"`
 
 	// round and asked are for a scan without a store: how often the time of
-	// an account was doubled, and the URLs that are done.
+	// an account was doubled, and the URLs that are done, with whether the
+	// server answered.
 	round uint
 	asked map[string]bool
 }
@@ -223,14 +244,25 @@ func scanEveryVhostForExposure(ctx context.Context, vhosts []vhost, cfg *config.
 	var findings []alert.Finding
 	for sites, users := exposureAccounts(vhosts); len(users) > 0; next.round++ {
 		var slow []string
-		for _, user := range users {
+		for i, user := range users {
 			started := time.Now()
-			findings = append(findings, scanAccountForExposure(ctx, sites[user], depth, next, nil)...)
+			// Only the last turn of an account knows what was left out.
+			turn, gaps := withCoveragePathCollector(ctx)
+			findings = append(findings, scanAccountForExposure(turn, sites[user], depth, next, nil)...)
 			if ctx.Err() != nil {
+				for _, unfinished := range slices.Concat(slow, users[i:]) {
+					for _, vh := range sites[unfinished] {
+						markSiteUnread(context.WithoutCancel(ctx), "exposed_files", vh.docroot)
+					}
+				}
 				return findings
 			}
 			if time.Since(started) >= next.accountTime() {
 				slow = append(slow, user)
+				continue
+			}
+			for path := range gaps.reportedSites("exposed_files") {
+				markSiteUnread(ctx, "exposed_files", path)
 			}
 		}
 		users = slow
@@ -338,7 +370,13 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.
 			continue
 		}
 		rel := relURLPath(vh.docroot, path)
-		if rel == "" || next.asked[vh.domain+rel] {
+		if rel == "" {
+			continue
+		}
+		if answered, asked := next.asked[vh.domain+rel]; asked {
+			if !answered {
+				markUnreadPath(ctx, "exposed_files", path)
+			}
 			continue
 		}
 		if *spent >= next.accountTime() {
@@ -352,7 +390,7 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.
 		finding, exposed, answered := probeExposure(ctx, vh, host, path, rel, demoteSampleSQL(class, rel))
 		*spent += time.Since(start)
 		if next.asked != nil {
-			next.asked[vh.domain+rel] = true
+			next.asked[vh.domain+rel] = exposed || answered
 		}
 		if exposed {
 			findings = append(findings, finding)

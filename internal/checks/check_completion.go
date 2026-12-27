@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"os"
 	"path/filepath"
@@ -129,16 +130,7 @@ func SitesStayingUnread() map[string][]string {
 		}
 	}
 	// Count a site once even when several checks could not read it.
-	byHome := make(map[string][]string)
-	for site := range out {
-		if home := wpInstallAccountRoot(filepath.Join(site, "wp-config.php")); home != "" {
-			byHome[home] = append(byHome[home], site)
-		}
-	}
-	for home, named := range byHome {
-		if len(named) <= maxUnreadSitesPerAccount {
-			continue
-		}
+	for home, named := range crowdedAccountHomes(maps.Keys(out)) {
 		checks := make(map[string]bool)
 		for _, site := range named {
 			for _, check := range out[site] {
@@ -149,6 +141,19 @@ func SitesStayingUnread() map[string][]string {
 		out[home] = slices.Sorted(maps.Keys(checks))
 	}
 	return out
+}
+
+// crowdedAccountHomes returns the homes of the accounts with too many paths
+// to name, each with its paths.
+func crowdedAccountHomes(paths iter.Seq[string]) map[string][]string {
+	byHome := make(map[string][]string)
+	for path := range paths {
+		if home := wpInstallAccountRoot(filepath.Join(path, "wp-config.php")); home != "" {
+			byHome[home] = append(byHome[home], path)
+		}
+	}
+	maps.DeleteFunc(byHome, func(_ string, named []string) bool { return len(named) <= maxUnreadSitesPerAccount })
+	return byHome
 }
 
 type coverageGapsContextKey struct{}

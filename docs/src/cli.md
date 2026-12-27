@@ -681,7 +681,9 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 
 - A preview that cannot be shown exits nonzero.
 - The command scans every account within 30 minutes. Accounts that take longer than two minutes are finished after the others.
-- A timed-out partial scan applies only findings already confirmed reachable, and exits nonzero.
+- The command reads the sites from the cPanel domain map. Without a readable map it checks nothing and exits nonzero.
+- A partial scan applies only findings already confirmed reachable, names the paths it did not fully check and exits nonzero. An account with more than ten such paths is named by its home.
+- A scan is partial when it timed out, when the domain map has a damaged row or no address for a site, when a site has too many files or folders or an unreadable path, or when the web server gives no answer for a suspicious file. Dead or parked domains without such a file do not matter.
 
 ### PHP Shield files
 
