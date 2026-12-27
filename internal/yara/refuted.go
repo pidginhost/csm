@@ -57,6 +57,11 @@ var (
 	// Only commands that prepare or remove files and can start nothing.
 	unitPrepares = regexp.MustCompile(`^\s*[-@:+!]*(?:` + unitPrepare + `(?: [^;\x00]*)?|` + unitBin + `(?:ba|da)?sh +-[a-z]*c +["']\s*` +
 		unitPrepare + unitShellArg + `(?:(?:;|&&|\|\|)\s*` + unitPrepare + unitShellArg + `)*["']\s*)$`)
+	// Input and output settings that keep the answer of a local call out of files.
+	unitPrinted = regexp.MustCompile(`^(?:Standard\w+=(?:null|(?:journal|syslog|kmsg)(?:\+console)?)?|StandardError=inherit)$`)
+	// Variables that give curl or wget a proxy or a config file. A specifier in
+	// a name can complete one.
+	unitCallEnv = regexp.MustCompile(`(?i)\b(?:https?_proxy|all_proxy|(?:CURL_|XDG_CONFIG_)?HOME|(?:SYSTEM_)?WGETRC|\w*%[^=\s]*)=`)
 	// A health check or a reload request that stays on this machine.
 	unitLocalCall = regexp.MustCompile(`^\s*[-@:+!]*` + unitBin + `(?:curl(?:` + unitCurlArg + `)+|wget(?:` + unitWgetArg + `)*[ \t]+` + unitWgetNoFile + `(?:` + unitWgetArg + `)*)\s*$`)
 )
@@ -64,8 +69,9 @@ var (
 // suspiciousUnit reports whether a unit command names a temporary directory or
 // a network tool. Outside ExecStart, preparing files, one plain curl or wget
 // call to this machine and a tmp directory that belongs to an application are
-// no evidence. The host's systemd version is not known here, so either reading
-// counts.
+// no evidence. The call counts again when the unit's own settings can store the
+// answer or send the call elsewhere. The host's systemd version is not known
+// here, so either reading counts.
 func suspiciousUnit(content []byte) bool {
 	newer := content
 	if bytes.ContainsAny(content, "\r\x00") {
@@ -80,6 +86,7 @@ func suspiciousUnit(content []byte) bool {
 // characters end a line.
 func suspiciousLines(content []byte, skipComments bool) bool {
 	var line []byte
+	var localCall, callChanged bool
 	// The added line closes a last line that ends in a backslash.
 	for _, part := range append(bytes.Split(content, []byte("\n")), nil) {
 		if skipComments && unitComment.Match(part) {
@@ -96,17 +103,27 @@ func suspiciousLines(content []byte, skipComments bool) bool {
 		}
 		name, command, _ := bytes.Cut(line, []byte("="))
 		name = bytes.Trim(name, " \t\r\x00")
-		if bytes.HasPrefix(name, []byte("Exec")) && string(name) != "ExecStart" && suspiciousCommand(command) {
-			return true
+		switch {
+		case bytes.HasPrefix(name, []byte("Exec")) && string(name) != "ExecStart":
+			if unitLocalCall.Match(command) {
+				localCall = true
+			} else if suspiciousCommand(command) {
+				return true
+			}
+		case bytes.HasPrefix(name, []byte("Standard")):
+			setting := string(name) + "=" + string(bytes.Trim(command, " \t\r\x00"))
+			callChanged = callChanged || !unitPrinted.MatchString(setting)
+		case string(name) == "Environment":
+			callChanged = callChanged || unitCallEnv.Match(unquoted(command))
 		}
 		line = line[:0]
 	}
-	return false
+	return localCall && callChanged
 }
 
 // suspiciousCommand judges a command outside ExecStart.
 func suspiciousCommand(command []byte) bool {
-	if unitPrepares.Match(command) || unitLocalCall.Match(command) {
+	if unitPrepares.Match(command) {
 		return false
 	}
 	return suspiciousWords(command) || suspiciousWords(unquoted(command))

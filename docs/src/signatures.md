@@ -614,6 +614,8 @@ A local call is reported when CSM cannot tell that it stays on this machine and 
 
 - It uses an option that CSM does not know as harmless, such as `curl -L` or `curl -o` with a file. `wget` must have `--spider`, `-O -` or `-O /dev/null`, because it writes a file by default.
 - It uses a variable such as `${PORT}`, runs in a shell, or shares its line with another command.
+- `StandardOutput`, `StandardError` or `StandardInput` in the unit is something other than the journal, syslog, the kernel log or `null`. `StandardError=inherit` is accepted.
+- `Environment` in the unit sets a proxy, `HOME`, or a `curl` or `wget` configuration path.
 
 CSM reads units in site directories. It does not scan the units that packages install.
 
