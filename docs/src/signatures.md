@@ -551,6 +551,10 @@ The rule's other half is the loader: a PHP file that includes or requires a non-
 
 Findings include up to five distinct non-executable path literals near an include or require. These are candidate payload references: proximity does not prove variable identity, and concatenated paths may be partial. Extraction advances through the content once and stops when the output cap is reached.
 
+#### PHP call names
+
+The web shell signatures that look for a PHP call beside request input, a plugin header or a sensitive file need the call itself. A method with the same name, or a longer function name with the same ending, is not evidence.
+
 #### Native Linux droppers
 
 Native Linux programs are judged by content too. CSM reports a program as a Critical dropper, wherever it sits, when it carries a `wget` or `curl` download command with an open output path together with either of these:
