@@ -3,9 +3,11 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -32,7 +34,7 @@ func deepYARATarget(t *testing.T, data []byte) alert.Finding {
 }
 
 func TestYARAResponseKeepsScanIdentity(t *testing.T) {
-	for _, mode := range []string{"replacement", "hardlink", "site refusal", "already handled", "old site", "ignored", "carried"} {
+	for _, mode := range []string{"replacement", "site refusal", "already handled", "old site", "ignored", "carried"} {
 		t.Run(mode, func(t *testing.T) {
 			data := yaraScript(t, 2048)
 			f := deepYARATarget(t, data)
@@ -48,10 +50,6 @@ func TestYARAResponseKeepsScanIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 				writeYARATarget(t, path, data)
-			case "hardlink":
-				if err := os.Link(path, path+".other"); err != nil {
-					t.Fatal(err)
-				}
 			case "site refusal":
 				rows[0].ScanQuarantineRefusal = siteOwnerUnknown
 			case "already handled":
@@ -69,7 +67,7 @@ func TestYARAResponseKeepsScanIdentity(t *testing.T) {
 			if actions := AutoQuarantineFiles(cfg, rows); len(actions) != 0 || !exists(path) {
 				t.Fatalf("automatic response changed the file (%d actions)", len(actions))
 			}
-			if mode == "replacement" || mode == "hardlink" {
+			if mode == "replacement" {
 				if result, _ := (SiteTarget{}).QuarantineFindingFile(f); result.Success || !exists(path) {
 					t.Fatal("full scan moved a different file")
 				}
@@ -112,18 +110,85 @@ func TestQuarantineRequiresStableFinalRead(t *testing.T) {
 }
 
 func TestYARAResponseRechecksAfterAdmission(t *testing.T) {
-	f := deepYARATarget(t, yaraScript(t, 2048))
-	linked := false
+	data := yaraScript(t, 2048)
+	f := deepYARATarget(t, data)
+	replaced := false
 	quarantineSteps[1].at(t, func() {
-		if !linked {
-			if err := os.Link(f.FilePath, f.FilePath+".other"); err != nil {
+		if !replaced {
+			if err := os.Rename(f.FilePath, f.FilePath+".old"); err != nil {
 				t.Fatal(err)
 			}
-			linked = true
+			writeYARATarget(t, f.FilePath, data)
+			replaced = true
 		}
 	})
 	actions := AutoQuarantineFiles(yaraResponseConfig(t), []alert.Finding{f})
-	if !linked || !exists(f.FilePath) || len(actions) != 0 {
-		t.Fatalf("linked=%t, got %d actions on a changed target", linked, len(actions))
+	if !replaced || !exists(f.FilePath) || len(actions) != 0 {
+		t.Fatalf("replaced=%t, got %d actions on a changed target", replaced, len(actions))
+	}
+}
+
+// A second name costs one command and may come at any time. The detected name
+// must go, and the report must say that another one is left.
+func TestYARAResponseMovesLinkedFile(t *testing.T) {
+	link := func(t *testing.T, path string) {
+		if err := os.Link(path, path+".other"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, when := range []string{"before the scan", "after the scan", "during the response"} {
+		for _, how := range []string{"batch", "inline", "full scan"} {
+			t.Run(when+" "+how, func(t *testing.T) {
+				root, qdir := redirectQuarantineForFullScan(t)
+				path := filepath.Join(root, "kit.php")
+				data := yaraScript(t, 2048)
+				writeYARATarget(t, path, data)
+				if when == "before the scan" {
+					link(t, path)
+				}
+				f := testYARAFinding(t, acceptedYARAMatch(), path, data, hashBytes(data))
+				switch when {
+				case "after the scan":
+					link(t, path)
+				case "during the response":
+					// The full scan makes no reservation.
+					linked, step := false, quarantineSteps[1]
+					if how == "full scan" {
+						step = quarantineSteps[2]
+					}
+					step.at(t, func() {
+						if !linked {
+							linked = true
+							link(t, path)
+						}
+					})
+				}
+				report := ""
+				switch how {
+				case "batch":
+					for _, action := range AutoQuarantineFiles(yaraResponseConfig(t), []alert.Finding{f}) {
+						report += action.Details
+					}
+				case "inline":
+					f.Check = "yara_match_realtime"
+					if _, moved, _ := InlineQuarantineGatedIdentified(yaraResponseConfig(t), &f, path, data, nil); !moved {
+						t.Error("not moved")
+					}
+					report = "hard link"
+				case "full scan":
+					result, _ := SiteTarget{}.QuarantineFindingFile(f)
+					report = result.Description
+				}
+				if exists(path) || !strings.Contains(report, "hard link") {
+					t.Fatalf("still there = %t, report %q", exists(path), report)
+				}
+				if kept, err := os.ReadFile(path + ".other"); err != nil || !bytes.Equal(kept, data) {
+					t.Fatalf("the other name changed: %v", err)
+				}
+				if copies, err := filepath.Glob(filepath.Join(qdir, "*kit.php")); err != nil || len(copies) != 1 {
+					t.Fatalf("quarantine copies = %v, %v", copies, err)
+				}
+			})
+		}
 	}
 }

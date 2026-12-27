@@ -298,9 +298,6 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			continue
 		}
 		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {
-			if yaraMatchChecks[f.Check] {
-				continue
-			}
 			if _, critical := scheduledPHPFinding(path); !critical {
 				continue
 			}
@@ -1048,7 +1045,7 @@ func signatureContent(f alert.Finding, path string, info os.FileInfo, data []byt
 	}
 	// A YARA rule judged the whole file or a part of it. Without the digest
 	// of that file nothing says these are the same bytes.
-	if yaraMatchChecks[f.Check] && (path != f.FilePath || !yaraCurrentTarget(f, info) || identity == "" || identity != contentIdentity(info, f.ContentSHA256)) {
+	if yaraMatchChecks[f.Check] && (path != f.FilePath || !yaraCurrentTarget(f) || identity == "" || identity != contentIdentity(info, f.ContentSHA256)) {
 		return judgedContent{}, refuseFileResponse(errChangedSinceScan)
 	}
 	if data == nil {

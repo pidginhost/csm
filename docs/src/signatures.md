@@ -254,7 +254,7 @@ Most YARA matches are findings for review. With [automatic quarantine](auto-resp
 - The rule has severity `critical` and category `webshell` or `dropper`.
 - The bytes that matched pass the content check in [Safety guards](auto-response.md#safety-guards).
 - CSM finds execution of request input, a loader, or a command runner probe that reports disabled functions in executable PHP. It also recognizes a PHP archive with a cookie file gadget carrying a request shell.
-- The file has a single link, is at most 16 MiB and still has the identity and content recorded by the scan.
+- The file is at most 16 MiB and is still the file, with the content, that was scanned. If it has other hard links, CSM removes the detected name and reports the others.
 - No ignored path or suppression rule covers the finding, and CSM can read the suppression rules.
 
 A match in an export, backup, message or documentation stays visible for review. A PHP example in a comment or string cannot by itself authorize a move. The automatic response shares the [file action limits](auto-response.md#automatic-file-response-limits) with other detectors. As with other file actions, `dry_run` does not prevent it.

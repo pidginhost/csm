@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/contenttype"
@@ -23,27 +22,26 @@ func BindYARAResponse(f *alert.Finding, info os.FileInfo, window []byte) {
 		f.RuleMayQuarantine = false
 		return
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Nlink != 1 || !realtimeMatchAt(*f, f.FilePath, window, info) || !yaraExecutableEvidence(f.FilePath, window) {
+	if !realtimeMatchAt(*f, f.FilePath, window, info) || !yaraExecutableEvidence(f.FilePath, window) {
 		f.RuleMayQuarantine = false
 		return
 	}
-	f.FileResponseIdentity = fileResponseIdentity(info)
-	f.RuleMayQuarantine = f.FileResponseIdentity != ""
+	f.ScanFileIdentity = contentIdentity(info, f.ContentSHA256)
+	f.RuleMayQuarantine = f.ScanFileIdentity != ""
 }
 
+// The account can add a name to the file or touch it at any time, so neither
+// may stop the response. The file and its content are what the engine judged.
 func yaraSameTarget(f alert.Finding, info os.FileInfo) bool {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && st.Nlink == 1 && f.RuleMayQuarantine && !f.ScanCarryForward && f.FileResponseIdentity != "" &&
-		f.FileResponseIdentity == fileResponseIdentity(info) &&
-		(f.ScanFileIdentity == "" || f.ScanFileIdentity == contentIdentity(info, f.ContentSHA256)) &&
+	return f.RuleMayQuarantine && !f.ScanCarryForward && f.ScanFileIdentity != "" &&
+		f.ScanFileIdentity == contentIdentity(info, f.ContentSHA256) &&
 		(f.Site == nil || siteStillBound(f.Site))
 }
 
 // A budget reservation or package lookup may outlive the original stat.
-func yaraCurrentTarget(f alert.Finding, expected os.FileInfo) bool {
+func yaraCurrentTarget(f alert.Finding) bool {
 	info, err := osFS.Lstat(f.FilePath)
-	return err == nil && SameFileVersion(expected, info) && yaraSameTarget(f, info)
+	return err == nil && info.Mode().IsRegular() && yaraSameTarget(f, info)
 }
 
 var (
