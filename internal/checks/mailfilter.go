@@ -1205,11 +1205,11 @@ func (r filterRule) reach() (arms map[int]int, tests map[string]bool) {
 
 // sameMail returns where the other rules leave the mail that a rule forwards,
 // and the copy the owner is certain to get: one from a rule without a condition,
-// or with one that the forward has too, letter by letter. Any other rule counts
-// against the owner when nothing in its condition can keep it from running for
-// that mail. To count what it leaves or discards in the mailbox itself, which
-// most filters do for other mail, the conditions must also have a test in
-// common, and for a copy all of them, or be the same.
+// or with one that the forward has too, letter by letter. A copy from any other
+// rule counts for nothing. What another rule leaves elsewhere counts against the
+// owner when nothing in its condition can keep it from running for that mail. To
+// count what it discards, which many filters do for other mail, the conditions
+// must also have a test in common or be the same.
 func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string]bool) (own mailCopy, left [placeCount]bool) {
 	own = j.copies[rule]
 	arms, tests := j.rules[rule].reach()
@@ -1249,9 +1249,6 @@ func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string
 				if own.saved < 0 {
 					own.saved = p.pos
 				}
-			case p.place == placeMailbox && (same || common) && !own.kept():
-				_, others := j.rules[i].reach()
-				left[placeUnproven] = left[placeUnproven] || same || len(others) == len(tests)
 			case p.place == placeElsewhere, p.place == placeUnproven, p.place == placeDiscard && (same || common):
 				left[p.place] = true
 			}
