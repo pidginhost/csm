@@ -109,13 +109,17 @@ func TestPharMappedPageIsScannedBothWays(t *testing.T) {
 		t.Errorf("strings of two members add up to %+v", m)
 	}
 	// PHP runs such a page and a browser shows it as one.
-	scan := func(data []byte) []Match { return s.ScanContentWithSize(data, ".php", int64(len(data)), ".html") }
-	if m := scan(a.Bytes()); len(m) != 1 || m[0].Part != "" {
-		t.Errorf("mapped page match = %+v", m)
-	}
 	packed := phartest.Archive{Members: []phartest.Member{{Name: "b.txt", Data: "first-item last-item", Gzip: true}}}.Bytes()
-	if m := scan(packed); len(m) != 1 || m[0].Part != `member "b.txt"` {
-		t.Errorf("packed member of a mapped page = %+v", m)
+	for _, types := range [][2]string{{".php", ".html"}, {".html", ".phar"}} {
+		scan := func(data []byte) []Match {
+			return s.ScanContentWithSize(data, types[0], int64(len(data)), types[1])
+		}
+		if m := scan(a.Bytes()); len(m) != 1 || m[0].Part != "" {
+			t.Errorf("%v: mapped page match = %+v", types, m)
+		}
+		if m := scan(packed); len(m) != 1 || m[0].Part != `member "b.txt"` {
+			t.Errorf("%v: packed member of a mapped page = %+v", types, m)
+		}
 	}
 }
 

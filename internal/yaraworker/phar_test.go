@@ -34,4 +34,12 @@ func TestWorkerScansPharPartByPart(t *testing.T) {
 			t.Errorf("%s: matches = %+v (%v, %v)", name, got, bytesErr, fdErr)
 		}
 	}
+
+	page := phartest.Archive{Members: []phartest.Member{{Name: "a", Data: "an ev"}, {Name: "b", Data: "il page"}}}.Bytes()
+	for path, want := range map[string]int{"page.html": 1, "page.php": 0} {
+		got, err := yara.ScanSnapshotChecked(b, path, ".php", page, int64(len(page)))
+		if err != nil || len(got) != want || want > 0 && got[0].Part != "" {
+			t.Errorf("%s run as PHP: matches = %+v, %v, want %d in one piece", path, got, err, want)
+		}
+	}
 }
