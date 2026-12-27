@@ -7,9 +7,23 @@ import (
 	"time"
 )
 
+// phpContentFloodSize is half the analysis window. With race detection the
+// coverage counters slow the scan about 50 times, so there it is smaller, but
+// still past the scan budget.
+func phpContentFloodSize() int {
+	if testing.CoverMode() != "" {
+		return phpContentReadSize / 8
+	}
+	return phpContentReadSize / 2
+}
+
 // A tenant can repeat any of these shapes through the whole analysis window.
 // Reading the rest of the file again for each one takes minutes there.
 func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
+	limit := 10 * time.Second
+	if testing.CoverMode() != "" {
+		limit = time.Minute
+	}
 	const gates = "<?php base64_decode($x); call_user_func($x);\n"
 	for _, shape := range []string{
 		"call_user_func('gzinflate',",
@@ -26,10 +40,10 @@ func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
 		"\"${#\n#",
 		"<<<A\n${",
 	} {
-		src := gates + strings.Repeat(shape, phpContentReadSize/2/len(shape))
+		src := gates + strings.Repeat(shape, phpContentFloodSize()/len(shape))
 		start := time.Now()
 		PHPContentIndicators([]byte(src))
-		if took := time.Since(start); took > 10*time.Second {
+		if took := time.Since(start); took > limit {
 			t.Errorf("%q: %v for %d bytes", shape, took, len(src))
 		}
 	}
@@ -37,7 +51,7 @@ func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
 
 // Past the scan budget the detectors must report more, never less.
 func TestPHPContentFloodHidesNothing(t *testing.T) {
-	const size = phpContentReadSize / 2
+	size := phpContentFloodSize()
 	flood := func(shape string) string { return strings.Repeat(shape, size/len(shape)) }
 	nested := func(open, inner string) string {
 		n := size / (len(open) + 1)

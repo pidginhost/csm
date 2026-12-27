@@ -254,6 +254,15 @@ func TestAnalyze_FactLimitReportsResourceLimitWithoutResults(t *testing.T) {
 
 // Each shape makes every statement copy, merge or walk a state that grows with
 // the file. Without a work limit the runs below take minutes.
+// limitDeadline is how long a file may take to reach a limit. Coverage counters
+// together with race detection slow the analysis over 50 times.
+func limitDeadline(d time.Duration) time.Duration {
+	if testing.CoverMode() != "" {
+		return 10 * d
+	}
+	return d
+}
+
 func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 	const (
 		head = `var x,y,a,o={},c=1;document.addEventListener("keydown",function(e){x=e.key;`
@@ -283,7 +292,7 @@ func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 			if small.Status != StatusAnalyzed || len(small.Results) == 0 {
 				t.Fatalf("small file: %v (%s), %d results", small.Status, small.Reason, len(small.Results))
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), limitDeadline(time.Minute))
 			defer cancel()
 			large := Analyze(ctx, build(512<<10))
 			if large.Status != StatusResourceLimit {
@@ -302,7 +311,7 @@ func TestAnalyze_WorkLimitCountsLocalsOfRepeatedCalls(t *testing.T) {
 	b.WriteString(`}document.addEventListener("keydown",function(e){`)
 	b.WriteString(strings.Repeat("f();", 40_000))
 	b.WriteString(`fetch("/api/collect?k="+e.key);});`)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), limitDeadline(time.Minute))
 	defer cancel()
 	if got := Analyze(ctx, []byte(b.String())); got.Status != StatusResourceLimit {
 		t.Fatalf("Status = %v (%s), want a resource limit", got.Status, got.Reason)

@@ -11,10 +11,19 @@ func nested(open, inner, end string, depth int) string {
 	return strings.Repeat(open, depth) + inner + strings.Repeat(end, depth)
 }
 
+// nestedSinkDepth is far past the limit. With race detection the coverage
+// counters slow these tests about 200 times, so there it is just past it.
+func nestedSinkDepth() int {
+	if testing.CoverMode() != "" {
+		return 1_500
+	}
+	return 12_000
+}
+
 // Each sink reads its whole argument, so sinks inside sinks cost the square
 // of their depth unless something bounds them.
 func TestNestedSinksStayBounded(t *testing.T) {
-	const depth = 12_000
+	depth := nestedSinkDepth()
 	for name, src := range map[string]string{
 		"assert":            `curl_exec($c); ` + nested("assert(", "$q", ")", depth) + ";",
 		"file_put_contents": `curl_exec($c); include $z; ` + nested("file_put_contents('a',", "$q", ")", depth) + ";",
@@ -31,7 +40,7 @@ func TestNestedSinksStayBounded(t *testing.T) {
 }
 
 func TestNestedSinksDoNotHideAFlow(t *testing.T) {
-	const depth = 12_000
+	depth := nestedSinkDepth()
 	junk := nested("assert(", "$q", ")", depth) + "; "
 	for name, src := range map[string]string{
 		"innermost":      nested("assert(", "curl_exec($c)", ")", depth) + ";",
