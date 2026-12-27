@@ -73,8 +73,8 @@ func CheckAdminEmailOverlap(ctx context.Context, cfg *config.Config, _ *state.St
 		creds.tablePrefix = prefix
 		emails, err := adminEmailsForSite(ctx, creds, prefix)
 		if err != nil {
+			// Use what was read: the list of super admins can fail alone.
 			markSiteUnread(ctx, "admin_overlap", filepath.Dir(wpConfig))
-			continue
 		}
 		if len(emails) > maxAdminEmailsPerSite {
 			markSiteUnread(ctx, "admin_overlap", filepath.Dir(wpConfig))
@@ -123,7 +123,14 @@ func adminEmailsForSite(ctx context.Context, creds wpDBCreds, prefix string) ([]
 			"WHERE um.meta_key = '%scapabilities' AND um.meta_value LIKE '%%administrator%%' LIMIT %d",
 		prefix, prefix, prefix, maxAdminEmailsPerSite+1,
 	)
-	return mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), query)
+	emails, err := mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), query)
+	if err != nil || !creds.multisite {
+		return emails, err
+	}
+	// First, so that the limit on one site cannot drop them.
+	super, err := mysqlclient.AdminServerQuery(ctx, creds.siteLogin(),
+		fmt.Sprintf("%s LIMIT %d", wpSuperAdminQuery(prefix, "LOWER(u.user_email)"), maxAdminEmailsPerSite+1))
+	return append(super, emails...), err
 }
 
 // buildAdminOverlapFindings collapses each overlap entry into a single Warning

@@ -459,6 +459,7 @@ func scanWPInstall(ctx context.Context, user string, creds wpDBCreds, prefix str
 	// hosts have stale ones we'd otherwise alert on
 	// indefinitely.
 	if creds.multisite {
+		installFindings = append(installFindings, checkWPSuperAdmins(user, creds.withQueryStage("super_admins"), prefix)...)
 		installFindings = append(installFindings, scanMultisiteSecondaryBlogs(ctx, user, creds, prefix)...)
 	}
 	return installFindings
@@ -1462,25 +1463,31 @@ func checkWPUsers(user string, creds wpDBCreds, prefix string) []alert.Finding {
 			continue
 		}
 		email := strings.ToLower(parts[1])
-		// Flag suspicious admin emails (disposable/temporary email domains)
-		suspiciousDomains := []string{
-			"tempmail", "guerrillamail", "mailinator", "throwaway",
-			"yopmail", "sharklasers", "trashmail", "maildrop",
-		}
-		for _, sd := range suspiciousDomains {
-			if strings.Contains(email, sd) {
-				findings = append(findings, alert.Finding{
-					Severity: alert.High,
-					Check:    "db_suspicious_admin_email",
-					Message:  fmt.Sprintf("WordPress admin '%s' has disposable email (account: %s)", parts[0], user),
-					Details:  fmt.Sprintf("Database: %s\nTable prefix: %s\nEmail: %s", creds.dbName, prefix, email),
-				})
-				break
-			}
+		if disposableEmail(email) {
+			findings = append(findings, alert.Finding{
+				Severity: alert.High,
+				Check:    "db_suspicious_admin_email",
+				Message:  fmt.Sprintf("WordPress admin '%s' has disposable email (account: %s)", parts[0], user),
+				Details:  fmt.Sprintf("Database: %s\nTable prefix: %s\nEmail: %s", creds.dbName, prefix, email),
+			})
 		}
 	}
 
 	return findings
+}
+
+// disposableEmail reports an address at a disposable or temporary mail domain.
+func disposableEmail(email string) bool {
+	email = strings.ToLower(email)
+	for _, domain := range []string{
+		"tempmail", "guerrillamail", "mailinator", "throwaway",
+		"yopmail", "sharklasers", "trashmail", "maildrop",
+	} {
+		if strings.Contains(email, domain) {
+			return true
+		}
+	}
+	return false
 }
 
 func safeGet(parts []string, idx int) string {

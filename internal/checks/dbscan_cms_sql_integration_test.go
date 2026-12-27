@@ -149,3 +149,67 @@ func TestCMSContentFiltersOnServer(t *testing.T) {
 		t.Errorf("OpenCart findings (failed=%t): %+v", creds.queryState.failed, got)
 	}
 }
+
+// The tables use different collations, as on networks upgraded over the years.
+func TestSuperAdminQueriesOnServer(t *testing.T) {
+	creds, root := newCMSServerSite(t, `
+		SET sql_mode = '';
+		CREATE TABLE ms_users (ID bigint, user_login varchar(60), user_pass varchar(255), user_email varchar(100), user_registered datetime) COLLATE utf8mb4_unicode_ci;
+		CREATE TABLE ms_usermeta (user_id bigint, meta_key varchar(255), meta_value longtext) COLLATE utf8mb4_unicode_ci;
+		CREATE TABLE ms_sitemeta (site_id bigint, meta_key varchar(255), meta_value longtext) CHARACTER SET latin1;
+		INSERT INTO ms_users VALUES
+			(1, 'owner', 'h1', 'owner@example.com', '2019-01-01'),
+			(2, 'netadmin', 'h2', 'net@mailinator.example', NOW()),
+			(3, 'NetAdmin2', 'h3', 'three@example.com', NOW()),
+			(4, 'both', 'h4', 'both@example.com', NOW()),
+			(5, 'admin', 'h5', 'five@example.com', NOW()),
+			(6, 'undated', 'h6', 'six@example.com', '0000-00-00'),
+			(7, 'blogger', 'h7', 'seven@example.com', NOW());
+		INSERT INTO ms_usermeta VALUES
+			(1, 'ms_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+			(4, 'ms_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+			(2, 'ms_capabilities', 'a:1:{s:10:"subscriber";b:1;}'),
+			(7, 'ms_2_capabilities', 'a:1:{s:13:"administrator";b:1;}');
+		INSERT INTO ms_sitemeta VALUES
+			(1, 'site_name', 's:5:"admin";'),
+			(1, 'site_admins', 'a:5:{i:0;s:5:"owner";i:1;s:8:"netadmin";i:2;s:9:"netadmin2";i:3;s:4:"both";i:4;s:7:"undated";}');`)
+	creds.tablePrefix, creds.multisite = "ms_", true
+	var got []string
+	for _, f := range checkWPUsers("olga", creds, "ms_") {
+		got = append(got, "main "+f.Check+" "+detailField(f.Details, "Login"))
+	}
+	for _, f := range checkWPSuperAdmins("olga", creds, "ms_") {
+		got = append(got, f.Check+" "+detailField(f.Details, "Login"))
+	}
+	want := []string{
+		"main db_rogue_admin both", "db_rogue_admin undated",
+		"db_rogue_admin netadmin", "db_suspicious_admin_email netadmin",
+	}
+	if !slices.Equal(got, want) || creds.queryState.failed {
+		t.Errorf("findings (failures %v):\n%q\nwant\n%q", creds.queryState.failures, got, want)
+	}
+	for id, want := range map[string]bool{"2": true, "3": false, "4": true, "5": false, "7": false} {
+		if listed, err := verifyWPSuperAdmin(creds, "u.ID", id); err != nil || listed != want {
+			t.Errorf("user %s: super admin %t, %v", id, listed, err)
+		}
+	}
+	if listed, err := verifyWPSuperAdmin(creds, "LOWER(u.user_email)", "net@mailinator.example"); err != nil || !listed {
+		t.Errorf("email: super admin %t, %v", listed, err)
+	}
+	for column, want := range map[string][]string{
+		"u.user_pass": {"h2", "h6"}, "LOWER(u.user_email)": {"net@mailinator.example", "six@example.com"},
+	} {
+		rows, err := mysqlclient.PerAccountQuery(t.Context(), creds.siteLogin(), wpSuperAdminQuery("ms_", column))
+		slices.Sort(rows)
+		if err != nil || !slices.Equal(rows, want) {
+			t.Errorf("%s: %q, %v", column, rows, err)
+		}
+	}
+	if _, err := root.Exec("DROP TABLE ms_sitemeta"); err != nil {
+		t.Fatal(err)
+	}
+	checkWPSuperAdmins("olga", creds, "ms_")
+	if !creds.queryState.failed || creds.queryState.halted {
+		t.Errorf("missing table: %+v", creds.queryState)
+	}
+}

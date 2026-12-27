@@ -61,8 +61,8 @@ func CheckCredentialReuse(ctx context.Context, _ *config.Config, _ *state.Store)
 		creds.tablePrefix = prefix
 		fingerprints, err := adminPasswordFingerprintsForSite(ctx, creds, prefix)
 		if err != nil {
+			// Use what was read: the list of super admins can fail alone.
 			markSiteUnread(ctx, "credential_reuse", filepath.Dir(wpConfig))
-			continue
 		}
 		for _, fp := range fingerprints {
 			if fp == "" {
@@ -79,7 +79,8 @@ func CheckCredentialReuse(ctx context.Context, _ *config.Config, _ *state.Store)
 }
 
 // adminPasswordFingerprintsForSite returns fingerprints for the admin
-// user_pass hashes currently stored on the WordPress site.
+// user_pass hashes currently stored on the WordPress site. With an error it
+// returns those it could read.
 func adminPasswordFingerprintsForSite(ctx context.Context, creds wpDBCreds, prefix string) ([]string, error) {
 	query := fmt.Sprintf(
 		"SELECT DISTINCT u.user_pass FROM `%susers` u "+
@@ -91,6 +92,11 @@ func adminPasswordFingerprintsForSite(ctx context.Context, creds wpDBCreds, pref
 	if err != nil {
 		return nil, err
 	}
+	if creds.multisite {
+		var super []string
+		super, err = mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), wpSuperAdminQuery(prefix, "u.user_pass"))
+		rows = append(rows, super...)
+	}
 	var out []string
 	for _, row := range rows {
 		fp := credentialHashFingerprint(strings.TrimSpace(row))
@@ -98,7 +104,7 @@ func adminPasswordFingerprintsForSite(ctx context.Context, creds wpDBCreds, pref
 			out = append(out, fp)
 		}
 	}
-	return out, nil
+	return out, err
 }
 
 // credentialHashFingerprint maps a raw password hash to a short,

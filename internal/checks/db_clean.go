@@ -171,6 +171,19 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 	}
 	result.Details = append(result.Details, fmt.Sprintf("Active sessions: %d", sessionCount))
 
+	// CSM changes roles only. A super admin keeps every right without one.
+	super := false
+	if demote {
+		super, err = verifyWPSuperAdmin(creds, "u.ID", strconv.Itoa(userID))
+		if err != nil {
+			result.Message = fmt.Sprintf("Failed to read network super admins: %v", err)
+			return result
+		}
+		if super {
+			result.Details = append(result.Details, "The user is a network super admin. CSM does not remove that right: use Network Admin or wp super-admin remove")
+		}
+	}
+
 	if preview {
 		msg := fmt.Sprintf("PREVIEW: Would revoke %d sessions for user %s (ID %d)", sessionCount, login, userID)
 		if demote {
@@ -219,6 +232,10 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 			}
 			demoted = true
 			result.Details = append(result.Details, fmt.Sprintf("Demoted to subscriber role (%s)", capKey))
+		}
+		if super {
+			result.Message = fmt.Sprintf("User %s (ID %d) is still a network super admin (sessions were revoked)", login, userID)
+			return result
 		}
 		if !demoted {
 			result.Message = fmt.Sprintf("User %s (ID %d) was not demoted: no role found (sessions were revoked)", login, userID)

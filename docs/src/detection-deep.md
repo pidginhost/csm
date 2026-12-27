@@ -631,7 +631,7 @@ CSM rejects incomplete MySQL replies and results with more than 4096 columns. A 
 
 The scan is multisite-aware. When `wp-config.php` declares `define('MULTISITE', true)`, CSM scans up to 100 active secondary blogs alongside the unprefixed main-site tables. The blog tables are `wp_<N>_options` / `wp_<N>_posts`, for blog IDs from `wp_blogs`.
 
-For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and checks its posts against the network-wide users table. Larger networks emit `db_content_scan_incomplete` and retain prior findings.
+For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and checks its posts against the network-wide users table. CSM also checks the super admins of the network, even those with no role on the main site. Larger networks emit `db_content_scan_incomplete` and retain prior findings.
 
 #### External scripts in options
 

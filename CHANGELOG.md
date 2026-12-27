@@ -60,6 +60,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Database triggers, events and routines that give a WordPress user the administrator role are now reported as Critical in more forms, and removed when database cleaning is on.
 - CSM now finds injected scripts that were saved through the OpenCart admin panel, in page and product descriptions and in settings.
 - CSM now finds injected scripts in the Drupal configuration whether they are written in capitals or small letters.
+- CSM now reports new WordPress network super admins, and those with disposable email addresses, even without a role on the main site.
 
 ### Changed
 

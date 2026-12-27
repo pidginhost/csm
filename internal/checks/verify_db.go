@@ -188,6 +188,14 @@ func wpVerifySites(ctx context.Context, account, dbName, targetPrefix string, in
 				seen[login][prefix] = true
 				creds.tablePrefix = prefix
 				sites = append(sites, creds)
+			} else if creds.multisite {
+				// Two configurations can name one database. It holds a
+				// network if either says so.
+				for i := range sites {
+					if sites[i].siteLogin() == login && sites[i].tablePrefix == prefix {
+						sites[i].multisite = true
+					}
+				}
 			}
 		}
 		if targetPrefix != "" {
