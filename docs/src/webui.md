@@ -446,9 +446,9 @@ Threat Intel bulk block and whitelist actions accept up to 100 selected IPs and 
 
 Findings bulk fix also asks for a smaller selection when the request would exceed the API body-size limit, which includes finding details.
 
-Bulk Suppress creates one rule per check and file, up to 100 rules. Each rule matches the file name literally.
+Bulk Suppress creates one rule per check and file, up to 100 rules. Each rule matches the file name literally. For a finding about a process the rule names the program that runs.
 
-- Selected findings that name no file are skipped.
+- Selected findings without a file or a known program are skipped.
 - Select every finding for the same check and file. A rule would also hide any you left out.
 - Bulk Suppress refuses paths with leading or trailing whitespace.
 - A rule for a whole check is made from one finding.

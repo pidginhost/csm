@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -822,6 +823,41 @@ func TestAPIFindingsEnrichedFieldsPopulated(t *testing.T) {
 	}
 	if !f.HasFix {
 		t.Error("webshell should have has_fix=true")
+	}
+}
+
+// A path rule for a process finding matches its program alone. The page needs
+// that program to offer a rule that works, and to know when there is none.
+func TestAPIFindingsEnrichedProgram(t *testing.T) {
+	s := newTestServer(t, "tok")
+	get := func(query string) string {
+		w := httptest.NewRecorder()
+		s.apiFindingsEnriched(w, httptest.NewRequest("GET", "/"+query, nil))
+		return w.Body.String()
+	}
+	known := alert.Finding{Check: "suspicious_process", Message: "Suspicious cmdline pattern: /bin/bash -i", Timestamp: time.Now()}
+	s.store.SetLatestFindings([]alert.Finding{known})
+	before := get("?fields=version")
+	known.Program = "/usr/bin/bash"
+	s.store.SetLatestFindings([]alert.Finding{
+		known,
+		{Check: "unexplained_root", Message: "Root without a cause", Timestamp: time.Now()},
+		{Check: "webshell", Message: "Found /home/alice/x.php", Program: "/usr/bin/php", Timestamp: time.Now()},
+	})
+	var items []map[string]any
+	decodeItems(t, []byte(get("")), &items)
+	got := map[string]any{}
+	for _, item := range items {
+		if program, ok := item["program"]; ok {
+			got[item["check"].(string)] = program
+		}
+	}
+	if want := map[string]any{"suspicious_process": "/usr/bin/bash", "unexplained_root": ""}; !reflect.DeepEqual(got, want) {
+		t.Errorf("program = %v, want %v", got, want)
+	}
+	s.store.SetLatestFindings([]alert.Finding{known})
+	if get("?fields=version") == before {
+		t.Error("the version ignores the program, so an open page keeps the old one")
 	}
 }
 

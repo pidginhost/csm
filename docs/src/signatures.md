@@ -97,8 +97,8 @@ A valid ruleset whose rules are all disabled loads as an empty set, including on
 
 A suppression rule silences a known false positive. You can create one in four ways:
 
-- On the Findings page, click the suppress button on any finding. The path pattern is a glob. The dialog pre-fills the finding's own file with `[`, `]`, `*`, `?` and `\` escaped, so the rule matches that file only.
-- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file.
+- On the Findings page, click the suppress button on any finding. The path pattern is a glob. The dialog pre-fills the finding's own file with `[`, `]`, `*`, `?` and `\` escaped, so the rule matches that file only. For a finding about a process it pre-fills the running program instead, or nothing when the program is not known.
+- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file or program.
 - On the Rules page, manage suppression rules directly.
 - Through the API, call `POST /api/v1/suppressions`.
 

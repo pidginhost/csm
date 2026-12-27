@@ -188,6 +188,7 @@ function renderFindings(data) {
             ' data-details="' + CSM.esc(f.details || '') + '"' +
             ' data-context="' + CSM.esc(f.context || '') + '"' +
             ' data-filepath="' + CSM.esc(f.file_path || '') + '"' +
+            (f.program === undefined ? '' : ' data-program="' + CSM.esc(f.program) + '"') +
             ' data-content-sha256="' + CSM.esc(f.content_sha256 || '') + '"' +
             ' data-account="' + CSM.esc(f.account || '') + '"' +
             ' data-block-ip="' + CSM.esc(f.block_ip || '') + '"' +
@@ -426,7 +427,7 @@ function buildActionButtons(row) {
     });
     var suppressBtn = cell.querySelector('.suppress-btn');
     if (suppressBtn) suppressBtn.addEventListener('click', function() {
-        suppressFinding(row.getAttribute('data-check'), row.getAttribute('data-message'), row.getAttribute('data-filepath'));
+        suppressFinding(row.getAttribute('data-check'), row.getAttribute('data-message'), row.getAttribute('data-filepath'), row.getAttribute('data-program'));
     });
 }
 
@@ -726,10 +727,13 @@ function dismissOne(key, sha) {
 // dialog that says what the rule will cover before it is saved.
 // suppressDefaultPattern pre-fills the finding's own file. The pattern is a
 // glob, so characters the server's matcher treats as syntax are escaped to
-// match that file literally.
-function suppressDefaultPattern(message, filePath) {
-    var path = filePath;
-    if (!path) {
+// match that file literally. A finding about a process has a program, "" when
+// it is unknown: its rules match nothing else, least of all the message, which
+// quotes text the account wrote.
+function suppressDefaultPattern(message, filePath, program) {
+    var isProcess = typeof program === 'string';
+    var path = isProcess ? program : filePath;
+    if (!path && !isProcess) {
         // e.g. "YARA rule match: /home/user/file.php"
         var m = (message || '').match(/:\s*(\/\S+)/);
         path = m ? m[1] : '';
@@ -787,10 +791,16 @@ function bindSuppressDialog() {
     });
 }
 
-function suppressFinding(check, message, filePath) {
+var PROGRAM_RULE = 'A rule for an interpreter such as php or bash covers every process of it, whatever script it runs.';
+
+function suppressFinding(check, message, filePath, program) {
     bindSuppressDialog();
     document.getElementById('suppress-finding-check').textContent = check;
-    document.getElementById('suppress-finding-pattern').value = suppressDefaultPattern(message, filePath);
+    document.getElementById('suppress-finding-pattern').value = suppressDefaultPattern(message, filePath, program);
+    var note = '';
+    if (program) note = 'The path is the program that runs. ' + PROGRAM_RULE;
+    else if (program === '') note = 'The program of this process is not known, so no path rule can hide this finding.';
+    document.getElementById('suppress-finding-program').textContent = note;
     document.getElementById('suppress-finding-reason').value = '';
     document.getElementById('suppress-finding-scope-path').checked = true;
     document.getElementById('suppress-finding-scope-all').checked = false;
@@ -829,6 +839,7 @@ function selectedItems() {
             message: row.getAttribute('data-message'),
             details: row.getAttribute('data-details') || '',
             file_path: row.getAttribute('data-filepath') || '',
+            program: row.getAttribute('data-program'),
             content_sha256: row.getAttribute('data-content-sha256') || '',
             fixable: row.getAttribute('data-hasFix') === 'true'
         };
@@ -915,17 +926,18 @@ function bulkAction(action) {
     }
 }
 
-// bulkSuppress creates one rule per check and file. A finding without a
-// file is skipped: its only rule would hide the whole check, which stays a
+// bulkSuppress creates one rule per check and file or program. A finding
+// without either is skipped: its only rule would hide the whole check, which stays a
 // deliberate choice made from that one finding.
 var _bulkSuppressInFlight = false;
 function bulkSuppress(items) {
     if (_bulkSuppressInFlight) return;
-    var seen = new Set(), rules = [], skipped = 0;
+    var seen = new Set(), rules = [], skipped = 0, programs = false;
     for (var i = 0; i < items.length; i++) {
         var item = items[i];
-        var pattern = suppressDefaultPattern(item.message, item.file_path);
+        var pattern = suppressDefaultPattern(item.message, item.file_path, item.program);
         if (!pattern) { skipped++; continue; }
+        if (item.program) programs = true;
         var id = item.check + '\u0000' + pattern;
         if (seen.has(id)) continue;
         seen.add(id);
@@ -937,7 +949,7 @@ function bulkSuppress(items) {
         rules.push(rule);
     }
     if (rules.length === 0) {
-        CSM.toast('None of the selected findings names a file. Suppress them one at a time to choose a scope.', 'warning');
+        CSM.toast('None of the selected findings names a file or a known program. Suppress them one at a time to choose a scope.', 'warning');
         return;
     }
     if (rules.length > CSM.SUPPRESS_BULK_MAX) {
@@ -951,7 +963,7 @@ function bulkSuppress(items) {
         return findingsTable && findingsTable.allRows.some(function(entry) {
             var data = entry.row.dataset;
             if (selected.has(data.key)) return false;
-            return seen.has(data.check + '\u0000' + suppressDefaultPattern(data.message, data.filepath));
+            return seen.has(data.check + '\u0000' + suppressDefaultPattern(data.message, data.filepath, data.program));
         });
     }
     if (coversOthers()) {
@@ -959,7 +971,8 @@ function bulkSuppress(items) {
         return;
     }
     var question = 'Create ' + rules.length + ' suppression rule(s)?\n\nOne rule per check and file: matching findings are hidden, and their alerts and remediation stop. IP blocking is not affected.';
-    if (skipped) question += '\n\n' + skipped + ' selected finding(s) without a file are skipped.';
+    if (programs) question += '\n\n' + PROGRAM_RULE;
+    if (skipped) question += '\n\n' + skipped + ' selected finding(s) without a file or a known program are skipped.';
     _bulkSuppressInFlight = true;
     CSM.confirm(question).then(function() {
         var saved = 0, warnings = [];
@@ -1327,7 +1340,7 @@ function toggleFindingDetail(row) {
             if (suppressBtn) suppressBtn.addEventListener('click', function() {
                 // The panel traps focus; close it so the dialog owns the keyboard.
                 CSM.detailPanel.close();
-                suppressFinding(check, message, filepath);
+                suppressFinding(check, message, filepath, row.getAttribute('data-program'));
             });
         })
         .catch(function(err) {

@@ -275,7 +275,9 @@ GET  /api/v1/findings/enriched   Enriched findings with GeoIP, accounts, fix inf
                                  the severity counts cover all.
                                  ?fields=version returns only {version, total}, for change polling.
                                  block_ip is set only for checks that report an attacker address,
-                                 the same evidence auto-block acts on
+                                 the same evidence auto-block acts on.
+                                 program is set only for findings about a process and is what a
+                                 suppression path pattern matches; empty when no pattern can match
 GET  /api/v1/finding-detail      Finding detail with action history (?check=&message=). related holds the
                                  newest 50 history entries of the check; related_truncated marks older ones
 GET  /api/v1/history             Paginated history (?limit=&offset=&from=&to=&severity=&search=&checks=&scope=).

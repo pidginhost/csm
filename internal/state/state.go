@@ -2015,6 +2015,10 @@ var processTextChecks = map[string]bool{
 	"unexplained_root":             true,
 }
 
+// ProgramOnly reports whether a path rule for check matches Finding.Program
+// and nothing else.
+func ProgramOnly(check string) bool { return processTextChecks[check] }
+
 func suppressionPathCandidates(f alert.Finding) []string {
 	if processTextChecks[f.Check] {
 		if f.Program == "" {

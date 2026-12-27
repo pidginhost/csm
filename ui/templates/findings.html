@@ -208,7 +208,8 @@
                             <input class="form-check-input" type="radio" name="suppress-finding-scope" id="suppress-finding-scope-path" value="path" checked>
                             <span class="form-check-label">Only findings whose path matches</span>
                         </label>
-                        <input type="text" class="form-control font-monospace mb-2" id="suppress-finding-pattern" aria-label="Path or glob pattern" placeholder="/home/user/site/crud/*" autocomplete="off">
+                        <input type="text" class="form-control font-monospace mb-2" id="suppress-finding-pattern" aria-label="Path or glob pattern" placeholder="/home/user/site/crud/*" autocomplete="off" aria-describedby="suppress-finding-program">
+                        <div class="form-text mb-2" id="suppress-finding-program"></div>
                         <label class="form-check">
                             <input class="form-check-input" type="radio" name="suppress-finding-scope" id="suppress-finding-scope-all" value="all">
                             <span class="form-check-label">Every finding of this check, on every path</span>
