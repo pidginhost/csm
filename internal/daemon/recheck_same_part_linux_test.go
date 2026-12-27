@@ -52,11 +52,15 @@ func TestRecheckJudgesThePartRealtimeJudged(t *testing.T) {
 	}{
 		"plain php":   {"", "x.php", php, 33000},
 		"mapped html": {phpHandlerFor(".html"), "x.html", php, 33000},
+		"mapped page": {phpHandlerFor(".html"), "x.html", strings.Repeat(" ", 17000) + "EVIL_MARKER_A", 33000},
 		"page":        {"", "x.html", `<form><input type="email">EVIL_MARKER_A</form>`, 17000},
 		"cgi":         {"", "x.pl", "#!/usr/bin/perl\n# EVIL_MARKER_A\n", 33000},
 	} {
 		t.Run(label, func(t *testing.T) {
 			body := tc.body + strings.Repeat(" ", tc.excludedAt-len(tc.body)) + "CLEAN_MARKER"
+			if label == "mapped page" {
+				body += php // PHP past the scanned part leaves the page rules in charge
+			}
 			found := ruleFindings(t, tc.htaccess, tc.name, []byte(body))
 			for _, f := range found {
 				if res := recheckFinding(t, f); !res.Checked || res.Resolved || res.Demote {
@@ -185,5 +189,40 @@ func TestTextAppendedDuringAnalysisClearsNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A rule update can add an exclusion that realtime sees in the part it reads.
+// The re-check must then agree with it, not judge a shorter part.
+func TestRecheckClearsWhatRealtimeNoLongerFlags(t *testing.T) {
+	previous := yara.Active()
+	t.Cleanup(func() { yara.SetActive(previous) })
+	php := "<?php echo 'EVIL_MARKER_A'; ?>"
+	for label, tc := range map[string]struct {
+		name, body string
+		excludedAt int
+	}{
+		"plain php": {"x.php", php, 20000},
+		"cgi":       {"x.pl", "#!/usr/bin/perl\n# EVIL_MARKER_A\n", 20000},
+		"page":      {"x.html", `<form><input type="email">EVIL_MARKER_A</form>`, 10000},
+		"htaccess":  {".htaccess", "# EVIL_MARKER_A\n#", 40000},
+		"user.ini":  {".user.ini", "; EVIL_MARKER_A\n;", 40000},
+	} {
+		t.Run(label, func(t *testing.T) {
+			body := tc.body + strings.Repeat(" ", tc.excludedAt-len(tc.body)) + "CLEAN_MARKER" + strings.Repeat(" ", 20000)
+			useRealtimeRules(t, strings.ReplaceAll(excludingRule, "CLEAN_MARKER", "NOT_IN_THE_FILE"))
+			yara.SetActive(matchingFanotifyYARABackend{})
+			found := ruleFindings(t, "", tc.name, []byte(body))
+			useRealtimeRules(t, excludingRule)
+			yara.SetActive(excludingYARABackend{})
+			if again := analyzeMappedFindings(t, "", tc.name, 0o644, []byte(body)); len(again) != 0 {
+				t.Fatalf("findings = %+v, want none under the updated rule", again)
+			}
+			for _, f := range found {
+				if res := recheckFinding(t, f); !res.Checked || !res.Resolved {
+					t.Errorf("%s: %+v, want the outdated finding resolved", f.Check, res)
+				}
+			}
+		})
 	}
 }

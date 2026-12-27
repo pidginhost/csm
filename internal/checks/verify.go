@@ -353,15 +353,22 @@ const (
 	RealtimePageHeadBytes = 16384
 )
 
-// detectedParts returns what the scan behind check may have judged of data. An
-// exclusion that stands after the part realtime read must not clear its
-// finding. The whole file always counts too, for a file that changed since.
-func detectedParts(check string, data []byte) [][]byte {
+// detectedParts returns what the scan behind check may have judged of data, a
+// file detected as type ext. An exclusion that stands after the part realtime
+// read must not clear its finding. The whole file always counts too, for a file
+// that changed since.
+func detectedParts(check, path, ext string, data []byte) [][]byte {
 	parts := [][]byte{data}
-	if check == "yara_match_scheduled" {
-		return parts
+	heads := []int{RealtimeCodeHeadBytes}
+	name, ext := strings.ToLower(filepath.Base(path)), strings.ToLower(ext)
+	switch {
+	case check == "yara_match_scheduled", name == ".htaccess", name == ".user.ini", name == "php.ini":
+		return parts // read whole
+	case ext == ".html", ext == ".htm":
+		// Realtime reads the larger part when a handler maps the page to PHP.
+		heads = append(heads, RealtimePageHeadBytes)
 	}
-	for _, head := range []int{RealtimeCodeHeadBytes, RealtimePageHeadBytes} {
+	for _, head := range heads {
 		if len(data) > head {
 			parts = append(parts, data[:head])
 		}
@@ -387,7 +394,7 @@ func contentStillMatches(ctx context.Context, check, path, ext string, info os.F
 		if err != nil {
 			return false, "", "", fmt.Errorf("cannot read file: %w", err)
 		}
-		for _, part := range detectedParts(check, snap.data) {
+		for _, part := range detectedParts(check, path, ext, snap.data) {
 			if hits := s.ScanContentWithSize(part, ext, int64(len(snap.data)), filepath.Ext(path)); len(hits) > 0 {
 				return true, fmt.Sprintf("%d signature match(es)", len(hits)), snap.sha256, nil
 			}
@@ -407,7 +414,7 @@ func contentStillMatches(ctx context.Context, check, path, ext string, info os.F
 		if snap.sha256 == "" {
 			snap.sha256 = fmt.Sprintf("%x", sha256.Sum256(snap.data))
 		}
-		for _, part := range detectedParts(check, snap.data) {
+		for _, part := range detectedParts(check, path, ext, snap.data) {
 			hits, err := yara.ScanBytesChecked(y, ext, part)
 			if err != nil {
 				// Fail closed: a scan that could not complete (worker down, a

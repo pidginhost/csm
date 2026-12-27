@@ -42,7 +42,7 @@ func (*reverifySnapshotBackend) Reload() error  { return nil }
 
 // Large findings already carry a digest from the detection snapshot. A
 // successful byte re-check must compare the entire scanned snapshot with it.
-// A realtime finding also needs a clean scan of the parts realtime may have read.
+// A realtime finding also needs a clean scan of the part realtime read.
 func TestReverifyYARALargeSnapshot(t *testing.T) {
 	prevConfig := config.Active()
 	cfg := &config.Config{}
@@ -68,7 +68,7 @@ func TestReverifyYARALargeSnapshot(t *testing.T) {
 					}
 					parts := [][]byte{data}
 					if check == "yara_match_realtime" && (outcome == "unchanged" || outcome == "changed") {
-						parts = append(parts, data[:RealtimeCodeHeadBytes], data[:RealtimePageHeadBytes])
+						parts = append(parts, data[:RealtimeCodeHeadBytes])
 					}
 					backend := &reverifySnapshotBackend{t: t}
 					for _, part := range parts {
