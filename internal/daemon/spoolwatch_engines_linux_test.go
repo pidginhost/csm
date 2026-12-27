@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -46,5 +47,43 @@ func TestOneEngineDownIsReported(t *testing.T) {
 				t.Fatalf("findings %+v, want %d deferral reports and no repeat of the outage", got, want)
 			}
 		})
+	}
+}
+
+type hangingScanner struct{ cleanScanner }
+
+func (hangingScanner) Name() string { return "stub-hang" }
+func (hangingScanner) Scan(emailav.Part) (emailav.Verdict, error) {
+	time.Sleep(200 * time.Millisecond)
+	return emailav.Verdict{}, nil
+}
+
+// Malware one engine found is reported and quarantined although the other
+// engine did not finish. Without quarantine the message stays deferred.
+func TestInfectedMailIsHandledWhenOtherEngineFails(t *testing.T) {
+	const id = "1aBcDe-ERRO00-XX"
+	for name, other := range map[string]emailav.Scanner{"error": erroringScanner{}, "timeout": hangingScanner{}} {
+		for _, quarantine := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s quarantine=%v", name, quarantine), func(t *testing.T) {
+				dir := t.TempDir()
+				buildEximSpoolWithAttachment(t, dir, id)
+				sw, ch := extractWatcher("tempfail", inProcessExtractor{})
+				sw.cfg.EmailAV.QuarantineInfected = quarantine
+				sw.quarantine = emailav.NewQuarantine(t.TempDir())
+				sw.orchestrator = emailav.NewOrchestrator([]emailav.Scanner{alwaysInfectedScanner{}, other}, 50*time.Millisecond)
+				responses := captureResponses(t)
+				sw.handleSpoolEvent(bodyEvent(t, dir, id))
+				if got := responses(); len(got) != 1 || got[0].response != FAN_DENY {
+					t.Fatalf("responses %+v, want the open denied", got)
+				}
+				findings := takeFindings(ch)
+				onlyFinding(t, findingsFor(findings, "email_malware"))
+				deferred := findingsFor(findings, "email_av_degraded")
+				msgs, err := sw.quarantine.ListMessages()
+				if err != nil || (len(msgs) == 1) != quarantine || (len(deferred) == 0) != quarantine {
+					t.Fatalf("quarantined %d, deferral findings %+v, error=%v", len(msgs), deferred, err)
+				}
+			})
+		}
 	}
 }

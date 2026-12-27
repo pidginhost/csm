@@ -39,6 +39,10 @@ Outside observe mode, CSM then requests deferral whatever `fail_mode` says. CSM 
 
 A decoding or multipart parsing error also marks the message as incompletely scanned; see [Decoding malformed attachments](#decoding-malformed-attachments).
 
+### Malware found in an incomplete scan
+
+When one engine finds malware and the other times out or fails, CSM raises the Critical finding and quarantines the message as usual. With quarantine off, `fail_mode: tempfail` still defers the message.
+
 ### One engine down
 
 When one engine is unavailable and the other works, CSM scans mail with the working one and raises an `email_av_degraded` warning that names the engine that is down. `fail_mode` does not apply. The warning also appears on a host that has no ClamAV, because its mail is scanned with YARA-X only. A build without YARA-X, or one with no YARA rules, raises no warning for YARA-X.

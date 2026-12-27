@@ -726,22 +726,30 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 		down := strings.Join(result.FailedEngines, ", ")
 		sw.emitDegradedWarning("engine_down:"+down, fmt.Sprintf("AV engine %s unavailable - message %s scanned only by %s", down, msgID, strings.Join(result.EnginesUsed, ", ")))
 	}
+	// Malware one engine found stands even if another engine did not finish.
+	// Quarantine then settles the message; without it an incomplete scan
+	// still defers.
+	quarantining := result.Infected && sw.cfg.EmailAV.QuarantineInfected
 	if len(result.TimedOutEngines) > 0 {
 		sw.emitFinding("email_av_timeout", alert.Warning,
 			fmt.Sprintf("Scan timeout for message %s on engine(s): %s", msgID, strings.Join(result.TimedOutEngines, ", ")))
-		if shouldTempfailEmailDelivery(tempfail, result, nil) {
+		if !quarantining && shouldTempfailEmailDelivery(tempfail, result, nil) {
 			sw.emitDegradedWarning("scan_timeout_deferred", fmt.Sprintf("Incomplete AV scan - message %s deferred after engine timeout", msgID))
 			response = FAN_DENY
-			return
+			if !result.Infected {
+				return
+			}
 		}
 	}
 	if len(result.ErroredEngines) > 0 {
 		sw.emitFinding("email_av_scan_error", alert.Warning,
 			fmt.Sprintf("Scan error for message %s on engine(s): %s", msgID, strings.Join(result.ErroredEngines, ", ")))
-		if shouldTempfailEmailDelivery(tempfail, result, nil) {
+		if !quarantining && shouldTempfailEmailDelivery(tempfail, result, nil) {
 			sw.emitDegradedWarning("scan_error_deferred", fmt.Sprintf("Incomplete AV scan - message %s deferred after engine error", msgID))
 			response = FAN_DENY
-			return
+			if !result.Infected {
+				return
+			}
 		}
 	}
 
@@ -757,7 +765,7 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 		Direction: extraction.Direction,
 	}
 
-	if sw.cfg.EmailAV.QuarantineInfected {
+	if quarantining {
 		if err := sw.quarantineSpoolEvent(evt, msgID, spoolDir, result, env); err != nil {
 			fmt.Fprintf(os.Stderr, "[%s] spool watcher: quarantine failed for %s: %v\n", ts(), msgID, err)
 			sw.emitFinding("email_av_quarantine_error", alert.Warning,
