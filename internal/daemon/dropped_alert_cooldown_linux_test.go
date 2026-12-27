@@ -314,7 +314,7 @@ func TestHeldBackSignatureStartsNoDirectoryCooldown(t *testing.T) {
 func TestLateDropKeepsNewerCooldown(t *testing.T) {
 	fm := newTestFileMonitor(t)
 	old := time.Now().Add(-2 * alertDedupTTL)
-	fm.withAlertCooldown("c", old, nil, func() bool {
+	fm.withAlertCooldown("c", alert.Critical, old, nil, func() bool {
 		if !fm.shouldAlert("c", "/a.php") {
 			t.Fatal("expired cooldown was not claimed again")
 		}
@@ -326,5 +326,5 @@ func TestLateDropKeepsNewerCooldown(t *testing.T) {
 }
 
 func (fm *FileMonitor) shouldAlertAt(check, path string, now time.Time) bool {
-	return fm.withAlertCooldown(check, now, nil, func() bool { return true }, path)
+	return fm.withAlertCooldown(check, alert.Critical, now, nil, func() bool { return true }, path)
 }

@@ -90,6 +90,16 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports links in a site folder that lead to a path too long to open directly.
 - CSM now reports dangerous links in a linked folder outside the account also when another user owns them.
 - CSM now reports links in a site folder to a process directory, or through a folder or file that a process has open.
+- Realtime and scheduled scans now find PHP web shells that hide a shell command behind extra spaces, comments or line breaks.
+- Known CGI web shells saved in image, style or script folders now raise a signature alert and can be quarantined automatically.
+- A mild realtime alert no longer mutes a more severe alert for the same file, for example when a web shell replaces a harmless script.
+- A decoy comment in a PHP web shell, or a sensitive folder, no longer keeps the file from signature checks and automatic quarantine.
+- Realtime and scheduled scans now find PHP web shells that run request input from code placed inside a text string.
+- Large PHP web shells in upload folders or under known web shell names can no longer avoid realtime quarantine with a comment.
+- Realtime scans now quarantine PHP files that hide an encoded payload behind extra spaces, comments or line breaks.
+- Realtime and scheduled scans now find PHP web shells that take a shell command from a file upload, the raw request body or a server variable.
+- Realtime scans now find more kinds of web shell code placed further into large PHP files or at their end.
+- Realtime scans now find PHP payloads joined from many text pieces when the code that runs them has extra spaces or comments.
 
 ### Changed
 
@@ -338,6 +348,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - BIND on Debian and Ubuntu no longer raises DNS connection alerts for its normal lookups.
 - Automatic process termination no longer stops Celery workers; CSM now reports them for review as High instead of Critical.
 - Fixed link alerts now clear while the folder of another account cannot be read.
+- Realtime scans no longer quarantine PHP files that only declare a method named like a shell command or build commands from server paths.
+- Realtime scans no longer report obfuscated code in large PHP applications whose own functions have names ending in `eval`.
 
 ## [4.24.0] - 2026-12-26
 

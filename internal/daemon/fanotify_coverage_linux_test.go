@@ -112,7 +112,7 @@ func TestShouldAlertDifferentKeys(t *testing.T) {
 func TestShouldAlertExpiredTTL(t *testing.T) {
 	fm := newTestFileMonitor(t)
 	key := "check:/path.php"
-	fm.alertDedup.Store(key, time.Now().Add(-2*alertDedupTTL))
+	fm.alertDedup.Store(key, alertClaim{time.Now().Add(-2 * alertDedupTTL), alert.Critical})
 	if !fm.shouldAlert("check", "/path.php") {
 		t.Error("expired entry should allow alert (refresh TTL)")
 	}

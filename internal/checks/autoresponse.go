@@ -765,12 +765,14 @@ func countHexEscapedStringConcats(code string) int {
 }
 
 func containsDirectPHPFunctionCall(codeNoStrings string, names []string) bool {
+	set := make(map[string]struct{}, len(names))
 	for _, name := range names {
 		if containsStandaloneFunc(codeNoStrings, name+"(") {
 			return true
 		}
+		set[name] = struct{}{}
 	}
-	return false
+	return len(phpCallSpans(codeNoStrings, set)) > 0
 }
 
 func hasRequestScopedVariableFunctionCall(codeNoStrings string) bool {

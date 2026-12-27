@@ -78,7 +78,7 @@ func TestCheckPHPContentRecordsTruncationMetric(t *testing.T) {
 	fm.registerMetrics()
 
 	path := filepath.Join(t.TempDir(), "large.php")
-	data := []byte("<?php\n" + strings.Repeat("// filler\n", 5000))
+	data := []byte("<?php\n" + strings.Repeat("// filler\n", 7000))
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}

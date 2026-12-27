@@ -8,8 +8,13 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
+
+func confirmedPHPExecutionData(data []byte) bool {
+	return judgePHPExecution(checks.PHPExecutableCode(string(data)), checks.PHPRequestFlowStructure(string(data))).confirmed()
+}
 
 func TestPHPRequestBodyTextStaysReviewOnly(t *testing.T) {
 	for _, body := range []string{

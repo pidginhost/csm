@@ -150,6 +150,10 @@ Automatic and manual cleaning remove whole directives, so the file stays valid:
 
 [.htaccess detection rules](#htaccess-detection-rules) lists what each detector reports and what it leaves alone.
 
+### Shell commands with request input
+
+The PHP content analysis reports a shell call that takes request input as High `suspicious_php_content`. The input can be in the arguments of the call or on the line that starts it. Uploaded files and the raw request body count as request input. That includes the temporary path of an upload, because the command can run the uploaded file. A script that passes this path straight to a converter is therefore reported too. A value the web server sets itself, such as the client address, counts when the script also reads other request data. Spaces, comments and line breaks inside the call do not hide it. Calls that PHP runs from inside a string, such as `"{${system (...)}}"`, count too. A second indicator in the same file makes the finding Critical `obfuscated_php`.
+
 ### Hidden function names
 
 The PHP content analysis works out which function a script calls through a variable or an expression. It reads names that are:

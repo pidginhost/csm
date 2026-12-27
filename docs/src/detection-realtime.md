@@ -20,6 +20,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 
 - Executables in shared temporary directories, even when named `.htaccess`, `.user.ini`, or `php.ini`, including atomic-save names. Some root maintenance writes get a Warning instead of Critical. See [Executables in shared temporary directories](#executables-in-shared-temporary-directories).
 - Webshell creation (PHP files in web directories).
+- PHP shell calls that take request input, in their arguments or on the line that starts the call. Spaces, comments and line breaks inside the call do not hide it, and neither does a string that PHP runs it from.
 - Self-deleting droppers: a PHP or executable file created under a document root and unlinked within `thresholds.dropper_unlink_ttl_sec` (default 300s). This is the loader technique that creates a rogue admin and then erases itself before any scan. See [Self-deleting droppers](#self-deleting-droppers).
 - PHP in uploads, languages and upgrade directories.
 - PHP in `.ssh`, `.cpanel`, `.gnupg` or `.cagefs` directories, or in the `mail` directory of an account home (critical escalation). See [PHP in account mail directories](#php-in-account-mail-directories).
@@ -31,8 +32,8 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - PHP attempts to escape `open_basedir` restrictions by walking up parent directories. Reading the setting alone does not trigger this alert.
 - Fragmented base64 evasion (`$a="base"; $b="64_decode"`, where the function name is split across variables).
 - Concatenation payloads (hundreds of `$z .= "xxxx"` lines with eval at the end).
-- Payloads appended to the end of large legitimate PHP files (tail scanning). Realtime PHP checks scan the first and last 32KB. Periodic PHP content analysis scans a larger head window plus the tail.
-- CGI backdoors: Perl, Python, Bash and Ruby scripts in web directories (for example the LEVIATHAN toolkit).
+- Payloads appended to the end of large legitimate PHP files (tail scanning). Realtime PHP checks scan the first 64KB and the last 32KB of a file, with the same rules in every directory. The signature scan reads the first 32KB. A match at the end of a file raises an alert. Periodic PHP content analysis scans a larger head window plus the tail.
+- CGI backdoors: Perl, Python, Bash and Ruby scripts in web directories (for example the LEVIATHAN toolkit). A script in an image, style, script or font folder is also reported for its location. Both alerts come in addition to the signature scan.
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
 - Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. In a web page, a `<br>` tag also ends a line. Only the first 4KB is read.
 - Phishing kit ZIP archives.
@@ -43,11 +44,12 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 
 ### Alerts and automatic quarantine
 
-- File alerts have a 30s cooldown per check and path. It starts when an alert enters the queue, even after a slow scan. Workers skip concurrent duplicates without waiting. Each attempt that finds the queue full counts as one drop. The next match can alert as soon as space is available.
+- File alerts have a 30s cooldown per check and path. A more severe finding of the same check is still sent during the cooldown and starts a new one. A repeat at the same or a lower severity stays muted. The warning that an `.htaccess` file is too large has its own cooldown. A cooldown starts when an alert enters the queue, even after a slow scan. Workers skip concurrent duplicates without waiting. Each attempt that finds the queue full counts as one drop. The next match can alert as soon as space is available.
 - Each alert is enriched with process information: PID, command and UID.
 - With automatic quarantine enabled, CSM can quarantine a file on a high-confidence realtime signature match. The match is validated by category, size, entropy and hex/execution checks.
+- A PHP file that is reported only for a suspicious pattern or its location is still checked against the signatures, so it can raise two alerts. A file that matches a verified CMS core file skips the signatures.
 - A file that matches several YAML rules raises one finding for the strongest match. A Critical rule wins over a High one, and among Critical rules one that allows quarantine wins. The finding lists the other rules under `Also matched`.
-- CSM also quarantines automatically on confirmed PHP request-to-execution flows and executable packed payloads. It uses the stable file version that was inspected.
+- CSM also quarantines automatically on confirmed PHP request-to-execution flows and executable packed payloads. Spaces, comments and line breaks do not hide either. It uses the stable file version that was inspected. Values the web server sets itself, such as the document root, are not request input in a script that reads no other request data. In any other script, a command built only from them raises an alert. A call that a namespaced or imported function may answer only raises an alert.
 
 A Critical `obfuscated_php_realtime`, `webshell_content_realtime` or `php_dropper_realtime` alert also queues the scheduled content analysis of that file, unless the file already had a file response. See [Follow-up analysis after a Critical alert](#follow-up-analysis-after-a-critical-alert).
 

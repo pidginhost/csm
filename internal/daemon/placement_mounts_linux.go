@@ -276,7 +276,7 @@ func (fm *FileMonitor) reportUnresolvedPlacement(dev uint64, raw PlacementRawEve
 func (fm *FileMonitor) reportUnresolvedOnDevice(dev uint64, details func() string) {
 	device := deviceName(dev)
 	var detail string
-	fm.withAlertCooldown(placementUnresolvedCheck, time.Now(), func() {
+	fm.withAlertCooldown(placementUnresolvedCheck, alert.High, time.Now(), func() {
 		detail = details()
 	}, func() bool {
 		return fm.sendAlert(alert.High, placementUnresolvedCheck,
