@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -142,6 +143,15 @@ func TestKernelReloadAppliesEnforcementPolicy(t *testing.T) {
 func TestKernelSMTPDenyByDestination(t *testing.T) {
 	const dialEnv = "CSM_BPF_SMTP_DESTINATIONS"
 	if list := os.Getenv(dialEnv); list != "" {
+		ifaces, err := net.Interfaces()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp != 0 {
+				t.Fatalf("interface %s is up, an allowed connect could leave this host", iface.Name)
+			}
+		}
 		for _, dst := range strings.Fields(list) {
 			t.Logf("%s refused=%v", dst, connectRefusedByBPF(t, netip.MustParseAddrPort(dst)))
 		}
@@ -252,7 +262,12 @@ func dialAsHostedUID(t *testing.T, backend *connectionBPF, env string, dsts []st
 	child := exec.CommandContext(ctx, "/proc/self/fd/3", "-test.run=^TestKernelSMTPDenyByDestination$", "-test.count=1", "-test.v")
 	child.ExtraFiles = []*os.File{executable}
 	child.Env = []string{env + "=" + strings.Join(dsts, " ")}
-	child.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1001, Gid: 1001}}
+	child.SysProcAttr = &syscall.SysProcAttr{
+		Credential: &syscall.Credential{Uid: 1001, Gid: 1001},
+		// The program judges a connect before routing. With no interface up,
+		// the connects it allows send nothing.
+		Cloneflags: syscall.CLONE_NEWNET,
+	}
 	output, err := child.CombinedOutput()
 	if err != nil {
 		t.Fatalf("connect as a hosted account: %v\n%s", err, output)
