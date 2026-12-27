@@ -324,3 +324,37 @@ func TestClockSetBack(t *testing.T) {
 		t.Errorf("a clock without a mark was set back: %v", err)
 	}
 }
+
+// The first reading of a new boot is one at or past the mark. Until then
+// the clock keeps the boot it knows, so the change is reported exactly once
+// and on a trusted reading, however long the wall clock stays behind and
+// however often the daemon restarts meanwhile.
+func TestClockReportsANewBootOnce(t *testing.T) {
+	c, tick := advance(t, Clock{}, reading(t0, bootA, time.Hour))
+	if tick.NewBoot {
+		t.Fatal("the first reading ever is a new boot")
+	}
+	for i, tc := range []struct {
+		r       ClockReading
+		newBoot bool
+		elapsed time.Duration
+		behind  bool
+	}{
+		{reading(t0.Add(time.Minute), bootA, time.Hour+time.Minute), false, time.Minute, false},
+		{reading(t0.Add(-time.Hour), bootB, time.Minute), false, 0, true},
+		{reading(t0.Add(-30*time.Minute), bootB, 31*time.Minute), false, 0, true},
+		{reading(t0.Add(time.Hour), bootB, 32*time.Minute), true, 0, false},
+		{reading(t0.Add(time.Hour+time.Minute), bootB, 33*time.Minute), false, time.Minute, false},
+	} {
+		if c, tick = advance(t, c, tc.r); tick.NewBoot != tc.newBoot || tick.Elapsed != tc.elapsed || tick.Degraded != tc.behind {
+			t.Fatalf("reading %d = %+v, want new boot %v, elapsed %v, degraded %v", i, tick, tc.newBoot, tc.elapsed, tc.behind)
+		}
+		data, err := c.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, err = UnmarshalClock(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

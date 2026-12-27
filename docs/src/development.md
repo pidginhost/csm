@@ -1239,7 +1239,7 @@ The owner serves its queue as observe previews. A schedule reserves and charges 
 Admission time comes only from recorded clock readings.
 
 - A wall clock that steps back never lowers it.
-- A new boot credits no elapsed time.
+- A new boot credits no elapsed time. While its wall clock is behind the saved time, the ledger does not take the boot over: readings are degraded and credit nothing.
 - A reopened ledger admits no new work until it records a fresh reading.
 
 #### Evidence and candidates
@@ -1621,7 +1621,7 @@ The last rule keeps future times out of observation frontiers and prevents an ea
 An episode's quiet end is an hour after its last observation. Two clocks must both pass the end: admission time and the ceiling's elapsed time.
 
 - A degraded clock reading never ends an episode.
-- A forward wall step cannot end an episode early, and a reboot grants it no time.
+- A forward wall step cannot end an episode early, and a reboot grants a quiet end no time.
 - Each row records its elapsed end. Its quiet hour runs on elapsed time from the reading that places the observation, so a report processed late after a step cannot end it early either.
 - A row written before the elapsed end existed ends on wall time alone until its next write. That next write includes maintenance that leaves its last observation unchanged.
 - Existing elapsed ends survive maintenance.
@@ -1635,6 +1635,7 @@ A verified block ends its episode at the block's original expiry, not an hour af
 - Verified closing replaces the quiet end with the block's remaining lifetime, read at the block's execute reading. A wall step between execution and its outcome then cannot shorten it.
 - Execution readings are released when an outcome commits, including startup settlement.
 - A verified episode keeps that boundary. A later verified block of the same episode moves neither end.
+- After a reboot, the elapsed end becomes the wall time left until the original expiry and until the block's effect record is swept. A block that expired while the host was down then no longer answers. The first reading of the new boot that is not behind the saved time makes this change, in the clock's transaction. It never moves an end later.
 - A legacy verified row gains its missing elapsed end from the original expiry when closed again.
 
 The expiry is set on the engine's lease clock, which after a wall clock step back leads admission time. The owner passes that lead to `FinishOnLease` or, with a victim, `FinishEviction`. The episode then ends when the kernel element expires in admission time. Its elapsed end is the time left until then, so a forward wall step does not end the episode while the kernel element remains. An isolated member's isolation ends the same way.
@@ -1678,7 +1679,7 @@ On a live ledger, a verified block whose record is gone stops answering its kind
 
 - An observation or root at or before the removal is answered or stale.
 - The episode earns no equal-tier rotation.
-- Past the original end, as when a reboot keeps the episode open on elapsed time, the block keeps answering until the episode ends on both clocks.
+- Past the original end, as when a forward wall step or a remaining effect record keeps the episode open on elapsed time, the block keeps answering until the episode ends on both clocks.
 - Forgetting a refused return keeps the verified boundary until both ends pass.
 
 When central intelligence withdraws an address, the ledger can lift its verified central-only block if it still holds an unclaimed slot and has no later generation. The lift releases the slot and returns the action to remove from the firewall. Startup treats that action as settled.

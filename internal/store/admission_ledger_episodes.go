@@ -122,6 +122,47 @@ func (q *queueTx) putEpisode(key string, e admission.Episode) error {
 	return putEpisode(q.tx, key, e)
 }
 
+// rebootEpisodes ends, on the first trusted reading of a new boot, the
+// episodes of verified blocks that expired while the host was down, and
+// gives those still running the time they have left. It runs after the
+// expiry sweep: a record still stored holds its target's episode.
+func rebootEpisodes(tx *bolt.Tx, clock admission.EpisodeClock) error {
+	held := make(map[string]time.Time)
+	if b := tx.Bucket([]byte(admissionEffectsBucket)); b != nil {
+		if err := b.ForEach(func(k, v []byte) error {
+			rec, err := admission.UnmarshalEffectRecord(k, v)
+			if err != nil {
+				return err
+			}
+			if key := rec.Target.Key(); rec.ExpiresAt.After(held[key]) {
+				held[key] = rec.ExpiresAt
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	moved := make(map[string]admission.Episode)
+	if err := tx.Bucket([]byte(admissionEpisodesBucket)).ForEach(func(k, v []byte) error {
+		e, err := admission.UnmarshalEpisode(v)
+		if err != nil {
+			return err
+		}
+		if next := e.Reboot(held[string(k)], clock); next.EndElapsed != e.EndElapsed {
+			moved[string(k)] = next
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for key, e := range moved {
+		if err := putEpisode(tx, key, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // proveEpisodes checks every episode row at open: it decodes under its
 // target's canonical key, and each line names a stored candidate of that
 // target, kind, episode and generation. The sequence must decode too.

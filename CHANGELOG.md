@@ -56,6 +56,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 - A clock that is briefly far ahead after a reboot no longer stops automatic blocks or ends temporary ones early.
 - `csm store reset-clock` resumes automatic blocks after the system clock ran ahead, and `csm doctor` shows how long they would otherwise wait.
+- CSM now blocks an address again on its next attack when its earlier block expired while the server was down.
 
 ### Changed
 

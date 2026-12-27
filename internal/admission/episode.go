@@ -361,6 +361,32 @@ func (e Episode) Close(verified time.Time, c EpisodeClock) (Episode, error) {
 	return e, nil
 }
 
+// Reboot is e read on c, the first trusted reading of a new boot. Downtime
+// adds no elapsed time, so a verified block that expired during it would
+// answer for its whole remaining life again. Its elapsed end becomes the
+// time left on the wall until the block has expired and its effect record,
+// which lasts until held (zero for none), is gone. The end never moves
+// later. A quiet end keeps its elapsed time: no block vouches for it.
+func (e Episode) Reboot(held time.Time, c EpisodeClock) Episode {
+	if e.Verified.IsZero() || e.EndElapsed == 0 {
+		return e
+	}
+	if held.Before(e.Verified) {
+		held = e.Verified
+	}
+	end, err := elapsedEnd(held, c)
+	if err != nil {
+		// Too far off to represent, so later than the end it has.
+		return e
+	}
+	if end == 0 && !e.HasCandidates() {
+		// A row without candidates must name an elapsed end.
+		end = 1
+	}
+	e.EndElapsed = min(e.EndElapsed, end)
+	return e
+}
+
 // EpisodeChoice is where one observation belongs.
 type EpisodeChoice struct {
 	// Episode is the record after accepting the observation. A newly opened
@@ -379,10 +405,11 @@ type EpisodeChoice struct {
 // at a verified block's expiry even while other kinds' work is queued or in
 // flight (I1), otherwise once no line is queued or in flight. It ends only
 // once clock's elapsed time has passed EndElapsed too, so a forward wall
-// step cannot end it early and downtime grants it no time (I3). An
-// unresolved line holds it open, and a degraded clock never ends it, since
-// wall time alone cannot prove a new episode. An observation older than the
-// previous episode's end is refused. next names a newly opened episode.
+// step cannot end it early and downtime grants it no time (I3), except to a
+// verified block that expired meanwhile (Reboot). An unresolved line holds
+// it open, and a degraded clock never ends it, since wall time alone cannot
+// prove a new episode. An observation older than the previous episode's end
+// is refused. next names a newly opened episode.
 func Place(cur *Episode, states []LineState, kind Kind, observed time.Time, clock EpisodeClock, next func() (EpisodeID, error)) (EpisodeChoice, error) {
 	if !kind.Valid() {
 		return EpisodeChoice{}, refuse(ReasonInvalid, "unknown response kind")

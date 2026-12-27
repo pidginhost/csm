@@ -609,6 +609,11 @@ func (l *AdmissionLedger) Tick(r admission.ClockReading) (admission.ClockTick, e
 		if err = sweepEffects(tx, t); err != nil {
 			return err
 		}
+		if t.NewBoot {
+			if err = rebootEpisodes(tx, admission.EpisodeClock{Now: t.Now, Elapsed: elapsed}); err != nil {
+				return err
+			}
+		}
 		retireAfter, err = l.meterStorage(tx, t)
 		return err
 	})

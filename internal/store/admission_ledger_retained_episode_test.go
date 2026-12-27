@@ -73,20 +73,16 @@ func TestAdmissionLedgerRetainedEpisodeSchema(t *testing.T) {
 	if f.l, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
 		t.Fatal(err)
 	}
-	// A reboot advances wall time without granting elapsed credit.
-	f.wall, f.since = row.Verified, time.Minute
-	if _, err = f.l.Tick(admission.ClockReading{Wall: f.wall, BootID: ledgerRebootID, SinceBoot: f.since}); err != nil {
-		t.Fatal(err)
-	}
+	// A forward step advances wall time without granting elapsed credit.
+	f.stepWall(row.Verified.Sub(f.wall), 0)
+	f.tickAt(f.wall)
 	forget(first, original)
 	if _, found = f.episodeAt("192.0.2.10"); !found {
 		t.Fatal("wall expiry alone discarded retained proof")
 	}
 	f.ackAll()
-	f.wall = f.wall.Add(admission.HistoryTarget + time.Hour)
-	if _, err = f.l.Tick(admission.ClockReading{Wall: f.wall, BootID: ledgerRebootID, SinceBoot: f.since}); err != nil {
-		t.Fatal(err)
-	}
+	f.stepWall(admission.HistoryTarget+time.Hour, 0)
+	f.tickAt(f.wall)
 	if _, found = f.historyEntry(first); !found {
 		t.Fatal("wall-only retirement dropped the history paying for retained proof")
 	}
@@ -110,7 +106,7 @@ func TestAdmissionLedgerRetainedEpisodeSchema(t *testing.T) {
 		t.Fatal("pressure retired the live episode's cleanup owner")
 	}
 	f.wall, f.since = f.wall.Add(time.Hour), f.since+time.Hour
-	if _, err = f.l.Tick(admission.ClockReading{Wall: f.wall, BootID: ledgerRebootID, SinceBoot: f.since}); err != nil {
+	if _, err = f.l.Tick(admission.ClockReading{Wall: f.wall, BootID: ledgerBoot, SinceBoot: f.since}); err != nil {
 		t.Fatal(err)
 	}
 	if _, found = f.historyEntry(first); found {
