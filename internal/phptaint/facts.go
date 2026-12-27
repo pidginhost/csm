@@ -140,10 +140,18 @@ type scopeFacts struct {
 	// of a different one or of the bare base object.
 	propNodes  []ast.Vertex
 	properties map[ast.Vertex]string
-	iterators  map[*ast.StmtForeach]iteratorCall
-	writes     []ast.Vertex
-	choices    []ast.Vertex // see factVisitor.choice
-	discarded  []ast.Vertex // calls that are a whole statement
+	// entries names the superglobal entry a variable node is used for.
+	entries map[*ast.ExprVariable]superEntry
+	created []*ast.ExprNew
+	// shared, imports and passes connect this scope to the rest of the
+	// file; see sharedFlow. shared covers the property accesses of all scopes.
+	shared    map[ast.Vertex]*sharedRef
+	imports   []sharedVar
+	passes    []passedArg
+	iterators map[*ast.StmtForeach]iteratorCall
+	writes    []ast.Vertex
+	choices   []ast.Vertex // see factVisitor.choice
+	discarded []ast.Vertex // calls that are a whole statement
 	// fetches grades the whole file's calls whose fetch path was resolved: the
 	// fetch itself, or the call to a helper that returns the content. Shared
 	// by every scope; see sourceGrades and callGrades.
@@ -288,7 +296,11 @@ func (v *factVisitor) ExprVariable(n *ast.ExprVariable) {
 
 // "${name}" has a node of its own. "${expression}" is a variable variable.
 func (v *factVisitor) ScalarEncapsedStringVar(n *ast.ScalarEncapsedStringVar) {
-	v.ExprVariable(&ast.ExprVariable{Position: n.Position, Name: n.Name})
+	variable := &ast.ExprVariable{Position: n.Position, Name: n.Name}
+	v.ExprVariable(variable)
+	if superglobals[varName(n.Name)] && !v.excluded(n) {
+		v.f.entry(variable, n.Dim)
+	}
 }
 
 // ExprPropertyFetch and ExprNullsafePropertyFetch record every "->"/"?->"
@@ -462,6 +474,15 @@ func (v *factVisitor) ExprAssignReference(n *ast.ExprAssignReference) {
 	}
 	v.f.references = append(v.f.references, n)
 	v.f.writes = append(v.f.writes, n.Var)
+}
+
+// + joins two arrays, and what it takes from the right keeps its text.
+func (v *factVisitor) ExprAssignPlus(n *ast.ExprAssignPlus) {
+	switch unparenthesized(n.Expr).(type) {
+	case *ast.ExprCastInt, *ast.ExprCastDouble:
+		return // a sum
+	}
+	v.compound(n, n.Var, n.Expr)
 }
 
 func (v *factVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) { v.compound(n, n.Var, n.Expr) }
@@ -768,6 +789,7 @@ type namedNodeSpan struct {
 type resolvedCallIndex struct {
 	functions     map[nodeSpan]*ast.ExprFunctionCall
 	properties    map[ast.Vertex]string
+	shared        map[ast.Vertex]*sharedRef
 	iterators     map[*ast.StmtForeach]iteratorCall
 	sites         map[nodeSpan]callSite
 	fetches       fetchGrades
@@ -790,6 +812,7 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 	index := resolvedCallIndex{
 		functions:     make(map[nodeSpan]*ast.ExprFunctionCall, len(f.callNodes)),
 		properties:    f.propertyKeys(),
+		shared:        f.shared,
 		iterators:     f.iterators,
 		sites:         make(map[nodeSpan]callSite, len(f.callSites)),
 		fetches:       f.fetches,
@@ -820,6 +843,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out := *f
 	out.fetches = index.fetches
 	out.properties = index.properties
+	out.shared = index.shared
 	out.compared = index.compared
 	out.declared = index.declared
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
@@ -1117,8 +1141,16 @@ func (f *scopeFacts) localReads(index regionIndex, groups map[ast.Vertex]string)
 		}
 	}
 	for _, n := range f.varNodes {
+		name := varName(n.Name)
 		if !f.compared[n] {
-			add(n, varName(n.Name))
+			add(n, name)
+		}
+		if superglobals[name] {
+			entry, known := f.entries[n]
+			if !known {
+				entry.array = name
+			}
+			add(n, entry.name())
 		}
 		add(n, groups[n])
 	}
@@ -1128,6 +1160,16 @@ func (f *scopeFacts) localReads(index regionIndex, groups map[ast.Vertex]string)
 	for _, n := range f.propNodes {
 		add(n, keys[n])
 		add(n, groups[n])
+		if ref := f.shared[n]; ref != nil {
+			add(n, ref.name)
+		}
+	}
+	if f.calls["func_get_args"] || f.calls["func_get_arg"] {
+		for _, call := range f.callSites {
+			if call.name == "func_get_args" || call.name == "func_get_arg" {
+				add(call.node, allArguments)
+			}
+		}
 	}
 	return reads
 }

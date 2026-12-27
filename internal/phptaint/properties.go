@@ -73,7 +73,11 @@ func (f *scopeFacts) propertyKeys() map[ast.Vertex]string {
 		base = accessBase(base)
 		id := ids[base]
 		if v, ok := base.(*ast.ExprVariable); ok {
-			id = paths[edge{0, varName(v.Name)}]
+			name := varName(v.Name)
+			if entry, known := f.entries[v]; known {
+				name = entry.name()
+			}
+			id = paths[edge{0, name}]
 		}
 		if id == 0 {
 			continue

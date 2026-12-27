@@ -17,6 +17,9 @@ func TestCompoundAssignmentsCarryContent(t *testing.T) {
 		"xor":                 `$x = curl_exec($c); $y = 'k'; $y ^= $x; eval($y);`,
 		"or":                  `$y = ''; $y |= curl_exec($c); eval($y);`,
 		"and":                 `$y = '~~~~'; $y &= curl_exec($c); eval($y);`,
+		"array union":         `$a = []; $a += [curl_exec($c)]; eval($a[0]);`,
+		"union of a variable": `$r = ['x' => curl_exec($c)]; $a += $r; eval($a['x']);`,
+		"union on a property": `class A { private $b; function r() { $this->b += [curl_exec($c)]; eval($this->b[0]); } }`,
 		"coalesce chain":      `$a ??= curl_exec($c); $b ??= $a; eval($b);`,
 		"coalesce then alias": `$b = &$a; $a ??= curl_exec($c); eval($b);`,
 	} {
@@ -38,6 +41,8 @@ func TestCompoundAssignmentKeepsUnrelatedValuesClean(t *testing.T) {
 	for name, src := range map[string]string{
 		"other target": `$x ??= curl_exec($c); $y ??= 'a.php'; include $y;`,
 		"index only":   `$m[curl_exec($c)] ??= 'a.php'; $z = 1; include $z;`,
+		"sum":          `$n = 1; $n += (int) curl_exec($c); include 'v' . $n . '.php';`,
+		"union aside":  `$a += [curl_exec($c)]; $b = ['x.php']; include $b[0];`,
 		"arithmetic":   `$n = 1; $n -= strlen(curl_exec($c)); $f ^= 'a'; include $f;`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -49,7 +54,7 @@ func TestCompoundAssignmentKeepsUnrelatedValuesClean(t *testing.T) {
 }
 
 func TestCompoundAssignmentRecordsUnnamedTarget(t *testing.T) {
-	for _, op := range []string{"??=", "^="} {
+	for _, op := range []string{"??=", "^=", "+="} {
 		got := Analyze(context.Background(), []byte(`<?php class A { static $b; function r() { self::$b `+op+` curl_exec($c); eval('1;'); } }`))
 		if got.Status != StatusAnalyzed || !slices.Contains(got.PrecisionLoss, "unresolvable-assign-target") {
 			t.Errorf("%s: got %+v", op, got)
