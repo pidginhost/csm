@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -119,5 +120,29 @@ func TestRealtimeCommentedCallInNamespaceAlerts(t *testing.T) {
 	}
 	if *confirmed != 0 {
 		t.Errorf("quarantine asked %d times", *confirmed)
+	}
+}
+
+// Uploads and known web shell names are read further than other PHP files.
+func TestCommentedShellPastTheHeadIsConfirmed(t *testing.T) {
+	_, confirmed := countResponses(t)
+	filler := "<?php\n" + strings.Repeat("$a[] = 'some filler text';\n", 1500)
+	for name, check := range map[string]string{
+		"wp-content/uploads/x.php": "php_in_uploads_realtime",
+		"site/c99.php":             "webshell_realtime",
+	} {
+		for _, call := range []string{
+			"system($_POST['c']);",
+			"system/**/($_POST['c']);",
+		} {
+			*confirmed = 0
+			got := analyzedChecks(t, name, filler+call)
+			if want := map[string]alert.Severity{check: alert.Critical}; !maps.Equal(got, want) || *confirmed != 1 {
+				t.Errorf("%s %s: findings %v, want %v; quarantine asked %d times", name, call, got, want, *confirmed)
+			}
+		}
+		if got := analyzedChecks(t, name, filler+"namespace a; system/**/($_POST['c']);"); got[check] != alert.Critical {
+			t.Errorf("%s: no Critical finding for a namespaced call: %v", name, got)
+		}
 	}
 }

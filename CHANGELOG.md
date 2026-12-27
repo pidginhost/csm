@@ -59,6 +59,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A mild realtime alert no longer mutes a more severe alert for the same file, for example when a web shell replaces a harmless script.
 - A decoy comment in a PHP web shell, or a sensitive folder, no longer keeps the file from signature checks and automatic quarantine.
 - Realtime and scheduled scans now find PHP web shells that run request input from code placed inside a text string.
+- Large PHP web shells in upload folders or under known web shell names can no longer avoid realtime quarantine with a comment.
 
 ### Changed
 

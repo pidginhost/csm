@@ -1872,7 +1872,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	// eval/assert wrapping a base64/gzinflate decoder).
 	if knownWebshells[nameLower] {
 		recordReadTruncation(event.fd, 65536, "phpcontent_inline")
-		if data, scanned := readVersionedFileFromFd(event.fd, 65536); looksLikePHPWebshell(data) {
+		if data, scanned := readVersionedFileFromFd(event.fd, 65536); showsPHPWebshell(data) {
 			markDropperContentSuspicious()
 			message := fmt.Sprintf("Webshell file created: %s", path)
 			if confirmedPHPExecutionData(data) {
@@ -1956,7 +1956,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		// a Warning.
 		recordReadTruncation(event.fd, 65536, "phpcontent_uploads")
 		data, scanned := readVersionedFileFromFd(event.fd, 65536)
-		if looksLikePHPWebshell(data) {
+		if showsPHPWebshell(data) {
 			markDropperContentSuspicious()
 			message := fmt.Sprintf("PHP file created in uploads: %s", path)
 			details := "Webshell markers in content (request superglobal -> dangerous function, or eval/assert + decoder chain)"
@@ -2601,6 +2601,16 @@ func judgePHPData(data []byte) phpExecution {
 
 func confirmedPHPExecutionData(data []byte) bool {
 	return judgePHPData(data).confirmed()
+}
+
+// showsPHPWebshell also reads data without its comments, so one placed inside
+// a call cannot hide it.
+func showsPHPWebshell(data []byte) bool {
+	if looksLikePHPWebshell(data) {
+		return true
+	}
+	judged := judgePHPData(data)
+	return judged.confirmed() || judged.suspectFlow
 }
 
 // lowerPHP lowers ASCII letters only. strings.ToLower changes the length of
