@@ -263,7 +263,7 @@ WordPress core, plugin and theme files are cleaned in place, with the [same exce
 
 `csm scan <user> --full --quarantine` applies the same bar to the rule and the file. As for all other findings, it needs no `auto_response` setting and does not read suppression rules.
 
-Rules from YARA Forge and your own rules never act, whatever severity and category they declare. If you edit `malware.yar`, none of its rules act any more, and the daemon log says so at each rule load. Put your own rules in a separate `.yar` file and turn a shipped rule off with [`signatures.disabled_rules`](#disabling-rules) instead. The other shipped rules then keep acting.
+Rules from YARA Forge and your own rules never act, whatever severity and category they declare. If you edit `malware.yar`, none of its rules act any more, and the daemon log says so at each rule load. A package upgrade replaces `malware.yar`. Put your own rules in a separate `.yar` file and turn a shipped rule off with [`signatures.disabled_rules`](#disabling-rules) instead. The other shipped rules then keep acting.
 
 A real-time finding names the strongest matching rule and takes its severity. The details list the other rules.
 
