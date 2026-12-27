@@ -213,6 +213,10 @@ func TestSuperglobalAliases(t *testing.T) {
 		`$_SESSION['x'] = REMOTE; foreach ($GLOBALS as $g) { eval($g['x']); }`,
 		`$GLOBALS[$k]['o']->x = REMOTE; eval($_SESSION['o']->x);`,
 		`$_SESSION['o']->x = REMOTE; eval($GLOBALS[$k]['o']->x);`,
+		`$GLOBALS[$k]['o']->x = REMOTE; foreach ($_SESSION['m'] as $m) { eval($m); }`,
+		`$_SESSION['o']->x = REMOTE; foreach ($GLOBALS[$k] as $m) { eval($m); }`,
+		`$GLOBALS['o']->x = REMOTE; eval($GLOBALS[$k]->x);`,
+		`foreach ($GLOBALS as $g) { $g->y = 1; } $GLOBALS[$k]->x->y = REMOTE; [$a] = $_SESSION['m']; eval($a);`,
 	} {
 		for fetch, want := range map[string]Confidence{`curl_exec($c)`: ConfidenceHigh, `base64_decode(file_get_contents($p))`: ConfidenceCertain} {
 			code := strings.ReplaceAll(src, "REMOTE", fetch)
@@ -244,6 +248,11 @@ func TestSuperglobalAliases(t *testing.T) {
 		`function a() { $GLOBALS['x'] = curl_exec($c); } function b($k) { eval($_SESSION[$k]); }`,
 		`function a($k) { $_SESSION[$k] = curl_exec($c); } function b() { eval($GLOBALS['x']); eval($_COOKIE['x']); }`,
 		`function a($k) { $GLOBALS[$k] = 'x'; $_SESSION['a'] = curl_exec($c); } function b() { eval($_COOKIE['a']); eval($GLOBALS['a']); }`,
+		`$GLOBALS['api']->response = json_decode(curl_exec($c)); foreach ($_SESSION['modules'] as $m) { include $m; }`,
+		`$GLOBALS['api']->response = curl_exec($c); [$a, $b] = $_SESSION['modules']; include $a;`,
+		`$_SESSION['user']->last = curl_exec($c); foreach ($GLOBALS['files'] as $f) { include $f; }`,
+		`$GLOBALS['x']->r = file_get_contents('http://192.0.2.1/'); foreach ($_SERVER['argv'] as $a) { require $a; }`,
+		`$GLOBALS['conf']->file = base64_decode(file_get_contents($p)); include $_SESSION['tpl']->file;`,
 	} {
 		if r := Analyze(context.Background(), []byte("<?php "+src)); r.Status != StatusAnalyzed || len(r.Results) != 0 {
 			t.Errorf("%s: got %+v, want no flow", src, r)

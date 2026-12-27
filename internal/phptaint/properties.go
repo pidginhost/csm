@@ -29,8 +29,13 @@ func (f *scopeFacts) propertyKeys() map[ast.Vertex]string {
 	paths := map[edge]int{}
 	names := map[int]string{}
 	add := func(name string) {
-		if !strings.Contains(name, "->") {
+		array, path, ok := strings.Cut(name, "->")
+		if !ok {
 			return
+		}
+		// What one superglobal holds can be read through another.
+		if superglobals[array] {
+			name = "GLOBALS->" + path
 		}
 		id := 0
 		for part := range strings.SplitSeq(name, "->") {
@@ -66,24 +71,41 @@ func (f *scopeFacts) propertyKeys() map[ast.Vertex]string {
 
 	// The traverser visits the outside first. In reverse order each base
 	// already has an ID, even with array indexes between the properties.
-	ids := make(map[ast.Vertex]int)
+	type access struct {
+		id    int
+		array string // the superglobal it starts from
+	}
+	accesses := map[ast.Vertex]access{}
+	own := map[access]string{}
 	for i := len(f.propNodes) - 1; i >= 0; i-- {
 		n := f.propNodes[i]
 		base, prop, _ := propertyFetchParts(n)
 		base = accessBase(base)
-		id := ids[base]
+		at := accesses[base]
 		if v, ok := base.(*ast.ExprVariable); ok {
-			id = paths[edge{0, arrayName(varName(v.Name))}]
+			name := varName(v.Name)
+			if superglobals[name] {
+				name, at.array = "GLOBALS", f.entryOf(v).array
+			}
+			at.id = paths[edge{0, name}]
 		}
-		if id == 0 {
+		if at.id == 0 {
 			continue
 		}
-		id = paths[edge{id, propertyName(prop)}]
-		if id != 0 {
-			ids[n] = id
-			if key := names[id]; key != "" {
-				keys[n] = key
+		at.id = paths[edge{at.id, propertyName(prop)}]
+		if at.id == 0 {
+			continue
+		}
+		accesses[n] = at
+		key := names[at.id]
+		if key != "" && at.array != "" {
+			if own[at] == "" {
+				own[at] = at.array + strings.TrimPrefix(key, "GLOBALS")
 			}
+			key = own[at]
+		}
+		if key != "" {
+			keys[n] = key
 		}
 	}
 	return keys

@@ -1548,7 +1548,7 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 				base, properties := accessPath(read.node)
 				name = base + properties
 			}
-			vars = append(vars, name)
+			vars = append(vars, strings.TrimPrefix(name, "$"))
 		}
 	}
 	sort.Strings(vars)

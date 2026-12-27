@@ -26,9 +26,15 @@ const maxSharedWork = 2_000_000
 
 var errSharedLimit = errors.New("shared-content-limit")
 
+// globalVars is the array of the entries of $GLOBALS that are not superglobals.
+// No variable can have this name.
+const globalVars = "$GLOBALS"
+
 // superglobals are visible in every body. Their entries are separate places.
+// All others are entries of $GLOBALS. A key of it that is not known
+// stands for $GLOBALS as a whole.
 var superglobals = map[string]bool{
-	"GLOBALS": true, "_SESSION": true, "_SERVER": true, "_REQUEST": true, "_GET": true,
+	"GLOBALS": true, globalVars: true, "_SESSION": true, "_SERVER": true, "_REQUEST": true, "_GET": true,
 	"_POST": true, "_COOKIE": true, "_FILES": true, "_ENV": true,
 }
 
@@ -51,20 +57,16 @@ func readName(target string) string {
 	return target
 }
 
-// arrayName is the variable the properties of target are kept by. Superglobals
-// share one: which object an entry holds is not known.
+// arrayName is the variable an entry of a superglobal belongs to. Properties
+// are kept by array: which object an entry holds is not known.
 func arrayName(target string) string {
 	name, _, _ := strings.Cut(target, "[")
-	if superglobals[name] {
-		return "GLOBALS"
-	}
 	return name
 }
 
 // entryLinks connects the names one body uses for the same superglobal. What
 // is stored with an unknown key is in every entry, and a read with an unknown
-// key returns every entry. Global variables and the other superglobals are
-// entries of $GLOBALS.
+// key returns every entry.
 func (f *scopeFacts) entryLinks(assignments []taintAssignment) []taintAssignment {
 	seen := map[superEntry]bool{}
 	link := func(from, to string) {
@@ -83,18 +85,41 @@ func (f *scopeFacts) entryLinks(assignments []taintAssignment) []taintAssignment
 			link(e.name(), readName("GLOBALS"))
 		}
 	}
+	var arrays []string
 	for _, v := range f.varNodes {
 		if array := varName(v.Name); superglobals[array] {
 			e := f.entryOf(v)
 			add(e)
 			add(superEntry{array: e.array})
+			if !slices.Contains(arrays, e.array) {
+				arrays = append(arrays, e.array)
+			}
 		}
 	}
 	for _, v := range f.imports {
-		if global := (superEntry{"GLOBALS", v.name, true}); v.ref.name == global.name() {
+		if global := (superEntry{globalVars, v.name, true}); v.ref.name == global.name() {
 			add(global)
+			add(superEntry{array: globalVars})
 			link(v.name, global.name())
 			link(global.name(), v.name)
+		}
+	}
+	if !slices.Contains(arrays, "GLOBALS") {
+		return assignments
+	}
+	// An object in $GLOBALS as a whole can be in any of the arrays.
+	keys, shared := f.propertyKeys(), map[string]bool{}
+	for _, n := range f.propNodes {
+		array, path, _ := strings.Cut(keys[n], "->")
+		if !superglobals[array] || shared[path] {
+			continue
+		}
+		shared[path] = true
+		for _, array := range arrays {
+			if array != "GLOBALS" {
+				link("GLOBALS->"+path, array+"->"+path)
+				link(array+"->"+path, "GLOBALS->"+path)
+			}
 		}
 	}
 	return assignments
@@ -131,10 +156,17 @@ func superEntryOf(n ast.Vertex) (*ast.ExprVariable, superEntry) {
 func resolveEntry(array string, dims []ast.Vertex) superEntry {
 	for i := len(dims) - 1; i >= 0 && superglobals[array]; i-- {
 		key, known := entryKey(dims[i])
-		if array != "GLOBALS" || !superglobals[key] {
-			return superEntry{array, key, known}
+		if array == "GLOBALS" {
+			if superglobals[key] {
+				array = key
+				continue
+			}
+			if !known {
+				break
+			}
+			array = globalVars
 		}
-		array = key
+		return superEntry{array, key, known}
 	}
 	return superEntry{array: array}
 }
@@ -644,7 +676,7 @@ func (b *sharedBuilder) shareVariables() {
 	}
 	bind := func(scope ast.Vertex, name string) {
 		if name != "" && name != "this" && !superglobals[name] && b.step() {
-			ref := b.superglobal(superEntry{"GLOBALS", name, true})
+			ref := b.superglobal(superEntry{globalVars, name, true})
 			b.globals[scope] = append(b.globals[scope], sharedVar{name, ref})
 		}
 	}
