@@ -87,3 +87,28 @@ func TestDomlogCountsDistinctUsersInEverySpelling(t *testing.T) {
 		}
 	}
 }
+
+// PHP keeps the last of a repeated parameter, and WordPress puts rest_route
+// and id from the query before the path, so a fixed first id is a decoy.
+func TestDomlogCountsLookupsBehindADecoyID(t *testing.T) {
+	for _, uri := range []string{
+		"/blog/?author=1&author=%d",
+		"/blog/?author=%d&author=1",
+		"/index.php/?author=1&author=%d",
+		"/blog/?author=1&rest_route=/wp/v2/users/%d",
+		"/?rest_route=/wp/v2/users/1&rest_route=/wp/v2/users/%d",
+		"/wp-json/wp/v2/users/1?rest_route=/wp/v2/users/%d",
+		"/wp-json/wp/v2/users/1?id=%d",
+		"/?rest_route=/wp/v2/users/1&id=%d",
+		"/wp-json/wp/v2/users/1/../%d",
+	} {
+		var lines []string
+		for i := range 5 {
+			lines = append(lines, domlogTestLine("203.0.113.63", i, "GET", fmt.Sprintf(uri, i+2), 301, "Mozilla/5.0"))
+		}
+		_, findings := scanDomlogFile(t, &config.Config{}, nopBotClassifier{}, lines)
+		if len(findings) != 1 || findings[0].Check != "wp_user_enumeration" {
+			t.Errorf("%s: %+v, want one wp_user_enumeration", uri, findings)
+		}
+	}
+}

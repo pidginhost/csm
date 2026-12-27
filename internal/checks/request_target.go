@@ -70,24 +70,32 @@ func phpQueryName(raw string) string {
 
 // wpUserLookup reports whether a request, whose target reads as paths, asks
 // WordPress to name its users, and the single user it asks for. The id is
-// empty for a request that counts each time it is made.
+// empty for a request that counts each time it is made. One that names more
+// than one lookup is such a request: which one is answered depends on PHP, and
+// a fixed one would hide the others.
 func wpUserLookup(paths []string, rec accessLogRecord) (id string, ok bool) {
+	var ids []string
 	for _, p := range paths {
 		if _, rest, found := strings.Cut(strings.ToLower(p), "/wp-json/wp/v2/users"); found {
-			if id, ok = restUserRoute(rest); ok {
-				return id, true
+			if user, lookup := restUserRoute(rest); lookup && !slices.Contains(ids, user) {
+				ids = append(ids, user)
 			}
 		}
 	}
+	restUser, idParam := len(ids) > 0, false
 	_, query, _ := strings.Cut(rec.target(), "?")
 	for pair := range strings.SplitSeq(query, "&") {
 		name, value, _ := strings.Cut(pair, "=")
 		switch phpQueryName(name) {
+		case "id":
+			// WordPress prefers it to the id in a REST route.
+			idParam = true
 		case "rest_route":
 			route := "/" + strings.TrimLeft(strings.ToLower(decodeURLText(value, true)), "/")
 			if rest, found := strings.CutPrefix(route, "/wp/v2/users"); found {
-				if id, ok = restUserRoute(rest); ok {
-					return id, true
+				if user, lookup := restUserRoute(rest); lookup {
+					ids = append(ids, user)
+					restUser = true
 				}
 			}
 		case "author":
@@ -96,13 +104,16 @@ func wpUserLookup(paths []string, rec accessLogRecord) (id string, ok bool) {
 			if !strings.ContainsAny(value, "0123456789") || wpAdminAuthorFilter(paths, value, rec.Status) {
 				continue
 			}
-			if last := paths[len(paths)-1]; last != "/" && last != "/index.php" {
-				id = value
+			if last := paths[len(paths)-1]; last == "/" || last == "/index.php" {
+				value = ""
 			}
-			return id, true
+			ids = append(ids, value)
 		}
 	}
-	return "", false
+	if len(ids) != 1 || restUser && idParam {
+		return "", len(ids) > 0
+	}
+	return ids[0], true
 }
 
 // restUserRoute reads what follows /wp/v2/users in a REST route. The

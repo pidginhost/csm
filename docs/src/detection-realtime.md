@@ -1444,7 +1444,7 @@ The alert names a single site only when every counted post can be attributed to 
 
 Each scan reads only the latest lines of each site log. On a very busy site, posts from early in the window may not count.
 
-The same scan counts WordPress login, XML-RPC and user enumeration requests in those lines, older ones included. Enumeration requests are the REST user list, in its `/wp-json/` or `rest_route` form, and an `author` number anywhere in the query. Repeated requests for one user of a site count once, because the block editor makes them. The author filter of the WordPress admin lists does not count. It raises no alert for an address whose newest such request is already too old for an automatic response.
+The same scan counts WordPress login, XML-RPC and user enumeration requests in those lines, older ones included. Enumeration requests are the REST user list, in its `/wp-json/` or `rest_route` form, and an `author` number anywhere in the query. Repeated requests for one user of a site count once, because the block editor makes them. A request that names more than one user counts every time. The author filter of the WordPress admin lists does not count. It raises no alert for an address whose newest such request is already too old for an automatic response.
 
 The scan and the realtime log watcher recognise the script a request runs by its path as the web server reads it: percent-decoded once, with repeated slashes and dot segments removed. A WordPress script named only in the query does not count.
 
