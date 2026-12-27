@@ -477,6 +477,8 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"sockets.service":     []byte("ExecStart=/bin/x " + strings.Repeat("nc -U /a ; ", 54_000)),
 			"temp_paths.service":  []byte("ExecStart=/bin/x -a " + strings.Repeat("/tmp/a ", 85_000)),
 			"quoted.service":      []byte(strings.Repeat("\"ExecStart=/bin/sh nc ", 28_000)),
+			"preparing.service":   []byte("ExecStartPre=/bin/sh -c '" + strings.Repeat("mkdir -p /tmp/a;", 40_000)),
+			"prepared.service":    []byte(strings.Repeat("ExecStartPre=mkdir -p /tmp/a\n", 22_000)),
 		}},
 		{"spam_chinese_seo", map[string][]byte{
 			"open_hidden.html":   []byte("<html>" + strings.Repeat("display:none ", 45_000) + "\u535a\u5f69 href='https://a'"),

@@ -9,9 +9,11 @@ import (
 func TestMatchRefutedOnlyJudgesItsRules(t *testing.T) {
 	clean := []byte("<script>fetch('https://api.example.workers.dev/v1/products')</script>")
 	for rule, want := range map[string]bool{
-		"phishing_workers_dev_exfil": true,
-		"phishing_credential_exfil":  true,
-		"webshell_generic":           false,
+		"phishing_workers_dev_exfil":         true,
+		"phishing_credential_exfil":          true,
+		"backdoor_systemd_service":           true,
+		"backdoor_systemd_service_malicious": true,
+		"webshell_generic":                   false,
 	} {
 		if got := MatchRefuted(rule, clean); got != want {
 			t.Errorf("MatchRefuted(%s) = %t, want %t", rule, got, want)

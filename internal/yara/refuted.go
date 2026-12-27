@@ -13,15 +13,50 @@ func MatchRefuted(rule string, content []byte) bool {
 	switch rule {
 	case "phishing_workers_dev_exfil", "phishing_credential_exfil":
 		return workersOwnAPI(content)
-	case "backdoor_systemd_service_malicious":
-		return !unitCommand.Match(content)
+	case "backdoor_systemd_service", "backdoor_systemd_service_malicious":
+		return !suspiciousUnit(content)
 	}
 	return false
 }
 
-// unitCommand is the expression of the real-time rule backdoor_systemd_service.
-// \v is named because YARA counts it as \s and Go does not.
-var unitCommand = regexp.MustCompile(`ExecStart=.*(?:/tmp/|/dev/shm/|\b(?:curl|wget|ncat|netcat|nc(?:\.(?:traditional|openbsd))?)(?:[\s\v;"'|&<>$)]|$))`)
+const (
+	// \v is named because YARA counts it as \s and Go does not.
+	unitEvidence = "(?:/tmp/|/shm/|%[TV]/|\\b(?:curl|wget|ncat|netcat|nc(?:\\.(?:traditional|openbsd))?)(?:[\\s\\v;\"'`|&<>$)\\\\]|$))"
+	unitNewline  = `(?:\r\n?|\n\r?|\x00)`
+	// A backslash continues a line, and comment lines in between are skipped.
+	unitContinue = `\\` + unitNewline + `(?:[ \t]*[#;][^\r\n\x00]*` + unitNewline + `)*`
+	unitBin      = `(?:(?:/usr)?/s?bin/)?`
+	unitPrepare  = `(?:` + unitBin + `flock +-n +[\w./-]+ +)?` + unitBin + `(?:mkdir|rmdir|rm|touch|chown|chgrp|chmod|test|\[|true|install +-d)`
+	unitShellArg = "(?: [^;&|<>()$`\\\\]*)?"
+)
+
+var (
+	// The rest of a line counts wherever ExecStart= stands on it, as in a script
+	// that writes a unit.
+	unitStart = regexp.MustCompile(`ExecStart=.*` + unitEvidence)
+	// A directive and its whole value, as systemd reads them.
+	unitCommand   = regexp.MustCompile(`(?:^|[\r\n\x00])[ \t]*(Exec[A-Z][A-Za-z]*)[ \t]*=((?:[^\\\r\n\x00]|\\[^\r\n\x00]|` + unitContinue + `)*)`)
+	unitContinued = regexp.MustCompile(unitContinue)
+	unitSuspect   = regexp.MustCompile(unitEvidence)
+	// Only commands that prepare or remove files and can start nothing.
+	unitPrepares = regexp.MustCompile(`^\s*[-@:+!]*(?:` + unitPrepare + `(?: [^;]*)?|` + unitBin + `(?:ba|da)?sh +-[a-z]*c +["']\s*` +
+		unitPrepare + unitShellArg + `(?:(?:;|&&|\|\|)\s*` + unitPrepare + unitShellArg + `)*["']\s*)$`)
+)
+
+// suspiciousUnit reports whether a unit command names a temporary directory or
+// a network tool. Outside ExecStart, preparing files is no evidence.
+func suspiciousUnit(content []byte) bool {
+	if unitStart.Match(content) {
+		return true
+	}
+	for _, m := range unitCommand.FindAllSubmatch(content, -1) {
+		command := unitContinued.ReplaceAll(m[2], []byte(" "))
+		if unitSuspect.Match(command) && (string(m[1]) == "ExecStart" || !unitPrepares.Match(command)) {
+			return true
+		}
+	}
+	return false
+}
 
 const (
 	workersURL      = "(?:https?:)?//[^\"'`<>\\s]{1,200}\\.workers\\.dev"

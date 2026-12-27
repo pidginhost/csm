@@ -599,6 +599,15 @@ The reverse shell signatures need a shell that takes its commands from the netwo
 - A Python program that connects to a server and also runs commands of its own.
 - A backup script that writes through a named pipe.
 
+#### Systemd units
+
+A unit is judged by its commands, with continued lines read the way systemd reads them.
+
+- In `ExecStart`, a path in a temporary or shared memory directory is evidence. So is `curl`, `wget` or netcat. CSM does not guess whether the use is harmless.
+- The other `Exec` lines follow the same rule, with one exception: a line that only creates, removes or changes permissions of files is not evidence.
+
+CSM reads units in site directories. It does not scan the units that packages install.
+
 #### Cryptocurrency miners
 
 The browser miner signatures need the miner's library, its site or a call that starts it. A blocklist that only names the brand is not evidence.
