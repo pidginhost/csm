@@ -141,6 +141,9 @@ func (g *linuxPortGate) install() error {
 // RetirePortGates removes gates the main firewall no longer needs, including
 // the former single table. A zero port means no gate is active.
 func RetirePortGates(active int) error {
+	if possible, err := firewall.TablesPossible(); !possible {
+		return err
+	}
 	conn, err := nftables.New()
 	if err != nil {
 		return err

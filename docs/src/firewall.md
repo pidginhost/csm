@@ -15,6 +15,7 @@ Automatic IP blocks from [auto-response](auto-response.md) need the firewall on.
 
 1. Set `firewall.enabled: false`, run `csm rehash` and `systemctl restart csm`.
 2. Remove the rules: `nft delete table inet csm`. The `nft` command is in the `nftables` package.
+3. If you used the [challenge port gate](challenge.md), run `systemctl restart csm` once more. CSM then removes the gate, which keeps the challenge port closed until then.
 
 CSM never removes its rules by itself, so a restart or a crash does not open the host. Until you remove them or reboot, the old rules and blocks keep enforcing. CSM reports this in three places:
 

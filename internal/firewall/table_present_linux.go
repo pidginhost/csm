@@ -27,9 +27,10 @@ func TablePresent() (bool, error) {
 	return tablePresent(nftables.WithSockOptions(applyLifecycleSocketDeadline))
 }
 
-func tablePresent(options ...nftables.ConnOption) (bool, error) {
-	// Any query loads nf_tables on a host that does not use it. Without the
-	// module there is no table, unless the kernel has nftables built in.
+// TablesPossible reports whether the kernel can hold nftables tables now. Any
+// query loads nf_tables on a host that does not use it. Without the module
+// there is no table, unless the kernel has nftables built in.
+func TablesPossible() (bool, error) {
 	if modules := loadedModules(); !modules["nf_tables"] {
 		config, err := os.ReadFile(kernelConfigPath()) // #nosec G304 -- fixed name under /boot, replaced only by tests
 		if err != nil {
@@ -50,6 +51,13 @@ func tablePresent(options ...nftables.ConnOption) (bool, error) {
 		default:
 			return false, errors.New("kernel configuration does not specify CONFIG_NF_TABLES")
 		}
+	}
+	return true, nil
+}
+
+func tablePresent(options ...nftables.ConnOption) (bool, error) {
+	if possible, err := TablesPossible(); !possible {
+		return false, err
 	}
 	conn, err := nftables.New(options...)
 	if err != nil {
