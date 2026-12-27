@@ -58,6 +58,9 @@ type analysis struct {
 	display     map[int]string
 	results     map[flowKey]Result
 	loopDepth   int
+	// within numbers the call being analyzed. See number.
+	within  int
+	numbers map[origin]int
 	// parked counts the unfinished object literals in the state.
 	parked  int
 	nesting int
@@ -191,6 +194,7 @@ func newAnalysis(ctx context.Context, ast *js.AST, budget *resourceBudget) *anal
 		followed:    map[callStep]stepRun{},
 		passed:      map[passing]bool{},
 		root:        -1,
+		numbers:     map[origin]int{},
 		written:     map[place]int{},
 		timers:      &codeTimers{},
 		lateSources: map[js.INode]int{},
@@ -275,6 +279,7 @@ func (a *analysis) analyzeRoot(index int, global *state) *state {
 	root := *started // a copy, because the run can add roots
 	a.root = index
 	a.run++
+	a.within = -a.run
 	a.vars.reads = map[entryKey]struct{}{}
 	st := global.clone()
 	a.suspensions = make([]*state, 0)

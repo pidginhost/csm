@@ -90,8 +90,10 @@ type object struct {
 	// all caches the union of the properties, which reads with an unknown key
 	// need. Every write keeps it right or clears it.
 	all *value
-	// born tells the instances of a site apart. objectEqual ignores it.
-	born int
+	// first and last are the lowest and the highest number of the instances that
+	// this may be, see analysis.number. They are zero for an object that has only
+	// one name. objectEqual ignores them.
+	first, last int
 	// owner is the writer token of the single state allowed to mutate this
 	// object in place. Zero means frozen: every state must copy before writing.
 	// clone() leaves it zero; installers set it. It is bookkeeping, not
@@ -126,7 +128,8 @@ func (o *object) clone() *object {
 		wsClosed:    o.wsClosed,
 		wildPending: o.wildPending,
 		all:         o.all,
-		born:        o.born,
+		first:       o.first,
+		last:        o.last,
 	}
 	if len(o.fields) != 0 {
 		n.fields = make(map[string]value, len(o.fields))
@@ -188,8 +191,6 @@ type varNumbers struct {
 	reads  map[entryKey]struct{}
 	unions map[[2]unsafe.Pointer]allocUnion
 	sets   map[uint64][]allocSet
-	// births counts the objects made.
-	births int
 	// slots are the variables for held values, of which holding are in use.
 	// heldSites counts by allocation site the references that they hold.
 	slots     []uint32
@@ -565,7 +566,8 @@ func mergeObject(a, b *object, vars *varNumbers, work *int) *object {
 		wsMaybeOpen: a.wsMaybeOpen || b.wsMaybeOpen,
 		wsClosed:    a.wsClosed && b.wsClosed,
 		wildPending: a.wildPending || b.wildPending,
-		born:        a.born,
+		first:       min(a.first, b.first),
+		last:        max(a.last, b.last),
 	}
 	if a.elemMay {
 		n.elem = a.elem
@@ -648,9 +650,7 @@ func (x *instances) len() int {
 // the other path has to call it that too. Otherwise it would become one object
 // with the new one. An instance that only one path made stays the current one, and
 // so does one that the other path replaced everywhere.
-// When b is what a becomes later, both have every instance, and the analysis may
-// have made it twice.
-func alignInstances(a, b *state, later bool) {
+func alignInstances(a, b *state) {
 	states := [2]*state{a, b}
 	var older [2][]int
 	// more is the longer list of a site, and count what the state of side has.
@@ -661,7 +661,7 @@ func alignInstances(a, b *state, later bool) {
 			for next.count > count+1 {
 				next = next.older
 			}
-			if later || next.born == cur.born && !sameUsers(states[side], states[1-side], heapID(key).site) {
+			if next.born == cur.last && !sameUsers(states[side], states[1-side], heapID(key).site) {
 				older[side] = append(older[side], heapID(key).site)
 			}
 		}
@@ -729,35 +729,10 @@ func mergeResults(a *state, av value, b *state, bv value) (*state, value) {
 	if a.promoted != b.promoted && a.continues && b.continues && len(av.allocs)+len(bv.allocs) != 0 {
 		a, b = a.clone(), b.clone()
 		ah, bh := a.hold(av), b.hold(bv)
-		alignInstances(a, b, false)
+		alignInstances(a, b)
 		bv, av = b.release(bh), a.release(ah)
 	}
 	return mergeState(a, b), mergeValue(av, bv)
-}
-
-// adopt adds the objects that v refers to in src, a later state, and returns v
-// as s calls it.
-func (s *state) adopt(src *state, v value) value {
-	if len(v.allocs) == 0 {
-		return v
-	}
-	if s.promoted != src.promoted {
-		src = src.clone()
-		h := src.hold(v)
-		alignInstances(s, src, true)
-		v = src.release(h)
-	}
-	for _, id := range reachableAllocs(src, []value{v}, pmap[*object]{}) {
-		o, known := src.object(id), s.object(id)
-		switch {
-		case o == nil || o == known:
-		case known == nil:
-			s.shareObject(id, o)
-		default:
-			s.installObject(id, mergeObject(known, o, s.vars, s.work))
-		}
-	}
-	return v
 }
 
 // neutral returns a value that changes nothing when it is merged with v.
@@ -774,7 +749,7 @@ func mergeState(a, b *state) *state {
 	}
 	if a.promoted != b.promoted {
 		a, b = a.clone(), b.clone()
-		alignInstances(a, b, false)
+		alignInstances(a, b)
 	}
 	// The result shares the objects of both sides, so neither may write to them
 	// in place any more.
@@ -790,9 +765,9 @@ func mergeState(a, b *state) *state {
 	heap := pmerge[*object]{work: n.work, both: func(_ uint32, ao, bo *object) (*object, bool) {
 		m := mergeObject(ao, bo, n.vars, n.work)
 		switch {
-		case objectEqual(m, ao):
+		case m.same(ao):
 			return ao, true
-		case objectEqual(m, bo):
+		case m.same(bo):
 			return bo, true
 		}
 		m.owner = n.mut
@@ -878,12 +853,17 @@ func objectEqual(a, b *object) bool {
 	return true
 }
 
+// same reports whether a and b are equal and may be the same instances.
+func (a *object) same(b *object) bool {
+	return a.first == b.first && a.last == b.last && objectEqual(a, b)
+}
+
 func stateEqual(a, b *state) bool {
 	if a.continues != b.continues {
 		return false
 	}
 	sameValue := func(va, vb *value) bool { return va == vb || valueEqual(*va, *vb) }
-	sameObject := func(oa, ob *object) bool { return oa == ob || objectEqual(oa, ob) }
+	sameObject := func(oa, ob *object) bool { return oa == ob || oa.same(ob) }
 	return pmapEqual(a.env, b.env, sameValue, a.work) && pmapEqual(a.heap, b.heap, sameObject, a.work)
 }
 

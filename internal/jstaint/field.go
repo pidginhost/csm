@@ -25,13 +25,13 @@ func (a *analysis) allocate(st *state, site int, inLoop bool) value {
 // before loop instances are merged into a summary.
 func (a *analysis) installLiteral(st *state, site int, inLoop bool, fresh *object) value {
 	id := allocID{site: site, summary: inLoop}
+	fresh.first = a.number(origin{within: a.within, alloc: site})
+	fresh.last = fresh.first
 	if inLoop {
 		if old := st.object(id); old != nil {
 			fresh = mergeObject(old, fresh, st.vars, st.work)
 		}
 	}
-	st.vars.births++
-	fresh.born = st.vars.births
 	st.installObject(id, fresh)
 	a.fact()
 	return value{allocs: st.vars.intern(allocSet{id: true}), allocOnly: true}
@@ -40,28 +40,36 @@ func (a *analysis) installLiteral(st *state, site int, inLoop bool, fresh *objec
 // promoteCurrent moves any current instance at site into the summary class and
 // rewrites every reference to it. This is how two recency classes model an
 // unbounded number of runtime objects: the escaped or aliased earlier object
-// survives in the summary while a fresh current instance takes its place. One that
-// nothing refers to is gone.
+// survives in the summary while a fresh current instance takes its place.
 func (s *state) promoteCurrent(site int) {
 	from := allocID{site: site, summary: false}
 	cur := s.object(from)
 	if cur == nil {
 		return
 	}
-	to := allocID{site: site, summary: true}
-	if rewriteAlloc(s, from, to) {
-		// The object can refer to itself.
-		cur = s.object(from)
-		if ex := s.object(to); ex != nil {
-			s.installObject(to, mergeObject(ex, cur, s.vars, s.work))
-		} else {
-			s.shareObject(to, cur)
-		}
-	}
-	s.dropObject(from)
+	s.rename(from, allocID{site: site, summary: true})
 	key := heapKey(from)
 	older, _ := s.promoted.get(key)
-	s.promoted = s.promoted.set(key, &instances{born: cur.born, count: older.len() + 1, older: older})
+	s.promoted = s.promoted.set(key, &instances{born: cur.last, count: older.len() + 1, older: older})
+}
+
+// rename moves the object at from to another name, or into the object that has
+// that name. One that nothing refers to is gone.
+func (s *state) rename(from, to allocID) {
+	if rewriteAlloc(s, from, to) {
+		// The object can refer to itself.
+		s.addObject(to, s.object(from))
+	}
+	s.dropObject(from)
+}
+
+// addObject publishes o under a name that others may have too.
+func (s *state) addObject(id allocID, o *object) {
+	if ex := s.object(id); ex != nil {
+		s.installObject(id, mergeObject(ex, o, s.vars, s.work))
+	} else {
+		s.shareObject(id, o)
+	}
 }
 
 // rewriteAlloc reports whether anything referred to from.

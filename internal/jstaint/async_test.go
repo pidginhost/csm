@@ -1,6 +1,9 @@
 package jstaint
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // An async function or a then() goes on in a state of its own. What it makes there
 // is found by whoever gets its result.
@@ -67,5 +70,30 @@ func TestAsync_ResultIsNotMixedUpWithOtherObjects(t *testing.T) {
 		"then, first of two":     `var a=box(e.key);Promise.resolve("x").then(v=>box(v),v=>{box("y");box("w");}).then(o=>send(o));`,
 		"returned by finally":    `Promise.resolve("x").finally(()=>box(e.key)).then(o=>send(o));`,
 		"runs later":             `var a=box("x");Promise.resolve(e.key).then(v=>{a.k=v;return 1;});send(a);`,
+	}))
+}
+
+// What the function makes until its first await and what it makes in the end are
+// followed apart. An object that the caller has by then may or may not be the one
+// in the result, so a write to the first says nothing about the second.
+func TestAsync_WriteToAnotherObjectLeavesTheResultAlone(t *testing.T) {
+	const onePath = `var q,p=(async v=>{if(z){q=box("x");await 0;return box(v);}box("a");box("b");q=box("x");await 0;return "";})(e.key);`
+	const noAwait = `var q,p=(async v=>{if(z){q=box("x");await 0;return box(v);}box("a");q=box("x");return "";})(e.key);`
+	const thrown = `var q,p=(async v=>{if(z){q=box("x");await 0;throw box(v);}box("a");box("b");q=box("x");await 0;return "";})(e.key);`
+	detectsKey(t, recencyCases(map[string]string{
+		"cleared":                   onePath + `q.k="";p.then(o=>send(o));`,
+		"deleted":                   onePath + `delete q.k;p.then(o=>send(o));`,
+		"cleared, other path ends":  noAwait + `q.k="";p.then(o=>send(o));`,
+		"cleared, thrown":           thrown + `q.k="";p.catch(o=>send(o));`,
+		"cleared, awaited":          `(async()=>{` + noAwait + `q.k="";send(await p);})();`,
+		"cleared, inner object":     strings.ReplaceAll(noAwait, `return box(v)`, `return outer(v)`) + `q.k="";p.then(o=>send(o.q));`,
+		"same object, written":      `var q,p=(async()=>{q=box("x");var r=q;await 0;box("y");return r;})();q.k=e.key;p.then(o=>send(o));`,
+		"cleared before the change": `var q=box("x"),p=(async v=>{await 0;q.k=v;return q;})(e.key);q.k="";p.then(o=>send(o));`,
+		"inner one changed":         `var q={o:{}},p=(async v=>{await 0;q.o.k=v;return q;})(e.key);p.then(o=>send(o));`,
+	}))
+	ignoresKey(t, recencyCases(map[string]string{
+		"cleared in the result":    `(async v=>{await 0;return box(v);})(e.key).then(o=>{delete o.k;send(o);});`,
+		"sent before the change":   `var q=box("x");(async v=>{await 0;q.k=v;return q;})(e.key);send(q);`,
+		"other object of a helper": `var a=box(e.key);(async()=>{if(z){box("x");await 0;return box("n");}box("a");return "";})().then(o=>send(o));`,
 	}))
 }

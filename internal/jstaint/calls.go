@@ -677,6 +677,8 @@ func (a *analysis) runFuncs(fns funcSet, inv invocation, ret value, st *state) (
 // returns the union of its return values.
 func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value {
 	a.markRun(fn, len(inv.args))
+	previousWithin := a.within
+	a.within = a.number(origin{within: previousWithin, call: inv.site, fn: fn})
 	caller := st.clone()
 	sub := st.clone()
 	suspensionStart := len(a.suspensions)
@@ -749,7 +751,7 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 		effects = a.analyzeAsyncPrefix(fn, inv, caller)
 		ret = effects.adopt(finished, ret)
 	}
-	a.broken = previousBroken
+	a.broken, a.within = previousBroken, previousWithin
 	a.inProgress[fn] = false
 	if !inv.literal {
 		a.nesting--

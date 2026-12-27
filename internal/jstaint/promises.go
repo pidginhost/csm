@@ -132,15 +132,21 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 			given, left = []value{rejected}, value{}
 		}
 		literal := c.via == "" && functionLiteral(c.call.Args.List[i].Value) != nil
-		for _, end := range a.callLater(c.call, args[i].fns, given, literal, st) {
+		before, recv := st.clone(), heldValue{}
+		if c.prop == "finally" {
+			recv = before.hold(c.recv)
+		}
+		for _, end := range a.callLater(c.call, args[i].fns, given, literal, before) {
 			if c.prop != "finally" || end.kind == js.ThrowToken {
 				add(end.state, a.promiseOf(c.call, end))
 				continue
 			}
 			// The promise passes on, unless the function returns a rejected one.
-			failed := mergeValue(a.rejection(end.state, end.result), end.state.adopt(st, left))
-			add(end.state, a.newPromise(end.state, c.call, end.state.adopt(st, settled), failed))
+			passed := end.state.now(recv)
+			failed := mergeValue(a.rejection(end.state, end.result), a.rejection(end.state, passed))
+			add(end.state, a.newPromise(end.state, c.call, a.settle(end.state, passed), failed))
 		}
+		before.release(recv)
 	}
 	if len(argValue(args, 0).fns) != 0 && c.prop != "catch" {
 		settled = value{}
