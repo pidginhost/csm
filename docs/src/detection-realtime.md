@@ -867,7 +867,9 @@ When the mail authentication backend itself fails (for example dovecot cannot re
 - It keeps the failures out of spray evidence.
 - It raises a `mail_auth_backend_degraded` warning, so the outage is visible and CSM does not mass-block legitimate users.
 
-IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The short-window compromise detector still uses recorded failures. Detection resumes automatically once the backend recovers.
+IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The short-window compromise detector still uses recorded failures. Detection resumes automatically once the backend recovers. SMTP detection pauses in the same way.
+
+Failures up to the last one seen during the outage do not count toward later blocks. One wrong password after the recovery therefore blocks nobody.
 
 ### Attribution and the reputation exemption
 

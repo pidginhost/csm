@@ -186,6 +186,8 @@ type smtpAuthTracker struct {
 	// sees the mail auth backend down. SMTP-AUTH (exim->dovecot) fails the same
 	// way during a cpdoveauthd outage, so suppress brute/subnet auto-block then.
 	backendDownFn func() bool
+	// outageAt is the last failure during an outage of the auth backend.
+	outageAt time.Time
 
 	// spray, when set, is the long-memory login spray detector shared with
 	// the IMAP/POP tracker. It holds per-mailbox login trust. Set once at
@@ -368,7 +370,6 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	t.recordCalls++
 
 	now := t.now()
-	cutoff := now.Add(-t.window)
 
 	var findings []alert.Finding
 
@@ -376,6 +377,10 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	// user regardless of password, so the failure-rate signals would mass-block
 	// legitimate senders. Suppress them while the probe reports the backend down.
 	degraded := t.backendDownFn != nil && t.backendDownFn()
+	cutoff := failuresSince(now.Add(-t.window), t.outageAt)
+	if degraded {
+		t.outageAt, cutoff = now, now.Add(-t.window)
+	}
 
 	// --- Per-IP tracker ---
 	e, ok := t.ips[ip]
@@ -694,7 +699,7 @@ func aliasEntries[E any](ips map[string]E, ip string, aliased bool) []E {
 // standingFailureOverCap counts one mailbox across spellings of the same
 // address. Alias entries may not have been pruned yet. Caller holds t.mu.
 func (t *smtpAuthTracker) standingFailureOverCap(ip, account string, now time.Time) bool {
-	limit, cutoff := standingFailureCap*t.perIPThreshold, now.Add(-t.window)
+	limit, cutoff := standingFailureCap*t.perIPThreshold, failuresSince(now.Add(-t.window), t.outageAt)
 	n := 0
 	for _, e := range aliasEntries(t.ips, ip, t.aliased) {
 		n += countTimesAtOrAfter(e.fastAccounts[account], cutoff)

@@ -658,6 +658,8 @@ type mailAuthTracker struct {
 	// sees the mail auth backend down. It augments the log-derived backendErr
 	// heuristic so suppression also triggers on the authoritative probe signal.
 	backendDownFn func() bool
+	// outageAt is the last failure during an outage of the auth backend.
+	outageAt time.Time
 
 	// spray, when set, is the long-memory login spray detector shared with
 	// the SMTP tracker. It holds per-mailbox login trust. Set once at startup
@@ -788,7 +790,6 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	t.recordCalls++
 
 	now := t.now()
-	cutoff := now.Add(-t.window)
 	var findings []alert.Finding
 
 	// During an auth-backend outage every login fails regardless of password, so
@@ -797,6 +798,11 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	degraded := t.backendDegraded(now)
 	if !degraded && t.backendDownFn != nil {
 		degraded = t.backendDownFn()
+	}
+	windowStart := now.Add(-t.window)
+	cutoff := failuresSince(windowStart, t.outageAt)
+	if degraded {
+		t.outageAt, cutoff = now, windowStart
 	}
 
 	// --- Per-IP tracker ---
@@ -836,8 +842,8 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	pastCap := sync.OnceValue(func() bool { return t.anyMailboxPastCap(ip, e, cutoff) })
 
 	if t.perIPThreshold > 0 && len(e.times) >= t.perIPThreshold {
-		e.succ = pruneTimes(e.succ, cutoff)
-		pruneMailAccountTimes(e.successAccounts, cutoff)
+		e.succ = pruneTimes(e.succ, windowStart)
+		pruneMailAccountTimes(e.successAccounts, windowStart)
 		if !degraded && (!e.successDominant() || pastCap()) {
 			switch {
 			case e.establishedGoodConfined(now, t.window) && !pastCap():
@@ -1065,7 +1071,7 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 // standingFailureOverCap counts one mailbox across spellings of the same
 // address. Alias entries may not have been pruned yet. Caller holds t.mu.
 func (t *mailAuthTracker) standingFailureOverCap(ip, account string, now time.Time) bool {
-	if t.accountFailures(ip, account, now.Add(-t.window)) > standingFailureCap*t.perIPThreshold {
+	if t.accountFailures(ip, account, failuresSince(now.Add(-t.window), t.outageAt)) > standingFailureCap*t.perIPThreshold {
 		return true
 	}
 	return t.standing.OverDailyCap(ip, account, now)
@@ -1099,6 +1105,15 @@ func (t *mailAuthTracker) accountFailures(ip, account string, cutoff time.Time) 
 		n += countTimesAtOrAfter(e.failedAccounts[account], cutoff)
 	}
 	return n
+}
+
+// failuresSince returns from when failures count. Those up to the last one seen
+// in an outage of the auth backend say nothing about passwords.
+func failuresSince(windowStart, outageAt time.Time) time.Time {
+	if outageAt.Before(windowStart) {
+		return windowStart
+	}
+	return outageAt.Add(1)
 }
 
 // episodeFailedOn reports whether ip's current failures, under any spelling
