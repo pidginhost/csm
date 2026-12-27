@@ -280,6 +280,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Settings saved or reloaded while `csm baseline` runs now stay in effect after it finishes.
 - History and the last automation action in status now include automatic quarantines, process kills and database cleanups; fixes applied at startup are always reported.
 - `csm firewall flush`, `restart`, `confirm` and `rollback` now show their usage for `--help` and refuse other arguments instead of running anyway.
+- `csm actions --since` now shows every recorded action in the window instead of only the last 50.
 
 ## [4.24.0] - 2026-12-26
 

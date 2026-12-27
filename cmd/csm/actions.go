@@ -27,7 +27,7 @@ type actionFilter struct {
 // runActions prints what CSM did to this host. It reads the log directly
 // rather than going through the daemon, so it still answers after a crash.
 func runActions() {
-	filter := actionFilter{limit: 50}
+	var filter actionFilter
 	args := os.Args[2:]
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -59,6 +59,10 @@ func runActions() {
 		default:
 			actionsFatal("Unknown flag for csm actions: %s\n", args[i])
 		}
+	}
+	// A window the operator named is shown whole.
+	if filter.limit == 0 && filter.since.IsZero() {
+		filter.limit = 50
 	}
 
 	records, err := readActionLog(actionLogFile(), filter)
