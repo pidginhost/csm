@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -178,7 +179,17 @@ type linkedOS struct {
 	mockOS
 	links map[string]string
 	owner map[string]uint32
+	dirs  map[string]string // directory -> the link it holds
 }
+
+func (o *linkedOS) ReadDir(name string) ([]os.DirEntry, error) {
+	if entry, ok := o.dirs[name]; ok {
+		return []os.DirEntry{symlinkDirEntry{name: entry}}, nil
+	}
+	return o.mockOS.ReadDir(name)
+}
+
+func (o *linkedOS) Stat(name string) (os.FileInfo, error) { return o.Lstat(name) }
 
 func (o *linkedOS) Readlink(name string) (string, error) {
 	if target, ok := o.links[name]; ok {
@@ -188,7 +199,8 @@ func (o *linkedOS) Readlink(name string) (string, error) {
 }
 
 func (o *linkedOS) Lstat(name string) (os.FileInfo, error) {
-	return mockOwnerInfo{FileInfo: fakeFileInfo{name: filepath.Base(name)}, uid: o.owner[name]}, nil
+	_, dir := o.dirs[name]
+	return mockOwnerInfo{FileInfo: &fakeFileInfoMtime{name: filepath.Base(name), dir: dir}, uid: o.owner[name]}, nil
 }
 
 func TestSymlinkThroughSystemDirectories(t *testing.T) {
@@ -220,6 +232,53 @@ func TestSymlinkThroughSystemDirectories(t *testing.T) {
 			scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 4, &findings)
 			if len(findings) != tc.want {
 				t.Errorf("findings = %+v, want %d", findings, tc.want)
+			}
+		})
+	}
+}
+
+// Links that are slow to follow use up only their own account's share of the
+// check.
+func TestSlowSymlinksDoNotHoldUpOtherAccounts(t *testing.T) {
+	for name, slow := range map[string]func(h symlinkHost){
+		"deep directory": func(h symlinkHost) {
+			deep := "x" + strings.Repeat("/p", 900)
+			h.file(filepath.Join(h.alice, deep, "f"), "x")
+			for i := range 100 {
+				h.link("../"+deep+"/f", filepath.Join(h.web, fmt.Sprint(i)))
+			}
+		},
+		"long targets": func(h symlinkHost) {
+			for i := range 30 {
+				h.link(fmt.Sprintf("%d/%s", i+1, strings.Repeat("p/", 2000)), filepath.Join(h.web, fmt.Sprint(i)))
+			}
+		},
+		"large directory outside": func(h symlinkHost) {
+			outside := shellTestDir(h.t)
+			for i := range 2000 {
+				h.file(filepath.Join(outside, fmt.Sprint(i)), "")
+			}
+			h.link(outside, filepath.Join(h.web, "a"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := symlinkMaxWork
+			symlinkMaxWork = 50_000
+			t.Cleanup(func() { symlinkMaxWork = old })
+			h := newSymlinkHost(t)
+			slow(h)
+			h.file(filepath.Join(h.home, "zoe", "public_html", "index.html"), "x")
+			for i := range 20 {
+				h.link("index.html", filepath.Join(h.home, "zoe", "public_html", fmt.Sprint(i)))
+			}
+			h.link(filepath.Join(h.victims, "wp-config.php"), filepath.Join(h.home, "zoe", "public_html", "z"))
+			var got []string
+			for _, f := range CheckSymlinkAttacks(context.Background(), nil, nil) {
+				got = append(got, f.TenantID+": "+strings.SplitAfter(f.Message, ":")[0])
+			}
+			want := []string{"alice: Symlinks take too long to follow, the rest were not checked:", "zoe: Symlink to another user's directory:"}
+			if !slices.Equal(got, want) {
+				t.Errorf("findings = %q, want %q", got, want)
 			}
 		})
 	}

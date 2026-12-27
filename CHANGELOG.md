@@ -59,6 +59,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports hidden programs in temporary directories also when they are named like system files.
 - CSM now reports DNS connections of hosting accounts named like a DNS server, and of other programs that run as a DNS server's account.
 - CSM now reports links in a site folder that reach another account or a protected system file through other links.
+- CSM now reports an account whose links take too long to follow, and goes on with the other accounts.
 
 ### Changed
 

@@ -241,6 +241,12 @@ const (
 	symlinkMaxSteps = 1024
 )
 
+// symlinkMaxWork bounds the bytes of path handled for the links of one account,
+// so that an account full of slow ones cannot use up the time of the check. A
+// site with hundreds of thousands of ordinary links stays below it. A var so
+// that tests can shrink it.
+var symlinkMaxWork = 1 << 28
+
 // symlinkScan judges the links an account's web server can follow.
 type symlinkScan struct {
 	ctx           context.Context
@@ -248,6 +254,7 @@ type symlinkScan struct {
 	uid           uint32 // owner of the home, 0 when unknown
 	findings      *[]alert.Finding
 	scanned       map[string]int // directory -> depth it was scanned to
+	work          int            // counts up to symlinkMaxWork
 }
 
 func newSymlinkScan(ctx context.Context, user, homeDir string, findings *[]alert.Finding) *symlinkScan {
@@ -260,10 +267,26 @@ func newSymlinkScan(ctx context.Context, user, homeDir string, findings *[]alert
 	return s
 }
 
+// spend counts n bytes of path handled at path. It returns false, after a
+// finding, when the account has used up its share.
+func (s *symlinkScan) spend(path string, n int) bool {
+	if s.spent() {
+		return false
+	}
+	s.work += n
+	if s.spent() {
+		s.report("Symlinks take too long to follow, the rest were not checked: "+path, "User: "+s.user, path)
+		return false
+	}
+	return true
+}
+
+func (s *symlinkScan) spent() bool { return s.work > symlinkMaxWork }
+
 // directory scans dir. Outside the account, only links the account itself put
 // there count.
 func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
-	if maxDepth <= s.scanned[dir] || s.ctx.Err() != nil {
+	if maxDepth <= s.scanned[dir] || s.ctx.Err() != nil || s.spent() {
 		return
 	}
 	s.scanned[dir] = maxDepth
@@ -272,10 +295,13 @@ func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
 	markTenantReadError(s.ctx, "symlink_attacks", err)
 
 	for _, entry := range entries {
-		if s.ctx.Err() != nil {
+		if s.ctx.Err() != nil || s.spent() {
 			return
 		}
 		fullPath := filepath.Join(dir, entry.Name())
+		if outside && !s.spend(fullPath, len(fullPath)) {
+			return
+		}
 		if entry.Type()&os.ModeSymlink == 0 {
 			if entry.IsDir() {
 				s.directory(fullPath, maxDepth-1, outside)
@@ -313,17 +339,21 @@ func (s *symlinkScan) owns(path string) bool {
 
 // follow resolves link the way the kernel does and judges the path after every
 // hop, because a link inside the account can lead on to one that leaves it. It
-// returns what the link leads to, or "" after a finding or a dangling link.
+// returns what the link leads to, or "" after a finding, for a dangling link
+// and when the account has used up its share of the check.
 func (s *symlinkScan) follow(link string) string {
-	cur, rest := filepath.Dir(link), []string{filepath.Base(link)}
+	cur, rest := filepath.Dir(link), filepath.Base(link)
 	hops := 0
-	for steps := 0; len(rest) > 0; steps++ {
+	for steps := 0; rest != ""; steps++ {
 		if steps == symlinkMaxSteps {
 			s.report("Symlink path too long to follow: "+link, "User: "+s.user, link)
 			return ""
 		}
-		name := rest[0]
-		rest = rest[1:]
+		var name string
+		name, rest, _ = strings.Cut(rest, "/")
+		if !s.spend(link, len(cur)+len(name)) {
+			return ""
+		}
 		switch name {
 		case "", ".":
 			continue
@@ -359,13 +389,16 @@ func (s *symlinkScan) follow(link string) string {
 		}
 		// A system directory that root moved elsewhere, such as the MySQL
 		// data to a home partition, is still that system directory.
-		moved := isSystemLinkTarget(filepath.Join(next, filepath.Join(rest...))) &&
+		moved := isSystemLinkTarget(filepath.Join(next, rest)) &&
 			!symlinkTargetSensitive(filepath.Join(cur, target)) && rootOwnsLink(next)
-		rest = append(strings.Split(target, "/"), rest...)
+		rest = target + "/" + rest
+		if !s.spend(link, len(rest)) {
+			return ""
+		}
 		if moved {
 			continue
 		}
-		if s.judge(link, filepath.Join(cur, filepath.Join(rest...))) {
+		if s.judge(link, filepath.Join(cur, rest)) {
 			return ""
 		}
 	}
