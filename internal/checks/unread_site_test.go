@@ -117,10 +117,7 @@ func TestSharedDatabaseBelongsToEachOfItsSites(t *testing.T) {
 }
 
 func TestSitesStayingUnread(t *testing.T) {
-	// Other tests leave sites of their own in the process-wide counter.
-	saved := unreadSiteRuns.runs
-	unreadSiteRuns.runs = nil
-	t.Cleanup(func() { unreadSiteRuns.runs = saved })
+	emptyUnreadCounters(t)
 	lost := map[string]bool{"/home/alice/public_html": true}
 	for range stuckCheckRuns - 1 {
 		unreadSiteRuns.record("db_objects", lost)
@@ -214,8 +211,8 @@ func TestBrokenSiteDoesNotRepeatThePluginRefresh(t *testing.T) {
 }
 
 func TestManyUnreadSitesOfOneAccount(t *testing.T) {
+	emptyUnreadCounters(t)
 	withAccountHomeRoots(t, "/home")
-	t.Cleanup(func() { unreadSiteRuns.record("db_objects", nil) })
 	const count = 20000
 	sites := map[string]bool{"/home/bob/public_html": true}
 	for i := range count {
@@ -242,12 +239,9 @@ func TestManyUnreadSitesOfOneAccount(t *testing.T) {
 }
 
 func TestUnreadReportCountsDistinctSitesAcrossChecks(t *testing.T) {
+	emptyUnreadCounters(t)
 	withAccountHomeRoots(t, "/home")
 	const first, second = "db_objects", "outdated_plugins"
-	t.Cleanup(func() {
-		unreadSiteRuns.record(first, nil)
-		unreadSiteRuns.record(second, nil)
-	})
 	a, b := map[string]bool{}, map[string]bool{}
 	for i := range maxUnreadSitesPerAccount {
 		site := fmt.Sprintf("/home/alice/site%d", i)
@@ -285,4 +279,13 @@ func TestDirSetMatchesLocalRelativePaths(t *testing.T) {
 			}
 		}
 	}
+}
+
+// emptyUnreadCounters gives a test counters of its own. The real ones live as
+// long as the process, and other tests fill them.
+func emptyUnreadCounters(t *testing.T) {
+	t.Helper()
+	sites, runs := unreadSiteRuns.runs, incompleteRuns.runs
+	unreadSiteRuns.runs, incompleteRuns.runs = nil, nil
+	t.Cleanup(func() { unreadSiteRuns.runs, incompleteRuns.runs = sites, runs })
 }

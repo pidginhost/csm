@@ -158,8 +158,8 @@ func TestUnreadNumberedHomeHoldsAccountFinding(t *testing.T) {
 }
 
 func TestUnreadStatusDoesNotHidePersistentParent(t *testing.T) {
+	emptyUnreadCounters(t)
 	const check = "db_objects"
-	t.Cleanup(func() { unreadSiteRuns.record(check, nil) })
 	const parent = "/home/alice/site"
 	for range stuckCheckRuns - 1 {
 		unreadSiteRuns.record(check, map[string]bool{parent: true})

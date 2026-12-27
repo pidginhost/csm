@@ -30,10 +30,7 @@ type unreadPathHost struct {
 
 func newUnreadPathHost(t *testing.T, check string, fn CheckFunc) *unreadPathHost {
 	t.Helper()
-	// The counters live as long as the process, so other tests can fill them.
-	sites, runs := unreadSiteRuns.runs, incompleteRuns.runs
-	unreadSiteRuns.runs, incompleteRuns.runs = nil, nil
-	t.Cleanup(func() { unreadSiteRuns.runs, incompleteRuns.runs = sites, runs })
+	emptyUnreadCounters(t)
 	return &unreadPathHost{check, fn, newCrontabTestStore(t)}
 }
 
