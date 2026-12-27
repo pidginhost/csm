@@ -82,6 +82,9 @@ type sinkSite struct {
 	expr ast.Vertex
 }
 
+// compoundAssign is an assignment that also keeps what its target held.
+type compoundAssign struct{ node, target, expr ast.Vertex }
+
 type callSite struct {
 	name string
 	node ast.Vertex
@@ -93,7 +96,7 @@ type scopeFacts struct {
 	exclude     *spanIndex // nested declarations excluded on both initial and fallback walks
 	assigns     []*ast.ExprAssign
 	references  []*ast.ExprAssignReference
-	concats     []*ast.ExprAssignConcat
+	compounds   []compoundAssign
 	loops       []*ast.StmtForeach
 	returns     []*ast.StmtReturn
 	yields      []*ast.StmtReturn
@@ -442,14 +445,30 @@ func (v *factVisitor) ExprAssignReference(n *ast.ExprAssignReference) {
 	v.f.writes = append(v.f.writes, n.Var)
 }
 
-func (v *factVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) {
+func (v *factVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) { v.compound(n, n.Var, n.Expr) }
+
+func (v *factVisitor) ExprAssignCoalesce(n *ast.ExprAssignCoalesce) { v.compound(n, n.Var, n.Expr) }
+
+// On two strings the bitwise operators combine bytes, so a key can hide code.
+func (v *factVisitor) ExprAssignBitwiseXor(n *ast.ExprAssignBitwiseXor) {
+	v.compound(n, n.Var, n.Expr)
+}
+
+func (v *factVisitor) ExprAssignBitwiseOr(n *ast.ExprAssignBitwiseOr) {
+	v.compound(n, n.Var, n.Expr)
+}
+
+func (v *factVisitor) ExprAssignBitwiseAnd(n *ast.ExprAssignBitwiseAnd) {
+	v.compound(n, n.Var, n.Expr)
+}
+
+func (v *factVisitor) compound(n, target, expr ast.Vertex) {
 	if !v.f.count() || v.excluded(n) {
 		return
 	}
-	v.f.concats = append(v.f.concats, n)
-	// .= reads the previous contents. Indexes and dynamic names only
+	v.f.compounds = append(v.f.compounds, compoundAssign{n, target, expr})
+	// These read the previous contents. Indexes and dynamic names only
 	// select the destination, even when a yield supplies the name.
-	target := n.Var
 	for {
 		switch t := unparenthesized(target).(type) {
 		case *ast.ExprArrayDimFetch:

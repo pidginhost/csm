@@ -294,7 +294,7 @@ The analyzer parses PHP source. It tracks whether a value returned by a remote-f
 
 It follows the value through:
 
-- variable assignment
+- variable assignment, including `??=`, `.=` and the bitwise `^=`, `|=` and `&=`
 - `foreach` keys, values, list bindings and references
 - values and keys yielded by generators, and values sent to them
 - string concatenation

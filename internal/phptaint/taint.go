@@ -302,7 +302,7 @@ func (f *scopeFacts) markDecoded(origins []positionedOrigin, kind readContext, r
 
 // compileOrigins links every assignment of a scope to what flows into it.
 func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool) {
-	assignments := make([]taintAssignment, 0, len(f.assigns)+len(f.references)*2+len(f.concats))
+	assignments := make([]taintAssignment, 0, len(f.assigns)+len(f.references)*2+len(f.compounds))
 	var bound []binding
 	for _, a := range f.assigns {
 		if isList(a) {
@@ -327,16 +327,16 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			return nil, false
 		}
 	}
-	for _, a := range f.concats {
+	for _, a := range f.compounds {
 		var index int
 		var ok bool
-		assignments, index, ok = appendAssignment(assignments, a, a.Var, a.Expr)
+		assignments, index, ok = appendAssignment(assignments, a.node, a.target, a.expr)
 		if !ok {
 			return nil, false
 		}
 		if index >= 0 {
 			assignments[index].origins = append(assignments[index].origins, taintOrigin{
-				variable: assignedTargetKey(a.Var), assignment: -1,
+				variable: assignedTargetKey(a.target), assignment: -1,
 			})
 		}
 	}
@@ -636,8 +636,8 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		add(a.Var, a.Expr)
 		add(a.Expr, a.Var)
 	}
-	for _, a := range f.concats {
-		add(a.Var, a.Expr)
+	for _, a := range f.compounds {
+		add(a.target, a.expr)
 	}
 	// An implicit getIterator call belongs to the loop, outside the
 	// expression the fallback collects for the iterable.
@@ -1167,8 +1167,8 @@ func hasDroppedCapture(
 }
 
 // unresolvableAssignRHS returns the right-hand-side expression of every
-// assignment (=, =&, .=) in f whose target assignedTargetKey cannot resolve
-// to a taint-state key: a method-call result mid-chain (`$a->b()->c = X`),
+// assignment (=, =&, .= and the like) in f whose target assignedTargetKey
+// cannot resolve to a taint-state key: a method-call result mid-chain (`$a->b()->c = X`),
 // a static property (`Foo::$cache = X`), or a variable-variable base. This is
 // a purely structural scan (no taint fixpoint), used to cheaply decide whether hasUnresolvableTaintedTarget
 // needs to do any further work at all.
@@ -1191,12 +1191,12 @@ func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, er
 			out = append(out, a.Expr)
 		}
 	}
-	for _, a := range f.concats {
+	for _, a := range f.compounds {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if assignedTargetKey(a.Var) == "" {
-			out = append(out, a.Expr)
+		if assignedTargetKey(a.target) == "" {
+			out = append(out, a.expr)
 		}
 	}
 	return out, nil
@@ -1218,7 +1218,7 @@ func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, er
 // operator could act on. Gating on the RHS's own taint is what makes the
 // marker mean "we dropped taint here" instead of "this file uses PHP".
 //
-// f.assigns/f.references/f.concats are scanned for an unresolvable target
+// f.assigns/f.references/f.compounds are scanned for an unresolvable target
 // FIRST (see unresolvableAssignRHS), before the per-scope taint fixpoint
 // below runs at all, so the (relatively expensive) taintedLocals call is
 // skipped entirely for the overwhelming majority of scopes that have no
