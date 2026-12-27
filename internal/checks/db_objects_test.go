@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -886,6 +887,110 @@ func TestBodyHasMalwarePattern_RoleGrantForms(t *testing.T) {
 	} {
 		if bodyHasMalwarePattern(b) {
 			t.Errorf("benign body malicious: %s", b)
+		}
+	}
+}
+
+// roleCheckBodies are triggers on wp_usermeta that keep rogue administrators
+// out or record them. Dropping one would open the site.
+func roleCheckBodies() []string {
+	g, r := `'a:1:{s:13:"administrator";b:1;}'`, `'s:13:"administrator"'`
+	then := " THEN SET NEW.meta_value='a:1:{s:10:\"subscriber\";b:1;}'; END IF"
+	var bodies []string
+	for _, cond := range []string{
+		"NEW.meta_key='wp_capabilities' AND NEW.meta_value REGEXP " + r,
+		"NEW.meta_value RLIKE " + r,
+		`NEW.meta_value NOT REGEXP BINARY '^a:1:.*s:13:"administrator";b:(0|1)'`,
+		`NEW.meta_value LIKE BINARY '%s:13:"administrator"%'`,
+		`NEW.meta_value LIKE CONCAT('%','"administrator"','%')`,
+		"LOCATE(" + r + ", NEW.meta_value, 1) > 0",
+		"POSITION(" + r + " IN NEW.meta_value) > 0",
+		"INSTR(LOWER(CONVERT(NEW.meta_value USING utf8)), " + r + ") > 0",
+		"NOT REGEXP_LIKE(NEW.meta_value, " + r + ", 'c')",
+		g + " = NEW.meta_value",
+		"(NEW.user_id = 2) AND (" + g + " <=> NEW.meta_value)",
+		"CONVERT(NEW.meta_value USING utf8) = " + g,
+		"LOWER(TRIM(NEW.meta_value)) = " + g,
+		"CAST(NEW.meta_value AS BINARY) = " + g,
+		"BINARY NEW.meta_value = " + g,
+		"NEW.meta_value COLLATE utf8mb4_bin = " + g,
+		"NEW.meta_value = BINARY " + g,
+		"NEW.meta_value = _utf8mb4" + g,
+		"`NEW`.`meta_value` = " + g,
+		`NEW.meta_value = "a:1:{s:13:""administrator"";b:1;}"`,
+		`NEW.meta_value REGEXP "s:13:""administrator"""`,
+	} {
+		bodies = append(bodies, "IF "+cond+then,
+			"IF "+cond+" THEN INSERT INTO wp_usermeta (user_id,meta_key,meta_value) VALUES (NEW.user_id,'promoted_at',NOW()); END IF")
+	}
+	for _, decl := range []string{
+		"DECLARE adm TEXT DEFAULT " + r + ";",
+		"DECLARE `adm` VARCHAR(64) CHARACTER SET utf8; SET adm = " + r + ";",
+	} {
+		for _, cond := range []string{"NEW.meta_value = adm", "INSTR(NEW.meta_value, ADM)", "NEW.meta_value LIKE CONCAT('%', `adm`, '%')"} {
+			bodies = append(bodies, "BEGIN "+decl+" IF "+cond+then+"; END")
+		}
+	}
+	bodies = append(bodies, "BEGIN SET @found = (NEW.meta_value = "+g+"); INSERT INTO wp_usermeta VALUES (1,2,'found',@found); END")
+	return bodies
+}
+
+// asMySQLReturns adds the bodies with a doubled quote written once, as MySQL 8
+// reports them.
+func asMySQLReturns(bodies []string) []string {
+	for _, b := range bodies {
+		if single := strings.ReplaceAll(b, `""`, `"`); single != b {
+			bodies = append(bodies, single)
+		}
+	}
+	return bodies
+}
+
+func TestBodyHasMalwarePattern_RoleChecksStayQuiet(t *testing.T) {
+	for _, b := range asMySQLReturns(roleCheckBodies()) {
+		if bodyHasMalwarePattern(b) {
+			t.Errorf("role check malicious: %s", b)
+		}
+	}
+}
+
+// disguisedGrantBodies are triggers with names or data that read like a
+// comparison.
+func disguisedGrantBodies() []string {
+	g := `'a:1:{s:13:"administrator";b:1;}'`
+	insert := func(value string) string {
+		return "INSERT INTO wp_usermeta (user_id,meta_key,meta_value) VALUES (NEW.user_id,'wp_capabilities'," + value + ")"
+	}
+	bodies := []string{
+		"SET NEW.meta_value = evil.instr(1, " + g + ")",
+		"SET NEW.meta_value = evil.replace(1, " + g + ", '')",
+		"SET NEW.meta_value = IF(NEW.meta_value REGEXP 'x', " + g + ", '')",
+		"SET NEW.meta_value = CASE WHEN NEW.user_id = 1 THEN " + g + " END",
+		"SET NEW.meta_value = IF(CONCAT('a','b') = 'ab', " + g + ", '')",
+		"BEGIN DECLARE v TEXT DEFAULT " + g + "; IF NEW.meta_key = v THEN " + insert("v") + "; END IF; END",
+		"BEGIN DECLARE v TEXT DEFAULT " + g + "; UPDATE wp_usermeta m JOIN (SELECT v c) t SET m.meta_value = t.c; END",
+		"BEGIN DECLARE v TEXT DEFAULT " + g + "; INSERT INTO wp_usermeta SELECT NULL,NEW.user_id,meta_key,meta_value FROM wp_usermeta WHERE meta_value = v LIMIT 1; END",
+		// The server ignores accents in variable names and reads escapes in quoted ones.
+		"BEGIN DECLARE adm TEXT DEFAULT " + g + "; IF NEW.meta_key = adm THEN " + insert("\u00e0dm") + "; END IF; END",
+		"BEGIN SET @adm = " + g + "; IF NEW.meta_key = @adm THEN " + insert(`@'a\dm'`) + "; END IF; END",
+	}
+	for _, name := range []string{"if", "or", "and", "when", "x or y", "x or ", "x and (y", "x like ", "instr("} {
+		bodies = append(bodies,
+			"BEGIN DECLARE `"+name+"` TEXT; SET `"+name+"` = "+g+"; "+insert("`"+name+"`")+"; END",
+			"BEGIN SET @`"+name+"` = "+g+"; "+insert("@`"+name+"`")+"; END",
+			"BEGIN SET @'"+name+"' = "+g+"; "+insert("@'"+name+"'")+"; END")
+	}
+	for _, key := range []string{"a<>", "x or y=", "if ", "x like ", "x like concat(", `x like concat("",`, "x in (", "instr(", `or "`, "(y=", "x regexp"} {
+		data := fmt.Sprintf(`a:2:{s:%d:"%s";b:1;s:13:"administrator";b:1;}`, len(key), key)
+		bodies = append(bodies, insert("'"+data+"'"), insert(`"`+strings.ReplaceAll(data, `"`, `""`)+`"`))
+	}
+	return bodies
+}
+
+func TestBodyHasMalwarePattern_GrantsThatLookCompared(t *testing.T) {
+	for _, b := range asMySQLReturns(disguisedGrantBodies()) {
+		if !bodyHasMalwarePattern(b) {
+			t.Errorf("administrator grant not malicious: %s", b)
 		}
 	}
 }

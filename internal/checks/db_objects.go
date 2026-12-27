@@ -72,26 +72,57 @@ var dbPersistenceMalwareRegexes = []*regexp.Regexp{
 }
 
 // The parts of a statement that grantsAdministrator looks for. A value that is
-// only compared with the administrator role grants nothing. Its characters are
-// limited to those of a role, so that quotes inside other text cannot make a
-// real grant look compared.
+// only compared with the administrator role grants nothing.
 const (
 	dbUsermetaTable = "(?:[`\"]?\\w+[`\"]?\\s*\\.\\s*)?[`\"]?\\w*usermeta\\b"
 	dbUsermetaWrite = `(?:\b(?:insert|replace)\s+(?:(?:low_priority|delayed|high_priority|ignore)\s+)*(?:into\s+)?` + dbUsermetaTable +
 		`|\bupdate\s[^;]*?\w*usermeta\b[^;]*?\bset\b` +
 		"|\\bset\\s[^;]*?\\bnew\\s*\\.\\s*`?meta_value`?\\s*:?=)"
-	dbSQLOperand = "[\\w`@]+(?:\\s*\\.\\s*[\\w`]+)*"
-	dbRoleText   = `(?:'[\w%:;{}"\\-]*'|"[\w%:;{}"\\-]*")`
+	// Closed backticks only: a name such as `x or y` must not read as a condition.
+	dbSQLName    = "(?:\\w+|`\\w+`)"
+	dbSQLOperand = `@{0,2}` + dbSQLName + `(?:\s*\.\s*` + dbSQLName + `)*`
+	// In role data a quote that ends a name comes before a semicolon. Text that
+	// starts so, or holds other quotes before the role, is part of a real grant.
+	dbTextChars = `\w%:{}\\.*+?^$|()\[\]-`
+	dbTextInner = `(?:[` + dbTextChars + `][;` + dbTextChars + `]*)?(?:"{1,2}administrator[;"` + dbTextChars + `]*)?`
+	dbRoleText  = `(?:_\w+\s*)?(?:'` + dbTextInner + `'|"` + dbTextInner + `")`
+	dbRoleConst = `(?:'[` + dbTextChars + `]*s:13:\\*"+administrator[;"` + dbTextChars + `]*'|"[` + dbTextChars + `]*s:13:\\*"+administrator[;"` + dbTextChars + `]*")`
+	// The start of a statement, where SET names a variable and not a column.
+	dbSetVariable = `(?:^\s*(?:begin\s+)?|(?:;|\b(?:then|else|loop|repeat)\b)\s*)set\s+`
+	dbCompared    = `(?:[\s(]|\bnot\b|\bbinary\b)*`
+	dbCollate     = `(?:\s+collate\s+\w+)?`
 )
+
+// dbSQLCall matches a function call with these arguments.
+func dbSQLCall(arg string) string {
+	return dbSQLOperand + `\s*\(\s*(?:` + arg + `(?:\s*(?:,|\b(?:using|as|in)\b)\s*` + arg + `)*)?\s*\)`
+}
+
+// dbRoleComparison matches text that only looks for a role. Its first group is
+// not part of the comparison.
+func dbRoleComparison() string {
+	value := `(?:` + dbRoleText + `|` + dbSQLOperand + `)`
+	for range 3 {
+		value = `(?:` + dbSQLCall(value) + `|` + dbRoleText + `|` + dbSQLOperand + `)`
+	}
+	// A qualified name is a function of the account, which can return the role.
+	call := `((?:[(,=<>!]|\b(?:select|then|else|return)\b)\s*)`
+	return `(?i)(?:\bnot\s+)?(?:<=>|<>|!=|\b(?:like|regexp|rlike)\b)` + dbCompared + value +
+		`|(?:\b(?:where|and|or|xor|on|having|if|elseif|when|not|while|until)\b|&&)` + dbCompared + value + dbCollate + `(?:\s*=\s*` + dbCompared + value + `)?` +
+		`|\bin\s*\(\s*` + value + `(?:\s*,\s*` + value + `)*\s*\)` +
+		`|\(\s*` + dbSQLOperand + dbCollate + `\s*=\s*` + dbCompared + value +
+		`|` + call + `(?:(?:instr|locate|strcmp|field|find_in_set)\s*\(\s*` + value + `(?:\s*,\s*` + value + `)*\s*\)` +
+		`|position\(\s*` + value + `\s+in\s+` + value + `\s*\)` +
+		`|replace\s*\(\s*(?:` + dbSQLCall(dbSQLOperand) + `|` + dbSQLOperand + `)\s*,\s*` + dbRoleText + `\s*,)`
+}
 
 var (
 	dbUsermetaWriteRe = regexp.MustCompile(`(?i)` + dbUsermetaWrite)
-	dbRoleComparedRe  = regexp.MustCompile(`(?i)\b(?:where|and|or|on|having|if|elseif|when|not)\b[\s(]*` + dbSQLOperand + `\s*=\s*` + dbRoleText +
-		`|(?:<=>|<>|!=|\blike)\s*` + dbRoleText +
-		`|\bin\s*\(\s*` + dbRoleText + `(?:\s*,\s*` + dbRoleText + `)*\s*\)` +
-		`|\b(?:instr|locate|strcmp)\s*\(\s*(?:` + dbSQLOperand + `|` + dbRoleText + `)\s*,\s*(?:` + dbSQLOperand + `|` + dbRoleText + `)\s*\)` +
-		`|\breplace\s*\(\s*` + dbSQLOperand + `\s*,\s*` + dbRoleText + `\s*,`)
-	dbRoleGrantRe = regexp.MustCompile(`(?i)s:13:\\*"+administrator\\*"+|\bconcat\s*\([^)]*'"+administrator"+'`)
+	dbRoleComparedRe  = regexp.MustCompile(dbRoleComparison())
+	dbRoleVariableRe  = regexp.MustCompile("(?i)(?:\\bdeclare\\s+`?(\\w+)`?\\s[^;'\"]*|" + dbSetVariable + "`?(\\w+)`?\\s*:?=\\s*)" + dbRoleConst + `\s*;(?:\s|$)`)
+	// Names here can have a spelling that the variable's own name does not show.
+	dbHiddenVariableRe = regexp.MustCompile(`(?i)[^\x00-\x7f]|@\s*['"]|\bprepare\b`)
+	dbRoleGrantRe      = regexp.MustCompile(`(?i)s:13:\\*"+administrator\\*"+|\bconcat\s*\([^)]*'"+administrator"+'`)
 	// Any quoted administrator counts once an UPDATE sets the value.
 	dbRoleUpdateRe = regexp.MustCompile("(?is)update\\s+`?\\w*usermeta`?\\s+set\\s+meta_value\\s*=.*?[\"`]administrator[\"`]")
 	// The value of an existing administrator, found by comparing and then written.
@@ -101,15 +132,41 @@ var (
 	dbSQLComment           = regexp.MustCompile(`(?s)/\*.*?\*/|--\s[^\n]*|#[^\n]*`)
 )
 
+// inlineRoleVariables puts the role in place of a variable that holds it, so
+// that a variable used only in comparisons grants nothing.
+func inlineRoleVariables(sql string) string {
+	if dbHiddenVariableRe.MatchString(sql) {
+		return sql
+	}
+	// The body comes from the account: a few names are enough for real code, and
+	// any further one keeps counting as a grant.
+	for _, m := range dbRoleVariableRe.FindAllStringSubmatch(sql, 4) {
+		name := m[1] + m[2]
+		quoted := "`?" + name + "`?"
+		for _, assigned := range []string{
+			dbSetVariable + quoted + `\s*:?=\s*` + dbRoleConst,
+			`\bdeclare\s+` + quoted + `\s[^;'"]*(?:` + dbRoleConst + `)?`,
+		} {
+			sql = regexp.MustCompile(`(?i)(?:`+assigned+`)\s*;(?:\s|$)`).ReplaceAllString(sql, "; ")
+		}
+		sql = regexp.MustCompile("(?i)`?\\b"+name+"\\b`?").ReplaceAllString(sql, `'s:13:"administrator"'`)
+	}
+	return sql
+}
+
 // grantsAdministrator reports whether body writes the WordPress administrator
 // role into a usermeta table. A hit can drop the object, so promotion to any
 // other role and code that only looks for the role must not match. The body is
 // read with and without comments: a string can hold comment signs.
 func grantsAdministrator(body string) bool {
+	if !strings.Contains(strings.ToLower(body), "administrator") {
+		return false
+	}
 	bare := dbSQLComment.ReplaceAllString(dbSQLExecutableComment.ReplaceAllString(body, " "), " ")
 	for _, sql := range []string{body, bare} {
-		written := dbRoleComparedRe.ReplaceAllString(sql, " ")
-		if dbRoleCopyRe.MatchString(sql) || dbRoleUpdateRe.MatchString(written) ||
+		inlined := inlineRoleVariables(sql)
+		written := dbRoleComparedRe.ReplaceAllString(inlined, "$1 ")
+		if dbRoleCopyRe.MatchString(inlined) || dbRoleUpdateRe.MatchString(written) ||
 			dbUsermetaWriteRe.MatchString(sql) && dbRoleGrantRe.MatchString(written) {
 			return true
 		}

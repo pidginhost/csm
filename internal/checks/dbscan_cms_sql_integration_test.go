@@ -115,6 +115,32 @@ func TestAdministratorGrantTriggersOnServer(t *testing.T) {
 	}
 }
 
+// The same bodies as in the unit tests, but as the server returns them.
+func TestRoleTriggersOnServer(t *testing.T) {
+	_, root := newCMSServerSite(t, `
+		CREATE TABLE wp_usermeta (umeta_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, user_id bigint unsigned, meta_key varchar(255), meta_value longtext);`)
+	check := func(statement string, want bool) {
+		if _, err := root.Exec("CREATE TRIGGER role BEFORE INSERT ON wp_usermeta FOR EACH ROW " + statement); err != nil {
+			t.Errorf("%s: %v", statement, err)
+			return
+		}
+		var body string
+		if err := root.QueryRow("SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'olga_cms'").Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		if got := bodyHasMalwarePattern(body); got != want {
+			t.Errorf("malicious = %t, want %t: %s", got, want, body)
+		}
+		execCleanupSQL(t, root, "DROP TRIGGER role")
+	}
+	for _, statement := range roleCheckBodies() {
+		check(statement, false)
+	}
+	for _, statement := range disguisedGrantBodies() {
+		check(statement, true)
+	}
+}
+
 func TestCMSContentFiltersOnServer(t *testing.T) {
 	creds, root := newCMSServerSite(t, `
 		CREATE TABLE config (collection varchar(255) DEFAULT '', name varchar(255), data longblob);
