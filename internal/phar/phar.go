@@ -38,8 +38,9 @@ const (
 	maxLabel = 200
 )
 
-// splitTimeout bounds the unpacking of one archive. Tests shorten it.
-var splitTimeout = 5 * time.Second
+// SplitTimeout bounds one Split. A caller that waits for it in another process
+// has to allow clearly more, or it never gets the parts of a slow archive.
+const SplitTimeout = 1500 * time.Millisecond
 
 // haltCall is where PHP looks for the end of the stub: its first occurrence,
 // in exactly this spelling.
@@ -120,7 +121,10 @@ func startsAsPHP(data []byte) bool {
 // scan data as one piece as well. PHP opens many damaged archives, so what was
 // found up to then still counts: a packed member shows nowhere else.
 func Split(data []byte, spare int) (parts []Part, complete bool) {
-	deadline := time.Now().Add(splitTimeout)
+	return split(data, spare, time.Now().Add(SplitTimeout))
+}
+
+func split(data []byte, spare int, deadline time.Time) (parts []Part, complete bool) {
 	stub := bytes.Index(data, []byte(haltCall))
 	if stub < 0 {
 		return nil, false
@@ -346,7 +350,7 @@ var errTime = errors.New("out of time")
 func (u *unpacker) unpack(packed []byte, packing, size uint32) ([]byte, bool) {
 	// A bytes.Reader hands out single bytes, so neither decoder reads ahead
 	// and what is left in it is what the stream did not use.
-	src := bytes.NewReader(packed)
+	src := source{bytes.NewReader(packed), u.deadline}
 	var r io.Reader
 	switch packing {
 	case flagGzip:
@@ -364,6 +368,20 @@ func (u *unpacker) unpack(packed []byte, packing, size uint32) ([]byte, bool) {
 	kept := min(n, u.left)
 	u.left -= kept
 	return out.Bytes()[:kept], err == nil && n == int64(size) && kept == n && src.Len() == 0
+}
+
+// source is packed data that ends at the deadline. A stream can keep a decoder
+// busy for seconds before it has a byte to return, where deadlineReader checks.
+type source struct {
+	*bytes.Reader
+	deadline time.Time
+}
+
+func (s source) ReadByte() (byte, error) {
+	if s.Len()%4096 == 0 && time.Now().After(s.deadline) {
+		return 0, errTime
+	}
+	return s.Reader.ReadByte()
 }
 
 type deadlineReader struct {

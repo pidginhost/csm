@@ -169,10 +169,23 @@ func TestSplitStopsWhenOutOfTime(t *testing.T) {
 	if _, ok := Split(data, testSpare); !ok {
 		t.Fatal("not split in time")
 	}
-	defer func(d time.Duration) { splitTimeout = d }(splitTimeout)
-	splitTimeout = -time.Second
-	if _, ok := Split(data, testSpare); ok {
+	if _, ok := split(data, testSpare, time.Now().Add(-time.Second)); ok {
 		t.Fatal("split after its time was up")
+	}
+}
+
+// One read of a packed member can take longer than all the time there is.
+func TestSplitStopsWithinOneRead(t *testing.T) {
+	data := phartest.Archive{Unsigned: true, Members: []phartest.Member{
+		{Name: "a", Data: "1", Gzip: true},
+		{Name: "slow", Data: "x", Flags: 0x1000, Stored: phartest.SlowDeflate(32 << 20)},
+	}}.Bytes()
+	split(data, testSpare, time.Now().Add(-time.Second)) // Not timed: the first pass brings data into the cache.
+	const limit = 50 * time.Millisecond
+	start := time.Now()
+	parts, ok := split(data, testSpare, start.Add(limit))
+	if took := time.Since(start); ok || len(parts) < 3 || took > limit+500*time.Millisecond {
+		t.Fatalf("%d parts, complete = %v, after %v", len(parts), ok, took)
 	}
 }
 

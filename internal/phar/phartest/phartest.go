@@ -63,6 +63,40 @@ func Deflate(s string) []byte {
 	return b.Bytes()
 }
 
+// SlowDeflate returns about size bytes of deflate data that unpack to nothing.
+// Each of its blocks brings new code tables and ends at once, so a decoder works
+// for seconds before it has a first byte to return.
+func SlowDeflate(size int) []byte {
+	var bits []byte
+	put := func(v, n int) {
+		for i := range n {
+			bits = append(bits, byte(v>>i&1))
+		}
+	}
+	for range 2 { // Two blocks end on a byte boundary.
+		put(0b100, 3) // Not the last block, with its own code tables.
+		put(0, 5)     // 257 literal codes
+		put(0, 5)     // 1 distance code
+		put(18-4, 4)
+		// Code lengths for the symbols 16, 17, 18, 0, 8, ... 14, 1.
+		for i := range 18 {
+			put(map[int]int{2: 1, 3: 2, 17: 2}[i], 3)
+		}
+		put(0, 1)
+		put(138-11, 7) // 138 unused literals
+		put(0, 1)
+		put(118-11, 7) // 118 more
+		put(0b11, 2)   // The end of the block has a code of one bit.
+		put(0b01, 2)   // No distances.
+		put(0, 1)      // End of the block.
+	}
+	out := make([]byte, len(bits)/8)
+	for i, b := range bits {
+		out[i/8] |= b << (i % 8)
+	}
+	return bytes.Repeat(out, size/len(out))
+}
+
 // Bytes builds the archive.
 func (a Archive) Bytes() []byte {
 	if a.Stub == "" {

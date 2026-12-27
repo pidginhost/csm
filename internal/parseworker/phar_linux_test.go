@@ -230,3 +230,25 @@ func TestSplitPharDoesNotQueueBehindZip(t *testing.T) {
 		t.Errorf("zip listing failed: %v", err)
 	}
 }
+
+// The worker also needs time to start, and to read and write the parts.
+func TestSplitPharEndsWellBeforeTheCall(t *testing.T) {
+	if 2*phar.SplitTimeout > pharTimeout {
+		t.Fatalf("a split may take %v of the call's %v", phar.SplitTimeout, pharTimeout)
+	}
+}
+
+// PHP archives can be slow to unpack on purpose. What was found up to then has
+// to come back before the daemon gives up on the worker.
+func TestSplitPharReturnsWhatASlowArchiveHas(t *testing.T) {
+	data := phartest.Archive{Unsigned: true, Members: []phartest.Member{
+		{Name: "a.php", Data: "<?php echo 'packed';", Gzip: true},
+		{Name: "slow", Data: "x", Flags: 0x1000, Stored: phartest.SlowDeflate(64 << 20)},
+	}}.Bytes()
+	l := testLister(t, "")
+	start := time.Now()
+	parts, complete := l.SplitPhar(data)
+	if complete || len(parts) < 3 || parts[2].MemberName() != "a.php" || string(parts[2].Unpacked) != "<?php echo 'packed';" {
+		t.Fatalf("%d parts after %v, complete = %v", len(parts), time.Since(start), complete)
+	}
+}
