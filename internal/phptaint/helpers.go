@@ -11,9 +11,10 @@ type helperCall struct {
 }
 
 type helperIndex struct {
-	calls   []helperCall
-	callers map[ast.Vertex][]int32    // by callee
-	targets map[ast.Vertex]ast.Vertex // call or declaration to its first matching declaration
+	namedKeys map[ast.Vertex]*ast.ScalarString // same array key in every frame of a named argument
+	calls     []helperCall
+	callers   map[ast.Vertex][]int32    // by callee
+	targets   map[ast.Vertex]ast.Vertex // call or declaration to its first matching declaration
 	// own lists the calls a declaration makes to itself, repeats the ones
 	// whose result it returns.
 	own, repeats map[ast.Vertex][]int32
@@ -22,7 +23,8 @@ type helperIndex struct {
 // indexHelpers finds the file's calls to its own functions and methods.
 func (g *pathGraph) indexHelpers(all *scopeFacts) *helperIndex {
 	index := &helperIndex{
-		callers: map[ast.Vertex][]int32{}, targets: map[ast.Vertex]ast.Vertex{},
+		namedKeys: map[ast.Vertex]*ast.ScalarString{},
+		callers:   map[ast.Vertex][]int32{}, targets: map[ast.Vertex]ast.Vertex{},
 		own: map[ast.Vertex][]int32{}, repeats: map[ast.Vertex][]int32{},
 	}
 	if !g.reserve(len(all.methods) + len(all.callSites)*2) {
@@ -36,6 +38,13 @@ func (g *pathGraph) indexHelpers(all *scopeFacts) *helperIndex {
 			methods[name] = nil
 		} else {
 			methods[name] = m
+		}
+	}
+	// These implicit calls already have a unique, checked receiver.
+	if method := methods["getiterator"]; method != nil && len(all.iterators) > 0 {
+		index.targets[method] = method
+		for _, it := range all.iterators {
+			index.targets[it.call.node] = method
 		}
 	}
 	nodes := make([]ast.Vertex, len(all.callSites))

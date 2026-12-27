@@ -333,8 +333,14 @@ func (g *pathGraph) arguments(f *frame, args []ast.Vertex) {
 		if arg.Name != nil && !g.chargeName(arg.Name) {
 			return
 		}
-		if name := identifierText(arg.Name); name != "" {
-			item.Key = &ast.ScalarString{Value: []byte("'" + name + "'")}
+		if arg.Name != nil {
+			// All invocations use the same key, even when the value changes.
+			key := g.helpers.namedKeys[arg.Name]
+			if key == nil {
+				key = &ast.ScalarString{Value: []byte("'" + identifierText(arg.Name) + "'")}
+				g.helpers.namedKeys[arg.Name] = key
+			}
+			item.Key = key
 		}
 		if arg.VariadicTkn != nil {
 			item.Val = g.spreadOperand(arg.Expr, bound.scope)

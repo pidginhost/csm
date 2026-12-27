@@ -8,67 +8,118 @@ import (
 
 var bufferReads = map[string]bool{"ob_get_clean": true, "ob_get_contents": true, "ob_get_flush": true}
 
-// bufferedResponses grades reads of the output buffer that can hold a
-// response. curl_exec prints the response unless told to return it, and code
-// that ignores the result has no other use for it. readfile always prints.
-//
-// shortcut: buffers ended or started in between are not told apart, revisit
-// if clean code is reported for it.
-func (p *filePaths) bufferedResponses(all *scopeFacts, resolved *resolvedPaths) {
-	var printed, reads []ast.Vertex
-	var grades []grade
-	for _, n := range all.discarded {
-		if call, ok := n.(*ast.ExprFunctionCall); ok && calleeName(p.calls.resolve(call).Function) == "curl_exec" {
-			printed = append(printed, n)
-			grades = append(grades, directGrade(ConfidenceHigh, BasisAlwaysRemote))
+type bufferEvent struct {
+	span nodeSpan
+	name string
+}
+
+// Output stays in its own scope. As before, intervening changes of buffer
+// are not modeled. A call prints only after its arguments have run.
+type outputBuffers map[ast.Vertex][]bufferEvent
+
+func (p *filePaths) indexBuffers(all *scopeFacts) outputBuffers {
+	var nodes []ast.Vertex
+	for _, call := range all.callNodes {
+		name := calleeName(call.Function)
+		if bufferReads[name] || name == "readfile" {
+			nodes = append(nodes, call)
 		}
 	}
-	for _, call := range all.callNodes {
-		if resolved := p.calls.resolve(call); calleeName(resolved.Function) == "readfile" {
-			if g, ok := pathGrade(resolved.Args); ok {
-				printed = append(printed, call)
-				grades = append(grades, g)
+	if len(nodes) == 0 {
+		return nil
+	}
+	for _, n := range all.discarded {
+		if call, ok := n.(*ast.ExprFunctionCall); ok && calleeName(p.calls.resolve(call).Function) == "curl_exec" {
+			nodes = append(nodes, p.calls.resolve(call))
+		}
+	}
+	buffers := outputBuffers{}
+	for i, scope := range p.tree.scopesOf(nodes) {
+		call := nodes[i].(*ast.ExprFunctionCall)
+		if span, ok := spanOf(call); ok {
+			buffers[scope] = append(buffers[scope], bufferEvent{span, calleeName(call.Function)})
+		}
+	}
+	for _, events := range buffers {
+		slices.SortFunc(events, func(a, b bufferEvent) int { return a.span.end - b.span.end })
+	}
+	return buffers
+}
+
+// Keep the source order when spending the path resolver's shared budget.
+func (p *filePaths) appendBufferedFetches(fetches []*ast.ExprFunctionCall, all *scopeFacts) []*ast.ExprFunctionCall {
+	if len(all.sinks) == 0 || !all.calls["readfile"] {
+		return fetches
+	}
+	needed := map[nodeSpan]bool{}
+	for _, events := range p.buffers {
+		read := false
+		for _, event := range slices.Backward(events) {
+			if bufferReads[event.name] {
+				read = true
+			}
+			if read && event.name == "readfile" {
+				needed[event.span] = true
 			}
 		}
 	}
-	if len(printed) == 0 {
-		return
-	}
 	for _, call := range all.callNodes {
-		if bufferReads[calleeName(p.calls.resolve(call).Function)] {
-			reads = append(reads, call)
-		}
-	}
-	type output struct {
-		start int
-		grade gradeSet
-	}
-	outputs := map[ast.Vertex][]output{}
-	for i, scope := range p.tree.scopesOf(printed) {
-		if span, ok := spanOf(printed[i]); ok {
-			outputs[scope] = append(outputs[scope], output{span.start, setOf(grades[i])})
-		}
-	}
-	// Each entry then holds what was printed up to that point.
-	for _, printed := range outputs {
-		slices.SortFunc(printed, func(a, b output) int { return a.start - b.start })
-		for i := 1; i < len(printed); i++ {
-			printed[i].grade.add(printed[i-1].grade)
-		}
-	}
-	for i, scope := range p.tree.scopesOf(reads) {
-		span, ok := spanOf(reads[i])
-		printed := outputs[scope]
-		before, _ := slices.BinarySearchFunc(printed, span.start, func(o output, at int) int { return o.start - at })
-		if !ok || before == 0 {
+		span, ok := spanOf(call)
+		if !ok || !needed[span] {
 			continue
 		}
-		if resolved.returned == nil {
-			resolved.returned = fetchGrades{}
+		path, certain := boundArg(call.Args, 0, "filename")
+		if certain && argLocality(path[0]) != localityRemote {
+			if text, plain := literalText(path[0]); !plain || hasRemoteScheme(text) {
+				fetches = append(fetches, call)
+			}
 		}
-		if resolved.executed == nil {
-			resolved.executed = fetchGrades{}
+	}
+	return fetches
+}
+
+// Only reads of the buffer consume the printed bytes. Walking backwards
+// avoids building a separate edge for every pair of prints and reads.
+func (buffers outputBuffers) trace(scope ast.Vertex, found map[nodeSpan]reach) {
+	var later reach
+	for _, event := range slices.Backward(buffers[scope]) {
+		if bufferReads[event.name] {
+			later |= found[event.span]
+		} else if event.name == "readfile" && later != 0 {
+			found[event.span] |= later
 		}
-		resolved.returned.raise(span, printed[before-1].grade)
+	}
+}
+
+// Move path proofs off readfile's byte count and onto later buffer reads.
+// Caller-specific proofs must stay separate from a helper's return summary.
+func (p *filePaths) bufferedResponses(resolved *resolvedPaths) {
+	for _, events := range p.buffers {
+		var returned, executed gradeSet
+		for _, event := range events {
+			span := event.span
+			switch event.name {
+			case "curl_exec":
+				returned.add(setOf(directGrade(ConfidenceHigh, BasisAlwaysRemote)))
+			case "readfile":
+				if g, ok := pathGrade(p.calls.functions[span].Args); ok {
+					returned.add(setOf(g))
+				}
+				returned.add(resolved.returned[span])
+				executed.add(resolved.executed[span])
+				delete(resolved.returned, span)
+				delete(resolved.executed, span)
+			default:
+				if returned.isEmpty() && executed.isEmpty() {
+					continue
+				}
+				if resolved.returned == nil {
+					resolved.returned = fetchGrades{}
+					resolved.executed = fetchGrades{}
+				}
+				resolved.returned.raise(span, returned)
+				resolved.executed.raise(span, executed)
+			}
+		}
 	}
 }
