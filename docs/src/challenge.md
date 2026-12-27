@@ -47,10 +47,11 @@ Entries only in `firewall.infra_ips` still produce alerts and spam evidence.
 
 ### Challenge-Eligible Checks
 
-Only pre-auth attack signals that a browser can see are eligible:
+Only attack signals from web requests, where a browser can answer, are eligible:
 
 - `wp_login_bruteforce`
 - `xmlrpc_abuse`
+- `admin_panel_bruteforce`
 - `wp_user_enumeration`
 - `wp_comment_flood`
 - `webmail_bruteforce` (requires `auto_response.block_cpanel_logins: true`)

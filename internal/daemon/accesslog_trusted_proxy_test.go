@@ -65,8 +65,11 @@ func TestAccessLogBruteForceSkipsTrustedProxyPeer(t *testing.T) {
 
 				for _, endpoint := range paths {
 					count := accessLogWPLoginThreshold
-					if endpoint.check == "xmlrpc_abuse" {
+					switch endpoint.check {
+					case "xmlrpc_abuse":
 						count = cfg.Thresholds.XMLRPCThreshold
+					case "admin_panel_bruteforce":
+						count = accessLogAdminPanelThreshold
 					}
 					for i := 0; i <= count; i++ {
 						line := fmt.Sprintf(`%s - - [09/Nov/2026:12:00:00 +0000] "POST %s HTTP/1.1" 200 123 "-" "Mozilla/5.0"%s`, tc.peer, endpoint.path, tc.xff)

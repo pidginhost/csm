@@ -1186,7 +1186,7 @@ The API key is sent only to loopback addresses, after verifying the connected pe
 
 ## Admin-Panel Brute-Force Tracker
 
-This tracker counts repeated POST requests to high-value non-WordPress admin login endpoints. It runs as part of the web access-log watcher.
+This tracker counts repeated POST requests to high-value non-WordPress admin panels. It runs as part of the web access-log watcher.
 
 The covered endpoints are a tight set, to avoid false positives on shared hosting:
 
@@ -1195,7 +1195,14 @@ The covered endpoints are a tight set, to avoid false positives on shared hostin
 
 A request for the directory itself, such as `/administrator/`, runs the same script and counts too. A panel URL in a query parameter or a different filename such as `index.php.bak` does not count.
 
-When an IP reaches the POST-rate threshold, `admin_panel_bruteforce` fires and the attacker IP is auto-blocked.
+These scripts take the password and also run all work after the login. The log cannot tell the two apart, so every POST to them counts, whatever its query says, and the limit is far above the one for `wp-login.php`.
+
+When an IP reaches 100 POSTs within 5 minutes, `admin_panel_bruteforce` fires:
+
+- With [challenge pages](challenge.md) on, the IP is sent to the challenge, so an administrator at work can pass it. An IP that does not pass within 30 minutes is blocked.
+- Where no challenge is served, the IP is auto-blocked at once.
+
+The finding can fire again for the same IP after 30 minutes, also when the requests never paused. An IP that passed a challenge and keeps going is challenged again.
 
 Drupal `/user/login` and Tomcat Manager `/manager/html` are intentionally out of scope here. Drupal's path is too generic on shared hosting. Tomcat Manager uses HTTP Basic auth (repeated GET requests with 401 responses), not POST form submissions. Both need different detectors and are tracked as follow-up work.
 

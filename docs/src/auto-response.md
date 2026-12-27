@@ -166,7 +166,7 @@ With auto-response, `block_ips` and the firewall enabled, these findings can req
 | `smtp_probe_abuse` | Raw SMTP connect-rate flood before AUTH |
 | `mail_bruteforce` | IMAP/POP3/ManageSieve authentication flood without matching successful mailbox activity. An address that fails only on mailboxes it has login standing on gets an advisory instead. |
 | `mail_account_compromised` | Successful login from an IP that repeatedly failed auth on the same mailbox, or a mail login after the address failed on two or more mailboxes including a different one, or on a mailbox that does not exist. Only Critical findings can block the address. A trusted login after a few failures can still count toward mailbox suspension. |
-| `admin_panel_bruteforce` | phpMyAdmin or Joomla admin POST flood |
+| `admin_panel_bruteforce` | phpMyAdmin or Joomla admin POST flood. Eligible for a challenge first. |
 | `ssh_login_unknown_ip` | SSH login from an IP with no prior history, whether the realtime watcher or the periodic scan saw it first |
 | `c2_connection` | Outbound connection to a known C2 server |
 | `ip_reputation` | IP flagged by AbuseIPDB, rspamd or upstream threat intel. Eligible for a challenge first. |

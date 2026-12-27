@@ -34,6 +34,11 @@ const (
 	// we're watching in real-time and want fast response.
 	accessLogWPLoginThreshold = 10
 
+	// phpMyAdmin and the Joomla administrator run all their work through the
+	// script that also takes the password, and the log cannot tell the two
+	// apart, so ordinary work must stay below this.
+	accessLogAdminPanelThreshold = 100
+
 	// Eviction: how often to prune expired trackers.
 	accessLogEvictInterval = 5 * time.Minute
 
@@ -44,16 +49,19 @@ const (
 
 // accessLogTracker tracks POST timestamps per endpoint for a single IP.
 type accessLogTracker struct {
-	mu                sync.Mutex
-	wpLoginTimes      []time.Time
-	xmlrpcTimes       []time.Time
-	adminPanelTimes   []time.Time
-	wpLoginAlerted    bool
-	xmlrpcAlerted     bool
-	adminPanelAlerted bool
-	lastSeen          time.Time
-	generation        uint64
-	evicting          bool
+	mu              sync.Mutex
+	wpLoginTimes    []time.Time
+	xmlrpcTimes     []time.Time
+	adminPanelTimes []time.Time
+	wpLoginAlerted  bool
+	xmlrpcAlerted   bool
+	// adminPanelAlertedAt is when the last admin panel alert fired. No scan
+	// counts these requests again, so the alert expires by its own age: an
+	// address that passes its challenge and never pauses is counted anew.
+	adminPanelAlertedAt time.Time
+	lastSeen            time.Time
+	generation          uint64
+	evicting            bool
 }
 
 // accessLogTrackers holds per-IP state. sync.Map for concurrent handler access.
@@ -261,15 +269,15 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 		}
 	}
 
-	if isAdminPanel && !tracker.adminPanelAlerted {
-		tracker.adminPanelTimes = newestTimes(pruneAndAppend(tracker.adminPanelTimes, cutoff, now), accessLogWPLoginThreshold)
-		if len(tracker.adminPanelTimes) >= accessLogWPLoginThreshold {
-			tracker.adminPanelAlerted = true
+	if isAdminPanel && now.Sub(tracker.adminPanelAlertedAt) >= accessLogBlockCooldown {
+		tracker.adminPanelTimes = newestTimes(pruneAndAppend(tracker.adminPanelTimes, cutoff, now), accessLogAdminPanelThreshold)
+		if len(tracker.adminPanelTimes) >= accessLogAdminPanelThreshold {
+			tracker.adminPanelAlertedAt = now
 			results = append(results, alert.Finding{
 				Severity:    alert.Critical,
 				Check:       "admin_panel_bruteforce",
 				Message:     fmt.Sprintf("Admin panel brute force from %s: %d POSTs in %v (real-time)", label, len(tracker.adminPanelTimes), accessLogWindow),
-				Details:     "Real-time detection: high rate of POST requests to common admin panel login paths (phpMyAdmin / Joomla)",
+				Details:     "Real-time detection: high rate of POST requests to phpMyAdmin or the Joomla administrator",
 				Timestamp:   now,
 				SourceIP:    ip,
 				Attribution: attribution,
@@ -302,7 +310,10 @@ func releaseAccessLogAlert(f alert.Finding, line string) {
 	case "xmlrpc_abuse":
 		alerted, times = &tracker.xmlrpcAlerted, tracker.xmlrpcTimes
 	case "admin_panel_bruteforce":
-		alerted, times = &tracker.adminPanelAlerted, tracker.adminPanelTimes
+		if tracker.adminPanelAlertedAt.Equal(f.Timestamp) {
+			tracker.adminPanelAlertedAt = time.Time{}
+		}
+		return
 	}
 	if len(times) > 0 && times[len(times)-1].Equal(f.Timestamp) {
 		*alerted = false
@@ -413,9 +424,6 @@ func evictAccessLogStateWithCap(now time.Time, cap int64) {
 		}
 		if tracker.xmlrpcAlerted && tracker.lastSeen.Before(cooldownCutoff) {
 			tracker.xmlrpcAlerted = false
-		}
-		if tracker.adminPanelAlerted && tracker.lastSeen.Before(cooldownCutoff) {
-			tracker.adminPanelAlerted = false
 		}
 
 		empty := len(tracker.wpLoginTimes) == 0 && len(tracker.xmlrpcTimes) == 0 &&
@@ -545,8 +553,8 @@ func isAccessLogSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
 }
 
-// adminPanelDirs hold high-confidence non-WP admin panel logins suitable for
-// hard-block auto-response. Drupal /user/login, Tomcat /manager/html, generic
+// adminPanelDirs hold high-confidence non-WP admin panels suitable for an
+// automatic response. Drupal /user/login, Tomcat /manager/html, generic
 // /admin/login.php, /mysql/ are intentionally EXCLUDED because they're either
 // too generic (FP risk on shared hosting) or use a different attack shape
 // (Basic auth vs. POST forms).

@@ -79,9 +79,9 @@ var (
 
 var checkRegistry = []CheckInfo{
 	// --- Authentication & Login ------------------------------------------
-	// The admin-panel detector's tight path set makes false positives unlikely;
-	// a challenge would only delay containment of repeated attacks.
-	{Name: "admin_panel_bruteforce", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonAttackerSide, Response: ResponsePolicy{Block: BlockAlways, NeverChallenge: true, Evidence: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: attributedByHTTP}},
+	// The log cannot tell a password guess from a logged-in administrator's
+	// work, so a browser gets to answer first; a timeout still blocks.
+	{Name: "admin_panel_bruteforce", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonAttackerSide, Response: ResponsePolicy{Block: BlockAlways, ChallengeFirst: true, Evidence: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: attributedByHTTP}},
 	{Name: "api_auth_failure", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonAttackerSide, Response: ResponsePolicy{Block: BlockWithCpanelLogins, Evidence: admission.FamilyPanel, Basis: admission.BasisLocal, Attribution: attributedByPeer}},
 	// API clients have no browser to answer the challenge.
 	{Name: "api_auth_failure_realtime", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonAttackerSide, Response: ResponsePolicy{Block: BlockWithCpanelLogins, NeverChallenge: true, Evidence: admission.FamilyPanel, Basis: admission.BasisLocal, Attribution: attributedByPeer}},

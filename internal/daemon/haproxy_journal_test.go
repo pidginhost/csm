@@ -59,7 +59,11 @@ func TestHAProxyJournalReportsLoginBruteForce(t *testing.T) {
 		cfg := &config.Config{}
 		cfg.Thresholds.XMLRPCThreshold = accessLogWPLoginThreshold
 		line := haproxyEntry("haproxy.service", "0", "syslog", "203.0.113.5", "POST "+path)
-		if got := haproxyFindings(t, cfg, line, accessLogWPLoginThreshold-1); len(got) != 0 {
+		limit := accessLogWPLoginThreshold
+		if check == "admin_panel_bruteforce" {
+			limit = accessLogAdminPanelThreshold
+		}
+		if got := haproxyFindings(t, cfg, line, limit-1); len(got) != 0 {
 			t.Fatalf("%s: below the threshold: %+v", path, got)
 		}
 		got := haproxyFindings(t, cfg, line, 2)
