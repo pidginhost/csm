@@ -33,6 +33,9 @@ const (
 	// lsphpSearchLinks bounds how many links those searches follow. An account
 	// can make a link that takes the kernel a millisecond.
 	lsphpSearchLinks = 1000
+	// lsphpOwnerSample is how many names in a directory of somebody else a
+	// search reads before it looks at the owner of one.
+	lsphpOwnerSample = 64
 )
 
 // phpScriptPlaces holds the parts of a path that count wherever they are. The
@@ -63,6 +66,28 @@ type phpScripts struct {
 type phpBudget struct {
 	left  int // Of lsphpSearchBytes.
 	links int // Of lsphpSearchLinks.
+	// What the account of the worker used of left in a temporary directory,
+	// and what others used.
+	own, other int
+	unreadable bool // The account has something there that CSM cannot read.
+}
+
+// spend reports whether there was enough left.
+func (b *phpBudget) spend(cost int, own bool) bool {
+	b.left -= cost
+	if own {
+		b.own += cost
+	} else {
+		b.other += cost
+	}
+	return b.left >= 0
+}
+
+// filled reports whether searches of a temporary directory cannot finish
+// because of the worker's own account. A quarter is enough: others can use a
+// large part, and the account only has to add the rest.
+func (b *phpBudget) filled() bool {
+	return b.unreadable || b.links < 0 || b.left <= 0 && b.own >= b.other/3
 }
 
 func newPHPScripts(ctx context.Context, cfg *config.Config) *phpScripts {
@@ -170,11 +195,11 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 	if script.name == "" {
 		return nil
 	}
-	user, path, unread := getProcessUID(pid), script.path(p.ctx, pid), ""
+	user, path, filled := getProcessUID(pid), script.path(p.ctx, pid), ""
 	if path == "" {
 		path = p.pathBelowSite(user, script)
 		var temp string
-		if temp, unread = p.pathBelowTemp(pid, user, script); temp != "" {
+		if temp, filled = p.pathBelowTemp(pid, user, script); temp != "" {
 			if held, sure := p.siteHolds(user, script.name); !held && sure {
 				path = temp
 				// Two scripts fit, so only a site script that is evidence
@@ -184,17 +209,17 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 			}
 		}
 	}
+	var risk *phpScriptRisk
 	if path == "" {
-		risk := script.unknownRisk(p.ctx, pid)
-		if risk == nil && unread != "" {
-			// It can be in the part that CSM did not read.
-			if held, _ := p.siteHolds(user, script.name); !held && p.ctx.Err() == nil {
-				risk = &phpScriptRisk{severity: alert.High, place: unread + "/"}
-			}
-		}
-		return risk
+		risk = script.unknownRisk(p.ctx, pid)
+	} else {
+		risk = p.judgePath(path)
 	}
-	risk := p.judgePath(path)
+	if risk == nil && filled != "" && p.ctx.Err() == nil {
+		// It can be in the part that CSM did not read. A script in a site is
+		// no answer: the account can put one there.
+		return &phpScriptRisk{severity: alert.High, place: filled + "/"}
+	}
 	if script.behindTitle && risk != nil && risk.severity == alert.Critical && !ownScript(pid, user, path) {
 		// Anybody can put a title in front of a script and delete that script,
 		// so only a script the title can have named speaks for the process.
@@ -271,9 +296,10 @@ func pathsBelow(dir, name string) (paths []string) {
 }
 
 // pathBelowTemp completes the name of a worker's script with a file of its own
-// account in a system temporary directory. Without one, unread names such a
-// directory that CSM could not read completely.
-func (p *phpScripts) pathBelowTemp(pid, user string, script phpScript) (path, unread string) {
+// account in a system temporary directory. Without one, filled names such a
+// directory that CSM could not read completely because of that account. When
+// others are the reason, the check is only incomplete.
+func (p *phpScripts) pathBelowTemp(pid, user string, script phpScript) (path, filled string) {
 	if !script.tail || user == "" {
 		return "", ""
 	}
@@ -284,10 +310,12 @@ func (p *phpScripts) pathBelowTemp(pid, user string, script phpScript) (path, un
 		}
 		if !whole {
 			markCheckIncomplete(p.ctx, "php_processes")
-			unread = dir
+			if b := p.budgets[user+" "+dir]; b != nil && b.filled() {
+				filled = dir
+			}
 		}
 	}
-	return "", unread
+	return "", filled
 }
 
 // workerSite reports whether a site is of the worker's account or of another
@@ -415,7 +443,7 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 		// A link is compared once for each directory in the name.
 		eachLink += len(name) * (32 + strings.Count(name, "/")) / 512
 	}
-	each = 64 + each/128
+	each /= 128
 	s := &phpSearch{info: info, mount: string(mount), user: user, dir: shown, names: names, found: make(map[string]string)}
 	if user != "" {
 		p.searches = append(p.searches, s)
@@ -427,20 +455,40 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 		return b.links >= 0
 	}
 	fits := func(path string) bool {
-		if b.left -= len(path) + 64; b.left < 0 {
+		if !b.spend(len(path)+64, true) {
 			return false
 		}
 		info, err := osFS.Lstat(dir + path)
 		return err == nil && (!temp || !info.IsDir() && userOwns(user, info))
 	}
+	owns := func(path string) bool {
+		info, err := osFS.Lstat(dir + path)
+		return err == nil && userOwns(user, info)
+	}
+	read, sampled := 0, b.other
 	for below := []string{"/"}; len(below) > 0; below = below[1:] {
 		d, err := osFS.Open(dir + below[0])
+		mine := false
+		if err == nil && temp {
+			info, statErr := d.Stat()
+			mine = statErr == nil && userOwns(user, info)
+		}
 		for err == nil {
 			var entries []os.DirEntry
 			entries, err = d.ReadDir(1024)
 			for _, entry := range entries {
 				path := below[0] + entry.Name()
-				if b.left -= len(path) + each; b.left < 0 || p.ctx.Err() != nil {
+				b.spend(each, each > 64) // Only an account that tries to has such titles.
+				b.spend(len(path)+64, mine)
+				if read++; temp && !mine && read%lsphpOwnerSample == 0 {
+					// The names since the last sample count for this owner.
+					if owns(path) {
+						b.own += b.other - sampled
+						b.other = sampled
+					}
+					sampled = b.other
+				}
+				if b.left < 0 || p.ctx.Err() != nil {
 					_ = d.Close()
 					s.unread = true
 					return s.found[name], false
@@ -455,10 +503,13 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 					s.linked = statErr == nil && target.IsDir()
 				}
 				// Anybody can link to the files of another account.
-				link = link && (!temp || fits(path))
+				if link && temp {
+					b.spend(len(path)+64, false)
+					link = owns(path)
+				}
 				path = shown + path
 				if link {
-					b.left -= eachLink
+					b.spend(eachLink, true)
 				}
 				for name := range names {
 					if b.left < 0 {
@@ -491,6 +542,9 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 		// A directory that is gone can be at another place now.
 		if err != io.EOF {
 			s.unread = true
+			if temp && procReadFailed(err) && owns(filepath.Dir(strings.TrimSuffix(below[0], "/"))) {
+				b.unreadable = true
+			}
 		}
 	}
 	s.unread = s.unread || b.left < 0

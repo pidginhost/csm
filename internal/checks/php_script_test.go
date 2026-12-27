@@ -931,16 +931,16 @@ func TestPHPProcessSearchBudget(t *testing.T) {
 		t.Errorf("site script: severity = %v", got)
 	}
 
-	// Without room for the temporary directory.
-	for title, want := range map[string]bool{planted: true, missing: true, inSite: false} {
+	// Without room for the temporary directory, which the account filled
+	// itself. The site script can be there to hide another one.
+	for _, title := range []string{planted, missing, inSite} {
 		ctx, collector := withIncompleteCheckCollector(context.Background())
 		scripts := newPHPScripts(ctx, h.cfg)
-		scripts.budgets[strconv.Itoa(phpWorkerUID())+" "+h.tmp] = &phpBudget{left: 10, links: lsphpSearchLinks}
+		scripts.budgets[strconv.Itoa(phpWorkerUID())+" "+h.tmp] = &phpBudget{left: 10, own: lsphpSearchBytes - 10, links: lsphpSearchLinks}
 		risk := scripts.judge("700", []byte(title))
-		if (risk != nil) != want || !collector.hasFailed("php_processes") {
-			t.Errorf("%q: risk = %+v, incomplete = %v, want a finding %v", title, risk, collector.hasFailed("php_processes"), want)
-		}
-		if risk != nil && (risk.severity != alert.High || risk.place != h.tmp+"/" || risk.path != "") {
+		if risk == nil || !collector.hasFailed("php_processes") {
+			t.Errorf("%q: risk = %+v, incomplete = %v", title, risk, collector.hasFailed("php_processes"))
+		} else if risk.severity != alert.High || risk.place != h.tmp+"/" || risk.path != "" {
 			t.Errorf("%q: risk = %+v", title, risk)
 		}
 		// A scan that is stopped has not looked at the sites either.
@@ -950,6 +950,102 @@ func TestPHPProcessSearchBudget(t *testing.T) {
 			t.Errorf("%q: stopped scan: risk = %+v", title, risk)
 		}
 	}
+}
+
+// Everybody can fill a shared temporary directory or remove a part of it during
+// a search. A worker is only reported for an unfinished search when its own
+// account filled the directory, and then even when a site has such a script.
+func TestPHPProcessBlamesWhoFilledTheDirectory(t *testing.T) {
+	const names = 600
+	owner := phpWorkerUID() // Of every file here. Other workers see files of another account.
+	put := func(t *testing.T, path string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, nil, 0o644), os.Chown(path, owner, -1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := strings.Repeat("d", 60)
+	sessionName := func(i int) string { return fmt.Sprintf("sess_%026d", i) }
+	flat := func(t *testing.T, h phpHost) {
+		for i := range names {
+			put(t, filepath.Join(h.tmp, sessionName(i)))
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		uid   int
+		title string
+		room  int // How many times what the names in the directory need.
+		fill  func(*testing.T, phpHost)
+		gone  string
+		mine  bool // The names in the directory are of this worker.
+		want  bool
+		whole bool // The search is complete.
+	}{
+		{name: "own files", uid: owner, title: "d/x.php", fill: flat, want: true},
+		{name: "own files, script in a site", uid: owner, title: "app/x.php", fill: flat, want: true},
+		{name: "own files, script in a site with a visible name", uid: owner, title: "public_html/app/x.php", fill: flat, want: true},
+		{name: "own files, room for all", uid: owner, title: "app/x.php", room: 100, fill: flat, whole: true},
+		{name: "own files in a shared directory", uid: owner + 1, title: "app/x.php", fill: flat, mine: true, want: true},
+		{name: "files of another account", uid: owner + 1, title: "d/x.php", fill: flat},
+		{name: "files of another account, script in a site", uid: owner + 1, title: "app/x.php", fill: flat},
+		{name: "own directory with a path that is too long", uid: owner, title: "d/x.php", room: 100, fill: func(t *testing.T, h phpHost) {
+			deepDirectory(t, h.tmp)
+		}, want: true},
+		{name: "directory of another account with a path that is too long", uid: owner + 1, title: "d/x.php", room: 100, fill: func(t *testing.T, h phpHost) {
+			deepDirectory(t, h.tmp)
+		}},
+		{name: "removed directory", uid: owner, title: "d/x.php", room: 100, fill: flat, gone: long + "/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPHPHost(t)
+			put(t, filepath.Join(h.site, "app/x.php"))
+			tc.fill(t, h)
+			w := phpWorker{cwd: "/", uid: tc.uid, owners: map[string]int{h.site: tc.uid}}
+			if tc.mine {
+				for i := range names {
+					w.owners[filepath.Join(h.tmp, sessionName(i))] = tc.uid
+				}
+			}
+			withMockOS(t, &vanishingWorker{phpWorker: w, reads: 1 << 20, gone: tc.gone})
+			ctx, collector := withIncompleteCheckCollector(context.Background())
+			scripts := newPHPScripts(ctx, h.cfg)
+			scripts.budgets[strconv.Itoa(tc.uid)+" "+h.tmp] = &phpBudget{left: max(1, tc.room) * names * 64, links: lsphpSearchLinks}
+			risk := scripts.judge("700", []byte("lsphp:"+tc.title+"\x00"))
+			if (risk != nil) != tc.want || risk != nil && (risk.severity != alert.High || risk.place != h.tmp+"/" || risk.path != "") {
+				t.Errorf("risk = %+v, want a review of the directory: %v", risk, tc.want)
+			}
+			if collector.hasFailed("php_processes") == tc.whole {
+				t.Errorf("complete = %v, want %v", !tc.whole, tc.whole)
+			}
+			// The next title finds the directory in the same state.
+			if risk := scripts.judge("700", []byte("lsphp:"+tc.title+"5\x00")); tc.gone == "" && (risk != nil) != tc.want {
+				t.Errorf("next title: risk = %+v", risk)
+			}
+		})
+	}
+}
+
+// deepDirectory makes a directory whose path is longer than the kernel takes.
+func deepDirectory(t *testing.T, dir string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := strings.Repeat("s", 200)
+	for range 25 {
+		if err = errors.Join(root.Mkdir(name, 0o755), root.Lchown(name, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+		below, err := root.OpenRoot(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = root.Close()
+		root = below
+	}
+	_ = root.Close()
 }
 
 // A site can hold a copy of the path that a title shows. That must not hide
