@@ -320,7 +320,7 @@ func (a *analysis) bindParamElement(be *js.BindingElement, arg value, present bo
 }
 
 func (a *analysis) bindRestParam(binding js.IBinding, args []value, st *state) {
-	args = a.promoteRest(binding, args, st)
+	args = a.promoteRest(restBinding{binding, true}, args, st)
 	fresh := &object{array: true}
 	for i := range args {
 		fresh.setNamed(strconv.Itoa(i), args[i], true)
@@ -330,7 +330,7 @@ func (a *analysis) bindRestParam(binding js.IBinding, args []value, st *state) {
 }
 
 func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int, st *state) {
-	arg = a.promoteRest(binding, []value{arg}, st)[0]
+	arg = a.promoteRest(restBinding{binding, true}, []value{arg}, st)[0]
 	fresh := &object{array: true}
 	if len(arg.scalar) != 0 {
 		fresh.weakElem(value{scalar: arg.scalar}, false)
@@ -362,7 +362,7 @@ func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int,
 }
 
 func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded map[string]bool, st *state) {
-	arg = a.promoteRest(binding, []value{arg}, st)[0]
+	arg = a.promoteRest(restBinding{binding, false}, []value{arg}, st)[0]
 	fresh := &object{}
 	if len(arg.scalar) != 0 {
 		a.writeWild(fresh, value{scalar: arg.scalar}, false)
@@ -388,9 +388,16 @@ func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded 
 	a.bindRestObject(binding, fresh, st)
 }
 
+// restBinding is what gets the rest of a list or of an object. One variable can
+// get both, and these are different objects.
+type restBinding struct {
+	js.IBinding
+	array bool
+}
+
 // promoteRest makes room for the object that the binding is about to make, and
 // returns the values it is made from. They may hold the one it made before.
-func (a *analysis) promoteRest(binding js.IBinding, from []value, st *state) []value {
+func (a *analysis) promoteRest(binding restBinding, from []value, st *state) []value {
 	site, ok := a.restSites[binding]
 	if !ok {
 		return from
@@ -401,7 +408,7 @@ func (a *analysis) promoteRest(binding js.IBinding, from []value, st *state) []v
 }
 
 func (a *analysis) bindRestObject(binding js.IBinding, fresh *object, st *state) {
-	site, ok := a.restSites[binding]
+	site, ok := a.restSites[restBinding{binding, fresh.array}]
 	if !ok {
 		a.evalBindingPattern(binding, st)
 		return
@@ -410,14 +417,14 @@ func (a *analysis) bindRestObject(binding js.IBinding, fresh *object, st *state)
 	a.bindParamPattern(binding, rest, st)
 }
 
-func numberRestSites(ast *js.AST) map[js.IBinding]int {
-	n := &restSiteNumberer{sites: map[js.IBinding]int{}, next: -1}
+func numberRestSites(ast *js.AST) map[restBinding]int {
+	n := &restSiteNumberer{sites: map[restBinding]int{}, next: -1}
 	js.Walk(n, ast)
 	return n.sites
 }
 
 type restSiteNumberer struct {
-	sites map[js.IBinding]int
+	sites map[restBinding]int
 	next  int
 }
 
@@ -426,19 +433,19 @@ func (n *restSiteNumberer) Exit(js.INode) {}
 func (n *restSiteNumberer) Enter(node js.INode) js.IVisitor {
 	switch binding := node.(type) {
 	case *js.Params:
-		n.number(binding.Rest)
+		n.number(restBinding{binding.Rest, true})
 	case *js.BindingArray:
-		n.number(binding.Rest)
+		n.number(restBinding{binding.Rest, true})
 	case *js.BindingObject:
 		if binding.Rest != nil {
-			n.number(binding.Rest)
+			n.number(restBinding{binding.Rest, false})
 		}
 	}
 	return n
 }
 
-func (n *restSiteNumberer) number(binding js.IBinding) {
-	if binding == nil {
+func (n *restSiteNumberer) number(binding restBinding) {
+	if binding.IBinding == nil {
 		return
 	}
 	if _, exists := n.sites[binding]; exists {

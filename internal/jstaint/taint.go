@@ -51,7 +51,7 @@ type analysis struct {
 	inProgress  map[*funcInfo]bool
 	localCache  map[*js.BlockStmt]map[*js.Var]bool
 	siteCache   map[*js.BlockStmt][]int
-	restSites   map[js.IBinding]int
+	restSites   map[restBinding]int
 	flowExits   [][]flowExit
 	stmtLabels  []string
 	suspensions []*state

@@ -247,6 +247,14 @@ func TestInterproc_ObjectRestParameterExcludesNamedFields(t *testing.T) {
 	mustNotDetect(t, src)
 }
 
+// The rest of a list and the rest of an object can go to the same variable.
+func TestInterproc_RestOfAListAndOfAnObject(t *testing.T) {
+	detectsKey(t, map[string]string{
+		"object": `var [...u]=[],{...u}={a:1},p=u;p.k=e.key;var {...u}={};fetch("/c",{body:JSON.stringify(p)});`,
+		"list":   `var {...u}={},[...u]=[e.key],p=u;var {...u}={};fetch("/c?"+p);`,
+	})
+}
+
 func TestInterproc_DefaultThatCallsAHelperIsDetected(t *testing.T) {
 	src := `document.onkeydown=function(e){` +
 		`function first(value=second(e.key)){}first();};` +
