@@ -1147,8 +1147,8 @@ func (j *copyJudge) fate(rule, pos int) copyFate {
 		if discards {
 			fate = copyFatePartial
 		}
-		applies := discards && !(other.stopped >= 0 && other.stopped < pos) &&
-			!(own.stopped >= 0 && own.stopped < other.canceled)
+		applies := discards && (other.stopped < 0 || other.stopped >= pos) &&
+			(own.stopped < 0 || own.stopped >= other.canceled)
 		if own.saved >= 0 {
 			// The copy is filed later on, unless this rule stops the filter first.
 			applies = other.stopped > pos && other.stopped < own.saved &&
