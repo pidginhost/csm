@@ -1784,6 +1784,7 @@ var (
 	fixedStyle      = regexp.MustCompile(`(?i)(?:^|;)\s*position\s*:\s*fixed\b`)
 	fullscreenStyle = regexp.MustCompile(`(?i)(?:^|;)\s*(?:(?:min-)?(?:width|height)\s*:\s*100(?:%|[sld]?v[wh]\b)|position\s*:\s*fixed\b)`)
 	simpleSelector  = regexp.MustCompile(`^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)`)
+	unquotedURL     = regexp.MustCompile(`(?i)(?:^|[^\w\\\x80-\xff-])url$`)
 	selectorPart    = regexp.MustCompile(`[.#][\w-]+`)
 )
 
@@ -1829,8 +1830,15 @@ elements:
 		}
 		if node.Data == "iframe" {
 			frames = append(frames, node)
-		} else if node.FirstChild != nil {
-			rules = append(rules, stylesheetRules(node.FirstChild.Data)...)
+		} else {
+			// A comment splits the text of a style element inside an image.
+			var css strings.Builder
+			for child := range node.ChildNodes() {
+				if child.Type == html.TextNode {
+					css.WriteString(child.Data)
+				}
+			}
+			rules = append(rules, stylesheetRules(css.String())...)
 		}
 	}
 	shortPage := sync.OnceValue(func() bool { return visibleTextLen(string(page)) <= 40 })
@@ -2360,11 +2368,15 @@ func stylesheetRules(css string) []cssRule {
 				end++
 			}
 			end = min(end+1, len(css))
-		case c == '(' && i >= 3 && strings.EqualFold(css[i-3:i], "url") && !strings.HasPrefix(strings.TrimLeft(css[end:], " \t\r\n\f"), `"`) && !strings.HasPrefix(strings.TrimLeft(css[end:], " \t\r\n\f"), "'"):
+		case c == '(' && unquotedURL.MatchString(css[:i]) && !strings.HasPrefix(strings.TrimLeft(css[end:], " \t\r\n\f"), `"`) && !strings.HasPrefix(strings.TrimLeft(css[end:], " \t\r\n\f"), "'"):
 			// An address without quotes has no comments in it.
-			if n := strings.IndexByte(css[i:], ')'); n >= 0 {
-				end = i + n + 1
+			for end < len(css) && css[end] != ')' {
+				if css[end] == '\\' {
+					end++
+				}
+				end++
 			}
+			end = min(end+1, len(css))
 		case c == '{':
 			open = append(open, cssRule{selectors: strings.TrimSpace(text.String())})
 			text.Reset()
