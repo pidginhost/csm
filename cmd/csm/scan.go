@@ -583,7 +583,7 @@ func countCheck(findings []alert.Finding, check string) int {
 // hold tenant-chosen file names: only Details and Context keep line breaks,
 // because their continuation lines are indented.
 func terminalFinding(f alert.Finding) string {
-	f.Check, f.Message, f.ProcessInfo = terminalLine(f.Check), terminalLine(f.Message), terminalLine(f.ProcessInfo)
+	f.Message, f.ProcessInfo = terminalLine(f.Message), terminalLine(f.ProcessInfo)
 	return checks.TerminalSafe(f.String())
 }
 
