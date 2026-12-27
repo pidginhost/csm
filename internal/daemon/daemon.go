@@ -2977,6 +2977,10 @@ func (d *Daemon) emitAuthBackendFindings() bool {
 		return true
 	}
 	findings := d.authBackend.Observe()
+	// An entire outage can fall between two SMTP log lines.
+	if d.mailSpray != nil && d.authBackend.Degraded() {
+		d.mailSpray.resetSMTPCracks()
+	}
 	for i, f := range findings {
 		if !alert.Enqueue(d.alertCh, f, d.stopCh) {
 			alert.RecordQueueLoss(d.alertCh, uint64(len(findings[i+1:])))

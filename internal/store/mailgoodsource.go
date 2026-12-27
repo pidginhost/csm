@@ -18,6 +18,9 @@ const mailGoodSourceBucket = "mail:good_source"
 type GoodSourcePair struct {
 	First time.Time `json:"first"`
 	Last  time.Time `json:"last"`
+	// Spray trust can outlive the good-source relationship. After a gap,
+	// keep its new start without shortening the spray history.
+	GoodSince time.Time `json:"good_since,omitzero"`
 }
 
 // SaveMailGoodSource replaces the persisted mail good-source snapshot with data.

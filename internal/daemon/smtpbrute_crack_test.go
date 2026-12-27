@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -196,6 +197,7 @@ func TestSMTPCrackMatchesIMAP(t *testing.T) {
 // The three cPanel spellings name one mailbox. Guesses may mix them, and a
 // crack of one withdraws the standing earned under any of them.
 func TestSMTPCrackCoversMailboxSpellings(t *testing.T) {
+	useHost(t, platform.PanelCPanel, platform.MTAExim)
 	names := []string{"box@example.com", "box+example.com", "box%example.com"}
 	for _, guessed := range names {
 		t.Run(guessed, func(t *testing.T) {

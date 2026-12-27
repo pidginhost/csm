@@ -512,12 +512,12 @@ The response to an SMTP `mail_account_compromised` depends on the case:
 A login after repeated failures on its own mailbox is judged by the same rule as an IMAP or POP3 login and gets the same [response](#response-to-a-compromised-login). It counts the failures inside `smtp_bruteforce_window_min`, and `smtp_bruteforce_threshold` failures make it a guessed login.
 
 - Exim logs a login only when it accepts a message, so CSM sees the crack at the first message sent.
-- On cPanel, failures under `user@example.com`, `user+example.com` and `user%example.com` add up, and a crack withdraws the login standing earned under any of them.
+- On cPanel, `user@example.com`, `user+example.com` and `user%example.com` share failure counts and one alert period. A crack withdraws trust and standing under all three names. Other hosts treat the names separately.
 - Failures during a mail authentication outage and Exim's temporary failures (a 4xx reply) never count.
 - A login read from a mail log file that any local user can write only alerts. It withdraws no standing or trust.
 - Failures over SMTP and over IMAP or POP3 are counted separately. The alerts share one quiet period (`mail_bruteforce_suppress_min`), so one stolen password used over both alerts once.
-- An address that already uses the mailbox is not reported. That needs a clean login, over any mail protocol, older than the brute-force window and one within the last day.
-- The rule needs the spray memory to know such addresses. With `mail_spray_window_min: 0` it is off for SMTP.
+- An address that already uses the mailbox is not reported. A clean login over any mail protocol must be at least one SMTP brute-force window old. After a gap of more than a day, the next login starts that history again.
+- The rule needs the spray memory to know such addresses. With `mail_spray_window_min: 0` it is off for SMTP. Enabling it starts a fresh count.
 
 ### Preparing Dovecot on Postfix hosts
 
@@ -755,7 +755,7 @@ A mail login after failed logins on the same mailbox raises `mail_account_compro
 
 Failures count only inside the tracker window and on the same mailbox. Only trusted login observations add a sign. An address with prior standing on the mailbox or established history on several other mailboxes raises a High advisory with no sign. Its advisory cannot silence a later login that adds evidence.
 
-A guessed login (at least `mail_bruteforce_threshold` failures) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign, and a replayed High finding adds none.
+A guessed login (at least `mail_bruteforce_threshold` failures, or `smtp_bruteforce_threshold` for SMTP) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign, and a replayed High finding adds none.
 
 This sign uses the logged login time, including when a backlog is read. Expired logins and logins from before a mailbox's release do not become new evidence. The resulting incident records which hosting account owns the mailbox. The response uses that record even if the general account lookup is unavailable or stale.
 
@@ -819,7 +819,7 @@ The `mail_bruteforce` and `mail_bruteforce_suspected` alerts name the mailboxes 
 | Case | What CSM does |
 |------|---------------|
 | A Critical `mail_account_compromised` | Can trigger an IP block. A guessed password can trigger mailbox suspension on its own or an outgoing mail hold for a bare cPanel account login. Weaker login evidence needs corroboration. On cPanel and Stalwart, suspension requires live auto-response and `auto_response.suspend_mailboxes` enabled. Stalwart also requires its API key. See [Mailbox compromise evidence](#mailbox-compromise-evidence) |
-| A login after fewer than `mail_bruteforce_threshold` failures on the same mailbox | High advisory. The source is not auto-blocked. A trusted login from an unfamiliar source contributes one sign toward mailbox suspension |
+| A login below the brute-force threshold for its protocol on the same mailbox | High advisory. The source is not auto-blocked. A trusted login from an unfamiliar source contributes one sign toward mailbox suspension |
 | The source has established history on at least two other mailboxes from before its current untrusted failures | High advisory. The source is not auto-blocked and the mailbox is not suspended |
 | The source has [login standing](#login-standing) on the mailbox from before the failures | High advisory. The source is not auto-blocked and the mailbox is not suspended |
 | A login after failures on other mailboxes | Critical only in enforce mode when one of them was a missing mailbox many networks tried. Every other spray case is a High advisory |
@@ -868,7 +868,7 @@ When the mail authentication backend itself fails (for example dovecot cannot re
 - It keeps the failures out of spray evidence.
 - It raises a `mail_auth_backend_degraded` warning, so the outage is visible and CSM does not mass-block legitimate users.
 
-SMTP successes while CSM's own check sees the backend down raise no compromise alert. IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The short-window compromise detector still uses recorded failures. Detection resumes automatically once the backend recovers.
+When the backend probe or mail log reports an outage, CSM discards recent SMTP crack counts. SMTP logins during the outage raise no compromise alert and earn no trust. IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The IMAP and POP compromise detector still uses recorded failures. Detection resumes automatically once the backend recovers.
 
 ### Attribution and the reputation exemption
 

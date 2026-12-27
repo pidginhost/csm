@@ -40,6 +40,7 @@ type smtpIPEntry struct {
 	// newest fast window times of failures that checked a password, and of
 	// logins from an address not yet known to use the mailbox. Both are
 	// keyed by crackMailbox.
+	crackGeneration uint64
 	failedAccounts  map[string][]time.Time
 	successAccounts map[string][]time.Time
 	// suspectedSuppressed rate-limits the login standing advisory on its
@@ -367,6 +368,11 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	// user regardless of password, so the failure-rate signals would mass-block
 	// legitimate senders. Suppress them while the probe reports the backend down.
 	degraded := t.backendDownFn != nil && t.backendDownFn()
+	if t.mail != nil {
+		t.mail.mu.Lock()
+		degraded = degraded || t.mail.backendDegraded(now)
+		t.mail.mu.Unlock()
+	}
 
 	// --- Per-IP tracker ---
 	e, ok := t.ips[ip]
@@ -497,12 +503,15 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	if degraded && t.spray != nil {
 		// The outage may have begun a while before it was detected.
 		t.spray.ForgetRecentFailures(ip, cutoff)
-		e.failedAccounts = nil
+		t.spray.resetSMTPCracks()
 	}
 	// The spray memory is shared with IMAP: a line any local user could
 	// write must not add evidence a real failure would complete.
 	if !degraded && credential && t.spray != nil && (t.fileLines || trustedMailLogin(obs)) {
-		e.failedAccounts, _ = recordFastAccount(e.failedAccounts, crackMailbox(account), now, cutoff, max(slowBruteMaxTimesPerIP, limit+1))
+		if generation, enabled := t.spray.smtpHistory(); enabled && t.mail != nil {
+			e.syncCrackHistory(generation)
+			e.failedAccounts, _ = recordFastAccount(e.failedAccounts, crackMailbox(account), now, cutoff, max(slowBruteMaxTimesPerIP, limit+1))
+		}
 		if names == nil {
 			names = []string{normalizeSprayMailbox(account)}
 		}
@@ -607,7 +616,25 @@ func slowTrusted(spray *mailSpray, ip string, accounts map[string]time.Time, unv
 // under: cPanel's other login forms name the same mailbox, so guesses that
 // mix them still add up.
 func crackMailbox(account string) string {
-	return normalizeSprayMailbox(loginMailbox(strings.TrimSpace(account)))
+	account = normalizeMailAuthAccount(account)
+	// A truncated spray key can name a different login. Only combine
+	// alternative separators where the host accepts them as aliases.
+	if len(account) > maxSprayMailboxBytes {
+		return ""
+	}
+	if !strings.Contains(account, "@") && strings.ContainsAny(account, cpanelLoginSeparators) {
+		if key := accountSprayKey(account); key != "" {
+			return key
+		}
+	}
+	return normalizeSprayMailbox(account)
+}
+
+func (e *smtpIPEntry) syncCrackHistory(generation uint64) {
+	if e.crackGeneration != generation {
+		e.failedAccounts, e.successAccounts = nil, nil
+		e.crackGeneration = generation
+	}
 }
 
 // RecordSuccess notes a successful SMTP login on account from ip. A clean
@@ -651,54 +678,77 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 	}()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	// During an auth outage the failures were kept out of spray memory, so
-	// a login then must not earn trust or raise a finding either.
-	if t.spray == nil || (!trusted && !t.fileLines) || (t.backendDownFn != nil && t.backendDownFn()) {
+	if t.spray == nil || (!trusted && !t.fileLines) {
 		return nil
 	}
+	// Serialize the decision, trust update and response with IMAP. A
+	// simultaneous login must never see a guessed login as clean history.
+	if t.mail != nil {
+		t.mail.mu.Lock()
+		defer t.mail.mu.Unlock()
+	}
 	now := t.now()
+	if (t.backendDownFn != nil && t.backendDownFn()) || (t.mail != nil && t.mail.backendDegraded(now)) {
+		t.spray.resetSMTPCracks()
+		return nil
+	}
+	generation, enabled := t.spray.smtpHistory()
+	if !enabled {
+		return nil
+	}
 	failed, since := t.episodeFailedOn(ip, mailbox)
-	// The IMAP tracker's failures reach only the shared spray memory.
-	failed, since = otherProtocolFailures(t.spray, ip, mailbox, max(t.window, t.slowWindow), failed, since)
-
-	// Classify the login before the spray memory can learn from it. Without
-	// that memory nothing tells a known client from a new one, so no crack.
 	crackKey, cutoff := crackMailbox(account), now.Add(-t.window)
 	failures, successes := 0, 0
 	for _, e := range aliasEntries(t.ips, ip, t.aliased) {
+		e.syncCrackHistory(generation)
 		failures += countTimesAtOrAfter(e.failedAccounts[crackKey], cutoff)
 		successes += countTimesAtOrAfter(e.successAccounts[crackKey], cutoff)
 	}
 	established, otherMailboxes := false, 0
-	if trusted {
-		established, otherMailboxes = t.spray.GoodSource(ip, mailbox)
+	if trusted && t.mail != nil && crackKey != "" {
+		// Consult restored IMAP history only when the counts could
+		// produce a crack. Looking up IP aliases can scan the tracker.
+		var entries []*mailIPEntry
+		if passwordCracked(failures, successes, false) {
+			entries = aliasEntries(t.mail.ips, ip, t.mail.aliased)
+		}
+		established, otherMailboxes = t.spray.smtpGoodSource(ip, crackKey, t.window, entries)
 	}
-	compromise := t.mail != nil && t.spray.Enabled() && crackKey != "" && passwordCracked(failures, successes, established)
-	standing := compromise && !t.standingFailureOverCap(ip, normalizeMailAuthAccount(account), now) && t.standing.Has(ip, mailbox, since)
+	compromise := t.mail != nil && crackKey != "" && passwordCracked(failures, successes, established)
+	// Shared evidence, including other addresses in a /64, gates earning
+	// standing. Only this address's episode can take its exemption away.
+	standing := compromise && failures <= standingFailureCap*t.perIPThreshold &&
+		!t.standing.OverDailyCap(ip, mailbox, now) && t.standing.Has(ip, mailbox, since)
+	failed, since = otherProtocolFailures(t.spray, ip, mailbox, max(t.window, t.slowWindow), failed, since)
 
-	// A crack softened by standing must not teach the spray memory; any
-	// other crack learns and is revoked below.
-	clean, v := t.spray.success(ip, mailbox, !compromise || !standing)
+	// A name too long for a spray key can still raise a spray alert,
+	// but must not train the truncated name.
+	learn := !compromise && crackKey != ""
+	clean, v := t.spray.success(ip, mailbox, learn, standing)
 	// Only a clean login from the service's own log earns login standing,
 	// and not one after failures on its own mailbox, or ones naming none, in
 	// the address's current episode: that may be a guessed password the
 	// spray memory still calls clean. An address that had standing when the
 	// failures began is the owner.
-	if clean && trusted && !compromise {
-		if !failed || t.standing.Has(ip, mailbox, since) {
+	if clean && trusted && learn {
+		if (!failed && failures == 0) || t.standing.Has(ip, mailbox, since) {
 			earned = t.standing.Note(ip, mailbox, at)
 		}
-		if !established {
-			t.noteFreshLogin(ip, crackKey, now, cutoff)
+		if t.mail != nil && !established {
+			t.noteFreshLogin(ip, crackKey, now, cutoff, generation)
 		}
 	}
 	if compromise {
-		findings = t.mail.reportSMTPCrack(mailCrack{
-			ip: ip, account: normalizeMailAuthAccount(account), loginAccount: mailLoginAccount(account), at: at, failures: failures,
+		defer t.mail.enforceMaxTracked(ip)
+		findings = t.mail.crackLocked(mailCrack{
+			smtp: true, ip: ip, account: crackKey, loginAccount: mailLoginAccount(account), at: at, failures: failures,
 			bruteForced: t.perIPThreshold > 0 && failures >= t.perIPThreshold, trusted: trusted, standing: standing, otherMailboxes: otherMailboxes,
-		})
+		}, now)
 	}
 	if v != nil {
+		if !learn {
+			v.Mailbox = mailLoginAccount(account)
+		}
 		f := sprayFinding(protoSMTP, ip, v, t.spray.Mode(), at)
 		findings = strongerCompromise(findings, &f)
 	}
@@ -709,13 +759,14 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 // noteFreshLogin counts a clean login from an address not yet known to use
 // the mailbox. Every accepted message is a login, so known clients leave no
 // state here. Caller must hold t.mu.
-func (t *smtpAuthTracker) noteFreshLogin(ip, mailbox string, now, cutoff time.Time) {
+func (t *smtpAuthTracker) noteFreshLogin(ip, mailbox string, now, cutoff time.Time, generation uint64) {
 	e, ok := t.ips[ip]
 	if !ok {
 		e = &smtpIPEntry{}
 		t.ips[ip] = e
 		t.aliased = t.aliased || sprayAddr(ip) != ip
 	}
+	e.syncCrackHistory(generation)
 	e.successAccounts, _ = recordFastAccount(e.successAccounts, mailbox, now, cutoff, slowBruteMaxTimesPerIP)
 	e.lastSeen = now
 	t.enforceMaxTracked(ip)
@@ -821,15 +872,28 @@ func (t *smtpAuthTracker) Forget(ip string) {
 	ip = sprayAddr(ip)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	forget := func(addr string, e *smtpIPEntry) {
+		if len(e.successAccounts) == 0 {
+			delete(t.ips, addr)
+			return
+		}
+		// A release clears failures, not the clean logins that a later
+		// burst must outweigh.
+		*e = smtpIPEntry{successAccounts: e.successAccounts, crackGeneration: e.crackGeneration, lastSeen: e.lastSeen}
+	}
 	if ip != "" && !t.aliased {
-		delete(t.ips, ip)
+		if e := t.ips[ip]; e != nil {
+			forget(ip, e)
+		}
 		delete(t.pendingVerdicts, ip)
 		return
 	}
 	// A canonical firewall release also covers alternate log spellings.
-	maps.DeleteFunc(t.ips, func(addr string, _ *smtpIPEntry) bool {
-		return ip == "" || sprayAddr(addr) == ip
-	})
+	for addr, e := range t.ips {
+		if ip == "" || sprayAddr(addr) == ip {
+			forget(addr, e)
+		}
+	}
 	// Delayed MTA replies must not restore evidence from before the release.
 	maps.DeleteFunc(t.pendingVerdicts, func(addr string, _ []smtpPendingVerdict) bool {
 		return ip == "" || sprayAddr(addr) == ip
