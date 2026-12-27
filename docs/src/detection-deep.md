@@ -1240,7 +1240,9 @@ Each Critical forward is also [compromise evidence](detection-realtime.md#mailbo
 
 A rule that forwards selected mail outside and also delivers it to another address on the server is Critical too, because a local address can lead back to the mailbox and hide the forward.
 
-Rules that handle the same mail are judged as one, so it makes no difference whether the outside forward and the local delivery stand in one rule or in two. A second rule handles the same mail when its condition repeats the first one or a part of it, or may always hold. A second rule that files or discards mail in the mailbox itself, such as a folder rule, counts only when the two conditions have a part in common or it always runs. Two rules with different conditions stay apart, and the forward is then reported as High when it is new.
+Rules that handle the same mail are judged as one, so it makes no difference whether the outside forward and the local delivery stand in one rule or in two. A second rule proves a kept copy only when it has no condition, or exactly the condition of the forward, character by character, and that condition reads nothing the filter can change. Any other condition proves nothing, even if it seems to match all mail.
+
+A second rule can also count against the forward. One that delivers to another local address, or saves to a path outside the mailbox, does so when its condition repeats the first one or a part of it, or may always hold. One that discards mail must have a test in common with the forward or no condition. One that files mail in the mailbox itself, such as a folder rule, counts only when both rules test the message for the same thing. Two rules with different conditions stay apart, and the forward is then reported as High when it is new.
 
 CSM counts a copy as kept when the filter delivers to the mailbox, saves into the mailbox's own mail folders, or leaves the normal delivery in place. A save to any other path, or to a path only known at delivery, is no proof of a kept copy, so the forward is Critical.
 

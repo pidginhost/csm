@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"fmt"
 	"net/mail"
 	"path/filepath"
 	"slices"
@@ -40,6 +41,8 @@ const (
 type sieveToken struct {
 	text string
 	kind sieveTokenKind
+	// raw is the text of a string before encoded characters are decoded.
+	raw string
 }
 
 // tokenizeSieve splits Sieve source into tokens. Quoted strings (with \" and \\
@@ -71,7 +74,7 @@ func tokenizeSieve(s string) []sieveToken {
 		case isSieveTextLiteralStart(runes, i):
 			var text string
 			text, i = consumeSieveTextLiteral(runes, i)
-			toks = append(toks, sieveToken{text: decodeSieveEncodedCharacters(text), kind: sieveString})
+			toks = append(toks, sieveToken{text: decodeSieveEncodedCharacters(text), kind: sieveString, raw: text})
 		case c == '"':
 			i++
 			var b strings.Builder
@@ -85,7 +88,7 @@ func tokenizeSieve(s string) []sieveToken {
 			if i < len(runes) {
 				i++ // closing quote
 			}
-			toks = append(toks, sieveToken{text: decodeSieveEncodedCharacters(b.String()), kind: sieveString})
+			toks = append(toks, sieveToken{text: decodeSieveEncodedCharacters(b.String()), kind: sieveString, raw: b.String()})
 		case c == '{' || c == '}' || c == '[' || c == ']' || c == '(' || c == ')' || c == ',' || c == ';':
 			toks = append(toks, sieveToken{text: string(c), kind: sievePunct})
 			i++
@@ -675,8 +678,8 @@ var sieveSteadyWords = map[string]bool{
 	"not": true, "size": true, "true": true,
 }
 
-// readSieveCondition splits a test into the parts of its branch and picks those
-// that select mail by its text. A part that is negated may always hold.
+// readSieveCondition picks the parts of a test that select mail by its text. A
+// part that is negated may always hold.
 func (budget *filterBudget) readSieveCondition(branch *filterBranch, test []sieveToken) {
 	parts := [][]sieveToken{test}
 	if len(test) > 0 && strings.EqualFold(test[0].text, "allof") {
@@ -684,25 +687,25 @@ func (budget *filterBudget) readSieveCondition(branch *filterBranch, test []siev
 			parts = all
 		}
 	}
+	var written strings.Builder
 	branch.steady = true
+	for _, t := range test {
+		fmt.Fprintf(&written, "%d%q", t.kind, t.text)
+		// The tokenizer reads every invalid byte as the same character.
+		branch.steady = branch.steady && (t.kind != sieveWord || sieveSteadyWords[strings.ToLower(t.text)]) &&
+			!strings.ContainsAny(t.raw, "$\uFFFD")
+	}
+	branch.cond = written.String()
 	for _, part := range parts {
 		if budget.sieveExpressionTruth(part, 0) == sieveAlways {
 			continue
 		}
-		texts, written := make([]string, len(part)), make([]string, len(part))
+		texts := make([]string, len(part))
 		negated := false
 		for i, t := range part {
-			texts[i], written[i] = strings.ToLower(t.text), t.text
-			switch t.kind {
-			case sieveWord:
-				negated = negated || texts[i] == "not"
-				branch.steady = branch.steady && sieveSteadyWords[texts[i]]
-			case sieveString:
-				written[i] = strconv.Quote(t.text)
-				branch.steady = branch.steady && !strings.Contains(t.text, "$")
-			}
+			texts[i] = strings.ToLower(t.text)
+			negated = negated || t.kind == sieveWord && texts[i] == "not"
 		}
-		branch.parts = append(branch.parts, strings.Join(written, " "))
 		if !negated {
 			branch.tests = append(branch.tests, strings.Join(texts, " "))
 		}

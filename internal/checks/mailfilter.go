@@ -63,9 +63,9 @@ type filterAction struct {
 type filterBranch struct {
 	chain, arm int
 	tests      []string
-	// parts are all conditions that must hold, as written. steady says that
-	// nothing else decides, and that they hold again for the same message.
-	parts  []string
+	// cond is the condition as written, or "" for an else. steady says that
+	// nothing else decides, and that it holds again for the same message.
+	cond   string
 	steady bool
 }
 
@@ -310,20 +310,6 @@ func (s *eximScanner) readCondition(budget *filterBudget) ([]eximToken, bool) {
 	return toks, true
 }
 
-var quoteCondition = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-
-func renderCondition(toks []eximToken) string {
-	var parts []string
-	for _, t := range toks {
-		if t.str {
-			parts = append(parts, `"`+quoteCondition.Replace(t.text)+`"`)
-		} else {
-			parts = append(parts, t.text)
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
 // eximMailOptions are the options of mail and vacation that take a value.
 var eximMailOptions = map[string]bool{
 	"to": true, "cc": true, "bcc": true, "from": true, "reply_to": true, "subject": true,
@@ -469,13 +455,15 @@ func parseEximFilter(content string) ([]filterRule, error) {
 		verb := strings.ToLower(s.item(stops).text)
 		switch verb {
 		case "if", "elif":
+			start := s.pos
 			cond, ok := s.readCondition(&budget)
 			if !ok {
 				return nil, errAccountFileTooLarge
 			}
-			branch := conditionBranch(cond)
+			written := s.src[start:s.pos]
+			branch := conditionBranch(cond, written)
 			branch.steady = branch.steady && verb == "if"
-			openBranch(filterRule{condition: renderCondition(cond), matchesAll: conditionMatchesAll(cond)}, verb == "elif", branch)
+			openBranch(filterRule{condition: written, matchesAll: conditionMatchesAll(cond)}, verb == "elif", branch)
 		case "else":
 			openBranch(filterRule{condition: "else"}, true, filterBranch{})
 		case "endif":
@@ -770,12 +758,16 @@ func conditionMatchesAll(cond []eximToken) bool {
 // eximMessageText matches the variables whose value comes from the message.
 var eximMessageText = regexp.MustCompile(`(?i)\$\{?(?:[blr]?h(?:eader)?_|message_|reply_address|return_path|sender|thisaddress)`)
 
-// conditionBranch splits a condition into its parts and picks the tests that
-// select mail by its text. A part that is negated or looks at nothing in the
-// message may always hold. A part is steady when it reads nothing that the
-// commands of a filter can change.
-func conditionBranch(cond []eximToken) filterBranch {
-	branch := filterBranch{steady: true}
+// conditionBranch picks the tests of a condition that select mail by its text. A
+// part that is negated or looks at nothing in the message may always hold. The
+// condition is steady when it reads nothing that the commands of a filter can
+// change.
+func conditionBranch(cond []eximToken, written string) filterBranch {
+	branch := filterBranch{cond: written, steady: true}
+	for _, t := range cond {
+		branch.steady = branch.steady && !tokenIs(t, "delivered") &&
+			strings.Count(t.text, "$") == len(eximMessageText.FindAllStringIndex(t.text, -1))
+	}
 	cond = trimOuterParens(cond)
 	parts := [][]eximToken{cond}
 	// "and" binds before "or".
@@ -786,14 +778,11 @@ func conditionBranch(cond []eximToken) filterBranch {
 		if tokenExpressionMatchesAll(part) {
 			continue
 		}
-		branch.parts = append(branch.parts, renderCondition(part))
 		texts := make([]string, len(part))
 		negated := false
 		for i, t := range part {
 			texts[i] = strings.ToLower(t.text)
 			negated = negated || tokenIs(t, "not")
-			branch.steady = branch.steady && !tokenIs(t, "delivered") &&
-				strings.Count(t.text, "$") == len(eximMessageText.FindAllStringIndex(t.text, -1))
 		}
 		text := strings.Join(texts, " ")
 		// A bounce is recognized by its empty sender.
@@ -1201,30 +1190,40 @@ func (j *copyJudge) localPlaces(rule int, mb filterMailbox, localDomains map[str
 	return places
 }
 
-// sameMail returns where the other rules leave the mail that a rule forwards,
-// and the copy the owner is certain to get. A rule counts when nothing in its
-// condition can keep it from running for that mail. To count what it leaves or
-// discards in the mailbox itself, which most filters do for other mail, the
-// conditions must also have something in common.
-func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string]bool) (own mailCopy, left [placeCount]bool) {
-	own = j.copies[rule]
-	arms, tests, parts := map[int]int{}, map[string]bool{}, map[string]bool{}
-	for _, b := range j.rules[rule].when {
+// reach returns the branches a rule stands in and the tests that can keep it
+// from running.
+func (r filterRule) reach() (arms map[int]int, tests map[string]bool) {
+	arms, tests = map[int]int{}, map[string]bool{}
+	for _, b := range r.when {
 		arms[b.chain] = b.arm
 		for _, t := range b.tests {
 			tests[t] = true
 		}
-		for _, p := range b.parts {
-			parts[p] = true
-		}
+	}
+	return arms, tests
+}
+
+// sameMail returns where the other rules leave the mail that a rule forwards,
+// and the copy the owner is certain to get: one from a rule without a condition,
+// or with one that the forward has too, letter by letter. Any other rule counts
+// against the owner when nothing in its condition can keep it from running for
+// that mail. To count what it leaves or discards in the mailbox itself, which
+// most filters do for other mail, the conditions must also have a test in
+// common, and for a copy all of them, or be the same.
+func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string]bool) (own mailCopy, left [placeCount]bool) {
+	own = j.copies[rule]
+	arms, tests := j.rules[rule].reach()
+	conds := map[string]bool{}
+	for _, b := range j.rules[rule].when {
+		conds[b.cond] = b.cond != ""
 	}
 	for i := range j.rules {
 		if i == rule {
 			continue
 		}
-		runs, common, certain := true, false, true
+		runs, common, same, steady := true, false, true, true
 		for _, b := range j.rules[i].when {
-			if !j.pairs.take(1+len(b.parts), 0) {
+			if !j.pairs.take(1+len(b.tests), 0) {
 				// The work is spent, so what the other rules do is not known.
 				left[placeUnproven] = true
 				return own, left
@@ -1233,11 +1232,7 @@ func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string
 				runs = runs && arm == b.arm
 				continue
 			}
-			certain = certain && b.steady
-			for _, p := range b.parts {
-				certain = certain && parts[p]
-				common = common || parts[p]
-			}
+			same, steady = same && conds[b.cond], steady && b.steady
 			for _, t := range b.tests {
 				runs = runs && tests[t]
 				common = common || tests[t]
@@ -1249,14 +1244,15 @@ func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string
 		for _, p := range j.localPlaces(i, mb, localDomains) {
 			switch {
 			case own.stopped >= 0 && own.stopped < p.pos:
-			case p.place == placeMailbox && certain:
+			case p.place == placeMailbox && same && steady:
 				left[p.place] = true
 				if own.saved < 0 {
 					own.saved = p.pos
 				}
-			case p.place == placeMailbox && common && !own.kept():
-				left[placeUnproven] = true
-			case p.place == placeElsewhere, p.place == placeUnproven, p.place == placeDiscard && (common || certain):
+			case p.place == placeMailbox && (same || common) && !own.kept():
+				_, others := j.rules[i].reach()
+				left[placeUnproven] = left[placeUnproven] || same || len(others) == len(tests)
+			case p.place == placeElsewhere, p.place == placeUnproven, p.place == placeDiscard && (same || common):
 				left[p.place] = true
 			}
 		}
@@ -1270,13 +1266,7 @@ func (j *copyJudge) fate(rule, pos int, own mailCopy) copyFate {
 	if !own.kept() {
 		return copyFateLost
 	}
-	arms, tests := map[int]int{}, map[string]bool{}
-	for _, b := range j.rules[rule].when {
-		arms[b.chain] = b.arm
-		for _, t := range b.tests {
-			tests[t] = true
-		}
-	}
+	arms, tests := j.rules[rule].reach()
 	fate := copyFateKept
 	for _, i := range j.others {
 		if !j.budget.take(1, 0) {
