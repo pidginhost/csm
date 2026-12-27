@@ -135,6 +135,43 @@ func TestBuildPolicyPortsCollectedFromDetectorWhenSMTPGate(t *testing.T) {
 	}
 }
 
+func TestBuildPolicyInfraDestinations(t *testing.T) {
+	cfg := &config.Config{Firewall: &firewall.FirewallConfig{InfraIPs: []string{"203.0.113.9"}}}
+	cfg.BPFEnforcement.Enabled = true
+	cfg.BPFEnforcement.DirectSMTPEgress = true
+	cfg.Detection.DirectSMTPEgress.Enabled = true
+	cfg.Detection.DirectSMTPEgress.Ports = []int{25}
+	cfg.InfraIPs = []string{
+		" 192.0.2.7 ", "192.0.2.7", "198.51.100.77/24", "::ffff:203.0.113.128/121", "::ffff:192.0.2.8",
+		"2001:db8::7", "2001:db8:1::5/48", "::/0", "relay.example.com", "not an entry", "",
+	}
+	v4 := func(bits uint32, a ...byte) infraDest {
+		d := infraDest{PrefixLen: 32 + bits, Family: 2}
+		copy(d.Addr[:], a)
+		return d
+	}
+	v6 := func(bits uint32, a ...byte) infraDest {
+		d := v4(bits, a...)
+		d.Family = 10
+		return d
+	}
+	relay6 := v6(128, 0x20, 0x01, 0x0d, 0xb8)
+	relay6.Addr[15] = 7
+	want := map[infraDest]bool{
+		v4(32, 192, 0, 2, 7):                 true,
+		v4(24, 198, 51, 100):                 true,
+		v4(25, 203, 0, 113, 128):             true,
+		v4(32, 192, 0, 2, 8):                 true,
+		relay6:                               true,
+		v6(48, 0x20, 0x01, 0x0d, 0xb8, 0, 1): true,
+		// An IPv6 range never covers IPv4 destinations, mapped or not.
+		v6(0): true,
+	}
+	if got := BuildBPFEnforcementPolicy(cfg).Infra; !maps.Equal(got, want) {
+		t.Errorf("infra destinations = %v, want %v", got, want)
+	}
+}
+
 func TestSafeUIDsFromPasswdParsesRoot(t *testing.T) {
 	uids, err := safeUIDsFromPasswd("testdata/passwd_simple", nil)
 	if err != nil {

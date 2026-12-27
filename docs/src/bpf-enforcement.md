@@ -1,6 +1,6 @@
 # BPF cgroup-deny enforcement
 
-CSM can deny outbound TCP connections to protected SMTP ports for users outside the configured exemptions. The feature is optional and off by default. Direct SMTP egress is currently the only enforcement gate.
+CSM can deny outbound TCP connections to protected SMTP ports on remote servers for users outside the configured exemptions. The feature is optional and off by default. Direct SMTP egress is currently the only enforcement gate.
 
 Every layer starts in dry run, so you can review telemetry before you allow live denial.
 
@@ -11,7 +11,7 @@ Every layer starts in dry run, so you can review telemetry before you allow live
 3. On one canary host, review the automatic responses that share `auto_response.dry_run`. Set all three [dry-run settings](#dry-run-precedence) to false and reload CSM. Check the deny counter and review incidents.
 4. Roll out to fleet.
 
-A reload or a save in Settings applies a changed policy to the kernel at once. To stop denials, set `bpf_enforcement.enabled: false` or any dry-run setting to true and run `systemctl reload csm`. If the journal shows `bpf enforcement policy install failed`, CSM could not install the ports, the exempt users or the policy, so it turned denial off instead of enforcing part of it. `kernel_enforcing=true` on that line means the kernel also refused to drop the old policy. Fix the reported error and reload CSM, or restart it if the error remains.
+A reload or a save in Settings applies a changed policy to the kernel at once. To stop denials, set `bpf_enforcement.enabled: false` or any dry-run setting to true and run `systemctl reload csm`. If the journal shows `bpf enforcement policy install failed`, CSM could not install the ports, the exempt users, the exempt destinations or the policy, so it turned denial off instead of enforcing part of it. `kernel_enforcing=true` on that line means the kernel also refused to drop the old policy. Fix the reported error and reload CSM, or restart it if the error remains.
 
 ## Configuration
 
@@ -54,7 +54,7 @@ Live denial runs when all of these hold:
 In that state:
 
 1. The cgroup/connect4 + cgroup/connect6 BPF program inspects each outbound TCP connect.
-2. For a protected port and a nonexempt UID, the kernel denies the connection if it can record the event. The userspace detector evaluates findings separately.
+2. For a protected port, a nonexempt UID and a nonexempt destination, the kernel denies the connection if it can record the event. The userspace detector evaluates findings separately.
 3. Userspace counts the decision from the event.
 
 When any dry-run layer is true (the default), the program emits the decision but always returns 1 (allow). You can stay in dry run for as long as you need to gather telemetry before you switch to live denial.
@@ -71,6 +71,18 @@ Stalwart usernames are exempt only as system UIDs. A hosted account cannot gain 
 
 CSM rereads `/etc/passwd` every 5 minutes and drops the exemption of hosted accounts that were deleted or renamed. If a new account reuses an exempt UID, its exemption lasts until the next successful refresh.
 
+### Exempt destinations
+
+The program never denies a connection to:
+
+- A loopback address, such as `127.0.0.1` or `::1`. Sites can keep sending through the mail server on the same host.
+- The unspecified address, `0.0.0.0` or `::`. Linux connects it to the local host.
+- An address or CIDR in the top-level `infra_ips`, for example a mail relay.
+
+An IPv4-mapped IPv6 address, such as `::ffff:192.0.2.7`, is treated as its IPv4 address, also when `infra_ips` holds a wide IPv6 range. Direct SMTP findings skip the same destinations, and dry run does not count them as would-be denials.
+
+Hostnames in `infra_ips` and entries only in `firewall.infra_ips` do not count here. List the relay's address. The kernel list is rebuilt from the running configuration at startup and on every reload. A change to `infra_ips` itself needs a CSM restart, because a reload does not accept it.
+
 ## What it does NOT do
 
 - It does NOT wait on remote verdict callbacks in-kernel. That would add HTTP latency to every connect. The verdict callback, if enabled, runs in userspace after the BPF decision and enriches the emitted finding. It cannot undo a kernel denial.
@@ -84,7 +96,7 @@ CSM rereads `/etc/passwd` every 5 minutes and drops the exemption of hosted acco
 
 ### Checking feature presence and runtime state
 
-CSM advertises `bpf_enforcement.available.v1` even in builds without BPF. In the health snapshot, `bpf_enforcement_active` means the kernel holds an enforcement policy together with its ports and exempt users. It can be true in dry run. Check the decision counters for observed denials.
+CSM advertises `bpf_enforcement.available.v1` even in builds without BPF. In the health snapshot, `bpf_enforcement_active` means the kernel holds an enforcement policy together with its ports and exemptions. It can be true in dry run. Check the decision counters for observed denials.
 
 ### Without BPF
 

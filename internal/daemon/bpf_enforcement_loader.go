@@ -9,6 +9,7 @@ import (
 // caller serializes apply.
 type bpfEnforcement struct {
 	installSafeUIDs func() error
+	installInfra    func(map[infraDest]bool) error
 	installPorts    func([]uint16) error
 	installPolicy   func(BPFEnforcementPolicy) error
 
@@ -43,6 +44,9 @@ func (e *bpfEnforcement) apply(pol BPFEnforcementPolicy) error {
 func (e *bpfEnforcement) turnOn(pol BPFEnforcementPolicy) error {
 	if err := e.installSafeUIDs(); err != nil {
 		return wrapStep("safe UIDs", err)
+	}
+	if err := e.installInfra(pol.Infra); err != nil {
+		return wrapStep("infra_ips destinations", err)
 	}
 	if err := e.installPorts(pol.Ports); err != nil {
 		return wrapStep("protected ports", err)

@@ -70,3 +70,32 @@ func installSafeUIDs(m *ebpf.Map, uids map[uint32]bool) error {
 	}
 	return nil
 }
+
+// installInfraDests syncs the infra_dests BPF map to dests.
+func installInfraDests(m *ebpf.Map, dests map[infraDest]bool) error {
+	var installed []infraDest
+	var dest infraDest
+	var present uint8
+	it := m.Iterate()
+	for it.Next(&dest, &present) {
+		installed = append(installed, dest)
+	}
+	if err := it.Err(); err != nil {
+		return err
+	}
+	// Add first: a relay stays allowed while a new range replaces its old one.
+	for dest := range dests {
+		if err := m.Update(dest, uint8(1), ebpf.UpdateAny); err != nil {
+			return err
+		}
+	}
+	for _, dest := range installed {
+		if dests[dest] {
+			continue
+		}
+		if err := m.Delete(dest); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			return err
+		}
+	}
+	return nil
+}

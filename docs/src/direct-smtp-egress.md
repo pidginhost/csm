@@ -24,7 +24,7 @@ CSM emits a finding with `check: "direct_smtp_egress"` when all of these hold:
 
 - A non-root process opens an outbound TCP connection.
 - The destination port is one of the configured SMTP ports (default 25, 465, 587).
-- The destination IP is not loopback and is not in the operator's `infra_ips` list.
+- The destination IP is not loopback, not unspecified and not covered by an address or CIDR in the top-level `infra_ips` list. [Kernel denial](bpf-enforcement.md#exempt-destinations) skips the same destinations.
 - The process user is NOT a known MTA user. See [Known MTA users](#known-mta-users).
 - The process user is NOT listed under `firewall.smtp_allow_users`. See [Allowed users](#allowed-users).
 
