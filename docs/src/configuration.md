@@ -813,7 +813,7 @@ email_protection:
     enabled: false                      # opt in to start the watcher
     rate_window_min: 5                  # Path 1 rolling window
     header_score_volume_min: 5          # Path 1: don't score until script has emitted N msgs
-    absolute_volume_per_hour: 30        # Path 2 threshold per script
+    absolute_volume_per_hour: 30        # Path 2 threshold per script (10-1000)
     account_volume_per_hour: 0          # Path 2b operator override; 0 = auto-derive from cpanel.config maxemailsperhour
     fanout_distinct_scripts: 3          # Path 4 threshold
     fanout_distinct_recipients: 5       # Path 2 + Path 4 recipient-diversity gate; 0 disables only this gate
@@ -1041,7 +1041,7 @@ performance:
 # --- Cloudflare ---
 cloudflare:
   enabled: false                        # auto-whitelist Cloudflare IP ranges
-  refresh_hours: 6                      # how often to refresh Cloudflare IPs (default: 6); a list with an implausibly wide range is rejected
+  refresh_hours: 6                      # how often to refresh Cloudflare IPs, 1-168 (default: 6, also used for 0 or less); a list with an implausibly wide range is rejected
 
 # --- Threat Intel ---
 c2_blocklist: []                        # known C2 server IPs; connections with them are blocked
@@ -1390,6 +1390,8 @@ Config-management workflows (Ansible, Puppet, Chef) should work like this:
 
 The periodic scanners, the auto-response helpers (block, kill, quarantine, challenge, permission fix), alert dispatch and the heartbeat read the safe sections each time they run. They pick up a changed sub-key on the next tick.
 
+A scan job for one account or the whole server uses the settings that are live when it starts.
+
 A save from the Settings page runs the same apply steps as a SIGHUP. A changed threshold, reputation whitelist, verified-bot list, forward-guard setting or response ceiling reaches the live daemon at once.
 
 The Settings API derives its restart hints from the same manifest that drives `config.Diff`, the comparison a reload runs. UI hints and SIGHUP behavior therefore cannot drift apart silently.
@@ -1402,7 +1404,7 @@ These sub-keys sit under a safe section but do not simply apply on the next tick
 |---------|-----------|
 | `reputation.verified_bots` | Applied on reload. When the list changes, CSM drops its cached bot verdicts, so each address is checked again against the new list. |
 | `reputation.whitelist` | Replaced on every successful reload, so an edit takes effect at once. |
-| `email_protection.known_forwarders` | SIGHUP accepts the edit, but the forwarder watcher keeps the list it read at startup. Restart after you edit it. |
+| `email_protection.known_forwarders` | Applied on reload, from the next forwarder change on. |
 | `reputation.bot_ranges` | Restart-required. |
 | `reputation.report` | Restart-required. |
 | `reputation.central` | Restart-required. |
@@ -1426,7 +1428,7 @@ The threat database also has its own runtime API for adding and removing whiteli
 
 #### email_protection.known_forwarders
 
-The forwarder watcher captures this list at startup. The scheduled forwarder and mail-filter checks read it too. There is no runtime API for it yet, so restart the daemon if you edit this list.
+The forwarder watcher and the scheduled forwarder and mail-filter checks read this list each time they run, so an edit applies after SIGHUP. There is no runtime API for it yet.
 
 #### reputation.bot_ranges
 

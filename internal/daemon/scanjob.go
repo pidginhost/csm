@@ -459,7 +459,7 @@ func (m *ScanJobManager) runJob(req scanJobRequest) {
 		return
 	}
 
-	cfg := m.cfg
+	cfg := liveConfigFn(m.cfg)()
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
@@ -474,7 +474,7 @@ func (m *ScanJobManager) runJob(req scanJobRequest) {
 	} else {
 		// Run the scan. The runner blocks until complete or ctx is canceled.
 		req.work.progressed()
-		findings := m.runAccountScan(req.cancelCtx, cfg, m.st, rec.Target, req.opts)
+		findings := m.runAccountScanIsolated(req, cfg, rec.Target)
 		req.work.progressed()
 
 		// Persist findings (batched, capped), even if canceled mid-scan, so the

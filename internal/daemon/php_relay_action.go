@@ -109,32 +109,10 @@ func freezeErrIsAlreadyGone(stderr string) bool {
 // headers, and returns msgIDs whose X-PHP-Script host:path matches
 // scriptKey. Used by AutoFreezePHPRelayQueue when activeMsgs was capped
 // or when a late reputation finding has no in-memory activeMsgs left.
-//
-// Handles BOTH spool layouts:
-//
-//  1. Split (cPanel default + Exim's split_spool_directory=true): each
-//     msgID-H lives under spoolRoot/<hash-char>/. We must descend one
-//     level into each subdir.
-//  2. Unsplit (some self-hosted Exim builds, smaller cPanel installs
-//     where the operator has disabled split_spool_directory): -H files
-//     live directly in spoolRoot.
-//
-// Both layouts occur in the field. We probe each
-// entry: if it's a regular -H file at the root, scan it; if it's a
-// directory, descend. No probing of /etc/exim or spool config -- the
-// filesystem layout is the source of truth.
 func spoolScanMatchingScript(spoolRoot string, k scriptKey) []string {
 	var out []string
-	// #nosec G304 -- spoolRoot is operator-configured / hardcoded to cPanel default.
-	entries, err := os.ReadDir(spoolRoot)
-	if err != nil {
-		return nil
-	}
-	inspect := func(full string, name string) {
-		if !strings.HasSuffix(name, "-H") {
-			return
-		}
-		h, err := emailspool.ParseHeaders(full)
+	walkSpoolHeaders(spoolRoot, func(path string) {
+		h, err := emailspool.ParseHeaders(path)
 		if err != nil || h.XPHPScript == "" {
 			return
 		}
@@ -142,29 +120,43 @@ func spoolScanMatchingScript(spoolRoot string, k scriptKey) []string {
 		if sk != k {
 			return
 		}
-		id := strings.TrimSuffix(name, "-H")
+		id := strings.TrimSuffix(filepath.Base(path), "-H")
 		if msgIDPattern.MatchString(id) {
 			out = append(out, id)
 		}
+	})
+	return out
+}
+
+// walkSpoolHeaders calls fn with the path of every -H file under spoolRoot.
+// Exim keeps them one directory down with split_spool_directory (the cPanel
+// default) and in spoolRoot itself without it. Both occur in the field, so the
+// filesystem layout decides; the Exim config is not probed.
+func walkSpoolHeaders(spoolRoot string, fn func(path string)) {
+	// #nosec G304 -- spoolRoot is operator-configured / hardcoded to cPanel default.
+	entries, err := os.ReadDir(spoolRoot)
+	if err != nil {
+		return
 	}
 	for _, e := range entries {
 		full := filepath.Join(spoolRoot, e.Name())
-		if e.IsDir() {
-			// Split layout: descend one level.
-			// #nosec G304 -- spoolRoot is operator-configured / hardcoded to cPanel default.
-			files, err := os.ReadDir(full)
-			if err != nil {
-				continue
-			}
-			for _, f := range files {
-				inspect(filepath.Join(full, f.Name()), f.Name())
+		if !e.IsDir() {
+			if strings.HasSuffix(e.Name(), "-H") {
+				fn(full)
 			}
 			continue
 		}
-		// Unsplit layout: -H files at the root of spoolRoot.
-		inspect(full, e.Name())
+		// #nosec G304 -- spoolRoot is operator-configured / hardcoded to cPanel default.
+		files, err := os.ReadDir(full)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f.Name(), "-H") {
+				fn(filepath.Join(full, f.Name()))
+			}
+		}
 	}
-	return out
 }
 
 // runner abstracts exec.CommandContext so tests can inject a stub.

@@ -31,6 +31,28 @@ func TestForgeUpdateCreatesRulesDir(t *testing.T) {
 	}
 }
 
+// The recorded version says what was installed, not what is still there: a
+// deleted tier file has to come back without waiting for a newer release.
+func TestForgeUpdateReinstallsMissingTier(t *testing.T) {
+	pubHex, priv := genSigningKey(t)
+	zipData := buildForgeZip(t)
+
+	swapDefaultTransport(t, &forgeRoundTripper{
+		releases: []byte(`{"tag_name":"v2026.04.11"}`),
+		zipBody:  zipData,
+		sigBody:  sign(priv, zipData),
+	})
+
+	rulesDir := t.TempDir()
+	version, count, err := ForgeUpdateFromURL(rulesDir, "core", "v2026.04.11", pubHex, "https://mirror.example/yara-forge-rules-{tier}.zip", nil, yara.TestCompile)
+	if err != nil || version != "v2026.04.11" || count != 1 {
+		t.Fatalf("missing tier: version %q, %d rules, %v; want a reinstall of 1 rule", version, count, err)
+	}
+	if _, err := os.Stat(filepath.Join(rulesDir, "yara-forge-core.yar")); err != nil {
+		t.Fatalf("installed file missing: %v", err)
+	}
+}
+
 func TestForgeUpdateKeepsExistingTierWhenInstallFails(t *testing.T) {
 	pubHex, priv := genSigningKey(t)
 	zipData := buildForgeZip(t)

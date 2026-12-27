@@ -282,7 +282,8 @@ func TestScanJobQueueHealthWorkerExit(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			finish := sync.OnceFunc(func() { close(release) })
 			defer func() { finish(); m.Stop() }()
-			m.runAccountScan = func(context.Context, *config.Config, *state.Store, string, checks.AccountScanOptions) []alert.Finding {
+			// A scan has its own panic boundary; listing the accounts does not.
+			m.enumerateAccounts = func(context.Context, *config.Config) ([]string, error) {
 				close(entered)
 				<-release
 				if exit == "goexit" {
@@ -295,7 +296,7 @@ func TestScanJobQueueHealthWorkerExit(t *testing.T) {
 				defer func() { boundaryDone <- recover() != nil }()
 				m.worker()
 			}()
-			if _, err := m.Enqueue("account", "first", checks.AccountScanOptions{}, false); err != nil {
+			if _, err := m.Enqueue("all", "", checks.AccountScanOptions{}, false); err != nil {
 				t.Fatal(err)
 			}
 			<-entered

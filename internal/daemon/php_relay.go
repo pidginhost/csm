@@ -69,7 +69,7 @@ type rejectionEvent struct {
 }
 
 const (
-	phpRelayMaxEventsPerScript     = 256
+	phpRelayMaxEventsPerScript     = 1000 // the largest absolute_volume_per_hour validation accepts
 	phpRelayMaxRejectionsPerScript = 64
 	phpRelayMaxActiveMsgsPerScript = 4096
 	phpRelayScriptIdleHorizon      = 25 * time.Hour //nolint:unused // consumed by Flow E in Task O2
@@ -1080,7 +1080,8 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 
 	// Path 2: absolute volume per script in the last 60 min.
 	absVol := s.volumeCount(now.Add(-60 * time.Minute))
-	if absVol >= relayCfg.AbsoluteVolumePerHour &&
+	// An unvalidated config can ask for more events than the history holds.
+	if absVol >= min(relayCfg.AbsoluteVolumePerHour, phpRelayMaxEventsPerScript) &&
 		!e.scriptIsLowDiversityNotification(s, now.Add(-60*time.Minute), relayCfg.FanoutDistinctRecipients) {
 		if e.claimPath(s, "volume", now) {
 			f := e.makeFinding(k, "volume", sourceIP, cpuser, s,

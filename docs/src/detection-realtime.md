@@ -310,6 +310,8 @@ cPanel-only log watchers are not registered on non-cPanel hosts, so you will not
 
 Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections and sending rates start their repeat limits only when queued. If the queue fills, the next qualifying line can raise the alert again.
 
+An SPF or DMARC rejection names the domain in the message's envelope sender. CSM reads it from the failure line, or from the message's arrival line when `log_selector` lacks `sender_on_delivery`. Without either, it raises no finding.
+
 ### Lines written while CSM is down
 
 CSM saves how far it read each log and continues there after a restart, before it follows the logs again. A log it has not read before starts at its end.
@@ -1364,9 +1366,13 @@ An ignore on a lowercase `host:/path` ending at the PHP file also covers that fi
 
 ### Startup scan and spool overflow
 
+The spool watcher, the startup walk and the recovery walk read the Exim queue with `split_spool_directory` on (the cPanel default) or off.
+
+Exim rewrites the queue file of a message it cannot deliver yet. CSM counts such a message once, at the time Exim received it.
+
 The detector starts a one-shot retrospective scan of `exim_mainlog` at daemon startup, so Path 2b can fire on history already on disk.
 
-`IN_Q_OVERFLOW` triggers a bounded recovery walk of the spool, capped at 1000 files. If more were skipped, an `email_php_relay_overflow_scan_truncated` Critical fires too. Path 2b backstops the missed messages.
+`IN_Q_OVERFLOW` makes CSM watch any new queue subdirectories, then starts a bounded recovery walk of the spool, capped at 1000 files. If more were skipped, an `email_php_relay_overflow_scan_truncated` Critical fires too. Path 2b backstops the missed messages.
 
 ## PAM Brute-Force Listener
 
@@ -2038,7 +2044,7 @@ A file missing for 90 seconds triggers a new selection. The old reader stops bef
 
 #### Rotation and truncation
 
-The Postfix/Dovecot file reader polls every two seconds. It reads replacement files from the start and rewinds when the current file shrinks below its read position. Truncation also clears buffered bytes from the previous file contents.
+The Postfix/Dovecot file reader polls every two seconds. It reads a renamed file to its end, then its replacement from the start. It rewinds when the current file shrinks below its read position. Truncation also clears buffered bytes from the previous file contents.
 
 With `copytruncate`, a file that regrows past that position between polls can hide the truncation and lose events. Use rename/create rotation with the log writer reopening its file, or journal input, when that loss is unacceptable.
 

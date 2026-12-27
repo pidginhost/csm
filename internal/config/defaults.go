@@ -271,7 +271,7 @@ func builtInDefaults() []keyDefault {
 		{"performance.wp_transient_critical_mb", 10, zeroIsUnset},
 		{"performance.wp_cron_fix.interval_minutes", 15, zeroIsUnset},
 
-		{"cloudflare.refresh_hours", 6, zeroIsUnset},
+		{"cloudflare.refresh_hours", 6, negativeIsUnset},
 
 		// Retention defaults apply with the feature off too, so turning it on
 		// without further tuning gives the documented behaviour.

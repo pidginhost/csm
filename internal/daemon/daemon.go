@@ -22,6 +22,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/antispam"
 	"github.com/pidginhost/csm/internal/antispam/reconcile"
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/auditd"
 	"github.com/pidginhost/csm/internal/blockdigest"
@@ -839,6 +840,18 @@ func (d *Daemon) registerFirewallMetrics() {
 	})
 }
 
+// restartForRollback restarts the daemon to load a restored config. During
+// shutdown it does nothing: the next start loads that config anyway, and a
+// restart request would override the operator's stop.
+func (d *Daemon) restartForRollback(ctx context.Context) error {
+	select {
+	case <-d.stopCh:
+		return nil
+	default:
+		return rollback.SystemctlRestart(ctx)
+	}
+}
+
 // Run starts the daemon and blocks until stopped.
 func (d *Daemon) Run() error {
 	d.alertQueue = queuehealth.New(cap(d.alertCh), time.Minute)
@@ -926,7 +939,7 @@ func (d *Daemon) Run() error {
 	// (and its integrity hash) to disk; verifying first would fail
 	// against the still-on-disk new config the operator never confirmed.
 	if sdb := store.Global(); sdb != nil {
-		mgr := rollback.NewManager(sdb, d.cfg.ConfigFile, rollback.SystemctlRestart, time.Now)
+		mgr := rollback.NewManager(sdb, d.cfg.ConfigFile, d.restartForRollback, time.Now)
 		rollback.SetGlobal(mgr)
 		recoveryCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		reverted, rerr := mgr.RecoverOnStartup(recoveryCtx)
@@ -3673,8 +3686,10 @@ func (d *Daemon) getSpoolWatcher() *SpoolWatcher {
 
 // startForwarderWatcher starts the inotify watcher for /etc/valiases/.
 func (d *Daemon) startForwarderWatcher() {
-	fw, err := NewForwarderWatcher(d.alertCh, d.cfg.EmailProtection.KnownForwarders) //nolint:staticcheck // The Linux constructor is fallible; the non-Linux stub always returns an error.
-	if err != nil {                                                                  //nolint:staticcheck // The Linux constructor can also succeed.
+	live := liveConfigFn(d.cfg)
+	known := func() []string { return live().EmailProtection.KnownForwarders }
+	fw, err := NewForwarderWatcher(d.alertCh, known) //nolint:staticcheck // The Linux constructor is fallible; the non-Linux stub always returns an error.
+	if err != nil {                                  //nolint:staticcheck // The Linux constructor can also succeed.
 		fmt.Fprintf(os.Stderr, "[%s] Warning: forwarder watcher not started: %v\n", ts(), err)
 		d.MarkWatcher("forwarder", false)
 		return
@@ -4165,7 +4180,7 @@ func dynDNSUnresolvableFinding(host string) alert.Finding {
 func (d *Daemon) cloudflareRefreshLoop() {
 	defer d.wg.Done()
 
-	interval := time.Duration(d.cfg.Cloudflare.RefreshHours) * time.Hour
+	interval := time.Duration(min(d.cfg.Cloudflare.RefreshHours, config.MaxCloudflareRefreshHours)) * time.Hour
 
 	// Every fetch is cancelled by shutdown. Without this the startup fetch runs
 	// before the select below is ever reached, so a host that cannot reach
@@ -4270,34 +4285,40 @@ func (d *Daemon) signatureUpdater() {
 		}
 	}
 
-	tickInterval := yamlInterval
-	if forgeEnabled && forgeInterval < tickInterval {
-		tickInterval = forgeInterval
+	var jobs []periodicJob
+	if yamlEnabled {
+		jobs = append(jobs, periodicJob{yamlInterval, d.doSignatureUpdate})
 	}
-	if !yamlEnabled {
-		tickInterval = forgeInterval
+	if forgeEnabled {
+		jobs = append(jobs, periodicJob{forgeInterval, d.doForgeUpdate})
 	}
+	runPeriodic(d.stopCh, jobs)
+}
 
-	var lastYAML, lastForge time.Time
+type periodicJob struct {
+	every time.Duration
+	run   func()
+}
 
-	ticker := time.NewTicker(tickInterval)
-	defer ticker.Stop()
-
+// runPeriodic runs every job at once and then each on its own interval,
+// measured from its last start, until stop closes.
+func runPeriodic(stop <-chan struct{}, jobs []periodicJob) {
+	due := make([]time.Time, len(jobs))
 	for {
-		now := time.Now()
-		if yamlEnabled && now.Sub(lastYAML) >= yamlInterval {
-			d.doSignatureUpdate()
-			lastYAML = now
+		var next time.Time
+		for i, job := range jobs {
+			if now := time.Now(); !now.Before(due[i]) {
+				due[i] = now.Add(job.every)
+				job.run()
+			}
+			if next.IsZero() || due[i].Before(next) {
+				next = due[i]
+			}
 		}
-		if forgeEnabled && now.Sub(lastForge) >= forgeInterval {
-			d.doForgeUpdate()
-			lastForge = now
-		}
-
 		select {
-		case <-d.stopCh:
+		case <-stop:
 			return
-		case <-ticker.C:
+		case <-time.After(time.Until(next)):
 		}
 	}
 }
@@ -4360,6 +4381,11 @@ func (d *Daemon) doForgeUpdate() {
 	if d.yaraSup != nil {
 		compileCheck = d.yaraSup.TestCompile
 	}
+	previous, err := readForgeTiers(d.cfg.Signatures.RulesDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[%s] YARA Forge update skipped: %v\n", ts(), err)
+		return
+	}
 	newVersion, count, err := signatures.ForgeUpdateFromURL(
 		d.cfg.Signatures.RulesDir,
 		d.cfg.Signatures.YaraForge.Tier,
@@ -4380,7 +4406,7 @@ func (d *Daemon) doForgeUpdate() {
 	fmt.Fprintf(os.Stderr, "[%s] YARA Forge update: %d rules (version %s)\n", ts(), count, newVersion)
 
 	forgeFile := filepath.Join(d.cfg.Signatures.RulesDir, fmt.Sprintf("yara-forge-%s.yar", d.cfg.Signatures.YaraForge.Tier))
-	if !d.settleForgeInstall(yaraScanner, forgeFile, count) {
+	if !d.settleForgeInstall(yaraScanner, forgeFile, count, previous) {
 		return // don't store version
 	}
 
@@ -4395,16 +4421,37 @@ type forgeReloader interface {
 	RuleCount() int
 }
 
+// readForgeTiers returns the content of every installed Forge tier by path, so
+// a release that cannot load can be undone. A tier change removes the old
+// tier's file, so all of them count.
+func readForgeTiers(rulesDir string) (map[string][]byte, error) {
+	paths, err := filepath.Glob(filepath.Join(rulesDir, "yara-forge-*.yar"))
+	if err != nil {
+		return nil, err
+	}
+	tiers := make(map[string][]byte, len(paths))
+	for _, path := range paths {
+		// #nosec G304 -- fixed name pattern in the operator's rules directory.
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("reading the installed Forge rules: %w", err)
+		}
+		tiers[path] = data
+	}
+	return tiers, nil
+}
+
 // settleForgeInstall reloads the merged rules directory after a Forge tier
 // was written and decides whether the tier stays. It goes when the merged
 // reload fails (the tier compiled alone but conflicts with the shipped
-// rules) or when the loaded count collapses; either way the file is
-// removed, the backend reloads without it, and a Critical finding says so.
+// rules) or when the loaded count collapses; either way the previous tiers
+// are put back, the backend reloads, and a Critical finding says so. Without
+// previous rules, or when those no longer load either, the tier is removed.
 // Leaving a non-compiling tier on disk kept the live rules for now but made
 // the next worker restart compile the same directory, fail, and run with
 // zero rules until an operator deleted the file by hand. Returns true when
 // the tier stays and its version may be recorded.
-func (d *Daemon) settleForgeInstall(backend forgeReloader, forgeFile string, count int) bool {
+func (d *Daemon) settleForgeInstall(backend forgeReloader, forgeFile string, count int, previous map[string][]byte) bool {
 	reason := ""
 	if err := backend.Reload(); err != nil && retryableYaraCompile(err) {
 		// The compile worker did not run, which says nothing about the
@@ -4422,16 +4469,40 @@ func (d *Daemon) settleForgeInstall(backend forgeReloader, forgeFile string, cou
 		fmt.Fprintf(os.Stderr, "[%s] Reloaded %d YARA rules after Forge update\n", ts(), newCount)
 		return true
 	}
-	_ = os.Remove(forgeFile)
-	if err := backend.Reload(); err != nil {
-		fmt.Fprintf(os.Stderr, "[%s] YARA reload after Forge rollback error: %v\n", ts(), err)
-	}
+	outcome := d.rollBackForge(backend, forgeFile, previous)
 	// Losing a ruleset this size is a coverage collapse, so it has to be
 	// alertable rather than a line on stderr that the journal rotates away.
 	d.emitReloadFinding(alert.Critical, "yara_forge_rollback", fmt.Sprintf(
-		"YARA Forge update rolled back: %s, so %s was removed. Scanning continues on the remaining rules.",
-		reason, forgeFile))
+		"YARA Forge update rolled back: %s, so %s.", reason, outcome))
 	return false
+}
+
+// rollBackForge undoes a Forge install and says what is left. A restored tier
+// stays only when it loads: one that does not would leave the next worker
+// start without any rules.
+func (d *Daemon) rollBackForge(backend forgeReloader, forgeFile string, previous map[string][]byte) string {
+	_ = os.Remove(forgeFile)
+	if len(previous) > 0 {
+		var err error
+		for path, data := range previous {
+			if err = atomicio.AtomicWrite(path, 0o600, data); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			if err = backend.Reload(); err == nil || retryableYaraCompile(err) {
+				return "the previous Forge rules were put back"
+			}
+		}
+		fmt.Fprintf(os.Stderr, "[%s] YARA Forge rollback could not restore the previous rules: %v\n", ts(), err)
+		for path := range previous {
+			_ = os.Remove(path)
+		}
+	}
+	if err := backend.Reload(); err != nil {
+		fmt.Fprintf(os.Stderr, "[%s] YARA reload after Forge rollback error: %v\n", ts(), err)
+	}
+	return forgeFile + " was removed. Scanning continues on the remaining rules"
 }
 
 func (d *Daemon) reloadSignatures() {

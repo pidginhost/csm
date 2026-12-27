@@ -232,6 +232,10 @@ Rollback state survives daemon restarts: the snapshot and its firewall configura
 - If the deadline has passed, it restores the previous config and restarts.
 - Otherwise it restores the running firewall configuration and rearms the timer for the remaining window.
 
+If the previous config cannot be restored when the timer expires, the rollback stays pending and CSM retries it, first after seconds and then at most 5 minutes apart. A failed `csm firewall rollback revert` returns the error and is retried the same way.
+
+If the previous config is restored but the restart fails, the rollback is no longer pending, but the unconfirmed settings stay live until CSM restarts. CSM retries the restart on the same schedule until it succeeds, you stop CSM, or you start a new tentative apply.
+
 Backup and store export omit this transient state, so restoring an archive cannot re-arm an old confirmation window.
 
 ### CLI confirmation window
@@ -241,6 +245,8 @@ Backup and store export omit this transient state, so restoring an archive canno
 CSM stops before applying the change if it cannot list the tables or save a complete copy of its own table. If the table was absent, rollback removes the table created by the change.
 
 If the timer runs out, CSM rolls back. CSM restores its own firewall table and saved blocks from the start of the window, then restores the engine configuration. Rollback leaves other tools' rules, including Docker's published ports, untouched.
+
+If the rollback fails, CSM raises a Critical `firewall` finding and retries it, first after seconds and then at most 5 minutes apart, until it succeeds or you run `csm firewall confirm`. `csm status` and `csm doctor` show the error.
 
 An older version may have saved every table. If CSM cannot isolate its table after an upgrade, it logs a warning and loads the original snapshot to recover access. This can undo changes to other tables. An empty or incomplete snapshot header leaves the window pending for inspection.
 

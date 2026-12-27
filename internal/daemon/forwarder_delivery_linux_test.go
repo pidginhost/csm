@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 func TestForwarderWatcherRetriesUndeliveredChange(t *testing.T) {
@@ -63,6 +64,44 @@ func TestForwarderWatcherHandlesPublishedFile(t *testing.T) {
 	for _, check := range []string{"email_suspicious_forwarder", "email_pipe_forwarder"} {
 		if f := <-alerts; f.Check != check || f.FilePath != path {
 			t.Errorf("missing %s identity: %+v", check, f)
+		}
+	}
+}
+
+// known_forwarders is safe to hot reload, so an edit reaches the running
+// watcher in both directions.
+func TestForwarderWatcherUsesReloadedKnownForwarders(t *testing.T) {
+	previous := config.Active()
+	t.Cleanup(func() { config.SetActive(previous) })
+	dir := t.TempDir()
+	withValiasesDir(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "example.com"), []byte("info: partner@example.net\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	startup, reloaded := &config.Config{}, &config.Config{}
+	reloaded.EmailProtection.KnownForwarders = []string{"info@example.com: partner@example.net"}
+	config.SetActive(startup)
+	d := New(startup, nil, nil, "")
+	d.startForwarderWatcher()
+	if d.forwarderWatcher == nil {
+		t.Fatal("watcher did not start")
+	}
+	// Stop its own reader: the file is handled directly below.
+	close(d.stopCh)
+	d.wg.Wait()
+
+	for _, step := range []struct {
+		name string
+		cfg  *config.Config
+		want int
+	}{{"startup", startup, 1}, {"added", reloaded, 0}, {"removed", startup, 1}} {
+		config.SetActive(step.cfg)
+		for len(d.alertCh) > 0 {
+			<-d.alertCh
+		}
+		d.forwarderWatcher.handleFileChange("example.com")
+		if got := len(d.alertCh); got != step.want {
+			t.Errorf("%s: %d findings, want %d", step.name, got, step.want)
 		}
 	}
 }

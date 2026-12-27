@@ -22,7 +22,7 @@ func TestDroppedEximDomainAlert(t *testing.T) {
 	for _, tc := range []struct{ line, check, key string }{
 		{"Sender user@example.org has an outgoing mail hold", "email_compromised_account", "email_hold:example.org"},
 		{"DKIM: signing failed for example.org: key not found", "email_dkim_failure", "dkim_fail:example.org"},
-		{"** <user@example.org> R=dkim_lookuphost T=remote : 550 5.7.23 SPF check failed for example.org", "email_spf_rejection", "spf_reject:example.org"},
+		{"1abc23-000456-AB ** user@example.net F=<user@example.org> R=dkim_lookuphost T=remote : 550 5.7.23 SPF check failed for example.org", "email_spf_rejection", "spf_reject:example.org"},
 	} {
 		t.Run(tc.check, func(t *testing.T) {
 			resetEmailRateState()

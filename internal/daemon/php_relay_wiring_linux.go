@@ -234,7 +234,7 @@ func runPHPRelayFlowE(
 			return
 		case <-minTicker.C:
 			now := time.Now()
-			_ = idx.SweepMemory(now.Add(-4 * time.Hour))
+			_ = idx.SweepMemory(now.Add(-msgIndexMemoryTTL))
 			if m != nil {
 				m.MsgIDIndexSize.With("memory").Set(float64(idx.Len()))
 			}

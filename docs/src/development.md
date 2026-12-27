@@ -884,7 +884,7 @@ A reload compiles in a new compile unit. Compiles run one at a time. A canceled 
 Forge downloads are compile-tested in the compile unit before they are installed. The merged reload afterwards can still fail:
 
 - If it fails because the compile unit could not run, the new tier stays on disk, its version is not recorded, and a Critical `yara_backend_unavailable` finding says so.
-- Only rules that do not compile, or a collapsed rule count, roll the tier back.
+- Only rules that do not compile, or a collapsed rule count, roll the tier back. The previous Forge rules return, or the tier is removed when there were none or they no longer load.
 
 ### Failures and findings
 

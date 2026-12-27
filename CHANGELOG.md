@@ -46,6 +46,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Process details in findings and the audit log no longer show passwords, authorization headers or URL credentials from command lines.
 - After a burst of file changes, CSM no longer follows links during recovery. Links to system programs no longer raise false critical alerts.
 - After a burst of file changes, CSM now re-checks only the original directories and counts files it could no longer reach as missed.
+- PHP relay detection now works with every Exim queue layout.
+- PHP relay detection now applies every accepted `email_protection.php_relay.absolute_volume_per_hour` value.
+- PHP relay detection no longer leaves new mail queue folders unwatched until a restart.
 
 ### Fixed
 
@@ -92,6 +95,19 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Reloading CSM now turns the automatic kill for kernel crypto socket use on or off without a restart.
 - Changing a live monitor's backend, poll interval or dropper settings now reports that a restart is needed. Before, a reload accepted the change without applying it.
 - Renaming a large directory outside every site, such as a backup rotation, no longer raises a high alert about an unfinished directory check.
+- Delayed mail that stays queued for hours no longer raises a PHP relay alert or gets frozen when Exim updates its queue file.
+- When a timed firewall settings rollback cannot restore the previous config, CSM now retries until it succeeds instead of leaving the unconfirmed settings live.
+- When the restart after a firewall settings rollback fails, CSM now retries it instead of running with the unconfirmed settings.
+- A failed `csm firewall apply-confirmed` rollback now raises a Critical finding and is retried until it succeeds or you confirm.
+- Scan jobs started after a reload now use the new thresholds, ignore paths and retention without a daemon restart.
+- SPF and DMARC rejection findings now name the sender's domain instead of the recipient's or the forwarding mailbox's.
+- A YARA Forge update that does not load now leaves the host with its previous Forge rules instead of none.
+- Missing YARA Forge rules are downloaded again at the next update instead of staying absent until a newer release.
+- Signature and YARA Forge updates run at their configured interval and no longer skip one.
+- A scan of one account that hits an internal error reports it in that scan instead of restarting CSM.
+- The live forwarder watcher follows changes to the known forwarders list after a reload, without a restart.
+- CSM starts with any Cloudflare refresh interval in an existing config and warns when it is too long.
+- Mail log lines written just before log rotation are no longer missed.
 
 ## [4.24.0] - 2026-12-26
 

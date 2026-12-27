@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -620,5 +623,169 @@ func TestPHPRelay_ForwardedTextKeepsOneScript(t *testing.T) {
 	ids, capped := p.eng.scripts.getOrCreate(key).snapshotActiveMsgs()
 	if len(ids) != count || capped {
 		t.Fatalf("freeze candidates = %d, capped=%v, want %d", len(ids), capped, count)
+	}
+}
+
+// Exim without split_spool_directory writes header files straight into the
+// spool root.
+func TestSpoolReadersCoverUnsplitLayout(t *testing.T) {
+	root := t.TempDir()
+	received := make(chan string, 4)
+	w, err := newSpoolWatcher(root, func(path string) { received <- path })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	body := []byte("id-H\nu 1 1\n<u@example.com>\n0 0\n-local\n1\nrcpt@example.net\n\n037T To: rcpt@example.net\n132  X-PHP-Script: example.com/x.php for 192.0.2.10\n")
+	written := filepath.Join(root, "1written-H")
+	if writeErr := os.WriteFile(written, body, 0o644); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	// Exim renames a finished temporary file into place.
+	tmp, renamed := filepath.Join(root, "hdr.1"), filepath.Join(root, "1renamed-H")
+	if writeErr := os.WriteFile(tmp, body, 0o644); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if renameErr := os.Rename(tmp, renamed); renameErr != nil {
+		t.Fatal(renameErr)
+	}
+	for _, want := range []string{written, renamed} {
+		select {
+		case got := <-received:
+			if got != want {
+				t.Fatalf("watcher saw %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("watcher never saw %q", want)
+		}
+	}
+
+	var scanned []string
+	if n, truncated := runRecoveryScan(root, 10, func(p string) { scanned = append(scanned, p) }); n != 2 || truncated || len(scanned) != 2 {
+		t.Errorf("recovery scan = %d files, truncated=%v, callbacks %v", n, truncated, scanned)
+	}
+
+	p, _ := fanoutPipeline(t, "example.com")
+	runStartupSpoolWalker(root, p)
+	if got := p.eng.scripts.getOrCreate("example.com:/x.php").volumeCount(time.Now().Add(-time.Hour)); got != 2 {
+		t.Errorf("startup walk counted %d messages, want 2", got)
+	}
+}
+
+// Exim rewrites a queued header file for a delay warning, a partial delivery
+// or an unfreeze. That is not a new message.
+func TestRewrittenQueuedMailIsNotCountedAsNew(t *testing.T) {
+	const script = "example.com:/news.php"
+	now := time.Now()
+	write := func(t *testing.T, dir string, i int, received time.Time) string {
+		t.Helper()
+		f := filepath.Join(dir, fmt.Sprintf("1msg%02d-H", i))
+		body := fmt.Sprintf("id-H\nu 1 1\n<u@example.com>\n%d 1\n-local\n1\nr%d@example.net\n\n037T To: r@example.net\n132  X-PHP-Script: example.com/news.php\n", received.Unix(), i)
+		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	for name, received := range map[string]time.Time{"hours": now.Add(-5 * time.Hour), "days": now.Add(-72 * time.Hour)} {
+		t.Run("live after "+name, func(t *testing.T) {
+			p, findings := fanoutPipeline(t, "example.com")
+			p.msgIndex = newMsgIDIndex(nil, 1000)
+			dir := t.TempDir()
+			for i := range 40 {
+				p.OnFile(write(t, dir, i, received))
+			}
+			if len(*findings) != 0 {
+				t.Errorf("rewritten queue raised %+v", *findings)
+			}
+		})
+	}
+	t.Run("new mail still counts", func(t *testing.T) {
+		p, findings := fanoutPipeline(t, "example.com")
+		p.msgIndex = newMsgIDIndex(nil, 1000)
+		dir := t.TempDir()
+		for i := range 40 {
+			p.OnFile(write(t, dir, i, now))
+		}
+		if len(*findings) != 1 || (*findings)[0].Path != "volume" {
+			t.Errorf("new mail findings = %+v, want one volume finding", *findings)
+		}
+	})
+	t.Run("startup walk", func(t *testing.T) {
+		p, findings := fanoutPipeline(t, "example.com")
+		p.msgIndex = newMsgIDIndex(nil, 1000)
+		root := t.TempDir()
+		dir := filepath.Join(root, "k")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 40 {
+			write(t, dir, i, now.Add(-2*time.Hour))
+		}
+		runStartupSpoolWalker(root, p)
+		if len(*findings) != 0 {
+			t.Errorf("rewritten queue raised %+v", *findings)
+		}
+		if got := p.eng.scripts.getOrCreate(script).volumeCount(now.Add(-3 * time.Hour)); got != 40 {
+			t.Errorf("startup walk kept %d messages at their received time, want 40", got)
+		}
+	})
+}
+
+// Exim creates spool subdirectories on demand. The notice of a new one can be
+// among the events an overflow dropped, and later mail there must be seen.
+func TestSpoolOverflowWatchesNewSubdirs(t *testing.T) {
+	root := t.TempDir()
+	known, created := filepath.Join(root, "a"), filepath.Join(root, "b")
+	if err := os.Mkdir(known, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	received := make(chan string, 8)
+	w, err := newSpoolWatcher(root, func(path string) { received <- path })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mkErr := os.Mkdir(created, 0o755); mkErr != nil {
+		t.Fatal(mkErr)
+	}
+	// Discard the creation notice, as a full queue does.
+	if n, readErr := unix.Read(w.fd, make([]byte, 4096)); readErr != nil || n <= 0 {
+		t.Fatalf("no creation notice to drop: n=%d err=%v", n, readErr)
+	}
+	// Mail that lands while the recovery lists the spool.
+	want := []string{filepath.Join(created, "1during-H"), filepath.Join(created, "1after-H"), filepath.Join(known, "1known-H")}
+	w.SetOverflowHandler(func() {
+		if writeErr := os.WriteFile(want[0], []byte("x"), 0o600); writeErr != nil {
+			t.Error(writeErr)
+		}
+	})
+	overflow := make([]byte, unix.SizeofInotifyEvent)
+	binary.NativeEndian.PutUint32(overflow[0:4], ^uint32(0))
+	binary.NativeEndian.PutUint32(overflow[4:8], unix.IN_Q_OVERFLOW)
+	w.processEvents(overflow)
+	for _, path := range want[1:] {
+		if writeErr := os.WriteFile(path, []byte("x"), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	for _, path := range want {
+		select {
+		case got := <-received:
+			if got != path {
+				t.Fatalf("watcher saw %q, want %q", got, path)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("watcher never saw %q", path)
+		}
+	}
+	select {
+	case got := <-received:
+		t.Errorf("mail reported twice: %q", got)
+	case <-time.After(200 * time.Millisecond):
 	}
 }

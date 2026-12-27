@@ -90,6 +90,10 @@ const (
 	MinDropperUnlinkTTLSec = 30
 	MaxDropperUnlinkTTLSec = 3600
 
+	// MaxCloudflareRefreshHours is the longest wait between two refreshes of
+	// the Cloudflare ranges. A larger configured value is read as this one.
+	MaxCloudflareRefreshHours = 168
+
 	// DefaultHTTPScannerErrorPct is the fallback percentage gate for the
 	// URL scanner-profile detector when the operator leaves it unset.
 	DefaultHTTPScannerErrorPct = 90

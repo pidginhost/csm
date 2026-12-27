@@ -11,6 +11,7 @@ import (
 
 func resetReputationState() {
 	authSends.reset()
+	arrivalDomains.reset()
 	reputationWindows.reset()
 }
 

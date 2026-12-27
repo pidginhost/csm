@@ -146,3 +146,31 @@ func TestCloudflareRefreshLoop_CancelsFetchOnStop(t *testing.T) {
 		t.Fatal("refresh loop did not exit while a fetch was in flight")
 	}
 }
+
+// Any refresh_hours an installed config holds has to start: the interval
+// panicked the loop, and with it the daemon, when it was not positive.
+func TestCloudflareRefreshLoop_StartsOnAnyInterval(t *testing.T) {
+	orig := fetchCloudflareIPs
+	t.Cleanup(func() { fetchCloudflareIPs = orig })
+	fetchCloudflareIPs = func(context.Context) ([]string, []string, error) {
+		return nil, nil, errors.New("offline")
+	}
+	for _, hours := range []string{"-1", "0", "720", "3000000"} {
+		t.Run(hours, func(t *testing.T) {
+			cfg, err := config.LoadBytes([]byte("cloudflare:\n  enabled: true\n  refresh_hours: " + hours + "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.StatePath = t.TempDir()
+			d := New(cfg, nil, nil, "")
+			d.wg.Add(1)
+			close(d.stopCh)
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("refresh loop panicked: %v", r)
+				}
+			}()
+			d.cloudflareRefreshLoop()
+		})
+	}
+}
