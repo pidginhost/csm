@@ -485,7 +485,10 @@ func TestCheckPHPHandlerWHMAPICGI(t *testing.T) {
 	withMockCmd(t, &mockCmd{
 		run: func(name string, args ...string) ([]byte, error) {
 			if name == "whmapi1" {
-				return []byte(`{"data":{"handlers":[{"version":"ea-php82","handler":"cgi","type":"cgi"}]}}`), nil
+				return []byte(`{"metadata":{"version":1,"result":1,"reason":"OK","command":"php_get_handlers"},"data":{"version_handlers":[` +
+					`{"version":"ea-php74","current_handler":"cgi","available_handlers":["cgi","suphp","lsapi","none"]},` +
+					`{"version":"ea-php81","current_handler":"lsapi","available_handlers":["cgi","suphp","lsapi","none"]},` +
+					`{"version":"ea-php82","current_handler":"fcgi","available_handlers":["cgi","fcgi","none"]}]}}`), nil
 			}
 			return nil, nil
 		},
@@ -497,14 +500,19 @@ func TestCheckPHPHandlerWHMAPICGI(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 
-	findings := CheckPHPHandler(context.Background(), &config.Config{}, store)
-	if len(findings) == 0 {
-		t.Error("expected critical finding for CGI handler on LiteSpeed")
+	ctx, collector := withIncompleteCheckCollector(context.Background())
+	findings := CheckPHPHandler(ctx, &config.Config{}, store)
+	if collector.contains("perf_php_handler") {
+		t.Error("incomplete although WHM answered")
 	}
-	for _, f := range findings {
-		if f.Severity != alert.Critical {
-			t.Errorf("expected critical severity, got %v", f.Severity)
-		}
+	if len(findings) != 1 {
+		t.Fatalf("got %d findings, want one for the version that runs through CGI", len(findings))
+	}
+	if findings[0].Severity != alert.Critical {
+		t.Errorf("expected critical severity, got %v", findings[0].Severity)
+	}
+	if want := "Affected PHP versions: ea-php74"; findings[0].Details != want {
+		t.Errorf("details = %q, want %q", findings[0].Details, want)
 	}
 }
 

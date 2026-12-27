@@ -528,6 +528,8 @@ Plugin inventory and re-checks run WP-CLI as the hosting account. CSM uses the a
 
 Root can link a standard home volume, an account home or a Plesk subscription to another disk. CSM checks ownership and permissions up to the account directory, including the parents of link targets. Links inside the account do not change the login. CSM leaves the inventory unverified if it cannot establish a non-root account.
 
+On cPanel, plugin inventory runs WP-CLI with the PHP version MultiPHP Manager has set for the site. An install below a document root uses the version of that document root. If the site has no version of its own, or WP-CLI refuses to run on it, CSM uses the server's default PHP. The account's shell startup files and `.htaccess` do not affect the choice.
+
 #### When verification keeps failing
 
 Core verification and plugin inventory report persistent failures separately from malware or integrity findings. The findings are `wp_core_unverified` and `wp_plugin_inventory_unverified`. CSM keeps the site's last known plugin list and its findings if WP-CLI fails, returns an invalid list or the inventory cannot be saved. This includes findings under an earlier name for the site.
@@ -599,6 +601,7 @@ The check is alert-only. CSM never auto-quarantines TimThumb, since deleting it 
 
 | Finding | What it reports |
 |---------|-----------------|
+| `db_rogue_admin` | A WordPress administrator registered in the last 7 days or without a valid registration date, normally Critical. Also an administrator that was not there when CSM first scanned the site, whatever its date. High. See [Administrator baselines](#administrator-baselines). |
 | `db_options_new_external_script` | An external script loader in an option, on an ordinary HTTPS host that carries no attacker marker. Warning. |
 | `db_options_plugin_notice_injection` | Markup that executes inside a plugin status option that WordPress renders as a dashboard notice. Critical. |
 | `db_post_injection` | Injected scripts in published posts. A script that spells out only quotes, ampersands or line breaks with simple character codes does not trigger an obfuscation finding. |
@@ -645,7 +648,7 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 
 #### External scripts in options
 
-An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan.
+An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan. If a scan is interrupted before it delivers its findings, the next scan reports its new hosts.
 
 CSM reads every option and published post that contains a script, in ID order. One site gets 30 seconds per scan for this. If rows remain unread after that, or one blog reaches 100 script findings in its options, the scan is reported as incomplete with the reason `incomplete_content`. The limit also applies when one option names many new hosts. CSM can report the remaining hosts on the next scan. After an upgrade, hosts in rows that earlier versions did not read are recorded without a warning.
 
@@ -834,13 +837,15 @@ These rules apply to all five:
 
 On the first pass CSM records the administrators that exist. Only an administrator that appears later is reported, once, as High. Later additions produce one High finding per new administrator. Finding details identify the affected database and prefix.
 
-Baselines for Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix.
+Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix.
 
 - Two sites under one account keep separate baselines when they use different databases or prefixes.
 - Paths that share the same database and prefix share the same administrator set.
 - Upgrading from account-wide baselines starts a fresh baseline for each installation on its first complete administrator query.
 - Administrator baselines and recorded IDs change only after a complete result. A successful empty administrator result also establishes a baseline.
 - New IDs in a partial result can still be reported against an existing baseline.
+- If a scan is interrupted before it delivers its findings, the next scan reports its new administrators.
+- On WordPress, an administrator that the 7-day check already reports as High or Critical gets no second finding.
 
 #### Accounts and copies that are skipped
 
@@ -1241,7 +1246,7 @@ The full audit runs on the email audit interval. The next deep scan picks up edi
 
 | Check | Description |
 |-------|-------------|
-| `perf_php_handler` | PHP handler configuration (DSO vs CGI vs FPM) |
+| `perf_php_handler` | On LiteSpeed, PHP versions whose handler in use is CGI |
 | `perf_mysql_config` | MySQL my.cnf optimization |
 | `perf_redis_config` | Redis configuration |
 | `perf_error_logs` | Error log file growth (bloat) |

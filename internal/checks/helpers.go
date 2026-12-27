@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/systemdrun"
@@ -156,7 +157,14 @@ func runCmdStdoutContextReal(parent context.Context, name string, args ...string
 	defer cancel()
 
 	// #nosec G204 -- see package-level trust note above.
-	out, err := boundedOutput(exec.CommandContext(ctx, resolveSystemCommand(name), args...))
+	cmd := exec.CommandContext(ctx, resolveSystemCommand(name), args...)
+	if name == "runuser" {
+		// runuser starts a session of its own only for a command it gets
+		// through -c. In the caller's session, an account's program could
+		// open the terminal of an operator who runs CSM by hand and type in it.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	}
+	out, err := boundedOutput(cmd)
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, context.DeadlineExceeded
 	}

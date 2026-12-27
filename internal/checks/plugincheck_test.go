@@ -485,7 +485,7 @@ func TestRunWPCLIUsesRunuserNotSu(t *testing.T) {
 	if gotName != "runuser" {
 		t.Fatalf("WP-CLI must launch via runuser (no pam_lastlog), got %q", gotName)
 	}
-	wantArgs := []string{"-l", "-s", "/bin/bash", "-c", "plugin list --format=json", "--", "alice"}
+	wantArgs := []string{"-l", "-s", "/bin/bash", "--", "alice", "--noprofile", "-c", "plugin list --format=json"}
 	if !slices.Equal(gotArgs, wantArgs) {
 		t.Fatalf("runuser args = %#v, want %#v", gotArgs, wantArgs)
 	}

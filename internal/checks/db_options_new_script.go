@@ -53,11 +53,12 @@ func ordinaryScriptHosts(urls []string) []string {
 // newExternalScriptFindings reports, as a Warning, each external script host
 // in an option value that firstSeen has not recorded before. Severity stays
 // below the auto-response threshold: this is a "look at this" signal, not
-// proof of injection. The value is batch output.
+// proof of injection. The value is batch output. firstSeen is told whether a
+// new host would be reported or only recorded.
 //
 // An inventory taken before CSM read stored markup lacks those hosts. Until
 // one scan has added them, only a host in a plain tag counts as new.
-func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, value string, storedKnown bool, limit int, firstSeen func(option, host string) bool) []alert.Finding {
+func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, value string, storedKnown bool, limit int, firstSeen func(option, host string, report bool) bool) []alert.Finding {
 	var findings []alert.Finding
 	content := mysqlclient.BatchUnescape(value)
 	var plain map[string]bool
@@ -70,7 +71,8 @@ func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, val
 		}
 	}
 	for _, host := range externalScriptHosts(content) {
-		if !firstSeen(option, host) || limit == 0 || !storedKnown && !plain[host] {
+		report := limit != 0 && (storedKnown || plain[host])
+		if !firstSeen(option, host, report) || !report {
 			continue
 		}
 		findings = append(findings, alert.Finding{
@@ -111,17 +113,37 @@ func keepsScriptInventory(ctx context.Context, db *store.DB, site string) bool {
 
 // storeFirstSeen adapts the bbolt store to the firstSeen callback; without a
 // store nothing is ever new, so the scan stays silent rather than reporting
-// every host on every cycle.
-func storeFirstSeen(ctx context.Context, site string) func(option, host string) bool {
+// every host on every cycle. A reported host is recorded only once the scan
+// delivers its finding, in one write for the whole check.
+func storeFirstSeen(ctx context.Context, site string) func(option, host string, report bool) bool {
 	db := store.Global()
 	if db == nil {
-		return func(string, string) bool { return false }
+		return func(string, string, bool) bool { return false }
 	}
-	if keepsScriptInventory(ctx, db, site) {
-		return func(option, host string) bool { return !db.ExternalScriptSeen(site, option, host) }
+	baselined := db.ExternalScriptsBaselined(site)
+	keep := keepsScriptInventory(ctx, db, site)
+	var claims *checkClaims
+	if ctx != nil {
+		claims, _ = ctx.Value(checkClaimsKey{}).(*checkClaims)
 	}
-	return func(option, host string) bool {
-		isNew, err := db.MarkExternalScriptSeen(site, option, host, time.Now())
-		return err == nil && isNew
+	if claims == nil {
+		claims = &checkClaims{}
+	}
+	return func(option, host string, report bool) bool {
+		if db.ExternalScriptSeen(site, option, host) {
+			return false
+		}
+		if baselined && report {
+			claims.newScripts = append(claims.newScripts, store.ExternalScript{Site: site, Option: option, Host: host})
+			if len(claims.newScripts) == 1 {
+				onScanDelivery(ctx, nil, func() {
+					_ = db.MarkExternalScriptsSeen(claims.newScripts, time.Now())
+					claims.newScripts = nil
+				})
+			}
+		} else if !keep {
+			_, _ = db.MarkExternalScriptSeen(site, option, host, time.Now())
+		}
+		return baselined
 	}
 }

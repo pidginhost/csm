@@ -17,6 +17,7 @@ import (
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/sshdconf"
 	"github.com/pidginhost/csm/internal/state"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 const (
@@ -232,6 +233,7 @@ type fileClaim struct {
 type checkClaims struct {
 	claims     []*fileClaim
 	onDelivery []func()
+	newScripts []store.ExternalScript
 }
 
 // A scan can be abandoned after a check returns. Advance a reference that

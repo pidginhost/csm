@@ -80,13 +80,30 @@ func resolveDocrootPHPBin(owner, docroot string) string {
 	}
 	want := filepath.Clean(docroot)
 	vhosts, _ := parseUserdataDomainRootsChecked(string(content))
+	version, inherit := docrootPHPVersion(vhosts, owner, want)
+	if inherit {
+		return inheritedHandlerPHPBin(owner, want)
+	}
+	if version == "" {
+		return ""
+	}
+	bin := phpBinForVersion(version)
+	if bin == "" || !safeManagedWPCronPHPBin(bin) {
+		return ""
+	}
+	return bin
+}
 
-	// Match the most specific docroot this account owns that serves the target.
-	// A WordPress install in a subdirectory is not its own vhost, so the map has
-	// no entry for it, but cPanel serves it under the enclosing vhost and hence
-	// that vhost's PHP version. An exact entry always wins, because a subdomain
-	// docroot can be nested inside the main one.
-	version, inherit, bestLen := "", false, -1
+// docrootPHPVersion returns the MultiPHP version of the vhost that serves the
+// owner's directory, and whether that vhost has no selection of its own.
+//
+// It matches the most specific docroot this account owns that serves the target.
+// A WordPress install in a subdirectory is not its own vhost, so the map has
+// no entry for it, but cPanel serves it under the enclosing vhost and hence
+// that vhost's PHP version. An exact entry always wins, because a subdomain
+// docroot can be nested inside the main one.
+func docrootPHPVersion(vhosts []vhost, owner, want string) (version string, inherit bool) {
+	bestLen := -1
 	for _, vh := range vhosts {
 		if vh.user != owner || !wpCronDocrootCovers(vh.docroot, want) {
 			continue
@@ -100,17 +117,7 @@ func resolveDocrootPHPBin(owner, docroot string) string {
 			version, inherit = "", false
 		}
 	}
-	if inherit {
-		return inheritedHandlerPHPBin(owner, want)
-	}
-	if version == "" {
-		return ""
-	}
-	bin := phpBinForVersion(version)
-	if bin == "" || !safeManagedWPCronPHPBin(bin) {
-		return ""
-	}
-	return bin
+	return version, inherit
 }
 
 // inheritedHandlerPHPBin resolves the interpreter of a vhost with no MultiPHP

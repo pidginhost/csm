@@ -253,7 +253,7 @@ func TestCompletionWHMRejectedInventory(t *testing.T) {
 	for _, tc := range []struct{ name, call, out string }{
 		{"api_tokens", "whmapi1 api_token_list", "metadata:\n  result: 0\n"},
 		{"api_tokens", "whmapi1 api_token_list", `{"metadata":{"result":0},"data":{"tokens":{}}}`},
-		{"perf_php_handler", "whmapi1 php_get_handlers", `{"metadata":{"result":0},"data":{"handlers":[]}}`},
+		{"perf_php_handler", "whmapi1 php_get_handlers", `{"metadata":{"result":0},"data":{"version_handlers":[]}}`},
 		{"waf_status", "whmapi1 modsec_is_installed", "metadata:\n  result: 0\n"},
 		{"waf_status", "whmapi1 modsec_get_vendors --output=json", `{"metadata":{"result":1},"data":{"vendors":[]}}`},
 	} {

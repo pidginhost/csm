@@ -265,9 +265,9 @@ func inputHostConfig() *config.Config {
 }
 
 const (
-	pluginCommand = "runuser -l -s /bin/bash -c " + wpCLIFlags
-	pluginSiteURL = pluginCommand + "option get siteurl --path='/home/alice/public_html' -- alice"
-	pluginList    = pluginCommand + "plugin list --fields=name,status,version,update_version --format=json --path='/home/alice/public_html' -- alice"
+	pluginCommand = "runuser -l -s /bin/bash -- alice --noprofile -c " + wpCLIFlags
+	pluginSiteURL = pluginCommand + "option get siteurl --path='/home/alice/public_html'"
+	pluginList    = pluginCommand + "plugin list --fields=name,status,version,update_version --format=json --path='/home/alice/public_html'"
 )
 
 // newFullInputHost is a cPanel host on which every converted check gets to its
@@ -406,7 +406,7 @@ func newFullInputHost(t *testing.T) *inputHost {
 			{"whmapi1 modsec_is_installed", "installed: 1\n"},
 			{"whmapi1 modsec_get_configs", `{"data":{"configs":[{"active":1,"config":"modsec_vendor_configs/OWASP/a.conf","vendor_id":"OWASP"}]},"metadata":{"result":1}}`},
 			{"whmapi1 modsec_get_vendors", `{"data":{"vendors":[{"enabled":1,"vendor_id":"OWASP","path":"/etc/apache2/conf.d/modsec_vendor_configs/OWASP"}]},"metadata":{"result":1}}`},
-			{"whmapi1 php_get_handlers", `{"data":{"handlers":[{"version":"ea-php81","handler":"cgi"}]}}`},
+			{"whmapi1 php_get_handlers", `{"metadata":{"result":1},"data":{"version_handlers":[{"version":"ea-php81","current_handler":"cgi","available_handlers":["cgi","lsapi"]}]}}`},
 			{"mysql -N -B -e SELECT user, host FROM mysql.user", "mysql\tlocalhost\n"},
 			{"mysql -N -B -e SELECT TABLE_SCHEMA", ""},
 			{"mysql -N -B -u a -h localhost a -e (SELECT 'site' AS kind", "site\tsiteurl\thttps://example.com\t\t19\tsite\n"},
@@ -577,7 +577,7 @@ func inputCases() []inputCase {
 		{"admin_overlap", []string{"read from " + wpConfig, "run mysql -N -B -u a -h  a -e SELECT DISTINCT LOWER(u.user_email) *"}, nil},
 		{"credential_reuse", []string{"read from " + wpConfig, "run mysql -N -B -u a -h  a -e SELECT DISTINCT u.user_pass *"}, nil},
 		{"db_objects", []string{"read from " + wpConfig, "run mysql -N -B a -e SELECT TRIGGER_NAME*", "run mysql -N -B a -e SELECT EVENT_NAME*", "run mysql -N -B a -e SELECT ROUTINE_NAME*"}, []harmlessInput{{"stat " + wpConfig, onlyOrder}}},
-		{"db_content", []string{"read from " + wpConfig, wpQuery + "(SELECT 'site' AS kind*", wpQuery + "(SELECT 'opt' AS kind*", wpQuery + "SELECT u.user_login, u.user_email *"}, []harmlessInput{
+		{"db_content", []string{"read from " + wpConfig, wpQuery + "(SELECT 'site' AS kind*", wpQuery + "(SELECT 'opt' AS kind*", wpQuery + "SELECT u.ID, u.user_login, u.user_email, u.user_registered FROM *", wpQuery + "SELECT u.user_login, u.user_email *"}, []harmlessInput{
 			{"stat /var/cpanel/suspended/alice", suspended},
 		}},
 		{"db_content_joomla", []string{"run mysql -N -B -u joomla_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/joomla/configuration.php", onlyOrder}}},
@@ -1107,14 +1107,30 @@ func TestWAFStatusWithoutPanelIsIncompleteWhenAFileFails(t *testing.T) {
 func TestUnusableAnswerIsNoAnswer(t *testing.T) {
 	h := newFullInputHost(t)
 	answers := h.commands
+	for _, reply := range []string{
+		"<html>busy</html>",
+		`{"metadata":{"result":1},"data":{}}`,
+		`{"metadata":{"result":1},"data":{"version_handlers":[{"version":"ea-php81","available_handlers":["cgi","lsapi"]}]}}`,
+	} {
+		h.commands = func(call string) ([]byte, error) {
+			if strings.HasPrefix(call, "whmapi1 php_get_handlers") {
+				return []byte(reply), nil
+			}
+			return answers(call)
+		}
+		if incomplete, _ := h.scan(t, "perf_php_handler", CheckPHPHandler); !incomplete {
+			t.Errorf("complete although WHM did not say which handlers are in use: %s", reply)
+		}
+	}
 	h.commands = func(call string) ([]byte, error) {
 		if strings.HasPrefix(call, "whmapi1 php_get_handlers") {
-			return []byte("<html>busy</html>"), nil
+			return nil, syscall.EIO
 		}
 		return answers(call)
 	}
+	h.write(t, "/etc/cpanel/ea4/ea4.conf", "{\"timeout\": 300}\n")
 	if incomplete, _ := h.scan(t, "perf_php_handler", CheckPHPHandler); !incomplete {
-		t.Error("complete although WHM did not answer with a list of handlers")
+		t.Error("complete although WHM failed and its settings file names no handler")
 	}
 	for _, call := range []string{"whmapi1 modsec_get_configs", "whmapi1 modsec_get_vendors --output=json"} {
 		h.commands = func(got string) ([]byte, error) {

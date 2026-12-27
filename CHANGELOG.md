@@ -100,6 +100,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Realtime and scheduled scans now find PHP web shells that take a shell command from a file upload, the raw request body or a server variable.
 - Realtime scans now find more kinds of web shell code placed further into large PHP files or at their end.
 - Realtime scans now find PHP payloads joined from many text pieces when the code that runs them has extra spaces or comments.
+- An account's shell startup files can no longer replace the WP-CLI program that the WordPress plugin checks run.
+- CSM now reports a WordPress administrator added after its first scan of the site, whatever registration date the account carries.
+- A new or promoted administrator on a Joomla, Drupal, Magento, OpenCart or PrestaShop site is still reported if the scan that found it was interrupted.
+- A new external script in WordPress options is still reported if the scan that found it was interrupted.
 
 ### Changed
 
@@ -161,6 +165,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Findings now name the current account when a new account gets the user ID of a removed one.
 - The Email page now shows ClamAV as down whenever the email scanner cannot reach it.
 - A scan worker that passes its memory limit only for a moment is no longer stopped.
+- On cPanel, WordPress plugin checks now run with the PHP version set for each site, so they cover more sites with an old WordPress.
+- On cPanel servers with LiteSpeed, CSM again reports PHP versions that run through slow CGI, and doctor no longer lists that check as incomplete.
 - The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
 - If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
 - Invalid cPanel update times no longer lower the severity of password change alerts.

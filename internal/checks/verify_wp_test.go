@@ -496,20 +496,17 @@ func TestInventoryWPSitePassesUserAfterRunuserOptionBoundary(t *testing.T) {
 	if len(pluginArgs) == 0 {
 		t.Fatal("wp-cli plugin list command was not called")
 	}
-	wantPrefix := []string{"-l", "-s", "/bin/bash", "-c"}
-	if len(pluginArgs) != 7 {
-		t.Fatalf("runuser args length = %d, want 7: %#v", len(pluginArgs), pluginArgs)
+	wantPrefix := []string{"-l", "-s", "/bin/bash", "--", "alice", "--noprofile", "-c"}
+	if len(pluginArgs) != 8 {
+		t.Fatalf("runuser args length = %d, want 8: %#v", len(pluginArgs), pluginArgs)
 	}
 	for i, want := range wantPrefix {
 		if pluginArgs[i] != want {
 			t.Fatalf("runuser arg %d = %q, want %q in args %#v", i, pluginArgs[i], want, pluginArgs)
 		}
 	}
-	if !strings.Contains(pluginArgs[4], "plugin list") {
+	if !strings.Contains(pluginArgs[7], "plugin list") {
 		t.Fatalf("runuser command arg should run plugin list, got args %#v", pluginArgs)
-	}
-	if pluginArgs[5] != "--" || pluginArgs[6] != "alice" {
-		t.Fatalf("runuser option boundary should be followed by user alice, got args %#v", pluginArgs)
 	}
 }
 
@@ -535,10 +532,10 @@ func TestInventoryWPSiteShellQuotesWPPath(t *testing.T) {
 				return nil, os.ErrNotExist
 			}
 			if strings.Contains(joined, "plugin list") {
-				if len(args) < 5 {
+				if len(args) < 8 {
 					t.Fatalf("runuser args too short: %#v", args)
 				}
-				pluginCommand = args[4]
+				pluginCommand = args[7]
 				return []byte(`[]`), nil
 			}
 			return nil, errors.New("unexpected command")

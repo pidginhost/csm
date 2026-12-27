@@ -90,7 +90,7 @@ func TestWPCommandUserIsTheAccountOwner(t *testing.T) {
 			}})
 			var users []string
 			withMockCmd(t, &mockCmd{runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
-				users = append(users, args[len(args)-1])
+				users = append(users, args[4])
 				return []byte("[]"), nil
 			}})
 
@@ -259,7 +259,7 @@ func TestInventoryWPSiteStopsWhenAccountChanges(t *testing.T) {
 	var calls int
 	withMockCmd(t, &mockCmd{runContextStdout: func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		calls++
-		if !strings.Contains(args[4], "option get siteurl") || args[len(args)-1] != "alice" {
+		if !strings.Contains(args[7], "option get siteurl") || args[4] != "alice" {
 			t.Fatalf("unexpected command %v", args)
 		}
 		uids[home], uids[config] = 10002, 10002
@@ -381,5 +381,22 @@ func TestWPCommandUserHomeLinkChain(t *testing.T) {
 	uids[volume] = 10002
 	if got, err := wpCommandUser(config); err == nil {
 		t.Fatalf("accepted non-root intermediate link for %q", got)
+	}
+}
+
+// An account's command must not share the terminal of whoever started CSM.
+func TestAccountCommandsRunInTheirOwnSession(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho $$ $(cut -d' ' -f6 /proc/$$/stat)\n"
+	if err := os.WriteFile(filepath.Join(dir, "runuser"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	out, err := runWPCLIStdout(context.Background(), "alice", "wp plugin list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := strings.Fields(string(out)); len(ids) != 2 || ids[0] != ids[1] {
+		t.Errorf("process and session = %q, want the process to lead its session", out)
 	}
 }
