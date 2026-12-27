@@ -102,6 +102,17 @@ func sourceOption(line string) (name, value string, ok bool) {
 	return name, value, name != ""
 }
 
+// aclValueLength reads "-aclm <name> <length>", the option line of an ACL
+// variable. Its value follows on the next lines.
+func aclValueLength(line string) (int, bool) {
+	name, value, _ := sourceOption(line)
+	if name != "acl" && name != "aclc" && name != "aclm" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(lastSourceField(value))
+	return n, err == nil && n >= 0
+}
+
 func lastSourceField(s string) string {
 	s = strings.TrimRight(s, " ")
 	if i := strings.LastIndexByte(s, ' '); i >= 0 {
@@ -136,33 +147,41 @@ func sourceAuth(id string) string {
 	return "auth:" + strings.ToLower(id)
 }
 
-// sourceHost parses "[<addr>]:<port>", as Exim 4.100 writes it, or
-// "<addr>.<port>", as older releases did. One IPv6 customer gets a /64, so
+// sourceHost keys the host in an option value. One IPv6 customer gets a /64, so
 // an IPv6 host is keyed by its /64.
 func sourceHost(value string) string {
+	addr := hostAddress(value)
+	switch {
+	case !addr.IsValid():
+		return ""
+	case addr.Is4():
+		return "ip:" + addr.String()
+	}
+	return "ip:" + netip.PrefixFrom(addr, 64).Masked().String()
+}
+
+// hostAddress parses "[<addr>]:<port>", as Exim 4.100 writes it, or
+// "<addr>.<port>", as older releases did. The zero Addr means unreadable.
+func hostAddress(value string) netip.Addr {
 	var host, port string
 	if rest, ok := strings.CutPrefix(value, "["); ok {
 		var found bool
 		if host, port, found = strings.Cut(rest, "]:"); !found {
-			return ""
+			return netip.Addr{}
 		}
 	} else {
 		i := strings.LastIndexByte(value, '.')
 		if i < 0 {
-			return ""
+			return netip.Addr{}
 		}
 		host, port = value[:i], value[i+1:]
 	}
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
-		return ""
+		return netip.Addr{}
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
-		return ""
+		return netip.Addr{}
 	}
-	addr = addr.Unmap().WithZone("")
-	if addr.Is4() {
-		return "ip:" + addr.String()
-	}
-	return "ip:" + netip.PrefixFrom(addr, 64).Masked().String()
+	return addr.Unmap().WithZone("")
 }

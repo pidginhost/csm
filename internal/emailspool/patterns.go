@@ -266,14 +266,11 @@ func (p *Policies) MailerSafe(xMailer string) bool {
 // Used by Path 4 to skip fanout counting for IPs that are CDN front IPs,
 // the local host (WordPress cron, panel-internal callbacks), or 127/::1.
 func (p *Policies) IsProxyIP(ip string) bool {
-	if ip == "" {
-		return false
-	}
 	parsed := net.ParseIP(ip)
 	if parsed == nil {
 		return false
 	}
-	if parsed.IsLoopback() {
+	if p.IsHostIP(ip) {
 		return true
 	}
 	p.mu.RLock()
@@ -283,6 +280,21 @@ func (p *Policies) IsProxyIP(ip string) bool {
 			return true
 		}
 	}
+	return false
+}
+
+// IsHostIP reports whether ip is a loopback address or one of the host's own
+// interface addresses.
+func (p *Policies) IsHostIP(ip string) bool {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	if parsed.IsLoopback() {
+		return true
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	for _, self := range p.selfIPs {
 		if self.Equal(parsed) {
 			return true

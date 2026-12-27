@@ -6,6 +6,7 @@ import (
 	"encoding/gob"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/mail"
 	"net/url"
@@ -44,6 +45,14 @@ func PHPRelayEvaluator() *evaluator {
 
 // scriptKey = host(X-PHP-Script) + ":" + path(X-PHP-Script)
 type scriptKey = string
+
+// scriptOwner names one script's window. The submitting user comes from Exim,
+// the script from a header any local user can write, so an account naming
+// another account's script fills only its own window.
+type scriptOwner struct {
+	script scriptKey
+	user   string
+}
 
 // scriptEvent is one accepted outbound mail from a PHP script. The booleans
 // are computed at acceptance time (Flow A); evaluatePaths counts them in
@@ -134,6 +143,14 @@ func (t *recipientTracker) distinctSince(since time.Time) (count int, known bool
 	return count, known
 }
 
+// activeMsg is a message not yet frozen or seen leaving the queue.
+type activeMsg struct {
+	id       string
+	at       time.Time // accepted
+	sourceIP string
+	tried    time.Time // last failed freeze
+}
+
 // scriptState tracks one script's recent activity. All fields read or
 // written through the embedded mutex.
 type scriptState struct {
@@ -144,7 +161,7 @@ type scriptState struct {
 	firedAt    map[string]time.Time
 	rcpts      recipientTracker
 
-	activeMsgs       map[string]time.Time // msgID -> acceptedAt
+	activeMsgs       map[string]activeMsg // by message ID
 	activeMsgsCapped bool
 
 	lastEvent time.Time
@@ -157,7 +174,7 @@ type scriptState struct {
 func newScriptState() *scriptState {
 	return &scriptState{
 		firedAt:       make(map[string]time.Time, 4),
-		activeMsgs:    make(map[string]time.Time, 64),
+		activeMsgs:    make(map[string]activeMsg, 64),
 		maxEvents:     phpRelayMaxEventsPerScript,
 		maxRejections: phpRelayMaxRejectionsPerScript,
 		maxActiveMsgs: phpRelayMaxActiveMsgsPerScript,
@@ -255,18 +272,19 @@ func (s *scriptState) relayHit(k scriptKey, since time.Time, match func(scriptEv
 	return hit, true
 }
 
-func (s *scriptState) recordActive(msgID string, at time.Time) {
+func (s *scriptState) recordActive(msgID string, at time.Time, sourceIP string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, exists := s.activeMsgs[msgID]; !exists && len(s.activeMsgs) >= s.maxActiveMsgs {
+	known, exists := s.activeMsgs[msgID]
+	if !exists && len(s.activeMsgs) >= s.maxActiveMsgs {
 		// Drop oldest.
 		var oldestID string
 		var oldest time.Time
 		first := true
-		for id, t := range s.activeMsgs {
-			if first || t.Before(oldest) {
+		for id, m := range s.activeMsgs {
+			if first || m.at.Before(oldest) {
 				oldestID = id
-				oldest = t
+				oldest = m.at
 				first = false
 			}
 		}
@@ -276,7 +294,7 @@ func (s *scriptState) recordActive(msgID string, at time.Time) {
 		}
 		delete(s.activeMsgs, oldestID)
 	}
-	s.activeMsgs[msgID] = at
+	s.activeMsgs[msgID] = activeMsg{id: msgID, at: at, sourceIP: sourceIP, tried: known.tried}
 }
 
 func (s *scriptState) removeActive(msgID string) {
@@ -298,14 +316,46 @@ func (s *scriptState) snapshotActiveMsgs() ([]string, bool) {
 	return out, s.activeMsgsCapped
 }
 
+// activeMessages is snapshotActiveMsgs with what each message carries.
+func (s *scriptState) activeMessages() ([]activeMsg, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Collect(maps.Values(s.activeMsgs)), s.activeMsgsCapped
+}
+
+func (s *scriptState) isActive(msgID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.activeMsgs[msgID]
+	return ok
+}
+
+// markTried records a failed freeze.
+func (s *scriptState) markTried(msgID string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m, ok := s.activeMsgs[msgID]; ok {
+		m.tried = now
+		s.activeMsgs[msgID] = m
+	}
+}
+
+// clearCapped starts a new record of evictions. Called before the spool is
+// read back, so an eviction during the read is kept.
+func (s *scriptState) clearCapped() {
+	s.mu.Lock()
+	s.activeMsgsCapped = false
+	s.mu.Unlock()
+}
+
 // pruneActiveMsgsOlderThan drops activeMsgs entries older than cutoff.
 // Called by Flow E's GC to bound the lifetime of unreaped ids.
 func (s *scriptState) pruneActiveMsgsOlderThan(cutoff time.Time) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
-	for id, at := range s.activeMsgs {
-		if at.Before(cutoff) {
+	for id, m := range s.activeMsgs {
+		if m.at.Before(cutoff) {
 			delete(s.activeMsgs, id)
 			n++
 		}
@@ -336,20 +386,30 @@ func (s *scriptState) release(path string, at time.Time) {
 	}
 }
 
-// perScriptWindow keeps a scriptState per scriptKey.
+// perScriptWindow keeps a scriptState per script and submitting user.
 type perScriptWindow struct {
-	states sync.Map // map[scriptKey]*scriptState
+	states sync.Map // map[scriptOwner]*scriptState
 }
 
 func newPerScriptWindow() *perScriptWindow { return &perScriptWindow{} }
 
-func (w *perScriptWindow) getOrCreate(k scriptKey) *scriptState {
-	if v, ok := w.states.Load(k); ok {
+func (w *perScriptWindow) getOrCreate(k scriptKey, user string) *scriptState {
+	owner := scriptOwner{k, user}
+	if v, ok := w.states.Load(owner); ok {
 		return v.(*scriptState)
 	}
 	fresh := newScriptState()
-	actual, _ := w.states.LoadOrStore(k, fresh)
+	actual, _ := w.states.LoadOrStore(owner, fresh)
 	return actual.(*scriptState)
+}
+
+// load returns nil for a script with no window.
+func (w *perScriptWindow) load(k scriptKey, user string) *scriptState {
+	v, ok := w.states.Load(scriptOwner{k, user})
+	if !ok {
+		return nil
+	}
+	return v.(*scriptState)
 }
 
 // SweepIdle drops scriptState entries whose lastEvent is before cutoff.
@@ -389,10 +449,10 @@ func (w *perScriptWindow) PruneActiveMsgs(cutoff time.Time) int {
 // Snapshot returns the current per-script states (for csm phprelay status).
 //
 //nolint:unused // consumed by csm phprelay status command in Task M1
-func (w *perScriptWindow) Snapshot() map[scriptKey]*scriptState {
-	out := make(map[scriptKey]*scriptState)
+func (w *perScriptWindow) Snapshot() map[scriptOwner]*scriptState {
+	out := make(map[scriptOwner]*scriptState)
 	w.states.Range(func(k, v any) bool {
-		out[k.(scriptKey)] = v.(*scriptState)
+		out[k.(scriptOwner)] = v.(*scriptState)
 		return true
 	})
 	return out
@@ -411,6 +471,7 @@ type ipScriptState struct {
 	sampleSubject string
 }
 
+// perIPWindow keeps an ipState per fanoutClient.
 type perIPWindow struct {
 	states   sync.Map // map[string]*ipState
 	capPerIP int
@@ -421,6 +482,17 @@ func newPerIPWindow(capPerIP int) *perIPWindow {
 		capPerIP = 64
 	}
 	return &perIPWindow{capPerIP: capPerIP}
+}
+
+// fanoutClient keys the scripts reached from ip: all of them for an empty user,
+// else only those whose mail that user submitted. The address comes from a
+// header any local user can write, so only the user's own window is evidence
+// other accounts cannot forge, push out or dilute.
+func fanoutClient(user, ip string) string {
+	if user == "" || ip == "" {
+		return ip
+	}
+	return user + " " + ip
 }
 
 func (w *perIPWindow) append(ip string, k scriptKey, at time.Time, subject ...string) {
@@ -1073,66 +1145,80 @@ func (e *evaluator) claimPath(s *scriptState, path string, now time.Time) bool {
 	return true
 }
 
+// relayQualifies is the mail Path 1 counts.
+func relayQualifies(ev scriptEvent) bool { return ev.FromMismatch && ev.AdditionalSignal }
+
+// relayLimit returns the count path compares with its limit, the window it is
+// counted over and whether the script is at or over that limit now. Only
+// fanout depends on sourceIP, and on user as fanoutClient does.
+func (e *evaluator) relayLimit(cfg *config.Config, s *scriptState, path, sourceIP, user string, now time.Time) (count int, window time.Duration, over bool) {
+	relayCfg := cfg.EmailProtection.PHPRelay
+	if !relayCfg.Enabled {
+		return 0, 0, false
+	}
+	switch path {
+	case "header": // Path 1: sustained qualifying events.
+		window = time.Duration(relayCfg.RateWindowMin) * time.Minute
+		count = s.qualifyingCount(now.Add(-window), relayQualifies)
+		over = count >= relayCfg.HeaderScoreVolumeMin
+	case "volume": // Path 2: absolute volume per script in the last 60 min.
+		window = 60 * time.Minute
+		count = s.volumeCount(now.Add(-window))
+		// An unvalidated config can ask for more events than the history holds.
+		over = count >= min(relayCfg.AbsoluteVolumePerHour, phpRelayMaxEventsPerScript) &&
+			!e.scriptIsLowDiversityNotification(s, now.Add(-window), relayCfg.FanoutDistinctRecipients)
+	case "fanout": // Path 4: HTTP-IP fanout. Skipped silently for proxy IPs.
+		if sourceIP == "" || e.policies != nil && e.policies.IsProxyIP(sourceIP) {
+			return 0, 0, false
+		}
+		window = time.Duration(relayCfg.FanoutWindowMin) * time.Minute
+		client := fanoutClient(user, sourceIP)
+		count = e.ips.distinctScriptsSince(client, now.Add(-window))
+		over = count >= relayCfg.FanoutDistinctScripts &&
+			!e.fanoutIsLowDiversityNotification(client, now.Add(-window), relayCfg.FanoutDistinctRecipients)
+	}
+	return count, window, over
+}
+
 // evaluatePaths inspects the script's window state (and IP window) and
 // returns the set of findings that fire at this moment. Cooldowns prevent
 // duplicate emissions per (script, path).
 func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time.Time) []alert.Finding {
 	cfg := e.config()
-	relayCfg := cfg.EmailProtection.PHPRelay
-	if !relayCfg.Enabled {
+	if !cfg.EmailProtection.PHPRelay.Enabled {
 		return nil
 	}
 	var findings []alert.Finding
-	s := e.scripts.getOrCreate(k)
+	s := e.scripts.getOrCreate(k, cpuser)
 
-	// Path 1: sustained qualifying events.
-	win := time.Duration(relayCfg.RateWindowMin) * time.Minute
-	qualifying := s.qualifyingCount(now.Add(-win), func(ev scriptEvent) bool {
-		return ev.FromMismatch && ev.AdditionalSignal
-	})
-	if qualifying >= relayCfg.HeaderScoreVolumeMin {
-		if e.claimPath(s, "header", now) {
-			f := e.makeFinding(k, "header", sourceIP, cpuser, s, fmtHeaderMessage(qualifying, win), now)
-			f.RelayTotal = qualifying
-			f.RelayBreakdown = e.scriptRelayBreakdown(k, now.Add(-win), func(ev scriptEvent) bool {
-				return ev.FromMismatch && ev.AdditionalSignal
-			})
-			findings = append(findings, f)
-		}
+	if qualifying, win, over := e.relayLimit(cfg, s, "header", sourceIP, "", now); over && e.claimPath(s, "header", now) {
+		f := e.makeFinding(k, "header", sourceIP, cpuser, s, fmtHeaderMessage(qualifying, win), now)
+		f.RelayTotal = qualifying
+		f.RelayBreakdown = scriptRelayBreakdown(s, k, now.Add(-win), relayQualifies)
+		findings = append(findings, f)
 	}
 
-	// Path 2: absolute volume per script in the last 60 min.
-	absVol := s.volumeCount(now.Add(-60 * time.Minute))
-	// An unvalidated config can ask for more events than the history holds.
-	if absVol >= min(relayCfg.AbsoluteVolumePerHour, phpRelayMaxEventsPerScript) &&
-		!e.scriptIsLowDiversityNotification(s, now.Add(-60*time.Minute), relayCfg.FanoutDistinctRecipients) {
-		if e.claimPath(s, "volume", now) {
-			f := e.makeFinding(k, "volume", sourceIP, cpuser, s,
-				fmt.Sprintf("Path 2: %d outbound mails from one script in last 60 min", absVol), now)
-			f.RelayTotal = absVol
-			f.RelayBreakdown = e.scriptRelayBreakdown(k, now.Add(-60*time.Minute), func(scriptEvent) bool {
-				return true
-			})
-			findings = append(findings, f)
-		}
+	if absVol, win, over := e.relayLimit(cfg, s, "volume", sourceIP, "", now); over && e.claimPath(s, "volume", now) {
+		f := e.makeFinding(k, "volume", sourceIP, cpuser, s,
+			fmt.Sprintf("Path 2: %d outbound mails from one script in last 60 min", absVol), now)
+		f.RelayTotal = absVol
+		f.RelayBreakdown = scriptRelayBreakdown(s, k, now.Add(-win), func(scriptEvent) bool { return true })
+		findings = append(findings, f)
 	}
 
-	// Path 4: HTTP-IP fanout. Skipped silently for proxy IPs.
-	if sourceIP != "" {
-		if e.policies == nil || !e.policies.IsProxyIP(sourceIP) {
-			fwin := time.Duration(relayCfg.FanoutWindowMin) * time.Minute
-			distinct := e.ips.distinctScriptsSince(sourceIP, now.Add(-fwin))
-			if distinct >= relayCfg.FanoutDistinctScripts &&
-				!e.fanoutIsLowDiversityNotification(sourceIP, now.Add(-fwin), relayCfg.FanoutDistinctRecipients) {
-				if e.claimPath(s, "fanout", now) {
-					f := e.makeFinding(k, "fanout", sourceIP, cpuser, s,
-						fmt.Sprintf("Path 4: HTTP source IP %s triggered %d distinct scripts in last %s", sourceIP, distinct, fwin), now)
-					f.RelayTotal = distinct
-					f.RelayBreakdown = e.fanoutRelayBreakdown(sourceIP, now.Add(-fwin))
-					findings = append(findings, f)
-				}
-			}
-		}
+	// Mail sent to this host over SMTP is only in its submitter's own window.
+	user := ""
+	distinct, win, over := e.relayLimit(cfg, s, "fanout", sourceIP, user, now)
+	if !over {
+		user = cpuser
+		distinct, win, over = e.relayLimit(cfg, s, "fanout", sourceIP, user, now)
+	}
+	if over && e.claimPath(s, "fanout", now) {
+		f := e.makeFinding(k, "fanout", sourceIP, cpuser, s,
+			fmt.Sprintf("Path 4: HTTP source IP %s triggered %d distinct scripts in last %s", sourceIP, distinct, win), now)
+		f.RelayTotal = distinct
+		f.RelayBreakdown = e.fanoutRelayBreakdown(user, sourceIP, now.Add(-win))
+		findings = append(findings, f)
 	}
 
 	return findings
@@ -1184,7 +1270,7 @@ func (e *evaluator) formRelayFindings(k scriptKey, ip, cpuser string, spread int
 		var subjects []string
 		for _, sk := range scripts {
 			fmt.Fprintf(&details, "\n  %s (account %s): %d", sk, shares[sk].CPUser, shares[sk].Count)
-			if s := e.formRelaySubject(shares[sk].Raw, key, since); s != "" && len(subjects) < 3 && !slices.Contains(subjects, s) {
+			if s := e.formRelaySubject(shares[sk].Raw, shares[sk].CPUser, key, since); s != "" && len(subjects) < 3 && !slices.Contains(subjects, s) {
 				subjects = append(subjects, s)
 			}
 		}
@@ -1265,8 +1351,8 @@ func (e *evaluator) finishFinding(f alert.Finding, queued bool) {
 	case "form_relay_script":
 		e.form.releaseScript(f.ScriptKey, f.Timestamp)
 	default:
-		if v, ok := e.scripts.states.Load(f.ScriptKey); ok {
-			v.(*scriptState).release(f.Path, f.Timestamp)
+		if s := e.scripts.load(f.ScriptKey, f.CPUser); s != nil {
+			s.release(f.Path, f.Timestamp)
 		}
 	}
 }
@@ -1275,13 +1361,14 @@ func (e *evaluator) finishFinding(f alert.Finding, queued bool) {
 // part of s.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// formRelaySubject returns the latest subject script k sent for client key.
-func (e *evaluator) formRelaySubject(k scriptKey, key string, since time.Time) string {
-	v, ok := e.scripts.states.Load(k)
-	if !ok {
+// formRelaySubject returns the latest subject user's script k sent for client
+// key.
+func (e *evaluator) formRelaySubject(k scriptKey, user, key string, since time.Time) string {
+	s := e.scripts.load(k, user)
+	if s == nil {
 		return ""
 	}
-	hit, _ := v.(*scriptState).relayHit(k, since, func(ev scriptEvent) bool {
+	hit, _ := s.relayHit(k, since, func(ev scriptEvent) bool {
 		return formRelayKey(ev.SourceIP) == key
 	})
 	return hit.SampleSubject
@@ -1308,12 +1395,13 @@ func (e *evaluator) scriptIsLowDiversityNotification(s *scriptState, since time.
 // when recipient data is known AND the distinct recipient count is below the
 // configured minimum, so Path 4 still fires whenever recipients are diverse
 // (real relay) or unknown (recipient parsing gap -- fail open). A non-positive
-// threshold disables the gate and preserves the original behavior.
-func (e *evaluator) fanoutIsLowDiversityNotification(sourceIP string, since time.Time, minRcpt int) bool {
+// threshold disables the gate and preserves the original behavior. client is a
+// fanoutClient.
+func (e *evaluator) fanoutIsLowDiversityNotification(client string, since time.Time, minRcpt int) bool {
 	if minRcpt <= 0 || e.ips == nil {
 		return false
 	}
-	count, known := e.ips.distinctRecipientsSince(sourceIP, since)
+	count, known := e.ips.distinctRecipientsSince(client, since)
 	return known && count < minRcpt
 }
 
@@ -1339,35 +1427,54 @@ func (e *evaluator) makeFinding(k scriptKey, path, sourceIP, cpuser string, s *s
 	}
 }
 
-func (e *evaluator) scriptRelayBreakdown(k scriptKey, since time.Time, match func(scriptEvent) bool) []alert.RelayScriptHit {
-	hit, ok := e.scripts.getOrCreate(k).relayHit(k, since, match)
+func scriptRelayBreakdown(s *scriptState, k scriptKey, since time.Time, match func(scriptEvent) bool) []alert.RelayScriptHit {
+	hit, ok := s.relayHit(k, since, match)
 	if !ok {
 		return nil
 	}
 	return []alert.RelayScriptHit{hit}
 }
 
-func (e *evaluator) fanoutRelayBreakdown(sourceIP string, since time.Time) []alert.RelayScriptHit {
+func (e *evaluator) fanoutRelayBreakdown(user, sourceIP string, since time.Time) []alert.RelayScriptHit {
 	if e.ips == nil || sourceIP == "" {
 		return nil
 	}
-	samples := e.ips.relaySamplesSince(sourceIP, since)
+	samples := e.ips.relaySamplesSince(fanoutClient(user, sourceIP), since)
 	if len(samples) == 0 {
 		return nil
 	}
+	counted := make(map[scriptKey]alert.RelayScriptHit, len(samples))
+	for _, sample := range samples {
+		counted[sample.ScriptKey] = alert.RelayScriptHit{}
+	}
+	if e.scripts != nil {
+		e.scripts.states.Range(func(k, v any) bool {
+			script := k.(scriptOwner).script
+			total, wanted := counted[script]
+			if !wanted {
+				return true
+			}
+			hit, ok := v.(*scriptState).relayHit(script, since, func(ev scriptEvent) bool {
+				return ev.SourceIP == sourceIP
+			})
+			if ok {
+				// Several users can name one script.
+				hit.Hits += total.Hits
+				if total.LastSeen.After(hit.LastSeen) {
+					hit.LastSeen = total.LastSeen
+					hit.SampleSubject = total.SampleSubject
+				}
+				counted[script] = hit
+			}
+			return true
+		})
+	}
 	out := make([]alert.RelayScriptHit, 0, len(samples))
 	for _, sample := range samples {
-		hit := sample
-		if e.scripts != nil {
-			if v, ok := e.scripts.states.Load(scriptKey(sample.ScriptKey)); ok {
-				if counted, ok := v.(*scriptState).relayHit(scriptKey(sample.ScriptKey), since, func(ev scriptEvent) bool {
-					return ev.SourceIP == sourceIP
-				}); ok {
-					hit = counted
-				}
-			}
+		if hit := counted[sample.ScriptKey]; hit.Hits > 0 {
+			sample = hit
 		}
-		out = append(out, hit)
+		out = append(out, sample)
 	}
 	sortRelayScriptHits(out)
 	return out
@@ -1547,8 +1654,8 @@ func (e *evaluator) reapCompletedMsg(line string) {
 	if !found {
 		return
 	}
-	if v, loaded := e.scripts.states.Load(scriptKey(entry.ScriptKey)); loaded {
-		v.(*scriptState).removeActive(msgID)
+	if s := e.scripts.load(entry.ScriptKey, entry.CPUser); s != nil {
+		s.removeActive(msgID)
 	}
 }
 

@@ -786,6 +786,7 @@
       "internal/antispam/learn.Engine.gaps": "learning ledger intent records in CSM's bbolt store",
       "internal/antispam/learn.Engine.recoverBodies": "learning ledger cluster and intent records in CSM's store",
       "internal/antispam/learn.Engine.scanTargets": "learning ledger target records in CSM's bbolt store",
+      "internal/antispam/learn.Engine.settle": "learning ledger request records in CSM's bbolt store",
       "internal/antispam/learn.Ledger.reportIndex": "learning ledger intent records in CSM's bbolt store",
       "internal/antispam/learn.LedgerView.get": "any learning ledger record in CSM's bbolt store",
       "internal/antispam/learn.Publisher.AuditTurn": "learning ledger target records in CSM's bbolt store",

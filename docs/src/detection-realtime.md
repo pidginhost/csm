@@ -637,7 +637,7 @@ Limits of the lookup:
 
 This check detects authenticated outbound Exim deliveries where the same mailbox is sending through public-cloud relay sources. The finding is `email_cloud_relay_abuse`.
 
-The realtime Exim mainlog watcher evaluates new accepted deliveries. A bounded startup replay covers recent lines already on disk. The replay reads the time zone and process ID that Exim's `log_timezone` and `pid` log selector add. A restart does not repeat an alert for sends already reported.
+The realtime Exim mainlog watcher evaluates new accepted deliveries. A bounded startup replay covers recent lines already on disk. The replay reads the time zone and process ID that Exim's `log_timezone` and `pid` log selector add. It checks every 60-minute window with the same limits as the realtime watcher. The finding names the newest send from an address that took part in a burst. Later cloud sends from other addresses are listed in the details and never block their address. A restart repeats the alert only when the mailbox has sent more cloud mail since.
 
 Under the global auto-response and dry-run settings, CSM suspends the abused mailbox's logins and outgoing mail. The account-wide mail hold is the fallback.
 
@@ -1201,13 +1201,23 @@ The detector runs five paths. Paths 1, 2, 2b and 4 fire `email_php_relay_abuse` 
 
 | Path | Scope | Finding |
 |------|-------|---------|
-| **Path 1: header score** | Per script, using the `host:/path` from the `X-PHP-Script` Exim header | `email_php_relay_abuse` |
-| **Path 2: absolute volume per script** | Per script, using the same `host:/path` | `email_php_relay_abuse` |
+| **Path 1: header score** | Per script and hosting account, using the `host:/path` from the `X-PHP-Script` Exim header | `email_php_relay_abuse` |
+| **Path 2: absolute volume per script** | Per script and hosting account, using the same `host:/path` | `email_php_relay_abuse` |
 | **Path 2b: account log-tail volume** | Per cPanel user | `email_php_relay_abuse` |
 | **Path 4: HTTP-IP fanout** | Per HTTP source IP across distinct scripts | `email_php_relay_abuse` |
 | **Path 6: client recipient spread** | Per client IP across every script and account | See [What Path 6 raises](#what-path-6-raises) |
 
 Paths 2 and 4 use a recipient-diversity gate that suppresses only known low-recipient notification mail. Path 5 (behavioral baseline) is deferred to Stage 2.
+
+How a message reached Exim decides what CSM does with it:
+
+| Mail | Paths 1, 2 and 4 | Path 2b | Path 6 | Freezing |
+|------|------------------|---------|--------|----------|
+| Submitted by a process of an account (PHP `mail()`, `sendmail`) | Counted for the account | Counted | Counted | Yes |
+| Sent by SMTP from this host to itself, for example by a PHP `sendmail_path` that connects to `localhost` | Paths 2 and 4 count it for Exim's own user, apart from every account | Not counted | Not counted | Never |
+| Received from another server | Not counted | Not counted | Not counted | Never |
+
+Exim does not record which account sent mail by SMTP, and the sender can write any `X-PHP-Script` header. A finding for such mail therefore names Exim's user (`mailnull` on cPanel) and the script in the header, and you decide what to stop. A mailing list that sends its copies through `localhost` keeps the header of the original message, so a post from a PHP script to a large list can raise Path 2. Use `csm phprelay ignore-script` for such a script.
 
 How CSM reads the source address and the script label from `X-PHP-Script` is in [The X-PHP-Script header](#the-x-php-script-header).
 
@@ -1369,6 +1379,20 @@ The client's address, or its IPv6 /64, becomes staff only on that account, whose
 Operator suppressions (`csm phprelay ignore-script <host:/path>`) short-circuit the pipeline before any path scoring runs. You can opt a known-noisy contact form out individually without disabling the detector.
 
 An ignore on a lowercase `host:/path` ending at the PHP file also covers that file reached with extra path after it or a different host case.
+
+### How long a script stays under freeze
+
+With `auto_response.php_relay.freeze: true`, a finding from Path 1, 2 or 4 puts its script under freeze. CSM then checks the script every second:
+
+- While the script is over the limit, CSM freezes its new and deferred mail, up to `max_actions_per_minute` for the whole host. This raises no further findings. Each freeze is in the audit log.
+- The first check that finds the script below the limit stops the freezing. Mail already frozen stays frozen.
+- If the script goes over the same limit again within 30 minutes, freezing starts again without a new finding.
+
+Only mail of the hosting account that went over the limit is frozen, even when another account sends under the same script name. For Path 4, freezing after the first batch covers only mail that a client over the limit caused, and only while that client goes over the limit with this account's scripts alone. A finding raised by scripts of several accounts freezes one batch each time it repeats.
+
+Mail CSM has not tried yet comes first, newest first. Hosting accounts take turns, and so do the scripts of one account. Exim refuses to freeze a message it is delivering at that moment. CSM tries it again after a minute or later, using only the part of the rate that new mail leaves over. A message an administrator thawed is not frozen again, also after CSM restarts.
+
+An `ignore-script`, a suppression rule for the finding or a dry run also stops the freezing.
 
 ### Startup scan and spool overflow
 

@@ -28,9 +28,9 @@ type StatusCluster struct {
 }
 
 // RequestStatus reads the given request IDs, or every unfinished request
-// when ids is empty. A deferred request changed nothing and is not listed,
-// since only a run with the same ID would finish it. It only reads, so it is safe beside a running
-// engine and when none runs.
+// when ids is empty. A deferred or failed request changed nothing and is
+// not listed, since only a run with the same ID would finish it. It only
+// reads, so it is safe beside a running engine and when none runs.
 func RequestStatus(l *Ledger, ids []string) ([]Status, error) {
 	var out []Status
 	err := l.View(func(v LedgerView) error {
@@ -40,7 +40,7 @@ func RequestStatus(l *Ledger, ids []string) ([]Status, error) {
 				if err := json.Unmarshal(data, &o); err != nil {
 					return errors.New("learning ledger request record is unreadable")
 				}
-				if !o.Done && (o.Outcome == nil || o.Outcome.Outcome != ResultDeferred) {
+				if !o.Done && (o.Outcome == nil || o.Outcome.Outcome != ResultDeferred && o.Outcome.Outcome != ResultFailed) {
 					ids = append(ids, string(k))
 				}
 				return nil

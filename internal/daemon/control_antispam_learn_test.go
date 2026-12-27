@@ -238,6 +238,23 @@ func TestControlLearnAuditRecord(t *testing.T) {
 	}
 }
 
+// A reserved request carries its recorded outcome. A timeout without one
+// reserved nothing, so the action record must not call it pending.
+func TestControlLearnTimeoutIsNotPending(t *testing.T) {
+	d := newDaemonForListener(t)
+	d.cfg.EmailProtection.Antispam.Enabled = true
+	d.cfg.EmailProtection.Antispam.Learning.Enabled = true
+	withLearner(t, &fakeLearner{res: learn.OperatorResult{RequestID: strings.Repeat("ab", 16)}, err: context.DeadlineExceeded})
+	recs := captureActions(t)
+	cl := &ControlListener{d: d}
+	if _, err := cl.handleAntispamLearn(learnArgs(t, learn.ActionSpam, "x.eml", "body")); err == nil {
+		t.Fatal("timeout reported as success")
+	}
+	if len(*recs) != 1 || (*recs)[0].Result != actionlog.Failed || !strings.Contains((*recs)[0].Reason, "outcome "+learn.ResultFailed) {
+		t.Fatalf("records %+v", *recs)
+	}
+}
+
 // A deferred request changed nothing; its action record says it was held
 // back, not that it failed.
 func TestControlLearnDeferredIsRefused(t *testing.T) {

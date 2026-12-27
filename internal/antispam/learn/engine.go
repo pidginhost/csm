@@ -43,7 +43,10 @@ const (
 	ResultPending   = "pending"
 	// ResultDeferred: nothing was reserved or changed, so nothing finishes
 	// the request in the background; a new run is needed.
-	ResultDeferred  = "deferred"
+	ResultDeferred = "deferred"
+	// ResultFailed: the request failed before anything was reserved. It
+	// changed nothing; a run with the same ID or a new one is safe.
+	ResultFailed    = "failed"
 	ResultForgotten = "forgotten"
 	ResultNoMatch   = "no-match"
 	ResultPartial   = "partial"
@@ -165,6 +168,7 @@ type Engine struct {
 	seenEpoch    uint64
 	started      bool
 	recovered    bool
+	settled      bool
 	bindErr      error
 	frozen       bool
 	stateErr     error
@@ -387,6 +391,49 @@ func (e *Engine) recover(ctx context.Context) error {
 	return nil
 }
 
+// settle records requests that ended with no outcome and no reservation as
+// failed: nothing else finishes them. The owner runs one request at a time,
+// so between turns such a record is a failure, a crash or a lost write.
+func (e *Engine) settle() error {
+	if e.settled {
+		return nil
+	}
+	if err := e.cfg.Ledger.Update(func(tx LedgerTx) error {
+		var ended []OpRecord
+		if err := tx.tx.ForEach(store.LearnOpsBucket, func(_, data []byte) error {
+			var o OpRecord
+			if err := json.Unmarshal(data, &o); err != nil {
+				return errors.New("learning ledger request record is unreadable")
+			}
+			if !o.Done && (o.Outcome == nil || o.Outcome.Outcome == "") {
+				ended = append(ended, o)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, o := range ended {
+			if _, reserved, err := tx.Intent(o.RequestID); err != nil {
+				return err
+			} else if reserved {
+				continue
+			}
+			if o.Outcome == nil {
+				o.Outcome = &OpOutcome{}
+			}
+			o.Outcome.Outcome = ResultFailed
+			if err := tx.PutOp(o); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("%w: %w", ErrStateIO, err)
+	}
+	e.settled = true
+	return nil
+}
+
 // note turns an error into the problem state it reveals.
 func (e *Engine) note(err error) {
 	if errors.Is(err, ErrStateIO) {
@@ -491,7 +538,7 @@ func (e *Engine) background(ctx context.Context) {
 		return
 	}
 	// Cleanup failures hold admissions, but must not hold native deletion.
-	errs := []error{e.recover(ctx)}
+	errs := []error{e.recover(ctx), e.settle()}
 	now := e.cfg.Now()
 	prog, err := e.pub.AuditTurn(ctx, AuditBatch, now)
 	errs = append(errs, err)
@@ -1290,6 +1337,8 @@ func (e *Engine) operator(caller context.Context, r OperatorRequest) (OperatorRe
 	}
 	if err != nil {
 		e.note(err)
+		e.settled = false
+		e.note(e.settle())
 		return res, err
 	}
 	if r.Action == ActionSpam {
@@ -1306,6 +1355,8 @@ func (e *Engine) operator(caller context.Context, r OperatorRequest) (OperatorRe
 	}); err != nil {
 		err = fmt.Errorf("%w: %w", ErrStateIO, err)
 		e.note(err)
+		e.settled = false
+		e.note(e.settle())
 		return res, err
 	}
 	return result, nil

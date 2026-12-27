@@ -71,6 +71,12 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm store reset-clock` resumes automatic blocks after the system clock ran ahead and was synchronised again, and `csm doctor` shows how long they would otherwise wait.
 - CSM now blocks an address again on its next attack when its earlier block expired while the server was down.
 - Exposed-file virtual patches now stay in the checked directory and report a failure when the account replaces that directory meanwhile.
+- With PHP relay freezing on, CSM now keeps freezing a script's mail for as long as its hosting account stays over a relay limit.
+- PHP relay limits now count each script separately for every hosting account.
+- Mail from other servers no longer raises PHP relay alerts and can no longer get a hosted site's queued mail frozen.
+- Hosting accounts can no longer get each other's mail frozen when sites send it by SMTP to `localhost`. PHP relay alerts for such mail continue.
+- After a restart, CSM now reports a mailbox abused from several cloud addresses even when it sent more mail from one address in another hour.
+- When a mailbox is abused from cloud servers, a restart no longer blocks an address that only sent mail after the attack.
 
 ### Changed
 
@@ -181,6 +187,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Changing a live monitor's backend, poll interval or dropper settings now reports that a restart is needed. Before, a reload accepted the change without applying it.
 - Renaming a large directory outside every site, such as a backup rotation, no longer raises a high alert about an unfinished directory check.
 - Delayed mail that stays queued for hours no longer raises a PHP relay alert or gets frozen when Exim updates its queue file.
+- After a restart, PHP relay freezing starts with new mail, and frozen, thawed or delivered messages no longer raise a failure alert.
+- PHP relay detection now reads the recipients and freeze state of a queued message also when the mail server keeps empty variables with it.
 - When a timed firewall settings rollback cannot restore the previous config, CSM now retries until it succeeds instead of leaving the unconfirmed settings live.
 - A failed confirmation of firewall settings in the Web UI now leaves the rollback timer running.
 - When the restart after a firewall settings rollback fails, CSM now retries it instead of running with the unconfirmed settings.
@@ -302,6 +310,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Cleaning no longer turns a site file into plain text when the injection shares a line with a PHP tag.
 - CSM no longer reports or removes an `.htaccess` error page that points to one of the account's own domains.
 - The WP-Cron fix now works on sites that already set `DISABLE_WP_CRON` to false, and CSM reports earlier fixes that had no effect.
+- `csm antispam learn --status` now shows a request that failed as failed, instead of listing it as unfinished forever.
 
 ## [4.24.0] - 2026-12-26
 

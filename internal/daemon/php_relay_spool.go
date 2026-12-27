@@ -261,6 +261,10 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	if err != nil || h.XPHPScript == "" && !h.RepeatedPHPScript {
 		return
 	}
+	// Other servers' mail says nothing about this host.
+	if h.FromNetwork && (p.policies == nil || !p.policies.IsHostIP(h.HostIP)) {
+		return
+	}
 	msgID := msgIDFromPath(path)
 	if msgID == "" {
 		return
@@ -297,7 +301,7 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		})
 	}
 
-	state := p.eng.scripts.getOrCreate(sig.ScriptKey)
+	state := p.eng.scripts.getOrCreate(sig.ScriptKey, h.EnvelopeUser)
 	// Path 2 includes cron-driven mail without an HTTP source IP, so every
 	// script event carries its recipient parse outcome into the script window.
 	state.appendMessage(scriptEvent{
@@ -308,7 +312,11 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		AdditionalSignal: sig.AdditionalSignal,
 		SourceIP:         sig.SourceIP,
 	}, h.Recipients)
-	state.recordActive(msgID, at)
+	// Settled mail counts, but needs no freeze. Mail sent to this host over
+	// SMTP may be any account's, so it is reported and never frozen.
+	if !h.Frozen && !h.ManualThaw && !h.FromNetwork {
+		state.recordActive(msgID, at, sig.SourceIP)
+	}
 
 	if p.policies == nil || !p.policies.IsProxyIP(sig.SourceIP) {
 		fanoutRecipients := h.Recipients
@@ -317,7 +325,14 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 			// notifications suppress this message's fanout window.
 			fanoutRecipients = nil
 		}
-		p.eng.ips.appendMessage(sig.SourceIP, sig.ScriptKey, at, h.Subject, fanoutRecipients, auth)
+		windows := []string{h.EnvelopeUser}
+		if !h.FromNetwork {
+			// The shared window can get any account's mail frozen.
+			windows = append(windows, "")
+		}
+		for _, user := range windows {
+			p.eng.ips.appendMessage(fanoutClient(user, sig.SourceIP), sig.ScriptKey, at, h.Subject, fanoutRecipients, auth)
+		}
 	}
 	formEligible := p.recordFormRelay(h, sig, auth, domainErr, msgID, at)
 
@@ -489,24 +504,14 @@ func runStartupSpoolWalker(spoolRoot string, p *spoolPipeline) {
 	p.SetRebuilding(false)
 
 	// Re-evaluation pass.
-	snap := p.eng.scripts.Snapshot()
-	for k, s := range snap {
+	for k := range p.eng.scripts.Snapshot() {
 		// We don't have per-script source IP in the snapshot; pass empty
 		// sourceIP. Path 4 (HTTP-IP fanout) is keyed off perIPWindow which
 		// was already populated in OnFile, so an empty SourceIP here just
 		// means the per-script Path 4 finding doesn't carry an IP -- the
 		// window itself still triggers correctly via direct OnFile calls
 		// during normal operation.
-		cpuser := ""
-		// Best-effort cpuser: read it from any active msgID's index entry.
-		if p.msgIndex != nil {
-			if ids, _ := s.snapshotActiveMsgs(); len(ids) > 0 {
-				if e, ok := p.msgIndex.Get(ids[0]); ok {
-					cpuser = e.CPUser
-				}
-			}
-		}
-		for _, f := range p.eng.evaluatePaths(k, "", cpuser, now) {
+		for _, f := range p.eng.evaluatePaths(k.script, "", k.user, now) {
 			p.alerter(f)
 		}
 	}

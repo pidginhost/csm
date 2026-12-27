@@ -31,6 +31,8 @@ func FuzzParseHeadersReader(f *testing.F) {
 	// Recipient-block anchoring edge cases.
 	f.Add("id-H\nuser 100 100\n<u@example.com>\n0 0\n-local\n2\na@example.com\nb@example.org\n\n037  Subject: Two\n")
 	f.Add("id-H\nuser 100 100\n<u@example.com>\n0 0\n-local\n9\nonly@example.com\n\n037  Subject: Mismatch\n")
+	// A variable whose value holds a blank line and a header.
+	f.Add("id-H\nuser 100 100\n<u@example.com>\n0 0\n-aclm _x 19\n\n012  Subject: old\n\n-local\n1\nrcpt@example.com\n\n012  Subject: a\n")
 	// Truncated / malformed / empty.
 	f.Add("id-H\nuser 100 100\n")
 	f.Add("only-one-line")

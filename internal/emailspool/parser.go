@@ -100,6 +100,15 @@ type Headers struct {
 	Incomplete   bool
 	EnvelopeUser string
 	EnvelopeUID  int
+	// Frozen is Exim's mark for a message it will not deliver, ManualThaw its
+	// mark for one an administrator released again.
+	Frozen     bool
+	ManualThaw bool
+	// FromNetwork means Exim received the message over a connection, a local
+	// one included. EnvelopeUser is then Exim's own user, not the sender.
+	// HostIP is the other end, "" when it cannot be read.
+	FromNetwork bool
+	HostIP      string
 	// ReceivedAt is when Exim accepted the message. It survives a rewrite of
 	// the file; zero when the line is absent or malformed.
 	ReceivedAt time.Time
@@ -153,6 +162,12 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	limited := &io.LimitedReader{R: r, N: MaxSpoolFileBytes + 1}
 	sc := bufio.NewScanner(limited)
 	sc.Buffer(make([]byte, 0, 8192), MaxSpoolHeaderBytes)
+	lineBytes := 0 // of the current line in the file, its line ending included
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		n, line, err := bufio.ScanLines(data, atEOF)
+		lineBytes = n
+		return n, line, err
+	})
 
 	// Line 1: msgID-H (we ignore the value; presence is enough)
 	if !sc.Scan() {
@@ -183,6 +198,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	// headers AFTER a blank line that follows the recipient list; recipients
 	// are preceded by a numeric count line.
 	inHeaders := false
+	variableBytes := 0 // left of an ACL variable's value and its newline
 	var preamble []string
 	var current *string
 	scriptSeen := false
@@ -190,8 +206,17 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	for sc.Scan() {
 		line := sc.Text()
 		if !inHeaders {
+			// The value may hold any text, blank and option lines included.
+			if variableBytes > 0 {
+				variableBytes -= lineBytes
+				continue
+			}
 			if line == "" {
 				inHeaders = true
+				continue
+			}
+			if n, ok := aclValueLength(line); ok {
+				variableBytes = n + 1
 				continue
 			}
 			preamble = append(preamble, line)
@@ -257,6 +282,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 		return Headers{}, errors.New("missing header section separator")
 	}
 	h.ReceivedAt = eximReceivedAt(preamble)
+	h.readOptions(preamble)
 	h.Recipients = extractEximRecipients(preamble)
 	return h, nil
 }
@@ -271,6 +297,23 @@ func eximReceivedAt(preamble []string) time.Time {
 		return time.Time{}
 	}
 	return time.Unix(sec, 0)
+}
+
+// readOptions sets the fields that Exim's "-name [value]" lines give.
+func (h *Headers) readOptions(preamble []string) {
+	for _, line := range preamble {
+		switch name, value, _ := sourceOption(line); name {
+		case "frozen":
+			h.Frozen = true
+		case "manual_thaw":
+			h.ManualThaw = true
+		case "host_address":
+			h.FromNetwork = true
+			if addr := hostAddress(value); addr.IsValid() {
+				h.HostIP = addr.String()
+			}
+		}
+	}
 }
 
 // extractEximRecipients recovers the envelope recipient addresses from the

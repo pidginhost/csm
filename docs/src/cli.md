@@ -814,7 +814,7 @@ Flags can come before or after the key or mode.
 
 | Value | Effect |
 |-------|--------|
-| `on` | Freeze findings are emitted but no `exim -Mf` runs. |
+| `on` | Freeze findings are emitted but no `exim -Mf` runs. The audit log lists the messages queued when the finding was raised, not those sent later. |
 | `off` | Live freezes. |
 | `reset` | Clears the runtime override and falls back to bbolt or `csm.yaml`. |
 

@@ -33,7 +33,7 @@ func BenchmarkSpoolHeaderRead(b *testing.B) {
 
 func BenchmarkPerScriptWindowAppend(b *testing.B) {
 	psw := newPerScriptWindow()
-	s := psw.getOrCreate("k:/p")
+	s := psw.getOrCreate("k:/p", "u")
 	e := scriptEvent{At: time.Now(), MsgID: "m", FromMismatch: true, AdditionalSignal: true}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

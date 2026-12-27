@@ -52,12 +52,52 @@ func TestOneEngineDownIsReported(t *testing.T) {
 	}
 }
 
+// An engine without rules is no fault, but it cannot stand in for the one
+// that is down either: nothing scans the mail, so tempfail defers it.
+func TestOnlyUsableEngineDownFollowsFailMode(t *testing.T) {
+	const id = "1aBcDe-DOWN02-XX"
+	for mode, want := range map[string]uint32{"open": FAN_ALLOW, "tempfail": FAN_DENY} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			buildEximSpoolWithAttachment(t, dir, id)
+			sw, _ := extractWatcher(mode, inProcessExtractor{})
+			sw.orchestrator = emailav.NewOrchestrator([]emailav.Scanner{noEnginesAvailableScanner{}, emailav.NewYaraXScanner(nil)}, 5*time.Second)
+			responses := captureResponses(t)
+			sw.handleSpoolEvent(bodyEvent(t, dir, id))
+			if got := responses(); len(got) != 1 || got[0].response != want {
+				t.Fatalf("responses %+v, want %d", got, want)
+			}
+		})
+	}
+}
+
 type hangingScanner struct{ cleanScanner }
 
 func (hangingScanner) Name() string { return "stub-hang" }
 func (hangingScanner) Scan(emailav.Part) (emailav.Verdict, error) {
 	time.Sleep(200 * time.Millisecond)
 	return emailav.Verdict{}, nil
+}
+
+// An engine that answers and then fails is not an engine that is down: the
+// scan is incomplete although the other engine found nothing.
+func TestFailingEngineFollowsFailMode(t *testing.T) {
+	const id = "1aBcDe-FAIL00-XX"
+	for name, failing := range map[string]emailav.Scanner{"error": erroringScanner{}, "timeout": hangingScanner{}} {
+		for mode, want := range map[string]uint32{"open": FAN_ALLOW, "tempfail": FAN_DENY} {
+			t.Run(name+" "+mode, func(t *testing.T) {
+				dir := t.TempDir()
+				buildEximSpoolWithAttachment(t, dir, id)
+				sw, _ := extractWatcher(mode, inProcessExtractor{})
+				sw.orchestrator = emailav.NewOrchestrator([]emailav.Scanner{cleanScanner{}, failing}, 50*time.Millisecond)
+				responses := captureResponses(t)
+				sw.handleSpoolEvent(bodyEvent(t, dir, id))
+				if got := responses(); len(got) != 1 || got[0].response != want {
+					t.Fatalf("responses %+v, want %d", got, want)
+				}
+			})
+		}
+	}
 }
 
 // Malware one engine found is reported and quarantined although the other

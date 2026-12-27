@@ -200,7 +200,17 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 		})
 	})
 
-	// 12. Flow E maintenance ticker.
+	// 12. Freeze what a script over its limit keeps sending after its finding.
+	d.wg.Add(1)
+	obs.Go("php-relay-freeze", func() {
+		defer d.wg.Done()
+		freezer.run(ctx, eng, func(f alert.Finding) bool {
+			return ignores.Covers(f.ScriptKey) ||
+				len(filterUnsuppressedFindings(d.store, []alert.Finding{f}, d.store.LoadSuppressions())) == 0
+		})
+	})
+
+	// 13. Flow E maintenance ticker.
 	d.wg.Add(1)
 	obs.Go("php-relay-flow-e", func() {
 		defer d.wg.Done()

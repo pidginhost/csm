@@ -27,7 +27,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **Subnet blocking** | Blocks an IPv4 /24 or IPv6 /64 after several of its addresses were blocked. See [Subnet blocking](#subnet-blocking). |
 | **Permblock escalation** | Lengthens a temporary block to 30 days after `permblock_count` repeated offenses within `permblock_interval`. A new block in the 30 days after it expires qualifies for another 30 days. |
 | **Suspend mailbox** | After confirmed credential abuse, restricts logins and outgoing mail on cPanel or disables sign-in on Stalwart. See [Mailbox suspension](#mailbox-suspension). |
-| **Auto-freeze (PHP relay)** | On cPanel, freezes active Exim messages attributed to a high-confidence PHP-relay finding. It has its own dry-run control and rate limit. See [PHP-relay CLI](cli.md#php-relay-mail-abuse-cpanel-only). |
+| **Auto-freeze (PHP relay)** | On cPanel, freezes active Exim messages attributed to a high-confidence PHP-relay finding, and keeps freezing while the script stays over the limit. It has its own dry-run control and rate limit. See [How long a script stays under freeze](detection-realtime.md#how-long-a-script-stays-under-freeze) and [PHP-relay CLI](cli.md#php-relay-mail-abuse-cpanel-only). |
 
 With `clean_database` on, CSM also removes confirmed malicious scripts from WordPress options and ends the sessions that suspicious addresses hold on a hijacked site:
 

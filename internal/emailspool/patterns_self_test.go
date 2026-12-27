@@ -72,3 +72,24 @@ func TestIsProxyIPSelfDoesNotShadowConfiguredCIDR(t *testing.T) {
 		t.Error("operator-configured proxy CIDR must still match after self refresh")
 	}
 }
+
+// A proxy forwards other people's requests; only this host's own addresses say
+// a connection started here.
+func TestIsHostIP(t *testing.T) {
+	old := hostIPsFunc
+	hostIPsFunc = func() []net.IP { return []net.IP{net.ParseIP("192.0.2.10"), net.ParseIP("2001:db8::2")} }
+	t.Cleanup(func() { hostIPsFunc = old })
+	p := &Policies{proxyNets: []*net.IPNet{{IP: net.IPv4(198, 51, 100, 0), Mask: net.CIDRMask(24, 32)}}}
+	p.RefreshSelfIPs()
+	for ip, want := range map[string]bool{
+		"127.0.0.1": true, "::1": true, "192.0.2.10": true, "2001:db8::2": true,
+		"192.0.2.11": false, "198.51.100.7": false, "": false, "x": false,
+	} {
+		if got := p.IsHostIP(ip); got != want {
+			t.Errorf("IsHostIP(%q) = %t, want %t", ip, got, want)
+		}
+	}
+	if !p.IsProxyIP("198.51.100.7") {
+		t.Error("198.51.100.7 must still count as a proxy")
+	}
+}

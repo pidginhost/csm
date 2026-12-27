@@ -45,7 +45,11 @@ CSM scans recovered attachments even when incomplete extraction defers delivery.
 
 ### One engine down
 
-When one engine is unavailable and the other works, CSM scans mail with the working one and raises an `email_av_degraded` warning that names the engine that is down. `fail_mode` does not apply. The warning also appears on a host that has no ClamAV, because its mail is scanned with YARA-X only. A build without YARA-X, or one with no YARA rules, raises no warning for YARA-X.
+When one engine is unavailable and the other works, CSM scans mail with the working one and raises an `email_av_degraded` warning that names the engine that is down. Mail keeps flowing under either `fail_mode`. `tempfail` defers mail for an unavailable engine only when no engine can scan at all.
+
+An engine is unavailable when it does not answer the check CSM makes before each scan. An engine that answers and then fails or times out leaves the scan incomplete. CSM raises `email_av_scan_error` or `email_av_timeout`, and `fail_mode: tempfail` defers the message even when the other engine found nothing. This can happen while ClamAV starts, restarts or loads signatures.
+
+The warning also appears on a host that has no ClamAV, because its mail is scanned with YARA-X only. A build without YARA-X, or one with no YARA rules, does not count as an engine that is down and raises no warning for YARA-X. If ClamAV is then unavailable too, no engine can scan and `fail_mode` decides.
 
 While ClamAV does not answer, CSM looks for it again on the configured socket and in the usual packaged locations. It moves only to a socket in a directory that no other account can write to. `csm validate --deep` reports a configured socket in any other directory as an error.
 

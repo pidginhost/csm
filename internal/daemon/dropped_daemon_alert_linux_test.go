@@ -228,7 +228,7 @@ func TestPHPRelayStartupSettlesDroppedFindings(t *testing.T) {
 	d.alertCh <- alert.Finding{Check: "filler"}
 	startPHPRelayLinuxAt(d, paths)
 	eng := PHPRelayEvaluator()
-	script := eng.scripts.getOrCreate("site-a.example:/form.php")
+	script := eng.scripts.getOrCreate("site-a.example:/form.php", "exampleuser")
 	if script.volumeCount(time.Now().Add(-time.Hour)) != 1 {
 		t.Fatal("startup did not read the queued mail")
 	}
@@ -247,7 +247,7 @@ func TestLateRelayDropKeepsNewerCooldown(t *testing.T) {
 	eng := newEvaluator(newPerScriptWindow(), newPerIPWindow(64), newPerAccountWindow(5000), path6Cfg(), nil)
 	old, now := time.Now().Add(-phpRelayPathCooldown), time.Now()
 	const key = "site-a.example:/form.php"
-	s := eng.scripts.getOrCreate(key)
+	s := eng.scripts.getOrCreate(key, "")
 	if !s.shouldFire("volume", old, phpRelayPathCooldown) || !s.shouldFire("volume", now, phpRelayPathCooldown) {
 		t.Fatal("expired cooldown was not claimed again")
 	}

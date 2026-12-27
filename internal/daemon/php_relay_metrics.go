@@ -53,7 +53,7 @@ func newPHPRelayMetrics() *phpRelayMetrics {
 			UserdataErrors:         metrics.NewCounter("csm_php_relay_userdata_errors_total", "cpanelUserDomains read errors."),
 			ActiveMsgsCapped:       metrics.NewCounter("csm_php_relay_active_msgs_capped_total", "scriptState.activeMsgs cap-hit events."),
 			SpoolScanFallbacks:     metrics.NewCounterVec("csm_php_relay_spool_scan_fallbacks_total", "AutoFreeze spool-scan fallback invocations.", []string{"reason"}),
-			ActionGone:             metrics.NewCounter("csm_php_relay_action_gone_total", "Messages already absent at exim -Mf time."),
+			ActionGone:             metrics.NewCounter("csm_php_relay_action_gone_total", "Messages already delivered, frozen or thawed at exim -Mf time."),
 			FormRelayEvictions:     metrics.NewCounter("csm_php_relay_form_evictions_total", "Path 6 clients dropped because the client table was full."),
 		}
 		metrics.MustRegister("csm_php_relay_findings_total", m.Findings)

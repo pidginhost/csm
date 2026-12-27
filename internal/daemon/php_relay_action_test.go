@@ -80,9 +80,9 @@ func TestAutoFreezeRateLimitFollowsLiveConfig(t *testing.T) {
 	startup.AutoResponse.PHPRelay.Freeze = boolPtr(true)
 	startup.AutoResponse.PHPRelay.MaxActionsPerMinute = 1
 	psw := newPerScriptWindow()
-	script := psw.getOrCreate("k:/p")
+	script := psw.getOrCreate("k:/p", "")
 	for _, id := range []string{"11abcdefghij1234", "21bbcdefghij1234", "31ccdefghij12345"} {
-		script.recordActive(id, time.Now())
+		script.recordActive(id, time.Now(), "")
 	}
 	var args [][]string
 	af := newAutoFreezer(psw, startup, "/nonexistent-spool", "/usr/sbin/exim",
@@ -123,24 +123,6 @@ func TestAutoFreezeSnapshotsLiveConfigOnce(t *testing.T) {
 	}
 }
 
-func TestFreezeErrIsAlreadyGone(t *testing.T) {
-	cases := []struct {
-		stderr string
-		want   bool
-	}{
-		{"exim: message not found", true},
-		{"spool file not found for 1abc-DEF", true},
-		{"no such message", true},
-		{"could not read spool: permission denied", false},
-		{"", false},
-	}
-	for _, c := range cases {
-		if got := freezeErrIsAlreadyGone(c.stderr); got != c.want {
-			t.Errorf("freezeErrIsAlreadyGone(%q) = %v, want %v", c.stderr, got, c.want)
-		}
-	}
-}
-
 func TestDefaultRunnerEscapesTheDaemonSandbox(t *testing.T) {
 	oldLookPath, oldCommand := defaultRunnerLookPath, defaultRunnerCommand
 	t.Cleanup(func() { defaultRunnerLookPath, defaultRunnerCommand = oldLookPath, oldCommand })
@@ -172,7 +154,7 @@ func TestSpoolScanMatchingScript_ReturnsMatchingMsgIDs(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(sub, "21bbcdefghij1234-H"), []byte(body("attacker.example.com/x.php")), 0o644)
 	_ = os.WriteFile(filepath.Join(sub, "31ccdefghij1234XX-H"), []byte(body("other.example.com/y.php")), 0o644)
 
-	got := spoolScanMatchingScript(spoolRoot, scriptKey("attacker.example.com:/x.php"))
+	got := spoolScanMatchingScript(spoolRoot, scriptKey("attacker.example.com:/x.php"), "u")
 	if len(got) != 2 {
 		t.Fatalf("matched = %v, want 2 entries", got)
 	}
@@ -190,7 +172,7 @@ func TestAutoFreeze_DryRunDoesNotInvokeExim(t *testing.T) {
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.PHPRelay.Freeze = boolPtr(true)
 	psw := newPerScriptWindow()
-	psw.getOrCreate("k:/p").recordActive("11abcdefghij1234", time.Now())
+	psw.getOrCreate("k:/p", "").recordActive("11abcdefghij1234", time.Now(), "")
 
 	var execCalls int
 	auditor := &fakeAuditor{}
@@ -215,9 +197,9 @@ func TestAutoFreeze_RealRunInvokesEximPerMsgID(t *testing.T) {
 	cfg.AutoResponse.PHPRelay.Freeze = boolPtr(true)
 	cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 60
 	psw := newPerScriptWindow()
-	s := psw.getOrCreate("k:/p")
-	s.recordActive("11abcdefghij1234", time.Now())
-	s.recordActive("21bbcdefghij1234", time.Now())
+	s := psw.getOrCreate("k:/p", "")
+	s.recordActive("11abcdefghij1234", time.Now(), "")
+	s.recordActive("21bbcdefghij1234", time.Now(), "")
 
 	var args [][]string
 	runner := &fakeRunner{onRun: func() {}, recordArgs: &args}
@@ -244,12 +226,12 @@ func TestAutoFreeze_PartialFreezeUnderRateLimit(t *testing.T) {
 	cfg.AutoResponse.PHPRelay.Freeze = boolPtr(true)
 	cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 3
 	psw := newPerScriptWindow()
-	s := psw.getOrCreate("k:/p")
+	s := psw.getOrCreate("k:/p", "")
 	for _, id := range []string{
 		"11abcdefghij1234", "21bbcdefghij1234", "31ccdefghij12345",
 		"41ddefghij123456", "51eeffghij123456",
 	} {
-		s.recordActive(id, time.Now())
+		s.recordActive(id, time.Now(), "")
 	}
 
 	var args [][]string
@@ -282,11 +264,11 @@ func TestReapCompletedMsg_RemovesActiveMsg(t *testing.T) {
 
 	msgID := "1wHpIU-0000000G8Fo-1FA1"
 	sk := scriptKey("bad.example.com:/x.php")
-	psw.getOrCreate(sk).recordActive(msgID, time.Now())
+	psw.getOrCreate(sk, "").recordActive(msgID, time.Now(), "")
 	idx.Put(msgID, indexEntry{ScriptKey: string(sk), At: time.Now()})
 
 	eng.reapCompletedMsg("2026-07-03 12:00:05 " + msgID + " Completed QT=1s")
-	if ids, _ := psw.getOrCreate(sk).snapshotActiveMsgs(); len(ids) != 0 {
+	if ids, _ := psw.getOrCreate(sk, "").snapshotActiveMsgs(); len(ids) != 0 {
 		t.Fatalf("Completed line must reap the active msg, still have %v", ids)
 	}
 }
@@ -303,11 +285,11 @@ func TestReapCompletedMsg_IgnoresSubjectContainingCompleted(t *testing.T) {
 
 	msgID := "1wHpIU-0000000G8Fo-1FA1"
 	sk := scriptKey("bad.example.com:/x.php")
-	psw.getOrCreate(sk).recordActive(msgID, time.Now())
+	psw.getOrCreate(sk, "").recordActive(msgID, time.Now(), "")
 	idx.Put(msgID, indexEntry{ScriptKey: string(sk), At: time.Now()})
 
 	eng.reapCompletedMsg(`2026-07-03 12:00:05 ` + msgID + ` <= a@example.com H=mail [203.0.113.5]:25 T="Order Completed"`)
-	if ids, _ := psw.getOrCreate(sk).snapshotActiveMsgs(); len(ids) != 1 {
+	if ids, _ := psw.getOrCreate(sk, "").snapshotActiveMsgs(); len(ids) != 1 {
 		t.Fatalf("acceptance line with a 'Completed' subject must not reap, got %v", ids)
 	}
 }
@@ -318,7 +300,7 @@ func TestAutoFreeze_HonoursRuntimeDryRunOverride(t *testing.T) {
 	cfg.AutoResponse.PHPRelay.Freeze = boolPtr(true)
 	cfg.AutoResponse.PHPRelay.DryRun = boolPtr(false) // yaml says LIVE
 	psw := newPerScriptWindow()
-	psw.getOrCreate("k:/p").recordActive("11abcdefghij1234", time.Now())
+	psw.getOrCreate("k:/p", "").recordActive("11abcdefghij1234", time.Now(), "")
 
 	// Runtime override flips it back to dry-run; freezer must honour it.
 	var execCalls int
