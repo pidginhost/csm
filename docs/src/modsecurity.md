@@ -88,6 +88,8 @@ CSM does not install its rules on LiteSpeed without cPanel.
 
 The rules that limit XML-RPC, `wp-login.php` and REST batch requests per address are installed only on cPanel. They count connecting addresses, which visitors behind one proxy share, and some ModSecurity 3 releases never reset the count. Elsewhere, CSM detects login and XML-RPC floods from the access log. It has no REST batch limit there.
 
+The XML-RPC and `wp-login.php` limits count a request whatever its query string. Login forms that post with a query, such as two-factor steps and password-protected posts, count too. XML-RPC requests marked as Jetpack in the query are not counted, because WordPress.com calls all sites on a host from a few addresses. CSM's access log detection still sees them.
+
 ### Rule numbers
 
 CSM rules use the numbers 9900000-9900999. Earlier releases used 900000-900999, which OWASP CRS uses for its own setup rules. On upgrade, CSM carries over the rules you disabled and your escalation exclusions.
@@ -192,6 +194,34 @@ The filter has these limits:
 - Sites that need to restrict the public users endpoint must enforce that policy in WordPress.
 
 Disabling rule `9900112` disables this filter for both route forms. Its helper rules only set transaction-local flags and do not block requests.
+
+### Blocked paths
+
+These rules look at the decoded request path, so the query string, a percent-encoded letter or a further path after the file name makes no difference.
+
+| Rule | Refuses |
+|------|---------|
+| `9900001` | `.haxor` and `.cgix` files. |
+| `9900003` | PHP files under `wp-content/uploads`. |
+| `9900004` | PHP files directly in `wp-content/languages`, except `.l10n.php` translation files. |
+| `9900005` | `wp-config.php` and copies such as `wp-config.php.bak`. |
+| `9900008` | Common webshell names such as `shell.php` and `c99.php`. |
+| `9900111` | PHP files under `wp-content/upgrade`. |
+| `9900115` | `.env` files. |
+
+Rules `9900003`, `9900005`, `9900111` and `9900115` also refuse a query field that names such a file, because vulnerable download scripts take a file name there.
+
+### WordPress SQL injection patches
+
+Three rules refuse SQL injection against known plugin vulnerabilities. They read the query and, with `SecRequestBodyAccess On`, the form body, in any letter case.
+
+| Rule | Plugin | Request |
+|------|--------|---------|
+| `9900100` | WP-Automatic | Any file under the plugin's folder. |
+| `9900101` | LayerSlider | The popup request to `admin-ajax.php`. |
+| `9900104` | Ultimate Member | The member directory request to `admin-ajax.php`. |
+
+A popup slug such as `select-shop` and a member search for `Union College` pass. A LayerSlider slug that holds an SQL word between spaces gets a 403. These are stopgaps: update the plugin.
 
 ### PHP session upload-progress filter
 

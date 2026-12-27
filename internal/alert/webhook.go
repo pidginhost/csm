@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -74,23 +77,20 @@ func closeWebhookResponseBody(resp *http.Response) {
 }
 
 func SendWebhook(cfg *config.Config, subject, body string) error {
-	url := cfg.Alerts.Webhook.URL
-	if url == "" {
+	endpoint := cfg.Alerts.Webhook.URL
+	if endpoint == "" {
 		return fmt.Errorf("no webhook URL configured")
 	}
 
+	contentType := "application/json"
 	var payload []byte
 	var err error
 
 	switch cfg.Alerts.Webhook.Type {
 	case "slack":
-		payload, err = json.Marshal(map[string]string{
-			"text": fmt.Sprintf("*%s*\n```\n%s\n```", subject, body),
-		})
+		payload, err = json.Marshal(map[string]string{"text": slackText(subject, body)})
 	case "discord":
-		payload, err = json.Marshal(map[string]string{
-			"content": fmt.Sprintf("**%s**\n```\n%s\n```", subject, body),
-		})
+		contentType, payload, err = discordMessage(subject, body)
 	default:
 		payload, err = json.Marshal(map[string]string{
 			"subject": subject,
@@ -101,42 +101,109 @@ func SendWebhook(cfg *config.Config, subject, body string) error {
 		return fmt.Errorf("marshaling webhook payload: %w", err)
 	}
 
-	client := httpClient(10 * time.Second)
-	resp, err := client.Post(url, "application/json", bytes.NewReader(payload))
+	return postWebhook(endpoint, contentType, payload)
+}
+
+// Chat services limit a message in characters. Counting bytes is never lower.
+const (
+	slackTextLimit      = 40000
+	discordContentLimit = 2000
+	discordFileLimit    = 8 << 20
+)
+
+// slackText escapes what Slack parses, so finding text cannot mention people
+// or add links.
+func slackText(subject, body string) string {
+	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
+	text, _ := codeBlock("*"+escape(subject)+"*", escape(body), "Text cut. The CSM Web UI has all findings.", slackTextLimit)
+	return text
+}
+
+// discordMessage sends text over the message limit as an attached file, with
+// its start in the message. Several messages could hit the rate limit halfway.
+func discordMessage(subject, body string) (contentType string, payload []byte, err error) {
+	content, cut := codeBlock("**"+subject+"**", body, "Text cut. See the attached file.", discordContentLimit)
+	message, err := json.Marshal(map[string]any{
+		"content":          content,
+		"allowed_mentions": map[string][]string{"parse": {}},
+	})
+	if err != nil || !cut {
+		return "application/json", message, err
+	}
+	var form bytes.Buffer
+	w := multipart.NewWriter(&form)
+	if err = w.WriteField("payload_json", string(message)); err != nil {
+		return "", nil, err
+	}
+	file, err := w.CreateFormFile("files[0]", "csm-alert.txt")
 	if err != nil {
-		return fmt.Errorf("webhook POST: %w", err)
+		return "", nil, err
+	}
+	if _, err = io.WriteString(file, body[:min(len(body), discordFileLimit)]); err != nil {
+		return "", nil, err
+	}
+	if err = w.Close(); err != nil {
+		return "", nil, err
+	}
+	return w.FormDataContentType(), form.Bytes(), nil
+}
+
+// codeBlock puts body in a code block it cannot close. A message over limit
+// bytes loses the end of body and closes with notice.
+func codeBlock(title, body, notice string, limit int) (text string, cut bool) {
+	title += "\n```\n"
+	body = strings.ReplaceAll(body, "```", "'''")
+	if len(title)+len(body)+len("\n```") <= limit {
+		return title + body + "\n```", false
+	}
+	room := max(0, limit-len(title)-len("\n```\n")-len(notice))
+	return title + strings.ToValidUTF8(body[:min(len(body), room)], "") + "\n```\n" + notice, true
+}
+
+func postWebhook(endpoint, contentType string, body []byte) error {
+	client := httpClient(10 * time.Second)
+	// A 301, 302 or 303 turns the POST into a GET without the findings, so its
+	// target cannot acknowledge them. A 307 or 308 repeats the POST.
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.Method != http.MethodPost || len(via) >= 10 {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	resp, err := client.Post(endpoint, contentType, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("webhook POST: %w", withoutURL(err))
 	}
 	defer closeWebhookResponseBody(resp)
-
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("webhook returned %d", resp.StatusCode)
 	}
-
 	return nil
+}
+
+// withoutURL drops the request URL a client error quotes. Webhook and
+// heartbeat URLs carry their credential in the path or query.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 // SendWebhookJSON posts a pre-built JSON payload to the configured webhook
 // URL. Senders that need a structured body (not the slack/discord subject
 // envelope) use this. No-op when no URL is configured.
 func SendWebhookJSON(cfg *config.Config, payload any) error {
-	url := cfg.Alerts.Webhook.URL
-	if url == "" {
+	endpoint := cfg.Alerts.Webhook.URL
+	if endpoint == "" {
 		return nil
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshaling webhook payload: %w", err)
 	}
-	client := httpClient(10 * time.Second)
-	resp, err := client.Post(url, "application/json", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("webhook POST: %w", err)
-	}
-	defer closeWebhookResponseBody(resp)
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("webhook returned %d", resp.StatusCode)
-	}
-	return nil
+	return postWebhook(endpoint, "application/json", body)
 }
 
 // SendPhpanelWebhookFinding posts a single finding to the configured phpanel
@@ -180,7 +247,7 @@ func sendQueuedPhpanelWebhookFinding(delivery phpanelDeliveryConfig, queued queu
 
 	req, err := http.NewRequest(http.MethodPost, cfg.Alerts.Webhook.URL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return fmt.Errorf("phpanel webhook request: %w", withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-CSM-Signature", sig)
@@ -193,7 +260,7 @@ func sendQueuedPhpanelWebhookFinding(delivery phpanelDeliveryConfig, queued queu
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("phpanel webhook POST: %w", err)
+		return fmt.Errorf("phpanel webhook POST: %w", withoutURL(err))
 	}
 	defer closeWebhookResponseBody(resp)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

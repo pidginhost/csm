@@ -64,6 +64,8 @@ The wire line is RFC 5424 with the JSON event embedded as the MSG body. Receiver
 | UDP and unix-datagram | One datagram per message. |
 | TCP, TLS, and unix-stream | LF framing. |
 
+An event too large for one datagram has its longest text shortened until it fits. The shortened field ends in `[truncated]`. The file sink and the stream transports keep the full text. If an event cannot fit at all, CSM drops only that event and logs its `finding_id`.
+
 CSM severities map onto the standard syslog level set:
 
 | CSM severity | Syslog level | Numeric |
@@ -229,6 +231,7 @@ Each enabled destination retries independently after an open or write failure.
 - Backoff resets after a successful delivery.
 - Configuration changes take effect on the next dispatch.
 - Reloading audit configuration waits for in-flight writes before replacing sinks.
+- A full disk or a crash can leave part of a record in the file. CSM ends that line when it reopens the file, so only that record is unreadable.
 
 Failed deliveries are not replayed automatically. Use [Backfill](#backfill) to recover stored findings.
 

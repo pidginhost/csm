@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -37,7 +38,7 @@ const (
 // 1024-byte limit are still sent -- modern receivers (rsyslog,
 // syslog-ng) accept the full RFC 5424 max of 8192 bytes; if the
 // operator's receiver caps shorter, syslog truncation is the
-// expected behaviour.
+// expected behaviour. An event larger than a datagram can be is shortened.
 type SyslogSink struct {
 	cfg      SyslogConfig
 	priority int // pre-computed PRI byte; severity is OR'd in per emit
@@ -116,17 +117,45 @@ func (s *SyslogSink) Emit(event AuditEvent) error {
 	// reading fills the socket buffer, and a write with no deadline would then
 	// hold this mutex forever and stall every alert on the host. Give up and
 	// drop the connection instead; the next Emit redials.
-	if err := s.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout)); err != nil {
+	if err = s.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout)); err != nil {
 		_ = s.conn.Close()
 		s.conn = nil
 		return fmt.Errorf("syslog sink: set write deadline: %w", err)
 	}
-	if _, err := s.conn.Write(line); err != nil {
-		_ = s.conn.Close()
-		s.conn = nil
+	_, err = s.conn.Write(line)
+	// The transport's datagram limit depends on the socket, so the kernel says
+	// when the event fits. The connection stays good for the next event.
+	for errors.Is(err, syscall.EMSGSIZE) && shortenAuditText(&event) {
+		if line, err = s.format(event); err != nil {
+			return err
+		}
+		_, err = s.conn.Write(line)
+	}
+	if err != nil {
+		if !errors.Is(err, syscall.EMSGSIZE) {
+			_ = s.conn.Close()
+			s.conn = nil
+		}
 		return fmt.Errorf("syslog sink: write: %w", err)
 	}
 	return nil
+}
+
+// shortenAuditText halves the longest free text of an event and marks the cut.
+// It returns false when no text is left that is worth cutting.
+func shortenAuditText(event *AuditEvent) bool {
+	const mark = " [truncated]"
+	longest := &event.Details
+	for _, text := range []*string{&event.Context, &event.Message} {
+		if len(*text) > len(*longest) {
+			longest = text
+		}
+	}
+	if len(*longest) < 1024 {
+		return false
+	}
+	*longest = strings.ToValidUTF8((*longest)[:len(*longest)/2], "") + mark
+	return true
 }
 
 // Close releases the connection.

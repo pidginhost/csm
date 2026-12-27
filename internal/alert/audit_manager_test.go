@@ -23,6 +23,7 @@ type managedTestSink struct {
 	events   atomic.Int32
 	checks   []string
 	failEmit bool
+	emitErr  map[string]error // by check
 	entered  chan struct{}
 	release  chan struct{}
 }
@@ -40,6 +41,9 @@ func (s *managedTestSink) Emit(event AuditEvent) error {
 	}
 	if s.failEmit {
 		return errors.New("write failed")
+	}
+	if err := s.emitErr[event.Check]; err != nil {
+		return err
 	}
 	s.checks = append(s.checks, event.Check)
 	s.events.Add(1)

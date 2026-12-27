@@ -143,12 +143,37 @@ certificate. The Web UI refuses to save alert settings until it is fixed.
 `csm doctor` connects to the relay under these rules without sending mail and
 warns when it fails. See [Doctor](cli.md#alert-email-relay).
 
+CSM encodes the message text as quoted-printable, so a finding that quotes a very
+long line stays inside the line limit mail servers enforce. Mail programs decode
+it for display. A script that reads the raw message has to decode it first.
+
 When an alert email fails, the daemon raises a High `alert_email_failed` finding
 at most once an hour. It names the relay and the failed delivery step. A relay
 rejection includes its numeric SMTP code. Reply text and malformed addresses
 stay out of diagnostics. The finding goes to the usual non-email channels and
 never triggers another email. A relay that accepts a message has taken delivery,
 even if it disconnects before acknowledging QUIT.
+
+When the relay refuses some of the addresses in `alerts.email.to`, the others
+still get the alert. The same finding then names the first refused address and
+its SMTP code. The alert is not sent again to that address.
+
+Webhook and heartbeat URLs carry their credential in the path or query. When a
+request fails, CSM logs the reason without the URL.
+
+A webhook has delivered an alert only when it answers with a 2xx status. CSM
+follows a 307 or 308 redirect, which repeats the POST. It counts every other
+redirect as a failed delivery, logs it and tries again when the finding recurs.
+Point `alerts.webhook.url` at the final address of the receiver.
+
+Chat messages have a size limit:
+
+| `alerts.webhook.type` | Long alerts |
+|-----------------------|-------------|
+| `discord` | The message shows the start of the text. The whole text is attached as a file. |
+| `slack` | The message is cut after about 40,000 characters and says so. The Web UI has all findings. |
+
+Text quoted from a finding cannot mention people in either service.
 
 ## Full Reference
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // JSONLSink appends one JSON object per finding to a file. Designed
@@ -35,19 +36,47 @@ func NewJSONLSink(path string) (*JSONLSink, error) {
 		return nil, fmt.Errorf("jsonl sink: creating dir: %w", err)
 	}
 	// #nosec G304 G302 -- G304: path comes from cfg.Alerts.AuditLog.File.Path, which is operator-controlled (root-owned daemon config), not attacker input. G302: 0640 is intentional; SIEM log shippers (Vector, Filebeat, Fluentbit) commonly run as a non-root user that needs group-read access. 0600 would force the shipper to run as root.
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0640)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0640)
 	if err != nil {
 		return nil, fmt.Errorf("jsonl sink: opening %s: %w", path, err)
 	}
+	// Another process may be writing its line right now, so only a tail that
+	// stays partial is left over.
+	size, partial := partialLastLine(f)
+	if partial {
+		time.Sleep(jsonlPartialLineWait)
+		again, still := partialLastLine(f)
+		partial = still && again == size
+	}
+	if partial {
+		if _, err := f.Write([]byte{'\n'}); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("jsonl sink: ending a partial line: %w", err)
+		}
+	}
 	return &JSONLSink{path: path, f: f}, nil
+}
+
+var jsonlPartialLineWait = 50 * time.Millisecond
+
+// partialLastLine reports the size of f and whether a full disk or a crash
+// left it without a final newline. The next record would join that fragment.
+func partialLastLine(f *os.File) (int64, bool) {
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return 0, false
+	}
+	var last [1]byte
+	n, _ := f.ReadAt(last[:], info.Size()-1)
+	return info.Size(), n == 1 && last[0] != '\n'
 }
 
 // Name returns the sink identifier used in error messages.
 func (s *JSONLSink) Name() string { return "jsonl" }
 
 // Emit appends one JSON line. The trailing newline is written as part
-// of the same Write call so a partial write at EOL boundaries cannot
-// leave a half-finished line in the file.
+// of the same Write call. After a failed write, close the sink and open a
+// new one, which ends the partial line.
 func (s *JSONLSink) Emit(event AuditEvent) error {
 	line, err := json.Marshal(event)
 	if err != nil {

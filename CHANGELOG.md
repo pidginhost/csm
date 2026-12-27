@@ -56,6 +56,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Expired temporary allows and timed range blocks now always leave the firewall at the next cleanup, within about 10 minutes.
 - After a restart, CSM now removes saved DynDNS allows for addresses that no configured hostname uses any more.
 - Per-port flood limits now count each IPv6 /64 as one source. Raise `firewall.port_flood` limits if many legitimate clients share one.
+- The mail server no longer refuses an alert email because of the text a finding quotes.
+- Webhook and heartbeat addresses no longer appear in the log. If the log was shared, replace those addresses.
+- Syslog over UDP or a datagram socket now shortens an oversized audit event, marks the cut and keeps sending the rest.
+- The ModSecurity patches for the WP-Automatic, LayerSlider and Ultimate Member plugins now recognise more SQL injection attempts.
+- CSM's ModSecurity rules for webshells, uploads, configuration files and login limits now recognise more spellings of the same address.
 
 ### Fixed
 
@@ -126,6 +131,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Restarting or reloading the firewall now keeps the Cloudflare allow ranges, so visitors of proxied sites are no longer limited or dropped until the next refresh.
 - When two DynDNS hostnames share an address and one of them moves, the other now keeps its access.
 - A hanging ModSecurity reload command is now stopped after 30 seconds, so the ModSec Rules page no longer hangs with it.
+- When the mail server refuses one alert recipient, the others still get the alert. CSM reports the refused address.
+- A webhook address that redirects to a login or landing page now counts as a failed delivery, so its alerts are not lost silently.
+- Discord now receives large alerts, with the full text as an attached file, and the daily summary. Finding text can no longer mention people in Discord or Slack.
+- A full disk or a crash during an audit log write no longer makes the next audit record unreadable as well.
 
 ## [4.24.0] - 2026-12-26
 

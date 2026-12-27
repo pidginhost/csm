@@ -1,16 +1,20 @@
 package alert
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"mime/quotedprintable"
 	"net"
 	"net/netip"
 	"net/smtp"
 	"net/textproto"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,7 +36,8 @@ var (
 	emailFailureHook   func(relay string, err error)
 )
 
-// SetEmailFailureHook installs or clears the receiver of SendEmail failures.
+// SetEmailFailureHook installs or clears the receiver of SendEmail failures and
+// of messages the relay took for only some of the recipients.
 // Every alert email goes through SendEmail, so one receiver sees failures of
 // dispatched findings and of the daily summary alike. It must not block.
 func SetEmailFailureHook(h func(relay string, err error)) {
@@ -43,15 +48,23 @@ func SetEmailFailureHook(h func(relay string, err error)) {
 
 func SendEmail(cfg *config.Config, subject, body string) (err error) {
 	addr := config.SMTPRelayAddress(cfg.Alerts.Email.SMTP)
+	var refused []error
 	defer func() {
-		if err == nil {
+		failure := err
+		if failure == nil && len(refused) > 0 {
+			// The others have the message, so sending it again is wrong. The
+			// refused address still has to be reported.
+			failure = fmt.Errorf("%d of %d recipients refused, first %w", len(refused), len(cfg.Alerts.Email.To), refused[0])
+			fmt.Fprintf(os.Stderr, "Alert email: %v\n", failure)
+		}
+		if failure == nil {
 			return
 		}
 		emailFailureHookMu.RLock()
 		h := emailFailureHook
 		emailFailureHookMu.RUnlock()
 		if h != nil {
-			h(cmp.Or(addr, "the configured relay"), reportableSMTPError(err))
+			h(cmp.Or(addr, "the configured relay"), reportableSMTPError(failure))
 		}
 	}()
 	to := cfg.Alerts.Email.To
@@ -61,18 +74,34 @@ func SendEmail(cfg *config.Config, subject, body string) (err error) {
 		return fmt.Errorf("no email recipients configured")
 	}
 
-	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
+	var msg bytes.Buffer
+	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n",
 		from,
 		strings.Join(to, ", "),
 		subject,
-		body,
-	))
+		time.Now().Format(time.RFC1123Z),
+		rand.Text(), cmp.Or(cfg.Hostname, "localhost"),
+	)
+	// Finding text holds attacker-written lines of any length. Relays refuse a
+	// message with a line over 998 octets, so the encoding has to wrap them.
+	qp := quotedprintable.NewWriter(&msg)
+	_, _ = io.WriteString(qp, body)
+	_ = qp.Close()
 	c, err := openRelay(cfg, addr, func(c *smtp.Client) error {
 		if mailErr := c.Mail(from); mailErr != nil {
 			return smtpFailure("smtp mail from", mailErr)
 		}
+		refused = nil // the loopback retry asks again
 		for _, recipient := range to {
-			if rcptErr := c.Rcpt(recipient); rcptErr != nil {
+			rcptErr := c.Rcpt(recipient)
+			var reply *textproto.Error
+			switch {
+			case errors.As(rcptErr, &reply):
+				refused = append(refused, smtpFailure(recipient, rcptErr))
+			case rcptErr != nil:
+				return smtpFailure("smtp rcpt", rcptErr)
+			}
+			if len(refused) == len(to) {
 				return smtpFailure("smtp rcpt", rcptErr)
 			}
 		}
@@ -88,7 +117,7 @@ func SendEmail(cfg *config.Config, subject, body string) (err error) {
 	if err != nil {
 		return smtpFailure("smtp data", err)
 	}
-	if _, err := w.Write(msg); err != nil {
+	if _, err := w.Write(msg.Bytes()); err != nil {
 		return smtpFailure("smtp write", err)
 	}
 	if err := w.Close(); err != nil {
