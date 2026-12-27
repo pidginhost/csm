@@ -518,22 +518,18 @@ func (a *analysis) analyzeCallee(fn *funcInfo, args []value, st *state) value {
 	a.callDepth = 1
 	a.inProgress[fn] = true
 	a.retStack = append(a.retStack, value{})
-	a.returnExits = append(a.returnExits, nil)
+	a.flowExits = append(a.flowExits, nil)
 	a.clearFunctionLocals(fn, sub)
 	a.bindParams(fn.params, args, sub)
 
 	sub = a.analyzeBlock(fn.body, sub)
 
-	exits := a.popReturnExits(sub)
+	exits := a.popFlowExits(sub)
 	a.retStack = a.retStack[:len(a.retStack)-1]
 	var ret value
 	haveRet := false
 	for i := range exits {
-		var exitRet value
-		if exits[i].returned {
-			exitRet = exits[i].ret
-		}
-		ret, haveRet = mergePresentValue(ret, haveRet, exitRet), true
+		ret, haveRet = mergePresentValue(ret, haveRet, exits[i].ret), true
 	}
 
 	// The callee shares the caller's heap identities, so its object mutations and
@@ -560,17 +556,17 @@ func (a *analysis) analyzeAsyncPrefix(fn *funcInfo, args []value, caller *state)
 	previousStop := a.stopAtAwait
 	a.stopAtAwait = true
 	a.retStack = append(a.retStack, value{})
-	a.returnExits = append(a.returnExits, nil)
+	a.flowExits = append(a.flowExits, nil)
 	a.clearFunctionLocals(fn, sub)
 	a.bindParams(fn.params, args, sub)
 	sub = a.analyzeBlock(fn.body, sub)
-	exits := a.popReturnExits(sub)
+	exits := a.popFlowExits(sub)
 	a.retStack = a.retStack[:len(a.retStack)-1]
 	a.stopAtAwait = previousStop
 	return a.mergeExitStates(exits)
 }
 
-func (a *analysis) mergeExitStates(exits []functionExit) *state {
+func (a *analysis) mergeExitStates(exits []flowExit) *state {
 	if len(exits) == 0 {
 		return a.newState()
 	}

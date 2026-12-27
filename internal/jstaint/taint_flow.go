@@ -31,6 +31,10 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 	if !a.alive() || !st.continues {
 		return st
 	}
+	// Nested loops and finally blocks run the same statement many times.
+	a.budget.work++
+	labels := a.stmtLabels
+	a.stmtLabels = nil
 	switch s := stmt.(type) {
 	case *js.VarDecl:
 		for i := range s.List {
@@ -54,17 +58,17 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		st = mergeState(thenSt, elseSt)
 	case *js.ForStmt:
 		a.analyzeInit(s.Init, st)
-		st = a.analyzeLoop(s.Body, s.Cond, s.Post, st)
+		st = a.analyzeLoop(s.Body, s.Cond, s.Post, labels, st)
 	case *js.WhileStmt:
-		st = a.analyzeLoop(s.Body, s.Cond, nil, st)
+		st = a.analyzeLoop(s.Body, s.Cond, nil, labels, st)
 	case *js.DoWhileStmt:
-		st = a.analyzeDoLoop(s.Body, s.Cond, st)
+		st = a.analyzeDoLoop(s.Body, s.Cond, labels, st)
 	case *js.ForInStmt:
 		a.evalExpr(s.Value, st)
-		st = a.analyzeIterationLoop(s.Body, s.Init, value{}, false, st)
+		st = a.analyzeIterationLoop(s.Body, s.Init, value{}, false, labels, st)
 	case *js.ForOfStmt:
 		iter := a.evalExpr(s.Value, st)
-		st = a.analyzeIterationLoop(s.Body, s.Init, iter, true, st)
+		st = a.analyzeIterationLoop(s.Body, s.Init, iter, true, labels, st)
 	case *js.SwitchStmt:
 		st = a.analyzeSwitch(s, st)
 	case *js.TryStmt:
@@ -74,22 +78,18 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		if s.Value != nil {
 			rv = a.evalExpr(s.Value, st)
 		}
-		if n := len(a.returnExits); n > 0 {
-			a.returnExits[n-1] = append(a.returnExits[n-1], functionExit{
-				state: st.clone(), ret: rv, returned: true,
-			})
-			st.continues = false
-		}
+		a.jump(st, js.ReturnToken, "", rv)
 	case *js.ThrowStmt:
 		a.evalExpr(s.Value, st)
+		a.jump(st, js.ThrowToken, "", value{})
 	case *js.WithStmt:
 		a.evalExpr(s.Cond, st)
 		bodySt := a.analyzeStmt(s.Body, st.clone())
 		st = mergeState(st, bodySt)
 	case *js.LabelledStmt:
-		st = a.analyzeStmt(s.Value, st)
+		st = a.analyzeLabelled(s, labels, st)
 	case *js.BranchStmt:
-		// break/continue: no data effect for this model.
+		a.jump(st, s.Type, string(s.Label), value{})
 	}
 	return st
 }
@@ -279,9 +279,10 @@ func (a *analysis) evalMemberTarget(target js.IExpr, st *state) (value, fieldKey
 }
 
 // analyzeLoop iterates the body to a fixed point over the loop state.
-func (a *analysis) analyzeLoop(body js.IStmt, cond, post js.IExpr, st *state) *state {
+func (a *analysis) analyzeLoop(body js.IStmt, cond, post js.IExpr, labels []string, st *state) *state {
 	a.loopDepth++
 	defer func() { a.loopDepth-- }()
+	broken := a.deadState()
 	cur := st.clone()
 	for {
 		if !a.alive() {
@@ -290,16 +291,14 @@ func (a *analysis) analyzeLoop(body js.IStmt, cond, post js.IExpr, st *state) *s
 		if cond != nil {
 			a.evalExpr(cond, cur)
 		}
-		bodyOut := a.analyzeStmt(body, cur.clone())
+		var bodyOut *state
+		bodyOut, broken = a.analyzeLoopBody(body, labels, cur.clone(), broken)
 		if post != nil {
 			a.evalExpr(post, bodyOut)
 		}
 		merged := mergeState(cur, bodyOut)
-		if stateEqual(merged, cur) {
-			return merged
-		}
-		if !a.fact() {
-			return merged
+		if stateEqual(merged, cur) || !a.fact() {
+			return mergeState(merged, broken)
 		}
 		cur = merged
 	}
@@ -307,12 +306,12 @@ func (a *analysis) analyzeLoop(body js.IStmt, cond, post js.IExpr, st *state) *s
 
 // analyzeDoLoop applies the first body execution before merging later iterations,
 // because a do-while body always runs at least once.
-func (a *analysis) analyzeDoLoop(body js.IStmt, cond js.IExpr, st *state) *state {
+func (a *analysis) analyzeDoLoop(body js.IStmt, cond js.IExpr, labels []string, st *state) *state {
 	a.loopDepth++
 	defer func() { a.loopDepth-- }()
-	cur := a.analyzeStmt(body, st.clone())
+	cur, broken := a.analyzeLoopBody(body, labels, st.clone(), a.deadState())
 	if !cur.continues {
-		return cur
+		return broken
 	}
 	if cond != nil {
 		a.evalExpr(cond, cur)
@@ -321,16 +320,14 @@ func (a *analysis) analyzeDoLoop(body js.IStmt, cond js.IExpr, st *state) *state
 		if !a.alive() {
 			return cur
 		}
-		bodyOut := a.analyzeStmt(body, cur.clone())
+		var bodyOut *state
+		bodyOut, broken = a.analyzeLoopBody(body, labels, cur.clone(), broken)
 		if cond != nil {
 			a.evalExpr(cond, bodyOut)
 		}
 		merged := mergeState(cur, bodyOut)
-		if stateEqual(merged, cur) {
-			return merged
-		}
-		if !a.fact() {
-			return merged
+		if stateEqual(merged, cur) || !a.fact() {
+			return mergeState(merged, broken)
 		}
 		cur = merged
 	}
@@ -344,10 +341,12 @@ func (a *analysis) analyzeIterationLoop(
 	init js.IExpr,
 	iter value,
 	forOf bool,
+	labels []string,
 	st *state,
 ) *state {
 	a.loopDepth++
 	defer func() { a.loopDepth-- }()
+	broken := a.deadState()
 	cur := st.clone()
 	for {
 		if !a.alive() {
@@ -359,13 +358,11 @@ func (a *analysis) analyzeIterationLoop(
 			elem = a.iterationElement(bodyIn, iter)
 		}
 		a.applyIterationBinding(init, elem, bodyIn)
-		bodyOut := a.analyzeStmt(body, bodyIn)
+		var bodyOut *state
+		bodyOut, broken = a.analyzeLoopBody(body, labels, bodyIn, broken)
 		merged := mergeState(cur, bodyOut)
-		if stateEqual(merged, cur) {
-			return merged
-		}
-		if !a.fact() {
-			return merged
+		if stateEqual(merged, cur) || !a.fact() {
+			return mergeState(merged, broken)
 		}
 		cur = merged
 	}
@@ -442,58 +439,50 @@ func (a *analysis) evalNestedBinding(be *js.BindingElement, st *state) {
 
 func (a *analysis) analyzeSwitch(s *js.SwitchStmt, st *state) *state {
 	a.evalExpr(s.Init, st)
+	mark := a.exitMark()
 	out := st.clone()
-	var fall *state
+	fall := a.deadState()
 	for i := range s.List {
 		cl := &s.List[i]
 		if cl.Cond != nil {
 			a.evalExpr(cl.Cond, st)
 		}
-		in := st.clone()
-		if fall != nil {
-			in = mergeState(in, fall)
-		}
+		in := mergeState(st, fall)
 		for j := range cl.List {
 			in = a.analyzeStmt(cl.List[j], in)
 		}
 		fall = in
-		out = mergeState(out, in)
 	}
-	return out
+	return a.takeExits(mergeState(out, fall), mark, js.BreakToken, "")
 }
 
 // analyzeTry models that an exception can occur anywhere in the body, so the
 // catch clause sees the pre-body state merged with taint the body may have set,
 // and the finally clause applies to every outgoing edge.
 func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
-	frame := len(a.returnExits) - 1
-	returnStart := 0
-	if frame >= 0 {
-		returnStart = len(a.returnExits[frame])
-	}
+	mark := a.exitMark()
 	bodySt := a.analyzeBlock(s.Body, st.clone())
 	merged := bodySt
 	if s.Catch != nil {
-		catchIn := mergeState(st, bodySt)
+		catchIn := a.takeExits(mergeState(st, bodySt), mark, js.ThrowToken, "")
+		// Something before another jump can also have thrown after the same writes.
+		for _, exit := range a.flowExits[len(a.flowExits)-1][mark:] {
+			catchIn = mergeState(catchIn, exit.state)
+		}
 		catchSt := a.analyzeBlock(s.Catch, catchIn)
 		merged = mergeState(bodySt, catchSt)
 	}
 	if s.Finally != nil {
-		var pending []functionExit
-		if frame >= 0 {
-			pending = append(pending, a.returnExits[frame][returnStart:]...)
-			a.returnExits[frame] = a.returnExits[frame][:returnStart]
-		}
+		n := len(a.flowExits) - 1
+		pending := joinExits(a.flowExits[n][mark:])
+		a.flowExits[n] = a.flowExits[n][:mark]
 		if merged.continues {
 			merged = a.analyzeBlock(s.Finally, merged.clone())
 		}
-		if frame >= 0 {
-			for i := range pending {
-				out := a.analyzeBlock(s.Finally, pending[i].state.clone())
-				if out.continues {
-					pending[i].state = out
-					a.returnExits[frame] = append(a.returnExits[frame], pending[i])
-				}
+		for i := range pending {
+			pending[i].state = a.analyzeBlock(s.Finally, pending[i].state)
+			if pending[i].state.continues {
+				a.flowExits[n] = append(a.flowExits[n], pending[i])
 			}
 		}
 	}
