@@ -255,3 +255,28 @@ func TestHTMFindingSurvivesRecheck(t *testing.T) {
 		t.Fatalf("%+v, want the untouched page still flagged", res)
 	}
 }
+
+func TestHandlerMappedArchiveMeetsRulesWithEveryPHPOpening(t *testing.T) {
+	useRealtimeRules(t, realtimeHighRule)
+	previous := yara.Active()
+	yara.SetActive(matchingFanotifyYARABackend{})
+	t.Cleanup(func() { yara.SetActive(previous) })
+	for _, opening := range []string{"<? ", "<?", "<% ", "<%", "<script language=php>"} {
+		for ext, magic := range map[string]string{".zip": "PK\x03\x04", ".docx": "PK\x03\x04", ".gz": "\x1f\x8b\x08\x00"} {
+			got := analyzeMapped(t, phpHandlerFor(ext), "x"+ext, 0o644, []byte(magic+opening+"$x='EVIL_MARKER_A';"))
+			if got["signature_match_realtime"] != alert.High || got["yara_match_realtime"] != alert.Critical {
+				t.Errorf("%q in %s: findings = %v, want both rule engines to scan it", opening, ext, got)
+			}
+		}
+	}
+}
+
+func TestHandlerMappedArchiveWithoutPHPStaysQuiet(t *testing.T) {
+	useRealtimeRules(t, realtimeHighRule)
+	previous := yara.Active()
+	yara.SetActive(matchingFanotifyYARABackend{})
+	t.Cleanup(func() { yara.SetActive(previous) })
+	if got := analyzeMapped(t, phpHandlerFor(".zip"), "x.zip", 0o644, []byte("PK\x03\x04 EVIL_MARKER_A")); len(got) != 0 {
+		t.Fatalf("findings = %v, want none for an archive without PHP", got)
+	}
+}

@@ -8,8 +8,6 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/pidginhost/csm/internal/contenttype"
 )
 
 // A site can map any file name to PHP with an .htaccess handler. Those files
@@ -62,20 +60,12 @@ func (fm *FileMonitor) checkMappedPHP(event fileEvent, nameLower, procInfo strin
 }
 
 // phpRuleExt is the extension the signature rules judge PHP content by: .php
-// for a mapped file with PHP in the scanned bytes, else the file's own.
-// Compressed bytes hold a two-character opening by chance, so an archive needs
-// a full one.
+// for a mapped file with PHP in the scanned bytes, else the file's own. An
+// archive gets no exception: compressed bytes hold a short opening by chance,
+// but they do not match the PHP rules.
 func phpRuleExt(path string, data []byte) string {
-	ext := filepath.Ext(path)
-	if isPHPSourceExtension(strings.ToLower(filepath.Base(path))) {
-		return ext
-	}
-	opened := hasPHPOpening
-	if contenttype.IsArchiveFile(path, data) {
-		opened = contenttype.HasPHPOpenTag
-	}
-	if opened(data) {
+	if !isPHPSourceExtension(strings.ToLower(filepath.Base(path))) && hasPHPOpening(data) {
 		return ".php"
 	}
-	return ext
+	return filepath.Ext(path)
 }
