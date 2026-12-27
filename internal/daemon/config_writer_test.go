@@ -118,7 +118,7 @@ func TestRouteConfigWritesSendsSavesToTheHelper(t *testing.T) {
 		configWriterLookPath, configWriterRun = prevLook, prevRun
 		integrity.SetConfigWriter(nil)
 	})
-	routeConfigWrites()
+	RouteConfigWrites()
 	clone, err := config.LoadBytes(data)
 	if err != nil {
 		t.Fatal(err)

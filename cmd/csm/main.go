@@ -402,6 +402,8 @@ func revertOverdueFirewallRollback(cfg *config.Config) (bool, error) {
 	}
 	defer func() { _ = db.Close() }()
 	actionlog.SetSink(actionlog.NewFileSink(func() string { return actionLogFileFor(cfg) }, func(err error) { fmt.Fprintf(os.Stderr, "action log write failed: %v\n", err) }), cfg.Hostname)
+	daemon.RouteConfigWrites()
+	defer integrity.SetConfigWriter(nil)
 	return rollback.NewManager(db, cfg.ConfigFile, nil, nil).RecoverOnStartup(context.Background())
 }
 
