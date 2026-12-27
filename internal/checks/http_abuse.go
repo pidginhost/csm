@@ -117,10 +117,8 @@ type domlogStats struct {
 	// account can write, can raise alerts, but cannot identify a client for
 	// enforcement or distributed counts.
 	unverified *domlogStats
-	// accountLogs holds the counters of each log an account can write, and
-	// accountTotal those of all of them together.
-	accountLogs  map[string]*accountLog
-	accountTotal *domlogStats
+	// accountLogs holds the counters of each log an account can write.
+	accountLogs map[string]*accountLog
 	// accountLog marks the counters of one such log. A crawl it shows names
 	// no subnet and is not held responsible for the load of an account.
 	accountLog bool
@@ -387,7 +385,6 @@ func (s *domlogStats) countUnverified(rec accessLogRecord, cfg *config.Config, b
 		if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
 			u.observeASNCrawl(ip, rec, cfg, r, false)
 		}
-		s.accountTotal.countRequest(rec, cfg, bot, ip, false)
 		return
 	}
 	if s.unverified == nil {

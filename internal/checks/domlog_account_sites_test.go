@@ -105,22 +105,81 @@ func TestAccountLogsAlertPerSite(t *testing.T) {
 }
 
 // Attempts spread over sites to stay below the limit of each still count. A
-// log that shows the same client over the limit must not hide them.
+// log that shows the same client over the limit must not hide them, add to
+// their number or turn a few attempts into an attack.
 func TestAccountLogsAlertOnSpreadAttack(t *testing.T) {
 	const login = "POST /wp-login.php"
-	for _, forged := range []int{0, 20} {
+	for _, tc := range []struct{ each, forged, want int }{{12, 0, 1}, {12, 20, 1}, {1, 20, 0}} {
 		l := newAccountLogs(t)
-		l.write("a.example.net_log", 0o666, l.requests("203.0.113.9", login, 12)...)
-		l.write("b.example.org_log", 0o666, l.requests("203.0.113.9", login, 12)...)
+		l.write("a.example.net_log", 0o666, l.requests("203.0.113.9", login, tc.each)...)
+		l.write("b.example.org_log", 0o666, l.requests("203.0.113.9", login, tc.each)...)
 		l.write("c.example.com_log", 0o666, l.requests("203.0.113.9", "GET /", 12)...)
-		if forged > 0 {
-			l.write("evil.example.com_log", 0o666, l.requests("203.0.113.9", login, forged)...)
+		if tc.forged > 0 {
+			l.write("evil.example.com_log", 0o666, l.requests("203.0.113.9", login, tc.forged)...)
 		}
 		got := accountAlerts(t, CheckWPBruteForce(context.Background(), l.cfg, nil), "wp_login_bruteforce")
-		f := got[""]
-		if len(got) != 1+forged/20 || !strings.Contains(f.Details, "Sites: a.example.net, b.example.org\n") || strings.Contains(f.Message+f.Details, "203.0.113.") {
-			t.Errorf("with %d forged: alerts = %+v, want one that names the two attacked sites", forged, got)
+		f, ok := got[""]
+		if len(got) != tc.want+tc.forged/20 || ok != (tc.want == 1) {
+			t.Errorf("%+v: alerts = %+v", tc, got)
 		}
+		if ok && (!strings.Contains(f.Message, " 24 attempts (over 2 access logs)") || !strings.Contains(f.Details, "Sites: a.example.net, b.example.org\n") || strings.Contains(f.Message+f.Details, "203.0.113.")) {
+			t.Errorf("%+v: alert = %+v, want one that names the two attacked sites and their attempts", tc, f)
+		}
+	}
+}
+
+// Every kind of attack counts over several logs, also in the time before the
+// current window. Requests in a log that shows no attack cannot dilute it.
+func TestAccountLogsSpreadKinds(t *testing.T) {
+	probe := func(l *accountLogs, site string, age time.Duration) (lines []string) {
+		for i := range 15 {
+			lines = append(lines, fmt.Sprintf(`203.0.113.9 - - [%s] "GET /%s%d.zip HTTP/1.1" 404 1 "-" "Mozilla/5.0"`,
+				l.now.Add(-age).Format("02/Jan/2006:15:04:05 -0700"), site, i))
+		}
+		return lines
+	}
+	agent := func(l *accountLogs, ua string, n int) (lines []string) {
+		for _, line := range l.requests("203.0.113.9", "GET /feed", n) {
+			lines = append(lines, strings.Replace(line, "Mozilla/5.0", ua, 1))
+		}
+		return lines
+	}
+	for _, tc := range []struct {
+		name, check, count string
+		lines              func(l *accountLogs, site string) []string
+	}{
+		{"xmlrpc", "xmlrpc_abuse", ": 40 ", func(l *accountLogs, _ string) []string { return l.requests("203.0.113.9", "POST /xmlrpc.php", 20) }},
+		{"users", "wp_user_enumeration", ": 6 ", func(l *accountLogs, _ string) []string { return l.requests("203.0.113.9", "GET /?author=1", 3) }},
+		{"comments", "wp_comment_flood", ": 12 posts across 2 sites", func(l *accountLogs, _ string) []string {
+			return l.requests("203.0.113.9", "POST /wp-comments-post.php", 6)
+		}},
+		{"flood", "http_request_flood", ": 120 requests across 2 vhosts", func(l *accountLogs, _ string) []string { return l.requests("203.0.113.9", "GET /", 60) }},
+		{"user agent", "http_ua_spoof", "across 2 vhosts", func(l *accountLogs, _ string) []string { return agent(l, "python-requests/2.31", 20) }},
+		{"claimed bot", "http_claimed_bot_unverified", " (120 requests", func(l *accountLogs, _ string) []string { return agent(l, "Googlebot/2.1", 60) }},
+		{"scanner", "http_scanner_profile", " 30 of 30 ", func(l *accountLogs, site string) []string { return probe(l, site, time.Minute) }},
+		{"earlier scanner", "http_scanner_profile", " 30 of 30 ", func(l *accountLogs, site string) []string { return probe(l, site, 7*time.Minute) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newAccountLogs(t)
+			l.cfg.Thresholds.XMLRPCThreshold = 30
+			l.cfg.Thresholds.HTTPFloodThreshold = 100
+			l.cfg.Thresholds.HTTPUAScriptingEnabled = true
+			l.cfg.Thresholds.HTTPScannerMinRequests = 20
+			s := newDomlogStatsAt(l.now)
+			s.previous.at = l.now.Add(-20 * time.Minute)
+			var paths []string
+			for _, site := range []string{"a.example.net", "b.example.org"} {
+				paths = append(paths, l.write(site+"_log", 0o666, tc.lines(l, site)...))
+			}
+			if tc.name == "scanner" {
+				paths = append(paths, l.write("evil.example.com_log", 0o666, l.requests("203.0.113.9", "GET /", 60)...))
+			}
+			tailDomlogsInto(context.Background(), paths, l.cfg, s, pendingVerifyClassifier{}, 500, nil)
+			got := accountAlerts(t, s.emit(l.cfg), tc.check)
+			if f := got[""]; len(got) != 1 || !strings.Contains(f.Message, tc.count) || !strings.Contains(f.Details, "Sites: a.example.net, b.example.org\n") {
+				t.Errorf("alerts = %+v, want one with %q", got, tc.count)
+			}
+		})
 	}
 }
 
