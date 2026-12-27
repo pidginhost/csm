@@ -115,7 +115,9 @@ func sendWebhookFindings(cfg *config.Config, findings []Finding) ([]Finding, err
 			text = slackEscape.Replace(strings.ToValidUTF8(text, "\uFFFD"))
 		}
 		room -= len(text)
-		if room < 0 {
+		// A first finding over the limit never fits. Waiting for it would
+		// repeat it forever and hold back the rest.
+		if room < 0 && len(sent) > 0 {
 			break
 		}
 		sent = append(sent, findings[part.index])

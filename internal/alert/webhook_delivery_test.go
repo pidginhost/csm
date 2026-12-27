@@ -88,3 +88,27 @@ func TestChatTitleCannotBreakMessageLimit(t *testing.T) {
 		}
 	}
 }
+
+// One finding longer than a message can never arrive whole. Waiting for that
+// would repeat it on every scan and hold back the findings after it.
+func TestOversizedFindingDoesNotBlockLaterOnes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer srv.Close()
+	cfg := &config.Config{}
+	cfg.Alerts.Webhook.URL = srv.URL
+	cfg.Alerts.Webhook.Type = "slack"
+	pending := []Finding{
+		{Severity: Critical, Check: "large", Message: "large", Details: strings.Repeat("x", 2*slackTextLimit)},
+		{Severity: High, Check: "small", Message: "small"},
+	}
+	for range 2 {
+		sent, _ := sendWebhookFindings(cfg, pending)
+		if len(sent) == 0 {
+			t.Fatal("a message was accepted but no finding counts as delivered")
+		}
+		pending = pending[len(sent):]
+	}
+	if len(pending) != 0 {
+		t.Errorf("still waiting after two messages: %d findings", len(pending))
+	}
+}
