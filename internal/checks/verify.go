@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
@@ -239,12 +240,15 @@ func reverifyContentFinding(in VerifyInput) VerifyResult {
 	if !info.Mode().IsRegular() {
 		return VerifyResult{Checked: false, Detail: "path is not a regular file; not auto-verifiable"}
 	}
-	matched, label, currentHash, err := contentStillMatches(in.Context, in.Check, clean, detectedExt(in.DetectLogic, clean), info)
+	matched, label, currentHash, err := contentStillMatches(in.Context, in.Check, clean, in.DetectLogic, info)
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
 	if !matched && in.ContentSHA256 != "" && currentHash == in.ContentSHA256 {
-		if in.Check == "php_remote_taint" {
+		// A worker may have spent several scans on a snapshot whose path
+		// now names different bytes.
+		switch in.Check {
+		case "php_remote_taint", "signature_match_realtime", "yara_match_realtime":
 			now, err := osFS.Lstat(clean)
 			if err != nil || !SameFileVersion(info, now) || pin.stillAt(clean, info) != nil {
 				return VerifyResult{Detail: "file changed during verification"}
@@ -353,16 +357,28 @@ const (
 	RealtimePageHeadBytes = 16384
 )
 
-// detectedParts returns what the scan behind check may have judged of data, a
-// file detected as type ext. An exclusion that stands after the part realtime
-// read must not clear its finding. The whole file always counts too, for a file
-// that changed since.
-func detectedParts(check, path, ext string, data []byte) [][]byte {
+// Re-check both the whole snapshot and the exact prefix the rule saw.
+// An exclusion outside that prefix cannot clear the original match.
+func detectedParts(check, path, detectLogic string, data []byte) [][]byte {
 	parts := [][]byte{data}
+	if check == "yara_match_scheduled" {
+		return parts
+	}
+	if _, rest, ok := strings.Cut(detectLogic, detectedHeadMarker); ok {
+		size, _, _ := strings.Cut(rest, ";")
+		if head, err := strconv.Atoi(size); err == nil && head > 0 {
+			if head < len(data) {
+				parts = append(parts, data[:head])
+			}
+			return parts
+		}
+	}
+	// Older findings lack a length. Keep every plausible window.
+	ext := detectedExt(detectLogic, path)
 	heads := []int{RealtimeCodeHeadBytes}
 	name, ext := strings.ToLower(filepath.Base(path)), strings.ToLower(ext)
 	switch {
-	case check == "yara_match_scheduled", name == ".htaccess", name == ".user.ini", name == "php.ini":
+	case name == ".htaccess", name == ".user.ini", name == "php.ini":
 		return parts // read whole
 	case ext == ".html", ext == ".htm":
 		// Realtime reads the larger part when a handler maps the page to PHP.
@@ -379,8 +395,8 @@ func detectedParts(check, path, ext string, data []byte) [][]byte {
 // contentStillMatches re-runs the appropriate classifier for the check type.
 // For files small enough to fingerprint, the returned hash and classifier result
 // come from the same opened content snapshot.
-// The rule engines judge the file by ext, the type it was detected as.
-func contentStillMatches(ctx context.Context, check, path, ext string, info os.FileInfo) (bool, string, string, error) {
+func contentStillMatches(ctx context.Context, check, path, detectLogic string, info os.FileInfo) (bool, string, string, error) {
+	ext := detectedExt(detectLogic, path)
 	switch check {
 	case "signature_match_realtime":
 		s := contentSignatureScanner()
@@ -394,7 +410,7 @@ func contentStillMatches(ctx context.Context, check, path, ext string, info os.F
 		if err != nil {
 			return false, "", "", fmt.Errorf("cannot read file: %w", err)
 		}
-		for _, part := range detectedParts(check, path, ext, snap.data) {
+		for _, part := range detectedParts(check, path, detectLogic, snap.data) {
 			if hits := s.ScanContentWithSize(part, ext, int64(len(snap.data)), filepath.Ext(path)); len(hits) > 0 {
 				return true, fmt.Sprintf("%d signature match(es)", len(hits)), snap.sha256, nil
 			}
@@ -414,7 +430,7 @@ func contentStillMatches(ctx context.Context, check, path, ext string, info os.F
 		if snap.sha256 == "" {
 			snap.sha256 = fmt.Sprintf("%x", sha256.Sum256(snap.data))
 		}
-		for _, part := range detectedParts(check, path, ext, snap.data) {
+		for _, part := range detectedParts(check, path, detectLogic, snap.data) {
 			hits, err := yara.ScanBytesChecked(y, ext, part)
 			if err != nil {
 				// Fail closed: a scan that could not complete (worker down, a

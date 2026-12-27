@@ -37,6 +37,7 @@ func analyzeMappedFindings(t *testing.T, htaccess, name string, mode os.FileMode
 	ch := make(chan alert.Finding, 32)
 	fm.alertCh = ch
 	fm.docRootPatterns = newWebRootSet([]string{root})
+	fm.webRootPatterns = fm.docRootPatterns
 	if err := os.WriteFile(filepath.Join(root, ".htaccess"), []byte(htaccess), 0o644); err != nil {
 		t.Fatal(err)
 	}

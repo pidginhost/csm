@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"golang.org/x/sys/unix"
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 // A site can map any file name to PHP with an .htaccess handler. Those files
@@ -30,33 +30,28 @@ func hasPHPOpening(data []byte) bool {
 // larger file is scanned as PHP without that proof.
 const phpOpeningProbeBytes = 1 << 20
 
-// mayHoldPHP is false only when the whole file was read and nothing in it can
-// start PHP code. The content scan reads two windows, so an opening between
-// them still has to count.
-func mayHoldPHP(fd int) bool {
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || st.Size > phpOpeningProbeBytes {
-		return true
-	}
-	data := readFromFd(fd, int(st.Size))
-	return int64(len(data)) != st.Size || hasPHPOpening(data)
-}
-
-// hasOwnContentCheck reports whether a file with this name is judged by a
-// check for its own type, whether or not a handler maps it to PHP.
-func hasOwnContentCheck(nameLower string) bool {
-	return strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm") ||
-		strings.HasSuffix(nameLower, ".zip") || isCGIExtension(nameLower)
-}
-
-// checkMappedPHP runs the PHP checks on a file a handler maps to PHP. A page
-// or script without any PHP in it is left to the check for its type: a link or
-// a code sample in its text runs nothing.
+// A handler mapping alone does not turn a code sample into PHP. Require
+// a stable whole-file read to rule PHP out: the opening can be between the
+// two windows the content scan reads.
 func (fm *FileMonitor) checkMappedPHP(event fileEvent, nameLower, procInfo string) bool {
-	if hasOwnContentCheck(nameLower) && !mayHoldPHP(event.fd) {
-		return false
+	scanned := scannedIdentity(event.fd)
+	if scanned == nil || scanned.Size() <= 0 || scanned.Size() > phpOpeningProbeBytes {
+		return fm.checkPHPContent(event.fd, event.path, procInfo)
 	}
-	return fm.checkPHPContent(event.fd, event.path, procInfo)
+	data := readFromFd(event.fd, int(scanned.Size()))
+	if int64(len(data)) != scanned.Size() || hasPHPOpening(data) || !checks.SameFileVersion(scanned, scannedIdentity(event.fd)) {
+		return fm.checkPHPContent(event.fd, event.path, procInfo)
+	}
+	switch {
+	case nameLower == ".htaccess", nameLower == ".user.ini", nameLower == "php.ini",
+		strings.HasSuffix(nameLower, ".html"), strings.HasSuffix(nameLower, ".htm"),
+		strings.HasSuffix(nameLower, ".zip"), isCGIExtension(nameLower):
+		// These have their own rule or archive policy.
+		return false
+	default:
+		// Retain the rules for the original extension.
+		return fm.scanPHPRules(event.fd, data, scanned, event.path, procInfo).matched
+	}
 }
 
 // phpRuleExt is the extension the signature rules judge PHP content by: .php

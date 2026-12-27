@@ -1023,6 +1023,8 @@ func (fm *FileMonitor) handleQueueOverflow() {
 	atomic.AddInt64(&fm.queueOverflows, 1)
 	// Dropped writes name no inode, so any recorded analysis may be stale.
 	fm.recent.Purge()
+	// The lost event may have changed an inherited PHP handler.
+	atomic.AddUint64(&fm.dropperHandlerGeneration, 1)
 	if fanotifyKernelOverflowTotal != nil {
 		fanotifyKernelOverflowTotal.Inc()
 	}
@@ -1205,8 +1207,8 @@ func (fm *FileMonitor) classifyEvent(path string, fd int) (ev fileEvent, admit b
 	fm.invalidateDropperPHPHandlerCache(path)
 	_, removed := removedFileAt(path)
 	contentInteresting := removed || fm.isInteresting(path)
-	// Filtering must not reroute writes retained for dropper tracking: the
-	// dropper-only path bypasses normal suppressions and checksum verification.
+	// Filtering must not reroute writes retained for dropper tracking.
+	// Keep the name-based decision separate from the temporary file filter.
 	contentNeedsAnalysis := contentInteresting
 	if contentInteresting && !removed && underTempRoot(path) {
 		contentNeedsAnalysis = fm.tempRootEventNeedsAnalysis(path, fd)
@@ -1798,15 +1800,10 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		}
 	}
 
-	// Some events are admitted only for dropper tracking. Handler-mapped PHP
-	// still needs the normal PHP scanner; arbitrary executables retain the
-	// strongest cheap content signal for the later deletion verdict.
-	if event.dropperOnly {
-		if event.phpExecutable {
-			if fm.checkMappedPHP(event, nameLower, procInfo) {
-				markDropperContentSuspicious()
-			}
-		} else if cand != nil && looksLikePHPWebshell(cand.Head) {
+	// Only arbitrary executables are tracking-only. A file mapped to PHP
+	// also needs the normal suppression and checksum decisions below.
+	if event.dropperOnly && !event.phpExecutable {
+		if cand != nil && looksLikePHPWebshell(cand.Head) {
 			markDropperContentSuspicious()
 		}
 		return
@@ -1887,6 +1884,14 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		webshell = phpWebshellAlert{"php_in_uploads_realtime", "PHP file created in uploads"}
 	}
 
+	// A mapping adds PHP analysis to the checks the name already gets.
+	// In shared temporary trees the tracker can also retain private files
+	// outside the content monitor's document roots.
+	mapped := event.phpExecutable && (!underTempRoot(path) || fm.underDocRoot(path) || imageInHostedTree)
+	if mapped && !isPHPSourceExtension(nameLower) && fm.checkMappedPHP(event, nameLower, procInfo) {
+		markDropperContentSuspicious()
+	}
+
 	// Webshell extensions
 	if strings.HasSuffix(nameLower, ".haxor") || strings.HasSuffix(nameLower, ".cgix") {
 		fm.sendAlertWithPath(alert.Critical, "webshell_realtime",
@@ -1935,9 +1940,9 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		if !inConfigDir {
 			fm.checkTmpExecutable(event, procInfo)
 		}
-		// Hosted images still need payload checks when the configured root
-		// lives in a temporary directory, as do PHP source files anywhere.
-		if !isPHPSourceExtension(nameLower) && !imageInHostedTree {
+		// A temporary document root can serve images and mapped PHP.
+		// PHP source files need analysis anywhere.
+		if !isPHPSourceExtension(nameLower) && !imageInHostedTree && !mapped {
 			return
 		}
 	}
@@ -2070,15 +2075,6 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	// nothing else about the file, so the checks below still run.
 	if checks.IsCredentialLogName(nameLower) && !strings.HasSuffix(nameLower, ".zip") {
 		fm.checkCredentialLog(event.fd, path, procInfo)
-	}
-
-	// The handler decides how the file runs, not its extension. Other checks
-	// for its type still run: planted PHP must not hide a phishing page.
-	if event.phpExecutable && fm.checkMappedPHP(event, nameLower, procInfo) {
-		markDropperContentSuspicious()
-		if !hasOwnContentCheck(nameLower) {
-			return
-		}
 	}
 
 	// HTML phishing page detection (uses event fd for content, unix.Fstat for size)
@@ -2809,7 +2805,7 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 		report(tail, end, " (end of file)")
 	}
 
-	result := fm.scanPHPRules(fd, data, path, procInfo)
+	result := fm.scanPHPRules(fd, data, scanned, path, procInfo)
 	result.matched = result.matched || suspicious
 	result.complete = result.complete && complete
 	return result
@@ -2883,8 +2879,8 @@ func shellLineWithRequest(content string) string {
 }
 
 // scanPHPRules runs the signature and YARA rules over the start of a PHP file.
-func (fm *FileMonitor) scanPHPRules(fd int, data []byte, path, procInfo string) contentScanResult {
-	data = data[:min(len(data), checks.RealtimeCodeHeadBytes)]
+func (fm *FileMonitor) scanPHPRules(fd int, data []byte, scanned os.FileInfo, path, procInfo string) contentScanResult {
+	contentSize := ruleFileSize(fd, data, scanned)
 
 	// Skip signature/YARA scanning for verified CMS core files.
 	// The wp_core periodic check validates files against official checksums;
@@ -2895,17 +2891,13 @@ func (fm *FileMonitor) scanPHPRules(fd int, data []byte, path, procInfo string) 
 	// can resolve to clean core content while the bytes just scanned were
 	// malicious, which would skip signature and YARA scanning for the file
 	// that was actually examined.
-	contentSize := int64(len(data))
-	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err == nil && stat.Size > contentSize {
-		contentSize = stat.Size
-	}
 	if !checks.CMSCacheEmpty() && checks.CMSCacheMayContainSize(contentSize) &&
 		checks.IsVerifiedCMSHash(hashEventFD(fd, data, contentSize)) {
 		return contentScanResult{complete: true}
 	}
 
-	return fm.runEventSignatureScan(fd, data, checks.RealtimeCodeHeadBytes, path, phpRuleExt(path, data), procInfo)
+	head := data[:min(len(data), checks.RealtimeCodeHeadBytes)]
+	return fm.scanSignatures(head, contentSize, path, phpRuleExt(path, head), procInfo, fd, scanned)
 }
 
 // Images fitting the combined read budget are scanned in one piece so a
@@ -2974,7 +2966,7 @@ func (fm *FileMonitor) checkImagePayload(fd int, path, procInfo string) bool {
 // checkHTMLPhishing judges an HTML page a site serves: the brand heuristic
 // first, then the signature rules, which every page meets whatever its size
 // and whether or not it has a form.
-// Uses event fd for content read and unix.Fstat for size (TOCTOU-safe).
+// Both the content and its size come from the event descriptor.
 func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 	// Only check files in web-accessible directories.
 	//
@@ -2988,26 +2980,22 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 		return
 	}
 
-	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil {
-		return
-	}
-
 	recordReadTruncation(fd, checks.RealtimePageHeadBytes, "html_phishing")
-	data := readFromFd(fd, checks.RealtimePageHeadBytes)
+	data, scanned := readVersionedFileFromFd(fd, checks.RealtimePageHeadBytes)
 	if data == nil {
 		return
 	}
 
-	if brand := impersonatedBrand(data, stat.Size); brand != "" {
+	size := ruleFileSize(fd, data, scanned)
+	if brand := impersonatedBrand(data, size); brand != "" {
 		fm.sendAlertWithPath(alert.Critical, "phishing_realtime",
 			fmt.Sprintf("Phishing page created (%s impersonation): %s", brand, path),
-			fmt.Sprintf("Size: %d bytes", stat.Size), path, procInfo)
+			fmt.Sprintf("Size: %d bytes", size), path, procInfo)
 	}
 
 	// The rules know the whole size, so a size-limited one is not fooled by
 	// the part that was read.
-	fm.runEventSignatureScan(fd, data, checks.RealtimePageHeadBytes, path, ".html", procInfo)
+	fm.scanSignatures(data, size, path, ".html", procInfo, fd, scanned)
 }
 
 // impersonatedBrand names the brand a page imitates: brand text, a credential
@@ -3237,6 +3225,22 @@ func (fm *FileMonitor) runSignatureScan(data []byte, path, ext, procInfo string)
 	return fm.runSignatureScanWithSize(data, int64(len(data)), path, ext, procInfo, -1, nil)
 }
 
+// Use the size at the read. A later stat can describe an edit that the
+// scanner never saw.
+func ruleFileSize(fd int, data []byte, scanned os.FileInfo) int64 {
+	size := int64(len(data))
+	if scanned != nil {
+		return max(size, scanned.Size())
+	}
+	// An unstable read has no version to fingerprint. A known larger
+	// size still counts for rules with an upper bound.
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) == nil {
+		return max(size, st.Size)
+	}
+	return size
+}
+
 // runEventSignatureScan runs both rule engines on data, read from the start of
 // fd with room for window bytes. A shorter read reached the end of the file, so
 // anything appended since was not judged and must not enter the fingerprint.
@@ -3257,7 +3261,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	// Both engines inspect the same event. Keep the stamp even when the
 	// file is too large to hash, so delivery never fingerprints a new name.
 	fingerprint := sync.OnceValues(func() (string, string) {
-		version := checks.ContentDetectionVersionAs(path, ext)
+		version := checks.ContentDetectionVersionAs(path, ext, len(data))
 		// Complete snapshots already contain every byte, even above
 		// the limit for reading more data to finish a partial window.
 		if int64(len(data)) == contentSize {
@@ -3267,7 +3271,13 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 			if scanned == nil || !scanned.Mode().IsRegular() || !checks.CanFingerprintContent(scanned.Size()) {
 				return "", version
 			}
-			return hashEventFD(fd, data, scanned.Size()), version
+			digest := hashEventFD(fd, data, scanned.Size())
+			// Completing the prefix must not fold a later rewrite of the
+			// tail into the fingerprint, even at the same file size.
+			if !checks.SameFileVersion(scanned, scannedIdentity(fd)) {
+				return "", version
+			}
+			return digest, version
 		}
 		return checks.FileContentSHA256(path), version
 	})
@@ -3730,7 +3740,7 @@ func isCGIExtension(nameLower string) bool {
 // Detects Perl/Python/Bash backdoors like the LEVIATHAN toolkit.
 func (fm *FileMonitor) checkCGIBackdoor(fd int, path, procInfo string) {
 	recordReadTruncation(fd, checks.RealtimeCodeHeadBytes, "cgi_backdoor")
-	data := readFromFd(fd, checks.RealtimeCodeHeadBytes)
+	data, scanned := readVersionedFileFromFd(fd, checks.RealtimeCodeHeadBytes)
 	if data == nil {
 		return
 	}
@@ -3780,7 +3790,7 @@ func (fm *FileMonitor) checkCGIBackdoor(fd int, path, procInfo string) {
 	}
 
 	// Run signature scan on the content
-	fm.runEventSignatureScan(fd, data, checks.RealtimeCodeHeadBytes, path, filepath.Ext(path), procInfo)
+	fm.scanSignatures(data, ruleFileSize(fd, data, scanned), path, filepath.Ext(path), procInfo, fd, scanned)
 }
 
 // suppressedPath reports whether an operator suppression covers path.
