@@ -151,9 +151,9 @@ func (a *analysis) clearFunctionLocals(fn *funcInfo, st *state) {
 }
 
 // promoteSites moves the current instance of every allocation the function makes
-// into the summary class, in the state and in the arguments of the call.
-func (a *analysis) promoteSites(fn *funcInfo, args []value, st *state) {
-	if fn.body == nil {
+// into the summary class.
+func (a *analysis) promoteSites(fn *funcInfo, st *state) {
+	if fn.body == nil || a.inProgress[fn] {
 		return
 	}
 	sites, ok := a.siteCache[fn.body]
@@ -167,16 +167,7 @@ func (a *analysis) promoteSites(fn *funcInfo, args []value, st *state) {
 	}
 	a.budget.work += len(sites)
 	for _, site := range sites {
-		from, to := allocID{site: site}, allocID{site: site, summary: true}
-		if st.object(from) == nil {
-			continue
-		}
 		a.promoteCurrent(st, site)
-		for i := range args {
-			if hasAllocID(args[i].allocs, from) {
-				args[i].allocs = replaceAlloc(args[i].allocs, from, to)
-			}
-		}
 	}
 }
 
@@ -223,7 +214,9 @@ func (a *analysis) bindParams(params js.Params, args []value, st *state) {
 		if !ok {
 			switch {
 			case i < len(args):
+				rest := st.holdAll(args[i+1:])
 				a.bindParamPattern(p.Binding, args[i], st)
+				args = append(args[:i+1:i+1], st.releaseAll(rest)...)
 			case p.Default != nil:
 				a.bindParamPattern(p.Binding, a.evalExpr(p.Default, st), st)
 			default:
@@ -260,22 +253,27 @@ func (a *analysis) bindParamPattern(binding js.IBinding, arg value, st *state) {
 	case *js.Var:
 		a.bindVar(st, canonicalVar(b), arg)
 	case *js.BindingArray:
+		h := st.hold(arg)
 		for i := range b.List {
 			be := &b.List[i]
 			if be.Binding == nil {
 				continue
 			}
+			arg = st.now(h)
 			key := fieldKey{kind: fieldElem, name: strconv.Itoa(i)}
 			a.bindParamElement(be, a.readField(st, arg, key), fieldDefinitelyPresent(st, arg, key), st)
 		}
+		arg = st.release(h)
 		if b.Rest != nil {
 			a.bindArrayRestParam(b.Rest, arg, len(b.List), st)
 		}
 	case *js.BindingObject:
+		h := st.hold(arg)
 		excluded := make(map[string]bool, len(b.List))
 		for i := range b.List {
 			item := &b.List[i]
 			key := a.bindingObjectKey(item, st)
+			arg = st.now(h)
 			if key.kind != fieldWild {
 				excluded[key.name] = true
 			}
@@ -286,6 +284,7 @@ func (a *analysis) bindParamPattern(binding js.IBinding, arg value, st *state) {
 				st,
 			)
 		}
+		arg = st.release(h)
 		if b.Rest != nil {
 			a.bindObjectRestParam(b.Rest, arg, excluded, st)
 		}
@@ -322,6 +321,7 @@ func (a *analysis) bindParamElement(be *js.BindingElement, arg value, present bo
 }
 
 func (a *analysis) bindRestParam(binding js.IBinding, args []value, st *state) {
+	args = a.promoteRest(binding, args, st)
 	fresh := &object{array: true}
 	for i := range args {
 		fresh.setNamed(strconv.Itoa(i), args[i], true)
@@ -331,6 +331,7 @@ func (a *analysis) bindRestParam(binding js.IBinding, args []value, st *state) {
 }
 
 func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int, st *state) {
+	arg = a.promoteRest(binding, []value{arg}, st)[0]
 	fresh := &object{array: true}
 	if len(arg.scalar) != 0 {
 		fresh.weakElem(value{scalar: arg.scalar}, false)
@@ -362,6 +363,7 @@ func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int,
 }
 
 func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded map[string]bool, st *state) {
+	arg = a.promoteRest(binding, []value{arg}, st)[0]
 	fresh := &object{}
 	if len(arg.scalar) != 0 {
 		a.writeWild(fresh, value{scalar: arg.scalar}, false)
@@ -387,13 +389,24 @@ func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded 
 	a.bindRestObject(binding, fresh, st)
 }
 
+// promoteRest makes room for the object that the binding is about to make, and
+// returns the values it is made from. They may hold the one it made before.
+func (a *analysis) promoteRest(binding js.IBinding, from []value, st *state) []value {
+	site, ok := a.restSites[binding]
+	if !ok {
+		return from
+	}
+	h := st.holdAll(from)
+	a.promoteCurrent(st, site)
+	return st.releaseAll(h)
+}
+
 func (a *analysis) bindRestObject(binding js.IBinding, fresh *object, st *state) {
 	site, ok := a.restSites[binding]
 	if !ok {
 		a.evalBindingPattern(binding, st)
 		return
 	}
-	a.promoteCurrent(st, site)
 	rest := a.installLiteral(st, site, a.loopDepth > 0, fresh)
 	a.bindParamPattern(binding, rest, st)
 }

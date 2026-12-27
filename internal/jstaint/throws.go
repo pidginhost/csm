@@ -6,10 +6,6 @@ import "github.com/tdewolff/parse/v2/js"
 // settles to. No script can name it.
 const rejectField = "\x00reject"
 
-// rejectedOf is the capture of a value that a promise is about to be rejected
-// with, while node's own capture holds the other one.
-type rejectedOf struct{ js.INode }
-
 // analyzeProtected analyzes a block whose exceptions go somewhere. It also
 // returns the state an exception may leave behind that no later state covers, or
 // nil.
@@ -88,22 +84,6 @@ func (a *analysis) analyzeHandler(block *js.BlockStmt, st *state) *state {
 func (a *analysis) mayThrow(st *state, thrown value) {
 	n := len(a.flowExits) - 1
 	a.flowExits[n] = append(a.flowExits[n], flowExit{state: st.clone(), kind: js.ThrowToken, result: thrown})
-}
-
-// leaveExpr drops the captures of the expressions that an exception ended. outer
-// is a state from before them.
-func (s *state) leaveExpr(outer *state) {
-	if len(s.captures) <= len(outer.captures) {
-		return
-	}
-	*s.work += len(s.captures)
-	kept := make(map[js.INode]value, len(outer.captures))
-	for node := range outer.captures {
-		if v, ok := s.captures[node]; ok {
-			kept[node] = v
-		}
-	}
-	s.captures, s.capsVer, s.capsShared = kept, nextMut(), false
 }
 
 // thrownFrom joins the exceptions among exits. The state is nil without one.

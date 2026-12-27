@@ -113,12 +113,10 @@ func (a *analysis) newArray(st *state, call *js.CallExpr, elems value) value {
 		return value{}
 	}
 	// An element may be the array this call made before.
-	st.setCapture(call, elems)
+	h := st.hold(elems)
 	a.promoteCurrent(st, site)
-	elems = st.captures[call]
-	st.delCapture(call)
 	fresh := &object{array: true}
-	fresh.weakElem(elems, false)
+	fresh.weakElem(st.release(h), false)
 	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
 }
 
@@ -190,12 +188,12 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		}
 		return a.collectArrayElements(st, arrays)
 	case "splice":
-		removed := a.newArray(st, call, a.collectArrayElements(st, arrays))
+		removed := a.collectArrayElements(st, arrays)
 		a.shuffleArrays(st, arrays)
 		if len(args) > 2 {
 			a.arrayPush(st, recv, args[2:])
 		}
-		return removed
+		return a.newArray(st, call, removed)
 	case "slice", "filter", "flat", "toReversed", "toSorted", "values", "entries":
 		elems := a.collectArrayElements(st, arrays)
 		if prop == "flat" {
@@ -258,11 +256,10 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		if !ok {
 			return value{}, false
 		}
-		st.setCapture(c.call, arg)
+		h := st.hold(arg)
 		a.promoteCurrent(st, site)
 		fresh := &object{}
-		fresh.setNamed(protoField, value{allocs: st.captures[c.call].allocs}, true)
-		st.delCapture(c.call)
+		fresh.setNamed(protoField, value{allocs: st.release(h).allocs}, true)
 		return a.installLiteral(st, site, a.loopDepth > 0, fresh), true
 	case owner == "String" && (prop == "fromCharCode" || prop == "fromCodePoint"):
 		return value{scalar: a.unionText(st, args)}, true
@@ -325,7 +322,8 @@ func runsCallback(name string) bool {
 }
 
 // runCallback runs the function that a built-in gets as the argument with this
-// index and calls before it returns. It returns what the function returns.
+// index and calls before it returns. It returns what the function returns, and
+// renews the receiver and the arguments of the call.
 func (a *analysis) runCallback(st *state, c *callTarget, args []value, index int, given []value) (value, bool) {
 	fns := argValue(args, index).fns
 	if len(fns) == 0 {
@@ -334,13 +332,17 @@ func (a *analysis) runCallback(st *state, c *callTarget, args []value, index int
 	list := c.call.Args.List
 	literal := c.via == "" && index < len(list) && functionLiteral(list[index].Value) != nil
 	// The function may not run at all.
+	outer := invocation{this: c.recv, args: args}
+	h := st.holdCall(&outer)
 	ran := st.clone()
-	ret, ok := a.callFuncs(fns, invocation{args: given, literal: literal, site: c.call}, ran)
-	if !ok {
-		return value{}, false
+	ret, ok := a.callFuncs(fns, &invocation{args: given, literal: literal, site: c.call}, ran)
+	if ok {
+		st.replaceWith(mergeState(st, ran))
 	}
-	st.replaceWith(mergeState(st, ran))
-	return ret, true
+	st.releaseCall(&outer, h)
+	c.recv = outer.this
+	copy(args, outer.args)
+	return ret, ok
 }
 
 // elementCallback runs the function that an array method calls for each element,

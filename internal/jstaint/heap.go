@@ -154,36 +154,27 @@ var stateMutSeq atomic.Uint64
 func nextMut() uint64 { return stateMutSeq.Add(1) }
 
 // state is the flow-sensitive abstract store at a program point: per-variable
-// values, transient receiver captures, and the heap of allocation contents.
+// values and the heap of allocation contents.
 // Branch forks clone it; merges union it; loop fixed points compare it.
 //
-// Clones share the variables and the heap as immutable trees and the captures
-// copy-on-write, so clone is O(1) instead of a deep heap copy at every branch
-// fork. The per-object owner token marks objects this state may mutate in
-// place. Every write must go through setEnv/delEnv, setCapture/delCapture or
-// mutObject/installObject/shareObject/dropObject; a direct write to a shared
-// object or capture map corrupts its siblings.
+// Clones share the variables and the heap as immutable trees, so clone is O(1)
+// instead of a deep heap copy at every branch fork. The per-object owner token
+// marks objects this state may mutate in place. Every write must go through
+// setEnv/delEnv or mutObject/installObject/shareObject/dropObject; a direct
+// write to a shared object corrupts its siblings.
 type state struct {
-	env pmap[*value]
-	// captures holds transient receivers across computed keys, right-hand sides,
-	// and call arguments. It is part of state so allocation promotion rewrites
-	// captured identities on every branch before the operation uses its receiver.
-	captures map[js.INode]value
-	heap     pmap[*object]
+	env  pmap[*value]
+	heap pmap[*object]
 	// holders lists by allocation the variables and objects that may refer to it,
-	// so promotion need not search the whole heap. Captures are few and are not
-	// listed. A listed holder may have lost its reference since.
+	// so promotion need not search the whole heap. A listed holder may have lost
+	// its reference since. The first slots are not listed, see searchedSlots.
 	holders pmap[holderSet]
 	// mut is this state's writer token. An object is mutable in place only
 	// when o.owner == s.mut. Cloning and merging hand the heap to a second
 	// state, so every side takes a fresh token and thereby abandons in-place
 	// rights on every previously owned object.
-	mut uint64
-	// capsVer identifies the captures storage. Two states with equal versions
-	// hold the same map; ownCaptures stamps a fresh version when it copies.
-	capsVer    uint64
-	capsShared bool
-	continues  bool
+	mut       uint64
+	continues bool
 	// work counts the entries this analysis has copied, merged or walked.
 	// Every state of one analysis shares it, and the variable numbers.
 	work *int
@@ -198,6 +189,11 @@ type varNumbers struct {
 	reads  map[entryKey]struct{}
 	unions map[[2]unsafe.Pointer]allocUnion
 	sets   map[uint64][]allocSet
+	// slots are the variables for held values, of which holding are in use.
+	// heldSites counts by allocation site the references that they hold.
+	slots     []uint32
+	holding   int
+	heldSites map[int]int
 }
 
 // joinAllocs is mergeAllocs for the merges of states, which meet the same pairs
@@ -257,7 +253,7 @@ func (x *varNumbers) read(tree entryTree, key uint32) {
 }
 
 func newVarNumbers() *varNumbers {
-	return &varNumbers{ids: map[*js.Var]uint32{}, unions: map[[2]unsafe.Pointer]allocUnion{}, sets: map[uint64][]allocSet{}}
+	return &varNumbers{ids: map[*js.Var]uint32{}, unions: map[[2]unsafe.Pointer]allocUnion{}, sets: map[uint64][]allocSet{}, heldSites: map[int]int{}}
 }
 
 func (x *varNumbers) id(cv *js.Var) uint32 {
@@ -316,7 +312,7 @@ func newState() *state { return emptyState(new(int), newVarNumbers()) }
 
 func emptyState(work *int, vars *varNumbers) *state {
 	*work += stateCost
-	return &state{mut: nextMut(), capsShared: true, continues: true, work: work, vars: vars}
+	return &state{mut: nextMut(), continues: true, work: work, vars: vars}
 }
 
 // stateCost is the work of making a state, which is larger than most of the
@@ -326,11 +322,9 @@ const stateCost = 3
 func (s *state) clone() *state {
 	*s.work += stateCost
 	s.mut = nextMut()
-	s.capsShared = true
 	return &state{
-		env: s.env, captures: s.captures, heap: s.heap, holders: s.holders,
-		mut:     nextMut(),
-		capsVer: s.capsVer, capsShared: true,
+		env: s.env, heap: s.heap, holders: s.holders,
+		mut:       nextMut(),
 		continues: s.continues,
 		work:      s.work,
 		vars:      s.vars,
@@ -341,20 +335,6 @@ func (s *state) clone() *state {
 // identity across a may-execute merge. It adopts src's storage and writer
 // token, so src must be a temporary that is never used again.
 func (s *state) replaceWith(src *state) { *s = *src }
-
-func (s *state) ownCaptures() {
-	if !s.capsShared {
-		return
-	}
-	*s.work += len(s.captures)
-	caps := make(map[js.INode]value, len(s.captures))
-	for k, v := range s.captures {
-		caps[k] = v
-	}
-	s.captures = caps
-	s.capsVer = nextMut()
-	s.capsShared = false
-}
 
 func (s *state) getEnv(cv *js.Var) value {
 	v, _ := s.lookupEnv(cv)
@@ -383,19 +363,6 @@ func (s *state) delEnv(cv *js.Var) {
 		*s.work++
 		s.env = s.env.del(s.vars.ids[cv])
 	}
-}
-
-func (s *state) setCapture(node js.INode, v value) {
-	s.ownCaptures()
-	s.captures[node] = v
-}
-
-func (s *state) delCapture(node js.INode) {
-	if _, ok := s.captures[node]; !ok {
-		return
-	}
-	s.ownCaptures()
-	delete(s.captures, node)
 }
 
 // object returns the contents of an allocation for reading, or nil.
@@ -801,29 +768,6 @@ func mergeState(a, b *state) *state {
 	}}
 	n.heap = heap.merge(a.heap, b.heap)
 	n.holders = mergeHolders(a.holders, b.holders, n.work)
-	// Equal versions mean both sides still hold the identical shared map, so
-	// its self-merge is itself and the result becomes one more holder.
-	if a.capsVer == b.capsVer {
-		n.captures, n.capsVer = a.captures, a.capsVer
-		n.capsShared, a.capsShared, b.capsShared = true, true, true
-		return n
-	}
-	*n.work += len(a.captures) + len(b.captures)
-	n.captures = make(map[js.INode]value, len(a.captures)+len(b.captures))
-	n.capsVer = nextMut()
-	for node, v := range a.captures {
-		*n.work += v.size()
-		if bv, ok := b.captures[node]; ok {
-			n.captures[node] = mergeValue(v, bv)
-		} else {
-			n.captures[node] = widenAbsentValue(v)
-		}
-	}
-	for node, v := range b.captures {
-		if _, ok := a.captures[node]; !ok {
-			n.captures[node] = widenAbsentValue(v)
-		}
-	}
 	return n
 }
 
@@ -903,16 +847,8 @@ func objectEqual(a, b *object) bool {
 }
 
 func stateEqual(a, b *state) bool {
-	if a.continues != b.continues || len(a.captures) != len(b.captures) {
+	if a.continues != b.continues {
 		return false
-	}
-	if a.capsVer != b.capsVer {
-		for node, va := range a.captures {
-			vb, ok := b.captures[node]
-			if !ok || !valueEqual(va, vb) {
-				return false
-			}
-		}
 	}
 	sameValue := func(va, vb *value) bool { return va == vb || valueEqual(*va, *vb) }
 	sameObject := func(oa, ob *object) bool { return oa == ob || objectEqual(oa, ob) }

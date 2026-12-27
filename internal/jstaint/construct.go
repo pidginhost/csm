@@ -175,42 +175,38 @@ func (a *analysis) construct(x *js.NewExpr, fns funcSet, args []value, site int,
 	fresh := &object{}
 	fresh.setNamed(protoField, proto, true)
 	made := a.installLiteral(st, site, a.loopDepth > 0, fresh)
-	st.setCapture(x, made)
-	literal := functionLiteral(x.X) != nil
+	inv := &invocation{this: made, hasThis: true, args: args, literal: functionLiteral(x.X) != nil, site: x}
 	for _, fn := range fns {
-		ret := a.runConstructor(x, fn, made, args, literal, st, 0)
-		made = st.captures[x]
+		ret := a.runConstructor(fn, inv, st, 0)
 		if len(ret.allocs) != 0 {
-			made = mergeValue(made, ret)
-			st.setCapture(x, made)
+			inv.this = mergeValue(inv.this, ret)
 		}
 	}
-	st.delCapture(x)
-	return made
+	return inv.this
 }
 
-// runConstructor initializes this as fn does.
-func (a *analysis) runConstructor(site js.INode, fn *funcInfo, this value, args []value, literal bool, st *state, depth int) value {
+// runConstructor initializes the receiver of inv as fn does.
+func (a *analysis) runConstructor(fn *funcInfo, inv *invocation, st *state, depth int) value {
 	if depth >= maxClassDepth || !a.alive() {
 		return value{}
 	}
 	if fn.class != nil {
 		if fn.body == nil {
 			for _, parent := range a.parentClasses(fn, st) {
-				a.runConstructor(site, parent, this, args, literal, st, depth+1)
+				a.runConstructor(parent, inv, st, depth+1)
 			}
 		}
-		a.initFields(fn, this, st)
+		a.initFields(fn, inv, st)
 	}
 	if fn.body == nil {
-		a.markRun(fn, len(args))
+		a.markRun(fn, len(inv.args))
 		return value{}
 	}
-	ret, _ := a.callFuncs(funcSet{fn}, invocation{this: this, hasThis: true, args: args, literal: literal, site: site}, st)
+	ret, _ := a.callFuncs(funcSet{fn}, inv, st)
 	return ret
 }
 
-func (a *analysis) initFields(fn *funcInfo, this value, st *state) {
+func (a *analysis) initFields(fn *funcInfo, inv *invocation, st *state) {
 	bound := false
 	for i := range fn.class.List {
 		item := &fn.class.List[i]
@@ -218,18 +214,20 @@ func (a *analysis) initFields(fn *funcInfo, this value, st *state) {
 			continue
 		}
 		if !bound {
-			a.rememberThis(funcSet{fn}, this, st)
+			a.rememberThis(funcSet{fn}, inv.this, st)
 			bound = true
 		}
-		a.initField(item, this, st)
+		a.initField(item, inv, st)
 	}
 }
 
-func (a *analysis) initField(item *js.ClassElement, this value, st *state) {
+func (a *analysis) initField(item *js.ClassElement, inv *invocation, st *state) {
+	h := st.holdCall(inv)
 	v := a.evalExpr(item.Init, st)
+	st.releaseCall(inv, h)
 	if name, ok := className(&item.Name); ok {
-		a.writeField(st, this, fieldKeyOfName(name), v)
+		a.writeField(st, inv.this, fieldKeyOfName(name), v)
 	} else {
-		a.writeField(st, this, fieldKey{kind: fieldWild}, v)
+		a.writeField(st, inv.this, fieldKey{kind: fieldWild}, v)
 	}
 }

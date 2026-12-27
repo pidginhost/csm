@@ -37,7 +37,11 @@ func (a *analysis) evalCall(call *js.CallExpr, st *state) value {
 	c.prop, c.base, _ = memberAccess(c.expr)
 	a.unwrapCall(c)
 
-	st.setCapture(call, c.recv)
+	list := make([]js.IExpr, len(call.Args.List))
+	for i := range list {
+		list[i] = call.Args.List[i].Value
+	}
+	recv, fn := a.holdFor(st, c.recv, list...), a.holdFor(st, c.fn, list...)
 	argsSt := st
 	argsMayBeSkipped := call.Optional || optionalChainMaySkip(call.X)
 	if argsMayBeSkipped {
@@ -52,18 +56,25 @@ func (a *analysis) evalCall(call *js.CallExpr, st *state) value {
 			options = 2
 		}
 	}
-	args := make([]value, len(call.Args.List))
-	for i := range call.Args.List {
-		args[i] = a.evalExpr(call.Args.List[i].Value, argsSt)
+	given := make([]heldValue, len(list))
+	last := len(list) - 1
+	for last > 0 && !a.renames(list[last]) {
+		last--
+	}
+	for i := range list {
+		v := a.evalExpr(list[i], argsSt)
 		if i == options {
-			a.checkFetchOptions(argsSt, call, args[i-1], args[i])
+			a.checkFetchOptions(argsSt, call, argsSt.now(given[i-1]), v)
+		}
+		if given[i] = (heldValue{value: v}); i < last {
+			given[i] = argsSt.hold(v)
 		}
 	}
+	args := argsSt.releaseAll(given)
 	if argsMayBeSkipped {
 		st.replaceWith(mergeState(st, argsSt))
 	}
-	c.recv = st.captures[call]
-	st.delCapture(call)
+	c.recv, c.fn = st.release(recv), st.release(fn)
 
 	switch c.via {
 	case "call":
@@ -99,18 +110,20 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 		return v
 	}
 	if c.super {
+		inv := &invocation{this: c.recv, hasThis: true, args: args, site: c.call}
 		for _, fn := range c.fn.fns {
-			a.runConstructor(c.call, fn, c.recv, args, false, st, 0)
+			a.runConstructor(fn, inv, st, 0)
 		}
 		return value{}
 	}
-	inv := invocation{this: c.recv, hasThis: c.method || c.via != "", args: args, literal: functionLiteral(c.expr) != nil, site: c.call}
+	inv := &invocation{this: c.recv, hasThis: c.method || c.via != "", args: args, literal: functionLiteral(c.expr) != nil, site: c.call}
 	a.rejected = value{}
 	if c.fn.known.byKey {
 		// Which key it was tells only which function runs.
 		a.byKey++
 	}
 	ret, called := a.callFuncs(c.fn.fns, inv, st)
+	c.recv, args = inv.this, inv.args
 	if c.fn.known.byKey {
 		a.byKey--
 	}
@@ -156,10 +169,9 @@ func (a *analysis) evalCallee(c *callTarget, st *state) {
 		c.recv = a.evalExpr(x.X, st)
 	case *js.IndexExpr:
 		recv := a.evalExpr(x.X, st)
-		st.setCapture(x, recv)
+		h := a.holdFor(st, recv, x.Y)
 		index = a.evalReadIndexKey(x, st)
-		c.recv = st.captures[x]
-		st.delCapture(x)
+		c.recv = st.release(h)
 	case *js.LiteralExpr:
 		if class := a.funcs.supers[x]; class != nil {
 			c.recv = st.getEnv(class.this)
@@ -283,7 +295,7 @@ func (a *analysis) rememberThis(fns funcSet, this value, st *state) {
 func (a *analysis) callLater(site js.INode, fns funcSet, args []value, literal bool, st *state) (ret, thrown value) {
 	branch := st.clone()
 	thrown, broken := a.contain(func() {
-		ret, _ = a.callFuncs(fns, invocation{args: args, literal: literal, site: site}, branch)
+		ret, _ = a.callFuncs(fns, &invocation{args: args, literal: literal, site: site}, branch)
 	})
 	if a.suspensions != nil {
 		a.suspensions = append(a.suspensions, branch)
@@ -584,40 +596,50 @@ func (o *object) hot() bool {
 
 // callFuncs analyzes the functions a call may reach. It returns the call's value
 // and true when at least one was analyzed; otherwise the caller falls back to
-// built-in handling, and the value holds only the keys known to be returned.
-func (a *analysis) callFuncs(fns funcSet, inv invocation, st *state) (value, bool) {
+// built-in handling, and the value holds only the keys known to be returned. It
+// renews the receiver and the arguments in inv.
+func (a *analysis) callFuncs(fns funcSet, inv *invocation, st *state) (value, bool) {
 	inv.literal = inv.literal && len(fns) == 1
 	if len(fns) == 0 {
 		return value{}, false
 	}
-	var ret value
-	haveRet := false
-	unmodeledAlternative := false
 	if !inv.literal && a.nesting >= maxCallNesting {
 		return a.startLater(fns, len(inv.args), st), false
 	}
-	if a.tooMany(fns) && !a.handlesKey(inv, st) {
+	var ret value
+	if a.tooMany(fns) && !a.handlesKey(*inv, st) {
 		called := fns
-		if fns = a.tooManyCalled(fns, inv, st); len(fns) == 0 {
+		if fns = a.tooManyCalled(fns, *inv, st); len(fns) == 0 {
 			return a.startLater(called, len(inv.args), st), false
 		}
 		ret = a.startLater(called, len(inv.args), st)
-		haveRet = storable(ret)
 	}
-	handled := false
 	// The exit states are joined with the state before the call. Both must name
 	// the objects of earlier calls alike, or every one of them changes each time.
-	values := append([]value{inv.this}, inv.args...)
+	h := st.holdCall(inv)
 	for _, fn := range fns {
-		a.promoteSites(fn, values, st)
+		a.promoteSites(fn, st)
 	}
-	inv.this, inv.args = values[0], values[1:]
+	now := *inv
+	now.this, now.args = st.now(h.this), make([]value, len(h.args))
+	for i := range h.args {
+		now.args[i] = st.now(h.args[i])
+	}
+	ret, handled := a.runFuncs(fns, now, ret, st)
+	st.releaseCall(inv, h)
+	return ret, handled
+}
+
+// runFuncs is callFuncs for functions that are followed. ret is what the others
+// return.
+func (a *analysis) runFuncs(fns funcSet, inv invocation, ret value, st *state) (value, bool) {
 	if inv.literal {
 		if fn := fns[0]; !fn.generator && fn.body != nil && !a.inProgress[fn] {
 			return a.analyzeCallee(fn, inv, st), true
 		}
 		return value{}, false
 	}
+	haveRet, handled, unmodeledAlternative := storable(ret), false, false
 	base := st.clone()
 	effects := base.clone()
 	for _, fn := range fns {

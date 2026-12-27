@@ -223,8 +223,9 @@ func (a *analysis) assign(be *js.BinaryExpr, st *state) value {
 		return a.handleLogicalAssign(be, target, st)
 	}
 	if cv := a.namedVar(target, st); cv != nil {
-		old := st.getEnv(cv)
+		previous := a.holdFor(st, st.getEnv(cv), be.Y)
 		rhs := a.evalExpr(be.Y, st)
+		old := st.release(previous)
 		return a.assignVar(st, cv, old, rhs, be.Op)
 	}
 	switch target.(type) {
@@ -265,16 +266,15 @@ func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenT
 
 func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) value {
 	recv, key := a.evalMemberTarget(target, st)
-	st.setCapture(be, recv)
 	var old value
 	if be.Op != js.EqToken {
 		// Compound assignment captures the current property value before the RHS
 		// runs. The RHS may overwrite the same field.
 		old = a.readField(st, recv, key)
 	}
+	object, previous := a.holdFor(st, recv, be.Y), a.holdFor(st, old, be.Y)
 	rhs := a.evalExpr(be.Y, st)
-	recv = st.captures[be]
-	st.delCapture(be)
+	recv, old = st.release(object), st.release(previous)
 	writeVal := rhs
 	if be.Op != js.EqToken {
 		writeVal = value{scalar: mergeTaint(a.text(st, old), a.text(st, rhs))}
@@ -300,17 +300,16 @@ func (a *analysis) handleLogicalAssign(be *js.BinaryExpr, target js.IExpr, st *s
 		return st.getEnv(cv)
 	}
 	recv, key := a.evalMemberTarget(target, st)
-	st.setCapture(be, recv)
+	object := a.holdFor(st, recv, be.Y)
 	skipped := st.clone()
 	taken := st.clone()
 	rhs := a.evalExpr(be.Y, taken)
-	takenRecv := taken.captures[be]
-	resultRecv := mergeValue(skipped.captures[be], takenRecv)
-	taken.delCapture(be)
-	skipped.delCapture(be)
+	takenRecv := taken.now(object)
+	resultRecv := mergeValue(skipped.now(object), takenRecv)
 	a.resourceSrcSink(takenRecv, key, rhs, be, taken)
 	a.writeField(taken, takenRecv, key, rhs)
 	st.replaceWith(mergeState(skipped, taken))
+	st.release(object)
 	return a.readField(st, resultRecv, key)
 }
 
@@ -323,10 +322,9 @@ func (a *analysis) evalMemberTarget(target js.IExpr, st *state) (value, fieldKey
 		return a.writableFuncObjects(st, recv), fieldKeyOf(ungroupExpr(t.Y))
 	case *js.IndexExpr:
 		recv := a.evalExpr(t.X, st)
-		st.setCapture(t, recv)
+		object := a.holdFor(st, recv, t.Y)
 		key := a.evalExpr(t.Y, st)
-		recv = st.captures[t]
-		st.delCapture(t)
+		recv = st.release(object)
 		keys := propertyKeys(t.Y, key)
 		if len(keys) != 1 {
 			keys[0] = fieldKey{kind: fieldWild}
@@ -410,22 +408,25 @@ func (a *analysis) analyzeIterationLoop(
 	a.loopDepth++
 	defer func() { a.loopDepth-- }()
 	broken := a.deadState()
+	list := st.hold(iter)
 	cur := st.clone()
 	for {
 		if !a.alive() {
 			return cur
 		}
 		bodyIn := cur.clone()
-		elem := iter
+		elem := bodyIn.now(list)
 		if forOf {
-			elem = a.iterationElement(bodyIn, iter)
+			elem = a.iterationElement(bodyIn, elem)
 		}
 		a.applyIterationBinding(init, elem, bodyIn)
 		var bodyOut *state
 		bodyOut, broken = a.analyzeLoopBody(body, labels, bodyIn, broken)
 		merged := mergeState(cur, bodyOut)
 		if stateEqual(merged, cur) || !a.fact() {
-			return mergeState(merged, broken)
+			out := mergeState(merged, broken)
+			out.release(list)
+			return out
 		}
 		cur = merged
 	}
@@ -452,7 +453,9 @@ func (a *analysis) applyIterationBinding(init js.IExpr, elem value, st *state) {
 	target := ungroupExpr(init)
 	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
+		h := st.hold(elem)
 		recv, key := a.evalMemberTarget(target, st)
+		elem = st.release(h)
 		a.resourceSrcSink(recv, key, elem, target, st)
 		a.writeField(st, recv, key, elem)
 	default:
@@ -567,7 +570,6 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 			}
 		}
 		a.flowExits[n] = kept
-		catchIn.leaveExpr(st)
 		if s.Binding != nil {
 			a.bindParamPattern(s.Binding, thrown, catchIn)
 		}
@@ -587,8 +589,9 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 			merged = a.analyzeHandler(s.Finally, merged.clone())
 		}
 		for i := range pending {
-			pending[i].state.leaveExpr(st)
+			result := pending[i].state.hold(pending[i].result)
 			pending[i].state = a.analyzeHandler(s.Finally, pending[i].state)
+			pending[i].result = pending[i].state.release(result)
 			if pending[i].state.continues {
 				a.flowExits[n] = append(a.flowExits[n], pending[i])
 			}
@@ -622,7 +625,7 @@ func (a *analysis) evalClass(class *js.ClassDecl, st *state) {
 			st.replaceWith(blockSt)
 		case item.Method == nil && item.Static:
 			st.setEnv(fn.static, self)
-			a.initField(item, a.writableFuncObjects(st, self), st)
+			a.initField(item, &invocation{this: a.writableFuncObjects(st, self)}, st)
 		}
 	}
 }
@@ -681,10 +684,9 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 			return a.varValue(cv, st)
 		}
 		base := a.evalExpr(x.X, st)
-		st.setCapture(x, base)
+		object := a.holdFor(st, base, x.Y)
 		key := a.evalReadIndexKey(x, st)
-		base = st.captures[x]
-		st.delCapture(x)
+		base = st.release(object)
 		return a.readIndexed(st, x, base, key)
 	case *js.BinaryExpr:
 		if isAssignOp(x.Op) {
@@ -701,7 +703,9 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 			rx = a.evalExpr(x.Y, taken)
 			st.replaceWith(mergeState(skipped, taken))
 		} else {
+			left := a.holdFor(st, lx, x.Y)
 			rx = a.evalExpr(x.Y, st)
+			lx = st.release(left)
 		}
 		if binaryOpPropagates(x.Op) {
 			if isLogicalOp(x.Op) {
@@ -910,14 +914,15 @@ func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
 	if !ok {
 		return value{}
 	}
-	a.promoteCurrent(st, site)
-	var args []value
+	var given []heldValue
 	if x.Args != nil {
-		args = make([]value, len(x.Args.List))
+		given = make([]heldValue, len(x.Args.List))
 		for i := range x.Args.List {
-			args[i] = a.evalExpr(x.Args.List[i].Value, st)
+			given[i] = st.hold(a.evalExpr(x.Args.List[i].Value, st))
 		}
 	}
+	a.promoteCurrent(st, site)
+	args := st.releaseAll(given)
 	if v, handled := a.evalNewSink(x, ctor, args, site, st); handled {
 		return v
 	}
@@ -942,7 +947,6 @@ func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
 		}
 		return a.allocate(st, site, a.loopDepth > 0)
 	}
-	a.promoteCurrent(st, site)
 	fresh := &object{array: true}
 	if len(args) != 1 || !isNumericLiteralExpr(x.Args.List[0].Value) {
 		for i := range args {
@@ -968,9 +972,7 @@ func (a *analysis) evalArray(x *js.ArrayExpr, st *state) value {
 		}
 		return value{}
 	}
-	a.promoteCurrent(st, site)
-	fresh := &object{array: true}
-	unknownIndex := false
+	elems := make([]heldValue, len(x.List))
 	for i := range x.List {
 		el := &x.List[i]
 		if el.Value == nil {
@@ -978,14 +980,24 @@ func (a *analysis) evalArray(x *js.ArrayExpr, st *state) value {
 		}
 		ev := a.evalExpr(el.Value, st)
 		if el.Spread {
-			fresh.weakElem(a.spreadElements(st, ev), false)
-			unknownIndex = true
-			a.fact()
-			continue
+			ev = a.spreadElements(st, ev)
 		}
-		if unknownIndex {
+		elems[i] = st.hold(ev)
+	}
+	a.promoteCurrent(st, site)
+	fresh := &object{array: true}
+	unknownIndex := false
+	for i, ev := range st.releaseAll(elems) {
+		el := &x.List[i]
+		switch {
+		case el.Value == nil:
+			continue
+		case el.Spread:
+			fresh.weakElem(ev, false)
+			unknownIndex = true
+		case unknownIndex:
 			fresh.weakElem(ev, true)
-		} else {
+		default:
 			fresh.setNamed(strconv.Itoa(i), ev, true)
 		}
 		a.fact()
@@ -999,10 +1011,10 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 		a.evalObjectSideEffects(x, st)
 		return value{}
 	}
-	// A literal's properties are evaluated into one fresh runtime object. Only
+	// A literal's properties are collected in one fresh runtime object. Only
 	// after the final property is known is that object merged into a loop summary.
-	a.promoteCurrent(st, site)
 	fresh := &object{}
+	var waiting []property
 	for i := range x.List {
 		if !a.alive() {
 			return value{}
@@ -1010,7 +1022,11 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 		p := &x.List[i]
 		if p.Spread {
 			sv := a.evalExpr(p.Value, st)
+			// The copy is made now, so it waits together with what it overwrites.
+			fresh = a.addProperties(st, fresh, waiting)
 			a.spreadInto(st, fresh, sv)
+			a.park(st, fresh)
+			waiting = append(waiting[:0], property{parked: true})
 			continue
 		}
 		if p.Name != nil && p.Name.Computed != nil {
@@ -1035,21 +1051,44 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 				key = fieldKeyOf(&p.Name.Literal)
 			}
 		}
-		switch key.kind {
+		waiting = append(waiting, property{key: key, heldValue: st.hold(pv)})
+	}
+	a.promoteCurrent(st, site)
+	fresh = a.addProperties(st, fresh, waiting)
+	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
+}
+
+// property is an evaluated property of an unfinished object literal, or all that
+// came before when parked is set.
+type property struct {
+	key fieldKey
+	heldValue
+	parked bool
+}
+
+// addProperties puts the properties into the object of the literal.
+func (a *analysis) addProperties(st *state, fresh *object, props []property) *object {
+	for _, p := range props {
+		if p.parked {
+			fresh = a.unpark(st)
+			continue
+		}
+		v := st.release(p.heldValue)
+		switch p.key.kind {
 		case fieldNamed:
-			fresh.setNamed(key.name, pv, true)
+			fresh.setNamed(p.key.name, v, true)
 		case fieldElem:
-			if key.name != "" {
-				fresh.setNamed(key.name, pv, true)
+			if p.key.name != "" {
+				fresh.setNamed(p.key.name, v, true)
 			} else {
-				fresh.weakElem(pv, true)
+				fresh.weakElem(v, true)
 			}
 		default:
-			a.writeWild(fresh, pv, true)
+			a.writeWild(fresh, v, true)
 		}
 		a.fact()
 	}
-	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
+	return fresh
 }
 
 // evalObjectSideEffects evaluates an object literal's expressions without

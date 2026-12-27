@@ -10,12 +10,9 @@ func (a *analysis) newPromise(st *state, node js.INode, v, rejected value) value
 		return value{}
 	}
 	// v may hold the promise this call made before.
-	st.setCapture(node, v)
-	st.setCapture(rejectedOf{node}, rejected)
+	settled, failed := st.hold(v), st.hold(rejected)
 	a.promoteCurrent(st, site)
-	v, rejected = st.captures[node], st.captures[rejectedOf{node}]
-	st.delCapture(node)
-	st.delCapture(rejectedOf{node})
+	v, rejected = st.release(settled), st.release(failed)
 	fresh := &object{kind: kindPromise}
 	fresh.weakElem(v, false)
 	if storable(rejected) {
@@ -140,18 +137,17 @@ func (a *analysis) runExecutor(x *js.NewExpr, args []value, site int, st *state)
 	if len(args) == 0 || len(args[0].fns) == 0 {
 		return made
 	}
-	st.setCapture(x, made)
+	promise := st.hold(made)
 	settle := value{host: hostSettle, allocs: made.allocs}
 	reject := value{host: hostReject, allocs: made.allocs}
 	thrown, broken := a.contain(func() {
-		a.callFuncs(args[0].fns, invocation{args: []value{settle, reject}, literal: functionLiteral(x.Args.List[0].Value) != nil, site: x}, st)
+		a.callFuncs(args[0].fns, &invocation{args: []value{settle, reject}, literal: functionLiteral(x.Args.List[0].Value) != nil, site: x}, st)
 	})
 	if broken != nil {
 		// The code after new goes on, with what the function did until then.
 		st.replaceWith(mergeState(st, broken))
 	}
-	made = st.captures[x]
-	st.delCapture(x)
+	made = st.release(promise)
 	a.settlePromises(value{host: hostReject, allocs: made.allocs}, thrown, st)
 	return made
 }

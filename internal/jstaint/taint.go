@@ -66,8 +66,10 @@ type analysis struct {
 	display     map[int]string
 	results     map[flowKey]Result
 	loopDepth   int
-	callDepth   int
-	nesting     int
+	// parked counts the unfinished object literals in the state.
+	parked    int
+	callDepth int
+	nesting   int
 	// root is the callback being analyzed, or -1 at the top level, and run counts
 	// all runs.
 	root, run   int

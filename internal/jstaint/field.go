@@ -92,10 +92,15 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 		v.allocs = out.refs
 		return out.changed
 	}
-	*st.work += len(st.captures)
-	for node, v := range st.captures {
-		if apply(&v) {
-			st.setCapture(node, v)
+	if st.vars.heldSites[id.site] != 0 {
+		searched := st.vars.slots[:min(st.vars.holding, searchedSlots)]
+		*st.work += len(searched)
+		for _, slot := range searched {
+			if waiting, ok := st.env.get(slot); ok {
+				if v := *waiting; apply(&v) {
+					st.env = st.env.set(slot, &v)
+				}
+			}
 		}
 	}
 	st.vars.read(holderTree, heapKey(id))
