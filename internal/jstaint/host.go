@@ -17,11 +17,16 @@ const (
 	hostWebSocket
 	hostImage
 	hostSettle // the function that settles the promises among the allocations
+	hostReject // the function that rejects them
 	hostCode   // text that a timer may run and the analysis did not read
+	hostText   // text that the script put together, which a timer may run
 	hostTimer  // setTimeout or setInterval
 )
 
-const hostCallable = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImage | hostSettle | hostTimer
+// hostTexts are the kinds that text joined with more text keeps.
+const hostTexts = hostCode | hostText
+
+const hostCallable = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImage | hostSettle | hostReject | hostTimer
 
 // hostGlobal returns the browser object a global variable holds.
 func hostGlobal(name string) hostKind {

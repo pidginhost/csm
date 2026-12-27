@@ -55,6 +55,7 @@ func TestCodeText_TimerRunsAString(t *testing.T) {
 		"text elsewhere":      `var o={run:"a b"};function T(){this.run=function(){};setTimeout(this.run,9);}new T();document.onkeydown=function(e){x=e.key;};fetch("/a");`,
 		"timer name reused":   `var t=setTimeout;t(function(){},9);document.onkeydown=function(e){x=e.key;};fetch("/a?b=(c)");`,
 		"timer handed on":     `function f(t,m){t(function(){show(m);},9);}f(setTimeout,"a (b)=c");document.onkeydown=function(e){x=e.key;};fetch("/a");`,
+		"joined text":         `document.onkeydown=function(e){x=e.key;};function hide(id){setTimeout("hide('"+id.replace("#","")+"','"+String(id)+"')",9);}hide("#a");fetch("/a");`,
 		"joined plain value":  `document.onkeydown=function(e){x=e.key;};for(var i=0;i<3;i++)setTimeout("tick("+i+",'"+n+"')",9);fetch("/a");`,
 		"timer is not called": `function f(){setTimeout("a b",9);}document.onkeydown=function(e){x=e.key;};fetch("/a");`,
 	})
@@ -88,6 +89,10 @@ func TestCodeText_UnreadableCodeIsAGap(t *testing.T) {
 		"spread":             `setTimeout(...["go()",9]);`,
 		"called by built-in": `["go()"].forEach(setTimeout);`,
 		"joined code":        `var c="go()";setTimeout("x=1;"+c,9);`,
+		"joined, built code": `var c="go%)".replace("%","(");setTimeout("x=1;"+c,9);`,
+		"joined, from parts": `var c=["go","(",")"].join("");setTimeout("x=1;"+c,9);`,
+		"joined, decoded":    `setTimeout("x=1;"+atob("Z28oKQ=="),9);`,
+		"cut out":            `function f(c){setTimeout(c.slice(1),9);}f(n);`,
 		"only joined code":   `var c="go()";setTimeout(""+c,9);`,
 		"leaves the string":  `var c="');go('";setTimeout("f('"+c+"')",9);`,
 		"stored text":        `localStorage.setItem("c","go()");setTimeout(localStorage.getItem("c"),9);`,

@@ -82,7 +82,7 @@ func (a *analysis) evalCall(call *js.CallExpr, st *state) value {
 // callFunction applies the call once its receiver and arguments are known.
 func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 	a.checkCallSink(st, c, args)
-	if c.fn.host&hostSettle != 0 {
+	if c.fn.host&(hostSettle|hostReject) != 0 {
 		a.settlePromises(c.fn, argValue(args, 0), st)
 		return value{}
 	}
@@ -105,17 +105,25 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 		return value{}
 	}
 	inv := invocation{this: c.recv, hasThis: c.method || c.via != "", args: args, literal: functionLiteral(c.expr) != nil, site: c.call}
+	a.rejected = value{}
 	ret, called := a.callFuncs(c.fn.fns, inv, st)
 	if called {
 		if c.fn.fns[0].async {
-			ret = a.newPromise(st, c.call, ret)
+			ret = a.newPromise(st, c.call, ret, a.rejected)
 		}
 		return ret
 	}
 	if len(c.fn.fns) == 0 {
 		a.registerCallbacks(c, args, st)
 	}
-	return a.evalCallReturn(st, c, args)
+	v := a.evalCallReturn(st, c, args)
+	if a.timers.open && len(v.fns) == 0 && len(v.allocs) == 0 && makesText(c) {
+		v.host |= hostText
+		if a.holdsCode(c.recv, st) || slices.ContainsFunc(args, func(v value) bool { return a.holdsCode(v, st) }) {
+			v.host |= hostCode
+		}
+	}
+	return v
 }
 
 // evalCallee evaluates the function a call names and the object it is called on.
@@ -233,14 +241,20 @@ func (a *analysis) rememberThis(fns funcSet, this value, st *state) {
 }
 
 // callLater runs functions that are called with these arguments at some later
-// time, so the code after the call does not see their effects.
-func (a *analysis) callLater(site js.INode, fns funcSet, args []value, literal bool, st *state) value {
+// time, so the code after the call does not see their effects. It returns what
+// they return and what they throw.
+func (a *analysis) callLater(site js.INode, fns funcSet, args []value, literal bool, st *state) (ret, thrown value) {
 	branch := st.clone()
-	ret, _ := a.callFuncs(fns, invocation{args: args, literal: literal, site: site}, branch)
+	thrown, broken := a.contain(func() {
+		ret, _ = a.callFuncs(fns, invocation{args: args, literal: literal, site: site}, branch)
+	})
 	if a.suspensions != nil {
 		a.suspensions = append(a.suspensions, branch)
+		if broken != nil {
+			a.suspensions = append(a.suspensions, broken)
+		}
 	}
-	return ret
+	return ret, thrown
 }
 
 // registerCallbacks makes the functions passed to a call that is not followed
@@ -316,7 +330,7 @@ func (a *analysis) isCodeText(c *callTarget, args []value, st *state) bool {
 		return a.holdsCode(code, st)
 	}
 	if len(code.fns) == 0 {
-		return code.host&hostCode != 0 || len(code.scalar) != 0
+		return code.host&hostTexts != 0 || len(code.scalar) != 0
 	}
 	// A property with a known function may only seem to hold text, when text was
 	// stored in the object under an unknown name.
@@ -324,7 +338,7 @@ func (a *analysis) isCodeText(c *callTarget, args []value, st *state) bool {
 	if c.via == "" && len(list) != 0 {
 		_, _, isMember = memberAccess(list[0].Value)
 	}
-	return code.host&hostCode != 0 && !isMember
+	return code.host&hostTexts != 0 && !isMember
 }
 
 // holdsCode reports whether v, or an element of it, is text that was not read.
@@ -423,7 +437,7 @@ func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool 
 		return true
 	}
 	if a.carriesKey(st, inv.this) ||
-		slices.ContainsFunc(inv.args, func(v value) bool { return v.host&^(hostCode|hostTimer) != 0 || a.carriesKey(st, v) }) {
+		slices.ContainsFunc(inv.args, func(v value) bool { return v.host&^(hostTexts|hostTimer) != 0 || a.carriesKey(st, v) }) {
 		return true
 	}
 	if last.again < maxFollowAgain && (len(inv.this.allocs) != 0 ||
@@ -549,12 +563,35 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 	a.inProgress[fn] = true
 	previousStop := a.stopAtAwait
 	a.stopAtAwait = false
+	// The exceptions of an async function go to its promise.
+	handled := len(a.broken) != 0 && !fn.async
+	previousBroken, previousRejected := a.broken, a.rejected
+	if fn.async {
+		a.broken = []*state{nil}
+	} else if handled {
+		a.broken = append(a.broken, nil)
+	}
 	a.flowExits = append(a.flowExits, nil)
 	a.enterFunction(fn, inv, args, sub)
 
 	sub = a.analyzeBlock(fn.body, sub)
 
 	exits := a.popFlowExits(sub)
+	if handled {
+		if broken := a.popBroken(); broken != nil {
+			exits = append(exits, flowExit{state: broken, kind: js.ThrowToken})
+		}
+	}
+	var thrown value
+	var thrownSt *state
+	if handled || fn.async {
+		thrown, thrownSt = a.thrownFrom(exits)
+	}
+	if handled {
+		// The statement that handles the exception goes on from there, and not
+		// the code after the call.
+		exits = slices.DeleteFunc(exits, func(exit flowExit) bool { return exit.kind == js.ThrowToken })
+	}
 	a.stopAtAwait = previousStop
 	var ret value
 	haveRet := false
@@ -583,11 +620,22 @@ func (a *analysis) analyzeCallee(fn *funcInfo, inv invocation, st *state) value 
 		a.suspensions = append(a.suspensions, effects)
 		effects = a.analyzeAsyncPrefix(fn, inv, args, caller)
 	}
+	a.broken = previousBroken
 	a.inProgress[fn] = false
 	if !inv.literal {
 		a.nesting--
 	}
 	a.callDepth = previousDepth
+	if !inv.literal {
+		thrown = returnValueAtDepthOne(thrown)
+	}
+	a.rejected = previousRejected
+	if fn.async {
+		a.rejected = mergeValue(a.rejected, thrown)
+	} else if handled && thrownSt != nil {
+		a.removeFunctionLocals(fn, thrownSt)
+		a.mayThrow(thrownSt, thrown)
+	}
 	a.removeFunctionLocals(fn, effects)
 	if inv.literal {
 		// The code runs exactly once, so what it overwrites is gone.

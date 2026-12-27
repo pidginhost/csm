@@ -477,9 +477,23 @@ func escapedRune(s []byte) (rune, int) {
 // codeChars are the characters without which text does nothing when it runs.
 const codeChars = "(=`"
 
+// makesText reports whether a call puts text together from other text.
+func makesText(c *callTarget) bool {
+	switch c.prop {
+	case "join", "concat", "replace", "replaceAll", "slice", "substr", "substring", "toString", "trim":
+		return true
+	case "":
+		if v, ok := c.expr.(*js.Var); ok {
+			name, _ := globalName(v)
+			return name == "String"
+		}
+	}
+	return false
+}
+
 // unreadText reports whether expr makes text that a timer may run and that was
-// not turned into a function: a string that looks like code, or one that the
-// script puts together at run time.
+// not turned into a function: a string that looks like code, or one that is
+// decoded or loaded at run time.
 func (t *codeTimers) unreadText(expr js.IExpr) bool {
 	if !t.open {
 		return false
@@ -501,11 +515,10 @@ func (t *codeTimers) unreadText(expr js.IExpr) bool {
 	case *js.CallExpr:
 		if v, ok := ungroupExpr(e.X).(*js.Var); ok {
 			name, _ := globalName(v)
-			return name == "atob" || name == "unescape" || name == "decodeURIComponent" || name == "decodeURI" || name == "String"
+			return name == "atob" || name == "unescape" || name == "decodeURIComponent" || name == "decodeURI"
 		}
 		switch name, _, _ := memberAccess(e.X); name {
 		case "atob", "unescape", "decodeURIComponent", "decodeURI", "fromCharCode", "fromCodePoint",
-			"join", "concat", "replace", "replaceAll", "slice", "substr", "substring", "toString", "trim",
 			"getItem", "getAttribute":
 			return true
 		}

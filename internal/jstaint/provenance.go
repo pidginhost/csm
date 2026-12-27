@@ -14,6 +14,7 @@ const (
 	kindResource // Image or a typed resource element from createElement
 	kindText     // FormData and the like, whose text is what was put into them
 	kindPromise  // elem is what it settles to
+	kindError    // its text is its message
 )
 
 func mergeKind(a, b objectKind) objectKind {
@@ -188,6 +189,11 @@ func (a *analysis) evalNewSink(x *js.NewExpr, ctor value, args []value, site int
 		}
 		a.sockets = true
 		return a.allocateKinded(st, site, kindWebSocket), true
+	}
+	if isErrorName(a.globalFuncName(x.X, st)) {
+		if v, ok := a.newError(st, x, args); ok {
+			return v, true
+		}
 	}
 	return a.evalNewText(x, args, site, st)
 }

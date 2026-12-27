@@ -79,8 +79,19 @@ type analysis struct {
 	// keyRead is set once any key was read. Until then nothing can carry one.
 	keyRead bool
 	// sockets is set once the file opens a WebSocket.
-	sockets     bool
-	awaits      []flowExit
+	sockets bool
+	awaits  []flowExit
+	// broken holds, for each block being analyzed whose exceptions are handled,
+	// the states in which an exception may leave it. See beforeWrite.
+	broken []*state
+	// risks counts the operations that may have thrown, written holds the count
+	// at the last write to a place, and handling the count when the innermost
+	// catch or finally block began.
+	risks    int
+	written  map[place]int
+	handling int
+	// rejected collects what async functions throw, for the promise they return.
+	rejected    value
 	lateSources map[js.INode]int
 	// eventVar is the global variable event, set only while a key is handled.
 	eventVar *js.Var
@@ -143,6 +154,7 @@ func newAnalysis(ctx context.Context, ast *js.AST, budget *resourceBudget) *anal
 		funcHome:    funcHome,
 		followed:    map[callStep]stepRun{},
 		root:        -1,
+		written:     map[place]int{},
 		timers:      &codeTimers{},
 		lateSources: map[js.INode]int{},
 		sharedVars:  sharedVars,

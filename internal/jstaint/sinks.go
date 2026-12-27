@@ -62,10 +62,15 @@ func (a *analysis) checkFetchOptions(st *state, call *js.CallExpr, dest, init va
 // built-ins and serializers the analyzer models, and applies the effect of a
 // method that changes its array. Any other call returns clean.
 func (a *analysis) evalCallReturn(st *state, c *callTarget, args []value) value {
-	switch a.globalFuncName(c.expr, st) {
+	switch name := a.globalFuncName(c.expr, st); name {
 	case "String", "encodeURIComponent", "encodeURI", "escape", "btoa", "atob",
 		"decodeURIComponent", "decodeURI", "unescape", "Number", "BigInt", "parseInt", "parseFloat":
 		return value{scalar: a.text(st, argValue(args, 0))}
+	default:
+		if isErrorName(name) {
+			v, _ := a.newError(st, c.call, args)
+			return v
+		}
 	}
 	if c.prop == "" {
 		return value{}

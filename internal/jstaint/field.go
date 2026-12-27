@@ -281,6 +281,9 @@ func allocsConstrained(s allocSet) bool {
 func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 	ids := uniqueAllocIDs(recv.allocs)
 	strong := recv.allocOnly && len(ids) == 1 && soleCurrent(recv.allocs)
+	if strong {
+		a.beforeFieldWrite(st, ids, key, rhs)
+	}
 	for id := range ids {
 		o := st.mutObject(id)
 		if o == nil {
@@ -312,6 +315,18 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 	a.fact()
 }
 
+// beforeFieldWrite is beforeWrite for a property of the objects.
+func (a *analysis) beforeFieldWrite(st *state, ids map[allocID]bool, key fieldKey, next value) {
+	if len(a.broken) == 0 || key.name == "" {
+		return
+	}
+	for id := range ids {
+		if o, _ := st.heap.get(heapKey(id)); o != nil {
+			a.beforeWrite(st, place{id: id, name: key.name}, o.fields[key.name], next)
+		}
+	}
+}
+
 // deleteField removes one statically known field when the receiver is a lone
 // current instance. A delete through a summary or ambiguous receiver is a weak
 // update, so it cannot prove that every represented runtime field disappeared.
@@ -320,6 +335,7 @@ func (a *analysis) deleteField(st *state, recv value, key fieldKey) {
 	if len(ids) != 1 || !soleCurrent(recv.allocs) {
 		return
 	}
+	a.beforeFieldWrite(st, ids, key, value{})
 	for id := range ids {
 		o := st.mutObject(id)
 		if o == nil {
@@ -646,6 +662,10 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 			out.include(applyTaintDepth(o.elem.scalar, ref.minDepth, ref.advance))
 			continue
 		}
+		if o != nil && o.kind == kindError {
+			out.include(applyTaintDepth(o.fields["message"].scalar, ref.minDepth, ref.advance))
+			continue
+		}
 		if o == nil || !o.array {
 			continue
 		}
@@ -686,7 +706,8 @@ func (n *siteNumberer) Enter(node js.INode) js.IVisitor {
 		n.sites[node] = n.next
 		n.next++
 	case *js.CallExpr:
-		if prop, _, ok := memberAccess(e.X); n.async || ok && allocatingMethod(prop) {
+		callee, _ := ungroupExpr(e.X).(*js.Var)
+		if prop, _, ok := memberAccess(e.X); n.async || ok && allocatingMethod(prop) || callee != nil && isErrorName(string(callee.Name())) {
 			n.sites[node] = n.next
 			n.next++
 		}

@@ -36,6 +36,7 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 	a.budget.work++
 	labels := a.stmtLabels
 	a.stmtLabels = nil
+	risks := a.risks
 	switch s := stmt.(type) {
 	case *js.VarDecl:
 		for i := range s.List {
@@ -77,6 +78,10 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		st = a.analyzeIterationLoop(s.Body, s.Init, value{}, false, labels, st)
 	case *js.ForOfStmt:
 		iter := a.evalExpr(s.Value, st)
+		a.risks++
+		if s.Await && !a.suspend(st) {
+			break
+		}
 		st = a.analyzeIterationLoop(s.Body, s.Init, iter, true, labels, st)
 	case *js.SwitchStmt:
 		st = a.analyzeSwitch(s, st)
@@ -93,12 +98,21 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		a.jump(st, js.ThrowToken, "", thrown)
 	case *js.WithStmt:
 		a.evalExpr(s.Cond, st)
+		a.risks++
 		bodySt := a.analyzeStmt(s.Body, st.clone())
 		st = mergeState(st, bodySt)
 	case *js.LabelledStmt:
 		st = a.analyzeLabelled(s, labels, st)
 	case *js.BranchStmt:
 		a.jump(st, s.Type, string(s.Label), value{})
+	}
+	switch stmt.(type) {
+	case *js.VarDecl, *js.ExportStmt, *js.ExprStmt, *js.BlockStmt:
+	default:
+		if a.risks != risks {
+			// A write on one path does not come after what another path ran.
+			a.risks++
+		}
 	}
 	return st
 }
@@ -128,6 +142,7 @@ func (a *analysis) analyzeBinding(be *js.BindingElement, st *state, clearAbsent 
 		if be.Default != nil {
 			rhs = a.evalExpr(be.Default, st)
 		}
+		a.risks++
 		a.bindParamPattern(be.Binding, rhs, st)
 		return
 	}
@@ -151,6 +166,13 @@ func (a *analysis) bindVar(st *state, cv *js.Var, rhs value) {
 		// varValue adds these.
 		nt.fns = nil
 	}
+	if len(a.broken) != 0 {
+		var old value
+		if v, ok := st.env.get(st.vars.id(cv)); ok {
+			old = *v
+		}
+		a.beforeWrite(st, place{cv: cv}, old, nt)
+	}
 	if !storable(nt) {
 		st.delEnv(cv)
 		return
@@ -170,6 +192,7 @@ func (a *analysis) analyzeExprStmt(expr js.IExpr, st *state) {
 	expr = ungroupExpr(expr)
 	if be, ok := expr.(*js.BinaryExpr); ok && isAssignOp(be.Op) {
 		a.handleAssign(be, st)
+		a.noteRisk(expr)
 		return
 	}
 	a.evalExpr(expr, st)
@@ -210,7 +233,7 @@ func (a *analysis) assign(be *js.BinaryExpr, st *state) value {
 
 func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenType) value {
 	name := string(cv.Name())
-	unread := (old.host | rhs.host) & hostCode
+	unread := (old.host | rhs.host) & hostTexts
 	if op != js.EqToken {
 		old, rhs = a.asText(st, old), a.asText(st, rhs)
 	}
@@ -505,10 +528,14 @@ func (a *analysis) analyzeSwitch(s *js.SwitchStmt, st *state) *state {
 
 // analyzeTry models that an exception can occur anywhere in the body, so the
 // catch clause sees the pre-body state merged with taint the body may have set,
+// also when the body overwrites it later,
 // and the finally clause applies to every outgoing edge.
 func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 	mark := a.exitMark()
-	bodySt := a.analyzeBlock(s.Body, st.clone())
+	bodySt, broken := a.analyzeProtected(s.Body, st.clone(), false)
+	if broken != nil {
+		a.mayThrow(broken, value{})
+	}
 	merged := bodySt
 	if s.Catch != nil {
 		// An implicit exception may precede any jump. Only explicit throws
@@ -530,10 +557,16 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 			}
 		}
 		a.flowExits[n] = kept
+		catchIn.leaveExpr(st)
 		if s.Binding != nil {
 			a.bindParamPattern(s.Binding, thrown, catchIn)
 		}
-		catchSt := a.analyzeBlock(s.Catch, catchIn)
+		var catchSt *state
+		if s.Finally == nil {
+			catchSt = a.analyzeHandler(s.Catch, catchIn)
+		} else if catchSt, broken = a.analyzeProtected(s.Catch, catchIn, true); broken != nil {
+			a.mayThrow(broken, value{})
+		}
 		merged = mergeState(bodySt, catchSt)
 	}
 	if s.Finally != nil {
@@ -541,10 +574,11 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 		pending := a.joinExits(a.flowExits[n][mark:])
 		a.flowExits[n] = a.flowExits[n][:mark]
 		if merged.continues {
-			merged = a.analyzeBlock(s.Finally, merged.clone())
+			merged = a.analyzeHandler(s.Finally, merged.clone())
 		}
 		for i := range pending {
-			pending[i].state = a.analyzeBlock(s.Finally, pending[i].state)
+			pending[i].state.leaveExpr(st)
+			pending[i].state = a.analyzeHandler(s.Finally, pending[i].state)
 			if pending[i].state.continues {
 				a.flowExits[n] = append(a.flowExits[n], pending[i])
 			}
@@ -555,6 +589,7 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 
 func (a *analysis) evalClass(class *js.ClassDecl, st *state) {
 	a.evalExpr(class.Extends, st)
+	a.risks++
 	// Every computed key is evaluated while the class elements are defined. Static
 	// fields and blocks initialize only after all keys have been computed.
 	for i := range class.List {
@@ -586,6 +621,7 @@ func (a *analysis) evalClass(class *js.ClassDecl, st *state) {
 // mutates state only through an assignment used as a value or a may-state merge.
 func (a *analysis) evalExpr(expr js.IExpr, st *state) value {
 	v := a.evalNode(expr, st)
+	a.noteRisk(expr)
 	if len(v.fns) == 0 && len(v.allocs) == 0 && a.timers.unreadText(expr) {
 		v.host |= hostCode
 	}
@@ -664,7 +700,7 @@ func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 			if x.Op == js.AddToken {
 				// A concatenation's URL scheme is fixed by its leftmost prefix.
 				out.scheme = lx.scheme
-				out.host = (lx.host | rx.host) & hostCode
+				out.host = (lx.host | rx.host) & hostTexts
 			}
 			return out
 		}
@@ -714,13 +750,11 @@ func (a *analysis) evalUnary(x *js.UnaryExpr, st *state) value {
 	}
 	xt := a.evalExpr(x.X, st)
 	if x.Op == js.AwaitToken {
-		if a.stopAtAwait {
-			a.awaits = append(a.awaits, flowExit{state: st.clone()})
-			st.continues = false
+		if !a.suspend(st) {
 			return value{}
 		}
-		if a.suspensions != nil {
-			a.suspensions = append(a.suspensions, st.clone())
+		if rejected := a.rejection(st, xt); storable(rejected) {
+			a.mayThrow(st, rejected)
 		}
 		xt = a.settle(st, xt)
 		xt.scheme = schemeState{}
@@ -732,11 +766,26 @@ func (a *analysis) evalUnary(x *js.UnaryExpr, st *state) value {
 	return value{}
 }
 
+// suspend is where an async function gives up control. It reports whether the
+// analysis goes on after it.
+func (a *analysis) suspend(st *state) bool {
+	if a.stopAtAwait {
+		a.awaits = append(a.awaits, flowExit{state: st.clone()})
+		st.continues = false
+		return false
+	}
+	if a.suspensions != nil {
+		a.suspensions = append(a.suspensions, st.clone())
+	}
+	return true
+}
+
 func (a *analysis) evalDelete(target js.IExpr, st *state) {
 	target = ungroupExpr(target)
 	if cv := a.namedVar(target, st); cv != nil {
 		// A declared variable cannot be deleted.
 		if cv.Decl == js.NoDecl {
+			a.beforeWrite(st, place{cv: cv}, st.getEnv(cv), value{})
 			st.delEnv(cv)
 		}
 		return
