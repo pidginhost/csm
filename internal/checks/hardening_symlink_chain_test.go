@@ -1,0 +1,226 @@
+package checks
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/alert"
+)
+
+// symlinkHost is a home root with the accounts alice and victim.
+type symlinkHost struct {
+	t                         *testing.T
+	home, alice, web, victims string
+}
+
+func newSymlinkHost(t *testing.T) symlinkHost {
+	t.Helper()
+	home := shellTestDir(t)
+	withAccountHomeRoots(t, home)
+	withJailMountRoots(t)
+	h := symlinkHost{t: t, home: home, alice: filepath.Join(home, "alice"), web: filepath.Join(home, "alice", "public_html"), victims: filepath.Join(home, "victim", "public_html")}
+	h.file(filepath.Join(h.victims, "wp-config.php"), "SECRET")
+	h.file(filepath.Join(h.alice, "x", "ok"), "OWN")
+	if err := os.MkdirAll(h.web, 0755); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func (h symlinkHost) file(path, content string) {
+	h.t.Helper()
+	writeShellTestFile(h.t, path, content, 0644)
+}
+
+func (h symlinkHost) link(target, at string) {
+	h.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(at), 0755); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.Symlink(target, at); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// want scans and compares the flagged links, given relative to the home root.
+func (h symlinkHost) want(links ...string) {
+	h.t.Helper()
+	got := []string{}
+	for _, f := range CheckSymlinkAttacks(context.Background(), nil, nil) {
+		if f.Check != "symlink_attack" || f.Severity != alert.Critical || f.TenantID != "alice" {
+			h.t.Errorf("finding = %+v", f)
+		}
+		rel, err := filepath.Rel(h.home, f.FilePath)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		got = append(got, rel)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, append([]string{}, links...)) {
+		h.t.Errorf("flagged links = %q, want %q", got, links)
+	}
+}
+
+// Every link here opens the victim's file through alice's document root.
+func TestSymlinkAttackFollowsChain(t *testing.T) {
+	outside := shellTestDir(t)
+	for name, tc := range map[string]struct {
+		links [][2]string // target, link below alice's home
+		read  string
+		want  string
+	}{
+		"direct":                {[][2]string{{"VICTIM/wp-config.php", "public_html/a"}}, "a", "alice/public_html/a"},
+		"two hops":              {[][2]string{{"VICTIM/wp-config.php", "x/b"}, {"../x/b", "public_html/a"}}, "a", "alice/public_html/a"},
+		"link inside the path":  {[][2]string{{"VICTIM", "x/d"}, {"../x/d/wp-config.php", "public_html/a"}}, "a", "alice/public_html/a"},
+		"parent of a link":      {[][2]string{{"VICTIM/../public_html", "x/d"}, {"../x/d/../public_html/wp-config.php", "public_html/a"}}, "a", "alice/public_html/a"},
+		"linked directory":      {[][2]string{{"VICTIM/wp-config.php", "x/b"}, {"../x", "public_html/dir"}}, "dir/b", "alice/x/b"},
+		"through its own home":  {[][2]string{{"VICTIM/wp-config.php", "x/b"}, {"..", "public_html/dir"}}, "dir/x/b", "alice/x/b"},
+		"second root":           {[][2]string{{"/proc/self/root/VICTIM/wp-config.php", "x/b"}, {"../x/b", "public_html/a"}}, "a", "alice/public_html/a"},
+		"directory elsewhere":   {[][2]string{{"VICTIM/wp-config.php", "OUTSIDE/one/b"}, {"OUTSIDE/one", "public_html/dir"}}, "dir/b", "OUTSIDE/one/b"},
+		"above that directory":  {[][2]string{{"VICTIM/wp-config.php", "OUTSIDE/two/t/b"}, {"OUTSIDE/two", "public_html/dir"}}, "dir/t/b", "OUTSIDE/two/t/b"},
+		"document root":         {[][2]string{{"VICTIM", "public_html"}}, "wp-config.php", "alice/public_html"},
+		"document root, 2 hops": {[][2]string{{"VICTIM", "x/web"}, {"x/web", "public_html"}}, "wp-config.php", "alice/public_html"},
+		"relative to its root":  {[][2]string{{"app/www", "public_html"}, {"../../../victim/public_html/wp-config.php", "app/www/a"}}, "a", "alice/app/www/a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newSymlinkHost(t)
+			expand := func(s string) string {
+				s = strings.Replace(s, "/VICTIM", h.victims, 1)
+				return strings.NewReplacer("VICTIM", h.victims, "OUTSIDE", outside).Replace(s)
+			}
+			for _, l := range tc.links {
+				at := expand(l[1])
+				if !filepath.IsAbs(at) {
+					at = filepath.Join(h.alice, at)
+				}
+				if at == h.web {
+					if err := os.Remove(h.web); err != nil {
+						t.Fatal(err)
+					}
+				}
+				h.link(expand(l[0]), at)
+			}
+			if b, err := os.ReadFile(filepath.Join(h.web, tc.read)); err != nil || string(b) != "SECRET" {
+				t.Fatalf("read %q, %v", b, err)
+			}
+			want := expand(tc.want)
+			if filepath.IsAbs(want) {
+				want, _ = filepath.Rel(h.home, want)
+			}
+			h.want(want)
+		})
+	}
+}
+
+func TestSymlinkChainsWithinTheAccountAreSilent(t *testing.T) {
+	h := newSymlinkHost(t)
+	h.link("ok", filepath.Join(h.alice, "x", "b"))
+	h.link("../x/b", filepath.Join(h.web, "chain"))
+	h.link("releases/5", filepath.Join(h.alice, "app", "current"))
+	h.file(filepath.Join(h.alice, "app", "releases", "5", "public", "index.php"), "<?php")
+	h.file(filepath.Join(h.alice, "app", "shared", "uploads", "a.png"), "x")
+	h.link("../../../shared/uploads", filepath.Join(h.alice, "app", "releases", "5", "public", "uploads"))
+	h.link("../app/current/public", filepath.Join(h.web, "app"))
+	h.link(h.alice, filepath.Join(h.web, "home"))
+	h.link("loop2", filepath.Join(h.web, "loop1"))
+	h.link("loop1", filepath.Join(h.web, "loop2"))
+	h.link("../gone/for/good", filepath.Join(h.web, "dangling"))
+	h.link("/usr/share", filepath.Join(h.web, "share"))
+	h.link("/proc/cpuinfo", filepath.Join(h.web, "cpu"))
+	h.want()
+
+	// The same document root as a link into the application.
+	if err := os.RemoveAll(h.web); err != nil {
+		t.Fatal(err)
+	}
+	h.link("app/current/public", h.web)
+	h.want()
+}
+
+// Root links a home to a second volume whose layout has a level more.
+func TestSymlinkScanOfHomeOnAnotherVolume(t *testing.T) {
+	h := newSymlinkHost(t)
+	volume := filepath.Join(h.home, "vol1", "alice")
+	if err := os.MkdirAll(filepath.Dir(volume), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(h.alice, volume); err != nil {
+		t.Fatal(err)
+	}
+	h.link(volume, h.alice)
+	h.link("ok", filepath.Join(h.alice, "x", "b"))
+	h.link(filepath.Join(h.alice, "x", "b"), filepath.Join(h.web, "own"))
+	h.link(filepath.Join(h.victims, "wp-config.php"), filepath.Join(h.alice, "x", "v"))
+	h.link(filepath.Join(h.alice, "x", "v"), filepath.Join(h.web, "theirs"))
+
+	var findings []alert.Finding
+	scanForMaliciousSymlinks(context.Background(), h.web, "alice", h.alice, 4, &findings)
+	if len(findings) != 1 || findings[0].FilePath != filepath.Join(h.web, "theirs") {
+		t.Errorf("findings = %+v, want only the link to the victim", findings)
+	}
+}
+
+func TestSymlinkPathTooLongToFollowIsReported(t *testing.T) {
+	h := newSymlinkHost(t)
+	h.link(filepath.Join(h.victims, "wp-config.php"), filepath.Join(h.alice, "x", "b"))
+	h.link(strings.Repeat("./", symlinkMaxSteps)+"../x/b", filepath.Join(h.web, "a"))
+	h.want("alice/public_html/a")
+}
+
+// linkedOS serves links with their owner. Every other path is a plain file.
+type linkedOS struct {
+	mockOS
+	links map[string]string
+	owner map[string]uint32
+}
+
+func (o *linkedOS) Readlink(name string) (string, error) {
+	if target, ok := o.links[name]; ok {
+		return target, nil
+	}
+	return "", &os.PathError{Op: "readlink", Path: name, Err: syscall.EINVAL}
+}
+
+func (o *linkedOS) Lstat(name string) (os.FileInfo, error) {
+	return mockOwnerInfo{FileInfo: fakeFileInfo{name: filepath.Base(name)}, uid: o.owner[name]}, nil
+}
+
+func TestSymlinkThroughSystemDirectories(t *testing.T) {
+	withAccountHomeRoots(t, "/home")
+	withJailMountRoots(t)
+	for name, tc := range map[string]struct {
+		target string
+		links  map[string]string
+		owner  map[string]uint32
+		want   int
+	}{
+		"database moved to a home partition": {"/var/lib/mysql/mysql.sock", map[string]string{"/var/lib/mysql": "/home/mysql"}, nil, 0},
+		"log directory moved by root":        {"/etc/apache2/logs/domlogs/alice", map[string]string{"/etc/apache2/logs": "/var/log/apache2"}, nil, 0},
+		"account's link in a run directory":  {"/var/run/lock/b", map[string]string{"/var/run": "/run", "/run/lock/b": "/home/bob/f"}, map[string]uint32{"/run/lock/b": 1001}, 1},
+		"root's link to the whole tree":      {"/usr/lib/host/home/bob/f", map[string]string{"/usr/lib/host": "/"}, nil, 1},
+		"up from the moved database":         {"/var/lib/mysql/../../../x/../var/lib/mysql/../bob/f", map[string]string{"/var/lib/mysql": "/home/mysql"}, nil, 1},
+		"root's link outside those places":   {"/srv/www/f", map[string]string{"/srv/www": "/home/bob/public_html"}, nil, 1},
+		"directory of a running process":     {"/proc/123/cwd/home/bob/f", map[string]string{"/proc/123/cwd": "/"}, nil, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			links := map[string]string{"/home/alice/public_html/a": tc.target}
+			for at, target := range tc.links {
+				links[at] = target
+			}
+			withMockOS(t, &linkedOS{links: links, owner: tc.owner, mockOS: mockOS{
+				readDir: func(string) ([]os.DirEntry, error) { return []os.DirEntry{symlinkDirEntry{name: "a"}}, nil },
+			}})
+			var findings []alert.Finding
+			scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 4, &findings)
+			if len(findings) != tc.want {
+				t.Errorf("findings = %+v, want %d", findings, tc.want)
+			}
+		})
+	}
+}

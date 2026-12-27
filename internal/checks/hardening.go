@@ -3,11 +3,13 @@ package checks
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -213,81 +215,207 @@ func CheckSymlinkAttacks(ctx context.Context, _ *config.Config, _ *state.Store) 
 		homeDir := scanHomeDirPath(homeEntry)
 		docRoot := filepath.Join(homeDir, "public_html")
 
-		scanForMaliciousSymlinks(ctx, docRoot, user, homeDir, 4, &findings)
+		scan := newSymlinkScan(ctx, user, homeDir, &findings)
+		// The document root can be the link that leaves the account.
+		info, err := osFS.Lstat(docRoot)
+		markTenantReadError(ctx, "symlink_attacks", err)
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if docRoot = scan.follow(docRoot); docRoot == "" {
+				continue
+			}
+		}
+		scan.directory(docRoot, 4, false)
 	}
 
 	return findings
 }
 
 func scanForMaliciousSymlinks(ctx context.Context, dir, user, homeDir string, maxDepth int, findings *[]alert.Finding) {
-	if maxDepth <= 0 {
+	newSymlinkScan(ctx, user, homeDir, findings).directory(dir, maxDepth, false)
+}
+
+const (
+	symlinkMaxHops = 40 // the kernel refuses a longer chain
+	// symlinkMaxSteps bounds the path components looked up for one link. No
+	// ordinary link comes near it.
+	symlinkMaxSteps = 1024
+)
+
+// symlinkScan judges the links an account's web server can follow.
+type symlinkScan struct {
+	ctx           context.Context
+	user, homeDir string
+	uid           uint32 // owner of the home, 0 when unknown
+	findings      *[]alert.Finding
+	scanned       map[string]int // directory -> depth it was scanned to
+}
+
+func newSymlinkScan(ctx context.Context, user, homeDir string, findings *[]alert.Finding) *symlinkScan {
+	s := &symlinkScan{ctx: ctx, user: user, homeDir: homeDir, findings: findings, scanned: make(map[string]int)}
+	info, err := osFS.Stat(homeDir)
+	markTenantReadError(ctx, "symlink_attacks", err)
+	if err == nil {
+		s.uid, _, _ = sensitiveFileOwnership(info)
+	}
+	return s
+}
+
+// directory scans dir. Outside the account, only links the account itself put
+// there count.
+func (s *symlinkScan) directory(dir string, maxDepth int, outside bool) {
+	if maxDepth <= s.scanned[dir] || s.ctx.Err() != nil {
 		return
 	}
+	s.scanned[dir] = maxDepth
 
 	entries, err := osFS.ReadDir(dir)
-	markTenantReadError(ctx, "symlink_attacks", err)
+	markTenantReadError(s.ctx, "symlink_attacks", err)
 
 	for _, entry := range entries {
+		if s.ctx.Err() != nil {
+			return
+		}
 		fullPath := filepath.Join(dir, entry.Name())
-
-		// Check if it's a symlink
 		if entry.Type()&os.ModeSymlink == 0 {
 			if entry.IsDir() {
-				scanForMaliciousSymlinks(ctx, fullPath, user, homeDir, maxDepth-1, findings)
+				s.directory(fullPath, maxDepth-1, outside)
 			}
 			continue
 		}
+		if outside && !s.owns(fullPath) {
+			continue
+		}
+		target := s.follow(fullPath)
+		if target == "" || strings.HasPrefix(target+"/", "/proc/") {
+			continue
+		}
+		info, err := osFS.Lstat(target)
+		markTenantReadError(s.ctx, "symlink_attacks", err)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		// What a linked directory holds is within reach too.
+		_, targetUser, _ := accountRootOf(filepath.Join(target, "x"))
+		inside := targetUser == s.user || strings.HasPrefix(target+"/", s.homeDir+"/")
+		s.directory(target, maxDepth-1, !inside)
+	}
+}
 
-		// It's a symlink - read the target
-		target, err := osFS.Readlink(fullPath)
+func (s *symlinkScan) owns(path string) bool {
+	info, err := osFS.Lstat(path)
+	markTenantReadError(s.ctx, "symlink_attacks", err)
+	if err != nil {
+		return false
+	}
+	owner, _, ok := sensitiveFileOwnership(info)
+	return ok && s.uid != 0 && owner == s.uid
+}
+
+// follow resolves link the way the kernel does and judges the path after every
+// hop, because a link inside the account can lead on to one that leaves it. It
+// returns what the link leads to, or "" after a finding or a dangling link.
+func (s *symlinkScan) follow(link string) string {
+	cur, rest := filepath.Dir(link), []string{filepath.Base(link)}
+	hops := 0
+	for steps := 0; len(rest) > 0; steps++ {
+		if steps == symlinkMaxSteps {
+			s.report("Symlink path too long to follow: "+link, "User: "+s.user, link)
+			return ""
+		}
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, name)
+		if procRootPrefix.FindString(next) == next {
+			cur = "/"
+			continue
+		}
+		// A home can itself be root's link to another volume. /proc/self would
+		// name CSM instead of the process that opens the link.
+		if strings.HasPrefix(s.homeDir+"/", next+"/") || strings.HasPrefix(next, "/proc/self") || strings.HasPrefix(next, "/proc/thread-self") {
+			cur = next
+			continue
+		}
+		target, err := osFS.Readlink(next)
+		if errors.Is(err, syscall.EINVAL) { // not a link
+			cur = next
+			continue
+		}
 		if err != nil {
-			markTenantReadError(ctx, "symlink_attacks", err)
+			markTenantReadError(s.ctx, "symlink_attacks", err)
+			return ""
+		}
+		if hops++; hops > symlinkMaxHops {
+			return ""
+		}
+		if filepath.IsAbs(target) {
+			cur = "/"
+		}
+		// A system directory that root moved elsewhere, such as the MySQL
+		// data to a home partition, is still that system directory.
+		moved := isSystemLinkTarget(filepath.Join(next, filepath.Join(rest...))) &&
+			!symlinkTargetSensitive(filepath.Join(cur, target)) && rootOwnsLink(next)
+		rest = append(strings.Split(target, "/"), rest...)
+		if moved {
 			continue
 		}
-
-		// Resolve relative targets
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(fullPath), target)
-		}
-		target = filepath.Clean(target)
-
-		// /proc/<pid>/root is another name for the filesystem root.
-		resolved := filepath.Join("/", procRootPrefix.ReplaceAllString(target, ""))
-
-		// Check if target is outside the user's home
-		if isSymlinkSafe(resolved, homeDir) {
-			continue
-		}
-
-		// Check if target points to another user's home. The joined name makes
-		// the home directory itself count as inside the account.
-		if _, targetUser, ok := accountRootOf(filepath.Join(resolved, "x")); ok {
-			if targetUser != user {
-				*findings = append(*findings, alert.Finding{
-					Severity: alert.Critical,
-					Check:    "symlink_attack",
-					Message:  fmt.Sprintf("Symlink to another user's directory: %s -> %s", fullPath, target),
-					Details:  fmt.Sprintf("User: %s, target user: %s\nThis could be used to read other accounts' files", user, targetUser),
-					FilePath: fullPath,
-					TenantID: user,
-				})
-				continue
-			}
-		}
-
-		// Check if target points to sensitive system files, or to a directory
-		// that contains them or the accounts
-		if symlinkTargetSensitive(resolved) {
-			*findings = append(*findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "symlink_attack",
-				Message:  fmt.Sprintf("Symlink to sensitive system file: %s -> %s", fullPath, target),
-				Details:  fmt.Sprintf("User: %s", user),
-				FilePath: fullPath,
-				TenantID: user,
-			})
+		if s.judge(link, filepath.Join(cur, filepath.Join(rest...))) {
+			return ""
 		}
 	}
+	return cur
+}
+
+func rootOwnsLink(path string) bool {
+	info, err := osFS.Lstat(path)
+	if err != nil {
+		return false
+	}
+	owner, _, ok := sensitiveFileOwnership(info)
+	return ok && owner == 0
+}
+
+// judge reports link when target, a clean path, is out of bounds.
+func (s *symlinkScan) judge(link, target string) bool {
+	// /proc/<pid>/root is another name for the filesystem root.
+	resolved := filepath.Join("/", procRootPrefix.ReplaceAllString(target, ""))
+
+	if isSymlinkSafe(resolved, s.homeDir) {
+		return false
+	}
+
+	// Check if target points to another user's home. The joined name makes
+	// the home directory itself count as inside the account.
+	if _, targetUser, ok := accountRootOf(filepath.Join(resolved, "x")); ok && targetUser != s.user {
+		s.report(fmt.Sprintf("Symlink to another user's directory: %s -> %s", link, target),
+			fmt.Sprintf("User: %s, target user: %s\nThis could be used to read other accounts' files", s.user, targetUser), link)
+		return true
+	}
+
+	// Check if target points to sensitive system files, or to a directory
+	// that contains them or the accounts
+	if symlinkTargetSensitive(resolved) {
+		s.report(fmt.Sprintf("Symlink to sensitive system file: %s -> %s", link, target), "User: "+s.user, link)
+		return true
+	}
+	return false
+}
+
+func (s *symlinkScan) report(message, details, link string) {
+	*s.findings = append(*s.findings, alert.Finding{
+		Severity: alert.Critical,
+		Check:    "symlink_attack",
+		Message:  message,
+		Details:  details,
+		FilePath: link,
+		TenantID: s.user,
+	})
 }
 
 var procRootPrefix = regexp.MustCompile(`^(?:/proc/(?:self|thread-self|[0-9]+)(?:/task/[0-9]+)?/root)+(?:/|$)`)
@@ -312,8 +440,11 @@ func isSymlinkSafe(target, homeDir string) bool {
 	if strings.HasPrefix(target, homeDir+"/") || target == homeDir {
 		return true
 	}
+	return isSystemLinkTarget(target)
+}
 
-	// Standard cPanel-created symlinks
+// isSystemLinkTarget names the standard targets of cPanel-created symlinks.
+func isSystemLinkTarget(target string) bool {
 	safeTargets := []string{
 		"/etc/apache2/logs/",
 		"/usr/local/apache/logs/",
