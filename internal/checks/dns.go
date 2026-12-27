@@ -6,18 +6,23 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
 
-// DNS server processes that legitimately connect to many resolvers
-// (e.g. BIND doing recursive resolution on a cPanel server).
+// System accounts of DNS servers that legitimately connect to many resolvers
+// (e.g. BIND doing recursive resolution on a cPanel server). The programs they
+// run carry the same names.
 var dnsServerUsers = map[string]bool{
 	"named":           true, // BIND
+	"bind":            true, // BIND on Debian and Ubuntu
 	"knot":            true, // Knot DNS
 	"unbound":         true, // Unbound
 	"pdns":            true, // PowerDNS
@@ -66,6 +71,7 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 	// etc.) so we can skip their connections without reading /etc/passwd
 	// on every loop iteration.
 	dnsServerUIDs := resolveDNSServerUIDs()
+	var dnsServerSockets map[string]bool
 
 	// Parse /proc/net/tcp and tcp6 for connections to port 53
 	data, err := osFS.ReadFile("/proc/net/tcp")
@@ -82,7 +88,7 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 	for i, line := range slices.Concat(lines, strings.Split(string(data6), "\n")) {
 		ipv6 := i >= len(lines)
 		fields := strings.Fields(line)
-		if len(fields) < 8 || fields[0] == "sl" {
+		if len(fields) < 10 || fields[0] == "sl" {
 			continue
 		}
 
@@ -106,9 +112,15 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 		}
 
 		// Skip connections owned by DNS server processes (e.g. named
-		// doing recursive resolution talks to many different servers)
+		// doing recursive resolution talks to many different servers), but
+		// not those of another program running under the same account.
 		if dnsServerUIDs[fields[7]] {
-			continue
+			if dnsServerSockets == nil {
+				dnsServerSockets = socketsOfDNSServerUsers(ctx, dnsServerUIDs)
+			}
+			if server, held := dnsServerSockets[fields[9]]; !held || server {
+				continue
+			}
 		}
 
 		_, localPort := procSocketAddr(fields[1], ipv6)
@@ -124,7 +136,8 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 }
 
 // resolveDNSServerUIDs returns a set of UIDs that belong to known DNS
-// server users (named, unbound, pdns) by reading /etc/passwd once.
+// server users (named, unbound, pdns) by reading /etc/passwd once. A hosting
+// account can have such a name, but not a system UID.
 func resolveDNSServerUIDs() map[string]bool {
 	uids := make(map[string]bool)
 	data, err := osFS.ReadFile("/etc/passwd")
@@ -133,11 +146,61 @@ func resolveDNSServerUIDs() map[string]bool {
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Split(line, ":")
-		if len(fields) >= 3 && dnsServerUsers[fields[0]] {
+		if len(fields) < 3 || !dnsServerUsers[fields[0]] {
+			continue
+		}
+		if uid, err := strconv.ParseUint(fields[2], 10, 32); err == nil && uid > 0 && uid < 1000 {
 			uids[fields[2]] = true
 		}
 	}
 	return uids
+}
+
+// socketsOfDNSServerUsers maps each socket inode held by a process of these
+// UIDs to whether a DNS server program holds it. A socket that has closed
+// since it was listed is missing.
+func socketsOfDNSServerUsers(ctx context.Context, uids map[string]bool) map[string]bool {
+	sockets := make(map[string]bool)
+	dirs, _ := osFS.Glob("/proc/[0-9]*")
+	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			break
+		}
+		pid := filepath.Base(dir)
+		if !uids[getProcessUID(pid)] {
+			continue
+		}
+		server := runsDNSServer(pid)
+		fds, _ := osFS.Glob(filepath.Join(dir, "fd", "*"))
+		for _, fd := range fds {
+			target, _ := osFS.Readlink(fd)
+			if inode, ok := strings.CutPrefix(target, "socket:["); ok {
+				inode = strings.TrimSuffix(inode, "]")
+				sockets[inode] = sockets[inode] || server
+			}
+		}
+	}
+	return sockets
+}
+
+// runsDNSServer judges the executable, not the title the process gave itself.
+// Only root's copy counts: the account can write a file with the same name.
+func runsDNSServer(pid string) bool {
+	exe := filepath.Base(getProcessExe(pid))
+	info, err := osFS.Stat(filepath.Join("/proc", pid, "exe"))
+	if err != nil {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 {
+		return false
+	}
+	for user := range dnsServerUsers {
+		if strings.HasPrefix(exe, user) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseResolvers returns the configured nameservers. When /etc/resolv.conf
