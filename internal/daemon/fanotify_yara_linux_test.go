@@ -93,7 +93,7 @@ func TestRealtimeYARAScansOversizeSnapshotFromBytes(t *testing.T) {
 			t.Cleanup(func() { yara.SetActive(nil) })
 			alerts := make(chan alert.Finding, 8)
 			fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts}
-			if !fm.runEventSignatureScan(int(event.Fd()), data, path, ".php", "pid=123") {
+			if !fm.runEventSignatureScan(int(event.Fd()), data, len(data), path, ".php", "pid=123").matched {
 				t.Fatalf("oversize event content was not scanned; alerts: %v", drainYARAAlerts(alerts))
 			}
 			if !bytes.Equal(backend.scanned, data) {
@@ -220,7 +220,7 @@ func TestRealtimeYARAPartialWindowLeavesDigestToStamp(t *testing.T) {
 				matched = fm.runSignatureScanWithSize(data, int64(len(whole)), path, ext, "", -1, nil)
 			} else {
 				// These callers pass len(data); only the event fd reveals the tail.
-				matched = fm.runEventSignatureScan(int(event.Fd()), data, path, ext, "")
+				matched = fm.runEventSignatureScan(int(event.Fd()), data, len(data), path, ext, "").matched
 			}
 			if !matched || !bytes.Equal(backend.scanned, data) {
 				t.Fatal("partial window was not scanned and matched")

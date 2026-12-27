@@ -2272,7 +2272,7 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 	fm.sendShieldOverrideAlerts(path, data, procInfo)
 
 	// Run signature/YARA scanning on .htaccess content
-	fm.runEventSignatureScan(fd, data, path, ".htaccess", procInfo)
+	fm.runEventSignatureScan(fd, data, htaccessRealtimeMaxBytes+1, path, ".htaccess", procInfo)
 }
 
 // sendShieldOverrideAlerts reports settings that switch PHP Shield off, only
@@ -2310,7 +2310,7 @@ func (fm *FileMonitor) checkUserINI(fd int, path, procInfo string) {
 	}
 
 	// Run signature/YARA scanning on PHP configuration content.
-	fm.runEventSignatureScan(fd, data, path, ".ini", procInfo)
+	fm.runEventSignatureScan(fd, data, checks.PHPConfigMaxBytes+1, path, ".ini", procInfo)
 }
 
 var realtimePHPDecoders = [...]string{"base64_decode", "gzinflate", "gzuncompress", "str_rot13", "gzdecode"}
@@ -2821,10 +2821,7 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 		return contentScanResult{complete: complete}
 	}
 
-	// External signature + YARA scanning. The YAML engine sees the complete
-	// event-file size even though realtime analysis scans a bounded prefix, so
-	// per-rule file-size limits cannot be defeated by prefix truncation.
-	result := fm.scanSignatures(data, contentSize, path, phpRuleExt(path, data), procInfo, fd, scannedIdentity(fd))
+	result := fm.runEventSignatureScan(fd, data, checks.RealtimeCodeHeadBytes, path, phpRuleExt(path, data), procInfo)
 	result.complete = result.complete && complete
 	return result
 }
@@ -3000,7 +2997,7 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 	}
 
 	// Run signature/YARA scanning on HTML content not caught by phishing heuristics
-	fm.runEventSignatureScan(fd, data, path, ".html", procInfo)
+	fm.runEventSignatureScan(fd, data, checks.RealtimePageHeadBytes, path, ".html", procInfo)
 }
 
 // checkCredentialLog reads a text file and checks if it contains harvested
@@ -3147,12 +3144,16 @@ func (fm *FileMonitor) runSignatureScan(data []byte, path, ext, procInfo string)
 	return fm.runSignatureScanWithSize(data, int64(len(data)), path, ext, procInfo, -1, nil)
 }
 
-func (fm *FileMonitor) runEventSignatureScan(fd int, data []byte, path, ext, procInfo string) bool {
+// runEventSignatureScan runs both rule engines on data, read from the start of
+// fd with room for window bytes. A shorter read reached the end of the file, so
+// anything appended since was not judged and must not enter the fingerprint.
+// Only a full window leaves a rest that the file size has to tell.
+func (fm *FileMonitor) runEventSignatureScan(fd int, data []byte, window int, path, ext, procInfo string) contentScanResult {
 	size, scanned := int64(len(data)), scannedIdentity(fd)
-	if scanned != nil {
+	if len(data) >= window && scanned != nil {
 		size = max(size, scanned.Size())
 	}
-	return fm.runSignatureScanWithSize(data, size, path, ext, procInfo, fd, scanned)
+	return fm.scanSignatures(data, size, path, ext, procInfo, fd, scanned)
 }
 
 func (fm *FileMonitor) runSignatureScanWithSize(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo) bool {
@@ -3166,7 +3167,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 		version := checks.ContentDetectionVersionAs(path, ext)
 		// Complete snapshots already contain every byte, even above
 		// the limit for reading more data to finish a partial window.
-		if int64(len(data)) == contentSize && (scanned == nil || scanned.Size() == contentSize) {
+		if int64(len(data)) == contentSize {
 			return fmt.Sprintf("%x", sha256.Sum256(data)), version
 		}
 		if fd >= 0 {
@@ -3678,7 +3679,7 @@ func (fm *FileMonitor) checkCGIBackdoor(fd int, path, procInfo string) {
 	}
 
 	// Run signature scan on the content
-	fm.runEventSignatureScan(fd, data, path, filepath.Ext(path), procInfo)
+	fm.runEventSignatureScan(fd, data, checks.RealtimeCodeHeadBytes, path, filepath.Ext(path), procInfo)
 }
 
 // suppressedPath reports whether an operator suppression covers path.

@@ -59,6 +59,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Realtime protection now finds web shells in web pages, scripts and archives that a site runs as PHP, also when the file is marked executable.
 - After a burst of file changes, CSM now also re-checks files that a site runs as PHP under another extension.
 - A re-check no longer clears a malware finding on an unchanged large file, web page, or file a site ran as PHP under another extension.
+- A re-check no longer clears a malware finding on a file that changed while CSM was scanning it.
 
 ### Changed
 

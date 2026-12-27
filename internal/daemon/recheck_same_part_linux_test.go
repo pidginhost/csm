@@ -4,11 +4,15 @@ package daemon
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/yara"
 )
 
@@ -28,7 +32,7 @@ rules:
   - name: test_excluding
     severity: high
     category: obfuscation
-    file_types: [".php", ".html", ".pl"]
+    file_types: [".php", ".html", ".pl", ".htaccess", ".ini"]
     patterns: ["EVIL_MARKER_A"]
     exclude_patterns: ["CLEAN_MARKER"]
     min_match: 1
@@ -136,6 +140,50 @@ func TestRuleSizeLimitCountsTheWholePageOrScript(t *testing.T) {
 					t.Errorf("%s with %d bytes: %+v, want the untouched file still flagged", name, size, res)
 				}
 			}
+		}
+	}
+}
+
+// An account can append a rule's exclusion after realtime read the file and
+// before it records the finding. Nobody judged that text, so it clears nothing.
+func TestTextAppendedDuringAnalysisClearsNothing(t *testing.T) {
+	useRealtimeRules(t, excludingRule)
+	previous := yara.Active()
+	yara.SetActive(excludingYARABackend{})
+	t.Cleanup(func() { yara.SetActive(previous) })
+	for name, window := range map[string]int{
+		"x.php":     checks.RealtimeCodeHeadBytes,
+		"x.html":    checks.RealtimePageHeadBytes,
+		"x.pl":      checks.RealtimeCodeHeadBytes,
+		".htaccess": htaccessRealtimeMaxBytes + 1,
+		"php.ini":   checks.PHPConfigMaxBytes + 1,
+	} {
+		for _, size := range []int{14000, 16383, 16384, 32767, 32768} {
+			if size > window {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/%d", name, size), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), name)
+				body := "EVIL_MARKER_A" + strings.Repeat(" ", size-len("EVIL_MARKER_A"))
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				fd := openRawFd(t, path)
+				data := readFromFd(fd, window)
+				appendToFile(t, path, "CLEAN_MARKER")
+				alerts := make(chan alert.Finding, 8)
+				fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts}
+				fm.runEventSignatureScan(fd, data, window, path, filepath.Ext(name), "")
+				if len(alerts) != 2 {
+					t.Fatalf("findings = %d, want one from each rule engine", len(alerts))
+				}
+				for len(alerts) > 0 {
+					f := <-alerts
+					if res := recheckFinding(t, f); !res.Checked || res.Resolved || res.Demote {
+						t.Errorf("%s: %+v, want the grown file still flagged", f.Check, res)
+					}
+				}
+			})
 		}
 	}
 }
