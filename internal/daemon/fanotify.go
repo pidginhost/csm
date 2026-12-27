@@ -3672,22 +3672,19 @@ func (fm *FileMonitor) checkCGIBackdoor(fd int, path, procInfo string) {
 		}
 	}
 
-	// 4+ indicators = likely backdoor
+	// 4+ indicators = likely backdoor. Neither finding below has a file
+	// response, so the signature scan still runs.
 	if indicators >= 4 {
 		fm.sendAlertWithPath(alert.Critical, "cgi_backdoor_realtime",
 			fmt.Sprintf("CGI backdoor detected: %s", path),
 			fmt.Sprintf("Indicators (%d): %s", indicators, strings.Join(matched, ", ")), path, procInfo)
-		return
-	}
-
-	// CGI scripts in unusual locations (images, css, js directories)
-	if strings.Contains(path, "/img/") || strings.Contains(path, "/images/") ||
+	} else if strings.Contains(path, "/img/") || strings.Contains(path, "/images/") ||
 		strings.Contains(path, "/css/") || strings.Contains(path, "/js/") ||
 		strings.Contains(path, "/fonts/") || strings.Contains(path, "/icons/") {
+		// CGI scripts in unusual locations (images, css, js directories)
 		fm.sendAlertWithPath(alert.High, "cgi_suspicious_location_realtime",
 			fmt.Sprintf("CGI script in non-CGI directory: %s", path),
 			"Scripts should not exist in image/css/js directories", path, procInfo)
-		return
 	}
 
 	// Run signature scan on the content
