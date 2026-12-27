@@ -77,7 +77,7 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 		ClockSynchronized: admissionowner.ClockSynchronized,
 		ClockTrusted: func() {
 			if e := d.blockEngine.Load(); e != nil {
-				e.ReleaseClock()
+				_ = e.ReleaseClock() // releaseFirewallClock repeats and reports it
 			}
 		},
 

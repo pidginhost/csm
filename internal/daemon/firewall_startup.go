@@ -124,12 +124,15 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	}()
 	engine.SetShutdownContext(verdictCtx)
 
+	// Read before the owner can see the engine: its own release may fail and
+	// must still be repeated here.
+	clockHeld := engine.ClockHeld()
 	d.setFirewallEngine(engine)
-	if engine.ClockHeld() {
+	if clockHeld {
 		d.wg.Add(1)
 		obs.Go("firewall-clock-hold", func() {
 			defer d.wg.Done()
-			releaseFirewallClock(d.stopCh, clockHoldPoll, engine, ops.readClockHold)
+			releaseFirewallClock(d.stopCh, clockHoldPoll, engine.ReleaseClock, ops.readClockHold)
 		})
 	}
 	// A rollback restores the rows of its window's start; they are gated
@@ -138,7 +141,10 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	if retime == nil {
 		retime = (*firewall.Engine).RetimeBlocks
 	}
-	setFirewallRestoreHooks(func() { gateFirewallRows(engine, ops) }, func() {
+	setFirewallRestoreHooks(func() {
+		settleHeldFirewallRows(engine)
+		gateFirewallRows(engine, ops)
+	}, func() {
 		if err := retime(engine); err != nil {
 			csmlog.Warn("firewall blocks keep the timers of the restored ruleset", "err", err)
 		}
@@ -276,6 +282,7 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	d.fwActions, _ = any(engine).(firewallActionBoundary)
 	recoverFirewallActions(d.fwActions)
 	seedFirewallLease(engine, ops)
+	settleHeldFirewallRows(engine)
 	gateFirewallRows(engine, ops)
 
 	err = ops.apply(engine)
@@ -301,6 +308,14 @@ func (d *Daemon) firewallStateSetAside() string {
 	d.fwStateAsideMu.RLock()
 	defer d.fwStateAsideMu.RUnlock()
 	return d.fwStateAside
+}
+
+// settleHeldFirewallRows moves the rows an earlier clock hold left marked,
+// before the gate or Apply drops them as expired.
+func settleHeldFirewallRows(engine *firewall.Engine) {
+	if err := engine.SettleHeldRows(); err != nil {
+		csmlog.Warn("firewall blocks placed before the clock was synchronised may end early", "err", err)
+	}
 }
 
 // gateFirewallRows holds back, before Apply restores them, the rows whose
@@ -411,14 +426,22 @@ func readFirewallClockHold() (time.Time, bool) {
 	return clock.Now(), errors.As(err, &held)
 }
 
-// releaseFirewallClock ends the hold once the clock can be trusted.
-func releaseFirewallClock(stop <-chan struct{}, poll time.Duration, engine *firewall.Engine, hold func() (time.Time, bool)) {
+// releaseFirewallClock ends the hold once the clock can be trusted. A release
+// that fails is repeated, and reported once.
+func releaseFirewallClock(stop <-chan struct{}, poll time.Duration, release func() error, hold func() (time.Time, bool)) {
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
+	reported := false
 	for {
 		if _, held := hold(); !held {
-			engine.ReleaseClock()
-			return
+			err := release()
+			if err == nil {
+				return
+			}
+			if !reported {
+				reported = true
+				csmlog.Warn("firewall block timers not corrected after the clock was synchronised; retrying", "err", err)
+			}
 		}
 		select {
 		case <-stop:

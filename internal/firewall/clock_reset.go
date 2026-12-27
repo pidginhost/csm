@@ -98,7 +98,13 @@ func (r clockReset) moveRows(dir string) error {
 	}
 	if sum != "" && sum == r.State {
 		now := r.Mark.Add(-r.Back)
-		move := func(action string, blocked, expires *time.Time) {
+		move := func(action string, blocked, expires *time.Time, held *HeldStamp) {
+			if held.At.After(now) {
+				held.At = held.At.Add(-r.Back)
+				if !held.Until.IsZero() {
+					held.Until = held.Until.Add(-r.Back)
+				}
+			}
 			wrong := blocked.After(now)
 			if expires.IsZero() || (action == "" && !wrong) {
 				return
@@ -110,11 +116,11 @@ func (r clockReset) moveRows(dir string) error {
 		}
 		for i := range state.Blocked {
 			row := &state.Blocked[i]
-			move(row.ActionID, &row.BlockedAt, &row.ExpiresAt)
+			move(row.ActionID, &row.BlockedAt, &row.ExpiresAt, &row.Held)
 		}
 		for i := range state.BlockedNet {
 			row := &state.BlockedNet[i]
-			move(row.ActionID, &row.BlockedAt, &row.ExpiresAt)
+			move(row.ActionID, &row.BlockedAt, &row.ExpiresAt, &row.Held)
 		}
 		if err = atomicio.AtomicWriteJSON(filepath.Join(dir, "state.json"), 0o600, &state); err != nil {
 			return err

@@ -879,7 +879,7 @@ Temporary IP blocks use a firewall clock that counts elapsed time and never move
 - Setting the system clock back does not add that step to block lifetimes.
 - A forward step can shorten restored blocks.
 - While the firewall clock leads system time, new blocks show expiry times that much later. Elapsed time alone does not close the lead, but a later clock correction can.
-- After a boot whose clock is far ahead of the saved time and not synchronised, only elapsed time counts until it is synchronised, or for the first minutes after boot at most. A wrong clock at boot therefore ends no temporary block. The service starts after `time-sync.target`, so on a host that enables `systemd-time-wait-sync` or `chrony-wait` it also waits for those.
+- After a boot whose clock is far ahead of the saved time and not synchronised, only elapsed time counts until it is synchronised, or for the first minutes after boot at most. A wrong clock at boot therefore ends no temporary block. A block placed during that wait keeps its full length, but its Undo is refused once the wait is over: unblock the address instead. The service starts after `time-sync.target`, so on a host that enables `systemd-time-wait-sync` or `chrony-wait` it also waits for those.
 - An address whose block expired while the host was down is blocked again on its next attack.
 - `csm store reset-clock` is the only thing that sets the clock back. See [Resetting the saved clock](cli.md#resetting-the-saved-clock).
 - The journal reports the first lead greater than one second once per firewall start.

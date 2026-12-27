@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func TestFirewallStartupHoldsAFarAheadClock(t *testing.T) {
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		releaseFirewallClock(stop, time.Millisecond, engine, ops.readClockHold)
+		releaseFirewallClock(stop, time.Millisecond, engine.ReleaseClock, ops.readClockHold)
 	}()
 	time.Sleep(10 * time.Millisecond)
 	if !engine.ClockHeld() {
@@ -55,7 +56,7 @@ func TestFirewallStartupHoldsAFarAheadClock(t *testing.T) {
 	engine.HoldClock(saved)
 	held.Store(true)
 	close(stop)
-	releaseFirewallClock(stop, time.Hour, engine, ops.readClockHold)
+	releaseFirewallClock(stop, time.Hour, engine.ReleaseClock, ops.readClockHold)
 	if !engine.ClockHeld() {
 		t.Fatal("shutdown released the clock")
 	}
@@ -96,5 +97,66 @@ func TestReadFirewallClockHoldFollowsTheSavedClock(t *testing.T) {
 	from, held := readFirewallClockHold()
 	if held || !from.Equal(r.Wall.Round(0)) {
 		t.Fatalf("hold on the same boot = %v, %v", from, held)
+	}
+}
+
+// The rows a stopped hold left marked are moved before anything reads their
+// expiry, at the start and again after a rollback restores them.
+func TestFirewallStartupSettlesRowsOfAnEarlierHold(t *testing.T) {
+	unproven := false
+	d, state, start := gatedFirewall(t, &unproven)
+	at := time.Now().Add(-3 * time.Hour).UTC().Round(0)
+	marked := []firewall.BlockedEntry{{
+		IP: "192.0.2.75", Reason: "operator", BlockedAt: at, ExpiresAt: at.Add(time.Hour),
+		Held: firewall.HeldStamp{At: at, Until: at.Add(time.Hour)},
+	}}
+	settled := func(when string) {
+		t.Helper()
+		rows := readStartupRows(t, state)
+		if len(rows) != 1 || rows[0].Held != (firewall.HeldStamp{}) || (time.Until(rows[0].ExpiresAt)-time.Hour).Abs() > time.Minute {
+			t.Fatalf("%s: rows = %+v, want one that ends in an hour", when, rows)
+		}
+	}
+	writeStartupRows(t, state, marked)
+	start()
+	settled("at the start")
+
+	confirmFile, rollbackFile, legacyRollbackFile := firewallRollbackFiles(d.cfg.StatePath)
+	writeStartupRows(t, state, marked)
+	if err := applyFirewallDeadman(confirmFile, rollbackFile, legacyRollbackFile, time.Hour, func() error { return errors.New("fixture apply failure") }); err == nil {
+		t.Fatal("a failed apply reported success")
+	}
+	settled("after a rollback")
+}
+
+// A release that fails is tried again until the blocked sets are right.
+func TestReleaseFirewallClockRetries(t *testing.T) {
+	calls := 0
+	releaseFirewallClock(make(chan struct{}), time.Millisecond, func() error {
+		if calls++; calls < 3 {
+			return errors.New("fixture")
+		}
+		return nil
+	}, func() (time.Time, bool) { return time.Time{}, false })
+	if calls != 3 {
+		t.Fatalf("released %d times, want 3", calls)
+	}
+}
+
+// The start wires the release: once the clock is trusted the engine leaves
+// the hold without another event.
+func TestFirewallStartupReleasesTheHold(t *testing.T) {
+	unproven, asked := false, atomic.Int64{}
+	d, _, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
+		ops.clockHold = func() (time.Time, bool) { return time.Now().Add(-3 * time.Hour), asked.Add(1) == 1 }
+	})
+	start()
+	for deadline := time.Now().Add(10 * time.Second); d.fwEngine.ClockHeld(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the clock is still held")
+		}
+	}
+	if asked.Load() < 2 {
+		t.Fatal("the hold was never asked for again")
 	}
 }

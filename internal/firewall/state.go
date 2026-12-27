@@ -26,6 +26,11 @@ var ErrConfirmPending = errors.New("a firewall change awaits confirmation")
 // blocked addresses are missing, or changed during a batch.
 var ErrBlockRules = errors.New("the firewall rules that drop blocked addresses are missing or changed")
 
+// ErrClockHeld refuses admission's block batches while HoldClock is in effect:
+// the row of an action must keep the ledger's expiry, and a release moves the
+// expiries set on the held clock.
+var ErrClockHeld = errors.New("the firewall clock waits for a trusted system clock")
+
 // ErrAdmissionOwnsBlock refuses an automatic rewrite of a block an
 // admission action wrote: its owner retires it (design C8).
 var ErrAdmissionOwnsBlock = errors.New("an admission action owns the block")
@@ -39,6 +44,14 @@ var ErrAllowChanged = errors.New("allow rule changed since the action; undo is n
 // ErrStateNotKeptAside requires a new startup after unreadable state could
 // not be preserved. Retrying with a fresh engine can miss an unsynced rename.
 var ErrStateNotKeptAside = errors.New("firewall state unreadable and not kept aside")
+
+// HeldStamp marks a row written while the engine's clock was held: when it was
+// written, and the deadline the caller asked for, both on that clock. The
+// system time of the write is known only once the hold ends.
+type HeldStamp struct {
+	At    time.Time `json:"at"`
+	Until time.Time `json:"until,omitzero"` // zero when the row's own deadline stands
+}
 
 // SameBlockedEntry compares snapshots without relying on time.Time locations.
 func SameBlockedEntry(a, b BlockedEntry) bool {
@@ -108,7 +121,8 @@ func LoadState(statePath string) (*FirewallState, error) {
 		}
 	}
 
-	// Clean expired entries
+	// Clean expired entries. A row written on the held clock is not dated in
+	// system time and stands until the release moves it.
 	now := time.Now()
 	var active []BlockedEntry
 	for _, entry := range state.Blocked {
@@ -117,7 +131,7 @@ func LoadState(statePath string) (*FirewallState, error) {
 				continue
 			}
 		}
-		if !entry.Unverified && (entry.ExpiresAt.IsZero() || now.Before(entry.ExpiresAt)) {
+		if !entry.Unverified && (entry.ExpiresAt.IsZero() || !entry.Held.At.IsZero() || now.Before(entry.ExpiresAt)) {
 			active = append(active, entry)
 		}
 	}
@@ -125,7 +139,7 @@ func LoadState(statePath string) (*FirewallState, error) {
 
 	var activeNets []SubnetEntry
 	for _, entry := range state.BlockedNet {
-		if entry.enforced(now, now) {
+		if entry.enforced(now, now) || !entry.Unverified && !entry.Held.At.IsZero() {
 			activeNets = append(activeNets, entry)
 		}
 	}

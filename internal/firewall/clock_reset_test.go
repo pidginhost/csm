@@ -159,3 +159,22 @@ func TestClockResetRefusesUnreadableRows(t *testing.T) {
 		t.Fatalf("rows without a lease = %+v, %v", got, err)
 	}
 }
+
+// A row still marked from a hold on the clock that ran ahead moves whole: a
+// deadline left behind would keep the block until the wrong date.
+func TestClockResetMovesTheHeldMark(t *testing.T) {
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	const back = 400 * 24 * time.Hour
+	dir, before, after := clockResetDir(t, at, back)
+	stamp := func(at time.Time) HeldStamp { return HeldStamp{At: at, Until: at.Add(time.Hour)} }
+	before.BlockedNet[2].Held, after.BlockedNet[2].Held = stamp(at.Add(back)), stamp(at)
+	before.Blocked[1].Held, after.Blocked[1].Held = stamp(at.Add(back)), stamp(at)
+	writeClockResetFile(t, dir, "state.json", before)
+	if err := PrepareClockReset(dir, back, at.Add(back)); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishClockReset(dir, at); err != nil {
+		t.Fatal(err)
+	}
+	wantClockReset(t, "marked rows", dir, after, at)
+}

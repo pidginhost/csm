@@ -116,6 +116,9 @@ func (e *Engine) blockBatchSnapshotLocked(members []BlockMember) (blockSnapshot,
 	if e.blockBatchesHeld {
 		return blockSnapshot{}, ErrConfirmPending
 	}
+	if !e.held.now.IsZero() {
+		return blockSnapshot{}, ErrClockHeld
+	}
 	// Preserve readiness refusals before opening the rule dump socket.
 	if e.blockBatchStateErr != nil {
 		return blockSnapshot{}, e.blockBatchStateErr

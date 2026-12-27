@@ -637,3 +637,17 @@ func TestUndoSnapshotRejectsChangedAutomaticStamp(t *testing.T) {
 		t.Fatalf("changed stamp accepted: %d %v", n, err)
 	}
 }
+
+// A block written while the firewall clock was held reads as long expired in
+// system time. Its undo is left to the engine, which knows both clocks.
+func TestUndoLeavesABlockFromAHeldClockToTheEngine(t *testing.T) {
+	at := time.Now().Add(-3 * time.Hour)
+	row := firewall.BlockedEntry{IP: "192.0.2.10", BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
+	if got := unexpiredBlock(map[string]firewall.BlockedEntry{row.IP: row}, row.IP); got != nil {
+		t.Fatalf("an expired block = %+v", got)
+	}
+	row.Held = firewall.HeldStamp{At: at, Until: row.ExpiresAt}
+	if got := unexpiredBlock(map[string]firewall.BlockedEntry{row.IP: row}, row.IP); got == nil || !got.ExpiresAt.Equal(row.ExpiresAt) {
+		t.Fatalf("a block from the held clock = %+v", got)
+	}
+}

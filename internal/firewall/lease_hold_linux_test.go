@@ -3,8 +3,15 @@
 package firewall
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/nftables"
+	"github.com/mdlayher/netlink"
 )
 
 // While the clock is held only elapsed time counts: a wall clock past every
@@ -46,12 +53,16 @@ func TestHeldClockEndsNoBlockEarly(t *testing.T) {
 	if got := e.LeaseNow(); !got.Equal(at.Add(elapsed)) {
 		t.Fatalf("held lease = %v, want %v", got, at.Add(elapsed))
 	}
-	e.ReleaseClock()
+	if err := e.ReleaseClock(); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if got := e.LeaseNow(); e.ClockHeld() || !got.Equal(start.Add(elapsed)) {
 			t.Fatalf("released lease = %v, want the wall clock %v", got, start.Add(elapsed))
 		}
-		e.ReleaseClock()
+		if err := e.ReleaseClock(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -63,9 +74,259 @@ func TestReleasedClockNeverRunsBackward(t *testing.T) {
 	ahead := start.Add(time.Hour).Round(0)
 	e.HoldClock(ahead)
 	elapsed = time.Minute
-	e.ReleaseClock()
+	if err := e.ReleaseClock(); err != nil {
+		t.Fatal(err)
+	}
 	elapsed = 2 * time.Minute
 	if got := e.LeaseNow(); !got.Equal(ahead.Add(elapsed)) {
 		t.Fatalf("lease = %v, want %v", got, ahead.Add(elapsed))
+	}
+}
+
+// heldEngine is an engine with address and range sets, booted down after its
+// clock was last saved. The caller moves *elapsed.
+func heldEngine(t *testing.T, down time.Duration, rows FirewallState) (e *Engine, saved, start time.Time, elapsed *time.Duration, sent *[]netlink.Message) {
+	t.Helper()
+	conn, sent := nftConnCapturingRules(t)
+	e = newBlockedSetWireTestEngine(t, conn)
+	e.setBlockedNet = &nftables.Set{Table: e.table, Name: "blocked_nets", KeyType: nftables.TypeIPAddr, Interval: true}
+	start, elapsed = time.Now(), new(time.Duration)
+	e.expiryClock = func() time.Time { return start.Add(*elapsed) }
+	writeRawFirewallState(t, e, rows)
+	return e, start.Add(-down).Round(0), start, elapsed, sent
+}
+
+func rowsByTarget(t *testing.T, e *Engine) (map[string]BlockedEntry, map[string]SubnetEntry) {
+	t.Helper()
+	ips, nets := map[string]BlockedEntry{}, map[string]SubnetEntry{}
+	state := readRawFirewallState(t, e)
+	for _, row := range state.Blocked {
+		ips[row.IP] = row
+	}
+	for _, row := range state.BlockedNet {
+		nets[row.CIDR] = row
+	}
+	return ips, nets
+}
+
+// A block placed while the clock is held lasts its full length after the
+// release: the time the host was down is not taken from it.
+func TestBlocksPlacedOnAHeldClockKeepTheirLength(t *testing.T) {
+	const down = 2 * time.Hour
+	saved := time.Now().Add(-down).Round(0)
+	e, _, start, elapsed, sent := heldEngine(t, down, FirewallState{
+		Blocked: []BlockedEntry{
+			{IP: "203.0.113.2", Reason: "lengthened", BlockedAt: saved.Add(-time.Hour), ExpiresAt: saved.Add(30 * time.Minute)},
+			{IP: "203.0.113.3", Reason: "untouched", BlockedAt: saved.Add(-time.Hour), ExpiresAt: saved.Add(3 * time.Hour)},
+		},
+		BlockedNet: []SubnetEntry{
+			{CIDR: "198.51.100.0/25", Reason: "automatic", Automatic: true, BlockedAt: saved.Add(-time.Hour), ExpiresAt: saved.Add(90 * time.Minute)},
+		},
+	})
+	e.HoldClock(saved)
+	// The lease checkpoint can be ahead of the last saved time.
+	e.SetLeaseFloor(saved.Add(20 * time.Second))
+	*elapsed = 30 * time.Second
+	for _, cidr := range []string{"198.51.100.128/25", "198.51.100.0/25"} {
+		if err := e.BlockSubnet(cidr, "operator", time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.BlockIPOutcome("203.0.113.9", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.BlockIP("203.0.113.8", "permanent", 0); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.LengthenBlockWithFindingID("203.0.113.2", "repeat", "", time.Hour); err != nil || out != BlockOutcomeLive {
+		t.Fatalf("lengthened = %v, %v", out, err)
+	}
+	*elapsed = time.Minute
+	*sent = nil
+	if err := e.ReleaseClock(); err != nil {
+		t.Fatal(err)
+	}
+	now := start.Add(time.Minute).Round(0)
+	check := func(when string, e *Engine) {
+		t.Helper()
+		ips, nets := rowsByTarget(t, e)
+		placed := start.Add(30 * time.Second).Round(0)
+		for name, row := range map[string]struct{ blocked, expires time.Time }{
+			"203.0.113.9":       {ips["203.0.113.9"].BlockedAt, ips["203.0.113.9"].ExpiresAt},
+			"198.51.100.128/25": {nets["198.51.100.128/25"].BlockedAt, nets["198.51.100.128/25"].ExpiresAt},
+			"198.51.100.0/25":   {nets["198.51.100.0/25"].BlockedAt, nets["198.51.100.0/25"].ExpiresAt},
+		} {
+			if !row.blocked.Equal(placed) || !row.expires.Equal(placed.Add(time.Hour)) {
+				t.Errorf("%s: %s runs from %v to %v, want an hour from %v", when, name, row.blocked, row.expires, placed)
+			}
+		}
+		if row := ips["203.0.113.2"]; !row.BlockedAt.Equal(saved.Add(-time.Hour)) || !row.ExpiresAt.Equal(placed.Add(time.Hour)) {
+			t.Errorf("%s: lengthened block = %+v", when, row)
+		}
+		if row := ips["203.0.113.3"]; !row.BlockedAt.Equal(saved.Add(-time.Hour)) || !row.ExpiresAt.Equal(saved.Add(3*time.Hour)) {
+			t.Errorf("%s: a block the hold did not write changed: %+v", when, row)
+		}
+		if row := ips["203.0.113.8"]; !row.BlockedAt.Equal(placed) || !row.ExpiresAt.IsZero() {
+			t.Errorf("%s: permanent block = %+v", when, row)
+		}
+		for name, row := range ips {
+			if row.Held != (HeldStamp{}) {
+				t.Errorf("%s: %s is still marked: %+v", when, name, row.Held)
+			}
+		}
+	}
+	check("at the release", e)
+	if n := e.CleanExpiredSubnets(); n != 0 {
+		t.Errorf("the cleanup ended %d ranges", n)
+	}
+	if !e.IsSubnetBlocked("198.51.100.0/25") || !e.IsSubnetBlocked("198.51.100.128/25") || !e.IsBlocked("203.0.113.9") {
+		t.Error("a block placed on the held clock ended with the hold")
+	}
+	restarted := &Engine{statePath: e.statePath, cfg: &FirewallConfig{}, expiryClock: e.expiryClock}
+	want := map[string]time.Duration{
+		"203.0.113.2": 59*time.Minute + 30*time.Second, "203.0.113.9": 59*time.Minute + 30*time.Second,
+		"203.0.113.3": saved.Add(3 * time.Hour).Sub(now), "203.0.113.8": 0,
+	}
+	got := seededTimeouts(t, restarted)
+	if len(got) != len(want) {
+		t.Errorf("restored after a restart = %v, want %v", got, want)
+	}
+	for ip, left := range want {
+		if (got[ip] - left).Abs() > time.Millisecond {
+			t.Errorf("%s restored for %v, want %v", ip, got[ip], left)
+		}
+	}
+	// A second release changes nothing.
+	*sent = nil
+	if err := e.ReleaseClock(); err != nil || len(*sent) != 0 {
+		t.Errorf("a second release sent %d messages, %v", len(*sent), err)
+	}
+	check("after a second release", e)
+}
+
+// A release that cannot save the moved rows keeps the clock held, so no
+// block ends early; the caller tries again.
+func TestReleaseWaitsUntilTheRowsAreSaved(t *testing.T) {
+	const down = 2 * time.Hour
+	saved := time.Now().Add(-down).Round(0)
+	e, _, start, elapsed, _ := heldEngine(t, down, FirewallState{})
+	e.HoldClock(saved)
+	if _, err := e.BlockIPOutcome("203.0.113.9", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	*elapsed = time.Minute
+	write := writeFirewallStateJSON
+	t.Cleanup(func() { writeFirewallStateJSON = write })
+	writeFirewallStateJSON = func(string, os.FileMode, any) error { return syscall.ENOSPC }
+	if err := e.ReleaseClock(); !errors.Is(err, syscall.ENOSPC) || !e.ClockHeld() || !e.IsBlocked("203.0.113.9") {
+		t.Fatalf("failed release = %v, held %v", err, e.ClockHeld())
+	}
+	writeFirewallStateJSON = write
+	if err := e.ReleaseClock(); err != nil || e.ClockHeld() {
+		t.Fatalf("retried release = %v, held %v", err, e.ClockHeld())
+	}
+	if ips, _ := rowsByTarget(t, e); !ips["203.0.113.9"].ExpiresAt.Equal(start.Add(time.Hour).Round(0)) {
+		t.Fatalf("row = %+v", ips["203.0.113.9"])
+	}
+}
+
+// A daemon that stops during the hold, and a rollback to rows saved during
+// it, leave rows no release moved. They get their length from now; the
+// engine moves them before anything reads their expiry, and only once.
+func TestRowsLeftByAnEarlierHoldAreSettled(t *testing.T) {
+	saved := time.Now().Add(-2 * time.Hour).Round(0)
+	e, _, start, elapsed, _ := heldEngine(t, 2*time.Hour, FirewallState{})
+	e.HoldClock(saved)
+	*elapsed = 30 * time.Second
+	if err := e.BlockSubnet("198.51.100.0/24", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.BlockIPOutcome("203.0.113.9", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SettleHeldRows(); err != nil {
+		t.Fatal(err)
+	}
+	if ips, _ := rowsByTarget(t, e); ips["203.0.113.9"].Held == (HeldStamp{}) {
+		t.Fatal("rows were settled while the clock is held")
+	}
+	*elapsed = time.Hour
+	next := &Engine{statePath: e.statePath, cfg: &FirewallConfig{}, expiryClock: e.expiryClock}
+	for range 2 {
+		if err := next.SettleHeldRows(); err != nil {
+			t.Fatal(err)
+		}
+		*elapsed += time.Minute
+	}
+	ips, nets := rowsByTarget(t, next)
+	want := start.Add(2 * time.Hour).Round(0)
+	if row := ips["203.0.113.9"]; !row.ExpiresAt.Equal(want) || row.Held != (HeldStamp{}) {
+		t.Errorf("address = %+v, want until %v", row, want)
+	}
+	if row := nets["198.51.100.0/24"]; !row.ExpiresAt.Equal(want) || row.Held != (HeldStamp{}) {
+		t.Errorf("range = %+v, want until %v", row, want)
+	}
+}
+
+// Admission dates its blocks on the engine's clock, and its rows must keep
+// the ledger's expiry: no batch may run on a held clock.
+func TestHeldClockRefusesAdmissionBatches(t *testing.T) {
+	e, saved, _, _, sent := heldEngine(t, 2*time.Hour, FirewallState{})
+	e.HoldClock(saved)
+	*sent = nil
+	if err := e.ProbeBlockState(); !errors.Is(err, ErrClockHeld) || len(*sent) != 0 {
+		t.Fatalf("probe on a held clock = %v, %d messages", err, len(*sent))
+	}
+}
+
+// Undoing an unblock made during the hold gives the block back the end it
+// would have had, not one short of the time the host was down.
+func TestUndoAfterReleaseRestoresTheWholeBlock(t *testing.T) {
+	const down = 2 * time.Hour
+	saved := time.Now().Add(-down).Round(0)
+	e, _, start, elapsed, _ := heldEngine(t, down, FirewallState{})
+	e.HoldClock(saved)
+	if _, err := e.BlockIPOutcome("203.0.113.9", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	*elapsed = time.Minute
+	prior, err := e.UnblockIPForUndo("203.0.113.9")
+	if err != nil || prior == nil {
+		t.Fatalf("unblocked = %+v, %v", prior, err)
+	}
+	if err = e.ReleaseClock(); err != nil {
+		t.Fatal(err)
+	}
+	*elapsed = 10 * time.Minute
+	if err = e.RestoreBlockIfUnchanged("203.0.113.9", nil, prior); err != nil {
+		t.Fatal(err)
+	}
+	ips, _ := rowsByTarget(t, e)
+	if row := ips["203.0.113.9"]; !row.ExpiresAt.Equal(start.Add(time.Hour).Round(0)) || row.Held != (HeldStamp{}) {
+		t.Fatalf("restored = %+v, want until %v", row, start.Add(time.Hour))
+	}
+}
+
+// A block placed on the held clock is listed: its expiry reads as long past
+// in system time, but it is enforced.
+func TestLoadStateListsBlocksPlacedOnAHeldClock(t *testing.T) {
+	const down = 2 * time.Hour
+	saved := time.Now().Add(-down).Round(0)
+	e, _, _, _, _ := heldEngine(t, down, FirewallState{})
+	dir := t.TempDir()
+	e.statePath = filepath.Join(dir, "firewall")
+	if err := os.Mkdir(e.statePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.HoldClock(saved)
+	if err := e.BlockSubnet("198.51.100.0/24", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.BlockIPOutcome("203.0.113.9", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	state, err := LoadState(dir)
+	if err != nil || len(state.Blocked) != 1 || len(state.BlockedNet) != 1 {
+		t.Fatalf("listed = %+v, %v", state, err)
 	}
 }
