@@ -698,7 +698,7 @@ func splitDeliverDest(dest string) (string, string, bool) {
 
 func deliverDomainIsLocal(dom string, mb filterMailbox, localDomains map[string]bool) bool {
 	d := strings.ToLower(strings.TrimSpace(dom))
-	if d == "$domain" || d == "${domain}" {
+	if eximOwnAddress.FindString(d) == d && strings.Contains(d, "domain") {
 		return true
 	}
 	if d == strings.ToLower(mb.domain) {
