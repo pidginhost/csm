@@ -40,7 +40,7 @@ func ParseTarget(raw string, maxLen int) (Target, error) {
 	if i := strings.IndexByte(seg, '/'); i >= 0 {
 		seg = seg[:i]
 	}
-	t := Target{Segment: percentDecode(seg, false), Ext: PathExtension(p)}
+	t := Target{Segment: PercentDecode(seg, false), Ext: PathExtension(p)}
 	if q != "" {
 		t.HasQuery = true
 		t.Names = queryNames(q)
@@ -72,7 +72,7 @@ func queryNames(q string) [][]byte {
 			continue
 		}
 		name, _, _ := strings.Cut(field, "=")
-		n := normalizeBrackets(asciiLower(percentDecode(name, true)))
+		n := normalizeBrackets(asciiLower(PercentDecode(name, true)))
 		if _, dup := seen[string(n)]; dup {
 			continue
 		}
@@ -83,9 +83,9 @@ func queryNames(q string) [][]byte {
 	return out
 }
 
-// percentDecode decodes each valid %XX escape once. Invalid or short escapes
+// PercentDecode decodes each valid %XX escape once. Invalid or short escapes
 // stay literal. With plusSpace, '+' becomes a space (query names only).
-func percentDecode(s string, plusSpace bool) []byte {
+func PercentDecode(s string, plusSpace bool) []byte {
 	out := make([]byte, 0, len(s))
 	for i := 0; i < len(s); i++ {
 		c := s[i]

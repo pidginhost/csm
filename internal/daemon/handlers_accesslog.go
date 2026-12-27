@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -172,9 +173,10 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 		return nil
 	}
 
-	isWPLogin := strings.Contains(path, "wp-login.php")
-	isXMLRPC := strings.Contains(path, "xmlrpc.php")
-	isAdminPanel := isAdminPanelPath(path)
+	paths := checks.RequestPaths(path)
+	isWPLogin := checks.PathsNameScript(paths, "wp-login.php")
+	isXMLRPC := checks.PathsNameScript(paths, "xmlrpc.php")
+	isAdminPanel := isAdminPanelPath(path) || slices.ContainsFunc(paths, isAdminPanelPath)
 	xmlrpcThreshold := effectiveAccessLogXMLRPCThreshold(cfg)
 	if isXMLRPC && xmlrpcThreshold <= 0 {
 		isXMLRPC = false

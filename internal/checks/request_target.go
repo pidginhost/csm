@@ -1,0 +1,135 @@
+package checks
+
+import (
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/pidginhost/csm/internal/crawlid"
+)
+
+// decodeURLText undoes one level of percent-encoding, as a web server or PHP
+// does. A malformed escape stays as written.
+func decodeURLText(s string, plusSpace bool) string {
+	escapes := "%"
+	if plusSpace {
+		escapes = "%+"
+	}
+	if !strings.ContainsAny(s, escapes) {
+		return s
+	}
+	return string(crawlid.PercentDecode(s, plusSpace))
+}
+
+// RequestPaths returns every path a web server can read a logged request
+// target as. All of them decode it once and drop the query. Servers differ on
+// whether a script's trailing path or an encoded slash takes part in removing
+// dot segments, and on whether "#" ends the path, so the path is returned as
+// decoded, cleaned, and cut and cleaned. A cleaned path keeps its final slash.
+func RequestPaths(target string) []string {
+	raw, _, _ := strings.Cut(target, "?")
+	decoded := decodeURLText(raw, false)
+	paths := []string{decoded}
+	add := func(p string) {
+		clean := path.Clean("/" + p)
+		if clean != "/" && (strings.HasSuffix(p, "/") || strings.HasSuffix(p, "/.") || strings.HasSuffix(p, "/..")) {
+			clean += "/"
+		}
+		if !slices.Contains(paths, clean) {
+			paths = append(paths, clean)
+		}
+	}
+	add(decoded)
+	if end := strings.IndexAny(decoded, "#?\x00"); end >= 0 {
+		add(decoded[:end])
+	}
+	return paths
+}
+
+// PathsNameScript reports whether one of paths, as RequestPaths returns them,
+// runs the script called name in any directory.
+func PathsNameScript(paths []string, name string) bool {
+	for _, p := range paths {
+		for part := range strings.SplitSeq(p, "/") {
+			if part == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var phpNameChars = strings.NewReplacer(" ", "_", ".", "_", "[", "_")
+
+// phpQueryName is the variable PHP registers for a raw query parameter name.
+// An array name stays unlike any plain one.
+func phpQueryName(raw string) string {
+	name, _, _ := strings.Cut(strings.TrimLeft(decodeURLText(raw, true), " "), "\x00")
+	return phpNameChars.Replace(name)
+}
+
+// wpUserLookup reports whether a request, whose target reads as paths, asks
+// WordPress to name its users, and the single user it asks for. The id is
+// empty for a request that counts each time it is made.
+func wpUserLookup(paths []string, rec accessLogRecord) (id string, ok bool) {
+	for _, p := range paths {
+		if _, rest, found := strings.Cut(strings.ToLower(p), "/wp-json/wp/v2/users"); found {
+			if id, ok = restUserRoute(rest); ok {
+				return id, true
+			}
+		}
+	}
+	_, query, _ := strings.Cut(rec.target(), "?")
+	for pair := range strings.SplitSeq(query, "&") {
+		name, value, _ := strings.Cut(pair, "=")
+		switch phpQueryName(name) {
+		case "rest_route":
+			route := "/" + strings.TrimLeft(strings.ToLower(decodeURLText(value, true)), "/")
+			if rest, found := strings.CutPrefix(route, "/wp/v2/users"); found {
+				if id, ok = restUserRoute(rest); ok {
+					return id, true
+				}
+			}
+		case "author":
+			// WordPress keeps the digits of the value and ignores the rest.
+			value = decodeURLText(value, true)
+			if !strings.ContainsAny(value, "0123456789") || wpAdminAuthorFilter(paths, value, rec.Status) {
+				continue
+			}
+			if last := paths[len(paths)-1]; last != "/" && last != "/index.php" {
+				id = value
+			}
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// restUserRoute reads what follows /wp/v2/users in a REST route. The
+// signed-in user's own record names nobody new.
+func restUserRoute(rest string) (id string, ok bool) {
+	if rest != "" && rest[0] != '/' {
+		return "", false
+	}
+	user, _, _ := strings.Cut(strings.TrimLeft(rest, "/"), "/")
+	if user == "me" {
+		return "", false
+	}
+	return user[:len(user)-len(strings.TrimLeft(user, "0123456789"))], true
+}
+
+// wpAdminAuthorFilter reports an admin list narrowed to one author, which is
+// how WordPress links each author's posts. Where no such admin script exists
+// the site's front page answers instead and redirects to the author.
+func wpAdminAuthorFilter(paths []string, author string, status int) bool {
+	if status == 301 || strings.Trim(author, "0123456789") != "" {
+		return false
+	}
+	for _, p := range paths {
+		dir, file := path.Split(p)
+		if !strings.HasSuffix(dir, "/wp-admin/") || !strings.HasSuffix(file, ".php") {
+			return false
+		}
+	}
+	return true
+}

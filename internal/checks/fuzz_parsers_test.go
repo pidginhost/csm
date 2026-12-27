@@ -2172,6 +2172,16 @@ func FuzzRequestComponents(f *testing.F) {
 		if isDisplayAssetProbe(path) != isDisplayAssetProbe(uri) || isCommentPost(path) != isCommentPost(uri) || IsProxiedPanelRequest(uri, true) != IsProxiedPanelRequest(path, true) || IsProxiedPanelRequest(uri, false) {
 			t.Fatal("query or non-central request changed path classification")
 		}
+		if !slices.Equal(RequestPaths(path), RequestPaths(uri)) {
+			t.Fatal("query changed the routed path")
+		}
+		var encoded strings.Builder
+		for i := range len(path) {
+			fmt.Fprintf(&encoded, "%%%02x", path[i])
+		}
+		if decodeURLText(encoded.String(), false) != path || decodeURLText(encoded.String(), true) != path {
+			t.Fatal("escaped text was not decoded exactly once")
+		}
 		if !httpASNCrawlAmplified(uri+"&filter_size=1") || httpASNCrawlAmplified(path) {
 			t.Fatal("filter parameter misclassified")
 		}

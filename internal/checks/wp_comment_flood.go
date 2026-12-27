@@ -17,8 +17,12 @@ func withinCommentFloodWindow(ts, now time.Time) bool {
 
 func isCommentPost(target string) bool {
 	const handler = "wp-comments-post.php"
-	raw, _, _ := strings.Cut(target, "?")
-	if strings.Contains(raw, "#") || (!strings.Contains(raw, handler) && !strings.Contains(raw, "%")) {
+	raw := target
+	// Nginx ends the path at a "#" that a client did not remove.
+	if end := strings.IndexAny(raw, "?#"); end >= 0 {
+		raw = raw[:end]
+	}
+	if !strings.Contains(raw, handler) && !strings.Contains(raw, "%") {
 		return false
 	}
 	u, err := url.ParseRequestURI(raw)
@@ -187,10 +191,7 @@ func (c *commentLogCopies) duplicate(rec accessLogRecord, ip, target string) boo
 }
 
 func (s *domlogStats) countCommentPost(rec accessLogRecord, ip string, r scanRecord, direct bool, cfg *config.Config) {
-	target := rec.URI
-	if rec.fullURI != "" {
-		target = rec.fullURI
-	}
+	target := rec.target()
 	if !isCommentPost(target) {
 		return
 	}
