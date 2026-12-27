@@ -69,7 +69,7 @@ var baselineRules = []baselineRule{
 	{key: "_kmod:", action: baselineRecord, listedBy: "_kmod_baseline_set", reason: "reference for kernel modules"},
 	{key: "_nftables_rules_hash", action: baselineRecord, reason: "reference for the firewall rules"},
 	{key: "_dns_zone:", action: baselineRecord, reason: "reference for DNS zones"},
-	{key: "_ssl_autossl_count", action: baselineRecord, reason: "reference for certificate logs"},
+	{key: "_ssl_autossl_count", action: baselineRecord, reason: "domains whose certificates are not new, and how far their logs were read"},
 	{key: "_phpini:", action: baselineRecord, reason: "reference for account PHP settings"},
 	{key: "_cmsadmin_baseline:v2:", action: baselineRecord, reason: "marks that every administrator of a site is recorded"},
 	{key: "_cmsadmin:v2:", action: baselineRecord, reason: "site inventory that last included this administrator"},

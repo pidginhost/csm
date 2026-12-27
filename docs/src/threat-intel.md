@@ -70,7 +70,7 @@ CSM never parses the feeds above, crawler or Cloudflare range lists, the central
 
 ### Pluggable sources
 
-Each threat-intel source answers a lookup by IP with a score and a reason. CSM queries every enabled source in parallel, applies a weight per source, and produces the unified verdict above.
+Each threat-intel source answers a lookup by IP with a score and a reason. CSM uses the highest score that any enabled source returns for the unified verdict above. A low score from one source never lowers the score of another.
 
 In the code, a source implements a small `Source` interface. Adding a source means implementing the interface and registering it. No existing source code changes.
 

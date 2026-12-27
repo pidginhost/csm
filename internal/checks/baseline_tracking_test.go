@@ -128,6 +128,12 @@ func trackedCases() []trackedCase {
 	file := func(name, content string) func(*trackedHost) {
 		return func(h *trackedHost) { h.write(name, content) }
 	}
+	certificate := func(log, domain string) func(*trackedHost) {
+		return func(h *trackedHost) {
+			h.write("/etc/userdomains", "a.example.com: alice\n"+domain+": alice\n")
+			h.write(autoSSLTestDir+log+"/txt", autoSSLInstalled("alice", domain))
+		}
+	}
 	return []trackedCase{
 		{"root password", "root_password_change", CheckShadowChanges,
 			file("/etc/shadow", "root:a:1\nbob:b:1\n"), file("/etc/shadow", "root:c:1\nbob:b:1\n"), file("/etc/shadow", "root:d:1\nbob:b:1\n")},
@@ -173,8 +179,7 @@ func trackedCases() []trackedCase {
 			file("/var/named/example.com.db", zoneFixture(1, 2, "192.0.2.2", "ns1.example.net.", "mx.example.net.", "")),
 			file("/var/named/example.com.db", zoneFixture(1, 3, "192.0.2.3", "ns1.example.net.", "mx.example.net.", ""))},
 		{"AutoSSL certificate", "ssl_cert_issued", CheckSSLCertIssuance,
-			file("/var/cpanel/logs/autossl/1", "certificate installed\n"), file("/var/cpanel/logs/autossl/2", "certificate installed\n"),
-			file("/var/cpanel/logs/autossl/3", "certificate installed\n")},
+			certificate("1", "a.example.com"), certificate("2", "b.example.com"), certificate("3", "c.example.com")},
 		{"PHP settings", "php_config_change", CheckPHPConfigChanges,
 			file("/home/alice/public_html/.user.ini", "memory_limit = 64M\n"), file("/home/alice/public_html/.user.ini", "disable_functions =\n"),
 			file("/home/alice/public_html/.user.ini", "disable_functions =\nallow_url_include = On\n")},

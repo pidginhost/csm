@@ -305,6 +305,7 @@
     "internal/checks.phpLiteralScanner.parseTopArray": "internal/checks.FuzzTranslationCacheIsInert",
     "internal/checks.phpLiteralScanner.parseValue": "internal/checks.FuzzTranslationCacheIsInert",
     "internal/checks.readAllRecords": "internal/checks.FuzzAutoSSLLog",
+    "internal/checks.readAutoSSLLines": "internal/checks.FuzzAutoSSLLog",
     "internal/checks.readLegacyBlockState": "internal/checks.FuzzLegacyBlockSpend",
     "internal/checks.readModSecDenials": "internal/checks.FuzzModSecLogFiles",
     "internal/checks.readShadowFile": "internal/checks.FuzzMailboxPasswordFile",
