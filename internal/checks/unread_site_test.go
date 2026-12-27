@@ -117,11 +117,10 @@ func TestSharedDatabaseBelongsToEachOfItsSites(t *testing.T) {
 }
 
 func TestSitesStayingUnread(t *testing.T) {
-	t.Cleanup(func() {
-		for _, check := range []string{"db_objects", "admin_overlap", "credential_reuse"} {
-			unreadSiteRuns.record(check, nil)
-		}
-	})
+	// Other tests leave sites of their own in the process-wide counter.
+	saved := unreadSiteRuns.runs
+	unreadSiteRuns.runs = nil
+	t.Cleanup(func() { unreadSiteRuns.runs = saved })
 	lost := map[string]bool{"/home/alice/public_html": true}
 	for range stuckCheckRuns - 1 {
 		unreadSiteRuns.record("db_objects", lost)
