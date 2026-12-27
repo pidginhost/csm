@@ -469,6 +469,18 @@ func TestAPIBulkFixInvalidBody(t *testing.T) {
 	}
 }
 
+// One slow fix must not use up the time to answer for the ones after it.
+func TestAPIBulkFixExtendsTheDeadlinePerFix(t *testing.T) {
+	s := newTestServer(t, "tok")
+	w := newDeadlineRecorder()
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`[{"check":"brute_force","message":"a"},{"check":"brute_force","message":"b"}]`))
+	req.Header.Set("Content-Type", "application/json")
+	s.apiBulkFix(w, req)
+	if _, deadlines, _ := w.snapshot(); len(deadlines) != 2 || deadlines[1].deadline.Before(deadlines[1].at.Add(longRequestTimeout-time.Minute)) {
+		t.Errorf("deadlines = %v, want one for each fix", deadlines)
+	}
+}
+
 func TestAPIBulkFixWithUnfixableCheck(t *testing.T) {
 	s := newTestServer(t, "tok")
 	w := httptest.NewRecorder()

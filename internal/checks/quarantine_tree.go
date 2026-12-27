@@ -20,6 +20,8 @@ var (
 	quarantineTreeMaxBytes   int64 = 10 << 30
 )
 
+var syncQuarantineCopy = (*safepath.Dir).SyncTree
+
 // quarantineTreeCopied runs after the first copy, while the source is live.
 var quarantineTreeCopied = func(string) {}
 
@@ -104,7 +106,10 @@ func copyQuarantineDirectory(source, quarantine *safepath.Dir, path, qPath strin
 	if err = recordQuarantineLoss(qPath, metadata, tree.NotKept()); err != nil {
 		return putBack(err)
 	}
-	if err = syncQuarantineDirectory(quarantine); err != nil {
+	if err = syncQuarantineCopy(quarantine, name); err == nil {
+		err = syncQuarantineDirectory(quarantine)
+	}
+	if err != nil {
 		return putBack(fmt.Errorf("syncing the quarantine directory: %w", err))
 	}
 	// The name must be gone for good before the first file is deleted.

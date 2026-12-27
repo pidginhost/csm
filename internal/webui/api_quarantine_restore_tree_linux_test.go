@@ -127,14 +127,14 @@ func TestQuarantineRestoreDirectoryAcrossMounts(t *testing.T) {
 }
 
 func TestQuarantineRestoreDirectoryAcrossMountsKeepsEvidence(t *testing.T) {
-	for _, phase := range []string{"destination exists", "replaced after the move", "parent replaced", "sync"} {
+	for _, phase := range []string{"destination exists", "replaced after the move", "parent replaced", "copy sync", "sync"} {
 		t.Run(phase, func(t *testing.T) {
 			item, destination := newMountedQuarantine(t, "")
 			root := filepath.Dir(destination)
 			want := 0 // Entries left in the account directory.
-			hook, sync := quarantineRestoreAfterDirectoryMoveForTest, syncQuarantineRestoredParent
+			hook, sync, syncCopy := quarantineRestoreAfterDirectoryMoveForTest, syncQuarantineRestoredParent, syncRestoredCopy
 			t.Cleanup(func() {
-				quarantineRestoreAfterDirectoryMoveForTest, syncQuarantineRestoredParent = hook, sync
+				quarantineRestoreAfterDirectoryMoveForTest, syncQuarantineRestoredParent, syncRestoredCopy = hook, sync, syncCopy
 			})
 			switch phase {
 			case "destination exists":
@@ -155,6 +155,13 @@ func TestQuarantineRestoreDirectoryAcrossMountsKeepsEvidence(t *testing.T) {
 					if err := errors.Join(os.Rename(filepath.Dir(destination), root), os.Symlink("/etc", filepath.Dir(destination))); err != nil {
 						t.Error(err)
 					}
+				}
+			case "copy sync":
+				syncRestoredCopy = func(_ *safepath.Dir, _ string) error {
+					if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+						t.Errorf("restored before the copy is on disk: %v", err)
+					}
+					return syscall.EIO
 				}
 			case "sync":
 				syncQuarantineRestoredParent = func(*safepath.Dir) error { return syscall.EIO }

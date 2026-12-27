@@ -1161,7 +1161,7 @@ Quarantine:
 - For a regular file, quarantine and pre-clean backup write and sync the private content copy, the metadata and the directory entries before the original is removed or changed.
 - Quarantine checks the saved restore record before removing the original file.
 - Directory quarantine syncs the tree and metadata before a rename.
-- The packaged service sees account and quarantine directories as separate mounts, so no rename can connect them. CSM then copies the directory and syncs the copy, moves the original into a private directory next to it, copies what changed meanwhile, and only then deletes the original.
+- The packaged service sees account and quarantine directories as separate mounts, so no rename can connect them. CSM then copies the directory, moves the original into a private directory next to it, copies what changed meanwhile, and syncs the copy. Only then does it delete the original.
 - A storage failure never counts as a successful remediation.
 - New quarantine and pre-clean records store the original modification time, owner, group, permissions and size.
 

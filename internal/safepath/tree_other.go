@@ -22,3 +22,5 @@ func (t *TreeCopy) Missed() int { return 0 }
 
 // SameMount leaves the answer to the rename.
 func (d *Dir) SameMount(*Dir) bool { return true }
+
+func (d *Dir) SyncTree(string) error { return errTreeUnsupported }

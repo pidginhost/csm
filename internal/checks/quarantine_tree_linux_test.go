@@ -385,12 +385,26 @@ func TestQuarantineDirectoryAcrossMountsWithLeasedFile(t *testing.T) {
 }
 
 func TestQuarantineDirectoryAcrossMountsPutsTheOriginalBack(t *testing.T) {
-	for _, phase := range []string{"limit", "destination-sync", "source-sync", "recreated name"} {
+	for _, phase := range []string{"limit", "copy-sync", "destination-sync", "source-sync", "recreated name"} {
 		t.Run(phase, func(t *testing.T) {
 			dir, qdir := treeMounts(t)
 			before := treeSnapshot(t, dir)
-			sync, entries := syncQuarantineDirectory, quarantineTreeMaxEntries
-			t.Cleanup(func() { syncQuarantineDirectory, quarantineTreeMaxEntries = sync, entries })
+			sync, syncCopy, entries := syncQuarantineDirectory, syncQuarantineCopy, quarantineTreeMaxEntries
+			t.Cleanup(func() {
+				syncQuarantineDirectory, syncQuarantineCopy, quarantineTreeMaxEntries = sync, syncCopy, entries
+			})
+			copySyncs := 0
+			syncQuarantineCopy = func(d *safepath.Dir, name string) error {
+				copySyncs++
+				// With many files this takes long, so the page must be gone.
+				if _, err := os.Lstat(dir); phase != "recreated name" && !os.IsNotExist(err) {
+					t.Errorf("synced while the directory is online: %v", err)
+				}
+				if phase == "copy-sync" {
+					return syscall.EIO
+				}
+				return syncCopy(d, name)
+			}
 			syncs := 0
 			syncQuarantineDirectory = func(d *safepath.Dir) error {
 				syncs++
@@ -422,6 +436,9 @@ func TestQuarantineDirectoryAcrossMountsPutsTheOriginalBack(t *testing.T) {
 			res := fixTree(t, dir)
 			if res.Success || res.Refused != (phase == "limit") {
 				t.Fatalf("fix = %+v, want a failure", res)
+			}
+			if want := 1; phase != "limit" && copySyncs != want {
+				t.Errorf("copy synced %d times, want %d", copySyncs, want)
 			}
 			if phase != "recreated name" {
 				requireUntouched(t, dir, qdir, before)

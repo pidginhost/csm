@@ -16,8 +16,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Tests replace it to refuse what the service sandbox refuses.
-var fchmodat = unix.Fchmodat
+// Tests replace these to refuse what the service sandbox refuses, and to fail
+// like a disk.
+var (
+	fchmodat       = unix.Fchmodat
+	syncFilesystem = unix.Syncfs
+	fileWriteError = func(fd int) error {
+		return unix.SyncFileRange(fd, 0, 0, unix.SYNC_FILE_RANGE_WAIT_BEFORE)
+	}
+)
 
 // Each level holds two descriptors open.
 const maxTreeDepth = 256
@@ -70,7 +77,9 @@ func (t *TreeCopy) Measure(src *Dir, name string) (int64, error) {
 }
 
 // Copy brings dstName up to date with the directory srcName. Both parents are
-// pinned, and only the caller may be able to write below dst.
+// pinned, and only the caller may be able to write below dst. The copy is not
+// on disk before SyncTree: a sync per file would let an account keep its
+// directory online with many small files.
 func (t *TreeCopy) Copy(src *Dir, srcName string, dst *Dir, dstName string) error {
 	t.start()
 	if t.root == nil {
@@ -147,7 +156,7 @@ func (t *TreeCopy) copyDir(src *Dir, name string, dst *Dir, dstName string, node
 		return err
 	}
 	node.st, node.pass = st, t.pass
-	return to.Sync()
+	return nil
 }
 
 func (t *TreeCopy) copyEntry(from *Dir, name string, to *Dir, parent *treeNode, depth int) error {
@@ -234,9 +243,6 @@ func (t *TreeCopy) copyOther(from *Dir, name string, to *Dir, parent *treeNode, 
 		err = t.copyData(out, in, st.Size)
 		if err == nil {
 			node.lost, err = copyAttrs(from, name, to, name, st)
-		}
-		if err == nil {
-			err = out.Sync()
 		}
 		if err = errors.Join(err, out.Close()); err != nil {
 			return err
@@ -516,6 +522,52 @@ func (t *TreeCopy) removeCopied(dir *Dir, name string, node *treeNode) (int, err
 		return 1, err
 	}
 	return 0, nil
+}
+
+// SyncTree writes name and everything below it to disk. One sync of the whole
+// filesystem costs far less than one per file. Before Linux 5.8 it does not
+// report a failed write, so each file is asked for that.
+func (d *Dir) SyncTree(name string) error {
+	err := syncFilesystem(fileFD(d.file))
+	runtime.KeepAlive(d)
+	if err != nil {
+		return &os.PathError{Op: "syncfs", Path: name, Err: err}
+	}
+	return d.checkWritten(name)
+}
+
+func (d *Dir) checkWritten(name string) error {
+	info, err := d.Lstat(name)
+	if err != nil {
+		return err
+	}
+	switch {
+	case info.IsDir():
+		child, err := d.openChild(name)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = child.Close() }()
+		names, err := child.names(0)
+		if err != nil {
+			return err
+		}
+		for _, entry := range names {
+			if err = child.checkWritten(entry); err != nil {
+				return err
+			}
+		}
+	case info.Mode().IsRegular():
+		file, err := d.OpenFile(name, os.O_RDONLY, 0)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = file.Close() }()
+		if err = fileWriteError(fileFD(file)); err != nil {
+			return &os.PathError{Op: "write", Path: name, Err: err}
+		}
+	}
+	return nil
 }
 
 // OutsideLinks counts copied files that keep a name outside the directory.

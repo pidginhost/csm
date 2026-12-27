@@ -173,3 +173,35 @@ func TestTreeCopyReportsWhatItCannotKeep(t *testing.T) {
 		t.Errorf("storage failure lost: %v", err)
 	}
 }
+
+func TestSyncTreeReportsFailedWrites(t *testing.T) {
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	if err := errors.Join(
+		os.MkdirAll(filepath.Join(tree, "sub"), 0700), os.WriteFile(filepath.Join(tree, "sub", "x"), []byte("x"), 0600), os.WriteFile(filepath.Join(tree, "y"), []byte("y"), 0600),
+		unix.Mkfifo(filepath.Join(tree, "pipe"), 0600), os.Symlink("/missing", filepath.Join(tree, "link")),
+	); err != nil {
+		t.Fatal(err)
+	}
+	dir := openTestDir(t, root)
+	if err := dir.SyncTree("tree"); err != nil {
+		t.Fatal(err)
+	}
+	prevAll, prevFile := syncFilesystem, fileWriteError
+	t.Cleanup(func() { syncFilesystem, fileWriteError = prevAll, prevFile })
+	checked := 0
+	fileWriteError = func(fd int) error {
+		checked++
+		if checked == 2 {
+			return unix.EIO
+		}
+		return prevFile(fd)
+	}
+	if err := dir.SyncTree("tree"); !errors.Is(err, unix.EIO) || checked != 2 {
+		t.Errorf("failed write of one file: %v after %d files", err, checked)
+	}
+	syncFilesystem = func(int) error { return unix.ENOSPC }
+	if err := dir.SyncTree("tree"); !errors.Is(err, unix.ENOSPC) || checked != 2 {
+		t.Errorf("failed sync: %v after %d files", err, checked)
+	}
+}

@@ -328,6 +328,7 @@ var quarantineRestoreBeforeDiscardForTest func()
 var syncQuarantineRestoredFile = (*os.File).Sync
 var statQuarantineCreatedFile = (*os.File).Stat
 var syncQuarantineRestoredParent = (*safepath.Dir).Sync
+var syncRestoredCopy = (*safepath.Dir).SyncTree
 var removeRestoredQuarantineEvidence = quarantinefs.RemoveEvidence
 var restoreQuarantineModTime = safepath.SetModTime
 
@@ -522,6 +523,9 @@ func copyRestoredDirectory(source *safepath.Dir, name string, target *safepath.T
 	}
 	if left := tree.Missed(); left > 0 {
 		return "", fmt.Errorf("%d quarantined entries could not be read", left)
+	}
+	if err = syncRestoredCopy(stage, safepath.StagedTree); err != nil {
+		return "", fmt.Errorf("syncing the restored directory: %w", err)
 	}
 	copied, err := stage.Stat(safepath.StagedTree)
 	if err != nil {
