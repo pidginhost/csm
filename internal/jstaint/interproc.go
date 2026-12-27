@@ -62,7 +62,7 @@ func (a *analysis) publishShared(global, src *state) *state {
 			return ao, true
 		}
 		fields.merge(ao.fields.tree, bo.fields.tree)
-		changed = append(changed, bo.elem, bo.wild, bo.wildReq)
+		changed = append(changed, bo.proto, bo.elem, bo.wild, bo.wildReq)
 		m.owner = 0
 		return m, true
 	}}
@@ -130,6 +130,7 @@ func reachableAllocs(st *state, roots []value, known pmap[*object]) []allocID {
 		for _, f := range o.fields.all {
 			push(f.value)
 		}
+		push(o.proto)
 		push(o.elem)
 		push(o.wild)
 		push(o.wildReq)
@@ -222,38 +223,36 @@ func (a *analysis) functionLocals(fn *funcInfo) map[*js.Var]bool {
 // strong invocation-local updates. Rest arguments use a bounded synthetic array
 // allocation so only explicit serialization turns their fields into a scalar.
 func (a *analysis) bindParams(params js.Params, args []value, st *state) {
+	// A pattern can run code that renames the objects in later arguments.
+	// Hold the arguments once and keep their slots live until all bindings finish.
+	var pending []heldValue
 	for i := range params.List {
-		p := &params.List[i]
-		v, ok := p.Binding.(*js.Var)
-		if !ok {
-			switch {
-			case i < len(args):
-				rest := st.holdAll(args[i+1:])
-				a.bindParamPattern(p.Binding, args[i], st)
-				args = append(args[:i+1:i+1], st.releaseAll(rest)...)
-			case p.Default != nil:
-				a.bindParamPattern(p.Binding, a.evalExpr(p.Default, st), st)
-			default:
-				a.bindParamPattern(p.Binding, value{}, st)
-			}
-			continue
+		if !a.alive() {
+			break
 		}
-		cv := canonicalVar(v)
-		switch {
-		case i < len(args):
-			a.bindVar(st, cv, args[i])
-		case p.Default != nil:
-			a.bindVar(st, cv, a.evalExpr(p.Default, st))
-		default:
-			st.delEnv(cv)
+		p := &params.List[i]
+		var arg value
+		if i < len(args) {
+			arg = args[i]
+			if pending != nil {
+				arg = st.now(pending[i])
+			} else if _, plain := p.Binding.(*js.Var); !plain && i+1 < len(args) {
+				pending = st.holdAll(args)
+			}
+		} else if p.Default != nil {
+			arg = a.evalExpr(p.Default, st)
+		}
+		if v, plain := p.Binding.(*js.Var); plain {
+			a.bindVar(st, canonicalVar(v), arg)
+		} else {
+			a.bindParamPattern(p.Binding, arg, st)
 		}
 	}
-	if params.Rest != nil {
-		start := len(params.List)
-		if start > len(args) {
-			start = len(args)
-		}
-		a.bindRestParam(params.Rest, args[start:], st)
+	if pending != nil {
+		args = st.releaseAll(pending)
+	}
+	if params.Rest != nil && a.alive() {
+		a.bindRestParam(params.Rest, args[min(len(params.List), len(args)):], st)
 	}
 }
 

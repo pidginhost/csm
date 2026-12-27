@@ -80,6 +80,9 @@ type funcUnion struct{ a, b, out funcSet }
 // join is unionFuncs for large sets, which meet over and over. Equal results
 // share their storage.
 func (t *funcTable) join(a, b funcSet) funcSet {
+	if t.refs > maxKept {
+		return nil
+	}
 	key := funcPair{&a[0], &b[0], len(a), len(b)}
 	known, ok := t.unions[key]
 	if !ok {
@@ -99,7 +102,10 @@ func (t *funcTable) join(a, b funcSet) funcSet {
 		}
 		if !same {
 			t.large[hash] = append(t.large[hash], known.out)
+			t.refs += len(known.out)
 		}
+		// The cache keeps each pair live even if the answer is shared.
+		t.refs += min(len(a), maxCallTargets) + min(len(b), maxCallTargets)
 		t.unions[key] = known
 	}
 	return known.out
@@ -135,6 +141,7 @@ type funcTable struct {
 	lists map[**funcInfo]int
 	large map[uint64][]funcSet
 	work  *int
+	refs  int
 	// this maps each use of this to the variable that holds it. At the top level
 	// there is none.
 	this map[*js.LiteralExpr]*js.Var
@@ -327,7 +334,17 @@ func (c *funcCollector) bindProp(name string, expr js.IExpr) {
 	if expr != nil {
 		c.props = append(c.props, func() {
 			if fns := c.t.resolve(expr); len(fns) != 0 {
-				c.t.props[name] = append(c.t.props[name], fns...)
+				// A variable can represent thousands of functions. Share that
+				// list across properties and repeated writes of the same value.
+				prev := c.t.props[name]
+				switch {
+				case len(prev) == 0 && fns.large():
+					c.t.props[name] = fns
+				case sameFuncs(prev, fns):
+				case c.t.refs <= maxKept:
+					c.t.props[name] = append(prev, fns...)
+					c.t.refs += len(fns)
+				}
 			}
 		})
 	}
@@ -335,6 +352,10 @@ func (c *funcCollector) bindProp(name string, expr js.IExpr) {
 
 func normalizeFuncs[K comparable](sets map[K]funcSet) {
 	for key, fns := range sets {
+		if fns.large() && fns[0].table.listed(fns) {
+			// A property sharing a variable's list is already normalized.
+			continue
+		}
 		slices.SortFunc(fns, func(x, y *funcInfo) int { return x.id - y.id })
 		sets[key] = slices.Clip(slices.Compact(fns))
 	}

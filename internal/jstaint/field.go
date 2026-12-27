@@ -154,7 +154,7 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 		if !ok {
 			return
 		}
-		if !slices.ContainsFunc([]value{o.elem, o.wild, o.wildReq}, func(v value) bool { return apply(&v) }) &&
+		if !slices.ContainsFunc([]value{o.proto, o.elem, o.wild, o.wildReq}, func(v value) bool { return apply(&v) }) &&
 			!anyValue(o.fields, st.work, func(v value) bool { return apply(&v) }) {
 			return
 		}
@@ -169,6 +169,7 @@ func rewriteRefs(st *state, id allocID, rewrite func(allocSet) (allocSet, bool))
 			apply(&v)
 			return v
 		})
+		apply(&o.proto)
 		apply(&o.elem)
 		apply(&o.wild)
 		apply(&o.wildReq)
@@ -223,9 +224,16 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 		}
 		st.note(objectHolder(id), rhs)
 		switch {
+		case key.name == protoField && o.fields.get(protoField) == nil:
+			proto := value{allocs: rhs.allocs}
+			if !strong {
+				proto = joinValue(o.proto, proto, st.vars, st.work)
+			}
+			o.proto = proto
 		case key.kind == fieldNamed || key.name != "":
 			o.setNamed(st, key.name, rhs, strong && !id.summary)
 		case key.kind == fieldElem:
+			o.updateIndexes(st, rhs, false)
 			o.weakElem(rhs, strong && !id.summary)
 		default:
 			a.writeWild(o, rhs, strong && !id.summary)
@@ -235,6 +243,16 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 		}
 	}
 	a.fact()
+}
+
+// A write to an unknown index can also overwrite any known index.
+func (o *object) updateIndexes(st *state, v value, strong bool) {
+	for name := range o.fields.all {
+		*st.work++
+		if isArrayIndexName(name) {
+			o.setNamed(st, name, v, strong)
+		}
+	}
 }
 
 // beforeFieldWrite is beforeWrite for a property of the objects.
@@ -254,7 +272,7 @@ func (a *analysis) beforeFieldWrite(st *state, ids map[allocID]bool, key fieldKe
 // update, so it cannot prove that every represented runtime field disappeared.
 func (a *analysis) deleteField(st *state, recv value, key fieldKey) {
 	ids := recv.allocs
-	if len(ids) != 1 || !soleCurrent(recv.allocs) {
+	if !recv.allocOnly || len(ids) != 1 || !soleCurrent(recv.allocs) {
 		return
 	}
 	a.beforeFieldWrite(st, ids, key, value{})
@@ -289,9 +307,7 @@ func soleCurrent(s allocSet) bool {
 
 // readField reads one field across every allocation the receiver may reference.
 func (a *analysis) readField(st *state, recv value, key fieldKey) value {
-	var out value
-	var parents valueUnion
-	have := false
+	var out, parents valueUnion
 	definiteAlloc := recv.allocOnly && len(recv.allocs) != 0
 	definiteField := definiteAlloc
 	for ref := range recv.allocs {
@@ -309,10 +325,14 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			// Part of the content, or a view of the object such as searchParams.
 			fv, definite = value{scalar: o.elem.scalar, allocs: allocSet{ref: true}}, false
 		}
-		if !definite && key.kind == fieldNamed && len(o.fields.value(protoField).allocs) != 0 {
-			parents.add(o.fields.value(protoField))
+		if !definite && key.kind == fieldNamed && len(o.proto.allocs) != 0 {
+			parents.add(o.proto)
 		}
-		out, have = mergePresentValue(out, have, fv), true
+		if len(recv.allocs) == 1 {
+			out.value, out.have = fv, true
+		} else {
+			out.add(fv)
+		}
 		if !definite || !fv.allocOnly {
 			definiteAlloc = false
 		}
@@ -320,17 +340,15 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			definiteField = false
 		}
 	}
-	if v, ok := a.inherited(st, parents.value, key); ok {
-		out, have = mergePresentValue(out, have, v), true
+	result := out.finish()
+	if v, ok := a.inherited(st, parents.finish(), key); ok {
+		result = mergePresentValue(result, out.have, v)
 	}
-	if !have {
-		return value{}
-	}
-	out.allocOnly = definiteAlloc
+	result.allocOnly = definiteAlloc
 	if !definiteField {
-		out.scheme, out.known = schemeState{}, nameState{}
+		result.scheme, result.known = schemeState{}, nameState{}
 	}
-	return out
+	return result
 }
 
 func fieldDefinitelyPresent(st *state, recv value, key fieldKey) bool {
@@ -376,7 +394,7 @@ type stringifySlot struct {
 func stringifyValues(o *object) []stringifySlot {
 	var values []stringifySlot
 	for name, f := range o.fields.all {
-		if name != protoField && (!o.array || isArrayIndexName(name)) {
+		if !o.array || isArrayIndexName(name) {
 			values = append(values, stringifySlot{value: f.value, optional: !f.must})
 		}
 	}

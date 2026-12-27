@@ -112,7 +112,7 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 	if c.super {
 		inv := &invocation{this: c.recv, hasThis: true, args: args, site: c.call}
 		for _, fn := range c.fn.fns {
-			a.runConstructor(fn, inv, st, 0)
+			a.runConstructor(fn, inv, st)
 		}
 		return value{}
 	}
@@ -238,9 +238,28 @@ func (a *analysis) argumentList(st *state, list value) []value {
 			if o == nil || !o.array || o.elemMay || o.wildMay {
 				break
 			}
-			args := []value{}
-			for range o.fields.all {
-				args = append(args, a.readField(st, list, fieldKeyOfName(strconv.Itoa(len(args)))))
+			// Holes still occupy argument positions. Charge the full length
+			// before allocating, since one property can have a very high index.
+			length := 0
+			for name := range o.fields.all {
+				*st.work++
+				if isArrayIndexName(name) {
+					index, _ := strconv.ParseUint(name, 10, 32)
+					if index >= maxKept {
+						a.err = errWorkLimit
+						return nil
+					}
+					length = max(length, int(index)+1)
+				}
+			}
+			st.vars.refs += 8 * length
+			*st.work += length
+			if !a.alive() {
+				return nil
+			}
+			args := make([]value, length)
+			for i := range args {
+				args[i] = a.readField(st, list, fieldKeyOfName(strconv.Itoa(i)))
 			}
 			return args
 		}
@@ -588,6 +607,9 @@ func (a *analysis) callFuncs(fns funcSet, inv *invocation, st *state) (value, bo
 		return value{}, false
 	}
 	if !inv.literal && a.nesting >= maxCallNesting {
+		a.unfollowed = a.unfollowed || a.handlesKey(*inv, st) || slices.ContainsFunc(inv.args, func(v value) bool {
+			return v.host&hostSends != 0 || slices.ContainsFunc(v.fns, func(fn *funcInfo) bool { return fn.relevant })
+		})
 		return a.startLater(fns, len(inv.args), st), false
 	}
 	var ret value

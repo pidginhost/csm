@@ -4,7 +4,8 @@ package jstaint
 // share what they have in common, so a version costs what was changed in it and
 // not all of its properties.
 type fieldMap struct {
-	tree pmap[*field]
+	tree      pmap[*field]
+	hasGetter bool
 	// names numbers the names. It is nil until the object gets a property.
 	names map[string]uint32
 }
@@ -52,6 +53,7 @@ func visitFields(n *pnode[*field], yield func(string, *field) bool) bool {
 
 func (m *fieldMap) set(vars *varNumbers, name string, v value, must bool) {
 	m.names = vars.names
+	m.hasGetter = m.hasGetter || len(v.getters) != 0
 	key, ok := m.names[name]
 	if !ok {
 		key = uint32(len(m.names)) // #nosec G115 -- bounded by the source size
@@ -93,8 +95,9 @@ func mergeFields(a, b *object, vars *varNumbers, work *int) fieldMap {
 	one := func(other *object) func(uint32, *field) (*field, bool) {
 		return func(_ uint32, f *field) (*field, bool) {
 			v := f.value
-			if other.wildMay {
-				v = joinValue(v, other.wild, vars, work)
+			if other.wildMay || other.elemMay && isArrayIndexName(f.name) {
+				fallback, _ := getField(other, fieldKeyOfName(f.name))
+				v = joinValue(v, fallback, vars, work)
 			}
 			return vars.field(f, f.name, v, false), true
 		}
@@ -106,5 +109,5 @@ func mergeFields(a, b *object, vars *varNumbers, work *int) fieldMap {
 		}
 		return vars.field(x, x.name, v, must), true
 	}}
-	return fieldMap{tree: p.merge(a.fields.tree, b.fields.tree), names: vars.names}
+	return fieldMap{tree: p.merge(a.fields.tree, b.fields.tree), names: vars.names, hasGetter: a.fields.hasGetter || b.fields.hasGetter}
 }

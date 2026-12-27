@@ -41,6 +41,7 @@ func (a *analysis) settle(st *state, v value) value {
 		return v
 	}
 	out := value{scalar: v.scalar, fns: v.fns, host: v.host}
+	definite := v.allocOnly
 	seen := map[allocID]bool{}
 	stack := []value{v}
 	for len(stack) != 0 {
@@ -49,7 +50,7 @@ func (a *analysis) settle(st *state, v value) value {
 		for ref := range next.allocs {
 			o := st.object(ref)
 			if o == nil || o.kind != kindPromise {
-				out.allocs = mergeAllocs(out.allocs, allocSet{ref: true})
+				out.allocs = out.allocs.with(ref)
 				continue
 			}
 			if seen[ref] {
@@ -58,10 +59,12 @@ func (a *analysis) settle(st *state, v value) value {
 			seen[ref] = true
 			*st.work += o.size()
 			elem := o.elem
+			definite = definite && elem.allocOnly
 			out = mergeValue(out, value{scalar: elem.scalar, fns: elem.fns, host: elem.host})
 			stack = append(stack, elem)
 		}
 	}
+	out.allocOnly = definite && len(out.allocs) != 0
 	return out
 }
 

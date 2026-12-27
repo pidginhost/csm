@@ -200,6 +200,22 @@ func (a *analysis) thisValue(this *js.LiteralExpr, st *state) value {
 // readMember reads a property, including those of functions and browser objects.
 // node identifies the read.
 func (a *analysis) readMember(st *state, node js.INode, base value, key fieldKey) value {
+	return a.propertyValue(st, node, base, a.peekMember(st, node, base, key))
+}
+
+// propertyValue invokes getters only on a real read. A spread copies the
+// returned value and leaves the accessor on the original object.
+func (a *analysis) propertyValue(st *state, node js.INode, base, v value) value {
+	if len(v.getters) == 0 {
+		return v
+	}
+	result, called := a.callFuncs(v.getters, &invocation{this: base, hasThis: true, site: node}, st)
+	a.unfollowed = a.unfollowed || !called
+	v.getters = nil
+	return mergeValue(v, result)
+}
+
+func (a *analysis) peekMember(st *state, node js.INode, base value, key fieldKey) value {
 	base = a.withFuncObjects(st, base)
 	v := a.readField(st, base, key)
 	if key.name == "prototype" && len(base.fns) != 0 {
@@ -260,7 +276,7 @@ func (a *analysis) peek(expr js.IExpr, st *state) value {
 		}
 	case *js.DotExpr, *js.IndexExpr:
 		if name, base, ok := memberAccess(x); ok {
-			return a.readMember(st, x, a.peek(base, st), fieldKeyOfName(name))
+			return a.peekMember(st, x, a.peek(base, st), fieldKeyOfName(name))
 		}
 	case *js.BinaryExpr:
 		if isLogicalOp(x.Op) {

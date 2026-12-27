@@ -1031,29 +1031,36 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 			waiting = append(waiting[:0], property{parked: true})
 			continue
 		}
-		if p.Name != nil && p.Name.Computed != nil {
-			a.evalExpr(p.Name.Computed, st)
+		// Method definitions carry their own property name in the parser.
+		name := p.Name
+		method, isMethod := p.Value.(*js.MethodDecl)
+		if isMethod {
+			name = &method.Name.PropertyName
+		}
+		key := fieldKey{kind: fieldWild}
+		if name != nil {
+			if name.IsComputed() {
+				a.evalExpr(name.Computed, st)
+				key = fieldKeyOf(ungroupExpr(name.Computed))
+			} else {
+				key = fieldKeyOf(&name.Literal)
+			}
 		}
 		pv := a.evalExpr(p.Value, st)
-		if method, ok := p.Value.(*js.MethodDecl); ok && (method.Get || method.Set) {
-			// The property is what the accessor returns, not the accessor.
+		if isMethod && method.Get {
+			pv = value{getters: pv.fns}
+		} else if isMethod && method.Set {
 			pv = value{}
 		}
 		if p.Init != nil {
 			a.evalExpr(p.Init, st)
 		}
-		if name, ok := propertyName(p.Name); ok && isReactHandlerProp(name) {
+		if isReactHandlerProp(key.name) {
 			a.registerListener(value{fns: pv.fns}, true, st)
 		}
-		key := fieldKey{kind: fieldWild}
-		if p.Name != nil {
-			if p.Name.IsComputed() {
-				key = fieldKeyOf(ungroupExpr(p.Name.Computed))
-			} else {
-				key = fieldKeyOf(&p.Name.Literal)
-			}
-		}
-		waiting = append(waiting, property{key: key, heldValue: st.hold(pv)})
+		v, variable := p.Value.(*js.Var)
+		prototype := key.name == protoField && !isMethod && !name.IsComputed() && (!variable || !name.IsIdent(v.Data))
+		waiting = append(waiting, property{key: key, heldValue: st.hold(pv), prototype: prototype, setter: isMethod && method.Set})
 	}
 	st.promoteCurrent(site)
 	fresh = a.addProperties(st, fresh, waiting)
@@ -1065,7 +1072,7 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 type property struct {
 	key fieldKey
 	heldValue
-	parked bool
+	parked, prototype, setter bool
 }
 
 // addProperties puts the properties into the object of the literal.
@@ -1076,6 +1083,14 @@ func (a *analysis) addProperties(st *state, fresh *object, props []property) *ob
 			continue
 		}
 		v := st.release(p.heldValue)
+		if p.setter && p.key.kind != fieldWild {
+			// A setter definition keeps a preceding getter of the same name.
+			v.getters = fresh.fields.value(p.key.name).getters
+		}
+		if p.prototype {
+			fresh.proto = value{allocs: v.allocs}
+			continue
+		}
 		switch p.key.kind {
 		case fieldNamed:
 			fresh.setNamed(st, p.key.name, v, true)
@@ -1140,7 +1155,39 @@ func (a *analysis) collectArrayElements(st *state, src value) value {
 	if !src.allocOnly {
 		out.allocOnly = false
 	}
-	return out.value
+	return out.finish()
+}
+
+// readSpread materializes accessors on a private copy. Keep the copy in the
+// state so later getter calls can rename objects returned by earlier ones.
+func (a *analysis) readSpread(st *state, src value, so *object) *object {
+	id := a.parkedID()
+	a.park(st, so.clone())
+	receiver := st.hold(src)
+	for name, f := range so.fields.all {
+		if !a.alive() {
+			break
+		}
+		if len(f.value.getters) == 0 {
+			continue
+		}
+		v := a.propertyValue(st, nil, st.now(receiver), st.object(id).fields.value(name))
+		st.note(objectHolder(id), v)
+		st.mutObject(id).fields.set(st.vars, name, v, f.must)
+	}
+	if len(so.wild.getters) != 0 {
+		v := a.propertyValue(st, nil, st.now(receiver), st.object(id).wild)
+		st.note(objectHolder(id), v)
+		o := st.mutObject(id)
+		o.wild = v
+		if o.wildMust && len(o.wildReq.getters) != 0 {
+			o.wildReq = v
+		}
+	}
+	st.release(receiver)
+	out := a.unpark(st)
+	out.all, out.fields.hasGetter = nil, false
+	return out
 }
 
 // spreadInto copies a spread source onto a fresh object literal. A named field
@@ -1160,17 +1207,21 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 		if so == nil {
 			continue
 		}
-		if src.allocOnly && len(src.allocs) == 1 && dst.fields.names == nil && !dst.wildMay && !so.wildMay {
+		if so.fields.hasGetter || len(so.wild.getters) != 0 {
+			// A getter can allocate at a site used by an earlier property.
+			a.park(st, dst.clone())
+			so = a.readSpread(st, src, so)
+			*dst = *a.unpark(st)
+		}
+		if src.allocOnly && len(src.allocs) == 1 && dst.fields.names == nil && !dst.wildMay && !dst.elemMay && !so.wildMay {
 			// A plain copy shares the properties.
 			dst.fields, dst.all = so.fields, nil
-			dst.fields.del(protoField)
-			so = &object{elem: so.elem, elemMay: so.elemMay, elemMust: so.elemMust}
+			dst.elem, dst.elemMay, dst.elemMust = so.elem, so.elemMay, so.elemMust
+			a.fact()
+			return
 		}
 		*st.work += so.size()
 		for k, f := range so.fields.all {
-			if k == protoField {
-				continue
-			}
 			if old, ok := fields[k]; ok {
 				fields[k] = mergeValue(old, f.value)
 			} else {
@@ -1211,11 +1262,12 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 		dst.wildMust = true
 		dst.wildReq = wildReq
 	}
+	if elemMay {
+		dst.updateIndexes(st, elem, false)
+		dst.weakElem(elem, allSources && elemDefinite == len(src.allocs))
+	}
 	for k, fv := range fields {
 		dst.setNamed(st, k, fv, allSources && definite[k] == len(src.allocs))
-	}
-	if elemMay {
-		dst.weakElem(elem, allSources && elemDefinite == len(src.allocs))
 	}
 	a.fact()
 }

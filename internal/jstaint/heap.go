@@ -43,6 +43,8 @@ type value struct {
 	scheme schemeState
 	// known is what is definite about this value as a name.
 	known nameState
+	// getters run on a property read, unlike functions stored as data.
+	getters funcSet
 	// fns and host are the functions and browser objects the value may be.
 	fns  funcSet
 	host hostKind
@@ -50,7 +52,7 @@ type value struct {
 
 // size is the number of entries a merge or copy of v visits.
 func (v value) size() int {
-	n := len(v.scalar) + len(v.allocs) + min(len(v.fns), maxCallTargets)
+	n := len(v.scalar) + len(v.allocs) + min(len(v.fns), maxCallTargets) + min(len(v.getters), maxCallTargets)
 	for _, chain := range v.scalar {
 		n += chain.size() / 16
 	}
@@ -61,6 +63,9 @@ func (v value) size() int {
 // array-element field, and a wildcard field for writes whose key is not
 // statically known.
 type object struct {
+	// The prototype is inherited, never an enumerable property. A computed
+	// property named "__proto__" is ordinary data and can coexist with it.
+	proto    value
 	fields   fieldMap
 	elem     value
 	wild     value
@@ -101,7 +106,7 @@ type object struct {
 }
 
 func (o *object) size() int {
-	n := o.elem.size() + o.wild.size() + o.wildReq.size()
+	n := o.proto.size() + o.elem.size() + o.wild.size() + o.wildReq.size()
 	for _, f := range o.fields.all {
 		n += 1 + f.value.size()
 	}
@@ -387,6 +392,7 @@ func (s *state) noteObject(id allocID, o *object) {
 	for _, f := range o.fields.all {
 		s.note(holder, f.value)
 	}
+	s.note(holder, o.proto)
 	s.note(holder, o.elem)
 	s.note(holder, o.wild)
 	s.note(holder, o.wildReq)
@@ -476,6 +482,7 @@ func mergeValue(a, b value) value {
 		scheme:    mergeScheme(a.scheme, b.scheme),
 		known:     mergeKnown(a.known, b.known),
 		fns:       mergeFuncs(a.fns, b.fns),
+		getters:   mergeFuncs(a.getters, b.getters),
 		host:      a.host | b.host,
 	}
 }
@@ -494,7 +501,17 @@ func joinValue(a, b value, vars *varNumbers, work *int) value {
 // copy all previous entries again for every field or argument.
 type valueUnion struct {
 	value
-	have bool
+	have  bool
+	funcs map[*funcInfo]struct{}
+}
+
+// finish sorts function targets once. Caching all intermediate unions of
+// the methods of a large object would retain a quadratic number of entries.
+func (u *valueUnion) finish() value {
+	if u.funcs != nil {
+		u.fns = slices.SortedFunc(maps.Keys(u.funcs), func(a, b *funcInfo) int { return a.id - b.id })
+	}
+	return u.value
 }
 
 func (u *valueUnion) add(v value) {
@@ -512,7 +529,20 @@ func (u *valueUnion) add(v value) {
 		maps.Copy(u.allocs, v.allocs)
 	}
 	u.scalar.include(v.scalar)
-	u.fns = mergeFuncs(u.fns, v.fns)
+	if len(u.fns) == 0 {
+		u.fns = v.fns
+	} else if len(v.fns) != 0 && !sameFuncs(u.fns, v.fns) {
+		if u.funcs == nil {
+			u.funcs = make(map[*funcInfo]struct{})
+			for _, fn := range u.fns {
+				u.funcs[fn] = struct{}{}
+			}
+		}
+		for _, fn := range v.fns {
+			u.funcs[fn] = struct{}{}
+		}
+	}
+	u.getters = mergeFuncs(u.getters, v.getters)
 	u.host |= v.host
 }
 
@@ -540,6 +570,7 @@ func mergeObject(a, b *object, vars *varNumbers, work *int) *object {
 		return join(x, y)
 	}
 	n := &object{
+		proto:    join(a.proto, b.proto),
 		elemMay:  a.elemMay || b.elemMay,
 		wildMay:  a.wildMay || b.wildMay,
 		elemMust: a.elemMust && b.elemMust,
@@ -676,7 +707,7 @@ func (s *state) users(id allocID, limit int) []uint32 {
 			v, ok := s.env.get(holder >> 1)
 			used = ok && refers(*v)
 		} else if o, ok := s.heap.get(holder >> 1); ok {
-			used = refers(o.elem) || refers(o.wild) || refers(o.wildReq) || anyValue(o.fields, s.work, refers)
+			used = refers(o.proto) || refers(o.elem) || refers(o.wild) || refers(o.wildReq) || anyValue(o.fields, s.work, refers)
 		}
 		if used {
 			out = append(out, holder)
@@ -785,7 +816,7 @@ func allocsEqual(a, b allocSet) bool {
 }
 
 func valueEqual(a, b value) bool {
-	return a.allocOnly == b.allocOnly && a.scheme == b.scheme && a.known == b.known && a.host == b.host && sameFuncs(a.fns, b.fns) &&
+	return a.allocOnly == b.allocOnly && a.scheme == b.scheme && a.known == b.known && a.host == b.host && sameFuncs(a.fns, b.fns) && sameFuncs(a.getters, b.getters) &&
 		taintEqual(a.scalar, b.scalar) && allocsEqual(a.allocs, b.allocs)
 }
 
@@ -796,7 +827,7 @@ func objectEqual(a, b *object, work *int) bool {
 		a.wsMaybeOpen != b.wsMaybeOpen || a.wsClosed != b.wsClosed ||
 		a.xhrScheme != b.xhrScheme ||
 		!taintEqual(a.xhrURL, b.xhrURL) || !taintEqual(a.xhrHeader, b.xhrHeader) ||
-		!valueEqual(a.elem, b.elem) ||
+		!valueEqual(a.proto, b.proto) || !valueEqual(a.elem, b.elem) ||
 		!valueEqual(a.wildReq, b.wildReq) ||
 		!valueEqual(a.wild, b.wild) {
 		return false
@@ -960,6 +991,9 @@ func getField(o *object, key fieldKey) (value, bool) {
 		if f := o.fields.get(key.name); f != nil {
 			return f.value, f.must
 		}
+		if key.name == protoField && len(o.proto.allocs) != 0 {
+			return mergeValue(o.proto, o.wild), false
+		}
 		if o.wildMay {
 			return o.wild, false
 		}
@@ -990,12 +1024,10 @@ func getField(o *object, key fieldKey) (value, bool) {
 		if o.wildMay {
 			out.add(o.wild)
 		}
-		for name, f := range o.fields.all {
-			if name != protoField {
-				out.add(f.value)
-			}
+		for _, f := range o.fields.all {
+			out.add(f.value)
 		}
-		return out.value, false
+		return out.finish(), false
 	}
 }
 
@@ -1010,7 +1042,7 @@ func (o *object) widenUnion(v value) {
 func (o *object) setNamed(st *state, name string, v value, strong bool) {
 	join := func(x, y value) value { return joinValue(x, y, st.vars, st.work) }
 	old := o.fields.get(name)
-	if name != protoField && o.all != nil {
+	if o.all != nil {
 		if strong && old != nil && (old.value.size() != 0 || old.value.host != 0) {
 			o.all = nil
 		} else {
@@ -1035,7 +1067,8 @@ func (o *object) setNamed(st *state, name string, v value, strong bool) {
 			o.wildReq = mergeValue(o.wildReq, v)
 		}
 		if old == nil {
-			old = &field{value: o.wild}
+			previous, _ := getField(o, fieldKeyOfName(name))
+			old = &field{value: previous}
 		}
 		o.fields.set(st.vars, name, join(old.value, v), old.must)
 	}

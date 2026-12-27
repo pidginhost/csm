@@ -118,7 +118,7 @@ func (a *analysis) arrayPush(st *state, recv value, args []value) {
 	for i := range args {
 		v.add(args[i])
 	}
-	a.writeArrayElements(st, recv, v.value, true)
+	a.writeArrayElements(st, recv, v.finish(), true)
 }
 
 func (a *analysis) writeArrayElements(st *state, recv value, v value, definite bool) {

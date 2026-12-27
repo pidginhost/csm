@@ -2,6 +2,7 @@ package jstaint
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -92,8 +93,9 @@ type analysis struct {
 	within  int
 	numbers map[origin]int
 	// parked counts the unfinished object literals in the state.
-	parked  int
-	nesting int
+	parked     int
+	nesting    int
+	classDepth int
 	// root is the callback being analyzed, or -1 at the top level, and run counts
 	// all runs.
 	root, run   int
@@ -117,8 +119,7 @@ type analysis struct {
 	names bool
 	// byKey counts the calls being analyzed whose function was picked by the key.
 	byKey int
-	// unfollowed is set once something that matters for keys was given to too many
-	// functions to follow.
+	// unfollowed marks calls that matter for keys and could not be followed.
 	unfollowed bool
 	// lostSetup is set once something that a lost key could depend on was given to
 	// too many functions to follow.
@@ -412,6 +413,9 @@ func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) 
 			return
 		}
 		key := flowKey{source: source, sink: sink, arg: arg, kind: sinkText}
+		// Each sink retains a separate copy of the path. Long chains can be
+		// shared by thousands of sinks even in a short handler.
+		a.budget.work += chain.size()
 		cand := Result{Source: a.display[source], Via: chain.names(), Sink: sinkText}
 		if ex, ok := a.results[key]; ok {
 			if len(cand.Via) < len(ex.Via) || len(cand.Via) == len(ex.Via) && slices.Compare(cand.Via, ex.Via) < 0 {
@@ -422,6 +426,7 @@ func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) 
 		if !a.fact() {
 			return
 		}
+		a.vars.refs += 8 + len(cand.Via)
 		a.results[key] = cand
 	}
 }
@@ -464,7 +469,7 @@ func (a *analysis) alive() bool {
 		a.err = err
 		return false
 	}
-	if a.budget.work > maxStateWork || a.vars != nil && a.vars.full() {
+	if a.budget.work > maxStateWork || a.vars != nil && a.vars.full() || a.funcs != nil && a.funcs.refs > maxKept {
 		a.err = errWorkLimit
 		return false
 	}
@@ -522,12 +527,30 @@ func mergeTaint(a, b taintSet) taintSet {
 	if len(b) == 0 {
 		return a
 	}
-	out := make(taintSet, len(a)+len(b))
+	if len(a) == maxValueSources && a.covers(b) {
+		return a
+	}
+	out := make(taintSet, min(maxValueSources, len(a)+len(b)))
 	for source, ch := range a {
 		out[source] = ch
 	}
 	out.include(b)
 	return out
+}
+
+// covers reports whether adding more sources would leave a full set unchanged.
+// In a loop the greatest retained source can only decrease.
+func (a taintSet) covers(b taintSet) bool {
+	last := 0
+	for id := range a {
+		last = max(last, id)
+	}
+	for id, ch := range b {
+		if old, ok := a[id]; id <= last && (!ok || shorterChain(ch, old)) {
+			return false
+		}
+	}
+	return true
 }
 
 // include is only for fresh accumulators. Values in the heap may share maps.
@@ -561,12 +584,18 @@ func appendVia(ts taintSet, name string) taintSet {
 	if len(ts) == 0 {
 		return nil
 	}
-	out := make(taintSet, len(ts))
+	var out taintSet
 	for source, ch := range ts {
 		if ch == nil || ch.name != name {
+			if out == nil {
+				out = maps.Clone(ts)
+			}
 			ch = &viaLink{prev: ch, name: name, len: ch.size() + 1}
+			out[source] = ch
 		}
-		out[source] = ch
+	}
+	if out == nil {
+		return ts
 	}
 	return out
 }
