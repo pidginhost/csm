@@ -37,7 +37,7 @@ func newBlogAdminNetwork(t *testing.T, st *state.Store) *blogAdminNetwork {
 		switch {
 		case strings.Contains(query, "'registration'"):
 			return n.signup
-		case strings.Contains(query, "[0-9]+_capabilities"):
+		case strings.Contains(query, "[0-9]+)_capabilities"):
 			n.lists++
 			return n.admins
 		}
@@ -244,7 +244,7 @@ func TestVerifyBlogAdmin(t *testing.T) {
 		for _, listed := range []bool{true, false} {
 			withMultiWPVerifyDiscovery(t, []wpVerifySite{{account: "alice", path: "/home/alice/public_html/wp-config.php", dbName: "alice_wp", multisite: multisite}})
 			withSiteQuery(t, func(_, query string, args ...any) ([]string, error) {
-				if listed && strings.Contains(query, "[0-9]+_capabilities") && slices.Contains(args, any("9")) {
+				if listed && strings.Contains(query, "[0-9]+)_capabilities") && slices.Contains(args, any("9")) {
 					return []string{"9"}, nil
 				}
 				return nil, nil
@@ -281,7 +281,7 @@ func TestBlogContentIsReadBeforeTheBlogAdmins(t *testing.T) {
 			return []string{"2"}
 		case strings.Contains(query, "'registration'"):
 			return []string{"closed"}
-		case strings.Contains(query, "[0-9]+_capabilities"):
+		case strings.Contains(query, "[0-9]+)_capabilities"):
 			admins++
 			creds.queryState.record("blog_admins", context.DeadlineExceeded)
 		case strings.Contains(query, "wp_2_posts") && admins == 0:
