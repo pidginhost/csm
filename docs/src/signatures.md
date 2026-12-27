@@ -569,7 +569,10 @@ The gambling link signature is YAML-only. Words that also have an ordinary meani
 
 #### Reverse shell scripts
 
-The reverse shell signatures need a shell that takes its commands from the network. A script that opens a network socket for a health check, and only reads the answer, is not evidence.
+The reverse shell signatures need a shell that takes its commands from the network. A script that opens a network socket for a health check, and only reads the answer, is not evidence. Neither is:
+
+- A Python program that connects to a server and also runs commands of its own.
+- A backup script that writes through a named pipe.
 
 #### Native Linux droppers
 

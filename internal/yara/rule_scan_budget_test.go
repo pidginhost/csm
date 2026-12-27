@@ -435,6 +435,20 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"shell_reads.sh":  []byte(strings.Repeat("sh <&3 ", 85_000)),
 			"device_names.sh": []byte(strings.Repeat("/dev/tcp/", 65_000)),
 		}},
+		{"revshell_python", map[string][]byte{
+			"imports.py":    []byte(strings.Repeat("import ", 85_000)),
+			"commands.py":   []byte("import socket\ns.connect(a)\n" + strings.Repeat("d = s.recv(9)\ndef f():\n subprocess.run(c, shell=True)\n", 10_000)),
+			"near_limit.py": []byte("import socket\ns.connect(a)\n" + strings.Repeat("d = s.recv(9)\ndef f():\n subprocess.run(c, shell=True)\n", 999)),
+			"open_calls.py": []byte("import socket\ns.connect(a)\n" + strings.Repeat("subprocess.run(c, ", 33_000)),
+			"names.py":      []byte("stdin=" + strings.Repeat("a.", 300_000)),
+			"shells.py":     []byte(strings.Repeat("'/bin/sh', ", 55_000)),
+		}},
+		{"revshell_nc_mkfifo", map[string][]byte{
+			"pipes.sh":       []byte("mkfifo p\n" + strings.Repeat("| nc ", 120_000)),
+			"tool_names.sh":  []byte("mkfifo p\n" + strings.Repeat("nc ", 200_000)),
+			"shell_names.sh": []byte("mkfifo p\n" + strings.Repeat("sh -c ", 100_000)),
+			"paths.sh":       []byte("mkfifo p\n" + strings.Repeat("| /bin/", 85_000)),
+		}},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			requireRuleScanBudget(t, tc.rule, tc.inputs)
