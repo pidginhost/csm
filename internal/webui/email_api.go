@@ -247,20 +247,22 @@ func (s *Server) apiEmailAVStatus(w http.ResponseWriter, r *http.Request) {
 		Enabled: cfg.EmailAV.Enabled,
 	}
 
-	// ClamAV availability. Resolve the socket the same way the daemon's
-	// scanner does: when the configured path is not answering the daemon
-	// falls back to a discovered one and mail really is being scanned, so
-	// probing the configured path here would report the subsystem down over
-	// a working scanner. Report the socket actually in use, not the stale
-	// setting, or the page sends the operator after the wrong thing.
-	clamdSocket, _ := resolveClamdSocket(cfg.EmailAV.ClamdSocket)
-	if clamdSocket == "" {
-		// Nothing configured and nothing discovered: name the documented
-		// default so the card points somewhere rather than showing a blank.
-		clamdSocket = config.DefaultClamdSocket
+	if clamd := s.emailClamd.Load(); clamd != nil {
+		// Available can move the scanner to another socket, so it goes first.
+		resp.ClamdAvailable = clamd.Available()
+		resp.ClamdSocket = clamd.Socket()
+	} else {
+		// No scanner runs. Resolve the socket the way one would: when the
+		// configured path is not answering, a scanner uses a discovered one.
+		clamdSocket, _ := resolveClamdSocket(cfg.EmailAV.ClamdSocket)
+		if clamdSocket == "" {
+			// Nothing configured and nothing discovered: name the documented
+			// default so the card points somewhere rather than showing a blank.
+			clamdSocket = config.DefaultClamdSocket
+		}
+		resp.ClamdSocket = clamdSocket
+		resp.ClamdAvailable = clamdSocketAvailable(clamdSocket)
 	}
-	resp.ClamdSocket = clamdSocket
-	resp.ClamdAvailable = clamdSocketAvailable(clamdSocket)
 
 	// YARA-X availability and rule count. Active() covers both the
 	// in-process scanner and the out-of-process worker so this card

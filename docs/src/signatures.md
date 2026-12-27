@@ -289,7 +289,29 @@ When the URL has a standalone `{version}` path segment, CSM first reads a plain-
 | The pointer is not published | Falls back to the upstream GitHub release tag. |
 | A mirror network error or server error | Fails the update and does not fall back, because GitHub may name a release the mirror has not signed yet. |
 
-CSM accepts only short tag tokens from the pointer. The update fails if the pointer exceeds 128 bytes, the release information exceeds 1 MiB or the archive exceeds 20 MiB. The ZIP signature still gates installation.
+CSM accepts only short tag tokens from the pointer, such as `20261220`, `v2026.04.11` or `v1.4.0-rc1`. The update fails if the pointer exceeds 128 bytes, the release information exceeds 1 MiB or the archive exceeds 20 MiB. The ZIP signature still gates installation.
+
+### Older releases
+
+CSM refuses a release that is older than the installed one, keeps the installed rules and raises a Critical `signature_update_rollback` finding. A mirror that serves an old signed release therefore cannot take rules away.
+
+The pointer is not signed, so the `Creation Date` line in the comment at the top of the rules file decides. It is part of the signed ZIP. The date of every installed tier counts, also after a tier change. A release without that line cannot replace one that has it, so keep the line in every release you sign.
+
+CSM accepts the rules it already has under any version tag, for example after a mirror renames its versions.
+
+Between different releases with the same creation date, the higher version tag is newer:
+
+- A date counts as a date in every spelling: `20260411` and `v2026.04.11` are the same version.
+- Other numbers compare by value, so `v1.10` is newer than `v1.9`.
+- A longer tag is newer: `20260411.0900` comes after `20260411`. The words `dev`, `alpha`, `beta`, `pre` and `rc` are the exception: `v1.0-rc1` comes before `v1.0`.
+
+To withdraw a bad release from your own mirror, publish the previous rules again as a newer version:
+
+1. Unpack the ZIP of the last good release and set `Creation Date` in the first comment of the rules file to the current UTC time, for example `2026-12-27 09:00`.
+2. Pack the ZIP again with the same path inside and sign it.
+3. Upload both under a new version directory, for example `20261227.0900`, and write that version to `latest`.
+
+To accept an older release on one host, remove `yara-forge-<tier>.yar` for every tier from the rules directory. CSM installs what the mirror offers at the next update.
 
 ### Tiers
 
@@ -305,9 +327,10 @@ CSM accepts only short tag tokens from the pointer. The update fails if the poin
 2. If the version differs from the installed one, or the installed rules file is missing or empty, CSM downloads the ZIP for the configured tier from `yara_forge.download_url`, and its detached signature.
 3. CSM verifies the download against `signatures.signing_key`.
 4. A worker unpacks the ZIP and filters out any rules listed in `disabled_rules`. CSM rejects the result if a disabled rule remains.
-5. CSM compile-tests the rules with YARA-X before installing. With worker mode enabled, this happens in the compile unit.
-6. CSM atomically replaces the previous Forge rules file.
-7. CSM reloads the YARA scanner. If the new rules do not load with the rest, CSM puts the previous Forge rules back and raises a Critical `yara_forge_rollback` finding.
+5. CSM refuses the release if it is [older than the installed one](#older-releases).
+6. CSM compile-tests the rules with YARA-X before installing. With worker mode enabled, this happens in the compile unit.
+7. CSM atomically replaces the previous Forge rules file.
+8. CSM reloads the YARA scanner. If the new rules do not load with the rest, CSM puts the previous Forge rules back and raises a Critical `yara_forge_rollback` finding.
 
 Downloaded Forge rules cannot include other files, even with the YARA worker turned off. The Forge fetcher never overwrites custom rules in `malware.yar`.
 

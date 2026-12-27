@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Web attackers no longer stay unblocked for hours after a flood of alerts dropped the one that would have blocked them.
 - Web attacks and logins logged while the server is still switching to a new log file after rotation are now detected.
 - CSM refuses YARA Forge updates that refer to other files.
+- CSM now refuses a YARA Forge release older than the installed one and raises a critical finding.
 - CSM now detects short bursts of URL scanning that fall between two scans.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - PHP Shield now blocks more kinds of small web shells under `wp-content`, including ones padded with filler.
@@ -134,6 +135,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `smtp_block` no longer stops the host's own Postfix, Exim or Stalwart server from sending mail when its user is not listed.
 - On Plesk, one HTTPS request no longer counts twice toward login, flood, scanner and other web attack alerts.
 - WordPress sites that read another site's API or feeds are no longer reported as User-Agent spoofing and blocked by default.
+- The Settings page now marks values and list entries that come from a `conf.d` drop-in file, and shows that unset default-on switches are enabled.
+- Findings now name the current account when a new account gets the user ID of a removed one.
+- The Email page now shows ClamAV as down whenever the email scanner cannot reach it.
+- A scan worker that passes its memory limit only for a moment is no longer stopped.
 - The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
 - If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
 - Invalid cPanel update times no longer lower the severity of password change alerts.

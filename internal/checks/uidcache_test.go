@@ -3,6 +3,7 @@ package checks
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,13 +20,56 @@ func TestLookupUserHitAndCache(t *testing.T) {
 	if got := cache.Lookup(1001); got != "bob" {
 		t.Fatalf("uid 1001 = %q, want bob", got)
 	}
-	// Mutate the file underneath: cache should still return the old value
-	// (caching is process-lifetime; use cache.Refresh() to drop entries).
-	if err := os.WriteFile(path, []byte("nobody:x:65534:65534::/:/usr/sbin/nologin\n"), 0644); err != nil {
+	// While the file is unchanged, or gone for a moment, names come from memory.
+	cache.m[1000] = "from memory"
+	if got := cache.Lookup(1000); got != "from memory" {
+		t.Fatalf("unchanged file: uid 1000 = %q, want the cached name", got)
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
 		t.Fatal(err)
 	}
-	if got := cache.Lookup(1000); got != "alice" {
-		t.Fatalf("post-mutation uid 1000 = %q, want cached alice", got)
+	if got := cache.Lookup(1000); got != "from memory" {
+		t.Fatalf("missing file: uid 1000 = %q, want the last known name", got)
+	}
+}
+
+// A removed account's UID goes to the next account created. Findings must
+// name the account that has the UID now.
+func TestLookupUserFollowsAReusedUID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "passwd")
+	replace := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path+"+", []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+"+", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace("alice:x:1001:1001::/home/alice:/bin/bash\n")
+	cache := newUIDCache(path)
+	if got := cache.Lookup(1001); got != "alice" {
+		t.Fatalf("uid 1001 = %q, want alice", got)
+	}
+	replace("")
+	if got := cache.Lookup(1001); got != "uid:1001" {
+		t.Fatalf("removed account: uid 1001 = %q, want uid:1001", got)
+	}
+	replace("carol:x:1001:1001::/home/carol:/bin/bash\n")
+	if got := cache.Lookup(1001); got != "carol" {
+		t.Fatalf("reused uid 1001 = %q, want carol", got)
+	}
+	if got := cache.HomeDir("carol"); got != "/home/carol" {
+		t.Fatalf("home of carol = %q, want /home/carol", got)
+	}
+
+	t.Cleanup(swapDefaultUIDCacheForTest(path))
+	for _, name := range []string{"carol", "alice"} {
+		replace(name + ":x:1001:1001::/home/" + name + ":/bin/bash\n")
+		f, ok := EvaluateSensitiveFileWrite("/etc/shadow", 1001, 42, "vi")
+		if !ok || !strings.Contains(f.Details, "User: "+name) {
+			t.Fatalf("finding details = %q, want User: %s", f.Details, name)
+		}
 	}
 }
 

@@ -469,9 +469,7 @@
                 const grid = document.createElement("div");
                 grid.className = "settings-field-grid";
                 groupMap[label].forEach(function (field) {
-                    const cell = fieldRow(field, lookupValue(data.values || {}, field.yaml_path));
-                    cell.classList.add(isWideField(field) ? "settings-field-wide" : "settings-field-half");
-                    grid.appendChild(cell);
+                    grid.appendChild(fieldCell(field, data));
                 });
                 fset.appendChild(grid);
                 body.appendChild(fset);
@@ -480,9 +478,7 @@
             const grid = document.createElement("div");
             grid.className = "settings-field-grid";
             fields.forEach(function (field) {
-                const cell = fieldRow(field, lookupValue(data.values || {}, field.yaml_path));
-                cell.classList.add(isWideField(field) ? "settings-field-wide" : "settings-field-half");
-                grid.appendChild(cell);
+                grid.appendChild(fieldCell(field, data));
             });
             body.appendChild(grid);
         }
@@ -554,6 +550,17 @@
 
     function fieldId(field) {
         return "f_" + (field.yaml_path || "root").replace(/\./g, "_");
+    }
+
+    function fieldCell(field, data) {
+        const cell = fieldRow(field, lookupValue(data.values || {}, field.yaml_path));
+        const wide = isWideField(field);
+        cell.classList.add(wide ? "settings-field-wide" : "settings-field-half");
+        if ((data.drop_in_fields || []).indexOf(field.yaml_path) >= 0) {
+            appendHint(cell, wide ? "A drop-in file in conf.d adds entries to this list. Remove them there."
+                : "Set by a drop-in file in conf.d. Change it there.");
+        }
+        return cell;
     }
 
     function fieldRow(field, value) {
@@ -648,7 +655,7 @@
             inp = document.createElement("select");
             inp.className = "form-select";
             inp.id = id;
-            const triOpts = [["", "Default"], ["true", "Enabled"], ["false", "Disabled"]];
+            const triOpts = [["", "Default (enabled)"], ["true", "Enabled"], ["false", "Disabled"]];
             triOpts.forEach(function (pair) {
                 const opt = document.createElement("option");
                 opt.value = pair[0];

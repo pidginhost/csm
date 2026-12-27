@@ -3,6 +3,8 @@ package webui
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,5 +74,62 @@ func TestDropInWarningsNameEachExtraListValueOnce(t *testing.T) {
 	msg := warnings[0].Message
 	if strings.Contains(msg, "192.0.2.1") || strings.Count(msg, "192.0.2.2") != 1 || strings.Count(msg, "192.0.2.3") != 1 {
 		t.Errorf("want only distinct added entries: %q", msg)
+	}
+}
+
+// A value that comes from a drop-in is shown as it is in effect, with its
+// source, also for a switch that csm.yaml leaves out.
+func TestSettingsGETNamesValuesADropInSets(t *testing.T) {
+	const fragment = "reputation:\n  whitelist: [\"192.0.2.9\"]\nauto_response:\n  dry_run: false\n  verdict_callback:\n    require_response_signature: null\n"
+	main := strings.Split(sparseSettingsYAML, "integrity:")[0]
+	s, _, _ := newMergedSettingsTestServer(t, main, fragment)
+	get := func(section string) (values map[string]any, dropIn []string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.apiSettingsGet(w, settingsAuthedReq(http.MethodGet, "/api/v1/settings/"+section, "tok", ""))
+		var reply struct {
+			Values map[string]any `json:"values"`
+			DropIn []string       `json:"drop_in_fields"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+			t.Fatalf("GET %s: %d %v", section, w.Code, err)
+		}
+		return reply.Values, reply.DropIn
+	}
+	values, dropIn := get("auto_response")
+	if values["dry_run"] != false {
+		t.Errorf("dry_run = %v, want the value in effect, false", values["dry_run"])
+	}
+	if want := []string{"dry_run", "verdict_callback.require_response_signature"}; !slices.Equal(dropIn, want) {
+		t.Errorf("auto_response drop_in_fields = %v, want %v", dropIn, want)
+	}
+	if _, dropIn = get("reputation"); !slices.Equal(dropIn, []string{"whitelist"}) {
+		t.Errorf("reputation drop_in_fields = %v, want whitelist", dropIn)
+	}
+	if _, dropIn = get("thresholds"); dropIn == nil || len(dropIn) != 0 {
+		t.Errorf("thresholds drop_in_fields = %v, want an empty list", dropIn)
+	}
+}
+
+// The page labels the unset state of every such switch "Default (enabled)".
+func TestNullableSettingsDefaultToEnabled(t *testing.T) {
+	var cfg config.Config
+	defaults := map[string]bool{
+		"advisories.enabled":              cfg.AdvisoriesEnabled(),
+		"auto_response.dry_run":           cfg.AutoResponseDryRunEnabled(),
+		"auto_response.suspend_mailboxes": cfg.SuspendMailboxesEnabled(),
+		"reputation.bot_verify_enabled":   cfg.BotVerifyEnabled(),
+		// The packages that read these have no exported default.
+		"auto_response.verdict_callback.require_response_signature": true,
+		"geoip.auto_update":              true,
+		"performance.enabled":            true,
+		"signatures.yara_worker_enabled": true,
+	}
+	for _, section := range settingsSections {
+		for _, field := range section.Fields {
+			if path := section.YAMLPath + "." + field.YAMLPath; field.Nullable && !defaults[path] {
+				t.Errorf("%s is not known to default to enabled", path)
+			}
+		}
 	}
 }

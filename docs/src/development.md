@@ -632,11 +632,11 @@ How swap is capped depends on the cgroup version:
 | v1 | Caps memory and swap together. | Sets swappiness to zero. |
 | v2 | Disables swap. | Requires a host with no active swap. |
 
-A missing cgroup, a cap that does not read back, unreadable counters, or usage already over the cap fail the start. Process RSS polling cannot replace this check: it misses memfd pages and other processes in the unit.
+A missing cgroup, a cap that does not read back, unreadable counters, or usage already far over the cap fail the start. Process RSS polling cannot replace this check: it misses memfd pages and other processes in the unit.
 
 #### Memory watchdog and retirement
 
-A watchdog reads the cgroup counters every 500 ms. It kills a worker over its cap, or one whose usage cannot be read. It skips a tick when the daemon itself runs out of descriptors (EMFILE or ENFILE).
+A watchdog reads the cgroup counters every 500 ms. The kernel can let a worker pass its cap by a few pages for a moment, so the watchdog kills it when it stays over the cap for eight readings, or at once when it is more than a sixteenth over. It also kills a worker whose usage cannot be read. It skips a tick when the daemon itself runs out of descriptors (EMFILE or ENFILE).
 
 The first valid reading sets a baseline. The watchdog kills a worker stalled at its cap when all four conditions hold for six consecutive samples after that baseline, about 3 seconds.
 

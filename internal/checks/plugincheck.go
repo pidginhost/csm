@@ -851,9 +851,9 @@ type wpAccount struct {
 	home string
 }
 
-// LookupUser can retain old names after account changes, so a command reads the
-// current ones. Logins may share a UID, as Plesk's extra FTP accounts do. The
-// first one names it, as in the system's own lookup.
+// A command must not run under a cached name, so this reads the file. Logins
+// may share a UID, as Plesk's extra FTP accounts do. The first one names it, as
+// in the system's own lookup.
 func wpCommandAccounts() (map[string]wpAccount, map[uint32]string, error) {
 	data, err := os.ReadFile(defaultUIDCache.path)
 	if err != nil {

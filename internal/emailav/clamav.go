@@ -47,6 +47,9 @@ func (s *ClamdScanner) Available() bool {
 	return clamdAccepts(s.path()) || s.findAgain() && clamdAccepts(s.path())
 }
 
+// Socket is the socket the scanner sends mail to.
+func (s *ClamdScanner) Socket() string { return s.path() }
+
 func clamdAccepts(path string) bool {
 	conn, err := net.DialTimeout("unix", path, 2*time.Second)
 	if err != nil {

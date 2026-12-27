@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -184,6 +185,24 @@ func (s *Server) apiSettingsGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The drop-ins alone hold exactly what comes from conf.d.
+	dropInBytes, err := config.MergeBytesWithDir([]byte("{}"), s.cfg.ConfigDir)
+	if err != nil {
+		writeJSONError(w, "load config: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	dropIns, err := extractSectionRawValues(dropInBytes, section)
+	if err != nil {
+		writeJSONError(w, "extract: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	dropInFields := []string{}
+	for _, f := range section.Fields {
+		if settingsValueSet(dropIns, cmp.Or(f.YAMLPath, section.YAMLPath)) {
+			dropInFields = append(dropInFields, f.YAMLPath)
+		}
+	}
+
 	var pendingFields []string
 	var pendingSections []pendingSettingsSection
 	if live := config.Active(); live != nil {
@@ -202,6 +221,7 @@ func (s *Server) apiSettingsGet(w http.ResponseWriter, r *http.Request) {
 		"section":          section,
 		"values":           values,
 		"etag":             etag,
+		"drop_in_fields":   dropInFields,
 		"pending_restart":  len(pendingFields) > 0,
 		"pending_fields":   pendingFields,
 		"pending_sections": pendingSections,
@@ -704,6 +724,18 @@ func dropInWarnings(section SettingsSection, main, effective *config.Config, cha
 func settingsStringAt(values map[string]interface{}, dotted string) string {
 	s, _ := settingsValueAt(values, dotted).(string)
 	return s
+}
+
+// settingsValueSet reports whether the key at a dotted path is present, also
+// when its value is null.
+func settingsValueSet(values map[string]interface{}, dotted string) bool {
+	parent, leaf := values, dotted
+	if i := strings.LastIndexByte(dotted, '.'); i >= 0 {
+		parent, _ = settingsValueAt(values, dotted[:i]).(map[string]interface{})
+		leaf = dotted[i+1:]
+	}
+	_, ok := parent[leaf]
+	return ok
 }
 
 func settingsValueAt(values map[string]interface{}, dotted string) interface{} {
