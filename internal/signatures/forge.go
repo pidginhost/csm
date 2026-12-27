@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
@@ -33,6 +34,7 @@ var forgeTierAsset = map[string]string{
 }
 
 var forgeAtomicWrite = atomicio.AtomicWrite
+var forgeInstallMu sync.Mutex
 
 // ForgeUpdate checks for a new YARA Forge release and downloads it if newer.
 // An older release is refused with ErrUpdateRollback.
@@ -68,7 +70,6 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 	}
 
 	outFile := filepath.Join(rulesDir, fmt.Sprintf("yara-forge-%s.yar", tier))
-	// Only a nonempty tier can keep the scanner covered during cleanup.
 	info, statErr := os.Stat(outFile)
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return "", 0, fmt.Errorf("checking existing Forge tier: %w", statErr)
@@ -102,87 +103,113 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 		return "", 0, fmt.Errorf("extracting YARA Forge rules: %w", err)
 	}
 
-	installedTag := ""
-	if installed {
-		// #nosec G304 -- fixed name pattern in the operator's rules directory.
-		current, readErr := os.ReadFile(outFile)
-		if readErr != nil {
-			return "", 0, fmt.Errorf("reading the installed Forge rules: %w", readErr)
-		}
-		// The same rules under another tag take nothing away. The installed
-		// file may still hold rules that were disabled after its download.
-		if !bytes.Equal(yara.StripRules(current, disabled), yarContent) {
-			installedTag = currentVersion
-		}
+	check := func() (forgeInstallPlan, error) {
+		return checkForgeRelease(rulesDir, tier, latestTag, currentVersion, info, yarContent, disabled)
 	}
-	if err := refuseForgeRollback(rulesDir, latestTag, installedTag, yarContent); err != nil {
+	if _, err = check(); err != nil {
 		return "", 0, err
 	}
-
-	if err := compileCheck(string(yarContent)); err != nil {
+	if err = compileCheck(string(yarContent)); err != nil {
 		return "", 0, fmt.Errorf("YARA compilation test failed (keeping existing rules): %w", err)
 	}
 
+	// Another download may finish during compilation. Serialize the final
+	// comparison with replacement and cleanup, never with the compile worker.
+	forgeInstallMu.Lock()
+	defer forgeInstallMu.Unlock()
+	plan, err := check()
+	if err != nil {
+		return "", 0, err
+	}
 	if err := os.MkdirAll(rulesDir, 0700); err != nil {
 		return "", 0, fmt.Errorf("creating rules dir: %w", err)
 	}
-	if installed {
-		if err := removeInactiveForgeTiers(rulesDir, tier); err != nil {
+	if len(plan.current) > 0 {
+		// Clean up first so a failure leaves the active file alone, but
+		// keep the newest tier until the replacement is durable.
+		if err := removeInactiveForgeTiers(rulesDir, tier, plan.keep); err != nil {
 			return "", 0, err
 		}
-		if err := forgeAtomicWrite(outFile, 0600, yarContent); err != nil {
-			return "", 0, fmt.Errorf("installing rules: %w", err)
-		}
-		return latestTag, ruleCount, nil
 	}
 	if err := forgeAtomicWrite(outFile, 0600, yarContent); err != nil {
 		return "", 0, fmt.Errorf("installing rules: %w", err)
 	}
-	if err := removeInactiveForgeTiers(rulesDir, tier); err != nil {
-		return "", 0, err
+	if len(plan.current) == 0 {
+		if err := removeInactiveForgeTiers(rulesDir, tier, ""); err != nil {
+			return "", 0, err
+		}
+	} else if plan.keep != "" {
+		if err := removeForgeTier(rulesDir, plan.keep); err != nil {
+			if restoreErr := forgeAtomicWrite(outFile, 0600, plan.current); restoreErr != nil {
+				return "", 0, errors.Join(err, fmt.Errorf("restoring active Forge tier: %w", restoreErr))
+			}
+			return "", 0, err
+		}
 	}
-
 	return latestTag, ruleCount, nil
 }
 
-// refuseForgeRollback rejects a signed release older than the installed one.
-// The version tag is not signed, so the creation date inside the signed rules
-// decides, across all tiers on disk: a tier change is no way back either. The
-// tag decides only between releases of one day and over undated rules, so a
-// false tag cannot block later releases. currentTag is empty when it must not
-// decide: no recorded version, or the same rules under another tag. Without an
-// installed tier there is nothing to roll back, which also lets an operator
-// accept an older release.
-func refuseForgeRollback(rulesDir, tag, currentTag string, next []byte) error {
-	installed := ""
+type forgeInstallPlan struct {
+	current []byte
+	keep    string // inactive tier with a newer signed date than the active one
+}
+
+// checkForgeRelease compares signed creation dates across all installed tiers.
+func checkForgeRelease(rulesDir, active, tag, currentTag string, original os.FileInfo, next []byte, disabled []string) (forgeInstallPlan, error) {
+	var plan forgeInstallPlan
+	var newest, activeDate string
+	var changed bool
 	for tier := range forgeTierAsset {
 		path := filepath.Join(rulesDir, fmt.Sprintf("yara-forge-%s.yar", tier))
 		info, err := os.Stat(path)
-		if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		var data []byte
-		if err == nil {
-			// #nosec G304 -- fixed name pattern in the operator's rules directory.
-			data, err = os.ReadFile(path)
-		}
 		if err != nil {
-			return fmt.Errorf("reading the installed Forge rules: %w", err)
+			return forgeInstallPlan{}, fmt.Errorf("checking existing Forge tier: %w", err)
 		}
-		installed = max(installed, forgeCreationDate(data))
+		if !info.Mode().IsRegular() {
+			if tier == active {
+				return forgeInstallPlan{}, errors.New("existing Forge tier is not a regular file")
+			}
+			continue
+		}
+		// #nosec G304 -- fixed name pattern in the operator's rules directory.
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return forgeInstallPlan{}, fmt.Errorf("reading the installed Forge rules: %w", err)
+		}
+		date := forgeCreationDate(data)
+		if date > newest {
+			newest, plan.keep = date, tier
+		}
+		if tier == active {
+			plan.current, activeDate = data, date
+			changed = original == nil || !os.SameFile(info, original) || info.Size() != original.Size() || !info.ModTime().Equal(original.ModTime())
+		}
 	}
 	offered := forgeCreationDate(next)
 	switch {
-	case offered == "" && installed != "":
-		return fmt.Errorf("%w: YARA Forge release %s has no creation date, the installed one is from %s", ErrUpdateRollback, tag, installed)
-	case offered < installed:
-		return fmt.Errorf("%w: YARA Forge release %s was created %s, the installed one %s", ErrUpdateRollback, tag, offered, installed)
-	case installed != "" && offered > installed:
-		return nil
-	case currentTag != "" && compareForgeTags(tag, currentTag) < 0:
-		return fmt.Errorf("%w: YARA Forge release %s is older than the installed %s", ErrUpdateRollback, tag, currentTag)
+	case offered == "" && newest != "":
+		return forgeInstallPlan{}, fmt.Errorf("%w: YARA Forge release %s has no creation date, the installed one is from %s", ErrUpdateRollback, tag, newest)
+	case offered < newest:
+		return forgeInstallPlan{}, fmt.Errorf("%w: YARA Forge release %s was created %s, the installed one %s", ErrUpdateRollback, tag, offered, newest)
 	}
-	return nil
+	// The recorded tag belongs only to the active tier. It cannot outweigh
+	// a newer signed date or a rename of the same enabled rules.
+	if len(plan.current) > 0 && (newest == "" || offered == activeDate) {
+		older := currentTag != "" && compareForgeTags(tag, currentTag) < 0
+		if (changed || older) && !bytes.Equal(yara.StripRules(plan.current, disabled), next) {
+			if changed {
+				return forgeInstallPlan{}, errors.New("installed Forge tier changed during update, retry with its current version")
+			}
+			return forgeInstallPlan{}, fmt.Errorf("%w: YARA Forge release %s is older than the installed %s", ErrUpdateRollback, tag, currentTag)
+		}
+	}
+	if activeDate == newest {
+		plan.keep = ""
+	}
+	return plan, nil
 }
 
 var forgeCreated = regexp.MustCompile(`(?m)^[ \t*]*Creation Date:[ \t]*(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)[ \t\r]*$`)
@@ -206,15 +233,21 @@ func forgeCreationDate(rules []byte) string {
 	return created
 }
 
-func removeInactiveForgeTiers(rulesDir, activeTier string) error {
-	for t := range forgeTierAsset {
-		if t == activeTier {
-			continue
+func removeInactiveForgeTiers(rulesDir, activeTier, keep string) error {
+	for tier := range forgeTierAsset {
+		if tier != activeTier && tier != keep {
+			if err := removeForgeTier(rulesDir, tier); err != nil {
+				return err
+			}
 		}
-		path := filepath.Join(rulesDir, fmt.Sprintf("yara-forge-%s.yar", t))
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("removing inactive Forge tier %s: %w", t, err)
-		}
+	}
+	return nil
+}
+
+func removeForgeTier(rulesDir, tier string) error {
+	path := filepath.Join(rulesDir, fmt.Sprintf("yara-forge-%s.yar", tier))
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("removing inactive Forge tier %s: %w", tier, err)
 	}
 	return nil
 }

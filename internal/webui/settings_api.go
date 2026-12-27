@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -156,7 +155,14 @@ func (s *Server) apiSettingsGet(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "read config: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	mergedBytes, err := config.MergeBytesWithDir(diskBytes, s.cfg.ConfigDir)
+	paths := make([]string, len(section.Fields))
+	for i, field := range section.Fields {
+		paths[i] = section.YAMLPath
+		if field.YAMLPath != "" {
+			paths[i] += "." + field.YAMLPath
+		}
+	}
+	mergedBytes, sources, err := config.MergeBytesWithDirTracked(diskBytes, s.cfg.ConfigDir, paths)
 	if err != nil {
 		writeJSONError(w, "load config: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -185,21 +191,13 @@ func (s *Server) apiSettingsGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The drop-ins alone hold exactly what comes from conf.d.
-	dropInBytes, err := config.MergeBytesWithDir([]byte("{}"), s.cfg.ConfigDir)
-	if err != nil {
-		writeJSONError(w, "load config: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	dropIns, err := extractSectionRawValues(dropInBytes, section)
-	if err != nil {
-		writeJSONError(w, "extract: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	dropInFields := []string{}
-	for _, f := range section.Fields {
-		if settingsValueSet(dropIns, cmp.Or(f.YAMLPath, section.YAMLPath)) {
-			dropInFields = append(dropInFields, f.YAMLPath)
+	dropInFields, resets := []string{}, []string{}
+	for i, field := range section.Fields {
+		if sources[paths[i]] != config.NoDropIn {
+			dropInFields = append(dropInFields, field.YAMLPath)
+		}
+		if sources[paths[i]] == config.DropInReset {
+			resets = append(resets, field.YAMLPath)
 		}
 	}
 
@@ -222,6 +220,7 @@ func (s *Server) apiSettingsGet(w http.ResponseWriter, r *http.Request) {
 		"values":           values,
 		"etag":             etag,
 		"drop_in_fields":   dropInFields,
+		"drop_in_resets":   resets,
 		"pending_restart":  len(pendingFields) > 0,
 		"pending_fields":   pendingFields,
 		"pending_sections": pendingSections,
@@ -311,8 +310,11 @@ func overlayNullableState(section SettingsSection, values, raw map[string]interf
 			src, _ = src[part].(map[string]interface{})
 		}
 		leaf := parts[len(parts)-1]
-		// A key absent from the file reads as nil: unset.
-		dst[leaf] = src[leaf]
+		// Only absence or null needs the raw YAML. Keep the typed boolean
+		// for explicit values: YAML "off" otherwise becomes a truthy string.
+		if src[leaf] == nil {
+			dst[leaf] = nil
+		}
 	}
 }
 
@@ -698,13 +700,21 @@ func dropInWarnings(section SettingsSection, main, effective *config.Config, cha
 		// so a large save does not compare every pair under the write lock.
 		seen := make(map[any]bool, len(wantList))
 		for _, entry := range wantList {
-			seen[entry] = true
+			seen[entry] = false
 		}
 		var kept []string
 		for _, entry := range gotList {
-			if !seen[entry] {
-				seen[entry] = true
+			if _, known := seen[entry]; !known {
 				kept = append(kept, fmt.Sprint(entry))
+			}
+			seen[entry] = true
+		}
+		// A null on the list or its parent can discard the saved entries
+		// even when a later fragment adds other entries back.
+		for _, entry := range wantList {
+			if !seen[entry] {
+				warnings = append(warnings, fieldError{Field: field.YAMLPath, Message: "A drop-in file in conf.d resets this list. Change it there."})
+				break
 			}
 		}
 		if len(kept) == 0 {
@@ -724,18 +734,6 @@ func dropInWarnings(section SettingsSection, main, effective *config.Config, cha
 func settingsStringAt(values map[string]interface{}, dotted string) string {
 	s, _ := settingsValueAt(values, dotted).(string)
 	return s
-}
-
-// settingsValueSet reports whether the key at a dotted path is present, also
-// when its value is null.
-func settingsValueSet(values map[string]interface{}, dotted string) bool {
-	parent, leaf := values, dotted
-	if i := strings.LastIndexByte(dotted, '.'); i >= 0 {
-		parent, _ = settingsValueAt(values, dotted[:i]).(map[string]interface{})
-		leaf = dotted[i+1:]
-	}
-	_, ok := parent[leaf]
-	return ok
 }
 
 func settingsValueAt(values map[string]interface{}, dotted string) interface{} {

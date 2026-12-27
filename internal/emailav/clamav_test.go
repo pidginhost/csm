@@ -211,3 +211,30 @@ func TestClamdScannerStartsOnConfiguredSocket(t *testing.T) {
 		t.Fatalf("scanner uses %q, want the trusted socket", s.path())
 	}
 }
+
+// A slow discovery can finish after a later probe found a working socket.
+// Its failed dial belongs to the old path, not the one the API will show.
+func TestClamdScannerStatusDuringRediscovery(t *testing.T) {
+	dir := t.TempDir()
+	working := filepath.Join(dir, "up")
+	l, err := net.Listen("unix", working)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+
+	s := NewClamdScanner(filepath.Join(dir, "down"))
+	s.find = func() string {
+		// The next interval starts before this search returns.
+		s.nextResolve = time.Time{}
+		s.find = func() string { return working }
+		if !s.Available() {
+			t.Fatal("second probe did not find the new socket")
+		}
+		return ""
+	}
+	available := s.Available()
+	if path := s.Socket(); path != working || !available {
+		t.Fatalf("socket = %q available = %v, want %q up", path, available, working)
+	}
+}

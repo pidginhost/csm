@@ -2082,17 +2082,17 @@ POST /api/v1/settings/firewall/revert           Revert tentative firewall change
 
 Sections map to top-level config keys: `alerts`, `auto_response`, `challenge`, `reputation`, `performance`, `infra_ips`, `sentry`, etc.
 
-A read returns the values in effect, with `conf.d` merged. `drop_in_fields` lists the fields that a `conf.d` drop-in sets or adds entries to.
+A read returns the values on disk with `conf.d` merged. `drop_in_fields` lists fields that a drop-in sets, resets or adds entries to. Its subset `drop_in_resets` identifies resets, including those from a null parent section. An empty field name means the section itself.
 
 A write persists to `csm.yaml`, re-records the integrity hash, and hot-reloads where possible. Restart-required changes are queued for `/api/v1/settings/restart`. Invalid field values return 422 and do not touch disk. That includes an integer outside the `min` and `max` the schema shows for its field. The limits apply to the values a request sends, not to values already in `csm.yaml`.
 
 Section writes, the firewall tentative apply and `/api/v1/verified-bots/apply` need the `etag` of the matching GET in an `If-Match` header. If `csm.yaml` changed since that GET, including by hand, the write returns 412. Read the current values and send the change again. When files in `conf.d` changed since the configuration was signed, the 412 has `"code": "confd_changed"`. Review those files and run `csm rehash` first.
 
-`warnings` lists saved changes that have no effect because a `conf.d` drop-in sets the same value or adds the entry a list lost. `applied` is empty when no running value changed.
+`warnings` lists saved changes that have no effect because a `conf.d` drop-in overrides a value, resets a list or adds back a removed entry. `applied` is empty when no running value changed.
 
 ### Fields the API refuses to change
 
-Fields marked `file_only` in the schema are shown but refused on write with a 422. These are fields that name a command, an executable, a file path, a socket or an environment variable that the daemon acts on as root. You can change them only in `csm.yaml`.
+Fields marked `file_only` in the schema are shown but refused on write with a 422. These are fields that name a command, an executable, a file path, a socket or an environment variable that the daemon acts on as root. Edit them in `csm.yaml` or the drop-in that sets them.
 
 Changing `reputation.upstream.url` or `reputation.rspamd.url` has extra rules:
 

@@ -133,3 +133,61 @@ func TestNullableSettingsDefaultToEnabled(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsGETDropInMergeSemantics(t *testing.T) {
+	const main = "hostname: host.example\ninfra_ips: [192.0.2.1]\nauto_response:\n  dry_run: false\n"
+	for _, tc := range []struct {
+		name, fragment, section, field string
+		marked, reset                  bool
+	}{
+		{"empty value preserves list", "infra_ips:\n", "infra_ips", "", false, false},
+		{"empty sequence adds nothing", "infra_ips: []\n", "infra_ips", "", false, false},
+		{"null clears list", "infra_ips: null\n", "infra_ips", "", true, true},
+		{"null clears section", "auto_response: ~\n", "auto_response", "dry_run", true, true},
+		{"empty section ignored", "auto_response:\n", "auto_response", "dry_run", false, false},
+		{"typed switch", "auto_response:\n  dry_run: off\n", "auto_response", "dry_run", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := newMergedSettingsTestServer(t, main, tc.fragment)
+			w := httptest.NewRecorder()
+			s.apiSettingsGet(w, httptest.NewRequest(http.MethodGet, settingsURLPrefix+tc.section, nil))
+			var reply struct {
+				Values map[string]any `json:"values"`
+				DropIn []string       `json:"drop_in_fields"`
+				Reset  []string       `json:"drop_in_resets"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusOK {
+				t.Fatalf("GET: %d %v", w.Code, err)
+			}
+			if slices.Contains(reply.DropIn, tc.field) != tc.marked || slices.Contains(reply.Reset, tc.field) != tc.reset {
+				t.Errorf("drop-ins = %v, resets = %v, want marked %t, reset %t for %q", reply.DropIn, reply.Reset, tc.marked, tc.reset, tc.field)
+			}
+			if tc.section == "auto_response" {
+				got, ok := reply.Values["dry_run"]
+				if !ok || tc.reset && got != nil || !tc.reset && got != false {
+					t.Errorf("dry_run = %#v, want false unless reset", got)
+				}
+			} else if list, ok := reply.Values["infra_ips"].([]any); !ok || tc.reset && len(list) != 0 || !tc.reset && (len(list) != 1 || list[0] != "192.0.2.1") {
+				t.Errorf("unexpected infra_ips: %v", reply.Values["infra_ips"])
+			}
+		})
+	}
+}
+
+func TestSettingsPOSTWarnsWhenDropInClearsList(t *testing.T) {
+	main := strings.Split(sparseSettingsYAML, "integrity:")[0]
+	s, _, _ := newMergedSettingsTestServer(t, main, "reputation:\n  whitelist: null\n")
+	w := postSettings(s, "reputation", `{"changes":{"whitelist":["192.0.2.9"]}}`)
+	var reply struct {
+		Warnings []fieldError `json:"warnings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("POST: %d %v", w.Code, err)
+	}
+	for _, warning := range reply.Warnings {
+		if warning.Field == "whitelist" && strings.Contains(warning.Message, "conf.d") && strings.Contains(warning.Message, "reset") {
+			return
+		}
+	}
+	t.Errorf("no warning that the drop-in reset the list: %v", reply.Warnings)
+}

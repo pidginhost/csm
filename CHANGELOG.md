@@ -208,7 +208,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `smtp_block` no longer stops the host's own Postfix, Exim or Stalwart server from sending mail when its user is not listed.
 - On Plesk, one HTTPS request no longer counts twice toward login, flood, scanner and other web attack alerts.
 - WordPress sites that read another site's API or feeds are no longer reported as User-Agent spoofing and blocked by default.
-- The Settings page now marks values and list entries that come from a `conf.d` drop-in file, and shows that unset default-on switches are enabled.
+- Settings shows which fields drop-ins set, reset or extend and which switches are enabled by default.
 - Findings now name the current account when a new account gets the user ID of a removed one.
 - The Email page now shows ClamAV as down whenever the email scanner cannot reach it.
 - A scan worker that passes its memory limit only for a moment is no longer stopped.

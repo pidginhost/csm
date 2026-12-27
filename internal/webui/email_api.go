@@ -248,9 +248,7 @@ func (s *Server) apiEmailAVStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if clamd := s.emailClamd.Load(); clamd != nil {
-		// Available can move the scanner to another socket, so it goes first.
-		resp.ClamdAvailable = clamd.Available()
-		resp.ClamdSocket = clamd.Socket()
+		resp.ClamdSocket, resp.ClamdAvailable = clamd.SocketStatus()
 	} else {
 		// No scanner runs. Resolve the socket the way one would: when the
 		// configured path is not answering, a scanner uses a discovered one.

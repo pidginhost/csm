@@ -44,7 +44,20 @@ func (s *ClamdScanner) Name() string { return "clamav" }
 
 // Available checks if clamd is reachable by attempting a connection.
 func (s *ClamdScanner) Available() bool {
-	return clamdAccepts(s.path()) || s.findAgain() && clamdAccepts(s.path())
+	_, available := s.SocketStatus()
+	return available
+}
+
+// SocketStatus pairs the result with the path actually probed. Another
+// caller can switch sockets while a dial or discovery is in progress.
+func (s *ClamdScanner) SocketStatus() (string, bool) {
+	path := s.path()
+	if clamdAccepts(path) {
+		return path, true
+	}
+	found := s.findAgain()
+	current := s.path()
+	return current, (found || current != path) && clamdAccepts(current)
 }
 
 // Socket is the socket the scanner sends mail to.
