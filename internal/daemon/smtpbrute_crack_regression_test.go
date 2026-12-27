@@ -377,3 +377,44 @@ func TestSMTPCrackTruncatedLoginCannotEstablishSource(t *testing.T) {
 		t.Fatal("overlong login protected a different account")
 	}
 }
+
+// Known use of a mailbox excuses mistyped passwords, not a guessing run that
+// login standing would not excuse either.
+func TestSMTPCrackHistoryExcusesLimitedFailures(t *testing.T) {
+	const second, third = "two@example.com", "three@example.com"
+	for _, tc := range []struct {
+		name    string
+		known   []string // mailboxes the address already uses
+		guessed string   // mailbox that takes the failures up to the limit
+	}{
+		{"own mailbox", []string{standingBox}, standingBox},
+		{"other mailboxes", []string{second, third}, standingBox},
+		{"guesses on another mailbox", []string{standingBox}, second},
+	} {
+		for _, over := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/over=%v", tc.name, over), func(t *testing.T) {
+				r := newCrackRig(t)
+				for _, mailbox := range tc.known {
+					r.smtp.RecordSuccess(crackIP, mailbox)
+				}
+				r.clock.advance(11 * time.Minute)
+				smtp := crackProtos["smtp"]
+				guesses := standingFailureCap * r.smtp.perIPThreshold
+				if over {
+					guesses++
+				}
+				smtp.failN(r, crackIP, tc.guessed, guesses)
+				if tc.guessed != standingBox {
+					smtp.failN(r, crackIP, standingBox, 5)
+				}
+				critical := false
+				for _, f := range r.smtp.RecordSuccess(crackIP, standingBox) {
+					critical = critical || f.Check == "mail_account_compromised" && f.Severity == alert.Critical
+				}
+				if critical != over {
+					t.Errorf("Critical compromise = %v, want %v", critical, over)
+				}
+			})
+		}
+	}
+}

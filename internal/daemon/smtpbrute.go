@@ -699,7 +699,8 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 	failed, since := t.episodeFailedOn(ip, mailbox)
 	crackKey, cutoff := crackMailbox(account), now.Add(-t.window)
 	failures, successes := 0, 0
-	for _, e := range aliasEntries(t.ips, ip, t.aliased) {
+	own := aliasEntries(t.ips, ip, t.aliased)
+	for _, e := range own {
 		e.syncCrackHistory(generation)
 		failures += countTimesAtOrAfter(e.failedAccounts[crackKey], cutoff)
 		successes += countTimesAtOrAfter(e.successAccounts[crackKey], cutoff)
@@ -709,10 +710,14 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 		// Consult restored IMAP history only when the counts could
 		// produce a crack. Looking up IP aliases can scan the tracker.
 		var entries []*mailIPEntry
-		if passwordCracked(failures, successes, false) {
+		suspect := passwordCracked(failures, successes, false)
+		if suspect {
 			entries = aliasEntries(t.mail.ips, ip, t.mail.aliased)
 		}
 		established, otherMailboxes = t.spray.smtpGoodSource(ip, crackKey, t.window, entries)
+		if suspect && t.pastTrustLimit(own, cutoff) {
+			established, otherMailboxes = false, 0
+		}
 	}
 	compromise := t.mail != nil && crackKey != "" && passwordCracked(failures, successes, established)
 	// Shared evidence, including other addresses in a /64, gates earning
@@ -754,6 +759,25 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 	}
 	t.findingsEmitted += int64(len(findings))
 	return findings
+}
+
+// pastTrustLimit reports whether the address failed on one mailbox more often
+// than login standing excuses. Known use of a mailbox then excuses no guess.
+// Caller must hold t.mu.
+func (t *smtpAuthTracker) pastTrustLimit(entries []*smtpIPEntry, cutoff time.Time) bool {
+	if t.perIPThreshold <= 0 {
+		return false
+	}
+	failures := make(map[string]int)
+	for _, e := range entries {
+		for mailbox, times := range e.failedAccounts {
+			failures[mailbox] += countTimesAtOrAfter(times, cutoff)
+			if failures[mailbox] > standingFailureCap*t.perIPThreshold {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // noteFreshLogin counts a clean login from an address not yet known to use

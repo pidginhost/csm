@@ -516,7 +516,7 @@ A login after repeated failures on its own mailbox is judged by the same rule as
 - Failures during a mail authentication outage and Exim's temporary failures (a 4xx reply) never count.
 - A login read from a mail log file that any local user can write only alerts. It withdraws no standing or trust.
 - Failures over SMTP and over IMAP or POP3 are counted separately. The alerts share one quiet period (`mail_bruteforce_suppress_min`), so one stolen password used over both alerts once.
-- An address that already uses the mailbox is not reported. A clean login over any mail protocol must be at least one SMTP brute-force window old. After a gap of more than a day, the next login starts that history again.
+- An address that already uses the mailbox is not reported. A clean login over any mail protocol must be at least one SMTP brute-force window old. After a gap of more than a day, the next login starts that history again. That history excuses no guess once the address passes ten times `smtp_bruteforce_threshold` failures on one mailbox inside the window.
 - The rule needs the spray memory to know such addresses. With `mail_spray_window_min: 0` it is off for SMTP. Enabling it starts a fresh count.
 
 ### Preparing Dovecot on Postfix hosts
