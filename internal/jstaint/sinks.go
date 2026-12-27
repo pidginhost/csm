@@ -8,6 +8,7 @@ const (
 	sinkFetchURL      = "fetch url argument"
 	sinkFetchBody     = "fetch body option"
 	sinkFetchReferrer = "fetch referrer option"
+	sinkFetchHeader   = "fetch headers option"
 	sinkBeaconURL     = "navigator.sendBeacon url argument"
 	sinkBeaconData    = "navigator.sendBeacon data argument"
 )
@@ -114,10 +115,10 @@ func (a *analysis) checkCallSink(call *js.CallExpr, args []value, isFetch, isBea
 	}
 }
 
-// evalFetchInit records a tainted scalar body or referrer in fetch's second
-// argument, which must be a plain object literal in version 1. Evaluating the
-// literal through the heap preserves computed, spread, and duplicate-property
-// semantics without evaluating any property twice.
+// evalFetchInit records a tainted scalar body, referrer or header value in
+// fetch's second argument, which must be a plain object literal in version 1.
+// Evaluating the literal through the heap preserves computed, spread, and
+// duplicate-property semantics without evaluating any property twice.
 func (a *analysis) evalFetchInit(call *js.CallExpr, dest value, initExpr js.IExpr, st *state) {
 	_, ok := ungroupExpr(initExpr).(*js.ObjectExpr)
 	if !ok {
@@ -127,8 +128,10 @@ func (a *analysis) evalFetchInit(call *js.CallExpr, dest value, initExpr js.IExp
 	init := a.evalExpr(initExpr, st)
 	body := a.readField(st, init, fieldKey{kind: fieldNamed, name: "body"})
 	referrer := a.readField(st, init, fieldKey{kind: fieldNamed, name: "referrer"})
+	headers := a.readField(st, init, fieldKey{kind: fieldNamed, name: "headers"})
 	a.recordBody(dest, body, call, 1, sinkFetchBody)
 	a.recordBody(dest, referrer, call, 1, sinkFetchReferrer)
+	a.recordBody(dest, a.readField(st, headers, fieldKey{kind: fieldWild}), call, 1, sinkFetchHeader)
 }
 
 // evalCallReturn returns the value a call propagates for the value-preserving

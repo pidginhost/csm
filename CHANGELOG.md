@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The deep scan now reads names written as template strings, so it finds more keyloggers in minified JavaScript.
 - The deep scan now follows keystrokes past early exits from loops and blocks, so it finds more JavaScript keyloggers.
 - The deep scan now also checks JavaScript that runs when a page loads, closes or is clicked for keyloggers.
+- The deep scan now also finds JavaScript keyloggers that send the keys in request headers.
 
 ### Changed
 

@@ -170,7 +170,7 @@ CSM limits the work it repeats for calls nested in each other. A file built to e
 
 ### JavaScript keylogger analysis
 
-`js_keylogger_dataflow` finds JavaScript that sends keystrokes away. It uses AST data-flow analysis: it follows a key-event value until it reaches a fetch, sendBeacon, XHR, WebSocket, or resource `.src` sink. That includes flows laundered through variables, which regex rules cannot express.
+`js_keylogger_dataflow` finds JavaScript that sends keystrokes away. It uses AST data-flow analysis: it follows a key-event value until it reaches a fetch, sendBeacon, XHR, WebSocket, or resource `.src` sink. For fetch and XHR that is the address, the body or a header. That includes flows laundered through variables, which regex rules cannot express.
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 
