@@ -193,6 +193,9 @@ function loadQuarantine() {
         updateBulkRestore();
     }).catch(function(err){ CSM.loadError(document.getElementById('quarantine-content'), loadQuarantine, { title: 'Failed to load quarantined files', error: err }); });
 }
+function warnRestoreLoss(data) {
+    CSM.toast('Restored: ' + data.path + '. Not kept: ' + data.not_kept, 'warning');
+}
 function restoreFile(id) {
     if (_quarMutationBusy) return;
     // Restoring puts a detected file back on a live site.
@@ -200,7 +203,7 @@ function restoreFile(id) {
         return withQuarantineMutation(function() {
             return CSM.post('/api/v1/quarantine-restore', {id: id}, { timeoutMs: 0 }).then(function(data){
                 if (data.error) { CSM.toast('Error: ' + data.error, 'error'); }
-                else if (data.not_kept) { CSM.toast('Restored: ' + data.path + '. Not kept: ' + data.not_kept, 'warning'); }
+                else if (data.not_kept) { warnRestoreLoss(data); }
                 else { CSM.toast('Restored: ' + data.path, 'success'); }
             }).catch(function(e){ CSM.toast(CSM.errorText(e), 'error'); }).then(loadQuarantine);
         });
@@ -287,17 +290,23 @@ if (bulkRestoreBtn) {
         if (ids.length === 0) return;
         CSM.confirm('Restore ' + ids.length + ' file(s)? A re-scan is recommended after restore.', { danger: true, okLabel: 'Restore' }).then(function() {
             return withQuarantineMutation(function() {
-                var succeeded = 0, failed = 0;
+                var succeeded = 0, failed = 0, lost = false;
                 var chain = Promise.resolve();
                 ids.forEach(function(id) {
                     chain = chain.then(function() {
                         return CSM.post('/api/v1/quarantine-restore', {id: id}, { timeoutMs: 0 })
-                            .then(function() { succeeded++; })
+                            .then(function(data) {
+                                succeeded++;
+                                if (data.not_kept) {
+                                    lost = true;
+                                    warnRestoreLoss(data);
+                                }
+                            })
                             .catch(function() { failed++; });
                     });
                 });
                 return chain.then(function() {
-                    CSM.toast('Restored ' + succeeded + ' of ' + (succeeded + failed) + ' file(s)', failed > 0 ? 'warning' : 'success');
+                    CSM.toast('Restored ' + succeeded + ' of ' + (succeeded + failed) + ' file(s)', failed > 0 || lost ? 'warning' : 'success');
                 }).then(loadQuarantine);
             }, { id: 'bulk-restore-btn', html: '<i class="ti ti-restore me-1"></i>Restoring...' });
         }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });

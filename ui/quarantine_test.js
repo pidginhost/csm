@@ -230,3 +230,20 @@ test('Cleanup History preview failure shows one error', async () => {
     await settle();
     assert.deepEqual(toasts, [['Preview failed: backup not found', 'error']]);
 });
+
+test('Quarantine bulk restore names each loss beside the restored path', async () => {
+    const page = await quarantinePage([file('a'), file('b')]);
+    const toasts = [];
+    page.window.CSM.toast = (message, kind) => toasts.push({ message, kind });
+    tick(page, page.document.getElementById('q-select-all'));
+    page.document.getElementById('bulk-restore-btn').click();
+    await settle();
+    page.respond('/api/v1/quarantine-restore', 200, { path: '/home/alice/a', not_kept: 'extended attributes on 1 entries' });
+    await settle();
+    page.respond('/api/v1/quarantine-restore', 200, { path: '/home/alice/b' });
+    await settle();
+    assert.deepEqual(toasts, [
+        { message: 'Restored: /home/alice/a. Not kept: extended attributes on 1 entries', kind: 'warning' },
+        { message: 'Restored 2 of 2 file(s)', kind: 'warning' }
+    ]);
+});

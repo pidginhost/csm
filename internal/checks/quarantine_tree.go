@@ -43,16 +43,33 @@ func copyQuarantineDirectory(source, quarantine *safepath.Dir, path, qPath strin
 		return fmt.Errorf("not enough free space to quarantine the directory: it has %d MiB, and %s has %d MiB free. Nothing was moved", size>>20, filepath.Dir(qPath), free>>20)
 	}
 
+	// The API discovers entries by their sidecars. Keep both names private
+	// until the last copy is durable and publish without replacing evidence.
+	pending, pendingName, err := quarantine.CreatePrivateTemp()
+	if err != nil {
+		return fmt.Errorf("staging the quarantine copy: %w", err)
+	}
+	pendingPath := filepath.Join(filepath.Dir(qPath), pendingName, name)
+	copyPath := pendingPath
 	keepCopy := false
 	defer func() {
 		if !keepCopy {
-			err = errors.Join(err, discardQuarantineTree(quarantine, name, qPath))
+			if copyPath == qPath {
+				err = errors.Join(err, quarantine.RemoveAll(name))
+			}
+			err = errors.Join(err, discardQuarantineTree(pending, name, pendingPath))
+		}
+		_ = pending.Close()
+		if !keepCopy || copyPath == qPath {
+			if cleanupErr := quarantine.RemoveDir(pendingName); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("removing quarantine staging directory: %w", cleanupErr))
+			}
 		}
 	}()
-	if err = tree.Copy(source, sourceName, quarantine, name); err != nil {
+	if err = tree.Copy(source, sourceName, pending, name); err != nil {
 		return refuseUnmovableTree(err)
 	}
-	if err = quarantinefs.WriteExclusive(qPath+".meta", bytes.NewReader(metadata), 0600); err != nil {
+	if err = quarantinefs.WriteExclusive(pendingPath+".meta", bytes.NewReader(metadata), 0600); err != nil {
 		return fmt.Errorf("writing quarantine directory metadata: %w", err)
 	}
 	quarantineTreeCopied(path)
@@ -80,7 +97,7 @@ func copyQuarantineDirectory(source, quarantine *safepath.Dir, path, qPath strin
 	putBack := func(cause error) error {
 		if backErr := stage.RenameTo(safepath.StagedTree, source, sourceName); backErr != nil {
 			keepStage, keepCopy = true, true
-			return fmt.Errorf("%w; the directory is retained in %s and a copy of the checked one at %s: %w", cause, stagePath, qPath, backErr)
+			return fmt.Errorf("%w; the directory is retained in %s and a copy of the checked one at %s: %w", cause, stagePath, copyPath, backErr)
 		}
 		if syncErr := errors.Join(stage.Sync(), source.Sync()); syncErr != nil {
 			return fmt.Errorf("%w; the original name is back but its sync failed: %w", cause, syncErr)
@@ -100,16 +117,24 @@ func copyQuarantineDirectory(source, quarantine *safepath.Dir, path, qPath strin
 
 	// No path of the account leads here now. A process that already had the
 	// tree open can still write; what it changes after this copy stays.
-	if err = tree.Copy(stage, safepath.StagedTree, quarantine, name); err != nil {
+	if err = tree.Copy(stage, safepath.StagedTree, pending, name); err != nil {
 		return putBack(refuseUnmovableTree(err))
 	}
-	if err = recordQuarantineLoss(qPath, metadata, tree.NotKept()); err != nil {
+	metadata, err = refreshQuarantineRecord(pendingPath, info, captured, metadata)
+	if err != nil {
 		return putBack(err)
 	}
-	if err = syncQuarantineCopy(quarantine, name); err == nil {
-		err = syncQuarantineDirectory(quarantine)
+	if err = recordQuarantineLoss(pendingPath, metadata, tree.NotKept()); err != nil {
+		return putBack(err)
 	}
-	if err != nil {
+	if err = syncQuarantineCopy(pending, name); err != nil {
+		return putBack(fmt.Errorf("syncing the quarantine copy: %w", err))
+	}
+	if err = pending.RenameTo(name, quarantine, name); err != nil {
+		return putBack(fmt.Errorf("publishing quarantine directory: %w", err))
+	}
+	copyPath = qPath
+	if err = syncQuarantineDirectory(quarantine); err != nil {
 		return putBack(fmt.Errorf("syncing the quarantine directory: %w", err))
 	}
 	// The name must be gone for good before the first file is deleted.
@@ -117,7 +142,13 @@ func copyQuarantineDirectory(source, quarantine *safepath.Dir, path, qPath strin
 		return putBack(fmt.Errorf("syncing the original location: %w", err))
 	}
 
+	if err = pending.RenameTo(name+".meta", quarantine, name+".meta"); err != nil {
+		return putBack(fmt.Errorf("publishing quarantine record: %w", err))
+	}
 	keepCopy = true
+	if err = quarantine.Sync(); err != nil {
+		return putBack(fmt.Errorf("syncing the quarantine record at %s: %w", qPath, err))
+	}
 	left, removeErr := tree.Remove(stage, safepath.StagedTree)
 	if left > 0 {
 		keepStage = true
@@ -133,7 +164,15 @@ func copyQuarantineDirectory(source, quarantine *safepath.Dir, path, qPath strin
 	if err != nil {
 		return &quarantineCompletedWarning{message: fmt.Sprintf("directory quarantined at %s, but %s could not be cleaned up: %v", qPath, stagePath, err)}
 	}
-	return quarantineTreeWarning(tree.OutsideLinks(), tree.NotKept())
+	warning := quarantineTreeWarning(tree.OutsideLinks(), tree.NotKept())
+	if _, statErr := source.Lstat(sourceName); !errors.Is(statErr, os.ErrNotExist) {
+		message := fmt.Sprintf("directory quarantined at %s, but cannot confirm removal of %s. Check the original path", qPath, path)
+		if warning != nil {
+			message += ". Warning: " + warning.Error()
+		}
+		return &quarantineCompletedWarning{message: message, keepOpen: true}
+	}
+	return warning
 }
 
 func quarantineTreeWarning(links int, notKept string) error {
