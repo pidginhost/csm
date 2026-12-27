@@ -1122,6 +1122,11 @@ func TestBodyHasMalwarePattern_GrantsUnderOtherQuoting(t *testing.T) {
 			t.Errorf("harmless body malicious: %s", b)
 		}
 	}
+	for _, b := range mssqlQuietBodies() {
+		if bodyHasMalwarePattern(b, dbObjectSQL{create: b, mode: "ANSI_QUOTES,MSSQL"}) {
+			t.Errorf("harmless body malicious in MSSQL mode: %s", b)
+		}
+	}
 }
 
 // foreignRowGrantBodies are triggers on a table whose text a visitor controls.
@@ -1211,6 +1216,31 @@ func mariaDBGrantBodies() []string {
 	}
 }
 
+// mssqlGrantBodies compile only in that mode of MariaDB: a name can be in brackets.
+func mssqlGrantBodies() []string {
+	g := `'a:1:{s:13:"administrator";b:1;}'`
+	return []string{
+		"UPDATE [wp_usermeta] SET [meta_value] = " + g,
+		"UPDATE (SELECT 1 [a]]set]) [x] JOIN [wp_usermeta] m ON [x].[a]]set] SET m.[meta_value] = " + g,
+		"UPDATE (SELECT 1 [ set ' ]) x JOIN wp_usermeta m ON 1 SET m.meta_value = " + g,
+		`UPDATE (SELECT 1 [a\]) x JOIN wp_usermeta m ON 1 SET m.meta_value = ` + g,
+		"UPDATE (SELECT 1 `[`, 1 \"[a\") x JOIN wp_usermeta m ON '[' = '[' /* [ */ SET m.meta_value = " + g,
+		"INSERT INTO[wp_usermeta]VALUES(NULL,5,'wp_capabilities'," + g + ")",
+		"BEGIN DECLARE [v ;] TEXT DEFAULT " + g + "; UPDATE wp_usermeta SET meta_value = [v ;]; END",
+		"BEGIN DECLARE [current_timestamp] TEXT DEFAULT " + g + "; UPDATE wp_usermeta SET meta_value = [current_timestamp]; END",
+		`EXECUTE IMMEDIATE CONCAT('UPDATE wp_user','meta SET meta_value = ''a:1:{s:13:"admin','istrator";b:1;}''')`,
+	}
+}
+
+func mssqlQuietBodies() []string {
+	return []string{
+		`BEGIN /* Rebuild the monthly report: read all orders of the period, count them and store the sum. Runs at night. */
+			DECLARE n INT DEFAULT 0; SELECT COUNT(*) INTO n FROM [seen] WHERE [id] > 0; UPDATE [seen] SET [id] = n WHERE [id] = 0; END`,
+		"BEGIN DECLARE n INT; SELECT COUNT(*) INTO n FROM [wp_usermeta] WHERE [meta_value] LIKE '%administrator%'; UPDATE [seen] SET [id] = n; END",
+		"UPDATE [wp_usermeta] SET [meta_value] = 'a:0:{}' WHERE [meta_value] LIKE '%administrator%'",
+	}
+}
+
 // preparedGrantBodies are procedures that write the role with a prepared text.
 func preparedGrantBodies() []string {
 	run := " PREPARE q FROM @s; EXECUTE q; END"
@@ -1236,6 +1266,11 @@ func TestBodyHasMalwarePattern_GrantsFromOtherReadings(t *testing.T) {
 	for _, b := range bodies {
 		if !bodyHasMalwarePattern(b) {
 			t.Errorf("administrator grant not malicious: %s", b)
+		}
+	}
+	for _, b := range mssqlGrantBodies() {
+		if !bodyHasMalwarePattern(b, dbObjectSQL{create: b, mode: "ANSI_QUOTES,MSSQL"}) {
+			t.Errorf("administrator grant not malicious in MSSQL mode: %s", b)
 		}
 	}
 }
@@ -1290,6 +1325,7 @@ func TestDBObjectsJudgedByTheirStatement(t *testing.T) {
 		{backslash, "ANSI_QUOTES\t" + update + strings.ReplaceAll(backslash, "`", `"`), nil, []string{`f\\x`}, true},
 		{backslash, "ANSI_QUOTES\t" + update + `SET NEW.meta_value = "f\\"('admin','istrator'), @a = "meta_key"`, nil, []string{`f\\`}, true},
 		{backslash, "ANSI_QUOTES,MSSQL\t" + update + "SET NEW.[meta_value] = 'administrator'", nil, nil, true},
+		{backslash, "ANSI_QUOTES,MSSQL\t" + update + "SET @r = [f``]]\\\\x]('administrator', NEW.meta_value)", nil, []string{"f``]\\\\x"}, true},
 	} {
 		mode, create, ok := strings.Cut(tc.create, "\t")
 		if !ok {

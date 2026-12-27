@@ -220,8 +220,8 @@ func TestAdministratorGrantsRunOnServer(t *testing.T) {
 		check("PROCEDURE", "CREATE PROCEDURE grant_role() ", body, "CALL grant_role()")
 	}
 	if strings.Contains(version, "MariaDB") {
-		for _, name := range []string{"regexp_like", "substring ", `"f\x"`, `"f\"`, "`f\\x`"} {
-			mode := map[byte]string{'"': "ANSI_QUOTES", '`': "NO_BACKSLASH_ESCAPES"}[name[0]]
+		for _, name := range []string{"regexp_like", "substring ", `"f\x"`, `"f\"`, "`f\\x`", "[f``]]\\x]"} {
+			mode := map[byte]string{'"': "ANSI_QUOTES", '`': "NO_BACKSLASH_ESCAPES", '[': "MSSQL"}[name[0]]
 			execCleanupSQL(t, root, "SET sql_mode = '"+mode+"'")
 			execCleanupSQL(t, root, "CREATE FUNCTION "+name+"(a TEXT, INOUT b TEXT) RETURNS INT DETERMINISTIC BEGIN SET b = a; RETURN 1; END")
 			check("TRIGGER", "CREATE TRIGGER grant_role BEFORE UPDATE ON wp_usermeta FOR EACH ROW ",
@@ -231,6 +231,16 @@ func TestAdministratorGrantsRunOnServer(t *testing.T) {
 		execCleanupSQL(t, root, "SET sql_mode = 'MSSQL'")
 		check("TRIGGER", "CREATE TRIGGER grant_role BEFORE UPDATE ON wp_usermeta FOR EACH ROW ",
 			"SET NEW.[meta_value] = '"+role+"'", "UPDATE wp_usermeta SET meta_key = 'wp_capabilities', meta_value = 'x'")
+		for _, body := range mssqlGrantBodies() {
+			check("PROCEDURE", "CREATE PROCEDURE grant_role() ", body, "CALL grant_role()")
+		}
+		for _, body := range mssqlQuietBodies() {
+			execCleanupSQL(t, root, "CREATE PROCEDURE grant_role() "+body)
+			if scanFindsMalicious(t, creds, "grant_role") {
+				t.Errorf("harmless body malicious: %s", body)
+			}
+			execCleanupSQL(t, root, "DROP PROCEDURE grant_role")
+		}
 	}
 }
 

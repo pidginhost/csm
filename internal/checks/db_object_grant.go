@@ -50,17 +50,23 @@ func lexDBObject(sql, mode string) dbObjectCode {
 			escapes += quote
 		}
 	}
+	if strings.Contains(mode, "MSSQL") { // a MariaDB mode with names in brackets
+		quoted += `|\[(?:[^\]]|\]\])*\]`
+	}
 	for _, m := range regexp.MustCompile("(?s)("+quoted+")"+dbObjectTokens).FindAllStringSubmatch(sql, -1) {
 		switch {
 		case m[1] != "":
-			quote := m[1][:1]
+			kind, quote := m[1][0], m[1][len(m[1])-1:]
 			text := m[1][1 : len(m[1])-1]
-			if quote == "`" {
+			if kind == '[' {
+				kind = '`'
+			}
+			if kind == '`' {
 				text = strings.ToLower(text)
 			} else if strings.Contains(escapes, quote) {
 				text = dbEscapeRe.ReplaceAllString(text, "$1")
 			}
-			c.tokens = append(c.tokens, dbObjectToken{quote[0], strings.ReplaceAll(text, quote+quote, quote)})
+			c.tokens = append(c.tokens, dbObjectToken{kind, strings.ReplaceAll(text, quote+quote, quote)})
 		case m[2] != "":
 			c.tokens = append(c.tokens, dbObjectToken{'w', lowerASCII(m[2])})
 		case m[3] != "":
@@ -113,9 +119,6 @@ func holdsAdministrator(text string) bool {
 // counts as a grant. A hit can drop the object, which leaves a backup, so code
 // that only looks for the role or takes it away must not match.
 func grantsAdministrator(sql dbObjectSQL) bool {
-	if strings.Contains(sql.mode, "MSSQL") { // a MariaDB mode with names in brackets
-		return true
-	}
 	c := lexDBObject(sql.create, sql.mode)
 	c.functions = sql.functions
 	if !c.role {
