@@ -155,6 +155,7 @@ The sections below are reference material for edge cases of attachment scanning 
 - If decoding or multipart parsing reports an error, recovered content and later attachments are still scanned, and the message is reported as incompletely scanned.
 - A malformed parameter in a message header does not stop extraction. If the content type cannot be read, the multipart boundary is malformed, a name cannot be decoded, or a name or boundary is given twice with different values, the message is reported as incompletely scanned.
 - When a content type, disposition or transfer encoding header repeats, the first one is used. If another one would make CSM handle the part differently, the message is reported as incompletely scanned.
+- Comments and parameters in a transfer encoding header are ignored. If the encoding is unknown or other text follows it, the message is reported as incompletely scanned.
 - An attached message whose headers cannot be read is scanned as one file, and the mail is reported as incompletely scanned.
 - Extraction size and MIME nesting limits still apply.
 

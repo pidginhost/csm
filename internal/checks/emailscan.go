@@ -305,8 +305,8 @@ func decodeBase64Body(raw []byte, contentType, transferEncoding string) string {
 		if depth >= 16 {
 			return
 		}
-		encoding := strings.ToLower(strings.TrimSpace(withoutMIMEComments(cte)))
-		mediaType, boundary := emime.ParseContentType(withoutMIMEComments(ct))
+		encoding := emime.ParseTransferEncoding(cte)
+		mediaType, boundary := emime.ParseContentType(emime.WithoutComments(ct))
 		visit := func(part []byte) {
 			reader := bufio.NewReader(bytes.NewReader(part))
 			headers, err := textproto.NewReader(reader).ReadMIMEHeader()
@@ -370,50 +370,4 @@ func visitBase64MIMEParts(body []byte, boundary string, visit func([]byte)) {
 	if start >= 0 {
 		visit(body[start:])
 	}
-}
-
-// MIME comments are allowed around tokens, but parentheses inside quoted
-// parameters (notably boundary values) are literal. Keep a space where a
-// comment was removed so separate tokens cannot be joined accidentally.
-func withoutMIMEComments(value string) string {
-	var out strings.Builder
-	depth := 0
-	quoted := false
-	for i := 0; i < len(value); i++ {
-		b := value[i]
-		if depth > 0 {
-			switch b {
-			case '\\':
-				if i+1 < len(value) {
-					i++
-				}
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
-			continue
-		}
-		if quoted {
-			out.WriteByte(b)
-			if b == '\\' && i+1 < len(value) {
-				i++
-				out.WriteByte(value[i])
-			} else if b == '"' {
-				quoted = false
-			}
-			continue
-		}
-		switch b {
-		case '(':
-			depth = 1
-			out.WriteByte(' ')
-		case '"':
-			quoted = true
-			out.WriteByte(b)
-		default:
-			out.WriteByte(b)
-		}
-	}
-	return out.String()
 }
