@@ -11,6 +11,10 @@ import (
 // top level starts.
 const maxCallNesting = 3
 
+// maxKeyNesting is maxCallNesting for calls that are given a key, a handler or
+// something that sends data.
+const maxKeyNesting = 8
+
 // callTarget is what one call expression calls.
 type callTarget struct {
 	call *js.CallExpr
@@ -607,10 +611,13 @@ func (a *analysis) callFuncs(fns funcSet, inv *invocation, st *state) (value, bo
 		return value{}, false
 	}
 	if !inv.literal && a.nesting >= maxCallNesting {
-		a.unfollowed = a.unfollowed || a.handlesKey(*inv, st) || slices.ContainsFunc(inv.args, func(v value) bool {
-			return v.host&hostSends != 0 || slices.ContainsFunc(v.fns, func(fn *funcInfo) bool { return fn.relevant })
+		lost := a.handlesKey(*inv, st) || a.relevantValue(inv.this, st) || slices.ContainsFunc(inv.args, func(v value) bool {
+			return a.relevantValue(v, st)
 		})
-		return a.startLater(fns, len(inv.args), st), false
+		if !lost || a.nesting >= maxKeyNesting {
+			a.unfollowed = a.unfollowed || lost
+			return a.startLater(fns, len(inv.args), st), false
+		}
 	}
 	var ret value
 	if a.tooMany(fns) && !a.handlesKey(*inv, st) {

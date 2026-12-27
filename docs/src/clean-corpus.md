@@ -143,6 +143,6 @@ PHP taint reads 10,171 inputs within its source limit, including 181 that comple
 
 PHP content analysis reads every file that contains a PHP opening tag.
 
-JavaScript admission receives all 10,178 files and completes analysis on 286. Seven are oversized and seven need more work than the limit allows. These JavaScript gaps, and parse errors, have explicit ceilings in the required gate. Canceled and panic outcomes have a zero ceiling.
+JavaScript admission receives all 10,178 files and completes analysis on 282. Seven are oversized and eleven need more work or deeper calls than the limits allow. These JavaScript gaps, and parse errors, have explicit ceilings in the required gate. Canceled and panic outcomes have a zero ceiling.
 
 Neither oversized nor unparsed inputs count as proof of successful analysis.

@@ -35,11 +35,21 @@ func TestCopiedProperties(t *testing.T) {
 
 func TestUnfinishedCalls(t *testing.T) {
 	for name, src := range map[string]string{
-		"deep argument": `function a(x){b(x)}function b(x){c(x)}function c(x){d(x)}function d(x){fetch(x)}document.onkeydown=e=>a(e.key);`,
+		"deep argument": deepArgument(maxKeyNesting),
 		"class depth":   `class C0{constructor(v){fetch(v)}}` + classChain() + fmt.Sprintf("document.onkeydown=e=>new C%d(e.key);", maxClassDepth),
 	} {
 		t.Run(name, func(t *testing.T) { requireWorkLimit(t, Analyze(t.Context(), []byte(src))) })
 	}
+	firstResult(t, deepArgument(maxCallNesting+1))
+}
+
+// deepArgument sends a key that calls functions in between hand on.
+func deepArgument(calls int) string {
+	var b strings.Builder
+	for i := range calls {
+		fmt.Fprintf(&b, "function f%d(x){f%d(x)}", i, i+1)
+	}
+	return b.String() + fmt.Sprintf("function f%d(x){fetch(x)}document.onkeydown=e=>f0(e.key);", calls)
 }
 
 func classChain() string {
@@ -131,7 +141,47 @@ func TestWideDispatcher(t *testing.T) {
 }
 
 func TestDepthDropsNoHandlerSilently(t *testing.T) {
-	requireWorkLimit(t, Analyze(t.Context(), []byte(`function a(h){b(h)}function b(h){c(h)}function c(h){d(h)}function d(h){document.onkeydown=h}a(e=>fetch(e.key));`)))
+	// through hands d what a is given, over calls helpers in between.
+	through := func(calls int) string {
+		src := "function a(h){f1(h)}"
+		for i := 1; i < calls; i++ {
+			src += fmt.Sprintf("function f%d(h){f%d(h)}", i, i+1)
+		}
+		return src + fmt.Sprintf("function f%d(h){d(h)}", calls)
+	}
+	for name, src := range map[string]string{
+		"handler":                 `function d(h){document.onkeydown=h}a(e=>fetch(e.key));`,
+		"sender":                  `function d(h){document.onkeydown=e=>h(e.key)}a(x=>fetch(x));`,
+		"browser sender":          `function d(h){document.onkeydown=e=>h(e.key)}a(fetch);`,
+		"held sender":             `function d(h){document.onkeydown=e=>h.s(e.key)}a({s:x=>fetch(x)});`,
+		"fallback handler":        `function d(h){document.onkeydown=h||function(){}}a(e=>fetch(e.key));`,
+		"fallback handler helper": `function g(e){fetch(e.key)}function d(h){document.onkeydown=h||function(){}}a(e=>g(e));`,
+		"handler object":          `function d(h){addEventListener("keydown",{handleEvent:h})}a(e=>fetch(e.key));`,
+		"handler object helper":   `function g(e){fetch(e.key)}function d(h){addEventListener("keydown",{handleEvent:h||function(){}})}a(e=>g(e));`,
+		"fallback sender":         `function d(h){document.onkeydown=e=>(h||function(){})(e.key)}a(x=>fetch(x));`,
+		"fallback event sender":   `function g(e){fetch(e.key)}function d(h){document.onkeydown=e=>(h||function(){})(e)}a(e=>g(e));`,
+		"stored sender":           `var o={s(){}};function d(h){o.s=h||o.s}a(x=>fetch(x));document.onkeydown=e=>o.s(e.key);`,
+		"stored handler":          `var o={s(){}};function d(h){o.s=h||o.s;document.onkeydown=o.s}a(e=>fetch(e.key));`,
+		"destructured handler":    `function g(e){fetch(e.key)}function d({x}){document.onkeydown=x||function(){}}a({x:e=>g(e)});`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			firstResult(t, through(3)+src)
+			requireWorkLimit(t, Analyze(t.Context(), []byte(through(maxKeyNesting)+src)))
+		})
+	}
+	firstResult(t, through(3)+`function d(h){document.onkeydown=h.s}a({s:e=>fetch(e.key)});`)
+	// The receiver can hold them as well.
+	const callsMethod = `function d(o){o.d()}a(o);`
+	for name, src := range map[string]string{
+		"own sender":   `var o={s:x=>fetch(x),d(){document.onkeydown=e=>this.s(e.key)}};`,
+		"own handler":  `function g(e){fetch(e.key)}var o={h:e=>g(e),d(){document.onkeydown=this.h||function(){}}};`,
+		"unknown name": `var o={[n]:x=>fetch(x),d(){document.onkeydown=e=>this[n](e.key)}};`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			firstResult(t, src+through(3)+callsMethod)
+			requireWorkLimit(t, Analyze(t.Context(), []byte(src+through(maxKeyNesting)+callsMethod)))
+		})
+	}
 }
 
 func TestCappedSourcesConverge(t *testing.T) {

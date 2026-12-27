@@ -1,6 +1,10 @@
 package jstaint
 
-import "github.com/tdewolff/parse/v2/js"
+import (
+	"slices"
+
+	"github.com/tdewolff/parse/v2/js"
+)
 
 // text returns the taint a value carries once JavaScript turns it into a
 // string. An array joins its elements and a form object its entries; a plain
@@ -175,7 +179,7 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		a.arrayPush(st, recv, args)
 	case "fill":
 		v := argValue(args, 0)
-		all := len(args) <= 1 && recv.allocOnly && len(recv.allocs) == 1 && soleCurrent(recv.allocs)
+		all := len(args) <= 1 && !slices.ContainsFunc(call.Args.List, func(x js.Arg) bool { return x.Rest }) && recv.allocOnly && len(recv.allocs) == 1 && soleCurrent(recv.allocs)
 		for id := range arrays.allocs {
 			o := st.mutObject(id)
 			st.note(objectHolder(id), v)
@@ -396,10 +400,12 @@ func (a *analysis) elementCallback(st *state, c *callTarget, args []value) (valu
 
 // objectAssign copies the properties of the later arguments into the first.
 func (a *analysis) objectAssign(st *state, args []value) value {
-	target := args[0]
-	for _, src := range args[1:] {
+	// A getter can allocate at the site of the target or of a later source.
+	held := st.holdAll(args)
+	for i := range held[1:] {
 		copied := &object{}
-		a.spreadInto(st, copied, src)
+		a.spreadInto(st, copied, st.now(held[i+1]))
+		target := st.now(held[0])
 		// A definite field already accounts for unknown writes in the
 		// source, including ones it overwrote.
 		if copied.elemMay {
@@ -414,5 +420,5 @@ func (a *analysis) objectAssign(st *state, args []value) value {
 			a.writeField(st, recv, fieldKeyOfName(name), f.value)
 		}
 	}
-	return target
+	return st.releaseAll(held)[0]
 }

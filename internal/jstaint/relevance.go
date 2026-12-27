@@ -183,6 +183,20 @@ func (a *analysis) relevant(o *object, st *state) bool {
 	return slices.ContainsFunc(v.fns, func(fn *funcInfo) bool { return fn.relevant }) || a.keysOrSends(v, st)
 }
 
+// relevantValue is relevant for a value and the objects it may be.
+func (a *analysis) relevantValue(v value, st *state) bool {
+	a.budget.work += len(v.fns)
+	if slices.ContainsFunc(v.fns, func(fn *funcInfo) bool { return fn.relevant }) || a.keysOrSends(v, st) {
+		return true
+	}
+	for ref := range v.allocs {
+		if o := st.object(ref); o != nil && a.relevant(o, st) {
+			return true
+		}
+	}
+	return false
+}
+
 // keysOrSends reports whether v is a key, its event or something that sends data.
 func (a *analysis) keysOrSends(v value, st *state) bool {
 	if v.hot() || v.host&hostSends != 0 {

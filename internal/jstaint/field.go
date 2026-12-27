@@ -224,12 +224,17 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 		}
 		st.note(objectHolder(id), rhs)
 		switch {
-		case key.name == protoField && o.fields.get(protoField) == nil:
+		case key.name == protoField:
+			own := o.fields.get(protoField) != nil
 			proto := value{allocs: rhs.allocs}
-			if !strong {
+			if !strong || own {
 				proto = joinValue(o.proto, proto, st.vars, st.work)
 			}
 			o.proto = proto
+			if own || len(rhs.scalar) != 0 {
+				// An object without a prototype keeps it as an ordinary property.
+				o.setNamed(st, key.name, rhs, false)
+			}
 		case key.kind == fieldNamed || key.name != "":
 			o.setNamed(st, key.name, rhs, strong && !id.summary)
 		case key.kind == fieldElem:
@@ -385,6 +390,14 @@ func (a *analysis) serializeStringify(st *state, v value) taintSet {
 	return out
 }
 
+// skipGetters notes that a conversion of the whole object does not run getters
+// that deal with keys, so their result is unknown.
+func (a *analysis) skipGetters(st *state, o *object) {
+	getters := o.union(st.vars, st.work).getters
+	*st.work += len(getters)
+	a.unfollowed = a.unfollowed || slices.ContainsFunc(getters, func(fn *funcInfo) bool { return fn.relevant })
+}
+
 type stringifySlot struct {
 	value      value
 	optional   bool
@@ -456,6 +469,7 @@ func (a *analysis) walkStringify(st *state, root allocID) (taintSet, bool) {
 		var values []stringifySlot
 		if o := st.object(ref); o != nil {
 			*st.work += o.size()
+			a.skipGetters(st, o)
 			values = stringifyValues(o)
 		}
 		nodes[ref] = values
@@ -595,6 +609,7 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 			continue
 		}
 		*st.work += o.size()
+		a.skipGetters(st, o)
 		for _, aid := range arrayNeighbors(o, out.include) {
 			if !done[aid] {
 				stack = append(stack, aid)

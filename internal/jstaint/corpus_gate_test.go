@@ -29,8 +29,9 @@ const (
 	corpusTotalBudget    = 90 * time.Second
 	corpusPerFileBudget  = 500 * time.Millisecond
 	// corpusUnfinished is how many bundles have callbacks that do not settle
-	// within the work limit. They must not count as analyzed.
-	corpusUnfinished = 7
+	// within the work limit or that pass handlers on through too many calls.
+	// They must not count as analyzed.
+	corpusUnfinished = 11
 )
 
 type corpusPass struct {
