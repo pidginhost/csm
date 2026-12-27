@@ -3806,7 +3806,7 @@ func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, actio
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if guard != nil {
-		if err := guard(ip); err != nil {
+		if err = guard(ip); err != nil {
 			return err
 		}
 	}
@@ -4025,7 +4025,7 @@ func (e *Engine) removeAllowIPBySource(ip, source string, guard func(ip string) 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if guard != nil {
-		if err := guard(ip); err != nil {
+		if err = guard(ip); err != nil {
 			return err
 		}
 	}
