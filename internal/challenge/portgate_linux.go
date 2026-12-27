@@ -196,24 +196,29 @@ func (g *linuxPortGate) Allow(ip string, ttl time.Duration) error {
 	defer g.mu.Unlock()
 
 	if ip4 := parsed.To4(); ip4 != nil && g.setChalIPs != nil {
-		if err := g.conn.SetAddElements(g.setChalIPs, []nftables.SetElement{
-			{Key: ip4, Timeout: ttl},
-		}); err != nil {
-			return fmt.Errorf("port-gate: add v4 %s: %w", ip, err)
-		}
-		return g.conn.Flush()
+		return g.replaceElementLocked(g.setChalIPs, nftables.SetElement{Key: ip4, Timeout: ttl})
 	}
 	if g.setChalIPs6 != nil {
-		if err := g.conn.SetAddElements(g.setChalIPs6, []nftables.SetElement{
-			{Key: parsed.To16(), Timeout: ttl},
-		}); err != nil {
-			return fmt.Errorf("port-gate: add v6 %s: %w", ip, err)
-		}
-		return g.conn.Flush()
+		return g.replaceElementLocked(g.setChalIPs6, nftables.SetElement{Key: parsed.To16(), Timeout: ttl})
 	}
 	// IP family is not gated (e.g., v6 IP on a v4-only listener); silently
 	// no-op so the IPList Add path does not surface an unactionable error.
 	return nil
+}
+
+// replaceElementLocked gives el its own timeout even when its key is already
+// open: older kernels acknowledge a plain re-add but keep the old timeout. The
+// first add keeps the delete from failing the batch when the key is absent.
+func (g *linuxPortGate) replaceElementLocked(set *nftables.Set, el nftables.SetElement) error {
+	elems := []nftables.SetElement{el}
+	for _, queue := range []func(*nftables.Set, []nftables.SetElement) error{
+		g.conn.SetAddElements, g.conn.SetDeleteElements, g.conn.SetAddElements,
+	} {
+		if err := queue(set, elems); err != nil {
+			return fmt.Errorf("port-gate: open %s: %w", net.IP(el.Key), err)
+		}
+	}
+	return g.conn.Flush()
 }
 
 func (g *linuxPortGate) Revoke(ip string) error {

@@ -3,8 +3,10 @@
 package challenge
 
 import (
+	"net"
 	"runtime"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -50,6 +52,36 @@ func TestKernelPortGateInstallsWithNestedInfraEntries(t *testing.T) {
 			}
 			if err := gate.Close(); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Extending a challenge must extend the opening for the visitor too. Kernels
+// before the element update support keep the old timeout on a plain re-add.
+func TestKernelPortGateAllowExtendsTimeout(t *testing.T) {
+	for _, ip := range []string{"198.51.100.7", "2001:db8:1::7"} {
+		t.Run(ip, func(t *testing.T) {
+			isolatedNetns(t)
+			gate, err := NewPortGate(PortGateConfig{ListenAddr: "::", ListenPort: 8439})
+			if err != nil {
+				t.Fatal(err)
+			}
+			list := NewIPList(t.TempDir() + "/map")
+			list.SetPortGate(gate)
+			list.AddCentral(ip, "central-intel", time.Minute)
+			list.AddCentral(ip, "central-intel", time.Hour)
+			g := gate.(*linuxPortGate)
+			set := g.setChalIPs
+			if net.ParseIP(ip).To4() == nil {
+				set = g.setChalIPs6
+			}
+			elems, err := g.conn.GetSetElements(set)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(elems) != 1 || elems[0].Timeout != time.Hour {
+				t.Fatalf("gate elements %+v, want one that closes with the extended challenge", elems)
 			}
 		})
 	}
