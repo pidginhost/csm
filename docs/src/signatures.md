@@ -573,6 +573,16 @@ Apache applies a condition to the next rewrite rule only. The crawler redirect s
 
 The gambling link signature is YAML-only. Words that also have an ordinary meaning, such as `slot`, need a second gambling term or a gambling address in the same link.
 
+#### Chinese search spam
+
+Nearly every Chinese shop or company page hides an element somewhere and links to other sites, so those two together are not evidence. The signature needs one of these:
+
+- A hidden element that starts with Chinese text followed by an external link.
+- A gambling, betting, potency drug or invoice spam phrase inside a hidden element, on a page with an external link.
+- Two neighbouring external links named after a betting phrase, or two such phrases in the title or description, on a page that hides something.
+
+A news page about gambling, or a pharmacy that lists a potency drug, is not evidence.
+
 #### Phishing pages
 
 The phishing signatures need a way to collect a login, not only the words of a brand or a trade:

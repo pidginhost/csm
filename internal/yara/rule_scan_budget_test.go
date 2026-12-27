@@ -463,6 +463,15 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"user_keys.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 65_000)),
 			"far_pools.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 30_000) + strings.Repeat(" ", 800) + strings.Repeat(`"pool":1,`, 30_000)),
 		}},
+		{"spam_chinese_seo", map[string][]byte{
+			"open_hidden.html":   []byte("<html>" + strings.Repeat("display:none ", 45_000) + "\u535a\u5f69 href='https://a'"),
+			"hidden_terms.html":  []byte("<html>href=//a " + strings.Repeat("display:none></d \u535a\u5f69 ", 24_000)),
+			"near_limit.html":    []byte("<html>href=//a" + strings.Repeat("display:none></d", 140) + strings.Repeat("\u535a\u5f69", 142)),
+			"meta_terms.html":    []byte("<html>display:none " + strings.Repeat("<meta \u535a\u5f69 ", 45_000)),
+			"far_links.html":     []byte("<html>display:none " + strings.Repeat("href=//a>\u535a\u5f69</a"+strings.Repeat(" ", 1_900), 300)),
+			"english_terms.html": []byte("<html>display:none href=//a " + strings.Repeat("casino ", 85_000)),
+			"hidden_text.html":   []byte("<html>" + strings.Repeat("display:none>\u4e2d\u6587\u5185\u5bb9", 24_000) + "href=//a"),
+		}},
 		{"phishing_credential_exfil", map[string][]byte{
 			"addresses.html":     []byte(strings.Repeat(".workers.dev ", 45_000) + strings.Repeat(" ", 3_000) + "<input type=password> .post("),
 			"requests.html":      []byte(strings.Repeat(".post( ", 85_000) + strings.Repeat(" ", 3_000) + "<input type=password> .workers.dev"),
