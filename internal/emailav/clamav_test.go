@@ -142,8 +142,10 @@ func TestClamdScannerFindsSocketThatAppearsLater(t *testing.T) {
 	}
 	defer func() { _ = l.Close() }()
 	s.nextResolve = time.Time{} // the interval is over
-	if !s.Available() || !s.Available() {
-		t.Fatal("clamd on another path is not used")
+	for range 2 {
+		if !s.Available() {
+			t.Fatal("clamd on another path is not used")
+		}
 	}
 	if calls != 3 {
 		t.Fatalf("searched %d times, want no search while clamd answers", calls)
