@@ -125,7 +125,7 @@ type eximToken struct {
 type eximScanner struct {
 	src string
 	pos int
-	// runs holds the texts whose expansion can run a command.
+	// runs holds the texts whose expansion may run a command.
 	runs []filterAction
 }
 
@@ -154,14 +154,44 @@ func (s *eximScanner) more() bool {
 	return false
 }
 
-// eximRunsCommand matches the expansions that run a command or code, talk to a
-// server, or can hide one of these from the reader.
-var eximRunsCommand = regexp.MustCompile(`\$\{(?:(?:acl|dlfunc|expand|perl|readsocket|run)\b|(?s:.*)\bacl\s*\{)`)
+// eximHarmless matches one expansion that only works on text: a variable, a
+// header, or an operator or condition from a short list. Its arguments hold no
+// other expansion.
+var eximHarmless = func() *regexp.Regexp {
+	const (
+		space = `[ \t\r\n\v\f]*`
+		arg   = space + `\{[^{}]*\}`
+		test  = space + `!?` + space + `(?:def:[\w-]+:?|(?:eqi?|match|[<>=]=?)` + arg + arg + `)`
+		tests = space + `(?:and|or)` + space + `\{(?:` + space + `\{` + test + space + `\})+` + space + `\}`
+	)
+	return regexp.MustCompile(`\$\{(?:[\w-]+:?` +
+		`|(?:address|domain|lc|local_part|length_\d+|quote|quote_local_part|substr_\d+(?:_\d+)?|uc):[^{}]*` +
+		`|(?:extract|length|substr|tr)(?:` + arg + `)+` + space +
+		`|if(?:` + test + `|` + tests + `)(?:` + arg + `){0,2}` + space + `)\}`)
+}()
+
+// eximMayRunCommand reports whether the expansion of a text can do more than
+// work on text. Every other operator, condition or lookup can run a command, or
+// read a file that holds one.
+func eximMayRunCommand(text string) bool {
+	const maxNesting = 8
+	for range maxNesting {
+		if !strings.Contains(text, "${") {
+			return false
+		}
+		inner := eximHarmless.ReplaceAllLiteralString(text, "x")
+		if inner == text {
+			return true
+		}
+		text = inner
+	}
+	return true
+}
 
 // item reads the next text and records it when its expansion can run a command.
 func (s *eximScanner) item(stops string) eximToken {
 	t := s.read(stops)
-	if eximRunsCommand.MatchString(t.text) {
+	if eximMayRunCommand(t.text) {
 		s.runs = append(s.runs, filterAction{verb: "run", arg: t.text})
 	}
 	return t
@@ -1213,7 +1243,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 					check:    "email_filter_pipe",
 					kind:     "pipe",
 					dest:     printableMailText(a.arg),
-					reason:   fmt.Sprintf("filter runs a command while it reads mail: %s", printableMailText(a.arg)),
+					reason:   fmt.Sprintf("filter text runs a command or can hide one: %s", printableMailText(a.arg)),
 				})
 			}
 		}
