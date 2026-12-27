@@ -129,16 +129,17 @@ func restUserRoute(rest string) (id string, ok bool) {
 	return user[:len(user)-len(strings.TrimLeft(user, "0123456789"))], true
 }
 
-// wpAdminAuthorFilter reports an admin list narrowed to one author, which is
-// how WordPress links each author's posts. Where no such admin script exists
-// the site's front page answers instead and redirects to the author.
+// wpAdminAuthorFilter reports the admin list of posts or media narrowed to one
+// author, which is how WordPress links each author's items. The list opens or
+// sends the visitor to log in. Any other answer, or a path that runs through
+// another script, comes from the site's front page, which names the author.
 func wpAdminAuthorFilter(paths []string, author string, status int) bool {
-	if status == 301 || strings.Trim(author, "0123456789") != "" {
+	if status != 200 && status != 302 || strings.Trim(author, "0123456789") != "" {
 		return false
 	}
 	for _, p := range paths {
 		dir, file := path.Split(p)
-		if !strings.HasSuffix(dir, "/wp-admin/") || !strings.HasSuffix(file, ".php") {
+		if !strings.HasSuffix(dir, "/wp-admin/") || strings.Contains(dir, ".php/") || file != "edit.php" && file != "upload.php" {
 			return false
 		}
 	}

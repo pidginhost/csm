@@ -112,3 +112,42 @@ func TestDomlogCountsLookupsBehindADecoyID(t *testing.T) {
 		}
 	}
 }
+
+// Only the post and media lists link an author filter. WordPress's front page
+// answers for any other script name that does not exist, and names the author.
+func TestDomlogAdminAuthorFilterIsNarrow(t *testing.T) {
+	for _, tc := range []struct {
+		uri            string
+		known, unknown int // status for the site's four authors, and for other ids
+		want           int
+	}{
+		{"/wp-admin/edit.php?author=%d", 200, 200, 0},
+		{"/blog/wp-admin/edit.php?author=%d", 302, 302, 0},
+		{"/wp-admin/upload.php?author=%d", 200, 200, 0},
+		{"/wp-admin/x.php?author=%d", 200, 404, 1},
+		{"/wp-admin/x.php?author=%d", 301, 404, 1},
+		{"/wp-admin/x.php?author=%d", 200, 200, 1},
+		{"/x/wp-admin/edit.php?author=%d", 200, 404, 1},
+		{"/index.php/wp-admin/edit.php?author=%d", 200, 200, 1},
+		{"/index.php/wp-admin/edit.php?author=%d", 301, 301, 1},
+	} {
+		var lines []string
+		for i := range 20 {
+			status := tc.known
+			if i >= 4 {
+				status = tc.unknown
+			}
+			lines = append(lines, domlogTestLine("203.0.113.64", i, "GET", fmt.Sprintf(tc.uri, i+1), status, "Mozilla/5.0"))
+		}
+		_, findings := scanDomlogFile(t, &config.Config{}, nopBotClassifier{}, lines)
+		n := 0
+		for _, f := range findings {
+			if f.Check == "wp_user_enumeration" {
+				n++
+			}
+		}
+		if n != tc.want {
+			t.Errorf("%s (%d, %d): %d findings, want %d", tc.uri, tc.known, tc.unknown, n, tc.want)
+		}
+	}
+}
