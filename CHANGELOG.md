@@ -240,6 +240,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm harden --copy-fail-seccomp` now fails when systemctl does not finish in time, and names the services you still have to restart.
 - A confirmed firewall change now stays confirmed after a power loss, and `csm firewall confirm` fails when it cannot save the confirmation.
 - When CSM cannot read a WordPress option it was going to clean, it now reports that a malicious script may still be in it.
+- When CSM cannot remove a malicious script from a WordPress option, it now reports that and gives the reason.
 - Undoing a bulk whitelist now restores earlier firewall blocks and keeps older allow rules and whitelist entries.
 - Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
 - Applying ModSecurity rule changes no longer turns other rules on or off that were changed from another page or by another admin.

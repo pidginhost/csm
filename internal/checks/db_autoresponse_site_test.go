@@ -348,3 +348,58 @@ func TestDBResponseReportsAnOptionItCouldNotRead(t *testing.T) {
 		})
 	}
 }
+
+// A script CSM found but could not remove must not go unreported.
+func TestDBResponseReportsAnOptionItCouldNotClean(t *testing.T) {
+	const config1 = "/home/alice/public_html/wp-config.php"
+	escaped := `{"cdn_setup_err":"<script src=http:\/\/198.51.100.7\/speed.js><\/script>"}`
+	for _, tc := range []struct {
+		name, value, refuse, want string
+		rows                      int64
+		clean                     bool
+	}{
+		{name: "cleaned", value: sharedDatabaseScript, rows: 1, clean: true},
+		{name: "backup refused", value: sharedDatabaseScript, refuse: "INSERT", rows: 1, clean: true, want: "back up"},
+		{name: "write refused", value: sharedDatabaseScript, refuse: "UPDATE wp_options", rows: 1, clean: true, want: "write"},
+		{name: "changed meanwhile", value: sharedDatabaseScript, clean: true, want: "changed"},
+		{name: "cleaner refuses", value: escaped, rows: 1, clean: true, want: "unchanged"},
+		{name: "cleanup muted", value: escaped, rows: 1},
+		{name: "ordinary option", value: "<p>hello</p>", rows: 1, clean: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withDatabaseCoverageInstalls(t, map[string]string{config1: sharedDatabaseConfig("wp_", "current", "")}, nil)
+			mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+				if strings.HasPrefix(query, "SELECT option_value") {
+					return []string{strings.ReplaceAll(tc.value, `\`, `\\`)}, nil
+				}
+				return nil, nil
+			})
+			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+			withOptionExec(t, func(stmt string, _ []any) (int64, error) {
+				if tc.refuse != "" && strings.HasPrefix(stmt, tc.refuse) {
+					return 0, errors.New("denied")
+				}
+				return tc.rows, nil
+			})
+			f := alert.Finding{
+				Check: "db_options_injection", Message: "WordPress database compromise (account: alice)",
+				Details: "Database: alice_db\nTable prefix: wp_\nOption: widget_text",
+			}
+			var got []alert.Finding
+			for _, action := range handleMaliciousOption(&config.Config{}, f, tc.clean) {
+				if strings.Contains(action.Message, "could not clean option 'widget_text'") {
+					got = append(got, action)
+				}
+			}
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("clean failure reported: %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Severity != alert.Warning || got[0].Check != "auto_response" || !strings.Contains(got[0].Message, tc.want) {
+				t.Fatalf("clean failures = %+v, want one warning with %q", got, tc.want)
+			}
+		})
+	}
+}

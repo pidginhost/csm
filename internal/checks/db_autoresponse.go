@@ -270,8 +270,14 @@ func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSit
 	}
 
 	// 3. Back up the original value, then clean the malicious content.
-	cleaned := backupAndCleanOption(creds, site.tablePrefix, optionName, fullValue, maliciousURL)
-	if cleaned {
+	if err := backupAndCleanOption(creds, site.tablePrefix, optionName, fullValue, maliciousURL); err != nil {
+		actions = append(actions, alert.Finding{
+			Severity:  alert.Warning,
+			Check:     "auto_response",
+			Message:   fmt.Sprintf("AUTO-DB-CLEAN could not clean option '%s', so a malicious script may still be in it: %v (DB: %s)", optionName, err, dbName),
+			Timestamp: time.Now(),
+		})
+	} else {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
 			Check:     "auto_response",
@@ -1021,18 +1027,19 @@ func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string
 }
 
 // backupAndCleanOption saves the original value to a backup option, then
-// removes malicious script injections from the option value.
-func backupAndCleanOption(creds wpDBCreds, prefix, optionName, originalValue, maliciousURL string) bool {
+// removes malicious script injections from the option value. The error says
+// why the option was left as it is.
+func backupAndCleanOption(creds wpDBCreds, prefix, optionName, originalValue, maliciousURL string) error {
 	if maliciousURL == "" {
-		return false
+		return errors.New("no malicious script found")
 	}
 
 	cleaned, refusal := cleanOptionValue(optionName, originalValue)
 	if refusal != "" {
-		return false
+		return errors.New(strings.ToLower(refusal))
 	}
 	_, err := writeCleanOption(creds, prefix, optionName, originalValue, cleaned)
-	return err == nil
+	return err
 }
 
 func cleanOptionValue(name, value string) (cleaned, refusal string) {

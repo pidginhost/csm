@@ -1129,7 +1129,7 @@ func TestRevokeCompromisedSessions_MalformedLine(t *testing.T) {
 
 func TestBackupAndCleanOption_NoChange(t *testing.T) {
 	creds := wpDBCreds{dbName: "db1", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	cleaned := backupAndCleanOption(creds, "wp_", "opt", "safe content", "")
+	cleaned := backupAndCleanOption(creds, "wp_", "opt", "safe content", "") == nil
 	if cleaned {
 		t.Error("should return false when content is unchanged")
 	}
@@ -1154,7 +1154,7 @@ func TestBackupAndCleanOption_SuccessfulClean(t *testing.T) {
 	})
 	creds := wpDBCreds{dbName: "db2", dbUser: "u", dbPass: "p", dbHost: "localhost"}
 	original := `stuff <script src="https://evil.top/x.js"></script> more`
-	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js")
+	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js") == nil
 	if !cleaned {
 		t.Error("should return true")
 	}
@@ -1177,7 +1177,7 @@ func TestBackupAndCleanOption_AllowsCleanWhenURLRemainsAsText(t *testing.T) {
 	creds := wpDBCreds{dbName: "db3", dbUser: "u", dbPass: "p", dbHost: "localhost"}
 	original := `text reference https://evil.top/x.js <script src="https://evil.top/x.js"></script>`
 
-	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js")
+	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js") == nil
 
 	if !cleaned {
 		t.Fatal("should clean when the attacker URL remains only as inert text")
@@ -1200,7 +1200,7 @@ func TestBackupAndCleanOption_RejectsRemainingAttackerScript(t *testing.T) {
 	creds := wpDBCreds{dbName: "db4", dbUser: "u", dbPass: "p", dbHost: "localhost"}
 	original := `text <script src="https://evil.top/x.js">`
 
-	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js")
+	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js") == nil
 
 	if cleaned {
 		t.Fatal("should reject when an attacker script src remains after cleanup")
