@@ -5,6 +5,8 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -86,4 +88,34 @@ func TestInfectedMailIsHandledWhenOtherEngineFails(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestPartialMailStillScansRecoveredAttachments(t *testing.T) {
+	const id = "1aBcDe-PART01-XX"
+	dir := t.TempDir()
+	buildEximSpoolWithAttachment(t, dir, id)
+	path := filepath.Join(dir, id+"-H")
+	header, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The conflicting header makes extraction partial. The preferred
+	// reading still yields an attachment.
+	if err = os.WriteFile(path, append(header, eximHdrLine(' ', "Content-Type: text/plain")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sw, ch := extractWatcher("tempfail", inProcessExtractor{})
+	sw.cfg.EmailAV.QuarantineInfected = true
+	sw.quarantine = emailav.NewQuarantine(t.TempDir())
+	sw.orchestrator = emailav.NewOrchestrator([]emailav.Scanner{alwaysInfectedScanner{}}, time.Second)
+	responses := captureResponses(t)
+	sw.handleSpoolEvent(bodyEvent(t, dir, id))
+	if got := responses(); len(got) != 1 || got[0].response != FAN_DENY {
+		t.Fatalf("responses %+v, want the open denied", got)
+	}
+	meta, err := sw.quarantine.GetMessage(id)
+	if err != nil || !meta.PartialScan || len(meta.Findings) != 1 {
+		t.Errorf("partial quarantine = %+v, %v", meta, err)
+	}
+	onlyFinding(t, findingsFor(takeFindings(ch), "email_malware"))
 }

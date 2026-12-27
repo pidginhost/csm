@@ -3,6 +3,7 @@ package mime
 import (
 	"errors"
 	"io"
+	"iter"
 	"mime"
 	"net/textproto"
 	"regexp"
@@ -22,9 +23,11 @@ type mediaHeader struct {
 }
 
 const (
-	mediaTypeBreaks  = " \t\r\n;,()<>@:\\\"[]?="
-	paramValueBreaks = " \t\r\n,()\\\""
-	paramNameChars   = "!#-'*+.0-9A-Z^-~-"
+	// MaxMediaParameters bounds the parameter list before parsing or splitting it.
+	MaxMediaParameters = 4096
+	mediaTypeBreaks    = " \t\r\n;,()<>@:\\\"[]?="
+	paramValueBreaks   = " \t\r\n,()\\\""
+	paramNameChars     = "!#-'*+.0-9A-Z^-~-"
 )
 
 var (
@@ -32,6 +35,8 @@ var (
 	mediaParamKey = regexp.MustCompile(`(?i)(?:^|[^` + paramNameChars + `])(boundary|filename|name)(\*[` + paramNameChars + `]*)?(?:[^` + paramNameChars + `]|$)`)
 	// strayMediaParam finds a parameter behind a missing semicolon.
 	strayMediaParam = regexp.MustCompile(`(?i)(?:boundary|name)[^;=]*=`)
+	strayMediaType  = regexp.MustCompile(`(?i)(?:^|[,\s])[a-z][a-z0-9.+-]*/`)
+	strayAttachment = regexp.MustCompile(`(?i),\s*attachment(?:\s|,|$)`)
 )
 
 // parseMediaHeader reads a header the sender controls. A mail client shows the
@@ -41,14 +46,19 @@ func parseMediaHeader(v string, result *ExtractionResult) mediaHeader {
 	v = strings.TrimSpace(v)
 	// The spool header byte limit alone allows millions of empty segments
 	// and continuation map entries. Bound both before splitting.
-	const maxParameters = 4096
-	if strings.Count(v, ";") > maxParameters {
+	if strings.Count(v, ";") > MaxMediaParameters {
 		markPartial(result, "message header has too many parameters")
 		v, _, _ = strings.Cut(v, ";")
 	}
 	h := readMediaHeader(v, result)
 	if strings.Contains(v, "(") {
-		if stripped := strings.TrimSpace(WithoutComments(v)); stripped != v {
+		// Readers can replace a comment with whitespace or remove it
+		// entirely, joining the tokens on either side.
+		for stripped := range CommentReadings([]string{v}) {
+			stripped = strings.TrimSpace(stripped)
+			if stripped == v {
+				continue
+			}
 			other := readMediaHeader(stripped, result)
 			if other.mediaType != h.mediaType || other.boundary != h.boundary {
 				markPartial(result, "message header comment changes its meaning")
@@ -76,7 +86,10 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 		}
 		raw = strings.TrimSpace(raw)
 		value, rest, clean := readParamValue(raw)
-		if strayMediaParam.MatchString(rest) {
+		if strayMediaType.MatchString(rest) || h.mediaType == "inline" && strayAttachment.MatchString(rest) {
+			markPartial(result, "message header has another type or disposition")
+		}
+		if strayMediaParam.MatchString(rest) || rest != "" && strings.Contains(value, ";") && strayMediaParam.MatchString(value) {
 			markPartial(result, "message header parameter cannot be read")
 		}
 		match := mediaParamKey.FindStringSubmatch(key)
@@ -87,8 +100,20 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 		readings := []string{value}
 		if base != "boundary" {
 			readings = nameReadings(raw, value)
+			// Joining all interpretations of numbered pieces would
+			// multiply the work at each ambiguous piece.
+			if form != "" && form != "*" {
+				for _, reading := range readings[1:] {
+					if reading != readings[0] {
+						markPartial(result, "message "+base+" has an ambiguous continuation")
+						break
+					}
+				}
+			}
 		}
 		if first, dup := forms[base][form]; dup {
+			// A repeated unquoted name can have a shorter token reading
+			// even when its full text matches an earlier quoted name.
 			if first != readings[0] || !clean {
 				if base == "boundary" {
 					switch form {
@@ -101,12 +126,15 @@ func readMediaHeader(v string, result *ExtractionResult) mediaHeader {
 				// Clients disagree on which one counts.
 				markPartial(result, "message header repeats "+base+" with different values")
 			}
-			continue
+			if base == "boundary" || form != "" && form != "*" {
+				continue
+			}
+		} else {
+			forms[base][form] = readings[0]
 		}
-		forms[base][form] = readings[0]
 		switch form {
 		case "":
-			plain[base] = readings
+			plain[base] = append(plain[base], readings...)
 		case "*":
 			for _, reading := range readings {
 				extended[base] = append(extended[base], decodeExtendedValue(reading, base, result))
@@ -185,7 +213,7 @@ func firstHeader(hdrs textproto.MIMEHeader, key string, result *ExtractionResult
 func headerEffect(key, value string, result *ExtractionResult) string {
 	switch key {
 	case "Content-Type":
-		h := parseMediaHeader(value, result)
+		h := parseContentType(value, result)
 		if strings.HasPrefix(h.mediaType, "text/") && len(h.names) == 0 {
 			return "text/" // message text of any kind
 		}
@@ -209,7 +237,9 @@ func transferEncoding(hdrs textproto.MIMEHeader, result *ExtractionResult) strin
 		whole, params, hasParams := strings.Cut(WithoutComments(value), ";")
 		if hasParams {
 			// A second encoding after a semicolon is not a parameter.
-			if _, _, err := mime.ParseMediaType("binary;" + params); err != nil {
+			if strings.Count(params, ";") >= MaxMediaParameters {
+				markPartial(result, "message transfer encoding has too many parameters")
+			} else if _, _, err := mime.ParseMediaType("binary;" + params); err != nil {
 				markPartial(result, "message transfer encoding parameters cannot be read")
 			}
 		}
@@ -243,12 +273,35 @@ func ParseTransferEncoding(v string) string {
 	return strings.ToLower(v)
 }
 
+// CommentReadings yields both ways clients remove MIME comments. Most
+// headers have no comments and only need one pass.
+func CommentReadings(values []string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, value := range values {
+			spaced := WithoutComments(value)
+			if !yield(spaced) {
+				return
+			}
+			if spaced != value && !yield(removeComments(value, "")) {
+				return
+			}
+		}
+	}
+}
+
 // WithoutComments removes the comments from a MIME header value. They are
 // allowed around tokens, but parentheses inside quoted
 // parameters (notably boundary values) are literal. Keep a space where a
 // comment was removed so separate tokens cannot be joined accidentally.
 // An unclosed comment stays, so it cannot hide the text behind it.
 func WithoutComments(value string) string {
+	if !strings.Contains(value, "(") {
+		return value
+	}
+	return removeComments(value, " ")
+}
+
+func removeComments(value, replacement string) string {
 	var out strings.Builder
 	quoted := false
 	for i := 0; i < len(value); i++ {
@@ -271,7 +324,7 @@ func WithoutComments(value string) string {
 				return out.String()
 			}
 			i += end
-			out.WriteByte(' ')
+			out.WriteString(replacement)
 		case '"':
 			quoted = true
 			out.WriteByte(b)
@@ -315,12 +368,19 @@ func parseContentType(v string, result *ExtractionResult) mediaHeader {
 	h := parseMediaHeader(v, result)
 	if main, sub, ok := strings.Cut(h.mediaType, "/"); ok {
 		beforeParams, _, _ := strings.Cut(WithoutComments(v), ";")
-		if main == "" || sub == "" || strings.Contains(sub, "/") || strings.Contains(beforeParams, ",") {
+		// A second type can follow a space instead of a comma. A missing
+		// semicolon before an ordinary parameter is still recoverable.
+		typeText, _, assignment := strings.Cut(beforeParams, "=")
+		if main == "" || sub == "" || strings.Count(typeText, "/") != 1 || strings.Contains(beforeParams, ",") ||
+			!assignment && !strings.EqualFold(strings.TrimSpace(typeText), h.mediaType) {
 			markPartial(result, "message content type is ambiguous")
 		}
 		return h
 	}
 	// A bare word such as "text" is accepted when nothing malformed follows.
+	if strings.Count(v, ";") > MaxMediaParameters {
+		return h
+	}
 	if _, _, err := mime.ParseMediaType(v); err != nil {
 		markPartial(result, "message content type cannot be read")
 		h.mediaType = ""

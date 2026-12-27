@@ -419,6 +419,7 @@
     "internal/daemon.uapiResultError": "internal/daemon.FuzzCPanelMailboxReply",
     "internal/daemon.unescapeMountinfo": "internal/daemon.FuzzMountinfo",
     "internal/daemon.userDomainsResolver.read": "internal/daemon.FuzzAccountDomainFiles",
+    "internal/emailav.messageHeaderOffset": "internal/emailav.FuzzReleaseHeaderOffset",
     "internal/emailav.parseClamdResponse": "internal/emailav.FuzzClamdResponse",
     "internal/emailspool.ExtractDomain": "internal/daemon.FuzzAccountDomainFiles",
     "internal/emailspool.ParseHeaders": "internal/emailspool.FuzzSpoolHeaderFile",

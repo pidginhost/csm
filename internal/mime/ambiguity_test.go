@@ -79,3 +79,74 @@ func TestSpaceBeforeMailHeaderColon(t *testing.T) {
 		}
 	}
 }
+
+func TestAlternateMediaReadings(t *testing.T) {
+	archive := encodedZip(t)
+	msg := "Content-Type: multipart/mixed; boundary=B\r\n\r\n" + zipPart(t)
+	for name, tc := range map[string]struct {
+		headers []string
+		body    string
+	}{
+		"comment inside subtype":   {[]string{"Content-Type: message/rfc(note)822"}, msg},
+		"joined types":             {[]string{"Content-Type: text/plain multipart/mixed; boundary=B"}, zipPart(t)},
+		"later malformed text":     {[]string{"Content-Type: text/plain", "Content-Type: text/plain, multipart/mixed; boundary=B"}, zipPart(t)},
+		"quote closes inside name": {[]string{`Content-Type: text/plain; a="unfinished; name="x.zip"`, "Content-Transfer-Encoding: base64"}, archive},
+		"same first reading":       {[]string{`Content-Type: text/plain; name="x.zip/a"; name=x.zip/a`, "Content-Transfer-Encoding: base64"}, archive},
+		"split comment in key":     {[]string{`Content-Type: text/plain; na(note)me="x.zip"`, "Content-Transfer-Encoding: base64"}, archive},
+		"invalid preceding value":  {[]string{"X-Note: bad\x00value", "Content-Type: multipart/mixed; boundary=B"}, zipPart(t)},
+	} {
+		for where, r := range parseBothWays(t, tc.headers, tc.body) {
+			if !r.Partial && !slices.Contains(partNames(r), "run.exe") {
+				t.Errorf("%s %s: complete without archive contents: %v", where, name, partNames(r))
+			}
+		}
+	}
+}
+
+func TestTransferParameterWorkBound(t *testing.T) {
+	cte := "Content-Transfer-Encoding: base64" + strings.Repeat("; x=a", 1<<14)
+	for where, r := range parseBothWays(t, []string{"Content-Type: application/octet-stream", cte}, "YQ==") {
+		if !r.Partial {
+			t.Errorf("%s unbounded encoding parameter list reported complete", where)
+		}
+	}
+}
+
+func TestConflictingSubtypeAndNameSyntax(t *testing.T) {
+	archive := encodedZip(t)
+	msg := "Content-Type: multipart/mixed; boundary=B\r\n\r\n" + zipPart(t)
+	for _, tc := range []struct{ header, body string }{
+		{"Content-Type: message/rfc 822", msg},
+		{"Content-Type: text/plain; charset=utf-8, multipart/mixed; boundary=B", zipPart(t)},
+		{"Content-Type: text/plain; charset=utf-8 multipart/mixed; boundary=B", zipPart(t)},
+		{`Content-Disposition: attachment; filename*="utf-8''x.zip/a"; filename*=utf-8''x.zip/a`, archive},
+		{`Content-Disposition: attachment; filename*0=x.zip/a`, archive},
+		{`Content-Disposition: attachment; filename*0="x.zip/a"; filename*0=x.zip/a`, archive},
+	} {
+		headers := []string{tc.header}
+		if tc.body == archive {
+			headers = append(headers, "Content-Transfer-Encoding: base64")
+		}
+		for where, r := range parseBothWays(t, headers, tc.body) {
+			if !r.Partial && !slices.Contains(partNames(r), "run.exe") {
+				t.Errorf("%s %q complete without archive", where, tc.header)
+			}
+		}
+	}
+	for _, disposition := range []string{"inline, attachment", "inline; size=5, attachment"} {
+		for where, r := range parseBothWays(t, []string{"Content-Type: text/plain", "Content-Disposition: " + disposition}, "hello") {
+			if !r.Partial && len(r.Parts) == 0 {
+				t.Errorf("%s ignored alternate attachment disposition %q", where, disposition)
+			}
+		}
+	}
+}
+
+func TestDispositionWordInFilename(t *testing.T) {
+	headers := []string{"Content-Disposition: attachment; filename=my attachment.zip", "Content-Transfer-Encoding: base64"}
+	for where, r := range parseBothWays(t, headers, encodedZip(t)) {
+		if r.Partial || !slices.Contains(partNames(r), "run.exe") {
+			t.Errorf("%s parts %v, unexpected incomplete scan %q", where, partNames(r), r.PartialReason)
+		}
+	}
+}

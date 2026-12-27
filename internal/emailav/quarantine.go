@@ -1,6 +1,7 @@
 package emailav
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/mailfwd/quarantine"
 	"github.com/pidginhost/csm/internal/quarantinefs"
 	"github.com/pidginhost/csm/internal/safepath"
@@ -65,7 +67,8 @@ type QuarantineMetadata struct {
 // the body in the queue before the quarantine finishes moving it.
 type quarantineEntry struct {
 	QuarantineMetadata
-	Digest string `json:"spool_digest,omitempty"`
+	Digest  string `json:"spool_digest,omitempty"`
+	pending bool
 }
 
 // Quarantine manages the per-message email quarantine directory.
@@ -115,7 +118,7 @@ func (q *Quarantine) QuarantineMessage(msgID, spoolDir string, result *ScanResul
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("reading spool files: %w", err)
 	}
-	metaData, err := json.MarshalIndent(quarantineEntry{meta, digest}, "", "  ")
+	metaData, err := json.MarshalIndent(quarantineEntry{QuarantineMetadata: meta, Digest: digest}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling metadata: %w", err)
 	}
@@ -140,7 +143,8 @@ func (q *Quarantine) QuarantineMessage(msgID, spoolDir string, result *ScanResul
 			if errors.As(err, &partial) {
 				return fmt.Errorf("quarantine partly applied; recovery files and metadata retained at %s: %w", msgDir, err)
 			}
-			if !os.IsNotExist(err) {
+			// A missing file after both were verified is a failed move.
+			if digest != "" || !os.IsNotExist(err) {
 				rollbackErr := rollbackMovedFiles(moved)
 				if rollbackErr != nil {
 					return fmt.Errorf("moving spool file %s: %w (rollback failed, recovery files retained at %s: %v)", suffix, err, msgDir, rollbackErr)
@@ -175,8 +179,8 @@ func (q *Quarantine) claimEntry(msgDir string, metaData []byte, complete bool) e
 		}
 		if len(files) == 0 {
 			err = nil
-		} else if len(files) == 1 && files[0].Name() == "metadata.json" && files[0].Type().IsRegular() {
-			err = os.Remove(filepath.Join(msgDir, "metadata.json"))
+		} else if len(files) == 1 && (files[0].Name() == "metadata.json" || files[0].Name() == pendingMetadata) && files[0].Type().IsRegular() {
+			err = os.Remove(filepath.Join(msgDir, files[0].Name()))
 		}
 	}
 	if err != nil {
@@ -281,12 +285,23 @@ func (q *Quarantine) ReleaseMessage(msgID string) error {
 	}
 
 	msgDir := filepath.Join(q.baseDir, msgID)
+	// Retention must see the operator's intent even if the release record
+	// cannot be written. Renaming the sidecar needs no second copy.
+	pending := filepath.Join(msgDir, pendingMetadata)
+	if !meta.pending {
+		if err := renameSpoolFile(filepath.Join(msgDir, "metadata.json"), pending); err != nil {
+			return fmt.Errorf("marking release pending: %w", err)
+		}
+	}
+	if err := quarantinefs.SyncDir(msgDir); err != nil {
+		return fmt.Errorf("syncing pending release: %w", err)
+	}
 	held, queued := filepath.Join(msgDir, msgID), filepath.Join(spoolDir, msgID)
 	if err := q.restoreSpoolFiles(msgID, held, queued, meta.Digest); err != nil {
 		return fmt.Errorf("releasing %s (recovery files at %s): %w", msgID, msgDir, err)
 	}
 	// Never recursively delete a directory that may still hold evidence.
-	if err := os.Remove(filepath.Join(msgDir, "metadata.json")); err != nil {
+	if err := os.Remove(pending); err != nil {
 		return err
 	}
 	if err := os.Remove(msgDir); err != nil {
@@ -298,7 +313,10 @@ func (q *Quarantine) ReleaseMessage(msgID string) error {
 // The two fixed-length digests bind the operator's decision to the body and
 // to the message headers that determine how it is decoded. The envelope lines
 // before them are left out: Exim rewrites those after every deferred delivery.
-const releasedDirName = ".released"
+const (
+	releasedDirName = ".released"
+	pendingMetadata = "releasing.json"
+)
 
 func (q *Quarantine) restoreSpoolFiles(id, held, queued, original string) error {
 	dir := filepath.Join(q.baseDir, releasedDirName)
@@ -334,10 +352,9 @@ func recordRelease(path, digest string) error {
 	if err := quarantinefs.EnsureDir(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return quarantinefs.WriteExclusive(path, strings.NewReader(digest), 0600)
+	// A retry must renew the decision without exposing an empty or torn
+	// record to the watcher or losing a previous decision on write failure.
+	return atomicio.AtomicWrite(path, 0600, []byte(digest))
 }
 
 // After a failed sync either name may already be in the queue. An interrupted
@@ -360,17 +377,16 @@ func resumeRelease(record, held, queued, original string) error {
 	if original != "" && original != digest {
 		return errors.New("queued files differ from original message")
 	}
-	if os.IsNotExist(recordErr) && original == digest && header == held+"-H" {
-		// Interrupted quarantine. No release decision existed until now.
-		if err := recordRelease(record, digest); err != nil {
-			return err
+	if os.IsNotExist(recordErr) {
+		// An interrupted quarantine has no decision yet. The held header
+		// can also still be in the queue after a cross-device copy.
+		if _, err := os.Lstat(held + "-H"); err != nil || original == "" {
+			return errors.New("no recorded release or quarantined header")
 		}
 	} else if digest != string(want) {
 		return errors.New("queued message differs from the recorded release")
 	}
-	if err := quarantinefs.SyncDir(filepath.Dir(queued)); err != nil {
-		return err
-	}
+	var duplicates []string
 	for _, suffix := range []string{"-D", "-H"} {
 		src := held + suffix
 		if src == header {
@@ -392,6 +408,15 @@ func resumeRelease(record, held, queued, original string) error {
 		if copyDigest != digest {
 			return errors.New("quarantine copy differs from the recorded release")
 		}
+		duplicates = append(duplicates, src)
+	}
+	if err := quarantinefs.SyncDir(filepath.Dir(queued)); err != nil {
+		return err
+	}
+	if err := recordRelease(record, digest); err != nil {
+		return err
+	}
+	for _, src := range duplicates {
 		if err := os.Remove(src); err != nil {
 			return err
 		}
@@ -430,6 +455,35 @@ func (q *Quarantine) Released(msgID, headerPath string, body *os.File) bool {
 	return err == nil && got == string(want)
 }
 
+// messageHeaderOffset follows the spool parser's blank line after the
+// first two fixed lines. A long envelope never needs to fit in memory.
+// Zero means the file had no separator.
+func messageHeaderOffset(content io.Reader) (int64, error) {
+	r := bufio.NewReader(content)
+	var offset, lineSize int64
+	lines := 0
+	for {
+		line, err := r.ReadSlice('\n')
+		n := int64(len(line))
+		offset += n
+		lineSize += n
+		switch err {
+		case bufio.ErrBufferFull:
+			continue
+		case io.EOF:
+			return 0, nil
+		case nil:
+			if lines >= 2 && (lineSize == 1 || lineSize == 2 && line[0] == '\r') {
+				return offset, nil
+			}
+			lines++
+			lineSize = 0
+		default:
+			return 0, err
+		}
+	}
+}
+
 func messageDigest(headerPath string, body *os.File) (string, error) {
 	// #nosec G304 -- the spool header must be a regular file, never a link or FIFO.
 	header, err := os.OpenFile(headerPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -448,21 +502,24 @@ func messageDigest(headerPath string, body *os.File) (string, error) {
 		}
 		h := sha256.New()
 		content := io.NewSectionReader(file, 0, info.Size())
-		var n int64
+		var skipped int64
 		if i == 0 {
-			var data []byte
-			data, err = io.ReadAll(content)
-			n = int64(len(data))
-			if _, headers, ok := bytes.Cut(data, []byte("\n\n")); ok {
-				data = headers
+			skipped, err = messageHeaderOffset(content)
+			if err != nil {
+				return "", err
 			}
-			_, _ = h.Write(data)
-		} else {
-			n, err = io.Copy(h, content)
+			if skipped == 0 {
+				// Unframed bytes must never match those same bytes
+				// interpreted as the headers of a framed message.
+				digest.WriteString("raw:")
+			}
+			content = io.NewSectionReader(file, skipped, info.Size()-skipped)
 		}
+		n, err := io.Copy(h, content)
 		if err != nil {
 			return "", err
 		}
+		n += skipped
 		after, err := file.Stat()
 		if err != nil {
 			return "", err
@@ -476,7 +533,7 @@ func messageDigest(headerPath string, body *os.File) (string, error) {
 }
 
 // cleanReleased removes release records older than cutoff. An entry that still
-// exists needs its record: finishing its release cannot write a new one.
+// exists needs its record to verify the queue files on a retry.
 func (q *Quarantine) cleanReleased(cutoff time.Time) error {
 	dir := filepath.Join(q.baseDir, releasedDirName)
 	entries, err := os.ReadDir(dir)
@@ -585,6 +642,14 @@ func (q *Quarantine) cleanEntry(id string, cutoff time.Time) (bool, error) {
 	if !meta.QuarantinedAt.Before(cutoff) {
 		return false, nil
 	}
+	if meta.pending {
+		// Once both moves finished, a crash can leave just the sidecar.
+		for _, suffix := range []string{"-D", "-H"} {
+			if _, err = os.Lstat(filepath.Join(q.baseDir, id, id+suffix)); !os.IsNotExist(err) {
+				return false, errors.New("release unfinished, retry release or delete the message")
+			}
+		}
+	}
 	if err = q.checkBodyNotQueued(id, meta.OriginalSpoolDir); err != nil {
 		return false, err
 	}
@@ -600,10 +665,15 @@ func (q *Quarantine) readMetadata(msgID string) (*quarantineEntry, error) {
 	metaPath := filepath.Join(q.baseDir, msgID, "metadata.json")
 	// #nosec G304 -- msgID is restricted to a single path segment under baseDir.
 	data, err := os.ReadFile(metaPath)
+	var meta quarantineEntry
+	if os.IsNotExist(err) {
+		// #nosec G304 -- same private entry, renamed before a release.
+		data, err = os.ReadFile(filepath.Join(q.baseDir, msgID, pendingMetadata))
+		meta.pending = true
+	}
 	if err != nil {
 		return nil, err
 	}
-	var meta quarantineEntry
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return nil, err
 	}
@@ -673,7 +743,8 @@ func moveFile(src, dst string) error {
 	}
 	tmp := dstFile.Name()
 	defer func() { _ = os.Remove(tmp) }()
-	if _, copyErr := io.Copy(dstFile, fd); copyErr != nil {
+	copied, copyErr := io.Copy(dstFile, io.LimitReader(fd, srcInfo.Size()+1))
+	if copyErr != nil {
 		_ = dstFile.Close()
 		return fmt.Errorf("cross-device copy body: %w", copyErr)
 	}
@@ -695,6 +766,11 @@ func moveFile(src, dst string) error {
 		_ = dstFile.Close()
 		return fmt.Errorf("cross-device sync: %w", syncErr)
 	}
+	dstInfo, statErr := dstFile.Stat()
+	if statErr != nil {
+		_ = dstFile.Close()
+		return fmt.Errorf("stat cross-device destination: %w", statErr)
+	}
 	if closeErr := dstFile.Close(); closeErr != nil {
 		return fmt.Errorf("cross-device close: %w", closeErr)
 	}
@@ -705,14 +781,23 @@ func moveFile(src, dst string) error {
 	if err != nil {
 		return fmt.Errorf("stat cross-device source path: %w", err)
 	}
-	if !sameUnixInode(srcInfo, pathInfo) {
+	if copied != srcInfo.Size() || !sameSpoolFile(srcInfo, pathInfo) {
 		return fmt.Errorf("cross-device source %s changed during copy", src)
 	}
-	if err := renameSpoolFile(tmp, dst); err != nil {
+	if err = renameSpoolFile(tmp, dst); err != nil {
 		return fmt.Errorf("publishing cross-device destination: %w", err)
 	}
-	if err := moveFileSyncDir(filepath.Dir(dst)); err != nil {
+	if err = moveFileSyncDir(filepath.Dir(dst)); err != nil {
 		return &partialSpoolMove{src: src, dst: dst, cause: err}
+	}
+	// The directory sync can block while either name changes.
+	published, err := os.Lstat(dst)
+	if err != nil || !sameSpoolFile(dstInfo, published) {
+		return &partialSpoolMove{src: src, dst: dst, cause: errors.New("destination changed after publication")}
+	}
+	pathInfo, err = os.Lstat(src)
+	if err != nil || !sameSpoolFile(srcInfo, pathInfo) {
+		return &partialSpoolMove{src: src, dst: dst, cause: errors.New("source changed after publication")}
 	}
 	if err := os.Remove(src); err != nil && !os.IsNotExist(err) {
 		return &partialSpoolMove{src: src, dst: dst, cause: err}
@@ -755,6 +840,10 @@ func renameSpoolFile(src, dst string) error {
 	}
 	defer func() { _ = destination.Close() }()
 	return source.RenameTo(filepath.Base(src), destination, filepath.Base(dst))
+}
+
+func sameSpoolFile(before, after os.FileInfo) bool {
+	return sameUnixInode(before, after) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
 }
 
 // sameUnixInode compares two FileInfos via underlying syscall.Stat_t so

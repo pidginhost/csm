@@ -161,6 +161,10 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 		Subject: envelope.subject,
 	}
 
+	if envelope.incomplete {
+		markPartial(result, "message headers cannot be read")
+	}
+
 	// Determine direction from Received headers
 	result.Direction = detectDirection(hdrs)
 
@@ -277,6 +281,12 @@ func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, re
 func attachmentNames(hdrs textproto.MIMEHeader, contentType mediaHeader, result *ExtractionResult) ([]string, bool) {
 	value := firstHeader(hdrs, "Content-Disposition", result)
 	disposition := parseMediaHeader(value, result)
+	if disposition.mediaType == "inline" {
+		token, _, _ := strings.Cut(WithoutComments(value), ";")
+		if !strings.EqualFold(strings.TrimSpace(token), "inline") && !strings.Contains(token, "=") {
+			markPartial(result, "message disposition is ambiguous")
+		}
+	}
 	names := slices.Concat(disposition.names, contentType.names)
 	// RFC 2183 treats an unknown disposition as an attachment.
 	return names, len(names) > 0 || value != "" && disposition.mediaType != "inline"
@@ -412,9 +422,10 @@ func decodeSinglePart(r io.Reader, limit int64) ([]byte, bool, error) {
 const maxHeaderFileBytes = 16 << 20
 
 type envelope struct {
-	from    string
-	to      []string
-	subject string
+	incomplete bool
+	from       string
+	to         []string
+	subject    string
 }
 
 // bodyMarkerFromHeader names the -D marker line after the message ID Exim
@@ -450,9 +461,9 @@ func parseEximHeaderData(data []byte) (*envelope, textproto.MIMEHeader) {
 
 	reconstructed := reconstructEximHeaderBytes(data)
 	tp := textproto.NewReader(bufio.NewReader(bytes.NewReader(reconstructed)))
-	// A malformed trailing line makes ReadMIMEHeader return an error alongside
-	// the headers it parsed before the fault; keep those and fail open.
-	parsed, _ := tp.ReadMIMEHeader()
+	// Keep earlier fields, but a malformed value can hide later MIME fields.
+	parsed, err := tp.ReadMIMEHeader()
+	env.incomplete = err != nil
 	if len(parsed) == 0 {
 		return env, hdrs // fail-open: no recognizable headers
 	}
