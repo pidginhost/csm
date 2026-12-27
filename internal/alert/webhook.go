@@ -111,11 +111,13 @@ const (
 	discordFileLimit    = 8 << 20
 )
 
+const allFindingsInWebUI = "The CSM Web UI has all findings."
+
 // slackText escapes what Slack parses, so finding text cannot mention people
 // or add links.
 func slackText(subject, body string) string {
 	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
-	text, _ := codeBlock("*"+escape(subject)+"*", escape(body), "Text cut. The CSM Web UI has all findings.", slackTextLimit)
+	text, _ := codeBlock("*"+escape(subject)+"*", escape(body), "Text cut. "+allFindingsInWebUI, slackTextLimit)
 	return text
 }
 
@@ -139,7 +141,11 @@ func discordMessage(subject, body string) (contentType string, payload []byte, e
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err = io.WriteString(file, body[:min(len(body), discordFileLimit)]); err != nil {
+	if len(body) > discordFileLimit {
+		notice := "\n\nText cut. " + allFindingsInWebUI + "\n"
+		body = strings.ToValidUTF8(body[:discordFileLimit-len(notice)], "") + notice
+	}
+	if _, err = io.WriteString(file, body); err != nil {
 		return "", nil, err
 	}
 	if err = w.Close(); err != nil {
@@ -152,7 +158,8 @@ func discordMessage(subject, body string) (contentType string, payload []byte, e
 // bytes loses the end of body and closes with notice.
 func codeBlock(title, body, notice string, limit int) (text string, cut bool) {
 	title += "\n```\n"
-	body = strings.ReplaceAll(body, "```", "'''")
+	// Dropping an invalid byte later could join backticks into a new fence.
+	body = strings.ReplaceAll(strings.ToValidUTF8(body, "\uFFFD"), "```", "'''")
 	if len(title)+len(body)+len("\n```") <= limit {
 		return title + body + "\n```", false
 	}

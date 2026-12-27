@@ -226,3 +226,23 @@ func TestSlackEscapesAndBoundsText(t *testing.T) {
 		t.Errorf("cut text lost its start, its code block or the notice: %.60q ... %q", text, text[len(text)-80:])
 	}
 }
+
+func TestCutCodeBlockStaysClosedOnInvalidText(t *testing.T) {
+	text, cut := codeBlock("t", "`\xff`` @everyone "+strings.Repeat("a", 200), "cut", 100)
+	if !cut || strings.Count(text, "```") != 2 || !utf8.ValidString(text) {
+		t.Errorf("finding text leaves the code block: %q", text)
+	}
+}
+
+func TestDiscordFileSaysWhenItIsCut(t *testing.T) {
+	url, _, file := discordServer(t)
+	cfg := &config.Config{}
+	cfg.Alerts.Webhook.Type = "discord"
+	cfg.Alerts.Webhook.URL = url
+	if err := SendWebhook(cfg, "subj", strings.Repeat("a", discordFileLimit+1)); err != nil {
+		t.Fatal(err)
+	}
+	if len(*file) > discordFileLimit || !strings.HasSuffix(*file, "The CSM Web UI has all findings.\n") {
+		t.Errorf("file of %d bytes ends in %q", len(*file), (*file)[max(0, len(*file)-60):])
+	}
+}
