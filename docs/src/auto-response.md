@@ -437,7 +437,7 @@ For a script requested directly under `wp-content`, PHP Shield reads the whole f
 
 - Uses request data and also runs a system command, backticks, `eval` or `assert` on a string.
 - Runs `eval` on decoded or unpacked data.
-- Calls a function whose name comes from the request, directly, through a variable or as a callback. This includes a script that checks the name against a list first. PHP Shield also recognizes a request value assigned inside the callback argument or joined there with an empty string. A request that only chooses between fixed callback names does not supply the name.
+- Calls a function whose name comes from the request, directly, through a variable or as a callback. This includes a script that trims the name or checks it against a list first. PHP Shield also recognizes a request value assigned inside the callback argument or joined there with an empty string. A request that only selects a fixed callback or supplies the characters to trim does not supply the name.
 
 This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 
@@ -475,6 +475,8 @@ CSM stops a shell when it takes its commands from a network connection. It check
 - An interactive shell sends output through a pipe to a connected program under the same account. That program pipes data back to the shell, directly or through one other process under that account.
 
 CSM ignores connections over a loopback address, such as `127.0.0.1`, and connections accepted by a service that root runs. SSH sessions do not count.
+
+An IPv4 service does not exempt IPv6 connections on the same port. A service listening on all IPv6 addresses can also accept IPv4 clients. When root runs such a service, CSM leaves matching IPv4 sessions running unless it can confirm that the listener accepts IPv6 only.
 
 A command line that only looks like a reverse shell or GSocket never stops a process. It gives a High finding to review. These shells are reported that way or not at all, and are not stopped:
 

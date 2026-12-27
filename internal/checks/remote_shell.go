@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/pidginhost/csm/internal/netutil"
 )
@@ -252,13 +253,21 @@ func (r *remoteShells) sockets(pid string) map[string]string {
 		return peers
 	}
 	peers := make(map[string]string)
-	// A TCP listener says nothing about a UDP socket on the same port number.
+	// Linux can move an accepted IPv4 socket from tcp6 to tcp with
+	// IPV6_ADDRFORM. Only consult socket diagnostics for ambiguous binds.
+	only6 := sync.OnceValue(func() map[string]bool {
+		self, readErr := osFS.Readlink("/proc/self/ns/net")
+		if err != nil || readErr != nil || ns != self {
+			return nil
+		}
+		return readIPv6OnlyListeners()
+	})
 	for _, protocol := range []string{"tcp", "udp"} {
 		var rows []string
 		for _, name := range []string{protocol, protocol + "6"} {
-			// A host without IPv6 has no second table.
 			data, readErr := osFS.ReadFile(filepath.Join("/proc", pid, "net", name))
 			if readErr != nil {
+				// A host without IPv6 has no second table.
 				if name != protocol && os.IsNotExist(readErr) {
 					continue
 				}
@@ -271,7 +280,7 @@ func (r *remoteShells) sockets(pid string) map[string]string {
 			}
 			rows = append(rows, strings.Split(string(data), "\n")...)
 		}
-		maps.Copy(peers, connectedPeers(rows))
+		maps.Copy(peers, connectedPeers(rows, func(inode string) bool { return only6()[inode] }))
 	}
 	if err == nil {
 		if r.peers == nil {
@@ -286,13 +295,17 @@ func (r *remoteShells) sockets(pid string) map[string]string {
 // /proc/net/tcp and its siblings to its remote address. It leaves out
 // loopback peers and connections a root listener accepted: a service root
 // configured, such as an inetd or a panel terminal, hands those to a shell.
-func connectedPeers(rows []string) map[string]string {
+func connectedPeers(rows []string, only6 func(string) bool) map[string]string {
+	type listener struct {
+		addr  netip.Addr
+		inode string
+	}
 	type connection struct {
 		inode       string
 		local, peer netip.AddrPort
 	}
 	var connections []connection
-	rootListeners := make(map[uint16][]netip.Addr)
+	rootListeners := make(map[uint16][]listener)
 	for _, row := range rows {
 		f := strings.Fields(row)
 		// sl, local, remote, state, queues, timer, retransmits, uid, timeout, inode.
@@ -305,7 +318,7 @@ func connectedPeers(rows []string) map[string]string {
 		}
 		if f[3] == "0A" {
 			if f[7] == "0" {
-				rootListeners[local.Port()] = append(rootListeners[local.Port()], local.Addr())
+				rootListeners[local.Port()] = append(rootListeners[local.Port()], listener{local.Addr(), f[9]})
 			}
 			continue
 		}
@@ -318,8 +331,17 @@ func connectedPeers(rows []string) map[string]string {
 	peers := make(map[string]string)
 next:
 	for _, c := range connections {
-		for _, addr := range rootListeners[c.local.Port()] {
-			if addr.IsUnspecified() || addr == c.local.Addr() {
+		local := c.local.Addr()
+		for _, l := range rootListeners[c.local.Port()] {
+			if l.addr == local {
+				continue next
+			}
+			if !l.addr.IsUnspecified() {
+				continue
+			}
+			// A mapped wildcard covers IPv4 alone. An IPv6 wildcard
+			// can take both families unless the kernel says otherwise.
+			if l.addr.Is4() == local.Is4() || (l.addr.Is6() && !only6(l.inode)) {
 				continue next
 			}
 		}
