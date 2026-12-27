@@ -50,6 +50,7 @@ func TestModSecLimitsDoctorCheck(t *testing.T) {
 		message string
 	}{
 		{checks.ModSecRequestLimits{Installed: true}, "ok", "limited per client address"},
+		{checks.ModSecRequestLimits{Installed: true, Disabled: []int{9900007, 9900114}}, "ok", "turned a rule off in CSM: 9900007 9900114"},
 		{checks.ModSecRequestLimits{}, "ok", "access log"},
 		{checks.ModSecRequestLimits{Installed: true, Problem: "SecDataDir is not set", Fix: "set it"}, "warn", "SecDataDir is not set"},
 	} {

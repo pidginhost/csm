@@ -3,6 +3,9 @@ package checks
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -48,6 +51,20 @@ func TestRequestLimitsFollowTheWebServer(t *testing.T) {
 	}
 }
 
+func TestRequestLimitRulesNameTheWholeBlock(t *testing.T) {
+	_, block, _ := strings.Cut(string(shippedModSecRules(t)), "# BEGIN cPanel only")
+	block, _, _ = strings.Cut(block, "# END cPanel only")
+	var got []int
+	for _, m := range regexp.MustCompile(`"id:(\d+),`).FindAllStringSubmatch(block, -1) {
+		id, _ := strconv.Atoi(m[1])
+		got = append(got, id)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, requestLimitRules) {
+		t.Errorf("limit rules = %v, want %v", requestLimitRules, got)
+	}
+}
+
 func TestCheckModSecRequestLimits(t *testing.T) {
 	root := t.TempDir()
 	conf := func(name string) string { return filepath.Join(root, name) }
@@ -74,7 +91,9 @@ func TestCheckModSecRequestLimits(t *testing.T) {
 		want            string
 	}{
 		{name: "vendor behind CSM", end: crs, mode: 0o733 | os.ModeSticky},
-		{name: "same key first", user: "SecAction phase:1,nolog,pass,id:5000134,initcol:ip=%{REMOTE_ADDR}\n", mode: 0o733},
+		// One record for everything the vendor and CSM count can be put back by a
+		// request held open.
+		{name: "address key first", user: "SecAction phase:1,nolog,pass,id:5000134,initcol:ip=%{REMOTE_ADDR}\n", mode: 0o733, want: dest + ":1 opens the ip collection first"},
 		{name: "commented vendor first", user: "# " + crs, mode: 0o733},
 		{name: "later phase first", user: strings.Replace(crs, "phase:1", "phase:2", 1), mode: 0o733},
 		{name: "other key first", user: crs, mode: 0o733, want: dest + ":1 opens the ip collection first"},
@@ -84,6 +103,14 @@ func TestCheckModSecRequestLimits(t *testing.T) {
 		{name: "sites run as accounts", main: "LoadModule mpm_itk_module modules/mod_mpm_itk.so\n", mode: 0o700, want: "every account"},
 		{name: "engine only detects", engine: "DetectionOnly", mode: 0o733, want: "SecRuleEngine is detectiononly"},
 		{name: "rules not included", main: "skip", mode: 0o733, want: "does not include the rules"},
+		{name: "engine not set", engine: "none", mode: 0o733, want: "no host-wide SecRuleEngine setting"},
+		{name: "engine set only for one site", engine: "none", end: "<VirtualHost *:80>\nSecRuleEngine On\n</VirtualHost>\n", mode: 0o733, want: "no host-wide SecRuleEngine setting"},
+		{name: "module not loaded", mode: 0o733, want: "does not load ModSecurity"},
+		{name: "rules removed later", end: "SecRuleRemoveById 9900000-9900200\n", mode: 0o733, want: "modsec2.cpanel.conf:3 removes rule 9900006"},
+		{name: "one rule removed later", end: "SecRuleRemoveById 942100 \"9900124\"\n", mode: 0o733, want: "removes rule 9900124"},
+		{name: "other rules removed", end: "SecRuleRemoveById 942100 9900003 900114\n# SecRuleRemoveById 9900114\n", mode: 0o733},
+		{name: "removed for one site", end: "<VirtualHost *:80>\nSecRuleRemoveById 9900114\n</VirtualHost>\nSecRuleRemoveById 942100\n", mode: 0o733},
+		{name: "removed before the rules", user: "SecRuleRemoveById 9900114\n", mode: 0o733},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.Chmod(dataDir, tc.mode); err != nil {
@@ -100,14 +127,21 @@ func TestCheckModSecRequestLimits(t *testing.T) {
 			if engine == "" {
 				engine = "On"
 			}
+			setEngine := "SecRuleEngine " + engine + "\n"
+			if engine == "none" {
+				setEngine = "#" + setEngine
+			}
 			main := tc.main + "Include conf.d/modsec2.conf\n"
+			if tc.name != "module not loaded" {
+				main = "LoadModule security2_module modules/mod_security2.so\n" + main
+			}
 			if tc.main == "skip" {
 				main = "\n"
 			}
 			for name, body := range map[string]string{
 				"conf/httpd.conf":                   "ServerRoot " + root + "\n" + main,
 				"conf.d/modsec2.conf":               "<IfModule security2_module>\nInclude conf.d/modsec/modsec2.user.conf\nInclude conf.d/modsec/modsec2.cpanel.conf\n</IfModule>\n",
-				"conf.d/modsec/modsec2.cpanel.conf": "SecRuleEngine " + engine + "\n" + dir + tc.end,
+				"conf.d/modsec/modsec2.cpanel.conf": setEngine + dir + tc.end,
 				"conf.d/modsec/modsec2.user.conf":   tc.user + section,
 			} {
 				if err := os.MkdirAll(filepath.Dir(conf(name)), 0o755); err != nil {
@@ -123,6 +157,30 @@ func TestCheckModSecRequestLimits(t *testing.T) {
 			}
 		})
 	}
+
+	// An operator who turns a limit off in CSM knows it is off.
+	if err := os.WriteFile(conf("conf.d/modsec/modsec2.cpanel.conf"), []byte("SecRuleEngine On\nSecDataDir "+dataDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf("conf.d/modsec/modsec2.csm-overrides.conf"), []byte("SecRuleRemoveById 9900003\nSecRuleRemoveById 9900114\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeUserConf := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(dest, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range map[string]string{
+		"overrides file": section + "\nInclude " + conf("conf.d/modsec/modsec2.csm-overrides.conf") + "\n",
+		"inline":         strings.Replace(section, vpEndMarker, "SecRuleRemoveById 9900114\n"+vpEndMarker, 1),
+	} {
+		writeUserConf(body)
+		if got, _ := CheckModSecRequestLimits(info); got.Problem != "" || !slices.Equal(got.Disabled, []int{9900114}) {
+			t.Errorf("%s: rule turned off in CSM = %+v", name, got)
+		}
+	}
+	writeUserConf(section)
 
 	lite := info
 	lite.WebServer = platform.WSLiteSpeed

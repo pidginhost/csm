@@ -78,6 +78,8 @@ func modSecLimitsDoctorCheck(limits checks.ModSecRequestLimits, found bool) []Do
 	switch {
 	case limits.Problem != "":
 		check.Status, check.Message, check.Fix = "warn", limits.Problem, limits.Fix
+	case len(limits.Disabled) > 0:
+		check.Message += fmt.Sprintf(", except where you turned a rule off in CSM: %s", strings.Trim(fmt.Sprint(limits.Disabled), "[]"))
 	case !limits.Installed:
 		check.Message = "not installed on this web server; CSM detects login and XML-RPC floods from the access log"
 	}

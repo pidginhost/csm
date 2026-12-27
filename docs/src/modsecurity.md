@@ -104,7 +104,7 @@ With Apache on cPanel, CSM answers requests from one address with `429` above th
 
 CSM leaves the limits out on LiteSpeed, where they are not proven to work, and on every server without cPanel. Some ModSecurity 3 releases never reset the count. There, CSM detects login and XML-RPC floods from the access log and has no REST batch limit. When a cPanel server changes between Apache and LiteSpeed, the next WAF check adds or removes the limits.
 
-`csm doctor` warns when a limit cannot work, for example when `SecDataDir` is missing or the web server cannot write to it, when another rule opens the `ip` collection first with a different key, or when the engine does not block.
+`csm doctor` warns when a limit cannot work, for example when `SecDataDir` is missing or the web server cannot write to it, when another rule opens the `ip` collection first, when a later line removes a limit rule, when Apache does not load ModSecurity, or when the engine does not block. It also warns when it finds no `SecRuleEngine` setting for the whole server. A limit rule you turned off on the ModSec Rules page gives no warning, and the check names it.
 
 ### Rule numbers
 
