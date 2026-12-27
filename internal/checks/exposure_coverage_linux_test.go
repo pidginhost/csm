@@ -148,6 +148,7 @@ func TestExposureEmptyDomainMapIsIncomplete(t *testing.T) {
 	h := newExposureHost(t)
 	mustWrite(t, userdataDomainsPath, "# no domain rows\n")
 	file := h.path("bob/public_html/backup.sql")
+	mustWrite(t, file, "dump")
 	wantFiles(t, h.scan(t, "web_exposed_db_dump", file), file)
 	if _, left := ScanExposedFiles(t.Context(), nil); !slices.Equal(left, []string{userdataDomainsPath}) {
 		t.Errorf("left out %q, want the empty map", left)
@@ -157,7 +158,9 @@ func TestExposureEmptyDomainMapIsIncomplete(t *testing.T) {
 // A new panel server has no sites yet. With no earlier finding to protect, its
 // empty map is a finished scan, not a gap that holds back the first baseline.
 func TestExposureEmptyDomainMapOnNewServer(t *testing.T) {
-	newExposureHost(t)
+	h := newExposureHost(t)
+	served, gone := h.path("bob/public_html/a.sql"), h.path("gone/public_html/a.sql")
+	mustWrite(t, served, "dump")
 	for name, tc := range map[string]struct {
 		content string
 		earlier []alert.Finding
@@ -165,8 +168,11 @@ func TestExposureEmptyDomainMapOnNewServer(t *testing.T) {
 	}{
 		"no sites yet":    {content: "# no domain rows\n"},
 		"other finding":   {content: "", earlier: []alert.Finding{{Check: "webshell", FilePath: "/home/bob/a.php"}}},
-		"earlier finding": {content: "", earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: "/home/bob/public_html/a.sql"}}, gap: true},
-		"damaged row":     {content: "damaged\n", gap: true},
+		"earlier finding": {content: "", earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: served}}, gap: true},
+		"unknown file":    {content: "", earlier: []alert.Finding{{Check: "web_exposed_db_dump"}}, gap: true},
+		// The last account is gone together with its files.
+		"removed file": {content: "", earlier: []alert.Finding{{Check: "web_exposed_db_dump", FilePath: gone}}},
+		"damaged row":  {content: "damaged\n", gap: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mustWrite(t, userdataDomainsPath, tc.content)

@@ -87,9 +87,10 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 			}
 		}
 	}
-	// A new server has no sites. Its empty map is a gap only for findings that
-	// it would clear.
-	vhosts, err := loadExposureSites(ctx, st != nil && len(earlier) == 0)
+	// A new server has no sites, and neither has one whose last account was
+	// removed. An empty map is a gap only for a finding whose file can still
+	// be there.
+	vhosts, err := loadExposureSites(ctx, st != nil && !slices.ContainsFunc(earlier, mayStillExist))
 	if err != nil || len(vhosts) == 0 {
 		return nil
 	}
@@ -105,6 +106,16 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 		storeExposureCursor(st, next)
 	}
 	return findings
+}
+
+// mayStillExist reports whether the file of an earlier finding is there, or
+// cannot be ruled out.
+func mayStillExist(path string) bool {
+	if path == "" || strings.ContainsRune(path, utf8.RuneError) {
+		return true
+	}
+	_, err := osFS.Lstat(path)
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // A missing map is normal off cPanel for scheduled scans. The manual
