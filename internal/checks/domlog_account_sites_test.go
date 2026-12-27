@@ -220,6 +220,62 @@ func TestAccountLogSpreadAlertsAreBounded(t *testing.T) {
 	}
 }
 
+// Clients an owner invents, with one request sent to each of other sites, must
+// not push a real attack out of the alerts. Two owners that work together can,
+// but the alert of what was left out names the attacked sites.
+func TestAccountLogSpreadAlertsNameEverySite(t *testing.T) {
+	const login = "POST /wp-login.php"
+	for _, tc := range []struct {
+		decoys, helpers int
+		alerts          int
+		own             bool // the attack has an alert of its own
+	}{{0, 0, 1, true}, {9, 0, 10, true}, {30, 0, 10, true}, {9, 1, 10, true}, {30, 1, 10, false}} {
+		l := newAccountLogs(t)
+		var evil, helper, one []string
+		for i := range tc.decoys {
+			ip := fmt.Sprintf("198.51.100.%d", i+1)
+			evil = append(evil, l.requests(ip, login, 19)...)
+			if tc.helpers > 0 {
+				helper = append(helper, l.requests(ip, login, 19)...)
+			}
+			one = append(one, l.requests(ip, login, 1)...)
+		}
+		paths := []string{
+			l.write("evil.example.com_log", 0o666, evil...), l.write("helper.example.com_log", 0o666, helper...),
+			l.write("c.example.com_log", 0o666, one...), l.write("d.example.com_log", 0o666, one...),
+			l.write("a.example.net_log", 0o666, l.requests("203.0.113.9", login, 12)...),
+			l.write("b.example.org_log", 0o666, l.requests("203.0.113.9", login, 12)...),
+		}
+		s := newDomlogStatsAt(l.now)
+		tailDomlogsInto(context.Background(), paths, l.cfg, s, nil, 5000, nil)
+		own, rest := false, alert.Finding{}
+		keys := map[string]bool{}
+		for _, f := range s.emit(l.cfg) {
+			keys[f.Key()] = true
+			own = own || strings.Contains(f.Details, "Sites: a.example.net, b.example.org\n") && strings.Contains(f.Message, " 24 attempts ")
+			if strings.Contains(f.Message, "more attacks") {
+				rest = f
+			}
+			if f.SourceIP != "" || strings.Contains(f.Message+f.Details, "198.51.100.") {
+				t.Errorf("%+v: alert names an address: %+v", tc, f)
+			}
+		}
+		if len(keys) != tc.alerts || own != tc.own {
+			t.Errorf("%+v: %d alerts, own alert %v", tc, len(keys), own)
+		}
+		if left := tc.decoys + 1 - (accountLogAlertSites - 1); left > 1 {
+			if !strings.HasPrefix(rest.Message, itoa(left)+" more attacks") || rest.Check != "wp_login_bruteforce" {
+				t.Errorf("%+v: alert %+v, want one for %d left out", tc, rest, left)
+			}
+			if !own && !strings.Contains(rest.Details, "Sites: a.example.net, b.example.org\n") {
+				t.Errorf("%+v: details %q do not name the attacked sites", tc, rest.Details)
+			}
+		} else if rest.Message != "" {
+			t.Errorf("%+v: nothing was left out, but got %+v", tc, rest)
+		}
+	}
+}
+
 // A forged loopback claim must not share the alert of a real one.
 func TestAccountLogLoopbackKeepsItsOwnAlert(t *testing.T) {
 	l := newAccountLogs(t)

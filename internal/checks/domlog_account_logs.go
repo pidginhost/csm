@@ -17,6 +17,11 @@ import (
 // several logs, which owners can invent.
 const accountLogAlertSites = 10
 
+// spreadSites is how many sites the alert of one spread attack names.
+const spreadSites = 10
+
+const spreadNote = "\nSite accounts can write these logs, so CSM blocked nobody."
+
 // accountLog is a site's logs that an account can write. Whoever writes one
 // can invent every line of it, so its counts stay apart from all others.
 type accountLog struct {
@@ -98,16 +103,22 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 	// make this alert look like a repeat of its own.
 	type spread struct {
 		finding alert.Finding
-		writers int
+		sites   []string // the alert names the first ones
+		// beside is what stays without the logs of the owner with the most.
+		beside int
 	}
 	spreads := make(map[string][]spread)
 	for _, check := range sortedKeys(httpAbuseChecks) {
-		logs := make(map[string][]*accountLog)
+		type part struct {
+			*accountLog
+			n int
+		}
+		logs := make(map[string][]part)
 		for _, key := range keys {
 			l := s.accountLogs[key]
 			for ip, n := range l.stats.counted(check) {
 				if n > 0 && !overLimit[key+":"+check+":"+ip] {
-					logs[ip] = append(logs[ip], l)
+					logs[ip] = append(logs[ip], part{l, n})
 				}
 			}
 		}
@@ -126,10 +137,12 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 			}
 			from := logs[f.SourceIP]
 			var sites []string
-			writers := make(map[string]bool)
+			writers := make(map[string]int)
+			all, most := 0, 0
 			for _, l := range from {
 				sites = append(sites, l.label())
-				writers[l.writer] = true
+				writers[l.writer] += l.n
+				all, most = all+l.n, max(most, writers[l.writer])
 			}
 			slices.Sort(sites)
 			sites = slices.Compact(sites)
@@ -146,22 +159,54 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 			f.Domain = ""
 			f.Message += " (over " + itoa(len(from)) + " access logs)"
 			shown, more := sites, ""
-			if len(shown) > 10 {
-				shown, more = shown[:10], " (+"+itoa(len(sites)-10)+" more)"
+			if len(shown) > spreadSites {
+				shown, more = shown[:spreadSites], " (+"+itoa(len(sites)-spreadSites)+" more)"
 			}
-			f.Details = withNote(f.Details, "Sites: "+strings.Join(shown, ", ")+more+"\nSite accounts can write these logs, so CSM blocked nobody.")
+			f.Details = withNote(f.Details, "Sites: "+strings.Join(shown, ", ")+more+spreadNote)
 			f.DedupKey = key
-			spreads[check] = append(spreads[check], spread{f, len(writers)})
+			spreads[check] = append(spreads[check], spread{f, sites, all - most})
 		}
 	}
 	for _, check := range sortedKeys(spreads) {
 		found := spreads[check]
-		// Accounts working together can invent clients too, but not more
-		// owners than they are.
-		slices.SortStableFunc(found, func(a, b spread) int { return b.writers - a.writers })
-		for _, sp := range found[:min(len(found), accountLogAlertSites)] {
-			out = append(out, sp.finding)
+		// An owner invents clients in its own logs for free. In all others
+		// it has to send the requests.
+		slices.SortStableFunc(found, func(a, b spread) int { return b.beside - a.beside })
+		shown := len(found)
+		if shown > accountLogAlertSites {
+			shown = accountLogAlertSites - 1
 		}
+		named := make(map[string]bool)
+		for _, sp := range found[:shown] {
+			out = append(out, sp.finding)
+			for _, site := range sp.sites[:min(len(sp.sites), spreadSites)] {
+				named[site] = true
+			}
+		}
+		if shown == len(found) {
+			continue
+		}
+		// Owners that work together can still take every place, so the last
+		// alert names each site no other one does.
+		unnamed := make(map[string]bool)
+		for _, sp := range found {
+			for _, site := range sp.sites {
+				if !named[site] {
+					unnamed[site] = true
+				}
+			}
+		}
+		sites := strings.Join(sortedKeys(unnamed), ", ")
+		if sites == "" {
+			sites = "all named in the other alerts"
+		}
+		out = append(out, alert.Finding{
+			Check:    check,
+			Severity: found[shown].finding.Severity,
+			Message:  itoa(len(found)-shown) + " more attacks spread over several access logs",
+			Details:  "Sites: " + sites + spreadNote,
+			DedupKey: "unverified:spread:more:" + hashBytes([]byte(sites)),
+		})
 	}
 	return out
 }
