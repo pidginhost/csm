@@ -127,8 +127,9 @@ func indexRegions(regions []region) regionIndex {
 	}
 	// PHP subtrees nest or are disjoint. At a shared start, enter the
 	// larger subtree first. In $a = !$b the right side and the choice are the
-	// same subtree, and the choice decides. Flatten once so even deeply nested reads and
-	// property chains need only a binary search, never a walk up the stack.
+	// same subtree, and the choice decides. Flatten once so even deeply nested
+	// reads and property chains need only a binary search, never a walk up the
+	// stack.
 	sort.Slice(regions, func(i, j int) bool {
 		if regions[i].start != regions[j].start {
 			return regions[i].start < regions[j].start

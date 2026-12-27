@@ -149,7 +149,8 @@ type scopeFacts struct {
 	// by every scope; see sourceGrades and callGrades.
 	fetches       fetchGrades
 	helperTargets map[ast.Vertex]ast.Vertex
-	// fileWrites holds every call in this scope that writes data to a file. It is the bridge the fetch-write-include dropper relies on:
+	// fileWrites holds every call in this scope that writes data to a file.
+	// It is the bridge the fetch-write-include dropper relies on:
 	// remote content lands in a local file that an include then executes
 	// by path, with no variable ever carrying the taint into the sink.
 	fileWrites     []fileWriteSite
