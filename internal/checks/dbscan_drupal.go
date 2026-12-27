@@ -174,7 +174,7 @@ func parseDrupalSettings(ctx context.Context, path string) (drupalCreds, error) 
 		dbName: text.get(field("database"), ""),
 		dbUser: text.get(field("username"), ""),
 		dbPass: text.get(field("password"), ""),
-		dbHost: text.host(field("host"), field("port")),
+		dbHost: text.unparsedHost(field("host"), field("port")),
 	}
 	// The queries here use plain table names, and Drupal picks a random one
 	// when the connection is a list.

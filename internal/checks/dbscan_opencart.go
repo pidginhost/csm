@@ -148,7 +148,7 @@ func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error
 	var text configText
 	creds := opencartCreds{
 		path:     path,
-		dbHost:   text.host(config.Const("DB_HOSTNAME"), config.Const("DB_PORT")),
+		dbHost:   text.unparsedHost(config.Const("DB_HOSTNAME"), config.Const("DB_PORT")),
 		dbUser:   text.get(config.Const("DB_USERNAME"), ""),
 		dbPass:   text.get(config.Const("DB_PASSWORD"), ""),
 		dbName:   text.get(config.Const("DB_DATABASE"), ""),

@@ -711,6 +711,14 @@ func readWPConfigCredsContext(ctx context.Context, path string) (wpDBCreds, erro
 	if creds.dbHost == "" {
 		creds.dbHost = "localhost"
 	}
+	// WordPress finds no host in a bare path and uses its default socket.
+	if strings.HasPrefix(creds.dbHost, "/") {
+		_, socket, _ := strings.Cut(creds.dbHost, ":/")
+		creds.dbHost = "localhost"
+		if socket != "" {
+			creds.dbHost += ":/" + socket
+		}
+	}
 	if creds.tablePrefix == "" && config.Var("table_prefix").Defined() {
 		// Callers read an empty prefix as the default one.
 		text.err = cmsconfig.ErrUndecidable

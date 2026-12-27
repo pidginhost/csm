@@ -92,16 +92,20 @@ func (c Creds) driverConfig() *mysql.Config {
 func (c Creds) networkAddr() (string, string) {
 	host := strings.TrimSpace(c.Host)
 	socket := strings.TrimSpace(c.Socket)
-	if socket != "" && (host == "" || host == "localhost") {
-		return "unix", socket
-	}
 	if strings.HasPrefix(host, "/") {
 		return "unix", host
 	}
-	if _, socket, ok := splitHostSocket(host); ok {
-		return "unix", socket
+	if name, path, ok := splitHostSocket(host); ok {
+		// PHP ignores a socket given with a remote host. Joomla writes unix:/path.
+		if name == "unix" || reachedBySocket(name) {
+			return "unix", path
+		}
+		host = name
 	}
-	if host == "" || host == "localhost" {
+	if reachedBySocket(host) {
+		if socket != "" {
+			return "unix", socket
+		}
 		return "unix", defaultUnixSocket()
 	}
 
@@ -109,9 +113,17 @@ func (c Creds) networkAddr() (string, string) {
 	return "tcp", net.JoinHostPort(host, strconv.Itoa(port))
 }
 
+// reachedBySocket reports whether PHP uses the Unix socket for this host. A
+// port, valid or not, does not change that.
+func reachedBySocket(host string) bool {
+	name, port, _ := strings.Cut(host, ":")
+	return !strings.Contains(port, ":") && (name == "" || strings.EqualFold(name, "localhost"))
+}
+
+// splitHostSocket splits at the first ":/", as WordPress does.
 func splitHostSocket(host string) (string, string, bool) {
-	idx := strings.LastIndex(host, ":/")
-	if idx < 0 || idx == len(host)-1 {
+	idx := strings.Index(host, ":/")
+	if idx < 0 {
 		return "", "", false
 	}
 	return host[:idx], host[idx+1:], true

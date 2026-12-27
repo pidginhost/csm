@@ -222,7 +222,7 @@ func (c *configText) host(host, port cmsconfig.Value) string {
 	switch {
 	case h == "":
 		return "localhost"
-	case p == "" || p == "0" || h == "localhost":
+	case p == "" || p == "0" || strings.EqualFold(h, "localhost"):
 		return h
 	case !isAllDigits(p):
 		c.err = cmsconfig.ErrUndecidable
@@ -231,6 +231,19 @@ func (c *configText) host(host, port cmsconfig.Value) string {
 		h = "[" + h + "]"
 	}
 	return h + ":" + p
+}
+
+// unparsedHost is host for a CMS that gives PHP the setting as it is. PHP then
+// takes localhost:port as a TCP address; brackets keep it one.
+func (c *configText) unparsedHost(host, port cmsconfig.Value) string {
+	name, p, inside := strings.Cut(c.get(host, ""), ":")
+	if !inside || !strings.EqualFold(name, "localhost") {
+		return c.host(host, port)
+	}
+	if !isAllDigits(p) {
+		c.err = cmsconfig.ErrUndecidable
+	}
+	return "[" + name + "]:" + p
 }
 
 // readCMSInclude returns a file that the configuration at config includes. It

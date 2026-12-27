@@ -46,7 +46,7 @@ func parsedDSN(t *testing.T, creds Creds) *mysql.Config {
 func TestCredsDSNParsesWordPressPortHost(t *testing.T) {
 	tests := map[string]string{
 		"127.0.0.1:3307":  "127.0.0.1:3307",
-		"localhost:3307":  "localhost:3307",
+		"[::1]:3307":      "[::1]:3307",
 		"db.example:3308": "db.example:3308",
 	}
 	for host, wantAddr := range tests {
@@ -291,5 +291,33 @@ func TestRootQueryReconnectsWithCurrentCredentials(t *testing.T) {
 	db.SetMaxIdleConns(0)
 	if rows, err := RootQuery(t.Context(), "SELECT 1"); err != nil || len(rows) != 1 || rows[0] != "v\tv" {
 		t.Fatalf("query after the file changed: %v, %v", rows, err)
+	}
+}
+
+// PHP reaches localhost through its socket whatever the port or case, and
+// ignores a socket given with any other host.
+func TestNetworkAddrFollowsPHP(t *testing.T) {
+	socket := defaultUnixSocket()
+	for _, tc := range []struct{ host, network, addr string }{
+		{"", "unix", socket},
+		{"LocalHost", "unix", socket},
+		{"localhost:3307", "unix", socket},
+		{"LOCALHOST:3307", "unix", socket},
+		{"localhost:", "unix", socket},
+		{":3307", "unix", socket},
+		{"localhost:junk", "unix", socket},
+		{"localhost:/tmp/x:/tmp/other.sock", "unix", "/tmp/x:/tmp/other.sock"},
+		{"LOCALHOST:3307:/tmp/x.sock", "unix", "/tmp/x.sock"},
+		{"unix:/tmp/x.sock", "unix", "/tmp/x.sock"},
+		{"127.0.0.1:/tmp/other.sock", "tcp", "127.0.0.1:3306"},
+		{"127.0.0.1:3307:/tmp/other.sock", "tcp", "127.0.0.1:3307"},
+		{"[::1]:3307:/tmp/other.sock", "tcp", "[::1]:3307"},
+		{"::1", "tcp", "[::1]:3306"},
+		{"[localhost]:3307", "tcp", "localhost:3307"},
+		{"localhost.example.com:3307", "tcp", "localhost.example.com:3307"},
+	} {
+		if network, addr := (Creds{Host: tc.host}).networkAddr(); network != tc.network || addr != tc.addr {
+			t.Errorf("%q dials %s %s, want %s %s", tc.host, network, addr, tc.network, tc.addr)
+		}
 	}
 }
