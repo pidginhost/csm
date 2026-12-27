@@ -74,7 +74,7 @@ func phpQueryName(raw string) string {
 // than one lookup is such a request: which one is answered depends on PHP, and
 // a fixed one would hide the others.
 func wpUserLookup(paths []string, rec accessLogRecord) (id string, ok bool) {
-	var ids []string
+	var ids, authors []string
 	for _, p := range paths {
 		if _, rest, found := strings.Cut(strings.ToLower(p), "/wp-json/wp/v2/users"); found {
 			if user, lookup := restUserRoute(rest); lookup && !slices.Contains(ids, user) {
@@ -83,15 +83,22 @@ func wpUserLookup(paths []string, rec accessLogRecord) (id string, ok bool) {
 		}
 	}
 	restUser, idParam := len(ids) > 0, false
+	last := strings.TrimSuffix(paths[len(paths)-1], "/")
+	frontPage := last == "" || last == "/index.php"
+	authorFirst, restAnswers := false, false
 	_, query, _ := strings.Cut(rec.target(), "?")
-	for pair := range strings.SplitSeq(query, "&") {
+	for i, pair := range strings.Split(query, "&") {
 		name, value, _ := strings.Cut(pair, "=")
 		switch phpQueryName(name) {
 		case "id":
 			// WordPress prefers it to the id in a REST route.
 			idParam = true
 		case "rest_route":
-			route := "/" + strings.TrimLeft(strings.ToLower(decodeURLText(value, true)), "/")
+			value = decodeURLText(value, true)
+			// An empty route leaves the request to the front page. So may one
+			// after the author, which PHP drops past its parameter limit.
+			restAnswers = value != "" && value != "0" && len(authors) == 0
+			route := "/" + strings.TrimLeft(strings.ToLower(value), "/")
 			if rest, found := strings.CutPrefix(route, "/wp/v2/users"); found {
 				if user, lookup := restUserRoute(rest); lookup {
 					ids = append(ids, user)
@@ -104,11 +111,18 @@ func wpUserLookup(paths []string, rec accessLogRecord) (id string, ok bool) {
 			if !strings.ContainsAny(value, "0123456789") || wpAdminAuthorFilter(paths, value, rec.Status) {
 				continue
 			}
-			if last := paths[len(paths)-1]; last == "/" || last == "/index.php" {
-				value = ""
-			}
-			ids = append(ids, value)
+			authorFirst = authorFirst || i == 0
+			authors = append(authors, value)
 		}
+	}
+	// Shops, themes and REST clients filter by author as well, among other
+	// parameters. Away from the front page only the redirect to an author's
+	// archive, or the 404 for an unknown one, shows that WordPress looked.
+	if authorFirst || frontPage && !restAnswers || rec.Status == 301 || rec.Status == 404 {
+		if authorFirst && frontPage && len(authors) == 1 {
+			authors[0] = ""
+		}
+		ids = append(ids, authors...)
 	}
 	if len(ids) != 1 || restUser && idParam {
 		return "", len(ids) > 0
