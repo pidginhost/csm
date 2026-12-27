@@ -38,7 +38,6 @@ func splitPhar(data []byte) (parts []phar.Part, complete bool) {
 // scanPhar judges the parts of a PHP archive alone, and the archive as one
 // piece with whole or when it cannot be split completely.
 func scanPhar(rules []Rule, content []byte, whole bool, extLower string, exts []string) []Match {
-	deadline := time.Now().Add(phar.ScanBudget(len(content)))
 	parts, complete := splitPhar(content)
 	type ruleHit struct {
 		Match
@@ -56,7 +55,7 @@ func scanPhar(rules []Rule, content []byte, whole bool, extLower string, exts []
 		return hits, nil
 	}
 	// The YAML matcher has no failure result.
-	hits, _ := phar.Scan(content, parts, whole || !complete, deadline, scan,
+	hits, _ := phar.Scan(content, parts, whole || !complete, time.Time{}, scan,
 		func(m ruleHit) int { return m.index },
 		func(m *ruleHit, part string) { m.Part = part })
 	var matches []Match

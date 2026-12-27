@@ -2,7 +2,6 @@ package signatures
 
 import (
 	"testing"
-	"time"
 
 	"github.com/pidginhost/csm/internal/phar"
 	"github.com/pidginhost/csm/internal/phar/phartest"
@@ -131,13 +130,6 @@ func TestPharShowsPackedCodeOfUnusualArchives(t *testing.T) {
 		if !hit || m.Part != `member "b.txt"` {
 			t.Errorf("%s: match %v in part %q", name, hit, m.Part)
 		}
-	}
-}
-
-// A fixed budget would judge a large tool as one piece again.
-func TestPharBudgetGrowsWithTheArchive(t *testing.T) {
-	if small, large := phar.ScanBudget(32<<10), phar.ScanBudget(20<<20); small > 3*time.Second || large < time.Minute {
-		t.Errorf("budgets %v and %v", small, large)
 	}
 }
 

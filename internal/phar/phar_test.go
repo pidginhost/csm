@@ -370,3 +370,18 @@ func TestSplitLimitsWorkBeforeMemberScans(t *testing.T) {
 		t.Errorf("%d bytes unpacked, want all that the budget allows", got)
 	}
 }
+
+// A fixed budget would judge a large tool as one piece again.
+func TestScanBudgetGrowsWithWhatThePartsHold(t *testing.T) {
+	data := make([]byte, 20<<20)
+	small, large := []Part{{End: 32 << 10}}, []Part{{End: len(data)}}
+	if s, l := scanBudget(data, small), scanBudget(data, large); s > 3*time.Second || l < time.Minute {
+		t.Errorf("budgets %v and %v", s, l)
+	}
+	// The largest realtime snapshot, filled up to what the YAML scan unpacks.
+	const snapshot = 32 << 10
+	packed := []Part{{End: snapshot}, {Unpacked: make([]byte, UnpackLimit(snapshot, 256<<10))}}
+	if got := scanBudget(data, packed); got < 8*time.Second || got > 10*time.Second {
+		t.Errorf("a packed snapshot may take %v", got)
+	}
+}

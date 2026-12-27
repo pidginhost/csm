@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -69,5 +70,31 @@ func TestPharBudgetPreservesPartsAndWholeErrors(t *testing.T) {
 	})
 	if !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(lengths, []int{len(phartest.Stub), len(data)}) {
 		t.Fatalf("lengths %v, err %v", lengths, err)
+	}
+}
+
+// The parts of a small archive can be much larger than the archive. Its time
+// follows what they hold, up to the fixed limit.
+func TestPharBudgetCoversUnpackedPadding(t *testing.T) {
+	for padding, want := range map[int]string{512 << 10: `member "b.txt"`, 2 << 20: ""} {
+		synctest.Test(t, func(t *testing.T) {
+			data := phartest.Archive{Members: []phartest.Member{
+				{Name: "a.txt", Data: strings.Repeat(" ", padding), Gzip: true},
+				{Name: "b.txt", Data: phartest.ProxyHead + phartest.ProxyTail, Gzip: true},
+			}}.Bytes()
+			whole := false
+			hits, err := ScanPhar(data, false, func(b []byte) ([]Match, error) {
+				time.Sleep(time.Duration(len(b)) * 8 * time.Microsecond)
+				whole = whole || len(b) == len(data)
+				return joined(b)
+			})
+			part := ""
+			if len(hits) == 1 {
+				part = hits[0].Part
+			}
+			if err != nil || part != want || whole != (want == "") {
+				t.Errorf("%d bytes of padding: matches %+v, whole file scanned %v, %v", padding, hits, whole, err)
+			}
+		})
 	}
 }

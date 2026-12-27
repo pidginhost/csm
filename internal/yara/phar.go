@@ -6,9 +6,9 @@ import (
 	"github.com/pidginhost/csm/internal/phar"
 )
 
-// pharScanBudget bounds the scans of one archive's parts. It leaves half of
-// the worker's request timeout for the scan of the whole file that follows.
-// Tests shorten it.
+// pharScanBudget bounds the split and the scans of one archive's parts. It
+// leaves half of the worker's request timeout for the scan of the whole file
+// that follows. Tests shorten it.
 var pharScanBudget = 15 * time.Second
 
 // pharSpare is what a small archive may unpack to. Code behind more padding
@@ -24,9 +24,9 @@ func ScanPhar(data []byte, whole bool, scan func([]byte) ([]Match, error)) ([]Ma
 }
 
 func scanPhar(data []byte, whole bool, scan func([]byte, string, time.Time) ([]Match, error)) ([]Match, error) {
-	deadline := time.Now().Add(min(pharScanBudget, phar.ScanBudget(len(data))))
+	latest := time.Now().Add(pharScanBudget)
 	parts, complete := phar.Split(data, pharSpare)
-	return phar.Scan(data, parts, whole || !complete, deadline, scan,
+	return phar.Scan(data, parts, whole || !complete, latest, scan,
 		func(m Match) string { return m.RuleName },
 		func(m *Match, part string) { m.Part = part })
 }

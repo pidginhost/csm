@@ -440,7 +440,7 @@ CSM also scans the archive as one piece in these cases. A match that only the wh
 - The archive holds more files, unpacks to more content or takes longer than CSM allows.
 - A page such as `.html` is mapped to PHP. PHP can open it as an archive, and a browser shows it as one page.
 
-Larger archives get more time for member scans. If time runs out, CSM keeps the matches already found and scans the whole file. Compressed content beyond the time or unpacking limit is not scanned in readable form.
+Archives with more content get more time for member scans, counted after unpacking. If time runs out, CSM keeps the matches already found and scans the whole file. Compressed content beyond the time or unpacking limit is not scanned in readable form.
 
 These files are only scanned as one piece:
 

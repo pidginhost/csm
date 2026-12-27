@@ -32,20 +32,30 @@ func ValidLabel(label string) bool {
 	return (Part{Label: label}).MemberName() != ""
 }
 
-// ScanBudget gives large tools time proportional to the work of scanning
-// the original bytes. Small realtime snapshots get only a few seconds.
-func ScanBudget(size int) time.Duration {
+// scanBudget is the time for the parts of data. It follows what they hold, not
+// the size of the archive: padding packs to almost nothing, and would take the
+// time from the packed members after it. A realtime snapshot stays below 10 s.
+func scanBudget(data []byte, parts []Part) time.Duration {
+	size := 0
+	for _, p := range parts {
+		size += len(p.Content(data))
+	}
 	return 2*time.Second + time.Duration(size)*10*time.Microsecond
 }
 
 // Scan judges each part alone and reports a rule once, with the first part it
 // matched. With whole set it judges data as one piece too, and so it does when
-// the deadline leaves parts out. Key tells rules apart, as YAML permits
-// duplicate names, and scan gets the extension of a member's name.
+// the time for the parts runs out, at latest if that is set. Key tells rules
+// apart, as YAML permits duplicate names, and scan gets the extension of a
+// member's name.
 // Only part scans get a deadline. An interrupted part requires a whole scan.
-func Scan[T any, K comparable](data []byte, parts []Part, whole bool, deadline time.Time,
+func Scan[T any, K comparable](data []byte, parts []Part, whole bool, latest time.Time,
 	scan func([]byte, string, time.Time) ([]T, error), key func(T) K, label func(*T, string),
 ) ([]T, error) {
+	deadline := time.Now().Add(scanBudget(data, parts))
+	if !latest.IsZero() && latest.Before(deadline) {
+		deadline = latest
+	}
 	var out []T
 	seen := map[K]bool{}
 	add := func(content []byte, ext, part string, until time.Time) error {
