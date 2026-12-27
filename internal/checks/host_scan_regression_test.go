@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -284,8 +285,8 @@ func TestDomlogUnverifiedLoopback(t *testing.T) {
 				s.scan(accessLogRecord{RemoteIP: tc.peer, XFF: tc.xff, Method: "POST", URI: "/wp-login.php", Time: s.scanTime}, cfg, nopBotClassifier{})
 			}
 			got := s.emit(cfg)
-			if len(got) != 2 || !reports(got, "wp_login_bruteforce") || !reports(got, "http_request_flood") {
-				t.Fatal("expected login and flood alerts")
+			if len(got) != 1 || !reports(got, "wp_login_bruteforce") {
+				t.Fatalf("want the login alert alone, got %+v", got)
 			}
 			keys := make(map[string]string)
 			for _, f := range got {
@@ -305,6 +306,22 @@ func TestDomlogUnverifiedLoopback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A cache crawler or a cron job calls its own site often. Volume alone from
+// an address nobody can verify is no attack.
+func TestDomlogOwnCrawlerRaisesNoAlert(t *testing.T) {
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive})
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPFloodThreshold = 100
+	cfg.Thresholds.HTTPUAScriptingEnabled = true
+	s := newDomlogStats()
+	for i := range 500 {
+		s.scan(accessLogRecord{RemoteIP: "127.0.0.1", Method: "GET", URI: fmt.Sprintf("/page-%d/", i), UserAgent: "curl/8.5.0", Time: s.scanTime}, cfg, nopBotClassifier{})
+	}
+	if got := s.emit(cfg); len(got) != 0 {
+		t.Errorf("the server's own crawler was reported: %+v", got)
 	}
 }
 

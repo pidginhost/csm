@@ -775,11 +775,9 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 	setDomlogClaims(out)
 	out = append(out, s.emitASNCrawl(cfg)...)
 	if s.unverified != nil {
-		for _, f := range s.unverified.emit(cfg) {
-			if f.SourceIP == "" {
-				// Distinct claims do not establish distinct visitors.
-				continue
-			}
+		// The server's own crawlers and cron jobs also look like this, so
+		// request volume and user agents say nothing here.
+		for _, f := range append(s.unverified.emitLegacy(cfg), s.unverified.emitCommentFlood()...) {
 			// The logged value groups repeat alerts only. Carry no
 			// address, attribution or observation into the alert.
 			out = append(out, alert.Finding{
