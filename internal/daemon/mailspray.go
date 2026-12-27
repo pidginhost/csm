@@ -610,6 +610,30 @@ func (m *mailSpray) TrustedAll(ip string, mailboxes []string) bool {
 	return true
 }
 
+// GoodSource reads the address's own login trust by the IMAP tracker's
+// good-source rule, for SMTP logins, which that tracker does not see.
+// established is a login on mailbox at least TrustAge ago with the latest
+// within mailGoodSourceTTL. others counts the other mailboxes that hold it
+// from before the address's active untrusted failures.
+func (m *mailSpray) GoodSource(ip, mailbox string) (established bool, others int) {
+	ip = sprayAddr(ip)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	first := m.firstUntrustedFailure(sprayEvidenceKey(ip), now)
+	for mb := range m.trustByIP[ip] {
+		t := m.trust[sprayTrustKey{ip, mb}]
+		switch {
+		case !m.agedTrust(ip, mb, now) || now.Sub(t.last) > mailGoodSourceTTL:
+		case mb == mailbox:
+			established = true
+		case first.IsZero() || t.first.Before(first):
+			others++
+		}
+	}
+	return established, others
+}
+
 // FailedOn reports whether the address's evidence key failed on the
 // normalised mailbox, with no mailbox named, or past the name cap, within
 // the longer of within and the trackers' episode window, and the earliest

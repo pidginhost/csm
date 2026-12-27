@@ -308,6 +308,7 @@ func TestSMTPSprayCrossSourceMailboxKey(t *testing.T) {
 			if ev := sprayEvidence(d, tc.ip); len(ev) != 1 || ev[tc.key].count != 2 {
 				t.Fatalf("evidence = %+v, want two failures on %s", ev, tc.key)
 			}
+			clock.advance(11 * time.Minute) // a login inside the fast window is a crack
 			got := src.feed(d, clock, tc.login)
 			if f, ok := findingByCheck(got, "mail_account_compromised"); ok && f.Severity == alert.Critical {
 				t.Fatalf("own mailbox login treated as a compromise: %+v", f)

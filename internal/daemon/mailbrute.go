@@ -1263,15 +1263,10 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 	}
 	// A tracker key is not an authenticated identity. Keep the logged local
 	// part or hosting-account case for owner lookup and mailbox response.
-	loginAccount := strings.TrimSpace(account)
+	loginAccount := mailLoginAccount(account)
 	account = normalizeMailAuthAccount(account)
 	if ip == "" || account == "" {
 		return nil
-	}
-	if local, _, ok := strings.Cut(loginAccount, "@"); ok && local != "" {
-		if _, domain, _ := strings.Cut(account, "@"); domain != "" {
-			loginAccount = local + "@" + domain
-		}
 	}
 	// Registered before tracker cleanup so resolution sees no held locks.
 	// The one finding is stamped for the mailbox it names.
@@ -1323,8 +1318,7 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 		successes += countTimesAtOrAfter(alias.successAccounts[account], cutoff)
 		established = established || alias.establishedGood(account, now, t.window)
 	}
-	compromise := failures >= 2 && successes < failures && !established
-	bruteForced := failures >= t.perIPThreshold
+	compromise := passwordCracked(failures, successes, established)
 	// A guessed-password success should not train the long-lived good-source cache.
 	degraded := t.backendDegraded(now) || (t.backendDownFn != nil && t.backendDownFn())
 	recordGoodSource := !degraded && trusted && !compromise
@@ -1356,32 +1350,109 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 			}
 		}
 		e.lastSeen = now
-		switch {
-		case sprayed == nil:
-		case len(findings) == 0:
-			t.findingsEmitted++
-			findings = []alert.Finding{*sprayed}
-		// At equal severity a spray block keeps its own block length.
-		case sprayed.Severity > findings[0].Severity || (sprayed.Severity == findings[0].Severity && sprayed.BlockTTL > 0):
-			// The spray verdict chooses the block duration, not the weight
-			// of the same login's independently observed crack evidence.
-			sprayed.BruteForced = findings[0].Severity == alert.Critical && findings[0].BruteForced
-			findings[0] = *sprayed
-		}
+		findings = strongerCompromise(findings, sprayed)
+		t.findingsEmitted += int64(len(findings))
 	}()
 
 	if !compromise {
 		return nil
 	}
+	return t.crackLocked(mailCrack{
+		ip: ip, account: account, loginAccount: loginAccount, at: at, failures: failures,
+		bruteForced: failures >= t.perIPThreshold, trusted: trusted, standing: standing, degraded: degraded,
+	}, now)
+}
+
+// mailCrack is a login after repeated failures on its own mailbox, as the
+// tracker that saw it judged it.
+type mailCrack struct {
+	ip           string
+	account      string // normalizeMailAuthAccount's spelling
+	loginAccount string // as logged, for the finding
+	at           time.Time
+	failures     int
+	bruteForced  bool
+	trusted      bool // read from a log only the mail service writes
+	standing     bool // the address had login standing before the failures
+	degraded     bool
+	// otherMailboxes counts the established mailboxes this tracker's own
+	// good-source records do not hold.
+	otherMailboxes int
+}
+
+// passwordCracked is the crack rule both trackers share: repeated failures
+// that the address's logins do not outweigh, from an address that was not
+// already using the mailbox.
+func passwordCracked(failures, successes int, established bool) bool {
+	return failures >= 2 && successes < failures && !established
+}
+
+// mailLoginAccount is a login name for display and owner lookup: the local
+// part as logged, the domain folded.
+func mailLoginAccount(account string) string {
+	login := strings.TrimSpace(account)
+	if local, _, ok := strings.Cut(login, "@"); ok && local != "" {
+		if _, domain, _ := strings.Cut(normalizeMailAuthAccount(account), "@"); domain != "" {
+			return local + "@" + domain
+		}
+	}
+	return login
+}
+
+// strongerCompromise keeps one compromise finding for a login: its crack
+// finding, if any, or its spray verdict.
+func strongerCompromise(crack []alert.Finding, sprayed *alert.Finding) []alert.Finding {
+	switch {
+	case sprayed == nil:
+	case len(crack) == 0:
+		return []alert.Finding{*sprayed}
+	// At equal severity a spray block keeps its own block length.
+	case sprayed.Severity > crack[0].Severity || (sprayed.Severity == crack[0].Severity && sprayed.BlockTTL > 0):
+		// The spray verdict chooses the block duration, not the weight
+		// of the same login's independently observed crack evidence.
+		sprayed.BruteForced = crack[0].Severity == alert.Critical && crack[0].BruteForced
+		crack[0] = *sprayed
+	}
+	return crack
+}
+
+// reportSMTPCrack gives a crack the SMTP tracker saw the response of an
+// IMAP one. Both share the quiet periods here, so one stolen password used
+// over both protocols alerts once. The SMTP tracker calls it with its own
+// lock held; nothing here may call back into it.
+func (t *mailAuthTracker) reportSMTPCrack(c mailCrack) []alert.Finding {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	defer t.enforceMaxTracked(c.ip)
+	now := t.now()
+	findings := t.crackLocked(c, now)
+	// SMTP failures never touch this entry, and Purge must not drop its
+	// quiet periods early.
+	if a := t.accounts[c.account]; a != nil {
+		a.lastSeen = now
+	}
+	if c.trusted && !c.standing {
+		for _, name := range mailboxLoginNames(c.loginAccount) {
+			t.standing.Revoke(name)
+		}
+	}
+	return findings
+}
+
+// crackLocked withdraws what a crack must not keep and builds its finding,
+// or nil in a quiet period. Caller must hold t.mu.
+func (t *mailAuthTracker) crackLocked(c mailCrack, now time.Time) []alert.Finding {
+	aliases := aliasEntries(t.ips, c.ip, t.aliased)
+	sprayMailbox := normalizeSprayMailbox(c.account)
 	// An address with login standing on the mailbox from before these
 	// failures is its owner correcting a saved password: it keeps its trust
 	// and the finding stays below the block.
 	// A login read from a log any local user can write still alerts, but it
 	// must not remove standing or trust that real logins earned.
-	if trusted && !standing {
+	if c.trusted && !c.standing {
 		for _, alias := range aliases {
-			delete(alias.goodFirst, account)
-			delete(alias.goodLast, account)
+			delete(alias.goodFirst, c.account)
+			delete(alias.goodLast, c.account)
 		}
 		// Whoever cracked the mailbox may have earned standing on it from
 		// other addresses first; the owner earns it again.
@@ -1389,38 +1460,38 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 	}
 	// Retain the crack in spray memory so later logins cannot restore trust
 	// after the shorter per-IP failure window empties.
-	if !standing && !degraded && (trusted || t.fileLines) && t.spray != nil {
-		t.spray.RevokeTrust(ip, sprayMailbox)
+	if !c.standing && !c.degraded && (c.trusted || t.fileLines) && t.spray != nil {
+		t.spray.RevokeTrust(c.ip, sprayMailbox)
 	}
-	a, ok := t.accounts[account]
+	a, ok := t.accounts[c.account]
 	if !ok {
 		a = &mailAccountEntry{ips: make(map[string]time.Time), lastSeen: now}
-		t.accounts[account] = a
+		t.accounts[c.account] = a
 	}
 	otherMailboxes := 0
-	if !standing {
+	if !c.standing {
 		var failuresSince time.Time
 		if t.spray != nil {
-			failuresSince = t.spray.FirstUntrustedFailure(ip)
+			failuresSince = t.spray.FirstUntrustedFailure(c.ip)
 		}
-		otherMailboxes = establishedOtherGoodAccounts(aliases, account, now, t.window, failuresSince)
+		otherMailboxes = max(c.otherMailboxes, establishedOtherGoodAccounts(aliases, c.account, now, t.window, failuresSince))
 	}
-	advisory := standing || otherMailboxes >= mailEstablishedSourceAccounts
+	advisory := c.standing || otherMailboxes >= mailEstablishedSourceAccounts
 	// Untrusted alerts keep their own quiet period, so one never silences a
 	// trusted compromise that follows.
 	suppressed := &a.compromiseSuppressed
-	if !trusted {
+	if !c.trusted {
 		suppressed = &a.untrustedCompromiseSuppressed
 	}
-	if bruteForced {
+	if c.bruteForced {
 		suppressed = &a.bruteCompromiseSuppressed
-		if !trusted {
+		if !c.trusted {
 			suppressed = &a.untrustedBruteCompromiseSuppressed
 		}
 	}
 	if advisory {
 		suppressed = &a.advisoryCompromiseSuppressed
-		if !trusted {
+		if !c.trusted {
 			suppressed = &a.untrustedAdvisoryCompromiseSuppressed
 		}
 	}
@@ -1428,19 +1499,18 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 		return nil
 	}
 	*suppressed = now.Add(t.suppression)
-	if bruteForced && !advisory {
+	if c.bruteForced && !advisory {
 		// A stronger alert also quiets weaker repeats for this mailbox.
-		if trusted {
+		if c.trusted {
 			a.compromiseSuppressed = *suppressed
 		} else {
 			a.untrustedCompromiseSuppressed = *suppressed
 		}
 	}
-	_, compDomain := alert.SplitEmail(loginAccount)
-	t.findingsEmitted++
+	_, compDomain := alert.SplitEmail(c.loginAccount)
 	severity := alert.Critical
 	message := fmt.Sprintf("Mail account compromise: successful login for %s from %s after recent auth failures",
-		loginAccount, ip)
+		c.loginAccount, c.ip)
 	details := "Attacker succeeded after repeated failed attempts from the same IP for this mailbox. Rotate password and revoke sessions."
 	// An IP with established standing on several other mailboxes is far more
 	// likely a shared office or agency device carrying one stale credential
@@ -1449,7 +1519,7 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 	// visibility but downgrade it below the auto-block bar.
 	sign := false
 	switch {
-	case standing:
+	case c.standing:
 		severity = alert.High
 		message += " (address has login standing)"
 		details = "This address had login standing on this mailbox before these failures began: trusted logins on more than one day, so this is more likely the owner correcting a saved password than a takeover. Verify with the customer; not auto-blocked and the mailbox is not suspended."
@@ -1457,15 +1527,15 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 		severity = alert.High
 		message += " (established multi-mailbox source)"
 		details = fmt.Sprintf("Source IP holds established successful logins to %d other mailboxes on this host, so this is more likely a shared office or agency device with a stale credential than a takeover. Verify with the customer before acting; not auto-blocked.", otherMailboxes)
-	case !bruteForced:
+	case !c.bruteForced:
 		// An owner on a new device who mistypes a few times looks the same:
 		// alert and count one sign for the mailbox, but never block.
 		severity, sign = alert.High, true
-		message = fmt.Sprintf("Possible mail account compromise: successful login for %s from %s after %d failed logins", loginAccount, ip, failures)
+		message = fmt.Sprintf("Possible mail account compromise: successful login for %s from %s after %d failed logins", c.loginAccount, c.ip, c.failures)
 		details = "The owner may have mistyped the password. Verify the login with the customer. This finding does not block the address."
 		// The tracker already withdrew standing on the logged spelling.
 		// Withdraw the mailbox spelling too before the finding can be parked.
-		if mailbox := loginMailbox(loginAccount); trusted && mailbox != loginAccount {
+		if mailbox := loginMailbox(c.loginAccount); c.trusted && mailbox != c.loginAccount {
 			t.standing.Revoke(mailbox)
 		}
 	}
@@ -1474,12 +1544,12 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 		Check:          "mail_account_compromised",
 		Message:        message,
 		Details:        details,
-		Timestamp:      at,
-		SourceIP:       ip,
+		Timestamp:      c.at,
+		SourceIP:       c.ip,
 		Attribution:    admission.AttributionPeer,
 		Domain:         compDomain,
-		Mailbox:        loginAccount,
-		BruteForced:    bruteForced,
+		Mailbox:        c.loginAccount,
+		BruteForced:    c.bruteForced,
 		CompromiseSign: sign,
 	}}
 }

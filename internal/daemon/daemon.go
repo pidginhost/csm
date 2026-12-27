@@ -497,6 +497,8 @@ func (d *Daemon) initMailTrackers(cfg *config.Config) {
 	d.loginStanding = newLoginStanding(time.Now)
 	d.smtpAuthTracker.SetLoginStanding(d.loginStanding)
 	d.mailAuthTracker.SetLoginStanding(d.loginStanding)
+	d.smtpAuthTracker.SetMailTracker(d.mailAuthTracker)
+	d.fileSMTPAuthTracker.SetMailTracker(d.fileMailAuthTracker)
 }
 
 // Historical login windows can still report a burst. They must never

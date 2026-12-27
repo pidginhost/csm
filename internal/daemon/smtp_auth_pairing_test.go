@@ -32,6 +32,8 @@ func newPairingDaemon(t *testing.T, cfg *config.Config) (*Daemon, *staticClock) 
 	d.fileMailAuthTracker.SetSpray(d.fileMailSpray)
 	d.fileSMTPAuthTracker.SetFileLines()
 	d.fileMailAuthTracker.SetFileLines()
+	d.smtpAuthTracker.SetMailTracker(d.mailAuthTracker)
+	d.fileSMTPAuthTracker.SetMailTracker(d.fileMailAuthTracker)
 	return d, clock
 }
 

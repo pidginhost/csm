@@ -794,10 +794,10 @@ Set `auto_response.suspend_mailboxes: false` to keep every finding and incident 
 
 | Evidence | Response |
 |----------|----------|
-| A login after failed logins on the same mailbox (`mail_account_compromised`) | A trusted login from an unfamiliar source after a few failures adds one sign. The High finding can contribute to mailbox suspension with other evidence. When that source reaches `mail_bruteforce_threshold` failures on the mailbox, its successful login is Critical and can suspend the mailbox on its own. |
+| A login after failed logins on the same mailbox (`mail_account_compromised`) | A trusted login from an unfamiliar source after a few failures adds one sign. The High finding can contribute to mailbox suspension with other evidence. When that source reaches `mail_bruteforce_threshold` failures (`smtp_bruteforce_threshold` for SMTP) on the mailbox, its successful login is Critical and can suspend the mailbox on its own. |
 | Several signs for one mailbox | Suspended with a single Critical `email_mailbox_compromise` finding. See [Mailbox Compromise Evidence](detection-realtime.md#mailbox-compromise-evidence). |
 | Confirmed sending abuse, such as a Critical `email_compromised_account` finding | CSM can suspend the mailbox on this finding alone, even after it reaches the hourly suspension limit. A weaker sign, such as a forged sender, needs other evidence. |
-| A login by the cPanel account's own username | Names no mailbox. After `mail_bruteforce_threshold` failures CSM holds the account's outgoing mail, since that password also opens cPanel and every mailbox. A Critical `email_mailbox_response` finding says what was done. After fewer failures it only alerts. |
+| A login by the cPanel account's own username | Names no mailbox. After `mail_bruteforce_threshold` failures (`smtp_bruteforce_threshold` for SMTP) CSM holds the account's outgoing mail, since that password also opens cPanel and every mailbox. A Critical `email_mailbox_response` finding says what was done. After fewer failures it only alerts. |
 
 Account logins older than the mailbox evidence retention period do not trigger holds.
 
