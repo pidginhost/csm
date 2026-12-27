@@ -704,6 +704,8 @@ func (c exposedClass) findingName() string {
 // the docroot it serves. Parsed from /etc/userdatadomains, which -- unlike the
 // /home/*/public_html glob -- covers addon and subdomain docroots too.
 type vhost struct {
+	// IDNA needs the original spelling, before case folding for probes.
+	rawDomain  string
 	domain     string
 	user       string
 	typ        string
@@ -751,8 +753,8 @@ func scanVhosts(content string, requireServingIP bool) ([]vhost, bool) {
 func parseUserdataDomainsForUse(content string, requireServingIP bool) ([]vhost, bool) {
 	var out []vhost
 	complete := true
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "*:") || strings.HasPrefix(line, "*.") {
 			continue
 		}
@@ -782,6 +784,7 @@ func parseUserdataDomainsForUse(content string, requireServingIP bool) ([]vhost,
 			complete = false
 		}
 		out = append(out, vhost{
+			rawDomain:  rawPanelDomain(rawLine),
 			domain:     domain,
 			user:       user,
 			typ:        strings.TrimSpace(fields[2]),
@@ -793,6 +796,13 @@ func parseUserdataDomainsForUse(content string, requireServingIP bool) ([]vhost,
 		})
 	}
 	return out, complete
+}
+
+// Only trim field padding. Unicode spaces and whitespace inside a wildcard
+// must reach the same host validation as the rest of the name.
+func rawPanelDomain(line string) string {
+	domain, _, _ := strings.Cut(line, ": ")
+	return strings.Trim(domain, " \t")
 }
 
 // parseServingIP extracts the vhost's serving address from the ip:443 column

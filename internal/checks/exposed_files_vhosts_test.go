@@ -31,6 +31,7 @@ malformed-no-fields.example.com: onlyuser
 		{domain: "example.org", user: "carol", typ: "main", mainDomain: "example.org", docroot: "/home/carol/public_html", ip: "192.0.2.12", phpInherit: true},
 	}
 	for i, w := range want {
+		w.rawDomain = w.domain
 		if got[i] != w {
 			t.Errorf("vhost[%d] = %+v, want %+v", i, got[i], w)
 		}
