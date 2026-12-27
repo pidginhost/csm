@@ -182,6 +182,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - On Postfix hosts, the rspamd outage alert now says whether mail may be delivered unfiltered, deferred, rejected or held.
 - `csm antispam learn --status` no longer lists deferred requests as unfinished; look one up by its ID.
 - On Postfix hosts, CSM accepts rspamd's milter socket when one side names it under `/var/run` and the other under `/run`.
+- Undoing a bulk whitelist now restores earlier firewall blocks and keeps older allow rules and whitelist entries.
+- Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
 
 ## [4.24.0] - 2026-12-26
 

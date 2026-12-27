@@ -337,6 +337,8 @@ The Web UI 24 hour action refuses to shorten a permanent or longer block. Unbloc
 
 Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action.
 
+Undo of a bulk whitelist removes only the allow rule that whitelist added. It restores the address's earlier block and an earlier whitelist entry with its end, and leaves other allow rules in place.
+
 Blocking a subnet that CSM already blocks automatically replaces its confirmed automatic blocks with one operator block. It keeps the longer remaining lifetime. A permanent block stays permanent. Unbanning an address inside the subnet or lifting the old automatic block leaves the operator block in place. If an earlier request still appears automatic, repeat it.
 
 For operator subnet blocks, the legacy firewall audit and the action log show the remaining lifetime on success, including after a retry. Permanent blocks have no duration. On failure, only the action log records the attempt and shows the requested duration.

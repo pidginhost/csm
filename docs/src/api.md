@@ -2167,7 +2167,7 @@ A non-empty response of `GET /api/v1/undo/pending` has this shape:
 }
 ```
 
-`POST /api/v1/undo/run` returns `{ok, action, inverse, count}` on success. It returns `410 Gone` when the entry is missing, already consumed, or past its 30-second TTL.
+`POST /api/v1/undo/run` returns `{ok, action, inverse, count, warnings}`. `warnings` names each address that was not put back, with the reason, and `count` leaves it out. When the firewall refuses every address, the reply is HTTP 500 with the reasons in `error`. It returns `410 Gone` when the entry is missing, already consumed, or past its 30-second TTL.
 
 The recognized inverse action keys are `threat_bulk_unblock`, `threat_bulk_block`, `threat_bulk_unwhitelist`, `threat_bulk_whitelist`, `firewall_bulk_reblock` and `finding_undismiss`. Other bulk actions, such as quarantine delete and generic fix, return no undo token because they have no clean inverse.
 

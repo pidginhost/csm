@@ -39,6 +39,9 @@ type (
 	allowRemover interface {
 		RemoveAllowIP(ip string) error
 	}
+	allowSourceRemover interface {
+		RemoveAllowIPBySource(ip, source string) error
+	}
 	subnetBlocker interface {
 		BlockSubnetRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) error
 	}
@@ -70,6 +73,7 @@ var (
 	_ ipAllower                  = (*firewall.Engine)(nil)
 	_ ipTempAllower              = (*firewall.Engine)(nil)
 	_ allowRemover               = (*firewall.Engine)(nil)
+	_ allowSourceRemover         = (*firewall.Engine)(nil)
 	_ subnetBlocker              = (*firewall.Engine)(nil)
 	_ subnetUnblocker            = (*firewall.Engine)(nil)
 	_ subnetReader               = (*firewall.Engine)(nil)
