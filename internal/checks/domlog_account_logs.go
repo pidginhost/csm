@@ -20,6 +20,13 @@ const accountLogAlertSites = 10
 // spreadSites is how many sites the alert of one spread attack names.
 const spreadSites = 10
 
+// spreadKinds are the attacks counted over several logs. A client that claims
+// to be a crawler is a flood or a scan under another name, not a kind.
+var spreadKinds = []string{
+	"http_request_flood", "http_scanner_profile", "http_ua_spoof", "wp_comment_flood",
+	"wp_login_bruteforce", "wp_user_enumeration", "xmlrpc_abuse",
+}
+
 const spreadNote = "\nSite accounts can write these logs, so CSM blocked nobody."
 
 // accountLog is a site's logs that an account can write. Whoever writes one
@@ -77,13 +84,11 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 	}
 	var out []alert.Finding
 	perWriter := make(map[string]int)
-	overLimit := make(map[string]bool)
 	keys := sortedKeys(s.accountLogs)
 	for _, key := range keys {
 		l := s.accountLogs[key]
 		alerted := make(map[string]bool)
 		for _, f := range emitUnverified(l.stats, cfg) {
-			overLimit[key+":"+f.Check+":"+f.SourceIP] = true
 			if alerted[f.Check] || perWriter[f.Check+":"+l.writer] >= accountLogAlertSites {
 				continue
 			}
@@ -108,7 +113,7 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 		beside int
 	}
 	spreads := make(map[string][]spread)
-	for _, check := range sortedKeys(httpAbuseChecks) {
+	for _, kind := range spreadKinds {
 		type part struct {
 			*accountLog
 			n int
@@ -116,8 +121,17 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 		logs := make(map[string][]part)
 		for _, key := range keys {
 			l := s.accountLogs[key]
-			for ip, n := range l.stats.counted(check) {
-				if n > 0 && !overLimit[key+":"+check+":"+ip] {
+			counts := l.stats.counted(kind)
+			alone := s.newUnverified()
+			for ip := range counts {
+				alone.add(kind, l.stats, ip)
+			}
+			over := make(map[string]bool)
+			for _, f := range emitUnverified(alone, cfg) {
+				over[f.SourceIP] = true
+			}
+			for ip, n := range counts {
+				if !over[ip] {
 					logs[ip] = append(logs[ip], part{l, n})
 				}
 			}
@@ -126,13 +140,13 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 		for ip, from := range logs {
 			if len(from) > 1 {
 				for _, l := range from {
-					total.add(l.stats, ip)
+					total.add(kind, l.stats, ip)
 				}
 			}
 		}
 		seen := make(map[string]bool)
 		for _, f := range emitUnverified(total, cfg) {
-			if f.Check != check || f.SourceIP == "" {
+			if f.SourceIP == "" {
 				continue
 			}
 			from := logs[f.SourceIP]
@@ -146,10 +160,10 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 			}
 			slices.Sort(sites)
 			sites = slices.Compact(sites)
-			key := "unverified:spread:" + hashBytes([]byte(f.SourceIP))
+			key := "unverified:spread:" + kind + ":" + hashBytes([]byte(f.SourceIP))
 			if len(writers) == 1 {
 				// One owner can invent any number of clients.
-				key = "unverified:spread:" + from[0].writer
+				key = "unverified:spread:" + kind + ":" + from[0].writer
 			}
 			if seen[key] {
 				continue
@@ -164,11 +178,11 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 			}
 			f.Details = withNote(f.Details, "Sites: "+strings.Join(shown, ", ")+more+spreadNote)
 			f.DedupKey = key
-			spreads[check] = append(spreads[check], spread{f, sites, all - most})
+			spreads[kind] = append(spreads[kind], spread{f, sites, all - most})
 		}
 	}
-	for _, check := range sortedKeys(spreads) {
-		found := spreads[check]
+	for _, kind := range spreadKinds {
+		found := spreads[kind]
 		// An owner invents clients in its own logs for free. In all others
 		// it has to send the requests.
 		slices.SortStableFunc(found, func(a, b spread) int { return b.beside - a.beside })
@@ -201,19 +215,19 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 			sites = "all named in the other alerts"
 		}
 		out = append(out, alert.Finding{
-			Check:    check,
+			Check:    found[shown].finding.Check,
 			Severity: found[shown].finding.Severity,
 			Message:  itoa(len(found)-shown) + " more attacks spread over several access logs",
 			Details:  "Sites: " + sites + spreadNote,
-			DedupKey: "unverified:spread:more:" + hashBytes([]byte(sites)),
+			DedupKey: "unverified:spread:more:" + kind + ":" + hashBytes([]byte(sites)),
 		})
 	}
 	return out
 }
 
-// counted returns, by address, how many records count toward check.
-func (s *domlogStats) counted(check string) map[string]int {
-	switch check {
+// counted returns, by address, how many records count toward kind.
+func (s *domlogStats) counted(kind string) map[string]int {
+	switch kind {
 	case "wp_login_bruteforce":
 		return s.wpLogin
 	case "wp_comment_flood":
@@ -226,72 +240,89 @@ func (s *domlogStats) counted(check string) map[string]int {
 		return s.httpReqs
 	}
 	out := make(map[string]int)
-	if check == "http_scanner_profile" {
-		maps.Copy(out, s.scannerErr)
-	} else {
-		// The other two are recorded by kind of user agent.
-		for ip, byKind := range s.uaCat {
-			for kind, n := range byKind {
-				if kind != uaKindBrowser && (kind == uaKindClaimedBotPending) == (check == "http_claimed_bot_unverified") {
+	if kind == "http_ua_spoof" {
+		for ip, byAgent := range s.uaCat {
+			for agent, n := range byAgent {
+				if agent != uaKindBrowser && agent != uaKindClaimedBotPending {
 					out[ip] += n
 				}
 			}
 		}
+		return out
 	}
-	if check != "http_ua_spoof" {
-		for _, w := range s.scannerWindows {
-			for ip, n := range w.counted(check) {
-				out[ip] += n
-			}
+	maps.Copy(out, s.scannerErr)
+	for _, w := range s.scannerWindows {
+		for ip, n := range w.scannerErr {
+			out[ip] += n
 		}
 	}
 	return out
 }
 
-// add counts the requests of one address in o too.
-func (s *domlogStats) add(o *domlogStats, ip string) {
-	for _, m := range []struct{ to, from map[string]int }{
-		{s.wpLogin, o.wpLogin}, {s.commentPosts, o.commentPosts}, {s.xmlrpc, o.xmlrpc}, {s.userEnum, o.userEnum},
-		{s.httpReqs, o.httpReqs}, {s.scannerErr, o.scannerErr}, {s.scannerReqs, o.scannerReqs},
-	} {
-		if n := m.from[ip]; n > 0 {
-			m.to[ip] += n
+// add counts what o holds of one address toward kind, and nothing else.
+func (s *domlogStats) add(kind string, o *domlogStats, ip string) {
+	switch kind {
+	case "http_ua_spoof":
+		s.addTraffic(o, ip, false)
+	case "http_request_flood":
+		s.addTraffic(o, ip, true)
+	case "http_scanner_profile":
+		s.scannerWindow(0).addScan(o, ip)
+		for n, w := range o.scannerWindows {
+			s.scannerWindow(n).addScan(w, ip)
+		}
+	default:
+		s.counted(kind)[ip] += o.counted(kind)[ip]
+		s.observe(kind, ip, o.newest[kind][ip], true)
+		if kind == "wp_comment_flood" {
+			if s.commentSites == nil {
+				s.commentSites = make(map[string]map[string]struct{})
+			}
+			copySet(s.commentSites, o.commentSites, ip)
 		}
 	}
-	if s.commentSites == nil {
-		s.commentSites = make(map[string]map[string]struct{})
+}
+
+// addTraffic adds the requests of o and where they went. Those of crawlers
+// waiting for a DNS answer name a flood or a scan, all others a spoof.
+func (s *domlogStats) addTraffic(o *domlogStats, ip string, pending bool) {
+	if pending {
+		s.httpReqs[ip] += o.httpReqs[ip]
 	}
-	for _, m := range []struct {
-		to, from map[string]map[string]struct{}
-	}{
-		{s.commentSites, o.commentSites}, {s.domains, o.domains}, {s.scannerPaths, o.scannerPaths},
-	} {
-		if m.to[ip] == nil {
-			m.to[ip] = make(map[string]struct{})
-		}
-		maps.Copy(m.to[ip], m.from[ip])
-	}
-	for _, m := range []struct{ to, from map[string]httpSample }{{s.samples, o.samples}, {s.scannerSamples, o.scannerSamples}} {
-		if _, ok := m.to[ip]; !ok {
-			m.to[ip] = m.from[ip]
-		}
+	copySet(s.domains, o.domains, ip)
+	if _, ok := s.samples[ip]; !ok {
+		s.samples[ip] = o.samples[ip]
 	}
 	if s.uaCat[ip] == nil {
 		s.uaCat[ip] = make(map[uaKind]int)
 	}
-	for kind, n := range o.uaCat[ip] {
-		s.uaCat[ip][kind] += n
+	for agent, n := range o.uaCat[ip] {
+		if (agent == uaKindClaimedBotPending) == pending {
+			s.uaCat[ip][agent] += n
+		}
 	}
-	for key, newest := range o.newest {
-		s.observe(key, ip, newest[ip], true)
+}
+
+func (s *domlogStats) addScan(o *domlogStats, ip string) {
+	if o.scannerErr[ip] == 0 {
+		return
 	}
-	if span, ok := o.scannerTimes[ip]; ok {
-		s.trackScannerTime(ip, span.first)
-		s.trackScannerTime(ip, span.last)
+	s.addTraffic(o, ip, true)
+	s.scannerErr[ip] += o.scannerErr[ip]
+	s.scannerReqs[ip] += o.scannerReqs[ip]
+	copySet(s.scannerPaths, o.scannerPaths, ip)
+	if _, ok := s.scannerSamples[ip]; !ok {
+		s.scannerSamples[ip] = o.scannerSamples[ip]
 	}
-	for n, w := range o.scannerWindows {
-		s.scannerWindow(n).add(w, ip)
+	s.trackScannerTime(ip, o.scannerTimes[ip].first)
+	s.trackScannerTime(ip, o.scannerTimes[ip].last)
+}
+
+func copySet(to, from map[string]map[string]struct{}, ip string) {
+	if to[ip] == nil {
+		to[ip] = make(map[string]struct{})
 	}
+	maps.Copy(to[ip], from[ip])
 }
 
 // emitUnverified returns, by address, the findings of counters whose
