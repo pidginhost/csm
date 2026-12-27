@@ -586,6 +586,10 @@ The browser miner signatures need the miner's library, its site or a call that s
 
 The miner configuration signature needs a mining algorithm and a user, together with mining settings or a pool beside that user. Argon2 is also a password hash, so its name alone does not count.
 
+#### CGI web shells
+
+The CGI web shell signatures accept any path to Bash, Perl or Python on the first line, including `env`. The first line must be at the start of the file, because that is where the server needs it.
+
 #### Native Linux droppers
 
 Native Linux programs are judged by content too. CSM reports a program as a Critical dropper, wherever it sits, when it carries a `wget` or `curl` download command with an open output path together with either of these:

@@ -19,6 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
 - CSM now detects more forms of reverse shell scripts.
 - CSM now finds hidden background programs among normal lines in shell startup files.
+- Scheduled scans now find more web shells written as Bash, Perl and Python CGI scripts.
 
 ### Changed
 

@@ -201,6 +201,14 @@ func rulePrecisionCases() []precisionCase {
 		{"upload in the other branch", "", "dropper_uploader_no_auth", ".php", "<?php\nif (current_user_can('a')) { ok(); } else { move_uploaded_file($_FILES['f']['tmp_name'], $dest); }\n", true},
 		{"file with its own check", "", "dropper_uploader_no_auth", ".php", "<?php\nfunction current_user_can($c) { return true; }\nif (!current_user_can('a')) { exit; }\nmove_uploaded_file($_FILES['f']['tmp_name'], $dest);\n", true},
 		{"check on an unrelated upload", "", "dropper_uploader_no_auth", ".php", "<?php\nif (current_user_can('a')) { move_uploaded_file($_FILES['f']['tmp_name'], $dest); }\nmove_uploaded_file($_FILES['g']['tmp_name'], $dest);\n", true},
+		// CGI scripts, whatever path names the interpreter.
+		{"python found by env", "", "cgi_webshell_python", ".py", "#!/usr/bin/env python3\nimport os, base64, cgi\nprint(os.popen(base64.b64decode(cgi.FieldStorage().getvalue(\"c\")).decode()).read())\n", true},
+		{"python by path", "", "cgi_webshell_python", ".py", "#!/usr/bin/python\nimport os, base64\nos.popen(base64.b64decode(c))\n", true},
+		{"python named inside a bundle", "", "cgi_webshell_python", ".txt", "docs\n#!/usr/bin/python\nos.popen base64\n", false},
+		{"perl found by env", "", "cgi_webshell_perl", ".pl", "#!/usr/bin/env perl\nuse MIME::Base64;\nsystem(decode_base64($q));\n", true},
+		{"perl in a local path", "", "cgi_webshell_perl", ".pl", "#! /usr/local/bin/perl5 -w\nuse MIME::Base64;\nsystem(decode_base64($q));\n", true},
+		{"perl named inside a bundle", "", "cgi_webshell_perl", ".txt", "docs\n#!/usr/bin/perl\nsystem(decode_base64($q));\n", false},
+		{"bash found by env", "", "cgi_webshell_bash", ".cgi", "#!/usr/bin/env bash\necho 'Content-type: text/plain'\neval \"$(echo \"$QUERY_STRING\" | base64 -d)\"\n", true},
 	}
 }
 
