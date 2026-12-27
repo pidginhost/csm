@@ -117,14 +117,14 @@ func (a *analysis) inherited(st *state, v value, key fieldKey) (value, bool) {
 			seen[ref] = true
 			*st.work++
 			if key.kind == fieldWild {
-				*st.work += o.union(st.work).size()
+				*st.work += o.union(st.vars, st.work).size()
 			}
 			field, own := getField(o, key)
 			if own || storable(field) {
 				out, have = mergePresentValue(out, have, field), true
 			}
 			if !own {
-				stack = append(stack, o.fields[protoField])
+				stack = append(stack, o.fields.value(protoField))
 			}
 		}
 	}
@@ -136,7 +136,7 @@ func (a *analysis) inherited(st *state, v value, key fieldKey) (value, bool) {
 func (a *analysis) prototypeOf(st *state, fn *funcInfo) value {
 	out := a.prototypes(st, funcSet{fn})
 	if o := st.object(a.funcObject(fn)); o != nil {
-		out.allocs = mergeAllocs(out.allocs, o.fields["prototype"].allocs)
+		out.allocs = mergeAllocs(out.allocs, o.fields.value("prototype").allocs)
 	}
 	return out
 }
@@ -173,7 +173,7 @@ func (a *analysis) construct(x *js.NewExpr, fns funcSet, args []value, site int,
 		proto = mergeValue(proto, a.prototypeOf(st, fn))
 	}
 	fresh := &object{}
-	fresh.setNamed(protoField, proto, true)
+	fresh.setNamed(st, protoField, proto, true)
 	made := a.installLiteral(st, site, a.loopDepth > 0, fresh)
 	inv := &invocation{this: made, hasThis: true, args: args, literal: functionLiteral(x.X) != nil, site: x}
 	for _, fn := range fns {

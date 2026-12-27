@@ -1,6 +1,7 @@
 package jstaint
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -53,6 +54,24 @@ func TestNames_OtherFunctionsGetNoKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Nor is it a keylogger when the other callbacks of the script need more work
+// than the limit allows.
+func TestNames_OtherFunctionsGetNoKeyInLargeScripts(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("var o={};" + emitter)
+	for i := range 40 {
+		fmt.Fprintf(&b, "setTimeout(function(){o.h%d=o.h%d;},1);", i, i+1)
+	}
+	b.WriteString(strings.Repeat("setTimeout(function(){var t=o;"+strings.Repeat("t.p=t.h0;", 200)+"},1);", 320))
+	b.WriteString("setTimeout(function(){o.h40=function(){};},1);")
+	const listen = `document.addEventListener("keydown",e=>p.emit("keydown",e));p.on("error",e=>fetch("/log?code="+e.code));`
+	got := Analyze(t.Context(), []byte(b.String()+listen+`p.on("keydown",e=>{if(e.key===" ")toggle();});`))
+	if len(got.Results) != 0 || got.Status != StatusResourceLimit {
+		t.Errorf("status %v with %d results, want a coverage gap", got.Status, len(got.Results))
+	}
+	firstResult(t, b.String()+listen+`p.on("keydown",e=>fetch("/c?k="+e.key));`)
 }
 
 // A shortcut map picks the function by the key. What that function sends tells

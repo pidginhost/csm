@@ -139,7 +139,7 @@ func (a *analysis) newError(st *state, node js.INode, args []value) (value, bool
 	}
 	st.promoteCurrent(site)
 	fresh := &object{kind: kindError}
-	fresh.setNamed("message", value{scalar: text}, true)
-	fresh.setNamed("stack", value{scalar: text}, true)
+	fresh.setNamed(st, "message", value{scalar: text}, true)
+	fresh.setNamed(st, "stack", value{scalar: text}, true)
 	return a.installLiteral(st, site, a.loopDepth > 0, fresh), true
 }

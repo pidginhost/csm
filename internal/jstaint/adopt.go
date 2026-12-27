@@ -106,9 +106,7 @@ func (s *state) adopt(src *state, v value) value {
 		}
 		o := src.object(id).clone()
 		*s.work += o.size()
-		for name, v := range o.fields {
-			o.fields[name] = renamed(v)
-		}
+		o.fields.change(s.vars, s.work, renamed)
 		o.elem, o.wild, o.wildReq, o.all = renamed(o.elem), renamed(o.wild), renamed(o.wildReq), nil
 		s.addObject(to, o)
 	}
@@ -145,11 +143,13 @@ func (s *state) changedAllocs(src *state, ids []allocID) map[allocID]bool {
 		*s.work += o.size()
 		note := func(v value) bool {
 			for ref := range v.allocs {
-				leading[ref] = append(leading[ref], id)
+				if in := leading[ref]; len(in) == 0 || in[len(in)-1] != id {
+					leading[ref] = append(in, id)
+				}
 			}
 			return false
 		}
-		anyValue(o.fields, note)
+		anyValue(o.fields, s.work, note)
 		for _, v := range []value{o.elem, o.wild, o.wildReq} {
 			note(v)
 		}

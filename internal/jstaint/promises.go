@@ -16,7 +16,7 @@ func (a *analysis) newPromise(st *state, node js.INode, v, rejected value) value
 	fresh := &object{kind: kindPromise}
 	fresh.weakElem(v, false)
 	if storable(rejected) {
-		fresh.setNamed(rejectField, rejected, false)
+		fresh.setNamed(st, rejectField, rejected, false)
 	}
 	return a.installLiteral(st, site, a.loopDepth > 0, fresh)
 }
@@ -80,7 +80,7 @@ func (a *analysis) rejection(st *state, v value) value {
 			}
 			seen[ref] = true
 			*st.work += o.size()
-			out = mergeValue(out, o.fields[rejectField])
+			out = mergeValue(out, o.fields.value(rejectField))
 			stack = append(stack, o.elem)
 		}
 	}
@@ -193,7 +193,7 @@ func (a *analysis) settlePromises(fn, v value, st *state) {
 				o.weakElem(v, false)
 			}
 			if fn.host&hostReject != 0 && storable(v) {
-				o.setNamed(rejectField, v, false)
+				o.setNamed(st, rejectField, v, false)
 			}
 		}
 	}

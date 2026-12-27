@@ -12,7 +12,11 @@ import (
 // observable through any other state sharing its storage.
 
 func cowTaint(source int, via ...string) taintSet {
-	return taintSet{source: via}
+	ts := taintSet{source: nil}
+	for _, name := range via {
+		ts = appendVia(ts, name)
+	}
+	return ts
 }
 
 func cowValue(source int) value {
@@ -25,7 +29,7 @@ func newCOWFixture() (*state, *js.Var, allocID) {
 	id := allocID{site: 7}
 	st.setEnv(v, cowValue(1))
 	o := &object{}
-	o.setNamed("k", cowValue(3), true)
+	o.setNamed(st, "k", cowValue(3), true)
 	st.installObject(id, o)
 	return st, v, id
 }
@@ -36,23 +40,23 @@ func TestCOW_CloneIsolatesEnvAndHeap(t *testing.T) {
 
 	child.setEnv(v, cowValue(10))
 	co := child.mutObject(id)
-	co.setNamed("k", cowValue(30), true)
+	co.setNamed(child, "k", cowValue(30), true)
 
 	if !valueEqual(parent.getEnv(v), cowValue(1)) {
 		t.Errorf("child env write leaked into parent: %+v", parent.getEnv(v))
 	}
-	if got := parent.object(id).fields["k"]; !valueEqual(got, cowValue(3)) {
+	if got := parent.object(id).fields.value("k"); !valueEqual(got, cowValue(3)) {
 		t.Errorf("child object write leaked into parent: %+v", got)
 	}
 
 	parent.setEnv(v, cowValue(100))
 	po := parent.mutObject(id)
-	po.deleteNamed("k")
+	po.deleteNamed(parent.vars, "k")
 
 	if !valueEqual(child.getEnv(v), cowValue(10)) {
 		t.Errorf("parent env write leaked into child: %+v", child.getEnv(v))
 	}
-	if got := child.object(id).fields["k"]; !valueEqual(got, cowValue(30)) {
+	if got := child.object(id).fields.value("k"); !valueEqual(got, cowValue(30)) {
 		t.Errorf("parent object delete leaked into child: %+v", got)
 	}
 }
@@ -72,11 +76,11 @@ func TestCOW_MergeStateSharesObjectsSafely(t *testing.T) {
 	merged := mergeState(a, b)
 
 	mo := merged.mutObject(id)
-	mo.setNamed("k", cowValue(40), true)
+	mo.setNamed(merged, "k", cowValue(40), true)
 	merged.setEnv(v, cowValue(41))
 
 	for name, st := range map[string]*state{"base": base, "a": a, "b": b} {
-		if got := st.object(id).fields["k"]; !valueEqual(got, cowValue(3)) {
+		if got := st.object(id).fields.value("k"); !valueEqual(got, cowValue(3)) {
 			t.Errorf("merge-side object write leaked into %s: %+v", name, got)
 		}
 		if !valueEqual(st.getEnv(v), cowValue(1)) {
@@ -85,8 +89,8 @@ func TestCOW_MergeStateSharesObjectsSafely(t *testing.T) {
 	}
 
 	ao := a.mutObject(id)
-	ao.setNamed("k", cowValue(50), true)
-	if got := merged.object(id).fields["k"]; !valueEqual(got, cowValue(40)) {
+	ao.setNamed(a, "k", cowValue(50), true)
+	if got := merged.object(id).fields.value("k"); !valueEqual(got, cowValue(40)) {
 		t.Errorf("input mutation after merge leaked into merged: %+v", got)
 	}
 }
@@ -98,17 +102,17 @@ func TestCOW_ReplaceWithKeepsSharersIsolated(t *testing.T) {
 	temp := base.clone()
 	temp.setEnv(v, cowValue(60))
 	to := temp.mutObject(id)
-	to.setNamed("k", cowValue(61), true)
+	to.setNamed(temp, "k", cowValue(61), true)
 
 	base.replaceWith(temp)
 	bo := base.mutObject(id)
-	bo.setNamed("k", cowValue(62), true)
+	bo.setNamed(base, "k", cowValue(62), true)
 	base.setEnv(v, cowValue(63))
 
 	if !valueEqual(sibling.getEnv(v), cowValue(1)) {
 		t.Errorf("replaceWith mutation leaked into sibling env: %+v", sibling.getEnv(v))
 	}
-	if got := sibling.object(id).fields["k"]; !valueEqual(got, cowValue(3)) {
+	if got := sibling.object(id).fields.value("k"); !valueEqual(got, cowValue(3)) {
 		t.Errorf("replaceWith mutation leaked into sibling heap: %+v", got)
 	}
 }
@@ -143,7 +147,7 @@ func TestCOW_RewriteAllocIsolatedFromClone(t *testing.T) {
 	holder := allocID{site: 6}
 	st.installObject(from, &object{})
 	ho := &object{}
-	ho.setNamed("ref", value{allocs: allocSet{from: true}, allocOnly: true}, true)
+	ho.setNamed(st, "ref", value{allocs: allocSet{from: true}, allocOnly: true}, true)
 	st.installObject(holder, ho)
 	st.setEnv(v, value{allocs: allocSet{from: true}, allocOnly: true})
 
@@ -156,13 +160,13 @@ func TestCOW_RewriteAllocIsolatedFromClone(t *testing.T) {
 	if !sibling.getEnv(v).allocs[from] {
 		t.Errorf("rewriteAlloc leaked env rewrite into sibling: %+v", sibling.getEnv(v).allocs)
 	}
-	if got := sibling.object(holder).fields["ref"]; !got.allocs[from] {
+	if got := sibling.object(holder).fields.value("ref"); !got.allocs[from] {
 		t.Errorf("rewriteAlloc leaked object rewrite into sibling: %+v", got.allocs)
 	}
 	if st.getEnv(v).allocs[from] {
 		t.Errorf("rewriteAlloc did not rewrite the owning state env: %+v", st.getEnv(v).allocs)
 	}
-	if got := st.object(holder).fields["ref"]; got.allocs[from] {
+	if got := st.object(holder).fields.value("ref"); got.allocs[from] {
 		t.Errorf("rewriteAlloc did not rewrite the owning state heap: %+v", got.allocs)
 	}
 }

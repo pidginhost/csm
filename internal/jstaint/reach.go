@@ -28,10 +28,8 @@ type rootSite struct {
 }
 
 // maxColdWork bounds the work of analyzing callbacks again that have handled no
-// key. It does not apply once a key is kept or went to something unknown, which
-// such a callback may explain, and is higher once a key handler was unknown.
-// shortcut: a script can need more than the higher limit to set up its handler
-// and is then taken as free of leaks. Report it once large bundles need less.
+// key, once a leak is known. Without one they all go on, because any of them can
+// set up a key handler.
 const maxColdWork = maxStateWork / 10
 
 type reachableFunction struct {
@@ -56,8 +54,6 @@ type reachability struct {
 	called  map[*funcInfo]int
 	ran     map[*funcInfo]bool
 	dropped map[*funcInfo]bool
-	// keyKept is set once the shared state holds a key or its event.
-	keyKept bool
 	// namesCalled holds the property names whose functions are in called.
 	namesCalled map[string]bool
 
@@ -159,7 +155,7 @@ func (r *reachability) recordReads(root int, reads map[entryKey]struct{}, shared
 				r.roots[root].hot = true
 			}
 		case heapTree:
-			if o, ok := shared.heap.get(key.key); ok && o.hot() {
+			if o, ok := shared.heap.get(key.key); ok && o.hot(shared) {
 				r.roots[root].hot = true
 			}
 		}
@@ -176,7 +172,6 @@ func (r *reachability) recordReads(root int, reads map[entryKey]struct{}, shared
 // second state has everything the first one has.
 func (r *reachability) unsettle(before, after *state) {
 	changed := func(tree entryTree, key uint32, hot bool) {
-		r.keyKept = r.keyKept || hot
 		for i := range r.readers[entryKey{tree, key}] {
 			*after.work++
 			root := &r.roots[i]
@@ -199,12 +194,12 @@ func (r *reachability) unsettle(before, after *state) {
 	}}
 	env.merge(before.env, after.env)
 	heap := pmerge[*object]{work: after.work, both: func(key uint32, a, b *object) (*object, bool) {
-		if !objectEqual(a, b) {
-			changed(heapTree, key, b.hot())
+		if !objectEqual(a, b, after.work) {
+			changed(heapTree, key, b.hot(after))
 		}
 		return b, true
 	}, onlyB: func(key uint32, o *object) (*object, bool) {
-		changed(heapTree, key, o.hot())
+		changed(heapTree, key, o.hot(after))
 		return o, true
 	}}
 	heap.merge(before.heap, after.heap)

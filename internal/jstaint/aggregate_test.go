@@ -11,11 +11,11 @@ import (
 // copy an ever larger map at every element.
 func TestWideValuesShareNoMutableState(t *testing.T) {
 	const n = 400
-	fields := &object{array: true}
+	fields, st := &object{array: true}, newState()
 	args := make([]value, n)
 	for i := range args {
-		args[i] = value{scalar: taintSet{i: {"key"}}, allocs: allocSet{{site: i}: true}}
-		fields.setNamed(strconv.Itoa(i), args[i], true)
+		args[i] = value{scalar: taintSet{i: {name: "key", len: 1}}, allocs: allocSet{{site: i}: true}}
+		fields.setNamed(st, strconv.Itoa(i), args[i], true)
 	}
 	for name, collect := range map[string]func() value{
 		"all headers": func() value { v, _ := getField(fields, fieldKey{kind: fieldWild}); return v },
@@ -24,7 +24,7 @@ func TestWideValuesShareNoMutableState(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var got value
 			allocations := testing.AllocsPerRun(3, func() { got = collect() })
-			if len(got.scalar) != n || name == "all headers" && len(got.allocs) != n {
+			if len(got.scalar) != maxValueSources || name == "all headers" && len(got.allocs) != n {
 				t.Fatal("lost input values")
 			}
 			if allocations >= n {

@@ -170,7 +170,7 @@ func (a *analysis) passesNew(step callStep, inv invocation, st *state) bool {
 			if o.sends() {
 				note(passing{step: step, id: ref})
 			}
-			noteFuncs(o.union(&a.budget.work).fns)
+			noteFuncs(o.union(a.vars, &a.budget.work).fns)
 		}
 	}
 	return found
@@ -179,7 +179,7 @@ func (a *analysis) passesNew(step callStep, inv invocation, st *state) bool {
 // relevant reports whether o holds something that takes part in reading or
 // sending keys.
 func (a *analysis) relevant(o *object, st *state) bool {
-	v := o.union(&a.budget.work)
+	v := o.union(a.vars, &a.budget.work)
 	return slices.ContainsFunc(v.fns, func(fn *funcInfo) bool { return fn.relevant }) || a.keysOrSends(v, st)
 }
 
