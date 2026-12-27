@@ -73,11 +73,7 @@ func (f *scopeFacts) propertyKeys() map[ast.Vertex]string {
 		base = accessBase(base)
 		id := ids[base]
 		if v, ok := base.(*ast.ExprVariable); ok {
-			name := varName(v.Name)
-			if superglobals[name] {
-				name = f.entryOf(v).array
-			}
-			id = paths[edge{0, name}]
+			id = paths[edge{0, arrayName(varName(v.Name))}]
 		}
 		if id == 0 {
 			continue

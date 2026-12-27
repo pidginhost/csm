@@ -204,6 +204,15 @@ func TestSuperglobalAliases(t *testing.T) {
 		`$GLOBALS['GLOBALS']['o']->x = REMOTE; eval($GLOBALS['o']->x);`,
 		`$_SESSION[$k] = REMOTE; foreach ($_SESSION['g'] as $v) {} eval($v);`,
 		`$_SESSION['g'] = g(); function g() { yield 1; return REMOTE; } eval($_SESSION[$k]->getReturn());`,
+		`$GLOBALS[$k]['x'] = REMOTE; eval($_SESSION['x']);`,
+		`$GLOBALS[$k] = REMOTE; eval($_SESSION[1]);`,
+		`$GLOBALS['GLOBALS'][$k]['x'] = REMOTE; eval($_SESSION['x']);`,
+		`$_SESSION['x'] = REMOTE; eval($GLOBALS[$k]['x']);`,
+		`$_SESSION[$i] = REMOTE; eval($GLOBALS[$k]['x']);`,
+		`foreach ($GLOBALS as &$g) { $g['x'] = REMOTE; } eval($_SESSION['x']);`,
+		`$_SESSION['x'] = REMOTE; foreach ($GLOBALS as $g) { eval($g['x']); }`,
+		`$GLOBALS[$k]['o']->x = REMOTE; eval($_SESSION['o']->x);`,
+		`$_SESSION['o']->x = REMOTE; eval($GLOBALS[$k]['o']->x);`,
 	} {
 		for fetch, want := range map[string]Confidence{`curl_exec($c)`: ConfidenceHigh, `base64_decode(file_get_contents($p))`: ConfidenceCertain} {
 			code := strings.ReplaceAll(src, "REMOTE", fetch)
@@ -216,6 +225,10 @@ func TestSuperglobalAliases(t *testing.T) {
 	for _, src := range []string{
 		`function a() { $GLOBALS['GLOBALS']['x'] = curl_exec($c); } function b() { global $x; eval($x); }`,
 		`function a() { $GLOBALS['_SESSION']['x'] = curl_exec($c); } function b() { eval($_SESSION['x']); }`,
+		`function a($k) { $GLOBALS[$k]['x'] = curl_exec($c); } function b() { eval($_SESSION['x']); }`,
+		`function a($k) { $GLOBALS[$k]['x'] = curl_exec($c); } function b($i) { eval($_SESSION[$i]); }`,
+		`function a() { $_SESSION['x'] = curl_exec($c); } function b($k) { eval($GLOBALS[$k]['x']); }`,
+		`function a($i) { $_SESSION[$i] = curl_exec($c); } function b($k) { eval($GLOBALS[$k]['x']); }`,
 		`function a() { global $x; $_SESSION = &$x; } function b() { $_SESSION['a'] = curl_exec($c); } function c() { global $x; eval($x['a']); }`,
 	} {
 		if r := Analyze(context.Background(), []byte("<?php "+src)); r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != ConfidenceHigh {
@@ -226,6 +239,11 @@ func TestSuperglobalAliases(t *testing.T) {
 		`$GLOBALS['GLOBALS']['x'] = curl_exec($c); eval($GLOBALS['y']);`,
 		`$GLOBALS['_SESSION']['x'] = curl_exec($c); eval($_SESSION['y']); eval($GLOBALS['x']);`,
 		`$x = &$_SESSION['a']; $_SESSION['b'] = curl_exec($c); eval($x);`,
+		`$GLOBALS['x']['a'] = curl_exec($c); eval($_SESSION['a']); eval($_SESSION[$k]);`,
+		`$_SESSION['a'] = curl_exec($c); eval($GLOBALS['x']['a']); eval($_COOKIE[$k]);`,
+		`function a() { $GLOBALS['x'] = curl_exec($c); } function b($k) { eval($_SESSION[$k]); }`,
+		`function a($k) { $_SESSION[$k] = curl_exec($c); } function b() { eval($GLOBALS['x']); eval($_COOKIE['x']); }`,
+		`function a($k) { $GLOBALS[$k] = 'x'; $_SESSION['a'] = curl_exec($c); } function b() { eval($_COOKIE['a']); eval($GLOBALS['a']); }`,
 	} {
 		if r := Analyze(context.Background(), []byte("<?php "+src)); r.Status != StatusAnalyzed || len(r.Results) != 0 {
 			t.Errorf("%s: got %+v, want no flow", src, r)

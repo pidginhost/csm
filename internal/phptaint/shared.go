@@ -51,16 +51,20 @@ func readName(target string) string {
 	return target
 }
 
-// arrayName is the variable an entry of a superglobal belongs to. Properties
-// are kept by array: which object an entry holds is not known.
+// arrayName is the variable the properties of target are kept by. Superglobals
+// share one: which object an entry holds is not known.
 func arrayName(target string) string {
 	name, _, _ := strings.Cut(target, "[")
+	if superglobals[name] {
+		return "GLOBALS"
+	}
 	return name
 }
 
 // entryLinks connects the names one body uses for the same superglobal. What
 // is stored with an unknown key is in every entry, and a read with an unknown
-// key returns every entry. A global variable is an entry of $GLOBALS.
+// key returns every entry. Global variables and the other superglobals are
+// entries of $GLOBALS.
 func (f *scopeFacts) entryLinks(assignments []taintAssignment) []taintAssignment {
 	seen := map[superEntry]bool{}
 	link := func(from, to string) {
@@ -74,11 +78,16 @@ func (f *scopeFacts) entryLinks(assignments []taintAssignment) []taintAssignment
 		link(e.array, e.name())
 		if e.known {
 			link(e.name(), readName(e.array))
+		} else if e.array != "GLOBALS" {
+			link("GLOBALS", e.array)
+			link(e.name(), readName("GLOBALS"))
 		}
 	}
 	for _, v := range f.varNodes {
 		if array := varName(v.Name); superglobals[array] {
-			add(f.entryOf(v))
+			e := f.entryOf(v)
+			add(e)
+			add(superEntry{array: e.array})
 		}
 	}
 	for _, v := range f.imports {
@@ -612,12 +621,15 @@ func (b *sharedBuilder) superglobal(e superEntry) *sharedRef {
 	one := cellKey{kind: cellEntry, class: e.array, name: e.key}
 	unknown := cellKey{kind: cellEntries, class: e.array}
 	anyEntry := cellKey{kind: cellAnyEntry, class: e.array}
-	var ref *sharedRef
+	read, write := []cellKey{anyEntry}, []cellKey{unknown, anyEntry}
 	if e.known {
-		ref = b.ref([]cellKey{one, unknown}, []cellKey{one, anyEntry})
-	} else {
-		ref = b.ref([]cellKey{anyEntry}, []cellKey{unknown, anyEntry})
+		read, write = []cellKey{one, unknown}, []cellKey{one, anyEntry}
 	}
+	if e.array != "GLOBALS" {
+		read = append(read, cellKey{kind: cellEntries, class: "GLOBALS"})
+		write = append(write, cellKey{kind: cellAnyEntry, class: "GLOBALS"})
+	}
+	ref := b.ref(read, write)
 	ref.name = e.name()
 	b.entries[e] = ref
 	return ref
