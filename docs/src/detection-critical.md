@@ -105,7 +105,7 @@ CSM can list all sites on cPanel, and on a host without a panel when it can read
 
 LiteSpeed shows only the end of a long script path. CSM completes it from the working directory of the process, from the sites of the account, or from files of the account in the system temporary directories. If no file fits, or a temporary directory and a site can both hold it, the location stays unknown.
 
-A process can show a worker title and name another script on its command line. CSM reports the one with the higher severity. It stops the process for a script behind a title only if that file exists and belongs to the user of the process.
+A process can show a worker title and name another script on its command line. CSM reports the one with the higher severity. The name on the command line can also be the rest of an older title. If that file does not exist or belongs to another user, and a site of the account has a script whose path ends the same way, CSM reports the name as High and does not stop the process for it.
 
 [Process termination](auto-response.md#process-termination) lists the programs that are never stopped, such as the `lsphp` of cPanel EasyApache.
 

@@ -156,7 +156,7 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 	if path == "" {
 		path = p.pathBelowSite(pid, script)
 		if temp := p.pathBelowTemp(pid, script); temp != "" {
-			if !p.siteCanHold(pid, script.name) {
+			if held, sure := p.siteHolds(pid, script.name); !held && sure {
 				path = temp
 				// Two scripts fit, so only a site script that is evidence
 				// itself counts for more than a review.
@@ -168,7 +168,15 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 	if path == "" {
 		return script.unknownRisk(p.ctx, pid)
 	}
-	return p.judgePath(path)
+	risk := p.judgePath(path)
+	if script.behindTitle && risk != nil && risk.severity == alert.Critical && !ownScript(pid, path) {
+		// Anybody can put a title in front of a script and delete that script,
+		// so only a script the title can have named speaks for the process.
+		if held, _ := p.siteHolds(pid, script.name); held {
+			return &phpScriptRisk{severity: alert.High, place: risk.place}
+		}
+	}
+	return risk
 }
 
 func (p *phpScripts) judgePath(path string) *phpScriptRisk {
@@ -265,13 +273,11 @@ func (p *phpScripts) pathBelowTemp(pid string, script phpScript) string {
 	return ""
 }
 
-// siteCanHold reports whether a script in a site of the worker's account can
-// have this name as well, such as when the temporary directory has a copy.
-func (p *phpScripts) siteCanHold(pid, name string) bool {
-	sites, known := p.sites()
-	if !known {
-		return true
-	}
+// siteHolds reports whether a site of the worker's account has a script whose
+// path ends in name. sure is false when a site can have one that CSM does not
+// find.
+func (p *phpScripts) siteHolds(pid, name string) (held, sure bool) {
+	sites, sure := p.sites()
 	owned := false
 	for root := range sites.roots {
 		info, err := osFS.Stat(root)
@@ -283,17 +289,23 @@ func (p *phpScripts) siteCanHold(pid, name string) bool {
 			if strings.HasSuffix(path, name) {
 				return path, true
 			}
-			if link {
-				info, err := osFS.Stat(path)
-				return "", err != nil || !info.IsDir()
+			if !link {
+				return "", true
 			}
-			return "", true
+			for _, path := range pathsBelow(path, name) {
+				if _, err := osFS.Lstat(path); err == nil {
+					return path, true
+				}
+			}
+			info, err := osFS.Stat(path)
+			return "", err != nil || !info.IsDir()
 		})
-		if found.path != "" || !found.whole {
-			return true
+		if found.path != "" {
+			return true, true
 		}
+		sure = sure && found.whole
 	}
-	return !owned
+	return false, sure && owned
 }
 
 // phpSearch is a search below a directory for the script a user runs.
@@ -441,9 +453,6 @@ func procArgSize(stat []byte) uint64 {
 // when it is not certain.
 func (s phpScript) path(ctx context.Context, pid string) string {
 	if s.whole && filepath.IsAbs(s.name) {
-		if s.behindTitle && !ownScript(pid, s.name) {
-			return ""
-		}
 		return s.name
 	}
 	cwd := phpProcessCwd(ctx, pid)
