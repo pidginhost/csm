@@ -90,7 +90,7 @@ Starts that arrive faster than the live monitor can inspect them are counted in 
 
 ### PHP scripts in unusual directories
 
-`php_processes` finds the script each `lsphp` process runs, follows links to it, and reports `php_suspicious_execution` by where the script is.
+`php_processes` finds the script each `lsphp` process runs, follows links to it, and reports `php_suspicious_execution` by where the script is. A script behind more links or directories than any real site needs is reported as High.
 
 | Script location | Severity | Stopped with **Kill processes** on |
 |-----------------|----------|------------------------------------|
@@ -103,7 +103,7 @@ Starts that arrive faster than the live monitor can inspect them are counted in 
 
 CSM can list all sites on cPanel, and on a host without a panel when it can read the whole web server configuration. It cannot on Plesk, DirectAdmin and native LiteSpeed, whatever `account_roots` names. A document root that an account links to its home, to another account or to a private directory does not make that place a site.
 
-LiteSpeed shows only the end of a long script path. CSM completes it from the working directory of the process, from the sites of the account, or from files of the account in the system temporary directories. If no file fits, or a temporary directory and a site can both hold it, the location stays unknown.
+LiteSpeed shows only the end of a long script path. CSM completes it from the working directory of the process, from the sites of the account, or from files of the account in the system temporary directories. If no file fits, or a temporary directory and a site can both hold it, the location stays unknown. If CSM cannot read a whole temporary directory because the account itself filled a large part of it, it reports that directory as High, even when a site of the account can hold the script. If other accounts are the reason, or a directory was removed during the search, CSM only marks the check as incomplete.
 
 A process can show a worker title and name another script on its command line. CSM reports the one with the higher severity. The name on the command line can also be the rest of an older title. If that file does not exist or belongs to another user, and a site of the account has a script whose path ends the same way, CSM reports the name as High and does not stop the process for it.
 

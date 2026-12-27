@@ -105,6 +105,11 @@ func (w phpWorker) Stat(name string) (os.FileInfo, error) {
 
 // owned shows the file as one of another user when the test names one.
 func (w phpWorker) owned(name string, info os.FileInfo) os.FileInfo {
+	if rest, ok := strings.CutPrefix(name, "/proc/self/fd/"); ok {
+		fd, below, _ := strings.Cut(rest, "/")
+		dir, _ := os.Readlink("/proc/self/fd/" + fd)
+		name = filepath.Join(strings.TrimPrefix(dir, w.root), below)
+	}
 	uid, ok := w.owners[strings.TrimPrefix(name, "/proc/700/root")]
 	if !ok || info == nil {
 		return info
@@ -315,6 +320,9 @@ func TestPHPProcessJudgesWhereTheScriptIs(t *testing.T) {
 // Without these reads CSM cannot tell where the script is.
 func TestPHPProcessUnreadableLocation(t *testing.T) {
 	h := newPHPHost(t)
+	if err := os.WriteFile(filepath.Join(h.site, "index.php"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		denied, title string
 		severity      int
@@ -591,23 +599,453 @@ func TestPHPProcessSearchMemory(t *testing.T) {
 
 	// What is left is for all searches of the user together.
 	uid := strconv.Itoa(phpWorkerUID())
-	used := lsphpSearchBytes - scripts.left[uid]
+	used := lsphpSearchBytes - scripts.budgets[uid].left
 	if used < 6*500*2500 {
 		t.Errorf("searches in 6 sites cost %d bytes", used)
 	}
 	scripts = newPHPScripts(ctx, h.cfg)
-	scripts.left[uid] = used - 1
+	scripts.budgets[uid] = &phpBudget{left: used - 1, links: lsphpSearchLinks}
 	if risk := scripts.judge("700", []byte(lsphpTitleOf(script))); risk == nil || risk.severity != alert.High {
 		t.Errorf("without room for the last site: risk = %+v", risk)
 	}
 	// The same question again costs nothing.
-	scripts.left[uid] = 0
+	scripts.budgets[uid].left = 0
 	if risk := scripts.judge("700", []byte(lsphpTitleOf(script))); risk == nil || risk.severity != alert.High {
 		t.Errorf("again: risk = %+v", risk)
 	}
-	if risk := scripts.judge("700", []byte(lsphpTitleOf(script+"5"))); risk != nil || !collector.hasFailed("php_processes") {
+	scripts.budgets[uid+" "+h.tmp].left = 0
+	if risk := scripts.judge("700", []byte(lsphpTitleOf(script+"5"))); risk == nil || risk.severity != alert.High || !collector.hasFailed("php_processes") {
 		t.Errorf("no room: risk = %+v, incomplete = %v", risk, collector.hasFailed("php_processes"))
 	}
+}
+
+// vanishingWorker is gone for every read of it after the first ones.
+type vanishingWorker struct {
+	phpWorker
+	reads int
+	gone  string // A directory that is no longer there when it is opened.
+	mount string // What the kernel says of an open directory, when not empty.
+}
+
+func (w *vanishingWorker) alive(name string) bool {
+	if strings.HasPrefix(name, "/proc/700/") {
+		w.reads--
+	}
+	return w.reads >= 0 || !strings.HasPrefix(name, "/proc/700/")
+}
+
+func (w *vanishingWorker) ReadFile(name string) ([]byte, error) {
+	if w.mount != "" && strings.HasPrefix(name, "/proc/self/fdinfo/") {
+		return []byte(w.mount), nil
+	}
+	if !w.alive(name) {
+		return nil, syscall.ESRCH
+	}
+	return w.phpWorker.ReadFile(name)
+}
+
+func (w *vanishingWorker) Readlink(name string) (string, error) {
+	if !w.alive(name) {
+		return "", os.ErrNotExist
+	}
+	return w.phpWorker.Readlink(name)
+}
+
+func (w *vanishingWorker) Open(name string) (*os.File, error) {
+	if !w.alive(name) || w.gone != "" && strings.HasSuffix(name, w.gone) {
+		return nil, os.ErrNotExist
+	}
+	return w.phpWorker.Open(name)
+}
+
+func (w *vanishingWorker) Lstat(name string) (os.FileInfo, error) {
+	if !w.alive(name) {
+		return nil, os.ErrNotExist
+	}
+	return w.phpWorker.Lstat(name)
+}
+
+func (w *vanishingWorker) Stat(name string) (os.FileInfo, error) {
+	if !w.alive(name) {
+		return nil, os.ErrNotExist
+	}
+	return w.phpWorker.Stat(name)
+}
+
+// An account can start a worker that ends while CSM looks for its script. What
+// CSM could not see of that one says nothing about the next worker.
+func TestPHPProcessSearchOutlivesTheWorker(t *testing.T) {
+	h := newPHPHost(t)
+	script := filepath.Join(h.tmp, strings.Repeat("d", 60), "x.php")
+	if err := errors.Join(os.WriteFile(script, nil, 0o644), os.Chown(script, phpWorkerUID(), -1)); err != nil {
+		t.Fatal(err)
+	}
+	title := []byte(lsphpTitleOf(script))
+	next := func(name string, first *vanishingWorker) *phpScriptRisk {
+		t.Helper()
+		scripts := newPHPScripts(context.Background(), h.cfg)
+		withMockOS(t, first)
+		risk := scripts.judge("700", title)
+		withMockOS(t, phpWorker{cwd: "/"})
+		if again := scripts.judge("700", title); again == nil || again.severity != alert.Critical {
+			t.Errorf("%s: the next worker: risk = %+v", name, again)
+		}
+		return risk
+	}
+	const most = 100
+	reads := 0
+	for ; reads < most; reads++ {
+		w := &vanishingWorker{phpWorker: phpWorker{cwd: "/"}, reads: reads}
+		next(fmt.Sprintf("gone after %d reads", reads), w)
+		if w.reads >= 0 {
+			break // It lived to the end.
+		}
+	}
+	if reads < 3 || reads == most {
+		t.Errorf("a worker is read %d times", reads)
+	}
+	alive := phpWorker{cwd: "/"}
+	next("renamed directory", &vanishingWorker{phpWorker: alive, reads: most, gone: strings.Repeat("d", 60) + "/"})
+	// A process can cover a part of the directory with a mount of its own.
+	hidden := alive
+	hidden.owners = map[string]int{script: phpWorkerUID() + 1}
+	if risk := next("other mount", &vanishingWorker{phpWorker: hidden, reads: most, mount: "mnt_id:\t1\n"}); risk != nil {
+		t.Errorf("fixture: the first worker sees the script: %+v", risk)
+	}
+}
+
+// An account chooses how many links a search meets, where they lead and how long
+// its titles are. A search must not take longer than its limits say.
+func TestPHPProcessSearchLinks(t *testing.T) {
+	const links = 2000
+	// It is below the temporary directory, so the sites are searched too.
+	const title = "lsphp:p/x.php\x00"
+	uid := strconv.Itoa(phpWorkerUID())
+	for _, inSite := range []bool{false, true} {
+		h := newPHPHost(t)
+		script := filepath.Join(h.tmp, "x.php")
+		if err := errors.Join(os.WriteFile(script, nil, 0o644), os.Chown(script, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+		top, budget := h.tmp, uid+" "+h.tmp
+		if inSite {
+			top, budget = h.site, uid
+		}
+		// Every start of a title that ends in a slash is nearly the end of
+		// every link.
+		deep := top + strings.Repeat("/a", 1800)
+		first := filepath.Join(deep, "9999b")
+		if err := errors.Join(os.MkdirAll(deep, 0o755), os.Symlink("nothing", first), os.Lchown(first, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range links {
+			if err := os.Link(first, filepath.Join(deep, fmt.Sprintf("%04db", i))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		crowd := phpCrowd{phpWorker: phpWorker{cwd: "/"}, cmdlines: []string{title}}
+		for i := range 50 {
+			crowd.cmdlines = append(crowd.cmdlines, "lsphp:"+strings.Repeat("a/", 1990)+strconv.Itoa(i)+"\x00")
+		}
+		withMockOS(t, crowd)
+		scripts := newPHPScripts(context.Background(), h.cfg)
+		scripts.judge("700", []byte(title))
+		if left := scripts.budgets[budget].left; left > 0 {
+			t.Errorf("in site %v: %d links and %d long titles leave %d bytes", inSite, links, len(crowd.cmdlines), left)
+		}
+	}
+}
+
+// linkCounter counts how often a link is followed.
+type linkCounter struct {
+	phpWorker
+	links map[string]bool // By name.
+	count *int
+}
+
+func (c linkCounter) follows(name string, last bool) {
+	parts := strings.Split(name, "/")
+	if !last {
+		parts = parts[:len(parts)-1]
+	}
+	if slices.ContainsFunc(parts, func(part string) bool { return c.links[part] }) {
+		*c.count++
+	}
+}
+
+func (c linkCounter) Lstat(name string) (os.FileInfo, error) {
+	c.follows(name, false)
+	return c.phpWorker.Lstat(name)
+}
+
+func (c linkCounter) Stat(name string) (os.FileInfo, error) {
+	c.follows(name, true)
+	return c.phpWorker.Stat(name)
+}
+
+// The kernel can need a millisecond to follow one link of an account. Without
+// following all of them, no site or temporary directory counts as searched.
+func TestPHPProcessSearchFollowsFewLinks(t *testing.T) {
+	const links = 3 * lsphpSearchLinks
+	long := strings.Repeat("d", 60)
+	for _, tc := range []struct {
+		name     string
+		inSite   bool
+		links    int
+		script   string // Below the temporary directory, when there is one.
+		title    string // Can be a file behind each link when it starts with "l/".
+		severity alert.Severity
+	}{
+		{"few links in a site", true, 10, long + "/x.php", "d/x.php", alert.Critical},
+		{"links in a site", true, links, long + "/x.php", "d/x.php", alert.High},
+		{"directories behind links in a site", true, links, "l/x.php", "l/x.php", alert.High},
+		{"directories behind links in a temporary directory", false, links, "", "l/x.php", alert.High},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPHPHost(t)
+			top := h.tmp
+			if tc.inSite {
+				top = h.site
+			}
+			if tc.script != "" {
+				script := filepath.Join(h.tmp, tc.script)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(script), 0o755), os.WriteFile(script, nil, 0o644), os.Chown(script, phpWorkerUID(), -1)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := filepath.Join(top, "0l")
+			if err := errors.Join(os.Symlink("nothing", first), os.Lchown(first, phpWorkerUID(), -1)); err != nil {
+				t.Fatal(err)
+			}
+			c := linkCounter{phpWorker: phpWorker{cwd: "/"}, links: map[string]bool{"0l": true}, count: new(int)}
+			for i := 1; i < tc.links; i++ {
+				name := strconv.Itoa(i) + "l"
+				c.links[name] = true
+				if err := os.Link(first, filepath.Join(top, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			withMockOS(t, c)
+			risk := newPHPScripts(context.Background(), h.cfg).judge("700", []byte("lsphp:"+tc.title+"\x00"))
+			if risk == nil || risk.severity != tc.severity {
+				t.Errorf("risk = %+v, want %v", risk, tc.severity)
+			}
+			if want := min(tc.links, lsphpSearchLinks); *c.count != want {
+				t.Errorf("followed %d of %d links, want %d", *c.count, tc.links, want)
+			}
+		})
+	}
+}
+
+// phpCrowd shows a worker for each command line, from PID 700 on.
+type phpCrowd struct {
+	phpWorker
+	cmdlines []string
+}
+
+func (c phpCrowd) ReadDir(name string) ([]os.DirEntry, error) {
+	if name != "/proc" {
+		return c.phpWorker.ReadDir(name)
+	}
+	var pids []string
+	for i := range c.cmdlines {
+		pids = append(pids, strconv.Itoa(700+i))
+	}
+	return procDir(pids...)(name)
+}
+
+// as returns the worker a /proc path is about, and the path for that worker.
+func (c phpCrowd) as(name string) (phpWorker, string) {
+	w := c.phpWorker
+	if rest, ok := strings.CutPrefix(name, "/proc/7"); ok {
+		pid, file, _ := strings.Cut(rest, "/")
+		i, _ := strconv.Atoi(pid)
+		w.cmdline = c.cmdlines[i]
+		return w, "/proc/700/" + file
+	}
+	return w, name
+}
+
+func (c phpCrowd) ReadFile(name string) ([]byte, error) {
+	w, name := c.as(name)
+	return w.ReadFile(name)
+}
+func (c phpCrowd) Readlink(name string) (string, error) {
+	w, name := c.as(name)
+	return w.Readlink(name)
+}
+func (c phpCrowd) Open(name string) (*os.File, error) {
+	w, name := c.as(name)
+	return w.Open(name)
+}
+func (c phpCrowd) Lstat(name string) (os.FileInfo, error) {
+	w, name := c.as(name)
+	return w.Lstat(name)
+}
+func (c phpCrowd) Stat(name string) (os.FileInfo, error) {
+	w, name := c.as(name)
+	return w.Stat(name)
+}
+
+// More titles must not use up what a search can read. When it cannot read
+// everything, a script that no site has is still worth a review.
+func TestPHPProcessSearchBudget(t *testing.T) {
+	h := newPHPHost(t)
+	put := func(path string) string {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, nil, 0o644), os.Chown(path, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	long := strings.Repeat("d", 60)
+	planted := lsphpTitleOf(put(filepath.Join(h.tmp, long, "planted.php")))
+	// The site script has moved away from its directory, so its title is cut.
+	inSite := lsphpTitleOf(put(filepath.Join(h.site, long, "front/index.php")))
+	missing := lsphpTitleOf(filepath.Join(h.site, long, "front/gone.php"))
+	for _, dir := range []string{h.tmp, h.site} {
+		deep := filepath.Join(dir, strings.Repeat("/"+strings.Repeat("s", 200), 15))
+		for i := range 300 {
+			put(filepath.Join(deep, strconv.Itoa(i)))
+		}
+	}
+	const decoys = 40 // Each search of its own would read about 1 MB.
+	crowd := phpCrowd{phpWorker: phpWorker{cwd: "/"}}
+	for i := range decoys {
+		crowd.cmdlines = append(crowd.cmdlines,
+			fmt.Sprintf("lsphp:%s/decoy%d.php\x00", long[:30], i),
+			fmt.Sprintf("lsphp:/srv/a.php\x00/tmp/decoy%d.php\x00", i))
+	}
+	crowd.cmdlines = append(crowd.cmdlines, inSite, planted)
+	withMockOS(t, crowd)
+	ctx, collector := withIncompleteCheckCollector(context.Background())
+	severities := make(map[int]alert.Severity)
+	for _, f := range CheckPHPProcesses(ctx, h.cfg, nil) {
+		severities[f.PID-700] = f.Severity
+	}
+	last := len(crowd.cmdlines) - 1
+	if got, ok := severities[last]; !ok || got != alert.Critical || collector.hasFailed("php_processes") {
+		t.Errorf("behind %d decoys: severity = %v, found = %v, incomplete = %v", last-1, got, ok, collector.hasFailed("php_processes"))
+	}
+	if got, ok := severities[last-1]; ok {
+		t.Errorf("site script: severity = %v", got)
+	}
+
+	// Without room for the temporary directory, which the account filled
+	// itself. The site script can be there to hide another one.
+	for _, title := range []string{planted, missing, inSite} {
+		ctx, collector := withIncompleteCheckCollector(context.Background())
+		scripts := newPHPScripts(ctx, h.cfg)
+		scripts.budgets[strconv.Itoa(phpWorkerUID())+" "+h.tmp] = &phpBudget{left: 10, own: lsphpSearchBytes - 10, links: lsphpSearchLinks}
+		risk := scripts.judge("700", []byte(title))
+		if risk == nil || !collector.hasFailed("php_processes") {
+			t.Errorf("%q: risk = %+v, incomplete = %v", title, risk, collector.hasFailed("php_processes"))
+		} else if risk.severity != alert.High || risk.place != h.tmp+"/" || risk.path != "" {
+			t.Errorf("%q: risk = %+v", title, risk)
+		}
+		// A scan that is stopped has not looked at the sites either.
+		stopped, cancel := context.WithCancel(ctx)
+		cancel()
+		if risk := newPHPScripts(stopped, h.cfg).judge("700", []byte(title)); risk != nil {
+			t.Errorf("%q: stopped scan: risk = %+v", title, risk)
+		}
+	}
+}
+
+// Everybody can fill a shared temporary directory or remove a part of it during
+// a search. A worker is only reported for an unfinished search when its own
+// account filled the directory, and then even when a site has such a script.
+func TestPHPProcessBlamesWhoFilledTheDirectory(t *testing.T) {
+	const names = 600
+	owner := phpWorkerUID() // Of every file here. Other workers see files of another account.
+	put := func(t *testing.T, path string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, nil, 0o644), os.Chown(path, owner, -1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := strings.Repeat("d", 60)
+	sessionName := func(i int) string { return fmt.Sprintf("sess_%026d", i) }
+	flat := func(t *testing.T, h phpHost) {
+		for i := range names {
+			put(t, filepath.Join(h.tmp, sessionName(i)))
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		uid   int
+		title string
+		room  int // How many times what the names in the directory need.
+		fill  func(*testing.T, phpHost)
+		gone  string
+		mine  bool // The names in the directory are of this worker.
+		want  bool
+		whole bool // The search is complete.
+	}{
+		{name: "own files", uid: owner, title: "d/x.php", fill: flat, want: true},
+		{name: "own files, script in a site", uid: owner, title: "app/x.php", fill: flat, want: true},
+		{name: "own files, script in a site with a visible name", uid: owner, title: "public_html/app/x.php", fill: flat, want: true},
+		{name: "own files, room for all", uid: owner, title: "app/x.php", room: 100, fill: flat, whole: true},
+		{name: "own files in a shared directory", uid: owner + 1, title: "app/x.php", fill: flat, mine: true, want: true},
+		{name: "files of another account", uid: owner + 1, title: "d/x.php", fill: flat},
+		{name: "files of another account, script in a site", uid: owner + 1, title: "app/x.php", fill: flat},
+		{name: "own directory with a path that is too long", uid: owner, title: "d/x.php", room: 100, fill: func(t *testing.T, h phpHost) {
+			deepDirectory(t, h.tmp)
+		}, want: true},
+		{name: "directory of another account with a path that is too long", uid: owner + 1, title: "d/x.php", room: 100, fill: func(t *testing.T, h phpHost) {
+			deepDirectory(t, h.tmp)
+		}},
+		{name: "removed directory", uid: owner, title: "d/x.php", room: 100, fill: flat, gone: long + "/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPHPHost(t)
+			put(t, filepath.Join(h.site, "app/x.php"))
+			tc.fill(t, h)
+			w := phpWorker{cwd: "/", uid: tc.uid, owners: map[string]int{h.site: tc.uid}}
+			if tc.mine {
+				for i := range names {
+					w.owners[filepath.Join(h.tmp, sessionName(i))] = tc.uid
+				}
+			}
+			withMockOS(t, &vanishingWorker{phpWorker: w, reads: 1 << 20, gone: tc.gone})
+			ctx, collector := withIncompleteCheckCollector(context.Background())
+			scripts := newPHPScripts(ctx, h.cfg)
+			scripts.budgets[strconv.Itoa(tc.uid)+" "+h.tmp] = &phpBudget{left: max(1, tc.room) * names * 64, links: lsphpSearchLinks}
+			risk := scripts.judge("700", []byte("lsphp:"+tc.title+"\x00"))
+			if (risk != nil) != tc.want || risk != nil && (risk.severity != alert.High || risk.place != h.tmp+"/" || risk.path != "") {
+				t.Errorf("risk = %+v, want a review of the directory: %v", risk, tc.want)
+			}
+			if collector.hasFailed("php_processes") == tc.whole {
+				t.Errorf("complete = %v, want %v", !tc.whole, tc.whole)
+			}
+			// The next title finds the directory in the same state.
+			if risk := scripts.judge("700", []byte("lsphp:"+tc.title+"5\x00")); tc.gone == "" && (risk != nil) != tc.want {
+				t.Errorf("next title: risk = %+v", risk)
+			}
+		})
+	}
+}
+
+// deepDirectory makes a directory whose path is longer than the kernel takes.
+func deepDirectory(t *testing.T, dir string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := strings.Repeat("s", 200)
+	for range 25 {
+		if err = errors.Join(root.Mkdir(name, 0o755), root.Lchown(name, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+		below, err := root.OpenRoot(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = root.Close()
+		root = below
+	}
+	_ = root.Close()
 }
 
 // A site can hold a copy of the path that a title shows. That must not hide
@@ -848,5 +1286,46 @@ func TestPHPProcessLoopInAnotherAccount(t *testing.T) {
 	script := filepath.Join(h.home, ".config/htop/x.php")
 	if severity, stopped := phpOutcome(t, h, phpWorker{cmdline: "lsphp\x00" + script + "\x00"}); severity != int(alert.Critical) || !stopped {
 		t.Errorf("severity = %d, stopped = %v", severity, stopped)
+	}
+}
+
+// An account can chain links so that following them takes the scan minutes, or
+// so many that the walk gives up. Neither may hide where the script is.
+func TestPHPProcessLongLinkChain(t *testing.T) {
+	h := newPHPHost(t)
+	script := filepath.Join(h.tmp, "x.php")
+	if err := errors.Join(os.WriteFile(script, []byte("<?php"), 0o644), os.Chown(script, phpWorkerUID(), -1)); err != nil {
+		t.Fatal(err)
+	}
+	deep := filepath.Join(h.home, strings.Repeat("a/", 100))
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chain := func(name string, links int, detour string) string {
+		target := script
+		for i := range links {
+			next := filepath.Join(h.site, fmt.Sprintf("%s%d", name, i))
+			if err := os.Symlink(target, next); err != nil {
+				t.Fatal(err)
+			}
+			target = h.home + "/" + detour + strings.TrimPrefix(next, h.home+"/")
+		}
+		return filepath.Join(h.site, fmt.Sprintf("%s%d", name, links-1))
+	}
+	for _, tc := range []struct {
+		name, script string
+		want         alert.Severity
+	}{
+		{"few links", chain("few", 3, ""), alert.Critical},
+		{"more links than the walk follows", chain("many", 300, ""), alert.High},
+		{"long targets", chain("long", 30, strings.Repeat("a/", 100)+strings.Repeat("../", 100)), alert.High},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := phpWorker{cmdline: "lsphp\x00" + tc.script + "\x00", cwd: "/", uid: phpWorkerUID()}
+			w.argSize = len(w.cmdline)
+			if got, _ := phpOutcome(t, h, w); got != int(tc.want) {
+				t.Errorf("severity = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
