@@ -422,7 +422,13 @@ func apacheDirectiveFields(line string) []string {
 	// Apache starts a comment only at the start of a line. In a list of
 	// extensions a later # is one more name; other directives refuse it.
 	if len(fields) > 0 && (strings.EqualFold(fields[0], "AddHandler") || strings.EqualFold(fields[0], "AddType")) {
-		return fields
+		// Each extension is an ap_getword_conf argument, including a
+		// quoted extension immediately following another quoted word.
+		args := apacheArguments(line)
+		if end := slices.Index(args, ""); end >= 0 {
+			return args[:end]
+		}
+		return args
 	}
 	for i, field := range fields {
 		if strings.HasPrefix(field, "#") {

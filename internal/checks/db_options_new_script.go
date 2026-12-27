@@ -57,7 +57,7 @@ func ordinaryScriptHosts(urls []string) []string {
 //
 // An inventory taken before CSM read stored markup lacks those hosts. Until
 // one scan has added them, only a host in a plain tag counts as new.
-func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, value string, storedKnown bool, firstSeen func(option, host string) bool) []alert.Finding {
+func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, value string, storedKnown bool, limit int, firstSeen func(option, host string) bool) []alert.Finding {
 	var findings []alert.Finding
 	content := mysqlclient.BatchUnescape(value)
 	var plain map[string]bool
@@ -70,7 +70,7 @@ func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, val
 		}
 	}
 	for _, host := range externalScriptHosts(content) {
-		if !firstSeen(option, host) || !storedKnown && !plain[host] {
+		if !firstSeen(option, host) || limit == 0 || !storedKnown && !plain[host] {
 			continue
 		}
 		findings = append(findings, alert.Finding{
@@ -88,6 +88,11 @@ func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, val
 				fmt.Sprintf("Content preview: %s", truncateDB(value, 200)),
 				"First appearance of this host since the site's baseline; verify it is a service the site owner added."),
 		})
+		// Stop before firstSeen acknowledges any deferred host. A zero
+		// limit records the whole page without issuing warnings.
+		if len(findings) == limit {
+			break
+		}
 	}
 	return findings
 }

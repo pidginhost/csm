@@ -50,6 +50,8 @@ func TestHandleSiteurlHijack_ReportsSessionIPsWithoutBlocking(t *testing.T) {
 	revocations := 0
 	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
 		switch {
+		case strings.Contains(query, "SELECT option_value FROM wp_options"):
+			return []string{sharedDatabaseScript}, nil
 		case strings.Contains(query, "SELECT user_id, meta_value FROM wp_usermeta"):
 			return []string{"1\t" + sessionData}, nil
 		case strings.Contains(query, "SELECT meta_value FROM wp_usermeta"):
@@ -77,7 +79,7 @@ func TestHandleSiteurlHijack_ReportsSessionIPsWithoutBlocking(t *testing.T) {
 
 	f := alert.Finding{
 		Check:   "db_siteurl_hijack",
-		Details: "Database: db1\nsiteurl = http://evil",
+		Details: "Database: db1\nsiteurl = " + sharedDatabaseScript,
 	}
 	actions := handleSiteurlHijack(cfg, f, true)
 

@@ -31,7 +31,8 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 
 With `clean_database` on, CSM also removes confirmed malicious scripts from WordPress options and ends the sessions that suspicious addresses hold on a hijacked site:
 
-- It acts only on the account, database and table prefix in the finding. When several copies of a site match, it tries each login and leaves a copy whose site address is clean.
+- It matches the account, database and table prefix, and the database server when the finding identifies it. It ends sessions only after confirming the hijack in the current site address.
+- CSM leaves serialized WordPress settings for manual review. Editing the text alone would invalidate the stored string lengths.
 - When the database refuses to end a session, an `auto_response` finding names the users who stay logged in.
 - When CSM cannot read the session list, an `auto_response` finding says that an attacker may still be logged in.
 - When CSM cannot read the option in the finding, an `auto_response` finding says that the script may still be there.
@@ -686,9 +687,11 @@ WordPress core, plugin and theme files are cleaned in place, with seven exceptio
 | Cleaning would erase the file's page output | Leaves the file untouched for review. |
 | Malicious code the cleaner cannot remove would remain | Leaves the file untouched for review and does not report it as cleaned. One sign of such code is enough. |
 | The last PHP block after a closing tag includes a file by a computed or temporary path, calls a function through a value or a callback, runs a command or writes a file | Leaves the file untouched for review. Appended code goes there, and CSM cannot tell what such code does. |
-| A file of one PHP block does any of these when PHP loads it, outside its named functions and classes | Leaves the file untouched for review. A function that the file itself calls is checked too. Plugin main files and theme `functions.php` files that include their parts through a constant or a variable need this review. |
+| Any PHP block does one of these things when PHP loads the file | Leaves the file untouched for review. CSM follows direct calls between named functions in the file. Plugin main files and theme `functions.php` files that include their parts through a constant or a variable need this review. |
 | The file is larger than about 1 MiB after cleaning | Leaves the file untouched for review, because CSM cannot check all of it. |
 | The WordPress core release, or the wordpress.org plugin release, that the site runs does not ship the file | The file was planted. CSM quarantines it. |
+
+CSM checks that an appended call stands alone before removing it. A blank line or a suspicious string alone does not identify the end of the site's code.
 
 Page output is any text outside PHP code, including short and echo tags.
 

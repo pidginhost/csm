@@ -43,7 +43,7 @@ func TestDBSuppressionPreservesSessionNoticesWithoutDatabaseWrites(t *testing.T)
 				cfg.AutoResponse.CleanDatabase = true
 				b := &findingIDBlocker{outcomeStubBlocker: outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}}
 				applyBlockTestSetup(t, b)
-				f := alert.Finding{Check: check, Severity: alert.High, Message: "database compromise", Details: "Database: site\nOption: injected_option"}
+				f := alert.Finding{Check: check, Severity: alert.High, Message: "database compromise", Details: "Database: site\nOption: injected_option\nsiteurl = " + sharedDatabaseScript}
 				actions := AutoRespondDBMalwareWithPolicy(cfg, []alert.Finding{f}, func(alert.Finding) bool { return remediate })
 				if len(b.ids) != 0 {
 					t.Fatalf("session addresses were blocked: %v", b.ids)
