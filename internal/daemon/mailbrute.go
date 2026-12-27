@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1724,6 +1725,13 @@ func countTimesAtOrAfter(times []time.Time, cutoff time.Time) int {
 	return n
 }
 
+// dovecotFieldsEndRE matches the end of the request fields of a log line, with
+// the client's address and session. dovecotFieldEndRE is for lines without one.
+var (
+	dovecotFieldsEndRE = regexp.MustCompile(`,[0-9A-Fa-f.:]+(?:,<[^<>]*>)?\): `)
+	dovecotFieldEndRE  = regexp.MustCompile(`\): `)
+)
+
 // isMailAuthBackendError reports whether a dovecot log line shows the auth
 // backend itself failing (could not verify ANY credential), as opposed to an
 // ordinary wrong-password failure. During such an outage every login fails, so
@@ -1738,11 +1746,18 @@ func isMailAuthBackendError(line string) bool {
 		return false
 	}
 	detail := authWorkerDetail(msg)
-	// Request fields may include arbitrary login text and even a closing
-	// delimiter. Match the start of the final diagnostic, since a
-	// rejection can also quote the login name in its explanation.
-	if i := strings.LastIndex(detail, "): "); i >= 0 {
-		detail = detail[i+3:]
+	// Login text can sit in the request fields and be repeated after them. The
+	// address Dovecot writes ends the fields. When that is not clear, the line
+	// proves nothing; the socket probe still sees a real outage.
+	ends := dovecotFieldsEndRE.FindAllStringIndex(detail, 2)
+	if len(ends) == 0 {
+		ends = dovecotFieldEndRE.FindAllStringIndex(detail, 2)
+	}
+	if len(ends) > 1 {
+		return false
+	}
+	if len(ends) == 1 {
+		detail = detail[ends[0][1]:]
 	}
 	lowerDetail := strings.ToLower(detail)
 	lowerDetail = strings.TrimPrefix(lowerDetail, "error: ")
