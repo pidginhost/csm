@@ -42,7 +42,7 @@ type filterAction struct {
 	knownSuppressible bool
 	matchesAll        bool
 	// unresolved marks a destination or command the mail system works out at
-	// delivery.
+	// delivery, and a save that is not certain to reach the mailbox.
 	unresolved bool
 }
 
@@ -346,6 +346,10 @@ func parseEximFilter(content string) ([]filterRule, error) {
 		case "unseen":
 			pendingUnseen = true
 			continue
+		case "seen":
+			// Any command can end the implicit delivery this way.
+			cur := stack[len(stack)-1]
+			cur.rule.actions = append(cur.rule.actions, filterAction{verb: verb})
 		case "deliver", "save", "pipe", "finish", "mail", "vacation":
 			action := filterAction{verb: verb, unseen: pendingUnseen}
 			switch verb {
@@ -353,7 +357,9 @@ func parseEximFilter(content string) ([]filterRule, error) {
 				action.arg = expandEximEscapes(s.item(eximSpace).text)
 				action.unresolved = strings.Contains(eximOwnAddress.ReplaceAllLiteralString(action.arg, ""), "$")
 			case "save":
-				action.arg = expandEximEscapes(s.item(eximSpace).text)
+				path := s.item(eximSpace).text
+				action.arg = expandEximEscapes(path)
+				action.unresolved = !eximSavesToMailbox(path)
 			case "pipe":
 				action.arg = s.item(eximSpace).text
 				// Exim expands the arguments of a filter pipe after it has
@@ -399,6 +405,24 @@ func parseEximFilter(content string) ([]filterRule, error) {
 
 func tokenIs(t eximToken, word string) bool {
 	return !t.str && strings.EqualFold(t.text, word)
+}
+
+// eximSavesToMailbox reports whether a save path is certain to lie in the mail
+// folders of an account. Everything else may discard the message.
+func eximSavesToMailbox(path string) bool {
+	path = eximOwnAddress.ReplaceAllLiteralString(path, "x")
+	rest, ok := strings.CutPrefix(path, "$home/")
+	if !ok {
+		rest, ok = strings.CutPrefix(path, "${home}/")
+	}
+	if !ok {
+		root, account, inAccount := accountRootOf(path)
+		if !inAccount {
+			return false
+		}
+		rest = strings.TrimPrefix(path, filepath.Join(root, account)+"/")
+	}
+	return strings.HasPrefix(rest, "mail/") && !strings.ContainsAny(rest, `$\`) && !strings.Contains(rest, "..")
 }
 
 // skipMailOptions reads past the options of mail and vacation, whose values can
@@ -886,8 +910,14 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		hasLocalCopy := false
 		hasDevNull := false
 		hasMatchAllDevNull := false
+		uncertainSave := false
+		keepCanceled := false
 
 		for _, a := range r.actions {
+			switch a.verb {
+			case "deliver", "save", "pipe", "seen":
+				keepCanceled = keepCanceled || !a.unseen
+			}
 			switch a.verb {
 			case "deliver":
 				switch {
@@ -906,6 +936,8 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 				if strings.TrimSpace(a.arg) == "/dev/null" {
 					hasDevNull = true
 					hasMatchAllDevNull = hasMatchAllDevNull || a.matchesAll
+				} else if a.unresolved {
+					uncertainSave = true
 				} else {
 					hasLocalCopy = true
 				}
@@ -926,11 +958,11 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		if len(external) > 0 {
 			for _, delivery := range external {
 				matchesAll := r.matchesAll || delivery.matchesAll
-				stealth := hasLocalCopy || hasDevNull || matchesAll || delivery.unseen
+				stealth := hasLocalCopy || hasDevNull || uncertainSave || matchesAll || delivery.unseen
 				// An explicit local delivery still happens alongside /dev/null.
-				// Only an implicit keep created by unseen/:copy is canceled by a
-				// destructive action in the same rule.
-				retainsLocalCopy := hasLocalCopy || (delivery.unseen && !hasDevNull)
+				// Only an implicit keep created by unseen/:copy is canceled by
+				// another action in the same rule.
+				retainsLocalCopy := hasLocalCopy || !keepCanceled
 				// A known forward names its address. The same expression can
 				// lead elsewhere tomorrow.
 				knownAllowed := !delivery.unresolved && (!stealth || (delivery.knownSuppressible && !hasDevNull))
@@ -940,6 +972,9 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 				note := ""
 				if delivery.unresolved {
 					note = "; the address is only known at delivery"
+				}
+				if uncertainSave && !retainsLocalCopy {
+					note += "; the copy it saves may not reach the mailbox"
 				}
 				if stealth {
 					add(filterFinding{

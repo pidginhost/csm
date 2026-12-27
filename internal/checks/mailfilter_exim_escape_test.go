@@ -122,6 +122,52 @@ func TestEximFilterReadsEscapedDiscard(t *testing.T) {
 	}
 }
 
+// The mailbox keeps its copy only when exim -bf ends with "Normal delivery will
+// occur" or saves into the account's own mail folders.
+func TestEximForwardKeepsCopyOnlyWhenProven(t *testing.T) {
+	const deliver = "unseen deliver evil@drop.example "
+	for script, want := range map[string]bool{
+		deliver: true,
+		deliver + `logfile /home/u/l logwrite "x"`:                                   true,
+		deliver + `mail to $reply_address text "away"`:                               true,
+		deliver + `finish`:                                                           true,
+		deliver + `unseen save /tmp/x`:                                               true,
+		deliver + `unseen save /dev/null`:                                            true,
+		deliver + `save "$home/mail/example.com/bob/.Archive/" 660`:                  true,
+		deliver + `save ${home}/mail/inbox`:                                          true,
+		deliver + `deliver "$local_part@$domain"`:                                    true,
+		`deliver evil@drop.example save "$home/mail/example.com/bob/" 660`:           true,
+		`if personal then ` + deliver + `endif if a is b then save /dev/null endif`:  true,
+		deliver + `save /dev/null`:                                                   false,
+		deliver + `save ${lc:/DEV/NULL}`:                                             false,
+		deliver + `save "${if eq{a}{a}{/dev/null}{$home/mail/x}}"`:                   false,
+		deliver + `save ${base64d:L2Rldi9udWxs}`:                                     false,
+		deliver + `save /dev/../dev/null`:                                            false,
+		deliver + `save //dev/null`:                                                  false,
+		deliver + `save "$home/mail/../../../dev/null"`:                              false,
+		deliver + `save "$home/mail/$h_x-folder:"`:                                   false,
+		deliver + `save "$home/mail/\\x2e\\x2e/x"`:                                   false,
+		deliver + `save "\\$home/mail/x"`:                                            false,
+		deliver + `save /tmp/x`:                                                      false,
+		deliver + `save $home/.x/y`:                                                  false,
+		deliver + `seen finish`:                                                      false,
+		deliver + `seen testprint x`:                                                 false,
+		deliver + `seen mail to bob@example.com`:                                     false,
+		deliver + `if a is a then seen finish endif`:                                 false,
+		deliver + `deliver other@drop.example`:                                       false,
+		deliver + `pipe "/usr/local/cpanel/bin/autorespond bob@example.com /home/u"`: false,
+	} {
+		got := scoreFilterRules(mustParseEximFilter(t, script), filterMailbox{localPart: "bob", domain: "example.com"}, map[string]bool{"example.com": true}, nil)
+		if len(got) == 0 || got[0].kind != "exfil" || got[0].dest != "evil@drop.example" {
+			t.Errorf("%s: findings = %+v", script, got)
+			continue
+		}
+		if got[0].retainsLocalCopy != want || strings.Contains(got[0].reason, "keeping a local copy") != want {
+			t.Errorf("%s: finding = %+v, want copy kept %v", script, got[0], want)
+		}
+	}
+}
+
 // Two owners with one template do not share an address, and a listed
 // expression proves nothing about where mail goes.
 func TestUnresolvedDestinationIsNotACampaign(t *testing.T) {
