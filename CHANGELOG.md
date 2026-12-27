@@ -34,6 +34,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Sites that block crawlers and redirect visitors in the same file are no longer reported as redirect spam.
 - Links to booking and tool pages are no longer reported as gambling spam.
 - Network clients and backup scripts that use named pipes are no longer reported as reverse shells.
+- Normal setup commands in shell startup files are no longer reported as backdoors.
 
 ## [4.24.0] - 2026-12-26
 

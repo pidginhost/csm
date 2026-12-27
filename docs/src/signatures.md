@@ -480,6 +480,8 @@ The other bounded spans are measured in bytes by the YARA-X rules and in charact
 
 A program started in the background counts in the shell startup file signature only when it sits in a temporary directory or a hidden one. Deep inside a hidden directory, where tools install themselves, the YARA-X rule also needs other startup file content.
 
+An `eval` of a command's output counts only when that command downloads or decodes something. Setup lines such as `eval $(ssh-agent -s)` are not evidence.
+
 #### Unauthenticated uploader
 
 The unauthenticated uploader signature skips a framework helper class. That is a file holding only a direct-access guard that exits and one class declaration, which writes the upload through the object and creates no object itself. Code after the class, or syntax the check cannot read, keeps the alert.
