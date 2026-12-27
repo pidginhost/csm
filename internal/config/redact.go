@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 const redactedValue = "***REDACTED***"
@@ -238,6 +240,42 @@ func collectRedacted(orig, red reflect.Value, out *[]string) {
 			collectRedacted(orig.Index(i), red.Index(i), out)
 		}
 	}
+}
+
+func checkTokenLists(root *yaml.Node) error {
+	// An explicit !!null tag can be applied to arbitrary text. Check that
+	// YAML also recognizes the value as null without the tag.
+	isNull := func(node *yaml.Node) bool {
+		plain := yaml.Node{Kind: yaml.ScalarNode, Value: node.Value}
+		return node.Kind == yaml.ScalarNode && yamlNodeIsNull(node) && plain.ShortTag() == "!!null"
+	}
+	if root.Kind != yaml.MappingNode {
+		return nil
+	}
+	for _, section := range []string{"webui", "mcp"} {
+		i := findKey(root, section)
+		if i < 0 || root.Content[i+1].Kind != yaml.MappingNode {
+			continue
+		}
+		settings := root.Content[i+1]
+		j := findKey(settings, "tokens")
+		if j < 0 {
+			continue
+		}
+		list := settings.Content[j+1]
+		if isNull(list) {
+			continue
+		}
+		if list.Kind != yaml.SequenceNode {
+			return fmt.Errorf("%s.tokens must be a list of mappings", section)
+		}
+		for k, item := range list.Content {
+			if item.Kind != yaml.MappingNode && !isNull(item) {
+				return fmt.Errorf("%s.tokens[%d] must be a mapping", section, k)
+			}
+		}
+	}
+	return nil
 }
 
 func redactConfigScalarForLog(keyPath, value string) string {

@@ -369,7 +369,7 @@ Before a record is written, CSM replaces these values in the record's message, d
 - command-line secrets, including database, FTP and numbered password options and passphrases,
 - cPanel session identifiers.
 
-Repeated and quoted values are all covered, including the displayed form of NUL-separated arguments.
+CSM masks repeated and quoted values, including the displayed form of NUL-separated arguments. If a password value looks like another credential option, CSM masks both possible values.
 
 Two limits apply:
 

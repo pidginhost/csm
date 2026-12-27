@@ -251,6 +251,11 @@ func isYAMLMergeKey(key *yaml.Node) bool {
 func mergeNodesAt(b, o *yaml.Node, path string, onCollision CollisionFn) {
 	switch {
 	case b.Kind == yaml.MappingNode && o.Kind == yaml.MappingNode:
+		// In a malformed credential mapping even the child keys can be
+		// sensitive. Never put them into a collision message.
+		if _, sensitive := sensitiveScalarPaths[path]; sensitive {
+			onCollision = nil
+		}
 		mergeMapAt(b, o, path, onCollision)
 	case b.Kind == yaml.SequenceNode && o.Kind == yaml.SequenceNode:
 		b.Content = dedupScalarSequence(append(b.Content, o.Content...))
