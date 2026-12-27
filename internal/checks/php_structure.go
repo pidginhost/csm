@@ -5,11 +5,105 @@ import "strings"
 // PHPRequestFlowStructure returns executable PHP with comments, inline HTML,
 // and string bodies blanked while preserving byte offsets and line breaks.
 // It is suitable for confirming that a dangerous token is PHP syntax rather
-// than documentation or sample text stored in a literal. A literal whose
-// whole value is php://input stays visible: the request body is the one
-// request source PHP code names with a string.
+// than documentation or sample text stored in a literal. Expressions inside an
+// interpolated string stay visible, because PHP runs them. So does a literal
+// whose whole value is php://input: the request body is the one request source
+// PHP code names with a string.
 func PHPRequestFlowStructure(src string) string {
-	return stripPHPStringsKeeping(PHPExecutableCode(src), isPHPRequestBodyLiteral)
+	code := PHPExecutableCode(src)
+	return exposePHPInterpolations(stripPHPStringsKeeping(code, isPHPRequestBodyLiteral), code)
+}
+
+// exposePHPInterpolations returns structure, which is code with its strings
+// blanked, with the "{$...}" and "${...}" expressions of double-quoted strings,
+// heredocs and backticks put back. Strings and comments inside them are
+// blanked like those outside.
+func exposePHPInterpolations(structure, code string) string {
+	if !strings.Contains(code, "{$") && !strings.Contains(code, "${") {
+		return structure
+	}
+	// The open contexts: 0 is top-level code, '{' an expression in a string,
+	// '<' a heredoc and any other byte the quote of a string. Each one ends no
+	// later than the heredoc around it.
+	type context struct {
+		kind byte
+		end  int
+	}
+	contexts := []context{{end: len(code)}}
+	out := []byte(structure)
+	heredocs := indexPHPHeredocEnds(code)
+	for i := 0; i < len(code); {
+		current := contexts[len(contexts)-1]
+		if i >= current.end {
+			contexts = contexts[:len(contexts)-1]
+			continue
+		}
+		if current.kind != 0 && current.kind != '{' {
+			switch {
+			case code[i] == '\\':
+				i += 2
+			case code[i] == current.kind && current.kind != '<':
+				contexts = contexts[:len(contexts)-1]
+				i++
+			case strings.HasPrefix(code[i:], "{$"), strings.HasPrefix(code[i:], "${"):
+				contexts = append(contexts, context{'{', current.end})
+				// The brace of "{$" opens the expression, not a block in it.
+				next := i + strings.IndexByte(code[i:], '{') + 1
+				copy(out[i:next], code[i:next])
+				i = next
+			default:
+				i++
+			}
+			continue
+		}
+		if label, body, ok := phpHeredocOpen(code, i); ok {
+			end := min(heredocs.find(code, body, label), current.end)
+			if strings.Contains(code[i:body], "'") {
+				i = end
+			} else {
+				contexts = append(contexts, context{'<', end})
+				i = body
+			}
+			continue
+		}
+		switch {
+		case code[i] == '\'':
+			end := min(skipPHPString(code, i)+1, len(code))
+			if current.kind != 0 && isPHPRequestBodyLiteral(code[i:end]) {
+				copy(out[i:end], code[i:end])
+			}
+			i = end
+			continue
+		case code[i] == '"' || code[i] == '`':
+			if end := i + len(`"php://input"`); current.kind != 0 && end <= len(code) && isPHPRequestBodyLiteral(code[i:end]) {
+				copy(out[i:end], code[i:end])
+			}
+			contexts = append(contexts, context{code[i], current.end})
+			i++
+			continue
+		case strings.HasPrefix(code[i:], "/*"):
+			end := strings.Index(code[i+2:], "*/")
+			if end < 0 {
+				return string(out)
+			}
+			i += end + 4
+			continue
+		case isPHPLineCommentStart(code, i):
+			i = skipPHPLineComment(code, i)
+			continue
+		}
+		if current.kind == '{' {
+			out[i] = code[i]
+			switch code[i] {
+			case '{':
+				contexts = append(contexts, current)
+			case '}':
+				contexts = contexts[:len(contexts)-1]
+			}
+		}
+		i++
+	}
+	return string(out)
 }
 
 func isPHPRequestBodyLiteral(token string) bool {

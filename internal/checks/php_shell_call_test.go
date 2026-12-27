@@ -41,6 +41,14 @@ func TestPHPShellCallReadsRequest(t *testing.T) {
 		`<?php $db->exec ('x'); system ("sh -c ".$_POST['c']);`,
 		`<?php system ("sh -c ".$_POST['c']`,
 		`<?= system ("sh -c ".$_POST['c']) ?>`,
+		`<?php echo "{${system ("sh -c ".$_POST['c'])}}";`,
+		`<?php echo "${system/**/("sh -c ".$_POST['c'])}";`,
+		`<?php echo "a $b {$a["}"][system#}"
+("sh -c ".$_POST['c'])]}";`,
+		`<?php echo "{$a["{$b[system ("sh -c ".$_POST['c'])]}"]}";`,
+		"<?php echo `echo {$a[system (\"sh -c \".$_POST['c'])]}`;",
+		"<?php echo <<<X\nit's {${system (\"sh -c \".$_POST['c'])}}\nX;",
+		"<?php echo <<<\"X\"\n{$a[<<<Y\n{${system (\"sh -c \".$_POST['c'])}}\nY]}\nX;",
 	}
 	quiet := []string{
 		`<?php echo 'Your operating system (' . $_SERVER['HTTP_USER_AGENT'] . ')';`,
@@ -69,6 +77,14 @@ func TestPHPShellCallReadsRequest(t *testing.T) {
 		`<?php exec ('php ' . $_SERVER['DOCUMENT_ROOT'] . '/cron.php');`,
 		`<?php exec ('ping -c1 ' . $_SERVER["REMOTE_ADDR"]);`,
 		`<?php exec ($_GETS['q']);`,
+		`<?php echo "usage: system ($_GET[c]) {$a}";`,
+		`<?php echo "\{${a} exec ($_GET[c])";`,
+		`<?php echo "\{$a[exec ($_GET[c])]}";`,
+		`<?php echo '{${system ($_GET["c"])}}';`,
+		"<?php echo <<<'X'\n{${system ($_GET['c'])}}\nX;",
+		`<?php echo "{$db->exec ($_GET['q'])}";`,
+		`<?php echo "{$a['exec ($_GET)']} {$a[/* exec ($_GET) */ 1]}";`,
+		"<?php echo <<<X\n{$a[\nX;\n$q = 'exec (' . $_GET['q'] . ')';",
 	}
 	judge := func(src string) bool {
 		return PHPShellCallReadsRequest(PHPExecutableCode(src), PHPRequestFlowStructure(src))
@@ -90,6 +106,8 @@ func TestPHPShellCallScanIsLinear(t *testing.T) {
 		"nested":   "<?php " + strings.Repeat("system (", 60000),
 		"one line": "<?php " + strings.Repeat("system (1);", 60000),
 		"wrapped":  "<?php " + strings.Repeat("system (\n1);", 60000),
+		"strings":  "<?php " + strings.Repeat(`"{$a[`, 60000),
+		"heredocs": "<?php " + strings.Repeat("<<<X\n{$a[", 60000),
 	} {
 		start := time.Now()
 		PHPShellCallReadsRequest(PHPExecutableCode(src), PHPRequestFlowStructure(src))
@@ -113,6 +131,8 @@ func TestScheduledShellCallToleratesSpaceAndComments(t *testing.T) {
 		`<?php exec (implode(' ', $_GET['c']), $o);`,
 		"<?php system(\n\"sh -c \".$_POST['c']);",
 		`<?php $x=$_POST['c']; exec("sh -c $x");`,
+		`<?php echo "{${system ("sh -c ".$_POST['c'])}}";`,
+		"<?php echo <<<X\n{${system/**/(\"sh -c \".$_POST['c'])}}\nX;",
 	} {
 		got := scheduledPHP(src)
 		if len(got.indicators) != 1 || got.indicators[0] != want || got.severity != alert.High {

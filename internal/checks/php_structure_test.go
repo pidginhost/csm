@@ -19,8 +19,6 @@ func TestPHPRequestFlowStructureLiteralBoundaries(t *testing.T) {
 		{"trailing space", `'php://input '`, false},
 		{"escaped spelling", `"php:\x2f\x2finput"`, false},
 		{"escaped backslash", `'php://input\\'`, false},
-		{"interpolated spelling", `"php://in${part}"`, false},
-		{"nested interpolation", `"{$values["php://input"]}"`, false},
 		{"backtick value", "`php://input`", false},
 		{"backtick quoted value", "`printf 'php://input'`", false},
 		{"backtick quoted example", "`printf \"system(file_get_contents('php://input'))\"`", false},
@@ -68,7 +66,7 @@ func TestPHPRequestFlowStructureLiteralAtEOF(t *testing.T) {
 		`'php://input'`, `"php://input"`,
 		`'php://input`, `"php://input`, `'php://input\'`,
 		"`'php://input'", "<<<TEXT\n'php://input'",
-		"<<<'TEXT'\n'php://input'", `"{$values["php://input"]}`,
+		"<<<'TEXT'\n'php://input'",
 	} {
 		want := blankPHPStructureTestText(literal)
 		if literal == `'php://input'` || literal == `"php://input"` {
@@ -76,6 +74,27 @@ func TestPHPRequestFlowStructureLiteralAtEOF(t *testing.T) {
 		}
 		if got := PHPRequestFlowStructure("<?php " + literal); got != "      "+want {
 			t.Errorf("structure = %q, want %q", got, "      "+want)
+		}
+	}
+}
+
+// PHP runs the expressions inside an interpolated string, so they are syntax
+// and not text.
+func TestPHPRequestFlowStructureKeepsInterpolatedCode(t *testing.T) {
+	for _, tc := range []struct{ literal, code string }{
+		{`"php://in${part}"`, `         ${part} `},
+		{`"{$values["php://input"]}"`, ` {$values["php://input"]} `},
+		{`"{$values["php://input"]}`, ` {$values["php://input"]}`},
+		{`"{$values['php://input']} php://input"`, ` {$values['php://input']}             `},
+		{`"system($a) {$b->c('d', "e{$f}")}{ }"`, `            {$b->c(   ,   {$f} )}    `},
+		{`"\{$a} \\{$b} $c[d]"`, `         {$b}       `},
+		{`'{$a}'`, `      `},
+		{"<<<X\n{$a[/*}*/1]} b\nX", "    \n{$a[     1]}  \n "},
+		{"<<<'X'\n{$a}\nX", "      \n    \n "},
+		{"`{${a(){}}} b`", " {${a(){}}}   "},
+	} {
+		if got, want := PHPRequestFlowStructure("<?php "+tc.literal), "      "+tc.code; got != want {
+			t.Errorf("%q: structure = %q, want %q", tc.literal, got, want)
 		}
 	}
 }

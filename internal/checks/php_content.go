@@ -2790,7 +2790,7 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// and require the inner callee to be one of the known decoders /
 	// decompressors.
 	commentStripped := stripPHPCommentsFromCode(content)
-	structure := stripPHPStringsFromCode(commentStripped)
+	structure := exposePHPInterpolations(stripPHPStringsFromCode(commentStripped), commentStripped)
 	codeLower := strings.ToLower(structure)
 	for _, m := range nestedEvalDecodeRe.FindAllStringSubmatch(codeLower, -1) {
 		if len(m) < 3 {

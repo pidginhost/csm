@@ -30,6 +30,10 @@ func TestRealtimeShellCallToleratesSpaceAndComments(t *testing.T) {
 		`<?php system/**/($_POST['c']);`,
 		"<?php system//x\n($_POST['c']);",
 		`<?php exec (implode(' ', $_GET['c']), $o); echo $o[0];`,
+		`<?php echo "{${system ("sh -c ".$_POST['c'])}}";`,
+		"<?php echo <<<X\n{${system/**/(\"sh -c \".$_POST['c'])}}\nX;",
+		`<?php echo "{${eval/**/($_POST['c'])}}";`,
+		`<?php echo "{${eval/**/(file_get_contents('php://input'))}}";`,
 		"<?php system(\n\"sh -c \".$_POST['c']);",
 		// Invalid UTF-8 must not shift one view of the source against the other.
 		"<?php $a = '\xff\xff\xff\xff'; system (\"sh -c \".$_POST['c']);",
