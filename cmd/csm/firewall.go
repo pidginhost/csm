@@ -150,6 +150,23 @@ func fwArgs() []string {
 	return args
 }
 
+// fwNoArgs answers a help request for a command that takes no arguments and
+// refuses anything else, so the command never runs on a misunderstood request.
+func fwNoArgs(verb string, args []string) {
+	words, set, err := strictArgs(args, "--help")
+	switch {
+	case err == nil && (set["--help"] && len(words) == 0 || isHelpRequest(words)):
+		fmt.Printf("Usage: csm firewall %s\n", verb)
+		os.Exit(0)
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "%v\nUsage: csm firewall %s\n", err, verb)
+		os.Exit(1)
+	case len(words) > 0:
+		fmt.Fprintf(os.Stderr, "unexpected argument: %s\nUsage: csm firewall %s\n", words[0], verb)
+		os.Exit(1)
+	}
+}
+
 // decodeFirewallAck decodes an Ack result from a raw daemon reply. Used by
 // every mutating firewall subcommand since they all share the same envelope.
 func decodeFirewallAck(raw json.RawMessage) control.FirewallAckResult {
@@ -442,11 +459,13 @@ func fwPorts() {
 }
 
 func fwFlush() {
+	fwNoArgs("flush", os.Args[3:])
 	raw := requireDaemon(control.CmdFirewallFlush, nil)
 	fmt.Println(decodeFirewallAck(raw).Message)
 }
 
 func fwRestart() {
+	fwNoArgs("restart", os.Args[3:])
 	raw := requireDaemon(control.CmdFirewallRestart, nil)
 	fmt.Println(decodeFirewallAck(raw).Message)
 }
@@ -892,6 +911,7 @@ func fwApplyConfirmed() {
 }
 
 func fwConfirm() {
+	fwNoArgs("confirm", os.Args[3:])
 	raw := requireDaemon(control.CmdFirewallConfirm, nil)
 	fmt.Println(decodeFirewallAck(raw).Message)
 }
@@ -907,6 +927,7 @@ func fwRollback() {
 	}
 	switch args[0] {
 	case "status":
+		fwNoArgs("rollback status", args[1:])
 		raw := requireDaemon(control.CmdFirewallRollbackStatus, nil)
 		var st control.FirewallRollbackStatus
 		if err := json.Unmarshal(raw, &st); err != nil {
@@ -925,9 +946,11 @@ func fwRollback() {
 		fmt.Printf("  prev config hash:  %s\n", st.PrevHash)
 		fmt.Printf("  new  config hash:  %s\n", st.NewHash)
 	case "confirm":
+		fwNoArgs("rollback confirm", args[1:])
 		raw := requireDaemon(control.CmdFirewallRollbackOK, nil)
 		fmt.Println(decodeFirewallAck(raw).Message)
 	case "revert":
+		fwNoArgs("rollback revert", args[1:])
 		raw := requireDaemon(control.CmdFirewallRollbackRevert, nil)
 		fmt.Println(decodeFirewallAck(raw).Message)
 	default:

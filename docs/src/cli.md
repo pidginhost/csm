@@ -906,6 +906,8 @@ csm firewall rollback status|confirm|revert
 # ...
 ```
 
+`flush`, `restart`, `confirm` and `rollback status|confirm|revert` take no arguments. With `--help` they print their usage and change nothing. Any other argument is refused with exit status 1. To unblock one address, use `csm firewall remove <ip>`.
+
 `csm firewall apply-confirmed` and `csm firewall restart` refuse a pending CLI confirmation window and say whether waiting for its rollback still helps. `csm status` and `csm doctor` show the window.
 
 If startup cannot read the window's saved configuration, rollback restores the kernel ruleset and state, and the window stays pending. Once that restore is recorded, later restarts keep the blocks added since and apply the configured settings. You then have two ways to end the window:
