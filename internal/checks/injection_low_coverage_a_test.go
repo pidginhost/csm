@@ -1827,50 +1827,17 @@ func TestCheckDNSZoneChangesBulkSuppressed(t *testing.T) {
 // ===========================================================================
 
 func TestCheckSSLCertIssuanceNewActivity(t *testing.T) {
-	callCount := 0
-	log := filepath.Join(t.TempDir(), "autossl.log")
-	if err := os.WriteFile(log, []byte(autoSSLInstalled("alice", "example.com")+autoSSLInstalled("alice", "example.net")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	withMockOS(t, &mockOS{
-		readDir: func(name string) ([]os.DirEntry, error) {
-			if name == "/var/cpanel/logs/autossl" {
-				callCount++
-				if callCount <= 1 {
-					return []os.DirEntry{
-						testDirEntry{name: "autossl_20260410", isDir: true},
-						testDirEntry{name: "autossl_20260411", isDir: true},
-					}, nil
-				}
-				return []os.DirEntry{
-					testDirEntry{name: "autossl_20260410", isDir: true},
-					testDirEntry{name: "autossl_20260411", isDir: true},
-					testDirEntry{name: "autossl_20260413", isDir: true},
-				}, nil
-			}
-			return nil, os.ErrNotExist
-		},
-		readFile: func(string) ([]byte, error) {
-			if callCount <= 1 {
-				return []byte("example.com: alice\n"), nil
-			}
-			return []byte("example.com: alice\nexample.net: alice\n"), nil
-		},
-		stat: func(string) (os.FileInfo, error) { return os.Stat(log) },
-		open: func(string) (*os.File, error) { return os.Open(log) },
-	})
-
-	store, err := state.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = store.Close() }()
-
+	h := autoSSLHost(t, "example.com: alice")
+	h.run("2026-04-10", autoSSLInstalled("alice", "example.com"))
+	h.run("2026-04-11", autoSSLInstalled("alice", "example.com"))
+	store := h.st
 	findings1 := CheckSSLCertIssuance(context.Background(), &config.Config{}, store)
 	if len(findings1) != 0 {
 		t.Error("first run should not produce findings (baseline)")
 	}
 
+	h.hosts("example.com: alice", "example.net: alice")
+	h.run("2026-04-13", autoSSLInstalled("alice", "example.com")+autoSSLInstalled("alice", "example.net"))
 	findings2 := CheckSSLCertIssuance(context.Background(), &config.Config{}, store)
 	if len(findings2) != 1 || findings2[0].Domain != "example.net" {
 		t.Errorf("findings %+v, want the new domain", findings2)
@@ -1883,28 +1850,8 @@ func TestCheckSSLCertIssuanceNewActivity(t *testing.T) {
 }
 
 func TestCheckSSLCertIssuanceNoChange(t *testing.T) {
-	withMockOS(t, &mockOS{
-		readDir: func(name string) ([]os.DirEntry, error) {
-			if name == "/var/cpanel/logs/autossl" {
-				return []os.DirEntry{
-					testDirEntry{name: "autossl", isDir: true},
-				}, nil
-			}
-			return nil, os.ErrNotExist
-		},
-		readFile: func(string) ([]byte, error) { return []byte("example.com: alice\n"), nil },
-		stat:     func(string) (os.FileInfo, error) { return fakeFileInfo{name: "autossl.log", size: 10}, nil },
-	})
-
-	store, err := state.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = store.Close() }()
-
-	_ = CheckSSLCertIssuance(context.Background(), &config.Config{}, store)
-	findings := CheckSSLCertIssuance(context.Background(), &config.Config{}, store)
-	if len(findings) != 0 {
-		t.Error("same log count should not produce findings")
-	}
+	h := autoSSLHost(t, "example.com: alice")
+	h.run("autossl", autoSSLInstalled("alice", "example.com"))
+	h.wantCertificates("first scan")
+	h.wantCertificates("same logs")
 }
