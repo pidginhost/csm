@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -52,6 +53,12 @@ func judgeShadow(ctx context.Context, cfg *config.Config, store *state.Store, _ 
 		_ = json.Unmarshal([]byte(raw), &spent)
 	}
 
+	var removed []string
+	for _, key := range store.RawKeys("_shadow_user:") {
+		if _, ok := currentEntries[strings.TrimPrefix(key, "_shadow_user:")]; !ok {
+			removed = append(removed, key)
+		}
+	}
 	j := fileJudgement{
 		digests: map[string]string{shadowPath: hashBytes(data)},
 		accept: func() {
@@ -61,6 +68,9 @@ func judgeShadow(ctx context.Context, cfg *config.Config, store *state.Store, _ 
 			// Store per-user hashes for diff next time
 			for user, hash := range currentEntries {
 				store.SetRaw("_shadow_user:"+user, hash)
+			}
+			for _, key := range removed {
+				store.DeleteRaw(key)
 			}
 			eventsData, _ := json.Marshal(spent)
 			store.SetRaw(eventsKey, string(eventsData))
@@ -78,7 +88,15 @@ func judgeShadow(ctx context.Context, cfg *config.Config, store *state.Store, _ 
 	}
 
 	// Shadow file was modified - find what changed
-	changed := diffShadowChanges(store, currentEntries)
+	changed, prior := diffShadowChanges(store, currentEntries)
+	// Older baselines retained hashes of accounts already gone. If the
+	// remaining accounts reconstruct the last snapshot, none just left.
+	if len(removed) > 0 && hashExists && prevHash != currentHash && prevHash != hashBytes([]byte(fmt.Sprintf("%v", prior))) {
+		for _, key := range removed {
+			changed = append(changed, strings.TrimPrefix(key, "_shadow_user:")+" (removed)")
+		}
+	}
+	sort.Strings(changed)
 	details := fmt.Sprintf("Previous: %s\nCurrent: %s",
 		lastMtime.Format("2006-01-02 15:04:05"),
 		mtime.Format("2006-01-02 15:04:05"))
@@ -116,7 +134,7 @@ func judgeShadow(ctx context.Context, cfg *config.Config, store *state.Store, _ 
 
 	userCount := 0
 	for _, c := range changed {
-		if c != "root" {
+		if shadowAccount(c) != "root" {
 			userCount++
 		}
 	}
@@ -174,17 +192,21 @@ func parseShadowUsers(data []byte) map[string]string {
 }
 
 // diffShadowChanges compares current entries against stored per-user hashes.
-func diffShadowChanges(store *state.Store, current map[string]string) []string {
+func diffShadowChanges(store *state.Store, current map[string]string) ([]string, map[string]string) {
 	var changed []string
+	prior := make(map[string]string, len(current))
 	for user, hash := range current {
 		prev, exists := store.GetRaw("_shadow_user:" + user)
+		if exists {
+			prior[user] = prev
+		}
 		if exists && prev != hash {
 			changed = append(changed, user)
 		} else if !exists {
 			changed = append(changed, user+" (new)")
 		}
 	}
-	return changed
+	return changed, prior
 }
 
 // decodeHexString tries to decode a hex-encoded string (auditd encodes some comm fields).
@@ -785,81 +807,119 @@ const shadowLogDelay = 2 * time.Minute
 // shadowLook is what a completed look at /etc/shadow leaves for the next one:
 // when it began and how much of each log there was.
 type shadowLook struct {
-	At      time.Time `json:"at"`
-	Session int64     `json:"session"`
-	API     int64     `json:"api"`
+	At      time.Time         `json:"at"`
+	Session shadowLogPosition `json:"session"`
+	API     shadowLogPosition `json:"api"`
+}
+
+type shadowLogPosition struct {
+	Stream string `json:"stream"`
+	Size   int64  `json:"size"`
 }
 
 func newShadowLook(ctx context.Context) shadowLook {
-	size := func(path string) int64 {
+	position := func(path string) shadowLogPosition {
 		info, err := osFS.Stat(path)
 		if err != nil {
 			markScanReadError(ctx, "shadow_changes", err)
-			return 0
+			return shadowLogPosition{}
 		}
-		return info.Size()
+		p := shadowLogPosition{Size: info.Size()}
+		if id, ok := selfWriteIdentityFromFileInfo(info); ok {
+			p.Stream = alert.FileStream(id.Device, id.Inode)
+		}
+		return p
 	}
-	return shadowLook{At: time.Now(), Session: size(sessionLogPath), API: size(whmAPILogPath)}
+	return shadowLook{At: time.Now(), Session: position(sessionLogPath), API: position(whmAPILogPath)}
 }
 
-// judged reports whether everything the request of e changed was there for
-// the look to judge. A line logged late was not, whatever its time says.
+// A rotated file can reuse an offset. A partial line can finish after
+// the previous look even if it started before it.
 func (l shadowLook) judged(e infraShadowEvent) bool {
-	size := l.API
+	p := l.API
 	if e.session {
-		size = l.Session
+		p = l.Session
 	}
-	return e.offset < size && e.at.Before(l.At.Add(-shadowLogDelay))
+	return e.stream == p.Stream && e.end <= p.Size && e.at.Before(l.At.Add(-shadowLogDelay))
 }
 
-// infraShadowEvent is one log line for a request that rewrites /etc/shadow.
 type infraShadowEvent struct {
-	id      string // when and where it was logged; the text can hold a password
-	account string // empty when the line does not name one account
-	at      time.Time
-	offset  int64
-	session bool // from the session log
+	id, stream     string
+	account        string
+	at             time.Time
+	end            int64
+	session, prior bool
+}
+
+// Keep just the record identity: the log text can contain a password.
+func shadowEvent(record syslogRecord, at time.Time, account string, session, prior bool) infraShadowEvent {
+	return infraShadowEvent{
+		id:     fmt.Sprintf("%t %s %d %d", session, record.stream, at.Unix(), record.offset),
+		stream: record.stream, account: account, at: at, session: session, prior: prior,
+		end: record.offset + int64(len(record.text)) + 1,
+	}
 }
 
 // sameShadowRequest is how far apart cPanel can log one request in its two
 // logs, or the end of each session of one account.
 const sameShadowRequest = 5 * time.Second
 
-// sessionNamedRequests returns the ids of the API lines that name no account
-// but whose request a session line already names. One request ends every
-// session of its account.
-func sessionNamedRequests(events []infraShadowEvent) map[string]bool {
+// A password request can appear in the API log and once per ended
+// session. Keep the line IDs together even if one arrived a scan later.
+type shadowRequest struct {
+	account string
+	at      time.Time
+	ids     []string
+}
+
+func shadowRequests(events []infraShadowEvent) []shadowRequest {
 	events = slices.Clone(events)
-	slices.SortStableFunc(events, func(a, b infraShadowEvent) int { return a.at.Compare(b.at) })
+	slices.SortStableFunc(events, func(a, b infraShadowEvent) int {
+		return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.end, b.end))
+	})
+	var requests []shadowRequest
+	last := make(map[string]int)
 	taken := make(map[string]bool)
-	last := make(map[string]time.Time)
 	for _, s := range events {
-		// A webmail account is not in /etc/shadow.
 		if !s.session || strings.Contains(s.account, "@") {
 			continue
 		}
-		if at, ok := last[s.account]; ok && s.at.Sub(at) <= sameShadowRequest {
+		if i, ok := last[s.account]; ok && s.at.Sub(requests[i].at) <= sameShadowRequest {
+			requests[i].ids = append(requests[i].ids, s.id)
 			continue
 		}
-		last[s.account] = s.at
-		request := ""
+		r := shadowRequest{s.account, s.at, []string{s.id}}
+		match := ""
 		for _, e := range events {
 			if e.session || taken[e.id] || e.at.Sub(s.at).Abs() > sameShadowRequest {
 				continue
 			}
 			if e.account == s.account {
-				request = ""
+				match = e.id
 				break
 			}
-			if e.account == "" && request == "" {
-				request = e.id
+			if e.account == "" && match == "" {
+				match = e.id
 			}
 		}
-		if request != "" {
-			taken[request] = true
+		if match != "" {
+			taken[match] = true
+			r.ids = append(r.ids, match)
+		}
+		last[s.account] = len(requests)
+		requests = append(requests, r)
+	}
+	for _, e := range events {
+		if !e.session && !taken[e.id] {
+			requests = append(requests, shadowRequest{e.account, e.at, []string{e.id}})
 		}
 	}
-	return taken
+	slices.SortStableFunc(requests, func(a, b shadowRequest) int { return a.at.Compare(b.at) })
+	return requests
+}
+
+func shadowAccount(change string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(change, " (new)"), " (removed)")
 }
 
 // infraShadowEvents returns the recent log signals that could explain a
@@ -885,7 +945,7 @@ func infraShadowEvents(cfg *config.Config, since time.Time) (events []infraShado
 	sessEvents, sessAllInfra := scanSessionLogShadow(cfg, since)
 	tokEvents, tokAllInfra := scanAPITokensLogShadow(cfg, since)
 	events = slices.Concat(sessEvents, tokEvents)
-	return events, len(events) > 0 && sessAllInfra && tokAllInfra
+	return events, sessAllInfra && tokAllInfra && slices.ContainsFunc(events, func(e infraShadowEvent) bool { return !e.prior })
 }
 
 // explainShadowChanges returns the changed accounts no event accounts for and
@@ -895,39 +955,48 @@ func infraShadowEvents(cfg *config.Config, since time.Time) (events []infraShado
 // names the account of the same request. An event the last look at the file
 // judged explains nothing.
 func explainShadowChanges(changed []string, events []infraShadowEvent, spent map[string]bool, last shadowLook) ([]string, map[string]bool) {
+	// A line just before the file write can still identify a late copy
+	// of a spent request, but cannot explain a new change.
+	events = slices.DeleteFunc(events, func(e infraShadowEvent) bool { return e.prior && !spent[e.id] })
 	next := make(map[string]bool)
-	named := make(map[string][]string)
-	var unnamed []string
-	twice := sessionNamedRequests(events)
 	for _, e := range events {
-		switch {
-		case spent[e.id] || twice[e.id] || last.judged(e):
+		if spent[e.id] || last.judged(e) {
 			next[e.id] = true
-		case e.account == "":
-			unnamed = append(unnamed, e.id)
-		default:
-			named[e.account] = append(named[e.account], e.id)
+		}
+	}
+	spend := func(r shadowRequest) {
+		for _, id := range r.ids {
+			next[id] = true
+		}
+	}
+	named := make(map[string]shadowRequest)
+	var unnamed []shadowRequest
+	for _, r := range shadowRequests(events) {
+		switch {
+		case slices.ContainsFunc(r.ids, func(id string) bool { return next[id] }):
+			spend(r)
+		case r.account == "":
+			unnamed = append(unnamed, r)
+		case named[r.account].ids == nil:
+			// A later request may still be in progress.
+			named[r.account] = r
 		}
 	}
 
 	var root, others []string
 	for _, c := range changed {
-		account := strings.TrimSuffix(c, " (new)")
-		ids := named[account]
-		for _, id := range ids {
-			next[id] = true
-		}
-		switch {
-		case len(ids) > 0:
-		case account == "root":
+		account := shadowAccount(c)
+		if r, ok := named[account]; ok {
+			spend(r)
+			delete(named, account)
+		} else if account == "root" {
 			root = append(root, c)
-		default:
+		} else {
 			others = append(others, c)
 		}
 	}
-	// The oldest lines belong to the changes seen so far.
-	for i := range min(len(others), len(unnamed)) {
-		next[unnamed[len(unnamed)-1-i]] = true
+	for _, r := range unnamed[:min(len(others), len(unnamed))] {
+		spend(r)
 	}
 	if len(others) <= len(unnamed) {
 		others = nil
@@ -950,7 +1019,10 @@ func cpanelShadowLogAfterSince(ts, since time.Time) bool {
 // events and returns those seen, newest first, and whether every non-loopback,
 // non-"internal" source IP belonged to the infra allowlist.
 func scanSessionLogShadow(cfg *config.Config, since time.Time) (events []infraShadowEvent, allInfra bool) {
-	records := tailFileRecords(sessionLogPath, shadowLogTail)
+	records, err := tailFileRecordsChecked(sessionLogPath, shadowLogTail)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false
+	}
 	for i := len(records) - 1; i >= 0; i-- {
 		line := records[i].text
 		r, ok := ParseSessionRecord(line)
@@ -970,8 +1042,8 @@ func scanSessionLogShadow(cfg *config.Config, since time.Time) (events []infraSh
 			// it is stale. Fail toward alerting instead of suppressing.
 			return events, false
 		}
-		if !cpanelShadowLogAfterSince(r.At, since) {
-			// Stale line cannot explain this modification.
+		prior := !cpanelShadowLogAfterSince(r.At, since)
+		if prior && !cpanelShadowLogAfterSince(r.At, since.Add(-sameShadowRequest)) {
 			continue
 		}
 		// Only the admin services record who asked for the change.
@@ -980,10 +1052,10 @@ func scanSessionLogShadow(cfg *config.Config, since time.Time) (events []infraSh
 		case "xml-api", "whostmgr", "security":
 			ip = r.Origin
 		}
-		if ip != "internal" && !IsLocalOrInfraIP(ip, cfg) {
+		if !prior && ip != "internal" && !IsLocalOrInfraIP(ip, cfg) {
 			return events, false
 		}
-		events = append(events, infraShadowEvent{id: fmt.Sprintf("session %d %d", r.At.Unix(), records[i].offset), account: r.Account, at: r.At, offset: records[i].offset, session: true})
+		events = append(events, shadowEvent(records[i], r.At, r.Account, true, prior))
 	}
 	return events, true
 }
@@ -992,7 +1064,10 @@ func scanSessionLogShadow(cfg *config.Config, since time.Time) (events []infraSh
 // JSON-API endpoints that rewrite /etc/shadow. Its results have
 // the semantics of scanSessionLogShadow.
 func scanAPITokensLogShadow(cfg *config.Config, since time.Time) (events []infraShadowEvent, allInfra bool) {
-	records := tailFileRecords(whmAPILogPath, shadowLogTail)
+	records, err := tailFileRecordsChecked(whmAPILogPath, shadowLogTail)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false
+	}
 	for i := len(records) - 1; i >= 0; i-- {
 		line := records[i].text
 		if !lineHitsShadowEndpoint(line) {
@@ -1007,36 +1082,43 @@ func scanAPITokensLogShadow(cfg *config.Config, since time.Time) (events []infra
 			// it is stale. Fail toward alerting instead of suppressing.
 			return events, false
 		}
-		if !cpanelShadowLogAfterSince(ts, since) {
-			// Stale line cannot explain this modification.
+		prior := !cpanelShadowLogAfterSince(ts, since)
+		if prior && !cpanelShadowLogAfterSince(ts, since.Add(-sameShadowRequest)) {
 			continue
 		}
 		ip := extractAPITokensHost(line)
-		if ip != "internal" && !IsLocalOrInfraIP(ip, cfg) {
+		if !prior && ip != "internal" && !IsLocalOrInfraIP(ip, cfg) {
 			return events, false
 		}
-		events = append(events, infraShadowEvent{id: fmt.Sprintf("api %d %d", ts.Unix(), records[i].offset), account: apiTokensRequestAccount(line), at: ts, offset: records[i].offset})
+		account, valid := apiTokensRequestAccount(line)
+		if !valid {
+			continue
+		}
+		events = append(events, shadowEvent(records[i], ts, account, false, prior))
 	}
 	return events, true
 }
 
-// apiTokensRequestAccount returns the one account the request's query names.
-// createacct calls it username, the other endpoints user.
-func apiTokensRequestAccount(line string) string {
+// A missing account can be in the POST body. An ambiguous query
+// cannot establish which account changed.
+func apiTokensRequestAccount(line string) (string, bool) {
 	fields := strings.Fields(extractAPITokensField(line, "Request: ['"))
 	if len(fields) < 2 {
-		return ""
+		return "", false
 	}
 	_, query, _ := strings.Cut(fields[1], "?")
 	values, err := url.ParseQuery(query)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	names := slices.Concat(values["user"], values["username"])
-	if len(names) != 1 {
-		return ""
+	if len(names) == 0 {
+		return "", true
 	}
-	return names[0]
+	if len(names) != 1 || names[0] == "" {
+		return "", false
+	}
+	return names[0], true
 }
 
 func lineHitsShadowEndpoint(line string) bool {

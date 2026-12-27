@@ -96,13 +96,14 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 	stats.beginScan(ctx, cfg)
 	stats.callers = loadWebshellCallers(ctx, store)
 	hostInfo := platform.Detect()
-	var centralPath string
+	var centralPath, centralWriter string
 	var centralRecords []syslogRecord
+	firstUID := firstAccountUID()
 	for _, p := range hostInfo.AccessLogPaths {
-		records, err := tailFileRecordsChecked(p, window)
+		records, writer, err := readAccessLog(p, window, firstUID, osFS.Open)
 		markScanReadError(ctx, "wp_bruteforce", err)
 		if len(records) > 0 {
-			centralPath, centralRecords = p, records
+			centralPath, centralRecords, centralWriter = p, records, writer
 			break
 		}
 	}
@@ -131,6 +132,7 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 		rec.ref = r
 		rec.Central = central
 		rec.commentLog = commentCentral
+		rec.writer, rec.path = centralWriter, centralPath
 		stats.scan(rec, cfg, currentBotClassifier(cfg))
 	}
 
@@ -469,6 +471,26 @@ func effectiveDomlogMaxAge(cfg *config.Config) time.Duration {
 	return time.Duration(cfg.Thresholds.DomlogMaxAgeMin) * time.Minute
 }
 
+// readAccessLog judges the open file because the path can change after discovery.
+// Central logs may be symlinks. Site paths have already been resolved.
+func readAccessLog(path string, lines int, firstUID uint32, open func(string) (*os.File, error)) ([]syslogRecord, string, error) {
+	f, err := open(path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, "", err
+	}
+	writer := ""
+	if accountWritableLog(info, firstUID) {
+		writer = accountLogWriter(info, path, firstUID)
+	}
+	records, err := tailOpenFileRecords(f, lines)
+	return records, writer, err
+}
+
 // tailDomlogsInto tails each discovered path and feeds every parsed
 // access-log record into stats. Returns the number of files actually
 // tailed (loop exits early if ctx is cancelled mid-pass).
@@ -478,7 +500,7 @@ func effectiveDomlogMaxAge(cfg *config.Config) time.Duration {
 // counter cannot drift between callers.
 func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, stats *domlogStats, classifier botClassifier, tailLines int, onError func(error)) int {
 	scanned := 0
-	tlsRead := make(map[string]bool)
+	tlsRead := make(map[string]string)
 	firstUID := firstAccountUID()
 	for _, p := range paths {
 		if ctx != nil {
@@ -486,30 +508,14 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 				break
 			}
 		}
-		f, err := openTenantRegularFile(p)
+		records, writer, err := readAccessLog(p, tailLines, firstUID, openTenantRegularFile)
 		if err != nil {
 			if onError != nil {
 				onError(err)
 			}
-			continue
-		}
-		// Judge the open file: an account can swap the path after discovery.
-		info, err := f.Stat()
-		if err != nil {
-			_ = f.Close()
-			if onError != nil {
-				onError(err)
+			if records == nil {
+				continue
 			}
-			continue
-		}
-		writer := ""
-		if accountWritableLog(info, firstUID) {
-			writer = accountLogWriter(info, p, firstUID)
-		}
-		records, err := tailOpenFileRecords(f, tailLines)
-		_ = f.Close()
-		if err != nil && onError != nil {
-			onError(err)
 		}
 		domain := domainFromDomlogPath(p)
 		account := domainAccountOwner(domain)
@@ -527,10 +533,10 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 			stats.scan(rec, cfg, classifier)
 		}
 		if logKind == commentSiteTLS || logKind == commentProxyTLS {
-			if tlsRead[domain] {
-				stats.dropSiteCopies(domain)
+			if first, ok := tlsRead[domain]; ok {
+				stats.finishSiteCopies(domain, first, writer)
 			}
-			tlsRead[domain] = true
+			tlsRead[domain] = writer
 		}
 		scanned++
 	}
