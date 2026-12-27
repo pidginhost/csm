@@ -1,9 +1,15 @@
 package inventory
 
 import (
+	"bytes"
+	"errors"
+	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 // FS is the minimal filesystem surface the enumerator needs. Injected so the
@@ -13,9 +19,10 @@ type FS interface {
 	ReadFile(name string) ([]byte, error)
 }
 
-// Source enumerates the forwarders configured on a host.
+// Source enumerates the forwarders configured on a host, and names the domains
+// whose forwarders it could not read.
 type Source interface {
-	Forwarders() ([]Forwarder, error)
+	Forwarders() (forwarders []Forwarder, unread []string, err error)
 }
 
 // EmptySource reports no forwarders. It stands in on platforms whose
@@ -23,7 +30,7 @@ type Source interface {
 // Source instead of a nil.
 type EmptySource struct{}
 
-func (EmptySource) Forwarders() ([]Forwarder, error) { return []Forwarder{}, nil }
+func (EmptySource) Forwarders() ([]Forwarder, []string, error) { return []Forwarder{}, nil, nil }
 
 // CPanelSource reads forwarders from cPanel's /etc/valiases directory, with
 // local domains from /etc/localdomains and /etc/virtualdomains and owners from
@@ -48,37 +55,43 @@ func NewCPanelSource() *CPanelSource {
 }
 
 // Forwarders enumerates every forwarder across all hosted domains. A missing
-// or unreadable valias file is skipped, not fatal: partial inventory beats no
-// inventory on a server with thousands of domains.
-func (s *CPanelSource) Forwarders() ([]Forwarder, error) {
+// valias file is skipped and an unreadable or too large one is named, not
+// fatal: partial inventory beats no inventory on a server with thousands of
+// domains.
+func (s *CPanelSource) Forwarders() ([]Forwarder, []string, error) {
 	localDomains := s.loadLocalDomains()
 	owners := s.loadOwners()
 
 	files, err := s.fs.Glob(s.valiasGlob)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var out []Forwarder
+	var unread []string
 	for _, path := range files {
 		domain := normalizeDomain(filepath.Base(path))
+		start := len(out)
 		content, err := s.fs.ReadFile(path)
-		if err != nil {
-			continue
+		if err == nil {
+			err = checks.ReadValiases(bytes.NewReader(content), func(key, rawDest string) error {
+				if fwd, ok := parseForwarder(domain, key, rawDest, localDomains); ok {
+					fwd.Owner = owners[domain]
+					out = append(out, fwd)
+				}
+				return nil
+			})
 		}
-		owner := owners[domain]
-		for _, line := range strings.Split(string(content), "\n") {
-			fwd, ok := parseForwarderLine(domain, line, localDomains)
-			if !ok {
-				continue
+		if err != nil {
+			out = slices.Delete(out, start, len(out))
+			if !errors.Is(err, fs.ErrNotExist) {
+				unread = append(unread, domain)
 			}
-			fwd.Owner = owner
-			out = append(out, fwd)
 		}
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Source < out[j].Source })
-	return out, nil
+	return out, unread, nil
 }
 
 // loadLocalDomains reads cPanel's local-domain files into a normalized set.

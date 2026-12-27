@@ -3,13 +3,16 @@ package checks
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -39,6 +42,32 @@ type filterAction struct {
 	unseen            bool
 	knownSuppressible bool
 	matchesAll        bool
+	// unresolved marks a destination, path or command the mail system works out
+	// at delivery.
+	unresolved bool
+	// expands marks text in which Exim is certain to fill in variables.
+	expands bool
+	// doubtful marks an item of a forward list that Exim may not read as one.
+	doubtful bool
+	// folder marks a save into a folder of the mailbox and not to a path.
+	folder bool
+	// pos orders the actions of one file. inherited marks one that belongs to
+	// an enclosing branch.
+	pos       int
+	inherited bool
+}
+
+// filterBranch is one enclosing branch of a rule: its if chain, its place in
+// that chain, and the tests that can keep it from running for a message. A
+// condition that may always hold has none.
+type filterBranch struct {
+	chain, arm int
+	tests      []string
+	// cond is the condition as written, after what decides how it is read, or ""
+	// for an else. steady says that nothing else decides, and that it holds again
+	// for the same message.
+	cond   string
+	steady bool
 }
 
 // filterRule is one branch of an Exim filter: the condition that guards it and
@@ -48,6 +77,7 @@ type filterRule struct {
 	condition  string
 	matchesAll bool
 	actions    []filterAction
+	when       []filterBranch
 }
 
 // filterMailbox identifies the mailbox a filter file belongs to. localPart is
@@ -55,6 +85,8 @@ type filterRule struct {
 type filterMailbox struct {
 	localPart string
 	domain    string
+	// home is the account's home directory, or "" when the path names none.
+	home string
 }
 
 func (m filterMailbox) String() string {
@@ -73,6 +105,11 @@ type filterFinding struct {
 	// retainsLocalCopy marks an external delivery the mailbox still receives a
 	// copy of. Alone that is indistinguishable from a user-created forward.
 	retainsLocalCopy bool
+	// partialCopy marks a kept copy next to a rule that discards mail.
+	partialCopy bool
+	unresolved  bool
+	// plain marks an address that is certain and can be compared.
+	plain bool
 }
 
 // safePipeCommands are cPanel built-in pipe targets that are not attacker code.
@@ -94,93 +131,190 @@ type eximToken struct {
 	str  bool
 }
 
-// tokenizeExim splits Exim filter source into tokens. Quoted strings (with \"
-// and \\ escapes) become a single string token with the quotes removed;
-// parentheses are standalone tokens; everything else is a bareword. Comments
-// (# to end of line, outside strings) are dropped.
-func tokenizeExim(s string) []eximToken {
-	var toks []eximToken
-	runes := []rune(s)
-	i := 0
-	for i < len(runes) {
-		c := runes[i]
-		switch c {
-		case ' ', '\t', '\n', '\r':
-			i++
-		case '#':
-			for i < len(runes) && runes[i] != '\n' {
-				i++
+// eximScanner reads Exim filter source with the rules of Exim's own reader.
+// What ends a word and what a word means depend on where it stands, so the
+// parser asks for each item in turn.
+type eximScanner struct {
+	src string
+	pos int
+	// runs holds the texts whose expansion may run a command.
+	runs []filterAction
+}
+
+// Brackets end a word only inside a condition.
+const eximConditionStops = eximSpace + "()"
+
+// more skips white space and comments and reports whether text is left. A "#"
+// inside a word is not a comment.
+func (s *eximScanner) more() bool {
+	for s.pos < len(s.src) {
+		c := s.src[s.pos]
+		switch {
+		case c == '#':
+			end := strings.IndexByte(s.src[s.pos:], '\n')
+			if end < 0 {
+				s.pos = len(s.src)
+				return false
 			}
-		case '(', ')':
-			toks = append(toks, eximToken{text: string(c)})
-			i++
-		case '"':
-			i++
-			var b strings.Builder
-			for i < len(runes) && runes[i] != '"' {
-				if runes[i] == '\\' && i+1 < len(runes) {
-					i++
-				}
-				b.WriteRune(runes[i])
-				i++
-			}
-			if i < len(runes) {
-				i++ // closing quote
-			}
-			toks = append(toks, eximToken{text: b.String(), str: true})
+			s.pos += end
+		case strings.IndexByte(eximSpace, c) < 0:
+			return true
 		default:
-			start := i
-			for i < len(runes) {
-				r := runes[i]
-				if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '(' || r == ')' || r == '"' || r == '#' {
-					break
-				}
-				i++
+			s.pos++
+		}
+	}
+	return false
+}
+
+// eximHarmless matches one expansion that only works on text: a variable, a
+// header, or an operator or condition from a short list. Its arguments hold no
+// other expansion.
+var eximHarmless = func() *regexp.Regexp {
+	const (
+		space = `[ \t\r\n\v\f]*`
+		arg   = space + `\{[^{}]*\}`
+		test  = space + `!?` + space + `(?:def:[\w-]+:?|(?:eqi?|match|[<>=]=?)` + arg + arg + `)`
+		tests = space + `(?:and|or)` + space + `\{(?:` + space + `\{` + test + space + `\})+` + space + `\}`
+	)
+	return regexp.MustCompile(`\$\{(?:[\w-]+:?` +
+		`|(?:address|domain|lc|local_part|length_\d+|quote|quote_local_part|substr_\d+(?:_\d+)?|uc):[^{}]*` +
+		`|(?:extract|length|substr|tr)(?:` + arg + `)+` + space +
+		`|if(?:` + test + `|` + tests + `)(?:` + arg + `){0,2}` + space + `)\}`)
+}()
+
+// eximMayRunCommand reports whether the expansion of a text can do more than
+// work on text. Every other operator, condition or lookup can run a command, or
+// read a file that holds one.
+func eximMayRunCommand(text string) bool {
+	const maxNesting = 8
+	for range maxNesting {
+		if !strings.Contains(text, "${") {
+			return false
+		}
+		inner := eximHarmless.ReplaceAllLiteralString(text, "x")
+		if inner == text {
+			return true
+		}
+		text = inner
+	}
+	return true
+}
+
+// item reads the next text and records it when its expansion can run a command.
+func (s *eximScanner) item(stops string) eximToken {
+	t := s.read(stops)
+	if eximMayRunCommand(t.text) {
+		s.runs = append(s.runs, filterAction{verb: "run", arg: t.text})
+	}
+	return t
+}
+
+// read returns a quoted string with its escapes decoded, or a word.
+func (s *eximScanner) read(stops string) eximToken {
+	if !s.more() {
+		return eximToken{}
+	}
+	rest := s.src[s.pos:]
+	if rest[0] == '"' {
+		text, after := readEximQuoted(rest)
+		s.pos = len(s.src) - len(after)
+		// Exim holds the text as a C string.
+		text, _, _ = strings.Cut(text, "\x00")
+		return eximToken{text: strings.ToValidUTF8(text, "\uFFFD"), str: true}
+	}
+	if end := strings.IndexAny(rest, stops); end >= 0 {
+		rest = rest[:end]
+	}
+	s.pos += len(rest)
+	return eximToken{text: strings.ToValidUTF8(rest, "\uFFFD")}
+}
+
+func (s *eximScanner) peek(stops string) eximToken {
+	ahead := *s
+	return ahead.read(stops)
+}
+
+// eximComparisons are the comparison words Exim accepts, in these spellings.
+var eximComparisons = map[string]bool{
+	"BEGIN": true, "BEGINS": true, "CONTAIN": true, "CONTAINS": true, "END": true, "ENDS": true,
+	"IS": true, "MATCH": true, "MATCHES": true, "above": true, "begin": true, "begins": true,
+	"below": true, "contain": true, "contains": true, "end": true, "ends": true, "is": true,
+	"match": true, "matches": true,
+}
+
+// readCondition reads up to and past the "then" that ends a condition. In the
+// place of an operand "then" is text, so the reader tracks what comes next.
+// It returns false when the work budget is spent.
+func (s *eximScanner) readCondition(budget *filterBudget) ([]eximToken, bool) {
+	const (
+		left = iota
+		operator
+		right
+		joint
+	)
+	var toks []eximToken
+	next, depth := left, 0
+	for s.more() {
+		// Each enclosing expression scans its operands again.
+		if !budget.take(1+depth, 0) {
+			return nil, false
+		}
+		if c := s.src[s.pos]; c == '(' || c == ')' {
+			s.pos++
+			toks = append(toks, eximToken{text: string(c)})
+			if c == '(' {
+				depth++
+				next = left
+			} else {
+				depth = max(depth-1, 0)
+				next = joint
 			}
-			toks = append(toks, eximToken{text: string(runes[start:i])})
+			continue
+		}
+		t := s.item(eximConditionStops)
+		// Exim refuses "THEN" after a condition, but takes it as text before one.
+		if next == joint && tokenIs(t, "then") || next != right && !t.str && t.text == "then" {
+			return toks, true
+		}
+		toks = append(toks, t)
+		switch next {
+		case left:
+			switch t.text {
+			case "not":
+			case "delivered", "error_message", "first_delivery", "manually_thawed", "personal":
+				next = joint
+			case "foranyaddress":
+				toks = append(toks, s.item(eximConditionStops))
+			default:
+				next = operator
+			}
+		case operator:
+			next = right
+			if tokenIs(t, "is") || tokenIs(t, "does") {
+				if tokenIs(s.peek(eximConditionStops), "not") {
+					toks = append(toks, s.item(eximConditionStops))
+				}
+				if ahead := s.peek(eximConditionStops); !ahead.str && eximComparisons[ahead.text] {
+					toks = append(toks, s.item(eximConditionStops))
+				}
+			}
+		case right:
+			next = joint
+		case joint:
+			if tokenIs(t, "and") || tokenIs(t, "or") {
+				next = left
+			} else if tokenIs(t, "alias") {
+				toks = append(toks, s.item(eximConditionStops))
+			}
 		}
 	}
-	return toks
+	return toks, true
 }
 
-var quoteCondition = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-
-func renderCondition(toks []eximToken) string {
-	var parts []string
-	for _, t := range toks {
-		if t.str {
-			parts = append(parts, `"`+quoteCondition.Replace(t.text)+`"`)
-		} else {
-			parts = append(parts, t.text)
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-var actionVerbs = map[string]bool{
-	"deliver":  true,
-	"save":     true,
-	"pipe":     true,
-	"finish":   true,
-	"mail":     true,
-	"vacation": true,
-}
-
-var actionArgs = map[string]bool{
-	"deliver":  true,
-	"save":     true,
-	"pipe":     true,
-	"mail":     true,
-	"vacation": true,
-}
-
-var controlWords = map[string]bool{
-	"if":     true,
-	"elif":   true,
-	"else":   true,
-	"endif":  true,
-	"then":   true,
-	"unseen": true,
+// eximMailOptions are the options of mail and vacation that take a value.
+var eximMailOptions = map[string]bool{
+	"to": true, "cc": true, "bcc": true, "from": true, "reply_to": true, "subject": true,
+	"extra_headers": true, "text": true, "file": true, "log": true, "once": true, "once_repeat": true,
 }
 
 type filterRuleNode struct {
@@ -188,7 +322,7 @@ type filterRuleNode struct {
 	parent *filterRuleNode
 }
 
-// Both grammars tokenize the whole script before visiting the rules.
+// Bounds the script text that either parser reads.
 const maxFilterScriptBytes = 2 << 20
 
 // Parent actions and conditions are processed again in each child. Count
@@ -210,6 +344,67 @@ func (b *filterBudget) take(steps, text int) bool {
 	return b.steps >= 0 && b.text >= 0
 }
 
+// eximFilterTag is the first line that makes a file a filter for Exim. A long
+// s also folds to "s" in Go, but not in Exim.
+var eximFilterTag = regexp.MustCompile(`^[ \t\r\n\v\f]*#[ \t]*(?:((?i:exim))|[sS](?i:ieve))[ \t]*(?i:filter)`)
+
+// parseEximFilterFile reads a file in the language Exim takes it for. Without a
+// filter tag that is a plain forward list.
+func parseEximFilterFile(content string) ([]filterRule, error) {
+	// Exim holds the file as a C string.
+	content, _, _ = strings.Cut(content, "\x00")
+	tag := eximFilterTag.FindStringSubmatch(content)
+	switch {
+	case tag == nil:
+		return parseEximForwardList(content)
+	case tag[1] != "":
+		return parseEximFilter(content)
+	}
+	return parseSieveScript(content, true)
+}
+
+// parseEximForwardList lowers a forward list to one rule for all mail.
+func parseEximForwardList(content string) ([]filterRule, error) {
+	if len(content) > maxFilterScriptBytes {
+		return nil, errAccountFileTooLarge
+	}
+	rule := filterRule{matchesAll: true}
+	directive, ended := false, false
+	for line := range strings.SplitSeq(content, "\n") {
+		before, first := len(rule.actions), true
+		closed := walkMailList(line, func(item string, certain bool) bool {
+			dest := unquoteValiasDest(item)
+			action := filterAction{verb: "deliver", arg: dest, doubtful: directive || !certain}
+			isDirective := isMailDirective(bareMailItem(item))
+			directive, ended, first = directive || isDirective, isDirective && first, false
+			switch {
+			case isPipeDest(dest):
+				action.verb, action.unresolved = "pipe", IsPipeForwarder(dest)
+			case strings.HasPrefix(dest, ":include:"):
+				action.unresolved = true
+			case isDirective && strings.HasPrefix(dest, ":blackhole:"):
+				action.verb, action.arg = "save", "/dev/null"
+			case isDirective:
+				return true
+			case strings.HasPrefix(dest, "/") && !strings.Contains(dest, "@"):
+				action.verb = "save"
+			}
+			rule.actions = append(rule.actions, action)
+			return true
+		})
+		if !closed {
+			// Exim can join an open quote, comment or backslash with the next
+			// lines, so from here on no part of the list is certain.
+			rule.actions = append(rule.actions[:before], filterAction{verb: "deliver", arg: strings.TrimLeft(line, eximSpace), unresolved: true})
+			break
+		}
+		if ended {
+			break
+		}
+	}
+	return []filterRule{rule}, nil
+}
+
 // parseEximFilter parses Exim filter source into a flat list of rules, one per
 // if/elif/else branch plus one for any unconditional top-level actions. Nested
 // branches include ancestor actions so split deliver/save patterns still score
@@ -218,93 +413,113 @@ func parseEximFilter(content string) ([]filterRule, error) {
 	if len(content) > maxFilterScriptBytes {
 		return nil, errAccountFileTooLarge
 	}
-	toks := tokenizeExim(content)
+	// Exim holds the file as a C string.
+	content, _, _ = strings.Cut(content, "\x00")
+	s := &eximScanner{src: content}
 	budget := newFilterBudget()
 
 	top := &filterRuleNode{rule: filterRule{matchesAll: true}}
 	stack := []*filterRuleNode{top}
 	rules := []*filterRuleNode{top}
 
-	pendingUnseen := false
-	i := 0
-	for i < len(toks) {
-		t := toks[i]
-		if t.str {
-			i++
+	addAction := func(action filterAction) {
+		action.pos = s.pos
+		cur := stack[len(stack)-1]
+		cur.rule.actions = append(cur.rule.actions, action)
+	}
+	// openBranch starts a chain, or continues the one of the branch it closes.
+	openBranch := func(rule filterRule, next bool, branch filterBranch) {
+		branch.chain = len(rules)
+		if next && len(stack) > 1 {
+			closed := stack[len(stack)-1].rule.when[0]
+			branch.chain, branch.arm = closed.chain, closed.arm+1
+			stack = stack[:len(stack)-1]
+		}
+		rule.when = []filterBranch{branch}
+		r := &filterRuleNode{rule: rule, parent: stack[len(stack)-1]}
+		rules = append(rules, r)
+		stack = append(stack, r)
+	}
+
+	// charsets counts the commands that change how later conditions read a header.
+	pendingUnseen, charsets := false, 0
+	for s.more() {
+		if s.src[s.pos] == '"' {
+			// A command is never quoted.
+			s.item(eximSpace)
 			continue
 		}
-		kw := strings.ToLower(t.text)
-		switch kw {
+		// Exim lets a bracket follow these two words directly.
+		stops := eximSpace
+		if start := strings.ToLower(s.src[s.pos:min(s.pos+len("elif("), len(s.src))]); start == "elif(" || strings.HasPrefix(start, "if(") {
+			stops = eximConditionStops
+		}
+		verb := strings.ToLower(s.item(stops).text)
+		switch verb {
 		case "if", "elif":
-			if kw == "elif" && len(stack) > 1 {
-				stack = stack[:len(stack)-1]
+			start := s.pos
+			cond, ok := s.readCondition(&budget)
+			if !ok {
+				return nil, errAccountFileTooLarge
 			}
-			parent := stack[len(stack)-1]
-			i++
-			condStart, depth := i, 0
-			for i < len(toks) && !tokenIs(toks[i], "then") {
-				// Each enclosing expression scans its operands again.
-				if tokenIs(toks[i], "(") {
-					depth++
-				} else if tokenIs(toks[i], ")") && depth > 0 {
-					depth--
-				}
-				if !budget.take(1+depth, 0) {
-					return nil, errAccountFileTooLarge
-				}
-				i++
-			}
-			cond := toks[condStart:i]
-			if i < len(toks) {
-				i++ // consume "then"
-			}
-			r := &filterRuleNode{
-				rule:   filterRule{condition: renderCondition(cond), matchesAll: conditionMatchesAll(cond)},
-				parent: parent,
-			}
-			rules = append(rules, r)
-			stack = append(stack, r)
-			pendingUnseen = false
+			written := s.src[start:s.pos]
+			branch := conditionBranch(cond, fmt.Sprint(charsets, written))
+			branch.steady = branch.steady && verb == "if"
+			openBranch(filterRule{condition: written, matchesAll: conditionMatchesAll(cond)}, verb == "elif", branch)
 		case "else":
-			if len(stack) > 1 {
-				stack = stack[:len(stack)-1]
-			}
-			parent := stack[len(stack)-1]
-			i++
-			r := &filterRuleNode{
-				rule:   filterRule{condition: "else"},
-				parent: parent,
-			}
-			rules = append(rules, r)
-			stack = append(stack, r)
-			pendingUnseen = false
+			openBranch(filterRule{condition: "else"}, true, filterBranch{})
 		case "endif":
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]
 			}
-			i++
-			pendingUnseen = false
 		case "unseen":
 			pendingUnseen = true
-			i++
+			continue
+		case "seen":
+			// Any command can end the implicit delivery this way.
+			addAction(filterAction{verb: verb})
+		case "deliver", "save", "pipe", "finish", "mail", "vacation":
+			action := filterAction{verb: verb, unseen: pendingUnseen, expands: true}
+			switch verb {
+			case "deliver":
+				address := s.item(eximSpace).text
+				action.arg = expandEximEscapes(address)
+				// A backslash can keep Exim from filling in a variable.
+				action.expands = !strings.Contains(address, `\`)
+				action.unresolved = strings.Contains(eximOwnAddress.ReplaceAllLiteralString(action.arg, ""), "$")
+			case "save":
+				path := s.item(eximSpace).text
+				action.arg = expandEximEscapes(path)
+				action.unresolved = strings.Contains(path, `\`)
+			case "pipe":
+				action.arg = s.item(eximSpace).text
+				// Exim expands the arguments of a filter pipe after it has
+				// unquoted them, so an escape there can hide the "$".
+				action.unresolved = strings.ContainsAny(eximOwnAddress.ReplaceAllLiteralString(action.arg, ""), `$\`)
+			case "mail", "vacation":
+				s.readMailOptions(verb)
+			}
+			addAction(action)
+		case "logfile", "logwrite", "testprint", "errors_to":
+			s.item(eximSpace)
+		case "headers":
+			charsets++
+			s.item(eximSpace)
+			s.item(eximSpace)
+		case "add":
+			s.item(eximSpace)
+			s.item(eximSpace)
+			s.item(eximSpace)
+		case "defer", "fail", "freeze":
+			addAction(filterAction{verb: "fail"})
+			if tokenIs(s.peek(eximSpace), "text") {
+				s.item(eximSpace)
+				s.item(eximSpace)
+			}
 		default:
-			if !actionVerbs[kw] {
-				i++
-				continue
-			}
-			verb := kw
-			i++
-			arg := ""
-			if actionArgs[verb] && i < len(toks) {
-				if toks[i].str || isBareActionArg(toks[i]) {
-					arg = toks[i].text
-					i++
-				}
-			}
-			cur := stack[len(stack)-1]
-			cur.rule.actions = append(cur.rule.actions, filterAction{verb: verb, arg: arg, unseen: pendingUnseen})
-			pendingUnseen = false
+			continue
 		}
+		pendingUnseen = false
 	}
 
 	out := make([]filterRule, 0, len(rules))
@@ -317,6 +532,9 @@ func parseEximFilter(content string) ([]filterRule, error) {
 			out = append(out, rule)
 		}
 	}
+	if len(s.runs) > 0 {
+		out = append(out, filterRule{actions: s.runs})
+	}
 	return out, nil
 }
 
@@ -324,12 +542,177 @@ func tokenIs(t eximToken, word string) bool {
 	return !t.str && strings.EqualFold(t.text, word)
 }
 
-func isBareActionArg(t eximToken) bool {
-	if t.str {
+// underHome returns a filter path relative to the account's home directory. It
+// refuses a path that can lead anywhere else.
+func (m filterMailbox) underHome(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "$home/")
+	if !ok {
+		rest, ok = strings.CutPrefix(path, "${home}/")
+	}
+	if !ok && m.home != "" {
+		rest, ok = strings.CutPrefix(path, m.home+"/")
+	}
+	return rest, ok && !strings.ContainsAny(rest, `$\`) && !strings.Contains(rest, "..")
+}
+
+// withOwnAddress fills in the given variables with the mailbox's own address.
+func (m filterMailbox) withOwnAddress(variables *regexp.Regexp, text string) string {
+	return variables.ReplaceAllStringFunc(text, func(name string) string {
+		if strings.Contains(name, "domain") {
+			return m.domain
+		}
+		return m.localPart
+	})
+}
+
+// keepsCopy reports whether an action is certain to leave the mail where the
+// owner of the mailbox reads it.
+func (m filterMailbox) keepsCopy(a filterAction) bool {
+	arg := a.arg
+	if a.expands {
+		// An operator can change any other name.
+		if strings.Contains(arg, ":$") && !eximPlainName.MatchString(m.localPart+"."+m.domain) {
+			return false
+		}
+		arg = m.withOwnAddress(eximExactAddress, arg)
+	}
+	switch {
+	case a.unresolved, a.doubtful, m.localPart == "*" && strings.Contains(a.arg, "*"):
+		// The "*" of a domain-wide filter stands for the mailbox and names none.
+		return false
+	case a.verb == "deliver":
+		local, domain, ok := SplitMailAddress(arg)
+		own := len(local) >= len(m.localPart) && strings.EqualFold(local[:len(m.localPart)], m.localPart)
+		// cPanel files mail for "bob+Folder" in that folder of bob.
+		return ok && own && (len(local) == len(m.localPart) || local[len(m.localPart)] == '+') && strings.EqualFold(domain, m.domain)
+	case a.verb != "save":
+		return false
+	case a.folder:
 		return true
 	}
-	lower := strings.ToLower(t.text)
-	return !controlWords[lower] && !actionVerbs[lower]
+	rest, ok := m.underHome(arg)
+	folder, own := strings.CutPrefix(rest, "mail/"+m.domain+"/"+m.localPart+"/")
+	// A Maildir folder starts with a dot, and nothing else in there is shown.
+	return ok && own && (folder == "" || folder[0] == '.' && strings.Index(folder, "/") == len(folder)-1)
+}
+
+// mailPlace is where an action of a filter leaves the mail.
+type mailPlace int
+
+const (
+	placeNone mailPlace = iota
+	placeOutside
+	placeMailbox
+	// A local address can lead back to the mailbox, whoever it names.
+	placeElsewhere
+	placeUnproven
+	placeDiscard
+	placeCount
+)
+
+func (m filterMailbox) placeOf(a filterAction, localDomains map[string]bool) mailPlace {
+	switch {
+	case a.verb != "deliver" && a.verb != "save":
+		return placeNone
+	case m.keepsCopy(a):
+		return placeMailbox
+	case a.verb == "save" && strings.TrimSpace(a.arg) == "/dev/null":
+		return placeDiscard
+	case a.verb == "save":
+		return placeUnproven
+	case a.unresolved || destIsExternal(a.arg, m, localDomains):
+		return placeOutside
+	}
+	return placeElsewhere
+}
+
+// readMailOptions reads past the options of mail and vacation, whose values can
+// be any word, and records the message files that Exim expands.
+func (s *eximScanner) readMailOptions(verb string) {
+	var files []string
+	expand := false
+options:
+	for {
+		option := s.peek(eximSpace)
+		if option.str {
+			break
+		}
+		switch {
+		case option.text == "expand":
+			expand = true
+		case option.text == "file":
+			s.item(eximSpace)
+			files = append(files, s.peek(eximSpace).text)
+		case option.text == "return", eximMailOptions[option.text]:
+			s.item(eximSpace)
+		default:
+			break options
+		}
+		s.item(eximSpace)
+	}
+	if verb == "vacation" && files == nil {
+		files, expand = []string{"$home/.vacation.msg"}, true
+	}
+	if expand {
+		for _, file := range files {
+			s.runs = append(s.runs, filterAction{verb: "message file", arg: file})
+		}
+	}
+}
+
+// dropHarmlessMessageFiles removes the message files whose text cannot run a
+// command, or that do not exist. One outside the account's home, or not
+// readable, stays.
+func dropHarmlessMessageFiles(rules []filterRule, mb filterMailbox) {
+	for i := range rules {
+		rules[i].actions = slices.DeleteFunc(rules[i].actions, func(a filterAction) bool {
+			rest, ok := mb.underHome(a.arg)
+			if a.verb != "message file" || !ok || mb.home == "" {
+				return false
+			}
+			text, err := readLinkedTenantFile(filepath.Join(mb.home, rest))
+			return errors.Is(err, os.ErrNotExist) || err == nil && !eximMayRunCommand(string(text))
+		})
+	}
+}
+
+// eximExactAddress matches the variables that hold the mailbox's address letter
+// for letter. The others can be empty, in upper case, or name an alias.
+var eximExactAddress = regexp.MustCompile(`\$(?:\{(?:(?:lc|quote_local_part):\$)?(?:local_part|domain)\}|(?:local_part|domain)\b)`)
+
+// eximPlainName matches a name that lc and quote_local_part leave as it is.
+var eximPlainName = regexp.MustCompile(`^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$`)
+
+// eximOwnAddress matches the variables that hold the address a filter runs for.
+var eximOwnAddress = regexp.MustCompile(`\$(?:\{(?:(?:lc|uc|quote_local_part):\$)?(?:original_)?(?:local_part|domain)(?:_data)?\}|(?:original_)?(?:local_part|domain)(?:_data)?\b)`)
+
+// expandEximEscapes decodes the escapes that string expansion interprets once
+// the filter itself has been read. Text between two \N marks is literal.
+func expandEximEscapes(s string) string {
+	if strings.IndexByte(s, '\\') < 0 {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 == len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		if s[i+1] == 'N' {
+			literal, _, closed := strings.Cut(s[i+2:], `\N`)
+			b.WriteString(literal)
+			i += 1 + len(literal)
+			if closed {
+				i += len(`\N`)
+			}
+			continue
+		}
+		c, consumed := pipeCommandEscape(s[i+1:])
+		b.WriteByte(c)
+		i += consumed
+	}
+	text, _, _ := strings.Cut(b.String(), "\x00")
+	return strings.ToValidUTF8(text, "\uFFFD")
 }
 
 func flattenRuleNode(node *filterRuleNode, budget *filterBudget) (filterRule, bool) {
@@ -356,8 +739,14 @@ func flattenRuleNode(node *filterRuleNode, budget *filterBudget) (filterRule, bo
 		if !r.matchesAll {
 			out.matchesAll = false
 		}
-		out.actions = append(out.actions, r.actions...)
+		out.when = append(out.when, r.when...)
+		for _, action := range r.actions {
+			action.inherited = i > 0
+			out.actions = append(out.actions, action)
+		}
 	}
+	// A branch runs before the actions that follow it in its parent.
+	slices.SortStableFunc(out.actions, func(a, b filterAction) int { return a.pos - b.pos })
 	out.condition = strings.Join(conditions, " && ")
 	return out, true
 }
@@ -367,6 +756,44 @@ func flattenRuleNode(node *filterRuleNode, budget *filterBudget) (filterRule, bo
 // header comparison is true for every normal email address.
 func conditionMatchesAll(cond []eximToken) bool {
 	return len(cond) == 0 || tokenExpressionMatchesAll(cond)
+}
+
+// eximMessageText matches the variables whose value comes from the message.
+var eximMessageText = regexp.MustCompile(`(?i)\$\{?(?:[blr]?h(?:eader)?_|message_|reply_address|return_path|sender|thisaddress)`)
+
+// conditionBranch picks the tests of a condition that select mail by its text. A
+// part that is negated or looks at nothing in the message may always hold. The
+// condition is steady when it reads nothing that the commands of a filter can
+// change.
+func conditionBranch(cond []eximToken, written string) filterBranch {
+	branch := filterBranch{cond: written, steady: true}
+	for _, t := range cond {
+		branch.steady = branch.steady && !strings.EqualFold(t.text, "delivered") &&
+			strings.Count(t.text, "$") == len(eximMessageText.FindAllStringIndex(t.text, -1))
+	}
+	cond = trimOuterParens(cond)
+	parts := [][]eximToken{cond}
+	// "and" binds before "or".
+	if len(splitTopLevel(cond, "or")) == 1 {
+		parts = splitTopLevel(cond, "and")
+	}
+	for _, part := range parts {
+		if tokenExpressionMatchesAll(part) {
+			continue
+		}
+		texts := make([]string, len(part))
+		negated := false
+		for i, t := range part {
+			texts[i] = strings.ToLower(t.text)
+			negated = negated || tokenIs(t, "not")
+		}
+		text := strings.Join(texts, " ")
+		// A bounce is recognized by its empty sender.
+		if !negated && (eximMessageText.MatchString(text) || len(part) == 1 && text == "error_message") {
+			branch.tests = append(branch.tests, text)
+		}
+	}
+	return branch
 }
 
 func tokenExpressionMatchesAll(toks []eximToken) bool {
@@ -492,7 +919,7 @@ func outerParensEncloseAll(toks []eximToken) bool {
 }
 
 func comparisonMatchesAllAddress(op, value string) bool {
-	v := strings.ToLower(strings.TrimSpace(value))
+	v := strings.ToLower(strings.TrimSpace(expandEximEscapes(value)))
 	switch op {
 	case "contains":
 		return v == "@"
@@ -544,49 +971,9 @@ func tokenLooksAddressOperand(token string) bool {
 // mail system. Exim variables ($domain etc.) and same-domain/local-domain
 // addresses are not external.
 func destIsExternal(dest string, mb filterMailbox, localDomains map[string]bool) bool {
-	_, dom, ok := splitDeliverDest(dest)
-	if !ok {
-		return false
-	}
-	if deliverDomainIsLocal(dom, mb, localDomains) {
-		return false
-	}
-	return true
-}
-
-// destIsLocalSelf reports whether a deliver destination routes back into the
-// local mail system (a self re-delivery that keeps a copy for the victim).
-func destIsLocalSelf(dest string, mb filterMailbox, localDomains map[string]bool) bool {
-	_, dom, ok := splitDeliverDest(dest)
-	if !ok {
-		return false
-	}
-	return deliverDomainIsLocal(dom, mb, localDomains)
-}
-
-func splitDeliverDest(dest string) (string, string, bool) {
-	clean := strings.Trim(strings.TrimSpace(dest), `"`)
-	at := strings.LastIndexByte(clean, '@')
-	if at < 0 || at == len(clean)-1 {
-		return "", "", false
-	}
-	local := strings.Trim(strings.TrimSpace(clean[:at]), `"`)
-	dom := strings.ToLower(strings.Trim(strings.TrimSpace(clean[at+1:]), `"`))
-	if local == "" || dom == "" {
-		return "", "", false
-	}
-	return local, dom, true
-}
-
-func deliverDomainIsLocal(dom string, mb filterMailbox, localDomains map[string]bool) bool {
-	d := strings.ToLower(strings.TrimSpace(dom))
-	if d == "$domain" || d == "${domain}" {
-		return true
-	}
-	if d == strings.ToLower(mb.domain) {
-		return true
-	}
-	return localDomains[d]
+	dest = mb.withOwnAddress(eximOwnAddress, dest)
+	_, domain, ok := SplitMailAddress(dest)
+	return IsExternalDest(dest, localDomains) && (!ok || !strings.EqualFold(domain, mb.domain))
 }
 
 func isSafePipe(cmd string) bool {
@@ -685,6 +1072,246 @@ func pipeCommandEscape(s string) (byte, int) {
 	return value, i
 }
 
+// readEximQuoted decodes the quoted string at the start of s and returns it with
+// the text after its closing quote.
+func readEximQuoted(s string) (text, rest string) {
+	var b strings.Builder
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '"' {
+			return b.String(), s[i+1:]
+		}
+		if c == '\\' && i+1 < len(s) {
+			// A backslash at the end of a line joins the next one.
+			after := strings.TrimLeft(s[i+1:], " \t\r\v\f")
+			if after != "" && after[0] == '\n' {
+				i = len(s) - len(strings.TrimLeft(after[1:], " \t\r\v\f")) - 1
+				continue
+			}
+			var consumed int
+			c, consumed = pipeCommandEscape(s[i+1:])
+			i += consumed
+		}
+		b.WriteByte(c)
+	}
+	return b.String(), ""
+}
+
+// printableMailText keeps escapes a mail user wrote from adding lines to a
+// finding.
+func printableMailText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// mailCopy is where a rule first files a copy for the owner, cancels the normal
+// delivery and stops the filter, or -1.
+type mailCopy struct {
+	saved, canceled, stopped int
+}
+
+func (c mailCopy) kept() bool { return c.saved >= 0 || c.canceled < 0 }
+
+func (m filterMailbox) copyOf(r filterRule) mailCopy {
+	c := mailCopy{saved: -1, canceled: -1, stopped: -1}
+	for _, a := range r.actions {
+		if c.saved < 0 && m.keepsCopy(a) {
+			c.saved = a.pos
+		}
+		switch a.verb {
+		case "deliver", "save", "pipe", "seen", "fail":
+			if c.canceled < 0 && !a.unseen {
+				c.canceled = a.pos
+			}
+		}
+		if a.verb == "finish" || a.verb == "fail" {
+			c.stopped = a.pos
+			break
+		}
+	}
+	return c
+}
+
+type copyFate int
+
+const (
+	copyFateLost copyFate = iota
+	copyFatePartial
+	copyFateKept
+)
+
+// copyJudge tells whether the owner keeps a copy of forwarded mail, also when
+// other rules of the same file discard mail.
+type copyJudge struct {
+	rules  []filterRule
+	copies []mailCopy
+	// others are the rules that discard mail or stop the filter.
+	others []int
+	budget filterBudget
+	// places holds the result of localPlaces for each rule that needed one.
+	places map[int][]localPlace
+	pairs  filterBudget
+}
+
+func newCopyJudge(rules []filterRule, mb filterMailbox) *copyJudge {
+	j := &copyJudge{rules: rules, budget: newFilterBudget(), places: map[int][]localPlace{}, pairs: newFilterBudget()}
+	for i, r := range rules {
+		c := mb.copyOf(r)
+		j.copies = append(j.copies, c)
+		if !c.kept() || c.stopped >= 0 {
+			j.others = append(j.others, i)
+		}
+	}
+	return j
+}
+
+// localPlace is where a rule first leaves mail in one kind of place.
+type localPlace struct {
+	place mailPlace
+	pos   int
+}
+
+func (j *copyJudge) localPlaces(rule int, mb filterMailbox, localDomains map[string]bool) []localPlace {
+	places, done := j.places[rule]
+	if done {
+		return places
+	}
+	for _, a := range j.rules[rule].actions {
+		place := mb.placeOf(a, localDomains)
+		if place != placeNone && place != placeOutside && !slices.ContainsFunc(places, func(p localPlace) bool { return p.place == place }) {
+			places = append(places, localPlace{place, a.pos})
+		}
+		if a.verb == "finish" || a.verb == "fail" {
+			break
+		}
+	}
+	j.places[rule] = places
+	return places
+}
+
+// reach returns the branches a rule stands in and the tests that can keep it
+// from running.
+func (r filterRule) reach() (arms map[int]int, tests map[string]bool) {
+	arms, tests = map[int]int{}, map[string]bool{}
+	for _, b := range r.when {
+		arms[b.chain] = b.arm
+		for _, t := range b.tests {
+			tests[t] = true
+		}
+	}
+	return arms, tests
+}
+
+// sameMail returns where the other rules leave the mail that a rule forwards,
+// and the copy the owner is certain to get: one from a rule without a condition,
+// or with one that the forward has too, letter by letter. A copy from any other
+// rule counts for nothing. What another rule leaves elsewhere counts against the
+// owner when nothing in its condition can keep it from running for that mail. To
+// count what it discards, which many filters do for other mail, the conditions
+// must also have a test in common or be the same.
+func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string]bool) (own mailCopy, left [placeCount]bool) {
+	own = j.copies[rule]
+	arms, tests := j.rules[rule].reach()
+	conds := map[string]bool{}
+	for _, b := range j.rules[rule].when {
+		conds[b.cond] = b.cond != ""
+	}
+	for i := range j.rules {
+		if i == rule {
+			continue
+		}
+		runs, common, same, steady := true, false, true, true
+		for _, b := range j.rules[i].when {
+			if !j.pairs.take(1+len(b.tests), 0) {
+				// The work is spent, so what the other rules do is not known.
+				left[placeUnproven] = true
+				return own, left
+			}
+			if arm, shared := arms[b.chain]; shared {
+				runs = runs && arm == b.arm
+				continue
+			}
+			same, steady = same && conds[b.cond], steady && b.steady
+			for _, t := range b.tests {
+				runs = runs && tests[t]
+				common = common || tests[t]
+			}
+		}
+		if !runs {
+			continue
+		}
+		for _, p := range j.localPlaces(i, mb, localDomains) {
+			switch {
+			case own.stopped >= 0 && own.stopped < p.pos:
+			case p.place == placeMailbox && same && steady:
+				left[p.place] = true
+				if own.saved < 0 {
+					own.saved = p.pos
+				}
+			case p.place == placeElsewhere, p.place == placeUnproven, p.place == placeDiscard && (same || common):
+				left[p.place] = true
+			}
+		}
+	}
+	return own, left
+}
+
+// fate judges the forward at pos in the branch it belongs to, with the copy
+// that the owner gets.
+func (j *copyJudge) fate(rule, pos int, own mailCopy) copyFate {
+	if !own.kept() {
+		return copyFateLost
+	}
+	arms, tests := j.rules[rule].reach()
+	fate := copyFateKept
+	for _, i := range j.others {
+		if !j.budget.take(1, 0) {
+			return copyFateLost
+		}
+		other := j.copies[i]
+		discards := i != rule && !other.kept()
+		if discards {
+			fate = copyFatePartial
+		}
+		applies := discards && (other.stopped < 0 || other.stopped >= pos) &&
+			(own.stopped < 0 || own.stopped >= other.canceled)
+		if own.saved >= 0 {
+			// The copy is filed later on, unless this rule stops the filter first
+			// without a copy of its own.
+			applies = other.stopped > pos && other.stopped < own.saved && other.saved < 0 &&
+				(discards || own.canceled >= 0 && own.canceled < own.saved)
+		}
+		if !applies {
+			continue
+		}
+		loses := true
+		for _, b := range j.rules[i].when {
+			if !j.budget.take(1+len(b.tests), 0) {
+				return copyFateLost
+			}
+			if arm, shared := arms[b.chain]; shared {
+				if arm != b.arm {
+					loses = false
+					break
+				}
+				continue
+			}
+			for _, t := range b.tests {
+				// Filing the copy after a rule that may stop is never certain.
+				loses = loses && (tests[t] || own.saved >= 0)
+			}
+		}
+		if loses {
+			return copyFateLost
+		}
+	}
+	return fate
+}
+
 // scoreFilterRules evaluates one mailbox's parsed filter rules and returns the
 // dangerous patterns found. Suppression entries in known (format
 // "local@domain: dest") drop matching expected plain destinations and Sieve
@@ -696,7 +1323,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		key := f.kind + "|" + f.dest
 		if i, ok := seen[key]; ok {
 			// A destructive delivery outranks an earlier copy to the same address.
-			if f.kind == "exfil" && !f.retainsLocalCopy {
+			if f.kind == "exfil" && (!f.retainsLocalCopy || f.partialCopy && out[i].retainsLocalCopy) {
 				out[i] = f
 			}
 			return
@@ -723,59 +1350,104 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		unseen            bool
 		knownSuppressible bool
 		matchesAll        bool
+		unresolved        bool
+		plain             bool
+		inherited         bool
+		pos               int
 	}
 
-	for _, r := range rules {
+	judge := newCopyJudge(rules, mb)
+	// An enclosing branch comes before the branches that inherit its forwards.
+	fates := map[int]copyFate{}
+	for i, r := range rules {
 		var external []externalDelivery
-		hasLocalCopy := false
-		hasDevNull := false
+		var left [placeCount]bool
 		hasMatchAllDevNull := false
 
 		for _, a := range r.actions {
+			place := mb.placeOf(a, localDomains)
+			left[place] = true
 			switch a.verb {
 			case "deliver":
-				switch {
-				case destIsExternal(a.arg, mb, localDomains):
+				if place == placeOutside {
+					_, _, plain := SplitMailAddress(mb.withOwnAddress(eximOwnAddress, a.arg))
 					external = append(external, externalDelivery{
-						dest:              a.arg,
+						plain:             plain,
+						dest:              printableMailText(a.arg),
 						unseen:            a.unseen,
 						knownSuppressible: a.knownSuppressible,
 						matchesAll:        a.matchesAll,
+						unresolved:        a.unresolved,
+						inherited:         a.inherited,
+						pos:               a.pos,
 					})
-				case destIsLocalSelf(a.arg, mb, localDomains):
-					hasLocalCopy = true
 				}
 			case "save":
-				if strings.TrimSpace(a.arg) == "/dev/null" {
-					hasDevNull = true
-					hasMatchAllDevNull = hasMatchAllDevNull || a.matchesAll
-				} else {
-					hasLocalCopy = true
-				}
+				hasMatchAllDevNull = hasMatchAllDevNull || place == placeDiscard && a.matchesAll
 			case "pipe":
-				if !isSafePipe(a.arg) {
+				// An expansion can run any command, whatever the program is.
+				if a.unresolved || !isSafePipe(a.arg) {
 					add(filterFinding{
 						severity: alert.Critical,
 						check:    "email_filter_pipe",
 						kind:     "pipe",
-						dest:     a.arg,
-						reason:   fmt.Sprintf("filter pipes mail to a command: %s", a.arg),
+						dest:     printableMailText(a.arg),
+						reason:   fmt.Sprintf("filter pipes mail to a command: %s", printableMailText(a.arg)),
 					})
 				}
+			case "message file":
+				add(filterFinding{
+					severity: alert.Critical,
+					check:    "email_filter_pipe",
+					kind:     "pipe",
+					dest:     printableMailText(a.arg),
+					reason:   fmt.Sprintf("filter sends a message file that runs a command or could not be checked: %s", printableMailText(a.arg)),
+				})
+			case "run":
+				add(filterFinding{
+					severity: alert.Critical,
+					check:    "email_filter_pipe",
+					kind:     "pipe",
+					dest:     printableMailText(a.arg),
+					reason:   fmt.Sprintf("filter text runs a command or can hide one: %s", printableMailText(a.arg)),
+				})
 			}
 		}
 
 		if len(external) > 0 {
+			own, others := judge.sameMail(i, mb, localDomains)
+			for place := range left {
+				left[place] = left[place] || others[place]
+			}
+			otherLocal, uncertainSave, hasDevNull := left[placeElsewhere], left[placeUnproven], left[placeDiscard]
 			for _, delivery := range external {
 				matchesAll := r.matchesAll || delivery.matchesAll
-				stealth := hasLocalCopy || hasDevNull || matchesAll || delivery.unseen
-				// An explicit local delivery still happens alongside /dev/null.
-				// Only an implicit keep created by unseen/:copy is canceled by a
-				// destructive action in the same rule.
-				retainsLocalCopy := hasLocalCopy || (delivery.unseen && !hasDevNull)
-				knownAllowed := !stealth || (delivery.knownSuppressible && !hasDevNull)
+				if !delivery.inherited {
+					fates[delivery.pos] = judge.fate(i, delivery.pos, own)
+				}
+				fate := fates[delivery.pos]
+				stealth := left[placeMailbox] || otherLocal || hasDevNull || uncertainSave || matchesAll || delivery.unseen
+				retainsLocalCopy := fate != copyFateLost
+				// A known forward names its address. The same expression can
+				// lead elsewhere tomorrow.
+				knownAllowed := !delivery.unresolved && (!stealth || (delivery.knownSuppressible && !hasDevNull && !uncertainSave))
 				if knownAllowed && IsKnownForwarder(mb.localPart, mb.domain, delivery.dest, known) {
 					continue
+				}
+				note := ""
+				if delivery.unresolved {
+					note = "; the address is only known at delivery"
+				} else if !delivery.plain {
+					note = "; CSM cannot tell for certain where the address leads"
+				}
+				if otherLocal && !retainsLocalCopy {
+					note += "; it also delivers to another address on this server"
+				}
+				if uncertainSave && !retainsLocalCopy {
+					note += "; the copy it saves may not reach the mailbox"
+				}
+				if fate == copyFatePartial {
+					note += "; another rule can keep some mail out of the mailbox"
 				}
 				if stealth {
 					add(filterFinding{
@@ -783,24 +1455,28 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						check:            "email_filter_exfil",
 						kind:             "exfil",
 						dest:             delivery.dest,
-						reason:           stealthReason(retainsLocalCopy, hasDevNull, matchesAll),
+						reason:           stealthReason(retainsLocalCopy, hasDevNull, matchesAll) + note,
 						retainsLocalCopy: retainsLocalCopy,
+						partialCopy:      fate == copyFatePartial,
+						unresolved:       delivery.unresolved,
+						plain:            delivery.plain,
 					})
 				} else {
 					add(filterFinding{
-						severity:  alert.High,
-						check:     "email_filter_forwarder",
-						kind:      "forwarder",
-						dest:      delivery.dest,
-						reason:    "filter forwards mail to an external address",
-						onlyIfNew: true,
+						severity:   alert.High,
+						check:      "email_filter_forwarder",
+						kind:       "forwarder",
+						dest:       delivery.dest,
+						reason:     "filter forwards mail to an external address" + note,
+						onlyIfNew:  true,
+						unresolved: delivery.unresolved,
 					})
 				}
 			}
 			continue
 		}
 
-		if hasDevNull && (r.matchesAll || hasMatchAllDevNull) {
+		if left[placeDiscard] && (r.matchesAll || hasMatchAllDevNull) {
 			add(filterFinding{
 				severity: alert.High,
 				check:    "email_filter_blackhole",
@@ -842,10 +1518,14 @@ func mailboxFromFilterPath(path string) filterMailbox {
 	if dir := filepath.Dir(path); dir == "/etc/vfilters" {
 		return filterMailbox{localPart: "*", domain: filepath.Base(path)}
 	}
+	var home string
+	if root, account, ok := accountRootOf(path); ok {
+		home = filepath.Join(root, account)
+	}
 	parts := strings.Split(path, "/")
 	for i := 0; i+2 < len(parts); i++ {
 		if parts[i] == "etc" && parts[i+1] != "" && parts[i+2] != "" {
-			return filterMailbox{localPart: parts[i+2], domain: parts[i+1]}
+			return filterMailbox{localPart: parts[i+2], domain: parts[i+1], home: home}
 		}
 	}
 	return filterMailbox{localPart: "*", domain: filepath.Base(filepath.Dir(path))}
@@ -932,7 +1612,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 		data, err := readLinkedTenantFile(path)
 		var rules []filterRule
 		if err == nil {
-			rules, err = parseEximFilter(string(data))
+			rules, err = parseEximFilterFile(string(data))
 		}
 		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromFilterPath(path), mailFilterMechanismExim, err); oversized {
 			collected = append(collected, pending)
@@ -954,6 +1634,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 		}
 
 		mb := mailboxFromFilterPath(path)
+		dropHarmlessMessageFiles(rules, mb)
 		collected = append(collected, mailFilterPendings(path, mb, rules, localDomains, cfg.EmailProtection.KnownForwarders, isNew, mailFilterMechanismExim)...)
 	}
 
@@ -1041,6 +1722,11 @@ func mailFilterPendings(path string, mb filterMailbox, rules []filterRule, local
 		if ff.onlyIfNew && !isNew {
 			continue
 		}
+		dest := ff.dest
+		if ff.unresolved {
+			// The same expression in two mailboxes is not the same address.
+			dest = ""
+		}
 		out = append(out, mailFilterPending{
 			finding: alert.Finding{
 				Severity: ff.severity,
@@ -1051,10 +1737,11 @@ func mailFilterPendings(path string, mb filterMailbox, rules []filterRule, local
 				Domain:   mb.domain,
 				Mailbox:  mailboxField(mb),
 			},
-			dest:             ff.dest,
-			mailbox:          mb.String(),
-			mechanism:        mechanism,
-			retainsLocalCopy: ff.retainsLocalCopy,
+			dest:      dest,
+			mailbox:   mb.String(),
+			mechanism: mechanism,
+			// Without a certain address nothing can corroborate the forward later.
+			retainsLocalCopy: ff.retainsLocalCopy && !ff.unresolved && ff.plain,
 		})
 	}
 	return out
@@ -1333,7 +2020,7 @@ func annotateCrossAccount(collected []mailFilterPending) {
 }
 
 func mailFilterDestinationKey(dest string) string {
-	localPart, domain, ok := splitDeliverDest(dest)
+	localPart, domain, ok := SplitMailAddress(dest)
 	if !ok {
 		return dest
 	}

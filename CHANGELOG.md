@@ -148,6 +148,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports new WordPress network super admins, and those with disposable email addresses, even without a role on the main site.
 - `csm virtual-patch` now names the sites and files it could not check and exits with an error, instead of reporting a finished scan.
 - The exposed-file check and `csm virtual-patch` now also cover wildcard subdomains that have their own document root.
+- Mail forwarder checks and the Web UI forwarder list now find forwards and pipes in more of the alias file layouts that Exim accepts.
+- Mail filter checks now find forwards and pipes that an Exim filter disguises, including forwards to an address only known at delivery.
+- Mail filter checks now also report Sieve rules that redirect mail to an address held in a variable.
+- An outside mail forward is now Critical when its filter may discard the mailbox's own copy, instead of a warning for review.
+- Mail filter checks now also recognise an outside forward that is hidden by a second rule delivering the same mail locally.
+- Mail filter checks now also find forwards and pipes in mailbox filter files written as a Sieve script or a plain address list.
+- Mail filter checks now report Exim filters that can run a command from a condition, a save path, a lookup list or a reply.
 
 ### Changed
 
@@ -422,6 +429,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Findings about exposed version-control folders now clear after the folder is removed or blocked.
 - The fix for a phishing directory now moves it to quarantine when CSM runs as a service, and the directory can be restored.
 - PHP scripts in a site's own `tmp` or `.config` directory are now reported for review, and automatic process termination leaves them running.
+- Mail filter checks no longer report some Exim filters that deliver mail back to the mailbox's own address.
+- Mail forwarder and filter checks no longer report a local address written with a name, or an address inside a rejection message.
+- The Web UI forwarder list now names the domains whose forwarders it could not read, instead of leaving them out silently.
 
 ## [4.24.0] - 2026-12-26
 

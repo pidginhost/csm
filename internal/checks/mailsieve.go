@@ -1,9 +1,10 @@
 package checks
 
 import (
+	"fmt"
 	"net/mail"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -40,6 +41,8 @@ const (
 type sieveToken struct {
 	text string
 	kind sieveTokenKind
+	// raw is the text of a string before encoded characters are decoded.
+	raw string
 }
 
 // tokenizeSieve splits Sieve source into tokens. Quoted strings (with \" and \\
@@ -71,7 +74,7 @@ func tokenizeSieve(s string) []sieveToken {
 		case isSieveTextLiteralStart(runes, i):
 			var text string
 			text, i = consumeSieveTextLiteral(runes, i)
-			toks = append(toks, sieveToken{text: decodeSieveEncodedCharacters(text), kind: sieveString})
+			toks = append(toks, sieveToken{text: decodeSieveEncodedCharacters(text), kind: sieveString, raw: text})
 		case c == '"':
 			i++
 			var b strings.Builder
@@ -85,7 +88,7 @@ func tokenizeSieve(s string) []sieveToken {
 			if i < len(runes) {
 				i++ // closing quote
 			}
-			toks = append(toks, sieveToken{text: decodeSieveEncodedCharacters(b.String()), kind: sieveString})
+			toks = append(toks, sieveToken{text: decodeSieveEncodedCharacters(b.String()), kind: sieveString, raw: b.String()})
 		case c == '{' || c == '}' || c == '[' || c == ']' || c == '(' || c == ')' || c == ',' || c == ';':
 			toks = append(toks, sieveToken{text: string(c), kind: sievePunct})
 			i++
@@ -282,12 +285,8 @@ var sieveActions = map[string]bool{
 	"return":   true,
 }
 
-type sieveOrderedAction struct {
-	position int
-	action   filterAction
-}
-
 type sieveBranchChain struct {
+	id, arms         int
 	parent           *sieveNode
 	allPreviousNever bool
 	previousAlways   bool
@@ -299,7 +298,6 @@ type sieveNode struct {
 	rule      filterRule
 	parent    *sieveNode
 	branch    *sieveBranchChain
-	actions   []sieveOrderedAction
 	reachable bool
 	flow      sieveTruth
 }
@@ -343,6 +341,12 @@ func composeSieveFlow(first, second sieveTruth) sieveTruth {
 // level, with ancestor actions folded into each branch so a keep in an outer
 // block still pairs with a redirect in an inner branch.
 func parseSieveFilter(content string) ([]filterRule, error) {
+	return parseSieveScript(content, false)
+}
+
+// parseSieveScript also reads the scripts Exim runs, where fileinto names a
+// path and not a mailbox folder.
+func parseSieveScript(content string, exim bool) ([]filterRule, error) {
 	if len(content) > maxFilterScriptBytes {
 		return nil, errAccountFileTooLarge
 	}
@@ -383,7 +387,7 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 			parent := stack[len(stack)-1]
 			chain := pendingChain
 			if keyword == "if" || chain == nil || chain.parent != parent {
-				chain = &sieveBranchChain{parent: parent, allPreviousNever: keyword == "if"}
+				chain = &sieveBranchChain{id: len(nodes), parent: parent, allPreviousNever: keyword == "if"}
 			}
 			pendingChain = nil
 			i++
@@ -394,11 +398,15 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 
 			branchReachable := !chain.previousAlways
 			branchMatchesAll := chain.allPreviousNever
+			chain.arms++
+			branch := filterBranch{chain: chain.id, arm: chain.arms}
 			if isElse {
 				chain.previousAlways = true
 				chain.allPreviousNever = false
 			} else {
 				truth := budget.sieveExpressionTruth(toks[condStart:i], 0)
+				budget.readSieveCondition(&branch, toks[condStart:i])
+				branch.steady = branch.steady && keyword == "if"
 				if budget.steps < 0 {
 					return nil, errAccountFileTooLarge
 				}
@@ -411,7 +419,7 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 				i++ // consume "{"
 			}
 			n := &sieveNode{
-				rule:      filterRule{matchesAll: parent.rule.matchesAll && parent.flow == sieveAlways && branchMatchesAll},
+				rule:      filterRule{matchesAll: parent.rule.matchesAll && parent.flow == sieveAlways && branchMatchesAll, when: []filterBranch{branch}},
 				parent:    parent,
 				branch:    chain,
 				reachable: parent.reachable && parent.flow != sieveNever && branchReachable,
@@ -442,9 +450,10 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 			if cur.flow == sieveNever {
 				continue
 			}
-			if act, ok := sieveActionToFilter(verb, args); ok {
+			if act, ok := sieveActionToFilter(verb, args, exim); ok {
 				act.matchesAll = cur.rule.matchesAll && cur.flow == sieveAlways
-				cur.actions = append(cur.actions, sieveOrderedAction{position: position, action: act})
+				act.pos = position
+				cur.rule.actions = append(cur.rule.actions, act)
 				if act.verb == "finish" {
 					cur.flow = sieveNever
 				}
@@ -457,7 +466,7 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 
 	out := make([]filterRule, 0, len(nodes))
 	for _, n := range nodes {
-		if n.reachable && len(n.actions) > 0 {
+		if n.reachable && len(n.rule.actions) > 0 {
 			rule, ok := flattenSieveNode(n, &budget)
 			if !ok {
 				return nil, errAccountFileTooLarge
@@ -470,15 +479,19 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 
 // sieveActionToFilter lowers one Sieve action into the Exim filterAction the
 // scorer understands. Returns ok=false for actions that carry no exfil signal.
-func sieveActionToFilter(verb string, args []sieveToken) (filterAction, bool) {
+func sieveActionToFilter(verb string, args []sieveToken, exim bool) (filterAction, bool) {
 	switch verb {
 	case "redirect":
 		dest := lastSieveString(args)
 		if dest == "" {
 			return filterAction{}, false
 		}
-		if address, err := mail.ParseAddress(dest); err == nil {
-			dest = address.Address
+		unresolved := sieveAddressUnresolved(dest)
+		if address, err := mail.ParseAddress(dest); err == nil && !unresolved {
+			// The parser drops quotes that the local part can need.
+			if _, _, ok := SplitMailAddress(address.Address); ok {
+				dest = address.Address
+			}
 		}
 		// :copy keeps the implicit local copy alongside the forward -- the same
 		// stealth signal as Exim's `unseen`.
@@ -488,21 +501,38 @@ func sieveActionToFilter(verb string, args []sieveToken) (filterAction, bool) {
 			arg:               dest,
 			unseen:            copyRedirect,
 			knownSuppressible: copyRedirect,
+			unresolved:        unresolved,
 		}, true
 	case "fileinto":
 		dest := lastSieveString(args)
 		if dest == "" {
 			return filterAction{}, false
 		}
-		return filterAction{verb: "save", arg: dest}, true
+		return filterAction{
+			verb:   "save",
+			arg:    dest,
+			unseen: sieveHasTag(args, ":copy"),
+			// Exim does not expand the path.
+			unresolved: exim && strings.Contains(dest, "$"),
+			folder:     !exim,
+		}, true
 	case "keep":
-		return filterAction{verb: "save", arg: "$home/mail/INBOX"}, true
+		return filterAction{verb: "save", arg: "$home/mail/INBOX", folder: true}, true
 	case "discard":
 		return filterAction{verb: "save", arg: "/dev/null"}, true
 	case "stop", "return":
 		return filterAction{verb: "finish"}, true
 	}
 	return filterAction{}, false
+}
+
+// sieveAddressUnresolved reports whether the variables in a redirect address can
+// change where the mail goes. They are filled in before the address is read, so
+// a value can end a comment early and put another address in front of it.
+// Without a comment, nothing before the written domain can replace it.
+func sieveAddressUnresolved(address string) bool {
+	return strings.Contains(address, "${") && (strings.ContainsAny(address, "()") ||
+		strings.Contains(address[strings.LastIndexByte(address, '@')+1:], "$"))
 }
 
 func lastSieveString(args []sieveToken) string {
@@ -529,30 +559,27 @@ func flattenSieveNode(node *sieveNode, budget *filterBudget) (filterRule, bool) 
 		if !budget.take(1, 0) {
 			return filterRule{}, false
 		}
-		for _, action := range n.actions {
-			if !budget.take(1, len(action.action.arg)) {
+		for _, action := range n.rule.actions {
+			if !budget.take(1, len(action.arg)) {
 				return filterRule{}, false
 			}
 		}
 		chain = append(chain, n)
 	}
-	var actions []sieveOrderedAction
-	for _, n := range chain {
-		actions = append(actions, n.actions...)
-	}
-	sort.SliceStable(actions, func(i, j int) bool {
-		return actions[i].position < actions[j].position
-	})
-
 	// Sieve actions carry their own match-all reachability because a prior
 	// conditional stop can make later actions selective within the same scope.
 	// Exim rules retain their rule-wide matchesAll representation.
 	out := filterRule{}
-	for _, ordered := range actions {
-		out.actions = append(out.actions, ordered.action)
-		if ordered.action.verb == "finish" {
-			break
+	for i, n := range chain {
+		out.when = append(out.when, n.rule.when...)
+		for _, action := range n.rule.actions {
+			action.inherited = i > 0
+			out.actions = append(out.actions, action)
 		}
+	}
+	slices.SortStableFunc(out.actions, func(a, b filterAction) int { return a.pos - b.pos })
+	if end := slices.IndexFunc(out.actions, func(a filterAction) bool { return a.verb == "finish" }); end >= 0 {
+		out.actions = out.actions[:end+1]
 	}
 	return out, true
 }
@@ -642,6 +669,47 @@ func (budget *filterBudget) sieveExpressionTruth(test []sieveToken, depth int) s
 		}
 	}
 	return sieveConditional
+}
+
+// sieveSteadyWords are the tests that read nothing but the message, which the
+// actions of a script cannot change.
+var sieveSteadyWords = map[string]bool{
+	"address": true, "allof": true, "anyof": true, "exists": true, "false": true, "header": true,
+	"not": true, "size": true, "true": true,
+}
+
+// readSieveCondition picks the parts of a test that select mail by its text. A
+// part that is negated may always hold.
+func (budget *filterBudget) readSieveCondition(branch *filterBranch, test []sieveToken) {
+	parts := [][]sieveToken{test}
+	if len(test) > 0 && strings.EqualFold(test[0].text, "allof") {
+		if all, ok := sieveCallArguments(test[1:]); ok {
+			parts = all
+		}
+	}
+	var written strings.Builder
+	branch.steady = true
+	for _, t := range test {
+		fmt.Fprintf(&written, "%d%q", t.kind, t.text)
+		// The tokenizer reads every invalid byte as the same character.
+		branch.steady = branch.steady && (t.kind != sieveWord || sieveSteadyWords[strings.ToLower(t.text)]) &&
+			!strings.ContainsAny(t.raw, "$\uFFFD")
+	}
+	branch.cond = written.String()
+	for _, part := range parts {
+		if budget.sieveExpressionTruth(part, 0) == sieveAlways {
+			continue
+		}
+		texts := make([]string, len(part))
+		negated := false
+		for i, t := range part {
+			texts[i] = strings.ToLower(t.text)
+			negated = negated || t.kind == sieveWord && texts[i] == "not"
+		}
+		if !negated {
+			branch.tests = append(branch.tests, strings.Join(texts, " "))
+		}
+	}
 }
 
 func trimSieveOuterParens(test []sieveToken) ([]sieveToken, bool) {

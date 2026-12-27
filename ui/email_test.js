@@ -3666,6 +3666,10 @@ test('the Forwarders tab lists them, counting the outside ones on the tab', asyn
     assert.equal(doc.getElementById('email-fwd-filter').value, 'external');
     assert.equal(flat(doc.getElementById('email-fwd-count')), '2 of 3');
 
+    const partial = await forwardersPage({ '/api/v1/email/forwarders': items([forwarder('a@example.com', ['x@example.net'])],
+        { unread_domains: ['big.example', '<b>shop.example'] }) });
+    assert.equal(flat(partial.document.getElementById('email-fwd-count')), '1 of 1, alias file not read: big.example, <b>shop.example');
+
     const failed = emailPage({ url: 'https://csm.example.test/email?tab=forwarders' });
     await settle();
     failed.fail('/api/v1/email/forwarders', new Error('HTTP 502'));

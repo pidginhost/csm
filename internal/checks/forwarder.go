@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -17,19 +19,113 @@ import (
 	"github.com/pidginhost/csm/internal/store"
 )
 
-// splitValiasLine splits a valiases line "key: destinations" into its key
-// and raw, still-quoted destination list. Returns empty strings for
-// comments, blank lines, or malformed lines.
+const eximSpace = " \t\r\n\v\f"
+
+// splitValiasLine splits the first line of a valiases entry into its key and
+// raw, still-quoted destination list. As in Exim's lsearch lookup, the key ends
+// at a colon or white space unless it is quoted, and the colon is optional.
+// Returns empty strings for comments and blank lines.
 func splitValiasLine(line string) (key, rawDest string) {
-	line = strings.Trim(line, " \t\r\n\v\f")
-	if line == "" || strings.HasPrefix(line, "#") {
+	line = strings.Trim(line, eximSpace)
+	if line == "" || line[0] == '#' {
 		return "", ""
 	}
-	idx := strings.IndexByte(line, ':')
-	if idx < 0 {
-		return "", ""
+	if line[0] == '"' {
+		key, line = readEximQuoted(line)
+		key = printableMailText(key)
+	} else {
+		end := strings.IndexAny(line, ":"+eximSpace)
+		if end < 0 {
+			return line, ""
+		}
+		key, line = line[:end], line[end:]
 	}
-	return strings.TrimSpace(line[:idx]), strings.Trim(line[idx+1:], " \t\r\n\v\f")
+	line = strings.TrimPrefix(strings.TrimLeft(line, eximSpace), ":")
+	return key, strings.TrimLeft(line, eximSpace)
+}
+
+// ReadValiases calls visit with the key and raw, still-quoted destination list
+// of every valiases entry, joining lines the way Exim's lsearch lookup does: a
+// line that starts with white space continues the entry above it.
+// A file whose entries repeat more text than an account file may hold is
+// refused as too large: a caller keeps the key once per destination.
+func ReadValiases(r io.Reader, visit func(key, rawDest string) error) error {
+	// Exim reads a line in pieces of this size and sees each only up to a NUL.
+	// A piece that lost its line end that way is joined to the next one.
+	const eximPiece = 4095
+	// Room for what a caller adds to each destination, such as the domain.
+	const destOverhead = 384
+
+	budget := accountFileMaxBytes
+
+	reader := bufio.NewReader(r)
+	var key string
+	var dest strings.Builder
+	flush := func() error {
+		rawDest := strings.Trim(dest.String(), eximSpace)
+		dest.Reset()
+		if key == "" || rawDest == "" {
+			return nil
+		}
+		budget -= len(rawDest) + (strings.Count(rawDest, ",")+1)*(destOverhead+len(key))
+		if budget < 0 {
+			return errAccountFileTooLarge
+		}
+		return visit(key, rawDest)
+	}
+	lineStart, comment := true, false
+	var err error
+	for err == nil {
+		// Callers already bound the file. A smaller line limit would drop
+		// every alias following a long line.
+		var line string
+		line, err = reader.ReadString('\n')
+		for line != "" {
+			piece := line
+			if strings.IndexByte(line, 0) >= 0 {
+				piece = line[:min(len(line), eximPiece)]
+			}
+			line = line[len(piece):]
+			text, _, cut := strings.Cut(piece, "\x00")
+			ended := !cut && strings.HasSuffix(text, "\n")
+			if ended {
+				text = strings.TrimRight(text, eximSpace)
+			}
+			switch {
+			case !lineStart:
+				if !comment {
+					dest.WriteString(text)
+				}
+			case text == "" || text[0] == '#':
+				// Keep the key: Exim documents these lines as ignored inside
+				// an entry, so a line continuing it is still reported.
+				comment = true
+				if visitErr := flush(); visitErr != nil {
+					return visitErr
+				}
+			case strings.IndexByte(eximSpace, text[0]) >= 0:
+				comment = false
+				dest.WriteByte(' ')
+				dest.WriteString(strings.TrimLeft(text, eximSpace))
+			default:
+				comment = false
+				if visitErr := flush(); visitErr != nil {
+					return visitErr
+				}
+				var rest string
+				key, rest = splitValiasLine(text)
+				dest.WriteString(rest)
+			}
+			lineStart = ended
+		}
+	}
+	if visitErr := flush(); visitErr != nil {
+		return visitErr
+	}
+	if err == io.EOF {
+		err = nil
+	}
+	return err
 }
 
 // ValiasEntry is one destination of one valiases alias.
@@ -42,117 +138,179 @@ type ValiasEntry struct {
 // ParseValiasEntries reads a valiases file for fileDomain and returns one
 // entry per destination. cPanel keys aliases by full address
 // ("bob@example.com"); a bare key ("bob", "*") belongs to fileDomain.
-// A file whose entries repeat more text than an account file may hold is
-// refused as too large: every entry can become a finding with its own copy.
 func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
-	const entryOverhead = 128
-	budget := accountFileMaxBytes
 	var entries []ValiasEntry
-	// Callers already bound the file. A smaller line limit would drop
-	// every alias following a long line.
-	reader := bufio.NewReader(r)
-	var err error
-	for err == nil {
-		var line string
-		line, err = reader.ReadString('\n')
-		key, rawDest := splitValiasLine(line)
-		if key == "" || rawDest == "" {
-			continue
-		}
+	err := ReadValiases(r, func(key, rawDest string) error {
 		localPart, domain := key, fileDomain
 		if at := strings.LastIndexByte(key, '@'); at > 0 && at < len(key)-1 {
 			localPart, domain = key[:at], key[at+1:]
 		}
-		for d := range splitValiasDests(rawDest) {
-			if d == "" {
-				continue
+		for d := range SplitValiasDests(rawDest) {
+			if d != "" {
+				entries = append(entries, ValiasEntry{LocalPart: localPart, Domain: domain, Dest: d})
 			}
-			if budget -= entryOverhead + len(localPart) + len(domain) + len(d); budget < 0 {
-				return nil, errAccountFileTooLarge
-			}
-			entries = append(entries, ValiasEntry{LocalPart: localPart, Domain: domain, Dest: d})
 		}
-	}
-	if err == io.EOF {
-		err = nil
+		return nil
+	})
+	if errors.Is(err, errAccountFileTooLarge) {
+		return nil, err
 	}
 	return entries, err
 }
 
-// unquoteValiasDest strips one layer of matching double or single quotes.
-// cPanel writes pipe and command destinations quoted ("|/path args"), and
-// the pipe detector keys on the leading "|".
+// unquoteValiasDest strips one pair of double or single quotes that encloses
+// the whole destination. cPanel writes pipe and command destinations quoted
+// ("|/path args"). Any other quotes stay, and mark a pipe as not from cPanel.
 func unquoteValiasDest(s string) string {
-	s = strings.Trim(s, " \t\r\n\v\f")
-	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
-		quote := s[0]
-		s = strings.Trim(s[1:len(s)-1], " \t\r\n\v\f")
-		// The redirect router removes one backslash layer in double-quoted
-		// pipes/files before the pipe transport splits command arguments.
-		if quote == '"' && (strings.HasPrefix(s, "|") || strings.HasPrefix(s, "/")) {
-			var b strings.Builder
-			for i := 0; i < len(s); i++ {
-				if s[i] == '\\' && i+1 < len(s) {
-					i++
-				}
-				b.WriteByte(s[i])
-			}
-			return b.String()
+	s = strings.Trim(s, eximSpace)
+	if s == "" || s[0] != '"' && s[0] != '\'' {
+		return s
+	}
+	quote, end := s[0], 1
+	for end < len(s) && s[end] != quote {
+		if s[end] == '\\' {
+			end++
 		}
+		end++
+	}
+	if end != len(s)-1 {
+		return s
+	}
+	bare := strings.Trim(s[1:end], eximSpace)
+	if quote == '\'' || !strings.HasPrefix(bare, "|") && !strings.HasPrefix(bare, "/") || !strings.Contains(bare, `\`) {
+		return bare
+	}
+	// Exim removes one backslash layer from a pipe or file, but first tries the
+	// text as an address. Decode only what is reported either way.
+	var b strings.Builder
+	for i := 0; i < len(bare); i++ {
+		if bare[i] == '\\' && i+1 < len(bare) {
+			i++
+		}
+		b.WriteByte(bare[i])
+	}
+	if decoded := b.String(); IsPipeForwarder(decoded) || isDevNullForwarder(decoded) {
+		return decoded
 	}
 	return s
 }
 
+// SplitValiasDests visits every destination in a raw valiases list, unquoted.
 // Stream the destinations so the entry budget applies before a long list
-// of commas can allocate a slice for every field. An unmatched quote makes
-// every comma a separator, including those before the unmatched quote.
-func splitValiasDests(dest string) iter.Seq[string] {
+// of commas can allocate a slice for every field.
+func SplitValiasDests(dest string) iter.Seq[string] {
 	return func(yield func(string) bool) {
-		balanced := walkValiasCommas(dest, func(int) bool { return true })
-		if !balanced {
-			for part := range strings.SplitSeq(dest, ",") {
-				part = strings.Trim(part, " \t\r\n\v\f")
-				if !yield(strings.Trim(strings.Trim(part, "\"'"), " \t\r\n\v\f")) {
-					return
-				}
-			}
-			return
-		}
-		start := 0
-		walkValiasCommas(dest, func(end int) bool {
-			part := dest[start:end]
-			start = end + 1
-			return yield(unquoteValiasDest(part))
+		walkMailList(dest, func(item string, _ bool) bool { return yield(unquoteValiasDest(item)) })
+	}
+}
+
+// ValiasAddresses visits the destinations of a raw valiases list that Exim may
+// read as an address, unquoted, and whether nothing in the list can keep
+// the mail from it.
+func ValiasAddresses(dest string) iter.Seq2[string, bool] {
+	return func(yield func(string, bool) bool) {
+		walkMailList(dest, func(item string, certain bool) bool {
+			// Look before escapes are gone: they can join a pipe into an address.
+			return !mayBeAddress(bareMailItem(item)) || yield(unquoteValiasDest(item), certain)
 		})
 	}
 }
 
-func walkValiasCommas(dest string, visit func(int) bool) bool {
-	var quote byte
-	for i := 0; i < len(dest); i++ {
-		c := dest[i]
-		switch {
-		case quote != 0:
-			if quote == '"' && c == '\\' {
-				i++
-			} else if c == quote {
-				quote = 0
+// bareMailItem strips the double quotes that Exim ignores around a whole item.
+func bareMailItem(item string) string {
+	item = strings.Trim(item, eximSpace)
+	if len(item) > 1 && item[0] == '"' && item[len(item)-1] == '"' {
+		item = strings.Trim(item[1:len(item)-1], eximSpace)
+	}
+	return item
+}
+
+// isMailDirective reports whether an item is one that ends the list for Exim.
+// All text after it is a message for the sender.
+func isMailDirective(bare string) bool {
+	return strings.HasPrefix(bare, ":fail:") || strings.HasPrefix(bare, ":defer:") || strings.HasPrefix(bare, ":blackhole:")
+}
+
+// mayHideNext reports whether Exim can drop an item with the ones after it, as a
+// comment, a directive or a broken address does.
+func mayHideNext(item string) bool {
+	item = bareMailItem(item)
+	if strings.Contains(item, "<") {
+		_, _, plain := SplitMailAddress(item)
+		return !plain
+	}
+	return item != "" && strings.IndexByte("#:@", item[0]) >= 0
+}
+
+// walkMailList visits each item of an address list and reports whether the last
+// one is closed. Commas count for nothing after a backslash, in double quotes
+// and in comments, in which quotes mean nothing. Single quotes have no meaning.
+// A list that starts with "#" is a comment, and one that starts with a directive
+// ends there. After any other item both can be a part of a broken one, so the
+// items behind them are visited too, but not as certain to get the mail.
+func walkMailList(list string, visit func(item string, certain bool) bool) (closed bool) {
+	list = strings.TrimLeft(list, eximSpace+",")
+	if strings.HasPrefix(list, "#") {
+		return true
+	}
+	start, depth := 0, 0
+	quoted, escaped, certain := false, false, true
+	for i := 0; i < len(list); i++ {
+		switch c := list[i]; {
+		case c == '\\':
+			i++
+			escaped = i == len(list)
+		case c == '(' && !quoted:
+			depth++
+		case depth > 0:
+			if c == ')' {
+				depth--
 			}
-		case c == '"' || c == '\'':
-			quote = c
-		case c == ',':
-			if !visit(i) {
+		case c == '"':
+			quoted = !quoted
+		case c == ',' && !quoted:
+			item := list[start:i]
+			certain = certain && !mayHideNext(item)
+			if !visit(item, certain) {
 				return false
 			}
+			if start == 0 && isMailDirective(bareMailItem(item)) {
+				return true
+			}
+			start = i + 1
 		}
 	}
-	return quote == 0 && visit(len(dest))
+	last := list[start:]
+	return visit(last, certain && !mayHideNext(last)) && (!quoted && !escaped && depth == 0 || start == 0 && isMailDirective(bareMailItem(last)))
+}
+
+// Exim delivers a pipe that is also a valid address to that address, as in
+// "|/program <user@example.com>" or "|/program@example.com".
+var pipeReadAsAddress = regexp.MustCompile(`[<(]|[ \t\r\n\v\f][@.]|^(?:\\(?s:.)|"(?:\\(?s:.)|[^"\\])*"|[^ \t\r\n\v\f"\\])*@`)
+
+// mayBeAddress reports whether Exim may read a destination as an address.
+func mayBeAddress(dest string) bool {
+	switch {
+	case !strings.Contains(dest, "@"):
+		// A bare name is a local mailbox.
+		return dest != "" && strings.IndexByte(`|/:"(`, dest[0]) < 0
+	case dest[0] == '|':
+		return pipeReadAsAddress.MatchString(dest)
+	}
+	return !isMailDirective(dest)
+}
+
+// isPipeDest also accepts a pipe that kept its quotes.
+func isPipeDest(dest string) bool {
+	return strings.HasPrefix(strings.TrimLeft(dest, `"'`+eximSpace), "|")
 }
 
 // IsPipeForwarder returns true if the destination is a pipe forwarder,
-// excluding pipes whose executed command is a cPanel built-in.
+// excluding pipes whose executed command is a cPanel built-in. cPanel leaves no
+// quote open in those.
 func IsPipeForwarder(dest string) bool {
-	return strings.HasPrefix(dest, "|") && !isSafePipe(dest)
+	return isPipeDest(dest) && (dest[0] != '|' || !isSafePipe(dest) || pipeReadAsAddress.MatchString(dest) ||
+		!walkMailList(dest, func(string, bool) bool { return true }))
 }
 
 // isDevNullForwarder returns true if the destination is /dev/null.
@@ -160,19 +318,44 @@ func isDevNullForwarder(dest string) bool {
 	return dest == "/dev/null"
 }
 
-// IsExternalDest returns true if the destination is an email address
-// with a domain not in the local domains set. A pipe is a command, even when
-// its arguments contain an address.
+// IsExternalDest returns true unless the destination is proven to stay on the
+// server: a name, pipe, file or directive that Exim cannot read as an address
+// with a domain, or a plain address in one of the local domains.
 func IsExternalDest(dest string, localDomains map[string]bool) bool {
-	if strings.HasPrefix(dest, "|") {
+	at := strings.IndexByte(dest, '@')
+	if at < 0 || at == len(dest)-1 || !mayBeAddress(dest) {
 		return false
 	}
-	atIdx := strings.LastIndexByte(dest, '@')
-	if atIdx < 0 || atIdx >= len(dest)-1 {
-		return false
+	_, domain, ok := SplitMailAddress(dest)
+	return !ok || !localDomains[domain]
+}
+
+// plainAddress matches local@domain, with the local part in quotes or not.
+// plainName matches the name that can stand before one in angle brackets. They
+// are apart because one pattern for both is many times slower.
+var (
+	plainAddress = regexp.MustCompile(`^([^\x00-\x20\x7f"\\()<>@,:;\[\]]+|"[^"\\]*")@([^\x00-\x20\x7f"\\()<>@,:;\[\]]+)$`)
+	plainName    = regexp.MustCompile(`^(?:"[^"\\]*"|[^"\\()<>@,:;])*$`)
+)
+
+// SplitMailAddress returns the local part, unquoted, and the lower-case domain
+// of a plain address, which may follow a name in angle brackets. Exim reads
+// comments, backslashes and routes too, but what they hide is easy to get wrong,
+// so such an address proves nothing.
+func SplitMailAddress(address string) (local, domain string, ok bool) {
+	address = strings.Trim(address, eximSpace)
+	if inner, angled := strings.CutSuffix(address, ">"); angled {
+		open := strings.LastIndexByte(inner, '<')
+		if open < 0 || !plainName.MatchString(inner[:open]) {
+			return "", "", false
+		}
+		address = inner[open+1:]
 	}
-	domain := strings.ToLower(dest[atIdx+1:])
-	return !localDomains[domain]
+	m := plainAddress.FindStringSubmatch(address)
+	if m == nil {
+		return "", "", false
+	}
+	return strings.Trim(m[1], `"`), strings.ToLower(m[2]), true
 }
 
 // parseVfilterExternalDests extracts external email destinations from vfilter content.
