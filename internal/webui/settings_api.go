@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -524,6 +525,12 @@ func (s *Server) prepareSettingsCandidate(w http.ResponseWriter, section Setting
 	if section.ID == "firewall" {
 		localizeValidationFields(warnings, "firewall")
 	}
+	overridden, err := dropInWarnings(section, &clone, effectiveClone, changes)
+	if err != nil {
+		writeJSONError(w, "read merged settings: "+err.Error(), http.StatusInternalServerError)
+		return nil, false
+	}
+	warnings = append(warnings, overridden...)
 	return &settingsCandidate{
 		main:          clone,
 		edited:        edited,
@@ -635,19 +642,70 @@ func credentialRebindErrors(section SettingsSection, current, candidate *config.
 	return errs, nil
 }
 
+// dropInWarnings names each changed field that conf.d keeps from taking
+// effect: main is csm.yaml alone, effective has the drop-ins merged in.
+func dropInWarnings(section SettingsSection, main, effective *config.Config, changes map[string]json.RawMessage) ([]fieldError, error) {
+	saved, err := extractSectionEffectiveValues(main, section)
+	if err != nil {
+		return nil, err
+	}
+	merged, err := extractSectionEffectiveValues(effective, section)
+	if err != nil {
+		return nil, err
+	}
+	var warnings []fieldError
+	for _, field := range section.Fields {
+		if _, changed := changes[field.YAMLPath]; !changed {
+			continue
+		}
+		path := field.YAMLPath
+		if path == "" {
+			path = section.YAMLPath
+		}
+		want, got := settingsValueAt(saved, path), settingsValueAt(merged, path)
+		wantList, _ := want.([]interface{})
+		gotList, isList := got.([]interface{})
+		if !isList {
+			if !reflect.DeepEqual(want, got) {
+				warnings = append(warnings, fieldError{Field: field.YAMLPath, Message: "A drop-in file in conf.d sets this value, so the change has no effect. Change it there."})
+			}
+			continue
+		}
+		var kept []string
+		for _, entry := range gotList {
+			if !slices.ContainsFunc(wantList, func(v interface{}) bool { return reflect.DeepEqual(v, entry) }) {
+				kept = append(kept, fmt.Sprint(entry))
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		msg := "A drop-in file in conf.d adds entries that stay in effect. Remove them there."
+		if !field.Secret {
+			msg = "A drop-in file in conf.d adds " + strings.Join(kept, ", ") + ", which stays in effect. Remove it there."
+		}
+		warnings = append(warnings, fieldError{Field: field.YAMLPath, Message: msg})
+	}
+	return warnings, nil
+}
+
 // settingsStringAt returns the string at a dotted path inside a section's
 // effective values, or "" when the path is absent or not a string.
 func settingsStringAt(values map[string]interface{}, dotted string) string {
+	s, _ := settingsValueAt(values, dotted).(string)
+	return s
+}
+
+func settingsValueAt(values map[string]interface{}, dotted string) interface{} {
 	var cur interface{} = values
 	for _, part := range strings.Split(dotted, ".") {
 		m, ok := cur.(map[string]interface{})
 		if !ok {
-			return ""
+			return nil
 		}
 		cur = m[part]
 	}
-	s, _ := cur.(string)
-	return s
+	return cur
 }
 
 // enteredSecret returns a secret the request actually supplies: absent, empty

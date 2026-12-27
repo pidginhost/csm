@@ -1019,6 +1019,8 @@
                 const pendingSections = pendingSectionNames(data.pending_sections).length ? data.pending_sections : currentSectionSummary();
                 showRestartBanner(pendingSections);
                 CSM.toast("Saved on disk. Restart required.", "warning");
+            } else if (data.applied && data.applied.length === 0) {
+                CSM.toast("Saved. The running settings did not change.", "info");
             } else {
                 CSM.toast("Saved. Applied live.", "success");
             }

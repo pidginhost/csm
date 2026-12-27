@@ -2069,6 +2069,8 @@ A write persists to `csm.yaml`, re-records the integrity hash, and hot-reloads w
 
 Section writes, the firewall tentative apply and `/api/v1/verified-bots/apply` need the `etag` of the matching GET in an `If-Match` header. If `csm.yaml` changed since that GET, including by hand, the write returns 412. Read the current values and send the change again.
 
+`warnings` lists saved changes that have no effect because a `conf.d` drop-in sets the same value or adds the entry a list lost. `applied` is empty when no running value changed.
+
 ### Fields the API refuses to change
 
 Fields marked `file_only` in the schema are shown but refused on write with a 422. These are fields that name a command, an executable, a file path, a socket or an environment variable that the daemon acts on as root. You can change them only in `csm.yaml`.

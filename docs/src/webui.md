@@ -102,6 +102,7 @@ A save edits only the values you changed in `csm.yaml`:
 - A section missing from the file is added.
 - A number outside the limits of its field is refused. A value already in the file that is outside them stays as it is.
 - Clearing a field that has a built-in default brings the default back.
+- When a drop-in file in `conf.d` sets the same value, or adds a list entry you removed, the page says that the drop-in still decides. Change it in that file.
 - Comments beside a changed value stay. In a list, comments on the entries you keep stay, and comments on removed entries go.
 - When the file is written in a way CSM cannot edit without touching other settings, the save fails and the file stays as it was.
 

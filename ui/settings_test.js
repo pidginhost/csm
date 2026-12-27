@@ -130,6 +130,17 @@ test('save shows the server warnings', async () => {
     assert.ok(page.toasts.some(t => t[1] === 'warning' && t[0] === 'alerts: no alert method enabled'), JSON.stringify(page.toasts));
 });
 
+test('a save that changed no running setting is not reported as applied', async () => {
+    const page = await settingsPage('alerts');
+    toggle(page, 'f_alerts_enabled');
+    page.document.getElementById('settings-save').click();
+    await settle();
+    page.respond('/api/v1/settings/alerts', 200, { new_etag: 'e2', applied: [], warnings: [{ field: 'alerts.enabled', message: 'a drop-in file sets this value' }] });
+    await settle();
+    assert.ok(page.toasts.some(t => /drop-in file/.test(t[0])), JSON.stringify(page.toasts));
+    assert.ok(!page.toasts.some(t => t[1] === 'success' || /Applied live/.test(t[0])), JSON.stringify(page.toasts));
+});
+
 test('tentative apply shows the server error and warnings, then waits for the new daemon', async () => {
     const page = await settingsPage('firewall');
     toggle(page, 'f_firewall_enabled');
