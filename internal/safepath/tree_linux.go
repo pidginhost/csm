@@ -208,7 +208,7 @@ func (t *TreeCopy) copyEntry(from *Dir, name string, to *Dir, parent *treeNode, 
 	}
 	if !info.IsDir() && (linked == nil || linked.names == 1) {
 		t.bytes += st.Blocks * 512
-		if err := t.checkBytes(t.bytes); err != nil {
+		if err = t.checkBytes(t.bytes); err != nil {
 			return err
 		}
 	}
@@ -566,9 +566,9 @@ func (t *TreeCopy) removeCopied(dir *Dir, name string, node *treeNode) (int, err
 			return 1, err
 		}
 		if pin != nil {
-			after, err := pin.Stat()
-			if err != nil {
-				return 1, err
+			after, statErr := pin.Stat()
+			if statErr != nil {
+				return 1, statErr
 			}
 			linked.afterUnlink = after.Sys().(*syscall.Stat_t).Ctim
 		}

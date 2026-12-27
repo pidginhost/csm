@@ -691,7 +691,7 @@ func readFilterMessage(home, path string, limit int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	info, err := root.Stat(rel)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, errFileChanged
