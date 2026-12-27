@@ -144,8 +144,9 @@ type domlogStats struct {
 	// siteCopies matches the two records Plesk can log for one HTTPS request,
 	// per site, among those that fall inside the windows counted here.
 	siteCopies map[string]map[siteRequest]int
-	// comments holds the posts by address, copies too, in reading order.
-	comments map[string][]commentPost
+	// Keep the request digests needed to match copies across log owners.
+	wpRequests map[string]map[string][]commentPost
+	sharedTLS  map[string]*tlsOverlap
 	// domains tracks the set of distinct vhosts each IP touched, so the
 	// per-IP aggregate findings can report cross-site spread (one IP
 	// scanning many vhosts on a shared host). Empty-domain records (the
@@ -318,13 +319,17 @@ func (s *domlogStats) trustedFor(cfg *config.Config) clientaddr.Trusted {
 	return s.trusted
 }
 
-// answeredBefore reports whether a line was answered by a pass or is older
-// than the retained pass history. Unknown timestamps still count.
-func (s *domlogStats) answeredBefore(ip string, at time.Time) bool {
+func (s *domlogStats) loadPasses() {
 	if !s.passesSet {
 		s.passes, s.passCutoff = challengePasses()
 		s.passesSet = true
 	}
+}
+
+// answeredBefore reports whether a line was answered by a pass or is older
+// than the retained pass history. Unknown timestamps still count.
+func (s *domlogStats) answeredBefore(ip string, at time.Time) bool {
+	s.loadPasses()
 	if at.IsZero() {
 		return false
 	}
@@ -409,6 +414,8 @@ func (s *domlogStats) newUnverified() *domlogStats {
 	u := newDomlogStatsWithClock(s.now)
 	u.scanTime = s.scanTime
 	u.previous.at = s.previous.at
+	s.loadPasses()
+	u.passes, u.passCutoff, u.passesSet = s.passes, s.passCutoff, true
 	if s.commentCopies.site != nil {
 		u.commentCopies.site = make(map[commentRequest]int)
 	}
@@ -441,16 +448,12 @@ func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot 
 	xmlrpcHit := rec.Method == "POST" && PathsNameScript(paths, "xmlrpc.php")
 	if !answered {
 		if wpLoginHit {
-			if !s.loggedTwice("wp_login_bruteforce", rec, ip) {
-				s.wpLogin[ip]++
-			}
+			s.recordWPRequest("wp_login_bruteforce", rec, ip, "")
 			s.observe("wp_login_bruteforce", ip, r, direct)
 			s.recordAbuseDomain(anyAge+"wp_login_bruteforce", ip, rec.Domain)
 		}
 		if xmlrpcHit {
-			if !s.loggedTwice("xmlrpc_abuse", rec, ip) {
-				s.xmlrpc[ip]++
-			}
+			s.recordWPRequest("xmlrpc_abuse", rec, ip, "")
 			s.observe("xmlrpc_abuse", ip, r, direct)
 			s.recordAbuseDomain(anyAge+"xmlrpc_abuse", ip, rec.Domain)
 		}
@@ -458,9 +461,8 @@ func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot 
 	userEnumHit := false
 	if !answered {
 		var id string
-		if id, userEnumHit = wpUserLookup(paths, rec); userEnumHit &&
-			!s.loggedTwice("wp_user_enumeration", rec, ip) && !s.repeatsUserLookup(ip, rec.Domain, id) {
-			s.userEnum[ip]++
+		if id, userEnumHit = wpUserLookup(paths, rec); userEnumHit {
+			s.recordWPRequest("wp_user_enumeration", rec, ip, id)
 		}
 	}
 	// A repeat still dates the lookups that count.
@@ -584,6 +586,7 @@ func (s *domlogStats) countInWindow(rec accessLogRecord, ip string, r scanRecord
 	_, separate := s.previous.reported[ip]
 	if scannerEnabled && !separate && !isDisplayAssetProbe(rec.URI) {
 		s.trackScannerTime(ip, rec.Time)
+		s.siteCopy(copyScanner, rec, ip)
 		if !copied {
 			s.scannerReqs[ip]++
 		}
@@ -623,6 +626,9 @@ func (s *domlogStats) countInWindow(rec accessLogRecord, ip string, r scanRecord
 	}
 	if !copied {
 		s.uaCat[ip][kind]++
+		if kind != uaKindBrowser {
+			s.siteCopy(copyAgent+copyUse(kind), rec, ip)
+		}
 	}
 	s.observe(uaObservationKey(kind), ip, r, direct)
 	if rec.Domain != "" && kind != uaKindBrowser && kind != uaKindClaimedBotPending {

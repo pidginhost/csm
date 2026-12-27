@@ -69,12 +69,12 @@ func FuzzAPITokenLogLine(f *testing.F) {
 		if host := extractAPITokensHost(request); !strings.Contains(request, host) {
 			t.Errorf("host %q", host)
 		}
-		_ = apiTokensRequestAccount(line)
+		_, _ = apiTokensRequestAccount(line)
 		named := `Request: ['GET /json-api/passwd?user=` + url.QueryEscape(request)
-		if account := apiTokensRequestAccount(named + ` HTTP/1.1']`); account != request {
+		if account, ok := apiTokensRequestAccount(named + ` HTTP/1.1']`); account != request || ok != (request != "") {
 			t.Errorf("account %q, want %q", account, request)
 		}
-		if account := apiTokensRequestAccount(named + `&username=other HTTP/1.1']`); account != "" {
+		if account, ok := apiTokensRequestAccount(named + `&username=other HTTP/1.1']`); account != "" || ok {
 			t.Errorf("two names gave account %q", account)
 		}
 	})

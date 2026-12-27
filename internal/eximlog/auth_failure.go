@@ -1,6 +1,7 @@
 package eximlog
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,12 +31,21 @@ func AuthFailure(line string) AuthFailureRecord {
 	}
 	ip, details, hidden := hostAndIdentClient(line[match[1]:])
 	out := AuthFailureRecord{Authenticator: line[match[2]:match[3]], ClientIP: ip}
+	// A repeated peer retains its first slot but carries its last offset.
+	// Preserve the first address and order the rest by their last appearance.
+	if len(hidden) > 10 {
+		slices.SortFunc(hidden[1:], func(a, b loggedPeer) int { return cmp.Compare(a.end, b.end) })
+	}
 	var ips []string
-	for _, p := range hidden {
-		if !slices.Contains(ips, p.ip) {
-			ips = append(ips, p.ip)
+	seen := make(map[string]bool)
+	for i := len(hidden) - 1; i >= 0; i-- {
+		ip := hidden[i].ip
+		if !seen[ip] && (i == 0 || ip != hidden[0].ip) {
+			ips = append(ips, ip)
+			seen[ip] = true
 		}
 	}
+	slices.Reverse(ips)
 	if len(ips) > 10 {
 		// The client can add addresses without end. Its own is the last one
 		// after a greeting and the first one before a login name.

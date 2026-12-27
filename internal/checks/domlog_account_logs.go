@@ -66,11 +66,6 @@ func (l *accountLog) sites(kind, ip string) []string {
 		for domain := range l.stats.scannerDomainErr[ip] {
 			add(domain)
 		}
-		for _, w := range l.stats.scannerWindows {
-			for domain := range w.scannerDomainErr[ip] {
-				add(domain)
-			}
-		}
 	case "wp_comment_flood":
 		for domain := range l.stats.commentSites[ip] {
 			add(domain)
@@ -173,6 +168,13 @@ func (s *domlogStats) emitSpread(kind string, keys []string, cfg *config.Config)
 			if l.writer != "" || logs[ip] != nil {
 				counts[ip] = n
 			}
+		}
+		// A scan in one window must not rule this log out of another.
+		if kind == "http_scanner_profile" {
+			for ip, n := range counts {
+				logs[ip] = append(logs[ip], spreadPart{l, n})
+			}
+			continue
 		}
 		alone := s.newUnverified()
 		for ip, n := range counts {
@@ -352,31 +354,61 @@ func (s *domlogStats) add(kind, ip string, cfg *config.Config, from []spreadPart
 	if kind == "http_scanner_profile" {
 		return s.addScans(ip, cfg, from)
 	}
-	for _, l := range from {
-		o := l.stats
-		switch kind {
-		case "http_ua_spoof":
-			s.addTraffic(o, ip, false)
-		case "http_request_flood":
-			s.addTraffic(o, ip, true)
-		case "wp_comment_flood":
-			// Two logs of one site can hold copies of the same posts.
-			for _, post := range o.comments[ip] {
-				s.countComment(post)
+	if kind == "http_ua_spoof" || kind == "http_request_flood" {
+		pending := kind == "http_request_flood"
+		for i, l := range from {
+			copies := l.stats.overlap(ip, from)
+			s.addTraffic(l.stats, ip, pending, copies)
+			if pending {
+				from[i].n -= copies[copyRequests]
+			} else {
+				for agent := range l.stats.uaCat[ip] {
+					if agent != uaKindBrowser && agent != uaKindClaimedBotPending {
+						from[i].n -= copies[copyAgent+copyUse(agent)]
+					}
+				}
 			}
-		default:
-			s.counted(kind)[ip] += l.n
-			s.observe(kind, ip, o.newest[kind][ip], true)
+		}
+		return slices.DeleteFunc(from, func(l spreadPart) bool { return l.n == 0 })
+	}
+
+	// All site records must precede the central ones, whichever owner
+	// supplied them. Replay only the requests of this check and client.
+	counts := s.counted(kind)
+	for i, l := range from {
+		from[i].n = 0
+		s.observe(kind, ip, l.stats.newest[kind][ip], true)
+	}
+	for _, central := range []bool{false, true} {
+		for i, l := range from {
+			before := counts[ip]
+			for _, post := range l.stats.wpRequests[kind][ip] {
+				if (post.log == commentCentral) == central {
+					s.countWPRequest(kind, post)
+				}
+			}
+			from[i].n += counts[ip] - before
 		}
 	}
-	return from
+	return slices.DeleteFunc(from, func(l spreadPart) bool { return l.n == 0 })
+}
+
+func (s *domlogStats) overlap(ip string, from []spreadPart) map[copyUse]int {
+	if shared := s.sharedTLS[ip]; shared != nil {
+		for _, part := range from {
+			if part.stats == shared.other {
+				return shared.counts
+			}
+		}
+	}
+	return nil
 }
 
 // addTraffic adds the requests of o and where they went. Those of crawlers
 // waiting for a DNS answer name a flood or a scan, all others a spoof.
-func (s *domlogStats) addTraffic(o *domlogStats, ip string, pending bool) {
+func (s *domlogStats) addTraffic(o *domlogStats, ip string, pending bool, copies map[copyUse]int) {
 	if pending {
-		s.httpReqs[ip] += o.httpReqs[ip]
+		s.httpReqs[ip] += o.httpReqs[ip] - copies[copyRequests]
 	}
 	copySet(s.domains, o.domains, ip)
 	if _, ok := s.samples[ip]; !ok {
@@ -387,7 +419,7 @@ func (s *domlogStats) addTraffic(o *domlogStats, ip string, pending bool) {
 	}
 	for agent, n := range o.uaCat[ip] {
 		if (agent == uaKindClaimedBotPending) == pending {
-			s.uaCat[ip][agent] += n
+			s.uaCat[ip][agent] += n - copies[copyAgent+copyUse(agent)]
 		}
 	}
 }
@@ -405,36 +437,58 @@ func (s *domlogStats) addScans(ip string, cfg *config.Config, from []spreadPart)
 		errs, reqs int
 		cost       int // errors missing to the limit, in hundredths
 		paths      map[string]struct{}
-		logs       []int
-		stats      []*domlogStats
-	}
-	windows := make(map[int]map[string]*owner)
-	collect := func(n, i int, o *domlogStats) {
-		if o.scannerReqs[ip] == 0 {
-			return
-		}
-		if windows[n] == nil {
-			windows[n] = make(map[string]*owner)
-		}
-		w := windows[n][from[i].writer]
-		if w == nil {
-			w = &owner{paths: make(map[string]struct{})}
-			windows[n][from[i].writer] = w
-		}
-		w.errs, w.reqs = w.errs+o.scannerErr[ip], w.reqs+o.scannerReqs[ip]
-		maps.Copy(w.paths, o.scannerPaths[ip])
-		w.logs, w.stats = append(w.logs, i), append(w.stats, o)
-	}
-	for i, l := range from {
-		// Window zero holds the current requests of an address reported before.
-		collect(0, i, l.stats)
-		for n, w := range l.stats.scannerWindows {
-			collect(n, i, w)
-		}
+		logs       []spreadPart
 	}
 	minReq, pct, minPaths, _ := s.scannerThresholds(cfg)
-	counted := make(map[int]bool)
-	for n, byName := range windows {
+	windows := make(map[int][]spreadPart)
+	collect := func(n int, l spreadPart, o *domlogStats) {
+		reqs, errs := o.scannerReqs[ip], o.scannerErr[ip]
+		if reqs == 0 || scannerProfilePasses(reqs, errs, len(o.scannerPaths[ip]), minReq, pct, minPaths) {
+			return
+		}
+		log := *l.accountLog
+		log.stats = o
+		windows[n] = append(windows[n], spreadPart{&log, errs})
+	}
+	for _, l := range from {
+		collect(0, l, l.stats)
+		for n, w := range l.stats.scannerWindows {
+			collect(n, l, w)
+		}
+	}
+	// The alert describes the newest qualifying window only.
+	for _, n := range slices.Sorted(maps.Keys(windows)) {
+		parts := windows[n]
+		if len(parts) < 2 {
+			continue
+		}
+		discount := make(map[*domlogStats]int)
+		for i, l := range parts {
+			o := l.stats
+			if copies := o.overlap(ip, parts); copies != nil {
+				shared := o.sharedTLS[ip]
+				discount[o] += copies[copyScanner] - shared.otherRequests
+				discount[shared.other] += shared.otherRequests
+				parts[i].n -= copies[copyErrors]
+			}
+		}
+		byName := make(map[string]*owner)
+		for _, l := range parts {
+			o := l.stats
+			reqs := o.scannerReqs[ip] - discount[o]
+			if reqs == 0 && l.n == 0 {
+				continue
+			}
+			w := byName[l.writer]
+			if w == nil {
+				w = &owner{paths: make(map[string]struct{})}
+				byName[l.writer] = w
+			}
+			w.errs += l.n
+			w.reqs += reqs
+			maps.Copy(w.paths, o.scannerPaths[ip])
+			w.logs = append(w.logs, l)
+		}
 		var scanned []*owner
 		spare := 0
 		for _, name := range sortedKeys(byName) {
@@ -478,28 +532,30 @@ func (s *domlogStats) addScans(ip string, cfg *config.Config, from []spreadPart)
 		// Judged above. The total of all logs that count can be below the limit.
 		w.scannerThresholds(cfg)
 		w.scannerPct = 0
+		var used, included []spreadPart
 		for _, owner := range scanned {
-			for i, o := range owner.stats {
-				counted[owner.logs[i]] = counted[owner.logs[i]] || o.scannerErr[ip] > 0
-				w.addTraffic(o, ip, true)
-				w.scannerErr[ip] += o.scannerErr[ip]
-				w.scannerReqs[ip] += o.scannerReqs[ip]
+			included = append(included, owner.logs...)
+		}
+		for _, owner := range scanned {
+			w.scannerErr[ip] += owner.errs
+			w.scannerReqs[ip] += owner.reqs
+			for _, l := range owner.logs {
+				o := l.stats
+				if l.n > 0 {
+					used = append(used, l)
+				}
+				w.addTraffic(o, ip, true, o.overlap(ip, included))
 				copySet(w.scannerPaths, o.scannerPaths, ip)
-				if _, ok := w.scannerSamples[ip]; !ok && o.scannerErr[ip] > 0 {
+				if _, ok := w.scannerSamples[ip]; !ok && l.n > 0 {
 					w.scannerSamples[ip] = o.scannerSamples[ip]
 				}
 				w.trackScannerTime(ip, o.scannerTimes[ip].first)
 				w.trackScannerTime(ip, o.scannerTimes[ip].last)
 			}
 		}
+		return used
 	}
-	var used []spreadPart
-	for i, l := range from {
-		if counted[i] {
-			used = append(used, l)
-		}
-	}
-	return used
+	return nil
 }
 
 func copySet(to, from map[string]map[string]struct{}, ip string) {

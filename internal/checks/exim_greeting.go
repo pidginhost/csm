@@ -34,13 +34,19 @@ func EximAcceptsJunkHelo() bool {
 func eximRefusesParentheses(settings string) bool {
 	hosts, chars := false, false
 	for line := range strings.Lines(settings) {
-		name, value, _ := strings.Cut(line, "=")
+		name, value, ok := strings.Cut(line, "=")
 		value = strings.TrimSpace(value)
 		switch strings.TrimSpace(name) {
 		case "helo_accept_junk_hosts":
-			hosts = value == ""
+			if !ok || hosts || value != "" {
+				return false
+			}
+			hosts = true
 		case "helo_allow_chars":
-			chars = !strings.ContainsAny(value, "()")
+			if !ok || chars || strings.ContainsAny(value, "()") {
+				return false
+			}
+			chars = true
 		}
 	}
 	return hosts && chars

@@ -80,6 +80,7 @@ type commentPost struct {
 	commentRequest
 	log    commentLogKind
 	domain string
+	userID string
 }
 
 type commentSiteRequest struct {
@@ -97,12 +98,14 @@ type siteRequest struct {
 
 // copyUse names a counter of request volume. Counters with their own window
 // or their own subset of the requests match copies on their own.
-type copyUse uint8
+type copyUse int
 
 const (
 	copyRequests copyUse = iota
 	copyErrors
 	copyCrawl
+	copyScanner
+	copyAgent // plus the User-Agent kind
 )
 
 type commentTLSLog struct {
@@ -218,10 +221,19 @@ func tlsCopy(kind commentLogKind, surplus int) bool {
 	return surplus >= 0
 }
 
-// loggedTwice reports whether rec, which counts toward check, is a second
-// record of a request another log already supplied.
-func (s *domlogStats) loggedTwice(check string, rec accessLogRecord, ip string) bool {
-	return s.commentCopies.duplicate(loggedPost(check, rec, ip))
+// recordWPRequest keeps the copies too. A central entry can match a
+// different site when only some of the logs contribute to a spread alert.
+func (s *domlogStats) recordWPRequest(check string, rec accessLogRecord, ip, userID string) {
+	post := loggedPost(check, rec, ip)
+	post.userID = userID
+	if s.wpRequests == nil {
+		s.wpRequests = make(map[string]map[string][]commentPost)
+	}
+	if s.wpRequests[check] == nil {
+		s.wpRequests[check] = make(map[string][]commentPost)
+	}
+	s.wpRequests[check][ip] = append(s.wpRequests[check][ip], post)
+	s.countWPRequest(check, post)
 }
 
 // loggedPost is what the copies of a request that counts toward check share.
@@ -234,7 +246,7 @@ func loggedPost(check string, rec accessLogRecord, ip string) commentPost {
 	}
 }
 
-// siteCopy is loggedTwice for the volume counters. They hold every request
+// siteCopy matches records for volume counters. They hold every request
 // of a window, so only the two TLS logs of one site are matched.
 func (s *domlogStats) siteCopy(use copyUse, rec accessLogRecord, ip string) bool {
 	delta := 1
@@ -278,16 +290,18 @@ func (s *domlogStats) countCommentPost(rec accessLogRecord, ip string, r scanRec
 	if rec.Domain != "" && withinHTTPFloodWindow(rec.Time, cfg, s.scanTime) {
 		s.recordAbuseDomain("wp_comment_flood", ip, rec.Domain)
 	}
-	post := loggedPost("wp_comment_flood", rec, ip)
-	if s.comments == nil {
-		s.comments = make(map[string][]commentPost)
-	}
-	s.comments[ip] = append(s.comments[ip], post)
-	s.countComment(post)
+	s.recordWPRequest("wp_comment_flood", rec, ip, "")
 }
 
-func (s *domlogStats) countComment(post commentPost) {
+func (s *domlogStats) countWPRequest(check string, post commentPost) {
 	if s.commentCopies.duplicate(post) {
+		return
+	}
+	if check == "wp_user_enumeration" && s.repeatsUserLookup(post.ip, post.domain, post.userID) {
+		return
+	}
+	if check != "wp_comment_flood" {
+		s.counted(check)[post.ip]++
 		return
 	}
 	s.commentPosts[post.ip]++
@@ -298,4 +312,78 @@ func (s *domlogStats) countComment(post commentPost) {
 		s.commentSites[post.ip] = make(map[string]struct{})
 	}
 	s.commentSites[post.ip][post.domain] = struct{}{}
+}
+
+// tlsOverlap is the part of one site's volume also present in another
+// owner's log. It is subtracted only when both contribute to a finding.
+type tlsOverlap struct {
+	other  *domlogStats
+	counts map[copyUse]int
+	// Errors seen only on this side need their own request. Deduct
+	// those copies from the other side's denominator instead.
+	otherRequests int
+}
+
+func (s *domlogStats) finishSiteCopies(domain, first, second string) {
+	source := func(writer string) *domlogStats {
+		if writer == "" {
+			return s
+		}
+		if l := s.accountLogs[writer+":"+domain]; l != nil {
+			return l.stats
+		}
+		return nil
+	}
+	if first == "" {
+		first, second = second, first
+	}
+	a, b := source(first), source(second)
+	if a != nil && b != nil && a != b {
+		a.matchSiteCopies(domain, b)
+		if b == s && s.unverified != nil {
+			a.matchSiteCopies(domain, s.unverified)
+		}
+	}
+	if a != nil {
+		a.dropSiteCopies(domain)
+	}
+	if b != nil && b != a {
+		b.dropSiteCopies(domain)
+	}
+}
+
+func (s *domlogStats) matchSiteCopies(domain string, other *domlogStats) {
+	for key, n := range s.siteCopies[domain] {
+		m := other.siteCopies[domain][key]
+		if n == 0 || m == 0 || (n < 0) == (m < 0) {
+			continue
+		}
+		sign := 1
+		if n < 0 {
+			sign = -1
+		}
+		n, m = n*sign, -m*sign
+		if s.sharedTLS == nil {
+			s.sharedTLS = make(map[string]*tlsOverlap)
+		}
+		if s.sharedTLS[key.ip] == nil {
+			s.sharedTLS[key.ip] = &tlsOverlap{other: other, counts: make(map[copyUse]int)}
+		}
+		shared := s.sharedTLS[key.ip]
+		copies := min(n, m)
+		shared.counts[key.use] += copies
+		if key.use == copyScanner {
+			key.use = copyErrors
+			ownErrors := sign * s.siteCopies[domain][key]
+			otherErrors := -sign * other.siteCopies[domain][key]
+			// Keep the excess errors among the unmatched requests first.
+			unmatched := n - copies
+			shared.otherRequests += max(0, ownErrors-otherErrors-unmatched)
+		}
+	}
+	for n, w := range s.scannerWindows {
+		if o := other.scannerWindows[n]; o != nil {
+			w.matchSiteCopies(domain, o)
+		}
+	}
 }
