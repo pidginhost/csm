@@ -330,7 +330,7 @@ lines:
 		for dest := range SplitValiasDests(line) {
 			action := filterAction{verb: "deliver", arg: dest}
 			switch {
-			case strings.HasPrefix(dest, "|"):
+			case isPipeDest(dest):
 				action.verb, action.unresolved = "pipe", IsPipeForwarder(dest)
 			case strings.HasPrefix(dest, ":include:"):
 				action.unresolved = true

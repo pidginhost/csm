@@ -100,16 +100,18 @@ func TestAuditValiasFilePreservesExecutableWhitespace(t *testing.T) {
 	}
 }
 
+// A backslash can turn a quoted pipe into an address for Exim, and cPanel writes
+// none in its own pipes. So a built-in with one is reported, as it is written.
 func TestParseValiasEntriesEscapedPipeQuotes(t *testing.T) {
 	content := `bob@example.com: "|\"/usr/local/cpanel/bin/autorespond\" \"a,b\" bob@example.com", "|/home/bob/relay"` + "\n"
 	entries, err := ParseValiasEntries(strings.NewReader(content), "example.com")
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("entries = %+v, err = %v; want two destinations", entries, err)
 	}
-	if want := `|"/usr/local/cpanel/bin/autorespond" "a,b" bob@example.com`; entries[0].Dest != want {
+	if want := `"|\"/usr/local/cpanel/bin/autorespond\" \"a,b\" bob@example.com"`; entries[0].Dest != want {
 		t.Errorf("builtin destination = %q, want %q", entries[0].Dest, want)
 	}
-	if IsPipeForwarder(entries[0].Dest) || !IsPipeForwarder(entries[1].Dest) {
+	if !IsPipeForwarder(entries[0].Dest) || !IsPipeForwarder(entries[1].Dest) {
 		t.Fatalf("wrong pipe classification: %+v", entries)
 	}
 	if entries[1].Dest != "|/home/bob/relay" {

@@ -160,7 +160,7 @@ func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 
 // unquoteValiasDest strips one pair of double or single quotes that encloses
 // the whole destination. cPanel writes pipe and command destinations quoted
-// ("|/path args"), and the pipe detector keys on the leading "|".
+// ("|/path args"). Any other quotes stay, and mark a pipe as not from cPanel.
 func unquoteValiasDest(s string) string {
 	s = strings.Trim(s, eximSpace)
 	if s == "" || s[0] != '"' && s[0] != '\'' {
@@ -174,30 +174,25 @@ func unquoteValiasDest(s string) string {
 		end++
 	}
 	if end != len(s)-1 {
-		// These quotes are part of an address. They must not hide a command.
-		if bare := strings.Trim(s, `"'`+eximSpace); isPipeOrFile(bare) {
-			return bare
-		}
 		return s
 	}
-	s = strings.Trim(s[1:end], eximSpace)
-	// The redirect router removes one backslash layer in double-quoted
-	// pipes/files before the pipe transport splits command arguments.
-	if quote == '"' && isPipeOrFile(s) {
-		var b strings.Builder
-		for i := 0; i < len(s); i++ {
-			if s[i] == '\\' && i+1 < len(s) {
-				i++
-			}
-			b.WriteByte(s[i])
+	bare := strings.Trim(s[1:end], eximSpace)
+	if quote == '\'' || !strings.HasPrefix(bare, "|") && !strings.HasPrefix(bare, "/") || !strings.Contains(bare, `\`) {
+		return bare
+	}
+	// Exim removes one backslash layer from a pipe or file, but first tries the
+	// text as an address. Decode only what is reported either way.
+	var b strings.Builder
+	for i := 0; i < len(bare); i++ {
+		if bare[i] == '\\' && i+1 < len(bare) {
+			i++
 		}
-		return b.String()
+		b.WriteByte(bare[i])
+	}
+	if decoded := b.String(); IsPipeForwarder(decoded) || isDevNullForwarder(decoded) {
+		return decoded
 	}
 	return s
-}
-
-func isPipeOrFile(dest string) bool {
-	return strings.HasPrefix(dest, "|") || strings.HasPrefix(dest, "/")
 }
 
 // SplitValiasDests visits every destination in a raw valiases list, unquoted.
@@ -255,10 +250,15 @@ func walkValiasCommas(dest string, visit func(int) bool) bool {
 // "|/program <user@example.com>".
 var pipeReadAsAddress = regexp.MustCompile(`[<(]|[ \t\r\n\v\f][@.]`)
 
+// isPipeDest also accepts a pipe that kept its quotes.
+func isPipeDest(dest string) bool {
+	return strings.HasPrefix(strings.TrimLeft(dest, `"'`+eximSpace), "|")
+}
+
 // IsPipeForwarder returns true if the destination is a pipe forwarder,
 // excluding pipes whose executed command is a cPanel built-in.
 func IsPipeForwarder(dest string) bool {
-	return strings.HasPrefix(dest, "|") && (!isSafePipe(dest) || pipeReadAsAddress.MatchString(dest))
+	return isPipeDest(dest) && (dest[0] != '|' || !isSafePipe(dest) || pipeReadAsAddress.MatchString(dest))
 }
 
 // isDevNullForwarder returns true if the destination is /dev/null.

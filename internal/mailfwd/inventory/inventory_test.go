@@ -217,6 +217,9 @@ func TestParseForwarderReadsDestinationsAsEximDoes(t *testing.T) {
 			{Address: "bob@example.com (a, b)", Domain: "example.com", Provider: ProviderLocal},
 			{Address: "ext@gmail.com", Domain: "gmail.com", Provider: ProviderGmail},
 		},
+		`bob@example.com: "|/usr/local/cpanel/bin/boxtrapper x"@drop.example`: {
+			{Address: `"|/usr/local/cpanel/bin/boxtrapper x"@drop.example`, Domain: "drop.example", Provider: ProviderExternal},
+		},
 		"bob@example.com: ext@gmail.com (Bob)": {
 			{Address: "ext@gmail.com (Bob)", Domain: "gmail.com", Provider: ProviderGmail},
 		},

@@ -83,21 +83,32 @@ func TestValiasDestsAreJudgedAsEximReadsThem(t *testing.T) {
 	local := map[string]bool{"example.com": true}
 	const quiet, outside, pipe = "quiet", "outside", "pipe"
 	for dest, want := range map[string]string{
-		`"a"@drop.example (@example.com`:                                            outside,
-		`"a"@drop.example (@example.com)`:                                           outside,
-		`'a'@drop.example (@example.com'`:                                           outside,
-		`(@example.com)"a,b"@drop.example(@example.com@."@example.com"`:             outside,
-		`bob@example.com, "a,b"@drop.example (@example.com`:                         outside,
-		`"evil@drop.example"`:                                                       outside,
-		`"a"@drop.example (@example.com"`:                                           outside, // refused
-		`"a@drop.example (@example.com`:                                             outside, // refused
-		`"|/home/u/x.sh a,b"`:                                                       pipe,
-		`"|/home/u/x.sh" b"`:                                                        pipe,
-		`"|/home/u/x.sh, y`:                                                         pipe, // refused
-		`|/usr/local/cpanel/bin/autorespond <evil@drop.example>`:                    pipe,
-		`|/usr/local/cpanel/bin/autorespond (c)@drop.example`:                       pipe,
-		`|/usr/local/cpanel/bin/autorespond @drop.example`:                          pipe,
-		`|/usr/local/cpanel/bin/autorespond .evil@drop.example`:                     pipe,
+		`"a"@drop.example (@example.com`:                                outside,
+		`"a"@drop.example (@example.com)`:                               outside,
+		`'a'@drop.example (@example.com'`:                               outside,
+		`(@example.com)"a,b"@drop.example(@example.com@."@example.com"`: outside,
+		`bob@example.com, "a,b"@drop.example (@example.com`:             outside,
+		`"evil@drop.example"`:                                           outside,
+		`"a"@drop.example (@example.com"`:                               outside, // refused
+		`"a@drop.example (@example.com`:                                 outside, // refused
+		`"|/home/u/x.sh a,b"`:                                           pipe,
+		`"|/home/u/x.sh" b"`:                                            pipe,
+		`"|/home/u/x.sh, y`:                                             pipe, // refused
+		`|/usr/local/cpanel/bin/autorespond <evil@drop.example>`:        pipe,
+		`|/usr/local/cpanel/bin/autorespond (c)@drop.example`:           pipe,
+		`|/usr/local/cpanel/bin/autorespond @drop.example`:              pipe,
+		`|/usr/local/cpanel/bin/autorespond .evil@drop.example`:         pipe,
+		// Exim reads a backslash as part of an address, so these are outside
+		// addresses and not cPanel pipes. A quoted local part is one too.
+		`"|/usr/local/cpanel/bin/boxtrapper\ x@drop.example"`:                       pipe,
+		"\"|/usr/local/cpanel/bin/boxtrapper\\\tx@drop.example\"":                   pipe,
+		`"|\"/usr/local/cpanel/bin/boxtrapper\"@drop.example"`:                      pipe,
+		`|/usr/local/cpanel/bin/boxtrapper\ x@drop.example`:                         pipe,
+		`"|/usr/local/cpanel/bin/autorespond b@example.com /home/u"@drop.example`:   pipe,
+		`"|/usr/local/cpanel/bin/boxtrapper x"@drop.example`:                        pipe,
+		`'|/usr/local/cpanel/bin/boxtrapper' <evil@drop.example>`:                   pipe,
+		`"/x\(Bob <evil@drop.example>"`:                                             outside,
+		`"/home/u/mail/x\ y"`:                                                       quiet,
 		`"a"@example.com (@drop.example`:                                            quiet,
 		`"bob@example.com"`:                                                         quiet,
 		`"bob smith"@example.com`:                                                   quiet,
