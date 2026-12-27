@@ -31,3 +31,44 @@ func TestIframePhishingUsesActiveFrameAttributes(t *testing.T) {
 		t.Errorf("missed full-screen frame: %q", got)
 	}
 }
+
+// A browser applies nested rules, closes open blocks at the end of the sheet
+// and lets a fixed wrapper carry the frame.
+func TestIframePhishingFollowsStylesheetStructure(t *testing.T) {
+	const frame = `<iframe src="//evil.example/login" class="hero"></iframe>`
+	const tall = `<iframe src="//evil.example/login" style="height:100vh"></iframe>`
+	for name, page := range map[string]string{
+		"media query":        `<style>@media screen{p{margin:0}iframe{width:100%}}</style>` + frame,
+		"nested conditions":  `<style>@layer a{@supports (display:grid){.hero{position:fixed}}}</style>` + frame,
+		"nested rule":        `<style>body{margin:0;iframe{width:100%}}</style>` + frame,
+		"before nested rule": `<style>.hero{position:fixed;p{margin:0}}</style>` + frame,
+		"unclosed rule":      `<style>iframe{width:100%</style>` + frame,
+		"after import":       `<style>@import "a.css";iframe{width:100%}</style>` + frame,
+		"brace in string":    `<style>p:after{content:"}{"}iframe{width:100%}</style>` + frame,
+		"comment in string":  `<style>p:after{content:"/*"}iframe{width:100%}</style>` + frame,
+		"comment in address": `<style>p{background:url(/*)}iframe{width:100%}</style>` + frame,
+		"selector list":      `<style>:is(p > a, iframe){width:100%}</style>` + frame,
+		"attribute selector": `<style>[class="hero"]{width:100%}</style>` + frame,
+		"selector case":      `<style>.HERO{width:100%}</style>` + frame,
+		"fixed wrapper":      `<style>#w{position:fixed}</style><div id="w">` + frame + `</div>`,
+		"wrapper style":      `<div style="top:0;position:fixed">` + frame + `</div>`,
+		"viewport units":     tall,
+		"minimum width":      `<style>iframe{min-width:100%}</style>` + frame,
+	} {
+		if got := iframePhishing([]byte(page)); !strings.Contains(got, "evil.example/login") {
+			t.Errorf("%s: missed the full-screen frame", name)
+		}
+	}
+	const small = `<iframe src="//video.example/embed" width="560"></iframe>`
+	for name, page := range map[string]string{
+		"commented rule":  `<style>/* iframe{width:100%} */</style>` + small,
+		"other element":   `<style>@media screen{img{width:100%}.menu{position:fixed}}</style>` + small,
+		"text in string":  `<style>p:after{content:"iframe{width:100%}"}</style>` + small,
+		"full-width page": `<style>html,body{width:100%;height:100%}</style>` + small,
+		"fixed neighbour": `<style>#menu{position:fixed}</style><div id="menu"></div>` + small,
+	} {
+		if got := iframePhishing([]byte(page)); got != "" {
+			t.Errorf("%s: small frame reported as %q", name, got)
+		}
+	}
+}

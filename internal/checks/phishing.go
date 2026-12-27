@@ -1780,7 +1780,12 @@ func AnalyzeCredentialLog(data []byte, path string) (detail string, credentials 
 // Layer 7: Iframe phishing
 // ---------------------------------------------------------------------------
 
-var fullscreenStyle = regexp.MustCompile(`(?i)(?:^|;)\s*(?:(?:width|height)\s*:\s*100%|position\s*:\s*fixed\b)`)
+var (
+	fixedStyle      = regexp.MustCompile(`(?i)(?:^|;)\s*position\s*:\s*fixed\b`)
+	fullscreenStyle = regexp.MustCompile(`(?i)(?:^|;)\s*(?:(?:min-)?(?:width|height)\s*:\s*100(?:%|[sld]?v[wh]\b)|position\s*:\s*fixed\b)`)
+	simpleSelector  = regexp.MustCompile(`^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)`)
+	selectorPart    = regexp.MustCompile(`[.#][\w-]+`)
+)
 
 // checkIframePhishing checks small HTML files for iframe-based phishing -
 // a minimal HTML page that just loads an external phishing page in a full-screen iframe.
@@ -1811,7 +1816,7 @@ func iframePhishing(page []byte) string {
 		return ""
 	}
 	var frames []*html.Node
-	fullscreen := make(map[string]bool)
+	var rules []cssRule
 elements:
 	for node := range doc.Descendants() {
 		if node.Type != html.ElementNode || node.Data != "style" && node.Data != "iframe" {
@@ -1825,30 +1830,18 @@ elements:
 		if node.Data == "iframe" {
 			frames = append(frames, node)
 		} else if node.FirstChild != nil {
-			forStylesheetRules(node.FirstChild.Data, func(selectors, declarations string) {
-				if !fullscreenStyle.MatchString(declarations) {
-					return
-				}
-				for selector := range strings.SplitSeq(selectors, ",") {
-					// Only the last component selects the frame itself.
-					selector = strings.TrimSpace(selector)
-					if i := strings.LastIndexAny(selector, " \r\n\t>+~"); i >= 0 {
-						selector = selector[i+1:]
-					}
-					// HTML tag names ignore case. Class names and IDs do not.
-					if len(selector) >= len("iframe") && strings.EqualFold(selector[:len("iframe")], "iframe") {
-						selector = "iframe" + selector[len("iframe"):]
-					}
-					fullscreen[selector] = true
-				}
-			})
+			rules = append(rules, stylesheetRules(node.FirstChild.Data)...)
 		}
 	}
 	shortPage := sync.OnceValue(func() bool { return visibleTextLen(string(page)) <= 40 })
 	for _, frame := range frames {
 		var src string
 		var srcSet, inlineDocument bool
-		isFullscreen := fullscreen["iframe"] || fullscreen["*"]
+		isFullscreen := styledBy(frame, rules, fullscreenStyle)
+		// A fixed wrapper covers the page with whatever it holds.
+		for parent := range frame.Ancestors() {
+			isFullscreen = isFullscreen || styledBy(parent, rules, fixedStyle)
+		}
 		for _, attr := range frame.Attr {
 			switch attr.Key {
 			case "src":
@@ -1859,14 +1852,6 @@ elements:
 				inlineDocument = true
 			case "width", "height":
 				isFullscreen = isFullscreen || strings.TrimSpace(attr.Val) == "100%"
-			case "style":
-				isFullscreen = isFullscreen || fullscreenStyle.MatchString(stripCSSComments(attr.Val))
-			case "class":
-				for _, class := range strings.Fields(attr.Val) {
-					isFullscreen = isFullscreen || fullscreen["."+class] || fullscreen["iframe."+class]
-				}
-			case "id":
-				isFullscreen = isFullscreen || fullscreen["#"+attr.Val] || fullscreen["iframe#"+attr.Val]
 			}
 		}
 		if inlineDocument || !externalPageURL(src) {
@@ -2277,6 +2262,132 @@ func collectHiddenStylesheetSelectors(css string, hiddenClasses, hiddenIDs map[s
 			}
 		}
 	})
+}
+
+// styledBy reports whether the element's own style or a stylesheet rule that
+// may select it has a matching declaration.
+func styledBy(node *html.Node, rules []cssRule, declaration *regexp.Regexp) bool {
+	for _, attr := range node.Attr {
+		if attr.Key != "style" {
+			continue
+		}
+		for _, rule := range stylesheetRules(attr.Val) {
+			if declaration.MatchString(rule.declarations) {
+				return true
+			}
+		}
+	}
+	for _, rule := range rules {
+		if declaration.MatchString(rule.declarations) && maySelect(rule.selectors, node) {
+			return true
+		}
+	}
+	return false
+}
+
+// maySelect compares the names in the last part of each selector with the
+// element. Anything it cannot resolve counts as a match, so an unusual
+// selector does not hide the rule.
+func maySelect(selectors string, node *html.Node) bool {
+	if node.Type != html.ElementNode {
+		return false
+	}
+	if strings.ContainsAny(selectors, `([\|&@`) {
+		return true
+	}
+	var classes []string
+	var id string
+	for _, attr := range node.Attr {
+		switch attr.Key {
+		case "class":
+			classes = strings.Fields(attr.Val)
+		case "id":
+			id = attr.Val
+		}
+	}
+	for selector := range strings.SplitSeq(selectors, ",") {
+		selector = strings.TrimSpace(selector)
+		selector = selector[strings.LastIndexAny(selector, " \r\n\t\f>+~")+1:]
+		parts := simpleSelector.FindStringSubmatch(selector)
+		matches := parts[1] == "" || parts[1] == "*" || strings.EqualFold(parts[1], node.Data)
+		// Without a doctype, class names and IDs ignore case.
+		for _, part := range selectorPart.FindAllString(parts[2], -1) {
+			sameName := func(name string) bool { return strings.EqualFold(name, part[1:]) }
+			if part[0] == '#' {
+				matches = matches && sameName(id)
+			} else {
+				matches = matches && slices.ContainsFunc(classes, sameName)
+			}
+		}
+		if matches {
+			return true
+		}
+	}
+	return false
+}
+
+type cssRule struct{ selectors, declarations string }
+
+// stylesheetRules returns every block with its own declarations, at any depth.
+// Like a browser, it closes open blocks at the end of the text. Declarations
+// outside any block, as in a style attribute, have no selector.
+func stylesheetRules(css string) []cssRule {
+	var rules []cssRule
+	open := []cssRule{{}}
+	var text strings.Builder
+	flush := func() {
+		open[len(open)-1].declarations += text.String() + ";"
+		text.Reset()
+	}
+	for i := 0; i < len(css); {
+		end := i + 1
+		switch c := css[i]; {
+		case strings.HasPrefix(css[i:], "/*"):
+			n := strings.Index(css[i+2:], "*/")
+			if n < 0 {
+				i = len(css)
+			} else {
+				i += n + 4
+			}
+			continue
+		case c == '\\':
+			end = min(i+2, len(css))
+		case c == '"' || c == '\'':
+			for end < len(css) && css[end] != c && css[end] != '\n' {
+				if css[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			end = min(end+1, len(css))
+		case c == '(' && i >= 3 && strings.EqualFold(css[i-3:i], "url") && !strings.HasPrefix(strings.TrimLeft(css[end:], " \t\r\n\f"), `"`) && !strings.HasPrefix(strings.TrimLeft(css[end:], " \t\r\n\f"), "'"):
+			// An address without quotes has no comments in it.
+			if n := strings.IndexByte(css[i:], ')'); n >= 0 {
+				end = i + n + 1
+			}
+		case c == '{':
+			open = append(open, cssRule{selectors: strings.TrimSpace(text.String())})
+			text.Reset()
+			i = end
+			continue
+		case c == '}':
+			flush()
+			if len(open) > 1 {
+				rules = append(rules, open[len(open)-1])
+				open = open[:len(open)-1]
+			}
+			i = end
+			continue
+		case c == ';':
+			flush()
+			i = end
+			continue
+		}
+		text.WriteString(css[i:end])
+		i = end
+	}
+	flush()
+	return append(rules, open...)
 }
 
 func forStylesheetRules(css string, visit func(selectors, declarations string)) {
