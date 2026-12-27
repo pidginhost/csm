@@ -239,7 +239,7 @@ func TestExposureRevisitRestoresFileNameAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.SetLatestFindings(found)
-	if err := st.Close(); err != nil {
+	if err = st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	st, err = state.Open(dir)
