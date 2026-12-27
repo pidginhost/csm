@@ -3000,7 +3000,7 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// its parenthesis, and an argument list that spans lines.
 	shellCalls := phpCallSpans(structure, phpShellCallNames)
 	hasShellFunc := len(shellCalls) > 0
-	sameLineShellRequest := phpSpansReadRequest(commentStripped, shellCalls)
+	sameLineShellRequest := phpSpansReadRequest(commentStripped, structure, shellCalls)
 	for _, sf := range shellFuncs {
 		if containsStandaloneFunc(contentLower, sf) {
 			hasShellFunc = true
