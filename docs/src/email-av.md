@@ -174,4 +174,5 @@ Release rejects other subdirectories, and hash-directory symlinks outside the tr
 - An entry without readable metadata and without message files is removed after 30 days. One that holds a message file stays for inspection.
 - A failed rollback retains the remaining quarantine files.
 - Release restores the body before publishing the queue header.
+- If a release or quarantine stopped halfway and the body is in the mail queue, the header stays in quarantine past 30 days. CSM logs an error every hour until you release the message again or delete it.
 - Storage failures retain metadata and report the affected paths.

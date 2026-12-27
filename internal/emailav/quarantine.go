@@ -321,7 +321,8 @@ func bodyDigest(body *os.File) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// cleanReleased removes release records older than cutoff.
+// cleanReleased removes release records older than cutoff. An entry that still
+// exists needs its record: finishing its release cannot write a new one.
 func (q *Quarantine) cleanReleased(cutoff time.Time) error {
 	dir := filepath.Join(q.baseDir, releasedDirName)
 	entries, err := os.ReadDir(dir)
@@ -334,11 +335,32 @@ func (q *Quarantine) cleanReleased(cutoff time.Time) error {
 		if err != nil || !info.ModTime().Before(cutoff) {
 			continue
 		}
+		if _, err := os.Lstat(filepath.Join(q.baseDir, entry.Name())); err == nil {
+			continue
+		}
 		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkBodyNotQueued fails while an entry holds the header of a message whose
+// body is in the queue. A release or quarantine that stopped halfway leaves
+// that, and the header exists nowhere else.
+func (q *Quarantine) checkBodyNotQueued(msgID, spoolDir string) error {
+	if _, err := os.Lstat(filepath.Join(q.baseDir, msgID, msgID+"-H")); os.IsNotExist(err) {
+		return nil
+	}
+	body := filepath.Join(spoolDir, msgID+"-D")
+	_, err := os.Lstat(body)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("its body is still in the mail queue at %s; release the message again or delete it", body)
 }
 
 // DeleteMessage permanently removes a quarantined message. Unlike
@@ -354,7 +376,7 @@ func (q *Quarantine) DeleteMessage(msgID string) error {
 }
 
 // CleanExpired removes quarantine directories and release records older than
-// maxAge.
+// maxAge. It keeps and reports an entry with the only header of a queued body.
 // Returns the number of directories cleaned.
 func (q *Quarantine) CleanExpired(maxAge time.Duration) (int, error) {
 	entries, err := os.ReadDir(q.baseDir)
@@ -367,7 +389,7 @@ func (q *Quarantine) CleanExpired(maxAge time.Duration) (int, error) {
 
 	cleaned := 0
 	cutoff := time.Now().Add(-maxAge)
-	firstErr := q.cleanReleased(cutoff)
+	errs := []error{q.cleanReleased(cutoff)}
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Name() == releasedDirName {
 			continue
@@ -375,8 +397,8 @@ func (q *Quarantine) CleanExpired(maxAge time.Duration) (int, error) {
 		meta, err := q.readMetadata(entry.Name())
 		if err != nil {
 			removed, err := q.removeUnfinished(entry.Name(), cutoff)
-			if err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("removing unfinished entry %s: %w", entry.Name(), err)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("removing unfinished entry %s: %w", entry.Name(), err))
 			}
 			if removed {
 				cleaned++
@@ -387,16 +409,18 @@ func (q *Quarantine) CleanExpired(maxAge time.Duration) (int, error) {
 			// Keep sweeping past a stuck entry, but report it: a silent
 			// failure here leaves the quarantine growing while the sweep
 			// claims success.
+			if err := q.checkBodyNotQueued(entry.Name(), meta.OriginalSpoolDir); err != nil {
+				errs = append(errs, fmt.Errorf("keeping expired entry %s: %w", entry.Name(), err))
+				continue
+			}
 			if err := os.RemoveAll(filepath.Join(q.baseDir, entry.Name())); err != nil {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("removing expired entry %s: %w", entry.Name(), err)
-				}
+				errs = append(errs, fmt.Errorf("removing expired entry %s: %w", entry.Name(), err))
 				continue
 			}
 			cleaned++
 		}
 	}
-	return cleaned, firstErr
+	return cleaned, errors.Join(errs...)
 }
 
 func (q *Quarantine) readMetadata(msgID string) (*QuarantineMetadata, error) {

@@ -853,3 +853,68 @@ func TestCleanExpiredRemovesUnfinishedEntries(t *testing.T) {
 		}
 	}
 }
+
+// A release that failed between body and header leaves the only header in the
+// quarantine. Retention keeps it while the body waits in the queue, and a later
+// release still works.
+func TestCleanExpiredKeepsUnfinishedRelease(t *testing.T) {
+	const id = "2jKPFm-000abc-1X"
+	spool := setupTestSpool(t, id)
+	q := NewQuarantine(filepath.Join(t.TempDir(), "quarantine"))
+	q.allowedSpoolDirs = []string{spool}
+	if err := q.QuarantineMessage(id, spool, &ScanResult{Infected: true}, QuarantineEnvelope{}); err != nil {
+		t.Fatal(err)
+	}
+	oldRename := moveFileRename
+	t.Cleanup(func() { moveFileRename = oldRename })
+	moveFileRename = func(src, dst string) error {
+		if strings.HasSuffix(src, "-H") {
+			return syscall.EIO
+		}
+		return oldRename(src, dst)
+	}
+	if err := q.ReleaseMessage(id); err == nil {
+		t.Fatal("failed release reported success")
+	}
+	moveFileRename = oldRename
+
+	// A negative age makes everything written so far expired.
+	cleaned, err := q.CleanExpired(-time.Hour)
+	if cleaned != 0 || err == nil || !strings.Contains(err.Error(), id) {
+		t.Fatalf("CleanExpired = %d, %v, want the unfinished release kept and reported", cleaned, err)
+	}
+	if err = q.ReleaseMessage(id); err != nil {
+		t.Fatalf("second release: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(spool, id+"-H"))
+	if err != nil || string(data) != "test header data" {
+		t.Fatalf("header not back in the queue: %q, %v", data, err)
+	}
+	body, err := os.Open(filepath.Join(spool, id+"-D"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = body.Close() }()
+	if !q.Released(id, body) {
+		t.Fatal("the release record expired before the release finished")
+	}
+	if _, err := q.CleanExpired(-time.Hour); err != nil || q.Released(id, body) {
+		t.Fatalf("release record kept after the release finished: %v", err)
+	}
+}
+
+// Once the body has left the queue the header is of no use any more.
+func TestCleanExpiredRemovesHeaderWithoutQueuedBody(t *testing.T) {
+	const id = "2jKPFm-000abc-1X"
+	spool := setupTestSpool(t, id)
+	q := NewQuarantine(filepath.Join(t.TempDir(), "quarantine"))
+	if err := q.QuarantineMessage(id, spool, &ScanResult{Infected: true}, QuarantineEnvelope{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(q.baseDir, id, id+"-D")); err != nil {
+		t.Fatal(err)
+	}
+	if cleaned, err := q.CleanExpired(-time.Hour); cleaned != 1 || err != nil {
+		t.Fatalf("CleanExpired = %d, %v, want the entry removed", cleaned, err)
+	}
+}
