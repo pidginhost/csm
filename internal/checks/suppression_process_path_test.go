@@ -413,7 +413,8 @@ func TestExecProgramRequiresTheHostsFile(t *testing.T) {
 			}
 		})
 	}
-	// Btrfs shows stat another device number than the kernel has.
+	// An account can give a file on its own file system any inode number, then
+	// start the host's program. Btrfs shows stat another device, so it looks the same.
 	dir := suppressionPrograms(t)
 	agent := filepath.Join(dir, "agent")
 	info, err := os.Stat(agent)
@@ -421,13 +422,11 @@ func TestExecProgramRequiresTheHostsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, _, _ := configuredIdentity(info)
-	alive(agent).install(t)
-	if got := ExecProgram(500, agent, id.dev+1, id.ino); got != agent {
-		t.Errorf("running host file with another device number = %q, want %q", got, agent)
-	}
-	processView{running: agent}.install(t)
-	if got := ExecProgram(500, agent, id.dev+1, id.ino); got != "" {
-		t.Errorf("exited program on another device = %q, want none", got)
+	for name, view := range map[string]processView{"running": alive(agent), "exited": {running: agent}} {
+		view.install(t)
+		if got := ExecProgram(500, agent, id.dev+1, id.ino); got != "" {
+			t.Errorf("%s: same inode number on another device = %q, want none", name, got)
+		}
 	}
 	if got := ExecProgram(500, dir+"/x/../agent", id.dev, id.ino); got != "" {
 		t.Errorf("unclean path = %q, want none", got)

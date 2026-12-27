@@ -127,7 +127,8 @@ These findings describe a process: `suspicious_process`, `fake_kernel_thread`, `
 - A pattern for an interpreter such as `/usr/bin/bash` or `/usr/bin/python3` covers every process of that interpreter. A pattern for the script it runs does not apply.
 - The pattern applies only when the program is the file at that path on the host. A process that runs another file there, for example in a container, stays reported. A copy that CageFS keeps of a packaged program counts as the same file while it is up to date.
 - A program that only a jail or a container has stays reported, for example one in a CageFS `/tmp`.
-- A program that exits right after it starts keeps its rule. The exceptions are a CageFS copy and a program on Btrfs, which match only while they run.
+- A program that exits right after it starts keeps its rule. The exception is a CageFS copy, which matches only while it runs.
+- On Btrfs a path pattern applies only to findings of the periodic scan. The live exec monitor still reports the program each time it starts, and automatic response can stop it.
 - A program that was deleted or replaced while it runs keeps its rule outside jails and containers. Inside them it is reported until it restarts.
 - Path patterns do not apply to `kernel_mitigation`, `unexplained_root`, `af_alg_socket_use`, `java_spawned_shell`, `direct_smtp_egress` and `perf_php_processes`, which do not name a verified program path.
 

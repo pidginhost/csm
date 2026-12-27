@@ -123,13 +123,12 @@ func ExecProgram(pid int, path string, dev, ino uint64) string {
 			return path
 		}
 	}
-	// A CageFS copy is another file, and Btrfs shows stat another device than
-	// the kernel has. The process can still prove both while it runs.
+	// A CageFS copy is another file. The process can still prove it while it runs.
 	running, err := osFS.Stat(procExePath(pid))
 	if err != nil {
 		return ""
 	}
-	if id, _, ok := configuredIdentity(running); ok && id.ino == ino && isHostProgram(pid, running, path) {
+	if id, _, ok := configuredIdentity(running); ok && id == (siteDirectoryID{dev, ino}) && isHostProgram(pid, running, path) {
 		return path
 	}
 	return ""
