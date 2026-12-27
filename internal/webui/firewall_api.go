@@ -234,6 +234,7 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, fmt.Sprintf("Allow failed: %v", err), http.StatusInternalServerError)
 			return
 		}
+		invalidateIPUndo(req.IP)
 		s.auditLog(r, "firewall_allow", req.IP, fmt.Sprintf("temporary allow %s: %s", dur, req.Reason))
 		writeOK(w, map[string]interface{}{"ip": req.IP, "temporary": true})
 		return
@@ -248,6 +249,7 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, fmt.Sprintf("Allow failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	invalidateIPUndo(req.IP)
 	s.auditLog(r, "firewall_allow", req.IP, "permanent allow: "+req.Reason)
 	writeOK(w, map[string]interface{}{"ip": req.IP, "temporary": false})
 }
@@ -274,6 +276,8 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 	// Audit, incident and threat records key on the canonical spelling.
 	req.IP = parsedIP.String()
 
+	s.threatActionMu.Lock()
+	defer s.threatActionMu.Unlock()
 	allower, ok := s.blocker.(allowRemover)
 	if !ok || allower == nil {
 		writeJSONError(w, "Firewall allow rules are not available", http.StatusServiceUnavailable)
@@ -283,6 +287,7 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, fmt.Sprintf("Remove failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	invalidateIPUndo(req.IP)
 	s.auditLog(r, "firewall_remove_allow", req.IP, "removed allow rule")
 	writeOK(w, map[string]interface{}{"ip": req.IP})
 }

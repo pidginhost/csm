@@ -50,6 +50,9 @@ type undoPayloadIPs struct {
 	// time is a permanent entry.
 	RestoreAllows    map[string]firewall.AllowedEntry `json:"restore_allows,omitempty"`
 	RestoreWhitelist map[string]time.Time             `json:"restore_whitelist,omitempty"`
+	// ExpectedAllows carries every allow rule an address had right after a
+	// bulk whitelist.
+	ExpectedAllows map[string][]firewall.AllowedEntry `json:"expected_allows,omitempty"`
 	// Dismissals carries what a finding dismissal changed so its undo can
 	// list the finding again and re-arm its alerts.
 	Dismissals []state.DismissUndo `json:"dismissals,omitempty"`
@@ -497,11 +500,16 @@ func (s *Server) undoBulkReblock(ips []string, reason string, timeout time.Durat
 
 // undoBulkWhitelist puts each address back as it was before the whitelist:
 // its own allow rule and whitelist entry, its firewall block and its threat
-// evidence. An address the firewall refused to change keeps its whitelist
-// entry, so the page still shows that it is allowed.
+// evidence. An address the firewall refused to change, or that a later
+// decision changed, stays as it is.
 func (s *Server) undoBulkWhitelist(payload undoPayloadIPs) (count int, warnings []string) {
+	whitelist := whitelistDeadlines()
 	for _, ip := range payload.IPs {
 		if _, err := parseAndValidateIP(ip); err != nil {
+			continue
+		}
+		if until, listed := whitelist[ip]; payload.BlockSnapshot && checks.GetThreatDB() != nil && (!listed || !until.IsZero()) {
+			warnings = append(warnings, ip+": whitelist entry changed since the action; undo is no longer available")
 			continue
 		}
 		var priorAllow *firewall.AllowedEntry
@@ -510,7 +518,7 @@ func (s *Server) undoBulkWhitelist(payload undoPayloadIPs) (count int, warnings 
 		}
 		// Leaving the rule the whitelist added would let a mis-whitelisted
 		// attacker bypass every future block.
-		if err := s.restoreWhitelistAllow(ip, priorAllow); err != nil {
+		if err := s.restoreWhitelistAllow(ip, payload, priorAllow); err != nil {
 			warnings = append(warnings, ip+": firewall allow rule not put back: "+err.Error())
 			continue
 		}
@@ -539,7 +547,11 @@ func (s *Server) undoBulkWhitelist(payload undoPayloadIPs) (count int, warnings 
 
 // restoreWhitelistAllow replaces the allow rule a whitelist wrote for ip with
 // the one it had overwritten, or removes it. Rules of other sources stay.
-func (s *Server) restoreWhitelistAllow(ip string, prior *firewall.AllowedEntry) error {
+// It refuses when the address was blocked or its rules changed since.
+func (s *Server) restoreWhitelistAllow(ip string, payload undoPayloadIPs, prior *firewall.AllowedEntry) error {
+	if restorer, ok := s.blocker.(allowRestorer); ok && payload.BlockSnapshot {
+		return restorer.RestoreAllowIfUnchanged(ip, firewall.SourceWhitelist, payload.ExpectedAllows[ip], prior)
+	}
 	if prior != nil && prior.ExpiresAt.IsZero() {
 		if allower, ok := s.blocker.(ipAllower); ok {
 			return allower.AllowIP(ip, prior.Reason, firewall.SourceWhitelist)

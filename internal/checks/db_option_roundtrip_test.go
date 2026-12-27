@@ -69,7 +69,7 @@ func TestBackupAndCleanOption_BackupStoresTrueOriginal(t *testing.T) {
 		return 1, nil
 	})
 	creds := wpDBCreds{dbName: "db1", dbUser: "u", dbHost: "localhost"}
-	if !backupAndCleanOption(creds, "wp_", "opt", original, maliciousURL) || !updated {
+	if backupAndCleanOption(creds, "wp_", "opt", original, maliciousURL) != nil || !updated {
 		t.Fatal("expected backup and update")
 	}
 }

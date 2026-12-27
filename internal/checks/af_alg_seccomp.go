@@ -73,6 +73,7 @@ type SeccompUnitState struct {
 	Unit    string // e.g. "lshttpd.service"
 	Exists  bool   // unit is registered with systemd on this host
 	HasFile bool   // CSM-managed drop-in is present on disk
+	Unknown bool   // systemd did not answer in time, so Exists is not known
 }
 
 // ScanAFAlgSeccompState walks the candidate unit list and returns one
@@ -83,30 +84,35 @@ func ScanAFAlgSeccompState() []SeccompUnitState {
 	var out []SeccompUnitState
 	for _, u := range afAlgSeccompCandidateUnits {
 		s := SeccompUnitState{Unit: u}
-		s.Exists, _ = systemdUnitExists(u)
+		var err error
+		s.Exists, err = systemdUnitExists(u)
+		s.Unknown = err != nil
 		s.HasFile = seccompDropInPresent(u)
 		out = append(out, s)
 	}
 	return out
 }
 
-// SeccompCoverageSummary collapses the per-unit scan into the two
-// numbers an operator cares about: how many existing units have the
-// CSM drop-in, and how many do not.
+// SeccompCoverageSummary collapses the per-unit scan into what an
+// operator cares about: which existing units have the CSM drop-in,
+// which do not, and which could not be checked.
 type SeccompCoverageSummary struct {
 	Covered      []string // existing units with the CSM drop-in
 	Uncovered    []string // existing units without the drop-in
 	NotInstalled []string // candidate units not registered with systemd
+	Unknown      []string // units without the drop-in that systemd did not answer for
 }
 
 // SummarizeAFAlgSeccompCoverage rolls up ScanAFAlgSeccompState into
-// the three-way summary above. Used by the hardening audit and the
+// the summary above. Used by the hardening audit and the
 // CLI status output.
 func SummarizeAFAlgSeccompCoverage() SeccompCoverageSummary {
 	var s SeccompCoverageSummary
 	for _, u := range ScanAFAlgSeccompState() {
 		switch {
-		case !u.Exists:
+		case u.Unknown && !u.HasFile:
+			s.Unknown = append(s.Unknown, u.Unit)
+		case !u.Exists && !u.Unknown:
 			s.NotInstalled = append(s.NotInstalled, u.Unit)
 		case u.HasFile:
 			s.Covered = append(s.Covered, u.Unit)
@@ -170,12 +176,29 @@ func reloadSeccompUnits(units []string) error {
 	}
 	var errs []error
 	for _, u := range units {
-		// systemctl refuses a masked unit, which has no process to replace.
-		if _, err := cmdExec.RunContext(context.Background(), "systemctl", "try-restart", u); err != nil && !commandRefused(err) {
+		_, err := cmdExec.RunContext(context.Background(), "systemctl", "try-restart", u)
+		switch {
+		case err == nil:
+		case !commandRefused(err):
 			errs = append(errs, fmt.Errorf("drop-in changed but may not be in effect, restart the unit: systemctl try-restart %s: %w", u, err))
+		case !systemdUnitNotRunnable(u):
+			errs = append(errs, fmt.Errorf("the service did not restart after its drop-in changed and may be down, check and start it: systemctl try-restart %s: %w", u, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// systemdUnitNotRunnable reports whether systemctl refused a restart because
+// the unit is masked or gone and has no process to replace. Without an answer
+// it is false, so that the refusal is reported.
+func systemdUnitNotRunnable(unit string) bool {
+	out, err := cmdExec.RunContextStdout(context.Background(), "systemctl", "show", "-p", "LoadState", "-p", "ActiveState", unit)
+	if err != nil {
+		return false
+	}
+	props := strings.Fields(string(out))
+	return (slices.Contains(props, "LoadState=masked") || slices.Contains(props, "LoadState=not-found")) &&
+		(slices.Contains(props, "ActiveState=inactive") || slices.Contains(props, "ActiveState=failed"))
 }
 
 // RemoveAFAlgSeccompDropIns deletes every CSM-managed seccomp drop-in

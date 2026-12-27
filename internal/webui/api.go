@@ -1262,6 +1262,7 @@ func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, fmt.Sprintf("Block failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	invalidateIPUndo(req.IP)
 
 	s.auditLog(r, "block_ip", req.IP, req.Reason)
 	// A failure to annotate must not turn a successful block into an error:

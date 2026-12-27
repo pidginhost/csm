@@ -257,6 +257,8 @@ If the timer runs out, CSM rolls back. CSM restores its own firewall table and s
 
 The window also survives a power loss or hard reset: CSM stores the previous rules and the deadline on disk before it applies the change, and settles the window at the next start. If the clock is behind after the restart, the rollback runs at most 60 minutes later. If the copy of the saved blocks is empty, CSM restores the rules, keeps the current saved blocks and allows, and logs a warning.
 
+A confirmation is on disk before the command reports it. If CSM cannot save it, the command fails with the timer already off: run `csm firewall confirm` again, because a power loss could bring the window back.
+
 If the rollback fails, CSM raises a Critical `firewall` finding and retries it, first after seconds and then at most 5 minutes apart, until it succeeds or you run `csm firewall confirm`. `csm status` and `csm doctor` show the error. If it cannot write the saved blocks, for example on a full disk, the current ones stay complete until the retry succeeds.
 
 An older version may have saved every table. If CSM cannot isolate its table after an upgrade, it logs a warning and loads the original snapshot to recover access. This can undo changes to other tables. An empty or incomplete snapshot header leaves the window pending for inspection.
@@ -339,7 +341,7 @@ The Web UI 24 hour action refuses to shorten a permanent or longer block. Unbloc
 
 Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action.
 
-Undo of a bulk whitelist removes only the allow rule that whitelist added. It restores the address's earlier block and an earlier whitelist entry with its end, and leaves other allow rules in place.
+Undo of a bulk whitelist removes only the allow rule that whitelist added. It restores the address's earlier block and an earlier whitelist entry with its end, and leaves other allow rules in place. It skips an address that was blocked since, or whose allow rules or whitelist entry changed since, and names it in the warning.
 
 Blocking a subnet that CSM already blocks automatically replaces its confirmed automatic blocks with one operator block. It keeps the longer remaining lifetime. A permanent block stays permanent. Unbanning an address inside the subnet or lifting the old automatic block leaves the operator block in place. If an earlier request still appears automatic, repeat it.
 

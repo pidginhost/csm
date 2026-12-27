@@ -74,6 +74,14 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// Read the body before the lock: a slow client must not hold up other saves.
+	var body struct {
+		Bots *[]config.VerifiedBot `json:"bots"`
+	}
+	if err := decodeJSONBodyLimited(w, r, 256*1024, &body); err != nil {
+		writeJSONError(w, "invalid body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 	// Serialize read-validate-write-reload so concurrent saves cannot race.
 	configMu := integrity.ConfigWriteMutex()
 	configMu.Lock()
@@ -85,13 +93,6 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 	ifMatch := r.Header.Get("If-Match")
 	if ifMatch == "" {
 		writeJSONError(w, "If-Match header required", http.StatusBadRequest)
-		return
-	}
-	var body struct {
-		Bots *[]config.VerifiedBot `json:"bots"`
-	}
-	if err := decodeJSONBodyLimited(w, r, 256*1024, &body); err != nil {
-		writeJSONError(w, "invalid body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	if body.Bots == nil {

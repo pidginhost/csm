@@ -30,6 +30,9 @@ type (
 	blockRestorer interface {
 		RestoreBlockIfUnchanged(ip string, expected, prior *firewall.BlockedEntry) error
 	}
+	allowRestorer interface {
+		RestoreAllowIfUnchanged(ip, source string, expected []firewall.AllowedEntry, prior *firewall.AllowedEntry) error
+	}
 	ipAllower interface {
 		AllowIP(ip, reason, source string) error
 	}
@@ -70,6 +73,7 @@ var (
 	_ undoableUnblocker          = (*firewall.Engine)(nil)
 	_ selfUnbanner               = (*firewall.Engine)(nil)
 	_ blockRestorer              = (*firewall.Engine)(nil)
+	_ allowRestorer              = (*firewall.Engine)(nil)
 	_ ipAllower                  = (*firewall.Engine)(nil)
 	_ ipTempAllower              = (*firewall.Engine)(nil)
 	_ allowRemover               = (*firewall.Engine)(nil)

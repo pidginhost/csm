@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -721,5 +722,55 @@ func requirePathMissing(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("%s should be missing, stat err=%v", filepath.Base(path), err)
+	}
+}
+
+// A confirmation must be on disk before it is reported and before the
+// snapshots go: a power loss would otherwise bring the window back.
+func TestHandleFirewallConfirmSyncsRemovedMarker(t *testing.T) {
+	d, confirmFile, rollbackFile, _, _ := setupFirewallDeadmanState(t)
+	writeTestFile(t, confirmFile, "pending")
+	writeTestFile(t, rollbackFile, firewallTableReset)
+	c := &ControlListener{d: d}
+	syncErr := errors.New("input/output error")
+	var synced []string
+	syncFirewallStateDir = func(dir string) error {
+		requirePathMissing(t, confirmFile)
+		synced = append(synced, dir)
+		return syncErr
+	}
+	t.Cleanup(func() { syncFirewallStateDir = atomicio.SyncParentDir })
+
+	firewallDeadmanMu.Lock()
+	firewallDeadmanArmed = []byte("pending")
+	firewallDeadmanMu.Unlock()
+	if _, err := c.handleFirewallConfirm(nil); !errors.Is(err, syncErr) {
+		t.Fatalf("confirm = %v, want the sync failure", err)
+	}
+	firewallDeadmanMu.Lock()
+	armed := len(firewallDeadmanArmed)
+	firewallDeadmanMu.Unlock()
+	if armed != 0 {
+		t.Error("the rollback timer stayed armed after the marker was removed")
+	}
+	requirePathExists(t, rollbackFile)
+
+	syncErr = nil
+	if _, err := c.handleFirewallConfirm(nil); err != nil {
+		t.Fatalf("second confirm: %v", err)
+	}
+	requirePathMissing(t, rollbackFile)
+	if want := []string{filepath.Dir(confirmFile), filepath.Dir(confirmFile)}; !slices.Equal(synced, want) {
+		t.Errorf("synced %v, want %v", synced, want)
+	}
+}
+
+// A host that never opened a window has no directory to sync.
+func TestHandleFirewallConfirmWithoutFirewallState(t *testing.T) {
+	d := &Daemon{cfg: &config.Config{StatePath: t.TempDir()}}
+	config.SetActive(d.cfg)
+	t.Cleanup(func() { config.SetActive(nil) })
+	if _, err := (&ControlListener{d: d}).handleFirewallConfirm(nil); err != nil {
+		t.Fatal(err)
 	}
 }

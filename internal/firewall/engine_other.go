@@ -96,6 +96,9 @@ func (e *Engine) UnblockIPForUndo(_ string) (*BlockedEntry, error) {
 func (e *Engine) RestoreBlockIfUnchanged(_ string, _, _ *BlockedEntry) error {
 	return ErrUnsupportedPlatform
 }
+func (e *Engine) RestoreAllowIfUnchanged(_, _ string, _ []AllowedEntry, _ *AllowedEntry) error {
+	return ErrUnsupportedPlatform
+}
 func (e *Engine) LiftBlockIfUnchanged(_ BlockedEntry, _ string) error {
 	return ErrUnsupportedPlatform
 }

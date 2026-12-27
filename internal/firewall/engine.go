@@ -3773,16 +3773,17 @@ func (e *Engine) dumpBlockedSetLocked(set *nftables.Set) ([]nftables.SetElement,
 // AllowIP adds an IP to the allowed set and persists it.
 // If the IP is currently blocked, the block is removed first.
 func (e *Engine) AllowIP(ip, reason, source string) error {
-	return e.allowIP(ip, reason, source, 0, "allow")
+	return e.allowIP(ip, reason, source, 0, "allow", nil)
 }
 
 // TempAllowIP adds a temporary allow with expiry. Uses the same allowed set
 // but tracks expiry in state - CleanExpiredAllows removes them periodically.
 func (e *Engine) TempAllowIP(ip, reason, source string, timeout time.Duration) error {
-	return e.allowIP(ip, reason, source, timeout, "temp_allow")
+	return e.allowIP(ip, reason, source, timeout, "temp_allow", nil)
 }
 
-func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, action string) (resultErr error) {
+// allowIP runs guard, when given, under the engine lock before any change.
+func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, action string, guard func(ip string) error) (resultErr error) {
 	req := normalizeActionRequest(ActionRequest{Operation: action, Target: ip, Reason: reason, TTL: timeout, Source: source})
 	// The threat page owns its whitelist entries independently of ordinary
 	// Web UI allows, but the operator still initiates both actions.
@@ -3804,6 +3805,11 @@ func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, actio
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if guard != nil {
+		if err = guard(ip); err != nil {
+			return err
+		}
+	}
 
 	blockedSet, blockedKey, _ := e.resolveIPSet(ip, e.setBlocked, e.setBlocked6)
 	allowedSet, allowedKey, err := e.resolveIPSet(ip, e.setAllowed, e.setAllowed6)
@@ -4003,7 +4009,11 @@ func (e *Engine) RemoveAllowIP(ip string) (resultErr error) {
 
 // RemoveAllowIPBySource removes only allow entries from a specific source.
 // The IP is only removed from the nftables set if no other sources remain.
-func (e *Engine) RemoveAllowIPBySource(ip, source string) (resultErr error) {
+func (e *Engine) RemoveAllowIPBySource(ip, source string) error {
+	return e.removeAllowIPBySource(ip, source, nil)
+}
+
+func (e *Engine) removeAllowIPBySource(ip, source string, guard func(ip string) error) (resultErr error) {
 	defer func() { e.legacyFirewallFailure("remove_allow", ip, "", source, 0, resultErr) }()
 
 	canonical, err := canonicalFirewallIP(ip)
@@ -4014,6 +4024,11 @@ func (e *Engine) RemoveAllowIPBySource(ip, source string) (resultErr error) {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if guard != nil {
+		if err = guard(ip); err != nil {
+			return err
+		}
+	}
 
 	prior := e.loadStateFile()
 	next := copyFirewallState(prior)

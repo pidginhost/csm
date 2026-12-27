@@ -48,6 +48,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
 - Saving one setting in the Web UI no longer turns off dry run, signed callback replies, the YARA sandbox or vulnerability data when csm.yaml leaves them out.
 - A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
+- Undoing a bulk whitelist no longer lifts a newer block or brings back an allow rule that was removed since; it names each address it skipped.
+- A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 
 ### Changed
 
@@ -236,7 +238,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Applying an SSH hardening fix no longer drops or changes other settings an administrator added next to CSM's own.
 - Panel, webmail, website and ModSecurity requests that come from the server itself, also over IPv6, no longer raise attack alerts.
 - `csm harden --copy-fail-seccomp` now fails when systemctl does not finish in time, and names the services you still have to restart.
+- A confirmed firewall change now stays confirmed after a power loss, and `csm firewall confirm` fails when it cannot save the confirmation.
+- `csm harden --copy-fail-seccomp` now fails when a service does not come back after its restart, and names it.
+- The hardening audit now names services whose Copy Fail protection it could not check, instead of leaving them out.
 - When CSM cannot read a WordPress option it was going to clean, it now reports that a malicious script may still be in it.
+- When CSM cannot remove a malicious script from a WordPress option, it now reports that and gives the reason.
 - Undoing a bulk whitelist now restores earlier firewall blocks and keeps older allow rules and whitelist entries.
 - Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
 - Applying ModSecurity rule changes no longer turns other rules on or off that were changed from another page or by another admin.

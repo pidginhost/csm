@@ -126,3 +126,38 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 	action = "unblock"
 	return e.unblockIPLocked(ip)
 }
+
+// RestoreAllowIfUnchanged puts back the allow rule of source that an action
+// replaced, or removes the one it added when prior is nil or has lapsed. It
+// refuses once the address is blocked or its allow rules differ from expected.
+func (e *Engine) RestoreAllowIfUnchanged(ip, source string, expected []AllowedEntry, prior *AllowedEntry) error {
+	unchanged := func(ip string) error {
+		state := e.loadStateFile()
+		if e.stateReadErr != nil {
+			return e.stateReadErr
+		}
+		if _, blocked := blockedStateEntry(state, ip); blocked {
+			return ErrBlockChanged
+		}
+		live, err := e.isBlockedLiveLocked(ip)
+		if err != nil {
+			return err
+		}
+		if live {
+			return ErrBlockChanged
+		}
+		if !state.AllowsUnchanged(ip, expected, time.Now()) {
+			return ErrAllowChanged
+		}
+		return nil
+	}
+	if prior != nil && prior.ExpiresAt.IsZero() {
+		return e.allowIP(ip, prior.Reason, source, 0, "allow", unchanged)
+	}
+	if prior != nil {
+		if ttl := time.Until(prior.ExpiresAt); ttl > 0 {
+			return e.allowIP(ip, prior.Reason, source, ttl, "temp_allow", unchanged)
+		}
+	}
+	return e.removeAllowIPBySource(ip, source, unchanged)
+}

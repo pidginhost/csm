@@ -35,6 +35,7 @@ With `clean_database` on, CSM also removes confirmed malicious scripts from Word
 - When the database refuses to end a session, an `auto_response` finding names the users who stay logged in.
 - When CSM cannot read the session list, an `auto_response` finding says that an attacker may still be logged in.
 - When CSM cannot read the option in the finding, an `auto_response` finding says that the script may still be there.
+- When CSM cannot back up or clean the option, or refuses to edit its content, an `auto_response` finding gives the reason. Remove the script by hand.
 
 ## Configuration
 

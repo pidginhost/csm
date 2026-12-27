@@ -28,7 +28,7 @@ var firewallMutations = []string{
 	"CleanExpiredSubnets", "FlushBlocked", "LengthenBlockIfUnchanged", "LengthenBlockWithFindingID", "LiftBlockActions", "LiftBlockIfUnchanged", "MarkBlockActionsUnverified", "PromoteToPermanentBlock", "PromoteToPermanentBlockWithFindingID",
 	"RecoverActions", "RefreshDOSExemptSets", "ResolveAction",
 	"RemoveAllowIP", "RemoveAllowIPBySource", "RemoveAllowIPPort", "RemoveBlockActionRows",
-	"RestoreBlockIfUnchanged", "RetireBlockActions", "TempAllowIP", "UnbanIP", "UnblockIP",
+	"RestoreAllowIfUnchanged", "RestoreBlockIfUnchanged", "RetireBlockActions", "TempAllowIP", "UnbanIP", "UnblockIP",
 	"UnblockIPForUndo", "UnblockSubnet", "UnblockSubnetIfUnchanged", "UndoAction", "UpdateCloudflareSet",
 }
 
