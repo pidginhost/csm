@@ -80,9 +80,10 @@ const (
 	// parser error.
 	maxAnalysisDepth   = 950
 	maxPropagatedFacts = 200_000
-	// maxStateWork bounds the variables, objects, fields and facts copied,
-	// merged or walked. The largest of about 2,200 published scripts and
-	// bundles needs 100,000; a file at the limit takes one or two seconds.
+	// maxStateWork bounds the statements run and the variables, objects, fields
+	// and facts copied, merged or walked. The largest of about 2,200 published
+	// scripts and bundles needs 100,000; a file at the limit takes one or two
+	// seconds.
 	maxStateWork = 2_000_000
 )
 
@@ -281,7 +282,8 @@ type resourceBudget struct {
 	depth int
 	facts int
 	nodes int
-	// work counts entries copied, merged or walked in abstract states.
+	// work counts statements run, and entries copied, merged or walked in
+	// abstract states.
 	work int
 }
 

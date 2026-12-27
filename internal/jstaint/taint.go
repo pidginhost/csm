@@ -45,12 +45,6 @@ type sourceOccurrence struct {
 	display string
 }
 
-type functionExit struct {
-	state    *state
-	ret      value
-	returned bool
-}
-
 // analysis holds the mutable state for one Analyze call.
 type analysis struct {
 	ctx         context.Context
@@ -59,11 +53,13 @@ type analysis struct {
 	sites       map[js.INode]int
 	funcs       map[*js.Var][]*funcInfo
 	sharedVars  map[*js.Var]bool
+	globals     map[string]*js.Var
 	inProgress  map[*funcInfo]bool
 	localCache  map[*js.BlockStmt]map[*js.Var]bool
 	restSites   map[js.IBinding]int
 	retStack    []value
-	returnExits [][]functionExit
+	flowExits   [][]flowExit
+	stmtLabels  []string
 	suspensions []*state
 	display     map[int]string
 	results     map[flowKey]Result
@@ -87,12 +83,14 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	for _, v := range ast.Declared {
 		sharedVars[canonicalVar(v)] = true
 	}
+	addCapturedVars(ast, sharedVars)
 	a := &analysis{
 		ctx:        ctx,
 		budget:     budget,
 		sites:      numberAllocSites(ast),
 		funcs:      collectFuncValues(ast),
 		sharedVars: sharedVars,
+		globals:    collectGlobals(ast),
 		inProgress: map[*funcInfo]bool{},
 		localCache: map[*js.BlockStmt]map[*js.Var]bool{},
 		restSites:  numberRestSites(ast),
@@ -116,13 +114,16 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 }
 
 // analyzeReachable runs the top level once, then every reachable callback root to
-// a fixed point over the file-scope may-state that callbacks publish to and read
+// a fixed point over the shared may-state that callbacks publish to and read
 // from one another.
 func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 	// The top level runs once with a clean published state, so a request that runs
 	// before any event cannot observe a taint a later handler produces.
 	top := a.newState()
+	a.flowExits = append(a.flowExits, nil)
 	top = a.analyzeBlock(&ast.BlockStmt, top)
+	// Callbacks registered before an uncaught throw still run.
+	top = a.mergeExitStates(a.popFlowExits(top))
 	if !a.alive() {
 		return
 	}
@@ -136,10 +137,11 @@ func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 		for i := range roots {
 			st := global.clone()
 			a.suspensions = make([]*state, 0)
+			a.flowExits = append(a.flowExits, nil)
+			a.clearFunctionLocals(roots[i].fn, st)
 			a.bindRootParams(roots[i], st)
-			a.returnExits = append(a.returnExits, nil)
 			st = a.analyzeBlock(roots[i].fn.body, st)
-			exits := a.popReturnExits(st)
+			exits := a.popFlowExits(st)
 			if !a.alive() {
 				return
 			}
@@ -170,15 +172,15 @@ func (a *analysis) newState() *state {
 	return st
 }
 
-// popReturnExits closes the current function-flow frame. Explicit return states
-// and the normal fallthrough state are separate execution alternatives; code
-// after a return must not inherit writes from the returned path.
-func (a *analysis) popReturnExits(normalExit *state) []functionExit {
-	index := len(a.returnExits) - 1
-	exits := a.returnExits[index]
-	a.returnExits = a.returnExits[:index]
+// popFlowExits closes the current function-flow frame. Explicit return and throw
+// states and the normal fallthrough state are separate execution alternatives;
+// code after a return must not inherit writes from the returned path.
+func (a *analysis) popFlowExits(normalExit *state) []flowExit {
+	index := len(a.flowExits) - 1
+	exits := a.flowExits[index]
+	a.flowExits = a.flowExits[:index]
 	if normalExit.continues {
-		exits = append(exits, functionExit{state: normalExit})
+		exits = append(exits, flowExit{state: normalExit})
 	}
 	return exits
 }

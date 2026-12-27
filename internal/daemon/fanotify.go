@@ -3183,7 +3183,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 		matches := scanner.ScanContentWithSize(data, ext, contentSize)
 		if len(matches) > 0 {
 			matched = true
-			m := matches[0]
+			m, others := strongestMatch(matches)
 			sev := alert.High
 			if m.Severity == "critical" {
 				sev = alert.Critical
@@ -3198,6 +3198,9 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 			prepare := func() {
 				finding.Details = fmt.Sprintf("Category: %s\nDescription: %s\nMatched: %s",
 					m.Category, m.Description, strings.Join(m.Matched, ", "))
+				if len(others) != 0 {
+					finding.Details += "\nAlso matched: " + strings.Join(others, ", ")
+				}
 				finding.Details += signatures.ReferencedPayloadDetail(data)
 				finding.ContentSHA256, finding.DetectLogic = fingerprint()
 			}
@@ -3257,6 +3260,35 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	}
 
 	return contentScanResult{matched: matched, complete: true}
+}
+
+// strongestMatch picks the match a finding reports and acts on, and names the
+// other rules. Rules match in file order, so a weaker rule listed first must
+// not lower the severity or keep a file out of quarantine.
+func strongestMatch(matches []signatures.Match) (signatures.Match, []string) {
+	rank := func(m signatures.Match) int {
+		switch {
+		case m.Severity != "critical":
+			return 0
+		case !checks.RealtimeQuarantineCategory(m.Category):
+			return 1
+		default:
+			return 2
+		}
+	}
+	best := 0
+	for i := range matches {
+		if rank(matches[i]) > rank(matches[best]) {
+			best = i
+		}
+	}
+	var others []string
+	for i := range matches {
+		if i != best {
+			others = append(others, matches[i].RuleName)
+		}
+	}
+	return matches[best], others
 }
 
 // stopping reports whether this monitor has been signalled to stop. A nil

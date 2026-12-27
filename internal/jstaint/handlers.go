@@ -77,11 +77,21 @@ func (v *handlerVisitor) emit(expr js.IExpr) {
 	}
 }
 
-// isKeyHandlerProperty reports whether target is a member access naming a DOM
-// keyboard on* property, in either dot or static-bracket form.
+// isKeyHandlerProperty reports whether target names a DOM keyboard on* property.
 func isKeyHandlerProperty(target js.IExpr) bool {
-	name, _, ok := memberAccess(target)
+	name, ok := assignedPropName(target)
 	return ok && isDOMHandlerProp(name)
+}
+
+// assignedPropName returns the property an assignment writes: a member access in
+// dot or static-bracket form, or an undeclared name, which is a property of the
+// global object.
+func assignedPropName(target js.IExpr) (string, bool) {
+	if v, ok := ungroupExpr(target).(*js.Var); ok {
+		return globalName(v)
+	}
+	name, _, ok := memberAccess(target)
+	return name, ok
 }
 
 // DOM on* properties are lowercase; the DOM does not fire a camelCase
@@ -116,8 +126,8 @@ func isReactHandlerProp(name string) bool {
 	}
 }
 
-// addEventListenerHandler matches both the receiver form el.addEventListener and
-// the bare unshadowed-global form, returning the event name and handler value.
+// addEventListenerHandler matches the receiver form, el.addEventListener or
+// el["addEventListener"], and the bare unshadowed-global form, returning the event name and handler value.
 func addEventListenerHandler(call *js.CallExpr) (string, js.IExpr, bool) {
 	if len(call.Args.List) < 2 {
 		return "", nil, false
@@ -125,16 +135,12 @@ func addEventListenerHandler(call *js.CallExpr) (string, js.IExpr, bool) {
 	if call.Args.List[0].Rest || call.Args.List[1].Rest {
 		return "", nil, false
 	}
-	switch callee := call.X.(type) {
-	case *js.DotExpr:
-		if name, ok := staticStringOrIdent(callee.Y); !ok || name != "addEventListener" {
+	callee := ungroupExpr(call.X)
+	if v, ok := callee.(*js.Var); ok {
+		if !isGlobalRef(v, "addEventListener") {
 			return "", nil, false
 		}
-	case *js.Var:
-		if !isGlobalRef(callee, "addEventListener") {
-			return "", nil, false
-		}
-	default:
+	} else if name, _, ok := memberAccess(callee); !ok || name != "addEventListener" {
 		return "", nil, false
 	}
 	eventName, ok := staticStringOrIdent(ungroupExpr(call.Args.List[0].Value))
@@ -283,13 +289,74 @@ type functionLocalCollector struct {
 func (c *functionLocalCollector) Exit(js.INode) {}
 
 func (c *functionLocalCollector) Enter(n js.INode) js.IVisitor {
-	switch x := n.(type) {
-	case *js.BlockStmt:
-		for _, v := range x.Declared {
-			c.locals[canonicalVar(v)] = true
-		}
-	case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl:
+	for _, v := range declaredVars(n) {
+		c.locals[canonicalVar(v)] = true
+	}
+	if isFunctionNode(n) {
 		return nil
 	}
 	return c
+}
+
+// declaredVars returns the variables a node's own scope declares.
+func declaredVars(n js.INode) js.VarArray {
+	switch x := n.(type) {
+	case *js.BlockStmt:
+		return x.Declared
+	case *js.SwitchStmt:
+		return x.Declared
+	default:
+		return nil
+	}
+}
+
+func isFunctionNode(n js.INode) bool {
+	switch n.(type) {
+	case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl:
+		return true
+	default:
+		return false
+	}
+}
+
+// addCapturedVars adds every variable that a nested function uses to shared. A
+// closure keeps such a variable alive after the declaring call returns.
+func addCapturedVars(ast *js.AST, shared map[*js.Var]bool) {
+	js.Walk(&captureVisitor{owner: map[*js.Var]js.INode{}, shared: shared}, ast)
+}
+
+type captureVisitor struct {
+	functions []js.INode
+	owner     map[*js.Var]js.INode
+	shared    map[*js.Var]bool
+}
+
+func (c *captureVisitor) Enter(n js.INode) js.IVisitor {
+	if isFunctionNode(n) {
+		c.functions = append(c.functions, n)
+	}
+	for _, v := range declaredVars(n) {
+		c.owner[canonicalVar(v)] = c.function()
+	}
+	if v, ok := n.(*js.Var); ok {
+		cv := canonicalVar(v)
+		if owner, ok := c.owner[cv]; ok && owner != c.function() {
+			c.shared[cv] = true
+		}
+	}
+	walkComputedClassName(c, n)
+	return c
+}
+
+func (c *captureVisitor) Exit(n js.INode) {
+	if isFunctionNode(n) {
+		c.functions = c.functions[:len(c.functions)-1]
+	}
+}
+
+func (c *captureVisitor) function() js.INode {
+	if len(c.functions) == 0 {
+		return nil
+	}
+	return c.functions[len(c.functions)-1]
 }

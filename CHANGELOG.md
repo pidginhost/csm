@@ -35,6 +35,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP relay detection now counts messages that reach a new mail queue folder before CSM starts watching it.
 - Changes to mail forwarders made during a large burst of changes are now checked at once instead of at the next scheduled scan.
 - PHP relay detection now counts a message whose script header was added twice under the hosting account, and no longer trusts its client address.
+- When a file matches several signature rules, the realtime alert and automatic quarantine now follow the most serious one.
+- The deep scan now follows keystrokes through closures, so it finds more JavaScript keyloggers.
+- The deep scan now recognises more ways in which JavaScript keyloggers attach to the keyboard.
+- The deep scan now reads names written as template strings, so it finds more keyloggers in minified JavaScript.
+- The deep scan now follows keystrokes past early exits from loops and blocks, so it finds more JavaScript keyloggers.
+- The deep scan now also checks JavaScript that runs when a page loads, closes or is clicked for keyloggers.
+- The deep scan now also finds JavaScript keyloggers that send the keys in request headers.
+- The deep scan now also finds JavaScript keyloggers that store the keys in page-wide variables.
 
 ### Changed
 

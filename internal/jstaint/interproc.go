@@ -216,17 +216,16 @@ func (s *funcLevelScanner) scanClassDefinition(class *js.ClassDecl) {
 	}
 }
 
-// registerAssignment records a callback assigned to a DOM keyboard on-property or
-// to a static onopen/onmessage socket property.
+// registerAssignment records a callback assigned to an event on-property.
 func (s *funcLevelScanner) registerAssignment(e *js.BinaryExpr) {
-	name, _, ok := memberAccess(e.X)
+	name, ok := assignedPropName(e.X)
 	if !ok {
 		return
 	}
 	switch {
 	case isDOMHandlerProp(name):
 		s.addRoots(e.Y, true, 1)
-	case isSocketCallbackProp(name):
+	case isEventProp(name):
 		s.addRoots(e.Y, false, 1)
 	}
 }
@@ -273,16 +272,12 @@ func (s *funcLevelScanner) addRoots(expr js.IExpr, keyHandler bool, argCount int
 	}
 }
 
-// isSocketCallbackProp reports whether a property assignment installs a socket
-// event callback. Receiver provenance is refined later; here it only widens the
-// reachable set, and findings still require a keystroke to reach a sink.
-func isSocketCallbackProp(name string) bool {
-	switch name {
-	case "onopen", "onmessage":
-		return true
-	default:
-		return false
-	}
+// isEventProp reports whether a property assignment can install an event
+// callback, such as onload, onclick or a socket's onopen. The receiver is not
+// checked: this only widens the reachable set, and findings still require a
+// keystroke to reach a sink.
+func isEventProp(name string) bool {
+	return len(name) > 2 && name[:2] == "on" && name[2] >= 'a' && name[2] <= 'z'
 }
 
 // scheduledCallback returns the function scheduled by a timer or microtask
@@ -329,8 +324,8 @@ func isScheduledCallbackName(name string) bool {
 	}
 }
 
-// sharedState projects a state onto its file-scope portion: the shared variables
-// plus the heap reachable from them. This is the may-state that callbacks publish
+// sharedState projects a state onto its shared portion: the file-scope and
+// captured variables plus the heap reachable from them. This is the may-state that callbacks publish
 // to and consume from one another.
 func (a *analysis) sharedState(src *state) *state {
 	out := a.newState()
@@ -518,21 +513,18 @@ func (a *analysis) analyzeCallee(fn *funcInfo, args []value, st *state) value {
 	a.callDepth = 1
 	a.inProgress[fn] = true
 	a.retStack = append(a.retStack, value{})
-	a.returnExits = append(a.returnExits, nil)
+	a.flowExits = append(a.flowExits, nil)
+	a.clearFunctionLocals(fn, sub)
 	a.bindParams(fn.params, args, sub)
 
 	sub = a.analyzeBlock(fn.body, sub)
 
-	exits := a.popReturnExits(sub)
+	exits := a.popFlowExits(sub)
 	a.retStack = a.retStack[:len(a.retStack)-1]
 	var ret value
 	haveRet := false
 	for i := range exits {
-		var exitRet value
-		if exits[i].returned {
-			exitRet = exits[i].ret
-		}
-		ret, haveRet = mergePresentValue(ret, haveRet, exitRet), true
+		ret, haveRet = mergePresentValue(ret, haveRet, exits[i].ret), true
 	}
 
 	// The callee shares the caller's heap identities, so its object mutations and
@@ -559,16 +551,17 @@ func (a *analysis) analyzeAsyncPrefix(fn *funcInfo, args []value, caller *state)
 	previousStop := a.stopAtAwait
 	a.stopAtAwait = true
 	a.retStack = append(a.retStack, value{})
-	a.returnExits = append(a.returnExits, nil)
+	a.flowExits = append(a.flowExits, nil)
+	a.clearFunctionLocals(fn, sub)
 	a.bindParams(fn.params, args, sub)
 	sub = a.analyzeBlock(fn.body, sub)
-	exits := a.popReturnExits(sub)
+	exits := a.popFlowExits(sub)
 	a.retStack = a.retStack[:len(a.retStack)-1]
 	a.stopAtAwait = previousStop
 	return a.mergeExitStates(exits)
 }
 
-func (a *analysis) mergeExitStates(exits []functionExit) *state {
+func (a *analysis) mergeExitStates(exits []flowExit) *state {
 	if len(exits) == 0 {
 		return a.newState()
 	}
@@ -587,12 +580,22 @@ func (a *analysis) removeFunctionLocals(fn *funcInfo, st *state) {
 	}
 }
 
-func (a *analysis) functionLocals(fn *funcInfo) map[*js.Var]bool {
-	if locals, ok := a.localCache[fn.body]; ok {
-		return locals
+// clearFunctionLocals starts an invocation with its own bindings. A captured
+// variable stays in the state after a call, but a later call does not see it.
+func (a *analysis) clearFunctionLocals(fn *funcInfo, st *state) {
+	for cv := range a.functionLocals(fn) {
+		st.delEnv(cv)
 	}
-	locals := collectFunctionLocals(fn.body)
-	a.localCache[fn.body] = locals
+}
+
+func (a *analysis) functionLocals(fn *funcInfo) map[*js.Var]bool {
+	locals, ok := a.localCache[fn.body]
+	if !ok {
+		locals = collectFunctionLocals(fn.body)
+		a.localCache[fn.body] = locals
+	}
+	// Every caller visits all of them.
+	a.budget.work += len(locals)
 	return locals
 }
 
