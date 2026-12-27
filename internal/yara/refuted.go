@@ -224,6 +224,8 @@ func unquoted(command []byte) []byte {
 
 const workersURL = "(?:https?:)?//[^\"'`<>\\s]{1,200}\\.workers\\.dev"
 
+const fixedText = `(?:"[^"\\]*"|'[^'\\]*')`
+
 var (
 	workersAddress = regexp.MustCompile(`(?i)\.workers\.dev`)
 	// A call that has the whole address as its text. Its reply can name an address
@@ -233,7 +235,9 @@ var (
 	// A script can write where a form goes in many ways, so each time it names
 	// the action it has to be a fixed value of its own or a comparison.
 	scriptAction = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:form)?action\b`)
-	fixedAction  = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:form)?action(?:\s*[!=]==?|["']?\s*[:,]\s*(?:"[^"\\]*"|'[^'\\]*')\s*[,)}])`)
+	fixedAction  = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:form)?action\s*[!=]==?` +
+		`|[{,]\s*["']?(?:form)?action["']?\s*:\s*` + fixedText + `\s*[,}]` +
+		`|\(\s*["'](?:form)?action["']\s*,\s*` + fixedText + `\s*\)`)
 	// The login field and the redirect of the rules.
 	workersLogin    = regexp.MustCompile("(?i)" + `(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:(?:current-)?password|passwd|pwd|pass)\b`)
 	workersRedirect = regexp.MustCompile("(?i)" + `\blocation(?:\.href)?(?:\.(?:replace|assign)\s*\(|\s*=)\s*["'` + "`" + `](?:https?:)?//[^"'` + "`" + `<>\s]{1,200}\.workers\.dev[^"'` + "`" + `<>\s]{0,200}(?:["'` + "`" + `]\s*(?:\+|\.\s*concat)|\$\{)[^;\n]{0,120}(?:mail|pass|pwd|user|login|\.value|\bval\s*\()`)
@@ -277,8 +281,12 @@ func workersOwnAPI(content []byte) bool {
 }
 
 // fixedFormTargets reports whether no script changes where a form goes under a
-// name that can be read.
+// name that can be read. Only a plain page can tell: server code and scripts
+// that write the page can put a script anywhere.
 func fixedFormTargets(content []byte) bool {
+	if !bytes.HasPrefix(bytes.TrimSpace(content), []byte("<")) || bytes.Contains(content, []byte("<?")) || bytes.Contains(content, []byte("<%")) {
+		return false
+	}
 	fixed := func(script string) bool {
 		return len(scriptAction.FindAllStringIndex(script, -1)) == len(fixedAction.FindAllStringIndex(script, -1))
 	}
@@ -291,9 +299,14 @@ func fixedFormTargets(content []byte) bool {
 		if inScript && token.Type == html.TextToken && !fixed(token.Data) {
 			return false
 		}
-		inScript = token.Type == html.StartTagToken && token.Data == "script"
+		inScript = token.Data == "script" && (token.Type == html.StartTagToken || token.Type == html.SelfClosingTagToken)
 		for _, attr := range token.Attr {
-			script := strings.HasPrefix(attr.Key, "on") || attr.Key == "srcdoc" || strings.Contains(strings.ToLower(attr.Val), "script:")
+			// Browsers drop these from an address.
+			val := strings.ToLower(strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(attr.Val))
+			if inScript && strings.Contains(val, "data:") {
+				return false
+			}
+			script := strings.HasPrefix(attr.Key, "on") || attr.Key == "srcdoc" || strings.Contains(val, "script:") || strings.Contains(val, "data:")
 			if script && !fixed(attr.Val) {
 				return false
 			}
