@@ -96,9 +96,9 @@ Starts that arrive faster than the live monitor can inspect them are counted in 
 |-----------------|----------|------------------------------------|
 | `/tmp`, `/var/tmp` or `/dev/shm`, also through a link in a site | Critical | Yes |
 | A WordPress uploads directory | Critical | Yes |
-| A `tmp` or `.config` directory outside every site, such as `~/.config` | Critical | Yes |
-| A `tmp` or `.config` directory inside a site, or reached through a link in a site | High | No |
-| A `tmp` or `.config` directory while CSM cannot list all sites | High | No |
+| A `tmp`, `dev/shm` or `.config` directory outside every site, such as `~/.config` | Critical | Yes |
+| A `tmp`, `dev/shm` or `.config` directory inside a site, or reached through a link in a site | High | No |
+| A `tmp`, `dev/shm` or `.config` directory while CSM cannot list all sites | High | No |
 | Unknown, but what is known points to one of these places | High | No |
 
 CSM can list all sites on cPanel, and on a host without a panel when it can read the whole web server configuration. It cannot on Plesk, DirectAdmin and native LiteSpeed, whatever `account_roots` names. A document root that an account links to its home, to another account or to a private directory does not make that place a site.

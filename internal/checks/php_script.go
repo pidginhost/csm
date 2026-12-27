@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,11 @@ const (
 	// path, because an account chooses how long that is.
 	lsphpSearchBytes = 32 << 20
 )
+
+// phpScriptPlaces holds the parts of a path that count wherever they are. The
+// path of a script ends in what its title shows, so a title that shows one
+// counts too, whatever file it leads to.
+var phpScriptPlaces = []string{"/wp-content/uploads/", "/tmp/", "/dev/shm/", "/.config/"}
 
 // phpScriptRisk is a script that runs from a place PHP should not run from.
 type phpScriptRisk struct {
@@ -125,8 +131,8 @@ func plainScriptSites(ctx context.Context, cfg *config.Config) (paths []string, 
 // at target, where the account's own link leads. The link must not turn the
 // home, what is above it, or a directory that is judged here into a site.
 func linkedScriptSite(home, target string) bool {
-	inside := target + "/"
-	if isPathWithinOrEqual(followScriptPath(home), target) || strings.Contains(inside, "/tmp/") || strings.Contains(inside, "/.config/") {
+	judged := func(place string) bool { return strings.Contains(target+"/", place) }
+	if isPathWithinOrEqual(followScriptPath(home), target) || slices.ContainsFunc(phpScriptPlaces, judged) {
 		return false
 	}
 	// A home can have a second path, such as in a jailed shell.
@@ -188,7 +194,7 @@ func (p *phpScripts) judgePath(path string) *phpScriptRisk {
 			return &phpScriptRisk{alert.Critical, dir + "/", real}
 		}
 	}
-	for _, place := range []string{"/wp-content/uploads/", "/tmp/", "/.config/"} {
+	for _, place := range phpScriptPlaces {
 		if !strings.Contains(named, place) && !strings.Contains(real, place) {
 			continue
 		}
@@ -505,7 +511,7 @@ func (s phpScript) nameIn(pid, cwd string) string {
 // unknownRisk covers a script whose directory is not certain. The visible part
 // can belong to a site, so it is only something to review.
 func (s phpScript) unknownRisk(ctx context.Context, pid string) *phpScriptRisk {
-	for _, place := range []string{"/tmp/", "/dev/shm/", "/wp-content/uploads/", "/.config/"} {
+	for _, place := range phpScriptPlaces {
 		if strings.Contains(s.name, place) {
 			return &phpScriptRisk{severity: alert.High, place: place}
 		}

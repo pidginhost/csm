@@ -570,6 +570,37 @@ func TestPHPProcessSearchMemory(t *testing.T) {
 	}
 }
 
+// A site can hold a copy of the path that a title shows. That must not hide
+// what the title says itself.
+func TestPHPProcessTitleShowsSharedMemory(t *testing.T) {
+	h := newPHPHost(t)
+	quarantineExtraRoots = append(quarantineExtraRoots, "/dev/shm")
+	script := "/dev/shm/" + strings.Repeat("z", 31) + ".php"
+	short := script[:20] + ".php"
+	copied := filepath.Join(h.site, script)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(copied), 0o755), os.WriteFile(copied, nil, 0o644), os.WriteFile(filepath.Join(h.site, short), nil, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	const setting = "LSAPI_MAX_CMD_SCRIPT_PATH_LEN=100\x00"
+	for _, tc := range []struct {
+		name, cmdline, cwd, environ string
+		severity                    alert.Severity
+	}{
+		{"whole title", "lsphp:/dev/shm/z.php\x00", "/", "", alert.Critical},
+		{"title of the longest length", lsphpTitleOf(script), "/", "", alert.High},
+		{"title of the longest length, in the copy", lsphpTitleOf(script), filepath.Dir(copied), "", alert.High},
+		{"other length set", "lsphp:" + short + "\x00", "/", setting, alert.High},
+		{"command line", "lsphp\x00" + script + "\x00", "/", "", alert.Critical},
+		{"command line, in the site", "lsphp\x00" + copied + "\x00", "/", "", alert.High},
+		{"command line, in the home", "lsphp\x00" + filepath.Join(h.home, script) + "\x00", "/", "", alert.Critical},
+	} {
+		severity, stopped := phpOutcome(t, h, phpWorker{cmdline: tc.cmdline, cwd: tc.cwd, environ: tc.environ, argSize: 200})
+		if severity != int(tc.severity) || stopped != (tc.severity == alert.Critical) {
+			t.Errorf("%s: severity = %d, stopped = %v, want %d", tc.name, severity, stopped, tc.severity)
+		}
+	}
+}
+
 // Sites come from the domain map of the panel or from discovery, too.
 func TestPHPProcessFindsTheSite(t *testing.T) {
 	for _, panel := range []platform.Panel{platform.PanelCPanel, platform.PanelNone} {
@@ -715,10 +746,11 @@ func TestPHPProcessLinkedDocroot(t *testing.T) {
 	alias, disk := filepath.Join(base, "alias"), filepath.Join(base, "disk/alice")
 	hidden := filepath.Join(h.home, ".config/htop/x.php")
 	temp := filepath.Join(h.home, "tmp/app/tmp/x.php")
+	shm := filepath.Join(h.home, "dev/shm/app/x.php")
 	release := filepath.Join(h.home, "releases/3/tmp/x.php")
 	moved := filepath.Join(disk, "tmp/x.php")
 	for _, dir := range []string{
-		filepath.Join(bob, "public_html"), alias, filepath.Join(disk, "tmp"), filepath.Dir(temp), filepath.Dir(release),
+		filepath.Join(bob, "public_html"), alias, filepath.Join(disk, "tmp"), filepath.Dir(temp), filepath.Dir(shm), filepath.Dir(release),
 	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -738,6 +770,7 @@ func TestPHPProcessLinkedDocroot(t *testing.T) {
 		{"the hidden directory", h.home, filepath.Join(h.home, ".config"), hidden, true},
 		{"below the hidden directory", h.home, filepath.Join(h.home, ".config/htop"), hidden, true},
 		{"below the temp directory", h.home, filepath.Join(h.home, "tmp/app"), temp, true},
+		{"below a shm directory", h.home, filepath.Dir(shm), shm, true},
 		{"home behind a bind mount", h.home, alias, filepath.Join(alias, ".config/x.php"), true},
 		{"release directory", h.home, filepath.Join(h.home, "releases/3"), release, false},
 		{"other disk", h.home, disk, moved, false},
