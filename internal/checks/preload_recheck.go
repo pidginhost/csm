@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -65,7 +66,7 @@ type preloadCheck struct {
 }
 
 func (result *PreloadResult) nameLists() []*[]string {
-	return []*[]string{&result.Removed, &result.Owned, &result.Disowned}
+	return []*[]string{&result.Removed, &result.Owned, &result.Disowned, &result.Off}
 }
 
 func (result *PreloadResult) encodeNames() {
@@ -184,7 +185,8 @@ func preloadLoaded(names []string) error {
 
 // FinishPreloadEntries closes the check an earlier worker left open. It asks
 // for the owners again and puts back every entry not proven foreign. A refusal
-// says why the entries may no longer be removed. They then go back unasked.
+// says why the entries may no longer be removed. They then go back unasked. If
+// somebody deleted the list, only what a package owns goes into a new one.
 func FinishPreloadEntries(ctx context.Context, info platform.Info, refusal error) PreloadResult {
 	check, saved, err := readPreloadCheck()
 	if errors.Is(err, fs.ErrNotExist) && check.Saved == "" {
@@ -201,6 +203,9 @@ func FinishPreloadEntries(ctx context.Context, info platform.Info, refusal error
 		for range 3 {
 			result = PreloadResult{Undo: rec.Undo}
 			if err = check.finish(ctx, info, saved, doubt, &rec, &result); err == nil {
+				break
+			}
+			if errors.Is(err, errPreloadListGone) {
 				break
 			}
 			doubt = err
@@ -226,6 +231,8 @@ func FinishPreloadEntries(ctx context.Context, info platform.Info, refusal error
 	return result
 }
 
+var errPreloadListGone = errors.New("the list was deleted during the check, and nobody can say what belongs on it")
+
 func (check preloadCheck) finish(ctx context.Context, info platform.Info, saved []byte, doubt error, rec *actionlog.Record, result *PreloadResult) error {
 	entry, err := os.Lstat(preloadFile)
 	var file *os.File
@@ -240,7 +247,8 @@ func (check preloadCheck) finish(ctx context.Context, info platform.Info, saved 
 	case !errors.Is(err, os.ErrNotExist):
 		return err
 	default:
-		doubt = cmp.Or(doubt, errors.New("the list was deleted during the check"))
+		// There is no list to leave as it is, so whatever goes on it needs proof.
+		doubt = nil
 	}
 	held := withoutPreloadEntries(saved, check.Entries)
 	if back := newPreloadEntries(content, preloadEntries(held)); len(back) > 0 {
@@ -254,12 +262,19 @@ func (check preloadCheck) finish(ctx context.Context, info platform.Info, saved 
 		plan, doubt = foreignLibraries(askCtx, info, check.Entries)
 		cancel()
 		// The tools loaded whatever was on the list while they ran.
-		if now, statErr := os.Lstat(preloadFile); statErr != nil || fileResponseIdentity(now) != fileResponseIdentity(entry) {
+		now, statErr := os.Lstat(preloadFile)
+		if file == nil && !errors.Is(statErr, os.ErrNotExist) ||
+			file != nil && (statErr != nil || fileResponseIdentity(now) != fileResponseIdentity(entry)) {
 			return errors.New("the list changed during the check")
 		}
 	}
 	plan.base = saved
-	if doubt != nil {
+	switch {
+	case file == nil && doubt != nil:
+		return fmt.Errorf("%w: %w", errPreloadListGone, doubt)
+	case file == nil:
+		plan.base = withLines(plan.owned)
+	case doubt != nil:
 		plan = preloadPlan{base: withoutPreloadEntries(saved, check.Unowned)}
 	}
 	if !bytes.Equal(content, held) {
@@ -292,6 +307,9 @@ func (check preloadCheck) finish(ctx context.Context, info platform.Info, saved 
 	}
 
 	text = plan.text()
+	if file == nil {
+		result.Off = newPreloadEntries(withLines(check.Entries), slices.Concat(plan.names, plan.owned))
+	}
 	if doubt == nil {
 		result.Removed, result.Owned = plan.names, plan.owned
 		result.Disowned = slices.DeleteFunc(slices.Clone(plan.names), func(name string) bool { return slices.Contains(check.Unowned, name) })
@@ -299,6 +317,9 @@ func (check preloadCheck) finish(ctx context.Context, info platform.Info, saved 
 		rec.Reason = plan.reason()
 		if len(result.Disowned) > 0 {
 			rec.Reason += "; the first answer was false for " + strings.Join(result.Disowned, ", ")
+		}
+		if len(result.Off) > 0 {
+			rec.Reason += "; the list was deleted during the check, so these stay off as well: " + strings.Join(result.Off, ", ")
 		}
 	} else {
 		result.Doubt = doubt.Error()
@@ -347,13 +368,13 @@ func preloadStillListed(names []string) []string {
 }
 
 type preloadAnswer struct {
-	Library string    `json:"library"`
+	Library string    `json:"library"` // empty if nobody could read it, which is never an owner's
 	Owned   bool      `json:"owned,omitempty"`
 	At      time.Time `json:"at"`
 }
 
 // preloadLibraryDigest names the content behind an entry. Unlike an inode it
-// survives a reboot and a copy.
+// survives a reboot and a copy. It is empty when the content cannot be read.
 func preloadLibraryDigest(name string) string {
 	file, err := openSiteSettings(name, 0)
 	if err != nil {
@@ -388,11 +409,14 @@ func settledPreload(st *state.Store, names []string) (settled, owned []string) {
 	answers := preloadAnswers(st)
 	for i, encoded := range encodedPreloadNames(names) {
 		answer, ok := answers[encoded]
-		if !ok || !answer.Owned && time.Since(answer.At) >= preloadDoubtTTL || answer.Library != preloadLibraryDigest(names[i]) {
+		digest := preloadLibraryDigest(names[i])
+		// Two failures to read say nothing about the content. They only
+		// keep a library nobody can read from going off the list all day.
+		if !ok || answer.Library != digest || (!answer.Owned || digest == "") && time.Since(answer.At) >= preloadDoubtTTL {
 			continue
 		}
 		settled = append(settled, names[i])
-		if answer.Owned {
+		if answer.Owned && digest != "" {
 			owned = append(owned, names[i])
 		}
 	}
@@ -410,26 +434,50 @@ func settlePreload(st *state.Store, fresh, names []string, owned bool) {
 		}
 	}
 	for i, name := range encodedPreloadNames(names) {
-		answers[name] = preloadAnswer{Library: preloadLibraryDigest(names[i]), Owned: owned, At: time.Now()}
+		digest := preloadLibraryDigest(names[i])
+		answers[name] = preloadAnswer{Library: digest, Owned: owned && digest != "", At: time.Now()}
 	}
 	raw, _ := json.Marshal(answers)
 	st.SetRaw(preloadAnswersKey, string(raw))
 }
 
-// runPreloadStep starts one worker and takes over what it wrote.
+var preloadCopyPattern = regexp.MustCompile(`ld\.so\.preload\.[0-9a-f]{64}`)
+
+// runPreloadStep starts one worker and takes over what it wrote. The first
+// worker has the new libraries loaded, and so has a second one if an entry is
+// back on the list. Such a reply can be forged. It says nothing about owners,
+// and only what the daemon sees on the list itself counts.
 func runPreloadStep(ctx context.Context, cfg *config.Config, st *state.Store, req PreloadRequest) (PreloadResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, preloadTimeout)
 	defer cancel()
+	_, before, listed := unknownPreloadEntries(st)
 	result, err := runPreloadWorker(ctx, cfg, req)
 	if err != nil {
 		actionlog.Write(actionlog.Record{
 			Op: preloadOp, Actor: actionlog.Daemon, Target: preloadFile, FindingID: req.FindingID,
 			Result: actionlog.Failed, Error: "not confirmed: " + err.Error(),
 		})
-		return result, err
+		return PreloadResult{}, err
 	}
-	if result.Status == string(actionlog.Applied) && !result.Unwritten && (req.Finish || len(result.Removed) > 0) &&
-		len(preloadStillListed(result.Removed)) == 0 {
+	// Root runs this command, so take no more than the copy's name from a reply.
+	if result.Undo != "" {
+		name := cmp.Or(preloadCopyPattern.FindString(result.Undo), preloadCopyName(before))
+		result.Undo = preloadUndo(filepath.Join(hardeningUndoDir, name))
+	}
+	trusted := req.Finish && len(listed) == 0
+	if !trusted {
+		result.Owned, result.Disowned, result.Doubt = nil, nil, ""
+	}
+	if req.Finish && !trusted {
+		result.Doubt = strings.Join(listed, ", ") + " came back on the list during the check"
+	}
+	if !req.Finish {
+		result.Removed = slices.DeleteFunc(result.Removed, func(name string) bool { return !slices.Contains(listed, name) })
+	}
+	_, _, now := unknownPreloadEntries(st)
+	wrote := trusted || !req.Finish && len(result.Removed) > 0 &&
+		!slices.ContainsFunc(now, func(name string) bool { return !slices.Contains(listed, name) })
+	if wrote && result.Status == string(actionlog.Applied) && !result.Unwritten && len(preloadStillListed(result.Removed)) == 0 {
 		// Without a reference the next look reports whatever CSM did not write
 		// itself, also when the same entry is back.
 		st.DeleteRaw(rootReferencePrefix + preloadFile)
@@ -438,17 +486,15 @@ func runPreloadStep(ctx context.Context, cfg *config.Config, st *state.Store, re
 	return result, nil
 }
 
-// finishPreloadStep starts the second worker. A library that is back on the
-// list by then is loaded into that worker too, and can answer for it.
+// finishPreloadStep starts the second worker. Its answer counts once the check
+// is closed.
 func finishPreloadStep(ctx context.Context, cfg *config.Config, st *state.Store) (PreloadResult, error) {
-	_, _, back := unknownPreloadEntries(st)
 	result, err := runPreloadStep(ctx, cfg, st, PreloadRequest{Known: []string{}, Finish: true})
 	if err == nil && preloadCheckOpen() {
 		err = errors.New(cmp.Or(result.Error, "the check is still open"))
 	}
-	if len(back) > 0 {
+	if err != nil || result.Status != string(actionlog.Applied) {
 		result.Owned = nil
-		result.Doubt = strings.Join(back, ", ") + " came back on the list during the check"
 	}
 	return result, err
 }
@@ -464,11 +510,11 @@ func FinishPreloadCheck(ctx context.Context, cfg *config.Config, st *state.Store
 	case ctx.Err() != nil:
 		return nil
 	case err != nil:
-		return []alert.Finding{preloadOpenFinding(err)}
+		return []alert.Finding{preloadOpenFinding(err, result.Undo)}
 	}
 	_, _, fresh := unknownPreloadEntries(st)
 	settlePreload(st, fresh, result.Owned, true)
-	return preloadRemovedFindings(result)
+	return append(preloadRemovedFindings(result), preloadOffFindings(result)...)
 }
 
 // RespondToPreload takes new unpackaged entries out of the preload file and
@@ -497,7 +543,7 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 	loaded := preloadLoaded(slices.DeleteFunc(slices.Clone(fresh), func(name string) bool { return slices.Contains(owned, name) }))
 	req.Settled, req.Hold = settled, loaded == nil
 	result, err := runPreloadStep(ctx, cfg, st, req)
-	asked := preloadCheckOpen()
+	asked, undo := preloadCheckOpen(), result.Undo
 	if asked && ctx.Err() == nil {
 		result, err = finishPreloadStep(ctx, cfg, st)
 	}
@@ -509,24 +555,30 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 	if asked && err != nil {
 		// Whatever becomes of the check, do not take the entries off again soon.
 		settlePreload(st, fresh, fresh, false)
-		return append(found, preloadOpenFinding(err))
+		return append(found, preloadOpenFinding(err, cmp.Or(result.Undo, undo)))
 	}
+	found = append(found, preloadOffFindings(result)...)
 	back := preloadStillListed(result.Removed)
 	doubtful := slices.DeleteFunc(preloadStillListed(fresh), func(name string) bool {
 		_, why := judgePreload(name)
 		return why != "" || slices.Contains(result.Owned, name) || slices.Contains(settled, name) && !slices.Contains(back, name)
 	})
-	if asked || loaded != nil {
+	if asked {
 		settlePreload(st, fresh, result.Owned, true)
+	}
+	if asked || loaded != nil {
 		settlePreload(st, fresh, doubtful, false)
 	}
 	if len(doubtful) == 0 {
 		return found
 	}
-	why := result.Error
+	why := cmp.Or(result.Error, "nothing")
+	if !asked {
+		why = fmt.Sprintf("the worker, which loads the library as well, said %q", why)
+	}
 	switch {
 	case err != nil:
-		why = err.Error()
+		why = fmt.Sprintf("the worker failed with %q", err)
 	case len(back) > 0:
 		why = "CSM took " + strings.Join(back, ", ") + " off the list, and it is still there or came back"
 	case result.Doubt != "":
@@ -537,7 +589,7 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 	stays := PreloadEntryFinding()
 	stays.Message = preloadUnverified + preloadFile
 	stays.Details = fmt.Sprintf("CSM left the entry in place: %s\nNo trustworthy answer says whether a package owns the library: %s.\nA hostile library on this list can change what programs on this server report, so check it from another system.",
-		truncate(strings.Join(doubtful, ", "), 500), truncate(cmp.Or(why, "the worker gave no reason"), 500))
+		truncate(strings.Join(doubtful, ", "), 500), truncate(why, 500))
 	return append(found, stays)
 }
 
@@ -566,9 +618,26 @@ func preloadRemovedFindings(result PreloadResult) []alert.Finding {
 	}}
 }
 
-func preloadOpenFinding(err error) alert.Finding {
+func preloadOpenFinding(err error, undo string) alert.Finding {
 	f := PreloadEntryFinding()
 	f.Message = preloadUnverified + preloadFile + ", and the entry is off the list"
-	f.Details = fmt.Sprintf("CSM took the new entries off the list to ask again who owns them, and could not finish: %s.\nIt tries again every ten minutes. The action log has the command that restores the list.", truncate(err.Error(), 500))
+	f.Details = fmt.Sprintf("CSM took the new entries off the list to ask again who owns them, and could not finish: %s.\nIt tries again every ten minutes. ", truncate(err.Error(), 500))
+	if undo == "" {
+		f.Details += "The action log has the command that restores the list."
+	} else {
+		f.Details += "To restore the list: " + undo
+	}
 	return f
+}
+
+// preloadOffFindings reports the entries that went with a deleted list.
+func preloadOffFindings(result PreloadResult) []alert.Finding {
+	if len(result.Off) == 0 {
+		return nil
+	}
+	f := PreloadEntryFinding()
+	f.Message = preloadUnverified + preloadFile + ", and the entry is off the list"
+	f.Details = fmt.Sprintf("Somebody deleted the list while CSM asked who owns its new entries. CSM put back only what a package owns, and nothing proves that for: %s\nTo restore the list: %s",
+		truncate(strings.Join(result.Off, ", "), 500), result.Undo)
+	return []alert.Finding{f}
 }

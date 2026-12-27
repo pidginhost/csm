@@ -80,6 +80,7 @@ type PreloadResult struct {
 	Unwritten bool     `json:"unwritten,omitempty"` // the file was already as it should be
 	Owned     []string `json:"owned,omitempty"`     // put back, a package owns them
 	Disowned  []string `json:"disowned,omitempty"`  // removed, against the first answer
+	Off       []string `json:"off,omitempty"`       // not put back, without proof that no package owns them
 	Doubt     string   `json:"doubt,omitempty"`     // why other entries stay
 }
 
@@ -321,7 +322,7 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 		return result, err
 	}
 	// Named after its content, so a file that keeps coming back leaves one copy.
-	saved := fmt.Sprintf("ld.so.preload.%x", sha256.Sum256(content))
+	saved := preloadCopyName(content)
 	if err = writeUndoFile(saved, content); err != nil {
 		return result, fmt.Errorf("saving a copy: %w", err)
 	}
@@ -348,6 +349,10 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 	rec.Result = actionlog.Applied
 	result.Removed, result.Undo = slices.Concat(plan.names, plan.held), rec.Undo
 	return result, nil
+}
+
+func preloadCopyName(content []byte) string {
+	return fmt.Sprintf("ld.so.preload.%x", sha256.Sum256(content))
 }
 
 func preloadUndo(saved string) string {

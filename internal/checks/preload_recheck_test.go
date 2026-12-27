@@ -177,11 +177,6 @@ func TestPreloadWithoutTrustworthyAnswer(t *testing.T) {
 		{"other entry appears", "came back on the list", func(t *testing.T, h *preloadHost, _ string) {
 			putFile(t, h.file, h.content(t)+h.library(t, "second.so")+"\n")
 		}},
-		{"list is deleted", "list was deleted", func(t *testing.T, h *preloadHost, _ string) {
-			if err := os.Remove(h.file); err != nil {
-				t.Fatal(err)
-			}
-		}},
 	} {
 		for family, info := range preloadFamilies {
 			t.Run(tc.name+"/"+family, func(t *testing.T) {
@@ -228,24 +223,41 @@ func TestPreloadWithoutTrustworthyAnswer(t *testing.T) {
 	}
 }
 
-// A library that runs in the first worker can answer in its place.
+// A library that runs in the first worker can answer in its place. Nothing it
+// says may silence the entry that the daemon sees on the list.
 func TestPreloadDaemonReadsTheListItself(t *testing.T) {
+	applied := string(actionlog.Applied)
 	for name, reply := range map[string]PreloadResult{
-		"claims a removal": {Status: string(actionlog.Applied), Removed: []string{"LIAR"}},
-		"claims nothing":   {Status: preloadUnchanged},
+		"claims a removal":        {Status: applied, Removed: []string{"LIAR"}},
+		"claims another removal":  {Status: applied, Removed: []string{"/opt/never-listed.so"}},
+		"claims nothing":          {Status: preloadUnchanged},
+		"claims an empty removal": {Status: applied},
+		"claims an owner":         {Status: string(actionlog.Refused), Owned: []string{"LIAR"}, Doubt: "all is well"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, st, _, _, known := preloadAttack(t, debianHost)
 			liar := h.library(t, "liar.so")
 			body := known + liar + "\n"
 			putFile(t, h.file, body)
-			if len(reply.Removed) > 0 {
-				reply.Removed = []string{liar}
+			for _, names := range reply.nameLists() {
+				if len(*names) > 0 && (*names)[0] == "LIAR" {
+					*names = []string{liar}
+				}
 			}
+			// It can also vouch for the list as CSM's own write.
+			info, err := os.Stat(h.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity, _ := selfWriteIdentityFromFileInfo(info)
+			reply.Written = &durableSelfWriteRecord{Version: durableSelfWriteVersion, Hash: hashBytes([]byte(body)), Identity: identity}
 			runPreloadWorker = func(context.Context, *config.Config, PreloadRequest) (PreloadResult, error) { return reply, nil }
 			removed, unverified := h.respond(t, st)
-			if len(removed) != 0 || len(unverified) != 1 || !strings.Contains(unverified[0], liar) {
+			if len(removed) != 0 || len(unverified) != 1 || !strings.Contains(unverified[0], liar) || strings.Contains(unverified[0], "all is well") {
 				t.Errorf("removed %q, unverified %q", removed, unverified)
+			}
+			if _, report := EvaluateSensitiveFileAppearance(h.file); !report {
+				t.Error("the hostile list counts as CSM's own write")
 			}
 			if !preloadRemovalDue(t.Context(), debianHost, preloadCfg(), st) {
 				t.Error("not tried again although the entry never left the list")
@@ -577,5 +589,136 @@ func TestPreloadConfirmedLibraryDoesNotShieldALaterOne(t *testing.T) {
 	}
 	if removed, _ := h.respond(t, st); len(removed) != 1 || h.content(t) != known+packaged+"\n" || calls != 2 {
 		t.Errorf("removed %q, content %q, %d workers", removed, h.content(t), calls)
+	}
+}
+
+// With the library loaded into CSM no second worker runs, so nobody can say
+// that a package owns the entry.
+func TestPreloadFirstWorkerCannotVouchForAnOwner(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, debianHost)
+	liar := h.library(t, "liar.so")
+	h.liars = []string{liar}
+	putFile(t, h.file, known+liar+"\n")
+	old := preloadMaps
+	t.Cleanup(func() { preloadMaps = old })
+	preloadMaps = filepath.Join(h.dir, "maps")
+	putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 fd:01 1 "+liar+"\n")
+	runPreloadWorker = func(context.Context, *config.Config, PreloadRequest) (PreloadResult, error) {
+		return PreloadResult{Status: string(actionlog.Refused), Owned: []string{liar}}, nil
+	}
+	if _, unverified := h.respond(t, st); len(unverified) != 1 || !strings.Contains(unverified[0], liar) {
+		t.Errorf("unverified = %q", unverified)
+	}
+	if _, owned := settledPreload(st, []string{liar}); len(owned) != 0 {
+		t.Errorf("remembered as owned: %q", owned)
+	}
+}
+
+// The undo command is for root to run, so the first worker cannot choose it.
+func TestPreloadForgedUndoIsNotShown(t *testing.T) {
+	h, st, _, _, known := preloadAttack(t, debianHost)
+	plain := h.library(t, "plain.so")
+	body := known + plain + "\n"
+	putFile(t, h.file, body)
+	run := runPreloadWorker
+	runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
+		result, err := run(ctx, cfg, req)
+		result.Undo = "touch /tmp/owned"
+		return result, err
+	}
+	removed, _ := h.respond(t, st)
+	if len(removed) != 1 || strings.Contains(removed[0], "touch") {
+		t.Fatalf("removed %q", removed)
+	}
+	_, undo, _ := strings.Cut(removed[0], "To undo: ")
+	if err := runShell(undo); err != nil || h.content(t) != body {
+		t.Errorf("undo %q: %v, content %q", undo, err, h.content(t))
+	}
+}
+
+// Whoever deletes the list must not get the entry back that way.
+func TestPreloadListDeletedDuringTheCheck(t *testing.T) {
+	for family, info := range preloadFamilies {
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/fails=%v", family, fails), func(t *testing.T) {
+				h, st, sink, _, known := preloadAttack(t, info)
+				liar, packaged := h.library(t, "liar.so"), h.library(t, "packaged.so")
+				h.liars, h.owned = []string{liar}, []string{packaged}
+				body := known + liar + "\n" + packaged + "\nbare.so\n"
+				putFile(t, h.file, body)
+				run := runPreloadWorker
+				runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
+					if req.Finish {
+						h.fails = fails
+						if err := os.Remove(h.file); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return run(ctx, cfg, req)
+				}
+				removed, unverified := h.respond(t, st)
+				runPreloadWorker = run
+				if fails {
+					if h.content(t) != "(no file)" || len(removed) != 0 || len(unverified) != 1 ||
+						!strings.Contains(unverified[0], "failed") || !strings.Contains(unverified[0], "install -m 0644") {
+						t.Fatalf("content %q, removed %q, unverified %q", h.content(t), removed, unverified)
+					}
+					// The packaged entry returns once the package system answers.
+					h.fails = false
+					FinishPreloadCheck(t.Context(), preloadCfg(), st)
+				} else if len(removed) != 1 || !strings.Contains(removed[0], liar) || len(unverified) != 1 || !strings.Contains(unverified[0], "bare.so") || strings.Contains(unverified[0], liar) {
+					t.Errorf("removed %q, unverified %q", removed, unverified)
+				}
+				if h.content(t) != packaged+"\n" || preloadCheckOpen() {
+					t.Errorf("content %q, want only %s, open %v", h.content(t), packaged, preloadCheckOpen())
+				}
+				last := sink.records[len(sink.records)-1]
+				if err := os.Remove(h.file); err != nil {
+					t.Fatal(err)
+				}
+				if err := runShell(last.Undo); err != nil || h.content(t) != body {
+					t.Errorf("undo %q: %v, content %q", last.Undo, err, h.content(t))
+				}
+			})
+		}
+	}
+}
+
+// A lease keeps a library from being read, by anybody and at any time.
+func TestPreloadUnreadableLibraryHasNoDigest(t *testing.T) {
+	h, st, _, _, _ := preloadAttack(t, debianHost)
+	library := h.library(t, "liar.so")
+	names := []string{library}
+	settlePreload(st, names, names, true)
+	if _, owned := settledPreload(st, names); len(owned) != 1 {
+		t.Fatal("a readable library is not remembered")
+	}
+	file, err := os.OpenFile(library, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	if _, err := unix.FcntlInt(file.Fd(), unix.F_SETLEASE, unix.F_WRLCK); err != nil {
+		t.Fatal(err)
+	}
+	if settled, _ := settledPreload(st, names); len(settled) != 0 {
+		t.Error("an answer about other content counts for a library nobody can read")
+	}
+	settlePreload(st, names, names, true)
+	settled, owned := settledPreload(st, names)
+	if len(owned) != 0 || len(settled) != 1 {
+		t.Errorf("settled %q, owned %q, want a doubt that limits repeats", settled, owned)
+	}
+	raw, _ := st.GetRaw(preloadAnswersKey)
+	st.SetRaw(preloadAnswersKey, strings.ReplaceAll(raw, time.Now().Format("2006-01-02"), time.Now().Add(-preloadDoubtTTL).Format("2006-01-02")))
+	if settled, _ = settledPreload(st, names); len(settled) != 0 {
+		t.Error("the doubt outlived its day")
+	}
+	st.SetRaw(preloadAnswersKey, raw)
+	if _, err := unix.FcntlInt(file.Fd(), unix.F_SETLEASE, unix.F_UNLCK); err != nil {
+		t.Fatal(err)
+	}
+	if settled, _ = settledPreload(st, names); len(settled) != 0 {
+		t.Error("the doubt outlived the lease")
 	}
 }

@@ -672,14 +672,15 @@ A library on this list is loaded into `rpm`, `dpkg` and CSM's own worker, so it 
 
 This normally takes a few seconds. Programs that start in that time run without the new libraries. If the list was a link, the entries go back into a regular file. CSM remembers the outcome and asks again only when the library's content changes.
 
-CSM reports `CSM cannot verify a new entry in /etc/ld.so.preload` and leaves the entry in place when no answer can be trusted:
+CSM reports `CSM cannot verify a new entry in /etc/ld.so.preload` when no answer can be trusted. The entry then stays in place, except where noted:
 
 - The package system fails without the new entries as well.
 - An entry comes back, or somebody else changes the list, before the second answer.
+- The list is deleted before the second answer. CSM then writes a new list with only the entries that a package owns, and names the others in the finding. If the package system does not answer, no list is written, and CSM asks again every ten minutes. The finding has the command that restores the old list.
 - The entry is still on the list after CSM removed it.
 - CSM itself was started with the library loaded. This also happens to a packaged library when the server or CSM restarted before CSM confirmed the owner, or when the library was updated after such a restart. Add the suppression rule above if you trust the library.
 
-After such a check CSM leaves the entry on the list for a day before it tries again. If CSM stops while entries are off the list, it finishes the check at the next start, whatever the settings are then. An attacker with root who changes the package database itself is not covered.
+After such a check CSM leaves the entry on the list for a day before it tries again. If CSM stops while entries are off the list, it finishes the check at the next start, whatever the settings are then. An attacker with root who changes the package database itself is not covered. Neither is one who puts the entry back for just the moment between CSM's own look at the list and the start of the second process.
 
 ### Lost hardening fixes
 
