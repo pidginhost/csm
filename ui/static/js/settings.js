@@ -15,7 +15,9 @@
     let currentSection = null;
     let currentETag = null;
     let currentSchema = null;
-    let initialValues = {};
+    // The value each untouched field reads back as, so a setting missing from
+    // csm.yaml is not taken for an edit.
+    let baseline = Object.create(null);
     let dirty = false;
     let saving = false;
     let sectionLoading = false;
@@ -344,7 +346,6 @@
             }
             currentETag = data.etag;
             currentSchema = data.section;
-            initialValues = JSON.parse(JSON.stringify(data.values));
             renderForm(data);
         } catch (e) {
             if (seq !== sectionLoadSeq) return;
@@ -471,6 +472,8 @@
         panel.appendChild(footer);
         renderRollbackFooter(activeRollbackStatus);
 
+        baseline = Object.create(null);
+        fields.forEach(function (field) { baseline[field.yaml_path] = JSON.stringify(readFieldValue(field)); });
         attachDirtyListeners();
     }
 
@@ -580,10 +583,11 @@
             });
             // Otherwise the browser selects the first option and any save
             // of the section would rewrite the stored value.
-            if (typeof value === "string" && (field.options || []).indexOf(value) < 0) {
+            const current = typeof value === "string" ? value : "";
+            if ((field.options || []).indexOf(current) < 0) {
                 const opt = document.createElement("option");
-                opt.value = value;
-                opt.textContent = value || "(not set)";
+                opt.value = current;
+                opt.textContent = current || "(not set)";
                 opt.selected = true;
                 inp.insertBefore(opt, inp.firstChild);
             }
@@ -937,9 +941,8 @@
         currentSchema.fields.forEach(function (field) {
             if (field.file_only) return;
             const nv = readFieldValue(field);
-            const ov = lookupValue(initialValues, field.yaml_path);
             if (field.secret && nv === "") return;
-            if (JSON.stringify(nv) !== JSON.stringify(ov)) {
+            if (JSON.stringify(nv) !== baseline[field.yaml_path]) {
                 out[field.yaml_path] = nv;
             }
         });

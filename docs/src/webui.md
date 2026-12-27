@@ -98,6 +98,7 @@ Commands, file paths, sockets and environment variable names are shown read-only
 
 A save edits only the values you changed in `csm.yaml`:
 
+- A setting you did not touch is never written, also when it is missing from the file. A switch that has its own default when unset shows **Default**, **Enabled** or **Disabled**.
 - A section missing from the file is added.
 - Comments beside a changed value stay. In a list, comments on the entries you keep stay, and comments on removed entries go.
 - When the file is written in a way CSM cannot edit without touching other settings, the save fails and the file stays as it was.

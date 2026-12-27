@@ -279,15 +279,20 @@ func overlayNullableState(section SettingsSection, values, raw map[string]interf
 		if !field.Nullable {
 			continue
 		}
-		// All v1 nullable fields are direct children of the section.
-		if strings.Contains(field.YAMLPath, ".") {
-			continue
+		parts := strings.Split(field.YAMLPath, ".")
+		dst, src := values, raw
+		for _, part := range parts[:len(parts)-1] {
+			child, ok := dst[part].(map[string]interface{})
+			if !ok {
+				child = map[string]interface{}{}
+				dst[part] = child
+			}
+			dst = child
+			src, _ = src[part].(map[string]interface{})
 		}
-		if v, ok := raw[field.YAMLPath]; ok {
-			values[field.YAMLPath] = v
-			continue
-		}
-		values[field.YAMLPath] = nil
+		leaf := parts[len(parts)-1]
+		// A key absent from the file reads as nil: unset.
+		dst[leaf] = src[leaf]
 	}
 }
 
