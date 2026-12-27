@@ -144,7 +144,7 @@ Automatic cleaning runs only when `auto_response.enabled` and `auto_response.cle
 Automatic and manual cleaning remove whole directives, so the file stays valid:
 
 - A directive continued over several lines is removed with all its lines.
-- A malicious rewrite is removed with the conditions that belong to it, so they cannot affect the next rule.
+- A malicious rewrite is removed with the conditions that belong to it, so they cannot affect the next rule. If an optional section makes that association uncertain, CSM leaves the file for manual review.
 
 [.htaccess detection rules](#htaccess-detection-rules) lists what each detector reports and what it leaves alone.
 
@@ -637,7 +637,7 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 
 An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan.
 
-CSM reads every option and published post that contains a script, in ID order. One site gets 30 seconds per scan for this. If rows remain unread after that, or one blog's options hold more than 100 findings, the scan is reported as incomplete with the reason `incomplete_content`. After an upgrade, hosts in rows that earlier versions did not read are recorded without a warning.
+CSM reads every option and published post that contains a script, in ID order. One site gets 30 seconds per scan for this. If rows remain unread after that, or one blog reaches 100 script findings in its options, the scan is reported as incomplete with the reason `incomplete_content`. The limit also applies when one option names many new hosts. CSM can report the remaining hosts on the next scan. After an upgrade, hosts in rows that earlier versions did not read are recorded without a warning.
 
 WordPress can escape slashes, quotes, tabs and line breaks in JSON. CSM reads both the stored and decoded forms in options and posts, including page-builder content. It checks each tag separately. A bare double quote in a tag keeps backslash sequences such as `\t` literal. In a quoted address, CSM ignores actual tabs and line breaks as a browser does.
 
@@ -647,7 +647,7 @@ CSM checks script sources in each stored fragment, including lazy loaders and th
 
 On a site with an existing inventory, CSM records ordinary hosts it could not read before without a warning. It still reports a new host in plain markup and any host with an attacker marker. If the main script query fails, CSM leaves the inventory unfinished.
 
-When the SVG query fails or fills a page, CSM reports the check as incomplete. A regular scan still finishes the inventory, so a host missing from that result may trigger a warning when it first appears. In this case `csm baseline` keeps the previous inventory.
+If the SVG lookup fails or stops before the last page, CSM reports the check as incomplete. A regular scan can still report new hosts on the first page. CSM waits for both lookups to finish before treating later pages as inventoried. If the SVG lookup fails, `csm baseline` keeps the previous inventory.
 
 #### Plugin notice options
 
@@ -962,6 +962,8 @@ Support does not by itself mean a CMS has clean-corpus false-positive evidence (
 Suspected kit directories are reported for review. `auto_response.quarantine_files` applies only to eligible page findings.
 
 The `phishing` entry in `disabled_checks` controls the check, kit archive scanning included.
+
+When checking for a page that fills the screen with an external frame, CSM ignores examples in comments, scripts and templates. It checks the frame's dimensions, inline style and simple stylesheet selectors.
 
 #### Kit archives
 

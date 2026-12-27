@@ -305,20 +305,21 @@ func handleSiteurlHijack(cfg *config.Config, f alert.Finding, remediate bool) []
 		if answered[site.dbHost] {
 			continue
 		}
-		if value, _ := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName); value != "" {
-			// The finding names no server. A clean namesake keeps its sessions.
-			if !siteurlValueStillMalicious(value) {
-				continue
-			}
-			answered[site.dbHost] = true
+		value, err := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName)
+		if err != nil {
+			unread = append(unread, site.dbHost)
+			continue
+		}
+		answered[site.dbHost] = true
+		// A stale finding or an invalid address alone cannot justify
+		// ending sessions shared across the network.
+		if !siteURLHasCode(value) {
+			continue
 		}
 		done, err := revokeHijackedSessions(cfg, f, site, remediate)
 		actions = append(actions, done...)
 		if err != nil {
-			unread = append(unread, site.dbHost)
-			if answered[site.dbHost] {
-				actions = append(actions, sessionReadFailure(dbName))
-			}
+			actions = append(actions, sessionReadFailure(dbName))
 		}
 	}
 	// An old copy whose login fails is no news once another copy answered.
@@ -856,8 +857,8 @@ type dbFindingSite struct {
 }
 
 // dbFindingSites returns every install whose configuration names the account,
-// database and tables of the finding. A finding does not name the login or the
-// server, and an old copy of a site can hold a login that no longer works, so
+// database and tables of the finding. Older findings lack a coverage scope.
+// An old copy of a site can hold a login that no longer works, so
 // callers try each. An unreadable copy must not stop the response for the
 // others, which is why this does not refuse like wpVerifySites.
 //
@@ -866,10 +867,12 @@ type dbFindingSite struct {
 func dbFindingSites(f alert.Finding, dbName string) []dbFindingSite {
 	account := dbFindingAccount(f.Message, f.Details)
 	target := detailField(f.Details, "Table prefix")
+	unit, _, _ := strings.Cut(f.CoverageScope, "\x00")
 
 	var sites []dbFindingSite
 	for _, path := range wpInstallConfigPaths(wpInstalls(context.Background(), "db_content")) {
-		if account != "" && wpConfigUser(filepath.Dir(path)) != account {
+		user := wpConfigUser(filepath.Dir(path))
+		if account != "" && user != account {
 			continue
 		}
 		creds := parseWPConfig(path)
@@ -878,6 +881,11 @@ func dbFindingSites(f alert.Finding, dbName string) []dbFindingSite {
 		}
 		base, ok := resolveTablePrefix(creds)
 		if !ok {
+			continue
+		}
+		// CheckDatabaseContent scopes each network by its base prefix
+		// and server, even when the finding names a secondary blog.
+		if unit != "" && unit != dbContentDedupKey(user, creds, base) {
 			continue
 		}
 		creds.tablePrefix = base
@@ -1042,7 +1050,13 @@ func backupAndCleanOption(creds wpDBCreds, prefix, optionName, originalValue, ma
 	return err
 }
 
+// Removing literal markup would invalidate the byte counts in PHP strings.
+var serializedOptionRe = regexp.MustCompile(`^[aOsCE]:[0-9]+:`)
+
 func cleanOptionValue(name, value string) (cleaned, refusal string) {
+	if serializedOptionRe.MatchString(strings.TrimSpace(value)) {
+		return "", "Serialized option requires manual review"
+	}
 	cleaned = removeMaliciousScripts(value)
 	if cleaned == value {
 		return "", "Content unchanged after cleaning"

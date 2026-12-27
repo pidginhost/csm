@@ -2172,6 +2172,20 @@ func FuzzRequestComponents(f *testing.F) {
 	})
 }
 
+func FuzzIframePhishing(f *testing.F) {
+	f.Add("<iframe src='//login.example/' width=100%></iframe>")
+	f.Add("<!-- <iframe src='https://login.example/' width=100%> -->")
+	f.Fuzz(func(t *testing.T, page string) {
+		page = page[:min(len(page), 3000)]
+		if got := iframePhishing([]byte(page)); got != "" && !strings.Contains(strings.ToLower(page), "<iframe") {
+			t.Fatalf("reported a page without an iframe: %q", got)
+		}
+		if iframePhishing([]byte(strings.ReplaceAll(page, "<", "&lt;"))) != "" {
+			t.Fatal("escaped text treated as a frame")
+		}
+	})
+}
+
 func FuzzCredentialText(f *testing.F) {
 	f.Add([]byte("login"))
 	f.Add([]byte{0xff, 0xfe, 'a', 0})

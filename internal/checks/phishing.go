@@ -724,12 +724,15 @@ func hasExternalFormAction(content string) bool {
 	return false
 }
 
-// isExternalURL reports whether a lowercase URL attribute names its own host.
+// isExternalURL reports whether a raw URL attribute names its own host.
 func isExternalURL(raw string) bool {
-	// Browsers decode entities, drop line breaks and tabs, and read a
-	// backslash as a slash.
-	url := strings.NewReplacer("\\", "/", "\t", "", "\n", "", "\r", "").Replace(html.UnescapeString(raw))
-	url = strings.TrimSpace(url)
+	return externalPageURL(html.UnescapeString(raw))
+}
+
+func externalPageURL(value string) bool {
+	// Browsers drop line breaks and tabs and read a backslash as a slash.
+	url := strings.NewReplacer("\\", "/", "\t", "", "\n", "", "\r", "").Replace(value)
+	url = strings.ToLower(strings.TrimSpace(url))
 	return strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "//")
 }
 
@@ -1777,6 +1780,8 @@ func AnalyzeCredentialLog(data []byte, path string) (detail string, credentials 
 // Layer 7: Iframe phishing
 // ---------------------------------------------------------------------------
 
+var fullscreenStyle = regexp.MustCompile(`(?i)(?:^|;)\s*(?:(?:width|height)\s*:\s*100%|position\s*:\s*fixed\b)`)
+
 // checkIframePhishing checks small HTML files for iframe-based phishing -
 // a minimal HTML page that just loads an external phishing page in a full-screen iframe.
 func checkIframePhishing(ctx context.Context, path string) string {
@@ -1795,27 +1800,85 @@ func checkIframePhishing(ctx context.Context, path string) string {
 	if n == 0 {
 		return ""
 	}
-	contentLower := strings.ToLower(string(buf[:n]))
+	return iframePhishing(buf[:n])
+}
 
-	for _, attrs := range htmlTagAttrs(contentLower, "iframe") {
-		src, ok := tagAttrValue(attrs, "src")
-		if !ok || !isExternalURL(src) {
+func iframePhishing(page []byte) string {
+	// Parse real elements only. Markup in a comment, script or iframe
+	// fallback is not a second frame.
+	doc, err := html.Parse(bytes.NewReader(page))
+	if err != nil {
+		return ""
+	}
+	var frames []*html.Node
+	fullscreen := make(map[string]bool)
+elements:
+	for node := range doc.Descendants() {
+		if node.Type != html.ElementNode || node.Data != "style" && node.Data != "iframe" {
 			continue
 		}
-
-		// Check if iframe is fullscreen (width/height 100% or style covers viewport)
-		isFullscreen := strings.Contains(attrs, "100%") ||
-			strings.Contains(contentLower, "width:100%") ||
-			strings.Contains(contentLower, "width: 100%") ||
-			strings.Contains(contentLower, "position:fixed") ||
-			strings.Contains(contentLower, "position: fixed")
+		for parent := range node.Ancestors() {
+			if parent.Data == "template" {
+				continue elements
+			}
+		}
+		if node.Data == "iframe" {
+			frames = append(frames, node)
+		} else if node.FirstChild != nil {
+			forStylesheetRules(node.FirstChild.Data, func(selectors, declarations string) {
+				if !fullscreenStyle.MatchString(declarations) {
+					return
+				}
+				for selector := range strings.SplitSeq(selectors, ",") {
+					// Only the last component selects the frame itself.
+					selector = strings.TrimSpace(selector)
+					if i := strings.LastIndexAny(selector, " \r\n\t>+~"); i >= 0 {
+						selector = selector[i+1:]
+					}
+					// HTML tag names ignore case. Class names and IDs do not.
+					if len(selector) >= len("iframe") && strings.EqualFold(selector[:len("iframe")], "iframe") {
+						selector = "iframe" + selector[len("iframe"):]
+					}
+					fullscreen[selector] = true
+				}
+			})
+		}
+	}
+	shortPage := sync.OnceValue(func() bool { return visibleTextLen(string(page)) <= 40 })
+	for _, frame := range frames {
+		var src string
+		var srcSet, inlineDocument bool
+		isFullscreen := fullscreen["iframe"] || fullscreen["*"]
+		for _, attr := range frame.Attr {
+			switch attr.Key {
+			case "src":
+				if !srcSet {
+					src, srcSet = strings.ToLower(attr.Val), true
+				}
+			case "srcdoc":
+				inlineDocument = true
+			case "width", "height":
+				isFullscreen = isFullscreen || strings.TrimSpace(attr.Val) == "100%"
+			case "style":
+				isFullscreen = isFullscreen || fullscreenStyle.MatchString(stripCSSComments(attr.Val))
+			case "class":
+				for _, class := range strings.Fields(attr.Val) {
+					isFullscreen = isFullscreen || fullscreen["."+class] || fullscreen["iframe."+class]
+				}
+			case "id":
+				isFullscreen = isFullscreen || fullscreen["#"+attr.Val] || fullscreen["iframe#"+attr.Val]
+			}
+		}
+		if inlineDocument || !externalPageURL(src) {
+			continue
+		}
 
 		// A phishing wrapper is essentially just the iframe - its only purpose is to
 		// fill the screen with the external page. A documented embed or demo (e.g.
 		// software shipping an "iframe-example.html" with an explanatory paragraph)
 		// carries prose around the iframe, so real visible text means this is not a
 		// bare redirect wrapper.
-		if isFullscreen && visibleTextLen(contentLower) <= 40 {
+		if isFullscreen && shortPage() {
 			return fmt.Sprintf("Full-screen iframe loading external URL: %s", src)
 		}
 
@@ -2190,19 +2253,9 @@ func stylesheetHiddenSelectors(doc *html.Node) (map[string]bool, map[string]bool
 }
 
 func collectHiddenStylesheetSelectors(css string, hiddenClasses, hiddenIDs map[string]bool) {
-	css = stripCSSComments(css)
-	for {
-		open := strings.IndexByte(css, '{')
-		if open < 0 {
-			return
-		}
-		closeOffset := strings.IndexByte(css[open+1:], '}')
-		if closeOffset < 0 {
-			return
-		}
-		closeIndex := open + 1 + closeOffset
-		if cssDeclarationsHide(css[open+1 : closeIndex]) {
-			for _, selector := range strings.Split(css[:open], ",") {
+	forStylesheetRules(css, func(selectors, declarations string) {
+		if cssDeclarationsHide(declarations) {
+			for _, selector := range strings.Split(selectors, ",") {
 				selector = strings.TrimSpace(selector)
 				if len(selector) < 2 || strings.ContainsAny(selector, " >+~:[]*") {
 					continue
@@ -2223,6 +2276,22 @@ func collectHiddenStylesheetSelectors(css string, hiddenClasses, hiddenIDs map[s
 				}
 			}
 		}
+	})
+}
+
+func forStylesheetRules(css string, visit func(selectors, declarations string)) {
+	css = stripCSSComments(css)
+	for {
+		open := strings.IndexByte(css, '{')
+		if open < 0 {
+			return
+		}
+		closeOffset := strings.IndexByte(css[open+1:], '}')
+		if closeOffset < 0 {
+			return
+		}
+		closeIndex := open + 1 + closeOffset
+		visit(css[:open], css[open+1:closeIndex])
 		css = css[closeIndex+1:]
 	}
 }

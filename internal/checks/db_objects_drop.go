@@ -175,6 +175,26 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 		return result
 	}
 
+	backup := store.DBObjectBackup{
+		Account:   account,
+		Schema:    schema,
+		Kind:      kind,
+		Name:      name,
+		CreateSQL: createSQL,
+		DroppedAt: time.Now().UTC(),
+		DroppedBy: "csm-cli",
+	}
+	// showCreateStatement checked the number of columns.
+	cols := strings.Split(createOutput[0], "\t")
+	backup.SQLMode = &cols[1]
+	if strings.EqualFold(kind, "event") {
+		backup.TimeZone = cols[2]
+	}
+	if _, err := restoreStatements(backup); err != nil {
+		result.Message = fmt.Sprintf("refusing to drop: %v", err)
+		return result
+	}
+
 	if preview {
 		result.Message = fmt.Sprintf("PREVIEW: would drop %s %s.%s", kind, schema, name)
 		result.Details = []string{
@@ -191,21 +211,6 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 	if sdb == nil {
 		result.Message = "bbolt store not available; refusing to drop without a recorded backup"
 		return result
-	}
-	backup := store.DBObjectBackup{
-		Account:   account,
-		Schema:    schema,
-		Kind:      kind,
-		Name:      name,
-		CreateSQL: createSQL,
-		DroppedAt: time.Now().UTC(),
-		DroppedBy: "csm-cli",
-	}
-	// showCreateStatement checked the number of columns.
-	cols := strings.Split(createOutput[0], "\t")
-	backup.SQLMode = &cols[1]
-	if strings.EqualFold(kind, "event") {
-		backup.TimeZone = cols[2]
 	}
 	if err := sdb.PutDBObjectBackup(backup); err != nil {
 		result.Message = fmt.Sprintf("recording backup failed (refusing to drop): %v", err)

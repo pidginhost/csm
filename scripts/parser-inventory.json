@@ -197,6 +197,7 @@
     "internal/checks.hasUpdateInfo": "internal/checks.FuzzRepositoryIndex",
     "internal/checks.hiddenOffsiteLinksForSites": "internal/checks.FuzzHiddenOffsiteLinks",
     "internal/checks.httpASNCrawlAmplified": "internal/checks.FuzzRequestComponents",
+    "internal/checks.iframePhishing": "internal/checks.FuzzIframePhishing",
     "internal/checks.inventoryWPSiteWithDomain": "internal/checks.FuzzWPCLIReplies",
     "internal/checks.isCommentPost": "internal/checks.FuzzRequestComponents",
     "internal/checks.isDisplayAssetProbe": "internal/checks.FuzzRequestComponents",

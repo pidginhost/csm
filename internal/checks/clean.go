@@ -223,7 +223,7 @@ func surgicalClean(data []byte) (string, []string, error) {
 
 	// If nothing was removed, file couldn't be cleaned
 	if len(removals) == 0 || len(content) == len(data) {
-		return "", nil, errors.New("no known injection patterns found - file may need manual review")
+		return "", nil, errors.New("no known injection patterns found - manual review required")
 	}
 	if cleanLeavesNothing(content) {
 		// Line and block removals can take site code with the injection; a
@@ -764,7 +764,7 @@ func removeAppendInjection(content string) (string, []string) {
 
 	// Case 1: File has closing ?> with malicious code after it
 	if start := appendedCodeStart(content); start >= 0 {
-		cleaned := strings.TrimRight(content[:start], " \t\r\n") + "\n"
+		cleaned := content[:start]
 		removals = append(removals, fmt.Sprintf("removed %d-byte append injection (after ?>)", len(content)-start))
 		return cleaned, removals
 	}
@@ -794,6 +794,11 @@ func removeAppendInjection(content string) (string, []string) {
 		tailLower := strings.ToLower(tailBlock)
 		if strings.Contains(tailLower, "eval(") && strings.Contains(tailLower, "base64_decode") {
 			cleaned := strings.Join(lines[:blankLineIdx], "\n") + "\n"
+			// A blank line alone cannot separate an injection from site
+			// code. An empty result goes to whole-file review above.
+			if !cleanLeavesNothing(cleaned) && !standaloneDecodedCall(tailBlock) {
+				return content, nil
+			}
 			removals = append(removals, fmt.Sprintf("removed %d-byte PSR-12 append injection", len(tailBlock)))
 			return cleaned, removals
 		}
@@ -860,8 +865,9 @@ const (
 )
 
 var (
-	appendedExecRe    = regexp.MustCompile(`(?i)` + phpNotAFunction + `(?:` + phpExecNames + `)\s*\(`)
-	appendedDecoderRe = regexp.MustCompile(`(?i)\b(?:base64_decode|gzinflate)\s*\(`)
+	appendedExecRe    = regexp.MustCompile(`(?i)^\s*@?\s*\\?(` + phpExecNames + `)\s*\(`)
+	appendedDecoderRe = regexp.MustCompile(`(?i)^\s*(?:(` + phpVariableName + `)\s*=\s*)?(?:base64_decode|gzinflate)\s*\(\s*(?:'[^']*'|"[^"]*")\s*\)\s*;\s*`)
+	decodedCallRe     = regexp.MustCompile(`(?i)^(` + phpVariableName + `|eval)\s*\(`)
 	appendedVarCallRe = regexp.MustCompile(phpVariableName + `\s*\(`)
 
 	// Calls that run, load or write what only the running site can name.
@@ -910,35 +916,71 @@ func appendedCodeStart(content string) int {
 		tail := view[closed:]
 		open := strings.Index(content[closed:], "<?")
 		if open < 0 {
-			// A payload pasted without its open tag is text and cannot run.
-			if !strings.Contains(tail, "<") && appendedDecoderRe.MatchString(tail) {
-				return closed
+			// A pasted decoder is text. Never consume prose around it.
+			if m := appendedDecoderRe.FindString(tail); m != "" && len(m) == len(tail) {
+				return closed + len(tail) - len(strings.TrimLeft(tail, " \t\r\n"))
 			}
 			continue
 		}
-		code := stripPHPStringsFromCode(PHPExecutableCode(tail))
-		// Templates decode their own settings. A decoder needs a hidden call.
-		if len(PHPContentIndicators([]byte(tail))) > 0 || callsFunction(appendedExecRe, code) ||
-			appendedDecoderRe.MatchString(code) && appendedVarCallRe.MatchString(code) {
+		// A signal anywhere in the block does not identify its boundaries.
+		// Only remove a standalone call or a decoder and its own call.
+		code := PHPExecutableCode(tail)
+		if standaloneExec(code) || standaloneDecodedCall(code) {
 			return closed + open
 		}
 	}
 	return -1
 }
 
-// tailNeedsReview reports whether the code where an injection is appended does
-// something the cleaner cannot judge: the last PHP block after a closing tag,
-// or in a file of one block the code that runs when PHP loads it.
+func standaloneExec(code string) bool {
+	m := appendedExecRe.FindStringSubmatch(code)
+	if m == nil {
+		return false
+	}
+	args, ok := standaloneCallArgs(code, len(m[0])-1)
+	if !ok {
+		return false
+	}
+	// A site can run a command computed by its own code. Leave that
+	// decision to the operator unless the argument reads request data.
+	return strings.EqualFold(m[1], "eval") || containsRequestSuperglobalExpression(args) ||
+		len(args) >= 2 && isPHPQuote(args[0]) && skipPHPString(args, 0) == len(args)-1 && !strings.Contains(args, "$")
+}
+
+func standaloneCallArgs(code string, open int) (string, bool) {
+	end := matchingParen(code, open)
+	if end == len(code) || strings.TrimSpace(code[end+1:]) != ";" {
+		return "", false
+	}
+	return strings.TrimSpace(code[open+1 : end]), true
+}
+
+func standaloneDecodedCall(code string) bool {
+	m := appendedDecoderRe.FindStringSubmatch(code)
+	if m == nil || m[1] == "" {
+		return false
+	}
+	rest := code[len(m[0]):]
+	call := decodedCallRe.FindStringSubmatch(rest)
+	if call == nil {
+		return false
+	}
+	args, ok := standaloneCallArgs(rest, len(call[0])-1)
+	return ok && (call[1] == m[1] || strings.EqualFold(call[1], "eval") && args == m[1])
+}
+
+// A harmless footer cannot vouch for the code in preceding blocks.
 func tailNeedsReview(content string) bool {
+	code := PHPExecutableCode(content)
 	previous, last := phpCloseTagEnds(content)
-	// A block that closes itself leaves no tail.
 	if last >= 0 && !strings.Contains(content[last:], "<?") {
 		last = previous
 	}
-	if last < 0 {
-		return codeNeedsReview(phpCodeRunOnLoad(PHPExecutableCode(content)))
+	// In an appended block even declarations need review.
+	if last >= 0 && codeNeedsReview(code[last:]) {
+		return true
 	}
-	return codeNeedsReview(PHPExecutableCode(content[last:]))
+	return codeNeedsReview(phpCodeRunOnLoad(code))
 }
 
 // phpCodeRunOnLoad blanks the named functions and classes in code, because
@@ -977,12 +1019,19 @@ func phpCodeRunOnLoad(code string) string {
 		}
 		i--
 	}
-	for _, call := range phpNamedCallRe.FindAllStringSubmatch(stripPHPStringsFromCode(string(loaded)), -1) {
-		name := strings.ToLower(call[1])
-		for _, body := range functions[name] {
-			copy(loaded[body.start:body.end], code[body.start:body.end])
+	// Walk reachable functions once, including mutually recursive ones.
+	pending := []string{string(loaded)}
+	for len(pending) > 0 && len(functions) > 0 {
+		part := pending[0]
+		pending = pending[1:]
+		for _, call := range phpNamedCallRe.FindAllStringSubmatch(stripPHPStringsFromCode(part), -1) {
+			name := strings.ToLower(call[1])
+			for _, body := range functions[name] {
+				copy(loaded[body.start:body.end], code[body.start:body.end])
+				pending = append(pending, code[body.start:body.end])
+			}
+			delete(functions, name)
 		}
-		delete(functions, name)
 	}
 	return string(loaded)
 }
@@ -1074,10 +1123,15 @@ func includeJudged(path string) bool {
 // injections that are inserted as standalone lines in PHP files.
 func removeInlineEvalInjections(content string) (string, []string) {
 	var removals []string
+	mixed := false
+	var executable string
+	offset := 0
 	lines := strings.Split(content, "\n")
 	var clean []string
 
 	for _, line := range lines {
+		start := offset
+		offset += len(line) + 1
 		trimmedLine := strings.TrimSpace(line)
 		// Strip /* ... */ block comments and trailing // / # comments
 		// before matching. Attackers wedge comments between the keyword
@@ -1089,6 +1143,19 @@ func removeInlineEvalInjections(content string) (string, []string) {
 			// Length gate stays on the ORIGINAL line so a short legitimate
 			// eval() does not get sucked into the removal path.
 			if len(trimmedLine) > 50 {
+				// A line that looks like PHP can be page text or part of
+				// a multiline comment or string. Check its original context.
+				if executable == "" {
+					executable = stripPHPStringsFromCode(PHPExecutableCode(content))
+				}
+				if !cleanRegexpInlineEval.MatchString(executable[start : start+len(line)]) {
+					clean = append(clean, line)
+					continue
+				}
+				open := strings.IndexByte(normalized, '(')
+				if _, ok := standaloneCallArgs(normalized, open); !ok {
+					mixed = true
+				}
 				removals = append(removals, fmt.Sprintf("removed inline eval injection (%d chars)", len(trimmedLine)))
 				continue
 			}
@@ -1096,7 +1163,11 @@ func removeInlineEvalInjections(content string) (string, []string) {
 		clean = append(clean, line)
 	}
 
-	return strings.Join(clean, "\n"), removals
+	result := strings.Join(clean, "\n")
+	if mixed && !cleanLeavesNothing(result) {
+		return content, nil
+	}
+	return result, removals
 }
 
 // stripPHPComments removes PHP comments while leaving quoted strings

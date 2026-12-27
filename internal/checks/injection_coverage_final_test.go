@@ -553,6 +553,8 @@ func TestHandleSiteurlHijack_SuspiciousSessionsEmitBlocks(t *testing.T) {
 				}
 			}
 			switch {
+			case strings.HasPrefix(q, "SELECT option_value"):
+				return []byte(sharedDatabaseScript + "\n"), nil
 			case strings.Contains(q, "session_tokens") && strings.HasPrefix(q, "SELECT meta_value"):
 				return []byte(`a:1:{s:5:"token";a:2:{s:2:"ip";s:11:"203.0.113.8";s:2:"ua";s:7:"Firefox";}}` + "\n"), nil
 			case strings.Contains(q, "session_tokens") && strings.Contains(q, "user_id"):
@@ -564,7 +566,7 @@ func TestHandleSiteurlHijack_SuspiciousSessionsEmitBlocks(t *testing.T) {
 
 	f := alert.Finding{
 		Check:   "db_siteurl_hijack",
-		Details: "Database: hijackeddb\nSiteURL: http://phishing.example/",
+		Details: "Database: hijackeddb\nsiteurl = " + sharedDatabaseScript,
 	}
 	actions := handleSiteurlHijack(cfg, f, true)
 	if len(actions) == 0 {

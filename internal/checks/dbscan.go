@@ -864,6 +864,11 @@ func isScriptPath(path string) bool {
 	}
 }
 
+func siteURLHasCode(value string) bool {
+	lower := strings.ToLower(value)
+	return strings.Contains(lower, "eval(") || strings.Contains(lower, "<script")
+}
+
 // checkWPOptions checks for siteurl/home hijacking and injected JavaScript.
 func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	var findings []alert.Finding
@@ -887,10 +892,9 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 		// differently-cased row can satisfy get_option("siteurl") and this SQL
 		// query. Keep the Go-side security check consistent with that lookup.
 		optName := strings.ToLower(strings.TrimSpace(parts[0]))
-		optValue := strings.ToLower(parts[1])
 
 		if optName == "siteurl" || optName == "home" {
-			if strings.Contains(optValue, "eval(") || strings.Contains(optValue, "<script") {
+			if siteURLHasCode(parts[1]) {
 				findings = append(findings, alert.Finding{
 					Severity: alert.Critical,
 					Check:    "db_siteurl_hijack",
@@ -952,6 +956,9 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	}
 	before := len(findings)
 	inspect := func(optName, optValue string, firstPage bool) bool {
+		if len(findings)-before >= maxOptionScriptFindings {
+			return false
+		}
 		// Skip CSM backup options — they preserve the original malicious
 		// content for recovery and should not be re-detected/re-cleaned.
 		if strings.HasPrefix(optName, "csm_backup_") {
@@ -960,14 +967,12 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 
 		maliciousURL := extractMaliciousScriptURL(mysqlclient.BatchUnescape(optValue))
 		if maliciousURL == "" {
-			// No attacker marker. A loader on an unremarkable HTTPS host is
-			// still reported once, the first time it appears after the
-			// site's baseline. Record a host an earlier release never read
-			// without calling it new.
-			unseen := newExternalScriptFindings(user, creds, prefix, optName, optValue, storedKnown, firstSeen)
+			// A page older releases never read is inventory only.
+			limit := 0
 			if firstPage || pagesKnown {
-				findings = append(findings, unseen...)
+				limit = maxOptionScriptFindings - (len(findings) - before)
 			}
+			findings = append(findings, newExternalScriptFindings(user, creds, prefix, optName, optValue, storedKnown, limit, firstSeen)...)
 		} else {
 			findings = append(findings, alert.Finding{
 				Severity: alert.Critical,
@@ -1012,7 +1017,8 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 		// A site can hold more SVG scripts than a scan reads, or too large
 		// ones, for good. That must not hold back reports of new hosts.
 		if sdb := store.Global(); sdb != nil && !keepsScriptInventory(creds.queryCtx, sdb, site) {
-			_ = sdb.FinishExternalScriptBaseline(site, srcEnded, time.Now())
+			allRows := srcEnded && svgEnded && !state.halted && state.failureCount() == failures
+			_ = sdb.FinishExternalScriptBaseline(site, allRows, time.Now())
 		}
 	}
 
@@ -1089,7 +1095,6 @@ func eachWPOption(creds wpDBCreds, prefix, where string, visit func(name, value 
 		rows := runMySQLQuery(creds, fmt.Sprintf("SELECT option_name, option_value, option_id FROM %soptions WHERE %s%s ORDER BY option_id LIMIT %d",
 			prefix, where, cursor, wpMalwarePageSize))
 		largest := last
-		full := false
 		for _, row := range rows {
 			parts := strings.SplitN(row, "\t", 3)
 			if len(parts) < 2 {
@@ -1100,12 +1105,15 @@ func eachWPOption(creds wpDBCreds, prefix, where string, visit func(name, value 
 					largest = max(largest, id)
 				}
 			}
-			full = !visit(parts[0], parts[1], cursor == "") || full
+			if !visit(parts[0], parts[1], cursor == "") {
+				markCheckIncomplete(creds.queryCtx, "db_content")
+				return false
+			}
 		}
-		if len(rows) < wpMalwarePageSize && !full {
+		if len(rows) < wpMalwarePageSize {
 			return true
 		}
-		if full || largest <= last {
+		if largest <= last {
 			markCheckIncomplete(creds.queryCtx, "db_content")
 			return false
 		}
