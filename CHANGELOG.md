@@ -15,7 +15,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- Automatic quarantine can now act on shipped YARA matches with evidence of executable malware, leaving samples in documents and backups for review.
+- Automatic quarantine can now move or clean PHP web shells and droppers that only the shipped YARA rules recognize; samples in documents and backups stay for review.
 - Quarantine leaves the original in place when CSM cannot verify its contents during a concurrent write.
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
