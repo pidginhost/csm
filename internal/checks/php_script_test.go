@@ -435,6 +435,14 @@ func TestPHPProcessCutTitleInSystemTemp(t *testing.T) {
 			}
 			link(t, filepath.Join(h.home, "data"), filepath.Join(h.tmp, "ln"))
 		}, severity: critical, stopped: true},
+		{name: "directory linked by another account", script: "e/ln/lib/x.php", title: "ln/lib/x.php", change: func(t *testing.T, h phpHost, w *phpWorker) {
+			put(t, filepath.Join(h.site, "ln/lib/x.php"))
+			if err := os.RemoveAll(filepath.Join(h.tmp, "e/ln")); err != nil {
+				t.Fatal(err)
+			}
+			link(t, filepath.Join(h.site, "ln"), filepath.Join(h.tmp, "e/ln"))
+			w.owners = map[string]int{filepath.Join(h.tmp, "e/ln"): phpWorkerUID() + 1}
+		}, severity: none},
 		{name: "two scripts", script: long + "/x.php", change: func(t *testing.T, h phpHost, _ *phpWorker) {
 			put(t, filepath.Join(h.tmp, "a", long, "x.php"))
 		}, severity: critical, stopped: true},

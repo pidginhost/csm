@@ -261,7 +261,8 @@ func (p *phpScripts) pathBelowTemp(pid string, script phpScript) string {
 			if strings.HasSuffix(path, script.name) && ownScript(pid, path) {
 				return path, true
 			}
-			if link {
+			// Anybody can link to the files of another account.
+			if link && ownScript(pid, path) {
 				for _, path := range pathsBelow(path, script.name) {
 					if ownScript(pid, path) {
 						return path, true
