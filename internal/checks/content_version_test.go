@@ -48,6 +48,12 @@ func TestContentScannerVersionIncludesPhpsSourceRouting(t *testing.T) {
 	}
 }
 
+func TestContentScannerVersionIncludesWorkersFormChecks(t *testing.T) {
+	if ContentScannerVersion < 7 {
+		t.Fatal("the sweep must re-check login pages classified before the form checks changed")
+	}
+}
+
 func TestFileContentSHA256MatchesStdlib(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "f.php")

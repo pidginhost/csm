@@ -316,7 +316,7 @@ func (s *Server) handleChallenge(w http.ResponseWriter, r *http.Request) {
 	// short-circuits to the same markVerified flow, so a passing
 	// visitor never sees the challenge UI even once.
 	if method := s.bypassMethod(r, ip); method != "" {
-		s.markVerified(w, r, ip, "", method)
+		s.markVerified(w, r, ip, r.URL.Path, method)
 		return
 	}
 

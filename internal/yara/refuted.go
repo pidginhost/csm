@@ -284,6 +284,7 @@ func workersOwnAPI(content []byte) bool {
 // name that can be read. Only a plain page can tell: server code and scripts
 // that write the page can put a script anywhere.
 func fixedFormTargets(content []byte) bool {
+	content = bytes.TrimPrefix(content, []byte("\ufeff"))
 	if !bytes.HasPrefix(bytes.TrimSpace(content), []byte("<")) || bytes.Contains(content, []byte("<?")) || bytes.Contains(content, []byte("<%")) {
 		return false
 	}

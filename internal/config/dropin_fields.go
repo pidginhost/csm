@@ -30,7 +30,10 @@ func (fields DropInFields) observe(base, overlay *yaml.Node) {
 			}
 			b = mappingField(b, part)
 			if o.Kind == yaml.ScalarNode && o.ShortTag() == "!!null" {
-				if !isUnsetOverlay(o, path) || b != nil && b.Kind == yaml.ScalarNode {
+				// A blank section is itself a null scalar in the merged
+				// tree. Repeating it still leaves the section unset.
+				hadValue := b != nil && b.Kind == yaml.ScalarNode && b.ShortTag() != "!!null"
+				if !isUnsetOverlay(o, path) || hadValue {
 					fields[path] = DropInReset
 				}
 				break

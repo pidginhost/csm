@@ -245,19 +245,41 @@ func findWPCronDefinition(data []byte) *wpCronDefinition {
 	code := stripPHPCommentsFromCode(phpCodeRegions(string(data)))
 	plain := stripPHPStringsFromCode(code)
 	var first *wpCronDefinition
-	depth, offset := 0, 0
+	depth, globalDepth, offset := 0, 0, 0
 	for _, m := range wpCronDefinitionRe.FindAllStringSubmatchIndex(code, -1) {
 		if m[2] >= 0 || plain[m[0]] == ' ' {
 			continue
 		}
-		// A class constant is not the global setting WordPress reads.
-		// Track scope once, even in a file with many definitions.
-		before := plain[offset:m[0]]
-		depth += strings.Count(before, "{") - strings.Count(before, "}")
-		offset = m[0]
+		// A const belongs to the global namespace at file scope or
+		// directly inside namespace { }. A named namespace has no
+		// global const depth. A define with a literal name is unaffected.
+		for ; offset < m[0]; offset++ {
+			switch plain[offset] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			case 'n', 'N':
+				end, ok := phpKeywordAt(plain, offset, "namespace")
+				if depth != 0 || !ok {
+					continue
+				}
+				next := skipPHPWhitespace(plain, end)
+				if next == len(plain) || plain[next] == '\\' {
+					continue // namespace\name refers to the current namespace.
+				}
+				if plain[next] == '{' {
+					globalDepth = 1
+				} else {
+					globalDepth = -1
+				}
+			}
+		}
+		if depth != globalDepth && strings.EqualFold(code[m[0]:m[0]+5], "const") {
+			continue
+		}
 		value := code[m[1]:]
-		localConst := depth != 0 && strings.EqualFold(code[m[0]:m[0]+5], "const")
-		disabled := !localConst && wpCronTrueRe.MatchString(value)
+		disabled := wpCronTrueRe.MatchString(value)
 		if first != nil {
 			first.laterDisabled = first.laterDisabled || disabled
 			// Only a complete, unconditional statement can be removed. In
@@ -326,7 +348,7 @@ func disableWPCronIn(data []byte) ([]byte, error) {
 		return nil, nil
 	}
 	if !definition.certain || definition.valueEnd == 0 {
-		return nil, fmt.Errorf("line %d of wp-config.php sets DISABLE_WP_CRON by a condition or a computed value. Nothing was changed. To do it by hand, set DISABLE_WP_CRON to true there and add a cron job for wp-cron.php", definition.line)
+		return nil, fmt.Errorf("cannot confirm a simple global DISABLE_WP_CRON setting at line %d of wp-config.php. Nothing was changed. To do it by hand, set the global DISABLE_WP_CRON to true and add a cron job for wp-cron.php", definition.line)
 	}
 	// An earlier version of this fix added its line below the one that counts,
 	// where PHP only warns about it.

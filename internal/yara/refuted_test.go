@@ -97,6 +97,8 @@ func TestWorkersBrowserSubmission(t *testing.T) {
 		own  bool
 	}{
 		"ordinary cart":       {`<form action="/login"><input type=password></form>`, true},
+		"UTF-8 cart":          {"\ufeff\n<!doctype html>" + login, true},
+		"UTF-8 server page":   {"\ufeff<?php echo 1 ?>" + login, false},
 		"other form":          {`<form action="#"><input name="search"></form><form action="/login"><input type=password></form>`, true},
 		"cart variable":       {`<form action="/login"><input type=password></form><script>transaction="https://api.example.workers.dev/order"</script>`, false},
 		"unclosed form":       {`<form action="/login"><input type=password>`, false},

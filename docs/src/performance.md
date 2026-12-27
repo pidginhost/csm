@@ -139,7 +139,8 @@ Disabling WP-Cron alone would stop scheduled WordPress tasks. The fix therefore 
 - The cron is installed before the define is written, so a crontab command that fails or does not finish leaves WordPress scheduling unchanged.
 - If CSM cannot read the account's crontab, the fix fails and changes nothing, so the account's own jobs are kept.
 - The define is inserted before the "stop editing" marker, or before the `wp-settings.php` require.
-- PHP keeps the first definition of a constant. If `wp-config.php` already sets `DISABLE_WP_CRON` to a plain `false`, `0`, `null` or empty value, the fix changes that value to `true` instead of adding a second define. It also removes the ineffective line that earlier CSM versions added below such a define.
+- WordPress reads the first global definition of `DISABLE_WP_CRON`. A class constant or a `const` in a named namespace has no effect on scheduling. The fix leaves those declarations alone.
+- If `wp-config.php` already sets the global constant to a plain `false`, `0`, `null` or empty value, the fix changes that value to `true` instead of adding a second define. It also removes the ineffective line that earlier CSM versions added below such a define.
 - If a condition or a computed value sets `DISABLE_WP_CRON`, the fix changes nothing and names the line to edit by hand.
 - Insertion points inside multiline comments or heredocs are ignored.
 - The fix refuses a `wp-config.php` with no safe insertion point rather than corrupt it.

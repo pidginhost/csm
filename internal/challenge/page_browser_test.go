@@ -228,6 +228,24 @@ func TestChallengeRequiresSubmittedSolution(t *testing.T) {
 
 // The public integration redirects to the listener. Its page URL stops
 // working the moment the verification succeeds.
+func TestReturningVisitorOnPublicListener(t *testing.T) {
+	const ip = "192.0.2.7"
+	s, list := newServerForTest(t)
+	cookie := mintVerifyCookie(t, s, ip)
+	s.sessionSigner = nil
+	list.Add(ip, "test", time.Hour)
+	req := httptest.NewRequest(http.MethodGet, "https://challenge.example.com:8439/challenge?dest=https://shop.example.com/cart", nil)
+	req.RemoteAddr = ip + ":55000"
+	req.AddCookie(cookie)
+	rr := httptest.NewRecorder()
+	s.srv.Handler.ServeHTTP(rr, req)
+	body := rr.Body.String()
+	if rr.Code != http.StatusOK || list.Contains(ip) || !strings.Contains(body, "Verified") ||
+		strings.Contains(body, "refresh") || strings.Contains(body, "shop.example.com") {
+		t.Errorf("status %d, still listed %v, want confirmation without redirect", rr.Code, list.Contains(ip))
+	}
+}
+
 func TestChallengeCompletionOnPublicListener(t *testing.T) {
 	const ip = "192.0.2.7"
 	for _, endpoint := range []string{"/challenge/captcha-verify", "/challenge/verify"} {

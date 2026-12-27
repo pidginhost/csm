@@ -46,6 +46,37 @@ func TestWPCronClassConstantDoesNotDisableScheduling(t *testing.T) {
 	}
 }
 
+func TestWPCronRefusesNamespacedConstant(t *testing.T) {
+	src := strings.Replace(sampleWPConfig, "<?php", "<?php namespace Shop; const DISABLE_WP_CRON = false;", 1)
+	path, _ := wpCronTestEnv(t, src)
+	rec := &crontabRecorder{}
+	withMockCmd(t, rec.mock())
+	result := FixDisableWPCron(path, WPCronFixOptions{})
+	if !result.Refused || result.Success || rec.installCalls != 0 || readFile(t, path) != src {
+		t.Fatalf("expected refusal before any write, got %+v and %d installs", result, rec.installCalls)
+	}
+}
+
+func TestWPCronConstantScope(t *testing.T) {
+	for _, tt := range []struct {
+		code     string
+		disabled bool
+	}{
+		{"namespace Shop; const DISABLE_WP_CRON = true;", false},
+		{"namespace Shop { const DISABLE_WP_CRON = true; }", false},
+		{"namespace Shop { } namespace /* global */ { const DISABLE_WP_CRON = true; }", true},
+		{"namespace { class Flags { const DISABLE_WP_CRON = true; } }", false},
+		{"namespace Shop; define('DISABLE_WP_CRON', true);", true},
+		{"class Flags { const DISABLE_WP_CRON = true; } define('DISABLE_WP_CRON', false); define('DISABLE_WP_CRON', true);", false},
+		{"namespace Shop; const DISABLE_WP_CRON = false; define('DISABLE_WP_CRON', true);", true},
+		{"namespace\\setup(); const DISABLE_WP_CRON = true;", true},
+	} {
+		if got := wpCronHasActiveDisableDefine([]byte("<?php " + tt.code)); got != tt.disabled {
+			t.Errorf("%s: disabled = %t, want %t", tt.code, got, tt.disabled)
+		}
+	}
+}
+
 func TestWPCronKeepsEditDuringInstall(t *testing.T) {
 	src := strings.Replace(sampleWPConfig, "$table_prefix", "define('DISABLE_WP_CRON', false);\n$table_prefix", 1)
 	path, _ := wpCronTestEnv(t, src)
