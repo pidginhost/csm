@@ -579,7 +579,9 @@ function csm_shield_callback($code, $start, $pass, $assertion, &$facts) {
         // A group around the whole conditional opens before its first arm.
         while ($after < $i) {
             if ($code[$after][1] === ')') $after++;
-            elseif ($code[$after][1] === ',') $after = csm_shield_argument($code, $after + 1);
+            elseif ($code[$after][1] === ',' && !csm_shield_other_argument($code, csm_shield_argument_open($code, $after) + 1, false)) {
+                $after = csm_shield_argument($code, $after + 1);
+            }
             elseif ($code[$after][1] === '.' && $code[$after + 1][1] === '""') $after += 2;
             else break;
         }
@@ -606,6 +608,37 @@ function csm_shield_assignment_end($code, $end, $ends) {
     $after = $code[$end][1];
     return in_array($after, array(';', ':', '??', ')', ',', ']'), true) ||
         in_array($code[$end][0], $ends, true) || ($after === '?' && $code[$end + 1][1] === ':');
+}
+
+function csm_shield_is_label($code, $j) {
+    return $j > 1 && $code[$j - 1][0] === T_STRING && ($code[$j - 2][1] === '(' || $code[$j - 2][1] === ',');
+}
+
+/** Return the first token of the target assigned at $j, such as $a, $a['k'] or $o->k. */
+function csm_shield_target_start($code, $j) {
+    $links = array('->', '?->', '::', '$');
+    for ($depth = 0, $j--; $j > 0; $j--) {
+        $text = $code[$j][1];
+        if ($text === ']' || $text === '}') $depth++;
+        elseif ($text === '[' || $text === '{') $depth--;
+        elseif (!$depth && !in_array($text, $links, true) && !in_array($code[$j - 1][1], $links, true)) break;
+        if ($depth < 0) break;
+    }
+    return $j;
+}
+
+/** Return the question mark that belongs to the colon at $j, or 0. */
+function csm_shield_choice_start($code, $j) {
+    for ($depth = 0, $open = 1, $j--; $j > 0; $j--) {
+        $text = $code[$j][1];
+        if ($text === ')' || $text === ']' || $text === '}') $depth++;
+        if (($text === '(' || $text === '[' || $text === '{') && --$depth < 0) return 0;
+        if ($depth) continue;
+        if ($text === ';') return 0;
+        if ($text === ':') $open++;
+        if ($text === '?' && !--$open) return $j;
+    }
+    return 0;
 }
 
 /**
@@ -657,6 +690,15 @@ function csm_shield_targets($code, $i, $end) {
             $other = null;
         }
         if ($text === ';' || $text === '{' || $text === '}' || (!$depth && in_array($code[$j][0], $ends, true))) return $found;
+        if ($assigned && !$depth) {
+            // An arrow function keeps the assignment for later. The other arm has assignments of its own.
+            if ($text === '=>') return $found;
+            if ($text === ':' && !csm_shield_is_label($code, $j)) {
+                $j = csm_shield_choice_start($code, $j);
+                if (!$j) return $found;
+                continue;
+            }
+        }
         if ($text === ',' && $depth === 0) {
             if ($other === null) $other = csm_shield_other_argument($code, $j + 1, true);
             if (!$other) {
@@ -669,9 +711,9 @@ function csm_shield_targets($code, $i, $end) {
             if (!$list) {
                 // The value of an assignment can go on to another one, but not through a test or a sum.
                 $assigned = true;
-                if ($code[$j - 1][0] !== T_VARIABLE) continue;
-                $found[] = $code[$j - 1][1];
-                if ($j > 1 && in_array($code[$j - 2][1], $before, true)) continue;
+                if ($code[$j - 1][0] === T_VARIABLE) $found[] = $code[$j - 1][1];
+                $j = csm_shield_target_start($code, $j);
+                if ($j > 0 && in_array($code[$j - 1][1], $before, true)) continue;
                 return $found;
             }
             if ($code[$j - 1][1] !== ')' && $code[$j - 1][1] !== ']') return $found;
