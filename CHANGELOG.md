@@ -277,6 +277,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - Automatic PHP cleaning now keeps a site's own code and character tables beside an injection, and leaves unclear files for review.
+- CSM no longer reports or removes an `.htaccess` error page that points to one of the account's own domains.
 
 ## [4.24.0] - 2026-12-26
 

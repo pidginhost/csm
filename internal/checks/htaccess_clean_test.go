@@ -1221,3 +1221,33 @@ func TestTrackingHeaderActions(t *testing.T) {
 		}
 	}
 }
+
+// A panel account name rarely resembles the site's domain.
+func TestErrorDocumentToOwnDomainIsNotReported(t *testing.T) {
+	withMockOS(t, &mockOS{readFile: func(name string) ([]byte, error) {
+		if name == userdataDomainsPath {
+			return []byte("florist.example: web1023==root==main==florist.example==/home/web1023/public_html\n" +
+				"florist.top: web1023==root==addon==florist.example==/home/web1023/florist.top\n" +
+				"other.example: web1024==root==main==other.example==/home/web1024/public_html\n"), nil
+		}
+		return nil, os.ErrNotExist
+	}})
+	for target, want := range map[string]int{
+		"https://florist.example/not-found/":            0,
+		"https://WWW.florist.example/not-found/":        0,
+		"https://florist.example%{REQUEST_URI}":         0,
+		"https://other.example/":                        1,
+		"https://florist.example.evil.example/":         1,
+		"https://notflorist.example/":                   1,
+		"https://florist.example@evil.example/":         1,
+		"https://florist.example%{ENV:x}.evil.example/": 1,
+		// Spam domains and addresses are reported whoever owns them.
+		"https://florist.top/":  1,
+		"https://203.0.113.10/": 1,
+	} {
+		findings, ranges := AuditHtaccessContent("/home/web1023/public_html/.htaccess", []byte("ErrorDocument 404 "+target+"\n"))
+		if len(findings) != want {
+			t.Errorf("%s: %d findings, want %d (removal %v)", target, len(findings), want, ranges)
+		}
+	}
+}
