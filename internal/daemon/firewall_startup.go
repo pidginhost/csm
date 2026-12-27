@@ -61,6 +61,11 @@ func (d *Daemon) startFirewall() {
 var retirePortGates = challenge.RetirePortGates
 
 func (d *Daemon) retireChallengeGates() {
+	// A pending rollback can still restore a ruleset that opens an old
+	// port. Keep its gate through that window and retire it on a later start.
+	if firewallConfirmationStatus(d.cfg.StatePath) != nil {
+		return
+	}
 	if d.fwEngine == nil {
 		// The rules of a disabled firewall still accept the port until the
 		// operator removes them. After that a gate only keeps it closed.
@@ -70,10 +75,6 @@ func (d *Daemon) retireChallengeGates() {
 		if left, unknown := d.firewallRulesLeft(false); left || unknown != "" {
 			return
 		}
-	} else if firewallConfirmationStatus(d.cfg.StatePath) != nil {
-		// A pending rollback can still restore a ruleset that opens an old
-		// port. Keep its gate through that window and retire it on a later start.
-		return
 	}
 	if err := retirePortGates(d.challengeGatePort); err != nil {
 		csmlog.Warn("could not remove old challenge port gates", "err", err)
