@@ -667,7 +667,7 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 
 ### Dropping a database object
 
-`csm db-clean --drop-object` captures the object's CREATE SQL into the `db_object_backups` bbolt bucket first.
+`csm db-clean --drop-object` captures the object's CREATE SQL into the `db_object_backups` bbolt bucket first. The backup includes the object's SQL mode and, for an event, its time zone. A restore from the Web UI uses both. Backups made by older versions do not hold them and restore under the server's defaults.
 
 - `<type>` must be `trigger`, `event`, `procedure`, or `function`.
 - `<schema>` must match a database discovered for `<account>`, and pass the [ownership check](#database-ownership).

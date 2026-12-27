@@ -184,3 +184,80 @@ func TestDropObjectDefinedByAdministrator(t *testing.T) {
 		}
 	}
 }
+
+// A restored object keeps the sql_mode and time zone it was created with.
+func TestRestoreKeepsObjectSession(t *testing.T) {
+	socket := os.Getenv("CSM_TEST_MYSQL_SOCKET")
+	if socket == "" {
+		t.Fatal("CSM_TEST_MYSQL_SOCKET is required")
+	}
+	cfg := mysql.NewConfig()
+	cfg.User, cfg.Net, cfg.Addr, cfg.MultiStatements = "root", "unix", socket, true
+	root, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	password := rand.Text()
+	execCleanupSQL(t, root, "CREATE USER 'fay_u'@'localhost' IDENTIFIED BY '"+password+"'")
+	t.Cleanup(func() { execCleanupSQL(t, root, "DROP USER 'fay_u'@'localhost'") })
+	execCleanupSQL(t, root, "CREATE DATABASE fay_wp")
+	t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE fay_wp") })
+	execCleanupSQL(t, root, `USE fay_wp; CREATE TABLE t (v int);
+		SET SESSION sql_mode='ANSI_QUOTES', time_zone='+05:00';
+		CREATE TRIGGER o_trigger BEFORE INSERT ON "t" FOR EACH ROW SET NEW."v" = 1;
+		CREATE EVENT o_event ON SCHEDULE EVERY 1 YEAR DO DELETE FROM "t";
+		CREATE PROCEDURE o_procedure() SELECT "v" FROM "t";
+		SET SESSION sql_mode='', time_zone='SYSTEM';
+		CREATE FUNCTION o_function() RETURNS int DETERMINISTIC RETURN 1;
+		GRANT ALL ON `+"`fay\\_wp`"+`.* TO 'fay_u'@'localhost'`)
+	sessions := func() string {
+		t.Helper()
+		var got string
+		if err := root.QueryRow(`SELECT CONCAT_WS('|',
+			(SELECT CONCAT(TRIGGER_NAME, ' ', SQL_MODE) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='fay_wp'),
+			(SELECT CONCAT(EVENT_NAME, ' ', SQL_MODE, ' ', TIME_ZONE) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='fay_wp'),
+			(SELECT GROUP_CONCAT(ROUTINE_NAME, ' ', SQL_MODE ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='fay_wp'))`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	want := sessions()
+	if want != "o_trigger ANSI_QUOTES|o_event ANSI_QUOTES +05:00|o_function ,o_procedure ANSI_QUOTES" {
+		t.Fatalf("setup: %q", want)
+	}
+	cnf := filepath.Join(t.TempDir(), "my.cnf")
+	if err = os.WriteFile(cnf, []byte("[client]\nuser=root\nsocket="+socket+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mysqlclient.SetRootCnfPath(cnf)
+	t.Cleanup(func() { mysqlclient.SetRootCnfPath("/root/.my.cnf") })
+	store := withDBObjectsTempStore(t)
+	home := t.TempDir()
+	site := filepath.Join(home, "fay", "public_html")
+	if err = os.MkdirAll(site, 0o755); err != nil { // #nosec G301 -- a site folder PHP can read.
+		t.Fatal(err)
+	}
+	body := "<?php\ndefine('DB_NAME','fay_wp');\ndefine('DB_USER','fay_u');\ndefine('DB_PASSWORD','" + password + "');\n"
+	if err = os.WriteFile(filepath.Join(site, "wp-config.php"), []byte(body), 0o644); err != nil { // #nosec G306 -- a site file PHP can read.
+		t.Fatal(err)
+	}
+	withAccountHomeRoots(t, home)
+	for _, kind := range []string{"trigger", "event", "procedure", "function"} {
+		if res := DBDropObject("fay", "fay_wp", kind, "o_"+kind, false); !res.Success {
+			t.Errorf("%s: %s", kind, res.Message)
+		}
+	}
+	backups, keys, err := store.ListDBObjectBackupsAll()
+	if err != nil || len(backups) != 4 {
+		t.Fatalf("%d backups, %v", len(backups), err)
+	}
+	for i, key := range keys {
+		if res := RestoreDBObjectBackup(key); !res.Success {
+			t.Errorf("restore %s: %s", backups[i].Kind, res.Message)
+		}
+	}
+	if got := sessions(); got != want {
+		t.Errorf("after the restore %q, want %q", got, want)
+	}
+}

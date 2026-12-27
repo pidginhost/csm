@@ -288,6 +288,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Realtime monitoring now follows bind mounts whose names contain nonbreaking spaces.
 - Checks against your own advisory file now handle prereleases and npm aliases, and name the fix for the installed version.
 - `csm db-clean --option` can read and clean site options again.
+- Restoring a dropped database trigger, event or routine now keeps its SQL mode and time zone. Backups from older versions restore as before.
 
 #### Firewall and reputation
 

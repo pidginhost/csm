@@ -2,6 +2,7 @@ package checks
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -332,5 +333,83 @@ func TestDBDropObjectDropEmptyMySQLOutputStillSucceeds(t *testing.T) {
 	res := DBDropObject("alice", "alice_wp", "trigger", "trg_audit", false)
 	if !res.Success {
 		t.Errorf("DROP with empty stdout reported failure: %+v", res)
+	}
+}
+
+// The server parses a stored object under the sql_mode it was created with,
+// and runs an event in its own time zone. A restore under the server's
+// defaults can fail or change what the object does.
+func TestRestoreDBObjectBackupUsesOriginalSession(t *testing.T) {
+	cases := []struct {
+		name, kind, row string
+		want            []string
+	}{
+		{"trigger", "trigger", "o\tANSI_QUOTES,STRICT_TRANS_TABLES\tCREATE TRIGGER \"o\" BEFORE INSERT ON \"x\" FOR EACH ROW SET NEW.\"a\"=1\tutf8mb4\tc\tc\t2026-01-01",
+			[]string{"SET SESSION sql_mode='ANSI_QUOTES,STRICT_TRANS_TABLES'", "CREATE TRIGGER \"o\" BEFORE INSERT ON \"x\" FOR EACH ROW SET NEW.\"a\"=1"}},
+		{"event", "event", "o\tNO_BACKSLASH_ESCAPES\tEurope/Bucharest\tCREATE EVENT `o` ON SCHEDULE EVERY 1 DAY DO SELECT 1\tutf8mb4\tc\tc",
+			[]string{"SET SESSION sql_mode='NO_BACKSLASH_ESCAPES', time_zone='Europe/Bucharest'", "CREATE EVENT `o` ON SCHEDULE EVERY 1 DAY DO SELECT 1"}},
+		{"no mode", "procedure", "o\t\tCREATE PROCEDURE `o`() SELECT 1\tutf8mb4\tc\tc",
+			[]string{"SET SESSION sql_mode=''", "CREATE PROCEDURE `o`() SELECT 1"}},
+		// MySQL 8 refuses this mode, which only ever changed GRANT.
+		{"mode later servers refuse", "function", "o\tANSI_QUOTES,NO_AUTO_CREATE_USER\tCREATE FUNCTION `o`() RETURNS int RETURN 1\tutf8mb4\tc\tc",
+			[]string{"SET SESSION sql_mode='ANSI_QUOTES'", "CREATE FUNCTION `o`() RETURNS int RETURN 1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := withDBObjectsTempStore(t)
+			withMockOS(t, &mockOSWPConfig{schema: "alice_wp"})
+			var ran []string
+			withMockCmd(t, &mockCmd{run: func(_ string, args ...string) ([]byte, error) {
+				stmt := args[len(args)-1]
+				if strings.HasPrefix(stmt, "SHOW CREATE") {
+					return []byte(tc.row + "\n"), nil
+				}
+				if strings.HasPrefix(stmt, "SET ") || strings.HasPrefix(stmt, "CREATE ") {
+					ran = append(ran, stmt)
+				}
+				return []byte("OK\n"), nil
+			}})
+			if res := DBDropObject("alice", "alice_wp", tc.kind, "o", false); !res.Success {
+				t.Fatalf("drop: %+v", res)
+			}
+			_, keys, err := db.ListDBObjectBackupsAll()
+			if err != nil || len(keys) != 1 {
+				t.Fatalf("backups = %v, %v", keys, err)
+			}
+			if res := RestoreDBObjectBackup(keys[0]); !res.Success {
+				t.Fatalf("restore: %+v", res)
+			}
+			if !slices.Equal(ran, tc.want) {
+				t.Errorf("restore ran %q, want %q", ran, tc.want)
+			}
+		})
+	}
+}
+
+// The saved values become part of a statement run as administrator.
+func TestRestoreDBObjectBackupRefusesUnsafeSession(t *testing.T) {
+	for name, set := range map[string]func(*store.DBObjectBackup){
+		"mode": func(b *store.DBObjectBackup) { mode := "ANSI', x='"; b.SQLMode = &mode },
+		"zone": func(b *store.DBObjectBackup) { mode := ""; b.SQLMode, b.TimeZone = &mode, `UTC\` },
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := withDBObjectsTempStore(t)
+			rec := store.DBObjectBackup{Account: "alice", Schema: "alice_wp", Kind: "event", Name: "o", CreateSQL: "CREATE EVENT `o` ON SCHEDULE EVERY 1 DAY DO SELECT 1"}
+			set(&rec)
+			if err := db.PutDBObjectBackup(rec); err != nil {
+				t.Fatal(err)
+			}
+			withMockCmd(t, &mockCmd{run: func(_ string, args ...string) ([]byte, error) {
+				t.Errorf("ran %q", args)
+				return nil, nil
+			}})
+			_, keys, err := db.ListDBObjectBackupsAll()
+			if err != nil || len(keys) != 1 {
+				t.Fatalf("backups = %v, %v", keys, err)
+			}
+			if res := RestoreDBObjectBackup(keys[0]); res.Success {
+				t.Fatal("restored with an unsafe session")
+			}
+		})
 	}
 }
