@@ -34,12 +34,12 @@ func wpMainAdminCondition(prefix string) string {
 		prefix, prefix)
 }
 
-// checkWPSuperAdmins applies the rules of checkWPUsers to the super admins of
-// a network. Call it only for multisite: a single site has no sitemeta table.
-func checkWPSuperAdmins(user string, creds wpDBCreds, prefix string, main ...alert.Finding) []alert.Finding {
-	// Keep both roles in the baseline. Losing the main site's role does not
-	// make an existing super admin new. Give network-only users the first
-	// slots so the row limit cannot displace them with main site admins.
+// readWPNetworkAdmins lists the users that match condition, at most limit of
+// them, and reports whether that is all of them. Each row holds the ID, login,
+// address and registration date, the date of the first user, and whether the
+// user is recent and matches covered. Covered users come last, so the limit
+// cannot displace the others.
+func readWPNetworkAdmins(creds wpDBCreds, prefix, condition, covered string, limit int) (valid []string, complete bool) {
 	if creds.queryState == nil {
 		creds.queryState = new(dbQueryState)
 	}
@@ -49,18 +49,15 @@ func checkWPSuperAdmins(user string, creds wpDBCreds, prefix string, main ...ale
 			"(SELECT CASE WHEN COUNT(*) <> COUNT(user_registered) "+
 			"THEN NULL ELSE MIN(user_registered) END FROM `%susers`), "+
 			"(u.user_registered IS NULL OR CAST(u.user_registered AS CHAR) = '0000-00-00 00:00:00' "+
-			"OR u.user_registered >= DATE_SUB(NOW(), INTERVAL 7 DAY)) AS is_recent, %s AS is_main "+
-			"FROM `%susers` u WHERE %s ORDER BY is_main, is_recent DESC, u.ID DESC LIMIT %d",
-		prefix, wpMainAdminCondition(prefix), prefix, wpSuperAdminCondition(prefix), maxWPSuperAdmins+1))
-	if len(rows) > maxWPSuperAdmins {
-		rows = rows[:maxWPSuperAdmins]
+			"OR u.user_registered >= DATE_SUB(NOW(), INTERVAL 7 DAY)) AS is_recent, (%s) AS is_covered "+
+			"FROM `%susers` u WHERE %s ORDER BY is_covered, is_recent DESC, u.ID DESC LIMIT %d",
+		prefix, covered, prefix, condition, limit+1))
+	if len(rows) > limit {
+		rows = rows[:limit]
 		creds.queryState.record(creds.queryStage, mysqlclient.ErrResultTooLarge)
 		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
 	}
-
-	var findings []alert.Finding
-	complete := !creds.queryState.halted && creds.queryState.failureCount() == before
-	var valid []string
+	complete = !creds.queryState.halted && creds.queryState.failureCount() == before
 	for _, row := range rows {
 		parts := strings.Split(row, "\t")
 		if len(parts) != 7 || !isAllDigits(parts[0]) || (parts[5] != "0" && parts[5] != "1") || (parts[6] != "0" && parts[6] != "1") {
@@ -70,6 +67,19 @@ func checkWPSuperAdmins(user string, creds wpDBCreds, prefix string, main ...ale
 			continue
 		}
 		valid = append(valid, row)
+	}
+	return valid, complete
+}
+
+// checkWPSuperAdmins applies the rules of checkWPUsers to the super admins of
+// a network. Call it only for multisite: a single site has no sitemeta table.
+func checkWPSuperAdmins(user string, creds wpDBCreds, prefix string, main ...alert.Finding) []alert.Finding {
+	// Keep both roles in the baseline. Losing the main site's role does not
+	// make an existing super admin new.
+	valid, complete := readWPNetworkAdmins(creds, prefix, wpSuperAdminCondition(prefix), wpMainAdminCondition(prefix), maxWPSuperAdmins)
+	var findings []alert.Finding
+	for _, row := range valid {
+		parts := strings.Split(row, "\t")
 		if parts[6] == "1" {
 			continue
 		}

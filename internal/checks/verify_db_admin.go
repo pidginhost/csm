@@ -38,8 +38,8 @@ func wpAdminQueryTables(prefix string) (users, usermeta string, ok bool) {
 }
 
 // verifyDBRogueAdmin resolves when the flagged WordPress user no longer holds
-// administrator capability (deleted or demoted) and is not a network super
-// admin. The detector's "created in the last 7 days" heuristic is
+// administrator capability (deleted or demoted) on any blog of the site and is
+// not a network super admin. The detector's "created in the last 7 days" heuristic is
 // intentionally NOT re-applied -- the account is older
 // now; what matters for the re-check is whether that specific account is still
 // an administrator.
@@ -71,7 +71,11 @@ func verifyDBRogueAdmin(message, details string) VerifyResult {
 		if err != nil {
 			return dbVerifyQueryError()
 		}
-		matched = matched || super || len(rows) > 0
+		blog, err := verifyWPBlogAdmin(site, userID)
+		if err != nil {
+			return dbVerifyQueryError()
+		}
+		matched = matched || super || blog || len(rows) > 0
 	}
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged account is still a WordPress administrator"}

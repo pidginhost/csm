@@ -151,13 +151,19 @@ func cmsAdminSeenKey(account string, creds wpDBCreds, cms, id string) string {
 	return cmsAdminSeenPrefix + dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms, "id="+id)
 }
 
+// cmsAdminBaselineKey is the store key recording that the administrators of
+// this installation are known.
+func cmsAdminBaselineKey(account string, creds wpDBCreds, cms string) string {
+	return "_cmsadmin_baseline:v2:" + dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms)
+}
+
 // A complete explicit inventory starts a new generation for this site.
 // Older per-id keys are opaque hashes and cannot safely be enumerated by
 // site. An id from an older generation is new if it returns.
 func cmsAdminGeneration(store *state.Store, baselineKey string) (string, bool) {
 	marker, ok := store.GetRaw(baselineKey)
-	if !ok || marker == "1" {
-		return "seen", ok
+	if !ok || marker == "" || marker == "1" {
+		return "seen", marker == "1"
 	}
 	return marker, true
 }
@@ -177,8 +183,7 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 	var findings []alert.Finding
 	// Account-wide keys cannot establish which installation supplied an id.
 	// Each database and prefix gets a fresh baseline after the key migration.
-	siteKey := dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms)
-	baselineKey := "_cmsadmin_baseline:v2:" + siteKey
+	baselineKey := cmsAdminBaselineKey(account, creds, cms)
 	generation, baselined := "", false
 	if store != nil {
 		generation, baselined = cmsAdminGeneration(store, baselineKey)
@@ -236,9 +241,10 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 				finding.DedupKey = dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms, "id="+fields[0], "event="+event)
 			}
 		}
-		// The network and main site keep separate baselines but report
-		// a shared administrator only once, even through different logins.
-		if cms == "wordpress-network" {
+		// The network, its blogs and the main site keep separate baselines
+		// but report a shared administrator only once, even through
+		// different logins.
+		if cms == "wordpress-network" || cms == "wordpress-blogs" {
 			key = cmsAdminSeenKey(account, creds, "wordpress", fields[0])
 		}
 		if !duplicateAdminReport(creds.queryCtx, key, finding.Severity) {
