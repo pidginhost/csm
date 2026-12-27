@@ -229,3 +229,12 @@ func TestParseCmdlineTruncatesLongArgs(t *testing.T) {
 		t.Fatalf("arg length: want %d, got %d", maxCmdlineArgLen, len(got[1]))
 	}
 }
+
+func TestParseCmdlineMixedPasswordFlags(t *testing.T) {
+	for _, flags := range []string{"--token\x00--password1", "--password1\x00--token", "-token\x00--dbpass", "--dbpass\x00-token"} {
+		got := parseCmdline([]byte("tool\x00" + flags + "\x00marker\x00keep"))
+		if len(got) != 5 || !slices.Equal(got[2:], []string{redactedArg, redactedArg, "keep"}) {
+			t.Errorf("%q: expected both possible values masked", flags)
+		}
+	}
+}

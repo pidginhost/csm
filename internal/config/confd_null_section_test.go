@@ -100,3 +100,26 @@ func TestConfDMistypedTokenListIsNotLogged(t *testing.T) {
 		}
 	}
 }
+
+// YAML type errors may quote only a prefix of a long scalar.
+func TestConfDTokenErrorsOmitScalarExcerpts(t *testing.T) {
+	for _, section := range []string{"webui", "mcp"} {
+		for _, value := range []string{
+			"marker", "marker-long-example", "[marker-long-example]",
+			"{token: marker-long-example}", "{marker-key: other}", "!!null marker",
+		} {
+			dir := t.TempDir()
+			main := []byte(section + ":\n  tokens: {token: marker-old-example, marker-key: old}\n")
+			frag := []byte(section + ":\n  tokens: " + value + "\n")
+			must(t, os.WriteFile(filepath.Join(dir, "10.yaml"), frag, 0o600))
+			var err error
+			stderr := captureStderr(t, func() { _, err = LoadBytesWithDir(main, dir) })
+			if err == nil || !strings.Contains(err.Error(), section+".tokens") {
+				t.Errorf("%s: expected a token list error identifying the setting", section)
+			}
+			if strings.Contains(stderr, "marker") || err != nil && strings.Contains(err.Error(), "marker") {
+				t.Errorf("%s: malformed token data appeared in diagnostics", section)
+			}
+		}
+	}
+}

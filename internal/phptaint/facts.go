@@ -204,6 +204,8 @@ type factVisitor struct {
 	visitor.Null
 	f               *scopeFacts
 	functionAliases map[string]string
+	fileHelpers     map[string]bool
+	localFile       bool
 	joinedNames     *nameJoiner
 	innerFetch      *ast.ExprArrayDimFetch // see ExprArrayDimFetch
 }
@@ -225,8 +227,38 @@ func (v *factVisitor) excluded(n ast.Vertex) bool {
 	return v.f.exclude.contains(span)
 }
 
-func (v *factVisitor) StmtNamespace(*ast.StmtNamespace) {
+// PHP binds unconditional functions before the first call, including calls
+// in another block of the same namespace. A nested declaration may never
+// run. PHP 7 can also read an attributed declaration as a line comment.
+func (v *factVisitor) Root(root *ast.Root) {
+	var namespace string
+	record := func(stmt ast.Vertex) {
+		fn, ok := stmt.(*ast.StmtFunction)
+		if !ok || namespace == "" || len(fn.AttrGroups) != 0 || calleeName(fn.Name) != "file" {
+			return
+		}
+		if v.fileHelpers == nil {
+			v.fileHelpers = make(map[string]bool)
+		}
+		v.fileHelpers[namespace] = true
+		// Duplicate declarations must not rehash a long namespace.
+		namespace = ""
+	}
+	for _, stmt := range root.Stmts {
+		if ns, ok := stmt.(*ast.StmtNamespace); ok {
+			namespace = foldName(identifierText(ns.Name))
+			for _, child := range ns.Stmts {
+				record(child)
+			}
+		} else {
+			record(stmt)
+		}
+	}
+}
+
+func (v *factVisitor) StmtNamespace(ns *ast.StmtNamespace) {
 	v.functionAliases = nil
+	v.localFile = v.fileHelpers[foldName(identifierText(ns.Name))]
 }
 
 func (v *factVisitor) StmtUse(n *ast.StmtUseList) {
@@ -423,6 +455,12 @@ func (v *factVisitor) resolveFunctionAlias(call *ast.ExprFunctionCall) (string, 
 	}
 	target, ok := v.functionAliases[name]
 	if !ok {
+		if name == "file" && v.localFile {
+			// Keep the helper addressable without grading it as the global builtin.
+			resolved := *call
+			resolved.Function = &ast.NameRelative{Parts: plain.Parts}
+			return name, &resolved
+		}
 		return name, call
 	}
 	// A long import can be used at every call. Once the name budget is

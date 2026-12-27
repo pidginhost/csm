@@ -46,3 +46,38 @@ func TestPasswordOptionVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestPasswordFlagSpelling(t *testing.T) {
+	for _, flag := range []string{"--db_pass", "--dbpassword", "--password_1", "--password-2", "--ftp_password", "--PASS_PHRASE"} {
+		args := []string{"tool", flag, "marker", "keep"}
+		want := "tool " + flag + " " + Token + " keep"
+		for _, got := range []string{strings.Join(Args(args), " "), CommandLine(strings.Join(args, "\x00")), CommandLine(strings.Join(args, " "))} {
+			if got != want || CommandLine(got) != want {
+				t.Errorf("%s: expected only the option value to be masked", flag)
+			}
+		}
+	}
+	for _, in := range []string{`tool "--password1" marker keep`, `tool --'dbpass'=marker keep`, `tool --pass"phrase" marker keep`} {
+		got := CommandLine(in)
+		if strings.Contains(got, "marker") || !strings.HasSuffix(got, " keep") || CommandLine(got) != got {
+			t.Error("shell quoting changed password masking")
+		}
+	}
+}
+
+func TestPasswordFlagDoesNotExposeFollowingCredential(t *testing.T) {
+	for _, args := range [][]string{
+		{"tool", "--password1", "--token", "marker"},
+		{"tool", "--dbpass", "--user", "u:marker"},
+		{"tool", "--passphrase", "--password2", "marker"},
+		{"curl", "--password1", "-H", "Authorization:", "Basic", "marker"},
+		{"sshpass", "--password1", "-p", "marker", "ssh"},
+	} {
+		for _, got := range []string{strings.Join(Args(args), " "), CommandLine(strings.Join(args, "\x00")), CommandLine(strings.Join(args, " "))} {
+			prefix := args[0] + " " + args[1] + " " + Token + " "
+			if !strings.HasPrefix(got, prefix) || strings.Contains(got, "marker") || CommandLine(got) != got {
+				t.Errorf("%s: expected both possible credentials masked consistently", args[0])
+			}
+		}
+	}
+}

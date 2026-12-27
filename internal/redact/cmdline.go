@@ -100,12 +100,16 @@ func redactTokens(tokens []cmdToken, depth int) bool {
 		tok := &tokens[i]
 		text := tok.text
 
-		switch {
-		case redactNext:
+		if redactNext {
+			// A value can itself introduce another credential. Run the same
+			// option logic on a copy so it cannot undo the mask.
 			redactNext = false
+			value := *tok
 			tok.text = Token
 			changed = changed || tok.text != text
-			continue
+			tok = &value
+		}
+		switch {
 		case redactNextPair:
 			redactNextPair = false
 			if r, ok := redactPair(text); ok {
@@ -118,10 +122,8 @@ func redactTokens(tokens []cmdToken, depth int) bool {
 			pendingHeader = headerDone
 			// A bare header label can precede another option. Let that
 			// option protect its value even in the flattened display.
-			if strings.HasPrefix(text, "-") {
-				if isSeparatedSecretFlag(text) || separatedPairFlags[strings.ToLower(text)] || headerFlags[strings.ToLower(text)] || text == "-H" || text == "-b" {
-					break
-				}
+			if credentialFlag(text) {
+				break
 			}
 			if pending == headerAuthNext && authSchemes[strings.ToLower(text)] {
 				pendingHeader = headerValueNext
@@ -346,22 +348,38 @@ var mysqlFamily = map[string]bool{
 
 const digits = "0123456789"
 
-// separatedSecretFlags take their secret as the following argument. They are
-// listed one by one because an option such as --no-password or --ask-pass
-// takes no value, and masking what follows would hide an ordinary argument.
+// Only value-taking flags belong here. --no-password and --ask-pass,
+// for example, must leave the following argument visible.
 var separatedSecretFlags = map[string]bool{
-	"--password": true, "--passwd": true, "--pass": true, "--pw": true, "-pw": true,
-	"--token": true, "--secret": true, "--api-key": true, "--apikey": true,
-	"--access-token": true, "--auth-token": true, "--client-secret": true,
-	"--oauth2-bearer": true, "--cookie": true, "--passphrase": true,
-	"--dbpass": true, "--db-pass": true, "--db-password": true,
-	"--ftp-password": true, "--http-password": true, "--proxy-password": true,
-	"--admin-password": true,
+	"password": true, "passwd": true, "pass": true, "pw": true,
+	"token": true, "secret": true, "apikey": true, "accesstoken": true,
+	"authtoken": true, "clientsecret": true, "oauth2bearer": true,
+	"cookie": true, "passphrase": true, "dbpass": true, "dbpassword": true,
+	"ftppassword": true, "httppassword": true, "proxypassword": true,
+	"adminpassword": true,
 }
 
-// isSeparatedSecretFlag also accepts a numbered flag such as --password2.
+func credentialFlag(text string) bool {
+	lower := strings.ToLower(text)
+	return isSeparatedSecretFlag(text) || separatedPairFlags[lower] || headerFlags[lower] || text == "-H" || text == "-b"
+}
+
+var shellQuoting = strings.NewReplacer("'", "", "\"", "", "\\", "")
+
+// Shell quotes, word separators and mailbox numbers do not change the
+// sensitivity of an option. Keep the original spelling in the output.
 func isSeparatedSecretFlag(flag string) bool {
-	return separatedSecretFlags[strings.TrimRight(strings.ToLower(flag), digits)]
+	name, long := strings.CutPrefix(shellQuoting.Replace(flag), "--")
+	if !long {
+		return strings.EqualFold(strings.TrimRight(name, digits), "-pw")
+	}
+	name = strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || r == '.' {
+			return -1
+		}
+		return r
+	}, name)
+	return separatedSecretFlags[strings.TrimRight(strings.ToLower(name), digits)]
 }
 
 // headerFlags take an HTTP header as the next argument or after '='. -H is
@@ -419,15 +437,7 @@ func redactHeader(h string, flagged bool) (string, headerPending, bool) {
 	if !ok {
 		return h, headerDone, false
 	}
-	name := strings.ToLower(label)
-	if strings.ContainsAny(name, "'\"\\") {
-		name = strings.Map(func(r rune) rune {
-			if r == '\'' || r == '"' || r == '\\' {
-				return -1
-			}
-			return r
-		}, name)
-	}
+	name := strings.ToLower(shellQuoting.Replace(label))
 	auth := name == "authorization" || name == "proxy-authorization"
 	if !auth && name != "cookie" && (!flagged || !isHeaderName(name) || !sensitiveKey(name)) {
 		return h, headerDone, false

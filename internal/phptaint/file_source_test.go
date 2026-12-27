@@ -173,3 +173,42 @@ func TestPrefilterAdmitsFileWhereverPHPRunsIt(t *testing.T) {
 		}
 	}
 }
+
+func TestFileCallWhitespace(t *testing.T) {
+	for _, space := range []string{"\v", "\f"} {
+		for _, code := range []string{
+			"include file" + space + "('https://example.com/view')[0];",
+			"use function file" + space + "as" + space + "lines; include lines('https://example.com/view')[0];",
+		} {
+			r := Analyze(context.Background(), []byte("<?php "+code))
+			if r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != ConfidenceHigh {
+				t.Errorf("%q: want one high flow, got %+v", code, r)
+			}
+		}
+	}
+}
+
+// A function declared directly in a namespace is available before its first
+// statement runs. Declarations inside a conditional need not run at all.
+func TestNamespaceFileHelper(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code string
+		want int
+	}{
+		"local helper":            {`namespace View; include file($path); function file($name){return 'template.php';}`, 0},
+		"request argument":        {`namespace View { function file($name){return 'template.php';} include file($_GET['name']); }`, 0},
+		"repeated namespace":      {`namespace View { function file($name){return 'template.php';} } namespace View { include FILE($path); }`, 0},
+		"another namespace":       {`namespace View { function file($name){return 'template.php';} } namespace Other { include file('https://example.com/view')[0]; }`, 1},
+		"builtin":                 {`namespace View; function file($name){return 'template.php';} include \file('https://example.com/view')[0];`, 1},
+		"imported builtin":        {`namespace View; use function file as lines; function file($name){return 'template.php';} include lines('https://example.com/view')[0];`, 1},
+		"helper returns lines":    {`namespace View; function file($name){return \file($name);} include file('https://example.com/view')[0];`, 1},
+		"helper returns argument": {`namespace View; function file($lines){return $lines[0];} include file(\file('https://example.com/view'));`, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := Analyze(context.Background(), []byte("<?php "+tc.code))
+			if r.Status != StatusAnalyzed || len(r.Results) != tc.want || tc.want == 1 && r.Results[0].Confidence != ConfidenceHigh {
+				t.Errorf("want %d high flows, got %+v", tc.want, r)
+			}
+		})
+	}
+}

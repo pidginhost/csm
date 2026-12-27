@@ -261,33 +261,29 @@ const maxCmdlineArgLen = 256
 var sensitiveCmdlineKeys = []string{"password", "passwd", "secret", "token", "api_key", "apikey"}
 
 func sanitizeCmdline(args []string) []string {
-	out := make([]string, 0, len(args))
+	// Both passes need the original flags. A value masked by one can
+	// itself introduce a credential recognized only by the other.
+	out := redact.Args(args)
 	redactNext := false
-	for _, arg := range args {
+	for i, arg := range args {
 		lower := strings.ToLower(arg)
 		if redactNext {
-			out = append(out, redactedArg)
+			out[i] = redactedArg
 			// A secret flag here may have a value of its own.
 			redactNext = isSecretFlag(lower)
 			continue
 		}
-		redacted := false
+		redactNext = isSecretFlag(lower)
 		for _, key := range sensitiveCmdlineKeys {
 			if strings.Contains(lower, key+"=") {
-				prefix, _, _ := strings.Cut(arg, "=")
-				out = append(out, prefix+"="+redactedArg)
-				redacted = true
+				if prefix, _, ok := strings.Cut(out[i], "="); ok {
+					out[i] = prefix + "=" + redactedArg
+				}
 				break
 			}
 		}
-		if redacted {
-			continue
-		}
-		redactNext = isSecretFlag(lower)
-		out = append(out, arg)
 	}
 	// Truncate last: a cut credential no longer looks like one.
-	out = redact.Args(out)
 	for i, arg := range out {
 		out[i] = truncateCmdlineArg(strings.ReplaceAll(arg, redact.Token, redactedArg))
 	}

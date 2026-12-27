@@ -93,8 +93,8 @@ func IsCandidate(src []byte) bool {
 // fileUse matches what PHP allows after the name of the file() builtin where
 // it is called or imported under another name: an argument list, a comment,
 // which can hide either, or "as" and an alias that ends the import entry.
-var fileUse = regexp.MustCompile(`(?i)^[ \t\r\n]*(?:\(|#|/[/*]|` +
-	`as(?:[ \t\r\n]*(?:#|/[/*])|[ \t\r\n]+[^\s;,#/?(]+[ \t\r\n]*(?:[;,#]|/[/*]|\?>)))`)
+var fileUse = regexp.MustCompile(`(?i)^[[:space:]]*(?:\(|#|/[/*]|` +
+	`as(?:[[:space:]]*(?:#|/[/*])|[[:space:]]+[^[:space:];,#/?(]+[[:space:]]*(?:[;,#]|/[/*]|\?>)))`)
 
 // phpWords are the words PHP allows next to another name. Any other two names
 // in a row are a syntax error.
