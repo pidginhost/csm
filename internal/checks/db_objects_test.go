@@ -1258,6 +1258,8 @@ func TestDBObjectsJudgedByTheirStatement(t *testing.T) {
 	const catalog = "BEGIN DECLARE v TEXT DEFAULT 'administrator'; SET @a = 'x' OR '; UPDATE wp_usermeta SET meta_value = v; SET @b = ' OR ''; END"
 	grant := strings.ReplaceAll(strings.ReplaceAll(catalog, "'x' OR", `'x\\' OR`), "' OR '';", `' OR \\'';`)
 	function := "SET @r = Copy_Text('administrator', NEW.meta_value)"
+	const update = "CREATE TRIGGER t BEFORE UPDATE ON wp_usermeta FOR EACH ROW "
+	const backslash = "SET @r = `f\\\\x`('administrator', NEW.meta_value)"
 	for _, tc := range []struct {
 		body, create string // create as the client returns it
 		err          error
@@ -1270,11 +1272,22 @@ func TestDBObjectsJudgedByTheirStatement(t *testing.T) {
 		{function, "CREATE TRIGGER t BEFORE UPDATE ON wp_usermeta FOR EACH ROW " + function, nil, []string{"other"}, false},
 		{"SET @a = 'administrator'", "", context.DeadlineExceeded, nil, false},
 		{"SET @a = 'administrator'", "NULL", nil, nil, false},
+		// A backslash in a name is no escape in any mode.
+		{backslash, update + backslash, nil, []string{`f\\x`}, true},
+		{backslash, "NO_BACKSLASH_ESCAPES\t" + update + backslash, nil, []string{`f\\x`}, true},
+		{backslash, update + backslash, nil, []string{"fx"}, false},
+		{backslash, "ANSI_QUOTES\t" + update + strings.ReplaceAll(backslash, "`", `"`), nil, []string{`f\\x`}, true},
+		{backslash, "ANSI_QUOTES\t" + update + `SET NEW.meta_value = "f\\"('admin','istrator'), @a = "meta_key"`, nil, []string{`f\\`}, true},
+		{backslash, "ANSI_QUOTES,MSSQL\t" + update + "SET NEW.[meta_value] = 'administrator'", nil, nil, true},
 	} {
+		mode, create, ok := strings.Cut(tc.create, "\t")
+		if !ok {
+			mode, create = "STRICT_TRANS_TABLES", tc.create
+		}
 		withRootQuery(t, func(_, query string, _ ...any) ([]string, error) {
 			switch {
 			case query == "SHOW CREATE TRIGGER `bob_db`.`it``s`":
-				return []string{"it`s\tSTRICT_TRANS_TABLES\t" + tc.create + "\tutf8mb4"}, tc.err
+				return []string{"it`s\t" + mode + "\t" + create + "\tutf8mb4"}, tc.err
 			case strings.HasPrefix(query, "SELECT TRIGGER_NAME"):
 				return []string{"it`s\t" + tc.body}, nil
 			case strings.HasPrefix(query, "SELECT ACTION_STATEMENT"):
@@ -1285,15 +1298,13 @@ func TestDBObjectsJudgedByTheirStatement(t *testing.T) {
 					rows = append(rows, name+"\tFUNCTION\tRETURN 1")
 				}
 				return rows, nil
-			case strings.HasPrefix(query, "SELECT ROUTINE_NAME FROM"):
-				return tc.functions, nil
 			case strings.Contains(query, ".EVENTS"):
 				return nil, nil
 			}
 			t.Errorf("query %s", query)
 			return nil, nil
 		})
-		known := strings.HasPrefix(tc.create, "CREATE")
+		known := strings.HasPrefix(create, "CREATE")
 		hits, err := scanDBObjects("bob", wpDBCreds{dbName: "bob_db"})
 		if (err == nil) != known || len(hits) == 0 || hits[0].IsMalw != tc.malicious {
 			t.Errorf("scan of %q: %v, %+v", tc.create, err, hits)

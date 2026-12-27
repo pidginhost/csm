@@ -38,10 +38,9 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 	matched := false
 	if malicious {
 		admin := mysqlclient.RootSchema{Name: schema, CheckedServer: server}
-		sql := dbObjectSQL{}
-		if sql.create, err = dbObjectSource(ctx, admin, schema, dbObjectKind(kind), name, body); err == nil && sql.create != "" {
-			sql.functions, err = admin.Query(ctx,
-				"SELECT ROUTINE_NAME FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_TYPE = 'FUNCTION' AND "+exactSchema("ROUTINE_SCHEMA"), schema, schema, schema)
+		var sql dbObjectSQL
+		if sql, err = dbObjectSource(ctx, admin, schema, dbObjectKind(kind), name, body); err == nil && sql.create != "" {
+			_, sql.functions, err = dbRoutines(ctx, admin, schema)
 		}
 		if matched = bodyHasMalwarePattern(body, sql); !matched && err != nil {
 			return dbVerifyQueryError()

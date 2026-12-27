@@ -239,14 +239,7 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	}
 	// The other objects can call the functions. A failed query still leaves
 	// their own code to check.
-	routines, routinesErr := admin.Query(ctx,
-		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE `+exactSchema("ROUTINE_SCHEMA"), schema, schema, schema)
-	var functions []string
-	for _, row := range routines {
-		if name, rtype, _ := splitTabRow3(row); strings.EqualFold(rtype, "FUNCTION") {
-			functions = append(functions, mysqlclient.BatchUnescape(name))
-		}
-	}
+	routines, functions, routinesErr := dbRoutines(ctx, admin, schema)
 	var hits []dbObjectFinding
 	var sourceErr error
 	add := func(kind dbObjectKind, name, body string) {
@@ -255,7 +248,8 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 		if sqlErr != nil {
 			sourceErr = sqlErr
 		}
-		h := classifyDBObject(account, schema, kind, name, body, dbObjectSQL{source, functions})
+		source.functions = functions
+		h := classifyDBObject(account, schema, kind, name, body, source)
 		h.Server = server
 		hits = append(hits, h)
 	}
@@ -309,36 +303,48 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 // dbObjectSQL is what the catalog's copy of an object's code leaves out.
 type dbObjectSQL struct {
 	create    string   // the statement that creates the object, empty if unknown
-	functions []string // the stored functions of its database
+	mode      string   // the SQL mode that the server reads it in
+	functions []string // the stored functions of its database, which can write to a column that they receive
 }
 
-// dbObjectSource returns the statement that creates an object, if its body can
+// dbRoutines reads the stored routines of a database, and the names of those
+// that are functions.
+func dbRoutines(ctx context.Context, admin mysqlclient.RootSchema, schema string) (rows, functions []string, err error) {
+	rows, err = admin.Query(ctx,
+		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE `+exactSchema("ROUTINE_SCHEMA"), schema, schema, schema)
+	for _, row := range rows {
+		if name, rtype, _ := splitTabRow3(row); strings.EqualFold(rtype, "FUNCTION") {
+			functions = append(functions, mysqlclient.BatchUnescape(name))
+		}
+	}
+	return rows, functions, err
+}
+
+// dbObjectSource reads the statement that creates an object, if its body can
 // name the administrator role. The catalog removes the escapes from the body, so
 // there a string can look like code and code like a string.
-func dbObjectSource(ctx context.Context, admin mysqlclient.RootSchema, schema string, kind dbObjectKind, name, body string) (string, error) {
+func dbObjectSource(ctx context.Context, admin mysqlclient.RootSchema, schema string, kind dbObjectKind, name, body string) (dbObjectSQL, error) {
+	var sql dbObjectSQL
 	rest := strings.ToLower(body)
 	for _, letter := range "administrator" { // in one string or in several
 		_, after, found := strings.Cut(rest, string(letter))
 		if !found {
-			return "", nil
+			return sql, nil
 		}
 		rest = after
 	}
 	quote := func(name string) string { return "`" + strings.ReplaceAll(name, "`", "``") + "`" }
 	rows, err := admin.Query(ctx, fmt.Sprintf("SHOW CREATE %s %s.%s", strings.ToUpper(string(kind)), quote(schema), quote(name)))
 	if err != nil || len(rows) == 0 {
-		return "", err
+		return sql, err
 	}
 	cols := strings.Split(rows[0], "\t")
 	column := showCreateColumn(string(kind))
 	if len(cols) <= column || !strings.HasPrefix(cols[column], "CREATE ") {
-		return "", errors.New("SHOW CREATE returned no statement")
+		return sql, errors.New("SHOW CREATE returned no statement")
 	}
-	source := mysqlclient.BatchUnescape(cols[column])
-	if strings.Contains(cols[1], "NO_BACKSLASH_ESCAPES") {
-		source = strings.ReplaceAll(source, `\`, `\\`)
-	}
-	return source, nil
+	sql.create, sql.mode = mysqlclient.BatchUnescape(cols[column]), cols[1]
+	return sql, nil
 }
 
 // exactSchema matches a schema column with one name, bound three times. The first
@@ -378,10 +384,10 @@ func classifyDBObject(account, schema string, kind dbObjectKind, name, body stri
 func bodyHasMalwarePattern(body string, source ...dbObjectSQL) bool {
 	sql := dbObjectSQL{create: mysqlclient.BatchUnescape(body)}
 	if len(source) > 0 {
-		sql.functions = source[0].functions
 		if source[0].create != "" {
-			sql.create = source[0].create
+			sql = source[0]
 		}
+		sql.functions = source[0].functions
 	}
 	body = normalizeDBPatternBody(body)
 	lower := strings.ToLower(body)
@@ -395,7 +401,7 @@ func bodyHasMalwarePattern(body string, source ...dbObjectSQL) bool {
 			return true
 		}
 	}
-	if len(extractMagicTokens(body)) > 0 || grantsAdministrator(sql.create, sql.functions) {
+	if len(extractMagicTokens(body)) > 0 || grantsAdministrator(sql) {
 		return true
 	}
 	for _, re := range dbPersistenceMalwareRegexes {

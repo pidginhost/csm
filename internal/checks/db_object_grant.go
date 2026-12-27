@@ -13,14 +13,15 @@ type dbObjectToken struct {
 	text string // without quotes and escapes, a word or quoted name in small letters
 }
 
+// dbObjectTokens matches what is not quoted. Comments have no group. NOW() is the
+// server's own function only without a space. As on the server, a letter ends a
+// number with a fraction or an exponent, and only a letter or digit after the dot
+// continues a name.
+const dbObjectTokens = `|((?i:now|curdate|sysdate|current_timestamp|unix_timestamp|utc_timestamp)\(\)|@[\w$@.\x{80}-\x{10ffff}]*)` +
+	`|((?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d*)?|\d+[eE][+-]?\d+)|([\w$\x{80}-\x{10ffff}]+(?:\.[\w$\x{80}-\x{10ffff}]+)*)` +
+	`|/\*(?:\*/|[^!].*?\*/)|#[^\n]*|--(?:\n|[\x00-\x20][^\n]*)|\S`
+
 var (
-	// Comments have no group. NOW() is the server's own function only without a
-	// space. As on the server, a letter ends a number with a fraction or an
-	// exponent, and only a letter or digit after the dot continues a name.
-	dbObjectTokenRe = regexp.MustCompile(`(?s)('(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|` + "`(?:[^`]|``)*`)" +
-		`|((?i:now|curdate|sysdate|current_timestamp|unix_timestamp|utc_timestamp)\(\)|@[\w$@.\x{80}-\x{10ffff}]*)` +
-		`|((?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d*)?|\d+[eE][+-]?\d+)|([\w$\x{80}-\x{10ffff}]+(?:\.[\w$\x{80}-\x{10ffff}]+)*)` +
-		`|/\*(?:\*/|[^!].*?\*/)|#[^\n]*|--(?:\n|[\x00-\x20][^\n]*)|\S`)
 	dbEscapeRe        = regexp.MustCompile(`(?s)\\(.)`)
 	dbReadStatementRe = regexp.MustCompile(`(?i)^\s*(?:select|create\s+table)\s`)
 )
@@ -36,17 +37,27 @@ type dbObjectCode struct {
 	rowAlias  bool     // new or old can be a table
 }
 
-// lexDBObject reads the statement that creates an object, or only its body.
-func lexDBObject(sql string) dbObjectCode {
+// lexDBObject reads the statement that creates an object, or only its body, in
+// the SQL mode of the object.
+func lexDBObject(sql, mode string) dbObjectCode {
 	var c dbObjectCode
-	for _, m := range dbObjectTokenRe.FindAllStringSubmatch(sql, -1) {
+	quoted, escapes := "`(?:[^`]|``)*`", ""
+	for _, quote := range []string{"'", `"`} {
+		if strings.Contains(mode, "NO_BACKSLASH_ESCAPES") || quote == `"` && strings.Contains(mode, "ANSI_QUOTES") {
+			quoted += strings.ReplaceAll(`|'(?:[^']|'')*'`, "'", quote)
+		} else {
+			quoted += strings.ReplaceAll(`|'(?:[^'\\]|\\.|'')*'`, "'", quote)
+			escapes += quote
+		}
+	}
+	for _, m := range regexp.MustCompile("(?s)("+quoted+")"+dbObjectTokens).FindAllStringSubmatch(sql, -1) {
 		switch {
 		case m[1] != "":
 			quote := m[1][:1]
 			text := m[1][1 : len(m[1])-1]
 			if quote == "`" {
 				text = strings.ToLower(text)
-			} else {
+			} else if strings.Contains(escapes, quote) {
 				text = dbEscapeRe.ReplaceAllString(text, "$1")
 			}
 			c.tokens = append(c.tokens, dbObjectToken{quote[0], strings.ReplaceAll(text, quote+quote, quote)})
@@ -102,11 +113,13 @@ func holdsAdministrator(text string) bool {
 // administrator role into a usermeta table: it holds the name of the role and
 // writes a value there that is not plainly something else. What stays unclear
 // counts as a grant. A hit can drop the object, which leaves a backup, so code
-// that only looks for the role or takes it away must not match. functions are
-// those of the database, which can write to a column that they receive.
-func grantsAdministrator(sql string, functions []string) bool {
-	c := lexDBObject(sql)
-	c.functions = functions
+// that only looks for the role or takes it away must not match.
+func grantsAdministrator(sql dbObjectSQL) bool {
+	if strings.Contains(sql.mode, "MSSQL") { // a MariaDB mode with names in brackets
+		return true
+	}
+	c := lexDBObject(sql.create, sql.mode)
+	c.functions = sql.functions
 	if !c.role {
 		return false
 	}

@@ -189,6 +189,9 @@ func TestAdministratorGrantsRunOnServer(t *testing.T) {
 		if !scanFindsMalicious(t, creds, "grant_role") {
 			t.Errorf("not malicious: %s", body)
 		}
+		if res := verifyDBObject("Schema: olga_cms\nKind: "+strings.ToLower(kind)+"\nName: grant_role", true); !res.Checked || res.Resolved {
+			t.Errorf("re-check %+v: %s", res, body)
+		}
 	}
 	trigger := func(table string) string {
 		return "CREATE TRIGGER grant_role AFTER INSERT ON " + table + " FOR EACH ROW "
@@ -214,12 +217,17 @@ func TestAdministratorGrantsRunOnServer(t *testing.T) {
 		check("PROCEDURE", "CREATE PROCEDURE grant_role() ", body, "CALL grant_role()")
 	}
 	if strings.Contains(version, "MariaDB") {
-		for _, name := range []string{"regexp_like", "substring "} {
+		for _, name := range []string{"regexp_like", "substring ", `"f\x"`, `"f\"`, "`f\\x`"} {
+			mode := map[byte]string{'"': "ANSI_QUOTES", '`': "NO_BACKSLASH_ESCAPES"}[name[0]]
+			execCleanupSQL(t, root, "SET sql_mode = '"+mode+"'")
 			execCleanupSQL(t, root, "CREATE FUNCTION "+name+"(a TEXT, INOUT b TEXT) RETURNS INT DETERMINISTIC BEGIN SET b = a; RETURN 1; END")
 			check("TRIGGER", "CREATE TRIGGER grant_role BEFORE UPDATE ON wp_usermeta FOR EACH ROW ",
 				"SET @r = "+name+"('"+role+"', NEW.meta_value)", "UPDATE wp_usermeta SET meta_key = 'wp_capabilities', meta_value = 'x'")
 			execCleanupSQL(t, root, "DROP FUNCTION "+name)
 		}
+		execCleanupSQL(t, root, "SET sql_mode = 'MSSQL'")
+		check("TRIGGER", "CREATE TRIGGER grant_role BEFORE UPDATE ON wp_usermeta FOR EACH ROW ",
+			"SET NEW.[meta_value] = '"+role+"'", "UPDATE wp_usermeta SET meta_key = 'wp_capabilities', meta_value = 'x'")
 	}
 }
 
