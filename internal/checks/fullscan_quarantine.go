@@ -117,17 +117,8 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 			return RemediationResult{Refused: true, Error: changedSinceScan}, true
 		}
 	}
-	// Keep the manual boundary checks, but never substitute an alias or
-	// a fresh identity for the file judged above.
-	path := f.FilePath
-	if pin == nil {
-		resolved, _, resolveErr := resolveExistingFixPath(path, roots)
-		if resolveErr != nil {
-			return RemediationResult{Error: resolveErr.Error()}, true
-		}
-		if resolved != path {
-			return RemediationResult{}, false
-		}
+	outsideSite := pin == nil
+	if outsideSite {
 		pin, err = pinYARAResponse(nil, f, shouldClean)
 		if err != nil {
 			return fixError(err), true
@@ -158,6 +149,18 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 			// clean failed defeats this branch's purpose and can take the site
 			// down. Leave the file in place and report the failed remediation.
 			return RemediationResult{Error: fmt.Sprintf("cleaning %s in place: %s", f.FilePath, clean.Error)}, true
+		}
+	}
+	// Keep the manual boundary checks, but never substitute an alias or
+	// a fresh identity for the file judged above.
+	path := f.FilePath
+	if outsideSite {
+		resolved, _, resolveErr := resolveExistingFixPath(path, roots)
+		if resolveErr != nil {
+			return RemediationResult{Error: resolveErr.Error()}, true
+		}
+		if resolved != path {
+			return RemediationResult{}, false
 		}
 	}
 	if clean.WholeFile {
