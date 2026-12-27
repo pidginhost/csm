@@ -2,13 +2,9 @@ package yara
 
 import (
 	"bytes"
-	"io"
 	"regexp"
 	"strconv"
-	"strings"
 	"unicode/utf8"
-
-	"golang.org/x/net/html"
 )
 
 // MatchRefuted reports whether a rule match on content is disproved. A few
@@ -222,195 +218,18 @@ func unquoted(command []byte) []byte {
 	}, decoded)
 }
 
-const workersURL = "(?:https?:)?//[^\"'`<>\\s]{1,200}\\.workers\\.dev"
-
-const fixedText = `(?:"[^"\\]*"|'[^'\\]*')`
-
 var (
-	workersAddress = regexp.MustCompile(`(?i)\.workers\.dev`)
-	// A call that has the whole address as its text. Its reply can name an address
-	// too, but so can the reply of any other host.
-	workersCall  = regexp.MustCompile("(?i)" + `(?:(?:\b(?:fetch|axios)|\.\s*(?:get|post|ajax|getJSON))\s*\(|\.\s*open\s*\(\s*["'](?:get|post)["']\s*,)\s*(?:"https?://[^"<>\s]*\.workers\.dev[^"<>\s]*"|'https?://[^'<>\s]*\.workers\.dev[^'<>\s]*')\s*[,)]`)
 	workersField = regexp.MustCompile(`(?i)(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:e-?mail|(?:current-)?password|passwd|pwd|pass)\b`)
-	// A script can write where a form goes in many ways, so each time it names
-	// the action it has to be a fixed value of its own or a comparison.
-	scriptAction = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:form)?action\b`)
-	fixedAction  = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:form)?action\s*[!=]==?` +
-		`|[{,]\s*["']?(?:form)?action["']?\s*:\s*` + fixedText + `\s*[,}]` +
-		`|\(\s*["'](?:form)?action["']\s*,\s*` + fixedText + `\s*\)`)
 	// The login field and the redirect of the rules.
 	workersLogin    = regexp.MustCompile("(?i)" + `(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:(?:current-)?password|passwd|pwd|pass)\b`)
 	workersRedirect = regexp.MustCompile("(?i)" + `\blocation(?:\.href)?(?:\.(?:replace|assign)\s*\(|\s*=)\s*["'` + "`" + `](?:https?:)?//[^"'` + "`" + `<>\s]{1,200}\.workers\.dev[^"'` + "`" + `<>\s]{0,200}(?:["'` + "`" + `]\s*(?:\+|\.\s*concat)|\$\{)[^;\n]{0,120}(?:mail|pass|pwd|user|login|\.value|\bval\s*\()`)
-	// What a script does to learn what the visitor typed. Where the text goes
-	// from there cannot be followed.
-	workersReads = regexp.MustCompile("(?i)" + `\.\s*(?:value|elements)\b|\[\s*["'` + "`" + `]value["'` + "`" + `]|\bFormData\b|\.serialize(?:Array)?\s*\(|\bval\s*\(|\bon(?:submit|input|change|paste|key(?:down|up|press))\s*=|\baddEventListener\s*\(\s*["'` + "`" + `](?:submit|input|change|paste|key)|\.\s*on\s*\(\s*["'` + "`" + `](?:submit|input|change|paste|key)|\{[^{}]{0,80}\bvalue\b[^{}]{0,80}\}\s*[=)]`)
-	// A request that carries the password, the whole form or one field value,
-	// or a form that a script points at the address.
-	workersPassword = regexp.MustCompile("(?i)" +
-		`(?:pass(?:word|wd|phrase|code)?|pwd)[\w\s\])"'-]{0,40}\.\s*(?:value\b|val\s*\()` +
-		`|[{,(]\s*["']?(?:pass(?:word|wd|phrase|code)?|pwd|pw)["']?\s*[:,})]` +
-		"|[?&](?:p|ps|pw|pwd|pass(?:word|wd|phrase|code)?)=[\"'`]?\\s*(?:\\+|\\$\\{|,|\\.\\s*concat)" +
-		`|\bnew\s+FormData\b|\.serialize(?:Array)?\s*\(` +
-		`|\b(?:body|data)["']?\s*:\s*[^,;{}\n]{1,80}\.(?:value\b|val\s*\()` +
-		`|\bsend(?:Beacon)?\s*\([^;{}\n]{0,200}\.(?:value\b|val\s*\()` +
-		"|\\baction[\"'`]?\\s*[=,:]\\s*[\"'`]?\\s*" + workersURL +
-		"|\\blocation(?:\\.href)?(?:\\.(?:replace|assign)\\s*\\(|\\s*=)\\s*[\"'`]" + workersURL + "[^;\\n]{0,320}(?:mail|pass|pwd|user|login|\\.value|\\bval\\s*\\()")
 )
 
-// workersOwnAPI reports whether a page with a login only calls its own API on
-// workers.dev: the browser posts every login form itself, no script reads what
-// the visitor types, and none near the address sends a password.
+// workersOwnAPI reports whether a page only calls its own API on workers.dev. A
+// page with a login is never cleared: what its scripts do with the password
+// cannot be proven from the text.
 func workersOwnAPI(content []byte) bool {
 	// A redirect needs an actual login or email field. Its URL can also
 	// match the request patterns, so the count alone cannot prove this.
-	if workersRedirect.Match(content) && workersField.Match(content) {
-		return false
-	}
-	if !workersLogin.Match(content) {
-		return true
-	}
-	if workersReads.Match(content) || !fixedFormTargets(content) {
-		return false
-	}
-	// An address in a variable, a tag or another text can become where the
-	// login goes, in more ways than patterns can list.
-	if len(workersCall.FindAllIndex(content, -1)) != len(workersAddress.FindAllIndex(content, -1)) {
-		return false
-	}
-	return browserPostsLogin(content) && !near(content, workersAddress, workersPassword, 2000)
-}
-
-// fixedFormTargets reports whether no script changes where a form goes under a
-// name that can be read. Only a plain page can tell: server code and scripts
-// that write the page can put a script anywhere.
-func fixedFormTargets(content []byte) bool {
-	content = bytes.TrimPrefix(content, []byte("\ufeff"))
-	if !bytes.HasPrefix(bytes.TrimSpace(content), []byte("<")) || bytes.Contains(content, []byte("<?")) || bytes.Contains(content, []byte("<%")) {
-		return false
-	}
-	fixed := func(script string) bool {
-		return len(scriptAction.FindAllStringIndex(script, -1)) == len(fixedAction.FindAllStringIndex(script, -1))
-	}
-	z := html.NewTokenizer(bytes.NewReader(content))
-	for inScript := false; ; {
-		if z.Next() == html.ErrorToken {
-			return z.Err() == io.EOF
-		}
-		token := z.Token()
-		if inScript && token.Type == html.TextToken && !fixed(token.Data) {
-			return false
-		}
-		inScript = token.Data == "script" && (token.Type == html.StartTagToken || token.Type == html.SelfClosingTagToken)
-		for _, attr := range token.Attr {
-			// Browsers drop these from an address.
-			val := strings.ToLower(strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(attr.Val))
-			if inScript && strings.Contains(val, "data:") {
-				return false
-			}
-			script := strings.HasPrefix(attr.Key, "on") || attr.Key == "srcdoc" || strings.Contains(val, "script:") || strings.Contains(val, "data:")
-			if script && !fixed(attr.Val) {
-				return false
-			}
-		}
-	}
-}
-
-// A tag in a comment or script cannot own an input. Only clear a page when
-// each login is inside a complete form with an unambiguous destination.
-func browserPostsLogin(content []byte) bool {
-	z := html.NewTokenizer(bytes.NewReader(content))
-	var inForm, safe, login bool
-	for {
-		kind := z.Next()
-		if kind == html.ErrorToken {
-			return z.Err() == io.EOF && login && !inForm
-		}
-		field := workersLogin.Match(z.Raw())
-		switch kind {
-		case html.StartTagToken, html.SelfClosingTagToken:
-			name, more := z.TagName()
-			switch string(name) {
-			case "base":
-				return false // it decides where a relative form address leads
-			case "form":
-				if inForm || field {
-					return false
-				}
-				inForm = true
-				safe = browserForm(z, more)
-			case "input", "textarea", "button":
-				for more {
-					var key, value []byte
-					key, value, more = z.TagAttr()
-					if string(key) == "formaction" && !browserDestination(value) || field && string(key) == "form" {
-						return false
-					}
-				}
-				if field {
-					if !inForm || !safe {
-						return false
-					}
-					login = true
-				}
-			default:
-				if field {
-					return false
-				}
-			}
-		case html.EndTagToken:
-			if name, _ := z.TagName(); string(name) == "form" {
-				inForm = false
-			}
-		default:
-			if field {
-				return false
-			}
-		}
-	}
-}
-
-func browserForm(z *html.Tokenizer, more bool) bool {
-	var post, action bool
-	for more {
-		var key, value []byte
-		key, value, more = z.TagAttr()
-		if bytes.HasPrefix(key, []byte("on")) {
-			return false
-		}
-		switch string(key) {
-		case "method":
-			post = bytes.EqualFold(value, []byte("post"))
-		case "action":
-			if action || !browserDestination(value) {
-				return false
-			}
-			action = true
-		}
-	}
-	return post || action
-}
-
-func browserDestination(value []byte) bool {
-	dest := strings.ToLower(strings.TrimSpace(string(value)))
-	if dest == "" || strings.ContainsAny(dest, "# \t\r\n") || strings.Contains(dest, ".workers.dev") {
-		return false
-	}
-	return !strings.Contains(dest, ":") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "http://")
-}
-
-// near reports whether a match of a starts within distance bytes of one of b.
-func near(content []byte, a, b *regexp.Regexp, distance int) bool {
-	first, second := a.FindAllIndex(content, -1), b.FindAllIndex(content, -1)
-	for i, j := 0, 0; i < len(first) && j < len(second); {
-		gap := first[i][0] - second[j][0]
-		if gap >= -distance && gap <= distance {
-			return true
-		}
-		if gap < 0 {
-			i++
-		} else {
-			j++
-		}
-	}
-	return false
+	return !workersLogin.Match(content) && (!workersRedirect.Match(content) || !workersField.Match(content))
 }

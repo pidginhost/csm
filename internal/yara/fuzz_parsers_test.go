@@ -26,21 +26,3 @@ func FuzzUnitCommand(f *testing.F) {
 		}
 	})
 }
-
-func FuzzBrowserPostsLogin(f *testing.F) {
-	f.Add([]byte(`<form action="/login"><input type=password></form>`))
-	f.Add([]byte(`<form method=post><input name=pwd form=x></form>`))
-	f.Add([]byte(`<!--<form method=post>--><input type=password>`))
-	f.Fuzz(func(t *testing.T, data []byte) {
-		original := bytes.Clone(data)
-		if browserPostsLogin(data) {
-			lower := bytes.ToLower(data)
-			if !bytes.Contains(lower, []byte("<form")) || !bytes.Contains(lower, []byte("</form")) {
-				t.Error("accepted a login without a complete form")
-			}
-		}
-		if !bytes.Equal(data, original) {
-			t.Error("changed content shared with the other rules")
-		}
-	})
-}
