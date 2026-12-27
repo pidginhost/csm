@@ -463,6 +463,16 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"user_keys.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 65_000)),
 			"far_pools.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 30_000) + strings.Repeat(" ", 800) + strings.Repeat(`"pool":1,`, 30_000)),
 		}},
+		{"backdoor_systemd_service_malicious", map[string][]byte{
+			"one_line.service":   []byte(strings.Repeat("ExecStart=/bin/sh -c 'a ", 25_000) + "/tmp/"),
+			"lines.service":      []byte(strings.Repeat("ExecStart=/bin/true\n", 30_000)),
+			"long_lines.service": []byte(strings.Repeat("\nExecStart=/bin/sh -c "+strings.Repeat("a ", 2_000), 150)),
+			"continued.service":  []byte(strings.Repeat("ExecStart=\\\n", 50_000)),
+			"comments.service":   []byte(strings.Repeat("ExecStart=\\\n#\n", 42_000)),
+			"sockets.service":    []byte("ExecStart=/bin/x " + strings.Repeat("nc -U /a ; ", 54_000)),
+			"temp_paths.service": []byte("ExecStart=/bin/x -a " + strings.Repeat("/tmp/a ", 85_000)),
+			"quoted.service":     []byte(strings.Repeat("\"ExecStart=/bin/sh nc ", 28_000)),
+		}},
 		{"spam_chinese_seo", map[string][]byte{
 			"open_hidden.html":   []byte("<html>" + strings.Repeat("display:none ", 45_000) + "\u535a\u5f69 href='https://a'"),
 			"hidden_terms.html":  []byte("<html>href=//a " + strings.Repeat("display:none></d \u535a\u5f69 ", 24_000)),

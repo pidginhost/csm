@@ -563,7 +563,7 @@ The web shell signatures that look for a PHP call beside request input, a plugin
 
 #### Tool, drug and group names
 
-Signatures that look for a tool, drug or group name need the name itself, not a longer word that contains it. `rsync` is not `nc`, and `specialist` is not a drug. A systemd unit also needs a suspicious command, not only an `ExecStart` line.
+Signatures that look for a tool, drug or group name need the name itself, not a longer word that contains it. `rsync` is not `nc`, and `specialist` is not a drug.
 
 #### Crawler redirects
 
@@ -597,6 +597,16 @@ The reverse shell signatures need a shell that takes its commands from the netwo
 
 - A Python program that connects to a server and also runs commands of its own.
 - A backup script that writes through a named pipe.
+
+#### Systemd units
+
+The unit signature judges the command, and what that command starts. It needs one of these:
+
+- A program or script in a temporary directory, started directly, through a shell, an interpreter or a launcher such as `env`, or named by an option that runs a command. A program started directly also counts in the other `Exec` lines, such as `ExecStartPre`.
+- A library preloaded from a temporary directory.
+- `curl`, `wget` or netcat in `ExecStart`.
+
+An ordinary program that only gets a temporary path as an option is not evidence. Neither is netcat on a local socket, unless the same command makes another network call. A command continued on the next line is read as one command.
 
 #### Cryptocurrency miners
 
