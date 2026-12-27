@@ -1782,7 +1782,7 @@ GET  /api/v1/modsec/stats              WAF statistics (read scope). Accepts ?win
 GET  /api/v1/modsec/blocks             Request matches and denies grouped by IP and rule, with resolved source country (read scope). Accepts ?window=1h|6h|24h, ?severity=warning|high|critical.
 GET  /api/v1/modsec/events             WAF event details with resolved source country (read scope). Accepts ?window=1h|6h|24h, ?severity=warning|high|critical.
 GET  /api/v1/modsec/rules              Loaded rules list
-POST /api/v1/modsec/rules/apply        Apply the set of disabled rules and reload
+POST /api/v1/modsec/rules/apply        Disable or enable rules and reload
 GET  /api/v1/modsec/rules/escalation   Rule IDs excluded from firewall escalation, sorted
 POST /api/v1/modsec/rules/escalation   Exclude one rule from escalation or turn it back on
 ```
@@ -1790,6 +1790,8 @@ POST /api/v1/modsec/rules/escalation   Exclude one rule from escalation or turn 
 In the stats response, `total` counts request matches and denies. Escalations count separately under `escalated`. An address with only an escalation still counts toward `unique_ips`, and its blocks row has `denied: false`. When the history scan reaches its cap, `truncated: true` marks the summary as partial. The MCP stats tool returns the same fields.
 
 `POST /api/v1/modsec/rules/escalation` takes `{"rule_id": 9900112, "escalate": false}`. The rule ID must be a CSM rule (9900000-9900999). `escalate: false` adds the exclusion and `escalate: true` removes it. Other excluded rules are left as they are.
+
+`POST /api/v1/modsec/rules/apply` takes `{"disable": [9900112], "enable": [9900113]}` and changes only the rules it names. Either list may be left out. `{"disabled": [...]}` replaces the whole list instead: every installed rule it does not name is enabled. One request cannot use both forms.
 
 The rules list answers `configured: false` when it has nothing to manage. `missing` names the settings to add, or `reason` says why the CSM rules are not installed.
 

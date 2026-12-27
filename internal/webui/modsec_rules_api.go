@@ -184,11 +184,20 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Disabled is the whole list. Disable and Enable change only the named
+	// rules, so a rule switched elsewhere in the meantime keeps its state.
 	var req struct {
 		Disabled []int `json:"disabled"`
+		Disable  []int `json:"disable"`
+		Enable   []int `json:"enable"`
 	}
 	if err := decodeJSONBodyLimited(w, r, 64*1024, &req); err != nil {
 		writeJSONError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	partial := req.Disable != nil || req.Enable != nil
+	if partial && req.Disabled != nil {
+		writeJSONError(w, "Send either disabled, or disable and enable", http.StatusBadRequest)
 		return
 	}
 
@@ -212,14 +221,22 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "Failed to parse rules file", http.StatusInternalServerError)
 		return
 	}
-	for i, id := range req.Disabled {
-		req.Disabled[i] = modsec.CanonicalRuleID(id)
+	for _, list := range []*[]int{&req.Disabled, &req.Disable, &req.Enable} {
+		for i, id := range *list {
+			(*list)[i] = modsec.CanonicalRuleID(id)
+		}
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
+		if err = validateModSecDisabledRules(allRules, *list); err != nil {
+			writeJSONError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
-	slices.Sort(req.Disabled)
-	req.Disabled = slices.Compact(req.Disabled)
-	if err = validateModSecDisabledRules(allRules, req.Disabled); err != nil {
-		writeJSONError(w, err.Error(), http.StatusBadRequest)
-		return
+	for _, id := range req.Disable {
+		if slices.Contains(req.Enable, id) {
+			writeJSONError(w, fmt.Sprintf("rule ID %d is in both disable and enable", id), http.StatusBadRequest)
+			return
+		}
 	}
 
 	previous, err := modsec.ReadOverrideFile(paths.Overrides)
@@ -229,9 +246,22 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 	}
 	// The UI only submits visible rules. Keep settings for rules absent
 	// from this installation so a rollback cannot silently enable them.
+	visible := func(id int) bool {
+		return slices.ContainsFunc(allRules, func(r modsec.Rule) bool { return r.ID == id && !r.IsCounter })
+	}
+	if partial {
+		req.Disabled = slices.Clone(req.Disable)
+		for _, id := range previous.Disabled {
+			if visible(id) && !slices.Contains(req.Enable, id) {
+				req.Disabled = append(req.Disabled, id)
+			}
+		}
+		slices.Sort(req.Disabled)
+		req.Disabled = slices.Compact(req.Disabled)
+	}
 	disabled := slices.Clone(req.Disabled)
 	for _, id := range previous.Disabled {
-		if !slices.ContainsFunc(allRules, func(r modsec.Rule) bool { return r.ID == id && !r.IsCounter }) {
+		if !visible(id) {
 			disabled = append(disabled, id)
 		}
 	}
