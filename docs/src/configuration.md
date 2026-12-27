@@ -739,6 +739,8 @@ email_av:
   quarantine_infected: false            # true moves infected messages to quarantine; false delivers them with a Critical email_malware finding
   scan_concurrency: 4                   # parallel scan workers
   fail_mode: "open"                     # behavior when a scan cannot complete: "open" (default) delivers; "tempfail" defers so Exim retries
+  # One unavailable engine does not make a scan incomplete: mail is scanned
+  # with the other one, delivered, and CSM raises email_av_degraded.
   # Permission events have a five-second scan hold budget. When it expires,
   # the open is allowed ("open") or denied for retry ("tempfail"); an admitted
   # scan continues. A full scan queue applies the same policy immediately.

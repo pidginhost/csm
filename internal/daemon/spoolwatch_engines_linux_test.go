@@ -52,6 +52,25 @@ func TestOneEngineDownIsReported(t *testing.T) {
 	}
 }
 
+// An engine without rules is no fault, but it cannot stand in for the one
+// that is down either: nothing scans the mail, so tempfail defers it.
+func TestOnlyUsableEngineDownFollowsFailMode(t *testing.T) {
+	const id = "1aBcDe-DOWN02-XX"
+	for mode, want := range map[string]uint32{"open": FAN_ALLOW, "tempfail": FAN_DENY} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			buildEximSpoolWithAttachment(t, dir, id)
+			sw, _ := extractWatcher(mode, inProcessExtractor{})
+			sw.orchestrator = emailav.NewOrchestrator([]emailav.Scanner{noEnginesAvailableScanner{}, emailav.NewYaraXScanner(nil)}, 5*time.Second)
+			responses := captureResponses(t)
+			sw.handleSpoolEvent(bodyEvent(t, dir, id))
+			if got := responses(); len(got) != 1 || got[0].response != want {
+				t.Fatalf("responses %+v, want %d", got, want)
+			}
+		})
+	}
+}
+
 type hangingScanner struct{ cleanScanner }
 
 func (hangingScanner) Name() string { return "stub-hang" }
