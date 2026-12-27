@@ -183,15 +183,30 @@ func (a *analysis) relevant(o *object, st *state) bool {
 	return slices.ContainsFunc(v.fns, func(fn *funcInfo) bool { return fn.relevant }) || a.keysOrSends(v, st)
 }
 
-// relevantValue is relevant for a value and the objects it may be.
+// maxHeldObjects bounds the objects relevantValue looks through.
+const maxHeldObjects = 64
+
+// relevantValue is relevant for a value and everything it holds. What a getter
+// returns, or a value with too many objects, may be anything.
 func (a *analysis) relevantValue(v value, st *state) bool {
-	a.budget.work += len(v.fns)
-	if slices.ContainsFunc(v.fns, func(fn *funcInfo) bool { return fn.relevant }) || a.keysOrSends(v, st) {
-		return true
-	}
-	for ref := range v.allocs {
-		if o := st.object(ref); o != nil && a.relevant(o, st) {
+	seen := map[allocID]bool{}
+	next := []value{v}
+	for len(next) != 0 {
+		v := next[len(next)-1]
+		next = next[:len(next)-1]
+		a.budget.work += len(v.fns)
+		if len(v.getters) != 0 || slices.ContainsFunc(v.fns, func(fn *funcInfo) bool { return fn.relevant }) || a.keysOrSends(v, st) {
 			return true
+		}
+		for ref := range v.allocs {
+			o := st.object(ref)
+			if o == nil || seen[ref] {
+				continue
+			}
+			if seen[ref] = true; len(seen) > maxHeldObjects {
+				return true
+			}
+			next = append(next, o.proto, o.union(st.vars, st.work))
 		}
 	}
 	return false
