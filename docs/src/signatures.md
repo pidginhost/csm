@@ -567,6 +567,10 @@ Apache applies a condition to the next rewrite rule only. The crawler redirect s
 
 The gambling link signature is YAML-only. Words that also have an ordinary meaning, such as `slot`, need a second gambling term or a gambling address in the same link.
 
+#### Reverse shell scripts
+
+The reverse shell signatures need a shell that takes its commands from the network. A script that opens a network socket for a health check, and only reads the answer, is not evidence.
+
 #### Native Linux droppers
 
 Native Linux programs are judged by content too. CSM reports a program as a Critical dropper, wherever it sits, when it carries a `wget` or `curl` download command with an open output path together with either of these:

@@ -428,6 +428,13 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"one_line.htaccess":   []byte("RewriteCond " + strings.Repeat("HTTP_USER_AGENT RewriteRule https://a.test ", 7_000)),
 			"flags.htaccess":      []byte("RewriteRule ^ https://a.test/ [" + strings.Repeat("NC,", 200_000)),
 		}},
+		{"revshell_bash_tcp", map[string][]byte{
+			"shell_flags.sh":  []byte("bash" + strings.Repeat(" -i", 200_000)),
+			"shell_words.sh":  []byte(strings.Repeat("bash -i ", 75_000)),
+			"descriptors.sh":  []byte(strings.Repeat("exec 3<>/dev/tcp/localhost/80\n", 20_000)),
+			"shell_reads.sh":  []byte(strings.Repeat("sh <&3 ", 85_000)),
+			"device_names.sh": []byte(strings.Repeat("/dev/tcp/", 65_000)),
+		}},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			requireRuleScanBudget(t, tc.rule, tc.inputs)
