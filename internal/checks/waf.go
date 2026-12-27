@@ -115,12 +115,18 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 	// --- Engine mode check ---
 	switch checkEngineMode(info, onError) {
 	case "off":
-		findings = append(findings, alert.Finding{
+		f := alert.Finding{
 			Severity: alert.Critical,
 			Check:    "waf_status",
 			Message:  "ModSecurity is switched off for the whole server",
 			Details:  "SecRuleEngine is set to Off, so no request is inspected or logged. Change it to 'On' for enforcement.\nOn cPanel: WHM > Security Center > ModSecurity > Edit Global Directive",
-		})
+		}
+		if someSiteRunsEngine(info, onError) {
+			f.Severity = alert.High
+			f.Message = "ModSecurity is switched off except for sites that turn it on"
+			f.Details = "The global SecRuleEngine is Off, so requests to every site without its own setting are neither inspected nor logged. Change it to 'On' for enforcement.\nOn cPanel: WHM > Security Center > ModSecurity > Edit Global Directive"
+		}
+		findings = append(findings, f)
 	case "detectiononly":
 		findings = append(findings, alert.Finding{
 			Severity: alert.High,
@@ -516,54 +522,103 @@ func checkEngineMode(info platform.Info, onError readErrorFunc) string {
 // server and follows its includes, so that the last directive wins like it
 // does for the server. It returns "" when that does not settle the mode.
 func includedEngineMode(info platform.Info, onError readErrorFunc) string {
-	in := reportingWebConfigInput{auditWebConfigInput{}, onError}
-	var rules strings.Builder
-	add := func(line string) {
-		// Nothing else can decide the mode, and one unrelated line this parser
-		// cannot read must not make the mode unknown.
-		if strings.HasPrefix(strings.TrimSpace(line), "<") || strings.Contains(strings.ToLower(line), "secruleengine") {
-			rules.WriteString(strings.TrimRight(line, "\r\n") + "\n")
+	server, _ := includedEngineRules(info, false, onError)
+	mode, known, err := parseEngineDirectives(strings.NewReader(server))
+	if err != nil || !known {
+		return ""
+	}
+	return mode
+}
+
+// someSiteRunsEngine reports whether a site or path sets an engine mode of
+// its own other than Off, which wins over the global one.
+func someSiteRunsEngine(info platform.Info, onError readErrorFunc) bool {
+	if info.IsCPanel() {
+		// LiteSpeed and an Nginx front end leave the sites in Apache's files.
+		info.WebServer = platform.WSApache
+	}
+	server, blocks := includedEngineRules(info, true, onError)
+	if _, running, _, _ := parseEngineScopes(strings.NewReader(server)); running {
+		return true
+	}
+	for _, block := range blocks {
+		mode, known, err := parseEngineDirectives(strings.NewReader(block))
+		if err == nil && known && engineRuns(mode) {
+			return true
 		}
 	}
-	addTree := func(path string) {
-		for _, line := range assembleApacheConfigFrom(in, path).Lines {
-			add(line.Text)
+	return false
+}
+
+func engineRuns(mode string) bool { return mode == "on" || mode == "detectiononly" }
+
+// includedEngineRules returns the configuration lines that decide the engine
+// mode. With sites, blocks also holds those of each Nginx server and location
+// block; a file many sites share is read once.
+func includedEngineRules(info platform.Info, sites bool, onError readErrorFunc) (server string, blocks map[int]string) {
+	in := reportingWebConfigInput{auditWebConfigInput{}, onError}
+	deciding := func(lines []string) string {
+		var rules strings.Builder
+		for _, line := range lines {
+			// Nothing else can decide the mode, and one unrelated line this parser
+			// cannot read must not make the mode unknown.
+			if strings.HasPrefix(strings.TrimSpace(line), "<") || strings.Contains(strings.ToLower(line), "secruleengine") {
+				rules.WriteString(strings.TrimRight(line, "\r\n") + "\n")
+			}
 		}
+		return rules.String()
+	}
+	trees := make(map[string]string)
+	tree := func(path string) string {
+		rules, read := trees[path]
+		if !read {
+			var lines []string
+			for _, line := range assembleApacheConfigFrom(in, path).Lines {
+				lines = append(lines, line.Text)
+			}
+			rules = deciding(lines)
+			trees[path] = rules
+		}
+		return rules
 	}
 	switch info.WebServer {
 	case platform.WSApache:
 		if main := findWebServerConfigPath(info); main != "" {
-			addTree(main)
+			server = tree(main)
 		}
 	case platform.WSNginx:
 		if info.NginxConfigDir == "" {
-			return ""
+			return "", nil
 		}
+		blocks = make(map[int]string)
 		directives, _ := nginxDirectivesFrom(in, filepath.Join(info.NginxConfigDir, "nginx.conf"))
 		for _, d := range directives {
 			// A server or location block decides for itself only.
-			if d.Context != "http" || len(d.Args) != 1 {
+			global := d.Context == "http"
+			if !global && !sites || len(d.Args) != 1 {
 				continue
 			}
+			var rules string
 			switch d.Name {
 			case "modsecurity_rules_file":
 				path := d.Args[0]
 				if !filepath.IsAbs(path) {
 					path = filepath.Join(info.NginxConfigDir, path)
 				}
-				addTree(path)
+				rules = tree(path)
 			case "modsecurity_rules":
-				for _, line := range strings.Split(d.Args[0], "\n") {
-					add(line)
-				}
+				rules = deciding(strings.Split(d.Args[0], "\n"))
+			default:
+				continue
+			}
+			if global {
+				server += rules
+			} else {
+				blocks[d.ParentID] += rules
 			}
 		}
 	}
-	mode, known, err := parseEngineDirectives(strings.NewReader(rules.String()))
-	if err != nil || !known {
-		return ""
-	}
-	return mode
+	return server, blocks
 }
 
 // cPanelModsecEngineChain lists, in include order, the cPanel files that can
@@ -678,7 +733,17 @@ func engineDirectiveInFile(path string) (mode string, known bool, err error) {
 // runtime-conditional container makes the effective mode unknown because
 // this parser cannot know which other Apache modules or defines are live.
 func parseEngineDirectives(r io.Reader) (mode string, known bool, err error) {
+	mode, _, known, err = parseEngineScopes(r)
+	return mode, known, err
+}
+
+// parseEngineScopes also reports whether a narrower scope, such as a virtual
+// host, ends up with a mode other than Off. A condition it cannot judge
+// counts as met there.
+func parseEngineScopes(r io.Reader) (mode string, scopeRuns, known bool, err error) {
 	type container struct {
+		scoped      bool
+		engine      string
 		name        string
 		active      bool
 		activeKnown bool
@@ -704,6 +769,7 @@ func parseEngineDirectives(r io.Reader) (mode string, known bool, err error) {
 					valid = false
 					continue
 				}
+				scopeRuns = scopeRuns || engineRuns(stack[len(stack)-1].engine)
 				stack = stack[:len(stack)-1]
 				active, activeKnown, serverScope = true, true, true
 				if len(stack) > 0 {
@@ -735,7 +801,7 @@ func parseEngineDirectives(r io.Reader) (mode string, known bool, err error) {
 			case apacheEngineScopedContainer(tag.name):
 				// A directive in a request or virtual-host context does not
 				// define the server-wide engine mode.
-				next.serverScope = false
+				next.serverScope, next.scoped = false, true
 			case activeKnown && active:
 				// IfDefine, IfVersion, IfFile and expression containers keep
 				// server scope but depend on runtime state unavailable here.
@@ -751,7 +817,18 @@ func parseEngineDirectives(r io.Reader) (mode string, known bool, err error) {
 			valid = false
 			continue
 		}
-		if !serverScope || len(fields) == 0 || !strings.EqualFold(fields[0], "SecRuleEngine") {
+		if len(fields) == 0 || !strings.EqualFold(fields[0], "SecRuleEngine") {
+			continue
+		}
+		if !serverScope {
+			if len(fields) == 2 && (active || !activeKnown) {
+				for i := len(stack) - 1; i >= 0; i-- {
+					if stack[i].scoped {
+						stack[i].engine = strings.ToLower(fields[1])
+						break
+					}
+				}
+			}
 			continue
 		}
 		if !activeKnown {
@@ -773,12 +850,12 @@ func parseEngineDirectives(r io.Reader) (mode string, known bool, err error) {
 		}
 	}
 	if scanErr := scanner.Err(); scanErr != nil {
-		return "", false, scanErr
+		return "", scopeRuns, false, scanErr
 	}
 	if len(stack) != 0 || !valid {
-		return "", false, nil
+		return "", scopeRuns, false, nil
 	}
-	return mode, true, nil
+	return mode, scopeRuns, true, nil
 }
 
 func apacheEngineScopedContainer(name string) bool {

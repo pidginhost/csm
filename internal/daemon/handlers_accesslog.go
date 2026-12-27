@@ -161,7 +161,7 @@ func webLoginFindings(source, raw, method, path string, cfg *config.Config, cent
 	}
 
 	// Skip infra IPs and loopback.
-	if ip == "127.0.0.1" || ip == "::1" || isInfraIPDaemon(ip, cfg.InfraIPs) {
+	if checks.IsLocalOrInfraIP(ip, cfg) {
 		return nil
 	}
 

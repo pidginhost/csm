@@ -1,9 +1,12 @@
 package checks
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -80,7 +83,7 @@ func ScanAFAlgSeccompState() []SeccompUnitState {
 	var out []SeccompUnitState
 	for _, u := range afAlgSeccompCandidateUnits {
 		s := SeccompUnitState{Unit: u}
-		s.Exists = systemdUnitExists(u)
+		s.Exists, _ = systemdUnitExists(u)
 		s.HasFile = seccompDropInPresent(u)
 		out = append(out, s)
 	}
@@ -124,14 +127,20 @@ func SummarizeAFAlgSeccompCoverage() SeccompCoverageSummary {
 // empty list with a nil error means everything was already covered
 // (idempotent re-run).
 func ApplyAFAlgSeccompDropIns() ([]string, error) {
-	var written []string
+	var missing, written []string
 	for _, u := range afAlgSeccompCandidateUnits {
-		if !systemdUnitExists(u) {
-			continue
-		}
 		if seccompDropInPresent(u) {
 			continue
 		}
+		exists, err := systemdUnitExists(u)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			missing = append(missing, u)
+		}
+	}
+	for _, u := range missing {
 		if err := writeSeccompDropIn(u); err != nil {
 			return written, fmt.Errorf("write drop-in for %s: %w", u, err)
 		}
@@ -142,22 +151,31 @@ func ApplyAFAlgSeccompDropIns() ([]string, error) {
 		return nil, nil
 	}
 
-	if _, err := cmdExec.Run("systemctl", "daemon-reload"); err != nil {
-		return written, fmt.Errorf("systemctl daemon-reload: %w", err)
+	return written, reloadSeccompUnits(written)
+}
+
+// reloadSeccompUnits makes changed drop-ins take effect. A unit that fails
+// does not stop the rest, and the error says which services may still run with
+// the old policy: a second run finds the files in place and does nothing.
+//
+// try-restart performs a full restart (re-exec the master process) only if
+// the unit is currently active. A reload (e.g., SIGUSR2 to PHP-FPM) is NOT
+// enough: systemd attaches seccomp filters at process spawn time, so the
+// existing master has to be replaced for RestrictAddressFamilies to change
+// for it and its workers. try-restart skips units that were intentionally
+// stopped, so we don't surprise-start anything.
+func reloadSeccompUnits(units []string) error {
+	if _, err := cmdExec.RunContext(context.Background(), "systemctl", "daemon-reload"); err != nil {
+		return fmt.Errorf("drop-ins changed but may not be in effect, reload systemd and restart %s: systemctl daemon-reload: %w", strings.Join(units, " "), err)
 	}
-	for _, u := range written {
-		// try-restart performs a full restart (re-exec the master process)
-		// only if the unit is currently active. A reload (e.g., SIGUSR2 to
-		// PHP-FPM) is NOT enough: systemd attaches seccomp filters at
-		// process spawn time, so the existing master has to be replaced
-		// for RestrictAddressFamilies to take effect on it and its
-		// workers. try-restart skips units that were intentionally
-		// stopped, so we don't surprise-start anything.
-		if _, err := cmdExec.RunAllowNonZero("systemctl", "try-restart", u); err != nil {
-			return written, fmt.Errorf("systemctl try-restart %s: %w", u, err)
+	var errs []error
+	for _, u := range units {
+		// systemctl refuses a masked unit, which has no process to replace.
+		if _, err := cmdExec.RunContext(context.Background(), "systemctl", "try-restart", u); err != nil && !commandRefused(err) {
+			errs = append(errs, fmt.Errorf("drop-in changed but may not be in effect, restart the unit: systemctl try-restart %s: %w", u, err))
 		}
 	}
-	return written, nil
+	return errors.Join(errs...)
 }
 
 // RemoveAFAlgSeccompDropIns deletes every CSM-managed seccomp drop-in
@@ -185,20 +203,12 @@ func RemoveAFAlgSeccompDropIns() ([]string, error) {
 		return nil, nil
 	}
 
-	if _, err := cmdExec.Run("systemctl", "daemon-reload"); err != nil {
-		return removed, fmt.Errorf("systemctl daemon-reload: %w", err)
-	}
-	for _, u := range removed {
-		if !systemdUnitExists(u) {
-			continue
-		}
-		// Same reasoning as Apply: full re-exec is required so the
-		// seccomp filter is dropped from the running master.
-		if _, err := cmdExec.RunAllowNonZero("systemctl", "try-restart", u); err != nil {
-			return removed, fmt.Errorf("systemctl try-restart %s: %w", u, err)
-		}
-	}
-	return removed, nil
+	// Without an answer, let the restart try.
+	restart := slices.DeleteFunc(slices.Clone(removed), func(u string) bool {
+		exists, err := systemdUnitExists(u)
+		return err == nil && !exists
+	})
+	return removed, reloadSeccompUnits(restart)
 }
 
 // seccompDropInDir returns the override directory for the given unit:
@@ -232,17 +242,21 @@ func writeSeccompDropIn(unit string) error {
 }
 
 // systemdUnitExists asks systemctl whether the given unit is known to
-// the running systemd. Returns false on any error, including missing
+// the running systemd. Returns false on most errors, including missing
 // systemctl binary, so a non-systemd host (rare on RHEL/Ubuntu) is
-// treated as "no units to mitigate."
-func systemdUnitExists(unit string) bool {
-	out, err := cmdExec.RunAllowNonZero(
+// treated as "no units to mitigate." A timeout is an error: the unit may
+// well exist.
+func systemdUnitExists(unit string) (bool, error) {
+	out, err := cmdExec.RunContextStdout(context.Background(),
 		"systemctl", "list-unit-files", unit, "--no-legend", "--no-pager",
 	)
-	if err != nil {
-		return false
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false, fmt.Errorf("systemctl list-unit-files %s: %w", unit, err)
+	}
+	if err != nil && !commandRefused(err) {
+		return false, nil
 	}
 	// list-unit-files prints a row per match. An empty stdout means
 	// the unit name is not registered with this systemd instance.
-	return len(strings.TrimSpace(string(out))) > 0
+	return len(strings.TrimSpace(string(out))) > 0, nil
 }

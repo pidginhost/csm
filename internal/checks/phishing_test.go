@@ -377,6 +377,37 @@ dan@example.com:password`
 	}
 }
 
+// A kit that writes a web page may end each login with <br> alone.
+func TestCheckCredentialLogPageLineBreaks(t *testing.T) {
+	const login = "alice@example.com:Dummy1pass"
+	for _, tc := range []struct {
+		name, content string
+		want          bool
+	}{
+		{"results.html", strings.Repeat(login+"<br>", 3), true},
+		{"RESULTS.HTML", strings.Repeat(login+"<BR />", 3), true},
+		{"victims.htm", strings.Repeat(login+`<br class="x">`, 3), true},
+		{"results.html", "<html><body><br/>" + strings.Repeat(login+"<br/>", 3) + "</body></html>", true},
+		{"results.html", strings.Repeat(login+"<br>", 2), false},
+		// Not a line break.
+		{"results.html", strings.Repeat(login+"<broken>", 3), false},
+		{"results.html", strings.Repeat(login+"<br-x>", 3), false},
+		{"results.txt", strings.Repeat(login+"<br>", 3), false},
+		// Ordinary pages.
+		{"exam-results.html", strings.Repeat("Alice: alice@example.com<br>", 40), false},
+		{"exam-results.html", strings.Repeat("alice@example.com<br>", 40), false},
+		{"exam-results.html", strings.Repeat("alice@example.com: write for your exam result<br>", 40), false},
+	} {
+		path := filepath.Join(t.TempDir(), tc.name)
+		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := checkCredentialLog(context.Background(), path); (got != "") != tc.want {
+			t.Errorf("%s %.60q: got %q, want a finding %v", tc.name, tc.content, got, tc.want)
+		}
+	}
+}
+
 func TestCheckCredentialLogEmailDensity(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "emails.txt")

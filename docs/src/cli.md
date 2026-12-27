@@ -53,7 +53,7 @@ The daemon checks ModSecurity rule actions every five minutes using file content
 
 ### Manual checks and later alerts
 
-A change that `csm check`, `csm check-critical` or `csm check-deep` shows stays new for the scheduled scan, which sends the alert. This covers kernel modules, SSH keys, SSH logins, API tokens, DNS zones, certificates, MySQL superusers, CMS administrators, AF_ALG events, mail forwarders, mail filters and external scripts in WordPress options. On a new host the first manual check can still record the starting state.
+A change that `csm check`, `csm check-critical` or `csm check-deep` shows stays new for the scheduled scan, which sends the alert. This covers kernel modules, SSH keys, SSH logins, API tokens, DNS zones, certificates, MySQL superusers, CMS administrators, AF_ALG events, mail forwarders, mail filters and external scripts in WordPress options. Account scans and full scan jobs, from the command line or the web interface, also leave new CMS administrators and external scripts to the scheduled scan. After `csm scan --alert` the scheduled scan can send the alert again. On a new host the first manual check can still record the starting state.
 
 Some deep checks run at an interval, such as the exposed file probe, the performance checks and the mail password audit. A manual check runs them only when they are due, and does not delay the scheduled run. The exposed file probe, the update check and the performance checks also wait out the interval after a manual run before they run by hand again.
 
@@ -532,7 +532,7 @@ Operator-driven mitigations applied to the host. Run `csm harden` with no argume
 |---------|-------------|
 | `csm harden` | Print the hardening menu for this host. |
 | `csm harden --copy-fail` | Apply the CVE-2026-31431 (Copy Fail) modprobe mitigation: blacklist `algif_aead` + `af_alg`, unload them. Refuses on built-in-AF_ALG kernels. |
-| `csm harden --copy-fail-seccomp [--remove]` | Apply the CVE-2026-31431 seccomp mitigation: write systemd `RestrictAddressFamilies=~AF_ALG` drop-ins for LiteSpeed, Apache/Nginx, every PHP-FPM pool, cron, and mail units. The right path on built-in-AF_ALG kernels (typical cPanel/CloudLinux 8). `--remove` takes the drop-ins out again. |
+| `csm harden --copy-fail-seccomp [--remove]` | Apply the CVE-2026-31431 seccomp mitigation: write systemd `RestrictAddressFamilies=~AF_ALG` drop-ins for LiteSpeed, Apache/Nginx, every PHP-FPM pool, cron, and mail units. The right path on built-in-AF_ALG kernels (typical cPanel/CloudLinux 8). `--remove` takes the drop-ins out again. If `systemctl` does not finish in time, the command fails and names the services you still have to restart. |
 
 ### Applying fixes from the Web UI
 
@@ -560,7 +560,7 @@ For API callers and the root worker, an omitted or empty `names` list applies th
 
 ### What each fix changes
 
-- SSH `MaxAuthTries 4`, `X11Forwarding no` and `UseDNS no` go into a CSM block at the top of `sshd_config`. The file is checked with `sshd -t` before sshd reloads, and restored if the check fails. The previous file is kept as `sshd_config.csm-bak`.
+- SSH `MaxAuthTries 4`, `X11Forwarding no` and `UseDNS no` go into a CSM block at the top of `sshd_config`. Other lines you added to the block stay as they are. The file is checked with `sshd -t` before sshd reloads, and restored if the check fails. The previous file is kept as `sshd_config.csm-bak`. When the last line of the block is missing, the block starts twice, or a `Match` line is above or inside the block, the fix fails and changes nothing. Repair or remove the block, then apply again.
 - Kernel settings are set with `sysctl -w` and saved to `/etc/sysctl.d/99-zz-csm-hardening.conf`. A missing drop-in directory stops the fix before kernel settings change.
 - `/tmp` and `/var/tmp` become `1777` owned by root. `/etc/shadow` becomes `0600`, or `0640` when the system shadow group owns it.
 - WHM tweak settings are changed through `whmapi1 set_tweaksetting`, with 200 for max emails per hour. Compilers are restricted to root, and cPanel updates are set to daily.

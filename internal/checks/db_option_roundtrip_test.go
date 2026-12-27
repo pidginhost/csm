@@ -28,7 +28,7 @@ func TestReadOptionValue_UnescapesBatchOutput(t *testing.T) {
 	})
 	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
 
-	got := readOptionValue(wpDBCreds{dbName: "db1", dbUser: "u", dbHost: "localhost"}, "wp_", "td_live_css_local_storage")
+	got, _ := readOptionValue(wpDBCreds{dbName: "db1", dbUser: "u", dbHost: "localhost"}, "wp_", "td_live_css_local_storage")
 	if got != original {
 		t.Fatalf("readOptionValue did not round-trip\n got:  %q\n want: %q", got, original)
 	}

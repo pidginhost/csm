@@ -54,7 +54,11 @@ func DBCleanOption(account, optionName string, preview bool) DBCleanResult {
 	result.Database = creds.dbName
 
 	// Read current value.
-	value := readOptionValue(creds, prefix, optionName)
+	value, err := readOptionValue(creds, prefix, optionName)
+	if err != nil {
+		result.Message = fmt.Sprintf("Could not read option %q in %s", optionName, creds.dbName)
+		return result
+	}
 	if value == "" {
 		result.Message = fmt.Sprintf("Option %q not found or empty in %s", optionName, creds.dbName)
 		return result

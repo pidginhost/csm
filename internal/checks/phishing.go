@@ -1598,6 +1598,10 @@ var (
 	emailAddressPattern = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
 )
 
+// htmlLineBreakRe matches the tag that ends a line of a web page, where a kit
+// may write no newline at all.
+var htmlLineBreakRe = regexp.MustCompile(`(?i)</?br(?:[\s/][^<>]*)?>`)
+
 // credentialLogReadLimit bounds how much of a candidate file is read for
 // credential analysis.
 const credentialLogReadLimit = 10 * 1024 * 1024
@@ -1714,6 +1718,11 @@ func AnalyzeCredentialLog(data []byte, path string) (detail string, credentials 
 		return "", false
 	}
 
+	ext := strings.ToLower(filepath.Ext(path))
+	webPage := ext == ".html" || ext == ".htm"
+	if webPage {
+		data = htmlLineBreakRe.ReplaceAllLiteral(data, []byte("\n"))
+	}
 	lines := strings.Split(string(data), "\n")
 	credentialLines := 0
 	emailLines := 0
@@ -1757,8 +1766,7 @@ func AnalyzeCredentialLog(data []byte, path string) (detail string, credentials 
 	// are not harvested lists, so require the addresses to be the majority of
 	// non-empty lines. .csv exports of a contact list and HTML contact pages
 	// are excluded outright.
-	contactList := slices.Contains([]string{".csv", ".html", ".htm"}, strings.ToLower(filepath.Ext(path)))
-	if emailLines >= 10 && emailLines*2 >= nonEmpty && !contactList {
+	if emailLines >= 10 && emailLines*2 >= nonEmpty && !webPage && ext != ".csv" {
 		return fmt.Sprintf("File contains %d email addresses - possible harvested email list", emailLines), false
 	}
 

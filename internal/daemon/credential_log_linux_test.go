@@ -19,6 +19,7 @@ func TestCredentialLogsUnderAnyKitNameAreReported(t *testing.T) {
 		want          []string
 	}{
 		{"results.html", logins, []string{"credential_log_realtime"}},
+		{"results.html", strings.Repeat("alice@example.com:Dummy1pass<br>", 12), []string{"credential_log_realtime"}},
 		{"RESULTS.HTML", logins, []string{"credential_log_realtime"}},
 		{"victims.htm", logins, []string{"credential_log_realtime"}},
 		{"stolen-2026.dat", logins, []string{"credential_log_realtime"}},
@@ -31,6 +32,7 @@ func TestCredentialLogsUnderAnyKitNameAreReported(t *testing.T) {
 		{"creds.pl", perl, []string{"cgi_backdoor_realtime"}},
 		// Ordinary content under such a name.
 		{"exam-results.html", contacts, nil},
+		{"exam-results.html", strings.Repeat("Alice: alice@example.com<br>", 40), nil},
 		{"results.html", "<html><body>ok</body></html>", nil},
 		{"search-results.js", strings.Repeat("/** @param {string} a */\n", 30), nil},
 		{"search-results.css", strings.Repeat("@media (max-width:1px) { a { top:0 } }\n", 30), nil},

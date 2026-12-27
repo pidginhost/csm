@@ -233,7 +233,7 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 
 // A proxy or locally forwarded request must never escalate against infrastructure.
 func ignoreModSecClient(ip string, cfg *config.Config) bool {
-	return ip != "" && (ip == "127.0.0.1" || ip == "::1" || isInfraIPDaemon(ip, cfg.InfraIPs))
+	return checks.IsLocalOrInfraIP(ip, cfg)
 }
 
 // modsecSiteAccount names the hosting account that owns the requested site,

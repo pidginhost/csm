@@ -1024,6 +1024,7 @@
       "internal/checks.parseCpanelConfig": "/var/cpanel/cpanel.config",
       "internal/checks.parseDNSMasqServerFile": "dnsmasq configuration files under /etc",
       "internal/checks.parseEngineDirectives": "modsec2.conf and other root web server configuration",
+      "internal/checks.parseEngineScopes": "modsec2.conf and other root web server configuration, virtual hosts included",
       "internal/checks.parseExpiry": "auto_response.block_expiry in csm.yaml",
       "internal/checks.parseExpiryWithDefault": "auto_response duration settings in csm.yaml",
       "internal/checks.parseHAProxyPorts": "HAProxy configuration files of the running service",

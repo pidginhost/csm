@@ -157,15 +157,6 @@ func hasOpenBasedir(user string) bool {
 	return false
 }
 
-// openBasedirOff also knows the words PHP reads as an empty value.
-func openBasedirOff(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "none", "no", "off", "false", "null":
-		return true
-	}
-	return openBasedirUnrestricted(value)
-}
-
 func iniOpenBasedir(content []byte) (restricted, lifted bool) {
 	// A [PATH=] or [HOST=] section covers only part of the server and stays
 	// open to the end of the file.
@@ -178,7 +169,7 @@ func iniOpenBasedir(content []byte) (restricted, lifted bool) {
 	}
 	for _, directives := range parsePHPIniDirectiveSets(string(global)) {
 		if value, ok := directives["open_basedir"]; ok {
-			off := openBasedirOff(value)
+			off := openBasedirUnrestricted(value)
 			lifted = lifted || off
 			restricted = restricted || !off
 		}
@@ -199,7 +190,7 @@ func htaccessOpenBasedir(content []byte) (restricted, lifted bool) {
 			!strings.EqualFold(fields[0], "php_value") && !strings.EqualFold(fields[0], "php_admin_value") {
 			continue
 		}
-		if openBasedirOff(fields[2]) {
+		if openBasedirUnrestricted(fields[2]) {
 			lifted = true
 		} else if !scopes.restricted && !scopes.invalid {
 			restricted = true

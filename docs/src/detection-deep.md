@@ -1073,7 +1073,7 @@ CSM never quarantines these files on its own. Review each one first.
 | `os_security_updates_unknown` | CSM cannot tell whether all security updates are installed. Shown on the Findings page, not sent by email or webhook. |
 | `kernel_reboot_pending` | A newer installed kernel waits for a reboot. See [Kernels waiting for a reboot](#kernels-waiting-for-a-reboot). |
 | `open_basedir` | Accounts without PHP isolation: CageFS is off and no active `open_basedir` keeps PHP out of `/`. A value that applies only to some files or paths does not count. |
-| `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |
+| `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots: `allow_url_include` on, `disable_functions` emptied, or `open_basedir` lifted with an empty value, `/` or a word such as `none` |
 | `java_runtime_exposure` | Running Java runtimes exposed to a known JVM vulnerability. See [Java runtimes](#java-runtimes). |
 | `hardening_audit` | Hardening checks that passed before and fail now, reported as `hardening_regression`. See [Daily hardening audit](#daily-hardening-audit). |
 | `site_dropped` | Sites that CSM found in the web server configuration before and no longer finds. Only on hosts without a panel. See [Sites no longer found](#sites-no-longer-found). |
