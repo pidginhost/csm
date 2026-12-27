@@ -60,6 +60,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The deep scan now also finds JavaScript keyloggers that pass a key through several helper functions before they send it.
 - The deep scan now also finds JavaScript keyloggers that collect the rest of a list and of an object in the same variable.
 - The deep scan now also finds JavaScript keyloggers that put the keys into an object inside an `async` function or a promise callback.
+- The deep scan now also reports a JavaScript keylogger when the rest of its file is too much code to analyze.
 - A small crafted JavaScript file can no longer make the keylogger scan use gigabytes of memory; it is reported as not analyzed.
 - CSM now reports a site PHP configuration file that switches off the `open_basedir` restriction with a word such as `none`.
 - CSM's ModSecurity rules for vulnerable WordPress plugins and scanner probes now recognise more spellings of the same address and more SQL injection.

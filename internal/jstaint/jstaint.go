@@ -33,7 +33,8 @@ const (
 	// StatusNotCandidate means the content lacks the required flow tokens or
 	// is a recognized non-JavaScript document. Embedded scripts are not examined.
 	StatusNotCandidate Status = iota
-	// StatusAnalyzed means the content was parsed and examined to completion.
+	// StatusAnalyzed means the content was parsed and examined to completion, or
+	// until a limit when it has results.
 	StatusAnalyzed
 	StatusOversize
 	StatusParseError
@@ -152,7 +153,7 @@ type Report struct {
 	// Reason carries bounded diagnostic context for a non-analyzed status.
 	Reason string
 	// EvidenceTruncated reports that a flow or display segment exceeded an
-	// evidence limit.
+	// evidence limit, or that a limit ended the search for more flows.
 	EvidenceTruncated bool
 }
 

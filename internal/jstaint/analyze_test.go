@@ -269,8 +269,8 @@ func requireWorkLimit(t *testing.T, got Report) {
 }
 
 // Each shape makes every statement copy, merge or walk a state that grows with
-// the file. Two of them share what they do not change and complete. Without a
-// limit the others take minutes.
+// the file. Two of them share what they do not change and complete, and one leaks
+// before it reaches the limit. Without a limit the others take minutes.
 func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 	const (
 		head = `var x,y,a,o={},c=1;document.addEventListener("keydown",function(e){x=e.key;`
@@ -304,7 +304,7 @@ func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 			defer cancel()
 			got := Analyze(ctx, build(512<<10))
 			switch name {
-			case "variables at branches", "nested objects":
+			case "variables at branches", "nested objects", "facts in one value":
 				if got.Status != StatusAnalyzed || len(got.Results) == 0 {
 					t.Fatalf("Status = %v (%s) with %d results, want a finding", got.Status, got.Reason, len(got.Results))
 				}

@@ -144,9 +144,10 @@ type analysis struct {
 // the structural depth, node, and cancellation limits with a bounded walk, then
 // runs the taint analysis on the within-limit tree.
 //
-// Names are followed only to check a leak that was found without them. Code can
-// change a name in ways that are not seen, so a leak that needs another name than
-// the known one does not make the file clean.
+// Names are followed only to check a leak that was found without them, and only a
+// leak that is found again is reported. Code can change a name in ways that are
+// not seen, so a leak that needs another name than the known one does not make the
+// file clean.
 func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Result, int, bool, error) {
 	timers := expandCodeText(ast)
 	lv := &limitVisitor{ctx: ctx, budget: budget}
@@ -156,21 +157,14 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	}
 
 	results, total, truncated, err := analyzeFlows(ctx, ast, budget, timers, false)
-	if total == 0 || err != nil {
-		return results, total, truncated, err
+	if total == 0 {
+		return nil, 0, false, err
 	}
-	named, namedTotal, namedTruncated, err := analyzeFlows(ctx, ast, &resourceBudget{}, timers, true)
-	if ctx.Err() != nil {
-		return nil, 0, false, ctx.Err()
+	results, total, truncated, err = analyzeFlows(ctx, ast, &resourceBudget{}, timers, true)
+	if total == 0 && err == nil {
+		err = errUnclear
 	}
-	if err == nil {
-		// Without a complete check the leak stands.
-		if namedTotal == 0 {
-			return nil, 0, false, errUnclear
-		}
-		results, total, truncated = named, namedTotal, namedTruncated
-	}
-	return results, total, truncated, nil
+	return results, total, truncated, err
 }
 
 func analyzeFlows(ctx context.Context, ast *js.AST, budget *resourceBudget, timers *codeTimers, names bool) ([]Result, int, bool, error) {
@@ -186,10 +180,13 @@ func analyzeFlows(ctx context.Context, ast *js.AST, budget *resourceBudget, time
 	a.sources, a.display = numberSources(ast, eventVars)
 
 	a.analyzeReachable(ast)
-	if !a.alive() {
+	// A leak stands, whatever is found in the rest.
+	cut := !a.alive()
+	if cut && (len(a.results) == 0 || ctx.Err() != nil) {
 		return nil, 0, false, a.err
 	}
 	results, total, truncated := a.finalizeResults()
+	truncated = truncated || cut
 	if total == 0 && (a.unfollowed || a.lostSetup && a.keyLost) {
 		return nil, 0, false, errWorkLimit
 	}
