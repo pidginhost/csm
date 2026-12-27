@@ -768,6 +768,10 @@ auto_response:
 	if postW.Code != http.StatusPreconditionFailed {
 		t.Fatalf("code = %d, want 412, body = %s", postW.Code, postW.Body.String())
 	}
+	var refusal struct{ Error, Code string }
+	if err := json.Unmarshal(postW.Body.Bytes(), &refusal); err != nil || refusal.Code != "confd_changed" || !strings.Contains(refusal.Error, "csm rehash") {
+		t.Errorf("body = %s, want code confd_changed and the command to run", postW.Body.String())
+	}
 
 	loaded, err := config.LoadWithDir(cfgPath, confDir)
 	if err != nil {

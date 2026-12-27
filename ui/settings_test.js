@@ -325,3 +325,91 @@ test('a verified restart rereads rollback state before offering Confirm', async 
     const current = await settingsPage('firewall', { pending: false }, { sessionStorage: page.window.sessionStorage });
     assert.equal(confirmButton(current), undefined);
 });
+
+const MIXED = values => ({
+    etag: values.etag,
+    section: { id: 'alerts', title: 'Alerts', yaml_path: 'alerts', fields: [
+        { yaml_path: 'enabled', label: 'Enabled', type: 'bool' },
+        { yaml_path: 'max_per_hour', label: 'Max per hour', type: 'int' },
+        { yaml_path: 'hosts', label: 'Hosts', type: '[]string' },
+        { yaml_path: 'webhook.type', label: 'Webhook type', type: 'enum', options: ['slack', 'discord'] },
+        { yaml_path: 'webhook.key', label: 'Webhook key', type: 'string', secret: true }
+    ] },
+    values: { enabled: false, max_per_hour: values.max, hosts: values.hosts, webhook: { type: 'slack', key: '***REDACTED***' } }
+});
+
+async function editedMixedPage() {
+    const page = await settingsPage('alerts');
+    page.document.querySelector('.settings-nav-link[data-section="alerts"]').click();
+    await settle();
+    page.respond('/api/v1/settings/alerts', 200, MIXED({ etag: 'e1', max: 10, hosts: ['a'] }));
+    await settle();
+    toggle(page, 'f_enabled');
+    const set = (id, value) => {
+        const el = page.document.getElementById(id);
+        el.value = value;
+        el.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+    };
+    set('f_hosts', 'a\nb');
+    set('f_webhook_key', 'dummy-entered-key');
+    page.document.getElementById('settings-save').click();
+    await settle();
+    return page;
+}
+
+const EDITS = { enabled: true, hosts: ['a', 'b'], 'webhook.key': 'dummy-entered-key' };
+
+// Another tab saved first: the page takes the new values and ETag and keeps
+// what the operator typed, so a second Save sends only that.
+test('a stale save keeps the edits on top of the current values', async () => {
+    const page = await editedMixedPage();
+    page.respond('/api/v1/settings/alerts', 412, { error: 'config changed on disk, reload' });
+    await settle();
+    page.respond('/api/v1/settings/alerts', 200, MIXED({ etag: 'e2', max: 20, hosts: ['a', 'c'] }));
+    await settle();
+    assert.equal(page.document.getElementById('f_max_per_hour').value, '20');
+    assert.ok(page.toasts.some(t => /edits are kept/i.test(t[0]) && /Hosts/.test(t[0]) && !/Max per hour|Enabled/.test(t[0])), JSON.stringify(page.toasts));
+    page.document.getElementById('settings-save').click();
+    await settle();
+    const sent = post(page, '/api/v1/settings/alerts');
+    assert.equal(sent.headers['If-Match'], 'e2');
+    assert.deepEqual(sent.body.changes, EDITS);
+});
+
+test('edits stay when the current values cannot be read after a stale save', async () => {
+    const page = await editedMixedPage();
+    page.respond('/api/v1/settings/alerts', 412, { error: 'config changed on disk, reload' });
+    await settle();
+    page.respond('/api/v1/settings/alerts', 500, { error: 'disk gone' });
+    await settle();
+    assert.equal(page.document.getElementById('f_hosts').value, 'a\nb');
+    assert.ok(page.toasts.some(t => t[1] === 'error' && /disk gone/.test(t[0])), JSON.stringify(page.toasts));
+    assert.ok(!page.document.getElementById('settings-save').disabled);
+});
+
+// Reading the section again cannot help here: the drop-in directory has to be
+// accepted on the server first.
+test('a save refused over conf.d keeps the form and shows the reason', async () => {
+    const page = await editedMixedPage();
+    const before = page.requests.length;
+    page.respond('/api/v1/settings/alerts', 412, { error: 'Files in conf.d changed. Run csm rehash.', code: 'confd_changed' });
+    await settle();
+    assert.equal(page.requests.length, before, 'the section was read again');
+    assert.equal(page.document.getElementById('f_hosts').value, 'a\nb');
+    assert.ok(page.toasts.some(t => t[1] === 'error' && /csm rehash/.test(t[0])), JSON.stringify(page.toasts));
+});
+
+test('a tentative apply refused as stale keeps the edits', async () => {
+    const page = await settingsPage('firewall');
+    toggle(page, 'f_firewall_enabled');
+    page.document.getElementById('settings-tentative-apply').click();
+    await settle();
+    page.respond('/api/v1/status', 200, { started_at_token: 'old' });
+    await settle();
+    page.respond('/api/v1/settings/firewall/tentative-apply', 412, { error: 'config changed on disk, reload' });
+    await settle();
+    page.respond('/api/v1/settings/firewall', 200, Object.assign({}, FIREWALL, { etag: 'f2' }));
+    await settle();
+    assert.equal(page.document.getElementById('f_firewall_enabled').checked, true);
+    assert.ok(page.toasts.some(t => /edits are kept/i.test(t[0])), JSON.stringify(page.toasts));
+});

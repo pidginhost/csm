@@ -144,6 +144,10 @@ func TestVerifiedBots_SaveRejectsStaleConfDir(t *testing.T) {
 	if w.Code != http.StatusPreconditionFailed {
 		t.Fatalf("want 412, got %d: %s", w.Code, w.Body.String())
 	}
+	var refusal struct{ Error, Code string }
+	if err := json.Unmarshal(w.Body.Bytes(), &refusal); err != nil || refusal.Code != "confd_changed" || !strings.Contains(refusal.Error, "csm rehash") {
+		t.Errorf("body = %s, want code confd_changed and the command to run", w.Body.String())
+	}
 	if reloaded {
 		t.Fatal("stale conf.d save invoked live reloader")
 	}

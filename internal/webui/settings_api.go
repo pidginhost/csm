@@ -559,7 +559,11 @@ func rejectIfConfDirChanged(w http.ResponseWriter, confDir string, disk *config.
 		return true
 	}
 	if currentHash != disk.Integrity.ConfdHash {
-		writeJSONError(w, "conf.d changed on disk, reload", http.StatusPreconditionFailed)
+		// The code tells the pages that reading the config again cannot help.
+		writeJSONStatus(w, http.StatusPreconditionFailed, map[string]string{
+			"error": "Files in conf.d changed since the configuration was signed. Review them, run csm rehash, then save again.",
+			"code":  "confd_changed",
+		})
 		return true
 	}
 	return false
