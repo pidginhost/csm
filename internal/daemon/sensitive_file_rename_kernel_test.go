@@ -22,13 +22,15 @@ import (
 	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/checks"
 	bpfprog "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
+	"github.com/pidginhost/csm/internal/processctx"
 )
 
 // isProcess compares a process in an event with one known here. The kernel
 // counts from outside a container, so there only the start time can match.
 func isProcess(a sensitiveAncestor, pid int) bool {
 	recorded, ok := rootProcessClock.StartTimeFromBootNS(a.Start)
-	started, alive := rootProcessClock.ReadStartedAt(pid)
+	// A busy host can take longer than the daemon is willing to wait.
+	started, alive := processctx.NewProcReader(processCtxProcRoot, 10*time.Second).ReadStartedAt(pid)
 	ns, _ := os.Readlink("/proc/self/ns/pid")
 	return ok && alive && recorded.Equal(started) && (int(a.PID) == pid || ns != "pid:[4026531836]") // the host's
 }
