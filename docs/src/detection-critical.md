@@ -347,7 +347,7 @@ These are skipped on plain Ubuntu/AlmaLinux:
 
 The checks of the cPanel access log skip direct requests from the host itself, on any loopback address, and from `infra_ips`. A request through a service subdomain still counts, but its logged address cannot identify the peer. Webmail and API alerts describe the latest group of failures that reached the threshold within an hour.
 
-Web access logs can show a loopback address supplied by a proxy or a request header. When CSM cannot confirm a direct connection, it still reports login, XML-RPC, user enumeration and comment attacks without naming that address as a block target. It does not report request volume or user agents, because the server's own crawlers and cron jobs look the same.
+Web access logs can show a loopback address supplied by a proxy or a request header. When CSM cannot confirm a direct connection, it still reports login, XML-RPC, user enumeration, comment and URL scanning attacks and known attack tools, without naming that address as a block target. It does not report request volume or other user agents, because the server's own crawlers and cron jobs look the same.
 
 The `wp_bruteforce` domlog pass ranks recent logs first and honors `thresholds.domlog_max_files`, `thresholds.domlog_tail_lines`, and `thresholds.domlog_max_age_min`. On cPanel it reads each site's plain-HTTP log as well as its HTTPS log, so an active site can use two of the `domlog_max_files` slots.
 

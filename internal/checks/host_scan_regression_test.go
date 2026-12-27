@@ -325,6 +325,25 @@ func TestDomlogOwnCrawlerRaisesNoAlert(t *testing.T) {
 	}
 }
 
+// Probing for missing pages and attack tools are nothing a site does to
+// itself, so a loopback address does not hide them.
+func TestDomlogUnverifiedLoopbackScannerIsReported(t *testing.T) {
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive})
+	cfg := scannerCfg(30, 90, 10, nil)
+	probes := newDomlogStatsAt(scannerTestNow)
+	tool := newDomlogStatsAt(scannerTestNow)
+	for i := range 40 {
+		probes.scan(accessLogRecord{RemoteIP: "127.0.0.1", Method: "GET", URI: fmt.Sprintf("/missing-%d.php", i), Status: 404, UserAgent: "Mozilla/5.0", Time: scannerTestNow}, cfg, nopBotClassifier{})
+	}
+	tool.scan(accessLogRecord{RemoteIP: "127.0.0.1", Method: "GET", URI: "/", UserAgent: "sqlmap/1.8", Time: scannerTestNow}, cfg, nopBotClassifier{})
+	for check, s := range map[string]*domlogStats{"http_scanner_profile": probes, "http_ua_spoof": tool} {
+		got := s.emit(cfg)
+		if len(got) != 1 || got[0].Check != check || got[0].SourceIP != "" || got[0].Attribution.Valid() {
+			t.Errorf("%s: want one alert without an address, got %+v", check, got)
+		}
+	}
+}
+
 func TestAbandonedScannerLeavesGapForRetry(t *testing.T) {
 	resetScannerScans(t)
 	cfg := scannerCfg(30, 90, 10, nil)

@@ -8,6 +8,7 @@ package checks
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -776,8 +777,16 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 	out = append(out, s.emitASNCrawl(cfg)...)
 	if s.unverified != nil {
 		// The server's own crawlers and cron jobs also look like this, so
-		// request volume and user agents say nothing here.
-		for _, f := range append(s.unverified.emitLegacy(cfg), s.unverified.emitCommentFlood()...) {
+		// request volume and unusual user agents say nothing here. An attack
+		// tool names itself.
+		for _, byKind := range s.unverified.uaCat {
+			maps.DeleteFunc(byKind, func(kind uaKind, _ int) bool { return kind != uaKindKnownScanner })
+		}
+		for _, f := range s.unverified.emit(cfg) {
+			// Distinct claims do not establish distinct visitors.
+			if f.SourceIP == "" || f.Check == "http_request_flood" || f.Check == "http_claimed_bot_unverified" {
+				continue
+			}
 			// The logged value groups repeat alerts only. Carry no
 			// address, attribution or observation into the alert.
 			out = append(out, alert.Finding{
