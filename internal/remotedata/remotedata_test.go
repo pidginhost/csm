@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/sourcewalk"
 )
 
 // fixedReader answers every request with the same bytes, as a worker that
@@ -177,7 +179,7 @@ func TestPlainStopsTransparentDecompression(t *testing.T) {
 func TestInProcessIsUsedByTestsOnly(t *testing.T) {
 	files := 0
 	for _, root := range []string{"../../internal", "../../cmd"} {
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		err := filepath.WalkDir(root, sourcewalk.IgnoreVanished(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return err
 			}
@@ -190,7 +192,7 @@ func TestInProcessIsUsedByTestsOnly(t *testing.T) {
 				t.Errorf("%s uses remotedata.InProcess", path)
 			}
 			return nil
-		})
+		}))
 		if err != nil {
 			t.Fatal(err)
 		}
