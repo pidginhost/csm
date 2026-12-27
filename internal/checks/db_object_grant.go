@@ -15,9 +15,11 @@ type dbObjectToken struct {
 
 var (
 	// Comments have no group. NOW() is the server's own function only without a
-	// space, and a number can end in a dot.
+	// space. As on the server, a letter ends a number with a fraction or an
+	// exponent, and only a letter or digit after the dot continues a name.
 	dbObjectTokenRe = regexp.MustCompile(`(?s)('(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|` + "`(?:[^`]|``)*`)" +
-		`|((?i:now|curdate|sysdate|current_timestamp|unix_timestamp|utc_timestamp)\(\)|\d+\.|[\w$@\x{80}-\x{10ffff}]+)` +
+		`|((?i:now|curdate|sysdate|current_timestamp|unix_timestamp|utc_timestamp)\(\)|@[\w$@.\x{80}-\x{10ffff}]*)` +
+		`|((?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d*)?|\d+[eE][+-]?\d+)|([\w$\x{80}-\x{10ffff}]+(?:\.[\w$\x{80}-\x{10ffff}]+)*)` +
 		`|/\*(?:\*/|[^!].*?\*/)|#[^\n]*|--(?:\n|[\x00-\x20][^\n]*)|\S`)
 	dbEscapeRe        = regexp.MustCompile(`(?s)\\(.)`)
 	dbReadStatementRe = regexp.MustCompile(`(?i)^\s*(?:select|create\s+table)\s`)
@@ -50,6 +52,18 @@ func lexDBObject(sql string) dbObjectCode {
 			c.tokens = append(c.tokens, dbObjectToken{quote[0], strings.ReplaceAll(text, quote+quote, quote)})
 		case m[2] != "":
 			c.tokens = append(c.tokens, dbObjectToken{'w', strings.ToLower(m[2])})
+		case m[3] != "":
+			// MySQL skips a number with an empty exponent.
+			if !strings.ContainsAny(m[3][len(m[3])-1:], "eE+-") {
+				c.tokens = append(c.tokens, dbObjectToken{'w', "0"})
+			}
+		case m[4] != "":
+			for i, name := range strings.Split(strings.ToLower(m[4]), ".") {
+				if i > 0 {
+					c.tokens = append(c.tokens, dbObjectToken{kind: '.'})
+				}
+				c.tokens = append(c.tokens, dbObjectToken{'w', name})
+			}
 		case len(m[0]) == 1 && m[0] != "#":
 			c.tokens = append(c.tokens, dbObjectToken{kind: m[0][0]})
 		}
@@ -219,8 +233,16 @@ func (c dbObjectCode) writtenValues(i int) (start, end int) {
 		}
 		return start + 1, end
 	case c.keyword(i, "update"):
-		start = c.find(i, end, func(i int) bool { return c.keyword(i, "set") })
-		if !c.usermetaTable(i, start) {
+		if c.keyword(i-1, "key", "for", "on") { // no statement of its own
+			return end, end
+		}
+		set := func(i int) bool { return c.keyword(i, "set") && !c.keyword(i-1, "character", "char") }
+		start = c.find(i, end, set)
+		tables := start
+		if start == end || c.find(start+1, end, set) < end {
+			start, tables = i-1, end // unclear, and UPDATE is no plain value
+		}
+		if !c.usermetaTable(i, tables) {
 			return end, end
 		}
 		return start + 1, end

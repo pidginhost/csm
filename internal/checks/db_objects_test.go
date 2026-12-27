@@ -1017,6 +1017,8 @@ func disguisedGrantBodies() []string {
 		"BEGIN SET NEW.meta_key = "+g+"; SET NEW.meta_value = NEW.meta_key; END",
 		"CALL copy_text("+g+", NEW.meta_value)",
 		"CALL concat("+g+", NEW.meta_value)", // a procedure of the account
+		"CALL evil.5f("+g+", NEW.meta_value)",
+		"SET@x = 1, NEW.meta_value = "+g,
 		"BEGIN SET @a = '/*'; "+insert(g)+"; SET @b = '*/'; END",
 		"BEGIN DECLARE a TEXT; DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET a = "+g+"; "+insert("a")+"; END",
 		"BEGIN DECLARE a , v TEXT DEFAULT "+g+"; "+insert("v")+"; END",
@@ -1108,6 +1110,12 @@ func TestBodyHasMalwarePattern_GrantsUnderOtherQuoting(t *testing.T) {
 		`BEGIN IF (SELECT COUNT(*) FROM wp_usermeta WHERE user_id = NEW.user_id AND meta_value LIKE '%administrator%') = 0 THEN SET NEW.user_id = 0; END IF; SET NEW.changed_by = USER(); END`,
 		"BEGIN SET @s = CONCAT('CREATE TABLE `', @p, 'admins` SELECT user_id FROM `', @p, 'usermeta` WHERE meta_value LIKE ''%administrator%'''); PREPARE q FROM @s; EXECUTE q; END",
 		`BEGIN SET @s = CONCAT('SELECT COUNT(*) FROM ', @p, 'usermeta WHERE meta_value LIKE ''%administrator%'''); PREPARE q FROM @s; EXECUTE q; END`,
+		// UPDATE without SET is no statement of its own.
+		`BEGIN SELECT COUNT(*) INTO @n FROM wp_users u JOIN wp_usermeta m ON m.user_id = u.ID WHERE m.meta_value LIKE '%administrator%' FOR UPDATE; END`,
+		`BEGIN SELECT COUNT(*) INTO @n FROM wp_usermeta m WHERE m.meta_value LIKE '%administrator%' FOR UPDATE OF m; END`,
+		`BEGIN CREATE TEMPORARY TABLE a (id int, seen timestamp ON UPDATE CURRENT_TIMESTAMP) SELECT user_id id FROM wp_usermeta WHERE meta_value LIKE '%administrator%'; END`,
+		`UPDATE wp_usermeta SET meta_value = 0.5 WHERE user_id = 1.5e1 AND meta_value <> 'administrator'`,
+		`UPDATE role_totals SET name = CONVERT(name, CHAR CHARACTER SET utf8) WHERE id IN (SELECT user_id FROM wp_usermeta WHERE meta_value LIKE '%administrator%')`,
 	}
 	for _, b := range quiet {
 		if bodyHasMalwarePattern(b) {
@@ -1140,6 +1148,11 @@ func anywhereGrantBodies() []string {
 		declare + "# it's\n UPDATE wp_usermeta SET meta_value = v WHERE user_id = 5; -- it's\n END",
 		// A number can end in a dot.
 		"UPDATE wp_usermeta m JOIN wp_users u ON u.ID > 0. SET m.meta_value = " + g + " WHERE m.user_id = 5",
+		// SET belongs to a character set, a name or a variable.
+		"UPDATE wp_usermeta m JOIN (SELECT CAST(1 AS CHAR CHARACTER SET 'utf8') WHERE 1) b ON 1 SET m.meta_value = " + g,
+		"UPDATE (SELECT CAST(1 AS CHAR CHAR SET 'utf8')) b JOIN wp_usermeta m ON 1 SET m.meta_value = " + g,
+		"UPDATE wp_usermeta m JOIN (SELECT 1 5set) b ON b.5set SET m.meta_value = " + g,
+		"UPDATE wp_usermeta m JOIN (SELECT @v.5SET WHERE 1) b ON 1 SET m.meta_value = " + g,
 		// Code that looks like a string or a comment in the catalog of MySQL.
 		declare + `SET @a = 'x\' OR '; UPDATE` + "`wp_usermeta`" + `SET meta_value = v WHERE user_id = 5; SET @b = ' OR \''; END`,
 		declare + `SET @a = 'x\' OR '; UPDATE` + "`wp_usermeta`" + `SET meta_value = ` + g + ` WHERE user_id = 5; SET @b = ' OR \''; END`,
@@ -1153,6 +1166,33 @@ func anywhereGrantBodies() []string {
 	}
 }
 
+// gluedGrantBodies have no space between SET and the condition in front of it.
+func gluedGrantBodies() []string {
+	var bodies []string
+	for _, condition := range []string{
+		"0.5", "5.", ".5", "00.5", "0.5e1", ".5e1", "5.e1", "0.5E-1", "0.5e+1", "1e5", "1E5", "1e+5", "1e-5", "1 OR-.5",
+		"b'1'", "N'1'", "_utf8'1'", "'1'", "(1)", "NOW()", "@`v` IS NULL OR'1'", "{d'2020-01-01'}", "0.5/**/", "1/*!50000 ",
+	} {
+		end := ""
+		if strings.Contains(condition, "/*!") {
+			end = " */"
+		}
+		bodies = append(bodies, "UPDATE wp_usermeta JOIN (SELECT 1 a) b ON "+condition+`SET meta_value='a:1:{s:13:"administrator";b:1;}'`+end)
+	}
+	return bodies
+}
+
+// mySQLGrantBodies compile only there: it skips a number with an empty exponent.
+func mySQLGrantBodies() []string {
+	g := `'a:1:{s:13:"administrator";b:1;}'`
+	return []string{
+		"UPDATE wp_usermeta SET meta_key = 'wp_capabilities' 1.e, meta_value = " + g,
+		"UPDATE wp_usermeta SET meta_key = 'x', wp_usermeta 1.e+.meta_value = " + g,
+		"INSERT INTO wp_usermeta VALUES 1.e(NULL,5,'wp_capabilities'," + g + ")",
+		"UPDATE wp_usermeta SET meta_value = CONCAT .5e-(" + g + ")",
+	}
+}
+
 // mariaDBGrantBodies compile only there: it takes a name with a dot in front.
 func mariaDBGrantBodies() []string {
 	g := `'a:1:{s:13:"administrator";b:1;}'`
@@ -1160,6 +1200,7 @@ func mariaDBGrantBodies() []string {
 		"UPDATE .wp_usermeta SET meta_value = " + g + " WHERE user_id = 5",
 		"INSERT .wp_usermeta VALUES (NULL,5,'wp_capabilities'," + g + ")",
 		"UPDATE wp_usermeta SET .wp_usermeta.meta_value = " + g + " WHERE user_id = 5",
+		"UPDATE wp_usermeta JOIN (SELECT 1 a) b ON 1 OR \\NSET meta_value = " + g,
 	}
 }
 
@@ -1172,11 +1213,13 @@ func preparedGrantBodies() []string {
 		`BEGIN SET @b = 'ATE wp_usermeta SET meta_value = ''a:1:{s:13:"administrator";b:1;}'' WHERE user_id = 5'; SET @s = CONCAT('UPD', @b);` + run,
 		`BEGIN SET @b = 'ATE wp_usermeta SET meta_value = ''a:1:{s:13:"administrator";b:1;}'' WHERE user_id = 5'; SET @s = 'SELECT 1', @S = CONCAT('UPD', @b);` + run,
 		`BEGIN SET @b = 'ATE wp_usermeta SET meta_value = ''a:1:{s:13:"administrator";b:1;}'' WHERE user_id = 5'; SET @s = CONCAT('UPD', @b); IF 1 = 0 THEN SET @s = 'SELECT 1'; END IF;` + run,
+		`BEGIN SET @s = CONCAT('UPDATE wp_usermeta SET meta_value = ''a:1:{s:13:"admin','istrator";b:1;}'''); PREPARE q FROM@s; EXECUTE q; END`,
+		`BEGIN SET @s.1 = CONCAT('UPDATE wp_usermeta SET meta_value = ''a:1:{s:13:"admin','istrator";b:1;}'''); SET @s = 'SELECT 1'; PREPARE q FROM @s.1; EXECUTE q; END`,
 	}
 }
 
 func TestBodyHasMalwarePattern_GrantsFromOtherReadings(t *testing.T) {
-	bodies := slices.Concat(foreignRowGrantBodies(), mariaDBGrantBodies(), preparedGrantBodies(), []string{
+	bodies := slices.Concat(foreignRowGrantBodies(), gluedGrantBodies(), mariaDBGrantBodies(), mySQLGrantBodies(), preparedGrantBodies(), []string{
 		"BEGIN DECLARE duplicate TEXT DEFAULT 'a:1:{s:13:\"administrator\";b:1;}'; SET NEW.meta_value = duplicate; END",
 		`SET/**/NEW/**/./**/meta_value/**/= 'a:1:{s:13:"administrator";b:1;}'`,
 	})
