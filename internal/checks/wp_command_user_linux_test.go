@@ -90,7 +90,7 @@ func TestWPCommandUserIsTheAccountOwner(t *testing.T) {
 			}})
 			var users []string
 			withMockCmd(t, &mockCmd{runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
-				users = append(users, args[len(args)-1])
+				users = append(users, args[4])
 				return []byte("[]"), nil
 			}})
 
@@ -259,7 +259,7 @@ func TestInventoryWPSiteStopsWhenAccountChanges(t *testing.T) {
 	var calls int
 	withMockCmd(t, &mockCmd{runContextStdout: func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		calls++
-		if !strings.Contains(args[4], "option get siteurl") || args[len(args)-1] != "alice" {
+		if !strings.Contains(args[7], "option get siteurl") || args[4] != "alice" {
 			t.Fatalf("unexpected command %v", args)
 		}
 		uids[home], uids[config] = 10002, 10002

@@ -54,6 +54,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
+- An account's shell startup files can no longer replace the WP-CLI program that the WordPress plugin checks run.
 
 ### Changed
 
@@ -106,6 +107,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- On cPanel, WordPress plugin checks now run with the PHP version set for each site, so they cover more sites with an old WordPress.
 - On cPanel servers with LiteSpeed, CSM again reports PHP versions that run through slow CGI, and doctor no longer lists that check as incomplete.
 - The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
 - If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.

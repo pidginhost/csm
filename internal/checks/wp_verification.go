@@ -228,6 +228,10 @@ func wpVerificationFailure(err error, out []byte) store.WPVerificationResult {
 		switch {
 		case commandRefused(err) && strings.Contains(text, "error: this does not seem to be a wordpress installation."):
 			result.State, result.Reason = "not_wordpress", "wp-cli did not find a WordPress installation"
+		case strings.Contains(text, "error: wp-cli requires php"):
+			result.Reason = "wp-cli does not support the PHP version of the site"
+		case strings.Contains(text, "missing the mysql extension"):
+			result.Reason = "PHP has no MySQL extension for WordPress"
 		case strings.Contains(text, "fatal error"), strings.Contains(text, "parse error"):
 			result.Reason = "WordPress configuration or PHP initialization failed"
 		case strings.Contains(text, "checksum"):

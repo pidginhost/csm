@@ -265,9 +265,9 @@ func inputHostConfig() *config.Config {
 }
 
 const (
-	pluginCommand = "runuser -l -s /bin/bash -c " + wpCLIFlags
-	pluginSiteURL = pluginCommand + "option get siteurl --path='/home/alice/public_html' -- alice"
-	pluginList    = pluginCommand + "plugin list --fields=name,status,version,update_version --format=json --path='/home/alice/public_html' -- alice"
+	pluginCommand = "runuser -l -s /bin/bash -- alice --noprofile -c " + wpCLIFlags
+	pluginSiteURL = pluginCommand + "option get siteurl --path='/home/alice/public_html'"
+	pluginList    = pluginCommand + "plugin list --fields=name,status,version,update_version --format=json --path='/home/alice/public_html'"
 )
 
 // newFullInputHost is a cPanel host on which every converted check gets to its

@@ -806,9 +806,7 @@ func inventoryWPSiteWithDomain(ctx context.Context, wpConfig string, includeDoma
 	// notices/warnings on stderr can't corrupt the JSON we parse. Use --path
 	// instead of a shell cd to avoid shell injection via crafted directory
 	// names on shared hosting.
-	out, err := runWPCLIStdout(ctx, user,
-		wpCLIFlags+"plugin list --fields=name,status,version,update_version --format=json --path="+shellQuote(wpPath),
-	)
+	out, err := runSiteWPCLI(ctx, user, wpPath, "plugin list --fields=name,status,version,update_version --format=json")
 	if out == nil {
 		// Output retains a failed command's stderr on ExitError. A refusal
 		// there still answers the check without contaminating the JSON input.
@@ -1019,6 +1017,55 @@ func validWPCLIUser(user string) bool {
 	return true
 }
 
+// runSiteWPCLI runs WP-CLI on the PHP version the panel has set for the site.
+// WP-CLI itself does not start on some versions a site can still have, so a
+// refusal is asked again on the server's default PHP. The reason of the first
+// refusal is the one that names the site's problem.
+func runSiteWPCLI(ctx context.Context, user, wpPath, args string) ([]byte, error) {
+	command := wpCLIFlags + args + " --path=" + shellQuote(wpPath)
+	php := wpCLIPHPBin(user, wpPath)
+	if php == "" {
+		return runWPCLIStdout(ctx, user, command)
+	}
+	// Both attempts share the time the queue budget has for one command.
+	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
+	defer cancel()
+	// The released phar finds its PHP through PATH, the shell wrapper from
+	// the WP-CLI repository through WP_CLI_PHP.
+	out, err := runWPCLIStdout(ctx, user, "PATH="+filepath.Dir(php)+":$PATH WP_CLI_PHP="+php+" "+command)
+	if !commandRefused(err) {
+		return out, err
+	}
+	if answer, defaultErr := runWPCLIStdout(ctx, user, command); defaultErr == nil {
+		return answer, nil
+	}
+	return out, err
+}
+
+// wpCLIPHPBin returns the interpreter the panel has set for a site, or empty
+// when it set none or the version is not installed. Only the root-owned domain
+// map decides: a PHP handler in .htaccess is the account's to write.
+func wpCLIPHPBin(user, wpPath string) string {
+	content, err := osFS.ReadFile(userdataDomainsPath)
+	if err != nil {
+		return ""
+	}
+	vhosts, _ := parseUserdataDomainRootsChecked(string(content))
+	vhosts = slices.DeleteFunc(vhosts, func(vh vhost) bool { return vh.user != user })
+	// Discovery names an install by its resolved directory.
+	for i, vh := range vhosts {
+		if resolved, err := canonicalWPInstallPath(filepath.Join(vh.docroot, "wp-config.php")); err == nil {
+			vhosts[i].docroot = filepath.Dir(resolved)
+		}
+	}
+	version, _ := docrootPHPVersion(vhosts, user, filepath.Clean(wpPath))
+	bin := phpBinForVersion(version)
+	if bin == "" || !wpCronPHPBinInstalled(bin) {
+		return ""
+	}
+	return bin
+}
+
 func runWPCLIStdout(ctx context.Context, user, command string) ([]byte, error) {
 	if !validWPCLIUser(user) {
 		return nil, fmt.Errorf("invalid WordPress site owner: %q", user)
@@ -1026,9 +1073,13 @@ func runWPCLIStdout(ctx context.Context, user, command string) ([]byte, error) {
 	// runuser, not su: under the hardened systemd unit /var/log is read-only, and
 	// su's PAM stack runs pam_lastlog on every call (floods the journal with
 	// "/var/log/lastlog: Read-only file system" and would record CSM's internal
-	// scans as user logins). runuser's PAM session has no pam_lastlog. Same
-	// login-shell semantics otherwise.
-	return cmdExec.RunContextStdout(ctx, "runuser", "-l", "-s", "/bin/bash", "-c", command, "--", user)
+	// scans as user logins). runuser's PAM session has no pam_lastlog. -l gives
+	// the account a clean login environment instead of the daemon's own.
+	//
+	// --noprofile: the account writes its shell startup files, and those could
+	// replace wp or its PHP. bash takes the option only ahead of -c, so both
+	// follow the user name.
+	return cmdExec.RunContextStdout(ctx, "runuser", "-l", "-s", "/bin/bash", "--", user, "--noprofile", "-c", command)
 }
 
 // pluginOutdatedSeverity classifies one plugin entry. It returns ok=false for
@@ -1103,9 +1154,7 @@ func extractWPDomain(ctx context.Context, wpPath, user string) string {
 	// Stdout-only: some sites print "WARNING: MYSQL_OPT_RECONNECT deprecated"
 	// or similar on stderr during wp-cli boot. Mixing that into the value
 	// would produce a poisoned domain like "Warning: ... https://site.com".
-	out, err := runWPCLIStdout(ctx, user,
-		wpCLIFlags+"option get siteurl --path="+shellQuote(wpPath),
-	)
+	out, err := runSiteWPCLI(ctx, user, wpPath, "option get siteurl")
 	if err == nil {
 		url := strings.TrimSpace(string(out))
 		if url != "" {

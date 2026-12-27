@@ -518,6 +518,8 @@ Plugin inventory and re-checks run WP-CLI as the hosting account. CSM uses the a
 
 Root can link a standard home volume, an account home or a Plesk subscription to another disk. CSM checks ownership and permissions up to the account directory, including the parents of link targets. Links inside the account do not change the login. CSM leaves the inventory unverified if it cannot establish a non-root account.
 
+On cPanel, plugin inventory runs WP-CLI with the PHP version MultiPHP Manager has set for the site. An install below a document root uses the version of that document root. If the site has no version of its own, or WP-CLI refuses to run on it, CSM uses the server's default PHP. The account's shell startup files and `.htaccess` do not affect the choice.
+
 #### When verification keeps failing
 
 Core verification and plugin inventory report persistent failures separately from malware or integrity findings. The findings are `wp_core_unverified` and `wp_plugin_inventory_unverified`. CSM keeps the site's last known plugin list and its findings if WP-CLI fails, returns an invalid list or the inventory cannot be saved. This includes findings under an earlier name for the site.
