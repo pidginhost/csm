@@ -31,6 +31,9 @@ type callTarget struct {
 	super  bool
 	// via is call, apply or bind when the call goes through one of them.
 	via string
+	// After expanding a spread, argument positions no longer identify
+	// expressions in the original call.
+	expanded bool
 }
 
 // evalCall evaluates a call's receiver and arguments once, records any network
@@ -51,28 +54,27 @@ func (a *analysis) evalCall(call *js.CallExpr, st *state) value {
 	if argsMayBeSkipped {
 		argsSt = st.clone()
 	}
-	// The options of fetch are read before later arguments run.
-	options := -1
-	isFetch := c.fn.host&hostFetch != 0
-	if isFetch && c.via != "apply" {
-		options = 1
-		if c.via == "call" {
-			options = 2
-		}
-	}
-	given := make([]heldValue, len(list))
+	given := make([]heldValue, 0, len(list))
 	last := len(list) - 1
 	for last > 0 && !a.renames(list[last]) {
 		last--
 	}
 	for i := range list {
 		v := a.evalExpr(list[i], argsSt)
-		if i == options {
-			a.checkFetchOptions(argsSt, call, argsSt.now(given[i-1]), v)
+		if call.Args.List[i].Rest && (c.fn.host&hostFetch != 0 || c.prop == "fill") {
+			// Snapshot positional arguments before the next expression
+			// can change the array.
+			c.expanded = true
+			for _, arg := range a.argumentList(argsSt, v) {
+				given = append(given, argsSt.hold(arg))
+			}
+			continue
 		}
-		if given[i] = (heldValue{value: v}); i < last {
-			given[i] = argsSt.hold(v)
+		h := heldValue{value: v}
+		if i < last {
+			h = argsSt.hold(v)
 		}
+		given = append(given, h)
 	}
 	args := argsSt.releaseAll(given)
 	if argsMayBeSkipped {
@@ -85,9 +87,6 @@ func (a *analysis) evalCall(call *js.CallExpr, st *state) value {
 		c.recv, args = argValue(args, 0), args[min(1, len(args)):]
 	case "apply":
 		c.recv, args = argValue(args, 0), a.argumentList(st, argValue(args, 1))
-		if isFetch && len(args) > 1 {
-			a.checkFetchOptions(st, call, args[0], args[1])
-		}
 	case "bind":
 		return a.bindFunction(c, args, st)
 	}
@@ -103,6 +102,9 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 	}
 	if a.xhrOrWSMethod(c, args, st) {
 		return value{}
+	}
+	if len(c.fn.fns) == 0 && a.collectionMethod(c, args, st) {
+		return c.recv
 	}
 	if v, ok := a.textMethod(c, args, st); ok {
 		return v
@@ -268,7 +270,7 @@ func (a *analysis) argumentList(st *state, list value) []value {
 			return args
 		}
 	}
-	elem := a.collectArrayElements(st, list)
+	elem := a.arrayLikeElements(st, list)
 	return []value{elem, elem, elem, elem}
 }
 
@@ -279,8 +281,15 @@ func (a *analysis) bindFunction(c *callTarget, args []value, st *state) value {
 		if c.fn.host&hostTimer != 0 {
 			a.registerCallbacks(c, args[1:], st)
 		}
+		for _, fn := range c.fn.fns {
+			if fn.this != nil {
+				fn.capturedThis = fn.this
+			}
+		}
 		a.rememberThis(c.fn.fns, args[0], st)
 		if anyStorable(args[1:]) {
+			// A later call can supply more arguments than this run sees.
+			a.unsupportedValues(st, args[1:])
 			a.callLater(c.call, c.fn.fns, args[1:], functionLiteral(c.expr) != nil, st)
 		}
 	}
@@ -293,7 +302,7 @@ func anyStorable(args []value) bool {
 
 // rememberThis adds an object the functions may be called on.
 func (a *analysis) rememberThis(fns funcSet, this value, st *state) {
-	if len(this.allocs) == 0 && this.host == 0 && len(this.fns) == 0 {
+	if !storable(this) {
 		return
 	}
 	for _, fn := range fns {
@@ -331,7 +340,7 @@ func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
 	if name == "" {
 		name = a.globalFuncName(c.expr, st)
 	}
-	if name == "addEventListener" && len(args) > 1 && c.via != "apply" {
+	if name == "addEventListener" && len(args) > 1 && c.via != "apply" && !c.expanded {
 		// With call, the receiver precedes the arguments.
 		first := c.call.Args.List[len(c.call.Args.List)-len(args)]
 		if event, ok := staticStringOrIdent(ungroupExpr(first.Value)); ok {
@@ -385,7 +394,7 @@ func (a *analysis) isCodeText(c *callTarget, args []value, st *state) bool {
 		return true
 	}
 	list := c.call.Args.List
-	if joined, ok := a.timers.joined[c.call]; ok && c.via == "" {
+	if joined, ok := a.timers.joined[c.call]; ok && c.via == "" && !c.expanded {
 		// A joined value that is code itself changes what the text means, and
 		// outside of quotes every string is.
 		for i, v := range args[min(joined.first, len(args)):] {
@@ -547,6 +556,7 @@ const maxFollowAgain = 2
 func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool {
 	step := callStep{site: inv.site, fn: fn}
 	isNew := a.passesNew(step, inv, st)
+	hasData := a.passesData(step, inv, st)
 	last, known := a.followed[step]
 	if !known || last.root < 0 && a.root >= 0 || last.root == a.root && last.run != a.run {
 		a.followed[step] = stepRun{root: a.root, run: a.run, again: last.again}
@@ -569,7 +579,7 @@ func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool 
 		}
 		return true
 	}
-	return false
+	return hasData
 }
 
 // handlesKey reports whether a call is made with a key or its event.
@@ -611,9 +621,7 @@ func (a *analysis) callFuncs(fns funcSet, inv *invocation, st *state) (value, bo
 		return value{}, false
 	}
 	if !inv.literal && a.nesting >= maxCallNesting {
-		lost := a.handlesKey(*inv, st) || a.relevantValue(inv.this, st) || slices.ContainsFunc(inv.args, func(v value) bool {
-			return a.relevantValue(v, st)
-		})
+		lost := a.relevantCall(*inv, st)
 		if !lost || a.nesting >= maxKeyNesting {
 			a.unfollowed = a.unfollowed || lost
 			return a.startLater(fns, len(inv.args), st), false

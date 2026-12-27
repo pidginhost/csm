@@ -119,7 +119,7 @@ func (a *analysis) inherited(st *state, v value, key fieldKey) (value, bool) {
 				*st.work += o.union(st.vars, st.work).size()
 			}
 			field, own := getField(o, key)
-			if own || storable(field) {
+			if own || storable(field) || len(field.getters) != 0 {
 				out.add(field)
 			}
 			if !own {
@@ -149,7 +149,7 @@ func (a *analysis) defineClass(fn *funcInfo, st *state) {
 	a.budget.work += len(fn.class.List)
 	for i := range fn.class.List {
 		method := fn.class.List[i].Method
-		if method == nil || method.Get || method.Set || isConstructor(method) {
+		if method == nil || method.Set || isConstructor(method) {
 			continue
 		}
 		name, ok := className(&method.Name)
@@ -160,7 +160,11 @@ func (a *analysis) defineClass(fn *funcInfo, st *state) {
 		if method.Static {
 			owner = a.writableFuncObjects(st, value{fns: funcSet{fn}})
 		}
-		a.writeField(st, owner, fieldKeyOfName(name), value{fns: funcSet{a.funcs.nodes[method]}})
+		v := value{fns: funcSet{a.funcs.nodes[method]}}
+		if method.Get {
+			v = value{getters: v.fns}
+		}
+		a.writeField(st, owner, fieldKeyOfName(name), v)
 	}
 }
 

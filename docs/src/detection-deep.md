@@ -182,7 +182,7 @@ CSM limits the work it repeats for calls nested in each other. A file built to e
 
 A key stays followed through string methods such as `toUpperCase` or `replace`, through array methods and the callbacks they run, and through an array that JavaScript turns into text. It also stays followed inside `FormData`, `URLSearchParams`, `URL`, `Blob`, `Headers` and `Request` objects, and in fetch options kept in a variable.
 
-The analyzer follows keys through copied properties, including values returned by getters in object literals. When a script that reads keys turns a whole object with a getter into text, the file counts as not completed. A spread copies the object's own properties and leaves inherited properties behind.
+The analyzer follows keys through copied properties and getters in object literals and classes. A spread copies the object's own properties and leaves inherited properties behind. Some operations read properties without letting the analyzer run their getters. These include converting an object to text, listing its values or entries and collecting the rest of its properties. When a script reads keys and the analyzer skips a getter, the file counts as not completed unless a leak was confirmed.
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 
@@ -204,6 +204,8 @@ A script can pick a function or a queue entry by a name, such as the event type,
 Once the analyzer has found a leak in a large script, it limits repeated work on code that no key has reached, so it may not list every leak. When the whole analysis needs too much work or memory, it reports the leaks found by then. Without one, the file counts as not completed. Calls nested more than three deep are analyzed without their arguments, unless they are given a key, a handler or something that sends data, also inside an object. Those are followed eight calls deep. Beyond that, or beyond the class nesting limit, the file counts as not completed unless a leak was confirmed.
 
 A key is followed through any number of helper functions that a handler calls one after another.
+
+The longer call limit also applies to senders held by a closure, a bound receiver, a class instance or a promise. The analyzer cannot always follow keys or senders through Map and Set entries, arguments supplied in advance with `bind`, or groups of promises. When it loses track of them, the file counts as not completed unless a leak was confirmed.
 
 A string that `setTimeout` or `setInterval` runs is read as code, including values joined with it. A string joined outside of quotes, or one that contains quotes itself, can change what the code does and counts as text that cannot be read. When a timer runs text that the analyzer cannot read, such as text decoded, converted or cut up while the page runs, and it finds no leak, the file counts as not completed.
 

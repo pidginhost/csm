@@ -201,6 +201,10 @@ func replaceAlloc(s allocSet, from, to allocID) allocSet {
 // carries. Statically known array indexes are distinct fields; unresolved array
 // elements and wildcard writes stay weak because they can represent many keys.
 func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
+	a.writeProperty(st, recv, key, rhs, false)
+}
+
+func (a *analysis) writeProperty(st *state, recv value, key fieldKey, rhs value, null bool) {
 	ids := recv.allocs
 	if len(ids) == 0 && len(rhs.scalar) != 0 {
 		a.keyLost = true
@@ -225,13 +229,19 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 		st.note(objectHolder(id), rhs)
 		switch {
 		case key.name == protoField:
-			own := o.fields.get(protoField) != nil
+			own := o.fields.get(protoField)
+			if own != nil && own.must {
+				// A data property shadows the inherited prototype setter.
+				o.setNamed(st, key.name, rhs, strong)
+				break
+			}
 			proto := value{allocs: rhs.allocs}
-			if !strong || own {
+			if !strong || own != nil || !rhs.allocOnly && !null {
+				// The setter ignores primitive values other than null.
 				proto = joinValue(o.proto, proto, st.vars, st.work)
 			}
 			o.proto = proto
-			if own || len(rhs.scalar) != 0 {
+			if own != nil || len(rhs.scalar) != 0 {
 				// An object without a prototype keeps it as an ordinary property.
 				o.setNamed(st, key.name, rhs, false)
 			}
@@ -393,7 +403,10 @@ func (a *analysis) serializeStringify(st *state, v value) taintSet {
 // skipGetters notes that a conversion of the whole object does not run its
 // getters, so their result is unknown.
 func (a *analysis) skipGetters(st *state, o *object) {
-	getters := o.union(st.vars, st.work).getters
+	a.skipAccessors(st, o.union(st.vars, st.work).getters)
+}
+
+func (a *analysis) skipAccessors(st *state, getters funcSet) {
 	*st.work += len(getters)
 	a.lostGetter = a.lostGetter || len(getters) != 0
 	a.unfollowed = a.unfollowed || slices.ContainsFunc(getters, func(fn *funcInfo) bool { return fn.relevant })

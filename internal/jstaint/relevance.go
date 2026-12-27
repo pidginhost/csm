@@ -90,10 +90,15 @@ func (c *relevanceCollector) Enter(n js.INode) js.IVisitor {
 	}
 	fn := c.open[len(c.open)-1]
 	switch e := n.(type) {
+	case *js.LiteralExpr:
+		if e.TokenType == js.ThisToken && fn.this == nil {
+			fn.capturedThis = c.t.this[e]
+		}
 	case *js.Var:
 		cv := canonicalVar(e)
 		c.vars[cv] = append(c.vars[cv], fn)
-		fn.relevant = fn.relevant || sendingName(string(cv.Name()))
+		fn.sends = fn.sends || sendingName(string(cv.Name()))
+		fn.relevant = fn.relevant || fn.sends
 	case *js.DotExpr, *js.IndexExpr:
 		if name, _, ok := memberAccess(n.(js.IExpr)); ok {
 			c.name(fn, name)
@@ -124,6 +129,7 @@ func (c *relevanceCollector) function(n js.INode) *funcInfo {
 
 func (c *relevanceCollector) name(fn *funcInfo, name string) {
 	fn.relevant = fn.relevant || relevantProp(name)
+	fn.sends = fn.sends || sendingName(name)
 	fn.reads = fn.reads || isKeyboardProp([]byte(name))
 	fn.installs = fn.installs || name == "addEventListener" || isDOMHandlerProp(name)
 }
@@ -141,6 +147,8 @@ type passing struct {
 	id   allocID
 	// anyName is set for a call that stands for all names it is given.
 	anyName bool
+	// oversized marks the first setup with more objects than we can inspect.
+	oversized bool
 }
 
 // passesNew reports whether a call hands over something relevant, itself or in an
@@ -186,30 +194,68 @@ func (a *analysis) relevant(o *object, st *state) bool {
 // maxHeldObjects bounds the objects relevantValue looks through.
 const maxHeldObjects = 64
 
-// relevantValue is relevant for a value and everything it holds. What a getter
-// returns, or a value with too many objects, may be anything.
+// relevantValue follows explicit objects and receivers. A closure also keeps
+// its free variables. Inspect their values, without treating every function
+// in a shared library as a call made by the closure.
 func (a *analysis) relevantValue(v value, st *state) bool {
-	seen := map[allocID]bool{}
-	next := []value{v}
-	for len(next) != 0 {
-		v := next[len(next)-1]
-		next = next[:len(next)-1]
-		a.budget.work += len(v.fns)
-		if len(v.getters) != 0 || slices.ContainsFunc(v.fns, func(fn *funcInfo) bool { return fn.relevant }) || a.keysOrSends(v, st) {
+	// Many objects can share the same methods and closure environment.
+	checked := map[*funcInfo]bool{}
+	relevant := func(fn *funcInfo) bool {
+		if checked[fn] {
+			return false
+		}
+		checked[fn] = true
+		return a.relevantFunction(fn, st)
+	}
+	found, complete := a.heldData(st, []value{v}, func(v value) bool {
+		if a.keysOrSends(v, st) {
 			return true
 		}
-		for ref := range v.allocs {
-			o := st.object(ref)
-			if o == nil || seen[ref] {
-				continue
-			}
-			if seen[ref] = true; len(seen) > maxHeldObjects {
+		a.budget.work += len(v.getters)
+		for _, fn := range v.getters {
+			if !fn.classGetter || relevant(fn) {
 				return true
 			}
-			next = append(next, o.proto, o.union(st.vars, st.work))
+		}
+		return slices.ContainsFunc(v.fns, relevant)
+	})
+	return found || !complete
+}
+
+func (a *analysis) relevantFunction(fn *funcInfo, st *state) bool {
+	if fn.relevant {
+		return true
+	}
+	for _, ref := range []allocID{a.funcObject(fn), a.prototype(fn)} {
+		if o := st.object(ref); o != nil && (a.relevant(o, st) || a.capturedData(st, o.union(st.vars, st.work))) {
+			return true
+		}
+	}
+	if fn.body != nil {
+		a.budget.work += len(fn.body.Undeclared)
+		for _, cv := range fn.body.Undeclared {
+			if !a.alive() {
+				return true
+			}
+			v := a.varValue(canonicalVar(cv), st)
+			a.budget.work += len(v.fns)
+			if a.capturedData(st, v) || a.carriesData(st, v) || slices.ContainsFunc(v.fns, func(f *funcInfo) bool { return f.relevant }) {
+				return true
+			}
+			for id := range v.allocs {
+				if o := st.object(id); o != nil && a.relevant(o, st) {
+					return true
+				}
+			}
 		}
 	}
 	return false
+}
+
+func (a *analysis) relevantCall(inv invocation, st *state) bool {
+	return a.relevantValue(inv.this, st) || slices.ContainsFunc(inv.args, func(v value) bool {
+		return a.relevantValue(v, st)
+	})
 }
 
 // keysOrSends reports whether v is a key, its event or something that sends data.
@@ -250,4 +296,116 @@ func (o *object) sends() bool {
 	default:
 		return false
 	}
+}
+
+// carriesData reports a concrete key or sender. A possible getter result
+// or a function which only mentions a keyboard property is not one.
+func (a *analysis) carriesData(st *state, v value) bool {
+	if v.hot() || v.host&hostSends != 0 {
+		return true
+	}
+	a.budget.work += len(v.fns)
+	for _, fn := range v.fns {
+		if fn.sends || !a.alive() {
+			return true
+		}
+		if fn.body != nil {
+			a.budget.work += len(fn.body.Undeclared)
+			for _, cv := range fn.body.Undeclared {
+				if held := st.getEnv(canonicalVar(cv)); held.hot() || held.host&hostSends != 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// capturedData follows data in a closure's environment. Methods of a
+// captured library do not all run just because one is called.
+func (a *analysis) capturedData(st *state, v value) bool {
+	if len(v.allocs) == 0 {
+		return v.hot() || v.host&hostSends != 0
+	}
+	found, complete := a.heldData(st, []value{v}, func(v value) bool {
+		return v.hot() || v.host&hostSends != 0
+	})
+	return found || !complete
+}
+
+// unsupportedValues records a transfer that cannot be replayed, such as a
+// partially applied call or the result of a promise combinator.
+func (a *analysis) unsupportedValues(st *state, values []value) {
+	if a.unfollowed {
+		return
+	}
+	found, complete := a.heldData(st, values, func(v value) bool {
+		a.lostSetup = a.lostSetup || a.keysOrSends(v, st)
+		return a.carriesData(st, v)
+	})
+	a.unfollowed = found || !complete
+}
+
+// passesData finds keys and senders below the immediate properties
+// passesNew inspected. Count the first oversized setup even when the
+// normal allowance for repeated calls already covers it.
+func (a *analysis) passesData(step callStep, inv invocation, st *state) bool {
+	found, complete := a.heldData(st, append([]value{inv.this}, inv.args...), func(v value) bool { return a.carriesData(st, v) })
+	if complete {
+		return found
+	}
+	p := passing{step: step, oversized: true}
+	fresh := !a.passed[p]
+	a.passed[p] = true
+	return fresh
+}
+
+// transfersData checks an entry in a collection. As for calls
+// with too many targets, an unresolved setup matters if a key is lost.
+func (a *analysis) transfersData(st *state, values []value) bool {
+	found, complete := a.heldData(st, values, func(v value) bool {
+		return a.carriesData(st, v) || a.keysOrSends(v, st)
+	})
+	a.lostSetup = a.lostSetup || !complete
+	return found
+}
+
+// heldData reports whether any reachable value matches and whether the
+// answer is known within the object budget.
+func (a *analysis) heldData(st *state, roots []value, match func(value) bool) (bool, bool) {
+	seen := map[allocID]bool{}
+	receivers := map[*js.Var]bool{}
+	next := slices.Clone(roots)
+	for len(next) != 0 {
+		v := next[len(next)-1]
+		next = next[:len(next)-1]
+		a.budget.work += len(v.fns) + len(v.allocs)
+		if !a.alive() {
+			return false, false
+		}
+		if match(v) {
+			return true, true
+		}
+		for _, fn := range v.fns {
+			if cv := fn.capturedThis; cv != nil && !receivers[cv] {
+				receivers[cv] = true
+				next = append(next, st.getEnv(cv))
+			}
+		}
+		for ref := range v.allocs {
+			o := st.object(ref)
+			if o == nil || seen[ref] {
+				continue
+			}
+			seen[ref] = true
+			if len(seen) > maxHeldObjects {
+				return false, false
+			}
+			if o.kind == kindCollection {
+				next = append(next, o.elem)
+			}
+			next = append(next, o.proto, o.union(st.vars, st.work))
+		}
+	}
+	return false, true
 }

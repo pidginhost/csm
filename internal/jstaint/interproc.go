@@ -390,13 +390,19 @@ func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded 
 			if excluded[name] {
 				continue
 			}
-			fresh.setNamed(st, name, field.value, false)
+			v := field.value
+			a.skipAccessors(st, v.getters)
+			v.getters = nil
+			fresh.setNamed(st, name, v, false)
 		}
 		if o.elemMay {
 			fresh.weakElem(o.elem, false)
 		}
 		if o.wildMay {
-			a.writeWild(fresh, o.wild, false)
+			v := o.wild
+			a.skipAccessors(st, v.getters)
+			v.getters = nil
+			a.writeWild(fresh, v, false)
 		}
 	}
 	a.bindRestObject(binding, fresh, st)

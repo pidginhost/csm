@@ -8,7 +8,8 @@ import "github.com/tdewolff/parse/v2/js"
 type objectKind uint8
 
 const (
-	kindGeneric objectKind = iota
+	kindGeneric    objectKind = iota
+	kindCollection            // Map and Set entries are not enumerable properties
 	kindXHR
 	kindWebSocket
 	kindResource // Image or a typed resource element from createElement
@@ -172,6 +173,12 @@ func (a *analysis) allocateKinded(st *state, site int, kind objectKind) value {
 // evaluates arguments before calling this.
 func (a *analysis) evalNewSink(x *js.NewExpr, ctor value, args []value, site int, st *state) (value, bool) {
 	switch {
+	case ctor.host&hostCollection != 0:
+		made := a.allocateKinded(st, site, kindCollection)
+		// The initial iterable supplies values (Set) or pairs (Map).
+		entries := a.collectArrayElements(st, argValue(args, 0))
+		a.storeEntries(st, made, []value{entries})
+		return made, true
 	case ctor.host&hostXHR != 0:
 		return a.allocateKinded(st, site, kindXHR), true
 	case ctor.host&hostImage != 0:

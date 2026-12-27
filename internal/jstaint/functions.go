@@ -18,6 +18,9 @@ type funcInfo struct {
 	// this holds the object the function is called on. An arrow function has none
 	// and uses the one around it.
 	this *js.Var
+	// An arrow retains the enclosing receiver. bind fixes a receiver explicitly.
+	capturedThis *js.Var
+	classGetter  bool
 	// class is set for a class, and static then holds the class itself.
 	class  *js.ClassDecl
 	static *js.Var
@@ -26,7 +29,7 @@ type funcInfo struct {
 	// relevant is set for code that takes part in reading or sending keys, also
 	// through functions it names; reads and installs for code that itself reads
 	// a key and that installs a handler. queued serves the search for these.
-	relevant, reads, installs, queued bool
+	relevant, reads, sends, installs, queued bool
 
 	table *funcTable
 }
@@ -281,6 +284,7 @@ func (c *funcCollector) addClass(e *js.ClassDecl) {
 			walkWith(class.this, &item.Method.Body)
 		case item.Method != nil:
 			js.Walk(c, item.Method)
+			c.t.nodes[item.Method].classGetter = item.Method.Get
 			if name, ok := className(&item.Method.Name); ok {
 				c.bindProp(name, item.Method)
 			}

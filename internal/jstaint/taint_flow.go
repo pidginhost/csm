@@ -283,7 +283,8 @@ func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) v
 		}
 	}
 	a.resourceSrcSink(recv, key, writeVal, be, st)
-	a.writeField(st, recv, key, writeVal)
+	lit, literal := ungroupExpr(be.Y).(*js.LiteralExpr)
+	a.writeProperty(st, recv, key, writeVal, be.Op == js.EqToken && literal && lit.TokenType == js.NullToken)
 	return writeVal
 }
 
