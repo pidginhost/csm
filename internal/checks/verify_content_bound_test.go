@@ -44,7 +44,7 @@ func TestContentStillMatchesRefusesFilesAboveScanCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, _, err = contentStillMatches(t.Context(), "signature_match_realtime", path, info)
+	_, _, _, err = contentStillMatches(t.Context(), "signature_match_realtime", path, ".php", info)
 	if !errors.Is(err, errContentSnapshotTooLarge) {
 		t.Fatalf("2 MiB flagged file above a 1 MiB ceiling was read: err = %v", err)
 	}

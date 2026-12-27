@@ -239,7 +239,7 @@ func reverifyContentFinding(in VerifyInput) VerifyResult {
 	if !info.Mode().IsRegular() {
 		return VerifyResult{Checked: false, Detail: "path is not a regular file; not auto-verifiable"}
 	}
-	matched, label, currentHash, err := contentStillMatches(in.Context, in.Check, clean, info)
+	matched, label, currentHash, err := contentStillMatches(in.Context, in.Check, clean, detectedExt(in.DetectLogic, clean), info)
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
@@ -349,7 +349,8 @@ func isInertPHPReplacement(content string) bool {
 // contentStillMatches re-runs the appropriate classifier for the check type.
 // For files small enough to fingerprint, the returned hash and classifier result
 // come from the same opened content snapshot.
-func contentStillMatches(ctx context.Context, check, path string, info os.FileInfo) (bool, string, string, error) {
+// The rule engines judge the file by ext, the type it was detected as.
+func contentStillMatches(ctx context.Context, check, path, ext string, info os.FileInfo) (bool, string, string, error) {
 	switch check {
 	case "signature_match_realtime":
 		s := contentSignatureScanner()
@@ -363,7 +364,7 @@ func contentStillMatches(ctx context.Context, check, path string, info os.FileIn
 		if err != nil {
 			return false, "", "", fmt.Errorf("cannot read file: %w", err)
 		}
-		if hits := s.ScanContent(snap.data, strings.ToLower(filepath.Ext(path))); len(hits) > 0 {
+		if hits := s.ScanContentWithSize(snap.data, ext, int64(len(snap.data)), filepath.Ext(path)); len(hits) > 0 {
 			return true, fmt.Sprintf("%d signature match(es)", len(hits)), snap.sha256, nil
 		}
 		return false, "", snap.sha256, nil
@@ -376,7 +377,7 @@ func contentStillMatches(ctx context.Context, check, path string, info os.FileIn
 		if err != nil {
 			return false, "", "", fmt.Errorf("cannot read file: %w", err)
 		}
-		hits, err := yara.ScanBytesChecked(y, path, snap.data)
+		hits, err := yara.ScanBytesChecked(y, ext, snap.data)
 		if err != nil {
 			// Fail closed: a scan that could not complete (worker down, a
 			// transport error) must not auto-clear a still-infected finding as

@@ -3159,7 +3159,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	// Both engines inspect the same event. Keep the stamp even when the
 	// file is too large to hash, so delivery never fingerprints a new name.
 	fingerprint := sync.OnceValues(func() (string, string) {
-		version := checks.ContentDetectionVersion()
+		version := checks.ContentDetectionVersionAs(path, ext)
 		// Complete snapshots already contain every byte, even above
 		// the limit for reading more data to finish a partial window.
 		if int64(len(data)) == contentSize && (scanned == nil || scanned.Size() == contentSize) {

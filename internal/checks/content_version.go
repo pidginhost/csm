@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/signatures"
@@ -84,6 +86,27 @@ func ContentDetectionVersion() string {
 		JSTaintLogicVersion,
 		PHPTaintLogicVersion,
 	)
+}
+
+const detectedExtMarker = ";ext="
+
+// ContentDetectionVersionAs is ContentDetectionVersion for a scan that judged
+// path by the rules for ext. A type other than the name's own is recorded: a
+// handler can run the file as PHP, and its owner can remove that handler
+// before the re-check.
+func ContentDetectionVersionAs(path, ext string) string {
+	if strings.EqualFold(ext, filepath.Ext(path)) {
+		return ContentDetectionVersion()
+	}
+	return ContentDetectionVersion() + detectedExtMarker + ext
+}
+
+// detectedExt returns the extension the scan behind detectLogic judged path by.
+func detectedExt(detectLogic, path string) string {
+	if _, ext, ok := strings.Cut(detectLogic, detectedExtMarker); ok {
+		return ext
+	}
+	return filepath.Ext(path)
 }
 
 // reverifySweepLogicVersion identifies the sweep's own semantics, as opposed to

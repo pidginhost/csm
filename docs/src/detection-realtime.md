@@ -36,7 +36,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
 - Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. In a web page, a `<br>` tag also ends a line. Only the first 4KB is read.
 - Phishing kit ZIP archives.
-- PHP in a file that an `.htaccess` handler maps to PHP, whatever its extension and permissions. The file meets the same PHP checks and signature rules as a `.php` file. Web pages, scripts and archives also keep the checks for their own type, and are judged by those alone when they contain no PHP.
+- PHP in a file that an `.htaccess` handler maps to PHP, whatever its extension and permissions. The file meets the same PHP checks and signature rules as a `.php` file. A re-check judges the file the same way, even after the mapping is removed. Web pages, scripts and archives also keep the checks for their own type, and are judged by those alone when they contain no PHP.
 - PHP carried inside a file served as an image. Finding: `php_in_image_realtime`. See [PHP inside images](#php-inside-images).
 - A PHP file that includes or requires an image, archive or other non-executable file while also reading request input. See [PHP inside images](#php-inside-images).
 - YAML signature matches (PHP, HTML, .htaccess, .user.ini, php.ini).
