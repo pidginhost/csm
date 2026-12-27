@@ -207,6 +207,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Automatic subnet blocks no longer cut off visitors behind a trusted proxy or a known CDN edge, and existing ones that do are removed.
 - With the challenge port gate on, the challenge port is no longer open to everyone when `infra_ips` entries overlap or the gate cannot be installed.
 - A program that takes the challenge port before CSM is no longer reachable from everywhere, and `csm firewall restart` no longer opens a challenge port without its gate.
+- Admission now checks the 7-day second block of an incident or credential spray against the hourly ceiling.
 
 ### Fixed
 
@@ -432,6 +433,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail filter checks no longer report some Exim filters that deliver mail back to the mailbox's own address.
 - Mail forwarder and filter checks no longer report a local address written with a name, or an address inside a rejection message.
 - The Web UI forwarder list now names the domains whose forwarders it could not read, instead of leaving them out silently.
+- The action log guide now explains why earlier incident previews can still appear after an upgrade.
 
 ## [4.24.0] - 2026-12-26
 
