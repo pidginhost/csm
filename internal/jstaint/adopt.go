@@ -167,3 +167,16 @@ func (s *state) changedAllocs(src *state, ids []allocID) map[allocID]bool {
 	}
 	return changed
 }
+
+// setAside gives the objects that v leads to the names of copies, so that code
+// which makes others in the same place does not mix them up. It returns v.
+func (s *state) setAside(v value) value {
+	h := s.hold(v)
+	for _, id := range reachableAllocs(s, []value{v}, pmap[*object]{}) {
+		if o := s.object(id); o != nil && o.last != 0 && !id.summary && !isResultSite(id.site) {
+			s.promoteCurrent(otherSite(id.site))
+			s.rename(id, allocID{site: otherSite(id.site)})
+		}
+	}
+	return s.release(h)
+}

@@ -134,7 +134,7 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 		literal := c.via == "" && functionLiteral(c.call.Args.List[i].Value) != nil
 		before, recv := st.clone(), heldValue{}
 		if c.prop == "finally" {
-			recv = before.hold(c.recv)
+			recv = before.hold(before.setAside(c.recv))
 		}
 		for _, end := range a.callLater(c.call, args[i].fns, given, literal, before) {
 			if c.prop != "finally" || end.kind == js.ThrowToken {

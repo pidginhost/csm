@@ -97,3 +97,23 @@ func TestAsync_WriteToAnotherObjectLeavesTheResultAlone(t *testing.T) {
 		"other object of a helper": `var a=box(e.key);(async()=>{if(z){box("x");await 0;return box("n");}box("a");return "";})().then(o=>send(o));`,
 	}))
 }
+
+// A finally() callback has no part in what the promise passes on.
+func TestAsync_FinallyKeepsItsObjectsApart(t *testing.T) {
+	const kept = `finally(function(){a=box(e.key);})`
+	ignoresKey(t, recencyCases(map[string]string{
+		"key stored":             `var a=box("i");Promise.resolve(box("p")).` + kept + `.then(o=>send(o));`,
+		"key stored, variable":   `var a=box("i"),p=box("p");Promise.resolve(p).` + kept + `;send(p);`,
+		"key stored, awaited":    `(async function(){var a=box("i");send(await Promise.resolve(box("p")).` + kept + `);})();`,
+		"key stored, one path":   `var a=box("i");Promise.resolve(box("p")).finally(function(){if(z)a=box(e.key);}).then(o=>send(o));`,
+		"key replaced":           `var a=box(e.key);Promise.resolve(box("p")).finally(function(){a=box("n");}).then(o=>send(o));`,
+		"key replaced, nested":   `var a=box(e.key);Promise.resolve(outer("p")).finally(function(){a=box("n");}).then(o=>send(o));`,
+		"rejected, key stored":   `var a=box("i");Promise.reject(box("p")).` + kept + `.catch(o=>send(o));`,
+		"key stored by an async": `var a=box("i");Promise.resolve(box("p")).finally(async()=>{await 0;a=box(e.key);}).then(o=>send(o));`,
+	}))
+	detectsKey(t, recencyCases(map[string]string{
+		"key passed on":   `var a=box("i");Promise.resolve(box(e.key)).finally(function(){a=box("n");}).then(o=>send(o));`,
+		"key object sent": `var a=box("i");Promise.resolve(box("p")).finally(function(){a=box(e.key);send(a);});`,
+		"added, then new": `var a=box("i");Promise.resolve(a).finally(()=>{a.k=e.key;box("y");}).then(o=>send(o));`,
+	}))
+}
