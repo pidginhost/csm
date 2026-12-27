@@ -3,10 +3,10 @@
 package challenge
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,13 +66,19 @@ func (g *linuxPortGate) install() error {
 	defer g.mu.Unlock()
 
 	name := gateTableName(g.cfg.ListenPort)
-	tables, err := g.conn.ListTables()
-	if err != nil {
-		return fmt.Errorf("port-gate: list tables: %w", err)
-	}
-	for _, t := range tables {
-		if t.Family != nftables.TableFamilyINet || t.Name != name && t.Name != formerGateTable {
+	// A table dump interrupted by another ruleset change can omit a
+	// gate. Only a named lookup can establish that it is absent.
+	var replace []*nftables.Table
+	for _, previous := range []string{name, formerGateTable} {
+		t, err := g.conn.ListTableOfFamily(previous, nftables.TableFamilyINet)
+		if errors.Is(err, unix.ENOENT) {
 			continue
+		}
+		if err != nil {
+			return fmt.Errorf("port-gate: reading %s: %w", previous, err)
+		}
+		if t.Family != nftables.TableFamilyINet || t.Name != previous {
+			return fmt.Errorf("port-gate: unexpected table in reply for %s", previous)
 		}
 		chain, err := g.conn.ListChain(t, "challenge_gate")
 		if err != nil {
@@ -88,6 +94,9 @@ func (g *linuxPortGate) install() error {
 				continue
 			}
 		}
+		replace = append(replace, t)
+	}
+	for _, t := range replace {
 		g.conn.DelTable(t)
 	}
 	g.table = g.conn.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: name})
@@ -159,22 +168,22 @@ func (g *linuxPortGate) guardsPort(chain *nftables.Chain) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	port := binaryutil.BigEndian.PutUint16(portU16(g.cfg.ListenPort))
+	// The single-table version always ended with a TCP destination-port
+	// drop. A two-byte comparison alone could also be a source port.
 	for _, rule := range rules {
-		var matches, drops bool
-		for _, e := range rule.Exprs {
-			switch e := e.(type) {
-			case *expr.Cmp:
-				matches = matches || e.Op == expr.CmpOpEq && bytes.Equal(e.Data, port)
-			case *expr.Verdict:
-				drops = drops || e.Kind == expr.VerdictDrop
-			}
+		if len(rule.Exprs) != 5 {
+			continue
 		}
-		if matches && drops {
-			return true, nil
+		cmp, ok := rule.Exprs[3].(*expr.Cmp)
+		if !ok || len(cmp.Data) != 2 {
+			continue
+		}
+		port := binaryutil.BigEndian.Uint16(cmp.Data)
+		if reflect.DeepEqual(rule.Exprs, gateDropExprs(port)) {
+			return int(port) == g.cfg.ListenPort, nil
 		}
 	}
-	return false, nil
+	return false, errors.New("cannot identify the former gate's TCP port")
 }
 
 // RetirePortGates removes gates the main firewall no longer needs, including
@@ -230,20 +239,17 @@ func (g *linuxPortGate) addAcceptRules(chain *nftables.Chain) {
 }
 
 func (g *linuxPortGate) addDropRule(chain *nftables.Chain) {
-	port := portU16(g.cfg.ListenPort)
-	// Any packet that reached this rule with dport == challenge port
-	// did not match an accept above; drop it.
-	g.conn.AddRule(&nftables.Rule{
-		Table: g.table,
-		Chain: chain,
-		Exprs: []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(port)},
-			&expr.Verdict{Kind: expr.VerdictDrop},
-		},
-	})
+	g.addRule(chain, gateDropExprs(portU16(g.cfg.ListenPort)))
+}
+
+func gateDropExprs(port uint16) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(port)},
+		&expr.Verdict{Kind: expr.VerdictDrop},
+	}
 }
 
 func (g *linuxPortGate) addRule(chain *nftables.Chain, exprs []expr.Any) {

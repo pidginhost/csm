@@ -24,6 +24,7 @@ func TestDisabledFirewallRetiresGatesOnlyWithoutItsRules(t *testing.T) {
 		enabled, present, pending bool
 		running, noTables         bool
 		readErr, gateErr          error
+		active                    int
 		want                      bool
 	}{
 		"rules removed":           {want: true},
@@ -34,7 +35,10 @@ func TestDisabledFirewallRetiresGatesOnlyWithoutItsRules(t *testing.T) {
 		// Asking would load the kernel module on a host that does not use it.
 		"nftables not loaded": {noTables: true},
 		// A running firewall has already proven that the kernel has it.
-		"firewall running": {enabled: true, running: true, noTables: true, want: true},
+		"firewall running":                {enabled: true, running: true, noTables: true, want: true},
+		"port changed":                    {enabled: true, running: true, active: 8440, want: true},
+		"port changed before rollback":    {enabled: true, running: true, active: 8440, pending: true},
+		"gate installed but apply failed": {enabled: true, active: 8440},
 		// The earlier gate is then the only one, and the port can be open.
 		"new gate failed": {enabled: true, running: true, gateErr: errors.New("no space")},
 	} {
@@ -42,8 +46,15 @@ func TestDisabledFirewallRetiresGatesOnlyWithoutItsRules(t *testing.T) {
 			firewallTablePresent = func() (bool, error) { return tc.present, tc.readErr }
 			firewallTablesPossible = func() (bool, error) { return !tc.noTables, nil }
 			retired := false
-			retirePortGates = func(active int) error { retired = active == 0; return nil }
+			retirePortGates = func(active int) error {
+				if active != tc.active || retired {
+					t.Errorf("retiring gates with active port %d, want one call with %d", active, tc.active)
+				}
+				retired = true
+				return nil
+			}
 			d := New(&config.Config{StatePath: t.TempDir(), Firewall: &firewall.FirewallConfig{Enabled: tc.enabled}}, nil, nil, "")
+			d.challengeGatePort = tc.active
 			d.challengeGateErr = tc.gateErr
 			if tc.running {
 				d.fwEngine = &firewall.Engine{}

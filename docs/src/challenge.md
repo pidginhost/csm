@@ -179,7 +179,9 @@ If another program already holds the port, the challenge server does not start e
 
 Restart the daemon after enabling the port gate or changing `challenge.listen_port`. Running `csm firewall restart` alone does not open the new port.
 
-Stopping CSM leaves the gate in place while the firewall still accepts the port. Visitor access expires on its original timer. CSM removes obsolete gates at the next successful firewall startup without a pending confirmation. With the firewall disabled, it removes them at the next start after the firewall rules are gone.
+Stopping CSM leaves the gate in place while the firewall still accepts the port. Visitor access expires on its original timer. At startup CSM replaces a gate for the same port in one transaction. If CSM cannot identify the previous port or install the new gate, it keeps the old gates and leaves the challenge server off.
+
+After a port change, CSM removes the old gate once the firewall starts successfully with no pending confirmation. With the firewall disabled, it removes old gates at the next start after the firewall rules are gone.
 
 Wildcard listeners accept challenges from both IPv4 and IPv6 visitors on dual-stack hosts. A listener bound to a specific IP accepts challenges only from its own address family.
 

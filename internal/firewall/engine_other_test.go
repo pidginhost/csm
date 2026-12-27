@@ -95,6 +95,9 @@ func TestNonLinuxStubLiveBlockedSetErrors(t *testing.T) {
 
 // Read-only stubs stay inert so status paths degrade gracefully.
 func TestNonLinuxStubReadsStayInert(t *testing.T) {
+	if possible, err := TablesPossible(); possible || err != nil {
+		t.Errorf("TablesPossible = %v, %v, want false, nil", possible, err)
+	}
 	e := &Engine{}
 	if n := e.BlockedCount(); n != 0 {
 		t.Errorf("BlockedCount = %d", n)
