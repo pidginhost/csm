@@ -85,8 +85,31 @@ func TestHasExternalFormActionMissing(t *testing.T) {
 }
 
 func TestHasExternalFormActionUnquoted(t *testing.T) {
-	if hasExternalFormAction(`<form action=https://evil.example>`) {
-		t.Error("unquoted value is not a quoted form, should not match")
+	if !hasExternalFormAction(`<form action=https://evil.example>`) {
+		t.Error("an unquoted action works in every browser and should match")
+	}
+}
+
+func TestIsExternalURL(t *testing.T) {
+	for url, want := range map[string]bool{
+		"https://evil.example/": true, "http://evil.example/": true, "//evil.example/": true,
+		`\\evil.example/`: true, `/\evil.example/`: true, "&#104;ttps://evil.example/": true, "ht\ntps://evil.example/": true,
+		"/login": false, "login.php": false, "": false, "#": false, "about:blank": false, "mailto:a@example.com": false,
+		"?next=https://evil.example/": false, "/go//evil.example/": false,
+	} {
+		if got := isExternalURL(url); got != want {
+			t.Errorf("isExternalURL(%q) = %v", url, got)
+		}
+	}
+}
+
+func TestFindTagEnd(t *testing.T) {
+	for tag, want := range map[string]int{
+		`<a b=">" c>`: 10, `<a b = '>' c>`: 12, `<a it's c>`: 9, `<a b=x'y c>`: 10, `<a b="c"'>`: 9, `<a b="c`: -1, `<a>`: 2,
+	} {
+		if got := findTagEnd(tag, 2); got != want {
+			t.Errorf("findTagEnd(%s) = %d, want %d", tag, got, want)
+		}
 	}
 }
 
@@ -244,11 +267,11 @@ func TestScanForPhishingPrunesNoDirectoryName(t *testing.T) {
 	}
 }
 
-// --- isCredentialLogName ----------------------------------------------
+// --- IsCredentialLogName ----------------------------------------------
 
 func TestIsCredentialLogNameExact(t *testing.T) {
 	for _, name := range []string{"results.txt", "creds.txt", "passwords.txt", "victims.txt"} {
-		if !isCredentialLogName(name) {
+		if !IsCredentialLogName(name) {
 			t.Errorf("%q should match exact list", name)
 		}
 	}
@@ -256,7 +279,7 @@ func TestIsCredentialLogNameExact(t *testing.T) {
 
 func TestIsCredentialLogNameKeyword(t *testing.T) {
 	for _, name := range []string{"resultlog.txt", "victim_list.csv", "harvested_data.log"} {
-		if !isCredentialLogName(name) {
+		if !IsCredentialLogName(name) {
 			t.Errorf("%q should match keyword", name)
 		}
 	}
@@ -264,7 +287,7 @@ func TestIsCredentialLogNameKeyword(t *testing.T) {
 
 func TestIsCredentialLogNameBenign(t *testing.T) {
 	for _, name := range []string{"readme.md", "test.txt", "error.log", "config.json"} {
-		if isCredentialLogName(name) {
+		if IsCredentialLogName(name) {
 			t.Errorf("%q should not match", name)
 		}
 	}
@@ -410,6 +433,44 @@ func TestCheckIframePhishingFullscreenExternal(t *testing.T) {
 	got := checkIframePhishing(context.Background(), path)
 	if !strings.Contains(got, "Full-screen iframe") {
 		t.Errorf("expected full-screen iframe match, got %q", got)
+	}
+}
+
+func TestCheckIframePhishingMarkupVariants(t *testing.T) {
+	const size = ` width="100%" height="100%"></iframe>`
+	for name, tag := range map[string]string{
+		"unquoted":         `<iframe src=https://evil.example/login` + size,
+		"spaces":           `<iframe src = "https://evil.example/login"` + size,
+		"no scheme":        `<iframe src="//evil.example/login"` + size,
+		"second frame":     `<iframe src="about:blank"></iframe><iframe src="https://evil.example/login"` + size,
+		"data-src first":   `<iframe data-src="x" src="https://evil.example/login"` + size,
+		"bracket in value": `<iframe title=">" src="https://evil.example/login"` + size,
+		"stray quote":      `<iframe ' src="https://evil.example/login"` + size,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "embed.html")
+			if err := os.WriteFile(path, []byte(tag), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got := checkIframePhishing(context.Background(), path); !strings.Contains(got, "evil.example/login") {
+				t.Errorf("got %q", got)
+			}
+		})
+	}
+	for name, tag := range map[string]string{
+		"lazy placeholder": `<iframe data-src="https://video.example/embed"` + size,
+		"local frames":     `<iframe src=/a.html` + size + `<iframe src="b.html"` + size,
+		"small second":     `<iframe src="/a.html"></iframe><iframe src="https://video.example/embed" width="560"></iframe>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "embed.html")
+			if err := os.WriteFile(path, []byte(tag), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got := checkIframePhishing(context.Background(), path); got != "" {
+				t.Errorf("got %q", got)
+			}
+		})
 	}
 }
 

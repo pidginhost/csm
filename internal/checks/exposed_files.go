@@ -1063,7 +1063,7 @@ func classifyExposedFile(name string) exposedClass {
 	}
 
 	// Dotenv family (secrets), including editor backups such as .env~.
-	if isDotenvName(lower) {
+	if isDotenvName(lower) || isRenamedWPConfig(lower) {
 		return classConfigLeak
 	}
 
@@ -1094,6 +1094,26 @@ func classifyExposedFile(name string) exposedClass {
 	}
 
 	return classNone
+}
+
+// isRenamedWPConfig matches wp-config.php saved under a name that a web server
+// sends as text, such as wp-config.txt or wp-config.php_bak. Every part behind
+// the base name must be a PHP, text or backup ending.
+func isRenamedWPConfig(lower string) bool {
+	rest, ok := strings.CutPrefix(lower, "wp-config")
+	if !ok {
+		return false
+	}
+	parts := strings.FieldsFunc(rest, func(r rune) bool { return r == '.' || r == '_' || r == '-' })
+	if len(parts) == 0 || isASCIIAlphaNumeric(rest[0]) {
+		return false
+	}
+	for _, part := range parts {
+		if part != "txt" && !phpExecExts[part] && !isBackupSuffix(part) {
+			return false
+		}
+	}
+	return true
 }
 
 func isDotenvName(lower string) bool {

@@ -9,11 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"mime/multipart"
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -180,93 +180,165 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 	// the marker bytes.
 	bodyData = stripSpoolBodyMarker(bodyData, bodyMarker)
 
-	ct := hdrs.Get("Content-Type")
+	var totalSize int64
+	extractMessage(hdrs, bytes.NewReader(bodyData), limits, result, &totalSize, 0)
+	return result, nil
+}
+
+// extractMessage extracts the attachments of one message, the spooled one or
+// one attached to it.
+func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, result *ExtractionResult, totalSize *int64, mimeDepth int) {
+	ct := firstHeader(hdrs, "Content-Type", result)
 	if ct == "" {
 		ct = "text/plain"
 	}
 
-	mediaType, params, parseErr := mime.ParseMediaType(ct)
-	if parseErr != nil {
-		// Unparseable content type - treat as plain text, no attachments
-		return result, nil //nolint:nilerr // fail-open by design
+	contentType := parseContentType(ct, result)
+	mediaType := contentType.mediaType
+	if mediaType == "" {
+		return
 	}
 
 	if strings.HasPrefix(mediaType, "multipart/") {
-		boundary := params["boundary"]
-		if boundary == "" {
-			return result, nil
+		if contentType.boundary == "" {
+			markPartial(result, noBoundaryReason)
+			return
 		}
-		var totalSize int64
-		cte := strings.ToLower(hdrs.Get("Content-Transfer-Encoding"))
-		extractEncodedMultipart(bytes.NewReader(bodyData), cte, boundary, limits, result, &totalSize, 0, 0)
-	} else if !strings.HasPrefix(mediaType, "text/") {
-		// Single-part non-text message (e.g. application/octet-stream,
-		// application/pdf, image/*). These are attachment-like payloads
-		// that must be scanned even without a multipart wrapper.
-		cte := strings.ToLower(hdrs.Get("Content-Transfer-Encoding"))
-		readers, _ := transferReaders(cte, bytes.NewReader(bodyData), result)
-		var totalSize int64
-		for _, reader := range readers {
-			decoded, truncated, decodeErr := decodeSinglePart(reader, limits.MaxAttachmentSize+1)
+		extractEncodedMultipart(body, transferEncoding(hdrs, result), contentType, limits, result, totalSize, 0, mimeDepth)
+		return
+	}
 
-			if decodeErr != nil {
-				// The decoded prefix is still scanned; see extractMultipartNested.
-				markPartial(result, fmt.Sprintf("could not decode single-part attachment: %v", decodeErr))
+	names, attached := attachmentNames(hdrs, contentType, result)
+	if !attached && strings.HasPrefix(mediaType, "text/") {
+		return // the message text, not an attachment
+	}
+	filename := displayAttachmentName(names, "attachment")
+	cte := transferEncoding(hdrs, result)
+
+	// Single-part message (e.g. application/octet-stream, application/pdf,
+	// image/*). These are attachment-like payloads that must be scanned even
+	// without a multipart wrapper.
+	readers, readErr := transferReaders(cte, body, result)
+	if readErr != nil {
+		markPartial(result, fmt.Sprintf("could not decode single-part attachment: %v", readErr))
+	}
+	for _, reader := range readers {
+		decoded, truncated, decodeErr := decodeSinglePart(reader, limits.MaxAttachmentSize+1)
+
+		if decodeErr != nil {
+			// The decoded prefix is still scanned; see extractMultipartNested.
+			markPartial(result, fmt.Sprintf("could not decode single-part attachment: %v", decodeErr))
+		}
+
+		switch {
+		case len(decoded) == 0:
+			// Nothing decoded, nothing to scan.
+		case !truncated && int64(len(decoded)) <= limits.MaxAttachmentSize:
+			if int64(len(decoded)) > limits.MaxExtractionSize-*totalSize {
+				markPartial(result, "total extraction size exceeds limit")
+				break
 			}
-
-			switch {
-			case len(decoded) == 0:
-				// Nothing decoded, nothing to scan.
-			case !truncated && int64(len(decoded)) <= limits.MaxAttachmentSize:
-				if int64(len(decoded)) > limits.MaxExtractionSize-totalSize {
-					markPartial(result, "total extraction size exceeds limit")
-					break
-				}
-				if partsFull(limits, result) {
-					break
-				}
-				tmpFile, tempPath, tmpErr := limits.createPart("csm-emailav-single-*")
-				if tmpErr == nil {
-					n, writeErr := tmpFile.Write(decoded)
-					if writeErr != nil || n != len(decoded) {
-						discardPart(tmpFile, tempPath)
-						markPartial(result, "could not stage single-part attachment for scanning")
-					} else {
-						totalSize += int64(n)
-						// Name the body the way a multipart attachment is
-						// named: Content-Type name, then the disposition's
-						// filename, so a disposition-named archive is unpacked.
-						rawFilename := params["name"]
-						if rawFilename == "" {
-							if _, dparams, err := mime.ParseMediaType(hdrs.Get("Content-Disposition")); err == nil {
-								rawFilename = dparams["filename"]
-							}
-						}
-						if rawFilename == "" {
-							rawFilename = "attachment"
-						}
-						filename := SanitizeAttachmentName(rawFilename)
-						result.Parts = append(result.Parts, ExtractedPart{
-							Filename:    filename,
-							ContentType: mediaType,
-							Size:        int64(len(decoded)),
-							File:        tmpFile,
-							TempPath:    tempPath,
-						})
-						expandArchive(tmpFile, int64(n), rawFilename, filename, limits, result, &totalSize, 0)
-					}
-				} else {
+			if partsFull(limits, result) {
+				break
+			}
+			tmpFile, tempPath, tmpErr := limits.createPart("csm-emailav-single-*")
+			if tmpErr == nil {
+				n, writeErr := tmpFile.Write(decoded)
+				if writeErr != nil || n != len(decoded) {
+					discardPart(tmpFile, tempPath)
 					markPartial(result, "could not stage single-part attachment for scanning")
+				} else {
+					*totalSize += int64(n)
+					result.Parts = append(result.Parts, ExtractedPart{
+						Filename:    filename,
+						ContentType: mediaType,
+						Size:        int64(len(decoded)),
+						File:        tmpFile,
+						TempPath:    tempPath,
+					})
+					expandArchive(tmpFile, int64(n), names, filename, limits, result, totalSize, 0)
+					expandMessage(tmpFile, int64(n), mediaType, limits, result, totalSize, mimeDepth+1)
 				}
-			default:
-				result.Partial = true
-				result.PartialReason = "single-part attachment exceeds max size"
+			} else {
+				markPartial(result, "could not stage single-part attachment for scanning")
 			}
+		default:
+			result.Partial = true
+			result.PartialReason = "single-part attachment exceeds max size"
 		}
 	}
-	// text/* bodies are not attachments - skip
+}
 
-	return result, nil
+// attachmentNames returns the names a mail client could give a part, the usual
+// one first, and whether the part is an attachment even when it holds text.
+func attachmentNames(hdrs textproto.MIMEHeader, contentType mediaHeader, result *ExtractionResult) ([]string, bool) {
+	value := firstHeader(hdrs, "Content-Disposition", result)
+	disposition := parseMediaHeader(value, result)
+	names := slices.Concat(disposition.names, contentType.names)
+	// RFC 2183 treats an unknown disposition as an attachment.
+	return names, len(names) > 0 || value != "" && disposition.mediaType != "inline"
+}
+
+func displayAttachmentName(names []string, fallback string) string {
+	for _, name := range names {
+		if name != "" {
+			return SanitizeAttachmentName(name)
+		}
+	}
+	return fallback
+}
+
+// maxAttachedHeaderBytes bounds the header block of an attached message. Exim
+// refuses larger ones on real mail.
+const maxAttachedHeaderBytes = 1 << 20
+
+// expandMessage extracts the attachments of a staged part that is itself a
+// message.
+func expandMessage(f *os.File, size int64, mediaType string, limits Limits, result *ExtractionResult, totalSize *int64, mimeDepth int) {
+	if mediaType != "message/rfc822" && mediaType != "message/global" {
+		return
+	}
+	if mimeDepth >= maxMIMENestingDepth {
+		markPartial(result, "MIME nesting exceeds depth limit")
+		return
+	}
+	head := make([]byte, min(size, maxAttachedHeaderBytes))
+	if _, err := io.ReadFull(io.NewSectionReader(f, 0, size), head); err != nil {
+		markPartial(result, "could not read attached message")
+		return
+	}
+	end := headerBlockEnd(head)
+	if size == int64(len(head)) && (end < 0 || len(bytes.TrimSpace(head[end:])) == 0) {
+		return // no body, as in a bounce that returns headers only
+	}
+	if end < 0 {
+		markPartial(result, "attached message header exceeds size limit")
+		return
+	}
+	block := head[:end]
+	if bytes.HasPrefix(block, []byte("From ")) || bytes.HasPrefix(block, []byte(">From ")) {
+		_, block, _ = bytes.Cut(block, []byte("\n")) // mailbox separator line
+	}
+	hdrs, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(block))).ReadMIMEHeader()
+	if err != nil {
+		markPartial(result, "attached message headers cannot be read")
+	}
+	extractMessage(hdrs, io.NewSectionReader(f, int64(end), size-int64(end)), limits, result, totalSize, mimeDepth)
+}
+
+// headerBlockEnd returns the offset after the first blank line, or -1.
+func headerBlockEnd(data []byte) int {
+	for off := 0; ; {
+		nl := bytes.IndexByte(data[off:], '\n')
+		if nl < 0 {
+			return -1
+		}
+		line := data[off : off+nl]
+		off += nl + 1
+		if len(bytes.TrimRight(line, "\r")) == 0 {
+			return off
+		}
+	}
 }
 
 func bodyReadLimit(limits Limits) int64 {
@@ -312,6 +384,8 @@ func readBodyLimited(r io.ReaderAt, limit int64) ([]byte, bool, error) {
 	}
 	return data, false, nil
 }
+
+const noBoundaryReason = "multipart message has no usable boundary"
 
 func markPartial(result *ExtractionResult, reason string) {
 	result.Partial = true
@@ -555,14 +629,14 @@ const maxMIMENestingDepth = 16
 // extractEncodedMultipart recursively walks MIME parts, extracting attachments.
 // depth counts archive nesting (zip-in-zip), not MIME nesting: an archive
 // attached five multipart levels down is still archive depth 0.
-func extractEncodedMultipart(r io.Reader, cte, boundary string, limits Limits, result *ExtractionResult, totalSize *int64, depth, mimeDepth int) {
+func extractEncodedMultipart(r io.Reader, cte string, multipartType mediaHeader, limits Limits, result *ExtractionResult, totalSize *int64, depth, mimeDepth int) {
 	readers, readErr := transferReaders(cte, r, result)
 	if readErr != nil {
 		markPartial(result, fmt.Sprintf("could not decode multipart body: %v", readErr))
 	}
 	for _, reader := range readers {
 		body := &readErrRecorder{r: reader}
-		parseErr := extractMultipartNested(body, boundary, limits, result, totalSize, depth, mimeDepth)
+		parseErr := extractMultipartNested(body, multipartType, limits, result, totalSize, depth, mimeDepth)
 		// A closing MIME delimiter ends parsing before the transfer decoder has
 		// necessarily reported its error. Drain the bounded spool body (or this
 		// outer part only), including any epilogue, to finish the decoder.
@@ -576,7 +650,7 @@ func extractEncodedMultipart(r io.Reader, cte, boundary string, limits Limits, r
 	}
 }
 
-func extractMultipartNested(r io.Reader, boundary string, limits Limits, result *ExtractionResult, totalSize *int64, depth, mimeDepth int) error {
+func extractMultipartNested(r io.Reader, multipartType mediaHeader, limits Limits, result *ExtractionResult, totalSize *int64, depth, mimeDepth int) error {
 	if mimeDepth >= maxMIMENestingDepth {
 		result.Partial = true
 		if result.PartialReason == "" {
@@ -584,7 +658,11 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 		}
 		return nil
 	}
-	mr := multipart.NewReader(r, boundary)
+	defaultType := "text/plain"
+	if multipartType.mediaType == "multipart/digest" {
+		defaultType = "message/rfc822" // RFC 2046 section 5.1.5
+	}
+	mr := multipart.NewReader(r, multipartType.boundary)
 	for {
 		part, err := mr.NextRawPart()
 		if err == io.EOF {
@@ -594,48 +672,33 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 			return err
 		}
 
-		ct := part.Header.Get("Content-Type")
+		hdrs := textproto.MIMEHeader(part.Header)
+		ct := firstHeader(hdrs, "Content-Type", result)
 		if ct == "" {
-			ct = "text/plain"
+			ct = defaultType
 		}
-		mediaType, params, _ := mime.ParseMediaType(ct)
-
-		cte := strings.ToLower(part.Header.Get("Content-Transfer-Encoding"))
+		contentType := parseContentType(ct, result)
+		mediaType := contentType.mediaType
 
 		// Recurse into nested multipart. RFC 2045 forbids encoding a
 		// multipart body, but a sender can still do it, so decode first.
 		if strings.HasPrefix(mediaType, "multipart/") {
-			if b := params["boundary"]; b != "" {
-				// Failure within one wrapper must not hide its outer siblings.
-				extractEncodedMultipart(part, cte, b, limits, result, totalSize, depth, mimeDepth+1)
+			if contentType.boundary == "" {
+				markPartial(result, noBoundaryReason)
+				continue
 			}
+			// Failure within one wrapper must not hide its outer siblings.
+			extractEncodedMultipart(part, transferEncoding(hdrs, result), contentType, limits, result, totalSize, depth, mimeDepth+1)
 			continue
 		}
 
 		// Skip inline text bodies - only extract attachments
-		disp := part.Header.Get("Content-Disposition")
-		filename := part.FileName()
-		if filename == "" {
-			// Try Content-Disposition filename param
-			if disp != "" {
-				_, dparams, _ := mime.ParseMediaType(disp)
-				filename = dparams["filename"]
-			}
+		names, attached := attachmentNames(hdrs, contentType, result)
+		if !attached && strings.HasPrefix(mediaType, "text/") {
+			continue
 		}
-		if filename == "" {
-			// Mail clients fall back to the Content-Type name parameter.
-			filename = params["name"]
-		}
-		if filename == "" {
-			// No filename and text/* content - this is a body part, skip
-			if strings.HasPrefix(mediaType, "text/") {
-				continue
-			}
-			// Non-text without filename - use generic name
-			filename = "unnamed_attachment"
-		}
-		rawFilename := filename
-		filename = SanitizeAttachmentName(filename)
+		filename := displayAttachmentName(names, "unnamed_attachment")
+		cte := transferEncoding(hdrs, result)
 
 		readers, readErr := transferReaders(cte, part, result)
 		if readErr != nil {
@@ -703,28 +766,37 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 				TempPath:    tempPath,
 			})
 
-			expandArchive(tmpFile, n, rawFilename, filename, limits, result, totalSize, depth)
+			expandArchive(tmpFile, n, names, filename, limits, result, totalSize, depth)
+			expandMessage(tmpFile, n, mediaType, limits, result, totalSize, mimeDepth+1)
 		}
 	}
 }
 
 // expandArchive unpacks an archive found at depth (0 for an attachment, 1 for
 // a member of an attached archive) while max_archive_depth allows it. Past the
-// limit its members were never read, so the message is not fully scanned.
-func expandArchive(f *os.File, size int64, rawName, safeName string, limits Limits, result *ExtractionResult, totalSize *int64, depth int) {
-	kind := archiveKindForAttachmentName(rawName)
-	if kind == "" {
+// limit its members were never read, so the message is not fully scanned. Any
+// of the names can make the file an archive.
+func expandArchive(f *os.File, size int64, names []string, safeName string, limits Limits, result *ExtractionResult, totalSize *int64, depth int) {
+	var kinds []string
+	for _, name := range names {
+		if kind := archiveKindForAttachmentName(name); kind != "" && !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	if len(kinds) == 0 {
 		return
 	}
 	if depth >= limits.MaxArchiveDepth {
 		markPartial(result, fmt.Sprintf("nested archive %q not expanded", safeName))
 		return
 	}
-	switch kind {
-	case "zip":
-		extractZIP(f, size, safeName, limits, result, totalSize, depth+1)
-	case "tar.gz":
-		extractTarGz(f, size, safeName, limits, result, totalSize, depth+1)
+	for _, kind := range kinds {
+		switch kind {
+		case "zip":
+			extractZIP(f, size, safeName, limits, result, totalSize, depth+1)
+		case "tar.gz":
+			extractTarGz(f, size, safeName, limits, result, totalSize, depth+1)
+		}
 	}
 }
 
@@ -929,7 +1001,7 @@ func extractZIP(part *os.File, size int64, archiveName string, limits Limits, re
 			ArchiveName: archiveName,
 		})
 		extracted++
-		expandArchive(tmpFile, n, zf.Name, safeName, limits, result, totalSize, depth)
+		expandArchive(tmpFile, n, []string{zf.Name}, safeName, limits, result, totalSize, depth)
 	}
 }
 
@@ -1046,7 +1118,7 @@ func extractTarGz(part *os.File, size int64, archiveName string, limits Limits, 
 			ArchiveName: archiveName,
 		})
 		extracted++
-		expandArchive(tmpFile, n, hdr.Name, safeName, limits, result, totalSize, depth)
+		expandArchive(tmpFile, n, []string{hdr.Name}, safeName, limits, result, totalSize, depth)
 	}
 }
 

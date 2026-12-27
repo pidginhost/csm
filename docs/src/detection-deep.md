@@ -166,6 +166,8 @@ The PHP content analysis works out which function a script calls through a varia
 
 CSM checks which argument supplies a callback and tracks replacement values before the call. A hidden decoder name on its own is not reported, because some plugins split `base64_decode`. Automatic quarantine acts on the Critical finding. The realtime monitor does not run this analysis on every write; scheduled scans do.
 
+CSM limits the work it repeats for calls nested in each other. A file built to exceed that limit is judged more strictly: request input anywhere behind a nested call counts as its argument.
+
 ### JavaScript keylogger analysis
 
 `js_keylogger_dataflow` finds JavaScript that sends keystrokes away. It uses AST data-flow analysis: it follows a key-event value until it reaches a fetch, sendBeacon, XHR, WebSocket, or resource `.src` sink. That includes flows laundered through variables, which regex rules cannot express.
@@ -191,7 +193,7 @@ Classification uses content, not file extensions.
 
 PHP analysis and content rules do not provide equivalent JavaScript data-flow coverage for embedded JavaScript.
 
-A file the analyzer could not complete (oversize, parse failure, resource limit) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
+A file the analyzer could not complete (oversize, parse failure, too much code to follow) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
 
 ### Exposed files
 
@@ -202,7 +204,7 @@ A file the analyzer could not complete (oversize, parse failure, resource limit)
 | `web_exposed_repo_metadata` | A version-control directory: `.git/` or `.svn/`. |
 | `web_exposed_db_dump` | A database dump. |
 | `web_exposed_backup_archive` | A full-site backup archive. |
-| `web_exposed_config_leak` | A config or credential backup. |
+| `web_exposed_config_leak` | A config or credential backup, or WordPress settings saved under a text or backup name. |
 | `web_exposed_source_backup` | A PHP source-code backup. |
 | `web_exposed_phpinfo` | A `phpinfo.php` diagnostics page. |
 | `web_exposed_sample_sql` | A sample SQL file under framework or vendor scaffolding. Lower severity: a Warning. |
@@ -622,6 +624,8 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 #### External scripts in options
 
 An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan.
+
+CSM reads every option and published post that contains a script, in ID order. One site gets 30 seconds per scan for this. If rows remain unread after that, or one blog's options hold more than 100 findings, the scan is reported as incomplete with the reason `incomplete_content`. After an upgrade, hosts in rows that earlier versions did not read are recorded without a warning.
 
 WordPress can escape slashes, quotes, tabs and line breaks in JSON. CSM reads both the stored and decoded forms in options and posts, including page-builder content. It checks each tag separately. A bare double quote in a tag keeps backslash sequences such as `\t` literal. In a quoted address, CSM ignores actual tabs and line breaks as a browser does.
 
@@ -1641,7 +1645,7 @@ These rules apply to `db_content_scan_incomplete` and to the findings an incompl
 #### How installs and reasons are counted
 
 - Each install counts once. Installs sharing a failed database count as affected without retrying its queries.
-- Content gaps include truncated or unusable query results.
+- Content gaps include truncated or unusable query results, and script rows left unread when the time for one site runs out.
 - Example paths use ASCII escapes for control characters, non-ASCII bytes, quotes and backslashes. The existing length limit is applied after escaping.
 - Incomplete discovery is reported separately in the details, because additional installs may be missing from the total.
 - With no attributed reasons, including when discovery stops before reaching any install, the generic three-cause sentence remains the fallback.

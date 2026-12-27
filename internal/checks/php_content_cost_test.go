@@ -1,0 +1,105 @@
+package checks
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A tenant can repeat any of these shapes through the whole analysis window.
+// Reading the rest of the file again for each one takes minutes there.
+func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
+	const gates = "<?php base64_decode($x); call_user_func($x);\n"
+	for _, shape := range []string{
+		"call_user_func('gzinflate',",
+		"preg_replace('/a/e',$a,$b);",
+		"call_user_func(",
+		"call_user_func_array($a,",
+		"$a=",
+		"$a.=($b.",
+		"$a=\"\\x41\".(",
+		"$a=1;call_user_func($a);",
+		"call_user_func(<<<A\n(\nA);",
+		"$GLOBALS[#[",
+		"\"${/*",
+		"\"${#\n#",
+		"<<<A\n${",
+	} {
+		src := gates + strings.Repeat(shape, phpContentReadSize/2/len(shape))
+		start := time.Now()
+		PHPContentIndicators([]byte(src))
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("%q: %v for %d bytes", shape, took, len(src))
+		}
+	}
+}
+
+// Past the scan budget the detectors must report more, never less.
+func TestPHPContentFloodHidesNothing(t *testing.T) {
+	const size = phpContentReadSize / 2
+	flood := func(shape string) string { return strings.Repeat(shape, size/len(shape)) }
+	nested := func(open, inner string) string {
+		n := size / (len(open) + 1)
+		return strings.Repeat(open, n) + inner + strings.Repeat(")", n)
+	}
+	const (
+		callback = "exec/decoder function name passed as a callback"
+		preg     = "preg_replace with /e modifier (code execution)"
+		target   = "call_user_func with obfuscated function names"
+	)
+	for name, tc := range map[string]struct{ code, want string }{
+		"unclosed decoders":  {flood("call_user_func('gzinflate',") + "$_POST['x']", callback},
+		"nested decoders":    {nested("call_user_func('gzinflate',", "$_POST['x']"), callback},
+		"request after them": {nested("call_user_func('gzinflate',", "1") + ";array_map('gzinflate', $_POST);", callback},
+		"exec after them":    {flood("call_user_func('gzinflate',") + "array_map('system', $x);", callback},
+		"many preg_replace":  {flood("preg_replace('/a/e','b',1);") + "$z=$_POST['x'];preg_replace('/a/e',$z,1);", preg},
+		"call targets":       {"call_user_func(\"\\x65\".\"\\x78\".\"\\x65\", 1);" + flood("call_user_func_array($a,"), target},
+	} {
+		if got := PHPContentIndicators([]byte("<?php " + tc.code)); !slices.Contains(got, tc.want) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	for name, code := range map[string]string{
+		"decoders without request input":     nested("call_user_func('gzinflate',", "1"),
+		"preg_replace without request input": flood("preg_replace('/a/e',$a,$b);"),
+	} {
+		if got := PHPContentIndicators([]byte("<?php " + code)); len(got) != 0 {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+func TestHexNameAssignmentsInNestedExpressions(t *testing.T) {
+	const hidden = `"\x65"."\x78"."\x65"`
+	for code, want := range map[string]bool{
+		`$a = $b = ` + hidden + `; call_user_func($a, 1);`:             true,
+		`$a = $b = ` + hidden + `; call_user_func($b, 1);`:             true,
+		`$a = f($b = "x", ` + hidden + `); call_user_func($a);`:        true,
+		`$a = f($b = "x", ` + hidden + `); call_user_func($b);`:        false,
+		`$a = "\x65"; $a .= "\x78"; $a .= "\x65"; call_user_func($a);`: true,
+		`$a = ` + hidden + `; $a = "x"; call_user_func($a);`:           false,
+		`call_user_func($a); $a = ` + hidden + `;`:                     false,
+	} {
+		if got := hasCallUserFuncHexNameBuild(code); got != want {
+			t.Errorf("%s: %t, want %t", code, got, want)
+		}
+	}
+}
+
+func TestHeredocIndexMatchesTheScan(t *testing.T) {
+	const code = "<<<A\nx\n  A;\n<<<'B'\r\nAB\n\tB)\n<<<A\nA1\nBA\rA\n<<<C\nnever"
+	ends := indexPHPHeredocEnds(code)
+	opened := 0
+	for i := range code {
+		if label, body, ok := phpHeredocOpen(code, i); ok {
+			opened++
+			if got, want := ends.find(code, body, label), phpHeredocEnd(code, body, label); got != want {
+				t.Errorf("heredoc at %d ends at %d, want %d", i, got, want)
+			}
+		}
+	}
+	if opened != 4 {
+		t.Errorf("%d heredocs, want 4", opened)
+	}
+}

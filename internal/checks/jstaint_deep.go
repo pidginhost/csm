@@ -17,7 +17,7 @@ import (
 const jsTaintDeepCursorCheck = logicalOwnerJSTaintDeep
 
 // jsTaintDeepPerFileTimeout is the per-file safety net for one deep-scan
-// analysis. The engine's node, depth, and fact caps bound normal work far
+// analysis. The engine's node, depth, fact, and work caps bound normal work far
 // below this; the deadline only stops an analyzer defect from eating the
 // walk's soft-deadline margin on a single file.
 const jsTaintDeepPerFileTimeout = 20 * time.Second

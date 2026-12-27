@@ -48,6 +48,24 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Automatic process termination no longer stops a customer's program, such as a reverse proxy, because its command line looks suspicious.
 - Automatic process termination now spares a PHP worker that has moved on to normal work.
+- Email attachments behind malformed message headers are now scanned, and a message whose headers cannot be read is reported as incompletely scanned.
+- Email AV now scans a message that is itself one named attachment, also when it is labelled as plain text.
+- Email AV now unpacks and scans the attachments of messages that are themselves attached to a mail.
+- Email AV now scans an attachment whichever way its file name is written, and reports a message as incompletely scanned when a name cannot be read.
+- Email AV and the email content check now also look inside the messages of a mail digest.
+- Email AV now reports a message as incompletely scanned when it repeats a content header with different values.
+- The email content check now reads encoded mail text behind malformed message headers.
+- WordPress database checks now find an injected script behind any number of harmless ones, and one endless site can no longer hold up the others.
+- A small crafted PHP file can no longer hold up scans for minutes, and is still checked in full.
+- A small crafted JavaScript file can no longer hold up the keylogger scan; it is reported as not analyzed.
+- Pages that only show a phishing site in a full-screen frame, or send their form to one, are now found however the HTML is written.
+- Stolen logins that a phishing kit stores in a web page are now reported, as they are in text files.
+- Stolen logins stored by a phishing kit are now reported as soon as they are written, under every file name the deep scan checks.
+- WordPress settings saved as a text file or under another backup name are now reported when anyone can download them.
+
+### Fixed
+
+- A full disk or a restart during a scan no longer makes old PHP files count as new ones and get quarantined.
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - PHP cleaning keeps a template's own closing code, and leaves a file for review when malicious code would remain instead of reporting it cleaned.
 - The WP-Cron fix no longer replaces an account's cron jobs when it cannot read them. It reports a failure and changes nothing.

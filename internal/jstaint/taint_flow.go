@@ -526,6 +526,13 @@ func (a *analysis) evalClass(class *js.ClassDecl, st *state) {
 // evalExpr returns the abstract value of expr and records any sink it reaches. It
 // mutates state only through an assignment used as a value or a may-state merge.
 func (a *analysis) evalExpr(expr js.IExpr, st *state) value {
+	v := a.evalNode(expr, st)
+	// Every operator, assignment and sink copies its operands at least once.
+	a.budget.work += v.size()
+	return v
+}
+
+func (a *analysis) evalNode(expr js.IExpr, st *state) value {
 	if !a.alive() || !st.continues {
 		return value{}
 	}
@@ -890,6 +897,7 @@ func (a *analysis) collectArrayElements(st *state, src value) value {
 		if o == nil || !o.array {
 			continue
 		}
+		*st.work += o.size()
 		for name, fv := range o.fields {
 			if isArrayIndexName(name) {
 				out, have = mergePresentValue(out, have, applyRefDepth(fv, ref)), true
@@ -928,6 +936,7 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 		if so == nil {
 			continue
 		}
+		*st.work += so.size()
 		for k, fv := range so.fields {
 			fv = applyRefDepth(fv, ref)
 			if old, ok := fields[k]; ok {

@@ -611,7 +611,7 @@ func TestBaselineExternalScriptInventory(t *testing.T) {
 	}
 	const row = "widget_text\t<script src=\"https://cdn.example.net/script.js\"></script>"
 	rows = []string{row}
-	if err := db.FinishExternalScriptBaseline(externalScriptSiteKey("alice_wp", "wp_"), time.Now()); err != nil {
+	if err := db.FinishExternalScriptBaseline(externalScriptSiteKey("alice_wp", "wp_"), true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.alerts(check); !reports(got, "db_options_new_external_script") {

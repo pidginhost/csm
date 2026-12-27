@@ -47,7 +47,7 @@ func TestSpamPostBehindHarmlessOnesOnServer(t *testing.T) {
 			KEY post_parent (post_parent), KEY post_author (post_author)) DEFAULT CHARSET=utf8mb4;
 		CREATE TABLE wp_users (ID bigint unsigned, user_login varchar(60), user_email varchar(100), user_registered datetime);
 		CREATE TABLE wp_usermeta (user_id bigint unsigned, meta_key varchar(255), meta_value longtext);
-		CREATE TABLE wp_options (option_id bigint unsigned, option_name varchar(191), option_value longtext, autoload varchar(20));
+		CREATE TABLE wp_options (option_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, option_name varchar(191), option_value longtext, autoload varchar(20));
 		CREATE TABLE wp_terms (term_id bigint unsigned, name varchar(200), slug varchar(200));
 		CREATE TABLE wp_term_taxonomy (term_taxonomy_id bigint unsigned, term_id bigint unsigned, taxonomy varchar(32), description longtext, parent bigint unsigned, count bigint);`)
 	insert := func(id int, day int, content string) {

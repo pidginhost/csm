@@ -286,7 +286,7 @@ func phishingCandidateName(nameLower string) bool {
 	case strings.HasSuffix(nameLower, ".zip"):
 		return isPhishingKitZipName(nameLower)
 	}
-	return isCredentialLogName(nameLower)
+	return IsCredentialLogName(nameLower)
 }
 
 func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string, cfg *config.Config, findings *[]alert.Finding) {
@@ -344,8 +344,28 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 		}
 		size := info.Size()
 
+		isHTML := strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm")
+
+		// --- Credential log files ---
+		if !strings.HasSuffix(nameLower, ".zip") && !isExecutablePHPName(nameLower) && IsCredentialLogName(nameLower) {
+			if size > 0 && size < 10*1024*1024 {
+				if result := checkCredentialLog(ctx, fullPath); result != "" {
+					*findings = append(*findings, alert.Finding{
+						Severity: alert.Critical,
+						Check:    "phishing_credential_log",
+						Message:  fmt.Sprintf("Harvested credential log file detected: %s", fullPath),
+						Details:  fmt.Sprintf("Account: %s\n%s", user, result),
+						FilePath: fullPath,
+					})
+				}
+			}
+			if !isHTML {
+				continue
+			}
+		}
+
 		// --- HTML/HTM phishing pages ---
-		if strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm") {
+		if isHTML {
 			// Standard phishing page check (3KB-100KB)
 			if size >= 3000 && size <= 100000 {
 				result := analyzeHTMLForPhishing(ctx, fullPath)
@@ -404,21 +424,6 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 						FilePath: fullPath,
 					})
 				}
-			}
-			continue
-		}
-
-		// --- Credential log files ---
-		if !strings.HasSuffix(nameLower, ".zip") && isCredentialLogName(nameLower) &&
-			size > 0 && size < 10*1024*1024 {
-			if result := checkCredentialLog(ctx, fullPath); result != "" {
-				*findings = append(*findings, alert.Finding{
-					Severity: alert.Critical,
-					Check:    "phishing_credential_log",
-					Message:  fmt.Sprintf("Harvested credential log file detected: %s", fullPath),
-					Details:  fmt.Sprintf("Account: %s\n%s", user, result),
-					FilePath: fullPath,
-				})
 			}
 			continue
 		}
@@ -711,29 +716,37 @@ func extractTitle(contentLower string) string {
 
 // hasExternalFormAction checks if a <form> action points to a different domain.
 func hasExternalFormAction(content string) bool {
-	for _, url := range htmlAttrValues(strings.ToLower(content), "form", "action", false) {
-		// External if it starts with http:// or https:// (not relative)
-		if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
+	for _, url := range htmlAttrValues(strings.ToLower(content), "form", "action") {
+		if isExternalURL(url) {
 			return true
 		}
 	}
 	return false
 }
 
+// isExternalURL reports whether a lowercase URL attribute names its own host.
+func isExternalURL(raw string) bool {
+	// Browsers decode entities, drop line breaks and tabs, and read a
+	// backslash as a slash.
+	url := strings.NewReplacer("\\", "/", "\t", "", "\n", "", "\r", "").Replace(html.UnescapeString(raw))
+	url = strings.TrimSpace(url)
+	return strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "//")
+}
+
 func hasHTMLCredentialInput(contentLower string) bool {
-	for _, value := range htmlAttrValues(contentLower, "input", "type", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "type") {
 		switch strings.TrimSpace(value) {
 		case "email", "password":
 			return true
 		}
 	}
-	for _, value := range htmlAttrValues(contentLower, "input", "name", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "name") {
 		switch strings.TrimSpace(value) {
 		case "email", "pass", "password", "login":
 			return true
 		}
 	}
-	for _, value := range htmlAttrValues(contentLower, "input", "placeholder", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "placeholder") {
 		value = strings.TrimSpace(value)
 		if strings.HasPrefix(value, "email") ||
 			strings.HasPrefix(value, "you@") ||
@@ -746,12 +759,12 @@ func hasHTMLCredentialInput(contentLower string) bool {
 }
 
 func hasHTMLPasswordInput(contentLower string) bool {
-	for _, value := range htmlAttrValues(contentLower, "input", "type", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "type") {
 		if strings.TrimSpace(value) == "password" {
 			return true
 		}
 	}
-	for _, value := range htmlAttrValues(contentLower, "input", "name", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "name") {
 		switch strings.TrimSpace(value) {
 		case "pass", "password", "passwd", "pwd", "passcode":
 			return true
@@ -760,8 +773,19 @@ func hasHTMLPasswordInput(contentLower string) bool {
 	return false
 }
 
-func htmlAttrValues(contentLower, tagName, attrName string, allowUnquoted bool) []string {
+func htmlAttrValues(contentLower, tagName, attrName string) []string {
 	var values []string
+	for _, attrs := range htmlTagAttrs(contentLower, tagName) {
+		if value, ok := tagAttrValue(attrs, attrName); ok {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// htmlTagAttrs returns the attribute text of every tagName start tag.
+func htmlTagAttrs(contentLower, tagName string) []string {
+	var tags []string
 	needle := "<" + tagName
 	for offset := 0; offset < len(contentLower); {
 		idx := strings.Index(contentLower[offset:], needle)
@@ -778,12 +802,10 @@ func htmlAttrValues(contentLower, tagName, attrName string, allowUnquoted bool) 
 		if end < 0 {
 			break
 		}
-		if value, ok := tagAttrValue(contentLower[afterName:end], attrName, allowUnquoted); ok {
-			values = append(values, value)
-		}
+		tags = append(tags, contentLower[afterName:end])
 		offset = end + 1
 	}
-	return values
+	return tags
 }
 
 func isTagBoundary(c byte) bool {
@@ -791,27 +813,31 @@ func isTagBoundary(c byte) bool {
 }
 
 func findTagEnd(content string, start int) int {
-	var quote byte
+	var quote, last byte
 	for i := start; i < len(content); i++ {
 		c := content[i]
 		if quote != 0 {
 			if c == quote {
-				quote = 0
+				quote, last = 0, c
 			}
 			continue
 		}
-		if c == '"' || c == '\'' {
+		// A quote opens a value only behind an equals sign. Anywhere else it
+		// is part of a name and hides nothing.
+		if (c == '"' || c == '\'') && last == '=' {
 			quote = c
-			continue
 		}
 		if c == '>' {
 			return i
+		}
+		if !unicode.IsSpace(rune(c)) {
+			last = c
 		}
 	}
 	return -1
 }
 
-func tagAttrValue(attrs, attrName string, allowUnquoted bool) (string, bool) {
+func tagAttrValue(attrs, attrName string) (string, bool) {
 	for i := 0; i < len(attrs); {
 		for i < len(attrs) && (unicode.IsSpace(rune(attrs[i])) || attrs[i] == '/') {
 			i++
@@ -856,9 +882,6 @@ func tagAttrValue(attrs, attrName string, allowUnquoted bool) (string, bool) {
 			valueStart := i
 			for i < len(attrs) && attrs[i] != '>' && !unicode.IsSpace(rune(attrs[i])) {
 				i++
-			}
-			if !allowUnquoted {
-				continue
 			}
 			value = attrs[valueStart:i]
 		}
@@ -1537,20 +1560,21 @@ func checkPHPRedirector(ctx context.Context, path string) string {
 // Layer 6: Credential log files
 // ---------------------------------------------------------------------------
 
-// isCredentialLogName checks if a filename matches patterns used by phishing
-// kits to store harvested credentials.
-func isCredentialLogName(nameLower string) bool {
-	// Exact names commonly used by phishing kits
-	exactNames := map[string]bool{
-		"results.txt": true, "result.txt": true, "log.txt": true,
-		"logs.txt": true, "emails.txt": true, "data.txt": true,
-		"passwords.txt": true, "creds.txt": true, "credentials.txt": true,
-		"victims.txt": true, "output.txt": true, "harvested.txt": true,
-		"results.log": true, "emails.log": true, "data.log": true,
-		"results.csv": true, "emails.csv": true, "data.csv": true,
-		"results.html": true,
-	}
-	if exactNames[nameLower] {
+// credentialLogNames are the exact names phishing kits commonly use.
+var credentialLogNames = map[string]bool{
+	"results.txt": true, "result.txt": true, "log.txt": true,
+	"logs.txt": true, "emails.txt": true, "data.txt": true,
+	"passwords.txt": true, "creds.txt": true, "credentials.txt": true,
+	"victims.txt": true, "output.txt": true, "harvested.txt": true,
+	"results.log": true, "emails.log": true, "data.log": true,
+	"results.csv": true, "emails.csv": true, "data.csv": true,
+	"results.html": true,
+}
+
+// IsCredentialLogName reports whether a lower-case file name matches the names
+// phishing kits give to harvested credentials.
+func IsCredentialLogName(nameLower string) bool {
+	if credentialLogNames[nameLower] {
 		return true
 	}
 
@@ -1674,19 +1698,20 @@ func checkCredentialLog(ctx context.Context, path string) string {
 		markPathReadError(ctx, "phishing", path, err)
 		return ""
 	}
-	return analyzeCredentialLog(append(head, rest...), path)
+	detail, _ := AnalyzeCredentialLog(append(head, rest...), path)
+	return detail
 }
 
-// analyzeCredentialLog classifies bounded, already-read file content as a
+// AnalyzeCredentialLog classifies bounded, already-read file content as a
 // harvested credential dump (email:password pairs) or address list, returning
-// the finding detail or an empty string.
-func analyzeCredentialLog(data []byte, path string) string {
+// the finding detail, or an empty string, and whether it is a credential dump.
+func AnalyzeCredentialLog(data []byte, path string) (detail string, credentials bool) {
 	if len(data) == 0 || len(data) > credentialLogReadLimit {
-		return ""
+		return "", false
 	}
 	data = normalizeCredentialLogText(data)
 	if looksBinary(data) {
-		return ""
+		return "", false
 	}
 
 	lines := strings.Split(string(data), "\n")
@@ -1723,19 +1748,21 @@ func analyzeCredentialLog(data []byte, path string) string {
 	// 3+ lines that look like email:password pairs = credential log
 	if credentialLines >= 3 {
 		return fmt.Sprintf("File contains %d credential-like lines (email:password format) out of %d email lines",
-			credentialLines, emailLines)
+			credentialLines, emailLines), true
 	}
 
 	// A harvested address list is dominated by addresses (about one per line).
 	// Source files (JavaScript modules, Drupal handlers) legitimately embed a
 	// handful of contributor/support addresses among mostly-code lines; those
 	// are not harvested lists, so require the addresses to be the majority of
-	// non-empty lines. .csv exports of a contact list are excluded outright.
-	if emailLines >= 10 && emailLines*2 >= nonEmpty && !strings.HasSuffix(strings.ToLower(path), ".csv") {
-		return fmt.Sprintf("File contains %d email addresses - possible harvested email list", emailLines)
+	// non-empty lines. .csv exports of a contact list and HTML contact pages
+	// are excluded outright.
+	contactList := slices.Contains([]string{".csv", ".html", ".htm"}, strings.ToLower(filepath.Ext(path)))
+	if emailLines >= 10 && emailLines*2 >= nonEmpty && !contactList {
+		return fmt.Sprintf("File contains %d email addresses - possible harvested email list", emailLines), false
 	}
 
-	return ""
+	return "", false
 }
 
 // ---------------------------------------------------------------------------
@@ -1762,67 +1789,33 @@ func checkIframePhishing(ctx context.Context, path string) string {
 	}
 	contentLower := strings.ToLower(string(buf[:n]))
 
-	// Must contain an iframe
-	if !strings.Contains(contentLower, "<iframe") {
-		return ""
-	}
+	for _, attrs := range htmlTagAttrs(contentLower, "iframe") {
+		src, ok := tagAttrValue(attrs, "src")
+		if !ok || !isExternalURL(src) {
+			continue
+		}
 
-	// Check if iframe src points to an external URL
-	idx := strings.Index(contentLower, "<iframe")
-	if idx < 0 {
-		return ""
-	}
-	rest := contentLower[idx:]
-	endTag := strings.Index(rest, ">")
-	if endTag < 0 {
-		return ""
-	}
-	iframeTag := rest[:endTag+1]
+		// Check if iframe is fullscreen (width/height 100% or style covers viewport)
+		isFullscreen := strings.Contains(attrs, "100%") ||
+			strings.Contains(contentLower, "width:100%") ||
+			strings.Contains(contentLower, "width: 100%") ||
+			strings.Contains(contentLower, "position:fixed") ||
+			strings.Contains(contentLower, "position: fixed")
 
-	// Extract src
-	srcIdx := strings.Index(iframeTag, "src=")
-	if srcIdx < 0 {
-		return ""
-	}
-	srcRest := iframeTag[srcIdx+4:]
-	if len(srcRest) == 0 {
-		return ""
-	}
-	quote := srcRest[0]
-	if quote != '"' && quote != '\'' {
-		return ""
-	}
-	srcEnd := strings.IndexByte(srcRest[1:], quote)
-	if srcEnd < 0 {
-		return ""
-	}
-	src := srcRest[1 : srcEnd+1]
+		// A phishing wrapper is essentially just the iframe - its only purpose is to
+		// fill the screen with the external page. A documented embed or demo (e.g.
+		// software shipping an "iframe-example.html" with an explanatory paragraph)
+		// carries prose around the iframe, so real visible text means this is not a
+		// bare redirect wrapper.
+		if isFullscreen && visibleTextLen(contentLower) <= 40 {
+			return fmt.Sprintf("Full-screen iframe loading external URL: %s", src)
+		}
 
-	// Must be external (http:// or https://)
-	if !strings.HasPrefix(src, "http://") && !strings.HasPrefix(src, "https://") {
-		return ""
-	}
-
-	// Check if iframe is fullscreen (width/height 100% or style covers viewport)
-	isFullscreen := strings.Contains(iframeTag, "100%") ||
-		strings.Contains(contentLower, "width:100%") ||
-		strings.Contains(contentLower, "width: 100%") ||
-		strings.Contains(contentLower, "position:fixed") ||
-		strings.Contains(contentLower, "position: fixed")
-
-	// A phishing wrapper is essentially just the iframe - its only purpose is to
-	// fill the screen with the external page. A documented embed or demo (e.g.
-	// software shipping an "iframe-example.html" with an explanatory paragraph)
-	// carries prose around the iframe, so real visible text means this is not a
-	// bare redirect wrapper.
-	if isFullscreen && visibleTextLen(contentLower) <= 40 {
-		return fmt.Sprintf("Full-screen iframe loading external URL: %s", src)
-	}
-
-	// Even non-fullscreen, check if URL matches known phishing/exfil patterns
-	for _, pattern := range exfilPatterns {
-		if strings.Contains(src, pattern) {
-			return fmt.Sprintf("Iframe loading suspicious external URL matching '%s': %s", pattern, src)
+		// Even non-fullscreen, check if URL matches known phishing/exfil patterns
+		for _, pattern := range exfilPatterns {
+			if strings.Contains(src, pattern) {
+				return fmt.Sprintf("Iframe loading suspicious external URL matching '%s': %s", pattern, src)
+			}
 		}
 	}
 
@@ -1891,7 +1884,7 @@ var kitLoginPageWords = []string{
 func isKitCredentialSinkName(base string) bool {
 	switch strings.ToLower(filepath.Ext(base)) {
 	case ".txt", ".log", ".csv":
-		return isCredentialLogName(base)
+		return IsCredentialLogName(base)
 	default:
 		return false
 	}

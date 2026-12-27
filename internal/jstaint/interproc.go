@@ -333,7 +333,8 @@ func isScheduledCallbackName(name string) bool {
 // plus the heap reachable from them. This is the may-state that callbacks publish
 // to and consume from one another.
 func (a *analysis) sharedState(src *state) *state {
-	out := newState()
+	out := a.newState()
+	*out.work += len(src.env)
 	var roots []value
 	for cv, v := range src.env {
 		if a.isShared(cv) {
@@ -349,6 +350,7 @@ func (a *analysis) sharedState(src *state) *state {
 // and returns the updated may-state.
 func (a *analysis) publishShared(global, src *state) *state {
 	out := global.clone()
+	*out.work += len(out.env) + len(src.env)
 	var roots []value
 	for cv, v := range out.env {
 		if !a.isShared(cv) {
@@ -369,6 +371,7 @@ func (a *analysis) publishShared(global, src *state) *state {
 			continue
 		}
 		if ex, ok := out.env[cv]; ok {
+			*out.work += ex.size() + v.size()
 			merged := mergeValue(ex, v)
 			if storable(merged) {
 				out.setEnv(cv, merged)
@@ -411,6 +414,7 @@ func mergeReachableHeap(src, dst *state, roots []value) {
 		}
 		if ex, ok := dst.heap[id]; ok {
 			if ex != o {
+				*dst.work += ex.size() + o.size()
 				dst.installObject(id, mergeObject(ex, o))
 			}
 		} else {
@@ -444,6 +448,7 @@ func reachableAllocs(st *state, roots []value) []allocID {
 		if o == nil {
 			continue
 		}
+		*st.work += o.size()
 		for _, fv := range o.fields {
 			push(fv)
 		}
@@ -533,7 +538,7 @@ func (a *analysis) analyzeCallee(fn *funcInfo, args []value, st *state) value {
 	// The callee shares the caller's heap identities, so its object mutations and
 	// outer-variable writes flow back by unioning its exit state. Invocation-local
 	// bindings are removed so they cannot seed a later call.
-	effects := mergeExitStates(exits)
+	effects := a.mergeExitStates(exits)
 	if fn.async && len(a.suspensions) > suspensionStart {
 		// The complete exit state is callback-published because the continuation
 		// can run later. A second pass stops each path at its first await and keeps
@@ -560,12 +565,12 @@ func (a *analysis) analyzeAsyncPrefix(fn *funcInfo, args []value, caller *state)
 	exits := a.popReturnExits(sub)
 	a.retStack = a.retStack[:len(a.retStack)-1]
 	a.stopAtAwait = previousStop
-	return mergeExitStates(exits)
+	return a.mergeExitStates(exits)
 }
 
-func mergeExitStates(exits []functionExit) *state {
+func (a *analysis) mergeExitStates(exits []functionExit) *state {
 	if len(exits) == 0 {
-		return newState()
+		return a.newState()
 	}
 	out := exits[0].state.clone()
 	for i := 1; i < len(exits); i++ {
