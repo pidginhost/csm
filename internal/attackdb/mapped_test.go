@@ -46,3 +46,30 @@ func TestRecordFindingIgnoresUnmappedCheck(t *testing.T) {
 		t.Fatalf("unmapped checks created a record: %+v", rec)
 	}
 }
+
+// Only the finding CSM raises once a source has earned a block counts. The
+// denies behind it and the summaries describe the same requests, and denies
+// also reach ordinary visitors.
+func TestWAFEscalationScoresOncePerSource(t *testing.T) {
+	const ip = "203.0.113.9"
+	db := newTestDB(t)
+	record := func(check string) {
+		db.RecordFinding(alert.Finding{Check: check, Message: "fixture", Severity: alert.Critical, SourceIP: ip, Timestamp: time.Now()})
+	}
+	for _, check := range []string{
+		"modsec_block_realtime", "modsec_warning_realtime", "modsec_low_confidence_burst",
+		"modsec_classifier_gap", "waf_attack_blocked",
+	} {
+		record(check)
+	}
+	if rec := db.LookupIP(ip); rec != nil {
+		t.Fatalf("requests before the escalation created a record: %+v", rec)
+	}
+	for n, check := range []string{"modsec_block_escalation", "modsec_csm_block_escalation"} {
+		record(check)
+		rec := db.LookupIP(ip)
+		if rec == nil || rec.EventCount != n+1 || rec.AttackCounts[AttackWAFBlock] != n+1 || rec.ThreatScore != 2*(n+1) {
+			t.Fatalf("after %s: record = %+v, want %d WAF events", check, rec, n+1)
+		}
+	}
+}

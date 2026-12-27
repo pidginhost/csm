@@ -95,6 +95,7 @@ func fromStoreIPRecord(sr *store.IPRecord) *IPRecord {
 		AttackCounts:        make(map[AttackType]int, len(sr.AttackCounts)),
 		Accounts:            maps.Clone(sr.Accounts),
 		AuthSuccessAccounts: maps.Clone(sr.AuthSuccessAccounts),
+		wafObservations:     maps.Clone(sr.WAFObservations),
 	}
 	for k, v := range sr.AttackCounts {
 		rec.AttackCounts[AttackType(k)] = v
@@ -278,7 +279,17 @@ func (db *DB) saveRecords() {
 	// lock as the marshal and swap dirtyIPs before disk I/O, so mutations
 	// during the write land in a fresh set. Failed writes requeue the snapshot.
 	db.mu.Lock()
-	data, err := json.Marshal(db.records)
+	// Use the same private fields as bbolt without exposing log positions
+	// on the public IPRecord or copying its count maps under the lock.
+	type diskRecord struct {
+		*IPRecord
+		WAFObservations map[string]time.Time `json:"waf_observations,omitempty"`
+	}
+	records := make(map[string]diskRecord, len(db.records))
+	for ip, rec := range db.records {
+		records[ip] = diskRecord{rec, rec.wafObservations}
+	}
+	data, err := json.Marshal(records)
 	var drained []string
 	for ip := range db.deletedIPs {
 		drained = append(drained, ip)
@@ -343,6 +354,7 @@ func toStoreIPRecord(rec *IPRecord) store.IPRecord {
 		AttackCounts:        make(map[string]int, len(rec.AttackCounts)),
 		Accounts:            make(map[string]int, len(rec.Accounts)),
 		AuthSuccessAccounts: maps.Clone(rec.AuthSuccessAccounts),
+		WAFObservations:     maps.Clone(rec.wafObservations),
 	}
 	for k, v := range rec.AttackCounts {
 		sr.AttackCounts[string(k)] = v
