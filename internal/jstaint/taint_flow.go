@@ -204,8 +204,8 @@ func (a *analysis) analyzeExprStmt(expr js.IExpr, st *state) {
 // allows, so the write and its right side are may-state.
 func (a *analysis) handleAssign(be *js.BinaryExpr, st *state) value {
 	v := a.assign(be, st)
-	if len(v.fns) != 0 {
-		if name, ok := assignedPropName(be.X); ok && isEventProp(name) {
+	if name, ok := assignedPropName(be.X); ok && isEventProp(name) {
+		if _, literal := ungroupExpr(be.Y).(*js.LiteralExpr); !literal {
 			a.registerListener(value{fns: v.fns}, isDOMHandlerProp(name), st)
 		}
 	}

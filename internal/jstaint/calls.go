@@ -388,6 +388,9 @@ func lacksMethod(st *state, v value, name string) bool {
 // registerListener starts the handler of an event: a function, or an object
 // with a handleEvent method.
 func (a *analysis) registerListener(handler value, key bool, st *state) {
+	if key && len(handler.fns) == 0 && len(handler.allocs) == 0 {
+		a.handlerLost = true
+	}
 	for _, fn := range handler.fns {
 		a.addRoot(rootSite{fn: fn, key: key, event: true, argCount: 1})
 	}
@@ -424,22 +427,23 @@ type callStep struct {
 type stepRun struct{ root, run, again int }
 
 // maxFollowAgain bounds how often a call inside a called function is followed
-// again for the sake of other functions or objects.
+// again for the sake of functions or objects that are not relevant.
 const maxFollowAgain = 2
 
 // worthFollowing decides whether a call inside a called function is analyzed.
 // One callback follows each such call, once in every run, which finds what the
 // call sets up. After that a key, its event or a browser object is always worth
-// it, and other functions and objects a few times, because the number of paths
-// through nested calls has no useful bound.
+// it, and so is every relevant function or object once. Others are followed a few
+// times, because the number of paths through nested calls has no useful bound.
 func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool {
 	step := callStep{site: inv.site, fn: fn}
+	isNew := a.passesNew(step, inv, st)
 	last, known := a.followed[step]
 	if !known || last.root < 0 && a.root >= 0 || last.root == a.root && last.run != a.run {
 		a.followed[step] = stepRun{root: a.root, run: a.run, again: last.again}
 		return true
 	}
-	if a.handlesKey(inv, st) || slices.ContainsFunc(inv.args, func(v value) bool { return v.host&^(hostTexts|hostTimer) != 0 }) {
+	if isNew || a.handlesKey(inv, st) || slices.ContainsFunc(inv.args, func(v value) bool { return v.host&^(hostTexts|hostTimer) != 0 }) {
 		return true
 	}
 	if last.again < maxFollowAgain && (len(inv.this.allocs) != 0 ||

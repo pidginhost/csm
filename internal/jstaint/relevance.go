@@ -9,7 +9,7 @@ import (
 // Large scripts call most of their functions with values that have nothing to do
 // with keys, from more places than can be followed. A function is relevant when
 // its own code, or that of a function it names, can read a key, handle a key
-// event or send data. A limit on what is followed makes an exception for those.
+// event or send data. The limits on repeated work do not apply to those.
 
 // relevantProp reports whether a property of this name takes part in reading or
 // sending keys.
@@ -132,6 +132,46 @@ func (c *relevanceCollector) Exit(n js.INode) {
 	if c.function(n) != nil {
 		c.open = c.open[:len(c.open)-1]
 	}
+}
+
+// passing is one function or browser object handed over by a call.
+type passing struct {
+	step callStep
+	fn   *funcInfo
+	id   allocID
+}
+
+// passesNew reports whether a call hands over something relevant, itself or in an
+// object, that it did not hand over before.
+func (a *analysis) passesNew(step callStep, inv invocation, st *state) bool {
+	found := false
+	note := func(p passing) {
+		if !a.passed[p] {
+			a.passed[p], found = true, true
+		}
+	}
+	noteFuncs := func(fns funcSet) {
+		a.budget.work += len(fns)
+		for _, fn := range fns {
+			if fn.relevant {
+				note(passing{step: step, fn: fn})
+			}
+		}
+	}
+	for _, v := range append([]value{inv.this}, inv.args...) {
+		noteFuncs(v.fns)
+		for ref := range v.allocs {
+			o := st.object(ref.id)
+			if o == nil {
+				continue
+			}
+			if o.sends() {
+				note(passing{step: step, id: ref.id})
+			}
+			noteFuncs(o.union(&a.budget.work).fns)
+		}
+	}
+	return found
 }
 
 // relevant reports whether o holds something that takes part in reading or

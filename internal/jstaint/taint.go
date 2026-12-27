@@ -81,8 +81,14 @@ type analysis struct {
 	// sockets is set once the file opens a WebSocket.
 	sockets bool
 	awaits  []flowExit
+	// passed holds what calls inside called functions handed over.
+	passed map[passing]bool
+	// coldWork counts the work of running callbacks again that handled no key.
+	coldWork int
 	// keyLost is set once a key went to an unknown function or object.
 	keyLost bool
+	// handlerLost is set once an unknown value became a key handler.
+	handlerLost bool
 	// unfollowed is set once something that matters for keys was given to too many
 	// functions to follow.
 	unfollowed bool
@@ -165,6 +171,7 @@ func newAnalysis(ctx context.Context, ast *js.AST, budget *resourceBudget) *anal
 		reach:       newReachability(),
 		funcHome:    funcHome,
 		followed:    map[callStep]stepRun{},
+		passed:      map[passing]bool{},
 		root:        -1,
 		written:     map[place]int{},
 		timers:      &codeTimers{},
@@ -206,22 +213,24 @@ func (a *analysis) analyzeReachable(ast *js.AST) {
 		ran := false
 		for i := 0; i < len(a.reach.roots); i++ {
 			root := &a.reach.roots[i]
-			if root.waiting && !root.urgent() && a.budget.work > maxColdWork {
-				root.settled = true
-			}
+			root.settled = root.settled || root.cold && a.coldDone()
 			if root.settled {
 				continue
 			}
 			ran = true
+			cold, before := root.cold, a.budget.work
 			if global = a.analyzeRoot(i, global); global == nil {
 				return
+			}
+			if cold {
+				a.coldWork += a.budget.work - before
 			}
 		}
 		if !ran {
 			// Nothing a callback reads has changed since it was analyzed.
 			before := len(a.reach.roots)
 			a.addUnfollowedRoots()
-			if len(a.reach.roots) == before && (a.budget.work > maxColdWork || !a.reach.wake()) {
+			if len(a.reach.roots) == before && (a.coldDone() || !a.reach.wake()) {
 				return
 			}
 		}
@@ -231,11 +240,21 @@ func (a *analysis) analyzeReachable(ast *js.AST) {
 	}
 }
 
+// coldDone reports whether callbacks that have handled no key run no more.
+func (a *analysis) coldDone() bool {
+	limit := maxColdWork
+	if a.handlerLost {
+		limit = maxStateWork / 2
+	}
+	return a.coldWork > limit && !a.keyLost && !a.reach.keyKept
+}
+
 // analyzeRoot runs one callback on the shared state and returns the state with
 // the callback's effects, or nil when the analysis has to stop.
 func (a *analysis) analyzeRoot(index int, global *state) *state {
-	a.reach.roots[index].settled, a.reach.roots[index].waiting = true, false
-	root := a.reach.roots[index] // a copy, because the run can add roots
+	started := &a.reach.roots[index]
+	started.settled, started.waiting, started.cold = true, false, false
+	root := *started // a copy, because the run can add roots
 	a.root = index
 	a.run++
 	a.vars.reads = map[entryKey]struct{}{}

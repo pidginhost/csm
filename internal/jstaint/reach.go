@@ -22,14 +22,16 @@ type rootSite struct {
 	// hot is set once the callback handled a key or its event.
 	hot bool
 	// waiting is set when something the callback read has changed and it was not
-	// analyzed again.
-	waiting bool
+	// analyzed again, because it has handled no key. cold is set when it is to run
+	// again all the same.
+	waiting, cold bool
 }
 
-// shortcut: in a script that needs more than maxColdWork, a function that no
-// event or timer starts and that never meets a key is analyzed once. A key that
-// takes such functions in the reverse order can then be missed. Lift it when
-// repeated runs of large bundles fit the work limit.
+// maxColdWork bounds the work of analyzing callbacks again that have handled no
+// key. It does not apply once a key is kept or went to something unknown, which
+// such a callback may explain, and is higher once a key handler was unknown.
+// shortcut: a script can need more than the higher limit to set up its handler
+// and is then taken as free of leaks. Report it once large bundles need less.
 const maxColdWork = maxStateWork / 10
 
 type reachableFunction struct {
@@ -54,6 +56,8 @@ type reachability struct {
 	called  map[*funcInfo]int
 	ran     map[*funcInfo]bool
 	dropped map[*funcInfo]bool
+	// keyKept is set once the shared state holds a key or its event.
+	keyKept bool
 	// namesCalled holds the property names whose functions are in called.
 	namesCalled map[string]bool
 
@@ -172,13 +176,14 @@ func (r *reachability) recordReads(root int, reads map[entryKey]struct{}, shared
 // second state has everything the first one has.
 func (r *reachability) unsettle(before, after *state) {
 	changed := func(tree entryTree, key uint32, hot bool) {
+		r.keyKept = r.keyKept || hot
 		for i := range r.readers[entryKey{tree, key}] {
 			*after.work++
 			root := &r.roots[i]
 			root.hot = root.hot || hot
-			if root.urgent() {
-				root.settled = false
-			} else {
+			if root.key || root.hot {
+				root.settled, root.cold = false, false
+			} else if root.settled {
 				root.waiting = true
 			}
 		}
@@ -215,16 +220,12 @@ func (r *reachability) unsettle(before, after *state) {
 	holders.merge(before.holders, after.holders)
 }
 
-// urgent reports whether the root always runs again when something it read has
-// changed.
-func (r *rootSite) urgent() bool { return r.key || r.hot || r.event }
-
 // wake lets the waiting roots run again and reports whether there are any.
 func (r *reachability) wake() bool {
 	found := false
 	for i := range r.roots {
 		if root := &r.roots[i]; root.waiting {
-			root.settled, found = false, true
+			root.settled, root.cold, found = false, true, true
 		}
 	}
 	return found
