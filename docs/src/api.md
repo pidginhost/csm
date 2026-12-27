@@ -1618,7 +1618,7 @@ Disabling delivery preserves the durable backlog and the cumulative loss. Enabli
 
 The generic alert webhook gets two events of CSM's own: the [daily summary](configuration.md#daily-summary) and the [known-customer block alert](auto-response.md#known-customer-block-alert). A phpanel webhook gets neither.
 
-Each event is one JSON object. `text` holds the email body, for chat tools, and `csm` holds the data. With `alerts.webhook.type: discord` CSM sends the text as a Discord message instead, without the data.
+Each event is one JSON object. `text` holds the email body, for chat tools, and `csm` holds the data. With `alerts.webhook.type` set to `discord` or `slack`, CSM sends the text as a chat message instead, without the data.
 
 #### The `daily_summary` event
 
