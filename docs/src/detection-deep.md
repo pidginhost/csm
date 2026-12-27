@@ -800,7 +800,7 @@ These rules apply to all five:
 | OpenCart | The `config.php` + `admin/config.php` pair, both containing `define('DB_DRIVER'` | The `DB_DRIVER` / `DB_HOSTNAME` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` / `DB_PORT` / `DB_PREFIX` constants. |
 | PrestaShop | `config/defines.inc.php` containing `_PS_ROOT_DIR_` | See [PrestaShop](#prestashop). |
 
-CSM reaches each database the way the site's own PHP does. A site configured with `localhost` is read through the MySQL socket, even when the setting also names a port. OpenCart and Drupal are the exception: a port inside the host name selects TCP, except with OpenCart's old `mysql` driver.
+CSM reaches each database the way the site's own PHP does. A site configured with `localhost` is read through the MySQL socket, even when the setting also names a port. OpenCart and Drupal are the exception: a port inside the host name selects TCP, except with OpenCart's old `mysql` driver. A Drupal `unix_socket` setting replaces the host.
 
 #### What is scanned
 

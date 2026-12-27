@@ -176,6 +176,15 @@ func parseDrupalSettings(ctx context.Context, path string) (drupalCreds, error) 
 		dbPass: text.get(field("password"), ""),
 		dbHost: text.unparsedHost(field("host"), field("port")),
 	}
+	// Drupal then connects through the socket and never uses the host. PDO reads
+	// a semicolon in the path as the start of another setting.
+	if socket := field("unix_socket"); socket.Set() {
+		path := text.get(socket, "")
+		if !strings.HasPrefix(path, "/") || strings.Contains(path, ";") || strings.TrimSpace(path) != path {
+			text.err = cmsconfig.ErrUndecidable
+		}
+		found.dbHost = "localhost:" + path
+	}
 	// The queries here use plain table names, and Drupal picks a random one
 	// when the connection is a list.
 	if text.get(field("prefix"), "") != "" || field("0").Defined() {

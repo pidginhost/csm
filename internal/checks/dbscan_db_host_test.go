@@ -86,6 +86,24 @@ func TestOpenCartMySQLDriverHost(t *testing.T) {
 	}
 }
 
+// Drupal connects through unix_socket when it is set and then ignores the host.
+func TestDrupalUnixSocketReplacesTheHost(t *testing.T) {
+	for _, tc := range []struct{ socket, want string }{
+		{"'/run/mysqld/mysqld.sock'", "localhost:/run/mysqld/mysqld.sock"},
+		{"NULL", "127.0.0.1:3307"},
+		{"''", ""},
+		{"'mysqld.sock'", ""},
+		{"'/run/mysqld/mysqld.sock;host=127.0.0.1;port=3308'", ""},
+		{"getenv('DB_SOCKET')", ""},
+	} {
+		creds, err := parseDrupalSettings(context.Background(), writeDBHostConfig(t,
+			"<?php\n$databases['default']['default'] = ['database' => 'd', 'username' => 'u', 'password' => 'p', 'host' => '127.0.0.1', 'port' => '3307', 'unix_socket' => "+tc.socket+"];\n"))
+		if creds.dbHost != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("unix_socket %s = %q, %v; want %q", tc.socket, creds.dbHost, err, tc.want)
+		}
+	}
+}
+
 // PrestaShop opens the socket it is given whatever host comes before it.
 func TestPrestaShopSocketIgnoresItsHost(t *testing.T) {
 	want := "localhost:/run/mysql/shop.sock"
