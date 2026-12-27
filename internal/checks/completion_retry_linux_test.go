@@ -20,28 +20,28 @@ import (
 )
 
 func TestAutoSSLTracksUnreadLogsAcrossRotation(t *testing.T) {
-	const dir = "/var/cpanel/logs/autossl/"
+	const dir = autoSSLTestDir
 	h, st := newFullInputHost(t), openTestState(t)
 	runWithState(t, "ssl_certs", st)
 	h.write(t, "/etc/userdomains", "example.com: alice\nb.example.com: alice\nc.example.com: alice\nd.example.com: alice\n")
-	h.write(t, dir+"b", "certificate installed for b.example.com\n")
-	h.write(t, dir+"c", "certificate issued for c.example.com\n")
-	h.failing = "open " + dir + "b"
-	if got, incomplete := runWithState(t, "ssl_certs", st); !incomplete || len(got) != 1 || got[0].Details != "certificate issued for c.example.com" {
+	h.write(t, dir+"b/txt", autoSSLInstalled("alice", "b.example.com"))
+	h.write(t, dir+"c/txt", autoSSLInstalled("alice", "c.example.com"))
+	h.failing = "open " + dir + "b/txt"
+	if got, incomplete := runWithState(t, "ssl_certs", st); !incomplete || len(got) != 1 || got[0].Domain != "c.example.com" {
 		t.Errorf("one unread log: incomplete=%v, got %+v", incomplete, got)
 	}
 	h.failing = ""
-	if err := os.Remove(filepath.Join(h.root, dir, "a.log")); err != nil {
+	if err := os.RemoveAll(filepath.Join(h.root, dir, "a")); err != nil {
 		t.Fatal(err)
 	}
-	h.write(t, dir+"d", "certificate issued for d.example.com\n")
+	h.write(t, dir+"d/txt", autoSSLInstalled("alice", "d.example.com"))
 	got, incomplete := runWithState(t, "ssl_certs", st)
-	var lines []string
+	var domains []string
 	for _, f := range got {
-		lines = append(lines, f.Details)
+		domains = append(domains, f.Domain)
 	}
-	if incomplete || !slices.Equal(lines, []string{"certificate installed for b.example.com", "certificate issued for d.example.com"}) {
-		t.Errorf("after rotation: incomplete=%v, got %v", incomplete, lines)
+	if incomplete || !slices.Equal(domains, []string{"b.example.com", "d.example.com"}) {
+		t.Errorf("after rotation: incomplete=%v, got %v", incomplete, domains)
 	}
 	if got, incomplete := runWithState(t, "ssl_certs", st); incomplete || len(got) != 0 {
 		t.Errorf("unchanged logs: incomplete=%v, got %+v", incomplete, got)
@@ -52,18 +52,18 @@ func TestAutoSSLTracksUnreadLogsAcrossRotation(t *testing.T) {
 func TestAutoSSLUpgradesCountWithoutReplayingHistory(t *testing.T) {
 	h, st := newFullInputHost(t), openTestState(t)
 	st.SetRaw("_ssl_autossl_count", "1")
-	const dir = "/var/cpanel/logs/autossl/"
+	const dir = autoSSLTestDir
 	h.write(t, "/etc/userdomains", "example.com: alice\nb.example.com: alice\n")
-	h.write(t, dir+"b", "certificate installed for b.example.com\n")
+	h.write(t, dir+"b/txt", autoSSLInstalled("alice", "b.example.com"))
 	if got, incomplete := runWithState(t, "ssl_certs", st); incomplete || len(got) != 0 {
 		t.Fatalf("first scan: incomplete=%v, got %+v", incomplete, got)
 	}
-	if err := os.Remove(filepath.Join(h.root, dir, "b")); err != nil {
+	if err := os.RemoveAll(filepath.Join(h.root, dir, "b")); err != nil {
 		t.Fatal(err)
 	}
 	h.write(t, "/etc/userdomains", "example.com: alice\nb.example.com: alice\nc.example.com: alice\n")
-	h.write(t, dir+"c", "certificate installed for c.example.com\n")
-	if got, incomplete := runWithState(t, "ssl_certs", st); incomplete || len(got) != 1 || got[0].Details != "certificate installed for c.example.com" {
+	h.write(t, dir+"c/txt", autoSSLInstalled("alice", "c.example.com"))
+	if got, incomplete := runWithState(t, "ssl_certs", st); incomplete || len(got) != 1 || got[0].Domain != "c.example.com" {
 		t.Errorf("same count: incomplete=%v, got %+v", incomplete, got)
 	}
 }

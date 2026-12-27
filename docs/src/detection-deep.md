@@ -1232,12 +1232,15 @@ How findings are grouped:
 
 `ssl_certs` reads the AutoSSL run logs of cPanel and raises one `ssl_cert_issued` Warning when a domain gets its first certificate:
 
+- Only a certificate that AutoSSL installed counts. A failed validation, a refused certificate or a failed installation is not reported.
+- Every new name on the certificate counts, also an alias that joins an existing website.
 - Renewals are not reported. The domains a host already has at the first scan, or when you take a baseline, are recorded without a finding.
 - A subdomain counts as a domain of its own. Names that cPanel adds itself, such as `www.`, `mail.` or `webmail.`, count as their domain.
 - A domain that comes back within 90 days, for example after an account restore, is not new.
 - A scan lists up to 20 new domains per account, and one more finding counts the rest.
 - CSM remembers up to 10,000 domains per account. Above that, a finding says that the certificates of this account are not checked.
-- A run in progress is read again on the next scan. If a log cannot be read, or a scan reaches its limit of 32 MiB of new log text, the check is incomplete and continues there on the next scan.
+- The next scan continues a run in progress where the last one stopped. If a log cannot be read to its end, or a scan reaches its limit of 32 MiB of new log text, the check is incomplete and continues there on the next scan.
+- The check is also incomplete when CSM cannot read every name on a certificate, or when one website gets more than 1,000 new names at once.
 
 ### WAF rule staleness
 

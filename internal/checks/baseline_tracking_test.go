@@ -131,7 +131,7 @@ func trackedCases() []trackedCase {
 	certificate := func(log, domain string) func(*trackedHost) {
 		return func(h *trackedHost) {
 			h.write("/etc/userdomains", "a.example.com: alice\n"+domain+": alice\n")
-			h.write("/var/cpanel/logs/autossl/"+log, "certificate installed for "+domain+"\n")
+			h.write(autoSSLTestDir+log+"/txt", autoSSLInstalled("alice", domain))
 		}
 	}
 	return []trackedCase{

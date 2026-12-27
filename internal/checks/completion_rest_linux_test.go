@@ -40,16 +40,16 @@ func openTestState(t *testing.T) *state.Store {
 
 // The stored position in a log must not move past text that nobody read.
 func TestUnreadAutoSSLLogIsReportedByTheNextScan(t *testing.T) {
-	for _, input := range []string{"open /var/cpanel/logs/autossl/b.log", "read from /var/cpanel/logs/autossl/b.log"} {
+	for _, input := range []string{"open /var/cpanel/logs/autossl/b/txt", "read from /var/cpanel/logs/autossl/b/txt"} {
 		h, st := newFullInputHost(t), openTestState(t)
 		runWithState(t, "ssl_certs", st)
 		h.write(t, "/etc/userdomains", "example.com: alice\nb.example.com: alice\n")
-		h.write(t, "/var/cpanel/logs/autossl/b.log", "certificate installed for b.example.com\n")
-		if err := os.Remove(filepath.Join(h.root, "var/cpanel/logs/autossl/a.log")); err != nil {
+		h.write(t, autoSSLTestDir+"b/txt", autoSSLInstalled("alice", "b.example.com"))
+		if err := os.RemoveAll(filepath.Join(h.root, autoSSLTestDir, "a")); err != nil {
 			t.Fatal(err)
 		}
-		h.write(t, "/var/cpanel/logs/autossl/b2.txt", "")
-		if err := os.Chtimes(filepath.Join(h.root, "var/cpanel/logs/autossl/b2.txt"), time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+		h.write(t, autoSSLTestDir+"b2/txt", "")
+		if err := os.Chtimes(filepath.Join(h.root, autoSSLTestDir, "b2/txt"), time.Unix(1, 0), time.Unix(1, 0)); err != nil {
 			t.Fatal(err)
 		}
 		h.failing = input

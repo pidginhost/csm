@@ -10,15 +10,14 @@ import (
 	"maps"
 	"net/netip"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"golang.org/x/net/idna"
-	"golang.org/x/net/publicsuffix"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -736,6 +735,10 @@ const (
 	// No AutoSSL certificate is valid for longer. A domain that has been away
 	// for this long can only get a new one, never a renewal.
 	autoSSLCertLifetime = 90 * 24 * time.Hour
+	// maxAutoSSLNames bounds the new names waiting for one installation.
+	maxAutoSSLNames = 1000
+
+	autoSSLQuotedName = `\x{201C}([\p{L}\p{M}\p{N}.*_-]+)\x{201D}`
 )
 
 var (
@@ -744,6 +747,9 @@ var (
 	autoSSLReadBudget int64 = 32 << 20
 	// maxAutoSSLDomains bounds the domains remembered per account.
 	maxAutoSSLDomains = 10000
+
+	autoSSLNameRE       = regexp.MustCompile(autoSSLQuotedName)
+	autoSSLInstallingRE = regexp.MustCompile(`^Installing ` + autoSSLQuotedName + `\x{2019}s new certificate`)
 )
 
 // autoSSLServiceNames are the names cPanel puts into the certificate of a
@@ -753,9 +759,19 @@ var autoSSLServiceNames = map[string]bool{
 	"cpcontacts": true, "cpcalendars": true, "autodiscover": true, "autoconfig": true,
 }
 
+// autoSSLRun is how far a log was read and what the text up to there leaves
+// open: a scan can end between the names of a certificate and its installation.
+type autoSSLRun struct {
+	Read int64 `json:"read"`
+	// Names are the new names on the certificates of the current website.
+	Names []string `json:"names,omitempty"`
+	// Site is the website whose installation result comes next.
+	Site string `json:"site,omitempty"`
+}
+
 type autoSSLState struct {
-	// Runs holds how far each log still on disk was read.
-	Runs map[string]int64 `json:"runs"`
+	// Runs holds the logs still on disk.
+	Runs map[string]*autoSSLRun `json:"runs"`
 	// Domains lists by account the domains whose certificates are no longer
 	// new: 0 while the domain is on this host, else when it was last seen. A
 	// nil list means the account has too many to remember.
@@ -799,7 +815,7 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 	}
 	// Older releases stored a count or the log names, without domains.
 	first := prev.Domains == nil
-	next := autoSSLState{Runs: make(map[string]int64), Domains: make(map[string]map[string]int64)}
+	next := autoSSLState{Runs: make(map[string]*autoSSLRun), Domains: make(map[string]map[string]int64)}
 
 	// Take the log sizes before the domain map: every domain named up to
 	// there is in the map unless it was removed again.
@@ -812,24 +828,29 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 		if ctx.Err() != nil {
 			return nil
 		}
-		name := entry.Name()
-		path := filepath.Join(autoSSLLogDir, name)
-		if entry.IsDir() {
-			path = filepath.Join(path, "txt")
+		// The link to a recent run is no run of its own.
+		if !entry.IsDir() {
+			continue
 		}
-		next.Runs[name] = prev.Runs[name]
+		name := entry.Name()
+		path := filepath.Join(autoSSLLogDir, name, "txt")
+		run := prev.Runs[name]
+		if run == nil {
+			run = &autoSSLRun{}
+		}
+		next.Runs[name] = run
 		info, statErr := osFS.Stat(path)
 		if statErr != nil {
 			markCheckIncomplete(ctx, "ssl_certs")
 			continue
 		}
 		if first {
-			next.Runs[name] = info.Size()
+			run.Read = info.Size()
 		}
-		if info.Size() < next.Runs[name] {
-			next.Runs[name] = 0
+		if info.Size() < run.Read {
+			*run = autoSSLRun{}
 		}
-		if info.Size() > next.Runs[name] {
+		if info.Size() > run.Read {
 			unread = append(unread, unreadLog{name, path, info.Size()})
 		}
 	}
@@ -853,47 +874,53 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 
 	var findings []alert.Finding
 	listed, more := make(map[string]int), make(map[string][]string)
-	record := func(line string) {
-		for _, domain := range autoSSLLineDomains(line, owners) {
-			account, gone := owners[domain], int64(0)
-			if account == "" {
-				gone = time.Now().Unix()
-			}
-			if known, ok := accountOf[domain]; ok {
-				next.remember(known, domain, gone)
-				continue
-			}
-			if domains, ok := next.Domains[account]; ok && domains == nil {
-				continue
-			}
-			next.remember(account, domain, gone)
-			accountOf[domain] = account
-			if listed[account] == maxAutoSSLFindings {
-				more[account] = append(more[account], domain)
-				continue
-			}
-			listed[account]++
-			findings = append(findings, alert.Finding{
-				Severity: alert.Warning,
-				Check:    "ssl_cert_issued",
-				Message:  "First AutoSSL certificate for new domain " + domain,
-				Details:  truncate(strings.TrimSpace(line), 300),
-				TenantID: account,
-				Domain:   domain,
-			})
+	record := func(site, domain string) {
+		account, gone := owners[domain], int64(0)
+		if account == "" {
+			account, gone = owners[site], time.Now().Unix()
 		}
+		if known, ok := accountOf[domain]; ok {
+			next.remember(known, domain, gone)
+			return
+		}
+		if domains, ok := next.Domains[account]; ok && domains == nil {
+			return
+		}
+		next.remember(account, domain, gone)
+		accountOf[domain] = account
+		if listed[account] == maxAutoSSLFindings {
+			more[account] = append(more[account], domain)
+			return
+		}
+		listed[account]++
+		findings = append(findings, alert.Finding{
+			Severity: alert.Warning,
+			Check:    "ssl_cert_issued",
+			Message:  "First AutoSSL certificate for new domain " + domain,
+			Details:  "AutoSSL installed the certificate on the website " + site + ".",
+			TenantID: account,
+			Domain:   domain,
+		})
 	}
 	budget := autoSSLReadBudget
 	for _, log := range unread {
 		if ctx.Err() != nil {
 			return findings
 		}
-		from := next.Runs[log.name]
-		size := min(log.size-from, budget)
-		read, readErr := readAutoSSLLines(log.path, from, size, record)
-		next.Runs[log.name] += read
+		run := next.Runs[log.name]
+		size := min(log.size-run.Read, budget)
+		read, readErr := readAutoSSLLines(log.path, run.Read, size, func(line string, cut bool) {
+			installed, complete := run.next(line, cut, owners, accountOf)
+			if !complete {
+				markCheckIncomplete(ctx, "ssl_certs")
+			}
+			for _, domain := range installed {
+				record(installed[0], domain)
+			}
+		})
+		run.Read += read
 		budget -= size
-		if readErr != nil || from+size < log.size {
+		if readErr != nil || run.Read < log.size {
 			markCheckIncomplete(ctx, "ssl_certs")
 		}
 	}
@@ -965,8 +992,8 @@ func (s autoSSLState) carryAutoSSLDomains(prev autoSSLState, owners map[string]s
 
 // readAutoSSLLines passes the complete lines in size bytes at offset to fn
 // and returns how many bytes they take. A line still being written is left
-// for the next scan.
-func readAutoSSLLines(path string, offset, size int64, fn func(string)) (int64, error) {
+// for the next scan. An overlong line is passed cut.
+func readAutoSSLLines(path string, offset, size int64, fn func(line string, cut bool)) (int64, error) {
 	if size <= 0 {
 		return 0, nil
 	}
@@ -985,7 +1012,7 @@ func readAutoSSLLines(path string, offset, size int64, fn func(string)) (int64, 
 		line, truncated, err := readBoundedLineLog(br, maxLogLineBytes)
 		if err == nil || truncated {
 			read = counter.n - int64(br.Buffered())
-			fn(line)
+			fn(line, truncated)
 		}
 		if errors.Is(err, io.EOF) {
 			return read, nil
@@ -996,40 +1023,60 @@ func readAutoSSLLines(path string, offset, size int64, fn func(string)) (int64, 
 	}
 }
 
-// autoSSLLineDomains returns the domains whose certificate a log line reports.
-// The wording belongs to cPanel, so any line that calls a certificate
-// installed or issued counts, and only names in the domain map are domains of
-// this host. A line that names none of them can be about a domain removed
-// since; then every name below a public suffix counts.
-func autoSSLLineDomains(line string, owners map[string]string) []string {
-	line = strings.ToLower(line)
-	if !strings.Contains(line, "installed") && !strings.Contains(line, "issued") {
-		return nil
+// next follows the log by one line. When the line confirms an installation, it
+// returns the website and then the new names on its certificates. An alias is
+// only one of those names: the website can be an old one. complete is false
+// when the line has names that were not read. Texts from other hosts appear
+// within log lines, so only the start of a line counts.
+func (r *autoSSLRun) next(line string, cut bool, owners, known map[string]string) (installed []string, complete bool) {
+	site := r.Site
+	r.Site = ""
+	stamp, text, _ := strings.Cut(line, "]")
+	if !strings.HasPrefix(stamp, "[") {
+		return nil, true
 	}
-	var hosted, other []string
-	for _, name := range strings.FieldsFunc(line, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(".-_*", r)
-	}) {
-		name = strings.Trim(name, ".")
-		if !strings.Contains(name, ".") || len(name) > 253 {
-			continue
-		}
-		if ascii, err := idna.ToASCII(name); err == nil {
-			name = ascii
-		}
-		if owners[name] == "" {
-			if label, domain, _ := strings.Cut(name, "."); autoSSLServiceNames[label] && strings.Contains(domain, ".") {
-				name = domain
+	text = strings.TrimSpace(text)
+	switch {
+	case site != "" && text == "Success!":
+		return append([]string{site}, r.Names...), true
+	case strings.HasPrefix(text, "The system will attempt to renew "), strings.HasPrefix(text, "The system has completed "):
+		r.Names = nil
+	case strings.HasPrefix(text, "Certificate #"):
+		names := autoSSLNameRE.FindAllStringSubmatch(text, -1)
+		complete = !cut && len(names) > 0 && len(names) == strings.Count(text, "\u201c")
+		for _, match := range names {
+			name := autoSSLDomain(match[1], owners)
+			if _, ok := known[name]; ok || slices.Contains(r.Names, name) {
+				continue
 			}
+			if name == "" || len(r.Names) == maxAutoSSLNames {
+				return nil, false
+			}
+			r.Names = append(r.Names, name)
 		}
-		if owners[name] != "" {
-			hosted = append(hosted, name)
-		} else if suffix, icann := publicsuffix.PublicSuffix(name); icann && suffix != name {
-			other = append(other, name)
+		return nil, complete
+	default:
+		if match := autoSSLInstallingRE.FindStringSubmatch(text); match != nil {
+			r.Site = autoSSLDomain(match[1], owners)
 		}
 	}
-	if len(hosted) > 0 {
-		return hosted
+	return nil, true
+}
+
+// autoSSLDomain returns the domain a certificate name stands for, or "" when
+// the name is too long for one.
+func autoSSLDomain(name string, owners map[string]string) string {
+	name = strings.ToLower(name)
+	if ascii, err := idna.ToASCII(name); err == nil {
+		name = ascii
 	}
-	return other
+	if owners[name] == "" {
+		if label, domain, _ := strings.Cut(name, "."); autoSSLServiceNames[label] && strings.Contains(domain, ".") {
+			name = domain
+		}
+	}
+	if len(name) > 253 {
+		return ""
+	}
+	return name
 }

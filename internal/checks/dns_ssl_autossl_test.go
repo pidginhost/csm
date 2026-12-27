@@ -16,8 +16,22 @@ import (
 
 const autoSSLTestDir = "/var/cpanel/logs/autossl/"
 
-func autoSSLInstalled(account, domain string) string {
-	return fmt.Sprintf("5:12:20 AM SUCCESS The system has installed a new certificate onto “%s”’s website “%s”.\n", account, domain)
+const autoSSLStamp = "[2026-01-02T05:12:20Z]\t"
+
+// autoSSLLog is the part of a run that ends with result, for a certificate of
+// website that also names the aliases.
+func autoSSLLog(account, website, result string, aliases ...string) string {
+	names := append([]string{website}, aliases...)
+	return autoSSLStamp + "The system will attempt to renew the SSL certificate for (" + website + ": " + strings.Join(names, " ") + ").\n" +
+		autoSSLStamp + "Certificate #1: “" + strings.Join(names, "” and “") + "”\n" +
+		autoSSLStamp + "Reusing certificate order from DCV (Domain Control Validation) …\n" +
+		autoSSLStamp + "Installing “" + website + "”’s new certificate …\n" +
+		autoSSLStamp + "\t" + result + "\n" +
+		autoSSLStamp + "The system has completed “" + account + "”’s AutoSSL check.\n"
+}
+
+func autoSSLInstalled(account, website string, aliases ...string) string {
+	return autoSSLLog(account, website, "Success!", aliases...)
 }
 
 // autoSSLHost is a cPanel host that hosts domains, given as "domain: account".
@@ -25,7 +39,7 @@ func autoSSLHost(t *testing.T, domains ...string) *trackedHost {
 	t.Helper()
 	h := newTrackedHost(t)
 	h.hosts(domains...)
-	h.run("2026-01-01T00:00:00Z", "The system has completed the AutoSSL check.\n")
+	h.run("2026-01-01T00:00:00Z", autoSSLStamp+"The system has completed “alice”’s AutoSSL check.\n")
 	return h
 }
 
@@ -67,7 +81,7 @@ func TestAutoSSLReportsFirstCertificateOnly(t *testing.T) {
 	if incomplete || !slices.Equal(domains, []string{"new.example.com"}) {
 		t.Fatalf("new certificate: domains %q, incomplete %v", domains, incomplete)
 	}
-	if f := found[0]; f.Check != "ssl_cert_issued" || f.TenantID != "bob" || !strings.Contains(f.Message, "new.example.com") || !strings.Contains(f.Details, "installed a new certificate") {
+	if f := found[0]; f.Check != "ssl_cert_issued" || f.TenantID != "bob" || !strings.Contains(f.Message, "new.example.com") || !strings.Contains(f.Details, "website new.example.com.") {
 		t.Errorf("finding %+v", f)
 	}
 	h.wantCertificates("same logs")
@@ -98,8 +112,11 @@ func TestAutoSSLRunInProgressIsReadToItsEnd(t *testing.T) {
 	second := autoSSLInstalled("alice", "c.example.com")
 	cut := strings.Index(second, "ample.com")
 	h.run("2026-01-02T00:00:00Z", log+second[:cut])
-	h.wantCertificates("first part", "b.example.com")
-	h.wantCertificates("no progress")
+	for scan, want := range [][]string{{"b.example.com"}, nil} {
+		if got, _, incomplete := h.certificates(); !incomplete || !slices.Equal(got, want) {
+			t.Fatalf("half a line, scan %d: domains %q, incomplete %v, want %q", scan, got, incomplete, want)
+		}
+	}
 	h.run("2026-01-02T00:00:00Z", log+second)
 	h.wantCertificates("second part", "c.example.com")
 	h.wantCertificates("finished")
@@ -123,25 +140,136 @@ func TestAutoSSLServiceNamesBelongToTheirDomain(t *testing.T) {
 	h.wantCertificates("a site of its own", "webmail.old.example.com")
 }
 
-// Only a line that says a certificate is there names a new domain, and other
-// names in it are not domains of this host.
+// Only a confirmed installation is a certificate. These lines speak about
+// certificates that are not there, or are texts of other hosts.
 func TestAutoSSLIgnoresOrdinaryLogText(t *testing.T) {
 	h := autoSSLHost(t, "old.example.com: alice")
 	h.wantCertificates("first scan")
 	h.hosts("old.example.com: alice", "new.example.com: alice")
-	h.run("2026-01-02T00:00:00Z", strings.Join([]string{
-		"Log for the AutoSSL run for “alice”: Friday, January 2, 2026 5:12:01 AM GMT+0000 (Let’s Encrypt™)",
-		"5:12:01 AM Analyzing “new.example.com” (website) …",
-		"\t5:12:01 AM ERROR TLS Status: Defective",
-		"\t5:12:01 AM ERROR Defect: NO_SSL: No SSL certificate is installed.",
-		"\t5:12:02 AM WARN Local HTTP DCV error (new.example.com): “new.example.com” does not resolve to any IP addresses on the internet.",
-		"\t5:12:03 AM The system will attempt to renew the SSL certificate for the website (old.example.com: old.example.com www.old.example.com).",
-		"\t5:12:09 AM The SSL certificate is now installed onto the domain “old.example.com” using the IP address “203.0.113.9”; see https://docs.example.org/a.conf.",
-		"5:12:20 AM The system has completed the AutoSSL check.",
-	}, "\n")+"\n")
+	h.run("2026-01-02T00:00:00Z", autoSSLStamp+strings.Join([]string{
+		"Analyzing “new.example.com” (website) …",
+		"\tDefect: NO_SSL: No SSL certificate is installed.",
+		"“provider” is authorized to issue certificates for 3 of this user’s 5 domains.",
+		"The system will attempt to renew the SSL certificate for (new.example.com: new.example.com www.new.example.com).",
+		"\tERROR certificate not issued for “new.example.com”",
+		"\tERROR too many certificates (5) already issued for “new.example.com”, see https://ca.example.org/docs/rate-limits/",
+		"\tLocal HTTP DCV error (new.example.com): got Installing “new.example.com”’s new certificate …",
+		"\tSuccess!",
+		"\tImpediment: TOTAL_DCV_FAILURE: Every domain failed DCV.",
+		"The system has completed “alice”’s AutoSSL check.",
+	}, "\n"+autoSSLStamp)+"\n"+autoSSLInstalled("alice", "old.example.com", "www.old.example.com"))
 	h.wantCertificates("renewal beside a failed validation")
 	h.run("2026-01-03T00:00:00Z", autoSSLInstalled("alice", "new.example.com"))
 	h.wantCertificates("validation passed later", "new.example.com")
+}
+
+func TestAutoSSLFailedInstallationIsNoCertificate(t *testing.T) {
+	h := autoSSLHost(t, "old.example.com: alice")
+	h.wantCertificates("first scan")
+	h.hosts("old.example.com: alice", "new.example.com: alice", "next.example.net: alice")
+	// The next website of the same account follows directly.
+	failed, _, _ := strings.Cut(autoSSLLog("alice", "new.example.com", "Failed.", "www.new.example.com"), autoSSLStamp+"The system has completed")
+	h.run("2026-01-02T00:00:00Z", failed+autoSSLStamp+"\tSuccess!\n"+autoSSLInstalled("alice", "next.example.net"))
+	h.wantCertificates("one failed, one installed", "next.example.net")
+	h.run("2026-01-03T00:00:00Z", autoSSLInstalled("alice", "new.example.com"))
+	h.wantCertificates("installed later", "new.example.com")
+}
+
+// An alias joins the certificate of a website CSM already knows.
+func TestAutoSSLReportsAliasOfKnownWebsite(t *testing.T) {
+	h := autoSSLHost(t, "old.example.com: alice", "b.example.com: bob")
+	h.wantCertificates("first scan")
+	h.hosts("old.example.com: alice", "phish.example.net: alice", "waiting.example.org: alice", "b.example.com: bob")
+	log := autoSSLInstalled("alice", "old.example.com", "www.old.example.com", "phish.example.net", "www.phish.example.net", "gone.example.net")
+	h.run("2026-01-02T00:00:00Z", log+autoSSLInstalled("bob", "b.example.com"))
+	got, found, incomplete := h.certificates()
+	if incomplete || !slices.Equal(got, []string{"phish.example.net", "gone.example.net"}) {
+		t.Fatalf("aliases: domains %q, incomplete %v", got, incomplete)
+	}
+	for _, f := range found {
+		if f.TenantID != "alice" || !strings.Contains(f.Details, "website old.example.com.") {
+			t.Errorf("finding %+v", f)
+		}
+	}
+	h.run("2026-03-01T00:00:00Z", log)
+	h.wantCertificates("renewal")
+}
+
+// A scan can end anywhere in the lines that belong together.
+func TestAutoSSLCertificateSplitBetweenScans(t *testing.T) {
+	log := autoSSLInstalled("alice", "old.example.com", "phish.example.net")
+	installed := strings.Index(log, "Success!\n") + len("Success!\n")
+	for cut := range len(log) {
+		if cut%16 != 0 && log[max(cut-1, 0)] != '\n' {
+			continue
+		}
+		h := autoSSLHost(t, "old.example.com: alice")
+		h.wantCertificates("first scan")
+		h.hosts("old.example.com: alice", "phish.example.net: alice")
+		var want []string
+		if cut >= installed {
+			want = []string{"phish.example.net"}
+		}
+		h.run("2026-01-02T00:00:00Z", log[:cut])
+		whole := cut == 0 || log[cut-1] == '\n'
+		if got, _, incomplete := h.certificates(); incomplete == whole || !slices.Equal(got, want) {
+			t.Fatalf("cut at %d: domains %q, incomplete %v", cut, got, incomplete)
+		}
+		want = nil
+		if cut < installed {
+			want = []string{"phish.example.net"}
+		}
+		h.run("2026-01-02T00:00:00Z", log)
+		h.wantCertificates(fmt.Sprintf("rest after %d", cut), want...)
+	}
+}
+
+// Names that were not read leave a visible gap.
+func TestAutoSSLUnreadNamesAreAGap(t *testing.T) {
+	many := make([]string, maxAutoSSLNames+5)
+	for i := range many {
+		many[i] = fmt.Sprintf("s%d.example.net", i)
+	}
+	renewed := autoSSLInstalled("alice", "old.example.com", "phish.example.net")
+	for name, tc := range map[string]struct {
+		log      string
+		findings int
+	}{
+		"too many names": {autoSSLInstalled("alice", "old.example.com", many...), maxAutoSSLFindings + 1},
+		"long line":      {strings.Replace(renewed, "” and “", "” and "+strings.Repeat(" ", maxLogLineBytes)+"“", 1), 0},
+		"no names":       {strings.Replace(renewed, "“old.example.com” and “phish.example.net”", "2 domains", 1), 0},
+		"unknown form":   {strings.Replace(renewed, "“old.example.com” and “phish.example.net”", "“old.example.com” and “1 more”", 1), 0},
+		"long name":      {strings.Replace(renewed, "“phish.example.net”", "“"+strings.Repeat("a.", 200)+"example.net”", 1), 0},
+	} {
+		h := autoSSLHost(t, "old.example.com: alice", "b.example.com: bob")
+		h.wantCertificates("first scan")
+		h.hosts("old.example.com: alice", "b.example.com: bob", "new.example.org: bob")
+		h.run("2026-01-02T00:00:00Z", tc.log+autoSSLInstalled("bob", "new.example.org"))
+		got, _, incomplete := h.certificates()
+		if !incomplete || len(got) != tc.findings+1 || !slices.Contains(got, "new.example.org") {
+			t.Errorf("%s: %d findings, incomplete %v", name, len(got), incomplete)
+		}
+		if stored := autoSSLStored(t, h).Runs["2026-01-02T00:00:00Z"]; len(stored.Names) != 0 || stored.Site != "" {
+			t.Errorf("%s: finished run keeps %d names and website %q", name, len(stored.Names), stored.Site)
+		}
+		h.wantCertificates(name + ", next scan")
+	}
+}
+
+func TestAutoSSLIgnoresLinksAndFilesBesideTheRuns(t *testing.T) {
+	h := autoSSLHost(t, "old.example.com: alice")
+	h.wantCertificates("first scan")
+	h.hosts("old.example.com: alice", "new.example.com: alice")
+	h.write(autoSSLTestDir+"notes", autoSSLInstalled("alice", "file.example.com"))
+	if err := os.Symlink("2026-01-01T00:00:00Z", filepath.Join(h.root, autoSSLTestDir, "latest")); err != nil {
+		t.Fatal(err)
+	}
+	h.wantCertificates("link and file")
+	h.run("2026-01-02T00:00:00Z", autoSSLInstalled("alice", "new.example.com"))
+	h.wantCertificates("new run", "new.example.com")
+	if stored := autoSSLStored(t, h).Runs; len(stored) != 2 {
+		t.Errorf("%d logs tracked, want the 2 runs", len(stored))
+	}
 }
 
 func autoSSLStored(t *testing.T, h *trackedHost) autoSSLState {
@@ -231,6 +359,34 @@ func TestAutoSSLReadBudgetDelaysButKeepsCertificates(t *testing.T) {
 		}
 	}
 	h.wantCertificates("last part", "new.example.net")
+}
+
+// The budget can also run out within one certificate.
+func TestAutoSSLReadBudgetSplitsCertificate(t *testing.T) {
+	previous := autoSSLReadBudget
+	t.Cleanup(func() { autoSSLReadBudget = previous })
+	log := autoSSLInstalled("alice", "old.example.com", "phish.example.net")
+	for budget := int64(150); budget < int64(len(log)); budget += 50 {
+		h := autoSSLHost(t, "old.example.com: alice")
+		h.wantCertificates("first scan")
+		h.hosts("old.example.com: alice", "phish.example.net: alice")
+		h.run("2026-01-02T00:00:00Z", log)
+		autoSSLReadBudget = budget
+		var all []string
+		for scan := 1; ; scan++ {
+			got, _, incomplete := h.certificates()
+			all = append(all, got...)
+			if !incomplete {
+				break
+			}
+			if scan == 20 {
+				t.Fatalf("budget %d: no end after %d scans", budget, scan)
+			}
+		}
+		if !slices.Equal(all, []string{"phish.example.net"}) {
+			t.Errorf("budget %d: domains %q", budget, all)
+		}
+	}
 }
 
 func TestAutoSSLAccountWithTooManyDomains(t *testing.T) {

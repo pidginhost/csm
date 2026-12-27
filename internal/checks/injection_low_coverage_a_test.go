@@ -1829,7 +1829,7 @@ func TestCheckDNSZoneChangesBulkSuppressed(t *testing.T) {
 func TestCheckSSLCertIssuanceNewActivity(t *testing.T) {
 	callCount := 0
 	log := filepath.Join(t.TempDir(), "autossl.log")
-	if err := os.WriteFile(log, []byte("Certificate for example.com issued successfully\nSSL installed for example.net\n"), 0o600); err != nil {
+	if err := os.WriteFile(log, []byte(autoSSLInstalled("alice", "example.com")+autoSSLInstalled("alice", "example.net")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	withMockOS(t, &mockOS{
@@ -1838,14 +1838,14 @@ func TestCheckSSLCertIssuanceNewActivity(t *testing.T) {
 				callCount++
 				if callCount <= 1 {
 					return []os.DirEntry{
-						testDirEntry{name: "autossl_20260410.log", isDir: false},
-						testDirEntry{name: "autossl_20260411.log", isDir: false},
+						testDirEntry{name: "autossl_20260410", isDir: true},
+						testDirEntry{name: "autossl_20260411", isDir: true},
 					}, nil
 				}
 				return []os.DirEntry{
-					testDirEntry{name: "autossl_20260410.log", isDir: false},
-					testDirEntry{name: "autossl_20260411.log", isDir: false},
-					testDirEntry{name: "autossl_20260413.log", isDir: false},
+					testDirEntry{name: "autossl_20260410", isDir: true},
+					testDirEntry{name: "autossl_20260411", isDir: true},
+					testDirEntry{name: "autossl_20260413", isDir: true},
 				}, nil
 			}
 			return nil, os.ErrNotExist
@@ -1887,7 +1887,7 @@ func TestCheckSSLCertIssuanceNoChange(t *testing.T) {
 		readDir: func(name string) ([]os.DirEntry, error) {
 			if name == "/var/cpanel/logs/autossl" {
 				return []os.DirEntry{
-					testDirEntry{name: "autossl.log", isDir: false},
+					testDirEntry{name: "autossl", isDir: true},
 				}, nil
 			}
 			return nil, os.ErrNotExist

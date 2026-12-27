@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -162,21 +161,20 @@ func FuzzAutoSSLLog(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Cleanup(func() { _ = st.Close() })
-	f.Add([]byte("Certificate for site.example issued\nnothing\ncertificate INSTALLED\n"))
-	f.Add([]byte("installed onto “alice”’s website “www.gone.example.com”.\nissued “münchen.example.net”\n"))
-	f.Add([]byte("installed\x00\xff"))
+	f.Add([]byte(autoSSLInstalled("alice", "site.example", "www.gone.example.com", "münchen.example.net")))
+	f.Add([]byte(autoSSLLog("alice", "site.example", "Failed.") + autoSSLInstalled("alice", "old.example")))
+	f.Add([]byte("[x] Installing “site.example”’s new certificate\n[x] Success!\n[x] Certificate #1: “\x00\xff"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		const dir = "/var/cpanel/logs/autossl"
 		path := fuzzFile(t, "1", data)
 		withMockOS(t, &mockOS{
 			readDir: func(string) ([]os.DirEntry, error) {
-				info, statErr := os.Stat(path)
-				return []os.DirEntry{fs.FileInfoToDirEntry(info)}, statErr
+				return []os.DirEntry{testDirEntry{name: "1", isDir: true}}, nil
 			},
 			readFile: func(string) ([]byte, error) { return []byte("site.example: alice\nold.example: alice\n"), nil },
 			stat:     func(string) (os.FileInfo, error) { return os.Stat(path) },
 			open: func(name string) (*os.File, error) {
-				if name != dir+"/1" {
+				if name != dir+"/1/txt" {
 					return nil, os.ErrNotExist
 				}
 				return os.Open(path)
@@ -188,10 +186,9 @@ func FuzzAutoSSLLog(f *testing.F) {
 			t.Errorf("%d findings from one log", len(found))
 		}
 		for _, finding := range found {
-			lower := strings.ToLower(finding.Details)
 			counted := finding.Domain == "" && strings.Contains(finding.Message, " more new domains of ")
-			if len(finding.Details) > 303 || finding.Domain == "old.example" || !counted && !strings.HasSuffix(finding.Details, "...") && !strings.Contains(lower, "issued") && !strings.Contains(lower, "installed") {
-				t.Errorf("finding %q", finding.Details)
+			if len(finding.Details) > 303 || len(finding.Domain) > 253 || finding.Domain == "old.example" || !counted && !bytes.Contains(data, []byte("Success!")) {
+				t.Errorf("finding %+v", finding)
 			}
 		}
 		if again := CheckSSLCertIssuance(context.Background(), &config.Config{}, st); len(again) != 0 {
