@@ -90,7 +90,7 @@ func TestScanPHPInfoRequiresRealDump(t *testing.T) {
 			return nil, true
 		})
 		ctx, collector := withIncompleteCheckCollector(context.Background())
-		if findings := scanVhostsForExposure(ctx, vhosts, nil, exposureCursor{}); len(findings) != 0 {
+		if findings := scanVhostsForExposure(ctx, vhosts, nil, &exposureCursor{}); len(findings) != 0 {
 			t.Errorf("stub phpinfo produced findings: %+v", findings)
 		}
 		if collector.contains("exposed_files") {
@@ -102,7 +102,7 @@ func TestScanPHPInfoRequiresRealDump(t *testing.T) {
 		withFakePHPInfoBody(t, func(_ context.Context, _, _, _, _ string) ([]byte, bool) {
 			return []byte(realPHPInfoHTML()), true
 		})
-		findings := scanVhostsForExposure(context.Background(), vhosts, nil, exposureCursor{})
+		findings := scanVhostsForExposure(context.Background(), vhosts, nil, &exposureCursor{})
 		if len(findings) != 1 || findings[0].Check != "web_exposed_phpinfo" {
 			t.Fatalf("expected one web_exposed_phpinfo finding, got %+v", findings)
 		}
@@ -113,7 +113,7 @@ func TestScanPHPInfoRequiresRealDump(t *testing.T) {
 			return nil, false
 		})
 		ctx, collector := withIncompleteCheckCollector(context.Background())
-		if findings := scanVhostsForExposure(ctx, vhosts, nil, exposureCursor{}); len(findings) != 0 {
+		if findings := scanVhostsForExposure(ctx, vhosts, nil, &exposureCursor{}); len(findings) != 0 {
 			t.Errorf("unverifiable phpinfo must not be flagged, got %+v", findings)
 		}
 		if !collector.contains("exposed_files") {
@@ -130,7 +130,7 @@ func TestScanPHPInfoRequiresRealDump(t *testing.T) {
 			}
 			return nil, true
 		})
-		findings := scanVhostsForExposure(context.Background(), vhosts, nil, exposureCursor{})
+		findings := scanVhostsForExposure(context.Background(), vhosts, nil, &exposureCursor{})
 		if len(findings) != 1 || !strings.Contains(findings[0].Message, "http://alice.example.com/phpinfo.php") {
 			t.Fatalf("expected HTTP phpinfo finding, got %+v", findings)
 		}
@@ -340,7 +340,7 @@ func TestScanNonPHPInfoSkipsBodyFetch(t *testing.T) {
 		return nil, false
 	})
 
-	findings := scanVhostsForExposure(context.Background(), vhosts, nil, exposureCursor{})
+	findings := scanVhostsForExposure(context.Background(), vhosts, nil, &exposureCursor{})
 	if len(findings) != 1 || findings[0].Check != "web_exposed_db_dump" {
 		t.Fatalf("expected the db dump finding, got %+v", findings)
 	}

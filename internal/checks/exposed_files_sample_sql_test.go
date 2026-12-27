@@ -92,7 +92,7 @@ func TestScanVhostsDemotesOnlySpecificSampleSQL(t *testing.T) {
 
 	findings := scanVhostsForExposure(context.Background(), []vhost{{
 		domain: "example.com", user: "alice", typ: "main", docroot: root, ip: "192.0.2.10",
-	}}, nil, exposureCursor{})
+	}}, nil, &exposureCursor{})
 	if len(findings) != 4 {
 		t.Fatalf("findings = %+v, want four confirmed exposures", findings)
 	}

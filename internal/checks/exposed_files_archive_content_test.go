@@ -267,7 +267,7 @@ func TestArchiveContentLimitMarksExposureScanIncomplete(t *testing.T) {
 	ctx, incomplete := withIncompleteCheckCollector(context.Background())
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", docroot: root, ip: "192.0.2.10",
-	}}, nil, exposureCursor{})
+	}}, nil, &exposureCursor{})
 	if len(findings) != 0 {
 		t.Fatalf("resource-limited archive produced findings: %+v", findings)
 	}

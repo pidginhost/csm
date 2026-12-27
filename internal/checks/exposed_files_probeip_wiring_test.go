@@ -36,7 +36,7 @@ func TestScanVhostsProbesServingIP(t *testing.T) {
 	findings := scanVhostsForExposure(context.Background(), []vhost{{
 		domain: "carbatteries.example", user: "u", typ: "addon",
 		docroot: root, ip: "198.51.100.42",
-	}}, nil, exposureCursor{})
+	}}, nil, &exposureCursor{})
 
 	if rec.host != "198.51.100.42" {
 		t.Fatalf("probe dialed host %q, want the vhost serving IP 198.51.100.42", rec.host)
@@ -58,7 +58,7 @@ func TestScanVhostsWithoutServingIPIsIncompleteAndNotProbed(t *testing.T) {
 
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", user: "u", typ: "main", docroot: root,
-	}}, nil, exposureCursor{})
+	}}, nil, &exposureCursor{})
 
 	if len(findings) != 0 || rec.calls != 0 {
 		t.Fatalf("unaddressed vhost findings = %+v, probe calls = %d; want neither", findings, rec.calls)

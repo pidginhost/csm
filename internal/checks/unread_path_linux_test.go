@@ -596,19 +596,114 @@ func TestLaterScansReachTheRestOfASlowAccount(t *testing.T) {
 	}
 }
 
+// Several slow accounts together must not use up the time of the check. The
+// ones left out keep their findings and go first in the next scan, wherever
+// the panel lists them.
+func TestSlowAccountsShareTheTimeOfTheCheck(t *testing.T) {
+	h := newExposureHost(t)
+	h.addSite(t, "carol", "192.0.2.10:443")
+	h.addRoot(t, "carol", "shop")
+	previous := exposureScanTime
+	exposureScanTime = 20 * time.Millisecond
+	t.Cleanup(func() { exposureScanTime = previous })
+	h.delay = 30 * time.Millisecond
+	fixed := map[string][]string{}
+	for _, user := range []string{"alice", "bob", "carol"} {
+		mustWrite(t, h.path(user+"/public_html/a.sql"), "-- dump")
+		h.answers[user+".example.com/a.sql"] = servedProbe
+		fixed[user] = []string{h.path(user + "/public_html/gone.sql")}
+	}
+	fixed["carol"] = append(fixed["carol"], h.path("carol/shop/gone.sql"))
+	every := slices.Concat(fixed["alice"], fixed["bob"], fixed["carol"])
+	sites, err := os.ReadFile(h.path("userdatadomains"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.SplitAfter(strings.TrimSuffix(string(sites), "\n")+"\n", "\n")
+	for _, user := range []string{"alice", "bob", "carol", "alice", "bob"} {
+		clear(h.probes)
+		wantFiles(t, h.scan(t, "web_exposed_db_dump", every...), slices.DeleteFunc(slices.Clone(every), func(file string) bool {
+			return slices.Contains(fixed[user], file)
+		})...)
+		if want := map[string]int{user + ".example.com/a.sql": 1}; !maps.Equal(h.probes, want) {
+			t.Errorf("asked %v, want %v", h.probes, want)
+		}
+		if got := ChecksStayingIncomplete(); len(got) != 0 {
+			t.Errorf("the whole check counts as incomplete: %v", got)
+		}
+		slices.Reverse(rows)
+		mustWrite(t, h.path("userdatadomains"), strings.Join(rows, ""))
+	}
+	// With time for all of them, no account is left out.
+	exposureScanTime = time.Minute
+	wantFiles(t, h.scan(t, "web_exposed_db_dump", every...))
+	if left, ok := h.st.GetRaw(exposureCursorKey); ok {
+		t.Errorf("position %s is left", left)
+	}
+}
+
+// The last account may start just before the time is up, and its last site
+// may still take one listing and one file.
+func TestExposureScanEndsBeforeItsTimeout(t *testing.T) {
+	file := 4 * exposureProbeTotalTimeout
+	if longest := exposureScanTime + 2*exposureAccountTime + file; longest >= timeoutFor("exposed_files") {
+		t.Errorf("a scan can take %s, but the check stops after %s", longest, timeoutFor("exposed_files"))
+	}
+}
+
+// An account decides how many folders there are to list.
+func TestSlowListingStops(t *testing.T) {
+	h := newExposureHost(t)
+	previous := exposureAccountTime
+	exposureAccountTime = 20 * time.Millisecond
+	t.Cleanup(func() { exposureAccountTime = previous })
+	docroot, listed := h.path("alice/public_html"), 0
+	withMockOS(t, &mockOS{
+		readFile: os.ReadFile, stat: os.Stat, lstat: os.Lstat, open: os.Open,
+		readDir: func(name string) ([]os.DirEntry, error) {
+			if strings.HasPrefix(name, docroot) {
+				listed++
+				time.Sleep(30 * time.Millisecond)
+			}
+			return os.ReadDir(name)
+		},
+	})
+	mustWrite(t, filepath.Join(docroot, "a.sql"), "-- dump")
+	h.answers["alice.example.com/a.sql"] = servedProbe
+	for i := range 10 {
+		mustWrite(t, filepath.Join(docroot, fmt.Sprint(i), "b.sql"), "-- dump")
+	}
+	deep := filepath.Join(docroot, "9/b.sql")
+	for range stuckCheckRuns {
+		listed = 0
+		wantFiles(t, h.scan(t, "web_exposed_db_dump", deep, filepath.Join(docroot, "9/gone.sql")), deep)
+		if listed != 1 {
+			t.Errorf("listed %d folders, want 1", listed)
+		}
+		if !hasFindingPath(h.st.LatestFindings(), "web_exposed_db_dump", filepath.Join(docroot, "a.sql")) {
+			t.Error("a listed file was not checked")
+		}
+	}
+	h.answers["alice.example.com/9/b.sql"] = blockedProbe
+	wantFiles(t, h.scan(t, "web_exposed_db_dump", deep))
+	if got := slices.Sorted(maps.Keys(SitesStayingUnread())); !slices.Equal(got, []string{docroot}) {
+		t.Errorf("reported %q, want the site that takes too long", got)
+	}
+}
+
 // A damaged or outdated position must not leave anything out.
 func TestExposureCursorThatDoesNotFit(t *testing.T) {
 	h := newExposureHost(t)
 	docroot := h.path("alice/public_html")
 	mustWrite(t, filepath.Join(docroot, "a.sql"), "-- dump")
-	for _, raw := range []string{"null", "[]", "{", fmt.Sprintf(`{"alice": 7, %q: -1, "gone": 2}`, docroot), fmt.Sprintf(`{%q: 1}`, docroot)} {
+	for _, raw := range []string{"null", "[]", "{", `{"account": "zoe"}`, fmt.Sprintf(`{"at": {"alice": 7, %q: -1, "gone": 2}}`, docroot), fmt.Sprintf(`{"at": {%q: 1}}`, docroot)} {
 		clear(h.probes)
 		h.st.SetRaw(exposureCursorKey, raw)
 		h.scan(t, "web_exposed_db_dump")
 		if h.probes["alice.example.com/a.sql"] != 1 {
 			t.Errorf("%s: asked %v", raw, h.probes)
 		}
-		if left, ok := h.st.GetRaw(exposureCursorKey); ok && left != `{"alice":7}` {
+		if left, ok := h.st.GetRaw(exposureCursorKey); ok && left != `{"at":{"alice":7}}` {
 			t.Errorf("%s: position %s is left", raw, left)
 		}
 	}
@@ -621,14 +716,43 @@ func TestInterruptedExposureScanKeepsItsStart(t *testing.T) {
 	docroot := h.path("alice/public_html")
 	mustWrite(t, filepath.Join(docroot, "a.sql"), "-- dump")
 	mustWrite(t, filepath.Join(docroot, "b.sql"), "-- dump")
-	want := fmt.Sprintf(`{%q:1}`, docroot)
+	want := fmt.Sprintf(`{"at":{%q:1}}`, docroot)
 	h.st.SetRaw(exposureCursorKey, want)
 	h.delay = 300 * time.Millisecond
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer time.AfterFunc(200*time.Millisecond, cancel).Stop()
 	CheckExposedFiles(ctx, &config.Config{}, h.st)
 	if got, _ := h.st.GetRaw(exposureCursorKey); got != want {
 		t.Errorf("position %s, want %s", got, want)
+	}
+}
+
+// A folder that takes longer to list than the whole check may take holds up
+// its own account only.
+func TestExposureTimeoutDoesNotRepeatForOtherAccounts(t *testing.T) {
+	h := newExposureHost(t)
+	previous := timeoutForFunc
+	timeoutForFunc = func(string) time.Duration { return time.Second }
+	t.Cleanup(func() { timeoutForFunc = previous })
+	withMockOS(t, &mockOS{
+		readFile: os.ReadFile, stat: os.Stat, lstat: os.Lstat, open: os.Open,
+		readDir: func(name string) ([]os.DirEntry, error) {
+			if strings.HasPrefix(name, h.path("alice")) {
+				time.Sleep(1200 * time.Millisecond)
+			}
+			return os.ReadDir(name)
+		},
+	})
+	leak := h.path("bob/public_html/a.sql")
+	mustWrite(t, leak, "-- dump")
+	h.answers["bob.example.com/a.sql"] = servedProbe
+	h.scan(t, "web_exposed_db_dump")
+	if len(h.probes) != 0 {
+		t.Fatalf("asked %v, want no time for it", h.probes)
+	}
+	h.scan(t, "web_exposed_db_dump")
+	if !hasFindingPath(h.st.LatestFindings(), "web_exposed_db_dump", leak) {
+		t.Error("the other account was never checked")
 	}
 }
 

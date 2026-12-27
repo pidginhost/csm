@@ -74,7 +74,7 @@ func TestScanVhostsForExposure(t *testing.T) {
 	}}
 	withFakeProbe(t, probe)
 
-	findings := scanVhostsForExposure(context.Background(), vhosts, nil, exposureCursor{})
+	findings := scanVhostsForExposure(context.Background(), vhosts, nil, &exposureCursor{})
 
 	if len(findings) != 2 {
 		t.Fatalf("expected 2 confirmed findings, got %d: %+v", len(findings), findings)
@@ -118,7 +118,7 @@ func TestScanVhostsRespectsContextCancellation(t *testing.T) {
 
 	findings := scanVhostsForExposure(ctx, []vhost{
 		{domain: "alice.example.com", user: "alice", docroot: site},
-	}, nil, exposureCursor{})
+	}, nil, &exposureCursor{})
 	if len(findings) != 0 {
 		t.Errorf("cancelled scan should emit nothing, got %d", len(findings))
 	}
@@ -213,7 +213,7 @@ func TestScanVhostsPreservesFindingsWhenProbeIsUnreachable(t *testing.T) {
 
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", user: "alice", typ: "main", docroot: root, ip: "192.0.2.10",
-	}}, nil, exposureCursor{})
+	}}, nil, &exposureCursor{})
 
 	if len(findings) != 0 {
 		t.Fatalf("unreachable probe findings = %+v, want none", findings)
@@ -236,7 +236,7 @@ func TestScanVhostsPreservesFindingsWhenProbeIsPartial(t *testing.T) {
 
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", user: "alice", typ: "main", docroot: root, ip: "192.0.2.10",
-	}}, nil, exposureCursor{})
+	}}, nil, &exposureCursor{})
 
 	if len(findings) != 0 {
 		t.Fatalf("partial blocked probe findings = %+v, want none", findings)
@@ -255,7 +255,7 @@ func TestScanVhostsPreservesFindingsWhenDocrootIsUnreadable(t *testing.T) {
 
 	findings := scanVhostsForExposure(ctx, []vhost{{
 		domain: "example.com", user: "alice", typ: "main", docroot: docroot, ip: "192.0.2.10",
-	}}, nil, exposureCursor{})
+	}}, nil, &exposureCursor{})
 
 	if len(findings) != 0 {
 		t.Fatalf("unreadable docroot findings = %+v, want none", findings)

@@ -55,7 +55,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 - One account can no longer keep fixed phishing and exposed-file findings of other accounts listed with a file CSM cannot read.
-- An account with a slow website or many large archives can no longer stop the exposed-file check for other accounts.
+- Accounts with slow websites or many large archives can no longer stop the exposed-file check for other accounts.
 
 ### Changed
 

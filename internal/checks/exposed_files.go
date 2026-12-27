@@ -81,9 +81,10 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 	}
 	next := loadExposureCursor(st)
 	findings := scanVhostsForExposure(ctx, dedupVhostsByDocroot(vhosts), cfg, next, earlier...)
-	// The findings of an interrupted scan or a preview are not stored, so the
-	// next scan has to look at the same files again.
-	if st != nil && ctx.Err() == nil && !previewScan(ctx, st) {
+	// The findings of a preview or of a scan that the daemon cancels are not
+	// stored, so the next scan has to look at the same files again. After its
+	// timeout a check keeps what it found.
+	if st != nil && !errors.Is(ctx.Err(), context.Canceled) && !previewScan(ctx, st) {
 		storeExposureCursor(st, next)
 	}
 	return findings
@@ -92,33 +93,39 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 const exposureCursorKey = "_exposed_files_cursor"
 
 // exposureCursor says where the next scan starts with what this one had no
-// time for: by account the index of the document root, and by document root
-// the index of the file.
-type exposureCursor map[string]int
+// time for.
+type exposureCursor struct {
+	// Account is the first account left out. A name, unlike an index, still
+	// fits after accounts are added or removed.
+	Account string `json:"account,omitempty"`
+	// At holds by account the index of the document root, and by document
+	// root the index of the file.
+	At map[string]int `json:"at,omitempty"`
+}
 
-func (c exposureCursor) start(key string, count int) int {
-	if at := c[key]; at >= 0 && at < count {
+func (c *exposureCursor) start(key string, count int) int {
+	if at := c.At[key]; at >= 0 && at < count {
 		return at
 	}
 	return 0
 }
 
-func loadExposureCursor(st *state.Store) exposureCursor {
-	next := exposureCursor{}
+func loadExposureCursor(st *state.Store) *exposureCursor {
+	next := &exposureCursor{}
 	if st == nil {
 		return next
 	}
 	if raw, ok := st.GetRaw(exposureCursorKey); ok {
-		if err := json.Unmarshal([]byte(raw), &next); err != nil || next == nil {
-			return exposureCursor{}
+		if err := json.Unmarshal([]byte(raw), next); err != nil {
+			return &exposureCursor{}
 		}
 	}
 	return next
 }
 
-func storeExposureCursor(st *state.Store, next exposureCursor) {
+func storeExposureCursor(st *state.Store, next *exposureCursor) {
 	var err error
-	if len(next) == 0 {
+	if next.Account == "" && len(next.At) == 0 {
 		err = st.DeleteRawAndSave(exposureCursorKey)
 	} else {
 		var raw []byte
@@ -186,26 +193,51 @@ func preferredProbeVhost(vh vhost) bool {
 // archives there are, and must not use up the time of the check.
 var exposureAccountTime = 2 * time.Minute
 
+// exposureScanTime is how long one scan starts with further accounts. The one
+// it is at when the time is up still gets its share, so the rest of the
+// timeout has to cover that.
+var exposureScanTime = 10 * time.Minute
+
 // scanVhostsForExposure walks each vhost's docroot, classifies candidate files,
 // confirms the server serves them, and emits a finding per confirmed exposure.
 // It starts where next says and leaves there where the next scan has to start.
 // earlier names the files that already have a finding.
-func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config, next exposureCursor, earlier ...string) []alert.Finding {
+func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config, next *exposureCursor, earlier ...string) []alert.Finding {
 	depth := exposureScanDepth(cfg)
-	var users []string
 	sites := make(map[string][]vhost)
 	known := make(map[string]bool)
 	for _, vh := range vhosts {
-		if sites[vh.user] == nil {
-			users = append(users, vh.user)
-		}
 		sites[vh.user] = append(sites[vh.user], vh)
 		known[vh.user], known[vh.docroot] = true, true
 	}
-	maps.DeleteFunc(next, func(key string, _ int) bool { return !known[key] })
+	maps.DeleteFunc(next.At, func(key string, _ int) bool { return !known[key] })
+	if next.At == nil {
+		next.At = make(map[string]int)
+	}
+	// The order of the domain map depends on the domains an account adds. By
+	// name, every account gets its turn.
+	users := slices.Sorted(maps.Keys(sites))
+	first, _ := slices.BinarySearch(users, next.Account)
+	next.Account = ""
 	var findings []alert.Finding
-	for _, user := range users {
-		findings = append(findings, scanAccountForExposure(ctx, sites[user], depth, next, earlier)...)
+	started := time.Now()
+	for i := range users {
+		user := users[(first+i)%len(users)]
+		if time.Since(started) < exposureScanTime {
+			findings = append(findings, scanAccountForExposure(ctx, sites[user], depth, next, earlier)...)
+			if ctx.Err() != nil {
+				// The account that used up the timeout must not do so first again.
+				next.Account = users[(first+i+1)%len(users)]
+				return findings
+			}
+			continue
+		}
+		for _, vh := range sites[user] {
+			markCheckIncomplete(withScannedSite(ctx, vh.docroot), "exposed_files")
+		}
+		if next.Account == "" {
+			next.Account = user
+		}
 	}
 	return findings
 }
@@ -213,7 +245,7 @@ func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Conf
 // scanAccountForExposure scans the sites of one account for as long as an
 // account may take. When it cannot get to all of them, the next scan starts
 // with the first one left out, so one slow site never hides the others.
-func scanAccountForExposure(ctx context.Context, vhosts []vhost, depth int, next exposureCursor, earlier []string) []alert.Finding {
+func scanAccountForExposure(ctx context.Context, vhosts []vhost, depth int, next *exposureCursor, earlier []string) []alert.Finding {
 	var findings []alert.Finding
 	var spent time.Duration
 	user, leftOut := vhosts[0].user, false
@@ -231,13 +263,13 @@ func scanAccountForExposure(ctx context.Context, vhosts []vhost, depth int, next
 		}
 		markCheckIncomplete(siteCtx, "exposed_files")
 		if !leftOut {
-			next[user], leftOut = at, true
+			next.At[user], leftOut = at, true
 		}
 	}
 	return findings
 }
 
-func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.Duration, next exposureCursor, earlier []string) []alert.Finding {
+func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.Duration, next *exposureCursor, earlier []string) []alert.Finding {
 	host := probeHost(vh)
 	if host == "" {
 		// A loopback fallback is not a meaningful reachability check:
@@ -258,7 +290,7 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.
 	defer func() { *spent += listed }()
 	var findings []alert.Finding
 	first, leftOut := next.start(vh.docroot, len(paths)), false
-	delete(next, vh.docroot)
+	delete(next.At, vh.docroot)
 	for i := range paths {
 		if ctx.Err() != nil {
 			return findings
@@ -276,7 +308,7 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.
 		if *spent >= exposureAccountTime {
 			markUnreadPath(ctx, "exposed_files", path)
 			if !leftOut {
-				next[vh.docroot], leftOut = at, true
+				next.At[vh.docroot], leftOut = at, true
 			}
 			continue
 		}
@@ -368,10 +400,10 @@ func exposureScanDepth(cfg *config.Config) int {
 }
 
 // walkExposureCandidates returns files under docroot down to maxDepth directory
-// levels, capped at exposureMaxFilesPerRoot to bound I/O on large trees, and
-// reports whether that was all of them. It marks what it could not read. It
-// visits shallower directories first so a large cache subtree cannot consume
-// the cap before root-level leaks are considered.
+// levels, capped at exposureMaxFilesPerRoot and exposureAccountTime to bound
+// I/O on large trees, and reports whether that was all of them. It marks what
+// it could not read. It visits shallower directories first so a large cache
+// subtree cannot consume the cap before root-level leaks are considered.
 func walkExposureCandidates(ctx context.Context, docroot string, maxDepth int) ([]string, bool) {
 	return walkExposureCandidatesLimit(ctx, docroot, maxDepth, exposureMaxFilesPerRoot)
 }
@@ -388,7 +420,8 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 	queuedDirs := 1
 	var out []string
 	complete, capped := true, false
-	for len(queue) > 0 && len(out) < maxFiles {
+	started := time.Now()
+	for len(queue) > 0 && len(out) < maxFiles && time.Since(started) < exposureAccountTime {
 		if ctx.Err() != nil {
 			return out, false
 		}
