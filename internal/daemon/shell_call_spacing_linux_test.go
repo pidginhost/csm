@@ -357,3 +357,73 @@ func TestPackedPayloadInUploadsKeepsItsCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestPHPConfirmationRespectsIdentifiers(t *testing.T) {
+	for _, src := range []string{
+		"<?php $cmd = $_POST['title'];\nexec/**/($CMD);",
+		"<?php $_post = 'uptime'; exec/**/($_post);",
+		"<?php namespace App; $namespace = 'app'; echo $namespace; exec/**/($_POST['title']);",
+		"<?php namespace Caf\xc3\xa9; exec/**/($_POST['title']);",
+		"<?php caf\xc3\xa9exec/**/($_POST['title']);",
+		"<?php use function Vendor\\read as file_get_contents; exec/**/(file_get_contents('php://input'));",
+		"<?php use function Vendor\\decode as base64_decode; eval/**/(base64_decode('QUFBQUFBQUFB'));",
+	} {
+		if confirmedPHPExecutionData([]byte(src)) {
+			t.Errorf("confirmed %q", src)
+		}
+	}
+}
+
+func TestRealtimeUnrelatedCallsStayQuiet(t *testing.T) {
+	for _, src := range []string{
+		"<?php $values = [eval ($template),\n base64_decode($text)];",
+		"<?php $values = [assert ($ok), base64_decode($text)];",
+		"<?php assert ($ok && $codec->base64_decode($text));",
+		"<?php\n" + strings.Repeat("// filler\n", 7000) + strings.Repeat("$db->exec ('UPDATE example SET value = 1');", 400),
+	} {
+		if got := realtimePHPChecks(t, src); len(got) != 0 {
+			t.Errorf("findings %v for %.80q", got, src)
+		}
+	}
+}
+
+func TestRealtimeServerCommandDoesNotUseLaterInput(t *testing.T) {
+	_, confirmed := countResponses(t)
+	for _, src := range []string{
+		`<?php if (exec/**/($_SERVER['DOCUMENT_ROOT'].'/check') && $_GET['verbose']) echo 'ok';`,
+		`<?php $values = [exec/**/($_SERVER['DOCUMENT_ROOT'].'/check'), $_GET['q']];`,
+		`<?php $cmd = $_SERVER['DOCUMENT_ROOT'].'/check'; exec/**/($cmd, $_POST['output']);`,
+		`<?php exec/**/($_SERVER['DOCUMENT_ROOT'].'/check', $_POST['output']);`,
+	} {
+		*confirmed = 0
+		if got := realtimePHPChecks(t, src); got["webshell_content_realtime"] != alert.Critical || *confirmed != 0 {
+			t.Errorf("%q: findings %v, quarantine calls %d", src, got, *confirmed)
+		}
+	}
+}
+
+func TestRealtimeGeneratedMethodsWithUnrelatedInput(t *testing.T) {
+	body := "<?php\n" + strings.Repeat("// filler\n", 7000) + "$page = $_GET['page'];\n" + strings.Repeat("$db->exec ('UPDATE example SET value = 1');", 400)
+	if got := realtimePHPChecks(t, body); len(got) != 0 {
+		t.Errorf("findings %v for database methods", got)
+	}
+}
+
+func TestRealtimePHPConfirmationNeedsBuiltinChain(t *testing.T) {
+	_, confirmed := countResponses(t)
+	for _, tc := range []struct {
+		src  string
+		want int
+	}{
+		{`<?php use function Vendor\decode as base64_decode; eval/**/(gzinflate(base64_decode('QUFBQUFBQUFB')));`, 0},
+		{`<?php $Cmd = $_POST['title']; ExEc/**/($Cmd);`, 1},
+		{`<?php exec/**/($_SERVER['DOCUMENT_ROOT'].sprintf('%s', $_GET['path']));`, 1},
+		{"<?php use Caf\xc3\xa9\\{function read as exec}; exec/**/($_POST['title']);", 0},
+	} {
+		*confirmed = 0
+		got := realtimePHPChecks(t, tc.src)
+		if len(got) == 0 || *confirmed != tc.want {
+			t.Errorf("%q: findings %v, quarantine calls %d, want %d", tc.src, got, *confirmed, tc.want)
+		}
+	}
+}

@@ -129,7 +129,7 @@ func phpTokenBefore(structure string, end int) (int, string) {
 }
 
 var (
-	phpRequestInputRE = regexp.MustCompile(`\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b`)
+	phpRequestInputRE = regexp.MustCompile(`^\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b`)
 	phpRequestBodyRE  = regexp.MustCompile(`(?i)['"]php://input['"]`)
 	// The web server sets these itself. A client cannot put text in them.
 	phpServerOwnValueRE = regexp.MustCompile(`\$_SERVER\s*\[\s*(['"]?)(?:DOCUMENT_ROOT|SCRIPT_FILENAME|REMOTE_ADDR|SERVER_ADDR)['"]?\s*\]`)
@@ -163,7 +163,8 @@ func PHPReadsOnlyServerValues(executable, structure string) bool {
 
 // MaskPHPServerValues returns structure with the values the web server sets
 // itself blanked, so a command built from them is not proof of request input.
-// A value stays when a request source follows in its statement.
+// A later request read must belong to the same argument. For example,
+// exec's output parameter does not contribute to the command.
 func MaskPHPServerValues(executable, structure string) string {
 	own, rest := phpServerOwnValues(executable, structure)
 	if len(own) == 0 {
@@ -171,16 +172,37 @@ func MaskPHPServerValues(executable, structure string) string {
 	}
 	reads := phpRequestReads(rest, structure)
 	var alone []int
-	end := -1
-	for _, at := range own {
-		if end < at {
-			end = len(structure)
-			if n := strings.IndexByte(structure[at:], ';'); n >= 0 {
-				end = at + n
-			}
+	// Read backwards so a nested argument contributes to its enclosing
+	// expression without borrowing input from the next argument.
+	var outer []bool
+	hasInput := false
+	for i := len(structure) - 1; len(own) > 0; i-- {
+		if n := len(reads); n > 0 && reads[n-1] == i {
+			hasInput = true
+			reads = reads[:n-1]
 		}
-		if n := sort.SearchInts(reads, at); n == len(reads) || reads[n] > end {
-			alone = append(alone, at)
+		if n := len(own); own[n-1] == i {
+			if !hasInput {
+				alone = append(alone, i)
+			}
+			own = own[:n-1]
+		}
+		switch structure[i] {
+		case ')', ']':
+			outer = append(outer, hasInput)
+			hasInput = false
+		case '(', '[':
+			if n := len(outer); n > 0 {
+				hasInput = hasInput || outer[n-1]
+				outer = outer[:n-1]
+			}
+		case ',':
+			if n := len(outer); n > 0 {
+				outer[n-1] = outer[n-1] || hasInput
+			}
+			hasInput = false
+		case ';':
+			hasInput = false
 		}
 	}
 	return blankPHPServerNames(structure, alone)
@@ -220,30 +242,16 @@ func phpRequestReads(code, structure string) []int {
 	if !strings.Contains(code, "$_") {
 		return reads
 	}
-	collect := func(from, to int) {
-		for _, m := range phpRequestInputRE.FindAllStringIndex(code[from:to], -1) {
-			at := from + m[0]
-			escapes := at - from - len(strings.TrimRight(code[from:at], `\`))
-			if escapes%2 == 0 {
+	walkPHPInterpolations(code, nil, func(at int) {
+		if !strings.HasPrefix(code[at:], "$_") {
+			return
+		}
+		if m := phpRequestInputRE.FindStringIndex(code[at:]); m != nil {
+			if end := at + m[1]; end == len(code) || !isPHPNameByte(code[end]) {
 				reads = append(reads, at)
 			}
 		}
-	}
-	live := 0
-	for i := 0; i < len(code); {
-		end, inert := i+1, false
-		if label, body, ok := phpHeredocOpen(code, i); ok {
-			end, inert = phpHeredocEnd(code, body, label), strings.Contains(code[i:body], "'")
-		} else if isPHPQuote(code[i]) || code[i] == '`' {
-			end, inert = skipPHPString(code, i)+1, code[i] == '\''
-		}
-		if inert {
-			collect(live, i)
-			live = end
-		}
-		i = end
-	}
-	collect(live, len(code))
+	})
 	sort.Ints(reads)
 	return reads
 }

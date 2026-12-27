@@ -2790,7 +2790,7 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// and require the inner callee to be one of the known decoders /
 	// decompressors.
 	commentStripped := stripPHPCommentsFromCode(content)
-	structure := exposePHPInterpolations(stripPHPStringsFromCode(commentStripped), commentStripped)
+	structure := exposePHPInterpolations(stripPHPStringsKeeping(commentStripped, isPHPRequestBodyLiteral), commentStripped)
 	codeLower := strings.ToLower(structure)
 	for _, m := range nestedEvalDecodeRe.FindAllStringSubmatch(codeLower, -1) {
 		if len(m) < 3 {
@@ -3016,7 +3016,7 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// only emitted as CORROBORATION after all the stronger indicators have
 	// been collected -- see the deferred append further below.
 	coPresenceCandidate := false
-	if hasShellFunc && hasRequestVar {
+	if hasShellFunc && (hasRequestVar || sameLineShellRequest) {
 		for _, line := range strings.Split(contentLower, "\n") {
 			lineHasShell := false
 			for _, sf := range shellFuncs {
