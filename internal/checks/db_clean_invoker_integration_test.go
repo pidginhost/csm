@@ -214,11 +214,11 @@ func TestRestoreKeepsObjectSession(t *testing.T) {
 	sessions := func() string {
 		t.Helper()
 		var got string
-		if err := root.QueryRow(`SELECT CONCAT_WS('|',
+		if scanErr := root.QueryRow(`SELECT CONCAT_WS('|',
 			(SELECT CONCAT(TRIGGER_NAME, ' ', SQL_MODE) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='fay_wp'),
 			(SELECT CONCAT(EVENT_NAME, ' ', SQL_MODE, ' ', TIME_ZONE) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='fay_wp'),
-			(SELECT GROUP_CONCAT(ROUTINE_NAME, ' ', SQL_MODE ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='fay_wp'))`).Scan(&got); err != nil {
-			t.Fatal(err)
+			(SELECT GROUP_CONCAT(ROUTINE_NAME, ' ', SQL_MODE ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='fay_wp'))`).Scan(&got); scanErr != nil {
+			t.Fatal(scanErr)
 		}
 		return got
 	}
