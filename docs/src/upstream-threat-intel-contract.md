@@ -40,9 +40,9 @@ CSM sends `Accept-Encoding: identity`. Do not compress the response.
 | Field | Required | Value |
 |---|---|---|
 | `ip` | Yes | Echoes the input. |
-| `score` | Yes | Integer 0..100. Higher means worse. `0` is "no signal" and the aggregator excludes it from averaging. |
+| `score` | Yes | Integer 0..100. Higher means worse. `0` is "no signal". CSM uses the highest score of any source, so a low value never lowers what another source reports. |
 | `source` | No | Optional provider label. CSM does not use it to score or cache the address. |
-| `ttl_sec` | No | A positive value can shorten the configured cache lifetime. CSM never extends `reputation.upstream.cache_ttl_min` on the server's advice. Reputation evidence using this score expires no later than the cached score. |
+| `ttl_sec` | No | A positive value can shorten the configured cache lifetime. CSM never extends `reputation.upstream.cache_ttl_min` on the server's advice. Reputation evidence decided by this score expires no later than the cached score. |
 
 The server SHOULD return in `ttl_sec` the smaller of its own cache lifetime and a sane default.
 
