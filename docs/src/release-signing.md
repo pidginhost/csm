@@ -61,6 +61,12 @@ https://mirrors.pidginhost.com/csm/csm-signing.gpg
 
 APT verifies signed repository metadata through the `signed-by=` keyring. DNF verifies both RPM package signatures and repository metadata via `gpgcheck=1` and `repo_gpgcheck=1`.
 
+## YARA Forge mirror
+
+Schedule `YARA_FORGE_MIRROR=1`. The `yara-forge-mirror` job signs the latest upstream release and points `latest` at it. It never moves `latest` back to an older version.
+
+To withdraw a bad release, run the job once with `YARA_FORGE_REPUBLISH` set to the last good upstream tag. The job publishes those rules again with the current time as their creation date and a new version, because hosts [refuse an older release](signatures.md#older-releases). The next upstream release replaces them.
+
 ## Advisory feed
 
 Schedule `ADVISORY_FEED=1` on the protected default branch. The build downloads and converts the [sources](supply-chain-advisories.md#the-downloaded-feed). The publish job signs the result and keeps the last seven versions.

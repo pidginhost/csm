@@ -4399,6 +4399,10 @@ func (d *Daemon) doForgeUpdate() {
 	)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] YARA Forge update failed: %v\n", ts(), err)
+		if errors.Is(err, signatures.ErrUpdateRollback) {
+			d.emitReloadFinding(alert.Critical, "signature_update_rollback",
+				fmt.Sprintf("YARA Forge release refused by rollback protection: %v", err))
+		}
 		return
 	}
 	if count == 0 {
