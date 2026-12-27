@@ -45,7 +45,10 @@ type ChallengeIPList interface {
 	CentralIPs() []string
 }
 
-func localChallengeListed(list ChallengeIPList, ip string) bool {
+func localChallengeCovered(list ChallengeIPList, ip string, observed time.Time) bool {
+	if local, ok := list.(interface{ CoversLocal(string, time.Time) bool }); ok {
+		return local.CoversLocal(ip, observed)
+	}
 	if local, ok := list.(interface{ ContainsLocal(string) bool }); ok {
 		return local.ContainsLocal(ip)
 	}
@@ -266,7 +269,7 @@ func routeChallengeIP(check, ip, reason string, duration time.Duration, findingI
 	}); ok {
 		return list.RouteLocal(ip, reason, duration, findingID, check, root, rootErr, nonEscalating)
 	}
-	if localChallengeListed(challengeIPList, ip) {
+	if localChallengeCovered(challengeIPList, ip, time.Time{}) {
 		return false
 	}
 	if nonEscalating {

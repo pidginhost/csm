@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Changing the challenge port keeps the previous port protected until the firewall switches over.
 - An empty domain list no longer clears exposed-file alerts when the web server may still reach a file through a link.
+- Mail protection stays active when login names resemble backend errors, and administrators who pass a challenge avoid an unwarranted block.
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
 - CSM now blocks password guessing over IMAP and POP also when the same address keeps logging in to a mailbox of its own.

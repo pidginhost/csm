@@ -869,7 +869,7 @@ When the mail authentication backend itself fails (for example dovecot cannot re
 
 IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The short-window compromise detector still uses recorded failures. Detection resumes automatically once the backend recovers. SMTP detection pauses in the same way.
 
-Failures up to the last one seen during the outage do not count toward later blocks. One wrong password after the recovery therefore blocks nobody.
+The fast and slow counters start fresh after the last failure seen during the outage. This applies even to clients that stopped retrying before CSM detected the outage. CSM drops recent spray evidence but keeps older spray history and previous blocks.
 
 ### Attribution and the reputation exemption
 
@@ -1204,7 +1204,7 @@ When an IP reaches 100 POSTs within 5 minutes, `admin_panel_bruteforce` fires:
 - With [challenge pages](challenge.md) on, the IP is sent to the challenge, so an administrator at work can pass it. An IP that does not pass within 30 minutes is blocked.
 - Where no challenge is served, the IP is auto-blocked at once.
 
-The finding can fire again for the same IP after 30 minutes, also when the requests never paused. An IP that passed a challenge and keeps going is challenged again.
+After 30 minutes the next POST can trigger another challenge if the last 5 minutes contain enough requests. This includes requests just before the cooldown ended. The [grace period after a pass](challenge.md#passed-challenges) applies to these challenges too.
 
 Drupal `/user/login` and Tomcat Manager `/manager/html` are intentionally out of scope here. Drupal's path is too generic on shared hosting. Tomcat Manager uses HTTP Basic auth (repeated GET requests with 401 responses), not POST form submissions. Both need different detectors and are tracked as follow-up work.
 
