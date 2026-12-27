@@ -238,10 +238,14 @@ func isMailDirective(bare string) bool {
 func walkMailList(list string, visit func(item string) bool) (closed bool) {
 	start, depth := 0, 0
 	quoted, escaped := false, false
+	blank := true
 	for i := 0; i < len(list); i++ {
-		switch c := list[i]; {
-		case c == '#' && strings.TrimLeft(list[start:i], eximSpace) == "":
+		c := list[i]
+		if blank && c == '#' {
 			return true
+		}
+		blank = blank && strings.IndexByte(eximSpace, c) >= 0
+		switch {
 		case c == '\\':
 			i++
 			escaped = i == len(list)
@@ -260,7 +264,7 @@ func walkMailList(list string, visit func(item string) bool) (closed bool) {
 			if isMailDirective(bareMailItem(list[start:i])) {
 				return true
 			}
-			start = i + 1
+			start, blank = i+1, true
 		}
 	}
 	last := list[start:]

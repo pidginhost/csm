@@ -8,8 +8,8 @@ import (
 )
 
 // Every list was given to exim -bt, on a router that skips syntax errors.
-// "outside" says whether it sends mail to an
-// address that is not on h.example. The forwarder inventory runs the same file.
+// "outside" says whether it sends mail to an address that is not on h.example.
+// The forwarder inventory runs the same file.
 func TestForwardReadersAgreeWithExim(t *testing.T) {
 	data, err := os.ReadFile("testdata/forward_addresses.json")
 	if err != nil {
