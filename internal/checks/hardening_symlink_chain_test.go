@@ -446,15 +446,19 @@ func (h symlinkHost) remove(path string) {
 	}
 }
 
-// wantStored scans through the runner and compares the findings that st then
-// holds.
-func (h symlinkHost) wantStored(st *state.Store, when string, want ...string) {
+// stored scans through the runner and returns the findings that st then holds.
+func (h symlinkHost) stored(st *state.Store) []alert.Finding {
 	h.t.Helper()
 	ctx, gaps := WithCoverageGaps(context.Background())
 	found, purge := runParallelWithContext(ctx, &config.Config{}, st, []namedCheck{{"symlink_attacks", CheckSymlinkAttacks}}, "test", true)
 	StoreLatestScanFindingsWithCoverage(st, purge, found, gaps.Snapshot())
+	return st.LatestFindings()
+}
+
+func (h symlinkHost) wantStored(st *state.Store, when string, want ...string) {
+	h.t.Helper()
 	got := []string{}
-	for _, f := range st.LatestFindings() {
+	for _, f := range h.stored(st) {
 		got = append(got, f.TenantID+": "+strings.SplitAfter(f.Message, ":")[0])
 	}
 	slices.Sort(got)
@@ -492,4 +496,67 @@ func TestSlowSymlinksKeepTheAccountsFindings(t *testing.T) {
 	h.wantStored(st, "slow links gone", "alice"+reaches)
 	h.remove(evil)
 	h.wantStored(st, "all links gone")
+}
+
+// The list of findings is shared, so an account must not be able to fill it
+// with links that it removes after they were reported.
+func TestChangingSymlinksDoNotPileUp(t *testing.T) {
+	const links = 60
+	bad := func(h symlinkHost, round, i int) (string, string) {
+		return filepath.Join(h.victims, fmt.Sprint(round)), filepath.Join(h.web, fmt.Sprintf("b%d-%d", round, i))
+	}
+	rename := func(h symlinkHost, round, i int) {
+		_, at := bad(h, round-1, i)
+		h.remove(at)
+		h.link(bad(h, round, i))
+	}
+	tooLong := strings.Repeat("./", symlinkMaxSteps) + "x"
+	for name, tc := range map[string]struct {
+		block  func(h symlinkHost) // what cannot be checked
+		change func(h symlinkHost, round, i int)
+		left   int // findings about that
+	}{
+		"renamed, one link too long": {
+			func(h symlinkHost) { h.link(tooLong, filepath.Join(h.web, "a")) }, rename, 1,
+		},
+		"renamed, all too long": {
+			func(symlinkHost) {},
+			func(h symlinkHost, round, i int) {
+				_, at := bad(h, round-1, i)
+				h.remove(at)
+				_, at = bad(h, round, i)
+				h.link(tooLong, at)
+			}, 0,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newSymlinkHost(t)
+			st := newCrontabTestStore(t)
+			for i := range links {
+				h.link(bad(h, 0, i))
+			}
+			if got := len(h.stored(st)); got != links {
+				t.Fatalf("%d findings, want %d", got, links)
+			}
+			tc.block(h)
+			for round := 1; round < 4; round++ {
+				for i := range links {
+					tc.change(h, round, i)
+				}
+				if got, want := len(h.stored(st)), links+tc.left; got != want {
+					t.Errorf("round %d: %d findings, want %d", round, got, want)
+				}
+			}
+			changed, err := filepath.Glob(filepath.Join(h.web, "b*"))
+			if err != nil || len(changed) != links {
+				t.Fatalf("links = %d, %v", len(changed), err)
+			}
+			for _, at := range changed {
+				h.remove(at)
+			}
+			if got := len(h.stored(st)); got != tc.left {
+				t.Errorf("%d findings after the links are gone, want %d", got, tc.left)
+			}
+		})
+	}
 }

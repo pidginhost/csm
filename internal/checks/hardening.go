@@ -342,7 +342,7 @@ func (s *symlinkScan) follow(link string) string {
 	hops := 0
 	for steps := 0; rest != ""; steps++ {
 		if steps == symlinkMaxSteps {
-			s.unread("Symlink path too long to follow: "+link, link)
+			s.report("Symlink path too long to follow: "+link, "User: "+s.user, link)
 			return ""
 		}
 		var name string
@@ -425,7 +425,7 @@ func (s *symlinkScan) beyondPathMax(link, path string, err error) bool {
 	if !errors.Is(err, syscall.ENAMETOOLONG) || len(path) < unix.PathMax {
 		return false // a single name is too long, so nothing can exist there
 	}
-	s.unread("Symlink path too long to follow: "+link, link)
+	s.report("Symlink path too long to follow: "+link, "User: "+s.user, link)
 	return true
 }
 
