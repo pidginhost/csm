@@ -488,3 +488,31 @@ func TestInterproc_ComputedListenerRegistrationIsReachable(t *testing.T) {
 			`("visibilitychange",function(){navigator.sendBeacon("/c",k);});`)
 	}
 }
+
+// Browsers call a function stored in any lowercase on-property.
+func TestInterproc_EventPropertyCallbacksAreReachable(t *testing.T) {
+	const capture = `var k="";document.onkeydown=function(e){k+=e.key;};`
+	cases := map[string]string{
+		"window onload":           `window.onload=function(){document.onkeydown=function(e){fetch("/c?k="+e.key);};};`,
+		"onload by name":          `function init(){document.onkeydown=function(e){fetch("/c?k="+e.key);};}window.onload=init;`,
+		"bracket onload":          `window["onload"]=function(){document.onkeydown=function(e){fetch("/c?k="+e.key);};};`,
+		"beforeunload":            capture + `window.onbeforeunload=function(){navigator.sendBeacon("/c",k);};`,
+		"click":                   capture + `document.onclick=()=>{navigator.sendBeacon("/c",k);};`,
+		"submit in wrapper":       `(function(){` + capture + `form.onsubmit=function(){fetch("/c?k="+k);};})();`,
+		"readystatechange":        capture + `document.onreadystatechange=function(){fetch("/c?k="+k);};`,
+		"registered in a handler": capture + `document.onclick=function(){window.onblur=function(){fetch("/c?k="+k);};};`,
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) { firstResult(t, src) })
+	}
+	clean := map[string]string{
+		"camel case never fires":      capture + `document.onClick=function(){fetch("/c?k="+k);};`,
+		"bare on method":              capture + `api.on=function(){fetch("/c?k="+k);};`,
+		"other property":              capture + `api.send=function(){fetch("/c?k="+k);};`,
+		"event is not a key event":    `document.onclick=function(e){fetch("/c?k="+e.key);};` + `document.onkeydown=function(e){e.preventDefault();};`,
+		"form submit sends the field": capture + `form.onsubmit=function(){fetch("/save?v="+form.name.value);};`,
+	}
+	for name, src := range clean {
+		t.Run(name, func(t *testing.T) { mustNotDetect(t, src) })
+	}
+}

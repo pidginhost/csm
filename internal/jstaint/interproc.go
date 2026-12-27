@@ -216,8 +216,7 @@ func (s *funcLevelScanner) scanClassDefinition(class *js.ClassDecl) {
 	}
 }
 
-// registerAssignment records a callback assigned to a DOM keyboard on-property or
-// to a static onopen/onmessage socket property.
+// registerAssignment records a callback assigned to an event on-property.
 func (s *funcLevelScanner) registerAssignment(e *js.BinaryExpr) {
 	name, _, ok := memberAccess(e.X)
 	if !ok {
@@ -226,7 +225,7 @@ func (s *funcLevelScanner) registerAssignment(e *js.BinaryExpr) {
 	switch {
 	case isDOMHandlerProp(name):
 		s.addRoots(e.Y, true, 1)
-	case isSocketCallbackProp(name):
+	case isEventProp(name):
 		s.addRoots(e.Y, false, 1)
 	}
 }
@@ -273,16 +272,12 @@ func (s *funcLevelScanner) addRoots(expr js.IExpr, keyHandler bool, argCount int
 	}
 }
 
-// isSocketCallbackProp reports whether a property assignment installs a socket
-// event callback. Receiver provenance is refined later; here it only widens the
-// reachable set, and findings still require a keystroke to reach a sink.
-func isSocketCallbackProp(name string) bool {
-	switch name {
-	case "onopen", "onmessage":
-		return true
-	default:
-		return false
-	}
+// isEventProp reports whether a property assignment can install an event
+// callback, such as onload, onclick or a socket's onopen. The receiver is not
+// checked: this only widens the reachable set, and findings still require a
+// keystroke to reach a sink.
+func isEventProp(name string) bool {
+	return len(name) > 2 && name[:2] == "on" && name[2] >= 'a' && name[2] <= 'z'
 }
 
 // scheduledCallback returns the function scheduled by a timer or microtask

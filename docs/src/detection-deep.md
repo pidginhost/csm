@@ -176,6 +176,8 @@ The analyzer also detects keystroke leaks in modules that use import or export a
 
 A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property, or a React key prop. Method and property names are read in dot form and as a string in brackets. A template string without substitutions counts as a string.
 
+The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. A function that nothing calls or registers is not analyzed.
+
 A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict.
 
 It runs inside the scheduled deep scan, on the same file snapshots as the YARA pass. It is independent of the YARA backend and has its own rolling cursor.
