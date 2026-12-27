@@ -547,13 +547,33 @@ func TestLoneCopyForwardNeedsCorroborationBeforeCritical(t *testing.T) {
 	}
 }
 
-// A rule that sends selected mail outside and to a colleague keeps no copy and
-// hides nothing, so it is the same plain forward as without the colleague.
-func TestSelectiveForwardWithLocalColleagueIsPlainForward(t *testing.T) {
-	const script = `if $h_subject: contains "order" then deliver "sales@partner.example" deliver "sales@example.com" endif`
-	got := scoreFilterRules(mustParseEximFilter(t, script), filterMailbox{localPart: "bob", domain: "example.com"}, map[string]bool{"example.com": true}, nil)
-	if len(got) != 1 || got[0].kind != "forwarder" || !got[0].onlyIfNew {
-		t.Fatalf("findings = %+v, want one plain forward", got)
+// A local address can lead back to the mailbox, as an alias does. So a rule that
+// also delivers to one can be a hidden copy, whoever it names.
+func TestSelectiveForwardWithLocalDeliveryIsExfil(t *testing.T) {
+	const forward = `if $h_subject: contains "order" then deliver "sales@partner.example" `
+	known := []string{"bob@example.com: sales@partner.example"}
+	for script, want := range map[string]struct {
+		kind string
+		kept bool
+	}{
+		forward + `deliver "sales@example.com" endif`:                          {"exfil", false},
+		forward + `deliver sales endif`:                                        {"exfil", false},
+		forward + `deliver "$local_part-old@$domain" endif`:                    {"exfil", false},
+		forward + `deliver "bob@example.com" endif`:                            {"exfil", true},
+		forward + `endif if $h_subject: contains "x" then deliver sales endif`: {"", false},
+		forward + `endif`: {"", false},
+	} {
+		got := scoreFilterRules(mustParseEximFilter(t, script), filterMailbox{localPart: "bob", domain: "example.com"}, map[string]bool{"example.com": true}, known)
+		if want.kind == "" {
+			if len(got) != 0 {
+				t.Errorf("%s: findings = %+v, want the known forward skipped", script, got)
+			}
+			continue
+		}
+		if len(got) != 1 || got[0].kind != want.kind || got[0].severity != alert.Critical || got[0].onlyIfNew || got[0].retainsLocalCopy != want.kept ||
+			strings.Contains(got[0].reason, "another address on this server") == want.kept {
+			t.Errorf("%s: findings = %+v, want %+v", script, got, want)
+		}
 	}
 }
 

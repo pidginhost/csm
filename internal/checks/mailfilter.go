@@ -1203,14 +1203,16 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 	fates := map[int]copyFate{}
 	for i, r := range rules {
 		var external []externalDelivery
-		hasLocalCopy := false
+		// A local address can lead back to the mailbox, whoever it names.
+		deliversLocally := false
+		otherLocal := false
 		hasDevNull := false
 		hasMatchAllDevNull := false
 		uncertainSave := false
 
 		for _, a := range r.actions {
 			kept := mb.keepsCopy(a)
-			hasLocalCopy = hasLocalCopy || kept
+			deliversLocally = deliversLocally || kept
 			switch a.verb {
 			case "deliver":
 				if a.unresolved || destIsExternal(a.arg, mb, localDomains) {
@@ -1227,6 +1229,9 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						unresolved:        a.unresolved,
 						fate:              fates[a.pos],
 					})
+				} else {
+					deliversLocally = true
+					otherLocal = otherLocal || !kept
 				}
 			case "save":
 				switch {
@@ -1269,7 +1274,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		if len(external) > 0 {
 			for _, delivery := range external {
 				matchesAll := r.matchesAll || delivery.matchesAll
-				stealth := hasLocalCopy || hasDevNull || uncertainSave || matchesAll || delivery.unseen
+				stealth := deliversLocally || hasDevNull || uncertainSave || matchesAll || delivery.unseen
 				retainsLocalCopy := delivery.fate != copyFateLost
 				// A known forward names its address. The same expression can
 				// lead elsewhere tomorrow.
@@ -1282,6 +1287,9 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 					note = "; the address is only known at delivery"
 				} else if !delivery.plain {
 					note = "; CSM cannot tell for certain where the address leads"
+				}
+				if otherLocal && !retainsLocalCopy {
+					note += "; it also delivers to another address on this server"
 				}
 				if uncertainSave && !retainsLocalCopy {
 					note += "; the copy it saves may not reach the mailbox"
