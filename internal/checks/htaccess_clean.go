@@ -229,10 +229,8 @@ var (
 	// directive in .htaccess.
 	reAutoPrepend    = regexp.MustCompile(`(?i)^[\t ]*php(?:_admin)?_value[\t ]+["']?(auto_(?:prepend|append)_file)(?:["'][\t ]*|[\t ]+)` + htaccessPreludeTargetPattern)
 	reUACloakTest    = regexp.MustCompile(`(?i)%\{(?:HTTP_USER_AGENT|HTTP:User-Agent)\}`)
-	reHTTPTarget     = regexp.MustCompile(`(?i)^https?://`)
-	reRedirectTarget = regexp.MustCompile(`(?i)[\s\v"'](https?://[^\s\v]+)`)
+	reHTTPScheme     = regexp.MustCompile(`(?i)^https?:`)
 	reFilesMatchOpen = regexp.MustCompile(`(?i)^\s*<FilesMatch\s+["']?[^"'>]*\\\.(php|phtml|ph[2-7])[^"'>]*["']?\s*>`)
-	reErrorDocument  = regexp.MustCompile(`(?i)^[\t ]*ErrorDocument[\t ]+\d+[\t ]+["']?(https?://\S+)`)
 
 	// crawlerUARegex matches the UA strings frequently used in cloak
 	// conditions: search-engine bots and social-share scrapers. Used
@@ -1476,7 +1474,7 @@ func detectSpamRedirect(content []byte, path string) []htaccessMatch {
 			_, rest := rewriteArgument(line.text)
 			_, rest = rewriteArgument(rest)
 			target, rest := rewriteArgument(rest)
-			if reHTTPTarget.MatchString(target) && slices.ContainsFunc(redirectHosts(target), hostOnSpamTLD) {
+			if slices.ContainsFunc(redirectHosts(target), hostOnSpamTLD) {
 				out = append(out, logicalLineMatch(line, strings.TrimSuffix(line.text, rest)))
 			}
 		case "redirect", "redirectmatch", "redirectpermanent", "redirecttemp":
@@ -1487,8 +1485,8 @@ func detectSpamRedirect(content []byte, path string) []htaccessMatch {
 					return host == domain || strings.HasSuffix(host, "."+domain)
 				})
 			}
-			for _, m := range reRedirectTarget.FindAllStringSubmatch(line.text, -1) {
-				if slices.ContainsFunc(redirectHosts(m[1]), foreign) {
+			for _, target := range apacheArguments(line.text) {
+				if slices.ContainsFunc(redirectHosts(target), foreign) {
 					out = append(out, logicalLineMatch(line, line.text))
 					break
 				}
@@ -1532,23 +1530,37 @@ func accountDomains(htaccessPath string) []string {
 	return domains
 }
 
-// apacheVariableRe matches what Apache expands inside a redirect target:
-// %{NAME}, ${map:key}, and the $1, %1 and $& backreferences.
-var apacheVariableRe = regexp.MustCompile(`[%$]\{[^}]*\}|[%$][0-9&]`)
+// apacheVariable matches what Apache expands inside a redirect target:
+// %{NAME}, ${map:key}, and the $1, %1 and $& backreferences. A key can hold
+// another variable.
+const apacheVariable = `(?:[%$]\{(?:[^{}]|\{[^{}]*\})*\}|[%$]\{[^}]*\}|[%$][0-9&])`
+
+var (
+	apacheVariableRe = regexp.MustCompile(apacheVariable)
+	// The start of an absolute web address. A variable can hold any part of the
+	// scheme, or stand empty between its characters.
+	reRedirectScheme = regexp.MustCompile(`(?i)^(?:https?|(?:[^/?#]|` + apacheVariable + `)*` + apacheVariable +
+		`(?:[^/?#]|` + apacheVariable + `)*):` + apacheVariable + `*/` + apacheVariable + `*/`)
+)
+
+// mod_rewrite and RedirectMatch drop a backslash and keep the character after
+// it.
+func dropBackslashes(target string) string {
+	return strings.ReplaceAll(target, `\`, "")
+}
 
 // redirectHosts returns the hosts an Apache redirect target can lead to.
 // A variable after the host usually starts the path ("https://host%{REQUEST_URI}"),
 // but it can also be empty or part of the host, so the text is read both ways:
 // up to the first variable, and as a whole without the variables.
 func redirectHosts(target string) []string {
-	_, rest, ok := strings.Cut(target, "://")
-	if !ok {
+	target = dropBackslashes(target)
+	scheme := reRedirectScheme.FindString(target)
+	if scheme == "" {
 		return nil
 	}
 	// A quote can be part of the user information before the host.
-	rest = strings.TrimRight(rest, `"'`)
-	// mod_rewrite drops a backslash and keeps the character after it.
-	rest = strings.ReplaceAll(rest, `\`, "")
+	rest := strings.TrimRight(target[len(scheme):], `"'`)
 	beforeVariable := rest
 	if loc := apacheVariableRe.FindStringIndex(rest); loc != nil {
 		beforeVariable = rest[:loc[0]]
@@ -1958,11 +1970,16 @@ func splitAlnumTokens(s string) []string {
 func detectErrorDocumentHijack(content []byte, path string) []htaccessMatch {
 	var out []htaccessMatch
 	for _, line := range htaccessLogicalByteLines(content) {
-		m := reErrorDocument.FindStringSubmatch(line.text)
-		if m == nil {
+		if htaccessDirectiveName(line.text) != "errordocument" {
 			continue
 		}
-		hosts := redirectHosts(m[1])
+		// Apache reads only the scheme here before it expands the target, and
+		// shows any other text as the page.
+		args := apacheArguments(line.text)
+		if len(args) < 3 || !reHTTPScheme.MatchString(args[2]) || !reRedirectScheme.MatchString(dropBackslashes(args[2])) {
+			continue
+		}
+		hosts := redirectHosts(args[2])
 		// Spam TLDs and IP-address targets always fire. Both are
 		// signals of compromise even when the path-share heuristic
 		// would otherwise consider the host same-brand.
@@ -1974,7 +1991,7 @@ func detectErrorDocumentHijack(content []byte, path string) []htaccessMatch {
 		if !alwaysFires && path != "" && len(hosts) > 0 && !slices.ContainsFunc(hosts, otherBrand) {
 			continue
 		}
-		out = append(out, logicalLineMatch(line, m[0]))
+		out = append(out, logicalLineMatch(line, strings.Join(args[:3], " ")))
 	}
 	return out
 }

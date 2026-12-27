@@ -152,6 +152,70 @@ func TestErrorDocumentHostIsReadPastVariables(t *testing.T) {
 	}
 }
 
+// Every flagged line answers with a redirect to the named host on Apache 2.4.
+func TestRedirectSchemeIsReadAsApacheDoes(t *testing.T) {
+	for line, want := range map[string]bool{
+		`RewriteRule ^ h\ttps://spam.example.tk/ [R=302,L]`:                      true,
+		`RewriteRule ^ \h\t\t\p\s\:\/\/spam.example.tk/ [R=302,L]`:               true,
+		`RewriteRule ^ https:\/\/spam.example.tk/ [R=302,L]`:                     true,
+		`RewriteRule ^ %{REQUEST_SCHEME}://spam.example.tk/ [R=302,L]`:           true,
+		`RewriteRule ^ "%{REQUEST_SCHEME}://spam.example.tk/" [R=302,L]`:         true,
+		`RewriteRule ^ %{REQUEST_SCHEME}s://spam.example.tk/ [R=302,L]`:          true,
+		`RewriteRule ^ h%{ENV:none}ttps://spam.example.tk/ [R=302,L]`:            true,
+		`RewriteRule ^ %{ENV:a/b}https://spam.example.tk/ [R=302,L]`:             true,
+		`RewriteRule ^ ${none:%{HTTP_HOST}}https://spam.example.tk/ [R=302,L]`:   true,
+		`RewriteRule ^ %{ENV:a{b}c}https://spam.example.tk/ [R=302,L]`:           true,
+		`RewriteRule ^(p)age h$2ttps://spam.example.tk/ [R=302,L]`:               true,
+		`RewriteRule ^ http:/%{ENV:none}/spam.example.tk/ [R=302,L]`:             true,
+		`RewriteRule ^ %{REQUEST_SCHEME}:%{ENV:none}//spam.example.tk/ [R=302]`:  true,
+		`Redirect 302 "%{REQUEST_SCHEME}://spam.example.tk/"`:                    true,
+		`Redirect %{REQUEST_SCHEME}://spam.example.tk/`:                          true,
+		`Redirect 302 / "https://spam.example.tk/`:                               true,
+		`Redirect "/page"https://spam.example.tk/`:                               true,
+		`RedirectMatch 302 ^ h\ttps://spam.example.tk/`:                          true,
+		`RedirectMatch 302 ^ "h\\ttps://spam.example.tk/"`:                       true,
+		`RedirectMatch 302 ^/(p)age h$2ttps://spam.example.tk/`:                  true,
+		`RewriteRule ^ %{REQUEST_SCHEME}://%{HTTP_HOST}/new [R=301,L]`:           false,
+		`RewriteRule ^ %{REQUEST_SCHEME}://www.example.com%{REQUEST_URI} [R]`:    false,
+		`RewriteRule ^ http%{ENV:protossl}://www.%{HTTP_HOST}%{REQUEST_URI} [L]`: false,
+		`RewriteRule ^(.*)$ index.php?u=%{REQUEST_SCHEME}://a.example.tk/ [L]`:   false,
+		`RewriteRule ^ /go/%{REQUEST_SCHEME}://a.example.tk/ [L]`:                false,
+		`RewriteRule ^(.*)$ %{DOCUMENT_ROOT}/cache/$1 [L]`:                       false,
+		`RedirectMatch 301 ^/old/(.*)\.tk$ /new/$1`:                              false,
+	} {
+		if got := len(detectSpamRedirect([]byte(line+"\n"), "")) > 0; got != want {
+			t.Errorf("%s: flagged %v", line, got)
+		}
+	}
+}
+
+func TestErrorDocumentArgumentsAreReadAsApacheDoes(t *testing.T) {
+	const path = "/home/acmegroup/public_html/.htaccess"
+	for line, want := range map[string]bool{
+		`ErrorDocument "404" https://spam.example.tk/`:           true,
+		`ErrorDocument '404' "https://spam.example.tk/"`:         true,
+		`ErrorDocument "404"https://spam.example.tk/`:            true,
+		`"ErrorDocument" "404" https://spam.example.tk/`:         true,
+		`ErrorDocument " 404" https://spam.example.tk/`:          true,
+		`ErrorDocument +404 https://spam.example.tk/`:            true,
+		`ErrorDocument 404\ https://spam.example.tk/`:            true,
+		`ErrorDocument 404 "https://spam.example.tk/`:            true,
+		`ErrorDocument 404 https:\/\/spam.example.tk/`:           true,
+		`ErrorDocument 404 https:%{ENV:none}//spam.example.tk/`:  true,
+		`ErrorDocument "404" /errors/404.html`:                   false,
+		`ErrorDocument "404" https://www.acmegroup.example/404`:  false,
+		`ErrorDocument "404" "See https://spam.example.tk/"`:     false,
+		`ErrorDocument 404 %{REQUEST_SCHEME}://spam.example.tk/`: false,
+		`# ErrorDocument "404" https://spam.example.tk/`:         false,
+		`ErrorDocument "404"`:                                    false,
+		`Header set X-Note "ErrorDocument 404 https://a.b.tk/"`:  false,
+	} {
+		if got := len(detectErrorDocumentHijack([]byte(line+"\n"), path)) > 0; got != want {
+			t.Errorf("%s: flagged %v", line, got)
+		}
+	}
+}
+
 func TestTitleEndTagForms(t *testing.T) {
 	for _, end := range []string{"</title>", "</title >", "</title\n>", "</title/>", "</title x='y'>"} {
 		if got := extractTitle("<title>sign </titlex> in" + end + "<p>rest</p></title>"); got != "sign </titlex> in" {
