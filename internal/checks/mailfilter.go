@@ -1257,10 +1257,11 @@ func mailFilterPendings(path string, mb filterMailbox, rules []filterRule, local
 				Domain:   mb.domain,
 				Mailbox:  mailboxField(mb),
 			},
-			dest:             dest,
-			mailbox:          mb.String(),
-			mechanism:        mechanism,
-			retainsLocalCopy: ff.retainsLocalCopy,
+			dest:      dest,
+			mailbox:   mb.String(),
+			mechanism: mechanism,
+			// Without an address nothing can corroborate the forward later.
+			retainsLocalCopy: ff.retainsLocalCopy && !ff.unresolved,
 		})
 	}
 	return out

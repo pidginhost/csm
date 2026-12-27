@@ -70,7 +70,7 @@ func TestSieveVariableRedirectIsNotACampaign(t *testing.T) {
 		t.Fatalf("pending = %+v", all)
 	}
 	for _, p := range all {
-		if p.finding.Severity != alert.Warning || !strings.Contains(p.finding.Message, "only known at delivery") {
+		if p.finding.Severity != alert.Critical || strings.Contains(p.finding.Details, "Cross-account") || !strings.Contains(p.finding.Message, "only known at delivery") {
 			t.Errorf("finding = %+v", p.finding)
 		}
 	}

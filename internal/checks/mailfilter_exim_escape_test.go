@@ -170,6 +170,7 @@ func TestEximForwardKeepsCopyOnlyWhenProven(t *testing.T) {
 
 // Two owners with one template do not share an address, and a listed
 // expression proves nothing about where mail goes.
+// It cannot be compared either, so it is never lowered for want of a campaign.
 func TestUnresolvedDestinationIsNotACampaign(t *testing.T) {
 	const script = `unseen deliver "$h_x-to:"`
 	var all []mailFilterPending
@@ -183,7 +184,7 @@ func TestUnresolvedDestinationIsNotACampaign(t *testing.T) {
 		t.Fatalf("pending = %+v", all)
 	}
 	for _, p := range all {
-		if p.finding.Severity != alert.Warning || strings.Contains(p.finding.Details, "Cross-account") {
+		if p.finding.Severity != alert.Critical || strings.Contains(p.finding.Details, "Cross-account") || strings.Contains(p.finding.Details, "for review") {
 			t.Errorf("finding = %+v", p.finding)
 		}
 		if MailFilterDestination(p.finding) != "$h_x-to:" || !strings.Contains(p.finding.Message, "only known at delivery") {

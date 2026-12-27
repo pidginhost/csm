@@ -1226,6 +1226,7 @@ A forward that leaves the mailbox its own copy is what a webmail forward rule pr
 |---------------------------------|----------|
 | On its own | Warning, for review |
 | Corroborated by an independent forwarding layer on the same mailbox, by mail the mailbox never receives, or by the same destination across accounts | Critical |
+| To an address only known at delivery, which cannot be compared across accounts | Critical |
 
 Each Critical forward is also [compromise evidence](detection-realtime.md#mailbox-compromise-evidence) for its mailbox. An uncorroborated forward that keeps a copy is not.
 
