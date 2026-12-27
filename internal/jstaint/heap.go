@@ -558,9 +558,9 @@ func widenAbsentValue(v value) value {
 	return v
 }
 
-// advanceCallValue moves a value across one user-defined call edge. Facts past
-// depth 1 are discarded. Allocation identities remain available at a blocked
-// depth so the callee can still apply object mutations without propagating taint.
+// advanceCallValue moves a value across one user-defined call edge. Allocation
+// identities remain available at a blocked depth so the callee can still apply
+// object mutations.
 func advanceCallValue(v value) value {
 	v.scalar = applyTaintDepth(v.scalar, 0, 1)
 	if len(v.allocs) != 0 {
@@ -622,6 +622,10 @@ func composeAllocRef(child, parent allocRef) allocRef {
 	return child
 }
 
+// tooDeep is the depth of a fact that crossed more calls than a leak may. Such a
+// fact is kept to tell a file that sends it from a clean one.
+const tooDeep = 2
+
 func applyTaintDepth(ts taintSet, minDepth, advance uint8) taintSet {
 	if len(ts) == 0 || (minDepth == 0 && advance == 0) {
 		return ts
@@ -631,11 +635,9 @@ func applyTaintDepth(ts taintSet, minDepth, advance uint8) taintSet {
 		if fact.callDepth < minDepth {
 			fact.callDepth = minDepth
 		}
-		fact.callDepth += advance
-		if fact.callDepth <= 1 {
-			if existing, ok := out[fact]; !ok || shorterChain(chain, existing) {
-				out[fact] = chain
-			}
+		fact.callDepth = min(fact.callDepth+advance, tooDeep)
+		if existing, ok := out[fact]; !ok || shorterChain(chain, existing) {
+			out[fact] = chain
 		}
 	}
 	return out

@@ -24,10 +24,10 @@ func TestInterproc_HelperReturningTaintedObjectFieldIsDetected(t *testing.T) {
 
 func TestInterproc_DepthTwoChainNotDetected(t *testing.T) {
 	// first(key) -> second(key) where only second sinks. The depth-1 boundary
-	// stops the key entering the second callee, so nothing is reported.
+	// stops the key entering the second callee, so the file is not completed.
 	src := `document.onkeydown=function(e){first(e.key);};` +
 		`function first(k){second(k);}function second(k){fetch("/c?k="+k);}`
-	mustNotDetect(t, src)
+	mustBeUnclear(t, src)
 }
 
 func TestInterproc_HelperNotSharingKeyIsNotDetected(t *testing.T) {
@@ -97,14 +97,14 @@ func TestInterproc_RecursiveHelperTerminates(t *testing.T) {
 func TestInterproc_ReturnedFactCannotEnterSecondCallee(t *testing.T) {
 	src := `document.onkeydown=function(e){var k=first(e.key);second(k);};` +
 		`function first(k){return k;}function second(k){fetch("/c?k="+k);}`
-	mustNotDetect(t, src)
+	mustBeUnclear(t, src)
 }
 
 func TestInterproc_ReturnedObjectFactCannotEnterSecondCallee(t *testing.T) {
 	src := `document.onkeydown=function(e){var value=wrap(e.key);ship(value);};` +
 		`function wrap(k){return {key:k};}` +
 		`function ship(value){fetch("/c",{body:JSON.stringify(value)});}`
-	mustNotDetect(t, src)
+	mustBeUnclear(t, src)
 }
 
 func TestInterproc_ReturnedArgumentObjectReachesCallerSink(t *testing.T) {
@@ -125,7 +125,7 @@ func TestInterproc_ObjectMutationFactCannotEnterSecondCallee(t *testing.T) {
 	src := `document.onkeydown=function(e){var value={};put(value,e.key);ship(value);};` +
 		`function put(value,k){value.key=k;}` +
 		`function ship(value){fetch("/c",{body:JSON.stringify(value)});}`
-	mustNotDetect(t, src)
+	mustBeUnclear(t, src)
 }
 
 func TestInterproc_DepthTwoReturnedObjectStaysBlockedAtCallerSink(t *testing.T) {
@@ -133,14 +133,14 @@ func TestInterproc_DepthTwoReturnedObjectStaysBlockedAtCallerSink(t *testing.T) 
 		`var returned=identity(value);fetch("/c",{body:JSON.stringify(returned)});};` +
 		`function put(value,k){value.key=k;}` +
 		`function identity(value){return value;}`
-	mustNotDetect(t, src)
+	mustBeUnclear(t, src)
 }
 
 func TestInterproc_CleanObjectWriteDoesNotResetDepthBarrier(t *testing.T) {
 	src := `document.onkeydown=function(e){var value=wrap(e.key);ship(value);};` +
 		`function wrap(k){return {key:k};}` +
 		`function ship(value){value.clean={};fetch("/c",{body:JSON.stringify(value)});}`
-	mustNotDetect(t, src)
+	mustBeUnclear(t, src)
 }
 
 func TestInterproc_DepthTwoObjectPublicationStaysBlocked(t *testing.T) {
@@ -148,7 +148,7 @@ func TestInterproc_DepthTwoObjectPublicationStaysBlocked(t *testing.T) {
 		`var value=identity({key:e.key});publish(value);};` +
 		`setTimeout(function(){fetch("/c",{body:JSON.stringify(shared)});},0);` +
 		`function identity(value){return value;}function publish(value){shared=value;}`
-	mustNotDetect(t, src)
+	mustBeUnclear(t, src)
 }
 
 func TestInterproc_IndependentDepthOneCallsAreBothAnalyzed(t *testing.T) {
@@ -253,7 +253,7 @@ func TestInterproc_DefaultRunsAtCalleeDepth(t *testing.T) {
 	src := `document.onkeydown=function(e){` +
 		`function first(value=second(e.key)){}first();};` +
 		`function second(k){fetch("/c?k="+k);}`
-	mustNotDetect(t, src)
+	mustBeUnclear(t, src)
 }
 
 func TestInterproc_AsyncHelperBodyIsAnalyzed(t *testing.T) {

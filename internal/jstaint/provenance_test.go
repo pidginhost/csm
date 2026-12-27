@@ -37,7 +37,7 @@ func TestXHR_ReturnedStateCannotCrossSecondHelper(t *testing.T) {
 	src := `function request(k){var x=new XMLHttpRequest();x.open("POST","/c?k="+k);return x;}` +
 		`function send(x){x.send("d");}` +
 		`document.onkeydown=function(e){send(request(e.key));};`
-	mustNotDetect(t, src)
+	mustBeUnclear(t, src)
 }
 
 func TestXHR_ReturnedStateCanReachCallerSink(t *testing.T) {

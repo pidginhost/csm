@@ -117,6 +117,8 @@ type analysis struct {
 	eventVar *js.Var
 	// funcHome is a variable that keeps the properties of functions in the state.
 	funcHome *js.Var
+	// deepLeak is set once a key was sent that crossed too many calls.
+	deepLeak bool
 	err      error
 }
 
@@ -143,11 +145,11 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 	if ctx.Err() != nil {
 		return nil, 0, false, ctx.Err()
 	}
+	if err == errDeepCalls || err == nil && namedTotal == 0 {
+		return nil, 0, false, errUnclear
+	}
 	if err == nil {
 		// Without a complete check the leak stands.
-		if namedTotal == 0 {
-			return nil, 0, false, errUnclear
-		}
 		results, total, truncated = named, namedTotal, namedTruncated
 	}
 	return results, total, truncated, nil
@@ -175,6 +177,9 @@ func analyzeFlows(ctx context.Context, ast *js.AST, budget *resourceBudget, time
 	}
 	if total == 0 && a.ranUnreadable {
 		return nil, 0, false, errUnreadableCode
+	}
+	if total == 0 && a.deepLeak {
+		return nil, 0, false, errDeepCalls
 	}
 	return results, total, truncated, nil
 }
@@ -395,6 +400,10 @@ func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) 
 	for fact, chain := range ts {
 		if !a.alive() {
 			return
+		}
+		if fact.callDepth == tooDeep {
+			a.deepLeak = true
+			continue
 		}
 		key := flowKey{source: fact.source, sink: sink, arg: arg, kind: sinkText}
 		cand := Result{Source: a.display[fact.source], Via: append([]string(nil), chain...), Sink: sinkText}
