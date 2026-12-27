@@ -130,7 +130,14 @@ type sprayFailure struct {
 	exist   mailboxExistence
 }
 
-type sprayTrust struct{ first, last time.Time }
+type sprayTrust struct{ first, last, goodSince time.Time }
+
+func (t *sprayTrust) refresh(now time.Time) {
+	if now.Sub(t.last) > mailGoodSourceTTL {
+		t.goodSince = now
+	}
+	t.last = now
+}
 
 type sprayTrustKey struct{ ip, mailbox string }
 
@@ -198,6 +205,10 @@ type mailSpray struct {
 	trustByMailbox map[string]map[string]struct{} // mailbox to the IPs it trusts
 	trustByKey     map[string]map[string]struct{} // evidence key to its IPs holding trust
 
+	// Invalidate short SMTP evidence across outages and disabled periods
+	// without walking every address or taking the SMTP lock from here.
+	smtpGeneration uint64
+
 	// Block markers: address to the end of its spray block. A failure from
 	// the address up to a window past that end is blocked again (rule 5).
 	// Kept per address, indexed and capped per evidence key.
@@ -256,6 +267,7 @@ func (m *mailSpray) SetConfig(cfg sprayConfig) {
 	m.cfg = cfg
 	m.ipFloor, m.nameFloor = 0, 0
 	if cfg.Window <= 0 {
+		m.smtpGeneration++
 		clear(m.ips)
 		clear(m.names)
 		clear(m.trust)
@@ -372,12 +384,12 @@ func (m *mailSpray) breadth(key, mailbox string, stored bool, untrusted []string
 // the login's own mailbox did not fail. A login never adds to the evidence
 // pool.
 func (m *mailSpray) Success(ip, mailbox string) (clean bool, v *sprayVerdict) {
-	return m.success(ip, mailbox, true)
+	return m.success(ip, mailbox, true, false)
 }
 
 // success still evaluates spray verdicts when the caller's compromise
 // detector has refused trust. It must neither earn nor refresh trust then.
-func (m *mailSpray) success(ip, mailbox string, learn bool) (clean bool, v *sprayVerdict) {
+func (m *mailSpray) success(ip, mailbox string, learn, standing bool) (clean bool, v *sprayVerdict) {
 	ip = sprayAddr(ip)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -391,7 +403,7 @@ func (m *mailSpray) success(ip, mailbox string, learn bool) (clean bool, v *spra
 	if m.agedTrust(ip, mailbox, now) || m.trustPredatesFailures(e, k, key, now) {
 		if learn {
 			t := m.trust[k]
-			t.last = now
+			t.refresh(now)
 			m.trust[k] = t
 			m.markTrust(ip)
 		}
@@ -401,10 +413,8 @@ func (m *mailSpray) success(ip, mailbox string, learn bool) (clean bool, v *spra
 	// address of its /64 holds aged trust on is the same user: clean, and
 	// the new address starts trust that ages on its own.
 	if m.excused(key, mailbox, now) {
-		if e != nil {
-			if at, ok := e.revoked[mailbox]; ok && now.Sub(at) <= m.cfg.Window {
-				return false, nil
-			}
+		if e != nil && e.trustRevoked(mailbox, now, m.cfg.Window) {
+			return false, nil
 		}
 		if learn {
 			m.recordTrust(k, now)
@@ -426,18 +436,20 @@ func (m *mailSpray) success(ip, mailbox string, learn bool) (clean bool, v *spra
 	// mailbox, or failures on the login's own mailbox still do.
 	stale := len(untrusted) == 1 && len(others) == 1 && others[0] != "" && e.failed[others[0]].exist != mailboxMissing
 	if (len(others) == 0 || stale) && (e == nil || !e.hasUntracked(now, m.cfg.Window)) {
-		if e != nil {
-			if at, ok := e.revoked[mailbox]; ok && now.Sub(at) <= m.cfg.Window {
-				return false, nil
-			}
+		if e != nil && e.trustRevoked(mailbox, now, m.cfg.Window) {
+			return false, nil
 		}
-		if !learn {
-			// The caller already reports this same-mailbox compromise and
-			// owns its quiet period. No trust relationship will silence a
-			// duplicate advisory.
+		// A crack can still warrant the single-mailbox advisory at a
+		// second address. Never insert provisional trust: it could evict
+		// a clean login or be saved before revocation.
+		var hadTrust bool
+		if learn {
+			hadTrust = m.recordTrust(k, now)
+		} else if standing {
 			return true, nil
+		} else if t, ok := m.trust[k]; ok {
+			hadTrust = now.Sub(t.last) <= m.cfg.Window
 		}
-		hadTrust := m.recordTrust(k, now)
 		// 4d fires once per trust relationship; later logins while the new
 		// trust ages are the same user.
 		if m.cfg.Mode == sprayOff || hadTrust || e == nil || !e.staleFailures(mailbox, now, m.cfg.Window) {
@@ -491,12 +503,15 @@ func (m *mailSpray) trustPredatesFailures(e *sprayIP, k sprayTrustKey, key strin
 // RevokeTrust drops trust on a normalised mailbox for every address of the
 // IP's evidence key, for a login the caller knows was a guessed password. Remember the crack for the evidence
 // window so another login, on either protocol, cannot immediately restore it.
-func (m *mailSpray) RevokeTrust(ip, mailbox string) {
+func (m *mailSpray) RevokeTrust(ip, mailbox string, aliases ...string) {
 	ip = sprayAddr(ip)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := sprayEvidenceKey(ip)
 	m.dropKeyTrust(key, mailbox)
+	for _, alias := range aliases {
+		m.dropKeyTrust(key, alias)
+	}
 	if m.cfg.Window <= 0 {
 		return
 	}
@@ -654,6 +669,60 @@ func (m *mailSpray) TrustedAll(ip string, mailboxes []string) bool {
 		}
 	}
 	return true
+}
+
+func (m *mailSpray) resetSMTPCracks() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.smtpGeneration++
+}
+
+func (m *mailSpray) smtpHistory() (uint64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.smtpGeneration, m.cfg.Window > 0
+}
+
+// smtpGoodSource combines the exact address's spray trust and restored
+// IMAP history. Both pools can hold the same mailbox under different names.
+// The caller holds the IMAP lock while reading its entries.
+func (m *mailSpray) smtpGoodSource(ip, mailbox string, window time.Duration, entries []*mailIPEntry) (bool, int) {
+	ip = sprayAddr(ip)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	// A known client can send many messages. Its exact login needs
+	// neither a scan of all its mailboxes nor any spray evidence.
+	if t, ok := m.trust[sprayTrustKey{ip, mailbox}]; ok && !t.last.After(now) &&
+		now.Sub(t.last) <= min(m.cfg.Window, mailGoodSourceTTL) && now.Sub(sprayLatest(t.first, t.goodSince)) >= window {
+		return true, 0
+	}
+	first := m.firstUntrustedFailure(sprayEvidenceKey(ip), now)
+	others := make(map[string]struct{})
+	established := false
+	note := func(name string, began, last time.Time) {
+		if now.Sub(began) < window || now.Sub(last) > mailGoodSourceTTL || last.After(now) {
+			return
+		}
+		key := crackMailbox(name)
+		if key == mailbox {
+			established = true
+		} else if key != "" && (first.IsZero() || began.Before(first)) {
+			others[key] = struct{}{}
+		}
+	}
+	for mb := range m.trustByIP[ip] {
+		t := m.trust[sprayTrustKey{ip, mb}]
+		if now.Sub(t.last) <= m.cfg.Window {
+			note(mb, sprayLatest(t.first, t.goodSince), t.last)
+		}
+	}
+	for _, e := range entries {
+		for name, last := range e.goodLast {
+			note(name, e.goodFirst[name], last)
+		}
+	}
+	return established, len(others)
 }
 
 // FailedOn reports whether the address's evidence key failed on the
@@ -1001,7 +1070,7 @@ func (m *mailSpray) exportTrust(ip string) map[string]store.GoodSourcePair {
 	out := make(map[string]store.GoodSourcePair, len(m.trustByIP[ip]))
 	for mb := range m.trustByIP[ip] {
 		t := m.trust[sprayTrustKey{ip, mb}]
-		out[mb] = store.GoodSourcePair{First: t.first, Last: t.last}
+		out[mb] = store.GoodSourcePair{First: t.first, Last: t.last, GoodSince: t.goodSince}
 	}
 	return out
 }
@@ -1042,7 +1111,7 @@ func (m *mailSpray) Load(read func(func(store.MailSprayState)) error) error {
 					!validGoodSourceTimes(goodSourceTimes{First: p.First, Last: p.Last}, cutoff) {
 					continue
 				}
-				m.loadTrust(sprayTrustKey{ip, mb}, sprayTrust{p.First, p.Last})
+				m.loadTrust(sprayTrustKey{ip, mb}, sprayTrust{first: p.First, last: p.Last, goodSince: sprayNotAfter(p.GoodSince, p.Last)})
 			}
 		}
 		for saved, s := range st.IPs {
@@ -1095,6 +1164,7 @@ func (m *mailSpray) Load(read func(func(store.MailSprayState)) error) error {
 func (m *mailSpray) loadTrust(k sprayTrustKey, t sprayTrust) {
 	if old, ok := m.trust[k]; ok {
 		t.first = sprayNotAfter(t.first, old.first)
+		t.goodSince = sprayLatest(t.goodSince, old.goodSince)
 		if old.last.After(t.last) {
 			t.last = old.last
 		}
@@ -1370,8 +1440,10 @@ func (d *Daemon) operatorReleased(ip string) {
 			m.Forget(ip)
 		}
 	}
-	if d.smtpAuthTracker != nil {
-		d.smtpAuthTracker.Forget(ip)
+	for _, t := range []*smtpAuthTracker{d.smtpAuthTracker, d.fileSMTPAuthTracker} {
+		if t != nil {
+			t.Forget(ip)
+		}
 	}
 	if d.mailAuthTracker != nil {
 		d.mailAuthTracker.Forget(ip)
@@ -1564,6 +1636,18 @@ func (e *sprayIP) noteObserved(n int, now time.Time, window time.Duration) bool 
 	return true
 }
 
+// SMTP records one revocation for all spellings of a cPanel mailbox.
+func (e *sprayIP) trustRevoked(mailbox string, now time.Time, window time.Duration) bool {
+	if len(e.revoked) == 0 {
+		return false
+	}
+	if at, ok := e.revoked[mailbox]; ok && now.Sub(at) <= window {
+		return true
+	}
+	at, ok := e.revoked[crackMailbox(mailbox)]
+	return ok && now.Sub(at) <= window
+}
+
 // noteRevoked remembers a crack on mailbox at "at" for the window. Losing a
 // cracked mailbox at the name cap must not turn its next login into clean
 // evidence. Crack overflow stays separate from failed-login overflow so
@@ -1620,9 +1704,10 @@ func (m *mailSpray) recordTrust(k sprayTrustKey, now time.Time) bool {
 	t, ok := m.trust[k]
 	live := ok && now.Sub(t.last) <= m.cfg.Window
 	if !live {
-		t.first = now
+		t = sprayTrust{first: now, last: now}
+	} else {
+		t.refresh(now)
 	}
-	t.last = now
 	if ok {
 		m.trust[k] = t
 		m.markTrust(k.ip)

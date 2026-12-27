@@ -513,6 +513,8 @@ func (d *Daemon) initMailTrackers(cfg *config.Config) {
 	d.loginStanding = newLoginStanding(time.Now)
 	d.smtpAuthTracker.SetLoginStanding(d.loginStanding)
 	d.mailAuthTracker.SetLoginStanding(d.loginStanding)
+	d.smtpAuthTracker.SetMailTracker(d.mailAuthTracker)
+	d.fileSMTPAuthTracker.SetMailTracker(d.fileMailAuthTracker)
 }
 
 // Historical login windows can still report a burst. They must never
@@ -3048,6 +3050,10 @@ func (d *Daemon) emitAuthBackendFindings() bool {
 		return true
 	}
 	findings := d.authBackend.Observe()
+	// An entire outage can fall between two SMTP log lines.
+	if d.mailSpray != nil && d.authBackend.Degraded() {
+		d.mailSpray.resetSMTPCracks()
+	}
 	for i, f := range findings {
 		if !alert.Enqueue(d.alertCh, f, d.stopCh) {
 			alert.RecordQueueLoss(d.alertCh, uint64(len(findings[i+1:])))

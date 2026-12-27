@@ -12,7 +12,7 @@ type authOutage struct {
 
 // observe runs under the tracker's lock. Reset by observation order because
 // a replay can give the last outage failure and several real retries the
-// same timestamp. Log-derived degradation belongs to the mail tracker alone.
+// same timestamp. Only the mail tracker reads outages from the log.
 func (o *authOutage) observe(spray *mailSpray, probe func() bool, logDown bool, now time.Time, window time.Duration) (down, reset bool) {
 	if spray != nil {
 		spray.probeMu.Lock()
@@ -71,8 +71,20 @@ func (t *mailAuthTracker) resetOutageCounts(cutoff time.Time) {
 	}
 }
 
+// Caller must hold t.mu but not the mail tracker's lock.
 func (t *smtpAuthTracker) backendDegraded(now time.Time) bool {
-	down, reset := t.outage.observe(t.spray, t.backendDownFn, false, now, t.window)
+	logDown := false
+	// A probe that sees the outage must not wait for the mail tracker, whose
+	// failure in progress it makes void.
+	if t.mail != nil && (t.backendDownFn == nil || !t.backendDownFn()) {
+		t.mail.mu.Lock()
+		logDown = t.mail.backendDegraded(now)
+		t.mail.mu.Unlock()
+	}
+	down, reset := t.outage.observe(t.spray, t.backendDownFn, logDown, now, t.window)
+	if down && t.spray != nil {
+		t.spray.resetSMTPCracks()
+	}
 	if reset {
 		t.hiddenTimes = nil
 		for _, e := range t.ips {

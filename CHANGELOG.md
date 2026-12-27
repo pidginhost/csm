@@ -37,6 +37,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM refuses YARA Forge updates that refer to other files.
 - CSM now refuses a YARA Forge release older than the installed one and raises a critical finding.
 - CSM now detects short bursts of URL scanning that fall between two scans.
+- A mailbox password guessed over SMTP now gets the same alert, block and mailbox suspension as one guessed over IMAP or POP3.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - CSM now finds hidden links that involve domain names with underscores or unusual hyphens.
 - One unusual domain name on a server no longer stops the check for foreign WordPress site addresses on every account.
