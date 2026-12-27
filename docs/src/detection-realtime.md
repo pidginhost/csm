@@ -1767,6 +1767,7 @@ Queue overflow schedules a directory rescan of files that remain on disk:
 - Recovery runs one pass at a time, under a time budget and with a minimum gap between passes.
 - Unfinished directories stay queued and retry even after new drops stop.
 - A file counts as recent when its content or its metadata changed recently, whatever modification date it carries. Files restored from an archive with their old dates are rescanned.
+- Recovery decides about each recent file as its own write would have been decided. That includes files a handler maps to PHP and executables under any name.
 - Recovery skips symbolic links. A write through a link is recovered in the directory of the real file.
 - If a link has replaced the recorded directory or one above it, recovery does not follow it. The directory counts as dropped work in the queue status.
 - Recovery resumes within a directory and retains its original scan window, so deferred files do not age out while waiting.

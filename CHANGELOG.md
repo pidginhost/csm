@@ -57,6 +57,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Realtime protection now scans PHP files, web pages, images and archives that were given a temporary file name.
 - After a burst of file changes, CSM now also re-checks new files that carry an old modification date, such as files restored from a backup.
 - Realtime protection now finds web shells in web pages, scripts and archives that a site runs as PHP, also when the file is marked executable.
+- After a burst of file changes, CSM now also re-checks files that a site runs as PHP under another extension.
 
 ### Changed
 
