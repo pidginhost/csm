@@ -150,7 +150,7 @@ func TestWebBruteForceNamesTheHTTPPeer(t *testing.T) {
 		cfg.Thresholds.XMLRPCThreshold = 5
 		f := firstOf(t, check, func() []alert.Finding {
 			return parseAccessLogBruteForce(makeAccessLogLine("203.0.113.5", "POST", path), cfg)
-		}, 50)
+		}, accessLogAdminPanelThreshold)
 		wantAttribution(t, f, admission.AttributionHTTPPeer)
 	}
 	resetAccessLogTrackerState()

@@ -19,6 +19,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - An empty domain list no longer clears exposed-file alerts when the web server may still reach a file through a link.
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
+- CSM now blocks password guessing over IMAP and POP also when the same address keeps logging in to a mailbox of its own.
+- An address already on the challenge list through a proxy is now blocked when it then attacks sites directly and does not pass the challenge.
 - Website accounts can no longer get addresses blocked, or hide attacks from CSM, by writing their own access logs.
 - A root or account password change is now reported even when your own systems also changed another account.
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
@@ -220,6 +222,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - CSM no longer stops a LiteSpeed PHP listener when its arguments include a temporary file.
+- One wrong mail password right after an outage of the mail login service no longer gets a customer or their network blocked.
+- Normal phpMyAdmin and Joomla administrator work no longer gets an address blocked; only far heavier use is stopped, with a challenge page first where enabled.
 - After a firewall rollback, `csm status` and `csm doctor` warn while the settings on disk still differ and would apply at the next start.
 - The Email page now shows the outbound mail restriction the firewall applies, and says when the setting is on but not applied.
 - `smtp_block` no longer stops the host's own Postfix, Exim or Stalwart server from sending mail when its user is not listed.

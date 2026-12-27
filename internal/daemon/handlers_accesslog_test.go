@@ -350,7 +350,7 @@ func TestAccessLog_AdminPanelBruteForce_PhpMyAdmin(t *testing.T) {
 	resetAccessLogTrackerState()
 	cfg := &config.Config{}
 	var fired bool
-	for i := 0; i < accessLogWPLoginThreshold; i++ {
+	for i := 0; i < accessLogAdminPanelThreshold; i++ {
 		line := makeAccessLogLine("203.0.113.5", "POST", "/phpmyadmin/index.php")
 		for _, f := range parseAccessLogBruteForce(line, cfg) {
 			if f.Check == "admin_panel_bruteforce" {
@@ -359,7 +359,7 @@ func TestAccessLog_AdminPanelBruteForce_PhpMyAdmin(t *testing.T) {
 		}
 	}
 	if !fired {
-		t.Fatalf("expected admin_panel_bruteforce after %d POSTs to /phpmyadmin/index.php", accessLogWPLoginThreshold)
+		t.Fatalf("expected admin_panel_bruteforce after %d POSTs to /phpmyadmin/index.php", accessLogAdminPanelThreshold)
 	}
 }
 
@@ -367,7 +367,7 @@ func TestAccessLog_AdminPanelBruteForce_Joomla(t *testing.T) {
 	resetAccessLogTrackerState()
 	cfg := &config.Config{}
 	var fired bool
-	for i := 0; i < accessLogWPLoginThreshold; i++ {
+	for i := 0; i < accessLogAdminPanelThreshold; i++ {
 		line := makeAccessLogLine("203.0.113.6", "POST", "/administrator/index.php")
 		for _, f := range parseAccessLogBruteForce(line, cfg) {
 			if f.Check == "admin_panel_bruteforce" {
@@ -383,7 +383,7 @@ func TestAccessLog_AdminPanelBruteForce_Joomla(t *testing.T) {
 func TestAccessLog_AdminPanelBruteForce_Suppression(t *testing.T) {
 	resetAccessLogTrackerState()
 	cfg := &config.Config{}
-	for i := 0; i < accessLogWPLoginThreshold; i++ {
+	for i := 0; i < accessLogAdminPanelThreshold; i++ {
 		parseAccessLogBruteForce(makeAccessLogLine("203.0.113.9", "POST", "/phpmyadmin/index.php"), cfg)
 	}
 	var duplicateFired bool
@@ -419,7 +419,7 @@ func TestAccessLog_AdminPanelBruteForce_DoesNotMatchBarePaths(t *testing.T) {
 	for _, path := range barePaths {
 		resetAccessLogTrackerState()
 		var fired bool
-		for i := 0; i < accessLogWPLoginThreshold+5; i++ {
+		for i := 0; i < accessLogAdminPanelThreshold+5; i++ {
 			line := makeAccessLogLine("203.0.113.50", "POST", path)
 			for _, f := range parseAccessLogBruteForce(line, cfg) {
 				if f.Check == "admin_panel_bruteforce" {

@@ -94,7 +94,7 @@ func TestAccessLogSkipsProxiedPanelRequests(t *testing.T) {
 	for name, line := range map[string]string{
 		"proxy path": makeAccessLogLine("203.0.113.81", "POST", "/___proxy_subdomain_cpanel/3rdparty/phpMyAdmin/index.php"),
 	} {
-		for i := 0; i < accessLogWPLoginThreshold; i++ {
+		for i := 0; i < accessLogAdminPanelThreshold; i++ {
 			if got := parseAccessLogBruteForce(line, cfg); len(got) != 0 {
 				t.Fatalf("%s: proxied request gave %+v", name, got)
 			}
@@ -112,7 +112,7 @@ func TestAccessLogSkipsProxiedPanelRequests(t *testing.T) {
 	} {
 		resetAccessLogTrackerState()
 		var findings []alert.Finding
-		for i := 0; i < accessLogWPLoginThreshold; i++ {
+		for i := 0; i < accessLogAdminPanelThreshold; i++ {
 			findings = append(findings, parseAccessLogBruteForce(line, cfg)...)
 		}
 		if len(findings) != 1 || findings[0].Check != "admin_panel_bruteforce" {
@@ -128,7 +128,7 @@ func TestAccessLogCountsEscapedProxyPaths(t *testing.T) {
 	t.Cleanup(resetAccessLogTrackerState)
 	cfg := &config.Config{}
 	var fired bool
-	for i := 0; i < accessLogWPLoginThreshold; i++ {
+	for i := 0; i < accessLogAdminPanelThreshold; i++ {
 		line := makeAccessLogLine("203.0.113.87", "POST", "/___proxy_subdomain_cpanel/../phpmyadmin/index.php")
 		fired = fired || len(parseAccessLogBruteForce(line, cfg)) > 0
 	}
@@ -145,8 +145,11 @@ func TestProxiedPanelSessionStaysOneFamily(t *testing.T) {
 	cfg := &config.Config{}
 	ip := "203.0.113.84"
 	var findings []alert.Finding
-	for i := 0; i < accessLogWPLoginThreshold; i++ {
+	for i := 0; i < accessLogAdminPanelThreshold; i++ {
 		findings = append(findings, parseAccessLogBruteForce(makeAccessLogLine(ip, "POST", "/___proxy_subdomain_cpanel/3rdparty/phpMyAdmin/index.php"), cfg)...)
+		if i >= accessLogWPLoginThreshold {
+			continue // one assessment holds few roots
+		}
 		findings = append(findings, parseAccessLogLineEnhanced(fmt.Sprintf(`%s - proxy [10/02/2026:12:00:%02d -0000] "POST /cpsess%d/json-api/cpanel HTTP/1.1" 401 0 "-" "Mozilla" "-" 2083`, ip, i, i), cfg)...)
 	}
 	reg, err := admission.NewRegistry(checks.AdmissionPolicy)

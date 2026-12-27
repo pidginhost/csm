@@ -24,7 +24,7 @@ func TestDroppedBlockFindingIsRaisedAgain(t *testing.T) {
 		"modsec_block_escalation": {parseModSecLogLineDeduped, liteSpeedTriggerLineUnknownDeny, modsecDefaultEscalationHits},
 		"wp_login_bruteforce":     {parseAccessLogBruteForce, makeAccessLogLine("::ffff:203.0.113.5", "POST", "/wp-login.php"), accessLogWPLoginThreshold},
 		"xmlrpc_abuse":            {parseAccessLogBruteForce, makeAccessLogLine("203.0.113.5", "POST", "/xmlrpc.php"), 30},
-		"admin_panel_bruteforce":  {parseAccessLogBruteForce, makeAccessLogLine("203.0.113.5", "POST", "/administrator/index.php"), accessLogWPLoginThreshold},
+		"admin_panel_bruteforce":  {parseAccessLogBruteForce, makeAccessLogLine("203.0.113.5", "POST", "/administrator/index.php"), accessLogAdminPanelThreshold},
 	} {
 		t.Run(check, func(t *testing.T) {
 			resetAccessLogTrackerState()

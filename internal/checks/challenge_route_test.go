@@ -172,12 +172,14 @@ func TestChallengeRoute_DoesNotRoutePAMChecks(t *testing.T) {
 	}
 }
 
-func TestChallengeRoute_AdminPanelIsHardBlocked(t *testing.T) {
-	if isChallengeableCheck("admin_panel_bruteforce") {
-		t.Error("admin_panel_bruteforce must not be challenge-routed (hard-block only)")
+// A logged-in administrator's work reaches this check too, so a browser gets
+// to answer before a block.
+func TestChallengeRoute_AdminPanelIsChallengedFirst(t *testing.T) {
+	if !isChallengeableCheck("admin_panel_bruteforce") {
+		t.Error("admin_panel_bruteforce must be challenge-routed")
 	}
-	if !isHardBlockCheck("admin_panel_bruteforce") {
-		t.Error("admin_panel_bruteforce must be registered never-challenge")
+	if isHardBlockCheck("admin_panel_bruteforce") {
+		t.Error("admin_panel_bruteforce must not be registered never-challenge")
 	}
 }
 

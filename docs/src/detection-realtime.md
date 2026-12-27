@@ -827,6 +827,8 @@ A compromise from an IP with established history on at least two other mailboxes
 
 Established good sources with a confined stale-password pattern emit `mail_bruteforce_suspected` instead of an IP block. Wider spraying and Critical compromise findings can still block.
 
+An address loses this treatment, and the allowance for matching successful logins, once one mailbox takes more than ten times `mail_bruteforce_threshold` failures from it within the window. It is then blocked like any other address. A device retrying an old saved password stays far below that. Failures up to the last one seen during a [backend outage](#authentication-backend-outages) do not count toward this limit.
+
 ### Spray detection shared with SMTP
 
 IMAP and POP logins share the [long-memory spray detection](#long-memory-spray-detection) described for SMTP. One memory holds the failures and login trust of both. Failed SMTP and IMAP logins from one address on two different mailboxes therefore count together toward the several-mailboxes rule.
@@ -865,7 +867,9 @@ When the mail authentication backend itself fails (for example dovecot cannot re
 - It keeps the failures out of spray evidence.
 - It raises a `mail_auth_backend_degraded` warning, so the outage is visible and CSM does not mass-block legitimate users.
 
-IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The short-window compromise detector still uses recorded failures. Detection resumes automatically once the backend recovers.
+IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The short-window compromise detector still uses recorded failures. Detection resumes automatically once the backend recovers. SMTP detection pauses in the same way.
+
+Failures up to the last one seen during the outage do not count toward later blocks. One wrong password after the recovery therefore blocks nobody.
 
 ### Attribution and the reputation exemption
 
@@ -920,7 +924,7 @@ A device retrying an old saved password stays far below both. A guessing tool do
 
 Past either cap the mailbox has no standing for that address. The failures block as they would without standing, and a login after them is reported as a password crack. An earlier standing advisory never silences the password-crack alert that follows once the cap is passed.
 
-Alternate spellings of the same address share these counts. Delayed events from another protocol and backward clock changes do not reset the daily count. The existing good-source exemptions are unchanged.
+Alternate spellings of the same address share these counts. Delayed events from another protocol and backward clock changes do not reset the daily count. For IMAP, POP and ManageSieve, failures up to the last one seen during a backend outage do not count toward the per-window cap. That cap also ends the block exemptions of [established good sources](#established-good-sources). The daily cap does not.
 
 #### The daily count
 
@@ -1184,7 +1188,7 @@ The API key is sent only to loopback addresses, after verifying the connected pe
 
 ## Admin-Panel Brute-Force Tracker
 
-This tracker counts repeated POST requests to high-value non-WordPress admin login endpoints. It runs as part of the web access-log watcher.
+This tracker counts repeated POST requests to high-value non-WordPress admin panels. It runs as part of the web access-log watcher.
 
 The covered endpoints are a tight set, to avoid false positives on shared hosting:
 
@@ -1193,7 +1197,14 @@ The covered endpoints are a tight set, to avoid false positives on shared hostin
 
 A request for the directory itself, such as `/administrator/`, runs the same script and counts too. A panel URL in a query parameter or a different filename such as `index.php.bak` does not count.
 
-When an IP reaches the POST-rate threshold, `admin_panel_bruteforce` fires and the attacker IP is auto-blocked.
+These scripts take the password and also run all work after the login. The log cannot tell the two apart, so every POST to them counts, whatever its query says, and the limit is far above the one for `wp-login.php`.
+
+When an IP reaches 100 POSTs within 5 minutes, `admin_panel_bruteforce` fires:
+
+- With [challenge pages](challenge.md) on, the IP is sent to the challenge, so an administrator at work can pass it. An IP that does not pass within 30 minutes is blocked.
+- Where no challenge is served, the IP is auto-blocked at once.
+
+The finding can fire again for the same IP after 30 minutes, also when the requests never paused. An IP that passed a challenge and keeps going is challenged again.
 
 Drupal `/user/login` and Tomcat Manager `/manager/html` are intentionally out of scope here. Drupal's path is too generic on shared hosting. Tomcat Manager uses HTTP Basic auth (repeated GET requests with 401 responses), not POST form submissions. Both need different detectors and are tracked as follow-up work.
 

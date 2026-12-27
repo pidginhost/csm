@@ -47,10 +47,11 @@ Entries only in `firewall.infra_ips` still produce alerts and spam evidence.
 
 ### Challenge-Eligible Checks
 
-Only pre-auth attack signals that a browser can see are eligible:
+Only attack signals from web requests, where a browser can answer, are eligible:
 
 - `wp_login_bruteforce`
 - `xmlrpc_abuse`
+- `admin_panel_bruteforce`
 - `wp_user_enumeration`
 - `wp_comment_flood`
 - `webmail_bruteforce` (requires `auto_response.block_cpanel_logins: true`)
@@ -96,7 +97,7 @@ The first is the pending claimed-bot path (`http_claimed_bot_unverified`). The r
 
 The second is a client named only by a trusted proxy's X-Forwarded-For header. Its requests reach this host from the proxy, so neither the challenge page nor a firewall block reaches it.
 
-Such an entry can still escalate on timeout when the count behind the finding includes requests the client sent directly to this host, or when the same scan has a direct finding for the same address. An existing listing that does not escalate stays until it expires.
+Such an entry can still escalate on timeout when the count behind the finding includes requests the client sent directly to this host, or when the same scan has a direct finding for the same address. A later direct finding also takes over an existing listing that does not escalate: the 30 minutes start again, and the address is blocked if it does not pass.
 
 ### Successful Verification
 

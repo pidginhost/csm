@@ -1426,7 +1426,7 @@ func TestAutoBlock_AdminPanelBruteForceTriggersBlockIP(t *testing.T) {
 	findings := []alert.Finding{{
 		Check:    "admin_panel_bruteforce",
 		SourceIP: "203.0.113.5",
-		Message:  "Admin panel brute force from 203.0.113.5: 10 POSTs in 5m0s (real-time)",
+		Message:  "Admin panel brute force from 203.0.113.5: 100 POSTs in 5m0s (real-time)",
 	}}
 	AutoBlockIPs(cfg, findings)
 

@@ -31,7 +31,7 @@ func TestHTTPWatchersUseRequestTimeForPeerVerdicts(t *testing.T) {
 	}{
 		{"wp", "wp_login_bruteforce", `%s - - [%s] "POST /wp-login.php HTTP/1.1" 200 10 "-" "-"`, checks.ProducerAccessLog, parseAccessLogBruteForce, 10, true},
 		{"xmlrpc", "xmlrpc_abuse", `%s - - [%s] "POST /xmlrpc.php HTTP/1.1" 200 10 "-" "-"`, checks.ProducerAccessLog, parseAccessLogBruteForce, 3, true},
-		{"admin", "admin_panel_bruteforce", `%s - - [%s] "POST /phpmyadmin/index.php HTTP/1.1" 200 10 "-" "-"`, checks.ProducerAccessLog, parseAccessLogBruteForce, 10, true},
+		{"admin", "admin_panel_bruteforce", `%s - - [%s] "POST /phpmyadmin/index.php HTTP/1.1" 200 10 "-" "-"`, checks.ProducerAccessLog, parseAccessLogBruteForce, accessLogAdminPanelThreshold, true},
 		{"undated access", "wp_login_bruteforce", `%s - - [%s] "POST /wp-login.php HTTP/1.1" 200 10 "-" "-"`, checks.ProducerAccessLog, parseAccessLogBruteForce, 10, false},
 		{"apache", "modsec_block_escalation", `[client %s] ModSecurity: Access denied with code 403 [id "941100"]`, checks.ProducerModSecLog, parseModSecLogLineDeduped, 3, true},
 		{"nginx", "modsec_block_escalation", `[client %s] ModSecurity: Access denied with code 403 [id "941100"]`, checks.ProducerModSecLog, parseModSecLogLineDeduped, 3, true},

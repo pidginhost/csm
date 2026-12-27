@@ -29,12 +29,12 @@ var (
 		"ftp_auth_failure_realtime", "webmail_bruteforce",
 	)
 	goldenChallengeable = setOf(
-		"email_php_form_relay", "http_claimed_bot_unverified", "http_scanner_profile", "ip_reputation",
+		"admin_panel_bruteforce", "email_php_form_relay", "http_claimed_bot_unverified", "http_scanner_profile", "ip_reputation",
 		"webmail_bruteforce", "wp_comment_flood", "wp_login_bruteforce",
 		"wp_user_enumeration", "xmlrpc_abuse",
 	)
 	goldenNeverChallenge = setOf(
-		"admin_panel_bruteforce", "api_auth_failure_realtime", "backdoor_binary",
+		"api_auth_failure_realtime", "backdoor_binary",
 		"backdoor_port", "backdoor_port_outbound", "c2_connection",
 		"coordinated_attack", "credential_stuffing", "cross_account_malware",
 		"database_dump", "db_options_injection", "db_post_injection",

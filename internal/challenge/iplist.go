@@ -200,7 +200,8 @@ func (l *IPList) AddWithRoot(ip, reason string, duration time.Duration, findingI
 }
 
 // RouteLocal installs a local challenge unless another local route already
-// owns the address and its timeout.
+// owns the address and its timeout. A listing that would expire without a
+// block yields to one that escalates.
 func (l *IPList) RouteLocal(ip, reason string, duration time.Duration, findingID, check string, root admission.Evidence, rootErr error, nonEscalating bool) bool {
 	return l.put(ip, challengeEntry{
 		Reason: reason, FindingID: findingID, Check: check, Root: root, RootErr: rootErr,
@@ -248,7 +249,7 @@ func (l *IPList) put(ip string, e challengeEntry, duration time.Duration, replac
 	ip = canonicalIP(ip)
 	l.gateMu.Lock()
 	l.mu.Lock()
-	if cur, listed := l.ips[ip]; !replaceLocal && listed && !cur.Central {
+	if cur, listed := l.ips[ip]; !replaceLocal && listed && !cur.Central && (e.NonEscalating || !cur.NonEscalating) {
 		l.mu.Unlock()
 		l.gateMu.Unlock()
 		return false
