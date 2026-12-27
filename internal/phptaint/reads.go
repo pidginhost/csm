@@ -51,7 +51,11 @@ func (f *scopeFacts) readRegions(kind readContext, extra int) []region {
 	}
 	for _, call := range f.callNodes {
 		// A function of this file can take the builtin's name in a namespace.
-		if name := calleeName(call.Function); alwaysBoolPredicates[name] && !f.declared[name] {
+		// Output parameters carry the text separately. The call itself
+		// yields only a count, a status or no value.
+		name := calleeName(call.Function)
+		_, output := outputParameters[name]
+		if (alwaysBoolPredicates[name] || output) && !f.declared[name] {
 			add(call, true)
 		}
 	}

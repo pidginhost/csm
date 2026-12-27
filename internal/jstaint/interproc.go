@@ -242,7 +242,12 @@ func (s *funcLevelScanner) registerCall(call *js.CallExpr) {
 	// A direct call to a same-file function makes that function reachable, so its
 	// own registrations count.
 	provided := definiteArgCount(call.Args.List)
-	for _, fn := range resolveFuncValues(ungroupExpr(call.X), s.a.funcs) {
+	fns := resolveFuncValues(ungroupExpr(call.X), s.a.funcs)
+	s.a.budget.work += len(fns)
+	if !s.a.alive() {
+		return
+	}
+	for _, fn := range fns {
 		s.calls = append(s.calls, reachableCall{fn: fn, provided: provided})
 	}
 }
@@ -260,7 +265,12 @@ func definiteArgCount(args []js.Arg) int {
 // each as a root. keyHandler marks whether the first parameter is a keystroke
 // event.
 func (s *funcLevelScanner) addRoots(expr js.IExpr, keyHandler bool, argCount int) {
-	for _, fn := range resolveFuncValues(expr, s.a.funcs) {
+	fns := resolveFuncValues(expr, s.a.funcs)
+	s.a.budget.work += len(fns)
+	if !s.a.alive() {
+		return
+	}
+	for _, fn := range fns {
 		if fn.generator {
 			continue
 		}
@@ -524,7 +534,14 @@ func (a *analysis) analyzeCallee(fn *funcInfo, args []value, st *state) value {
 	var ret value
 	haveRet := false
 	for i := range exits {
-		ret, haveRet = mergePresentValue(ret, haveRet, exits[i].ret), true
+		if exits[i].kind == js.ThrowToken {
+			continue
+		}
+		a.budget.work += ret.size() + exits[i].result.size()
+		if !a.alive() {
+			break
+		}
+		ret, haveRet = mergePresentValue(ret, haveRet, exits[i].result), true
 	}
 
 	// The callee shares the caller's heap identities, so its object mutations and
@@ -566,7 +583,7 @@ func (a *analysis) mergeExitStates(exits []flowExit) *state {
 		return a.newState()
 	}
 	out := exits[0].state.clone()
-	for i := 1; i < len(exits); i++ {
+	for i := 1; i < len(exits) && a.alive(); i++ {
 		out = mergeState(out, exits[i].state)
 	}
 	return out
@@ -637,6 +654,11 @@ func (a *analysis) bindParams(params js.Params, args []value, st *state) {
 }
 
 func (a *analysis) bindParamPattern(binding js.IBinding, arg value, st *state) {
+	// A nested default explores both the supplied and defaulted bindings.
+	a.budget.work++
+	if !a.alive() {
+		return
+	}
 	switch b := binding.(type) {
 	case *js.Var:
 		a.bindVar(st, canonicalVar(b), arg)
@@ -745,7 +767,7 @@ func (a *analysis) bindArrayRestParam(binding js.IBinding, arg value, start int,
 func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded map[string]bool, st *state) {
 	fresh := &object{}
 	if len(arg.scalar) != 0 {
-		fresh.writeWild(value{scalar: arg.scalar}, false)
+		a.writeWild(fresh, value{scalar: arg.scalar}, false)
 	}
 	for ref := range arg.allocs {
 		o := st.heap[ref.id]
@@ -762,7 +784,7 @@ func (a *analysis) bindObjectRestParam(binding js.IBinding, arg value, excluded 
 			fresh.weakElem(applyRefDepth(o.elem, ref), false)
 		}
 		if o.wildMay {
-			fresh.writeWild(applyRefDepth(o.wild, ref), false)
+			a.writeWild(fresh, applyRefDepth(o.wild, ref), false)
 		}
 	}
 	a.bindRestObject(binding, fresh, st)

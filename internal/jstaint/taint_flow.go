@@ -80,8 +80,8 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		}
 		a.jump(st, js.ReturnToken, "", rv)
 	case *js.ThrowStmt:
-		a.evalExpr(s.Value, st)
-		a.jump(st, js.ThrowToken, "", value{})
+		thrown := a.evalExpr(s.Value, st)
+		a.jump(st, js.ThrowToken, "", thrown)
 	case *js.WithStmt:
 		a.evalExpr(s.Cond, st)
 		bodySt := a.analyzeStmt(s.Body, st.clone())
@@ -295,6 +295,10 @@ func (a *analysis) analyzeLoop(body js.IStmt, cond, post js.IExpr, labels []stri
 		}
 		merged := mergeState(cur, bodyOut)
 		if stateEqual(merged, cur) || !a.fact() {
+			// A for loop without a test can leave only through a jump.
+			if cond == nil {
+				return broken
+			}
 			return mergeState(merged, broken)
 		}
 		cur = merged
@@ -437,20 +441,37 @@ func (a *analysis) evalNestedBinding(be *js.BindingElement, st *state) {
 func (a *analysis) analyzeSwitch(s *js.SwitchStmt, st *state) *state {
 	a.evalExpr(s.Init, st)
 	mark := a.exitMark()
-	out := st.clone()
+	// The default clause is selected only after every case test fails,
+	// including tests that follow it. Fallthrough skips the tests.
+	entries := make([]*state, len(s.List))
+	defaultIndex := -1
+	for i := range s.List {
+		if !a.alive() {
+			return st
+		}
+		if cond := s.List[i].Cond; cond != nil {
+			a.evalExpr(cond, st)
+			entries[i] = st.clone()
+		} else {
+			defaultIndex = i
+		}
+	}
+	unmatched := st
+	if defaultIndex >= 0 {
+		entries[defaultIndex] = st
+		unmatched = a.deadState()
+	}
 	fall := a.deadState()
 	for i := range s.List {
-		cl := &s.List[i]
-		if cl.Cond != nil {
-			a.evalExpr(cl.Cond, st)
+		if !a.alive() {
+			return st
 		}
-		in := mergeState(st, fall)
-		for j := range cl.List {
-			in = a.analyzeStmt(cl.List[j], in)
+		fall = mergeState(entries[i], fall)
+		for _, stmt := range s.List[i].List {
+			fall = a.analyzeStmt(stmt, fall)
 		}
-		fall = in
 	}
-	return a.takeExits(mergeState(out, fall), mark, js.BreakToken, "")
+	return a.takeExits(mergeState(unmatched, fall), mark, js.BreakToken, "")
 }
 
 // analyzeTry models that an exception can occur anywhere in the body, so the
@@ -461,17 +482,34 @@ func (a *analysis) analyzeTry(s *js.TryStmt, st *state) *state {
 	bodySt := a.analyzeBlock(s.Body, st.clone())
 	merged := bodySt
 	if s.Catch != nil {
-		catchIn := a.takeExits(mergeState(st, bodySt), mark, js.ThrowToken, "")
-		// Something before another jump can also have thrown after the same writes.
-		for _, exit := range a.flowExits[len(a.flowExits)-1][mark:] {
+		// An implicit exception may precede any jump. Only explicit throws
+		// supply a known value for the catch binding.
+		catchIn := mergeState(st, bodySt)
+		n := len(a.flowExits) - 1
+		kept := a.flowExits[n][:mark]
+		var thrown value
+		for _, exit := range a.flowExits[n][mark:] {
+			if !a.alive() {
+				return st
+			}
 			catchIn = mergeState(catchIn, exit.state)
+			if exit.kind == js.ThrowToken {
+				a.budget.work += thrown.size() + exit.result.size()
+				thrown = mergeValue(thrown, exit.result)
+			} else {
+				kept = append(kept, exit)
+			}
+		}
+		a.flowExits[n] = kept
+		if s.Binding != nil {
+			a.bindParamPattern(s.Binding, thrown, catchIn)
 		}
 		catchSt := a.analyzeBlock(s.Catch, catchIn)
 		merged = mergeState(bodySt, catchSt)
 	}
 	if s.Finally != nil {
 		n := len(a.flowExits) - 1
-		pending := joinExits(a.flowExits[n][mark:])
+		pending := a.joinExits(a.flowExits[n][mark:])
 		a.flowExits[n] = a.flowExits[n][:mark]
 		if merged.continues {
 			merged = a.analyzeBlock(s.Finally, merged.clone())
@@ -724,7 +762,7 @@ func (a *analysis) evalTemplate(x *js.TemplateExpr, st *state) value {
 		if i == 0 {
 			firstScheme = v.scheme
 		}
-		ts = mergeTaint(ts, v.scalar)
+		ts.include(v.scalar)
 	}
 	return value{scalar: ts, scheme: templateScheme(x, firstScheme)}
 }
@@ -825,6 +863,9 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 	a.promoteCurrent(st, site)
 	fresh := &object{}
 	for i := range x.List {
+		if !a.alive() {
+			return value{}
+		}
 		p := &x.List[i]
 		if p.Spread {
 			sv := a.evalExpr(p.Value, st)
@@ -856,7 +897,7 @@ func (a *analysis) evalObject(x *js.ObjectExpr, st *state) value {
 				fresh.weakElem(pv, true)
 			}
 		default:
-			fresh.writeWild(pv, true)
+			a.writeWild(fresh, pv, true)
 		}
 		a.fact()
 	}
@@ -885,10 +926,9 @@ func (a *analysis) spreadElements(st *state, src value) value {
 }
 
 func (a *analysis) collectArrayElements(st *state, src value) value {
-	var out value
-	have := false
+	var out valueUnion
 	if len(src.scalar) != 0 {
-		out, have = mergePresentValue(out, have, value{scalar: src.scalar}), true
+		out.add(value{scalar: src.scalar})
 	}
 	for ref := range src.allocs {
 		o := st.heap[ref.id]
@@ -898,23 +938,20 @@ func (a *analysis) collectArrayElements(st *state, src value) value {
 		*st.work += o.size()
 		for name, fv := range o.fields {
 			if isArrayIndexName(name) {
-				out, have = mergePresentValue(out, have, applyRefDepth(fv, ref)), true
+				out.add(applyRefDepth(fv, ref))
 			}
 		}
 		if o.elemMay {
-			out, have = mergePresentValue(out, have, applyRefDepth(o.elem, ref)), true
+			out.add(applyRefDepth(o.elem, ref))
 		}
 		if o.wildMay {
-			out, have = mergePresentValue(out, have, applyRefDepth(o.wild, ref)), true
+			out.add(applyRefDepth(o.wild, ref))
 		}
-	}
-	if !have {
-		return value{}
 	}
 	if !src.allocOnly {
 		out.allocOnly = false
 	}
-	return out
+	return out.value
 }
 
 // spreadInto copies a spread source onto a fresh object literal. A named field
@@ -971,7 +1008,7 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 	}
 	allSources := src.allocOnly && len(src.allocs) != 0
 	if wildMay {
-		dst.writeWild(wild, false)
+		a.writeWild(dst, wild, false)
 	}
 	if allSources && wildDefinite == len(src.allocs) {
 		dst.wildMust = true

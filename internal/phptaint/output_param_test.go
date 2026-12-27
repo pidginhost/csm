@@ -59,3 +59,16 @@ func TestOutputParameterRecordsUnnamedTarget(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 }
+
+func TestOutputParameterDoesNotTaintReturnValue(t *testing.T) {
+	for _, src := range []string{
+		`$ok=preg_match('/x/', curl_exec($c), $m); include 'v'.$ok.'.php';`,
+		`include 'v'.preg_match_all('/x/', curl_exec($c)).'.php';`,
+		`$ok=mb_parse_str(curl_exec($c), $m); include 'v'.$ok.'.php';`,
+		`use function preg_match as p; $ok=p('/x/', curl_exec($c), $m); include 'v'.$ok.'.php';`,
+	} {
+		if got := Analyze(context.Background(), []byte("<?php "+src)); got.Status != StatusAnalyzed || len(got.Results) != 0 || len(got.PrecisionLoss) != 0 {
+			t.Errorf("%s: got %+v", src, got)
+		}
+	}
+}

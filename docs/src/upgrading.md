@@ -45,6 +45,8 @@ The upgrade compares the major, minor and patch numbers in order and refuses to 
 
 ### Signature check
 
+If an asset download is interrupted, the deploy script stops before installing the assets. The GitLab script keeps the previous access token if it cannot save a replacement.
+
 Standalone deploy scripts require successful detached signature verification for current releases. They use the first verifier that is available, in this order:
 
 1. OpenSSL 3.0 or later.

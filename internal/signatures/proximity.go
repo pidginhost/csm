@@ -17,6 +17,11 @@ func (e *regexEval) matchPair(pair compiledRegexPair) bool {
 	if !e.match(pair.first) || !e.match(pair.second) {
 		return false
 	}
+	// Whole-file pairs need only the two matches above. Their start
+	// offsets cannot be farther apart than the length of the input.
+	if pair.maxDistance >= len(e.content) {
+		return true
+	}
 	first := pair.first.FindAllIndex(e.content, -1)
 	second := pair.second.FindAllIndex(e.content, -1)
 	// Both lists are sorted. Advancing the earlier match examines each offset

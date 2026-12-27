@@ -324,6 +324,8 @@ validate_assets_archive() {
 }
 
 download_and_stage_assets() {
+    # Bash clears errexit in the command substitution that captures the stage.
+    set -e
     local version="$1" tmpdir="$2"
     local archive="${tmpdir}/csm-assets.tar.gz"
     local checksum="${archive}.sha256"

@@ -1,6 +1,7 @@
 package jstaint
 
 import (
+	"maps"
 	"math"
 	"math/big"
 	"strconv"
@@ -347,6 +348,29 @@ func mergeValue(a, b value) value {
 		allocOnly: a.allocOnly && b.allocOnly,
 		scheme:    mergeScheme(a.scheme, b.scheme),
 	}
+}
+
+// valueUnion owns its maps. Folding many inputs with mergeValue would
+// copy all previous entries again for every field or argument.
+type valueUnion struct {
+	value
+	have bool
+}
+
+func (u *valueUnion) add(v value) {
+	if !u.have {
+		u.allocOnly, u.scheme, u.have = v.allocOnly, v.scheme, true
+	} else {
+		u.allocOnly = u.allocOnly && v.allocOnly
+		u.scheme = mergeScheme(u.scheme, v.scheme)
+	}
+	if len(v.allocs) != 0 {
+		if u.allocs == nil {
+			u.allocs = make(allocSet, len(v.allocs))
+		}
+		maps.Copy(u.allocs, v.allocs)
+	}
+	u.scalar.include(v.scalar)
 }
 
 // widenAbsentValue adds an untracked non-allocation alternative to v. A value
@@ -848,18 +872,17 @@ func getField(o *object, key fieldKey) (value, bool) {
 		}
 		return out, false
 	default:
-		var out value
-		have := false
+		var out valueUnion
 		if o.elemMay {
-			out, have = mergePresentValue(out, have, o.elem), true
+			out.add(o.elem)
 		}
 		if o.wildMay {
-			out, have = mergePresentValue(out, have, o.wild), true
+			out.add(o.wild)
 		}
 		for _, fv := range o.fields {
-			out, have = mergePresentValue(out, have, fv), true
+			out.add(fv)
 		}
-		return out, false
+		return out.value, false
 	}
 }
 
@@ -919,7 +942,11 @@ func (o *object) weakElem(v value, definite bool) {
 // writeWild applies a write whose key is unresolved. Existing named fields must
 // absorb it because the key may select any of them; a later strong named write
 // can then replace that field without clearing the wildcard for other names.
-func (o *object) writeWild(v value, definite bool) {
+func (a *analysis) writeWild(o *object, v value, definite bool) {
+	a.budget.work += o.size() + len(o.fields)*v.size()
+	if !a.alive() {
+		return
+	}
 	o.wild, o.wildMay = mergePresentValue(o.wild, o.wildMay, v), true
 	if definite {
 		o.wildMust = true
