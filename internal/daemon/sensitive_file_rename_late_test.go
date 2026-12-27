@@ -77,8 +77,8 @@ func TestSensitiveRenameUndoRestoreMetadataOnTie(t *testing.T) {
 func (h *renameFixture) exchangeEvents(a, b string, pid uint32) []SensitiveFileEvent {
 	x, y := h.id(a), h.id(b)
 	return []SensitiveFileEvent{
-		{PID: pid, Dev: x.Dev, Ino: y.Ino, Replaced: x.Ino},
-		{PID: pid, Dev: x.Dev, Ino: x.Ino, Replaced: y.Ino},
+		{PID: pid, Root: true, Dev: x.Dev, Ino: y.Ino, Replaced: x.Ino},
+		{PID: pid, Root: true, Dev: x.Dev, Ino: x.Ino, Replaced: y.Ino},
 	}
 }
 
