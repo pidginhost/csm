@@ -125,7 +125,9 @@ These rules apply to startup, scheduled and real-time scans, control-socket runs
 These findings describe a process: `suspicious_process`, `fake_kernel_thread`, `php_suspicious_execution`, `detached_web_process`, `detached_web_process_respawn`, `database_dump` and `exfiltration_paste_site`. For them the path pattern matches only the full path of the running program, the one `/proc/PID/exe` shows. It never matches a path in the command line, because the account that starts the process writes it.
 
 - A pattern for an interpreter such as `/usr/bin/bash` or `/usr/bin/python3` covers every process of that interpreter. A pattern for the script it runs does not apply.
-- If a process has a user namespace of its own, such as a rootless container, the pattern applies only when the path is the same file on the host.
+- The pattern applies only when the program is the file at that path on the host. A process that runs another file there, for example in a container, stays reported. A copy that CageFS keeps of a packaged program counts as the same file while it is up to date.
+- If a jail set up by the host, such as CageFS, runs a program from a path the host does not have, the pattern applies to every account's jail. This is common under `/tmp`.
+- A program that was deleted or replaced while it runs keeps its rule outside jails and containers. Inside them it is reported until it restarts.
 - Path patterns do not apply to `kernel_mitigation`, `unexplained_root` and `af_alg_socket_use`, which do not name a verified program path.
 
 After an upgrade from a version that also matched the command line, review saved path rules for these checks. A listed finding from before the upgrade returns until the next scan refreshes it.

@@ -2,9 +2,11 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -20,6 +22,19 @@ func suppressionStore(t *testing.T) *state.Store {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+// runningBash is a process table whose shells run the host's own file.
+type runningBash struct {
+	OS
+	program os.FileInfo
+}
+
+func (r runningBash) Stat(name string) (os.FileInfo, error) {
+	if link, err := r.Readlink(name); name == bashPath || (err == nil && link == bashPath) {
+		return r.program, nil
+	}
+	return r.OS.Stat(name)
 }
 
 // A path rule names a program. Arguments are written by the account that
@@ -39,6 +54,11 @@ func TestPathSuppressionIgnoresProcessArguments(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remoteShellCase{exe: bashPath, argv: tc.argv, fds: []string{remote, remote, remote}}.install(t)
+			program, err := os.Stat("suppression_process_path_test.go")
+			if err != nil {
+				t.Fatal(err)
+			}
+			withMockOS(t, runningBash{osFS, program})
 			findings := suspiciousProcessFindings(t)
 			if len(findings) != 1 || findings[0].Severity != alert.Critical {
 				t.Fatalf("findings = %+v, want one Critical remote shell", findings)
@@ -85,7 +105,23 @@ func TestPathSuppressionMatchesTheRunningProgram(t *testing.T) {
 			}},
 	} {
 		t.Run(tc.check+" "+tc.exe, func(t *testing.T) {
+			program := strings.TrimSuffix(tc.exe, " (deleted)")
+			file := filepath.Join(t.TempDir(), "program")
+			if err := os.WriteFile(file, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			withMockOS(t, &mockOS{
+				stat: func(name string) (os.FileInfo, error) {
+					if name != "/proc/500/exe" && name != tc.exe {
+						return nil, os.ErrNotExist
+					}
+					info, err := os.Stat(file)
+					if err == nil && program != tc.exe {
+						return unlinked{info}, nil
+					}
+					return info, err
+				},
+				open: func(string) (*os.File, error) { return os.Open(file) },
 				readDir: func(path string) ([]os.DirEntry, error) {
 					if path == "/proc" {
 						return []os.DirEntry{dirEntry("500", true)}, nil
@@ -98,6 +134,11 @@ func TestPathSuppressionMatchesTheRunningProgram(t *testing.T) {
 						return []byte("Name:\t" + tc.name + "\nPPid:\t1\nUid:\t1001\t1001\t1001\t1001\n"), nil
 					case "/proc/500/cmdline":
 						return []byte(tc.cmdline + "\x00"), nil
+					case "/proc/1/mountinfo":
+						return os.ReadFile("/proc/self/mountinfo")
+					}
+					if strings.HasPrefix(name, "/proc/self/fdinfo/") {
+						return os.ReadFile(name)
 					}
 					return nil, os.ErrNotExist
 				},
@@ -122,56 +163,228 @@ func TestPathSuppressionMatchesTheRunningProgram(t *testing.T) {
 			if st.IsSuppressed(findings[0], rule(trusted)) {
 				t.Errorf("account text selected the rule for %s: %+v", trusted, findings[0])
 			}
-			if program := strings.TrimSuffix(tc.exe, " (deleted)"); !st.IsSuppressed(findings[0], rule(program)) {
+			if !st.IsSuppressed(findings[0], rule(program)) {
 				t.Errorf("the rule for the running program %s does not apply: %+v", program, findings[0])
 			}
 		})
 	}
 }
 
-// A process in a user namespace of its own can mount any program over the path
-// a rule names. One in a jail the host set up cannot.
-func TestSuppressionProgramRequiresTheHostsFile(t *testing.T) {
-	dir := t.TempDir()
-	trusted, other, marked := filepath.Join(dir, "agent"), filepath.Join(dir, "other"), filepath.Join(dir, "x (deleted)")
-	for _, p := range []string{trusted, other, marked} {
-		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+// unlinked is a file without a name left.
+type unlinked struct{ os.FileInfo }
+
+func (f unlinked) Sys() any {
+	st := *f.FileInfo.Sys().(*syscall.Stat_t)
+	st.Nlink = 0
+	return &st
+}
+
+// rootOwned is a file as the packages of a host or a jail install it.
+type rootOwned struct{ os.FileInfo }
+
+func (f rootOwned) Sys() any {
+	st := *f.FileInfo.Sys().(*syscall.Stat_t)
+	st.Uid = 0
+	return &st
+}
+
+// processView is what /proc shows of process 500 and of the host.
+type processView struct {
+	userNS, mountNS string // "" for a process that has exited
+	nsErr           error  // instead of ErrNotExist
+	running         string // the file that runs
+	unlinked        bool   // running is deleted before /proc is read
+	mountedIn       string // the process whose mount table has the file's mount
+	packaged        bool   // running and the host's file belong to root
+	link            string // what /proc/500/exe reads the second time
+}
+
+func (v processView) install(t *testing.T) {
+	t.Helper()
+	running, err := os.Open(v.running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = running.Close() })
+	if v.unlinked {
+		if err := os.Remove(v.running); err != nil {
 			t.Fatal(err)
 		}
 	}
+	owned := func(info os.FileInfo, err error) (os.FileInfo, error) {
+		if err == nil && v.packaged {
+			return rootOwned{info}, nil
+		}
+		return info, err
+	}
+	withMockOS(t, &mockOS{
+		readlink: func(name string) (string, error) {
+			ns := ""
+			switch name {
+			case "/proc/1/ns/user", "/proc/1/ns/mnt":
+				return "host", nil
+			case "/proc/500/ns/user":
+				ns = v.userNS
+			case "/proc/500/ns/mnt":
+				ns = v.mountNS
+			case "/proc/500/exe":
+				return v.link, nil
+			}
+			if v.nsErr != nil {
+				return "", v.nsErr
+			}
+			if ns == "" {
+				return "", os.ErrNotExist
+			}
+			return ns, nil
+		},
+		stat: func(name string) (os.FileInfo, error) {
+			if name == "/proc/500/exe" {
+				if v.userNS == "" {
+					return nil, os.ErrNotExist
+				}
+				return owned(running.Stat())
+			}
+			return owned(os.Stat(name))
+		},
+		open: func(name string) (*os.File, error) {
+			if name == "/proc/500/exe" {
+				return os.Open(fmt.Sprintf("/proc/self/fd/%d", running.Fd()))
+			}
+			return os.Open(name)
+		},
+		readFile: func(name string) ([]byte, error) {
+			switch {
+			case strings.HasPrefix(name, "/proc/self/fdinfo/"):
+				return os.ReadFile(name)
+			case name == "/proc/"+v.mountedIn+"/mountinfo":
+				return os.ReadFile("/proc/self/mountinfo")
+			case strings.HasSuffix(name, "/mountinfo"):
+				return []byte("999999999 1 0:1 / / rw - tmpfs none rw\n"), nil
+			}
+			return nil, os.ErrNotExist
+		},
+	})
+}
+
+// An account can mount any file over the path a rule names in namespaces of
+// its own, and run that file from outside them. The path selects the rule only
+// for the file it names on the host, or in a jail the host set up.
+func TestLinkedProgramRequiresTheHostsFile(t *testing.T) {
 	for _, tc := range []struct {
-		name, path, userNS, running, want string
-		nsErr                             error
+		name string
+		link string // relative to the test directory
+		view processView
+		want string
 	}{
-		{"host", trusted, "user:[1]", other, trusted, nil},
-		{"host deleted", trusted + " (deleted)", "user:[1]", other, trusted, nil},
-		{"file named like a deleted one", marked, "user:[1]", other, marked, nil},
-		{"mounted over", trusted, "user:[2]", other, "", nil},
-		{"own namespace, host file", trusted, "user:[2]", trusted, trusted, nil},
-		{"exited", trusted, "", "", trusted, os.ErrNotExist},
-		{"unreadable", trusted, "", other, "", os.ErrPermission},
-		{"relative", "agent", "user:[1]", trusted, "", nil},
-		{"not clean", dir + "/x/../agent", "user:[1]", trusted, "", nil},
+		{"host file", "agent", processView{userNS: "host", mountNS: "host", running: "agent"}, "agent"},
+		{"run from another tree", "agent", processView{userNS: "host", mountNS: "host", running: "evil"}, ""},
+		{"run from another tree in a jail", "agent", processView{userNS: "host", mountNS: "jail", running: "evil"}, ""},
+		{"mounted over in own namespace", "agent", processView{userNS: "own", mountNS: "own", running: "evil"}, ""},
+		{"host file in own namespace", "agent", processView{userNS: "own", mountNS: "own", running: "agent"}, "agent"},
+		{"replaced while it runs", "agent (deleted)", processView{userNS: "host", mountNS: "host", running: "old", unlinked: true, mountedIn: "1"}, "agent"},
+		{"unlinked in another tree", "agent (deleted)", processView{userNS: "host", mountNS: "host", running: "evil", unlinked: true}, ""},
+		{"renamed to look deleted", "agent (deleted)", processView{userNS: "host", mountNS: "host", running: "evil", mountedIn: "1"}, ""},
+		{"renamed, then deleted", "agent (deleted)", processView{userNS: "host", mountNS: "host", running: "evil", unlinked: true, mountedIn: "1", link: "agent (deleted) (deleted)"}, ""},
+		{"file named like a deleted one", "x (deleted)", processView{userNS: "host", mountNS: "host", running: "x (deleted)"}, "x (deleted)"},
+		{"jail copy of a packaged program", "agent", processView{userNS: "host", mountNS: "jail", running: "copy", packaged: true}, "agent"},
+		{"other packaged program in a jail", "agent", processView{userNS: "host", mountNS: "jail", running: "evil", packaged: true}, ""},
+		{"account's copy", "agent", processView{userNS: "host", mountNS: "host", running: "copy"}, ""},
+		{"only in the jail", "gone", processView{userNS: "host", mountNS: "jail", running: "evil", mountedIn: "500"}, "gone"},
+		{"deleted, only in the jail", "gone (deleted)", processView{userNS: "host", mountNS: "jail", running: "evil", unlinked: true, mountedIn: "500"}, "gone"},
+		{"only in another tree", "gone", processView{userNS: "host", mountNS: "jail", running: "evil"}, ""},
+		{"only in own namespace", "gone", processView{userNS: "own", mountNS: "own", running: "evil", mountedIn: "500"}, ""},
+		{"missing on the host", "gone", processView{userNS: "host", mountNS: "host", running: "evil", mountedIn: "500"}, ""},
+		{"exited", "agent", processView{running: "agent"}, ""},
+		{"namespace unreadable", "gone", processView{userNS: "host", mountNS: "jail", nsErr: os.ErrPermission, running: "evil", mountedIn: "500"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withMockOS(t, &mockOS{
-				readlink: func(name string) (string, error) {
-					if name == "/proc/1/ns/user" {
-						return "user:[1]", nil
-					}
-					return tc.userNS, tc.nsErr
-				},
-				lstat: os.Lstat,
-				stat: func(name string) (os.FileInfo, error) {
-					if name == "/proc/500/exe" {
-						return os.Stat(tc.running)
-					}
-					return os.Stat(name)
-				},
-			})
-			if got := linkedProgram(500, tc.path); got != tc.want {
-				t.Fatalf("linkedProgram(%q) = %q, want %q", tc.path, got, tc.want)
+			dir := suppressionPrograms(t)
+			view := tc.view
+			view.running = filepath.Join(dir, view.running)
+			if view.link == "" {
+				view.link = tc.link
+			}
+			view.link = filepath.Join(dir, view.link)
+			view.install(t)
+			want := tc.want
+			if want != "" {
+				want = filepath.Join(dir, want)
+			}
+			if got := linkedProgram(500, filepath.Join(dir, tc.link)); got != want {
+				t.Fatalf("linkedProgram(%q) = %q, want %q", tc.link, got, want)
 			}
 		})
 	}
+}
+
+// An exec event carries the name the process passed to execve, which also
+// names a script. The kernel resolved it in the process's own tree.
+func TestSuppressionProgramRequiresTheHostsTree(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		view       processView
+		want       bool
+	}{
+		{"host tree", "agent", processView{userNS: "host", mountNS: "host", running: "evil"}, true},
+		{"mounted over", "agent", processView{userNS: "own", mountNS: "own", running: "evil"}, false},
+		{"own root in the host's mounts", "agent", processView{userNS: "own", mountNS: "host", running: "evil"}, false},
+		{"own namespace, host file", "agent", processView{userNS: "own", mountNS: "own", running: "agent"}, true},
+		{"jail with another file there", "agent", processView{userNS: "host", mountNS: "jail", running: "evil"}, false},
+		{"only in the jail", "gone", processView{userNS: "host", mountNS: "jail", running: "evil"}, true},
+		{"only in own namespace", "gone", processView{userNS: "own", mountNS: "own", running: "evil"}, false},
+		{"exited", "agent", processView{running: "evil"}, true},
+		{"unreadable", "agent", processView{nsErr: os.ErrPermission, running: "agent"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := suppressionPrograms(t)
+			view := tc.view
+			view.running = filepath.Join(dir, view.running)
+			view.install(t)
+			path, want := filepath.Join(dir, tc.path), ""
+			if tc.want {
+				want = path
+			}
+			if got := suppressionProgram(500, path); got != want {
+				t.Fatalf("suppressionProgram(%q) = %q, want %q", tc.path, got, want)
+			}
+		})
+	}
+	for _, path := range []string{"agent", "/x/../agent"} {
+		processView{userNS: "host", mountNS: "host", running: "/dev/null"}.install(t)
+		if got := suppressionProgram(500, path); got != "" {
+			t.Errorf("suppressionProgram(%q) = %q, want none", path, got)
+		}
+	}
+}
+
+// A script in a jail runs as its interpreter, so its name is looked up in the
+// jail. This process is its own jail here: its root is the host's.
+func TestJailNamesTheHostsFile(t *testing.T) {
+	dir := suppressionPrograms(t)
+	if err := os.Symlink("agent", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	host := map[string]string{"agent": "agent", "link": "agent", "evil": "agent"}
+	withMockOS(t, &mockOS{stat: func(name string) (os.FileInfo, error) {
+		return os.Stat(filepath.Join(dir, host[filepath.Base(name)]))
+	}})
+	for name, want := range map[string]bool{"agent": true, "evil": false, "link": false, "gone": false} {
+		if got := jailNames(os.Getpid(), filepath.Join(dir, name)); got != want {
+			t.Errorf("jailNames(%s) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// suppressionPrograms makes the program a rule names, a copy of it, its older
+// version and an account's own program of the same size.
+func suppressionPrograms(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range map[string]string{"agent": "good", "copy": "good", "old": "past", "evil": "evil", "x (deleted)": "mark"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }

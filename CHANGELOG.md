@@ -55,7 +55,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 - A solved challenge can no longer be sent again to pass a later one; a challenge page left open for hours needs a reload.
-- Suppression rules with a path now match process findings only by the running program; review saved rules that name a script or argument.
+- Suppression rules with a path now match process findings only when the server's own program at that path runs; review rules that name a script or argument.
 
 ### Changed
 
