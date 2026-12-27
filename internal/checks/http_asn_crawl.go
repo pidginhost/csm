@@ -128,10 +128,14 @@ func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *confi
 		return
 	}
 	asn, org := lookup(ip)
+	counted := 1
+	if s.siteCopy(copyCrawl, rec, ip) {
+		counted = 0
+	}
 	if asn == 0 {
 		// Unknown ASN: still counts in the scope denominator so known-ASN
 		// share is not inflated, but cannot form its own fingerprint.
-		s.asnCrawlScopeFor(rec).scopeExpensive++
+		s.asnCrawlScopeFor(rec).scopeExpensive += counted
 		return
 	}
 	if uintInSlice(asn, cfg.Thresholds.HTTPASNCrawlReverseProxyASNs) {
@@ -148,7 +152,7 @@ func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *confi
 	// proxy ASN is never emitted or tempbanned. A general CDN-aware fix spans
 	// all http-abuse detectors and is out of scope for this detector.
 	scope := s.asnCrawlScopeFor(rec)
-	scope.scopeExpensive++
+	scope.scopeExpensive += counted
 	a := scope.byASN[asn]
 	if a == nil {
 		a = &asnCrawlASN{
@@ -159,15 +163,15 @@ func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *confi
 		}
 		scope.byASN[asn] = a
 	}
-	a.total++
-	a.expensive++
+	a.total += counted
+	a.expensive += counted
 	if httpASNCrawlAmplified(rec.URI) {
-		a.amplified++
+		a.amplified += counted
 	}
 	if rec.Domain != "" {
 		a.domains[rec.Domain] = struct{}{}
 	}
-	if len(a.samples) < 5 {
+	if len(a.samples) < 5 && counted > 0 {
 		a.samples = append(a.samples, truncate(rec.URI, 200))
 	}
 	if _, ok := a.ips[ip]; !ok {

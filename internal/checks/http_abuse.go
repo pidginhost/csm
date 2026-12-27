@@ -133,6 +133,9 @@ type domlogStats struct {
 	commentPosts  map[string]int
 	commentSites  map[string]map[string]struct{}
 	commentCopies commentLogCopies
+	// siteCopies matches the two records Plesk can log for one HTTPS request,
+	// per site, among those that fall inside the windows counted here.
+	siteCopies map[string]map[siteRequest]int
 	// domains tracks the set of distinct vhosts each IP touched, so the
 	// per-IP aggregate findings can report cross-site spread (one IP
 	// scanning many vhosts on a shared host). Empty-domain records (the
@@ -400,18 +403,23 @@ func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot 
 	xmlrpcHit := rec.Method == "POST" && PathsNameScript(paths, "xmlrpc.php")
 	if !answered {
 		if wpLoginHit {
-			s.wpLogin[ip]++
+			if !s.loggedTwice("wp_login_bruteforce", rec, ip) {
+				s.wpLogin[ip]++
+			}
 			s.observe("wp_login_bruteforce", ip, r, direct)
 		}
 		if xmlrpcHit {
-			s.xmlrpc[ip]++
+			if !s.loggedTwice("xmlrpc_abuse", rec, ip) {
+				s.xmlrpc[ip]++
+			}
 			s.observe("xmlrpc_abuse", ip, r, direct)
 		}
 	}
 	userEnumHit := false
 	if !answered {
 		var id string
-		if id, userEnumHit = wpUserLookup(paths, rec); userEnumHit && !s.repeatsUserLookup(ip, rec.Domain, id) {
+		if id, userEnumHit = wpUserLookup(paths, rec); userEnumHit &&
+			!s.loggedTwice("wp_user_enumeration", rec, ip) && !s.repeatsUserLookup(ip, rec.Domain, id) {
 			s.userEnum[ip]++
 		}
 	}
@@ -513,7 +521,12 @@ func (s *domlogStats) countInWindow(rec accessLogRecord, ip string, r scanRecord
 	if _, ok := s.samples[ip]; !ok {
 		s.samples[ip] = httpSample{Method: rec.Method, URI: rec.URI, UA: rec.UserAgent}
 	}
-	s.httpReqs[ip]++
+	// A second record of one request counts nothing, but can still be the
+	// newest one or show that the address was forwarded.
+	copied := s.siteCopy(copyRequests, rec, ip)
+	if !copied {
+		s.httpReqs[ip]++
+	}
 	s.observe("http_request_flood", ip, r, direct)
 	// Every in-window request decides a pending claimed bot: its
 	// majority and its flood or scanner gate, whatever its User-Agent.
@@ -530,15 +543,22 @@ func (s *domlogStats) countInWindow(rec accessLogRecord, ip string, r scanRecord
 	_, separate := s.previous.reported[ip]
 	if scannerEnabled && !separate && !isDisplayAssetProbe(rec.URI) {
 		s.trackScannerTime(ip, rec.Time)
-		s.scannerReqs[ip]++
+		if !copied {
+			s.scannerReqs[ip]++
+		}
 		// The whole denominator decides the profile, not only errors.
 		s.markForwarded("http_scanner_profile", ip, direct)
-		if rec.Domain != "" {
+		if rec.Domain != "" && !copied {
 			s.recordScannerDomainRequest(ip, rec.Domain)
 		}
 		if isScannerErrorStatus(rec.Status, cfg.Thresholds.HTTPScannerStatusCodes) {
 			path := probePath(rec.URI)
-			s.scannerErr[ip]++
+			// The two records can differ in status: a proxy logs its own for
+			// a client that hung up.
+			copiedError := s.siteCopy(copyErrors, rec, ip)
+			if !copiedError {
+				s.scannerErr[ip]++
+			}
 			s.observe("http_scanner_profile", ip, r, direct)
 			if _, ok := s.scannerSamples[ip]; !ok {
 				s.scannerSamples[ip] = httpSample{Method: rec.Method, URI: rec.URI, UA: rec.UserAgent}
@@ -551,7 +571,7 @@ func (s *domlogStats) countInWindow(rec accessLogRecord, ip string, r scanRecord
 			if len(paths) < httpScannerMaxTrackedPaths {
 				paths[path] = struct{}{}
 			}
-			if rec.Domain != "" {
+			if rec.Domain != "" && !copiedError {
 				s.recordScannerDomainError(ip, rec.Domain)
 			}
 		}
@@ -560,7 +580,9 @@ func (s *domlogStats) countInWindow(rec accessLogRecord, ip string, r scanRecord
 	if _, ok := s.uaCat[ip]; !ok {
 		s.uaCat[ip] = make(map[uaKind]int)
 	}
-	s.uaCat[ip][kind]++
+	if !copied {
+		s.uaCat[ip][kind]++
+	}
 	s.observe(uaObservationKey(kind), ip, r, direct)
 	if rec.Domain != "" && kind != uaKindBrowser && kind != uaKindClaimedBotPending {
 		s.recordAbuseDomain("http_ua_spoof", ip, rec.Domain)
