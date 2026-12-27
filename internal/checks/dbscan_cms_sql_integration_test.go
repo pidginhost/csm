@@ -470,6 +470,22 @@ func TestBlogAdminQueriesOnServer(t *testing.T) {
 			(8, 'ms_3_capabilities_old', 'a:1:{s:13:"administrator";b:1;}');`)
 	findings := expect("new administrators", "CRITICAL 3", "HIGH 4")
 	expect("again")
+	// Blog 1 uses the unnumbered key. Padded numbers and keys for
+	// differently cased prefixes do not name a blog of this install.
+	execCleanupSQL(t, root, `INSERT INTO ms_usermeta VALUES
+		(6, 'ms_1_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+		(7, 'ms_02_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+		(8, 'MS_2_capabilities', 'a:1:{s:13:"administrator";b:1;}')`)
+	expect("unrelated role keys")
+	execCleanupSQL(t, root, `INSERT INTO ms_usermeta VALUES
+		(6, 'ms_3_capabilities', 'a:1:{s:18:"shop_administrator";b:1;}'),
+		(7, 'ms_18446744073709551616_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+		(8, 'ms_100000000000000000000_capabilities', 'a:1:{s:13:"administrator";b:1;}')`)
+	expect("custom role and out-of-range blog IDs")
+	execCleanupSQL(t, root, `INSERT INTO ms_users VALUES (10, 'staff', '', 'staff@example.com', '2019-01-01');
+		INSERT INTO ms_usermeta VALUES
+		(10, 'ms_18446744073709551615_capabilities', 'a:2:{s:6:"editor";b:1;s:13:"administrator";b:1;}')`)
+	expect("multiple roles on the largest blog ID", "HIGH 10")
 	// The same server under another name.
 	host := creds.dbHost
 	creds.dbHost = strings.Replace(host, ":/", ":/./", 1)
@@ -480,7 +496,7 @@ func TestBlogAdminQueriesOnServer(t *testing.T) {
 	expect("host changed back")
 	site := creds
 	site.tablePrefix = "ms_"
-	for id, want := range map[string]bool{"3": true, "4": true, "6": false, "7": false, "8": false} {
+	for id, want := range map[string]bool{"3": true, "4": true, "6": false, "7": false, "8": false, "10": true} {
 		if listed, err := verifyWPBlogAdmin(site, id); err != nil || listed != want {
 			t.Errorf("user %s: blog administrator %t, %v", id, listed, err)
 		}
@@ -499,8 +515,9 @@ func TestBlogAdminQueriesOnServer(t *testing.T) {
 		{"closed again", "UPDATE ms_sitemeta SET meta_value = 'none' WHERE meta_key = 'registration'", nil},
 		{"closed", "DO 1", []string{"HIGH 23"}},
 		{"second network open", "INSERT INTO ms_sitemeta VALUES (2, 'registration', 'user')", []string{"HIGH 24", "WARNING "}},
+		{"open and missing value", "UPDATE ms_sitemeta SET meta_value = NULL WHERE site_id = 1 AND meta_key = 'registration'", []string{"incomplete"}},
 		{"both closed", "UPDATE ms_sitemeta SET meta_value = 'none' WHERE meta_key = 'registration'", nil},
-		{"unknown value", "UPDATE ms_sitemeta SET meta_value = 'None' WHERE meta_key = 'registration'", []string{"HIGH 26", "WARNING ", "incomplete"}},
+		{"unknown value", "UPDATE ms_sitemeta SET meta_value = 'None' WHERE meta_key = 'registration'", []string{"HIGH 27", "WARNING ", "incomplete"}},
 		{"no value", "UPDATE ms_sitemeta SET meta_value = NULL WHERE meta_key = 'registration'", []string{"incomplete"}},
 		{"no row", "DELETE FROM ms_sitemeta WHERE meta_key = 'registration'", []string{"incomplete"}},
 		{"no table", "DROP TABLE ms_sitemeta", []string{"incomplete"}},
