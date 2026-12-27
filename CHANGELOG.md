@@ -282,6 +282,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm firewall flush`, `restart`, `confirm` and `rollback` now show their usage for `--help` and refuse other arguments instead of running anyway.
 - `csm actions --since` now shows every recorded action in the window instead of only the last 50.
 - The account page and the finding panel now find older history entries on busy servers, and say when more exist than they list.
+- `csm scan --alert` now exits with status 1 when sending an alert fails, so scripts and cron jobs notice.
 
 ## [4.24.0] - 2026-12-26
 

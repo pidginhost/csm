@@ -1,10 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -73,5 +79,54 @@ func TestFoundSiteDoctorGivesReloadStep(t *testing.T) {
 	rows := siteAccessDoctorChecks([]checks.SiteRoot{webSite("/var/www/shop")})
 	if len(rows) != 1 || !strings.Contains(rows[0].Fix, "systemctl daemon-reload") {
 		t.Errorf("advice: %+v", rows)
+	}
+}
+
+// A caller that checks the exit status must learn that nobody was told about
+// the findings. Findings alone are not a failure.
+func TestScanAlertFailureFailsTheCommand(t *testing.T) {
+	if dir := os.Getenv("CSM_TEST_SCAN_DIR"); dir != "" {
+		// scan takes no --config, but the config lookup reads every argument.
+		os.Args = []string{"--config=" + filepath.Join(dir, "csm.yaml"), "scan", "alice", "--alert"}
+		platform.ResetForTest()
+		checks.SetAccountHomeRootsForTest([]string{filepath.Join(dir, "homes")})
+		checks.StubSiteDiscoveryForTest(func() checks.SiteRoots { return checks.SiteRoots{Complete: true} })
+		runScanAccount()
+		os.Exit(0)
+	}
+	var delivered atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { delivered.Add(1) }))
+	defer hook.Close()
+	for _, tc := range []struct {
+		name, url string
+		exit      int
+	}{
+		// Port 1 on loopback refuses the connection.
+		{"unreachable", "http://127.0.0.1:1/hook", 1},
+		{"delivered", hook.URL, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "csm.yaml"), []byte("hostname: h.example.test\nstate_path: "+dir+"\nalerts:\n  max_per_hour: 100\n  webhook:\n    enabled: true\n    type: generic\n    url: "+tc.url+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestScanAlertFailureFailsTheCommand$")
+			cmd.Env = append(os.Environ(), "CSM_TEST_SCAN_DIR="+dir)
+			var out, errOut bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &errOut
+			var exitErr *exec.ExitError
+			if err := cmd.Run(); err != nil && !errors.As(err, &exitErr) {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "Account 'alice' not found") || strings.Contains(errOut.String(), "Alert dispatch error") != (tc.exit != 0) {
+				t.Fatalf("setup: stdout %q stderr %q", out.String(), errOut.String())
+			}
+			if got := cmd.ProcessState.ExitCode(); got != tc.exit {
+				t.Errorf("exit %d, want %d; stderr %q", got, tc.exit, errOut.String())
+			}
+		})
+	}
+	if delivered.Load() != 1 {
+		t.Errorf("webhook received %d alerts, want 1", delivered.Load())
 	}
 }

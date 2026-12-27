@@ -44,7 +44,7 @@ The daemon checks ModSecurity rule actions every five minutes using file content
 | `csm check` | Run all checks via the daemon, print findings to stdout, no alerts / auto-response |
 | `csm check-critical` | Test critical checks only (dry-run via daemon) |
 | `csm check-deep` | Test deep checks only (dry-run via daemon) |
-| `csm scan <user> [--alert]` | Scan a single account (capped quick scan). `--alert` sends alerts for the findings. |
+| `csm scan <user> [--alert]` | Scan a single account (capped quick scan). `--alert` sends alerts for the findings and exits with status 1 when any alert channel fails. Findings alone, or an alert held back by the hourly limit, do not change the exit status. |
 | `csm scan <user> --full [--wait] [--json] [--respect-ignores] [--quarantine]` | Uncapped deep scan of one account, routed through the daemon. Report-only by default. See [Full scans](#full-scans). |
 | `csm scan --all --full [--wait] [--json] [--respect-ignores]` | Server-wide uncapped full scan across every account. Quarantine per account after review (`--quarantine` is rejected with `--all`). |
 | `csm scan --status [id] [--json]` | List full-scan jobs, or show one job by id. |
