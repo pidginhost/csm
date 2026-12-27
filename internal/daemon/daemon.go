@@ -1943,11 +1943,6 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	escalationCandidates := checks.RealtimePHPEscalationCandidates(cfg, escalationSources)
 	d.queuePHPEscalations(filterUnsuppressedFindings(d.store, d.store.FilterNew(escalationCandidates), suppressions))
 
-	// Record ALL findings in attack database (before filtering -
-	// repeated attacks from the same IP must still be counted even if
-	// the alert is suppressed by FilterNew or a suppression rule).
-	recordAttackFindings(findings, auditSources)
-
 	// Auto-block and permission fix run on ALL findings (not just new ones).
 	// These must execute BEFORE FilterNew because repeat offender IPs and
 	// recurring permission issues need to be fixed even if the alert was
@@ -1959,6 +1954,14 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// check-wide rule would otherwise leave every attacker it reports
 	// unblocked. An IP false positive belongs on the allowlist.
 	challengeActions, blockActions := checks.ChallengeThenBlock(cfg, findings)
+
+	// Record ALL findings in attack database (before filtering -
+	// repeated attacks from the same IP must still be counted even if
+	// the alert is suppressed by FilterNew or a suppression rule). It can
+	// wait for the web server's log, so it follows the blocks, and it
+	// precedes markAppliedBlocks, which marks existing records only.
+	recordAttackFindings(findings, auditSources)
+
 	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, remediableFindings)
 	permActions = append(permActions, htaccessActions...)
 	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediableFindings)

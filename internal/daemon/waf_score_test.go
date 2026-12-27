@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/checks"
@@ -80,5 +81,37 @@ func TestWAFDispatchScore(t *testing.T) {
 	}
 	if db.LookupIP(forged.SourceIP) != nil || db.LookupIP(direct.SourceIP) == nil {
 		t.Error("only the verified web address should score")
+	}
+}
+
+// Checking a rewritten address can wait for the web server's log. The score
+// only ranks addresses, so that wait must never hold up a block.
+func TestWAFScoreDoesNotDelayBlocks(t *testing.T) {
+	previous := attackdb.Global()
+	attackdb.SetGlobal(attackdb.NewForTest(nil))
+	t.Cleanup(func() { attackdb.SetGlobal(previous) })
+	rewrite := checks.CurrentHTTPRewrite()
+	t.Cleanup(func() { checks.SetHTTPRewrite(rewrite) })
+	checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteActive})
+	t.Cleanup(checks.ResetWebPeersForTest())
+
+	cfg, blocker := applyWiringSetup(t)
+	blockedAtRead := []int{}
+	checks.SetWebPeerDrain(func(time.Duration) bool {
+		blockedAtRead = append(blockedAtRead, len(blocker.calls))
+		return true
+	})
+	at := time.Now().Add(-time.Minute)
+	waf := alert.Finding{
+		Check: "modsec_block_escalation", Severity: alert.Critical, SourceIP: "192.0.2.41", Timestamp: at,
+		Attribution: admission.AttributionHTTPPeer,
+		Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: alert.FileStream(1, 2), Cursor: alert.RecordCursor(1, "deny"), ObservedAt: at},
+	}
+	suppressionTestDaemon(t, cfg, nil).dispatchBatch([]alert.Finding{waf, smtpBruteForceFinding("192.0.2.42")})
+	if len(blocker.calls) == 0 || len(blockedAtRead) == 0 {
+		t.Fatalf("blocks = %v, log reads = %v, want both", blocker.calls, blockedAtRead)
+	}
+	if last := blockedAtRead[len(blockedAtRead)-1]; last == 0 {
+		t.Fatalf("the score read the peer log before any block was applied: %v", blockedAtRead)
 	}
 }
