@@ -713,7 +713,7 @@ func (n *siteNumberer) Enter(node js.INode) js.IVisitor {
 		n.next++
 	case *js.CallExpr:
 		callee, _ := ungroupExpr(e.X).(*js.Var)
-		if prop, _, ok := memberAccess(e.X); n.async || ok && allocatingMethod(prop) || callee != nil && isErrorName(string(callee.Name())) {
+		if prop, _, ok := memberAccess(e.X); n.async || callee != nil || ok && allocatingMethod(prop) {
 			n.sites[node] = n.next
 			n.next++
 		}

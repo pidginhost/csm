@@ -38,8 +38,8 @@ func isTextObject(name string) bool {
 
 // evalNewText constructs a form object from its arguments, which can be text,
 // lists of pairs or plain objects.
-func (a *analysis) evalNewText(x *js.NewExpr, args []value, site int, st *state) (value, bool) {
-	if !isTextObject(a.globalFuncName(x.X, st)) {
+func (a *analysis) evalNewText(x *js.NewExpr, ctor value, args []value, site int, st *state) (value, bool) {
+	if !isTextObject(a.builtinName(x.X, ctor, st)) {
 		return value{}, false
 	}
 	content := a.unionText(st, args)
@@ -150,6 +150,9 @@ func (a *analysis) stringMethod(st *state, prop string, recv value, args []value
 		return recv.scalar, true
 	case "anchor", "link", "fontcolor", "fontsize":
 		return mergeTaint(recv.scalar, a.text(st, argValue(args, 0))), true
+	case "join":
+		// The receiver may be an array of the page.
+		return a.text(st, argValue(args, 0)), true
 	case "replace", "replaceAll", "padStart", "padEnd":
 		return mergeTaint(recv.scalar, a.text(st, argValue(args, 1))), true
 	default:
@@ -203,7 +206,9 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		return a.newArray(st, call, a.listItems(st, append([]value{arrays}, args...)...))
 	case "toSpliced", "with":
 		return a.newArray(st, call, a.listItems(st, arrays, value{scalar: unionArgScalars(args)}))
-	case "join", "toString", "toLocaleString":
+	case "join":
+		return value{scalar: mergeTaint(a.serializeArray(st, arrays), a.text(st, argValue(args, 0)))}
+	case "toString", "toLocaleString":
 		return value{scalar: a.serializeArray(st, arrays)}
 	}
 	return value{}
@@ -229,22 +234,26 @@ func (a *analysis) shuffleArrays(st *state, v value) {
 // values.
 func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, bool) {
 	arg := argValue(args, 0)
-	switch owner := a.globalFuncName(c.base, st); {
-	case owner == "Array" && c.prop == "from":
-		return a.newArray(st, c.call, a.collectArrayElements(st, arg)), true
-	case owner == "Array" && c.prop == "of":
+	switch owner, prop := a.staticName(c, st); {
+	case owner == "Array" && prop == "from":
+		elems := a.collectArrayElements(st, arg)
+		if ret, ok := a.runCallback(st, c, args, 1, []value{elems, {}}); ok {
+			elems = ret
+		}
+		return a.newArray(st, c.call, elems), true
+	case owner == "Array" && prop == "of":
 		var elems valueUnion
 		for _, v := range args {
 			elems.add(v)
 		}
 		return a.newArray(st, c.call, elems.value), true
-	case owner == "Object" && (c.prop == "values" || c.prop == "entries"):
+	case owner == "Object" && (prop == "values" || prop == "entries"):
 		return a.newArray(st, c.call, a.readField(st, arg, fieldKey{kind: fieldWild})), true
-	case owner == "Object" && c.prop == "keys" && a.timers.bare:
+	case owner == "Object" && prop == "keys" && a.timers.bare:
 		return value{host: hostText}, true
-	case owner == "Object" && c.prop == "assign" && len(args) != 0:
+	case owner == "Object" && prop == "assign" && len(args) != 0:
 		return a.objectAssign(st, args), true
-	case owner == "Object" && c.prop == "create" && len(arg.allocs) != 0:
+	case owner == "Object" && prop == "create" && len(arg.allocs) != 0:
 		site, ok := a.sites[c.call]
 		if !ok {
 			return value{}, false
@@ -255,12 +264,21 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		fresh.setNamed(protoField, value{allocs: st.captures[c.call].allocs}, true)
 		st.delCapture(c.call)
 		return a.installLiteral(st, site, a.loopDepth > 0, fresh), true
-	case owner == "String" && (c.prop == "fromCharCode" || c.prop == "fromCodePoint"):
+	case owner == "String" && (prop == "fromCharCode" || prop == "fromCodePoint"):
 		return value{scalar: a.unionText(st, args)}, true
-	case owner == "JSON" && c.prop == "stringify":
-		return value{scalar: a.serializeStringify(st, arg), host: a.storedMarks(st, arg)}, true
-	case owner == "JSON" && c.prop == "parse" && storable(arg):
-		return a.parsedText(st, c.call, arg), true
+	case owner == "JSON" && prop == "stringify":
+		out := value{scalar: a.serializeStringify(st, arg), host: a.storedMarks(st, arg)}
+		if ret, ok := a.runCallback(st, c, args, 1, []value{{}, mergeValue(arg, a.readField(st, arg, fieldKey{kind: fieldWild}))}); ok {
+			out.scalar = mergeTaint(out.scalar, a.serializeStringify(st, ret))
+			out.host |= a.storedMarks(st, ret)
+		}
+		return out, true
+	case owner == "JSON" && prop == "parse":
+		out := a.parsedText(st, c.call, arg)
+		if ret, ok := a.runCallback(st, c, args, 1, []value{{}, out}); ok {
+			out = mergeValue(out, ret)
+		}
+		return out, true
 	}
 	return value{}, false
 }
@@ -294,6 +312,37 @@ func (a *analysis) parsedText(st *state, call *js.CallExpr, text value) value {
 	return mergeValue(v, a.installLiteral(st, site, a.loopDepth > 0, fresh))
 }
 
+// runsCallback reports whether a method with this name calls its function before
+// it returns, for each element or match.
+func runsCallback(name string) bool {
+	switch name {
+	case "forEach", "map", "flatMap", "filter", "some", "every", "find", "findIndex", "findLast", "findLastIndex",
+		"reduce", "reduceRight", "sort", "toSorted", "replace", "replaceAll":
+		return true
+	default:
+		return false
+	}
+}
+
+// runCallback runs the function that a built-in gets as the argument with this
+// index and calls before it returns. It returns what the function returns.
+func (a *analysis) runCallback(st *state, c *callTarget, args []value, index int, given []value) (value, bool) {
+	fns := argValue(args, index).fns
+	if len(fns) == 0 {
+		return value{}, false
+	}
+	list := c.call.Args.List
+	literal := c.via == "" && index < len(list) && functionLiteral(list[index].Value) != nil
+	// The function may not run at all.
+	ran := st.clone()
+	ret, ok := a.callFuncs(fns, invocation{args: given, literal: literal, site: c.call}, ran)
+	if !ok {
+		return value{}, false
+	}
+	st.replaceWith(mergeState(st, ran))
+	return ret, true
+}
+
 // elementCallback runs the function that an array method calls for each element,
 // or that replace calls for each match. It returns the result of the methods
 // that build one from what the function returns.
@@ -302,8 +351,7 @@ func (a *analysis) elementCallback(st *state, c *callTarget, args []value) (valu
 	if c.prop == "replace" || c.prop == "replaceAll" {
 		index = 1
 	}
-	fns := argValue(args, index).fns
-	if len(fns) == 0 {
+	if len(argValue(args, index).fns) == 0 {
 		return value{}, false
 	}
 	elem := value{scalar: c.recv.scalar}
@@ -314,17 +362,13 @@ func (a *analysis) elementCallback(st *state, c *callTarget, args []value) (valu
 	if c.prop == "reduce" || c.prop == "reduceRight" {
 		given = []value{mergeValue(elem, argValue(args, 1)), elem}
 	}
-	if !storable(elem) {
+	if !storable(elem) && !runsCallback(c.prop) {
 		return value{}, false
 	}
-	literal := c.via == "" && functionLiteral(c.call.Args.List[index].Value) != nil
-	// The function may not run at all.
-	ran := st.clone()
-	ret, ok := a.callFuncs(fns, invocation{args: given, literal: literal, site: c.call}, ran)
+	ret, ok := a.runCallback(st, c, args, index, given)
 	if !ok {
 		return value{}, false
 	}
-	st.replaceWith(mergeState(st, ran))
 	switch c.prop {
 	case "map", "flatMap":
 		return a.newArray(st, c.call, a.settle(st, ret)), true

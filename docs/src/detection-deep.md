@@ -172,7 +172,7 @@ CSM limits the work it repeats for calls nested in each other. A file built to e
 
 `js_keylogger_dataflow` finds JavaScript that sends keystrokes away. It uses AST data-flow analysis: it follows a key-event value until it reaches a fetch, sendBeacon, XHR, WebSocket, or resource `.src` sink. For fetch and XHR that is the address, the body or a header. That includes flows laundered through variables, which regex rules cannot express.
 
-A key stays followed through string methods such as `toUpperCase` or `replace`, through array methods, and through an array that JavaScript turns into text. It also stays followed inside `FormData`, `URLSearchParams`, `URL`, `Blob`, `Headers` and `Request` objects, and in fetch options kept in a variable.
+A key stays followed through string methods such as `toUpperCase` or `replace`, through array methods and the callbacks they run, and through an array that JavaScript turns into text. It also stays followed inside `FormData`, `URLSearchParams`, `URL`, `Blob`, `Headers` and `Request` objects, and in fetch options kept in a variable.
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 
@@ -193,7 +193,7 @@ In large scripts the analyzer limits repeated work on code that no key has reach
 
 A string that `setTimeout` or `setInterval` runs is read as code, including values joined with it. A string joined outside of quotes, or one that contains quotes itself, can change what the code does and counts as text that cannot be read. When a timer runs text that the analyzer cannot read, such as text decoded, converted or cut up while the page runs, and it finds no leak, the file counts as not completed.
 
-The analyzer recognises `document`, `window`, `fetch` and the key event under another name, for example as a parameter of a wrapper function or in `var v = e || window.event`.
+The analyzer recognises `document`, `window`, `fetch`, `FormData`, `encodeURIComponent` and similar built-ins, and the key event under another name, for example as a parameter of a wrapper function or in `var v = e || window.event`.
 
 A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function. `window.name` and the global variable `name` count as the same value. The analyzer also follows `return`, `break`, `continue` and `throw`, so code that a jump skips does not change the verdict. It follows a thrown value into the matching `catch`, also out of a called function or through a rejected promise. A value that a `try` block reads and then overwrites still reaches the `catch` and `finally` blocks, because an exception can come in between.
 

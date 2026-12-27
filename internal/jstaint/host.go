@@ -4,7 +4,7 @@ import "github.com/tdewolff/parse/v2/js"
 
 // hostKind is the set of browser objects a value may be. A script can hand each
 // of them to a function or keep it under another name.
-type hostKind uint16
+type hostKind uint32
 
 const (
 	hostWindow hostKind = 1 << iota
@@ -21,12 +21,33 @@ const (
 	hostCode   // text that a timer may run and the analysis did not read
 	hostText   // text that the script put together, which a timer may run
 	hostTimer  // setTimeout or setInterval
+
+	// The built-ins that carry values on. See builtinName.
+	hostConvert // functions that turn their argument into a text or a number
+	hostForm    // constructors of FormData and the like
+	hostError   // constructors of errors
+	hostString
+	hostArray
+	hostObject
+	hostJSON
+	hostPromise
+	hostFromCharCode
+	hostStringify
+	hostParse
+	hostListOf
+	hostListFrom
+	hostAssign
 )
 
 // hostTexts are the kinds that text joined with more text keeps.
 const hostTexts = hostCode | hostText
 
-const hostCallable = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImage | hostSettle | hostReject | hostTimer
+const hostCallable = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImage | hostSettle | hostReject | hostTimer |
+	hostConvert | hostString | hostFromCharCode | hostStringify | hostParse | hostListOf | hostListFrom | hostAssign
+
+// hostBuiltins are the kinds that say nothing about the page.
+const hostBuiltins = hostConvert | hostForm | hostError | hostString | hostArray | hostObject | hostJSON | hostPromise |
+	hostFromCharCode | hostStringify | hostParse | hostListOf | hostListFrom | hostAssign
 
 // hostSends are the kinds that send data or make something that does.
 const hostSends = hostFetch | hostBeacon | hostXHR | hostWebSocket | hostImage
@@ -50,9 +71,85 @@ func hostGlobal(name string) hostKind {
 		return hostImage
 	case "setTimeout", "setInterval":
 		return hostTimer
-	default:
-		return 0
+	case "String":
+		return hostString
+	case "Array":
+		return hostArray
+	case "Object":
+		return hostObject
+	case "JSON":
+		return hostJSON
+	case "Promise":
+		return hostPromise
 	}
+	switch {
+	case convertsArgument(name):
+		return hostConvert
+	case isTextObject(name):
+		return hostForm
+	case isErrorName(name):
+		return hostError
+	}
+	return 0
+}
+
+// builtinMethods lists the functions that a script can take from their object.
+var builtinMethods = []struct {
+	kind, owner hostKind
+	object      string
+	name        string
+}{
+	{hostFromCharCode, hostString, "String", "fromCharCode"},
+	{hostFromCharCode, hostString, "String", "fromCodePoint"},
+	{hostStringify, hostJSON, "JSON", "stringify"},
+	{hostParse, hostJSON, "JSON", "parse"},
+	{hostListOf, hostArray, "Array", "of"},
+	{hostListFrom, hostArray, "Array", "from"},
+	{hostAssign, hostObject, "Object", "assign"},
+}
+
+// builtinName returns the name of the global built-in that expr is, when v is its
+// value: also when the script keeps the built-in under another name. Built-ins
+// that do the same share one name.
+func (a *analysis) builtinName(expr js.IExpr, v value, st *state) string {
+	if name := a.globalFuncName(expr, st); name != "" && (name == "Number" || hostGlobal(name)&hostBuiltins != 0) {
+		return name
+	}
+	switch {
+	case v.host&hostString != 0:
+		return "String"
+	case v.host&hostConvert != 0:
+		return "escape"
+	case v.host&hostForm != 0:
+		return "FormData"
+	case v.host&hostError != 0:
+		return "Error"
+	case v.host&hostArray != 0:
+		return "Array"
+	case v.host&hostObject != 0:
+		return "Object"
+	case v.host&hostJSON != 0:
+		return "JSON"
+	case v.host&hostPromise != 0:
+		return "Promise"
+	}
+	return ""
+}
+
+// staticName returns the object and the name of the built-in function that c
+// calls, such as JSON and stringify.
+func (a *analysis) staticName(c *callTarget, st *state) (object, name string) {
+	if c.prop != "" {
+		if object := a.builtinName(c.base, c.recv, st); object != "" {
+			return object, c.prop
+		}
+	}
+	for _, m := range builtinMethods {
+		if c.fn.host&m.kind != 0 {
+			return m.object, m.name
+		}
+	}
+	return "", ""
 }
 
 // hostProperty returns the browser object kept in a property of another.
@@ -69,6 +166,13 @@ func hostProperty(base hostKind, name string) hostKind {
 	}
 	if base&hostKeyEvent != 0 && isEventWrapperProp([]byte(name)) {
 		out |= hostKeyEvent
+	}
+	if base&hostBuiltins != 0 {
+		for _, m := range builtinMethods {
+			if base&m.owner != 0 && name == m.name {
+				out |= m.kind
+			}
+		}
 	}
 	return out
 }

@@ -190,12 +190,12 @@ func (a *analysis) evalNewSink(x *js.NewExpr, ctor value, args []value, site int
 		a.sockets = true
 		return a.allocateKinded(st, site, kindWebSocket), true
 	}
-	if isErrorName(a.globalFuncName(x.X, st)) {
+	if isErrorName(a.builtinName(x.X, ctor, st)) {
 		if v, ok := a.newError(st, x, args); ok {
 			return v, true
 		}
 	}
-	return a.evalNewText(x, args, site, st)
+	return a.evalNewText(x, ctor, args, site, st)
 }
 
 // createElementValue returns a typed resource-element allocation when the call is

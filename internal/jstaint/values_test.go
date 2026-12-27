@@ -175,3 +175,72 @@ func TestValues_FetchOptionsHeldInAVariable(t *testing.T) {
 	})
 	firstResult(t, `var o={method:"POST"};document.onkeydown=function(e){o.body=e.key;};setInterval(function(){fetch("/c",o);},9);`)
 }
+
+// A callback runs even when the elements or matches it gets are of no interest.
+func TestValues_CallbackAddsTheKey(t *testing.T) {
+	detectsKey(t, map[string]string{
+		"replace":         `fetch("/c?k="+"_".replace("_",()=>e.key));`,
+		"replace all":     `fetch("/c?k="+"_".replaceAll("_",()=>e.key));`,
+		"replace outside": `var s="";"_".replace("_",()=>{s=e.key;});fetch("/c?k="+s);`,
+		"map":             `fetch("/c?k="+[1].map(function(){return e.key;}).join());`,
+		"map after fill":  `fetch("/c?k="+Array(1).fill().map(()=>e.key));`,
+		"flat map":        `fetch("/c?k="+[1].flatMap(()=>[e.key]));`,
+		"reduce":          `fetch("/c?k="+[1].reduce(function(a){return a+e.key;},""));`,
+		"for each":        `var s="";[1].forEach(function(){s+=e.key;});fetch("/c?k="+s);`,
+		"some":            `var s="";[1].some(function(){s=e.key;});fetch("/c?k="+s);`,
+		"sort":            `var s="";[2,1].sort(()=>{s=e.key;return 0;});fetch("/c?k="+s);`,
+		"from":            `fetch("/c?k="+Array.from([1],function(){return e.key;}).join());`,
+		"from length":     `fetch("/c?k="+Array.from({length:1},()=>e.key));`,
+		"replacer":        `fetch("/c?k="+JSON.stringify({a:1},function(k,v){return k?e.key:v;}));`,
+		"reviver":         `fetch("/c?k="+JSON.parse("1",()=>e.key));`,
+		"named function":  `function f(){return e.key;}fetch("/c?k="+"_".replace("_",f));`,
+		"separator":       `fetch("/c?k="+["a","b"].join(e.key));`,
+		"separator later": `var a="a,b".split(",");fetch("/c?k="+a.join(e.key));`,
+		"text object":     `fetch("/c?k="+new String(e.key));`,
+		"raw template":    "fetch('/c?k='+String.raw`${e.key}`);",
+		"parsed":          `fetch("/c?k="+JSON.parse(JSON.stringify({a:e.key})).a);`,
+	})
+	ignoresKey(t, map[string]string{
+		"compared":       `fetch("/c?n="+[1].map(function(){return e.key==="a";}).join());`,
+		"key not used":   `fetch("/c?n="+[1].map(function(x){return x+1;}).join());e.key;`,
+		"result dropped": `[1].map(function(){return e.key;});fetch("/c");`,
+		"sent before":    `var s="";fetch("/c?k="+s);[1].forEach(function(){s+=e.key;});`,
+	})
+}
+
+func TestValues_BuiltinsUnderAnotherName(t *testing.T) {
+	detectsKey(t, map[string]string{
+		"form":           `var F=FormData;var f=new F();f.append("k",e.key);fetch("/c",{method:"POST",body:f});`,
+		"query":          `var Q=URLSearchParams;fetch("/c?"+new Q({k:e.key}));`,
+		"encoder":        `var f=encodeURIComponent;fetch("/c?k="+f(e.key));`,
+		"called":         `var f=btoa;fetch("/c?k="+f.call(null,e.key));`,
+		"in an object":   `var o={f:escape};fetch("/c?k="+o.f(e.key));`,
+		"String":         `var S=String;fetch("/c?k="+S(e.key));`,
+		"char code":      `var S=String;fetch("/c?k="+S.fromCharCode(e.keyCode));`,
+		"char code name": `var f=String.fromCharCode;fetch("/c?k="+f(e.keyCode));`,
+		"JSON":           `var J=JSON;fetch("/c?k="+J.stringify({a:e.key}));`,
+		"stringify":      `var j=JSON.stringify;fetch("/c?k="+j({a:e.key}));`,
+		"Array":          `var A=Array;fetch("/c?k="+new A(e.key,""));`,
+		"Array of":       `var A=Array;fetch("/c?k="+A.of(e.key));`,
+		"of":             `var {of:f}=Array;fetch("/c?k="+f(e.key));`,
+		"Object":         `var O=Object;fetch("/c?k="+O.values({a:e.key}));`,
+		"assign":         `var f=Object.assign;fetch("/c",f({},{body:e.key}));`,
+		"Promise":        `var P=Promise;P.resolve(e.key).then(k=>fetch("/c?k="+k));`,
+		"new Promise":    `var P=Promise;new P(d=>d(e.key)).then(k=>fetch("/c?k="+k));`,
+		"Error":          `var X=Error;try{throw new X(e.key);}catch(x){fetch("/c?k="+x.message);}`,
+	})
+	firstResult(t, `(function(F,E){document.onkeydown=function(e){var f=new F();f.append("k",E(e.key));fetch("/c",{method:"POST",body:f});};})(FormData,escape);`)
+	ignoresKey(t, map[string]string{
+		"own function": `var f=function(){return "";};fetch("/c?k="+f(e.key));`,
+		"other":        `var f=isNaN;fetch("/c?k="+f(e.key));`,
+	})
+}
+
+// A call that may reach an async and an ordinary function returns a promise or
+// the value itself.
+func TestValues_AsyncOrNot(t *testing.T) {
+	detectsKey(t, map[string]string{
+		"plain":   `var f=async function(k){return k;};if(window.p)f=function(k){return k;};fetch("/c?k="+f(e.key));`,
+		"awaited": `var f=function(k){return k;};if(window.p)f=async function(k){return k;};Promise.resolve(f(e.key)).then(k=>fetch("/c?k="+k));`,
+	})
+}

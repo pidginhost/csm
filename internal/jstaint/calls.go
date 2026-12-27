@@ -108,8 +108,13 @@ func (a *analysis) callFunction(c *callTarget, args []value, st *state) value {
 	a.rejected = value{}
 	ret, called := a.callFuncs(c.fn.fns, inv, st)
 	if called {
-		if c.fn.fns[0].async {
-			ret = a.newPromise(st, c.call, ret, a.rejected)
+		isAsync := func(fn *funcInfo) bool { return fn.async }
+		if slices.ContainsFunc(c.fn.fns, isAsync) {
+			promise := a.newPromise(st, c.call, ret, a.rejected)
+			if slices.ContainsFunc(c.fn.fns, func(fn *funcInfo) bool { return !fn.async }) {
+				promise = mergeValue(promise, ret)
+			}
+			return promise
 		}
 		return ret
 	}
@@ -495,7 +500,7 @@ func (a *analysis) worthFollowing(fn *funcInfo, inv invocation, st *state) bool 
 		a.followed[step] = stepRun{root: a.root, run: a.run, again: last.again}
 		return true
 	}
-	if isNew || a.handlesKey(inv, st) || slices.ContainsFunc(inv.args, func(v value) bool { return v.host&^(hostTexts|hostTimer) != 0 }) {
+	if isNew || a.handlesKey(inv, st) || slices.ContainsFunc(inv.args, func(v value) bool { return v.host&^(hostTexts|hostTimer|hostBuiltins) != 0 }) {
 		return true
 	}
 	if last.again < maxFollowAgain && (len(inv.this.allocs) != 0 ||

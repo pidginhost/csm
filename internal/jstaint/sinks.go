@@ -58,25 +58,34 @@ func (a *analysis) checkFetchOptions(st *state, call *js.CallExpr, dest, init va
 	a.recordBody(st, dest, a.readField(st, headers, fieldKey{kind: fieldWild}), call, 1, sinkFetchHeader)
 }
 
+// convertsArgument reports whether a global function of this name returns its
+// argument in another form.
+func convertsArgument(name string) bool {
+	switch name {
+	case "encodeURIComponent", "encodeURI", "escape", "btoa", "atob",
+		"decodeURIComponent", "decodeURI", "unescape", "Number", "BigInt", "parseInt", "parseFloat":
+		return true
+	default:
+		return false
+	}
+}
+
 // evalCallReturn returns the value a call propagates for the value-preserving
 // built-ins and serializers the analyzer models, and applies the effect of a
 // method that changes its array. Any other call returns clean.
 func (a *analysis) evalCallReturn(st *state, c *callTarget, args []value) value {
-	switch name := a.globalFuncName(c.expr, st); name {
-	case "String", "encodeURIComponent", "encodeURI", "escape", "btoa", "atob",
-		"decodeURIComponent", "decodeURI", "unescape", "Number", "BigInt", "parseInt", "parseFloat":
+	switch name := a.builtinName(c.expr, c.fn, st); {
+	case name == "String" || convertsArgument(name):
 		return value{scalar: a.text(st, argValue(args, 0))}
-	default:
-		if isErrorName(name) {
-			v, _ := a.newError(st, c.call, args)
-			return v
-		}
-	}
-	if c.prop == "" {
-		return value{}
+	case isErrorName(name):
+		v, _ := a.newError(st, c.call, args)
+		return v
 	}
 	if v, ok := a.staticMethod(st, c, args); ok {
 		return v
+	}
+	if c.prop == "" {
+		return value{}
 	}
 	prop, recv := c.prop, c.recv
 	if v, ok := a.elementCallback(st, c, args); ok {

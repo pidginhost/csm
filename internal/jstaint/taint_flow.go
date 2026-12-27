@@ -919,7 +919,7 @@ func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
 	} else if len(ctor.fns) != 0 {
 		return a.construct(x, ctor.fns, args, site, st)
 	}
-	switch a.globalFuncName(x.X, st) {
+	switch a.builtinName(x.X, ctor, st) {
 	case "Promise":
 		return a.runExecutor(x, args, site, st)
 	case "String":

@@ -90,7 +90,7 @@ func (a *analysis) promiseMethod(c *callTarget, args []value, st *state) (value,
 	switch c.prop {
 	case "then", "catch", "finally":
 	case "resolve", "reject":
-		if a.globalFuncName(c.base, st) != "Promise" {
+		if a.builtinName(c.base, c.recv, st) != "Promise" {
 			return value{}, false
 		}
 		if c.prop == "reject" {

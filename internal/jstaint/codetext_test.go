@@ -133,6 +133,7 @@ func TestCodeText_ConvertedTextIsAGap(t *testing.T) {
 		"template":         "`${P}`",
 		"parsed":           `JSON.parse(JSON.stringify(P))`,
 		"parsed property":  `JSON.parse(JSON.stringify({a:P})).a`,
+		"mapped":           `[1].map(function(){return P;})[0]`,
 		"own conversion":   `{toString:function(){return P;}}`,
 		"property":         `(o.p="x=1;",o.p+=P,o.p)`,
 	} {
