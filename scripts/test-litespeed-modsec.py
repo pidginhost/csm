@@ -134,14 +134,36 @@ PLUGIN_PATCHES = ("9900100", "9900101", "9900103", "9900104", "9900106")
 
 
 def spellings(path):
-    """The path as sent, with one encoded letter, a further path and doubled or dotted slashes."""
+    """The path as sent, with one encoded letter, a further path and doubled or dotted slashes.
+
+    Dot segments encoded twice are plain names to the server, so the script in
+    front of them still runs.
+    """
     last = path.rindex("/") + 1
+    tail = "/%252e%252e" * path.count("/") + "/x"
     yield path
     yield path[:last] + "%%%02x" % ord(path[last]) + path[last + 1:]
     yield "/%%%02x" % ord(path[1]) + path[2:]
     yield path + "/x"
     yield path[:last] + "/" + path[last:]
     yield path[:last] + "./" + path[last:]
+    yield path + tail
+    yield path[:last] + "%%%02x" % ord(path[last]) + path[last + 1:] + tail
+    yield path[:last] + "/" + path[last:] + tail
+    yield path[:last] + "./" + path[last:] + tail
+    yield path[:last] + "x/../" + path[last:] + tail
+
+
+def encoded_slash_cases():
+    # AllowEncodedSlashes NoDecode passes %2f on, so the dot segments stay part
+    # of one name and the script in front of them runs.
+    for path in ("/wp-content/uploads/evil.php", "/wp-content/upgrade/x/evil.php", "/wp-content/languages/evil.php", "/vendor/phpunit/x/eval-stdin.php",
+                 "/wp-content/plugins/backup-backup/includes/backup-heart.php", "/wp-content/plugins/wp-file-manager/lib/php/connector.minimal.php"):
+        tail = "/" + "..%2f" * path.count("/") + "x"
+        yield "encoded slash " + path, "GET", path + tail, "", {}, True
+        yield "encoded slash and letter " + path, "GET", "/%%%02x" % ord(path[1]) + path[2:] + tail, "", {}, True
+        # Apache resolves these to the script with "/x" behind it.
+        yield "mixed dots " + path, "GET", path + "//.%2f../../%2e%252e//../x", "", {}, True
 
 
 def plugin_patch_probes(port, error_log):
@@ -228,6 +250,16 @@ def path_only_cases():
     for path in ("/wp-content/uploads/evil.php", "/wp-content/upgrade/x/evil.php", "/wp-content/languages/evil.php", "/wp-content/languages/" + "a." * 120 + "php"):
         for tail in ("/" + "a" * 6000, "/" + "a." * 3000, "?x=" + "a" * 6000):
             yield "padded " + (path + tail)[:60], "GET", path + tail, "", {}, True
+    for path in ("/wp-content/uploads/evil.php", "/wp-content/upgrade/evil.php", "/wp-content/languages/evil.php"):
+        for uri in spellings(path):
+            yield "script " + uri, "GET", uri, "", {}, True
+        for part in path.split("/")[1:]:
+            for junk in ("x/../", "a/b/../../", "/" * 6000, "./" * 3000, "x/../" * 1200, "a" * 6000 + "/../", "a." * 3000 + "/../"):
+                yield "padded " + junk[:12] + " before " + part + " " + path, "GET", path.replace(part, junk + part), "", {}, True
+        for junk in ("a" * 3000, "a." * 1500, ".php" * 700):
+            yield "padded around " + junk[:12] + " " + path, "GET", path.replace("evil", junk + "/../evil") + "/%252e%252e/%252e%252e/" + junk, "", {}, True
+    # A name holding an encoded slash is one file name to the server.
+    yield "spelling encoded name", "GET", "/wp-content/languages/a%252fb.php", "", {}, True
     for path in ("/LEVIATHAN/x", "/blog/LEVIATHAN/index.php", "/wp-json/reallysimplessl/v1/two_fa/skip_onboarding", "/wp-json/wpcoder/v1/preview",
                  "/blog/wp-json/wpcoder/v1/attributes", "/wp-content/plugins/backup-backup/includes/backup-heart.php",
                  "/wp-content/plugins/wp-file-manager/lib/php/connector.minimal.php", "/.git/config", "/.svn/entries", "/.hg/store",
@@ -243,7 +275,10 @@ def path_only_cases():
                 "/.github/", "/.gitignore", "/blog/git/config", "/wp-content/themes/shop/vendor/autoload.php", "/?url=https%3A%2F%2Fexample.com%2Fvendor%2Fphpunit%2F",
                 "/.well-known/acme-challenge/abc"):
         yield "ordinary " + uri, "GET", uri, "", {}, False
-    for uri in ("/wp-content/languages/ro_RO.l10n.php", "/wp-content/languages/ro_RO.l10n.php?ver=1", "/example.com/wp-content/languages/ro_RO.l10n.php",
+    for uri in ("/wp-content/languages/ro_RO.l10n.php", "/wp-content/languages/ro_RO.l10n.php?ver=1", "/wp-content//languages/ro_RO.l10n.php",
+                "/wp-content/plugins/shop/languages/index.php", "/wp-content/plugins/shop/uploads/form.php", "/wp-content/plugins/shop/upgrade/index.php",
+                "/wp-content/languages/loco/plugins/shop-ro_RO.l10n.php", "/download.php/wp-content/uploads/2026/12/doc.pdf", "/skins/default/style.css", "/debug/", "/phpunit/",
+                "/wp-content/plugins/backup-backup/includes/x.css", "/lib/connector.minimal.php", "/example.com/wp-content/languages/ro_RO.l10n.php",
                 "/wp-content/languages/ro_RO.mo", "/wp-content/languages/plugins/shop-ro_RO.l10n.php", "/wp-content/uploads/2026/12/photo.jpg?ver=1",
                 "/wp-content/uploads/2026/12/photo.jpg?back=/index.php", "/wp-content/uploads/php-guide.pdf", "/wp-content/uploads/%C8%99coal%C4%83+1.jpg",
                 "/wp-login.php?redirect_to=https%3A%2F%2Fexample.com%2Fwp-content%2Fuploads%2Fdoc.pdf&ref=%2Findex.php",
@@ -253,18 +288,77 @@ def path_only_cases():
         yield "ordinary " + uri, "GET", uri, "", {}, False
 
 
-def rate_limit_probes(port, _, method, uri, limited):
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+REST_PATCHES = {"9900102": "/reallysimplessl/v1/two_fa/skip_onboarding", "9900120": "/wpcoder/v1/preview", "9900121": "/wpcoder/v1/attributes"}
+
+
+def rest_patch_probes(port, error_log, query=True, body=True):
+    """The routes in a path, in the query and in a form body, as WordPress reads them."""
+    boundary = "csm-rest-probe"
+
+    def multipart(name, value):
+        return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n--{boundary}--\r\n").encode()
+
+    names = ("rest_route", "rest.route", "rest route", " rest_route", "rest[route", "rest%5Froute", "rest_route%00x")
+    cases = []
+    for rule, route in REST_PATCHES.items():
+        for form in (route, route.upper(), route.title()):
+            for prefix in ("/wp-json", "/blog/wp-json", "/index.php/wp-json"):
+                cases += [("GET", prefix + form, {}, None, rule), ("POST", prefix + form + "/", FORM, b"x=1", rule)]
+            for value in (form, form[1:], form + "/", form + "\\", form + "\n", form + "//"):
+                cases += [("GET", "/?rest_route=" + quote(value, safe=""), {}, None, rule if query else None),
+                          ("POST", "/", FORM, urlencode({"rest_route": value}).encode(), rule if body else None)]
+        for name in names:
+            encoded = name if "%" in name else quote(name, safe="")
+            cases += [("GET", f"/index.php?a=1&{encoded}={route}", {}, None, rule if query else None),
+                      ("POST", "/index.php?a=1", FORM, f"a=1&{encoded}={route}&b=2".encode(), rule if body else None)]
+        cases += [("POST", "/", {"Content-Type": f"multipart/form-data; boundary={boundary}"}, multipart("rest_route", route), rule if body else None),
+                  ("POST", "/?rest_route=" + route, {"Content-Type": "application/json"}, b'{"content":"x"}', rule if query else None),
+                  # The route as text, in another field or below another namespace.
+                  ("GET", "/?s=" + quote(route), {}, None, None), ("GET", "/?next=/wp-json" + route, {}, None, None),
+                  ("GET", "/?rest_route=/shop" + route, {}, None, None), ("GET", route, {}, None, None),
+                  ("POST", "/wp-comments-post.php", FORM, urlencode({"comment": "see " + route}).encode(), None),
+                  ("POST", "/", FORM, urlencode({"note": route, "my_rest_route": route}).encode(), None)]
+    # What the block editor, WooCommerce and Contact Form 7 send, with both kinds of permalinks.
+    for route in ("/wp/v2/posts/5?_locale=user", "/wp/v2/types/post?context=edit&_locale=user", "/wp/v2/block-renderer/core/archives?context=edit",
+                  "/wp/v2/media?per_page=10", "/batch/v1?_locale=user", "/wp-block-editor/v1/navigation-fallback?_locale=user", "/wp/v2/templates/lookup?slug=front-page",
+                  "/oembed/1.0/embed?url=https%3A%2F%2Fexample.com%2F", "/wp/v2/block-directory/search?term=wpcoder", "/wc/store/v1/cart",
+                  "/reallysimplessl/v1/fields/get", "/reallysimplessl/v1/two_fa/save_default_method_email", "/wpcoder/v1", "/"):
+        for uri in ("/wp-json" + route, "/index.php?rest_route=" + quote(route.partition("?")[0], safe="") + "&" + route.partition("?")[2]):
+            cases += [("GET", uri, {}, None, None), ("POST", uri, {"Content-Type": "application/json", "X-HTTP-Method-Override": "PUT"}, b'{"content":"/wpcoder/v1/preview"}', None)]
+    cases += [("POST", "/", FORM, urlencode({"rest_route": "/contact-form-7/v1/contact-forms/5/feedback", "your-name": "Ann"}).encode(), None)]
+    failures = []
+    # PHP folds these spellings into the name WordPress reads.
+    for name in names:
+        encoded = name if "%" in name else quote(name, safe="")
+        for method, uri, headers, data in (("GET", f"/?{encoded}=/wp/v2/posts", {}, None), ("POST", "/", FORM, f"{encoded}=/wp/v2/posts".encode())):
+            status, reply = request(port, method, uri, "", headers, data)
+            if status != 200 or json.loads(reply)["rest_route"] != "/wp/v2/posts":
+                failures.append(f"{method} {name}: PHP does not read the parameter as rest_route")
+    for method, uri, headers, data, rule in cases:
+        offset = error_log.stat().st_size
+        status, _ = request(port, method, uri, "", headers, data)
+        with error_log.open() as log:
+            log.seek(offset)
+            ids = re.findall(r'\[id "(\d+)"\]', log.read())
+        if status != (403 if rule else 200) or ids != ([rule] if rule else []):
+            failures.append(f"{method} {uri} {data}: HTTP {status}, IDs {ids}, expected {rule or 'pass'}")
+    return len(cases), failures
+
+
+def rate_limit_probes(port, _, method, uri, limited, limit=10):
     # Each URI gets a fresh server, so only its own requests are counted.
-    statuses = [request(port, method, uri, "", {}, b"x=1" if method == "POST" else None)[0] for _ in range(13)]
-    expected = [200] * 10 + [429] * 3 if limited else [200] * 13
+    statuses = [request(port, method, uri, "", {}, b"x=1" if method == "POST" else None)[0] for _ in range(limit + 3)]
+    expected = [200] * limit + ([429] if limited else [200]) * 3
     return len(statuses), [] if statuses == expected else [f"{method} {uri}: {statuses}, expected {expected}"]
 
 
 ENUM_HELPERS = ("9900130", "9900131", "9900132")
 PATH_RULES = ("9900001", "9900002", "9900003", "9900004", "9900005", "9900008", "9900102", "9900105", "9900107", "9900111",
               "9900115", "9900116", "9900120", "9900121")
-PATH_HELPERS = ("9900138", "9900140", "9900142", "9900144", "9900146")
-QUERY_HELPERS = ("9900139", "9900141", "9900143", "9900145", "9900147")
+PATH_HELPERS = ("9900138", "9900140", "9900142", "9900144", "9900146", "9900148", "9900149", "9900150", "9900151", "9900154", "9900157")
+REST_BODY_HELPERS = ("9900153", "9900156", "9900159")
+QUERY_HELPERS = ("9900139", "9900141", "9900143", "9900145", "9900147", "9900152", "9900155", "9900158")
 GROUPS = (
     ("role simulation", ("9900128", "9900129"), role_simulation_cases),
     ("user enumeration", ("9900112", *ENUM_HELPERS), user_enumeration_cases),
@@ -272,6 +366,7 @@ GROUPS = (
     ("combined protections", ("9900112", "9900128", "9900129", *ENUM_HELPERS), combined_cases),
     ("crawler action links", ("9900137",), crawler_action_cases),
     ("paths", (*PATH_RULES, *PATH_HELPERS, *QUERY_HELPERS), path_cases),
+    ("encoded slashes", (*PATH_RULES, *PATH_HELPERS), encoded_slash_cases),
     # An engine that refuses the query helpers must still match the paths.
     ("paths without the query helpers", (*PATH_RULES, *PATH_HELPERS), path_only_cases),
 )
@@ -395,7 +490,7 @@ ORDINARY_COMMENTS = (
 def comment_payload_probes(port, error_log, enabled):
     # Assert the deny ID as well as HTTP status, so a 403 from another rule
     # cannot stand in for 9900135 or 9900136.
-    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    form = FORM
     boundary = "csm-comment-probe"
     multipart = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\n{COMMENT_PAYLOADS[6]}\r\n"
                  f"--{boundary}\r\nContent-Disposition: form-data; name=\"review_photo\"; filename=\"photo.jpg\"\r\n"
@@ -417,6 +512,7 @@ def comment_payload_probes(port, error_log, enabled):
          {"Content-Type": f"multipart/form-data; boundary={boundary}"}, multipart, "9900135"),
         ("subdirectory install", "POST", "/blog/wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), "9900135"),
         ("path info", "POST", "/wp-comments-post.php/x", form, post({"comment": COMMENT_PAYLOADS[0]}), "9900135"),
+        ("path info with encoded dots", "POST", "/wp-comments-post.php/%252e%252e/x", form, post({"comment": COMMENT_PAYLOADS[0]}), "9900135"),
     ]
     cases += [(f"ordinary {i}", "POST", "/wp-comments-post.php", form, post({"comment": c}), None)
               for i, c in enumerate(ORDINARY_COMMENTS)]
@@ -506,6 +602,7 @@ DocumentRoot "{base}"
         SetHandler application/x-httpd-php
     </Files>
 </Directory>
+AllowEncodedSlashes NoDecode
 RewriteEngine On
 RewriteRule ^ /index.php [END]
 SecRuleEngine On
@@ -586,7 +683,7 @@ echo json_encode([
     'user' => is_numeric($role) ? (int) $role : 0,
     'hash_matches' => $hash == 'Ab3Xz9' || $hash == '123456',
     'method' => strtoupper($_GET['_method'] ?? $_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? $_SERVER['REQUEST_METHOD']),
-    'rest_route' => $_GET['rest_route'] ?? null,
+    'rest_route' => $_POST['rest_route'] ?? $_GET['rest_route'] ?? null,
     // rest_api_loaded() trims both slash forms before REST dispatch.
     'trimmed_route' => rtrim($_GET['rest_route'] ?? '', "/\\\\"),
 ]);
@@ -658,6 +755,8 @@ def main():
     conf = args.conf.resolve()
     failed = False
     for label, enabled, cases in GROUPS:
+        if args.nginx and cases is encoded_slash_cases:
+            continue  # Nginx resolves these to another path
         count, failures = run_group(conf, enabled, cases, nginx=args.nginx)
         for failure in failures:
             print(f"FAIL [{label}]:", failure)
@@ -673,6 +772,14 @@ def main():
         print("FAIL [plugin patches]:", failure)
     print(f"plugin patches: {count} ModSecurity request cases; {len(failures)} failures")
     failed = failed or bool(failures)
+    # An engine that refuses the query or the body helpers must keep the rest.
+    for query, body in ((True, True), (False, True), (True, False)):
+        enabled = (*REST_PATCHES, *PATH_HELPERS, *(QUERY_HELPERS if query else ()), *(REST_BODY_HELPERS if body else ()))
+        count, failures = run_group(conf, enabled, lambda: (), partial(rest_patch_probes, query=query, body=body), args.nginx)
+        for failure in failures:
+            print("FAIL [REST patches]:", failure)
+        print(f"REST patches, query {query}, body {body}: {count} ModSecurity request cases; {len(failures)} failures")
+        failed = failed or bool(failures)
     # Nothing shipped opens the collection the rate limits count in, so the test
     # configuration does. The rules file itself is what CSM installs on cPanel.
     for method, uri, limited in (
@@ -685,6 +792,17 @@ def main():
         for failure in failures:
             print("FAIL [rate limit]:", failure)
         print(f"rate limit {method} {uri}: {count} ModSecurity request cases; {len(failures)} failures")
+        failed = failed or bool(failures)
+    for method, uri, limited in (
+            ("POST", "/wp-json/batch/v1", True), ("POST", "/WP-JSON/Batch/V1?_locale=user", True), ("POST", "/?rest_route=/Batch/v1", True),
+            ("POST", "/?a=1&rest.route=%2Fbatch%2Fv1", True), ("POST", "/?+rest%5Broute=/batch/v1/", True), ("POST", "/?rest%20route=batch/v1&x=1", True), ("POST", "/?rest_route%00x=/batch/v1", True),
+            ("GET", "/wp-json/batch/v1", False), ("POST", "/wp-json/batch/v10", False), ("POST", "/?rest_route=/wp/v2/posts", False),
+            ("POST", "/?next=/batch/v1", False), ("POST", "/?my_rest_route=/batch/v1", False)):
+        count, failures = run_group(conf, ("9900123", "9900124"), lambda: (),
+                                    partial(rate_limit_probes, method=method, uri=uri, limited=limited, limit=20), args.nginx)
+        for failure in failures:
+            print("FAIL [batch limit]:", failure)
+        print(f"batch limit {method} {uri}: {count} ModSecurity request cases; {len(failures)} failures")
         failed = failed or bool(failures)
     for enabled in (("9900135", "9900136"), ("9900135",), ("9900136",)):
         count, failures = run_group(conf, enabled, lambda: (), partial(comment_payload_probes, enabled=enabled), args.nginx)

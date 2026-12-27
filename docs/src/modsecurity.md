@@ -197,7 +197,7 @@ Disabling rule `9900112` disables this filter for both route forms. Its helper r
 
 ### Blocked paths
 
-These rules look at the decoded request path, so the query string, a percent-encoded letter or a further path after the file name makes no difference.
+These rules look at the decoded request path, so the query string, a percent-encoded letter, repeated slashes, dot segments or a further path after the file name make no difference.
 
 | Rule | Refuses |
 |------|---------|
@@ -216,6 +216,8 @@ These rules look at the decoded request path, so the query string, a percent-enc
 | `9900120`, `9900121` | The WP Coder preview and attributes routes. |
 
 Rules `9900003`, `9900005`, `9900111` and `9900115` also refuse a query field that names such a file, because vulnerable download scripts take a file name there. Rule `9900116` does the same for version control folders. Disabling one of these rules disables both checks. Their helper rules only set transaction-local flags and do not block requests.
+
+Rules `9900102`, `9900120` and `9900121` match a WordPress REST route in any letter case, in the path and in the `rest_route` query parameter. With `SecRequestBodyAccess On` they also read `rest_route` from a form body. They decide in phase 2, after the body has arrived.
 
 The rules for vulnerable plugins below read the path the same way. They were tested on Apache with ModSecurity 2 and Nginx with ModSecurity 3, not on LiteSpeed.
 

@@ -720,6 +720,47 @@ func TestDeployCleansTmpdirWhenPackageDownloadFails(t *testing.T) {
 	}
 }
 
+// The connection can drop halfway: curl then fails after reporting status 200.
+func TestDeployReportsFailedDownload(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRootFromDaemonTest(), "scripts/deploy.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _, found := strings.Cut(string(data), "\n# --- Main ---\n")
+	if !found {
+		t.Fatal("deploy.sh main section not found")
+	}
+	for _, tc := range []struct{ name, call string }{
+		{"check", "do_check"},
+		{"install", `tmpdir=$(mktemp -d -p "$INSTALL_DIR"); trap "rm -rf \"${tmpdir}\"" EXIT; download_package v9.9.9 "$tmpdir"`},
+		{"signature", `verify_signature "$INSTALL_DIR/file" https://example.invalid/file.sig v9.9.9`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := strings.Join([]string{
+				`uname() { printf 'x86_64\n'; }`, definitions,
+				`curl() { case "$*" in *api.github.com*) echo '"tag_name": "v9.9.9"'; return 0;; esac; echo 'curl: (18) transfer closed' >&2; printf 200; return 18; }`,
+				`INSTALL_DIR="$TEST_DIR"`, "BINARY_PATH=/bin/true", tc.call,
+			}, "\n")
+			cmd := exec.Command("/bin/bash", "-c", body)
+			cmd.Env = withEnv(os.Environ(), "TEST_DIR="+dir)
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "ERROR: Download from github.com failed") || strings.Contains(string(out), "Update available") {
+				t.Errorf("err = %v, output %q, want a download error", err, out)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if entry.IsDir() {
+					t.Errorf("temporary directory %s left behind", entry.Name())
+				}
+			}
+		})
+	}
+}
+
 func TestInstallCleansTmpdirAfterInstallerFailure(t *testing.T) {
 	root := repoRootFromDaemonTest()
 	for _, rel := range deployScriptPaths {
