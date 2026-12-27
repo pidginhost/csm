@@ -365,3 +365,131 @@ func TestLoadStateListsBlocksPlacedOnAHeldClock(t *testing.T) {
 		t.Fatalf("listed = %+v, %v", state, err)
 	}
 }
+
+// Interval and allow sets have no kernel timer. Rebuild them with the
+// addresses on release, before the next periodic cleanup.
+func TestClockReleaseReconcilesUntimedSets(t *testing.T) {
+	saved := time.Now().Add(-2 * time.Hour)
+	e, _, _, _, sent := heldEngine(t, 2*time.Hour, FirewallState{
+		BlockedNet: []SubnetEntry{
+			{CIDR: "198.51.100.0/24", ExpiresAt: saved.Add(time.Hour)},
+			{CIDR: "2001:db8::/48", ExpiresAt: saved.Add(time.Hour), ActionID: "act_expired"},
+			{CIDR: "2001:db8:1::/48"},
+		},
+		Allowed: []AllowedEntry{
+			{IP: "192.0.2.1", ExpiresAt: saved.Add(time.Hour)},
+			{IP: "2001:db8::1", ExpiresAt: saved.Add(time.Hour)},
+			{IP: "192.0.2.2"},
+		},
+	})
+	e.cfg.IPv6 = true
+	e.setBlockedNet6 = &nftables.Set{Table: e.table, Name: "blocked_nets6", KeyType: nftables.TypeIP6Addr, Interval: true}
+	e.setAllowed = &nftables.Set{Table: e.table, Name: "allowed_ips", KeyType: nftables.TypeIPAddr}
+	e.setAllowed6 = &nftables.Set{Table: e.table, Name: "allowed_ips6", KeyType: nftables.TypeIP6Addr}
+	e.HoldClock(saved)
+	if err := e.ReleaseClock(); err != nil {
+		t.Fatal(err)
+	}
+	for set, count := range map[string]int{"blocked_nets": 0, "blocked_nets6": 2, "allowed_ips": 1, "allowed_ips6": 0} {
+		want := []string{"flush"}
+		if count > 0 {
+			want = append(want, "add")
+		}
+		if got := setChanges(t, *sent, set); !slices.Equal(got, want) || len(newSetElemTimeouts(t, *sent, set)) != count {
+			t.Errorf("%s changes %v, want %v with %d elements", set, got, want, count)
+		}
+	}
+}
+
+// Even if synchronisation returns to the saved time exactly, the held
+// snapshot no longer describes the released block.
+func TestClockReleaseInvalidatesUndoWithoutAJump(t *testing.T) {
+	e, _, start, _, _ := heldEngine(t, time.Hour, FirewallState{})
+	e.HoldClock(start)
+	before, after, err := e.BlockIPForUndo("192.0.2.1", "operator", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.ReleaseClock(); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.RestoreBlockIfUnchanged("192.0.2.1", after, before); !errors.Is(err, ErrBlockChanged) {
+		t.Fatalf("undo after release = %v, want block changed", err)
+	}
+}
+
+// A restart after a backward step must use the released lease, even if
+// admission has not yet written a tick.
+func TestClockReleaseCheckpointsMovedLease(t *testing.T) {
+	e, saved, start, elapsed, _ := heldEngine(t, 2*time.Hour, FirewallState{})
+	boot := &bootReading{id: leaseBootB, since: time.Minute}
+	e.SetBootClock(boot.read)
+	e.HoldClock(saved)
+	if err := e.BlockIP("192.0.2.1", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	*elapsed = time.Minute
+	boot.since += time.Minute
+	if err := e.ReleaseClock(); err != nil {
+		t.Fatal(err)
+	}
+	boot.since += time.Minute
+	restarted := checkpointEngine(e.statePath, &leaseSteps{wall: start.Add(-time.Hour), elapsed: start}, boot)
+	if got := seededTimeouts(t, restarted)["192.0.2.1"]; got != 58*time.Minute {
+		t.Fatalf("lease after restart = %v, want 58m", got)
+	}
+}
+
+// A crash between writing a moved deadline and saving its new clock
+// would let a restart grant the jump on top of the original lifetime.
+func TestClockReleaseKeepsRowsHeldOnCheckpointFailure(t *testing.T) {
+	e, saved, _, _, sent := heldEngine(t, 2*time.Hour, FirewallState{})
+	e.HoldClock(saved)
+	if err := e.BlockIP("192.0.2.1", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := rowsByTarget(t, e)
+	e.SetBootClock(func() (string, time.Duration, error) { return "", 0, syscall.EIO })
+	*sent = nil
+	if err := e.ReleaseClock(); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("release = %v, want checkpoint failure", err)
+	}
+	after, _ := rowsByTarget(t, e)
+	if !e.ClockHeld() || !SameBlockedEntry(before["192.0.2.1"], after["192.0.2.1"]) || len(*sent) != 0 {
+		t.Fatalf("release published deadlines without the checkpoint, held = %v", e.ClockHeld())
+	}
+	e.SetBootClock((&bootReading{id: leaseBootB, since: time.Minute}).read)
+	if err := e.ReleaseClock(); err != nil || e.ClockHeld() {
+		t.Fatalf("retry = %v, held = %v", err, e.ClockHeld())
+	}
+}
+
+func TestClockSettlementRetriesTheExistingCheckpoint(t *testing.T) {
+	e, saved, start, _, _ := heldEngine(t, 2*time.Hour, FirewallState{})
+	e.HoldClock(saved)
+	if err := e.BlockIP("192.0.2.1", "operator", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	floor := start.Add(time.Hour).Round(0)
+	boot := &bootReading{id: leaseBootB, since: time.Minute}
+	saveLease(t, checkpointEngine(e.statePath, &leaseSteps{wall: floor, elapsed: start}, boot))
+	next := checkpointEngine(e.statePath, &leaseSteps{wall: start, elapsed: start}, boot)
+	first := true
+	next.SetBootClock(func() (string, time.Duration, error) {
+		if first {
+			first = false
+			return "", 0, syscall.EIO
+		}
+		return boot.read()
+	})
+	if err := next.SettleHeldRows(); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("settled without reading the existing lease: %v", err)
+	}
+	if err := next.SettleHeldRows(); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := rowsByTarget(t, next)
+	if got := rows["192.0.2.1"]; !got.ExpiresAt.Equal(floor.Add(time.Hour)) || !got.Held.At.IsZero() {
+		t.Fatalf("row after retry = %+v, want expiry one hour after %v", got, floor)
+	}
+}

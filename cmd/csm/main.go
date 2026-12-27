@@ -309,6 +309,13 @@ func ensureGlobalStore(cfg *config.Config) error {
 		return err
 	}
 
+	// Only the mark before the first tick distinguishes a committed reset
+	// from an interrupted preparation, even with the firewall disabled.
+	clock, clockErr := store.ReadAdmissionClock(store.Global())
+	if err := firewall.FinishClockReset(cfg.StatePath, clock.Now()); err != nil {
+		return fmt.Errorf("finishing the pending clock reset: %w", errors.Join(err, clockErr))
+	}
+
 	// Wire alert filter to read blocked IPs from the authoritative firewall
 	// engine state. The bbolt fw:blocked bucket is migration-only, so reading
 	// it would suppress alerts based on a stale snapshot.

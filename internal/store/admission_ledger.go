@@ -229,12 +229,7 @@ func OpenAdmissionLedger(db *DB, reg *admission.Registry) (*AdmissionLedger, err
 			}
 			return n
 		}
-		if err := tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
-			if strings.HasPrefix(string(name), "adm:") && !slices.Contains(admissionBuckets, string(name)) && string(name) != admissionEffectsBucket && string(name) != admissionLongBucket && string(name) != admissionNetblockBucket {
-				return admission.ErrCorruptRecord
-			}
-			return nil
-		}); err != nil {
+		if err := checkLedgerBuckets(tx); err != nil {
 			return err
 		}
 		existing := present(admissionBuckets)
@@ -451,6 +446,17 @@ func raiseSchema(tx *bolt.Tx, n byte) error {
 		return nil
 	}
 	return meta.Put(admissionSchemaKey, []byte{n})
+}
+
+// checkLedgerBuckets rejects data outside the schemas this build knows.
+// Upgrades check the required buckets of their source schema separately.
+func checkLedgerBuckets(tx *bolt.Tx) error {
+	return tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
+		if strings.HasPrefix(string(name), "adm:") && !slices.Contains(admissionBuckets, string(name)) && string(name) != admissionEffectsBucket && string(name) != admissionLongBucket && string(name) != admissionNetblockBucket {
+			return admission.ErrCorruptRecord
+		}
+		return nil
+	})
 }
 
 func initializeLedgerMeta(meta *bolt.Bucket) error {

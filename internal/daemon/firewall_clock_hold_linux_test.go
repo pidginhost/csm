@@ -3,7 +3,10 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,6 +132,41 @@ func TestFirewallStartupSettlesRowsOfAnEarlierHold(t *testing.T) {
 	settled("after a rollback")
 }
 
+func TestFirewallStartupRetriesClockSettlementBeforeApply(t *testing.T) {
+	unproven := false
+	at := time.Now().UTC().Round(0)
+	floor := at.Add(time.Hour)
+	first := true
+	d, state, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
+		ops.setBootClock = func(e *firewall.Engine, _ func() (string, time.Duration, error)) {
+			e.SetBootClock(func() (string, time.Duration, error) {
+				if first {
+					first = false
+					return "", 0, errors.New("temporary clock failure")
+				}
+				return "boot", time.Minute, nil
+			})
+		}
+	})
+	saved := at.Add(-2 * time.Hour)
+	writeStartupRows(t, state, []firewall.BlockedEntry{{
+		IP: "192.0.2.75", BlockedAt: saved, ExpiresAt: saved.Add(time.Hour),
+		Held: firewall.HeldStamp{At: saved, Until: saved.Add(time.Hour)},
+	}})
+	ck, err := json.Marshal(map[string]any{"lease": floor, "boot_id": "boot", "since_boot": time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.cfg.StatePath, "firewall", "lease.json"), ck, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start()
+	rows := readStartupRows(t, state)
+	if len(rows) != 1 || !rows[0].Held.At.IsZero() || rows[0].ExpiresAt.Sub(floor.Add(time.Hour)).Abs() > time.Minute {
+		t.Fatalf("restored blocks after a failed clock read = %+v, want one hour after %v", rows, floor)
+	}
+}
+
 // A release that fails is tried again until the blocked sets are right.
 func TestReleaseFirewallClockRetries(t *testing.T) {
 	calls := 0
@@ -141,6 +179,28 @@ func TestReleaseFirewallClockRetries(t *testing.T) {
 	if calls != 3 {
 		t.Fatalf("released %d times, want 3", calls)
 	}
+}
+
+func TestReleaseFirewallClockWaitsForReadableClock(t *testing.T) {
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	previous := store.Global()
+	store.SetGlobal(db)
+	t.Cleanup(func() { store.SetGlobal(previous) })
+	stop := make(chan struct{})
+	releaseFirewallClock(stop, time.Hour, func() error {
+		t.Fatal("released a held clock without reading the saved time")
+		return nil
+	}, func() (time.Time, bool) {
+		from, held := readFirewallClockHold()
+		close(stop)
+		return from, held
+	})
 }
 
 // The start wires the release: once the clock is trusted the engine leaves

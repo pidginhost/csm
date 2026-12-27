@@ -58,7 +58,7 @@ func SameBlockedEntry(a, b BlockedEntry) bool {
 	return a.IP == b.IP && a.Reason == b.Reason && a.Source == b.Source &&
 		a.BlockedAt.Equal(b.BlockedAt) && a.ExpiresAt.Equal(b.ExpiresAt) &&
 		a.ActionID == b.ActionID && a.Unverified == b.Unverified && a.Automatic == b.Automatic &&
-		a.LoginSpray == b.LoginSpray
+		a.LoginSpray == b.LoginSpray && a.Held.At.Equal(b.Held.At) && a.Held.Until.Equal(b.Held.Until)
 }
 
 // AllowsUnchanged reports whether the unexpired allow rules of ip are exactly

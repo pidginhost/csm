@@ -35,13 +35,17 @@ type leaseCheckpoint struct {
 // it leaves the rows here still to move.
 const clockResetFile = "clock_reset.json"
 
+// An apply-confirmed rollback can still put these rows back after a reset.
+const rollbackStateFile = "rollback.nft.state.json"
+
 // clockReset is what moving the rows once needs: how far back, the ledger
 // mark before the move, and the rows and lease checkpoint as they were.
 type clockReset struct {
-	Back  time.Duration    `json:"back"`
-	Mark  time.Time        `json:"mark"`
-	State string           `json:"state_sha256,omitempty"`
-	Lease *leaseCheckpoint `json:"lease,omitempty"`
+	Back     time.Duration    `json:"back"`
+	Mark     time.Time        `json:"mark"`
+	State    string           `json:"state_sha256,omitempty"`
+	Rollback string           `json:"rollback_sha256,omitempty"`
+	Lease    *leaseCheckpoint `json:"lease,omitempty"`
 }
 
 // PrepareClockReset records that the ledger's clock is about to move back
@@ -53,7 +57,11 @@ func PrepareClockReset(statePath string, back time.Duration, mark time.Time) err
 	} else if err != nil {
 		return err
 	}
-	_, sum, err := readClockResetState(dir)
+	_, sum, err := readClockResetState(dir, "state.json")
+	if err != nil {
+		return err
+	}
+	_, rollback, err := readClockResetState(dir, rollbackStateFile)
 	if err != nil {
 		return err
 	}
@@ -61,7 +69,7 @@ func PrepareClockReset(statePath string, back time.Duration, mark time.Time) err
 	if err != nil {
 		return err
 	}
-	return atomicio.AtomicWriteJSON(filepath.Join(dir, clockResetFile), 0o600, clockReset{Back: back, Mark: mark, State: sum, Lease: lease})
+	return atomicio.AtomicWriteJSON(filepath.Join(dir, clockResetFile), 0o600, clockReset{Back: back, Mark: mark, State: sum, Rollback: rollback, Lease: lease})
 }
 
 // FinishClockReset completes or drops a prepared reset once the ledger's
@@ -79,6 +87,9 @@ func FinishClockReset(statePath string, mark time.Time) error {
 	if err != nil {
 		return err
 	}
+	if mark.IsZero() {
+		return errors.New("cannot finish the pending clock reset without the saved admission clock")
+	}
 	var r clockReset
 	if err = json.Unmarshal(data, &r); err != nil || r.Back <= 0 || r.Mark.IsZero() {
 		return fmt.Errorf("the unfinished clock reset is damaged: %w", errors.Join(err, errors.New("invalid marker")))
@@ -92,39 +103,11 @@ func FinishClockReset(statePath string, mark time.Time) error {
 }
 
 func (r clockReset) moveRows(dir string) error {
-	state, sum, err := readClockResetState(dir)
-	if err != nil {
+	if err := r.moveState(dir, "state.json", r.State); err != nil {
 		return err
 	}
-	if sum != "" && sum == r.State {
-		now := r.Mark.Add(-r.Back)
-		move := func(action string, blocked, expires *time.Time, held *HeldStamp) {
-			if held.At.After(now) {
-				held.At = held.At.Add(-r.Back)
-				if !held.Until.IsZero() {
-					held.Until = held.Until.Add(-r.Back)
-				}
-			}
-			wrong := blocked.After(now)
-			if expires.IsZero() || (action == "" && !wrong) {
-				return
-			}
-			*expires = expires.Add(-r.Back)
-			if wrong || !blocked.Before(*expires) {
-				*blocked = blocked.Add(-r.Back)
-			}
-		}
-		for i := range state.Blocked {
-			row := &state.Blocked[i]
-			move(row.ActionID, &row.BlockedAt, &row.ExpiresAt, &row.Held)
-		}
-		for i := range state.BlockedNet {
-			row := &state.BlockedNet[i]
-			move(row.ActionID, &row.BlockedAt, &row.ExpiresAt, &row.Held)
-		}
-		if err = atomicio.AtomicWriteJSON(filepath.Join(dir, "state.json"), 0o600, &state); err != nil {
-			return err
-		}
+	if err := r.moveState(dir, rollbackStateFile, r.Rollback); err != nil {
+		return err
 	}
 	lease, err := readClockResetLease(dir)
 	if err != nil || lease == nil || r.Lease == nil || !lease.Lease.Equal(r.Lease.Lease) || lease.BootID != r.Lease.BootID || lease.SinceBoot != r.Lease.SinceBoot {
@@ -134,16 +117,56 @@ func (r clockReset) moveRows(dir string) error {
 	return atomicio.AtomicWriteJSON(filepath.Join(dir, leaseCheckpointFile), 0o600, lease)
 }
 
+func (r clockReset) moveState(dir, name, original string) error {
+	if original == "" {
+		return nil
+	}
+	state, sum, err := readClockResetState(dir, name)
+	if err != nil || sum != original {
+		return err
+	}
+	now := r.Mark.Add(-r.Back)
+	move := func(action string, blocked, expires *time.Time, held *HeldStamp) {
+		if held.At.After(now) {
+			held.At = held.At.Add(-r.Back)
+			if !held.Until.IsZero() {
+				held.Until = held.Until.Add(-r.Back)
+			}
+		}
+		wrong := blocked.After(now)
+		if expires.IsZero() || (action == "" && !wrong) {
+			return
+		}
+		*expires = expires.Add(-r.Back)
+		if wrong || !blocked.Before(*expires) {
+			*blocked = blocked.Add(-r.Back)
+		}
+	}
+	for i := range state.Blocked {
+		row := &state.Blocked[i]
+		move(row.ActionID, &row.BlockedAt, &row.ExpiresAt, &row.Held)
+	}
+	for i := range state.BlockedNet {
+		row := &state.BlockedNet[i]
+		move(row.ActionID, &row.BlockedAt, &row.ExpiresAt, &row.Held)
+	}
+	return atomicio.AtomicWriteJSON(filepath.Join(dir, name), 0o600, &state)
+}
+
 // readClockResetState reads the rows and their file's digest, empty when
 // there is no file.
-func readClockResetState(dir string) (FirewallState, string, error) {
+func readClockResetState(dir, name string) (FirewallState, string, error) {
 	var state FirewallState
-	data, err := os.ReadFile(filepath.Join(dir, "state.json")) // #nosec G304 -- fixed name under the operator-configured state path.
+	data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- fixed name under the operator-configured state path.
 	if errors.Is(err, fs.ErrNotExist) {
 		return state, "", nil
 	}
 	if err != nil {
 		return state, "", err
+	}
+	// Older rollbacks use an empty file or {} to mean no saved state.
+	if name == rollbackStateFile && (len(data) == 0 || string(data) == "{}") {
+		return state, "", nil
 	}
 	if err = json.Unmarshal(data, &state); err != nil {
 		return state, "", fmt.Errorf("firewall state is unreadable: %w", err)
