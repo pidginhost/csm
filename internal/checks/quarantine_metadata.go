@@ -30,6 +30,8 @@ type QuarantineMeta struct {
 	// Site is the discovered site the file was taken from. Earlier versions
 	// ignore it.
 	Site *alert.SiteBinding `json:"site_binding,omitempty"`
+	// NotKept names attributes a copied directory could not keep.
+	NotKept string `json:"not_kept,omitempty"`
 }
 
 // UnmarshalJSON accepts the timestamp spelling used by historical manual

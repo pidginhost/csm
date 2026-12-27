@@ -80,7 +80,11 @@ func validatedDocrootSet(ctx context.Context, cfg *config.Config) (roots []docro
 }
 
 func configuredDocrootSet(cfg *config.Config) (roots []docrootScanRoot, unread []string, complete bool) {
-	configured, _, complete := configuredWebRoots(cfg, checkedWebRootGlob)
+	glob := checkedWebRootGlob
+	if platform.Detect().Panel != platform.PanelNone {
+		glob = checkedAccountGlob
+	}
+	configured, _, complete := configuredWebRoots(cfg, glob)
 	byPath := make(map[string]docrootScanRoot, len(configured))
 	for _, root := range configured {
 		clean := filepath.Clean(root)

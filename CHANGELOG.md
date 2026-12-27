@@ -124,6 +124,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Systemd units that hide a temporary path or a network tool behind quotes or escapes in a command are now reported.
 - One account can no longer keep fixed phishing and exposed-file findings of other accounts listed with a file CSM cannot read.
 - Accounts with slow websites or many large archives can no longer stop the exposed-file check for other accounts.
+- Special files inside a phishing directory no longer stop its quarantine.
+- CSM now also reports and stops PHP scripts in system temporary directories that are reached through a link or have a long path.
 
 ### Changed
 
@@ -393,6 +395,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm doctor` and the status API now name the files, folders and sites that the phishing and exposed-file checks could not finish.
 - The exposed-file check now covers a very large or slow account over several scans.
 - Findings about exposed version-control folders now clear after the folder is removed or blocked.
+- The fix for a phishing directory now moves it to quarantine when CSM runs as a service, and the directory can be restored.
+- PHP scripts in a site's own `tmp` or `.config` directory are now reported for review, and automatic process termination leaves them running.
 
 ## [4.24.0] - 2026-12-26
 

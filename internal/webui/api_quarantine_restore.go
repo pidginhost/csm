@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/quarantinefs"
@@ -152,10 +155,20 @@ func (s *Server) apiQuarantineRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	result := map[string]interface{}{
+		"path":    restorePath,
+		"warning": "File restored to original location. Re-scan recommended.",
+	}
 	if quarInfo.IsDir() {
-		if err := restoreQuarantineDirectory(entry.ItemPath, target, restoredMode, meta); err != nil {
+		// Copying a large directory can outlast the server's WriteTimeout.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(longRequestTimeout))
+		notKept, err := restoreQuarantineDirectory(entry.ItemPath, target, restoredMode, meta)
+		if err != nil {
 			writeJSONError(w, fmt.Sprintf("Cannot restore directory: %v", err), http.StatusConflict)
 			return
+		}
+		if notKept != "" {
+			result["not_kept"] = notKept
 		}
 	} else {
 		if err := restoreQuarantineFile(entry.ItemPath, restorePath, target, restoredMode, meta); err != nil {
@@ -170,10 +183,7 @@ func (s *Server) apiQuarantineRestore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.auditLog(r, "restore", restorePath, "quarantine restore")
-	writeOK(w, map[string]interface{}{
-		"path":    restorePath,
-		"warning": "File restored to original location. Re-scan recommended.",
-	})
+	writeOK(w, result)
 }
 
 // restoreStatusError carries the HTTP status a restore failure answers with.
@@ -318,6 +328,7 @@ var quarantineRestoreBeforeDiscardForTest func()
 var syncQuarantineRestoredFile = (*os.File).Sync
 var statQuarantineCreatedFile = (*os.File).Stat
 var syncQuarantineRestoredParent = (*safepath.Dir).Sync
+var syncRestoredCopy = (*safepath.Dir).SyncTree
 var removeRestoredQuarantineEvidence = quarantinefs.RemoveEvidence
 var restoreQuarantineModTime = safepath.SetModTime
 
@@ -342,7 +353,7 @@ func discardQuarantineRestore(target *safepath.Target, want os.FileInfo, stage *
 		}
 		return nil
 	}
-	if err := stage.Remove(name); err != nil {
+	if err := stage.RemoveAll(name); err != nil {
 		return err
 	}
 	return target.Parent.Sync()
@@ -390,52 +401,73 @@ func openQuarantineRestoreTarget(path string, roots []string, createParents bool
 	return safepath.OpenTarget(root, relative, createParents)
 }
 
-func restoreQuarantineDirectory(path string, target *safepath.Target, mode os.FileMode, meta checks.QuarantineMeta) error {
+func restoreQuarantineDirectory(path string, target *safepath.Target, mode os.FileMode, meta checks.QuarantineMeta) (string, error) {
 	// Quarantine is daemon-owned. Both sides of the rename still use pinned
 	// parents so destination swaps cannot redirect the transaction.
 	source, err := safepath.OpenDir(filepath.Dir(path))
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = source.Close() }()
 	name := filepath.Base(path)
 	dir, err := source.OpenFile(name, os.O_RDONLY, 0)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer dir.Close()
 	info, err := dir.Stat()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("quarantine entry is no longer a directory")
+		return "", fmt.Errorf("quarantine entry is no longer a directory")
 	}
-	if err := quarantinefs.SyncTree(path, info); err != nil {
-		return err
+	// The service sees both directories as separate mounts.
+	sameMount := source.SameMount(target.Parent)
+	if sameMount {
+		if err := quarantinefs.SyncTree(path, info); err != nil {
+			return "", err
+		}
 	}
 	if err := dir.Chown(meta.Owner, meta.Group); err != nil {
-		return err
+		return "", err
 	}
-	if err := dir.Chmod(mode); err != nil {
-		return err
+	special := mode & (os.ModeSetuid | os.ModeSetgid)
+	modeErr := dir.Chmod(mode)
+	if special != 0 && errors.Is(modeErr, os.ErrPermission) {
+		// The service sandbox refuses these two bits.
+		if meta.NotKept == "" {
+			meta.NotKept = "setuid or setgid permission on the directory"
+		}
+		modeErr = dir.Chmod(mode &^ special)
+	}
+	if modeErr != nil {
+		return "", modeErr
 	}
 	if !meta.OriginalModTime.IsZero() {
 		if err := restoreQuarantineModTime(dir, meta.OriginalModTime); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := syncQuarantineRestoredFile(dir); err != nil {
-		return err
+		return "", err
 	}
 	if err := dir.Close(); err != nil {
-		return err
+		return "", err
 	}
 	if err := target.Check(); err != nil {
-		return err
+		return "", err
 	}
-	if err := source.RenameTo(name, target.Parent, target.Name); err != nil {
-		return err
+	var moveErr error = unix.EXDEV
+	if sameMount {
+		moveErr = source.RenameTo(name, target.Parent, target.Name)
+	}
+	// Overlay filesystems and project quotas refuse a rename within a mount.
+	if errors.Is(moveErr, unix.EXDEV) {
+		return copyRestoredDirectory(source, name, target, meta)
+	}
+	if moveErr != nil {
+		return "", moveErr
 	}
 	if quarantineRestoreAfterDirectoryMoveForTest != nil {
 		quarantineRestoreAfterDirectoryMoveForTest()
@@ -452,21 +484,80 @@ func restoreQuarantineDirectory(path string, target *safepath.Target, mode os.Fi
 		return cause
 	}
 	if err := ensureTargetStillNamesInfo(target, info); err != nil {
-		return rollback(err)
+		return "", rollback(err)
 	}
 	if err := syncQuarantineRestoredParent(target.Parent); err != nil {
-		return fmt.Errorf("directory moved to restore destination but sync failed; quarantine metadata retained: %w", err)
+		return "", fmt.Errorf("directory moved to restore destination but sync failed; quarantine metadata retained: %w", err)
 	}
 	if err := source.Sync(); err != nil {
-		return fmt.Errorf("directory restored but quarantine removal is not durable; metadata retained: %w", err)
+		return "", fmt.Errorf("directory restored but quarantine removal is not durable; metadata retained: %w", err)
 	}
 	// A site can change during either sync. A refusal at this point must
 	// leave the directory with its quarantine record just like an early one.
 	finalErr := ensureTargetStillNamesInfo(target, info)
 	if finalErr != nil && target.CheckRoot != nil {
-		return rollback(finalErr)
+		return "", rollback(finalErr)
 	}
-	return finalErr
+	return meta.NotKept, finalErr
+}
+
+// copyRestoredDirectory restores a directory to another mount. The account
+// cannot reach the copy until it is complete, and the quarantine keeps its own
+// until the restored one is on disk.
+func copyRestoredDirectory(source *safepath.Dir, name string, target *safepath.Target, meta checks.QuarantineMeta) (notKept string, err error) {
+	stage, stageName, err := target.Parent.CreatePrivateTemp()
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if removeErr := stage.RemoveAll(safepath.StagedTree); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("incomplete copy retained in %s: %w", stageName, removeErr))
+		}
+		_ = stage.Close()
+		_ = target.Parent.RemoveDir(stageName)
+	}()
+	// The entry passed the limits when it was taken, or was moved whole.
+	var tree safepath.TreeCopy
+	if err = tree.Copy(source, name, stage, safepath.StagedTree); err != nil {
+		return "", err
+	}
+	if left := tree.Missed(); left > 0 {
+		return "", fmt.Errorf("%d quarantined entries could not be read or are too large for the destination", left)
+	}
+	if err = syncRestoredCopy(stage, safepath.StagedTree); err != nil {
+		return "", fmt.Errorf("syncing the restored directory: %w", err)
+	}
+	copied, err := stage.Stat(safepath.StagedTree)
+	if err != nil {
+		return "", err
+	}
+	if err = target.Check(); err != nil {
+		return "", err
+	}
+	if err = stage.RenameTo(safepath.StagedTree, target.Parent, target.Name); err != nil {
+		return "", err
+	}
+	if quarantineRestoreAfterDirectoryMoveForTest != nil {
+		quarantineRestoreAfterDirectoryMoveForTest()
+	}
+	err = ensureTargetStillNamesInfo(target, copied)
+	if err == nil {
+		err = syncQuarantineRestoredParent(target.Parent)
+	}
+	// A site can change during the sync.
+	if err == nil {
+		err = ensureTargetStillNamesInfo(target, copied)
+	}
+	if err != nil {
+		return "", errors.Join(err, discardQuarantineRestore(target, copied, stage, stageName))
+	}
+	if err = source.RemoveAll(name); err != nil {
+		return "", fmt.Errorf("directory restored, but quarantine content remains; metadata retained: %w", err)
+	}
+	if meta.NotKept == "" {
+		meta.NotKept = tree.NotKept()
+	}
+	return meta.NotKept, nil
 }
 
 var quarantineRestoreAfterDirectoryMoveForTest func()

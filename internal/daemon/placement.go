@@ -63,7 +63,7 @@ func (fm *FileMonitor) handleResolvedPlacement(ev placementEvent) {
 func (fm *FileMonitor) verifyPlacement(ev placementEvent, retryDelays []time.Duration) {
 	// Recovery copies keep their original names; analysing them repeats
 	// detections CSM already acted on.
-	if checks.InQuarantine(ev.Path) {
+	if checks.InQuarantine(ev.Path) || ownTreeMove(ev.Path, ev.PID) {
 		return
 	}
 	fd, isDir, err := openPlacedFile(ev.Path, ev.Dev, ev.Ino, retryDelays)
@@ -97,6 +97,9 @@ func (fm *FileMonitor) recoverDroppedPlacement(ev placementEvent) {
 }
 
 func (fm *FileMonitor) recoverPlacementAfter(ev placementEvent, ready time.Time) {
+	if ownTreeMove(ev.Path, ev.PID) {
+		return
+	}
 	if ev.IsDir {
 		fm.queuePlacedDir(ev.Path, ev.Dev, ev.Ino, ev.PID, ev.At, ready)
 		return

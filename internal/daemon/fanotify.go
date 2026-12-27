@@ -30,6 +30,7 @@ import (
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/obs"
 	"github.com/pidginhost/csm/internal/queuehealth"
+	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/signatures"
 	"github.com/pidginhost/csm/internal/wpcheck"
 	"github.com/pidginhost/csm/internal/yara"
@@ -1115,11 +1116,20 @@ func (fm *FileMonitor) handleEventAt(fd int, pid int32, mask uint64, readAt time
 		}
 	}
 	event, admit := fm.classifyEvent(path, fd)
+	admit = admit && !ownTreeMove(path, pid)
 	if fm.admitEvent(fd, event, admit, pid, mask, readAt) && closedWrite {
 		// A dropped close-write cannot replace the placement scan: its
 		// age-based recovery may exclude an old inode linked into place.
 		fm.noteClosedWrite(uint64(st.Dev), st.Ino, path)
 	}
+}
+
+// ownTreeMove reports a write or rename by this daemon in the private directory
+// of a quarantine move or restore. A response to it would take files out of
+// the unfinished tree. Restored files are checked once the directory appears
+// at its destination. The name alone proves nothing: accounts can choose it.
+func ownTreeMove(path string, pid int32) bool {
+	return int(pid) == os.Getpid() && strings.Contains(path+"/", "/"+safepath.StagedTree+"/")
 }
 
 // eventFDPath resolves the path an event descriptor was opened at. unlinked

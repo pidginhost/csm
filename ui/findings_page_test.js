@@ -180,6 +180,21 @@ test('an account scan waits for the server instead of the default request timeou
     assert.ok(opts && (opts.timeoutMs === 0 || opts.timeoutMs >= 600000), 'scan request keeps the 30s timeout');
 });
 
+test('a fix waits for the server instead of the default request timeout', async () => {
+    const page = await findingsPage([finding('phishing_directory', 'a', { has_fix: true })]);
+    const post = page.window.CSM.post;
+    const opts = {};
+    page.window.CSM.post = (url, body, options) => { opts[url] = options; return post(url, body, options); };
+    page.document.querySelector('.fix-btn').click();
+    selectAll(page);
+    page.document.getElementById('bulk-fix-btn').click();
+    await settle();
+    for (const url of ['/api/v1/fix', '/api/v1/fix-bulk']) {
+        assert.ok(page.pending(url).length, 'no request to ' + url);
+        assert.ok(opts[url] && opts[url].timeoutMs === 0, url + ' keeps the 30s timeout');
+    }
+});
+
 const STAYS = 'https://csm.example.test/findings';
 
 async function scanAccount(answer, account = 'alice') {

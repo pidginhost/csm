@@ -198,8 +198,9 @@ function restoreFile(id) {
     // Restoring puts a detected file back on a live site.
     CSM.confirm('Restore this file? A re-scan is recommended after restore.', { danger: true, okLabel: 'Restore' }).then(function() {
         return withQuarantineMutation(function() {
-            return CSM.post('/api/v1/quarantine-restore', {id: id}).then(function(data){
+            return CSM.post('/api/v1/quarantine-restore', {id: id}, { timeoutMs: 0 }).then(function(data){
                 if (data.error) { CSM.toast('Error: ' + data.error, 'error'); }
+                else if (data.not_kept) { CSM.toast('Restored: ' + data.path + '. Not kept: ' + data.not_kept, 'warning'); }
                 else { CSM.toast('Restored: ' + data.path, 'success'); }
             }).catch(function(e){ CSM.toast(CSM.errorText(e), 'error'); }).then(loadQuarantine);
         });
@@ -290,7 +291,7 @@ if (bulkRestoreBtn) {
                 var chain = Promise.resolve();
                 ids.forEach(function(id) {
                     chain = chain.then(function() {
-                        return CSM.post('/api/v1/quarantine-restore', {id: id})
+                        return CSM.post('/api/v1/quarantine-restore', {id: id}, { timeoutMs: 0 })
                             .then(function() { succeeded++; })
                             .catch(function() { failed++; });
                     });
