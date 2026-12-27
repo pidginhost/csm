@@ -53,7 +53,7 @@ The daemon checks ModSecurity rule actions every five minutes using file content
 
 ### Manual checks and later alerts
 
-A change that `csm check`, `csm check-critical` or `csm check-deep` shows stays new for the scheduled scan, which sends the alert. This covers kernel modules, SSH keys, SSH logins, API tokens, DNS zones, certificates, MySQL superusers, CMS administrators, AF_ALG events, mail forwarders, mail filters and external scripts in WordPress options. On a new host the first manual check can still record the starting state.
+A change that `csm check`, `csm check-critical` or `csm check-deep` shows stays new for the scheduled scan, which sends the alert. This covers kernel modules, SSH keys, SSH logins, API tokens, DNS zones, certificates, MySQL superusers, CMS administrators, AF_ALG events, mail forwarders, mail filters and external scripts in WordPress options. Account scans and full scan jobs, from the command line or the web interface, also leave new CMS administrators and external scripts to the scheduled scan. After `csm scan --alert` the scheduled scan can send the alert again. On a new host the first manual check can still record the starting state.
 
 Some deep checks run at an interval, such as the exposed file probe, the performance checks and the mail password audit. A manual check runs them only when they are due, and does not delay the scheduled run. The exposed file probe, the update check and the performance checks also wait out the interval after a manual run before they run by hand again.
 

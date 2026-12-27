@@ -1088,3 +1088,34 @@ func TestManualCheckLeavesMissingStoreWarningForTheLiveScan(t *testing.T) {
 		t.Fatalf("warning repeated: %+v", got)
 	}
 }
+
+// No account scan sends its findings to the alert channels on its own.
+func TestAccountScanLeavesChangesForTheLiveScan(t *testing.T) {
+	const check = "db_options_new_external_script"
+	withTestStore(t)
+	h := newTrackedHost(t)
+	h.write("/home/alice/public_html/wp-config.php",
+		"<?php\ndefine('DB_NAME', 'alice_wp');\ndefine('DB_USER', 'alice');\ndefine('DB_PASSWORD', 'dummy');\n$table_prefix = 'wp_';\n")
+	option := func(name, host string) string {
+		return name + "\t<script src=\"https://" + host + "/a.js\"></script>"
+	}
+	rows := []string{option("widget_text", "cdn.example.net")}
+	withCapturedQueries(t, func(q string) []string {
+		if strings.Contains(q, "option_value LIKE '%<script%src%'") {
+			return rows
+		}
+		return nil
+	})
+	h.scan(CheckDatabaseContent)
+	rows = append(rows, option("footer", "new.example.org"))
+	for name, opts := range map[string]AccountScanOptions{
+		"quick": DefaultAccountScanOptions(h.cfg), "full": FullScanOptions(h.cfg, false),
+	} {
+		if got := RunAccountScanWithOptions(context.Background(), h.cfg, h.st, "alice", opts); !reports(got, check) {
+			t.Fatalf("%s account scan = %+v, want %s", name, got, check)
+		}
+	}
+	if got := h.scan(CheckDatabaseContent); !reports(got, check) {
+		t.Fatalf("scheduled scan = %+v, want %s", got, check)
+	}
+}

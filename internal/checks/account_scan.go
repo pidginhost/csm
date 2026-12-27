@@ -186,6 +186,8 @@ func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *s
 	// same directory tree, so too many concurrent checks starve each other on
 	// loaded servers with slow I/O, and a periodic tier may be running too.
 	scanCtx, truncations := withAccountScanTruncationCollector(ctx)
+	// The findings reach only whoever asked for the scan.
+	scanCtx = context.WithValue(scanCtx, scanDryRunKey{}, true)
 	scanCtx = ContextWithAccountScope(scanCtx, account)
 	scanCtx = ContextWithScanOptions(scanCtx, opts)
 	scanCtx = withWPInstallCache(scanCtx)
