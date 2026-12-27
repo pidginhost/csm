@@ -384,6 +384,54 @@ func TestQuarantineDirectoryAcrossMountsWithLeasedFile(t *testing.T) {
 	}
 }
 
+// A sparse file takes no space, so an account can make one that the
+// filesystem of the quarantine cannot hold. The rest must still go offline.
+func TestQuarantineDirectoryAcrossMountsWithOversizedFile(t *testing.T) {
+	treeMounts(t)
+	qdir := t.TempDir()
+	quarantineDir = qdir
+	root, err := os.MkdirTemp("/dev/shm", "csm-oversized-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	fixQuarantineAllowedRoots = []string{root}
+	const size = 17 << 40
+	probe := filepath.Join(qdir, "probe")
+	if err = os.WriteFile(probe, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	probeErr := os.Truncate(probe, size)
+	if err = os.Remove(probe); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "public_html", "login-verify")
+	big := filepath.Join(dir, "big")
+	if err = errors.Join(os.MkdirAll(dir, 0755), os.WriteFile(filepath.Join(dir, "index.php"), []byte("page"), 0644), os.WriteFile(big, nil, 0644), os.Truncate(big, size)); err != nil {
+		t.Fatal(err)
+	}
+	res := fixTree(t, dir)
+	if _, statErr := os.Lstat(dir); !os.IsNotExist(statErr) {
+		t.Fatalf("directory is still online: %v, fix = %+v", statErr, res)
+	}
+	if page, globErr := filepath.Glob(filepath.Join(qdir, "*", "index.php")); globErr != nil || len(page) != 1 {
+		t.Errorf("quarantined page: %v, %v", page, globErr)
+	}
+	if probeErr == nil {
+		return // This filesystem holds it. TestTreeCopyLeavesOutWhatDoesNotFit covers the rest.
+	}
+	if res.Success || res.Action == "" || !strings.Contains(res.Error, "1 entries") {
+		t.Errorf("fix = %+v, want a move that names the entry left behind", res)
+	}
+	if left, globErr := filepath.Glob(filepath.Join(qdir, "*", "big")); globErr != nil || len(left) != 0 {
+		t.Errorf("quarantine holds an empty stand-in: %v, %v", left, globErr)
+	}
+	kept, err := filepath.Glob(filepath.Join(filepath.Dir(dir), ".csm-restore-*", safepath.StagedTree, "*"))
+	if err != nil || len(kept) != 1 || filepath.Base(kept[0]) != "big" {
+		t.Errorf("kept %v, %v; want only the oversized file", kept, err)
+	}
+}
+
 func TestQuarantineDirectoryAcrossMountsPutsTheOriginalBack(t *testing.T) {
 	for _, phase := range []string{"limit", "copy-sync", "destination-sync", "source-sync", "recreated name"} {
 		t.Run(phase, func(t *testing.T) {

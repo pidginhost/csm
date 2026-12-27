@@ -16,10 +16,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Tests replace these to refuse what the service sandbox refuses, and to fail
-// like a disk.
+// Tests replace these to refuse what the service sandbox or another filesystem
+// refuses, and to fail like a disk.
 var (
 	fchmodat       = unix.Fchmodat
+	symlinkat      = unix.Symlinkat
+	truncateFile   = (*os.File).Truncate
 	syncFilesystem = unix.Syncfs
 	fileWriteError = func(fd int) error {
 		return unix.SyncFileRange(fd, 0, 0, unix.SYNC_FILE_RANGE_WAIT_BEFORE)
@@ -190,13 +192,13 @@ func (t *TreeCopy) copyEntry(from *Dir, name string, to *Dir, parent *treeNode, 
 				return err
 			}
 		}
-		return t.skipMissing(t.copyDir(from, name, to, name, node, depth+1))
+		return t.leaveOut(parent, name, to, t.copyDir(from, name, to, name, node, depth+1))
 	}
 	if node != nil && node.entries == nil && sameEntry(node.st, st, false) {
 		node.pass = t.pass
 		return nil
 	}
-	return t.skipMissing(t.copyOther(from, name, to, parent, st, linked))
+	return t.leaveOut(parent, name, to, t.copyOther(from, name, to, parent, st, linked))
 }
 
 // copyOther copies anything but a directory. The source is opened before an
@@ -259,7 +261,7 @@ func (t *TreeCopy) copyOther(from *Dir, name string, to *Dir, parent *treeNode, 
 	}
 
 	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
-		err = unix.Symlinkat(target, fileFD(to.file), name)
+		err = symlinkat(target, fileFD(to.file), name)
 	} else {
 		// A pipe or socket is only a name. It must not keep the rest online.
 		err = unix.Mknodat(fileFD(to.file), name, st.Mode&unix.S_IFMT|0600, int(st.Rdev)) // #nosec G115 -- the kernel reported this device number.
@@ -278,6 +280,10 @@ func (t *TreeCopy) copyOther(from *Dir, name string, to *Dir, parent *treeNode, 
 // Holes stay holes. Otherwise a sparse file that takes no space in the
 // account would put any directory over the limit.
 func (t *TreeCopy) copyData(out, in *os.File, size int64) error {
+	// First, because the filesystem of the copy can refuse a file this large.
+	if err := truncateFile(out, size); err != nil {
+		return err
+	}
 	for at := int64(0); at < size; {
 		start, err := in.Seek(at, unix.SEEK_DATA)
 		if errors.Is(err, unix.ENXIO) || err == nil && start >= size {
@@ -309,7 +315,7 @@ func (t *TreeCopy) copyData(out, in *os.File, size int64) error {
 		}
 		at = start + n
 	}
-	return out.Truncate(size)
+	return nil
 }
 
 func (t *TreeCopy) addBytes(n int64) error {
@@ -654,6 +660,28 @@ func sameEntry(was, now syscall.Stat_t, ignoreCtime bool) bool {
 		now.Ctim = was.Ctim
 	}
 	return was == now
+}
+
+// leaveOut skips an entry that the account changed or holds back, or that the
+// filesystem of the copy cannot hold. The account chooses both.
+func (t *TreeCopy) leaveOut(parent *treeNode, name string, to *Dir, err error) error {
+	var source treeSourceError
+	if !unholdable(err) || errors.As(err, &source) {
+		return t.skipMissing(err)
+	}
+	// A half-made copy must not pass for the entry.
+	delete(parent.entries, name)
+	if err = to.RemoveAll(name); err != nil && !unholdable(err) {
+		return err
+	}
+	t.missed++
+	return nil
+}
+
+// unholdable reports a file, link target or name over the limits of a
+// filesystem.
+func unholdable(err error) bool {
+	return errors.Is(err, unix.EFBIG) || errors.Is(err, unix.ENAMETOOLONG) || errors.Is(err, unix.EILSEQ)
 }
 
 // skipMissing leaves out an entry that the account changed or holds back.

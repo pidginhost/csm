@@ -174,6 +174,60 @@ func TestTreeCopyReportsWhatItCannotKeep(t *testing.T) {
 	}
 }
 
+// The filesystem of the copy can have lower limits than the source. What it
+// refuses stays where it is, and nothing in the copy stands in for it.
+func TestTreeCopyLeavesOutWhatDoesNotFit(t *testing.T) {
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")
+	if err := errors.Join(
+		os.MkdirAll(filepath.Join(src, "sub"), 0700), os.WriteFile(filepath.Join(src, "sub", "page"), []byte("page"), 0600),
+		os.WriteFile(filepath.Join(src, "sub", "big"), nil, 0600), os.Truncate(filepath.Join(src, "sub", "big"), 1<<20),
+		os.Symlink(strings.Repeat("x", 2000), filepath.Join(src, "link")), os.Symlink("page", filepath.Join(src, "short")),
+	); err != nil {
+		t.Fatal(err)
+	}
+	prevTruncate, prevSymlink := truncateFile, symlinkat
+	t.Cleanup(func() { truncateFile, symlinkat = prevTruncate, prevSymlink })
+	refused := unix.EFBIG
+	truncateFile = func(f *os.File, size int64) error {
+		if size > 1<<10 {
+			return &os.PathError{Op: "truncate", Path: f.Name(), Err: refused}
+		}
+		return prevTruncate(f, size)
+	}
+	symlinkat = func(target string, dir int, name string) error {
+		if len(target) > 1023 {
+			return unix.ENAMETOOLONG
+		}
+		return prevSymlink(target, dir, name)
+	}
+	dir := openTestDir(t, root)
+	var tree TreeCopy
+	for range 2 { // The second pass tries again and counts anew.
+		if err := tree.Copy(dir, "src", dir, "dst"); err != nil || tree.Missed() != 2 {
+			t.Fatalf("copy: %v, missed %d, want 2", err, tree.Missed())
+		}
+	}
+	for _, name := range []string{"sub/big", "link"} {
+		if _, err := os.Lstat(filepath.Join(dst, name)); !os.IsNotExist(err) {
+			t.Errorf("copy holds a stand-in for %s: %v", name, err)
+		}
+	}
+	if left, err := tree.Remove(dir, "src"); left != 2 || err != nil {
+		t.Errorf("left %d, %v; want 2", left, err)
+	}
+	for name, want := range map[string]bool{"sub/big": true, "link": true, "sub/page": false, "short": false} {
+		if _, err := os.Lstat(filepath.Join(src, name)); os.IsNotExist(err) == want {
+			t.Errorf("%s stays = %v, want %v", name, !want, want)
+		}
+	}
+	// A storage failure is no property of the file.
+	refused = unix.EIO
+	if err := (&TreeCopy{}).Copy(dir, "src", dir, "again"); !errors.Is(err, unix.EIO) {
+		t.Errorf("storage failure lost: %v", err)
+	}
+}
+
 func TestSyncTreeReportsFailedWrites(t *testing.T) {
 	root := t.TempDir()
 	tree := filepath.Join(root, "tree")

@@ -522,7 +522,7 @@ func copyRestoredDirectory(source *safepath.Dir, name string, target *safepath.T
 		return "", err
 	}
 	if left := tree.Missed(); left > 0 {
-		return "", fmt.Errorf("%d quarantined entries could not be read", left)
+		return "", fmt.Errorf("%d quarantined entries could not be read or are too large for the destination", left)
 	}
 	if err = syncRestoredCopy(stage, safepath.StagedTree); err != nil {
 		return "", fmt.Errorf("syncing the restored directory: %w", err)

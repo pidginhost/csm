@@ -761,7 +761,7 @@ A whole directory can be quarantined and restored too. When CSM has to copy it, 
 
 - Owners, permissions, times, extended attributes, hard links, symbolic links, pipes, sockets and sparse files are kept. The service sandbox cannot set setuid and setgid bits. If anything is lost, the fix result, the quarantine record and the restore name it.
 - A directory with more than 100,000 entries, 10 GiB on disk or 256 levels, one with a mount point inside, and one that does not fit in the free space is refused before anything is moved. Handle it by hand.
-- If entries change while the original is being deleted, the finding stays open. The error names the private directory beside the original location that holds them. They are offline. Review them there.
+- If entries change while the original is being deleted, or the quarantine filesystem cannot hold one, such as a sparse file over its size limit, the finding stays open. The error names the private directory beside the original location that holds them. They are offline. Review them there.
 - A restore copies the directory back in the same way and then deletes the quarantine copy.
 
 Custom account roots take part in manual remediation and restore. Set up [service write access](custom-account-roots.md) for roots outside the packaged grants before using these operations.

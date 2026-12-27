@@ -121,7 +121,7 @@ func copyQuarantineDirectory(source, quarantine *safepath.Dir, path, qPath strin
 	left, removeErr := tree.Remove(stage, safepath.StagedTree)
 	if left > 0 {
 		keepStage = true
-		message := fmt.Sprintf("directory quarantined at %s, but %d entries changed or could not be read during the move. They are offline in %s. Review them there", qPath, left, stagePath)
+		message := fmt.Sprintf("directory quarantined at %s, but %d entries changed during the move, could not be read or are too large for the quarantine. They are offline in %s. Review them there", qPath, left, stagePath)
 		if removeErr != nil {
 			message += ": " + removeErr.Error()
 		}
