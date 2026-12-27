@@ -37,7 +37,7 @@ func CheckWHMAccess(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 		}
 		ip := rec.IP
 
-		if !rec.Proxy && isLocalOrInfraIP(ip, cfg) {
+		if !rec.Proxy && IsLocalOrInfraIP(ip, cfg) {
 			continue
 		}
 		source, dedup := "non-infra IP: "+ip, ""
@@ -140,7 +140,7 @@ func SSHAcceptedLoginFinding(line string, cfg *config.Config) (alert.Finding, bo
 		return alert.Finding{}, false
 	}
 	user, ip, record, ok := sshAcceptedRecord(strings.Fields(line))
-	if !ok || isLocalOrInfraIP(ip, cfg) {
+	if !ok || IsLocalOrInfraIP(ip, cfg) {
 		return alert.Finding{}, false
 	}
 	// sshd authenticated the name, but only a hosting account is a tenant

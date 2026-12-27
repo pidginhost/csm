@@ -577,3 +577,42 @@ func TestParseAccessLogLineEnhanced_QuoteInUserKeepsRequest(t *testing.T) {
 		t.Fatalf("findings = %v, want one whm_unauth_scripts_realtime", findings)
 	}
 }
+
+// Every loopback address is this host, in the panel, web server and
+// ModSecurity logs alike. A service subdomain's address is client text and
+// must not pass for it.
+func TestAccessAndModSecLogsTreatEveryLoopbackPeerAsLocal(t *testing.T) {
+	resetPurgeTrackerState()
+	cfg := &config.Config{}
+	for ip, local := range map[string]bool{
+		"127.0.0.1": true, "127.0.0.2": true, "::1": true, "::ffff:127.0.0.1": true,
+		"198.51.100.9": false, "2001:db8::1": false,
+	} {
+		panel := func(ident string) bool {
+			line := ip + ` ` + ident + ` - [11/09/2026:12:00:00 -0000] "GET /execute/Themes/list HTTP/1.1" 401 0 "-" "agent" "-" "-" 2083`
+			return len(parseAccessLogLineEnhanced(line, cfg)) != 0
+		}
+		if got := panel("-"); got == local {
+			t.Errorf("panel request from %s reported = %v", ip, got)
+		}
+		if !panel("proxy") {
+			t.Errorf("service subdomain request naming %s was not reported", ip)
+		}
+
+		modsec := `[Wed Apr 01 15:15:05.234401 2026] [error] [client ` + ip + `] ModSecurity: Access denied with code 403, [id "942100"] [msg "SQL Injection"] [hostname "www.example.com"] [uri "/search"]`
+		if got := len(parseModSecLogLine(modsec, cfg)) != 0; got == local {
+			t.Errorf("ModSecurity event from %s reported = %v", ip, got)
+		}
+
+		resetAccessLogTrackerState()
+		reported := false
+		for range accessLogWPLoginThreshold {
+			line := ip + ` - - [09/Nov/2026:12:00:00 +0000] "POST /wp-login.php HTTP/1.1" 200 123 "-" "Mozilla/5.0"`
+			reported = len(parseAccessLogBruteForceForLog(line, cfg, false)) != 0 || reported
+		}
+		if reported == local {
+			t.Errorf("WordPress login attempts from %s reported = %v", ip, reported)
+		}
+	}
+	resetAccessLogTrackerState()
+}

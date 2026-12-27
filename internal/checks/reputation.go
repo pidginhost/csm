@@ -1083,10 +1083,7 @@ func shouldCollectEximMainlog(info platform.Info) bool {
 // addIfNotInfra records source as ip's surface unless ip is local or
 // infrastructure, and reports whether source is ip's surface afterwards.
 func addIfNotInfra(ips map[string]string, ip, source string, cfg *config.Config) bool {
-	if ip == "127.0.0.1" || ip == "::1" || ip == "" {
-		return false
-	}
-	if isInfraIP(ip, cfg.InfraIPs) {
+	if ip == "" || IsLocalOrInfraIP(ip, cfg) {
 		return false
 	}
 	// One address can appear on several surfaces in the same scan.

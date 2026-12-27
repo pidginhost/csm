@@ -22,7 +22,7 @@ func parseAccessLogLineEnhanced(line string, cfg *config.Config) []alert.Finding
 	ip := rec.IP
 
 	// Only a direct peer can claim address-based exemptions.
-	if !rec.Proxy && (isInfraIPDaemon(ip, cfg.InfraIPs) || ip == "127.0.0.1") {
+	if !rec.Proxy && checks.IsLocalOrInfraIP(ip, cfg) {
 		return nil
 	}
 

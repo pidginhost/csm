@@ -790,7 +790,7 @@ func CheckWebmailLogins(ctx context.Context, cfg *config.Config, _ *state.Store)
 			continue
 		}
 		ip := access.IP
-		if !access.Proxy && (isInfraIP(ip, cfg.InfraIPs) || ip == "127.0.0.1") {
+		if !access.Proxy && IsLocalOrInfraIP(ip, cfg) {
 			continue
 		}
 		key := ip
@@ -859,7 +859,7 @@ func CheckAPIAuthFailures(ctx context.Context, cfg *config.Config, _ *state.Stor
 			continue
 		}
 		ip := access.IP
-		if !access.Proxy && (isInfraIP(ip, cfg.InfraIPs) || ip == "127.0.0.1") {
+		if !access.Proxy && IsLocalOrInfraIP(ip, cfg) {
 			continue
 		}
 		if r, ok := ParseStaleSessionRequest(rec.text); ok && evidence.Explains(r) {

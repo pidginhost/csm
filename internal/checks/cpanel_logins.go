@@ -149,7 +149,7 @@ func CheckCpanelFileManager(ctx context.Context, cfg *config.Config, _ *state.St
 		}
 		ip := rec.IP
 
-		if !rec.Proxy && (isInfraIP(ip, cfg.InfraIPs) || ip == "127.0.0.1") {
+		if !rec.Proxy && IsLocalOrInfraIP(ip, cfg) {
 			continue
 		}
 		source, dedup := "non-infra IP: "+ip, ""
