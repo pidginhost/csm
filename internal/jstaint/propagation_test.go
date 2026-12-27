@@ -172,10 +172,12 @@ func TestDepthDropsNoHandlerSilently(t *testing.T) {
 	firstResult(t, through(3)+`function d(h){document.onkeydown=h.s}a({s:e=>fetch(e.key)});`)
 	// What an object holds counts as well, however deep.
 	for name, src := range map[string]string{
-		"nested sender": `function d(h){document.onkeydown=e=>h.x.y(e.key)}a({x:{y:v=>fetch(v)}});`,
-		"nested key":    `function d(h){fetch(h.x.k)}document.onkeydown=e=>a({x:{k:e.key}});`,
-		"getter":        `function d(h){fetch(h.k)}document.onkeydown=e=>{var k=e.key;a({get k(){return k}})};`,
-		"inherited key": `function d(h){fetch(h.k)}document.onkeydown=e=>a({__proto__:{k:e.key}});`,
+		"nested sender":      `function d(h){document.onkeydown=e=>h.x.y(e.key)}a({x:{y:v=>fetch(v)}});`,
+		"nested key":         `function d(h){fetch(h.x.k)}document.onkeydown=e=>a({x:{k:e.key}});`,
+		"getter":             `function d(h){fetch(h.k)}document.onkeydown=e=>{var k=e.key;a({get k(){return k}})};`,
+		"inherited key":      `function d(h){fetch(h.k)}document.onkeydown=e=>a({__proto__:{k:e.key}});`,
+		"key on function":    `function d(h){fetch(h.k)}document.onkeydown=e=>{var g=function(){};g.k=e.key;a(g)};`,
+		"sender on function": `function g(){}g.s=v=>fetch(v);function d(h){document.onkeydown=e=>h.s(e.key)}a(g);`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			firstResult(t, through(3)+src)
