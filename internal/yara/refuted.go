@@ -26,13 +26,11 @@ const (
 	unitBin      = `(?:(?:/usr)?/s?bin/)?`
 	unitPrepare  = `(?:` + unitBin + `flock +-n +[\w./][\w./-]* +)?` + unitBin + `(?:mkdir|rmdir|rm|touch|chown|chgrp|chmod|test|\[|true|install +-d)`
 	// % is out because an instance name can hold shell code.
-	unitShellArg = "(?: [^;&|<>()$%`\\\\]*)?"
+	unitShellArg = "(?: [^;&|<>()$%`\\\\\\x00]*)?"
 )
 
 var (
-	// The rest of a line counts wherever ExecStart= stands on it, as in a script
-	// that writes a unit.
-	unitStart   = regexp.MustCompile(`ExecStart=.*` + unitEvidence)
+	unitStart   = regexp.MustCompile(`ExecStart\s*=`)
 	unitSuspect = regexp.MustCompile(unitEvidence)
 	unitTmp     = regexp.MustCompile(`(\S*?)/tmp/`)
 	// What leads to an application's own tmp directory: a plain path of at least
@@ -40,13 +38,10 @@ var (
 	unitOwnDir  = regexp.MustCompile(`^(?:[\w-]+=)?["']?(?:/\w[\w@.-]*|%h)(?:/\w[\w@.-]*)+$`)
 	unitProcess = regexp.MustCompile(`/(?:proc|dev)/`)
 	unitElse    = regexp.MustCompile(unitOther)
-	unitCommand = regexp.MustCompile(`^\s*(Exec[A-Z][A-Za-z]*)\s*=(.*)`)
 	unitComment = regexp.MustCompile(`^[ \t]*[#;]`)
-	// Line ends of systemd 240 and newer, and of older versions.
-	unitNewline    = regexp.MustCompile(`(?:\r\n?|\n\r?)\x00?|\x00`)
-	unitOldNewline = regexp.MustCompile(`[\n\x00]`)
+	unitNewline = regexp.MustCompile(`(?:\r\n?|\n\r?)\x00?|\x00`)
 	// Only commands that prepare or remove files and can start nothing.
-	unitPrepares = regexp.MustCompile(`^\s*[-@:+!]*(?:` + unitPrepare + `(?: [^;]*)?|` + unitBin + `(?:ba|da)?sh +-[a-z]*c +["']\s*` +
+	unitPrepares = regexp.MustCompile(`^\s*[-@:+!]*(?:` + unitPrepare + `(?: [^;\x00]*)?|` + unitBin + `(?:ba|da)?sh +-[a-z]*c +["']\s*` +
 		unitPrepare + unitShellArg + `(?:(?:;|&&|\|\|)\s*` + unitPrepare + unitShellArg + `)*["']\s*)$`)
 )
 
@@ -55,18 +50,20 @@ var (
 // is a tmp directory that belongs to an application. The host's systemd version
 // is not known here, so either reading counts.
 func suspiciousUnit(content []byte) bool {
-	return unitStart.Match(content) ||
-		suspiciousDirective(content, unitNewline, true) ||
-		suspiciousDirective(content, unitOldNewline, false)
+	newer := content
+	if bytes.ContainsAny(content, "\r\x00") {
+		newer = unitNewline.ReplaceAll(content, []byte("\n"))
+	}
+	return suspiciousLines(newer, true) || suspiciousLines(content, false)
 }
 
-// suspiciousDirective reads lines as systemd does: a backslash at the end joins
-// the next line, and newer versions skip comment lines before joining.
-func suspiciousDirective(content []byte, newline *regexp.Regexp, skipComments bool) bool {
+// suspiciousLines reads lines as systemd does: a backslash at the end joins the
+// next line. Since version 240 comment lines are skipped before that, and more
+// characters end a line.
+func suspiciousLines(content []byte, skipComments bool) bool {
 	var line []byte
-	// The added line end closes a last line that ends in a backslash.
-	text := append(newline.ReplaceAll(content, []byte("\n")), '\n')
-	for _, part := range bytes.Split(text, []byte("\n")) {
+	// The added line closes a last line that ends in a backslash.
+	for _, part := range append(bytes.Split(content, []byte("\n")), nil) {
 		if skipComments && unitComment.Match(part) {
 			continue
 		}
@@ -75,7 +72,13 @@ func suspiciousDirective(content []byte, newline *regexp.Regexp, skipComments bo
 			line[end-1] = ' '
 			continue
 		}
-		if m := unitCommand.FindSubmatch(line); m != nil && suspiciousCommand(string(m[1]), m[2]) {
+		// Anywhere on the line, as in a script that writes a unit.
+		if start := unitStart.FindIndex(line); start != nil && unitSuspect.Match(line[start[1]:]) {
+			return true
+		}
+		name, command, _ := bytes.Cut(line, []byte("="))
+		name = bytes.Trim(name, " \t\r\x00")
+		if bytes.HasPrefix(name, []byte("Exec")) && string(name) != "ExecStart" && suspiciousCommand(command) {
 			return true
 		}
 		line = line[:0]
@@ -83,10 +86,8 @@ func suspiciousDirective(content []byte, newline *regexp.Regexp, skipComments bo
 	return false
 }
 
-func suspiciousCommand(directive string, command []byte) bool {
-	if directive == "ExecStart" {
-		return unitSuspect.Match(command)
-	}
+// suspiciousCommand judges a command outside ExecStart.
+func suspiciousCommand(command []byte) bool {
 	if unitPrepares.Match(command) {
 		return false
 	}
