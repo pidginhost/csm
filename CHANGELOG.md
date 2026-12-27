@@ -259,6 +259,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reads downloaded address lists and reputation replies in a locked-down process instead of as root, and keeps the previous data when it cannot.
 - Escaped quotes in a mail filter no longer change which messages CSM thinks the filter matches.
 - A flood of requests that trigger ModSecurity rules no longer makes CSM write to disk for every hit.
+- ModSecurity rule hit counts no longer grow the state database when nobody opens the ModSec Rules page.
 
 ### Fixed
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -199,6 +200,11 @@ func (d *ruleHitData) add(more ruleHitData) {
 	}
 }
 
+// dropBefore removes the hours before cutoffBucket.
+func (d *ruleHitData) dropBefore(cutoffBucket string) {
+	maps.DeleteFunc(d.Buckets, func(bucket string, _ int) bool { return bucket < cutoffBucket })
+}
+
 // FlushModSecRuleHits writes the pending counts in one transaction. Counts it
 // cannot write stay pending for the next try.
 func (db *DB) FlushModSecRuleHits() error {
@@ -226,6 +232,7 @@ func (db *DB) flushModSecRuleHits(closing bool) error {
 		return nil
 	}
 
+	cutoffBucket := hourBucket(time.Now().Add(-24 * time.Hour))
 	err := db.bolt.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("meta"))
 		for ruleID, pending := range hits {
@@ -235,6 +242,13 @@ func (db *DB) flushModSecRuleHits(closing bool) error {
 				data = ruleHitData{} // no row yet, or an unreadable one
 			}
 			data.add(pending)
+			data.dropBefore(cutoffBucket)
+			if len(data.Buckets) == 0 {
+				if err := b.Delete(key); err != nil {
+					return err
+				}
+				continue
+			}
 			val, err := json.Marshal(data)
 			if err != nil {
 				return err
@@ -254,7 +268,8 @@ func (db *DB) flushModSecRuleHits(closing bool) error {
 }
 
 // GetModSecRuleHits returns hit counts and last-hit timestamps for all rules
-// within the last 24 hours. Prunes buckets older than 24h.
+// within the last 24 hours. Prunes older buckets of rules that stopped getting
+// hits; a write prunes the others.
 // Note: hourly bucket granularity means the window is 24h +/- 1h at boundaries.
 func (db *DB) GetModSecRuleHits() map[int]RuleHitStats {
 	// Without a write in between, a hit is either on disk or pending.
@@ -362,11 +377,7 @@ func pruneModSecRuleHits(bucket *bolt.Bucket, items []modSecPruneItem, cutoffBuc
 			}
 			continue
 		}
-		for bk := range item.data.Buckets {
-			if bk < cutoffBucket {
-				delete(item.data.Buckets, bk)
-			}
-		}
+		item.data.dropBefore(cutoffBucket)
 		val, err := json.Marshal(item.data)
 		if err != nil {
 			return err
