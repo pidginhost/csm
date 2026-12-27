@@ -691,6 +691,59 @@ func TestSlowListingStops(t *testing.T) {
 	}
 }
 
+// Without a store no later scan takes over, so one scan has to get to
+// everything, and slow accounts must not keep it from the others.
+func TestExposureScanWithoutStoreLeavesNothingOut(t *testing.T) {
+	h := newExposureHost(t)
+	h.addSite(t, "carol", "192.0.2.10:443")
+	h.addRoot(t, "alice", "second")
+	previousScan, previousAccount := exposureScanTime, exposureAccountTime
+	exposureScanTime, exposureAccountTime = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { exposureScanTime, exposureAccountTime = previousScan, previousAccount })
+	h.delay = 30 * time.Millisecond
+	withMockOS(t, &mockOS{
+		readFile: os.ReadFile, stat: os.Stat, lstat: os.Lstat, open: os.Open,
+		readDir: func(name string) ([]os.DirEntry, error) {
+			if strings.HasPrefix(name, h.path("bob")) {
+				time.Sleep(15 * time.Millisecond)
+			}
+			return os.ReadDir(name)
+		},
+	})
+	want := map[string]int{}
+	add := func(user, dir, rel string) {
+		mustWrite(t, h.path(dir+rel), "-- dump")
+		h.answers[user+".example.com"+rel] = servedProbe
+		want[user+".example.com"+rel] = 1
+	}
+	for i := range 5 {
+		add("alice", "alice/public_html", fmt.Sprintf("/%d.sql", i))
+		add("second", "alice/second", fmt.Sprintf("/%d.sql", i))
+		add("bob", "bob/public_html", fmt.Sprintf("/%d/b.sql", i))
+	}
+	add("carol", "carol/public_html", "/a.sql")
+	found := CheckExposedFiles(t.Context(), &config.Config{}, nil)
+	if !maps.Equal(h.probes, want) || len(found) != len(want) {
+		t.Errorf("asked %v with %d findings, want each of %v once", h.probes, len(found), want)
+	}
+
+	// An account that uses up the whole time is the only one not finished.
+	for i := range 200 {
+		add("alice", "alice/public_html", fmt.Sprintf("/%d.sql", i))
+	}
+	clear(h.probes)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	found = CheckExposedFiles(ctx, &config.Config{}, nil)
+	if ctx.Err() == nil {
+		t.Error("the scan ended without its time being up")
+	}
+	if !hasFindingPath(found, "web_exposed_db_dump", h.path("bob/public_html/4/b.sql")) ||
+		!hasFindingPath(found, "web_exposed_db_dump", h.path("carol/public_html/a.sql")) {
+		t.Errorf("a slow account kept the scan from the others: asked %v", h.probes)
+	}
+}
+
 // A damaged or outdated position must not leave anything out.
 func TestExposureCursorThatDoesNotFit(t *testing.T) {
 	h := newExposureHost(t)

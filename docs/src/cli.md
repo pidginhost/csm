@@ -680,6 +680,7 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 ### Virtual patch
 
 - A preview that cannot be shown exits nonzero.
+- The command scans every account within 30 minutes. Accounts that take longer than two minutes are finished after the others.
 - A timed-out partial scan applies only findings already confirmed reachable, and exits nonzero.
 
 ### PHP Shield files

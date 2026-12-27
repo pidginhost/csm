@@ -160,7 +160,7 @@ func TestWalkExposureCandidatesVanishedSubdirIsAGap(t *testing.T) {
 		return os.ReadDir(name)
 	}})
 
-	_, complete := walkExposureCandidates(context.Background(), root, 3)
+	_, complete := walkExposureCandidates(context.Background(), root, 3, exposureAccountTime)
 	if complete {
 		t.Fatal("a subdirectory that vanished mid-walk must leave the walk incomplete")
 	}
@@ -176,7 +176,7 @@ func TestWalkExposureCandidatesRootReadErrors(t *testing.T) {
 				},
 				open: os.Open,
 			})
-			paths, complete := walkExposureCandidates(context.Background(), root, 3)
+			paths, complete := walkExposureCandidates(context.Background(), root, 3, exposureAccountTime)
 			if len(paths) != 0 || complete {
 				t.Fatalf("walk = (%v, %v), want empty incomplete result for a root that exists", paths, complete)
 			}
@@ -195,7 +195,7 @@ func TestWalkExposureCandidatesCancelledRootAbsence(t *testing.T) {
 		},
 		open: os.Open,
 	})
-	if _, complete := walkExposureCandidates(ctx, root, 3); complete {
+	if _, complete := walkExposureCandidates(ctx, root, 3, exposureAccountTime); complete {
 		t.Fatal("cancellation during the root read must leave the walk incomplete")
 	}
 }

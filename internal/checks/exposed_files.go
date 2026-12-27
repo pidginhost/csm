@@ -71,12 +71,13 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 	if !complete {
 		markMapIncomplete()
 	}
+	if st == nil {
+		return scanEveryVhostForExposure(ctx, dedupVhostsByDocroot(vhosts), cfg)
+	}
 	var earlier []string
-	if st != nil {
-		for _, f := range st.LatestFindings() {
-			if isExposedVerifiable(f.Check) {
-				earlier = append(earlier, f.FilePath)
-			}
+	for _, f := range st.LatestFindings() {
+		if isExposedVerifiable(f.Check) {
+			earlier = append(earlier, f.FilePath)
 		}
 	}
 	next := loadExposureCursor(st)
@@ -84,7 +85,7 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 	// The findings of a preview or of a scan that the daemon cancels are not
 	// stored, so the next scan has to look at the same files again. After its
 	// timeout a check keeps what it found.
-	if st != nil && !errors.Is(ctx.Err(), context.Canceled) && !previewScan(ctx, st) {
+	if !errors.Is(ctx.Err(), context.Canceled) && !previewScan(ctx, st) {
 		storeExposureCursor(st, next)
 	}
 	return findings
@@ -101,7 +102,14 @@ type exposureCursor struct {
 	// At holds by account the index of the document root, and by document
 	// root the index of the file.
 	At map[string]int `json:"at,omitempty"`
+
+	// round and asked are for a scan without a store: how often the time of
+	// an account was doubled, and the URLs that are done.
+	round uint
+	asked map[string]bool
 }
+
+func (c *exposureCursor) accountTime() time.Duration { return exposureAccountTime << c.round }
 
 func (c *exposureCursor) start(key string, count int) int {
 	if at := c.At[key]; at >= 0 && at < count {
@@ -112,9 +120,6 @@ func (c *exposureCursor) start(key string, count int) int {
 
 func loadExposureCursor(st *state.Store) *exposureCursor {
 	next := &exposureCursor{}
-	if st == nil {
-		return next
-	}
 	if raw, ok := st.GetRaw(exposureCursorKey); ok {
 		if err := json.Unmarshal([]byte(raw), next); err != nil {
 			return &exposureCursor{}
@@ -198,25 +203,56 @@ var exposureAccountTime = 2 * time.Minute
 // timeout has to cover that.
 var exposureScanTime = 10 * time.Minute
 
+// exposureAccounts returns the sites by account and the accounts by name. The
+// order of the domain map depends on the domains an account adds. By name,
+// every account gets its turn.
+func exposureAccounts(vhosts []vhost) (map[string][]vhost, []string) {
+	sites := make(map[string][]vhost)
+	for _, vh := range vhosts {
+		sites[vh.user] = append(sites[vh.user], vh)
+	}
+	return sites, slices.Sorted(maps.Keys(sites))
+}
+
+// scanEveryVhostForExposure is for a caller without a store. No later scan
+// takes over from this one, so only ctx may end it early. Accounts that need
+// more time get it after all the others had their turn.
+func scanEveryVhostForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config) []alert.Finding {
+	depth := exposureScanDepth(cfg)
+	next := &exposureCursor{At: make(map[string]int), asked: make(map[string]bool)}
+	var findings []alert.Finding
+	for sites, users := exposureAccounts(vhosts); len(users) > 0; next.round++ {
+		var slow []string
+		for _, user := range users {
+			started := time.Now()
+			findings = append(findings, scanAccountForExposure(ctx, sites[user], depth, next, nil)...)
+			if ctx.Err() != nil {
+				return findings
+			}
+			if time.Since(started) >= next.accountTime() {
+				slow = append(slow, user)
+			}
+		}
+		users = slow
+	}
+	return findings
+}
+
 // scanVhostsForExposure walks each vhost's docroot, classifies candidate files,
 // confirms the server serves them, and emits a finding per confirmed exposure.
 // It starts where next says and leaves there where the next scan has to start.
 // earlier names the files that already have a finding.
 func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Config, next *exposureCursor, earlier ...string) []alert.Finding {
 	depth := exposureScanDepth(cfg)
-	sites := make(map[string][]vhost)
+	sites, users := exposureAccounts(vhosts)
 	known := make(map[string]bool)
 	for _, vh := range vhosts {
-		sites[vh.user] = append(sites[vh.user], vh)
 		known[vh.user], known[vh.docroot] = true, true
 	}
 	maps.DeleteFunc(next.At, func(key string, _ int) bool { return !known[key] })
 	if next.At == nil {
 		next.At = make(map[string]int)
 	}
-	// The order of the domain map depends on the domains an account adds. By
-	// name, every account gets its turn.
-	users := slices.Sorted(maps.Keys(sites))
 	first, _ := slices.BinarySearch(users, next.Account)
 	next.Account = ""
 	var findings []alert.Finding
@@ -257,7 +293,7 @@ func scanAccountForExposure(ctx context.Context, vhosts []vhost, depth int, next
 		at := (first + i) % len(vhosts)
 		vh := vhosts[at]
 		siteCtx := withUnreadPaths(ctx, vh.docroot)
-		if spent < exposureAccountTime {
+		if spent < next.accountTime() {
 			findings = append(findings, scanVhostForExposure(siteCtx, vh, depth, &spent, next, earlier)...)
 			continue
 		}
@@ -280,7 +316,7 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.
 		return nil
 	}
 	walkStart := time.Now()
-	paths, complete := walkExposureCandidates(ctx, vh.docroot, depth)
+	paths, complete := walkExposureCandidates(ctx, vh.docroot, depth, next.accountTime())
 	if !complete {
 		paths = append(paths, unlistedExposures(ctx, vh.docroot, paths, earlier)...)
 	}
@@ -302,10 +338,10 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.
 			continue
 		}
 		rel := relURLPath(vh.docroot, path)
-		if rel == "" {
+		if rel == "" || next.asked[vh.domain+rel] {
 			continue
 		}
-		if *spent >= exposureAccountTime {
+		if *spent >= next.accountTime() {
 			markUnreadPath(ctx, "exposed_files", path)
 			if !leftOut {
 				next.At[vh.docroot], leftOut = at, true
@@ -315,6 +351,9 @@ func scanVhostForExposure(ctx context.Context, vh vhost, depth int, spent *time.
 		start := time.Now()
 		finding, exposed, answered := probeExposure(ctx, vh, host, path, rel, demoteSampleSQL(class, rel))
 		*spent += time.Since(start)
+		if next.asked != nil {
+			next.asked[vh.domain+rel] = true
+		}
 		if exposed {
 			findings = append(findings, finding)
 		} else if !answered {
@@ -400,15 +439,15 @@ func exposureScanDepth(cfg *config.Config) int {
 }
 
 // walkExposureCandidates returns files under docroot down to maxDepth directory
-// levels, capped at exposureMaxFilesPerRoot and exposureAccountTime to bound
+// levels, capped at exposureMaxFilesPerRoot and the time limit to bound
 // I/O on large trees, and reports whether that was all of them. It marks what
 // it could not read. It visits shallower directories first so a large cache
 // subtree cannot consume the cap before root-level leaks are considered.
-func walkExposureCandidates(ctx context.Context, docroot string, maxDepth int) ([]string, bool) {
-	return walkExposureCandidatesLimit(ctx, docroot, maxDepth, exposureMaxFilesPerRoot)
+func walkExposureCandidates(ctx context.Context, docroot string, maxDepth int, limit time.Duration) ([]string, bool) {
+	return walkExposureCandidatesLimit(ctx, docroot, maxDepth, exposureMaxFilesPerRoot, limit)
 }
 
-func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, maxFiles int) ([]string, bool) {
+func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, maxFiles int, limit time.Duration) ([]string, bool) {
 	if maxFiles <= 0 {
 		return nil, false
 	}
@@ -421,7 +460,7 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 	var out []string
 	complete, capped := true, false
 	started := time.Now()
-	for len(queue) > 0 && len(out) < maxFiles && time.Since(started) < exposureAccountTime {
+	for len(queue) > 0 && len(out) < maxFiles && time.Since(started) < limit {
 		if ctx.Err() != nil {
 			return out, false
 		}

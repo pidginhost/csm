@@ -26,7 +26,7 @@ func TestExposureWalkerProbesRepositoryMetadata(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, complete := walkExposureCandidatesLimit(context.Background(), docroot, 4, 100)
+	out, complete := walkExposureCandidatesLimit(context.Background(), docroot, 4, 100, exposureAccountTime)
 	if !complete {
 		t.Fatal("walk reported incomplete")
 	}

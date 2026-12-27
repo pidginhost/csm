@@ -131,7 +131,7 @@ func TestWalkExposureCandidatesPrioritizesShallowFiles(t *testing.T) {
 	rootLeak := filepath.Join(root, "z-backup.sql")
 	mustWrite(t, rootLeak, "-- dump\n")
 
-	paths, complete := walkExposureCandidatesLimit(context.Background(), root, 2, 2)
+	paths, complete := walkExposureCandidatesLimit(context.Background(), root, 2, 2, exposureAccountTime)
 	if complete {
 		t.Fatal("capped walk must report incomplete so prior findings are preserved")
 	}
@@ -144,7 +144,7 @@ func TestWalkExposureCandidatesPrioritizesShallowFiles(t *testing.T) {
 }
 
 func TestWalkExposureCandidatesRejectsNonPositiveLimit(t *testing.T) {
-	paths, complete := walkExposureCandidatesLimit(context.Background(), t.TempDir(), 2, 0)
+	paths, complete := walkExposureCandidatesLimit(context.Background(), t.TempDir(), 2, 0, exposureAccountTime)
 	if complete || len(paths) != 0 {
 		t.Fatalf("zero-limit walk = (%v, %v), want empty incomplete result", paths, complete)
 	}
