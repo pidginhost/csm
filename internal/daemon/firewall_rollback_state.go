@@ -69,7 +69,7 @@ func restoreFirewallStateSnapshot(rollbackFile string) (bool, error) {
 		if err := os.Remove(stateFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, fmt.Errorf("removing firewall state written inside the window: %w", err)
 		}
-	} else if err := os.WriteFile(stateFile, data, 0o600); err != nil { // #nosec G306 G703 -- root-only state dir.
+	} else if err := atomicio.AtomicWrite(stateFile, 0o600, data); err != nil {
 		return false, fmt.Errorf("restoring firewall state: %w", err)
 	}
 	return true, nil

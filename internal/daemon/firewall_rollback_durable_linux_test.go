@@ -3,7 +3,12 @@
 package daemon
 
 import (
+	"errors"
+	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -52,4 +57,35 @@ func TestApplyFirewallDeadmanStoresWindowBeforeApply(t *testing.T) {
 			t.Errorf("%s: events %#x before the apply, want only a rename into place", filepath.Base(path), how[filepath.Base(path)])
 		}
 	}
+}
+
+// A rollback on a full disk cannot put the saved state back, but it must not
+// cut the file that is there either. The size limit stands in for the disk;
+// it covers the whole process, so the restore runs in its own.
+func TestFirewallRollbackKeepsStateOnShortWrite(t *testing.T) {
+	if rollbackFile := os.Getenv("CSM_SHORT_STATE_RESTORE"); rollbackFile != "" {
+		signal.Ignore(unix.SIGXFSZ)
+		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: 4096, Max: 4096}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := restoreFirewallStateSnapshot(rollbackFile); !errors.Is(err, unix.EFBIG) {
+			t.Fatalf("restore error = %v, want the write failure", err)
+		}
+		return
+	}
+	_, _, rollbackFile, _, _ := setupFirewallDeadmanState(t)
+	stateFile := firewallStateFileFor(rollbackFile)
+	writeTestFile(t, stateFile, `{"blocked":[{"ip":"203.0.113.9","reason":"`+strings.Repeat("x", 100000)+`"}]}`)
+	if err := snapshotFirewallState(rollbackFile); err != nil {
+		t.Fatal(err)
+	}
+	current := `{"blocked":[{"ip":"192.0.2.20"}]}`
+	writeTestFile(t, stateFile, current)
+	// #nosec G204 -- the test binary re-executes itself.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFirewallRollbackKeepsStateOnShortWrite$")
+	cmd.Env = append(os.Environ(), "CSM_SHORT_STATE_RESTORE="+rollbackFile)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("restore process: %v\n%s", err, out)
+	}
+	requireFileContent(t, stateFile, current)
 }
