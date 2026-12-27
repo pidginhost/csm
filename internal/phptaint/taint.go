@@ -1,6 +1,7 @@
 package phptaint
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"sort"
@@ -1637,6 +1638,7 @@ func (paths *filePaths) taintedWritePaths(
 	if len(f.fileWrites) == 0 {
 		return nil, nil
 	}
+	includes := slices.ContainsFunc(f.sinks, func(s sinkSite) bool { return includeSink(s.kind) })
 	out = make(map[string]writtenEvidence, len(f.fileWrites))
 	for _, w := range f.fileWrites {
 		// Every spread is a candidate for data. Select the evidence before
@@ -1665,6 +1667,7 @@ func (paths *filePaths) taintedWritePaths(
 			continue
 		}
 		if key == "" {
+			paths.lostWrite = paths.lostWrite || includes
 			continue
 		}
 		if prev, ok := out[key]; ok {
@@ -1695,26 +1698,45 @@ func includeSink(kind string) bool {
 
 // pathExprKey renders a path expression into a canonical string so a write
 // and an include of the same path match syntactically: literals, magic
-// constants, constants, variables, concatenations and argument-less or
-// keyable calls. Anything else (a property, an array element, an unresolved
+// constants, constants, variables, joined or interpolated text and
+// argument-less or keyable calls. Quoting and grouping do not change the
+// key. Anything else (a property, an array element, an unresolved
 // call) yields "" and never matches, so no guess can produce a flow. A path
 // nested too deeply to render is an error: whoever wrote the file chose the
 // depth, so it must not read as two different paths.
 func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 	type part struct {
-		node  ast.Vertex
+		node  ast.Vertex // nil at the end of an argument
 		depth int
+		quote byte // the string an interpolated text part belongs to
+		raw   bool
 	}
 	var key strings.Builder
-	// Lengths keep punctuation inside strings distinct from syntax. Prefix
-	// order and call arity make the encoding unambiguous in one pass.
-	field := func(kind byte, text string) {
+	var text []byte // literal text not written yet, joined over its parts
+	// Lengths keep punctuation inside strings distinct from syntax. Call
+	// arity and argument ends make the encoding unambiguous in one pass.
+	put := func(kind byte, text string) {
 		key.WriteByte(kind)
 		key.WriteString(strconv.Itoa(len(text)))
 		key.WriteByte(':')
 		key.WriteString(text)
 	}
-	work := []part{{n, 0}}
+	flush := func() {
+		if len(text) > 0 {
+			put('s', string(text))
+			text = text[:0]
+		}
+	}
+	field := func(kind byte, text string) {
+		flush()
+		put(kind, text)
+	}
+	work := []part{{node: n}}
+	parts := func(nodes []ast.Vertex, depth int, quote byte, raw bool) {
+		for i := len(nodes) - 1; i >= 0; i-- {
+			work = append(work, part{nodes[i], depth, quote, raw})
+		}
+	}
 	for len(work) > 0 {
 		p := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -1722,8 +1744,38 @@ func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 			return "", errLocalityDepth
 		}
 		switch v := p.node.(type) {
+		case nil:
+			flush()
+			key.WriteByte(')')
 		case *ast.ScalarString:
-			field('s', string(v.Value))
+			literal, quote := quoted(v.Value)
+			literal, ok := unescape(literal, quote)
+			if !ok {
+				return "", nil
+			}
+			text = append(text, literal...)
+		case *ast.ScalarEncapsedStringPart:
+			literal, ok := v.Value, true
+			if !p.raw {
+				literal, ok = unescape(literal, p.quote)
+			}
+			if !ok {
+				return "", nil
+			}
+			text = append(text, literal...)
+		case *ast.ScalarEncapsed:
+			parts(v.Parts, p.depth+1, '"', false)
+		case *ast.ScalarHeredoc:
+			nowdoc := v.OpenHeredocTkn != nil && bytes.IndexByte(v.OpenHeredocTkn.Value, '\'') >= 0
+			parts(heredocParts(v.Parts), p.depth+1, 0, nowdoc)
+		case *ast.ScalarEncapsedStringBrackets:
+			work = append(work, part{node: v.Var, depth: p.depth + 1})
+		case *ast.ScalarEncapsedStringVar:
+			name := varName(v.Name)
+			if name == "" || v.Dim != nil {
+				return "", nil
+			}
+			field('v', name)
 		case *ast.ScalarMagicConstant:
 			field('m', foldName(string(v.Value)))
 		case *ast.ExprConstFetch:
@@ -1741,10 +1793,9 @@ func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 			}
 			field('v', name)
 		case *ast.ExprBrackets:
-			work = append(work, part{v.Expr, p.depth + 1})
+			work = append(work, part{node: v.Expr, depth: p.depth + 1})
 		case *ast.ExprBinaryConcat:
-			key.WriteByte('.')
-			work = append(work, part{v.Right, p.depth + 1}, part{v.Left, p.depth + 1})
+			work = append(work, part{node: v.Right, depth: p.depth + 1}, part{node: v.Left, depth: p.depth + 1})
 		case *ast.ExprFunctionCall:
 			name := calleeName(v.Function)
 			if name == "" {
@@ -1752,18 +1803,17 @@ func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 			}
 			field('f', name)
 			field('n', strconv.Itoa(len(v.Args)))
-			for i := len(v.Args) - 1; i >= 0; i-- {
-				work = append(work, part{v.Args[i], p.depth})
-			}
+			parts(v.Args, p.depth, 0, false)
 		case *ast.Argument:
 			if v.VariadicTkn != nil {
 				key.WriteByte('*')
 			}
 			field('a', identifierText(v.Name))
-			work = append(work, part{v.Expr, p.depth + 1})
+			work = append(work, part{depth: p.depth}, part{node: v.Expr, depth: p.depth + 1})
 		default:
 			return "", nil
 		}
 	}
+	flush()
 	return key.String(), nil
 }

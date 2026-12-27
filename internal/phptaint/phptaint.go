@@ -293,6 +293,9 @@ type filePaths struct {
 	// yields lists the outermost yields of the file.
 	yields       []*ast.StmtReturn
 	factsByScope map[ast.Vertex]*scopeFacts
+	// lostWrite is set when a scope that includes a file writes remote
+	// content to a path no include can be compared with.
+	lostWrite bool
 }
 
 func (p *filePaths) definitions() *definitionIndex {
@@ -421,7 +424,6 @@ func analyze(ctx context.Context, src []byte) Report {
 	if resolved.undecoded {
 		loss = append(loss, "unresolved-static-decode")
 	}
-	sort.Strings(loss)
 
 	top := paths.executionFacts(nil)
 	flows, err := paths.findFlows(ctx, top, summaries, top.exclude)
@@ -518,6 +520,8 @@ func analyze(ctx context.Context, src []byte) Report {
 	}
 	if paths.index != nil && paths.index.joiner.exhausted() {
 		gap = errLocalityState
+	} else if paths.lostWrite {
+		loss = append(loss, "unresolvable-write-path")
 	}
 	if all.precisionLoss[errLocalityState.Error()] {
 		gap = errLocalityState
@@ -534,13 +538,8 @@ func analyze(ctx context.Context, src []byte) Report {
 			return incomplete(errLocalityDepth)
 		}
 	}
-	if droppedTaint || capturedTaint || depthGap || gap != nil {
-		// loss is already sorted (functionSummaries sorts it); re-sort once
-		// after appending rather than inserting in place, so this stays a
-		// single obviously-correct call regardless of where the appended
-		// markers fall alphabetically among the other markers.
-		sort.Strings(loss)
-	}
+	// One sort after every append keeps the markers in a fixed order.
+	sort.Strings(loss)
 
 	flows = dedupeAndSort(flows)
 	total := len(flows)
