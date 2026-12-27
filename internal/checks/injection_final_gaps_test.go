@@ -406,7 +406,8 @@ func TestCheckWHMAccessIgnoresWHMPortInRefererOnOtherPort(t *testing.T) {
 func TestCheckWHMAccessSkipsLoopback(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "access_log")
-	logData := `127.0.0.1 - root [12/Apr/2026:10:00:00 +0000] "POST /json-api/passwd HTTP/1.1" 200 1234 "" "curl/8.0" "s" "-" 2087` + "\n"
+	const request = ` - root [12/Apr/2026:10:00:00 +0000] "POST /json-api/passwd HTTP/1.1" 200 1234 "" "curl/8.0" "s" "-" 2087` + "\n"
+	logData := "127.0.0.1" + request + "127.0.0.2" + request + "::1" + request
 	if err := os.WriteFile(logPath, []byte(logData), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +420,7 @@ func TestCheckWHMAccessSkipsLoopback(t *testing.T) {
 
 	findings := CheckWHMAccess(context.Background(), &config.Config{}, nil)
 	if len(findings) != 0 {
-		t.Errorf("127.0.0.1 should be skipped, got %+v", findings)
+		t.Errorf("loopback should be skipped, got %+v", findings)
 	}
 }
 

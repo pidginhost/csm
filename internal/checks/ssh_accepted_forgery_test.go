@@ -121,3 +121,15 @@ func TestSSHAcceptedLoginFindingReportsSSHDSuccess(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHLoginFromThisHostIsNotReported(t *testing.T) {
+	for ip, want := range map[string]bool{
+		"127.0.0.1": false, "127.0.0.2": false, "::1": false, "::ffff:127.0.0.1": false,
+		"203.0.113.9": true, "2001:db8::1": true, "::": true,
+	} {
+		line := "Oct  2 12:00:00 host sshd[100]: Accepted publickey for root from " + ip + " port 51000 ssh2"
+		if _, got := SSHAcceptedLoginFinding(line, &config.Config{}); got != want {
+			t.Errorf("login from %s reported = %v, want %v", ip, got, want)
+		}
+	}
+}

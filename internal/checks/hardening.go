@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -116,21 +119,28 @@ func getCageFSDisabledUsers(ctx context.Context, mode string) (map[string]bool, 
 	return disabled, err
 }
 
+// hasOpenBasedir reports whether an open_basedir that is in effect keeps the
+// account's PHP out of /. The account can write two of the files, so a value
+// there that lifts the restriction beats one set elsewhere.
 func hasOpenBasedir(user string) bool {
-	// Check .user.ini in public_html
-	userIni := filepath.Join(accountHomeDir(user), "public_html", ".user.ini")
-	if data, err := readLinkedTenantSettings(userIni); err == nil {
-		if strings.Contains(strings.ToLower(string(data)), "open_basedir") {
-			return true
+	restricted := false
+	docRoot := filepath.Join(accountHomeDir(user), "public_html")
+	for name, read := range map[string]func([]byte) (restricted, lifted bool){
+		".user.ini": iniOpenBasedir,
+		".htaccess": htaccessOpenBasedir,
+	} {
+		data, err := readLinkedTenantSettings(filepath.Join(docRoot, name))
+		if err != nil {
+			continue
 		}
+		limits, lifted := read(data)
+		if lifted {
+			return false
+		}
+		restricted = restricted || limits
 	}
-
-	// Check .htaccess for php_value open_basedir
-	htaccess := filepath.Join(accountHomeDir(user), "public_html", ".htaccess")
-	if data, err := readLinkedTenantSettings(htaccess); err == nil {
-		if strings.Contains(strings.ToLower(string(data)), "open_basedir") {
-			return true
-		}
+	if restricted {
+		return true
 	}
 
 	// Check per-user PHP config set via cPanel MultiPHP
@@ -138,13 +148,64 @@ func hasOpenBasedir(user string) bool {
 	for _, confDir := range phpConfDirs {
 		userConf := filepath.Join(confDir, "local.ini")
 		if data, err := osFS.ReadFile(userConf); err == nil {
-			if strings.Contains(string(data), "open_basedir") {
+			if limits, lifted := iniOpenBasedir(data); limits && !lifted {
 				return true
 			}
 		}
 	}
 
 	return false
+}
+
+// openBasedirOff also knows the words PHP reads as an empty value.
+func openBasedirOff(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "none", "no", "off", "false", "null":
+		return true
+	}
+	return openBasedirUnrestricted(value)
+}
+
+func iniOpenBasedir(content []byte) (restricted, lifted bool) {
+	// A [PATH=] or [HOST=] section covers only part of the server and stays
+	// open to the end of the file.
+	global := content[:0]
+	for line := range bytes.Lines(content) {
+		if heading := bytes.TrimSpace(line); bytes.HasPrefix(heading, []byte("[")) && phpshield.INISection(heading, "") != "" {
+			break
+		}
+		global = content[:len(global)+len(line)]
+	}
+	for _, directives := range parsePHPIniDirectiveSets(string(global)) {
+		if value, ok := directives["open_basedir"]; ok {
+			off := openBasedirOff(value)
+			lifted = lifted || off
+			restricted = restricted || !off
+		}
+	}
+	return restricted, lifted
+}
+
+func htaccessOpenBasedir(content []byte) (restricted, lifted bool) {
+	var scopes shieldApacheScopes
+	for _, logical := range htaccessLogicalByteLines(content) {
+		text := strings.TrimSpace(logical.text)
+		if strings.HasPrefix(text, "<") {
+			scopes.consume(text, platform.WSApache)
+			continue
+		}
+		fields, valid := parseApacheDirectiveFields(text)
+		if !valid || len(fields) != 3 || fields[1] != "open_basedir" ||
+			!strings.EqualFold(fields[0], "php_value") && !strings.EqualFold(fields[0], "php_admin_value") {
+			continue
+		}
+		if openBasedirOff(fields[2]) {
+			lifted = true
+		} else if !scopes.restricted && !scopes.invalid {
+			restricted = true
+		}
+	}
+	return restricted, lifted
 }
 
 // CheckSymlinkAttacks detects symbolic links inside user public_html

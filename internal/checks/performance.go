@@ -217,6 +217,7 @@ func CheckLoadAverage(ctx context.Context, cfg *config.Config, _ *state.Store) [
 	critThreshold := float64(cores) * cfg.Performance.LoadCriticalMultiplier
 	highThreshold := float64(cores) * cfg.Performance.LoadHighMultiplier
 
+	// The load moves every scan, so each level pins its own identity.
 	switch {
 	case load1 > critThreshold:
 		return []alert.Finding{{
@@ -225,6 +226,7 @@ func CheckLoadAverage(ctx context.Context, cfg *config.Config, _ *state.Store) [
 			Message:  "High load average exceeds critical threshold",
 			Details: fmt.Sprintf("Load: %.1f/%.1f/%.1f, Cores: %d, Threshold: %.1f",
 				loads[0], loads[1], loads[2], cores, critThreshold),
+			DedupKey:  "critical",
 			Timestamp: time.Now(),
 		}}
 	case load1 > highThreshold:
@@ -234,6 +236,7 @@ func CheckLoadAverage(ctx context.Context, cfg *config.Config, _ *state.Store) [
 			Message:  "High load average exceeds high threshold",
 			Details: fmt.Sprintf("Load: %.1f/%.1f/%.1f, Cores: %d, Threshold: %.1f",
 				loads[0], loads[1], loads[2], cores, highThreshold),
+			DedupKey:  "high",
 			Timestamp: time.Now(),
 		}}
 	}
@@ -250,6 +253,7 @@ func CheckLoadAverage(ctx context.Context, cfg *config.Config, _ *state.Store) [
 			Message:  "Sustained load (5m + 15m) above 70% of high threshold",
 			Details: fmt.Sprintf("Load: %.1f/%.1f/%.1f, Cores: %d, Sustained threshold: %.1f",
 				loads[0], loads[1], loads[2], cores, sustainedThreshold),
+			DedupKey:  "sustained",
 			Timestamp: time.Now(),
 		}}
 	}
@@ -362,6 +366,7 @@ func CheckPHPProcessLoad(ctx context.Context, cfg *config.Config, _ *state.Store
 			Check:     "perf_php_processes",
 			Message:   "Total PHP worker process count exceeds critical threshold",
 			Details:   fmt.Sprintf("Count: %d, Threshold: %d (cores: %d × %d)", total, critTotalThreshold, cores, cfg.Performance.PHPProcessCriticalTotalMult),
+			DedupKey:  "total",
 			Timestamp: time.Now(),
 		})
 	}
@@ -379,6 +384,7 @@ func CheckPHPProcessLoad(ctx context.Context, cfg *config.Config, _ *state.Store
 				Check:     "perf_php_processes",
 				Message:   fmt.Sprintf("Excessive PHP worker processes for user %s", username),
 				Details:   fmt.Sprintf("Count: %d, Threshold: %d, Sample cmdlines: %s", len(procs), cfg.Performance.PHPProcessWarnPerUser, alert.RedactCommandLine(strings.Join(samples, " | "))),
+				DedupKey:  "user:" + username,
 				Timestamp: time.Now(),
 			})
 		}

@@ -486,6 +486,43 @@ func TestThreatDBPruneExpiredWhitelist(t *testing.T) {
 	}
 }
 
+func TestThreatDBWhitelistEndRestoresFeedEvidence(t *testing.T) {
+	const ip = "203.0.113.9"
+	ends := map[string]func(*ThreatDB){
+		"removed": func(db *ThreatDB) { db.RemoveWhitelist(ip) },
+		"expired": func(db *ThreatDB) {
+			db.whitelistMeta[ip].ExpiresAt = time.Now().Add(-time.Minute)
+			db.PruneExpiredWhitelist()
+		},
+	}
+	for name, end := range ends {
+		t.Run(name, func(t *testing.T) {
+			db := newTestThreatDB(t)
+			db.feedIPs = map[string]map[string]struct{}{"spamhaus-drop": {ip: {}}}
+			db.badIPs[ip] = "spamhaus-drop"
+
+			db.TempWhitelist(ip, time.Hour)
+			if _, ok := db.Lookup(ip); ok {
+				t.Fatal("whitelisted address still flagged")
+			}
+			end(db)
+			if source, ok := db.Lookup(ip); !ok || source != "spamhaus-drop" {
+				t.Errorf("Lookup after the whitelist entry ended = (%q, %v), want the feed", source, ok)
+			}
+		})
+	}
+	t.Run("newer local evidence stays", func(t *testing.T) {
+		db := newTestThreatDB(t)
+		db.feedIPs = map[string]map[string]struct{}{"spamhaus-drop": {ip: {}}}
+		db.AddWhitelist(ip)
+		db.AddPermanent(ip, "operator block")
+		db.RemoveWhitelist(ip)
+		if source, _ := db.Lookup(ip); source != "operator block" {
+			t.Errorf("source = %q, want the operator block", source)
+		}
+	})
+}
+
 func TestThreatDBPruneExpiredWhitelistNoop(t *testing.T) {
 	db := newTestThreatDB(t)
 	db.AddWhitelist("203.0.113.1")

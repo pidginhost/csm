@@ -747,6 +747,13 @@ Which configuration the audit reads depends on the host:
 - On Apache or cPanel hosts, a configured Apache root takes precedence over default locations. A missing selected main configuration never falls back to another tree.
 - Other servers skip the Apache audit when that main file is absent.
 
+### Hardening audit of the host
+
+- Distribution End of Life fails the day after the vendor's published end of security updates. Debian LTS counts as support. Paid coverage such as Ubuntu Pro or CloudLinux ELS does not, because CSM cannot see the subscription; the result names it.
+- MySQL Exposure passes only when every address MySQL listens on is private or loopback. Otherwise the result names an exposed address.
+- Postfix Relay Control also passes when a restriction list ends in a plain `reject` or `defer`. A `permit` before it, or `warn_if_reject`, leaves relaying open.
+- Postfix TLS Protocols accepts exclusions, a minimum version, or a list of only the allowed protocols.
+
 ### Session storage
 
 - The local transactional store keeps session verifiers, never raw cookie secrets.

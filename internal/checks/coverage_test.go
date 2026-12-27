@@ -821,8 +821,8 @@ func TestCompareVersionsAhead(t *testing.T) {
 
 func TestCompareVersionsShortSegments(t *testing.T) {
 	major, minor := compareVersions("6", "6.4")
-	if major || minor != 0 {
-		t.Errorf("too-short segments should not gap: major=%v minor=%d", major, minor)
+	if major || minor != 4 {
+		t.Errorf("6 stands for 6.0: major=%v minor=%d", major, minor)
 	}
 }
 

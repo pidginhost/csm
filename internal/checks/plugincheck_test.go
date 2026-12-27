@@ -33,6 +33,11 @@ func TestCompareVersions(t *testing.T) {
 		{"6.4.0", "6.7.0", false, 3},
 		{"", "4.0.1", false, 0},
 		{"3.0", "", false, 0},
+		{"7", "8", true, 0},
+		{"7", "7.4", false, 4},
+		{"7.4", "7", false, 0},
+		{"trunk", "8", false, 0},
+		{"7", "8-beta", false, 0},
 	}
 	for _, tt := range tests {
 		gotMajor, gotMinor := compareVersions(tt.installed, tt.available)
@@ -57,6 +62,13 @@ func TestPluginAlertSeverity(t *testing.T) {
 		{"patch only", "6.1.3", "6.1.5", "warning"},
 		{"installed ahead", "6.5.0", "6.4.9", ""},
 		{"installed ahead major", "5.0.0", "4.9.9", ""},
+		{"single number major", "7", "8", "critical"},
+		{"single number against dotted", "7", "8.0.1", "critical"},
+		{"missing parts are zero", "7", "7.0.1", "warning"},
+		{"same release written shorter", "7.0", "7", ""},
+		{"single number ahead", "8", "7.9", ""},
+		{"no number", "trunk", "8.0", ""},
+		{"no available number", "7.0", "trunk", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -87,6 +87,39 @@ func TestCheckMySQLExposedPublicIPNoFirewall(t *testing.T) {
 	}
 }
 
+func TestCheckMySQLExposedJudgesEveryAddress(t *testing.T) {
+	const header = "  sl  local_address rem_address   st\n"
+	loopback := "   0: 0100007F:0CEA 00000000:0000 0A\n"
+	private := "   1: 6401A8C0:0CEA 00000000:0000 0A\n"
+	public := "   2: 097100CB:0CEA 00000000:0000 0A\n"
+	public6 := "   3: B80D0120000000000000000009000000:0CEA 00000000000000000000000000000000:0000 0A\n"
+	for _, tc := range []struct {
+		name, tcp, tcp6, status, address string
+	}{
+		{"loopback first", loopback + public, "", "fail", "203.0.113.9"},
+		{"public first", public + loopback, "", "fail", "203.0.113.9"},
+		{"public between local ones", loopback + public + private, "", "fail", "203.0.113.9"},
+		{"public IPv6 only", loopback, public6, "fail", "2001:db8::9"},
+		{"all local", loopback + private, "", "pass", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withMockOS(t, &mockOS{readFile: func(name string) ([]byte, error) {
+				switch name {
+				case "/proc/net/tcp":
+					return []byte(header + tc.tcp), nil
+				case "/proc/net/tcp6":
+					return []byte(header + tc.tcp6), nil
+				}
+				return nil, os.ErrNotExist
+			}})
+			results := readListeningSockets().checkMySQLExposed(false, "", false, "")
+			if len(results) != 1 || results[0].Status != tc.status || !strings.Contains(results[0].Message, tc.address) {
+				t.Errorf("results = %+v, want %s naming %q", results, tc.status, tc.address)
+			}
+		})
+	}
+}
+
 func TestCheckMySQLExposedIPv6Wildcard(t *testing.T) {
 	// MySQL on IPv6 wildcard (all zeros, 32 hex chars)
 	withMockOS(t, &mockOS{

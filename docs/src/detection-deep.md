@@ -479,7 +479,7 @@ This family covers WordPress and the database scans for the other supported CMSe
 | `wp_core` | Core file integrity via official WordPress.org checksums. See [Core integrity and plugin inventory](#core-integrity-and-plugin-inventory). |
 | `wp_plugin_inventory` | Reports persistent plugin inventory failures as `wp_plugin_inventory_unverified`. Shares the existing refresh and interval with the outdated and vulnerable plugin checks. |
 | `nulled_plugins` | Cracked/nulled plugin detection |
-| `outdated_plugins` | Plugins behind the latest release, graded by version gap |
+| `outdated_plugins` | Plugins behind the latest release, graded by version gap. A missing part of a version number counts as zero. |
 | `vulnerable_plugins` | Installed plugins whose version is on the built-in list of exploited flaws or in the downloaded advisories. Also reports `plugin_advisories`. Alert-only. See [Vulnerable plugins](#vulnerable-plugins). |
 | `vulnerable_timthumb` | Bundled TimThumb (`timthumb.php` / `thumb.php`) image-resizer scripts. Alert-only. See [TimThumb](#timthumb). |
 | `db_content` | Database injection, siteurl hijacking, rogue admins, spam and other injected content in WordPress databases. See [WordPress database content](#wordpress-database-content). |
@@ -1060,7 +1060,7 @@ CSM never quarantines these files on its own. Review each one first.
 | `os_security_updates` | Installed system packages with a pending security update. See [Security updates of system packages](#security-updates-of-system-packages). |
 | `os_security_updates_unknown` | CSM cannot tell whether all security updates are installed. Shown on the Findings page, not sent by email or webhook. |
 | `kernel_reboot_pending` | A newer installed kernel waits for a reboot. See [Kernels waiting for a reboot](#kernels-waiting-for-a-reboot). |
-| `open_basedir` | open_basedir restriction validation |
+| `open_basedir` | Accounts without PHP isolation: CageFS is off and no active `open_basedir` keeps PHP out of `/`. A value that applies only to some files or paths does not count. |
 | `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |
 | `java_runtime_exposure` | Running Java runtimes exposed to a known JVM vulnerability. See [Java runtimes](#java-runtimes). |
 | `hardening_audit` | Hardening checks that passed before and fail now, reported as `hardening_regression`. See [Daily hardening audit](#daily-hardening-audit). |

@@ -120,12 +120,13 @@ DES crypt, bcrypt 2x, yescrypt, PBKDF2, and mechanism-specific formats such as S
 
 ### Incomplete audits
 
-An unsupported, malformed, or over-budget hash produces `email_password_audit_incomplete`. CSM keeps earlier password findings and does not record that mailbox as successfully audited. Other mailboxes continue to be checked.
+An unsupported, malformed, or over-budget hash, or an unreadable weak-password list, produces `email_password_audit_incomplete`. For a hash failure CSM keeps earlier password findings and does not record that mailbox as successfully audited. Other mailboxes continue to be checked.
 
 | Case | When the audit tries again |
 | --- | --- |
 | These hash failures are the only failures | After `password_check_interval_min`. |
 | Temporary verification failures | They remain eligible for retry on the next deep scan. |
+| The bundled weak-password list cannot be read | After `password_check_interval_min`, once the list can be read. Until then only account-derived candidates are tried. |
 
 Cycles skipped by the interval preserve both earlier password findings and the audit warning. A completed audit replaces them with its current results.
 

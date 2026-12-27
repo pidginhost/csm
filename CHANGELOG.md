@@ -49,6 +49,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP relay detection now works with every Exim queue layout.
 - PHP relay detection now applies every accepted `email_protection.php_relay.absolute_volume_per_hour` value.
 - PHP relay detection no longer leaves new mail queue folders unwatched until a restart.
+- The hardening audit now reports MySQL on a public address when it also listens on a local one.
+- An address listed by a public threat feed counts as known bad again as soon as its temporary whitelist entry ends.
+- CSM now reports accounts without PHP isolation when their `open_basedir` setting is inactive or restricts nothing.
+- The mailbox password audit now warns when it cannot read its weak-password list, and checks those mailboxes again once it can.
 
 ### Fixed
 
@@ -108,6 +112,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The live forwarder watcher follows changes to the known forwarders list after a reload, without a restart.
 - CSM starts with any Cloudflare refresh interval in an existing config and warns when it is too long.
 - Mail log lines written just before log rotation are no longer missed.
+- CSM now reports outdated plugins whose version is a single number.
+- Sustained high load, or too many PHP processes, no longer raises a new alert on every scan.
+- The hardening audit no longer warns about Postfix setups that refuse all other relaying or list only modern TLS versions.
+- A cPanel update window that runs past midnight now applies to the system password file alert.
+- SSH logins and WHM actions that come from the server itself over IPv6 no longer raise unknown address alerts.
+- The DNS connection check now recognizes resolvers whose address follows a tab in the resolver configuration.
+- CSM now warns when a single public threat feed stops updating, and names it.
+- The hardening audit now reports a distribution as end of life from the day its vendor's security support ends, including Ubuntu 20.04 and Debian 11.
 
 ## [4.24.0] - 2026-12-26
 

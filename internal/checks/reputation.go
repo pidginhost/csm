@@ -615,7 +615,7 @@ func intelSource(prefix, name string) string {
 
 // reputationHealthFindings surfaces degraded reputation coverage: an
 // exhausted AbuseIPDB quota (tier-4 lookups paused) and threat feeds that
-// have not refreshed in over a week (stale tier-2 data). Feeds that never
+// have not refreshed in over a week (stale tier-2 data), each on its own. Feeds that never
 // loaded stay silent - a fresh install's first download may still be
 // pending, which is not operator-actionable. It also reports spam source
 // reports waiting on a shared mail service list that is not current.
@@ -643,19 +643,22 @@ func reputationHealthFindings(ctx context.Context, cfg *config.Config, sdb *stor
 	} else {
 		clearReputationHealthState(scanState, reputationQuotaStateKey)
 	}
-	lastRefresh := time.Time{}
+	feedDetail := ""
 	if db := GetThreatDB(); db != nil {
-		lastRefresh = db.LastFeedRefresh()
+		if stale := db.StaleFeeds(now); len(stale) > 0 {
+			feedDetail = "Last successful download: " + strings.Join(stale, ", ")
+		} else if lastRefresh := db.LastFeedRefresh(); feedRefreshStale(lastRefresh, now) {
+			feedDetail = "Last successful feed update: " + lastRefresh.UTC().Format(time.RFC3339)
+		}
 	}
-	feedActive := feedRefreshStale(lastRefresh, now)
 	if _, off := disabled[logicalOwnerReputationFeedStale]; off {
 		clearReputationHealthState(scanState, reputationFeedStateKey)
-	} else if feedActive {
+	} else if feedDetail != "" {
 		finding := alert.Finding{
 			Severity:  alert.Warning,
 			Check:     "threat_feed_stale",
 			Message:   "Threat intelligence feeds stale: reputation matching runs on old data",
-			Details:   fmt.Sprintf("Last successful feed update: %s. Downloads retry on each deep-scan cycle; check outbound connectivity to the feed mirrors.", lastRefresh.UTC().Format(time.RFC3339)),
+			Details:   feedDetail + ". Downloads retry at least once a day; check outbound connectivity to the feed mirrors.",
 			Timestamp: now,
 		}
 		appendReputationHealthFinding(ctx, &out, scanState, logicalOwnerReputationFeedStale, reputationFeedStateKey, now, finding)
