@@ -9,6 +9,7 @@ import (
 	"io"
 	"iter"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -248,10 +249,14 @@ func walkValiasCommas(dest string, visit func(int) bool) bool {
 	return !quoted && depth == 0 && visit(len(dest))
 }
 
+// Exim delivers a pipe that is also a valid address to that address, as in
+// "|/program <user@example.com>".
+var pipeReadAsAddress = regexp.MustCompile(`[<(]|[ \t\r\n\v\f][@.]`)
+
 // IsPipeForwarder returns true if the destination is a pipe forwarder,
 // excluding pipes whose executed command is a cPanel built-in.
 func IsPipeForwarder(dest string) bool {
-	return strings.HasPrefix(dest, "|") && !isSafePipe(dest)
+	return strings.HasPrefix(dest, "|") && (!isSafePipe(dest) || pipeReadAsAddress.MatchString(dest))
 }
 
 // isDevNullForwarder returns true if the destination is /dev/null.

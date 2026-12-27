@@ -83,22 +83,26 @@ func TestValiasDestsAreJudgedAsEximReadsThem(t *testing.T) {
 	local := map[string]bool{"example.com": true}
 	const quiet, outside, pipe = "quiet", "outside", "pipe"
 	for dest, want := range map[string]string{
-		`"a"@drop.example (@example.com`:                                outside,
-		`"a"@drop.example (@example.com)`:                               outside,
-		`'a'@drop.example (@example.com'`:                               outside,
-		`(@example.com)"a,b"@drop.example(@example.com@."@example.com"`: outside,
-		`bob@example.com, "a,b"@drop.example (@example.com`:             outside,
-		`"evil@drop.example"`:                                           outside,
-		`"a"@drop.example (@example.com"`:                               outside, // refused
-		`"a@drop.example (@example.com`:                                 outside, // refused
-		`"|/home/u/x.sh a,b"`:                                           pipe,
-		`"|/home/u/x.sh" b"`:                                            pipe,
-		`"|/home/u/x.sh, y`:                                             pipe, // refused
-		`"a"@example.com (@drop.example`:                                quiet,
-		`"bob@example.com"`:                                             quiet,
-		`"bob smith"@example.com`:                                       quiet,
-		`bob@example.com (Bob, sales)`:                                  quiet,
-		`bob@example.com, carol@example.com`:                            quiet,
+		`"a"@drop.example (@example.com`:                                            outside,
+		`"a"@drop.example (@example.com)`:                                           outside,
+		`'a'@drop.example (@example.com'`:                                           outside,
+		`(@example.com)"a,b"@drop.example(@example.com@."@example.com"`:             outside,
+		`bob@example.com, "a,b"@drop.example (@example.com`:                         outside,
+		`"evil@drop.example"`:                                                       outside,
+		`"a"@drop.example (@example.com"`:                                           outside, // refused
+		`"a@drop.example (@example.com`:                                             outside, // refused
+		`"|/home/u/x.sh a,b"`:                                                       pipe,
+		`"|/home/u/x.sh" b"`:                                                        pipe,
+		`"|/home/u/x.sh, y`:                                                         pipe, // refused
+		`|/usr/local/cpanel/bin/autorespond <evil@drop.example>`:                    pipe,
+		`|/usr/local/cpanel/bin/autorespond (c)@drop.example`:                       pipe,
+		`|/usr/local/cpanel/bin/autorespond @drop.example`:                          pipe,
+		`|/usr/local/cpanel/bin/autorespond .evil@drop.example`:                     pipe,
+		`"a"@example.com (@drop.example`:                                            quiet,
+		`"bob@example.com"`:                                                         quiet,
+		`"bob smith"@example.com`:                                                   quiet,
+		`bob@example.com (Bob, sales)`:                                              quiet,
+		`bob@example.com, carol@example.com`:                                        quiet,
 		`"|/usr/local/cpanel/bin/autorespond bob@example.com /home/u/.autorespond"`: quiet,
 		`"|/usr/local/cpanel/bin/boxtrapper --acct bob /home/u"`:                    quiet,
 		`"|/usr/local/cpanel/3rdparty/mailman/mail/mailman post list_example.com"`:  quiet,
