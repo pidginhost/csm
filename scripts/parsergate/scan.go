@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/pidginhost/csm/internal/sourcewalk"
 )
 
 // span is where a parser stands in its file.
@@ -67,7 +69,7 @@ func scan(tree fs.FS) (sources, error) {
 		if _, err := fs.Stat(tree, top); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		err := fs.WalkDir(tree, top, func(name string, d fs.DirEntry, err error) error {
+		err := fs.WalkDir(tree, top, sourcewalk.IgnoreVanished(top, func(name string, d fs.DirEntry, err error) error {
 			switch {
 			case err != nil:
 				return err
@@ -77,7 +79,7 @@ func scan(tree fs.FS) (sources, error) {
 				return nil
 			}
 			return found.file(tree, name)
-		})
+		}))
 		if err != nil {
 			return sources{}, err
 		}

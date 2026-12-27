@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/sourcewalk"
 )
 
 // Site authority belongs to what an operator starts. Each place that hands
@@ -26,7 +28,7 @@ func TestSiteAuthorityComesOnlyFromOperators(t *testing.T) {
 	root := filepath.Join("..", "..")
 	var got []string
 	for _, tree := range []string{"cmd", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, tree), func(path string, d fs.DirEntry, err error) error {
+		err := filepath.WalkDir(filepath.Join(root, tree), sourcewalk.IgnoreVanished(filepath.Join(root, tree), func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return err
 			}
@@ -61,7 +63,7 @@ func TestSiteAuthorityComesOnlyFromOperators(t *testing.T) {
 				got = append(got, filepath.ToSlash(rel))
 			}
 			return nil
-		})
+		}))
 		if err != nil {
 			t.Fatal(err)
 		}
