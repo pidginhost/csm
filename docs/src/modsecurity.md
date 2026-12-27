@@ -106,6 +106,8 @@ CSM leaves the limits out on LiteSpeed, where they are not proven to work, and o
 
 `csm doctor` warns when a limit cannot work, for example when `SecDataDir` is missing or the web server cannot write to it, when another rule opens the `ip` collection first, when a later line removes a limit rule, when Apache does not load ModSecurity, or when the engine does not block. It also warns when it finds no `SecRuleEngine` setting for the whole server. A limit rule you turned off on the ModSec Rules page gives no warning, and the check names it.
 
+A request refused by the login or XML-RPC limit does not count toward a firewall block, because the access log detection already acts on these floods and can offer a challenge first. Repeated refusals by the REST batch limit do count. See [Default escalation exclusions](#default-escalation-exclusions).
+
 ### Rule numbers
 
 CSM rules use the numbers 9900000-9900999. Earlier releases used 900000-900999, which OWASP CRS uses for its own setup rules. On upgrade, CSM carries over the rules you disabled and your escalation exclusions.
@@ -146,7 +148,7 @@ Repeated ModSecurity deny events from one IP emit an escalation finding that fee
 
 ### Default escalation exclusions
 
-CSM adds the default escalation exclusions for browser-marked upload progress requests, browser-marked comment submissions and the [crawler action-link filter](#crawler-action-link-filter) once, including on upgrade, and keeps later operator changes. A new install also starts with the WordPress user enumeration rule `9900112` excluded. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
+CSM adds the default escalation exclusions for browser-marked upload progress requests, browser-marked comment submissions, the [crawler action-link filter](#crawler-action-link-filter), and the login and XML-RPC [request limits](#request-limits) once, including on upgrade, and keeps later operator changes. A new install also starts with the WordPress user enumeration rule `9900112` excluded. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
 
 If the saved exclusions cannot be read, CSM keeps running and blocking requests but pauses ModSecurity firewall escalation. The rules page reports the error and does not overwrite the exclusions. The next start retries the default update.
 
