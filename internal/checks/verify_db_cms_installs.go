@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,6 +169,16 @@ func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(
 		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged row still contains injected content"}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged row no longer contains injected content"}
+}
+
+// cmsVerifyNamedRow is cmsVerifyEveryInstall for a settings row that the
+// finding identifies by name.
+func cmsVerifyNamedRow(installs []wpDBCreds, table, nameCol, valueCol, name string) VerifyResult {
+	match, args := findingNameMatch(nameCol, name)
+	return cmsVerifyEveryInstall(installs, false, func(prefix string) (string, error) {
+		quoted, err := QuoteIdent(prefix + table)
+		return fmt.Sprintf("SELECT %s FROM %s WHERE %s", valueCol, quoted, match), err
+	}, args...)
 }
 
 func drupalVerifyInstall(ctx context.Context, path string) (wpDBCreds, bool, error) {

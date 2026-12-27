@@ -122,6 +122,15 @@ func dbVerifyNotLocatable(kind string) VerifyResult {
 	return VerifyResult{Checked: false, Detail: fmt.Sprintf("could not locate the %s to re-check (run an account scan)", kind)}
 }
 
+// findingNameMatch is the condition for the row a finding names. Findings keep
+// the batch-escaped name without its outer spaces, so a row whose name adds
+// only characters outside printable ASCII matches too.
+func findingNameMatch(column, name string) (string, []any) {
+	name = mysqlclient.BatchUnescape(name)
+	return fmt.Sprintf("(%[1]s = ? OR (%[1]s LIKE ? AND REPLACE(%[1]s, ?, '') NOT REGEXP '[!-~]'))", column),
+		[]any{name, likeContains(name), name}
+}
+
 // findWPVerifySites re-discovers the WordPress installs for account whose
 // database matches dbName. Each entry is the login of one install with a table
 // prefix a verifier should query. New findings carry an exact Table prefix
@@ -255,11 +264,12 @@ func verifyDBOptionsInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
+	match, args := findingNameMatch("option_name", optName)
 	present := false
 	matched := false
 	for _, site := range sites {
 		rows, err := runDBVerifyQueryAs(site,
-			fmt.Sprintf("SELECT option_value FROM `%soptions` WHERE option_name = ?", site.tablePrefix), optName)
+			fmt.Sprintf("SELECT option_value FROM `%soptions` WHERE %s", site.tablePrefix, match), args...)
 		if err != nil {
 			return dbVerifyQueryError()
 		}
