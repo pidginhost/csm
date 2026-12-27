@@ -206,7 +206,7 @@ func TestPopulatePaths_DomlogGlobs(t *testing.T) {
 		{
 			name: "cpanel",
 			info: Info{OS: OSCloudLinux, Panel: PanelCPanel, WebServer: WSApache},
-			want: []string{"/home/*/access-logs/*"},
+			want: []string{"/usr/local/apache/domlogs/*/*"},
 		},
 		{
 			name: "plesk",
@@ -292,7 +292,7 @@ func equalStringSlices(a, b []string) bool {
 // with an -ssl_log suffix. Attacks arrive over both.
 func TestCPanelDomlogGlobsMatchPlainAndSSLLogs(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "home", "alice", "access-logs")
+	dir := filepath.Join(root, "usr/local/apache/domlogs/alice")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

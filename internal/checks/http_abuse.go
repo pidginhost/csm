@@ -49,6 +49,9 @@ type accessLogRecord struct {
 	Account    string // cPanel account owning Domain; empty when unknown/non-cPanel
 	// Central is set only for a recognized central access log on cPanel.
 	Central bool
+	// byAccount is set when a site account can write the log, so the line
+	// may be invented.
+	byAccount bool
 	// proxyPath is classified before the URI is truncated for aggregation.
 	proxyPath bool
 	// ref is the log record the line was read from; zero when the caller
@@ -111,8 +114,9 @@ type httpSample struct {
 // invocation. Every counter is map[ip] -> int so emit can produce findings
 // per source IP without a second pass.
 type domlogStats struct {
-	// Requests that claim loopback through a proxy can raise alerts, but
-	// cannot identify a client for enforcement or distributed counts.
+	// Requests that claim loopback through a proxy, or stand in a log an
+	// account can write, can raise alerts, but cannot identify a client for
+	// enforcement or distributed counts.
 	unverified *domlogStats
 	wpLogin    map[string]int
 	xmlrpc     map[string]int
@@ -335,28 +339,28 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	ip := client.Client.String()
 	if client.Client.IsLoopback() {
 		if client.Chained || CurrentHTTPRewrite().State != RewriteNone {
-			if s.unverified == nil {
-				u := newDomlogStatsWithClock(s.now)
-				u.scanTime = s.scanTime
-				u.previous.at = s.previous.at
-				if s.commentCopies.site != nil {
-					u.commentCopies.site = make(map[commentRequest]int)
-				}
-				s.unverified = u
-			}
-			s.unverified.countRequest(rec, cfg, nil, ip, false)
+			s.countUnverified(rec, cfg, ip)
 		}
 		return
 	}
 	infra := cfg != nil && isInfraIP(ip, cfg.InfraIPs)
 	verifiedBot := !infra && bot != nil && bot.IsVerifiedBot(ip, rec.UserAgent)
-	// Exempt clients still show that a URL is public, but never get caller findings.
-	s.callers.record(rec, ip, s.scanTime, !infra && !verifiedBot)
+	// Exempt clients still show that a URL is public, but never get caller
+	// findings. Invented clients must not make a webshell look public.
+	if !rec.byAccount {
+		s.callers.record(rec, ip, s.scanTime, !infra && !verifiedBot)
+	}
 	if infra {
 		return
 	}
 	if verifiedBot {
-		removeChallengeIP(ip)
+		if !rec.byAccount {
+			removeChallengeIP(ip)
+		}
+		return
+	}
+	if rec.byAccount {
+		s.countUnverified(rec, cfg, ip)
 		return
 	}
 	direct := !client.Chained
@@ -365,6 +369,21 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
 		s.observeASNCrawl(ip, rec, cfg, r, direct)
 	}
+}
+
+// countUnverified counts a record whose address may be anyone's apart from
+// the records that identify a client.
+func (s *domlogStats) countUnverified(rec accessLogRecord, cfg *config.Config, ip string) {
+	if s.unverified == nil {
+		u := newDomlogStatsWithClock(s.now)
+		u.scanTime = s.scanTime
+		u.previous.at = s.previous.at
+		if s.commentCopies.site != nil {
+			u.commentCopies.site = make(map[commentRequest]int)
+		}
+		s.unverified = u
+	}
+	s.unverified.countRequest(rec, cfg, nil, ip, false)
 }
 
 func (s *domlogStats) countRequest(rec accessLogRecord, cfg *config.Config, bot botClassifier, ip string, direct bool) scanRecord {
@@ -782,6 +801,7 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 		for _, byKind := range s.unverified.uaCat {
 			maps.DeleteFunc(byKind, func(kind uaKind, _ int) bool { return kind != uaKindKnownScanner })
 		}
+		sites := make(map[string]bool)
 		for _, f := range s.unverified.emit(cfg) {
 			// Distinct claims do not establish distinct visitors.
 			if f.SourceIP == "" || f.Check == "http_request_flood" || f.Check == "http_claimed_bot_unverified" {
@@ -789,13 +809,23 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 			}
 			// The logged value groups repeat alerts only. Carry no
 			// address, attribution or observation into the alert.
+			group := hashBytes([]byte(f.SourceIP))
+			if ip := net.ParseIP(f.SourceIP); !ip.IsLoopback() {
+				// Whoever can write the log could list addresses without
+				// end, so a site gets one alert.
+				group = "site:" + f.Domain
+				if sites[f.Check+group] {
+					continue
+				}
+				sites[f.Check+group] = true
+			}
 			out = append(out, alert.Finding{
 				Check:    f.Check,
 				Severity: f.Severity,
 				Domain:   f.Domain,
 				Message:  strings.Replace(f.Message, f.SourceIP, "an unverified client", 1),
 				Details:  f.Details,
-				DedupKey: "unverified:" + hashBytes([]byte(f.SourceIP)),
+				DedupKey: "unverified:" + group,
 			})
 		}
 	}

@@ -406,6 +406,8 @@ web_server:
   # bare Apache, or bare Nginx). Under /home, the account name or glob
   # (such as client*) also selects matching registered homes on /home2
   # and other cPanel home partitions. The original pattern still applies.
+  # Point it at logs only the web server can write: a log owned by or
+  # writable for a site account raises alerts but never blocks an address.
   domlog_globs: []
   # IPs or CIDRs trusted by periodic access-log scans and the challenge server
   # to append or replace X-Forwarded-For with their observed peer. Other

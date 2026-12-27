@@ -16,7 +16,7 @@ import (
 func TestCPanelDomlogsSelectActiveSiteLogsBeforeCap(t *testing.T) {
 	root := t.TempDir()
 	account := filepath.Join(root, "home", "alice")
-	logs := filepath.Join(root, "domlogs", "alice")
+	logs := filepath.Join(root, "usr/local/apache/domlogs/alice")
 	if err := os.MkdirAll(account, 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestCPanelDomlogsSelectActiveSiteLogsBeforeCap(t *testing.T) {
 	t.Cleanup(SetAccountHomeRootsForTest(nil))
 	withMockOS(t, &mockOS{
 		glob: func(pattern string) ([]string, error) {
-			if strings.HasPrefix(pattern, "/home/") {
+			if !strings.HasPrefix(pattern, root) {
 				pattern = root + pattern
 			}
 			return filepath.Glob(pattern)
