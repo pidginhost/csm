@@ -139,7 +139,7 @@ func TestExportedValueThatCanRunIsReported(t *testing.T) {
 		"path of an include":    `include var_export($r, true) . ';';`,
 		"in a variable":         `$c = 'return ' . var_export($r, true) . ';'; eval($c);`,
 		"joined in steps":       `$c = "return '"; $c .= var_export($r, true); $c .= "';"; eval($c);`,
-		"printed to the buffer": `ob_start(); var_export(curl_exec($c)); eval('return ' . ob_get_clean() . curl_exec($c) . ';');`,
+		"printed to the buffer": `ob_start(); var_export(curl_exec($c)); eval('return ' . ob_get_clean() . ';');`,
 
 		// Used again after it ran.
 		"result executed":       `$v = eval('return ' . var_export($r, true) . ';'); eval($v);`,

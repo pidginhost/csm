@@ -38,6 +38,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP taint analysis now finds downloaded code in more kinds of variable assignment.
 - PHP taint analysis now finds downloaded code that runs through more forms of quoted text.
 - PHP taint analysis now finds more scripts that save downloaded code to a file, in one step or several, and then include that file.
+- CSM now reports PHP scripts that load downloaded data from a cache or output buffer and later run it as code.
 - PHP taint analysis now finds code cut out of a downloaded page before it runs.
 - PHP taint analysis now finds downloaded code that one function passes to another through an argument, an object property or a global variable.
 - PHP taint analysis now finds downloaded code stored through `$GLOBALS` in another superglobal such as `$_SESSION`.

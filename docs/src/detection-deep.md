@@ -354,15 +354,15 @@ The analyzer does not know in which order functions run. A property or a global 
 
 A remote value that only decides something is not tracked: the condition of `? :`, a comparison, `!`, `isset`, a logical operator or a `match` test. None of its text can run. A value assigned inside such a test is still tracked.
 
-Remote content cannot run either when it stands directly in the code as a plain value:
+A language or settings cache can save downloaded content as plain PHP data. For example, `file_put_contents($f, '<?php return ' . var_export($data, true) . ';'); $data = include $f;` only loads the value. CSM ignores that use when all of the following hold.
 
-- The value is written by `var_export` with the word `true` as its second argument, or is a number or bool from `(int)`, `(float)`, `(bool)`, `intval`, `floatval`, `doubleval` or `boolval`.
-- One expression builds the whole code from quoted text and such values, and the code only returns them, alone or in arrays. It can start with a check such as `defined('X') or die;` and must end with `;` or `?>`.
-- A file written like this must start with `<?php`, and the call to `file_put_contents` must have no third argument.
+- The value comes from `var_export` with the built-in constant `true` as its second positional argument, or from `(int)`, `(float)`, `(bool)`, `intval`, `floatval`, `doubleval` or `boolval`. An imported constant named `true` does not qualify.
+- One expression builds the code from quoted text and those values. The code only produces a value or an array. It can start with a check such as `defined('X') or die;` and must end with `;` or `?>`. For `create_function`, the parameter list must be an empty string.
+- A generated file starts with `<?php` followed by a space, tab or line break. The call to `file_put_contents` has only two arguments.
 
-A language or settings cache usually looks like this: `file_put_contents($f, '<?php return ' . var_export($data, true) . ';'); $data = include $f;`.
+CSM keeps checking code stored in a variable before use, values inside quotes or comments, and the output of `json_encode` and `serialize`. Exporting an object can call a method, so CSM also keeps checking `var_export` when it sees dynamic calls, `unserialize`, `__set_state` or similar names. Dynamic calls, PHP stream addresses and stream filters or wrappers can change what reaches a file.
 
-CSM keeps tracking the value in every other case. Examples are a value inside quotes or a comment, a value passed on to another function, code kept in a variable first, and the output of `json_encode` or `serialize`. What the code or the file returns is still remote content, so running it later is reported, decoded or not. An exported object can call a method of its class, so `var_export` does not count in a file that mentions `unserialize`, `__set_state` or a similar name. A written file does not count when the script mentions a `php:` address or its own stream wrappers or filters, because these can change what is written.
+The returned value remains remote content. CSM follows it through assignments to reference parameters and through reads of the same file with `include`, `require`, `file_get_contents`, `file` or `fopen`. Across functions it matches paths built from quoted text, constants, `__DIR__` and `__FILE__`. A local variable name alone cannot establish that two functions use the same file.
 
 Inside a function, CSM can ignore a read when every alternative in an `if` compares the same variable to quoted text and the branch only builds text in one assignment. For example, an XML-RPC wrapper may insert a type name only after checking it against known names.
 
@@ -376,7 +376,7 @@ When comparing the write and include paths, CSM resolves constants using the nam
 |------|----------------------------|
 | `curl_exec`, `curl_multi_getcontent`, `fsockopen`, `pfsockopen`, `stream_socket_client` | Always, whatever the argument. |
 | `wp_remote_get`, `wp_remote_post`, `wp_remote_request`, their `wp_safe_remote_` forms, `wp_remote_retrieve_body` | Always, whatever the argument. |
-| `ob_get_clean`, `ob_get_contents`, `ob_get_flush` | After a `curl_exec` in the same function whose result is not used, because the response is then in the output buffer. After a `readfile` in the same function, the path of `readfile` decides. |
+| `ob_get_clean`, `ob_get_contents`, `ob_get_flush` | When an earlier call in the same function printed remote content. CSM checks an unused `curl_exec` result, the path of `readfile` and values that `var_export` may print. |
 | `file_get_contents`, `file`, `fopen` | When the path can carry an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme, or starts with a value the requester sends. |
 
 `file_get_contents`, `file` and `fopen` are dual-use. CSM also checks the path passed to `readfile` when the same function reads the output buffer. The byte count returned by `readfile` carries no file content. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way needs a second opinion from YARA (see [Severity](#severity)).

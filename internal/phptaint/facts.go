@@ -79,6 +79,7 @@ func assertArgumentCouldBeString(e ast.Vertex) bool {
 // sinkSite is one code-execution construct and the expression it executes.
 type sinkSite struct {
 	kind string
+	node ast.Vertex
 	expr ast.Vertex
 }
 
@@ -161,11 +162,10 @@ type scopeFacts struct {
 	// It is the bridge the fetch-write-include dropper relies on:
 	// remote content lands in a local file that an include then executes
 	// by path, with no variable ever carrying the taint into the sink.
-	fileWrites []fileWriteSite
-	// saved names the variable that stands for the value in a file of inert
-	// code, by the data of the write and the path of the include. Shared by
-	// every scope; see indexExports.
-	saved          map[ast.Vertex]string
+	fileWrites     []fileWriteSite
+	saved          exportIndex
+	exportReads    []ast.Vertex
+	exportWrites   []exportWrite
 	precisionLoss  map[string]bool
 	visited        int
 	budgetExceeded bool
@@ -440,7 +440,7 @@ func callSinkSites(name string, node ast.Vertex) []sinkSite {
 		if certain && name == "assert" && !assertArgumentCouldBeString(expr) {
 			continue
 		}
-		sites = append(sites, sinkSite{kind: name, expr: expr})
+		sites = append(sites, sinkSite{kind: name, node: call, expr: expr})
 	}
 	return sites
 }
@@ -636,21 +636,21 @@ func (v *factVisitor) classLike(n ast.Vertex) {
 	v.f.classLikes = append(v.f.classLikes, n)
 }
 
-func (v *factVisitor) ExprEval(n *ast.ExprEval) { v.sink("eval", n.Expr) }
+func (v *factVisitor) ExprEval(n *ast.ExprEval) { v.sink("eval", n, n.Expr) }
 
-func (v *factVisitor) ExprInclude(n *ast.ExprInclude) { v.sink("include", n.Expr) }
+func (v *factVisitor) ExprInclude(n *ast.ExprInclude) { v.sink("include", n, n.Expr) }
 
-func (v *factVisitor) ExprIncludeOnce(n *ast.ExprIncludeOnce) { v.sink("include_once", n.Expr) }
+func (v *factVisitor) ExprIncludeOnce(n *ast.ExprIncludeOnce) { v.sink("include_once", n, n.Expr) }
 
-func (v *factVisitor) ExprRequire(n *ast.ExprRequire) { v.sink("require", n.Expr) }
+func (v *factVisitor) ExprRequire(n *ast.ExprRequire) { v.sink("require", n, n.Expr) }
 
-func (v *factVisitor) ExprRequireOnce(n *ast.ExprRequireOnce) { v.sink("require_once", n.Expr) }
+func (v *factVisitor) ExprRequireOnce(n *ast.ExprRequireOnce) { v.sink("require_once", n, n.Expr) }
 
-func (v *factVisitor) sink(kind string, expr ast.Vertex) {
+func (v *factVisitor) sink(kind string, node, expr ast.Vertex) {
 	if !v.f.count() || v.excluded(expr) {
 		return
 	}
-	v.f.sinks = append(v.f.sinks, sinkSite{kind: kind, expr: expr})
+	v.f.sinks = append(v.f.sinks, sinkSite{kind: kind, node: node, expr: expr})
 }
 
 // collectScope gathers facts from one subtree using the parser library's own
@@ -843,7 +843,7 @@ type resolvedCallIndex struct {
 	helperTargets map[ast.Vertex]ast.Vertex
 	compared      map[*ast.ExprVariable]bool
 	declared      map[string]bool
-	saved         map[ast.Vertex]string
+	saved         exportIndex
 }
 
 // resolve returns the call under its canonical name.
@@ -931,6 +931,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 		out.sinks = append(out.sinks, callSinkSites(call.name, call.node)...)
 		out.fileWrites = append(out.fileWrites, callFileWriteSites(call.name, call.node)...)
 	}
+	out.indexExportSites()
 	return &out
 }
 
@@ -1139,10 +1140,10 @@ func (f *scopeFacts) withoutNestedDeclarationVars(exclude *spanIndex) *scopeFact
 			out.writes = append(out.writes, n)
 		}
 	}
-	out.sinks = make([]sinkSite, 0, len(f.sinks))
-	for _, s := range f.sinks {
-		if keep(s.expr) {
-			out.sinks = append(out.sinks, s)
+	out.exportReads = make([]ast.Vertex, 0, len(f.exportReads))
+	for _, n := range f.exportReads {
+		if keep(n) {
+			out.exportReads = append(out.exportReads, n)
 		}
 	}
 	// vars feeds the evidence strings only, never a taint decision, but it is
@@ -1216,10 +1217,8 @@ func (f *scopeFacts) localReads(index regionIndex, groups map[ast.Vertex]string)
 			add(n, ref.name)
 		}
 	}
-	if len(f.saved) > 0 {
-		for _, s := range f.sinks {
-			add(s.expr, f.saved[s.expr])
-		}
+	for _, n := range f.exportReads {
+		add(n, f.saved.reads[n])
 	}
 	if f.calls["func_get_args"] || f.calls["func_get_arg"] {
 		for _, call := range f.callSites {
