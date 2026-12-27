@@ -67,7 +67,7 @@ func TestLoadCountryCIDRsPreservesFullRange(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	elements := normalizeIntervalElements(loadCountryCIDRs(dir, "US"))
+	elements := NormalizeIntervalElements(loadCountryCIDRs(dir, "US"))
 	if len(elements) != 1 || elements[0].IntervalEnd || !net.IP(elements[0].Key).Equal(net.IPv4zero) {
 		t.Fatalf("full country range was not preserved: %+v", elements)
 	}

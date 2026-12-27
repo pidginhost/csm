@@ -95,7 +95,7 @@ You can edit the firewall settings in two places:
 - In the Web UI, under Firewall in Settings. Port lists, rate limits, flood protection, deny caps, country block and outbound SMTP restriction are all editable there. Changes are restart-class: they take effect after a restart. The save endpoint warns if the WebUI listen port is missing from `tcp_in`. The `port_flood` per-port rule list is YAML-only.
 - In YAML, by editing `/etc/csm/csm.yaml` directly. Then run `csm rehash` and `systemctl restart csm`.
 
-If the firewall is already running, `csm firewall restart` reads the firewall settings from disk without restarting the daemon. This applies changes such as setting `firewall.ipv6: false` or clearing `firewall.country_block` in the main file and all drop-ins. SIGHUP reapplies the current firewall settings.
+If the firewall is already running, `csm firewall restart` reads the firewall settings from disk without restarting the daemon. This applies changes such as setting `firewall.ipv6: false` or clearing `firewall.country_block` in the main file and all drop-ins. It also applies added and removed hostnames in `infra_ips` and `dyndns_hosts`. SIGHUP reapplies the current firewall settings.
 
 ```yaml
 firewall:
@@ -337,7 +337,7 @@ The drop in step 5 comes before the accept in step 6. An allowlisted address tha
 - has a port-specific allow, set by `csm firewall allow-port`;
 - is in a verified-bot range, built-in or from `reputation.verified_bots`.
 
-CSM skips automatic subnet blocks that overlap verified crawler ranges. If a distributed crawl's proposed IPv4 /16 overlaps a crawler range, CSM considers the observed /24s individually. It excludes overlapping /24s and IPv6 /64s before applying the prefix limit.
+CSM skips automatic subnet blocks that overlap verified crawler ranges, built-in CDN edges, trusted proxies or [DoS-exempt ranges](#dos-exempt-ranges). If a distributed crawl's proposed IPv4 /16 overlaps one of them, CSM considers the observed /24s individually. Overlapping /24s and IPv6 /64s do not use up the prefix limit. Single attacking addresses beside a proxy or an edge are still blocked.
 
 While IP auto-response is live, CSM removes overlapping blocks that it recorded as automatic. Manual blocks and older blocks with unproven ownership stay in place.
 
@@ -821,13 +821,15 @@ Removing one allow source preserves any other active source for that address. Th
 
 Every 10 minutes, CSM removes expired temporary allows and timed range blocks from the firewall. Other firewall changes in between do not affect this.
 
-While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudflare ranges in place. At startup, CSM accepts the last downloaded ranges until the first refresh completes.
+While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudflare ranges in place. At startup, CSM accepts the last downloaded ranges until the first refresh completes. After you turn it off and restart the daemon, a block of a Cloudflare address also stops its web traffic, and CSM no longer reports ports 80 and 443 as still accepted.
 
 When a hostname in `dyndns_hosts` or `infra_ips` moves to a new address, CSM removes the allow for the old one. An address that another listed hostname still uses stays allowed.
 
-CSM looks hostnames up every 5 minutes, for at most 60 seconds in all. If lookups hang and the time runs out, the next round continues with the hostnames that are left.
+CSM looks hostnames up every 5 minutes, and right after `csm firewall restart`, `csm firewall apply-confirmed` or a rollback, for at most 60 seconds in all. If lookups hang and the time runs out, the next round continues with the hostnames that are left.
 
 After a restart, CSM also removes saved addresses that no listed hostname uses any more, including those of hostnames you took out of the configuration. It waits until every other listed hostname has resolved once, because two hostnames may share an address. A hostname that never resolves therefore keeps old addresses allowed: correct it or remove it from the list. A failed lookup never removes an address.
+
+Without a daemon restart, a hostname you take out of the configuration loses its access in the first round after `csm firewall restart` or `csm firewall apply-confirmed`. An address saved before the last daemon start still waits as above. If an unconfirmed change is rolled back, the hostnames of the previous configuration apply again.
 
 ### How ranges are merged
 

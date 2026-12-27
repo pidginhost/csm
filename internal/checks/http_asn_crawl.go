@@ -17,7 +17,6 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/crawlid"
-	"github.com/pidginhost/csm/internal/threatintel"
 )
 
 // Keep one extension heuristic for both crawl classifiers.
@@ -462,8 +461,9 @@ func asnCrawlDetails(asn uint, a *asnCrawlASN, scope *asnCrawlScope, cfg *config
 // collapseASNCrawlCIDRs reduces an ASN's observed IPs to a sorted, capped set
 // of /24 (IPv4) / /64 (IPv6) subnets. When a single /16 covers >=
 // http_asn_crawl_16_pref_pct of the IPv4 IPs across >= 4 distinct /24s, that
-// /16 replaces its member /24s if it avoids verified crawlers. Remaining
-// /24s and /64s are eligible when they avoid crawler ranges too.
+// /16 replaces its member /24s if an automatic block may cover it. Remaining
+// /24s and /64s are eligible when they avoid crawler ranges. Those no automatic
+// block may cover for another reason fill only the slots the others leave.
 // The result is sorted and capped to http_asn_crawl_max_prefix entries.
 func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 	if len(a.cidr24) == 0 {
@@ -487,6 +487,8 @@ func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 		}
 	}
 
+	dosNets, proxies := dosExemptNets(cfg), config.TrustedProxies(cfg)
+
 	chosen := map[string]struct{}{}
 	covered := map[string]struct{}{} // /24s replaced by their /16
 
@@ -499,7 +501,7 @@ func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 		for _, m := range members {
 			count += a.cidr24[m]
 		}
-		if totalV4 > 0 && count*100 >= pct16*totalV4 && !cidrIntersectsVerifiedBot(s16) {
+		if totalV4 > 0 && count*100 >= pct16*totalV4 && autoSubnetExemptReason(s16, dosNets, proxies) == "" {
 			chosen[s16] = struct{}{}
 			for _, m := range members {
 				covered[m] = struct{}{}
@@ -507,12 +509,20 @@ func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 		}
 	}
 
-	// Keep observed siblings of crawler ranges eligible before applying the cap.
+	// Keep observed siblings of exempt ranges eligible before applying the cap.
+	// Admission still records its refusal of a range around a proxy or edge.
+	var spared []string
 	for cidr := range a.cidr24 {
-		if _, done := covered[cidr]; done || cidrIntersectsVerifiedBot(cidr) {
+		if _, done := covered[cidr]; done {
 			continue
 		}
-		chosen[cidr] = struct{}{}
+		switch autoSubnetExemptReason(cidr, dosNets, proxies) {
+		case "":
+			chosen[cidr] = struct{}{}
+		case "verified_bot_range":
+		default:
+			spared = append(spared, cidr)
+		}
 	}
 
 	out := make([]string, 0, len(chosen))
@@ -520,6 +530,8 @@ func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 		out = append(out, c)
 	}
 	sort.Strings(out)
+	sort.Strings(spared)
+	out = append(out, spared...)
 
 	maxPrefix := th.HTTPASNCrawlMaxPrefix
 	if maxPrefix <= 0 {
@@ -528,12 +540,8 @@ func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 	if len(out) > maxPrefix {
 		out = out[:maxPrefix]
 	}
+	sort.Strings(out)
 	return out
-}
-
-func cidrIntersectsVerifiedBot(cidr string) bool {
-	_, ipnet, err := net.ParseCIDR(cidr)
-	return err == nil && threatintel.CIDRIntersectsAnyVerifiedBotRange(ipnet)
 }
 
 // dropFirewallAllowedCIDRs removes any candidate CIDR that contains an observed

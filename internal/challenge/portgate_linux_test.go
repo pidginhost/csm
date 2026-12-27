@@ -3,13 +3,16 @@
 package challenge
 
 import (
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/nftables"
 	"github.com/mdlayher/netlink"
 	"github.com/mdlayher/netlink/nltest"
+	"golang.org/x/sys/unix"
 )
 
 // nftConnErr returns an nftables.Conn whose every netlink exchange fails with
@@ -67,5 +70,49 @@ func TestRevokeSurfacesSetDeleteErrorsBeforeFlush(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "anonymous sets cannot be updated") {
 		t.Fatalf("Revoke error = %q, want SetDeleteElements failure", err)
+	}
+}
+
+// Older kernels acknowledge a re-added element but keep its old timeout, so a
+// longer challenge has to replace the element. The leading add keeps the
+// delete from failing the batch when the element has just expired.
+func TestAllowReplacesTheElementInOneBatch(t *testing.T) {
+	for _, ip := range []string{"198.51.100.7", "2001:db8:1::7"} {
+		t.Run(ip, func(t *testing.T) {
+			var sends [][]string
+			conn, err := nftables.New(nftables.WithTestDial(func(req []netlink.Message) ([]netlink.Message, error) {
+				var ops []string
+				for _, m := range req {
+					switch m.Header.Type {
+					case unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_NEWSETELEM:
+						ops = append(ops, "add")
+					case unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_DELSETELEM:
+						ops = append(ops, "delete")
+					}
+				}
+				if len(ops) > 0 {
+					sends = append(sends, ops)
+				}
+				acks := make([]netlink.Message, 0, len(req))
+				for _, m := range req {
+					if m.Header.Flags&netlink.Acknowledge != 0 {
+						acks = append(acks, netlink.Message{Header: netlink.Header{Type: netlink.Error, Sequence: m.Header.Sequence, PID: m.Header.PID}, Data: make([]byte, 4)})
+					}
+				}
+				return acks, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := newTestPortGate(conn)
+			g.family.v6 = true
+			g.setChalIPs6 = &nftables.Set{Table: g.setChalIPs.Table, Name: "chal_ips6", KeyType: nftables.TypeIP6Addr}
+			if err := g.Allow(ip, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			if len(sends) != 1 || !slices.Equal(sends[0], []string{"add", "delete", "add"}) {
+				t.Fatalf("element updates %v, want one add, delete, add batch", sends)
+			}
+		})
 	}
 }

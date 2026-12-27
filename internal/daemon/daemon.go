@@ -102,6 +102,15 @@ type Daemon struct {
 	// blockEngine is fwEngine published for the admission owner, which
 	// starts before the firewall and reads it on its own goroutine.
 	blockEngine atomic.Pointer[firewall.Engine]
+	// challengeGatePort is the port challengeGate narrows, 0 without a gate.
+	challengeGatePort int
+	challengeGateOnce sync.Once
+	challengeGateErr  error
+	// dynDNS resolves the hostnames of the firewall configuration in force.
+	// dynDNSRestored is set when a rollback replaced the saved allows it
+	// tracks. Both are guarded by firewallDeadmanMu.
+	dynDNS         *firewall.DynDNSResolver
+	dynDNSRestored bool
 	// mfaWebServer is webServer published for the control listener, which
 	// starts before the Web UI and reads it on its own goroutines.
 	mfaWebServer atomic.Pointer[webui.Server]
@@ -3806,16 +3815,17 @@ func (d *Daemon) startChallengeServer() {
 	if platform.Detect().WebServer == platform.WSNginx {
 		d.ipList.SetNginxMap(challenge.DefaultNginxMapPath, d.reloadChallengeNginxMap)
 	}
-	d.attachChallengePortGate()
+	if err := d.attachChallengePortGate(); err != nil {
+		d.ipList = nil
+		csmlog.Error("challenge port-gate install failed; challenge server not started and challenge routing disabled", "err", err)
+		return
+	}
+	d.ipList.SetPortGate(d.challengeGate)
 	srv := challenge.New(d.cfg, d.ipList)
 	listener, err := srv.Listen()
 	if err != nil {
-		if d.challengeGate != nil {
-			if closeErr := d.challengeGate.Close(); closeErr != nil {
-				fmt.Fprintf(os.Stderr, "[%s] challenge port-gate cleanup: %v\n", ts(), closeErr)
-			}
-			d.challengeGate = nil
-		}
+		// The gate stays: the firewall accepts the port, and another program
+		// may be the one holding it.
 		d.ipList = nil
 		csmlog.Error("challenge server unavailable; challenge routing disabled", "err", err)
 		return
@@ -3833,31 +3843,41 @@ func (d *Daemon) startChallengeServer() {
 	})
 }
 
+// newChallengePortGate is replaced by tests.
+var newChallengePortGate = challenge.NewPortGate
+
 // attachChallengePortGate installs the nftables port-gate for the
 // challenge listener when the operator opts in. The gate is silently
 // absent when the listener is loopback-only (no off-host traffic can
-// reach it anyway) or on non-Linux builds.
-func (d *Daemon) attachChallengePortGate() {
-	if !d.cfg.Challenge.PortGate.Enabled {
-		return
+// reach it anyway) or on non-Linux builds. It runs once, before the main
+// firewall is built, which opens the port only behind the gate. A public
+// listener must not start after an error.
+func (d *Daemon) attachChallengePortGate() error {
+	d.challengeGateOnce.Do(func() { d.challengeGateErr = d.installChallengePortGate() })
+	return d.challengeGateErr
+}
+
+func (d *Daemon) installChallengePortGate() error {
+	if !d.cfg.Challenge.Enabled || !d.cfg.Challenge.PortGate.Enabled {
+		return nil
 	}
-	gate, err := challenge.NewPortGate(challenge.PortGateConfig{
+	gate, err := newChallengePortGate(challenge.PortGateConfig{
 		ListenAddr: d.cfg.Challenge.ListenAddr,
 		ListenPort: d.cfg.Challenge.ListenPort,
 		InfraCIDRs: d.cfg.InfraIPs,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[%s] challenge port-gate install failed: %v (listener stays publicly reachable)\n", ts(), err)
-		return
+		return err
 	}
 	if gate == nil {
 		csmlog.Info("challenge port-gate skipped (local listener or non-Linux build)",
 			"listen_addr", d.cfg.Challenge.ListenAddr)
-		return
+		return nil
 	}
 	d.challengeGate = gate
-	d.ipList.SetPortGate(gate)
+	d.challengeGatePort = d.cfg.Challenge.ListenPort
 	csmlog.Info("challenge port-gate active", "port", d.cfg.Challenge.ListenPort)
+	return nil
 }
 
 func (d *Daemon) reloadChallengeNginxMap() error {

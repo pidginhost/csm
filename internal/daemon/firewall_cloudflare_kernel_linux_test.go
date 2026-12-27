@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -47,6 +48,34 @@ func TestKernelFirewallStartupAcceptsCachedCloudflareRanges(t *testing.T) {
 			elements, err := conn.GetSetElements(set)
 			if err != nil || len(elements) != tc.want {
 				t.Fatalf("cf_whitelist holds %d boundaries (%v), want %d", len(elements), err, tc.want)
+			}
+		})
+	}
+}
+
+// With Cloudflare off no range is installed, so a block does stop web traffic
+// and its reply must not say otherwise.
+func TestKernelCloudflareOffDoesNotClaimCoverage(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			isolatedNetns(t)
+			cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
+			cfg.Cloudflare.Enabled = enabled
+			if err := firewall.SaveCFState(cfg.StatePath, []string{"192.0.2.0/24"}, nil, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			engine, err := New(cfg, nil, nil, "").prepareFirewall(cfg.Firewall, firewallStartupOps{
+				newEngine:  firewall.NewEngine,
+				apply:      (*firewall.Engine).Apply,
+				unproven:   func([]string) ([]string, error) { return nil, nil },
+				settled:    func([]string) ([]string, error) { return nil, nil },
+				leaseFloor: func() (time.Time, error) { return time.Time{}, nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cloudflareCoverageSuffix(engine, "192.0.2.9"); (got != "") != enabled {
+				t.Fatalf("cloudflare.enabled=%v, reply suffix %q", enabled, got)
 			}
 		})
 	}

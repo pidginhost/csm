@@ -30,7 +30,7 @@ func noticeDaemon(t *testing.T) (d *Daemon, write func(firewallYAML string)) {
 		writeTestFile(t, d.cfg.ConfigFile, noticeBase+"state_path: "+d.cfg.StatePath+"\nfirewall:\n"+firewallYAML)
 	}
 	write("  enabled: true\n  tcp_in: [22, 443]\n")
-	running, err := loadEffectiveFirewallFromDisk(d.cfg.ConfigFile, d.cfg.ConfigDir)
+	running, err := loadEffectiveFirewallFromDisk(d.cfg.ConfigFile, d.cfg.ConfigDir, d.challengeGatePort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestStartupRollbackReportsTheChangeLeftOnDisk(t *testing.T) {
 	writeTestFile(t, rollbackFile, "flush ruleset\n")
 	writeTestFile(t, confirmFile, string(newFirewallConfirmMarker(time.Now().Add(-time.Minute))))
 	write("  enabled: true\n  tcp_in: [443]\n")
-	candidate, err := loadEffectiveFirewallFromDisk(d.cfg.ConfigFile, d.cfg.ConfigDir)
+	candidate, err := loadEffectiveFirewallFromDisk(d.cfg.ConfigFile, d.cfg.ConfigDir, d.challengeGatePort)
 	if err != nil {
 		t.Fatal(err)
 	}

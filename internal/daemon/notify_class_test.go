@@ -184,6 +184,7 @@ func (*cloudflareBlocker) CloudflareCovers(string) bool { return true }
 // the block notice and the web attack both still reach the operator.
 func TestDispatchBatchCloudflareCoveredBlockStaysImmediate(t *testing.T) {
 	cfg, _, rec := suppressionResponseSetup(t)
+	cfg.Cloudflare.Enabled = true
 	seen := recordSummaryHook(t)
 	blocker := &cloudflareBlocker{}
 	checks.SetIPBlocker(blocker)

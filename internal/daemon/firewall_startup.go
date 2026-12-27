@@ -93,6 +93,10 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	if effectiveFirewall == nil || !effectiveFirewall.Enabled {
 		return
 	}
+	if err := d.attachChallengePortGate(); err != nil {
+		csmlog.Error("challenge port-gate install failed; the firewall leaves the challenge port closed", "err", err)
+	}
+	effectiveFirewall = gatedFirewallConfig(d.cfg, d.challengeGatePort)
 
 	engine, err := retryFirewallStartup(d.stopCh, ops.delays, func() (*firewall.Engine, error) {
 		return d.prepareFirewall(effectiveFirewall, ops)
@@ -145,6 +149,10 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	setFirewallRestoreHooks(func() {
 		settleHeldFirewallRows(engine)
 		gateFirewallRows(engine, ops)
+		d.dynDNSRestored = true
+		if d.dynDNS != nil {
+			d.dynDNS.Wake()
+		}
 	}, func() {
 		if err := retime(engine); err != nil {
 			csmlog.Warn("firewall blocks keep the timers of the restored ruleset", "err", err)
@@ -174,13 +182,15 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 		allowed = fwState.Allowed
 	}
 
-	if resolver := d.newDynDNSResolver(effectiveFirewall, engine, allowed); resolver != nil {
-		d.wg.Add(1)
-		obs.Go("dyndns-resolver", func() {
-			defer d.wg.Done()
-			resolver.Run(d.stopCh)
-		})
-	}
+	resolver := d.newDynDNSResolver(effectiveFirewall, engine, allowed)
+	firewallDeadmanMu.Lock()
+	d.dynDNS = resolver
+	firewallDeadmanMu.Unlock()
+	d.wg.Add(1)
+	obs.Go("dyndns-resolver", func() {
+		defer d.wg.Done()
+		resolver.Run(d.stopCh)
+	})
 
 	// Start Cloudflare IP whitelist refresh if configured
 	if d.cfg.Cloudflare.Enabled {
@@ -197,36 +207,69 @@ type dynDNSEngine interface {
 	DropInfraResolved(host string)
 }
 
-// newDynDNSResolver returns nil when no hostname is configured and no saved
-// allow is left to remove. The same resolver loop also services hostnames
-// listed under infra_ips so they get DNS-refreshed into the engine's
-// infra-block guard; otherwise the hostname entries would only protect
-// operators whose IPs never move, which defeats the point of listing them by
-// name.
+// newDynDNSResolver builds the resolver even without a hostname: a firewall
+// restart can add one. The same resolver loop also services hostnames listed
+// under infra_ips so they get DNS-refreshed into the engine's infra-block
+// guard; otherwise the hostname entries would only protect operators whose IPs
+// never move, which defeats the point of listing them by name.
 func (d *Daemon) newDynDNSResolver(cfg *firewall.FirewallConfig, engine dynDNSEngine, saved []firewall.AllowedEntry) *firewall.DynDNSResolver {
-	infraHosts := infraHostnames(cfg.InfraIPs)
-	dynHosts := append([]string{}, cfg.DynDNSHosts...)
-	for _, h := range infraHosts {
-		if !containsString(dynHosts, h) {
-			dynHosts = append(dynHosts, h)
-		}
-	}
-	resolver := firewall.NewDynDNSResolver(dynHosts, engine)
-	if resolver.RestoreAllowed(saved) == 0 && len(dynHosts) == 0 {
-		return nil
-	}
+	hosts, infraHosts := dynDNSHostnames(cfg)
+	resolver := firewall.NewDynDNSResolver(nil, engine)
 	resolver.SetInfraEngine(engine)
-	for _, h := range infraHosts {
-		resolver.RegisterInfraHost(h)
-	}
+	resolver.SetHosts(hosts, infraHosts)
+	resolver.RestoreAllowed(saved)
+	resolver.SetRefresh(func() { d.refreshDynDNSHosts(resolver) })
 	resolver.SetFindingSink(func(host string) {
 		if !alert.TryEnqueue(d.alertCh, dynDNSUnresolvableFinding(host)) {
 			atomic.AddInt64(&d.droppedAlerts, 1)
 			fmt.Fprintf(os.Stderr, "[%s] alert channel full, dropping dyndns guard finding: %s\n", ts(), host)
 		}
 	})
-	csmlog.Info("DynDNS resolver active", "hosts", len(dynHosts), "infra_hosts", len(infraHosts))
+	if len(hosts) > 0 {
+		csmlog.Info("DynDNS resolver active", "hosts", len(hosts), "infra_hosts", len(infraHosts))
+	}
 	return resolver
+}
+
+// dynDNSHostnames returns every hostname cfg allows, and those that also feed
+// the infra guard.
+func dynDNSHostnames(cfg *firewall.FirewallConfig) (hosts, infraHosts []string) {
+	infraHosts = infraHostnames(cfg.InfraIPs)
+	hosts = append([]string{}, cfg.DynDNSHosts...)
+	for _, h := range infraHosts {
+		if !containsString(hosts, h) {
+			hosts = append(hosts, h)
+		}
+	}
+	return hosts, infraHosts
+}
+
+// refreshDynDNSHosts gives the resolver the hostnames of the configuration in
+// force, read outside a prepare/apply/rollback sequence, and the saved allows
+// once a rollback replaced them.
+func (d *Daemon) refreshDynDNSHosts(resolver *firewall.DynDNSResolver) {
+	if d.fwEngine == nil {
+		return
+	}
+	firewallDeadmanMu.Lock()
+	cfg := d.fwEngine.Config()
+	var saved *firewall.FirewallState
+	if d.dynDNSRestored {
+		st, err := firewall.LoadState(d.cfg.StatePath)
+		if err != nil {
+			csmlog.Warn("restored hostname allows unavailable", "err", err)
+		} else {
+			saved, d.dynDNSRestored = st, false
+		}
+	}
+	firewallDeadmanMu.Unlock()
+	if cfg == nil {
+		return
+	}
+	resolver.SetHosts(dynDNSHostnames(cfg))
+	if saved != nil {
+		resolver.RestoreAllowed(saved.Allowed)
+	}
 }
 
 func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops firewallStartupOps) (*firewall.Engine, error) {

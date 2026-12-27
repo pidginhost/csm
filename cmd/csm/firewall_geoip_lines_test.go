@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/geoip"
 )
 
@@ -77,6 +79,33 @@ func TestFirewallLookupReportsPartialGeoIP(t *testing.T) {
 			}
 			if tc.cityDB && (!strings.Contains(got, "CITY     Example City\n") || !strings.Contains(got, "NETWORK  192.0.2.0/24\n")) {
 				t.Errorf("resolved city/network missing: %q", got)
+			}
+		})
+	}
+}
+
+// The saved Cloudflare list stays on disk after support is turned off, when the
+// firewall accepts none of it.
+func TestFirewallLookupNamesCloudflareOnlyWhileEnabled(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			dir := t.TempDir()
+			if err := firewall.SaveCFState(dir, []string{"192.0.2.0/24"}, nil, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			confDir := filepath.Join(dir, "conf.d")
+			if err := os.Mkdir(confDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cfgPath := filepath.Join(dir, "csm.yaml")
+			if err := os.WriteFile(cfgPath, []byte(fmt.Sprintf("state_path: %q\ncloudflare:\n  enabled: %t\n", dir, enabled)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			prev := os.Args
+			os.Args = []string{"csm", "firewall", "lookup", "192.0.2.1", "--config", cfgPath, "--config-dir", confDir}
+			t.Cleanup(func() { os.Args = prev })
+			if got := captureStdout(t, fwLookup); strings.Contains(got, "CF_WHITELIST") != enabled {
+				t.Fatalf("cloudflare.enabled=%v, lookup prints %q", enabled, got)
 			}
 		})
 	}

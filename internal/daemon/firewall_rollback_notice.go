@@ -18,7 +18,7 @@ func (d *Daemon) restoreFirewallConfig(cfg *firewall.FirewallConfig) {
 	if d.fwEngine == nil {
 		return
 	}
-	d.fwEngine.SetConfig(cfg)
+	d.setFirewallConfigLocked(cfg)
 	d.fwRestored.Store(true)
 	if d.firewallConfigDiffers() {
 		csmlog.Warn("firewall change rolled back, but the config file still holds it and the next daemon start applies it")

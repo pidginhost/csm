@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/clientaddr"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/mailranges"
@@ -1628,11 +1630,11 @@ func overlapsDOSExempt(ipnet *net.IPNet, nets []*net.IPNet) bool {
 var exemptSubnetsLogged map[string]struct{}
 
 // shouldSkipAutoSubnet reports whether the auto-block path must suppress a
-// BlockSubnet call for cidr because it intersects a DoS-exempt operator range
-// or a verified-bot range. It logs the reason unless this call or the previous
-// one already did. Manual operator subnet denies bypass this function entirely.
+// BlockSubnet call for cidr because autoSubnetExemptReason spares it. It logs
+// the reason unless this call or the previous one already did. Manual operator
+// subnet denies bypass this function entirely.
 func shouldSkipAutoSubnet(cfg *config.Config, cidr string, logged map[string]struct{}) bool {
-	reason := autoSubnetExemptReason(cidr, dosExemptNets(cfg))
+	reason := autoSubnetExemptReason(cidr, dosExemptNets(cfg), config.TrustedProxies(cfg))
 	if reason == "" {
 		return false
 	}
@@ -1647,8 +1649,9 @@ func shouldSkipAutoSubnet(cfg *config.Config, cidr string, logged map[string]str
 
 // autoSubnetExemptReason names why cidr must never carry an automatic subnet
 // block, or returns "" when it may. The per-IP auto-block already leaves
-// verified-bot addresses alone; a subnet block would drop them all the same.
-func autoSubnetExemptReason(cidr string, dosNets []*net.IPNet) string {
+// verified bots, trusted proxies and CDN edges alone; a subnet block would drop
+// them, and every visitor behind a proxy, all the same.
+func autoSubnetExemptReason(cidr string, dosNets []*net.IPNet, proxies clientaddr.Trusted) string {
 	_, ipnet, err := net.ParseCIDR(cidr)
 	if err != nil || overlapsDOSExempt(ipnet, dosNets) {
 		return "dos_exempt_range"
@@ -1656,12 +1659,20 @@ func autoSubnetExemptReason(cidr string, dosNets []*net.IPNet) string {
 	if threatintel.CIDRIntersectsAnyVerifiedBotRange(ipnet) {
 		return "verified_bot_range"
 	}
+	// The masked network's text form names an IPv4-mapped range as IPv4.
+	p, err := netip.ParsePrefix(ipnet.String())
+	if err != nil || slices.ContainsFunc(knownProxyPrefixes, p.Overlaps) {
+		return "cdn_edge_range"
+	}
+	if proxies.Overlaps(p) {
+		return "trusted_proxy_range"
+	}
 	return ""
 }
 
 // PruneExemptAutoSubnets removes auto-response subnet blocks whose CIDR now
-// intersects the DoS-exempt set (operator ranges or mail-provider overlay) or
-// a verified-bot range.
+// intersects the DoS-exempt set (operator ranges or mail-provider overlay), a
+// verified-bot range, a CDN edge or a trusted proxy.
 // Only proven automatic entries are touched. Older source labels could come
 // from a manual reason, so they cannot establish ownership.
 // Conditional unblock errors are logged and the entry is not counted as pruned.
@@ -1685,13 +1696,13 @@ func pruneExemptAutoSubnets(cfg *config.Config, b IPBlocker, progress func()) in
 	if len(entries) == 0 {
 		return 0
 	}
-	dosNets := dosExemptNets(cfg)
+	dosNets, proxies := dosExemptNets(cfg), config.TrustedProxies(cfg)
 	for _, entry := range entries {
 		progress()
 		if !entry.Automatic {
 			continue
 		}
-		if autoSubnetExemptReason(entry.CIDR, dosNets) == "" {
+		if autoSubnetExemptReason(entry.CIDR, dosNets, proxies) == "" {
 			continue
 		}
 		if err := sm.UnblockSubnetIfUnchanged(entry); err != nil {

@@ -324,7 +324,7 @@ func TestKernelPartiallyOverlappingIntervals(t *testing.T) {
 		set := &nftables.Set{Table: table, Name: "ranges", KeyType: family.typ, Interval: true}
 		raw := intervalSetElements(canonicalIPBytes(net.ParseIP(family.mid)), canonicalIPBytes(net.ParseIP(family.last)))
 		raw = appendIntervalSetElements(raw, canonicalIPBytes(net.ParseIP(family.first)), canonicalIPBytes(net.ParseIP(family.end)))
-		if err := conn.AddSet(set, normalizeIntervalElements(raw)); err != nil {
+		if err := conn.AddSet(set, NormalizeIntervalElements(raw)); err != nil {
 			t.Fatal(err)
 		}
 		if err := conn.Flush(); err != nil {

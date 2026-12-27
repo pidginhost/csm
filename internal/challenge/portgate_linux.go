@@ -14,6 +14,8 @@ import (
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
+
+	"github.com/pidginhost/csm/internal/firewall"
 )
 
 // linuxPortGate owns the nftables `csm_chal` table. The table is kept
@@ -80,7 +82,7 @@ func (g *linuxPortGate) install() error {
 			KeyType:  nftables.TypeIPAddr,
 			Interval: true,
 		}
-		if err := g.conn.AddSet(g.setInfra, infraElementsV4(g.cfg.InfraCIDRs)); err != nil {
+		if err := g.conn.AddSet(g.setInfra, firewall.NormalizeIntervalElements(infraElementsV4(g.cfg.InfraCIDRs))); err != nil {
 			return fmt.Errorf("port-gate: add chal_infra: %w", err)
 		}
 	}
@@ -100,7 +102,7 @@ func (g *linuxPortGate) install() error {
 			KeyType:  nftables.TypeIP6Addr,
 			Interval: true,
 		}
-		if err := g.conn.AddSet(g.setInfra6, infraElementsV6(g.cfg.InfraCIDRs)); err != nil {
+		if err := g.conn.AddSet(g.setInfra6, firewall.NormalizeIntervalElements(infraElementsV6(g.cfg.InfraCIDRs))); err != nil {
 			return fmt.Errorf("port-gate: add chal_infra6: %w", err)
 		}
 	}
@@ -194,24 +196,29 @@ func (g *linuxPortGate) Allow(ip string, ttl time.Duration) error {
 	defer g.mu.Unlock()
 
 	if ip4 := parsed.To4(); ip4 != nil && g.setChalIPs != nil {
-		if err := g.conn.SetAddElements(g.setChalIPs, []nftables.SetElement{
-			{Key: ip4, Timeout: ttl},
-		}); err != nil {
-			return fmt.Errorf("port-gate: add v4 %s: %w", ip, err)
-		}
-		return g.conn.Flush()
+		return g.replaceElementLocked(g.setChalIPs, nftables.SetElement{Key: ip4, Timeout: ttl})
 	}
 	if g.setChalIPs6 != nil {
-		if err := g.conn.SetAddElements(g.setChalIPs6, []nftables.SetElement{
-			{Key: parsed.To16(), Timeout: ttl},
-		}); err != nil {
-			return fmt.Errorf("port-gate: add v6 %s: %w", ip, err)
-		}
-		return g.conn.Flush()
+		return g.replaceElementLocked(g.setChalIPs6, nftables.SetElement{Key: parsed.To16(), Timeout: ttl})
 	}
 	// IP family is not gated (e.g., v6 IP on a v4-only listener); silently
 	// no-op so the IPList Add path does not surface an unactionable error.
 	return nil
+}
+
+// replaceElementLocked gives el its own timeout even when its key is already
+// open: older kernels acknowledge a plain re-add but keep the old timeout. The
+// first add keeps the delete from failing the batch when the key is absent.
+func (g *linuxPortGate) replaceElementLocked(set *nftables.Set, el nftables.SetElement) error {
+	elems := []nftables.SetElement{el}
+	for _, queue := range []func(*nftables.Set, []nftables.SetElement) error{
+		g.conn.SetAddElements, g.conn.SetDeleteElements, g.conn.SetAddElements,
+	} {
+		if err := queue(set, elems); err != nil {
+			return fmt.Errorf("port-gate: open %s: %w", net.IP(el.Key), err)
+		}
+	}
+	return g.conn.Flush()
 }
 
 func (g *linuxPortGate) Revoke(ip string) error {
@@ -280,7 +287,8 @@ func portU16(p int) uint16 {
 // infraElementsV4 builds nftables interval-set elements from the
 // operator's infra_ips list, keeping only IPv4 entries. The interval
 // set wants [start, end) pairs; net.ParseCIDR + binaryutil pack them
-// the same way the firewall engine's infra set does.
+// the same way the firewall engine's infra set does. Entries may overlap,
+// which the kernel refuses, so the caller unions them.
 func infraElementsV4(cidrs []string) []nftables.SetElement {
 	var out []nftables.SetElement
 	for _, raw := range cidrs {

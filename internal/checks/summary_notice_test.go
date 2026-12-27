@@ -109,10 +109,12 @@ func TestSplitByClassSummaryNotices(t *testing.T) {
 }
 
 // writeCloudflareRanges stands in for the firewall's cached Cloudflare
-// allow list, with documentation ranges in place of the real ones.
-func writeCloudflareRanges(t *testing.T, statePath string) {
+// allow list, with documentation ranges in place of the real ones, on a host
+// that has Cloudflare support on.
+func writeCloudflareRanges(t *testing.T, cfg *config.Config) {
 	t.Helper()
-	dir := filepath.Join(statePath, "firewall")
+	cfg.Cloudflare.Enabled = true
+	dir := filepath.Join(cfg.StatePath, "firewall")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +134,7 @@ func TestSplitByClassCloudflareCoveredBlock(t *testing.T) {
 
 	t.Run("same-batch block", func(t *testing.T) {
 		cfg := &config.Config{StatePath: t.TempDir()}
-		writeCloudflareRanges(t, cfg.StatePath)
+		writeCloudflareRanges(t, cfg)
 		notice := alert.Finding{Check: "auto_block", Severity: alert.Critical, SourceIP: "203.0.113.60",
 			Message: "AUTO-BLOCK: 203.0.113.60 blocked (expires in 24h0m0s)",
 			Details: "Reason: wp brute force (warning: " + firewall.CloudflareCoverageWarning + ")"}
@@ -149,7 +151,7 @@ func TestSplitByClassCloudflareCoveredBlock(t *testing.T) {
 
 	t.Run("blocked state", func(t *testing.T) {
 		cfg := &config.Config{StatePath: t.TempDir()}
-		writeCloudflareRanges(t, cfg.StatePath)
+		writeCloudflareRanges(t, cfg)
 		if err := os.WriteFile(filepath.Join(cfg.StatePath, "blocked_ips.json"), []byte(`{"ips":[
 			{"ip":"203.0.113.61","expires_at":"2099-01-01T00:00:00Z"},
 			{"ip":"2001:db8:cf::61","expires_at":"2099-01-01T00:00:00Z"},
@@ -181,7 +183,7 @@ func classKeys(findings []alert.Finding) []string {
 
 func TestCloudflareCoveredRawWAFObservationsStayImmediate(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
-	writeCloudflareRanges(t, cfg.StatePath)
+	writeCloudflareRanges(t, cfg)
 	for _, check := range []string{"modsec_warning_realtime", "modsec_block_realtime", "modsec_low_confidence_burst"} {
 		t.Run(check, func(t *testing.T) {
 			finding := alert.Finding{Check: check, Severity: alert.High, SourceIP: "203.0.113.60"}

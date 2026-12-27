@@ -1,0 +1,88 @@
+//go:build linux && nftkernel
+
+package challenge
+
+import (
+	"net"
+	"runtime"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+func isolatedNetns(t *testing.T) {
+	t.Helper()
+	runtime.LockOSThread()
+	fd, err := unix.Open("/proc/thread-self/ns/net", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		runtime.UnlockOSThread()
+		t.Fatal(err)
+	}
+	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
+		_ = unix.Close(fd)
+		runtime.UnlockOSThread()
+		t.Fatalf("kernel port gate tests require CAP_SYS_ADMIN and CAP_NET_ADMIN: %v", err)
+	}
+	t.Cleanup(func() {
+		err := unix.Setns(fd, unix.CLONE_NEWNET)
+		_ = unix.Close(fd)
+		if err != nil {
+			t.Fatalf("restore network namespace: %v", err)
+		}
+		runtime.UnlockOSThread()
+	})
+}
+
+// infra_ips may name a range and an address inside it. The gate must install
+// all the same: the kernel refuses overlapping intervals.
+func TestKernelPortGateInstallsWithNestedInfraEntries(t *testing.T) {
+	for name, infra := range map[string][]string{
+		"control":       {"203.0.113.0/24", "198.51.100.5"},
+		"v4 net first":  {"203.0.113.0/24", "203.0.113.5"},
+		"v4 host first": {"203.0.113.5", "203.0.113.0/24"},
+		"v6":            {"2001:db8::/32", "2001:db8::5"},
+		"everything":    {"0.0.0.0/0", "::/0", "203.0.113.5"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolatedNetns(t)
+			gate, err := NewPortGate(PortGateConfig{ListenAddr: "::", ListenPort: 8439, InfraCIDRs: infra})
+			if err != nil {
+				t.Fatalf("gate not installed: %v", err)
+			}
+			if err := gate.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Extending a challenge must extend the opening for the visitor too. Kernels
+// before the element update support keep the old timeout on a plain re-add.
+func TestKernelPortGateAllowExtendsTimeout(t *testing.T) {
+	for _, ip := range []string{"198.51.100.7", "2001:db8:1::7"} {
+		t.Run(ip, func(t *testing.T) {
+			isolatedNetns(t)
+			gate, err := NewPortGate(PortGateConfig{ListenAddr: "::", ListenPort: 8439})
+			if err != nil {
+				t.Fatal(err)
+			}
+			list := NewIPList(t.TempDir() + "/map")
+			list.SetPortGate(gate)
+			list.AddCentral(ip, "central-intel", time.Minute)
+			list.AddCentral(ip, "central-intel", time.Hour)
+			g := gate.(*linuxPortGate)
+			set := g.setChalIPs
+			if net.ParseIP(ip).To4() == nil {
+				set = g.setChalIPs6
+			}
+			elems, err := g.conn.GetSetElements(set)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(elems) != 1 || elems[0].Timeout != time.Hour {
+				t.Fatalf("gate elements %+v, want one that closes with the extended challenge", elems)
+			}
+		})
+	}
+}

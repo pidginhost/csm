@@ -53,6 +53,11 @@ type DynDNSResolver struct {
 	// with a stub.
 	lookupFn func(ctx context.Context, host string) ([]string, error)
 
+	// refresh, when set, brings the hosts up to date at the start of a cycle
+	// and again before it removes allows.
+	refresh func()
+	wake    chan struct{} // starts a cycle ahead of the period
+
 	// Guard fields for the DNS re-resolve guard.
 	muGuard      sync.RWMutex
 	hostHealth   map[string]*hostHealth
@@ -73,6 +78,7 @@ func NewDynDNSResolver(hosts []string, engine interface {
 		hostHealth:   make(map[string]*hostHealth),
 		unresolvable: make(map[string]struct{}),
 		gracePeriod:  10 * time.Minute,
+		wake:         make(chan struct{}, 1),
 	}
 	r.lookupFn = net.DefaultResolver.LookupHost
 	return r
@@ -86,13 +92,52 @@ func (d *DynDNSResolver) AddHost(host string) {
 	d.hosts = append(d.hosts, host)
 }
 
-// RestoreAllowed tracks the allows an earlier run saved, so that addresses a
+// SetHosts replaces the hosts to resolve; infraHosts are those of them that
+// feed the infra guard. A host that left infraHosts loses its guard now. The
+// allows of a host that left hosts go at the end of the next cycle, once the
+// hosts that may share its addresses have resolved.
+func (d *DynDNSResolver) SetHosts(hosts, infraHosts []string) {
+	infra := make(map[string]struct{}, len(infraHosts))
+	for _, h := range infraHosts {
+		infra[h] = struct{}{}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for h := range d.infraHosts {
+		if _, ok := infra[h]; !ok && d.infraEngine != nil {
+			d.infraEngine.DropInfraResolved(h)
+		}
+	}
+	d.hosts, d.infraHosts = slices.Clone(hosts), infra
+
+	d.muGuard.Lock()
+	defer d.muGuard.Unlock()
+	maps.DeleteFunc(d.hostHealth, func(h string, _ *hostHealth) bool { return !slices.Contains(hosts, h) })
+	maps.DeleteFunc(d.unresolvable, func(h string, _ struct{}) bool { return !slices.Contains(hosts, h) })
+}
+
+// SetRefresh installs the callback that brings the hosts up to date. It runs
+// on the resolver's own goroutine. Call it before Run.
+func (d *DynDNSResolver) SetRefresh(fn func()) { d.refresh = fn }
+
+// Wake starts a cycle without waiting for the period. It never blocks.
+func (d *DynDNSResolver) Wake() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
+// RestoreAllowed makes the saved allows the ones to track, so that addresses a
 // host has left since are removed. Rows of hosts no longer listed are tracked
-// too. It returns how many it tracks. Call it before Run.
-func (d *DynDNSResolver) RestoreAllowed(rows []AllowedEntry) int {
+// too. An address without a row is forgotten: its host is allowed again when
+// it next resolves. Call it before Run, or from the refresh callback after a
+// rollback replaced the rows.
+func (d *DynDNSResolver) RestoreAllowed(rows []AllowedEntry) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.restored = make(map[string]bool)
+	saved := make(map[string][]string)
 	for _, row := range rows {
 		host, ok := strings.CutPrefix(row.Reason, dyndnsReasonPrefix)
 		if !ok || row.Source != SourceDynDNS {
@@ -105,10 +150,18 @@ func (d *DynDNSResolver) RestoreAllowed(rows []AllowedEntry) int {
 			continue
 		}
 		key := ip.String()
-		d.resolved[host] = append(d.resolved[host], key)
+		saved[host] = append(saved[host], key)
 		d.restored[key] = true
 	}
-	return len(d.restored)
+	// A row names one host. The others that share its address keep their claim.
+	for host, ips := range d.resolved {
+		for _, ip := range ips {
+			if d.restored[ip] && !slices.Contains(saved[host], ip) {
+				saved[host] = append(saved[host], ip)
+			}
+		}
+	}
+	d.resolved = saved
 }
 
 // RegisterInfraHost marks host as an infra hostname. Every subsequent
@@ -206,6 +259,8 @@ func (d *DynDNSResolver) Run(stopCh <-chan struct{}) {
 			return
 		case <-ticker.C:
 			d.runTick(parent)
+		case <-d.wake:
+			d.runTick(parent)
 		}
 	}
 }
@@ -234,10 +289,7 @@ const (
 // of time leaves off where the next one starts, so hosts that hang delay the
 // others but never keep them from being looked up.
 func (d *DynDNSResolver) tickOnce(ctx context.Context) {
-	d.mu.Lock()
-	hosts := make([]string, len(d.hosts))
-	copy(hosts, d.hosts)
-	d.mu.Unlock()
+	hosts := d.currentHosts()
 
 	for start, i := d.next, 0; i < len(hosts) && ctx.Err() == nil; i++ {
 		at := (start + i) % len(hosts)
@@ -245,6 +297,12 @@ func (d *DynDNSResolver) tickOnce(ctx context.Context) {
 		d.next = (at + 1) % len(hosts)
 	}
 	if ctx.Err() == context.Canceled {
+		return
+	}
+
+	// The hosts can change during the lookups. Allows the new ones need must
+	// not go; the cycle that change asked for removes the rest.
+	if !slices.Equal(d.currentHosts(), hosts) {
 		return
 	}
 
@@ -263,6 +321,16 @@ func (d *DynDNSResolver) tickOnce(ctx context.Context) {
 		}
 		d.mu.Unlock()
 	}
+}
+
+// currentHosts brings the hosts up to date and returns a copy.
+func (d *DynDNSResolver) currentHosts() []string {
+	if d.refresh != nil {
+		d.refresh()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.hosts)
 }
 
 // resolveAll is retained for backward compatibility with existing tests.

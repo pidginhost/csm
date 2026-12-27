@@ -27,6 +27,10 @@ func EffectiveFirewallConfig(cfg *Config) *firewall.FirewallConfig {
 		return &effective
 	}
 	effective.TCPIn = appendUniquePort(effective.TCPIn, cfg.Challenge.ListenPort)
+	// A set list replaces tcp_in for IPv6; an empty one inherits it.
+	if len(effective.TCP6In) > 0 {
+		effective.TCP6In = appendUniquePort(effective.TCP6In, cfg.Challenge.ListenPort)
+	}
 	effective.RestrictedTCP = removePort(effective.RestrictedTCP, cfg.Challenge.ListenPort)
 	return &effective
 }

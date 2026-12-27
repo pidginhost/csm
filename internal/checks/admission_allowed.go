@@ -2,7 +2,6 @@ package checks
 
 import (
 	"net/netip"
-	"slices"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -96,14 +95,8 @@ func RangeCollateral(cfg *config.Config, p netip.Prefix) (string, bool) {
 	if cidrIntersectsInfra(cidr, cfg.InfraIPs, firewallInfra) {
 		return "infra_range", true
 	}
-	if reason := autoSubnetExemptReason(cidr, dosExemptNets(cfg)); reason != "" {
+	if reason := autoSubnetExemptReason(cidr, dosExemptNets(cfg), config.TrustedProxies(cfg)); reason != "" {
 		return reason, true
-	}
-	if slices.ContainsFunc(knownProxyPrefixes, p.Overlaps) {
-		return "cdn_edge_range", true
-	}
-	if config.TrustedProxies(cfg).Overlaps(p) {
-		return "trusted_proxy_range", true
 	}
 	return "", false
 }

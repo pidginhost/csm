@@ -824,8 +824,11 @@ func fwLookup() {
 		}
 	}
 
-	// Check CF whitelist
-	cfIPv4, cfIPv6 := firewall.LoadCFState(cfg.StatePath)
+	// Check CF whitelist. The saved list outlives cloudflare.enabled.
+	var cfIPv4, cfIPv6 []string
+	if cfg.Cloudflare.Enabled {
+		cfIPv4, cfIPv6 = firewall.LoadCFState(cfg.StatePath)
+	}
 	for _, cidr := range append(cfIPv4, cfIPv6...) {
 		_, network, err := net.ParseCIDR(cidr)
 		if err == nil && network.Contains(parsedIP) {

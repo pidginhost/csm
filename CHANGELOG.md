@@ -108,6 +108,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A new or promoted administrator on a Joomla, Drupal, Magento, OpenCart or PrestaShop site is still reported if the scan that found it was interrupted.
 - A new external script in WordPress options is still reported if the scan that found it was interrupted.
 - CSM now also masks database, FTP and numbered mailbox passwords, and passphrases, in the command lines it records.
+- `csm firewall restart` and `apply-confirmed` now also apply added and removed hostnames in `infra_ips` and `dyndns_hosts`, so a removed hostname loses its access.
 
 ### Changed
 
@@ -157,6 +158,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The GitLab deploy script no longer exposes its access token to other local users while it downloads or saves it. Rotate the token on shared hosts.
 - Challenge pages now refuse oversized form posts, which could fill the temporary disk space of the server.
 - After a restart, new findings from a returning source join its most recent open incident again, so repeat blocks keep getting longer.
+- Automatic subnet blocks no longer cut off visitors behind a trusted proxy or a known CDN edge, and existing ones that do are removed.
+- With the challenge port gate on, the challenge port is no longer open to everyone when `infra_ips` entries overlap or the gate cannot be installed.
+- A program that takes the challenge port before CSM is no longer reachable from everywhere, and `csm firewall restart` no longer opens a challenge port without its gate.
 
 ### Fixed
 
@@ -364,6 +368,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Fixed link alerts now clear while the folder of another account cannot be read.
 - Realtime scans no longer quarantine PHP files that only declare a method named like a shell command or build commands from server paths.
 - Realtime scans no longer report obfuscated code in large PHP applications whose own functions have names ending in `eval`.
+- Visitors whose challenge is extended can still reach the challenge page on older kernels, instead of being locked out when the first challenge would have ended.
+- IPv6 visitors can reach the challenge page when `tcp6_in` is set, instead of timing out and being blocked.
+- Block replies and alerts no longer say web traffic is still accepted from Cloudflare addresses after Cloudflare support is turned off.
 
 ## [4.24.0] - 2026-12-26
 

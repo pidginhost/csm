@@ -81,12 +81,12 @@ func (e *Engine) fillCloudflareSets(ipv4, ipv6 []string) error {
 		elems6 = appendIntervalSetElements(elems6, start, end)
 	}
 	if len(elems4) > 0 {
-		if err := e.conn.SetAddElements(e.setCFWhitelist, normalizeIntervalElements(elems4)); err != nil {
+		if err := e.conn.SetAddElements(e.setCFWhitelist, NormalizeIntervalElements(elems4)); err != nil {
 			return fmt.Errorf("adding CF IPv4 elements: %w", err)
 		}
 	}
 	if len(elems6) > 0 {
-		if err := e.conn.SetAddElements(e.setCFWhitelist6, normalizeIntervalElements(elems6)); err != nil {
+		if err := e.conn.SetAddElements(e.setCFWhitelist6, NormalizeIntervalElements(elems6)); err != nil {
 			return fmt.Errorf("adding CF IPv6 elements: %w", err)
 		}
 	}
@@ -98,10 +98,13 @@ func (e *Engine) CloudflareIPs() (ipv4, ipv6 []string) {
 	return LoadCFState(e.statePath)
 }
 
-// CloudflareCovers reports whether ip is inside a cached Cloudflare range,
+// CloudflareCovers reports whether ip is inside an installed Cloudflare range,
 // meaning a block of it leaves TCP 80/443 reachable (the CF accept precedes
-// the blocked drop in the input chain).
+// the blocked drop in the input chain). The saved list is no guide: it stays
+// behind when Cloudflare support is turned off.
 func (e *Engine) CloudflareCovers(ip string) bool {
-	v4, v6 := LoadCFState(e.statePath)
+	e.mu.Lock()
+	v4, v6 := e.cloudflare4, e.cloudflare6
+	e.mu.Unlock()
 	return CloudflareRangesCover(v4, v6, ip)
 }

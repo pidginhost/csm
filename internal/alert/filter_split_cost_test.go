@@ -70,6 +70,13 @@ func TestSplitByClassLoadsCloudflareRangesOnce(t *testing.T) {
 		{Check: "http_ua_spoof", Severity: Critical, SourceIP: "203.0.113.41", Message: "User-Agent spoof from 203.0.113.41 again"},
 		{Check: "ftp_auth_failure_realtime", Severity: High, SourceIP: "203.0.113.41", Message: "FTP authentication failed from 203.0.113.41"},
 	}
+	// With Cloudflare off the firewall accepts none of its ranges, so the
+	// block answers the web findings too, whatever the saved list holds.
+	assertSplit(t, cfg, web, nil, web)
+	if loads != 0 {
+		t.Fatalf("Cloudflare loads = %d with Cloudflare off, want 0", loads)
+	}
+	cfg.Cloudflare.Enabled = true
 	assertSplit(t, cfg, web, web[1:3], []Finding{web[0], web[3]})
 	if loads != 1 {
 		t.Fatalf("Cloudflare loads = %d for one batch, want 1", loads)
