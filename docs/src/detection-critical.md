@@ -307,6 +307,7 @@ These rules decide what builds the score:
 
 - The attack database counts a finding only against the source address the finding carries as a structured field.
 - Addresses that appear only in message text, such as a connection's destination, a process name or a file path, never build a score.
+- A ModSecurity escalation counts once each time CSM raises it. Single denied requests and their summaries are not counted, because they describe the same traffic and can come from ordinary visitors.
 - Raw mail and SMTP login failures are not counted. The mail and SMTP brute-force detectors decide those blocks.
 - The score retains evidence attributed to the server itself.
 

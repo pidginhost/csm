@@ -58,6 +58,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
+- Addresses that CSM blocks for web application firewall hits now appear on the Threat page with an attack score.
 - A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
 - Demoting a WordPress user now removes the role on every site of a network, and the command fails when it changed no role.
 - PHP cleaning now leaves a file for review when it cannot tell whether the remaining code is safe. Some plugin and theme main files need this.

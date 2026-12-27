@@ -46,6 +46,8 @@ var (
 		"mail_account_compromised":    attackdb.AttackBruteForce,
 		"mail_bruteforce":             attackdb.AttackBruteForce,
 		"mail_subnet_spray":           attackdb.AttackBruteForce,
+		"modsec_block_escalation":     attackdb.AttackWAFBlock,
+		"modsec_csm_block_escalation": attackdb.AttackWAFBlock,
 		"pam_bruteforce":              attackdb.AttackBruteForce,
 		"pam_login":                   attackdb.AttackAuthSuccess,
 		"smtp_bruteforce":             attackdb.AttackBruteForce,

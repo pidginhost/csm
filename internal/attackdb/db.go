@@ -107,10 +107,12 @@ var checkToAttack = map[string]AttackType{
 	"http_ua_spoof":               AttackRecon,
 	"wp_comment_flood":            AttackRecon,
 
-	// WAF: no emitted check maps here today. The two names this table once
-	// listed were never emitted by any release, so WAF blocks have never
-	// built local reputation through this database; mapping the real
-	// ModSecurity block names is a scoring decision recorded in the roadmap.
+	// WAF: only the escalation, raised once a source has earned a block. The
+	// single denies and their summaries describe the same requests, and
+	// denies also reach ordinary visitors, so counting them would score one
+	// piece of traffic twice and customers as attackers.
+	"modsec_block_escalation":     AttackWAFBlock,
+	"modsec_csm_block_escalation": AttackWAFBlock,
 
 	// cPanel/webmail login
 	// Successful, post-authentication events. They are RECORDED, because they
