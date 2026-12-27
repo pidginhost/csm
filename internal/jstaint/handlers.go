@@ -116,8 +116,8 @@ func isReactHandlerProp(name string) bool {
 	}
 }
 
-// addEventListenerHandler matches both the receiver form el.addEventListener and
-// the bare unshadowed-global form, returning the event name and handler value.
+// addEventListenerHandler matches the receiver form, el.addEventListener or
+// el["addEventListener"], and the bare unshadowed-global form, returning the event name and handler value.
 func addEventListenerHandler(call *js.CallExpr) (string, js.IExpr, bool) {
 	if len(call.Args.List) < 2 {
 		return "", nil, false
@@ -125,16 +125,12 @@ func addEventListenerHandler(call *js.CallExpr) (string, js.IExpr, bool) {
 	if call.Args.List[0].Rest || call.Args.List[1].Rest {
 		return "", nil, false
 	}
-	switch callee := call.X.(type) {
-	case *js.DotExpr:
-		if name, ok := staticStringOrIdent(callee.Y); !ok || name != "addEventListener" {
+	callee := ungroupExpr(call.X)
+	if v, ok := callee.(*js.Var); ok {
+		if !isGlobalRef(v, "addEventListener") {
 			return "", nil, false
 		}
-	case *js.Var:
-		if !isGlobalRef(callee, "addEventListener") {
-			return "", nil, false
-		}
-	default:
+	} else if name, _, ok := memberAccess(callee); !ok || name != "addEventListener" {
 		return "", nil, false
 	}
 	eventName, ok := staticStringOrIdent(ungroupExpr(call.Args.List[0].Value))

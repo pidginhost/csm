@@ -174,6 +174,8 @@ CSM limits the work it repeats for calls nested in each other. A file built to e
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 
+A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property, or a React key prop. Method and property names are read in dot form and as a quoted name in brackets.
+
 A variable that a nested function uses is followed between callbacks, wherever it is declared. A key handler and the timer that sends its buffer can both sit inside a wrapper function.
 
 It runs inside the scheduled deep scan, on the same file snapshots as the YARA pass. It is independent of the YARA backend and has its own rolling cursor.

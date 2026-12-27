@@ -24,6 +24,11 @@ func TestDiscoverHandlers_AllRegistrationForms(t *testing.T) {
 		"addEventListener":           `el.addEventListener("keyup",function(e){e;});`,
 		"grouped event name":         `el.addEventListener(("keyup"),function(e){e;});`,
 		"bare addEventListener":      `addEventListener("keydown",function(e){e;});`,
+		"bracket listener":           `document["addEventListener"]("keydown",function(e){e;});`,
+		"grouped listener":           `(document.addEventListener)("keydown",function(e){e;});`,
+		"grouped bracket listener":   `(document[("addEventListener")])("keydown",function(e){e;});`,
+		"grouped bare listener":      `(addEventListener)("keydown",function(e){e;});`,
+		"optional bracket listener":  `document?.["addEventListener"]("keydown",function(e){e;});`,
 		"react object prop":          `var o={onKeyDown:function(e){e;}};`,
 		"quoted react object prop":   `var o={"onKeyDown":function(e){e;}};`,
 		"arrow handler":              `document.onkeydown=(e)=>e;`,
@@ -59,6 +64,8 @@ func TestDiscoverHandlers_NonKeyRegistrationsIgnored(t *testing.T) {
 		"lowercase react key":     `var o={onkeydown:function(e){e;}};`,
 		"computed react key":      `var o={["onKeyDown"]:function(e){e;}};`,
 		"method call value":       `el.addEventListener("keydown",this.handleKey);`,
+		"other bracket method":    `el["removeEventListener"]("keydown",function(e){e;});`,
+		"unknown bracket method":  `el[addEventListener]("keydown",function(e){e;});`,
 		"spread event argument":   `el.addEventListener(..."keydown",function(e){e;});`,
 		"spread handler argument": `el.addEventListener("keydown",...function(e){e;});`,
 		"react object method":     `var o={onKeyDown(e){e;}};`,
@@ -83,9 +90,11 @@ func TestDiscoverHandlers_GeneratorExcluded(t *testing.T) {
 func TestDiscoverHandlers_ShadowedGlobalAddEventListenerExcluded(t *testing.T) {
 	// A local addEventListener is not the DOM global, so the bare call form must
 	// not be treated as a handler registration.
-	src := `function addEventListener(t,f){f;}addEventListener("keydown",function(e){e;});`
-	if sites := discover(t, src); len(sites) != 0 {
-		t.Errorf("discovered %d handlers through a shadowed addEventListener, want 0", len(sites))
+	for _, call := range []string{"addEventListener", "(addEventListener)"} {
+		src := `function addEventListener(t,f){f;}` + call + `("keydown",function(e){e;});`
+		if sites := discover(t, src); len(sites) != 0 {
+			t.Errorf("discovered %d handlers through a shadowed %s, want 0", len(sites), call)
+		}
 	}
 }
 

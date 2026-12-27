@@ -480,3 +480,11 @@ func TestInterproc_LegitimateWrappedKeyHandlersStayClean(t *testing.T) {
 		t.Run(name, func(t *testing.T) { mustNotDetect(t, src) })
 	}
 }
+
+func TestInterproc_ComputedListenerRegistrationIsReachable(t *testing.T) {
+	for _, call := range []string{`document["addEventListener"]`, `(document.addEventListener)`} {
+		firstResult(t, call+`("keydown",function(e){fetch("/c?k="+e.key);});`)
+		firstResult(t, `var k="";document.onkeydown=function(e){k+=e.key;};`+call+
+			`("visibilitychange",function(){navigator.sendBeacon("/c",k);});`)
+	}
+}

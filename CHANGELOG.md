@@ -19,6 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
 - When a file matches several signature rules, the realtime alert and automatic quarantine now follow the most serious one.
 - The deep scan now follows keystrokes through closures, so it finds more JavaScript keyloggers.
+- The deep scan now recognises more ways in which JavaScript keyloggers attach to the keyboard.
 
 ### Changed
 
