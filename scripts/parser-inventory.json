@@ -608,6 +608,7 @@
     "internal/wpcheck.ParseChecksumResponse": "internal/wpcheck.FuzzChecksumReply",
     "internal/wpcheck.ParseVersionContent": "internal/wpcheck.FuzzVersionFile",
     "internal/wpcheck.pluginZipChecksums": "internal/wpcheck.FuzzPluginArchive",
+    "internal/yara.unquoted": "internal/yara.FuzzUnitCommand",
     "internal/yaraipc.DecodeScanReply": "internal/yaraipc.FuzzDecodeScanReply",
     "internal/yaraworker.decodeArgs": "internal/yaraworker.FuzzWorkerRuleCount",
     "internal/yaraworker.decodeRuleCount": "internal/yaraworker.FuzzWorkerRuleCount",

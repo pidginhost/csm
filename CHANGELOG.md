@@ -57,6 +57,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now checks every HTML page of a site against its malware signatures as soon as the page is written, with or without a login form.
 - Scheduled scans now report a suspicious systemd unit command however long its line is, and crafted unit files no longer slow them down.
 - Systemd units that run a temporary program or a network tool before or after the main command, or on a continued line, are now reported.
+- Systemd units that hide a temporary path or a network tool behind quotes or escapes in a command are now reported.
 
 ### Changed
 

@@ -479,6 +479,11 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"quoted.service":      []byte(strings.Repeat("\"ExecStart=/bin/sh nc ", 28_000)),
 			"preparing.service":   []byte("ExecStartPre=/bin/sh -c '" + strings.Repeat("mkdir -p /tmp/a;", 40_000)),
 			"prepared.service":    []byte(strings.Repeat("ExecStartPre=mkdir -p /tmp/a\n", 22_000)),
+			"backslashes.service": []byte("ExecStart=/bin/x " + strings.Repeat(`\`, 600_000) + " a"),
+			"escapes.service":     []byte("ExecStart=/bin/x " + strings.Repeat(`\x41\n\\s`, 65_000)),
+			"split.service":       []byte("ExecStartPost=/bin/x " + strings.Repeat(`/t"m"p`, 100_000)),
+			"names.service":       []byte(strings.Repeat("ExecA'", 100_000)),
+			"local.service":       []byte("ExecStartPost=/usr/bin/wget " + strings.Repeat("-q http://localhost/ ", 28_000) + "x"),
 		}},
 		{"spam_chinese_seo", map[string][]byte{
 			"open_hidden.html":   []byte("<html>" + strings.Repeat("display:none ", 45_000) + "\u535a\u5f69 href='https://a'"),

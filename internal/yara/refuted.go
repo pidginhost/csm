@@ -3,6 +3,8 @@ package yara
 import (
 	"bytes"
 	"regexp"
+	"strconv"
+	"unicode/utf8"
 )
 
 // MatchRefuted reports whether a rule match on content is disproved. A few
@@ -50,6 +52,7 @@ var (
 	unitProcess = regexp.MustCompile(`/(?:proc|dev)/`)
 	unitElse    = regexp.MustCompile(unitOther)
 	unitComment = regexp.MustCompile(`^[ \t]*[#;]`)
+	unitEscape  = regexp.MustCompile(`\\+(?:x[0-9A-Fa-f]{2}|[0-7]{3}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[abfnrstv])?`)
 	unitNewline = regexp.MustCompile(`(?:\r\n?|\n\r?)\x00?|\x00`)
 	// Only commands that prepare or remove files and can start nothing.
 	unitPrepares = regexp.MustCompile(`^\s*[-@:+!]*(?:` + unitPrepare + `(?: [^;\x00]*)?|` + unitBin + `(?:ba|da)?sh +-[a-z]*c +["']\s*` +
@@ -68,7 +71,8 @@ func suspiciousUnit(content []byte) bool {
 	if bytes.ContainsAny(content, "\r\x00") {
 		newer = unitNewline.ReplaceAll(content, []byte("\n"))
 	}
-	return suspiciousLines(newer, true) || suspiciousLines(content, false)
+	// Only these characters are read differently.
+	return suspiciousLines(newer, true) || bytes.ContainsAny(content, "\r\x00#;") && suspiciousLines(content, false)
 }
 
 // suspiciousLines reads lines as systemd does: a backslash at the end joins the
@@ -87,7 +91,7 @@ func suspiciousLines(content []byte, skipComments bool) bool {
 			continue
 		}
 		// Anywhere on the line, as in a script that writes a unit.
-		if start := unitStart.FindIndex(line); start != nil && unitSuspect.Match(line[start[1]:]) {
+		if start := unitStart.FindIndex(line); start != nil && (unitSuspect.Match(line[start[1]:]) || unitSuspect.Match(unquoted(line[start[1]:]))) {
 			return true
 		}
 		name, command, _ := bytes.Cut(line, []byte("="))
@@ -105,12 +109,40 @@ func suspiciousCommand(command []byte) bool {
 	if unitPrepares.Match(command) || unitLocalCall.Match(command) {
 		return false
 	}
+	return suspiciousWords(command) || suspiciousWords(unquoted(command))
+}
+
+func suspiciousWords(command []byte) bool {
 	for _, m := range unitTmp.FindAllSubmatch(command, -1) {
 		if !unitOwnDir.Match(m[1]) || unitProcess.Match(m[1]) {
 			return true
 		}
 	}
 	return unitElse.Match(command)
+}
+
+// unquoted is the command with its escapes decoded and without the quotes and
+// backslashes that can split a word.
+func unquoted(command []byte) []byte {
+	decoded := unitEscape.ReplaceAllFunc(command, func(escape []byte) []byte {
+		code := bytes.TrimLeft(escape, `\`)
+		// An even number of backslashes leaves a letter as it is.
+		if len(code) == 0 || len(code) == 1 && len(escape)%2 == 1 {
+			return code
+		}
+		// What Go cannot decode is a space.
+		char, _, _, err := strconv.UnquoteChar(`\`+string(code), 0)
+		if err != nil {
+			char = ' '
+		}
+		return utf8.AppendRune(nil, char)
+	})
+	return bytes.Map(func(char rune) rune {
+		if char == '"' || char == '\'' || char == '\\' {
+			return -1
+		}
+		return char
+	}, decoded)
 }
 
 const (
