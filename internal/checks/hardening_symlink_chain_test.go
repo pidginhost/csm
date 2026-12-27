@@ -291,6 +291,32 @@ func TestSymlinkBelowPathMaxIsReported(t *testing.T) {
 	}
 }
 
+// What a process link opens depends on the process that follows it.
+func TestSymlinkThroughProcessDirectories(t *testing.T) {
+	withAccountHomeRoots(t, "/home")
+	withJailMountRoots(t)
+	for target, want := range map[string]int{
+		"/proc": 1, "/proc/self": 1, "/proc/thread-self": 1, "/proc/123": 1, "/proc/self/task": 1, "/proc/123/task/123": 1,
+		"/proc/self/root/proc": 1, "/dev/fd/..": 1, "/proc/thread-self/../../../self": 1,
+		"/proc/self/cwd": 1, "/proc/self/cwd/home/bob/f": 1, "/proc/self/cwd/../../bob/f": 1, "/proc/self/task/12/cwd/f": 1,
+		"/proc/thread-self/cwd/f": 1, "/proc/123/cwd/f": 1, "/dev/fd/../cwd/f": 1, "/proc/thread-self/../../cwd/home/bob/f": 1,
+		"/proc/self/root/../home/bob/f": 1, "/proc/thread-self/../../../self/root/home/bob/f": 1,
+
+		"/proc/cpuinfo": 0, "/proc/self/mounts": 0, "/proc/self/fd/1": 0, "/dev/fd/1": 0, "/proc/self/cwdx": 0,
+		"/proc/self/root/../home/alice/x": 0, "/process": 0,
+	} {
+		links := map[string]string{"/home/alice/public_html/a": target, "/dev/fd": "/proc/self/fd"}
+		withMockOS(t, &linkedOS{links: links, mockOS: mockOS{
+			readDir: func(string) ([]os.DirEntry, error) { return []os.DirEntry{symlinkDirEntry{name: "a"}}, nil },
+		}})
+		var findings []alert.Finding
+		scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 4, &findings)
+		if len(findings) != want {
+			t.Errorf("target %q: findings = %+v, want %d", target, findings, want)
+		}
+	}
+}
+
 // Only root's own links in a linked directory outside the account are ordinary.
 func TestSymlinkInLinkedDirectoryCountsForEveryOwner(t *testing.T) {
 	withAccountHomeRoots(t, "/home")

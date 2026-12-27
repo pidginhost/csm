@@ -350,13 +350,28 @@ func (s *symlinkScan) follow(link string) string {
 			continue
 		}
 		next := filepath.Join(cur, name)
-		if procRootPrefix.FindString(next) == next {
+		// /proc/self would name CSM instead of the process that opens the link.
+		// What its links lead to is known without reading them.
+		procLink := true
+		switch {
+		case procRootPrefix.FindString(next) == next:
 			cur = "/"
+		case next == "/proc/thread-self":
+			cur = "/proc/self/task/0"
+		case procCwd.MatchString(next):
+			s.report("Symlink through the working directory of a process: "+link, "User: "+s.user+"\nWhat it opens depends on the process that follows it", link)
+			return ""
+		default:
+			procLink = false
+		}
+		if procLink {
+			if s.judge(link, filepath.Join(cur, rest)) {
+				return ""
+			}
 			continue
 		}
-		// A home can itself be root's link to another volume. /proc/self would
-		// name CSM instead of the process that opens the link.
-		if strings.HasPrefix(s.homeDir+"/", next+"/") || strings.HasPrefix(next, "/proc/self") || strings.HasPrefix(next, "/proc/thread-self") {
+		// A home can itself be root's link to another volume.
+		if strings.HasPrefix(s.homeDir+"/", next+"/") || strings.HasPrefix(next, "/proc/self") {
 			cur = next
 			continue
 		}
@@ -431,6 +446,12 @@ func (s *symlinkScan) judge(link, target string) bool {
 		return true
 	}
 
+	// A process directory holds links to the filesystem root
+	if procDirectory.MatchString(resolved) {
+		s.report(fmt.Sprintf("Symlink to a process directory: %s -> %s", link, target), "User: "+s.user, link)
+		return true
+	}
+
 	// Check if target points to sensitive system files, or to a directory
 	// that contains them or the accounts
 	if symlinkTargetSensitive(resolved) {
@@ -451,7 +472,11 @@ func (s *symlinkScan) report(message, details, link string) {
 	})
 }
 
-var procRootPrefix = regexp.MustCompile(`^(?:/proc/(?:self|thread-self|[0-9]+)(?:/task/[0-9]+)?/root)+(?:/|$)`)
+var (
+	procRootPrefix = regexp.MustCompile(`^(?:/proc/(?:self|thread-self|[0-9]+)(?:/task/[0-9]+)?/root)+(?:/|$)`)
+	procCwd        = regexp.MustCompile(`^/proc/(?:self|[0-9]+)(?:/task/[0-9]+)?/cwd$`)
+	procDirectory  = regexp.MustCompile(`^/proc(?:/(?:self|thread-self|[0-9]+)(?:/task(?:/[0-9]+)?)?)?$`)
+)
 
 func symlinkTargetSensitive(target string) bool {
 	for _, prefix := range []string{"/etc/shadow", "/etc/passwd", "/root/"} {
