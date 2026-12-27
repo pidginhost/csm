@@ -81,8 +81,8 @@ func TestRefusedDaemonStartRestoresOverdueFirewallRollback(t *testing.T) {
 				t.Fatalf("refused start: err=%v output=%s", err, out)
 			}
 
-			if _, err := os.Stat(request); (err == nil) != tc.written {
-				t.Fatalf("restore handed to the helper: %v, want %v; output=%s", err == nil, tc.written, out)
+			if _, statErr := os.Stat(request); (statErr == nil) != tc.written {
+				t.Fatalf("restore handed to the helper: %v, want %v; output=%s", statErr == nil, tc.written, out)
 			}
 			want := refused
 			if tc.restored {

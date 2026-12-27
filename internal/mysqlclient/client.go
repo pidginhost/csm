@@ -829,14 +829,14 @@ func (s RootSchema) ExecSession(ctx context.Context, stmts ...string) error {
 		return err
 	}
 	err = withAccount(ctx, creds, maxResultBytes, func(ctx context.Context, db *sql.DB) error {
-		conn, err := db.Conn(ctx)
-		if err != nil {
-			return err
+		conn, connErr := db.Conn(ctx)
+		if connErr != nil {
+			return connErr
 		}
 		defer func() { _ = conn.Close() }()
 		for _, stmt := range stmts {
-			if _, err := conn.ExecContext(ctx, stmt); err != nil {
-				return err
+			if _, execErr := conn.ExecContext(ctx, stmt); execErr != nil {
+				return execErr
 			}
 		}
 		return nil
