@@ -127,6 +127,7 @@ type scopeFacts struct {
 	callNodes  []*ast.ExprFunctionCall
 	callSites  []callSite
 	calls      map[string]bool
+	declared   map[string]bool // bare names of the functions of the whole file
 	vars       map[string]bool
 	varNodes   []*ast.ExprVariable
 	// compared holds the reads StmtIf proved equal to a quoted string.
@@ -141,6 +142,7 @@ type scopeFacts struct {
 	properties map[ast.Vertex]string
 	iterators  map[*ast.StmtForeach]iteratorCall
 	writes     []ast.Vertex
+	choices    []ast.Vertex // see factVisitor.choice
 	// fetches grades the whole file's calls whose fetch path was resolved: the
 	// fetch itself, or the call to a helper that returns the content. Shared
 	// by every scope; see sourceGrades and callGrades.
@@ -759,6 +761,7 @@ type resolvedCallIndex struct {
 	fetches       fetchGrades
 	helperTargets map[ast.Vertex]ast.Vertex
 	compared      map[*ast.ExprVariable]bool
+	declared      map[string]bool
 }
 
 // resolve returns the call under its canonical name.
@@ -780,6 +783,13 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 		fetches:       f.fetches,
 		helperTargets: f.helperTargets,
 		compared:      f.compared,
+		declared:      f.declared,
+	}
+	if index.declared == nil {
+		index.declared = make(map[string]bool, len(f.funcs))
+		for _, fn := range f.funcs {
+			index.declared[calleeName(fn.Name)] = true
+		}
 	}
 	for _, call := range f.callNodes {
 		if span, ok := spanOf(call); ok {
@@ -799,6 +809,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out.fetches = index.fetches
 	out.properties = index.properties
 	out.compared = index.compared
+	out.declared = index.declared
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
 	for i, call := range out.callNodes {
 		out.callNodes[i] = index.resolve(call)
