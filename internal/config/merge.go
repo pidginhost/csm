@@ -7,17 +7,23 @@ import (
 )
 
 // CollisionFn is invoked when DeepMergeTracked detects a scalar in the
-// overlay overwriting a different scalar in the base. Identical-value
+// overlay overwriting a different scalar in the base, or a null clearing a
+// mapping or a sequence, reported as replacedCollection. Identical
 // rewrites are not reported because the operator cannot act on them.
 // keyPath uses dotted YAML notation rooted at the document
 // ("mail_logs.source"); top-level keys have no parent.
 type CollisionFn func(keyPath, oldVal, newVal string)
+
+const replacedCollection = "(section or list)"
 
 // DeepMerge merges overlay into base in place and returns base.
 // Both inputs must be DocumentNodes. Rules:
 //   - mapping ∩ mapping → key-by-key recurse
 //   - sequence ∩ sequence → append (base then overlay), with duplicate
 //     scalar entries removed from all-scalar lists
+//   - an empty overlay value ("firewall:" with nothing below it) over a
+//     mapping or sequence -> base stays; a written-out null still replaces it,
+//     because lists append and nothing else can clear one
 //   - any other combination → overlay replaces base
 //
 // AliasNodes are treated as opaque scalars: an overlay alias replaces the
@@ -27,7 +33,7 @@ func DeepMerge(base, overlay *yaml.Node) *yaml.Node {
 }
 
 // DeepMergeTracked is DeepMerge with an optional collision callback. The
-// callback fires once per scalar-vs-scalar override across the document
+// callback fires once per scalar override across the document
 // tree. Callers can pass nil for the previous DeepMerge behaviour.
 func DeepMergeTracked(base, overlay *yaml.Node, onCollision CollisionFn) *yaml.Node {
 	if base == nil || overlay == nil {
@@ -248,12 +254,24 @@ func mergeNodesAt(b, o *yaml.Node, path string, onCollision CollisionFn) {
 		mergeMapAt(b, o, path, onCollision)
 	case b.Kind == yaml.SequenceNode && o.Kind == yaml.SequenceNode:
 		b.Content = dedupScalarSequence(append(b.Content, o.Content...))
+	case b.Kind != yaml.ScalarNode && isUnsetOverlay(o, path):
 	default:
-		if onCollision != nil && b.Kind == yaml.ScalarNode && o.Kind == yaml.ScalarNode && b.Value != o.Value {
-			onCollision(path, b.Value, o.Value)
+		if onCollision != nil && o.Kind == yaml.ScalarNode {
+			if b.Kind == yaml.ScalarNode && b.Value != o.Value {
+				onCollision(path, b.Value, o.Value)
+			} else if b.Kind != yaml.ScalarNode && o.ShortTag() == "!!null" {
+				// Any other scalar here fails to load, and may be a secret.
+				onCollision(path, replacedCollection, "null")
+			}
 		}
 		*b = *o
 	}
+}
+
+// isUnsetOverlay reports a null that carries no instruction: a value left
+// empty, or a whole document that is null, where a reset has no meaning.
+func isUnsetOverlay(o *yaml.Node, path string) bool {
+	return o.Kind == yaml.ScalarNode && o.ShortTag() == "!!null" && (o.Value == "" || path == "")
 }
 
 // dedupScalarSequence removes duplicate scalar entries (by value+tag),

@@ -1535,6 +1535,8 @@ Fragments load in lexicographic order by filename, so use a numeric prefix. Scal
 | Map | Merges recursively. |
 | Scalar | Replaces the value from the main file. |
 | List | Appends in fragment order. An all-scalar list drops duplicate entries and keeps the first occurrence. A structured list such as `webui.tokens` keeps every entry. |
+| Nothing after the key, over a map or list | Ignored. A section whose keys are all commented out, or a file with only comments, keeps the values from the main file. |
+| `null` or `~`, over a map or list | Clears it, so the built-in default applies. Use this to drop a list before a later fragment sets a new one. The load prints a line naming the fragment and the key. |
 
 ### Ownership and permissions
 

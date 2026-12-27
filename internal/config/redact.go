@@ -29,12 +29,14 @@ var sensitiveScalarPaths = map[string]struct{}{
 	"integrity.binary_hash":                      {},
 	"integrity.config_hash":                      {},
 	"integrity.confd_hash":                       {},
+	"mcp.tokens":                                 {},
 	"reputation.abuseipdb_key":                   {},
 	"reputation.rspamd.token":                    {},
 	"reputation.upstream.token":                  {},
 	"sentry.dsn":                                 {},
 	"webui.auth_token":                           {},
 	"webui.metrics_token":                        {},
+	"webui.tokens":                               {},
 }
 
 // Redact returns a copy of the config with sensitive fields replaced.

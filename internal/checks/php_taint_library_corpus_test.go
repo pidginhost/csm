@@ -57,6 +57,8 @@ var libraryGaps = map[string]string{
 	"prestashop/PrestaShop-8.1.7/translations/default/Install.xlf":                          "partial_parse",
 	"updraftplus/updraftplus/backup.php":                                                    "partial_parse",
 	"updraftplus/updraftplus/vendor/guzzlehttp/guzzle/UPGRADING.md":                         "partial_parse",
+	// Quotes PHP code that calls file().
+	"wp-cli/wp-cli-2.11.0/features/context.feature": "partial_parse",
 }
 
 type libraryResult struct {

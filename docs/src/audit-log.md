@@ -311,7 +311,7 @@ These optional fields let a replay recover a finding's incident kind, correlatio
 
 ### Process context
 
-Exec and outbound-connection findings on BPF-backed hosts carry an optional `process` object. It holds the PID, PPID, UID, user, cPanel account (when known), comm, exe, sanitized cmdline, and a parent chain. In the cmdline, `<redacted>` replaces recognized passwords, tokens, authorization headers and URL credentials.
+Exec and outbound-connection findings on BPF-backed hosts carry an optional `process` object. It holds the PID, PPID, UID, user, cPanel account (when known), comm, exe, sanitized cmdline, and a parent chain. In the cmdline, `<redacted>` replaces recognized passwords, passphrases, tokens, authorization headers and URL credentials.
 
 The field is omitted when no context is available, so existing parsers that ignore unknown keys see no schema change.
 
@@ -366,7 +366,7 @@ Before a record is written, CSM replaces these values in the record's message, d
 
 - recognized password fields,
 - API tokens,
-- command-line secrets,
+- command-line secrets, including database, FTP and numbered password options and passphrases,
 - cPanel session identifiers.
 
 Repeated and quoted values are all covered, including the displayed form of NUL-separated arguments.

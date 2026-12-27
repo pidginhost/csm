@@ -339,9 +339,9 @@ When comparing the write and include paths, CSM resolves constants using the nam
 | `curl_exec`, `curl_multi_getcontent`, `fsockopen`, `pfsockopen`, `stream_socket_client` | Always, whatever the argument. |
 | `wp_remote_get`, `wp_remote_post`, `wp_remote_request`, their `wp_safe_remote_` forms, `wp_remote_retrieve_body` | Always, whatever the argument. |
 | `ob_get_clean`, `ob_get_contents`, `ob_get_flush` | After a `curl_exec` in the same function whose result is not used, because the response is then in the output buffer. After a `readfile` in the same function, the path of `readfile` decides. |
-| `file_get_contents`, `fopen` | When the path can carry an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme, or starts with a value the requester sends. |
+| `file_get_contents`, `file`, `fopen` | When the path can carry an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme, or starts with a value the requester sends. |
 
-`file_get_contents` and `fopen` are dual-use. Only these two calls have their path inspected. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way needs a second opinion from YARA (see [Severity](#severity)).
+`file_get_contents`, `file` and `fopen` are dual-use. Only these three calls have their path inspected. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way needs a second opinion from YARA (see [Severity](#severity)).
 
 #### How the path is followed
 

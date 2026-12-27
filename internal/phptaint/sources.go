@@ -38,7 +38,9 @@ var alwaysRemote = map[string]bool{
 }
 
 // dualUse functions return either local or remote content, so their argument
-// decides. fread, fgets and stream_get_contents are deliberately excluded:
+// decides. file returns the content as a list of lines.
+//
+// fread, fgets and stream_get_contents are deliberately excluded:
 // they take a stream resource, never a path, so their argument carries no
 // locality signal. readfile is excluded because it returns a byte count, not
 // the content it writes, so no fetched bytes can flow from its return value;
@@ -46,6 +48,7 @@ var alwaysRemote = map[string]bool{
 // For stream readers, the acquiring fopen or fsockopen call is already the
 // source and its tainted handle carries through the expression.
 var dualUse = map[string]bool{
+	"file":              true,
 	"file_get_contents": true,
 	"fopen":             true,
 }

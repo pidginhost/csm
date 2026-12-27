@@ -38,6 +38,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP taint analysis now finds code cut out of a downloaded page before it runs.
 - PHP taint analysis now finds downloaded code that one function passes to another through an argument, an object property or a global variable.
 - PHP taint analysis now finds downloaded code stored through `$GLOBALS` in another superglobal such as `$_SESSION`.
+- PHP taint analysis now finds remote code that a script downloads line by line before running it.
 - Crafted PHP files can no longer hold up a scan by making taint analysis slow.
 - One PHP file that keeps stopping the taint analyzer no longer pauses analysis of other accounts.
 - PHP taint analysis now covers more WordPress and socket functions that download content, and responses captured from page output.
@@ -104,6 +105,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports a WordPress administrator added after its first scan of the site, whatever registration date the account carries.
 - A new or promoted administrator on a Joomla, Drupal, Magento, OpenCart or PrestaShop site is still reported if the scan that found it was interrupted.
 - A new external script in WordPress options is still reported if the scan that found it was interrupted.
+- CSM now also masks database, FTP and numbered mailbox passwords, and passphrases, in the command lines it records.
 
 ### Changed
 
@@ -328,6 +330,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
 - Applying ModSecurity changes keeps other administrators' changes and rejects empty requests.
 - The Settings page now refuses numbers outside a field's limits and names the field. Clearing a field that has a default no longer fails.
+- An empty section or comment-only file in `conf.d` no longer resets settings from `csm.yaml`; write `null` to clear a list there.
+- A Web UI or MCP token written in `conf.d` where the token list belongs is no longer printed in the log.
 - Settings now warns when a drop-in file keeps a saved change from taking effect, instead of reporting it as applied.
 - The Rules page and the state export now report suppression rules that cannot be read, instead of showing none.
 - Settings and Verified Bots keep your edits when a save is refused because the configuration changed, and say what to do next.
