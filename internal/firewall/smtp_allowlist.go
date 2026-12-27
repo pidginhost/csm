@@ -4,19 +4,22 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"slices"
 	"strconv"
+
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // smtpAllowlistLookupUser is the user-database accessor that
-// resolveSMTPAllowedUIDs goes through. Production binds it to
+// SMTPAllowedUIDs goes through. Production binds it to
 // user.Lookup; tests can swap a fixture so unit tests do not depend on
 // /etc/passwd of the host they run on.
 var smtpAllowlistLookupUser = user.Lookup
 
-// resolveSMTPAllowedUIDs returns the deduplicated list of UIDs that are
+// SMTPAllowedUIDs returns the deduplicated list of UIDs that are
 // allowed to open outbound SMTP connections when smtp_block is on.
 //
-// Two UIDs are unconditional:
+// Unconditional:
 //   - 0 (root): operator commands, csm itself, system tools.
 //   - mailnull: exim's queue-runner runs as this user on cPanel; if it
 //     is dropped, queued mail never leaves the host even though cPanel
@@ -24,12 +27,14 @@ var smtpAllowlistLookupUser = user.Lookup
 //     the worst possible failure mode for a security firewall, so we
 //     allow it unconditionally rather than rely on the operator
 //     remembering to list it under smtp_allow_users.
+//   - the other mail server users platform knows, for the same reason.
+//     Only as system users: a hosted account can claim an unused name.
 //
 // `allowUsers` is the operator-supplied set; each entry is resolved
 // through smtpAllowlistLookupUser. Unknown or unparseable entries are
 // reported to stderr (matching the legacy behavior in createOutputChain)
 // and skipped, so a typo in the YAML does not crash the firewall engine.
-func resolveSMTPAllowedUIDs(allowUsers []string) []uint32 {
+func SMTPAllowedUIDs(allowUsers []string) []uint32 {
 	// Cap the size hint so a pathological config (or future caller bug)
 	// cannot drive a multi-gigabyte allocation; the +2 covers root and
 	// mailnull which are added unconditionally below.
@@ -52,6 +57,17 @@ func resolveSMTPAllowedUIDs(allowUsers []string) []uint32 {
 
 	if u, err := smtpAllowlistLookupUser("mailnull"); err == nil {
 		if uid, parseErr := strconv.ParseUint(u.Uid, 10, 32); parseErr == nil {
+			add(uint32(uid))
+		}
+	}
+
+	mta := platform.LocalMTAIdentities(platform.Detect())
+	for _, name := range slices.Concat(mta.Users, mta.SystemUsers) {
+		u, err := smtpAllowlistLookupUser(name)
+		if err != nil {
+			continue
+		}
+		if uid, parseErr := strconv.ParseUint(u.Uid, 10, 32); parseErr == nil && uid < 1000 {
 			add(uint32(uid))
 		}
 	}

@@ -31,12 +31,39 @@ type emailStatsResponse struct {
 	FrozenCount      int  `json:"frozen_count"`
 	// OldestAgeSeconds is the age of the oldest queued message; left out
 	// when the queue is empty or could not be read.
-	OldestAgeSeconds *int             `json:"oldest_age_seconds,omitempty"`
-	SMTPBlock        bool             `json:"smtp_block"`
-	SMTPAllowUsers   []string         `json:"smtp_allow_users"`
-	SMTPPorts        []int            `json:"smtp_ports"`
-	PortFlood        []portFloodEntry `json:"port_flood"`
-	TopSenders       []senderEntry    `json:"top_senders"`
+	OldestAgeSeconds *int `json:"oldest_age_seconds,omitempty"`
+	// SMTPBlock, SMTPAllowUsers and SMTPPorts are the settings; SMTPApplied
+	// is what the firewall enforces, left out when it restricts no mail.
+	SMTPApplied    *smtpApplied     `json:"smtp_applied,omitempty"`
+	SMTPBlock      bool             `json:"smtp_block"`
+	SMTPAllowUsers []string         `json:"smtp_allow_users"`
+	SMTPPorts      []int            `json:"smtp_ports"`
+	PortFlood      []portFloodEntry `json:"port_flood"`
+	TopSenders     []senderEntry    `json:"top_senders"`
+}
+
+type smtpApplied struct {
+	Ports []int    `json:"ports"`
+	Users []string `json:"users"`
+	IPv6  bool     `json:"ipv6"`
+}
+
+// smtpApplied is the outbound mail restriction in force, or nil. The
+// settings do not prove one: the firewall may be off or still run older
+// rules.
+func (s *Server) smtpApplied() *smtpApplied {
+	if s.provider == nil {
+		return nil
+	}
+	block := s.provider.AutomationStatus().FirewallSMTPBlock
+	if block == nil {
+		return nil
+	}
+	applied := &smtpApplied{Ports: block.Ports, Users: []string{}, IPv6: block.IPv6}
+	for _, uid := range block.UIDs {
+		applied.Users = append(applied.Users, checks.LookupUser(uid))
+	}
+	return applied
 }
 
 type portFloodEntry struct {
@@ -62,7 +89,7 @@ func (s *Server) apiEmailStats(w http.ResponseWriter, _ *http.Request) {
 	resp.QueueSize, resp.QueueUnavailable = q.Size, q.Unavailable
 	resp.FrozenCount, resp.OldestAgeSeconds = q.Frozen, q.OldestAgeSeconds
 
-	// Firewall config
+	resp.SMTPApplied = s.smtpApplied()
 	fw := cfg.Firewall
 	resp.SMTPBlock = fw.SMTPBlock
 	resp.SMTPAllowUsers = fw.SMTPAllowUsers

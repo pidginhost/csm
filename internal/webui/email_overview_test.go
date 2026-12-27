@@ -9,12 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/antispam"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/mailstats"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -77,6 +80,7 @@ func TestEmailOverviewTotals(t *testing.T) {
 	s.cfg.EmailProtection.Antispam.Enabled = true
 	s.cfg.Thresholds.MailQueueWarn, s.cfg.Thresholds.MailQueueCrit = 500, 2000
 	s.cfg.Firewall = &firewall.FirewallConfig{SMTPBlock: true}
+	s.SetHealthProvider(statusFakeProvider{automation: health.AutomationStatus{FirewallSMTPBlock: &health.FirewallSMTPBlock{Ports: []int{25}}}})
 	// The counter's clock runs in a zone east of UTC; the API still sends
 	// every instant in UTC.
 	clock := time.Date(2026, 10, 20, 13, 0, 0, 0, time.UTC).In(time.FixedZone("east", 3*3600))
@@ -102,6 +106,53 @@ func TestEmailOverviewTotals(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %s: %s", want, body)
 		}
+	}
+}
+
+// The page reports the restriction the kernel enforces. The setting alone
+// proves nothing: the firewall may be off, or not restarted since the edit.
+func TestEmailPageShowsTheAppliedSMTPRestriction(t *testing.T) {
+	stubQueue(t, "0\n", "")
+	passwd := filepath.Join(t.TempDir(), "passwd")
+	if err := os.WriteFile(passwd, []byte("root:x:0:0::/root:/bin/sh\nmailnull:x:47:47::/var:/bin/false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(checks.SwapUIDCacheForTest(passwd))
+	applied := &health.FirewallSMTPBlock{Ports: []int{25, 587}, UIDs: []uint32{0, 47}, IPv6: true}
+
+	for _, tc := range []struct {
+		name       string
+		configured bool
+		applied    *health.FirewallSMTPBlock
+	}{
+		{"applied", true, applied},
+		{"set but not applied", true, nil},
+		{"still applied after the setting went off", false, applied},
+		{"off", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t, "tok")
+			s.cfg.Firewall = &firewall.FirewallConfig{SMTPBlock: tc.configured, SMTPPorts: []int{465}, SMTPAllowUsers: []string{"typo"}}
+			s.SetHealthProvider(statusFakeProvider{automation: health.AutomationStatus{FirewallSMTPBlock: tc.applied}})
+
+			overview, _ := getOverview(t, s, "")
+			if overview.SMTPRestricted != (tc.applied != nil) || overview.SMTPConfigured != tc.configured {
+				t.Errorf("overview restricted=%v configured=%v", overview.SMTPRestricted, overview.SMTPConfigured)
+			}
+			rec := httptest.NewRecorder()
+			s.apiEmailStats(rec, httptest.NewRequest(http.MethodGet, "/api/v1/email/stats", nil))
+			var stats emailStatsResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+				t.Fatal(err)
+			}
+			var want *smtpApplied
+			if tc.applied != nil {
+				want = &smtpApplied{Ports: []int{25, 587}, Users: []string{"root", "mailnull"}, IPv6: true}
+			}
+			if stats.SMTPBlock != tc.configured || !reflect.DeepEqual(stats.SMTPApplied, want) {
+				t.Errorf("stats setting=%v applied=%+v, want %v and %+v", stats.SMTPBlock, stats.SMTPApplied, tc.configured, want)
+			}
+		})
 	}
 }
 

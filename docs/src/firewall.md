@@ -35,7 +35,7 @@ If CSM cannot read its saved blocks and allowances, `csm firewall status` shows 
 | **IPv4 options drop** | Drops inbound IPv4 TCP packets that carry IP options. See [IPv4 options drop](#ipv4-options-drop). |
 | **Rate limiting** | Meters SYN floods, UDP floods, connection rate and concurrent connections. See [Rate limits](#rate-limits). |
 | **Country blocking** | Drops new connections from the countries you list. See [Country blocking](#country-blocking). |
-| **Outbound SMTP restriction** | Restricts outbound SMTP by UID, to prevent spam from compromised accounts. |
+| **Outbound SMTP restriction** | Restricts outbound SMTP by UID, to prevent spam from compromised accounts. See [Outbound mail restriction](#outbound-mail-restriction). |
 | **Local port locks** | Lets only listed users and root open new connections to a port on this host. See [Local port locks](#local-port-locks). |
 | **Subnet/CIDR blocking** | Blocks whole ranges, with automatic escalation from individual IPs and safety guards for infra, local and allowed addresses. |
 | **Repeat-offender escalation** | Lengthens the block to 30 days after repeated temp blocks. |
@@ -142,6 +142,21 @@ Downloads require a free MaxMind account. See [GeoIP](geoip.md). Without an acco
 - CSM refuses an update if another update is writing lists in the same folder or the database changed while the worker read it. Retry after the other update finishes.
 
 [Allow rules and infrastructure addresses](#allowlist-precedence) are checked before the country block.
+
+### Outbound mail restriction
+
+`firewall.smtp_block` lets only root, the host's own mail server and the users in `smtp_allow_users` open new connections to `smtp_ports` on other hosts. It works the same with and without a `tcp_out` list. Websites can still send through the mail server on this host.
+
+- The mail server is recognized by its system user, such as `mailnull`, `postfix` or `Debian-exim`. List any other mail service's user in `smtp_allow_users`.
+- An address in `infra_ips` is no exception. An account that must send straight to your own relay needs an entry in `smtp_allow_users`.
+- IPv6 mail is restricted only while `firewall.ipv6` is on.
+
+Before you turn it on, or restart into a version that starts to apply it, see which accounts it cuts off:
+
+- `csm doctor`, `csm validate --deep` and the Web UI firewall save name the users with a mail connection open to another host at that moment.
+- The daemon raises a firewall warning before it applies the rules. It also names the accounts that [direct SMTP detection](direct-smtp-egress.md) saw in the last 7 days. Turn that detection on first for a fuller list.
+
+The Email page shows the restriction the live rules enforce, with its ports and users. It says so when the setting is on but not applied, for example while the firewall is off or not restarted since the change. `automation.firewall_smtp_block` in the status API holds the same data.
 
 ### Passive FTP range
 
@@ -503,7 +518,7 @@ What the check takes into account:
 - A hostname in `infra_ips` counts only through its saved addresses. Before the first firewall start there are none, so a peer covered only by a hostname is still listed.
 - Traffic between two addresses of this host is skipped, because the firewall accepts the loopback device.
 - IPv6 connections are skipped while `firewall.ipv6` is off.
-- Outbound mail ports under `smtp_block` are skipped, because that policy is decided per user.
+- Outbound mail ports under `smtp_block` are judged per user. See [Outbound mail restriction](#outbound-mail-restriction).
 - A port published by a container is forwarded past the port lists, so its clients are not listed.
 - UDP is not checked.
 
@@ -563,7 +578,7 @@ This catches the daemon's own egress and whatever has been declared. For other p
 
 #### Mail ports under `smtp_block`
 
-On a restricted output chain, `smtp_block` installs per-user accepts for the mail ports ahead of the port rules, and those ports never get a port rule of their own.
+`smtp_block` installs per-user accepts for the mail ports ahead of the port rules, and those ports never get a port rule of their own. This holds without an outbound port list too.
 
 - The daemon runs as root, so its alert mail gets no warning when `tcp_out` omits a port that `smtp_block` still lets root reach.
 - A port declared for another service still warns under `smtp_block`, because a port declaration cannot prove that service's user is allowed.

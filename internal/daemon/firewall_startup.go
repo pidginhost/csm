@@ -91,6 +91,8 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 		return
 	}
 
+	d.reportSMTPBlock(effectiveFirewall)
+
 	engine, err := retryFirewallStartup(d.stopCh, ops.delays, func() (*firewall.Engine, error) {
 		return d.prepareFirewall(effectiveFirewall, ops)
 	})

@@ -314,6 +314,7 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 			out.FirewallLocalPortLocks = append(out.FirewallLocalPortLocks, port)
 		}
 		slices.Sort(out.FirewallLocalPortLocks)
+		out.FirewallSMTPBlock = (*health.FirewallSMTPBlock)(engine.SMTPRestriction())
 	}
 	if mgr := rollback.Global(); mgr != nil {
 		st := mgr.Status()

@@ -190,6 +190,12 @@ func (c *FirewallConfig) restrictedOutputNeedsIPv4Bypass() bool {
 	return len(c.TCPOut) == 0 && len(c.UDPOut) == 0
 }
 
+// SMTPRestricted reports whether the output chain limits mail ports to the
+// allowed users. It does not depend on an outbound port list.
+func (c *FirewallConfig) SMTPRestricted() bool {
+	return c.SMTPBlock && len(c.SMTPPorts) > 0
+}
+
 // ExemptKnownMailProviders reports whether bundled mail-provider ranges are
 // included in the DoS-exempt set. Defaults to true when unset.
 func (c *FirewallConfig) ExemptKnownMailProviders() bool {

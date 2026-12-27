@@ -589,7 +589,7 @@ var settingsSections = []SettingsSection{
 			{YAMLPath: "dyndns_hosts", Type: "[]string", Label: "DynDNS hosts", Help: "Resolved every 5 minutes and merged into the trusted set.", FieldGroup: FieldGroupGeoDynDNS},
 
 			{YAMLPath: "smtp_block", Type: "bool", Label: "Block outbound SMTP", Help: "When enabled, only smtp_allow_users may originate outbound mail. Verify allow list first.", FieldGroup: FieldGroupSMTPControls},
-			{YAMLPath: "smtp_allow_users", Type: "[]string", Label: "SMTP allow users", Help: "root is always allowed.", FieldGroup: FieldGroupSMTPControls},
+			{YAMLPath: "smtp_allow_users", Type: "[]string", Label: "SMTP allow users", Help: "root and the mail server's own users are always allowed.", FieldGroup: FieldGroupSMTPControls},
 			{YAMLPath: "smtp_ports", Type: "[]int", Label: "SMTP ports", FieldGroup: FieldGroupSMTPControls},
 			{YAMLPath: "local_port_locks", Type: "[]string", Label: "Local port locks", Help: "PORT:user,user. Only these users and root may open new connections to the port on this host.", FieldGroup: FieldGroupSMTPControls},
 

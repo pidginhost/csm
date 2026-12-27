@@ -34,7 +34,7 @@ Process names are never a standalone allow condition. A hosted account renaming 
 
 The known MTA users are mail, mailnull, postfix, dovecot, dovenull and mailman, plus exim on cPanel.
 
-On non-cPanel hosts, Stalwart's stalwart and stalwart-mail users are also recognized when their UID is below 1000. Hosted UIDs do not receive this automatic exemption, even when they use a Stalwart username.
+On non-cPanel hosts, Exim's exim and Debian-exim users and Stalwart's stalwart and stalwart-mail users are also recognized when their UID is below 1000. Hosted UIDs do not receive this automatic exemption, even when they use one of these names.
 
 ### Allowed users
 

@@ -875,6 +875,30 @@ test('protection card lists four plain lines', async () => {
     assert.equal(page.document.getElementById('email-status-strip'), null, 'the old status strip is still there');
 });
 
+// The setting is not proof: the page says what the firewall enforces.
+test('the page says when smtp_block is set but not applied', async () => {
+    const page = emailPage({ url: 'https://csm.example.test/email?tab=sending' });
+    await answerAll(page, {
+        '/api/v1/email/overview': overview({}, { smtp_restricted: false, smtp_configured: true }),
+        '/api/v1/email/stats': Object.assign({}, FIREWALL, { smtp_applied: undefined })
+    });
+    const tile = page.document.getElementById('prot-smtp');
+    assert.match(flat(tile), /open, setting not applied/);
+    assert.match(tile.querySelector('.status-dot').className, /status-red/);
+    const line = page.document.getElementById('email-sending-firewall');
+    assert.match(flat(line), /open, setting not applied/);
+    assert.match(line.querySelector('.status-dot').className, /status-red/);
+    assert.doesNotMatch(flat(line), /restricted|Allowed users/);
+});
+
+test('the page says when the restriction leaves IPv6 out', async () => {
+    const page = emailPage({ url: 'https://csm.example.test/email?tab=sending' });
+    await answerAll(page, {
+        '/api/v1/email/stats': Object.assign({}, FIREWALL, { smtp_applied: { ports: [25], users: ['root'], ipv6: false } })
+    });
+    assert.match(flat(page.document.getElementById('email-sending-firewall')), /restricted for IPv4 only/);
+});
+
 test('protection says when antispam is off or rspamd is down', async () => {
     const page = emailPage();
     await answerAll(page, {
@@ -1401,13 +1425,15 @@ test('Sending accounts loads the SMTP firewall when first shown', async () => {
     await settle();
     assert.equal(stats().length, 1);
     page.respond('/api/v1/email/stats', 200, { queue_size: 0, queue_warn: 100, queue_crit: 500, frozen_count: 0, smtp_block: true,
-        smtp_allow_users: ['alice', 'bob'], smtp_ports: [25, 587], port_flood: [{ port: 25, proto: 'tcp', hits: 10, window_seconds: 60 }],
+        smtp_allow_users: ['carol'], smtp_ports: [465], smtp_applied: { ports: [25, 587], users: ['alice', 'bob'], ipv6: true }, port_flood: [{ port: 25, proto: 'tcp', hits: 10, window_seconds: 60 }],
         top_senders: [{ domain: 'shop.example.com', count: 12 }] });
     await settle();
     const fw = page.document.getElementById('email-sending-firewall');
     assert.equal(fw.children.length, 1, 'the SMTP firewall is more than one line');
     assert.match(flat(fw), /restricted/i);
+    assert.match(flat(fw), /25, 587/);
     assert.match(flat(fw), /alice, bob/);
+    assert.doesNotMatch(flat(fw), /IPv4|carol|465/);
     assert.match(flat(fw), /Port 25: 10 \/ 60s/);
     tab.dispatchEvent(new page.window.Event('shown.bs.tab'));
     await settle();
@@ -3374,7 +3400,7 @@ function abuseEvent(extra) {
         trigger_count: 40, detected_at: AT, sites: [] }, extra);
 }
 
-const FIREWALL = { smtp_block: true, smtp_allow_users: ['root'], smtp_ports: [25], port_flood: [], top_senders: [] };
+const FIREWALL = { smtp_applied: { ports: [25], users: ['root'], ipv6: true }, smtp_block: true, smtp_allow_users: ['root'], smtp_ports: [25], port_flood: [], top_senders: [] };
 
 // sendingPage opens Sending accounts from its address and answers what it
 // reads; every route not given gets an empty list.
@@ -4357,7 +4383,7 @@ test('an older SMTP firewall answer cannot replace a newer one', async () => {
     const [older, newer] = page.pending('/api/v1/email/stats');
     assert.ok(newer, 'the timer did not read the SMTP firewall again');
     newer.settled = true;
-    newer.resolve(jsonResponse(200, Object.assign({}, FIREWALL, { smtp_block: false })));
+    newer.resolve(jsonResponse(200, Object.assign({}, FIREWALL, { smtp_applied: undefined, smtp_block: false })));
     await settle();
     older.settled = true;
     older.resolve(jsonResponse(200, FIREWALL));

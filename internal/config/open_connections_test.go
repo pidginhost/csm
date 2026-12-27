@@ -36,6 +36,7 @@ func procAddr(t *testing.T, raw string) string {
 type testSocket struct {
 	local, remote string
 	listen        bool
+	uid           int
 }
 
 func listening(local string) testSocket { return testSocket{local: local, listen: true} }
@@ -65,8 +66,8 @@ func useTCPTable(t *testing.T, sockets ...testSocket) {
 		if strings.HasPrefix(s.local, "[") {
 			name = "tcp6"
 		}
-		fmt.Fprintf(tables[name], "%4d: %s %s %s 00000000:00000000 00:00000000 00000000     0        0 %d 1 0000000000000000 100 0 0 10 0\n",
-			i, procAddr(t, s.local), procAddr(t, remote), state, 1000+i)
+		fmt.Fprintf(tables[name], "%4d: %s %s %s 00000000:00000000 00:00000000 00000000 %5d        0 %d 1 0000000000000000 100 0 0 10 0\n",
+			i, procAddr(t, s.local), procAddr(t, remote), state, s.uid, 1000+i)
 	}
 	for name, b := range tables {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(b.String()), 0o600); err != nil {

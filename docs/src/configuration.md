@@ -1013,8 +1013,8 @@ firewall:
   deny_temp_ip_limit: 500               # max temporary blocked IPs; 0 = unlimited for existing blocking; admission forecasts then plan for 10000; a negative value reads as 0 with a warning
 
   # Outbound SMTP restriction
-  smtp_block: false                     # block outgoing mail except allowed users
-  smtp_allow_users: [cpanel, mailman]   # extra outbound SMTP users, also exempt from direct SMTP egress detection and BPF enforcement; root and mailnull are always allowed
+  smtp_block: false                     # block outgoing mail except allowed users, with or without a tcp_out list
+  smtp_allow_users: [cpanel, mailman]   # extra outbound SMTP users, also exempt from direct SMTP egress detection and BPF enforcement; root and the host's mail server users are always allowed
   smtp_ports: [25,465,587]
 
   # Local port locks: "PORT:user,user"; only these users and root may open

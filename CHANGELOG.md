@@ -9,8 +9,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Highlights
+
+- With `smtp_block` on, accounts can no longer send mail directly on hosts without an outbound port list. A firewall warning and `csm doctor` name the accounts affected.
+
 ### Security
 
+- `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - CSM refuses YARA Forge updates that refer to other files.
@@ -106,6 +111,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- The Email page now shows the outbound mail restriction the firewall applies, and says when the setting is on but not applied.
+- `smtp_block` no longer stops the host's own Postfix, Exim or Stalwart server from sending mail when its user is not listed.
 - The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
 - If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
 - Invalid cPanel update times no longer lower the severity of password change alerts.
