@@ -49,6 +49,10 @@ func TestEximFilterHiddenDestinationsAreReported(t *testing.T) {
 		"if as a charset":  {`headers charset if ` + deliver, exfil},
 		"if in a failure":  {`if a is b then fail text if endif ` + deliver, exfil},
 		"if as a folder":   {`if a is a then save then else save if endif ` + deliver, exfil},
+		"trusted run":      {`pipe "/usr/local/cpanel/bin/autorespond ${run{/home/u/x.sh}}"`, pipe},
+		"trusted header":   {`pipe "/usr/local/cpanel/bin/autorespond $h_x-to:"`, pipe},
+		"trusted escape":   {`pipe "/usr/local/cpanel/bin/autorespond \"\\x24{run{/home/u/x.sh}}\""`, pipe},
+		"trusted literal":  {`pipe "/usr/local/cpanel/bin/autorespond \"\\N\\x24{run{/home/u/x.sh}}\""`, pipe},
 		"split in a word":  {`pipe /home/u/x(1).sh`, pipe},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -70,6 +74,7 @@ func TestEximFilterHiddenDestinationsAreReported(t *testing.T) {
 		"own comment":    `unseen deliver "bob@example.com (Bob)"`,
 		"real comment":   "# deliver evil@drop.example\nsave \"$home/mail/x\" # pipe \"/x\"",
 		"autoresponder":  `pipe "/usr/local/cpanel/bin/autorespond bob@example.com /home/u/.autorespond"`,
+		"own responder":  `pipe "/usr/local/cpanel/bin/autorespond $local_part@${domain} /home/u/.autorespond"`,
 		"cPanel failure": `if $h_subject: contains "deliver" then fail text "unseen deliver evil@drop.example" endif`,
 		"vacation":       `if personal then mail to $reply_address subject "Re: $h_subject:" text "deliver \"evil@drop.example\"" once $home/.v endif`,
 	} {

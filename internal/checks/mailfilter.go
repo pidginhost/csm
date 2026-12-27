@@ -41,7 +41,8 @@ type filterAction struct {
 	unseen            bool
 	knownSuppressible bool
 	matchesAll        bool
-	// unresolved marks a destination the mail system works out at delivery.
+	// unresolved marks a destination or command the mail system works out at
+	// delivery.
 	unresolved bool
 }
 
@@ -354,6 +355,9 @@ func parseEximFilter(content string) ([]filterRule, error) {
 				action.arg = expandEximEscapes(s.item(eximSpace).text)
 			case "pipe":
 				action.arg = s.item(eximSpace).text
+				// Exim expands the arguments of a filter pipe after it has
+				// unquoted them, so an escape there can hide the "$".
+				action.unresolved = strings.ContainsAny(eximOwnAddress.ReplaceAllLiteralString(action.arg, ""), `$\`)
 			case "mail", "vacation":
 				s.skipMailOptions()
 			}
@@ -905,7 +909,8 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 					hasLocalCopy = true
 				}
 			case "pipe":
-				if !isSafePipe(a.arg) {
+				// An expansion can run any command, whatever the program is.
+				if a.unresolved || !isSafePipe(a.arg) {
 					add(filterFinding{
 						severity: alert.Critical,
 						check:    "email_filter_pipe",
