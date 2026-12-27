@@ -1216,7 +1216,7 @@ If the real-time watcher loses events in a burst of changes, it checks every for
 
 CSM scans both Exim and Sieve filters. In Exim conditions, quoted text stays literal even when it contains escaped quotes. CSM reads words, escapes and comments in Exim filters as Exim does. If a filter exceeds the size or work limit, CSM reports the scan as incomplete.
 
-Exim runs a filter file as an Exim filter, a Sieve script or a plain list of forwards, depending on its first line. CSM reads the file the same way. In a plain list, `:include:` counts as an external forward.
+Exim runs a filter file as an Exim filter, a Sieve script or a plain list of forwards, depending on its first line. CSM reads the file the same way. In a plain list, `:include:` counts as an external forward. So does a line with an open quote or comment, or one that ends in a backslash.
 
 A filter pipe to a cPanel mail program is reported when its arguments hold an escape or an expansion other than the mailbox's own address, because an expansion can run any command.
 
