@@ -175,7 +175,7 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 		return script.unknownRisk(p.ctx, pid)
 	}
 	risk := p.judgePath(path)
-	if script.behindTitle && risk != nil && risk.severity == alert.Critical && !ownScript(pid, path) {
+	if script.behindTitle && risk != nil && risk.severity == alert.Critical && !ownScript(pid, getProcessUID(pid), path) {
 		// Anybody can put a title in front of a script and delete that script,
 		// so only a script the title can have named speaks for the process.
 		if held, _ := p.siteHolds(pid, script.name); held {
@@ -220,13 +220,13 @@ func (p *phpScripts) pathBelowSite(pid string, script phpScript) string {
 		return ""
 	}
 	sites, _ := p.sites()
-	found := ""
+	user, found := getProcessUID(pid), ""
 	for root := range sites.roots {
 		for _, path := range pathsBelow(root, script.name) {
 			if _, err := osFS.Lstat(path); err != nil {
 				continue
 			}
-			own, other := workerSite(pid, root)
+			own, other := workerSite(user, root)
 			if other {
 				continue
 			}
@@ -256,15 +256,16 @@ func (p *phpScripts) pathBelowTemp(pid string, script phpScript) string {
 	if !script.tail {
 		return ""
 	}
+	user := getProcessUID(pid)
 	for _, dir := range quarantineExtraRoots {
-		found := p.search(pid, filepath.Join("/proc", pid, "root", dir), dir, script.name, func(path string, link bool) (string, bool) {
-			if strings.HasSuffix(path, script.name) && ownScript(pid, path) {
+		found := p.search(user, filepath.Join("/proc", pid, "root", dir), dir, script.name, func(path string, link bool) (string, bool) {
+			if strings.HasSuffix(path, script.name) && ownScript(pid, user, path) {
 				return path, true
 			}
 			// Anybody can link to the files of another account.
-			if link && ownScript(pid, path) {
+			if link && ownScript(pid, user, path) {
 				for _, path := range pathsBelow(path, script.name) {
-					if ownScript(pid, path) {
+					if ownScript(pid, user, path) {
 						return path, true
 					}
 				}
@@ -284,13 +285,13 @@ func (p *phpScripts) pathBelowTemp(pid string, script phpScript) string {
 // workerSite reports whether a site is of the worker's account or of another
 // one. Neither is certain when root or a service owns the directory of a site
 // outside every home.
-func workerSite(pid, root string) (own, other bool) {
+func workerSite(user, root string) (own, other bool) {
 	for _, dir := range []string{root, homeAccountRoot(root)} {
 		info, err := osFS.Stat(dir)
 		if err != nil {
 			continue
 		}
-		if processOwns(pid, info) {
+		if userOwns(user, info) {
 			return true, false
 		}
 		uid, _, err := ownerFromInfo(info)
@@ -300,18 +301,18 @@ func workerSite(pid, root string) (own, other bool) {
 }
 
 // siteHolds reports whether a site that can be of the worker's account has a
-// script whose path ends in name. sure is false when a site can have one that CSM does not
-// find.
+// script whose path ends in name. sure is false when a site can have one that
+// CSM does not find.
 func (p *phpScripts) siteHolds(pid, name string) (held, sure bool) {
 	sites, sure := p.sites()
-	owned := false
+	user, owned := getProcessUID(pid), false
 	for root := range sites.roots {
-		own, other := workerSite(pid, root)
+		own, other := workerSite(user, root)
 		if other {
 			continue
 		}
 		owned = owned || own
-		found := p.search(pid, root, root, name, func(path string, link bool) (string, bool) {
+		found := p.search(user, root, root, name, func(path string, link bool) (string, bool) {
 			if strings.HasSuffix(path, name) {
 				return path, true
 			}
@@ -346,7 +347,7 @@ type phpSearch struct {
 // a script. fits also reports false for a place it cannot look into. The
 // process sees dir as shown. Links are not followed. The answer is kept, not
 // the names: many workers can ask the same, an account can have many files.
-func (p *phpScripts) search(pid, dir, shown, name string, fits func(path string, link bool) (string, bool)) *phpSearch {
+func (p *phpScripts) search(user, dir, shown, name string, fits func(path string, link bool) (string, bool)) *phpSearch {
 	// A name is part of a command line, which can be longer than any path.
 	if len(name) >= unix.PathMax {
 		return &phpSearch{whole: true}
@@ -355,7 +356,6 @@ func (p *phpScripts) search(pid, dir, shown, name string, fits func(path string,
 	if err != nil {
 		return &phpSearch{whole: !procReadFailed(err)}
 	}
-	user := getProcessUID(pid)
 	for _, s := range p.searches {
 		if s.user == user && s.dir == shown && s.name == name && os.SameFile(s.info, info) {
 			return s
@@ -580,18 +580,18 @@ func scriptInCwd(pid, cwd, name string) bool {
 	if systemTempDir(filepath.Join(cwd, name)) == "" {
 		return true
 	}
-	return processOwns(pid, info)
+	return userOwns(getProcessUID(pid), info)
 }
 
-// ownScript reports whether the process sees a file of its own account at path.
-func ownScript(pid, path string) bool {
+// ownScript reports whether the process sees a file of this user at path.
+func ownScript(pid, user, path string) bool {
 	info, err := osFS.Lstat("/proc/" + pid + "/root" + path)
-	return err == nil && !info.IsDir() && processOwns(pid, info)
+	return err == nil && !info.IsDir() && userOwns(user, info)
 }
 
-func processOwns(pid string, info os.FileInfo) bool {
+func userOwns(user string, info os.FileInfo) bool {
 	uid, _, err := ownerFromInfo(info)
-	return err == nil && strconv.Itoa(uid) == getProcessUID(pid)
+	return err == nil && strconv.Itoa(uid) == user
 }
 
 // followScriptPath resolves links as far as the path exists. The walk stops
