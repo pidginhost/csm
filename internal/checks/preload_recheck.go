@@ -48,6 +48,9 @@ const (
 	// An entry that nobody could vouch for is asked about again after this.
 	preloadDoubtTTL = 24 * time.Hour
 
+	// No real library comes near this. A sparse one of any size is free to make.
+	preloadDigestLimit = 256 << 20
+
 	preloadUnverified = "CSM cannot verify a new entry in "
 )
 
@@ -454,7 +457,8 @@ type preloadAnswer struct {
 }
 
 // preloadLibraryDigest names the content behind an entry. Unlike an inode it
-// survives a reboot and a copy. It is empty when the content cannot be read.
+// survives a reboot and a copy. It is empty when the content cannot be read or
+// is too large to read.
 func preloadLibraryDigest(name string) string {
 	file, err := openSiteSettings(name, 0)
 	if err != nil {
@@ -462,7 +466,7 @@ func preloadLibraryDigest(name string) string {
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
-	if err != nil {
+	if err != nil || info.Size() > preloadDigestLimit {
 		return ""
 	}
 	h := sha256.New()

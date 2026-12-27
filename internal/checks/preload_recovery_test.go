@@ -566,3 +566,37 @@ func TestPreloadCorruptReserveCannotPreventRecovery(t *testing.T) {
 		t.Fatal("removed unrelated file")
 	}
 }
+
+// A sparse file costs its owner nothing and would keep the daemon reading for
+// hours. It gets no digest, and the second answer still takes it off.
+func TestPreloadHugeLibraryIsNotRead(t *testing.T) {
+	for family, info := range preloadFamilies {
+		t.Run(family, func(t *testing.T) {
+			h, st, _, calls, known := preloadAttack(t, info)
+			foreign, packaged := h.library(t, "foreign.so"), h.library(t, "packaged.so")
+			h.owned = []string{packaged}
+			for _, lib := range []string{foreign, packaged} {
+				if err := os.Truncate(lib, preloadDigestLimit+1); err != nil {
+					t.Fatal(err)
+				}
+				if digest := preloadLibraryDigest(lib); digest != "" {
+					t.Fatalf("read a library over the limit: %q", digest)
+				}
+			}
+			putFile(t, h.file, known+foreign+"\n"+packaged+"\n")
+			removed, unverified := h.respond(t, st)
+			if len(removed) != 1 || !strings.Contains(removed[0], foreign) || len(unverified) != 0 || h.content(t) != known+packaged+"\n" {
+				t.Fatalf("removed %q, unverified %q, content %q", removed, unverified, h.content(t))
+			}
+			settled, owned := settledPreload(st, []string{packaged})
+			if len(settled) != 1 || len(owned) != 0 {
+				t.Errorf("settled %q, owned %q, want a doubt", settled, owned)
+			}
+			before := *calls
+			h.respond(t, st)
+			if *calls != before {
+				t.Error("taken off the list again the same day")
+			}
+		})
+	}
+}
