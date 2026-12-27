@@ -239,8 +239,8 @@ func (a *analysis) argumentList(st *state, list value) []value {
 				break
 			}
 			args := []value{}
-			for i := range len(o.fields) {
-				args = append(args, a.readField(st, list, fieldKeyOfName(strconv.Itoa(i))))
+			for range o.fields.all {
+				args = append(args, a.readField(st, list, fieldKeyOfName(strconv.Itoa(len(args)))))
 			}
 			return args
 		}
@@ -464,7 +464,7 @@ func lacksMethod(st *state, v value, name string) bool {
 		if o == nil || o.wildMay || o.array || o.kind != kindGeneric {
 			return false
 		}
-		if _, ok := o.fields[name]; ok {
+		if o.fields.get(name) != nil {
 			return false
 		}
 	}
@@ -562,7 +562,7 @@ func (a *analysis) carriesKey(st *state, v value) bool {
 	for ref := range v.allocs {
 		if o := st.object(ref); o != nil {
 			a.budget.work++
-			if o.union(a.vars, &a.budget.work).hot() || o.hot() {
+			if o.hot(st) {
 				return true
 			}
 		}
@@ -574,19 +574,8 @@ func (a *analysis) carriesKey(st *state, v value) bool {
 func (v value) hot() bool { return len(v.scalar) != 0 || v.host&hostKeyEvent != 0 }
 
 // hot reports whether a property of o is a key or its event.
-func (o *object) hot() bool {
-	if o.elem.hot() || o.wild.hot() || len(o.xhrURL) != 0 || len(o.xhrHeader) != 0 {
-		return true
-	}
-	if o.all != nil {
-		return o.all.hot()
-	}
-	for _, v := range o.fields {
-		if v.hot() {
-			return true
-		}
-	}
-	return false
+func (o *object) hot(st *state) bool {
+	return o.elem.hot() || o.wild.hot() || len(o.xhrURL) != 0 || len(o.xhrHeader) != 0 || o.union(st.vars, st.work).hot()
 }
 
 // callFuncs analyzes the functions a call may reach. It returns the call's value

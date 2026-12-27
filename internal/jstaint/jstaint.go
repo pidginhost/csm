@@ -97,9 +97,9 @@ const (
 	// seconds.
 	maxStateWork = 20_000_000
 	// maxKept bounds the references to objects that sets and lists of holders get,
-	// and also the properties that are copied. All of these can stay in memory to
-	// the end, unlike most of what the work counts. The largest of the same scripts
-	// needs 780,000.
+	// and also the properties and objects that are made. All of these can stay in
+	// memory to the end, unlike most of what the work counts. Of the same scripts
+	// about ten reach it, and all but two of these reach maxStateWork without it.
 	maxKept = 1_000_000
 )
 

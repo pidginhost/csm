@@ -155,7 +155,7 @@ func (r *reachability) recordReads(root int, reads map[entryKey]struct{}, shared
 				r.roots[root].hot = true
 			}
 		case heapTree:
-			if o, ok := shared.heap.get(key.key); ok && o.hot() {
+			if o, ok := shared.heap.get(key.key); ok && o.hot(shared) {
 				r.roots[root].hot = true
 			}
 		}
@@ -194,12 +194,12 @@ func (r *reachability) unsettle(before, after *state) {
 	}}
 	env.merge(before.env, after.env)
 	heap := pmerge[*object]{work: after.work, both: func(key uint32, a, b *object) (*object, bool) {
-		if !objectEqual(a, b) {
-			changed(heapTree, key, b.hot())
+		if !objectEqual(a, b, after.work) {
+			changed(heapTree, key, b.hot(after))
 		}
 		return b, true
 	}, onlyB: func(key uint32, o *object) (*object, bool) {
-		changed(heapTree, key, o.hot())
+		changed(heapTree, key, o.hot(after))
 		return o, true
 	}}
 	heap.merge(before.heap, after.heap)

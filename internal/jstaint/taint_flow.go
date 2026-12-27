@@ -952,7 +952,7 @@ func (a *analysis) evalNew(x *js.NewExpr, st *state) value {
 	fresh := &object{array: true}
 	if len(args) != 1 || !isNumericLiteralExpr(x.Args.List[0].Value) {
 		for i := range args {
-			fresh.setNamed(strconv.Itoa(i), args[i], true)
+			fresh.setNamed(st, strconv.Itoa(i), args[i], true)
 			a.fact()
 		}
 	}
@@ -1000,7 +1000,7 @@ func (a *analysis) evalArray(x *js.ArrayExpr, st *state) value {
 		case unknownIndex:
 			fresh.weakElem(ev, true)
 		default:
-			fresh.setNamed(strconv.Itoa(i), ev, true)
+			fresh.setNamed(st, strconv.Itoa(i), ev, true)
 		}
 		a.fact()
 	}
@@ -1078,10 +1078,10 @@ func (a *analysis) addProperties(st *state, fresh *object, props []property) *ob
 		v := st.release(p.heldValue)
 		switch p.key.kind {
 		case fieldNamed:
-			fresh.setNamed(p.key.name, v, true)
+			fresh.setNamed(st, p.key.name, v, true)
 		case fieldElem:
 			if p.key.name != "" {
-				fresh.setNamed(p.key.name, v, true)
+				fresh.setNamed(st, p.key.name, v, true)
 			} else {
 				fresh.weakElem(v, true)
 			}
@@ -1125,9 +1125,9 @@ func (a *analysis) collectArrayElements(st *state, src value) value {
 			continue
 		}
 		*st.work += o.size()
-		for name, fv := range o.fields {
+		for name, f := range o.fields.all {
 			if isArrayIndexName(name) {
-				out.add(fv)
+				out.add(f.value)
 			}
 		}
 		if o.elemMay {
@@ -1160,17 +1160,23 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 		if so == nil {
 			continue
 		}
+		if src.allocOnly && len(src.allocs) == 1 && dst.fields.names == nil && !dst.wildMay && !so.wildMay {
+			// A plain copy shares the properties.
+			dst.fields, dst.all = so.fields, nil
+			dst.fields.del(protoField)
+			so = &object{elem: so.elem, elemMay: so.elemMay, elemMust: so.elemMust}
+		}
 		*st.work += so.size()
-		for k, fv := range so.fields {
+		for k, f := range so.fields.all {
 			if k == protoField {
 				continue
 			}
 			if old, ok := fields[k]; ok {
-				fields[k] = mergeValue(old, fv)
+				fields[k] = mergeValue(old, f.value)
 			} else {
-				fields[k] = fv
+				fields[k] = f.value
 			}
-			if so.must[k] {
+			if f.must {
 				definite[k]++
 			}
 		}
@@ -1206,7 +1212,7 @@ func (a *analysis) spreadInto(st *state, dst *object, src value) {
 		dst.wildReq = wildReq
 	}
 	for k, fv := range fields {
-		dst.setNamed(k, fv, allSources && definite[k] == len(src.allocs))
+		dst.setNamed(st, k, fv, allSources && definite[k] == len(src.allocs))
 	}
 	if elemMay {
 		dst.weakElem(elem, allSources && elemDefinite == len(src.allocs))

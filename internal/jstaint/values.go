@@ -215,11 +215,10 @@ func (a *analysis) shuffleArrays(st *state, v value) {
 	for id := range v.allocs {
 		o := st.mutObject(id)
 		a.budget.work += o.size()
-		for name, field := range o.fields {
+		for name, field := range o.fields.all {
 			if isArrayIndexName(name) {
-				o.weakElem(field, o.must[name])
-				delete(o.fields, name)
-				delete(o.must, name)
+				o.weakElem(field.value, field.must)
+				o.fields.del(name)
 			}
 		}
 	}
@@ -256,7 +255,7 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		h := st.hold(arg)
 		st.promoteCurrent(site)
 		fresh := &object{}
-		fresh.setNamed(protoField, value{allocs: st.release(h).allocs}, true)
+		fresh.setNamed(st, protoField, value{allocs: st.release(h).allocs}, true)
 		return a.installLiteral(st, site, a.loopDepth > 0, fresh), true
 	case owner == "String" && (prop == "fromCharCode" || prop == "fromCodePoint"):
 		return value{scalar: a.unionText(st, args)}, true
@@ -385,9 +384,9 @@ func (a *analysis) objectAssign(st *state, args []value) value {
 	for _, src := range args[1:] {
 		copied := &object{}
 		a.spreadInto(st, copied, src)
-		for name, v := range copied.fields {
-			key := fieldKeyOfName(name)
-			if !copied.must[name] {
+		for name, f := range copied.fields.all {
+			key, v := fieldKeyOfName(name), f.value
+			if !f.must {
 				v = mergeValue(a.readField(st, target, key), v)
 			}
 			a.writeField(st, target, key, v)

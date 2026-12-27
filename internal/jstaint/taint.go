@@ -156,11 +156,11 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 		return nil, 0, false, lv.err
 	}
 
-	results, total, truncated, err := analyzeFlows(ctx, ast, budget, timers, false)
+	_, total, _, err := analyzeFlows(ctx, ast, budget, timers, false)
 	if total == 0 {
 		return nil, 0, false, err
 	}
-	results, total, truncated, err = analyzeFlows(ctx, ast, &resourceBudget{}, timers, true)
+	results, total, truncated, err := analyzeFlows(ctx, ast, &resourceBudget{}, timers, true)
 	if total == 0 && err == nil {
 		err = errUnclear
 	}

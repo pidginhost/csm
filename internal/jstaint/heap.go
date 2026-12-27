@@ -61,8 +61,7 @@ func (v value) size() int {
 // array-element field, and a wildcard field for writes whose key is not
 // statically known.
 type object struct {
-	fields   map[string]value
-	must     map[string]bool
+	fields   fieldMap
 	elem     value
 	wild     value
 	wildReq  value
@@ -102,49 +101,22 @@ type object struct {
 }
 
 func (o *object) size() int {
-	n := len(o.fields) + o.elem.size() + o.wild.size() + o.wildReq.size()
-	for _, v := range o.fields {
-		n += v.size()
+	n := o.elem.size() + o.wild.size() + o.wildReq.size()
+	for _, f := range o.fields.all {
+		n += 1 + f.value.size()
 	}
 	return n
 }
 
 func (o *object) clone() *object {
-	n := &object{
-		elem:        o.elem,
-		wild:        o.wild,
-		wildReq:     o.wildReq,
-		elemMay:     o.elemMay,
-		wildMay:     o.wildMay,
-		elemMust:    o.elemMust,
-		wildMust:    o.wildMust,
-		array:       o.array,
-		kind:        o.kind,
-		xhrOpened:   o.xhrOpened,
-		xhrURL:      o.xhrURL,
-		xhrHeader:   o.xhrHeader,
-		xhrScheme:   o.xhrScheme,
-		wsMaybeOpen: o.wsMaybeOpen,
-		wsClosed:    o.wsClosed,
-		wildPending: o.wildPending,
-		all:         o.all,
-		first:       o.first,
-		last:        o.last,
-	}
-	if len(o.fields) != 0 {
-		n.fields = make(map[string]value, len(o.fields))
-		for k, v := range o.fields {
-			n.fields[k] = v
-		}
-	}
-	if len(o.must) != 0 {
-		n.must = make(map[string]bool, len(o.must))
-		for k := range o.must {
-			n.must[k] = true
-		}
-	}
-	return n
+	n := *o
+	n.owner = 0
+	return &n
 }
+
+// objectFields is how many properties an object counts for. It takes as much
+// memory even when it has none.
+const objectFields = 4
 
 // stateMutSeq issues globally unique writer tokens. Uniqueness across
 // goroutines is all that matters; the values never reach output.
@@ -196,11 +168,13 @@ type varNumbers struct {
 	slots     []uint32
 	holding   int
 	heldSites map[int]int
-	// refs and copies count what maxKept bounds.
-	refs, copies int
+	// names numbers the names of properties.
+	names map[string]uint32
+	// refs and fields count what maxKept bounds.
+	refs, fields int
 }
 
-func (x *varNumbers) full() bool { return max(x.refs, x.copies) > maxKept }
+func (x *varNumbers) full() bool { return max(x.refs, x.fields) > maxKept }
 
 // joinAllocs is mergeAllocs for the merges of states, which meet the same pairs
 // of sets over and over.
@@ -262,7 +236,7 @@ func (x *varNumbers) read(tree entryTree, key uint32) {
 }
 
 func newVarNumbers() *varNumbers {
-	return &varNumbers{ids: map[*js.Var]uint32{}, unions: map[[2]unsafe.Pointer]allocUnion{}, sets: map[uint64][]allocSet{}, heldSites: map[int]int{}}
+	return &varNumbers{ids: map[*js.Var]uint32{}, unions: map[[2]unsafe.Pointer]allocUnion{}, sets: map[uint64][]allocSet{}, heldSites: map[int]int{}, names: map[string]uint32{}}
 }
 
 func (x *varNumbers) id(cv *js.Var) uint32 {
@@ -392,19 +366,13 @@ func (s *state) object(id allocID) *object {
 // it first when any other state may still reach it. A caller that stores a value
 // with references in it must note them.
 func (s *state) mutObject(id allocID) *object {
-	// A small map takes as much memory as one with eight properties.
-	return s.ownObject(id, 8)
-}
-
-// ownObject is mutObject for a copy that counts as at least that many properties.
-func (s *state) ownObject(id allocID, least int) *object {
 	o := s.object(id)
 	if o == nil {
 		return nil
 	}
 	if o.owner != s.mut {
-		*s.work += 1 + len(o.fields)
-		s.vars.copies += max(len(o.fields), least)
+		*s.work++
+		s.vars.fields += objectFields
 		o = o.clone()
 		o.owner = s.mut
 		s.heap = s.heap.set(heapKey(id), o)
@@ -416,8 +384,8 @@ func (s *state) ownObject(id allocID, least int) *object {
 func (s *state) noteObject(id allocID, o *object) {
 	holder := objectHolder(id)
 	*s.work += o.size()
-	for _, v := range o.fields {
-		s.note(holder, v)
+	for _, f := range o.fields.all {
+		s.note(holder, f.value)
 	}
 	s.note(holder, o.elem)
 	s.note(holder, o.wild)
@@ -429,7 +397,7 @@ func (s *state) noteObject(id allocID, o *object) {
 func (s *state) installObject(id allocID, o *object) {
 	o.owner = s.mut
 	*s.work++
-	s.vars.copies += len(o.fields)
+	s.vars.fields += objectFields
 	s.noteObject(id, o)
 	s.heap = s.heap.set(heapKey(id), o)
 }
@@ -571,7 +539,6 @@ func mergeObject(a, b *object, vars *varNumbers, work *int) *object {
 		}
 		return join(x, y)
 	}
-	*work += len(a.fields) + len(b.fields)
 	n := &object{
 		elemMay:  a.elemMay || b.elemMay,
 		wildMay:  a.wildMay || b.wildMay,
@@ -610,33 +577,7 @@ func mergeObject(a, b *object, vars *varNumbers, work *int) *object {
 		all := join(*a.all, *b.all)
 		n.all = &all
 	}
-	n.fields = make(map[string]value, len(a.fields)+len(b.fields))
-	for k, v := range a.fields {
-		if bv, ok := b.fields[k]; ok {
-			n.fields[k] = join(v, bv)
-		} else if b.wildMay {
-			n.fields[k] = join(v, b.wild)
-		} else {
-			n.fields[k] = v
-		}
-	}
-	for k, v := range b.fields {
-		if _, ok := n.fields[k]; !ok {
-			if a.wildMay {
-				n.fields[k] = join(a.wild, v)
-			} else {
-				n.fields[k] = v
-			}
-		}
-	}
-	for k := range a.must {
-		if b.must[k] {
-			if n.must == nil {
-				n.must = map[string]bool{}
-			}
-			n.must[k] = true
-		}
-	}
+	n.fields = mergeFields(a, b, vars, work)
 	return n
 }
 
@@ -735,8 +676,7 @@ func (s *state) users(id allocID, limit int) []uint32 {
 			v, ok := s.env.get(holder >> 1)
 			used = ok && refers(*v)
 		} else if o, ok := s.heap.get(holder >> 1); ok {
-			*s.work += len(o.fields)
-			used = refers(o.elem) || refers(o.wild) || refers(o.wildReq) || anyValue(o.fields, refers)
+			used = refers(o.elem) || refers(o.wild) || refers(o.wildReq) || anyValue(o.fields, s.work, refers)
 		}
 		if used {
 			out = append(out, holder)
@@ -787,9 +727,9 @@ func mergeState(a, b *state) *state {
 	heap := pmerge[*object]{work: n.work, both: func(_ uint32, ao, bo *object) (*object, bool) {
 		m := mergeObject(ao, bo, n.vars, n.work)
 		switch {
-		case m.same(ao):
+		case m.same(ao, n.work):
 			return ao, true
-		case m.same(bo):
+		case m.same(bo, n.work):
 			return bo, true
 		}
 		m.owner = n.mut
@@ -849,35 +789,26 @@ func valueEqual(a, b value) bool {
 		taintEqual(a.scalar, b.scalar) && allocsEqual(a.allocs, b.allocs)
 }
 
-func objectEqual(a, b *object) bool {
+func objectEqual(a, b *object, work *int) bool {
 	if a.array != b.array || a.elemMay != b.elemMay || a.wildMay != b.wildMay ||
 		a.elemMust != b.elemMust || a.wildMust != b.wildMust ||
 		a.kind != b.kind || a.xhrOpened != b.xhrOpened ||
 		a.wsMaybeOpen != b.wsMaybeOpen || a.wsClosed != b.wsClosed ||
 		a.xhrScheme != b.xhrScheme ||
 		!taintEqual(a.xhrURL, b.xhrURL) || !taintEqual(a.xhrHeader, b.xhrHeader) ||
-		len(a.must) != len(b.must) || !valueEqual(a.elem, b.elem) ||
+		!valueEqual(a.elem, b.elem) ||
 		!valueEqual(a.wildReq, b.wildReq) ||
-		!valueEqual(a.wild, b.wild) || len(a.fields) != len(b.fields) {
+		!valueEqual(a.wild, b.wild) {
 		return false
 	}
-	for k := range a.must {
-		if !b.must[k] {
-			return false
-		}
-	}
-	for k, va := range a.fields {
-		vb, ok := b.fields[k]
-		if !ok || !valueEqual(va, vb) {
-			return false
-		}
-	}
-	return true
+	return pmapEqual(a.fields.tree, b.fields.tree, func(x, y *field) bool {
+		return x == y || x.must == y.must && valueEqual(x.value, y.value)
+	}, work)
 }
 
 // same reports whether a and b are equal and may be the same instances.
-func (a *object) same(b *object) bool {
-	return a.first == b.first && a.last == b.last && objectEqual(a, b)
+func (a *object) same(b *object, work *int) bool {
+	return a.first == b.first && a.last == b.last && objectEqual(a, b, work)
 }
 
 func stateEqual(a, b *state) bool {
@@ -885,7 +816,7 @@ func stateEqual(a, b *state) bool {
 		return false
 	}
 	sameValue := func(va, vb *value) bool { return va == vb || valueEqual(*va, *vb) }
-	sameObject := func(oa, ob *object) bool { return oa == ob || oa.same(ob) }
+	sameObject := func(oa, ob *object) bool { return oa == ob || oa.same(ob, a.work) }
 	return pmapEqual(a.env, b.env, sameValue, a.work) && pmapEqual(a.heap, b.heap, sameObject, a.work)
 }
 
@@ -1026,8 +957,8 @@ func (o *object) union(vars *varNumbers, work *int) value {
 func getField(o *object, key fieldKey) (value, bool) {
 	switch key.kind {
 	case fieldNamed:
-		if v, ok := o.fields[key.name]; ok {
-			return v, o.must[key.name]
+		if f := o.fields.get(key.name); f != nil {
+			return f.value, f.must
 		}
 		if o.wildMay {
 			return o.wild, false
@@ -1035,8 +966,8 @@ func getField(o *object, key fieldKey) (value, bool) {
 		return value{}, false
 	case fieldElem:
 		if key.name != "" {
-			if v, ok := o.fields[key.name]; ok {
-				return v, o.must[key.name]
+			if f := o.fields.get(key.name); f != nil {
+				return f.value, f.must
 			}
 		}
 		var out value
@@ -1059,9 +990,9 @@ func getField(o *object, key fieldKey) (value, bool) {
 		if o.wildMay {
 			out.add(o.wild)
 		}
-		for name, fv := range o.fields {
+		for name, f := range o.fields.all {
 			if name != protoField {
-				out.add(fv)
+				out.add(f.value)
 			}
 		}
 		return out.value, false
@@ -1076,45 +1007,41 @@ func (o *object) widenUnion(v value) {
 	}
 }
 
-func (o *object) setNamed(name string, v value, strong bool) {
-	switch old, ok := o.fields[name]; {
-	case name == protoField:
-	case strong && ok && (old.size() != 0 || old.host != 0):
-		o.all = nil
-	case strong || ok:
-		o.widenUnion(v)
-	default:
-		o.widenUnion(mergeValue(o.wild, v))
-	}
-	if o.fields == nil {
-		o.fields = map[string]value{}
+func (o *object) setNamed(st *state, name string, v value, strong bool) {
+	join := func(x, y value) value { return joinValue(x, y, st.vars, st.work) }
+	old := o.fields.get(name)
+	if name != protoField && o.all != nil {
+		if strong && old != nil && (old.value.size() != 0 || old.value.host != 0) {
+			o.all = nil
+		} else {
+			all := join(*o.all, v)
+			if !strong && old == nil {
+				all = join(all, o.wild)
+			}
+			o.all = &all
+		}
 	}
 	if strong {
-		o.fields[name] = v
+		o.fields.set(st.vars, name, v, true)
 		o.wildPending = o.wildPending || o.wildMay
 		// A preceding wildcard write may have selected this exact property, so it
 		// is no longer certain that an unresolved field remains after overwrite.
 		o.wildMust = false
 		o.wildReq = value{}
-		if o.must == nil {
-			o.must = map[string]bool{}
-		}
-		o.must[name] = true
 	} else {
 		if o.wildMust {
 			// The weak write may select the required unresolved property. Preserve
 			// both its old value and the overwrite as runtime alternatives.
 			o.wildReq = mergeValue(o.wildReq, v)
 		}
-		old, ok := o.fields[name]
-		if !ok {
-			old = o.wild
+		if old == nil {
+			old = &field{value: o.wild}
 		}
-		o.fields[name] = mergeValue(old, v)
+		o.fields.set(st.vars, name, join(old.value, v), old.must)
 	}
 }
 
-func (o *object) deleteNamed(name string) {
+func (o *object) deleteNamed(vars *varNumbers, name string) {
 	o.all = nil
 	// The required unresolved property may be the deleted name. Other unresolved
 	// properties remain possible, but none remains certain after this delete.
@@ -1123,15 +1050,11 @@ func (o *object) deleteNamed(name string) {
 	if o.wildMay {
 		// Keep a clean tombstone so the deleted property does not expose an older
 		// unresolved write. A later wildcard write folds into the tombstone again.
-		if o.fields == nil {
-			o.fields = map[string]value{}
-		}
-		o.fields[name] = value{}
+		o.fields.set(vars, name, value{}, false)
 		o.wildPending = true
 	} else {
-		delete(o.fields, name)
+		o.fields.del(name)
 	}
-	delete(o.must, name)
 }
 
 func (o *object) weakElem(v value, definite bool) {
@@ -1158,7 +1081,7 @@ func (a *analysis) writeWild(o *object, v value, definite bool) {
 	if absorbed {
 		return
 	}
-	a.budget.work += o.size() + len(o.fields)*v.size()
+	a.budget.work += o.size()
 	if !a.alive() {
 		return
 	}
@@ -1166,10 +1089,7 @@ func (a *analysis) writeWild(o *object, v value, definite bool) {
 	o.wild, o.wildMay = wild, true
 	// A property that was overwritten since still lacks the earlier values.
 	o.wildPending = o.wildPending && !valueEqual(wild, v)
-	for k, fv := range o.fields {
-		if a.vars.full() {
-			return
-		}
-		o.fields[k] = joinValue(fv, v, a.vars, &a.budget.work)
-	}
+	o.fields.change(a.vars, &a.budget.work, func(old value) value {
+		return joinValue(old, v, a.vars, &a.budget.work)
+	})
 }

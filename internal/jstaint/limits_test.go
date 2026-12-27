@@ -144,6 +144,7 @@ func TestLimits_SmallFilesTakeLittleMemory(t *testing.T) {
 		"one of two":        {600, many(1000) + `var r={},q={};r[z]=y;q[z]=y;` + list(5000, `(z?r:q).a#=x;`) + keys},
 		"made again":        {600, `var x={};function w(){` + list(600, `if(z)x={};v#=x;`) + `}` + strings.Repeat(`w();`, 20) + keys},
 		"versions":          {600, `async function w(v){await 0;var r={k:v` + list(1000, `,a#:1`) + `};` + strings.Repeat(`r.b=r;await 0;`, 5000) + `return r;}` + later},
+		"nested branches":   {60, `var x={` + list(5000, `a#:1,`) + `};` + strings.Repeat(`if(z){x.b={};`, 190) + strings.Repeat(`}`, 190) + keys},
 		"written through":   {600, `document.onkeydown=async function(e){` + many(1000) + strings.Repeat(`(z?x:y).a=1;await 0;`, 1000) + `fetch("/c?k="+e.key);};`},
 		"list of keys":      {600, `document.onkeydown=async function(e){var r=[];` + strings.Repeat(`r.push(e.key);await 0;`, 4000) + `fetch("/c?k="+e.key);};`},
 		"spread versions":   {600, `async function w(v){await 0;var x,r={k:v` + list(3000, `,a#:1`) + `};` + strings.Repeat(`x={...r};await 0;`, 1000) + `return r;}` + later},
@@ -186,7 +187,7 @@ func TestLimits_UnionsOfObjectsShareOneSet(t *testing.T) {
 	st := newState()
 	var sets [2]allocSet
 	for i := range sets {
-		o := &object{fields: map[string]value{"a": {allocs: allocSet{{site: 1}: true}}, "b": {allocs: allocSet{{site: 2}: true}}}}
+		o := newObject(st, map[string]value{"a": {allocs: allocSet{{site: 1}: true}}, "b": {allocs: allocSet{{site: 2}: true}}})
 		sets[i] = o.union(st.vars, st.work).allocs
 	}
 	if len(sets[0]) != 2 || !sameMap(sets[0], sets[1]) {
