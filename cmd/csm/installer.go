@@ -1652,7 +1652,8 @@ function csm_expression($s, $min) {
         } elseif ($operator === '|>') {
             // The right side is called with the left side.
             // A function named by fixed text may return its input, as trim does.
-            $call = isset($s->calls[$s->i]) ? $s->calls[$s->i] : ($s->code[$s->i][0] === T_CONSTANT_ENCAPSED_STRING ? 'text' : '');
+            for ($at = $s->i; $s->code[$at][1] === '(' || $s->code[$at][1] === '@';) $at++;
+            $call = isset($s->calls[$at]) ? $s->calls[$at] : ($s->code[$at][0] === T_CONSTANT_ENCAPSED_STRING ? 'text' : '');
             csm_call($s, csm_expression($s, 56));
             if ($call !== '' && $call !== 'text' && $call !== 'assert' && (int) $call === 0) csm_call($s, $node);
             $node = array('v' => $call === 'text' ? $node['v'] : array('#U' => 1));
@@ -1823,6 +1824,7 @@ function csm_static_property($key) {
 
 /** Read the keys, members and calls after an operand. Without $calling, stop at the arguments. */
 function csm_postfix($s, $node, $calling) {
+    $member = false;
     while ($s->i < $s->last) {
         list($id, $text) = $s->code[$s->i];
         if ($text === '[') {
@@ -1832,7 +1834,7 @@ function csm_postfix($s, $node, $calling) {
                 while ($s->code[$s->i][1] === '[') $key .= "\0" . csm_key($s, ']');
             }
             $node = csm_pick($node, $key);
-        } elseif ($text === '{' && $id === 0 && (isset($node['t']) || isset($node['v']['#R']) || isset($node['v']['#A']) ||
+        } elseif ($text === '{' && $id === 0 && (isset($node['t']) || isset($node['v']['#R']) || isset($node['v']['#A']) || $member ||
             $s->code[$s->i - 1][0] === T_CONSTANT_ENCAPSED_STRING || in_array($s->code[$s->i - 1][1], array(')', ']', '}', '"'), true))) {
             // Braces are the old spelling of an array key. In a string they open the next variable.
             $at = $s->i;
@@ -1843,6 +1845,7 @@ function csm_postfix($s, $node, $calling) {
             }
             $node = csm_pick($node, $key);
         } elseif ($text === '->' || $text === '?->' || $text === '::') {
+            $member = true;
             $s->i++;
             list($id, $name) = $s->code[$s->i++];
             $request = false;
