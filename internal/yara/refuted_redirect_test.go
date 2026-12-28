@@ -400,3 +400,40 @@ func TestCrawlerRedirectStaysLinear(t *testing.T) {
 		})
 	}
 }
+
+// When R, P, F and G are repeated, the last one decides.
+func TestCrawlerRedirectLastActionFlag(t *testing.T) {
+	for flags, want := range map[string]bool{
+		"R=404,R=302,L":     true,
+		"R=404,R,L":         true,
+		"R=410,redirect":    true,
+		"F,R=302,L":         true,
+		"forbidden,R=302":   true,
+		"G,R,L":             true,
+		"G,R=302,L":         true,
+		"P,R=302,L":         true,
+		"F,E=A:1,R=302":     true,
+		"F, R=301 ,L":       true,
+		"R=302,R=404,L":     false,
+		"R=302,F,L":         false,
+		"R,G":               false,
+		"R=302,P,L":         false,
+		"R=404,R=302,R=410": false,
+		"F,R,F":             false,
+		"F,L,NC":            false,
+	} {
+		t.Run(flags, func(t *testing.T) {
+			rule := crawlerTest + "RewriteRule ^ https://spam.example/ [" + flags + "]\n"
+			if got := crawlerRedirect([]byte(rule)); got != want {
+				t.Errorf("crawlerRedirect = %v, want %v", got, want)
+			}
+		})
+	}
+	// A refused crawler never reaches the next rule, whatever else is set.
+	for _, flags := range []string{"F,E=A:1", "E=A:1,F", "C,G", "S=1,R=404"} {
+		rules := crawlerTest + "RewriteRule ^ - [" + flags + "]\nRewriteRule ^ https://www.example.com/ [R=301,L]\n"
+		if crawlerRedirect([]byte(rules)) {
+			t.Errorf("[%s] followed by a redirect for everyone was reported", flags)
+		}
+	}
+}

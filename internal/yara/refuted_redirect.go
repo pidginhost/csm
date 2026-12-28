@@ -596,26 +596,25 @@ func rewriteFlags(target, rest []byte) (stops, passes bool) {
 	}
 	passes = true
 	marks, ends := false, false
+	// The last of R, P, F and G decides.
 	for item := range bytes.SplitSeq(flags[1:len(flags)-1], []byte(",")) {
 		flag := bytes.Trim(item, rewriteBlank)
 		key, value, _ := bytes.Cut(flag, []byte("="))
 		switch string(key) {
 		case "p", "proxy", "f", "forbidden", "g", "gone":
-			return true, false
+			stops = true
 		case "l", "last", "end", "n", "next":
 			ends = true
 		case "e", "env", "s", "skip", "c", "chain":
 			marks = true
 		case "r", "redirect":
 			ends = true
-			// With a non-redirect status Apache discards the substitution.
-			if len(value) == 3 && value[0] >= '1' && value[0] <= '5' && value[0] != '3' {
-				return true, false
-			}
+			// With any other status the crawler is not sent on.
+			stops = len(value) == 3 && value[0] >= '1' && value[0] <= '5' && value[0] != '3'
 		}
 		passes = passes && rewritePasses.Match(flag)
 	}
 	// A rule that marks the crawler can carry any other flag that does not end
 	// the round.
-	return false, passes || marks && !ends
+	return stops, !stops && (passes || marks && !ends)
 }
