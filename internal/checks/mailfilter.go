@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -565,6 +566,9 @@ func (m filterMailbox) underHome(path string) (string, bool) {
 
 // withOwnAddress fills in the given variables with the mailbox's own address.
 func (m filterMailbox) withOwnAddress(variables *regexp.Regexp, text string) string {
+	if !strings.Contains(text, "$") {
+		return text // the patterns copy much memory for nothing
+	}
 	return variables.ReplaceAllStringFunc(text, func(name string) string {
 		if strings.Contains(name, "domain") {
 			return m.domain
@@ -1046,7 +1050,10 @@ func destIsExternal(a filterAction, mb filterMailbox, localDomains map[string]bo
 		dest = mb.withOwnAddress(eximOwnAddress, dest)
 	}
 	_, domain, ok := SplitMailAddress(dest)
-	return IsExternalDest(dest, localDomains) && (!ok || !strings.EqualFold(domain, mb.domain))
+	if !ok {
+		return IsExternalDest(dest, localDomains)
+	}
+	return mayBeAddress(dest) && !localDomains[domain] && !strings.EqualFold(domain, mb.domain)
 }
 
 // recipient returns a comparable address and whether it is computed at
@@ -1196,6 +1203,9 @@ func readEximQuoted(s string) (text, rest string) {
 // printableMailText keeps escapes a mail user wrote from adding lines to a
 // finding.
 func printableMailText(s string) string {
+	if strings.IndexFunc(s, unicode.IsControl) < 0 && utf8.ValidString(s) {
+		return s
+	}
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '

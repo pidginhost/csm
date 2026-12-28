@@ -1,12 +1,10 @@
 package jstaint
 
 import (
-	"context"
 	"fmt"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A helper that is called again and again inside another function still meets
@@ -23,15 +21,47 @@ func TestLimits_RepeatedNestedCallsAreFollowed(t *testing.T) {
 	}
 }
 
+func TestLimits_StateWorkBoundary(t *testing.T) {
+	limit := maxStateWork
+	if testing.CoverMode() != "" {
+		limit /= 10
+	}
+	a := analysis{ctx: t.Context(), budget: &resourceBudget{work: limit}}
+	if !a.alive() {
+		t.Fatalf("work at the limit was rejected: %v", a.err)
+	}
+	a.budget.work++
+	if a.alive() || a.err != errWorkLimit {
+		t.Errorf("work past the limit: got %v, want %v", a.err, errWorkLimit)
+	}
+}
+
+func TestLimits_ColdWorkBoundary(t *testing.T) {
+	a := analysis{coldWork: stateWorkLimit/10 + 1}
+	if a.coldDone() {
+		t.Error("stopped waiting callbacks before finding a leak")
+	}
+	a.results = map[flowKey]Result{{}: {}}
+	if !a.coldDone() {
+		t.Error("continued past the cold work limit with a known leak")
+	}
+	a.coldWork--
+	if a.coldDone() {
+		t.Error("stopped waiting callbacks at the cold work limit")
+	}
+}
+
 // Work that has nothing to do with keys does not keep callbacks from running
 // again when they set up a key handler in the reverse order.
 func TestLimits_ColdWorkHidesNoSetup(t *testing.T) {
-	const chains = 70
+	// The repeated callbacks must cross the cold work limit before c0 is set,
+	// even with fewer calls to mix under coverage.
+	const chains = 150
 	var b strings.Builder
 	b.WriteString(`function mix(a,b){var o={a:a,b:b};for(var i in o){o[i]=o.a?[o.b,a]:b;}return o;}`)
 	for i := range chains {
 		fmt.Fprintf(&b, "load(function(){v%d=mix(v%d,v%d);", i, i+1, i+2)
-		for j := range 60 {
+		for j := range 60 / limitScale() {
 			fmt.Fprintf(&b, "v%d=mix(v%d,%d);", i, i, j)
 		}
 		b.WriteString("});")
@@ -170,17 +200,29 @@ func TestLimits_SmallFilesTakeLittleMemory(t *testing.T) {
 
 // Many callbacks that keep a value with many objects do not make each other slow.
 func TestLimits_SharedSetsAreWalkedOnce(t *testing.T) {
+	// Repeated roots can waste work even if each object is visited only once.
+	st := newState()
+	known, fresh := allocID{site: 1}, allocID{site: 2}
+	st.addObject(known, newObject(st, map[string]value{"a": {}}))
+	published := st.heap
+	st.addObject(fresh, &object{})
+	root := value{allocs: allocSet{known: true, fresh: true}}
+	before := *st.work
+	ids := reachableAllocs(st, []value{root, root}, published)
+	if len(ids) != 1 || ids[0] != fresh {
+		t.Fatalf("reachable allocations = %v, want only %v", ids, fresh)
+	}
+	if work := *st.work - before; work != len(root.allocs) {
+		t.Fatalf("work = %d, want one walk of %d allocations", work, len(root.allocs))
+	}
+
 	var b strings.Builder
 	b.WriteString(`var x={},r={};` + strings.Repeat(`if(z)x={};`, 1000))
-	for i := range 8000 {
+	for i := range 3000 / limitScale() {
 		fmt.Fprintf(&b, "setTimeout(function(){r.a%d=x;},1);", i)
 	}
-	b.WriteString(`document.onkeydown=function(e){fetch("/c?k="+e.key);};`)
-	ctx, cancel := context.WithTimeout(t.Context(), limitDeadline(8*time.Second))
-	defer cancel()
-	if got := Analyze(ctx, []byte(b.String())); got.Status == StatusCanceled {
-		t.Errorf("status %v", got.Status)
-	}
+	// Walking the objects again for each callback passes the work limit.
+	firstResult(t, b.String()+`document.onkeydown=function(e){fetch("/c?k="+e.key);};`)
 }
 
 func TestLimits_UnionsOfObjectsShareOneSet(t *testing.T) {

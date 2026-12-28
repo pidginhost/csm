@@ -27,11 +27,6 @@ type rootSite struct {
 	waiting, cold bool
 }
 
-// maxColdWork bounds the work of analyzing callbacks again that have handled no
-// key, once a leak is known. Without one they all go on, because any of them can
-// set up a key handler.
-const maxColdWork = maxStateWork / 10
-
 type reachableFunction struct {
 	body         *js.BlockStmt
 	params       *js.Params

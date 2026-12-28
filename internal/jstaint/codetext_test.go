@@ -231,6 +231,7 @@ func TestCodeText_NestingIsBounded(t *testing.T) {
 }
 
 func TestCodeText_ExpansionIsBounded(t *testing.T) {
+	limit := limitDeadline(20 * time.Second)
 	const tail = `document.onkeydown=function(e){x=e.key;};fetch("/a");`
 	for name, src := range map[string]string{
 		"long text":            `setTimeout(` + strings.Repeat(`"a"+`, 900) + `"a",9);` + strings.Repeat(`setTimeout("a b",9);`, 80_000) + tail,
@@ -243,7 +244,7 @@ func TestCodeText_ExpansionIsBounded(t *testing.T) {
 			if got.Status == StatusAnalyzed || got.Status == StatusPanic {
 				t.Fatalf("got %+v, want a coverage gap", got)
 			}
-			if took := time.Since(start); took > 20*time.Second {
+			if took := time.Since(start); took > limit {
 				t.Fatalf("took %v", took)
 			}
 		})

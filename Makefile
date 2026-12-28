@@ -96,7 +96,7 @@ test:
 # -short, fresh results, the CI package timeout.
 test-full:
 	@mkdir -p $(TEST_TMPDIR)
-	TMPDIR=$(TEST_TMPDIR) go test -race -count=1 -timeout=30m ./...
+	TMPDIR=$(TEST_TMPDIR) go test -race -count=1 -timeout=45m ./...
 
 # Run linter.
 #

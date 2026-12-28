@@ -96,11 +96,22 @@ func suspiciousLines(content []byte, skipComments bool) bool {
 	return len(line) != 0 && suspiciousLine(line)
 }
 
+// unitNames reports whether evidence matches. The text of every match holds one
+// of these words, and looking for them first is many times faster.
+func unitNames(evidence *regexp.Regexp, command []byte) bool {
+	for _, word := range []string{"/tmp/", "/shm/", "%T/", "%V/", "curl", "wget", "netcat", "nc"} {
+		if bytes.Contains(command, []byte(word)) {
+			return evidence.Match(command)
+		}
+	}
+	return false
+}
+
 func suspiciousLine(line []byte) bool {
 	// Anywhere on the line, as in a script that writes a unit.
 	if start := unitStart.FindIndex(line); start != nil {
 		command := line[start[1]:]
-		if unitSuspect.Match(command) || unitSuspect.Match(unquoted(command)) {
+		if unitNames(unitSuspect, command) || unitNames(unitSuspect, unquoted(command)) {
 			return true
 		}
 	}
@@ -147,7 +158,7 @@ func suspiciousWords(command []byte) bool {
 		}
 		rest = after
 	}
-	return unitElse.Match(command)
+	return unitNames(unitElse, command)
 }
 
 // A plain application path has at least two components. Check it in

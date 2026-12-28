@@ -300,9 +300,11 @@ func (a *analysis) analyzeReachable(ast *js.AST) {
 	}
 }
 
-// coldDone reports whether callbacks that have handled no key run no more.
+// coldDone reports whether callbacks that have handled no key run no more. That
+// bounds the work of analyzing them again once a leak is known. Without a leak
+// they all go on, because any of them can set up a key handler.
 func (a *analysis) coldDone() bool {
-	return a.coldWork > maxColdWork && len(a.results) != 0
+	return a.coldWork > stateWorkLimit/10 && len(a.results) != 0
 }
 
 // analyzeRoot runs one callback on the shared state and returns the state with
@@ -481,7 +483,7 @@ func (a *analysis) alive() bool {
 		a.err = err
 		return false
 	}
-	if a.budget.work > maxStateWork || a.vars != nil && a.vars.full() || a.funcs != nil && a.funcs.refs > maxKept {
+	if a.budget.work > stateWorkLimit || a.vars != nil && a.vars.full() || a.funcs != nil && a.funcs.refs > maxKept {
 		a.err = errWorkLimit
 		return false
 	}

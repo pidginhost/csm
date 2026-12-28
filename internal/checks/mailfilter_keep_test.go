@@ -305,8 +305,12 @@ func TestForwardToAnAddressThatIsNotPlainStaysCritical(t *testing.T) {
 func TestCopyOfManyForwardsFinishesWithinBudget(t *testing.T) {
 	script := strings.Repeat("if $h_a: is b then unseen deliver evil@drop.example endif if $h_c: is d then seen finish endif ", 15000)
 	rules := mustParseEximFilter(t, script)
+	limit := 5 * time.Second
+	if testing.CoverMode() != "" {
+		limit = time.Minute // the coverage counters slow it about 30 times
+	}
 	start := time.Now()
-	if got := judgedCopy(t, rules, "many forwards"); got != copyLost || time.Since(start) > 5*time.Second {
+	if got := judgedCopy(t, rules, "many forwards"); got != copyLost || time.Since(start) > limit {
 		t.Fatalf("copy %s after %v", got, time.Since(start))
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -184,12 +185,14 @@ func TestEveryWindowAndRouteJudgesAlike(t *testing.T) {
 		"end":            {"<?php\n" + filler(120000), ""},
 		"near the end":   {"<?php\n" + filler(120000), filler(20000)},
 	}
-	for route, located := range map[string]string{
+	routes := map[string]string{
 		"site/x.php":               "webshell_content_realtime",
 		"wp-content/uploads/x.php": "php_in_uploads_realtime",
 		"site/c99.php":             "webshell_realtime",
-	} {
-		for _, tc := range []struct {
+	}
+	for r, route := range slices.Sorted(maps.Keys(routes)) {
+		located := routes[route]
+		for c, tc := range []struct {
 			body, check string
 			proof       bool
 		}{
@@ -220,7 +223,13 @@ func TestEveryWindowAndRouteJudgesAlike(t *testing.T) {
 			{"eval(\ntrim(\nbase64_decode($x)));", "obfuscated_php_realtime", false},
 			{"eval/**/(base64_decode('c3lzdGVtKCRfR0VUWzBdKTs='));", "obfuscated_php_realtime", true},
 		} {
-			for window, around := range windows {
+			for w, window := range slices.Sorted(maps.Keys(windows)) {
+				// Coverage counters make this take minutes, so the routes take
+				// turns there. The tests also run without them.
+				if testing.CoverMode() != "" && (r+c+w)%len(routes) != 0 {
+					continue
+				}
+				around := windows[window]
 				check, asks := tc.check, 0
 				if check == flow {
 					check = located
