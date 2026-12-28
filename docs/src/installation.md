@@ -6,6 +6,7 @@ Install CSM from the signed APT or DNF repository. That is the recommended metho
 |--------|----------------|
 | [APT repository](#apt-repository-debian--ubuntu-recommended) | Debian and Ubuntu. Recommended. |
 | [DNF repository](#dnf-repository-almalinux--rocky--rhel--cloudlinux--cpanel-recommended) | AlmaLinux, Rocky, RHEL and CloudLinux, including cPanel on those systems. Recommended. |
+| [Fedora DNF repository](#fedora-server) | Fedora Server with DNF5 (experimental). |
 | [Online standalone installer](#online-standalone-installer) | The host has Internet access but cannot use the APT or DNF repository. |
 | [Manual package download](#manual-rpm--deb-download) | You need a specific version, or want to install without adding the repository. |
 | [deploy.sh](#manual-deploysh) | A manual install with the deploy script. |
@@ -15,6 +16,7 @@ Install CSM from the signed APT or DNF repository. That is the recommended metho
 | Platform | Web server | Package | Notes |
 |----------|-----------|---------|-------|
 | AlmaLinux / Rocky / RHEL / CloudLinux / CentOS Stream 8+ | Apache (`httpd`), Nginx, LiteSpeed, or none | .rpm | Host, web, and mail checks for the detected stack, with `rpm -V` package integrity. |
+| Fedora Server (experimental) | Apache (`httpd`), Nginx or none | .rpm | DNF5, RPM integrity and the distribution's own support date. |
 | Ubuntu 20.04+ / Debian 11+ | Apache (`apache2`), Nginx, LiteSpeed, or none | .deb | Same, with `debsums`/`dpkg --verify` in place of `rpm -V`. |
 | cPanel/WHM on CloudLinux / AlmaLinux / Rocky / Ubuntu | Apache (EA4) or LiteSpeed, with or without ea-nginx | .rpm or .deb | Adds cPanel account, WordPress, Exim, and WHM plugin coverage. |
 
@@ -118,6 +120,48 @@ gpg --verify repomd.xml.asc repomd.xml
 For unattended installs, approve the repository key in provisioning first, then use `sudo dnf -y install csm`. DNF's [`assumeyes` option](https://dnf.readthedocs.io/en/stable/conf_ref.html#main-options) accepts key-import prompts as well as package prompts.
 
 Keep both signature checks enabled. `-y` is not a substitute for verifying the expected key.
+
+## Fedora Server
+
+Use this repository on conventional Fedora Server installations with systemd and DNF5.
+It serves the same signed RPM for each Fedora release on x86_64 and aarch64.
+Fedora release numbers do not select an Enterprise Linux repository.
+
+```bash
+sudo rpm --import https://mirrors.pidginhost.com/csm/csm-signing.gpg
+sudo tee /etc/yum.repos.d/csm.repo >/dev/null <<'EOF'
+[csm]
+name=CSM - Continuous Security Monitor
+baseurl=https://mirrors.pidginhost.com/csm/rpm/fedora/$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://mirrors.pidginhost.com/csm/csm-signing.gpg
+EOF
+sudo dnf install csm
+```
+
+Check the [key fingerprint](#the-key-prompt-on-first-install), then follow the
+[post-install steps](#post-install-all-methods). Keep SELinux and firewalld
+enabled. On a new deployment, verify login monitoring and review firewall
+policy before enabling automatic responses. Upgrade with `sudo dnf upgrade csm`.
+
+Fedora support is experimental. The package test runs with systemd offline.
+It does not verify a running daemon, SELinux policy, firewall interaction or
+kernel monitoring. Atomic and image-based Fedora variants are outside this test.
+
+### Other derivatives
+
+CSM recognizes Oracle Linux and Amazon Linux 2023. On other derivatives,
+`ID_LIKE` in `os-release` can select an Apache and log layout. Package checks
+also look for RPM or dpkg, and update checks need DNF or APT. CSM keeps the
+distribution's own ID and uses its `SUPPORT_END` date when it has no built-in
+lifecycle policy. This works even without a numeric `VERSION_ID`. Without a
+usable date the audit shows "Not checked".
+
+This detection is best effort. Use a [verified local package](#manual-rpm--deb-download)
+on compatible systemd hosts with glibc 2.28 or newer. Check the detected paths
+and package coverage before relying on them.
 
 ## Online standalone installer
 

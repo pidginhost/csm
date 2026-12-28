@@ -465,10 +465,10 @@ func (d *Daemon) startUpdateChecker() {
 // installs, source builds, etc.).
 func selectPackageProbe(packageName string) updatecheck.PackageProbe {
 	info := platform.Detect()
-	switch {
-	case info.IsDebianFamily():
+	switch info.PackageManager() {
+	case platform.ManagerAPT:
 		return updatecheck.AptProbe(packageName)
-	case info.IsRHELFamily():
+	case platform.ManagerDNF, platform.ManagerDNF5:
 		return updatecheck.DnfProbe(packageName)
 	default:
 		return nil

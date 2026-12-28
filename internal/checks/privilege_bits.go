@@ -80,7 +80,7 @@ func (f PrivilegeBitsFile) validate() error {
 // The Debian mode table covers only the packages the scanner checks.
 // binary:Package may include a multiarch suffix.
 func checkedPackage(info platform.Info, pkg string) bool {
-	if info.IsDebianFamily() {
+	if info.PackageFormat() == platform.FormatDeb {
 		base, _, _ := strings.Cut(pkg, ":")
 		return slices.Contains(debianCriticalPackages, base)
 	}
@@ -99,13 +99,17 @@ var debianPrivilegedReleases = map[platform.OSFamily][]string{
 	},
 }
 
+func knownDebianPrivilegeBits(info platform.Info) bool {
+	return slices.Contains(debianPrivilegedReleases[info.OS], info.OSVersion)
+}
+
 func privilegeBitsTools(info platform.Info) (packageTools, error) {
 	switch {
-	case info.IsRHELFamily():
+	case info.PackageFormat() == platform.FormatRPM:
 		return rpmTools, nil
-	case !info.IsDebianFamily():
+	case info.PackageFormat() != platform.FormatDeb:
 		return packageTools{}, errors.New("the package system is not supported")
-	case !slices.Contains(debianPrivilegedReleases[info.OS], info.OSVersion):
+	case !knownDebianPrivilegeBits(info):
 		return packageTools{}, errors.New("the bits packages ship on this release are not known")
 	}
 	return debianToolsFor(info), nil

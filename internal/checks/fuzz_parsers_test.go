@@ -2109,9 +2109,20 @@ func FuzzParseAPTPolicy(f *testing.F) {
 func FuzzDNFAdvisoryRow(f *testing.F) {
 	f.Add("ALSA-2024:0001 Important/Sec. openssl-libs-1:3.0.7-27.el9.x86_64")
 	f.Add("X Unknown/Sec. a-b-c.d-e.noarch")
+	f.Add(`[{"type":"security","severity":"Important","nevra":"curl-8.18.0-17.fc44.aarch64"}]`)
 	f.Fuzz(func(t *testing.T, line string) {
-		if row := dnfAdvisoryRow.FindStringSubmatch(line); row != nil && !strings.HasSuffix(line, row[2]+"-"+row[3]+"."+row[4]) {
-			t.Fatalf("package of %q read as %q", line, row[2:])
+		ratings, versions, err := advisoryVersions([]string{line}, strings.HasPrefix(strings.TrimSpace(line), "["))
+		if err == nil {
+			for pkg := range ratings {
+				if !validVersion(versions[pkg]) {
+					t.Fatalf("invalid advisory version %q", versions[pkg])
+				}
+			}
+		}
+		if row := dnfAdvisoryRow.FindStringSubmatch(line); row != nil {
+			if pkg := dnfNEVRA.FindStringSubmatch(row[2]); pkg != nil && !strings.HasSuffix(line, pkg[1]+"-"+pkg[2]+"."+pkg[3]) {
+				t.Fatalf("package of %q read as %q", line, pkg[1:])
+			}
 		}
 	})
 }

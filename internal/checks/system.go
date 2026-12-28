@@ -188,10 +188,10 @@ func CheckRPMIntegrity(ctx context.Context, _ *config.Config, _ *state.Store) []
 }
 
 func checkPlatformPackages(ctx context.Context, info platform.Info) []alert.Finding {
-	switch {
-	case info.IsRHELFamily():
+	switch info.PackageFormat() {
+	case platform.FormatRPM:
 		return rpmTools.checkPackages(ctx, rpmCriticalPackages)
-	case info.IsDebianFamily():
+	case platform.FormatDeb:
 		return debianToolsFor(info).checkPackages(ctx, debianCriticalPackages)
 	}
 	markCheckSkipped(ctx, "rpm_integrity")
