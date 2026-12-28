@@ -50,7 +50,8 @@ Both rule engines read the first 32KB of a PHP file or script and the first 16KB
 
 - File alerts have a 30s cooldown per check and path. It starts when an alert enters the queue, even after a slow scan. A more severe finding goes through immediately and starts a new cooldown. The warning that an `.htaccess` file is too large has its own cooldown.
 - CSM inspects rewrites during the cooldown. When it ends, CSM reports the last matching rewrite once if that version is still in place and the path is still monitored. A repeat of the same version stays quiet. More writes do not extend the wait. Reporting the rewrite does not repeat an inline quarantine attempt.
-- When a rewrite matches a different signature, it also waits for that signature's directory cooldown. CSM compares the saved content digest when available, so equal timestamps need not hide a change.
+- The final rewrite reaches alert history and notifications even if the alert text stays the same. Suppressions and notification limits still apply. A dismissal stays in effect until CSM verifies different content.
+- When a rewrite matches a different signature, it also waits for that signature's directory cooldown. CSM compares the saved content digest when available, even if a rewrite arrived before the first alert was ready. This comparison runs separately from queue overflow reporting.
 - The monitor can hold one alert queue's worth of pending rewrites. It discards them at shutdown. Each attempt that finds either queue full counts as one drop. The next match can alert as soon as space is available.
 - Each alert is enriched with process information: PID, command and UID.
 - With automatic quarantine enabled, CSM can quarantine a file on a high-confidence realtime signature match. The match is validated by category, size, entropy and hex/execution checks.

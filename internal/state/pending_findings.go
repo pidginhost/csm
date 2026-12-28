@@ -46,7 +46,8 @@ type pendingFinding struct {
 	// history reads.
 	ResponseLoginAccount string `json:"response_login_account,omitempty"`
 	// A restart must not turn an unexamined snapshot into fresh content evidence.
-	ScanCarryForward bool `json:"scan_carry_forward,omitempty"`
+	ScanCarryForward  bool `json:"scan_carry_forward,omitempty"`
+	AfterFileCooldown bool `json:"after_file_cooldown,omitempty"`
 	// Delayed file response must retain its identity guard across a restart.
 	ResponseFileIdentity string `json:"response_file_identity,omitempty"`
 	// SiteBinding lets a file quarantined after the replay be restored.
@@ -89,7 +90,8 @@ func toPendingRecords(findings []alert.Finding) []pendingFinding {
 		records[i] = pendingFinding{Finding: f, LogReplayAt: f.LogReplayAt, ResponseCIDRs: f.CIDRs, ResponseSprayTargets: f.SprayTargets, ResponseClaims: f.Claims,
 			ResponseSprayConstituents: pendingConstituents(f.SprayConstituents), ResponseCause: f.Cause, ResponseMailLoginFailure: f.MailLoginFailure,
 			ResponseBlockTTL: f.BlockTTL, ResponseLoginAccount: f.LoginAccount, ResponseAttribution: f.Attribution,
-			ScanCarryForward: f.ScanCarryForward, ResponseFileIdentity: f.FileResponseIdentity, SiteBinding: f.Site}
+			ScanCarryForward: f.ScanCarryForward, AfterFileCooldown: f.AfterFileCooldown,
+			ResponseFileIdentity: f.FileResponseIdentity, SiteBinding: f.Site}
 		// An unencodable expiry costs only its intel, not the whole batch.
 		if f.Intel != nil {
 			if _, err := f.Intel.Expires.MarshalJSON(); err == nil {
@@ -125,6 +127,7 @@ func fromPendingRecords(records []pendingFinding) []alert.Finding {
 		findings[i].LoginAccount = r.ResponseLoginAccount
 		findings[i].Attribution = r.ResponseAttribution
 		findings[i].ScanCarryForward = r.ScanCarryForward
+		findings[i].AfterFileCooldown = r.AfterFileCooldown
 		findings[i].FileResponseIdentity = r.ResponseFileIdentity
 		findings[i].Site = r.SiteBinding
 		if r.ResponseObservation != nil {

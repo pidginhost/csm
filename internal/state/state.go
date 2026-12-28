@@ -104,6 +104,9 @@ type Entry struct {
 	KeptAt time.Time `json:"kept_at,omitzero"`
 	// ContentSHA256 is the file content a dismissal or baseline covers.
 	ContentSHA256 string `json:"content_sha256,omitempty"`
+	// LastFileRewrite is the observation time of the last cooldown report.
+	// LastSeen dates dispatch, which can run after several observations.
+	LastFileRewrite time.Time `json:"last_file_rewrite,omitzero"`
 	// Path is the file the finding names, so alert state about a file CSM
 	// removed can be cleared.
 	Path string `json:"path,omitempty"`
@@ -437,21 +440,21 @@ func (s *Store) ForgetCleared(findings []alert.Finding) {
 	}
 }
 
-// ReconcileDismissedContent ends a dismissal or baseline once its finding
-// reports different file content, and records the content of one that has
-// none yet (a dismissal from before content was recorded, or made while the
-// hash was unknown). It must run before FilterNew and delivery see the batch.
+// ReconcileDismissedContent reopens an active alert on the monitor's final
+// rewrite. A dismissal or baseline ends only on different content. One
+// made without a digest adopts the first known digest. This must run
+// before FilterNew and delivery see the batch.
 // The entry is deleted rather than un-dismissed so no AlertSent or Emailed
 // receipt survives: the changed file alerts as a new detection. A finding
-// without a content hash, or carried from an unexamined path, proves nothing
-// and changes nothing. The returned batch keeps, for an ended dismissal, only
+// without a content hash, or carried from an unexamined path, cannot end a
+// dismissal. The returned batch keeps, for an ended dismissal, only
 // the observations of new content, so deduplication alerts on those.
 func (s *Store) ReconcileDismissedContent(findings []alert.Finding) []alert.Finding {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var ended map[string]string
 	for _, f := range findings {
-		if f.ContentSHA256 == "" || f.ScanCarryForward {
+		if f.ScanCarryForward || f.ContentSHA256 == "" && !f.AfterFileCooldown {
 			continue
 		}
 		key := findingKey(f)
@@ -459,7 +462,20 @@ func (s *Store) ReconcileDismissedContent(findings []alert.Finding) []alert.Find
 			continue
 		}
 		entry, ok := s.entries[key]
-		if !ok || !entry.IsBaseline || entry.ContentSHA256 == f.ContentSHA256 {
+		if !ok {
+			continue
+		}
+		if !entry.IsBaseline {
+			// A verified rewrite can have identical alert text. Retire
+			// only the previous report's receipts. A dismissal still
+			// requires proof of changed content below.
+			if f.AfterFileCooldown && f.Timestamp.After(entry.LastFileRewrite) {
+				delete(s.entries, key)
+				s.dirty = true
+			}
+			continue
+		}
+		if f.ContentSHA256 == "" || entry.ContentSHA256 == f.ContentSHA256 {
 			continue
 		}
 		if entry.ContentSHA256 == "" {
@@ -541,6 +557,9 @@ func (s *Store) Update(findings []alert.Finding) {
 		}
 		if f.FilePath != "" {
 			entry.Path = filepath.Clean(f.FilePath)
+		}
+		if f.AfterFileCooldown && f.Timestamp.After(entry.LastFileRewrite) {
+			entry.LastFileRewrite = f.Timestamp
 		}
 	}
 

@@ -25,8 +25,9 @@ func monitorRewrites(t *testing.T, capacity int) (*FileMonitor, chan alert.Findi
 	t.Cleanup(func() { yara.SetActive(old) })
 	ch := make(chan alert.Finding, capacity)
 	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch, stopCh: make(chan struct{})}
-	fm.wg.Add(1)
+	fm.wg.Add(2)
 	go fm.overflowReporter()
+	go fm.mutedFileLoop()
 	t.Cleanup(func() {
 		close(fm.stopCh)
 		fm.wg.Wait()
@@ -59,6 +60,41 @@ func TestMutedRewriteDuringFirstPreparation(t *testing.T) {
 			t.Fatalf("lost observation time, age %v", since)
 		}
 	})
+}
+
+func TestMutedRewriteIdenticalStatDuringPreparation(t *testing.T) {
+	for _, second := range []string{"orig", "last"} {
+		t.Run(second, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fm, ch := monitorRewrites(t, 2)
+				path := filepath.Join(t.TempDir(), "coarse.php")
+				if err := os.WriteFile(path, []byte(second), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				stamp := scannedIdentity(openRawFd(t, path))
+				f := alert.Finding{Check: "signature_match_realtime", FilePath: path, Severity: alert.High, ProcessInfo: "first"}
+				next := f
+				next.ProcessInfo = "second"
+				original := fmt.Sprintf("%x", sha256.Sum256([]byte("orig")))
+				final := fmt.Sprintf("%x", sha256.Sum256([]byte(second)))
+				fm.sendScannedFinding(&f, stamp, func() {
+					next.ContentSHA256 = final
+					fm.sendScannedFinding(&next, stamp, nil, path)
+					f.ContentSHA256 = original
+				}, path)
+				expectRewrite(t, ch, path, original, "first")
+				time.Sleep(alertDedupTTL)
+				if second != "orig" {
+					expectRewrite(t, ch, path, final, "second")
+				}
+				time.Sleep(alertDedupTTL)
+				synctest.Wait()
+				if len(ch) != 0 {
+					t.Fatalf("repeated an already reported version of %s", path)
+				}
+			})
+		})
+	}
 }
 
 func TestMutedRewriteKeepsInPlaceEditAfterLateScan(t *testing.T) {
@@ -214,6 +250,72 @@ func TestMutedRewriteReportsLastVersionOnce(t *testing.T) {
 			t.Fatal("repeated the final version or replayed a directory alert")
 		}
 	})
+}
+
+func TestMutedRewriteReachesDispatch(t *testing.T) {
+	var first, last alert.Finding
+	path := filepath.Join(t.TempDir(), "a.php")
+	synctest.Test(t, func(t *testing.T) {
+		useRealtimeRules(t, realtimeHighRule)
+		fm, ch := monitorRewrites(t, 2)
+		digest := scanRewrite(t, fm, path, "first")
+		first = expectRewrite(t, ch, path, digest, "first")
+		time.Sleep(time.Second)
+		digest = scanRewrite(t, fm, path, "last")
+		time.Sleep(alertDedupTTL)
+		last = expectRewrite(t, ch, path, digest, "last")
+	})
+	if first.Key() != last.Key() || first.Fingerprint() != last.Fingerprint() || first.ContentSHA256 == last.ContentSHA256 {
+		t.Fatal("expected different content with the same alert text and identity")
+	}
+	for _, mode := range []string{"normal", "held", "replay", "dismissed", "changed after dismissal", "hash unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			earlier, rewrite := first, last
+			cfg, hook := emailRepeatSetup(t)
+			openStoreForTest(t)
+			d := openRepeatDaemon(t, cfg)
+			calls := stubQueueCompanionSweeps(t)
+			want := 2
+			switch mode {
+			case "held":
+				// A startup baseline can hold the dispatcher past a cooldown.
+				d.dispatchBatch([]alert.Finding{earlier, rewrite})
+				want = 1
+			case "replay":
+				d.dispatchBatch([]alert.Finding{earlier})
+				if err := d.store.AppendPendingFindings([]alert.Finding{rewrite}); err != nil {
+					t.Fatal(err)
+				}
+				d.replayPendingFindings()
+			case "dismissed":
+				earlier.ContentSHA256 = rewrite.ContentSHA256
+				dismissListed(d, earlier)
+				want = 0
+			case "hash unavailable":
+				dismissListed(d, earlier)
+				rewrite.ContentSHA256 = ""
+				want = 0
+			case "changed after dismissal":
+				dismissListed(d, earlier)
+				d.dispatchBatch([]alert.Finding{rewrite})
+				want = 1
+			default:
+				d.dispatchBatch([]alert.Finding{earlier})
+				d.dispatchBatch([]alert.Finding{rewrite})
+			}
+			d.dispatchBatch([]alert.Finding{rewrite})
+			if got := hook.count(rewrite.Message); got != want {
+				t.Errorf("webhook deliveries = %d, want %d", got, want)
+			}
+			if got := queuedPaths(*calls)[path]; got != want {
+				t.Errorf("follow-ups = %d, want %d", got, want)
+			}
+			history, count := d.store.ReadHistory(10, 0)
+			if count != want || len(history) != want || want > 0 && history[0].ContentSHA256 != last.ContentSHA256 {
+				t.Fatalf("history count = %d, want %d with the final version first", count, want)
+			}
+		})
+	}
 }
 
 func TestMutedRewriteDoesNotPostponeDelivery(t *testing.T) {
