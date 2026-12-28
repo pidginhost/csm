@@ -342,13 +342,18 @@ func IsExternalDest(dest string, localDomains map[string]bool) bool {
 	return !ok || !localDomains[domain]
 }
 
-// plainAddress matches local@domain, with the local part in quotes or not.
-// plainName matches the name that can stand before one in angle brackets. They
-// are apart because one pattern for both is many times slower.
-var (
-	plainAddress = regexp.MustCompile(`^([^\x00-\x20\x7f"\\()<>@,:;\[\]]+|"[^"\\]*")@([^\x00-\x20\x7f"\\()<>@,:;\[\]]+)$`)
-	plainName    = regexp.MustCompile(`^(?:"[^"\\]*"|[^"\\()<>@,:;])*$`)
-)
+// mailSpecials cannot stand in the domain or an unquoted local part of a plain
+// address.
+var mailSpecials = func() string {
+	specials := "\x7f\"\\()<>@,:;[]"
+	for c := rune(0); c <= ' '; c++ {
+		specials += string(c)
+	}
+	return specials
+}()
+
+// plainName matches the name that can stand before an address in angle brackets.
+var plainName = regexp.MustCompile(`^(?:"[^"\\]*"|[^"\\()<>@,:;])*$`)
 
 // SplitMailAddress returns the local part, unquoted, and the lower-case domain
 // of a plain address, which may follow a name in angle brackets. Exim reads
@@ -363,11 +368,18 @@ func SplitMailAddress(address string) (local, domain string, ok bool) {
 		}
 		address = inner[open+1:]
 	}
-	m := plainAddress.FindStringSubmatch(address)
-	if m == nil {
+	at := strings.LastIndexByte(address, '@')
+	if at < 1 || at == len(address)-1 {
 		return "", "", false
 	}
-	return strings.Trim(m[1], `"`), strings.ToLower(m[2]), true
+	local, domain, forbidden := address[:at], address[at+1:], mailSpecials
+	if len(local) > 1 && local[0] == '"' && local[len(local)-1] == '"' {
+		local, forbidden = local[1:len(local)-1], "\"\\"
+	}
+	if strings.ContainsAny(local, forbidden) || strings.ContainsAny(domain, mailSpecials) {
+		return "", "", false
+	}
+	return local, strings.ToLower(domain), true
 }
 
 // parseVfilterExternalDests extracts external email destinations from vfilter content.
