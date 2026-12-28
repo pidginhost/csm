@@ -72,10 +72,13 @@ func newSiteRootFixture(t *testing.T) *siteRootFixture {
 
 type modelledSiteInfo struct {
 	os.FileInfo
-	st *syscall.Stat_t
+	st   *syscall.Stat_t
+	mode os.FileMode
 }
 
 func (m modelledSiteInfo) Sys() any { return m.st }
+
+func (m modelledSiteInfo) Mode() os.FileMode { return m.mode }
 
 func (f *siteRootFixture) entry(parent *safepath.Dir, path, name string, judge func(string, os.FileInfo) error) (*safepath.Dir, *os.File, string, os.FileInfo, error) {
 	f.mu.Lock()
@@ -105,7 +108,14 @@ func (f *siteRootFixture) modelOwner(path string, info os.FileInfo) os.FileInfo 
 	st := *info.Sys().(*syscall.Stat_t)
 	st.Uid = f.uids[path]
 	st.Gid = f.gids[path]
-	return modelledSiteInfo{info, &st}
+	mode := info.Mode()
+	// The host under test starts at the root of the fixture. A CI checkout can
+	// lie below a directory that everybody may write to.
+	if mode&os.ModeSticky == 0 && strings.HasPrefix(f.root, path+"/") {
+		mode &^= 0o022
+		st.Mode &^= 0o022
+	}
+	return modelledSiteInfo{info, &st, mode}
 }
 
 func (f *siteRootFixture) p(rel string) string { return filepath.Join(f.root, rel) }
