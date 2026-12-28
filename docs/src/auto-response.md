@@ -652,7 +652,7 @@ Automatic permission fixes dismiss the original finding after a successful fix, 
 
 After a deep scan, CSM asks the package system again and removes only the added bits. The file's content, its owner and its other mode bits stay as they are. A separate finding for changed content stays open.
 
-On Debian 11 and 12 and Ubuntu 20.04 through 23.10, some packages shipped `wall` with setgid. CSM keeps that bit throughout those releases, even after package updates. On Debian 13 and Ubuntu 24.04 or later, CSM treats it as an added bit.
+On Debian 11 and 12 and Ubuntu 20.04 through 23.10, some packages shipped `wall` with setgid. CSM keeps that bit throughout those releases, even after package updates. On Debian 13 and Ubuntu 24.04 through 26.10, CSM treats it as an added bit.
 
 Overlapping scans take turns fixing permissions. Each scan clears only the findings it confirmed. A refusal on one file does not prevent fixes on the others.
 
@@ -662,7 +662,7 @@ CSM leaves the file alone and keeps the finding when:
 - CSM cannot read the suppression rules.
 - The file is a symbolic link, or its name, contents or permissions change during the check.
 - The file has another hard link, because the other name can be a program that needs the bit.
-- The host runs a Debian release other than 11 to 13, or an Ubuntu release outside 20.04 to 26.10. Packages there do not record the bits they ship, and CSM knows them only for these releases.
+- The host uses dpkg on a derivative or an unverified release. CSM has verified Debian 11 through 13 and Ubuntu 20.04 through 26.10. It still [checks for added bits](detection-deep.md#system-packages) on other releases.
 
 If you set a bit on purpose, add a suppression rule for `rpm_integrity` or `dpkg_integrity` with the file's path before you turn dry run off. An entry in `dpkg-statoverride` does not keep the bit, since anyone who can add the bit can add the entry.
 

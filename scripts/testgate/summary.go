@@ -53,6 +53,7 @@ var (
 	coverageLine = regexp.MustCompile(`^coverage: [0-9]+\.[0-9]+% of statements in \./internal/\.\.\.$`)
 	fixtureScan  = regexp.MustCompile(`^[1-9][0-9]* fixture file\(s\) checked; no disallowed IPv4 literals\.\n[1-9][0-9]* file\(s\) scanned for private terms; none found\.\n$`)
 	promtoolPass = regexp.MustCompile(`^Checking docs/src/examples/prometheus-scrape\.yml\n SUCCESS: docs/src/examples/prometheus-scrape\.yml is valid prometheus config file syntax\n\n$`)
+	coverTotal   = regexp.MustCompile(`^total:\t+\(statements\)\t+([1-9]?[0-9]\.[0-9]|100\.0)%\n$`)
 	parserReach  = regexp.MustCompile(`^Parser inventory: [1-9][0-9]* parsers, [1-9][0-9]* reached by their fuzz target\.\n$`)
 )
 
@@ -70,7 +71,9 @@ var suites = []suite{
 var gates = []suite{
 	// The package checks are recorded in the report that carries the waiver.
 	{"cPanel package install and upgrade", unlessWaived(func(string) (outcome, error) { return outcome{verdict: passed}, nil })},
+	{"Fedora RPM install and removal", serviceGate("gate-results/fedora-rpm.txt")},
 	{"Packaged service under systemd", serviceGate(".cache/systemd-account-roots/result")},
+	{"Unit tests with coverage", textGate("gate-results/coverage-total.txt", coverTotal)},
 	{"Lint", sarifGate("gate-results/lint.sarif", "golangci-lint")},
 	{"Lint, all build tags", sarifGate("gate-results/lint-tagged.sarif", "golangci-lint")},
 	{"Security analysis", sarifGate("gosec.sarif", "gosec")},

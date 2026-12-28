@@ -82,6 +82,7 @@ Requirements:
 
 - OS: AlmaLinux, Rocky, RHEL, CloudLinux or CentOS Stream 8+, Ubuntu 20.04+, or Debian 11+. cPanel hosts run CloudLinux, AlmaLinux, Rocky or Ubuntu.
 - Web server: Apache, Nginx, LiteSpeed, or none.
+- [Fedora Server](docs/src/installation.md#fedora-server) has an experimental DNF repository. Oracle Linux, Amazon Linux 2023 and compatible derivatives have best-effort detection.
 - CPU: x86_64 or ARM64. cPanel itself is x86_64 only.
 - glibc 2.28 or newer. Release binaries link YARA-X statically and include journald and BPF support.
 
