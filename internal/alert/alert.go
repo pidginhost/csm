@@ -127,6 +127,9 @@ type Finding struct {
 	FileRewriteAt time.Time `json:"-"`
 	// A parked rewrite may already have reached history at shutdown.
 	RewriteHistorySaved bool `json:"-"`
+	// ScanSiteHomes maps the canonical CMS roots in this report to their
+	// verified homes. Only the scan merging unread aliases needs this map.
+	ScanSiteHomes map[string]string `json:"-"`
 	// AutoFileResponseEvaluated records process-local delivery provenance.
 	// A detector or scan already considered automatic file remediation, so
 	// the alert dispatcher must not retry it, including a refused attempt.

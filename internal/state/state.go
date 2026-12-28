@@ -1316,8 +1316,9 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 			continue
 		}
 		if scope, held := unreadScopes[key]; held && isSiteScope(f.CoverageScope) {
-			f.CoverageScope = joinUnreadScope(f.CoverageScope, scope)
+			f.CoverageScope = joinUnreadScope(f.CoverageScope, scope, f.ScanSiteHomes)
 		}
+		f.ScanSiteHomes = nil
 		f.ScanCarryForward = false
 		f.FirstSeen = earliestObservation(alert.Finding{FirstSeen: observations[key]}, f)
 		observations[key] = f.FirstSeen
