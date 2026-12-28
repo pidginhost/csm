@@ -506,7 +506,7 @@ If EL8's system Python is still in the shell's ancestry, CSM applies the [servic
 
 When CSM stops such a shell a second time within 24 hours for the same account, or the same user outside an account, it raises `detached_web_process_respawn` once a day. Something keeps starting it, most likely a PHP file that requests still run. For a hosting account CSM also queues a malware scan of the account. That scan quarantines and cleans only what automatic quarantine would at that moment, within the same safety limits. Its report shows what it quarantined, cleaned or refused.
 
-Suppressed findings stay in the report for review and trigger no file action. If CSM cannot read the suppression rules, this automatic scan leaves all files in place. A scan you start with `--quarantine` still uses your explicit permission.
+This automatic scan checks suppression rules before acting on a critical finding. If a rule matches or CSM cannot read the rules, the scan leaves the file in place and explains why in the report. This uses no quarantine capacity. A scan you start with `--quarantine` still uses your explicit permission.
 
 The daily alert limit does not limit termination attempts. CSM tracks up to 4096 owners and forgets them when it restarts. Past that number, a new owner's shells are still stopped but not escalated until a tracked owner has gone a day without a stop.
 

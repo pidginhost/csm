@@ -15,7 +15,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- Automatic scans of accounts with recurring shell processes now respect suppression rules and keep suppressed findings visible for review.
+- Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.
 - A failed quarantine now counts once when several alerts report the same PHP file change.
 
 ## [4.25.0] - 2026-12-28

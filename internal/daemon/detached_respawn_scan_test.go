@@ -150,9 +150,9 @@ func TestRespawnScanHonorsSuppressions(t *testing.T) {
 			prev := config.Active()
 			t.Cleanup(func() { config.SetActive(prev) })
 			config.SetActive(cfg)
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
+			root, rootErr := filepath.EvalSymlinks(t.TempDir())
+			if rootErr != nil {
+				t.Fatal(rootErr)
 			}
 			t.Cleanup(checks.SetQuarantineFixRootsForTest([]string{root}))
 			t.Cleanup(checks.SetQuarantineDirForTest(t.TempDir()))
