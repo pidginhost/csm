@@ -225,7 +225,7 @@ func (s *apacheShield) probe(files []managedFile, dirs []string) (ApacheShieldSt
 	if !sameFiles(files, want) {
 		return st, nil
 	}
-	root, err := parseApacheIncludes(string(out))
+	root, err := parseApacheIncludeTree(string(out), true)
 	if err != nil {
 		return st, errors.New("cannot verify Apache PHP Shield includes")
 	}
