@@ -198,6 +198,12 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 	case "pop", "shift", "at", "find", "findLast":
 		if prop == "shift" {
 			a.shuffleArrays(st, arrays)
+		} else if prop == "pop" {
+			// A pop leaves the other positions intact. Without an exact
+			// length, no indexed text is still certain to be present.
+			for id := range arrays.allocs {
+				st.mutObject(id).updateIndexes(st, value{}, false)
+			}
 		}
 		return a.collectArrayElements(st, arrays)
 	case "splice":
@@ -218,10 +224,11 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 	case "toSpliced", "with":
 		return a.newArray(st, call, a.listItems(st, arrays, value{scalar: unionArgScalars(args)}))
 	case "join":
-		return value{
-			scalar: mergeTaint(a.serializeArray(st, arrays, true), a.text(st, argValue(args, 0))),
-			known:  joinedName(st, recv, args),
+		result := value{scalar: mergeTaint(a.serializeArray(st, arrays, true), a.text(st, argValue(args, 0)))}
+		if len(call.Args.List) == 1 && !call.Args.List[0].Rest {
+			result.known = joinedName(st, recv, args)
 		}
+		return result
 	case "toString", "toLocaleString":
 		return value{scalar: a.serializeArray(st, arrays, false)}
 	}

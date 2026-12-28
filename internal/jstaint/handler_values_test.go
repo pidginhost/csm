@@ -19,6 +19,9 @@ func TestKeyEventNameValues(t *testing.T) {
 		`const sep=""; target[["on","","key","down"].join(sep)]=h`,
 		`target.addEventListener(["ke","","yup"].join(""),h)`,
 		`const parts=["on","key","up"]; target[parts.join("")]=h`,
+		`const parts=["key","up"]; parts.toString=()=>"click"; target.addEventListener(parts.join(""),h)`,
+		`const n="keydown"; target.addEventListener.call(target,n,h)`,
+		`const n="keydown"; target.addEventListener(n,h,...[])`,
 		`target.addEventListener("key".concat("down"),h)`,
 		"const n='down'; target.addEventListener(`key${n}`,h)",
 	} {
@@ -35,6 +38,11 @@ func TestKeyEventNameValues(t *testing.T) {
 		`const n="keydown"; {const n="click"; target.addEventListener(n,h)}`,
 		`const n="keydown"; target.removeEventListener(n,h)`,
 		`const n="keydown"; target[["on",n].join("-")]=h`,
+		`const parts=["key","up"]; parts.pop(); target.addEventListener(parts.join(""),h)`,
+		`const parts=["key","up"]; parts.length=1; target.addEventListener(parts.join(""),h)`,
+		`target.addEventListener(["key","up"].join(...""),h)`,
+		`const n="keydown"; target.addEventListener(...n,h)`,
+		`const n="keydown"; target.addEventListener.call(..."ab",n,h)`,
 	} {
 		t.Run(registration, func(t *testing.T) { mustNotDetect(t, handler+registration) })
 	}
