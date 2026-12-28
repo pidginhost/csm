@@ -182,12 +182,13 @@ func TestCMSNestedDiscoveryUnreadAliasAfterSuccess(t *testing.T) {
 					return nil, nil
 				}
 				id := "1"
-				if strings.Contains(query, "fixed_content") {
+				switch {
+				case strings.Contains(query, "fixed_content"):
 					visited = append(visited, fixed)
 					id = "2"
-				} else if strings.Contains(query, "jos_content") {
+				case strings.Contains(query, "jos_content"):
 					visited = append(visited, target)
-				} else {
+				default:
 					t.Error("unexpected article query")
 					return nil, nil
 				}

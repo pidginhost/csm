@@ -892,7 +892,7 @@ These rules apply to all five:
 
 Joomla, Drupal, Magento, OpenCart and PrestaShop each search up to two directories below the document root. A marker's own subdirectories do not count toward that depth. Each scan applies `thresholds.account_scan_max_files` to its candidates, newest first. Magento applies the limit separately to each version and prefers Magento 2 at a shared site.
 
-A direct alias can lead to a site beyond the search depth. If CSM later cannot resolve that alias, earlier findings for the site stay open. Findings for other sites in the same account still clear after a clean scan.
+A direct alias can lead to a site beyond the search depth. If CSM later cannot read or resolve that alias, earlier findings for the site stay open. A clean scan of another site in the same account still clears that site's findings.
 
 CSM tracks up to 100 distinct direct aliases per site, including unread aliases from earlier scans. CSM still scans sites with more aliases. Their findings stay open if any site in that account goes unread. Other accounts can still clear their findings. A complete scan with at most 100 aliases restores individual tracking.
 

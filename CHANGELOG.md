@@ -20,7 +20,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - WordPress scans now list affected post IDs when published Elementor pages contain scripts from unknown hosts or suspicious code.
 - JavaScript scans follow computed keyboard event names and flag possible gaps when object conversions or class methods could expose keystrokes.
 - Database scans and rechecks now cover nested CMS sites under both panel and account document roots.
-- CMS findings keep their account on newly mapped volumes and stay open across partial scans as site aliases change.
+- CMS findings keep the correct account on newly mapped volumes and stay open while a site alias is unreadable.
 - Accounts can no longer replace PHP Shield on sites served by Apache's PHP module when the lock is enabled.
 - PHP scans now report downloaded text used to define a function's parameters as well as its body.
 - CSM explains why it cannot disable PHP Shield on Apache and keeps registered security plugins active.
