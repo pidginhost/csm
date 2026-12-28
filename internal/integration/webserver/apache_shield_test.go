@@ -236,7 +236,7 @@ func TestApacheShieldRequiresServerScope(t *testing.T) {
 		if status, _ := s.inspect([]string{"/home"}); status.Loaded {
 			t.Error("counted an unverified include as server-wide")
 		}
-		if _, err := s.apply([]string{"/home2"}); err == nil || f.reloads != 1 {
+		if _, err := s.apply([]string{"/home2"}); err == nil || !strings.Contains(err.Error(), "server scope") || f.reloads != 1 {
 			t.Errorf("accepted a non-global include, reloads %d, error %v", f.reloads, err)
 		}
 	}
@@ -269,8 +269,12 @@ func TestApacheShieldRequiresStoppedWorkersBeforeUnlock(t *testing.T) {
 			}
 			reloads := f.reloads
 			f.stopOnRemoval = state == "stopped during removal"
+			action := "Stop Apache manually"
+			if state == "unknown" {
+				action = "Check access to /proc"
+			}
 			for range 2 {
-				if _, err := s.apply(nil); err == nil || !strings.Contains(err.Error(), "Apache") {
+				if _, err := s.apply(nil); err == nil || !strings.Contains(err.Error(), "Apache") || !strings.Contains(err.Error(), action) {
 					t.Fatalf("unverified removal = %v", err)
 				}
 				if st, err := s.inspect([]string{"/home"}); err != nil || !st.Loaded || f.reloads != reloads {
@@ -334,14 +338,17 @@ func TestApacheShieldLifecycle(t *testing.T) {
 			t.Errorf("missing lock for %s", root)
 		}
 	}
-	if status, err := s.apply(dirs); err != nil || !status.Loaded || status.Reloaded || f.reloads != 1 {
+	status, err := s.apply(dirs)
+	if err != nil || !status.Loaded || status.Reloaded || f.reloads != 1 {
 		t.Errorf("repeat = %+v, %v after %d reloads", status, err, f.reloads)
 	}
-	if status, err := s.inspect([]string{"/home", "/home2", "/home3"}); err != nil || status.Loaded || !status.Installed {
+	status, err = s.inspect([]string{"/home", "/home2", "/home3"})
+	if err != nil || status.Loaded || !status.Installed {
 		t.Errorf("changed roots = %+v, %v", status, err)
 	}
 	f.ignore = true
-	if status, err := s.inspect(dirs); err != nil || status.Loaded {
+	status, err = s.inspect(dirs)
+	if err != nil || status.Loaded {
 		t.Errorf("guard with no active include = %+v, %v", status, err)
 	}
 	f.ignore = false
@@ -431,6 +438,8 @@ func TestApacheShieldRollsBackRejectedChanges(t *testing.T) {
 			}
 			if _, err := s.apply(dirs); err == nil || strings.Contains(err.Error(), "do not print") {
 				t.Errorf("unexpected failure report %v", err)
+			} else if (failure == "reload" || failure == "removal") && !strings.Contains(err.Error(), "reload Apache") {
+				t.Errorf("missing Apache reload context: %v", err)
 			}
 			f.failConfig, f.ignore = false, false
 			if status, err := s.inspect([]string{"/home"}); err != nil || !status.Loaded || f.reloads != wantReloads {

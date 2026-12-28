@@ -699,6 +699,8 @@ RPM and Debian package removal also clear PHP ini settings and warn if removal f
 
 For Apache's PHP module, CSM manages `csm-php-shield.conf` and `csm-php-shield.inc` in Apache's standard `conf-enabled` or `conf.d` directory. It leaves edited files alone. CSM checks the configuration and requests a graceful reload on changes. If either step fails, CSM tries to restore the previous settings and reports any failure. A failed Apache unlock stops disable, uninstall and package removal. Fix the reported problem before retrying.
 
+If CSM cannot verify the lock at Apache server scope, check that the main Apache configuration loads the include outside every section. If a reload fails, check the Apache service and run its configuration test before retrying.
+
 If Apache runs outside systemd, stop it before removing its lock. CSM keeps the script and plugin registrations if it cannot verify that Apache stopped. Retry removal before starting Apache again. If another PHP Shield command is in progress, let it finish and retry.
 
 When a setting changes, CSM uses `web_server.type`. If the setting is empty or CSM cannot load the configuration, it detects the web server. On LiteSpeed it requests a graceful restart of detached PHP workers.

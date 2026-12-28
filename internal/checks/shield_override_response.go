@@ -304,7 +304,7 @@ func ShieldOverridesRecorded(statePath string) bool {
 
 var requireApacheShieldUnlocked = func() error {
 	if webserver.ApacheShieldPresent(platform.Detect()) {
-		return errors.New("Apache PHP Shield settings remain. Run csm disable --php-shield before restoring site settings")
+		return errors.New("cannot confirm removal of the Apache PHP Shield lock. Run csm disable --php-shield before restoring site settings")
 	}
 	return nil
 }
