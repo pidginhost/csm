@@ -412,6 +412,27 @@ func (a *analysis) skipAccessors(st *state, getters funcSet) {
 	a.unfollowed = a.unfollowed || slices.ContainsFunc(getters, func(fn *funcInfo) bool { return fn.relevant })
 }
 
+// Converting an object can call user code, including a method inherited
+// from its class. Like a skipped getter this can return a key, or hide
+// fields the default serializer would have included.
+func (a *analysis) skipConversion(st *state, o *object, name string) bool {
+	var method value
+	own := o.fields.get(name)
+	if own != nil {
+		method = own.value
+	}
+	if (own == nil || !own.must) && len(o.proto.allocs) != 0 {
+		parent, _ := a.inherited(st, o.proto, fieldKeyOfName(name))
+		method = mergeValue(method, parent)
+	}
+	if len(method.fns) == 0 && len(method.getters) == 0 {
+		return false
+	}
+	a.skipAccessors(st, method.getters)
+	a.skipAccessors(st, method.fns)
+	return true
+}
+
 type stringifySlot struct {
 	value      value
 	optional   bool
@@ -483,8 +504,10 @@ func (a *analysis) walkStringify(st *state, root allocID) (taintSet, bool) {
 		var values []stringifySlot
 		if o := st.object(ref); o != nil {
 			*st.work += o.size()
-			a.skipGetters(st, o)
-			values = stringifyValues(o)
+			if !a.skipConversion(st, o, "toJSON") {
+				a.skipGetters(st, o)
+				values = stringifyValues(o)
+			}
 		}
 		nodes[ref] = values
 		for _, slot := range values {
@@ -611,15 +634,18 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 		}
 		done[ref] = true
 		o := st.object(ref)
-		if o != nil && o.kind == kindText {
+		if o == nil || a.skipConversion(st, o, "toString") {
+			continue
+		}
+		if o.kind == kindText {
 			out.include(o.elem.scalar)
 			continue
 		}
-		if o != nil && o.kind == kindError {
+		if o.kind == kindError {
 			out.include(o.fields.value("message").scalar)
 			continue
 		}
-		if o == nil || !o.array {
+		if !o.array {
 			continue
 		}
 		*st.work += o.size()

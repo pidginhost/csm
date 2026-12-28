@@ -341,6 +341,10 @@ func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
 		name = a.globalFuncName(c.expr, st)
 	}
 	if name == "addEventListener" && len(args) > 1 && c.via != "apply" && !c.expanded {
+		if isDOMEventName(args[0].known.text) {
+			a.registerListener(args[1], true, st)
+			return
+		}
 		// With call, the receiver precedes the arguments.
 		first := c.call.Args.List[len(c.call.Args.List)-len(args)]
 		if event, ok := staticStringOrIdent(ungroupExpr(first.Value)); ok {

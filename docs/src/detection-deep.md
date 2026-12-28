@@ -182,11 +182,11 @@ CSM limits the work it repeats for calls nested in each other. A file built to e
 
 A key stays followed through string methods such as `toUpperCase` or `replace`, through array methods and the callbacks they run, and through an array that JavaScript turns into text. It also stays followed inside `FormData`, `URLSearchParams`, `URL`, `Blob`, `Headers` and `Request` objects, and in fetch options kept in a variable.
 
-The analyzer follows keys through copied properties and getters in object literals and classes. A spread copies the object's own properties and leaves inherited properties behind. Some operations read properties without letting the analyzer run their getters. These include converting an object to text, listing its values or entries and collecting the rest of its properties. When a script reads keys and the analyzer skips a getter, the file counts as not completed unless a leak was confirmed.
+The analyzer follows keys through copied properties, dictionaries made with `Object.create(null)` and getters in object literals and classes. A spread copies the object's own properties and leaves inherited properties behind. Some operations read properties without letting the analyzer run their getters. These include converting an object to text, listing its values or entries and collecting the rest of its properties. When a script reads keys and the analyzer skips a getter or an implicit `toString` or `toJSON` call, the file counts as not completed unless a leak was confirmed.
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 
-A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property or global variable, or a React key prop. Method and property names are read in dot form and as a string in brackets. A template string without substitutions counts as a string.
+A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property or global variable, or a React key prop. Method and property names are read in dot form and as a string in brackets. For DOM listeners and event properties, CSM also follows event names stored in variables or assembled from known text with `+`, template strings, `concat` or an array joined without a separator.
 
 The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. Functions also run when they are:
 

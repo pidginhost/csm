@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- JavaScript scans now follow more keyboard event names and report incomplete coverage when object conversions could hide keystrokes.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights

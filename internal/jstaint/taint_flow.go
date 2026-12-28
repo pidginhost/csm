@@ -207,8 +207,8 @@ func (a *analysis) analyzeExprStmt(expr js.IExpr, st *state) {
 // combines it. A logical assignment writes only when its short-circuit condition
 // allows, so the write and its right side are may-state.
 func (a *analysis) handleAssign(be *js.BinaryExpr, st *state) value {
-	v := a.assign(be, st)
-	if name, ok := assignedPropName(be.X); ok && isEventProp(name) {
+	v, name := a.assign(be, st)
+	if isEventProp(name) {
 		if _, literal := ungroupExpr(be.Y).(*js.LiteralExpr); !literal {
 			a.registerListener(value{fns: v.fns}, isDOMHandlerProp(name), st)
 		}
@@ -216,7 +216,9 @@ func (a *analysis) handleAssign(be *js.BinaryExpr, st *state) value {
 	return v
 }
 
-func (a *analysis) assign(be *js.BinaryExpr, st *state) value {
+// Return the assigned name as evaluated before the right-hand side. It can
+// change while the handler is being built.
+func (a *analysis) assign(be *js.BinaryExpr, st *state) (value, string) {
 	target := ungroupExpr(be.X)
 	if isLogicalAssignOp(be.Op) {
 		return a.handleLogicalAssign(be, target, st)
@@ -225,14 +227,15 @@ func (a *analysis) assign(be *js.BinaryExpr, st *state) value {
 		previous := a.holdFor(st, st.getEnv(cv), be.Y)
 		rhs := a.evalExpr(be.Y, st)
 		old := st.release(previous)
-		return a.assignVar(st, cv, old, rhs, be.Op)
+		name, _ := assignedPropName(target)
+		return a.assignVar(st, cv, old, rhs, be.Op), name
 	}
 	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
 		return a.assignMember(be, target, st)
 	default:
 		a.evalExpr(target, st)
-		return a.evalExpr(be.Y, st)
+		return a.evalExpr(be.Y, st), ""
 	}
 }
 
@@ -263,8 +266,8 @@ func (a *analysis) assignVar(st *state, cv *js.Var, old, rhs value, op js.TokenT
 	return nt
 }
 
-func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) value {
-	recv, key := a.evalMemberTarget(target, st)
+func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) (value, string) {
+	recv, key, name := a.evalMemberTarget(target, st)
 	var old value
 	if be.Op != js.EqToken {
 		// Compound assignment captures the current property value before the RHS
@@ -285,21 +288,22 @@ func (a *analysis) assignMember(be *js.BinaryExpr, target js.IExpr, st *state) v
 	a.resourceSrcSink(recv, key, writeVal, be, st)
 	lit, literal := ungroupExpr(be.Y).(*js.LiteralExpr)
 	a.writeProperty(st, recv, key, writeVal, be.Op == js.EqToken && literal && lit.TokenType == js.NullToken)
-	return writeVal
+	return writeVal, name
 }
 
 // handleLogicalAssign models &&=, ||=, and ??=, whose right side and write are
 // only reached on the short-circuit path, so both are merged as may-state.
-func (a *analysis) handleLogicalAssign(be *js.BinaryExpr, target js.IExpr, st *state) value {
+func (a *analysis) handleLogicalAssign(be *js.BinaryExpr, target js.IExpr, st *state) (value, string) {
 	if cv := a.namedVar(target, st); cv != nil {
 		skipped := st.clone()
 		taken := st.clone()
 		rhs := a.evalExpr(be.Y, taken)
 		a.assignVar(taken, cv, taken.getEnv(cv), rhs, js.EqToken)
 		st.replaceWith(mergeState(skipped, taken))
-		return st.getEnv(cv)
+		name, _ := assignedPropName(target)
+		return st.getEnv(cv), name
 	}
-	recv, key := a.evalMemberTarget(target, st)
+	recv, key, name := a.evalMemberTarget(target, st)
 	object := a.holdFor(st, recv, be.Y)
 	skipped := st.clone()
 	taken := st.clone()
@@ -308,16 +312,18 @@ func (a *analysis) handleLogicalAssign(be *js.BinaryExpr, target js.IExpr, st *s
 	a.resourceSrcSink(takenRecv, key, rhs, be, taken)
 	a.writeField(taken, takenRecv, key, rhs)
 	st.replaceWith(mergeState(skipped, taken))
-	return a.readField(st, st.release(object), key)
+	return a.readField(st, st.release(object), key), name
 }
 
 // evalMemberTarget evaluates the receiver and key of a member assignment target
-// before the right-hand side, and returns the receiver value and field key.
-func (a *analysis) evalMemberTarget(target js.IExpr, st *state) (value, fieldKey) {
+// before the right-hand side. On the first pass an event name can register
+// a handler without narrowing the set of fields the assignment may write.
+func (a *analysis) evalMemberTarget(target js.IExpr, st *state) (value, fieldKey, string) {
 	switch t := ungroupExpr(target).(type) {
 	case *js.DotExpr:
 		recv := a.evalExpr(t.X, st)
-		return a.writableFuncObjects(st, recv), fieldKeyOf(ungroupExpr(t.Y))
+		key := fieldKeyOf(ungroupExpr(t.Y))
+		return a.writableFuncObjects(st, recv), key, key.name
 	case *js.IndexExpr:
 		recv := a.evalExpr(t.X, st)
 		object := a.holdFor(st, recv, t.Y)
@@ -327,9 +333,13 @@ func (a *analysis) evalMemberTarget(target js.IExpr, st *state) (value, fieldKey
 		if len(keys) != 1 {
 			keys[0] = fieldKey{kind: fieldWild}
 		}
-		return a.writableFuncObjects(st, recv), keys[0]
+		name := keys[0].name
+		if key.known.eventPart && isDOMHandlerProp(key.known.text) {
+			name = key.known.text
+		}
+		return a.writableFuncObjects(st, recv), keys[0], name
 	}
-	return value{}, fieldKey{}
+	return value{}, fieldKey{}, ""
 }
 
 // analyzeLoop iterates the body to a fixed point over the loop state.
@@ -452,7 +462,7 @@ func (a *analysis) applyIterationBinding(init js.IExpr, elem value, st *state) {
 	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
 		h := st.hold(elem)
-		recv, key := a.evalMemberTarget(target, st)
+		recv, key, _ := a.evalMemberTarget(target, st)
 		elem = st.release(h)
 		a.resourceSrcSink(recv, key, elem, target, st)
 		a.writeField(st, recv, key, elem)
@@ -820,12 +830,12 @@ func (a *analysis) evalDelete(target js.IExpr, st *state) {
 		if optionalChainMaySkip(target) {
 			skipped := st.clone()
 			taken := st.clone()
-			recv, key := a.evalMemberTarget(target, taken)
+			recv, key, _ := a.evalMemberTarget(target, taken)
 			a.deleteField(taken, recv, key)
 			st.replaceWith(mergeState(skipped, taken))
 			return
 		}
-		recv, key := a.evalMemberTarget(target, st)
+		recv, key, _ := a.evalMemberTarget(target, st)
 		a.deleteField(st, recv, key)
 	default:
 		a.evalExpr(target, st)
@@ -839,7 +849,7 @@ func (a *analysis) evalUpdate(target js.IExpr, op js.TokenType, st *state) value
 	}
 	switch target.(type) {
 	case *js.DotExpr, *js.IndexExpr:
-		recv, key := a.evalMemberTarget(target, st)
+		recv, key, _ := a.evalMemberTarget(target, st)
 		old := a.readField(st, recv, key)
 		updated := value{scalar: old.scalar}
 		a.writeField(st, recv, key, updated)
@@ -887,15 +897,22 @@ func (a *analysis) evalTemplate(x *js.TemplateExpr, st *state) value {
 	var ts taintSet
 	var marks hostKind
 	var firstScheme schemeState
+	if len(x.List) == 0 {
+		return value{scheme: templateScheme(x, firstScheme), known: a.nameOf(x)}
+	}
+	name := a.templatePart(x.List[0].Value)
 	for i := range x.List {
 		v := a.evalExpr(x.List[i].Expr, st)
 		if i == 0 {
 			firstScheme = v.scheme
+		} else {
+			name = joinKnown(name, a.templatePart(x.List[i].Value))
 		}
+		name = joinKnown(name, v.known)
 		ts.include(a.text(st, v))
 		marks |= a.joinedMarks(st, v)
 	}
-	return value{scalar: ts, scheme: templateScheme(x, firstScheme), known: a.nameOf(x), host: marks}
+	return value{scalar: ts, scheme: templateScheme(x, firstScheme), known: joinKnown(name, a.templatePart(x.Tail)), host: marks}
 }
 
 // evalReadIndexKey evaluates a read index expression, honoring optional-chain
