@@ -286,16 +286,21 @@ func readRepoIndex(dir string) (advisories bool, refreshed time.Time, err error)
 	if err != nil || truncated || xml.Unmarshal(raw, &index) != nil {
 		return false, time.Time{}, errors.New("invalid repository metadata")
 	}
-	var advisoryListed, invalid bool
+	var advisoryListed, invalidAdvisory bool
 	for _, data := range index.Data {
 		primary := data.Type == "primary" || data.Type == "primary_zck"
 		if !primary && data.Type != "updateinfo" && data.Type != "updateinfo_zck" {
 			continue
 		}
 		name := filepath.Base(data.Location.Href)
-		local := data.Location.Href == "repodata/"+name && name != "." && name != ".." && name != "repomd.xml"
+		if data.Location.Href != "repodata/"+name || name == "." || name == ".." || name == "repomd.xml" {
+			if !primary {
+				invalidAdvisory = true
+			}
+			continue
+		}
 		st, statErr := osFS.Lstat(filepath.Join(dir, name))
-		usable := local && statErr == nil && st.Mode().IsRegular() && st.Size() > 0
+		usable := statErr == nil && st.Mode().IsRegular() && st.Size() > 0
 		if primary {
 			// dnf checks this file itself and leaves out a repository it
 			// cannot load. An error here would hide the updates of all others.
@@ -304,12 +309,15 @@ func readRepoIndex(dir string) (advisories bool, refreshed time.Time, err error)
 			}
 			continue
 		}
-		advisoryListed = true
-		advisories = advisories || usable
 		// Fedora advertises both zstd and zchunk but may cache only one.
-		invalid = invalid || !usable && (!local || !errors.Is(statErr, os.ErrNotExist))
+		advisoryListed = true
+		if usable {
+			advisories = true
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			invalidAdvisory = true
+		}
 	}
-	if invalid || advisoryListed && !advisories {
+	if invalidAdvisory || advisoryListed && !advisories {
 		return false, refreshed, errors.New("missing or invalid advisory metadata")
 	}
 	return advisories, refreshed, nil

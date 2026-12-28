@@ -454,6 +454,45 @@ func TestDNFRejectsInvalidCachedAdvisories(t *testing.T) {
 	}
 }
 
+func TestDNFInvalidLocationsSkipFileLookup(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "advisories.gz")
+	if err := os.WriteFile(valid, []byte("cached"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		kind, href              string
+		wantAdvisories, wantErr bool
+	}{
+		{"primary", "repodata/..", true, false},
+		{"primary_zck", "other/primary.zck", true, false},
+		{"primary_zck", "repodata/repomd.xml", true, false},
+		{"updateinfo_zck", "repodata/nested/advisories.zck", false, true},
+		{"updateinfo_zck", "repodata/.", false, true},
+	} {
+		t.Run(tc.kind+"/"+tc.href, func(t *testing.T) {
+			index := fmt.Sprintf(`<repomd>
+				<data type="%s"><location href="%s"/></data>
+				<data type="updateinfo"><location href="repodata/advisories.gz"/></data>
+			</repomd>`, tc.kind, tc.href)
+			if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			withMockOS(t, &mockOS{readFile: os.ReadFile, lstat: func(path string) (os.FileInfo, error) {
+				if path != valid {
+					t.Errorf("unexpected lookup of %q for %q", path, tc.href)
+					return nil, os.ErrNotExist
+				}
+				return os.Lstat(path)
+			}})
+			advisories, refreshed, err := readRepoIndex(dir)
+			if (err != nil) != tc.wantErr || advisories != tc.wantAdvisories || !refreshed.IsZero() {
+				t.Fatalf("advisories %v, refresh %v, error %v", advisories, refreshed, err)
+			}
+		})
+	}
+}
+
 // dnf refuses these files itself. They must neither stop the check, which
 // would hide the updates of every other repository, nor confirm a refresh.
 func TestDNFUnsafePrimaryIsLeftToDNF(t *testing.T) {
