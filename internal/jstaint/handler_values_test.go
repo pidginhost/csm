@@ -1,6 +1,7 @@
 package jstaint
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -123,6 +124,9 @@ func TestKeyInImplicitObjectConversion(t *testing.T) {
 		`const o={read(){return e.key},toString(){return this.read()}}; use(o)`,
 		`const key=e.key; const o={read(){return key},toString(){return this.read()}}; use(o)`,
 		`const name="key",box={event:e},o={toString(){return box.event[name]}}; use(o)`,
+		`const box={v:e.key}; const get=()=>box.v; const o={toString(){return get()}}; use(o)`,
+		`const k=e.key,read=()=>k,get=()=>read(); const o={toJSON(){return get()}}; use(JSON.stringify(o))`,
+		`const box={v:e.key},get=()=>box.v,helper={read:get}; const o={toString(){return helper.read()}}; use(o)`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			source := `const target={}; target.onkeydown=e=>{` + strings.Replace(body, "use(", `fetch("/fixture"+`, 1) + `}`
@@ -137,6 +141,7 @@ func TestKeyUnrelatedObjectConversion(t *testing.T) {
 	const inside = `const target={}; target.onkeydown=e=>{if(e.key==="Escape") close();`
 	mustNotDetect(t, inside+`const o={toString(){return "ready"}}; fetch("/fixture"+o)}`)
 	mustNotDetect(t, inside+`const lang="en"; const o={toJSON(){return lang}}; fetch("/fixture"+JSON.stringify(o))}`)
+	mustNotDetect(t, inside+`const a=()=>b(false),b=x=>x?a():"ok"; const o={toString(){return b(true)}}; fetch("/fixture"+o)}`)
 	const handler = `const target={}; target.onkeydown=e=>{const key=e.key; if(key==="Escape") close()}; `
 	for _, body := range []string{
 		`const o={toString(){return "ready"}}; fetch("/fixture"+o)`,
@@ -161,6 +166,26 @@ func TestKeyConversionBeforeEvent(t *testing.T) {
 	requireWorkLimit(t, Analyze(t.Context(), []byte(registration)))
 }
 
+func TestKeyConversionHelperLimit(t *testing.T) {
+	const start = `const target={}; target.onkeyup=e=>{const box={v:e.key}; let read=()=>box.v;`
+	const end = `const o={toString(){return read()}}; fetch("/fixture"+o)}`
+	// Each block gives the next helper a distinct binding.
+	source := start + strings.Repeat("{const prev=read; read=()=>prev()}", maxKeyNesting+1) + end
+	requireWorkLimit(t, Analyze(t.Context(), []byte(source)))
+
+	inert := func(depth int) string {
+		var b strings.Builder
+		b.WriteString(`const target={}; target.onkeyup=e=>{const f1=()=>"ready";`)
+		for i := 2; i <= depth; i++ {
+			fmt.Fprintf(&b, "const f%d=()=>f%d();", i, i-1)
+		}
+		fmt.Fprintf(&b, `const o={toString(){return f%d()}}; fetch("/fixture"+o)}`, depth)
+		return b.String()
+	}
+	mustNotDetect(t, inert(maxKeyNesting))
+	requireWorkLimit(t, Analyze(t.Context(), []byte(inert(maxKeyNesting+1))))
+}
+
 // Methods in a bundle often close over the same library. Each check of
 // the receiver needs one walk of that binding, even through aliases.
 func TestKeyConversionSharedBinding(t *testing.T) {
@@ -180,7 +205,7 @@ func TestKeyConversionSharedBinding(t *testing.T) {
 	both := value{fns: funcSet{first, method(2, alias)}}
 	measure := func(v value) int {
 		before := a.budget.work
-		if a.relevantValue(v, st) {
+		if a.relevantValues(st, []value{v}, true) {
 			t.Fatal("inert library treated as a key or sender")
 		}
 		return a.budget.work - before
@@ -194,7 +219,7 @@ func TestKeyConversionSharedBinding(t *testing.T) {
 		t.Errorf("additional work for one method and one shared binding = %d, want 2", extra)
 	}
 	st.setEnv(shared, value{host: hostKeyEvent})
-	if !a.relevantValue(both, st) {
+	if !a.relevantValues(st, []value{both}, true) {
 		t.Fatal("a later conversion missed the captured keyboard event")
 	}
 }

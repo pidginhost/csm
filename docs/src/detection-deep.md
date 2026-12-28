@@ -184,7 +184,7 @@ A key stays followed through string methods such as `toUpperCase` or `replace`, 
 
 The analyzer follows keys through copied properties, dictionaries made with `Object.create(null)` and getters in object literals and classes. A spread copies the object's own properties and leaves inherited properties behind. Some operations read properties without letting the analyzer run their getters. These include converting an object to text, listing its values or entries and collecting the rest of its properties. When a script reads keys and the analyzer skips a getter, the file counts as incomplete unless a leak was confirmed.
 
-An implicit `toString` or `toJSON` call can read a key from the object, its prototype or a variable used by the method. CSM reports incomplete coverage when such a call could conceal a leak. An unrelated conversion before the first keyboard event does not make the file incomplete.
+An implicit `toString` or `toJSON` call can read a key from the object, its prototype or a variable used by the method. CSM checks variables used by local helpers too. If a conversion could conceal a leak or the helper chain exceeds the analysis limits, CSM reports incomplete coverage. An unrelated conversion before the first keyboard event does not make the file incomplete.
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 

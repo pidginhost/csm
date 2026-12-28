@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- JavaScript scans follow keyboard event names from variables and arrays and distinguish unrelated object conversions from those that could expose keystrokes.
+- JavaScript scans follow keyboard event names from variables and arrays and flag incomplete checks when object conversions or their helpers could expose keystrokes.
 
 ## [4.25.0] - 2026-12-28
 

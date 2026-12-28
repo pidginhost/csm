@@ -197,9 +197,10 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		return arrays
 	case "pop", "shift", "at", "find", "findLast":
 		result := a.collectArrayElements(st, arrays)
-		if prop == "shift" {
+		switch prop {
+		case "shift":
 			a.shuffleArrays(st, arrays)
-		} else if prop == "pop" {
+		case "pop":
 			// A pop leaves the other positions intact. Without an exact
 			// length, no indexed text is still certain to be present.
 			for id := range arrays.allocs {
