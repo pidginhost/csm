@@ -454,7 +454,7 @@ func (s *Store) ReconcileDismissedContent(findings []alert.Finding) []alert.Find
 	defer s.mu.Unlock()
 	var ended map[string]string
 	for _, f := range findings {
-		if f.ScanCarryForward || f.ContentSHA256 == "" && !f.AfterFileCooldown {
+		if f.ScanCarryForward || f.ContentSHA256 == "" && f.FileRewriteAt.IsZero() {
 			continue
 		}
 		key := findingKey(f)
@@ -469,10 +469,15 @@ func (s *Store) ReconcileDismissedContent(findings []alert.Finding) []alert.Find
 			// A verified rewrite can have identical alert text. Retire
 			// only the previous report's receipts. A dismissal still
 			// requires proof of changed content below.
-			if f.AfterFileCooldown && f.Timestamp.After(entry.LastFileRewrite) {
+			if f.FileRewriteAt.After(entry.LastFileRewrite) {
 				delete(s.entries, key)
 				s.dirty = true
 			}
+			continue
+		}
+		// Startup replay can arrive after a newer rewrite was dismissed.
+		// The receipt can be older than a direct report selected with it.
+		if !f.FileRewriteAt.IsZero() && !f.Timestamp.After(entry.LastFileRewrite) {
 			continue
 		}
 		if f.ContentSHA256 == "" || entry.ContentSHA256 == f.ContentSHA256 {
@@ -558,8 +563,8 @@ func (s *Store) Update(findings []alert.Finding) {
 		if f.FilePath != "" {
 			entry.Path = filepath.Clean(f.FilePath)
 		}
-		if f.AfterFileCooldown && f.Timestamp.After(entry.LastFileRewrite) {
-			entry.LastFileRewrite = f.Timestamp
+		if f.FileRewriteAt.After(entry.LastFileRewrite) {
+			entry.LastFileRewrite = f.FileRewriteAt
 		}
 	}
 
@@ -1866,6 +1871,9 @@ func (s *Store) dismissLocked(key string, shown *string) (DismissUndo, bool) {
 			u.PrevContent = &previous
 		}
 		entry.IsBaseline = true
+		if len(u.Removed) > 0 && u.Removed[0].FileRewriteAt.After(entry.LastFileRewrite) {
+			entry.LastFileRewrite = u.Removed[0].FileRewriteAt
+		}
 		if content != "" {
 			entry.ContentSHA256 = content
 		}

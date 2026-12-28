@@ -296,7 +296,10 @@ func (s *Store) CommitBaseline(findings []alert.Finding) error {
 				content = entry.ContentSHA256
 			}
 		}
-		next[key] = &Entry{Hash: findingHash(f), FirstSeen: now, LastSeen: now, IsBaseline: true, ContentSHA256: content}
+		next[key] = &Entry{
+			Hash: findingHash(f), FirstSeen: now, LastSeen: now, IsBaseline: true,
+			ContentSHA256: content, LastFileRewrite: f.FileRewriteAt,
+		}
 	}
 	save := func() error {
 		live.entries = next
