@@ -20,6 +20,8 @@ var (
 	rewriteSection = regexp.MustCompile(`^<(/?)(?:if(?:module|define|version|file|directive|section)?|elseif|else|files(?:match)?)[ \t\v\f\r>]`)
 	// Flags that leave the next rule tied to the same visitor.
 	rewritePasses = regexp.MustCompile(`^(?:(?:e|env|s|skip|co|cookie|t|type)=|(?:c|chain|nc|nocase|ne|noescape)$)`)
+	// The raw reading of a script can still have escaped quotes.
+	rewriteQuotedEnv = regexp.MustCompile(`^(?:e|env)=(?:"[^"]*"|'[^']*'|\\"[^"]*\\"|\\'[^']*\\')`)
 )
 
 // crawlerRedirect reports whether a crawler condition leads to a redirect to
@@ -579,26 +581,21 @@ func rewriteFlags(target, rest []byte) (stops, passes bool) {
 			_, rest = rewriteArgument(rest)
 		}
 	}
-	flags, _ := rewriteArgument(rest)
-	if !bytes.HasSuffix(flags, []byte("]")) {
-		// Some servers accept blanks between flags. A script may also
-		// close its string immediately after the final bracket.
-		flags = bytes.TrimLeft(rest, rewriteBlank+scriptQuotes+"\\")
-		for i, c := range flags {
-			if c == ']' && (i+1 == len(flags) || bytes.IndexByte([]byte(rewriteBlank+scriptQuotes+"\\"), flags[i+1]) >= 0) {
-				flags = flags[:i+1]
-				break
-			}
-		}
-	}
-	if len(flags) < 2 || flags[0] != '[' || flags[len(flags)-1] != ']' {
+	flags := bytes.TrimLeft(rest, rewriteBlank+scriptQuotes+"\\")
+	if len(flags) == 0 || flags[0] != '[' {
 		return false, false
 	}
 	passes = true
 	marks, ends := false, false
-	// The last of R, P, F and G decides.
-	for item := range bytes.SplitSeq(flags[1:len(flags)-1], []byte(",")) {
-		flag := bytes.Trim(item, rewriteBlank)
+	// A later action can still send the crawler to the original address.
+	flags = flags[1:]
+	for {
+		flags = bytes.TrimLeft(flags, rewriteBlank)
+		i := rewriteFlagEnd(flags)
+		if i < 0 {
+			return false, false
+		}
+		flag := bytes.TrimRight(flags[:i], rewriteBlank)
 		key, value, _ := bytes.Cut(flag, []byte("="))
 		switch string(key) {
 		case "p", "proxy", "f", "forbidden", "g", "gone":
@@ -609,12 +606,54 @@ func rewriteFlags(target, rest []byte) (stops, passes bool) {
 			marks = true
 		case "r", "redirect":
 			ends = true
-			// With any other status the crawler is not sent on.
-			stops = len(value) == 3 && value[0] >= '1' && value[0] <= '5' && value[0] != '3'
+			stops = rewriteRedirectStops(value, stops)
 		}
 		passes = passes && rewritePasses.Match(flag)
+		if flags[i] == ']' {
+			break
+		}
+		flags = flags[i+1:]
 	}
 	// A rule that marks the crawler can carry any other flag that does not end
 	// the round.
 	return stops, !stops && (passes || marks && !ends)
+}
+
+func rewriteRedirectStops(value []byte, stopped bool) bool {
+	switch string(value) {
+	case "", "temp", "permanent", "seeother":
+		return false
+	}
+	// The reader that can override a refusal takes the first three
+	// digits. The one that accepts leading zeroes keeps the refusal.
+	code := bytes.TrimLeft(value, "0")
+	if len(code) < 3 {
+		return stopped
+	}
+	status, err := strconv.Atoi(string(code[:3]))
+	if err != nil || status < 100 || status >= 600 {
+		return stopped
+	}
+	return status < 300 || status >= 400 || stopped && len(code) != len(value)
+}
+
+// A quoted environment value can contain commas, blanks and closing
+// brackets. Skip it before looking for the next separator.
+func rewriteFlagEnd(flags []byte) int {
+	i := 0
+	if quoted := rewriteQuotedEnv.FindIndex(flags); quoted != nil {
+		i = quoted[1]
+	}
+	for ; i < len(flags); i++ {
+		switch flags[i] {
+		case ',':
+			return i
+		case ']':
+			// A bracket inside a value need not end the list.
+			if i+1 == len(flags) || bytes.IndexByte([]byte(rewriteBlank+scriptQuotes+"\\#"), flags[i+1]) >= 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }

@@ -376,6 +376,7 @@ func TestCrawlerRedirectStaysLinear(t *testing.T) {
 		"tests":                        strings.Repeat(test, 5_000),
 		"agents":                       "RewriteCond " + strings.Repeat("HTTP_USER_AGENT ", 12_500),
 		"flags":                        strings.Repeat(test+`"RewriteRule a https://a.test [NC, `, 2_666) + ",F]",
+		"quoted flag values":           crawlerTest + "RewriteRule ^ https://render.example/ [" + strings.Repeat(`F,E="A:x,R",`, 50_000) + "P]",
 		"passes":                       strings.Repeat(test+`"RewriteRule a b [E=`, 3_333) + ",F]",
 		"joined blanks":                strings.Repeat("         \\\n", 55_000),
 		"bundled rules":                strings.Repeat(test+` "RewriteRule a b [E=`, 10_500),
@@ -421,6 +422,22 @@ func TestCrawlerRedirectLastActionFlag(t *testing.T) {
 		"R=404,R=302,R=410": false,
 		"F,R,F":             false,
 		"F,L,NC":            false,
+
+		`F,R=302,E="A:x,P,y"`:               true,
+		`P,ENV='A:x] y',redirect=permanent`: true,
+		`F,E="A:x,R=302,y"`:                 false,
+		`R=302,G,ENV='A:x,R,y'`:             false,
+		"F,R=invalid":                       false,
+		"R=302,R=404suffix":                 false,
+		"R=302,R=0404":                      false,
+		"P,R=0404":                          false,
+		"F,R=temp":                          true,
+		"P,R=seeother":                      true,
+		"G,redirect=":                       true,
+		"R=404,R=0302":                      false,
+		"R=0302":                            true,
+		"F,R=3xx":                           false,
+		"F,R=30":                            false,
 	} {
 		t.Run(flags, func(t *testing.T) {
 			rule := crawlerTest + "RewriteRule ^ https://spam.example/ [" + flags + "]\n"
@@ -434,6 +451,19 @@ func TestCrawlerRedirectLastActionFlag(t *testing.T) {
 		rules := crawlerTest + "RewriteRule ^ - [" + flags + "]\nRewriteRule ^ https://www.example.com/ [R=301,L]\n"
 		if crawlerRedirect([]byte(rules)) {
 			t.Errorf("[%s] followed by a redirect for everyone was reported", flags)
+		}
+	}
+}
+
+func TestCrawlerRedirectActionBoundaries(t *testing.T) {
+	const rule = "RewriteRule ^ https://render.example/ "
+	for _, content := range []string{
+		crawlerTest + rule + "[R=302,P]# previous [R]\n",
+		crawlerTest + rule + "[R=302,F] # previous [R]\n",
+		"$rules = \"RewriteEngine On\n" + crawlerTest + rule + `[F,E=\"A:x,R,y\"]";`,
+	} {
+		if crawlerRedirect([]byte(content)) {
+			t.Errorf("reported a redirect in %q", content)
 		}
 	}
 }
