@@ -2281,8 +2281,8 @@ func shieldWebServer(cfg *config.Config) platform.WebServer {
 }
 
 func (inst *Installer) restartWebPHP() error {
-	cfg, err := inst.loadPHPShieldConfig()
-	if err != nil {
+	cfg, loadErr := inst.loadPHPShieldConfig()
+	if loadErr != nil {
 		cfg = nil
 	}
 	server := shieldWebServer(cfg)
@@ -2419,9 +2419,9 @@ func (inst *Installer) EnablePHPShield() error {
 	if inst.ops().getuid() != 0 {
 		return fmt.Errorf("must be run as root")
 	}
-	lock, err := modsec.LockPHPShield()
-	if err != nil {
-		return err
+	lock, lockErr := modsec.LockPHPShield()
+	if lockErr != nil {
+		return lockErr
 	}
 	defer func() { _ = lock.Close() }()
 	// Reinstall the current Shield even when an older copy exists. This keeps

@@ -157,13 +157,13 @@ func parseApachePHPModule(dump string) (string, error) {
 		switch fields[0] {
 		case "php_module", "php7_module", "php8_module":
 			if module != "" {
-				return "", errors.New("Apache reports multiple PHP modules")
+				return "", errors.New("the Apache module list contains multiple PHP modules")
 			}
 			module = fields[0]
 		}
 	}
 	if !listed {
-		return "", errors.New("Apache did not list its modules")
+		return "", errors.New("missing Apache module list")
 	}
 	return module, nil
 }
@@ -294,11 +294,13 @@ func (s *apacheShield) checkStopped() error {
 		}
 		name := filepath.Base(strings.TrimSuffix(exe, " (deleted)"))
 		if name == "apache2" || name == "httpd" || name == filepath.Base(s.info.ApacheBinary) {
-			return errors.New("Apache is running outside its service. Stop Apache manually and retry before starting it again")
+			return errors.New("found Apache processes outside the service. Stop Apache manually and retry before starting it again")
 		}
 	}
 	return nil
 }
+
+var errApacheShieldNotLoaded = errors.New("cannot verify the PHP Shield lock at Apache server scope")
 
 func (s *apacheShield) apply(dirs []string) (ApacheShieldStatus, error) {
 	var st ApacheShieldStatus
@@ -325,8 +327,8 @@ func (s *apacheShield) apply(dirs []string) (ApacheShieldStatus, error) {
 		return st, err
 	}
 	if len(dirs) == 0 && !st.Running {
-		if err := s.checkStopped(); err != nil {
-			return st, err
+		if stopErr := s.checkStopped(); stopErr != nil {
+			return st, stopErr
 		}
 	}
 	next, err := s.files(st.Module, dirs)
@@ -335,19 +337,19 @@ func (s *apacheShield) apply(dirs []string) (ApacheShieldStatus, error) {
 	}
 	if sameFiles(prev, next) {
 		if !st.Loaded {
-			return st, errors.New("Apache does not include the PHP Shield lock")
+			return st, errApacheShieldNotLoaded
 		}
 		return st, nil
 	}
-	if err := s.unchanged(prev); err != nil {
-		return st, err
+	if checkErr := s.unchanged(prev); checkErr != nil {
+		return st, checkErr
 	}
-	if err := putAll(next); err != nil {
-		return st, errors.Join(err, s.rollback(prev, next, false))
+	if writeErr := putAll(next); writeErr != nil {
+		return st, errors.Join(writeErr, s.rollback(prev, next, false))
 	}
 	checked, err := s.probe(next, dirs)
 	if err == nil && len(dirs) > 0 && !checked.Loaded {
-		err = errors.New("Apache does not include the PHP Shield lock")
+		err = errApacheShieldNotLoaded
 	}
 	if err == nil {
 		err = s.unchanged(next)
@@ -357,11 +359,11 @@ func (s *apacheShield) apply(dirs []string) (ApacheShieldStatus, error) {
 	}
 	checked.Reloaded, err = reloadApache(s.info, s.apache.cmdRunner, s.socketDir)
 	if err != nil {
-		return st, errors.Join(errors.New("Apache PHP Shield reload failed"), s.rollback(prev, next, true))
+		return st, errors.Join(errors.New("could not reload Apache after changing PHP Shield settings"), s.rollback(prev, next, true))
 	}
 	if len(dirs) == 0 && !checked.Reloaded {
-		if err := s.checkStopped(); err != nil {
-			return st, errors.Join(err, s.rollback(prev, next, false))
+		if stopErr := s.checkStopped(); stopErr != nil {
+			return st, errors.Join(stopErr, s.rollback(prev, next, false))
 		}
 	}
 	return checked, nil
