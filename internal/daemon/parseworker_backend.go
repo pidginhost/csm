@@ -15,6 +15,7 @@ import (
 	emime "github.com/pidginhost/csm/internal/mime"
 	"github.com/pidginhost/csm/internal/parseworker"
 	"github.com/pidginhost/csm/internal/remotedata"
+	"github.com/pidginhost/csm/internal/signatures"
 	"github.com/pidginhost/csm/internal/workerproc"
 )
 
@@ -89,6 +90,7 @@ func (d *Daemon) initParseWorkers() error {
 	d.zipLister = lister
 	d.registerQueueSource("archive_list", lister)
 	checks.SetZipLister(lister)
+	signatures.SetPharSplitter(lister)
 	remote, err := parseworker.NewRemoteReader(parseworker.RemoteConfig{
 		Launch: func(slot int) workerproc.Launcher { return launcher("remote", fmt.Sprintf("remote%d", slot)) },
 		Log:    logf,
@@ -174,6 +176,7 @@ func (d *Daemon) stopParseWorkers() {
 	default:
 	}
 	checks.SetZipLister(nil)
+	signatures.SetPharSplitter(nil)
 	d.spoolWatcherMu.Lock()
 	extractor := d.mailExtractor
 	d.mailExtractor = nil

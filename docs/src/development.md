@@ -2819,7 +2819,7 @@ The stored `lasts` array preserves the last-success timestamps. When it is absen
 
 #### Compromises and standing
 
-The IMAP/POP/Sieve tracker classifies a login as a compromise before it updates login trust. A compromise softened by prior standing neither earns nor refreshes trust or standing, and revokes neither. Spray verdicts still apply.
+Both trackers classify a login as a compromise before they update login trust. The IMAP/POP/Sieve tracker holds the shared response and quiet periods, and the SMTP tracker passes its cracks to it. A compromise softened by prior standing neither earns nor refreshes trust or standing, and revokes neither. Spray verdicts still apply.
 
 Standing compromise advisories have separate suppression clocks from cracks, for both trusted and untrusted logins.
 

@@ -26,6 +26,7 @@ var (
 		"new_php_in_languages", "new_php_in_upgrade", "new_webshell_file", "obfuscated_php",
 		"phishing_directory", "phishing_page", "removed_file_restored_realtime",
 		"signature_match_realtime", "suspicious_php_content", "webshell",
+		"yara_match_realtime", "yara_match_scheduled",
 	}
 	expectedAttackMappings = map[string]attackdb.AttackType{
 		"admin_panel_bruteforce":      attackdb.AttackBruteForce,
@@ -46,6 +47,8 @@ var (
 		"mail_account_compromised":    attackdb.AttackBruteForce,
 		"mail_bruteforce":             attackdb.AttackBruteForce,
 		"mail_subnet_spray":           attackdb.AttackBruteForce,
+		"modsec_block_escalation":     attackdb.AttackWAFBlock,
+		"modsec_csm_block_escalation": attackdb.AttackWAFBlock,
 		"pam_bruteforce":              attackdb.AttackBruteForce,
 		"pam_login":                   attackdb.AttackAuthSuccess,
 		"smtp_bruteforce":             attackdb.AttackBruteForce,
@@ -108,8 +111,11 @@ func TestResponseTableMembershipIsPinned(t *testing.T) {
 	if got := sortedSetKeys(quarantineMoveChecks); !reflect.DeepEqual(got, expectedQuarantineMoveChecks) {
 		t.Errorf("quarantineMoveChecks = %v, want %v", got, expectedQuarantineMoveChecks)
 	}
-	if got := sortedSetKeys(eligibleFullScanChecks); !reflect.DeepEqual(got, expectedQuarantineMoveChecks) {
-		t.Errorf("eligibleFullScanChecks = %v, must equal the manual move set %v", got, expectedQuarantineMoveChecks)
+	// The YARA match is not a manual move check: it acts only for the rules
+	// that meet the automatic bar.
+	wantFullScan := append(append([]string(nil), expectedQuarantineMoveChecks...), "yara_match_scheduled")
+	if got := sortedSetKeys(eligibleFullScanChecks); !reflect.DeepEqual(got, wantFullScan) {
+		t.Errorf("eligibleFullScanChecks = %v, must equal the manual move set and the YARA match %v", got, wantFullScan)
 	}
 	if got := sortedSetKeys(autoQuarantineChecks); !reflect.DeepEqual(got, expectedAutoQuarantineChecks) {
 		t.Errorf("autoQuarantineChecks = %v, want %v", got, expectedAutoQuarantineChecks)
@@ -252,8 +258,13 @@ func TestAutoQuarantineDispatchPerName(t *testing.T) {
 			}
 			finding := alert.Finding{Check: name, Severity: alert.Critical, FilePath: path, Message: name + " fixture", Details: "Category: webshell\nDescription: fixture"}
 			actions = AutoQuarantineFiles(cfg, []alert.Finding{finding})
-			if name == "signature_match_realtime" || name == RemovedFileRestoredCheck {
-				// Neither a benign signature match nor a restore with no
+			if yaraMatchChecks[name] {
+				// Nor does an accepted rule on the same benign bytes.
+				finding.RuleMayQuarantine, finding.ContentSHA256 = true, FileContentSHA256(path)
+				actions = append(actions, AutoQuarantineFiles(cfg, []alert.Finding{finding})...)
+			}
+			if name == "signature_match_realtime" || name == RemovedFileRestoredCheck || yaraMatchChecks[name] {
+				// Neither a benign rule match nor a restore with no
 				// removal evidence authorizes a file response.
 				if len(actions) != 0 {
 					t.Fatalf("low-confidence realtime match acted: %+v", actions)

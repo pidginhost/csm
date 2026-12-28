@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/store"
@@ -107,10 +108,12 @@ var checkToAttack = map[string]AttackType{
 	"http_ua_spoof":               AttackRecon,
 	"wp_comment_flood":            AttackRecon,
 
-	// WAF: no emitted check maps here today. The two names this table once
-	// listed were never emitted by any release, so WAF blocks have never
-	// built local reputation through this database; mapping the real
-	// ModSecurity block names is a scoring decision recorded in the roadmap.
+	// WAF: only the escalation, raised once a source has earned a block. The
+	// single denies and their summaries describe the same requests, and
+	// denies also reach ordinary visitors, so counting them would score one
+	// piece of traffic twice and customers as attackers.
+	"modsec_block_escalation":     AttackWAFBlock,
+	"modsec_csm_block_escalation": AttackWAFBlock,
 
 	// cPanel/webmail login
 	// Successful, post-authentication events. They are RECORDED, because they
@@ -179,6 +182,8 @@ type IPRecord struct {
 	// SpamNetwork names the /64 record a lookup took the spam evidence from.
 	// Only LookupIP sets it; it is never stored.
 	SpamNetwork string `json:"spam_network,omitempty"`
+	// Log positions belong to persisted state, never to the Threat API.
+	wafObservations map[string]time.Time
 }
 
 // DB is the in-memory attack database backed by JSON files.
@@ -186,6 +191,7 @@ type DB struct {
 	flushMu          sync.Mutex
 	mu               sync.RWMutex
 	records          map[string]*IPRecord
+	pendingWAF       map[string]*pendingWAF
 	deletedIPs       map[string]struct{}
 	dirtyIPs         map[string]struct{}
 	pendingEvents    []Event
@@ -369,6 +375,25 @@ func NewForTest(records map[string]*IPRecord) *DB {
 	return db
 }
 
+// A parked finding may predate the restart even without a backlog stamp.
+// Reading a delayed log must not refresh its evidence either.
+func wafObservationKey(f alert.Finding, now time.Time) string {
+	if f.ScanCarryForward {
+		return ""
+	}
+	for _, at := range []time.Time{f.Timestamp, f.LogReplayAt, f.Observation.ObservedAt} {
+		if !at.IsZero() && (at.After(now) || now.Sub(at) >= admission.RootFreshness) {
+			return ""
+		}
+	}
+	// The watcher can read the same record again with a new receipt time.
+	// An undated live line has no cursor, but retains its ID when parked.
+	if o := f.Observation; o.Stream != "" && o.Cursor != "" {
+		return o.Stream + "/" + o.Cursor
+	}
+	return alert.FindingID(f)
+}
+
 // RecordFinding records an attack event from a finding.
 // Fire-and-forget: never blocks, never panics.
 func (db *DB) RecordFinding(f alert.Finding) {
@@ -394,7 +419,22 @@ func (db *DB) RecordFinding(f alert.Finding) {
 	if config.CanonicalCheckName(f.Check) == "mail_account_compromised" && f.Severity != alert.Critical {
 		attackType = AttackAuthSuccess
 	}
-	account := extractFindingAccount(f)
+	var account, wafKey string
+	if attackType == AttackWAFBlock {
+		now := time.Now()
+		if f.Timestamp.IsZero() {
+			f.Timestamp = now
+		}
+		wafKey = wafObservationKey(f, now)
+		if wafKey == "" {
+			return
+		}
+		// Only the site lookup can name a target. Raw request fields in
+		// Details can contain account labels and home paths.
+		account = strings.TrimSpace(f.TenantID)
+	} else {
+		account = extractFindingAccount(f)
+	}
 	// Attribute the original finding, then redact before truncation can remove
 	// the service tag or other context needed to recognize a credential.
 	f = alert.SanitizeFinding(f)
@@ -409,9 +449,9 @@ func (db *DB) RecordFinding(f alert.Finding) {
 		Message:    truncate(f.Message, 200),
 	}
 
-	now := f.Timestamp
-	if now.IsZero() {
-		now = time.Now()
+	at := f.Timestamp
+	if at.IsZero() {
+		at = time.Now()
 	}
 
 	db.mu.Lock()
@@ -419,19 +459,40 @@ func (db *DB) RecordFinding(f alert.Finding) {
 	if !exists {
 		rec = &IPRecord{
 			IP:           ip,
-			FirstSeen:    now,
 			AttackCounts: make(map[AttackType]int),
 			Accounts:     make(map[string]int),
 		}
 		db.records[ip] = rec
 	}
+	if wafKey != "" {
+		if _, seen := rec.wafObservations[wafKey]; seen {
+			db.mu.Unlock()
+			return
+		}
+		if rec.wafObservations == nil {
+			rec.wafObservations = make(map[string]time.Time)
+		}
+		rec.wafObservations[wafKey] = at
+	}
 	// An event takes a record out of the mail-only records for good.
 	db.uncountMailLocked(rec)
-	rec.LastSeen = now
+	if wafKey != "" {
+		if pending := db.pendingWAF[ip]; pending != nil && pending.blocked {
+			rec.AutoBlocked = true
+			pending.blocked = false
+		}
+	}
+	// Pending and live batches can arrive in either order after restart.
+	if rec.FirstSeen.IsZero() || at.Before(rec.FirstSeen) {
+		rec.FirstSeen = at
+	}
+	if at.After(rec.LastSeen) {
+		rec.LastSeen = at
+	}
 	rec.EventCount++
 	rec.AttackCounts[attackType]++
 	if attackType == AttackBruteForce {
-		recordMailAuthLocked(rec, f.Check, now)
+		recordMailAuthLocked(rec, f.Check, at)
 	}
 	if account != "" {
 		rec.Accounts[account]++
@@ -449,10 +510,46 @@ func (db *DB) RecordFinding(f alert.Finding) {
 	db.mu.Unlock()
 }
 
+type pendingWAF struct {
+	readers int
+	blocked bool
+}
+
+// TrackWAFBlock keeps an applied block until peer verification finishes,
+// without creating a record for an unverified address. Live dispatch and
+// startup replay can be verifying the same address at the same time.
+// Call the returned function after recording or rejecting the observation.
+func (db *DB) TrackWAFBlock(source string) func() {
+	ip := normalizeRecordIP(source)
+	db.mu.Lock()
+	if db.pendingWAF == nil {
+		db.pendingWAF = make(map[string]*pendingWAF)
+	}
+	p := db.pendingWAF[ip]
+	if p == nil {
+		p = new(pendingWAF)
+		db.pendingWAF[ip] = p
+	}
+	p.readers++
+	db.mu.Unlock()
+	return func() {
+		db.mu.Lock()
+		p.readers--
+		if p.readers == 0 {
+			delete(db.pendingWAF, ip)
+		}
+		db.mu.Unlock()
+	}
+}
+
 // MarkBlocked sets the auto-blocked flag on an IP record.
 func (db *DB) MarkBlocked(ip string) {
 	db.mu.Lock()
-	if rec, ok := db.records[ip]; ok && !rec.AutoBlocked {
+	if rec := db.records[ip]; rec == nil {
+		if pending := db.pendingWAF[ip]; pending != nil {
+			pending.blocked = true
+		}
+	} else if !rec.AutoBlocked {
 		db.uncountMailLocked(rec)
 		rec.AutoBlocked = true
 		rec.ThreatScore = ComputeScore(rec)
@@ -691,6 +788,7 @@ func (db *DB) pruneExpired() {
 
 func (db *DB) pruneExpiredAt(now time.Time) {
 	cutoff := now.Add(-90 * 24 * time.Hour)
+	replayCutoff := now.Add(-admission.RootFreshness)
 	db.mu.Lock()
 	for ip, rec := range db.records {
 		expired := rec.LastSeen.Before(cutoff)
@@ -704,6 +802,17 @@ func (db *DB) pruneExpiredAt(now time.Time) {
 		if expired {
 			delete(db.records, ip)
 			db.markDeletedLocked(ip)
+			continue
+		}
+		// Once a replay is too old to score, keep only the aggregate.
+		if n := len(rec.wafObservations); n > 0 {
+			maps.DeleteFunc(rec.wafObservations, func(_ string, at time.Time) bool { return !at.After(replayCutoff) })
+			if len(rec.wafObservations) == 0 {
+				rec.wafObservations = nil
+			}
+			if len(rec.wafObservations) != n {
+				db.markDirtyLocked(ip)
+			}
 		}
 	}
 	db.recountMailOnlyLocked()
@@ -762,6 +871,7 @@ func cloneIPRecord(rec *IPRecord) *IPRecord {
 		cp.Accounts = make(map[string]int)
 	}
 	cp.AuthSuccessAccounts = maps.Clone(rec.AuthSuccessAccounts)
+	cp.wafObservations = maps.Clone(rec.wafObservations)
 	if rec.Mail != nil {
 		m := *rec.Mail
 		cp.Mail = &m

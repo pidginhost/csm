@@ -24,33 +24,42 @@ var realtimePHPChecks = map[string]bool{
 	"php_dropper_realtime":      true,
 }
 
-// RealtimePHPEscalationCandidates selects files not already covered by a file
-// response in this batch. Another detector may have evaluated the same file,
-// including a refused attempt, so inspect the whole batch first.
-// Realtime already judged a signature match for a response. One that it did not
-// evaluate was too weak for that and says nothing about the file.
+// RealtimePHPEscalationCandidates selects one finding per file still awaiting a response.
 func RealtimePHPEscalationCandidates(cfg *config.Config, findings []alert.Finding) []alert.Finding {
+	return FilterRealtimePHPEscalations(cfg, findings, nil)
+}
+
+// FilterRealtimePHPEscalations keeps prior responses from the whole batch,
+// including refusals. Filter the PHP reports before choosing one per path so
+// a repeated alert cannot hide a new detection from another check.
+func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, filter func([]alert.Finding) []alert.Finding) []alert.Finding {
 	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.QuarantineFiles || cfg.ObserveMode() {
 		return nil
 	}
 	seen := make(map[string]bool)
+	var candidates []alert.Finding
 	for _, f := range findings {
-		if f.FilePath != "" && (f.AutoFileResponseEvaluated ||
-			(autoQuarantineChecks[f.Check] && f.Check != "signature_match_realtime" && f.Severity == alert.Critical)) {
+		if f.FilePath == "" {
+			continue
+		}
+		// A signature or YARA match only covers the path if it passed judgment.
+		if f.AutoFileResponseEvaluated ||
+			(autoQuarantineChecks[f.Check] && f.Check != "signature_match_realtime" && !yaraMatchChecks[f.Check] && f.Severity == alert.Critical) {
 			seen[filepath.Clean(f.FilePath)] = true
+		} else if realtimePHPChecks[f.Check] && f.Severity == alert.Critical {
+			f.FilePath = filepath.Clean(f.FilePath)
+			candidates = append(candidates, f)
 		}
 	}
-	var out []alert.Finding
-	for _, f := range findings {
-		if !realtimePHPChecks[f.Check] || f.Severity != alert.Critical || f.FilePath == "" {
+	if filter != nil && len(candidates) != 0 {
+		candidates = filter(candidates)
+	}
+	out := candidates[:0]
+	for _, f := range candidates {
+		if seen[f.FilePath] {
 			continue
 		}
-		path := filepath.Clean(f.FilePath)
-		if seen[path] {
-			continue
-		}
-		seen[path] = true
-		f.FilePath = path
+		seen[f.FilePath] = true
 		out = append(out, f)
 	}
 	return out

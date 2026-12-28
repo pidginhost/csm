@@ -1,0 +1,64 @@
+{
+  "name": "exec_backend_probe",
+  "category": "webshell",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "The probe stage of a command shell, padded with random text: it lists every command runner the host allows. Only a shipped YARA rule recognizes it, and that match alone quarantines it on every path.",
+  "provenance": "written for the corpus",
+  "files": [
+    {
+      "path": "public_html/assets/cache.php",
+      "b64": "cache.php.b64"
+    }
+  ],
+  "expect": {
+    "realtime": {
+      "findings": [
+        {
+          "check": "yara_match_realtime",
+          "file": "public_html/assets/cache.php",
+          "min_severity": "critical"
+        }
+      ],
+      "remediation": {
+        "public_html/assets/cache.php": "quarantined"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
+    },
+    "tier": {
+      "findings": [
+        {
+          "check": "yara_match_scheduled",
+          "file": "public_html/assets/cache.php",
+          "min_severity": "critical"
+        }
+      ],
+      "remediation": {
+        "public_html/assets/cache.php": "quarantined"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
+    },
+    "fullscan": {
+      "findings": [
+        {
+          "check": "yara_match_scheduled",
+          "file": "public_html/assets/cache.php",
+          "min_severity": "critical"
+        }
+      ],
+      "remediation": {
+        "public_html/assets/cache.php": "quarantined"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
+    }
+  }
+}

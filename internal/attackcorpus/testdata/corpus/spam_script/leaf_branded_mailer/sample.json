@@ -3,7 +3,7 @@
   "category": "spam_script",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "The Leaf PHPMailer panel shape: a form that mails a posted letter to each line of a posted list under a sender of the caller's choice. Left in place on every path: realtime moves only webshell or dropper signature matches on high-entropy files of 512 bytes or more and never moves on a YARA match, and yara_match_scheduled is on neither scan quarantine list.",
+  "description": "The Leaf PHPMailer panel shape: a form that mails a posted letter to each line of a posted list under a sender of the caller's choice. Left in place on every path: a rule match moves only webshell or dropper files that are high-entropy and 512 bytes or more.",
   "provenance": "written for the corpus",
   "files": [
     {

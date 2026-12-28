@@ -3,7 +3,7 @@
   "category": "malicious_plugin",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "A must-use plugin that evaluates base64 code stored in a site option on every request. Left in place on every path: realtime moves a content finding only when its execution check confirms the flow, and scans rate it Critical only through yara_match_scheduled, which is on neither quarantine list.",
+  "description": "A must-use plugin that evaluates base64 code stored in a site option on every request. Left in place on every path: realtime moves a content finding only when its execution check confirms the flow, and scans rate it Critical only through yara_match_scheduled, which moves only webshell or dropper files that are high-entropy and 512 bytes or more.",
   "provenance": "written for the corpus",
   "files": [
     {

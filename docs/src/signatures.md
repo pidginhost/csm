@@ -246,6 +246,28 @@ Read [Before you list a site](custom-account-roots.md#before-you-list-a-site) be
 
 Scheduled findings and real-time fanotify findings have separate ownership, so one path cannot purge the other's results.
 
+### YARA matches that act on a file
+
+Most YARA matches are findings for review. With [automatic quarantine](auto-response.md#what-is-quarantined-automatically) on, a match acts on the file when all of these hold:
+
+- The rule comes from the `malware.yar` file that ships with the running CSM version, and nobody has edited that file.
+- The rule has severity `critical` and category `webshell` or `dropper`.
+- The rule matches the file itself. Matches on individual archive parts stay visible for review.
+- The bytes that matched pass the content check in [Safety guards](auto-response.md#safety-guards).
+- CSM finds execution of request input, a loader, or a command runner probe that reports disabled functions in executable PHP. A short PHP tag alone is insufficient. For a PHP archive, the cookie file gadget carrying a request shell must be in the global metadata of a complete archive with a matching checksum.
+- The file is at most 16 MiB. CSM must verify the same file, the whole contents, the bytes matched by the rule and any recorded site owner.
+- No ignored path or suppression rule covers the finding, and CSM can read the suppression rules.
+
+A match in an export, backup, message or documentation stays visible for review. A PHP example in a comment or string cannot by itself authorize a move. The automatic response shares the [file action limits](auto-response.md#automatic-file-response-limits) with other detectors. As with other file actions, `dry_run` does not prevent it.
+
+WordPress core, plugin and theme files are cleaned in place, with the [same exceptions](cli.md#full-scans) as for other findings. Other files move to quarantine. If the file has other hard links, CSM replaces or removes only the detected name and reports the remaining links. Check those names separately.
+
+`csm scan <user> --full --quarantine` applies the same bar to the rule and the file. As for all other findings, it needs no `auto_response` setting and does not read suppression rules.
+
+Rules from YARA Forge and your own rules never act, whatever severity and category they declare. If you edit `malware.yar`, none of its rules act any more, and the daemon log says so at each rule load. A package upgrade replaces `malware.yar`. Put your own rules in a separate `.yar` file and turn a shipped rule off with [`signatures.disabled_rules`](#disabling-rules) instead. The other shipped rules then keep acting.
+
+A real-time finding names the strongest matching rule and takes its severity. The details list the other rules.
+
 ### When a scan cannot finish
 
 | Case | Finding |
@@ -423,6 +445,31 @@ The skip has three limits:
 - A file whose name a web server would execute is always scanned, whatever its first bytes look like. PHP echoes any leading bytes and runs the rest.
 - Uncompressed tar files and executable PHP archives (PHAR) remain scannable.
 - Filename-based phishing-kit archive detection is unchanged.
+
+#### PHP archives
+
+A PHP archive (PHAR) bundles many files, so strings from unrelated libraries can add up to a match that no single file would give. Both engines therefore judge each file in the archive alone, and unpack compressed ones first. The starting script, the file list with its metadata and the signature are judged as parts of their own.
+
+- A finding names the first part that matched the rule. An ellipsis before a quoted name marks a shortened path. The path, the digest and any quarantine action refer to the whole archive.
+- Malware spread over several files in an archive is seen as it would be over several files on disk.
+- Each file is checked at its own size. YAML rules for PHP, for the archive extension and for the file's own extension all apply.
+
+CSM also scans the archive as one piece in these cases. A match that only the whole file gives then has no part name:
+
+- The parts do not account for every byte, or something in the list is wrong. PHP opens many such archives, so the files that can be read are still judged alone.
+- PHP may stop at a different point in the starting script or open the file as a tar archive.
+- A digest does not match or CSM cannot verify the signature. This includes OpenSSL signatures that need an external public key.
+- The archive holds more files, unpacks to more content or takes longer than CSM allows.
+- A page such as `.html` is mapped to PHP. PHP can open it as an archive, and a browser shows it as one page.
+
+Archives with more content get more time for member scans, counted after unpacking. If time runs out, CSM keeps the matches already found and scans the whole file. Compressed content beyond the time or unpacking limit is not scanned in readable form.
+
+These files are only scanned as one piece:
+
+- Partial reads, such as realtime scans of larger files.
+- Archives without a PHP or `.phar` name. A script without an extension that starts with a `#!` line counts as PHP.
+- Archives in tar or ZIP format.
+- For the YAML rules, all archives while the [parse worker](service-confinement.md#parse-worker-units) is busy or not available.
 
 ### When the YARA worker reports a file as not scanned
 

@@ -309,6 +309,8 @@ type filePaths struct {
 	// lostPath is set when an include uses a path another body read from a
 	// source whose location is not known.
 	lostPath bool
+	// exportRuns is set when an exported value can call a method.
+	exportRuns bool
 	// readStarts is where each sink and each written value of the file
 	// starts, in order. nestedLeft is what is left of maxNestedSinkBytes.
 	readStarts []int
@@ -445,6 +447,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	paths.calls.iterators = all.iterators
 	paths.yields = all.yields
 	paths.checkComparisons(src, all)
+	paths.indexExports(src, all)
 	// gap is a limit reached while following paths. The rest of the analysis
 	// does not need them, so it goes on and may still prove a flow.
 	var gap error

@@ -504,15 +504,28 @@ Infrastructure IPs (from `infra_ips`) are never counted or blocked. Tune the tra
 | `smtp_subnet_spray` | The number of distinct attacker IPs in one IPv4 /24 reaches the subnet threshold | Entire /24 subnet blocked via nftables |
 | `smtp_account_spray` | The number of distinct attacker IPs targeting one mailbox reaches the account threshold. Logins typed without a domain do not count, because customers of different domains can share the short name | Visibility finding only. No auto-block, because attackers span many subnets and no single-IP action helps |
 | `mail_bruteforce_suspected` | Spray detection in observe mode: the spray rules matched an SMTP source, or an address failed only on mailboxes it has [login standing](#login-standing) on. The message names SMTP | Visibility finding only |
-| `mail_account_compromised` | A successful SMTP login after failures on two or more mailboxes including another one, or on a missing one, or after repeated failures on the same mailbox, the first at least an hour before the login | See the table below |
+| `mail_account_compromised` | A successful SMTP login from an address that repeatedly failed on the same mailbox inside the brute-force window, or follows failures on two or more mailboxes including another one, or on a missing one, or repeated failures on the same mailbox, the first at least an hour before the login | See the table below |
 
 The response to an SMTP `mail_account_compromised` depends on the case:
 
 | Case | What CSM does |
 |------|---------------|
+| Repeated failures on the login's own mailbox inside the brute-force window | The same response as for an IMAP login. See [A password crack over SMTP](#a-password-crack-over-smtp) |
 | Enforce mode, and a failed name was a missing mailbox many networks tried | Critical. The IP is blocked. The mailbox gains one compromise sign and needs another sign before suspension |
 | The Critical case above, but the source is trusted on two or more other mailboxes | Downgraded to a High advisory |
 | Every other case | High advisory, visibility only |
+
+### A password crack over SMTP
+
+A login after repeated failures on its own mailbox is judged by the same rule as an IMAP or POP3 login and gets the same [response](#response-to-a-compromised-login). It counts the failures inside `smtp_bruteforce_window_min`, and `smtp_bruteforce_threshold` failures make it a guessed login.
+
+- Exim logs a login only when it accepts a message, so CSM sees the crack at the first message sent.
+- On cPanel, `user@example.com`, `user+example.com` and `user%example.com` share failure counts and one alert period. A crack withdraws trust and standing under all three names. Other hosts treat the names separately.
+- Failures during a mail authentication outage and Exim's temporary failures (a 4xx reply) never count.
+- A login read from a mail log file that any local user can write only alerts. It withdraws no standing or trust.
+- Failures over SMTP and over IMAP or POP3 are counted separately. The alerts share one quiet period (`mail_bruteforce_suppress_min`), so one stolen password used over both alerts once.
+- An address that already uses the mailbox is not reported. A clean login over any mail protocol must be at least one SMTP brute-force window old. After a gap of more than a day, the next login starts that history again. That history excuses no guess once the address passes ten times `smtp_bruteforce_threshold` failures on one mailbox inside the window.
+- The rule needs the spray memory to know such addresses. With `mail_spray_window_min: 0` it is off for SMTP. Enabling it starts a fresh count.
 
 ### Preparing Dovecot on Postfix hosts
 
@@ -595,7 +608,7 @@ Some Exim configurations (`helo_accept_junk_hosts`) accept a greeting that imita
 - Exim's temporary authentication failures (a 4xx reply, logged when Dovecot cannot answer).
 - Failures withheld by pairing.
 
-An outage is detected a little late, so a failure during one also discards that address's spray failures from the fast detection window before it. Successful SMTP logins during an outage leave spray memory unchanged.
+When a probe, backend errors or a failed login reveal an outage, CSM drops spray failures from the recent fast detection window across all addresses. Successful SMTP logins during an outage leave spray memory unchanged.
 
 #### IPv6 sources
 
@@ -748,11 +761,11 @@ A mail login after failed logins on the same mailbox raises `mail_account_compro
 | Failures on the mailbox before the login | Finding and weight of the sign |
 |------------------------------------------|--------------------------------|
 | A few | High, so the address is not blocked. The sign weighs like a new country and never suspends a mailbox alone |
-| At least `mail_bruteforce_threshold`, counted over every spelling of the address | Critical. The login was guessed. This sign suspends the mailbox on its own |
+| At least `mail_bruteforce_threshold`, or `smtp_bruteforce_threshold` for an SMTP login, counted over every spelling of the address | Critical. The login was guessed. This sign suspends the mailbox on its own |
 
 Failures count only inside the tracker window and on the same mailbox. Only trusted login observations add a sign. An address with prior standing on the mailbox or established history on several other mailboxes raises a High advisory with no sign. Its advisory cannot silence a later login that adds evidence.
 
-A guessed login (at least `mail_bruteforce_threshold` failures) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign, and a replayed High finding adds none.
+A guessed login (at least `mail_bruteforce_threshold` failures, or `smtp_bruteforce_threshold` for SMTP) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign, and a replayed High finding adds none.
 
 This sign uses the logged login time, including when a backlog is read. Expired logins and logins from before a mailbox's release do not become new evidence. The resulting incident records which hosting account owns the mailbox. The response uses that record even if the general account lookup is unavailable or stale.
 
@@ -816,7 +829,7 @@ The `mail_bruteforce` and `mail_bruteforce_suspected` alerts name the mailboxes 
 | Case | What CSM does |
 |------|---------------|
 | A Critical `mail_account_compromised` | Can trigger an IP block. A guessed password can trigger mailbox suspension on its own or an outgoing mail hold for a bare cPanel account login. Weaker login evidence needs corroboration. On cPanel and Stalwart, suspension requires live auto-response and `auto_response.suspend_mailboxes` enabled. Stalwart also requires its API key. See [Mailbox compromise evidence](#mailbox-compromise-evidence) |
-| A login after fewer than `mail_bruteforce_threshold` failures on the same mailbox | High advisory. The source is not auto-blocked. A trusted login from an unfamiliar source contributes one sign toward mailbox suspension |
+| A login below the brute-force threshold for its protocol on the same mailbox | High advisory. The source is not auto-blocked. A trusted login from an unfamiliar source contributes one sign toward mailbox suspension |
 | The source has established history on at least two other mailboxes from before its current untrusted failures | High advisory. The source is not auto-blocked and the mailbox is not suspended |
 | The source has [login standing](#login-standing) on the mailbox from before the failures | High advisory. The source is not auto-blocked and the mailbox is not suspended |
 | A login after failures on other mailboxes | Critical only in enforce mode when one of them was a missing mailbox many networks tried. Every other spray case is a High advisory |
@@ -867,9 +880,9 @@ When the mail authentication backend itself fails (for example dovecot cannot re
 - It keeps the failures out of spray evidence.
 - It raises a `mail_auth_backend_degraded` warning, so the outage is visible and CSM does not mass-block legitimate users.
 
-IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The short-window compromise detector still uses recorded failures. Detection resumes automatically once the backend recovers. SMTP detection pauses in the same way.
+IMAP and POP successes during this degraded period do not update spray memory, raise spray alerts, or earn good standing. The IMAP and POP compromise detector still uses recorded failures. SMTP detection pauses in the same way, and SMTP logins during the outage raise no compromise alert and earn no trust. Detection resumes automatically once the backend recovers.
 
-The fast and slow counters start fresh after the last failure seen during the outage. This applies even to clients that stopped retrying before CSM detected the outage. CSM drops recent spray evidence but keeps older spray history and previous blocks.
+After recovery, the fast, slow and SMTP crack counters start fresh for every client, even if the outage fell between login attempts. CSM keeps older spray history and previous blocks.
 
 ### Attribution and the reputation exemption
 
@@ -900,7 +913,7 @@ IMAP, POP, ManageSieve and SMTP share one standing per mailbox, since they use o
 | Case | What CSM does |
 |------|---------------|
 | A burst of failed logins, fast or paced, from an address that only fails on mailboxes it has standing on | Raises `mail_bruteforce_suspected` instead of a block. The usual cause is a device still trying an old saved password |
-| A login that the IMAP/POP/ManageSieve tracker would otherwise report as a password crack, when the address had standing on that mailbox before the failures | Raises `mail_account_compromised` at High. No block or mailbox suspension from that finding, and the address keeps its trust |
+| A login that CSM would otherwise report as a password crack, when the address had standing on that mailbox before the failures | Raises `mail_account_compromised` at High. No block or mailbox suspension from that finding, and the address keeps its trust |
 
 The existing good-source and success-dominance exemptions still raise no compromise finding. Separate spray verdicts still apply.
 
@@ -947,9 +960,9 @@ This earning check uses shared spray evidence, including IPv6 /64 evidence. It d
 
 #### How standing is lost
 
-Two events remove the mailbox's standing from every address: an IMAP/POP/ManageSieve password crack from an address without prior standing, and any mailbox response to a compromise. The owner earns it again from new logins.
+Two events remove the mailbox's standing from every address: a password crack over any mail protocol from an address without prior standing, and any mailbox response to a compromise. The owner earns it again from new logins.
 
-Mailbox response withdraws standing even in dry run or with auto-response disabled. SMTP has no separate password-crack detector that revokes standing.
+Mailbox response withdraws standing even in dry run or with auto-response disabled.
 
 #### Storage
 
@@ -1835,7 +1848,8 @@ Realtime YARA scans hand the worker a sealed memory-backed copy of the captured 
 | Snapshot | Fingerprint on the finding |
 |----------|----------------------------|
 | The whole file | The snapshot's fingerprint |
-| A partial read | CSM reopens the path to fingerprint the whole file when preparing the finding |
+| A partial read | CSM reads the rest from the open file to fingerprint all of it, without reopening the path |
+| A partial read of a file that changed during the scan | None |
 | An unreadable file, or a file above the fingerprint limit | None |
 
 Re-check compares whole-file fingerprints, so an unchanged file can clear when YARA stops matching it. Content outside the read window remains subject to the scheduled scan limits.

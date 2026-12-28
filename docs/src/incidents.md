@@ -587,7 +587,7 @@ Two file-index names are in that state: `new_php_in_languages` and `new_php_in_u
 
 `php_dropper` was never emitted by any release, is not registered, and no response table lists it. The manual, automatic and full-scan quarantine sets and the attack database mapping are each declared once and tested against the registry, so a response table cannot list a name that was renamed or never emitted, where it would silently do nothing.
 
-The same guard keeps `modsec_block` and `waf_block` out of the attack database mapping. Neither was ever emitted, so WAF blocks have never fed local reputation scoring through that database. Whether the ModSecurity block findings that CSM does emit should feed that scoring is still an open decision. The guard does not settle it.
+The same guard keeps `modsec_block` and `waf_block` out of the attack database mapping, because no release ever emitted them. Of the ModSecurity findings that CSM does emit, only the two escalations count there: `modsec_block_escalation` and `modsec_csm_block_escalation`. [The local threat score](detection-critical.md#the-local-threat-score) explains why single denies do not.
 
 #### Incomplete file-index scans
 

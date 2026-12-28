@@ -9,10 +9,15 @@ type Scanner struct{}
 
 // Match represents a YARA rule that matched. Meta carries string-valued
 // rule metadata pulled from `rule.Metadata()` (see yarax build); under
-// this stub no rule ever matches, so Meta is never populated.
+// this stub no rule ever matches, so Meta is never populated. Shipped says the
+// rule came from the rule file this build was released with.
 type Match struct {
 	RuleName string
 	Meta     map[string]string
+	// Part names the piece of a PHP archive that matched, and is empty when
+	// the file was scanned as a whole.
+	Part    string
+	Shipped bool
 }
 
 // NewScanner returns nil when YARA-X is not available.

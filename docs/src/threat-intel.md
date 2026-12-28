@@ -6,7 +6,7 @@ CSM tracks, scores and correlates attacks. It records them per IP address in a l
 
 The attack database provides:
 
-- Per-IP event tracking: brute force, reconnaissance, reputation and authenticated activity.
+- Per-IP event tracking: brute force, web application firewall escalations, reconnaissance, reputation and authenticated activity.
 - A local score built from attack volume, attack types and targeted accounts. CSM uses it to rank addresses and in the unified verdict. The score never raises a finding or a block on its own.
 - A top attackers leaderboard.
 

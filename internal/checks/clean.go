@@ -39,6 +39,9 @@ type CleanResult struct {
 	WholeFile        bool
 	wholeFileInfo    os.FileInfo
 	wholeFileContent []byte
+	warning          string
+	// outside: somebody else's change stopped the replacement.
+	outside bool
 }
 
 var (
@@ -177,6 +180,7 @@ func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBind
 	audit.rec.Reason = strings.Join(removals, "; ")
 	if err := audit.replace(target, []byte(content), backupPath); err != nil {
 		result.Refused = pin == nil && errors.Is(err, errFileResponseRefused)
+		result.outside = causedOutside(err)
 		result.Error = fmt.Sprintf("cannot write cleaned file: %v", err)
 		if pin != nil {
 			result.Error += "; backup retained at " + backupPath
@@ -186,6 +190,14 @@ func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBind
 
 	result.Cleaned = true
 	result.Removals = removals
+	if pin != nil {
+		// After exchange and removal this descriptor still names the original.
+		if info, err := target.File.Stat(); err != nil {
+			result.warning = "\nWarning: could not count remaining hard links"
+		} else if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 0 {
+			result.warning = fmt.Sprintf("\nWarning: %d other hard link(s) still reach the original file", st.Nlink)
+		}
+	}
 	// Keep the pre-rewrite change time, but only a successful cleanup proves
 	// the file contained an injection.
 	companionSweeps.add(path, target.Info, time.Now())
@@ -349,7 +361,7 @@ type cleanTarget struct {
 	// entryKept: a refused replacement left a file in its recovery directory.
 	entryKept  bool
 	OwnerKnown bool
-	// Only a file in a discovered site has a pin. The caller owns it.
+	// The caller holds the parent and any site binding through the exchange.
 	pin *sitePin
 }
 
@@ -446,8 +458,7 @@ var syncCleanParent = (*safepath.Dir).Sync
 // writeCleanedFileAtomic stages content under the pinned parent directory.
 // Owner and mode are set on the staged descriptor, never by path.
 func writeCleanedFileAtomic(target *cleanTarget, content []byte) error {
-	// In discovered sites keep both versions until the displaced file
-	// has been compared with the bytes the operator's fix read.
+	// Keep both versions until the displaced file matches the backup.
 	if target.pin != nil {
 		if err := target.pin.inPlace(target.Path); err != nil {
 			return fmt.Errorf("%w. Nothing was changed", err)

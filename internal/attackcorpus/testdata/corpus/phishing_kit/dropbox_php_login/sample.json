@@ -3,7 +3,7 @@
   "category": "phishing_kit",
   "kind": "malicious",
   "source": "fixture",
-  "description": "A Dropbox-branded PHP sign-in page that mails the posted email and password and appends them to results.txt. Left in place on every path: realtime moves only webshell or dropper signature matches on high-entropy files of 512 bytes or more and never moves on a YARA match, and phishing_php and yara_match_scheduled are on neither scan quarantine list.",
+  "description": "A Dropbox-branded PHP sign-in page that mails the posted email and password and appends them to results.txt. Left in place on every path: a rule match moves only webshell or dropper files that are high-entropy and 512 bytes or more, and phishing_php is on neither scan quarantine list.",
   "provenance": "content from internal/checks/phishing_test.go TestAnalyzePHPForPhishingDetectsDropbox (dropboxPhishPHP, redirect moved to example.com, padded with an inline stylesheet)",
   "files": [
     {

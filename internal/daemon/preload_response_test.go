@@ -205,3 +205,36 @@ func TestPreloadShutdownCancelsWorker(t *testing.T) {
 		t.Fatal("worker held shutdown")
 	}
 }
+
+// A crash can leave a packaged entry off the list. The next start finishes the
+// check, and a later look tries again, also with the response off.
+func TestPreloadOpenCheckIsFinished(t *testing.T) {
+	d, _ := preloadTestDaemon(t)
+	d.cfg.AutoResponse.Enabled = false
+	oldFinish, oldEvery := finishPreload, preloadRecheck
+	t.Cleanup(func() { finishPreload, preloadRecheck = oldFinish, oldEvery })
+	for name, every := range map[string]time.Duration{"start": time.Hour, "later": time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			d.stopCh = make(chan struct{})
+			preloadRecheck = every
+			calls := 0
+			finishPreload = func(context.Context, *config.Config, *state.Store) []alert.Finding {
+				if calls++; every == time.Hour || calls == 2 {
+					return []alert.Finding{{Severity: alert.Warning, Check: "auto_response", Message: name, Timestamp: time.Now()}}
+				}
+				return nil
+			}
+			d.wg.Add(1)
+			go d.preloadResponder()
+			defer func() { close(d.stopCh); d.wg.Wait() }()
+			select {
+			case f := <-d.alertCh:
+				if f.Message != name {
+					t.Errorf("finding = %+v", f)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the check stayed open")
+			}
+		})
+	}
+}

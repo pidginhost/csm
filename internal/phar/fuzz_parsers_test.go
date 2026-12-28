@@ -1,0 +1,48 @@
+package phar
+
+import (
+	"bytes"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/phar/phartest"
+)
+
+func FuzzSplit(f *testing.F) {
+	members := []phartest.Member{{Name: "a.php", Data: "<?php echo 1;"}, {Name: "b", Data: "bbbbbbbbbbbb", Gzip: true}}
+	f.Add(phartest.Vendored(false))
+	f.Add(phartest.Archive{Members: members, Alias: "a", Meta: "m"}.Bytes())
+	f.Add(phartest.Archive{Members: members, Unsigned: true}.Bytes())
+	f.Add(phartest.Archive{Members: members, CountDelta: 1}.Bytes())
+	f.Add([]byte("<?php /*__HALT_COMPILER();*/ __HALT_COMPILER();"))
+	for _, data := range phartest.Opened() {
+		if len(data) < 1<<10 {
+			f.Add(data)
+		}
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		before := bytes.Clone(data)
+		parts, ok := Split(data, 1<<10)
+		if !bytes.Contains(data, Metadata(data)) {
+			t.Fatal("metadata from outside the archive")
+		}
+		if !bytes.Equal(before, data) {
+			t.Fatal("the input was changed")
+		}
+		if ok {
+			checkCovers(t, data, parts)
+		} else if len(parts) != 0 {
+			checkCovers(t, data[:parts[len(parts)-1].End], parts)
+		}
+		unpacked := 0
+		for _, p := range parts {
+			if !ValidLabel(p.Label) {
+				t.Fatalf("invalid label %q", p.Label)
+			}
+			unpacked += len(p.Unpacked)
+			_ = p.Content(data)
+		}
+		if unpacked > 1<<10+maxRatio*len(data) || len(parts) > MaxMembers+3 {
+			t.Fatalf("%d parts unpack to %d bytes", len(parts), unpacked)
+		}
+	})
+}

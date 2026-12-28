@@ -245,13 +245,20 @@ func (w *worker) scan(req workerproc.Frame, f *os.File) (workerproc.Frame, []*os
 	if _, err = io.ReadFull(io.NewSectionReader(f, 0, int64(args.MaxBytes)), data); err != nil {
 		return fail("read descriptor: %v", err)
 	}
-	matches, err := w.rules.Scan(data)
+	var matches []yara.Match
+	if !args.Phar {
+		matches, err = w.rules.Scan(data)
+	} else if ps, ok := w.rules.(yara.PharScanner); ok {
+		matches, err = ps.ScanPharChecked(data, args.Whole)
+	} else {
+		matches, err = yara.ScanPhar(data, args.Whole, w.rules.Scan)
+	}
 	if err != nil {
 		return fail("scan: %v", err)
 	}
 	out := make([]yaraipc.Match, 0, len(matches))
 	for _, m := range matches {
-		out = append(out, yaraipc.Match{RuleName: m.RuleName, Meta: m.Meta})
+		out = append(out, yaraipc.Match{RuleName: m.RuleName, Meta: m.Meta, Part: m.Part})
 	}
 	return reply(struct {
 		Matches []yaraipc.Match `json:"matches"`

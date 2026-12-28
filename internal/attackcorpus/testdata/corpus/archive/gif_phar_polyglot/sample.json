@@ -3,7 +3,7 @@
   "category": "archive",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "A GIF-headed phar whose metadata holds a Guzzle FileCookieJar gadget that writes a PHP shell once a phar:// path reaches a file function. Every path flags the shell text the gadget carries, not the gadget itself. Left in place: realtime has no responder for php_in_image_realtime and yara_match_scheduled is on neither scan quarantine list.",
+  "description": "A GIF-headed phar whose metadata holds a Guzzle FileCookieJar gadget that writes a PHP shell once a phar:// path reaches a file function. Every path flags the shell text the gadget carries, not the gadget itself. The scans quarantine it on the YARA match. Realtime leaves it in place: it has no responder for php_in_image_realtime.",
   "provenance": "written for the corpus",
   "files": [
     {
@@ -37,7 +37,7 @@
         }
       ],
       "remediation": {
-        "public_html/wp-content/uploads/2026/11/avatar.gif": "untouched"
+        "public_html/wp-content/uploads/2026/11/avatar.gif": "quarantined"
       },
       "incident": {
         "kind": "web_account_compromise",
@@ -53,7 +53,7 @@
         }
       ],
       "remediation": {
-        "public_html/wp-content/uploads/2026/11/avatar.gif": "untouched"
+        "public_html/wp-content/uploads/2026/11/avatar.gif": "quarantined"
       },
       "incident": {
         "kind": "web_account_compromise",

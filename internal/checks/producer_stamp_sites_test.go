@@ -98,7 +98,7 @@ var stampSites = map[string]string{
 	"internal/daemon/handlers_modsec.go:parseModSecLogLineDeduped":        "log watcher",
 	"internal/daemon/journal_source.go:Daemon.handleFTPJournalLine":       "journal reader",
 	"internal/daemon/mailbrute.go:mailAuthTracker.RecordResolvedObserved": "log watcher",
-	"internal/daemon/mailbrute.go:mailAuthTracker.recordSuccessAt":        "log watcher",
+	"internal/daemon/mailbrute.go:mailAuthTracker.crackLocked":            "log watcher",
 	"internal/daemon/mailspray_findings.go:sprayFinding":                  "log watcher",
 	"internal/daemon/pam_listener.go:PAMListener.recordFailure":           "pam listener",
 	"internal/daemon/php_relay.go:evaluator.formRelayFindings":            "php relay spool",

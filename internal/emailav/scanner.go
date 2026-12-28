@@ -15,6 +15,8 @@ type Verdict struct {
 // Part is one extracted attachment to scan: its first Size bytes in File.
 // File's offset is shared by concurrent engines, so read it positionally.
 type Part struct {
+	// Name is the attachment's file name. It only tells a PHP archive.
+	Name string
 	File *os.File
 	Size int64
 }

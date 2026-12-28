@@ -330,6 +330,10 @@ These rules decide what builds the score:
 
 - The attack database counts a finding only against the source address the finding carries as a structured field.
 - Addresses that appear only in message text, such as a connection's destination, a process name or a file path, never build a score.
+- Each ModSecurity escalation counts once, even in dry run. Individual denies and scan summaries add no points.
+- Replaying the same escalation after a restart adds no points. CSM ignores expired evidence and checks [rewritten client addresses](detection-realtime.md#web-peer-log-and-forged-client-addresses) before scoring.
+- A settings reload cannot cancel a required address check. If CSM blocks the address before verification finishes, the verified record still shows the block.
+- Only the hosting account that owns the requested site counts as a target of a ModSecurity escalation. Request text cannot supply an account name.
 - Raw mail and SMTP login failures are not counted. The mail and SMTP brute-force detectors decide those blocks.
 - The score retains evidence attributed to the server itself.
 

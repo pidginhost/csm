@@ -513,6 +513,8 @@ func (d *Daemon) initMailTrackers(cfg *config.Config) {
 	d.loginStanding = newLoginStanding(time.Now)
 	d.smtpAuthTracker.SetLoginStanding(d.loginStanding)
 	d.mailAuthTracker.SetLoginStanding(d.loginStanding)
+	d.smtpAuthTracker.SetMailTracker(d.mailAuthTracker)
+	d.fileSMTPAuthTracker.SetMailTracker(d.fileMailAuthTracker)
 }
 
 // Historical login windows can still report a burst. They must never
@@ -1239,11 +1241,7 @@ func (d *Daemon) Run() error {
 	initialFindings, initialPurge := checks.RunTierWithContext(initialCtx, initialCfg, d.store, checks.TierCritical)
 
 	// Seed the attack database with initial scan findings
-	if adb := attackdb.Global(); adb != nil {
-		for _, f := range initialFindings {
-			adb.RecordFinding(f)
-		}
-	}
+	recordAttackFindings(attackdb.Global(), initialFindings)
 
 	newFindings, permFixedKeys := d.respondToInitialScan(initialCfg, initialFindings)
 
@@ -1873,6 +1871,52 @@ func operatorAlertableFindings(findings []alert.Finding) []alert.Finding {
 	return alertable
 }
 
+func recordAttackFindings(adb *attackdb.DB, findings []alert.Finding) {
+	if adb == nil {
+		return
+	}
+	for _, f := range findings {
+		if kind, ok := attackdb.AttackTypeFor(f.Check); ok && kind != attackdb.AttackWAFBlock && !expiredLogFinding(f) {
+			adb.RecordFinding(f)
+		}
+	}
+}
+
+func respondAndRecordAttacks(cfg *config.Config, findings, observations []alert.Finding) ([]alert.Finding, []alert.Finding) {
+	adb := attackdb.Global()
+	if adb == nil {
+		return checks.ChallengeThenBlock(cfg, findings)
+	}
+	// Admission may deliver a block before ChallengeThenBlock returns.
+	// Record ordinary findings now and retain marks for pending WAF checks.
+	recordAttackFindings(adb, findings)
+
+	// Only the realtime watcher raises WAF escalations. Different log
+	// positions can share one alert key, so score the original observations
+	// and let the database deduplicate by position across batches.
+	type candidate struct {
+		index   int
+		address checks.WebAddress
+	}
+	var waf []candidate
+	for i, f := range observations {
+		if kind, _ := attackdb.AttackTypeFor(f.Check); kind == attackdb.AttackWAFBlock && !expiredLogFinding(f) {
+			defer adb.TrackWAFBlock(f.SourceIP)()
+			waf = append(waf, candidate{i, checks.WebAddressFor(f)})
+		}
+	}
+	// Capture the original rewrite policy before a reload can relax it,
+	// but only wait for the shared peer log read after handling blocks.
+	challenges, blocks := checks.ChallengeThenBlock(cfg, findings)
+	var reads checks.WebPeerReads
+	for _, c := range waf {
+		if _, err := c.address.Verify(&reads); err == nil {
+			adb.RecordFinding(observations[c.index])
+		}
+	}
+	return challenges, blocks
+}
+
 func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	defer alert.FinishQueued(findings)
 	// Realtime producers may hand over findings without a Timestamp; stamp
@@ -1914,23 +1958,18 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Suppressed checks do not promise a response, but an already evaluated
 	// response must survive suppression and deduplication of its finding.
 	escalationSources := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, auditSources, suppressions)...)
-	for _, f := range auditSources {
-		if f.AutoFileResponseEvaluated {
-			escalationSources = append(escalationSources, f)
-		}
-	}
-	escalationCandidates := checks.RealtimePHPEscalationCandidates(cfg, escalationSources)
-	d.queuePHPEscalations(filterUnsuppressedFindings(d.store, d.store.FilterNew(escalationCandidates), suppressions))
-
-	// Record ALL findings in attack database (before filtering -
-	// repeated attacks from the same IP must still be counted even if
-	// the alert is suppressed by FilterNew or a suppression rule).
-	if adb := attackdb.Global(); adb != nil {
-		for _, f := range findings {
-			if !expiredLogFinding(f) {
-				adb.RecordFinding(f)
+	queueEscalations := func(responses []alert.Finding) {
+		for _, batch := range [][]alert.Finding{auditSources, responses} {
+			for _, f := range batch {
+				if f.AutoFileResponseEvaluated {
+					escalationSources = append(escalationSources, f)
+				}
 			}
 		}
+		candidates := checks.FilterRealtimePHPEscalations(cfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
+			return filterUnsuppressedFindings(d.store, d.store.FilterNew(reports), suppressions)
+		})
+		d.queuePHPEscalations(candidates)
 	}
 
 	// Auto-block and permission fix run on ALL findings (not just new ones).
@@ -1943,7 +1982,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Suppression rules do not gate IP responses: they mute a check, and a
 	// check-wide rule would otherwise leave every attacker it reports
 	// unblocked. An IP false positive belongs on the allowlist.
-	challengeActions, blockActions := checks.ChallengeThenBlock(cfg, findings)
+	// Count repeated attacks even when FilterNew or a suppression mutes
+	// the alert. Records must exist before markAppliedBlocks below.
+	challengeActions, blockActions := respondAndRecordAttacks(cfg, findings, auditSources)
+
 	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, remediableFindings)
 	permActions = append(permActions, htaccessActions...)
 	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediableFindings)
@@ -1990,6 +2032,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	responseFindings = append(responseFindings, drainMailboxCapNotices()...)
 
 	if len(responseFindings) == 0 {
+		queueEscalations(nil)
 		// A scan applies its own blocks and hands them over as findings,
 		// which the repeat filter may have judged seen.
 		d.observeBlocks(findings)
@@ -2015,6 +2058,9 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	killActions := checks.AutoKillProcesses(d.scanContext(), cfg, newFindings)
 	queueCompanionSweeps(newFindings)
 	quarantineActions := checks.AutoQuarantineFiles(cfg, newFindings)
+	// A YARA match deferred to the batch may just have cleaned the file.
+	// Only an actual response evaluation covers a PHP candidate.
+	queueEscalations(newFindings)
 	// Database response also reports WordPress session addresses without
 	// blocking them. Suppressions stop SQL writes and session revocation,
 	// but not that report.
@@ -3006,6 +3052,10 @@ func (d *Daemon) emitAuthBackendFindings() bool {
 		return true
 	}
 	findings := d.authBackend.Observe()
+	// An entire outage can fall between two SMTP log lines.
+	if d.mailSpray != nil && d.authBackend.Degraded() {
+		d.mailSpray.resetSMTPCracks()
+	}
 	for i, f := range findings {
 		if !alert.Enqueue(d.alertCh, f, d.stopCh) {
 			alert.RecordQueueLoss(d.alertCh, uint64(len(findings[i+1:])))

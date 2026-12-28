@@ -3,7 +3,7 @@
   "category": "webshell",
   "kind": "malicious",
   "source": "fixture",
-  "description": "A one-line PHP shell that evaluates a POST parameter, dropped in WordPress uploads. Scans leave it in place: yara_match_scheduled is on neither scan quarantine list and suspicious_php_content is only High.",
+  "description": "A one-line PHP shell that evaluates a POST parameter, dropped in WordPress uploads. Scans leave it in place: a YARA match moves only webshell or dropper files that are high-entropy and 512 bytes or more and suspicious_php_content is only High.",
   "provenance": "self-test bundle sample webshell_request_eval",
   "files": [
     {

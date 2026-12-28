@@ -106,6 +106,24 @@ func (w *fuzzWorker) Kill() error {
 	return nil
 }
 
+// fuzzLister is a lister whose worker answers with handler.
+func fuzzLister(t *testing.T, handler workerproc.Handler) *Lister {
+	t.Helper()
+	l, err := NewLister(ListerConfig{Launch: func(context.Context) (workerproc.Process, error) {
+		w := &fuzzWorker{done: make(chan struct{})}
+		w.conn, w.peer = connPair(t)
+		go func() {
+			defer close(w.done)
+			_ = workerproc.Serve(context.Background(), w.peer, Limits, handler)
+		}()
+		return w, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
 func FuzzListZipReply(f *testing.F) {
 	f.Add([]byte(`{"entries":2}`), listingOf("a.php", "b"))
 	f.Add([]byte(`{"entries":3}`), listingOf("a.php", "b"))
@@ -117,29 +135,18 @@ func FuzzListZipReply(f *testing.F) {
 		if !json.Valid(payload) {
 			return // No frame can carry it.
 		}
-		l, err := NewLister(ListerConfig{Launch: func(context.Context) (workerproc.Process, error) {
-			w := &fuzzWorker{done: make(chan struct{})}
-			w.conn, w.peer = connPair(t)
-			go func() {
-				defer close(w.done)
-				_ = workerproc.Serve(context.Background(), w.peer, Limits, func(context.Context, workerproc.Frame, []*os.File) (workerproc.Frame, []*os.File) {
-					var fds []*os.File
-					if !bytes.Contains(payload, []byte("incomplete")) {
-						fds = append(fds, memfdWith(listing))
-					}
-					return workerproc.Frame{Payload: payload}, fds
-				})
-			}()
-			return w, nil
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		l := fuzzLister(t, func(context.Context, workerproc.Frame, []*os.File) (workerproc.Frame, []*os.File) {
+			var fds []*os.File
+			if !bytes.Contains(payload, []byte("incomplete")) {
+				fds = append(fds, memfdWith(listing))
+			}
+			return workerproc.Frame{Payload: payload}, fds
+		})
 		defer func() { _ = l.Stop() }()
 		const zipSize, budget = 256, 4 * zipdir.HeaderLen
 		var seen bytes.Buffer
 		visits := 0
-		err = l.ListZip(context.Background(), fuzzFile(t, "in.zip", nil), zipSize, budget, func(name string, dir bool) error {
+		err := l.ListZip(context.Background(), fuzzFile(t, "in.zip", nil), zipSize, budget, func(name string, dir bool) error {
 			visits++
 			return writeEntry(&seen, name, dir)
 		})

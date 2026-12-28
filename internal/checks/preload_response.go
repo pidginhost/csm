@@ -58,17 +58,35 @@ var preloadFile = "/etc/ld.so.preload"
 type PreloadRequest struct {
 	Known     []string `json:"known"`
 	FindingID string   `json:"finding_id,omitempty"`
+	// Settled entries have a current package confirmation.
+	Settled []string `json:"settled,omitempty"`
+	// Hold requires a second, independent answer before permanent removal.
+	Hold bool `json:"hold,omitempty"`
+	// Snapshot binds the hold to the list the daemon checked.
+	Snapshot string `json:"snapshot,omitempty"`
+	// Finish asks again about the entries an earlier worker took off.
+	Finish bool `json:"finish,omitempty"`
+	// RestoreOnly carries the daemon's refusal into the finishing unit.
+	RestoreOnly bool `json:"restore_only,omitempty"`
 }
 
 // PreloadResult is what the worker did. Status is an action log result, or
 // "unchanged" when the file has no new entry.
 type PreloadResult struct {
+	verified map[string]string       // daemon observations before starting the second worker
 	Status   string                  `json:"status"`
 	Written  *durableSelfWriteRecord `json:"written,omitempty"`
 	Removed  []string                `json:"removed,omitempty"`
 	Unlocked bool                    `json:"unlocked,omitempty"`
 	Undo     string                  `json:"undo,omitempty"`
 	Error    string                  `json:"error,omitempty"`
+
+	// A worker that asked again sets these.
+	Unwritten bool     `json:"unwritten,omitempty"` // the file was already as it should be
+	Owned     []string `json:"owned,omitempty"`     // put back, a package owns them
+	Disowned  []string `json:"disowned,omitempty"`  // removed, against the first answer
+	Off       []string `json:"off,omitempty"`       // not put back, without proof that no package owns them
+	Doubt     string   `json:"doubt,omitempty"`     // why other entries stay
 }
 
 // preloadSpans returns where each name in content starts and ends. Like the
@@ -147,6 +165,9 @@ func withoutPreloadEntries(content []byte, names []string) []byte {
 	}
 	return out
 }
+
+// blankPreload reports a list with nothing but separators.
+func blankPreload(content []byte) bool { return len(bytes.Trim(content, " \t\n:")) == 0 }
 
 func openPreload() (*os.File, []byte, error) {
 	// Follow links as the loader does, but never open a device, wait for
@@ -240,9 +261,8 @@ func decodePreloadNames(names []string) bool {
 	return true
 }
 
-// RemoveNewPreloadEntries takes out the entries that are not known and name an
-// existing file no package owns. It records the decision and leaves the library
-// in place. Any doubt leaves the entry as well.
+// RemoveNewPreloadEntries records a preview or applies a removal plan.
+// Live worker requests require a hold even for a negative first answer.
 func RemoveNewPreloadEntries(ctx context.Context, info platform.Info, req PreloadRequest, dryRun bool) PreloadResult {
 	rec := actionlog.Record{
 		Op: preloadOp, Actor: actionlog.Daemon, Target: preloadFile,
@@ -265,6 +285,16 @@ func RemoveNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 
 func removeNewPreloadEntries(ctx context.Context, info platform.Info, req PreloadRequest, dryRun bool, rec *actionlog.Record) (PreloadResult, error) {
 	var result PreloadResult
+	if !dryRun {
+		lock, err := lockPreloadUndo(true)
+		if err != nil {
+			return result, err
+		}
+		defer lock.Close()
+		if preloadCheckOpen() {
+			return result, errors.New("an earlier check is still open")
+		}
+	}
 	entry, err := os.Lstat(preloadFile)
 	if errors.Is(err, os.ErrNotExist) {
 		result.Status = preloadUnchanged
@@ -281,18 +311,25 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 	if before, statErr := file.Stat(); statErr == nil {
 		rec.Before = actionlog.FromInfo(before)
 	}
-	fresh := newPreloadEntries(content, req.Known)
+	if req.Snapshot != "" && req.Snapshot != preloadCopyName(content) {
+		return result, errors.New("the preload list changed before the worker started")
+	}
+	fresh := newPreloadEntries(content, slices.Concat(req.Known, req.Settled))
 	if len(fresh) == 0 {
 		result.Status = preloadUnchanged
 		return result, nil
 	}
-	plan, err := foreignLibraries(ctx, info, fresh)
-	if err != nil {
+	askCtx, cancel := context.WithTimeout(ctx, preloadAskTimeout)
+	plan, err := foreignLibraries(askCtx, info, fresh)
+	cancel()
+	hold := req.Hold && !dryRun && ctx.Err() == nil && preloadPackages(info) != nil && len(plan.libraries) > 0
+	if err != nil && !hold {
 		return result, err
 	}
-	if len(plan.names) == 0 {
+	if len(plan.names) == 0 && !hold {
 		return result, errors.New(strings.Join(plan.left, "; "))
 	}
+	plan.base = content
 	defer func() { rec.Reason = plan.reason() }()
 	if dryRun {
 		rec.Result = actionlog.DryRun
@@ -302,15 +339,23 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 		return result, err
 	}
 	// Named after its content, so a file that keeps coming back leaves one copy.
-	saved := fmt.Sprintf("ld.so.preload.%x", sha256.Sum256(content))
+	saved := preloadCopyName(content)
 	if err = writeUndoFile(saved, content); err != nil {
 		return result, fmt.Errorf("saving a copy: %w", err)
 	}
 	rec.Result = actionlog.Failed
 	rec.RecoveryPath = filepath.Join(hardeningUndoDir, saved)
-	rec.Undo = "install -m 0644 " + shellQuote(rec.RecoveryPath) + " " + shellQuote(preloadFile)
+	rec.Undo = preloadUndo(rec.RecoveryPath)
+	if hold {
+		if err = plan.holdEntries(saved, file, entry, fresh, req.FindingID); err != nil {
+			return result, fmt.Errorf("recording the check: %w", err)
+		}
+	}
 	after, err := plan.replace(ctx, entry, file, content, &result)
 	if err != nil {
+		if hold {
+			err = errors.Join(err, plan.check.dropUnused())
+		}
 		return result, err
 	}
 	if after != nil {
@@ -319,8 +364,16 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 		rec.After = &actionlog.FileState{}
 	}
 	rec.Result = actionlog.Applied
-	result.Removed, result.Undo = plan.names, rec.Undo
+	result.Removed, result.Undo = slices.Concat(plan.names, plan.held), rec.Undo
 	return result, nil
+}
+
+func preloadCopyName(content []byte) string {
+	return fmt.Sprintf("ld.so.preload.%x", sha256.Sum256(content))
+}
+
+func preloadUndo(saved string) string {
+	return "install -m 0644 " + shellQuote(saved) + " " + shellQuote(preloadFile)
 }
 
 // The writer and the daemon can run in separate processes. Both use
@@ -474,14 +527,27 @@ func (plan preloadPlan) unchanged(name string) bool {
 }
 
 type preloadPlan struct {
-	left      []string
-	names     []string
+	base      []byte   // the list to take the entries from
+	left      []string // entries that stay, each with the reason
+	names     []string // entries no package owns
+	owned     []string
+	held      []string // entries to take off until the second answer
+	reserve   string   // prepared rollback for an exact restoration
+	check     *preloadCheck
 	libraries map[string]preloadLibrary
 	spellings map[string][]string
 	undecided map[string]bool // paths whose names could not be looked up
 }
 
+// text returns the list without the entries that go.
+func (plan preloadPlan) text() []byte {
+	return withoutPreloadEntries(plan.base, slices.Concat(plan.names, plan.held))
+}
+
 func (plan preloadPlan) reason() string {
+	if len(plan.held) > 0 {
+		return "asking for the owner again while the new entries are off the list: " + strings.Join(plan.held, ", ")
+	}
 	if len(plan.names) == 0 {
 		return strings.Join(plan.left, "; ")
 	}
@@ -492,8 +558,22 @@ func (plan preloadPlan) reason() string {
 	return reason
 }
 
+// judgePreload finds the library of a name, or says why it cannot be judged.
+func judgePreload(name string) (preloadLibrary, string) {
+	// The loader looks a bare name up in its own directories and expands
+	// variables such as $LIB, so neither says which file it loads.
+	if !filepath.IsAbs(name) || strings.Contains(name, "$") {
+		return preloadLibrary{}, name + " is not an absolute path"
+	}
+	lib, ok := inspectPreloadLibrary(name)
+	if !ok {
+		return preloadLibrary{}, name + " does not resolve to a regular file"
+	}
+	return lib, ""
+}
+
 // foreignLibraries returns the names that lead to a file no package owns, and
-// why each other name is left alone.
+// why each other name is left alone. An error leaves the libraries it found.
 func foreignLibraries(ctx context.Context, info platform.Info, names []string) (plan preloadPlan, err error) {
 	plan.libraries = map[string]preloadLibrary{}
 	var ask []string
@@ -501,15 +581,9 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 		if err = ctx.Err(); err != nil {
 			return preloadPlan{}, err
 		}
-		// The loader looks a bare name up in its own directories and expands
-		// variables such as $LIB, so neither says which file it loads.
-		if !filepath.IsAbs(name) || strings.Contains(name, "$") {
-			plan.left = append(plan.left, name+" is not an absolute path")
-			continue
-		}
-		lib, ok := inspectPreloadLibrary(name)
-		if !ok {
-			plan.left = append(plan.left, name+" does not resolve to a regular file")
+		lib, why := judgePreload(name)
+		if why != "" {
+			plan.left = append(plan.left, why)
 			continue
 		}
 		plan.libraries[name] = lib
@@ -520,7 +594,7 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 	}
 	unowned, err := plan.unpackagedFiles(ctx, info, ask)
 	if err != nil {
-		return preloadPlan{}, err
+		return preloadPlan{libraries: plan.libraries}, err
 	}
 	free := make(map[string]bool, len(unowned))
 	for _, path := range unowned {
@@ -532,10 +606,11 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 		case !ok:
 		case slices.ContainsFunc(lib.names, func(path string) bool { return plan.undecided[path] }):
 			plan.left = append(plan.left, name+" cannot be checked for an owner")
-		case slices.ContainsFunc(lib.names, func(path string) bool { return !free[path] }):
-			plan.left = append(plan.left, name+" belongs to a package")
 		case !plan.unchanged(name):
 			plan.left = append(plan.left, name+" changed during the package query")
+		case slices.ContainsFunc(lib.names, func(path string) bool { return !free[path] }):
+			plan.left = append(plan.left, name+" belongs to a package")
+			plan.owned = append(plan.owned, name)
 		default:
 			plan.names = append(plan.names, name)
 		}
@@ -543,14 +618,25 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 	return plan, nil
 }
 
+type ownershipQuery func(context.Context, []string) ([]string, error)
+
+// preloadPackages returns the ownership query of the host's package system, or
+// nil when CSM does not know it.
+func preloadPackages(info platform.Info) ownershipQuery {
+	switch {
+	case info.IsDebianFamily():
+		return unpackagedDebian
+	case info.IsRHELFamily():
+		return unpackagedRPM
+	}
+	return nil
+}
+
 // unpackagedFiles returns the paths the package system says no package owns.
 // A path it does not answer for is left out.
 func (plan *preloadPlan) unpackagedFiles(ctx context.Context, info platform.Info, paths []string) ([]string, error) {
-	ask := unpackagedRPM
-	switch {
-	case info.IsDebianFamily():
-		ask = unpackagedDebian
-	case !info.IsRHELFamily():
+	ask := preloadPackages(info)
+	if ask == nil {
 		return nil, errors.New("the package system is not supported")
 	}
 	slices.Sort(paths)
@@ -589,7 +675,7 @@ func (plan *preloadPlan) unpackagedFiles(ctx context.Context, info platform.Info
 // Only complete replies count. Split a failed batch to isolate bad arguments
 // without attributing diagnostics to paths by their text. Missing map keys
 // have no reliable answer, even if a failed command printed a result.
-func (plan preloadPlan) queryPreloadNames(ctx context.Context, paths []string, ask func(context.Context, []string) ([]string, error)) (map[string]bool, error) {
+func (plan preloadPlan) queryPreloadNames(ctx context.Context, paths []string, ask ownershipQuery) (map[string]bool, error) {
 	free := make(map[string]bool, len(paths))
 	var firstErr error
 	var query func([]string) error
@@ -827,13 +913,23 @@ func stagePreload(dir *safepath.Dir, file *os.File, cleaned []byte) (*os.File, o
 		return nil, nil, err
 	}
 	_, err = staged.Write(cleaned)
-	if err == nil {
+	if err == nil && file != nil {
 		err = preserveLoaderAccess(file, staged)
 	}
 	if err == nil {
 		// Last, because it also limits an access list copied above.
-		// #nosec G302 -- the loader reads this file in every user's programs.
-		err = staged.Chmod(0o644)
+		mode := os.FileMode(0644)
+		if file != nil {
+			var info os.FileInfo
+			info, err = file.Stat()
+			if err == nil {
+				mode &= info.Mode().Perm()
+			}
+		}
+		if err == nil {
+			// #nosec G302 -- retain existing loader access, capped at root-writable 0644.
+			err = staged.Chmod(mode)
+		}
 	}
 	if err == nil {
 		err = staged.Sync()
@@ -849,6 +945,8 @@ func stagePreload(dir *safepath.Dir, file *os.File, cleaned []byte) (*os.File, o
 
 // Never unlink the live name. Capture the old entry in one rename when
 // removing the last line, or exchange it for the prepared replacement.
+// A held list stays as a file, which carries its access policy to the next.
+// Without a file, the replacement takes the name only while it is free.
 func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *os.File, content []byte, result *PreloadResult) (after os.FileInfo, err error) {
 	parent := filepath.Dir(preloadFile)
 	dir, err := safepath.OpenDirNoFollow(parent)
@@ -867,8 +965,16 @@ func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *o
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
-		cleaned = withoutPreloadEntries(content, plan.names)
-		if len(bytes.Trim(cleaned, " \t\n:")) != 0 {
+		cleaned = plan.text()
+		if plan.reserve != "" {
+			// The saved, digest-checked undo copy remains authoritative.
+			// A damaged reservation costs another allocation, not recovery.
+			staged, prepared, err = openReservedPreload(dir, plan.reserve, preloadCopyName(cleaned))
+			if err != nil {
+				plan.reserve = ""
+			}
+		}
+		if staged == nil && (len(plan.held) > 0 || !blankPreload(cleaned)) {
 			staged, prepared, err = stagePreload(dir, file, cleaned)
 			if err != nil {
 				return nil, err
@@ -891,7 +997,7 @@ func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *o
 			}
 			staged = nil
 		}
-		if len(plan.names) == 0 {
+		if bytes.Equal(plan.text(), content) {
 			return nil, errors.New("a library changed while saving the previous file")
 		}
 	}
@@ -900,10 +1006,40 @@ func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *o
 		defer staged.Close()
 		displaced = staged.Name()
 		defer func() {
-			if !captured {
+			if !captured && displaced != plan.reserve {
 				_ = dir.Remove(displaced)
 			}
 		}()
+	}
+	installed := func() (os.FileInfo, error) {
+		info, statErr := staged.Stat()
+		if statErr != nil {
+			return nil, statErr
+		}
+		if identity, ok := selfWriteIdentityFromFileInfo(info); ok {
+			result.Written = &durableSelfWriteRecord{Version: durableSelfWriteVersion, Hash: fmt.Sprintf("%x", sha256.Sum256(cleaned)), Identity: identity}
+		}
+		return info, nil
+	}
+	if plan.check != nil {
+		if len(plan.held) > 0 {
+			plan.check.Held = preloadStagedIdentity(prepared)
+		} else {
+			plan.check.Final = preloadCopyName(cleaned)
+		}
+		if err = plan.check.save(); err != nil {
+			return nil, err
+		}
+	}
+	if file == nil {
+		if err = dir.RenameTo(displaced, dir, name); err != nil {
+			return nil, err
+		}
+		captured = true
+		if after, err = installed(); err != nil {
+			return nil, err
+		}
+		return after, dir.Sync()
 	}
 	if !preloadMatches(preloadFile, entry, file, content) {
 		return nil, errors.New("the file changed during the check")
@@ -942,12 +1078,8 @@ func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *o
 		if !preloadMatches(preloadFile, prepared, staged, cleaned) {
 			return nil, fmt.Errorf("another writer changed the replacement; previous file retained at %s", path)
 		}
-		after, err = staged.Stat()
-		if err != nil {
+		if after, err = installed(); err != nil {
 			return nil, fmt.Errorf("previous file retained at %s: %w", path, err)
-		}
-		if identity, ok := selfWriteIdentityFromFileInfo(after); ok {
-			result.Written = &durableSelfWriteRecord{Version: durableSelfWriteVersion, Hash: fmt.Sprintf("%x", sha256.Sum256(cleaned)), Identity: identity}
 		}
 	}
 	if err = dir.Remove(displaced); err != nil {
@@ -986,8 +1118,9 @@ func restorePreload(dir *safepath.Dir, displaced string, prepared os.FileInfo, s
 // HandlePreload reads one request from in, runs remove on it, and writes the
 // result to out as JSON.
 func HandlePreload(in io.Reader, out io.Writer, remove func(PreloadRequest) (PreloadResult, error)) error {
-	// One byte can expand to six bytes in a JSON string.
-	const requestLimit = 6*preloadSizeLimit + 1024
+	// One byte can expand to six bytes in a JSON string, and the request
+	// holds two lists of names.
+	const requestLimit = 2*6*preloadSizeLimit + 1024
 	body, err := io.ReadAll(io.LimitReader(in, requestLimit+1))
 	if err != nil {
 		return err
@@ -995,7 +1128,8 @@ func HandlePreload(in io.Reader, out io.Writer, remove func(PreloadRequest) (Pre
 	var req PreloadRequest
 	if len(body) > requestLimit ||
 		jsonv2.Unmarshal(body, &req, jsonv2.RejectUnknownMembers(true)) != nil ||
-		!decodePreloadNames(req.Known) || !privilegeBitsFindingID.MatchString(req.FindingID) {
+		req.Snapshot != "" && !preloadCopyPattern.MatchString(req.Snapshot) ||
+		!decodePreloadNames(req.Known) || req.Settled != nil && !decodePreloadNames(req.Settled) || !privilegeBitsFindingID.MatchString(req.FindingID) {
 		return errors.New("invalid preload request")
 	}
 	for _, name := range req.Known {
@@ -1007,6 +1141,7 @@ func HandlePreload(in io.Reader, out io.Writer, remove func(PreloadRequest) (Pre
 	if err != nil {
 		return err
 	}
+	result.encodeNames()
 	return json.NewEncoder(out).Encode(result)
 }
 
@@ -1016,9 +1151,10 @@ func PreloadRemovalEnabled(cfg *config.Config) bool {
 	return cfg != nil && cfg.AutoResponse.Enabled && cfg.AutoResponse.QuarantineFiles && !cfg.ObserveMode()
 }
 
-// IsPreloadChange reports a finding about the preload file.
+// IsPreloadChange reports a finding about a change of the preload file. What
+// CSM says about its own check is none, or it would start the next check.
 func IsPreloadChange(f alert.Finding) bool {
-	return f.Check == "sensitive_file_modified" && f.FilePath == preloadFile
+	return f.Check == "sensitive_file_modified" && f.FilePath == preloadFile && !strings.HasPrefix(f.Message, preloadUnverified)
 }
 
 // PreloadEntryFinding stands for an entry that stayed in the file.
@@ -1035,12 +1171,17 @@ var runPreloadWorker = func(ctx context.Context, cfg *config.Config, req Preload
 	if err != nil {
 		return PreloadResult{}, err
 	}
-	return launchPreloadWorker(ctx, binary, cfg, exec.LookPath, RunWorkerCommand, req)
+	return launchPreloadWorker(ctx, binary, cfg, exec.LookPath, func(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
+		// #nosec G204 -- runRootUnit selects systemd-run or this executable with fixed worker arguments.
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Stdin = bytes.NewReader(input)
+		return boundedOutput(cmd)
+	}, req)
 }
 
 func launchPreloadWorker(ctx context.Context, binary string, cfg *config.Config, lookPath systemdrun.LookPathFunc, run systemdrun.InputRunnerFunc, req PreloadRequest) (PreloadResult, error) {
 	var result PreloadResult
-	req.Known = encodedPreloadNames(req.Known)
+	req.Known, req.Settled = encodedPreloadNames(req.Known), encodedPreloadNames(req.Settled)
 	body, err := json.Marshal(req)
 	if err != nil {
 		return result, err
@@ -1049,21 +1190,22 @@ func launchPreloadWorker(ctx context.Context, binary string, cfg *config.Config,
 	if err != nil {
 		return result, err
 	}
-	if err := jsonv2.Unmarshal(out, &result, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := jsonv2.Unmarshal(out, &result, jsonv2.RejectUnknownMembers(true)); err != nil || !result.decodeNames() {
 		return PreloadResult{}, errors.New("invalid preload worker reply")
 	}
 	return result, nil
 }
 
 // PreloadRemovalDue reports whether the file has a new entry that can be
-// removed now. The response to a finding can have left it: the library was not
-// there yet, or the package system did not answer.
+// removed now, or one whose owner nobody confirmed. The response to a finding
+// can have left it: the library was not there yet, or the package system did
+// not answer.
 func PreloadRemovalDue(ctx context.Context, cfg *config.Config, st *state.Store) bool {
 	return preloadRemovalDue(ctx, platform.Detect(), cfg, st)
 }
 
 func preloadRemovalDue(ctx context.Context, info platform.Info, cfg *config.Config, st *state.Store) bool {
-	if ctx.Err() != nil {
+	if st == nil || ctx.Err() != nil || preloadCheckOpen() || CheckPreloadState(st.Directory(), hardeningUndoOwner) != nil {
 		return false
 	}
 	_, content, fresh := unknownPreloadEntries(st)
@@ -1078,10 +1220,19 @@ func preloadRemovalDue(ctx context.Context, info platform.Info, cfg *config.Conf
 		acceptPreloadSnapshot(st, content)
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, preloadTimeout)
-	defer cancel()
-	plan, err := foreignLibraries(ctx, info, fresh)
-	return err == nil && len(plan.names) > 0
+	if preloadPackages(info) == nil {
+		return false
+	}
+	// No package reply obtained with the entry loaded can make it due.
+	settled, _ := settledPreload(st, fresh)
+	for _, name := range fresh {
+		if !slices.Contains(settled, name) {
+			if _, why := judgePreload(name); why == "" {
+				return ctx.Err() == nil
+			}
+		}
+	}
+	return false
 }
 
 // unknownPreloadEntries returns the recorded entries, the present content and
@@ -1100,51 +1251,4 @@ func unknownPreloadEntries(st *state.Store) (known []string, content []byte, fre
 	}
 	_ = file.Close()
 	return known, content, newPreloadEntries(content, known)
-}
-
-// RespondToPreload takes new unpackaged entries out of the preload file and
-// returns the action finding. The caller leaves out suppressed findings.
-func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, f alert.Finding) []alert.Finding {
-	if !PreloadRemovalEnabled(cfg) || ctx.Err() != nil {
-		return nil
-	}
-	known, content, fresh := unknownPreloadEntries(st)
-	if len(fresh) == 0 {
-		return nil
-	}
-	req := PreloadRequest{Known: known, FindingID: alert.FindingID(f)}
-	ctx, cancel := context.WithTimeout(ctx, preloadTimeout)
-	defer cancel()
-	if cfg.AutoResponseDryRunEnabled() {
-		acceptPreloadSnapshot(st, content)
-		RemoveNewPreloadEntries(ctx, platform.Detect(), req, true)
-		return nil
-	}
-	result, err := runPreloadWorker(ctx, cfg, req)
-	if err != nil {
-		actionlog.Write(actionlog.Record{
-			Op: preloadOp, Actor: actionlog.Daemon, Target: preloadFile, FindingID: req.FindingID,
-			Result: actionlog.Failed, Error: "not confirmed: " + err.Error(),
-		})
-		return nil
-	}
-	if result.Status != string(actionlog.Applied) || len(result.Removed) == 0 {
-		return nil
-	}
-	// Without a reference the next look reports whatever CSM did not write
-	// itself, also when the same entry is back.
-	st.DeleteRaw(rootReferencePrefix + preloadFile)
-	result.recordWrite()
-	observeAutoResponse("preload", 1)
-	details := "No package owns the library. It stays in place for inspection, and running processes keep it until they restart.\n"
-	if result.Unlocked {
-		details += "The file was locked against changes, and CSM removed the lock.\n"
-	}
-	return []alert.Finding{{
-		Severity:  alert.Warning,
-		Check:     "auto_response",
-		Message:   fmt.Sprintf("AUTO-FIX: removed from %s: %s", preloadFile, truncate(strings.Join(result.Removed, ", "), 500)),
-		Details:   details + "To undo: " + result.Undo,
-		Timestamp: time.Now(),
-	}}
 }

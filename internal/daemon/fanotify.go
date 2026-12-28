@@ -29,6 +29,7 @@ import (
 	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/obs"
+	"github.com/pidginhost/csm/internal/phar"
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/signatures"
@@ -3356,6 +3357,9 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	// the inline quarantine that only a Critical match triggers. Only a file
 	// the .yml path already moved to quarantine is not handed to YARA.
 	matched := false
+	// One attempt per event: the same file under a second engine's name would
+	// charge the response budget twice.
+	attempted := false
 	if scanner := signatures.Global(); scanner != nil {
 		matches := scanner.ScanContentWithSize(data, ext, contentSize, filepath.Ext(path))
 		if len(matches) > 0 {
@@ -3378,6 +3382,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				if len(others) != 0 {
 					finding.Details += "\nAlso matched: " + strings.Join(others, ", ")
 				}
+				finding.Details += phar.Detail(m.Part)
 				finding.Details += signatures.ReferencedPayloadDetail(data)
 				finding.ContentSHA256, finding.DetectLogic = fingerprint()
 			}
@@ -3390,6 +3395,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				prepare()
 				fm.siteRoots.BindFinding(&finding)
 				qPath, quarantined, paused = inlineQuarantineSignature(fm.currentCfg(), &finding, path, data, scanned)
+				attempted = finding.AutoFileResponseEvaluated
 				fm.sendFileFinding(finding)
 			} else {
 				// One alert per rule and directory for a plugin update.
@@ -3405,10 +3411,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				fm.enqueueFinding(*paused)
 			}
 			if quarantined {
-				fm.recordDropperQuarantine(path, fd)
-				fm.sendAlert(alert.Critical, "auto_response",
-					fmt.Sprintf("AUTO-QUARANTINE (inline): %s moved to quarantine", path),
-					fmt.Sprintf("Quarantined to: %s\nRule: %s", qPath, m.RuleName))
+				fm.reportInlineQuarantine(path, qPath, m.RuleName, fd)
 				return contentScanResult{matched: true, complete: true}
 			}
 		}
@@ -3416,28 +3419,58 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 
 	if yaraScanner := yara.Active(); yaraScanner != nil {
 		// The name only tells an archive, which PHP mapped to it is not.
-		matches, err := yara.ScanBytesChecked(yaraScanner, strings.TrimSuffix(path, filepath.Ext(path))+ext, data)
+		matches, err := yara.ScanSnapshotChecked(yaraScanner, path, ext, data, contentSize)
 		if err != nil {
 			fm.reportYARAScanError(path, err)
 			return contentScanResult{matched: matched}
 		}
 		if len(matches) > 0 {
+			m, severity, mayQuarantine, others := checks.StrongestYARAMatch(matches)
 			digest, version := fingerprint()
-			fm.sendFileFinding(alert.Finding{
-				Severity:      alert.Critical,
+			finding := alert.Finding{
+				Severity:      severity,
 				Check:         "yara_match_realtime",
-				Message:       fmt.Sprintf("YARA rule match [%s]: %s", matches[0].RuleName, path),
-				Details:       fmt.Sprintf("Matched %d YARA rule(s)", len(matches)) + signatures.ReferencedPayloadDetail(data),
+				Message:       fmt.Sprintf("YARA rule match [%s]: %s", m.RuleName, path),
+				Details:       fmt.Sprintf("Matched %d YARA rule(s)", len(matches)) + phar.Detail(m.Part),
 				FilePath:      path,
 				ProcessInfo:   procInfo,
 				ContentSHA256: digest,
 				DetectLogic:   version,
-			})
+
+				RuleMayQuarantine:         mayQuarantine,
+				AutoFileResponseEvaluated: attempted,
+			}
+			if len(others) != 0 {
+				finding.Details += "\nAlso matched: " + strings.Join(others, ", ")
+			}
+			finding.Details += signatures.ReferencedPayloadDetail(data)
+			var qPath string
+			var quarantined bool
+			var paused *alert.Finding
+			checks.BindYARAResponse(&finding, scanned, data)
+			if finding.RuleMayQuarantine && !attempted {
+				fm.siteRoots.BindFinding(&finding)
+				qPath, quarantined, paused = inlineQuarantineSignature(fm.currentCfg(), &finding, path, data, scanned)
+			}
+			fm.sendFileFinding(finding)
+			if paused != nil {
+				fm.enqueueFinding(*paused)
+			}
+			if quarantined {
+				fm.reportInlineQuarantine(path, qPath, m.RuleName, fd)
+			}
 			return contentScanResult{matched: true, complete: true}
 		}
 	}
 
 	return contentScanResult{matched: matched, complete: true}
+}
+
+func (fm *FileMonitor) reportInlineQuarantine(path, qPath, rule string, fd int) {
+	fm.recordDropperQuarantine(path, fd)
+	fm.sendAlert(alert.Critical, "auto_response",
+		fmt.Sprintf("AUTO-QUARANTINE (inline): %s moved to quarantine", path),
+		fmt.Sprintf("Quarantined to: %s\nRule: %s", qPath, rule))
 }
 
 // strongestMatch picks the match a finding reports and acts on, and names the

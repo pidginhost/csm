@@ -22,7 +22,7 @@ const ContentLogicVersion = 7
 // ContentScannerVersion identifies scanner behavior that is not represented by
 // the loaded YAML signature version or YARA rule count. Bump it when shared
 // content classification changes so the daemon re-checks stale findings.
-const ContentScannerVersion = 7
+const ContentScannerVersion = 8
 
 // JSTaintLogicVersion identifies the current semantics of the JavaScript
 // keystroke taint analyzer (internal/jstaint). BUMP IT in the same commit as
@@ -36,7 +36,7 @@ const JSTaintLogicVersion = 13
 // change to its parser, pre-filter, propagation, sinks, resource limits, or
 // evidence semantics so existing findings are re-verified by the isolated
 // worker under the new logic.
-const PHPTaintLogicVersion = 27
+const PHPTaintLogicVersion = 28
 
 // These classifiers can run again on the current bytes. A present file
 // clears only on a verified release match or an unchanged fingerprint

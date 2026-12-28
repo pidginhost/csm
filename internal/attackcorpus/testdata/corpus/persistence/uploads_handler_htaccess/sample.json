@@ -3,7 +3,7 @@
   "category": "persistence",
   "kind": "malicious",
   "source": "fixture",
-  "description": "An .htaccess in uploads that maps .jpg and .png to the PHP handler, so an uploaded image runs as code. Left in place on every path: realtime has no .htaccess responder and its signature quarantine takes only webshell or dropper rules on files of 512 bytes or more, the tier's .htaccess cleaning is off in the shipped config (auto_response.clean_htaccess), the full scan keeps .htaccess findings off its quarantine list, and yara_match_scheduled is on neither list.",
+  "description": "An .htaccess in uploads that maps .jpg and .png to the PHP handler, so an uploaded image runs as code. Left in place on every path: realtime has no .htaccess responder and its signature quarantine takes only webshell or dropper rules on files of 512 bytes or more, the tier's .htaccess cleaning is off in the shipped config (auto_response.clean_htaccess), the full scan keeps .htaccess findings off its quarantine list, and a YARA match moves only webshell or dropper files.",
   "provenance": "self-test bundle sample htaccess_php_in_uploads",
   "files": [
     {

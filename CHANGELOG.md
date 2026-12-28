@@ -18,12 +18,16 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Changing the challenge port keeps the previous port protected until the firewall switches over.
 - An empty domain list no longer clears exposed-file alerts when the web server may still reach a file through a link.
 - Mail protection stays active when login names resemble backend errors, and administrators who pass a challenge avoid an unwarranted block.
+- Automatic quarantine can now move or clean more PHP web shells and droppers while leaving samples in documents and archives for review.
+- Quarantine leaves the original in place when CSM cannot verify its contents during a concurrent write.
+- A repeated alert for a PHP file no longer keeps CSM from checking and quarantining the file after a new detection.
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
 - CSM now blocks password guessing over IMAP and POP also when the same address keeps logging in to a mailbox of its own.
 - An address already on the challenge list through a proxy is now blocked when it then attacks sites directly and does not pass the challenge.
 - Website accounts can no longer get addresses blocked, or hide attacks from CSM, by writing their own access logs.
 - A root or account password change is now reported even when your own systems also changed another account.
+- A preload library can no longer keep its place by faking a package owner, and CSM now says when it cannot verify who owns a new preload entry.
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - CSM now detects more login attacks, comment floods and user enumeration attempts in web requests with encoded addresses.
@@ -34,6 +38,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM refuses YARA Forge updates that refer to other files.
 - CSM now refuses a YARA Forge release older than the installed one and raises a critical finding.
 - CSM now detects short bursts of URL scanning that fall between two scans.
+- A mailbox password guessed over SMTP now gets the same alert, block and mailbox suspension as one guessed over IMAP or POP3.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - CSM now finds hidden links that involve domain names with underscores or unusual hyphens.
 - One unusual domain name on a server no longer stops the check for foreign WordPress site addresses on every account.
@@ -46,6 +51,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP taint analysis now finds downloaded code in more kinds of variable assignment.
 - PHP taint analysis now finds downloaded code that runs through more forms of quoted text.
 - PHP taint analysis now finds more scripts that save downloaded code to a file, in one step or several, and then include that file.
+- PHP taint analysis now finds downloaded data that a script prints or caches first and runs as code later.
 - PHP taint analysis now finds code cut out of a downloaded page before it runs.
 - PHP taint analysis now finds downloaded code that one function passes to another through an argument, an object property or a global variable.
 - PHP taint analysis now finds downloaded code stored through `$GLOBALS` in another superglobal such as `$_SESSION`.
@@ -173,6 +179,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
+- Addresses that repeatedly trip web application firewall rules now appear on the Threat page with an attack score.
+- Real-time YARA findings now name the strongest matching rule and use its severity instead of always being critical.
 - A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
 - Demoting a WordPress user now removes the role on every site of a network, and the command fails when it changed no role.
 - PHP cleaning now leaves a file for review when it cannot tell whether the remaining code is safe. Some plugin and theme main files need this.
@@ -392,6 +400,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Documentation search indexes and password hash settings are no longer reported as miner configuration.
 - Plugin upload handlers that check the user's permission first are no longer reported as malicious uploaders.
 - PHP taint analysis no longer raises High alerts when a remote reply only chooses between fixed files or supplies a match count.
+- PHP taint analysis no longer reports scripts that save downloaded data as a plain PHP value and load it back.
 - New administrators and external scripts that an account scan or full scan job finds first in a site database are still alerted by the next scheduled scan.
 - An SSH hardening fix now stops and leaves the SSH configuration alone when the markers around CSM's settings are damaged.
 - Applying an SSH hardening fix no longer drops or changes other settings an administrator added next to CSM's own.
@@ -452,6 +461,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail forwarder and filter checks no longer report a local address written with a name, or an address inside a rejection message.
 - The Web UI forwarder list now names the domains whose forwarders it could not read, instead of leaving them out silently.
 - The action log guide now explains why earlier incident previews can still appear after an upgrade.
+- Tools shipped as a PHP archive are no longer reported because of unrelated bundled libraries, and findings name the bundled file that matched, compressed ones included.
 
 ## [4.24.0] - 2026-12-26
 

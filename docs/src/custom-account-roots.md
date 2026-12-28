@@ -157,7 +157,7 @@ An entry in `account_roots` outside `/home` needs a write grant, and `csm doctor
 
 CSM looks up the site again for each action. This includes fixes on the Performance page. If the site directory or its owner has changed since the scan, check the site and scan it again before retrying.
 
-To scan the sites of one account again and quarantine critical web shell, malicious PHP and phishing findings, use `csm scan <user> --full --quarantine`. YARA matches stay for review.
+To scan the sites of one account again and quarantine critical web shell, malicious PHP and phishing findings, use `csm scan <user> --full --quarantine`. YARA matches act only for [certain shipped rules](signatures.md#yara-matches-that-act-on-a-file).
 
 The Findings page lists what scheduled scans store. For files in a found site outside the homes, those are YARA, JavaScript, PHP data-flow and performance findings. None of them has a Fix there:
 

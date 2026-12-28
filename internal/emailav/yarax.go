@@ -80,7 +80,7 @@ func (s *YaraXScanner) Scan(part Part) (Verdict, error) {
 	}
 	// The worker reads the part through its descriptor: no copy of it in
 	// the daemon, no frame-size ceiling, no path to reopen.
-	matches, err := yara.ScanFileDescriptorChecked(backend, part.File, part.Size)
+	matches, err := yara.ScanFileDescriptorChecked(backend, part.Name, part.File, part.Size)
 	if err != nil {
 		// Fail closed: a scan that could not complete (worker down, a
 		// transport error) must not be reported as a clean file. The
@@ -106,9 +106,13 @@ func (s *YaraXScanner) Scan(part Part) (Verdict, error) {
 	if severity == "" {
 		severity = defaultSeverity
 	}
+	signature := m.RuleName
+	if m.Part != "" {
+		signature += " in " + m.Part
+	}
 	return Verdict{
 		Infected:  true,
-		Signature: m.RuleName,
+		Signature: signature,
 		Severity:  severity,
 	}, nil
 }

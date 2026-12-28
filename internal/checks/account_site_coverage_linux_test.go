@@ -215,7 +215,9 @@ func TestAccountScanNestedDirectoryOwner(t *testing.T) {
 // siteFinding is the row of a check that a scan with quarantine may act on.
 func (h *accountSiteHost) siteFinding(t *testing.T, rows []alert.Finding, path string) alert.Finding {
 	t.Helper()
-	i := slices.IndexFunc(rows, func(f alert.Finding) bool { return f.FilePath == h.p(path) && eligibleFullScanChecks[f.Check] })
+	i := slices.IndexFunc(rows, func(f alert.Finding) bool {
+		return f.FilePath == h.p(path) && eligibleFullScanChecks[f.Check] && (!yaraMatchChecks[f.Check] || f.RuleMayQuarantine)
+	})
 	if i < 0 {
 		t.Fatalf("no finding for %s in %q", path, h.rows(rows))
 	}
@@ -292,6 +294,35 @@ func TestUnownedSiteScanNeverQuarantines(t *testing.T) {
 	rows := h.scan(context.Background(), "")
 	for _, site := range []string{"home/alice/none", "srv/none", "var/www/a"} {
 		h.wantMoved(t, h.siteFinding(t, rows, site+"/c99.php"), "CSM knows no owner for this site")
+	}
+}
+
+// An accepted YARA match keeps the limits of a found site.
+func TestScanQuarantineOfYARAMatchRespectsSiteOwner(t *testing.T) {
+	for _, tc := range []struct {
+		site    string
+		uid     uint32
+		account string
+		refusal string
+	}{
+		{"srv/own", uidAlice, "alice", ""},
+		{"srv/other", 0, "", "CSM knows no owner for this site"},
+	} {
+		h := newAccountSiteHost(t)
+		h.put(t, tc.site+"/kit.php", string(yaraScript(t, 2048)))
+		if tc.uid != 0 {
+			h.own(tc.uid, tc.site)
+		}
+		h.declare(t, tc.site)
+		yara.SetActive(fixedYARABackend{acceptedYARAMatch()})
+		rows := h.scan(context.Background(), tc.account)
+		i := slices.IndexFunc(rows, func(f alert.Finding) bool {
+			return f.FilePath == h.p(tc.site+"/kit.php") && f.Check == "yara_match_scheduled" && f.RuleMayQuarantine
+		})
+		if i < 0 {
+			t.Fatal("missing eligible YARA match")
+		}
+		h.wantMoved(t, rows[i], tc.refusal)
 	}
 }
 

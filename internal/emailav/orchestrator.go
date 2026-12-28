@@ -89,7 +89,7 @@ func (o *Orchestrator) scanPart(part emime.ExtractedPart, scanners []Scanner) ([
 	}()
 
 	for _, s := range scanners {
-		work = append(work, o.startScan(ctx, s, Part{File: part.File, Size: part.Size}, results, &wg))
+		work = append(work, o.startScan(ctx, s, Part{Name: part.Filename, File: part.File, Size: part.Size}, results, &wg))
 	}
 
 	// Close results channel when all scans complete

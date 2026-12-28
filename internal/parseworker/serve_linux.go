@@ -27,6 +27,8 @@ func handle(ctx context.Context, req workerproc.Frame, fds []*os.File) (workerpr
 		return workerproc.HelloReply(ProtocolVersion), nil
 	case OpListZip:
 		return listZip(ctx, req, fds)
+	case OpSplitPhar:
+		return splitPhar(fds)
 	case OpExtractMessage:
 		return extractMessage(req, fds)
 	case OpReadAdvisories:

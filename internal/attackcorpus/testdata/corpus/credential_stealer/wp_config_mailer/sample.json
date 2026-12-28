@@ -3,7 +3,7 @@
   "category": "credential_stealer",
   "kind": "malicious",
   "source": "fixture",
-  "description": "Reads wp-config.php, extracts the database password and mails it out. Left in place on every path: realtime moves only webshell or dropper signature matches on high-entropy files of 512 bytes or more and never moves on a YARA match, and yara_match_scheduled is on neither scan quarantine list.",
+  "description": "Reads wp-config.php, extracts the database password and mails it out. Left in place on every path: a rule match moves only webshell or dropper files that are high-entropy and 512 bytes or more.",
   "provenance": "internal/signatures/fp_flood_dualuse_test.go TestFPFlood_YML_WpConfigStealer_CorrelatesExfiltration",
   "files": [
     {

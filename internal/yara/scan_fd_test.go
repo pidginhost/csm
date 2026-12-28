@@ -48,7 +48,7 @@ func (b *bytesBackend) ScanBytesChecked(data []byte) ([]Match, error) {
 
 func TestScanFileDescriptorCheckedUsesBackendFD(t *testing.T) {
 	b := &fdBackend{}
-	m, err := ScanFileDescriptorChecked(b, fdPayload(t, "PK\x03\x04data"), 8)
+	m, err := ScanFileDescriptorChecked(b, "part.zip", fdPayload(t, "PK\x03\x04data"), 8)
 	if err != nil || len(m) != 1 || m[0].RuleName != "fd_hit" || b.size != 8 {
 		t.Fatalf("matches %+v err %v size %d", m, err, b.size)
 	}
@@ -56,7 +56,7 @@ func TestScanFileDescriptorCheckedUsesBackendFD(t *testing.T) {
 
 func TestScanFileDescriptorCheckedReadsForInProcessBackend(t *testing.T) {
 	b := &bytesBackend{}
-	m, err := ScanFileDescriptorChecked(b, fdPayload(t, "PK\x03\x04data"), 8)
+	m, err := ScanFileDescriptorChecked(b, "part.zip", fdPayload(t, "PK\x03\x04data"), 8)
 	if err != nil || len(m) != 1 || string(b.got) != "PK\x03\x04data" {
 		t.Fatalf("matches %+v err %v got %q", m, err, b.got)
 	}
@@ -65,10 +65,10 @@ func TestScanFileDescriptorCheckedReadsForInProcessBackend(t *testing.T) {
 // A worker that cannot take the descriptor must never read as clean.
 func TestScanFileDescriptorCheckedFailsClosed(t *testing.T) {
 	down := errors.New("yaraworker: supervisor not running")
-	if _, err := ScanFileDescriptorChecked(&fdBackend{err: down}, fdPayload(t, "x"), 1); !errors.Is(err, down) {
+	if _, err := ScanFileDescriptorChecked(&fdBackend{err: down}, "part.zip", fdPayload(t, "x"), 1); !errors.Is(err, down) {
 		t.Fatalf("worker down = %v", err)
 	}
-	if _, err := ScanFileDescriptorChecked(nil, fdPayload(t, "x"), 1); err == nil {
+	if _, err := ScanFileDescriptorChecked(nil, "part.zip", fdPayload(t, "x"), 1); err == nil {
 		t.Fatal("nil backend scanned clean")
 	}
 }
@@ -76,7 +76,7 @@ func TestScanFileDescriptorCheckedFailsClosed(t *testing.T) {
 func TestScanFileDescriptorCheckedRejectsIncompletePart(t *testing.T) {
 	for _, size := range []int64{-1, 0, 5} {
 		b := &bytesBackend{}
-		if _, err := ScanFileDescriptorChecked(b, fdPayload(t, "part"), size); err == nil {
+		if _, err := ScanFileDescriptorChecked(b, "part.zip", fdPayload(t, "part"), size); err == nil {
 			t.Errorf("size %d: incomplete scan succeeded", size)
 		}
 		if b.got != nil {
@@ -91,7 +91,7 @@ func TestScanFileDescriptorCheckedPreservesOffsetAndLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := &bytesBackend{}
-	if _, err := ScanFileDescriptorChecked(b, f, 8); err != nil {
+	if _, err := ScanFileDescriptorChecked(b, "part.zip", f, 8); err != nil {
 		t.Fatal(err)
 	}
 	if string(b.got) != "PK\x03\x04data" {

@@ -84,6 +84,7 @@ var baselineRules = []baselineRule{
 	{key: "_c2_sockets_seen", action: baselineKeep, reason: "time a connection was first seen, which names the observation"},
 	{key: "_reputation_health:", action: baselineKeep, reason: "paces a daily reminder; a baseline must not repeat it"},
 	{key: "_smtp_block_reported", action: baselineKeep, reason: "mail restriction already announced; a baseline must not announce it again"},
+	{key: "_ld_preload_answers", action: baselineKeep, reason: "who owns a preload entry; a reset would take a packaged one off the list again"},
 	{key: "_hardening_drift", action: baselineKeep, reason: "retry limits and undone fixes, which only an operator applying the fix may reset"},
 	{key: "_perf_wp_loopback", action: baselineKeep, reason: "request counts so far; a reset would delay the finding"},
 	{key: "_perf_error_log_sizes", action: baselineKeep, reason: "sizes that give the growth rate shown in a finding"},
