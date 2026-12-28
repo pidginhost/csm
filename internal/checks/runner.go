@@ -1065,6 +1065,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		}
 	}
 
+	skippedSiteNames := make(map[string]map[string]bool)
 	// Called with mu held. A timed-out web scan can vouch for the
 	// accounts already read but cannot reset counts for unread sites.
 	recordCoverage := func(owner string, scopes map[string]bool, timedOut bool) {
@@ -1075,6 +1076,22 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			}
 		}
 		sites := coveragePaths.unreadSites(owner)
+		skipped := make(map[string]bool)
+		skippedFrom := make(map[string]bool)
+		for dir, site := range coveragePaths.skippedSites(owner) {
+			if !sites[dir] {
+				skipped[dir], skippedFrom[site] = true, true
+			}
+		}
+		withSkipped := func(sites map[string]bool) map[string]bool {
+			if len(skipped) == 0 {
+				return sites
+			}
+			all := maps.Clone(skipped)
+			maps.Copy(all, sites)
+			return all
+		}
+		sites = withSkipped(sites)
 		if !timedOut && coverageGaps == nil && len(sites) > 0 {
 			// The caller sees only the purge list, which cannot
 			// spare the findings of single sites.
@@ -1082,16 +1099,20 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		}
 		if !timedOut {
 			unreadSites[owner] = coveragePaths.reportedSites(owner)
+			maps.Copy(unreadSites[owner], skippedFrom)
 		}
 		units := coveragePaths.unreadUnits(owner)
 		var catalogScopes, catalogSites map[string]bool
 		var catalogUnits map[string]string
 		if owner == "db_objects" {
 			catalogScopes = coveragePaths.completedScopes(dbCatalogCoverage)
-			catalogSites = coveragePaths.unreadSites(dbCatalogCoverage)
+			catalogSites = withSkipped(coveragePaths.unreadSites(dbCatalogCoverage))
 			catalogUnits = coveragePaths.unreadUnits(dbCatalogCoverage)
 		}
 		for _, name := range append([]string{owner}, runnerFindingNames[owner]...) {
+			if len(skipped) != 0 {
+				skippedSiteNames[name] = skipped
+			}
 			if catalogScopes != nil && name != "db_magic_token_user" {
 				completedScopeNames[name] = catalogScopes
 				unreadSiteNames[name] = catalogSites
@@ -1580,7 +1601,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	}
 	coverageGaps.replace(state.ScanCoverage{
 		PreservePaths: coverageGapPaths, CompletedScopes: completedScopeNames, IncompleteChecks: incompleteFindingNames,
-		UnreadSites: unreadSiteNames, UnreadUnits: unreadUnits,
+		UnreadSites: unreadSiteNames, SkippedSites: skippedSiteNames, UnreadUnits: unreadUnits,
 	})
 	return findings, mergePerRunPurgeNames(purgeNames, incompleteRan)
 }

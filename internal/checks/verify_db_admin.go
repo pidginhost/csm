@@ -84,7 +84,7 @@ func verifyDBRogueAdmin(message, details string) VerifyResult {
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged account is still a WordPress administrator"}
 	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged account is no longer a WordPress administrator"}
+	return dbVerifyResolved(sites, "the flagged account is no longer a WordPress administrator")
 }
 
 // The warning concerns the network setting. A missing network or failed
@@ -108,7 +108,7 @@ func verifyWPNetworkSignup(sites []wpDBCreds) VerifyResult {
 		}
 	}
 	if closed {
-		return VerifyResult{Checked: true, Resolved: true, Detail: "WordPress network sign-up is closed again"}
+		return dbVerifyResolved(sites, "WordPress network sign-up is closed again")
 	}
 	return VerifyResult{Checked: true, Detail: "WordPress network sign-up is still open or unknown"}
 }
@@ -149,7 +149,7 @@ func verifyDBSuspiciousAdminEmail(message, details string) VerifyResult {
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "an administrator still uses the flagged email address"}
 	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: "no administrator still uses the flagged email address"}
+	return dbVerifyResolved(sites, "no administrator still uses the flagged email address")
 }
 
 // dbAdminRowID extracts the numeric account id from a per-CMS admin finding's

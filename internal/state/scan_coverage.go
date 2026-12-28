@@ -15,6 +15,9 @@ import (
 // are scanner-issued identities, never file paths or parsed display text.
 // A scanner lists the empty scope only to retire findings stored before its
 // findings carried one.
+//
+// An unread path that ends in a separator stands for everything below that
+// directory, without the site in the directory itself.
 type ScanCoverage struct {
 	PreservePaths   map[string]map[string]bool
 	CompletedScopes map[string]map[string]bool
@@ -25,6 +28,10 @@ type ScanCoverage struct {
 	// single directories and files. Findings of what is in and below them stay,
 	// others are replaced.
 	UnreadSites map[string]map[string]bool
+	// SkippedSites are those of the unread sites that a search limit left
+	// out. They hold their own findings but none about their whole account,
+	// which would otherwise stay open for as long as the account is large.
+	SkippedSites map[string]map[string]bool
 	// UnreadUnits maps a known database to its current unread sites. A
 	// document root can move without changing the database it uses.
 	UnreadUnits map[string]map[string]string
@@ -48,6 +55,9 @@ func (c *mergeCoverage) above(check string) map[string]bool {
 	}
 	dirs := make(map[string]bool)
 	for site := range c.UnreadSites[check] {
+		if c.SkippedSites[check][site] {
+			continue
+		}
 		// Match a literal path plus a separator, including for old scopes
 		// whose spelling differs from the cleaned path.
 		for {
@@ -69,6 +79,8 @@ func (c *mergeCoverage) above(check string) map[string]bool {
 // scopeSeparator cannot be part of a path, so no directory name can hide a
 // site from the list.
 const scopeSeparator = "\x00"
+
+const belowDirectory = string(filepath.Separator)
 
 // SiteScopes is the coverage scope of a finding about one or more sites.
 func SiteScopes(roots ...string) string {
@@ -125,12 +137,16 @@ func (c *mergeCoverage) privateSiteUnread(check, ancestors string) bool {
 	if !ok {
 		gaps = make(map[string]bool)
 		for root := range c.UnreadSites[check] {
-			gaps[siteDigest(root)] = true
+			if dir, below := strings.CutSuffix(root, belowDirectory); below {
+				gaps[siteDigest(dir)+belowDirectory] = true
+			} else {
+				gaps[siteDigest(root)] = true
+			}
 		}
 		c.privateUnread[check] = gaps
 	}
-	for digest := range strings.SplitSeq(ancestors, ":") {
-		if gaps[digest] {
+	for i, digest := range strings.Split(ancestors, ":") {
+		if gaps[digest] || i > 0 && gaps[digest+belowDirectory] {
 			return true
 		}
 	}
@@ -334,7 +350,7 @@ func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
 			}
 		}
 		for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
-			if unread[dir] {
+			if unread[dir] || dir != filepath.Clean(path) && unread[dir+belowDirectory] {
 				if prefix+":" == accountScopePrefix {
 					return f.CoverageScope, true
 				}
@@ -395,7 +411,7 @@ func (c *ScanCoverage) completed(f alert.Finding, unread bool) bool {
 		}
 	}
 	if f.Check == "wp_core_integrity" && len(scopes) != 0 {
-		return completedWPCore(scopes, f)
+		return !unread && completedWPCore(scopes, f)
 	}
 	if f.Check == "docroot_binary_exec" {
 		// A real-time index may still assign a program in a refused

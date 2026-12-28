@@ -59,8 +59,13 @@ func TestCMSNestedDiscoveryFanout(t *testing.T) {
 	if !slices.Equal(got, want) || opened != cmsRootDirLimit-1 {
 		t.Errorf("paths %v after opening %d children, want %v after %d", got, opened, want, cmsRootDirLimit-1)
 	}
-	if got := gaps.unreadSites(marker); !maps.Equal(got, map[string]bool{wide: true}) {
-		t.Errorf("truncated walk retained %v, want only the wide root", got)
+	// The root itself was read. Only the folders left out keep findings.
+	if got := gaps.unreadSites(marker); len(got) != 0 {
+		t.Errorf("truncated walk left %v unread", got)
+	}
+	skipped := gaps.skippedSites(marker)
+	if len(skipped) != len(children)-opened || skipped[filepath.Join(wide, children[len(children)-1].Name())] != wide {
+		t.Errorf("left out %d folders, want %d", len(skipped), len(children)-opened)
 	}
 }
 

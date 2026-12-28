@@ -152,6 +152,9 @@ func cmsDirectMarker(d *wpDiscovery, path, marker string) string {
 	return filepath.Join(filepath.Dir(resolved), marker)
 }
 
+// unknownAccount labels a site whose account is not known.
+const unknownAccount = "unknown"
+
 // A folder named home inside a site is not an account boundary. Re-checks
 // get the account from the finding, so use the same owner as attribution.
 func cmsAccount(ctx context.Context, path string) (string, bool) {
@@ -167,7 +170,7 @@ func cmsAccount(ctx context.Context, path string) (string, bool) {
 			}
 		}
 	}
-	return "unknown", false
+	return unknownAccount, false
 }
 
 // cmsDropSuspended removes installs owned by a suspended account before their
@@ -270,7 +273,9 @@ type cmsAdminInventory struct {
 	account, cms        string
 	creds               wpDBCreds
 	server, historyHost string
-	marker, generation  string
+	// historyAccount labels the account in the keys of the recorded list.
+	historyAccount     string
+	marker, generation string
 }
 
 func (inv cmsAdminInventory) findingKey(lines ...string) string {
@@ -282,7 +287,7 @@ func (inv cmsAdminInventory) findingKey(lines ...string) string {
 func (inv cmsAdminInventory) historyKey(lines ...string) string {
 	creds := inv.creds
 	creds.dbHost = inv.historyHost
-	return cmsAdminKey(inv.account, creds, inv.cms, lines...)
+	return cmsAdminKey(inv.historyAccount, creds, inv.cms, lines...)
 }
 
 func (inv cmsAdminInventory) adminInventoryKey() string {
@@ -291,7 +296,7 @@ func (inv cmsAdminInventory) adminInventoryKey() string {
 
 func loadCMSAdminInventory(store *state.Store, account string, creds wpDBCreds, cms string) cmsAdminInventory {
 	hosts := mysqlclient.DatabaseHostNames(creds.dbHost)
-	inv := cmsAdminInventory{store: store, account: account, cms: cms, creds: creds, server: hosts[0], historyHost: hosts[0]}
+	inv := cmsAdminInventory{store: store, account: account, cms: cms, creds: creds, server: hosts[0], historyHost: hosts[0], historyAccount: account}
 	if store != nil {
 		if !inv.readHistory() && !store.Baselining() && cms != wpBlogsCMS {
 			inv.findEarlierInventory(hosts)
@@ -305,7 +310,7 @@ func loadCMSAdminInventory(store *state.Store, account string, creds wpDBCreds, 
 }
 
 func (inv *cmsAdminInventory) readHistory() bool {
-	inv.historyHost = inv.server
+	inv.historyHost, inv.historyAccount = inv.server, inv.account
 	key := inv.adminInventoryKey()
 	if inv.cms == wpBlogsCMS {
 		inv.marker, _ = inv.store.GetRaw(key)
@@ -324,9 +329,13 @@ func (inv *cmsAdminInventory) readHistory() bool {
 		inv.marker = current
 		return current != ""
 	}
+	linked, earlier, relabeled := strings.Cut(linked, "\t")
 	host, err := strconv.Unquote(linked)
 	if err != nil {
 		return false
+	}
+	if relabeled {
+		inv.historyAccount = earlier
 	}
 	inv.historyHost = host
 	inv.marker, _ = inv.store.GetRaw(inv.adminInventoryKey())
@@ -336,28 +345,35 @@ func (inv *cmsAdminInventory) readHistory() bool {
 // The old keys hash the whole identity, including the host and ID. Keep
 // using the configured spelling if it has a list, even when another
 // spelling has its own older list. Pin either choice so a later spelling
-// change cannot silently switch the history again.
+// change cannot silently switch the history again. Lists of sites outside
+// /home were stored without an account.
 func (inv *cmsAdminInventory) findEarlierInventory(hosts []string) {
 	scanReferenceMu.Lock()
 	defer scanReferenceMu.Unlock()
-	inv.historyHost = inv.server
+	inv.historyHost, inv.historyAccount = inv.server, inv.account
 	key := inv.adminInventoryKey()
 	choice, _ := inv.store.GetRaw(key)
 	if inv.readHistory() {
 		return
 	}
-	for _, host := range append([]string{inv.creds.dbHost}, hosts...) {
-		inv.historyHost = host
-		if inv.marker, _ = inv.store.GetRaw(inv.adminInventoryKey()); inv.marker != "" {
-			if host != inv.server {
+	for _, account := range uniqueStrings([]string{inv.account, unknownAccount}) {
+		for _, host := range append([]string{inv.creds.dbHost}, hosts...) {
+			inv.historyHost, inv.historyAccount = host, account
+			if inv.marker, _ = inv.store.GetRaw(inv.adminInventoryKey()); inv.marker == "" {
+				continue
+			}
+			if host != inv.server || account != inv.account {
 				// A PHP string can contain bytes JSON would replace.
 				choice += "\t" + strconv.Quote(host)
+			}
+			if account != inv.account {
+				choice += "\t" + account
 			}
 			inv.store.SetRaw(key+":host", choice)
 			return
 		}
 	}
-	inv.historyHost = inv.server
+	inv.historyHost, inv.historyAccount = inv.server, inv.account
 }
 
 // Two first scans may have read different lists or used different host

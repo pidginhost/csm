@@ -41,10 +41,17 @@ type wpDiscovery struct {
 	// unread are directories that may hold an install discovery could not
 	// see. Only the findings of the sites in and below them must survive.
 	unread []string
+	// skipped are directories that a search limit left out. A known site
+	// above them is read all the same.
+	skipped []skippedDir
 	// An install may have been stored under the original name before
 	// its document root became a symlink.
 	aliases map[string][]string
 }
+
+// skippedDir names a directory the search did not enter and the large site it
+// belongs to. With a final slash dir stands for what is below it.
+type skippedDir struct{ dir, site string }
 
 // addUnread takes a directory that holds or may hold an install.
 func (d *wpDiscovery) addUnread(dir string) { d.unread = append(d.unread, dir) }
@@ -102,6 +109,13 @@ func (d wpDiscovery) apply(ctx context.Context, gapCheck string) {
 	}
 	for _, dir := range d.unread {
 		markSiteUnread(ctx, gapCheck, dir)
+	}
+	d.applySkipped(ctx, gapCheck)
+}
+
+func (d wpDiscovery) applySkipped(ctx context.Context, gapCheck string) {
+	for _, skipped := range d.skipped {
+		markSiteSkipped(ctx, gapCheck, skipped)
 	}
 }
 

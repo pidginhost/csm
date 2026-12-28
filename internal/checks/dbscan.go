@@ -650,6 +650,9 @@ type wpDBCreds struct {
 	// (multisite=false) skips the wp_blogs lookup and per-site
 	// iteration entirely.
 	multisite bool
+	// moreSites is set when the search for the account's sites reached a
+	// limit, so another site can hold what this one does not.
+	moreSites bool
 }
 
 // parseWPConfig extracts database credentials from wp-config.php.

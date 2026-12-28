@@ -529,6 +529,7 @@ func wpCoreScanRoots(ctx context.Context) []string {
 		// whether the list is whole.
 		markCheckIncomplete(ctx, "wp_core")
 	}
+	found.applySkipped(ctx, "wp_core")
 	out := make([]string, 0, len(found.installs))
 	for _, in := range found.installs {
 		out = append(out, in.ConfigPath)

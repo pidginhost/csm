@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,6 +123,16 @@ func dbVerifyNotLocatable(kind string) VerifyResult {
 	return VerifyResult{Checked: false, Detail: fmt.Sprintf("could not locate the %s to re-check (run an account scan)", kind)}
 }
 
+// dbVerifyResolved clears a finding that no longer matches in any of sites,
+// unless the search for them left out a folder. A site there can use the same
+// database name on another server.
+func dbVerifyResolved(sites []wpDBCreds, detail string) VerifyResult {
+	if slices.ContainsFunc(sites, func(creds wpDBCreds) bool { return creds.moreSites }) {
+		return VerifyResult{Checked: false, Detail: "the account has more folders than one search covers, so another site could still be affected (run an account scan)"}
+	}
+	return VerifyResult{Checked: true, Resolved: true, Detail: detail}
+}
+
 // findingNameMatch is the condition for the row a finding names. Findings keep
 // the batch-escaped name without its outer spaces. Remove one occurrence
 // and require whitespace on both sides. REPLACE would erase repeated names.
@@ -185,6 +196,7 @@ func wpVerifySites(ctx context.Context, account, dbName, targetPrefix string, in
 			return nil, false
 		}
 		creds.queryCtx = ctx
+		creds.moreSites = len(inventory.skipped) != 0
 		login := creds.siteLogin()
 		if seen[login] == nil {
 			seen[login] = make(map[string]bool)
@@ -302,12 +314,12 @@ func verifyDBOptionsInjection(message, details string) VerifyResult {
 		return dbVerifyQueryError()
 	}
 	if !present {
-		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q is no longer present", optName)}
+		return dbVerifyResolved(sites, fmt.Sprintf("option %q is no longer present", optName))
 	}
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("option %q still contains injected content", optName)}
 	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q no longer contains injected content", optName)}
+	return dbVerifyResolved(sites, fmt.Sprintf("option %q no longer contains injected content", optName))
 }
 
 func optionValueStillMalicious(optName, value string) bool {
@@ -358,12 +370,12 @@ func verifyDBSiteurlHijack(message, details string) VerifyResult {
 		return dbVerifyQueryError()
 	}
 	if !present {
-		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q is no longer present", optName)}
+		return dbVerifyResolved(sites, fmt.Sprintf("option %q is no longer present", optName))
 	}
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("option %q is still a poisoned site address", optName)}
 	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q is no longer a poisoned site address", optName)}
+	return dbVerifyResolved(sites, fmt.Sprintf("option %q is no longer a poisoned site address", optName))
 }
 
 func siteurlValueStillMalicious(value string) bool {
@@ -472,7 +484,7 @@ nextSite:
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
 	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: "no affected post still contains the injected pattern"}
+	return dbVerifyResolved(sites, "no affected post still contains the injected pattern")
 }
 
 func postContentMatchesPattern(mp dbMalwarePattern, content string) bool {
@@ -530,7 +542,7 @@ func verifyDBSpamInjection(message, details string) VerifyResult {
 		matched = matched || found
 	}
 	if !matched {
-		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("no published post still contains cloaked spam keyword %q", keyword)}
+		return dbVerifyResolved(sites, fmt.Sprintf("no published post still contains cloaked spam keyword %q", keyword))
 	}
 	return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("published posts still contain cloaked spam keyword %q", keyword)}
 }

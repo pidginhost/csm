@@ -678,11 +678,15 @@ CSM looks for WordPress in each panel document root, the main site and addon dir
 
 CSM also checks roots the panel has stopped serving. When the domain map is available, each finding states whether the panel serves the root. Unserved roots hold a live database that publishes again as soon as a domain is pointed at them. When the panel's domain map could not be read, CSM omits the statement entirely and does not guess.
 
-The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search. CSM resolves panel and direct site aliases inside the account. The nested search does not follow directory links.
+The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search. CSM resolves panel and direct site aliases inside the account. The nested search does not follow directory links inside an account. A link in place of the directory that holds the accounts, such as `/home`, works.
 
-WordPress and the other CMS scans share one directory search per scan and account scope. It reads up to 512 directories and 16,384 entries per document root. One account gets up to 2,048 directories and 65,536 entries across its roots. The list of homes on each volume has a separate limit of 65,536 entries. These limits leave room for other sites when a directory has many children.
+WordPress and the other CMS scans share one directory search per scan and account scope. It reads up to 512 directories and 16,384 entries per document root. One account gets up to 2,048 directories and 65,536 entries across its roots. The list of homes on each volume has a separate limit of 65,536 entries. These limits leave room for other sites when a directory has many children. The search of the whole server also stops after one minute. It starts with a different account each time.
 
-CSM still checks known direct sites if the search reaches a limit. A limit, read error or interruption leaves discovery incomplete. Earlier findings for the affected sites stay open, including findings recorded under a site alias. A recheck cannot clear a finding on the strength of a partial inventory.
+CSM still checks the sites it found if the search reaches a limit. Findings of sites in the folders it left out stay open. Findings of the sites it checked, and those about the whole account, clear as usual. If a site exceeds a limit in several scans in a row, CSM reports it as repeatedly incomplete.
+
+A read error or interruption leaves discovery incomplete. Earlier findings for the affected sites stay open, including findings recorded under a site alias.
+
+After a read error, a recheck cannot clear any database finding of the account. If only a limit was reached, it can still clear findings that record the database host, name and table prefix. For the others it gives no answer, and the next scan clears them.
 
 Each CMS scan checks only its own installation files. An unreadable Drupal settings file, for example, leaves the Drupal site unchecked without delaying WordPress checks. If CSM cannot verify a direct site alias, it skips that alias and keeps its earlier findings.
 
@@ -937,7 +941,7 @@ CSM keeps a separate administrator list for each combination of hosting account,
 
 Changing the case of a DNS name, spelling an IP address differently or writing out the default TCP port keeps the same list. Local socket names follow the database client's selection. Extra slashes and single-dot components in socket paths do not change the list. CSM keeps different DNS names, TCP ports and socket paths separate. A TCP connection to the local machine can reach a different server from the local socket.
 
-On upgrade CSM uses the list for the configured spelling first. If that list is missing, it checks common alternatives. When older lists disagree, CSM keeps the chosen list across spelling changes and restarts. An explicit baseline replaces it.
+On upgrade CSM uses the list for the configured spelling first. If that list is missing, it checks common alternatives. This includes lists that older versions stored without an account for sites outside `/home`. When older lists disagree, CSM keeps the chosen list across spelling changes and restarts. An explicit baseline replaces it.
 
 If you also plan to change the database address, let the first complete scan finish with the old spelling. Earlier records do not contain the original address, so a change from an unusual spelling during the upgrade can start a new list.
 

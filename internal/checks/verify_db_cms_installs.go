@@ -94,6 +94,7 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 			paths = append(paths, path)
 		}
 	}
+	limited := len(index.base.skipped) != 0
 	var installs []wpDBCreds
 	type installKey struct {
 		login  mysqlclient.Creds
@@ -120,6 +121,7 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 		if !seen[identity] {
 			seen[identity] = true
 			creds.queryCtx = ctx
+			creds.moreSites = limited
 			installs = append(installs, creds)
 		}
 	}
@@ -144,6 +146,7 @@ func cmsVerifyRecordedInstalls(ctx context.Context, discover func(context.Contex
 			return nil, false
 		}
 		if creds.dbName == db && creds.tablePrefix == prefix && creds.dbHost == host {
+			creds.moreSites = false
 			matches = append(matches, creds)
 		}
 	}
@@ -197,7 +200,7 @@ func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(
 	if injected {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged row still contains injected content"}
 	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged row no longer contains injected content"}
+	return dbVerifyResolved(installs, "the flagged row no longer contains injected content")
 }
 
 // cmsVerifyNamedRow is cmsVerifyEveryInstall for a settings row that the

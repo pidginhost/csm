@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,10 @@ const (
 	cmsAccountDirLimit   = 4 * cmsRootDirLimit
 	cmsAccountEntryLimit = 4 * cmsRootEntryLimit
 )
+
+// cmsWalkTime bounds the nested search of the whole server. The database
+// checks wait for it and have to read the sites it found afterwards.
+var cmsWalkTime = time.Minute
 
 var cmsMarkers = map[string][]string{
 	"wp-config.php":     {"wp-config.php"},
@@ -152,18 +157,40 @@ func lookupCMSInventory(ctx context.Context, scope string) *cmsInventory {
 }
 
 type cmsBudget struct {
-	dirs, entries int
+	dirs, entries, skipped int
+	// until ends the search in every account.
+	until time.Time
+}
+
+func (b *cmsBudget) spent() bool {
+	return b.dirs >= cmsAccountDirLimit || b.entries >= cmsAccountEntryLimit || !time.Now().Before(b.until)
+}
+
+// skip records a directory below site that the limits left out. One account
+// must not fill the memory with names, so past a limit its parent stands for
+// all of them.
+func (index *cmsInventory) skip(budget *cmsBudget, site, dir string) {
+	if budget.skipped >= cmsAccountDirLimit {
+		dir = filepath.Dir(strings.TrimSuffix(dir, "/")) + "/"
+	}
+	next := skippedDir{dir, site}
+	if known := index.base.skipped; len(known) != 0 && known[len(known)-1] == next {
+		return
+	}
+	budget.skipped++
+	index.base.skipped = append(index.base.skipped, next)
 }
 
 func (index *cmsInventory) walk(ctx context.Context, scope string) {
 	budgets := make(map[string]*cmsBudget)
+	until := time.Now().Add(cmsWalkTime)
 	for _, root := range index.roots {
 		if ctx.Err() != nil {
 			return
 		}
 		budget := budgets[root.home]
 		if budget == nil {
-			budget = &cmsBudget{}
+			budget = &cmsBudget{until: until}
 			budgets[root.home] = budget
 		}
 		index.walkRoot(ctx, root.path, budget)
@@ -174,10 +201,12 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 		}
 		budget := budgets[home]
 		if budget == nil {
-			budget = &cmsBudget{}
+			budget = &cmsBudget{until: until}
 		}
 		entries, err := cmsReadDir(ctx, home, cmsAccountEntryLimit-budget.entries)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, io.ErrShortBuffer) {
+			index.skip(budget, home, home+"/")
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			index.base.addUnread(home)
 		}
 		budget.entries += len(entries)
@@ -187,10 +216,6 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 			}
 			if !cmsSiteDirectory(entry) || nonDocRootDirs[entry.Name()] {
 				continue
-			}
-			if budget.dirs == cmsAccountDirLimit || budget.entries == cmsAccountEntryLimit {
-				index.base.addUnread(home)
-				break
 			}
 			path := filepath.Join(home, entry.Name())
 			if index.mapped[path] == "" && !InJailMount(path) {
@@ -203,6 +228,7 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 		return
 	}
 	roots := accountHomeRoots()
+	var all []string
 	for _, root := range roots {
 		if ctx.Err() != nil || InJailMount(root) {
 			continue
@@ -216,7 +242,7 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 				return
 			}
 			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
-				walkHome(filepath.Join(root, entry.Name()))
+				all = append(all, filepath.Join(root, entry.Name()))
 			}
 		}
 	}
@@ -228,7 +254,15 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 		index.base.incomplete = true
 	}
 	for _, home := range extra {
-		walkHome(home.Path())
+		all = append(all, home.Path())
+	}
+	// When the time does not suffice, other accounts miss out the next time.
+	if len(all) != 0 {
+		start := rand.IntN(len(all)) // #nosec G404 -- spreads work, decides no access.
+		all = slices.Concat(all[start:], all[:start])
+	}
+	for _, home := range all {
+		walkHome(home)
 	}
 }
 
@@ -241,8 +275,8 @@ func cmsSiteDirectory(entry os.DirEntry) bool {
 func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cmsBudget) {
 	dirLimit := min(cmsRootDirLimit, cmsAccountDirLimit-budget.dirs)
 	remaining := min(cmsRootEntryLimit, cmsAccountEntryLimit-budget.entries)
-	if dirLimit == 0 || remaining == 0 {
-		index.base.addUnread(root)
+	if budget.spent() {
+		index.skip(budget, root, root+"/")
 		if index.mapped[root] != "" {
 			index.recordMapped(root)
 		}
@@ -258,12 +292,24 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 			return
 		}
 		current := queue[i]
-		if remaining == 0 {
-			index.base.addUnread(root)
+		if remaining == 0 || budget.spent() {
+			for _, left := range queue[i:] {
+				index.skip(budget, root, left.dir)
+			}
 			break
 		}
 		entries, err := cmsReadDir(ctx, current.dir, remaining)
-		if err != nil && (current.depth > 0 || !errors.Is(err, os.ErrNotExist)) {
+		// The part of a long listing that was read may lack the site's own
+		// files. Look for those by name.
+		partial := errors.Is(err, io.ErrShortBuffer)
+		if partial {
+			index.skip(budget, root, current.dir+"/")
+			if current.depth > 0 {
+				index.probe(current.dir)
+			} else if index.mapped[root] != "" {
+				index.recordMapped(root)
+			}
+		} else if err != nil && (current.depth > 0 || !errors.Is(err, os.ErrNotExist)) {
 			index.base.addUnread(current.dir)
 			if current.depth == 0 && index.mapped[root] != "" {
 				index.recordMapped(root)
@@ -272,12 +318,11 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 		remaining -= len(entries)
 		budget.entries += len(entries)
 		budget.dirs++
-		truncated := false
 		for _, entry := range entries {
 			if ctx.Err() != nil {
 				return
 			}
-			if err == nil || current.depth > 0 || index.mapped[root] == "" {
+			if err == nil || !partial && current.depth > 0 || current.depth == 0 && index.mapped[root] == "" {
 				if group := index.groups[entry.Name()]; group != nil {
 					group.candidates = append(group.candidates, cmsCandidate{current.dir, entry})
 				}
@@ -290,13 +335,10 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 				continue
 			}
 			if len(queue) == dirLimit {
-				truncated = true
+				index.skip(budget, root, child)
 				continue
 			}
 			queue = append(queue, candidate{child, current.depth + 1})
-		}
-		if truncated {
-			index.base.addUnread(current.dir)
 		}
 	}
 }
@@ -308,6 +350,12 @@ func (index *cmsInventory) recordMapped(root string) {
 		if name != "wp-config.php" {
 			group.candidates = append(group.candidates, cmsCandidate{root: root})
 		}
+	}
+}
+
+func (index *cmsInventory) probe(root string) {
+	for _, group := range index.groups {
+		group.candidates = append(group.candidates, cmsCandidate{root: root})
 	}
 }
 
@@ -355,7 +403,7 @@ func cmsMarkerInfo(root, marker string) (os.FileInfo, error) {
 		return nil, os.ErrNotExist
 	}
 	if _, production := osFS.(realOS); production {
-		dir, err := openTenantDirectory(filepath.Dir(path))
+		dir, err := openAccountDirectory(filepath.Dir(path))
 		if err != nil {
 			return nil, err
 		}
@@ -378,6 +426,27 @@ func cmsMarkerInfo(root, marker string) (os.FileInfo, error) {
 	return osFS.Lstat(path)
 }
 
+// openAccountDirectory refuses a link from the account down. The directory
+// that holds the accounts belongs to the operator, who may link it to
+// another volume.
+func openAccountDirectory(path string) (*tenantDirectory, error) {
+	for _, root := range accountHomeRoots() {
+		if !isPathWithinOrEqual(path, root) {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil, err
+		}
+		return openTenantDirectory(filepath.Join(resolved, rel))
+	}
+	return openTenantDirectory(path)
+}
+
 // One lookahead entry distinguishes an exact fit from a partial inventory.
 func cmsReadDir(ctx context.Context, path string, limit int) ([]os.DirEntry, error) {
 	if ctx.Err() != nil {
@@ -390,7 +459,7 @@ func cmsReadDir(ctx context.Context, path string, limit int) ([]os.DirEntry, err
 		}
 		return entries, err
 	}
-	dir, err := openTenantDirectory(path)
+	dir, err := openAccountDirectory(path)
 	if err != nil {
 		return nil, err
 	}

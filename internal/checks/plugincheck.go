@@ -262,6 +262,7 @@ func ensurePluginCacheFreshShared(ctx context.Context, cfg *config.Config, db *s
 		fresh:         pluginCacheFresh(db, cfg),
 		historyFailed: whole.contains("wp_plugin_inventory"),
 		unread:        paths.unreadSites("outdated_plugins"),
+		skipped:       paths.skippedSites("outdated_plugins"),
 	}
 	return call.result
 }
@@ -430,7 +431,11 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	for _, root := range found.unread {
 		unread = append(unread, found.aliases[root]...)
 	}
-	unreadDirs := newDirSet(unread)
+	held := slices.Clone(unread)
+	for _, skipped := range found.skipped {
+		held = append(held, skipped.dir)
+	}
+	unreadDirs := newDirSet(held)
 	discoveryIncomplete := checkMarkedIncomplete(ctx, "vulnerable_plugins")
 	scope := AccountFromContext(ctx)
 	coverage := newWPVerificationBatch(ctx, db, "plugins", "wp_plugin_inventory", wpConfigs)
