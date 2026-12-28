@@ -451,25 +451,52 @@ func cmsMarkerInfo(root, marker string) (os.FileInfo, error) {
 
 // resolveAccountHome follows links down to an account directory. Only the
 // operator can put one there, to move the accounts or one of them to another
-// disk. A target inside an account is refused: that account could replace
-// the rest of the way.
+// disk. A link that leads through an account is refused, wherever it ends:
+// that account could replace the rest of the way.
 func resolveAccountHome(home string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		return "", err
+	refused := fmt.Errorf("account home %s: %w", home, os.ErrInvalid)
+	roots := accountHomeRoots()
+	for _, root := range roots {
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			roots = append(slices.Clip(roots), resolved)
+		}
 	}
-	inside := RemediationAccountBoundary(resolved) != ""
-	for _, root := range accountHomeRoots() {
-		if root, err = filepath.EvalSymlinks(root); err != nil {
+	split := func(path string) []string {
+		return slices.DeleteFunc(strings.Split(path, "/"), func(part string) bool { return part == "" || part == "." })
+	}
+	dir, pending := "/", split(home)
+	for links := 0; len(pending) > 0; {
+		part := pending[0]
+		pending = pending[1:]
+		if part == ".." {
+			dir = filepath.Dir(dir)
 			continue
 		}
-		rel, err := filepath.Rel(root, resolved)
-		inside = inside || err == nil && filepath.IsLocal(rel) && strings.Contains(rel, "/")
+		path := filepath.Join(dir, part)
+		if InJailMount(path) || len(pending) > 0 && potentialAccountRoot(roots, dir) {
+			return "", refused
+		}
+		info, err := osFS.Lstat(path)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			dir = path
+			continue
+		}
+		if links++; links > 40 {
+			return "", refused
+		}
+		target, err := osFS.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(target) {
+			dir = "/"
+		}
+		pending = append(split(target), pending...)
 	}
-	if inside || InJailMount(resolved) {
-		return "", fmt.Errorf("account home %s: %w", home, os.ErrInvalid)
-	}
-	return resolved, nil
+	return dir, nil
 }
 
 // openAccountDirectory refuses a link below the account directory.

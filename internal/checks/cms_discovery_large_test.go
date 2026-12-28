@@ -226,6 +226,37 @@ func TestCMSDiscoveryLinkedHome(t *testing.T) {
 	}
 }
 
+// The end of a home link can look harmless although an account chose it.
+func TestResolveAccountHomeRefusesAccountControlledStep(t *testing.T) {
+	base := writeConfigTree(t, map[string]string{
+		"data/carol/public_html/index.html": "",
+		"data/bob/index.html":               "",
+		"disk/dave/index.html":              "",
+	})
+	home := filepath.Join(base, "home")
+	wpDiscoverySymlink(t, "data", home)
+	wpDiscoverySymlink(t, "../carol", filepath.Join(home, "bob/public_html"))
+	wpDiscoverySymlink(t, filepath.Join(base, "disk"), filepath.Join(home, "bob/disk"))
+	wpDiscoverySymlink(t, "bob/public_html", filepath.Join(home, "linked"))
+	wpDiscoverySymlink(t, filepath.Join(base, "data/bob/public_html"), filepath.Join(home, "direct"))
+	wpDiscoverySymlink(t, "bob/disk/dave", filepath.Join(home, "outside"))
+	wpDiscoverySymlink(t, "loop", filepath.Join(home, "loop"))
+	wpDiscoverySymlink(t, "../disk/../disk/dave", filepath.Join(home, "dave"))
+	wpDiscoverySymlink(t, "carol", filepath.Join(home, "alias"))
+	withMockOS(t, realOS{})
+	withAccountHomeRoots(t, home)
+	for _, account := range []string{"linked", "direct", "outside", "loop"} {
+		if got, err := resolveAccountHome(filepath.Join(home, account)); err == nil {
+			t.Errorf("%s resolved to %s, want it refused", account, got)
+		}
+	}
+	for account, want := range map[string]string{"dave": "disk/dave", "alias": "data/carol", "carol": "data/carol"} {
+		if got, err := resolveAccountHome(filepath.Join(home, account)); err != nil || got != filepath.Join(base, want) {
+			t.Errorf("%s resolved to %s, %v, want %s", account, got, err, want)
+		}
+	}
+}
+
 // Releases before nested discovery stored the administrators of a site
 // outside /home without its account.
 func TestCMSAdminListSurvivesAccountLabel(t *testing.T) {
