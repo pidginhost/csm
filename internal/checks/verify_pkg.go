@@ -79,9 +79,9 @@ func (t packageTools) recheck(message string) VerifyResult {
 			}
 			listed = true
 			if !modified {
-				added, unknown, examined := p.addedPrivilegeBits()
+				added, examined := p.addedPrivilegeBits()
 				flagged = flagged || slices.Contains(added, file)
-				complete = complete && examined && !slices.Contains(unknown, file)
+				complete = complete && examined
 			}
 		}
 		complete = complete && inventoried && listed

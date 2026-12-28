@@ -243,11 +243,6 @@ func TestPackageIntegrityCleanHostIsComplete(t *testing.T) {
 }
 
 func TestPackageIntegrityReportsAddedPrivilegeBits(t *testing.T) {
-	// The package inventory and the re-check must use the same known
-	// release, independent of the OS running the test.
-	original := debianTools
-	debianTools = debianToolsFor(debianHost)
-	t.Cleanup(func() { debianTools = original })
 	sums := checksumList(t)
 	for _, bit := range []os.FileMode{os.ModeSetuid, os.ModeSetgid} {
 		path := packagedProgram(t, 0o755|bit)
@@ -293,94 +288,6 @@ func TestPackageIntegrityReportsAddedPrivilegeBits(t *testing.T) {
 	}
 }
 
-func TestPackageIntegrityUnknownDebianModes(t *testing.T) {
-	privileged := packagedProgram(t, 0o755|os.ModeSetgid)
-	modified := packagedProgram(t, 0o755)
-	withPackageTools(t, false, map[string]toolReply{
-		"dpkg-query -W": {"csm dpkg installed\n /usr/bin/dpkg\ncsm bsdutils installed\n " + privileged + "\n " + modified + "\n", nil},
-		"dpkg-query --": {checksumList(t), nil},
-		"dpkg --verify": {"??5??????   " + modified + "\n", nil},
-	})
-	for _, info := range []platform.Info{
-		{OS: "derivative", OSVersion: "13"},
-		{OS: platform.OSDebian, OSVersion: "99"},
-		{OS: platform.OSUbuntu},
-	} {
-		t.Run(string(info.OS), func(t *testing.T) {
-			tools := debianToolsFor(info)
-			ctx, coverage := withCoveragePathCollector(t.Context())
-			got := tools.checkPackages(ctx, []string{"bsdutils"})
-			if len(got) != 1 || got[0].Message != modifiedPackageFile+modified+" (package: bsdutils)" || got[0].Severity != alert.Critical {
-				t.Fatalf("want only the checksum mismatch, got %+v", got)
-			}
-			done := coverage.completedScopes("rpm_integrity")
-			if got[0].CoverageScope != dpkgChecksumScope || !done[dpkgChecksumScope] || !done[dpkgModePrefix+modified] || done[dpkgModePrefix+privileged] {
-				t.Errorf("want completed checksums and only the verified mode, got %v", done)
-			}
-			if result := tools.recheck(privilegedPackageFile + privileged + " (package: bsdutils)"); result.Checked || result.Resolved {
-				t.Errorf("unverified mode treated as known: %+v", result)
-			}
-		})
-	}
-}
-
-func TestPackageIntegrityRepairedChecksumWithUnknownMode(t *testing.T) {
-	st, err := state.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	path := packagedProgram(t, 0o755|os.ModeSetgid)
-	sums := filepath.Join(t.TempDir(), "bsdutils.md5sums")
-	if err := os.WriteFile(sums, []byte(strings.Repeat("0", 32)+"  "+strings.TrimPrefix(path, "/")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	replies := map[string]toolReply{
-		"dpkg-query -W": {"csm dpkg installed\n /usr/bin/dpkg\ncsm bsdutils installed\n " + path + "\n", nil},
-		"dpkg-query --": {sums, nil},
-		"dpkg --verify": {"??5??????   " + path + "\n", nil},
-	}
-	withPackageTools(t, false, replies)
-	scan := func(info platform.Info) []alert.Finding {
-		checks := []namedCheck{{"rpm_integrity", func(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
-			return debianToolsFor(info).checkPackages(ctx, []string{"bsdutils"})
-		}}}
-		ctx, gaps := WithCoverageGaps(t.Context())
-		got, purge := runParallelWithContext(ctx, &config.Config{}, st, checks, "deep", true)
-		StoreLatestScanFindingsWithCoverage(st, purge, got, gaps.Snapshot())
-		return st.LatestFindings()
-	}
-	if got := scan(debianHost); len(got) != 2 {
-		t.Fatalf("want mode and checksum findings, got %+v", got)
-	}
-	unknown := platform.Info{OS: "derivative"}
-	// A different file can keep a bit the derivative ships even after
-	// the operator has repaired both changes on the reported file.
-	other := packagedProgram(t, 0o755|os.ModeSetuid)
-	replies["dpkg-query -W"] = toolReply{out: replies["dpkg-query -W"].out + " " + other + "\n"}
-	replies["dpkg --verify"] = toolReply{err: packageExit(t, 1)}
-	if got := scan(unknown); len(got) != 2 {
-		t.Fatalf("failed verification discarded earlier findings: %+v", got)
-	}
-	replies["dpkg --verify"] = toolReply{}
-	message := privilegedPackageFile + path + " (package: bsdutils)"
-	if got := scan(unknown); len(got) != 1 || got[0].Message != message {
-		t.Errorf("want only the unverified privilege finding after restoring contents, got %+v", got)
-	}
-	if result := debianToolsFor(unknown).recheck(modifiedPackageFile + path + " (package: bsdutils)"); !result.Checked || !result.Resolved {
-		t.Errorf("checksum re-check after restoring contents: %+v", result)
-	}
-	if err := os.Chmod(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if result := debianToolsFor(unknown).recheck(message); !result.Checked || !result.Resolved {
-		t.Errorf("re-check after removing the bit: %+v", result)
-	}
-	if got := scan(unknown); len(got) != 0 {
-		t.Errorf("findings after removing the bit: %+v", got)
-	}
-}
-
 // dpkg records no modes, so the bits Debian and Ubuntu ship are listed in the
 // code. A second bit on such a file is still an addition.
 func TestDebianShippedPrivilegeBits(t *testing.T) {
@@ -398,8 +305,36 @@ func TestDebianShippedPrivilegeBits(t *testing.T) {
 		"/usr/lib/openssh/sudo":     0,
 		"/usr/sbin/unix_chkpwd.old": 0,
 	} {
-		if got := debianShippedPrivilegeBits("debian:12", path); got != want {
+		if got := debianShippedPrivilegeBits(platform.Info{OS: platform.OSDebian, OSVersion: "12"}, path); got != want {
 			t.Errorf("%s: %v, want %v", path, got, want)
+		}
+	}
+}
+
+// The packages of a derivative come from a release CSM knows under another
+// name. A mode any of those ships is no evidence, but a setuid shell still is.
+func TestPackageIntegrityOnUnknownDebianRelease(t *testing.T) {
+	shell := packagedProgram(t, 0o755|os.ModeSetuid)
+	modified := packagedProgram(t, 0o755)
+	withPackageTools(t, false, map[string]toolReply{
+		"dpkg-query -W": {"csm dpkg installed\n /usr/bin/dpkg\ncsm bash installed\n " + shell + "\n " + modified + "\n", nil},
+		"dpkg-query --": {checksumList(t), nil},
+		"dpkg --verify": {"??5??????   " + modified + "\n", nil},
+	})
+	for _, info := range []platform.Info{
+		{OS: "linuxmint", OSVersion: "21"}, {OS: platform.OSDebian, OSVersion: "99"}, {OS: platform.OSUbuntu},
+	} {
+		got, incomplete := integrityIncomplete(debianToolsFor(info).checkPackages, "bash")
+		if len(got) != 2 || incomplete || got[0].Message != modifiedPackageFile+modified+" (package: bash)" ||
+			got[1].Message != privilegedPackageFile+shell+" (package: bash)" || got[1].Severity != alert.Critical {
+			t.Errorf("%s %q: incomplete=%v findings=%+v", info.OS, info.OSVersion, incomplete, got)
+		}
+		for path, want := range map[string]os.FileMode{
+			"/usr/bin/wall": os.ModeSetgid, "/bin/sudo": os.ModeSetuid, "/usr/bin/bash": 0, "/wall": 0,
+		} {
+			if mode := debianShippedPrivilegeBits(info, path); mode != want {
+				t.Errorf("%s %q %s: %v, want %v", info.OS, info.OSVersion, path, mode, want)
+			}
 		}
 	}
 }
