@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- CSM reports the last suspicious file rewrite after the cooldown, even when the alert text stays the same.
+- CSM reports the last suspicious file rewrite after the cooldown, even with identical alert text, unless the path is now suppressed.
 - File alerts held during startup respect dismissals, and past quarantine decisions no longer block PHP checks on newer writes.
 - After restart, queued file rewrites respect newer dismissals and baselines without duplicating alerts in history.
 - Concurrent edits during website configuration cleanup no longer pause automatic file protection for other accounts.
