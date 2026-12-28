@@ -189,8 +189,8 @@ func preloadMapID(info os.FileInfo) string {
 
 // systemLibraries returns the code this process loads without any list: the
 // program, the loader beside which its libraries live, what they need in turn,
-// and the modules for user lookups. What cannot be read is left out, so that
-// it counts as loaded by the list.
+// and what is opened at run time for the journal and for user lookups. What
+// cannot be read is left out, so that it counts as loaded by the list.
 func systemLibraries() map[string]bool {
 	own := map[string]bool{}
 	if path, err := filepath.EvalSymlinks(preloadProgram); err == nil {
@@ -217,7 +217,7 @@ func systemLibraries() map[string]bool {
 	if err != nil {
 		return own
 	}
-	queue := slices.Concat(needed, []string{filepath.Base(loader)})
+	queue := slices.Concat(needed, []string{filepath.Base(loader), "libsystemd.so.0"})
 	switches, _ := os.ReadFile("/etc/nsswitch.conf")
 	for line := range strings.Lines(string(switches)) {
 		line, _, _ = strings.Cut(line, "#")
@@ -252,7 +252,8 @@ func systemLibraries() map[string]bool {
 // preloadLoaded reports why this process cannot get an honest answer about
 // names: it has one of their libraries loaded, and only the list explains that.
 // The kept entries stay on the list and explain themselves. An entry that
-// cannot be inspected is no reason, or it would protect the ones beside it.
+// cannot be inspected is a reason only while loaded code is left unexplained,
+// or it would protect the ones beside it.
 func preloadLoaded(names, kept []string) error {
 	data, err := os.ReadFile(preloadMaps)
 	if err != nil {
@@ -269,7 +270,7 @@ func preloadLoaded(names, kept []string) error {
 			own[path] = true
 		}
 	}
-	explained, mapped, bases := map[string]string{}, map[string]bool{}, map[string]bool{}
+	explained, mapped := map[string]string{}, map[string]bool{}
 	for line := range strings.Lines(string(data)) {
 		// Address, permissions, offset, device, inode, then the path.
 		fields := strings.Fields(line)
@@ -287,21 +288,21 @@ func preloadLoaded(names, kept []string) error {
 			explained[path] = id
 			continue
 		}
-		mapped[id], mapped[path], bases[filepath.Base(path)] = true, true, true
+		mapped[id], mapped[path] = true, true
 	}
 	if len(explained)+len(mapped) == 0 {
 		return incomplete
 	}
 	for _, name := range names {
-		lib, _ := inspectPreloadLibrary(name)
+		lib, why := judgePreload(name)
+		if why != "" && len(mapped) > 0 {
+			return fmt.Errorf("CSM has other libraries loaded and cannot tell whether one is %s", name)
+		}
 		keys := append([]string{name}, lib.names...)
 		if lib.file != nil {
 			keys = append(keys, preloadMapID(lib.file))
 		}
-		// The loader searches for a bare name and expands variables, so the
-		// file it took can have any directory.
-		searched := !filepath.IsAbs(name) || strings.Contains(name, "$")
-		if searched && bases[filepath.Base(name)] || slices.ContainsFunc(keys, func(key string) bool { return mapped[key] }) {
+		if slices.ContainsFunc(keys, func(key string) bool { return mapped[key] }) {
 			return fmt.Errorf("CSM was started with %s loaded, which can change every answer CSM gets", name)
 		}
 	}

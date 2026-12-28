@@ -352,7 +352,7 @@ func TestPreloadLoadedReadsItsOwnMappings(t *testing.T) {
 	oldProgram := preloadProgram
 	t.Cleanup(func() { preloadProgram = oldProgram })
 	preloadProgram = "/bin/sh"
-	if err := preloadLoaded([]string{"/nonexistent/x.so", binary}, nil); err == nil || !strings.Contains(err.Error(), binary) {
+	if err := preloadLoaded([]string{binary}, nil); err == nil || !strings.Contains(err.Error(), binary) {
 		t.Errorf("did not find the mapped executable: %v", err)
 	}
 	library := newPreloadHost(t).library(t, "x.so")
@@ -512,6 +512,23 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 			}
 		}
 	})
+	t.Run("cannot be inspected while other code is loaded", func(t *testing.T) {
+		h := newPreloadHost(t)
+		loop := h.dir + "/loop.so"
+		if err := os.Symlink(loop, loop); err != nil {
+			t.Fatal(err)
+		}
+		other := h.library(t, "other.so")
+		for _, name := range []string{"/$PLATFORM.so", "x.so", loop, h.dir + "/gone.so"} {
+			mapped(t, h.dir, libc, other)
+			if err := preloadLoaded([]string{libc, name}, nil); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("%s: %v, want a refusal", name, err)
+			}
+			if err := preloadLoaded([]string{libc, name}, []string{other}); err != nil {
+				t.Errorf("%s beside a known entry: %v", name, err)
+			}
+		}
+	})
 	t.Run("the file system shows another device", func(t *testing.T) {
 		h := newPreloadHost(t)
 		mapped(t, h.dir, libc)
@@ -550,7 +567,19 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 	})
 	t.Run("a library the program does not name", func(t *testing.T) {
 		h := newPreloadHost(t)
-		other := filepath.Join(filepath.Dir(libc), "libresolv.so.2")
+		beside, err := filepath.Glob(filepath.Join(filepath.Dir(libc), "lib*.so.*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := systemLibraries()
+		at := slices.IndexFunc(beside, func(path string) bool {
+			real, err := filepath.EvalSymlinks(path)
+			return err == nil && !own[real]
+		})
+		if at < 0 {
+			t.Fatal("no other system library")
+		}
+		other := beside[at]
 		mapped(t, h.dir, libc, other)
 		if err := preloadLoaded([]string{other}, nil); err == nil {
 			t.Error("trusted a system library that only the list can have loaded")
@@ -628,6 +657,14 @@ func TestPreloadExplainsItsOwnProcess(t *testing.T) {
 	maps, err := os.ReadFile("/proc/self/maps")
 	if err != nil {
 		t.Fatal(err)
+	}
+	own := systemLibraries()
+	for path := range own {
+		// The journal reader opens this one only on hosts that have it.
+		journal, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(path), "libsystemd.so.0"))
+		if err == nil && !own[journal] {
+			t.Errorf("the journal library %s is not explained", journal)
+		}
 	}
 	for line := range strings.Lines(string(maps)) {
 		slash := strings.Index(line, "/")
