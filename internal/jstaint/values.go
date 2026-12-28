@@ -218,7 +218,10 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 	case "toSpliced", "with":
 		return a.newArray(st, call, a.listItems(st, arrays, value{scalar: unionArgScalars(args)}))
 	case "join":
-		return value{scalar: mergeTaint(a.serializeArray(st, arrays), a.text(st, argValue(args, 0)))}
+		return value{
+			scalar: mergeTaint(a.serializeArray(st, arrays), a.text(st, argValue(args, 0))),
+			known:  joinedName(st, recv, call),
+		}
 	case "toString", "toLocaleString":
 		return value{scalar: a.serializeArray(st, arrays)}
 	}
@@ -303,7 +306,7 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		return value{host: hostText}, true
 	case owner == "Object" && prop == "assign" && len(args) != 0:
 		return a.objectAssign(st, args), true
-	case owner == "Object" && prop == "create" && len(arg.allocs) != 0:
+	case owner == "Object" && prop == "create" && (len(arg.allocs) != 0 || nullPrototype(c)):
 		site, ok := a.sites[c.call]
 		if !ok {
 			return value{}, false
@@ -329,6 +332,16 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		return out, true
 	}
 	return value{}, false
+}
+
+// A literal null creates an ordinary allocation with no inherited fields.
+// Other untracked primitive arguments would throw.
+func nullPrototype(c *callTarget) bool {
+	if c.via != "" || len(c.call.Args.List) == 0 || c.call.Args.List[0].Rest {
+		return false
+	}
+	lit, ok := ungroupExpr(c.call.Args.List[0].Value).(*js.LiteralExpr)
+	return ok && lit.TokenType == js.NullToken
 }
 
 // storedMarks returns the kinds of text in the properties of v and of the objects
