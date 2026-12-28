@@ -168,6 +168,7 @@ func validRPMFields(name, version, arch string) bool {
 type dnfRepo struct {
 	name       string
 	index      os.FileInfo
+	refreshed  time.Time
 	advisories bool
 }
 
@@ -217,11 +218,14 @@ func privateDNFCache(ctx context.Context, root, dir string, enabled map[string]b
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		advisories, err := hasUpdateInfo(filepath.Join(root, repo.name, "repodata"))
+		advisories, refreshed, err := readRepoIndex(filepath.Join(root, repo.name, "repodata"))
 		if err != nil {
 			return nil, fmt.Errorf("cannot read metadata for repository %s", id)
 		}
-		repo.advisories = advisories
+		repo.advisories, repo.refreshed = advisories, repo.index.ModTime()
+		if refreshed.After(repo.refreshed) {
+			repo.refreshed = refreshed
+		}
 		repos[id] = repo
 		if dnf5 {
 			// DNF5 builds solv/ inside each repository. Keep the directory
@@ -264,9 +268,10 @@ func dnfRepoIndex(root, name string) (os.FileInfo, error) {
 	return index, nil
 }
 
-// An old updateinfo file can remain next to an index that no longer
-// publishes advisories. Require the current index to reference it.
-func hasUpdateInfo(dir string) (bool, error) {
+// readRepoIndex reports whether the repository publishes advisories and when
+// dnf last confirmed its metadata. An old updateinfo file can remain next to
+// an index that no longer lists it, so the current index must reference it.
+func readRepoIndex(dir string) (advisories bool, refreshed time.Time, err error) {
 	var index struct {
 		XMLName xml.Name `xml:"repomd"`
 		Data    []struct {
@@ -278,15 +283,26 @@ func hasUpdateInfo(dir string) (bool, error) {
 	}
 	raw, truncated, err := readRegularFileHead(filepath.Join(dir, "repomd.xml"), 1<<20)
 	if err != nil || truncated || xml.Unmarshal(raw, &index) != nil {
-		return false, errors.New("invalid repository metadata")
+		return false, time.Time{}, errors.New("invalid repository metadata")
 	}
 	listed := false
 	for _, data := range index.Data {
-		if data.Type == "updateinfo" || data.Type == "updateinfo_zck" {
+		name := filepath.Base(data.Location.Href)
+		local := data.Location.Href == "repodata/"+name && name != "." && name != ".."
+		switch data.Type {
+		case "primary", "primary_zck":
+			// A refresh that finds nothing new only touches this file.
+			st, err := osFS.Lstat(filepath.Join(dir, name))
+			if local && err == nil && st.Mode().IsRegular() && st.ModTime().After(refreshed) {
+				refreshed = st.ModTime()
+			}
+		case "updateinfo", "updateinfo_zck":
+			if advisories {
+				continue
+			}
 			listed = true
-			name := filepath.Base(data.Location.Href)
-			if data.Location.Href != "repodata/"+name || name == "." || name == ".." {
-				return false, errors.New("invalid advisory location")
+			if !local {
+				return false, time.Time{}, errors.New("invalid advisory location")
 			}
 			st, err := osFS.Lstat(filepath.Join(dir, name))
 			// Fedora advertises both zstd and zchunk. Only one is cached.
@@ -294,15 +310,15 @@ func hasUpdateInfo(dir string) (bool, error) {
 				continue
 			}
 			if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-				return false, errors.New("missing or unreadable advisories")
+				return false, time.Time{}, errors.New("missing or unreadable advisories")
 			}
-			return true, nil
+			advisories = true
 		}
 	}
-	if listed {
-		return false, errors.New("missing advisory metadata")
+	if listed && !advisories {
+		return false, time.Time{}, errors.New("missing advisory metadata")
 	}
-	return false, nil
+	return advisories, refreshed, nil
 }
 
 func dnfSecurityUpdates(ctx context.Context, root string, dnf5 bool) ([]osUpdate, []string, error) {
@@ -357,7 +373,7 @@ func dnfSecurityUpdates(ctx context.Context, root string, dnf5 bool) ([]osUpdate
 		switch {
 		case !downloaded:
 			gaps = append(gaps, fmt.Sprintf("Repository %s is enabled, but its metadata was never downloaded.", id))
-		case time.Since(repo.index.ModTime()) > osMetadataMaxAge:
+		case time.Since(repo.refreshed) > osMetadataMaxAge:
 			gaps = append(gaps, fmt.Sprintf("The metadata of repository %s is %s.", id, osMetadataStale))
 		}
 	}

@@ -11,11 +11,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Added
 
-- Fedora Server has an experimental signed RPM repository and DNF5 security update checks. CSM recognizes Oracle Linux, Amazon Linux 2023 and compatible derivatives using their own distribution IDs and support dates.
+- Fedora Server has an experimental signed RPM repository and DNF5 security update checks.
+- CSM recognizes Oracle Linux, Amazon Linux 2023 and compatible derivatives using their own distribution IDs and support dates.
 
 ### Fixed
 
 - The service audit no longer suggests disabling firewalld.
+- The security update check no longer calls a repository outdated when it was refreshed and had nothing new.
 
 ## [4.25.0] - 2026-12-28
 

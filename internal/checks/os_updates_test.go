@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -317,6 +318,44 @@ func TestOSUpdatesUnusableRepositoryMetadata(t *testing.T) {
 				t.Errorf("details = %q", unknown.Details)
 			}
 		})
+	}
+}
+
+// A refresh that finds nothing new leaves repomd.xml alone and only touches
+// the primary index, so a repository that rarely changes is not stale.
+func TestOSUpdatesUnchangedRepositoryIsNotStale(t *testing.T) {
+	for _, dnf5 := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			age   time.Duration
+			stale bool
+		}{
+			"refreshed today": {time.Hour, false},
+			"not refreshed":   {8 * 24 * time.Hour, true},
+		} {
+			t.Run(fmt.Sprintf("%s dnf5=%t", name, dnf5), func(t *testing.T) {
+				h := newDNFHost(t, osUpdateCapture{"repos": "repo id     repo name\nfedora      Fedora 44\n", "advisory": "[\n]\n"})
+				repodata := filepath.Join(h.repo("fedora", "cff72538bc9825a4", false, 30*24*time.Hour), "repodata")
+				index := `<repomd><data type="primary"><location href="repodata/a-primary.xml.zst"/></data><data type="primary_zck"><location href="repodata/b-primary.xml.zck"/></data></repomd>`
+				for file, content := range map[string]string{"repomd.xml": index, "b-primary.xml.zck": "cached"} {
+					if err := os.WriteFile(filepath.Join(repodata, file), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for file, age := range map[string]time.Duration{"repomd.xml": 30 * 24 * time.Hour, "b-primary.xml.zck": tc.age} {
+					stamp := time.Now().Add(-age)
+					if err := os.Chtimes(filepath.Join(repodata, file), stamp, stamp); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, gaps, err := dnfSecurityUpdates(context.Background(), h.cache, dnf5)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stale := strings.Contains(strings.Join(gaps, "\n"), osMetadataStale); stale != tc.stale {
+					t.Fatalf("stale = %v, gaps %q", stale, gaps)
+				}
+			})
+		}
 	}
 }
 
