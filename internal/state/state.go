@@ -475,6 +475,11 @@ func (s *Store) ReconcileDismissedContent(findings []alert.Finding) []alert.Find
 			}
 			continue
 		}
+		// Startup replay can arrive after a newer rewrite was dismissed.
+		// The receipt can be older than a direct report selected with it.
+		if !f.FileRewriteAt.IsZero() && !f.Timestamp.After(entry.LastFileRewrite) {
+			continue
+		}
 		if f.ContentSHA256 == "" || entry.ContentSHA256 == f.ContentSHA256 {
 			continue
 		}
@@ -1866,6 +1871,9 @@ func (s *Store) dismissLocked(key string, shown *string) (DismissUndo, bool) {
 			u.PrevContent = &previous
 		}
 		entry.IsBaseline = true
+		if len(u.Removed) > 0 && u.Removed[0].FileRewriteAt.After(entry.LastFileRewrite) {
+			entry.LastFileRewrite = u.Removed[0].FileRewriteAt
+		}
 		if content != "" {
 			entry.ContentSHA256 = content
 		}

@@ -1937,8 +1937,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// A startup hold can span a file cooldown. Superseded evidence must
 	// not undo a dismissal of the current file. Other checks still need
 	// every observation before deduplication.
-	findings, rewrites := currentFileReports(findings)
-	findings = d.store.ReconcileDismissedContent(findings)
+	findings = d.store.ReconcileDismissedContent(currentFileReports(findings))
 	preserveEscalationResponseProvenance(findings)
 	suppressions := d.store.LoadSuppressions()
 	// A scan marks what it already cleaned, so this acts on what the realtime
@@ -1968,7 +1967,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 				}
 			}
 		}
-		candidates := checks.FilterRealtimePHPEscalations(cfg, rewrites.phpSources(escalationSources), func(reports []alert.Finding) []alert.Finding {
+		candidates := checks.FilterRealtimePHPEscalations(cfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
 			return filterUnsuppressedFindings(d.store, d.store.FilterNew(reports), suppressions)
 		})
 		d.queuePHPEscalations(candidates)

@@ -216,3 +216,175 @@ func TestHeldRewriteShutdownHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestHeldRewriteShutdownWithNewerReport(t *testing.T) {
+	first, last := heldFileReports(t)
+	recent := first
+	recent.Timestamp = last.Timestamp.Add(2 * alertDedupTTL)
+	recent.ProcessInfo = "newer"
+	for _, tc := range []struct {
+		name        string
+		drains      [][]alert.Finding
+		failedDrain int
+	}{
+		{"one drain", [][]alert.Finding{{last, recent}}, 0},
+		{"two drains", [][]alert.Finding{{last}, {recent}}, 0},
+		{"reverse drains", [][]alert.Finding{{recent}, {last}}, 0},
+		{"retry selected row", [][]alert.Finding{{last}, {recent}}, 2},
+		{"only selected row saved", [][]alert.Finding{{last}, {recent}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, hook := emailRepeatSetup(t)
+			db := openStoreForTest(t)
+			d := openRepeatDaemon(t, cfg)
+			calls := stubQueueCompanionSweeps(t)
+			d.dispatchBatch([]alert.Finding{first})
+			for i, batch := range tc.drains {
+				if tc.failedDrain == i+1 {
+					store.SetGlobal(nil)
+				}
+				d.persistPendingFindingsOnShutdown(batch)
+				store.SetGlobal(db)
+			}
+			want := 3
+			if tc.failedDrain != 0 {
+				want--
+			}
+			if got := historyCount(d); got != want {
+				t.Fatalf("shutdown history rows = %d, want %d", got, want)
+			}
+			if err := d.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			d = openRepeatDaemon(t, cfg)
+			d.replayPendingFindings()
+			entry, ok := d.store.EntryForKey(last.Key())
+			if !ok || !entry.LastFileRewrite.Equal(last.Timestamp) {
+				t.Fatal("restart lost the rewrite receipt")
+			}
+			if hook.count(last.Message) != 2 || queuedPaths(*calls)[last.FilePath] != 2 {
+				t.Fatal("the current report did not reach delivery and response once")
+			}
+			rows, n := d.store.ReadHistory(10, 0)
+			writers := make(map[string]int)
+			for _, row := range rows {
+				writers[row.ProcessInfo]++
+			}
+			if tc.failedDrain == 2 {
+				want++
+			}
+			if n != want || writers[first.ProcessInfo] != 1 || writers[recent.ProcessInfo] != 1 || writers[last.ProcessInfo] != want-2 {
+				t.Fatalf("history has %d rows by writer %v, want the selected row once", n, writers)
+			}
+		})
+	}
+}
+
+func TestHeldRewriteOlderReplayKeepsAcknowledgement(t *testing.T) {
+	first, parked := heldFileReports(t)
+	current := first
+	current.Timestamp = parked.Timestamp.Add(2 * alertDedupTTL)
+	current.FileRewriteAt = current.Timestamp
+	for _, mode := range []string{"dismissed", "listed before dispatch", "baseline", "newer direct report"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, hook := emailRepeatSetup(t)
+			openStoreForTest(t)
+			d := openRepeatDaemon(t, cfg)
+			calls := stubQueueCompanionSweeps(t)
+			if err := d.store.AppendPendingFindings([]alert.Finding{parked}); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "baseline":
+				d.store.SetBaseline([]alert.Finding{current})
+			case "listed before dispatch":
+				d.store.SetLatestFindings([]alert.Finding{current})
+				d.store.DismissFindingWithUndo(current.Key())
+			default:
+				dismissListed(d, current)
+			}
+			d.replayPendingFindings()
+			if !d.store.Acknowledged(current) || d.store.Acknowledged(parked) || hook.count(parked.Message) != 0 || historyCount(d) != 0 || len(*calls) != 0 {
+				t.Fatal("an older parked rewrite undid a current acknowledgement")
+			}
+			newer := parked
+			newer.Timestamp = current.Timestamp.Add(2 * alertDedupTTL)
+			newer.FileRewriteAt = newer.Timestamp
+			batch := []alert.Finding{newer}
+			if mode == "newer direct report" {
+				newer.FileRewriteAt = time.Time{}
+				batch = []alert.Finding{parked, newer}
+			}
+			d.dispatchBatch(batch)
+			if d.store.Acknowledged(current) || hook.count(newer.Message) != 1 || historyCount(d) != 1 || queuedPaths(*calls)[newer.FilePath] != 1 {
+				t.Fatal("newer content did not end the acknowledgement")
+			}
+		})
+	}
+}
+
+func TestHeldRewritePHPUsesLatestCheck(t *testing.T) {
+	first, last := heldFileReports(t)
+	for _, mode := range []string{"live", "replay", "earlier refusal", "same event", "claimed", "seen later check"} {
+		for _, order := range []string{"older first", "newer first"} {
+			t.Run(mode+"/"+order, func(t *testing.T) {
+				cfg, _ := emailRepeatSetup(t)
+				cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+				d := openRepeatDaemon(t, cfg)
+				stubQueueCompanionSweeps(t)
+				older, newer := last, first
+				older.Check, newer.Check = "obfuscated_php_realtime", "php_dropper_realtime"
+				older.Severity, newer.Severity = alert.Critical, alert.Critical
+				older.RealtimeFileResponse, newer.RealtimeFileResponse = new(atomic.Bool), new(atomic.Bool)
+				newer.Timestamp = older.Timestamp.Add(2 * alertDedupTTL)
+				newer.ProcessInfo = "latest"
+				if mode == "replay" {
+					newer.ContentSHA256 = older.ContentSHA256
+				}
+				batch := []alert.Finding{older, newer}
+				if order == "newer first" {
+					batch[0], batch[1] = batch[1], batch[0]
+				}
+				want, selected := 1, newer
+				switch mode {
+				case "earlier refusal", "same event":
+					signature := older
+					if mode == "same event" {
+						signature = newer
+						signature.Timestamp = newer.Timestamp.Add(-time.Millisecond)
+						want = 0
+					} else {
+						signature.RealtimeFileResponse.Store(true)
+					}
+					signature.Check = "signature_match_realtime"
+					signature.AutoFileResponseEvaluated = true
+					batch = append(batch, signature)
+				case "claimed":
+					newer.RealtimeFileResponse.Store(true)
+					want = 0
+				case "seen later check":
+					d.store.Update([]alert.Finding{newer})
+					selected = older
+				}
+				if mode == "replay" {
+					if err := d.store.AppendPendingFindings(batch); err != nil {
+						t.Fatal(err)
+					}
+					d.replayPendingFindings()
+				} else {
+					d.dispatchBatch(batch)
+				}
+				if got := len(d.phpEscalations); got != want {
+					t.Fatalf("got %d PHP analyses, want %d", got, want)
+				}
+				if want > 0 {
+					f := <-d.phpEscalations
+					if f.Check != selected.Check || f.ProcessInfo != selected.ProcessInfo || f.ContentSHA256 != selected.ContentSHA256 ||
+						(mode != "replay" && f.RealtimeFileResponse != selected.RealtimeFileResponse) {
+						t.Fatal("PHP analysis did not select the latest eligible check and writer")
+					}
+				}
+			})
+		}
+	}
+}
