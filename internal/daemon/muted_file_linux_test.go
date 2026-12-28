@@ -478,3 +478,127 @@ func TestMutedRewriteKeepsPathFindingAndEscalation(t *testing.T) {
 		}
 	})
 }
+
+// A cache or a restored template can be written over and over with the
+// same bytes. That is one suspicious version, whatever check found it.
+func TestMutedRewriteIdenticalBytes(t *testing.T) {
+	for _, check := range []string{"signature", "ini"} {
+		t.Run(check, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				useRealtimeRules(t, realtimeHighRule)
+				fm, ch := monitorRewrites(t, 40)
+				dir := t.TempDir()
+				write := func(text string) {
+					if check == "signature" {
+						scanRewrite(t, fm, filepath.Join(dir, "a.php"), text)
+						return
+					}
+					path := filepath.Join(dir, ".user.ini")
+					if err := os.WriteFile(path, []byte("disable_functions =\n;"+text+"\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					fm.checkUserINI(openRawFd(t, path), path, "writer")
+				}
+				rewrites := func(text string) (reported int) {
+					for range 12 {
+						write(text)
+						time.Sleep(10 * time.Second)
+						synctest.Wait()
+						for len(ch) != 0 {
+							if f := <-ch; !f.FileRewriteAt.IsZero() {
+								reported++
+							}
+						}
+					}
+					return reported
+				}
+				if n := rewrites("same"); n != 0 {
+					t.Errorf("reported %d rewrites of unchanged bytes", n)
+				}
+				write("other")
+				if n := rewrites("other"); n != 1 {
+					t.Errorf("reported %d rewrites for one change, want 1", n)
+				}
+			})
+		})
+	}
+}
+
+func TestMutedRewriteSurvivesMetadataChange(t *testing.T) {
+	for name, change := range map[string]func(string) error{
+		"chmod": func(p string) error { return os.Chmod(p, 0o644) },
+		"link":  func(p string) error { return os.Link(p, p+".x") },
+		"touch": func(p string) error { return os.Chtimes(p, time.Unix(1, 0), time.Unix(1, 0)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				useRealtimeRules(t, realtimeHighRule)
+				fm, ch := monitorRewrites(t, 2)
+				path := filepath.Join(t.TempDir(), "a.php")
+				first := scanRewrite(t, fm, path, "first")
+				expectRewrite(t, ch, path, first, "first")
+				last := scanRewrite(t, fm, path, "last")
+				if err := change(path); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(alertDedupTTL)
+				expectRewrite(t, ch, path, last, "last")
+			})
+		})
+	}
+}
+
+// The timer drops the version before the last one while that last one is
+// still being scanned. The scan then has to report it as a rewrite.
+func TestMutedRewriteScannedAcrossDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		useRealtimeRules(t, realtimeHighRule)
+		fm, ch := monitorRewrites(t, 2)
+		path := filepath.Join(t.TempDir(), "a.php")
+		first := scanRewrite(t, fm, path, "first")
+		expectRewrite(t, ch, path, first, "first")
+		scanRewrite(t, fm, path, "middle")
+		time.Sleep(alertDedupTTL - time.Second)
+		body := []byte("<?php /* EVIL_MARKER_A last one */")
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		fm.checkPHPContent(openRawFd(t, path), path, "last")
+		if f := expectRewrite(t, ch, path, fmt.Sprintf("%x", sha256.Sum256(body)), "last"); f.FileRewriteAt.IsZero() {
+			t.Error("the last version looks like a repeat of the first alert")
+		}
+	})
+}
+
+func TestMutedRewriteQueuedAtShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		useRealtimeRules(t, realtimeHighRule)
+		old := yara.Active()
+		yara.SetActive(nil)
+		defer yara.SetActive(old)
+		ch := make(chan alert.Finding, 4)
+		fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch, stopCh: make(chan struct{})}
+		fm.wg.Add(1)
+		go fm.mutedFileLoop()
+		dir := t.TempDir()
+		path, late := filepath.Join(dir, "a.php"), filepath.Join(dir, "sub", "b.php")
+		if err := os.Mkdir(filepath.Dir(late), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{path, late} {
+			expectRewrite(t, ch, p, scanRewrite(t, fm, p, "first"), "first")
+		}
+		last := scanRewrite(t, fm, path, "last")
+		close(fm.stopCh)
+		fm.wg.Wait()
+		if f := expectRewrite(t, ch, path, last, "last"); f.FileRewriteAt.IsZero() {
+			t.Error("the waiting rewrite looks like a repeat")
+		}
+		// Workers still drain events that were read before the stop.
+		last = scanRewrite(t, fm, late, "last")
+		if f := expectRewrite(t, ch, late, last, "last"); f.FileRewriteAt.IsZero() {
+			t.Error("a rewrite scanned while stopping looks like a repeat")
+		}
+	})
+}

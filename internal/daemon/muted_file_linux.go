@@ -18,6 +18,7 @@ import (
 type mutedFile struct {
 	finding alert.Finding
 	version os.FileInfo
+	digest  string
 	paths   []string
 	due     time.Time
 }
@@ -91,14 +92,29 @@ func (m *mutedFiles) stop() {
 	m.pending = nil
 }
 
+// scannedDigest identifies the bytes of a finding whose check records no
+// fingerprint of its own. It is empty once the scanned version is gone.
+func scannedDigest(path string, scanned os.FileInfo) string {
+	digest := checks.FileContentSHA256(path)
+	if info, err := os.Lstat(path); err != nil || !checks.SameFileVersion(scanned, info) {
+		return ""
+	}
+	return digest
+}
+
 // A digest distinguishes equal-sized writes on a coarse file clock. Check
-// it on delivery, and before one such snapshot can displace another.
+// it on delivery, and before one such snapshot can displace another. It also
+// recognizes the same bytes after a chmod, a touch or a new hard link.
 func (item *mutedFile) current(checkDigest bool) bool {
 	info, err := os.Lstat(item.finding.FilePath)
-	if err != nil || !checks.SameFileVersion(item.version, info) {
+	if err != nil || !sameFileAndSize(item.version, info) {
 		return false
 	}
-	return !checkDigest || item.finding.ContentSHA256 == "" || checks.FileContentSHA256(item.finding.FilePath) == item.finding.ContentSHA256
+	same := checks.SameFileVersion(item.version, info)
+	if item.digest == "" || same && !checkDigest {
+		return same
+	}
+	return checks.FileContentSHA256(item.finding.FilePath) == item.digest
 }
 
 func (fm *FileMonitor) rememberMuted(key string, item *mutedFile) {
@@ -109,7 +125,7 @@ func (fm *FileMonitor) rememberMuted(key string, item *mutedFile) {
 		old := m.pending[key]
 		sameStamp := old != nil && checks.SameFileVersion(item.version, old.version)
 		if sameStamp && old.finding.Severity >= item.finding.Severity && !item.due.After(old.due) &&
-			old.finding.ContentSHA256 == item.finding.ContentSHA256 {
+			old.digest == item.digest {
 			return
 		}
 		// Do not hold up unrelated paths on a filesystem lookup. If another
@@ -117,10 +133,10 @@ func (fm *FileMonitor) rememberMuted(key string, item *mutedFile) {
 		m.mu.Unlock()
 		current := item.current(sameStamp)
 		m.mu.Lock()
-		if !current || fm.stopping() {
+		if !current {
 			return
 		}
-		if old != m.pending[key] {
+		if old != m.pending[key] || fm.stopping() {
 			continue
 		}
 		if old == nil && len(m.pending) >= cap(fm.alertCh) {
@@ -135,6 +151,14 @@ func (fm *FileMonitor) rememberMuted(key string, item *mutedFile) {
 		m.schedule(item.due)
 		return
 	}
+	fm.enqueueRewrite(item.finding)
+}
+
+// enqueueRewrite skips the cooldown. Shutdown parks what is in the queue,
+// and the next start reports it.
+func (fm *FileMonitor) enqueueRewrite(f alert.Finding) {
+	f.FileRewriteAt = f.Timestamp
+	fm.enqueueFinding(f)
 }
 
 func (fm *FileMonitor) sendScannedAlert(severity alert.Severity, check, message, details, path, processInfo string, scanned os.FileInfo) {
@@ -143,19 +167,26 @@ func (fm *FileMonitor) sendScannedAlert(severity alert.Severity, check, message,
 }
 
 // A reservation can still be computing its digest. Only compare with
-// published deliveries, including one that completed while we waited.
-func (fm *FileMonitor) alreadyDelivered(key string, f *alert.Finding, scanned os.FileInfo) bool {
+// published deliveries, including one that completed while we waited. A
+// program can write the same bytes again and again.
+func (fm *FileMonitor) alreadyDelivered(key string, severity alert.Severity, digest string, scanned os.FileInfo) bool {
 	value, ok := fm.alertDedup.Load(key)
 	if !ok {
 		return false
 	}
 	last := value.(alertClaim)
-	return last.severity >= f.Severity && checks.SameFileVersion(last.version, scanned) && last.digest == f.ContentSHA256
+	return last.severity >= severity && last.digest == digest && (digest != "" || checks.SameFileVersion(last.version, scanned))
 }
 
 // A grouped directory alert must never turn into one delayed alert per file.
 // Only writes that have a cooldown on the actual file are eligible.
 func (fm *FileMonitor) sendScannedFinding(f *alert.Finding, scanned os.FileInfo, prepare func(), paths ...string) {
+	fm.sendScannedVersion(f, scanned, "", prepare, paths...)
+}
+
+func (fm *FileMonitor) sendScannedVersion(f *alert.Finding, scanned os.FileInfo, digest string, prepare func(), paths ...string) {
+	regular := scanned != nil && scanned.Mode().IsRegular()
+	key := f.Check + ":" + paths[len(paths)-1]
 	claim := alertClaim{at: time.Now(), severity: f.Severity, version: scanned}
 	prepared := false
 	fill := func() {
@@ -171,23 +202,32 @@ func (fm *FileMonitor) sendScannedFinding(f *alert.Finding, scanned os.FileInfo,
 			prepare()
 		}
 		checks.StampContentFingerprint(f)
+		if f.ContentSHA256 != "" {
+			digest = f.ContentSHA256
+		} else if digest == "" && regular {
+			digest = scannedDigest(f.FilePath, scanned)
+		}
 	}
 	attempted := false
 	fm.tryAlert(f.Check, claim, fill, func() (string, bool) {
 		attempted = true
-		return f.ContentSHA256, fm.enqueueFinding(*f)
+		// The scan of the last write can end just after the timer dropped
+		// the version before it.
+		if last, ok := fm.alertDedup.Load(key); ok && regular && last.(alertClaim).version != nil && !fm.alreadyDelivered(key, f.Severity, digest, scanned) {
+			f.FileRewriteAt = f.Timestamp
+		}
+		return digest, fm.enqueueFinding(*f)
 	}, paths...)
-	if attempted || scanned == nil || !scanned.Mode().IsRegular() {
+	if attempted || !regular {
 		return
 	}
 
-	key := f.Check + ":" + paths[len(paths)-1]
 	held, ok := fm.blockingClaim(key, claim, false)
 	if !ok && (len(paths) == 1 || !fm.muted.waiting(key)) {
 		return
 	}
 	fill()
-	if fm.alreadyDelivered(key, f, scanned) {
+	if fm.alreadyDelivered(key, f.Severity, digest, scanned) {
 		return
 	}
 	for _, group := range paths[:len(paths)-1] {
@@ -198,7 +238,7 @@ func (fm *FileMonitor) sendScannedFinding(f *alert.Finding, scanned os.FileInfo,
 	if !ok {
 		return
 	}
-	fm.rememberMuted(key, &mutedFile{finding: *f, version: scanned, paths: paths, due: held.at.Add(alertDedupTTL)})
+	fm.rememberMuted(key, &mutedFile{finding: *f, version: scanned, digest: digest, paths: paths, due: held.at.Add(alertDedupTTL)})
 }
 
 // Rechecking a file can block on storage. Keep that work off the loop
@@ -209,6 +249,7 @@ func (fm *FileMonitor) mutedFileLoop() {
 	for {
 		select {
 		case <-fm.stopCh:
+			fm.releaseMuted()
 			return
 		case <-fm.muted.wake():
 			fm.deliverMuted()
@@ -216,17 +257,32 @@ func (fm *FileMonitor) mutedFileLoop() {
 	}
 }
 
+func (fm *FileMonitor) reportable(key string, item *mutedFile) bool {
+	return !fm.alreadyDelivered(key, item.finding.Severity, item.digest, item.version) &&
+		!fm.suppressedPath(item.finding.FilePath) && item.current(true)
+}
+
+// releaseMuted queues the rewrites still waiting when the daemon stops.
+func (fm *FileMonitor) releaseMuted() {
+	for key, item := range fm.muted.due(time.Now().Add(alertDedupTTL)) {
+		if fm.reportable(key, item) {
+			fm.enqueueRewrite(item.finding)
+		}
+	}
+}
+
 func (fm *FileMonitor) deliverMuted() {
 	for key, item := range fm.muted.due(time.Now()) {
-		f := item.finding
+		report := fm.reportable(key, item)
 		if fm.stopping() {
-			return
+			return // releaseMuted reports what is left.
 		}
-		if !fm.alreadyDelivered(key, &f, item.version) && !fm.suppressedPath(f.FilePath) && item.current(true) && !fm.stopping() {
+		if report {
+			f := item.finding
 			// A live writer may already hold the next window. A pending
 			// reservation can also turn into a later delivery deadline.
 			f.FileRewriteAt = f.Timestamp
-			fm.sendScannedFinding(&f, item.version, nil, item.paths...)
+			fm.sendScannedVersion(&f, item.version, item.digest, nil, item.paths...)
 		}
 		fm.muted.finish(key, item)
 	}
