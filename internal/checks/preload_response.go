@@ -628,10 +628,10 @@ type ownershipQuery func(context.Context, []string) ([]string, error)
 // preloadPackages returns the ownership query of the host's package system, or
 // nil when CSM does not know it.
 func preloadPackages(info platform.Info) ownershipQuery {
-	switch {
-	case info.IsDebianFamily():
+	switch info.PackageFormat() {
+	case platform.FormatDeb:
 		return unpackagedDebian
-	case info.IsRHELFamily():
+	case platform.FormatRPM:
 		return unpackagedRPM
 	}
 	return nil

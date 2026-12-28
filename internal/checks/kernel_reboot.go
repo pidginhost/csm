@@ -27,12 +27,8 @@ func CheckKernelReboot(ctx context.Context, _ *config.Config, _ *state.Store) []
 }
 
 func checkKernelReboot(ctx context.Context, info platform.Info) []alert.Finding {
-	query := rpmKernels
-	switch {
-	case info.IsRHELFamily():
-	case info.IsDebianFamily():
-		query = debianKernels
-	default:
+	format := info.PackageFormat()
+	if format != platform.FormatRPM && format != platform.FormatDeb {
 		markCheckSkipped(ctx, kernelRebootCheck)
 		return nil
 	}
@@ -50,21 +46,25 @@ func checkKernelReboot(ctx context.Context, info platform.Info) []alert.Finding 
 	}
 	var kernels []installedKernel
 	if err == nil {
-		kernels, err = query(ctx)
+		if format == platform.FormatRPM {
+			kernels, err = rpmKernels(ctx, running)
+		} else {
+			kernels, err = debianKernels(ctx)
+		}
 	}
 	if err != nil {
 		return kernelRebootUnknown(ctx, err)
 	}
 
-	runningBase, flavour := splitKernelRelease(running)
+	runningBase, flavour := comparableKernelRelease(running)
 	newest, newestBase := running, runningBase
 	var newestBuild string
 	newer := kernelVersionNewer
-	if info.IsDebianFamily() {
+	if format == platform.FormatDeb {
 		newer = func(a, b string) bool { return compareDebVersion(a, b) > 0 }
 	}
 	for _, kernel := range kernels {
-		base, other := splitKernelRelease(kernel.release)
+		base, other := comparableKernelRelease(kernel.release)
 		if other == flavour && newer(base, newestBase) {
 			newest, newestBase = kernel.release, base
 			if info.OS == platform.OSDebian {
@@ -133,9 +133,15 @@ func validKernelRelease(s string) bool { return len(s) <= 128 && kernelReleaseNa
 // rpmKernels asks the package database, because the service sandbox hides
 // /lib/modules. Every kernel package provides its exact uname -r. The query
 // includes rpm itself: a damaged database knows no package at all.
-func rpmKernels(ctx context.Context) ([]installedKernel, error) {
+func rpmKernels(ctx context.Context, running string) ([]installedKernel, error) {
+	// Oracle installs UEK alongside the stock kernel. Each advertises a
+	// different RPM capability, so query the running kernel line.
+	provider := "kernel-uname-r"
+	if rpmUEK.MatchString(running) {
+		provider = "kernel-uek-uname-r"
+	}
 	out, err := runPackageQuery(ctx, "rpm", "-q", "--qf", `[`+inventoryMark+`%{PROVIDENAME} %{PROVIDEVERSION}\n]`,
-		"--whatprovides", "kernel-uname-r", "rpm")
+		"--whatprovides", provider, "rpm")
 	if err != nil && packageExitCode(err) != 1 {
 		return nil, queryError("rpm", err)
 	}
@@ -146,7 +152,7 @@ func rpmKernels(ctx context.Context) ([]installedKernel, error) {
 	var kernels []installedKernel
 	readable, none := false, false
 	for _, line := range lines {
-		if line == "no package provides kernel-uname-r" {
+		if line == "no package provides "+provider {
 			none = true
 			continue
 		}
@@ -161,7 +167,7 @@ func rpmKernels(ctx context.Context) ([]installedKernel, error) {
 				return nil, errors.New("invalid rpm package version")
 			}
 			readable = true
-		case "kernel-uname-r":
+		case provider:
 			if !validKernelRelease(release) {
 				return nil, errors.New("invalid rpm kernel release")
 			}
@@ -254,7 +260,7 @@ func kernelCareCovers(info platform.Info, installed, build string) bool {
 		// .lve.el8. Match from the first architecture so a second one
 		// cannot turn a different kernel into a match.
 		arch := kernelFlavour.FindString(flavour)
-		if !info.IsRHELFamily() || !rpmArch.MatchString(arch) || strings.TrimSuffix(flavour, arch) != other {
+		if info.PackageFormat() != platform.FormatRPM || !rpmArch.MatchString(arch) || strings.TrimSuffix(flavour, arch) != other {
 			return false
 		}
 	}
@@ -276,15 +282,28 @@ var (
 	kernelFlavour   = regexp.MustCompile(`(-(?:[a-zA-Z]|686(?:-|$)|64k(?:-|$)).*|\.(?:x86_64|aarch64|ppc64le|s390x|i686|riscv64).*)$`)
 	rpmArch         = regexp.MustCompile(`^\.(?:x86_64|aarch64|ppc64le|s390x|i686|riscv64)$`)
 	customKernelTag = regexp.MustCompile(`\.[a-zA-Z]`)
+	fedoraRelease   = regexp.MustCompile(`^\.fc[0-9]+`)
 	rpmDistribution = regexp.MustCompile(`\.el[0-9]+`)
-	rpmVariant      = regexp.MustCompile(`\.(?:custom|rt[0-9]*|debug|uek|lve|elrepo|plus)(?:[._+]|$)`)
+	rpmUEK          = regexp.MustCompile(`\.(?:el[0-9]+)?uek(?:[._+]|$)`)
+	rpmVariant      = regexp.MustCompile(rpmUEK.String() + `|\.(?:custom|rt[0-9]*|debug|lve|elrepo|plus)(?:[._+]|$)`)
 )
+
+// A Fedora upgrade changes the release tag of the stock kernel. Include
+// the tag in version ordering but keep it exact when checking live patches.
+func comparableKernelRelease(release string) (base, flavour string) {
+	base, flavour = splitKernelRelease(release)
+	if tag := fedoraRelease.FindString(flavour); tag != "" && rpmArch.MatchString(flavour[len(tag):]) {
+		return base + tag, ".fc" + flavour[len(tag):]
+	}
+	return base, flavour
+}
 
 func splitKernelRelease(release string) (base, flavour string) {
 	flavour = kernelFlavour.FindString(release)
 	base = strings.TrimSuffix(release, flavour)
-	if rpmArch.MatchString(flavour) && !rpmDistribution.MatchString(base) {
-		// Keep a custom suffix separate even if its architecture matches.
+	if (flavour == "" || rpmArch.MatchString(flavour)) && !rpmDistribution.MatchString(base) {
+		// Keep non-EL suffixes such as .fc44 and .amzn2023 separate
+		// even when KernelCare omits the architecture.
 		if idx := customKernelTag.FindStringIndex(base); idx != nil {
 			return release[:idx[0]], release[idx[0]:]
 		}

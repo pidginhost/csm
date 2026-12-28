@@ -254,13 +254,13 @@ func FuzzRepositoryIndex(f *testing.F) {
 	f.Add([]byte(`<repomd>`))
 	f.Fuzz(func(t *testing.T, index []byte) {
 		dir := filepath.Dir(fuzzFile(t, "repomd.xml", index))
-		if ok, err := hasUpdateInfo(dir); ok {
+		if ok, _, err := readRepoIndex(dir); ok {
 			t.Errorf("advisories without a file, err = %v", err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, "updateinfo.xml.gz"), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := hasUpdateInfo(dir); ok && (err != nil || !bytes.Contains(index, []byte("updateinfo"))) {
+		if ok, _, err := readRepoIndex(dir); ok && (err != nil || !bytes.Contains(index, []byte("updateinfo"))) {
 			t.Errorf("advisories accepted, err = %v", err)
 		}
 	})

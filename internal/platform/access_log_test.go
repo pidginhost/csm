@@ -15,6 +15,7 @@ func TestCPanelCentralAccessLogProvenance(t *testing.T) {
 	}{
 		{"cpanel Apache", Info{Panel: PanelCPanel, WebServer: WSApache}, "/usr/local/apache/logs/access_log", true},
 		{"cpanel LiteSpeed", Info{Panel: PanelCPanel, WebServer: WSLiteSpeed}, "/usr/local/lsws/logs/access.log", true},
+		{"cpanel derivative", Info{OS: "custom", layout: OSDebian, Panel: PanelCPanel, WebServer: WSApache}, "/var/log/apache2/other_vhosts_access.log", true},
 		{"plain Apache", Info{WebServer: WSApache}, "/usr/local/apache/logs/access_log", false},
 		{"plain LiteSpeed", Info{WebServer: WSLiteSpeed}, "/usr/local/lsws/logs/access.log", false},
 		{"custom candidate", Info{Panel: PanelCPanel, WebServer: WSApache, AccessLogPaths: []string{"/srv/logs/site.example.log"}}, "/srv/logs/site.example.log", false},

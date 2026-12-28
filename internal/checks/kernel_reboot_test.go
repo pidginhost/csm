@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 
 type kernelHost struct {
 	family      platform.OSFamily
+	provider    string
 	running     string
 	procVersion string
 	installed   string
@@ -50,6 +52,15 @@ func (h kernelHost) scan(t *testing.T) []alert.Finding {
 		runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name != "rpm" && name != "dpkg-query" {
 				t.Errorf("unexpected command %s", name)
+			}
+			if name == "rpm" {
+				provider := h.provider
+				if provider == "" {
+					provider = "kernel-uname-r"
+				}
+				if i := slices.Index(args, "--whatprovides"); i < 0 || !slices.Equal(args[i+1:], []string{provider, "rpm"}) {
+					t.Errorf("running %s: expected %s and rpm, got %v", h.running, provider, args)
+				}
 			}
 			return []byte(h.installed), h.queryErr
 		},
@@ -220,6 +231,14 @@ func TestKernelRebootComparisons(t *testing.T) {
 		"prerelease build":         {kernelHost{family: platform.OSDebian, running: "6.1.0-21-amd64", procVersion: "Linux version 6.1.0-21-amd64 #1 Debian 6.1.90-1 (2024-06-08)", installed: debDB + "csm installed linux-image-6.1.0-21-amd64 6.1.90-1~bpo1\n"}, ""},
 		"version release boundary": {kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: "csm rpm 4.18\ncsm kernel-uname-r 5.14.0.1-1.el9.x86_64\n"}, "installed 5.14.0.1"},
 		"other rpm flavour":        {kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: "csm rpm 4.18\ncsm kernel-uname-r 5.14.0-101.el9.rt.x86_64\n"}, ""},
+		"oracle other kernel line": {kernelHost{family: platform.OSOracle, provider: "kernel-uek-uname-r", running: "6.12.0-100.28.2.el10uek.x86_64", installed: "csm rpm 4.19\ncsm kernel-uek-uname-r 6.12.0-100.28.2.el10uek.x86_64\ncsm kernel-uname-r 6.12.0-124.8.1.el10_1.x86_64\n"}, ""},
+		"oracle newer uek":         {kernelHost{family: platform.OSOracle, provider: "kernel-uek-uname-r", running: "6.12.0-100.28.2.el10uek.x86_64", installed: "csm rpm 4.19\ncsm kernel-uek-uname-r 6.12.0-105.51.5.el10uek.x86_64\n"}, "installed 6.12.0-105.51.5.el10uek.x86_64"},
+		"oracle stock kernel":      {kernelHost{family: platform.OSOracle, running: "6.12.0-124.8.1.el10_1.x86_64", installed: "csm rpm 4.19\ncsm kernel-uname-r 6.12.0-125.8.1.el10_1.x86_64\ncsm kernel-uek-uname-r 6.12.0-206.1.el10uek.x86_64\n"}, "installed 6.12.0-125.8.1.el10_1.x86_64"},
+		"oracle uek removed":       {kernelHost{family: platform.OSOracle, provider: "kernel-uek-uname-r", running: "5.15.0-100.el9uek.aarch64", installed: "no package provides kernel-uek-uname-r\ncsm rpm 4.18\n", queryErr: failedCommand(t, "1")}, ""},
+		"oracle uek incomplete":    {kernelHost{family: platform.OSOracle, provider: "kernel-uek-uname-r", running: "5.15.0-100.el9uek.aarch64", installed: "csm rpm 4.18\ncsm kernel-uname-r 5.15.0-101.el9.aarch64\n"}, "cannot tell"},
+		"fedora release upgrade":   {kernelHost{family: platform.OSFedora, running: "6.18.1-200.fc43.x86_64", installed: "csm rpm 6.0\ncsm kernel-uname-r 6.19.1-300.fc44.x86_64\n", kcare: "6.19.1-400.fc43.x86_64"}, "installed 6.19.1-300.fc44.x86_64"},
+		"fedora custom":            {kernelHost{family: platform.OSFedora, running: "6.18.1-200.fc44.x86_64", installed: "csm rpm 6.0\ncsm kernel-uname-r 6.19.1-300.local.fc44.x86_64\n"}, ""},
+		"fedora foreign kernel":    {kernelHost{family: platform.OSFedora, running: "6.18.1-200.fc44.x86_64", installed: "csm rpm 6.0\ncsm kernel-uname-r 6.19.1-300.el10.x86_64\n"}, ""},
 		"custom":                   {kernelHost{family: platform.OSAlma, running: "5.14.0-99.custom.x86_64", installed: rpmDB}, ""},
 		"numeric architecture":     {kernelHost{family: platform.OSDebian, running: "6.1.0-21-686-pae", installed: debDB + "csm installed linux-image-6.1.0-22-686-pae 6.1.95-1\n"}, "installed 6.1.0-22-686-pae"},
 		"invalid running":          {kernelHost{family: platform.OSAlma, running: " ", installed: rpmDB}, "cannot tell"},
@@ -248,6 +267,37 @@ func TestKernelRebootInContainer(t *testing.T) {
 	ctx, collector := withIncompleteCheckCollector(context.Background())
 	if got := checkKernelReboot(ctx, platform.Info{OS: h.family}); got != nil || !collector.wasSkipped(kernelRebootCheck) {
 		t.Fatalf("container: %+v", got)
+	}
+}
+
+func TestKernelRebootRPMDistributionTags(t *testing.T) {
+	for family, tag := range map[platform.OSFamily]string{
+		platform.OSFedora: "fc44",
+		platform.OSAmazon: "amzn2023",
+		platform.OSOracle: "el10uek",
+	} {
+		t.Run(string(family), func(t *testing.T) {
+			provider := "kernel-uname-r"
+			if family == platform.OSOracle {
+				provider = "kernel-uek-uname-r"
+			}
+			h := kernelHost{
+				family:    family,
+				provider:  provider,
+				running:   "6.12.0-100." + tag + ".x86_64",
+				installed: "csm rpm 4.19\ncsm " + provider + " 6.12.0-105." + tag + ".x86_64\n",
+			}
+			for _, patch := range []string{"6.12.0-106.el10_1", "6.12.0-106." + tag + ".aarch64", "6.12.0-104." + tag, "6.12.0-106." + tag + ".local"} {
+				h.kcare = patch
+				if got := h.scan(t); len(got) != 1 || !strings.Contains(got[0].Message, "installed 6.12.0-105."+tag+".x86_64") {
+					t.Errorf("unrelated or older patch %q: %+v", patch, got)
+				}
+			}
+			h.kcare = "6.12.0-106." + tag
+			if got := h.scan(t); len(got) != 0 {
+				t.Errorf("matching patch without architecture: %+v", got)
+			}
+		})
 	}
 }
 
