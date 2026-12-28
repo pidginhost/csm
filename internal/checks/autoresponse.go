@@ -1300,9 +1300,9 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 					Details:   result.Error,
 					Timestamp: time.Now(),
 				})
-			}
-			if result.Error != "" && !result.Refused {
-				return errors.New(result.Error)
+				if !result.outside {
+					return errors.New(result.Error)
+				}
 			}
 			return nil
 		})

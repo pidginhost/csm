@@ -76,6 +76,9 @@ type RemediationResult struct {
 	Error       string `json:"error,omitempty"`
 	// Refused distinguishes an unchanged, ineligible target from an I/O failure.
 	Refused bool `json:"-"`
+	// A concurrent edit can interrupt replacement after the file was touched.
+	// Keep the recovery warning without charging a host failure.
+	outside bool
 	// RemediationStatus lets a caller that supports more than one successful
 	// disposition distinguish an in-place clean from whole-file quarantine.
 	// It is transport metadata, not part of the generic remediation API.

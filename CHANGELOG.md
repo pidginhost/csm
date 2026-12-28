@@ -9,6 +9,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- Concurrent edits during website configuration cleanup no longer pause automatic file protection for other accounts.
+
+### Fixed
+
+- Automatic scans of accounts with recurring shell processes now respect suppression rules and keep suppressed findings visible for review.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights
