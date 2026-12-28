@@ -204,7 +204,7 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 			// A pop leaves the other positions intact. Without an exact
 			// length, no indexed text is still certain to be present.
 			for id := range arrays.allocs {
-				st.mutObject(id).updateIndexes(st, value{}, false)
+				st.mutObject(id).forgetIndexText(st)
 			}
 		}
 		return result

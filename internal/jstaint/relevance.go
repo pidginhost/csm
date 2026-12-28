@@ -204,6 +204,8 @@ func (a *analysis) relevantValue(v value, st *state) bool {
 // An implicit conversion has no call site for the analyzer to follow.
 // Its result can come from a helper's own closure, including a method
 // on a captured object. Follow those bindings within the call limits.
+// Only a key can end up in that result, so code that merely sends data
+// does not matter there.
 func (a *analysis) relevantValues(st *state, roots []value, followHelpers bool) bool {
 	// Many objects can share the same methods and closure environment.
 	checked := map[*funcInfo]bool{}
@@ -213,7 +215,7 @@ func (a *analysis) relevantValues(st *state, roots []value, followHelpers bool) 
 		if !followHelpers {
 			return a.relevantCapture(st, v)
 		}
-		if v.hot() || v.host&hostSends != 0 {
+		if v.hot() {
 			return true
 		}
 		if len(v.fns)+len(v.getters)+len(v.allocs) != 0 {
@@ -225,7 +227,7 @@ func (a *analysis) relevantValues(st *state, roots []value, followHelpers bool) 
 		return false
 	}
 	relevant := func(fn *funcInfo) bool {
-		if fn.relevant {
+		if followHelpers && (fn.reads || fn.installs) || !followHelpers && fn.relevant {
 			return true
 		}
 		if checked[fn] {
@@ -250,7 +252,7 @@ func (a *analysis) relevantValues(st *state, roots []value, followHelpers bool) 
 		return a.relevantBindings(fn, st, bindings, capture)
 	}
 	inspect := func(v value) bool {
-		if a.keysOrSends(v, st) {
+		if v.hot() || !followHelpers && a.keysOrSends(v, st) {
 			return true
 		}
 		a.budget.work += len(v.getters)

@@ -381,7 +381,10 @@ func (a *analysis) popFlowExits(normalExit *state) []flowExit {
 // bindRootParams binds a callback's parameters before its body. The event of a
 // keyboard handler is also the global variable event.
 func (a *analysis) bindRootParams(r rootSite, st *state) {
-	a.eventBound = a.eventBound || r.key
+	if r.key && !a.eventBound {
+		a.eventBound = true
+		a.reach.eventBound()
+	}
 	event := value{host: hostKeyEvent}
 	if r.key && a.eventVar != nil {
 		st.setEnv(a.eventVar, event)

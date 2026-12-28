@@ -114,7 +114,6 @@ func TestKeyInImplicitObjectConversion(t *testing.T) {
 		`const o={toString(){return e.key}}; use(o)`,
 		`const k=e.key; const o={toJSON(){return k}}; use(JSON.stringify(o))`,
 		`const o={toJSON(){return e.key}}; use(JSON.stringify({child:o}))`,
-		`const o={value:e.key,toJSON(){return "fixed"}}; use(JSON.stringify(o))`,
 		`const k=e.key; class Item{toString(){return k}}; use([new Item()])`,
 		`const o={box:{v:e.key},toString(){return this.box.v}}; use(o)`,
 		`const box={v:e.key}; const o={toJSON(){return box.v}}; use(JSON.stringify(o))`,
@@ -137,6 +136,54 @@ func TestKeyInImplicitObjectConversion(t *testing.T) {
 	}
 	mustNotDetect(t, `const target={}; target.onkeydown=e=>{const o={toJSON(){return "ok"}}; fetch("/fixture"+JSON.stringify(o))}`)
 	mustNotDetect(t, `const target={}; target.onkeydown=e=>{const o={toString(){return e.key}}; fetch("/fixture"+JSON.stringify(o))}`)
+}
+
+// A conversion method can be missing on some path or return the same
+// fields. Its presence must not hide the key that the object holds.
+func TestKeyInObjectWithConversionMethod(t *testing.T) {
+	for _, body := range []string{
+		`const o={k:e.key,toJSON(){return {k:this.k}}}; use(JSON.stringify(o))`,
+		`const o={k:e.key,toJSON(){return "fixed"}}; use(JSON.stringify(o))`,
+		`class R{constructor(k){this.k=k} toJSON(){return {k:this.k}}}; use(JSON.stringify(new R(e.key)))`,
+		`const o={k:e.key}; if(window.x) o.toJSON=()=>"ok"; use(JSON.stringify(o))`,
+		`const o={k:e.key,toJSON:window.x?null:()=>"ok"}; use(JSON.stringify(o))`,
+		`const a=[e.key]; if(window.x) a.toString=()=>"ok"; use(a)`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			mustDetectKey(t, `const target={}; target.onkeydown=e=>{`+strings.Replace(body, "use(", `fetch("/fixture"+`, 1)+`}`)
+		})
+	}
+}
+
+// The verdict must not depend on which listener the file registers first.
+func TestKeyConversionInEarlierCallback(t *testing.T) {
+	const key = `document.addEventListener("keydown",e=>{k+=e.key});`
+	for _, send := range []string{
+		`const o={toJSON(){return k}}; setInterval(()=>{fetch("/fixture",{body:JSON.stringify(o)})},1000);`,
+		`const o={toString(){return k}}; setInterval(()=>{fetch("/fixture"+o)},1000);`,
+		`class Log{toString(){return k}} const o=new Log(); addEventListener("beforeunload",()=>{navigator.sendBeacon("/fixture",""+o)});`,
+	} {
+		requireWorkLimit(t, Analyze(t.Context(), []byte(`let k="";`+send+key)))
+		requireWorkLimit(t, Analyze(t.Context(), []byte(`let k="";`+key+send)))
+	}
+	mustNotDetect(t, `const o={toString(){return "ready"}}; setInterval(()=>{fetch("/fixture"+o)},1000); let k="";`+key)
+}
+
+// A sibling method that sends data cannot put a key into the text.
+func TestKeyConversionOfSender(t *testing.T) {
+	const enter = `document.addEventListener("keydown",e=>{if(e.key==="Enter")`
+	mustNotDetect(t, `class Model{constructor(p){this.p=p} save(){return fetch(this.p,{body:JSON.stringify(this)})} toJSON(){return {p:this.p}}}
+		const m=new Model("/fixture");`+enter+` m.save()});`)
+	mustNotDetect(t, `class Client{constructor(p){this.p=p} send(){return fetch(this.p)} toString(){return "client "+this.p}}
+		const m=new Client("/fixture");`+enter+` {console.log("using "+m); m.send()}});`)
+	mustDetectKey(t, `class Model{constructor(p){this.p=p} save(){return fetch(this.p,{body:JSON.stringify(this)})} toJSON(){return {p:this.p}}}
+		document.addEventListener("keydown",e=>{new Model(e.key).save()});`)
+}
+
+func TestKeyOverwrittenAfterPop(t *testing.T) {
+	const start = `const target={}; target.onkeydown=e=>{const a=[{k:e.key},1]; a.pop();`
+	mustNotDetect(t, start+`a[0].k="x"; fetch("/fixture"+a[0].k)}`)
+	mustDetectKey(t, start+`fetch("/fixture"+a[0].k)}`)
 }
 
 func TestKeyUnrelatedObjectConversion(t *testing.T) {
@@ -224,5 +271,12 @@ func TestKeyConversionSharedBinding(t *testing.T) {
 	st.setEnv(shared, value{host: hostKeyEvent})
 	if !a.relevantValues(st, []value{both}, true) {
 		t.Fatal("a later conversion missed the captured keyboard event")
+	}
+}
+
+func mustDetectKey(t *testing.T, src string) {
+	t.Helper()
+	if got := analyzeSrc(t, src); len(got.Results) == 0 {
+		t.Fatalf("no flow detected: %v (%s)", got.Status, got.Reason)
 	}
 }

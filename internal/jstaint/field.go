@@ -270,6 +270,19 @@ func (o *object) updateIndexes(st *state, v value, strong bool) {
 	}
 }
 
+// forgetIndexText drops the known text of every index and keeps the values.
+func (o *object) forgetIndexText(st *state) {
+	for name, f := range o.fields.all {
+		*st.work++
+		if isArrayIndexName(name) {
+			v := f.value
+			v.known = nameState{}
+			o.fields.set(st.vars, name, v, f.must)
+		}
+	}
+	o.all = nil
+}
+
 // beforeFieldWrite is beforeWrite for a property of the objects.
 func (a *analysis) beforeFieldWrite(st *state, ids map[allocID]bool, key fieldKey, next value) {
 	if len(a.broken) == 0 || key.name == "" {
@@ -413,9 +426,10 @@ func (a *analysis) skipAccessors(st *state, getters funcSet) {
 }
 
 // Converting an object can call user code, including a method inherited
-// from its class. Like a skipped getter this can return a key, or hide
-// fields the default serializer would have included.
-func (a *analysis) skipConversion(st *state, o *object, name string) bool {
+// from its class. Like a skipped getter this can return a key. The default
+// conversion is still followed: the method may be absent on some path, or
+// return the same fields.
+func (a *analysis) noteConversion(st *state, o *object, name string) {
 	var method value
 	own := o.fields.get(name)
 	if own != nil {
@@ -426,20 +440,22 @@ func (a *analysis) skipConversion(st *state, o *object, name string) bool {
 		method = mergeValue(method, parent)
 	}
 	if len(method.fns) == 0 && len(method.getters) == 0 {
-		return false
+		return
 	}
 	if !a.eventBound {
+		if a.root >= 0 {
+			a.reach.roots[a.root].converts = true
+		}
 		// Before an event exists, only a method that itself handles
 		// keys or sends data matters. Other listeners are common.
 		*st.work += len(method.fns) + len(method.getters)
 		matters := func(fn *funcInfo) bool { return fn.relevant }
 		a.unfollowed = a.unfollowed || slices.ContainsFunc(method.fns, matters) || slices.ContainsFunc(method.getters, matters)
-		return true
+		return
 	}
 	// A conversion can use its receiver, prototype and closed-over
 	// variables. A key read elsewhere in the bundle need not reach it.
 	a.unfollowed = a.unfollowed || a.relevantValues(st, []value{o.union(st.vars, st.work), o.proto}, true)
-	return true
 }
 
 type stringifySlot struct {
@@ -513,10 +529,9 @@ func (a *analysis) walkStringify(st *state, root allocID) (taintSet, bool) {
 		var values []stringifySlot
 		if o := st.object(ref); o != nil {
 			*st.work += o.size()
-			if !a.skipConversion(st, o, "toJSON") {
-				a.skipGetters(st, o)
-				values = stringifyValues(o)
-			}
+			a.noteConversion(st, o, "toJSON")
+			a.skipGetters(st, o)
+			values = stringifyValues(o)
 		}
 		nodes[ref] = values
 		for _, slot := range values {
@@ -661,9 +676,10 @@ func (a *analysis) serializeArray(st *state, v value, explicitJoin bool) taintSe
 		}
 		done[ref] = true
 		o := st.object(ref)
-		if o == nil || a.skipConversion(st, o, "toString") {
+		if o == nil {
 			continue
 		}
+		a.noteConversion(st, o, "toString")
 		if o.kind == kindText {
 			out.include(o.elem.scalar)
 			continue
