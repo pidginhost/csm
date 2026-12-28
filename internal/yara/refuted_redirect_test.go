@@ -136,6 +136,66 @@ func TestCrawlerRedirectBoundaries(t *testing.T) {
 	}
 }
 
+// Every configuration here was tried on Apache 2.4.72 with a crawler's name.
+func TestCrawlerRedirectAsApacheReadsIt(t *testing.T) {
+	const redirect = "RewriteRule ^ https://spam.example/ [R,L]\n"
+	const script = `$s = "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://spam.example/ [R,L]\n";`
+	to := func(target string) string { return crawlerTest + "RewriteRule ^ " + target + " [R,L]\n" }
+	for name, tc := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"crawler name on two lines":  {"RewriteCond %{HTTP_USER_AGENT} Goo\\\nglebot\n" + redirect, true},
+		"directive on two lines":     {crawlerTest + "Rewrite\\\nRule ^ https://spam.example/ [R,L]\n", true},
+		"quoted name without blank":  {crawlerTest + "\"RewriteRule\"^ https://spam.example/ [R,L]\n", true},
+		"block in a skipped module":  {crawlerTest + "<IfModule no_such.c>\nRewriteRule ^ - [F]\n</IfModule>\n" + redirect, true},
+		"block in nested sections":   {crawlerTest + "<IfModule a.c>\n<IfDefine B>\n</IfDefine>\nRewriteRule ^ - [F]\n</IfModule>\n" + redirect, true},
+		"block for other files":      {crawlerTest + "<Files x.txt>\nRewriteRule ^ - [F]\n</Files>\n" + redirect, true},
+		"block in a false condition": {crawlerTest + "<If \"false\">\nRewriteRule ^ - [F]\n</If>\n" + redirect, true},
+		"skipped block from PHP":     {`$s = "RewriteCond %{HTTP_USER_AGENT} Googlebot\n<IfModule a.c>\nRewriteRule ^ - [F]\n</IfModule>\nRewriteRule ^ https://spam.example/ [R]\n";`, true},
+		"redirect in a section":      {crawlerTest + "<IfModule mod_rewrite.c>\n" + redirect + "</IfModule>\n", true},
+		"user before the host":       {to("https://good@spam.example/"), true},
+		"own host as the user":       {to("https://%{HTTP_HOST}@spam.example/"), true},
+		"escaped dot":                {to(`https://spam\.example/`), true},
+		"escaped scheme":             {to(`h\ttps://spam.example/`), true},
+		"escaped slashes":            {to(`https:\/\/spam.example/`), true},
+		"scheme variable":            {to("%{REQUEST_SCHEME}://spam.example/"), true},
+		"variable in the scheme":     {to("ht%{ENV:x}tps://spam.example/"), true},
+		"variable before the host":   {to("https://%{ENV:x}spam.example/"), true},
+		"host below another domain":  {to("https://%{HTTP_HOST}.spam.example/"), true},
+		"path in a variable":         {to("https://spam.example%{REQUEST_URI}"), true},
+		"port":                       {to("https://%{ENV:x}spam.example:8443/"), true},
+		"number as the address":      {to("http://3405803781/"), true},
+		"IPv6":                       {to("http://[2001:db8::1]/"), true},
+		"mark without subrequests":   {crawlerTest + "RewriteRule ^ - [E=BOT:1,NS]\nRewriteCond %{ENV:BOT} 1\n" + redirect, true},
+		"stray quote before PHP":     {"<?php // the users' rules\n" + script, true},
+		"open quote before PHP":      {"<?php /* 5\" */ " + script, true},
+		"stray quote, single quoted": {"<?php // the users' rules\n" + strings.ReplaceAll(script, `"`, "'"), true},
+
+		"PHP after a continued test":  {"<?php /*\nRewriteCond \\\n*/ " + script, true},
+		"PHP after an attribute":      {"<?php\n#[A] function f() { " + strings.ReplaceAll(script, `\nRewriteRule`, "\nRewriteRule") + " }", true},
+		"block in a limit section":    {crawlerTest + "<Limit GET>\nRewriteRule ^ - [F]\n</Limit>\n" + redirect, false},
+		"block after a section":       {crawlerTest + "<IfModule a.c>\n</IfModule>\nRewriteRule ^ - [F]\n" + redirect, false},
+		"test and block in a module":  {"<IfModule a.c>\n" + crawlerTest + "RewriteRule ^ - [F]\n</IfModule>\n" + redirect, false},
+		"path that looks like a host": {to("//spam.example/"), false},
+		"own host":                    {to("%{REQUEST_SCHEME}://%{HTTP_HOST}:%{SERVER_PORT}/m"), false},
+		"own host from a condition":   {to("https://www.%1/"), false},
+		"own name, other ending":      {to("https://%1.com/"), false},
+		"local name":                  {to("http://localhost:8080/"), false},
+		"local number":                {to("http://2130706433/"), false},
+		"local IPv6":                  {to("http://[::1]/"), false},
+		"address in the query":        {to("/go?u=https://docs.example/"), false},
+		"internal rewrite":            {crawlerTest + "RewriteRule ^(.*)$ /render.php?u=$1 [QSA]\n" + redirect, false},
+		"mark that ends the round":    {crawlerTest + "RewriteRule ^ - [E=BOT:1,NS,L]\n" + redirect, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := !MatchRefuted("spam_htaccess_redirect", []byte(tc.content)); got != tc.want {
+				t.Errorf("match = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // Every directive below reaches to the end of the line.
 func TestCrawlerRedirectStaysLinear(t *testing.T) {
 	const test = `"RewriteCond HTTP_USER_AGENT Googlebot `

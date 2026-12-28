@@ -39,7 +39,7 @@ func FuzzUnitCommand(f *testing.F) {
 // nothing.
 func FuzzCrawlerRedirect(f *testing.F) {
 	for _, text := range []string{
-		"", `\`, `"RewriteRule ^ - [F]"`, `\nRewriteRule a "b [`, "RewriteCond \\\n RewriteRule ' https://a.b [r]", "\ufeff\t[NC,]", "REWRITERULE \\\r\n[",
+		"", `\`, `RewriteCond \`, "// users'", `"RewriteRule ^ - [F]"`, `\nRewriteRule a "b [`, "RewriteCond \\\n RewriteRule ' https://a.b [r]", "\ufeff\t[NC,]", "REWRITERULE \\\r\n[",
 		`'rewritecond http_user_agent yandex\nrewriterule ^\n https://a.b "[p`,
 	} {
 		f.Add([]byte(text))
@@ -52,6 +52,7 @@ func FuzzCrawlerRedirect(f *testing.F) {
 			string(text) + "\n" + test + rule,
 			test + rule + string(text),
 			test + "# " + string(comment) + "\n" + rule,
+			string(text) + "\n" + `$s = "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://spam.example/ [R]\n";`,
 		} {
 			if !crawlerRedirect([]byte(content)) {
 				t.Errorf("redirect hidden in %q", content)
