@@ -14,6 +14,7 @@ import (
 )
 
 var inspectApacheShield = webserver.InspectApacheShield
+var apacheShieldPresent = webserver.ApacheShieldPresent
 
 func phpShieldApacheDoctorChecks(cfg *config.Config) []DoctorCheck {
 	dirs := shieldPinDirs(cfg)
@@ -50,6 +51,13 @@ func phpShieldApacheDoctorChecks(cfg *config.Config) []DoctorCheck {
 // switch it off.
 func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []DoctorCheck {
 	if !cfg.PHPShield.Enabled {
+		if apacheShieldPresent(platform.Detect()) {
+			return []DoctorCheck{{
+				Name: "php shield: Apache module", Status: "warn",
+				Message: "the Apache PHP Shield lock remains while monitoring is disabled",
+				Fix:     "run csm disable --php-shield and restart CSM",
+			}}
+		}
 		return nil
 	}
 	const name = "php shield: coverage"

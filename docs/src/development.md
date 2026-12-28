@@ -89,7 +89,7 @@ go build -o ./csm ./cmd/csm
 sh scripts/php-shield-apache-test.sh ./csm
 ```
 
-The test starts a disposable container with external networking disabled. It sends local HTTP requests to an ordinary application, a nested site and a site with a plugin prelude. It checks enable, a script update, doctor and removal. The container runs Apache without systemd. A test adapter forwards reload requests to Apache's graceful reload command.
+The test starts a disposable container with external networking disabled. It sends local HTTP requests to an ordinary application, a nested site and a site with distinct Apache and PHP-FPM plugin settings. It checks enable, plugin selection, a script update, doctor and removal. The container runs Apache without systemd. A test adapter forwards reload requests to Apache's graceful reload command.
 
 ### Running Linux tests from macOS
 

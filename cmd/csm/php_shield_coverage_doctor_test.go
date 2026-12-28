@@ -19,6 +19,9 @@ import (
 func setupShieldCoverageDoctor(t *testing.T, shield string, bothLoad bool) (cfg *config.Config, unloaded string) {
 	t.Helper()
 	prevInspect := inspectApacheShield
+	prevPresent := apacheShieldPresent
+	t.Cleanup(func() { apacheShieldPresent = prevPresent })
+	apacheShieldPresent = func(platform.Info) bool { return false }
 	prevDirs := shieldPinDirs
 	t.Cleanup(func() { inspectApacheShield, shieldPinDirs = prevInspect, prevDirs })
 	shieldPinDirs = func(*config.Config) []string { return []string{"/home"} }

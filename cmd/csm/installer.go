@@ -26,6 +26,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/integrity"
+	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
@@ -369,6 +370,9 @@ func (inst *Installer) removeService(ops installerOperations, purge bool) error 
 			return fmt.Errorf("purge stopped: %w", err)
 		}
 	}
+	if err := ops.removeApacheShield(); err != nil {
+		return err
+	}
 	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
 		return fmt.Errorf("restoring website prepend settings: %w", err)
 	} else if restored > 0 {
@@ -383,9 +387,6 @@ func (inst *Installer) removeService(ops installerOperations, purge bool) error 
 		if err := ops.mailPurgeBlocker(); err != nil {
 			return fmt.Errorf("purge stopped: %w", err)
 		}
-	}
-	if err := ops.removeApacheShield(); err != nil {
-		return err
 	}
 	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
 		if immutableErr := ops.setImmutable(inst.BinaryPath, false); immutableErr != nil {
@@ -455,6 +456,11 @@ func (inst *Installer) withRestartHint(err, stopErr error) error {
 // the binary still exists. The package manager removes the files itself, and
 // its script restarts the daemon after a failure and reports its state.
 func (inst *Installer) RevertForPackage() error {
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	ops := inst.ops()
 	release, _, err := inst.stopForRemoval(ops)
 	if err != nil {
@@ -477,6 +483,11 @@ func (ops installerOperations) removeApacheShield() error {
 
 func (inst *Installer) Uninstall(purge bool) error {
 	fmt.Println("=== Continuous Security Monitor - Uninstall ===")
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	ops := inst.ops()
 
 	releaseStateLock, stopErr, err := inst.stopForRemoval(ops)
@@ -1994,6 +2005,7 @@ function csm_prelude_for($script) {
         if (!is_string($d) || $d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0) ||
             strpos($resolved, $d . '/') !== 0) continue;
         if ($entry['kind'] === 'user_ini') {
+            if (PHP_SAPI === 'apache2handler') continue;
             if ($root === false || ($d !== $root && strpos($d, rtrim($root, '/') . '/') !== 0)) continue;
         } elseif ($entry['kind'] !== 'htaccess') {
             continue;
@@ -2259,16 +2271,21 @@ func writePHPShieldIniFiles(pinDirs []string) (deployed int, changed []string, e
 	return deployed, changed, err
 }
 
-func (inst *Installer) restartWebPHP() error {
+func shieldWebServer(cfg *config.Config) platform.WebServer {
 	// The CLI runs without the daemon's platform overrides. A config that
 	// does not load must not fail the change, so detection fills in.
-	server := platform.WSNone
-	if cfg, err := inst.loadPHPShieldConfig(); err == nil {
-		server = platform.WebServer(cfg.WebServer.Type)
+	if cfg != nil && platform.WebServer(cfg.WebServer.Type) != platform.WSNone {
+		return platform.WebServer(cfg.WebServer.Type)
 	}
-	if server == platform.WSNone {
-		server = platform.Detect().WebServer
+	return platform.Detect().WebServer
+}
+
+func (inst *Installer) restartWebPHP() error {
+	cfg, err := inst.loadPHPShieldConfig()
+	if err != nil {
+		cfg = nil
 	}
+	server := shieldWebServer(cfg)
 	if server == platform.WSLiteSpeed {
 		if err := safepath.TouchRegular(phpShieldLSPHPRestartFile, 0o644); err != nil {
 			return fmt.Errorf("restart LiteSpeed PHP manually: %w", err)
@@ -2331,11 +2348,6 @@ func (inst *Installer) restartShieldFPM(dirs []string) error {
 // with reference to this constraint.
 func (inst *Installer) InstallPHPShield() error {
 	fmt.Println("\n=== PHP Shield - Runtime Protection ===")
-
-	// #nosec G301 -- /opt/csm root; other installer paths already use 0755.
-	if err := os.MkdirAll(filepath.Dir(phpShieldPath), 0755); err != nil {
-		return fmt.Errorf("creating shield directory: %w", err)
-	}
 	return inst.installPHPShield(false)
 }
 
@@ -2345,6 +2357,17 @@ func (inst *Installer) RedeployPHPShield() error {
 }
 
 func (inst *Installer) installPHPShield(redeploy bool) error {
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if !redeploy {
+		// #nosec G301 -- script parent must be accessible to PHP workers.
+		if err := os.MkdirAll(filepath.Dir(phpShieldPath), 0755); err != nil {
+			return fmt.Errorf("creating shield directory: %w", err)
+		}
+	}
 	cfg, loadErr := inst.loadPHPShieldConfig()
 	if err := inst.deployPHPShield(cfg, redeploy); err != nil {
 		if errors.Is(err, errShieldMigrationDeferred) {
@@ -2393,9 +2416,14 @@ func (inst *Installer) installPHPShield(redeploy bool) error {
 
 // EnablePHPShield re-creates .ini files and enables config monitoring.
 func (inst *Installer) EnablePHPShield() error {
-	if os.Getuid() != 0 {
+	if inst.ops().getuid() != 0 {
 		return fmt.Errorf("must be run as root")
 	}
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	// Reinstall the current Shield even when an older copy exists. This keeps
 	// its event transport in sync with the daemon before runtime paths are
 	// hardened for the socket-only protocol.
@@ -2432,6 +2460,11 @@ func (inst *Installer) DisablePHPShield() error {
 	if ops.getuid() != 0 {
 		return fmt.Errorf("must be run as root")
 	}
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	if err := ops.removeApacheShield(); err != nil {
 		return err
 	}
@@ -2469,6 +2502,11 @@ func (inst *Installer) RestorePHPShieldOverrides() error {
 	if ops.daemonLive() {
 		return fmt.Errorf("csm.service is running; stop it first, or disable PHP Shield and restart csm instead")
 	}
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	release, err := ops.acquireStateLock(inst.StatePath)
 	if err != nil {
 		return fmt.Errorf("acquiring stopped daemon state lock: %w", err)

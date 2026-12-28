@@ -287,7 +287,7 @@ With PHP Shield and automatic `.htaccess` cleaning on, doctor warns about each h
 
 #### `php shield: Apache module`
 
-Doctor checks the Apache module list, the loaded includes, the protected volumes and the service state. A warning means the lock is missing, outdated, still installed after cleaning was disabled, or cannot be verified. This check also runs when the CSM daemon is down. It checks the configuration Apache would load. It cannot verify live workers, individual sites or PHP handlers chosen by a virtual host.
+Doctor checks the Apache module list, the loaded includes, the protected volumes and the service state. It warns if the lock is missing, outdated, left behind after cleaning or monitoring was disabled, or cannot be verified. This check also runs when the CSM daemon is down. It checks the configuration Apache would load. It cannot verify live workers, individual sites or PHP handlers chosen by a virtual host.
 
 #### PHP Shield on CloudLinux
 
@@ -699,6 +699,8 @@ RPM and Debian package removal also clear PHP ini settings and warn if removal f
 
 For Apache's PHP module, CSM manages `csm-php-shield.conf` and `csm-php-shield.inc` in Apache's standard `conf-enabled` or `conf.d` directory. It leaves edited files alone. CSM checks the configuration and requests a graceful reload on changes. If either step fails, CSM tries to restore the previous settings and reports any failure. A failed Apache unlock stops disable, uninstall and package removal. Fix the reported problem before retrying.
 
+If Apache runs outside systemd, stop it before removing its lock. CSM keeps the script and plugin registrations if it cannot verify that Apache stopped. Retry removal before starting Apache again. If another PHP Shield command is in progress, let it finish and retry.
+
 When a setting changes, CSM uses `web_server.type`. If the setting is empty or CSM cannot load the configuration, it detects the web server. On LiteSpeed it requests a graceful restart of detached PHP workers.
 
 Otherwise, even behind nginx, CSM checks the Apache service through systemd. It checks `httpd` on cPanel and RHEL systems and `apache2` on other Debian and Ubuntu systems. If the service is running, CSM tests the configuration and requests a graceful reload. On cPanel it sends `SIGUSR1` to the Apache parent through systemd. A stopped service stays stopped. Reload any Apache managed outside systemd yourself.
@@ -721,7 +723,7 @@ To exempt an account from PHP Shield blocking, list it as root in `php_shield.ex
 
 CSM reports website settings that replace PHP Shield. With `auto_response.enabled` and `auto_response.clean_htaccess` on, CSM switches off eligible settings and lets the Shield load recognised plugins after its checks. Conditional plugin settings and rules with other effects need operator review. See [PHP Shield prepend settings](detection-deep.md#php-shield-prepend-settings).
 
-Disabling the Shield restores the marked plugin and cleared-value lines when CSM restarts. Uninstall and package removal restore them before removing CSM. With the daemon stopped, `csm disable --php-shield-overrides` restores them using the configured state directory.
+Disabling the Shield restores the marked plugin and cleared-value lines when CSM restarts. Uninstall and package removal restore them before removing CSM. With the daemon stopped, `csm disable --php-shield-overrides` restores them using the configured state directory. Changing `php_shield.enabled` alone leaves the Apache lock in place. Run `csm disable --php-shield` to remove it before restoring site settings.
 
 With the same two options on and outside observe mode, `csm enable --php-shield` also stops sites from replacing the Shield. Before it does, it checks every site and makes the Shield load the security plugins it recognises. It then lists the settings that no longer apply. Run the command again after changing these options or adding a home volume. An upgrade does not change it. See [Locking the setting](detection-deep.md#locking-the-setting).
 

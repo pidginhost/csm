@@ -9,6 +9,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
+	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/phpshield"
 )
 
@@ -75,7 +76,16 @@ func syncPHPShieldPreludes(cfg *config.Config) {
 	}
 }
 
-var restoreAllShieldOverrides = checks.RestoreAllShieldOverrides
+// A concurrent enable can already have published plugins while the Apache
+// include is still absent. Serialize the startup restore with that command.
+var restoreAllShieldOverrides = func(ctx context.Context, statePath string) (int, error) {
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = lock.Close() }()
+	return checks.RestoreAllShieldOverrides(ctx, statePath)
+}
 
 // restorePHPShieldOverridesWhenOff puts back, at startup, the per-directory
 // settings the Shield response switched off before php_shield was disabled.
