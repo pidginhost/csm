@@ -2798,6 +2798,8 @@ For an ended dismissal, the call returns the batch without that key's hashless, 
 
 The initial scan retains the full batch in history and audit, including the observations omitted from notification and response. Pending shutdown findings retain `ScanCarryForward` in their private storage format, so replay cannot treat stale content as fresh.
 
+The private record also keeps the time of a verified rewrite and whether the report reached history. If a newer report replaces the rewrite, it keeps its own history status. Replay retries a missed write and skips a saved one. Neither field appears in public alerts.
+
 Undo restores the previous hash and observation time when the dismissal created the baseline or changed either value. Content adopted after a dismissal that left it alone survives the undo.
 
 ### Stored references and the baseline
