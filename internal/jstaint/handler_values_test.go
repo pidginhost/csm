@@ -127,6 +127,8 @@ func TestKeyInImplicitObjectConversion(t *testing.T) {
 		`const box={v:e.key}; const get=()=>box.v; const o={toString(){return get()}}; use(o)`,
 		`const k=e.key,read=()=>k,get=()=>read(); const o={toJSON(){return get()}}; use(JSON.stringify(o))`,
 		`const box={v:e.key},get=()=>box.v,helper={read:get}; const o={toString(){return helper.read()}}; use(o)`,
+		`const box={v:e.key}; class Helper{static read(){return box.v}} const o={toString(){return Helper.read()}}; use(o)`,
+		`const box={v:e.key}; function helper(){} helper.read=()=>box.v; const o={toJSON(){return helper.read()}}; use(JSON.stringify(o))`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			source := `const target={}; target.onkeydown=e=>{` + strings.Replace(body, "use(", `fetch("/fixture"+`, 1) + `}`
@@ -142,6 +144,7 @@ func TestKeyUnrelatedObjectConversion(t *testing.T) {
 	mustNotDetect(t, inside+`const o={toString(){return "ready"}}; fetch("/fixture"+o)}`)
 	mustNotDetect(t, inside+`const lang="en"; const o={toJSON(){return lang}}; fetch("/fixture"+JSON.stringify(o))}`)
 	mustNotDetect(t, inside+`const a=()=>b(false),b=x=>x?a():"ok"; const o={toString(){return b(true)}}; fetch("/fixture"+o)}`)
+	mustNotDetect(t, inside+`class Helper{static read(){return "ready"}} const o={toString(){return Helper.read()}}; fetch("/fixture"+o)}`)
 	const handler = `const target={}; target.onkeydown=e=>{const key=e.key; if(key==="Escape") close()}; `
 	for _, body := range []string{
 		`const o={toString(){return "ready"}}; fetch("/fixture"+o)`,

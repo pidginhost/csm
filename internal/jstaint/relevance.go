@@ -225,11 +225,29 @@ func (a *analysis) relevantValues(st *state, roots []value, followHelpers bool) 
 		return false
 	}
 	relevant := func(fn *funcInfo) bool {
+		if fn.relevant {
+			return true
+		}
 		if checked[fn] {
 			return false
 		}
 		checked[fn] = true
-		return a.relevantFunction(fn, st, bindings, capture)
+		// Static methods and properties assigned to functions live on
+		// the function object, outside its lexical environment.
+		for _, ref := range []allocID{a.funcObject(fn), a.prototype(fn)} {
+			o := st.object(ref)
+			if o == nil {
+				continue
+			}
+			if followHelpers {
+				if capture(o.union(st.vars, st.work)) || capture(o.proto) {
+					return true
+				}
+			} else if a.relevant(o, st) || a.capturedData(st, o.union(st.vars, st.work)) {
+				return true
+			}
+		}
+		return a.relevantBindings(fn, st, bindings, capture)
 	}
 	inspect := func(v value) bool {
 		if a.keysOrSends(v, st) {
@@ -256,15 +274,7 @@ func (a *analysis) relevantValues(st *state, roots []value, followHelpers bool) 
 	return false
 }
 
-func (a *analysis) relevantFunction(fn *funcInfo, st *state, bindings map[*js.Var]bool, capture func(value) bool) bool {
-	if fn.relevant {
-		return true
-	}
-	for _, ref := range []allocID{a.funcObject(fn), a.prototype(fn)} {
-		if o := st.object(ref); o != nil && (a.relevant(o, st) || a.capturedData(st, o.union(st.vars, st.work))) {
-			return true
-		}
-	}
+func (a *analysis) relevantBindings(fn *funcInfo, st *state, bindings map[*js.Var]bool, capture func(value) bool) bool {
 	if fn.body != nil {
 		a.budget.work += len(fn.body.Undeclared)
 		for _, cv := range fn.body.Undeclared {
