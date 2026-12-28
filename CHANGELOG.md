@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- When a file changes repeatedly, CSM reports the last suspicious version once the alert cooldown ends.
+
 ### Changed
 
 - The roadmap and clean software test report now list only the remaining prerequisites for testing more CMS packages.

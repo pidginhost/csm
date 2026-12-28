@@ -42,7 +42,7 @@ func TestAFAlgAuditListenerStampsOwner(t *testing.T) {
 
 // realtimeEmissionSites reports, for each check name, how many string
 // literals of that name appear in fanotify.go and how many of them sit in a
-// path-carrying emission: an argument to sendAlertWithPath, or a Finding
+// path-carrying emission: an argument to a file alert helper, or a Finding
 // literal that also sets FilePath. A dedup lookup through withAlertCooldown is
 // neither and is ignored.
 func realtimeEmissionSites(t *testing.T, names []string) (total, stamped map[string]int) {
@@ -74,7 +74,7 @@ func realtimeEmissionSites(t *testing.T, names []string) (total, stamped map[str
 				return true
 			}
 			switch sel.Sel.Name {
-			case "sendAlertWithPath":
+			case "sendAlertWithPath", "sendScannedAlert":
 				// (severity, check, message, details, path, procInfo)
 				if len(x.Args) >= 2 {
 					if name, ok := literalName(x.Args[1]); ok {
@@ -131,7 +131,7 @@ func toExpr(n ast.Node) ast.Expr {
 }
 
 // Every realtime file family is emitted with the judged file's path: each
-// emission site in fanotify.go goes through sendAlertWithPath or sets
+// emission site in fanotify.go uses a path-carrying helper or sets
 // FilePath, and the helper carries the path so the owner resolves from it.
 func TestFanotifyFindingsAttributeByPath(t *testing.T) {
 	names := []string{
@@ -154,7 +154,7 @@ func TestFanotifyFindingsAttributeByPath(t *testing.T) {
 	alerts := make(chan alert.Finding, len(names))
 	fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts}
 	for _, name := range names {
-		fm.sendAlertWithPath(alert.Critical, name, name+" fixture", "fixture", "/home/alice/public_html/"+name+".php", "")
+		fm.sendScannedAlert(alert.Critical, name, name+" fixture", "fixture", "/home/alice/public_html/"+name+".php", "", nil)
 	}
 	var findings []alert.Finding
 	for range names {
