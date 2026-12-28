@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,7 +71,7 @@ func newDNFHost(t *testing.T, capture osUpdateCapture) *dnfHost {
 			}
 			line := name + " " + strings.Join(args, " ")
 			h.commands = append(h.commands, line)
-			for section, marker := range map[string]string{"updateinfo": " updateinfo ", "upgrades": " repoquery ", "repos": " repolist "} {
+			for section, marker := range map[string]string{"updateinfo": " updateinfo ", "advisory": " advisory ", "upgrades": " repoquery ", "repos": " repolist "} {
 				if strings.Contains(line, marker) {
 					return []byte(h.capture[section]), h.fail[section]
 				}
@@ -320,6 +321,46 @@ func TestOSUpdatesUnusableRepositoryMetadata(t *testing.T) {
 	}
 }
 
+// A refresh that finds nothing new leaves repomd.xml alone and only touches
+// the primary index, so a repository that rarely changes is not stale.
+func TestOSUpdatesUnchangedRepositoryIsNotStale(t *testing.T) {
+	for _, dnf5 := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			age     time.Duration
+			content string
+			stale   bool
+		}{
+			"refreshed today": {time.Hour, "cached", false},
+			"not refreshed":   {8 * 24 * time.Hour, "cached", true},
+			"empty primary":   {time.Hour, "", true},
+		} {
+			t.Run(fmt.Sprintf("%s dnf5=%t", name, dnf5), func(t *testing.T) {
+				h := newDNFHost(t, osUpdateCapture{"repos": "repo id     repo name\nfedora      Fedora 44\n", "advisory": "[\n]\n"})
+				repodata := filepath.Join(h.repo("fedora", "cff72538bc9825a4", false, 30*24*time.Hour), "repodata")
+				index := `<repomd><data type="primary"><location href="repodata/a-primary.xml.zst"/></data><data type="primary_zck"><location href="repodata/b-primary.xml.zck"/></data></repomd>`
+				for file, content := range map[string]string{"repomd.xml": index, "b-primary.xml.zck": tc.content} {
+					if err := os.WriteFile(filepath.Join(repodata, file), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for file, age := range map[string]time.Duration{"repomd.xml": 30 * 24 * time.Hour, "b-primary.xml.zck": tc.age} {
+					stamp := time.Now().Add(-age)
+					if err := os.Chtimes(filepath.Join(repodata, file), stamp, stamp); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, gaps, err := dnfSecurityUpdates(context.Background(), h.cache, dnf5)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stale := strings.Contains(strings.Join(gaps, "\n"), osMetadataStale); stale != tc.stale {
+					t.Fatalf("stale = %v, gaps %q", stale, gaps)
+				}
+			})
+		}
+	}
+}
+
 // dnf answers nothing at all while a required repository has no metadata.
 func TestOSUpdatesFailedQueryNamesTheMissingRepository(t *testing.T) {
 	h := newDNFHost(t, osUpdateCapture{"repos": "repo id     repo name\nappstream   AppStream\nbaseos      BaseOS\n"})
@@ -341,6 +382,221 @@ func TestOSUpdatesUseTheNewestMetadataDirectory(t *testing.T) {
 	h.repo("baseos", "ffffffffffffffff", false, 90*24*time.Hour)
 	if _, unknown, _ := runOSUpdates(t, platform.OSAlma); unknown != nil {
 		t.Fatalf("unknown = %+v", unknown)
+	}
+}
+
+// Changing a repository URL and then changing it back leaves another
+// repomd.xml newer than the one in the last refreshed directory.
+func TestOSUpdatesUseTheLastRefreshedDirectory(t *testing.T) {
+	for _, dnf5 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dnf5=%t", dnf5), func(t *testing.T) {
+			h := newDNFHost(t, osUpdateCapture{
+				"repos":    "repo id   repo name\nupdates   Updates\n",
+				"advisory": "[]\n",
+				"upgrades": "csm updates tool 1.2-3 x86_64\n",
+			})
+			h.repo("updates", "aaaaaaaaaaaaaaaa", false, 10*24*time.Hour)
+			current := h.repo("updates", "bbbbbbbbbbbbbbbb", false, time.Hour)
+			dir := filepath.Join(current, "repodata")
+			index := filepath.Join(dir, "repomd.xml")
+			xml := `<repomd><data type="updateinfo"><location href="repodata/advisories.gz"/></data><data type="primary"><location href="repodata/primary.gz"/></data></repomd>`
+			for file, content := range map[string]string{"repomd.xml": xml, "advisories.gz": "cached", "primary.gz": "cached"} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stamp := time.Now().Add(-30 * 24 * time.Hour)
+			if err := os.Chtimes(index, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			pending, gaps, err := dnfSecurityUpdates(t.Context(), h.cache, dnf5)
+			if err != nil || len(pending) != 0 || len(gaps) != 0 {
+				t.Errorf("selected abandoned metadata: pending %v, gaps %v, err %v", pending, gaps, err)
+			}
+			// A broken active index cannot be replaced with a clean old one.
+			if err := os.Remove(filepath.Join(dir, "advisories.gz")); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := dnfSecurityUpdates(t.Context(), h.cache, dnf5); err == nil {
+				t.Fatal("abandoned metadata concealed missing advisories")
+			}
+		})
+	}
+}
+
+func TestDNFRejectsInvalidCachedAdvisories(t *testing.T) {
+	const valid = `<data type="updateinfo"><location href="repodata/valid.gz"/></data>`
+	for name, tc := range map[string]struct {
+		index string
+		bad   func(path string) error
+	}{
+		"missing":        {`<data type="updateinfo"><location href="repodata/missing.gz"/></data>`, nil},
+		"index itself":   {`<data type="updateinfo_zck"><location href="repodata/repomd.xml"/></data>`, nil},
+		"empty variant":  {valid + `<data type="updateinfo_zck"><location href="repodata/bad.zck"/></data>`, func(path string) error { return os.WriteFile(path, nil, 0o600) }},
+		"linked variant": {valid + `<data type="updateinfo_zck"><location href="repodata/bad.zck"/></data>`, func(path string) error { return os.Symlink("valid.gz", path) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for file, content := range map[string]string{"repomd.xml": "<repomd>" + tc.index + "</repomd>", "valid.gz": "cached"} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.bad != nil {
+				if err := tc.bad(filepath.Join(dir, "bad.zck")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err := readRepoIndex(dir); err == nil {
+				t.Fatal("unusable advisories accepted")
+			}
+		})
+	}
+}
+
+func TestDNFInvalidLocationsSkipFileLookup(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "advisories.gz")
+	if err := os.WriteFile(valid, []byte("cached"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		kind, href              string
+		wantAdvisories, wantErr bool
+	}{
+		{"primary", "repodata/..", true, false},
+		{"primary_zck", "other/primary.zck", true, false},
+		{"primary_zck", "repodata/repomd.xml", true, false},
+		{"updateinfo_zck", "repodata/nested/advisories.zck", false, true},
+		{"updateinfo_zck", "repodata/.", false, true},
+	} {
+		t.Run(tc.kind+"/"+tc.href, func(t *testing.T) {
+			index := fmt.Sprintf(`<repomd>
+				<data type="%s"><location href="%s"/></data>
+				<data type="updateinfo"><location href="repodata/advisories.gz"/></data>
+			</repomd>`, tc.kind, tc.href)
+			if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			withMockOS(t, &mockOS{readFile: os.ReadFile, lstat: func(path string) (os.FileInfo, error) {
+				if path != valid {
+					t.Errorf("unexpected lookup of %q for %q", path, tc.href)
+					return nil, os.ErrNotExist
+				}
+				return os.Lstat(path)
+			}})
+			advisories, refreshed, err := readRepoIndex(dir)
+			if (err != nil) != tc.wantErr || advisories != tc.wantAdvisories || !refreshed.IsZero() {
+				t.Fatalf("advisories %v, refresh %v, error %v", advisories, refreshed, err)
+			}
+		})
+	}
+}
+
+// dnf refuses these files itself. They must neither stop the check, which
+// would hide the updates of every other repository, nor confirm a refresh.
+func TestDNFUnsafePrimaryIsLeftToDNF(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "cached")
+	if err := os.WriteFile(valid, []byte("metadata"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(valid, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("cached", filepath.Join(dir, "linked.zck")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "directory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	withMockOS(t, &mockOS{readFile: os.ReadFile, lstat: func(path string) (os.FileInfo, error) {
+		if filepath.Base(path) == "unreadable.gz" {
+			return nil, os.ErrPermission
+		}
+		return os.Lstat(path)
+	}})
+	for _, tc := range []struct {
+		primary, zck string
+		want         time.Time
+	}{
+		{"../other.gz", "cached", stamp},
+		{"../cached", "missing", time.Time{}},
+		{"cached", "repomd.xml", stamp},
+		{"missing", "linked.zck", time.Time{}},
+		{"directory", "missing", time.Time{}},
+		{"unreadable.gz", "cached", stamp},
+	} {
+		t.Run(tc.primary+"/"+tc.zck, func(t *testing.T) {
+			index := fmt.Sprintf(`<repomd><data type="primary"><location href="repodata/%s"/></data><data type="primary_zck"><location href="repodata/%s"/></data></repomd>`, tc.primary, tc.zck)
+			if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, refreshed, err := readRepoIndex(dir); err != nil || !refreshed.Equal(tc.want) {
+				t.Fatalf("refresh %v, error %v", refreshed, err)
+			}
+		})
+	}
+}
+
+// dnf leaves out a repository without its primary file. The updates of the
+// other repositories must still be listed.
+func TestOSUpdatesDamagedPrimaryKeepsOtherRepositories(t *testing.T) {
+	for name, content := range map[string]*string{"missing": nil, "empty": new(string)} {
+		t.Run(name, func(t *testing.T) {
+			h := newDNFHost(t, loadOSUpdateCapture(t, "alma9"))
+			h.standardRepos()
+			dir := filepath.Join(h.cache, "extras-51010d403f6dc12e", "repodata")
+			index := `<repomd><data type="primary"><location href="repodata/primary.gz"/></data></repomd>`
+			if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if content != nil {
+				if err := os.WriteFile(filepath.Join(dir, "primary.gz"), []byte(*content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if pending, _, incomplete := runOSUpdates(t, platform.OSAlma); pending == nil || incomplete {
+				t.Fatalf("pending %+v, incomplete %v", pending, incomplete)
+			}
+		})
+	}
+}
+
+func TestOSUpdatesMissingPrimaryRetriesWithoutTheRepository(t *testing.T) {
+	for _, dnf5 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dnf5=%t", dnf5), func(t *testing.T) {
+			h := newDNFHost(t, osUpdateCapture{
+				"repos":      "repo id   repo name\nupdates   Updates\nextras    Extras\n",
+				"updateinfo": "EX-2026:1 Important/Sec. tool-2-1.x86_64\n",
+				"advisory":   `[{"type":"security","severity":"Important","nevra":"tool-2-1.x86_64"}]`,
+				"upgrades":   "csm updates tool 2-2 x86_64\n",
+			})
+			h.repo("updates", "7608c6d2bd2ece7d", true, time.Hour)
+			repo := h.repo("extras", "51010d403f6dc12e", false, time.Hour)
+			index := `<repomd><data type="primary"><location href="repodata/primary.gz"/></data><data type="primary_zck"><location href="repodata/primary.zck"/></data></repomd>`
+			if err := os.WriteFile(filepath.Join(repo, "repodata", "repomd.xml"), []byte(index), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runner := cmdExec.(*mockCmd)
+			inner := runner.runContextStdout
+			failure := failedCommand(t, "1")
+			runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == "dnf" && !slices.Contains(args, "repolist") && !slices.Contains(args, dnfAllowOmission) {
+					if !slices.Contains(args, "--setopt=extras.skip_if_unavailable=false") {
+						t.Fatalf("missing strict query for extras: %q", args)
+					}
+					return nil, failure
+				}
+				return inner(ctx, name, args...)
+			}
+			pending, gaps, err := dnfSecurityUpdates(t.Context(), h.cache, dnf5)
+			want := []osUpdate{{"tool.x86_64", "2-2", "Important"}}
+			if !errors.Is(err, errOmittedRepository) || len(gaps) != 1 || !strings.Contains(gaps[0], "left out") || !slices.Equal(pending, want) {
+				t.Fatalf("pending %v, gaps %q, err %v", pending, gaps, err)
+			}
+		})
 	}
 }
 
@@ -634,5 +890,70 @@ func TestOSUpdatesAlertAgainOnlyForAWorseRating(t *testing.T) {
 	worse := osUpdatesFinding([]osUpdate{{"a.noarch", "2", "Moderate"}, {"b.noarch", "2", "Critical"}})
 	if one.Key() != two.Key() || one.Key() == worse.Key() {
 		t.Fatalf("keys %q, %q, %q", one.Key(), two.Key(), worse.Key())
+	}
+}
+
+func TestFedoraDNF5SecurityUpdates(t *testing.T) {
+	// Captured fields from Fedora 44. DNF5 caches the zchunk variant of
+	// updateinfo and writes its solver files inside each repo directory.
+	h := newDNFHost(t, osUpdateCapture{
+		"repos": "repo id               repo name\nupdates               Fedora 44 - aarch64 - Updates\n",
+		"advisory": `[
+          {"name":"FEDORA-2026-09fb7171e0","type":"security","severity":"Important","nevra":"dnf5-plugins-5.4.10.0-1.fc44.aarch64","buildtime":1797470667}
+        ]`,
+		"upgrades": "csm updates dnf5-plugins 5.4.10.0-1.fc44 aarch64\ncsm updates curl 8.18.0-17.fc44 aarch64\n",
+	})
+	repo := h.repo("updates", "7608c6d2bd2ece7d", false, time.Hour)
+	// A top-level solver file belongs to DNF4. DNF5 should only see
+	// downloaded metadata from the system cache.
+	if err := os.WriteFile(filepath.Join(h.cache, "updates.solv"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index := `<repomd><data type="updateinfo"><location href="repodata/a.xml.zst"/></data><data type="updateinfo_zck"><location href="repodata/b.xml.zck"/></data></repomd>`
+	for file, content := range map[string]string{"repomd.xml": index, "b.xml.zck": "cached"} {
+		if err := os.WriteFile(filepath.Join(repo, "repodata", file), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := cmdExec.(*mockCmd)
+	inner := runner.runContextStdout
+	runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "dnf" {
+			var cache string
+			for _, arg := range args {
+				if value, ok := strings.CutPrefix(arg, "--setopt=cachedir="); ok {
+					cache = value
+				}
+			}
+			if cache == "" || cache == h.cache || !slices.Contains(args, "-C") || !slices.Contains(args, "--setopt=system_cachedir="+cache) || !slices.Contains(args, "--setopt=persistdir="+cache) {
+				t.Errorf("DNF5 must use a private cache and offline mode: %v", args)
+			}
+			if slices.Contains(args, "advisory") {
+				if _, err := os.Lstat(filepath.Join(cache, "updates.solv")); !os.IsNotExist(err) {
+					t.Errorf("DNF5 shares a system solver file: %v", err)
+				}
+				dest := filepath.Join(cache, filepath.Base(repo))
+				if st, err := os.Lstat(dest); err != nil || !st.IsDir() {
+					t.Fatal("solver directory is not private")
+				}
+				if target, err := os.Readlink(filepath.Join(dest, "repodata")); err != nil || target != filepath.Join(repo, "repodata") || !slices.Contains(args, "--json") {
+					t.Fatalf("metadata or JSON option missing: %q, %v", target, args)
+				}
+			}
+			if slices.Contains(args, "repoquery") && !strings.HasSuffix(args[len(args)-1], `\n`) {
+				t.Error("missing DNF5 row separator")
+			}
+		}
+		return inner(ctx, name, args...)
+	}
+	pending, gaps, err := dnfSecurityUpdates(context.Background(), h.cache, true)
+	want := []osUpdate{{"dnf5-plugins.aarch64", "5.4.10.0-1.fc44", "Important"}}
+	if err != nil || len(gaps) != 0 || !slices.Equal(pending, want) {
+		t.Fatalf("updates %v, gaps %v, err %v", pending, gaps, err)
+	}
+	for _, bad := range []string{"", "null", "[{}]", `[{"type":"security","nevra":"bad"}]`} {
+		if _, _, err := advisoryVersions([]string{bad}, true); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }

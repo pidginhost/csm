@@ -260,7 +260,7 @@ func debianInstalled(ctx context.Context, names []string, info platform.Info) ([
 	}
 	var packages []packagedFiles
 	var current *packagedFiles
-	release := string(info.OS) + ":" + info.OSVersion
+	shipped := debianShippedPrivilegeBits(info)
 	readable := false
 	for _, line := range strings.Split(string(out), "\n") {
 		if entry, ok := strings.CutPrefix(line, inventoryMark); ok {
@@ -296,7 +296,7 @@ func debianInstalled(ctx context.Context, names []string, info platform.Info) ([
 		if !strings.HasPrefix(path, "/") {
 			complete = false
 		} else if current != nil {
-			current.bits[path] = debianShippedPrivilegeBits(release, path)
+			current.bits[path] = shipped[path]
 		}
 	}
 	if !readable {
@@ -359,9 +359,22 @@ var debianPrivilegedPrograms = map[string]os.FileMode{
 	"ubuntu:23.10:/bin/wall": os.ModeSetgid,
 }
 
-func debianShippedPrivilegeBits(release, path string) os.FileMode {
-	path = strings.TrimPrefix(path, "/usr")
-	return debianPrivilegedPrograms[path] | debianPrivilegedPrograms[release+":"+path]
+// On derivatives and unlisted releases, accept bits shipped by any known
+// release for the same program. Expand both spellings here so a package
+// path can only match a full path, never part of a release label.
+func debianShippedPrivilegeBits(info platform.Info) map[string]os.FileMode {
+	known := knownDebianPrivilegeBits(info)
+	release := string(info.OS) + ":" + info.OSVersion + ":"
+	bits := make(map[string]os.FileMode, 2*len(debianPrivilegedPrograms))
+	for entry, mode := range debianPrivilegedPrograms {
+		prefix, path, _ := strings.Cut(entry, "/")
+		if known && prefix != "" && prefix != release {
+			continue
+		}
+		bits["/"+path] |= mode
+		bits["/usr/"+path] |= mode
+	}
+	return bits
 }
 
 func rpmVerify(ctx context.Context, pkg, _ string) ([]packageFileChange, bool) {

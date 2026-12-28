@@ -71,6 +71,7 @@ var suites = []suite{
 var gates = []suite{
 	// The package checks are recorded in the report that carries the waiver.
 	{"cPanel package install and upgrade", unlessWaived(func(string) (outcome, error) { return outcome{verdict: passed}, nil })},
+	{"Fedora RPM install and removal", serviceGate("gate-results/fedora-rpm.txt")},
 	{"Packaged service under systemd", serviceGate(".cache/systemd-account-roots/result")},
 	{"Unit tests with coverage", textGate("gate-results/coverage-total.txt", coverTotal)},
 	{"Lint", sarifGate("gate-results/lint.sarif", "golangci-lint")},

@@ -60,6 +60,7 @@ func passingReports() map[string]string {
 		"dist/integ-cpanel.log":                           hostLog("almalinux 8.10", "4.18.0-553.186.1.el8_10.x86_64"),
 		"dist/cpanel-release.json":                        coverage,
 		".cache/systemd-account-roots/result":             "PASS\n",
+		"gate-results/fedora-rpm.txt":                     "PASS\n",
 		"gate-results/lint.sarif":                         strings.Replace(cleanSARIF, "gosec", "golangci-lint", 1),
 		"gate-results/lint-tagged.sarif":                  strings.Replace(cleanSARIF, "gosec", "golangci-lint", 1),
 		"gosec.sarif":                                     cleanSARIF,
@@ -124,6 +125,7 @@ Integration, cPanel        pass    1       1        0       almalinux 8.10  4.18
 
 GATE                                RESULT
 cPanel package install and upgrade  pass
+Fedora RPM install and removal      pass
 Packaged service under systemd      pass
 Unit tests with coverage            pass
 Lint                                pass
@@ -231,6 +233,7 @@ func TestSummaryRefusesFailedAndIncompleteResults(t *testing.T) {
 		{"called vulnerability", "gate-results/govulncheck.sarif", strings.Replace(passingReports()["gate-results/govulncheck.sarif"], `"results":[]`, `"results":[{"level":"error"}]`, 1), "fail"},
 		{"analyser without results", "gosec.sarif", strings.Replace(cleanSARIF, `,"results":[]`, "", 1), "missing"},
 		{"analyser without runs", "gosec.sarif", `{"version":"2.1.0","runs":[]}`, "missing"},
+		{"Fedora RPM failed", "gate-results/fedora-rpm.txt", "FAIL\n", "fail"},
 		{"service failed", ".cache/systemd-account-roots/result", "FAIL\n", "fail"},
 		{"service not run", ".cache/systemd-account-roots/result", "NOT RUN\n", "missing"},
 		{"private-term scan skipped", "gate-results/fixtures.txt", "282 fixture file(s) checked; no disallowed IPv4 literals.\nprivate-term scan skipped: no terms file\n", "missing"},
