@@ -36,7 +36,7 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.QuarantineFiles || cfg.ObserveMode() {
 		return nil
 	}
-	var rewrites map[string]*alert.Finding
+	var latest map[string]int
 	var responses []*alert.Finding
 	var candidates []alert.Finding
 	for i, f := range findings {
@@ -44,13 +44,10 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 			continue
 		}
 		if !f.FileRewriteAt.IsZero() && !f.ScanCarryForward {
-			if rewrites == nil {
-				rewrites = make(map[string]*alert.Finding)
+			if latest == nil {
+				latest = make(map[string]int)
 			}
-			path := filepath.Clean(f.FilePath)
-			if prev := rewrites[path]; prev == nil || f.Timestamp.After(prev.Timestamp) {
-				rewrites[path] = &findings[i]
-			}
+			latest[filepath.Clean(f.FilePath)] = -1
 		}
 		// A signature or YARA match only covers the path if it passed judgment.
 		if f.AutoFileResponseEvaluated ||
@@ -71,30 +68,25 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 	// the batch. Choose after filtering so a repeat cannot win.
 	for i := range candidates {
 		f := &candidates[i]
-		if prev := rewrites[f.FilePath]; prev != nil && !f.ScanCarryForward && f.Timestamp.After(prev.Timestamp) {
-			// The output below reuses candidates, so keep a separate copy.
-			current := *f
-			rewrites[f.FilePath] = &current
+		if prev, ok := latest[f.FilePath]; ok && !f.ScanCarryForward && (prev < 0 || f.Timestamp.After(candidates[prev].Timestamp)) {
+			latest[f.FilePath] = i
 		}
 	}
 	seen := make(map[string]bool)
 	for _, response := range responses {
 		path := filepath.Clean(response.FilePath)
-		if !earlierPHPWrite(response, rewrites[path]) {
-			seen[path] = true
+		if i, ok := latest[path]; ok && i >= 0 && earlierPHPWrite(response, &candidates[i]) {
+			continue
 		}
+		seen[path] = true
 	}
 	out := candidates[:0]
-	for _, f := range candidates {
+	for i, f := range candidates {
 		if seen[f.FilePath] || f.RealtimeFileResponse != nil && f.RealtimeFileResponse.Load() {
 			continue
 		}
-		if current := rewrites[f.FilePath]; current != nil {
-			// Replay loses the response pointer. Even identical bytes
-			// can belong to distinct writers across two checks.
-			if f.ScanCarryForward || earlierPHPWrite(&f, current) || realtimePHPChecks[current.Check] && f.Timestamp.Before(current.Timestamp) {
-				continue
-			}
+		if current, ok := latest[f.FilePath]; ok && i != current {
+			continue
 		}
 		seen[f.FilePath] = true
 		out = append(out, f)
@@ -105,7 +97,7 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 // Keep other responses from the same event even when they arrived first.
 // Pending replay has only the digest and the time of the observation.
 func earlierPHPWrite(f, current *alert.Finding) bool {
-	if current == nil || f.Timestamp.After(current.Timestamp) {
+	if f.Timestamp.After(current.Timestamp) {
 		return false
 	}
 	if f.RealtimeFileResponse != nil && current.RealtimeFileResponse != nil {

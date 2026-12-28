@@ -1937,9 +1937,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// A startup hold can span a file cooldown. Superseded evidence must
 	// not undo a dismissal of the current file. Other checks still need
 	// every observation before deduplication.
-	findings = d.store.ReconcileDismissedContent(currentFileReports(findings))
+	findings = d.store.ReconcileQueuedContent(currentFileReports(findings))
 	preserveEscalationResponseProvenance(findings)
 	suppressions := d.store.LoadSuppressions()
+	escalationSources := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, findings, suppressions)...)
 	// A scan marks what it already cleaned, so this acts on what the realtime
 	// watcher reported. It runs before alert dedup, which would drop a new
 	// injection that shares its key with such a scan finding.
@@ -1958,7 +1959,6 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	d.revokeCompromisedStanding(remediableFindings)
 	// Suppressed checks do not promise a response, but an already evaluated
 	// response must survive suppression and deduplication of its finding.
-	escalationSources := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, auditSources, suppressions)...)
 	queueEscalations := func(responses []alert.Finding) {
 		for _, batch := range [][]alert.Finding{auditSources, responses} {
 			for _, f := range batch {
