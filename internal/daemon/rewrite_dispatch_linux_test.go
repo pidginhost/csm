@@ -281,12 +281,21 @@ func TestHeldRewriteShutdownWithNewerReport(t *testing.T) {
 }
 
 func TestHeldRewriteOlderReplayKeepsAcknowledgement(t *testing.T) {
-	first, parked := heldFileReports(t)
-	current := first
-	current.Timestamp = parked.Timestamp.Add(2 * alertDedupTTL)
-	current.FileRewriteAt = current.Timestamp
-	for _, mode := range []string{"dismissed", "listed before dispatch", "baseline", "newer direct report"} {
+	first, last := heldFileReports(t)
+	for _, mode := range []string{
+		"dismissed", "listed before dispatch", "baseline", "newer direct report",
+		"dismissed ordinary", "baseline ordinary", "parked ordinary", "both ordinary",
+		"carried", "unknown", "undo", "adopted",
+	} {
 		t.Run(mode, func(t *testing.T) {
+			parked, current := last, first
+			current.Timestamp = parked.Timestamp.Add(2 * alertDedupTTL)
+			if mode != "dismissed ordinary" && mode != "baseline ordinary" && mode != "both ordinary" {
+				current.FileRewriteAt = current.Timestamp
+			}
+			if mode == "parked ordinary" || mode == "both ordinary" {
+				parked.FileRewriteAt = time.Time{}
+			}
 			cfg, hook := emailRepeatSetup(t)
 			openStoreForTest(t)
 			d := openRepeatDaemon(t, cfg)
@@ -295,14 +304,43 @@ func TestHeldRewriteOlderReplayKeepsAcknowledgement(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch mode {
-			case "baseline":
+			case "baseline", "baseline ordinary":
 				d.store.SetBaseline([]alert.Finding{current})
+			case "adopted":
+				unknown := current
+				unknown.ContentSHA256 = ""
+				unknown.Timestamp = first.Timestamp
+				unknown.FileRewriteAt = time.Time{}
+				d.store.SetBaseline([]alert.Finding{unknown})
+				d.dispatchBatch([]alert.Finding{current})
+			case "carried", "unknown", "undo":
+				d.store.SetBaseline([]alert.Finding{current})
+				later := parked
+				later.Timestamp = current.Timestamp.Add(3 * alertDedupTTL)
+				later.FileRewriteAt = later.Timestamp
+				if mode == "undo" {
+					d.store.SetLatestFindings([]alert.Finding{later})
+					undo := d.store.DismissFindingWithUndo(later.Key())
+					if !d.store.Acknowledged(later) || !d.store.UndoDismiss(undo) {
+						t.Fatal("could not undo dismissal over a baseline")
+					}
+				} else {
+					later.ScanCarryForward = mode == "carried"
+					if mode == "unknown" {
+						later.ContentSHA256 = ""
+					}
+					d.store.SetBaseline([]alert.Finding{later})
+				}
 			case "listed before dispatch":
 				d.store.SetLatestFindings([]alert.Finding{current})
 				d.store.DismissFindingWithUndo(current.Key())
 			default:
 				dismissListed(d, current)
 			}
+			if err := d.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			d = openRepeatDaemon(t, cfg)
 			d.replayPendingFindings()
 			if !d.store.Acknowledged(current) || d.store.Acknowledged(parked) || hook.count(parked.Message) != 0 || historyCount(d) != 0 || len(*calls) != 0 {
 				t.Fatal("an older parked rewrite undid a current acknowledgement")
@@ -323,9 +361,51 @@ func TestHeldRewriteOlderReplayKeepsAcknowledgement(t *testing.T) {
 	}
 }
 
+func TestHeldRewriteQueuedContentKeepsOnlyFreshReports(t *testing.T) {
+	first, last := heldFileReports(t)
+	for _, f := range []*alert.Finding{&first, &last} {
+		f.Check, f.Severity = "obfuscated_php_realtime", alert.Critical
+		f.RealtimeFileResponse = new(atomic.Bool)
+	}
+	for _, order := range []string{"older first", "newer first"} {
+		t.Run(order, func(t *testing.T) {
+			cfg, hook := emailRepeatSetup(t)
+			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			openStoreForTest(t)
+			d := openRepeatDaemon(t, cfg)
+			calls := stubQueueCompanionSweeps(t)
+			current := last
+			current.FileRewriteAt = time.Time{}
+			dismissListed(d, current)
+			fresh := first
+			fresh.Timestamp = current.Timestamp.Add(time.Second)
+			fresh.ContentSHA256 = strings.Repeat("c", 64)
+			fresh.RealtimeFileResponse = new(atomic.Bool)
+			batch := []alert.Finding{first, fresh}
+			if order == "newer first" {
+				batch[0], batch[1] = batch[1], batch[0]
+			}
+			d.dispatchBatch(batch)
+			rows, n := d.store.ReadHistory(10, 0)
+			if n != 1 || len(rows) != 1 || rows[0].ContentSHA256 != fresh.ContentSHA256 || hook.count(fresh.Message) != 1 {
+				t.Fatal("queued content replaced a newer alert")
+			}
+			if len(*calls) != 1 || len((*calls)[0]) != 1 || (*calls)[0][0].ContentSHA256 != fresh.ContentSHA256 {
+				t.Fatal("response used superseded content")
+			}
+			if len(d.phpEscalations) != 1 {
+				t.Fatalf("got %d PHP analyses, want one", len(d.phpEscalations))
+			}
+			if got := <-d.phpEscalations; got.ContentSHA256 != fresh.ContentSHA256 || got.RealtimeFileResponse != fresh.RealtimeFileResponse {
+				t.Fatal("PHP analysis used superseded content")
+			}
+		})
+	}
+}
+
 func TestHeldRewritePHPUsesLatestCheck(t *testing.T) {
 	first, last := heldFileReports(t)
-	for _, mode := range []string{"live", "replay", "earlier refusal", "same event", "claimed", "seen later check"} {
+	for _, mode := range []string{"live", "replay", "earlier refusal", "same event", "claimed", "seen later check", "seen later rewrite"} {
 		for _, order := range []string{"older first", "newer first"} {
 			t.Run(mode+"/"+order, func(t *testing.T) {
 				cfg, _ := emailRepeatSetup(t)
@@ -340,6 +420,9 @@ func TestHeldRewritePHPUsesLatestCheck(t *testing.T) {
 				newer.ProcessInfo = "latest"
 				if mode == "replay" {
 					newer.ContentSHA256 = older.ContentSHA256
+				}
+				if mode == "seen later rewrite" {
+					newer.FileRewriteAt = newer.Timestamp
 				}
 				batch := []alert.Finding{older, newer}
 				if order == "newer first" {
@@ -362,7 +445,7 @@ func TestHeldRewritePHPUsesLatestCheck(t *testing.T) {
 				case "claimed":
 					newer.RealtimeFileResponse.Store(true)
 					want = 0
-				case "seen later check":
+				case "seen later check", "seen later rewrite":
 					d.store.Update([]alert.Finding{newer})
 					selected = older
 				}

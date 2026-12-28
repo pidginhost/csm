@@ -2785,22 +2785,20 @@ A dismissal of a finding is bound to the content it was made for. The rules belo
 - An explicit new hash replaces the earlier one.
 - Findings absent from the new baseline are still removed.
 
-`ReconcileDismissedContent` accepts fresh content evidence only. Empty hashes and `ScanCarryForward` snapshots neither adopt content nor revoke a dismissal.
+The baseline or dismissal records when CSM observed the file it covers, if known. Empty hashes and `ScanCarryForward` snapshots neither advance that time nor revoke a dismissal.
 
 Revocation deletes the entry, which invalidates pending delivery and resolution callbacks tied to it. Finding keys and fingerprints stay unchanged.
 
-The daemon calls `ReconcileDismissedContent` in two places:
+The daemon checks content before deduplication, `FilterNew` and delivery.
 
-- in `dispatchBatch`, before deduplication, `FilterNew` and delivery;
-- in `respondToInitialScan`, before filtering and delivery.
-
-Every observation in the batch contributes content evidence, even when notification deduplication keeps only one finding.
+- `dispatchBatch` uses `ReconcileQueuedContent` to drop reports older than the acknowledged file. For a key with a verified rewrite, the latest direct observation supplies the evidence. Audit keeps the full batch.
+- `respondToInitialScan` uses `ReconcileDismissedContent` to check every fresh observation, regardless of timestamp.
 
 For an ended dismissal, the call returns the batch without that key's hashless, carried or already dismissed observations, so deduplication keeps the new content. It logs the ended dismissal with the key quoted, so file names cannot inject log lines or terminal controls.
 
 The initial scan retains the full batch in history and audit, including the observations omitted from notification and response. Pending shutdown findings retain `ScanCarryForward` in their private storage format, so replay cannot treat stale content as fresh.
 
-Undo restores the earlier content hash only when the dismissal created the baseline or changed its content. Content adopted after a dismissal that left it alone survives the undo.
+Undo restores the previous hash and observation time when the dismissal created the baseline or changed either value. Content adopted after a dismissal that left it alone survives the undo.
 
 ### Stored references and the baseline
 

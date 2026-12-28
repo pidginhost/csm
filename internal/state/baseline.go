@@ -287,6 +287,7 @@ func (s *Store) CommitBaseline(findings []alert.Finding) error {
 			continue
 		}
 		content := f.ContentSHA256
+		observed := observedFileTime(f)
 		if content == "" {
 			entry := next[key]
 			if entry == nil {
@@ -294,11 +295,12 @@ func (s *Store) CommitBaseline(findings []alert.Finding) error {
 			}
 			if entry != nil {
 				content = entry.ContentSHA256
+				observed = entry.ContentObservedAt
 			}
 		}
 		next[key] = &Entry{
 			Hash: findingHash(f), FirstSeen: now, LastSeen: now, IsBaseline: true,
-			ContentSHA256: content, LastFileRewrite: f.FileRewriteAt,
+			ContentSHA256: content, ContentObservedAt: observed,
 		}
 	}
 	save := func() error {
