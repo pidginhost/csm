@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"debug/elf"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +59,9 @@ const (
 // preloadMaps lists the files this process has mapped. Go reads it by system
 // call, past any library that replaces the C library's functions.
 var preloadMaps = "/proc/self/maps"
+
+// preloadProgram is the program file of this process.
+var preloadProgram = "/proc/self/exe"
 
 // preloadCheck is the open question about entries that are off the list.
 type preloadCheck struct {
@@ -173,8 +177,45 @@ func readPreloadCheck() (check preloadCheck, saved []byte, err error) {
 	return check, saved, nil
 }
 
+// ownLibraries lists the system libraries this program loads without any list.
+// They sit beside the loader, whose path the program names itself. It returns
+// none if that cannot be read, so that every loaded library counts.
+func ownLibraries() []os.FileInfo {
+	program, err := elf.Open(preloadProgram)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = program.Close() }()
+	section := program.Section(".interp")
+	if section == nil {
+		return nil
+	}
+	name, err := section.Data()
+	if err != nil {
+		return nil
+	}
+	loader, err := filepath.EvalSymlinks(strings.TrimRight(string(name), "\x00"))
+	if err != nil {
+		return nil
+	}
+	needed, err := program.ImportedLibraries()
+	if err != nil {
+		return nil
+	}
+	var own []os.FileInfo
+	for _, library := range needed {
+		if strings.Contains(library, "/") {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(filepath.Dir(loader), library)); err == nil {
+			own = append(own, info)
+		}
+	}
+	return own
+}
+
 // preloadLoaded reports why this process cannot get an honest answer about
-// names: it has one of their libraries loaded.
+// names: it has one of their libraries loaded, and only the list explains that.
 func preloadLoaded(names []string) error {
 	data, err := os.ReadFile(preloadMaps)
 	if err != nil {
@@ -191,8 +232,12 @@ func preloadLoaded(names []string) error {
 		mapped[fields[3]+" "+fields[4]] = true
 		mapped[strings.TrimSuffix(strings.TrimSuffix(line[slash:], "\n"), " (deleted)")] = true
 	}
+	own := ownLibraries()
 	for _, name := range names {
 		lib, _ := inspectPreloadLibrary(name)
+		if lib.file != nil && slices.ContainsFunc(own, func(info os.FileInfo) bool { return os.SameFile(info, lib.file) }) {
+			continue
+		}
 		keys := append([]string{name}, lib.names...)
 		if lib.file != nil {
 			if st, ok := lib.file.Sys().(*syscall.Stat_t); ok {

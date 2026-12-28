@@ -370,6 +370,77 @@ func TestPreloadLoadedReadsItsOwnMappings(t *testing.T) {
 	}
 }
 
+// CSM loads the C library with or without a list, so naming it there must not
+// shield the entry beside it. A copy elsewhere can only come from the list.
+func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
+	oldMaps, oldProgram := preloadMaps, preloadProgram
+	t.Cleanup(func() { preloadMaps, preloadProgram = oldMaps, oldProgram })
+	preloadProgram = "/bin/sh"
+	var libc string
+	for _, path := range []string{"/lib64/libc.so.6", "/lib/x86_64-linux-gnu/libc.so.6", "/lib/aarch64-linux-gnu/libc.so.6"} {
+		if _, err := os.Stat(path); err == nil {
+			libc = path
+		}
+	}
+	if libc == "" {
+		t.Fatal("no C library to list")
+	}
+	mapped := func(t *testing.T, dir string, paths ...string) {
+		t.Helper()
+		preloadMaps = filepath.Join(dir, "maps")
+		var text strings.Builder
+		for _, path := range paths {
+			real, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&text, "7f1-7f2 r-xp 00000000 fd:01 1 %s\n", real)
+		}
+		putFile(t, preloadMaps, text.String())
+	}
+
+	t.Run("removes the other entry", func(t *testing.T) {
+		h, st, _, calls, known := preloadAttack(t, almaHost)
+		liar := h.library(t, "liar.so")
+		h.owned, h.liars = []string{libc}, []string{liar}
+		putFile(t, h.file, known+libc+"\n"+liar+"\n")
+		mapped(t, h.dir, libc)
+		removed, unverified := h.respond(t, st)
+		if len(removed) != 1 || !strings.Contains(removed[0], liar) || len(unverified) != 0 || *calls != 2 {
+			t.Errorf("removed %q, unverified %q, %d workers", removed, unverified, *calls)
+		}
+		if got := h.content(t); got != known+libc+"\n" {
+			t.Errorf("content = %q", got)
+		}
+	})
+	t.Run("still refuses a loaded entry", func(t *testing.T) {
+		h := newPreloadHost(t)
+		liar, impostor := h.library(t, "liar.so"), h.library(t, "libc.so.6")
+		for _, path := range []string{liar, impostor} {
+			mapped(t, h.dir, libc, path)
+			if err := preloadLoaded([]string{libc, path}); err == nil || !strings.Contains(err.Error(), path) {
+				t.Errorf("%s: %v, want a refusal", path, err)
+			}
+		}
+	})
+	t.Run("a library the program does not name", func(t *testing.T) {
+		h := newPreloadHost(t)
+		other := filepath.Join(filepath.Dir(libc), "libresolv.so.2")
+		mapped(t, h.dir, libc, other)
+		if err := preloadLoaded([]string{other}); err == nil {
+			t.Error("trusted a system library that only the list can have loaded")
+		}
+	})
+	t.Run("an unreadable program", func(t *testing.T) {
+		h := newPreloadHost(t)
+		preloadProgram = h.library(t, "broken")
+		mapped(t, h.dir, libc)
+		if err := preloadLoaded([]string{libc}); err == nil {
+			t.Error("trusted a library without knowing what the program loads")
+		}
+	})
+}
+
 // Whatever point a crash hits, the next start puts the packaged entry back and
 // the recorded command restores the old list.
 func TestPreloadCrashDuringTheCheck(t *testing.T) {
