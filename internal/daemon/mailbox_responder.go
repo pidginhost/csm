@@ -326,7 +326,13 @@ func stolenLoginResponses(cfg *config.Config, findings []alert.Finding) []alert.
 		if !isStolenLogin(f) {
 			continue
 		}
-		subject := loginMailbox(f.Mailbox)
+		// The default backend is also present on hosts without cPanel.
+		// There, an alternate separator names a different login.
+		cpanel := activeMailBackend.name() == "cpanel" && hostHasMailBackend()
+		subject := f.Mailbox
+		if cpanel {
+			subject = loginMailbox(subject)
+		}
 		if subject == "" {
 			continue
 		}
@@ -339,7 +345,7 @@ func stolenLoginResponses(cfg *config.Config, findings []alert.Finding) []alert.
 			// The cPanel account's own login opens cPanel and every mailbox.
 			// Guessed after a brute-force run, its outgoing mail is held; a
 			// few failures may be the owner mistyping, so those only alert.
-			if f.BruteForced && activeMailBackend.name() == "cpanel" && hostHasMailBackend() {
+			if f.BruteForced && cpanel {
 				out = append(out, holdCrackedAccount(cfg, subject, f)...)
 			}
 			continue
@@ -407,8 +413,8 @@ func loginMailbox(name string) string {
 	return name
 }
 
-// mailboxLoginNames expands aliases only for revocation. Customer summaries
-// and per-name limits keep the spelling recorded at login.
+// Customer summaries and per-name limits keep the spelling recorded at
+// login. Compromise checks and revocation also need the other spellings.
 func mailboxLoginNames(account string) []string {
 	mailbox := normalizeSprayMailbox(loginMailbox(strings.TrimSpace(account)))
 	names := []string{mailbox}

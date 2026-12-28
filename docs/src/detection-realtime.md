@@ -765,6 +765,10 @@ A mail login after failed logins on the same mailbox raises `mail_account_compro
 
 Failures count only inside the tracker window and on the same mailbox. Only trusted login observations add a sign. An address with prior standing on the mailbox or established history on several other mailboxes raises a High advisory with no sign. Its advisory cannot silence a later login that adds evidence.
 
+On cPanel, `user@example.com`, `user+example.com` and `user%example.com` name one mailbox. IMAP and POP3 share a count. SMTP keeps a separate count. Both include all three spellings. When CSM withdraws login standing for a password crack, it clears all three. Other hosts keep the names separate.
+
+With `mail_bruteforce_threshold: 0`, IMAP and POP3 still report a login after repeated failures. That finding alone stays High. The per-window limit on login standing is off. The daily limit still applies.
+
 A guessed login (at least `mail_bruteforce_threshold` failures, or `smtp_bruteforce_threshold` for SMTP) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign, and a replayed High finding adds none.
 
 This sign uses the logged login time, including when a backlog is read. Expired logins and logins from before a mailbox's release do not become new evidence. The resulting incident records which hosting account owns the mailbox. The response uses that record even if the general account lookup is unavailable or stale.
@@ -860,6 +864,7 @@ The slow brute-force block downgrades to `mail_bruteforce_suspected` only when t
 |---------|-------|
 | `mail_bruteforce` | At most one per address per suppression period |
 | `mail_account_compromised` | At most one per login |
+| Another login after repeated failures on the same mailbox | Once per suppression period across SMTP, IMAP and POP3 for the same kind of alert. A repeat does not extend the period |
 | The High advisory for a login after failures on other mailboxes | Once per address and mailbox per memory window, so a client that polls every few minutes does not repeat it |
 | In observe mode, a login after a missing name that several networks tried | The same limit as the High advisory |
 

@@ -848,6 +848,8 @@ Set `auto_response.suspend_mailboxes: false` to keep every finding and incident 
 | Confirmed sending abuse, such as a Critical `email_compromised_account` finding | CSM can suspend the mailbox on this finding alone, even after it reaches the hourly suspension limit. A weaker sign, such as a forged sender, needs other evidence. |
 | A login by the cPanel account's own username | Names no mailbox. After `mail_bruteforce_threshold` failures (`smtp_bruteforce_threshold` for SMTP) CSM holds the account's outgoing mail, since that password also opens cPanel and every mailbox. A Critical `email_mailbox_response` finding says what was done. After fewer failures it only alerts. |
 
+With `mail_bruteforce_threshold: 0`, an IMAP or POP3 login after repeated failures needs other evidence to suspend a mailbox. It cannot trigger an account hold on its own.
+
 Account logins older than the mailbox evidence retention period do not trigger holds.
 
 ### What CSM does
