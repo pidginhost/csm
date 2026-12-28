@@ -12,8 +12,7 @@ import (
 )
 
 // Re-checks for the non-WordPress CMS findings look at every install of the
-// account in the layouts the scanner discovers: the account's public_html and
-// each folder directly under its home. Each install is queried with its own
+// account in the layouts the scanner discovers. Each install is queried with its own
 // database login and endpoint, the ones the scanner used. Root on the local
 // server could read a same-named schema that is not the install's database.
 
@@ -34,7 +33,7 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 	}
 	// Glob discards filesystem errors, so an inaccessible addon could vanish
 	// from the inventory and let a clean site clear its finding.
-	entries, err := osFS.ReadDir(home)
+	entries, err := cmsReadDir(ctx, home, cmsAccountEntryLimit)
 	if err != nil {
 		return nil, false
 	}
@@ -69,13 +68,30 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 		}
 		paths = append(paths, path)
 	}
+	index := lookupCMSInventory(ctx, account)
+	markers := []string{rel}
+	if rel == "app/etc" {
+		markers = cmsMarkers["app"]
+	}
+	for _, marker := range markers {
+		coverage := index.discovery(marker)
+		if coverage.incomplete || len(coverage.unread) != 0 {
+			return nil, false
+		}
+		for _, path := range index.files[marker] {
+			if rel == "app/etc" {
+				path = filepath.Dir(path)
+			}
+			paths = append(paths, path)
+		}
+	}
 	var installs []wpDBCreds
 	type installKey struct {
 		login  mysqlclient.Creds
 		prefix string
 	}
 	seen := map[installKey]bool{}
-	for _, path := range paths {
+	for _, path := range uniqueStrings(paths) {
 		if ctx.Err() != nil {
 			return nil, false
 		}
@@ -186,7 +202,7 @@ func cmsVerifyNamedRow(installs []wpDBCreds, table, nameCol, valueCol, name stri
 }
 
 func drupalVerifyInstall(ctx context.Context, path string) (wpDBCreds, bool, error) {
-	// public_html is three folders up from sites/default/settings.php.
+	// The site root is three folders up from sites/default/settings.php.
 	matched, err := looksLikeDrupal8Plus(filepath.Dir(filepath.Dir(filepath.Dir(path))))
 	if err != nil || !matched {
 		return wpDBCreds{}, false, err

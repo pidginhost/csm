@@ -46,7 +46,7 @@ func (m *fakeJoomlaOS) ReadFile(name string) ([]byte, error) {
 	if name == "/home/alice/public_html/configuration.php" {
 		return []byte(m.body), nil
 	}
-	return nil, nil
+	return nil, os.ErrNotExist
 }
 
 // --- looksLikeJoomlaConfig ------------------------------------------------

@@ -54,7 +54,7 @@ func (m *fakeOpenCartOS) ReadFile(name string) ([]byte, error) {
 		}
 		return []byte(m.adminBody), nil
 	}
-	return nil, nil
+	return nil, os.ErrNotExist
 }
 
 // --- looksLikeOpenCart ----------------------------------------------------

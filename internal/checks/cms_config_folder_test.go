@@ -67,14 +67,15 @@ func TestCMSConfigRefusalOnlyMarksLinkedSiteUnread(t *testing.T) {
 		"bob/site/app/config/parameters.php": prestashopParametersPHP("ps_"),
 		// If a marker probe reads these files it will report "not a CMS"
 		// instead of preserving the unread site's findings.
-		"bob/site/other/configuration.php":      "<?php",
-		"bob/site/other/config.php":             "<?php",
-		"bob/site/other/config/defines.inc.php": "<?php",
-		"bob/site/other/app/etc/local.xml":      canonicalM1XML(),
+		// Keep the target beyond normal discovery so only the link reaches it.
+		"bob/site/deep/foreign/other/configuration.php":      "<?php",
+		"bob/site/deep/foreign/other/config.php":             "<?php",
+		"bob/site/deep/foreign/other/config/defines.inc.php": "<?php",
+		"bob/site/deep/foreign/other/app/etc/local.xml":      canonicalM1XML(),
 	})
 	withAccountHomeRoots(t, root)
 	site, linked := filepath.Join(root, "bob/site"), filepath.Join(root, "alice/site")
-	if err := os.Symlink(filepath.Join(site, "other"), linked); err != nil {
+	if err := os.Symlink(filepath.Join(site, "deep/foreign/other"), linked); err != nil {
 		t.Fatal(err)
 	}
 	for owner, check := range map[string]CheckFunc{

@@ -87,7 +87,6 @@ Two gates are open:
 ## Priority 5 -- known coverage gaps
 
 - Account and CMS scans on hosts without cPanel
-- CMS discovery deeper than one directory below a document root
 - Email AV on Postfix hosts
 - SMTP logins have no crack detector
 - PHP Shield content checks stop at WordPress

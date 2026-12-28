@@ -23,8 +23,8 @@ import (
 // scanning it lands as a follow-up if any operator reports D7 sites
 // still in production.
 //
-// Discovery: glob /home/*/public_html/sites/default/settings.php
-// and confirm core/lib/Drupal.php exists in the site root --
+// Discovery checks sites/default/settings.php and confirms
+// core/lib/Drupal.php exists in the site root --
 // that file is the canonical D8+ marker (D7 has bootstrap.inc /
 // modules/ but no core/ directory).
 //
@@ -91,10 +91,9 @@ func (c drupalCreds) asWPDBCreds() wpDBCreds {
 // distinct enough that a generic dispatcher would be more
 // abstraction than a 4-CMS pipeline calls for.
 // scanDrupalInstall scans one discovered install and stamps its findings
-// with the owner resolved from the settings path. The display label stays
-// as before; an install outside every account root is not stamped.
+// with the owner resolved from the settings path.
 func scanDrupalInstall(ctx context.Context, path string, store *state.Store) []alert.Finding {
-	// public_html is three dirs up from sites/default/settings.php.
+	// The site root is three directories up from sites/default/settings.php.
 	publicHTML := filepath.Dir(filepath.Dir(filepath.Dir(path)))
 	matched, err := looksLikeDrupal8Plus(publicHTML)
 	if err != nil {
@@ -104,8 +103,7 @@ func scanDrupalInstall(ctx context.Context, path string, store *state.Store) []a
 	if !matched {
 		return nil
 	}
-	// /home/<account> is one level above public_html.
-	account := extractUser(filepath.Dir(publicHTML))
+	account, owned := cmsAccount(path)
 	creds, err := parseDrupalSettings(ctx, path)
 	if err != nil || creds.dbName == "" || creds.dbUser == "" {
 		markCheckIncomplete(ctx, "db_content_drupal")
@@ -119,8 +117,8 @@ func scanDrupalInstall(ctx context.Context, path string, store *state.Store) []a
 	findings := scanDrupalAdmins(store, account, creds)
 	findings = append(findings, scanDrupalConfig(account, creds)...)
 	findings = append(findings, scanDrupalContent(account, creds)...)
-	if owner, ok := installOwner(path); ok {
-		findings = stampTenantIDIfEmpty(findings, owner)
+	if owned {
+		findings = stampTenantIDIfEmpty(findings, account)
 	}
 	return findings
 }

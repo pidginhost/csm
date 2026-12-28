@@ -128,6 +128,8 @@ type wpInstallCache struct {
 	started   time.Time
 	mu        sync.Mutex
 	byAccount map[string]wpDiscovery
+	cmsMu     sync.Mutex
+	cms       map[string]*cmsInventory
 }
 
 // withWPInstallCache attaches the memo to a scan context. Only the runner does
@@ -140,6 +142,7 @@ func withWPInstallCache(ctx context.Context) context.Context {
 	}
 	return context.WithValue(ctx, wpInstallCacheKey{}, &wpInstallCache{
 		byAccount: make(map[string]wpDiscovery),
+		cms:       make(map[string]*cmsInventory),
 		started:   time.Now(),
 	})
 }
@@ -168,6 +171,9 @@ func lookupWPInstalls(ctx context.Context, account string) wpDiscovery {
 	// once should cost one walk, not two.
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	if ctx.Err() != nil {
+		return wpDiscovery{incomplete: true}
+	}
 	if cached, ok := cache.byAccount[key]; ok {
 		return cached
 	}
@@ -178,6 +184,127 @@ func lookupWPInstalls(ctx context.Context, account string) wpDiscovery {
 	}
 	cache.byAccount[key] = d
 	return d
+}
+
+func (d *wpDiscovery) resolve(path string) (string, error) {
+	resolved, err := canonicalWPInstallPath(path)
+	if err == nil && resolved != path {
+		if d.aliases == nil {
+			d.aliases = make(map[string][]string)
+		}
+		root := filepath.Dir(resolved)
+		d.aliases[root] = append(d.aliases[root], filepath.Dir(path))
+	}
+	return resolved, err
+}
+
+// A different adapter can have completed the shared inventory before the
+// WordPress worker starts. An account may have replaced a directory since.
+func (d *wpDiscovery) unchangedRoot(path string) bool {
+	current, err := canonicalWPInstallPath(path)
+	if err != nil || current != path {
+		d.addUnresolved(filepath.Dir(path))
+		return false
+	}
+	return true
+}
+
+func (index *cmsInventory) readPanel(ctx context.Context, scope string) {
+	d := &index.base
+	panelDomains := make(map[string][]string)
+	// cPanel publishes its actual domain-to-document-root map. It is
+	// authoritative for served roots and reaches layouts the home walk below
+	// cannot see, so it is consulted first.
+	vhostData, vhostErr := osFS.ReadFile(userdataDomainsPath)
+	if ctx.Err() != nil {
+		d.incomplete = true
+		return
+	}
+	domainMapComplete := false
+	switch {
+	case vhostErr == nil:
+		vhosts, complete := parseUserdataDomainRootsChecked(string(vhostData))
+		wildcardVhosts, wildcardComplete := parseWildcardUserdataDomainRootsChecked(string(vhostData))
+		vhosts = append(vhosts, wildcardVhosts...)
+		domainMapComplete = complete && wildcardComplete && len(vhosts) > 0
+		if !domainMapComplete {
+			d.incomplete = true
+		}
+		domainOwners := make(map[panelDomainKey]string, len(vhosts))
+		for _, vh := range vhosts {
+			if ctx.Err() != nil {
+				d.incomplete = true
+				return
+			}
+			root := filepath.Clean(vh.docroot)
+			home := homeAccountRoot(root)
+			if home == "" && docrootBelongsToCPanelUser(root, vh.user) {
+				home = wpInstallAccountRoot(filepath.Join(root, "wp-config.php"))
+			}
+			if home == "" || home == root || filepath.Base(home) != vh.user {
+				d.incomplete = true
+				domainMapComplete = false
+				continue
+			}
+			domainKey := panelDomainIdentity(vh.rawDomain)
+			if domainKey.name == "" {
+				// The row still maps its document root. Keep the name as
+				// written, so the ownership index knows whose list is short.
+				d.incomplete = true
+				panelDomains[vh.user] = append(panelDomains[vh.user], vh.rawDomain)
+			} else {
+				owner, exists := domainOwners[domainKey]
+				if exists && owner != vh.user {
+					// The map is meant to have one authoritative owner per
+					// domain. An ambiguous owner cannot safely support a
+					// tenant-boundary check.
+					d.incomplete = true
+					domainMapComplete = false
+				} else if !exists {
+					domainOwners[domainKey] = vh.user
+					panelDomains[vh.user] = append(panelDomains[vh.user], vh.rawDomain)
+				}
+			}
+
+			if scope != "" && vh.user != scope {
+				continue
+			}
+			mappedConfig := filepath.Join(root, "wp-config.php")
+			wpConfig, err := d.resolve(mappedConfig)
+			if err != nil {
+				if errors.Is(err, errWPDocrootMissing) {
+					// A link containing ".." can resolve differently from
+					// its cleaned form. A missing WordPress config alone
+					// cannot establish the absence of another CMS.
+					if _, statErr := osFS.Lstat(mappedConfig); errors.Is(statErr, fs.ErrNotExist) {
+						if _, dirErr := osFS.Stat(root); errors.Is(dirErr, fs.ErrNotExist) {
+							continue
+						}
+					}
+				}
+				d.addUnresolved(root)
+				continue
+			}
+			resolved := filepath.Dir(wpConfig)
+			if resolved == home || InJailMount(resolved) {
+				d.addUnresolved(root)
+				continue
+			}
+			if !index.mapped[resolved] {
+				index.mapped[resolved] = true
+				index.roots = append(index.roots, cmsDocroot{path: resolved, home: home})
+			}
+		}
+	case vhostMapFailureIsIncomplete(vhostErr):
+		d.incomplete = true
+	}
+	if ctx.Err() != nil {
+		d.incomplete = true
+		return
+	}
+	if domainMapComplete {
+		d.panelDomains = panelDomains
+	}
 }
 
 // discoverWPInstalls merges cPanel's document-root map with a walk of the
@@ -193,27 +320,12 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		scope = AccountFromContext(ctx)
 	}
 
-	var d wpDiscovery
 	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "")) {
-		d.incomplete = true
-		return d
+		return wpDiscovery{incomplete: true}
 	}
+	index := lookupCMSInventory(ctx, scope)
+	d := index.discovery("wp-config.php")
 	seen := make(map[string]bool)
-	mappedRoots := make(map[string]bool)
-	panelDomains := make(map[string][]string)
-
-	resolve := func(path string) (string, error) {
-		resolved, err := canonicalWPInstallPath(path)
-		if err == nil && resolved != path {
-			if d.aliases == nil {
-				d.aliases = make(map[string][]string)
-			}
-			root := filepath.Dir(resolved)
-			d.aliases[root] = append(d.aliases[root], filepath.Dir(path))
-		}
-		return resolved, err
-	}
-
 	add := func(path, owner string, state servedState, missingIsIncomplete bool) {
 		if seen[path] {
 			return
@@ -246,82 +358,14 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		})
 	}
 
-	// cPanel publishes its actual domain-to-document-root map. It is
-	// authoritative for served roots and reaches layouts the home walk below
-	// cannot see, so it is consulted first.
-	vhostData, vhostErr := osFS.ReadFile(userdataDomainsPath)
-	if ctx.Err() != nil {
-		return wpDiscovery{incomplete: true}
-	}
-	domainMapComplete := false
-	switch {
-	case vhostErr == nil:
-		vhosts, complete := parseUserdataDomainRootsChecked(string(vhostData))
-		wildcardVhosts, wildcardComplete := parseWildcardUserdataDomainRootsChecked(string(vhostData))
-		vhosts = append(vhosts, wildcardVhosts...)
-		domainMapComplete = complete && wildcardComplete && len(vhosts) > 0
-		if !domainMapComplete {
-			d.incomplete = true
+	for _, root := range index.roots {
+		if ctx.Err() != nil {
+			return wpDiscovery{incomplete: true}
 		}
-		domainOwners := make(map[panelDomainKey]string, len(vhosts))
-		for _, vh := range vhosts {
-			if ctx.Err() != nil {
-				return wpDiscovery{incomplete: true}
-			}
-			root := filepath.Clean(vh.docroot)
-			if !docrootBelongsToCPanelUser(root, vh.user) {
-				d.incomplete = true
-				domainMapComplete = false
-				continue
-			}
-			domainKey := panelDomainIdentity(vh.rawDomain)
-			if domainKey.name == "" {
-				// The row still maps its document root. Keep the name as
-				// written, so the ownership index knows whose list is short.
-				d.incomplete = true
-				panelDomains[vh.user] = append(panelDomains[vh.user], vh.rawDomain)
-			} else {
-				owner, exists := domainOwners[domainKey]
-				if exists && owner != vh.user {
-					// The map is meant to have one authoritative owner per
-					// domain. An ambiguous owner cannot safely support a
-					// tenant-boundary check.
-					d.incomplete = true
-					domainMapComplete = false
-				} else if !exists {
-					domainOwners[domainKey] = vh.user
-					panelDomains[vh.user] = append(panelDomains[vh.user], vh.rawDomain)
-				}
-			}
-
-			if scope != "" && vh.user != scope {
-				continue
-			}
-			mappedConfig := filepath.Join(root, "wp-config.php")
-			wpConfig, err := resolve(mappedConfig)
-			if err != nil {
-				if errors.Is(err, errWPDocrootMissing) {
-					// Check the original path too: a symlink target containing
-					// ".." can resolve differently from its cleaned form. Only
-					// the same absence accepted by add may permit retirement.
-					if _, statErr := osFS.Lstat(mappedConfig); errors.Is(statErr, fs.ErrNotExist) {
-						continue
-					}
-				}
-				d.addUnresolved(root)
-				continue
-			}
-			mappedRoots[wpConfig] = true
-			add(wpConfig, vh.user, servedByPanel, false)
+		path := filepath.Join(root.path, "wp-config.php")
+		if d.unchangedRoot(path) {
+			add(path, filepath.Base(root.home), servedByPanel, false)
 		}
-	case vhostMapFailureIsIncomplete(vhostErr):
-		d.incomplete = true
-	}
-	if ctx.Err() != nil {
-		return wpDiscovery{incomplete: true}
-	}
-	if domainMapComplete {
-		d.panelDomains = panelDomains
 	}
 
 	// The served map is not sufficient on its own. A document root the panel
@@ -332,7 +376,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 	// says. Anything the map did not name is not served today, but only when the
 	// map could be read at all.
 	homeState := notServed
-	if !domainMapComplete {
+	if d.panelDomains == nil {
 		homeState = servedUnknown
 	}
 	globScope := scope
@@ -346,11 +390,15 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		// account without WordPress, not a coverage gap.
 		primary := filepath.Join(accountHomeDir(scope), "public_html", "wp-config.php")
 		if _, err := osFS.Lstat(primary); err == nil {
-			canonical, resolveErr := resolve(primary)
+			canonical, resolveErr := d.resolve(primary)
 			if resolveErr != nil {
 				d.addUnresolved(filepath.Dir(primary))
 			} else {
-				add(canonical, scope, homeState, false)
+				state := homeState
+				if index.served(filepath.Dir(canonical)) {
+					state = servedByPanel
+				}
+				add(canonical, scope, state, false)
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			d.addUnresolved(filepath.Dir(primary))
@@ -375,7 +423,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 			// A symlinked document root (cPanel's www -> public_html) resolves
 			// to its target first, so one install is not discovered twice and
 			// an alias is not mistaken for a directory that is never a root.
-			path, err := resolve(match)
+			path, err := d.resolve(match)
 			if err != nil {
 				d.addUnresolved(filepath.Dir(match))
 				continue
@@ -384,7 +432,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 				continue
 			}
 			state := homeState
-			if mappedRoots[path] {
+			if index.served(filepath.Dir(path)) {
 				// Preserve the panel's declaration even if the first Lstat
 				// failed and the file appeared before the home walk.
 				state = servedByPanel
@@ -394,6 +442,19 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 	}
 	if ctx.Err() != nil {
 		return wpDiscovery{incomplete: true}
+	}
+	for _, path := range index.files["wp-config.php"] {
+		if ctx.Err() != nil {
+			return wpDiscovery{incomplete: true}
+		}
+		if seen[path] || skipWPDiscoveryPath(path) || !d.unchangedRoot(path) {
+			continue
+		}
+		state := homeState
+		if index.served(filepath.Dir(path)) {
+			state = servedByPanel
+		}
+		add(path, wpConfigUser(filepath.Dir(path)), state, true)
 	}
 	return d
 }

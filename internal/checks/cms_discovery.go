@@ -1,0 +1,366 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// All adapters use the same two levels below a site root. The fixed path
+// inside a CMS (such as sites/default/settings.php) costs no extra levels.
+// One large site should leave room for other sites in the same home.
+const (
+	cmsNestedDepth       = 2
+	cmsRootDirLimit      = 512
+	cmsRootEntryLimit    = 16_384
+	cmsAccountDirLimit   = 4 * cmsRootDirLimit
+	cmsAccountEntryLimit = 4 * cmsRootEntryLimit
+)
+
+var cmsMarkers = map[string][]string{
+	"wp-config.php":     {"wp-config.php"},
+	"configuration.php": {"configuration.php"},
+	"config.php":        {"config.php"},
+	"sites":             {"sites/default/settings.php"},
+	"config":            {"config/defines.inc.php"},
+	"app":               {"app/etc/env.php", "app/etc/local.xml"},
+}
+
+type cmsDocroot struct {
+	path, home string
+}
+
+type cmsInventory struct {
+	base   wpDiscovery
+	roots  []cmsDocroot
+	mapped map[string]bool
+	files  map[string][]string
+	unread map[string][]string
+}
+
+// The WordPress pass may add aliases and unread paths to its copy while
+// another worker reads the shared inventory.
+func (index *cmsInventory) discovery(marker string) wpDiscovery {
+	d := index.base
+	d.unread = slices.Concat(d.unread, index.unread[marker])
+	d.aliases = maps.Clone(d.aliases)
+	for root, aliases := range d.aliases {
+		d.aliases[root] = slices.Clip(aliases)
+	}
+	return d
+}
+
+func (index *cmsInventory) served(path string) bool {
+	for depth := 0; depth <= cmsNestedDepth; depth++ {
+		if index.mapped[path] {
+			return true
+		}
+		path = filepath.Dir(path)
+	}
+	return false
+}
+
+func lookupCMSInventory(ctx context.Context, scope string) *cmsInventory {
+	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "")) {
+		return &cmsInventory{base: wpDiscovery{incomplete: true}}
+	}
+	cache := wpInstallCacheFrom(ctx)
+	if cache != nil {
+		cache.cmsMu.Lock()
+		defer cache.cmsMu.Unlock()
+		if ctx.Err() != nil {
+			return &cmsInventory{base: wpDiscovery{incomplete: true}}
+		}
+		if index := cache.cms[scope]; index != nil {
+			return index
+		}
+	}
+	index := &cmsInventory{
+		mapped: make(map[string]bool),
+		files:  make(map[string][]string),
+		unread: make(map[string][]string),
+	}
+	index.readPanel(ctx, scope)
+	index.walk(ctx, scope)
+	if ctx.Err() != nil {
+		return &cmsInventory{base: wpDiscovery{incomplete: true}}
+	}
+	if cache != nil {
+		cache.cms[scope] = index
+	}
+	return index
+}
+
+type cmsBudget struct {
+	dirs, entries int
+}
+
+func (index *cmsInventory) walk(ctx context.Context, scope string) {
+	budgets := make(map[string]*cmsBudget)
+	for _, root := range index.roots {
+		if ctx.Err() != nil {
+			return
+		}
+		budget := budgets[root.home]
+		if budget == nil {
+			budget = &cmsBudget{}
+			budgets[root.home] = budget
+		}
+		index.walkRoot(ctx, root.path, budget)
+	}
+	walkHome := func(home string) {
+		if ctx.Err() != nil || InJailMount(home) {
+			return
+		}
+		budget := budgets[home]
+		if budget == nil {
+			budget = &cmsBudget{}
+		}
+		entries, err := cmsReadDir(ctx, home, cmsAccountEntryLimit-budget.entries)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			index.base.addUnread(home)
+		}
+		budget.entries += len(entries)
+		for _, entry := range entries {
+			if ctx.Err() != nil {
+				return
+			}
+			if !cmsSiteDirectory(entry) || nonDocRootDirs[entry.Name()] {
+				continue
+			}
+			if budget.dirs == cmsAccountDirLimit || budget.entries == cmsAccountEntryLimit {
+				index.base.addUnread(home)
+				break
+			}
+			path := filepath.Join(home, entry.Name())
+			if !index.mapped[path] && !InJailMount(path) {
+				index.walkRoot(ctx, path, budget)
+			}
+		}
+	}
+	if scope != "" {
+		walkHome(accountHomeDir(scope))
+		return
+	}
+	roots := accountHomeRoots()
+	for _, root := range roots {
+		if ctx.Err() != nil || InJailMount(root) {
+			continue
+		}
+		homes, err := cmsReadDir(ctx, root, cmsAccountEntryLimit)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			index.base.incomplete = true
+		}
+		for _, entry := range homes {
+			if ctx.Err() != nil {
+				return
+			}
+			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+				walkHome(filepath.Join(root, entry.Name()))
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	extra, err := registeredVolumes.get(roots, time.Now()).presentHomes()
+	if err != nil {
+		index.base.incomplete = true
+	}
+	for _, home := range extra {
+		walkHome(home.Path())
+	}
+}
+
+func cmsSiteDirectory(entry os.DirEntry) bool {
+	return entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && !wpSkipDirNames[strings.ToLower(entry.Name())]
+}
+
+// Queue shallow sites first. Charge a directory before queueing it so a
+// single level of large fan-out cannot build an unbounded list of paths.
+func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cmsBudget) {
+	dirLimit := min(cmsRootDirLimit, cmsAccountDirLimit-budget.dirs)
+	remaining := min(cmsRootEntryLimit, cmsAccountEntryLimit-budget.entries)
+	if dirLimit == 0 || remaining == 0 {
+		index.base.addUnread(root)
+		if index.mapped[root] {
+			index.probeMapped(ctx, root)
+		}
+		return
+	}
+	type candidate struct {
+		dir   string
+		depth int
+	}
+	queue := []candidate{{root, 0}}
+	for i := 0; i < len(queue); i++ {
+		if ctx.Err() != nil {
+			return
+		}
+		current := queue[i]
+		if remaining == 0 {
+			index.base.addUnread(root)
+			break
+		}
+		entries, err := cmsReadDir(ctx, current.dir, remaining)
+		if err != nil && (current.depth > 0 || !errors.Is(err, os.ErrNotExist)) {
+			index.base.addUnread(current.dir)
+			if current.depth == 0 && index.mapped[root] {
+				index.probeMapped(ctx, root)
+			}
+		}
+		remaining -= len(entries)
+		budget.entries += len(entries)
+		budget.dirs++
+		truncated := false
+		for _, entry := range entries {
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil || current.depth > 0 || !index.mapped[root] {
+				for _, marker := range cmsMarkers[entry.Name()] {
+					if !index.checkMarker(current.dir, entry, marker) {
+						break
+					}
+				}
+			}
+			if current.depth == cmsNestedDepth || !cmsSiteDirectory(entry) {
+				continue
+			}
+			child := filepath.Join(current.dir, entry.Name())
+			if index.mapped[child] || InJailMount(child) {
+				continue
+			}
+			if len(queue) == dirLimit {
+				truncated = true
+				continue
+			}
+			queue = append(queue, candidate{child, current.depth + 1})
+		}
+		if truncated {
+			index.base.addUnread(current.dir)
+		}
+	}
+}
+
+// A direct panel root is still known when its directory cannot be listed.
+// WordPress has its own direct lookup and retries.
+func (index *cmsInventory) probeMapped(ctx context.Context, root string) {
+	for _, markers := range cmsMarkers {
+		for _, marker := range markers {
+			if ctx.Err() != nil {
+				return
+			}
+			if marker != "wp-config.php" && !index.checkMarker(root, nil, marker) {
+				break
+			}
+		}
+	}
+}
+
+// An unreadable Magento 2 marker rules out trying the legacy marker.
+func (index *cmsInventory) checkMarker(root string, entry os.DirEntry, marker string) bool {
+	path := filepath.Join(root, marker)
+	if InJailMount(path) {
+		return false
+	}
+	var regular bool
+	if entry != nil && marker == entry.Name() {
+		regular = entry.Type().IsRegular()
+	} else {
+		if entry != nil && !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			return false
+		}
+		info, err := cmsMarkerInfo(root, marker)
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		regular = err == nil && info.Mode().IsRegular()
+	}
+	// The admin copy of an OpenCart config can outrank the storefront
+	// under a file limit. Only a paired config is a nested candidate.
+	if marker == "config.php" && regular {
+		info, err := cmsMarkerInfo(root, "admin/config.php")
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		regular = err == nil && info.Mode().IsRegular()
+	}
+	if !regular {
+		index.unread[marker] = append(index.unread[marker], root)
+		return false
+	}
+	index.files[marker] = append(index.files[marker], path)
+	return true
+}
+
+// A fixed suffix may contain links even if the site directory itself was
+// pinned successfully. Never cross one to look up a marker.
+func cmsMarkerInfo(root, marker string) (os.FileInfo, error) {
+	path := filepath.Join(root, marker)
+	if InJailMount(path) {
+		return nil, os.ErrNotExist
+	}
+	if _, production := osFS.(realOS); production {
+		dir, err := openTenantDirectory(filepath.Dir(path))
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = dir.Close() }()
+		return dir.pinned.Stat(filepath.Base(path))
+	}
+	for _, part := range strings.Split(filepath.Dir(marker), "/") {
+		if part == "." {
+			break
+		}
+		root = filepath.Join(root, part)
+		info, err := osFS.Lstat(root)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, os.ErrInvalid
+		}
+	}
+	return osFS.Lstat(path)
+}
+
+// One lookahead entry distinguishes an exact fit from a partial inventory.
+func cmsReadDir(ctx context.Context, path string, limit int) ([]os.DirEntry, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if _, production := osFS.(realOS); !production {
+		entries, err := osFS.ReadDir(path)
+		if len(entries) > limit {
+			return entries[:limit], io.ErrShortBuffer
+		}
+		return entries, err
+	}
+	dir, err := openTenantDirectory(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	var entries []os.DirEntry
+	for ctx.Err() == nil {
+		batch, err := dir.ReadDir(min(128, limit-len(entries)+1))
+		entries = append(entries, batch...)
+		if len(entries) > limit {
+			return entries[:limit], io.ErrShortBuffer
+		}
+		if errors.Is(err, io.EOF) {
+			return entries, nil
+		}
+		if err != nil {
+			return entries, err
+		}
+	}
+	return nil, ctx.Err()
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -46,12 +48,25 @@ func runCMSQuery(creds wpDBCreds, query string) ([]string, bool) {
 	return rows, !creds.queryState.failed
 }
 
-// cmsDiscover globs every pattern under every account root and returns the
-// unique matches. Installs live under public_html and under addon-domain
-// document roots (<home>/<domain>/...), so callers pass both shapes.
+// Direct probes run independently of the nested directory budget. A large
+// site cannot push a known home layout out of discovery.
 func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string {
+	scope := AccountFromContext(ctx)
+	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "")) {
+		markCheckIncomplete(ctx, owner)
+		return nil
+	}
 	var out []string
+	var markers []string
 	for _, p := range patterns {
+		marker := ""
+		if parts := strings.SplitN(p, "/", 3); len(parts) == 3 {
+			marker = parts[2]
+			markers = append(markers, marker)
+		}
+		if scope != "" {
+			p = scope + strings.TrimPrefix(p, "*")
+		}
 		expanded, err := accountScanPatterns(p)
 		if err != nil {
 			markCheckIncomplete(ctx, owner)
@@ -59,17 +74,64 @@ func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string
 		for _, path := range expanded {
 			if ctx.Err() != nil {
 				markCheckIncomplete(ctx, owner)
-				return uniqueStrings(out)
+				return nil
 			}
 			// One root's matches cannot cover another root's discovery error.
 			matches, err := scanGlob(path)
 			if err != nil {
 				markCheckIncomplete(ctx, owner)
 			}
-			out = append(out, matches...)
+			for _, match := range matches {
+				if ctx.Err() != nil {
+					markCheckIncomplete(ctx, owner)
+					return nil
+				}
+				if marker != "" {
+					match = cmsDirectMarker(ctx, owner, match, marker)
+					if match == "" {
+						continue
+					}
+				}
+				out = append(out, match)
+			}
 		}
 	}
+	if len(markers) > 0 {
+		index := lookupCMSInventory(ctx, scope)
+		for _, marker := range uniqueStrings(markers) {
+			index.discovery(marker).apply(ctx, owner)
+			out = append(out, index.files[marker]...)
+		}
+	}
+	if ctx.Err() != nil {
+		markCheckIncomplete(ctx, owner)
+		return nil
+	}
 	return uniqueStrings(out)
+}
+
+// A home alias (often www) can duplicate the panel's canonical root.
+func cmsDirectMarker(ctx context.Context, owner, path, marker string) string {
+	root := strings.TrimSuffix(path, "/"+marker)
+	info, err := osFS.Lstat(root)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path
+	}
+	resolved, err := canonicalWPInstallPath(filepath.Join(root, filepath.Base(marker)))
+	if err != nil || filepath.Dir(resolved) == wpInstallAccountRoot(path) || InJailMount(resolved) {
+		markSiteUnread(ctx, owner, root)
+		return ""
+	}
+	return filepath.Join(filepath.Dir(resolved), marker)
+}
+
+// A folder named home inside a site is not an account boundary. Re-checks
+// get the account from the finding, so use the same owner as attribution.
+func cmsAccount(path string) (string, bool) {
+	if account, ok := installOwner(path); ok {
+		return account, true
+	}
+	return "unknown", false
 }
 
 // cmsDropSuspended removes installs owned by a suspended account before their

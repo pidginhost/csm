@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -97,14 +96,14 @@ type magentoM1XMLResources struct {
 
 // scanMagentoInstall scans one discovered install (either configuration
 // layout) and stamps its findings with the owner resolved from the
-// configuration path. The display label stays as before; an install
-// outside every account root is not stamped.
-func scanMagentoInstall(ctx context.Context, path, account string, creds magentoCreds, store *state.Store) []alert.Finding {
+// configuration path.
+func scanMagentoInstall(ctx context.Context, path string, creds magentoCreds, store *state.Store) []alert.Finding {
+	account, owned := cmsAccount(path)
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
 	findings := scanMagentoAll(store, account, creds)
-	if owner, ok := installOwner(path); ok {
-		findings = stampTenantIDIfEmpty(findings, owner)
+	if owned {
+		findings = stampTenantIDIfEmpty(findings, account)
 	}
 	return findings
 }
@@ -131,7 +130,6 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 		if ctx.Err() != nil {
 			return findings
 		}
-		account := magentoAccountFromPath(path)
 		root := cmsSiteRoot(path, env)
 		creds, err := parseMagentoM2(withScannedSite(ctx, root), path)
 		if err != nil || creds.dbName == "" || creds.dbUser == "" {
@@ -139,7 +137,7 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 			continue
 		}
 		findings = append(findings, scanSite(ctx, root, func(ctx context.Context) []alert.Finding {
-			return scanMagentoInstall(ctx, path, account, creds, store)
+			return scanMagentoInstall(ctx, path, creds, store)
 		})...)
 	}
 
@@ -149,7 +147,6 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 		if ctx.Err() != nil {
 			return findings
 		}
-		account := magentoAccountFromPath(path)
 		root := cmsSiteRoot(path, local)
 		if seenRoots[root] {
 			continue
@@ -160,22 +157,10 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 			continue
 		}
 		findings = append(findings, scanSite(ctx, root, func(ctx context.Context) []alert.Finding {
-			return scanMagentoInstall(ctx, path, account, creds, store)
+			return scanMagentoInstall(ctx, path, creds, store)
 		})...)
 	}
 	return shareScopes(findings)
-}
-
-// magentoAccountFromPath strips the conventional cPanel prefix
-// (/home/<account>/public_html/app/etc/...) down to the account
-// component.
-func magentoAccountFromPath(path string) string {
-	// /home/<account>/public_html/app/etc/<file> -- four Dirs up.
-	cur := path
-	for i := 0; i < 4; i++ {
-		cur = filepath.Dir(cur)
-	}
-	return extractUser(cur)
 }
 
 // parseMagentoM1 reads local.xml and extracts the connection block.
