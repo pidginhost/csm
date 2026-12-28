@@ -333,27 +333,28 @@ func (t *smtpAuthTracker) RecordObserved(ip, account string, obs alert.Observati
 // RecordFailure is RecordObserved for a failure whose log said whether the
 // mailbox exists.
 func (t *smtpAuthTracker) RecordFailure(ip, account string, exist mailboxExistence, obs alert.Observation) []alert.Finding {
-	return t.recordFailure(ip, account, exist, obs, true, nil)
+	return t.recordFailure(ip, account, exist, obs, obs.ObservedAt, true, nil)
 }
 
 // RecordResolvedFailure is RecordFailure with the mailbox the failure resolved
 // to: spray memory counts it against mb, the tracker against the typed account.
-func (t *smtpAuthTracker) RecordResolvedFailure(ip, account string, mb sprayMailbox, obs alert.Observation) []alert.Finding {
-	return t.recordFailure(ip, account, mb.exist, obs, true, []string{mb.name})
+// Exim dates the failure separately from the time the file reader saw it.
+func (t *smtpAuthTracker) RecordResolvedFailure(ip, account string, mb sprayMailbox, obs alert.Observation, logged time.Time) []alert.Finding {
+	return t.recordFailure(ip, account, mb.exist, obs, logged, true, []string{mb.name})
 }
 
 // RecordAmbiguousFailure is RecordFailure for a failure whose pending
 // answers named different mailboxes. It counts with no mailbox, and the
 // spray memory gets the names claimed during pairing, existence unknown.
 func (t *smtpAuthTracker) RecordAmbiguousFailure(ip string, names []string, obs alert.Observation) []alert.Finding {
-	return t.recordFailure(ip, "", mailboxExistenceUnknown, obs, true, names)
+	return t.recordFailure(ip, "", mailboxExistenceUnknown, obs, obs.ObservedAt, true, names)
 }
 
 // RecordTemporaryFailure is RecordObserved for a failure the MTA answered
 // with a temporary reply: the auth backend, not the password, failed. It
 // counts as before but is never spray evidence.
 func (t *smtpAuthTracker) RecordTemporaryFailure(ip, account string, obs alert.Observation) []alert.Finding {
-	return t.recordFailure(ip, account, mailboxExistenceUnknown, obs, false, nil)
+	return t.recordFailure(ip, account, mailboxExistenceUnknown, obs, obs.ObservedAt, false, nil)
 }
 
 // RecordHiddenFailure counts a failure whose client cannot be told from an
@@ -383,7 +384,7 @@ func (t *smtpAuthTracker) RecordHiddenFailure(peers string) []alert.Finding {
 	}}
 }
 
-func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExistence, obs alert.Observation, credential bool, names []string) []alert.Finding {
+func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExistence, obs alert.Observation, logged time.Time, credential bool, names []string) []alert.Finding {
 	if ip == "" {
 		return nil
 	}
@@ -535,7 +536,7 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 		var v *sprayVerdict
 		for _, name := range names {
 			// Every name is evidence; one failure still raises one verdict.
-			if nv := t.spray.trackerFailure(ip, name, exist, e.episodeStart, max(t.window, t.slowWindow), &t.outage); v == nil {
+			if nv := t.spray.trackerFailure(ip, name, exist, logged, e.episodeStart, max(t.window, t.slowWindow), &t.outage); v == nil {
 				v = nv
 			}
 		}

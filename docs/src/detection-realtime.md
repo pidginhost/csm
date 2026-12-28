@@ -888,9 +888,9 @@ After recovery, the fast, slow and SMTP crack counters start fresh for every cli
 
 Mail login attribution uses the connection fields outside the raw login name. Names containing field-like text or angle brackets remain one account name. Records without a usable remote address do not count toward IP blocking or login trust.
 
-A mail or cPanel login can excuse its IPv4 address from a threat listing for one day. Mail logins must come from the mail service's own log or journal. A line in a mail log file that any local user can write never qualifies. A mail login must also count toward [login standing](#how-standing-is-earned). A login after failed passwords, on its own mailbox or on others, never qualifies, and neither does one CSM cannot add to its login history.
+A mail, webmail or cPanel login can excuse its IPv4 address from a threat listing for one day. Mail logins must come from the mail service's own log or journal and count toward [login standing](#how-standing-is-earned). A line in a mail log file that any local user can write never qualifies. Neither does a login CSM cannot add to its login history.
 
-For cPanel, the session log must date a login to the customer's own account. A session opened through the API or on someone else's behalf does not qualify. Neither does a login that gives no [customer standing](auto-response.md#customer-standing) because of earlier failed mail logins. A trusted proxy's address does not identify the customer. A recent SSH login recorded by sshd in the journal still triggers a reputation check.
+For webmail and cPanel, the session log must identify a direct login to the customer's own account and give a valid login time. API sessions, sessions opened on someone else's behalf and logins through trusted proxies do not qualify. Only a login that earns or renews [customer standing](auto-response.md#customer-standing) can renew the exemption. The day starts at login, even if CSM reads the session later. A recent SSH login recorded by sshd in the journal still triggers a reputation check.
 
 The last trusted login is saved independently of FTP activity, which cannot erase or renew the exemption. Older saved customer summaries without verified login history do not qualify. A new trusted login is required.
 
@@ -1997,7 +1997,7 @@ cPanel session log readers match fields by position, so login names and address 
 
 - Scheduled and realtime login alerts skip loopback and non-address origins.
 - API-created sessions never count as direct logins for multi-address or hijack correlation.
-- A login that names its method twice counts as a direct login.
+- A login that names its method twice still counts for login alerts. It cannot grant customer standing or a reputation exemption.
 - A password change entry with an unreadable header or timestamp cannot suppress a shadow-file alert.
 - A WHM or session log entry from `infra_ips` suppresses the shadow-file alert only for the account it names, and only for one change. A request that names no account can explain one change, never one of the root password. If the session log names the account of that request, it explains no other account. An entry that was already there minutes before the previous check of the file explains no later change.
 
@@ -2184,6 +2184,10 @@ Session tracking runs only while the spray rules are on. It is held in memory an
 ### Restored spray memory
 
 Restored spray memory stays within the configured capacity, and expired entries are discarded. Records dated in the future cannot establish login trust or corroborate a missing mailbox. Saved revocations override conflicting trust records.
+
+CSM checks delayed webmail and cPanel logins against the failures and mailbox answers it has on record for the time of login. A later answer cannot change an earlier login's standing.
+
+If a name runs out of room for separate failure episodes, CSM treats the oldest gap as part of the failures. It stops relying on earlier reports that the mailbox exists. A login in that gap can appear in a block summary without earning standing.
 
 ### Which users count as running site code
 

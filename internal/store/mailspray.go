@@ -23,11 +23,22 @@ const (
 
 // MailSprayFailure is one failed mailbox name of one IP.
 type MailSprayFailure struct {
-	First        time.Time `json:"first"`
-	Last         time.Time `json:"last"`
-	Count        int       `json:"count"`
-	Exist        uint8     `json:"exist,omitzero"`
-	EpisodeStart time.Time `json:"episode_start,omitzero"`
+	First        time.Time           `json:"first"`
+	Last         time.Time           `json:"last"`
+	Count        int                 `json:"count"`
+	Exist        uint8               `json:"exist,omitzero"`
+	EpisodeStart time.Time           `json:"episode_start,omitzero"`
+	Logged       []MailFailurePeriod `json:"logged,omitempty"`
+}
+
+// MailFailurePeriod holds log seconds for delayed session checks. The
+// first answer of each kind dates changes in the mailbox's known status.
+type MailFailurePeriod struct {
+	First         int64 `json:"first"`
+	Last          int64 `json:"last"`
+	FirstMissing  int64 `json:"first_missing,omitempty"`
+	FirstExists   int64 `json:"first_exists,omitempty"`
+	FirstAfterGap int64 `json:"first_after_gap,omitempty"`
 }
 
 // MailSpraySource is the verdict cadence of one address.
@@ -45,6 +56,7 @@ type MailSprayIP struct {
 	Revoked         map[string]time.Time        `json:"revoked,omitempty"` // cracked mailboxes that cannot earn trust
 	Sources         map[string]MailSpraySource  `json:"sources,omitempty"` // by address
 	Untracked       time.Time                   `json:"untracked,omitzero"`
+	UntrackedLogged []MailFailurePeriod         `json:"untracked_logged,omitempty"`
 	RevokedOverflow time.Time                   `json:"revoked_overflow,omitzero"`
 	VerdictAt       time.Time                   `json:"verdict_at,omitzero"`
 	ObservedAt      time.Time                   `json:"observed_at,omitzero"`    // last spray advisory in either mode

@@ -1020,7 +1020,7 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	// The spray memory is shared with SMTP: a line any local user could
 	// write must not add evidence a real failure would complete.
 	if t.spray != nil && (t.fileLines || trustedMailLogin(obs)) {
-		if v := t.spray.trackerFailure(ip, mb.name, mb.exist, e.episodeStart, max(t.window, t.slowWindow), &t.outage); v != nil {
+		if v := t.spray.trackerFailure(ip, mb.name, mb.exist, obs.ObservedAt, e.episodeStart, max(t.window, t.slowWindow), &t.outage); v != nil {
 			f := sprayFinding(protoMail, ip, v, t.spray.Mode(), now)
 			// One block per suppression window: a Dovecot line can carry
 			// several attempts, so the spray block shares the per-IP clock

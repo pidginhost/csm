@@ -728,16 +728,22 @@ func (d *Daemon) allowLogReplay() {
 // Keep just the next record of each source in a heap. Advancing one
 // busy source must not scan every other log for every line.
 type replayHead struct {
-	at    time.Time
-	index int
-	next  func() (time.Time, bool)
-	close func()
+	at      time.Time
+	session bool
+	index   int
+	next    func() (time.Time, bool)
+	close   func()
 }
 
 type replayHeads []*replayHead
 
 func (h replayHeads) Len() int { return len(h) }
 func (h replayHeads) Less(i, j int) bool {
+	// Session timestamps have second precision. Read the other logs
+	// through that second before deciding if a login followed guesses.
+	if h[i].session != h[j].session && h[i].at.Unix() == h[j].at.Unix() {
+		return h[j].session
+	}
 	return cmp.Or(h[i].at.Compare(h[j].at), cmp.Compare(h[i].index, h[j].index)) < 0
 }
 func (h replayHeads) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
@@ -769,7 +775,7 @@ func replayInOrder(sources []backlogSource, stop <-chan struct{}) {
 		}
 		next, closeSource := iter.Pull(iter.Seq[time.Time](s.read))
 		if at, ok := next(); ok {
-			heap.Push(&heads, &replayHead{at: at, index: i, next: next, close: closeSource})
+			heap.Push(&heads, &replayHead{at: at, session: s.name == cpanelSessionLogPath, index: i, next: next, close: closeSource})
 		}
 	}
 	for len(heads) > 0 {
