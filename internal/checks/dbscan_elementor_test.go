@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -230,5 +231,53 @@ func TestElementorIncompleteScanKeepsPreviousFindings(t *testing.T) {
 	rows = nil
 	if got := run(); len(got) != 0 {
 		t.Errorf("clean scan retained %v", got)
+	}
+}
+
+func TestElementorScriptHostSeverity(t *testing.T) {
+	script := func(address string) string {
+		return `[{"settings":{"html":"<script src=\"` + strings.ReplaceAll(address, "/", `\/`) + `\"><\/script>"}}]`
+	}
+	for name, tc := range map[string]struct {
+		layouts []string
+		want    []alert.Severity
+	}{
+		"booking widget":      {[]string{script("https://assets.widget.example/external.js")}, []alert.Severity{alert.Warning}},
+		"subdomain":           {[]string{script("https://cdn.shop.example.org/a.js")}, []alert.Severity{alert.Warning}},
+		"address host":        {[]string{script("https://192.0.2.7/a.js")}, []alert.Severity{alert.High}},
+		"marker after widget": {[]string{script("https://assets.widget.example/a.js"), script("https://files.example.top/a.js")}, []alert.Severity{alert.High}},
+		"both in one widget": {[]string{`[{"html":"<script src='https://assets.widget.example/a.js'></script><script src='https://192.0.2.7/a.js'></script>"}]`},
+			[]alert.Severity{alert.High}},
+		"www name":      {[]string{script("https://www.shop.example.org/a.js")}, nil},
+		"current year":  {[]string{`[{"html":"<script>document.write(new Date().getFullYear())<\/script>"}]`}, nil},
+		"plain text":    {[]string{`[{"html":"<script>document.write('Open today')<\/script>"}]`}, nil},
+		"split tag":     {[]string{`[{"html":"<script>document.write('<scr'+'ipt src=//192.0.2.7/a.js></scr'+'ipt>')<\/script>"}]`}, []alert.Severity{alert.High}},
+		"decoded write": {[]string{`[{"html":"<script>document.write(unescape('%3Cscript'))<\/script>"}]`}, []alert.Severity{alert.High}},
+		"year and tag":  {[]string{`[{"html":"<script>document.write(new Date().getFullYear());document.write(x)<\/script>"}]`}, []alert.Severity{alert.High}},
+		"empty layout":  {[]string{"", " "}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withSiteQuery(t, func(_, query string, _ ...any) ([]string, error) {
+				switch {
+				case strings.Contains(query, "wp_7_postmeta"):
+					var rows []string
+					for i, layout := range tc.layouts {
+						rows = append(rows, elementorRow(i+1, i+20, layout))
+					}
+					return rows, nil
+				case strings.Contains(query, "wp_7_options"):
+					return []string{"https://shop.example.org"}, nil
+				}
+				return nil, nil
+			})
+			found, incomplete := scanElementorPosts(t, wpDBCreds{})
+			var got []alert.Severity
+			for _, f := range found {
+				got = append(got, f.Severity)
+			}
+			if incomplete || !slices.Equal(got, tc.want) {
+				t.Errorf("severities = %v, incomplete=%t, want %v", got, incomplete, tc.want)
+			}
+		})
 	}
 }

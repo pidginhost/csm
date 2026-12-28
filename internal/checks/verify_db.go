@@ -421,7 +421,7 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 nextSite:
 	for _, site := range sites {
 		if source == elementorMetaKey {
-			ids, complete := wpElementorMalwareIDs(site, site.tablePrefix)
+			ids, _, complete := wpElementorMalwareIDs(site, site.tablePrefix)
 			if !complete {
 				return dbVerifyQueryError()
 			}

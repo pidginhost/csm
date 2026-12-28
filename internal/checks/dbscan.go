@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -73,6 +74,18 @@ func (p dbMalwarePattern) likePredicate(column, operand string) string {
 	return column + " LIKE " + operand
 }
 
+const scriptTagPattern = "<script"
+
+// plainWriteRe matches a document.write of a date part or of quoted text
+// that holds no markup or escape.
+var plainWriteRe = regexp.MustCompile(`(?i)document\.write\(\s*(?:\(?new\s+Date(?:\(\s*\))?\)?\.get[a-z]+\(\s*\)|"[^"<>&%\\]*"|'[^'<>&%\\]*')\s*\)`)
+
+// documentWriteAddsMarkup reports whether content writes anything else.
+// Themes print the current year this way.
+func documentWriteAddsMarkup(content string) bool {
+	return strings.Contains(strings.ToLower(plainWriteRe.ReplaceAllLiteralString(content, "")), "document.write(")
+}
+
 var dbMalwarePatterns = []dbMalwarePattern{
 	// The script-tag entry catches BOTH inline <script> blocks and
 	// <script src=...> loaders as a fast LIKE pre-filter; the Go post-
@@ -80,10 +93,10 @@ var dbMalwarePatterns = []dbMalwarePattern{
 	// non-safe-domain external src before raising a finding. Inline
 	// obfuscation without an external src is caught by the subsequent
 	// code-pattern entries below.
-	{"<script", alert.High, "injected <script> tag with non-safe external src", true, nil},
+	{scriptTagPattern, alert.High, "injected <script> tag with non-safe external src", true, nil},
 	{"eval(", alert.High, "eval() in database content", false, nil},
 	{"base64_decode", alert.High, "base64_decode in database content", false, nil},
-	{"document.write(", alert.High, "document.write injection", false, nil},
+	{"document.write(", alert.High, "document.write injection", false, documentWriteAddsMarkup},
 	{fromCharCodePattern, alert.High, "JavaScript obfuscation (fromCharCode)", false, fromCharCodeHidesText},
 	{".workers.dev", alert.Critical, "Cloudflare Workers exfiltration URL", false, nil},
 	{"gist.githubusercontent.com", alert.Critical, "GitHub Gist payload URL", false, nil},

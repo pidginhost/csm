@@ -738,7 +738,8 @@ If the SVG lookup fails or stops before the last page, CSM reports the check as 
 
 Elementor leaves scripts out of the plain text it copies into the post. CSM checks the JSON in `_elementor_data` for published posts and pages on each blog. It skips revisions and drafts.
 
-- CSM checks each JSON string value separately. It reports scripts from unknown hosts and the same code patterns it checks in post content. It recognizes the blog's own addresses and known script services. An inline script alone does not trigger a finding.
+- CSM checks each JSON string value separately. It reports scripts from unknown hosts and the same code patterns it checks in post content. It recognizes the blog's own addresses, with or without `www`, and known script services. An inline script alone does not trigger a finding, and neither does one that only prints the date or plain text.
+- A script from an unknown host is a Warning, because booking, review and form widgets load this way. It is High when the host is an IP address, uses an abused domain ending or is a known drop site.
 - The finding lists up to five post IDs. Re-check reads the page data again, including posts outside that sample. CSM leaves the layout and post intact for manual review.
 - This scan shares the site's time for script checks. If time runs out, a layout exceeds 4 MiB or CSM cannot read its JSON, the scan stays incomplete and earlier findings remain open.
 

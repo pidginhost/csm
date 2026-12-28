@@ -34,24 +34,35 @@ func checkWPElementor(user string, creds wpDBCreds, prefix string) []alert.Findi
 	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	creds.queryCtx = ctx
-	ids, complete := wpElementorMalwareIDs(creds, prefix)
+	ids, attackerHost, complete := wpElementorMalwareIDs(creds, prefix)
 	if !complete {
 		markCheckIncomplete(parent, "db_content")
 	}
-	return wpPostInjectionFindings(user, creds, prefix, elementorMetaKey, ids)
+	findings := wpPostInjectionFindings(user, creds, prefix, elementorMetaKey, ids)
+	if !attackerHost {
+		// Booking, review and form widgets load from hosts CSM does not
+		// know. Such a script needs a look, not an alarm.
+		for i := range findings {
+			if detailField(findings[i].Details, "Pattern") == scriptTagPattern {
+				findings[i].Severity = alert.Warning
+			}
+		}
+	}
+	return findings
 }
 
 // Both scans and re-checks read by metadata ID. Several rows can name
 // one post. A limit by post ID could silently skip the rest of that post.
-func wpElementorMalwareIDs(creds wpDBCreds, prefix string) ([][]string, bool) {
+// It also reports whether any script host carries an attacker marker.
+func wpElementorMalwareIDs(creds wpDBCreds, prefix string) (confirmed [][]string, attackerHost, complete bool) {
 	creds = creds.withQueryStage("elementor")
 	if creds.queryState == nil {
 		creds.queryState = new(dbQueryState)
 	}
 	ctx, state := creds.queryCtx, creds.queryState
 	failures := state.failureCount()
-	confirmed := make([][]string, len(dbMalwarePatterns))
-	complete := true
+	confirmed = make([][]string, len(dbMalwarePatterns))
+	complete = true
 	var local map[string]bool
 	var last uint64
 	cursor := ""
@@ -62,18 +73,18 @@ func wpElementorMalwareIDs(creds wpDBCreds, prefix string) ([][]string, bool) {
 				"WHERE m.meta_key = '%s' AND p.post_status='publish' AND p.post_type NOT IN (%s)%s ORDER BY m.meta_id LIMIT %d",
 			maxElementorBytes, prefix, prefix, elementorMetaKey, nonScannablePostTypesSQLList(), cursor, elementorPageSize))
 		if len(rows) > elementorPageSize || state.failureCount() != failures || ctx.Err() != nil {
-			return confirmed, false
+			return confirmed, attackerHost, false
 		}
 		if len(rows) != 0 && local == nil {
 			local = elementorSiteHosts(creds, prefix)
 			if local == nil || state.failureCount() != failures {
-				return confirmed, false
+				return confirmed, attackerHost, false
 			}
 		}
 		before := last
 		for i, row := range rows {
 			if ctx.Err() != nil {
-				return confirmed, false
+				return confirmed, attackerHost, false
 			}
 			parts := strings.SplitN(row, "\t", 3)
 			if len(parts[0]) > 20 {
@@ -95,9 +106,13 @@ func wpElementorMalwareIDs(creds wpDBCreds, prefix string) ([][]string, bool) {
 				complete = false
 				continue
 			}
+			layout := mysqlclient.BatchUnescape(parts[2])
+			if strings.TrimSpace(layout) == "" {
+				continue // Elementor stores this for a page without widgets.
+			}
 			hits := make([]bool, len(dbMalwarePatterns))
-			if !parseElementorData(ctx, mysqlclient.BatchUnescape(parts[2]), func(text string) {
-				matchElementorText(text, local, hits)
+			if !parseElementorData(ctx, layout, func(text string) {
+				attackerHost = matchElementorText(text, local, hits) || attackerHost
 			}) {
 				complete = false
 				continue
@@ -110,18 +125,19 @@ func wpElementorMalwareIDs(creds wpDBCreds, prefix string) ([][]string, bool) {
 			}
 		}
 		if len(rows) < elementorPageSize {
-			return confirmed, complete && ctx.Err() == nil
+			return confirmed, attackerHost, complete && ctx.Err() == nil
 		}
 		if last <= before {
-			return confirmed, false
+			return confirmed, attackerHost, false
 		}
 		cursor = fmt.Sprintf(" AND m.meta_id > %d", last)
 	}
-	return confirmed, false
+	return confirmed, attackerHost, false
 }
 
 // An absolute URL for the blog's own assets is common in HTML widgets.
-// Compare exact hosts because another account can own a subdomain.
+// Compare exact hosts because another account can own a subdomain. Only
+// the www name always belongs to the same site.
 func elementorSiteHosts(creds wpDBCreds, prefix string) map[string]bool {
 	rows := runMySQLQuery(creds, fmt.Sprintf(
 		"SELECT LEFT(CAST(option_value AS BINARY), %d) FROM %soptions WHERE option_name IN ('siteurl', 'home') LIMIT 2",
@@ -142,16 +158,16 @@ func elementorSiteHosts(creds wpDBCreds, prefix string) map[string]bool {
 			continue
 		}
 		if host, ok := absoluteLinkHost(strings.TrimSpace(value)); ok && host != "" {
-			local[host] = true
+			local[strings.TrimPrefix(host, "www.")] = true
 		}
 	}
 	return local
 }
 
-func matchElementorText(text string, local map[string]bool, hits []bool) {
+func matchElementorText(text string, local map[string]bool, hits []bool) (attackerHost bool) {
 	lower := strings.ToLower(text)
 	for i, mp := range dbMalwarePatterns {
-		if hits[i] || !strings.Contains(lower, mp.candidateToken()) {
+		if hits[i] && !mp.requiresExternalScript || !strings.Contains(lower, mp.candidateToken()) {
 			continue
 		}
 		if !mp.requiresExternalScript {
@@ -160,12 +176,14 @@ func matchElementorText(text string, local map[string]bool, hits []bool) {
 		}
 		for _, address := range scriptSrcURLs(text) {
 			_, authority, _ := strings.Cut(address, "//")
-			if !isSafeScriptDomain(address) && !local[authorityHost(authority)] {
-				hits[i] = true
-				break
+			if isSafeScriptDomain(address) || local[strings.TrimPrefix(authorityHost(authority), "www.")] {
+				continue
 			}
+			hits[i] = true
+			attackerHost = attackerHost || isAttackerScriptURLInPost(address)
 		}
 	}
+	return attackerHost
 }
 
 // Visit decoded string values separately. Joining fields can manufacture a

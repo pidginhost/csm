@@ -40,6 +40,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A failed quarantine now counts once when several alerts report the same PHP file change.
 - After a timeout, phishing and exposed-file scans clear fixed findings only for completed accounts and resume with the remaining accounts.
 - Phishing and exposed-file findings stay visible if the daemon shuts down while saving scan progress.
+- WordPress posts whose scripts only print the current date no longer raise an injection alert.
 - Apache sites can enable PHP Shield when other settings load from the same directory.
 
 ## [4.25.0] - 2026-12-28
