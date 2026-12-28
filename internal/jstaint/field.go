@@ -428,8 +428,17 @@ func (a *analysis) skipConversion(st *state, o *object, name string) bool {
 	if len(method.fns) == 0 && len(method.getters) == 0 {
 		return false
 	}
-	a.skipAccessors(st, method.getters)
-	a.skipAccessors(st, method.fns)
+	if !a.eventBound {
+		// Before an event exists, only a method that itself handles
+		// keys or sends data matters. Other listeners are common.
+		*st.work += len(method.fns) + len(method.getters)
+		matters := func(fn *funcInfo) bool { return fn.relevant }
+		a.unfollowed = a.unfollowed || slices.ContainsFunc(method.fns, matters) || slices.ContainsFunc(method.getters, matters)
+		return true
+	}
+	// A conversion can use its receiver, prototype and closed-over
+	// variables. A key read elsewhere in the bundle need not reach it.
+	a.unfollowed = a.unfollowed || a.relevantValue(o.union(st.vars, st.work), st) || a.relevantValue(o.proto, st)
 	return true
 }
 

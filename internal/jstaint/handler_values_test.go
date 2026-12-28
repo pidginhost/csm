@@ -3,6 +3,8 @@ package jstaint
 import (
 	"strings"
 	"testing"
+
+	"github.com/tdewolff/parse/v2/js"
 )
 
 // Use an inert receiver so these are only syntax for the analyzer.
@@ -113,6 +115,14 @@ func TestKeyInImplicitObjectConversion(t *testing.T) {
 		`const o={toJSON(){return e.key}}; use(JSON.stringify({child:o}))`,
 		`const o={value:e.key,toJSON(){return "fixed"}}; use(JSON.stringify(o))`,
 		`const k=e.key; class Item{toString(){return k}}; use([new Item()])`,
+		`const o={box:{v:e.key},toString(){return this.box.v}}; use(o)`,
+		`const box={v:e.key}; const o={toJSON(){return box.v}}; use(JSON.stringify(o))`,
+		`const k=e.key; const get=()=>k; const o={toString(){return get()}}; use(o)`,
+		`class Item{toJSON(){return this.v}}; Item.prototype.v=e.key; use(JSON.stringify(new Item()))`,
+		`const o={get v(){return e.key},toString(){return this.v}}; use(o)`,
+		`const o={read(){return e.key},toString(){return this.read()}}; use(o)`,
+		`const key=e.key; const o={read(){return key},toString(){return this.read()}}; use(o)`,
+		`const name="key",box={event:e},o={toString(){return box.event[name]}}; use(o)`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			source := `const target={}; target.onkeydown=e=>{` + strings.Replace(body, "use(", `fetch("/fixture"+`, 1) + `}`
@@ -121,4 +131,70 @@ func TestKeyInImplicitObjectConversion(t *testing.T) {
 	}
 	mustNotDetect(t, `const target={}; target.onkeydown=e=>{const o={toJSON(){return "ok"}}; fetch("/fixture"+JSON.stringify(o))}`)
 	mustNotDetect(t, `const target={}; target.onkeydown=e=>{const o={toString(){return e.key}}; fetch("/fixture"+JSON.stringify(o))}`)
+}
+
+func TestKeyUnrelatedObjectConversion(t *testing.T) {
+	const inside = `const target={}; target.onkeydown=e=>{if(e.key==="Escape") close();`
+	mustNotDetect(t, inside+`const o={toString(){return "ready"}}; fetch("/fixture"+o)}`)
+	mustNotDetect(t, inside+`const lang="en"; const o={toJSON(){return lang}}; fetch("/fixture"+JSON.stringify(o))}`)
+	const handler = `const target={}; target.onkeydown=e=>{const key=e.key; if(key==="Escape") close()}; `
+	for _, body := range []string{
+		`const o={toString(){return "ready"}}; fetch("/fixture"+o)`,
+		`const lang="en"; const o={toJSON(){return lang}}; fetch("/fixture"+JSON.stringify(o))`,
+		`class Label{toString(){return this.name}}; const o=new Label(); o.name="label"; fetch("/fixture"+[o])`,
+		`const o={toString(){target.addEventListener("load",ready); return "ready"}}; fetch("/fixture"+o)`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			mustNotDetect(t, handler+body)
+		})
+	}
+}
+
+func TestKeyConversionBeforeEvent(t *testing.T) {
+	// The static table is larger than the closure walk can prove clean,
+	// but the conversion runs before any keyboard event can reach it.
+	const early = `const label={toString(){return table.length}}; fetch("/fixture"+label);`
+	const later = `const target={}; target.onkeyup=e=>{if(e.key==="Escape") close()}`
+	table := "const table=[" + strings.Repeat("{},", maxHeldObjects+1) + "];"
+	mustNotDetect(t, table+early+later)
+	const registration = `const target={}; const o={toString(){target.onkeyup=e=>handle(e.key); return "ok"}}; fetch("/fixture"+o)`
+	requireWorkLimit(t, Analyze(t.Context(), []byte(registration)))
+}
+
+// Methods in a bundle often close over the same library. Each check of
+// the receiver needs one walk of that binding, even through aliases.
+func TestKeyConversionSharedBinding(t *testing.T) {
+	a := analysis{ctx: t.Context(), budget: &resourceBudget{}, funcs: &funcTable{}, vars: newVarNumbers()}
+	st := emptyState(&a.budget.work, a.vars)
+	shared := &js.Var{Decl: js.VariableDecl}
+	alias := &js.Var{Link: shared}
+	id := allocID{site: 1}
+	st.addObject(id, &object{})
+	st.setEnv(shared, value{allocs: allocSet{id: true}})
+	method := func(n int, v *js.Var) *funcInfo {
+		body := &js.BlockStmt{}
+		body.Undeclared = js.VarArray{v}
+		return &funcInfo{id: n, body: body}
+	}
+	first := method(1, shared)
+	both := value{fns: funcSet{first, method(2, alias)}}
+	measure := func(v value) int {
+		before := a.budget.work
+		if a.relevantValue(v, st) {
+			t.Fatal("inert library treated as a key or sender")
+		}
+		return a.budget.work - before
+	}
+	single := value{fns: funcSet{first}}
+	measure(single) // Populate the shared object's field cache.
+	one := measure(single)
+	// Charge the second method and its reference, without revisiting
+	// the shared object.
+	if extra := measure(both) - one; extra != 2 {
+		t.Errorf("additional work for one method and one shared binding = %d, want 2", extra)
+	}
+	st.setEnv(shared, value{host: hostKeyEvent})
+	if !a.relevantValue(both, st) {
+		t.Fatal("a later conversion missed the captured keyboard event")
+	}
 }
