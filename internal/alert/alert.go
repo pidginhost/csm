@@ -121,6 +121,9 @@ type Finding struct {
 	// current scan could not examine its path. This internal provenance survives
 	// pending replay but is not part of the public finding contract.
 	ScanCarryForward bool `json:"-"`
+	// AfterFileCooldown marks the last rewrite verified by the monitor
+	// when a file cooldown ended. Its alert text can be unchanged.
+	AfterFileCooldown bool `json:"-"`
 	// AutoFileResponseEvaluated records process-local delivery provenance.
 	// A detector or scan already considered automatic file remediation, so
 	// the alert dispatcher must not retry it, including a refused attempt.
@@ -414,15 +417,18 @@ func SplitEmail(addr string) (localpart, domain string) {
 	return addr[:at], addr[at+1:]
 }
 
-// Deduplicate removes findings with the same Check+Message, keeping the first.
+// Deduplicate keeps the first finding per key. A startup hold can span a
+// file cooldown, in which case the later verified rewrite has fresher evidence.
 func Deduplicate(findings []Finding) []Finding {
-	seen := make(map[string]bool)
+	seen := make(map[string]int)
 	var result []Finding
 	for _, f := range findings {
 		key := f.Key()
-		if !seen[key] {
-			seen[key] = true
+		if i, ok := seen[key]; !ok {
+			seen[key] = len(result)
 			result = append(result, f)
+		} else if (f.AfterFileCooldown || result[i].AfterFileCooldown) && !f.Timestamp.Before(result[i].Timestamp) {
+			result[i] = f
 		}
 	}
 	return result

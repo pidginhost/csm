@@ -252,6 +252,72 @@ func TestMutedRewriteReportsLastVersionOnce(t *testing.T) {
 	})
 }
 
+func TestMutedRewriteReachesDispatch(t *testing.T) {
+	var first, last alert.Finding
+	path := filepath.Join(t.TempDir(), "a.php")
+	synctest.Test(t, func(t *testing.T) {
+		useRealtimeRules(t, realtimeHighRule)
+		fm, ch := monitorRewrites(t, 2)
+		digest := scanRewrite(t, fm, path, "first")
+		first = expectRewrite(t, ch, path, digest, "first")
+		time.Sleep(time.Second)
+		digest = scanRewrite(t, fm, path, "last")
+		time.Sleep(alertDedupTTL)
+		last = expectRewrite(t, ch, path, digest, "last")
+	})
+	if first.Key() != last.Key() || first.Fingerprint() != last.Fingerprint() || first.ContentSHA256 == last.ContentSHA256 {
+		t.Fatal("expected different content with the same alert text and identity")
+	}
+	for _, mode := range []string{"normal", "held", "replay", "dismissed", "changed after dismissal", "hash unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			earlier, rewrite := first, last
+			cfg, hook := emailRepeatSetup(t)
+			openStoreForTest(t)
+			d := openRepeatDaemon(t, cfg)
+			calls := stubQueueCompanionSweeps(t)
+			want := 2
+			switch mode {
+			case "held":
+				// A startup baseline can hold the dispatcher past a cooldown.
+				d.dispatchBatch([]alert.Finding{earlier, rewrite})
+				want = 1
+			case "replay":
+				d.dispatchBatch([]alert.Finding{earlier})
+				if err := d.store.AppendPendingFindings([]alert.Finding{rewrite}); err != nil {
+					t.Fatal(err)
+				}
+				d.replayPendingFindings()
+			case "dismissed":
+				earlier.ContentSHA256 = rewrite.ContentSHA256
+				dismissListed(d, earlier)
+				want = 0
+			case "hash unavailable":
+				dismissListed(d, earlier)
+				rewrite.ContentSHA256 = ""
+				want = 0
+			case "changed after dismissal":
+				dismissListed(d, earlier)
+				d.dispatchBatch([]alert.Finding{rewrite})
+				want = 1
+			default:
+				d.dispatchBatch([]alert.Finding{earlier})
+				d.dispatchBatch([]alert.Finding{rewrite})
+			}
+			d.dispatchBatch([]alert.Finding{rewrite})
+			if got := hook.count(rewrite.Message); got != want {
+				t.Errorf("webhook deliveries = %d, want %d", got, want)
+			}
+			if got := queuedPaths(*calls)[path]; got != want {
+				t.Errorf("follow-ups = %d, want %d", got, want)
+			}
+			history, count := d.store.ReadHistory(10, 0)
+			if count != want || len(history) != want || want > 0 && history[0].ContentSHA256 != last.ContentSHA256 {
+				t.Fatalf("history count = %d, want %d with the final version first", count, want)
+			}
+		})
+	}
+}
+
 func TestMutedRewriteDoesNotPostponeDelivery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		useRealtimeRules(t, realtimeHighRule)
