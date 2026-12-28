@@ -35,7 +35,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Tests for file scans and account changes no longer report spurious failures on busy machines.
 - Slow disks no longer cause false failures in the tests for concurrent file actions and webhook delivery.
-- Automatic scans of accounts with recurring shell processes now respect suppression rules and keep suppressed findings visible for review.
+- Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.
 - A failed quarantine now counts once when several alerts report the same PHP file change.
 - When phishing or exposed-file checks time out, fixed findings clear for completed accounts and the next scan starts with accounts left out.
 - Phishing and exposed-file findings stay visible if the daemon shuts down while saving scan progress.
