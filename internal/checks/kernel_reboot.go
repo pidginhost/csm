@@ -277,7 +277,7 @@ var (
 	rpmArch         = regexp.MustCompile(`^\.(?:x86_64|aarch64|ppc64le|s390x|i686|riscv64)$`)
 	customKernelTag = regexp.MustCompile(`\.[a-zA-Z]`)
 	rpmDistribution = regexp.MustCompile(`\.el[0-9]+`)
-	rpmVariant      = regexp.MustCompile(`\.(?:custom|rt[0-9]*|debug|uek|lve|elrepo|plus)(?:[._+]|$)`)
+	rpmVariant      = regexp.MustCompile(`\.(?:custom|rt[0-9]*|debug|uek|el[0-9]+uek|lve|elrepo|plus)(?:[._+]|$)`)
 )
 
 func splitKernelRelease(release string) (base, flavour string) {

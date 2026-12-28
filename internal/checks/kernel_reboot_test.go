@@ -220,6 +220,8 @@ func TestKernelRebootComparisons(t *testing.T) {
 		"prerelease build":         {kernelHost{family: platform.OSDebian, running: "6.1.0-21-amd64", procVersion: "Linux version 6.1.0-21-amd64 #1 Debian 6.1.90-1 (2024-06-08)", installed: debDB + "csm installed linux-image-6.1.0-21-amd64 6.1.90-1~bpo1\n"}, ""},
 		"version release boundary": {kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: "csm rpm 4.18\ncsm kernel-uname-r 5.14.0.1-1.el9.x86_64\n"}, "installed 5.14.0.1"},
 		"other rpm flavour":        {kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: "csm rpm 4.18\ncsm kernel-uname-r 5.14.0-101.el9.rt.x86_64\n"}, ""},
+		"oracle other kernel line": {kernelHost{family: platform.OSOracle, running: "6.12.0-100.28.2.el10uek.x86_64", installed: "csm rpm 4.19\ncsm kernel-uname-r 6.12.0-100.28.2.el10uek.x86_64\ncsm kernel-uname-r 6.12.0-124.8.1.el10_1.x86_64\n"}, ""},
+		"oracle newer uek":         {kernelHost{family: platform.OSOracle, running: "6.12.0-100.28.2.el10uek.x86_64", installed: "csm rpm 4.19\ncsm kernel-uname-r 6.12.0-105.51.5.el10uek.x86_64\n"}, "installed 6.12.0-105.51.5.el10uek.x86_64"},
 		"custom":                   {kernelHost{family: platform.OSAlma, running: "5.14.0-99.custom.x86_64", installed: rpmDB}, ""},
 		"numeric architecture":     {kernelHost{family: platform.OSDebian, running: "6.1.0-21-686-pae", installed: debDB + "csm installed linux-image-6.1.0-22-686-pae 6.1.95-1\n"}, "installed 6.1.0-22-686-pae"},
 		"invalid running":          {kernelHost{family: platform.OSAlma, running: " ", installed: rpmDB}, "cannot tell"},
