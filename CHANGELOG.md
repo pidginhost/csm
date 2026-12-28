@@ -12,7 +12,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Security
 
 - Database scans and rechecks now cover nested CMS sites under both panel and account document roots.
-- CMS findings keep their account on newly mapped volumes and stay open when a site or its alias becomes unreadable.
+- CMS findings keep their account on newly mapped volumes and stay open if any of a site's aliases becomes unreadable.
 - Unreadable CMS settings now affect only the checks for that CMS at that site.
 
 ## [4.25.0] - 2026-12-28

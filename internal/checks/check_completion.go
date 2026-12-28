@@ -373,10 +373,22 @@ type siteAliasScopesKey struct{}
 // later scan can preserve the finding even if the alias no longer resolves.
 type siteAliasScopes struct {
 	mu     sync.Mutex
-	byRoot map[string]string
+	byRoot map[string]siteAliasNames
 }
 
-func rememberSiteAliases(ctx context.Context, aliases map[string][]string) {
+type siteAliasNames struct {
+	names []string
+	home  string
+}
+
+func (a siteAliasNames) scope(root string) string {
+	if a.home != "" {
+		return state.AccountScopes(a.home)
+	}
+	return state.SiteScopes(append([]string{root}, a.names...)...)
+}
+
+func rememberDirectSiteAliases(ctx context.Context, aliases map[string][]string) {
 	scopes, _ := ctx.Value(siteAliasScopesKey{}).(*siteAliasScopes)
 	if scopes == nil || len(aliases) == 0 {
 		return
@@ -384,14 +396,26 @@ func rememberSiteAliases(ctx context.Context, aliases map[string][]string) {
 	scopes.mu.Lock()
 	defer scopes.mu.Unlock()
 	if scopes.byRoot == nil {
-		scopes.byRoot = make(map[string]string)
+		scopes.byRoot = make(map[string]siteAliasNames)
 	}
 	for root, names := range aliases {
-		scope := scopes.byRoot[root]
-		if scope == "" {
-			scope = state.SiteScopes(root)
+		known := scopes.byRoot[root]
+		if known.home != "" {
+			continue
 		}
-		scopes.byRoot[root] = state.JoinScopes(scope, state.SiteScopes(names...))
+		for _, name := range names {
+			if name == root || slices.Contains(known.names, name) {
+				continue
+			}
+			if len(known.names) == maxUnreadPathsPerRoot {
+				// Keep the same account boundary that validated the link.
+				// A partial list would lose findings on the omitted links.
+				known = siteAliasNames{home: wpInstallAccountRoot(name)}
+				break
+			}
+			known.names = append(known.names, name)
+		}
+		scopes.byRoot[root] = known
 	}
 }
 
@@ -401,15 +425,13 @@ func scanSite(ctx context.Context, root string, scan func(context.Context) []ale
 	if len(findings) == 0 {
 		return findings
 	}
-	var scope string
+	var known siteAliasNames
 	if aliases, ok := ctx.Value(siteAliasScopesKey{}).(*siteAliasScopes); ok {
 		aliases.mu.Lock()
-		scope = aliases.byRoot[root]
+		known = aliases.byRoot[root]
 		aliases.mu.Unlock()
 	}
-	if scope == "" {
-		scope = state.SiteScopes(root)
-	}
+	scope := known.scope(root)
 	for i := range findings {
 		findings[i].CoverageScope = scope
 	}

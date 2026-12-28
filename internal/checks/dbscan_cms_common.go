@@ -112,7 +112,7 @@ func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string
 		}
 	}
 	if len(markers) > 0 {
-		rememberSiteAliases(ctx, direct.aliases)
+		rememberDirectSiteAliases(ctx, direct.aliases)
 		direct.apply(ctx, owner)
 		index, _ := ctx.Value(cmsScanKey{}).(*cmsInventory)
 		if index == nil {
