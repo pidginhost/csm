@@ -9,6 +9,12 @@ import (
 
 var pinDirName = regexp.MustCompile(`^/[A-Za-z0-9._-]+$`)
 
+// ValidPinDir limits generated PHP and Apache directives to a top-level
+// directory with no wildcards, path aliases or quoting characters.
+func ValidPinDir(dir string) bool {
+	return pinDirName.MatchString(dir) && filepath.Clean(dir) == dir
+}
+
 // IniContent returns the ini file that loads the Shield. For scripts below a
 // pinned directory, PHP refuses any later change to the setting: .user.ini,
 // .htaccess, PHP_VALUE and PHP_ADMIN_VALUE. This holds for PHP-FPM, CGI and
@@ -51,7 +57,7 @@ func effectivePins(settings []INISetting, script string) map[string]bool {
 			continue
 		}
 		dir, ok := strings.CutSuffix(section, "]")
-		if !ok || !pinDirName.MatchString(dir) {
+		if !ok || !ValidPinDir(dir) {
 			continue
 		}
 		if setting.ExactKey {
@@ -71,7 +77,7 @@ func PinDirs(paths []string, resolve func(string) (string, error)) []string {
 			return
 		}
 		first, _, _ := strings.Cut(filepath.Clean(path)[1:], "/")
-		if dir := "/" + first; pinDirName.MatchString(dir) && !slices.Contains(dirs, dir) {
+		if dir := "/" + first; ValidPinDir(dir) && !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)
 		}
 	}

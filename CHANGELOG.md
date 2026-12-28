@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- Accounts can no longer replace PHP Shield on sites served by Apache's PHP module when the lock is enabled.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights

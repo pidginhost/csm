@@ -5,6 +5,22 @@ import (
 	"testing"
 )
 
+func FuzzApachePHPModule(f *testing.F) {
+	f.Add("Loaded Modules:\n php_module (shared)\n")
+	f.Add("Loaded Modules:\n php7_module (static)\n php_module (shared)\n")
+	f.Add("php_module (shared)\nLoaded Modules:\n proxy_fcgi_module (shared)\n")
+	f.Add("Syntax OK\n")
+	f.Fuzz(func(t *testing.T, dump string) {
+		module, err := parseApachePHPModule(dump)
+		if err == nil && !strings.Contains(dump, "Loaded Modules:") {
+			t.Fatal("accepted missing module report")
+		}
+		if module != "" && (err != nil || module != "php_module" && module != "php7_module" && module != "php8_module" || !strings.Contains(dump, module)) {
+			t.Fatal("selected an unknown or unreported PHP module")
+		}
+	})
+}
+
 func FuzzApacheIncludes(f *testing.F) {
 	f.Add("Included configuration files:\n  (*) /etc/apache2/apache2.conf\n    (12) /etc/apache2/sites-enabled/example.conf\n")
 	f.Add("  (*) /etc/apache2/apache2.conf\n    (2) /etc/apache2/site with spaces.conf\n      (1) /var/cache/csm/apache-challenge-site.conf\n")

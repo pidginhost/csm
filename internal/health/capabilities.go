@@ -74,6 +74,7 @@ func Capabilities() []string {
 		"detect.wp_comment_flood.v1",
 		"status.admission.preview_entries.v1",
 		"audit.fields.attack_techniques.v1",
+		"php_shield.apache_lock.v1",
 	}
 	if firewall.Supported() {
 		caps = append(caps,

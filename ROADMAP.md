@@ -48,10 +48,6 @@ Two gates are open:
   Until then kernel capabilities are probed at runtime and reported by
   `csm doctor`.
 
-## Priority 1 -- protection that fails silently
-
-- An account can override PHP Shield where PHP runs as an Apache module
-
 ## Priority 2 -- detection precision and response safety
 
 - Range and long blocks outside admission

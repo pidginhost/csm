@@ -12,11 +12,12 @@ import (
 
 	"github.com/pidginhost/csm/internal/antispam"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/integration/webserver"
 )
 
-// The package manager deletes the files itself, so the hook command may only
-// revert the mail integrations, with the daemon stopped and locked out.
-func TestPackageRemovalRevertsMailOnly(t *testing.T) {
+// Mail and Apache settings must be reverted before the package manager
+// removes the binary, with the daemon stopped and locked out.
+func TestPackageRemovalRevertsMailAndApacheShield(t *testing.T) {
 	var events []string
 	inst := uninstallRecorder(&events, func() error { t.Fatal("removed the web server integration"); return nil })
 	inst.operations.runCommand = func(name string, args ...string) error {
@@ -31,10 +32,17 @@ func TestPackageRemovalRevertsMailOnly(t *testing.T) {
 		events = append(events, "revert mail")
 		return nil
 	}
-	if err := inst.RevertMailForPackage(); err != nil {
+	inst.operations.apacheShield = func(dirs []string) (webserver.ApacheShieldStatus, error) {
+		if len(dirs) != 0 {
+			t.Fatal("installed an Apache lock on removal")
+		}
+		events = append(events, "revert Apache lock")
+		return webserver.ApacheShieldStatus{}, nil
+	}
+	if err := inst.RevertForPackage(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"systemctl stop csm.service", "lock " + inst.StatePath, "revert mail", "unlock"}
+	want := []string{"systemctl stop csm.service", "lock " + inst.StatePath, "revert mail", "revert Apache lock", "unlock"}
 	if !slices.Equal(events, want) {
 		t.Fatalf("events = %v, want %v", events, want)
 	}
@@ -60,7 +68,7 @@ func TestPackageRemovalStopsWhenMailCannotBeReverted(t *testing.T) {
 				inst.operations.revertMailIntegrations = func() error { t.Fatal("reverted mail"); return nil }
 			}
 			tc.set(inst.operations)
-			err := inst.RevertMailForPackage()
+			err := inst.RevertForPackage()
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
