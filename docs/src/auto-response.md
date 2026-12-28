@@ -680,7 +680,7 @@ CSM reports `CSM cannot verify a new entry in /etc/ld.so.preload` when no answer
 - An entry comes back, or somebody else changes the list, before the second answer.
 - The list is deleted before the second answer. CSM then writes a new list with only the entries that a package owns, and names the others in the finding. If the package system does not answer, no list is written, and CSM asks again every ten minutes. The finding has the command that restores the old list.
 - The entry is still on the list after CSM removed it.
-- CSM itself was started with the library loaded. This also happens to a packaged library when the server or CSM restarted before CSM confirmed the owner, or when the library was updated after such a restart. Add the suppression rule above if you trust the library.
+- CSM itself was started with the library loaded. This also happens to a packaged library when the server or CSM restarted before CSM confirmed the owner, or when the library was updated after such a restart. Add the suppression rule above if you trust the library. System libraries that CSM loads anyway do not count.
 
 After an inconclusive check CSM waits a day before trying the same content again. If CSM stops while entries are off the list, it tries to finish before shutdown and resumes unfinished checks at startup. Turning the response off, suppressing the change or losing access to the settings causes CSM to restore the held entries. If it cannot restore them, CSM reports the problem and retries every ten minutes.
 

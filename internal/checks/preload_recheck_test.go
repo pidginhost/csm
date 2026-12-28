@@ -4,10 +4,14 @@ package checks
 
 import (
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -345,11 +349,14 @@ func TestPreloadLoadedReadsItsOwnMappings(t *testing.T) {
 	if err != nil || !strings.Contains(string(maps), binary) {
 		t.Fatalf("%s is not mapped: %v", binary, err)
 	}
-	if err := preloadLoaded([]string{"/nonexistent/x.so", binary}); err == nil {
-		t.Error("did not find a mapped file")
+	oldProgram := preloadProgram
+	t.Cleanup(func() { preloadProgram = oldProgram })
+	preloadProgram = "/bin/sh"
+	if err := preloadLoaded([]string{binary}, nil); err == nil || !strings.Contains(err.Error(), binary) {
+		t.Errorf("did not find the mapped executable: %v", err)
 	}
 	library := newPreloadHost(t).library(t, "x.so")
-	if err := preloadLoaded([]string{library}); err != nil {
+	if err := preloadLoaded([]string{library}, nil); err != nil {
 		t.Errorf("reported a file that is not mapped: %v", err)
 	}
 	// The mapping can show another name of the same file.
@@ -361,12 +368,560 @@ func TestPreloadLoadedReadsItsOwnMappings(t *testing.T) {
 	t.Cleanup(func() { preloadMaps = old })
 	preloadMaps = library + ".maps"
 	putFile(t, preloadMaps, fmt.Sprintf("7f1-7f2 r-xp 00000000 %02x:%02x %d  /other.so\n", unix.Major(st.Dev), unix.Minor(st.Dev), st.Ino))
-	if err := preloadLoaded([]string{library}); err == nil {
+	if err := preloadLoaded([]string{library}, nil); err == nil {
 		t.Error("did not find a mapped file under its other name")
 	}
 	preloadMaps = library + ".missing"
-	if err := preloadLoaded([]string{library}); err == nil {
+	if err := preloadLoaded([]string{library}, nil); err == nil {
 		t.Error("nothing is loaded, although CSM could not look")
+	}
+	for _, invalid := range []string{"", "7f1-7f2 r-xp 00000000 fd:01 1 /partial", "invalid\n", "7f1-7f2 rw-p 00000000 00:00 0\n"} {
+		putFile(t, preloadMaps, invalid)
+		if err := preloadLoaded([]string{library}, nil); err == nil {
+			t.Errorf("accepted incomplete mappings %q", invalid)
+		}
+	}
+}
+
+// The loader can open a different spelling from the one in maps. A second
+// entry would otherwise be judged by a process that loaded the first one.
+func TestPreloadLoadedUnderAnotherName(t *testing.T) {
+	var uts unix.Utsname
+	if err := unix.Uname(&uts); err != nil {
+		t.Fatal(err)
+	}
+	machine := unix.ByteSliceToString(uts.Machine[:])
+	for _, tc := range []struct {
+		name, entry, link, target string
+		deleted                   bool
+	}{
+		{"dangling link", "%s/link.so", "link.so", "library.so.1", true},
+		{"deleted path", "%s/./library.so", "", "library.so", true},
+		{"bare link", "library.so", "library.so", "library.so.1", false},
+		{"expanded link", "$ORIGIN/library.so", "library.so", "library.so.1", false},
+		{"platform in filename", "%s/library-${PLATFORM}.so", "", "library-" + machine + ".so", false},
+		{"literal deletion suffix", "%s/link.so", "link.so", "program (deleted)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, st, sink, calls, known := preloadAttack(t, almaHost)
+			oldMaps, oldProgram := preloadMaps, preloadProgram
+			t.Cleanup(func() { preloadMaps, preloadProgram = oldMaps, oldProgram })
+			preloadMaps = h.dir + "/maps"
+			preloadProgram = h.library(t, "program")
+			target := h.library(t, tc.target)
+			entry := strings.ReplaceAll(tc.entry, "%s", h.dir)
+			if tc.link != "" {
+				if err := os.Symlink(tc.target, h.dir+"/"+tc.link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			line := fmt.Sprintf("7f1-7f2 r-xp 00000000 00:fe %d %s", fileInode(t, target), target)
+			if tc.deleted {
+				if err := os.Remove(target); err != nil {
+					t.Fatal(err)
+				}
+				line += " (deleted)"
+			}
+			putFile(t, preloadMaps, line+"\n")
+			body := known + entry + "\n" + h.library(t, "other.so") + "\n"
+			putFile(t, h.file, body)
+			removed, doubt := h.respond(t, st)
+			if *calls != 0 || len(removed) != 0 || h.content(t) != body || len(doubt) != 1 ||
+				!strings.Contains(doubt[0], entry) ||
+				len(sink.records) != 1 || sink.records[0].Result != actionlog.Refused {
+				t.Errorf("%d workers, removed %q, doubt %q, content %q", *calls, removed, doubt, h.content(t))
+			}
+		})
+	}
+}
+
+// A file at the literal token spelling is not the one the loader opens.
+func TestPreloadLiteralTokenDoesNotShieldAnother(t *testing.T) {
+	h, st, _, calls, known := preloadAttack(t, almaHost)
+	old := preloadMaps
+	t.Cleanup(func() { preloadMaps = old })
+	preloadMaps = h.dir + "/maps"
+	other := h.library(t, "other.so")
+	putFile(t, preloadMaps, fmt.Sprintf("7f1-7f2 r-xp 00000000 00:fe %d %s\n", fileInode(t, other), other))
+	entry := h.dir + "/$LIB/link.so"
+	if err := os.Mkdir(filepath.Dir(entry), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, entry); err != nil {
+		t.Fatal(err)
+	}
+	liar := h.library(t, "liar.so")
+	h.liars = []string{liar}
+	want := known + entry + "\n"
+	putFile(t, h.file, want+liar+"\n")
+	removed, _ := h.respond(t, st)
+	if *calls != 2 || len(removed) != 1 || !strings.Contains(removed[0], liar) || h.content(t) != want {
+		t.Errorf("%d workers, removed %q, content %q", *calls, removed, h.content(t))
+	}
+}
+
+func TestPreloadUnrelatedMapping(t *testing.T) {
+	h := newPreloadHost(t)
+	old := preloadMaps
+	t.Cleanup(func() { preloadMaps = old })
+	preloadMaps = h.dir + "/maps"
+	putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 fd:01 2 "+h.dir+"/other.so (deleted)\n")
+	for _, entry := range []string{
+		"/nonexistent/other.so", "./nonexistent/other.so",
+		strings.Repeat("$ORIGIN/", unix.PathMax) + "other.so",
+	} {
+		if err := preloadLoaded([]string{entry}, nil); err != nil {
+			t.Errorf("%s matched unrelated code: %.120s", entry[:12], err)
+		}
+	}
+}
+
+// CSM loads the C library with or without a list, so naming it there must not
+// shield the entry beside it. A copy elsewhere can only come from the list.
+func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
+	oldMaps, oldProgram := preloadMaps, preloadProgram
+	t.Cleanup(func() { preloadMaps, preloadProgram = oldMaps, oldProgram })
+	preloadProgram = "/bin/sh"
+	program, err := elf.Open(preloadProgram)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = program.Close() })
+	var interp string
+	for _, p := range program.Progs {
+		if p.Type == elf.PT_INTERP {
+			data, readErr := io.ReadAll(p.Open())
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			interp = strings.TrimSuffix(string(data), "\x00")
+		}
+	}
+	loader, err := filepath.EvalSymlinks(interp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	libc := filepath.Join(filepath.Dir(loader), "libc.so.6")
+	mapped := func(t *testing.T, dir string, paths ...string) {
+		t.Helper()
+		preloadMaps = filepath.Join(dir, "maps")
+		var text strings.Builder
+		for _, path := range append([]string{preloadProgram, loader}, paths...) {
+			real, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var st unix.Stat_t
+			if err := unix.Stat(real, &st); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&text, "7f1-7f2 r-xp 00000000 %02x:%02x %d %s\n", unix.Major(st.Dev), unix.Minor(st.Dev), st.Ino, real)
+		}
+		putFile(t, preloadMaps, text.String())
+	}
+
+	t.Run("removes the other entry", func(t *testing.T) {
+		h, st, _, calls, known := preloadAttack(t, almaHost)
+		liar := h.library(t, "liar.so")
+		h.owned, h.liars = []string{libc}, []string{liar}
+		putFile(t, h.file, known+libc+"\n"+liar+"\n")
+		mapped(t, h.dir, libc)
+		removed, unverified := h.respond(t, st)
+		if len(removed) != 1 || !strings.Contains(removed[0], liar) || len(unverified) != 0 || *calls != 2 {
+			t.Errorf("removed %q, unverified %q, %d workers", removed, unverified, *calls)
+		}
+		if got := h.content(t); got != known+libc+"\n" {
+			t.Errorf("content = %q", got)
+		}
+	})
+	t.Run("loader and library aliases", func(t *testing.T) {
+		h := newPreloadHost(t)
+		link := h.dir + "/alias.so"
+		if err := os.Symlink(libc, link); err != nil {
+			t.Fatal(err)
+		}
+		mapped(t, h.dir, libc)
+		if err := preloadLoaded([]string{interp, link}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := preloadLoaded([]string{h.dir + "/missing.so", h.dir, link}, nil); err != nil {
+			t.Errorf("a missing file or directory blocked the other entries: %v", err)
+		}
+	})
+	t.Run("compressed journal entries", func(t *testing.T) {
+		h := newPreloadHost(t)
+		dir := filepath.Dir(libc)
+		journal := filepath.Join(dir, "libsystemd.so.0")
+		if _, err := os.Stat(journal); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		for _, name := range []string{"libzstd.so.1", "liblz4.so.1", "liblzma.so.5"} {
+			codec := filepath.Join(dir, name)
+			if _, err := os.Stat(codec); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			mapped(t, h.dir, libc, journal, codec)
+			if err := preloadLoaded([]string{journal, codec, "missing.so", h.library(t, "other.so")}, nil); err != nil {
+				t.Errorf("reading the journal with %s blocked the check: %v", codec, err)
+			}
+			mapped(t, h.dir, libc, journal, h.library(t, name))
+			if err := preloadLoaded([]string{filepath.Join(h.dir, name)}, nil); err == nil {
+				t.Errorf("trusted a copy of %s", name)
+			}
+		}
+	})
+	t.Run("old mapping beside a current dependency", func(t *testing.T) {
+		h, st, _, calls, known := preloadAttack(t, almaHost)
+		entry := h.library(t, "old.so")
+		body := known + entry + "\n" + h.library(t, "other.so") + "\n"
+		mapped(t, h.dir, entry, libc)
+		if err := os.Remove(entry); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(libc, entry); err != nil {
+			t.Fatal(err)
+		}
+		putFile(t, h.file, body)
+		removed, unverified := h.respond(t, st)
+		if *calls != 0 || len(removed) != 0 || len(unverified) != 1 || !strings.Contains(unverified[0], entry) || h.content(t) != body {
+			t.Errorf("%d workers, removed %q, unverified %q, content %q", *calls, removed, unverified, h.content(t))
+		}
+	})
+	t.Run("loader expands the entry before following links", func(t *testing.T) {
+		h := newPreloadHost(t)
+		other := h.library(t, "lib64/other.so")
+		for _, token := range []string{"$LIB", "${ORIGIN}"} {
+			name := h.dir + "/" + token + "/other.so"
+			if err := os.Mkdir(filepath.Dir(name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(libc, name); err != nil {
+				t.Fatal(err)
+			}
+			mapped(t, h.dir, libc, other)
+			if err := preloadLoaded([]string{name}, nil); err == nil {
+				t.Errorf("trusted the literal file at %q", name)
+			}
+			mapped(t, h.dir, libc)
+			if err := preloadLoaded([]string{name}, nil); err != nil {
+				t.Errorf("only the program and its own libraries are mapped: %v", err)
+			}
+		}
+	})
+	t.Run("cannot be inspected but has the name of loaded code", func(t *testing.T) {
+		// The mappings show the file behind the links.
+		resolved, err := filepath.EvalSymlinks(libc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := newPreloadHost(t)
+		loop := h.dir + "/loop.so"
+		if err := os.Symlink(loop, loop); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"/$LIB/other.so", "other.so", loop, h.dir + "/gone.so"} {
+			path := filepath.Join(h.dir, filepath.Base(name))
+			lines := fmt.Sprintf("7f1-7f2 r-xp 00000000 fd:01 1 %s\n7f1-7f2 r-xp 00000000 fd:01 2 %s (deleted)\n", resolved, path)
+			putFile(t, h.dir+"/maps", lines)
+			preloadMaps = h.dir + "/maps"
+			if err := preloadLoaded([]string{libc, name}, nil); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("%s: %v, want a refusal", name, err)
+			}
+		}
+	})
+	t.Run("the file system shows another device", func(t *testing.T) {
+		h := newPreloadHost(t)
+		mapped(t, h.dir, libc)
+		data, err := os.ReadFile(preloadMaps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Some file systems give stat a device that the mappings do not show.
+		putFile(t, preloadMaps, regexp.MustCompile(` [0-9a-f]+:[0-9a-f]+ `).ReplaceAllString(string(data), " 00:fe "))
+		if err := preloadLoaded([]string{libc}, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("still refuses a loaded entry", func(t *testing.T) {
+		h := newPreloadHost(t)
+		liar, impostor := h.library(t, "liar.so"), h.library(t, "libc.so.6")
+		for _, path := range []string{liar, impostor} {
+			mapped(t, h.dir, libc, path)
+			if err := preloadLoaded([]string{libc, path}, nil); err == nil || !strings.Contains(err.Error(), path) {
+				t.Errorf("%s: %v, want a refusal", path, err)
+			}
+		}
+		link, hard := h.dir+"/alias.so", h.dir+"/hard.so"
+		if err := os.Symlink(impostor, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(impostor, hard); err != nil {
+			t.Fatal(err)
+		}
+		mapped(t, h.dir, libc, impostor)
+		for _, name := range []string{link, hard} {
+			if err := preloadLoaded([]string{libc, name}, nil); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("%s: %v, want a refusal", name, err)
+			}
+		}
+	})
+	t.Run("a library the program does not name", func(t *testing.T) {
+		h := newPreloadHost(t)
+		beside, err := filepath.Glob(filepath.Join(filepath.Dir(libc), "lib*.so.*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := systemLibraries()
+		at := slices.IndexFunc(beside, func(path string) bool {
+			real, err := filepath.EvalSymlinks(path)
+			return err == nil && !own[real]
+		})
+		if at < 0 {
+			t.Fatal("no other system library")
+		}
+		other := beside[at]
+		mapped(t, h.dir, libc, other)
+		if err := preloadLoaded([]string{other}, nil); err == nil {
+			t.Error("trusted a system library that only the list can have loaded")
+		}
+	})
+	t.Run("an unreadable program", func(t *testing.T) {
+		h := newPreloadHost(t)
+		preloadProgram = h.library(t, "broken")
+		mapped(t, h.dir, libc)
+		if err := preloadLoaded([]string{libc}, nil); err == nil {
+			t.Error("trusted a library without knowing what the program loads")
+		}
+	})
+}
+
+// An entry that says nothing about what CSM has loaded must not keep the
+// hostile one beside it on the list.
+func TestPreloadHarmlessEntryDoesNotShieldAnother(t *testing.T) {
+	real, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, entry := range map[string]func(*testing.T, *preloadHost) string{
+		"below a file": func(*testing.T, *preloadHost) string { return "/etc/passwd/x.so" },
+		"missing":      func(*testing.T, *preloadHost) string { return "/nonexistent/x.so" },
+		"directory":    func(*testing.T, *preloadHost) string { return "/etc" },
+		"bare name":    func(*testing.T, *preloadHost) string { return "x.so" },
+		"variable":     func(*testing.T, *preloadHost) string { return "/$LIB/x.so" },
+		"program":      func(*testing.T, *preloadHost) string { return program },
+		"mapped data":  func(t *testing.T, h *preloadHost) string { return h.library(t, "state.db") },
+		"link loop": func(t *testing.T, h *preloadHost) string {
+			loop := filepath.Join(h.dir, "loop")
+			if err := os.Symlink(loop, loop); err != nil {
+				t.Fatal(err)
+			}
+			return loop
+		},
+		"other name of a known entry": func(t *testing.T, h *preloadHost) string {
+			link := filepath.Join(h.dir, "alias.so")
+			if err := os.Symlink(filepath.Join(h.dir, "known.so"), link); err != nil {
+				t.Fatal(err)
+			}
+			return link
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := preloadMaps
+			t.Cleanup(func() { preloadMaps = old })
+			h, st, _, _, known := preloadAttack(t, almaHost)
+			liar := h.library(t, "liar.so")
+			h.liars = []string{liar}
+			putFile(t, h.file, known+entry(t, h)+"\n"+liar+"\n")
+			preloadMaps = filepath.Join(h.dir, "maps")
+			putFile(t, preloadMaps, string(real)+
+				fmt.Sprintf("7f1-7f2 r-xp 00000000 fd:01 %d %s/known.so\n", fileInode(t, h.dir+"/known.so"), h.dir)+
+				"7f1-7f2 r--s 00000000 fd:01 98 "+h.dir+"/state.db\n")
+			removed, _ := h.respond(t, st)
+			if len(removed) != 1 || !strings.Contains(removed[0], liar) || strings.Contains(h.content(t), liar) {
+				t.Errorf("removed %q, content %q", removed, h.content(t))
+			}
+		})
+	}
+}
+
+// A package update leaves the old libraries loaded until CSM restarts. None of
+// them comes from the list, so no entry may use them to protect another.
+func TestPreloadPackageUpdateDoesNotShieldAnEntry(t *testing.T) {
+	oldProgram := preloadProgram
+	t.Cleanup(func() { preloadProgram = oldProgram })
+	preloadProgram = "/bin/sh"
+	var libc string
+	for path := range systemLibraries() {
+		if base := filepath.Base(path); strings.HasPrefix(base, "libc.so.") || strings.HasPrefix(base, "libc-") {
+			libc = path
+		}
+	}
+	if libc == "" {
+		t.Fatal("no C library to list")
+	}
+	journal := filepath.Join(filepath.Dir(libc), "libsystemd.so.0.0.1")
+	real, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A hard link made before the update is another name for the old file.
+	t.Run("another name for the old file", func(t *testing.T) {
+		old := preloadMaps
+		t.Cleanup(func() { preloadMaps = old })
+		h, st, _, _, known := preloadAttack(t, almaHost)
+		alias, liar := h.library(t, "alias.so"), h.library(t, "liar.so")
+		info, err := os.Stat(alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.liars = []string{liar}
+		putFile(t, h.file, known+alias+"\n"+liar+"\n")
+		preloadMaps = filepath.Join(h.dir, "maps")
+		putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 "+preloadMapID(info)+" "+libc+" (deleted)\n")
+		if h.respond(t, st); strings.Contains(h.content(t), liar) {
+			t.Errorf("content %q", h.content(t))
+		}
+	})
+	for name, entry := range map[string]string{
+		"missing": "/nonexistent/x.so", "bare name": "x.so", "below a file": "/etc/passwd/x.so",
+		"variable": "/$LIB/x.so", "updated library": libc,
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := preloadMaps
+			t.Cleanup(func() { preloadMaps = old })
+			h, st, _, _, known := preloadAttack(t, almaHost)
+			liar := h.library(t, "liar.so")
+			h.owned, h.liars = []string{libc}, []string{liar}
+			putFile(t, h.file, known+entry+"\n"+liar+"\n")
+			preloadMaps = filepath.Join(h.dir, "maps")
+			putFile(t, preloadMaps, string(real)+
+				"7f1-7f2 r-xp 00000000 fd:01 7 "+libc+" (deleted)\n"+
+				"7f1-7f2 r-xp 00000000 fd:01 8 "+journal+" (deleted)\n")
+			removed, _ := h.respond(t, st)
+			if len(removed) != 1 || !strings.Contains(removed[0], liar) || strings.Contains(h.content(t), liar) {
+				t.Errorf("removed %q, content %q", removed, h.content(t))
+			}
+		})
+	}
+}
+
+func TestPreloadMappedHardLink(t *testing.T) {
+	h := newPreloadHost(t)
+	path := h.library(t, "mapped.so")
+	alias := filepath.Join(h.dir, "alias.so")
+	if err := os.Link(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	old := preloadMaps
+	t.Cleanup(func() { preloadMaps = old })
+	preloadMaps = filepath.Join(h.dir, "maps")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{preloadMapID(info), fmt.Sprintf("00:fe %d", fileInode(t, path))} {
+		putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 "+id+" "+path+"\n")
+		if err := preloadLoaded([]string{alias}, nil); err == nil {
+			t.Errorf("%s: missed a loaded library under another name", id)
+		}
+		if err := preloadLoaded([]string{path, "missing.so"}, []string{alias}); err != nil {
+			t.Errorf("%s: the kept entry explains the mapping: %v", id, err)
+		}
+	}
+}
+
+func TestPreloadOnlyKeptFilesExplainMappings(t *testing.T) {
+	for _, change := range []string{"removed", "replaced", "retargeted"} {
+		t.Run(change, func(t *testing.T) {
+			h, st, _, calls, known := preloadAttack(t, almaHost)
+			path := filepath.Join(h.dir, "known.so")
+			alias := filepath.Join(h.dir, "new.so")
+			if err := os.Link(path, alias); err != nil {
+				t.Fatal(err)
+			}
+			old := preloadMaps
+			t.Cleanup(func() { preloadMaps = old })
+			preloadMaps = filepath.Join(h.dir, "maps")
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := "7f1-7f2 r-xp 00000000 " + preloadMapID(info) + " " + path
+			if change == "removed" {
+				known = ""
+			} else {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				line += " (deleted)"
+				if change == "replaced" {
+					h.library(t, "known.so")
+				} else if err := os.Symlink(h.library(t, "target.so"), path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			putFile(t, preloadMaps, line+"\n")
+			body := known + alias + "\n"
+			putFile(t, h.file, body)
+			removed, doubt := h.respond(t, st)
+			if *calls != 0 || len(removed) != 0 || len(doubt) != 1 || !strings.Contains(doubt[0], alias) || h.content(t) != body {
+				t.Errorf("%d workers, removed %q, doubt %q, content %q", *calls, removed, doubt, h.content(t))
+			}
+		})
+	}
+}
+
+func TestPreloadProgramReplacedWhileRunning(t *testing.T) {
+	h := newPreloadHost(t)
+	path := h.library(t, "old-program")
+	program, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer program.Close()
+	oldProgram, oldMaps := preloadProgram, preloadMaps
+	t.Cleanup(func() { preloadProgram, preloadMaps = oldProgram, oldMaps })
+	preloadProgram = fmt.Sprintf("/proc/self/fd/%d", program.Fd())
+	preloadMaps = filepath.Join(h.dir, "maps")
+	putFile(t, preloadMaps, fmt.Sprintf("7f1-7f2 r-xp 00000000 00:fe %d %s (deleted)\n", fileInode(t, path), path))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := preloadLoaded([]string{"missing.so"}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Whatever this process has loaded by itself, user lookups included, must
+// leave it free to act.
+func TestPreloadExplainsItsOwnProcess(t *testing.T) {
+	if _, err := user.Lookup("no-such-user"); err == nil {
+		t.Fatal("found a user that does not exist")
+	}
+	maps, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := systemLibraries()
+	for path := range own {
+		// The journal reader opens this one only on hosts that have it.
+		journal, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(path), "libsystemd.so.0"))
+		if err == nil && !own[journal] {
+			t.Errorf("the journal library %s is not explained", journal)
+		}
+	}
+	for line := range strings.Lines(string(maps)) {
+		slash := strings.Index(line, "/")
+		if slash < 0 || strings.Fields(line)[1][2] != 'x' {
+			continue
+		}
+		if err := preloadLoaded([]string{strings.TrimSpace(line[slash:])}, nil); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -584,7 +1139,7 @@ func TestPreloadConfirmedLibraryDoesNotShieldALaterOne(t *testing.T) {
 	run := runPreloadWorker
 	runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
 		calls++
-		putFile(t, preloadMaps, "") // each worker is a new process
+		putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 fd:01 2 /worker\n")
 		return run(ctx, cfg, req)
 	}
 	if removed, _ := h.respond(t, st); len(removed) != 1 || h.content(t) != known+packaged+"\n" || calls != 2 {

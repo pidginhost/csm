@@ -27,10 +27,11 @@ type SplitPharResult struct {
 	Whole bool `json:"whole"`
 }
 
+// pharTimeout bounds one split including a cold start, because a realtime scan
+// waits for it. Only tests in slowed-down builds change it.
+var pharTimeout = 3 * time.Second
+
 const (
-	// pharTimeout bounds one split including a cold start,
-	// because a realtime scan waits for it.
-	pharTimeout = 3 * time.Second
 	// pharSpare is what a small archive may unpack to. The YAML rules run in
 	// the daemon and take seconds for a megabyte of source.
 	pharSpare = 256 << 10

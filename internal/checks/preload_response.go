@@ -394,12 +394,17 @@ type preloadLibrary struct {
 }
 
 func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
-	var lib preloadLibrary
 	info, err := osFS.Stat(name)
 	if err != nil || !info.Mode().IsRegular() {
-		return lib, false
+		return preloadLibrary{}, false
 	}
-	lib.file = info
+	return tracePreloadLibrary(name, info)
+}
+
+// A dangling link still names a deleted mapping. Only a chain verified
+// against a live file can be used to ask about package ownership.
+func tracePreloadLibrary(name string, info os.FileInfo) (preloadLibrary, bool) {
+	lib := preloadLibrary{file: info}
 	// Linux follows at most 40 links before reaching the file.
 	for range 41 {
 		dir, base := filepath.Split(name)
@@ -429,7 +434,7 @@ func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 			return lib, false
 		}
 		if fi.Mode()&os.ModeSymlink == 0 {
-			return lib, os.SameFile(info, fi)
+			return lib, info != nil && os.SameFile(info, fi)
 		}
 		name, err = osFS.Readlink(path)
 		if err != nil {
