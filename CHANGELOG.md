@@ -16,6 +16,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - Tests for file scans and account changes no longer report spurious failures on busy machines.
+- Slow disks no longer cause false failures in the tests for concurrent file actions and webhook delivery.
 
 ## [4.25.0] - 2026-12-28
 
