@@ -225,7 +225,7 @@ func (fm *FileMonitor) deliverMuted() {
 		if !fm.alreadyDelivered(key, &f, item.version) && !fm.suppressedPath(f.FilePath) && item.current(true) && !fm.stopping() {
 			// A live writer may already hold the next window. A pending
 			// reservation can also turn into a later delivery deadline.
-			f.AfterFileCooldown = true
+			f.FileRewriteAt = f.Timestamp
 			fm.sendScannedFinding(&f, item.version, nil, item.paths...)
 		}
 		fm.muted.finish(key, item)

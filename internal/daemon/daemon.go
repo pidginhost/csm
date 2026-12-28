@@ -1823,7 +1823,7 @@ func (d *Daemon) persistPendingFindingsOnShutdown(batch []alert.Finding) {
 		return
 	}
 	alert.FillTimestamps(batch, time.Now())
-	d.store.AppendHistory(batch)
+	d.recordShutdownHistory(batch)
 	if err := d.store.AppendPendingFindings(batch); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Could not park %d pending finding(s) for the next start: %v\n", ts(), len(batch), err)
 	}
@@ -1934,8 +1934,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 
 	// A file removed since the last batch may already be back in this one.
 	d.forgetRemovedFileAlerts(nil)
-	// Reconcile every observation before deduplication can discard new content
-	// behind an unchanged, hashless or carried finding with the same key.
+	// A startup hold can span a file cooldown. Superseded evidence must
+	// not undo a dismissal of the current file. Other checks still need
+	// every observation before deduplication.
+	findings, rewrites := currentFileReports(findings)
 	findings = d.store.ReconcileDismissedContent(findings)
 	preserveEscalationResponseProvenance(findings)
 	suppressions := d.store.LoadSuppressions()
@@ -1966,7 +1968,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 				}
 			}
 		}
-		candidates := checks.FilterRealtimePHPEscalations(cfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
+		candidates := checks.FilterRealtimePHPEscalations(cfg, rewrites.phpSources(escalationSources), func(reports []alert.Finding) []alert.Finding {
 			return filterUnsuppressedFindings(d.store, d.store.FilterNew(reports), suppressions)
 		})
 		d.queuePHPEscalations(candidates)
@@ -2046,7 +2048,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 
 	// Copy: with no rules the filter returns its input, and both slices grow.
 	newFindings := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, responseFindings, suppressions)...)
-	d.store.AppendHistory(newFindings)
+	d.store.AppendHistory(missingRewriteHistory(newFindings))
 	recorded := len(newFindings)
 	// Periodic scans run their own auto-response, so their blocks arrive in
 	// findings; nothing else hands this dispatcher a Critical auto_block.
