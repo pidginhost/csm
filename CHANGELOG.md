@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- CSM still reports new CMS administrators when the site changes the spelling of its database host.
+- CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
 - IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
 
 ## [4.25.0] - 2026-12-28

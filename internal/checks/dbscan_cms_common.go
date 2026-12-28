@@ -200,7 +200,7 @@ func loadCMSAdminInventory(store *state.Store, account string, creds wpDBCreds, 
 	inv := cmsAdminInventory{store: store, account: account, cms: cms, creds: creds, server: hosts[0], historyHost: hosts[0]}
 	if store != nil {
 		if !inv.readHistory() && !store.Baselining() && cms != wpBlogsCMS {
-			inv.findEarlierInventory(hosts[1:])
+			inv.findEarlierInventory(hosts)
 		}
 		inv.generation = adminGeneration(inv.marker)
 		if inv.marker == "" && (store.Baselining() || cms == wpBlogsCMS) {
@@ -211,14 +211,24 @@ func loadCMSAdminInventory(store *state.Store, account string, creds wpDBCreds, 
 }
 
 func (inv *cmsAdminInventory) readHistory() bool {
+	inv.historyHost = inv.server
 	key := inv.adminInventoryKey()
-	inv.marker, _ = inv.store.GetRaw(key)
-	if inv.marker != "" || inv.cms == wpBlogsCMS {
+	if inv.cms == wpBlogsCMS {
+		inv.marker, _ = inv.store.GetRaw(key)
 		return inv.marker != ""
 	}
-	linked, ok := inv.store.GetRaw(key + ":host")
+	choice, ok := inv.store.GetRaw(key + ":host")
 	if !ok {
 		return false
+	}
+	// A baseline can commit a new generation while a live scan
+	// selects an older list. The link applies only to the generation
+	// under which the choice was made.
+	current, _ := inv.store.GetRaw(key)
+	prior, linked, alias := strings.Cut(choice, "\t")
+	if !alias || prior != current {
+		inv.marker = current
+		return current != ""
 	}
 	host, err := strconv.Unquote(linked)
 	if err != nil {
@@ -230,24 +240,26 @@ func (inv *cmsAdminInventory) readHistory() bool {
 }
 
 // The old keys hash the whole identity, including the host and ID. Keep
-// using the original spelling for storage so even IDs absent at upgrade
-// survive. An explicit baseline writes the canonical key and supersedes
-// this link, including any older IDs missing from the new generation.
+// using the configured spelling if it has a list, even when another
+// spelling has its own older list. Pin either choice so a later spelling
+// change cannot silently switch the history again.
 func (inv *cmsAdminInventory) findEarlierInventory(hosts []string) {
 	scanReferenceMu.Lock()
 	defer scanReferenceMu.Unlock()
+	inv.historyHost = inv.server
+	key := inv.adminInventoryKey()
+	choice, _ := inv.store.GetRaw(key)
 	if inv.readHistory() {
 		return
 	}
-	link := inv.adminInventoryKey() + ":host"
-	for _, host := range hosts {
-		if host == inv.server {
-			continue
-		}
+	for _, host := range append([]string{inv.creds.dbHost}, hosts...) {
 		inv.historyHost = host
 		if inv.marker, _ = inv.store.GetRaw(inv.adminInventoryKey()); inv.marker != "" {
-			// A PHP string can contain bytes JSON would replace.
-			inv.store.SetRaw(link, strconv.Quote(host))
+			if host != inv.server {
+				// A PHP string can contain bytes JSON would replace.
+				choice += "\t" + strconv.Quote(host)
+			}
+			inv.store.SetRaw(key+":host", choice)
 			return
 		}
 	}
@@ -275,7 +287,11 @@ func (inv *cmsAdminInventory) startInventory(rows []string) bool {
 	if marker == "seen" {
 		marker = "1"
 	}
-	inv.store.SetRaw(inv.adminInventoryKey(), marker)
+	key := inv.adminInventoryKey()
+	inv.store.SetRaw(key, marker)
+	if inv.cms != wpBlogsCMS {
+		inv.store.SetRaw(key+":host", marker)
+	}
 	return true
 }
 

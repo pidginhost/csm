@@ -120,6 +120,45 @@ func seedAdminHistory(st *state.Store, c wpDBCreds, cms, marker string, ids ...s
 	}
 }
 
+func TestCMSAdminConflictingHostHistory(t *testing.T) {
+	for _, tc := range []struct{ active, other string }{
+		{"DB.EXAMPLE.TEST:3306", "db.example.test"},
+		{"db.example.test", "DB.EXAMPLE.TEST:3306"},
+	} {
+		t.Run(tc.active, func(t *testing.T) {
+			checkAdminHostUpgrade(t, tc.active, tc.active, tc.other, "1", true)
+		})
+	}
+}
+
+func TestCMSAdminBaselineDuringHostUpgrade(t *testing.T) {
+	st := newCrontabTestStore(t)
+	s := newWPAdminSite(t, st)
+	s.creds.dbHost = "db.example.test"
+	seedAdminHistory(st, s.creds, "wordpress", "1", "1")
+	s.creds.dbHost = "DB.EXAMPLE.TEST:3306"
+	seedAdminHistory(st, s.creds, "wordpress", "1", "1", "58")
+	replacement := st.BeginBaseline()
+	live := s.creds.queryCtx
+	s.creds.queryCtx = context.WithValue(t.Context(), wpAdminStoreKey{}, replacement)
+	if got := s.scan(); len(got) != 0 {
+		t.Fatalf("replacement baseline = %+v", got)
+	}
+	// A live scan selects the old spelling after the snapshot, before
+	// the baseline commits its new generation.
+	s.creds.queryCtx = live
+	if got := s.scan(); len(got) != 0 {
+		t.Fatalf("live scan = %+v", got)
+	}
+	if err := replacement.CommitBaseline(nil); err != nil {
+		t.Fatal(err)
+	}
+	s.admins = append(s.admins, wpFreshAdmin)
+	if got := s.scan(); len(got) != 1 || detailField(got[0].Details, "User ID") != "58" {
+		t.Fatalf("old choice overrode a concurrent baseline: %+v", got)
+	}
+}
+
 func TestCMSAdminHostUpgradePreservesKnownIDs(t *testing.T) {
 	for _, tc := range []struct{ old, first, next, marker string }{
 		{"localhost", "LOCALHOST:3307", "localhost", "1"},
@@ -132,52 +171,63 @@ func TestCMSAdminHostUpgradePreservesKnownIDs(t *testing.T) {
 		{"unix:/run/mysql/site.sock", "localhost:/run/mysql/site.sock", "/run/mysql/site.sock", "1"},
 	} {
 		t.Run(tc.old, func(t *testing.T) {
-			dir := t.TempDir()
-			open := func() *state.Store {
-				st, err := state.Open(dir)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = st.Close() })
-				return st
-			}
-			st := open()
-			s := newWPAdminSite(t, st)
-			s.creds.dbHost = tc.old
-			seedAdminHistory(st, s.creds, "wordpress", tc.marker, "1", "58")
-			s.creds.dbHost = tc.first
-			s.admins = append(s.admins, wpBackdated)
-			if got := s.scan(); len(got) != 1 || detailField(got[0].Details, "User ID") != "57" {
-				t.Fatalf("first scan after upgrade = %+v, want only the new administrator", got)
-			}
-			if err := st.Close(); err != nil {
-				t.Fatal(err)
-			}
-			st = open()
-			s.creds.queryCtx = context.WithValue(t.Context(), wpAdminStoreKey{}, st)
-			s.creds.dbHost = tc.next
-			// Even an ID absent at upgrade is still known until the operator
-			// takes a new baseline.
-			s.admins = append(s.admins, wpFreshAdmin, "59\tstaff\tstaff@example.test\t2019-03-02 09:00:00")
-			if got := s.scan(); len(got) != 1 || detailField(got[0].Details, "User ID") != "59" {
-				t.Fatalf("want only the new ID after restart, got %+v", got)
-			}
-			replacement := st.BeginBaseline()
-			s.creds.queryCtx = context.WithValue(t.Context(), wpAdminStoreKey{}, replacement)
-			s.admins = []string{wpOldAdmin}
-			if got := s.scan(); len(got) != 0 {
-				t.Fatalf("replacement baseline = %+v", got)
-			}
-			if err := replacement.CommitBaseline(nil); err != nil {
-				t.Fatal(err)
-			}
-			s.creds.queryCtx = context.WithValue(t.Context(), wpAdminStoreKey{}, st)
-			s.creds.dbHost = tc.old
-			s.admins = append(s.admins, wpFreshAdmin)
-			if got := s.scan(); len(got) != 1 || detailField(got[0].Details, "User ID") != "58" {
-				t.Fatalf("previous inventory hid a returning administrator: %+v", got)
-			}
+			checkAdminHostUpgrade(t, tc.old, tc.first, tc.next, tc.marker, false)
 		})
+	}
+}
+
+func checkAdminHostUpgrade(t *testing.T, old, first, next, marker string, conflict bool) {
+	t.Helper()
+	dir := t.TempDir()
+	open := func() *state.Store {
+		st, err := state.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		return st
+	}
+	st := open()
+	s := newWPAdminSite(t, st)
+	if conflict {
+		// In the other list the new administrator was already known,
+		// while a returning administrator had never appeared.
+		s.creds.dbHost = next
+		seedAdminHistory(st, s.creds, "wordpress", marker, "1", "57")
+	}
+	s.creds.dbHost = old
+	seedAdminHistory(st, s.creds, "wordpress", marker, "1", "58")
+	s.creds.dbHost = first
+	s.admins = append(s.admins, wpBackdated)
+	if got := s.scan(); len(got) != 1 || detailField(got[0].Details, "User ID") != "57" {
+		t.Fatalf("first scan after upgrade = %+v, want only the new administrator", got)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = open()
+	s.creds.queryCtx = context.WithValue(t.Context(), wpAdminStoreKey{}, st)
+	s.creds.dbHost = next
+	// Even an ID absent at upgrade is still known until the operator
+	// takes a new baseline.
+	s.admins = append(s.admins, wpFreshAdmin, "59\tstaff\tstaff@example.test\t2019-03-02 09:00:00")
+	if got := s.scan(); len(got) != 1 || detailField(got[0].Details, "User ID") != "59" {
+		t.Fatalf("want only the new ID after restart, got %+v", got)
+	}
+	replacement := st.BeginBaseline()
+	s.creds.queryCtx = context.WithValue(t.Context(), wpAdminStoreKey{}, replacement)
+	s.admins = []string{wpOldAdmin}
+	if got := s.scan(); len(got) != 0 {
+		t.Fatalf("replacement baseline = %+v", got)
+	}
+	if err := replacement.CommitBaseline(nil); err != nil {
+		t.Fatal(err)
+	}
+	s.creds.queryCtx = context.WithValue(t.Context(), wpAdminStoreKey{}, st)
+	s.creds.dbHost = old
+	s.admins = append(s.admins, wpFreshAdmin)
+	if got := s.scan(); len(got) != 1 || detailField(got[0].Details, "User ID") != "58" {
+		t.Fatalf("previous inventory hid a returning administrator: %+v", got)
 	}
 }
 

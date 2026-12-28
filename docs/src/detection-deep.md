@@ -906,7 +906,9 @@ CSM keeps a separate administrator list for each combination of hosting account,
 
 Changing the case of a DNS name, spelling an IP address differently or writing out the default TCP port keeps the same list. Local socket names follow the database client's selection. Extra slashes and single-dot components in socket paths do not change the list. CSM keeps different DNS names, TCP ports and socket paths separate. A TCP connection to the local machine can reach a different server from the local socket.
 
-On upgrade CSM looks for the configured spelling and common alternatives in the earlier records. If you also plan to change the database address, let the first complete scan finish with the old spelling. Earlier records do not contain the original address, so a change from an unusual spelling during the upgrade can start a new list.
+On upgrade CSM uses the list for the configured spelling first. If that list is missing, it checks common alternatives. When older lists disagree, CSM keeps the chosen list across spelling changes and restarts. An explicit baseline replaces it.
+
+If you also plan to change the database address, let the first complete scan finish with the old spelling. Earlier records do not contain the original address, so a change from an unusual spelling during the upgrade can start a new list.
 
 - Two sites under one account keep separate baselines when they use different databases or prefixes.
 - Paths that share the same database and prefix share the same administrator set. A second path does not repeat a new administrator finding at the same severity.
