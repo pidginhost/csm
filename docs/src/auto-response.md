@@ -393,6 +393,13 @@ How it is delivered:
 
 A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. A mail login gives standing only when it counts toward [login standing](detection-realtime.md#how-standing-is-earned), and one such login is enough. A login after failed passwords, on its own mailbox or on several others, gives none, though it still appears in block summaries. An IPv6 address counts by its /64.
 
+A webmail or cPanel login gives no standing after failed mail logins from the same address in these cases. An address that already had standing keeps and renews it.
+
+- They were on the login's own mailbox, or named no mailbox.
+- They were on a mailbox that does not exist, or on more than one other mailbox.
+
+A webmail or cPanel login from a trusted proxy's address never gives standing.
+
 Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 
 Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. On the older path, an ASN crawl block covering such an address lasts at most `block_expiry`. Challenges are exempt from the standing check.

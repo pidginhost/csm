@@ -464,13 +464,8 @@ func (m *mailSpray) success(ip, mailbox string, learn, standing bool) (clean boo
 	if e != nil {
 		untrusted = m.untrusted(e, key, now)
 	}
-	others := slices.DeleteFunc(slices.Clone(untrusted), func(n string) bool { return n == mailbox })
-	// One office device with a stale saved password can fail all day on one
-	// other mailbox; that alone taints no login to a mailbox that did not
-	// fail. A missing name, a failure that names no mailbox, a second
-	// mailbox, or failures on the login's own mailbox still do.
-	stale := len(untrusted) == 1 && len(others) == 1 && others[0] != "" && e.failed[others[0]].exist != mailboxMissing
-	if (len(others) == 0 || stale) && (e == nil || !e.hasUntracked(now, m.cfg.Window)) {
+	others, tainted := m.taints(e, mailbox, untrusted, now)
+	if !tainted {
 		if e != nil && e.trustRevoked(mailbox, now, m.cfg.Window) {
 			return false, nil
 		}
@@ -511,6 +506,40 @@ func (m *mailSpray) success(ip, mailbox string, learn, standing bool) (clean boo
 	e.setSource(ip, src)
 	verdict := sprayVerdict{Rule: rule, Block: block, Mailbox: mailbox, Targets: untrusted}
 	return false, m.verdict(e, ip, verdict, block && m.isCustomer(ip), now)
+}
+
+// taints returns the untrusted names other than the login's own mailbox ("" for
+// a login that has none) and whether they make the login suspect. e may be nil.
+func (m *mailSpray) taints(e *sprayIP, mailbox string, untrusted []string, now time.Time) (others []string, tainted bool) {
+	if e == nil {
+		return nil, false
+	}
+	others = slices.DeleteFunc(slices.Clone(untrusted), func(n string) bool { return mailbox != "" && n == mailbox })
+	// One office device with a stale saved password can fail all day on one
+	// other mailbox; that alone taints no login to a mailbox that did not
+	// fail. A missing name, a failure that names no mailbox, a second
+	// mailbox, or failures on the login's own mailbox still do.
+	stale := len(untrusted) == 1 && len(others) == 1 && others[0] != "" && e.failed[others[0]].exist != mailboxMissing
+	return others, (len(others) > 0 && !stale) || e.hasUntracked(now, m.cfg.Window)
+}
+
+// GuessedFirst reports whether ip's failed mail logins make its login outside
+// the mail services suspect, by the rules a mail login follows. mailbox is
+// the login's own normalised mailbox, "" for a hosting account.
+func (m *mailSpray) GuessedFirst(ip, mailbox string) bool {
+	if failed, _ := m.FailedOn(ip, mailbox, 0); failed {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := sprayEvidenceKey(sprayAddr(ip))
+	e := m.ips[key]
+	if m.cfg.Window <= 0 || e == nil {
+		return false
+	}
+	now := m.now()
+	_, tainted := m.taints(e, mailbox, m.untrusted(e, key, now), now)
+	return tainted || e.trustRevoked(mailbox, now, m.cfg.Window)
 }
 
 // trustPredatesFailures reports whether k holds live trust that began

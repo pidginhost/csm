@@ -255,16 +255,29 @@ func (d *Daemon) noteSessionCustomer(r checks.SessionRecord, ip string, cfg *con
 		at = now
 	}
 	if r.Service == "webmaild" {
-		k.NoteTrusted(ip, knownCustomerWebmail, r.Account, at, serviceLog)
+		if d.sessionEarnsStanding(ip, normalizeSprayMailbox(r.Account), cfg) {
+			k.NoteTrusted(ip, knownCustomerWebmail, r.Account, at, serviceLog)
+		} else {
+			k.Note(ip, knownCustomerWebmail, r.Account, at, serviceLog)
+		}
 		return
 	}
-	if !r.At.IsZero() && !at.After(now) && cpanelAccountLogin(r) && !checks.IsTrustedProxy(ip, cfg) {
+	if !r.At.IsZero() && !at.After(now) && cpanelAccountLogin(r) && d.sessionEarnsStanding(ip, "", cfg) {
 		k.NoteTrusted(ip, knownCustomerCpanel, r.Account, at, serviceLog)
 	} else if r.Service == "cpaneld" {
 		// Keep the existing cpaneld summary for block alerts even when
 		// the session cannot identify the account owner's address.
 		k.Note(ip, knownCustomerCpanel, r.Account, at, serviceLog)
 	}
+}
+
+// sessionEarnsStanding reports whether a webmail or cPanel login from ip can
+// earn customer standing. A shared proxy names no customer, and an address
+// that guessed mail passwords first is an attacker with one working password.
+// Standing it already had is renewed.
+func (d *Daemon) sessionEarnsStanding(ip, mailbox string, cfg *config.Config) bool {
+	return !checks.IsTrustedProxy(ip, cfg) &&
+		(d.knownCustomers.hasStanding(ip) || !d.mailSpray.GuessedFirst(ip, mailbox))
 }
 
 // An API or impersonated session identifies the caller acting on behalf

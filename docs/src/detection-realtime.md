@@ -890,7 +890,7 @@ Mail login attribution uses the connection fields outside the raw login name. Na
 
 A mail or cPanel login can excuse its IPv4 address from a threat listing for one day. Mail logins must come from the mail service's own log or journal. A line in a mail log file that any local user can write never qualifies. A mail login must also count toward [login standing](#how-standing-is-earned). A login after failed passwords, on its own mailbox or on others, never qualifies, and neither does one CSM cannot add to its login history.
 
-For cPanel, the session log must date a login to the customer's own account. A session opened through the API or on someone else's behalf does not qualify. A trusted proxy's address does not identify the customer. A recent SSH login recorded by sshd in the journal still triggers a reputation check.
+For cPanel, the session log must date a login to the customer's own account. A session opened through the API or on someone else's behalf does not qualify. Neither does a login that gives no [customer standing](auto-response.md#customer-standing) because of earlier failed mail logins. A trusted proxy's address does not identify the customer. A recent SSH login recorded by sshd in the journal still triggers a reputation check.
 
 The last trusted login is saved independently of FTP activity, which cannot erase or renew the exemption. Older saved customer summaries without verified login history do not qualify. A new trusted login is required.
 
