@@ -438,6 +438,9 @@ func TestCrawlerRedirectLastActionFlag(t *testing.T) {
 		"R=0302":                            true,
 		"F,R=3xx":                           false,
 		"F,R=30":                            false,
+		// Escaped quotes in a configuration file do not hold a value together.
+		`R=404,E=\"A:x,R=302,E=B:y\"`: true,
+		`F,E=\'A:x,R,E=B:y\'`:         true,
 	} {
 		t.Run(flags, func(t *testing.T) {
 			rule := crawlerTest + "RewriteRule ^ https://spam.example/ [" + flags + "]\n"
@@ -460,10 +463,14 @@ func TestCrawlerRedirectActionBoundaries(t *testing.T) {
 	for _, content := range []string{
 		crawlerTest + rule + "[R=302,P]# previous [R]\n",
 		crawlerTest + rule + "[R=302,F] # previous [R]\n",
-		"$rules = \"RewriteEngine On\n" + crawlerTest + rule + `[F,E=\"A:x,R,y\"]";`,
+		"$rules = \"RewriteEngine On\n" + crawlerTest + rule + `[F,E=\"A:x,y\"]";`,
 	} {
 		if crawlerRedirect([]byte(content)) {
 			t.Errorf("reported a redirect in %q", content)
 		}
+	}
+	// The same line in a configuration file redirects, so it is reported.
+	if !crawlerRedirect([]byte("$rules = \"RewriteEngine On\n" + crawlerTest + rule + `[F,E=\"A:x,R,y\"]";`)) {
+		t.Error("missed a redirect behind an escaped quote")
 	}
 }

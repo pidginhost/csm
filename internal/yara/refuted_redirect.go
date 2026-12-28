@@ -20,8 +20,9 @@ var (
 	rewriteSection = regexp.MustCompile(`^<(/?)(?:if(?:module|define|version|file|directive|section)?|elseif|else|files(?:match)?)[ \t\v\f\r>]`)
 	// Flags that leave the next rule tied to the same visitor.
 	rewritePasses = regexp.MustCompile(`^(?:(?:e|env|s|skip|co|cookie|t|type)=|(?:c|chain|nc|nocase|ne|noescape)$)`)
-	// The raw reading of a script can still have escaped quotes.
-	rewriteQuotedEnv = regexp.MustCompile(`^(?:e|env)=(?:"[^"]*"|'[^']*'|\\"[^"]*\\"|\\'[^']*\\')`)
+	// Only plain quotes hold a value together. After an escaped one a comma
+	// still ends the flag.
+	rewriteQuotedEnv = regexp.MustCompile(`^(?:e|env)=(?:"[^"]*"|'[^']*')`)
 )
 
 // crawlerRedirect reports whether a crawler condition leads to a redirect to
