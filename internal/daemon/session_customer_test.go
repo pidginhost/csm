@@ -620,17 +620,20 @@ func TestSessionCannotTrustAnUnusableAccount(t *testing.T) {
 // failed on one mailbox and then cracked it is an attacker, whatever account
 // it opens next.
 func TestSessionAfterCrackedMailboxEarnsNoStanding(t *testing.T) {
-	const ip, victim = "203.0.113.79", "victim@example.com"
+	const ip, victim, own = "203.0.113.79", "victim@example.com", "own@example.com"
 	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
 	at := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	prior := at.Add(-24 * time.Hour)
 	for _, tc := range []struct {
 		name, service, account string
 		standing, want         bool
 	}{
-		{"own webmail", "webmaild", "own@example.com", false, false},
+		{"own webmail", "webmaild", own, false, false},
 		{"own hosting account", "cpaneld", "alice", false, false},
-		{"own webmail with standing", "webmaild", "own@example.com", true, true},
+		{"own webmail with standing", "webmaild", own, true, true},
+		{"another account with standing", "cpaneld", "alice", true, true},
 		{"cracked mailbox with standing", "webmaild", victim, true, false},
+		{"cracked mailbox alias with standing", "webmaild", "victim+example.com", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := sprayTestConfig("enforce")
@@ -638,7 +641,7 @@ func TestSessionAfterCrackedMailboxEarnsNoStanding(t *testing.T) {
 			clock := &staticClock{t: at.Add(-time.Minute)}
 			d.knownCustomers.now, d.mailSpray.now = clock.Now, clock.Now
 			if tc.standing {
-				d.knownCustomers.NoteTrusted(ip, knownCustomerWebmail, "own@example.com", at.Add(-24*time.Hour), serviceLog)
+				d.knownCustomers.NoteTrusted(ip, knownCustomerWebmail, own, prior, serviceLog)
 			}
 			d.mailSpray.Failure(ip, victim, mailboxExists)
 			d.mailSpray.RevokeTrust(ip, victim)
@@ -654,6 +657,88 @@ func TestSessionAfterCrackedMailboxEarnsNoStanding(t *testing.T) {
 			if got := d.knownCustomers.hasStanding(ip); got != tc.standing {
 				t.Errorf("standing = %v, want %v", got, tc.standing)
 			}
+			if tc.standing && !tc.want {
+				saved, _ := d.knownCustomers.Changes()
+				if got := saved[ip]; got.MailAccount != own || !got.MailAt.Equal(prior) {
+					t.Errorf("cracked login changed saved standing to %q at %v", got.MailAccount, got.MailAt)
+				}
+			}
+			if hit := mustLookup(t, d.knownCustomers, ip); hit.Account != tc.account || !hit.At.Equal(at) {
+				t.Errorf("wrong session summary: %+v", hit)
+			}
 		})
+	}
+}
+
+func TestDelayedSessionChecksCracksAtLogin(t *testing.T) {
+	const ip, victim, own = "203.0.113.79", "victim@example.com", "own@example.com"
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	useHost(t, platform.PanelCPanel, platform.MTAExim)
+	for _, tc := range []struct {
+		name, failed, revoked, login string
+		failure, crack               time.Duration
+		want                         bool
+	}{
+		{"before both", victim, victim, victim, time.Minute, 2 * time.Minute, true},
+		{"before crack", victim, victim, own, -time.Minute, time.Minute, true},
+		{"same logged second", victim, victim, own, -time.Minute, time.Millisecond, false},
+		{"revoked alias", victim, "victim%example.com.", own, -time.Minute, -time.Second, false},
+		{"different aliases", "victim+example.com", "victim%example.com", own, -time.Minute, -time.Second, false},
+		{"unrelated crack", "other@example.com", victim, own, -time.Minute, -time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
+			at := clock.Now()
+			clock.t = at.Add(tc.failure)
+			d.mailSpray.Failure(ip, tc.failed, mailboxExists)
+			clock.t = at.Add(tc.crack)
+			d.mailSpray.RevokeTrust(ip, tc.revoked)
+			clock.t = at.Add(time.Hour)
+			checkDelayedSession(t, d, clock, ip, tc.login, at, tc.want)
+		})
+	}
+}
+
+// A stale password after an operator release does not belong to the
+// earlier crack. The cracked mailbox itself still cannot earn standing.
+func TestSessionAfterReleaseKeepsOnlyTheCrackedMailboxRevoked(t *testing.T) {
+	const ip, victim = "203.0.113.79", "victim@example.com"
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	for _, login := range []string{victim, "own@example.com"} {
+		t.Run(login, func(t *testing.T) {
+			d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
+			d.mailSpray.Failure(ip, victim, mailboxExists)
+			d.mailSpray.RevokeTrust(ip, victim)
+			d.mailSpray.Forget(ip)
+			clock.advance(time.Minute)
+			d.mailSpray.Failure(ip, victim, mailboxExists)
+			clock.advance(time.Hour)
+			checkDelayedSession(t, d, clock, ip, login, clock.Now(), login != victim)
+		})
+	}
+}
+
+func TestSessionCannotRenewOverflowCrack(t *testing.T) {
+	const ip, victim, own = "203.0.113.79", "victim@example.com", "own@example.com"
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	cfg := sprayTestConfig("enforce")
+	d, clock := newPairingDaemon(t, cfg)
+	d.knownCustomers.NoteTrusted(ip, knownCustomerWebmail, own, clock.Now(), serviceLog)
+	for i := range maxSprayNamesPerIP {
+		d.mailSpray.RevokeTrust(ip, fmt.Sprintf("other%d@example.com", i))
+	}
+	clock.advance(time.Minute)
+	d.mailSpray.Failure(ip, victim, mailboxExists)
+	d.mailSpray.RevokeTrust(ip, victim)
+	d.mailSpray.Forget(ip)
+	clock.advance(time.Minute)
+	d.mailSpray = restartSpray(t, d.mailSpray, clock)
+	r, addr, ok := parseSessionNew(geoSessionLine(clock.Now(), ip, victim))
+	if !ok {
+		t.Fatal("webmail login not parsed")
+	}
+	d.noteSessionCustomer(r, addr, cfg)
+	if account, held := d.knownCustomers.Standing(netip.MustParseAddr(ip)); !held || account != own || d.trustedMailLoginSince(ip, r.At) {
+		t.Errorf("cracked login changed standing to %q, held = %v", account, held)
 	}
 }

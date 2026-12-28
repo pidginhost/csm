@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/store"
@@ -15,26 +14,47 @@ func (m *mailSpray) sessionTrust(ip, account string, at time.Time) customerTrust
 	key := sprayEvidenceKey(ip)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	entry := m.ips[key]
-	if m.cfg.Window <= 0 || entry == nil {
+	entry, window := m.ips[key], m.cfg.Window
+	if window <= 0 || entry == nil {
 		return customerTrusted
+	}
+	// A buffered session can precede evidence already in memory. cPanel
+	// logs whole seconds, so a revocation in the same second counts.
+	inWindow := func(t time.Time) bool {
+		return !t.IsZero() && t.Unix() <= at.Unix() && at.Sub(t) <= window
+	}
+	// At the name cap the cracked mailbox can no longer be identified.
+	if inWindow(entry.revokedOverflow) {
+		return customerSummaryOnly
 	}
 	names := mailboxLoginNames(account)
 	for _, name := range names {
-		if revoked, ok := entry.revoked[name]; ok && at.Sub(revoked) <= m.cfg.Window {
+		if inWindow(entry.revoked[name]) {
 			return customerSummaryOnly
 		}
 	}
-	// A buffered session can precede failures already in memory, even
-	// after a restart. cPanel dates sessions to the second. Keep ties and
-	// names that failed both before and after the login.
-	e := *entry
-	if !e.untracked.IsZero() {
-		e.untracked, _ = e.untrackedLogged.evidenceAt(at, m.cfg.Window)
+	// A crack rules out a stale device only for failures that preceded
+	// it. An operator release clears those failures but keeps the crack.
+	for name, revoked := range entry.revoked {
+		if !inWindow(revoked) {
+			continue
+		}
+		for _, alias := range mailboxLoginNames(name) {
+			f, ok := entry.failed[alias]
+			if !ok {
+				continue
+			}
+			if last, _ := f.logged.evidenceAt(revoked, window); inWindow(last) {
+				return customerRenewOnly
+			}
+		}
 	}
-	e.failed = make(map[string]sprayFailure, len(entry.failed))
+	e := sprayIP{failed: make(map[string]sprayFailure, len(entry.failed))}
+	if !entry.untracked.IsZero() {
+		e.untracked, _ = entry.untrackedLogged.evidenceAt(at, window)
+	}
 	for name, f := range entry.failed {
-		f.last, f.exist = f.logged.evidenceAt(at, m.cfg.Window)
+		f.last, f.exist = f.logged.evidenceAt(at, window)
 		if !f.last.IsZero() {
 			e.failed[name] = f
 		}
@@ -42,11 +62,7 @@ func (m *mailSpray) sessionTrust(ip, account string, at time.Time) customerTrust
 	if failed, _ := e.failedOn(at, m.episodeWindow(0), names...); failed {
 		return customerRenewOnly
 	}
-	untrusted := m.untrusted(&e, key, at)
-	_, tainted := m.taints(&e, names[0], untrusted, at)
-	// A stale device never gets in: a mailbox that failed and was then
-	// cracked is no excuse, even alone.
-	if tainted || slices.ContainsFunc(untrusted, func(n string) bool { return e.trustRevoked(n, at, m.cfg.Window) }) {
+	if _, tainted := m.taints(&e, names[0], m.untrusted(&e, key, at), at); tainted {
 		return customerRenewOnly
 	}
 	return customerTrusted

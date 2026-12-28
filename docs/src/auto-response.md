@@ -396,11 +396,13 @@ A successful login from an address in the last 30 days gives it customer standin
 A direct webmail or cPanel login can renew existing standing. Earlier mail failures prevent the address from gaining standing in either case below.
 
 - A failure in the current login attempt window named the same mailbox or hosting account. On cPanel this includes alternate spellings such as `user+example.com` for `user@example.com`.
-- The mail spray history shows attempts on a missing mailbox, several untrusted mailboxes or no named account. One stale password on another existing mailbox alone does not count, unless the address then guessed that password.
+- The mail spray history shows attempts on a missing mailbox, several untrusted mailboxes or no named account. One stale password on another existing mailbox alone does not count.
 
-A login to a mailbox whose password the address guessed does not renew standing either.
+If the address failed on a mailbox and then guessed its password, a login to another account can only renew standing. CSM matches alternate cPanel spellings across the failure and the successful guess. An operator unblock clears the failures, so the guess no longer affects other accounts.
 
-CSM checks the failures it still has on record against the login time, even when it reads the session late or after a restart. Failures in the same second count. A login can still appear in a block summary without giving standing or a [reputation exemption](detection-realtime.md#attribution-and-the-reputation-exemption). A trusted proxy's address never earns standing from a session.
+The cracked mailbox itself cannot grant or renew standing while CSM remembers the guess, even after an unblock. If CSM ran out of room to record which mailbox was cracked, this restriction applies to all sessions from the address until that record expires.
+
+CSM checks recorded failures and guesses against the login time, even when it reads the session late or after a restart. Events in the same second count. A login can still appear in a block summary without giving standing or a [reputation exemption](detection-realtime.md#attribution-and-the-reputation-exemption). A trusted proxy's address never earns standing from a session.
 
 Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 
