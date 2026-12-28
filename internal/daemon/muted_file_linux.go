@@ -51,20 +51,35 @@ func (m *mutedFiles) schedule(due time.Time) {
 	}
 }
 
-func (m *mutedFiles) takeDue(now time.Time) []*mutedFile {
+func (m *mutedFiles) due(now time.Time) map[string]*mutedFile {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var ready []*mutedFile
+	ready := make(map[string]*mutedFile)
 	m.next = time.Time{}
 	for key, item := range m.pending {
 		if now.Before(item.due) {
 			m.schedule(item.due)
 			continue
 		}
-		ready = append(ready, item)
-		delete(m.pending, key)
+		// Keep the slot until delivery. A later directory cooldown can
+		// still be holding this rewrite even after the path is free.
+		ready[key] = item
 	}
 	return ready
+}
+
+func (m *mutedFiles) waiting(key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pending[key] != nil
+}
+
+func (m *mutedFiles) finish(key string, item *mutedFile) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pending[key] == item {
+		delete(m.pending, key)
+	}
 }
 
 func (m *mutedFiles) stop() {
@@ -76,11 +91,14 @@ func (m *mutedFiles) stop() {
 	m.pending = nil
 }
 
-// An older worker finishing last must not displace a newer version. Stat only
-// to compare with the already scanned descriptor, never to read new content.
-func (item *mutedFile) current() bool {
+// A digest distinguishes equal-sized writes on a coarse file clock. Check
+// it on delivery, and before one such snapshot can displace another.
+func (item *mutedFile) current(checkDigest bool) bool {
 	info, err := os.Lstat(item.finding.FilePath)
-	return err == nil && checks.SameFileVersion(item.version, info)
+	if err != nil || !checks.SameFileVersion(item.version, info) {
+		return false
+	}
+	return !checkDigest || item.finding.ContentSHA256 == "" || checks.FileContentSHA256(item.finding.FilePath) == item.finding.ContentSHA256
 }
 
 func (fm *FileMonitor) rememberMuted(key string, item *mutedFile) {
@@ -89,13 +107,15 @@ func (fm *FileMonitor) rememberMuted(key string, item *mutedFile) {
 	defer m.mu.Unlock()
 	for !fm.stopping() {
 		old := m.pending[key]
-		if old != nil && old.finding.Severity >= item.finding.Severity && checks.SameFileVersion(item.version, old.version) {
+		sameStamp := old != nil && checks.SameFileVersion(item.version, old.version)
+		if sameStamp && old.finding.Severity >= item.finding.Severity && !item.due.After(old.due) &&
+			old.finding.ContentSHA256 == item.finding.ContentSHA256 {
 			return
 		}
 		// Do not hold up unrelated paths on a filesystem lookup. If another
 		// worker won the slot during the lookup, check the version again.
 		m.mu.Unlock()
-		current := item.current()
+		current := item.current(sameStamp)
 		m.mu.Lock()
 		if !current || fm.stopping() {
 			return
@@ -142,9 +162,9 @@ func (fm *FileMonitor) sendScannedFinding(f *alert.Finding, scanned os.FileInfo,
 		checks.StampContentFingerprint(f)
 	}
 	attempted := false
-	fm.tryAlert(f.Check, claim, fill, func() bool {
+	fm.tryAlert(f.Check, claim, fill, func() (string, bool) {
 		attempted = true
-		return fm.enqueueFinding(*f)
+		return f.ContentSHA256, fm.enqueueFinding(*f)
 	}, paths...)
 	if attempted || scanned == nil || !scanned.Mode().IsRegular() {
 		return
@@ -152,24 +172,35 @@ func (fm *FileMonitor) sendScannedFinding(f *alert.Finding, scanned os.FileInfo,
 
 	key := f.Check + ":" + paths[len(paths)-1]
 	held, ok := fm.blockingClaim(key, claim, false)
-	if !ok || checks.SameFileVersion(held.version, scanned) {
+	if !ok && (len(paths) == 1 || !fm.muted.waiting(key)) {
 		return
 	}
 	fill()
+	if ok && checks.SameFileVersion(held.version, scanned) && (held.digest == "" || held.digest == f.ContentSHA256) {
+		return
+	}
+	for _, group := range paths[:len(paths)-1] {
+		if other, busy := fm.blockingClaim(f.Check+":"+group, claim, false); busy && other.at.After(held.at) {
+			held, ok = other, true
+		}
+	}
+	if !ok {
+		return
+	}
 	fm.rememberMuted(key, &mutedFile{finding: *f, version: scanned, paths: paths, due: held.at.Add(alertDedupTTL)})
 }
 
 func (fm *FileMonitor) deliverMuted() {
-	for _, item := range fm.muted.takeDue(time.Now()) {
+	for key, item := range fm.muted.due(time.Now()) {
 		f := item.finding
 		if fm.stopping() {
 			return
 		}
-		if fm.suppressedPath(f.FilePath) || !item.current() {
-			continue
+		if !fm.suppressedPath(f.FilePath) && item.current(true) && !fm.stopping() {
+			// A live writer may already hold the next window. A pending
+			// reservation can also turn into a later delivery deadline.
+			fm.sendScannedFinding(&f, item.version, nil, item.paths...)
 		}
-		// A live writer may already hold the next window. A pending
-		// reservation can also turn into a later delivery deadline.
-		fm.sendScannedFinding(&f, item.version, nil, item.paths...)
+		fm.muted.finish(key, item)
 	}
 }

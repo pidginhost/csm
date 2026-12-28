@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- When a file changes repeatedly, CSM reports the last suspicious version once the alert cooldown ends.
+- CSM reports the last suspicious rewrite after the alert cooldown, even when two versions share a timestamp or match different signatures.
 
 ### Changed
 

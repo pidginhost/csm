@@ -3660,6 +3660,7 @@ type alertClaim struct {
 	at       time.Time
 	severity alert.Severity
 	version  os.FileInfo
+	digest   string
 }
 
 // Keep preparation separate from the delivered cooldown. A failed upgrade
@@ -3670,7 +3671,9 @@ type pendingAlertKey struct {
 }
 
 func (fm *FileMonitor) withAlertCooldown(check string, severity alert.Severity, now time.Time, prepare func(), send func() bool, paths ...string) bool {
-	return fm.tryAlert(check, alertClaim{at: now, severity: severity}, prepare, send, paths...)
+	return fm.tryAlert(check, alertClaim{at: now, severity: severity}, prepare, func() (string, bool) {
+		return "", send()
+	}, paths...)
 }
 
 // A worker with its own reservation only competes with higher pending
@@ -3698,7 +3701,7 @@ func (fm *FileMonitor) blockingClaim(key string, claim alertClaim, reserved bool
 	return alertClaim{}, false
 }
 
-func (fm *FileMonitor) tryAlert(check string, claim alertClaim, prepare func(), send func() bool, paths ...string) bool {
+func (fm *FileMonitor) tryAlert(check string, claim alertClaim, prepare func(), send func() (string, bool), paths ...string) bool {
 	now, severity := claim.at, claim.severity
 	keys := make([]string, 0, len(paths))
 	defer func() {
@@ -3745,12 +3748,13 @@ func (fm *FileMonitor) tryAlert(check string, claim alertClaim, prepare func(), 
 			return false
 		}
 	}
-	if !send() {
+	digest, sent := send()
+	if !sent {
 		return false
 	}
-	sent := alertClaim{at: time.Now(), severity: severity, version: claim.version}
+	delivered := alertClaim{at: time.Now(), severity: severity, version: claim.version, digest: digest}
 	for _, key := range keys {
-		fm.claimAlert(key, sent)
+		fm.claimAlert(key, delivered)
 	}
 	return true
 }

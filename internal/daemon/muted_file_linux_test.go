@@ -86,7 +86,12 @@ func TestMutedRewriteKeepsInPlaceEditAfterLateScan(t *testing.T) {
 // where several writes can share one timestamp.
 func scanRewrite(t *testing.T, fm *FileMonitor, path, text string) string {
 	t.Helper()
-	body := []byte("<?php /* EVIL_MARKER_A " + text + " */")
+	return scanMarkedRewrite(t, fm, path, "EVIL_MARKER_A", text)
+}
+
+func scanMarkedRewrite(t *testing.T, fm *FileMonitor, path, marker, text string) string {
+	t.Helper()
+	body := []byte("<?php /* " + marker + " " + text + " */")
 	if err := os.WriteFile(path+".tmp", body, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +102,73 @@ func scanRewrite(t *testing.T, fm *FileMonitor, path, text string) string {
 		t.Fatal("test marker did not match")
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(body))
+}
+
+func TestMutedRewriteSurvivesLongerDirectoryCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, secondRule, _ := strings.Cut(realtimeHighRule, "rules:\n")
+		secondRule = strings.NewReplacer("EVIL_MARKER_A", "MARKER_B", "test_high_marker", "second_marker").Replace(secondRule)
+		useRealtimeRules(t, realtimeHighRule+secondRule)
+		fm, ch := monitorRewrites(t, 3)
+		dir := t.TempDir()
+		path, sibling := filepath.Join(dir, "a.php"), filepath.Join(dir, "b.php")
+		first := scanRewrite(t, fm, path, "first")
+		expectRewrite(t, ch, path, first, "first")
+		time.Sleep(5 * time.Second)
+		other := scanMarkedRewrite(t, fm, sibling, "MARKER_B", "sibling")
+		expectRewrite(t, ch, sibling, other, "sibling")
+		time.Sleep(5 * time.Second)
+		scanMarkedRewrite(t, fm, path, "MARKER_B", "changed rule")
+		time.Sleep(alertDedupTTL - 10*time.Second)
+		synctest.Wait()
+		if len(ch) != 0 {
+			t.Fatal("the path deadline ignored the directory cooldown")
+		}
+		last := scanMarkedRewrite(t, fm, path, "MARKER_B", "last")
+		scanMarkedRewrite(t, fm, filepath.Join(dir, "c.php"), "MARKER_B", "new sibling")
+		time.Sleep(5 * time.Second)
+		expectRewrite(t, ch, path, last, "last")
+		time.Sleep(alertDedupTTL)
+		synctest.Wait()
+		if len(ch) != 0 {
+			t.Fatal("directory grouping became a delayed alert for every sibling")
+		}
+	})
+}
+
+func TestMutedRewriteWithIdenticalStatAndNewDigest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		useRealtimeRules(t, realtimeHighRule)
+		fm, ch := monitorRewrites(t, 2)
+		path := filepath.Join(t.TempDir(), "coarse.php")
+		const prefix = "<?php /* EVIL_MARKER_A "
+		if err := os.WriteFile(path, []byte(prefix+"last */"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Model a filesystem that gave all three snapshots the same times.
+		fd := openRawFd(t, path)
+		stamp := scannedIdentity(fd)
+		scan := func(label string) string {
+			t.Helper()
+			source := []byte(prefix + label + " */")
+			if int64(len(source)) != stamp.Size() || !fm.runSignatureScanWithSize(source, stamp.Size(), path, ".php", label, fd, stamp) {
+				t.Fatal("expected equal-sized matching snapshots")
+			}
+			return fmt.Sprintf("%x", sha256.Sum256(source))
+		}
+		first := scan("orig")
+		expectRewrite(t, ch, path, first, "orig")
+		last := scan("last")
+		scan("late")
+		time.Sleep(alertDedupTTL)
+		expectRewrite(t, ch, path, last, "last")
+		scan("last")
+		time.Sleep(alertDedupTTL)
+		synctest.Wait()
+		if len(ch) != 0 {
+			t.Fatal("the same digest at the same stamp was reported twice")
+		}
+	})
 }
 
 func expectRewrite(t *testing.T, ch chan alert.Finding, path, digest, writer string) alert.Finding {
