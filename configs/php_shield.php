@@ -433,7 +433,6 @@ function csm_shield_argument_end($code, $j) {
  *   x  keys written after the last unknown key in this array
  *   y  what the keys of an array can be
  *   o  keys in insertion order, false for a key missing from some choices
- *   n  the next numeric index of a known literal, null before its first integer key
  *   k  a literal, as an array key
  *   c  what a function named here can do with a piped value
  */
@@ -615,11 +614,6 @@ function csm_shield_operand($s) {
     if ($operator === '=' || $operator === '??=') {
         $s->i++;
         $value = csm_shield_expression($s, 15);
-        if ($operator === '=' && isset($node['t']) && $s->code[$s->i][1] === ';') {
-            csm_shield_number_write($s, $start, $node, $value);
-        } else {
-            unset($s->append);
-        }
         csm_shield_assign($s, $node, $value);
         if ($operator === '=') $node = $value;
         else csm_shield_either($node, $value);
@@ -631,7 +625,6 @@ function csm_shield_operand($s) {
         if ($operator === '.=') csm_shield_join($node, $value);
         elseif (in_array($operator, array('+=', '|=', '&=', '^='), true)) csm_shield_bits($node, $operator[0], $value);
         else $node = $none;
-        unset($s->append);
         csm_shield_assign($s, $target, $node);
     }
     if ($lost) {
@@ -817,8 +810,6 @@ function csm_shield_assert_text($values) {
 
 /** Read arguments, parameters or a condition. Keep each label, value and earliest position. */
 function csm_shield_arguments($s) {
-    // A call on the right of an append can change the array before PHP writes to it.
-    unset($s->append);
     $found = array();
     $label = '';
     $position = '';
@@ -882,51 +873,6 @@ function csm_shield_next_index($n, $key) {
     return max((int) $n, $next);
 }
 
-/** Whether the rest of a statement only reads values, so it cannot run code that changes an array. */
-function csm_shield_plain($s, $j) {
-    for (; $j < $s->i; $j++) {
-        list($id, $text) = $s->code[$j];
-        if ($id === 0) {
-            if ($text === '(' ? $s->code[$j - 1][0] !== T_ARRAY : !in_array($text, array('[', ']', ')', ',', '=', '-'), true)) return false;
-        } elseif ($id === T_VARIABLE) {
-            // Reading an element of an object can call offsetGet.
-            if ($s->code[$j + 1][1] === '[' && !csm_shield_is_request($text)) return false;
-        } elseif ($text === '...') {
-            // Unpacking an object can call its iterator, a written list cannot.
-            if ($s->code[$j + 1][1] !== '[' && $s->code[$j + 1][0] !== T_ARRAY) return false;
-        } elseif (!in_array($id, array(T_ARRAY, T_DOUBLE_ARROW, T_LNUMBER, T_DNUMBER, T_CONSTANT_ENCAPSED_STRING), true)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/** Only consecutive plain writes to the same array have a predictable append index. */
-function csm_shield_number_write($s, $at, &$to, $from) {
-    // A nested write finishes first and can move the outer append.
-    if (isset($s->append) && $s->append[0] !== $at) unset($s->append);
-    if ($s->code[$at][0] !== T_VARIABLE) return;
-    if (!csm_shield_plain($s, $at + 1)) {
-        unset($s->append);
-        return;
-    }
-    if (isset($from['o']) && array_key_exists('n', $from) && strpos($to['t'], "\0") === false) {
-        // A single statement after an unbraced if or loop need not run.
-        if ($at && $s->code[$at - 1][0] !== T_OPEN_TAG && !in_array($s->code[$at - 1][1], array(';', '{'), true)) return;
-        $s->append = array($s->i + 1, $to['t'], $from['n']);
-        return;
-    }
-    if (!isset($s->append)) return;
-    list(, $name, $n) = $s->append;
-    $path = explode("\0", $to['t']);
-    if (count($path) !== 2 || $path[0] !== $name) return;
-    $key = $path[1];
-    if ($key === '+') $to['t'] = $name . "\0[" . (int) $n++;
-    elseif ($key[0] !== '[') return;
-    elseif (csm_shield_index($key)) $n = csm_shield_next_index($n, $key);
-    $s->append = array($s->i + 1, $name, $n);
-}
-
 /** A union can add items after an optional key, so their positions can vary. */
 function csm_shield_ordered($node) {
     return isset($node['o']) && (!isset($node['v']['#N']) || !in_array(false, $node['o'], true));
@@ -960,15 +906,7 @@ function csm_shield_items($s, $close) {
     $s->i++;
     while (true) {
         if ($s->i >= $s->last || $s->code[$s->i][1] === $close) {
-            if ($known) {
-                $node['o'] = $order;
-                if (!in_array(false, $order, true)) {
-                    // Before PHP 8.3 only [] and array() started later writes
-                    // at zero. Even an unpack of no items counted as a literal.
-                    $blank = !$order && $s->code[$s->i - 1][1] === ($close === ']' ? '[' : '(');
-                    $node['n'] = $blank && version_compare(PHP_VERSION, '8.3', '<') ? 0 : $n;
-                }
-            }
+            if ($known) $node['o'] = $order;
             csm_shield_end($s);
             if (!$parents) return $node;
             $item = $node;
@@ -1323,7 +1261,7 @@ function csm_shield_role($node) {
 /** A choice retains the values but no longer denotes a single target or literal. */
 function csm_shield_either(&$a, $b, $union = false) {
     $role = csm_shield_role($a) + csm_shield_role($b);
-    unset($a['t'], $a['k'], $a['c'], $a['n']);
+    unset($a['t'], $a['k'], $a['c']);
     if ($role) $a['c'] = $role;
     csm_shield_add($a, $b, $union);
 }
