@@ -653,7 +653,9 @@ Signatures that look for a tool, drug or group name need the name itself, not a 
 
 #### Crawler redirects
 
-Apache applies a condition to the next rewrite rule only. The crawler redirect signature therefore needs a crawler condition whose own rule redirects to another host. Blocking a crawler, or passing it to a rendering service, is not evidence. Neither is a later redirect with conditions of its own. CSM reads continued lines and quoted arguments as Apache does, also in a script that writes the file. The YARA rule alone only selects files to read.
+CSM reports a crawler condition paired with a rewrite rule that sends the crawler to another host. An external address can redirect without an explicit redirect flag. A block, an error response, a proxy to a rendering service or a redirect to the current host does not count. A later redirect cannot turn a block into a match.
+
+YARA selects candidate files, including scripts that write rewrite rules. CSM reads quoted arguments and continued lines, then checks the flags on the paired rule. A redirect flag in another string does not apply to a proxy rule. The YAML scanner uses the same check on its matches.
 
 #### Gambling links
 
