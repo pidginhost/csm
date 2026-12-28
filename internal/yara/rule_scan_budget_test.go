@@ -509,6 +509,7 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"sources.html":       []byte(strings.Repeat("a.src=b;location=c ", 30_000) + "<input type=password> .workers.dev"),
 			"open_urls.html":     []byte(strings.Repeat("//a.workers.dev'+", 35_000) + "<input type=password>"),
 			"open_redirect.html": []byte(strings.Repeat("location='//a.workers.dev'+", 22_000) + "<input type=email>"),
+			"joined_names.html":  []byte(strings.Repeat("item\u212aid='pass'; ", 35_000) + "fetch('//api.example.workers.dev/cart',{method:'POST'})"),
 		}},
 		{"phishing_dhl_fedex", map[string][]byte{
 			"fields.html":   []byte(strings.Repeat("DHL <input type=password> tracking number ", 14_000)),
