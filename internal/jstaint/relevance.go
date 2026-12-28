@@ -200,12 +200,13 @@ const maxHeldObjects = 64
 func (a *analysis) relevantValue(v value, st *state) bool {
 	// Many objects can share the same methods and closure environment.
 	checked := map[*funcInfo]bool{}
+	bindings := map[*js.Var]bool{}
 	relevant := func(fn *funcInfo) bool {
 		if checked[fn] {
 			return false
 		}
 		checked[fn] = true
-		return a.relevantFunction(fn, st)
+		return a.relevantFunction(fn, st, bindings)
 	}
 	found, complete := a.heldData(st, []value{v}, func(v value) bool {
 		if a.keysOrSends(v, st) {
@@ -222,7 +223,7 @@ func (a *analysis) relevantValue(v value, st *state) bool {
 	return found || !complete
 }
 
-func (a *analysis) relevantFunction(fn *funcInfo, st *state) bool {
+func (a *analysis) relevantFunction(fn *funcInfo, st *state, bindings map[*js.Var]bool) bool {
 	if fn.relevant {
 		return true
 	}
@@ -237,7 +238,12 @@ func (a *analysis) relevantFunction(fn *funcInfo, st *state) bool {
 			if !a.alive() {
 				return true
 			}
-			v := a.varValue(canonicalVar(cv), st)
+			cv = canonicalVar(cv)
+			if bindings[cv] {
+				continue
+			}
+			bindings[cv] = true
+			v := a.varValue(cv, st)
 			a.budget.work += len(v.fns)
 			if a.capturedData(st, v) || a.carriesData(st, v) || slices.ContainsFunc(v.fns, func(f *funcInfo) bool { return f.relevant }) {
 				return true
