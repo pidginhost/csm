@@ -506,6 +506,8 @@ If EL8's system Python is still in the shell's ancestry, CSM applies the [servic
 
 When CSM stops such a shell a second time within 24 hours for the same account, or the same user outside an account, it raises `detached_web_process_respawn` once a day. Something keeps starting it, most likely a PHP file that requests still run. For a hosting account CSM also queues a malware scan of the account. That scan quarantines and cleans only what automatic quarantine would at that moment, within the same safety limits. Its report shows what it quarantined, cleaned or refused.
 
+Suppressed findings stay in the report for review and trigger no file action. If CSM cannot read the suppression rules, this automatic scan leaves all files in place. A scan you start with `--quarantine` still uses your explicit permission.
+
 The daily alert limit does not limit termination attempts. CSM tracks up to 4096 owners and forgets them when it restarts. Past that number, a new owner's shells are still stopped but not escalated until a tracked owner has gone a day without a stop.
 
 ## File quarantine and cleaning
@@ -527,6 +529,7 @@ Zero or an omitted key uses the default. Negative values and values above 10000 
 How the budget is counted:
 
 - CSM checks eligible findings before reserving an attempt. A PHP file already found clean during this check uses no capacity. Successful, failed and interrupted attempts all use capacity.
+- When several realtime checks report the same PHP file change, a failed quarantine counts once. A later write can trigger a new response.
 - Switching off a website setting that disables PHP Shield has its own budget with the same limits, in `<state_path>/shield-response.json`, so it never pauses quarantine.
 - Reservations live in `<state_path>/file-response.json`. They survive config reloads and daemon restarts and expire one hour after they were made. If the clock is set backwards, future-dated reservations stay charged until their hour has passed.
 - The account comes from the file's account-home path, not from the finding text. Paths outside recognized account homes share one unknown-account budget.
@@ -601,6 +604,8 @@ A quarantine or cleaning attempt ends in one of three ways:
 | Done | The file was quarantined or cleaned | No |
 | Refused | The file changed or disappeared before the change. This includes a socket swapped in and a parent path replaced after the quarantine copy. For a cleaner, also: it recognizes no injection, would leave code behind that is malicious or that it cannot judge, or declines an unsupported target. | No, but it uses capacity |
 | Failed | A read, write, backup or durability error | Yes |
+
+If two edits arrive during automatic `.htaccess` cleaning, CSM restores the newer edit and reports where to recover the earlier one. This uses one attempt and does not count toward the failure pause. A storage error during recovery still counts.
 
 A failed PHP cleaner leaves the file and any pre-clean backup for manual review. It does not fall back to whole-file quarantine.
 

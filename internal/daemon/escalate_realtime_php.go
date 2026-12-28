@@ -12,18 +12,30 @@ import (
 
 var escalateRealtimePHP = checks.EscalateRealtimePHP
 
-// A completed analysis can arrive beside a scheduled response for the same
-// path. Preserve that response's provenance even when dedup keeps our result.
+// Alert deduplication can discard the finding that already acted. A rule
+// match on different bytes at the same path still needs its own judgement.
 func preserveEscalationResponseProvenance(findings []alert.Finding) {
+	type snapshot struct{ path, digest string }
 	evaluated := make(map[string]bool)
+	rules := make(map[snapshot]bool)
 	for _, f := range findings {
 		if f.AutoFileResponseEvaluated && f.FilePath != "" {
-			evaluated[filepath.Clean(f.FilePath)] = true
+			path := filepath.Clean(f.FilePath)
+			evaluated[path] = true
+			if f.Check == "signature_match_realtime" || f.Check == "yara_match_realtime" {
+				rules[snapshot{path, f.ContentSHA256}] = true
+			}
 		}
 	}
 	for i, f := range findings {
-		if f.FileResponseIdentity != "" && evaluated[filepath.Clean(f.FilePath)] {
-			findings[i].AutoFileResponseEvaluated = true
+		if f.FilePath == "" || f.AutoFileResponseEvaluated {
+			continue
+		}
+		switch {
+		case f.FileResponseIdentity != "":
+			findings[i].AutoFileResponseEvaluated = evaluated[filepath.Clean(f.FilePath)]
+		case f.Check == "signature_match_realtime" || f.Check == "yara_match_realtime":
+			findings[i].AutoFileResponseEvaluated = rules[snapshot{filepath.Clean(f.FilePath), f.ContentSHA256}]
 		}
 	}
 }

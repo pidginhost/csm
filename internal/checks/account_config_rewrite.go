@@ -97,7 +97,11 @@ func (s SiteTarget) rewriteAccountConfigFile(path string, expected os.FileInfo, 
 	audit.rec.RecoveryPath = rw.backupPath
 	if err := audit.replacementOutcome(target, content, replacement.installIn(target.Dir)); err != nil {
 		// An operator's refusal promises that no copy was kept.
-		return rw, RemediationResult{Refused: !s.operator && errors.Is(err, errFileResponseRefused), Error: fmt.Sprintf("atomic replace: %v", err)}
+		return rw, RemediationResult{
+			Refused: !s.operator && errors.Is(err, errFileResponseRefused),
+			outside: causedOutside(err),
+			Error:   fmt.Sprintf("atomic replace: %v", err),
+		}
 	}
 	return rw, RemediationResult{Success: true}
 }

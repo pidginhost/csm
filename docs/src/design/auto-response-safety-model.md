@@ -25,6 +25,7 @@ See [auto-response](../auto-response.md) and [observe mode](../observe-mode.md).
 Automatic file responses share one admission model. Realtime and scheduled quarantine, PHP cleaning and access-file cleaning draw on persistent host and account budgets over a rolling hour.
 
 - Reservations survive reloads, restarts and interrupted actions.
+- Realtime PHP checks, their follow-up analysis and rule matches share one response per file event, even across alert batches.
 - Repeated failures pause these responses. The failure pause is host-wide across automatic quarantine and cleaning paths.
 - Unavailable safety state refuses changes.
 - Pause warnings are deduplicated while the original detections stay visible.
