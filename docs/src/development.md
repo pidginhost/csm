@@ -51,13 +51,14 @@ CGO_LDFLAGS="$(pkg-config --libs --static yara_x_capi)" go build -tags yara ./cm
 
 ### The default CI suite
 
-The default CI job runs every package with the race detector, no extra build tags, and a 45-minute per-package timeout. The job adds `-count=1`, so no result is reused, and `-json` for its [report](#test-and-gate-reports). Run the same suite on Linux:
+The default CI job runs every package twice in sequence. The first run checks for races and supplies the [test report](#test-and-gate-reports). The second collects atomic coverage for the same internal packages as the integration suite. Both runs must pass. Each has a 45-minute timeout per package and uses fresh results. To reproduce them on Linux, run these commands.
 
 ```bash
-go test -race -timeout=45m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...
+go test -race -count=1 -timeout=45m ./...
+go test -count=1 -timeout=45m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...
 ```
 
-The make targets differ from that command:
+The make targets run these subsets.
 
 | Command | What it runs |
 |---------|--------------|
@@ -85,7 +86,8 @@ On macOS, use `scripts/go-linux.sh` for Linux code. Build the repository's PHP-e
 docker build -f build/Dockerfile.systemd-test -t csm-linux-test .
 GO_LINUX_RUNTIME=docker GO_LINUX_IMAGE=csm-linux-test scripts/go-linux.sh \
   bash -ec 'apt-get update -qq && apt-get install -y --no-install-recommends python3-cryptography
-    go test -race -timeout=45m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...'
+    go test -race -count=1 -timeout=45m ./...
+    go test -count=1 -timeout=45m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...'
 ```
 
 The wrapper derives the default Go version from `go.mod`, shares persistent caches across worktrees, and grants fanotify and nftables capabilities. Its plain Go image does not include PHP, python3-cryptography or the production CGO libraries. The command above installs Python's verifier in the disposable test container.
@@ -106,7 +108,7 @@ The separate [kernel gate](production-tests.md#kernel-runner) requires an isolat
 
 A few tests are written in a way that looks odd until you know the reason.
 
-Coverage counters slow down the race detector. Under coverage, the JavaScript taint tests use one tenth of the state work limit and the PHP taint tests use one quarter of the shared work limit. Some tests allow more time. The smaller PHP inputs still exhaust the scan and nesting budgets. The realtime PHP test rotates routes across file windows.
+The race run exercises full inputs and deadlines. Under coverage, the JavaScript taint tests use one tenth of the state work limit and the PHP taint tests use one quarter of the shared work limit. Some tests allow more time. The smaller PHP inputs still exhaust the scan and nesting budgets. The realtime PHP test rotates routes across file windows.
 
 Run `make test-full` to exercise the full inputs, limits, deadlines and route combinations without coverage.
 
@@ -239,7 +241,7 @@ GitLab CI (`.gitlab-ci.yml`) is the internal build pipeline. It runs the lint, t
 | **.pre** | Manual CI tools and builder image builds (amd64 and arm64) block dependent jobs when their definitions change on a branch. |
 | **preflight** | Version tags require a usable cPanel test server and snapshot or a recorded waiver. |
 | **lint** | Pinned golangci-lint and formatter, vet, blocking gosec/govulncheck, fixture privacy, and Prometheus config validation. |
-| **test** | Full default-tag race/coverage suite (45-minute package timeout), shipped-tag lint/security/race gate, required kernel/service gate, four pinned clean-application gates, and the attack replay corpus. |
+| **test** | Separate default-tag race and coverage runs (45-minute package timeout), shipped-tag lint/security/race gate, required kernel/service gate, four pinned clean-application gates, and the attack replay corpus. |
 | **build** | amd64 and arm64 release binaries with YARA-X CGO and the `yara journal bpf` build tags. arm64 builds run under QEMU in rootless BuildKit. |
 | **package** | RPM + DEB via nFPM |
 | **integration** | Installs the pipeline-built packages on fresh test servers and runs the integration tests. See [The integration stage](#the-integration-stage). |
@@ -289,7 +291,7 @@ Inside the integration job, the Ubuntu package index update is retried while the
 
 Every lint, test and integration job keeps a machine-readable report. Analyzers write SARIF. Each job that produces a `go test -json` stream records its final size alongside it so a cut between packages is detectable. Integration keeps verbose test logs with coverage results. Jobs whose existing artifacts hold no such report write one to `gate-results/`.
 
-The event stream is longer than GitLab's log limit, so the default test job sends it to `gate-results/unit.jsonl` and prints only the failures. To print the failures of a saved stream:
+The default test job saves the race run in `gate-results/unit.jsonl`. Its package events include elapsed times. The coverage run saves package times in `gate-results/coverage.txt`. The release report counts each test once. To print the failures from a saved race run, use this command.
 
 ```bash
 go run ./scripts/testgate -failures gate-results/unit.jsonl
