@@ -539,6 +539,16 @@ func (k *knownCustomers) Standing(addr netip.Addr) (account string, ok bool) {
 	return c.MailAccount, true
 }
 
+// hasStanding reports whether ip has customer standing.
+func (k *knownCustomers) hasStanding(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	_, ok := k.Standing(addr)
+	return ok
+}
+
 // StandingWithin returns the account of the most recent trusted login within
 // the TTL from an entry that p overlaps.
 func (k *knownCustomers) StandingWithin(p netip.Prefix) (account string, ok bool) {

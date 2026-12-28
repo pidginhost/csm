@@ -508,14 +508,19 @@ func RecordAdmissionClaims(cfg *config.Config, notices []admission.BlockClaim) {
 
 // permBlockStrike counts a temporary block of ip toward repeat-offender
 // escalation and returns its tracker when a long block is due. A listed
-// C2 server is no offender.
+// C2 server is no offender. A customer's address is counted, but its blocks
+// keep their length.
 func permBlockStrike(cfg *config.Config, ip string, progress func()) *permBlockTracker {
 	if !cfg.AutoResponse.PermBlock || c2Listed(cfg, ip) {
 		return nil
 	}
 	count, interval := PermBlockLimits(cfg)
 	progress()
-	return checkPermBlockEscalation(cfg.StatePath, ip, count, interval)
+	tracker := checkPermBlockEscalation(cfg.StatePath, ip, count, interval)
+	if CustomerStanding(ip) {
+		return nil
+	}
+	return tracker
 }
 
 // PermBlockLimits is the configured repeat-offender count and interval.

@@ -804,3 +804,24 @@ func TestLongFullTableCountsPassedWindowsAsNoStrikes(t *testing.T) {
 		t.Fatalf("table holds %v, want %v: the passed window evicted", got, want)
 	}
 }
+
+// A customer's address never takes the long lifetime. The lookup is asked
+// again at the reservation, so standing earned after the grant counts too.
+func TestAdmissionLedgerNeverLengthensCustomers(t *testing.T) {
+	const addr = "192.0.2.68"
+	f := liveLedgerFixture(t)
+	f.dueBlocks(addr, "192.0.2.69")
+	id, other := f.queuedAt(addr), f.queuedAt("192.0.2.69")
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 100})
+	f.wantLongGrants([]bool{true, true}, id, other)
+	f.l.SetStanding(standingAt("carol", f.target(addr)))
+	f.wantLongGrants([]bool{false, true}, id, other)
+	f.refuseLong(id)
+	c, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(24*time.Hour))
+	if err != nil || !granted || c.Long {
+		t.Fatalf("ordinary block of a customer = %+v, %v, %v", c, granted, err)
+	}
+	if r, found := f.longRecord(addr); !found || r.Strikes == 0 {
+		t.Fatalf("strikes = %+v, %v; want them kept", r, found)
+	}
+}

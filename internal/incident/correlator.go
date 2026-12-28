@@ -79,6 +79,12 @@ type CorrelatorConfig struct {
 	// nil short-circuits to "no IPs whitelisted".
 	IsWhitelisted func(ip string) bool
 
+	// CustomerStanding reports an address a customer logged in from. Its
+	// repeat blocks keep the configured length. It runs under the
+	// correlator's lock: it must be quick and must not call back. nil means
+	// no address has standing.
+	CustomerStanding func(ip string) bool
+
 	// CanSprayBlock is consulted immediately before recording a
 	// credential_spray block request. nil means "allowed" when
 	// OnSprayBlock is present. Implementations must be quick and must
@@ -1665,6 +1671,9 @@ func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time,
 	incidentID := inc.ID
 	attempt := inc.AutoBlock.Count + 1
 	ttl := blockTTLForAttempt(attempt, expiry)
+	if c.cfg.CustomerStanding != nil && c.cfg.CustomerStanding(ip) {
+		ttl = blockTTLForAttempt(1, expiry)
+	}
 	if attempt > 1 {
 		reason += "; block " + strconv.Itoa(attempt) + " after the previous one lapsed"
 	}

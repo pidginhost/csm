@@ -486,7 +486,7 @@ auto_response:
   netblock_window: "168h"              # blocked IPs count this far back, expired blocks included; the admission rule counts over at most 168h and `csm doctor` warns past it with netblock on; omit for the 168h default
   permblock: false                      # lengthen repeat offenders' blocks to 30 days
   permblock_count: 4                    # temp blocks before the 30-day block; minimum 2, omit for the default
-  permblock_interval: "24h"             # positive counting window; the admission long-block rule counts over at most 168h and `csm doctor` warns past it; omit for the 24h default
+  permblock_interval: "168h"            # positive counting window, longer than permblock_count x block_expiry; the admission long-block rule counts over at most 168h; `csm doctor` warns otherwise; omit for the 168h default
   clean_database: false                 # auto-drop confirmed malicious DB objects after backup
   clean_htaccess: false                 # auto-clean .htaccess directives flagged by hardened detectors (backups under /opt/csm/quarantine/pre_clean/); also switches off site settings that disable PHP Shield, and csm enable --php-shield then locks them out
   virtual_patch_exposed_files: "off"    # off, manual CLI apply, or dry-run-gated auto apply except sample SQL

@@ -433,7 +433,7 @@ func settleClaimStrike(cfg *config.Config, blocker IPBlocker, ip string, c centr
 	if replay && tracker.LongEnds[ip].Equal(end) {
 		return end, "", true
 	}
-	if !due {
+	if !due || CustomerStanding(ip) {
 		return c.ExpiresAt, "", true
 	}
 	expiry := c.ExpiresAt

@@ -190,3 +190,30 @@ func TestRecordOperatorBlockRejectsUnknownIncident(t *testing.T) {
 		t.Fatal("RecordOperatorBlock accepted an unknown incident")
 	}
 }
+
+// Every block of a customer's address lasts the configured time, however
+// often the incident asks. The ladder still counts them, so an address that
+// loses its standing gets the length its history earned.
+func TestSprayBlockNeverLongForCustomers(t *testing.T) {
+	var cap blockCapture
+	c, setNow := escalationCorrelator(t, &cap)
+	customer := true
+	c.cfg.CustomerStanding = func(ip string) bool { return customer && ip == "192.0.2.10" }
+	at := time.Unix(1_700_000_000, 0)
+	for i := range 4 {
+		customer = i < 3
+		setNow(at)
+		sprayBurst(c, at, 100*i)
+		if got := cap.len(); got != i+1 {
+			t.Fatalf("blocks requested = %d, want %d", got, i+1)
+		}
+		want := 24 * time.Hour
+		if !customer {
+			want = admission.LongLifetime
+		}
+		if got := cap.calls[i].TTL; got != want {
+			t.Errorf("block %d TTL = %v, want %v", i+1, got, want)
+		}
+		at = at.Add(25 * time.Hour)
+	}
+}

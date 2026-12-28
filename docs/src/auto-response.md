@@ -25,7 +25,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **PHP shield** | Blocks PHP execution from uploads and tmp directories. Also blocks web shells requested directly under `wp-content`. See [What PHP Shield inspects](#what-php-shield-inspects). |
 | **PAM blocking** | Blocks an address at once after too many failed SSH logins. See [PAM blocking](#pam-blocking). |
 | **Subnet blocking** | Blocks an IPv4 /24 or IPv6 /64 after several of its addresses were blocked. See [Subnet blocking](#subnet-blocking). |
-| **Permblock escalation** | Lengthens a temporary block to 30 days after `permblock_count` repeated offenses within `permblock_interval`. A new block in the 30 days after it expires qualifies for another 30 days. |
+| **Permblock escalation** | Lengthens a temporary block to 30 days after `permblock_count` repeated offenses within `permblock_interval`. A new block in the 30 days after it expires qualifies for another 30 days. An address with [customer standing](#customer-standing) keeps its ordinary block length. |
 | **Suspend mailbox** | After confirmed credential abuse, restricts logins and outgoing mail on cPanel or disables sign-in on Stalwart. See [Mailbox suspension](#mailbox-suspension). |
 | **Auto-freeze (PHP relay)** | On cPanel, freezes active Exim messages attributed to a high-confidence PHP-relay finding, and keeps freezing while the script stays over the limit. It has its own dry-run control and rate limit. See [How long a script stays under freeze](detection-realtime.md#how-long-a-script-stays-under-freeze) and [PHP-relay CLI](cli.md#php-relay-mail-abuse-cpanel-only). |
 
@@ -56,7 +56,7 @@ auto_response:
   netblock_window: "168h"     # blocked IPs count this far back, expired blocks included; the admission rule counts over at most 168h and `csm doctor` warns past it with netblock on; omitted defaults to 168h
   permblock: true             # lengthen repeat offenders' blocks to 30 days
   permblock_count: 4          # temp blocks before the 30-day block; minimum 2
-  permblock_interval: "24h"   # positive counting window; the admission long-block rule counts over at most 168h and `csm doctor` warns past it; omitted defaults to 24h
+  permblock_interval: "168h"  # positive counting window; the admission long-block rule counts over at most 168h and `csm doctor` warns past it; omitted defaults to 168h
 
   # Response to http_scanner_profile findings: "challenge" (default)
   # routes the IP to the PoW challenge when challenge.enabled is true,
@@ -214,6 +214,10 @@ When admission applies the block, a later local claim counts toward future repea
 
 With `permblock` on, an address qualifies for a 30-day block when its verified admission blocks reach `permblock_count` within `permblock_interval` (up to 168h). It also qualifies for 30 days after its last long block expires.
 
+Blocks of one address follow each other, so `permblock_interval` must be longer than `permblock_count` times `block_expiry`. Otherwise no address reaches the 30-day block, and `csm validate` and `csm doctor` warn. With the default count and a 24-hour block, that is more than 96 hours.
+
+An address with [customer standing](#customer-standing) never gets the 30-day block, on either blocking path. Its blocks still count, so if it loses its standing, its next block can be long.
+
 Admission can lengthen the next block if its ordinary lifetime is shorter and the episode permits the full 30 days. Up to a quarter of the automatic temporary capacity is available for these extensions. When no extension is available, the block keeps its ordinary expiry. Dry-run forecasts use ordinary lifetimes.
 
 All four sources block only while `auto_response.enabled` and `block_ips` are on. With either off, an expired challenge just leaves the challenge list. A reload of these switches applies before the next block attempt, including later entries of a challenge-timeout batch. An incident whose block these switches refused stays visible, without a failed-block warning.
@@ -320,6 +324,12 @@ An applied range raises one Critical subnet finding, even when subnet history ca
 
 In enforce mode a spray block lasts `thresholds.mail_spray_block_expiry` (30 days by default), not `block_expiry`. An address already blocked keeps its current expiry.
 
+An address with [customer standing](#customer-standing) is treated differently:
+
+- Failures on several mailboxes alone do not block it. CSM raises a High `mail_bruteforce_suspected` that says so.
+- When a login completes a guess, or the address was blocked for spraying before it earned standing, the block lasts `block_expiry`.
+- The fast and slow brute-force rules still block it, also for `block_expiry`.
+
 Admission previews a mail login spray block even when its requested lifetime fits within `auto_response.block_expiry`. The older blocking path applies it.
 
 - A block that combines a spray finding with another finding for the address, such as a WAF or per-IP brute-force finding, is a normal block. It lasts `block_expiry` and uses the scan budget.
@@ -380,11 +390,13 @@ How it is delivered:
 
 ### Customer standing
 
-A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. A mail login gives standing only when it counts toward [login standing](detection-realtime.md#how-standing-is-earned), and one such login is enough. A login after failed passwords, on its own mailbox or on others, gives none, though it still appears in block summaries. An IPv6 address counts by its /64.
+A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. A mail login gives standing only when it counts toward [login standing](detection-realtime.md#how-standing-is-earned), and one such login is enough. A login after failed passwords, on its own mailbox or on several others, gives none, though it still appears in block summaries. An IPv6 address counts by its /64.
 
 Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 
 Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. Challenges are exempt from the standing check.
+
+A block that standing does not withhold lasts `block_expiry` however often it repeats. The [30-day repeat-offender block](#what-every-block-records) and the longer [incident blocks](firewall.md#incident-auto-block-escalation) do not apply to the address.
 
 When admission withholds a live block, including a range, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
 

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
@@ -264,6 +265,21 @@ func c2Listed(cfg *config.Config, ip string) bool {
 
 // C2Listed is c2Listed for an admission address.
 func C2Listed(cfg *config.Config, addr netip.Addr) bool { return c2Listed(cfg, addr.String()) }
+
+// customerStanding reports whether a customer's trusted login came from an
+// address (SetCustomerStanding).
+var customerStanding atomic.Pointer[func(ip string) bool]
+
+// SetCustomerStanding installs the customer standing lookup. It runs under
+// other locks, so it must be quick and must not do I/O.
+func SetCustomerStanding(fn func(ip string) bool) { customerStanding.Store(&fn) }
+
+// CustomerStanding reports whether ip has customer standing. Repeat blocks
+// of such an address keep the ordinary length.
+func CustomerStanding(ip string) bool {
+	fn := customerStanding.Load()
+	return fn != nil && *fn != nil && (*fn)(ip)
+}
 
 // IsRetiredThreatScoreFinding reports a finding of local_threat_score, which
 // nothing produces any more: neither the retired score scan nor the

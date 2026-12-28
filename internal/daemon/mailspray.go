@@ -99,12 +99,12 @@ const (
 
 type sprayVerdict struct {
 	Rule     sprayRule
-	Block    bool          // missing_mailbox, breadth, repeat, and compromise unless downgraded
+	Block    bool          // missing_mailbox, breadth, repeat and compromise, unless downgraded
 	Mailbox  string        // the login's mailbox (success rules) or the missing one
 	Targets  []string      // untrusted names in memory, sorted; "" is an accountless failure
 	Extra    int           // untrusted names beyond Targets
 	Networks int           // networks that tried the missing name
-	BlockTTL time.Duration // block length; set only on enforce mode block verdicts
+	BlockTTL time.Duration // block length of an enforce mode block; 0 is the ordinary length
 }
 
 // sprayStaleSpread is how long before a login the failures on its mailbox
@@ -176,7 +176,8 @@ type sprayName struct {
 
 // mailSpray is the long-memory login spray detector shared by the SMTP and
 // IMAP/POP trackers. Trackers call it while holding their own lock, so it
-// must never call back into a tracker or take any other lock.
+// must never call back into a tracker or take any lock but the known
+// customers' one, which is a leaf.
 //
 // Mailbox names are taken as given: callers pass them through
 // normalizeSprayMailbox once, at their boundary.
@@ -199,6 +200,10 @@ type mailSpray struct {
 	now   func() time.Time
 	ips   map[string]*sprayIP // evidence pool, by sprayEvidenceKey
 	names map[string]*sprayName
+
+	// customer reports customer standing (SetCustomerStanding); nil means
+	// no address has it. Called under mu: it may take only a leaf lock.
+	customer func(ip string) bool
 
 	trust          map[sprayTrustKey]sprayTrust   // trust pool
 	trustByIP      map[string]map[string]struct{} // ip to its trusted mailboxes
@@ -283,6 +288,13 @@ func (m *mailSpray) SetConfig(cfg sprayConfig) {
 	m.evictTrust(sprayTrustKey{})
 }
 
+// SetCustomerStanding installs the customer standing lookup.
+func (m *mailSpray) SetCustomerStanding(fn func(ip string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.customer = fn
+}
+
 // Enabled reports whether the component keeps memory: with no window it
 // records nothing, so its verdicts say nothing about a login.
 func (m *mailSpray) Enabled() bool {
@@ -349,11 +361,21 @@ func (m *mailSpray) trackerFailure(ip, mailbox string, exist mailboxExistence, e
 	}
 	missing := m.cfg.MissingNetworks > 0 && exist == mailboxMissing &&
 		networks >= m.cfg.MissingNetworks && m.keyTrustCount(key, "", 1, now) == 0
-	if !missing && (m.cfg.BreadthMailboxes <= 0 || !m.breadth(key, mailbox, stored, untrusted, now)) {
+	broad := m.cfg.BreadthMailboxes > 0 && m.breadth(key, mailbox, stored, untrusted, now)
+	if !missing && !broad {
 		return nil
 	}
-	// Observe mode blocks nothing, so an IP over the bar keeps failing.
-	if m.cfg.Mode == sprayObserve && !e.noteObserved(len(untrusted), now, m.cfg.Window) {
+	// A customer's address with old saved passwords also fails on several
+	// mailboxes, so for it these failures alone are only reported.
+	customer := m.isCustomer(ip)
+	if customer {
+		if !broad {
+			return nil
+		}
+		missing = false
+	}
+	// Without a block, an IP over the bar keeps failing.
+	if (customer || m.cfg.Mode == sprayObserve) && !e.noteObserved(len(untrusted), now, m.cfg.Window) {
 		return nil
 	}
 	src.blockUntil = now.Add(m.cfg.Suppression)
@@ -363,8 +385,11 @@ func (m *mailSpray) trackerFailure(ip, mailbox string, exist mailboxExistence, e
 		v.Networks = networks
 		return v
 	}
-	return m.verdict(e, ip, sprayRuleBreadth, true, "", untrusted, now)
+	return m.verdict(e, ip, sprayRuleBreadth, !customer, "", untrusted, now)
 }
+
+// isCustomer reports whether ip has customer standing. Caller holds mu.
+func (m *mailSpray) isCustomer(ip string) bool { return m.customer != nil && m.customer(ip) }
 
 // breadth reports whether the key's untrusted names reach the rule 3 bar. A
 // name refused at the per-IP cap still counts, and a full IP satisfies any
@@ -1889,7 +1914,8 @@ func (m *mailSpray) untrusted(e *sprayIP, key string, now time.Time) []string {
 // a marker for ip until the block ends.
 func (m *mailSpray) verdict(e *sprayIP, ip string, rule sprayRule, block bool, mailbox string, untrusted []string, now time.Time) *sprayVerdict {
 	v := &sprayVerdict{Rule: rule, Block: block, Mailbox: mailbox, Targets: untrusted}
-	if block && m.cfg.Mode == sprayEnforce {
+	// A customer's address is blocked for the ordinary length, unmarked.
+	if block && m.cfg.Mode == sprayEnforce && !m.isCustomer(ip) {
 		v.BlockTTL = m.cfg.BlockTTL
 		if v.BlockTTL > 0 {
 			m.noteBlock(ip, now.Add(v.BlockTTL))

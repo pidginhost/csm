@@ -204,6 +204,7 @@ func IncidentCorrelator() *incident.Correlator {
 			IsWhitelisted:     whitelisted,
 			AddressEvidence:   checks.AddressEvidence,
 			UnverifiedAddress: checks.UnverifiedAddress,
+			CustomerStanding:  checks.CustomerStanding,
 			Root:              prepareIncidentRoot,
 			CanSprayBlock: func() bool {
 				cfg := globalCfgForIncidents()

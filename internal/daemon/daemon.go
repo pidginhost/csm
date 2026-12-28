@@ -508,6 +508,8 @@ func (d *Daemon) initMailTrackers(cfg *config.Config) {
 	d.knownCustomers.isInfra = func(ip string) bool { return isInfraIPDaemon(ip, d.currentCfg().InfraIPs) }
 	d.smtpAuthTracker.SetKnownCustomers(d.knownCustomers)
 	d.mailAuthTracker.SetKnownCustomers(d.knownCustomers)
+	d.mailSpray.SetCustomerStanding(d.knownCustomers.hasStanding)
+	checks.SetCustomerStanding(d.knownCustomers.hasStanding)
 	// Only the trackers of the services' own logs share login standing:
 	// lines from a log file any local user can write never earn or use it.
 	d.loginStanding = newLoginStanding(time.Now)

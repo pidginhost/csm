@@ -9,6 +9,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- Addresses that return after each block now reach the 30-day block with default settings. If your config sets `permblock_interval`, raise it when `csm doctor` warns.
+
+### Changed
+
+- Customer addresses never get a 30-day repeat block, and old saved passwords on several mailboxes are reported instead of blocked in `enforce` mode.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights

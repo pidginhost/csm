@@ -247,8 +247,8 @@ func (l *AdmissionLedger) EndDryRun(id admission.CandidateID) (admission.Candida
 }
 
 // SetStanding installs the customer standing lookup that reservations,
-// observe previews and dry-run endings consult for block work. nil turns
-// the rule off.
+// observe previews and dry-run endings consult for block work, and the
+// long-block rule for every address. nil turns both off.
 func (l *AdmissionLedger) SetStanding(lookup admission.StandingLookup) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -476,7 +476,7 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	if err = q.withholds(c); err != nil {
 		return c, admission.AttemptRecord{}, false, err
 	}
-	if long && (!hold || !q.started || !longDue(tx, c, now, q.long)) {
+	if long && (!hold || !q.started || !longDue(tx, c, now, q.long, q.standing)) {
 		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
 	}
 	held, holdErr := q.heldTarget(c.Key.Target)

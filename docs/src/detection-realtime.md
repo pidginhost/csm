@@ -587,7 +587,7 @@ Long-memory spray detection remembers each address's failed SMTP logins for days
 - The address fails on several mailboxes it holds no trust for (the several-mailboxes rule).
 - The address fails on a missing mailbox after enough networks have tried the same name.
 
-A mailbox is missing when Dovecot reports it as unknown or when the [cPanel lookup](#missing-mailboxes-on-cpanel) finds no such name. For an address that holds trust on some mailbox, a missing name only counts toward the several-mailboxes rule, so one address typo does not block an office.
+A mailbox is missing when Dovecot reports it as unknown or when the [cPanel lookup](#missing-mailboxes-on-cpanel) finds no such name. For an address that holds trust on some mailbox, a missing name only counts toward the several-mailboxes rule, so one address typo does not block an office. The same holds for an address with [customer standing](auto-response.md#customer-standing).
 
 A login after failures on other mailboxes raises `mail_account_compromised`. The exception is when the failures were on just one other mailbox that may exist and the login's own mailbox did not fail.
 
@@ -596,7 +596,7 @@ The `thresholds.mail_spray_*` keys control the mode, the memory window and both 
 | Mode | What the spray rules do |
 |------|-------------------------|
 | Observe (default) | Report `mail_bruteforce_suspected` and block nothing. An address is reported once per memory window, and again sooner only when it fails on more mailboxes |
-| Enforce | Emit `smtp_bruteforce` |
+| Enforce | Emit `smtp_bruteforce`. For an address with customer standing, the several-mailboxes rule only reports `mail_bruteforce_suspected`, as often as in observe mode |
 
 Exim spray evidence comes from authentication failure records. Greetings, subjects and SMTP commands cannot supply a failure record or replace its attempted mailbox.
 

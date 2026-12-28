@@ -483,7 +483,7 @@ auto_response.permblock_count
   0 -> 0
   -1 -> -1
 auto_response.permblock_interval
-  omitted, null, *null -> "24h"
+  omitted, null, *null -> "168h"
   "" -> ""
 auto_response.clean_database
   omitted, false, null, *null -> false
