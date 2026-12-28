@@ -20,6 +20,8 @@ func TestKeyEventNameValues(t *testing.T) {
 		`target.addEventListener(["ke","","yup"].join(""),h)`,
 		`const parts=["on","key","up"]; target[parts.join("")]=h`,
 		`const parts=["key","up"]; parts.toString=()=>"click"; target.addEventListener(parts.join(""),h)`,
+		`const parts=["key","up"]; target.addEventListener(parts.join.call(parts,""),h)`,
+		`const parts=["keyup"]; target.addEventListener(parts.pop(),h)`,
 		`const n="keydown"; target.addEventListener.call(target,n,h)`,
 		`const n="keydown"; target.addEventListener(n,h,...[])`,
 		`target.addEventListener("key".concat("down"),h)`,

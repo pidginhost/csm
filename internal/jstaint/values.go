@@ -196,6 +196,7 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		a.shuffleArrays(st, arrays)
 		return arrays
 	case "pop", "shift", "at", "find", "findLast":
+		result := a.collectArrayElements(st, arrays)
 		if prop == "shift" {
 			a.shuffleArrays(st, arrays)
 		} else if prop == "pop" {
@@ -205,7 +206,7 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 				st.mutObject(id).updateIndexes(st, value{}, false)
 			}
 		}
-		return a.collectArrayElements(st, arrays)
+		return result
 	case "splice":
 		removed := a.collectArrayElements(st, arrays)
 		a.shuffleArrays(st, arrays)
@@ -225,7 +226,7 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		return a.newArray(st, call, a.listItems(st, arrays, value{scalar: unionArgScalars(args)}))
 	case "join":
 		result := value{scalar: mergeTaint(a.serializeArray(st, arrays, true), a.text(st, argValue(args, 0)))}
-		if len(call.Args.List) == 1 && !call.Args.List[0].Rest {
+		if !slices.ContainsFunc(call.Args.List, func(arg js.Arg) bool { return arg.Rest }) {
 			result.known = joinedName(st, recv, args)
 		}
 		return result
