@@ -13,6 +13,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - PHP scans now report downloaded text used to define a function's parameters as well as its body.
 
+### Changed
+
+- The clean corpus guide explains why PHP scans can report incomplete coverage on some binaries and C source files.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights
