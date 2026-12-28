@@ -53,7 +53,7 @@ var (
 	coverageLine = regexp.MustCompile(`^coverage: [0-9]+\.[0-9]+% of statements in \./internal/\.\.\.$`)
 	fixtureScan  = regexp.MustCompile(`^[1-9][0-9]* fixture file\(s\) checked; no disallowed IPv4 literals\.\n[1-9][0-9]* file\(s\) scanned for private terms; none found\.\n$`)
 	promtoolPass = regexp.MustCompile(`^Checking docs/src/examples/prometheus-scrape\.yml\n SUCCESS: docs/src/examples/prometheus-scrape\.yml is valid prometheus config file syntax\n\n$`)
-	coverTotal   = regexp.MustCompile(`^total:\t+\(statements\)\t+[0-9]{1,3}\.[0-9]%\n$`)
+	coverTotal   = regexp.MustCompile(`^total:\t+\(statements\)\t+([1-9]?[0-9]\.[0-9]|100\.0)%\n$`)
 	parserReach  = regexp.MustCompile(`^Parser inventory: [1-9][0-9]* parsers, [1-9][0-9]* reached by their fuzz target\.\n$`)
 )
 

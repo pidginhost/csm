@@ -339,9 +339,14 @@ func TestSummaryRejectsInconsistentReports(t *testing.T) {
 	good := passingReports()
 	const host = "dist/integ-alma9.log"
 	const unit = "gate-results/unit.jsonl"
+	const total = "gate-results/coverage-total.txt"
 	replaceHost := func(old, next string) string { return strings.Replace(good[host], old, next, 1) }
 	for _, tc := range []struct{ label, name, bad string }{
 		{"cut at package boundary", unit, events("first", "pass", "pass", "skip")},
+		{"coverage over 100 percent", total, "total:\t(statements)\t100.1%\n"},
+		{"coverage with extra digits", total, "total:\t(statements)\t080.5%\n"},
+		{"truncated coverage total", total, strings.TrimSuffix(good[total], "\n")},
+		{"duplicate coverage total", total, good[total] + good[total]},
 		{"host retry", host, replaceHost("TestTwo", "TestOne")},
 		{"host retry after skip", host, replaceHost("\nPASS\n", "\n=== RUN   TestTwo\n--- PASS: TestTwo (0.01s)\nPASS\n")},
 		{"host unfinished", host, replaceHost("--- SKIP: TestTwo (0.00s)", "")},
@@ -378,6 +383,16 @@ func TestSummaryRejectsInconsistentReports(t *testing.T) {
 				t.Fatal("invalid report produced public results")
 			}
 		})
+	}
+}
+
+func TestSummaryAcceptsCoverageEndpoints(t *testing.T) {
+	for _, percent := range []string{"0.0", "9.9", "10.0", "99.9", "100.0"} {
+		reports := passingReports()
+		reports["gate-results/coverage-total.txt"] = "total:\t\t(statements)\t" + percent + "%\n"
+		if _, _, _, err := summarize(t, reports); err != nil {
+			t.Errorf("coverage %s%% rejected: %v", percent, err)
+		}
 	}
 }
 
