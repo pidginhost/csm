@@ -2825,37 +2825,46 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 	// An unconfirmed finding only alerts, and a comment is enough to trigger
 	// one. The rules after it can lead to a file response, so they still run. A
 	// confirmed finding has had its response and ends the scan.
-	suspicious := false
+	var response *atomic.Bool
 	report := func(data []byte, judged phpExecution, where string) (confirmed bool) {
 		content := strings.ToLower(string(data))
-		send := func(check, message, details string) {
-			fm.sendAlertWithPath(alert.Critical, check, fmt.Sprintf("%s: %s", message, path), details+where, path, procInfo)
-			suspicious = true
+		finding := func(check, message, details string) alert.Finding {
+			if response == nil {
+				response = new(atomic.Bool)
+			}
+			return alert.Finding{
+				Severity:             alert.Critical,
+				Check:                check,
+				Message:              fmt.Sprintf("%s: %s", message, path),
+				Details:              details + where,
+				FilePath:             path,
+				ProcessInfo:          procInfo,
+				RealtimeFileResponse: response,
+			}
 		}
 		const flow = "Request input reaches a dangerous PHP execution primitive"
 		if judged.suspectFlow || looksLikePHPWebshell(data) {
+			f := finding(webshell.check, webshell.message, flow)
 			if judged.confirmed() {
-				fm.sendConfirmedPHPFinding(fd, data, scanned, webshell.check, fmt.Sprintf("%s: %s", webshell.message, path), flow, path, procInfo)
+				fm.sendConfirmedPHPFinding(fd, data, scanned, f)
 				return true
 			}
-			send(webshell.check, webshell.message, flow)
+			fm.sendFileFinding(f)
 		} else if line := shellLineWithRequest(content); line != "" {
-			send(webshellContentAlert.check, webshellContentAlert.message, "Shell execution with request input on same line: "+line)
+			fm.sendFileFinding(finding(webshellContentAlert.check, webshellContentAlert.message, "Shell execution with request input on same line: "+line))
 		} else if judged.shellCall {
-			send(webshellContentAlert.check, webshellContentAlert.message, "Shell execution with request input")
+			fm.sendFileFinding(finding(webshellContentAlert.check, webshellContentAlert.message, "Shell execution with request input"))
 		}
 		if message, details := phpDropperURL(content); message != "" {
-			fm.sendAlertWithPath(alert.Critical, "php_dropper_realtime", fmt.Sprintf("%s: %s", message, path), details+where, path, procInfo)
-			suspicious = true
+			fm.sendFileFinding(finding("php_dropper_realtime", message, details))
 		}
 		if judged.packed {
-			fm.sendConfirmedPHPFinding(fd, data, scanned, "obfuscated_php_realtime",
-				fmt.Sprintf("Obfuscated PHP detected: %s", path),
-				"PHP code executes an encoded payload", path, procInfo)
+			fm.sendConfirmedPHPFinding(fd, data, scanned, finding("obfuscated_php_realtime",
+				"Obfuscated PHP detected", "PHP code executes an encoded payload"))
 			return true
 		}
 		if message, details := phpObfuscation(content, judged); message != "" {
-			send("obfuscated_php_realtime", message, details)
+			fm.sendFileFinding(finding("obfuscated_php_realtime", message, details))
 		}
 		return false
 	}
@@ -2876,8 +2885,8 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 		report(tail, end, " (end of file)")
 	}
 
-	result := fm.scanPHPRules(fd, data, scanned, path, procInfo)
-	result.matched = result.matched || suspicious
+	result := fm.scanPHPRules(fd, data, scanned, path, procInfo, response)
+	result.matched = result.matched || response != nil
 	result.complete = result.complete && complete
 	return result
 }
@@ -2950,7 +2959,7 @@ func shellLineWithRequest(content string) string {
 }
 
 // scanPHPRules runs the signature and YARA rules over the start of a PHP file.
-func (fm *FileMonitor) scanPHPRules(fd int, data []byte, scanned os.FileInfo, path, procInfo string) contentScanResult {
+func (fm *FileMonitor) scanPHPRules(fd int, data []byte, scanned os.FileInfo, path, procInfo string, response *atomic.Bool) contentScanResult {
 	contentSize := ruleFileSize(fd, data, scanned)
 
 	// Skip signature/YARA scanning for verified CMS core files.
@@ -2968,7 +2977,7 @@ func (fm *FileMonitor) scanPHPRules(fd int, data []byte, scanned os.FileInfo, pa
 	}
 
 	head := data[:min(len(data), checks.RealtimeCodeHeadBytes)]
-	return fm.scanSignatures(head, contentSize, path, phpRuleExt(path, head), procInfo, fd, scanned)
+	return fm.scanSignatures(head, contentSize, path, phpRuleExt(path, head), procInfo, fd, scanned, response)
 }
 
 // Images fitting the combined read budget are scanned in one piece so a
@@ -3066,7 +3075,7 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 
 	// The rules know the whole size, so a size-limited one is not fooled by
 	// the part that was read.
-	fm.scanSignatures(data, size, path, ".html", procInfo, fd, scanned)
+	fm.scanSignatures(data, size, path, ".html", procInfo, fd, scanned, nil)
 }
 
 // impersonatedBrand names the brand a page imitates: brand text, a credential
@@ -3321,14 +3330,14 @@ func (fm *FileMonitor) runEventSignatureScan(fd int, data []byte, window int, pa
 	if len(data) >= window && scanned != nil {
 		size = max(size, scanned.Size())
 	}
-	return fm.scanSignatures(data, size, path, ext, procInfo, fd, scanned)
+	return fm.scanSignatures(data, size, path, ext, procInfo, fd, scanned, nil)
 }
 
 func (fm *FileMonitor) runSignatureScanWithSize(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo) bool {
-	return fm.scanSignatures(data, contentSize, path, ext, procInfo, fd, scanned).matched
+	return fm.scanSignatures(data, contentSize, path, ext, procInfo, fd, scanned, nil).matched
 }
 
-func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo) contentScanResult {
+func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo, response *atomic.Bool) contentScanResult {
 	// Both engines inspect the same event. Keep the stamp even when the
 	// file is too large to hash, so delivery never fingerprints a new name.
 	fingerprint := sync.OnceValues(func() (string, string) {
@@ -3393,6 +3402,10 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				// Capture provenance before remediation can remove the source.
 				// A file cooldown must not prevent quarantine.
 				prepare()
+				if response == nil {
+					response = new(atomic.Bool)
+				}
+				finding.RealtimeFileResponse = response
 				fm.siteRoots.BindFinding(&finding)
 				qPath, quarantined, paused = inlineQuarantineSignature(fm.currentCfg(), &finding, path, data, scanned)
 				attempted = finding.AutoFileResponseEvaluated
@@ -3439,6 +3452,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 
 				RuleMayQuarantine:         mayQuarantine,
 				AutoFileResponseEvaluated: attempted,
+				RealtimeFileResponse:      response,
 			}
 			if len(others) != 0 {
 				finding.Details += "\nAlso matched: " + strings.Join(others, ", ")
@@ -3587,15 +3601,8 @@ var inlineQuarantineSignature = checks.InlineQuarantineGatedIdentified
 // the exact content window and file identity that proved a Critical PHP
 // execution finding. The finding is published after the response decision so
 // alert delivery cannot retry an attempt that already consumed the budget.
-func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.FileInfo, check, message, details, filePath, processInfo string) {
-	finding := alert.Finding{
-		Severity:    alert.Critical,
-		Check:       check,
-		Message:     message,
-		Details:     details,
-		FilePath:    filePath,
-		ProcessInfo: processInfo,
-	}
+func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.FileInfo, finding alert.Finding) {
+	filePath, check := finding.FilePath, finding.Check
 	dedupPath := fileVersionDedupPath(filePath, data, scanned)
 	var qPath string
 	var quarantined bool
@@ -3922,7 +3929,7 @@ func (fm *FileMonitor) checkCGIBackdoor(fd int, path, procInfo string) {
 	}
 
 	// Run signature scan on the content
-	fm.scanSignatures(data, ruleFileSize(fd, data, scanned), path, filepath.Ext(path), procInfo, fd, scanned)
+	fm.scanSignatures(data, ruleFileSize(fd, data, scanned), path, filepath.Ext(path), procInfo, fd, scanned, nil)
 }
 
 // suppressedPath reports whether an operator suppression covers path.

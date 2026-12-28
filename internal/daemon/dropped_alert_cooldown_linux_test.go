@@ -37,7 +37,9 @@ func TestDroppedAlertStartsNoCooldown(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fm.sendConfirmedPHPFinding(openRawFd(t, path), []byte(php), info, "webshell_content_realtime", "m", "", path, "")
+			fm.sendConfirmedPHPFinding(openRawFd(t, path), []byte(php), info, alert.Finding{
+				Severity: alert.Critical, Check: "webshell_content_realtime", Message: "m", FilePath: path,
+			})
 		}},
 		"injected htaccess": {"htaccess_errordocument_hijack", func(t *testing.T, fm *FileMonitor, dir string) {
 			path := filepath.Join(dir, ".htaccess")
@@ -229,7 +231,9 @@ func TestDroppedConfirmedPHPUsesOriginalClaim(t *testing.T) {
 	ch := make(chan alert.Finding, 1)
 	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
 	raise := func() {
-		fm.sendConfirmedPHPFinding(fd, body, info, "webshell_content_realtime", "m", "", path, "")
+		fm.sendConfirmedPHPFinding(fd, body, info, alert.Finding{
+			Severity: alert.Critical, Check: "webshell_content_realtime", Message: "m", FilePath: path,
+		})
 	}
 	ch <- alert.Finding{}
 	raise()

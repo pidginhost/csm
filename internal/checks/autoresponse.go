@@ -327,6 +327,9 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		}
 		// Multiple checks can report one file. Do not re-clean a repaired
 		// target or charge repeated failures for the same batch of evidence.
+		if !claimRealtimeResponse(f) {
+			continue
+		}
 		seen[key] = true
 		paused := runAutoFileResponse(cfg, path, info, func() error {
 			scanned, err := responseContent(f, path, info, removed)
@@ -980,8 +983,18 @@ func InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg *config.Config, f *alert.
 	})
 }
 
+// A PHP verdict can reach dispatch while the monitor is still scanning
+// rules. Claim the event only once there is enough evidence to act.
+func claimRealtimeResponse(f alert.Finding) bool {
+	return f.RealtimeFileResponse == nil || f.RealtimeFileResponse.CompareAndSwap(false, true)
+}
+
 // readContent runs after the admission and returns the content identity.
 func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, readContent func() (judgedContent, error)) (string, bool, *alert.Finding) {
+	if !claimRealtimeResponse(*f) {
+		f.AutoFileResponseEvaluated = true
+		return "", false, nil
+	}
 	var qPath string
 	_, account, _ := accountRootOf(path)
 	paused, err := runFileResponseAttempt(cfg, quarantineResponseBucket, path, info, account, false, func() error {
@@ -994,6 +1007,9 @@ func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path 
 	})
 	// Only the inline response can leave the finding open for the batch.
 	f.AutoFileResponseEvaluated = !errors.Is(err, errChangedSinceScan)
+	if !f.AutoFileResponseEvaluated && f.RealtimeFileResponse != nil {
+		f.RealtimeFileResponse.Store(false)
+	}
 	return qPath, qPath != "", paused
 }
 

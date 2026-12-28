@@ -529,6 +529,7 @@ Zero or an omitted key uses the default. Negative values and values above 10000 
 How the budget is counted:
 
 - CSM checks eligible findings before reserving an attempt. A PHP file already found clean during this check uses no capacity. Successful, failed and interrupted attempts all use capacity.
+- When several realtime checks report the same PHP file change, a failed quarantine counts once. A later write can trigger a new response.
 - Switching off a website setting that disables PHP Shield has its own budget with the same limits, in `<state_path>/shield-response.json`, so it never pauses quarantine.
 - Reservations live in `<state_path>/file-response.json`. They survive config reloads and daemon restarts and expire one hour after they were made. If the clock is set backwards, future-dated reservations stay charged until their hour has passed.
 - The account comes from the file's account-home path, not from the finding text. Paths outside recognized account homes share one unknown-account budget.

@@ -52,7 +52,9 @@ func TestRealtimeFindingsNameTheirSite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fm.sendConfirmedPHPFinding(-1, []byte("<?php"), scanned, "webshell_content_realtime", "m", "", path, "")
+	fm.sendConfirmedPHPFinding(-1, []byte("<?php"), scanned, alert.Finding{
+		Severity: alert.Critical, Check: "webshell_content_realtime", Message: "m", FilePath: path,
+	})
 	if !reflect.DeepEqual(inline, want) {
 		t.Errorf("inline quarantine saw site %+v, want %+v", inline, want)
 	}

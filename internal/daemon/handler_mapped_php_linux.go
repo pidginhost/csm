@@ -50,7 +50,7 @@ func (fm *FileMonitor) checkMappedPHP(event fileEvent, nameLower, procInfo strin
 		return false
 	default:
 		// Retain the rules for the original extension.
-		return fm.scanPHPRules(event.fd, data, scanned, event.path, procInfo).matched
+		return fm.scanPHPRules(event.fd, data, scanned, event.path, procInfo, nil).matched
 	}
 }
 

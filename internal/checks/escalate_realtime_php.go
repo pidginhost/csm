@@ -56,7 +56,7 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 	}
 	out := candidates[:0]
 	for _, f := range candidates {
-		if seen[f.FilePath] {
+		if seen[f.FilePath] || f.RealtimeFileResponse != nil && f.RealtimeFileResponse.Load() {
 			continue
 		}
 		seen[f.FilePath] = true
@@ -71,6 +71,7 @@ func EscalateRealtimePHP(cfg *config.Config, findings []alert.Finding) []alert.F
 	var out []alert.Finding
 	for _, f := range RealtimePHPEscalationCandidates(cfg, findings) {
 		if finding, ok := scheduledPHPFinding(f.FilePath); ok {
+			finding.RealtimeFileResponse = f.RealtimeFileResponse
 			finding.TenantID = f.TenantID
 			finding.Domain = f.Domain
 			finding.ProcessInfo = f.ProcessInfo

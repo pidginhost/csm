@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -126,6 +127,9 @@ type Finding struct {
 	// the alert dispatcher must not retry it, including a refused attempt.
 	// New detections and findings read from storage get a fresh evaluation.
 	AutoFileResponseEvaluated bool `json:"-"`
+	// RealtimeFileResponse shares a single attempt across findings from one
+	// file event. A later write at the same path gets its own decision.
+	RealtimeFileResponse *atomic.Bool `json:"-"`
 	// FileResponseIdentity pins asynchronous content analysis to the inspected
 	// file version. A replacement must not receive the older file's response.
 	FileResponseIdentity string `json:"-"`
