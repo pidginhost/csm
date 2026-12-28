@@ -474,3 +474,27 @@ func TestCrawlerRedirectActionBoundaries(t *testing.T) {
 		t.Error("missed a redirect behind an escaped quote")
 	}
 }
+
+func TestCrawlerRedirectCopiedFlags(t *testing.T) {
+	const condition = `RewriteCond %{HTTP_USER_AGENT} Googlebot\n`
+	const rule = "RewriteRule ^ https://other.example/ "
+	const flags = `[R=302,E=\"A:x,F,E=B:y\"]`
+	for content, want := range map[string]bool{
+		condition + rule + flags:                                            true,
+		condition + rule + `[R=302,ENV=\'A:x,P,E=B:y\']`:                    true,
+		condition + `RewriteRule ^ - [E=\"A:x,F,E=B:y\"]\n` + rule + "[R]":  true,
+		condition + rule + `[R=404,E=\"A:x,R=302,E=B:y\"]`:                  true,
+		condition + rule + `[R=302,E=\"A:x,R=302,E=B:y\",F]`:                false,
+		condition + rule + `[R=404,E="A:x,R=302,E=B:y"]`:                    false,
+		crawlerTest + rule + flags + `\n`:                                   true,
+		crawlerTest + rule + `\\\n ` + flags:                                true,
+		crawlerTest + rule + `[R=302,E=\"A:x,y\",F]\n`:                      false,
+		crawlerTest + rule + flags:                                          false,
+		`$rules = "` + condition + rule + flags + `";`:                      true,
+		`$rules = "` + condition + rule + `[R=404,E=\"A:x,R=302,E=B:y\"]";`: false,
+	} {
+		if got := crawlerRedirect([]byte(content)); got != want {
+			t.Errorf("%q matched = %v, want %v", content, got, want)
+		}
+	}
+}

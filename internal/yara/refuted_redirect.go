@@ -164,9 +164,10 @@ func (s *rewriteStatements) start(line []byte) bool {
 // argument, even if the next word happens to name a directive.
 func (s *rewriteScan) line(line []byte) bool {
 	if !bytes.Contains(line, []byte(`\n`)) {
-		return s.directive(line)
+		return s.directive(line, false)
 	}
 	var next rewriteStatements
+	copied := false
 	for isRewriteDirective(line) {
 		_, rest := rewriteArgument(line)
 		_, rest = rewriteArgument(rest)
@@ -177,7 +178,7 @@ func (s *rewriteScan) line(line []byte) bool {
 		i := len(line) - len(rest)
 		for ; i+1 < len(line); i++ {
 			if line[i] == '#' && i > 0 && bytes.IndexByte([]byte(rewriteBlank), line[i-1]) >= 0 {
-				return s.directive(line)
+				return s.directive(line, copied)
 			}
 			if line[i] == '\\' && line[i+1] == 'n' && next.start(line[i+2:]) {
 				break
@@ -186,12 +187,13 @@ func (s *rewriteScan) line(line []byte) bool {
 		if i+1 >= len(line) {
 			break
 		}
-		if s.directive(line[:i]) {
+		if s.directive(line[:i], true) {
 			return true
 		}
+		copied = true
 		line = rewriteStart(line[i+2:])
 	}
-	return s.directive(line)
+	return s.directive(line, copied || bytes.HasSuffix(line, []byte(`\n`)))
 }
 
 // parseScriptString decodes one string in place. A quote before a
@@ -366,7 +368,7 @@ func isRewriteDirective(line []byte) bool {
 }
 
 // directive reports whether line redirects a crawler to another host.
-func (s *rewriteScan) directive(line []byte) bool {
+func (s *rewriteScan) directive(line []byte, copied bool) bool {
 	if s.crawler {
 		if m := rewriteSection.FindSubmatch(line); m != nil {
 			if len(m[1]) == 0 {
@@ -395,7 +397,7 @@ func (s *rewriteScan) directive(line []byte) bool {
 	if !s.crawler {
 		return false
 	}
-	stops, passes := rewriteFlags(second, rest)
+	stops, passes := rewriteFlags(second, rest, copied)
 	address, external := rewriteTarget(second)
 	if external && !stops {
 		return true
@@ -564,17 +566,20 @@ func rewriteArgument(b []byte) (arg, rest []byte) {
 
 // Only the flags argument can override an implicit external redirect. A
 // bracket in a URL, a flag value or trailing text does not end the list.
-func rewriteFlags(target, rest []byte) (stops, passes bool) {
+func rewriteFlags(target, rest []byte, copied bool) (stops, passes bool) {
 	// The raw reading of a multiline script also sees the flags.
 	// Resolve a string boundary here before judging an implicit redirect.
 	rest = bytes.TrimLeft(rest, rewriteBlank)
-	rest = bytes.TrimPrefix(rest, []byte(`\\\n`))
+	if after, ok := bytes.CutPrefix(rest, []byte(`\\\n`)); ok {
+		rest, copied = after, true
+	}
 	tail := rest
 	if len(tail) > 0 && isScriptQuote(tail[0]) {
 		tail = tail[1:]
 	}
 	if more := concatenatedString(tail, true); len(more) > 0 {
 		rest, _, _, _ = parseScriptString(more[1:], more[0], true)
+		copied = false
 		rest, _, _ = bytes.Cut(rest, []byte("\n"))
 		// If the closing quote touched the target, the joined text
 		// before the first blank is still part of the path.
@@ -586,10 +591,22 @@ func rewriteFlags(target, rest []byte) (stops, passes bool) {
 	if len(flags) == 0 || flags[0] != '[' {
 		return false, false
 	}
+	// Without an opening quote the script reader can miss the condition.
+	// Keep both readings of a copied list until the last action in each.
+	stops, passes = rewriteActions(flags[1:])
+	if copied && (bytes.Contains(flags, []byte(`\"`)) || bytes.Contains(flags, []byte(`\'`))) {
+		decoded, _, _, _ := parseScriptString(flags[1:], 0, true)
+		decoded, _, _ = bytes.Cut(decoded, []byte("\n"))
+		otherStops, otherPasses := rewriteActions(decoded)
+		return stops && otherStops, passes || otherPasses
+	}
+	return stops, passes
+}
+
+func rewriteActions(flags []byte) (stops, passes bool) {
 	passes = true
 	marks, ends := false, false
 	// A later action can still send the crawler to the original address.
-	flags = flags[1:]
 	for {
 		flags = bytes.TrimLeft(flags, rewriteBlank)
 		i := rewriteFlagEnd(flags)
