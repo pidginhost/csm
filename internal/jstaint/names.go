@@ -113,7 +113,13 @@ func joinedName(st *state, array value, args []value) nameState {
 		}
 		for key, field := range o.fields.all {
 			*st.work++
-			if !field.must || !isArrayIndexName(key) {
+			if key == "length" || key == "join" {
+				return nameState{}
+			}
+			if !isArrayIndexName(key) {
+				continue
+			}
+			if !field.must {
 				return nameState{}
 			}
 			index, err := strconv.Atoi(key)

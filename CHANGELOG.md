@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- JavaScript scans now follow keyboard event names assembled from text and report incomplete coverage when object conversions could hide keystrokes.
+- JavaScript scans now follow keyboard event names assembled from known text and report incomplete coverage when object conversions could hide keystrokes.
 
 ## [4.25.0] - 2026-12-28
 
