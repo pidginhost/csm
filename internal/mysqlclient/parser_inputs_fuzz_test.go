@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,6 +40,15 @@ func FuzzDatabaseHost(f *testing.F) {
 			return
 		}
 		joined := net.JoinHostPort(host, strconv.Itoa(int(port)))
+		if ip, err := netip.ParseAddr(host); err == nil && ip.Zone() == "" {
+			want := ip.Unmap().String()
+			if port != 3306 {
+				want = net.JoinHostPort(want, strconv.Itoa(int(port)))
+			}
+			if got := DatabaseHostNames(joined)[0]; got != want {
+				t.Fatalf("server for %q = %q, want %q", joined, got, want)
+			}
+		}
 		if name, got := splitHostPort(joined, fallback); name != host || got != int(port) {
 			t.Fatalf("%q split into %q and %d", joined, name, got)
 		}

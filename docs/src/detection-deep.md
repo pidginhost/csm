@@ -902,7 +902,13 @@ OpenCart stores settings and descriptions HTML-encoded and decodes them when it 
 
 On the first pass CSM records the administrators that exist. Only an administrator that appears later is reported, once, as High. Later additions produce one High finding per new administrator. Finding details identify the affected database and prefix.
 
-Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix. The baseline for the secondary blogs of a WordPress network leaves out the database host.
+CSM keeps a separate administrator list for each combination of hosting account, CMS, database server, database name and table prefix. This applies to WordPress, Joomla, Drupal, Magento, OpenCart and PrestaShop. Secondary blogs of a WordPress network share a list across database hosts.
+
+Changing the case of a DNS name, spelling an IP address differently or writing out the default TCP port keeps the same list. Local socket names follow the database client's selection. Extra slashes and single-dot components in socket paths do not change the list. CSM keeps different DNS names, TCP ports and socket paths separate. A TCP connection to the local machine can reach a different server from the local socket.
+
+On upgrade CSM uses the list for the configured spelling first. If that list is missing, it checks common alternatives. When older lists disagree, CSM keeps the chosen list across spelling changes and restarts. An explicit baseline replaces it.
+
+If you also plan to change the database address, let the first complete scan finish with the old spelling. Earlier records do not contain the original address, so a change from an unusual spelling during the upgrade can start a new list.
 
 - Two sites under one account keep separate baselines when they use different databases or prefixes.
 - Paths that share the same database and prefix share the same administrator set. A second path does not repeat a new administrator finding at the same severity.

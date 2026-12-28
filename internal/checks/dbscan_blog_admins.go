@@ -45,28 +45,6 @@ func wpSignupQuery(prefix string) string {
 		prefix)
 }
 
-// Two first scans may have read different lists. Publish one inventory and
-// compare the other against it. Each closure gets a new generation so an
-// earlier opening delivered late cannot clear it.
-func (inv *cmsAdminInventory) startWPBlogInventory(rows []string) bool {
-	scanReferenceMu.Lock()
-	defer scanReferenceMu.Unlock()
-	if marker, _ := inv.store.GetRaw(inv.adminInventoryKey()); marker != "" {
-		inv.marker, inv.generation = marker, adminGeneration(marker)
-		return false
-	}
-	for _, row := range rows {
-		id, _, _ := strings.Cut(row, "\t")
-		cms := wpBlogsCMS
-		if strings.HasSuffix(row, "\t1") {
-			cms = wpBlogsCoveredCMS
-		}
-		inv.store.SetRaw(cmsAdminSeenKey(inv.account, inv.creds, cms, id), inv.generation)
-	}
-	inv.store.SetRaw(inv.adminInventoryKey(), inv.generation)
-	return true
-}
-
 // checkWPBlogAdmins reports new administrators of the secondary blogs of a
 // network that is closed to public sign-up. With open sign-up everyone who
 // starts a blog is its administrator. Call it only for multisite.
@@ -111,7 +89,7 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 	}
 	if closed {
 		inv = loadCMSAdminInventory(known, user, creds, wpBlogsCMS)
-		if inv.marker == "" && (!complete || inv.startWPBlogInventory(rows)) {
+		if inv.marker == "" && (!complete || inv.startInventory(rows)) {
 			return nil
 		}
 	}

@@ -1534,16 +1534,17 @@ func checkWPNewAdmins(user string, creds wpDBCreds, prefix string, reported []st
 		return true
 	})
 
+	inv := loadCMSAdminInventory(known, user, creds, "wordpress")
 	reportedKeys := make(map[string]bool, len(reported))
 	for _, id := range reported {
-		reportedKeys[cmsAdminSeenKey(user, creds, "wordpress", id)] = true
+		reportedKeys[inv.findingKey("id="+id)] = true
 	}
-	added := cmsAdminFindings(known, "wordpress", "db_rogue_admin", user, creds, rows, complete, func(fields []string) (string, string) {
+	added := inv.findings("db_rogue_admin", rows, complete, func(fields []string) (string, string) {
 		return fmt.Sprintf("WordPress administrator account on %s: %s", user, fields[0]),
 			fmt.Sprintf("Account: %s\nUser ID: %s\nLogin: %s\nEmail: %s\nRegistered: %s\nReview: confirm this is a legitimate site administrator.",
 				user, fields[0], safeGet(fields, 1), safeGet(fields, 2), safeGet(fields, 3))
-	})
-	return slices.DeleteFunc(added, func(f alert.Finding) bool { return reportedKeys[cmsAdminSeenPrefix+f.DedupKey] })
+	}, nil)
+	return slices.DeleteFunc(added, func(f alert.Finding) bool { return reportedKeys[f.DedupKey] })
 }
 
 // disposableEmail reports an address at a disposable or temporary mail domain.

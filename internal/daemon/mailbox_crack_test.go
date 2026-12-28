@@ -11,6 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -295,6 +296,7 @@ func TestCrackBelowThresholdHighRecordsEvidence(t *testing.T) {
 // Parking a High login drops its ledger sign. Standing is withdrawn when the
 // tracker sees the login, so delayed live delivery and replay agree on it.
 func TestHighMailLoginAcrossPendingReplay(t *testing.T) {
+	useHost(t, platform.PanelCPanel, platform.MTAExim)
 	for _, parked := range []bool{false, true} {
 		t.Run(fmt.Sprint("parked=", parked), func(t *testing.T) {
 			db, calls := evidenceCase(t)

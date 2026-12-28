@@ -664,8 +664,9 @@ func scanPrestaShopEmployees(store *state.Store, account string, creds prestasho
 	}
 	// Promotions are judged before the shared baseline records this pass's
 	// new ids, so a new SuperAdmin is reported once, by the new-employee path.
-	findings := prestashopPromotions(store, account, w, rows, complete, describe)
-	return append(findings, cmsAdminFindingsEscalated(store, "prestashop", "prestashop_admin_injection", account, w, rows, complete, describe,
+	inv := loadCMSAdminInventory(store, account, w, "prestashop")
+	findings := prestashopPromotions(inv, rows, complete, describe)
+	return append(findings, inv.findings("prestashop_admin_injection", rows, complete, describe,
 		func(fields []string) (alert.Severity, string, bool) {
 			if len(fields) > 1 && fields[1] == prestashopSuperAdminProfile {
 				return alert.Critical, prestashopEventNewSuperAdmin, true
@@ -677,14 +678,14 @@ func scanPrestaShopEmployees(store *state.Store, account string, creds prestasho
 // prestashopPromotions reports known employees that moved to the SuperAdmin
 // profile since the recorded set. The set changes only after a complete
 // result; a demotion drops the id, so a later re-promotion alerts again.
-func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows []string, complete bool,
+func prestashopPromotions(inv cmsAdminInventory, rows []string, complete bool,
 	describe func(fields []string) (string, string)) []alert.Finding {
+	store, w := inv.store, inv.creds
 	if store == nil {
 		return nil
 	}
-	setKey := "_pssuperadmin:v1:" + dbContentDedupKey(account, w, w.tablePrefix, "cms-admin=prestashop", "superadmins")
+	setKey := "_pssuperadmin:v1:" + inv.historyKey("superadmins")
 	stored, recorded := store.GetRaw(setKey)
-	generation, _ := cmsAdminGeneration(store, "_cmsadmin_baseline:v2:"+dbContentDedupKey(account, w, w.tablePrefix, "cms-admin=prestashop"))
 	known := map[string]bool{}
 	for _, id := range strings.Split(stored, ",") {
 		known[id] = id != ""
@@ -708,12 +709,12 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 		if !recorded || known[id] {
 			continue
 		}
-		key := cmsAdminSeenKey(account, w, "prestashop", id)
-		if value, existing := store.GetRaw(key); !existing || value != generation {
+		key := cmsAdminSeenPrefix + inv.historyKey("id="+id)
+		if value, existing := store.GetRaw(key); !existing || value != inv.generation {
 			continue
 		}
 		promoted = true
-		if duplicateAdminReport(w.queryCtx, key, alert.Critical) {
+		if duplicateAdminReport(w.queryCtx, cmsAdminSeenPrefix+inv.findingKey("id="+id), alert.Critical) {
 			continue
 		}
 		message, details := describe(fields)
@@ -722,7 +723,7 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 			Check:    "prestashop_admin_injection",
 			Message:  message + " (" + prestashopEventPromoted + ")",
 			Details:  prestashopFindingDetails(w, details) + "\nEvent: " + prestashopEventPromoted,
-			DedupKey: dbContentDedupKey(account, w, w.tablePrefix, "cms-admin=prestashop", "id="+id, "event="+prestashopEventPromoted),
+			DedupKey: inv.findingKey("id="+id, "event="+prestashopEventPromoted),
 		})
 	}
 	if complete {

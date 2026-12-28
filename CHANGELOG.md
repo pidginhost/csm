@@ -13,6 +13,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM reports the last suspicious rewrite after the alert cooldown, even when two versions share a timestamp or match different signatures.
 - Concurrent edits during website configuration cleanup no longer pause automatic file protection for other accounts.
+- CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
+- IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
 
 ### Changed
 
