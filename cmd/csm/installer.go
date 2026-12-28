@@ -1579,7 +1579,7 @@ function csm_argument_end($code, $j) {
  *   o  keys in insertion order, false for a key missing from some choices
  *   n  the next numeric index of a known literal, null before its first integer key
  *   k  a literal, as an array key
- *   c  the role of a first-class callable in a pipe
+ *   c  what a function named here can do with a piped value
  */
 function csm_follow($code, $last, $scopes, $calls, &$facts) {
     $s = new stdClass();
@@ -1661,13 +1661,9 @@ function csm_expression($s, $min) {
             // return a fixed callback even when its input comes from the request.
             $right = csm_expression($s, $levels[$operator] + 1);
             csm_call($s, $right);
-            $call = isset($right['c']) ? $right['c'] : null;
-            if (isset($right['k']) && $right['k'] !== '*') {
-                $pass = csm_pass();
-                if (isset($pass[strtolower(ltrim(substr($right['k'], 1), '\\'))])) $call = 'text';
-            }
-            if ($call === 0) csm_call($s, $node);
-            $node = array('v' => $call === 'text' ? $node['v'] : array('#U' => 1));
+            $role = csm_role($right);
+            if (isset($role[0])) csm_call($s, $node);
+            $node = array('v' => isset($role['text']) ? $node['v'] : array('#U' => 1));
         } elseif ($levels[$operator] === 40 || $operator === '+') {
             // Texts combine bit by bit, and arrays add up.
             csm_bits($node, $operator, csm_expression($s, $levels[$operator] + 1));
@@ -1930,7 +1926,7 @@ function csm_name($s) {
         return $node;
     }
     if ($s->code[$s->i + 1][1] === '...' && $s->code[$s->i + 2][1] === ')') {
-        if (isset($s->calls[$at])) $node['c'] = $s->calls[$at];
+        if (isset($s->calls[$at])) $node['c'] = array($s->calls[$at] => 1);
         $s->i += 3;
         return $node;
     }
@@ -2030,11 +2026,34 @@ function csm_next_index($n, $key) {
     return max((int) $n, $next);
 }
 
-/** Only consecutive writes to the same array have a predictable append index. */
+/** Whether the rest of a statement only reads values, so it cannot run code that changes an array. */
+function csm_plain($s, $j) {
+    for (; $j < $s->i; $j++) {
+        list($id, $text) = $s->code[$j];
+        if ($id === 0) {
+            if ($text === '(' ? $s->code[$j - 1][0] !== T_ARRAY : !in_array($text, array('[', ']', ')', ',', '=', '-'), true)) return false;
+        } elseif ($id === T_VARIABLE) {
+            // Reading an element of an object can call offsetGet.
+            if ($s->code[$j + 1][1] === '[' && !csm_is_request($text)) return false;
+        } elseif ($text === '...') {
+            // Unpacking an object can call its iterator, a written list cannot.
+            if ($s->code[$j + 1][1] !== '[' && $s->code[$j + 1][0] !== T_ARRAY) return false;
+        } elseif (!in_array($id, array(T_ARRAY, T_DOUBLE_ARROW, T_LNUMBER, T_DNUMBER, T_CONSTANT_ENCAPSED_STRING), true)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Only consecutive plain writes to the same array have a predictable append index. */
 function csm_number_write($s, $at, &$to, $from) {
     // A nested write finishes first and can move the outer append.
     if (isset($s->append) && $s->append[0] !== $at) unset($s->append);
     if ($s->code[$at][0] !== T_VARIABLE) return;
+    if (!csm_plain($s, $at + 1)) {
+        unset($s->append);
+        return;
+    }
     if (isset($from['o']) && array_key_exists('n', $from) && strpos($to['t'], "\0") === false) {
         // A single statement after an unbraced if or loop need not run.
         if ($at && $s->code[$at - 1][0] !== T_OPEN_TAG && !in_array($s->code[$at - 1][1], array(';', '{'), true)) return;
@@ -2252,7 +2271,7 @@ function csm_match($s) {
         $at = $s->i;
         if ($s->code[$at][1] === '=>') {
             $s->i++;
-            csm_add($node, csm_expression($s, 0));
+            csm_either($node, csm_expression($s, 0));
         } else {
             csm_expression($s, 0);
         }
@@ -2436,9 +2455,20 @@ function csm_add(&$a, $b, $union = false) {
     csm_add($a['u'], $b['u']);
 }
 
+/** What the functions a value can name do with a piped value. */
+function csm_role($node) {
+    static $pass = null;
+    if (isset($node['c'])) return $node['c'];
+    if (!isset($node['k']) || $node['k'] === '*') return array();
+    if ($pass === null) $pass = csm_pass();
+    return isset($pass[strtolower(ltrim(substr($node['k'], 1), '\\'))]) ? array('text' => 1) : array();
+}
+
 /** A choice retains the values but no longer denotes a single target or literal. */
 function csm_either(&$a, $b, $union = false) {
+    $role = csm_role($a) + csm_role($b);
     unset($a['t'], $a['k'], $a['c'], $a['n']);
+    if ($role) $a['c'] = $role;
     csm_add($a, $b, $union);
 }
 
