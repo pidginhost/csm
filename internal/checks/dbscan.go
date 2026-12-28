@@ -779,6 +779,12 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 		creds.queryState.spamTooLarge = true
 		return nil
 	}
+	// Elementor also limits the query itself. Its share running out
+	// says nothing about whether the server can answer other checks.
+	if creds.queryStage == "elementor" && parent.Err() != nil {
+		markCheckIncomplete(parent, "db_content")
+		return nil
+	}
 	if err != nil {
 		creds.queryState.record(creds.queryStage, err)
 		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
@@ -787,7 +793,7 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 	// Trimming a row can shift an empty ID into the next column. Dropping
 	// a blank row can hide a blog or make a full page look like EOF.
 	switch creds.queryStage {
-	case "spam_posts", "multisite_discovery", "admin_list", "super_admins", "blog_admins":
+	case "spam_posts", "elementor", "multisite_discovery", "admin_list", "super_admins", "blog_admins":
 		return rows
 	}
 	out := make([]string, 0, len(rows))
@@ -1078,7 +1084,10 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	return findings
 }
 
-const wpMalwarePageSize = 20
+const (
+	wpMalwarePageSize = 20
+	maxWPPostExamples = 5
+)
 
 // maxOptionScriptFindings bounds what one flooded options table reports in a
 // scan. The rest follow once these are cleaned.
@@ -1089,18 +1098,23 @@ const maxOptionScriptFindings = 100
 // promise more rows forever.
 var dbRowPageBudget = 30 * time.Second
 
+func (c wpDBCreds) rowPageDeadline() (time.Time, func()) {
+	state, started := c.queryState, time.Now()
+	share := state.blogShare(dbRowPageBudget-state.rowTime, c.multisite)
+	return started.Add(share), func() { state.rowTime += time.Since(started) }
+}
+
 // rowPager starts one paged search. The returned function reports whether
 // time is left for another page, and marks the scan incomplete when not.
 func (c wpDBCreds) rowPager() (more func() bool, stop func()) {
-	state, started := c.queryState, time.Now()
-	share := state.blogShare(dbRowPageBudget-state.rowTime, c.multisite)
+	deadline, stop := c.rowPageDeadline()
 	return func() bool {
-		if time.Since(started) < share {
+		if time.Now().Before(deadline) {
 			return true
 		}
 		markCheckIncomplete(c.queryCtx, "db_content")
 		return false
-	}, func() { state.rowTime += time.Since(started) }
+	}, stop
 }
 
 // eachWPOption hands every option that matches where to visit, in ID order,
@@ -1168,9 +1182,6 @@ func wpPostMalwareSelect(index int, prefix, postTypeExcl string, afterID uint64)
 }
 
 func wpPostMalwareIDs(creds wpDBCreds, prefix, postTypeExcl string) [][]string {
-	if creds.queryState == nil {
-		creds.queryState = new(dbQueryState)
-	}
 	more, stop := creds.rowPager()
 	defer stop()
 	confirmedByPattern := make([][]string, len(dbMalwarePatterns))
@@ -1203,7 +1214,7 @@ func wpPostMalwareIDs(creds wpDBCreds, prefix, postTypeExcl string) [][]string {
 				pages[i].rows++
 			}
 			ids := confirmedByPattern[i]
-			if postID == "" || len(ids) == 5 || slices.Contains(ids, postID) {
+			if postID == "" || len(ids) == maxWPPostExamples || slices.Contains(ids, postID) {
 				continue
 			}
 			for _, field := range parts[2:] {
@@ -1227,11 +1238,44 @@ func wpPostMalwareIDs(creds wpDBCreds, prefix, postTypeExcl string) [][]string {
 	pages := read(runMySQLQuery(creds, strings.Join(malwareSelects, " UNION ALL ")), 0)
 	for i, page := range pages {
 		// A page of harmless candidates cannot clear the remaining posts.
-		for page.rows >= wpMalwarePageSize && len(confirmedByPattern[i]) < 5 && more() {
+		for page.rows >= wpMalwarePageSize && len(confirmedByPattern[i]) < maxWPPostExamples && more() {
 			page = read(runMySQLQuery(creds, wpPostMalwareSelect(i, prefix, postTypeExcl, page.lastID)), page.lastID)[i]
 		}
 	}
 	return confirmedByPattern
+}
+
+func wpPostInjectionFindings(user string, creds wpDBCreds, prefix, source string, confirmedByPattern [][]string) []alert.Finding {
+	var findings []alert.Finding
+	for i, confirmedIDs := range confirmedByPattern {
+		if len(confirmedIDs) == 0 {
+			continue
+		}
+		mp := dbMalwarePatterns[i]
+		lines := []string{
+			fmt.Sprintf("Affected post IDs: %s", strings.Join(confirmedIDs, ", ")),
+			fmt.Sprintf("Pattern: %s", mp.pattern),
+		}
+		message := fmt.Sprintf("WordPress posts contain %s (account: %s, %d posts)", mp.desc, user, len(confirmedIDs))
+		if source == elementorMetaKey {
+			// A page can carry the same pattern in both places. Cleaning
+			// one does not clear the finding for the other.
+			lines = append(lines, "Source: "+source)
+			desc := strings.TrimSuffix(mp.desc, " in database content")
+			if mp.requiresExternalScript {
+				desc = "an external script from an unknown host"
+			}
+			message = fmt.Sprintf("Elementor page data contains %s (account: %s)", desc, user)
+		}
+		findings = append(findings, alert.Finding{
+			Severity: mp.severity,
+			Check:    "db_post_injection",
+			Message:  message,
+			Details:  dbContentFindingDetails(creds, prefix, lines...),
+			DedupKey: dbContentDedupKey(user, creds, prefix, lines...),
+		})
+	}
+	return findings
 }
 
 // checkWPPosts checks post content for injected scripts and malware.
@@ -1255,28 +1299,11 @@ func wpPostMalwareIDs(creds wpDBCreds, prefix, postTypeExcl string) [][]string {
 // theme or plugin remain in scope, so attackers cannot evade by
 // inventing a new post_type value.
 func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
-	var findings []alert.Finding
-
-	postTypeExcl := nonScannablePostTypesSQLList()
-
-	confirmedByPattern := wpPostMalwareIDs(creds, prefix, postTypeExcl)
-	for i, confirmedIDs := range confirmedByPattern {
-		if len(confirmedIDs) == 0 {
-			continue
-		}
-		mp := dbMalwarePatterns[i]
-		findings = append(findings, alert.Finding{
-			Severity: mp.severity,
-			Check:    "db_post_injection",
-			Message:  fmt.Sprintf("WordPress posts contain %s (account: %s, %d posts)", mp.desc, user, len(confirmedIDs)),
-			Details: dbContentFindingDetails(creds, prefix,
-				fmt.Sprintf("Affected post IDs: %s", strings.Join(confirmedIDs, ", ")),
-				fmt.Sprintf("Pattern: %s", mp.pattern)),
-			DedupKey: dbContentDedupKey(user, creds, prefix,
-				fmt.Sprintf("Affected post IDs: %s", strings.Join(confirmedIDs, ", ")),
-				fmt.Sprintf("Pattern: %s", mp.pattern)),
-		})
+	if creds.queryState == nil {
+		creds.queryState = new(dbQueryState)
 	}
+	confirmed := wpPostMalwareIDs(creds, prefix, nonScannablePostTypesSQLList())
+	findings := wpPostInjectionFindings(user, creds, prefix, "", confirmed)
 
 	// Spam keyword scan. Three-layer filter:
 	//
@@ -1314,7 +1341,7 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 		})
 	}
 
-	return findings
+	return append(findings, checkWPElementor(user, creds, prefix)...)
 }
 
 // dbContentDedupKey pins a database-content finding's identity to the database

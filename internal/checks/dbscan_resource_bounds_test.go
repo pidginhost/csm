@@ -17,8 +17,8 @@ import (
 )
 
 // The addon-domain expansion turns this cost into a host-wide multiplier.
-// Keep the post-content work to one bounded malware query and one bounded spam
-// query per site instead of one connection and round trip per signature.
+// Each table gets one bounded lookup per search on an empty site. No
+// signature should require its own connection and round trip.
 func TestCheckWPPostsBatchesPatternQueries(t *testing.T) {
 	previous := runMySQLQuery
 	var queries []string
@@ -29,8 +29,13 @@ func TestCheckWPPostsBatchesPatternQueries(t *testing.T) {
 	t.Cleanup(func() { runMySQLQuery = previous })
 
 	checkWPPosts("alice", wpDBCreds{dbName: "wp"}, "wp_")
-	if len(queries) != 2 {
-		t.Fatalf("post-content query count = %d, want 2", len(queries))
+	if len(queries) != 3 {
+		t.Fatalf("post-content query count = %d, want 3", len(queries))
+	}
+	for _, clause := range []string{"FROM wp_postmeta", "JOIN wp_posts", "meta_key = '_elementor_data'", "OCTET_LENGTH(", "ORDER BY m.meta_id LIMIT 8"} {
+		if !strings.Contains(queries[2], clause) {
+			t.Errorf("metadata lookup missing %q: %s", clause, queries[2])
+		}
 	}
 	if got := strings.Count(queries[0], " LIMIT 20)"); got != len(dbMalwarePatterns) {
 		t.Errorf("malware query bounded selects = %d, want %d", got, len(dbMalwarePatterns))
@@ -315,8 +320,8 @@ func TestCheckDatabaseContentDeduplicatesSharedInstall(t *testing.T) {
 	t.Cleanup(func() { contentSignatureScanner = previousScanner })
 
 	CheckDatabaseContent(context.Background(), nil, nil)
-	if queries != 16 {
-		t.Errorf("queries for two paths sharing one database = %d, want 16 for one scan", queries)
+	if queries != 17 {
+		t.Errorf("queries for two paths sharing one database = %d, want 17 for one scan", queries)
 	}
 }
 
