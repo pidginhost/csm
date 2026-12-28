@@ -24,6 +24,9 @@ import (
 // releases checked stay below a tenth of it.
 const maxSharedWork = 2_000_000
 
+// sharedWorkLimit is maxSharedWork except in tests that count coverage.
+var sharedWorkLimit = maxSharedWork
+
 var errSharedLimit = errors.New("shared-content-limit")
 
 // globalVars is the array of the entries of $GLOBALS that are not superglobals.
@@ -318,7 +321,7 @@ func (s *sharedFlow) value(ref *sharedRef) gradeSet {
 // charge accounts for one more solution of a body.
 func (s *sharedFlow) charge(f *scopeFacts) bool {
 	s.work += 1 + len(f.varNodes) + len(f.propNodes) + len(f.callSites) + len(f.assigns) + len(f.imports) + len(f.passes)
-	s.exhausted = s.exhausted || s.work > maxSharedWork
+	s.exhausted = s.exhausted || s.work > sharedWorkLimit
 	return !s.exhausted
 }
 

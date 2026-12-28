@@ -103,6 +103,9 @@ const (
 	maxKept = 1_000_000
 )
 
+// stateWorkLimit is maxStateWork except in tests that count coverage.
+var stateWorkLimit = maxStateWork
+
 type analysisLimitError uint8
 
 const (

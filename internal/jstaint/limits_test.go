@@ -31,7 +31,7 @@ func TestLimits_ColdWorkHidesNoSetup(t *testing.T) {
 	b.WriteString(`function mix(a,b){var o={a:a,b:b};for(var i in o){o[i]=o.a?[o.b,a]:b;}return o;}`)
 	for i := range chains {
 		fmt.Fprintf(&b, "load(function(){v%d=mix(v%d,v%d);", i, i+1, i+2)
-		for j := range 60 {
+		for j := range 60 / limitScale() {
 			fmt.Fprintf(&b, "v%d=mix(v%d,%d);", i, i, j)
 		}
 		b.WriteString("});")

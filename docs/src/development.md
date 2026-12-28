@@ -51,10 +51,10 @@ CGO_LDFLAGS="$(pkg-config --libs --static yara_x_capi)" go build -tags yara ./cm
 
 ### The default CI suite
 
-The default CI job runs every package with the race detector, no extra build tags, and a 30-minute per-package timeout. The job adds `-count=1`, so no result is reused, and `-json` for its [report](#test-and-gate-reports). Run the same suite on Linux:
+The default CI job runs every package with the race detector, no extra build tags, and a 45-minute per-package timeout. The job adds `-count=1`, so no result is reused, and `-json` for its [report](#test-and-gate-reports). Run the same suite on Linux:
 
 ```bash
-go test -race -timeout=30m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...
+go test -race -timeout=45m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...
 ```
 
 The make targets differ from that command:
@@ -63,7 +63,7 @@ The make targets differ from that command:
 |---------|--------------|
 | `make test` | The suite with `-short`, for local iteration. It does not reproduce the full CI suite. |
 | The test step of `make ci` | The same `-short` run. |
-| `make test-full` | The default-tag suite with the CI flags: no `-short`, fresh results, the 30-minute package timeout. |
+| `make test-full` | The default-tag suite with the CI flags: no `-short`, fresh results, the 45-minute package timeout. |
 
 None of these default-tag commands tests the shipped optional backends.
 
@@ -85,7 +85,7 @@ On macOS, use `scripts/go-linux.sh` for Linux code. Build the repository's PHP-e
 docker build -f build/Dockerfile.systemd-test -t csm-linux-test .
 GO_LINUX_RUNTIME=docker GO_LINUX_IMAGE=csm-linux-test scripts/go-linux.sh \
   bash -ec 'apt-get update -qq && apt-get install -y --no-install-recommends python3-cryptography
-    go test -race -timeout=30m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...'
+    go test -race -timeout=45m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...'
 ```
 
 The wrapper derives the default Go version from `go.mod`, shares persistent caches across worktrees, and grants fanotify and nftables capabilities. Its plain Go image does not include PHP, python3-cryptography or the production CGO libraries. The command above installs Python's verifier in the disposable test container.

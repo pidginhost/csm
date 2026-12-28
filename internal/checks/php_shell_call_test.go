@@ -151,6 +151,10 @@ func TestPHPShellCallReadsRequest(t *testing.T) {
 }
 
 func TestPHPShellCallScanIsLinear(t *testing.T) {
+	limit := 5 * time.Second
+	if testing.CoverMode() != "" {
+		limit = time.Minute // the coverage counters slow it about 50 times
+	}
 	for name, src := range map[string]string{
 		"nested":   "<?php " + strings.Repeat("system (", 60000),
 		"one line": "<?php " + strings.Repeat("system (1);", 60000),
@@ -161,7 +165,7 @@ func TestPHPShellCallScanIsLinear(t *testing.T) {
 	} {
 		start := time.Now()
 		PHPShellCallReadsRequest(PHPExecutableCode(src), PHPRequestFlowStructure(src))
-		if took := time.Since(start); took > 5*time.Second {
+		if took := time.Since(start); took > limit {
 			t.Errorf("%s: took %v", name, took)
 		}
 	}

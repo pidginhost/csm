@@ -302,7 +302,7 @@ func TestAnalyze_WorkLimitStopsGrowingState(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), limitDeadline(time.Minute))
 			defer cancel()
-			got := Analyze(ctx, build(512<<10))
+			got := Analyze(ctx, build(512<<10/limitScale()))
 			switch name {
 			case "variables at branches", "nested objects", "facts in one value":
 				if got.Status != StatusAnalyzed || len(got.Results) == 0 {

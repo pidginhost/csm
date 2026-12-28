@@ -383,7 +383,7 @@ func TestSharedSolversAgree(t *testing.T) {
 }
 
 func TestSharedWorkIsBounded(t *testing.T) {
-	flow := &sharedFlow{work: maxSharedWork}
+	flow := &sharedFlow{work: sharedWorkLimit}
 	if flow.charge(&scopeFacts{}) || !flow.exhausted {
 		t.Error("work past the limit was accepted")
 	}
