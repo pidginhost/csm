@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -75,7 +77,23 @@ func (d wpDiscovery) apply(ctx context.Context, gapCheck string) {
 			if paths.siteAliases == nil {
 				paths.siteAliases = make(map[string]map[string][]string)
 			}
-			paths.siteAliases[gapCheck] = d.aliases
+			// A check can discover the same site through direct probes,
+			// the panel and several markers. Keep all their spellings.
+			if known := paths.siteAliases[gapCheck]; known == nil {
+				paths.siteAliases[gapCheck] = maps.Clone(d.aliases)
+			} else {
+				for root, aliases := range d.aliases {
+					known[root] = uniqueStrings(slices.Concat(known[root], aliases))
+				}
+			}
+			unread := paths.sitesByOwner[gapCheck]
+			for root, aliases := range d.aliases {
+				if unread[root] {
+					for _, alias := range aliases {
+						unread[alias] = true
+					}
+				}
+			}
 			paths.mu.Unlock()
 		}
 	}
@@ -290,8 +308,8 @@ func (index *cmsInventory) readPanel(ctx context.Context, scope string) {
 				d.addUnresolved(root)
 				continue
 			}
-			if !index.mapped[resolved] {
-				index.mapped[resolved] = true
+			if index.mapped[resolved] == "" {
+				index.mapped[resolved] = home
 				index.roots = append(index.roots, cmsDocroot{path: resolved, home: home})
 			}
 		}
@@ -395,7 +413,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 				d.addUnresolved(filepath.Dir(primary))
 			} else {
 				state := homeState
-				if index.served(filepath.Dir(canonical)) {
+				if index.mappedRoot(filepath.Dir(canonical)) != "" {
 					state = servedByPanel
 				}
 				add(canonical, scope, state, false)
@@ -428,11 +446,12 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 				d.addUnresolved(filepath.Dir(match))
 				continue
 			}
-			if seen[path] || skipWPDiscoveryPath(path) {
+			mapped := index.mappedRoot(filepath.Dir(path))
+			if seen[path] || skipWPDiscoveryPath(path, mapped) {
 				continue
 			}
 			state := homeState
-			if index.served(filepath.Dir(path)) {
+			if mapped != "" {
 				// Preserve the panel's declaration even if the first Lstat
 				// failed and the file appeared before the home walk.
 				state = servedByPanel
@@ -447,11 +466,12 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		if ctx.Err() != nil {
 			return wpDiscovery{incomplete: true}
 		}
-		if seen[path] || skipWPDiscoveryPath(path) || !d.unchangedRoot(path) {
+		mapped := index.mappedRoot(filepath.Dir(path))
+		if seen[path] || skipWPDiscoveryPath(path, mapped) || !d.unchangedRoot(path) {
 			continue
 		}
 		state := homeState
-		if index.served(filepath.Dir(path)) {
+		if mapped != "" {
 			state = servedByPanel
 		}
 		add(path, wpConfigUser(filepath.Dir(path)), state, true)
@@ -461,16 +481,20 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 
 // skipWPDiscoveryPath rejects candidates that are not document roots: account
 // data directories, dot-directories, and backup, cache or staging copies.
-func skipWPDiscoveryPath(path string) bool {
+func skipWPDiscoveryPath(path, mapped string) bool {
 	dir := filepath.Base(filepath.Dir(path))
 	if nonDocRootDirs[dir] || strings.HasPrefix(dir, ".") {
 		return true
 	}
-	home := wpInstallAccountRoot(path)
-	if home == "" {
-		return true
+	// A live document root can itself be below a staging folder.
+	base := mapped
+	if base == "" {
+		base = wpInstallAccountRoot(path)
+		if base == "" {
+			return true
+		}
 	}
-	rel, err := filepath.Rel(home, path)
+	rel, err := filepath.Rel(base, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return true
 	}

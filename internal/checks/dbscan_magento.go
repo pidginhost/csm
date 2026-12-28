@@ -98,7 +98,7 @@ type magentoM1XMLResources struct {
 // layout) and stamps its findings with the owner resolved from the
 // configuration path.
 func scanMagentoInstall(ctx context.Context, path string, creds magentoCreds, store *state.Store) []alert.Finding {
-	account, owned := cmsAccount(path)
+	account, owned := cmsAccount(ctx, path)
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
 	findings := scanMagentoAll(store, account, creds)
@@ -111,9 +111,7 @@ func scanMagentoInstall(ctx context.Context, path string, creds magentoCreds, st
 // CheckMagentoContent prefers env.php over a stale local.xml in the same
 // install. Other sites on the account can still be running Magento 1.
 func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = withCMSInventory(ctx)
 	var findings []alert.Finding
 	seenRoots := map[string]bool{}
 
@@ -121,7 +119,7 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 	// touched installs are processed first when the check timeout cuts
 	// iteration short.
 	const env, local = "*/public_html/app/etc/env.php", "*/public_html/app/etc/local.xml"
-	m2Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", env, "*/*/app/etc/env.php"))
+	m2Files := cmsDropSuspended(ctx, cmsDiscover(ctx, "db_content_magento", env, "*/*/app/etc/env.php"))
 	// Even a file outside the scan budget rules out the older database.
 	for _, path := range m2Files {
 		seenRoots[cmsSiteRoot(path, env)] = true
@@ -142,7 +140,7 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 	}
 
 	// M1 fallback for hosts where env.php is absent.
-	m1Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", local, "*/*/app/etc/local.xml"))
+	m1Files := cmsDropSuspended(ctx, cmsDiscover(ctx, "db_content_magento", local, "*/*/app/etc/local.xml"))
 	for _, path := range rankCMSConfigs(ctx, "db_content_magento", m1Files, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
 			return findings

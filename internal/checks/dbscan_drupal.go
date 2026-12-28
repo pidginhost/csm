@@ -103,7 +103,7 @@ func scanDrupalInstall(ctx context.Context, path string, store *state.Store) []a
 	if !matched {
 		return nil
 	}
-	account, owned := cmsAccount(path)
+	account, owned := cmsAccount(ctx, path)
 	creds, err := parseDrupalSettings(ctx, path)
 	if err != nil || creds.dbName == "" || creds.dbUser == "" {
 		markCheckIncomplete(ctx, "db_content_drupal")

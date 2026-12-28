@@ -31,11 +31,21 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 	if home == "" {
 		return nil, false
 	}
+	index := lookupCMSInventory(ctx, account)
 	// Glob discards filesystem errors, so an inaccessible addon could vanish
 	// from the inventory and let a clean site clear its finding.
 	entries, err := cmsReadDir(ctx, home, cmsAccountEntryLimit)
 	if err != nil {
-		return nil, false
+		// A mapped site on another volume can predate the account
+		// registry. Only the absent default home may be skipped.
+		if !errors.Is(err, os.ErrNotExist) || len(index.roots) == 0 {
+			return nil, false
+		}
+		for _, root := range index.roots {
+			if root.home == home {
+				return nil, false
+			}
+		}
 	}
 	var paths []string
 	for _, entry := range entries {
@@ -68,7 +78,6 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 		}
 		paths = append(paths, path)
 	}
-	index := lookupCMSInventory(ctx, account)
 	markers := []string{rel}
 	if rel == "app/etc" {
 		markers = cmsMarkers["app"]

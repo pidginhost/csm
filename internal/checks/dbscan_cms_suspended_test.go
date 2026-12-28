@@ -200,7 +200,7 @@ func TestCMSDropSuspendedKeepsUnownedPaths(t *testing.T) {
 		"/var/www/vhosts/alice/public_html/configuration.php",
 	}
 	want := slices.Clone(paths[1:4])
-	if got := cmsDropSuspended(paths); !slices.Equal(got, want) {
+	if got := cmsDropSuspended(t.Context(), paths); !slices.Equal(got, want) {
 		t.Fatalf("eligible configurations = %v, want %v", got, want)
 	}
 }

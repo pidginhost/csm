@@ -39,7 +39,7 @@ type cmsDocroot struct {
 type cmsInventory struct {
 	base   wpDiscovery
 	roots  []cmsDocroot
-	mapped map[string]bool
+	mapped map[string]string // canonical document root to validated account home
 	files  map[string][]string
 	unread map[string][]string
 }
@@ -56,14 +56,14 @@ func (index *cmsInventory) discovery(marker string) wpDiscovery {
 	return d
 }
 
-func (index *cmsInventory) served(path string) bool {
+func (index *cmsInventory) mappedRoot(path string) string {
 	for depth := 0; depth <= cmsNestedDepth; depth++ {
-		if index.mapped[path] {
-			return true
+		if index.mapped[path] != "" {
+			return path
 		}
 		path = filepath.Dir(path)
 	}
-	return false
+	return ""
 }
 
 func lookupCMSInventory(ctx context.Context, scope string) *cmsInventory {
@@ -82,7 +82,7 @@ func lookupCMSInventory(ctx context.Context, scope string) *cmsInventory {
 		}
 	}
 	index := &cmsInventory{
-		mapped: make(map[string]bool),
+		mapped: make(map[string]string),
 		files:  make(map[string][]string),
 		unread: make(map[string][]string),
 	}
@@ -139,7 +139,7 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 				break
 			}
 			path := filepath.Join(home, entry.Name())
-			if !index.mapped[path] && !InJailMount(path) {
+			if index.mapped[path] == "" && !InJailMount(path) {
 				index.walkRoot(ctx, path, budget)
 			}
 		}
@@ -189,7 +189,7 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 	remaining := min(cmsRootEntryLimit, cmsAccountEntryLimit-budget.entries)
 	if dirLimit == 0 || remaining == 0 {
 		index.base.addUnread(root)
-		if index.mapped[root] {
+		if index.mapped[root] != "" {
 			index.probeMapped(ctx, root)
 		}
 		return
@@ -211,7 +211,7 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 		entries, err := cmsReadDir(ctx, current.dir, remaining)
 		if err != nil && (current.depth > 0 || !errors.Is(err, os.ErrNotExist)) {
 			index.base.addUnread(current.dir)
-			if current.depth == 0 && index.mapped[root] {
+			if current.depth == 0 && index.mapped[root] != "" {
 				index.probeMapped(ctx, root)
 			}
 		}
@@ -223,7 +223,7 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 			if ctx.Err() != nil {
 				return
 			}
-			if err == nil || current.depth > 0 || !index.mapped[root] {
+			if err == nil || current.depth > 0 || index.mapped[root] == "" {
 				for _, marker := range cmsMarkers[entry.Name()] {
 					if !index.checkMarker(current.dir, entry, marker) {
 						break
@@ -234,7 +234,7 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 				continue
 			}
 			child := filepath.Join(current.dir, entry.Name())
-			if index.mapped[child] || InJailMount(child) {
+			if index.mapped[child] != "" || InJailMount(child) {
 				continue
 			}
 			if len(queue) == dirLimit {

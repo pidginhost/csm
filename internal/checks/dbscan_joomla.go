@@ -94,7 +94,7 @@ func scanJoomlaInstall(ctx context.Context, path string, store *state.Store) []a
 	if !matched {
 		return nil
 	}
-	account, owned := cmsAccount(path)
+	account, owned := cmsAccount(ctx, path)
 	creds, err := parseJConfig(ctx, path)
 	if err != nil || creds.dbName == "" || creds.dbUser == "" {
 		markCheckIncomplete(ctx, "db_content_joomla")

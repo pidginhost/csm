@@ -256,8 +256,8 @@ func TestCMSNestedDiscoveryMappedDirectWithPartialListing(t *testing.T) {
 	if got := nestedCMSPaths(ctx, marker); !slices.Equal(got, want) {
 		t.Errorf("alias and mapped root = %v, want one direct probe at %v", got, want)
 	}
-	if !gaps.unreadSites(marker)[target] {
-		t.Errorf("missing coverage gap for %s", target)
+	if unread := gaps.unreadSites(marker); !maps.Equal(unread, map[string]bool{target: true, alias: true}) {
+		t.Errorf("unread sites = %v, want the mapped root and its alias", unread)
 	}
 	m.glob = nil
 	if got := nestedCMSPaths(ctx, marker); !slices.Equal(got, want) {

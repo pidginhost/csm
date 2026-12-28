@@ -87,7 +87,7 @@ func scanOpenCartInstall(ctx context.Context, path string, store *state.Store) [
 	if !matched {
 		return nil
 	}
-	account, owned := cmsAccount(path)
+	account, owned := cmsAccount(ctx, path)
 	creds, err := parseOpenCartConfig(ctx, path)
 	if err != nil || creds.dbName == "" || creds.dbUser == "" {
 		markCheckIncomplete(ctx, "db_content_opencart")

@@ -664,11 +664,11 @@ CSM looks for WordPress in each panel document root, the main site and addon dir
 
 CSM also checks roots the panel has stopped serving. When the domain map is available, each finding states whether the panel serves the root. Unserved roots hold a live database that publishes again as soon as a domain is pointed at them. When the panel's domain map could not be read, CSM omits the statement entirely and does not guess.
 
-The home search skips account metadata, backup, cache, staging and hidden directories. CSM resolves panel aliases inside the account. The nested search does not follow directory links.
+The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search. CSM resolves panel and direct site aliases inside the account. The nested search does not follow directory links.
 
 WordPress and the other CMS scans share one directory search per scan and account scope. It reads up to 512 directories and 16,384 entries per document root. One account gets up to 2,048 directories and 65,536 entries across its roots. The list of homes on each volume has a separate limit of 65,536 entries. These limits leave room for other sites when a directory has many children.
 
-CSM still checks known direct sites if the search reaches a limit. A limit, read error or interruption leaves discovery incomplete. Earlier findings for the affected sites stay open. A recheck cannot clear a finding on the strength of a partial inventory.
+CSM still checks known direct sites if the search reaches a limit. A limit, read error or interruption leaves discovery incomplete. Earlier findings for the affected sites stay open, including findings recorded under a site alias. A recheck cannot clear a finding on the strength of a partial inventory.
 
 The `db_objects`, `admin_overlap`, `credential_reuse`, `wp_core` and plugin checks find installs the same way, and so do their fixers and re-checks. A finding raised here can therefore always be located again by the code that resolves it.
 
@@ -959,7 +959,7 @@ When the employee query returns more rows than the limit, coverage stays incompl
 
 #### Re-checking a CMS finding
 
-A CMS re-check looks at every install of the account in the layouts the scanner discovers: the account's `public_html` and each folder directly under its home. It uses each install's own database login and endpoint, including custom ports and sockets.
+A CMS re-check covers the same main, addon and nested sites as the scan. Both use the panel's account for a mapped site on a numbered home volume even before the account registry lists it. Each install uses its own database login and endpoint, including custom ports and sockets.
 
 | Finding | Where it is re-checked |
 |---------|------------------------|
