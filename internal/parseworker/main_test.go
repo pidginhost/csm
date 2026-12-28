@@ -8,10 +8,12 @@ import (
 	"github.com/pidginhost/csm/internal/phar"
 )
 
-// The race detector and the coverage counters of all packages slow a split down
-// several times. The worker is this program too, so both sides get more time.
+// slowedDown reports a build that splits several times slower than a release.
+func slowedDown() bool { return raceDetector || testing.CoverMode() != "" }
+
+// The worker is this program too, so both sides get more time.
 func TestMain(m *testing.M) {
-	if testing.CoverMode() != "" {
+	if slowedDown() {
 		phar.SplitTimeout *= 5
 		pharTimeout *= 5
 	}
@@ -20,7 +22,7 @@ func TestMain(m *testing.M) {
 
 func TestPharTimeouts(t *testing.T) {
 	split, call := 1500*time.Millisecond, 3*time.Second
-	if testing.CoverMode() != "" {
+	if slowedDown() {
 		split, call = 7500*time.Millisecond, 15*time.Second
 	}
 	if phar.SplitTimeout != split || pharTimeout != call {
