@@ -67,11 +67,13 @@ func newRenameFixture(t *testing.T, names ...string) *renameFixture {
 	}
 	old, oldStarted := checks.AncestryProvenance, processStartedAt
 	t.Cleanup(func() { checks.AncestryProvenance, processStartedAt = old, oldStarted })
+	// A scheduling delay on a busy machine must not make a live parent look gone.
+	proc := processctx.NewProcReader(processCtxProcRoot, 10*time.Second)
 	processStartedAt = func(pid int) (time.Time, bool) {
 		if pid == panelPID || pid == otherPID || pid == int(ownPID) {
 			return rootProcessClock.StartTimeFromBootNS(fakeStart)
 		}
-		return oldStarted(pid)
+		return proc.ReadStartedAt(pid)
 	}
 	checks.AncestryProvenance = func(pid uint32) (string, bool) {
 		if pid == panelPID && h.panel {

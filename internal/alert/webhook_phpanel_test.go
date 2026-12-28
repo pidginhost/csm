@@ -259,22 +259,24 @@ func TestDispatchPhpanelWebhookErrorRemainsQueuedForRetry(t *testing.T) {
 }
 
 type blockingWebhookTransport struct {
+	entered chan<- struct{}
 	release <-chan struct{}
 }
 
 func (b blockingWebhookTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
 	<-b.release
 	return nil, errors.New("collector unavailable")
 }
 
 func TestDispatchPhpanelWebhookDoesNotWaitForNetwork(t *testing.T) {
+	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
-	restore := SetWebhookTransportForTest(blockingWebhookTransport{release: release})
+	restore := SetWebhookTransportForTest(blockingWebhookTransport{entered: entered, release: release})
 	t.Cleanup(restore)
-	t.Cleanup(func() {
-		close(release)
-		closePhpanelQueuesForTest()
-	})
 
 	cfg := &config.Config{StatePath: t.TempDir(), Hostname: "host"}
 	cfg.Alerts.Webhook.Enabled = true
@@ -282,12 +284,29 @@ func TestDispatchPhpanelWebhookDoesNotWaitForNetwork(t *testing.T) {
 	cfg.Alerts.Webhook.URL = "https://panel.invalid/findings"
 	cfg.Alerts.Webhook.HMACSecret = "secret"
 
-	started := time.Now()
-	if err := Dispatch(cfg, []Finding{{Check: "a", Message: "a", Severity: Critical, Timestamp: time.Now()}}); err != nil {
-		t.Fatal(err)
+	done := make(chan struct{})
+	var dispatchErr error
+	go func() {
+		defer close(done)
+		dispatchErr = Dispatch(cfg, []Finding{{Check: "a", Message: "a", Severity: Critical, Timestamp: time.Now()}})
+	}()
+	defer func() {
+		close(release)
+		<-done
+		closePhpanelQueuesForTest()
+	}()
+	select {
+	case <-done:
+		if dispatchErr != nil {
+			t.Fatal(dispatchErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Dispatch did not return while the transport was blocked")
 	}
-	if elapsed := time.Since(started); elapsed > 250*time.Millisecond {
-		t.Fatalf("Dispatch blocked on phpanel network for %s", elapsed)
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("queued webhook did not reach the transport")
 	}
 	if depth := phpanelQueueDepthForTest(cfg.StatePath); depth != 1 {
 		t.Fatalf("durable phpanel queue depth = %d, want 1", depth)

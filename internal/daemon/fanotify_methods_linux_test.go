@@ -209,11 +209,11 @@ func TestCheckPhishingZipSuspiciousName(t *testing.T) {
 		alertCh: ch,
 	}
 
-	fm.checkPhishingZip("/home/alice/public_html/office365_kit.zip", "office365_kit.zip", "unknown")
+	fm.checkPhishingZip("/home/alice/public_html/office365_kit.zip", "office365_kit.zip", "unknown", -1)
 	if len(ch) != 0 {
 		t.Fatal("brand plus kit alone must not flag a legitimate distribution")
 	}
-	fm.checkPhishingZip("/home/alice/public_html/office365-login.zip", "office365-login.zip", "unknown")
+	fm.checkPhishingZip("/home/alice/public_html/office365-login.zip", "office365-login.zip", "unknown", -1)
 	select {
 	case finding := <-ch:
 		if finding.Check != "phishing_kit_realtime" || finding.Severity != alert.High {

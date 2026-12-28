@@ -347,7 +347,11 @@ func TestAutoFileResponseSlowActionDoesNotBlockAnotherReservation(t *testing.T) 
 			return nil
 		})
 	}()
-	<-firstEntered
+	select {
+	case <-firstEntered:
+	case <-finished:
+		t.Fatal("first file response did not start")
+	}
 	go func() {
 		defer func() { finished <- struct{}{} }()
 		runAutoFileResponse(cfg, second.FilePath, secondInfo, func() error {
@@ -356,18 +360,16 @@ func TestAutoFileResponseSlowActionDoesNotBlockAnotherReservation(t *testing.T) 
 		})
 	}()
 
-	secondReserved := false
+	// Both actions must start before the first can finish. Disk latency
+	// during a reservation is unrelated to the lock's lifetime.
 	select {
 	case <-secondEntered:
-		secondReserved = true
-	case <-time.After(250 * time.Millisecond):
+	case <-time.After(10 * time.Second):
+		t.Error("second reservation did not start while the first action was blocked")
 	}
 	close(releaseFirst)
 	<-finished
 	<-finished
-	if !secondReserved {
-		t.Fatal("a slow file response held the safety-state lock across the action")
-	}
 	ledger, err := readFileResponseState(filepath.Join(cfg.StatePath, fileResponseStateName), time.Now())
 	if err != nil {
 		t.Fatal(err)

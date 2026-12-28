@@ -42,11 +42,11 @@ func settlePHPCacheStamps(t *testing.T, paths ...string) {
 			settled = ctime
 		}
 	}
-	// Scans in this test start past the change-time window of every stamp
-	// written so far, as if the files had been left alone for a while.
+	// Advance with uptime so a slow scan cannot look like a clock rollback.
 	start := settled.Add(time.Second + time.Millisecond)
+	realStart := time.Now()
 	previous := phpContentNow
-	phpContentNow = func() time.Time { return start }
+	phpContentNow = func() time.Time { return start.Add(time.Since(realStart)) }
 	t.Cleanup(func() { phpContentNow = previous })
 }
 

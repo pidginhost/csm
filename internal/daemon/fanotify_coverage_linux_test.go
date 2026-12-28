@@ -112,7 +112,7 @@ func TestShouldAlertDifferentKeys(t *testing.T) {
 func TestShouldAlertExpiredTTL(t *testing.T) {
 	fm := newTestFileMonitor(t)
 	key := "check:/path.php"
-	fm.alertDedup.Store(key, alertClaim{time.Now().Add(-2 * alertDedupTTL), alert.Critical})
+	fm.alertDedup.Store(key, alertClaim{at: time.Now().Add(-2 * alertDedupTTL), severity: alert.Critical})
 	if !fm.shouldAlert("check", "/path.php") {
 		t.Error("expired entry should allow alert (refresh TTL)")
 	}
@@ -295,7 +295,7 @@ func TestContainsFuncAdvancesPastFalsePositive(t *testing.T) {
 func TestCheckPhishingZipOutsidePublicHTML(t *testing.T) {
 	ch := make(chan alert.Finding, 10)
 	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
-	fm.checkPhishingZip("/home/a/backup/office365.zip", "office365.zip", "pi")
+	fm.checkPhishingZip("/home/a/backup/office365.zip", "office365.zip", "pi", -1)
 	select {
 	case f := <-ch:
 		t.Errorf("no alert expected, got %v", f)
@@ -306,7 +306,7 @@ func TestCheckPhishingZipOutsidePublicHTML(t *testing.T) {
 func TestCheckPhishingZipInnocentName(t *testing.T) {
 	ch := make(chan alert.Finding, 10)
 	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
-	fm.checkPhishingZip("/home/a/public_html/holiday-photos.zip", "holiday-photos.zip", "pi")
+	fm.checkPhishingZip("/home/a/public_html/holiday-photos.zip", "holiday-photos.zip", "pi", -1)
 	select {
 	case f := <-ch:
 		t.Errorf("no alert expected, got %v", f)
@@ -315,7 +315,10 @@ func TestCheckPhishingZipInnocentName(t *testing.T) {
 }
 
 func TestCheckPhishingZipRealFileSuspicious(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "public_html")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	// 2026-04-27 fix: filename must combine a brand AND a phishing
 	// indicator (login/verify/secure/etc). \"kit\" was dropped from the
 	// signal set because google-site-kit, mailchimp-for-wp-kit, and many
@@ -334,11 +337,11 @@ func TestCheckPhishingZipRealFileSuspicious(t *testing.T) {
 
 	ch := make(chan alert.Finding, 10)
 	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
-	fm.checkPhishingZip("/home/a/public_html/office365_login.zip", "office365_login.zip", "pi")
+	fm.checkPhishingZip(zipPath, filepath.Base(zipPath), "pi", openRawFd(t, zipPath))
 	select {
 	case f := <-ch:
-		if f.Check != "phishing_kit_realtime" {
-			t.Errorf("check = %q, want phishing_kit_realtime", f.Check)
+		if f.Check != "phishing_kit_realtime" || f.FilePath != zipPath || f.ProcessInfo != "pi" {
+			t.Errorf("unexpected archive finding: %+v", f)
 		}
 	default:
 		t.Error("expected phishing_kit_realtime alert")

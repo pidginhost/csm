@@ -9,6 +9,19 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- CSM reports the last suspicious rewrite after the alert cooldown, even when two versions share a timestamp or match different signatures.
+
+### Changed
+
+- The roadmap and clean software test report now list only the remaining prerequisites for testing more CMS packages.
+
+### Fixed
+
+- Tests for file scans and account changes no longer report spurious failures on busy machines.
+- Slow disks no longer cause false failures in the tests for concurrent file actions and webhook delivery.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights
