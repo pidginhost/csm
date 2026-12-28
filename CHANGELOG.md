@@ -13,10 +13,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Test reports now show fresh package times for race detection and coverage separately.
 
-### Fixed
-
-- Release test summaries now reject invalid coverage totals and incomplete results from the coverage and production tests.
-
 ## [4.25.0] - 2026-12-28
 
 ### Highlights
