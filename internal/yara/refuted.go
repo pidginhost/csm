@@ -13,10 +13,16 @@ import (
 // verdict.
 func MatchRefuted(rule string, content []byte) bool {
 	switch rule {
-	case "phishing_workers_dev_exfil", "phishing_credential_exfil":
-		// Scripts and YARA count \v as white space, Go patterns and addresses do
-		// not. Pages do not need one, so a page that has one is never cleared.
-		return bytes.IndexByte(content, '\v') < 0 && workersOwnAPI(content)
+	case "phishing_credential_exfil":
+		// Every way this rule matches needs a login, or a field and a redirect,
+		// so nothing is left to disprove. Only a long s or a Kelvin sign before a
+		// field name differs: Go's (?i)\w counts them as letters, YARA does not.
+		if !bytes.ContainsAny(content, "\u017f\u212a") {
+			return false
+		}
+		return workersCleared(content)
+	case "phishing_workers_dev_exfil":
+		return workersCleared(content)
 	case "backdoor_systemd_service", "backdoor_systemd_service_malicious":
 		return !suspiciousUnit(content)
 	case "spam_htaccess_redirect":
@@ -237,6 +243,13 @@ var (
 	workersLogin    = regexp.MustCompile("(?i)" + `(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:(?:current-)?password|passwd|pwd|pass)\b`)
 	workersRedirect = regexp.MustCompile("(?i)" + `\blocation(?:\.href)?(?:\.(?:replace|assign)\s*\(|\s*=)\s*["'` + "`" + `](?:https?:)?//[^"'` + "`" + `<>\s]{1,200}\.workers\.dev[^"'` + "`" + `<>\s]{0,200}(?:["'` + "`" + `]\s*(?:\+|\.\s*concat)|\$\{)[^;\n]{0,120}(?:mail|pass|pwd|user|login|\.value|\bval\s*\()`)
 )
+
+// workersCleared reports whether a match of the Workers rules is disproved.
+// Scripts and YARA count \v as white space, Go patterns and addresses do not.
+// Pages do not need one, so a page that has one is never cleared.
+func workersCleared(content []byte) bool {
+	return bytes.IndexByte(content, '\v') < 0 && workersOwnAPI(content)
+}
 
 // workersOwnAPI reports whether a page only calls its own API on workers.dev. A
 // page with a login is never cleared: what its scripts do with the password
