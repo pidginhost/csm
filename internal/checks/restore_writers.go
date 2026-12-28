@@ -49,11 +49,6 @@ func restoreWriterChain(ctx context.Context, pid int, writtenAt time.Time, direc
 		if isSessionExe(exe) {
 			return nil
 		}
-		// Children retain their service even after the interpreter exits
-		// and init adopts them. Check each candidate on both walks.
-		if collecting && !restoreServiceAllowed(ctx, id) {
-			return nil
-		}
 		if isWebServerExe(exe) {
 			// A web worker ends the set of targets, not the safety walk:
 			// PHP can itself have been launched from SSH or cron.
@@ -67,7 +62,7 @@ func restoreWriterChain(ctx context.Context, pid int, writtenAt time.Time, direc
 			}
 			if isControlPlaneExe(exe) {
 				// Above a web worker Python started the server, not the request.
-				if !collecting || !isPlatformPython(exe) || !accountPythonOwner(owner) {
+				if !collecting || !isPlatformPython(exe) || !accountPythonProcess(ctx, id, owner) {
 					return nil
 				}
 			}
@@ -168,13 +163,16 @@ func isPlatformPython(exe string) bool {
 	return platformPython.MatchString(strings.TrimSuffix(exe, " (deleted)"))
 }
 
-func accountPythonOwner(owner string) bool {
+// accountPythonProcess tells an account's script from a system service, which
+// can run as the account too. Only this interpreter needs the service: other
+// loops are stopped wherever they were started, cron included.
+func accountPythonProcess(ctx context.Context, id, owner string) bool {
 	minUID, err := platform.FirstRegularUID()
 	if err != nil {
 		return false
 	}
 	uid, err := strconv.ParseUint(owner, 10, 32)
-	return err == nil && accountID(uint32(uid), 0, minUID)
+	return err == nil && accountID(uint32(uid), 0, minUID) && inWebServiceOrNone(ctx, id)
 }
 
 // DirectAdmin puts the version after fpm. Other packages put it after php.
@@ -183,7 +181,7 @@ var phpFPMService = regexp.MustCompile(`^(?:php-fpm[0-9]{2}|php(?:[0-9](?:\.?[0-
 
 // A process outside a service is eligible only if we can read its systemd
 // hierarchy. On hybrid hosts a web unit must not mask another service.
-func restoreServiceAllowed(ctx context.Context, id string) bool {
+func inWebServiceOrNone(ctx context.Context, id string) bool {
 	data, ok := readProcessFile(ctx, detachedWebProcessOwner, id, "cgroup")
 	if !ok {
 		return false

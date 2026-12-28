@@ -502,8 +502,6 @@ On a kernel without `pidfd_send_signal`, or when service restrictions deny the c
 
 With automatic process termination enabled, CSM attempts to stop each eligible shell a web request leaves running (`detached_web_process`). Only shells are stopped. Any other process a web request left running, including a non-shell parent of a shell, stays a Warning for review.
 
-The [service checks for restored files](#stopping-the-process-that-wrote-the-file-back) also apply to these shells, even after the parent exits.
-
 When CSM stops such a shell a second time within 24 hours for the same account, or the same user outside an account, it raises `detached_web_process_respawn` once a day. Something keeps starting it, most likely a PHP file that requests still run. For a hosting account CSM also queues a malware scan of the account. That scan quarantines and cleans only what automatic quarantine would at that moment, within the same safety limits. Its report shows what it quarantined, cleaned or refused.
 
 The daily alert limit does not limit termination attempts. CSM tracks up to 4096 owners and forgets them when it restarts. Past that number, a new owner's shells are still stopped but not escalated until a tracked owner has gone a day without a stop.
@@ -744,9 +742,12 @@ It does so only when those processes trace back to the web server or run detache
 - any process whose ancestry CSM cannot read in full
 - root processes, always
 
-CSM checks each candidate's service membership. It leaves the chain running if membership is unclear or a process belongs to a service other than a recognized web server or PHP-FPM.
+On EL8, the system's own services run on the same Python as an account's scripts. CSM can stop such a script that writes the file back or starts the writer. It leaves the chain running if that Python:
 
-On EL8, CSM can stop an account's Python script that writes the file back or starts the writer. It leaves the chain running if the system interpreter started the web server or runs under a system account.
+- started the web server
+- runs under a system account
+- belongs to a service other than a recognized web server or PHP-FPM, including cron
+- belongs to a service CSM cannot determine
 
 The processes are named when the write is seen. Each is checked again through a kernel process handle just before the signal, as in [Signaling the right process](#signaling-the-right-process).
 

@@ -945,25 +945,19 @@ func TestEL8PythonRequiresUnambiguousServiceInformation(t *testing.T) {
 	}
 }
 
-func TestDetachedShellRechecksItsOwnServiceAfterPythonExits(t *testing.T) {
-	withActionSink(t)
-	calls := withSimulatedProcessSignal(t)
-	const web = "1:name=systemd:/system.slice/plesk-php82-fpm.service\n"
-	table := withWebProcTable(t, map[int]fakeProc{
-		701: {ppid: 700, uid: "1001", exe: bashPath, cgroup: web},
-		700: {ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6", cgroup: web},
-	}, map[int][]string{701: {socketFD(5001)}})
-	ctx := context.Background()
-	findings := CheckDetachedWebProcesses(ctx, &config.Config{}, nil)
-	if got := detachedPIDs(findings); !reflect.DeepEqual(got, map[int][]int{701: {701}}) {
-		t.Fatalf("captured %v, want only the shell", got)
-	}
-	delete(table.procs, 700)
-	table.procs[701] = fakeProc{ppid: 1, uid: "1001", exe: bashPath, cgroup: "1:name=systemd:/system.slice/backup.service\n"}
-	if got := RestoreWriterChain(701, restoreWrittenAt); got != nil {
-		t.Errorf("service child eligible after reparenting: %v", got)
-	}
-	if actions := AutoKillProcesses(ctx, restoreKillConfig(), findings); len(actions) != 0 || len(calls.signaled) != 0 {
-		t.Fatalf("signaled = %v, actions = %v, want no signal", calls.signaled, actions)
+// The service decides only for the EL8 interpreter. Any other loop that
+// restores a removed file is stopped wherever it was started, or an attacker
+// could keep one running by starting it from cron.
+func TestRestoreWriterChainIgnoresTheServiceOfOtherPrograms(t *testing.T) {
+	for _, unit := range []string{"crond.service", "cron.service", "user@1001.service", "apache2@shop.service", "backup.service"} {
+		cgroup := "0::/system.slice/" + unit + "\n"
+		for _, exe := range []string{bashPath, "/usr/bin/python3.12", "/opt/cpanel/ea-php84/root/usr/bin/php", lsphpPath} {
+			t.Run(unit+exe, func(t *testing.T) {
+				withProcTable(t, map[int]fakeProc{701: {ppid: 1, uid: "1001", exe: exe, cgroup: cgroup}})
+				if got := RestoreWriterChain(701, restoreWrittenAt); !reflect.DeepEqual(got, []int{701}) {
+					t.Fatalf("chain = %v, want the loop", got)
+				}
+			})
+		}
 	}
 }
