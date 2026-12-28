@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- Debian and Ubuntu package checks now report unexpected setgid bits even when a directory name contains a colon.
+
 ### Added
 
 - Fedora Server has an experimental signed RPM repository and DNF5 security update checks.

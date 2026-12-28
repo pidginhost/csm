@@ -291,6 +291,7 @@ func TestPackageIntegrityReportsAddedPrivilegeBits(t *testing.T) {
 // dpkg records no modes, so the bits Debian and Ubuntu ship are listed in the
 // code. A second bit on such a file is still an addition.
 func TestDebianShippedPrivilegeBits(t *testing.T) {
+	shipped := debianShippedPrivilegeBits(platform.Info{OS: platform.OSDebian, OSVersion: "12"})
 	for path, want := range map[string]os.FileMode{
 		"/usr/bin/sudo":             os.ModeSetuid,
 		"/bin/su":                   os.ModeSetuid,
@@ -305,7 +306,7 @@ func TestDebianShippedPrivilegeBits(t *testing.T) {
 		"/usr/lib/openssh/sudo":     0,
 		"/usr/sbin/unix_chkpwd.old": 0,
 	} {
-		if got := debianShippedPrivilegeBits(platform.Info{OS: platform.OSDebian, OSVersion: "12"}, path); got != want {
+		if got := shipped[path]; got != want {
 			t.Errorf("%s: %v, want %v", path, got, want)
 		}
 	}
@@ -322,20 +323,78 @@ func TestPackageIntegrityOnUnknownDebianRelease(t *testing.T) {
 		"dpkg --verify": {"??5??????   " + modified + "\n", nil},
 	})
 	for _, info := range []platform.Info{
-		{OS: "linuxmint", OSVersion: "21"}, {OS: platform.OSDebian, OSVersion: "99"}, {OS: platform.OSUbuntu},
+		{OS: "linuxmint", OSVersion: "21"},
+		{OS: platform.OSDebian, OSVersion: "10"},
+		{OS: platform.OSDebian, OSVersion: "99"},
+		{OS: platform.OSUbuntu, OSVersion: "99.04"},
+		{OS: platform.OSUbuntu},
 	} {
 		got, incomplete := integrityIncomplete(debianToolsFor(info).checkPackages, "bash")
 		if len(got) != 2 || incomplete || got[0].Message != modifiedPackageFile+modified+" (package: bash)" ||
 			got[1].Message != privilegedPackageFile+shell+" (package: bash)" || got[1].Severity != alert.Critical {
 			t.Errorf("%s %q: incomplete=%v findings=%+v", info.OS, info.OSVersion, incomplete, got)
 		}
+		shipped := debianShippedPrivilegeBits(info)
 		for path, want := range map[string]os.FileMode{
-			"/usr/bin/wall": os.ModeSetgid, "/bin/sudo": os.ModeSetuid, "/usr/bin/bash": 0, "/wall": 0,
+			"/usr/bin/wall": os.ModeSetgid, "/bin/wall": os.ModeSetgid, "/bin/sudo": os.ModeSetuid,
+			"/usr/bin/bash": 0, "/bin/bash": 0, "/wall": 0,
 		} {
-			if mode := debianShippedPrivilegeBits(info, path); mode != want {
+			if mode := shipped[path]; mode != want {
 				t.Errorf("%s %q %s: %v, want %v", info.OS, info.OSVersion, path, mode, want)
 			}
 		}
+	}
+}
+
+func TestPackageIntegrityDebianPrivilegePaths(t *testing.T) {
+	mint := platform.Info{OS: "linuxmint", OSVersion: "21"}
+	sums := checksumList(t)
+	for _, tc := range []struct {
+		name      string
+		host      platform.Info
+		pkg, path string
+		bits      os.FileMode
+		added     bool
+	}{
+		{"stock wall", mint, "bsdutils", "/usr/bin/wall", os.ModeSetgid, false},
+		{"extra bit on wall", mint, "bsdutils", "/usr/bin/wall", os.ModeSetgid | os.ModeSetuid, true},
+		{"setuid shell", mint, "bash", "/bin/bash", os.ModeSetuid, true},
+		{"newer wall", platform.Info{OS: platform.OSDebian, OSVersion: "13"}, "bsdutils", "/usr/bin/wall", os.ModeSetgid, true},
+		// Neither of these directories is /usr, even though removing the
+		// first four characters would leave part or all of a release key.
+		{"release suffix", mint, "bsdutils", "/usr11:/bin/wall", os.ModeSetgid, true},
+		{"release key", debianHost, "bsdutils", "/usrdebian:11:/bin/wall", os.ModeSetgid, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withMockOS(t, &mockOS{open: os.Open, lstat: func(path string) (os.FileInfo, error) {
+				if path != tc.path {
+					t.Fatalf("unexpected path %q", path)
+				}
+				return fakeFileInfoWithMode{mode: 0o755 | tc.bits}, nil
+			}})
+			withPackageTools(t, false, map[string]toolReply{
+				"dpkg-query -W": {"csm dpkg installed\n /usr/bin/dpkg\ncsm " + tc.pkg + " installed\n " + tc.path + "\n", nil},
+				"dpkg-query --": {sums, nil},
+				"dpkg --verify": {},
+			})
+			tools := debianToolsFor(tc.host)
+			message := privilegedPackageFile + tc.path + " (package: " + tc.pkg + ")"
+			got, incomplete := integrityIncomplete(tools.checkPackages, tc.pkg)
+			if incomplete {
+				t.Error("package check was incomplete")
+			}
+			if tc.added {
+				if len(got) != 1 || got[0].Check != "dpkg_integrity" || got[0].Severity != alert.Critical ||
+					got[0].FilePath != tc.path || got[0].Message != message {
+					t.Errorf("want one Critical privilege finding, got %+v", got)
+				}
+			} else if len(got) != 0 {
+				t.Errorf("shipped bit reported: %+v", got)
+			}
+			if result := tools.recheck(message); !result.Checked || result.Resolved == tc.added {
+				t.Errorf("added=%v, re-check=%+v", tc.added, result)
+			}
+		})
 	}
 }
 

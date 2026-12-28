@@ -1170,7 +1170,9 @@ CSM never quarantines these files on its own. Review each one first.
 - A program or shared library that no longer matches its package, or that a link has replaced.
 - A setuid or setgid bit on a packaged file that the package does not ship. A bit added with `dpkg-statoverride` is reported too. CSM can [remove added bits](auto-response.md#added-setuid-and-setgid-bits).
 
-RPM records the permissions each package ships. dpkg does not, so CSM compares against the programs Debian and Ubuntu ship with these bits. On a derivative, or a release newer than CSM knows, it accepts a bit that any known release ships and reports the others. It does not remove bits there.
+RPM records the permissions each package ships. dpkg does not, so CSM looks up the bits Debian and Ubuntu ship for each program by its full path. It recognizes both the original and the merged `/usr` paths, such as `/bin/wall` and `/usr/bin/wall`.
+
+On dpkg hosts outside the [verified releases](auto-response.md#added-setuid-and-setgid-bits), including derivatives, CSM accepts a bit if any verified release ships it for that program. It reports other bits and leaves permissions unchanged.
 
 If CSM cannot identify the package system, read the package inventory or checksums, or inspect a changed file, it keeps earlier findings and can still report new ones. Missing documentation alone does not make the scan incomplete.
 
