@@ -2,16 +2,24 @@ package yara
 
 import (
 	"bytes"
+	"regexp"
 	"testing"
 )
 
 func FuzzUnitCommand(f *testing.F) {
 	for _, command := range []string{
+		"/tmp/", "/shm/", "%T/", "%V/", "curl", "wget", "ncat", "netcat", "nc", "nc.traditional", "nc.openbsd",
 		`"/tm"p/x`, `"\x2ftmp\x2fx"`, `/\164mp/x`, `/\u0074m\U00000070/x`, `'/\\tmp/x'`, `exec\scurl`, `\777\Uffffffff\`,
 	} {
 		f.Add([]byte(command))
 	}
 	f.Fuzz(func(t *testing.T, command []byte) {
+		// Check each pattern alone so another word or decoding cannot mask a miss.
+		for _, evidence := range []*regexp.Regexp{unitSuspect, unitElse} {
+			if got, want := unitNames(evidence, command), evidence.Match(command); got != want {
+				t.Errorf("unitNames(%s, %q) = %t, want %t", evidence, command, got, want)
+			}
+		}
 		plain := unquoted(command)
 		if bytes.ContainsAny(plain, `"'\`) {
 			t.Errorf("unquoted(%q) = %q keeps a quote or a backslash", command, plain)

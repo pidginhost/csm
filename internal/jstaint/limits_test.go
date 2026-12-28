@@ -200,6 +200,22 @@ func TestLimits_SmallFilesTakeLittleMemory(t *testing.T) {
 
 // Many callbacks that keep a value with many objects do not make each other slow.
 func TestLimits_SharedSetsAreWalkedOnce(t *testing.T) {
+	// Repeated roots can waste work even if each object is visited only once.
+	st := newState()
+	known, fresh := allocID{site: 1}, allocID{site: 2}
+	st.addObject(known, newObject(st, map[string]value{"a": {}}))
+	published := st.heap
+	st.addObject(fresh, &object{})
+	root := value{allocs: allocSet{known: true, fresh: true}}
+	before := *st.work
+	ids := reachableAllocs(st, []value{root, root}, published)
+	if len(ids) != 1 || ids[0] != fresh {
+		t.Fatalf("reachable allocations = %v, want only %v", ids, fresh)
+	}
+	if work := *st.work - before; work != len(root.allocs) {
+		t.Fatalf("work = %d, want one walk of %d allocations", work, len(root.allocs))
+	}
+
 	var b strings.Builder
 	b.WriteString(`var x={},r={};` + strings.Repeat(`if(z)x={};`, 1000))
 	for i := range 3000 / limitScale() {
