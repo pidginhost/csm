@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Changed
+
+- Test reports now show separate package times for race detection and coverage.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights
