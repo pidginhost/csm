@@ -145,7 +145,7 @@ Waivers: none
 	if log != text {
 		t.Errorf("the job log shows a different summary:\n%s", log)
 	}
-	const wantLine = "Test results: 8 suites and 11 gates passed, with 11 tests passed and 5 skipped. " +
+	const wantLine = "Test results: 8 suites and 12 gates passed, with 11 tests passed and 5 skipped. " +
 		"Platforms: almalinux 9.7, ubuntu 24.04, almalinux 8.10. " +
 		"Kernels: 5.14.0-611.49.2.el9_7.x86_64, 6.8.0-90-generic, 4.18.0-553.186.1.el8_10.x86_64.\n"
 	if line != wantLine {
@@ -173,7 +173,7 @@ func TestSummaryShowsTheWaiverWithItsReason(t *testing.T) {
 		}
 	}
 	// GitHub renders the line as Markdown, so the reason must not add markup.
-	for _, want := range []string{"7 suites and 10 gates passed", "Waived: cPanel (cPanel test server is down for maintenance)."} {
+	for _, want := range []string{"7 suites and 11 gates passed", "Waived: cPanel (cPanel test server is down for maintenance)."} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line misses %q: %s", want, line)
 		}
