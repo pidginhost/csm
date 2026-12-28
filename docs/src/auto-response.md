@@ -391,18 +391,18 @@ How it is delivered:
 
 ### Customer standing
 
-A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. A mail login gives standing only when it counts toward [login standing](detection-realtime.md#how-standing-is-earned), and one such login is enough. An IPv6 address counts by its /64.
+A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. A mail login must count toward [login standing](detection-realtime.md#how-standing-is-earned) to give customer standing. An IPv6 address counts by its /64.
 
 A direct webmail or cPanel login can renew existing standing. Earlier mail failures prevent the address from gaining standing in either case below.
 
 - A failure in the current login attempt window named the same mailbox or hosting account. On cPanel this includes alternate spellings such as `user+example.com` for `user@example.com`.
 - The mail spray history shows attempts on a missing mailbox, several untrusted mailboxes or no named account. One stale password on another existing mailbox alone does not count.
 
-If the address failed on a mailbox and then guessed its password, a login to another account can only renew standing. This also applies to mail logins. CSM matches alternate cPanel spellings across the failure and the successful guess. An operator unblock clears the failures, so the guess no longer affects other accounts.
+If the address failed on a mailbox and then guessed its password, a login to another account can only renew standing. This also applies to mail logins. CSM accepts `+` and `%` in place of `@` when matching mailbox names only on cPanel. An operator unblock clears the failures, so the guess no longer affects other accounts.
 
-The cracked mailbox itself cannot grant or renew standing while CSM remembers the guess, even after an unblock. If CSM ran out of room to record which mailbox was cracked, this restriction applies to all sessions from the address until that record expires.
+The cracked mailbox itself cannot grant or renew standing under any of its login names while CSM remembers the guess, even after an unblock. If CSM ran out of room to record which mailbox was cracked, this restriction applies to all mail logins and sessions from the address until that record expires.
 
-CSM checks recorded failures and guesses against the login time, even when it reads the session late or after a restart. Events in the same second count. A login can still appear in a block summary without giving standing or a [reputation exemption](detection-realtime.md#attribution-and-the-reputation-exemption). A trusted proxy's address never earns standing from a session.
+CSM checks for earlier guesses when it receives a mail login. For webmail and cPanel, it checks against the recorded login time, even when it reads the session late or after a restart. Events in the same second count. A login can still appear in a block summary without giving standing or a [reputation exemption](detection-realtime.md#attribution-and-the-reputation-exemption). A trusted proxy's address never earns standing from a session.
 
 Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 

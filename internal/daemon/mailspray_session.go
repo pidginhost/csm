@@ -3,6 +3,7 @@ package daemon
 import (
 	"time"
 
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -18,24 +19,10 @@ func (m *mailSpray) sessionTrust(ip, account string, at time.Time) customerTrust
 	if window <= 0 || entry == nil {
 		return customerTrusted
 	}
-	// A buffered session can precede evidence already in memory. cPanel
-	// logs whole seconds, so a revocation in the same second counts.
-	inWindow := func(t time.Time) bool {
-		return !t.IsZero() && t.Unix() <= at.Unix() && at.Sub(t) <= window
-	}
-	// At the name cap the cracked mailbox can no longer be identified.
-	if inWindow(entry.revokedOverflow) {
-		return customerSummaryOnly
+	if trust := entry.crackTrust(account, at, window, mailboxLoginNames); trust != customerTrusted {
+		return trust
 	}
 	names := mailboxLoginNames(account)
-	for _, name := range names {
-		if inWindow(entry.revoked[name]) {
-			return customerSummaryOnly
-		}
-	}
-	if entry.crackedAfterFailing(window, inWindow) {
-		return customerRenewOnly
-	}
 	e := sprayIP{failed: make(map[string]sprayFailure, len(entry.failed))}
 	if !entry.untracked.IsZero() {
 		e.untracked, _ = entry.untrackedLogged.evidenceAt(at, window)
@@ -55,43 +42,63 @@ func (m *mailSpray) sessionTrust(ip, account string, at time.Time) customerTrust
 	return customerTrusted
 }
 
-// crackedAfterFailing reports whether the address guessed the password of a
-// mailbox it had failed on. That rules out a stale device only for failures
-// that preceded the crack. An operator release clears those failures but
-// keeps the crack.
-func (e *sprayIP) crackedAfterFailing(window time.Duration, inWindow func(time.Time) bool) bool {
+// A replayed login or a buffered session can precede a crack already in
+// memory. Logs with whole seconds cannot distinguish events in a tie.
+func (e *sprayIP) crackTrust(account string, at time.Time, window time.Duration, loginNames func(string) []string) customerTrust {
+	inWindow := func(t time.Time) bool {
+		return !t.IsZero() && t.Unix() <= at.Unix() && at.Sub(t) <= window
+	}
+	// At the name cap the cracked mailbox can no longer be identified.
+	if inWindow(e.revokedOverflow) {
+		return customerSummaryOnly
+	}
+	if len(e.revoked) == 0 {
+		return customerTrusted
+	}
+	for _, name := range loginNames(account) {
+		if inWindow(e.revoked[name]) {
+			return customerSummaryOnly
+		}
+	}
+	// An operator release clears the failures but keeps the crack. Only
+	// failures preceding it rule out a stale device on another mailbox.
 	for name, revoked := range e.revoked {
 		if !inWindow(revoked) {
 			continue
 		}
-		for _, alias := range mailboxLoginNames(name) {
+		for _, alias := range loginNames(name) {
 			f, ok := e.failed[alias]
 			if !ok {
 				continue
 			}
 			if last, _ := f.logged.evidenceAt(revoked, window); inWindow(last) {
-				return true
+				return customerRenewOnly
 			}
 		}
 	}
-	return false
+	return customerTrusted
 }
 
-// mailLoginTrust is the customer trust of a mail login its tracker found
-// clean. A tracker judges only the login's own mailbox and the number of
-// others that failed, so one cracked mailbox looks like a stale device to it.
-func (m *mailSpray) mailLoginTrust(ip string) customerTrust {
+// A clean mail login already passed the tracker's failure checks. Only
+// cracks can further restrict customer standing. They use receipt time.
+func (m *mailSpray) mailLoginTrust(ip, mailbox string, now time.Time) customerTrust {
 	if m == nil {
 		return customerTrusted
 	}
+	key := sprayEvidenceKey(ip)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now, window := m.now(), m.cfg.Window
-	e := m.ips[sprayEvidenceKey(sprayAddr(ip))]
-	if window > 0 && e != nil && e.crackedAfterFailing(window, func(t time.Time) bool { return now.Sub(t) <= window }) {
-		return customerRenewOnly
+	e := m.ips[key]
+	if m.cfg.Window <= 0 || e == nil {
+		return customerTrusted
 	}
-	return customerTrusted
+	// The default mail backend also serves hosts without cPanel. There
+	// the alternate separators can be part of a different login name.
+	names := mailboxLoginNames
+	if !platform.Detect().IsCPanel() {
+		names = func(name string) []string { return []string{name} }
+	}
+	return e.crackTrust(mailbox, now, m.cfg.Window, names)
 }
 
 const maxSprayPeriodsPerName = 16

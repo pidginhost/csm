@@ -744,20 +744,16 @@ func TestSessionCannotRenewOverflowCrack(t *testing.T) {
 }
 
 // A mail login follows the same rule: cracking one mailbox and then logging
-// in to another earns no standing, on either protocol.
+// in to another earns no customer standing on any mail protocol.
 func TestMailLoginAfterCrackedMailboxEarnsNoStanding(t *testing.T) {
 	const ip, victim, own = "203.0.113.80", "victim@example.com", "own@example.com"
 	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
 	for _, crack := range []bool{false, true} {
 		for _, prior := range []bool{false, true} {
-			for _, proto := range []string{"imap", "smtp"} {
+			for _, proto := range []string{"imap", "pop3", "managesieve", "smtp"} {
 				t.Run(fmt.Sprintf("crack=%v/prior=%v/%s", crack, prior, proto), func(t *testing.T) {
 					d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
-					standing := newLoginStanding(clock.Now)
-					d.smtpAuthTracker.SetLoginStanding(standing)
-					d.mailAuthTracker.SetLoginStanding(standing)
-					d.smtpAuthTracker.SetKnownCustomers(d.knownCustomers)
-					d.mailAuthTracker.SetKnownCustomers(d.knownCustomers)
+					wireTestMailLoginHistory(d, clock)
 					before := clock.Now().Add(-24 * time.Hour)
 					if prior {
 						d.knownCustomers.NoteTrusted(ip, knownCustomerWebmail, own, before, serviceLog)
@@ -775,10 +771,17 @@ func TestMailLoginAfterCrackedMailboxEarnsNoStanding(t *testing.T) {
 						}
 						clock.advance(time.Second)
 					}
-					if proto == "imap" {
-						d.mailAuthTracker.RecordSuccess(ip, own)
-					} else {
+					if proto == "smtp" {
 						d.smtpAuthTracker.RecordSuccess(ip, own)
+					} else {
+						line := clock.Now().Format(time.RFC3339) + makeDovecotSuccessLine(proto, ip, own)[len(time.Stamp):]
+						d.handleMailLine(line, trustedMailObs, d.currentCfg())
+						if !d.mailAuthTracker.ExportGoodSource()[ip][own].Last.Equal(clock.Now()) {
+							t.Error("clean login lost its good source history")
+						}
+					}
+					if !hasRow(d.loginStanding, ip, own) || !d.mailSpray.Export().Trust[ip][own].Last.Equal(clock.Now()) {
+						t.Error("clean login lost its login standing row or spray trust")
 					}
 					if got, want := d.knownCustomers.hasStanding(ip), prior || !crack; got != want {
 						t.Errorf("standing = %v, want %v", got, want)
@@ -790,4 +793,118 @@ func TestMailLoginAfterCrackedMailboxEarnsNoStanding(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The replay clock can move backwards. Check the crack at receipt, but
+// keep the login's own timestamp for the summary and reputation history.
+func TestMailLoginChecksCracksAtReceipt(t *testing.T) {
+	const ip, own = "203.0.113.81", "own@example.com"
+	useHost(t, platform.PanelCPanel, platform.MTAExim)
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	for _, tc := range []struct {
+		name  string
+		crack time.Duration
+		want  bool
+	}{
+		{"crack before receipt", -time.Second, false},
+		{"same second", time.Millisecond, false},
+		{"later crack", time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
+			wireTestMailLoginHistory(d, clock)
+			receipt := clock.Now()
+			logged := receipt.Add(-time.Hour)
+			clock.t = receipt.Add(-time.Minute)
+			d.mailSpray.Failure(ip, "victim+example.com", mailboxExists)
+			clock.t = receipt.Add(tc.crack)
+			d.mailSpray.RevokeTrust(ip, "victim@example.com")
+			clock.t = receipt
+			d.mailAuthTracker.recordSuccessAt(ip, own, logged, knownCustomerPOP, true)
+			if got := d.knownCustomers.hasStanding(ip); got != tc.want {
+				t.Errorf("standing = %v, want %v", got, tc.want)
+			}
+			if d.trustedMailLoginSince(ip, logged) != tc.want || d.trustedMailLoginSince(ip, logged.Add(time.Second)) {
+				t.Errorf("wrong trusted login history for login at %v", logged)
+			}
+			if hit := mustLookup(t, d.knownCustomers, ip); hit.Kind != knownCustomerPOP || hit.Account != own || !hit.At.Equal(logged) {
+				t.Errorf("wrong login summary: %+v", hit)
+			}
+		})
+	}
+}
+
+// Off cPanel, a plus sign in a login can be part of a different account.
+func TestMailLoginKeepsLiteralNamesSeparate(t *testing.T) {
+	const ip, literal, own = "203.0.113.84", "victim+example.com", "own@example.com"
+	useHost(t, platform.PanelNone, platform.MTAPostfix)
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
+	wireTestMailLoginHistory(d, clock)
+	d.mailSpray.Failure(ip, literal, mailboxExists)
+	d.mailSpray.RevokeTrust(ip, "victim@example.com")
+	clock.advance(time.Minute)
+	d.mailAuthTracker.RecordSuccess(ip, own)
+	mustStanding(t, d.knownCustomers, ip, own)
+	d.operatorReleased(ip)
+	clock.advance(time.Minute)
+	d.smtpAuthTracker.RecordSuccess(ip, literal)
+	mustStanding(t, d.knownCustomers, ip, literal)
+}
+
+func TestMailLoginToCrackedMailboxAlias(t *testing.T) {
+	const ip, alias, mailbox, own = "203.0.113.82", "victim%example.com", "victim@example.com", "own@example.com"
+	useHost(t, platform.PanelCPanel, platform.MTAExim)
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	for _, release := range []bool{false, true} {
+		t.Run(fmt.Sprintf("release=%v", release), func(t *testing.T) {
+			d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
+			wireTestMailLoginHistory(d, clock)
+			if !release {
+				d.knownCustomers.NoteTrusted(ip, knownCustomerIMAP, own, clock.Now().Add(-time.Hour), syslogFed)
+			}
+			for range 2 {
+				d.mailAuthTracker.RecordObserved(ip, alias, trustedMailObs)
+			}
+			onlyCheck(t, d.mailAuthTracker.RecordSuccess(ip, alias), "mail_account_compromised")
+			if release {
+				d.operatorReleased(ip)
+			}
+			clock.advance(time.Minute)
+			d.smtpAuthTracker.RecordSuccess(ip, mailbox)
+			if !hasRow(d.loginStanding, ip, mailbox) {
+				t.Fatal("SMTP tracker did not accept the clean login")
+			}
+			if d.trustedMailLoginSince(ip, clock.Now()) {
+				t.Error("another spelling of a cracked mailbox granted or renewed standing")
+			}
+			if release {
+				noStanding(t, d.knownCustomers, ip)
+				clock.advance(time.Second)
+				d.smtpAuthTracker.RecordSuccess(ip, own)
+			}
+			mustStanding(t, d.knownCustomers, ip, own)
+		})
+	}
+}
+
+// Aged spray trust can still make a login clean after the episode ends,
+// while the spray history no longer identifies every cracked mailbox.
+func TestMailLoginAfterCrackOverflow(t *testing.T) {
+	const ip, own, victim = "203.0.113.83", "own@example.com", "victim@example.com"
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
+	wireTestMailLoginHistory(d, clock)
+	ageTrust(t, d.mailSpray, clock, ip, own)
+	for i := range maxSprayNamesPerIP {
+		d.mailSpray.RevokeTrust(ip, walkedMailbox(i))
+	}
+	d.mailSpray.Failure(ip, victim, mailboxExists)
+	d.mailSpray.RevokeTrust(ip, victim)
+	clock.advance(d.mailAuthTracker.slowWindow + time.Minute)
+	d.mailAuthTracker.RecordSuccess(ip, own)
+	if !hasRow(d.loginStanding, ip, own) {
+		t.Fatal("tracker did not accept the clean login")
+	}
+	noStanding(t, d.knownCustomers, ip)
 }

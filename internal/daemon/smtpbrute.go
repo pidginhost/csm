@@ -672,17 +672,12 @@ func (t *smtpAuthTracker) RecordSuccess(ip, account string) (findings []alert.Fi
 // earns no customer standing or spray trust, as during an auth outage. It can
 // still raise a crack alert, which withdraws nothing.
 func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src loginSource, trusted bool) (findings []alert.Finding) {
-	// Registered before t.mu so it runs after unlock: the customer set takes
-	// its own lock. Only a login that counts toward this tracker's login standing
-	// earns customer standing; any other is recorded without it.
-	earned := false
+	// Decide trust while both protocols serialize logins, but update the
+	// customer set after unlocking.
+	trust := customerSummaryOnly
 	if trusted {
 		defer func() {
-			if earned {
-				t.knownCustomers.note(ip, knownCustomerSMTP, account, at, src, t.spray.mailLoginTrust(ip))
-			} else {
-				t.knownCustomers.Note(ip, knownCustomerSMTP, account, at, src)
-			}
+			t.knownCustomers.note(ip, knownCustomerSMTP, account, at, src, trust)
 		}()
 	}
 	if ip == "" {
@@ -755,8 +750,8 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 	// spray memory still calls clean. An address that had standing when the
 	// failures began is the owner.
 	if clean && trusted && learn {
-		if (!failed && failures == 0) || t.standing.Has(ip, mailbox, since) {
-			earned = t.standing.Note(ip, mailbox, at)
+		if (!failed && failures == 0 || t.standing.Has(ip, mailbox, since)) && t.standing.Note(ip, mailbox, at) {
+			trust = t.spray.mailLoginTrust(ip, mailbox, now)
 		}
 		if t.mail != nil && !established {
 			t.noteFreshLogin(ip, crackKey, now, cutoff, generation)
