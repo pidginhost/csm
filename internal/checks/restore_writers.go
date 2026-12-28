@@ -15,14 +15,6 @@ import (
 // that are not termination targets. Incomplete ancestry refuses the response.
 const maxRestoreChainDepth = 16
 
-type restoreTarget uint8
-
-const (
-	detachedShell restoreTarget = iota
-	restoreParent
-	restoreWriter
-)
-
 // RestoreWriterChain names the processes to stop after pid wrote back a file
 // CSM had removed: the writer and its parents of the same account that keep it
 // running, writer first. It returns nil unless the chain was started by the
@@ -30,10 +22,10 @@ const (
 // SSH, cPanel or cron session started, belongs to a person or a scheduled job:
 // CSM still removes the file but leaves the process to the operator.
 func RestoreWriterChain(pid int, writtenAt time.Time) []int {
-	return restoreWriterChain(pid, writtenAt, restoreWriter)
+	return restoreWriterChain(pid, writtenAt, true)
 }
 
-func restoreWriterChain(pid int, writtenAt time.Time, target restoreTarget) []int {
+func restoreWriterChain(pid int, writtenAt time.Time, directWriter bool) []int {
 	uid := getProcessUID(strconv.Itoa(pid))
 	if uid == "" || uid == "0" {
 		return nil
@@ -57,7 +49,7 @@ func restoreWriterChain(pid int, writtenAt time.Time, target restoreTarget) []in
 		if isWebServerExe(exe) {
 			// A web worker ends the set of targets, not the safety walk:
 			// PHP can itself have been launched from SSH or cron.
-			if p == pid && target == restoreWriter && isServerPHPExe(exe) {
+			if p == pid && directWriter && isServerPHPExe(exe) {
 				chain = append(chain, p)
 			}
 			collecting = false
@@ -66,9 +58,8 @@ func restoreWriterChain(pid int, writtenAt time.Time, target restoreTarget) []in
 				return nil
 			}
 			if isControlPlaneExe(exe) {
-				// A socket alone does not implicate the interpreter. Above
-				// a web worker Python started the server, not the request.
-				if !collecting || target == detachedShell || !isPlatformPython(exe) || !accountPythonProcess(id, owner) {
+				// Above a web worker Python started the server, not the request.
+				if !collecting || !isPlatformPython(exe) || !accountPythonProcess(id, owner) {
 					return nil
 				}
 			}
@@ -169,7 +160,7 @@ func isPlatformPython(exe string) bool {
 	return platformPython.MatchString(strings.TrimSuffix(exe, " (deleted)"))
 }
 
-var phpFPMService = regexp.MustCompile(`^(?:ea-|alt-)?php[0-9.]*(?:-php)?-fpm\.service$`)
+var phpFPMService = regexp.MustCompile(`^(?:ea-|alt-|plesk-)?php[0-9.]*(?:-php)?-fpm[0-9]*\.service$`)
 
 // A detached script inherits the service group of the web request that
 // started it. Other services can run Python under the same UID as the site.

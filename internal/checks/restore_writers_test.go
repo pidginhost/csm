@@ -857,22 +857,53 @@ func TestAutoKillRestoreWriterRechecksEL8PythonService(t *testing.T) {
 	}
 }
 
-func TestDetachedShellUnderEL8PythonNeedsRestoreEvidence(t *testing.T) {
-	withActionSink(t)
-	calls := withSimulatedProcessSignal(t)
-	withWebProcTable(t, map[int]fakeProc{
-		701: {ppid: 700, uid: "1001", exe: bashPath},
-		700: {ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6"},
-	}, map[int][]string{701: {socketFD(5001)}})
-	ctx := context.Background()
-	findings := CheckDetachedWebProcesses(ctx, &config.Config{}, nil)
-	if got := detachedPIDs(findings); !reflect.DeepEqual(got, map[int][]int{701: nil}) {
-		t.Errorf("detached chains = %v, want shell reported without a stop chain", got)
+// The interpreter's path must not decide: the same shell below the same script
+// is stopped where python3 lives in /usr/bin. Only the shell is.
+func TestDetachedShellUnderEL8Python(t *testing.T) {
+	for _, tc := range []struct {
+		name, exe, unit string
+		want            []int
+	}{
+		{"python elsewhere", "/usr/bin/python3.12", "lshttpd.service", []int{701}},
+		{"account script", "/usr/libexec/platform-python3.6", "lshttpd.service", []int{701}},
+		{"service running as the account", "/usr/libexec/platform-python3.6", "backup.service", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withActionSink(t)
+			calls := withSimulatedProcessSignal(t)
+			withWebProcTable(t, map[int]fakeProc{
+				701: {ppid: 700, uid: "1001", exe: bashPath},
+				700: {ppid: 1, uid: "1001", exe: tc.exe, cgroup: "0::/system.slice/" + tc.unit + "\n"},
+			}, map[int][]string{701: {socketFD(5001)}})
+			ctx := context.Background()
+			findings := CheckDetachedWebProcesses(ctx, &config.Config{}, nil)
+			if got := detachedPIDs(findings); !reflect.DeepEqual(got, map[int][]int{701: tc.want}) {
+				t.Errorf("detached chains = %v, want %v for the shell", got, tc.want)
+			}
+			// A Python service could also appear after capture, before the signal.
+			f := alert.Finding{Severity: alert.Critical, Check: DetachedWebProcessCheck,
+				Timestamp: time.Now(), WriterObservedAt: time.Now(), WriterChain: []int{701}}
+			actions := AutoKillProcesses(ctx, restoreKillConfig(), []alert.Finding{f})
+			if !reflect.DeepEqual(calls.signaled, tc.want) || (len(actions) > 0) != (len(tc.want) > 0) {
+				t.Fatalf("signaled = %v, actions = %v, want %v", calls.signaled, actions, tc.want)
+			}
+		})
 	}
-	// A Python service could also appear after capture, before the signal.
-	f := alert.Finding{Severity: alert.Critical, Check: DetachedWebProcessCheck,
-		Timestamp: time.Now(), WriterObservedAt: time.Now(), WriterChain: []int{701}}
-	if actions := AutoKillProcesses(ctx, restoreKillConfig(), []alert.Finding{f}); len(actions) != 0 || len(calls.signaled) != 0 {
-		t.Fatalf("signaled = %v, actions = %v, want no signal", calls.signaled, actions)
+}
+
+func TestEL8PythonScriptFromAWebServiceIsStoppable(t *testing.T) {
+	for unit, want := range map[string]bool{
+		"httpd.service": true, "lshttpd.service": true, "lsws.service": true, "nginx.service": true,
+		"php-fpm.service": true, "php8.2-fpm.service": true, "ea-php84-php-fpm.service": true,
+		"alt-php81-fpm.service": true, "php81-php-fpm.service": true,
+		"plesk-php82-fpm.service": true, "php-fpm82.service": true,
+		"cpanel_php_fpm.service": false, "crond.service": false, "php-fpm-exporter.service": false,
+		"my-httpd.service": false, "user@1001.service": false,
+	} {
+		withProcTable(t, map[int]fakeProc{701: {ppid: 1, uid: "1001",
+			exe: "/usr/libexec/platform-python3.6", cgroup: "0::/system.slice/" + unit + "\n"}})
+		if got := RestoreWriterChain(701, restoreWrittenAt) != nil; got != want {
+			t.Errorf("%s: stoppable = %v, want %v", unit, got, want)
+		}
 	}
 }

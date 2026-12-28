@@ -742,7 +742,7 @@ It does so only when those processes trace back to the web server or run detache
 - any process whose ancestry CSM cannot read in full
 - root processes, always
 
-On EL8, CSM can stop an account's Python script that writes the file back or starts the writer. Inheriting a PHP socket alone does not qualify. CSM leaves the chain running if the system interpreter started the web server, runs under a system account, or belongs to a service other than a recognized web server or PHP-FPM. Unreadable service information also prevents termination.
+On EL8, CSM can stop an account's Python script that writes the file back or starts the writer. CSM leaves the chain running if the system interpreter started the web server, runs under a system account, or belongs to a service other than a recognized web server or PHP-FPM. Unreadable service information also prevents termination.
 
 The processes are named when the write is seen. Each is checked again through a kernel process handle just before the signal, as in [Signaling the right process](#signaling-the-right-process).
 
