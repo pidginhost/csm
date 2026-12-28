@@ -7,6 +7,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // newCustomerSpray is an enforce mode spray memory with the default block
@@ -124,6 +125,216 @@ func TestCustomerStandingWired(t *testing.T) {
 	}{{d.mailSpray, office, false}, {d.mailSpray, stranger, true}, {d.fileMailSpray, office, true}} {
 		tc.m.Failure(tc.ip, "a@example.com", mailboxExists)
 		wantRule(t, tc.m.Failure(tc.ip, "b@example.com", mailboxExists), sprayRuleBreadth, tc.block)
+	}
+}
+
+func TestHistoricalMailReplayKeepsLiveCustomerStanding(t *testing.T) {
+	const live, historical = "192.0.2.61", "192.0.2.62"
+	d := New(sprayTestConfig("enforce"), nil, nil, "")
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	d.knownCustomers.NoteTrusted(live, knownCustomerSMTP, "live@example.com", time.Now(), serviceLog)
+	d.logReplay = newLogReplay()
+	old := time.Now().Add(-24 * time.Hour)
+	replayClock.Store(&old)
+	defer replayClock.Store(nil)
+	h := d.mailTrackersAt(old)
+	if h == d {
+		t.Fatal("old mail used the live trackers")
+	}
+	h.knownCustomers.NoteTrusted(historical, knownCustomerSMTP, "past@example.com", old, serviceLog)
+	replayClock.Store(nil)
+	if !checks.CustomerStanding(live) || checks.CustomerStanding(historical) {
+		t.Fatal("historical replay replaced the live block paths' customer lookup")
+	}
+}
+
+func TestMailSprayCustomerAdvisoryAcrossRestart(t *testing.T) {
+	const ip = "192.0.2.61"
+	m, clock := newCustomerSpray(ip)
+	wantNoVerdict(t, m.Failure(ip, "a@example.com", mailboxExists))
+	wantRule(t, m.Failure(ip, "b@example.com", mailboxExists), sprayRuleBreadth, false)
+	m = restartSpray(t, m, clock)
+	customer := true
+	m.SetCustomerStanding(func(string) bool { return customer })
+	clock.advance(m.cfg.Suppression + time.Minute)
+	wantNoVerdict(t, m.Failure(ip, "b@example.com", mailboxExists))
+	wantRule(t, m.Failure(ip, "c@example.com", mailboxExists), sprayRuleBreadth, false)
+	m = restartSpray(t, m, clock)
+	m.SetCustomerStanding(func(string) bool { return customer })
+	wantNoVerdict(t, m.Failure(ip, "d@example.com", mailboxExists))
+
+	// Revocation ends the exemption. A report must not silence an
+	// enforceable failure, even inside the report's suppression period.
+	customer = false
+	v := m.Failure(ip, "a@example.com", mailboxExists)
+	wantRule(t, v, sprayRuleBreadth, true)
+	if v.BlockTTL != m.cfg.BlockTTL || !m.blocks[ip].Equal(clock.Now().Add(m.cfg.BlockTTL)) {
+		t.Fatalf("block after revocation = %+v, markers = %v", v, m.blocks)
+	}
+	wantNoVerdict(t, m.Failure(ip, "e@example.com", mailboxExists))
+}
+
+// Older state kept each IPv6 address separately. The last advisory's
+// timestamp and mailbox count must stay together when the /64 is restored.
+func TestMailSprayCustomerRestoresLastAdvisory(t *testing.T) {
+	const ip = "2001:db8:2::1"
+	m, clock := newCustomerSpray(ip)
+	early, late := clock.Now().Add(-4*time.Hour), clock.Now().Add(-2*time.Hour)
+	row := func(at time.Time, mailbox string, count int) store.MailSprayIP {
+		return store.MailSprayIP{
+			LastSeen: at, ObservedAt: at, ObservedNames: count,
+			Failed: map[string]store.MailSprayFailure{mailbox: {First: at, Last: at, Count: 1}},
+		}
+	}
+	loadSpraySnapshot(t, m, store.MailSprayState{IPs: map[string]store.MailSprayIP{
+		ip: row(early, "a@example.com", 4), "2001:db8:2::2": row(late, "b@example.com", 2),
+	}})
+	wantNoVerdict(t, m.Failure(ip, "a@example.com", mailboxExists))
+	wantRule(t, m.Failure(ip, "c@example.com", mailboxExists), sprayRuleBreadth, false)
+}
+
+func TestMailSprayCustomerReportDoesNotReplaceBlockSuppression(t *testing.T) {
+	const ip = "2001:db8:2::1"
+	m, clock := newTestSpray(markerSprayConfig())
+	now := clock.Now()
+	if err := m.Load(func(visit func(store.MailSprayState)) error {
+		for _, advisory := range []bool{true, false} {
+			visit(store.MailSprayState{IPs: map[string]store.MailSprayIP{ip: {
+				Failed:  map[string]store.MailSprayFailure{"a@example.com": {First: now, Last: now, Count: 1}},
+				Sources: map[string]store.MailSpraySource{ip: {SuppressedUntil: now.Add(time.Minute), AdvisoryOnly: advisory}},
+			}}})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantNoVerdict(t, m.Failure(ip, "b@example.com", mailboxExists))
+	clock.advance(time.Minute)
+	wantRule(t, m.Failure(ip, "b@example.com", mailboxExists), sprayRuleBreadth, true)
+}
+
+func TestCustomerMailSlowBlockAlongsideAdvisory(t *testing.T) {
+	const ip = "203.0.113.67"
+	for _, protocol := range []string{"smtp", "imap"} {
+		t.Run(protocol, func(t *testing.T) {
+			cfg := sprayTestConfig("enforce")
+			cfg.Thresholds.MailSprayBreadthMailboxes = slowBruteWalkAccounts
+			d, clock := newPairingDaemon(t, cfg)
+			t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+			d.mailSpray.SetCustomerStanding(d.knownCustomers.hasStanding)
+			d.knownCustomers.NoteTrusted(ip, knownCustomerSMTP, "office@example.com", clock.Now(), serviceLog)
+			var findings []alert.Finding
+			check := "mail_bruteforce"
+			for i := range slowBruteWalkAccounts {
+				clock.advance(8 * time.Minute)
+				if protocol == "smtp" {
+					check = "smtp_bruteforce"
+					src := smtpLoginSources["postfix"]
+					findings = append(findings, src.feed(d, clock, src.failure(ip, walkedMailbox(i))...)...)
+				} else {
+					findings = append(findings, feed(d, clock, makeDovecotFailLine("imap", ip, walkedMailbox(i)))...)
+				}
+			}
+			block, _ := findingByCheck(findings, check)
+			advice, _ := findingByCheck(findings, "mail_bruteforce_suspected")
+			if countChecks(findings, check) != 1 || block.Severity != alert.Critical || !strings.Contains(block.Message, "across") ||
+				block.BlockTTL != 0 || countChecks(findings, "mail_bruteforce_suspected") != 1 || advice.Severity != alert.High ||
+				!strings.Contains(advice.Message, "customer address, not blocked") || len(d.mailSpray.blocks) != 0 {
+				t.Fatalf("want one ordinary slow block and one breadth advisory, got %+v and markers %v", findings, d.mailSpray.blocks)
+			}
+		})
+	}
+}
+
+// A login can arrive between detection and dispatch, or while the
+// firewall is down. Only failures with independent grounds still block.
+func TestCustomerMailSprayWaitingForDispatch(t *testing.T) {
+	const ip = "203.0.113.68"
+	for _, protocol := range []string{"smtp", "imap"} {
+		for _, path := range []string{"fresh", "parked", "retry", "also fast", "repeat"} {
+			t.Run(protocol+"/"+path, func(t *testing.T) {
+				d, cfg, blocker, _ := customerBlockSetup(t)
+				t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+				m, clock := newTestSpray(markerSprayConfig())
+				m.SetCustomerStanding(d.knownCustomers.hasStanding)
+				mail, smtp := newTestMailTracker(t, clock), newTestTracker(t, clock)
+				mail.SetSpray(m)
+				smtp.SetSpray(m)
+				record, threshold := mail.RecordObserved, mail.perIPThreshold
+				if protocol == "smtp" {
+					record, threshold = smtp.RecordObserved, smtp.perIPThreshold
+				}
+				switch path {
+				case "repeat":
+					sprayBlock(t, m, ip)
+					clock.advance(8 * 24 * time.Hour)
+				case "also fast":
+					for range threshold - 1 {
+						record(ip, "a@example.com", trustedMailObs)
+					}
+				default:
+					record(ip, "a@example.com", trustedMailObs)
+				}
+				batch := record(ip, "b@example.com", trustedMailObs)
+				if len(batch) != 1 || batch[0].BlockTTL != m.cfg.BlockTTL {
+					t.Fatalf("want a spray block before the login, got %+v", batch)
+				}
+				switch path {
+				case "parked":
+					if err := d.store.AppendPendingFindings(batch); err != nil {
+						t.Fatal(err)
+					}
+					var err error
+					batch, err = d.store.TakePendingFindings()
+					if err != nil || len(batch) != 1 {
+						t.Fatalf("parked findings = %+v, error %v", batch, err)
+					}
+				case "retry":
+					checks.SetIPBlocker(nil)
+					checks.AutoBlockIPs(cfg, batch)
+					checks.SetIPBlocker(blocker)
+					batch = nil
+				}
+				d.knownCustomers.NoteTrusted(ip, knownCustomerCpanel, "alice", time.Now(), serviceLog)
+				actions := checks.AutoBlockIPs(cfg, batch)
+				if path == "also fast" || path == "repeat" {
+					if len(blocker.calls) != 1 || blocker.calls[0].ttl != cfg.BlockExpiryDuration() {
+						t.Fatalf("want an ordinary block, got %+v", blocker.calls)
+					}
+					return
+				}
+				advice, ok := findingByCheck(append(batch, actions...), "mail_bruteforce_suspected")
+				if len(blocker.calls) != 0 || !ok || advice.Severity != alert.High || advice.BlockTTL != 0 ||
+					!strings.Contains(advice.Message, "customer address, not blocked") {
+					t.Fatalf("wanted only an advisory, got calls %+v and advisory %+v", blocker.calls, advice)
+				}
+				if d.knownCustomers.Revoke("alice") != 1 || checks.CustomerStanding(ip) {
+					t.Fatal("address retained standing after revocation")
+				}
+				checks.AutoBlockIPs(cfg, nil)
+				if len(blocker.calls) != 0 {
+					t.Fatal("declined spray stayed in the queue")
+				}
+			})
+		}
+	}
+}
+
+func TestMailSprayBreadthUsesOneStandingDecision(t *testing.T) {
+	const ip = "192.0.2.62"
+	m, _ := newTestSpray(markerSprayConfig())
+	wantNoVerdict(t, m.Failure(ip, "a@example.com", mailboxExists))
+	// A login can happen between two lookups. Breadth should never
+	// produce an ordinary block by mixing different standing decisions.
+	calls := 0
+	m.SetCustomerStanding(func(string) bool {
+		calls++
+		return calls > 1
+	})
+	v := m.Failure(ip, "b@example.com", mailboxExists)
+	wantRule(t, v, sprayRuleBreadth, true)
+	if calls != 1 || v.BlockTTL != m.cfg.BlockTTL {
+		t.Fatalf("%d lookups, verdict = %+v, want one decision and a spray block", calls, v)
 	}
 }
 

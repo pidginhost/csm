@@ -11,11 +11,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- Addresses that return after each block now reach the 30-day block with default settings. If your config sets `permblock_interval`, raise it when `csm doctor` warns.
+- Addresses that resume attacks after each block now qualify for longer blocks with the default settings.
+- Mail spraying can trigger a block as soon as an address loses customer standing, even after a recent advisory.
 
 ### Changed
 
-- Customer addresses never get a 30-day repeat block, and old saved passwords on several mailboxes are reported instead of blocked in `enforce` mode.
+- Failed logins across mailboxes alone raise an advisory for customer addresses.
+- Customer addresses keep the ordinary block length across retries and restarts, and incidents show when the block ends.
+- Automatic subnet blocks for distributed crawls respect the ordinary block length when they cover a customer address.
 
 ## [4.25.0] - 2026-12-28
 

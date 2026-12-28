@@ -545,6 +545,7 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 			// way. A per-IP block above already covers this address, unless
 			// the spray block carries its own length and takes its place.
 			perIPBlock := slices.IndexFunc(findings, func(p alert.Finding) bool { return p.Check == "smtp_bruteforce" })
+			f.SprayBreadthOnly = f.BlockTTL > 0 && v.breadthOnly(perIPBlock)
 			switch {
 			case f.Check != "smtp_bruteforce" || perIPBlock < 0:
 				findings = append(findings, f)

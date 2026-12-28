@@ -692,6 +692,7 @@ var latestVolatileCheckNames = []string{
 	"challenge_route",
 	"check_panic",
 	"check_timeout",
+	"mail_bruteforce_suspected", // a pending spray declined when the address gained standing
 }
 
 // Keep merge completion and health publication in the same order. The

@@ -389,6 +389,7 @@ thresholds:
   mail_spray_breadth_mailboxes: 2         # finding once one IP (an IPv6 /64) has failed on this many untrusted mailboxes, the current one included (default: 2; 2-10; explicit 0 disables)
   mail_spray_missing_networks: 3          # finding once this many networks have tried one non-existent mailbox, the current one included (default: 3; 1-50; explicit 0 disables)
   mail_spray_block_expiry: "720h"         # how long an enforce mode spray block lasts; other blocks keep block_expiry (default: 720h; 24h-2160h)
+  # With customer standing, breadth alone raises an advisory. Other spray blocks use auto_response.block_expiry.
   modsec_escalation_hits: 3          # denies from one IP before ModSecurity escalation (default: 3)
   modsec_escalation_window_min: 10   # ModSecurity escalation window in minutes (default: 10)
   modsec_low_confidence_escalation_hits: 30 # low-confidence-only backstop (default: 30)
@@ -469,7 +470,7 @@ auto_response:
   max_file_action_failures_per_hour: 3   # pause automatic file response after repeated failures
   suspend_mailboxes: true               # suspend a mailbox when its compromise evidence adds up
   block_ips: false                      # block attacker IPs via firewall
-  block_expiry: "24h"                   # positive temporary block duration; omit for the 24h default; admission caps new temporary lifetimes; retries keep their first expiry
+  block_expiry: "24h"                   # positive temporary block duration, default 24h. Also limits retries for customer addresses
   http_asn_crawl_tempban: "24h"         # Critical ASN-crawl subnet ban duration
   # Shared scan-driven block budget; 0/omitted selects 50.
   # Also sets the admission ledger ceiling: 0/omitted selects 1000, capped at 20000.
@@ -486,7 +487,7 @@ auto_response:
   netblock_window: "168h"              # blocked IPs count this far back, expired blocks included; the admission rule counts over at most 168h and `csm doctor` warns past it with netblock on; omit for the 168h default
   permblock: false                      # lengthen repeat offenders' blocks to 30 days
   permblock_count: 4                    # temp blocks before the 30-day block; minimum 2, omit for the default
-  permblock_interval: "168h"            # positive counting window, longer than permblock_count x block_expiry; the admission long-block rule counts over at most 168h; `csm doctor` warns otherwise; omit for the 168h default
+  permblock_interval: "168h"            # positive counting window, default 168h. Admission counts up to 168h and warns if permblock_count x block_expiry cannot fit
   clean_database: false                 # auto-drop confirmed malicious DB objects after backup
   clean_htaccess: false                 # auto-clean .htaccess directives flagged by hardened detectors (backups under /opt/csm/quarantine/pre_clean/); also switches off site settings that disable PHP Shield, and csm enable --php-shield then locks them out
   virtual_patch_exposed_files: "off"    # off, manual CLI apply, or dry-run-gated auto apply except sample SQL

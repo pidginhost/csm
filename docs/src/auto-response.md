@@ -214,9 +214,9 @@ When admission applies the block, a later local claim counts toward future repea
 
 With `permblock` on, an address qualifies for a 30-day block when its verified admission blocks reach `permblock_count` within `permblock_interval` (up to 168h). It also qualifies for 30 days after its last long block expires.
 
-Blocks of one address follow each other, so `permblock_interval` must be longer than `permblock_count` times `block_expiry`. Otherwise no address reaches the 30-day block, and `csm validate` and `csm doctor` warn. With the default count and a 24-hour block, that is more than 96 hours.
+Admission lengthens the next block after the counted blocks expire. For ordinary blocks, `permblock_interval` must exceed `permblock_count` times `block_expiry`. With the default count and a 24-hour block, that means more than 96 hours. Both `csm validate` and `csm doctor` warn if the blocks cannot fit. The daemon still starts. The older blocking path can lengthen the last counted block itself.
 
-An address with [customer standing](#customer-standing) never gets the 30-day block, on either blocking path. Its blocks still count, so if it loses its standing, its next block can be long.
+Neither path extends a block for an address with [customer standing](#customer-standing). Its blocks still count, so if it loses its standing, its next block can be long. Recovering a block already applied keeps its original deadline.
 
 Admission can lengthen the next block if its ordinary lifetime is shorter and the episode permits the full 30 days. Up to a quarter of the automatic temporary capacity is available for these extensions. When no extension is available, the block keeps its ordinary expiry. Dry-run forecasts use ordinary lifetimes.
 
@@ -326,7 +326,8 @@ In enforce mode a spray block lasts `thresholds.mail_spray_block_expiry` (30 day
 
 An address with [customer standing](#customer-standing) is treated differently:
 
-- Failures on several mailboxes alone do not block it. CSM raises a High `mail_bruteforce_suspected` that says so.
+- Failures on several mailboxes alone raise a High `mail_bruteforce_suspected` advisory. This also applies if the address gains standing while a spray block waits in the queue.
+- CSM remembers the advisory across restarts. A new failure can trigger a block as soon as standing ends.
 - When a login completes a guess, or the address was blocked for spraying before it earned standing, the block lasts `block_expiry`.
 - The fast and slow brute-force rules still block it, also for `block_expiry`.
 
@@ -394,9 +395,9 @@ A successful login from an address in the last 30 days gives it customer standin
 
 Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 
-Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. Challenges are exempt from the standing check.
+Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. On the older path, an ASN crawl block covering such an address lasts at most `block_expiry`. Challenges are exempt from the standing check.
 
-A block that standing does not withhold lasts `block_expiry` however often it repeats. The [30-day repeat-offender block](#what-every-block-records) and the longer [incident blocks](firewall.md#incident-auto-block-escalation) do not apply to the address.
+A block that standing permits lasts at most `block_expiry` however often it repeats. CSM checks standing again before granting a longer block, including on retries after a failed attempt. The [30-day repeat-offender block](#what-every-block-records) and the longer [incident blocks](firewall.md#incident-auto-block-escalation) do not apply to the address.
 
 When admission withholds a live block, including a range, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
 
@@ -1195,7 +1196,7 @@ How the forecast models capacity:
 
 - It fills the temporary block set as live admission will. Of the slots that operator, unknown and subnet blocks leave, a fifth is kept for direct or corroborated attacks. A set without a size limit is modeled as 10000 entries.
 - In forecasts and previews, each new automatic lifetime, challenges included, is capped at `auto_response.block_expiry`. Longer requests are cut and shorter ones stay short.
-- A retry keeps its first absolute expiry, even after you configure a lower cap. Blocking on the older path keeps its own lifetimes.
+- A live retry keeps its first expiry unless customer standing shortens it. Blocking on the older path keeps its own lifetimes.
 - A mail spray or ASN crawl range needs two free slots in one partition and one unit of the hourly ceiling. Without those slots its prediction is `set_full`. Only address blocks can replace each other, ask the panel or appear in stored examples.
 - An enclosing forecast range that lasts long enough covers a narrower request without another charge. An ASN crawl range can be a /16. The ledger's own address blocks inside a forecast range keep their slots, so a forecast beside a wide crawl range can predict `set_full` where live work would find room.
 

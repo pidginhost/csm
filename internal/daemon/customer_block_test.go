@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -171,6 +172,33 @@ func customerLogin(d *Daemon, ip string) string {
 	at := time.Now().Add(-2 * time.Hour).Truncate(time.Minute)
 	d.knownCustomers.Note(ip, knownCustomerCpanel, "alice", at, serviceLog)
 	return at.In(time.Local).Format("2006-01-02 15:04 MST")
+}
+
+// A crawl can name several ranges. Only ranges covering a customer
+// need the ordinary limit, and a shorter crawl block stays short.
+func TestCustomerCrawlRangeExpiry(t *testing.T) {
+	for _, crawl := range []time.Duration{time.Hour, 24 * time.Hour} {
+		t.Run(crawl.String(), func(t *testing.T) {
+			d, cfg, blocker, _ := customerBlockSetup(t)
+			t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+			checks.SetIPBlocker(&customerNetblockTestBlocker{blocker})
+			dry := false
+			cfg.AutoResponse.DryRun = &dry
+			cfg.AutoResponse.HTTPASNCrawlTempban = crawl.String()
+			d.knownCustomers.NoteTrusted("192.0.2.34", knownCustomerCpanel, "alice", time.Now(), serviceLog)
+			d.knownCustomers.NoteTrusted("2001:db8:1::34", knownCustomerSMTP, "alice@example.com", time.Now(), serviceLog)
+			d.knownCustomers.Note("198.51.100.40", knownCustomerFTP, "bob", time.Now(), syslogFed)
+			ranges := []string{"192.0.2.0/24", "198.51.100.0/24", "2001:db8:1::/64"}
+			checks.AutoBlockIPs(cfg, []alert.Finding{{
+				Check: "http_asn_crawl", Severity: alert.Critical, CIDRs: ranges, Message: "Distributed crawl",
+			}})
+			limit := min(crawl, cfg.BlockExpiryDuration())
+			want := []customerBlockCall{{ranges[0], limit}, {ranges[1], crawl}, {ranges[2], limit}}
+			if !slices.Equal(blocker.calls, want) {
+				t.Fatalf("crawl blocks = %+v, want %+v", blocker.calls, want)
+			}
+		})
+	}
 }
 
 // Every automatic block path reports a block of a known customer at once:

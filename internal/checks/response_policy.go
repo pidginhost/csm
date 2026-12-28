@@ -266,19 +266,18 @@ func c2Listed(cfg *config.Config, ip string) bool {
 // C2Listed is c2Listed for an admission address.
 func C2Listed(cfg *config.Config, addr netip.Addr) bool { return c2Listed(cfg, addr.String()) }
 
-// customerStanding reports whether a customer's trusted login came from an
-// address (SetCustomerStanding).
-var customerStanding atomic.Pointer[func(ip string) bool]
+// customerStanding covers both single addresses and subnet blocks.
+var customerStanding atomic.Pointer[func(target string) bool]
 
 // SetCustomerStanding installs the customer standing lookup. It runs under
 // other locks, so it must be quick and must not do I/O.
-func SetCustomerStanding(fn func(ip string) bool) { customerStanding.Store(&fn) }
+func SetCustomerStanding(fn func(target string) bool) { customerStanding.Store(&fn) }
 
-// CustomerStanding reports whether ip has customer standing. Repeat blocks
-// of such an address keep the ordinary length.
-func CustomerStanding(ip string) bool {
+// CustomerStanding reports whether the address or prefix covers a
+// customer with a trusted login.
+func CustomerStanding(target string) bool {
 	fn := customerStanding.Load()
-	return fn != nil && *fn != nil && (*fn)(ip)
+	return fn != nil && *fn != nil && (*fn)(target)
 }
 
 // IsRetiredThreatScoreFinding reports a finding of local_threat_score, which

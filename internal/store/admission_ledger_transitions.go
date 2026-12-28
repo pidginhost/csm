@@ -279,7 +279,7 @@ func (q *queueTx) ready(c admission.Candidate) error {
 	case c.Attempts > 0 && !q.now.Before(c.ExpiresAt):
 		return refusal(admission.ReasonStale, "absolute expiry has passed")
 	}
-	if err := q.withholds(c); err != nil {
+	if err := q.withholds(c, q.standing); err != nil {
 		return err
 	}
 	held, err := q.heldTarget(c.Key.Target)
@@ -295,11 +295,11 @@ func (q *queueTx) ready(c admission.Candidate) error {
 // customerWithheld refuses block work c when admission.CustomerWithhold
 // withholds it. The refusal carries the account to the caller only; an
 // ending records the reason alone.
-func (q *queueTx) customerWithheld(c admission.Candidate) error {
-	if q.standing == nil {
+func (q *queueTx) customerWithheld(c admission.Candidate, lookup admission.StandingLookup) error {
+	if lookup == nil {
 		return nil
 	}
-	account, withhold, err := admission.CustomerWithhold(c, q.standing, func() ([]admission.Evidence, error) {
+	account, withhold, err := admission.CustomerWithhold(c, lookup, func() ([]admission.Evidence, error) {
 		roots, err := loadRoots(q.tx, q.reg, c.Roots)
 		// A queued candidate's roots stay published: a missing one is damage.
 		if errors.Is(err, admission.ErrEvidenceUnpublished) {
@@ -331,8 +331,8 @@ func (q *queueTx) collateralWithheld(c admission.Candidate) error {
 // the owner ends the refused candidate on the same goroutine that merges
 // new roots in, so no root can merge between this decision and the
 // ending. A schedule ends deferred work in its own transaction (withheld).
-func (q *queueTx) withholds(c admission.Candidate) error {
-	if err := q.customerWithheld(c); err != nil {
+func (q *queueTx) withholds(c admission.Candidate, lookup admission.StandingLookup) error {
+	if err := q.customerWithheld(c, lookup); err != nil {
 		return err
 	}
 	return q.collateralWithheld(c)
@@ -345,7 +345,7 @@ func (q *queueTx) withholds(c admission.Candidate) error {
 // a reservation's does, so the owner can describe the ending without
 // reading the ledger back. A root read error is returned.
 func (q *queueTx) withheld(lc liveCandidate) (bool, error) {
-	err := q.withholds(lc.c)
+	err := q.withholds(lc.c, q.standing)
 	var w *admission.WithheldForCustomer
 	var cw *admission.WithheldForCollateral
 	if !errors.As(err, &w) && !errors.As(err, &cw) {
@@ -392,7 +392,26 @@ func (q *queueTx) endDryRun(id admission.CandidateID, c *admission.Candidate) er
 // attempt and false, so recovery reuses the attempt ID without being
 // granted or charged anything.
 func (l *AdmissionLedger) Reserve(id admission.CandidateID, lane admission.Lane, expiresAt time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
-	return l.reserve(id, lane, expiresAt, false)
+	return l.reserve(id, lane, blockLifetime{end: expiresAt})
+}
+
+type blockLifetime struct {
+	end, ordinary time.Time
+	ttl           time.Duration
+	long          bool
+}
+
+// ErrCustomerExpiry asks the owner to check the ordinary expiry with the
+// firewall before reserving. No attempt has been charged.
+var ErrCustomerExpiry = errors.New("customer block exceeds the ordinary lifetime")
+
+// ReserveExtended is Reserve for an address whose entry or previous attempt
+// can outlast the ordinary block. Both deadlines use the engine's lease clock.
+func (l *AdmissionLedger) ReserveExtended(id admission.CandidateID, lane admission.Lane, expiresAt, lease time.Time, ttl time.Duration) (admission.Candidate, admission.AttemptRecord, bool, error) {
+	if ttl <= 0 {
+		return admission.Candidate{}, admission.AttemptRecord{}, false, refusal(admission.ReasonInvalid, "ordinary lifetime must be positive")
+	}
+	return l.reserve(id, lane, blockLifetime{end: expiresAt, ordinary: lease.Add(ttl), ttl: ttl})
 }
 
 // ReserveLong is Reserve for a block granted the long lifetime. It is not
@@ -400,11 +419,10 @@ func (l *AdmissionLedger) Reserve(id admission.CandidateID, lane admission.Lane,
 // and the known set has room under its long-block cap.
 // A readback is as with Reserve.
 func (l *AdmissionLedger) ReserveLong(id admission.CandidateID, lane admission.Lane, expiresAt time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
-	return l.reserve(id, lane, expiresAt, true)
+	return l.reserve(id, lane, blockLifetime{end: expiresAt, long: true})
 }
 
-// reserve is Reserve, with the long lifetime when long.
-func (l *AdmissionLedger) reserve(id admission.CandidateID, lane admission.Lane, expiresAt time.Time, long bool) (admission.Candidate, admission.AttemptRecord, bool, error) {
+func (l *AdmissionLedger) reserve(id admission.CandidateID, lane admission.Lane, lifetime blockLifetime) (admission.Candidate, admission.AttemptRecord, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now, err := l.clock()
@@ -420,7 +438,7 @@ func (l *AdmissionLedger) reserve(id admission.CandidateID, lane admission.Lane,
 		if txErr != nil {
 			return txErr
 		}
-		if c, a, granted, txErr = l.reserveTx(q, id, lane, expiresAt, true, long, &victim); txErr != nil {
+		if c, a, granted, txErr = l.reserveTx(q, id, lane, lifetime, true, &victim); txErr != nil {
 			return txErr
 		}
 		return q.flush()
@@ -435,10 +453,10 @@ func (l *AdmissionLedger) reserve(id admission.CandidateID, lane admission.Lane,
 // a live ledger reserves holds its temporary set slot from now on; only a
 // live owner executes, so no record predates the live start. victim
 // receives the block whose slot the reservation takes, zero for a free
-// slot; a readback finds none. With long, the block takes the long
-// lifetime under the cap.
-func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane admission.Lane, expiresAt time.Time, hold, long bool, victim *admission.EvictionVictim) (admission.Candidate, admission.AttemptRecord, bool, error) {
+// slot; a readback finds none.
+func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane admission.Lane, lifetime blockLifetime, hold bool, victim *admission.EvictionVictim) (admission.Candidate, admission.AttemptRecord, bool, error) {
 	tx, now := q.tx, q.now
+	expiresAt, ordinary, long := lifetime.end, lifetime.ordinary, lifetime.long
 	c, err := loadCandidate(tx, id)
 	if err != nil {
 		return c, admission.AttemptRecord{}, false, err
@@ -473,11 +491,31 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	case c.Attempts > 0 && !now.Before(c.ExpiresAt):
 		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "absolute expiry has passed")
 	}
-	if err = q.withholds(c); err != nil {
+	// Local evidence can warrant a block even for a customer. Use one
+	// standing decision for both the evidence and the lifetime.
+	lookup := q.standing
+	var customer bool
+	if hold && c.Key.Kind == admission.KindBlockIP && lookup != nil && (long || c.Long || !ordinary.IsZero()) {
+		account, ok := lookup(c.Key.Target)
+		customer = ok
+		lookup = func(admission.Target) (string, bool) { return account, ok }
+	}
+	if err = q.withholds(c, lookup); err != nil {
 		return c, admission.AttemptRecord{}, false, err
 	}
-	if long && (!hold || !q.started || !longDue(tx, c, now, q.long, q.standing)) {
+	if long && (!hold || !q.started || !longDue(tx, c, now, q.long, lookup)) {
 		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
+	}
+	// A grant is not the only way to get a longer lease: queued incidents
+	// and failed attempts retain their original deadlines across reloads.
+	if customer {
+		if ordinary.IsZero() {
+			return c, admission.AttemptRecord{}, false, admission.ErrNotReady
+		}
+		if expiresAt.After(ordinary) || (expiresAt.IsZero() && c.ExpiresAt.After(ordinary)) {
+			return c, admission.AttemptRecord{}, false, ErrCustomerExpiry
+		}
+		c.Long = false
 	}
 	held, holdErr := q.heldTarget(c.Key.Target)
 	if holdErr != nil {
@@ -486,7 +524,13 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	if held {
 		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonPendingRecovery, "an unresolved attempt holds the target")
 	}
-	if c.Attempts == 0 {
+	// If standing disappeared during the firewall recheck, plan again
+	// instead of treating the shorter retry as a conflicting transition.
+	capped := !ordinary.IsZero() && expiresAt.Equal(ordinary) && (c.Attempts == 0 || expiresAt.Before(c.ExpiresAt))
+	if capped && !customer {
+		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
+	}
+	if c.Attempts == 0 || capped {
 		if !expiresAt.After(now) {
 			return c, admission.AttemptRecord{}, false, refusal(admission.ReasonInvalid, "absolute expiry must be in the future")
 		}
@@ -494,9 +538,8 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	} else if !expiresAt.IsZero() && !expiresAt.Equal(c.ExpiresAt) {
 		return c, admission.AttemptRecord{}, false, admission.ErrTransitionConflict
 	}
-	// A first long reservation needs room under the cap. A retry keeps its
-	// long lifetime and original expiry without re-checking the cap.
-	// shortcut: a retry of a long block keeps its lifetime even if the cap filled meanwhile; retries are engine failures, not attacker-driven.
+	// Only the first long reservation competes for the cap. A proven
+	// engine failure must not make the retry wait for a long slot.
 	if hold && long {
 		room, roomErr := longSlots(tx, q.set)
 		if roomErr != nil {
@@ -558,6 +601,9 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		}
 	}
 	a := admission.AttemptRecord{Attempt: next, State: admission.StateReserved, ExpiresAt: c.ExpiresAt, Reserved: now, Lane: lane}
+	if capped {
+		c.CustomerLimits[c.Attempts] = lifetime.ttl
+	}
 	c.State, c.Attempts, c.Reason, c.NotBefore = admission.StateReserved, next.Seq, 0, time.Time{}
 	c.Transitions++
 	// The mark widens the stored candidate, so it is set before the
@@ -621,10 +667,17 @@ func currentAttempt(tx *bolt.Tx, c admission.Candidate) (admission.AttemptRecord
 			return admission.AttemptRecord{}, admission.ErrCorruptRecord
 		}
 		a, err := loadAttempt(tx, identity.ID)
-		if err != nil || a.Attempt != identity || !a.ExpiresAt.Equal(c.ExpiresAt) || a.Reserved.Before(c.FirstQueued) || !a.Reserved.Before(c.AgeOut) {
+		if err != nil || a.Attempt != identity || a.Reserved.Before(c.FirstQueued) || !a.Reserved.Before(c.AgeOut) {
 			return admission.AttemptRecord{}, admission.ErrCorruptRecord
 		}
 		if seq > 1 && (prev.State != admission.StateFailed || a.Reserved.Before(prev.Finished.Add(admission.RetryBackoff(seq-1)))) {
+			return admission.AttemptRecord{}, admission.ErrCorruptRecord
+		}
+		if seq > 1 && c.CustomerLimits[seq-1] != 0 {
+			if !a.ExpiresAt.Before(prev.ExpiresAt) {
+				return admission.AttemptRecord{}, admission.ErrCorruptRecord
+			}
+		} else if seq > 1 && !a.ExpiresAt.Equal(prev.ExpiresAt) {
 			return admission.AttemptRecord{}, admission.ErrCorruptRecord
 		}
 		prev = a
@@ -638,7 +691,7 @@ func currentAttempt(tx *bolt.Tx, c admission.Candidate) (admission.AttemptRecord
 	default:
 		valid = prev.State == c.State && prev.Disposition == c.Disposition
 	}
-	if c.Attempts == 0 || !valid {
+	if c.Attempts == 0 || !valid || !prev.ExpiresAt.Equal(c.ExpiresAt) {
 		return admission.AttemptRecord{}, admission.ErrCorruptRecord
 	}
 	return prev, nil
@@ -967,7 +1020,7 @@ func (l *AdmissionLedger) ObserveVictim(id admission.CandidateID, lane admission
 		if txErr != nil {
 			return txErr
 		}
-		if c, a, granted, txErr = l.reserveTx(q, id, lane, expiresAt, false, false, &victim); txErr != nil || !granted {
+		if c, a, granted, txErr = l.reserveTx(q, id, lane, blockLifetime{end: expiresAt}, false, &victim); txErr != nil || !granted {
 			return txErr
 		}
 		from := c.State

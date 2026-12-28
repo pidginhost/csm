@@ -85,6 +85,10 @@ type CorrelatorConfig struct {
 	// no address has standing.
 	CustomerStanding func(ip string) bool
 
+	// CurrentBlockExpiry reads the active first rung after a reload.
+	// Like CustomerStanding it runs under the correlator lock.
+	CurrentBlockExpiry func() time.Duration
+
 	// CanSprayBlock is consulted immediately before recording a
 	// credential_spray block request. nil means "allowed" when
 	// OnSprayBlock is present. Implementations must be quick and must
@@ -1670,17 +1674,10 @@ func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time,
 	prior := inc.AutoBlock
 	incidentID := inc.ID
 	attempt := inc.AutoBlock.Count + 1
-	ttl := blockTTLForAttempt(attempt, expiry)
-	if c.cfg.CustomerStanding != nil && c.cfg.CustomerStanding(ip) {
-		ttl = blockTTLForAttempt(1, expiry)
-	}
 	if attempt > 1 {
 		reason += "; block " + strconv.Itoa(attempt) + " after the previous one lapsed"
 	}
-	request := BlockRequest{
-		IP: normalizeIncidentRemoteIP(ip), TTL: ttl,
-		Action: action, Details: ip + " " + reason + " " + blockDurationLabel(ttl),
-	}
+	request := BlockRequest{IP: normalizeIncidentRemoteIP(ip), Action: action}
 	if root.Check() != "" {
 		request.Root = root.ID()
 	}
@@ -1712,9 +1709,20 @@ func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time,
 			c.mu.Unlock()
 			return
 		}
+		// Standing, like evidence freshness, can change during persistence.
+		rung := attempt
+		if c.cfg.CustomerStanding != nil && c.cfg.CustomerStanding(request.IP) {
+			rung = 1
+		}
+		if rung == 1 && c.cfg.CurrentBlockExpiry != nil {
+			expiry = c.cfg.CurrentBlockExpiry()
+		}
+		request.TTL = blockTTLForAttempt(rung, expiry)
+		request.Details = ip + " " + reason + " " + blockDurationLabel(request.TTL)
 		call.request = request
 		c.mu.Unlock()
-		answer = onBlock(ip, reason, ttl, findingID, root)
+		root.OnCustomerExpiry = func(ttl time.Duration) { call.customerTTL.Store(int64(ttl)) }
+		answer = onBlock(ip, reason, request.TTL, findingID, root)
 	}
 }
 

@@ -1028,6 +1028,7 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 			// takes the place of a per-IP block from this same failure. The
 			// evidence is recorded either way.
 			perIPBlock := slices.IndexFunc(findings, func(p alert.Finding) bool { return p.Check == "mail_bruteforce" })
+			f.SprayBreadthOnly = f.BlockTTL > 0 && v.breadthOnly(perIPBlock)
 			switch {
 			case f.Check != "mail_bruteforce":
 				findings = append(findings, f)

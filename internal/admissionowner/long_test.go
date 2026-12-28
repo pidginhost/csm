@@ -133,6 +133,98 @@ func TestOwnerLongBlockFallsBackWhenTheReservationRefuses(t *testing.T) {
 	}
 }
 
+// Standing can change while the firewall checks a planned long grant.
+// The underlying request may itself include a week-long incident block.
+func TestOwnerCustomerFallbackAtReservation(t *testing.T) {
+	const addr = "192.0.2.70"
+	for _, lifetime := range []time.Duration{24 * time.Hour, admission.IncidentSecondLifetime} {
+		t.Run(lifetime.String(), func(t *testing.T) {
+			blocks := newFakeBlocks()
+			blocks.limit = 4
+			policy := validPolicy(1)
+			policy.Long = admission.LongPolicy{Enabled: true, Count: 1, Interval: 48 * time.Hour}
+			policy.Expiry = func(c admission.Candidate) time.Duration {
+				if c.Key.Episode.String() == repeatEpisode {
+					return lifetime
+				}
+				return policy.BlockExpiry
+			}
+			o, f, picks := queueRepeatBlocks(t, policy, blocks)
+			orig := reserveLongLedger
+			refused := 0
+			setOwnerHook(t, o, &reserveLongLedger, func(l *store.AdmissionLedger, id admission.CandidateID, lane admission.Lane, end time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
+				l.SetStanding(standingOf(map[string]string{addr: "alice"}))
+				c, a, granted, err := orig(l, id, lane, end)
+				if errors.Is(err, admission.ErrNotReady) && !granted {
+					refused++
+				}
+				return c, a, granted, err
+			})
+			before := liveUsed(t, o)
+			if err := o.do(func() error { return o.execute(picks[:1]) }); err != nil {
+				t.Fatal(err)
+			}
+			checks, applies := blocks.calls()
+			want := f.host.now().Add(policy.BlockExpiry)
+			if refused != 1 || len(applies) != 2 || len(applies[1]) != 1 || len(checks) < 3 || len(checks[len(checks)-1]) != 1 ||
+				checks[len(checks)-1][0] != applies[1][0] || !applies[1][0].ExpiresAt.Equal(want) || liveUsed(t, o) != before+1 {
+				t.Fatalf("refused %d, checks %+v, applies %+v, want one ordinary block ending %v in this turn", refused, checks, applies, want)
+			}
+			c := candidate(t, o, picks[0].pick.ID)
+			if c.State != admission.StateVerified || c.Long || c.Attempts != 1 || !attemptOf(t, o, c).ExpiresAt.Equal(want) {
+				t.Fatalf("ledger did not record the ordinary block: %+v", c)
+			}
+		})
+	}
+}
+
+func TestOwnerCustomerCapsQueuedIncidentAndRetry(t *testing.T) {
+	const addr = "192.0.2.72"
+	for _, retry := range []bool{false, true} {
+		t.Run(map[bool]string{false: "queued", true: "failed"}[retry], func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			policy := validPolicy(1)
+			o, _, mono := policyOwner(t, f, blocks, policy)
+			turn(t, o)
+			id := queuedRequest(t, o, p, f.host, addr, "incident", func(req *admission.CandidateRequest) {
+				req.PreviewTTL = admission.IncidentSecondLifetime
+			})
+			var first admission.AttemptRecord
+			if retry {
+				blocks.set(func(b *fakeBlocks) {
+					b.results[addr] = firewall.BlockResult{Effect: firewall.BlockFailed, Err: errors.New("unavailable")}
+				})
+				turn(t, o)
+				first = attemptOf(t, o, candidate(t, o, id))
+				if first.State != admission.StateFailed || !first.ExpiresAt.Equal(f.host.now().Add(admission.IncidentSecondLifetime)) {
+					t.Fatalf("first attempt = %+v, want failed week block", first)
+				}
+				blocks.set(func(b *fakeBlocks) { delete(b.results, addr) })
+				wait := admission.RetryBackoff(1) + time.Second
+				f.host.advance(wait)
+				mono.advance(wait)
+			}
+			o.ledger.SetStanding(standingOf(map[string]string{addr: "alice"}))
+			turn(t, o)
+			checks, applies := blocks.calls()
+			end := f.host.now().Add(policy.BlockExpiry)
+			c := candidate(t, o, id)
+			if c.State != admission.StateVerified || c.Long || !c.ExpiresAt.Equal(end) || !attemptOf(t, o, c).ExpiresAt.Equal(end) ||
+				len(applies) == 0 || len(applies[len(applies)-1]) != 1 || !applies[len(applies)-1][0].ExpiresAt.Equal(end) ||
+				len(checks) == 0 || len(checks[len(checks)-1]) != 1 || checks[len(checks)-1][0] != applies[len(applies)-1][0] {
+				t.Fatalf("candidate %+v, checks %+v, applies %+v, want one ordinary block ending %v", c, checks, applies, end)
+			}
+			if retry {
+				if old, err := o.ledger.Attempt(first.Attempt.ID); err != nil || old != first || c.Attempts != 2 {
+					t.Fatalf("retry changed the first attempt: %+v, %v", old, err)
+				}
+			}
+		})
+	}
+}
+
 // A long reservation the history budget defers (the long mark widens the
 // record) runs in the same turn at its normal lifetime, so a repeat
 // offender is never left unblocked longer than a first one.

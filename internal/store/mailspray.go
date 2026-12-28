@@ -33,6 +33,7 @@ type MailSprayFailure struct {
 // MailSpraySource is the verdict cadence of one address.
 type MailSpraySource struct {
 	SuppressedUntil time.Time `json:"suppressed_until,omitzero"`
+	AdvisoryOnly    bool      `json:"advisory_only,omitempty"`
 	CompromiseUntil time.Time `json:"compromise_until,omitzero"`
 }
 
@@ -46,7 +47,7 @@ type MailSprayIP struct {
 	Untracked       time.Time                   `json:"untracked,omitzero"`
 	RevokedOverflow time.Time                   `json:"revoked_overflow,omitzero"`
 	VerdictAt       time.Time                   `json:"verdict_at,omitzero"`
-	ObservedAt      time.Time                   `json:"observed_at,omitzero"`    // last observe mode block verdict
+	ObservedAt      time.Time                   `json:"observed_at,omitzero"`    // last spray advisory in either mode
 	ObservedNames   int                         `json:"observed_names,omitzero"` // untrusted names it listed
 	LastSeen        time.Time                   `json:"last_seen"`
 }

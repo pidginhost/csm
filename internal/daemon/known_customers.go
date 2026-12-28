@@ -549,6 +549,20 @@ func (k *knownCustomers) hasStanding(ip string) bool {
 	return ok
 }
 
+// A legacy block may cover a whole range. Login trackers only ask
+// hasStanding about individual sources.
+func (k *knownCustomers) blockStanding(target string) bool {
+	if !strings.Contains(target, "/") {
+		return k.hasStanding(target)
+	}
+	p, err := netip.ParsePrefix(target)
+	if err != nil {
+		return false
+	}
+	_, ok := k.StandingWithin(p)
+	return ok
+}
+
 // StandingWithin returns the account of the most recent trusted login within
 // the TTL from an entry that p overlaps.
 func (k *knownCustomers) StandingWithin(p netip.Prefix) (account string, ok bool) {

@@ -959,8 +959,8 @@ func hasEffectiveInfraIPs(cfg *Config) bool {
 	return v4 || v6
 }
 
-// permBlockUnreachable says why permblock can never lengthen a block, or ""
-// when it can. Ordinary blocks of one address follow each other, and
+// permBlockUnreachable reports when admission cannot lengthen a block.
+// Ordinary blocks of one address follow each other, and
 // admission lengthens the one after the counted blocks, so all the counted
 // blocks must end inside the interval.
 func permBlockUnreachable(cfg *Config) string {
@@ -979,7 +979,7 @@ func permBlockUnreachable(cfg *Config) string {
 	if fits(admission.HistoryRetention) {
 		advice = "set permblock_interval above " + shortDuration(time.Duration(count)*expiry)
 	}
-	return fmt.Sprintf("no address can reach the 30-day block: %d blocks of %s do not fit in %s; %s",
+	return fmt.Sprintf("no address can reach the 30-day block through admission with %d blocks of %s in %s. To make it reachable, %s",
 		count, shortDuration(expiry), shortDuration(min(interval, admission.HistoryRetention)), advice)
 }
 

@@ -410,6 +410,9 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		d.registerQueueSource("state", store)
 	}
 	d.initMailTrackers(cfg)
+	// Historical replay builds private trackers. Only the live daemon
+	// publishes its customer logins to the block paths.
+	checks.SetCustomerStanding(d.knownCustomers.blockStanding)
 	mailboxResponseStanding.Store(d.loginStanding)
 
 	// Mail auth backend (cpdoveauthd) health: an active socket probe drives
@@ -509,7 +512,6 @@ func (d *Daemon) initMailTrackers(cfg *config.Config) {
 	d.smtpAuthTracker.SetKnownCustomers(d.knownCustomers)
 	d.mailAuthTracker.SetKnownCustomers(d.knownCustomers)
 	d.mailSpray.SetCustomerStanding(d.knownCustomers.hasStanding)
-	checks.SetCustomerStanding(d.knownCustomers.hasStanding)
 	// Only the trackers of the services' own logs share login standing:
 	// lines from a log file any local user can write never earn or use it.
 	d.loginStanding = newLoginStanding(time.Now)
@@ -4079,16 +4081,17 @@ func (d *Daemon) recordAppliedBlocks(findings []alert.Finding) {
 // observation's admission evidence and the path that decided the block.
 func (d *Daemon) applyIncidentBlock(ip, reason string, timeout time.Duration, findingID string, root incident.PreparedRoot, entry admission.Entry) (bool, error) {
 	res, err := checks.ApplyBlock(d.currentCfg(), checks.ApplyBlockRequest{
-		IP:           ip,
-		EngineReason: reason,
-		Reason:       reason,
-		TTL:          timeout,
-		Source:       checks.BlockSourceIncident,
-		FindingID:    findingID,
-		Root:         root.Evidence,
-		Entry:        entry,
-		RootFinding:  root.Finding,
-		RootErr:      root.Err,
+		IP:               ip,
+		EngineReason:     reason,
+		Reason:           reason,
+		TTL:              timeout,
+		Source:           checks.BlockSourceIncident,
+		FindingID:        findingID,
+		Root:             root.Evidence,
+		Entry:            entry,
+		RootFinding:      root.Finding,
+		RootErr:          root.Err,
+		OnCustomerExpiry: root.OnCustomerExpiry,
 	})
 	d.recordAppliedBlocks(res.Findings)
 	// Evidence that rules the address out settles the request: the correlator

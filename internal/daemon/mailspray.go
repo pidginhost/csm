@@ -107,6 +107,12 @@ type sprayVerdict struct {
 	BlockTTL time.Duration // block length of an enforce mode block; 0 is the ordinary length
 }
 
+// A simultaneous fast or slow block still applies if the address gains
+// standing while the finding waits for dispatch.
+func (v *sprayVerdict) breadthOnly(perIPBlock int) bool {
+	return perIPBlock < 0 && v.Block && (v.Rule == sprayRuleBreadth || v.Rule == sprayRuleMissingMailbox)
+}
+
 // sprayStaleSpread is how long before a login the failures on its mailbox
 // must have started for the stale password advisory (4d). A user who
 // mistypes and retries within the hour is not news.
@@ -150,7 +156,7 @@ type sprayIP struct {
 	untracked       time.Time              // latest untrusted failure refused at the name cap
 	revokedOverflow time.Time              // latest crack refused at the name cap; survives release
 	verdictAt       time.Time
-	observedAt      time.Time // last observe mode block verdict
+	observedAt      time.Time // last spray advisory in either mode
 	observedNames   int       // untrusted names it listed
 	lastSeen        time.Time
 }
@@ -158,7 +164,10 @@ type sprayIP struct {
 // spraySource is one address's verdict cadence. Blocks target the address,
 // so an IPv6 /64 shares evidence but each of its addresses draws and is
 // suppressed from verdicts on its own.
-type spraySource struct{ blockUntil, compromiseUntil time.Time }
+type spraySource struct {
+	blockUntil, compromiseUntil time.Time
+	advisoryOnly                bool // the last report must not suppress a block after standing is lost
+}
 
 func (s spraySource) lapse() time.Time {
 	if s.blockUntil.After(s.compromiseUntil) {
@@ -349,15 +358,16 @@ func (m *mailSpray) trackerFailure(ip, mailbox string, exist mailboxExistence, e
 		networks = m.corroborate(mailbox, ip, now)
 	}
 	src := e.sources[ip]
-	if m.cfg.Mode == sprayOff || now.Before(src.blockUntil) {
+	suppressed := now.Before(src.blockUntil)
+	if m.cfg.Mode == sprayOff || (suppressed && (m.cfg.Mode == sprayObserve || !src.advisoryOnly)) {
 		return nil
 	}
 
 	untrusted := m.untrusted(e, key, now)
 	if end, ok := m.blocks[ip]; ok && m.cfg.Mode == sprayEnforce && !now.After(end.Add(m.cfg.Window)) {
-		src.blockUntil = now.Add(m.cfg.Suppression)
+		src.blockUntil, src.advisoryOnly = now.Add(m.cfg.Suppression), false
 		e.setSource(ip, src)
-		return m.verdict(e, ip, sprayRuleRepeat, true, "", untrusted, now)
+		return m.verdict(e, ip, sprayVerdict{Rule: sprayRuleRepeat, Block: true, Targets: untrusted}, m.isCustomer(ip), now)
 	}
 	missing := m.cfg.MissingNetworks > 0 && exist == mailboxMissing &&
 		networks >= m.cfg.MissingNetworks && m.keyTrustCount(key, "", 1, now) == 0
@@ -375,17 +385,17 @@ func (m *mailSpray) trackerFailure(ip, mailbox string, exist mailboxExistence, e
 		missing = false
 	}
 	// Without a block, an IP over the bar keeps failing.
-	if (customer || m.cfg.Mode == sprayObserve) && !e.noteObserved(len(untrusted), now, m.cfg.Window) {
+	advisory := customer || m.cfg.Mode == sprayObserve
+	if advisory && (suppressed || !e.noteObserved(len(untrusted), now, m.cfg.Window)) {
 		return nil
 	}
-	src.blockUntil = now.Add(m.cfg.Suppression)
+	src.blockUntil, src.advisoryOnly = now.Add(m.cfg.Suppression), advisory
 	e.setSource(ip, src)
+	v := sprayVerdict{Rule: sprayRuleBreadth, Block: !customer, Targets: untrusted}
 	if missing {
-		v := m.verdict(e, ip, sprayRuleMissingMailbox, true, mailbox, untrusted, now)
-		v.Networks = networks
-		return v
+		v.Rule, v.Mailbox, v.Networks = sprayRuleMissingMailbox, mailbox, networks
 	}
-	return m.verdict(e, ip, sprayRuleBreadth, !customer, "", untrusted, now)
+	return m.verdict(e, ip, v, customer, now)
 }
 
 // isCustomer reports whether ip has customer standing. Caller holds mu.
@@ -480,7 +490,7 @@ func (m *mailSpray) success(ip, mailbox string, learn, standing bool) (clean boo
 		if m.cfg.Mode == sprayOff || hadTrust || e == nil || !e.staleFailures(mailbox, now, m.cfg.Window) {
 			return true, nil
 		}
-		return true, m.verdict(e, ip, sprayRuleSingleMailboxSuccess, false, mailbox, []string{mailbox}, now)
+		return true, m.verdict(e, ip, sprayVerdict{Rule: sprayRuleSingleMailboxSuccess, Mailbox: mailbox, Targets: []string{mailbox}}, false, now)
 	}
 
 	src := e.sources[ip]
@@ -499,7 +509,8 @@ func (m *mailSpray) success(ip, mailbox string, learn, standing bool) (clean boo
 	}
 	src.compromiseUntil = now.Add(m.cfg.Suppression)
 	e.setSource(ip, src)
-	return false, m.verdict(e, ip, rule, block, mailbox, untrusted, now)
+	verdict := sprayVerdict{Rule: rule, Block: block, Mailbox: mailbox, Targets: untrusted}
+	return false, m.verdict(e, ip, verdict, block && m.isCustomer(ip), now)
 }
 
 // trustPredatesFailures reports whether k holds live trust that began
@@ -1090,7 +1101,7 @@ func exportSprayIP(e *sprayIP) store.MailSprayIP {
 	if len(e.sources) > 0 {
 		s.Sources = make(map[string]store.MailSpraySource, len(e.sources))
 		for ip, src := range e.sources {
-			s.Sources[ip] = store.MailSpraySource{SuppressedUntil: src.blockUntil, CompromiseUntil: src.compromiseUntil}
+			s.Sources[ip] = store.MailSpraySource{SuppressedUntil: src.blockUntil, AdvisoryOnly: src.advisoryOnly, CompromiseUntil: src.compromiseUntil}
 		}
 	}
 	return s
@@ -1235,8 +1246,12 @@ func (m *mailSpray) loadIP(e *sprayIP, key string, s store.MailSprayIP, cutoff, 
 		e.revokedOverflow = sprayLatest(e.revokedOverflow, r)
 	}
 	if o := sprayNotAfter(s.ObservedAt, now); !o.Before(cutoff) {
-		e.observedAt = sprayLatest(e.observedAt, o)
-		e.observedNames = max(e.observedNames, min(max(s.ObservedNames, 0), maxSprayNamesPerIP))
+		// When old IPv6 address keys merge, compare new evidence to
+		// the most recent report, even if an older one named more.
+		n := min(max(s.ObservedNames, 0), maxSprayNamesPerIP)
+		if o.After(e.observedAt) || (o.Equal(e.observedAt) && n > e.observedNames) {
+			e.observedAt, e.observedNames = o, n
+		}
 	}
 	limit := now.Add(m.cfg.Suppression)
 	for addr, saved := range s.Sources {
@@ -1245,7 +1260,10 @@ func (m *mailSpray) loadIP(e *sprayIP, key string, s store.MailSprayIP, cutoff, 
 		}
 		ip := sprayAddr(addr)
 		src := e.sources[ip]
-		src.blockUntil = sprayLatest(src.blockUntil, sprayNotAfter(saved.SuppressedUntil, limit))
+		until := sprayNotAfter(saved.SuppressedUntil, limit)
+		if until.After(src.blockUntil) || (until.Equal(src.blockUntil) && !saved.AdvisoryOnly) {
+			src.blockUntil, src.advisoryOnly = until, saved.AdvisoryOnly
+		}
 		src.compromiseUntil = sprayLatest(src.compromiseUntil, sprayNotAfter(saved.CompromiseUntil, limit))
 		e.setSource(ip, src)
 	}
@@ -1655,7 +1673,7 @@ func (e *sprayIP) noteWeakAlert(mailbox string, now time.Time, window time.Durat
 	return true
 }
 
-// noteObserved reports whether an observe mode block verdict naming n
+// noteObserved reports whether a spray advisory naming n
 // untrusted mailboxes may fire, and records it: once per window, or sooner
 // when n grows past what the last one listed.
 func (e *sprayIP) noteObserved(n int, now time.Time, window time.Duration) bool {
@@ -1912,21 +1930,20 @@ func (m *mailSpray) untrusted(e *sprayIP, key string, now time.Time) []string {
 
 // verdict builds ip's verdict. An enforce mode block with a length leaves
 // a marker for ip until the block ends.
-func (m *mailSpray) verdict(e *sprayIP, ip string, rule sprayRule, block bool, mailbox string, untrusted []string, now time.Time) *sprayVerdict {
-	v := &sprayVerdict{Rule: rule, Block: block, Mailbox: mailbox, Targets: untrusted}
-	// A customer's address is blocked for the ordinary length, unmarked.
-	if block && m.cfg.Mode == sprayEnforce && !m.isCustomer(ip) {
+func (m *mailSpray) verdict(e *sprayIP, ip string, v sprayVerdict, customer bool, now time.Time) *sprayVerdict {
+	// Use the same standing decision for the rule and its block length.
+	if v.Block && m.cfg.Mode == sprayEnforce && !customer {
 		v.BlockTTL = m.cfg.BlockTTL
 		if v.BlockTTL > 0 {
 			m.noteBlock(ip, now.Add(v.BlockTTL))
 		}
 	}
-	if len(untrusted) > maxMailTargetsListed {
-		v.Targets = untrusted[:maxMailTargetsListed:maxMailTargetsListed]
-		v.Extra = len(untrusted) - maxMailTargetsListed
+	if len(v.Targets) > maxMailTargetsListed {
+		v.Extra = len(v.Targets) - maxMailTargetsListed
+		v.Targets = v.Targets[:maxMailTargetsListed:maxMailTargetsListed]
 	}
 	e.verdictAt = now
-	return v
+	return &v
 }
 
 // corroborate notes that ip's network tried the missing name and returns how

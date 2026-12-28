@@ -45,6 +45,7 @@ type localBlockClaim struct {
 	EngineStart time.Time    `json:"engine_start,omitzero"`
 	At          time.Time    `json:"at"`
 	Cause       *alert.Cause `json:"cause,omitempty"`
+	Customer    bool         `json:"customer,omitempty"`
 }
 
 // Admission copies the firewall timestamps. Legacy records its start after
@@ -332,21 +333,29 @@ func claimLocalBlock(cfg *config.Config, blocker IPBlocker, state *blockState, c
 
 func (claims *centralBlocks) settleLocalBlock(cfg *config.Config, blocker IPBlocker, row *blockedIP, c centralBlock, cause *alert.Cause, expected *firewall.BlockedEntry, progress func()) []alert.Finding {
 	ip := normalizeBlockIP(row.IP)
-	replay := c.Local != nil
+	previous := c.Local
+	replay := previous != nil
 	if !replay {
-		c.Local = &localBlockClaim{At: autoBlockNow(), Cause: cause}
+		c.Local = &localBlockClaim{At: autoBlockNow(), Cause: cause, Customer: CustomerStanding(ip)}
 		if expected != nil {
 			c.Local.EngineStart = expected.BlockedAt
 		}
+	} else if !previous.Customer && CustomerStanding(ip) {
+		// If another write fails, preserve the decision made on this retry.
+		claim := *previous
+		claim.Customer = true
+		c.Local = &claim
+	}
+	if c.Local != previous {
 		claims.put(ip, c)
 		if err := saveCentralBlocks(cfg.StatePath, claims); err != nil {
 			fmt.Fprintf(os.Stderr, "autoblock: deferring local claim: %v\n", err)
-			c.Local = nil
+			c.Local = previous
 			claims.put(ip, c)
 			return nil
 		}
 	}
-	expiry, notice, done := settleClaimStrike(cfg, blocker, ip, c, replay, expected, progress)
+	expiry, notice, done := claims.settleClaimStrike(cfg, blocker, ip, c, replay, expected, progress)
 	if !done {
 		return nil
 	}
@@ -400,7 +409,7 @@ func legacyFirewallRow(b IPBlocker, ip string) (*firewall.BlockedEntry, bool) {
 	return nil, false
 }
 
-func settleClaimStrike(cfg *config.Config, blocker IPBlocker, ip string, c centralBlock, replay bool, expected *firewall.BlockedEntry, progress func()) (time.Time, string, bool) {
+func (claims *centralBlocks) settleClaimStrike(cfg *config.Config, blocker IPBlocker, ip string, c centralBlock, replay bool, expected *firewall.BlockedEntry, progress func()) (time.Time, string, bool) {
 	end := c.Local.At.Add(admission.LongLifetime)
 	enabled := cfg.AutoResponse.PermBlock && !c2Listed(cfg, ip)
 	// A policy reload can change whether an extension is due after the
@@ -433,8 +442,17 @@ func settleClaimStrike(cfg *config.Config, blocker IPBlocker, ip string, c centr
 	if replay && tracker.LongEnds[ip].Equal(end) {
 		return end, "", true
 	}
-	if !due || CustomerStanding(ip) {
+	// A replay can recover an extension above, but losing standing since
+	// the claim cannot turn an ordinary strike into a new extension.
+	if !due || c.Local.Customer {
 		return c.ExpiresAt, "", true
+	}
+	if CustomerStanding(ip) {
+		// A login during the strike write must survive a failed tracker
+		// commit too. The saved claim still identifies the same strike.
+		c.Local.Customer = true
+		claims.put(ip, c)
+		return c.ExpiresAt, "", claims.saveIfChanged(cfg.StatePath) == nil
 	}
 	expiry := c.ExpiresAt
 	var notice string

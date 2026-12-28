@@ -197,15 +197,16 @@ func IncidentCorrelator() *incident.Correlator {
 			}
 		}
 		incidentCorrelator = incident.NewCorrelator(incident.CorrelatorConfig{
-			Persist:           persist,
-			OpenThreshold:     incidentOpenThreshold,
-			SpraySuppression:  spray,
-			AutoBlock:         autoBlock,
-			IsWhitelisted:     whitelisted,
-			AddressEvidence:   checks.AddressEvidence,
-			UnverifiedAddress: checks.UnverifiedAddress,
-			CustomerStanding:  checks.CustomerStanding,
-			Root:              prepareIncidentRoot,
+			Persist:            persist,
+			OpenThreshold:      incidentOpenThreshold,
+			SpraySuppression:   spray,
+			AutoBlock:          autoBlock,
+			IsWhitelisted:      whitelisted,
+			AddressEvidence:    checks.AddressEvidence,
+			UnverifiedAddress:  checks.UnverifiedAddress,
+			CustomerStanding:   checks.CustomerStanding,
+			CurrentBlockExpiry: func() time.Duration { return globalCfgForIncidents().BlockExpiryDuration() },
+			Root:               prepareIncidentRoot,
 			CanSprayBlock: func() bool {
 				cfg := globalCfgForIncidents()
 				return cfg != nil && cfg.AutoResponse.Enabled && cfg.AutoResponse.BlockIPs

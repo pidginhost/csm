@@ -2,6 +2,8 @@ package incident
 
 import (
 	"cmp"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -13,6 +15,13 @@ type blockCall struct {
 	inc     *Incident
 	request BlockRequest
 	applied *AppliedBlock
+	// The blocker can shorten a request under the block state lock.
+	// Publish before admission can deliver, without taking the correlator lock.
+	customerTTL atomic.Int64
+}
+
+func (call *blockCall) selected() BlockRequest {
+	return call.request.limited(time.Duration(call.customerTTL.Load()))
 }
 
 func (c *Correlator) blockCallLocked(inc *Incident) *blockCall {
@@ -24,13 +33,13 @@ func (c *Correlator) blockCallLocked(inc *Incident) *blockCall {
 }
 
 func (c *Correlator) finishBlockLocked(inc *Incident, call *blockCall, answer BlockAnswer) *queuedPersist {
-	r := call.request
+	r := call.selected()
 	switch answer {
 	case BlockLive:
 		inc.placeBlock(r, r.At, r.At.Add(r.TTL))
 	case BlockPending:
 		if b := call.applied; b != nil {
-			inc.placeBlock(r, b.At, b.ExpiresAt)
+			inc.placeBlock(r.limited(b.CustomerTTL), b.At, b.ExpiresAt)
 			return c.queueBlockSaveLocked(inc)
 		}
 		inc.waitForBlock(r)
@@ -67,14 +76,26 @@ func (inc *Incident) placeBlock(request BlockRequest, at, expires time.Time) {
 	inc.clearBlockRequests()
 }
 
+// An outbox delivery can outlive the standing that shortened a request.
+// Use the limit selected at hand-off or reservation.
+func (r BlockRequest) limited(ttl time.Duration) BlockRequest {
+	if ttl > 0 && ttl < r.TTL {
+		if prefix, ok := strings.CutSuffix(r.Details, blockDurationLabel(r.TTL)); ok {
+			r.Details = prefix + blockDurationLabel(ttl)
+		}
+		r.TTL = ttl
+	}
+	return r
+}
+
 func (inc *Incident) settleBlock(b AppliedBlock) bool {
 	if b.answers(inc.BlockRequest) {
-		inc.placeBlock(inc.BlockRequest, b.At, b.ExpiresAt)
+		inc.placeBlock(inc.BlockRequest.limited(b.CustomerTTL), b.At, b.ExpiresAt)
 		return true
 	}
 	for _, r := range inc.EarlierBlockRequests {
 		if b.answers(r) {
-			inc.placeBlock(r, b.At, b.ExpiresAt)
+			inc.placeBlock(r.limited(b.CustomerTTL), b.At, b.ExpiresAt)
 			return true
 		}
 	}
@@ -121,7 +142,7 @@ func (c *Correlator) BlocksApplied(blocks []AppliedBlock) bool {
 		}
 		if call := c.blockCallLocked(inc); call != nil {
 			for _, b := range byIP[call.request.IP] {
-				if b.answers(call.request) {
+				if b.answers(call.selected()) {
 					call.applied = &b
 					ready = false
 					break
