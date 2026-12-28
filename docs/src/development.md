@@ -51,7 +51,7 @@ CGO_LDFLAGS="$(pkg-config --libs --static yara_x_capi)" go build -tags yara ./cm
 
 ### The default CI suite
 
-The default CI job runs every package twice in sequence. The first run checks for races and supplies the [test report](#test-and-gate-reports). The second collects atomic coverage for the same internal packages as the integration suite. Both runs must pass. Each has a 45-minute timeout per package and uses fresh results. To reproduce them on Linux, run these commands.
+CI runs every package twice, in two jobs. The `test` job checks for races and supplies the [test report](#test-and-gate-reports). The `test:coverage` job collects atomic coverage for the same internal packages as the integration suite. Both must pass. Each has a 45-minute timeout per package and uses fresh results. To reproduce them on Linux, run these commands.
 
 ```bash
 go test -race -count=1 -timeout=45m ./...
@@ -293,7 +293,7 @@ Inside the integration job, the Ubuntu package index update is retried while the
 
 Every lint, test and integration job keeps a machine-readable report. Analyzers write SARIF. Each job that produces a `go test -json` stream records its final size alongside it so a cut between packages is detectable. Integration keeps verbose test logs with coverage results. Jobs whose existing artifacts hold no such report write one to `gate-results/`.
 
-The default test job saves the race run in `gate-results/unit.jsonl`. Its package events include elapsed times. The coverage run saves package times in `gate-results/coverage.txt`. The release report counts each test once. To print the failures from a saved race run, use this command.
+The `test` job saves the race run in `gate-results/unit.jsonl`. Its package events include elapsed times. The `test:coverage` job saves package times in `gate-results/coverage.txt` and the total in `gate-results/coverage-total.txt`. The release report counts each test once and lists the coverage run as a gate. To print the failures from a saved race run, use this command.
 
 ```bash
 go run ./scripts/testgate -failures gate-results/unit.jsonl
@@ -303,11 +303,22 @@ The tag pipeline builds the [published test results](#published-test-results) fr
 
 ### Coverage
 
-The test job uses `gocover-cobertura -strict`, so unresolved package information fails coverage conversion. A successful test job must include every covered package in its report.
+The `test:coverage` job uses `gocover-cobertura -strict`, so unresolved package information fails coverage conversion. A successful run must include every covered package in its report.
 
 ### The govulncheck pin
 
 Keep govulncheck at v1.9.0 in the Makefile and CI tools image for Go 1.27.4. Version v1.10.0 fails to type-check that toolchain's standard library with "requires go1.27 or later" errors. Recheck that failure before lifting the pin.
+
+### Where the heavy tests run
+
+Two hosts share the heavy tests, and each runs one at a time. Two at once starve each other and fail tests with short deadlines.
+
+| Host | Resource group | Jobs |
+|------|----------------|------|
+| runner1 | `heavy-tests` | `test`, `test:production` |
+| runner2 | `heavy-tests-runner2` | `test:coverage`, `test:clean-corpus`, `test:attack-corpus` |
+
+runner1 has the faster CPU. Keep tests with tight time limits there.
 
 ### Gates every pipeline runs
 
@@ -322,7 +333,7 @@ More detail is on these pages:
 
 ### Rule scan time budget
 
-The job that runs the [clean-corpus gate](clean-corpus.md) also measures the shipped rules against long uninterrupted base64, hex and word runs, dense variable calls, and PDF-shaped streams. A rule with no literal atom to match on can still pass match tests while stalling mail delivery.
+The `test:production` job also measures the shipped rules against long uninterrupted base64, hex and word runs, dense variable calls, and PDF-shaped streams. A rule with no literal atom to match on can still pass match tests while stalling mail delivery.
 
 The job scores scan time this way:
 
@@ -330,7 +341,7 @@ The job scores scan time this way:
 - Each attempt has a 10-second engine timeout. A timeout never counts as a completed scan.
 - A cold timeout alone cannot fail the gate. Both scored attempts timing out fails it.
 
-The job shares the heavy-test resource group, to avoid competing with other heavy tests in this project.
+The job runs in the resource group of its host, so no other heavy test of this project runs next to it. The limit belongs to that host. A slower one would fail rules that are within it.
 
 Investigate slow rules with `yr scan --profiling`. Run the gate and its fixture and timing checks locally with YARA-X installed:
 

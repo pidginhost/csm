@@ -65,6 +65,7 @@ func passingReports() map[string]string {
 		"gosec.sarif":                                     cleanSARIF,
 		"gate-results/gosec-tagged.sarif":                 cleanSARIF,
 		"gate-results/govulncheck.sarif":                  strings.Replace(cleanSARIF, "gosec", "govulncheck", 1),
+		"gate-results/coverage-total.txt":                 "total:\t\t\t\t(statements)\t\t80.5%\n",
 		"gate-results/fixtures.txt":                       "282 fixture file(s) checked; no disallowed IPv4 literals.\n4000 file(s) scanned for private terms; none found.\n",
 		"gate-results/promtool.txt":                       "Checking docs/src/examples/prometheus-scrape.yml\n SUCCESS: docs/src/examples/prometheus-scrape.yml is valid prometheus config file syntax\n\n",
 		"gate-results/parsers.txt":                        "Parser inventory: 900 parsers, 500 reached by their fuzz target.\n",
@@ -124,6 +125,7 @@ Integration, cPanel        pass    1       1        0       almalinux 8.10  4.18
 GATE                                RESULT
 cPanel package install and upgrade  pass
 Packaged service under systemd      pass
+Unit tests with coverage            pass
 Lint                                pass
 Lint, all build tags                pass
 Security analysis                   pass
@@ -141,7 +143,7 @@ Waivers: none
 	if log != text {
 		t.Errorf("the job log shows a different summary:\n%s", log)
 	}
-	const wantLine = "Test results: 8 suites and 10 gates passed, with 11 tests passed and 5 skipped. " +
+	const wantLine = "Test results: 8 suites and 11 gates passed, with 11 tests passed and 5 skipped. " +
 		"Platforms: almalinux 9.7, ubuntu 24.04, almalinux 8.10. " +
 		"Kernels: 5.14.0-611.49.2.el9_7.x86_64, 6.8.0-90-generic, 4.18.0-553.186.1.el8_10.x86_64.\n"
 	if line != wantLine {
@@ -169,7 +171,7 @@ func TestSummaryShowsTheWaiverWithItsReason(t *testing.T) {
 		}
 	}
 	// GitHub renders the line as Markdown, so the reason must not add markup.
-	for _, want := range []string{"7 suites and 9 gates passed", "Waived: cPanel (cPanel test server is down for maintenance)."} {
+	for _, want := range []string{"7 suites and 10 gates passed", "Waived: cPanel (cPanel test server is down for maintenance)."} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line misses %q: %s", want, line)
 		}
