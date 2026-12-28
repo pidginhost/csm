@@ -726,10 +726,16 @@ func evaluateDistroEOL(info platform.Info, prettyName string, now time.Time) []s
 
 	releases, known := distroSupportEnds[info.OS]
 	if !known {
-		return []store.AuditResult{{
-			Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
-			Status: "warn", Message: fmt.Sprintf("%s — no EOL policy configured for this distro", prettyName),
-		}}
+		// Fedora and derivatives publish their own support window. Never
+		// compare their version numbers with those of a parent distribution.
+		end, err := time.Parse(time.DateOnly, info.SupportEnd)
+		if err != nil {
+			return []store.AuditResult{{
+				Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
+				Status: "warn", Message: fmt.Sprintf("%s — no valid support end date for this distro", prettyName), NotChecked: true,
+			}}
+		}
+		releases = map[string]distroSupport{majorStr: {ends: end}}
 	}
 
 	release := majorStr
@@ -800,7 +806,7 @@ func readOSReleasePretty() string {
 func checkUnnecessaryServices() []store.AuditResult {
 	badServices := []string{
 		"avahi-daemon", "bluetooth", "cups", "cupsd", "gdm",
-		"ModemManager", "packagekit", "rpcbind", "wpa_supplicant", "firewalld",
+		"ModemManager", "packagekit", "rpcbind", "wpa_supplicant",
 	}
 
 	out, err := auditRunCmd("systemctl", "list-unit-files", "--state=enabled", "--no-pager", "--no-legend")

@@ -28,9 +28,9 @@ func CheckKernelReboot(ctx context.Context, _ *config.Config, _ *state.Store) []
 
 func checkKernelReboot(ctx context.Context, info platform.Info) []alert.Finding {
 	query := rpmKernels
-	switch {
-	case info.IsRHELFamily():
-	case info.IsDebianFamily():
+	switch info.PackageFormat() {
+	case platform.FormatRPM:
+	case platform.FormatDeb:
 		query = debianKernels
 	default:
 		markCheckSkipped(ctx, kernelRebootCheck)
@@ -60,7 +60,7 @@ func checkKernelReboot(ctx context.Context, info platform.Info) []alert.Finding 
 	newest, newestBase := running, runningBase
 	var newestBuild string
 	newer := kernelVersionNewer
-	if info.IsDebianFamily() {
+	if info.PackageFormat() == platform.FormatDeb {
 		newer = func(a, b string) bool { return compareDebVersion(a, b) > 0 }
 	}
 	for _, kernel := range kernels {
@@ -254,7 +254,7 @@ func kernelCareCovers(info platform.Info, installed, build string) bool {
 		// .lve.el8. Match from the first architecture so a second one
 		// cannot turn a different kernel into a match.
 		arch := kernelFlavour.FindString(flavour)
-		if !info.IsRHELFamily() || !rpmArch.MatchString(arch) || strings.TrimSuffix(flavour, arch) != other {
+		if info.PackageFormat() != platform.FormatRPM || !rpmArch.MatchString(arch) || strings.TrimSuffix(flavour, arch) != other {
 			return false
 		}
 	}

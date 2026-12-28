@@ -200,6 +200,7 @@ overrides:
   rpm:
     depends:
       - systemd
+      - hostname
     recommends:
       - audit
       - logrotate

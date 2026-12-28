@@ -70,7 +70,7 @@ func newDNFHost(t *testing.T, capture osUpdateCapture) *dnfHost {
 			}
 			line := name + " " + strings.Join(args, " ")
 			h.commands = append(h.commands, line)
-			for section, marker := range map[string]string{"updateinfo": " updateinfo ", "upgrades": " repoquery ", "repos": " repolist "} {
+			for section, marker := range map[string]string{"updateinfo": " updateinfo ", "advisory": " advisory ", "upgrades": " repoquery ", "repos": " repolist "} {
 				if strings.Contains(line, marker) {
 					return []byte(h.capture[section]), h.fail[section]
 				}
@@ -634,5 +634,62 @@ func TestOSUpdatesAlertAgainOnlyForAWorseRating(t *testing.T) {
 	worse := osUpdatesFinding([]osUpdate{{"a.noarch", "2", "Moderate"}, {"b.noarch", "2", "Critical"}})
 	if one.Key() != two.Key() || one.Key() == worse.Key() {
 		t.Fatalf("keys %q, %q, %q", one.Key(), two.Key(), worse.Key())
+	}
+}
+
+func TestFedoraDNF5SecurityUpdates(t *testing.T) {
+	// Captured fields from Fedora 44. DNF5 caches the zchunk variant of
+	// updateinfo and writes its solver files inside each repo directory.
+	h := newDNFHost(t, osUpdateCapture{
+		"repos": "repo id               repo name\nupdates               Fedora 44 - aarch64 - Updates\n",
+		"advisory": `[
+          {"name":"FEDORA-2026-09fb7171e0","type":"security","severity":"Important","nevra":"dnf5-plugins-5.4.10.0-1.fc44.aarch64","buildtime":1797470667}
+        ]`,
+		"upgrades": "csm updates dnf5-plugins 5.4.10.0-1.fc44 aarch64\ncsm updates curl 8.18.0-17.fc44 aarch64\n",
+	})
+	repo := h.repo("updates", "7608c6d2bd2ece7d", false, time.Hour)
+	index := `<repomd><data type="updateinfo"><location href="repodata/a.xml.zst"/></data><data type="updateinfo_zck"><location href="repodata/b.xml.zck"/></data></repomd>`
+	for file, content := range map[string]string{"repomd.xml": index, "b.xml.zck": "cached"} {
+		if err := os.WriteFile(filepath.Join(repo, "repodata", file), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := cmdExec.(*mockCmd)
+	inner := runner.runContextStdout
+	runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "dnf" {
+			var cache string
+			for _, arg := range args {
+				if value, ok := strings.CutPrefix(arg, "--setopt=cachedir="); ok {
+					cache = value
+				}
+			}
+			if cache == "" || cache == h.cache || !slices.Contains(args, "-C") || !slices.Contains(args, "--setopt=system_cachedir="+cache) || !slices.Contains(args, "--setopt=persistdir="+cache) {
+				t.Errorf("DNF5 must use a private cache and offline mode: %v", args)
+			}
+			if slices.Contains(args, "advisory") {
+				dest := filepath.Join(cache, filepath.Base(repo))
+				if st, err := os.Lstat(dest); err != nil || !st.IsDir() {
+					t.Fatal("solver directory is not private")
+				}
+				if target, err := os.Readlink(filepath.Join(dest, "repodata")); err != nil || target != filepath.Join(repo, "repodata") || !slices.Contains(args, "--json") {
+					t.Fatalf("metadata or JSON option missing: %q, %v", target, args)
+				}
+			}
+			if slices.Contains(args, "repoquery") && !strings.HasSuffix(args[len(args)-1], `\n`) {
+				t.Error("missing DNF5 row separator")
+			}
+		}
+		return inner(ctx, name, args...)
+	}
+	pending, gaps, err := dnfSecurityUpdates(context.Background(), h.cache, true)
+	want := []osUpdate{{"dnf5-plugins.aarch64", "5.4.10.0-1.fc44", "Important"}}
+	if err != nil || len(gaps) != 0 || !slices.Equal(pending, want) {
+		t.Fatalf("updates %v, gaps %v, err %v", pending, gaps, err)
+	}
+	for _, bad := range []string{"", "null", "[{}]", `[{"type":"security","nevra":"bad"}]`} {
+		if _, _, err := advisoryVersions([]string{bad}, true); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }

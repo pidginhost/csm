@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -47,16 +48,20 @@ func CheckOSUpdates(ctx context.Context, _ *config.Config, _ *state.Store) []ale
 }
 
 func checkOSUpdates(ctx context.Context, info platform.Info) []alert.Finding {
-	query := dnfSecurityUpdates
-	switch {
-	case info.IsRHELFamily():
-	case info.IsDebianFamily():
-		query = aptSecurityUpdates
+	var pending []osUpdate
+	var gaps []string
+	var err error
+	switch info.PackageManager() {
+	case platform.ManagerDNF:
+		pending, gaps, err = dnfSecurityUpdates(ctx, dnfSystemCache, false)
+	case platform.ManagerDNF5:
+		pending, gaps, err = dnfSecurityUpdates(ctx, "/var/cache/libdnf5", true)
+	case platform.ManagerAPT:
+		pending, gaps, err = aptSecurityUpdates(ctx)
 	default:
 		markCheckSkipped(ctx, osUpdatesCheck)
 		return nil
 	}
-	pending, gaps, err := query(ctx)
 	if err != nil {
 		// Earlier findings stay until a query succeeds.
 		markCheckIncomplete(ctx, osUpdatesCheck)
@@ -149,7 +154,8 @@ var (
 	debName        = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]*(?::[a-z0-9][a-z0-9-]*)?$`)
 	dnfRepoDir     = regexp.MustCompile(`^(.+)-[0-9a-f]{16}$`)
 	dnfSolverFile  = regexp.MustCompile(`^(.+)(?:\.solv|-[a-zA-Z0-9_]+\.solvx)$`)
-	dnfAdvisoryRow = regexp.MustCompile(`^\S+ +(\w+)/Sec\. +(\S+)-([^-\s]+-[^-\s]+)\.([^.\s-]+)$`)
+	dnfAdvisoryRow = regexp.MustCompile(`^\S+ +(\w+)/Sec\. +(\S+)$`)
+	dnfNEVRA       = regexp.MustCompile(`^(\S+)-([^-\s]+-[^-\s]+)\.([^.\s-]+)$`)
 )
 
 func validDebPackage(s string) bool { return len(s) <= 255 && debName.MatchString(s) }
@@ -167,8 +173,8 @@ type dnfRepo struct {
 
 // Keep dnf's locks, logs and rebuilt indexes private. Only link metadata
 // for enabled repositories. The system cache also holds obsolete entries.
-func privateDNFCache(ctx context.Context, dir string, enabled map[string]bool) (map[string]dnfRepo, error) {
-	entries, err := osFS.ReadDir(dnfSystemCache)
+func privateDNFCache(ctx context.Context, root, dir string, enabled map[string]bool, dnf5 bool) (map[string]dnfRepo, error) {
+	entries, err := osFS.ReadDir(root)
 	if err != nil {
 		return nil, errors.New("no package metadata")
 	}
@@ -194,7 +200,7 @@ func privateDNFCache(ctx context.Context, dir string, enabled map[string]bool) (
 		if !entry.IsDir() {
 			return nil, errors.New("invalid repository directory")
 		}
-		index, err := dnfRepoIndex(name)
+		index, err := dnfRepoIndex(root, name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -211,27 +217,36 @@ func privateDNFCache(ctx context.Context, dir string, enabled map[string]bool) (
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		advisories, err := hasUpdateInfo(filepath.Join(dnfSystemCache, repo.name, "repodata"))
+		advisories, err := hasUpdateInfo(filepath.Join(root, repo.name, "repodata"))
 		if err != nil {
 			return nil, fmt.Errorf("cannot read metadata for repository %s", id)
 		}
 		repo.advisories = advisories
 		repos[id] = repo
-		links = append(links, repo.name)
+		if dnf5 {
+			// DNF5 builds solv/ inside each repository. Keep the directory
+			// private and share only the downloaded metadata.
+			if err := os.Mkdir(filepath.Join(dir, repo.name), 0700); err != nil {
+				return nil, errors.New("cannot prepare private repository directory")
+			}
+			links = append(links, filepath.Join(repo.name, "repodata"))
+		} else {
+			links = append(links, repo.name)
+		}
 	}
 	for _, name := range links {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := os.Symlink(filepath.Join(dnfSystemCache, name), filepath.Join(dir, name)); err != nil {
+		if err := os.Symlink(filepath.Join(root, name), filepath.Join(dir, name)); err != nil {
 			return nil, errors.New("cannot link repository metadata")
 		}
 	}
 	return repos, nil
 }
 
-func dnfRepoIndex(name string) (os.FileInfo, error) {
-	repodata := filepath.Join(dnfSystemCache, name, "repodata")
+func dnfRepoIndex(root, name string) (os.FileInfo, error) {
+	repodata := filepath.Join(root, name, "repodata")
 	info, err := osFS.Lstat(repodata)
 	if err != nil {
 		return nil, err
@@ -265,23 +280,32 @@ func hasUpdateInfo(dir string) (bool, error) {
 	if err != nil || truncated || xml.Unmarshal(raw, &index) != nil {
 		return false, errors.New("invalid repository metadata")
 	}
+	listed := false
 	for _, data := range index.Data {
-		if data.Type == "updateinfo" {
+		if data.Type == "updateinfo" || data.Type == "updateinfo_zck" {
+			listed = true
 			name := filepath.Base(data.Location.Href)
 			if data.Location.Href != "repodata/"+name || name == "." || name == ".." {
 				return false, errors.New("invalid advisory location")
 			}
 			st, err := osFS.Lstat(filepath.Join(dir, name))
+			// Fedora advertises both zstd and zchunk. Only one is cached.
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 				return false, errors.New("missing or unreadable advisories")
 			}
 			return true, nil
 		}
 	}
+	if listed {
+		return false, errors.New("missing advisory metadata")
+	}
 	return false, nil
 }
 
-func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
+func dnfSecurityUpdates(ctx context.Context, root string, dnf5 bool) ([]osUpdate, []string, error) {
 	if _, err := cmdExec.LookPath("dnf"); err != nil {
 		return nil, nil, errors.New("dnf is not available")
 	}
@@ -302,6 +326,9 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 	// Plugins stay on: some vendors publish their repositories through one.
 	dnf := func(args ...string) ([]string, error) {
 		opts := []string{"-q", "-C", "--setopt=cachedir=" + cache, "--setopt=logdir=" + cache}
+		if dnf5 {
+			opts = append(opts, "--setopt=system_cachedir="+cache, "--setopt=persistdir="+cache)
+		}
 		return queryLines(ctx, "dnf", append(opts, args...)...)
 	}
 	lines, err := dnf("repolist", "--enabled")
@@ -320,7 +347,7 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 		}
 		enabled[id] = true
 	}
-	repos, err := privateDNFCache(ctx, cache, enabled)
+	repos, err := privateDNFCache(ctx, root, cache, enabled, dnf5)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -359,30 +386,28 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 		}
 		return out, queryErr
 	}
-	advisories, err := query("updateinfo", "list", "--security", "--updates")
+	advisoryArgs := []string{"updateinfo", "list", "--security", "--updates"}
+	format := inventoryMark + "%{repoid} %{name} %{evr} %{arch}"
+	if dnf5 {
+		advisoryArgs = []string{"advisory", "list", "--security", "--updates", "--json"}
+		format += `\n`
+	}
+	advisories, err := query(advisoryArgs...)
 	if err != nil {
 		return nil, gaps, err
 	}
-	ratings, versions := map[string]string{}, map[string]string{}
-	for _, line := range advisories {
-		row := dnfAdvisoryRow.FindStringSubmatch(line)
-		if row == nil || !validRPMFields(row[2], row[3], row[4]) {
-			return nil, gaps, errors.New("dnf printed an unknown advisory line")
-		}
-		name := row[2] + "." + row[4]
-		ratings[name] = worseRating(ratings[name], row[1])
-		if compareRPMVersion(row[3], versions[name]) > 0 {
-			versions[name] = row[3]
-		}
+	ratings, versions, err := advisoryVersions(advisories, dnf5)
+	if err != nil {
+		return nil, gaps, err
 	}
-	upgrades, err := query("repoquery", "--upgrades", "--latest-limit=1", "--qf", inventoryMark+"%{repoid} %{name} %{evr} %{arch}")
+	upgrades, err := query("repoquery", "--upgrades", "--latest-limit=1", "--qf", format)
 	if err != nil {
 		return nil, gaps, err
 	}
 	// A concurrent refresh can replace the linked metadata between the
 	// two queries. A mixed answer must not clear an earlier warning.
 	for id, repo := range repos {
-		current, err := dnfRepoIndex(repo.name)
+		current, err := dnfRepoIndex(root, repo.name)
 		if err != nil || !sameFileSnapshot(repo.index, current) {
 			return nil, gaps, fmt.Errorf("metadata changed for repository %s", id)
 		}
@@ -408,6 +433,41 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 		pending = append(pending, osUpdate{name, versions[name], rating})
 	}
 	return pending, append(gaps, unratedGaps(unrated)...), omitted
+}
+
+func advisoryVersions(lines []string, dnf5 bool) (map[string]string, map[string]string, error) {
+	type advisory struct {
+		Type     string `json:"type"`
+		Severity string `json:"severity"`
+		NEVRA    string `json:"nevra"`
+	}
+	var entries []advisory
+	if dnf5 {
+		if err := json.Unmarshal([]byte(strings.Join(lines, "\n")), &entries); err != nil || entries == nil {
+			return nil, nil, errors.New("dnf5 printed invalid advisory data")
+		}
+	} else {
+		for _, line := range lines {
+			row := dnfAdvisoryRow.FindStringSubmatch(line)
+			if row == nil {
+				return nil, nil, errors.New("dnf printed an unknown advisory line")
+			}
+			entries = append(entries, advisory{Type: "security", Severity: row[1], NEVRA: row[2]})
+		}
+	}
+	ratings, versions := map[string]string{}, map[string]string{}
+	for _, entry := range entries {
+		row := dnfNEVRA.FindStringSubmatch(entry.NEVRA)
+		if entry.Type != "security" || row == nil || !validRPMFields(row[1], row[2], row[3]) {
+			return nil, nil, errors.New("dnf printed an unknown advisory line")
+		}
+		name := row[1] + "." + row[3]
+		ratings[name] = worseRating(ratings[name], entry.Severity)
+		if versions[name] == "" || compareRPMVersion(row[2], versions[name]) > 0 {
+			versions[name] = row[2]
+		}
+	}
+	return ratings, versions, nil
 }
 
 // unratedGaps names the pending updates that a repository offers without

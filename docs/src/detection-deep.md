@@ -1196,7 +1196,7 @@ CSM can [apply a lost fix again](auto-response.md#lost-hardening-fixes) when an 
 | RHEL family | The repository publishes a security advisory for the update. | High when the worst advisory is Critical or Important, else Warning. The finding names the rating of each package. |
 | Debian and Ubuntu | A release from a security archive is missing, also when a later ordinary update replaced it. | Warning. The archives publish no rating. |
 
-CSM uses downloaded metadata. On RHEL family hosts it reads the installed rpm database and runs dnf in cache-only mode. A private directory links to enabled repositories and keeps the query locks and logs separate. Vendor plugins stay enabled. On Debian family hosts CSM reads APT policy without locking or writing the cache.
+CSM uses downloaded metadata. On RPM hosts with DNF it reads the installed rpm database and runs dnf in cache-only mode. DNF5 reads metadata from `/var/cache/libdnf5` and uses `dnf -C advisory list --security --updates --json`. A private directory links to enabled repositories and keeps the query locks and logs separate. Vendor plugins stay enabled. On Debian family hosts CSM reads APT policy without locking or writing the cache.
 
 An update that `excludepkgs` or an APT pin hides from the package manager is not reported. A package held with `dnf versionlock` or `apt-mark hold` still is. Large lists show a count of omitted entries.
 
