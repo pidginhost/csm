@@ -180,6 +180,23 @@ func TestKeyConversionOfSender(t *testing.T) {
 		document.addEventListener("keydown",e=>{new Model(e.key).save()});`)
 }
 
+// A callback inside the method can read the event or add the listener.
+func TestKeyConversionNestedCallback(t *testing.T) {
+	const handler = `const target={}; target.onkeydown=e=>{const o={toString(){return `
+	for _, body := range []string{
+		`[0].map(()=>event.key).join("")`,
+		`[0].map(()=>[0].map(()=>window.event.key))[0][0]`,
+		`[0].forEach(()=>{target.onkeyup=x=>handle(x)}),"ok"`,
+	} {
+		requireWorkLimit(t, Analyze(t.Context(), []byte(handler+body+`}}; fetch("/fixture"+o)}`)))
+	}
+}
+
+// The popped element may have been the one that made the array cyclic.
+func TestKeyBesidePoppedSelfReference(t *testing.T) {
+	mustDetectKey(t, `const target={}; target.onkeydown=e=>{const a=[e.key,0]; a[1]=a; a.pop(); fetch("/fixture"+JSON.stringify(a))}`)
+}
+
 func TestKeyOverwrittenAfterPop(t *testing.T) {
 	const start = `const target={}; target.onkeydown=e=>{const a=[{k:e.key},1]; a.pop();`
 	mustNotDetect(t, start+`a[0].k="x"; fetch("/fixture"+a[0].k)}`)

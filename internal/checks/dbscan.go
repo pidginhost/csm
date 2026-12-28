@@ -78,7 +78,7 @@ const scriptTagPattern = "<script"
 
 // plainWriteRe matches a document.write of a date part or of quoted text
 // that holds no markup or escape.
-var plainWriteRe = regexp.MustCompile(`(?i)document\.write\(\s*(?:\(?new\s+Date(?:\(\s*\))?\)?\.get[a-z]+\(\s*\)|"[^"<>&%\\]*"|'[^'<>&%\\]*')\s*\)`)
+var plainWriteRe = regexp.MustCompile(`(?i)document\.write\(\s*(?:\(?new\s+Date(?:\(\s*\))?\)?\.get(?:FullYear|Year|Month|Date|Day|Hours|Minutes|Seconds)\(\s*\)|"[^"<>&%\\]*"|'[^'<>&%\\]*')\s*\)`)
 
 // documentWriteAddsMarkup reports whether content writes anything else.
 // Themes print the current year this way.

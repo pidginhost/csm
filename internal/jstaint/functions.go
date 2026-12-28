@@ -30,6 +30,8 @@ type funcInfo struct {
 	// through functions it names; reads and installs for code that itself reads
 	// a key and that installs a handler. queued serves the search for these.
 	relevant, reads, sends, installs, queued bool
+	// handlesKeys is reads or installs, also for a function inside this one.
+	handlesKeys bool
 
 	table *funcTable
 }

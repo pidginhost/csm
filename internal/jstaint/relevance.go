@@ -132,6 +132,11 @@ func (c *relevanceCollector) name(fn *funcInfo, name string) {
 	fn.sends = fn.sends || sendingName(name)
 	fn.reads = fn.reads || isKeyboardProp([]byte(name))
 	fn.installs = fn.installs || name == "addEventListener" || isDOMHandlerProp(name)
+	if fn.reads || fn.installs {
+		for i := len(c.open) - 1; i >= 0 && !c.open[i].handlesKeys; i-- {
+			c.open[i].handlesKeys = true
+		}
+	}
 }
 
 func (c *relevanceCollector) Exit(n js.INode) {
@@ -227,7 +232,7 @@ func (a *analysis) relevantValues(st *state, roots []value, followHelpers bool) 
 		return false
 	}
 	relevant := func(fn *funcInfo) bool {
-		if followHelpers && (fn.reads || fn.installs) || !followHelpers && fn.relevant {
+		if followHelpers && fn.handlesKeys || !followHelpers && fn.relevant {
 			return true
 		}
 		if checked[fn] {

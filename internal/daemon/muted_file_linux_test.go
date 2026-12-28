@@ -602,3 +602,23 @@ func TestMutedRewriteQueuedAtShutdown(t *testing.T) {
 		}
 	})
 }
+
+// An attacker can put a file back right after its quarantine. The queue must
+// get it again, or no response runs on the restored copy.
+func TestMutedRewriteRestoredAfterResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		useRealtimeRules(t, realtimeHighRule)
+		fm, ch := monitorRewrites(t, 2)
+		path := filepath.Join(t.TempDir(), "a.php")
+		digest := scanRewrite(t, fm, path, "same")
+		expectRewrite(t, ch, path, digest, "same")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		scanRewrite(t, fm, path, "same")
+		time.Sleep(alertDedupTTL)
+		if f := expectRewrite(t, ch, path, digest, "same"); !f.FileRewriteAt.IsZero() {
+			t.Error("the restored bytes count as new content")
+		}
+	})
+}

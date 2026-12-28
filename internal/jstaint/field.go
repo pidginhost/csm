@@ -4,6 +4,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"unsafe"
 
 	"github.com/tdewolff/parse/v2/js"
@@ -270,15 +271,25 @@ func (o *object) updateIndexes(st *state, v value, strong bool) {
 	}
 }
 
-// forgetIndexText drops the known text of every index and keeps the values.
-func (o *object) forgetIndexText(st *state) {
+// popIndexes drops the known text of every index. Only the last element can be
+// gone, so an index below one that surely exists stays certain.
+func (o *object) popIndexes(st *state) {
+	last := -1
 	for name, f := range o.fields.all {
 		*st.work++
-		if isArrayIndexName(name) {
-			v := f.value
-			v.known = nameState{}
-			o.fields.set(st.vars, name, v, f.must)
+		if n, err := strconv.Atoi(name); err == nil && f.must && isArrayIndexName(name) {
+			last = max(last, n)
 		}
+	}
+	for name, f := range o.fields.all {
+		*st.work++
+		if !isArrayIndexName(name) {
+			continue
+		}
+		v := f.value
+		v.known = nameState{}
+		n, err := strconv.Atoi(name)
+		o.fields.set(st.vars, name, v, f.must && err == nil && n < last)
 	}
 	o.all = nil
 }
