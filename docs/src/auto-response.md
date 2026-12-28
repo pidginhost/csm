@@ -484,7 +484,7 @@ A command line that only looks like a reverse shell or GSocket never stops a pro
 - A shell that a PHP script or another program starts and relays over pipes.
 - A shell that connects through a proxy on a loopback address.
 
-Apart from these shells, CSM reports but does not stop a process whose program is in a system or panel directory, such as `/usr/bin` or `/opt/cpanel`. This includes the `lsphp` of cPanel EasyApache.
+Without evidence of a reverse shell, the suspicious process check leaves programs in system and panel directories running. [Files written back after removal](#stopping-the-process-that-wrote-the-file-back) have separate termination criteria.
 
 ### Kernel support
 
@@ -741,6 +741,8 @@ It does so only when those processes trace back to the web server or run detache
 - a process started from an SSH, cPanel or cron session, or with such a session anywhere above a PHP worker
 - any process whose ancestry CSM cannot read in full
 - root processes, always
+
+On EL8, CSM can stop an account's Python script that writes the file back or starts the writer. Inheriting a PHP socket alone does not qualify. CSM leaves the chain running if the system interpreter started the web server, runs under a system account, or belongs to a service other than a recognized web server or PHP-FPM. Unreadable service information also prevents termination.
 
 The processes are named when the write is seen. Each is checked again through a kernel process handle just before the signal, as in [Signaling the right process](#signaling-the-right-process).
 

@@ -227,6 +227,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- When a removed file returns on EL8, Python system services and their child processes keep running.
 - CSM no longer stops a LiteSpeed PHP listener when its arguments include a temporary file.
 - One wrong mail password right after an outage of the mail login service no longer gets a customer or their network blocked.
 - Normal phpMyAdmin and Joomla administrator work no longer gets an address blocked; only far heavier use is stopped, with a challenge page first where enabled.

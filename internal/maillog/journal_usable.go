@@ -203,6 +203,12 @@ func ProcessUnit(proc string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return CgroupService(data), nil
+}
+
+// CgroupService returns the outermost systemd service in a process's
+// /proc/PID/cgroup data, or an empty string outside a service.
+func CgroupService(data []byte) string {
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.SplitN(line, ":", 3)
 		if len(fields) != 3 || (fields[1] != "" && fields[1] != "name=systemd") {
@@ -210,11 +216,11 @@ func ProcessUnit(proc string) (string, error) {
 		}
 		for _, part := range strings.Split(fields[2], "/") {
 			if strings.HasSuffix(part, ".service") {
-				return part, nil
+				return part
 			}
 		}
 	}
-	return "", nil
+	return ""
 }
 
 // processGone reports whether err says the process exited while it was

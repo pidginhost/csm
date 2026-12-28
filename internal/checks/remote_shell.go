@@ -107,7 +107,7 @@ func (r *remoteShells) relayingParent(pid, input string) string {
 	if exe == "" || uid == "" || getProcessUID(parent) != uid {
 		return ""
 	}
-	if isControlPlaneExe(exe) {
+	if isControlPlaneExe(exe) && !isPlatformPython(exe) {
 		return ""
 	}
 	terminal := strings.HasPrefix(input, "/dev/pts/")

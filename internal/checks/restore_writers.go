@@ -6,11 +6,22 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/maillog"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // maxRestoreChainDepth bounds the full ancestry walk, including parents
 // that are not termination targets. Incomplete ancestry refuses the response.
 const maxRestoreChainDepth = 16
+
+type restoreTarget uint8
+
+const (
+	detachedShell restoreTarget = iota
+	restoreParent
+	restoreWriter
+)
 
 // RestoreWriterChain names the processes to stop after pid wrote back a file
 // CSM had removed: the writer and its parents of the same account that keep it
@@ -19,10 +30,10 @@ const maxRestoreChainDepth = 16
 // SSH, cPanel or cron session started, belongs to a person or a scheduled job:
 // CSM still removes the file but leaves the process to the operator.
 func RestoreWriterChain(pid int, writtenAt time.Time) []int {
-	return restoreWriterChain(pid, writtenAt, true)
+	return restoreWriterChain(pid, writtenAt, restoreWriter)
 }
 
-func restoreWriterChain(pid int, writtenAt time.Time, directWriter bool) []int {
+func restoreWriterChain(pid int, writtenAt time.Time, target restoreTarget) []int {
 	uid := getProcessUID(strconv.Itoa(pid))
 	if uid == "" || uid == "0" {
 		return nil
@@ -46,13 +57,20 @@ func restoreWriterChain(pid int, writtenAt time.Time, directWriter bool) []int {
 		if isWebServerExe(exe) {
 			// A web worker ends the set of targets, not the safety walk:
 			// PHP can itself have been launched from SSH or cron.
-			if p == pid && directWriter && isServerPHPExe(exe) {
+			if p == pid && target == restoreWriter && isServerPHPExe(exe) {
 				chain = append(chain, p)
 			}
 			collecting = false
 		} else {
-			if isControlPlaneExe(exe) || collecting && owner != uid {
+			if collecting && owner != uid {
 				return nil
+			}
+			if isControlPlaneExe(exe) {
+				// A socket alone does not implicate the interpreter. Above
+				// a web worker Python started the server, not the request.
+				if !collecting || target == detachedShell || !isPlatformPython(exe) || !accountPythonProcess(id, owner) {
+					return nil
+				}
 			}
 			if collecting {
 				chain = append(chain, p)
@@ -132,10 +150,11 @@ func isServerPHPExe(exe string) bool {
 }
 
 func isWebServerExe(exe string) bool {
-	if isServerPHPExe(exe) {
-		return true
-	}
-	switch filepath.Base(strings.TrimSuffix(exe, " (deleted)")) {
+	return isServerPHPExe(exe) || isWebServerName(filepath.Base(strings.TrimSuffix(exe, " (deleted)")))
+}
+
+func isWebServerName(name string) bool {
+	switch name {
 	case "httpd", "apache2", "lshttpd", "litespeed", "openlitespeed", "lscgid", "nginx":
 		return true
 	}
@@ -145,6 +164,32 @@ func isWebServerExe(exe string) bool {
 // EL8 installs the general-purpose interpreter under libexec. Other service
 // binaries can share its prefix, and panel directories can contain a copy.
 var platformPython = regexp.MustCompile(`^/usr/libexec/platform-python(?:[0-9]+(?:\.[0-9]+)?m?)?$`)
+
+func isPlatformPython(exe string) bool {
+	return platformPython.MatchString(strings.TrimSuffix(exe, " (deleted)"))
+}
+
+var phpFPMService = regexp.MustCompile(`^(?:ea-|alt-)?php[0-9.]*(?:-php)?-fpm\.service$`)
+
+// A detached script inherits the service group of the web request that
+// started it. Other services can run Python under the same UID as the site.
+func accountPythonProcess(id, owner string) bool {
+	minUID, err := platform.FirstRegularUID()
+	if err != nil {
+		return false
+	}
+	uid, err := strconv.ParseUint(owner, 10, 32)
+	if err != nil || !accountID(uint32(uid), 0, minUID) {
+		return false
+	}
+	data, err := osFS.ReadFile(filepath.Join("/proc", id, "cgroup"))
+	if err != nil || len(data) == 0 {
+		return false
+	}
+	unit := maillog.CgroupService(data)
+	return unit == "" || unit == "lsws.service" || phpFPMService.MatchString(unit) ||
+		isWebServerName(strings.TrimSuffix(unit, ".service"))
+}
 
 // isControlPlaneExe matches panel, web server and system service binaries,
 // including the per-user processes cPanel and SSH run as the account.
@@ -160,7 +205,7 @@ func isControlPlaneExe(exe string) bool {
 	}
 	// The PHP command-line binary ships under /opt/cpanel but runs account
 	// scripts; its ancestry decides, not its install path.
-	if isPHPCLIExe(exe) || platformPython.MatchString(exe) {
+	if isPHPCLIExe(exe) {
 		return false
 	}
 	for _, prefix := range []string{

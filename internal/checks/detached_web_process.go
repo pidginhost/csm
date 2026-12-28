@@ -149,7 +149,7 @@ func CheckDetachedWebProcesses(ctx context.Context, _ *config.Config, _ *state.S
 			// The rules for a process that writes back a removed file decide
 			// what may be stopped: nil with a terminal or an SSH, cron or
 			// cPanel session in the ancestry.
-			for _, pid := range restoreWriterChain(h.pid, now, false) {
+			for _, pid := range restoreWriterChain(h.pid, now, detachedShell) {
 				id := strconv.Itoa(pid)
 				if isShellProcess(id, getProcessExe(id)) {
 					f.WriterChain = append(f.WriterChain, pid)

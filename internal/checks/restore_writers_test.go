@@ -21,6 +21,7 @@ type fakeProc struct {
 	uid         string
 	credentials string
 	exe         string
+	cgroup      string
 	tty         int
 	// start is the process start in clock ticks since boot.
 	start int64
@@ -57,6 +58,11 @@ func (m *procTable) ReadFile(name string) ([]byte, error) {
 		return nil, os.ErrNotExist
 	}
 	switch {
+	case strings.HasSuffix(name, "/cgroup"):
+		if p.cgroup == "" {
+			return []byte("0::/\n"), nil
+		}
+		return []byte(p.cgroup), nil
 	case strings.HasSuffix(name, "/status"):
 		credentials := p.credentials
 		if credentials == "" {
@@ -757,6 +763,28 @@ func TestRestoreWriterChainStopsAnEL8PythonScript(t *testing.T) {
 			701: {ppid: 700, uid: "1001", exe: bashPath},
 			700: {ppid: 1, uid: "0", exe: python},
 		}, nil},
+		{"system account", map[int]fakeProc{
+			701: {ppid: 700, uid: "99", exe: bashPath},
+			700: {ppid: 1, uid: "99", exe: python},
+		}, nil},
+		{"unmapped user", map[int]fakeProc{701: {ppid: 1, uid: "65534", exe: python}}, nil},
+		{"service running as the account", map[int]fakeProc{
+			701: {ppid: 700, uid: "1001", exe: bashPath},
+			700: {ppid: 1, uid: "1001", exe: python, cgroup: "1:name=systemd:/system.slice/backup.service\n"},
+		}, nil},
+		{"web server started by root service", map[int]fakeProc{
+			701: {ppid: 700, uid: "1001", exe: bashPath},
+			700: {ppid: 600, uid: "99", exe: "/usr/sbin/httpd"},
+			600: {ppid: 1, uid: "0", exe: python},
+		}, nil},
+		{"PHP worker started by account service", map[int]fakeProc{
+			701: {ppid: 700, uid: "1001", exe: lsphpPath},
+			700: {ppid: 1, uid: "1001", exe: python + " (deleted)"},
+		}, nil},
+		{"web request starts script", map[int]fakeProc{
+			701: {ppid: 700, uid: "1001", exe: python, cgroup: "0::/system.slice/httpd.service\n"},
+			700: {ppid: 1, uid: "99", exe: "/usr/sbin/httpd"},
+		}, []int{701}},
 		{"terminal", map[int]fakeProc{701: {ppid: 1, uid: "1001", exe: python, tty: 34817}}, nil},
 		{"started by cron", map[int]fakeProc{
 			701: {ppid: 700, uid: "1001", exe: python},
@@ -777,5 +805,74 @@ func TestRestoreWriterChainStopsAnEL8PythonScript(t *testing.T) {
 				t.Fatalf("chain = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRestoreWriterEL8PythonRequiresServiceInformation(t *testing.T) {
+	table := withProcTable(t, map[int]fakeProc{
+		701: {ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python"},
+	})
+	withMockOS(t, &mockOS{
+		readlink: table.Readlink,
+		readFile: func(name string) ([]byte, error) {
+			if name == "/proc/701/cgroup" {
+				return nil, os.ErrPermission
+			}
+			return table.ReadFile(name)
+		},
+	})
+	if got := RestoreWriterChain(701, restoreWrittenAt); got != nil {
+		t.Fatalf("chain = %v with unreadable service information", got)
+	}
+}
+
+func TestAutoKillRestoreWriterRechecksEL8PythonService(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run("moved="+strconv.FormatBool(moved), func(t *testing.T) {
+			withActionSink(t)
+			calls := withSimulatedProcessSignal(t)
+			table := withProcTable(t, map[int]fakeProc{
+				701: {ppid: 700, uid: "1001", exe: curlPath},
+				700: {ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6", cgroup: "1:name=systemd:/system.slice/ea-php84-php-fpm.service\n"},
+			})
+			if moved {
+				table.procs[700] = fakeProc{ppid: 1, uid: "1001", exe: bashPath}
+			}
+			seen := time.Now()
+			f := alert.Finding{Severity: alert.Critical, Check: RemovedFileRestoredCheck,
+				Timestamp: seen, WriterObservedAt: seen, WriterChain: RestoreWriterChain(701, seen)}
+			if !reflect.DeepEqual(f.WriterChain, []int{701, 700}) {
+				t.Fatalf("capture = %v, want writer and loop", f.WriterChain)
+			}
+			want := []int{700, 701}
+			if moved {
+				table.procs[700] = fakeProc{ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6", cgroup: "0::/system.slice/backup.service\n"}
+				want = nil
+			}
+			actions := AutoKillProcesses(context.Background(), restoreKillConfig(), []alert.Finding{f})
+			if !reflect.DeepEqual(calls.signaled, want) || len(actions) != len(want) {
+				t.Fatalf("signaled = %v, actions = %v, want %v", calls.signaled, actions, want)
+			}
+		})
+	}
+}
+
+func TestDetachedShellUnderEL8PythonNeedsRestoreEvidence(t *testing.T) {
+	withActionSink(t)
+	calls := withSimulatedProcessSignal(t)
+	withWebProcTable(t, map[int]fakeProc{
+		701: {ppid: 700, uid: "1001", exe: bashPath},
+		700: {ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6"},
+	}, map[int][]string{701: {socketFD(5001)}})
+	ctx := context.Background()
+	findings := CheckDetachedWebProcesses(ctx, &config.Config{}, nil)
+	if got := detachedPIDs(findings); !reflect.DeepEqual(got, map[int][]int{701: nil}) {
+		t.Errorf("detached chains = %v, want shell reported without a stop chain", got)
+	}
+	// A Python service could also appear after capture, before the signal.
+	f := alert.Finding{Severity: alert.Critical, Check: DetachedWebProcessCheck,
+		Timestamp: time.Now(), WriterObservedAt: time.Now(), WriterChain: []int{701}}
+	if actions := AutoKillProcesses(ctx, restoreKillConfig(), []alert.Finding{f}); len(actions) != 0 || len(calls.signaled) != 0 {
+		t.Fatalf("signaled = %v, actions = %v, want no signal", calls.signaled, actions)
 	}
 }
