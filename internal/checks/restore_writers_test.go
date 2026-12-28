@@ -961,3 +961,69 @@ func TestRestoreWriterChainIgnoresTheServiceOfOtherPrograms(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoKillRestoreLoopNeedsNoServiceLookup(t *testing.T) {
+	withActionSink(t)
+	calls := withSimulatedProcessSignal(t)
+	table := withProcTable(t, map[int]fakeProc{
+		701: {ppid: 700, uid: "1001", exe: curlPath},
+		700: {ppid: 1, uid: "1001", exe: phpCLIPath},
+	})
+	withMockOS(t, &mockOS{
+		readlink: table.Readlink,
+		readFile: func(name string) ([]byte, error) {
+			if strings.HasSuffix(name, "/cgroup") {
+				t.Fatalf("unexpected service lookup at %s", name)
+			}
+			return table.ReadFile(name)
+		},
+	})
+	seen := time.Now()
+	f := alert.Finding{Severity: alert.Critical, Check: RemovedFileRestoredCheck,
+		Timestamp: seen, WriterObservedAt: seen, WriterChain: RestoreWriterChain(701, seen)}
+	actions := AutoKillProcesses(context.Background(), restoreKillConfig(), []alert.Finding{f})
+	if !reflect.DeepEqual(calls.signaled, []int{700, 701}) || len(actions) != 2 {
+		t.Fatalf("signaled = %v, actions = %v, want loop then writer", calls.signaled, actions)
+	}
+}
+
+func TestDetachedShellRechecksOnlyLiveEL8PythonAncestors(t *testing.T) {
+	const web = "1:name=systemd:/system.slice/plesk-php82-fpm.service\n"
+	const cron = "1:name=systemd:/system.slice/crond.service\n"
+	for _, exited := range []bool{false, true} {
+		t.Run("exited="+strconv.FormatBool(exited), func(t *testing.T) {
+			withActionSink(t)
+			withRespawnMemory(t)
+			calls := withSimulatedProcessSignal(t)
+			table := withWebProcTable(t, map[int]fakeProc{
+				701: {ppid: 700, uid: "1001", exe: bashPath, cgroup: web},
+				700: {ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6", cgroup: web},
+			}, map[int][]string{701: {socketFD(5001)}})
+			ctx := context.Background()
+			findings := CheckDetachedWebProcesses(ctx, &config.Config{}, nil)
+			if got := detachedPIDs(findings); !reflect.DeepEqual(got, map[int][]int{701: {701}}) {
+				t.Fatalf("captured %v, want only the shell", got)
+			}
+
+			// Both processes move before verification. Only the live
+			// interpreter's membership can protect the shell.
+			parent, shell := table.procs[700], table.procs[701]
+			parent.cgroup, shell.cgroup = cron, cron
+			table.procs[700] = parent
+			var want []int
+			if exited {
+				delete(table.procs, 700)
+				shell.ppid = 1
+				want = []int{701}
+			}
+			table.procs[701] = shell
+			if got := RestoreWriterChain(701, restoreWrittenAt); !reflect.DeepEqual(got, want) {
+				t.Errorf("restore chain = %v, want %v", got, want)
+			}
+			actions := AutoKillProcesses(ctx, restoreKillConfig(), findings)
+			if !reflect.DeepEqual(calls.signaled, want) || len(actions) != len(want) {
+				t.Fatalf("signaled = %v, actions = %v, want %v", calls.signaled, actions, want)
+			}
+		})
+	}
+}
