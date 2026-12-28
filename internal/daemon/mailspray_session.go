@@ -33,21 +33,8 @@ func (m *mailSpray) sessionTrust(ip, account string, at time.Time) customerTrust
 			return customerSummaryOnly
 		}
 	}
-	// A crack rules out a stale device only for failures that preceded
-	// it. An operator release clears those failures but keeps the crack.
-	for name, revoked := range entry.revoked {
-		if !inWindow(revoked) {
-			continue
-		}
-		for _, alias := range mailboxLoginNames(name) {
-			f, ok := entry.failed[alias]
-			if !ok {
-				continue
-			}
-			if last, _ := f.logged.evidenceAt(revoked, window); inWindow(last) {
-				return customerRenewOnly
-			}
-		}
+	if entry.crackedAfterFailing(window, inWindow) {
+		return customerRenewOnly
 	}
 	e := sprayIP{failed: make(map[string]sprayFailure, len(entry.failed))}
 	if !entry.untracked.IsZero() {
@@ -63,6 +50,45 @@ func (m *mailSpray) sessionTrust(ip, account string, at time.Time) customerTrust
 		return customerRenewOnly
 	}
 	if _, tainted := m.taints(&e, names[0], m.untrusted(&e, key, at), at); tainted {
+		return customerRenewOnly
+	}
+	return customerTrusted
+}
+
+// crackedAfterFailing reports whether the address guessed the password of a
+// mailbox it had failed on. That rules out a stale device only for failures
+// that preceded the crack. An operator release clears those failures but
+// keeps the crack.
+func (e *sprayIP) crackedAfterFailing(window time.Duration, inWindow func(time.Time) bool) bool {
+	for name, revoked := range e.revoked {
+		if !inWindow(revoked) {
+			continue
+		}
+		for _, alias := range mailboxLoginNames(name) {
+			f, ok := e.failed[alias]
+			if !ok {
+				continue
+			}
+			if last, _ := f.logged.evidenceAt(revoked, window); inWindow(last) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mailLoginTrust is the customer trust of a mail login its tracker found
+// clean. A tracker judges only the login's own mailbox and the number of
+// others that failed, so one cracked mailbox looks like a stale device to it.
+func (m *mailSpray) mailLoginTrust(ip string) customerTrust {
+	if m == nil {
+		return customerTrusted
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now, window := m.now(), m.cfg.Window
+	e := m.ips[sprayEvidenceKey(sprayAddr(ip))]
+	if window > 0 && e != nil && e.crackedAfterFailing(window, func(t time.Time) bool { return now.Sub(t) <= window }) {
 		return customerRenewOnly
 	}
 	return customerTrusted

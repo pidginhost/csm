@@ -742,3 +742,52 @@ func TestSessionCannotRenewOverflowCrack(t *testing.T) {
 		t.Errorf("cracked login changed standing to %q, held = %v", account, held)
 	}
 }
+
+// A mail login follows the same rule: cracking one mailbox and then logging
+// in to another earns no standing, on either protocol.
+func TestMailLoginAfterCrackedMailboxEarnsNoStanding(t *testing.T) {
+	const ip, victim, own = "203.0.113.80", "victim@example.com", "own@example.com"
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	for _, crack := range []bool{false, true} {
+		for _, prior := range []bool{false, true} {
+			for _, proto := range []string{"imap", "smtp"} {
+				t.Run(fmt.Sprintf("crack=%v/prior=%v/%s", crack, prior, proto), func(t *testing.T) {
+					d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
+					standing := newLoginStanding(clock.Now)
+					d.smtpAuthTracker.SetLoginStanding(standing)
+					d.mailAuthTracker.SetLoginStanding(standing)
+					d.smtpAuthTracker.SetKnownCustomers(d.knownCustomers)
+					d.mailAuthTracker.SetKnownCustomers(d.knownCustomers)
+					before := clock.Now().Add(-24 * time.Hour)
+					if prior {
+						d.knownCustomers.NoteTrusted(ip, knownCustomerWebmail, own, before, serviceLog)
+					}
+					obs := trustedMailObs
+					for range 3 {
+						obs.ObservedAt = clock.Now()
+						d.mailAuthTracker.RecordObserved(ip, victim, obs)
+						clock.advance(time.Second)
+					}
+					if crack {
+						d.mailAuthTracker.RecordSuccess(ip, victim)
+						if _, held := d.knownCustomers.Standing(netip.MustParseAddr(ip)); held != prior {
+							t.Fatalf("setup: the cracked login left standing = %v", held)
+						}
+						clock.advance(time.Second)
+					}
+					if proto == "imap" {
+						d.mailAuthTracker.RecordSuccess(ip, own)
+					} else {
+						d.smtpAuthTracker.RecordSuccess(ip, own)
+					}
+					if got, want := d.knownCustomers.hasStanding(ip), prior || !crack; got != want {
+						t.Errorf("standing = %v, want %v", got, want)
+					}
+					if got, want := d.trustedMailLoginSince(ip, clock.Now()), prior || !crack; got != want {
+						t.Errorf("login earned or renewed standing = %v, want %v", got, want)
+					}
+				})
+			}
+		}
+	}
+}

@@ -13,6 +13,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Addresses that resume attacks after each block now qualify for longer blocks by default. Follow the advice from `csm doctor` if your settings prevent longer blocks.
 - Webmail and cPanel logins after mail password guesses cannot grant customer standing or renew it through a mailbox the address cracked.
+- A mail login to another mailbox no longer grants customer standing to an address that cracked a mailbox password.
 - Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
 
 ### Changed

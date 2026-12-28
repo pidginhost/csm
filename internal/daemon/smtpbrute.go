@@ -679,7 +679,7 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 	if trusted {
 		defer func() {
 			if earned {
-				t.knownCustomers.NoteTrusted(ip, knownCustomerSMTP, account, at, src)
+				t.knownCustomers.note(ip, knownCustomerSMTP, account, at, src, t.spray.mailLoginTrust(ip))
 			} else {
 				t.knownCustomers.Note(ip, knownCustomerSMTP, account, at, src)
 			}

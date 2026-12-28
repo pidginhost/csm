@@ -398,7 +398,7 @@ A direct webmail or cPanel login can renew existing standing. Earlier mail failu
 - A failure in the current login attempt window named the same mailbox or hosting account. On cPanel this includes alternate spellings such as `user+example.com` for `user@example.com`.
 - The mail spray history shows attempts on a missing mailbox, several untrusted mailboxes or no named account. One stale password on another existing mailbox alone does not count.
 
-If the address failed on a mailbox and then guessed its password, a login to another account can only renew standing. CSM matches alternate cPanel spellings across the failure and the successful guess. An operator unblock clears the failures, so the guess no longer affects other accounts.
+If the address failed on a mailbox and then guessed its password, a login to another account can only renew standing. This also applies to mail logins. CSM matches alternate cPanel spellings across the failure and the successful guess. An operator unblock clears the failures, so the guess no longer affects other accounts.
 
 The cracked mailbox itself cannot grant or renew standing while CSM remembers the guess, even after an unblock. If CSM ran out of room to record which mailbox was cracked, this restriction applies to all sessions from the address until that record expires.
 
