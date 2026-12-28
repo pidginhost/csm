@@ -111,3 +111,39 @@ func TestDestIsExternalMatchesTheSharedJudgement(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterAddressExpansionAndQuoting(t *testing.T) {
+	mb := filterMailbox{localPart: "bob", domain: "site.example"}
+	for _, tc := range []struct {
+		arg, local, domain string
+		plain, external    bool
+	}{
+		{`Bob <"a@b"@$domain>`, "a@b", mb.domain, true, false},
+		{`"Bob @ work" <$local_part@X.TEST>`, "bob", "x.test", true, true},
+		{`|cmd@x.test`, "|cmd", "x.test", true, true},
+		{`a@x.test@$domain`, "", "", false, true},
+		{`Bob <a@x.test> <b@$domain>`, "", "", false, true},
+		{"\xff@$domain", "\xff", mb.domain, true, false},
+		{"bob@\xff.test", "bob", "\ufffd.test", true, true},
+	} {
+		dest := mb.withOwnAddress(eximOwnAddress, tc.arg)
+		if local, domain, ok := SplitMailAddress(dest); local != tc.local || domain != tc.domain || ok != tc.plain {
+			t.Errorf("%q split as %q, %q, %t, want %q, %q, %t", dest, local, domain, ok, tc.local, tc.domain, tc.plain)
+		}
+		if got := destIsExternal(filterAction{verb: "deliver", arg: tc.arg, expands: true}, mb, nil); got != tc.external {
+			t.Errorf("%q external = %t, want %t", tc.arg, got, tc.external)
+		}
+	}
+}
+
+func TestPrintableMailText(t *testing.T) {
+	for input, want := range map[string]string{
+		"Ren\u00e9":    "Ren\u00e9",
+		"a\xff\xfeb":   "a\ufffd\ufffdb",
+		"a\r\n\u0085b": "a   b",
+	} {
+		if got := printableMailText(input); got != want {
+			t.Errorf("printableMailText(%q) = %q, want %q", input, got, want)
+		}
+	}
+}

@@ -63,7 +63,7 @@ The make targets differ from that command:
 |---------|--------------|
 | `make test` | The suite with `-short`, for local iteration. It does not reproduce the full CI suite. |
 | The test step of `make ci` | The same `-short` run. |
-| `make test-full` | The default-tag suite with the CI flags: no `-short`, fresh results, the 45-minute package timeout. |
+| `make test-full` | The default-tag race suite without coverage or `-short`, with fresh results and the 45-minute package timeout. |
 
 None of these default-tag commands tests the shipped optional backends.
 
@@ -106,7 +106,9 @@ The separate [kernel gate](production-tests.md#kernel-runner) requires an isolat
 
 A few tests are written in a way that looks odd until you know the reason.
 
-Coverage counters slow down the race detector. With coverage on, the PHP tests use smaller inputs that still exhaust the scan and nesting budgets. The JavaScript tests allow more time but still require the work limit. Run without coverage to exercise the full inputs and original deadlines.
+Coverage counters slow down the race detector. Under coverage, the JavaScript taint tests use one tenth of the state work limit and the PHP taint tests use one quarter of the shared work limit. Some tests allow more time. The smaller PHP inputs still exhaust the scan and nesting budgets. The realtime PHP test rotates routes across file windows.
+
+Run `make test-full` to exercise the full inputs, limits, deadlines and route combinations without coverage.
 
 Scratch folders and source inventories:
 
@@ -237,7 +239,7 @@ GitLab CI (`.gitlab-ci.yml`) is the internal build pipeline. It runs the lint, t
 | **.pre** | Manual CI tools and builder image builds (amd64 and arm64) block dependent jobs when their definitions change on a branch. |
 | **preflight** | Version tags require a usable cPanel test server and snapshot or a recorded waiver. |
 | **lint** | Pinned golangci-lint and formatter, vet, blocking gosec/govulncheck, fixture privacy, and Prometheus config validation. |
-| **test** | Full default-tag race/coverage suite (30-minute package timeout), shipped-tag lint/security/race gate, required kernel/service gate, four pinned clean-application gates, and the attack replay corpus. |
+| **test** | Full default-tag race/coverage suite (45-minute package timeout), shipped-tag lint/security/race gate, required kernel/service gate, four pinned clean-application gates, and the attack replay corpus. |
 | **build** | amd64 and arm64 release binaries with YARA-X CGO and the `yara journal bpf` build tags. arm64 builds run under QEMU in rootless BuildKit. |
 | **package** | RPM + DEB via nFPM |
 | **integration** | Installs the pipeline-built packages on fresh test servers and runs the integration tests. See [The integration stage](#the-integration-stage). |
