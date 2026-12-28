@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -260,26 +261,28 @@ func systemLibraries() map[string]bool {
 // Compare hard links by file identity. On overlay and btrfs the device in
 // maps can differ from stat's. The same path and inode tie the two together.
 // Never use a replacement at a deleted mapping's former path.
-func preloadMappedFile(path, inode string) string {
-	var info os.FileInfo
-	var err error
-	if strings.HasSuffix(path, " (deleted)") {
-		// /proc/self/exe still identifies the running binary after an upgrade.
-		if exe, readErr := os.Readlink(preloadProgram); readErr != nil || exe != path {
-			return ""
+func preloadMappedFile(path, inode string) (string, string) {
+	identity := func(info os.FileInfo, err error) string {
+		if err == nil && info.Mode().IsRegular() {
+			id := preloadMapID(info)
+			if _, current, _ := strings.Cut(id, " "); current == inode {
+				return id
+			}
 		}
-		info, err = osFS.Stat(preloadProgram)
-	} else {
-		info, err = osFS.Lstat(path)
-	}
-	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	id := preloadMapID(info)
-	if _, current, _ := strings.Cut(id, " "); current != inode {
-		return ""
+	// Linux also prints a literal " (deleted)" in a live filename.
+	if id := identity(osFS.Lstat(path)); id != "" {
+		return path, id
 	}
-	return id
+	name, deleted := strings.CutSuffix(path, " (deleted)")
+	if deleted {
+		// /proc/self/exe still identifies the running binary after an upgrade.
+		if exe, err := os.Readlink(preloadProgram); err == nil && exe == path {
+			return name, identity(osFS.Stat(preloadProgram))
+		}
+	}
+	return name, ""
 }
 
 func preloadKnownFiles(system map[string]bool, kept []string) map[string]bool {
@@ -301,6 +304,94 @@ func preloadKnownFiles(system map[string]bool, kept []string) map[string]bool {
 	return ids
 }
 
+// The loader expands tokens before following links. Try the glibc spellings
+// for the supported architectures. These are candidates for a match only,
+// never evidence for trusting a mapping or for removing a library.
+func preloadTokenReplacers() []*strings.Replacer {
+	program, err := filepath.EvalSymlinks(preloadProgram)
+	if err != nil {
+		program, _ = os.Readlink(preloadProgram)
+	}
+	origin := filepath.Dir(program)
+	platforms := []string{"x86_64", "haswell", "xeon_phi"}
+	if runtime.GOARCH == "arm64" {
+		platforms = []string{"aarch64"}
+	}
+	libraries := []string{"lib", "lib64", "lib/" + platforms[0] + "-linux-gnu"}
+	var expand []*strings.Replacer
+	for _, platform := range platforms {
+		for _, lib := range libraries {
+			expand = append(expand, strings.NewReplacer(
+				"$ORIGIN", origin, "${ORIGIN}", origin,
+				"$PLATFORM", platform, "${PLATFORM}", platform,
+				"$LIB", lib, "${LIB}", lib,
+			))
+		}
+	}
+	return expand
+}
+
+func preloadLoaderNames(name string, expand []*strings.Replacer) []string {
+	if !strings.Contains(name, "$") {
+		return []string{name}
+	}
+	var names []string
+	for _, tokens := range expand {
+		// Repeated $ORIGIN tokens can expand far past a Linux pathname.
+		path := limitedOutput{limit: unix.PathMax - 1}
+		if _, err := tokens.WriteString(&path, name); err == nil {
+			if candidate := path.buf.String(); !slices.Contains(names, candidate) {
+				names = append(names, candidate)
+			}
+		}
+	}
+	return names
+}
+
+type preloadMappings struct {
+	files, bases, dirs map[string]bool
+}
+
+func (m preloadMappings) matchesPath(path string) bool {
+	if m.files[path] {
+		return true
+	}
+	info, err := osFS.Stat(path)
+	if err == nil && m.files[preloadMapID(info)] {
+		return true
+	}
+	// Even when the last file is gone, its name can still be recovered
+	// from the surviving directory and library links.
+	lib, _ := tracePreloadLibrary(path, info)
+	return slices.ContainsFunc(lib.names, func(key string) bool { return m.files[key] })
+}
+
+func (m preloadMappings) matches(name, candidate string) bool {
+	if candidate != name && m.bases[filepath.Base(candidate)] {
+		return true
+	}
+	if !strings.Contains(candidate, "/") {
+		if m.bases[candidate] {
+			return true
+		}
+		// A bare soname often links to a versioned file beside it.
+		for dir := range m.dirs {
+			if m.matchesPath(filepath.Join(dir, candidate)) {
+				return true
+			}
+		}
+		return false
+	}
+	if !filepath.IsAbs(candidate) {
+		// A slash makes this a path relative to the working directory.
+		// Preserve ".." until the links before it have been followed.
+		if cwd, err := os.Getwd(); err == nil {
+			candidate = cwd + "/" + candidate
+		}
+	}
+	return m.matchesPath(candidate)
+}
+
 // preloadLoaded reports why this process cannot get an honest answer about
 // names: it has one of their libraries loaded, and only the list explains that.
 // The kept entries stay on the list and explain themselves. An entry that
@@ -317,7 +408,7 @@ func preloadLoaded(names, kept []string) error {
 	}
 	system := systemLibraries()
 	own := preloadKnownFiles(system, kept)
-	mapped, bases := map[string]bool{}, map[string]bool{}
+	mapped := preloadMappings{files: map[string]bool{}, bases: map[string]bool{}, dirs: map[string]bool{}}
 	found := false
 	for line := range strings.Lines(string(data)) {
 		// Address, permissions, offset, device, inode, then the path.
@@ -332,34 +423,34 @@ func preloadLoaded(names, kept []string) error {
 		found = true
 		id := fields[3] + " " + fields[4]
 		path := strings.TrimSuffix(line[slash:], "\n")
-		name := strings.TrimSuffix(path, " (deleted)")
-		// Whatever was at a system library's path is loaded without the list,
-		// also the file that a package update has replaced since.
-		if own[id] || system[name] {
+		if own[id] || system[path] {
 			continue
 		}
-		if file := preloadMappedFile(path, fields[4]); file != "" {
-			if own[file] {
-				continue
-			}
-			mapped[file] = true
+		name, file := preloadMappedFile(path, fields[4])
+		// Whatever was at a system library's path is loaded without the list,
+		// also the file that a package update has replaced since.
+		if own[file] || system[name] {
+			continue
 		}
-		mapped[id], mapped[name], bases[filepath.Base(name)] = true, true, true
+		if file != "" {
+			mapped.files[file] = true
+		}
+		mapped.files[id], mapped.files[name] = true, true
+		mapped.bases[filepath.Base(name)] = true
+		mapped.dirs[filepath.Dir(name)] = true
 	}
 	if !found {
 		return incomplete
 	}
+	if len(mapped.files) == 0 {
+		return nil
+	}
+	expand := preloadTokenReplacers()
 	for _, name := range names {
-		lib, _ := inspectPreloadLibrary(name)
-		keys := append([]string{name}, lib.names...)
-		if lib.file != nil {
-			keys = append(keys, preloadMapID(lib.file))
-		}
-		// The loader searches for a bare name and expands variables, so the
-		// file it took can have any directory.
-		searched := !filepath.IsAbs(name) || strings.Contains(name, "$")
-		if searched && bases[filepath.Base(name)] || slices.ContainsFunc(keys, func(key string) bool { return mapped[key] }) {
-			return fmt.Errorf("CSM was started with %s loaded, which can change every answer CSM gets", name)
+		for _, candidate := range preloadLoaderNames(name, expand) {
+			if mapped.matches(name, candidate) {
+				return fmt.Errorf("CSM was started with %s loaded, which can change every answer CSM gets", name)
+			}
 		}
 	}
 	return nil

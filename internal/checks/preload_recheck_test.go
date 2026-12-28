@@ -383,6 +383,99 @@ func TestPreloadLoadedReadsItsOwnMappings(t *testing.T) {
 	}
 }
 
+// The loader can open a different spelling from the one in maps. A second
+// entry would otherwise be judged by a process that loaded the first one.
+func TestPreloadLoadedUnderAnotherName(t *testing.T) {
+	var uts unix.Utsname
+	if err := unix.Uname(&uts); err != nil {
+		t.Fatal(err)
+	}
+	machine := unix.ByteSliceToString(uts.Machine[:])
+	for _, tc := range []struct {
+		name, entry, link, target string
+		deleted                   bool
+	}{
+		{"dangling link", "%s/link.so", "link.so", "library.so.1", true},
+		{"deleted path", "%s/./library.so", "", "library.so", true},
+		{"bare link", "library.so", "library.so", "library.so.1", false},
+		{"expanded link", "$ORIGIN/library.so", "library.so", "library.so.1", false},
+		{"platform in filename", "%s/library-${PLATFORM}.so", "", "library-" + machine + ".so", false},
+		{"literal deletion suffix", "%s/link.so", "link.so", "program (deleted)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, st, sink, calls, known := preloadAttack(t, almaHost)
+			oldMaps, oldProgram := preloadMaps, preloadProgram
+			t.Cleanup(func() { preloadMaps, preloadProgram = oldMaps, oldProgram })
+			preloadMaps = h.dir + "/maps"
+			preloadProgram = h.library(t, "program")
+			target := h.library(t, tc.target)
+			entry := strings.ReplaceAll(tc.entry, "%s", h.dir)
+			if tc.link != "" {
+				if err := os.Symlink(tc.target, h.dir+"/"+tc.link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			line := fmt.Sprintf("7f1-7f2 r-xp 00000000 00:fe %d %s", fileInode(t, target), target)
+			if tc.deleted {
+				if err := os.Remove(target); err != nil {
+					t.Fatal(err)
+				}
+				line += " (deleted)"
+			}
+			putFile(t, preloadMaps, line+"\n")
+			body := known + entry + "\n" + h.library(t, "other.so") + "\n"
+			putFile(t, h.file, body)
+			removed, doubt := h.respond(t, st)
+			if *calls != 0 || len(removed) != 0 || h.content(t) != body || len(doubt) != 1 ||
+				!strings.Contains(doubt[0], entry) ||
+				len(sink.records) != 1 || sink.records[0].Result != actionlog.Refused {
+				t.Errorf("%d workers, removed %q, doubt %q, content %q", *calls, removed, doubt, h.content(t))
+			}
+		})
+	}
+}
+
+// A file at the literal token spelling is not the one the loader opens.
+func TestPreloadLiteralTokenDoesNotShieldAnother(t *testing.T) {
+	h, st, _, calls, known := preloadAttack(t, almaHost)
+	old := preloadMaps
+	t.Cleanup(func() { preloadMaps = old })
+	preloadMaps = h.dir + "/maps"
+	other := h.library(t, "other.so")
+	putFile(t, preloadMaps, fmt.Sprintf("7f1-7f2 r-xp 00000000 00:fe %d %s\n", fileInode(t, other), other))
+	entry := h.dir + "/$LIB/link.so"
+	if err := os.Mkdir(filepath.Dir(entry), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, entry); err != nil {
+		t.Fatal(err)
+	}
+	liar := h.library(t, "liar.so")
+	h.liars = []string{liar}
+	want := known + entry + "\n"
+	putFile(t, h.file, want+liar+"\n")
+	removed, _ := h.respond(t, st)
+	if *calls != 2 || len(removed) != 1 || !strings.Contains(removed[0], liar) || h.content(t) != want {
+		t.Errorf("%d workers, removed %q, content %q", *calls, removed, h.content(t))
+	}
+}
+
+func TestPreloadUnrelatedMapping(t *testing.T) {
+	h := newPreloadHost(t)
+	old := preloadMaps
+	t.Cleanup(func() { preloadMaps = old })
+	preloadMaps = h.dir + "/maps"
+	putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 fd:01 2 "+h.dir+"/other.so (deleted)\n")
+	for _, entry := range []string{
+		"/nonexistent/other.so", "./nonexistent/other.so",
+		strings.Repeat("$ORIGIN/", unix.PathMax) + "other.so",
+	} {
+		if err := preloadLoaded([]string{entry}, nil); err != nil {
+			t.Errorf("%s matched unrelated code: %.120s", entry[:12], err)
+		}
+	}
+}
+
 // CSM loads the C library with or without a list, so naming it there must not
 // shield the entry beside it. A copy elsewhere can only come from the list.
 func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
@@ -468,7 +561,7 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 				continue
 			}
 			mapped(t, h.dir, libc, journal, codec)
-			if err := preloadLoaded([]string{"missing.so", h.library(t, "other.so")}, nil); err != nil {
+			if err := preloadLoaded([]string{journal, codec, "missing.so", h.library(t, "other.so")}, nil); err != nil {
 				t.Errorf("reading the journal with %s blocked the check: %v", codec, err)
 			}
 			mapped(t, h.dir, libc, journal, h.library(t, name))
