@@ -1222,7 +1222,7 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		// colliding finding from another path.
 		preserved := holdChecks[f.Check] || pathMatchesPreservedAliases(f.FilePath, preserveAliases[f.Check])
 		unreadScope, unread := scopes.unreadScope(f)
-		completed := coverage.completed(f)
+		completed := coverage.completed(f, unread)
 		purge := shouldPurgeLatestFinding(f, remove)
 		retire := purge && !unread || retireScopes && completed
 		// Completing a shared catalog replaces its old evidence. A fresh

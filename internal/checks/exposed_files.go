@@ -101,7 +101,12 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 	// The findings of a preview or of a scan that the daemon cancels are not
 	// stored, so the next scan has to look at the same files again. After its
 	// timeout a check keeps what it found.
-	if !errors.Is(ctx.Err(), context.Canceled) && !previewScan(ctx, st) {
+	if progress := webScanFrom(ctx); progress != nil {
+		// Only the runner knows whether it accepted this result.
+		progress.mu.Lock()
+		progress.exposure = next
+		progress.mu.Unlock()
+	} else if !errors.Is(ctx.Err(), context.Canceled) && !previewScan(ctx, st) {
 		storeExposureCursor(st, next)
 	}
 	return findings
@@ -335,6 +340,14 @@ func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Conf
 	if next.At == nil {
 		next.At = make(map[string]int)
 	}
+	progress := webScanFrom(ctx)
+	if progress != nil && !checkMarkedIncomplete(ctx, "exposed_files") {
+		roots := make(map[string]string, len(vhosts))
+		for _, vh := range vhosts {
+			roots[vh.docroot] = vh.user
+		}
+		progress.inventory(roots)
+	}
 	first, _ := slices.BinarySearch(users, next.Account)
 	next.Account = ""
 	var findings []alert.Finding
@@ -342,12 +355,14 @@ func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Conf
 	for i := range users {
 		user := users[(first+i)%len(users)]
 		if time.Since(started) < exposureScanTime {
+			progress.start(users[(first+i+1)%len(users)])
 			findings = append(findings, scanAccountForExposure(ctx, sites[user], depth, next, earlier)...)
 			if ctx.Err() != nil {
 				// The account that used up the timeout must not do so first again.
 				next.Account = users[(first+i+1)%len(users)]
 				return findings
 			}
+			progress.finish(user, findings)
 			continue
 		}
 		for _, vh := range sites[user] {
