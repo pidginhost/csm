@@ -28,7 +28,7 @@ type SplitPharResult struct {
 }
 
 // pharTimeout bounds one split including a cold start, because a realtime scan
-// waits for it. Only tests that count coverage change it.
+// waits for it. Only tests in slowed-down builds change it.
 var pharTimeout = 3 * time.Second
 
 const (
