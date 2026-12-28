@@ -17,9 +17,15 @@ import (
 type WPVerificationResult struct {
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
-	// A failed inventory can retain lists under former names. Keep the
-	// observed names byte-for-byte, even if a link later changes target.
+	// Failed inventories retain lists under former names. A successful
+	// direct probe can retire those names even in a skipped subtree.
 	Aliases [][]byte `json:"aliases,omitempty"`
+}
+
+// Completed reports whether an attempt answered for an installation.
+// A wp-cli refusal can settle core integrity but cannot list plugins.
+func (r WPVerificationResult) Completed(kind string) bool {
+	return r.State == "verified" || kind == "core" && (r.State == "modified" || r.State == "not_wordpress")
 }
 
 // WPVerificationRecord retains the last result and a bounded failure streak.
@@ -48,6 +54,26 @@ type wpVerificationState struct {
 	// Unread are the directories that the last completed host discovery could
 	// not look into, byte-for-byte.
 	Unread [][]byte `json:"unread,omitempty"`
+	// Skipped maps folders omitted by a search limit to the site to report.
+	// Either path may contain bytes that are not UTF-8.
+	Skipped map[string][]byte `json:"skipped,omitempty"`
+}
+
+// WPDiscoveryGap identifies one directory discovery could not cover.
+// SkippedFrom names the site that hit a limit. Only then can a trailing
+// separator exclude the directory itself from the gap.
+type WPDiscoveryGap struct {
+	Path, SkippedFrom string
+}
+
+// Directory returns the key for inventory and history lookups. A read
+// failure always holds the directory itself, even with a trailing slash.
+func (gap WPDiscoveryGap) Directory() string {
+	dir := filepath.Clean(gap.Path)
+	if gap.SkippedFrom != "" && strings.HasSuffix(gap.Path, "/") {
+		return dir + "/"
+	}
+	return dir
 }
 
 const verificationPrefix = "wp_verification:"
@@ -70,6 +96,9 @@ func readWPVerification(b *bolt.Bucket, key []byte) (wpVerificationState, error)
 		s.Rows = make(map[string]WPVerificationRecord)
 	}
 	if err := decodeWPPaths(s.Rows); err != nil {
+		return s, err
+	}
+	if err := decodeWPPaths(s.Skipped); err != nil {
 		return s, err
 	}
 	for _, dirs := range s.Prior {
@@ -111,9 +140,8 @@ func decodeWPPaths[T any](paths map[string]T) error {
 // UpdateWPVerification atomically merges one scan's actual attempts. Discovery
 // alone never increments failures. Repeated consumers of the same scan share
 // at, so they cannot turn one failed attempt into a persistent failure. A
-// complete discovery names the directories it could not look into as unread;
-// the installations in and below them stay.
-func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, discovered map[string]string, results map[string]WPVerificationResult, complete bool, unread ...string) error {
+// complete discovery can still have local gaps.
+func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, discovered map[string]string, results map[string]WPVerificationResult, complete bool, gaps ...WPDiscoveryGap) error {
 	key, err := wpVerificationKey(kind)
 	if err != nil {
 		return err
@@ -127,6 +155,7 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 		if err != nil {
 			return err
 		}
+		checkedAliases := make(map[string]bool)
 		for path, account := range discovered {
 			if scope != "" && account != scope {
 				continue
@@ -145,13 +174,19 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 				if attemptErr := row.recordAttempt(at, result); attemptErr != nil {
 					return attemptErr
 				}
+				if row.AttemptAt.Equal(at) && row.Completed(kind) {
+					for _, alias := range row.Aliases {
+						checkedAliases[string(alias)] = true
+					}
+				}
 			}
 			s.Rows[path] = row
 		}
 		if complete && !s.Discovery[""].After(at) && !s.Discovery[scope].After(at) {
-			s.completeDiscovery(at, scope, discovered, unread)
+			s.completeDiscovery(at, scope, discovered, gaps, checkedAliases)
 		}
 		encodeWPPaths(s.Rows)
+		encodeWPPaths(s.Skipped)
 		for _, dirs := range s.Prior {
 			encodeWPPaths(dirs)
 		}
@@ -165,18 +200,32 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 
 // Walk up from the installation to the most specific directory. The number
 // of unread siblings is under account control.
-func discoveryIn(dirs map[string]time.Time, path string) (time.Time, bool) {
+func discoveryIn[T any](dirs map[string]T, path string) (T, bool) {
+	var zero T
 	if len(dirs) == 0 {
-		return time.Time{}, false
+		return zero, false
 	}
-	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
-		if at, ok := dirs[dir]; ok {
-			return at, true
+	// A gap below a site has its own discovery time. It covers another
+	// such gap and any child, but never the site's own installation.
+	for dir := path; ; dir = discoveryParent(dir) {
+		if value, ok := dirs[dir]; ok {
+			return value, true
 		}
 		if dir == filepath.Dir(dir) {
-			return time.Time{}, false
+			return zero, false
 		}
 	}
+}
+
+func discoveryParent(path string) string {
+	if dir, below := strings.CutSuffix(path, "/"); below {
+		return dir
+	}
+	parent := filepath.Dir(path)
+	if parent == "/" {
+		return parent
+	}
+	return parent + "/"
 }
 
 func (s *wpVerificationState) coveredAt(scope, path string) time.Time {
@@ -194,11 +243,25 @@ func (s *wpVerificationState) lastDiscovery(account, path string) time.Time {
 	return host
 }
 
-func (s *wpVerificationState) completeDiscovery(at time.Time, scope string, discovered map[string]string, unread []string) {
-	dirs := make(map[string]time.Time, len(unread))
-	for _, dir := range unread {
-		dir = filepath.Clean(dir)
+func (s *wpVerificationState) completeDiscovery(at time.Time, scope string, discovered map[string]string, gaps []WPDiscoveryGap, checkedAliases map[string]bool) {
+	dirs := make(map[string]time.Time, len(gaps))
+	if scope == "" {
+		s.Unread, s.Skipped = nil, nil
+	}
+	for _, gap := range gaps {
+		dir := gap.Directory()
 		dirs[dir] = s.coveredAt(scope, dir)
+		if scope != "" {
+			continue
+		}
+		if gap.SkippedFrom == "" {
+			s.Unread = append(s.Unread, []byte(dir))
+		} else {
+			if s.Skipped == nil {
+				s.Skipped = make(map[string][]byte)
+			}
+			s.Skipped[dir] = []byte(gap.SkippedFrom)
+		}
 	}
 	for path, row := range s.Rows {
 		if _, found := discovered[path]; found || (scope != "" && row.Account != scope) {
@@ -207,21 +270,14 @@ func (s *wpVerificationState) completeDiscovery(at time.Time, scope string, disc
 		if row.ObservedAt.After(at) || s.Discovery[row.Account].After(at) {
 			continue
 		}
-		if _, held := discoveryIn(dirs, path); !held {
+		if _, held := discoveryIn(dirs, path); !held || checkedAliases[path] {
 			delete(s.Rows, path)
 		}
 	}
-	if scope == "" {
-		s.Unread = nil
-		for dir := range dirs {
-			s.Unread = append(s.Unread, []byte(dir))
-		}
-	}
-
 	// Report every current name, but keep only the outermost gaps for
 	// ordering. Otherwise changing child names grow the history forever.
 	for dir := range dirs {
-		parent := filepath.Dir(dir)
+		parent := discoveryParent(dir)
 		if _, covered := discoveryIn(dirs, parent); parent != dir && covered {
 			delete(dirs, dir)
 		}
@@ -231,6 +287,14 @@ func (s *wpVerificationState) completeDiscovery(at time.Time, scope string, disc
 	for dir, prior := range s.Prior[scope] {
 		if _, held := discoveryIn(dirs, dir); held {
 			dirs[dir] = prior
+		}
+	}
+	// A late attempt must not restore a retired alias. The direct probe
+	// answered only for the alias itself, so keep its children's cutoff.
+	for alias := range checkedAliases {
+		if _, held := discoveryIn(dirs, alias); held {
+			dirs[alias+"/"] = s.coveredAt(scope, alias+"/")
+			dirs[alias] = at
 		}
 	}
 	if len(dirs) == 0 {
@@ -327,37 +391,66 @@ func (db *DB) PluginDiscoverySince(at time.Time) (bool, error) {
 	return found, err
 }
 
-// UnreadPluginSites includes the directories that the last host discovery could
+// PluginCoverage describes the discovery behind a cached inventory.
+type PluginCoverage struct {
+	Unread, Discovered map[string]bool
+	Skipped            map[string]string
+}
+
+// PluginDiscoveryGaps includes the directories that the last host discovery could
 // not look into, and inventories left without verification evidence by a scoped
 // one. Read all sets in one snapshot without decoding lists.
-func (db *DB) UnreadPluginSites() (map[string]bool, error) {
-	unread := make(map[string]bool)
+func (db *DB) PluginDiscoveryGaps() (PluginCoverage, error) {
+	gaps := PluginCoverage{Unread: make(map[string]bool), Skipped: make(map[string]string)}
 	err := db.bolt.View(func(tx *bolt.Tx) error {
 		s, err := readWPVerification(tx.Bucket([]byte("meta")), []byte(verificationPrefix+"plugins"))
 		if err != nil {
 			return err
 		}
 		for _, dir := range s.Unread {
-			unread[string(dir)] = true
+			gaps.Unread[string(dir)] = true
+		}
+		for dir, site := range s.Skipped {
+			gaps.Skipped[dir] = string(site)
+		}
+		if len(s.Skipped) > 0 {
+			gaps.Discovered = make(map[string]bool)
 		}
 		for path, row := range s.Rows {
-			if row.State != "verified" {
-				unread[path] = true
+			// A direct probe inside a skipped folder counts only if it
+			// reached inventory. An older failure is history, not a new
+			// read error for the whole account.
+			if _, skipped := discoveryIn(s.Skipped, path); skipped {
+				if row.AttemptAt.Before(s.Discovery[""]) {
+					continue
+				}
+				gaps.Discovered[path] = true
+			}
+			if row.State == "verified" {
+				if !row.AttemptAt.Before(s.Discovery[""]) {
+					for _, alias := range row.Aliases {
+						if _, skipped := discoveryIn(s.Skipped, string(alias)); skipped {
+							gaps.Discovered[string(alias)] = true
+						}
+					}
+				}
+			} else {
+				gaps.Unread[path] = true
 				for _, alias := range row.Aliases {
 					// The site may still be unread after a later discovery
 					// retired a former name outside that directory.
 					if !s.lastDiscovery(row.Account, string(alias)).After(row.AttemptAt) {
-						unread[string(alias)] = true
+						gaps.Unread[string(alias)] = true
 					}
 				}
 			}
 		}
 		return tx.Bucket([]byte("plugins:sites")).ForEach(func(k, _ []byte) error {
 			if _, known := s.Rows[string(k)]; !known {
-				unread[string(k)] = true
+				gaps.Unread[string(k)] = true
 			}
 			return nil
 		})
 	})
-	return unread, err
+	return gaps, err
 }

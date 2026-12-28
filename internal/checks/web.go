@@ -252,9 +252,9 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 	if incompleteCollectorFrom(ctx) == nil {
 		ctx, _ = withIncompleteCheckCollector(ctx)
 	}
-	wpConfigs := wpCoreScanRoots(ctx)
+	wpConfigs, found := wpCoreScanRoots(ctx)
 	listed := !checkMarkedIncomplete(ctx, "wp_core")
-	coverage := newWPVerificationBatch(ctx, store.Global(), "core", logicalOwnerWPCoreVerification, wpConfigs)
+	coverage := newWPVerificationBatch(ctx, store.Global(), "core", logicalOwnerWPCoreVerification, found)
 	defer func() {
 		err := coverage.finish(ctx, listed)
 		if _, disabled := disabledLogicalOwners(cfg)[logicalOwnerWPCoreVerification]; !disabled {
@@ -522,7 +522,7 @@ func extractUser(path string) string {
 // wpCoreScanRoots lists the WordPress installs to verify. Discovery is shared
 // (wpinstalls.go): core files are tampered with in subdomain and nested
 // installs as readily as in a primary document root.
-func wpCoreScanRoots(ctx context.Context) []string {
+func wpCoreScanRoots(ctx context.Context) ([]string, wpDiscovery) {
 	found := lookupWPInstalls(ctx, "")
 	if found.incomplete || len(found.unread) > 0 {
 		// This check settles its findings per install and needs to know
@@ -530,9 +530,5 @@ func wpCoreScanRoots(ctx context.Context) []string {
 		markCheckIncomplete(ctx, "wp_core")
 	}
 	found.applySkipped(ctx, "wp_core")
-	out := make([]string, 0, len(found.installs))
-	for _, in := range found.installs {
-		out = append(out, in.ConfigPath)
-	}
-	return out
+	return wpInstallConfigPaths(found.installs), found
 }

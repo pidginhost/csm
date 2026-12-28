@@ -600,6 +600,12 @@ func TestMutedRewriteQueuedAtShutdown(t *testing.T) {
 		if f := expectRewrite(t, ch, late, last, "last"); f.FileRewriteAt.IsZero() {
 			t.Error("a rewrite scanned while stopping looks like a repeat")
 		}
+		for _, p := range []string{path, late} {
+			scanRewrite(t, fm, p, "last")
+			if f := expectRewrite(t, ch, p, last, "last"); !f.FileRewriteAt.IsZero() {
+				t.Error("a late copy repeated a notification already queued for shutdown")
+			}
+		}
 	})
 }
 
@@ -619,6 +625,54 @@ func TestMutedRewriteRestoredAfterResponse(t *testing.T) {
 		time.Sleep(alertDedupTTL)
 		if f := expectRewrite(t, ch, path, digest, "same"); !f.FileRewriteAt.IsZero() {
 			t.Error("the restored bytes count as new content")
+		}
+	})
+}
+
+// A severity upgrade can still be preparing when a timer expires. The
+// queued replacement needs its own response, even if the upgrade reports
+// those same bytes before the timer can claim the next window.
+func TestMutedRewriteSameBytesDuringUpgrade(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fm, ch := monitorRewrites(t, 3)
+		path := filepath.Join(t.TempDir(), "site.php")
+		write := func(body string) os.FileInfo {
+			t.Helper()
+			if err := os.WriteFile(path+".tmp", []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path+".tmp", path); err != nil {
+				t.Fatal(err)
+			}
+			return scannedIdentity(openRawFd(t, path))
+		}
+		report := func(body string, level alert.Severity) alert.Finding {
+			return alert.Finding{Check: "signature_match_realtime", FilePath: path, Severity: level,
+				ContentSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(body))), Timestamp: time.Now()}
+		}
+		first := report("first", alert.Warning)
+		fm.sendScannedFinding(&first, write("first"), nil, path)
+		<-ch
+		time.Sleep(time.Second)
+		upgrade, stamp := report("next", alert.High), write("next")
+		time.Sleep(time.Second)
+		replacement := report("next", alert.Warning)
+		fm.sendScannedFinding(&replacement, write("next"), nil, path)
+		time.Sleep(alertDedupTTL - 3*time.Second)
+		fm.sendScannedFinding(&upgrade, stamp, func() {
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+		}, path)
+		if got := <-ch; got.Severity != alert.High || got.FileRewriteAt.IsZero() {
+			t.Fatal("the upgrade did not report the changed bytes")
+		}
+		time.Sleep(alertDedupTTL)
+		synctest.Wait()
+		if len(ch) != 1 {
+			t.Fatalf("got %d queued replacements, want one for automatic response", len(ch))
+		}
+		if got := <-ch; !got.FileRewriteAt.IsZero() || got.ContentSHA256 != replacement.ContentSHA256 || !got.Timestamp.Equal(replacement.Timestamp) {
+			t.Errorf("replacement repeated a notification or lost its own evidence: %+v", got)
 		}
 	})
 }

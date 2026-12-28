@@ -14,16 +14,17 @@ import (
 type cmsConfigFixtureOS struct {
 	OS
 	dir     string
-	parents sync.Map
+	entries sync.Map
 }
 
-// These fixtures describe files through Glob. Supply their missing directory
-// metadata too, so checking the site root sees the same tree.
+// These fixtures describe files through Glob. Supply missing metadata for
+// the files and their parents so marker checks see the same tree.
 func (o *cmsConfigFixtureOS) Glob(pattern string) ([]string, error) {
 	matches, err := o.OS.Glob(pattern)
 	for _, path := range matches {
+		o.entries.LoadOrStore(path, fakeFileInfo{name: filepath.Base(path)})
 		for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-			o.parents.Store(dir, true)
+			o.entries.Store(dir, accountScanFakeInfo{name: filepath.Base(dir), mode: os.ModeDir | 0o755, isDir: true})
 		}
 	}
 	return matches, err
@@ -32,8 +33,8 @@ func (o *cmsConfigFixtureOS) Glob(pattern string) ([]string, error) {
 func (o *cmsConfigFixtureOS) Lstat(path string) (os.FileInfo, error) {
 	info, err := o.OS.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if _, ok := o.parents.Load(path); ok {
-			return accountScanFakeInfo{name: filepath.Base(path), mode: os.ModeDir | 0o755, isDir: true}, nil
+		if entry, ok := o.entries.Load(path); ok {
+			return entry.(os.FileInfo), nil
 		}
 	}
 	return info, err

@@ -201,8 +201,6 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		case "shift":
 			a.shuffleArrays(st, arrays)
 		case "pop":
-			// A pop leaves the other positions intact. Without an exact
-			// length, no indexed text is still certain to be present.
 			for id := range arrays.allocs {
 				st.mutObject(id).popIndexes(st)
 			}

@@ -113,24 +113,40 @@ func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string
 			}
 		}
 	}
+	var limited bool
 	if len(markers) > 0 {
 		rememberDirectSiteAliases(ctx, direct.aliases)
-		direct.apply(ctx, owner)
 		index, _ := ctx.Value(cmsScanKey{}).(*cmsInventory)
 		if index == nil {
 			index = lookupCMSInventory(ctx, scope)
 		}
-		for _, marker := range uniqueStrings(markers) {
+		limited = len(index.base.skipped) != 0
+		markers = uniqueStrings(markers)
+		for _, marker := range markers {
 			coverage, files := index.discovery(ctx, marker)
+			coverage.aliases = mergeSiteAliases(coverage.aliases, direct.aliases)
+			coverage.unread = append(coverage.unread, direct.unread...)
 			coverage.apply(ctx, owner)
 			out = append(out, files...)
+		}
+	}
+	// Many direct names can lead to one site. Visit its aliases just once.
+	out = uniqueStrings(out)
+	if limited {
+		for _, path := range out {
+			for _, marker := range markers {
+				if root, matched := strings.CutSuffix(path, "/"+marker); matched {
+					markDiscoveredSite(ctx, owner, root)
+					break
+				}
+			}
 		}
 	}
 	if ctx.Err() != nil {
 		markCheckIncomplete(ctx, owner)
 		return nil
 	}
-	return uniqueStrings(out)
+	return out
 }
 
 // A home alias (often www) can duplicate the panel's canonical root.
@@ -141,15 +157,21 @@ func cmsDirectMarker(d *wpDiscovery, path, marker string) string {
 		d.addUnread(root)
 		return ""
 	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		return path
+	if info.Mode()&os.ModeSymlink != 0 {
+		resolved, resolveErr := d.resolve(filepath.Join(root, filepath.Base(marker)))
+		if resolveErr != nil || filepath.Dir(resolved) == wpInstallAccountRoot(path) || InJailMount(resolved) {
+			d.addUnread(root)
+			return ""
+		}
+		root = filepath.Dir(resolved)
 	}
-	resolved, err := d.resolve(filepath.Join(root, filepath.Base(marker)))
-	if err != nil || filepath.Dir(resolved) == wpInstallAccountRoot(path) || InJailMount(resolved) {
+	// A glob can cross links in the account or the CMS's fixed suffix.
+	info, err = cmsMarkerInfo(root, marker)
+	if err != nil || !info.Mode().IsRegular() {
 		d.addUnread(root)
 		return ""
 	}
-	return filepath.Join(filepath.Dir(resolved), marker)
+	return filepath.Join(root, marker)
 }
 
 // unknownAccount labels a site whose account is not known.
@@ -294,6 +316,27 @@ func (inv cmsAdminInventory) adminInventoryKey() string {
 	return "_cmsadmin_baseline:v2:" + inv.historyKey()
 }
 
+// Relabeled sites may share a pre-upgrade list. Treat it as read-only.
+// The delivery check compares against the value in this account's own key.
+type cmsAdminReference struct {
+	identity, previous, value string
+	found                     bool
+}
+
+func (inv cmsAdminInventory) reference(prefix, field string) cmsAdminReference {
+	old := inv.historyKey(field)
+	identity := old
+	if inv.historyAccount != inv.account {
+		identity = inv.findingKey(field)
+	}
+	value, found := inv.store.GetRaw(prefix + identity)
+	ref := cmsAdminReference{identity: identity, previous: value, value: value, found: found}
+	if !found && identity != old {
+		ref.value, ref.found = inv.store.GetRaw(prefix + old)
+	}
+	return ref
+}
+
 func loadCMSAdminInventory(store *state.Store, account string, creds wpDBCreds, cms string) cmsAdminInventory {
 	hosts := mysqlclient.DatabaseHostNames(creds.dbHost)
 	inv := cmsAdminInventory{store: store, account: account, cms: cms, creds: creds, server: hosts[0], historyHost: hosts[0], historyAccount: account}
@@ -348,6 +391,21 @@ func (inv *cmsAdminInventory) readHistory() bool {
 // change cannot silently switch the history again. Lists of sites outside
 // /home were stored without an account.
 func (inv *cmsAdminInventory) findEarlierInventory(hosts []string) {
+	accounts := []string{inv.account}
+	// WordPress already used the account home. Only the other adapters
+	// used the old path label, and only outside /home was it missing.
+	if inv.account != unknownAccount && inv.creds.queryCheck() != "db_content" {
+		var root string
+		if ctx := inv.creds.queryCtx; ctx != nil {
+			root, _ = ctx.Value(scannedSiteKey{}).(string)
+		}
+		if root == "" {
+			root = accountHomeDir(inv.account)
+		}
+		if root != "" && extractUser(root) == unknownAccount {
+			accounts = append(accounts, unknownAccount)
+		}
+	}
 	scanReferenceMu.Lock()
 	defer scanReferenceMu.Unlock()
 	inv.historyHost, inv.historyAccount = inv.server, inv.account
@@ -356,7 +414,7 @@ func (inv *cmsAdminInventory) findEarlierInventory(hosts []string) {
 	if inv.readHistory() {
 		return
 	}
-	for _, account := range uniqueStrings([]string{inv.account, unknownAccount}) {
+	for _, account := range accounts {
 		for _, host := range append([]string{inv.creds.dbHost}, hosts...) {
 			inv.historyHost, inv.historyAccount = host, account
 			if inv.marker, _ = inv.store.GetRaw(inv.adminInventoryKey()); inv.marker == "" {
@@ -436,13 +494,12 @@ func (inv cmsAdminInventory) findings(check string, rows []string, complete bool
 		}
 		seenIDs[fields[0]] = true
 		if inv.store != nil {
-			key := cmsAdminSeenPrefix + inv.historyKey("id="+fields[0])
-			value, seen := inv.store.GetRaw(key)
-			if seen && value == inv.generation {
+			ref := inv.reference(cmsAdminSeenPrefix, "id="+fields[0])
+			if ref.found && ref.value == inv.generation {
 				continue
 			}
 			if complete {
-				inv.recordCMSAdmin(key, value)
+				inv.recordCMSAdmin(cmsAdminSeenPrefix+ref.identity, ref.previous)
 			}
 		}
 		message, details := describe(fields)

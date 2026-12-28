@@ -32,6 +32,9 @@ type ScanCoverage struct {
 	// out. They hold their own findings but none about their whole account,
 	// which would otherwise stay open for as long as the account is large.
 	SkippedSites map[string]map[string]bool
+	// DiscoveredSites are exact sites reached by another route inside a
+	// skipped subtree. They are still subject to ordinary read errors.
+	DiscoveredSites map[string]map[string]bool
 	// UnreadUnits maps a known database to its current unread sites. A
 	// document root can move without changing the database it uses.
 	UnreadUnits map[string]map[string]string
@@ -41,9 +44,10 @@ type ScanCoverage struct {
 // between stores or replace its unread sites before the next merge.
 type mergeCoverage struct {
 	*ScanCoverage
-	aboveUnread   map[string]map[string]bool
-	privateUnread map[string]map[string]bool
-	fileUnread    map[string]map[string]bool
+	aboveUnread       map[string]map[string]bool
+	privateUnread     map[string]map[string]bool
+	privateDiscovered map[string]map[string]bool
+	fileUnread        map[string]map[string]bool
 }
 
 // above returns the directories that hold an unread site of check. Accounts
@@ -132,21 +136,32 @@ func privateSiteScope(root string) string {
 func (c *mergeCoverage) privateSiteUnread(check, ancestors string) bool {
 	if c.privateUnread == nil {
 		c.privateUnread = make(map[string]map[string]bool)
+		c.privateDiscovered = make(map[string]map[string]bool)
 	}
 	gaps, ok := c.privateUnread[check]
 	if !ok {
 		gaps = make(map[string]bool)
 		for root := range c.UnreadSites[check] {
 			if dir, below := strings.CutSuffix(root, belowDirectory); below {
-				gaps[siteDigest(dir)+belowDirectory] = true
+				gaps[siteDigest(dir)+belowDirectory] = c.SkippedSites[check][root]
 			} else {
-				gaps[siteDigest(root)] = true
+				gaps[siteDigest(root)] = c.SkippedSites[check][root]
 			}
 		}
 		c.privateUnread[check] = gaps
+		discovered := make(map[string]bool)
+		for root := range c.DiscoveredSites[check] {
+			discovered[siteDigest(root)] = true
+		}
+		c.privateDiscovered[check] = discovered
 	}
-	for i, digest := range strings.Split(ancestors, ":") {
-		if gaps[digest] || i > 0 && gaps[digest+belowDirectory] {
+	first, _, _ := strings.Cut(ancestors, ":")
+	reached := c.privateDiscovered[check][first]
+	for digest := range strings.SplitSeq(ancestors, ":") {
+		if skipped, held := gaps[digest]; held && (!skipped || !reached) {
+			return true
+		}
+		if skipped, held := gaps[digest+belowDirectory]; digest != first && held && (!skipped || !reached) {
 			return true
 		}
 	}
@@ -162,19 +177,36 @@ func (c *mergeCoverage) pathUnread(check, path string) bool {
 	if !ok {
 		gaps = make(map[string]bool)
 		for gap := range c.UnreadSites[check] {
-			gaps[storedPath(gap)] = true
+			dir := storedPath(gap)
+			if strings.HasSuffix(gap, belowDirectory) {
+				dir += belowDirectory
+			}
+			// Distinct names can survive JSON as the same path. A
+			// hard failure in either one wins over a search limit.
+			if skipped, exists := gaps[dir]; !exists || skipped {
+				gaps[dir] = c.SkippedSites[check][gap]
+			}
 		}
 		if c.fileUnread == nil {
 			c.fileUnread = make(map[string]map[string]bool)
 		}
 		c.fileUnread[check] = gaps
 	}
-	for path = storedPath(path); !gaps[path]; path = filepath.Dir(path) {
-		if path == filepath.Dir(path) {
+	path = storedPath(path)
+	// A replacement character cannot identify which original name was read.
+	reached := !strings.ContainsRune(path, utf8.RuneError) && c.DiscoveredSites[check][path]
+	held := func(dir string) bool {
+		skipped, exists := gaps[dir]
+		return exists && (!skipped || !reached)
+	}
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if held(dir) || dir != path && held(dir+belowDirectory) {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
 			return false
 		}
 	}
-	return true
 }
 
 // A fresh private scope can inherit unread sites recorded by an older
@@ -321,8 +353,21 @@ func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
 	if len(c.UnreadSites[f.Check]) == 0 {
 		return "", false
 	}
-	if f.CoverageScope == "" && filepath.IsAbs(f.FilePath) {
-		return "", c.pathUnread(f.Check, f.FilePath)
+	if f.CoverageScope == "" {
+		path := f.FilePath
+		if f.Check == "wp_core_integrity" {
+			// Before scopes the aggregate named the installation in
+			// its key. A modified file can belong to its own directory
+			// or an ancestor, never a site below that directory.
+			if root, ok := strings.CutPrefix(f.DedupKey, "extraneous:"); ok {
+				path = root
+			} else {
+				path = filepath.Dir(path)
+			}
+		}
+		if filepath.IsAbs(path) {
+			return "", c.pathUnread(f.Check, path)
+		}
 	}
 	unread := c.UnreadSites[f.Check]
 	unit, _, _ := strings.Cut(f.CoverageScope, scopeSeparator)
@@ -349,8 +394,11 @@ func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
 				return f.CoverageScope, true
 			}
 		}
-		for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
-			if unread[dir] || dir != filepath.Clean(path) && unread[dir+belowDirectory] {
+		path = filepath.Clean(path)
+		reached := c.DiscoveredSites[f.Check][path]
+		held := func(dir string) bool { return unread[dir] && (!reached || !c.SkippedSites[f.Check][dir]) }
+		for dir := path; ; dir = filepath.Dir(dir) {
+			if held(dir) || dir != path && held(dir+belowDirectory) {
 				if prefix+":" == accountScopePrefix {
 					return f.CoverageScope, true
 				}
@@ -398,6 +446,9 @@ func (c *ScanCoverage) completed(f alert.Finding, unread bool) bool {
 	if scopes[webRootFiles] {
 		return !unread && completedWebFile(scopes, storedPath(f.FilePath))
 	}
+	if f.Check == "wp_core_integrity" && len(scopes) != 0 {
+		return !unread && completedWPCore(scopes, f)
+	}
 	if f.CoverageScope == "" && len(c.UnreadSites[f.Check]) > 0 {
 		return false
 	}
@@ -409,9 +460,6 @@ func (c *ScanCoverage) completed(f alert.Finding, unread bool) bool {
 		if strings.HasPrefix(f.DedupKey, "oom:") {
 			return scopes["kernel_log"]
 		}
-	}
-	if f.Check == "wp_core_integrity" && len(scopes) != 0 {
-		return !unread && completedWPCore(scopes, f)
 	}
 	if f.Check == "docroot_binary_exec" {
 		// A real-time index may still assign a program in a refused
@@ -432,13 +480,14 @@ func (c *ScanCoverage) completed(f alert.Finding, unread bool) bool {
 const WPCoreInventory = "wp_core_inventory"
 
 // WPCoreScope identifies one install by its directory.
-func WPCoreScope(root string) string { return "wp_core:" + root }
+func WPCoreScope(root string) string { return pathScope("wp_core:", root) }
 
 // UnreadWPCoreScope distinguishes an unverified install from a removed one.
 func UnreadWPCoreScope(root string) string { return "unread_" + WPCoreScope(root) }
 
 func completedWPCore(scopes map[string]bool, f alert.Finding) bool {
-	root, scoped := strings.CutPrefix(f.CoverageScope, "wp_core:")
+	prefix, root := scopePath(f.CoverageScope)
+	scoped := prefix == "wp_core"
 	if !scoped && f.CoverageScope == "" {
 		// Before scopes the aggregate used the install as its dedup key.
 		// Match individual files to the deepest known install.

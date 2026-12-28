@@ -11,13 +11,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- CSM reports the last suspicious file rewrite after the cooldown, even with identical alert text, unless the path is now suppressed.
+- CSM reports the last suspicious file change after the cooldown and keeps protecting identical copies without repeating the notification.
 - File alerts held during startup respect dismissals, and past quarantine decisions no longer block PHP checks on newer writes.
 - After restart, queued file rewrites respect newer dismissals and baselines without duplicating alerts in history.
 - Concurrent edits during website configuration cleanup no longer pause automatic file protection for other accounts.
 - CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
 - IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
-- WordPress scans now list affected post IDs when published Elementor pages contain scripts from unknown hosts or suspicious code.
+- WordPress scans list affected Elementor post IDs and rate scripts from suspicious hosts more severely than scripts from other unfamiliar hosts.
 - JavaScript scans follow computed keyboard event names and flag possible gaps when object conversions or class methods could expose keystrokes.
 - Database scans and rechecks now cover nested CMS sites under both panel and account document roots.
 - CMS findings keep the correct account on newly mapped volumes and stay open while a site alias is unreadable.

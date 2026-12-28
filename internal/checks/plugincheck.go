@@ -212,8 +212,11 @@ func pluginCacheFresh(db *store.DB, cfg *config.Config) bool {
 // sites and document roots that it could not read keep their last list, so a
 // scan that reuses the cache has not read them either.
 func cachedPluginRefresh(db *store.DB) pluginRefreshResult {
-	unread, err := db.UnreadPluginSites()
-	return pluginRefreshResult{finished: err == nil, fresh: err == nil, historyFailed: err != nil, unread: unread}
+	gaps, err := db.PluginDiscoveryGaps()
+	return pluginRefreshResult{
+		finished: err == nil, fresh: err == nil, historyFailed: err != nil,
+		unread: gaps.Unread, skipped: gaps.Skipped, discovered: gaps.Discovered,
+	}
 }
 
 // ensurePluginCacheFreshShared coalesces refreshes shared by the outdated and
@@ -263,6 +266,7 @@ func ensurePluginCacheFreshShared(ctx context.Context, cfg *config.Config, db *s
 		historyFailed: whole.contains("wp_plugin_inventory"),
 		unread:        paths.unreadSites("outdated_plugins"),
 		skipped:       paths.skippedSites("outdated_plugins"),
+		discovered:    paths.discoveredSites("outdated_plugins"),
 	}
 	return call.result
 }
@@ -427,21 +431,12 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 		}
 	}
 	wpConfigs, found := findAllWPInstalls(ctx)
-	unread := slices.Clone(found.unread)
-	for _, root := range found.unread {
-		unread = append(unread, found.aliases[root]...)
-	}
-	held := slices.Clone(unread)
-	for _, skipped := range found.skipped {
-		held = append(held, skipped.dir)
-	}
-	unreadDirs := newDirSet(held)
 	discoveryIncomplete := checkMarkedIncomplete(ctx, "vulnerable_plugins")
 	scope := AccountFromContext(ctx)
-	coverage := newWPVerificationBatch(ctx, db, "plugins", "wp_plugin_inventory", wpConfigs)
+	coverage := newWPVerificationBatch(ctx, db, "plugins", "wp_plugin_inventory", found)
 	publish := false
 	defer func() {
-		if err := coverage.finish(ctx, !discoveryIncomplete, unread...); err != nil {
+		if err := coverage.finish(ctx, !discoveryIncomplete); err != nil {
 			fmt.Fprintln(os.Stderr, "plugincheck: could not save verification history")
 			return
 		}
@@ -460,7 +455,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 			return
 		}
 		for path := range db.AllSitePlugins() {
-			if scope != "" && wpConfigUser(path) != scope || unreadDirs.holds(path) {
+			if scope != "" && wpConfigUser(path) != scope || coverage.holds(path) {
 				continue
 			}
 			if err := db.DeleteSitePlugins(path); err != nil {
@@ -618,7 +613,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	if !discoveryIncomplete {
 		allCached := db.AllSitePlugins()
 		for path := range allCached {
-			if !discoveredPaths[path] && !unreadDirs.holds(path) && (scope == "" || wpConfigUser(path) == scope) {
+			if !discoveredPaths[path] && !coverage.holds(path) && (scope == "" || wpConfigUser(path) == scope) {
 				if err := db.DeleteSitePlugins(path); err != nil {
 					fmt.Fprintf(os.Stderr, "plugincheck: prune failed for %s: %v\n", path, err)
 					cleanupFailCount++

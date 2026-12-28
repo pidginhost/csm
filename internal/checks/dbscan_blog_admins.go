@@ -18,6 +18,7 @@ const maxWPBlogAdmins = 1000
 const wpBlogsCMS = "wordpress-blogs"
 const wpBlogsCoveredCMS = "wordpress-blogs-covered"
 const wpSignupEvent = "network sign-up no longer closed"
+const wpBlogAdminRole = "administrator of a secondary blog"
 
 // wpBlogAdminCondition matches a row u of the users table that administers a
 // secondary blog. Match validSecondaryBlogID: blog 1 has no number in
@@ -108,8 +109,8 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 	})
 	findings := inv.findings("db_rogue_admin", rows, complete, func(fields []string) (string, string) {
 		return fmt.Sprintf("WordPress network blog administrator on %s: %s", user, fields[0]),
-			fmt.Sprintf("Account: %s\nUser ID: %s\nLogin: %s\nEmail: %s\nRegistered: %s\nRole: administrator of a secondary blog",
-				user, fields[0], fields[1], fields[2], fields[3])
+			fmt.Sprintf("Account: %s\nUser ID: %s\nLogin: %s\nEmail: %s\nRegistered: %s\nRole: %s",
+				user, fields[0], fields[1], fields[2], fields[3], wpBlogAdminRole)
 	}, func(fields []string) (alert.Severity, string, bool) {
 		_, err := parseWPRegistered(fields[3])
 		return alert.Critical, "registered in the last 7 days or without a valid date",

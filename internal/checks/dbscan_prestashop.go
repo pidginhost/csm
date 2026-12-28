@@ -633,6 +633,7 @@ func scanPrestaShopContent(account string, creds prestashopCreds) []alert.Findin
 }
 
 const (
+	prestashopSuperAdminPrefix = "_pssuperadmin:v1:"
 	// prestashopSuperAdminProfile is _PS_ADMIN_PROFILE_, unchanged from 1.6 to
 	// 9.2. Profile names are localised, so the id is what identifies it.
 	prestashopSuperAdminProfile  = "1"
@@ -681,10 +682,9 @@ func prestashopPromotions(inv cmsAdminInventory, rows []string, complete bool,
 	if store == nil {
 		return nil
 	}
-	setKey := "_pssuperadmin:v1:" + inv.historyKey("superadmins")
-	stored, recorded := store.GetRaw(setKey)
+	set := inv.reference(prestashopSuperAdminPrefix, "superadmins")
 	known := map[string]bool{}
-	for _, id := range strings.Split(stored, ",") {
+	for _, id := range strings.Split(set.value, ",") {
 		known[id] = id != ""
 	}
 	var current []string
@@ -703,11 +703,10 @@ func prestashopPromotions(inv cmsAdminInventory, rows []string, complete bool,
 		}
 		seen[id] = true
 		current = append(current, id)
-		if !recorded || known[id] {
+		if !set.found || known[id] {
 			continue
 		}
-		key := cmsAdminSeenPrefix + inv.historyKey("id="+id)
-		if value, existing := store.GetRaw(key); !existing || value != inv.generation {
+		if ref := inv.reference(cmsAdminSeenPrefix, "id="+id); !ref.found || ref.value != inv.generation {
 			continue
 		}
 		promoted = true
@@ -725,7 +724,7 @@ func prestashopPromotions(inv cmsAdminInventory, rows []string, complete bool,
 	}
 	if complete {
 		sort.Strings(current)
-		recordScanReference(w.queryCtx, store, setKey, stored, strings.Join(current, ","), promoted)
+		recordScanReference(w.queryCtx, store, prestashopSuperAdminPrefix+set.identity, set.previous, strings.Join(current, ","), promoted)
 	}
 	return findings
 }

@@ -38,17 +38,7 @@ func checkWPElementor(user string, creds wpDBCreds, prefix string) []alert.Findi
 	if !complete {
 		markCheckIncomplete(parent, "db_content")
 	}
-	findings := wpPostInjectionFindings(user, creds, prefix, elementorMetaKey, ids)
-	if !attackerHost {
-		// Booking, review and form widgets load from hosts CSM does not
-		// know. Such a script needs a look, not an alarm.
-		for i := range findings {
-			if detailField(findings[i].Details, "Pattern") == scriptTagPattern {
-				findings[i].Severity = alert.Warning
-			}
-		}
-	}
-	return findings
+	return wpPostInjectionFindings(user, creds, prefix, wpPostSource{metaKey: elementorMetaKey, attackerHost: attackerHost}, ids)
 }
 
 // Both scans and re-checks read by metadata ID. Several rows can name
@@ -111,18 +101,26 @@ func wpElementorMalwareIDs(creds wpDBCreds, prefix string) (confirmed [][]string
 				continue // Elementor stores this for a page without widgets.
 			}
 			hits := make([]bool, len(dbMalwarePatterns))
+			marked := false
 			if !parseElementorData(ctx, layout, func(text string) {
-				attackerHost = matchElementorText(text, local, hits) || attackerHost
+				marked = matchElementorText(text, local, hits) || marked
 			}) {
 				complete = false
 				continue
 			}
 			postID := strconv.FormatUint(post, 10)
 			for j, hit := range hits {
-				if hit && len(confirmed[j]) < maxWPPostExamples && !slices.Contains(confirmed[j], postID) {
+				if !hit || slices.Contains(confirmed[j], postID) {
+					continue
+				}
+				if len(confirmed[j]) < maxWPPostExamples {
 					confirmed[j] = append(confirmed[j], postID)
+				} else if marked && !attackerHost && dbMalwarePatterns[j].requiresExternalScript {
+					// Keep the first page that explains the higher severity.
+					confirmed[j][maxWPPostExamples-1] = postID
 				}
 			}
+			attackerHost = attackerHost || marked
 		}
 		if len(rows) < elementorPageSize {
 			return confirmed, attackerHost, complete && ctx.Err() == nil

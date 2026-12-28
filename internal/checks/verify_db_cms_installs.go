@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
@@ -35,7 +37,8 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 	// Glob discards filesystem errors, so an inaccessible addon could vanish
 	// from the inventory and let a clean site clear its finding.
 	entries, err := cmsReadDir(ctx, home, cmsAccountEntryLimit)
-	if err != nil {
+	limited := errors.Is(err, io.ErrShortBuffer)
+	if err != nil && !limited {
 		// A mapped site on another volume can predate the account
 		// registry. Only the absent default home may be skipped.
 		if !errors.Is(err, os.ErrNotExist) || len(index.roots) == 0 {
@@ -64,16 +67,23 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 				return nil, false
 			}
 			isDir = info.IsDir()
+			if isDir {
+				resolved, err := canonicalWPInstallPath(filepath.Join(root, filepath.Base(rel)))
+				if err != nil || filepath.Dir(resolved) == home {
+					return nil, false
+				}
+				root = filepath.Dir(resolved)
+			}
 		}
 		if !isDir {
 			continue
 		}
 		path := filepath.Join(root, rel)
-		_, err := osFS.Lstat(path)
+		info, err := cmsMarkerInfo(root, rel)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil {
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			return nil, false
 		}
 		paths = append(paths, path)
@@ -94,7 +104,7 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 			paths = append(paths, path)
 		}
 	}
-	limited := len(index.base.skipped) != 0
+	limited = limited || len(index.base.skipped) != 0
 	var installs []wpDBCreds
 	type installKey struct {
 		login  mysqlclient.Creds
@@ -130,14 +140,40 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 
 // Administrator and PrestaShop findings identify the tables, but not the login.
 func cmsVerifyRecordedInstalls(ctx context.Context, discover func(context.Context, string) ([]wpDBCreds, bool), message, details string) ([]wpDBCreds, bool) {
-	installs, ok := discover(ctx, dbFindingAccount(message, details))
+	account := dbFindingAccount(message, details)
+	installs, ok := discover(ctx, account)
 	if !ok {
 		return nil, false
 	}
-	db, hasDB := detailFieldPresent(details, "Database")
-	prefix, hasPrefix := detailFieldPresent(details, "Table prefix")
-	host, hasHost := detailFieldPresent(details, "Database host")
-	if !hasDB || !hasPrefix || !hasHost {
+	return recordedDatabaseSites(ctx, installs, account, details, false)
+}
+
+// Names and hosts come from the site's configuration. Trimming a field or
+// accepting an extra line could point at another site's clean tables. Match
+// the whole recorded identity, including the boundary after the host.
+func recordedDatabaseSites(ctx context.Context, installs []wpDBCreds, account, details string, acrossHosts bool) ([]wpDBCreds, bool) {
+	if strings.Count(details, "\nTable prefix: ") != 1 || strings.Count(details, "\nDatabase host: ") != 1 ||
+		strings.Count(details, "\nAccount: ") != 1 {
+		return nil, false
+	}
+	db := detailField(details, "Database")
+	prefix := detailField(details, "Table prefix")
+	host := detailField(details, "Database host")
+	// JSON replaces invalid bytes with the replacement character.
+	if strings.ContainsRune(db, utf8.RuneError) || strings.ContainsRune(host, utf8.RuneError) {
+		return nil, false
+	}
+	identity := wpDBCreds{dbName: db}
+	matched := false
+	for _, served := range []servedState{servedUnknown, servedByPanel, notServed} {
+		identity.docrootServed = served
+		header := dbContentFindingDetails(identity, prefix, "Database host: "+host, "Account: "+account)
+		if strings.HasPrefix(details, header+"\n") {
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return nil, false
 	}
 	var matches []wpDBCreds
@@ -145,8 +181,8 @@ func cmsVerifyRecordedInstalls(ctx context.Context, discover func(context.Contex
 		if ctx.Err() != nil {
 			return nil, false
 		}
-		if creds.dbName == db && creds.tablePrefix == prefix && creds.dbHost == host {
-			creds.moreSites = false
+		if creds.dbName == db && creds.tablePrefix == prefix && (acrossHosts || creds.dbHost == host) {
+			creds.moreSites = acrossHosts && creds.moreSites
 			matches = append(matches, creds)
 		}
 	}

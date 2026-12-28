@@ -224,9 +224,11 @@ func TestCMSConfigFailuresMarkActualOwnerIncomplete(t *testing.T) {
 					}
 					return nil, nil
 				},
-				stat:  func(string) (os.FileInfo, error) { return os.Stat(root) },
-				lstat: func(string) (os.FileInfo, error) { return drupalStatStub{}, nil },
-				open:  func(string) (*os.File, error) { openCalls++; return nil, os.ErrPermission },
+				stat: func(string) (os.FileInfo, error) { return os.Stat(root) },
+				lstat: func(name string) (os.FileInfo, error) {
+					return mockPathInfo(name, []string{path, filepath.Join(root, "core/lib/Drupal.php")})
+				},
+				open: func(string) (*os.File, error) { openCalls++; return nil, os.ErrPermission },
 			})
 			previous := runMySQLQuery
 			runMySQLQuery = func(wpDBCreds, string) []string {
@@ -301,7 +303,13 @@ func TestCMSRecheckLeavesUnsafeConfigUnchecked(t *testing.T) {
 				readDir: func(string) ([]os.DirEntry, error) {
 					return []os.DirEntry{fakeDirEntry{fi: accountScanFakeInfo{name: "public_html", mode: os.ModeDir, isDir: true}}}, nil
 				},
-				lstat: func(string) (os.FileInfo, error) { return drupalStatStub{}, nil },
+				lstat: func(name string) (os.FileInfo, error) {
+					const root = "/home/alice/public_html/"
+					return mockPathInfo(name, []string{
+						root + "configuration.php", root + "sites/default/settings.php", root + "core/lib/Drupal.php",
+						root + "app/etc/env.php", root + "config.php", root + "config/defines.inc.php",
+					})
+				},
 				open: func(string) (*os.File, error) {
 					openCalls++
 					return nil, errNonRegularFile

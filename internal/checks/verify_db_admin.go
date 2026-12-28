@@ -20,7 +20,14 @@ import (
 // WordPress installs whose database matches dbName. The users/usermeta tables
 // are network-wide in multisite, so secondary blog prefixes are left out.
 func findWPAdminVerifySites(ctx context.Context, account, dbName, details string) ([]wpDBCreds, bool) {
-	return wpVerifySites(ctx, account, dbName, detailField(details, "Table prefix"), false)
+	sites, ok := wpVerifySites(ctx, account, dbName, detailField(details, "Table prefix"), false)
+	if _, recorded := detailFieldPresent(details, "Database host"); !ok || !recorded {
+		return sites, ok
+	}
+	// Secondary blogs share their administrator history across hosts.
+	// One network cannot answer for another that discovery left out.
+	acrossHosts := detailField(details, "Event") == wpSignupEvent || detailField(details, "Role") == wpBlogAdminRole
+	return recordedDatabaseSites(ctx, sites, account, details, acrossHosts)
 }
 
 // wpAdminQueryTables backtick-quotes the users and usermeta table names for the

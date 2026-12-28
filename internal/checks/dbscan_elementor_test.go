@@ -282,3 +282,38 @@ func TestElementorScriptHostSeverity(t *testing.T) {
 		})
 	}
 }
+
+func TestElementorSeverityUsesConfirmedPages(t *testing.T) {
+	const marked = `[{"html":"<script src='https://192.0.2.7/a.js'></script>"}]`
+	for name, tc := range map[string]struct {
+		db         string
+		layouts    []string
+		severity   alert.Severity
+		posts      string
+		incomplete bool
+	}{
+		"discarded marker":      {"alice_wp", []string{marked + "[]", elementorUnknown}, alert.Warning, "2", true},
+		"marker outside sample": {"alice_wp", []string{elementorUnknown, elementorUnknown, elementorUnknown, elementorUnknown, elementorUnknown, marked}, alert.High, "1, 2, 3, 4, 6", false},
+		"ordinary widget":       {"alice_wp\nPattern: other", []string{elementorUnknown}, alert.Warning, "1", false},
+		"other evidence":        {"alice_wp\nPattern: <script", []string{`[{"html":"base64_decode"}]`}, alert.High, "1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withSiteQuery(t, func(_, query string, _ ...any) ([]string, error) {
+				if !strings.Contains(query, "wp_7_postmeta") {
+					return nil, nil
+				}
+				var rows []string
+				for i, layout := range tc.layouts {
+					rows = append(rows, elementorRow(i+1, i+1, layout))
+				}
+				return rows, nil
+			})
+			ctx, gaps := withIncompleteCheckCollector(t.Context())
+			got := checkWPPosts("alice", wpDBCreds{dbName: tc.db, queryCtx: ctx}, "wp_7_")
+			if len(got) != 1 || got[0].Severity != tc.severity || detailField(got[0].Details, "Affected post IDs") != tc.posts ||
+				gaps.contains("db_content") != tc.incomplete {
+				t.Errorf("findings = %v, incomplete = %t, want %v on posts %s, incomplete = %t", got, gaps.contains("db_content"), tc.severity, tc.posts, tc.incomplete)
+			}
+		})
+	}
+}

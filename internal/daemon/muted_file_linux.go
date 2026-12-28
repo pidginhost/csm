@@ -151,26 +151,32 @@ func (fm *FileMonitor) rememberMuted(key string, item *mutedFile) {
 		m.schedule(item.due)
 		return
 	}
-	fm.enqueueRewrite(key, item)
+	fm.enqueueRewriteLocked(key, item)
 }
 
-// enqueueRewrite skips the cooldown. Shutdown parks what is in the queue,
-// and the next start reports it.
-func (fm *FileMonitor) enqueueRewrite(key string, item *mutedFile) {
+// Shutdown parks the queue for the next start. Serialize the timer drain
+// and late workers under muted.mu so they see each other's deliveries.
+func (fm *FileMonitor) enqueueRewriteLocked(key string, item *mutedFile) {
 	f := item.finding
-	if fm.newContent(key, item.digest) {
-		f.FileRewriteAt = f.Timestamp
+	if fm.alreadyDelivered(key, f.Severity, item.digest, item.version) {
+		return
 	}
-	fm.enqueueFinding(f)
+	fm.markRewrite(key, item.digest, &f)
+	if fm.enqueueFinding(f) {
+		fm.alertDedup.Store(key, alertClaim{at: time.Now(), severity: f.Severity, version: item.version, digest: item.digest})
+	}
 }
 
-// newContent reports whether the bytes differ from those last delivered. A
-// program can write the same file again and again. Such a write still goes to
-// the automatic responses, since the file may have been restored after one,
-// but it must not repeat the notification.
-func (fm *FileMonitor) newContent(key, digest string) bool {
-	last, ok := fm.alertDedup.Load(key)
-	return !ok || digest == "" || last.(alertClaim).digest != digest
+// Compare only at delivery. An earlier timer retry may have waited for a
+// worker reporting these very bytes. The replacement still needs automatic
+// response, but must not repeat the notification.
+func (fm *FileMonitor) markRewrite(key, digest string, f *alert.Finding) {
+	if value, ok := fm.alertDedup.Load(key); ok {
+		last := value.(alertClaim)
+		if last.version != nil && (digest == "" || last.digest != digest) {
+			f.FileRewriteAt = f.Timestamp
+		}
+	}
 }
 
 func (fm *FileMonitor) sendScannedAlert(severity alert.Severity, check, message, details, path, processInfo string, scanned os.FileInfo) {
@@ -224,8 +230,8 @@ func (fm *FileMonitor) sendScannedVersion(f *alert.Finding, scanned os.FileInfo,
 		attempted = true
 		// The scan of the last write can end just after the timer dropped
 		// the version before it.
-		if last, ok := fm.alertDedup.Load(key); ok && regular && last.(alertClaim).version != nil && fm.newContent(key, digest) {
-			f.FileRewriteAt = f.Timestamp
+		if regular {
+			fm.markRewrite(key, digest, f)
 		}
 		return digest, fm.enqueueFinding(*f)
 	}, paths...)
@@ -277,7 +283,9 @@ func (fm *FileMonitor) reportable(key string, item *mutedFile) bool {
 func (fm *FileMonitor) releaseMuted() {
 	for key, item := range fm.muted.due(time.Now().Add(alertDedupTTL)) {
 		if fm.reportable(key, item) {
-			fm.enqueueRewrite(key, item)
+			fm.muted.mu.Lock()
+			fm.enqueueRewriteLocked(key, item)
+			fm.muted.mu.Unlock()
 		}
 	}
 }
@@ -292,9 +300,6 @@ func (fm *FileMonitor) deliverMuted() {
 			f := item.finding
 			// A live writer may already hold the next window. A pending
 			// reservation can also turn into a later delivery deadline.
-			if fm.newContent(key, item.digest) {
-				f.FileRewriteAt = f.Timestamp
-			}
 			fm.sendScannedVersion(&f, item.version, item.digest, nil, item.paths...)
 		}
 		fm.muted.finish(key, item)

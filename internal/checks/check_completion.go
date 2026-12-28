@@ -165,11 +165,12 @@ type coveragePathCollector struct {
 	sitesByOwner  map[string]map[string]bool
 	cappedByOwner map[string]map[string]bool
 	// skippedByOwner maps what a search limit left out to the large site.
-	skippedByOwner map[string]map[string]string
-	siteAliases    map[string]map[string][]string
-	unitsByOwner   map[string]map[string]string
-	pathsByOwner   map[string]map[string]bool
-	scopesByOwner  map[string]map[string]bool
+	skippedByOwner    map[string]map[string]string
+	discoveredByOwner map[string]map[string]bool
+	siteAliases       map[string]map[string][]string
+	unitsByOwner      map[string]map[string]string
+	pathsByOwner      map[string]map[string]bool
+	scopesByOwner     map[string]map[string]bool
 }
 
 // CoverageGaps holds file gaps and completed database scopes for a scan.
@@ -336,6 +337,40 @@ func (c *coveragePathCollector) skippedSites(owner string) map[string]string {
 	return maps.Clone(c.skippedByOwner[owner])
 }
 
+// A direct probe or a second document root can reach a site inside a
+// skipped subtree. Only that exact site escapes the search limit. A real
+// read error still holds it.
+func markDiscoveredSite(ctx context.Context, owner, root string) {
+	c, _ := ctx.Value(coveragePathCollectorContextKey{}).(*coveragePathCollector)
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	record := func(path string) {
+		if !directoryHolds(c.skippedByOwner[owner], path) {
+			return
+		}
+		if c.discoveredByOwner == nil {
+			c.discoveredByOwner = make(map[string]map[string]bool)
+		}
+		if c.discoveredByOwner[owner] == nil {
+			c.discoveredByOwner[owner] = make(map[string]bool)
+		}
+		c.discoveredByOwner[owner][path] = true
+	}
+	record(root)
+	for _, alias := range c.siteAliases[owner][root] {
+		record(alias)
+	}
+}
+
+func (c *coveragePathCollector) discoveredSites(owner string) map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.discoveredByOwner[owner])
+}
+
 func (c *coveragePathCollector) unreadSites(owner string) map[string]bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -369,6 +404,9 @@ func (c *coveragePathCollector) reportedSites(owner string) map[string]bool {
 	sites := make(map[string]bool)
 	maps.Copy(sites, c.sitesByOwner[owner])
 	maps.Copy(sites, c.cappedByOwner[owner])
+	for _, root := range c.skippedByOwner[owner] {
+		sites[root] = true
+	}
 	return sites
 }
 
@@ -484,23 +522,26 @@ type dirSet map[string]bool
 func newDirSet(dirs []string) dirSet {
 	set := make(dirSet, len(dirs))
 	for _, dir := range dirs {
-		if strings.HasSuffix(dir, "/") {
-			set[filepath.Clean(dir)+"/"] = true
-		} else {
-			set[filepath.Clean(dir)] = true
-		}
+		set[filepath.Clean(dir)] = true
 	}
 	return set
 }
 
 // holds reports a path in or below one of the directories.
 func (s dirSet) holds(path string) bool {
+	return directoryHolds(s, path)
+}
+
+func directoryHolds[V any](s map[string]V, path string) bool {
 	if len(s) == 0 {
 		return false
 	}
 	path = filepath.Clean(path)
 	for dir := path; ; dir = filepath.Dir(dir) {
-		if s[dir] || dir != path && s[dir+"/"] {
+		if _, ok := s[dir]; ok {
+			return true
+		}
+		if _, ok := s[dir+"/"]; dir != path && ok {
 			return true
 		}
 		// Moving above a leading ".." would give a non-local relative path.
@@ -1102,6 +1143,7 @@ func (g *CoverageGaps) Snapshot() *state.ScanCoverage {
 	snapshot.IncompleteChecks = maps.Clone(snapshot.IncompleteChecks)
 	snapshot.UnreadSites = cloneCoverageGapPaths(snapshot.UnreadSites)
 	snapshot.SkippedSites = cloneCoverageGapPaths(snapshot.SkippedSites)
+	snapshot.DiscoveredSites = cloneCoverageGapPaths(snapshot.DiscoveredSites)
 	snapshot.UnreadUnits = maps.Clone(snapshot.UnreadUnits)
 	for check, units := range snapshot.UnreadUnits {
 		snapshot.UnreadUnits[check] = maps.Clone(units)

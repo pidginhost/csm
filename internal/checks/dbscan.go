@@ -1261,7 +1261,12 @@ func wpPostMalwareIDs(creds wpDBCreds, prefix, postTypeExcl string) [][]string {
 	return confirmedByPattern
 }
 
-func wpPostInjectionFindings(user string, creds wpDBCreds, prefix, source string, confirmedByPattern [][]string) []alert.Finding {
+type wpPostSource struct {
+	metaKey      string
+	attackerHost bool
+}
+
+func wpPostInjectionFindings(user string, creds wpDBCreds, prefix string, source wpPostSource, confirmedByPattern [][]string) []alert.Finding {
 	var findings []alert.Finding
 	for i, confirmedIDs := range confirmedByPattern {
 		if len(confirmedIDs) == 0 {
@@ -1273,13 +1278,17 @@ func wpPostInjectionFindings(user string, creds wpDBCreds, prefix, source string
 			fmt.Sprintf("Pattern: %s", mp.pattern),
 		}
 		message := fmt.Sprintf("WordPress posts contain %s (account: %s, %d posts)", mp.desc, user, len(confirmedIDs))
-		if source == elementorMetaKey {
+		if source.metaKey == elementorMetaKey {
 			// A page can carry the same pattern in both places. Cleaning
 			// one does not clear the finding for the other.
-			lines = append(lines, "Source: "+source)
+			lines = append(lines, "Source: "+source.metaKey)
 			desc := strings.TrimSuffix(mp.desc, " in database content")
 			if mp.requiresExternalScript {
 				desc = "an external script from an unknown host"
+				// Booking, review and form widgets often use unfamiliar hosts.
+				if !source.attackerHost {
+					mp.severity = alert.Warning
+				}
 			}
 			message = fmt.Sprintf("Elementor page data contains %s (account: %s)", desc, user)
 		}
@@ -1319,7 +1328,7 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 		creds.queryState = new(dbQueryState)
 	}
 	confirmed := wpPostMalwareIDs(creds, prefix, nonScannablePostTypesSQLList())
-	findings := wpPostInjectionFindings(user, creds, prefix, "", confirmed)
+	findings := wpPostInjectionFindings(user, creds, prefix, wpPostSource{}, confirmed)
 
 	// Spam keyword scan. Three-layer filter:
 	//

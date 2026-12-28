@@ -158,6 +158,7 @@ func lookupCMSInventory(ctx context.Context, scope string) *cmsInventory {
 
 type cmsBudget struct {
 	dirs, entries, skipped int
+	home                   string
 	// until ends the search in every account.
 	until time.Time
 }
@@ -167,11 +168,14 @@ func (b *cmsBudget) spent() bool {
 }
 
 // skip records a directory below site that the limits left out. One account
-// must not fill the memory with names, so past a limit its parent stands for
-// all of them.
+// must not fill memory with names. Group omitted children by site and
+// omitted sites by home, never by the volume containing other accounts.
 func (index *cmsInventory) skip(budget *cmsBudget, site, dir string) {
 	if budget.skipped >= cmsAccountDirLimit {
-		dir = filepath.Dir(strings.TrimSuffix(dir, "/")) + "/"
+		if dir == site+"/" {
+			site = budget.home
+		}
+		dir = site + "/"
 	}
 	next := skippedDir{dir, site}
 	if known := index.base.skipped; len(known) != 0 && known[len(known)-1] == next {
@@ -190,7 +194,7 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 		}
 		budget := budgets[root.home]
 		if budget == nil {
-			budget = &cmsBudget{until: until}
+			budget = &cmsBudget{home: root.home, until: until}
 			budgets[root.home] = budget
 		}
 		index.walkRoot(ctx, root.path, budget)
@@ -201,7 +205,7 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 		}
 		budget := budgets[home]
 		if budget == nil {
-			budget = &cmsBudget{until: until}
+			budget = &cmsBudget{home: home, until: until}
 		}
 		entries, err := cmsReadDir(ctx, home, cmsAccountEntryLimit-budget.entries)
 		if errors.Is(err, io.ErrShortBuffer) {
@@ -276,10 +280,15 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 	dirLimit := min(cmsRootDirLimit, cmsAccountDirLimit-budget.dirs)
 	remaining := min(cmsRootEntryLimit, cmsAccountEntryLimit-budget.entries)
 	if budget.spent() {
-		index.skip(budget, root, root+"/")
 		if index.mapped[root] != "" {
 			index.recordMapped(root)
+		} else if budget.skipped < cmsAccountDirLimit {
+			// A glob can silently miss a marker. Only credit the root
+			// itself if we probe it. Beyond the limit the gap covers
+			// the entire home, including roots we did not probe.
+			index.probe(root)
 		}
+		index.skip(budget, root, root+"/")
 		return
 	}
 	type candidate struct {
@@ -292,7 +301,7 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 			return
 		}
 		current := queue[i]
-		if remaining == 0 || budget.spent() {
+		if i > 0 && (remaining == 0 || budget.spent()) {
 			for _, left := range queue[i:] {
 				index.skip(budget, root, left.dir)
 			}
@@ -301,28 +310,31 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 		entries, err := cmsReadDir(ctx, current.dir, remaining)
 		// The part of a long listing that was read may lack the site's own
 		// files. Look for those by name.
-		partial := errors.Is(err, io.ErrShortBuffer)
-		if partial {
+		remaining -= len(entries)
+		budget.entries += len(entries)
+		budget.dirs++
+		if errors.Is(err, io.ErrShortBuffer) {
 			index.skip(budget, root, current.dir+"/")
-			if current.depth > 0 {
-				index.probe(current.dir)
-			} else if index.mapped[root] != "" {
+			if current.depth == 0 && index.mapped[root] != "" {
 				index.recordMapped(root)
+			} else {
+				index.probe(current.dir)
 			}
-		} else if err != nil && (current.depth > 0 || !errors.Is(err, os.ErrNotExist)) {
+			// The listing exhausted the entry budget. The subtree gap
+			// already covers every child we could have queued here.
+			continue
+		}
+		if err != nil && (current.depth > 0 || !errors.Is(err, os.ErrNotExist)) {
 			index.base.addUnread(current.dir)
 			if current.depth == 0 && index.mapped[root] != "" {
 				index.recordMapped(root)
 			}
 		}
-		remaining -= len(entries)
-		budget.entries += len(entries)
-		budget.dirs++
 		for _, entry := range entries {
 			if ctx.Err() != nil {
 				return
 			}
-			if err == nil || !partial && current.depth > 0 || current.depth == 0 && index.mapped[root] == "" {
+			if err == nil || current.depth > 0 || index.mapped[root] == "" {
 				if group := index.groups[entry.Name()]; group != nil {
 					group.candidates = append(group.candidates, cmsCandidate{current.dir, entry})
 				}
@@ -452,12 +464,22 @@ func cmsReadDir(ctx context.Context, path string, limit int) ([]os.DirEntry, err
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if _, production := osFS.(realOS); !production {
-		entries, err := osFS.ReadDir(path)
+	// A partial read with an I/O error cannot vouch for the directory
+	// itself, even when it also returned the lookahead entry.
+	finish := func(entries []os.DirEntry, err error) ([]os.DirEntry, error) {
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
 		if len(entries) > limit {
-			return entries[:limit], io.ErrShortBuffer
+			entries = entries[:limit]
+			if err == nil {
+				err = io.ErrShortBuffer
+			}
 		}
 		return entries, err
+	}
+	if _, production := osFS.(realOS); !production {
+		return finish(osFS.ReadDir(path))
 	}
 	dir, err := openAccountDirectory(path)
 	if err != nil {
@@ -468,14 +490,8 @@ func cmsReadDir(ctx context.Context, path string, limit int) ([]os.DirEntry, err
 	for ctx.Err() == nil {
 		batch, err := dir.ReadDir(min(128, limit-len(entries)+1))
 		entries = append(entries, batch...)
-		if len(entries) > limit {
-			return entries[:limit], io.ErrShortBuffer
-		}
-		if errors.Is(err, io.EOF) {
-			return entries, nil
-		}
-		if err != nil {
-			return entries, err
+		if len(entries) > limit || err != nil {
+			return finish(entries, err)
 		}
 	}
 	return nil, ctx.Err()

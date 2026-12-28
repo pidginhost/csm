@@ -25,6 +25,8 @@ func TestKeyEventNameValues(t *testing.T) {
 		`const parts=["key","up"]; parts.toString=()=>"click"; target.addEventListener(parts.join(""),h)`,
 		`const parts=["key","up"]; target.addEventListener(parts.join.call(parts,""),h)`,
 		`const parts=["keyup"]; target.addEventListener(parts.pop(),h)`,
+		`const names=["keydown","click"]; names.pop(); target.addEventListener(names[0],h)`,
+		`const names=["click","keyup","load"]; names.pop(); target.addEventListener(names[1],h)`,
 		`const n="keydown"; target.addEventListener.call(target,n,h)`,
 		`const n="keydown"; target.addEventListener(n,h,...[])`,
 		`target.addEventListener("key".concat("down"),h)`,
@@ -44,6 +46,8 @@ func TestKeyEventNameValues(t *testing.T) {
 		`const n="keydown"; target.removeEventListener(n,h)`,
 		`const n="keydown"; target[["on",n].join("-")]=h`,
 		`const parts=["key","up"]; parts.pop(); target.addEventListener(parts.join(""),h)`,
+		`const names=["click","keyup"]; names.pop(); target.addEventListener(names[1],h)`,
+		`const names=[]; names.push("keyup"); names.pop(); target.addEventListener(names.pop(),h)`,
 		`const parts=["key","up"]; parts.length=1; target.addEventListener(parts.join(""),h)`,
 		`target.addEventListener(["key","up"].join(...""),h)`,
 		`const n="keydown"; target.addEventListener(...n,h)`,
@@ -195,6 +199,8 @@ func TestKeyConversionNestedCallback(t *testing.T) {
 // The popped element may have been the one that made the array cyclic.
 func TestKeyBesidePoppedSelfReference(t *testing.T) {
 	mustDetectKey(t, `const target={}; target.onkeydown=e=>{const a=[e.key,0]; a[1]=a; a.pop(); fetch("/fixture"+JSON.stringify(a))}`)
+	mustDetectKey(t, `const target={}; target.onkeydown=e=>{const a=[e.key]; a.push(a); a.pop(); fetch("/fixture"+JSON.stringify(a))}`)
+	mustNotDetect(t, `const target={}; target.onkeydown=e=>{const a=[e.key]; a.push(a); fetch("/fixture"+JSON.stringify(a))}`)
 }
 
 func TestKeyOverwrittenAfterPop(t *testing.T) {

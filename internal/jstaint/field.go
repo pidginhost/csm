@@ -271,13 +271,17 @@ func (o *object) updateIndexes(st *state, v value, strong bool) {
 	}
 }
 
-// popIndexes drops the known text of every index. Only the last element can be
-// gone, so an index below one that surely exists stays certain.
+// Only the last element can be gone. A position below one that surely
+// exists retains both its identity and its known text.
 func (o *object) popIndexes(st *state) {
-	last := -1
+	// A push can put the last element in the set of unknown indexes.
+	o.elemMust = false
+	o.elem.known = nameState{}
+	var last uint64
 	for name, f := range o.fields.all {
 		*st.work++
-		if n, err := strconv.Atoi(name); err == nil && f.must && isArrayIndexName(name) {
+		if f.must && isArrayIndexName(name) {
+			n, _ := strconv.ParseUint(name, 10, 32)
 			last = max(last, n)
 		}
 	}
@@ -286,10 +290,13 @@ func (o *object) popIndexes(st *state) {
 		if !isArrayIndexName(name) {
 			continue
 		}
+		n, _ := strconv.ParseUint(name, 10, 32)
+		if f.must && n < last {
+			continue
+		}
 		v := f.value
 		v.known = nameState{}
-		n, err := strconv.Atoi(name)
-		o.fields.set(st.vars, name, v, f.must && err == nil && n < last)
+		o.fields.set(st.vars, name, v, false)
 	}
 	o.all = nil
 }

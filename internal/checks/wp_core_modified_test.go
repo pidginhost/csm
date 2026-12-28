@@ -239,7 +239,7 @@ func TestCheckWPCore_DiscoversNestedAndAddonInstalls(t *testing.T) {
 	}}
 	t.Cleanup(func() { osFS = old })
 
-	if got := wpCoreScanRoots(context.Background()); len(got) != 3 {
+	if got, _ := wpCoreScanRoots(context.Background()); len(got) != 3 {
 		t.Errorf("core-check roots = %v, want all three installs", got)
 	}
 }

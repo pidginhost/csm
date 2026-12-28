@@ -1066,6 +1066,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	}
 
 	skippedSiteNames := make(map[string]map[string]bool)
+	discoveredSiteNames := make(map[string]map[string]bool)
 	// Called with mu held. A timed-out web scan can vouch for the
 	// accounts already read but cannot reset counts for unread sites.
 	recordCoverage := func(owner string, scopes map[string]bool, timedOut bool) {
@@ -1075,23 +1076,27 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				completedScopeNames[name] = scopes
 			}
 		}
-		sites := coveragePaths.unreadSites(owner)
-		skipped := make(map[string]bool)
-		skippedFrom := make(map[string]bool)
-		for dir, site := range coveragePaths.skippedSites(owner) {
-			if !sites[dir] {
-				skipped[dir], skippedFrom[site] = true, true
+		discovered := coveragePaths.discoveredSites(owner)
+		limits := coveragePaths.skippedSites(owner)
+		// A user-table failure holds that site's token finding. The
+		// catalog may still be complete there and limited below it.
+		withSkipped := func(check string) (sites, skipped map[string]bool) {
+			sites = coveragePaths.unreadSites(check)
+			if len(limits) == 0 {
+				return sites, nil
 			}
-		}
-		withSkipped := func(sites map[string]bool) map[string]bool {
-			if len(skipped) == 0 {
-				return sites
+			if sites == nil {
+				sites = make(map[string]bool, len(limits))
 			}
-			all := maps.Clone(skipped)
-			maps.Copy(all, sites)
-			return all
+			skipped = make(map[string]bool, len(limits))
+			for dir := range limits {
+				if !sites[dir] {
+					sites[dir], skipped[dir] = true, true
+				}
+			}
+			return sites, skipped
 		}
-		sites = withSkipped(sites)
+		sites, skipped := withSkipped(owner)
 		if !timedOut && coverageGaps == nil && len(sites) > 0 {
 			// The caller sees only the purge list, which cannot
 			// spare the findings of single sites.
@@ -1099,35 +1104,34 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		}
 		if !timedOut {
 			unreadSites[owner] = coveragePaths.reportedSites(owner)
-			maps.Copy(unreadSites[owner], skippedFrom)
 		}
 		units := coveragePaths.unreadUnits(owner)
-		var catalogScopes, catalogSites map[string]bool
+		var catalogScopes, catalogSites, catalogSkipped map[string]bool
 		var catalogUnits map[string]string
 		if owner == "db_objects" {
 			catalogScopes = coveragePaths.completedScopes(dbCatalogCoverage)
-			catalogSites = withSkipped(coveragePaths.unreadSites(dbCatalogCoverage))
+			catalogSites, catalogSkipped = withSkipped(dbCatalogCoverage)
 			catalogUnits = coveragePaths.unreadUnits(dbCatalogCoverage)
 		}
 		for _, name := range append([]string{owner}, runnerFindingNames[owner]...) {
-			if len(skipped) != 0 {
-				skippedSiteNames[name] = skipped
-			}
+			gaps, limited, unread := sites, skipped, units
 			if catalogScopes != nil && name != "db_magic_token_user" {
 				completedScopeNames[name] = catalogScopes
-				unreadSiteNames[name] = catalogSites
-				unreadUnits[name] = catalogUnits
-				continue
+				gaps, limited, unread = catalogSites, catalogSkipped, catalogUnits
 			}
-			unreadSiteNames[name] = sites
+			if len(limited) != 0 {
+				skippedSiteNames[name] = limited
+				discoveredSiteNames[name] = discovered
+			}
+			unreadSiteNames[name] = gaps
 			if name == "phishing_directory" {
 				if folders := coveragePaths.unreadSites(name); len(folders) > 0 {
-					maps.Copy(folders, sites)
+					maps.Copy(folders, gaps)
 					unreadSiteNames[name] = folders
 				}
 			}
-			if len(units) > 0 {
-				unreadUnits[name] = units
+			if len(unread) > 0 {
+				unreadUnits[name] = unread
 			}
 		}
 	}
@@ -1601,7 +1605,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	}
 	coverageGaps.replace(state.ScanCoverage{
 		PreservePaths: coverageGapPaths, CompletedScopes: completedScopeNames, IncompleteChecks: incompleteFindingNames,
-		UnreadSites: unreadSiteNames, SkippedSites: skippedSiteNames, UnreadUnits: unreadUnits,
+		UnreadSites: unreadSiteNames, SkippedSites: skippedSiteNames, DiscoveredSites: discoveredSiteNames, UnreadUnits: unreadUnits,
 	})
 	return findings, mergePerRunPurgeNames(purgeNames, incompleteRan)
 }

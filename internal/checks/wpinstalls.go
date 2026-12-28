@@ -56,6 +56,18 @@ type skippedDir struct{ dir, site string }
 // addUnread takes a directory that holds or may hold an install.
 func (d *wpDiscovery) addUnread(dir string) { d.unread = append(d.unread, dir) }
 
+// A check can see different names through direct probes, the panel and
+// several markers. Keep the shared inventory's slices immutable.
+func mergeSiteAliases(known, more map[string][]string) map[string][]string {
+	if known == nil {
+		return maps.Clone(more)
+	}
+	for root, aliases := range more {
+		known[root] = uniqueStrings(slices.Concat(known[root], aliases))
+	}
+	return known
+}
+
 // addUnresolved takes a document root whose links could not be followed.
 // Findings name an install by its resolved directory: the place that could
 // not be read, or for a bad link any that it led to before in the account.
@@ -84,15 +96,7 @@ func (d wpDiscovery) apply(ctx context.Context, gapCheck string) {
 			if paths.siteAliases == nil {
 				paths.siteAliases = make(map[string]map[string][]string)
 			}
-			// A check can discover the same site through direct probes,
-			// the panel and several markers. Keep all their spellings.
-			if known := paths.siteAliases[gapCheck]; known == nil {
-				paths.siteAliases[gapCheck] = maps.Clone(d.aliases)
-			} else {
-				for root, aliases := range d.aliases {
-					known[root] = uniqueStrings(slices.Concat(known[root], aliases))
-				}
-			}
+			paths.siteAliases[gapCheck] = mergeSiteAliases(paths.siteAliases[gapCheck], d.aliases)
 			unread := paths.sitesByOwner[gapCheck]
 			for root, aliases := range d.aliases {
 				if unread[root] {
@@ -113,9 +117,43 @@ func (d wpDiscovery) apply(ctx context.Context, gapCheck string) {
 	d.applySkipped(ctx, gapCheck)
 }
 
+// A site can become a link between scans. Its old findings still name
+// the omitted children under the original root. Direct aliases are known
+// only after the walk. Bound the combination of aliases and child names.
+func (d wpDiscovery) eachSkipped(visit func(skippedDir)) {
+	counts := make(map[string]int)
+	for _, gap := range d.skipped {
+		visit(gap)
+		aliases := d.aliases[gap.site]
+		if len(aliases) == 0 {
+			continue
+		}
+		home := wpInstallAccountRoot(aliases[0])
+		n := counts[home]
+		if n > cmsAccountDirLimit {
+			continue
+		}
+		counts[home] = n + len(aliases)
+		if counts[home] > cmsAccountDirLimit {
+			visit(skippedDir{home + "/", home})
+			continue
+		}
+		suffix := strings.TrimPrefix(gap.dir, gap.site)
+		for _, alias := range aliases {
+			visit(skippedDir{alias + suffix, gap.site})
+		}
+	}
+}
+
 func (d wpDiscovery) applySkipped(ctx context.Context, gapCheck string) {
-	for _, skipped := range d.skipped {
+	if len(d.skipped) == 0 {
+		return
+	}
+	d.eachSkipped(func(skipped skippedDir) {
 		markSiteSkipped(ctx, gapCheck, skipped)
+	})
+	for _, install := range d.installs {
+		markDiscoveredSite(ctx, gapCheck, filepath.Dir(install.ConfigPath))
 	}
 }
 
@@ -368,7 +406,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		if seen[path] {
 			return
 		}
-		info, err := osFS.Lstat(path)
+		info, err := cmsMarkerInfo(filepath.Dir(path), "wp-config.php")
 		if err != nil {
 			if missingIsIncomplete || !errors.Is(err, fs.ErrNotExist) {
 				d.addUnread(filepath.Dir(path))
@@ -442,9 +480,10 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 			d.addUnresolved(filepath.Dir(primary))
 		}
 	}
+	nestedPattern := filepath.Join(globScope, "public_html", "*", "wp-config.php")
 	for _, pattern := range []string{
 		filepath.Join(globScope, "public_html", "wp-config.php"),
-		filepath.Join(globScope, "public_html", "*", "wp-config.php"),
+		nestedPattern,
 		filepath.Join(globScope, "*", "wp-config.php"),
 	} {
 		if ctx.Err() != nil {
@@ -464,6 +503,12 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 			path, err := d.resolve(match)
 			if err != nil {
 				d.addUnresolved(filepath.Dir(match))
+				continue
+			}
+			// Only a direct site can be an alias. A nested match has
+			// to obey the same link boundary as the directory walk.
+			if pattern == nestedPattern && path != match {
+				d.addUnread(filepath.Dir(match))
 				continue
 			}
 			mapped := index.mappedRoot(filepath.Dir(path))
