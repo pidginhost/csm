@@ -15,8 +15,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- PHP Shield no longer blocks plugins for passing form data alongside a fixed callback.
-- PHP Shield uses less memory when checking large scripts and deeply nested expressions.
+- PHP Shield no longer blocks some plugins that keep form data and a fixed callback name in one list.
+- PHP Shield uses less memory when checking large scripts.
 
 ## [4.25.0] - 2026-12-28
 

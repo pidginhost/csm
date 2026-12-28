@@ -1200,6 +1200,8 @@ function csm_shield_join(&$a, $b) {
     if ($before || $after || isset($b['v']['#L'])) $a['v']['#L'] = 1;
     // Only two empty texts are surely empty.
     if (!$same) unset($a['v']['#E']);
+    // Joined flags are text, so assert can run them.
+    unset($a['v']['#N']);
 }
 
 /** Give the variable, or the targets of the list, in $to what $from holds. */
