@@ -311,10 +311,59 @@ func TestCrawlerRedirectDestinations(t *testing.T) {
 	}
 }
 
+func TestCrawlerRedirectExpressions(t *testing.T) {
+	const redirect = "RewriteRule ^ https://spam.example/ [R,L]\n"
+	const writer = `"RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://spam.example/ [R,L]\n"`
+	const renderer = `"RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://render.example/"`
+	const multiline = "const rules = `RewriteEngine On\n" + crawlerTest + "RewriteRule ^ https://render.example/`"
+	longPath := ` + args` + strings.Repeat(`["path"]`, 80) + ` + " [P,L]";`
+	for name, tc := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"writer in a function argument":   {`<?php echo "wrote " . file_put_contents(".htaccess", ` + writer + `) . " bytes";`, true},
+		"writer after a proxy":            {renderer + ` + render(` + writer + `) + " [P,L]";`, true},
+		"two commented strings":           {"# \"RewriteCond %{HTTP_USER_AGENT} Googlebot\"\n# \"RewriteRule ^ https://docs.example/ [R]\"\n", false},
+		"quoted examples beside a block":  {"# \"RewriteCond %{HTTP_USER_AGENT} Googlebot\"\n" + crawlerTest + "RewriteRule ^ - [F]\n# \"RewriteRule ^ https://docs.example/ [R]\"\n", false},
+		"directive in trailing comment":   {strings.TrimSuffix(crawlerTest, "\n") + " # old\\nRewriteRule ^ - [F]\n" + redirect, true},
+		"empty capture between slashes":   {crawlerTest + "RewriteRule ^ https:/%1/spam.example/ [R,L]\n", true},
+		"empty variable after colon":      {crawlerTest + "RewriteRule ^ https:%{ENV:x}//spam.example/ [R,L]\n", true},
+		"proxy after long expression":     {renderer + longPath, false},
+		"bundled long expressions":        {strings.Repeat(renderer+longPath, 900), false},
+		"multiline long expression":       {multiline + longPath, false},
+		"multiline path before operator":  {multiline + " + path +\n ` [P,L]`;", false},
+		"multiline operator on own line":  {multiline + "\n +\n path + ` [P,L]`;", false},
+		"proxy after spaced operator":     {renderer + " +" + strings.Repeat(" ", 600_000) + `" [P,L]";`, false},
+		"proxy with a named path":         {renderer + ` + args["rewriteRule"] + " [P,L]";`, false},
+		"proxy with a named function":     {renderer + ` + rewriteRulePath(url) + " [P,L]";`, false},
+		"multiline path after operator":   {multiline + " + path\n + ` [P,L]`;", false},
+		"proxy across several lines":      {multiline + " +\n path +\n query +\n ` [P,L]`;", false},
+		"proxy with trailing spaces":      {multiline + "   \n + path + ` [P,L]`;", false},
+		"map default starts path":         {crawlerTest + "RewriteRule ^ https://spam.example${missing:key|/}@%{HTTP_HOST} [R,L]\n", true},
+		"map default on own host":         {crawlerTest + "RewriteRule ^ https://%{HTTP_HOST}${missing:key|%{REQUEST_URI}}@docs.example [R,L]\n", false},
+		"nested map default":              {crawlerTest + "RewriteRule ^ https://${missing:key|${other:key|spam.example}}/ [R,L]\n", true},
+		"map key is not a path":           {crawlerTest + "RewriteRule ^ https://${missing:a/b|}spam.example/ [R,L]\n", true},
+		"bar inside variable":             {crawlerTest + "RewriteRule ^ https://%{ENV:foo|/}spam.example/ [R,L]\n", true},
+		"script tabs before nested path":  {`"RewriteCond\t%{HTTP_USER_AGENT}\tGooglebot\nRewriteRule\t^\thttps://render.example/" + args["path"] + " [P,L]";`, false},
+		"multiline path with two pieces":  {multiline + " + `files/` + args['path'] + ` [P,L]`;", false},
+		"copied lines before path":        {`RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://render.example/" +` + "\n path + \" [P,L]\";", false},
+		"multiline rule with script tabs": {multiline + " + path + `\\t[P,L]`;", false},
+		"method argument after path":      {renderer + ` + path.concat(" [P,L]");`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := !MatchRefuted("spam_htaccess_redirect", []byte(tc.content)); got != tc.want {
+				t.Errorf("match = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // Every directive below reaches to the end of the line.
 func TestCrawlerRedirectStaysLinear(t *testing.T) {
 	const test = `"RewriteCond HTTP_USER_AGENT Googlebot `
 	for name, content := range map[string]string{
+		"nested map defaults":          crawlerTest + "RewriteRule ^ https://" + strings.Repeat("${missing:key|", 40_000) + "spam.example" + strings.Repeat("}", 40_000),
+		"multiline expressions":        strings.Repeat(crawlerTest+"RewriteRule ^ https://render.example/\" +\n path +\n \" [P,L]\";\n", 6000),
 		"adjacent quoted directives":   "RewriteCond HTTP_USER_AGENT Googlebot " + strings.Repeat(`\n"RewriteRule"x`, 37_500),
 		"shared blanks inside":         "RewriteCond HTTP_USER_AGENT Googlebot " + strings.Repeat(`\n"RewriteRule"x`, 20_000) + strings.Repeat(" ", 300_000) + "#",
 		"shared trailing blanks":       "RewriteCond HTTP_USER_AGENT Googlebot " + strings.Repeat(`\n"RewriteRule"x`, 20_000) + strings.Repeat(" ", 300_000),

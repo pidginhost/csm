@@ -102,6 +102,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM's ModSecurity rules for vulnerable WordPress plugins and scanner probes now recognise more spellings of the same address and more SQL injection.
 - CSM now reports `.htaccess` redirects and error pages that lead to a spam domain in every address spelling Apache accepts.
 - CSM finds more redirects that send crawlers to other sites and reports fewer false alarms for crawler blocks, rendering services and local redirects.
+- CSM catches crawler redirects in embedded scripts and reports fewer false alarms for rendering services in bundled scripts.
 - Saving one setting in the Web UI no longer turns off dry run, signed callback replies, the YARA sandbox or vulnerability data when csm.yaml leaves them out.
 - A Web UI or API client that sends its request slowly no longer holds up block, allow, unblock and undo actions from other operators.
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
