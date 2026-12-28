@@ -172,35 +172,42 @@ func TestCrawlerRedirectAsApacheReadsIt(t *testing.T) {
 		"open quote before PHP":      {"<?php /* 5\" */ " + script, true},
 		"stray quote, single quoted": {"<?php // the users' rules\n" + strings.ReplaceAll(script, `"`, "'"), true},
 
-		"PHP after a continued test":      {"<?php /*\nRewriteCond \\\n*/ " + script, true},
-		"PHP after an attribute":          {"<?php\n#[A] function f() { " + strings.ReplaceAll(script, `\nRewriteRule`, "\nRewriteRule") + " }", true},
-		"slash in a variable name":        {to("https://%{ENV:a/b}spam.example/"), true},
-		"question mark in a name":         {to("https://%{ENV:a?b}spam.example/"), true},
-		"at sign in a name":               {to("https://spam.example%{ENV:@}/"), true},
-		"scheme mark in a name":           {to("%{ENV:a://b}https://spam.example/"), true},
-		"slash in a name before":          {to("%{ENV:a/b}https://spam.example/"), true},
-		"variable in a variable":          {to("https://%{ENV:%{ENV:x}/}spam.example/"), true},
-		"unknown map":                     {to("https://${nomap:a/b}spam.example/"), true},
-		"empty capture ends the host":     {to("https://spam.example.%1/"), true},
-		"empty variable ends the host":    {to("https://spam.example.%{ENV:x}/"), true},
-		"empty variable before the end":   {to("https://spam%{ENV:x}.co.uk/"), true},
-		"host below another, two endings": {to("https://%{HTTP_HOST}.spam.co.uk/"), true},
-		"PHP behind a hash sign":          {"<?php // 5\" wide\n$x = \"\n# \"; " + script, true},
-		"own host in a header":            {to("https://%{HTTP:Host}/"), false},
-		"own name, ending in two parts":   {to("https://www.%1.co.uk/"), false},
-		"block in a limit section":        {crawlerTest + "<Limit GET>\nRewriteRule ^ - [F]\n</Limit>\n" + redirect, false},
-		"block after a section":           {crawlerTest + "<IfModule a.c>\n</IfModule>\nRewriteRule ^ - [F]\n" + redirect, false},
-		"test and block in a module":      {"<IfModule a.c>\n" + crawlerTest + "RewriteRule ^ - [F]\n</IfModule>\n" + redirect, false},
-		"path that looks like a host":     {to("//spam.example/"), false},
-		"own host":                        {to("%{REQUEST_SCHEME}://%{HTTP_HOST}:%{SERVER_PORT}/m"), false},
-		"own host from a condition":       {to("https://www.%1/"), false},
-		"own name, other ending":          {to("https://%1.com/"), false},
-		"local name":                      {to("http://localhost:8080/"), false},
-		"local number":                    {to("http://2130706433/"), false},
-		"local IPv6":                      {to("http://[::1]/"), false},
-		"address in the query":            {to("/go?u=https://docs.example/"), false},
-		"internal rewrite":                {crawlerTest + "RewriteRule ^(.*)$ /render.php?u=$1 [QSA]\n" + redirect, false},
-		"mark that ends the round":        {crawlerTest + "RewriteRule ^ - [E=BOT:1,NS,L]\n" + redirect, false},
+		"PHP after a continued test":        {"<?php /*\nRewriteCond \\\n*/ " + script, true},
+		"PHP after an attribute":            {"<?php\n#[A] function f() { " + strings.ReplaceAll(script, `\nRewriteRule`, "\nRewriteRule") + " }", true},
+		"slash in a variable name":          {to("https://%{ENV:a/b}spam.example/"), true},
+		"question mark in a name":           {to("https://%{ENV:a?b}spam.example/"), true},
+		"at sign in a name":                 {to("https://spam.example%{ENV:@}/"), true},
+		"scheme mark in a name":             {to("%{ENV:a://b}https://spam.example/"), true},
+		"slash in a name before":            {to("%{ENV:a/b}https://spam.example/"), true},
+		"variable in a variable":            {to("https://%{ENV:%{ENV:x}/}spam.example/"), true},
+		"unknown map":                       {to("https://${nomap:a/b}spam.example/"), true},
+		"empty capture ends the host":       {to("https://spam.example.%1/"), true},
+		"empty variable ends the host":      {to("https://spam.example.%{ENV:x}/"), true},
+		"empty variable before the end":     {to("https://spam%{ENV:x}.co.uk/"), true},
+		"host below another, two endings":   {to("https://%{HTTP_HOST}.spam.co.uk/"), true},
+		"escaped variable name":             {to(`https://spam.example.%{HTTP\_HOST}/`), true},
+		"escaped path variable":             {to(`https://%{REQUEST\_URI}spam.example/`), true},
+		"escaped brace in a variable":       {to(`https://%{ENV:a\}/}spam.example/`), false},
+		"map named as the own host":         {to("https://spam.example.${http:host}/"), true},
+		"variable below a shared host":      {to("https://%{ENV:x}.github.io/"), true},
+		"test after a list ending in a dot": {"DirectoryIndex \"a.html\" .\n" + crawlerTest + redirect, true},
+		"redirect after text and a dot":     {crawlerTest + "RewriteRule ^ - [E=A:1] \"x\" .\nRewrite\\\nRule ^ https://spam.example/ [R,L]\n", true},
+		"PHP behind a hash sign":            {"<?php // 5\" wide\n$x = \"\n# \"; " + script, true},
+		"own host in a header":              {to("https://%{HTTP:Host}/"), false},
+		"own name, ending in two parts":     {to("https://www.%1.co.uk/"), false},
+		"block in a limit section":          {crawlerTest + "<Limit GET>\nRewriteRule ^ - [F]\n</Limit>\n" + redirect, false},
+		"block after a section":             {crawlerTest + "<IfModule a.c>\n</IfModule>\nRewriteRule ^ - [F]\n" + redirect, false},
+		"test and block in a module":        {"<IfModule a.c>\n" + crawlerTest + "RewriteRule ^ - [F]\n</IfModule>\n" + redirect, false},
+		"path that looks like a host":       {to("//spam.example/"), false},
+		"own host":                          {to("%{REQUEST_SCHEME}://%{HTTP_HOST}:%{SERVER_PORT}/m"), false},
+		"own host from a condition":         {to("https://www.%1/"), false},
+		"own name, other ending":            {to("https://%1.com/"), false},
+		"local name":                        {to("http://localhost:8080/"), false},
+		"local number":                      {to("http://2130706433/"), false},
+		"local IPv6":                        {to("http://[::1]/"), false},
+		"address in the query":              {to("/go?u=https://docs.example/"), false},
+		"internal rewrite":                  {crawlerTest + "RewriteRule ^(.*)$ /render.php?u=$1 [QSA]\n" + redirect, false},
+		"mark that ends the round":          {crawlerTest + "RewriteRule ^ - [E=BOT:1,NS,L]\n" + redirect, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := !MatchRefuted("spam_htaccess_redirect", []byte(tc.content)); got != tc.want {
@@ -269,26 +276,61 @@ func TestCrawlerRedirectPairing(t *testing.T) {
 	}
 }
 
+func TestCrawlerRedirectDestinations(t *testing.T) {
+	const prefix = crawlerTest + "RewriteRule ^ "
+	const script = `const rules = "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://render.example/`
+	const multiline = "const rules = `RewriteEngine On\n" + crawlerTest
+	const redirect = "RewriteRule ^ https://spam.example/ [R,L]\n"
+	for name, tc := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"apostrophe in user information":             {prefix + "https://o'brien@spam.example/ [R,L]", true},
+		"apostrophe before own host":                 {prefix + "https://first.last's@%{HTTP_HOST}/ [R,L]", false},
+		"file path followed by at sign":              {prefix + "https://spam.example%{REQUEST_FILENAME}@%{HTTP_HOST} [R,L]", true},
+		"local host before file path":                {prefix + "https://%{HTTP_HOST}%{REQUEST_FILENAME}@docs.example/ [R,L]", false},
+		"missing map named like a header":            {prefix + "https://spam.example.${http:host}/ [R,L]", true},
+		"proxy at end of multiline template":         {multiline + "RewriteRule ^ https://render.example/ [P,L]`;", false},
+		"proxy after split expression":               {multiline + "RewriteRule ^ https://render.example/` +\n path + ` [P,L]`;", false},
+		"proxy after fallback path":                  {script + `" + (path || "") + " [P,L]";`, false},
+		"proxy after a function call":                {script + `" + url.get("path") + " [P,L]";`, false},
+		"unrelated argument":                         {script + `".concat(path, " [P,L]");`, true},
+		"proxy with quoted path index":               {script + `" + args["path"] + " [P,L]";`, false},
+		"proxy after quoted URL in template":         {multiline + "RewriteRule ^ 'https://render.example/' [P,L]`;", false},
+		"proxy with quoted flags in template":        {multiline + "RewriteRule ^ https://render.example/ '[P,L]'`;", false},
+		"block before another redirect":              {multiline + "RewriteRule ^ - [F]\n" + redirect + "`;", false},
+		"proxy in raw string with a literal newline": {prefix + `https://render.example/\nRewriteRule [P] # old rule`, false},
+		"bundled templates with path fallback":       {strings.Repeat(script+`" + (path || "") + " [P,L]";`, 7000), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := !MatchRefuted("spam_htaccess_redirect", []byte(tc.content)); got != tc.want {
+				t.Errorf("match = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // Every directive below reaches to the end of the line.
 func TestCrawlerRedirectStaysLinear(t *testing.T) {
 	const test = `"RewriteCond HTTP_USER_AGENT Googlebot `
 	for name, content := range map[string]string{
-		"array indexes": `"RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://render.example/" . $args` + strings.Repeat(`["path"]`, 75_000) + ` . " [P,L]";`,
-		"raw blocks":    strings.Repeat(`RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\n`, 10_000),
-		"variables":     crawlerTest + "RewriteRule ^ https://" + strings.Repeat("%{", 100_000),
-		"tests":         strings.Repeat(test, 5_000),
-		"agents":        "RewriteCond " + strings.Repeat("HTTP_USER_AGENT ", 12_500),
-		"flags":         strings.Repeat(test+`"RewriteRule a https://a.test [NC, `, 2_666) + ",F]",
-		"passes":        strings.Repeat(test+`"RewriteRule a b [E=`, 3_333) + ",F]",
-		"joined blanks": strings.Repeat("         \\\n", 55_000),
-		"bundled rules": strings.Repeat(test+` "RewriteRule a b [E=`, 10_500),
-		"no end":        strings.Repeat(test+`"RewriteRule a b [E=`, 3_333),
-		"quotes":        strings.Repeat(test+`"RewriteRule 'a `, 3_500),
-		"spaces":        strings.Repeat(test+`"RewriteRule a\ `, 3_500),
-		"hosts":         strings.Repeat(test+`"RewriteRule a https://a.`, 3_000),
-		"written line":  strings.Repeat(`\nrewritecond http_user_agent googlebot\nrewriterule ^\n http://a.test/ [p]`, 2_083),
-		"white space":   strings.Repeat(" ", 100_000) + "RewriteCond" + strings.Repeat(" ", 100_000),
-		"continuation":  strings.Repeat(crawlerTest+"RewriteRule a \\\n", 3_166),
+		"adjacent quoted directives": "RewriteCond HTTP_USER_AGENT Googlebot " + strings.Repeat(`\n"RewriteRule"x`, 37_500),
+		"array indexes":              `"RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://render.example/" . $args` + strings.Repeat(`["path"]`, 75_000) + ` . " [P,L]";`,
+		"raw blocks":                 strings.Repeat(`RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\n`, 10_000),
+		"variables":                  crawlerTest + "RewriteRule ^ https://" + strings.Repeat("%{", 100_000),
+		"tests":                      strings.Repeat(test, 5_000),
+		"agents":                     "RewriteCond " + strings.Repeat("HTTP_USER_AGENT ", 12_500),
+		"flags":                      strings.Repeat(test+`"RewriteRule a https://a.test [NC, `, 2_666) + ",F]",
+		"passes":                     strings.Repeat(test+`"RewriteRule a b [E=`, 3_333) + ",F]",
+		"joined blanks":              strings.Repeat("         \\\n", 55_000),
+		"bundled rules":              strings.Repeat(test+` "RewriteRule a b [E=`, 10_500),
+		"no end":                     strings.Repeat(test+`"RewriteRule a b [E=`, 3_333),
+		"quotes":                     strings.Repeat(test+`"RewriteRule 'a `, 3_500),
+		"spaces":                     strings.Repeat(test+`"RewriteRule a\ `, 3_500),
+		"hosts":                      strings.Repeat(test+`"RewriteRule a https://a.`, 3_000),
+		"written line":               strings.Repeat(`\nrewritecond http_user_agent googlebot\nrewriterule ^\n http://a.test/ [p]`, 2_083),
+		"white space":                strings.Repeat(" ", 100_000) + "RewriteCond" + strings.Repeat(" ", 100_000),
+		"continuation":               strings.Repeat(crawlerTest+"RewriteRule a \\\n", 3_166),
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()

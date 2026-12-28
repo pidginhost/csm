@@ -54,7 +54,7 @@ func (s *rewriteScan) configuration(text []byte) bool {
 			switch {
 			case bytes.HasSuffix(line, []byte("\\")) && !bytes.HasPrefix(rewriteStart(rest), []byte("rewritecond")):
 				line = line[:len(line)-1]
-			case len(line) > 0 && isScriptQuote(line[len(line)-1]) && startsConcat(rewriteStart(rest)):
+			case endsString(line) && startsConcat(rewriteStart(rest)):
 				// A multiline script can put the flags on the next line.
 				line = append(line, ' ')
 			default:
@@ -65,6 +65,12 @@ func (s *rewriteScan) configuration(text []byte) bool {
 			line = append(line, bytes.TrimSuffix(next, []byte("\r"))...)
 		}
 		text = rest
+		if endsConcat(line) {
+			// The flags can also follow the operator. The next line is still read
+			// on its own, because in a configuration it is another directive.
+			next, _, _ := bytes.Cut(rest, []byte("\n"))
+			line = bytes.Join([][]byte{line, next}, []byte(" "))
+		}
 		line = rewriteStart(line)
 		// Apache skips a rule on a continued comment. Other servers may not, so
 		// it can redirect but cannot consume the condition.
@@ -122,16 +128,35 @@ func programRedirects(text []byte) bool {
 	return false
 }
 
+// rewriteStatements finds where directives start in one line. Without a blank an
+// argument reaches the end of the line, so its end is kept for the next start.
+type rewriteStatements struct {
+	from, left int // bytes after the start and after the end of that argument
+}
+
 // A directive name immediately before the flags can be the end of
 // the previous argument. A new directive needs two arguments of its own.
-func startsRewriteStatement(line []byte) bool {
+func (s *rewriteStatements) start(line []byte) bool {
 	line = rewriteStart(line)
 	if !isRewriteDirective(line) {
 		return false
 	}
 	_, rest := rewriteArgument(line)
-	_, rest = rewriteArgument(rest)
-	return len(bytes.TrimLeft(rest, rewriteBlank)) != 0
+	rest = bytes.TrimLeft(rest, rewriteBlank)
+	switch {
+	case len(rest) == 0:
+		return false
+	case rest[0] == '"' || rest[0] == '\'':
+		_, rest = rewriteArgument(rest)
+	case len(rest) <= s.from && len(rest) > s.left:
+		rest = rest[len(rest)-s.left:]
+	default:
+		s.from = len(rest)
+		_, rest = rewriteArgument(rest)
+		s.left = len(rest)
+	}
+	rest = bytes.TrimLeft(rest, rewriteBlank)
+	return len(rest) != 0 && rest[0] != '#'
 }
 
 // A copied string can have written newlines without surrounding quotes.
@@ -141,6 +166,7 @@ func (s *rewriteScan) line(line []byte) bool {
 	if !bytes.Contains(line, []byte(`\n`)) {
 		return s.directive(line)
 	}
+	var next rewriteStatements
 	for isRewriteDirective(line) {
 		_, rest := rewriteArgument(line)
 		_, rest = rewriteArgument(rest)
@@ -150,7 +176,7 @@ func (s *rewriteScan) line(line []byte) bool {
 		}
 		i := len(line) - len(rest)
 		for ; i+1 < len(line); i++ {
-			if line[i] == '\\' && line[i+1] == 'n' && startsRewriteStatement(line[i+2:]) {
+			if line[i] == '\\' && line[i+1] == 'n' && next.start(line[i+2:]) {
 				break
 			}
 		}
@@ -222,37 +248,54 @@ func startsConcat(text []byte) bool {
 	return len(text) > 0 && (text[0] == '.' || text[0] == '+')
 }
 
+func endsString(text []byte) bool {
+	return len(text) > 0 && isScriptQuote(text[len(text)-1])
+}
+
+func endsConcat(text []byte) bool {
+	text = bytes.TrimRight(text, rewriteBlank)
+	return len(text) > 0 && startsConcat(text[len(text)-1:]) && endsString(bytes.TrimRight(text[:len(text)-1], rewriteBlank))
+}
+
 // A path expression can separate the URL and its flags. Only a quote
 // after a concatenation operator starts the next piece of the rule.
 func concatenatedString(text []byte) []byte {
 	const space = rewriteBlank + "\n"
+	const maxDepth = 8 // each string is followed again, so this bounds the cost
 	text = bytes.TrimLeft(text, space)
 	if !startsConcat(text) {
 		return nil
 	}
-	for len(text) > 0 {
-		i := bytes.IndexAny(text, scriptQuotes+";")
-		if i < 0 || text[i] == ';' {
-			break
-		}
-		prefix := bytes.TrimRight(text[:i], space)
-		if len(prefix) == 0 {
-			break
-		}
-		switch prefix[len(prefix)-1] {
-		case '.', '+':
-			return text[i:]
-		case '[':
-			// Skip a quoted array index, never an arbitrary string.
-			tail := text[i+1:]
-			j := bytes.IndexAny(tail, scriptQuotes+"]\n")
-			if j < 0 || tail[j] != text[i] || !bytes.HasPrefix(bytes.TrimLeft(tail[j+1:], space), []byte("]")) {
+	depth, joins := 0, false
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case bytes.IndexByte([]byte(space), c) >= 0:
+			continue
+		case isScriptQuote(c) && depth == 0:
+			if joins {
+				return text[i:]
+			}
+			return nil
+		case isScriptQuote(c):
+			// An argument or an array index, not a piece of the rule.
+			for i++; i < len(text) && text[i] != c; i++ {
+				if text[i] == '\\' {
+					i++
+				}
+			}
+		case c == '(' || c == '[':
+			if depth++; depth > maxDepth {
 				return nil
 			}
-			text = tail[j+1:]
-		default:
+		case c == ')' || c == ']':
+			if depth--; depth < 0 {
+				return nil
+			}
+		case c == ';' || c == ',' && depth == 0:
 			return nil
 		}
+		joins = c == '.' || c == '+'
 	}
 	return nil
 }
@@ -338,14 +381,20 @@ const (
 // The text inside one is only its name, whatever it looks like.
 func expandTarget(target []byte) []byte {
 	out := make([]byte, 0, len(target))
-	var open []int // where each brace, or the variable it belongs to, starts
+	var open []int      // where each brace, or the variable it belongs to, starts
+	variable := byte(0) // the last byte if it can start a variable
 	for i := 0; i < len(target); i++ {
 		c := target[i]
-		variable := len(out) > 0 && (out[len(out)-1] == '%' || out[len(out)-1] == '$')
+		sign := variable
+		variable = 0
 		switch {
-		case c == '\\':
-			continue
-		case c == '{' && variable:
+		case c == '\\' && len(open) == 0 && i+1 < len(target):
+			// Inside a variable it stays part of the name.
+			i++
+			c = target[i]
+		case c == '%' || c == '$':
+			variable = c
+		case c == '{' && sign != 0:
 			open = append(open, len(out)-1)
 		case c == '{' && len(open) > 0:
 			open = append(open, len(out))
@@ -356,14 +405,16 @@ func expandTarget(target []byte) []byte {
 				break
 			}
 			mark := byte(anyText)
-			switch string(out[start+2:]) {
-			case "http_host", "http:host", "server_name", "server_addr":
-				mark = ownHost
-			case "request_uri":
-				mark = '/'
+			if out[start] == '%' {
+				switch string(out[start+2:]) {
+				case "http_host", "http:host", "server_name", "server_addr":
+					mark = ownHost
+				case "request_uri", "request_filename", "script_filename", "document_root":
+					mark = '/'
+				}
 			}
 			out, c = out[:start], mark
-		case '0' <= c && c <= '9' && variable:
+		case '0' <= c && c <= '9' && sign != 0:
 			out, c = out[:len(out)-1], anyText
 		}
 		out = append(out, c)
@@ -378,10 +429,14 @@ func rewriteTarget(target []byte) (address, external bool) {
 	if !address || bytes.ContainsAny(scheme, "/?") {
 		return false, false
 	}
-	if end := bytes.IndexAny(host, "/?# \t\"'"); end >= 0 {
+	if end := bytes.IndexAny(host, "/?# \t"); end >= 0 {
 		host = host[:end]
 	}
 	host = host[bytes.LastIndexByte(host, '@')+1:]
+	// In a script the string can end here. A user name can hold a quote.
+	if end := bytes.IndexAny(host, scriptQuotes); end >= 0 {
+		host = host[:end]
+	}
 	host = bytes.ReplaceAll(host, []byte{anyText}, nil)
 	if bytes.HasPrefix(host, []byte("[")) {
 		ip, _, _ := bytes.Cut(host[1:], []byte("]"))
@@ -400,8 +455,9 @@ func rewriteTarget(target []byte) (address, external bool) {
 	// a public ending such as co.uk follows.
 	if i := bytes.LastIndex(append([]byte("."), host...), []byte("..")); i >= 0 {
 		name := string(host[i+1:])
-		ending, _ := publicsuffix.PublicSuffix(name)
-		return true, ending != name
+		// Sites also share endings that are not public, such as a hosting name.
+		ending, public := publicsuffix.PublicSuffix(name)
+		return true, ending != name || !public && bytes.IndexByte(host[i+1:], '.') >= 0
 	}
 	dot := bytes.LastIndexByte(host, '.')
 	return true, dot > 0 && len(bytes.Trim(host[dot+1:], "0123456789")) > 0
@@ -468,9 +524,9 @@ func rewriteFlags(rest []byte) (stops, passes bool) {
 	if !bytes.HasSuffix(flags, []byte("]")) {
 		// Some servers accept blanks between flags. A script may also
 		// close its string immediately after the final bracket.
-		flags = bytes.TrimLeft(rest, rewriteBlank+"\"'\\")
+		flags = bytes.TrimLeft(rest, rewriteBlank+scriptQuotes+"\\")
 		for i, c := range flags {
-			if c == ']' && (i+1 == len(flags) || bytes.IndexByte([]byte(rewriteBlank+"\"'\\"), flags[i+1]) >= 0) {
+			if c == ']' && (i+1 == len(flags) || bytes.IndexByte([]byte(rewriteBlank+scriptQuotes+"\\"), flags[i+1]) >= 0) {
 				flags = flags[:i+1]
 				break
 			}
