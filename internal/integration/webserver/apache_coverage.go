@@ -3,6 +3,7 @@ package webserver
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -11,15 +12,22 @@ import (
 // Apache's dump supplies the parent line and indentation, including only
 // includes whose conditions passed. Text alone cannot establish that.
 type apacheInclude struct {
-	path     string
-	line     int
-	indent   int
-	children []*apacheInclude
+	path                 string
+	line                 int
+	indent               int
+	children             []*apacheInclude
+	inherited, ambiguous bool
 }
 
 func parseApacheIncludes(dump string) (*apacheInclude, error) {
+	// Site coverage needs a reliable position for every include.
+	return parseApacheIncludeTree(dump, false)
+}
+
+func parseApacheIncludeTree(dump string, shield bool) (*apacheInclude, error) {
 	var root *apacheInclude
 	var stack []*apacheInclude
+	var lastLabel int
 	for _, raw := range strings.Split(dump, "\n") {
 		line := strings.TrimLeft(raw, " \t")
 		if !strings.HasPrefix(line, "(") {
@@ -49,9 +57,21 @@ func parseApacheIncludes(dump string) (*apacheInclude, error) {
 				return nil, fmt.Errorf("apache include has no parent: %q", path)
 			}
 			parent := stack[len(stack)-1]
-			if nchildren := len(parent.children); nchildren > 0 && parent.children[nchildren-1].line > n {
-				return nil, fmt.Errorf("apache includes are out of order: %q", path)
+			if count := len(parent.children); count > 0 {
+				prev := parent.children[count-1]
+				// Apache can repeat the last nested label for the rest
+				// of a wildcard. A lower label cannot be a new directive.
+				// A higher one could be, so never use it to prove scope.
+				if shield && n == lastLabel && (len(prev.children) > 0 || prev.inherited) {
+					node.inherited = true
+					node.ambiguous = prev.ambiguous || n > prev.line
+					node.line = prev.line
+				}
+				if prev.line > node.line {
+					return nil, fmt.Errorf("apache includes are out of order: %q", path)
+				}
 			}
+			lastLabel = n
 			parent.children = append(parent.children, node)
 		}
 		stack = append(stack, node)
@@ -101,6 +121,9 @@ func (c *apacheSiteCoverage) visit(file *apacheInclude) error {
 // The dump names the including file even when only one virtual host
 // loads a directive. Confirm its line is outside every section.
 func (file *apacheInclude) serverWide(target *apacheInclude) (bool, error) {
+	if target.ambiguous {
+		return false, nil
+	}
 	depth := 0
 	found := false
 	err := file.visitLines(func(fields []string, includes []*apacheInclude) error {
@@ -117,7 +140,7 @@ func (file *apacheInclude) serverWide(target *apacheInclude) (bool, error) {
 			depth++
 		case depth == 0 && len(fields) > 1 && (strings.EqualFold(fields[0], "Include") || strings.EqualFold(fields[0], "IncludeOptional")):
 			for _, child := range includes {
-				if child == target {
+				if child == target && (!target.inherited || target.matchesWildcard(fields)) {
 					found = true
 				}
 			}
@@ -125,6 +148,23 @@ func (file *apacheInclude) serverWide(target *apacheInclude) (bool, error) {
 		return nil
 	})
 	return found && depth == 0 && err == nil, err
+}
+
+// Only bind an inherited line to a wildcard that actually covers this
+// file. Restrict relative paths to the standard Apache configuration tree.
+func (file *apacheInclude) matchesWildcard(fields []string) bool {
+	if len(fields) != 2 {
+		return false
+	}
+	pattern := strings.Trim(fields[1], "'\"")
+	if !strings.ContainsAny(pattern, "*?") || strings.ContainsAny(pattern, "[]\\") {
+		return false
+	}
+	if !filepath.IsAbs(pattern) {
+		pattern = filepath.Join(filepath.Dir(filepath.Dir(file.path)), pattern)
+	}
+	matches, err := filepath.Match(pattern, file.path)
+	return err == nil && matches
 }
 
 func (file *apacheInclude) visitLines(visit func([]string, []*apacheInclude) error) error {

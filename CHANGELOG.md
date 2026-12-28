@@ -14,6 +14,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Accounts can no longer replace PHP Shield on sites served by Apache's PHP module when the lock is enabled.
 - Apache sites keep their registered security plugins if PHP Shield cannot be disabled safely.
 
+### Fixed
+
+- Apache sites can enable PHP Shield when other settings load from the same directory.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights

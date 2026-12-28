@@ -15,6 +15,7 @@ import (
 
 type apacheShieldFixture struct {
 	main                                    string
+	includeReport                           string
 	absent, stopOnRemoval                   bool
 	onCandidate                             func()
 	dir, module                             string
@@ -45,16 +46,21 @@ func (f *apacheShieldFixture) Run(_ context.Context, name string, args ...string
 		text := "Included configuration files:\n  (*) " + f.main + "\n"
 		guard := filepath.Join(f.dir, "csm-php-shield.conf")
 		if _, err := os.Lstat(guard); err == nil {
-			inc, _ := os.ReadFile(filepath.Join(f.dir, "csm-php-shield.inc"))
+			inner := filepath.Join(f.dir, "csm-php-shield.inc")
+			inc, _ := os.ReadFile(inner)
 			if f.onCandidate != nil && strings.Contains(string(inc), "/home2") {
 				f.onCandidate()
 			}
 			if f.failConfig && strings.Contains(string(inc), "/home2") {
 				return []byte("do not print these diagnostics"), os.ErrInvalid
 			}
-			text += "    (5) " + guard + "\n"
-			if !f.ignore {
-				text += "      (4) " + filepath.Join(f.dir, "csm-php-shield.inc") + "\n"
+			if f.includeReport != "" {
+				text += strings.NewReplacer("GUARD", guard, "INNER", inner).Replace(f.includeReport)
+			} else {
+				text += "    (5) " + guard + "\n"
+				if !f.ignore {
+					text += "      (4) " + inner + "\n"
+				}
 			}
 		} else if f.stopOnRemoval {
 			f.stopped = true
@@ -64,13 +70,110 @@ func (f *apacheShieldFixture) Run(_ context.Context, name string, args ...string
 	return nil, fmt.Errorf("unexpected command %s", name)
 }
 
+// Apache's directory wildcard can report the inner include's line for
+// every later file from the same directory. Check both sides of the lock.
+func TestApacheShieldWildcardIncludeLabels(t *testing.T) {
+	for _, tc := range []struct {
+		name, main, report string
+		want               bool
+	}{
+		{
+			"Debian siblings after guard",
+			strings.Repeat("\n", 221) + "IncludeOptional conf-enabled/*.conf\n\n\nIncludeOptional sites-enabled/*.conf\n",
+			"    (222) /fixture/first.conf\n    (222) GUARD\n      (4) INNER\n    (4) /fixture/second.conf\n    (4) /fixture/third.conf\n    (225) /fixture/site.conf\n",
+			true,
+		},
+		{
+			"first line loads directory",
+			"IncludeOptional conf-enabled/*.conf\nIncludeOptional sites-enabled/*.conf\n",
+			"    (1) GUARD\n      (4) INNER\n    (4) /fixture/next.conf\n    (2) /fixture/site.conf\n",
+			true,
+		},
+		{
+			"nested include before guard",
+			"# root\n\nIncludeOptional conf-enabled/*.conf\n",
+			"    (3) /fixture/first.conf\n      (1) /fixture/nested.conf\n    (1) /fixture/second.conf\n    (1) GUARD\n      (4) INNER\n",
+			true,
+		},
+		{
+			"repeated label on same line",
+			"IncludeOptional conf-enabled/*.conf\n",
+			"    (1) /fixture/first.conf\n      (1) /fixture/nested.conf\n    (1) GUARD\n      (4) INNER\n",
+			true,
+		},
+		{
+			"unrelated global include at reused line",
+			"IncludeOptional other/*.conf\n<VirtualHost *:80>\nIncludeOptional conf-enabled/*.conf\n</VirtualHost>\n",
+			"    (1) /fixture/global.conf\n    (3) /fixture/first.conf\n      (1) /fixture/nested.conf\n    (1) GUARD\n      (4) INNER\n",
+			false,
+		},
+		{
+			"later matching number could refer to a site",
+			"IncludeOptional other/*.conf\n<VirtualHost *:80>\nIncludeOptional conf-enabled/*.conf\n</VirtualHost>\n",
+			"    (1) /fixture/global.conf\n      (3) /fixture/nested.conf\n    (3) GUARD\n      (4) INNER\n",
+			false,
+		},
+		{
+			"later matching number could refer to global include",
+			"<VirtualHost *:80>\nIncludeOptional conf-enabled/*.conf\n</VirtualHost>\nIncludeOptional other/*.conf\n",
+			"    (2) /fixture/first.conf\n      (4) /fixture/nested.conf\n    (4) GUARD\n      (4) INNER\n",
+			false,
+		},
+		{
+			"unexplained decrease",
+			"IncludeOptional conf-enabled/*.conf\nIncludeOptional sites-enabled/*.conf\n",
+			"    (2) /fixture/first.conf\n    (1) GUARD\n      (4) INNER\n",
+			false,
+		},
+		{
+			"previous include did not match guard",
+			"# root\nIncludeOptional other/*.conf\n",
+			"    (2) /fixture/first.conf\n      (1) /fixture/nested.conf\n    (1) GUARD\n      (4) INNER\n",
+			false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newApacheShieldFixture(t)
+			if err := os.WriteFile(f.main, []byte(tc.main), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.includeReport = tc.report
+			dirs := []string{"/home"}
+			st, err := s.apply(dirs)
+			if !tc.want {
+				if err == nil || st.Loaded || f.reloads != 0 || s.present() {
+					t.Fatalf("unverified include accepted %+v, %v, reloads %d", st, err, f.reloads)
+				}
+				return
+			}
+			if err != nil || !st.Loaded || f.reloads != 1 {
+				t.Fatalf("enable %+v, %v, reloads %d", st, err, f.reloads)
+			}
+			if st, err = s.inspect(dirs); err != nil || !st.Loaded {
+				t.Fatalf("inspection %+v, %v", st, err)
+			}
+		})
+	}
+}
+
+func TestApacheSiteChecksRequireOrderedSiblingLines(t *testing.T) {
+	const dump = "  (*) /fixture/main.conf\n    (9) /fixture/first.conf\n      (1) /fixture/nested.conf\n    (1) /fixture/next.conf\n"
+	if _, err := parseApacheIncludes(dump); err == nil {
+		t.Fatal("site coverage accepted ambiguous sibling positions")
+	}
+}
+
 func newApacheShieldFixture(t *testing.T) (*apacheShield, *apacheShieldFixture) {
 	t.Helper()
-	f := &apacheShieldFixture{dir: t.TempDir(), module: "php_module"}
+	root := t.TempDir()
+	f := &apacheShieldFixture{dir: filepath.Join(root, "conf-enabled"), module: "php_module"}
+	if err := os.Mkdir(f.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	s := newApacheShield(platform.Info{WebServer: platform.WSApache, OS: platform.OSDebian}, f)
 	s.dir = f.dir
 	s.socketDir = f.dir
-	f.main = filepath.Join(t.TempDir(), "apache2.conf")
+	f.main = filepath.Join(root, "apache2.conf")
 	if err := os.WriteFile(f.main, []byte("# main\n<Directory /home>\nRequire all granted\n</Directory>\nIncludeOptional conf-enabled/*.conf\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
