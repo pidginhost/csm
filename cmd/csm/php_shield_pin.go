@@ -91,7 +91,7 @@ func (inst *Installer) configureShieldPHP(cfg *config.Config) (int, error) {
 			}
 		}
 	}
-	if apache.Reloaded && len(changed) > 0 {
+	if apache.Reloaded && len(changed) > 0 && shieldWebServer(cfg) != platform.WSLiteSpeed {
 		// The Apache lock reload already retired mod_lsapi sockets.
 		err = errors.Join(err, inst.restartShieldFPM(changed))
 	} else {
@@ -118,12 +118,15 @@ func shieldPinSummary(r checks.ShieldPinReport) string {
 		}
 	}
 	if len(r.Kept) > 0 {
-		fmt.Fprintf(&b, "  The Shield now loads the security plugin of %d site setting(s)\n", len(r.Kept))
+		fmt.Fprintf(&b, "  Registered security plugins from %d site setting(s) for compatible PHP handlers\n", len(r.Kept))
 	}
-	list("Security plugins over the account limit. They stop loading until CSM registers them, a few per hour:", r.Deferred)
+	list("Security plugins over the account limit stop loading until registered", r.Deferred)
+	if len(r.Deferred) > 0 {
+		b.WriteString("  With the Apache PHP module alone, raise auto_response.max_file_actions_per_account_per_hour or reduce the site settings. Then run csm enable --php-shield again.\n")
+	}
 	list("Settings that no longer apply. Their PHP file is not loaded any more:", r.Stopped)
 	if r.Incomplete {
-		b.WriteString("  Warning: CSM could not read every site. A security plugin it missed stops loading until a scan finds it.\n")
+		b.WriteString("  Warning: CSM could not read every site. A missed security plugin stops loading. Fix site access and run csm enable --php-shield again.\n")
 	}
 	return b.String()
 }

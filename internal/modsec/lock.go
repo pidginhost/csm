@@ -58,7 +58,7 @@ func LockConfig(path string) (*os.File, error) {
 	if !parent.IsDir() {
 		return nil, &os.PathError{Op: "stat", Path: filepath.Dir(path), Err: unix.ENOTDIR}
 	}
-	lock, err := openConfigLock()
+	lock, err := openConfigLock(lockName)
 	if err != nil {
 		// Callers treat ENOENT as a host with no rules installed.
 		if errors.Is(err, os.ErrNotExist) {
@@ -85,7 +85,28 @@ func LockConfig(path string) (*os.File, error) {
 	}
 }
 
-func openConfigLock() (*os.File, error) {
+var ErrPHPShieldBusy = errors.New("another CSM process is changing PHP Shield settings. Retry when it finishes")
+
+// LockPHPShield covers the script and plugin list as well as the Apache
+// files. Take it before LockConfig so the latter can still protect each
+// Apache change against other web server configuration commands.
+func LockPHPShield() (*os.File, error) {
+	lock, err := openConfigLock("php-shield.lock")
+	if err != nil {
+		return nil, fmt.Errorf("opening PHP Shield lock: %w", err)
+	}
+	// #nosec G115 -- open file descriptor.
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = lock.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, ErrPHPShieldBusy
+		}
+		return nil, fmt.Errorf("locking PHP Shield settings: %w", err)
+	}
+	return lock, nil
+}
+
+func openConfigLock(name string) (*os.File, error) {
 	dir, err := lockDir()
 	if err != nil {
 		return nil, err
@@ -100,12 +121,12 @@ func openConfigLock() (*os.File, error) {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.IsDir() || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0022 != 0 {
-		return nil, fmt.Errorf("unsafe ModSecurity lock directory %s", dir)
+		return nil, fmt.Errorf("unsafe configuration lock directory %s", dir)
 	}
 	// Keep the inode after use. Creation mode alone says nothing about
 	// an existing file, and even a read-only descriptor can take flock.
 	// #nosec G304 -- fixed CSM state root, checked above.
-	lock, err := os.OpenFile(filepath.Join(dir, lockName), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	lock, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +138,7 @@ func openConfigLock() (*os.File, error) {
 	stat, ok = info.Sys().(*syscall.Stat_t)
 	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || info.Mode().Perm() != 0600 {
 		_ = lock.Close()
-		return nil, fmt.Errorf("unsafe ModSecurity lock file %s", lock.Name())
+		return nil, fmt.Errorf("unsafe configuration lock file %s", lock.Name())
 	}
 	return lock, nil
 }

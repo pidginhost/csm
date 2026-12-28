@@ -14,6 +14,8 @@ import (
 )
 
 type apacheShieldFixture struct {
+	main                                    string
+	absent, stopOnRemoval                   bool
 	onCandidate                             func()
 	dir, module                             string
 	reloads                                 int
@@ -22,22 +24,25 @@ type apacheShieldFixture struct {
 
 func (f *apacheShieldFixture) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	switch name + " " + strings.Join(args, " ") {
-	case "systemctl is-active apache2":
+	case "systemctl is-active apache2", "systemctl is-active httpd":
+		if f.absent {
+			return nil, apacheProbeExit(4)
+		}
 		if f.stopped {
 			return []byte("inactive"), apacheProbeExit(3)
 		}
 		return []byte("active"), nil
-	case "apache2ctl configtest":
+	case "apache2ctl configtest", "apachectl configtest":
 		return nil, nil
-	case "systemctl reload apache2":
+	case "systemctl reload apache2", "systemctl kill --kill-who=main --signal=SIGUSR1 httpd":
 		f.reloads++
 		if f.failReload {
 			f.failReload = false
 			return nil, os.ErrPermission
 		}
 		return nil, nil
-	case "apache2ctl -t -D DUMP_MODULES -D DUMP_INCLUDES":
-		text := "Included configuration files:\n  (*) /main.conf\n"
+	case "apache2ctl -t -D DUMP_MODULES -D DUMP_INCLUDES", "apachectl -t -D DUMP_MODULES -D DUMP_INCLUDES":
+		text := "Included configuration files:\n  (*) " + f.main + "\n"
 		guard := filepath.Join(f.dir, "csm-php-shield.conf")
 		if _, err := os.Lstat(guard); err == nil {
 			inc, _ := os.ReadFile(filepath.Join(f.dir, "csm-php-shield.inc"))
@@ -51,6 +56,8 @@ func (f *apacheShieldFixture) Run(_ context.Context, name string, args ...string
 			if !f.ignore {
 				text += "      (4) " + filepath.Join(f.dir, "csm-php-shield.inc") + "\n"
 			}
+		} else if f.stopOnRemoval {
+			f.stopped = true
 		}
 		return []byte(text + "Loaded Modules:\n " + f.module + " (shared)\n"), nil
 	}
@@ -63,7 +70,121 @@ func newApacheShieldFixture(t *testing.T) (*apacheShield, *apacheShieldFixture) 
 	s := newApacheShield(platform.Info{WebServer: platform.WSApache, OS: platform.OSDebian}, f)
 	s.dir = f.dir
 	s.socketDir = f.dir
+	f.main = filepath.Join(t.TempDir(), "apache2.conf")
+	if err := os.WriteFile(f.main, []byte("# main\n<Directory /home>\nRequire all granted\n</Directory>\nIncludeOptional conf-enabled/*.conf\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.procDir = t.TempDir()
+	if err := os.Mkdir(filepath.Join(s.procDir, "self"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/opt/csm/csm", filepath.Join(s.procDir, "self", "exe")); err != nil {
+		t.Fatal(err)
+	}
 	return s, f
+}
+
+func TestApacheShieldRecognizesEasyApacheConfigAlias(t *testing.T) {
+	s, f := newApacheShieldFixture(t)
+	root := t.TempDir()
+	s.info.Panel = platform.PanelCPanel
+	s.apache = newApacheHandler(s.info, f)
+	s.dir = filepath.Join(root, "conf.d")
+	f.dir = s.dir
+	conf := filepath.Join(root, "conf")
+	for _, dir := range []string{s.dir, conf} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(f.main, []byte("# main\n\n\n\nIncludeOptional conf.d/*.conf\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.info.ApacheConfigDir = filepath.Join(t.TempDir(), "conf")
+	if err := os.Symlink(conf, s.info.ApacheConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.apply([]string{"/home"}); err != nil || !st.Loaded || f.reloads != 1 {
+		t.Fatalf("failed to install with EasyApache alias %+v, %v", st, err)
+	}
+	if st, err := s.inspect([]string{"/home"}); err != nil || !st.Loaded {
+		t.Fatalf("missed canonical include through cPanel alias %+v, %v", st, err)
+	}
+	s.info.ApacheConfigDir = t.TempDir()
+	if st, err := s.inspect([]string{"/home"}); err == nil || st.Loaded {
+		t.Fatalf("accepted unrelated configuration tree %+v, %v", st, err)
+	}
+}
+
+func TestApacheShieldRequiresServerScope(t *testing.T) {
+	for _, body := range []string{
+		"# main\n\n<VirtualHost *:80>\n ServerName example.test\n IncludeOptional conf-enabled/*.conf\n</VirtualHost>\n",
+		"# main\n\n<vIrTuAlHoSt \\\n*:443>\n IncludeOptional conf-enabled/*.conf\n</VirtualHost>\n",
+		"# main\n\n\n\n# IncludeOptional conf-enabled/*.conf\n",
+		"# include line missing\n",
+	} {
+		s, f := newApacheShieldFixture(t)
+		if _, err := s.apply([]string{"/home"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.main, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if status, _ := s.inspect([]string{"/home"}); status.Loaded {
+			t.Error("counted an unverified include as server-wide")
+		}
+		if _, err := s.apply([]string{"/home2"}); err == nil || f.reloads != 1 {
+			t.Errorf("accepted a non-global include, reloads %d, error %v", f.reloads, err)
+		}
+	}
+}
+
+func TestApacheShieldRequiresStoppedWorkersBeforeUnlock(t *testing.T) {
+	for _, state := range []string{"inactive", "absent", "stopped during removal", "unknown"} {
+		t.Run(state, func(t *testing.T) {
+			s, f := newApacheShieldFixture(t)
+			f.stopped = state == "inactive" || state == "unknown"
+			f.absent = state == "absent"
+			dir := filepath.Join(s.procDir, "42")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			exe := filepath.Join(dir, "exe")
+			target := "/usr/sbin/apache2"
+			if state == "absent" {
+				target = "/usr/sbin/httpd (deleted)"
+			}
+			if state == "unknown" {
+				if err := os.WriteFile(exe, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Symlink(target, exe); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := s.apply([]string{"/home"}); err != nil || !st.Loaded {
+				t.Fatalf("install %+v, %v", st, err)
+			}
+			reloads := f.reloads
+			f.stopOnRemoval = state == "stopped during removal"
+			for range 2 {
+				if _, err := s.apply(nil); err == nil || !strings.Contains(err.Error(), "Apache") {
+					t.Fatalf("unverified removal = %v", err)
+				}
+				if st, err := s.inspect([]string{"/home"}); err != nil || !st.Loaded || f.reloads != reloads {
+					t.Fatalf("lock lost before stop %+v, %v", st, err)
+				}
+			}
+			if err := os.Remove(exe); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("/usr/bin/unrelated", exe); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := s.apply(nil); err != nil || st.Installed || s.present() || f.reloads != reloads {
+				t.Fatalf("retry after stop %+v, %v, reloads %d", st, err, f.reloads)
+			}
+		})
+	}
 }
 
 func TestApacheShieldModuleReport(t *testing.T) {

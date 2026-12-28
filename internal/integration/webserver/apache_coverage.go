@@ -73,21 +73,7 @@ func (c *apacheSiteCoverage) visit(file *apacheInclude) error {
 		}
 		return nil
 	}
-	// #nosec G304 -- a configuration file Apache itself reports loading.
-	data, err := os.ReadFile(file.path)
-	if err != nil {
-		return err
-	}
-	child := 0
-	var logical string
-	for i, line := range strings.Split(string(data), "\n") {
-		logical += strings.TrimSuffix(line, "\r")
-		if strings.HasSuffix(logical, "\\") {
-			logical = strings.TrimSuffix(logical, "\\")
-			continue
-		}
-		fields := strings.Fields(logical)
-		logical = ""
+	return file.visitLines(func(fields []string, includes []*apacheInclude) error {
 		if len(fields) > 0 {
 			switch strings.ToLower(fields[0]) {
 			case "<virtualhost":
@@ -103,11 +89,66 @@ func (c *apacheSiteCoverage) visit(file *apacheInclude) error {
 				c.inSite = false
 			}
 		}
-		for child < len(file.children) && file.children[child].line <= i+1 {
-			if err := c.visit(file.children[child]); err != nil {
+		for _, include := range includes {
+			if err := c.visit(include); err != nil {
 				return err
 			}
+		}
+		return nil
+	})
+}
+
+// The dump names the including file even when only one virtual host
+// loads a directive. Confirm its line is outside every section.
+func (file *apacheInclude) serverWide(target *apacheInclude) (bool, error) {
+	depth := 0
+	found := false
+	err := file.visitLines(func(fields []string, includes []*apacheInclude) error {
+		if len(fields) == 0 {
+			return nil
+		}
+		switch {
+		case strings.HasPrefix(fields[0], "</"):
+			depth--
+			if depth < 0 {
+				return fmt.Errorf("unmatched Apache section end")
+			}
+		case strings.HasPrefix(fields[0], "<"):
+			depth++
+		case depth == 0 && len(fields) > 1 && (strings.EqualFold(fields[0], "Include") || strings.EqualFold(fields[0], "IncludeOptional")):
+			for _, child := range includes {
+				if child == target {
+					found = true
+				}
+			}
+		}
+		return nil
+	})
+	return found && depth == 0 && err == nil, err
+}
+
+func (file *apacheInclude) visitLines(visit func([]string, []*apacheInclude) error) error {
+	// #nosec G304 -- a configuration file Apache itself reports loading.
+	data, err := os.ReadFile(file.path)
+	if err != nil {
+		return err
+	}
+	child := 0
+	var logical string
+	for i, line := range strings.Split(string(data), "\n") {
+		logical += strings.TrimSuffix(line, "\r")
+		if strings.HasSuffix(logical, "\\") {
+			logical = strings.TrimSuffix(logical, "\\")
+			continue
+		}
+		fields := strings.Fields(logical)
+		logical = ""
+		first := child
+		for child < len(file.children) && file.children[child].line <= i+1 {
 			child++
+		}
+		if err := visit(fields, file.children[first:child]); err != nil {
+			return err
 		}
 	}
 	if child != len(file.children) || logical != "" {

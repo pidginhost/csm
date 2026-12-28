@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,15 +38,21 @@ func InspectApacheShield(info platform.Info, dirs []string) (ApacheShieldStatus,
 	return newApacheShield(info, realCmdRunner{}).inspect(dirs)
 }
 
+// ApacheShieldPresent also counts partial or unreadable installs. The
+// plugin list must stay until an explicit unlock has succeeded.
+func ApacheShieldPresent(info platform.Info) bool {
+	return newApacheShield(info, realCmdRunner{}).present()
+}
+
 type apacheShield struct {
-	info           platform.Info
-	apache         *apacheHandler
-	dir, socketDir string
+	info                    platform.Info
+	apache                  *apacheHandler
+	dir, socketDir, procDir string
 }
 
 func newApacheShield(info platform.Info, r cmdRunner) *apacheShield {
 	h := newApacheHandler(info, r)
-	return &apacheShield{info: info, apache: h, dir: filepath.Dir(h.snippetPath), socketDir: lsapiSocketDir}
+	return &apacheShield{info: info, apache: h, dir: filepath.Dir(h.snippetPath), socketDir: lsapiSocketDir, procDir: "/proc"}
 }
 
 func (s *apacheShield) usesApache() bool {
@@ -161,6 +168,27 @@ func parseApachePHPModule(dump string) (string, error) {
 	return module, nil
 }
 
+func (s *apacheShield) standardTree() bool {
+	root := filepath.Dir(s.dir)
+	if s.info.ApacheConfigDir == "" || filepath.Clean(s.info.ApacheConfigDir) == root {
+		return true
+	}
+	configured, err := os.Stat(s.info.ApacheConfigDir)
+	if err != nil || !configured.IsDir() {
+		return false
+	}
+	standard, err := os.Stat(root)
+	if err == nil && os.SameFile(configured, standard) {
+		return true
+	}
+	// EasyApache also advertises its conf subdirectory through a legacy alias.
+	if s.info.IsCPanel() {
+		standard, err = os.Stat(filepath.Join(root, "conf"))
+		return err == nil && os.SameFile(configured, standard)
+	}
+	return false
+}
+
 func (s *apacheShield) probe(files []managedFile, dirs []string) (ApacheShieldStatus, error) {
 	st := ApacheShieldStatus{Installed: files[0].exists || files[1].exists}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -180,7 +208,7 @@ func (s *apacheShield) probe(files []managedFile, dirs []string) (ApacheShieldSt
 	if st.Module == "" && !st.Installed {
 		return st, nil
 	}
-	if len(dirs) > 0 && s.info.WebServer == platform.WSApache && s.info.ApacheConfigDir != "" && filepath.Clean(s.info.ApacheConfigDir) != filepath.Dir(s.dir) {
+	if len(dirs) > 0 && s.info.WebServer == platform.WSApache && !s.standardTree() {
 		return st, errors.New("cannot verify the Apache PHP Shield lock in a custom configuration tree")
 	}
 	st.Running, err = unitRunning(ctx, s.apache.cmdRunner, s.apache.unit)
@@ -203,7 +231,10 @@ func (s *apacheShield) probe(files []managedFile, dirs []string) (ApacheShieldSt
 	}
 	for _, guard := range root.children {
 		if guard.path == files[1].path && len(guard.children) == 1 && guard.children[0].path == files[0].path {
-			st.Loaded = true
+			st.Loaded, err = root.serverWide(guard)
+			if err != nil {
+				return st, errors.New("cannot verify the Apache PHP Shield include at server scope")
+			}
 			break
 		}
 	}
@@ -235,9 +266,43 @@ func (s *apacheShield) unchanged(files []managedFile) error {
 	return nil
 }
 
+// A service can be inactive while a manually started Apache still
+// requires the script. Keep the include as well so retries cannot mistake
+// a missing file for a successful reload.
+func (s *apacheShield) checkStopped() error {
+	unknown := errors.New("cannot verify that Apache has stopped. Check access to /proc before retrying")
+	if _, err := os.Readlink(filepath.Join(s.procDir, "self", "exe")); err != nil {
+		return unknown
+	}
+	processes, err := os.ReadDir(s.procDir)
+	if err != nil {
+		return unknown
+	}
+	for _, entry := range processes {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		exe, err := os.Readlink(filepath.Join(s.procDir, entry.Name(), "exe"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue // Exited processes and kernel threads have no executable.
+		}
+		if err != nil {
+			return unknown
+		}
+		name := filepath.Base(strings.TrimSuffix(exe, " (deleted)"))
+		if name == "apache2" || name == "httpd" || name == filepath.Base(s.info.ApacheBinary) {
+			return errors.New("Apache is running outside its service. Stop Apache manually and retry before starting it again")
+		}
+	}
+	return nil
+}
+
 func (s *apacheShield) apply(dirs []string) (ApacheShieldStatus, error) {
 	var st ApacheShieldStatus
-	if len(dirs) > 0 && !s.usesApache() || len(dirs) == 0 && !s.present() {
+	if len(dirs) > 0 && !s.usesApache() {
 		return st, nil
 	}
 	lock, err := modsec.LockConfig(filepath.Join(s.dir, "csm-php-shield.conf"))
@@ -248,16 +313,21 @@ func (s *apacheShield) apply(dirs []string) (ApacheShieldStatus, error) {
 		return st, err
 	}
 	defer func() { _ = lock.Close() }()
+	if len(dirs) == 0 && !s.present() {
+		return st, nil
+	}
 	prev, err := s.installed()
 	if err != nil {
 		return st, err
 	}
-	if len(dirs) == 0 && !prev[0].exists && !prev[1].exists {
-		return st, nil
-	}
 	st, err = s.probe(prev, dirs)
 	if err != nil || len(dirs) > 0 && st.Module == "" {
 		return st, err
+	}
+	if len(dirs) == 0 && !st.Running {
+		if err := s.checkStopped(); err != nil {
+			return st, err
+		}
 	}
 	next, err := s.files(st.Module, dirs)
 	if err != nil {
@@ -288,6 +358,11 @@ func (s *apacheShield) apply(dirs []string) (ApacheShieldStatus, error) {
 	checked.Reloaded, err = reloadApache(s.info, s.apache.cmdRunner, s.socketDir)
 	if err != nil {
 		return st, errors.Join(errors.New("Apache PHP Shield reload failed"), s.rollback(prev, next, true))
+	}
+	if len(dirs) == 0 && !checked.Reloaded {
+		if err := s.checkStopped(); err != nil {
+			return st, errors.Join(err, s.rollback(prev, next, false))
+		}
 	}
 	return checked, nil
 }

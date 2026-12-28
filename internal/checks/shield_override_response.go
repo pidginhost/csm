@@ -17,7 +17,9 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 var (
@@ -300,9 +302,20 @@ func ShieldOverridesRecorded(statePath string) bool {
 	return false
 }
 
+var requireApacheShieldUnlocked = func() error {
+	if webserver.ApacheShieldPresent(platform.Detect()) {
+		return errors.New("Apache PHP Shield settings remain. Run csm disable --php-shield before restoring site settings")
+	}
+	return nil
+}
+
 // RestoreAllShieldOverrides puts back every setting CSM switched off and,
 // when all of them are back, removes the record and the prelude list.
+// The caller holds the PHP Shield lock through the check and restore.
 func RestoreAllShieldOverrides(ctx context.Context, statePath string) (int, error) {
+	if err := requireApacheShieldUnlocked(); err != nil {
+		return 0, err
+	}
 	release, err := lockShieldOverrides(statePath)
 	if errors.Is(err, os.ErrNotExist) {
 		// Uninstall can outlive the state directory. No writer can

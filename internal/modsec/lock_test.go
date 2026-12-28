@@ -18,6 +18,26 @@ func useLockDir(t *testing.T, dir string) {
 	t.Cleanup(func() { lockDir = old })
 }
 
+func TestLockPHPShieldAllowsNestedApacheChange(t *testing.T) {
+	useLockDir(t, filepath.Join(t.TempDir(), "csm"))
+	shield, err := LockPHPShield()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shield.Close()
+	config, err := LockConfig(filepath.Join(t.TempDir(), "csm-php-shield.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer config.Close()
+	if lock, err := LockPHPShield(); !errors.Is(err, ErrPHPShieldBusy) {
+		if lock != nil {
+			_ = lock.Close()
+		}
+		t.Fatalf("second PHP Shield change was not refused, error %v", err)
+	}
+}
+
 // Any local user can open and lock a world-readable configuration directory.
 // That must not stop CSM from changing its rules.
 func TestLockConfigIgnoresLocksOnTheConfigurationDirectory(t *testing.T) {
