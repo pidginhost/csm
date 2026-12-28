@@ -50,24 +50,23 @@ func (a *analysis) nameOf(expr js.IExpr) nameState {
 }
 
 func eventPart(text string) nameState {
-	if text != "" {
-		for _, event := range keyEventTypes {
-			if strings.Contains("on"+event, text) {
-				return nameState{text: text, eventPart: true}
-			}
+	// A known empty part leaves the other pieces unchanged.
+	for _, event := range keyEventTypes {
+		if strings.Contains("on"+event, text) {
+			return nameState{text: text, eventPart: true}
 		}
 	}
 	return nameState{}
 }
 
 func (a *analysis) templatePart(raw []byte) nameState {
-	data := unescape(templateCooked(raw))
+	data := templateCooked(raw)
+	if len(data) > maxKnownText {
+		return nameState{}
+	}
+	data = unescape(data)
 	if a.names {
 		return knownText(data)
-	}
-	if len(data) == 0 {
-		// Adjacent substitutions have an empty intervening fragment.
-		return nameState{eventPart: true}
 	}
 	return eventPart(string(data))
 }
@@ -98,11 +97,11 @@ func joinKnown(a, b nameState) nameState {
 
 // A sparse index must not determine how much memory a name costs. Keep
 // the same bound as for the text and require every position to be known.
-func joinedName(st *state, array value, call *js.CallExpr) nameState {
-	if !array.allocOnly || len(array.allocs) != 1 || len(call.Args.List) != 1 || call.Args.List[0].Rest {
+func joinedName(st *state, array value, args []value) nameState {
+	if !array.allocOnly || len(array.allocs) != 1 || len(args) != 1 {
 		return nameState{}
 	}
-	if sep := knownLiteral(ungroupExpr(call.Args.List[0].Value)); !sep.hasText || sep.text != "" {
+	if sep := args[0].known; (!sep.hasText && !sep.eventPart) || sep.text != "" {
 		return nameState{}
 	}
 	var parts [maxKnownText]nameState

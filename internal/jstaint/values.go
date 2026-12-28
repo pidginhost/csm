@@ -13,7 +13,7 @@ func (a *analysis) text(st *state, v value) taintSet {
 	if len(v.allocs) == 0 {
 		return v.scalar
 	}
-	return mergeTaint(v.scalar, a.serializeArray(st, v))
+	return mergeTaint(v.scalar, a.serializeArray(st, v, false))
 }
 
 // asText is v converted to a string for an operand or an argument that takes one.
@@ -219,11 +219,11 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		return a.newArray(st, call, a.listItems(st, arrays, value{scalar: unionArgScalars(args)}))
 	case "join":
 		return value{
-			scalar: mergeTaint(a.serializeArray(st, arrays), a.text(st, argValue(args, 0))),
-			known:  joinedName(st, recv, call),
+			scalar: mergeTaint(a.serializeArray(st, arrays, true), a.text(st, argValue(args, 0))),
+			known:  joinedName(st, recv, args),
 		}
 	case "toString", "toLocaleString":
-		return value{scalar: a.serializeArray(st, arrays)}
+		return value{scalar: a.serializeArray(st, arrays, false)}
 	}
 	return value{}
 }

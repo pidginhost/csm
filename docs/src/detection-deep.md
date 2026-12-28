@@ -186,7 +186,7 @@ The analyzer follows keys through copied properties, dictionaries made with `Obj
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 
-A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property or global variable, or a React key prop. Method and property names are read in dot form and as a string in brackets. For DOM listeners and event properties, CSM also follows event names stored in variables or assembled from known text with `+`, template strings, `concat` or an array joined without a separator.
+A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property or global variable, or a React key prop. Method and property names are read in dot form and as a string in brackets. For DOM listeners and event properties, CSM also follows event names stored in variables or assembled from known text with `+`, template strings, `concat` or an array joined with an empty string. Empty parts are allowed. An explicit `join` converts each element to text even if the array has its own `toString`.
 
 The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. Functions also run when they are:
 
