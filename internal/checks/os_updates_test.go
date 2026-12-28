@@ -422,48 +422,57 @@ func TestOSUpdatesUseTheLastRefreshedDirectory(t *testing.T) {
 	}
 }
 
-func TestDNFRejectsInvalidCachedVariants(t *testing.T) {
-	for _, kind := range []string{"primary", "updateinfo"} {
-		for _, tc := range []struct{ dataType, name string }{
-			{kind, "missing.gz"},
-			{kind + "_zck", "repomd.xml"},
-		} {
-			t.Run(kind+"/"+tc.name, func(t *testing.T) {
-				dir := t.TempDir()
-				index := fmt.Sprintf(`<repomd><data type="%s"><location href="repodata/%s"/></data></repomd>`, tc.dataType, tc.name)
-				if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
+func TestDNFRejectsInvalidCachedAdvisories(t *testing.T) {
+	const valid = `<data type="updateinfo"><location href="repodata/valid.gz"/></data>`
+	for name, tc := range map[string]struct {
+		index string
+		bad   func(path string) error
+	}{
+		"missing":        {`<data type="updateinfo"><location href="repodata/missing.gz"/></data>`, nil},
+		"index itself":   {`<data type="updateinfo_zck"><location href="repodata/repomd.xml"/></data>`, nil},
+		"empty variant":  {valid + `<data type="updateinfo_zck"><location href="repodata/bad.zck"/></data>`, func(path string) error { return os.WriteFile(path, nil, 0o600) }},
+		"linked variant": {valid + `<data type="updateinfo_zck"><location href="repodata/bad.zck"/></data>`, func(path string) error { return os.Symlink("valid.gz", path) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for file, content := range map[string]string{"repomd.xml": "<repomd>" + tc.index + "</repomd>", "valid.gz": "cached"} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if _, _, err := readRepoIndex(dir); err == nil {
-					t.Fatal("accepted metadata without a separate cached file")
-				}
-			})
-		}
-		for _, invalid := range []string{"empty", "link"} {
-			t.Run(kind+"/"+invalid, func(t *testing.T) {
-				dir := t.TempDir()
-				index := fmt.Sprintf(`<repomd><data type="%[1]s"><location href="repodata/valid.gz"/></data><data type="%[1]s_zck"><location href="repodata/bad.zck"/></data></repomd>`, kind)
-				if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
+			}
+			if tc.bad != nil {
+				if err := tc.bad(filepath.Join(dir, "bad.zck")); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, "valid.gz"), []byte("cached"), 0o600); err != nil {
+			}
+			if _, _, err := readRepoIndex(dir); err == nil {
+				t.Fatal("unusable advisories accepted")
+			}
+		})
+	}
+}
+
+// dnf leaves out a repository without its primary file. The updates of the
+// other repositories must still be listed.
+func TestOSUpdatesDamagedPrimaryKeepsOtherRepositories(t *testing.T) {
+	for name, content := range map[string]*string{"missing": nil, "empty": new(string)} {
+		t.Run(name, func(t *testing.T) {
+			h := newDNFHost(t, loadOSUpdateCapture(t, "alma9"))
+			h.standardRepos()
+			dir := filepath.Join(h.cache, "extras-51010d403f6dc12e", "repodata")
+			index := `<repomd><data type="primary"><location href="repodata/primary.gz"/></data></repomd>`
+			if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if content != nil {
+				if err := os.WriteFile(filepath.Join(dir, "primary.gz"), []byte(*content), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				path := filepath.Join(dir, "bad.zck")
-				var err error
-				if invalid == "link" {
-					err = os.Symlink("valid.gz", path)
-				} else {
-					err = os.WriteFile(path, nil, 0o600)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := readRepoIndex(dir); err == nil {
-					t.Fatal("invalid cached variant treated as usable")
-				}
-			})
-		}
+			}
+			if pending, _, incomplete := runOSUpdates(t, platform.OSAlma); pending == nil || incomplete {
+				t.Fatalf("pending %+v, incomplete %v", pending, incomplete)
+			}
+		})
 	}
 }
 

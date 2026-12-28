@@ -286,30 +286,32 @@ func readRepoIndex(dir string) (advisories bool, refreshed time.Time, err error)
 	if err != nil || truncated || xml.Unmarshal(raw, &index) != nil {
 		return false, time.Time{}, errors.New("invalid repository metadata")
 	}
-	var primaryListed, advisoryListed, invalid bool
+	var listed, invalid bool
 	for _, data := range index.Data {
 		var primary bool
 		switch data.Type {
 		case "primary", "primary_zck":
-			primary, primaryListed = true, true
+			// dnf itself leaves out a repository whose primary file is
+			// damaged and still answers for the others.
+			primary = true
 		case "updateinfo", "updateinfo_zck":
-			advisoryListed = true
+			listed = true
 		default:
 			continue
 		}
 		name := filepath.Base(data.Location.Href)
 		if data.Location.Href != "repodata/"+name || name == "." || name == ".." || name == "repomd.xml" {
-			invalid = true
+			invalid = invalid || !primary
 			continue
 		}
 		st, statErr := osFS.Lstat(filepath.Join(dir, name))
-		// Fedora advertises both zstd and zchunk. Either may be absent,
-		// but every cached variant must be usable regardless of XML order.
+		// Fedora advertises both zstd and zchunk. Either may be absent, but
+		// every cached advisory file must be usable regardless of XML order.
 		if errors.Is(statErr, os.ErrNotExist) {
 			continue
 		}
 		if statErr != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-			invalid = true
+			invalid = invalid || !primary
 			continue
 		}
 		if !primary {
@@ -318,8 +320,8 @@ func readRepoIndex(dir string) (advisories bool, refreshed time.Time, err error)
 			refreshed = st.ModTime()
 		}
 	}
-	if invalid || primaryListed && refreshed.IsZero() || advisoryListed && !advisories {
-		return false, refreshed, errors.New("missing or invalid repository metadata")
+	if invalid || listed && !advisories {
+		return false, refreshed, errors.New("missing or invalid advisory metadata")
 	}
 	return advisories, refreshed, nil
 }
