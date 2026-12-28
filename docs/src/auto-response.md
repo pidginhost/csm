@@ -484,7 +484,7 @@ A command line that only looks like a reverse shell or GSocket never stops a pro
 - A shell that a PHP script or another program starts and relays over pipes.
 - A shell that connects through a proxy on a loopback address.
 
-Apart from these shells, CSM reports but does not stop a process whose program is in a system or panel directory, such as `/usr/bin` or `/opt/cpanel`. This includes the `lsphp` of cPanel EasyApache.
+Without evidence of a reverse shell, the suspicious process check leaves programs in system and panel directories running. [Files written back after removal](#stopping-the-process-that-wrote-the-file-back) have separate termination criteria.
 
 ### Kernel support
 
@@ -501,6 +501,8 @@ On a kernel without `pidfd_send_signal`, or when service restrictions deny the c
 ### Shells left running by a web request
 
 With automatic process termination enabled, CSM attempts to stop each eligible shell a web request leaves running (`detached_web_process`). Only shells are stopped. Any other process a web request left running, including a non-shell parent of a shell, stays a Warning for review.
+
+If EL8's system Python is still in the shell's ancestry, CSM applies the [service checks for restored files](#stopping-the-process-that-wrote-the-file-back). Once that interpreter exits, CSM can stop the shell even if it stays in the same service.
 
 When CSM stops such a shell a second time within 24 hours for the same account, or the same user outside an account, it raises `detached_web_process_respawn` once a day. Something keeps starting it, most likely a PHP file that requests still run. For a hosting account CSM also queues a malware scan of the account. That scan quarantines and cleans only what automatic quarantine would at that moment, within the same safety limits. Its report shows what it quarantined, cleaned or refused.
 
@@ -762,9 +764,18 @@ It does so only when those processes trace back to the web server or run detache
 
 - a PHP worker that serves the site, unless it wrote the file itself
 - a process with a terminal
-- a process started from an SSH, cPanel or cron session, or with such a session anywhere above a PHP worker
+- a process with an SSH, cPanel or cron session still in its ancestry, even above a PHP worker
 - any process whose ancestry CSM cannot read in full
 - root processes, always
+
+CSM checks systemd service membership only for EL8's system Python. It can stop a detached shell or PHP loop even if it remains in the cron service.
+
+On EL8, system services and account scripts can share this interpreter. CSM can stop an account's Python script that writes the file back or starts the writer. It leaves the chain running if the interpreter:
+
+- started the web server
+- runs under a system account
+- belongs to a service other than a recognized web server or PHP-FPM, including cron
+- has unknown service membership
 
 The processes are named when the write is seen. Each is checked again through a kernel process handle just before the signal, as in [Signaling the right process](#signaling-the-right-process).
 
