@@ -55,7 +55,7 @@ When a database, plugin, WP-Cron or error log check cannot read one site, it kee
 
 The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. An unread page also keeps the finding for its suspected phishing folder. Fixed findings for other files in that folder clear. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
 
-If a scheduled phishing or exposed-file check times out, CSM clears fixed findings for accounts it finished and keeps earlier findings for unfinished accounts. It reports new findings from the work already done. The next check starts after the account that ran out of time and wraps around to try it again.
+If a scheduled phishing or exposed-file check times out, CSM reports what it found and clears fixed findings only for accounts it finished. Unfinished accounts keep their earlier findings. The next check starts after the account that ran out of time and wraps around to try it again.
 
 Stopping the daemon before it accepts the scan leaves the previous findings and starting position in place. Once CSM starts saving progress, it keeps the new findings even if shutdown begins during the save.
 
@@ -726,7 +726,7 @@ If the SVG lookup fails or stops before the last page, CSM reports the check as 
 
 Elementor leaves scripts out of the plain text it copies into the post. CSM checks the JSON in `_elementor_data` for published posts and pages on each blog. It skips revisions and drafts.
 
-- CSM reports scripts from unknown hosts and the same code patterns it checks in post content. It recognizes the blog's own addresses and known script services. An inline script alone does not trigger a finding.
+- CSM checks each JSON string value separately. It reports scripts from unknown hosts and the same code patterns it checks in post content. It recognizes the blog's own addresses and known script services. An inline script alone does not trigger a finding.
 - The finding lists up to five post IDs. Re-check reads the page data again, including posts outside that sample. CSM leaves the layout and post intact for manual review.
 - This scan shares the site's time for script checks. If time runs out, a layout exceeds 4 MiB or CSM cannot read its JSON, the scan stays incomplete and earlier findings remain open.
 

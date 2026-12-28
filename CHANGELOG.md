@@ -11,11 +11,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- WordPress scans now report scripts from unknown hosts and suspicious code in published Elementor pages, with the affected post IDs.
+- WordPress scans now list affected post IDs when published Elementor pages contain scripts from unknown hosts or suspicious code.
 
 ### Fixed
 
-- When phishing or exposed-file checks time out, fixed findings clear for completed accounts and the next scan starts with accounts left out.
+- After a timeout, phishing and exposed-file scans clear fixed findings only for completed accounts and resume with the remaining accounts.
 - Phishing and exposed-file findings stay visible if the daemon shuts down while saving scan progress.
 
 ## [4.25.0] - 2026-12-28
