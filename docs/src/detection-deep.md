@@ -894,6 +894,8 @@ Joomla, Drupal, Magento, OpenCart and PrestaShop each search up to two directori
 
 A direct alias can lead to a site beyond the search depth. If CSM later cannot resolve that alias, earlier findings for the site stay open. Findings for other sites in the same account still clear after a clean scan.
 
+CSM tracks up to 100 distinct direct aliases per site. It still scans a site with more aliases. Its findings stay open if any site in that account goes unread. This does not hold up other accounts.
+
 | CMS | Install marker | Credentials |
 |-----|----------------|-------------|
 | Joomla | `configuration.php` containing `class JConfig` | The public properties of the `JConfig` class. |
