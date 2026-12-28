@@ -437,7 +437,9 @@ For a script requested directly under `wp-content`, PHP Shield reads the whole f
 
 - Uses request data and also runs a system command, backticks, `eval` or `assert` on a string.
 - Runs `eval` on decoded or unpacked data.
-- Calls a function whose name comes from the request, directly, through a variable or as a callback. This includes a script that trims the name or checks it against a list first. PHP Shield also recognizes a request value assigned inside the callback argument or joined there with an empty string. A request that only selects a fixed callback or supplies the characters to trim does not supply the name.
+- Calls a function whose name comes from the request, directly, through a variable or as a callback. PHP Shield follows names stored in array entries, object properties and list assignments. It also recognizes names that the script trims, checks against a list, assigns inside a callback argument or joins with an empty string.
+
+A request can select among fixed callbacks or supply data to one without naming the function. For example, a plugin can choose between two built-in formatters and pass either one a form field. PHP Shield distinguishes the callback from other arguments, including the characters to trim.
 
 This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 
@@ -445,7 +447,7 @@ This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 - Code injected into a file that WordPress loads itself, such as a plugin or theme file, when the visitor requests a normal page.
 - Scripts that only upload, write or delete files, send mail or query the database.
 - Code split over several files.
-- A function name that is built from parts, comes from a lookup, or is passed from one named function to another.
+- A function name passed from one named function to another.
 - Code unpacked with a less common function, such as `hex2bin`, and stored in a variable before `eval`, when the file uses no request data.
 - PHP that runs without the Shield. `csm doctor` lists those places.
 

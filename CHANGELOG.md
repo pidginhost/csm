@@ -13,6 +13,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - PHP Shield blocks more web shells that let a request choose which PHP function runs.
 
+### Fixed
+
+- PHP Shield no longer blocks plugins for passing form data alongside a fixed callback.
+- PHP Shield uses less memory when checking large scripts and deeply nested expressions.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights

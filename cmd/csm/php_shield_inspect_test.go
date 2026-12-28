@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,8 +35,17 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 
 	dir := t.TempDir()
 	shield := filepath.Join(dir, "shield.php")
-	if err := os.WriteFile(shield, []byte(shieldContent), 0o600); err != nil {
+	if err = os.WriteFile(shield, []byte(shieldContent), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	// The next index after a negative key changed in PHP 8.3.
+	nextIndex, err := exec.Command("php", "-r", `$a = array(-5 => 'x', 'y'); end($a); echo key($a);`).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows strings.Builder
+	for i := 0; i < 3000; i++ {
+		fmt.Fprintf(&rows, "$x = [$k => ['title' => $_GET['text']], %d => 'trim']; $x[%d]['format']('x');", i, i)
 	}
 	for _, tc := range []struct {
 		name, src string
@@ -137,6 +147,115 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 		{"key inside string across reads", `$x = "$a[format]` + strings.Repeat("x", 70000) + `"; $f = $_GET['format']; $f('x');`, true},
 		{"call across reads", `array_map(trim($_GET['format']) /*` + strings.Repeat("x", 70000) + `*/, $items);`, true},
 		{"callback across reads", `array_walk($items, /*` + strings.Repeat("x", 70000) + `*/ $_GET['format']);`, true},
+		{"named variadic data", `call_user_func('show', assertion: $_GET['text']);`, false},
+		{"named unpacked callback", `array_map(...['array' => $items, 'callback' => $_GET['format']]);`, true},
+		{"named unpacked data", `array_map(...['array' => $_GET['rows'], 'callback' => 'trim']);`, false},
+		{"named unpacked mask", `$f = trim(...['characters' => $_GET['mask'], 'string' => 'trim']); $f('x');`, false},
+		{"unpacked positions follow insertion order", `array_map(...[9 => 'trim', 0 => $_GET['rows']]);`, false},
+		{"unpacked callback after fixed data", `array_filter(...[9 => [], 0 => $_GET['format']]);`, true},
+		{"unpacked data after callback", `array_filter(...[9 => [], 0 => 'trim', 4 => $_GET['flags']]);`, false},
+		{"unpacked keyed list", `['cb' => $f] = [...['title' => $_GET['title'], 'cb' => 'trim']]; $f('x');`, false},
+		{"unpacked overwritten key", `$x = ['cb' => $_GET['text'], ...['cb' => 'trim']]; $x['cb']('x');`, false},
+		{"unpacked renumbered list", `[$f, $t] = [...[7 => 'trim', 0 => $_GET['text']]]; $f('x');`, false},
+		{"unpacked renumbered callback", `[$t, $f] = [...[7 => 'trim', 0 => $_GET['format']]]; $f('x');`, true},
+		{"unpacked after explicit index", `$x = [10 => 'trim', ...[3 => $_GET['text']]]; $x[10]('x');`, false},
+		{"unpacked later key", `foreach ([...[$_GET['format'] => 'x']] as $f => $text) $f($text);`, true},
+		{"conditional foreach key", `foreach ($ok ? [$_GET['format'] => 'x'] : [] as $f => $text) $f($text);`, true},
+		{"conditional foreach value", `foreach ($ok ? [$_GET['format'] => 'trim'] : [] as $f) $f('x');`, false},
+		{"key grouped in a lookup", `$x['text'] = $_GET['text']; $x[('format')]('x');`, false},
+		{"literal closing bracket", `$x[']'] = $_GET['text']; $x[0]('x');`, false},
+		{"append and zero padded key", `$x[] = $_GET['text']; $x['01']('x');`, false},
+		{"negative index", `$x[-1] = $_GET['text']; $x[0]('x');`, false},
+		{"octal index", `$x[010] = $_GET['text']; $x[10]('x');`, false},
+		{"binary index", `$x[0b10] = $_GET['text']; $x[10]('x');`, false},
+		{"escaped key", `$x['Text\\Label'] = $_GET['text']; $x['format']('x');`, false},
+		{"interpolated literal key", `$x['text'] = $_GET['text']; call_user_func("$x[format]", 'x');`, false},
+		{"interpolated same key", `$x['format'] = $_GET['format']; call_user_func("$x[format]", 'x');`, true},
+		{"braced static property", `Page::${'format'} = $_GET['format']; call_user_func(Page::$format, 'x');`, true},
+		{"other braced static property", `Page::${'title'} = $_GET['text']; call_user_func(Page::$format, 'x');`, false},
+		{"global followed by local", `function setTitle() { global $page; $x['title'] = $_GET['text']; } $x['title'] = 'trim'; $x['title']('x');`, false},
+		{"multiple globals", `function show() { global $page, $x; $x['title']('x'); } $x['title'] = $_GET['format'];`, true},
+		{"assertion with fallback flags", `assert($_GET['text'] ?: $flags & 1);`, true},
+		{"assertion with flags condition", `assert(($flags & 1) ?: $_GET['text']);`, true},
+		{"assertion on flags only", `$x = $_GET['text']; assert(($flags & 1) ?: false);`, false},
+		{"assertion on arrow key", `$x['a->b'] = $_GET['text']; assert($x['a->b']);`, true},
+		{"attributed anonymous class arm", `$f = $show ? new #[Format] class {} : $_GET['format']; $f('x');`, true},
+		{"readonly anonymous class arm", `$f = $show ? new readonly class {} : $_GET['format']; $f('x');`, true},
+		{"attributed class condition", `$f = $_GET['show'] ? new #[Format] class {} : 'trim'; $f('x');`, false},
+		{"boolean key", `$x[false] = $_GET['text']; $x[1]('x');`, false},
+		{"integer key with separator", `$x[1_000] = $_GET['text']; $x[1]('x');`, false},
+		{"null key", `$x[null] = $_GET['format']; $x['']('x');`, true},
+		{"text key after dynamic key", `$x = [$k => 'trim', $_GET['text'], 'format' => 'trim']; $x['format']('x');`, false},
+		{"number after dynamic key", `$x = [$k => 'trim', $_GET['format']]; $x[1]('x');`, true},
+		{"different property after dynamic key", `$o = (object) [$k => 'trim', $_GET['text']]; ($o->format)('x');`, false},
+		{"indexed list after dynamic key", `[$f] = [$k => 'trim', $_GET['format']]; $f('x');`, true},
+		{"unpacked request keys", `foreach ([...$_GET] as $f => $text) $f($text);`, true},
+		{"deep grouped text", `$f = ` + strings.Repeat("trim((", 8000) + `$_GET['format']` + strings.Repeat("))", 8000) + `; $f('x');`, true},
+		{"deep nested array", `$x=` + strings.Repeat("[", 4000) + `$_GET['format']` + strings.Repeat("]", 4000) + `; $x` + strings.Repeat("[0]", 4000) + `('x');`, true},
+		{"deep grouped test", `$f = ` + strings.Repeat("(", 12500) + `$_GET['show']` + strings.Repeat(")", 12500) + ` ? 'trim' : 'strlen'; $f('x');`, false},
+		{"deep dynamic path", `$x` + strings.Repeat("[$i]", 1200) + `['text'] = $_GET['text']; $x` + strings.Repeat("[$j]", 1200) + `['format']('x');`, false},
+		{"called below named row", `$x['row'] = $_GET; $x[$i]['format']('x');`, true},
+		{"called above named row", `$x[$i]['format'] = $_GET['format']; $x['row']('x');`, false},
+		{"literal plus key", `$x['+'] = $_GET['text']; $x[0]('x');`, false},
+		{"append under wildcard", `$x[$i][] = $_GET['format']; $x[$j][$n]('x');`, true},
+		{"append before other column", `$x[]['text'] = $_GET['text']; $x[$i]['format']('x');`, false},
+		{"wildcard and fixed paths", `$x['a']['text'] = $_GET['text']; $x[$i]['format'] = $_GET['format']; $x['a']['format']('x');`, true},
+		{"crossed dynamic keys", `$x[0][$i]['format'] = $_GET['format']; $x[$j][1]['format']('x');`, true},
+		{"crossed keys other field", `$x[0][$i]['text'] = $_GET['text']; $x[$j][1]['format']('x');`, false},
+		{"unrelated paths stay separate", `$x[0]['title'] = $_GET['text']; $x[1]['format'] = $_GET['format']; $x[0]['format']('x');`, false},
+		{"large argument table", `$x = [` + strings.Repeat("[1,2,3,4],", 9800) + `]; array_map('trim', $_GET['items']);`, false},
+		{"next index after negative key", `$x = [-5 => 'trim', $_GET['format']]; $x[` + string(nextIndex) + `]('x');`, true},
+		{"negative key and string", `$x[-5] = $_GET['format']; $x['-5']('x');`, true},
+		{"double quoted escaped key", `$x["Text\\Label"] = $_GET['text']; $x['format']('x');`, false},
+		{"same escaped key", `$x["Text\\Label"] = $_GET['format']; $x['Text\Label']('x');`, true},
+		{"heredoc extra indentation", "$f = <<<TEXT\n   {$_GET['format']}\n  TEXT;\n$f('x');", false},
+		{"heredoc trailing spaces", "$f = <<<TEXT\n{$_GET['format']}  \nTEXT;\n$f('x');", false},
+		{"heredoc interior space", "$f = <<<TEXT\n$prefix {$_GET['format']}\nTEXT;\n$f('x');", false},
+		{"heredoc CRLF", "$f = <<<TEXT\r\n{$_GET['format']}\r\nTEXT;\r\n$f('x');", true},
+		{"assertion with string bits", `assert((0 & 1) ?: '' . ($_GET['text'] | ''));`, true},
+		{"assertion with string mask", `assert($_GET['text'] ^ ' ');`, true},
+		{"assertion with numeric mask", `assert(($_GET['flags'] ?? '') & 1);`, false},
+		{"assertion with numeric cast", `assert($flags & (int) $_GET['flags']);`, false},
+		{"empty unpack before callback", `array_map(...$args, ...[$_GET['format'], $rows]);`, true},
+		{"empty unpack before data", `array_map(...$args, ...['trim', $_GET['rows']]);`, false},
+		{"unpacked named callback after data", `array_filter(...[$rows], ...['mode' => 0, 'callback' => $_GET['format']]);`, true},
+		{"unpacked choices of data", `array_map(...($ok ? ['trim', $_GET['rows']] : ['strlen', $rows]));`, false},
+		{"unpacked choices of callbacks", `array_map(...($ok ? [$_GET['format'], $rows] : ['strlen', $rows]));`, true},
+		{"unpacked selected row", `array_map(...[['trim', $_GET['rows']]][0]);`, false},
+		{"unpacked fixed after unknown key", `$x = [$k => 'trim', ...['text' => $_GET['text']]]; $x['format']('x');`, false},
+		{"unpacked match result", `array_map(...match ($id) { 0 => ['trim', $_GET['rows']], default => ['strlen', $rows] });`, false},
+		{"unpacked unequal lists", `array_map(...($ok ? ['trim', $_GET['rows']] : ['strlen', $rows, $cols]));`, false},
+		{"unpacked empty choice", `array_map(...($ok ? [] : ['trim']), ...[$_GET['format'], $rows]);`, true},
+		{"unpacked named choices", `array_map(...($ok ? ['array' => $_GET['rows'], 'callback' => 'trim'] : ['callback' => 'strlen', 'array' => $rows]));`, false},
+		{"unpacked choice in array", `$x = [...($ok ? ['trim', $_GET['rows']] : ['strlen', $rows, $cols])]; $x[0]('x');`, false},
+		{"unpacked missing key", `$x = ['cb' => $_GET['format'], ...($ok ? ['cb' => 'trim'] : [])]; $x['cb']('x');`, true},
+		{"unpacked union data", `array_map(...(['trim'] + [1 => $_GET['rows']]));`, false},
+		{"unpacked union callback", `array_filter(...([7 => $rows] + [4 => $_GET['format'], 0 => $mode]));`, true},
+		{"unpacked union mode", `array_filter(...([7 => $rows] + [4 => 'trim', 0 => $_GET['mode']]));`, false},
+		{"union same key", `array_map(...(['trim'] + [$_GET['format'], $rows]));`, true},
+		{"unpacked union after empty choice", `array_map(...(($ok ? [] : ['trim']) + [1 => $_GET['format'], 2 => $rows]));`, true},
+		{"explicit key replaces dynamic", `$x = [$k => $_GET['text'], 'cb' => 'trim']; $x['cb']('x');`, false},
+		{"dynamic key replaces explicit", `$x = ['cb' => 'trim', $k => $_GET['format']]; $x['cb']('x');`, true},
+		{"explicit key in lookup", `([$k => $_GET['text'], 'cb' => 'trim'])['cb']('x');`, false},
+		{"explicit key in nested array", `$x = [[$k => $_GET['text'], 'cb' => 'trim']]; $x[0]['cb']('x');`, false},
+		{"explicit key keeps other choices", `$x = [$k => $_GET['format'], 'title' => 'ok']; $x['cb']('x');`, true},
+		{"explicit key after unpack", `$x = [...$_GET, 'cb' => 'trim']; $x['cb']('x');`, false},
+		{"explicit key in unpack", `$x = [$k => $_GET['text'], ...['cb' => 'trim']]; $x['cb']('x');`, false},
+		{"different writes to dynamic key", `$x = [$k => $_GET['text'], 'cb' => 'trim']; $x[$j] = $_GET['format']; $x['cb']('x');`, true},
+		{"overwritten at different levels", `$x = [$k => [$j => $_GET['text'], 'title' => 'trim'], 'row' => ['cb' => 'trim']]; $x['row']['cb']('x'); $x['page']['title']('x');`, false},
+		{"nested key still present", `$x = [$k => [$j => $_GET['format'], 'title' => 'trim'], 'row' => ['cb' => 'trim']]; $x['page']['cb']('x');`, true},
+		{"many overwritten keys", rows.String(), false},
+		{"other heredoc key", "$x[<<<LABEL\ntext\nLABEL\n] = $_GET['text']; $x['format']('x');", false},
+		{"same heredoc key", "$x[<<<LABEL\nformat\nLABEL\n] = $_GET['format']; $x['format']('x');", true},
+		{"other nowdoc key", "$x[<<<'LABEL'\ntext\nLABEL\n] = $_GET['text']; $x['format']('x');", false},
+		{"braced static assertion", `Page::${'format'} = $_GET['format']; assert(Page::${'format'});`, true},
+		{"fixed string cast as key", `$x[(string) 'title'] = $_GET['text']; $x['format']('x');`, false},
+		{"float key", `$x[0.0] = $_GET['text']; $x[1]('x');`, false},
+		{"negative float key", `$x[-1.0] = $_GET['format']; $x[-1]('x');`, true},
+		{"inverted key", `$x[~1] = $_GET['format']; $x[-2]('x');`, true},
+		{"fixed match suffix", `$f = $_GET['page'] . match ($kind) { 0 => '_render', default => '_show' }; $f();`, false},
+		{"long default chain", `$f = ` + strings.Repeat("$x ?? ", 40000) + `$_GET['format']; $f('x');`, true},
+		{"long default condition", `$f = ` + strings.Repeat("$x ?? ", 40000) + `$_GET['show'] ? 'trim' : 'strlen'; $f('x');`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(dir, "sample.php")
