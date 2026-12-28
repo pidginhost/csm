@@ -101,6 +101,11 @@ func rulePrecisionCases() []precisionCase {
 		{"crawler redirect on a continued line", "spam_htaccess_redirect", "spam_htaccess_redirect", ".htaccess", "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule \"^a b\" \\\n  'https://spam.example/' [R,L]\n", true},
 		{"crawler sent to the same host with an address argument", "spam_htaccess_redirect", "spam_htaccess_redirect", ".htaccess", "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^go$ https://%{HTTP_HOST}/go?u=https://docs.example/ [R,L]\n", false},
 		{"crawler redirect to a quoted address", "spam_htaccess_redirect", "spam_htaccess_redirect", ".htaccess", "RewriteCond \"%{HTTP_USER_AGENT} x\" \"Googlebot\"\nRewriteRule ^ \"https://spam.example/a \\\"b\"[NC,R]\n", true},
+		{"newline alternative in the rule pattern", "spam_htaccess_redirect", "spam_htaccess_redirect", ".htaccess", "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^|\\nRewriteRule https://spam.example/ [R,L]\n", true},
+		{"user name in the path", "spam_htaccess_redirect", "spam_htaccess_redirect", ".htaccess", "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://spam.example%{REQUEST_URI}@%{HTTP_HOST} [R,L]\n", true},
+		{"renderer in the rewrite module", "", "spam_htaccess_redirect", ".htaccess", "RewriteCond %{HTTP_USER_AGENT} Googlebot\n<IfModule mod_rewrite.c>\nRewriteRule ^ https://render.example/ [P,L]\n</IfModule>\nRewriteRule ^ https://www.example/ [R,L]\n", false},
+		{"continued proxy flags written by PHP", "", "spam_htaccess_redirect", ".php", `$r = "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://render.example/ \\\n [P,L]\n";`, false},
+		{"script with an indented redirect", "", "spam_htaccess_redirect", ".php", `/* 5" */ $r = "  RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://spam.example/ [R]\n";`, true},
 		// Gambling links, not links about bookings, tools or brands.
 		{"photo tools", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://phototools.example/">phototools</a>`, false},
 		{"booking link", "spam_seo_link_injection", "", ".html", `<a rel="dofollow" href="https://clinic.example/">Book a timeslot</a>`, false},

@@ -196,10 +196,72 @@ func TestCrawlerRedirectAsApacheReadsIt(t *testing.T) {
 	}
 }
 
+func TestCrawlerRedirectPairing(t *testing.T) {
+	const redirect = "RewriteRule ^ https://spam.example/ [R,L]\n"
+	const proxy = "RewriteRule ^ https://render.example/ [P,L]\n"
+	const script = `$r = "RewriteCond %{HTTP_USER_AGENT} Googlebot\n`
+	const multiline = "$r = \"RewriteEngine On\n" + crawlerTest
+	for name, tc := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"literal newline in rule pattern":                     {crawlerTest + `RewriteRule ^|\nRewriteRule https://spam.example/ [L]`, true},
+		"literal newline before condition flags":              {"RewriteCond %{HTTP_USER_AGENT} Googlebot|\\nRewriteRule [NC]\n" + redirect, true},
+		"literal newline before proxy flags":                  {crawlerTest + `RewriteRule ^ https://render.example/\nRewriteRule [P]`, false},
+		"quoted pattern containing rule text":                 {"RewriteCond %{HTTP_USER_AGENT} \"Googlebot|\\nRewriteRule ^ - [F] \"\n" + redirect, true},
+		"path contains at sign":                               {crawlerTest + "RewriteRule ^ https://spam.example%{REQUEST_URI}@%{HTTP_HOST} [R]", true},
+		"current host with path containing at sign":           {crawlerTest + "RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI}@docs.example/ [R]", false},
+		"expanded loopback":                                   {crawlerTest + "RewriteRule ^ http://[0:0:0:0:0:0:0:1]/ [R]", false},
+		"numeric address with a zero padded octet":            {crawlerTest + "RewriteRule ^ http://192.0.2.010/ [R]", true},
+		"numeric loopback with padded octets":                 {crawlerTest + "RewriteRule ^ http://0177.0.0.01/ [R]", false},
+		"address in two numbers":                              {crawlerTest + "RewriteRule ^ http://192.520/ [R]", true},
+		"loopback in two numbers":                             {crawlerTest + "RewriteRule ^ http://127.1/ [R]", false},
+		"numeric address through a variable":                  {crawlerTest + "RewriteRule ^ http://192.0.2.1%{REQUEST_URI} [R]", true},
+		"own host with two prefixes":                          {crawlerTest + "RewriteRule ^ https://www.mobile.%{HTTP_HOST}/ [R]", false},
+		"two commented strings":                               {"# \"RewriteCond %{HTTP_USER_AGENT} Googlebot\"\n# \"RewriteRule ^ https://docs.example/ [R]\"\n", false},
+		"block inside rewrite module":                         {crawlerTest + "<IfModule rewrite_module>\nRewriteRule ^ - [F]\n</IfModule>\n" + redirect, false},
+		"proxy inside rewrite module":                         {crawlerTest + "<IfModule mod_rewrite.c>\n" + proxy + "</IfModule>\n" + redirect, false},
+		"skippable outer section":                             {crawlerTest + "<IfDefine X>\n<IfModule mod_rewrite.c>\n" + proxy + "</IfModule>\nRewriteRule ^ - [F]\n</IfDefine>\n" + redirect, true},
+		"indented string after unmatched quote":               {`/* 5" */ $r = "  RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://spam.example/ [R]";`, true},
+		"continued script host":                               {script + `RewriteRule ^ https://spam.\\\nexample/ [R]";`, true},
+		"continued script flags":                              {script + `RewriteRule ^ https://render.example/ \\\n [P,L]\n";`, false},
+		"continued script comment":                            {script + `# note \\\nRewriteRule ^ - [F]\nRewriteRule ^ https://spam.example/ [R]";`, true},
+		"proxy concatenated on next line":                     {script + "RewriteRule ^ https://render.example/\"\n . $path . \" [P,L]\\n\";", false},
+		"flags after array access":                            {script + `RewriteRule ^ https://render.example/" . $args["path"] . " [P,L]\n";`, false},
+		"flags in a method argument":                          {`const rules = "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://spam.example/".includes(" [P]");`, true},
+		"bundled templates":                                   {strings.Repeat("a(`RewriteCond %{HTTP_USER_AGENT} Googlebot\\nRewriteRule ^ https://render.example/ [P,L]`);", 7_500), false},
+		"host from later capture":                             {crawlerTest + "RewriteRule ^ https://www.mobile.%2/ [R]", false},
+		"host begins with a variable and ends with a path":    {crawlerTest + "RewriteRule ^ https://%{ENV:prefix}spam.example$1 [R]", true},
+		"external address with empty variable in suffix":      {crawlerTest + "RewriteRule ^ https://spam.e%{ENV:empty}xample/ [R]", true},
+		"flag like text in script with a block":               {`const rules = "RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\nRewriteRule ^ https://www.example/ [R]";`, false},
+		"literal escape before block":                         {"RewriteCond %{HTTP_USER_AGENT} (Googlebot|\\n)\nRewriteRule ^ - [F]\n" + `# "RewriteRule ^ https://www.example/ [R]"`, false},
+		"two scripts and a block":                             {`a("RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]"); b("RewriteRule ^ https://www.example/ [R]")`, false},
+		"continued proxy in a multiline script":               {multiline + "RewriteRule ^ https://render.example/\" . $path . \" [P,L]\\n\";", false},
+		"continued flags in a multiline script":               {multiline + `RewriteRule ^ https://render.example/ \\\n [P,L]\n";`, false},
+		"continued proxy in raw lines":                        {crawlerTest + `RewriteRule ^ https://render.example/ [P]\nRewriteRule ^ https://www.example/ [R]`, false},
+		"written block before raw lines":                      {`RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]` + "\n" + redirect, false},
+		"crawler in a template":                               {"const rules = `RewriteCond %{HTTP_USER_AGENT} Googlebot\\nRewriteRule ^ https://spam.example/ [R]`;", true},
+		"continued redirect in a multiline script":            {multiline + "RewriteRule ^ https://spam.example/\" . $path . \" [R,L]\\n\";", true},
+		"continued redirect flags in a multiline script":      {multiline + `RewriteRule ^ https://spam.example/ \\\n [R,L]\n";`, true},
+		"unquoted copy of a continued redirect":               {crawlerTest + `RewriteRule ^ https://spam.example/ \\\n [R,L]\n`, true},
+		"unquoted copy of a continued proxy":                  {crawlerTest + `RewriteRule ^ https://render.example/ \\\n [P,L]\n`, false},
+		"multiline script with the operator on the next line": {multiline + "RewriteRule ^ https://render.example/\"\n . $path . \" [P,L]\\n\";", false},
+		"multiline script with flags in the next string":      {multiline + "RewriteRule ^ https://render.example/ \" . \"[P,L]\\n\";", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := !MatchRefuted("spam_htaccess_redirect", []byte(tc.content)); got != tc.want {
+				t.Errorf("match = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // Every directive below reaches to the end of the line.
 func TestCrawlerRedirectStaysLinear(t *testing.T) {
 	const test = `"RewriteCond HTTP_USER_AGENT Googlebot `
 	for name, content := range map[string]string{
+		"array indexes": `"RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ https://render.example/" . $args` + strings.Repeat(`["path"]`, 75_000) + ` . " [P,L]";`,
+		"raw blocks":    strings.Repeat(`RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\n`, 10_000),
 		"tests":         strings.Repeat(test, 5_000),
 		"agents":        "RewriteCond " + strings.Repeat("HTTP_USER_AGENT ", 12_500),
 		"flags":         strings.Repeat(test+`"RewriteRule a https://a.test [NC, `, 2_666) + ",F]",

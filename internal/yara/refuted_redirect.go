@@ -2,6 +2,7 @@ package yara
 
 import (
 	"bytes"
+	"net/netip"
 	"regexp"
 	"strconv"
 )
@@ -9,11 +10,11 @@ import (
 const rewriteBlank = " \t\v\f\r"
 
 var (
-	rewriteCrawler = regexp.MustCompile(`googlebot|bingbot|yandex|baidu`)
-	// Another host, not this machine. A variable after it can start the path.
-	rewriteHost     = regexp.MustCompile(`^(?:[a-z0-9][a-z0-9.-]*\.[a-z]{2,}|(?:[1-9]|[1-9][0-9]|1[013-9][0-9]|12[0-689]|2[0-5][0-9])(?:\.[0-9]{1,3}){3})`)
+	rewriteCrawler  = regexp.MustCompile(`googlebot|bingbot|yandex|baidu`)
 	rewriteVariable = regexp.MustCompile(`[%$](?:\{[^}]*\}|[0-9])`)
 	rewritePort     = regexp.MustCompile(`:[0-9\x00]*$`)
+	// A rewrite rule can only run when mod_rewrite is present.
+	rewriteModule = regexp.MustCompile(`^<ifmodule[ \t\v\f\r]+["']?(?:mod_rewrite\.c|rewrite_module)["']?[ \t\v\f\r]*>`)
 	// Sections whose rules Apache can skip while an earlier condition waits.
 	rewriteSection = regexp.MustCompile(`^<(/?)(?:if(?:module|define|version|file|directive|section)?|elseif|else|files(?:match)?)[ \t\v\f\r>]`)
 	// Flags that leave the next rule tied to the same visitor.
@@ -31,11 +32,11 @@ func crawlerRedirect(content []byte) bool {
 			text[i] = c + 'a' - 'A'
 		}
 	}
-	return configRedirects(bytes.Clone(text)) || programRedirects(text)
+	var scan rewriteScan
+	return scan.configuration(bytes.Clone(text)) || programRedirects(text)
 }
 
-func configRedirects(text []byte) bool {
-	var scan rewriteScan
+func (s *rewriteScan) configuration(text []byte) bool {
 	comment := false
 	for len(text) > 0 {
 		line, rest, more := bytes.Cut(text, []byte("\n"))
@@ -47,31 +48,30 @@ func configRedirects(text []byte) bool {
 		}
 		// A continuation can split a word. Join before splitting arguments.
 		// Still recognise a fresh condition after arbitrary surrounding text.
-		for more && bytes.HasSuffix(line, []byte("\\")) && !bytes.HasPrefix(rewriteStart(rest), []byte("rewritecond")) {
+	join:
+		for more {
+			switch {
+			case bytes.HasSuffix(line, []byte("\\")) && !bytes.HasPrefix(rewriteStart(rest), []byte("rewritecond")):
+				line = line[:len(line)-1]
+			case len(line) > 0 && isScriptQuote(line[len(line)-1]) && startsConcat(rewriteStart(rest)):
+				// A multiline script can put the flags on the next line.
+				line = append(line, ' ')
+			default:
+				break join
+			}
 			var next []byte
 			next, rest, more = bytes.Cut(rest, []byte("\n"))
-			line = append(line[:len(line)-1], bytes.TrimSuffix(next, []byte("\r"))...)
+			line = append(line, bytes.TrimSuffix(next, []byte("\r"))...)
 		}
 		text = rest
 		line = rewriteStart(line)
-		if !isRewriteDirective(line) && !rewriteSection.Match(line) {
-			comment = false
-			continue
-		}
-		// A written newline is a boundary only when another directive follows. It
-		// can be part of a pattern.
-		for i := 0; i+1 < len(line); i++ {
-			if line[i] == '\\' && line[i+1] == 'n' && isRewriteDirective(rewriteStart(line[i+2:])) {
-				line[i], line[i+1] = ' ', '\n'
-			}
-		}
 		// Apache skips a rule on a continued comment. Other servers may not, so
 		// it can redirect but cannot consume the condition.
-		waiting := comment && scan.crawler
-		if scan.statements(line) {
+		waiting := comment && s.crawler
+		if s.line(line) {
 			return true
 		}
-		scan.crawler = scan.crawler || waiting
+		s.crawler = s.crawler || waiting
 		comment = false
 	}
 	return false
@@ -82,24 +82,38 @@ func rewriteStart(b []byte) []byte {
 }
 
 type rewriteScan struct {
-	crawler bool
-	depth   int // sections opened since the crawler condition
+	crawler  bool
+	optional []bool // whether each nested section can skip a pending rule
 }
+
+const scriptQuotes = "\"'\x60"
 
 // A bundled script can contain many quoted directives on one line. Consume
 // each string once, so a flag in a later string cannot affect an earlier rule.
 func programRedirects(text []byte) bool {
 	var scan rewriteScan
-	for {
-		i := bytes.IndexAny(text, "\"'\\")
-		if i < 0 {
-			return false
+	lineStart := true
+	for len(text) > 0 {
+		if lineStart {
+			text = rewriteStart(text)
+			// A PHP attribute can precede a writer on the same line.
+			if bytes.HasPrefix(text, []byte("#")) && !bytes.HasPrefix(text, []byte("#[")) {
+				_, text, _ = bytes.Cut(text, []byte("\n"))
+				continue
+			}
 		}
-		quote, letter := text[i], i > 0 && unitWordByte(text[i-1])
+		i := bytes.IndexAny(text, scriptQuotes+"\\\n")
+		if i < 0 {
+			break
+		}
+		quote := text[i]
+		letter := i > 0 && unitWordByte(text[i-1])
 		text = text[i+1:]
+		lineStart = quote == '\n'
 		switch {
+		case lineStart:
+			continue
 		case quote == '\\':
-			// A written newline can also start a directive outside a string.
 			if len(text) == 0 || text[0] != 'n' || !isRewriteDirective(rewriteStart(text[1:])) {
 				continue
 			}
@@ -110,49 +124,77 @@ func programRedirects(text []byte) bool {
 		for open := true; open; {
 			var body []byte
 			body, text, quote, open = parseScriptString(text, quote)
-			if scan.statements(body) {
+			if scan.configuration(body) {
 				return true
 			}
-		}
-	}
-}
-
-func (s *rewriteScan) statements(body []byte) bool {
-	for part := range bytes.SplitSeq(body, []byte("\n")) {
-		if s.directive(rewriteStart(part)) {
-			return true
 		}
 	}
 	return false
 }
 
-// parseScriptString decodes the string that starts text, up to its quote, or up to
-// the end of the line without one. A doubled backslash before n is part of the
-// pattern, not a line break. A quote before a directive always opens a string,
-// because the one that seemed to be open was stray, as in a comment. Then next
-// is that quote.
+// A directive name immediately before the flags can be the end of
+// the previous argument. A new directive needs two arguments of its own.
+func startsRewriteStatement(line []byte) bool {
+	line = rewriteStart(line)
+	if !isRewriteDirective(line) {
+		return false
+	}
+	_, rest := rewriteArgument(line)
+	_, rest = rewriteArgument(rest)
+	return len(bytes.TrimLeft(rest, rewriteBlank)) != 0
+}
+
+// A copied string can have written newlines without surrounding quotes.
+// A newline escape in the pattern or a quoted argument belongs to that
+// argument, even if the next word happens to name a directive.
+func (s *rewriteScan) line(line []byte) bool {
+	if !bytes.Contains(line, []byte(`\n`)) {
+		return s.directive(line)
+	}
+	for isRewriteDirective(line) {
+		_, rest := rewriteArgument(line)
+		_, rest = rewriteArgument(rest)
+		rest = bytes.TrimLeft(rest, rewriteBlank)
+		if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
+			_, rest = rewriteArgument(rest)
+		}
+		i := len(line) - len(rest)
+		for ; i+1 < len(line); i++ {
+			if line[i] == '\\' && line[i+1] == 'n' && startsRewriteStatement(line[i+2:]) {
+				break
+			}
+		}
+		if i+1 >= len(line) {
+			break
+		}
+		if s.directive(line[:i]) {
+			return true
+		}
+		line = rewriteStart(line[i+2:])
+	}
+	return s.directive(line)
+}
+
+// parseScriptString decodes one string in place. A quote before a
+// directive starts a fresh string even after a stray quote in prose.
+// Without an opening quote, stop at the physical line ending.
 func parseScriptString(text []byte, quote byte) (body, rest []byte, next byte, open bool) {
 	body = text[:0]
 	for len(text) > 0 {
 		c := text[0]
 		text = text[1:]
-		if (c == '"' || c == '\'') && isRewriteDirective(text) {
+		if isScriptQuote(c) && isRewriteDirective(rewriteStart(text)) {
 			return body, text, c, true
 		}
 		if quote == 0 && c == '\n' {
 			break
 		}
 		if quote != 0 && c == quote {
-			// A concatenated path can put the flags in a later string.
-			tail := bytes.TrimLeft(text, rewriteBlank)
-			if len(tail) == 0 || tail[0] != '.' && tail[0] != '+' {
+			tail := concatenatedString(text)
+			if len(tail) == 0 || isRewriteDirective(rewriteStart(tail[1:])) {
 				break
 			}
-			i := bytes.IndexAny(tail, "\"';")
-			if i < 0 || tail[i] == ';' || isRewriteDirective(rewriteStart(tail[i+1:])) {
-				break
-			}
-			quote, text = tail[i], tail[i+1:]
+			quote, text = tail[0], tail[1:]
 			continue
 		}
 		if c == '\\' && len(text) > 0 {
@@ -180,6 +222,49 @@ func parseScriptString(text []byte, quote byte) (body, rest []byte, next byte, o
 		body = append(body, c)
 	}
 	return body, text, 0, false
+}
+
+func isScriptQuote(c byte) bool {
+	return bytes.IndexByte([]byte(scriptQuotes), c) >= 0
+}
+
+func startsConcat(text []byte) bool {
+	return len(text) > 0 && (text[0] == '.' || text[0] == '+')
+}
+
+// A path expression can separate the URL and its flags. Only a quote
+// after a concatenation operator starts the next piece of the rule.
+func concatenatedString(text []byte) []byte {
+	const space = rewriteBlank + "\n"
+	text = bytes.TrimLeft(text, space)
+	if !startsConcat(text) {
+		return nil
+	}
+	for len(text) > 0 {
+		i := bytes.IndexAny(text, scriptQuotes+";")
+		if i < 0 || text[i] == ';' {
+			break
+		}
+		prefix := bytes.TrimRight(text[:i], space)
+		if len(prefix) == 0 {
+			break
+		}
+		switch prefix[len(prefix)-1] {
+		case '.', '+':
+			return text[i:]
+		case '[':
+			// Skip a quoted array index, never an arbitrary string.
+			tail := text[i+1:]
+			j := bytes.IndexAny(tail, scriptQuotes+"]\n")
+			if j < 0 || tail[j] != text[i] || !bytes.HasPrefix(bytes.TrimLeft(tail[j+1:], space), []byte("]")) {
+				return nil
+			}
+			text = tail[j+1:]
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 // continuation returns the length of the line end that starts b, which follows
@@ -211,13 +296,15 @@ func isRewriteDirective(line []byte) bool {
 
 // directive reports whether line redirects a crawler to another host.
 func (s *rewriteScan) directive(line []byte) bool {
-	if m := rewriteSection.FindSubmatch(line); m != nil {
-		if len(m[1]) == 0 {
-			s.depth++
-		} else if s.depth > 0 {
-			s.depth--
+	if s.crawler {
+		if m := rewriteSection.FindSubmatch(line); m != nil {
+			if len(m[1]) == 0 {
+				s.optional = append(s.optional, s.canSkip() || !rewriteModule.Match(line))
+			} else if len(s.optional) > 0 {
+				s.optional = s.optional[:len(s.optional)-1]
+			}
+			return false
 		}
-		return false
 	}
 	if !isRewriteDirective(line) {
 		return false
@@ -230,7 +317,7 @@ func (s *rewriteScan) directive(line []byte) bool {
 			first = second
 		}
 		if !s.crawler && bytes.Contains(first, []byte("http_user_agent")) && rewriteCrawler.Match(second) {
-			s.crawler, s.depth = true, 0
+			s.crawler, s.optional = true, s.optional[:0]
 		}
 		return false
 	}
@@ -242,9 +329,12 @@ func (s *rewriteScan) directive(line []byte) bool {
 	if external && !stops {
 		return true
 	}
-	// Whether a section applies is not known here, so its rules end nothing.
-	s.crawler = s.depth > 0 || passes && !address
+	s.crawler = s.canSkip() || passes && !address
 	return false
+}
+
+func (s *rewriteScan) canSkip() bool {
+	return len(s.optional) > 0 && s.optional[len(s.optional)-1]
 }
 
 // rewriteTarget reports whether a substitution is a full address, and whether
@@ -258,30 +348,50 @@ func rewriteTarget(target []byte) (address, external bool) {
 	if !address || bytes.ContainsAny(scheme, "/?") {
 		return false, false
 	}
+	// REQUEST_URI starts the path even when there is no literal slash.
+	host, _, _ = bytes.Cut(host, []byte("%{request_uri}"))
 	if end := bytes.IndexAny(host, "/?# \t\"'"); end >= 0 {
 		host = host[:end]
 	}
 	host = host[bytes.LastIndexByte(host, '@')+1:]
-	if rewriteHost.Match(host) {
-		return true, true
-	}
 	if bytes.HasPrefix(host, []byte("[")) {
-		return true, !bytes.HasPrefix(host, []byte("[::1]"))
+		ip, _, _ := bytes.Cut(host[1:], []byte("]"))
+		addr, err := netip.ParseAddr(string(ip))
+		return true, err == nil && !addr.IsLoopback()
 	}
 	host = rewriteVariable.ReplaceAll(host, []byte{0})
 	host = bytes.TrimSuffix(rewritePort.ReplaceAll(host, nil), []byte("."))
-	// An address can be one number.
-	if ip, err := strconv.ParseUint(string(bytes.Trim(host, "\x00")), 0, 32); err == nil {
+	// A variable may be empty or supply the path. Keep the dots so
+	// a prefix before a variable host cannot supply the final label.
+	host = bytes.ReplaceAll(host, []byte{0}, nil)
+	if ip, ok := rewriteIPv4(host); ok {
 		return true, ip>>24 != 127
 	}
-	// The last two names decide. The own host in a variable has none here.
 	dot := bytes.LastIndexByte(host, '.')
-	if dot < 0 {
+	if dot <= 0 || host[dot-1] == '.' {
 		return true, false
 	}
-	top, name := host[dot+1:], host[:dot]
-	name = name[bytes.LastIndexByte(name, 0)+1:]
-	return true, len(name) > 0 && name[len(name)-1] != '.' && len(top) > 0 && bytes.IndexByte(top, 0) < 0 && len(bytes.Trim(top, "0123456789")) > 0
+	return true, len(bytes.Trim(host[dot+1:], "0123456789")) > 0
+}
+
+// A numeric URL host can use one to four numbers. The final number
+// supplies all remaining octets. Leading zeroes select octal.
+func rewriteIPv4(host []byte) (uint64, bool) {
+	var ip uint64
+	for bits := 32; bits >= 8; bits -= 8 {
+		part, rest, more := bytes.Cut(host, []byte("."))
+		if !more {
+			last, err := strconv.ParseUint(string(part), 0, bits)
+			return ip | last, err == nil
+		}
+		octet, err := strconv.ParseUint(string(part), 0, 8)
+		if err != nil {
+			break
+		}
+		ip |= octet << (bits - 8)
+		host = rest
+	}
+	return 0, false
 }
 
 // A quoted argument needs no separating blank. In an unquoted argument a
@@ -309,6 +419,18 @@ func rewriteArgument(b []byte) (arg, rest []byte) {
 // Only the flags argument can override an implicit external redirect. A
 // bracket in a URL, a flag value or trailing text does not end the list.
 func rewriteFlags(rest []byte) (stops, passes bool) {
+	// The raw reading of a multiline script also sees the flags.
+	// Resolve a string boundary here before judging an implicit redirect.
+	rest = bytes.TrimLeft(rest, rewriteBlank)
+	rest = bytes.TrimPrefix(rest, []byte(`\\\n`))
+	tail := rest
+	if len(tail) > 0 && isScriptQuote(tail[0]) {
+		tail = tail[1:]
+	}
+	if more := concatenatedString(tail); len(more) > 0 {
+		rest, _, _, _ = parseScriptString(more[1:], more[0])
+		rest, _, _ = bytes.Cut(rest, []byte("\n"))
+	}
 	flags, _ := rewriteArgument(rest)
 	if !bytes.HasSuffix(flags, []byte("]")) {
 		// Some servers accept blanks between flags. A script may also
