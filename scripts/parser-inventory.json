@@ -232,6 +232,7 @@
     "internal/checks.parseDmesgOOMTime": "internal/checks.FuzzOOMTime",
     "internal/checks.parseDomlogScanRecord": "internal/checks.FuzzDomlogScans",
     "internal/checks.parseDrupalSettings": "internal/checks.FuzzCMSConfigFiles",
+    "internal/checks.parseElementorData": "internal/checks.FuzzElementorPageData",
     "internal/checks.parseEmailDigest": "internal/checks.FuzzEmailPasswordHashParser",
     "internal/checks.parseEmailPasswordHash": "internal/checks.FuzzEmailPasswordHashParser",
     "internal/checks.parseEximFilter": "internal/checks.FuzzParseEximFilter",

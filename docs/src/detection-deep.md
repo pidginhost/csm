@@ -55,6 +55,10 @@ When a database, plugin, WP-Cron or error log check cannot read one site, it kee
 
 The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. An unread page also keeps the finding for its suspected phishing folder. Fixed findings for other files in that folder clear. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
 
+If a scheduled phishing or exposed-file check times out, CSM clears fixed findings for accounts it finished and keeps earlier findings for unfinished accounts. It reports new findings from the work already done. The next check starts after the account that ran out of time and wraps around to try it again.
+
+Stopping the daemon before it accepts the scan leaves the previous findings and starting position in place. Once CSM starts saving progress, it keeps the new findings even if shutdown begins during the save.
+
 `csm doctor` and the status API name sites and paths that several scans in a row could not read. See [sites readable](cli.md#sites-readable).
 
 A missing file or program counts as absent. So does a looping link, socket or file that an account puts where a directory belongs. The nulled plugin, TimThumb, PHP isolation and panel WordPress settings checks skip files under a write lease and continue with other accounts. Earlier nulled plugin and TimThumb alerts for the leased script stay active.
@@ -646,7 +650,7 @@ The check is alert-only. CSM never auto-quarantines TimThumb, since deleting it 
 | `db_rogue_admin` | A WordPress administrator registered in the last 7 days or without a valid registration date, normally Critical. Also an administrator that was not there when CSM first scanned the site, whatever its date. High. See [Administrator baselines](#administrator-baselines). |
 | `db_options_new_external_script` | An external script loader in an option, on an ordinary HTTPS host that carries no attacker marker. Warning. |
 | `db_options_plugin_notice_injection` | Markup that executes inside a plugin status option that WordPress renders as a dashboard notice. Critical. |
-| `db_post_injection` | Injected scripts in published posts. A script that spells out only quotes, ampersands or line breaks with simple character codes does not trigger an obfuscation finding. |
+| `db_post_injection` | Injected scripts in published posts and [Elementor page data](#elementor-page-data). A script that spells out only quotes, ampersands or line breaks with simple character codes does not trigger an obfuscation finding. |
 | `db_post_volume_burst` | A sudden publishing flood measured against the site's own history. Alert-only. |
 | `db_spam_taxonomy` | Spam categories, tags and other taxonomy terms left behind when spam posts are removed. |
 | `db_stored_code_execution` | PHP-capable snippets stored in the database by WPCode. |
@@ -717,6 +721,14 @@ CSM checks script sources in each stored fragment, including lazy loaders and th
 On a site with an existing inventory, CSM records ordinary hosts it could not read before without a warning. It still reports a new host in plain markup and any host with an attacker marker. If the main script query fails, CSM leaves the inventory unfinished.
 
 If the SVG lookup fails or stops before the last page, CSM reports the check as incomplete. A regular scan can still report new hosts on the first page. CSM waits for both lookups to finish before treating later pages as inventoried. If the SVG lookup fails, `csm baseline` keeps the previous inventory.
+
+#### Elementor page data
+
+Elementor leaves scripts out of the plain text it copies into the post. CSM checks the JSON in `_elementor_data` for published posts and pages on each blog. It skips revisions and drafts.
+
+- CSM reports scripts from unknown hosts and the same code patterns it checks in post content. It recognizes the blog's own addresses and known script services. An inline script alone does not trigger a finding.
+- The finding lists up to five post IDs. Re-check reads the page data again, including posts outside that sample. CSM leaves the layout and post intact for manual review.
+- This scan shares the site's time for script checks. If time runs out, a layout exceeds 4 MiB or CSM cannot read its JSON, the scan stays incomplete and earlier findings remain open.
 
 #### Plugin notice options
 

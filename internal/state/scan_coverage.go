@@ -297,11 +297,33 @@ func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
 	return strings.Join(retained, scopeSeparator), true
 }
 
-func (c *ScanCoverage) completed(f alert.Finding) bool {
-	if c == nil || f.CoverageScope == "" && len(c.UnreadSites[f.Check]) > 0 {
+const webRootFiles = "web_root_files"
+
+// WebFileScopes gives a file to its deepest root. An unfinished nested
+// site still owns its files even when its parent was read. Match paths as
+// they survive JSON, favoring the unfinished site on an ambiguous name.
+func WebFileScopes(owners map[string]string, done map[string]bool) map[string]bool {
+	scopes := make(map[string]bool, len(owners)+1)
+	scopes[webRootFiles] = true
+	for root, account := range owners {
+		path := storedPath(root)
+		if done[account] {
+			scopes[WebRootScope(path)] = true
+		} else {
+			scopes[UnreadWebRootScope(path)] = true
+		}
+	}
+	return scopes
+}
+
+func (c *ScanCoverage) completed(f alert.Finding, unread bool) bool {
+	scopes := c.CompletedScopes[f.Check]
+	if scopes[webRootFiles] {
+		return !unread && completedRootHolds(scopes, storedPath(f.FilePath), WebRootScope, false)
+	}
+	if f.CoverageScope == "" && len(c.UnreadSites[f.Check]) > 0 {
 		return false
 	}
-	scopes := c.CompletedScopes[f.Check]
 	if f.Check == "perf_memory" && f.CoverageScope == "" {
 		// Older rows already distinguish the two inputs by stable key.
 		if f.DedupKey == "swap_high" {

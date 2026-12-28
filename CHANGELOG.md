@@ -15,6 +15,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Concurrent edits during website configuration cleanup no longer pause automatic file protection for other accounts.
 - CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
 - IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
+- WordPress scans now report scripts from unknown hosts and suspicious code in published Elementor pages, with the affected post IDs.
 
 ### Changed
 
@@ -26,6 +27,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Slow disks no longer cause false failures in the tests for concurrent file actions and webhook delivery.
 - Automatic scans of accounts with recurring shell processes now respect suppression rules and keep suppressed findings visible for review.
 - A failed quarantine now counts once when several alerts report the same PHP file change.
+- When phishing or exposed-file checks time out, fixed findings clear for completed accounts and the next scan starts with accounts left out.
+- Phishing and exposed-file findings stay visible if the daemon shuts down while saving scan progress.
 
 ## [4.25.0] - 2026-12-28
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -230,24 +231,39 @@ var embeddedAssetPatterns = []string{
 //  1. Content analysis - brand impersonation + credential harvesting patterns
 //  2. Structural analysis - self-contained HTML with embedded assets
 //  3. Directory anomaly - lone HTML files in otherwise empty directories
-func CheckPhishing(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+func CheckPhishing(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
 	var findings []alert.Finding
+	var homes []string
+	for _, entry := range scanHomeDirsWithCoverage(ctx, "phishing") {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && entry.Name() != "virtfs" {
+			homes = append(homes, scanHomeDirPath(entry))
+		}
+	}
 
-	homeDirs := scanHomeDirsWithCoverage(ctx, "phishing")
-
-	for _, homeEntry := range homeDirs {
+	progress := webScanFrom(ctx)
+	first := 0
+	if progress != nil {
+		// Different home volumes may contain the same account name.
+		slices.Sort(homes)
+		if raw, ok := st.GetRaw(phishingCursorKey); ok {
+			next, _ := strconv.Unquote(raw)
+			first, _ = slices.BinarySearch(homes, next)
+		}
+		if !checkMarkedIncomplete(ctx, "phishing") {
+			roots := make(map[string]string, len(homes))
+			for _, home := range homes {
+				roots[home] = home
+			}
+			progress.inventory(roots)
+		}
+	}
+	for i := range homes {
 		if ctx.Err() != nil {
 			return findings
 		}
-		if !homeEntry.IsDir() {
-			continue
-		}
-		user := homeEntry.Name()
-		if strings.HasPrefix(user, ".") || user == "virtfs" {
-			continue
-		}
-
-		homeDir := scanHomeDirPath(homeEntry)
+		homeDir := homes[(first+i)%len(homes)]
+		progress.start(homes[(first+i+1)%len(homes)])
+		user := filepath.Base(homeDir)
 		homeCtx := withUnreadPaths(ctx, homeDir)
 		docRoots := []string{filepath.Join(homeDir, "public_html")}
 		subDirs, err := osFS.ReadDir(homeDir)
@@ -266,6 +282,7 @@ func CheckPhishing(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 				return findings
 			}
 		}
+		progress.finish(homeDir, findings)
 	}
 
 	return findings

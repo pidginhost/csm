@@ -412,10 +412,26 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
+	source, named := detailFieldPresent(details, "Source")
+	if named && source != elementorMetaKey {
+		return VerifyResult{Detail: "unknown source for the injected pattern"}
+	}
 	like := likeContains(mp.candidateToken())
 	matched := false
 nextSite:
 	for _, site := range sites {
+		if source == elementorMetaKey {
+			ids, complete := wpElementorMalwareIDs(site, site.tablePrefix)
+			if !complete {
+				return dbVerifyQueryError()
+			}
+			for i, posts := range ids {
+				if dbMalwarePatterns[i].pattern == pattern && len(posts) != 0 {
+					matched = true
+				}
+			}
+			continue
+		}
 		var afterID uint64
 		for {
 			rows, err := runDBVerifyQueryAs(site,
