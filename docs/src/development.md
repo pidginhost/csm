@@ -275,7 +275,9 @@ The integration stage does this:
 3. It runs the integration test binary and collects coverage.
 4. It verifies deletion of the two disposable hosts.
 
-`main` integration is manual and can omit cPanel. Version tags exercise the package upgrade, installer, WHM, mail watcher and forward guard on the restored server unless the release records a waiver.
+The cloud integration job is manual on `main` and can omit cPanel. Version tags exercise the package upgrade, installer, WHM, mail watcher and forward guard on the restored server unless the release records a waiver.
+
+`integration:fedora-rpm` installs and removes the amd64 RPM in a Fedora container with systemd offline. It runs with the amd64 package job when a branch differs from `main` in packaging, platform detection, the OS update check or the pipeline. On `main` and version tags it runs automatically and must pass before registry publication. The release summary also requires its report.
 
 ### Which pipelines run what
 
@@ -295,8 +297,8 @@ Lint and test jobs use the shared Go cache runner. Compiled and analysis caches 
 
 | Jobs | Retry | Canceled by a newer push to the same ref |
 |------|-------|-------------------------------------------|
-| Preflight, lint, test, build and package | Up to twice when the runner, registry, scheduler or API fails. A failing script is not retried. | Lint and test jobs of the older pipeline are canceled. |
-| Integration, kernel tests and publishing | Never | Never |
+| Preflight, lint, test, build, package and the Fedora RPM test | Up to twice when the runner, registry, scheduler or API fails. A failing script is not retried. | Lint and test jobs of the older pipeline are canceled. |
+| Cloud integration, kernel tests and publishing | Never | Never |
 
 Inside the integration job, the Ubuntu package index update is retried while the mirror syncs. The image repair and the CSM install run once.
 

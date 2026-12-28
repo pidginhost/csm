@@ -26,16 +26,16 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM explains why it cannot disable PHP Shield on Apache and keeps registered security plugins active.
 - Unreadable CMS settings now affect only the checks for that CMS at that site.
 
-### Changed
+### Added
 
-- The roadmap and clean software test report now list only the remaining prerequisites for testing more CMS packages.
-- Test reports now show fresh package times for race detection and coverage separately.
-- The clean corpus guide explains why PHP scans can report incomplete coverage on some binaries and C source files.
+- Fedora Server has an experimental signed RPM repository and DNF5 security update checks.
+- CSM recognizes Oracle Linux, Amazon Linux 2023 and compatible derivatives using their own distribution IDs and support dates.
+- Fedora and Oracle Linux hosts get a warning when a newer installed kernel, including Oracle's Unbreakable Enterprise Kernel, waits for a reboot.
 
 ### Fixed
 
-- Tests for file scans and account changes no longer report spurious failures on busy machines.
-- Slow disks no longer cause false failures in the tests for concurrent file actions and webhook delivery.
+- The service audit no longer suggests disabling firewalld.
+- The security update check no longer calls a repository outdated when its last refresh found nothing new.
 - Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.
 - A failed quarantine now counts once when several alerts report the same PHP file change.
 - After a timeout, phishing and exposed-file scans clear fixed findings only for completed accounts and resume with the remaining accounts.

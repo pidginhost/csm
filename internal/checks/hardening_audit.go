@@ -693,11 +693,12 @@ func checkDistroEOL() []store.AuditResult {
 // an AuditResult based purely on the supplied platform info, PRETTY_NAME
 // string (either may be empty) and day.
 func evaluateDistroEOL(info platform.Info, prettyName string, now time.Time) []store.AuditResult {
-	if prettyName == "" && info.OSVersion != "" {
-		prettyName = fmt.Sprintf("%s %s", info.OS, info.OSVersion)
+	if prettyName == "" {
+		prettyName = strings.TrimSpace(string(info.OS) + " " + info.OSVersion)
 	}
 
-	if info.OS == platform.OSUnknown || info.OSVersion == "" {
+	releases, known := distroSupportEnds[info.OS]
+	if info.OS == platform.OSUnknown || info.OSVersion == "" && (known || info.OS == platform.OSCentOS) {
 		return []store.AuditResult{{
 			Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
 			Status: "warn", Message: "Unable to determine distribution version", NotChecked: true,
@@ -713,33 +714,39 @@ func evaluateDistroEOL(info platform.Info, prettyName string, now time.Time) []s
 		}}
 	}
 
-	// Extract the major version. Ubuntu/Debian use "24.04" / "12", RHEL
-	// family uses "8.6" / "10", etc. Taking the integer prefix handles both.
-	majorStr, _, _ := strings.Cut(info.OSVersion, ".")
-	major, err := strconv.Atoi(majorStr)
-	if err != nil {
-		return []store.AuditResult{{
-			Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
-			Status: "warn", Message: fmt.Sprintf("%s — unable to parse version %q", prettyName, info.OSVersion), NotChecked: true,
-		}}
+	var support distroSupport
+	var major int
+	var dated bool
+	if known {
+		release, _, _ := strings.Cut(info.OSVersion, ".")
+		var err error
+		major, err = strconv.Atoi(release)
+		if err != nil {
+			return []store.AuditResult{{
+				Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
+				Status: "warn", Message: fmt.Sprintf("%s - unable to parse version %q", prettyName, info.OSVersion), NotChecked: true,
+			}}
+		}
+		if info.OS == platform.OSUbuntu {
+			release = info.OSVersion
+		}
+		support, dated = releases[release]
+		if !dated && info.OS == platform.OSUbuntu {
+			support, dated = ubuntuInterimSupport(release)
+		}
+	} else {
+		// SUPPORT_END describes this installation even when VERSION_ID
+		// is absent or does not start with a numeric major version.
+		end, err := time.Parse(time.DateOnly, info.SupportEnd)
+		if err != nil {
+			return []store.AuditResult{{
+				Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
+				Status: "warn", Message: fmt.Sprintf("%s - no valid support end date for this distro", prettyName), NotChecked: true,
+			}}
+		}
+		support.ends, dated = end, true
 	}
 
-	releases, known := distroSupportEnds[info.OS]
-	if !known {
-		return []store.AuditResult{{
-			Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
-			Status: "warn", Message: fmt.Sprintf("%s — no EOL policy configured for this distro", prettyName),
-		}}
-	}
-
-	release := majorStr
-	if info.OS == platform.OSUbuntu {
-		release = info.OSVersion
-	}
-	support, dated := releases[release]
-	if !dated && info.OS == platform.OSUbuntu {
-		support, dated = ubuntuInterimSupport(release)
-	}
 	eol, message := false, prettyName
 	past := func(end time.Time) bool { return !now.Before(end.AddDate(0, 0, 1)) }
 	switch {
@@ -756,7 +763,10 @@ func evaluateDistroEOL(info platform.Info, prettyName string, now time.Time) []s
 		}
 	case past(support.ends):
 		eol = true
-		message += fmt.Sprintf(" — major version %d is EOL: support ended on %s", major, support.ends.Format(time.DateOnly))
+		if known {
+			message += fmt.Sprintf(" - major version %d is EOL", major)
+		}
+		message += " - support ended on " + support.ends.Format(time.DateOnly)
 		if support.extended != "" {
 			message += ". Later updates need a subscription: " + support.extended
 		}
@@ -766,7 +776,7 @@ func evaluateDistroEOL(info platform.Info, prettyName string, now time.Time) []s
 
 	if eol {
 		target := string(info.OS)
-		if info.IsDebianFamily() {
+		if info.OS == platform.OSDebian || info.OS == platform.OSUbuntu {
 			target += " LTS"
 		}
 		return []store.AuditResult{{
@@ -800,7 +810,7 @@ func readOSReleasePretty() string {
 func checkUnnecessaryServices() []store.AuditResult {
 	badServices := []string{
 		"avahi-daemon", "bluetooth", "cups", "cupsd", "gdm",
-		"ModemManager", "packagekit", "rpcbind", "wpa_supplicant", "firewalld",
+		"ModemManager", "packagekit", "rpcbind", "wpa_supplicant",
 	}
 
 	out, err := auditRunCmd("systemctl", "list-unit-files", "--state=enabled", "--no-pager", "--no-legend")

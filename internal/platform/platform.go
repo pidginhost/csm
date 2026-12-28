@@ -4,7 +4,6 @@
 package platform
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +28,9 @@ const (
 	OSCentOS     OSFamily = "centos"
 	OSRHEL       OSFamily = "rhel"
 	OSCloudLinux OSFamily = "cloudlinux"
+	OSFedora     OSFamily = "fedora"
+	OSOracle     OSFamily = "ol"
+	OSAmazon     OSFamily = "amzn"
 )
 
 type Panel string
@@ -64,10 +66,14 @@ const (
 
 // Info holds everything a check needs to locate web server resources.
 type Info struct {
-	OS        OSFamily
-	OSVersion string
-	Panel     Panel
-	WebServer WebServer
+	OS         OSFamily
+	OSVersion  string
+	SupportEnd string   // SUPPORT_END from os-release, YYYY-MM-DD
+	layout     OSFamily // compatible filesystem layout for derivatives
+	packages   PackageFormat
+	updates    PackageManager
+	Panel      Panel
+	WebServer  WebServer
 	// FrontProxied marks a cPanel host with nginx, which cPanel runs in
 	// front of Apache or LiteSpeed: every request reaches them from here.
 	FrontProxied bool
@@ -204,18 +210,18 @@ func (i Info) ApacheCompatibleConfigDir() string {
 	return ""
 }
 
-// IsRHELFamily reports whether the OS uses rpm/dnf and /etc/httpd style paths.
+// IsRHELFamily reports whether the host uses the /etc/httpd layout.
 func (i Info) IsRHELFamily() bool {
 	switch i.OS {
-	case OSAlma, OSRocky, OSCentOS, OSRHEL, OSCloudLinux:
+	case OSAlma, OSRocky, OSCentOS, OSRHEL, OSCloudLinux, OSFedora, OSOracle, OSAmazon:
 		return true
 	}
-	return false
+	return i.layout == OSRHEL
 }
 
-// IsDebianFamily reports whether the OS uses dpkg/apt and /etc/apache2 style paths.
+// IsDebianFamily reports whether the host uses the Debian filesystem layout.
 func (i Info) IsDebianFamily() bool {
-	return i.OS == OSUbuntu || i.OS == OSDebian
+	return i.OS == OSUbuntu || i.OS == OSDebian || i.layout == OSDebian
 }
 
 // CronSpoolDir returns the directory holding per-user crontabs: cronie
@@ -549,47 +555,6 @@ func ResetForTest() {
 	overrideMu.Lock()
 	pendingOverride = nil
 	overrideMu.Unlock()
-}
-
-func detectOS(i *Info) {
-	f, err := os.Open("/etc/os-release")
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-	scanner := bufio.NewScanner(f)
-	var id, versionID string
-	for scanner.Scan() {
-		line := scanner.Text()
-		key, val, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		val = strings.Trim(val, `"'`)
-		switch key {
-		case "ID":
-			id = strings.ToLower(val)
-		case "VERSION_ID":
-			versionID = val
-		}
-	}
-	i.OSVersion = versionID
-	switch id {
-	case "ubuntu":
-		i.OS = OSUbuntu
-	case "debian":
-		i.OS = OSDebian
-	case "almalinux":
-		i.OS = OSAlma
-	case "rocky":
-		i.OS = OSRocky
-	case "centos":
-		i.OS = OSCentOS
-	case "rhel":
-		i.OS = OSRHEL
-	case "cloudlinux":
-		i.OS = OSCloudLinux
-	}
 }
 
 func detectPanel(i *Info) {

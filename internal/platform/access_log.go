@@ -10,7 +10,7 @@ func (i Info) IsCPanelCentralAccessLog(path string) bool {
 	if i.Panel != PanelCPanel || path == "" {
 		return false
 	}
-	defaults := Info{OS: i.OS, Panel: i.Panel, WebServer: i.WebServer}
+	defaults := Info{OS: i.OS, layout: i.layout, Panel: i.Panel, WebServer: i.WebServer}
 	populatePaths(&defaults)
 	path = resolvedAccessLogPath(path)
 	for _, candidate := range defaults.AccessLogPaths {

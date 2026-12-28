@@ -60,6 +60,7 @@ func passingReports() map[string]string {
 		"dist/integ-cpanel.log":                           hostLog("almalinux 8.10", "4.18.0-553.186.1.el8_10.x86_64"),
 		"dist/cpanel-release.json":                        coverage,
 		".cache/systemd-account-roots/result":             "PASS\n",
+		"gate-results/fedora-rpm.txt":                     "PASS\n",
 		"gate-results/lint.sarif":                         strings.Replace(cleanSARIF, "gosec", "golangci-lint", 1),
 		"gate-results/lint-tagged.sarif":                  strings.Replace(cleanSARIF, "gosec", "golangci-lint", 1),
 		"gosec.sarif":                                     cleanSARIF,
@@ -123,6 +124,7 @@ Integration, cPanel        pass    1       1        0       almalinux 8.10  4.18
 
 GATE                                RESULT
 cPanel package install and upgrade  pass
+Fedora RPM install and removal      pass
 Packaged service under systemd      pass
 Lint                                pass
 Lint, all build tags                pass
@@ -141,7 +143,7 @@ Waivers: none
 	if log != text {
 		t.Errorf("the job log shows a different summary:\n%s", log)
 	}
-	const wantLine = "Test results: 8 suites and 10 gates passed, with 11 tests passed and 5 skipped. " +
+	const wantLine = "Test results: 8 suites and 11 gates passed, with 11 tests passed and 5 skipped. " +
 		"Platforms: almalinux 9.7, ubuntu 24.04, almalinux 8.10. " +
 		"Kernels: 5.14.0-611.49.2.el9_7.x86_64, 6.8.0-90-generic, 4.18.0-553.186.1.el8_10.x86_64.\n"
 	if line != wantLine {
@@ -169,7 +171,7 @@ func TestSummaryShowsTheWaiverWithItsReason(t *testing.T) {
 		}
 	}
 	// GitHub renders the line as Markdown, so the reason must not add markup.
-	for _, want := range []string{"7 suites and 9 gates passed", "Waived: cPanel (cPanel test server is down for maintenance)."} {
+	for _, want := range []string{"7 suites and 10 gates passed", "Waived: cPanel (cPanel test server is down for maintenance)."} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line misses %q: %s", want, line)
 		}
@@ -229,6 +231,7 @@ func TestSummaryRefusesFailedAndIncompleteResults(t *testing.T) {
 		{"called vulnerability", "gate-results/govulncheck.sarif", strings.Replace(passingReports()["gate-results/govulncheck.sarif"], `"results":[]`, `"results":[{"level":"error"}]`, 1), "fail"},
 		{"analyser without results", "gosec.sarif", strings.Replace(cleanSARIF, `,"results":[]`, "", 1), "missing"},
 		{"analyser without runs", "gosec.sarif", `{"version":"2.1.0","runs":[]}`, "missing"},
+		{"Fedora RPM failed", "gate-results/fedora-rpm.txt", "FAIL\n", "fail"},
 		{"service failed", ".cache/systemd-account-roots/result", "FAIL\n", "fail"},
 		{"service not run", ".cache/systemd-account-roots/result", "NOT RUN\n", "missing"},
 		{"private-term scan skipped", "gate-results/fixtures.txt", "282 fixture file(s) checked; no disallowed IPv4 literals.\nprivate-term scan skipped: no terms file\n", "missing"},

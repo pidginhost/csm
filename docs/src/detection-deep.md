@@ -1206,7 +1206,11 @@ CSM never quarantines these files on its own. Review each one first.
 - A program or shared library that no longer matches its package, or that a link has replaced.
 - A setuid or setgid bit on a packaged file that the package does not ship. A bit added with `dpkg-statoverride` is reported too. CSM can [remove added bits](auto-response.md#added-setuid-and-setgid-bits).
 
-CSM keeps earlier findings if it cannot identify the package system, read the package inventory or checksums, or inspect a changed file. A partial report can add findings but cannot clear earlier ones. Missing documentation alone does not make the scan incomplete.
+RPM records the permissions each package ships. dpkg does not, so CSM looks up the bits Debian and Ubuntu ship for each program by its full path. It recognizes both the original and the merged `/usr` paths, such as `/bin/wall` and `/usr/bin/wall`.
+
+On dpkg hosts outside the [verified releases](auto-response.md#added-setuid-and-setgid-bits), including derivatives, CSM accepts a bit if any verified release ships it for that program. It reports other bits and leaves permissions unchanged.
+
+If CSM cannot identify the package system, read the package inventory or checksums, or inspect a changed file, it keeps earlier findings and can still report new ones. Missing documentation alone does not make the scan incomplete.
 
 A re-check can resolve a finding only if the package still lists the flagged file. On Debian and Ubuntu, a changed program or library also needs a recorded checksum. Changing its executable mode or removing the file does not by itself resolve a reported change. Removing an added setuid or setgid bit resolves that finding.
 
@@ -1225,14 +1229,18 @@ CSM can [apply a lost fix again](auto-response.md#lost-hardening-fixes) when an 
 
 ### Security updates of system packages
 
-`os_security_updates` lists the installed packages that have a security update waiting, with the version to install. On RHEL and Debian family hosts, deep scans check again after 6 hours. A failed query is retried on the next deep scan. The finding clears at the first successful run after the update. CSM never installs updates.
+`os_security_updates` lists the installed packages that have a security update waiting, with the version to install. On hosts with DNF or APT, deep scans check again after 6 hours. A failed query is retried on the next deep scan. The finding clears at the first successful run after the update. CSM never installs updates.
 
 | Host | How CSM decides | Severity |
 |------|-----------------|----------|
-| RHEL family | The repository publishes a security advisory for the update. | High when the worst advisory is Critical or Important, else Warning. The finding names the rating of each package. |
-| Debian and Ubuntu | A release from a security archive is missing, also when a later ordinary update replaced it. | Warning. The archives publish no rating. |
+| RPM with DNF, including Fedora | The repository publishes a security advisory for the update. | High when the worst advisory is Critical or Important, else Warning. The finding names the rating of each package. |
+| dpkg with APT | A release from a Debian or Ubuntu security archive is missing, even when a later ordinary update replaced it. | Warning. The archives publish no rating. |
 
-CSM uses downloaded metadata. On RHEL family hosts it reads the installed rpm database and runs dnf in cache-only mode. A private directory links to enabled repositories and keeps the query locks and logs separate. Vendor plugins stay enabled. On Debian family hosts CSM reads APT policy without locking or writing the cache.
+CSM uses downloaded metadata. On RPM hosts with DNF it reads the installed rpm database and runs dnf in cache-only mode. DNF5 reads metadata from `/var/cache/libdnf5` and uses `dnf -C advisory list --security --updates --json`. A private directory links to enabled repositories and keeps the query locks and logs separate. Vendor plugins stay enabled.
+
+CSM uses only regular files directly inside `repodata` to check for advisories and determine when DNF last refreshed a repository. DNF decides whether it can load the package index.
+
+On Debian family hosts CSM reads APT policy without locking or writing the cache.
 
 An update that `excludepkgs` or an APT pin hides from the package manager is not reported. A package held with `dnf versionlock` or `apt-mark hold` still is. Large lists show a count of omitted entries.
 
@@ -1240,9 +1248,10 @@ An update that `excludepkgs` or an APT pin hides from the package manager is not
 
 | Reason | What to do |
 |--------|------------|
-| The query failed, returned invalid data or ran during a metadata refresh. | Run `dnf -C updateinfo list --security` or `apt-cache policy` to see the error. Findings from the last successful run stay. |
-| An enabled repository has no downloaded metadata, or dnf cannot load it. The updates of the other repositories are still listed. | Run `dnf makecache`, or disable the repository. |
-| The metadata or the package lists are more than 7 days old. | Run `dnf makecache` or `apt-get update`, and check why the scheduled refresh does not run. |
+| The query failed, returned invalid data or ran during a metadata refresh. | Run `dnf -C advisory list --security --updates --json` on DNF5, `dnf -C updateinfo list --security` on DNF4 or `apt-cache policy` on APT. Findings from the last successful run stay. |
+| CSM cannot read the advisory metadata of a DNF repository. | Run `dnf clean metadata` and `dnf makecache`. CSM stops the query and keeps earlier findings. |
+| DNF cannot load an enabled repository, for example when its metadata was never downloaded or its package index is missing or damaged. CSM still lists updates from other repositories. | Run `dnf makecache`, or disable the repository. |
+| The last DNF refresh was more than 7 days ago, or the APT package lists are more than 7 days old. | Run `dnf makecache` or `apt-get update`, and check why the scheduled refresh does not run. |
 | No security repository is configured. | Add the security archive of the distribution. |
 | A repository does not say which updates fix vulnerabilities, and it has a pending update. Many vendor repositories publish no advisories. | Review the vendor's notes or install the listed updates. This warning clears when the repository has no updates waiting. |
 
@@ -1250,9 +1259,11 @@ An update that `excludepkgs` or an APT pin hides from the package manager is not
 
 `kernel_reboot_pending` is a Warning. It reports an installed kernel package that is newer than the running kernel. It compares kernels of the same build only, so a debug or cloud kernel does not count as newer than the standard one. On Debian it also notices a new build under the same kernel name.
 
+On Oracle Linux, CSM compares stock kernels only with stock kernels and the Unbreakable Enterprise Kernel (UEK) only with other UEK builds. On Fedora it compares stock kernels across distribution upgrades.
+
 CSM skips containers that share the host kernel.
 
-CSM reads KernelCare's effective version from `/proc/kcare/effective_version`. It suppresses the warning only when the patch covers the installed kernel series and flavour, including any Debian rebuild. On RHEL family hosts, KernelCare can omit the architecture. For example, `.lve.el8` matches `.lve.el8.x86_64`. An explicit architecture must match. On Debian and Ubuntu the full flavour must match.
+CSM reads KernelCare's effective version from `/proc/kcare/effective_version`. It suppresses the warning only when the patch covers the installed kernel series and flavour, including any Debian rebuild. On RPM hosts, KernelCare can omit the architecture. For example, `.fc44` matches `.fc44.x86_64` and `.lve.el8` matches `.lve.el8.x86_64`. An explicit architecture must match. On Debian and Ubuntu the full flavour must match.
 
 Other live patches do not name the kernel version whose fixes they contain, so the finding stays and mentions the loaded patch.
 
@@ -1424,13 +1435,13 @@ Unresolved document-root aliases retain prior findings and cached plugin invento
 | Checks | How they run |
 |--------|--------------|
 | `filesystem`, `webshells` | fanotify and file-tree scans over `/home`, `/tmp`, `/dev/shm`. |
-| `rpm_integrity` | It dispatches to `rpm -V` on RHEL family or `debsums` / `dpkg --verify` on Debian family. |
+| `rpm_integrity` | It runs `rpm -V` for RPM packages and `debsums` or `dpkg --verify` for Debian packages. |
 | `waf_status` | It detects ModSecurity on Apache, Nginx, and LiteSpeed across all supported distros. CSM checks the Apache main configuration and module files, including the Apache tree used by cPanel LiteSpeed. A `LoadModule` for ModSecurity or a `SecRuleEngine` directive counts. Conditions, includes and log paths alone do not. |
 | `perf_mysql_config`, `perf_redis_config` | They rely on standard service locations. |
 | `perf_error_logs`, `perf_wp_config`, `perf_wp_transients`, `perf_wp_cron` | They walk the web roots. On cPanel the error-log and WP-Cron checks also use the domain map for addon and subdomain roots. On a host without a panel they walk the [served sites](#sites-served-by-apache-and-nginx). |
 | `yara_deep` | The scheduled YARA sweep and its JavaScript and PHP passes walk the same web roots. |
 | `perf_wp_myisam` | It uses shared WordPress discovery in the deep tier, including account home layouts when no panel map is available. |
-| `os_security_updates`, `kernel_reboot_pending` | They read package data with dnf and rpm on RHEL family hosts, and with apt-cache and dpkg-query on Debian family hosts. |
+| `os_security_updates`, `kernel_reboot_pending` | The update check uses DNF or APT. The reboot check needs only RPM or dpkg. |
 | `java_runtime_exposure` | It reads running processes and Java runtime files. Containers and CageFS are included. |
 | `hardening_audit` | It checks what the host has: SSH, kernel settings, the firewall, PHP, the web server and mail, plus cPanel where it is installed. |
 | `site_dropped` | It runs only on hosts without a panel. See [Sites no longer found](#sites-no-longer-found). |
