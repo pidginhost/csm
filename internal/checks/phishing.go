@@ -262,7 +262,13 @@ func CheckPhishing(ctx context.Context, cfg *config.Config, st *state.Store) []a
 			return findings
 		}
 		homeDir := homes[(first+i)%len(homes)]
-		progress.start(homes[(first+i+1)%len(homes)])
+		// A cut account goes first next time. Skip it only if it already had
+		// the whole check. Otherwise the same accounts could always be cut.
+		next := homeDir
+		if i == 0 {
+			next = homes[(first+1)%len(homes)]
+		}
+		progress.start(next)
 		user := filepath.Base(homeDir)
 		homeCtx := withUnreadPaths(ctx, homeDir)
 		docRoots := []string{filepath.Join(homeDir, "public_html")}

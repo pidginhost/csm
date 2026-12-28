@@ -361,9 +361,8 @@ func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
 
 const webRootFiles = "web_root_files"
 
-// WebFileScopes gives a file to its deepest root. An unfinished nested
-// site still owns its files even when its parent was read. Match paths as
-// they survive JSON, favoring the unfinished site on an ambiguous name.
+// WebFileScopes lists the finished and unfinished roots. Match paths as they
+// survive JSON, favoring the unfinished site on an ambiguous name.
 func WebFileScopes(owners map[string]string, done map[string]bool) map[string]bool {
 	scopes := make(map[string]bool, len(owners)+1)
 	scopes[webRootFiles] = true
@@ -381,7 +380,7 @@ func WebFileScopes(owners map[string]string, done map[string]bool) map[string]bo
 func (c *ScanCoverage) completed(f alert.Finding, unread bool) bool {
 	scopes := c.CompletedScopes[f.Check]
 	if scopes[webRootFiles] {
-		return !unread && completedRootHolds(scopes, storedPath(f.FilePath), WebRootScope, false)
+		return !unread && completedWebFile(scopes, storedPath(f.FilePath))
 	}
 	if f.CoverageScope == "" && len(c.UnreadSites[f.Check]) > 0 {
 		return false
@@ -450,6 +449,24 @@ func WebRootScope(root string) string {
 // finding carries it.
 func UnreadWebRootScope(root string) string {
 	return "unread_" + WebRootScope(root)
+}
+
+// completedWebFile needs every root above the file finished. Nested sites of
+// different accounts can each serve it, and only one may still expose it.
+func completedWebFile(scopes map[string]bool, path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	finished := false
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if scopes[UnreadWebRootScope(dir)] {
+			return false
+		}
+		finished = finished || scopes[WebRootScope(dir)]
+		if dir == filepath.Dir(dir) {
+			return finished
+		}
+	}
 }
 
 // completedRootHolds matches a file to its deepest known site. An unknown

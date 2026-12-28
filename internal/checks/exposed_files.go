@@ -363,6 +363,7 @@ func scanVhostsForExposure(ctx context.Context, vhosts []vhost, cfg *config.Conf
 				return findings
 			}
 			progress.finish(user, findings)
+			progress.keepPositions(next.At)
 			continue
 		}
 		for _, vh := range sites[user] {

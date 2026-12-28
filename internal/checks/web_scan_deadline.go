@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -30,6 +31,9 @@ type webScanProgress struct {
 
 	next     string
 	exposure *exposureCursor
+	// positions holds the per-file positions of the finished accounts. The
+	// worker keeps changing its own copy.
+	positions map[string]int
 }
 
 func withWebScanProgress(ctx context.Context, owner string, st *state.Store) (context.Context, *webScanProgress) {
@@ -51,7 +55,7 @@ func (p *webScanProgress) inventory(roots map[string]string) {
 	p.mu.Unlock()
 }
 
-// If this account takes the rest of the check, start after it next time.
+// If the account about to start takes the rest of the check, begin with next.
 func (p *webScanProgress) start(next string) {
 	if p == nil {
 		return
@@ -71,6 +75,15 @@ func (p *webScanProgress) finish(account string, findings []alert.Finding) {
 	p.mu.Unlock()
 }
 
+func (p *webScanProgress) keepPositions(at map[string]int) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.positions = maps.Clone(at)
+	p.mu.Unlock()
+}
+
 // snapshot runs once in the caller, independent of any late worker. An
 // ordinary return supplies the full results, including the last account's
 // partial findings. Only a stuck worker needs the earlier prefix.
@@ -86,10 +99,14 @@ func (p *webScanProgress) snapshot(owner string, st *state.Store, timedOut, retu
 			save = func() { storeExposureCursor(st, cursor) }
 		} else if next != "" {
 			// The unfinished worker still owns its per-file positions.
-			// Keep the last durable ones and rotate the accounts only.
+			// Keep those of the accounts it finished.
+			positions := p.positions
 			save = func() {
 				cursor := loadExposureCursor(st)
 				cursor.Account = next
+				if positions != nil {
+					cursor.At = positions
+				}
 				storeExposureCursor(st, cursor)
 			}
 		}
