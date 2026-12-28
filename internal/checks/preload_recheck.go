@@ -423,26 +423,26 @@ func preloadLoaded(names, kept []string) error {
 		found = true
 		id := fields[3] + " " + fields[4]
 		path := strings.TrimSuffix(line[slash:], "\n")
-		if own[id] || system[path] {
+		if own[id] {
 			continue
 		}
 		name, file := preloadMappedFile(path, fields[4])
 		if own[file] {
 			continue
 		}
-		// Whatever was at a system library's path is loaded without the list,
-		// also the file that a package update has replaced since. Only another
-		// name for that very file counts.
+		mapped.files[id] = true
+		mapped.dirs[filepath.Dir(name)] = true
+		// A package can replace a system library even after we read maps.
+		// Keep its identity and directory for aliases, including bare names,
+		// but the system path itself is explained with or without the list.
 		if system[name] {
-			mapped.files[id] = true
 			continue
 		}
 		if file != "" {
 			mapped.files[file] = true
 		}
-		mapped.files[id], mapped.files[name] = true, true
+		mapped.files[name] = true
 		mapped.bases[filepath.Base(name)] = true
-		mapped.dirs[filepath.Dir(name)] = true
 	}
 	if !found {
 		return incomplete

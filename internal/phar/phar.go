@@ -44,7 +44,7 @@ const (
 
 // SplitTimeout bounds one Split. A caller that waits for it in another process
 // has to allow clearly more, or it never gets the parts of a slow archive. Only
-// tests in slowed-down builds change it.
+// tests that count coverage change it.
 var SplitTimeout = 1500 * time.Millisecond
 
 // haltCall is where PHP looks for the end of the stub: its first occurrence,

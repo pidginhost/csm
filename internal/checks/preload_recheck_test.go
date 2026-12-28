@@ -771,19 +771,34 @@ func TestPreloadPackageUpdateDoesNotShieldAnEntry(t *testing.T) {
 	t.Run("another name for the old file", func(t *testing.T) {
 		old := preloadMaps
 		t.Cleanup(func() { preloadMaps = old })
-		h := newPreloadHost(t)
+		h, st, sink, calls, known := preloadAttack(t, almaHost)
 		alias := h.library(t, "alias.so")
 		info, err := os.Stat(alias)
 		if err != nil {
 			t.Fatal(err)
 		}
 		preloadMaps = filepath.Join(h.dir, "maps")
-		putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 "+preloadMapID(info)+" "+libc+" (deleted)\n")
-		if err := preloadLoaded([]string{alias}, nil); err == nil {
-			t.Error("missed a loaded file under another name")
+		// Model a surviving hard link beside the replaced library.
+		bare := filepath.Base(alias)
+		withMockOS(t, sameAsOS{OS: osFS, as: map[string]string{filepath.Join(filepath.Dir(libc), bare): alias}})
+		// The package can replace the file before or after CSM reads maps.
+		for _, suffix := range []string{" (deleted)", ""} {
+			putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 "+preloadMapID(info)+" "+libc+suffix+"\n")
+			for _, entry := range []string{alias, bare} {
+				if err := preloadLoaded([]string{entry}, nil); err == nil || !strings.Contains(err.Error(), entry) {
+					t.Errorf("mapping %q missed alias %q: %v", libc+suffix, entry, err)
+				}
+			}
+			if err := preloadLoaded([]string{libc, filepath.Base(libc), "missing.so"}, nil); err != nil {
+				t.Error(err)
+			}
 		}
-		if err := preloadLoaded([]string{libc}, nil); err != nil {
-			t.Error(err)
+		body := known + bare + "\n" + h.library(t, "other.so") + "\n"
+		putFile(t, h.file, body)
+		removed, doubt := h.respond(t, st)
+		if *calls != 0 || len(removed) != 0 || h.content(t) != body || len(doubt) != 1 ||
+			!strings.Contains(doubt[0], bare) || len(sink.records) != 1 || sink.records[0].Result != actionlog.Refused {
+			t.Errorf("%d workers, removed %q, doubt %q, content %q", *calls, removed, doubt, h.content(t))
 		}
 	})
 	for name, entry := range map[string]string{
