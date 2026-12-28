@@ -69,6 +69,7 @@ func (s *rewriteScan) configuration(text []byte) bool {
 			// The flags can also follow the operator. The next line is still read
 			// on its own, because in a configuration it is another directive.
 			next, _, _ := bytes.Cut(rest, []byte("\n"))
+			next, _, _ = bytes.Cut(next, []byte(`\n`))
 			line = bytes.Join([][]byte{line, next}, []byte(" "))
 		}
 		line = rewriteStart(line)
@@ -131,7 +132,7 @@ func programRedirects(text []byte) bool {
 // rewriteStatements finds where directives start in one line. Without a blank an
 // argument reaches the end of the line, so its end is kept for the next start.
 type rewriteStatements struct {
-	from, left int // bytes after the start and after the end of that argument
+	from, left int // bytes from its start, and from the argument after it
 }
 
 // A directive name immediately before the flags can be the end of
@@ -148,14 +149,15 @@ func (s *rewriteStatements) start(line []byte) bool {
 		return false
 	case rest[0] == '"' || rest[0] == '\'':
 		_, rest = rewriteArgument(rest)
+		rest = bytes.TrimLeft(rest, rewriteBlank)
 	case len(rest) <= s.from && len(rest) > s.left:
 		rest = rest[len(rest)-s.left:]
 	default:
 		s.from = len(rest)
 		_, rest = rewriteArgument(rest)
+		rest = bytes.TrimLeft(rest, rewriteBlank)
 		s.left = len(rest)
 	}
-	rest = bytes.TrimLeft(rest, rewriteBlank)
 	return len(rest) != 0 && rest[0] != '#'
 }
 
@@ -261,16 +263,19 @@ func endsConcat(text []byte) bool {
 // after a concatenation operator starts the next piece of the rule.
 func concatenatedString(text []byte) []byte {
 	const space = rewriteBlank + "\n"
-	const maxDepth = 8 // each string is followed again, so this bounds the cost
+	// Every string can start an expression that runs to the end of the file. A
+	// longer one hides no redirect, because then its flags are not used.
+	const maxExpression = 256
 	text = bytes.TrimLeft(text, space)
 	if !startsConcat(text) {
 		return nil
 	}
 	depth, joins := 0, false
-	for i := 0; i < len(text); i++ {
+	end := min(len(text), maxExpression)
+	for i := 0; i < end; i++ {
 		c := text[i]
 		switch {
-		case bytes.IndexByte([]byte(space), c) >= 0:
+		case c == ' ' || '\t' <= c && c <= '\r':
 			continue
 		case isScriptQuote(c) && depth == 0:
 			if joins {
@@ -279,15 +284,13 @@ func concatenatedString(text []byte) []byte {
 			return nil
 		case isScriptQuote(c):
 			// An argument or an array index, not a piece of the rule.
-			for i++; i < len(text) && text[i] != c; i++ {
+			for i++; i < end && text[i] != c; i++ {
 				if text[i] == '\\' {
 					i++
 				}
 			}
 		case c == '(' || c == '[':
-			if depth++; depth > maxDepth {
-				return nil
-			}
+			depth++
 		case c == ')' || c == ']':
 			if depth--; depth < 0 {
 				return nil
