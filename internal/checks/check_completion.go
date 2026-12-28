@@ -347,7 +347,7 @@ func (c *coveragePathCollector) reportedSites(owner string) map[string]bool {
 
 // maxUnreadPathsPerRoot bounds the single paths kept for one account or site.
 // Past it the root itself is unread, which holds the findings of all of them.
-const maxUnreadPathsPerRoot = 100
+const maxUnreadPathsPerRoot = state.MaxUnreadPathsPerRoot
 
 type unreadPathsKey struct{}
 
@@ -426,14 +426,25 @@ func scanSite(ctx context.Context, root string, scan func(context.Context) []ale
 		return findings
 	}
 	var known siteAliasNames
+	var homes map[string]string
 	if aliases, ok := ctx.Value(siteAliasScopesKey{}).(*siteAliasScopes); ok {
 		aliases.mu.Lock()
 		known = aliases.byRoot[root]
 		aliases.mu.Unlock()
+		// Earlier aliases can still be unread even when the only route
+		// this scan found was the canonical site.
+		home := known.home
+		if home == "" {
+			home = wpInstallAccountRoot(root)
+		}
+		if home != "" {
+			homes = map[string]string{root: home}
+		}
 	}
 	scope := known.scope(root)
 	for i := range findings {
 		findings[i].CoverageScope = scope
+		findings[i].ScanSiteHomes = homes
 	}
 	return findings
 }
@@ -479,12 +490,20 @@ func shareScopes(findings []alert.Finding) []alert.Finding {
 			continue
 		}
 		parts := make([]string, len(indices))
+		var homes map[string]string
 		for i, index := range indices {
 			parts[i] = findings[index].CoverageScope
+			if sites := findings[index].ScanSiteHomes; len(sites) > 0 {
+				if homes == nil {
+					homes = make(map[string]string)
+				}
+				maps.Copy(homes, sites)
+			}
 		}
 		scope := state.JoinScopes(parts...)
 		for _, index := range indices {
 			findings[index].CoverageScope = scope
+			findings[index].ScanSiteHomes = homes
 		}
 	}
 	return findings

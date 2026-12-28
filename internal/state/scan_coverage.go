@@ -163,9 +163,9 @@ func (c *mergeCoverage) pathUnread(check, path string) bool {
 
 // A fresh private scope can inherit unread sites recorded by an older
 // scan. Keep the coverage without publishing those earlier paths.
-func joinUnreadScope(fresh, held string) string {
+func joinUnreadScope(fresh, held string, siteHomes map[string]string) string {
 	if !strings.Contains(fresh, scopeSeparator+privateSitePrefix) {
-		return JoinScopes(fresh, held)
+		return boundSiteAliases(JoinScopes(fresh, held), siteHomes)
 	}
 	parts := []string{fresh}
 	for part := range strings.SplitSeq(held, scopeSeparator) {
@@ -179,6 +179,71 @@ func joinUnreadScope(fresh, held string) string {
 		}
 	}
 	return JoinScopes(parts...)
+}
+
+// MaxUnreadPathsPerRoot limits distinct paths held for one scanned root.
+const MaxUnreadPathsPerRoot = 100
+
+// A partial scan can keep old alias names while reporting new ones. Count
+// the union only after deduplication. Shared findings get one allowance per
+// fresh site, and an unread account already covers its sites and aliases.
+func boundSiteAliases(scope string, siteHomes map[string]string) string {
+	if len(siteHomes) == 0 {
+		return scope
+	}
+	if !strings.Contains(scope, accountScopePrefix) && strings.Count(scope, scopeSeparator) <= MaxUnreadPathsPerRoot {
+		return scope
+	}
+	remaining := make(map[string]int)
+	for _, home := range siteHomes {
+		remaining[home] += MaxUnreadPathsPerRoot
+	}
+	parts := strings.Split(scope, scopeSeparator)
+	homes := make([]string, len(parts))
+	compact := false
+	for i, part := range parts {
+		prefix, path := scopePath(part)
+		switch prefix + ":" {
+		case accountScopePrefix:
+			if _, known := remaining[path]; known {
+				remaining[path] = -1
+				compact = true
+			}
+		case "web_root:":
+			if home := siteHomes[path]; home != "" {
+				homes[i] = home
+				continue
+			}
+			// Direct aliases are immediate children of the verified home.
+			home := filepath.Dir(path)
+			if _, known := remaining[home]; known {
+				homes[i] = home
+				remaining[home]--
+				if remaining[home] < 0 {
+					compact = true
+				}
+			}
+		default:
+			return scope
+		}
+	}
+	if !compact {
+		return scope
+	}
+	for i, home := range homes {
+		if remaining[home] < 0 {
+			parts[i] = AccountScopes(home)
+		}
+	}
+	return JoinScopes(parts...)
+}
+
+func scopePath(part string) (string, string) {
+	prefix, path, _ := strings.Cut(part, ":")
+	if strings.HasPrefix(path, `"`) {
+		path, _ = strconv.Unquote(path)
+	}
+	return prefix, path
 }
 
 // JoinScopes gives a finding to the sites of both scopes. The unit stays that
@@ -256,10 +321,7 @@ func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
 			}
 			continue
 		}
-		prefix, path, _ := strings.Cut(part, ":")
-		if strings.HasPrefix(path, `"`) {
-			path, _ = strconv.Unquote(path)
-		}
+		prefix, path := scopePath(part)
 		if !filepath.IsAbs(path) {
 			retained = append(retained, part)
 			continue
