@@ -19,6 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - JavaScript scans now follow keyboard event names from variables and arrays and report incomplete coverage when object conversions could hide keystrokes.
 - Database scans and rechecks now cover nested CMS sites under both panel and account document roots.
 - CMS findings keep their account on newly mapped volumes and stay open when an aliased site cannot be read.
+- Accounts can no longer replace PHP Shield on sites served by Apache's PHP module when the lock is enabled.
 
 ### Changed
 

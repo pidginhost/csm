@@ -53,6 +53,12 @@ func TestIncidentCapabilityAlwaysPresent(t *testing.T) {
 	}
 }
 
+func TestApacheShieldCapabilityAlwaysPresent(t *testing.T) {
+	if !contains(Capabilities(), "php_shield.apache_lock.v1") {
+		t.Error("php_shield.apache_lock.v1 capability missing")
+	}
+}
+
 // Config loading rejects unknown keys, so an orchestrator must see this before
 // it writes a backup block.
 func TestScheduledBackupCapabilityAlwaysPresent(t *testing.T) {

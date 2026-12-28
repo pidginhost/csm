@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/daemon"
+	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -58,7 +59,7 @@ func installedShieldPins(dir string) ([]string, error) {
 	return phpshield.PinnedDirs(data, phpShieldPath), nil
 }
 
-// configureShieldPHP writes the Shield's ini files. Only a config that loads
+// configureShieldPHP writes the Shield's PHP settings. Only a config that loads
 // and forbids pinning may undo a pin. When CSM cannot decide, the pins in
 // place stay and also apply to PHP versions added since: the plugins were
 // registered for every site.
@@ -76,7 +77,26 @@ func (inst *Installer) configureShieldPHP(cfg *config.Config) (int, error) {
 		dirs = slices.Compact(dirs)
 	}
 	deployed, changed, writeErr := writePHPShieldIniFiles(dirs)
-	err := errors.Join(pinErr, writeErr, inst.restartShieldPHP(changed))
+	err := errors.Join(pinErr, writeErr)
+	var apache webserver.ApacheShieldStatus
+	if cfg != nil && err == nil {
+		apache, err = inst.ops().apacheShield(dirs)
+		if err != nil {
+			err = fmt.Errorf("configuring Apache PHP Shield: %w", err)
+		} else if apache.Loaded {
+			deployed++
+			fmt.Printf("  Apache PHP module lock configured for %s\n", strings.Join(dirs, ", "))
+			if !apache.Running {
+				fmt.Println("  Apache is not running as a service. Reload it manually if it runs outside systemd")
+			}
+		}
+	}
+	if apache.Reloaded && len(changed) > 0 {
+		// The Apache lock reload already retired mod_lsapi sockets.
+		err = errors.Join(err, inst.restartShieldFPM(changed))
+	} else {
+		err = errors.Join(err, inst.restartShieldPHP(changed))
+	}
 	if err == nil && cfg != nil && !checks.ShieldPinAllowed(cfg) {
 		err = checks.ClearShieldPin(cfg.StatePath)
 	}

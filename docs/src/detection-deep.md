@@ -120,7 +120,11 @@ The response has its own hourly budget with the same limits as automatic quarant
 | PHP handler | Effect |
 |-------------|--------|
 | PHP-FPM, CGI, LiteSpeed PHP, mod_lsapi | `.user.ini`, `.htaccess`, `PHP_VALUE` and `PHP_ADMIN_VALUE` cannot replace the Shield. |
-| PHP as an Apache module (`mod_php`) | No effect. CSM reports and switches off the settings as above. |
+| PHP as an Apache module (`mod_php`) | Apache locks the prepend setting for each account volume and its subdirectories. A site's `.htaccess` cannot replace it. |
+
+For Apache, CSM checks for `php_module`, `php7_module` or `php8_module` and adds a guarded server include. The lock covers the top-level directories containing account homes and configured web roots. It also covers nested sites. Apache must load the include from its main configuration. A custom configuration tree or a per-site include is unsupported.
+
+Run `csm enable --php-shield` after upgrading to apply the lock. A script update alone preserves existing settings. Check `csm doctor` and verify a request for each site where you use a different handler or an administrator setting. The Apache check cannot tell which handler serves a request or detect a later administrator override.
 
 | Site setting | After locking |
 |--------------|---------------|
@@ -130,7 +134,7 @@ The response has its own hourly budget with the same limits as automatic quarant
 
 CSM registers only plugins that apply to the whole directory. It lists settings it cannot keep and continues with the other sites. Running the command again keeps existing registrations that still qualify and applies the same account limit. If registration fails, existing locks stay in place.
 
-A security plugin installed later starts loading once CSM has seen its setting and switched it off, usually within seconds. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
+A security plugin installed later starts loading once CSM has seen its setting and switched it off, usually within seconds. On a host with only the Apache PHP module, run `csm enable --php-shield` again to register new plugins. Use an unconditional setting for a plugin on Apache. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
 
 To let sites use their own setting again, turn either option off and run `csm enable --php-shield`, or disable the Shield. Unlocking drops registrations for active site settings. The Shield still loads plugins whose settings CSM switched off. Uninstall leaves files that CSM only registered untouched.
 

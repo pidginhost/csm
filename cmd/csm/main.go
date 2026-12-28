@@ -737,7 +737,7 @@ func runUninstall() {
 				return tryLoadConfigLiteWith(secretFreeLoadOptions)
 			}, os.Stderr),
 		}
-		if err := installer.RevertMailForPackage(); err != nil {
+		if err := installer.RevertForPackage(); err != nil {
 			fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
 			os.Exit(1)
 		}

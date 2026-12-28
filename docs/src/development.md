@@ -80,6 +80,17 @@ scripts/production-tests.sh portable
 
 That script selects all packages with `yara,journal,bpf`, `-race`, `-count=1`, `-p=2` and `-timeout=30m`. It retains JSON execution evidence and checks the test inventory. See [production and kernel tests](production-tests.md) for the builder, the tagged lint and security commands, and the required kernel execution.
 
+### PHP Shield with Apache
+
+With Docker and the official `php:8.4-apache` image already available locally, run the following from the repository root on Linux.
+
+```bash
+go build -o ./csm ./cmd/csm
+sh scripts/php-shield-apache-test.sh ./csm
+```
+
+The test starts a disposable container with external networking disabled. It sends local HTTP requests to an ordinary application, a nested site and a site with a plugin prelude. It checks enable, a script update, doctor and removal. The container runs Apache without systemd. A test adapter forwards reload requests to Apache's graceful reload command.
+
 ### Running Linux tests from macOS
 
 On macOS, use `scripts/go-linux.sh` for Linux code. Build the repository's PHP-enabled test image once with an available container builder:

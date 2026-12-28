@@ -450,6 +450,7 @@
     "internal/geoip.extractMMDB": "internal/geoip.FuzzMMDBArchive",
     "internal/incident.splitMailboxForKey": "internal/incident.FuzzMailboxKey",
     "internal/integration/webserver.parseApacheIncludes": "internal/integration/webserver.FuzzApacheIncludes",
+    "internal/integration/webserver.parseApachePHPModule": "internal/integration/webserver.FuzzApachePHPModule",
     "internal/integrity.HashConfigStableBytes": "internal/integrity.FuzzReadSignedConfig",
     "internal/integrity.ReadSignedConfig": "internal/integrity.FuzzReadSignedConfig",
     "internal/integrity.decodeForSigning": "internal/integrity.FuzzReadSignedConfig",

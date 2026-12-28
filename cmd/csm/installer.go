@@ -68,6 +68,7 @@ type installerOperations struct {
 	// reloadApache reloads Apache if it is running and reports whether it did.
 	// It can also fail after a reload, when old mod_lsapi sockets stay.
 	reloadApache func() (bool, error)
+	apacheShield func([]string) (webserver.ApacheShieldStatus, error)
 	// restoreShieldOverrides puts back the per-directory prepend settings
 	// CSM switched off, returning how many lines it restored.
 	restoreShieldOverrides func(statePath string) (int, error)
@@ -123,6 +124,9 @@ func (inst *Installer) ops() installerOperations {
 		daemonLive:                 isDaemonLive,
 		removeWebserverIntegration: removeWebserverIntegrationSnippet,
 		reloadApache:               func() (bool, error) { return webserver.ReloadApache(platform.Detect()) },
+		apacheShield: func(dirs []string) (webserver.ApacheShieldStatus, error) {
+			return webserver.ConfigureApacheShield(platform.Detect(), dirs)
+		},
 		restoreShieldOverrides: func(statePath string) (int, error) {
 			return checks.RestoreAllShieldOverrides(context.Background(), statePath)
 		},
@@ -185,6 +189,10 @@ func (inst *Installer) ops() installerOperations {
 	ops.reloadApache = custom.reloadApache
 	if ops.reloadApache == nil {
 		ops.reloadApache = func() (bool, error) { return false, nil }
+	}
+	ops.apacheShield = custom.apacheShield
+	if ops.apacheShield == nil {
+		ops.apacheShield = func([]string) (webserver.ApacheShieldStatus, error) { return webserver.ApacheShieldStatus{}, nil }
 	}
 	// As above: a test operations table never changes host mail configuration.
 	ops.revertMailIntegrations = custom.revertMailIntegrations
@@ -376,6 +384,9 @@ func (inst *Installer) removeService(ops installerOperations, purge bool) error 
 			return fmt.Errorf("purge stopped: %w", err)
 		}
 	}
+	if err := ops.removeApacheShield(); err != nil {
+		return err
+	}
 	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
 		if immutableErr := ops.setImmutable(inst.BinaryPath, false); immutableErr != nil {
 			if !errors.Is(immutableErr, errImmutableUnsupported) {
@@ -440,10 +451,10 @@ func (inst *Installer) withRestartHint(err, stopErr error) error {
 	return fmt.Errorf("%w. CSM is stopped. To start it again, run systemctl start csm", err)
 }
 
-// RevertMailForPackage is the part of Uninstall a package removal needs while
+// RevertForPackage is the part of Uninstall a package removal needs while
 // the binary still exists. The package manager removes the files itself, and
 // its script restarts the daemon after a failure and reports its state.
-func (inst *Installer) RevertMailForPackage() error {
+func (inst *Installer) RevertForPackage() error {
 	ops := inst.ops()
 	release, _, err := inst.stopForRemoval(ops)
 	if err != nil {
@@ -454,6 +465,13 @@ func (inst *Installer) RevertMailForPackage() error {
 		return fmt.Errorf("reverting mail integrations: %w", err)
 	}
 	fmt.Println("  mail integrations reverted")
+	return ops.removeApacheShield()
+}
+
+func (ops installerOperations) removeApacheShield() error {
+	if _, err := ops.apacheShield(nil); err != nil {
+		return fmt.Errorf("removing Apache PHP Shield settings: %w", err)
+	}
 	return nil
 }
 
@@ -2268,15 +2286,19 @@ func (inst *Installer) restartWebPHP() error {
 	return err
 }
 
-// A reload re-executes the master with its old start time, so only a
-// restart lets coverage checks establish that it read the new setting.
 func (inst *Installer) restartShieldPHP(dirs []string) error {
 	if len(dirs) == 0 {
 		return nil
 	}
+	return errors.Join(inst.restartWebPHP(), inst.restartShieldFPM(dirs))
+}
+
+// A reload re-executes the master with its old start time, so only a
+// restart lets coverage checks establish that it read the new setting.
+func (inst *Installer) restartShieldFPM(dirs []string) error {
 	ops := inst.ops()
 	var done []string
-	err := inst.restartWebPHP()
+	var err error
 	masters, scanErr := phpshield.FPMMasters(phpShieldProcRoot)
 	if scanErr != nil {
 		err = errors.Join(err, fmt.Errorf("incomplete PHP-FPM scan, verify affected services manually: %w", scanErr))
@@ -2359,7 +2381,7 @@ func (inst *Installer) installPHPShield(redeploy bool) error {
 		fmt.Println("  Warning: no PHP versions found to configure. Deploy manually:")
 		fmt.Printf("  echo 'auto_prepend_file = %s' > /path/to/php.d/zzz_csm_shield.ini\n", phpShieldPath)
 	} else if deployed > 0 {
-		fmt.Printf("  PHP Shield configured for %d PHP versions\n", deployed)
+		fmt.Printf("  PHP Shield configured for %d PHP installations\n", deployed)
 	}
 
 	var patchErr error
@@ -2399,16 +2421,19 @@ func (inst *Installer) EnablePHPShield() error {
 		return err
 	}
 
-	fmt.Printf("PHP Shield enabled for %d PHP versions\n", deployed)
+	fmt.Printf("PHP Shield enabled for %d PHP installations\n", deployed)
 	fmt.Println("Restart CSM: systemctl restart csm.service")
 	return nil
 }
 
-// DisablePHPShield removes .ini files but keeps the shield PHP for easy re-enable.
+// DisablePHPShield keeps the script for easy re-enable.
 func (inst *Installer) DisablePHPShield() error {
 	ops := inst.ops()
 	if ops.getuid() != 0 {
 		return fmt.Errorf("must be run as root")
+	}
+	if err := ops.removeApacheShield(); err != nil {
+		return err
 	}
 
 	var removed []string

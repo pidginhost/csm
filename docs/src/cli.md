@@ -285,6 +285,10 @@ Use a literal plugin filename in `.user.ini`. CSM cannot register a plugin from 
 
 With PHP Shield and automatic `.htaccess` cleaning on, doctor warns about each home volume where sites can still replace the Shield. It checks installed PHP versions and those still running under PHP-FPM. It also warns when site settings are still locked out after cleaning was turned off. In both cases run `csm enable --php-shield`. See [Locking the setting](detection-deep.md#locking-the-setting).
 
+#### `php shield: Apache module`
+
+Doctor checks the Apache module list, the loaded includes, the protected volumes and the service state. A warning means the lock is missing, outdated, still installed after cleaning was disabled, or cannot be verified. This check also runs when the CSM daemon is down. It checks the configuration Apache would load. It cannot verify live workers, individual sites or PHP handlers chosen by a virtual host.
+
 #### PHP Shield on CloudLinux
 
 On CloudLinux with PHP Shield enabled, doctor reports whether the Shield event mount has been applied to the cages.
@@ -691,7 +695,9 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 
 Installing, enabling, disabling or uninstalling PHP Shield through the CLI restarts recognized system PHP-FPM services whose Shield setting changed. Disabling and `csm uninstall` remove the setting from every supported PHP installation.
 
-RPM and Debian package removal also clear these settings and warn if removal fails. They keep the Shield script and leave PHP running. Restart PHP to stop workers that still load the Shield.
+RPM and Debian package removal also clear PHP ini settings and warn if removal fails. They keep the Shield script and leave PHP workers running. Restart PHP to stop workers that still load the Shield.
+
+For Apache's PHP module, CSM manages `csm-php-shield.conf` and `csm-php-shield.inc` in Apache's standard `conf-enabled` or `conf.d` directory. It leaves edited files alone. CSM checks the configuration and requests a graceful reload on changes. If either step fails, CSM tries to restore the previous settings and reports any failure. A failed Apache unlock stops disable, uninstall and package removal. Fix the reported problem before retrying.
 
 When a setting changes, CSM uses `web_server.type`. If the setting is empty or CSM cannot load the configuration, it detects the web server. On LiteSpeed it requests a graceful restart of detached PHP workers.
 
