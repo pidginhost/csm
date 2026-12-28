@@ -491,9 +491,10 @@ func TestCMSLimitedAliasesStayBounded(t *testing.T) {
 // The probe settles that site alone, even on a later cache hit.
 func TestCMSLimitedDiscoveryDirectProbe(t *testing.T) {
 	base := writeConfigTree(t, map[string]string{
-		"alice/public_html/blog/wp-config.php":      "",
-		"alice/public_html/blog/shop/wp-config.php": "",
+		"home/alice/public_html/blog/wp-config.php":      "",
+		"home/alice/public_html/blog/shop/wp-config.php": "",
 	})
+	base = filepath.Join(base, "home")
 	nestedCMSFS(t, base, "")
 	setupPluginStore(t)
 	withMockCmd(t, &mockCmd{
