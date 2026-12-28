@@ -10,14 +10,12 @@ import (
 	"github.com/VKCOM/php-parser/pkg/visitor/traverser"
 )
 
-// callSinks are code-execution sinks that appear as ordinary function calls,
-// mapped to the parameter that gets executed. assert() evaluates its first
-// argument on PHP 7, which hosts still run; create_function() evaluates the
-// code in its second argument.
-var callSinks = map[string]struct {
-	index int
-	param string
-}{"assert": {0, "assertion"}, "create_function": {1, "code"}}
+// PHP builds create_function from both strings. Keep the body first so
+// evidence for a source reaching both arguments keeps its original context.
+var callSinks = map[string][]parameterRef{
+	"assert":          {{0, "assertion"}},
+	"create_function": {{1, "code"}, {0, "args"}},
+}
 
 // alwaysBoolPredicates are PHP builtins whose return type is bool for every
 // input. A call to one cannot hand assert() a string to execute.
@@ -382,15 +380,6 @@ func (v *factVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
 	if name == "" {
 		v.f.precisionLoss["dynamic-call"] = true
 	}
-	// assert() and create_function() are ordinary calls in the grammar, not
-	// dedicated nodes, so they are recognised here rather than by node type.
-	// The executed argument differs per sink (assert's is first,
-	// create_function's is second), so the index is looked up rather than
-	// assumed to be the last argument. assert() additionally requires its
-	// argument to be capable of holding a string: see
-	// assertArgumentCouldBeString for why a boolean-shaped argument (a
-	// comparison, a logical operator, instanceof, ...) is not a
-	// code-execution sink on any PHP version this analyzer targets.
 	v.f.sinks = append(v.f.sinks, callSinkSites(name, n)...)
 	v.f.fileWrites = append(v.f.fileWrites, callFileWriteSites(name, n)...)
 }
@@ -430,17 +419,24 @@ func callSinkSites(name string, node ast.Vertex) []sinkSite {
 	if !ok {
 		return nil
 	}
-	executed, ok := callSinks[name]
-	if !ok {
-		return nil
-	}
 	var sites []sinkSite
-	exprs, certain := boundArg(call.Args, executed.index, executed.param)
-	for _, expr := range exprs {
-		if certain && name == "assert" && !assertArgumentCouldBeString(expr) {
-			continue
+	spreadsRead := false
+	for _, param := range callSinks[name] {
+		exprs, certain := boundArg(call.Args, param.index, param.name)
+		// Every unbound parameter receives the same list of spreads.
+		// Traverse each expression once against the analysis budget.
+		if !certain {
+			if spreadsRead {
+				continue
+			}
+			spreadsRead = true
 		}
-		sites = append(sites, sinkSite{kind: name, node: call, expr: expr})
+		for _, expr := range exprs {
+			if certain && name == "assert" && !assertArgumentCouldBeString(expr) {
+				continue
+			}
+			sites = append(sites, sinkSite{kind: name, node: call, expr: expr})
+		}
 	}
 	return sites
 }

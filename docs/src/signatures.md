@@ -750,7 +750,7 @@ The cases below are deliberately outside the narrowed signature. The expanded re
 | Literal lexical edges | Global `assert`, comment backslashes before `*` or `*/`, and quoted operands before a comparison |
 | Outer call contexts | Calls immediately following a ternary colon, case-label colon or comparison operator |
 
-This work belongs in `internal/phptaint`, which already uses VKCOM/php-parser and records the second argument of `create_function` as a sink. Extend that analysis to do three things:
+The PHP analyzer in `internal/phptaint` already uses VKCOM/php-parser to track remote text in both arguments of `create_function`. The deferred cases need three more changes.
 
 - Decode and parse statically known callback bodies under its existing budgets.
 - Distinguish boolean assertions from string execution.
