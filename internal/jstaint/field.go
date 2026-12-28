@@ -438,7 +438,7 @@ func (a *analysis) skipConversion(st *state, o *object, name string) bool {
 	}
 	// A conversion can use its receiver, prototype and closed-over
 	// variables. A key read elsewhere in the bundle need not reach it.
-	a.unfollowed = a.unfollowed || a.relevantValue(o.union(st.vars, st.work), st) || a.relevantValue(o.proto, st)
+	a.unfollowed = a.unfollowed || a.relevantValues(st, []value{o.union(st.vars, st.work), o.proto}, true)
 	return true
 }
 

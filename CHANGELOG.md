@@ -18,7 +18,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
 - IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
 - WordPress scans now list affected post IDs when published Elementor pages contain scripts from unknown hosts or suspicious code.
-- JavaScript scans follow keyboard event names from variables and arrays and distinguish unrelated object conversions from those that could expose keystrokes.
+- JavaScript scans follow keyboard event names from variables and arrays and flag incomplete checks when object conversions or their helpers could expose keystrokes.
 - Database scans and rechecks now cover nested CMS sites under both panel and account document roots.
 - CMS findings keep their account on newly mapped volumes and stay open when an aliased site cannot be read.
 - Accounts can no longer replace PHP Shield on sites served by Apache's PHP module when the lock is enabled.
