@@ -897,6 +897,11 @@ func TestEL8PythonScriptFromAWebServiceIsStoppable(t *testing.T) {
 		"php-fpm.service": true, "php8.2-fpm.service": true, "ea-php84-php-fpm.service": true,
 		"alt-php81-fpm.service": true, "php81-php-fpm.service": true,
 		"plesk-php82-fpm.service": true, "php-fpm82.service": true,
+		"php82-fpm.service": true, "php7.4-fpm.service": true,
+		"plesk-php-fpm.service": false, "plesk-php..-fpm.service": false,
+		"php8..2-fpm.service": false, "php-php-fpm.service": false,
+		"php8.2-fpm82.service": false, "ea-php84-php-fpm82.service": false,
+		"plesk-php82-php-fpm.service": false, "alt-php81-fpm82.service": false,
 		"cpanel_php_fpm.service": false, "crond.service": false, "php-fpm-exporter.service": false,
 		"my-httpd.service": false, "user@1001.service": false,
 	} {
@@ -905,5 +910,60 @@ func TestEL8PythonScriptFromAWebServiceIsStoppable(t *testing.T) {
 		if got := RestoreWriterChain(701, restoreWrittenAt) != nil; got != want {
 			t.Errorf("%s: stoppable = %v, want %v", unit, got, want)
 		}
+	}
+}
+
+func TestEL8PythonRequiresUnambiguousServiceInformation(t *testing.T) {
+	for _, tc := range []struct {
+		name, cgroup string
+		want         bool
+	}{
+		{"legacy web", "2:cpu,cpuacct:/\n1:name=systemd:/system.slice/plesk-php82-fpm.service\n", true},
+		{"unrelated controller", "2:cpu:/limits.service\n1:name=systemd:/system.slice/php-fpm.service\n", true},
+		{"hybrid web", "1:name=systemd:/system.slice/php-fpm82.service\n0::/\n", true},
+		{"no service", "1:name=systemd:/\n", true},
+		{"missing systemd hierarchy", "2:pids:/system.slice/backup.service\n", false},
+		{"malformed", "0::\n", false},
+		{"invalid hierarchy", "x:name=systemd:/\n", false},
+		{"deleted service", "0::/system.slice/backup.service (deleted)\n", false},
+		{"conflicting hierarchies", "1:name=systemd:/system.slice/php-fpm82.service\n0::/system.slice/backup.service\n", false},
+		{"nested service", "0::/system.slice/plesk-php82-fpm.service/backup.service\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withProcTable(t, map[int]fakeProc{
+				701: {ppid: 700, uid: "1001", exe: bashPath},
+				700: {ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6", cgroup: tc.cgroup},
+			})
+			var want []int
+			if tc.want {
+				want = []int{701, 700}
+			}
+			if got := RestoreWriterChain(701, restoreWrittenAt); !reflect.DeepEqual(got, want) {
+				t.Fatalf("chain = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestDetachedShellRechecksItsOwnServiceAfterPythonExits(t *testing.T) {
+	withActionSink(t)
+	calls := withSimulatedProcessSignal(t)
+	const web = "1:name=systemd:/system.slice/plesk-php82-fpm.service\n"
+	table := withWebProcTable(t, map[int]fakeProc{
+		701: {ppid: 700, uid: "1001", exe: bashPath, cgroup: web},
+		700: {ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6", cgroup: web},
+	}, map[int][]string{701: {socketFD(5001)}})
+	ctx := context.Background()
+	findings := CheckDetachedWebProcesses(ctx, &config.Config{}, nil)
+	if got := detachedPIDs(findings); !reflect.DeepEqual(got, map[int][]int{701: {701}}) {
+		t.Fatalf("captured %v, want only the shell", got)
+	}
+	delete(table.procs, 700)
+	table.procs[701] = fakeProc{ppid: 1, uid: "1001", exe: bashPath, cgroup: "1:name=systemd:/system.slice/backup.service\n"}
+	if got := RestoreWriterChain(701, restoreWrittenAt); got != nil {
+		t.Errorf("service child eligible after reparenting: %v", got)
+	}
+	if actions := AutoKillProcesses(ctx, restoreKillConfig(), findings); len(actions) != 0 || len(calls.signaled) != 0 {
+		t.Fatalf("signaled = %v, actions = %v, want no signal", calls.signaled, actions)
 	}
 }

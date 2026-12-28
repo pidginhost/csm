@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -203,24 +204,44 @@ func ProcessUnit(proc string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return CgroupService(data), nil
+	// Journal attribution uses the outermost service even for delegated groups.
+	unit, _ := CgroupService(data)
+	return unit, nil
 }
 
 // CgroupService returns the outermost systemd service in a process's
-// /proc/PID/cgroup data, or an empty string outside a service.
-func CgroupService(data []byte) string {
-	for line := range strings.SplitSeq(string(data), "\n") {
+// /proc/PID/cgroup data, or an empty string outside a service. The second
+// result distinguishes a known membership from missing, malformed or
+// conflicting information when deciding whether to stop a process.
+func CgroupService(data []byte) (unit string, known bool) {
+	valid := true
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(data), "\n"), "\n") {
 		fields := strings.SplitN(line, ":", 3)
-		if len(fields) != 3 || (fields[1] != "" && fields[1] != "name=systemd") {
+		if len(fields) != 3 {
+			valid = false
 			continue
 		}
-		for _, part := range strings.Split(fields[2], "/") {
-			if strings.HasSuffix(part, ".service") {
-				return part
+		if fields[1] != "" && fields[1] != "name=systemd" {
+			continue
+		}
+		hierarchy, err := strconv.ParseUint(fields[0], 10, 32)
+		if err != nil || (hierarchy == 0) != (fields[1] == "") ||
+			!filepath.IsAbs(fields[2]) || strings.HasSuffix(fields[2], " (deleted)") {
+			valid = false
+		}
+		known = true
+		for part := range strings.SplitSeq(fields[2], "/") {
+			if !strings.HasSuffix(part, ".service") {
+				continue
+			}
+			if unit == "" {
+				unit = part
+			} else if part != unit {
+				valid = false
 			}
 		}
 	}
-	return ""
+	return unit, known && valid
 }
 
 // processGone reports whether err says the process exited while it was
