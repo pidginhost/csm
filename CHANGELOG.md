@@ -13,7 +13,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM reports the last suspicious file rewrite after the cooldown, even when the alert text stays the same.
 - File alerts held during startup respect dismissals, and past quarantine decisions no longer block PHP checks on newer writes.
-- After restart, older reports respect dismissals and baselines for newer file versions and no longer duplicate the latest alert in history.
+- After restart, queued file rewrites respect newer dismissals and baselines without duplicating alerts in history.
 - Concurrent edits during website configuration cleanup no longer pause automatic file protection for other accounts.
 - CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
 - IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
