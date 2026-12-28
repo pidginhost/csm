@@ -56,6 +56,9 @@ func withCMSInventory(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// Direct matches belong to this check, including both Magento passes.
+	// Other adapters share the directory inventory but may see different links.
+	ctx = context.WithValue(ctx, siteAliasScopesKey{}, new(siteAliasScopes))
 	return context.WithValue(ctx, cmsScanKey{}, lookupCMSInventory(ctx, AccountFromContext(ctx)))
 }
 
@@ -109,6 +112,7 @@ func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string
 		}
 	}
 	if len(markers) > 0 {
+		rememberSiteAliases(ctx, direct.aliases)
 		direct.apply(ctx, owner)
 		index, _ := ctx.Value(cmsScanKey{}).(*cmsInventory)
 		if index == nil {

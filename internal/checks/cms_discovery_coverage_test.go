@@ -87,6 +87,19 @@ func TestCMSNestedDiscoveryPanelOnlyVolume(t *testing.T) {
 	}
 }
 
+func cmsAliasFS(t *testing.T, base, panel string) *mockOS {
+	t.Helper()
+	m := nestedCMSFS(t, base, panel)
+	m.open = os.Open
+	m.stat = func(path string) (os.FileInfo, error) {
+		if !isPathWithinOrEqual(path, base) {
+			return nil, os.ErrNotExist
+		}
+		return os.Stat(path)
+	}
+	return m
+}
+
 func TestCMSNestedDiscoveryDirectAliasCoverage(t *testing.T) {
 	for _, mode := range []string{"no panel", "target only", "second alias"} {
 		t.Run(mode, func(t *testing.T) {
@@ -109,14 +122,7 @@ func TestCMSNestedDiscoveryDirectAliasCoverage(t *testing.T) {
 				}
 				panel = "live.example: alice==alice==main==live.example==" + mapped + "\n"
 			}
-			m := nestedCMSFS(t, base, panel)
-			m.open = os.Open
-			m.stat = func(path string) (os.FileInfo, error) {
-				if !isPathWithinOrEqual(path, base) {
-					return nil, os.ErrNotExist
-				}
-				return os.Stat(path)
-			}
+			cmsAliasFS(t, base, panel)
 			var failed, fixed bool
 			withMockCmd(t, &mockCmd{runWithEnv: func(name string, args []string, _ ...string) ([]byte, error) {
 				query := args[len(args)-1]
@@ -149,6 +155,167 @@ func TestCMSNestedDiscoveryDirectAliasCoverage(t *testing.T) {
 				t.Errorf("kept %d findings, want only the old alias", len(got))
 			}
 		})
+	}
+}
+
+// A direct alias can be the only route to a site below the walk limit.
+// The next scan may know only which alias it could not follow.
+func TestCMSNestedDiscoveryUnreadAliasAfterSuccess(t *testing.T) {
+	for _, failure := range []string{"lstat", "readlink"} {
+		t.Run(failure, func(t *testing.T) {
+			const root = "alice/sites/region/web/live"
+			const owner, check = "db_content_joomla", "joomla_content_injection"
+			base := writeConfigTree(t, map[string]string{
+				root + "/configuration.php":     canonicalJConfigBody("jos_"),
+				"alice/fixed/configuration.php": canonicalJConfigBody("fixed_"),
+			})
+			target := filepath.Join(base, root)
+			alias := filepath.Join(base, "alice/www")
+			fixed := filepath.Join(base, "alice/fixed")
+			wpDiscoverySymlink(t, target, alias)
+			m := cmsAliasFS(t, base, "")
+			clean := false
+			var visited []string
+			withMockCmd(t, &mockCmd{runWithEnv: func(name string, args []string, _ ...string) ([]byte, error) {
+				query := args[len(args)-1]
+				if !strings.Contains(query, "introtext FROM ") {
+					return nil, nil
+				}
+				id := "1"
+				if strings.Contains(query, "fixed_content") {
+					visited = append(visited, fixed)
+					id = "2"
+				} else if strings.Contains(query, "jos_content") {
+					visited = append(visited, target)
+				} else {
+					t.Error("unexpected article query")
+					return nil, nil
+				}
+				if clean {
+					return nil, nil
+				}
+				_, row, ok := strings.Cut(string(maliciousRowsFor("joomla", query, 0)), "\t")
+				if !ok {
+					t.Error("missing article fixture")
+					return nil, nil
+				}
+				return []byte(id + "\t" + row), nil
+			}})
+			store := newTestStore(t)
+			scan := func(wantSites []string, wantUnread map[string]bool) []alert.Finding {
+				t.Helper()
+				visited = nil
+				ctx, whole := withIncompleteCheckCollector(withWPInstallCache(t.Context()))
+				ctx, coverage := withCoveragePathCollector(ctx)
+				found := CheckJoomlaContent(ctx, &config.Config{}, store)
+				unread := coverage.unreadSites(owner)
+				slices.Sort(visited)
+				if whole.contains(owner) || !slices.Equal(visited, wantSites) || !maps.Equal(unread, wantUnread) {
+					t.Fatalf("visited %v, unread %v, incomplete %t", visited, unread, whole.contains(owner))
+				}
+				store.PurgeAndMergeFindingsDerivedWithCoverage([]string{check}, found, &state.ScanCoverage{
+					UnreadSites: map[string]map[string]bool{check: unread},
+				}, nil, nil)
+				return store.LatestFindings()
+			}
+			original := scan([]string{fixed, target}, nil)
+			if len(original) != 2 {
+				t.Fatalf("first scan stored %d findings, want two articles", len(original))
+			}
+			var targetKey string
+			for _, finding := range original {
+				if finding.Check != check {
+					t.Fatalf("unexpected finding %s", finding.Check)
+				}
+				if strings.Contains(finding.Details, "Article ID: 1\n") {
+					targetKey = finding.Key()
+				}
+			}
+			if targetKey == "" {
+				t.Fatal("first scan missed the site reached by its alias")
+			}
+			clean = true
+			if failure == "lstat" {
+				m.lstat = func(path string) (os.FileInfo, error) {
+					if path == alias {
+						return nil, os.ErrPermission
+					}
+					return os.Lstat(path)
+				}
+			} else {
+				m.readlink = func(path string) (string, error) {
+					if path == alias {
+						return "", os.ErrPermission
+					}
+					return os.Readlink(path)
+				}
+			}
+			for range 2 {
+				got := scan([]string{fixed}, map[string]bool{alias: true})
+				if len(got) != 1 || got[0].Key() != targetKey || got[0].CoverageScope != state.SiteScopes(alias) {
+					t.Fatalf("retained %d findings, want only the previous article at the unread alias", len(got))
+				}
+			}
+			m.lstat, m.readlink = os.Lstat, os.Readlink
+			if got := scan([]string{fixed, target}, nil); len(got) != 0 {
+				t.Errorf("retained %d findings after both sites scanned clean", len(got))
+			}
+		})
+	}
+}
+
+func TestCMSNestedDiscoveryDirectAliasScopes(t *testing.T) {
+	for _, adapter := range cmsAdapterCases() {
+		sources := []string{"/home/alice/public_html/"}
+		if adapter.name == "magento" {
+			sources = append(sources, "/var/www/vhosts/bob/public_html/")
+		}
+		for i, source := range sources {
+			name := adapter.name
+			if i > 0 {
+				name += " legacy"
+			}
+			t.Run(name, func(t *testing.T) {
+				const root = "alice/sites/region/web/live"
+				files := make(map[string]string)
+				for path, body := range adapter.files {
+					if rel, ok := strings.CutPrefix(path, source); ok {
+						files[filepath.Join(root, rel)] = body
+					}
+				}
+				base := writeConfigTree(t, files)
+				target := filepath.Join(base, root)
+				main := filepath.Join(base, "alice/public_html")
+				alias := filepath.Join(base, "alice/www")
+				wpDiscoverySymlink(t, target, main)
+				wpDiscoverySymlink(t, target, alias)
+				cmsAliasFS(t, base, "")
+				withMockCmd(t, &mockCmd{runWithEnv: func(name string, args []string, _ ...string) ([]byte, error) {
+					return maliciousRowsFor(adapter.name, args[len(args)-1], 0), nil
+				}})
+				scope := state.SiteScopes(target, main, alias)
+				seen := map[string]int{}
+				for _, finding := range adapter.run(t.Context(), &config.Config{}, nil) {
+					if finding.CoverageScope != scope || finding.TenantID != "alice" {
+						t.Errorf("%s owner %q, scope %q, want Alice and %q", finding.Check, finding.TenantID, finding.CoverageScope, scope)
+					}
+					seen[finding.Check]++
+				}
+				want := map[string]int{}
+				for _, check := range adapter.want {
+					want[check] = 1
+				}
+				switch adapter.name {
+				case "opencart":
+					want["opencart_content_injection"] = 2
+				case "magento", "prestashop":
+					want[adapter.name+"_content_injection"] = 3
+				}
+				if !maps.Equal(seen, want) {
+					t.Errorf("findings for two aliases = %v, want one site's findings %v", seen, want)
+				}
+			})
+		}
 	}
 }
 

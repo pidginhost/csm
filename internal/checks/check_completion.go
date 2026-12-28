@@ -367,11 +367,51 @@ func markUnreadPath(ctx context.Context, owner, path string) {
 	markCheckIncomplete(ctx, owner)
 }
 
+type siteAliasScopesKey struct{}
+
+// An alias may be the only known route to a site. Keep both names so a
+// later scan can preserve the finding even if the alias no longer resolves.
+type siteAliasScopes struct {
+	mu     sync.Mutex
+	byRoot map[string]string
+}
+
+func rememberSiteAliases(ctx context.Context, aliases map[string][]string) {
+	scopes, _ := ctx.Value(siteAliasScopesKey{}).(*siteAliasScopes)
+	if scopes == nil || len(aliases) == 0 {
+		return
+	}
+	scopes.mu.Lock()
+	defer scopes.mu.Unlock()
+	if scopes.byRoot == nil {
+		scopes.byRoot = make(map[string]string)
+	}
+	for root, names := range aliases {
+		scope := scopes.byRoot[root]
+		if scope == "" {
+			scope = state.SiteScopes(root)
+		}
+		scopes.byRoot[root] = state.JoinScopes(scope, state.SiteScopes(names...))
+	}
+}
+
 // scanSite runs scan on one site and gives its findings to that site.
 func scanSite(ctx context.Context, root string, scan func(context.Context) []alert.Finding) []alert.Finding {
 	findings := scan(withScannedSite(ctx, root))
+	if len(findings) == 0 {
+		return findings
+	}
+	var scope string
+	if aliases, ok := ctx.Value(siteAliasScopesKey{}).(*siteAliasScopes); ok {
+		aliases.mu.Lock()
+		scope = aliases.byRoot[root]
+		aliases.mu.Unlock()
+	}
+	if scope == "" {
+		scope = state.SiteScopes(root)
+	}
 	for i := range findings {
-		findings[i].CoverageScope = state.SiteScopes(root)
+		findings[i].CoverageScope = scope
 	}
 	return findings
 }
