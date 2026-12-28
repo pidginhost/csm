@@ -341,7 +341,7 @@ func TestMutedRewriteDoesNotPostponeDelivery(t *testing.T) {
 }
 
 func TestMutedRewriteDiscardsStaleEvidence(t *testing.T) {
-	for _, change := range []string{"clean", "deleted", "suppressed"} {
+	for _, change := range []string{"clean", "deleted", "suppressed", "unrelated suppression"} {
 		t.Run(change, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				useRealtimeRules(t, realtimeHighRule)
@@ -349,7 +349,10 @@ func TestMutedRewriteDiscardsStaleEvidence(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "a.php")
 				first := scanRewrite(t, fm, path, "first")
 				expectRewrite(t, ch, path, first, "first")
-				scanRewrite(t, fm, path, "muted")
+				last := scanRewrite(t, fm, path, "muted")
+				if !fm.muted.waiting("signature_match_realtime:" + path) {
+					t.Fatal("rewrite was not pending before the change")
+				}
 				switch change {
 				case "clean":
 					if err := os.WriteFile(path, []byte("<?php echo 1;"), 0o600); err != nil {
@@ -359,11 +362,26 @@ func TestMutedRewriteDiscardsStaleEvidence(t *testing.T) {
 					if err := os.Remove(path); err != nil {
 						t.Fatal(err)
 					}
-				case "suppressed":
-					fm.cfg.Suppressions.IgnorePaths = []string{path}
+				case "suppressed", "unrelated suppression":
+					previous := config.Active()
+					t.Cleanup(func() { config.SetActive(previous) })
+					ignore := path
+					if change == "unrelated suppression" {
+						ignore += ".bak"
+					}
+					reloaded := *fm.currentCfg()
+					reloaded.Suppressions.IgnorePaths = []string{ignore}
+					config.SetActive(&reloaded)
 				}
 				time.Sleep(alertDedupTTL)
 				synctest.Wait()
+				if fm.muted.waiting("signature_match_realtime:" + path) {
+					t.Fatal("rewrite remained pending after its deadline")
+				}
+				if change == "unrelated suppression" {
+					expectRewrite(t, ch, path, last, "muted")
+					return
+				}
 				if len(ch) != 0 {
 					t.Fatalf("obsolete finding for %s file", change)
 				}

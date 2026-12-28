@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- CSM reports the last suspicious file rewrite after the cooldown, even when the alert text stays the same.
+- CSM reports the last suspicious file rewrite after the cooldown, even with identical alert text, unless the path is now suppressed.
 
 ### Changed
 
