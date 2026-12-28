@@ -282,9 +282,9 @@ func preloadMappedFile(path, inode string) string {
 	return id
 }
 
-func preloadKnownFiles(kept []string) map[string]bool {
+func preloadKnownFiles(system map[string]bool, kept []string) map[string]bool {
 	ids := map[string]bool{}
-	for path := range systemLibraries() {
+	for path := range system {
 		if info, err := osFS.Stat(path); err == nil {
 			ids[preloadMapID(info)] = true
 		}
@@ -304,8 +304,8 @@ func preloadKnownFiles(kept []string) map[string]bool {
 // preloadLoaded reports why this process cannot get an honest answer about
 // names: it has one of their libraries loaded, and only the list explains that.
 // The kept entries stay on the list and explain themselves. An entry that
-// cannot be inspected is a reason only while loaded code is left unexplained,
-// or it would protect the ones beside it.
+// cannot be inspected is a reason only if loaded code has its name, or it would
+// protect the ones beside it.
 func preloadLoaded(names, kept []string) error {
 	data, err := os.ReadFile(preloadMaps)
 	if err != nil {
@@ -315,8 +315,9 @@ func preloadLoaded(names, kept []string) error {
 	if len(data) == 0 || data[len(data)-1] != '\n' {
 		return incomplete
 	}
-	own := preloadKnownFiles(kept)
-	mapped := map[string]bool{}
+	system := systemLibraries()
+	own := preloadKnownFiles(system, kept)
+	mapped, bases := map[string]bool{}, map[string]bool{}
 	found := false
 	for line := range strings.Lines(string(data)) {
 		// Address, permissions, offset, device, inode, then the path.
@@ -331,7 +332,10 @@ func preloadLoaded(names, kept []string) error {
 		found = true
 		id := fields[3] + " " + fields[4]
 		path := strings.TrimSuffix(line[slash:], "\n")
-		if own[id] {
+		name := strings.TrimSuffix(path, " (deleted)")
+		// Whatever was at a system library's path is loaded without the list,
+		// also the file that a package update has replaced since.
+		if own[id] || system[name] {
 			continue
 		}
 		if file := preloadMappedFile(path, fields[4]); file != "" {
@@ -340,21 +344,21 @@ func preloadLoaded(names, kept []string) error {
 			}
 			mapped[file] = true
 		}
-		mapped[id], mapped[strings.TrimSuffix(path, " (deleted)")] = true, true
+		mapped[id], mapped[name], bases[filepath.Base(name)] = true, true, true
 	}
 	if !found {
 		return incomplete
 	}
 	for _, name := range names {
-		lib, why := judgePreload(name)
-		if why != "" && len(mapped) > 0 {
-			return fmt.Errorf("CSM has other libraries loaded and cannot tell whether one is %s", name)
-		}
+		lib, _ := inspectPreloadLibrary(name)
 		keys := append([]string{name}, lib.names...)
 		if lib.file != nil {
 			keys = append(keys, preloadMapID(lib.file))
 		}
-		if slices.ContainsFunc(keys, func(key string) bool { return mapped[key] }) {
+		// The loader searches for a bare name and expands variables, so the
+		// file it took can have any directory.
+		searched := !filepath.IsAbs(name) || strings.Contains(name, "$")
+		if searched && bases[filepath.Base(name)] || slices.ContainsFunc(keys, func(key string) bool { return mapped[key] }) {
 			return fmt.Errorf("CSM was started with %s loaded, which can change every answer CSM gets", name)
 		}
 	}

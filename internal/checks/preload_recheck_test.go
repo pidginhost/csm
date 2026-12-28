@@ -455,25 +455,6 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 			t.Errorf("a missing file or directory blocked the other entries: %v", err)
 		}
 	})
-	t.Run("the same path has two mapped inodes", func(t *testing.T) {
-		h := newPreloadHost(t)
-		mapped(t, h.dir, libc)
-		current, err := os.ReadFile(preloadMaps)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path, err := filepath.EvalSymlinks(libc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		old := "7f1-7f2 r-xp 00000000 fd:01 1 " + path + " (deleted)\n"
-		for _, data := range []string{old, old + string(current), string(current) + old} {
-			putFile(t, preloadMaps, data)
-			if err := preloadLoaded([]string{libc}, nil); err == nil || !strings.Contains(err.Error(), libc) {
-				t.Errorf("did not refuse a conflicting mapping: %v", err)
-			}
-		}
-	})
 	t.Run("compressed journal entries", func(t *testing.T) {
 		h := newPreloadHost(t)
 		dir := filepath.Dir(libc)
@@ -534,20 +515,19 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 			}
 		}
 	})
-	t.Run("cannot be inspected while other code is loaded", func(t *testing.T) {
+	t.Run("cannot be inspected but has the name of loaded code", func(t *testing.T) {
 		h := newPreloadHost(t)
 		loop := h.dir + "/loop.so"
 		if err := os.Symlink(loop, loop); err != nil {
 			t.Fatal(err)
 		}
-		other := h.library(t, "other.so")
-		for _, name := range []string{"/$PLATFORM.so", "x.so", loop, h.dir + "/gone.so"} {
-			mapped(t, h.dir, libc, other)
+		for _, name := range []string{"/$LIB/other.so", "other.so", loop, h.dir + "/gone.so"} {
+			path := filepath.Join(h.dir, filepath.Base(name))
+			lines := fmt.Sprintf("7f1-7f2 r-xp 00000000 fd:01 1 %s\n7f1-7f2 r-xp 00000000 fd:01 2 %s (deleted)\n", libc, path)
+			putFile(t, h.dir+"/maps", lines)
+			preloadMaps = h.dir + "/maps"
 			if err := preloadLoaded([]string{libc, name}, nil); err == nil || !strings.Contains(err.Error(), name) {
 				t.Errorf("%s: %v, want a refusal", name, err)
-			}
-			if err := preloadLoaded([]string{libc, name}, []string{other}); err != nil {
-				t.Errorf("%s beside a known entry: %v", name, err)
 			}
 		}
 	})
@@ -662,6 +642,49 @@ func TestPreloadHarmlessEntryDoesNotShieldAnother(t *testing.T) {
 			putFile(t, preloadMaps, string(real)+
 				fmt.Sprintf("7f1-7f2 r-xp 00000000 fd:01 %d %s/known.so\n", fileInode(t, h.dir+"/known.so"), h.dir)+
 				"7f1-7f2 r--s 00000000 fd:01 98 "+h.dir+"/state.db\n")
+			removed, _ := h.respond(t, st)
+			if len(removed) != 1 || !strings.Contains(removed[0], liar) || strings.Contains(h.content(t), liar) {
+				t.Errorf("removed %q, content %q", removed, h.content(t))
+			}
+		})
+	}
+}
+
+// A package update leaves the old libraries loaded until CSM restarts. None of
+// them comes from the list, so no entry may use them to protect another.
+func TestPreloadPackageUpdateDoesNotShieldAnEntry(t *testing.T) {
+	oldProgram := preloadProgram
+	t.Cleanup(func() { preloadProgram = oldProgram })
+	preloadProgram = "/bin/sh"
+	var libc string
+	for path := range systemLibraries() {
+		if base := filepath.Base(path); strings.HasPrefix(base, "libc.so.") || strings.HasPrefix(base, "libc-") {
+			libc = path
+		}
+	}
+	if libc == "" {
+		t.Fatal("no C library to list")
+	}
+	journal := filepath.Join(filepath.Dir(libc), "libsystemd.so.0.0.1")
+	real, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, entry := range map[string]string{
+		"missing": "/nonexistent/x.so", "bare name": "x.so", "below a file": "/etc/passwd/x.so",
+		"variable": "/$LIB/x.so", "updated library": libc,
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := preloadMaps
+			t.Cleanup(func() { preloadMaps = old })
+			h, st, _, _, known := preloadAttack(t, almaHost)
+			liar := h.library(t, "liar.so")
+			h.owned, h.liars = []string{libc}, []string{liar}
+			putFile(t, h.file, known+entry+"\n"+liar+"\n")
+			preloadMaps = filepath.Join(h.dir, "maps")
+			putFile(t, preloadMaps, string(real)+
+				"7f1-7f2 r-xp 00000000 fd:01 7 "+libc+" (deleted)\n"+
+				"7f1-7f2 r-xp 00000000 fd:01 8 "+journal+" (deleted)\n")
 			removed, _ := h.respond(t, st)
 			if len(removed) != 1 || !strings.Contains(removed[0], liar) || strings.Contains(h.content(t), liar) {
 				t.Errorf("removed %q, content %q", removed, h.content(t))
