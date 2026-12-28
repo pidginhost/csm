@@ -901,8 +901,8 @@ function csm_shield_items($s, $close) {
             $key = isset($item['k']) ? $item['k'] : '*';
             if (csm_shield_index($key)) {
                 $next = (int) substr($key, 1) + 1;
-                // Since PHP 8.3 even a negative first index sets the next free number.
-                $n = $n === null && $next < 0 && version_compare(PHP_VERSION, '8.3', '>=') ? $next : max((int) $n, $next);
+                // Since PHP 8.0 even a negative first index in a list sets the next number.
+                $n = $n === null && $next < 0 && version_compare(PHP_VERSION, '8.0', '>=') ? $next : max((int) $n, $next);
             }
             $s->i++;
             $item = csm_shield_expression($s, 0);

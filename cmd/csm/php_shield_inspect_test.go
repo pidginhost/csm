@@ -38,7 +38,7 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 	if err = os.WriteFile(shield, []byte(shieldContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The next index after a negative key changed in PHP 8.3.
+	// The next index after a negative key in a list changed in PHP 8.0.
 	nextIndex, err := exec.Command("php", "-r", `$a = array(-5 => 'x', 'y'); end($a); echo key($a);`).Output()
 	if err != nil {
 		t.Fatal(err)
