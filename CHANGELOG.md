@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Accounts can no longer replace PHP Shield on sites served by Apache's PHP module when the lock is enabled.
 - PHP scans now report downloaded text used to define a function's parameters as well as its body.
 - CSM explains why it cannot disable PHP Shield on Apache and keeps registered security plugins active.
+- Unreadable CMS settings now affect only the checks for that CMS at that site.
 
 ### Changed
 

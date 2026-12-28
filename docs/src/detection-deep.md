@@ -684,6 +684,8 @@ WordPress and the other CMS scans share one directory search per scan and accoun
 
 CSM still checks known direct sites if the search reaches a limit. A limit, read error or interruption leaves discovery incomplete. Earlier findings for the affected sites stay open, including findings recorded under a site alias. A recheck cannot clear a finding on the strength of a partial inventory.
 
+Each CMS scan checks only its own installation files. An unreadable Drupal settings file, for example, leaves the Drupal site unchecked without delaying WordPress checks. If CSM cannot verify a direct site alias, it skips that alias and keeps its earlier findings.
+
 The `db_objects`, `admin_overlap`, `credential_reuse`, `wp_core` and plugin checks find installs the same way, and so do their fixers and re-checks. A finding raised here can therefore always be located again by the code that resolves it.
 
 `db_objects`, `admin_overlap` and `credential_reuse` read WordPress tables with the login from `wp-config.php`, on the MySQL server CSM administers. They ignore `DB_HOST`. A site whose login fails there counts as not read. Re-checks of `db_content` findings use the login and the host of the site.

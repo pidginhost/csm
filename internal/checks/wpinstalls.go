@@ -291,13 +291,11 @@ func (index *cmsInventory) readPanel(ctx context.Context, scope string) {
 			wpConfig, err := d.resolve(mappedConfig)
 			if err != nil {
 				if errors.Is(err, errWPDocrootMissing) {
-					// A link containing ".." can resolve differently from
-					// its cleaned form. A missing WordPress config alone
-					// cannot establish the absence of another CMS.
-					if _, statErr := osFS.Lstat(mappedConfig); errors.Is(statErr, fs.ErrNotExist) {
-						if _, dirErr := osFS.Stat(root); errors.Is(dirErr, fs.ErrNotExist) {
-							continue
-						}
+					// The kernel may resolve a link containing ".." differently
+					// from its cleaned form. Check the original directory too.
+					if _, dirErr := osFS.Stat(root); errors.Is(dirErr, fs.ErrNotExist) {
+						index.missing = append(index.missing, root)
+						continue
 					}
 				}
 				d.addUnresolved(root)
@@ -342,7 +340,15 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		return wpDiscovery{incomplete: true}
 	}
 	index := lookupCMSInventory(ctx, scope)
-	d := index.discovery("wp-config.php")
+	d, nested := index.discovery(ctx, "wp-config.php")
+	for _, root := range index.missing {
+		if ctx.Err() != nil {
+			return wpDiscovery{incomplete: true}
+		}
+		if _, err := osFS.Lstat(filepath.Join(root, "wp-config.php")); !errors.Is(err, fs.ErrNotExist) {
+			d.addUnresolved(root)
+		}
+	}
 	seen := make(map[string]bool)
 	add := func(path, owner string, state servedState, missingIsIncomplete bool) {
 		if seen[path] {
@@ -462,7 +468,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 	if ctx.Err() != nil {
 		return wpDiscovery{incomplete: true}
 	}
-	for _, path := range index.files["wp-config.php"] {
+	for _, path := range nested {
 		if ctx.Err() != nil {
 			return wpDiscovery{incomplete: true}
 		}
