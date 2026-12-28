@@ -19,7 +19,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - The service audit no longer suggests disabling firewalld.
 - The security update check no longer calls a repository outdated when its last refresh found nothing new.
-- CSM warns about unsafe DNF package indexes and still lists updates from other repositories when an index is missing.
 - Debian and Ubuntu releases newer than CSM knows no longer get false Critical alerts for permissions their packages ship.
 
 ## [4.25.0] - 2026-12-28

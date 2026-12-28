@@ -454,7 +454,9 @@ func TestDNFRejectsInvalidCachedAdvisories(t *testing.T) {
 	}
 }
 
-func TestDNFRejectsUnsafePrimaryMetadata(t *testing.T) {
+// dnf refuses these files itself. They must neither stop the check, which
+// would hide the updates of every other repository, nor confirm a refresh.
+func TestDNFUnsafePrimaryIsLeftToDNF(t *testing.T) {
 	dir := t.TempDir()
 	valid := filepath.Join(dir, "cached")
 	if err := os.WriteFile(valid, []byte("metadata"), 0o600); err != nil {
@@ -476,21 +478,23 @@ func TestDNFRejectsUnsafePrimaryMetadata(t *testing.T) {
 		}
 		return os.Lstat(path)
 	}})
-	// A usable variant must not hide an unsafe one. Its refresh time
-	// still identifies the active copy after a repository URL change.
-	for _, tc := range []struct{ primary, zck string }{
-		{"../other.gz", "cached"},
-		{"cached", "repomd.xml"},
-		{"cached", "linked.zck"},
-		{"directory", "cached"},
-		{"unreadable.gz", "cached"},
+	for _, tc := range []struct {
+		primary, zck string
+		want         time.Time
+	}{
+		{"../other.gz", "cached", stamp},
+		{"../cached", "missing", time.Time{}},
+		{"cached", "repomd.xml", stamp},
+		{"missing", "linked.zck", time.Time{}},
+		{"directory", "missing", time.Time{}},
+		{"unreadable.gz", "cached", stamp},
 	} {
 		t.Run(tc.primary+"/"+tc.zck, func(t *testing.T) {
 			index := fmt.Sprintf(`<repomd><data type="primary"><location href="repodata/%s"/></data><data type="primary_zck"><location href="repodata/%s"/></data></repomd>`, tc.primary, tc.zck)
 			if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, refreshed, err := readRepoIndex(dir); err == nil || !refreshed.Equal(stamp) {
+			if _, refreshed, err := readRepoIndex(dir); err != nil || !refreshed.Equal(tc.want) {
 				t.Fatalf("refresh %v, error %v", refreshed, err)
 			}
 		})

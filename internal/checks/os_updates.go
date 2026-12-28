@@ -288,41 +288,29 @@ func readRepoIndex(dir string) (advisories bool, refreshed time.Time, err error)
 	}
 	var advisoryListed, invalid bool
 	for _, data := range index.Data {
-		var primary bool
-		switch data.Type {
-		case "primary", "primary_zck":
-			primary = true
-		case "updateinfo", "updateinfo_zck":
-			advisoryListed = true
-		default:
+		primary := data.Type == "primary" || data.Type == "primary_zck"
+		if !primary && data.Type != "updateinfo" && data.Type != "updateinfo_zck" {
 			continue
 		}
 		name := filepath.Base(data.Location.Href)
-		if data.Location.Href != "repodata/"+name || name == "." || name == ".." || name == "repomd.xml" {
-			invalid = true
-			continue
-		}
+		local := data.Location.Href == "repodata/"+name && name != "." && name != ".." && name != "repomd.xml"
 		st, statErr := osFS.Lstat(filepath.Join(dir, name))
-		switch {
-		case errors.Is(statErr, os.ErrNotExist):
-			// Fedora advertises both zstd and zchunk but may cache only one.
-			continue
-		case statErr != nil || !st.Mode().IsRegular():
-			invalid = true
-		case primary:
-			// Let dnf omit a repository with a missing or empty primary
-			// file. Only a usable file can confirm a refresh.
-			if st.Size() > 0 && st.ModTime().After(refreshed) {
+		usable := local && statErr == nil && st.Mode().IsRegular() && st.Size() > 0
+		if primary {
+			// dnf checks this file itself and leaves out a repository it
+			// cannot load. An error here would hide the updates of all others.
+			if usable && st.ModTime().After(refreshed) {
 				refreshed = st.ModTime()
 			}
-		case st.Size() == 0:
-			invalid = true
-		default:
-			advisories = true
+			continue
 		}
+		advisoryListed = true
+		advisories = advisories || usable
+		// Fedora advertises both zstd and zchunk but may cache only one.
+		invalid = invalid || !usable && (!local || !errors.Is(statErr, os.ErrNotExist))
 	}
 	if invalid || advisoryListed && !advisories {
-		return false, refreshed, errors.New("missing or invalid repository metadata")
+		return false, refreshed, errors.New("missing or invalid advisory metadata")
 	}
 	return advisories, refreshed, nil
 }
