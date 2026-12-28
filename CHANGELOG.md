@@ -15,6 +15,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM recognizes Oracle Linux, Amazon Linux 2023 and compatible derivatives using their own distribution IDs and support dates.
 - Fedora and Oracle Linux hosts get a warning when a newer installed kernel, including Oracle's Unbreakable Enterprise Kernel, waits for a reboot.
 
+### Changed
+
+- Test reports now show fresh package times for race detection and coverage separately.
+
 ### Fixed
 
 - The service audit no longer suggests disabling firewalld.
