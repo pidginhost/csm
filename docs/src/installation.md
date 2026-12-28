@@ -16,7 +16,7 @@ Install CSM from the signed APT or DNF repository. That is the recommended metho
 | Platform | Web server | Package | Notes |
 |----------|-----------|---------|-------|
 | AlmaLinux / Rocky / RHEL / CloudLinux / CentOS Stream 8+ | Apache (`httpd`), Nginx, LiteSpeed, or none | .rpm | Host, web, and mail checks for the detected stack, with `rpm -V` package integrity. |
-| Fedora Server (experimental) | Apache (`httpd`), Nginx or none | .rpm | DNF5, RPM integrity and the distribution’s own support date. |
+| Fedora Server (experimental) | Apache (`httpd`), Nginx or none | .rpm | DNF5, RPM integrity and the distribution's own support date. |
 | Ubuntu 20.04+ / Debian 11+ | Apache (`apache2`), Nginx, LiteSpeed, or none | .deb | Same, with `debsums`/`dpkg --verify` in place of `rpm -V`. |
 | cPanel/WHM on CloudLinux / AlmaLinux / Rocky / Ubuntu | Apache (EA4) or LiteSpeed, with or without ea-nginx | .rpm or .deb | Adds cPanel account, WordPress, Exim, and WHM plugin coverage. |
 
