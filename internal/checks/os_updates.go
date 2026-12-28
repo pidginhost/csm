@@ -286,42 +286,43 @@ func readRepoIndex(dir string) (advisories bool, refreshed time.Time, err error)
 	if err != nil || truncated || xml.Unmarshal(raw, &index) != nil {
 		return false, time.Time{}, errors.New("invalid repository metadata")
 	}
-	var listed, invalid bool
+	var advisoryListed, invalid bool
 	for _, data := range index.Data {
 		var primary bool
 		switch data.Type {
 		case "primary", "primary_zck":
-			// dnf itself leaves out a repository whose primary file is
-			// damaged and still answers for the others.
 			primary = true
 		case "updateinfo", "updateinfo_zck":
-			listed = true
+			advisoryListed = true
 		default:
 			continue
 		}
 		name := filepath.Base(data.Location.Href)
 		if data.Location.Href != "repodata/"+name || name == "." || name == ".." || name == "repomd.xml" {
-			invalid = invalid || !primary
+			invalid = true
 			continue
 		}
 		st, statErr := osFS.Lstat(filepath.Join(dir, name))
-		// Fedora advertises both zstd and zchunk. Either may be absent, but
-		// every cached advisory file must be usable regardless of XML order.
-		if errors.Is(statErr, os.ErrNotExist) {
+		switch {
+		case errors.Is(statErr, os.ErrNotExist):
+			// Fedora advertises both zstd and zchunk but may cache only one.
 			continue
-		}
-		if statErr != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-			invalid = invalid || !primary
-			continue
-		}
-		if !primary {
+		case statErr != nil || !st.Mode().IsRegular():
+			invalid = true
+		case primary:
+			// Let dnf omit a repository with a missing or empty primary
+			// file. Only a usable file can confirm a refresh.
+			if st.Size() > 0 && st.ModTime().After(refreshed) {
+				refreshed = st.ModTime()
+			}
+		case st.Size() == 0:
+			invalid = true
+		default:
 			advisories = true
-		} else if st.ModTime().After(refreshed) {
-			refreshed = st.ModTime()
 		}
 	}
-	if invalid || listed && !advisories {
-		return false, refreshed, errors.New("missing or invalid advisory metadata")
+	if invalid || advisoryListed && !advisories {
+		return false, refreshed, errors.New("missing or invalid repository metadata")
 	}
 	return advisories, refreshed, nil
 }
