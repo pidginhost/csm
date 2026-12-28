@@ -239,6 +239,9 @@ function csm_shield_inspect_tokens(&$tokens, $count, &$facts) {
         'usort' => 1, 'uasort' => 1, 'uksort' => 1, 'preg_replace_callback' => 1, 'iterator_apply' => 1);
     $qualified = defined('T_NAME_FULLY_QUALIFIED') ? constant('T_NAME_FULLY_QUALIFIED') : -1;
     $relative = defined('T_NAME_RELATIVE') ? constant('T_NAME_RELATIVE') : -1;
+    // PHP 5.2 has no namespace tokens.
+    $namespace = defined('T_NAMESPACE') ? constant('T_NAMESPACE') : -1;
+    $separator = defined('T_NS_SEPARATOR') ? constant('T_NS_SEPARATOR') : -1;
     $pass = csm_shield_pass();
 
     // The server sets these, not the visitor.
@@ -254,9 +257,9 @@ function csm_shield_inspect_tokens(&$tokens, $count, &$facts) {
         unset($tokens[$i]);
         if (!is_array($token)) {
             // Only a complete key counts, not the start of an expression.
-            if ($token === ']' && $key === count($code) - 1) $code[$key - 2][1] = '$_SERVER_FIXED';
+            if (($token === ']' || $token === '}') && $key === count($code) - 1) $code[$key - 2][1] = '$_SERVER_FIXED';
             // namespace { ... } returns to the global namespace.
-            if ($token === '{' && $code && $code[count($code) - 1][0] === T_NAMESPACE) $named = false;
+            if ($token === '{' && $code && $code[count($code) - 1][0] === $namespace) $named = false;
             $code[] = array(0, $token);
             continue;
         }
@@ -283,8 +286,8 @@ function csm_shield_inspect_tokens(&$tokens, $count, &$facts) {
             if ($name !== '' && $name[0] === '_' && csm_shield_is_request('$' . strtoupper($name))) {
                 $prev = $code ? $code[count($code) - 1][1] : '';
                 $var = count($code) > 1 ? $code[count($code) - 2][1] : '';
-                if (($prev === '[' && $var === '$GLOBALS') || ($prev === '{' && $var === '$')) $facts['request'] = true;
-            } elseif (isset($fixed[$name]) && count($code) > 1 && $code[count($code) - 1][1] === '[' &&
+                if ((($prev === '[' || $prev === '{') && $var === '$GLOBALS') || ($prev === '{' && $var === '$')) $facts['request'] = true;
+            } elseif (isset($fixed[$name]) && count($code) > 1 && in_array($code[count($code) - 1][1], array('[', '{'), true) &&
                 $code[count($code) - 2][1] === '$_SERVER') {
                 $key = count($code);
             }
@@ -293,11 +296,11 @@ function csm_shield_inspect_tokens(&$tokens, $count, &$facts) {
         // Before PHP 8 a leading backslash is a separate token. Keep the
         // wrapper together so nested calls have the same boundaries.
         $n = count($code);
-        if ($n && $code[$n - 1][0] === T_NAMESPACE && $id !== T_NS_SEPARATOR) $named = true;
-        if ($id === T_STRING && $n && $code[$n - 1][0] === T_NS_SEPARATOR && isset($pass[strtolower($text)]) &&
-            ($n === 1 || ($code[$n - 2][0] !== T_STRING && ($code[$n - 2][0] !== T_NAMESPACE || !$named)))) {
+        if ($n && $code[$n - 1][0] === $namespace && $id !== $separator) $named = true;
+        if ($id === T_STRING && $n && $code[$n - 1][0] === $separator && isset($pass[strtolower($text)]) &&
+            ($n === 1 || ($code[$n - 2][0] !== T_STRING && ($code[$n - 2][0] !== $namespace || !$named)))) {
             array_pop($code);
-            if ($n > 1 && $code[$n - 2][0] === T_NAMESPACE) array_pop($code);
+            if ($n > 1 && $code[$n - 2][0] === $namespace) array_pop($code);
             $text = '\\' . $text;
         } elseif ($id === $relative && !$named && isset($pass[strtolower(substr($text, 10))])) {
             // Outside a namespace, namespace\name is the global function.
@@ -317,8 +320,8 @@ function csm_shield_inspect_tokens(&$tokens, $count, &$facts) {
         $id = $code[$i][0];
         $text = $code[$i][1];
         $next = $code[$i + 1][1];
-        if ($text === '(') $groups[] = $i;
-        if ($text === ')' && $groups) $code[array_pop($groups)][2] = $i;
+        if ($text === '(' || $text === '[' || $text === '#[') $groups[] = $i;
+        if (($text === ')' || $text === ']') && $groups) $code[array_pop($groups)][2] = $i;
         // Two functions may use one variable name for different things.
         if ($id === T_FUNCTION && $code[$i + ($next === '&' ? 2 : 1)][1] !== '(' &&
             ($i === 0 || $code[$i - 1][0] !== T_USE)) {
@@ -339,7 +342,7 @@ function csm_shield_inspect_tokens(&$tokens, $count, &$facts) {
                 if ($code[$j + 1][1] !== ',') break;
             }
         }
-        if ($id === T_NAMESPACE && $next !== '\\') $facts['namespace'] = $next !== '{';
+        if ($id === $namespace && $next !== '\\') $facts['namespace'] = $next !== '{';
         if ($id === T_VARIABLE) {
             if (csm_shield_is_request($text)) $facts['request'] = true;
         } elseif ($text === "\x60") {
@@ -388,7 +391,7 @@ function csm_shield_is_request($name) {
 function csm_shield_global_call($code, $i, $namespace) {
     if ($i === 0) return true;
     $previous = $code[$i - 1][0];
-    if ($previous === T_NS_SEPARATOR) {
+    if (defined('T_NS_SEPARATOR') && $previous === T_NS_SEPARATOR) {
         return $i === 1 || ($code[$i - 2][0] !== T_STRING && ($code[$i - 2][0] !== T_NAMESPACE || !$namespace));
     }
     return $previous !== T_OBJECT_OPERATOR && $previous !== T_DOUBLE_COLON && $previous !== T_FUNCTION && $previous !== T_NEW &&
@@ -397,7 +400,7 @@ function csm_shield_global_call($code, $i, $namespace) {
 
 /** Functions that return the text they are given. */
 function csm_shield_pass() {
-    return array_flip(array('trim', 'ltrim', 'rtrim', 'stripslashes', 'strtolower', 'strval', 'urldecode', 'rawurldecode',
+    return array_flip(array('trim', 'ltrim', 'rtrim', 'stripslashes', 'strtolower', 'strtoupper', 'strval', 'urldecode', 'rawurldecode',
         'base64_decode', 'str_rot13', 'strrev', 'hex2bin', 'htmlspecialchars', 'html_entity_decode'));
 }
 
@@ -430,7 +433,9 @@ function csm_shield_argument_end($code, $j) {
  *   x  keys written after the last unknown key in this array
  *   y  what the keys of an array can be
  *   o  keys in insertion order, false for a key missing from some choices
+ *   n  the next numeric index of a known literal, null before its first integer key
  *   k  a literal, as an array key
+ *   c  the role of a first-class callable in a pipe
  */
 function csm_shield_follow($code, $last, $scopes, $calls, &$facts) {
     $s = new stdClass();
@@ -486,8 +491,10 @@ function csm_shield_statements($s, $body) {
 function csm_shield_expression($s, $min) {
     static $levels = array('or' => 8, 'xor' => 9, 'and' => 10, '?' => 20, '??' => 25, '||' => 30, '&&' => 35,
         '|' => 40, '^' => 40, '&' => 40, '==' => 45, '!=' => 45, '===' => 45, '!==' => 45, '<>' => 45, '<=>' => 45,
-        '<' => 50, '<=' => 50, '>' => 50, '>=' => 50, '|>' => 55, '.' => 60, '<<' => 65, '>>' => 65, '+' => 70, '-' => 70,
+        '<' => 50, '<=' => 50, '>' => 50, '>=' => 50, '|>' => 55, '<<' => 65, '>>' => 65, '+' => 70, '-' => 70,
         '*' => 80, '/' => 80, '%' => 80, 'instanceof' => 90, '**' => 95);
+    // Before PHP 8, concatenation tied with addition and bound more tightly than shifts.
+    if (!isset($levels['.'])) $levels['.'] = version_compare(PHP_VERSION, '8.0', '<') ? $levels['+'] : 60;
     $at = $s->i;
     $node = csm_shield_operand($s);
     if ($s->i === $at) return $node;
@@ -504,14 +511,18 @@ function csm_shield_expression($s, $min) {
             // All defaults contribute possible values, so a chain can fold from the left.
             csm_shield_either($node, csm_shield_expression($s, 26));
         } elseif ($operator === '.') {
-            csm_shield_join($node, csm_shield_expression($s, 61));
+            csm_shield_join($node, csm_shield_expression($s, $levels['.'] + 1));
         } elseif ($operator === '|>') {
-            // The right side is called with the left side.
-            // A function named by fixed text may return its input, as trim does.
-            for ($at = $s->i; $s->code[$at][1] === '(' || $s->code[$at][1] === '@';) $at++;
-            $call = isset($s->calls[$at]) ? $s->calls[$at] : ($s->code[$at][0] === T_CONSTANT_ENCAPSED_STRING ? 'text' : '');
-            csm_shield_call($s, csm_shield_expression($s, 56));
-            if ($call !== '' && $call !== 'text' && $call !== 'assert' && (int) $call === 0) csm_shield_call($s, $node);
+            // Only the complete right operand names the callable. A lookup can
+            // return a fixed callback even when its input comes from the request.
+            $right = csm_shield_expression($s, $levels[$operator] + 1);
+            csm_shield_call($s, $right);
+            $call = isset($right['c']) ? $right['c'] : null;
+            if (isset($right['k']) && $right['k'] !== '*') {
+                $pass = csm_shield_pass();
+                if (isset($pass[strtolower(ltrim(substr($right['k'], 1), '\\'))])) $call = 'text';
+            }
+            if ($call === 0) csm_shield_call($s, $node);
             $node = array('v' => $call === 'text' ? $node['v'] : array('#U' => 1));
         } elseif ($levels[$operator] === 40 || $operator === '+') {
             // Texts combine bit by bit, and arrays add up.
@@ -595,7 +606,7 @@ function csm_shield_operand($s) {
     } elseif (in_array($id, array(T_ISSET, T_EMPTY, T_EXIT, T_EVAL), true)) {
         $s->i++;
         if ($s->code[$s->i][1] === '(') csm_shield_arguments($s);
-    } elseif ($id === T_STRING || $id === T_NS_SEPARATOR || $id === T_NAMESPACE || $id === T_STATIC ||
+    } elseif ($id === T_STRING || $id === T_STATIC || (defined('T_NAMESPACE') && ($id === T_NS_SEPARATOR || $id === T_NAMESPACE)) ||
         ($id !== 0 && $text !== '' && ($text[0] === '\\' || strpos($text, '\\') || strncmp($text, '__', 2) === 0))) {
         $node = csm_shield_name($s);
     } else {
@@ -608,6 +619,11 @@ function csm_shield_operand($s) {
     if ($operator === '=' || $operator === '??=') {
         $s->i++;
         $value = csm_shield_expression($s, 15);
+        if ($operator === '=' && isset($node['t']) && $s->code[$s->i][1] === ';') {
+            csm_shield_number_write($s, $start, $node, $value);
+        } else {
+            unset($s->append);
+        }
         csm_shield_assign($s, $node, $value);
         if ($operator === '=') $node = $value;
         else csm_shield_either($node, $value);
@@ -619,6 +635,7 @@ function csm_shield_operand($s) {
         if ($operator === '.=') csm_shield_join($node, $value);
         elseif (in_array($operator, array('+=', '|=', '&=', '^='), true)) csm_shield_bits($node, $operator[0], $value);
         else $node = $none;
+        unset($s->append);
         csm_shield_assign($s, $target, $node);
     }
     if ($lost) {
@@ -709,6 +726,16 @@ function csm_shield_postfix($s, $node, $calling) {
                 $request = csm_shield_is_request($name);
                 $node = $text === '::' ? csm_shield_static_property('[' . substr($name, 1)) : csm_shield_pick($node, '*');
                 if ($request) $node = csm_shield_postfix($s, array('v' => array('#A' => 1)), false);
+                elseif ($text === '->' && version_compare(PHP_VERSION, '7.0', '<')) {
+                    // PHP 5 reads $o->$name[0] as $o->{$name[0]}.
+                    while ($s->code[$s->i][1] === '[' || ($s->code[$s->i][0] === 0 && $s->code[$s->i][1] === '{')) {
+                        $at = $s->i;
+                        if (csm_shield_key($s, $s->code[$at][1] === '[' ? ']' : '}') === null) {
+                            $s->i = $at;
+                            break;
+                        }
+                    }
+                }
             } elseif ($name === '{' || $name === '$') {
                 $key = '*';
                 if ($name === '{') $s->i--;
@@ -747,15 +774,20 @@ function csm_shield_postfix($s, $node, $calling) {
 
 /** Read a constant, class or function name, and the call when arguments follow. */
 function csm_shield_name($s) {
-    while ($s->code[$s->i][0] === T_NS_SEPARATOR || $s->code[$s->i][0] === T_NAMESPACE) $s->i++;
+    while (defined('T_NAMESPACE') && ($s->code[$s->i][0] === T_NS_SEPARATOR || $s->code[$s->i][0] === T_NAMESPACE)) $s->i++;
     $at = $s->i++;
-    while ($s->code[$s->i][0] === T_NS_SEPARATOR) {
+    while (defined('T_NS_SEPARATOR') && $s->code[$s->i][0] === T_NS_SEPARATOR) {
         $at = $s->i + 1;
         $s->i += 2;
     }
     $node = array('v' => array('#U' => 1));
     if ($s->code[$s->i][1] !== '(') {
         if ($s->code[$at][0] === T_STRING) $node['k'] = csm_shield_literal($s->code[$at]);
+        return $node;
+    }
+    if ($s->code[$s->i + 1][1] === '...' && $s->code[$s->i + 2][1] === ')') {
+        if (isset($s->calls[$at])) $node['c'] = $s->calls[$at];
+        $s->i += 3;
         return $node;
     }
     $arguments = csm_shield_arguments($s);
@@ -789,6 +821,8 @@ function csm_shield_assert_text($values) {
 
 /** Read arguments, parameters or a condition. Keep each label, value and earliest position. */
 function csm_shield_arguments($s) {
+    // A call on the right of an append can change the array before PHP writes to it.
+    unset($s->append);
     $found = array();
     $label = '';
     $position = '';
@@ -845,9 +879,52 @@ function csm_shield_index($key) {
     return $key[0] === '[' && (string) (int) $number === $number;
 }
 
+function csm_shield_next_index($n, $key) {
+    $next = (int) substr($key, 1) + 1;
+    // PHP 8.0 started counting from a negative first index in a literal.
+    if ($n === null && $next < 0 && version_compare(PHP_VERSION, '8.0', '>=')) return $next;
+    return max((int) $n, $next);
+}
+
+/** Only consecutive writes to the same array have a predictable append index. */
+function csm_shield_number_write($s, $at, &$to, $from) {
+    // A nested write finishes first and can move the outer append.
+    if (isset($s->append) && $s->append[0] !== $at) unset($s->append);
+    if ($s->code[$at][0] !== T_VARIABLE) return;
+    if (isset($from['o']) && array_key_exists('n', $from) && strpos($to['t'], "\0") === false) {
+        // A single statement after an unbraced if or loop need not run.
+        if ($at && $s->code[$at - 1][0] !== T_OPEN_TAG && !in_array($s->code[$at - 1][1], array(';', '{'), true)) return;
+        $s->append = array($s->i + 1, $to['t'], $from['n']);
+        return;
+    }
+    if (!isset($s->append)) return;
+    list(, $name, $n) = $s->append;
+    $path = explode("\0", $to['t']);
+    if (count($path) !== 2 || $path[0] !== $name) return;
+    $key = $path[1];
+    if ($key === '+') $to['t'] = $name . "\0[" . (int) $n++;
+    elseif ($key[0] !== '[') return;
+    elseif (csm_shield_index($key)) $n = csm_shield_next_index($n, $key);
+    $s->append = array($s->i + 1, $name, $n);
+}
+
 /** A union can add items after an optional key, so their positions can vary. */
 function csm_shield_ordered($node) {
     return isset($node['o']) && (!isset($node['v']['#N']) || !in_array(false, $node['o'], true));
+}
+
+/** A following offset, call or operator belongs to the expression reader. */
+function csm_shield_nested_list($s, $close) {
+    $open = $s->i;
+    list($id, $text) = $s->code[$open];
+    if ($id === T_ARRAY || $id === T_LIST) {
+        if ($s->code[++$open][1] !== '(') return null;
+    } elseif ($text !== '[') return null;
+    if (!isset($s->code[$open][2])) return null;
+    $after = $s->code[$s->code[$open][2] + 1][1];
+    if ($after !== ',' && $after !== $close) return null;
+    $s->i = $open + 1;
+    return $text === '[' ? ']' : ')';
 }
 
 /** Read the items of an array or a list. */
@@ -856,24 +933,60 @@ function csm_shield_items($s, $close) {
     static $fixed = array('#L' => 1, '#E' => 1, '#U' => 1);
     // Share empty arrays until the first item returns, even for deeply nested lists.
     static $initial = array('v' => array('#U' => 1), 'i' => array(), 'u' => array('v' => array()), 'y' => array());
+    $parents = array();
     $node = $initial;
     $order = array();
     $n = null;
-    $known = true;
-    $empty = true;
-    for ($s->i++; $s->i < $s->last && $s->code[$s->i][1] !== $close;) {
-        $at = $s->i;
-        if ($s->code[$at][1] === ',') {
-            // A list can leave out a target.
-            if ($empty) $n++;
-            $empty = true;
-            $s->i++;
-            continue;
+    $known = $empty = true;
+    $s->i++;
+    while (true) {
+        if ($s->i >= $s->last || $s->code[$s->i][1] === $close) {
+            if ($known) {
+                $node['o'] = $order;
+                if (!in_array(false, $order, true)) {
+                    // Before PHP 8.3 only [] and array() started later writes
+                    // at zero. Even an unpack of no items counted as a literal.
+                    $blank = !$order && $s->code[$s->i - 1][1] === ($close === ']' ? '[' : '(');
+                    $node['n'] = $blank && version_compare(PHP_VERSION, '8.3', '<') ? 0 : $n;
+                }
+            }
+            csm_shield_end($s);
+            if (!$parents) return $node;
+            $item = $node;
+            list($node, $order, $n, $known, $close, $at, $spread, $key) = array_pop($parents);
+        } else {
+            $at = $s->i;
+            if ($s->code[$at][1] === ',') {
+                // A list can leave out a target.
+                if ($empty) $n++;
+                $empty = true;
+                $s->i++;
+                continue;
+            }
+            $spread = $s->code[$at][1] === '...';
+            if ($spread) $s->i++;
+            $key = null;
+            for (;;) {
+                // Each recursive expression takes a large native stack frame in PHP 5.2.
+                $inner = csm_shield_nested_list($s, $close);
+                if ($inner !== null) {
+                    $parents[] = array($node, $order, $n, $known, $close, $at, $spread, $key);
+                    $close = $inner;
+                    $node = $initial;
+                    $order = array();
+                    $n = null;
+                    $known = $empty = true;
+                    continue 2;
+                }
+                $item = csm_shield_expression($s, 0);
+                if ($spread || $key !== null || $s->code[$s->i][1] !== '=>') break;
+                $node['y'] += array_diff_key($item['v'], $fixed);
+                $key = isset($item['k']) ? $item['k'] : '*';
+                if (csm_shield_index($key)) $n = csm_shield_next_index($n, $key);
+                $s->i++;
+            }
         }
         $empty = false;
-        $spread = $s->code[$at][1] === '...';
-        if ($spread) $s->i++;
-        $item = csm_shield_expression($s, 0);
         if ($spread) {
             $node['y'] += csm_shield_keys($item);
             if (csm_shield_ordered($item)) {
@@ -896,17 +1009,7 @@ function csm_shield_items($s, $close) {
             }
             $item = csm_shield_pick($item, '*');
             $key = '*';
-        } elseif ($s->code[$s->i][1] === '=>') {
-            $node['y'] += array_diff_key($item['v'], $fixed);
-            $key = isset($item['k']) ? $item['k'] : '*';
-            if (csm_shield_index($key)) {
-                $next = (int) substr($key, 1) + 1;
-                // Since PHP 8.0 even a negative first index in a list sets the next number.
-                $n = $n === null && $next < 0 && version_compare(PHP_VERSION, '8.0', '>=') ? $next : max((int) $n, $next);
-            }
-            $s->i++;
-            $item = csm_shield_expression($s, 0);
-        } else {
+        } elseif ($key === null) {
             $key = $known ? '[' . (int) $n++ : '+';
         }
         // Items after an unknown key can have any number.
@@ -924,9 +1027,6 @@ function csm_shield_items($s, $close) {
         else unset($node['i'][$key]);
         if ($s->i === $at) $s->i++;
     }
-    csm_shield_end($s);
-    if ($known) $node['o'] = $order;
-    return $node;
 }
 
 /** Step over a closing token. Unfinished code has none. */
@@ -1038,7 +1138,8 @@ function csm_shield_new($s) {
         }
         $node = csm_shield_postfix($s, $node, false);
     } else {
-        while (in_array($s->code[$s->i][0], array(T_STRING, T_STATIC, T_NS_SEPARATOR, T_NAMESPACE), true) ||
+        while (in_array($s->code[$s->i][0], array(T_STRING, T_STATIC), true) ||
+            (defined('T_NAMESPACE') && $s->code[$s->i][0] === T_NAMESPACE) ||
             strpos($s->code[$s->i][1], '\\') !== false) $s->i++;
     }
     if ($s->code[$s->i][1] !== '(') return;
@@ -1069,6 +1170,19 @@ function csm_shield_key($s, $close) {
     return $whole && isset($node['k']) ? $node['k'] : '*';
 }
 
+/** Return the character an escape in double quotes stands for. */
+function csm_shield_escape($match) {
+    static $letters = array('\\' => '\\', '"' => '"', '$' => '$', 'n' => "\n", 't' => "\t", 'r' => "\r");
+    if ($match[1] !== '') return chr(octdec($match[1]) & 255);
+    if (isset($match[2]) && $match[2] !== '') return chr(hexdec($match[2]));
+    if (isset($match[3]) && $match[3] !== '') return version_compare(PHP_VERSION, '7.0', '<') ? $match[0] : chr(hexdec($match[3]));
+    if (isset($letters[$match[4]])) return $letters[$match[4]];
+    // Ask this PHP: \v, \f and \e came with later 5.x releases.
+    if ($match[4] === 'v') return "\v";
+    if ($match[4] === 'f') return "\f";
+    return $match[4] === 'e' ? "\e" : $match[0];
+}
+
 /** Return the key a literal stands for, or * when only running the code tells. */
 function csm_shield_literal($token) {
     if ($token[0] === T_NUM_STRING) return '[' . $token[1];
@@ -1093,9 +1207,9 @@ function csm_shield_literal($token) {
     $value = substr($token[2], $quote + 1, -1);
     if (strpos($value, '\\') !== false) {
         if ($token[2][$quote] === "'") $value = strtr($value, array("\\\\" => "\\", "\\'" => "'"));
-        elseif (preg_match('/\\\\(?:[0-7]|[xX][0-9a-fA-F]|u\{)/', $value)) return '*';
-        else $value = strtr($value, array("\\\\" => "\\", '\\"' => '"', '\\$' => '$', '\n' => "\n", '\t' => "\t",
-            '\r' => "\r", '\v' => "\x0b", '\f' => "\x0c", '\e' => "\x1b"));
+        // A character outside ASCII stays unknown.
+        elseif (preg_match('/\\\\u\{0*(?:[89a-fA-F][0-9a-fA-F]|[1-9a-fA-F][0-9a-fA-F]{2})/', $value)) return '*';
+        else $value = preg_replace_callback('/\\\\(?:([0-7]{1,3})|[xX]([0-9a-fA-F]{1,2})|u\{([0-9a-fA-F]+)\}|(.))/s', 'csm_shield_escape', $value);
     }
     return csm_shield_string_key($value);
 }
@@ -1180,7 +1294,7 @@ function csm_shield_add(&$a, $b, $union = false) {
 
 /** A choice retains the values but no longer denotes a single target or literal. */
 function csm_shield_either(&$a, $b, $union = false) {
-    unset($a['t'], $a['k']);
+    unset($a['t'], $a['k'], $a['c'], $a['n']);
     csm_shield_add($a, $b, $union);
 }
 
@@ -1203,7 +1317,15 @@ function csm_shield_join(&$a, $b) {
     $before = count($a['v']) <= count($fixed) && !array_diff_key($a['v'], $fixed);
     $after = !array_diff_key($b['v'], $fixed);
     $same = $a['v'] === $b['v'];
+    // Two literal strings can spell a single known function in a pipe.
+    if (isset($a['k'], $b['k']) && $a['k'] !== '*' && $b['k'] !== '*' &&
+        ($before || isset($a['v']['#E'])) && ($after || isset($b['v']['#E']))) {
+        $key = $a['k'];
+        unset($a['k']);
+        $key .= substr($b['k'], 1);
+    }
     $a = array('v' => $after ? array() : $a['v']);
+    if (isset($key)) $a['k'] = $key;
     if (!$before) {
         $a['v'] += $b['v'];
     } elseif (isset($b['v']['#A']) || isset($b['v']['#R']) || isset($b['v']['#P'])) {
@@ -1219,22 +1341,30 @@ function csm_shield_join(&$a, $b) {
 
 /** Give the variable, or the targets of the list, in $to what $from holds. */
 function csm_shield_assign($s, $to, $from) {
-    if (isset($to['t'])) {
+    $pending = array(array($to, $from));
+    while ($pending) {
+        list($to, $from) = array_pop($pending);
+        if (!isset($to['t'])) {
+            if (!empty($to['i'])) {
+                foreach ($to['i'] as $key => $item) {
+                    $pending[] = array($item, csm_shield_pick($from, $key[0] === '*' ? '*' : $key));
+                }
+            }
+            continue;
+        }
         if (isset($from['v']['#A']) || isset($from['v']['#R']) || isset($from['v']['#P'])) $s->facts['named'][$to['t']] = true;
         if (isset($from['v']['#S'])) $s->facts['sunk'][$to['t']] = true;
-    } elseif (empty($to['i'])) {
-        return;
-    }
-    // A later explicit key replaces only the earlier dynamic entries of this literal.
-    $unknown = '*';
-    if (isset($to['t']) && !empty($from['x'])) {
-        $unknown .= count($s->facts['overwritten']);
-        $s->facts['overwritten'][$unknown] = $from['x'];
-    }
-    foreach (isset($to['t']) ? (isset($from['i']) ? $from['i'] : array()) : $to['i'] as $key => $item) {
-        if ($key[0] === '*') $key = $unknown;
-        if (isset($to['t'])) csm_shield_assign($s, array('t' => $to['t'] . "\0" . $key), $item);
-        else csm_shield_assign($s, $item, csm_shield_pick($from, $key));
+        if (empty($from['i'])) continue;
+        // A later explicit key replaces only the earlier dynamic entries of this literal.
+        $unknown = '*';
+        if (!empty($from['x'])) {
+            $unknown .= count($s->facts['overwritten']);
+            $s->facts['overwritten'][$unknown] = $from['x'];
+        }
+        foreach ($from['i'] as $key => $item) {
+            if ($key[0] === '*') $key = $unknown;
+            $pending[] = array(array('t' => $to['t'] . "\0" . $key), $item);
+        }
     }
 }
 

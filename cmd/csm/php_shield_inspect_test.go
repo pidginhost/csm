@@ -38,12 +38,30 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 	if err = os.WriteFile(shield, []byte(shieldContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The next index after a negative key in a list changed in PHP 8.0.
-	nextIndex, err := exec.Command("php", "-r", `$a = array(-5 => 'x', 'y'); end($a); echo key($a);`).Output()
+	// Ask the running PHP about the expressions whose meaning changed. In
+	// particular a literal and a write to an empty array can number differently.
+	const probe = `$a = array(-5 => 'x', 'y'); end($a);
+echo key($a), " ";
+$a = array(); $a[-5] = 'x'; $a[] = 'y'; end($a);
+echo key($a), " ";
+$name = 'ab'; $o = (object) array('a' => 'x', 'ab' => array('y'));
+echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
+    (int) (strlen("\e") === 2), " ", (int) defined('T_ELLIPSIS'), " ", (int) defined('T_PIPE');`
+	out, err := exec.Command("php", "-r", probe).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pipe := exec.Command("php", "-r", `exit(PHP_VERSION_ID >= 80500 ? 0 : 1);`).Run() == nil
+	var literalIndex, appendIndex int
+	var indexName, concatLast, slashE, ellipsis, pipe bool
+	if _, err := fmt.Sscan(string(out), &literalIndex, &appendIndex, &indexName, &concatLast, &slashE, &ellipsis, &pipe); err != nil {
+		t.Fatalf("PHP expression probe returned %q: %v", out, err)
+	}
+	optionalItems := `$ok ? array('trim') : array()`
+	emptyItems := `array()`
+	if ellipsis {
+		optionalItems = `[...(` + optionalItems + `)]`
+		emptyItems = `[...[]]`
+	}
 	var rows strings.Builder
 	for i := 0; i < 3000; i++ {
 		fmt.Fprintf(&rows, "$x = [$k => ['title' => $_GET['text']], %d => 'trim']; $x[%d]['format']('x');", i, i)
@@ -193,6 +211,9 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 		{"unpacked request keys", `foreach ([...$_GET] as $f => $text) $f($text);`, true},
 		{"deep grouped text", `$f = ` + strings.Repeat("trim((", 8000) + `$_GET['format']` + strings.Repeat("))", 8000) + `; $f('x');`, true},
 		{"deep nested array", `$x=` + strings.Repeat("[", 4000) + `$_GET['format']` + strings.Repeat("]", 4000) + `; $x` + strings.Repeat("[0]", 4000) + `('x');`, true},
+		{"deep nested array with keys", `$x = ` + strings.Repeat("array('k' => ", 1000) + `$_GET['format']` + strings.Repeat(", 'trim')", 1000) + `; call_user_func($x` + strings.Repeat("['k']", 1000) + `, 'x');`, true},
+		{"deep nested array other item", `$x = ` + strings.Repeat("array(", 1000) + `$_GET['text']` + strings.Repeat(", 'trim')", 1000) + `; call_user_func($x` + strings.Repeat("[0]", 999) + `[1], 'x');`, false},
+		{"deep list targets", strings.Repeat("list(", 1000) + `$f` + strings.Repeat(")", 1000) + " = " + strings.Repeat("array(", 1000) + `$_GET['format']` + strings.Repeat(")", 1000) + `; call_user_func($f, 'x');`, true},
 		{"deep grouped test", `$f = ` + strings.Repeat("(", 12500) + `$_GET['show']` + strings.Repeat(")", 12500) + ` ? 'trim' : 'strlen'; $f('x');`, false},
 		{"deep dynamic path", `$x` + strings.Repeat("[$i]", 1200) + `['text'] = $_GET['text']; $x` + strings.Repeat("[$j]", 1200) + `['format']('x');`, false},
 		{"called below named row", `$x['row'] = $_GET; $x[$i]['format']('x');`, true},
@@ -205,8 +226,33 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 		{"crossed keys other field", `$x[0][$i]['text'] = $_GET['text']; $x[$j][1]['format']('x');`, false},
 		{"unrelated paths stay separate", `$x[0]['title'] = $_GET['text']; $x[1]['format'] = $_GET['format']; $x[0]['format']('x');`, false},
 		{"large argument table", `$x = [` + strings.Repeat("[1,2,3,4],", 9800) + `]; array_map('trim', $_GET['items']);`, false},
-		{"next index after negative key", `$x = [-5 => 'trim', $_GET['format']]; $x[` + string(nextIndex) + `]('x');`, true},
+		{"next index after negative key", fmt.Sprintf(`$x = [-5 => 'trim', $_GET['format']]; $x[%d]('x');`, literalIndex), true},
+		{"negative literal at zero", `$x = array('head' => 'trim', '-5' => 'trim', $_GET['format']); call_user_func($x[0], 'x');`, literalIndex == 0},
+		{"negative literal below zero", `$x = array(-5 => 'trim', -9 => 'trim', $_GET['format']); call_user_func($x[-4], 'x');`, literalIndex == -4},
+		{"negative write at zero", `$x = array(); $x[-5] = 'trim'; $x[] = $_GET['format']; call_user_func($x[0], 'x');`, appendIndex == 0},
+		{"negative write below zero", `$x = []; $x[-5] = 'trim'; $x[] = $_GET['format']; $x[-4]('x');`, appendIndex == -4},
+		{"negative write keeps first item", `$x = array(); $x[-5] = 'trim'; $x[] = $_GET['text']; call_user_func($x[-5], 'x');`, false},
+		{"append after negative literal", `$x = array(-5 => 'trim'); $x[] = $_GET['format']; call_user_func($x[-4], 'x');`, literalIndex == -4},
+		{"append after named literal", `$x = array('head' => 'trim'); $x[-5] = 'trim'; $x[] = $_GET['format']; call_user_func($x[0], 'x');`, literalIndex == 0},
+		{"append after named write", `$x = array(); $x['head'] = 'trim'; $x[-5] = 'trim'; $x[] = $_GET['format']; call_user_func($x[0], 'x');`, appendIndex == 0},
+		{"append after empty unpack at zero", `$x = ` + emptyItems + `; $x[-5] = 'trim'; $x[] = $_GET['format']; call_user_func($x[0], 'x');`, literalIndex == 0},
+		{"append after empty unpack below zero", `$x = ` + emptyItems + `; $x[-5] = 'trim'; $x[] = $_GET['format']; call_user_func($x[-4], 'x');`, literalIndex == -4},
+		{"append after smaller index", `$x = array(7 => 'trim'); $x[0] = 'strlen'; $x[] = $_GET['text']; $x[7]('x');`, false},
+		{"second append", `$x = array(); $x[] = 'trim'; $x[] = $_GET['format']; $x[1]('x');`, true},
+		{"append keeps prior callback", `$x = array(); $x[] = 'trim'; $x[] = $_GET['text']; $x[0]('x');`, false},
+		{"append after unknown key", `$x = array(); $x[$k] = 'trim'; $x[] = $_GET['format']; $x[3]('x');`, true},
+		{"append after optional item", `$x = ` + optionalItems + `; $x[] = $_GET['format']; $x[0]('x');`, true},
+		{"append after conditional reset", `$x = array('trim'); if ($reset) $x = array(); $x[] = $_GET['format']; $x[1]('x');`, true},
+		{"append after call", `$x = array(); fillRows($x); $x[] = $_GET['format']; $x[2]('x');`, true},
+		{"append after nested write", `$x = array(); $x[] = $x[3] = $_GET['format']; $x[4]('x');`, true},
+		{"append after nested call", `$x = array(); $x[] = fillRows($x) ? $_GET['format'] : 'trim'; $x[2]('x');`, true},
+		{"append after changing variable", `$x = array('trim'); $y = array(); $x[] = $_GET['format']; $x[1]('x');`, true},
 		{"negative key and string", `$x[-5] = $_GET['format']; $x['-5']('x');`, true},
+		{"escape letter in key", `$x["label\e"] = $_GET['format']; call_user_func($x['label\e'], 'x');`, slashE},
+		{"escaped numeric key", `$x["\x31\062"] = $_GET['format']; call_user_func($x[12], 'x');`, true},
+		{"escaped numeric key beside callback", `$x["\X31\062"] = $_GET['text']; call_user_func($x[1], 'x');`, false},
+		{"literal slash before key digits", `$x["\\123"] = $_GET['text']; call_user_func($x['S'], 'x');`, false},
+		{"joined literal key beside callback", `$x['for' . 'mat'] = $_GET['text']; call_user_func($x['other'], 'x');`, false},
 		{"double quoted escaped key", `$x["Text\\Label"] = $_GET['text']; $x['format']('x');`, false},
 		{"same escaped key", `$x["Text\\Label"] = $_GET['format']; $x['Text\Label']('x');`, true},
 		{"heredoc extra indentation", "$f = <<<TEXT\n   {$_GET['format']}\n  TEXT;\n$f('x');", false},
@@ -217,6 +263,12 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 		{"assertion on text joined to flags", `assert($_GET['text'] . (1 | 2));`, true},
 		{"assertion on flags joined to text", `assert((1 | 2) . $_GET['text']);`, true},
 		{"assertion on text extended by flags", `$x = $_GET['text']; $x .= (1 | 2); assert($x);`, true},
+		{"assertion with joined sum", `assert($_GET['digits'] . 3 + 1);`, concatLast},
+		{"assertion with joined difference", `assert($_GET['digits'] . 3 - 1);`, concatLast},
+		{"assertion with joined left shift", `assert($_GET['digits'] . 3 << 1);`, concatLast},
+		{"assertion with joined right shift", `assert(14 >> 1 . $_GET['digits']);`, concatLast},
+		{"assertion with grouped sum", `assert($_GET['digits'] . (3 + 1));`, true},
+		{"assertion with grouped text", `assert(($_GET['digits'] . 3) - 1);`, false},
 		{"brace offset in key", `$x["ab"{0}] = $_GET['format']; $x['a']('x');`, true},
 		{"brace offset in lookup", `$x['a'] = $_GET['format']; $x["ab"{0}]('x');`, true},
 		{"brace offset before callback choice", `array_map("ab"{0} ? $_GET['format'] : 'trim', $items);`, true},
@@ -226,6 +278,12 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 		{"brace offset repeated", `$f = array("ab"){0}{1} ? $_GET['format'] : 'trim'; $f('x');`, true},
 		{"brace offset on a property", `array_map(row()->name{0} ? $_GET['format'] : 'trim', $items);`, true},
 		{"brace offset on a named property", `array_map(row()->$name{0} ? $_GET['format'] : 'trim', $items);`, true},
+		{"brace offset binds to name or property", `$o->a[0] = $_GET['format']; $name = 'a'; call_user_func($o->$name{0}, 'x');`, !indexName},
+		{"bracket binds to name or property", `$o->a[0] = $_GET['format']; $name = 'a'; call_user_func($o->$name[0], 'x');`, !indexName},
+		{"bracket after explicit property name", `$o->a[0] = $_GET['format']; $name = 'a'; call_user_func($o->{$name}[0], 'x');`, true},
+		{"brace offset on server metadata", `$root = $_SERVER{'DOCUMENT_ROOT'}; assert('is_string($root)');`, false},
+		{"brace offset on request metadata", `$agent = $_SERVER{'HTTP_USER_AGENT'}; assert('is_string($agent)');`, true},
+		{"brace offset on globals", `$q = $GLOBALS{'_GET'}{'q'}; assert('is_string($q)');`, true},
 		{"brace offset on a method property", `$f = $o->row()->name{0} ? $_GET['format'] : 'trim'; $f('x');`, true},
 		{"brace offset on a property in a test", `$f = row()->name{0} == $_GET['show'] ? 'trim' : 'strlen'; $f('x');`, false},
 		{"brace offset in a test", `$f = "ab"{0} == $_GET['show'] ? 'trim' : 'strlen'; $f('x');`, false},
@@ -235,6 +293,16 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 		{"piped name through grouped function", `$f = $_GET['format'] |> (trim(...)); $f('x');`, true},
 		{"piped into grouped call_user_func", `$_GET['format'] |> (call_user_func(...));`, true},
 		{"piped lookup", `$f = $_GET['page'] |> findPage(...); $f('x');`, false},
+		{"piped lookup by name", `$f = $_GET['page'] |> 'findPage'; $f('x');`, false},
+		{"piped lookup by joined name", `$f = $_GET['page'] |> ('trim' . 'Page'); $f('x');`, false},
+		{"piped lookup returned by trim", `$f = $_GET['page'] |> trim('findPage'); $f('x');`, false},
+		{"piped grouped text name", `$f = $_GET['format'] |> ('\\TrIm'); $f('x');`, true},
+		{"piped uppercase text", `$f = $_GET['format'] |> 'strtoupper'; $f('x');`, true},
+		{"piped escaped text name", `$f = $_GET['format'] |> "\x74rim"; $f('x');`, true},
+		{"piped escaped lookup name", `$f = $_GET['page'] |> "\146indPage"; $f('x');`, false},
+		{"piped unicode text name", `$f = $_GET['format'] |> "\u{74}rim"; $f('x');`, true},
+		{"piped joined text name", `$f = $_GET['format'] |> ('tr' . 'im'); $f('x');`, true},
+		{"piped fixed suffix", `$f = ($_GET['q'] |> trim(...)) . 'rk'; $f('x');`, false},
 		{"piped into request", `'x' |> $_GET['format'];`, true},
 		{"piped into variable", `$f = $_GET['format']; 'x' |> $f;`, true},
 		{"piped into call_user_func", `$_GET['format'] |> call_user_func(...);`, true},
@@ -295,7 +363,7 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 				t.Fatal(err)
 			}
 			const inspect = `require $argv[1]; echo csm_is_webshell(csm_inspect($argv[2])) ? 'block' : 'pass';`
-			out, err := exec.Command("php", "-d", "memory_limit=96M", "-r", inspect, shield, file).CombinedOutput()
+			out, err := exec.Command("php", "-d", "memory_limit=96M", "-d", "error_reporting=-1", "-d", "display_errors=1", "-r", inspect, shield, file).CombinedOutput()
 			if err != nil {
 				t.Fatalf("inspect: %v: %s", err, out)
 			}
