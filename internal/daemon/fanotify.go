@@ -844,6 +844,9 @@ func (fm *FileMonitor) Run(stopCh <-chan struct{}) {
 	fm.wg.Add(1)
 	obs.Go("fanotify-overflow", fm.overflowReporter)
 
+	fm.wg.Add(1)
+	obs.Go("fanotify-rewrites", fm.mutedFileLoop)
+
 	// Resolve staged WordPress package files once their checksums land.
 	fm.wg.Add(1)
 	obs.Go("fanotify-wp-package", fm.stagedPackageLoop)
@@ -3794,14 +3797,11 @@ func (fm *FileMonitor) overflowReporter() {
 	// Retried work must not depend on another drop or a nonzero alert counter.
 	retry := time.NewTicker(reconcileMinInterval)
 	defer retry.Stop()
-	defer fm.muted.stop()
 
 	for {
 		select {
 		case <-fm.stopCh:
 			return
-		case <-fm.muted.wake():
-			fm.deliverMuted()
 		case <-retry.C:
 			fm.startReconcile()
 		case <-fm.reconcileSig:
@@ -3829,6 +3829,11 @@ func (fm *FileMonitor) overflowReporter() {
 			now := time.Now()
 			fm.alertDedup.Range(func(key, value any) bool {
 				if now.Sub(value.(alertClaim).at) > alertDedupTTL {
+					// A pending rewrite may still need the digest of the
+					// first delivery even though its cooldown expired.
+					if path, ok := key.(string); ok && fm.muted.waiting(path) {
+						return true
+					}
 					fm.alertDedup.CompareAndDelete(key, value)
 				}
 				return true

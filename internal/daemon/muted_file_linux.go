@@ -142,6 +142,17 @@ func (fm *FileMonitor) sendScannedAlert(severity alert.Severity, check, message,
 	fm.sendScannedFinding(&f, scanned, nil, path)
 }
 
+// A reservation can still be computing its digest. Only compare with
+// published deliveries, including one that completed while we waited.
+func (fm *FileMonitor) alreadyDelivered(key string, f *alert.Finding, scanned os.FileInfo) bool {
+	value, ok := fm.alertDedup.Load(key)
+	if !ok {
+		return false
+	}
+	last := value.(alertClaim)
+	return last.severity >= f.Severity && checks.SameFileVersion(last.version, scanned) && last.digest == f.ContentSHA256
+}
+
 // A grouped directory alert must never turn into one delayed alert per file.
 // Only writes that have a cooldown on the actual file are eligible.
 func (fm *FileMonitor) sendScannedFinding(f *alert.Finding, scanned os.FileInfo, prepare func(), paths ...string) {
@@ -176,7 +187,7 @@ func (fm *FileMonitor) sendScannedFinding(f *alert.Finding, scanned os.FileInfo,
 		return
 	}
 	fill()
-	if ok && checks.SameFileVersion(held.version, scanned) && (held.digest == "" || held.digest == f.ContentSHA256) {
+	if fm.alreadyDelivered(key, f, scanned) {
 		return
 	}
 	for _, group := range paths[:len(paths)-1] {
@@ -190,13 +201,28 @@ func (fm *FileMonitor) sendScannedFinding(f *alert.Finding, scanned os.FileInfo,
 	fm.rememberMuted(key, &mutedFile{finding: *f, version: scanned, paths: paths, due: held.at.Add(alertDedupTTL)})
 }
 
+// Rechecking a file can block on storage. Keep that work off the loop
+// responsible for reporting queue drops and reconciling missed events.
+func (fm *FileMonitor) mutedFileLoop() {
+	defer fm.wg.Done()
+	defer fm.muted.stop()
+	for {
+		select {
+		case <-fm.stopCh:
+			return
+		case <-fm.muted.wake():
+			fm.deliverMuted()
+		}
+	}
+}
+
 func (fm *FileMonitor) deliverMuted() {
 	for key, item := range fm.muted.due(time.Now()) {
 		f := item.finding
 		if fm.stopping() {
 			return
 		}
-		if !fm.suppressedPath(f.FilePath) && item.current(true) && !fm.stopping() {
+		if !fm.alreadyDelivered(key, &f, item.version) && !fm.suppressedPath(f.FilePath) && item.current(true) && !fm.stopping() {
 			// A live writer may already hold the next window. A pending
 			// reservation can also turn into a later delivery deadline.
 			fm.sendScannedFinding(&f, item.version, nil, item.paths...)

@@ -25,8 +25,9 @@ func monitorRewrites(t *testing.T, capacity int) (*FileMonitor, chan alert.Findi
 	t.Cleanup(func() { yara.SetActive(old) })
 	ch := make(chan alert.Finding, capacity)
 	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch, stopCh: make(chan struct{})}
-	fm.wg.Add(1)
+	fm.wg.Add(2)
 	go fm.overflowReporter()
+	go fm.mutedFileLoop()
 	t.Cleanup(func() {
 		close(fm.stopCh)
 		fm.wg.Wait()
@@ -59,6 +60,41 @@ func TestMutedRewriteDuringFirstPreparation(t *testing.T) {
 			t.Fatalf("lost observation time, age %v", since)
 		}
 	})
+}
+
+func TestMutedRewriteIdenticalStatDuringPreparation(t *testing.T) {
+	for _, second := range []string{"orig", "last"} {
+		t.Run(second, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fm, ch := monitorRewrites(t, 2)
+				path := filepath.Join(t.TempDir(), "coarse.php")
+				if err := os.WriteFile(path, []byte(second), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				stamp := scannedIdentity(openRawFd(t, path))
+				f := alert.Finding{Check: "signature_match_realtime", FilePath: path, Severity: alert.High, ProcessInfo: "first"}
+				next := f
+				next.ProcessInfo = "second"
+				original := fmt.Sprintf("%x", sha256.Sum256([]byte("orig")))
+				final := fmt.Sprintf("%x", sha256.Sum256([]byte(second)))
+				fm.sendScannedFinding(&f, stamp, func() {
+					next.ContentSHA256 = final
+					fm.sendScannedFinding(&next, stamp, nil, path)
+					f.ContentSHA256 = original
+				}, path)
+				expectRewrite(t, ch, path, original, "first")
+				time.Sleep(alertDedupTTL)
+				if second != "orig" {
+					expectRewrite(t, ch, path, final, "second")
+				}
+				time.Sleep(alertDedupTTL)
+				synctest.Wait()
+				if len(ch) != 0 {
+					t.Fatalf("repeated an already reported version of %s", path)
+				}
+			})
+		})
+	}
 }
 
 func TestMutedRewriteKeepsInPlaceEditAfterLateScan(t *testing.T) {
