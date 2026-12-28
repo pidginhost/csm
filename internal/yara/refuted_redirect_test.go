@@ -387,6 +387,10 @@ func TestCrawlerRedirectStaysLinear(t *testing.T) {
 		"white space":                  strings.Repeat(" ", 100_000) + "RewriteCond" + strings.Repeat(" ", 100_000),
 		"continuation":                 strings.Repeat(crawlerTest+"RewriteRule a \\\n", 3_166),
 	} {
+		// Counting coverage is far slower. Other jobs run the full size.
+		if testing.CoverMode() != "" {
+			content = content[:min(len(content), 200_000)]
+		}
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
 			crawlerRedirect([]byte(content))
