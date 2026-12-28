@@ -17,7 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Concurrent edits during website configuration cleanup no longer pause automatic file protection for other accounts.
 - CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
 - IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
-- WordPress scans now report scripts from unknown hosts and suspicious code in published Elementor pages, with the affected post IDs.
+- WordPress scans now list affected post IDs when published Elementor pages contain scripts from unknown hosts or suspicious code.
 - JavaScript scans follow keyboard event names from variables and arrays and distinguish unrelated object conversions from those that could expose keystrokes.
 - Database scans and rechecks now cover nested CMS sites under both panel and account document roots.
 - CMS findings keep their account on newly mapped volumes and stay open when an aliased site cannot be read.
@@ -37,7 +37,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Slow disks no longer cause false failures in the tests for concurrent file actions and webhook delivery.
 - Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.
 - A failed quarantine now counts once when several alerts report the same PHP file change.
-- When phishing or exposed-file checks time out, fixed findings clear for completed accounts and the next scan starts with accounts left out.
+- After a timeout, phishing and exposed-file scans clear fixed findings only for completed accounts and resume with the remaining accounts.
 - Phishing and exposed-file findings stay visible if the daemon shuts down while saving scan progress.
 - Apache sites can enable PHP Shield when other settings load from the same directory.
 

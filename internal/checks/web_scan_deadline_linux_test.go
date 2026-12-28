@@ -145,7 +145,7 @@ func TestWebScanDeadlineRetiresOnlyCompletedAccounts(t *testing.T) {
 						time.Sleep(timeoutFor(owner) + time.Millisecond)
 					}
 				}
-				left := append(gaps, h.page("bob", "gone"), h.page("dave", "gone"))
+				left := slices.Concat(gaps, []string{h.page("bob", "gone"), h.page("dave", "gone")})
 				h.timeout(t, "alice", append(slices.Clone(left), h.page("carol", "gone"))...)
 				h.timeout(t, "carol", slices.Clone(left)...)
 				h.timeout(t, "alice", slices.Clone(left)...)

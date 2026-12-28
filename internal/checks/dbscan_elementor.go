@@ -198,7 +198,7 @@ func parseElementorData(ctx context.Context, data string, visit func(string)) bo
 		}
 		for dec.More() {
 			if open == '{' {
-				if _, err := dec.Token(); err != nil {
+				if _, err = dec.Token(); err != nil {
 					return false
 				}
 			}
