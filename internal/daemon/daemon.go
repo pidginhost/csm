@@ -1940,7 +1940,14 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	findings = d.store.ReconcileQueuedContent(currentFileReports(findings))
 	preserveEscalationResponseProvenance(findings)
 	suppressions := d.store.LoadSuppressions()
-	escalationSources := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, findings, suppressions)...)
+	// Keep decisions on the current reports through suppression and
+	// deduplication. Audit also contains decisions for superseded files.
+	escalationSources := make([]alert.Finding, 0, len(findings))
+	for _, f := range findings {
+		if f.AutoFileResponseEvaluated || !d.store.IsSuppressed(f, suppressions) {
+			escalationSources = append(escalationSources, f)
+		}
+	}
 	// A scan marks what it already cleaned, so this acts on what the realtime
 	// watcher reported. It runs before alert dedup, which would drop a new
 	// injection that shares its key with such a scan finding.
@@ -1957,14 +1964,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)
 	d.queuePreloadResponse(cfg, findings, suppressions)
 	d.revokeCompromisedStanding(remediableFindings)
-	// Suppressed checks do not promise a response, but an already evaluated
-	// response must survive suppression and deduplication of its finding.
 	queueEscalations := func(responses []alert.Finding) {
-		for _, batch := range [][]alert.Finding{auditSources, responses} {
-			for _, f := range batch {
-				if f.AutoFileResponseEvaluated {
-					escalationSources = append(escalationSources, f)
-				}
+		for _, f := range responses {
+			if f.AutoFileResponseEvaluated {
+				escalationSources = append(escalationSources, f)
 			}
 		}
 		candidates := checks.FilterRealtimePHPEscalations(cfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
