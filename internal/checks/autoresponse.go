@@ -109,7 +109,7 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 				}
 				detached := f.Check == DetachedWebProcessCheck
 				allow := func(exe string) bool {
-					chain := restoreWriterChain(pid, f.WriterObservedAt, !detached && j == 0)
+					chain := restoreWriterChain(context.Background(), pid, f.WriterObservedAt, !detached && j == 0)
 					if len(chain) == 0 || chain[0] != pid {
 						return false
 					}

@@ -1,10 +1,15 @@
 package checks
 
 import (
+	"context"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/maillog"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // maxRestoreChainDepth bounds the full ancestry walk, including parents
@@ -18,10 +23,12 @@ const maxRestoreChainDepth = 16
 // SSH, cPanel or cron session started, belongs to a person or a scheduled job:
 // CSM still removes the file but leaves the process to the operator.
 func RestoreWriterChain(pid int, writtenAt time.Time) []int {
-	return restoreWriterChain(pid, writtenAt, true)
+	return restoreWriterChain(context.Background(), pid, writtenAt, true)
 }
 
-func restoreWriterChain(pid int, writtenAt time.Time, directWriter bool) []int {
+// Only the detached process scan supplies a coverage collector. Event capture
+// and signal verification refuse an unreadable chain without changing coverage.
+func restoreWriterChain(ctx context.Context, pid int, writtenAt time.Time, directWriter bool) []int {
 	uid := getProcessUID(strconv.Itoa(pid))
 	if uid == "" || uid == "0" {
 		return nil
@@ -50,8 +57,14 @@ func restoreWriterChain(pid int, writtenAt time.Time, directWriter bool) []int {
 			}
 			collecting = false
 		} else {
-			if isControlPlaneExe(exe) || collecting && owner != uid {
+			if collecting && owner != uid {
 				return nil
+			}
+			if isControlPlaneExe(exe) {
+				// Above a web worker Python started the server, not the request.
+				if !collecting || !isPlatformPython(exe) || !accountPythonProcess(ctx, id, owner) {
+					return nil
+				}
 			}
 			if collecting {
 				chain = append(chain, p)
@@ -131,14 +144,51 @@ func isServerPHPExe(exe string) bool {
 }
 
 func isWebServerExe(exe string) bool {
-	if isServerPHPExe(exe) {
-		return true
-	}
-	switch filepath.Base(strings.TrimSuffix(exe, " (deleted)")) {
+	return isServerPHPExe(exe) || isWebServerName(filepath.Base(strings.TrimSuffix(exe, " (deleted)")))
+}
+
+func isWebServerName(name string) bool {
+	switch name {
 	case "httpd", "apache2", "lshttpd", "litespeed", "openlitespeed", "lscgid", "nginx":
 		return true
 	}
 	return false
+}
+
+// EL8 installs the general-purpose interpreter under libexec. Other service
+// binaries can share its prefix, and panel directories can contain a copy.
+var platformPython = regexp.MustCompile(`^/usr/libexec/platform-python(?:[0-9]+(?:\.[0-9]+)?m?)?$`)
+
+func isPlatformPython(exe string) bool {
+	return platformPython.MatchString(strings.TrimSuffix(exe, " (deleted)"))
+}
+
+// accountPythonProcess tells an account's script from a system service, which
+// can run as the account too. Only this interpreter needs the service: other
+// loops are stopped wherever they were started, cron included.
+func accountPythonProcess(ctx context.Context, id, owner string) bool {
+	minUID, err := platform.FirstRegularUID()
+	if err != nil {
+		return false
+	}
+	uid, err := strconv.ParseUint(owner, 10, 32)
+	return err == nil && accountID(uint32(uid), 0, minUID) && inWebServiceOrNone(ctx, id)
+}
+
+// DirectAdmin puts the version after fpm. Other packages put it after php.
+var phpFPMService = regexp.MustCompile(`^(?:php-fpm[0-9]{2}|php(?:[0-9](?:\.?[0-9])?)?-fpm|` +
+	`(?:ea-|alt-)?php[0-9]{2}-php-fpm|(?:alt-|plesk-)php[0-9]{2}-fpm)\.service$`)
+
+// A process outside a service is eligible only if we can read its systemd
+// hierarchy. On hybrid hosts a web unit must not mask another service.
+func inWebServiceOrNone(ctx context.Context, id string) bool {
+	data, ok := readProcessFile(ctx, detachedWebProcessOwner, id, "cgroup")
+	if !ok {
+		return false
+	}
+	unit, known := maillog.CgroupService(data)
+	return known && (unit == "" || unit == "lsws.service" || phpFPMService.MatchString(unit) ||
+		isWebServerName(strings.TrimSuffix(unit, ".service")))
 }
 
 // isControlPlaneExe matches panel, web server and system service binaries,
