@@ -15,6 +15,9 @@ func TestKeyEventNameValues(t *testing.T) {
 		`target["onke"+"ydown"]=h`,
 		`const a="u", b="p"; target.addEventListener("ke"+"y"+a+b,h)`,
 		`let n="on"; n+="key"; target[n+"press"]=h`,
+		`let n=""; n+="key"; n+="up"; target.addEventListener(n,h)`,
+		`const sep=""; target[["on","","key","down"].join(sep)]=h`,
+		`target.addEventListener(["ke","","yup"].join(""),h)`,
 		`const parts=["on","key","up"]; target[parts.join("")]=h`,
 		`target.addEventListener("key".concat("down"),h)`,
 		"const n='down'; target.addEventListener(`key${n}`,h)",
@@ -34,6 +37,32 @@ func TestKeyEventNameValues(t *testing.T) {
 		`const n="keydown"; target[["on",n].join("-")]=h`,
 	} {
 		t.Run(registration, func(t *testing.T) { mustNotDetect(t, handler+registration) })
+	}
+}
+
+func TestKeyEventTemplateBounds(t *testing.T) {
+	raw := []byte(strings.Repeat(`\n`, 16*maxKnownText))
+	for _, names := range []bool{false, true} {
+		a := analysis{names: names}
+		var got nameState
+		allocs := testing.AllocsPerRun(25, func() { got = a.templatePart(raw) })
+		if got != (nameState{}) || allocs != 0 {
+			t.Errorf("names=%v: oversized template fragment retained %+v and allocated %.1f times", names, got, allocs)
+		}
+	}
+}
+
+func TestKeyInExplicitArrayJoin(t *testing.T) {
+	const handler = `const target={}; target.onkeyup=e=>{`
+	r := firstResult(t, handler+`const a=[e.key]; a.toString=()=>"fixed"; fetch("/fixture",{body:a.join("")})}`)
+	if r.Source != "e.key" || r.Sink != sinkFetchBody {
+		t.Fatalf("explicit join must use the element, got %+v", r)
+	}
+	for _, src := range []string{
+		`const a=[{toString(){return e.key}}]; fetch("/fixture",{body:a.join("")})}`,
+		`const a=[]; a.toString=()=>e.key; a.push(a); fetch("/fixture",{body:a.join("")})}`,
+	} {
+		requireWorkLimit(t, Analyze(t.Context(), []byte(handler+src)))
 	}
 }
 

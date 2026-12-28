@@ -616,12 +616,30 @@ func (a *analysis) walkStringify(st *state, root allocID) (taintSet, bool) {
 // A self-referential element contributes no taint when revisited, but other
 // tainted elements still propagate and the walk always terminates. It is
 // iterative for the same stack-safety reason as serializeStringify.
-func (a *analysis) serializeArray(st *state, v value) taintSet {
+func (a *analysis) serializeArray(st *state, v value, explicitJoin bool) taintSet {
 	var out taintSet
 	done := map[allocID]bool{}
 	stack := make([]allocID, 0, len(v.allocs))
+	elements := func(o *object) {
+		*st.work += o.size()
+		a.skipGetters(st, o)
+		for _, aid := range arrayNeighbors(o, out.include) {
+			if !done[aid] {
+				stack = append(stack, aid)
+			}
+		}
+	}
 	for ref := range v.allocs {
-		stack = append(stack, ref)
+		if explicitJoin {
+			if !a.alive() {
+				return out
+			}
+			// join converts only the elements. The receiver can also
+			// appear as an element and use a custom method there.
+			elements(st.object(ref))
+		} else {
+			stack = append(stack, ref)
+		}
 	}
 	for len(stack) > 0 {
 		if !a.alive() {
@@ -645,15 +663,8 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 			out.include(o.fields.value("message").scalar)
 			continue
 		}
-		if !o.array {
-			continue
-		}
-		*st.work += o.size()
-		a.skipGetters(st, o)
-		for _, aid := range arrayNeighbors(o, out.include) {
-			if !done[aid] {
-				stack = append(stack, aid)
-			}
+		if o.array {
+			elements(o)
 		}
 	}
 	return out
