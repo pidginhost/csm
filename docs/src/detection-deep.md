@@ -351,6 +351,8 @@ The analyzer runs as part of the scheduled deep-content scan, alongside the YARA
 
 The analyzer parses PHP source. It tracks whether a value returned by a remote-fetching call reaches a code-execution construct: `eval`, `include`, `include_once`, `require`, `require_once`, `create_function`, or `assert` given a string argument.
 
+For `create_function`, CSM checks both the parameter list and the function body. If the same source supplies both, the finding lists that source once.
+
 It follows the value through:
 
 - variable assignment, including `??=`, `.=`, `+=` on arrays and the bitwise `^=`, `|=` and `&=`
