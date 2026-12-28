@@ -1828,6 +1828,8 @@ Queue health and content-read truncation remain visible through the existing met
 
 A Critical `obfuscated_php_realtime`, `webshell_content_realtime` or `php_dropper_realtime` alert whose file has not already had a file response queues the scheduled content analysis of that file. The analysis runs on one background worker, so slow storage cannot delay other alerts.
 
+A decision from a suppressed check still covers the same write. A queued report older than a dismissed file version cannot block analysis of a newer write.
+
 A Critical result goes through normal dispatch and the scheduled response, under `quarantine_files` and the file response budget.
 
 CSM refuses links in any path component, special files and a file that changed after analysis. A full queue is logged, and the original alert stays.

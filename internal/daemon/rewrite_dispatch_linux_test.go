@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -362,28 +363,52 @@ func TestHeldRewriteOlderReplayKeepsAcknowledgement(t *testing.T) {
 }
 
 func TestHeldRewriteQueuedContentKeepsOnlyFreshReports(t *testing.T) {
-	first, last := heldFileReports(t)
-	for _, f := range []*alert.Finding{&first, &last} {
-		f.Check, f.Severity = "obfuscated_php_realtime", alert.Critical
-		f.RealtimeFileResponse = new(atomic.Bool)
-	}
-	for _, order := range []string{"older first", "newer first"} {
-		t.Run(order, func(t *testing.T) {
+	initial, last := heldFileReports(t)
+	for _, tc := range []struct {
+		name               string
+		newerFirst         bool
+		evaluated          bool
+		suppressedDecision bool
+	}{
+		{name: "older first"},
+		{name: "newer first", newerFirst: true},
+		{name: "older response", evaluated: true},
+		{name: "older response last", newerFirst: true, evaluated: true},
+		{name: "suppressed same event", suppressedDecision: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			cfg, hook := emailRepeatSetup(t)
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
 			openStoreForTest(t)
 			d := openRepeatDaemon(t, cfg)
 			calls := stubQueueCompanionSweeps(t)
-			current := last
+			first, current := initial, last
+			for _, f := range []*alert.Finding{&first, &current} {
+				f.Check, f.Severity = "obfuscated_php_realtime", alert.Critical
+				f.RealtimeFileResponse = new(atomic.Bool)
+			}
 			current.FileRewriteAt = time.Time{}
 			dismissListed(d, current)
 			fresh := first
 			fresh.Timestamp = current.Timestamp.Add(time.Second)
 			fresh.ContentSHA256 = strings.Repeat("c", 64)
 			fresh.RealtimeFileResponse = new(atomic.Bool)
+			if tc.evaluated {
+				first.AutoFileResponseEvaluated = true
+				first.RealtimeFileResponse.Store(true)
+			}
 			batch := []alert.Finding{first, fresh}
-			if order == "newer first" {
+			if tc.newerFirst {
 				batch[0], batch[1] = batch[1], batch[0]
+			}
+			if tc.suppressedDecision {
+				signature := fresh
+				signature.Check = "signature_match_realtime"
+				signature.AutoFileResponseEvaluated = true
+				if err := d.store.SaveSuppressions([]state.SuppressionRule{{Check: signature.Check}}); err != nil {
+					t.Fatal(err)
+				}
+				batch = append(batch, signature)
 			}
 			d.dispatchBatch(batch)
 			rows, n := d.store.ReadHistory(10, 0)
@@ -392,6 +417,12 @@ func TestHeldRewriteQueuedContentKeepsOnlyFreshReports(t *testing.T) {
 			}
 			if len(*calls) != 1 || len((*calls)[0]) != 1 || (*calls)[0][0].ContentSHA256 != fresh.ContentSHA256 {
 				t.Fatal("response used superseded content")
+			}
+			if tc.suppressedDecision {
+				if len(d.phpEscalations) != 0 {
+					t.Fatal("PHP analysis repeated a suppressed check's decision on the same event")
+				}
+				return
 			}
 			if len(d.phpEscalations) != 1 {
 				t.Fatalf("got %d PHP analyses, want one", len(d.phpEscalations))
