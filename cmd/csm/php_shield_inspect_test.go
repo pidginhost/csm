@@ -43,6 +43,7 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pipe := exec.Command("php", "-r", `exit(PHP_VERSION_ID >= 80500 ? 0 : 1);`).Run() == nil
 	var rows strings.Builder
 	for i := 0; i < 3000; i++ {
 		fmt.Fprintf(&rows, "$x = [$k => ['title' => $_GET['text']], %d => 'trim']; $x[%d]['format']('x');", i, i)
@@ -216,6 +217,24 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 		{"assertion on text joined to flags", `assert($_GET['text'] . (1 | 2));`, true},
 		{"assertion on flags joined to text", `assert((1 | 2) . $_GET['text']);`, true},
 		{"assertion on text extended by flags", `$x = $_GET['text']; $x .= (1 | 2); assert($x);`, true},
+		{"brace offset in key", `$x["ab"{0}] = $_GET['format']; $x['a']('x');`, true},
+		{"brace offset in lookup", `$x['a'] = $_GET['format']; $x["ab"{0}]('x');`, true},
+		{"brace offset before callback choice", `array_map("ab"{0} ? $_GET['format'] : 'trim', $items);`, true},
+		{"brace offset on a call", `array_map(strtolower("ab"){0} ? $_GET['format'] : 'trim', $items);`, true},
+		{"brace offset on a list", `$f = array($_GET['format']){0}; $f('x');`, true},
+		{"brace offset on a group", `$f = ("ab"){0} ? $_GET['format'] : 'trim'; $f('x');`, true},
+		{"brace offset repeated", `$f = array("ab"){0}{1} ? $_GET['format'] : 'trim'; $f('x');`, true},
+		{"brace offset in a test", `$f = "ab"{0} == $_GET['show'] ? 'trim' : 'strlen'; $f('x');`, false},
+		{"block after a condition", `if (isset($_GET['show'])) { $f = 'trim'; } $f('x');`, false},
+		{"piped name", `$f = $_GET['format'] |> trim(...); $f('x');`, true},
+		{"piped name through named function", `$f = $_GET['format'] |> 'trim'; $f('x');`, true},
+		{"piped into request", `'x' |> $_GET['format'];`, true},
+		{"piped into variable", `$f = $_GET['format']; 'x' |> $f;`, true},
+		{"piped into call_user_func", `$_GET['format'] |> call_user_func(...);`, true},
+		{"piped key", `$x['A' |> strtolower(...)] = $_GET['format']; $x['a']('x');`, true},
+		{"pipe before callback choice", `$f = 'a' |> trim(...) ? $_GET['format'] : 'trim'; $f('x');`, true},
+		{"piped data", `$f = 'trim'; $t = $_GET['text'] |> $f; $f($t);`, false},
+		{"piped test", `$f = $_GET['show'] |> trim(...) == 'a' ? 'trim' : 'strlen'; $f('x');`, false},
 		{"assertion with string mask", `assert($_GET['text'] ^ ' ');`, true},
 		{"assertion with numeric mask", `assert(($_GET['flags'] ?? '') & 1);`, false},
 		{"assertion with numeric cast", `assert($flags & (int) $_GET['flags']);`, false},
@@ -261,6 +280,9 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 		{"long default condition", `$f = ` + strings.Repeat("$x ?? ", 40000) + `$_GET['show'] ? 'trim' : 'strlen'; $f('x');`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if strings.Contains(tc.src, "|>") && !pipe {
+				t.Skip("PHP before 8.5 has no pipe operator")
+			}
 			file := filepath.Join(dir, "sample.php")
 			if err := os.WriteFile(file, []byte("<?php "+tc.src), 0o600); err != nil {
 				t.Fatal(err)

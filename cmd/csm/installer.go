@@ -1630,7 +1630,7 @@ function csm_statements($s, $body) {
 function csm_expression($s, $min) {
     static $levels = array('or' => 8, 'xor' => 9, 'and' => 10, '?' => 20, '??' => 25, '||' => 30, '&&' => 35,
         '|' => 40, '^' => 40, '&' => 40, '==' => 45, '!=' => 45, '===' => 45, '!==' => 45, '<>' => 45, '<=>' => 45,
-        '<' => 50, '<=' => 50, '>' => 50, '>=' => 50, '.' => 60, '<<' => 65, '>>' => 65, '+' => 70, '-' => 70,
+        '<' => 50, '<=' => 50, '>' => 50, '>=' => 50, '|>' => 55, '.' => 60, '<<' => 65, '>>' => 65, '+' => 70, '-' => 70,
         '*' => 80, '/' => 80, '%' => 80, 'instanceof' => 90, '**' => 95);
     $at = $s->i;
     $node = csm_operand($s);
@@ -1649,6 +1649,13 @@ function csm_expression($s, $min) {
             csm_either($node, csm_expression($s, 26));
         } elseif ($operator === '.') {
             csm_join($node, csm_expression($s, 61));
+        } elseif ($operator === '|>') {
+            // The right side is called with the left side.
+            // A function named by fixed text may return its input, as trim does.
+            $call = isset($s->calls[$s->i]) ? $s->calls[$s->i] : ($s->code[$s->i][0] === T_CONSTANT_ENCAPSED_STRING ? 'text' : '');
+            csm_call($s, csm_expression($s, 56));
+            if ($call !== '' && $call !== 'text' && $call !== 'assert' && (int) $call === 0) csm_call($s, $node);
+            $node = array('v' => $call === 'text' ? $node['v'] : array('#U' => 1));
         } elseif ($levels[$operator] === 40 || $operator === '+') {
             // Texts combine bit by bit, and arrays add up.
             csm_bits($node, $operator, csm_expression($s, $levels[$operator] + 1));
@@ -1825,7 +1832,8 @@ function csm_postfix($s, $node, $calling) {
                 while ($s->code[$s->i][1] === '[') $key .= "\0" . csm_key($s, ']');
             }
             $node = csm_pick($node, $key);
-        } elseif ($text === '{' && $id === 0 && (isset($node['t']) || isset($node['v']['#R']) || isset($node['v']['#A']))) {
+        } elseif ($text === '{' && $id === 0 && (isset($node['t']) || isset($node['v']['#R']) || isset($node['v']['#A']) ||
+            $s->code[$s->i - 1][0] === T_CONSTANT_ENCAPSED_STRING || in_array($s->code[$s->i - 1][1], array(')', ']', '}', '"'), true))) {
             // Braces are the old spelling of an array key. In a string they open the next variable.
             $at = $s->i;
             $key = csm_key($s, '}');
@@ -2196,8 +2204,10 @@ function csm_key($s, $close) {
     }
     $node = csm_expression($s, 0);
     if ($s->code[$s->i][1] !== $close && $close === '}') return null;
+    // A literal is the key only when nothing unread follows it.
+    $whole = $s->code[$s->i][1] === $close;
     csm_close($s, $close);
-    return isset($node['k']) ? $node['k'] : '*';
+    return $whole && isset($node['k']) ? $node['k'] : '*';
 }
 
 /** Return the key a literal stands for, or * when only running the code tells. */
