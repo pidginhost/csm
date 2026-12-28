@@ -1,12 +1,10 @@
 package jstaint
 
 import (
-	"context"
 	"fmt"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A helper that is called again and again inside another function still meets
@@ -204,15 +202,11 @@ func TestLimits_SmallFilesTakeLittleMemory(t *testing.T) {
 func TestLimits_SharedSetsAreWalkedOnce(t *testing.T) {
 	var b strings.Builder
 	b.WriteString(`var x={},r={};` + strings.Repeat(`if(z)x={};`, 1000))
-	for i := range 8000 {
+	for i := range 3000 / limitScale() {
 		fmt.Fprintf(&b, "setTimeout(function(){r.a%d=x;},1);", i)
 	}
-	b.WriteString(`document.onkeydown=function(e){fetch("/c?k="+e.key);};`)
-	ctx, cancel := context.WithTimeout(t.Context(), limitDeadline(8*time.Second))
-	defer cancel()
-	if got := Analyze(ctx, []byte(b.String())); got.Status == StatusCanceled {
-		t.Errorf("status %v", got.Status)
-	}
+	// Walking the objects again for each callback passes the work limit.
+	firstResult(t, b.String()+`document.onkeydown=function(e){fetch("/c?k="+e.key);};`)
 }
 
 func TestLimits_UnionsOfObjectsShareOneSet(t *testing.T) {
