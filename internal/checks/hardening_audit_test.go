@@ -634,6 +634,19 @@ func TestFedoraSupportEnd(t *testing.T) {
 	}
 }
 
+func TestDistroEOLUsesDerivativeSupportEndWithoutMajorVersion(t *testing.T) {
+	for _, version := range []string{"", "rolling", "2026-stable"} {
+		info := platform.Info{OS: "derivative", OSVersion: version, SupportEnd: "2027-05-19"}
+		if got := evaluateDistroEOL(info, "", supportDay(2027, 5, 19))[0]; got.Status != "pass" || got.NotChecked || !strings.Contains(got.Message, "derivative") {
+			t.Errorf("version %q on last supported day: %+v", version, got)
+		}
+		got := evaluateDistroEOL(info, "", supportDay(2027, 5, 20))[0]
+		if got.Status != "fail" || got.NotChecked || !strings.Contains(got.Message, info.SupportEnd) || strings.Contains(got.Message, "major version") || strings.Contains(got.Fix, "LTS") {
+			t.Errorf("version %q after support ended: %+v", version, got)
+		}
+	}
+}
+
 func TestServiceAuditKeepsFirewalld(t *testing.T) {
 	withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) {
 		return []byte("firewalld.service enabled\nbluetooth.service enabled\n"), nil

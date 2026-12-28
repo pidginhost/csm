@@ -17,7 +17,12 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - The service audit no longer suggests disabling firewalld.
-- The security update check no longer calls a repository outdated when it was refreshed and had nothing new.
+- The security update check recognizes a recent refresh even when the repository has no new packages or has changed addresses.
+- Debian, Ubuntu and their derivatives no longer get false Critical alerts for permissions their packages ship.
+- The hardening audit now recognizes support dates on distributions without numeric release versions.
+- Oracle Linux users now get reboot warnings for newer Unbreakable Enterprise Kernels.
+- Fedora users now get a reboot warning when a distribution upgrade installs a newer kernel.
+- Fedora and Amazon Linux users no longer get unnecessary reboot warnings when KernelCare covers the installed kernel.
 
 ## [4.25.0] - 2026-12-28
 

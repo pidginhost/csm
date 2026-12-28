@@ -99,13 +99,17 @@ var debianPrivilegedReleases = map[platform.OSFamily][]string{
 	},
 }
 
+func knownDebianPrivilegeBits(info platform.Info) bool {
+	return slices.Contains(debianPrivilegedReleases[info.OS], info.OSVersion)
+}
+
 func privilegeBitsTools(info platform.Info) (packageTools, error) {
 	switch {
 	case info.PackageFormat() == platform.FormatRPM:
 		return rpmTools, nil
 	case info.PackageFormat() != platform.FormatDeb:
 		return packageTools{}, errors.New("the package system is not supported")
-	case !slices.Contains(debianPrivilegedReleases[info.OS], info.OSVersion):
+	case !knownDebianPrivilegeBits(info):
 		return packageTools{}, errors.New("the bits packages ship on this release are not known")
 	}
 	return debianToolsFor(info), nil

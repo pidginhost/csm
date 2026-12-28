@@ -383,6 +383,90 @@ func TestOSUpdatesUseTheNewestMetadataDirectory(t *testing.T) {
 	}
 }
 
+// Changing a repository URL and then changing it back leaves another
+// repomd.xml newer than the one in the last refreshed directory.
+func TestOSUpdatesUseTheLastRefreshedDirectory(t *testing.T) {
+	for _, dnf5 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dnf5=%t", dnf5), func(t *testing.T) {
+			h := newDNFHost(t, osUpdateCapture{
+				"repos":    "repo id   repo name\nupdates   Updates\n",
+				"advisory": "[]\n",
+				"upgrades": "csm updates tool 1.2-3 x86_64\n",
+			})
+			h.repo("updates", "aaaaaaaaaaaaaaaa", false, 10*24*time.Hour)
+			current := h.repo("updates", "bbbbbbbbbbbbbbbb", false, time.Hour)
+			dir := filepath.Join(current, "repodata")
+			index := filepath.Join(dir, "repomd.xml")
+			xml := `<repomd><data type="updateinfo"><location href="repodata/advisories.gz"/></data><data type="primary"><location href="repodata/primary.gz"/></data></repomd>`
+			for file, content := range map[string]string{"repomd.xml": xml, "advisories.gz": "cached", "primary.gz": "cached"} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stamp := time.Now().Add(-30 * 24 * time.Hour)
+			if err := os.Chtimes(index, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			pending, gaps, err := dnfSecurityUpdates(t.Context(), h.cache, dnf5)
+			if err != nil || len(pending) != 0 || len(gaps) != 0 {
+				t.Errorf("selected abandoned metadata: pending %v, gaps %v, err %v", pending, gaps, err)
+			}
+			// A broken active index cannot be replaced with a clean old one.
+			if err := os.Remove(filepath.Join(dir, "advisories.gz")); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := dnfSecurityUpdates(t.Context(), h.cache, dnf5); err == nil {
+				t.Fatal("abandoned metadata concealed missing advisories")
+			}
+		})
+	}
+}
+
+func TestDNFRejectsInvalidCachedVariants(t *testing.T) {
+	for _, kind := range []string{"primary", "updateinfo"} {
+		for _, tc := range []struct{ dataType, name string }{
+			{kind, "missing.gz"},
+			{kind + "_zck", "repomd.xml"},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				index := fmt.Sprintf(`<repomd><data type="%s"><location href="repodata/%s"/></data></repomd>`, tc.dataType, tc.name)
+				if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := readRepoIndex(dir); err == nil {
+					t.Fatal("accepted metadata without a separate cached file")
+				}
+			})
+		}
+		for _, invalid := range []string{"empty", "link"} {
+			t.Run(kind+"/"+invalid, func(t *testing.T) {
+				dir := t.TempDir()
+				index := fmt.Sprintf(`<repomd><data type="%[1]s"><location href="repodata/valid.gz"/></data><data type="%[1]s_zck"><location href="repodata/bad.zck"/></data></repomd>`, kind)
+				if err := os.WriteFile(filepath.Join(dir, "repomd.xml"), []byte(index), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "valid.gz"), []byte("cached"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(dir, "bad.zck")
+				var err error
+				if invalid == "link" {
+					err = os.Symlink("valid.gz", path)
+				} else {
+					err = os.WriteFile(path, nil, 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := readRepoIndex(dir); err == nil {
+					t.Fatal("invalid cached variant treated as usable")
+				}
+			})
+		}
+	}
+}
+
 // An advisory whose package no repository offers yet is still pending.
 func TestOSUpdatesAdvisoryWithoutAnOffer(t *testing.T) {
 	h := newDNFHost(t, osUpdateCapture{
@@ -687,6 +771,11 @@ func TestFedoraDNF5SecurityUpdates(t *testing.T) {
 		"upgrades": "csm updates dnf5-plugins 5.4.10.0-1.fc44 aarch64\ncsm updates curl 8.18.0-17.fc44 aarch64\n",
 	})
 	repo := h.repo("updates", "7608c6d2bd2ece7d", false, time.Hour)
+	// A top-level solver file belongs to DNF4. DNF5 should only see
+	// downloaded metadata from the system cache.
+	if err := os.WriteFile(filepath.Join(h.cache, "updates.solv"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	index := `<repomd><data type="updateinfo"><location href="repodata/a.xml.zst"/></data><data type="updateinfo_zck"><location href="repodata/b.xml.zck"/></data></repomd>`
 	for file, content := range map[string]string{"repomd.xml": index, "b.xml.zck": "cached"} {
 		if err := os.WriteFile(filepath.Join(repo, "repodata", file), []byte(content), 0600); err != nil {
@@ -707,6 +796,9 @@ func TestFedoraDNF5SecurityUpdates(t *testing.T) {
 				t.Errorf("DNF5 must use a private cache and offline mode: %v", args)
 			}
 			if slices.Contains(args, "advisory") {
+				if _, err := os.Lstat(filepath.Join(cache, "updates.solv")); !os.IsNotExist(err) {
+					t.Errorf("DNF5 shares a system solver file: %v", err)
+				}
 				dest := filepath.Join(cache, filepath.Base(repo))
 				if st, err := os.Lstat(dest); err != nil || !st.IsDir() {
 					t.Fatal("solver directory is not private")

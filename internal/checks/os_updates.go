@@ -170,6 +170,7 @@ type dnfRepo struct {
 	index      os.FileInfo
 	refreshed  time.Time
 	advisories bool
+	indexErr   error
 }
 
 // Keep dnf's locks, logs and rebuilt indexes private. Only link metadata
@@ -186,7 +187,7 @@ func privateDNFCache(ctx context.Context, root, dir string, enabled map[string]b
 			return nil, err
 		}
 		name := entry.Name()
-		if match := dnfSolverFile.FindStringSubmatch(name); match != nil && enabled[match[1]] {
+		if match := dnfSolverFile.FindStringSubmatch(name); !dnf5 && match != nil && enabled[match[1]] {
 			if !entry.Type().IsRegular() {
 				return nil, errors.New("invalid repository index")
 			}
@@ -208,25 +209,25 @@ func privateDNFCache(ctx context.Context, root, dir string, enabled map[string]b
 		if err != nil {
 			return nil, fmt.Errorf("cannot read metadata for repository %s", id)
 		}
-		// A changed address leaves an old directory. Its advisories may
-		// already be gone, so inspect only the newest index for each ID.
-		if old, ok := repos[id]; !ok || index.ModTime().After(old.index.ModTime()) {
-			repos[id] = dnfRepo{name: name, index: index}
+		// An address change leaves an obsolete directory. An unchanged
+		// active repository can have an older repomd.xml but a newer
+		// primary file. Only errors in the last refreshed copy count.
+		repo := dnfRepo{name: name, index: index}
+		repo.advisories, repo.refreshed, repo.indexErr = readRepoIndex(filepath.Join(root, name, "repodata"))
+		if index.ModTime().After(repo.refreshed) {
+			repo.refreshed = index.ModTime()
+		}
+		if old, ok := repos[id]; !ok || repo.refreshed.After(old.refreshed) {
+			repos[id] = repo
 		}
 	}
 	for id, repo := range repos {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		advisories, refreshed, err := readRepoIndex(filepath.Join(root, repo.name, "repodata"))
-		if err != nil {
+		if repo.indexErr != nil {
 			return nil, fmt.Errorf("cannot read metadata for repository %s", id)
 		}
-		repo.advisories, repo.refreshed = advisories, repo.index.ModTime()
-		if refreshed.After(repo.refreshed) {
-			repo.refreshed = refreshed
-		}
-		repos[id] = repo
 		if dnf5 {
 			// DNF5 builds solv/ inside each repository. Keep the directory
 			// private and share only the downloaded metadata.
@@ -285,38 +286,40 @@ func readRepoIndex(dir string) (advisories bool, refreshed time.Time, err error)
 	if err != nil || truncated || xml.Unmarshal(raw, &index) != nil {
 		return false, time.Time{}, errors.New("invalid repository metadata")
 	}
-	listed := false
+	var primaryListed, advisoryListed, invalid bool
 	for _, data := range index.Data {
-		name := filepath.Base(data.Location.Href)
-		local := data.Location.Href == "repodata/"+name && name != "." && name != ".."
+		var primary bool
 		switch data.Type {
 		case "primary", "primary_zck":
-			// A refresh that finds nothing new only touches this file.
-			st, err := osFS.Lstat(filepath.Join(dir, name))
-			if local && err == nil && st.Mode().IsRegular() && st.ModTime().After(refreshed) {
-				refreshed = st.ModTime()
-			}
+			primary, primaryListed = true, true
 		case "updateinfo", "updateinfo_zck":
-			if advisories {
-				continue
-			}
-			listed = true
-			if !local {
-				return false, time.Time{}, errors.New("invalid advisory location")
-			}
-			st, err := osFS.Lstat(filepath.Join(dir, name))
-			// Fedora advertises both zstd and zchunk. Only one is cached.
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-				return false, time.Time{}, errors.New("missing or unreadable advisories")
-			}
+			advisoryListed = true
+		default:
+			continue
+		}
+		name := filepath.Base(data.Location.Href)
+		if data.Location.Href != "repodata/"+name || name == "." || name == ".." || name == "repomd.xml" {
+			invalid = true
+			continue
+		}
+		st, statErr := osFS.Lstat(filepath.Join(dir, name))
+		// Fedora advertises both zstd and zchunk. Either may be absent,
+		// but every cached variant must be usable regardless of XML order.
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			invalid = true
+			continue
+		}
+		if !primary {
 			advisories = true
+		} else if st.ModTime().After(refreshed) {
+			refreshed = st.ModTime()
 		}
 	}
-	if listed && !advisories {
-		return false, time.Time{}, errors.New("missing advisory metadata")
+	if invalid || primaryListed && refreshed.IsZero() || advisoryListed && !advisories {
+		return false, refreshed, errors.New("missing or invalid repository metadata")
 	}
 	return advisories, refreshed, nil
 }

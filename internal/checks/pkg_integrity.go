@@ -17,13 +17,18 @@ import (
 	"github.com/pidginhost/csm/internal/platform"
 )
 
-const privilegeBits = os.ModeSetuid | os.ModeSetgid
+const (
+	privilegeBits     = os.ModeSetuid | os.ModeSetgid
+	dpkgChecksumScope = "checksums"
+	dpkgModePrefix    = "mode:"
+)
 
-// packagedFiles is an installed package with the setuid and setgid bits it
-// ships for each of its files.
+// dpkg lists files even on releases whose shipped modes are unknown.
+// Keep that inventory for checksum verification and re-checks.
 type packagedFiles struct {
-	name string
-	bits map[string]os.FileMode
+	name       string
+	bits       map[string]os.FileMode
+	modesKnown bool
 }
 
 // packageFileChange is a file a package verifier reported.
@@ -65,13 +70,22 @@ func debianToolsFor(info platform.Info) packageTools {
 // a full answer marks the check incomplete, so earlier findings stay.
 func (t packageTools) checkPackages(ctx context.Context, names []string) []alert.Finding {
 	var findings []alert.Finding
+	var unknownModes []string
 	report := func(prefix, path, pkg, details string) {
+		var scope string
+		if t.check == "dpkg_integrity" {
+			scope = dpkgChecksumScope
+			if prefix == privilegedPackageFile {
+				scope = dpkgModePrefix + path
+			}
+		}
 		findings = append(findings, alert.Finding{
-			Severity: alert.Critical,
-			Check:    t.check,
-			Message:  fmt.Sprintf("%s%s (package: %s)", prefix, path, pkg),
-			FilePath: path,
-			Details:  details,
+			Severity:      alert.Critical,
+			Check:         t.check,
+			CoverageScope: scope,
+			Message:       fmt.Sprintf("%s%s (package: %s)", prefix, path, pkg),
+			FilePath:      path,
+			Details:       details,
 		})
 	}
 	packages, complete := t.installed(ctx, names)
@@ -89,7 +103,8 @@ func (t packageTools) checkPackages(ctx context.Context, names []string) []alert
 				report(modifiedPackageFile, change.path, pkg.name, change.details(t.check))
 			}
 		}
-		added, examined := pkg.addedPrivilegeBits()
+		added, unknown, examined := pkg.addedPrivilegeBits()
+		unknownModes = append(unknownModes, unknown...)
 		for _, path := range added {
 			report(privilegedPackageFile, path, pkg.name,
 				"The package does not ship this file with that bit. A program with it runs with the rights of the file's owner or group.")
@@ -98,6 +113,21 @@ func (t packageTools) checkPackages(ctx context.Context, names []string) []alert
 	}
 	if !complete || ctx.Err() != nil {
 		markCheckIncomplete(ctx, "rpm_integrity")
+	} else if len(unknownModes) > 0 {
+		// The contents and the mode can have separate findings on the
+		// same file. A clean checksum retires only the former. A program
+		// with neither bit set needs no release-specific mode table.
+		markCheckPartial(ctx, "rpm_integrity")
+		done := map[string]bool{dpkgChecksumScope: true}
+		for _, pkg := range packages {
+			for path := range pkg.bits {
+				done[dpkgModePrefix+path] = true
+			}
+		}
+		for _, path := range unknownModes {
+			delete(done, dpkgModePrefix+path)
+		}
+		recordCompletedCoverageScopes(ctx, "rpm_integrity", done)
 	}
 	return findings
 }
@@ -112,9 +142,9 @@ func (c packageFileChange) details(check string) string {
 	return "RPM verification flags: " + c.flags
 }
 
-// addedPrivilegeBits lists the files carrying a setuid or setgid bit their
-// package does not ship.
-func (p packagedFiles) addedPrivilegeBits() (added []string, complete bool) {
+// An unknown package mode cannot prove a bit was added. Preserve earlier
+// findings for that file without holding back unrelated checksum results.
+func (p packagedFiles) addedPrivilegeBits() (added, unknown []string, complete bool) {
 	complete = true
 	for path, shipped := range p.bits {
 		info, err := osFS.Lstat(path)
@@ -124,12 +154,17 @@ func (p packagedFiles) addedPrivilegeBits() (added []string, complete bool) {
 			}
 			continue
 		}
-		if info.Mode().IsRegular() && info.Mode()&privilegeBits&^shipped != 0 {
+		if !info.Mode().IsRegular() || info.Mode()&privilegeBits == 0 {
+			continue
+		}
+		if !p.modesKnown {
+			unknown = append(unknown, path)
+		} else if info.Mode()&privilegeBits&^shipped != 0 {
 			added = append(added, path)
 		}
 	}
 	slices.Sort(added)
-	return added, complete
+	return added, unknown, complete
 }
 
 // runPackageTool returns the tool's untranslated output. The service inherits
@@ -212,7 +247,7 @@ func rpmInstalled(ctx context.Context, names []string) ([]packagedFiles, bool) {
 			complete = false
 		}
 		if bits != nil {
-			packages = append(packages, packagedFiles{name: name, bits: bits})
+			packages = append(packages, packagedFiles{name: name, bits: bits, modesKnown: true})
 		}
 	}
 	// Accept a general failure or a count of failed lookups only when
@@ -261,6 +296,7 @@ func debianInstalled(ctx context.Context, names []string, info platform.Info) ([
 	var packages []packagedFiles
 	var current *packagedFiles
 	release := string(info.OS) + ":" + info.OSVersion
+	modesKnown := knownDebianPrivilegeBits(info)
 	readable := false
 	for _, line := range strings.Split(string(out), "\n") {
 		if entry, ok := strings.CutPrefix(line, inventoryMark); ok {
@@ -281,7 +317,7 @@ func debianInstalled(ctx context.Context, names []string, info platform.Info) ([
 			case "not-installed", "config-files":
 				missing = true
 			case "installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending":
-				packages = append(packages, packagedFiles{name: name, bits: map[string]os.FileMode{}})
+				packages = append(packages, packagedFiles{name: name, bits: map[string]os.FileMode{}, modesKnown: modesKnown})
 				current = &packages[len(packages)-1]
 			default:
 				// An interrupted unpack can leave files of two versions.
@@ -296,7 +332,11 @@ func debianInstalled(ctx context.Context, names []string, info platform.Info) ([
 		if !strings.HasPrefix(path, "/") {
 			complete = false
 		} else if current != nil {
-			current.bits[path] = debianShippedPrivilegeBits(release, path)
+			var bits os.FileMode
+			if modesKnown {
+				bits = debianShippedPrivilegeBits(release, path)
+			}
+			current.bits[path] = bits
 		}
 	}
 	if !readable {

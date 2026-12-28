@@ -156,7 +156,8 @@ CSM recognizes Oracle Linux and Amazon Linux 2023. On other derivatives,
 `ID_LIKE` in `os-release` can select an Apache and log layout. Package checks
 also look for RPM or dpkg, and update checks need DNF or APT. CSM keeps the
 distribution's own ID and uses its `SUPPORT_END` date when it has no built-in
-lifecycle policy. Without a usable date it reports the check as unknown.
+lifecycle policy. This works even without a numeric `VERSION_ID`. Without a
+usable date the audit shows "Not checked".
 
 This detection is best effort. Use a [verified local package](#manual-rpm--deb-download)
 on compatible systemd hosts with glibc 2.28 or newer. Check the detected paths
