@@ -183,6 +183,49 @@ func TestCMSDiscoveryLinkedAccountRoot(t *testing.T) {
 	}
 }
 
+// Operators also move a single account to another disk and link its home.
+func TestCMSDiscoveryLinkedHome(t *testing.T) {
+	base := writeConfigTree(t, map[string]string{
+		"disk/alice/public_html/configuration.php":     largeSiteJoomla,
+		"disk/alice/public_html/a/b/configuration.php": largeSiteJoomla,
+		"disk/alice/public_html/wp-config.php":         "",
+		"disk/alice/addon.test/wp-config.php":          "",
+		"home/bob/public_html/a/b/wp-config.php":       "",
+	})
+	home := filepath.Join(base, "home")
+	wpDiscoverySymlink(t, "../disk/alice", filepath.Join(home, "alice"))
+	wpDiscoverySymlink(t, "../disk/gone", filepath.Join(home, "gone"))
+	wpDiscoverySymlink(t, "bob", filepath.Join(home, "robert"))
+	withMockOS(t, realOS{})
+	withAccountHomeRoots(t, home)
+	for marker, want := range map[string][]string{
+		"configuration.php": {"alice/public_html/a/b", "alice/public_html"},
+		"wp-config.php":     {"alice/addon.test", "alice/public_html", "bob/public_html/a/b"},
+	} {
+		for _, scope := range []string{"", "alice"} {
+			ctx, gaps := withCoveragePathCollector(ContextWithAccountScope(t.Context(), scope))
+			got := nestedCMSPaths(ctx, marker)
+			var paths []string
+			for _, dir := range want {
+				if scope == "" || strings.HasPrefix(dir, scope+"/") {
+					paths = append(paths, filepath.Join(home, dir, marker))
+				}
+			}
+			slices.Sort(got)
+			slices.Sort(paths)
+			if !slices.Equal(got, paths) {
+				t.Errorf("scope %q found %v, want %v", scope, got, paths)
+			}
+			if len(gaps.unreadSites(marker))+len(gaps.unreadSites("db_content")) != 0 {
+				t.Errorf("scope %q left %v %v unread", scope, gaps.unreadSites(marker), gaps.unreadSites("db_content"))
+			}
+		}
+	}
+	if installs, ok := joomlaVerifyInstalls(t.Context(), "alice"); !ok || len(installs) != 1 {
+		t.Errorf("re-check found %d sites, ok = %t", len(installs), ok)
+	}
+}
+
 // Releases before nested discovery stored the administrators of a site
 // outside /home without its account.
 func TestCMSAdminListSurvivesAccountLabel(t *testing.T) {

@@ -154,6 +154,10 @@ func TestCMSRecheckPartitionedHomeAndLinkedFolders(t *testing.T) {
 			if err := os.Symlink("notes.txt", filepath.Join(home, "notes-link")); err != nil {
 				t.Fatal(err)
 			}
+			// cPanel links access-logs to a folder outside the home.
+			if err := os.Symlink(t.TempDir(), filepath.Join(home, "access-logs")); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Mkdir(filepath.Join(home, "empty"), 0o755); err != nil {
 				t.Fatal(err)
 			}

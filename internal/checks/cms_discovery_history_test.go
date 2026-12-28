@@ -24,12 +24,13 @@ func TestCMSLimitedDiscoveryRefusesLinks(t *testing.T) {
 		"data/alice/public_html/other/default/settings.php": "",
 		"data/alice/public_html/other/etc/env.php":          "",
 		"data/alice/public_html/other/configuration.php":    "",
-		"data/bob/public_html/wp-config.php":                "",
-		"data/bob/public_html/configuration.php":            "",
+		"data/bob/public_html/shop/wp-config.php":           "",
+		"data/bob/public_html/shop/configuration.php":       "",
 	})
 	home := filepath.Join(base, "accounts")
 	wpDiscoverySymlink(t, "data", home)
-	wpDiscoverySymlink(t, "bob", filepath.Join(home, "linked"))
+	// bob could replace public_html, so this is no operator's home link.
+	wpDiscoverySymlink(t, "bob/public_html", filepath.Join(home, "linked"))
 	site := filepath.Join(home, "alice/public_html")
 	wpDiscoverySymlink(t, "other", filepath.Join(site, "sites"))
 	wpDiscoverySymlink(t, "other", filepath.Join(site, "app"))
@@ -64,8 +65,8 @@ func TestCMSLimitedDiscoveryRefusesLinks(t *testing.T) {
 	}
 }
 
-// The extra WordPress glob is also a nested search. It must not turn a
-// link below a site into a second direct root after the walk stops.
+// Accounts link a folder of the main site to a site elsewhere in their home.
+// It is found even after the walk stops, and the link is no gap.
 func TestCMSLimitedWordPressNestedLink(t *testing.T) {
 	base := writeConfigTree(t, map[string]string{
 		"alice/public_html/site/wp-config.php": "",
@@ -81,8 +82,10 @@ func TestCMSLimitedWordPressNestedLink(t *testing.T) {
 	t.Cleanup(func() { cmsWalkTime = old })
 	ctx, gaps := withCoveragePathCollector(t.Context())
 	got := nestedCMSPaths(ctx, "wp-config.php")
-	if !slices.Equal(got, []string{filepath.Join(main, "site/wp-config.php")}) || !gaps.unreadSites("db_content")[link] {
-		t.Errorf("found %q with gaps %v, want the ordinary site and a gap for the link", got, gaps.unreadSites("db_content"))
+	slices.Sort(got)
+	want := []string{filepath.Join(base, "alice/other/a/b/c/wp-config.php"), filepath.Join(main, "site/wp-config.php")}
+	if !slices.Equal(got, want) || len(gaps.unreadSites("db_content")) != 0 {
+		t.Errorf("found %q with gaps %v, want both sites and no gap", got, gaps.unreadSites("db_content"))
 	}
 }
 

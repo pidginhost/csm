@@ -582,7 +582,7 @@ This family covers WordPress and the database scans for the other supported CMSe
 
 Plugin inventory and re-checks run WP-CLI as the hosting account. CSM uses the account name under the standard home directories, including numbered cPanel volumes. For a mapped site on another volume, CSM checks the home recorded for the account. On Plesk, the subscription directory and `wp-config.php` must belong to the same system user. When several logins share that UID, CSM uses the first one listed in `/etc/passwd`.
 
-Root can link the directory that holds the accounts to another disk. Discovery refuses a link in place of an account directory. CSM checks ownership and permissions up to the account directory, including the parents of link targets. Links inside the account do not change the login. CSM leaves the inventory unverified if it cannot establish a non-root account.
+Root can link a standard home volume, an account home or a Plesk subscription to another disk. CSM checks ownership and permissions up to the account directory, including the parents of link targets. Links inside the account do not change the login. CSM leaves the inventory unverified if it cannot establish a non-root account.
 
 On cPanel, plugin inventory runs WP-CLI with the PHP version MultiPHP Manager has set for the closest document root, including wildcard sites. If the site has no version of its own, CSM uses the server's default PHP. If WP-CLI refuses to run or returns an invalid plugin list on the site's PHP, CSM checks the owner again before retrying with the default PHP. The account's shell startup files and `.htaccess` do not affect the choice.
 
@@ -678,7 +678,7 @@ CSM looks for WordPress in each panel document root, the main site and addon dir
 
 CSM also checks roots the panel has stopped serving. When the domain map is available, each finding states whether the panel serves the root. Unserved roots hold a live database that publishes again as soon as a domain is pointed at them. When the panel's domain map could not be read, CSM omits the statement entirely and does not guess.
 
-The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search. CSM resolves panel and direct site aliases inside the account. The nested search does not follow directory links inside an account. A link in place of the directory that holds the accounts, such as `/home`, works.
+The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search. CSM resolves panel and direct site aliases inside the account. The nested search does not follow directory links inside an account. A link in place of `/home` or of one account home works, unless it leads into another account's files.
 
 WordPress and the other CMS scans share one directory search per scan and account scope. It reads up to 512 directories and 16,384 entries per document root. One account gets up to 2,048 directories and 65,536 entries across its roots. The list of homes on each volume has a separate limit of 65,536 entries. These limits leave room for other sites when a directory has many children. The search of the whole server also stops after one minute. It starts with a different account each time.
 
@@ -870,7 +870,7 @@ The WordPress database scan reports what it could not fully inspect as `db_conte
 
 CSM reads the login and the table prefix from the PHP configuration file without running it. It follows the same rules as PHP: the first definition of a constant counts, the last value of a variable counts, and comments and code that never runs do not. The other CMS scans, the database cleanup commands and the forensic snapshot use the same reader.
 
-- A direct site alias can point to another folder within the same account home. CSM skips the site if its PHP configuration folder points outside the home.
+- A site in an account home can use a linked home or a link to another folder within that home. CSM skips the site if its PHP configuration folder points outside the home.
 - Files that the configuration includes by a fixed path are followed up to four levels deep. They must lie in the account's own folder, not behind a link, and belong to its owner or to root. PHP must be able to read them whichever user it runs as. An access control list can make that uncertain even when the file looks readable.
 - CSM rechecks the configuration, included files and missing names before using the settings. A change to one of them, or to the owner or permissions of a folder on the way, stops the scan for that site. Other files that come and go in those folders do not matter. If the configuration changes PHP error logging, later file checks may depend on warnings that PHP writes.
 - An administrator can own the WordPress folder, configuration or core files. If `wp-settings.php` sits beside the configuration, PHP must be able to read it. CSM skips the site if the configuration folder changes or a link to it switches targets during the read.

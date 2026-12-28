@@ -480,10 +480,9 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 			d.addUnresolved(filepath.Dir(primary))
 		}
 	}
-	nestedPattern := filepath.Join(globScope, "public_html", "*", "wp-config.php")
 	for _, pattern := range []string{
 		filepath.Join(globScope, "public_html", "wp-config.php"),
-		nestedPattern,
+		filepath.Join(globScope, "public_html", "*", "wp-config.php"),
 		filepath.Join(globScope, "*", "wp-config.php"),
 	} {
 		if ctx.Err() != nil {
@@ -503,12 +502,6 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 			path, err := d.resolve(match)
 			if err != nil {
 				d.addUnresolved(filepath.Dir(match))
-				continue
-			}
-			// Only a direct site can be an alias. A nested match has
-			// to obey the same link boundary as the directory walk.
-			if pattern == nestedPattern && path != match {
-				d.addUnread(filepath.Dir(match))
 				continue
 			}
 			mapped := index.mappedRoot(filepath.Dir(path))

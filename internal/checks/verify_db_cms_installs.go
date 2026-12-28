@@ -70,6 +70,11 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 			if isDir {
 				resolved, err := canonicalWPInstallPath(filepath.Join(root, filepath.Base(rel)))
 				if err != nil || filepath.Dir(resolved) == home {
+					// A link out of the account, such as cPanel's
+					// access-logs, matters only if a site is behind it.
+					if _, err := osFS.Lstat(filepath.Join(root, rel)); errors.Is(err, os.ErrNotExist) {
+						continue
+					}
 					return nil, false
 				}
 				root = filepath.Dir(resolved)

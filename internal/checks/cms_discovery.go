@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"math/rand/v2"
@@ -245,8 +246,18 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 			if ctx.Err() != nil {
 				return
 			}
-			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
-				all = append(all, filepath.Join(root, entry.Name()))
+			home := filepath.Join(root, entry.Name())
+			if strings.HasPrefix(entry.Name(), ".") || InJailMount(home) {
+				continue
+			}
+			isHome := entry.IsDir()
+			if entry.Type()&os.ModeSymlink != 0 {
+				if isHome, err = linkedHome(root, home); err != nil {
+					index.base.addUnread(home)
+				}
+			}
+			if isHome {
+				all = append(all, home)
 			}
 		}
 	}
@@ -438,25 +449,65 @@ func cmsMarkerInfo(root, marker string) (os.FileInfo, error) {
 	return osFS.Lstat(path)
 }
 
-// openAccountDirectory refuses a link from the account down. The directory
-// that holds the accounts belongs to the operator, who may link it to
-// another volume.
-func openAccountDirectory(path string) (*tenantDirectory, error) {
+// resolveAccountHome follows links down to an account directory. Only the
+// operator can put one there, to move the accounts or one of them to another
+// disk. A target inside an account is refused: that account could replace
+// the rest of the way.
+func resolveAccountHome(home string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", err
+	}
+	inside := RemediationAccountBoundary(resolved) != ""
 	for _, root := range accountHomeRoots() {
-		if !isPathWithinOrEqual(path, root) {
+		if root, err = filepath.EvalSymlinks(root); err != nil {
 			continue
 		}
-		resolved, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			return nil, err
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil, err
-		}
-		return openTenantDirectory(filepath.Join(resolved, rel))
+		rel, err := filepath.Rel(root, resolved)
+		inside = inside || err == nil && filepath.IsLocal(rel) && strings.Contains(rel, "/")
 	}
-	return openTenantDirectory(path)
+	if inside || InJailMount(resolved) {
+		return "", fmt.Errorf("account home %s: %w", home, os.ErrInvalid)
+	}
+	return resolved, nil
+}
+
+// openAccountDirectory refuses a link below the account directory.
+func openAccountDirectory(path string) (*tenantDirectory, error) {
+	home := RemediationAccountBoundary(filepath.Join(path, "x"))
+	if home == "" {
+		if !potentialAccountRoot(accountHomeRoots(), path) {
+			return openTenantDirectory(path)
+		}
+		home = path
+	}
+	resolved, err := resolveAccountHome(home)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(home, path)
+	if err != nil {
+		return nil, err
+	}
+	return openTenantDirectory(filepath.Join(resolved, rel))
+}
+
+// linkedHome reports whether a link among the accounts leads to a home that
+// the listing does not show under its own name.
+func linkedHome(root, home string) (bool, error) {
+	info, err := osFS.Stat(home)
+	if errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	resolved, err := resolveAccountHome(home)
+	if err != nil {
+		return false, err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	return err == nil && filepath.Dir(resolved) != root, err
 }
 
 // One lookahead entry distinguishes an exact fit from a partial inventory.
