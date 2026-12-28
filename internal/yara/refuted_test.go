@@ -13,6 +13,7 @@ func TestMatchRefutedOnlyJudgesItsRules(t *testing.T) {
 		"phishing_credential_exfil":          true,
 		"backdoor_systemd_service":           true,
 		"backdoor_systemd_service_malicious": true,
+		"spam_htaccess_redirect":             true,
 		"webshell_generic":                   false,
 	} {
 		if got := MatchRefuted(rule, clean); got != want {

@@ -34,3 +34,28 @@ func FuzzUnitCommand(f *testing.F) {
 		}
 	})
 }
+
+// Whatever stands around a crawler redirect, or in a comment inside it, hides
+// nothing.
+func FuzzCrawlerRedirect(f *testing.F) {
+	for _, text := range []string{
+		"", `\`, `"RewriteRule ^ - [F]"`, `\nRewriteRule a "b [`, "RewriteCond \\\n RewriteRule ' https://a.b [r]", "\ufeff\t[NC,]", "REWRITERULE \\\r\n[",
+		`'rewritecond http_user_agent yandex\nrewriterule ^\n https://a.b "[p`,
+	} {
+		f.Add([]byte(text))
+	}
+	const test, rule = "RewriteCond %{HTTP_USER_AGENT} Googlebot\n", "RewriteRule ^ https://spam.example/ [L]\n"
+	f.Fuzz(func(t *testing.T, text []byte) {
+		crawlerRedirect(text)
+		comment := bytes.ReplaceAll(text, []byte("\n"), nil)
+		for _, content := range []string{
+			string(text) + "\n" + test + rule,
+			test + rule + string(text),
+			test + "# " + string(comment) + "\n" + rule,
+		} {
+			if !crawlerRedirect([]byte(content)) {
+				t.Errorf("redirect hidden in %q", content)
+			}
+		}
+	})
+}

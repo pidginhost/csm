@@ -425,12 +425,18 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 		inputs map[string][]byte
 	}{
 		{"spam_htaccess_redirect", map[string][]byte{
-			"conditions.htaccess": []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\n", 15_000)),
-			"redirects.htaccess":  []byte(strings.Repeat("RewriteRule ^ https://example.test/ [R=301,L]\n", 13_000)),
-			"blocks.htaccess":     []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\nRewriteRule ^ https://example.test/ [R]\n", 6_000)),
-			"near_limit.htaccess": []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\nRewriteRule ^ https://example.test/ [R]\n", 499)),
-			"one_line.htaccess":   []byte("RewriteCond " + strings.Repeat("HTTP_USER_AGENT RewriteRule https://a.test ", 7_000)),
-			"flags.htaccess":      []byte("RewriteRule ^ https://a.test/ [" + strings.Repeat("NC,", 200_000)),
+			"conditions.htaccess":  []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\n", 15_000)),
+			"redirects.htaccess":   []byte(strings.Repeat("RewriteRule ^ https://example.test/ [R=301,L]\n", 13_000)),
+			"blocks.htaccess":      []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\nRewriteRule ^ https://example.test/ [R]\n", 6_000)),
+			"near_limit.htaccess":  []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\nRewriteRule ^ https://example.test/ [R]\n", 499)),
+			"one_line.htaccess":    []byte("RewriteCond " + strings.Repeat("HTTP_USER_AGENT RewriteRule https://a.test ", 7_000)),
+			"flags.htaccess":       []byte("RewriteRule ^ https://a.test/ [" + strings.Repeat("NC,", 200_000)),
+			"joined_urls.htaccess": []byte("RewriteCond HTTP_USER_AGENT Googlebot\nRewriteRule " + strings.Repeat("https://a.test", 42_000)),
+			"agents.htaccess":      []byte("RewriteRule a https://a.test\nRewriteCond " + strings.Repeat("HTTP_USER_AGENT ", 37_000) + "Googlebot"),
+			// Each quote starts a directive that runs to the end of the line.
+			"open_flags.htaccess":  []byte(strings.Repeat("\"RewriteCond HTTP_USER_AGENT Googlebot \"RewriteRule a https://a.test [NC, ", 8_000) + ",F]"),
+			"open_passes.htaccess": []byte("https://" + strings.Repeat("\"RewriteCond HTTP_USER_AGENT Googlebot \"RewriteRule a b [E=", 9_000) + ",F]"),
+			"open_quotes.htaccess": []byte("https://" + strings.Repeat("\"RewriteCond HTTP_USER_AGENT Googlebot \"RewriteRule 'a ", 9_000)),
 		}},
 		{"revshell_bash_tcp", map[string][]byte{
 			"shell_flags.sh":  []byte("bash" + strings.Repeat(" -i", 200_000)),

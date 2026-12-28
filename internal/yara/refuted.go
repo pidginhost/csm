@@ -19,6 +19,8 @@ func MatchRefuted(rule string, content []byte) bool {
 		return bytes.IndexByte(content, '\v') < 0 && workersOwnAPI(content)
 	case "backdoor_systemd_service", "backdoor_systemd_service_malicious":
 		return !suspiciousUnit(content)
+	case "spam_htaccess_redirect":
+		return !crawlerRedirect(content)
 	}
 	return false
 }
