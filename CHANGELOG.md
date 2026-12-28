@@ -13,6 +13,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - The roadmap and clean software test report now list only the remaining prerequisites for testing more CMS packages.
 
+### Fixed
+
+- Tests for file scans and account changes no longer report spurious failures on busy machines.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights
