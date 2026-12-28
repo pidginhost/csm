@@ -187,54 +187,63 @@ func preloadMapID(info os.FileInfo) string {
 	return fmt.Sprintf("%02x:%02x %d", unix.Major(dev), unix.Minor(dev), st.Ino)
 }
 
-// Only the program's interpreter and direct dependencies beside the resolved
-// interpreter can explain a mapping independently of the preload list.
-func ownLibraries(code map[string]bool) map[string]bool {
+// systemLibraries returns the code this process loads without any list: the
+// program, the loader beside which its libraries live, what they need in turn,
+// and the modules for user lookups. What cannot be read is left out, so that
+// it counts as loaded by the list.
+func systemLibraries() map[string]bool {
+	own := map[string]bool{}
+	if path, err := filepath.EvalSymlinks(preloadProgram); err == nil {
+		own[path] = true
+	}
 	program, err := elf.Open(preloadProgram)
 	if err != nil {
-		return nil
+		return own
 	}
 	defer func() { _ = program.Close() }()
 	section := program.Section(".interp")
 	if section == nil {
-		return nil
+		return own
 	}
-	name, err := section.Data()
+	interp, err := section.Data()
 	if err != nil {
-		return nil
+		return own
 	}
-	interp, terminated := strings.CutSuffix(string(name), "\x00")
-	if !terminated || !filepath.IsAbs(interp) {
-		return nil
-	}
-	loader, err := filepath.EvalSymlinks(interp)
+	loader, err := filepath.EvalSymlinks(strings.TrimRight(string(interp), "\x00"))
 	if err != nil {
-		return nil
+		return own
 	}
 	needed, err := program.ImportedLibraries()
 	if err != nil {
-		return nil
+		return own
 	}
-	files := []string{loader}
-	for _, library := range needed {
-		if !strings.ContainsAny(library, "/$") {
-			files = append(files, filepath.Join(filepath.Dir(loader), library))
+	queue := slices.Concat(needed, []string{filepath.Base(loader)})
+	switches, _ := os.ReadFile("/etc/nsswitch.conf")
+	for line := range strings.Lines(string(switches)) {
+		line, _, _ = strings.Cut(line, "#")
+		_, services, _ := strings.Cut(line, ":")
+		for _, service := range strings.Fields(services) {
+			queue = append(queue, "libnss_"+service+".so.2")
 		}
 	}
-	own := make(map[string]bool, len(files))
-	for _, path := range files {
-		info, err := osFS.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return nil
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		if strings.ContainsAny(name, "/$") {
+			continue
 		}
-		id := preloadMapID(info)
-		// If the interpreter link changed since startup, its current
-		// directory tells us nothing about the libraries in this process.
-		if id == "" || path == loader && !code[id] {
-			return nil
+		path, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(loader), name))
+		if err != nil || own[path] {
+			continue
 		}
-		if code[id] {
-			own[id] = true
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		own[path] = true
+		if library, err := elf.Open(path); err == nil {
+			more, _ := library.ImportedLibraries()
+			queue = append(queue, more...)
+			_ = library.Close()
 		}
 	}
 	return own
@@ -242,7 +251,9 @@ func ownLibraries(code map[string]bool) map[string]bool {
 
 // preloadLoaded reports why this process cannot get an honest answer about
 // names: it has one of their libraries loaded, and only the list explains that.
-func preloadLoaded(names []string) error {
+// The kept entries stay on the list and explain themselves. An entry that
+// cannot be inspected is no reason, or it would protect the ones beside it.
+func preloadLoaded(names, kept []string) error {
 	data, err := os.ReadFile(preloadMaps)
 	if err != nil {
 		return fmt.Errorf("CSM cannot list the libraries it has loaded: %w", err)
@@ -251,12 +262,14 @@ func preloadLoaded(names []string) error {
 	if len(data) == 0 || data[len(data)-1] != '\n' {
 		return incomplete
 	}
-	program, err := osFS.Stat(preloadProgram)
-	if err != nil {
-		return fmt.Errorf("CSM cannot identify its executable: %w", err)
+	own := systemLibraries()
+	for _, name := range kept {
+		lib, _ := inspectPreloadLibrary(name)
+		for _, path := range append(lib.names, name) {
+			own[path] = true
+		}
 	}
-	code := map[string]bool{}
-	mapped := map[string]string{}
+	explained, mapped, bases := map[string]string{}, map[string]bool{}, map[string]bool{}
 	for line := range strings.Lines(string(data)) {
 		// Address, permissions, offset, device, inode, then the path.
 		fields := strings.Fields(line)
@@ -264,61 +277,32 @@ func preloadLoaded(names []string) error {
 			return incomplete
 		}
 		slash := strings.Index(line, "/")
-		if slash < 0 {
+		if slash < 0 || fields[1][2] != 'x' {
 			continue
 		}
 		id := fields[3] + " " + fields[4]
-		if fields[1][2] == 'x' {
-			code[id] = true
-		}
-		mapped[id] = id
 		path := strings.TrimSuffix(strings.TrimSuffix(line[slash:], "\n"), " (deleted)")
-		// Old and new versions can both be mapped under the same name.
-		if previous, found := mapped[path]; found && previous != id {
-			id = ""
-		}
-		mapped[path] = id
-	}
-	if len(code) == 0 {
-		return incomplete
-	}
-	own := ownLibraries(code)
-	delete(code, preloadMapID(program))
-	for id := range own {
-		delete(code, id)
-	}
-	otherCode := len(code) != 0
-	for _, name := range names {
-		// A literal file says nothing about a loader expansion or search.
-		if !filepath.IsAbs(name) || strings.Contains(name, "$") {
-			if otherCode {
-				return fmt.Errorf("CSM cannot tell whether it loaded %s", name)
-			}
+		// Two files under one name: only one of them is the explained one.
+		if first, seen := explained[path]; own[path] && (!seen || first == id) {
+			explained[path] = id
 			continue
 		}
-		info, statErr := osFS.Stat(name)
-		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-			return fmt.Errorf("CSM cannot verify the library at %s: %w", name, statErr)
+		mapped[id], mapped[path], bases[filepath.Base(path)] = true, true, true
+	}
+	if len(explained)+len(mapped) == 0 {
+		return incomplete
+	}
+	for _, name := range names {
+		lib, _ := inspectPreloadLibrary(name)
+		keys := append([]string{name}, lib.names...)
+		if lib.file != nil {
+			keys = append(keys, preloadMapID(lib.file))
 		}
-		if statErr != nil || !info.Mode().IsRegular() {
-			// A missing library may appear on a later scan. It cannot
-			// explain code still mapped from a previous file.
-			if _, found := mapped[name]; !found && !otherCode {
-				continue
-			}
-			return fmt.Errorf("CSM cannot tell whether it loaded %s", name)
-		}
-		lib, ok := inspectPreloadLinks(name, info)
-		id := preloadMapID(info)
-		if !ok || id == "" {
-			return fmt.Errorf("CSM cannot verify the library at %s", name)
-		}
-		for _, key := range append(lib.names, name, id) {
-			// A path may now point at a dependency while a different file
-			// is still mapped. Only excuse the matching mapping itself.
-			if loaded, found := mapped[key]; found && (loaded != id || !own[id]) {
-				return fmt.Errorf("CSM was started with %s loaded, which can change every answer CSM gets", name)
-			}
+		// The loader searches for a bare name and expands variables, so the
+		// file it took can have any directory.
+		searched := !filepath.IsAbs(name) || strings.Contains(name, "$")
+		if searched && bases[filepath.Base(name)] || slices.ContainsFunc(keys, func(key string) bool { return mapped[key] }) {
+			return fmt.Errorf("CSM was started with %s loaded, which can change every answer CSM gets", name)
 		}
 	}
 	return nil
@@ -421,7 +405,7 @@ func (check *preloadCheck) finish(ctx context.Context, info platform.Info, saved
 		doubt = cmp.Or(doubt, fmt.Errorf("%s came back on the list during the check", strings.Join(back, ", ")))
 	}
 	if doubt == nil {
-		doubt = preloadLoaded(check.Entries)
+		doubt = preloadLoaded(check.Entries, preloadEntries(held))
 	}
 
 	var plan preloadPlan
@@ -877,7 +861,7 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 		return nil
 	}
 	pending := newPreloadEntries(content, slices.Concat(known, owned))
-	if loaded := preloadLoaded(pending); loaded != nil {
+	if loaded := preloadLoaded(pending, slices.Concat(known, owned)); loaded != nil {
 		actionlog.Write(actionlog.Record{Op: preloadOp, Actor: actionlog.Daemon, Target: preloadFile, FindingID: req.FindingID, Result: actionlog.Refused, Error: loaded.Error()})
 		doubtful := preloadDoubts(fresh, settled)
 		if len(doubtful) == 0 {
