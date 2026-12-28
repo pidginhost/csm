@@ -153,3 +153,23 @@ PHP content analysis reads every file that contains a PHP opening tag.
 JavaScript admission receives all 10,178 files and completes analysis on 281. Seven are oversized and twelve need more work or deeper calls than the limits allow. These JavaScript gaps, and parse errors, have explicit ceilings in the required gate. Canceled and panic outcomes have a zero ceiling.
 
 Neither oversized nor unparsed inputs count as proof of successful analysis.
+
+### PHP parser limit on an unmatched closing brace
+
+A separate scan of public archives found the same PHP parser limit in nine files. None contains PHP code. Their bytes can still look like a PHP opening tag followed by a closing brace.
+
+The PHP 8 lexer in `github.com/VKCOM/php-parser` v0.8.2 can read an empty stack before its first allocation. CSM reports a `panic` coverage gap for that file. The report contains no findings or source text. The required PHP gate still rejects every such gap.
+
+`TestPublicCorpusPHPBraceLimit` uses two synthetic inputs. The table maps each archive member to its test case. The test also checks a balanced pair of braces and a syntax error after that pair.
+
+| Archive member | Bytes | Test case |
+|---|---:|---|
+| `mediawiki-1.43.0/extensions/Scribunto/includes/Engines/LuaStandalone/binaries/lua5_1_5_Win32_bin/lua5.1.exe` | 409600 | `binary` |
+| `mediawiki-1.43.0/extensions/Scribunto/includes/Engines/LuaStandalone/binaries/lua5_1_5_linux_32_generic/lua` | 171697 | `binary` |
+| `ewww-image-optimizer/binaries/cwebp-linux` | 1731088 | `binary` |
+| `ewww-image-optimizer/binaries/gifsicle-linux` | 1246576 | `binary` |
+| `ewww-image-optimizer/binaries/gifsicle-mac` | 187552 | `binary` |
+| `php-src-php-8.3.15/Zend/zend_language_scanner.l` | 77189 | `source` |
+| `php-src-php-8.3.15/ext/readline/readline_cli.c` | 19650 | `source` |
+| `php-src-php-8.3.15/ext/soap/soap.c` | 138903 | `source` |
+| `php-src-php-8.3.15/main/main.c` | 79636 | `source` |

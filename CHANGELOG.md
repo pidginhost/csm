@@ -39,6 +39,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - When phishing or exposed-file checks time out, fixed findings clear for completed accounts and the next scan starts with accounts left out.
 - Phishing and exposed-file findings stay visible if the daemon shuts down while saving scan progress.
 
+### Changed
+
+- The clean corpus guide explains why PHP scans can report incomplete coverage on some binaries and C source files.
+
 ## [4.25.0] - 2026-12-28
 
 ### Highlights
