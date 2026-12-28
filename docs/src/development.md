@@ -58,6 +58,8 @@ go test -race -count=1 -timeout=45m ./...
 go test -count=1 -timeout=45m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...
 ```
 
+Both commands use `-count=1` because Go cannot track every input read by shell, PHP and JavaScript subprocesses.
+
 The make targets run these subsets.
 
 | Command | What it runs |
