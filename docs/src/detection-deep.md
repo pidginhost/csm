@@ -55,7 +55,9 @@ When a database, plugin, WP-Cron or error log check cannot read one site, it kee
 
 The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. An unread page also keeps the finding for its suspected phishing folder. Fixed findings for other files in that folder clear. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
 
-If a scheduled phishing or exposed-file check times out, CSM clears fixed findings for accounts it finished and keeps earlier findings for unfinished accounts. It reports new findings from the work already done. The next check starts after the account that ran out of time and wraps around to try it again. Stopping the daemon leaves the last scan and its starting position in place.
+If a scheduled phishing or exposed-file check times out, CSM clears fixed findings for accounts it finished and keeps earlier findings for unfinished accounts. It reports new findings from the work already done. The next check starts after the account that ran out of time and wraps around to try it again.
+
+Stopping the daemon before it accepts the scan leaves the previous findings and starting position in place. Once CSM starts saving progress, it keeps the new findings even if shutdown begins during the save.
 
 `csm doctor` and the status API name sites and paths that several scans in a row could not read. See [sites readable](cli.md#sites-readable).
 

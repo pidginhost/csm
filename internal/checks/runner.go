@@ -1351,24 +1351,22 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	// Before correlation and responses, which act on every finding left.
 	findings = dropStockFindings(scanCtx, findings, 0)
 
-	// Only the runner can commit a position. A late worker cannot
-	// overwrite a newer scan, and an interrupted scan retries its work.
-	if scanCtx.Err() == nil {
-		for _, save := range webCursors {
-			save()
-		}
-	}
-	for _, name := range retryThrottles {
-		store.ReleaseThrottle(name)
-	}
+	// Decide once for both findings and positions. Shutdown during a
+	// cursor write must not discard the findings it advances past.
 	if scanCtx.Err() != nil {
-		for _, name := range completedThrottled {
+		for _, name := range append(completedThrottled, retryThrottles...) {
 			store.ReleaseThrottle(name)
 		}
 		parkWithheld(store, append(scanClaims, failedClaims...)...)
 		// The scan did not complete, so keep the caller from replacing the
 		// last completed scan state with partial findings or an empty purge.
 		return nil, nil
+	}
+	for _, save := range webCursors {
+		save()
+	}
+	for _, name := range retryThrottles {
+		store.ReleaseThrottle(name)
 	}
 
 	// A check can fail before another check interrupts the whole scan.

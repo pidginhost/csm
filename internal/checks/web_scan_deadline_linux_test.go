@@ -250,6 +250,66 @@ func TestWebScanInterruptedRunDoesNotAdvance(t *testing.T) {
 	}
 }
 
+// Make the first cancellation check after the cursor write observe shutdown.
+// The scan must already have accepted its findings and coverage by then.
+type cancelAfterWebCursor struct {
+	context.Context
+	cancel context.CancelFunc
+	store  *state.Store
+	key    string
+}
+
+func (c cancelAfterWebCursor) Err() error {
+	if _, saved := c.store.GetRaw(c.key); saved {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestWebScanCancellationAfterCursorSave(t *testing.T) {
+	for _, owner := range []string{"phishing", "exposed_files"} {
+		t.Run(owner, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newDeadlineWebHost(t, owner)
+				h.seed(t)
+				h.list = func(user string) {
+					if user == "bob" {
+						time.Sleep(timeoutFor(owner) + time.Millisecond)
+					}
+				}
+				key := phishingCursorKey
+				if owner == "exposed_files" {
+					key = exposureCursorKey
+				}
+				parent, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				ctx := &cancelAfterWebCursor{parent, cancel, h.st, key}
+				found, purge, coverage := h.run(ctx, false)
+				if _, saved := h.st.GetRaw(key); !saved {
+					t.Fatal("scan did not save its position")
+				}
+				if !containsFindingCheck(found, "check_timeout") || !hasFindingPath(found, h.finding, h.page("alice", h.fresh)) {
+					t.Fatalf("advanced past Alice without reporting her findings: %v", found)
+				}
+				StoreLatestScanFindingsWithCoverage(h.st, purge, found, coverage)
+				latest := h.st.LatestFindings()
+				if hasFindingPath(latest, h.finding, h.page("alice", "gone")) || !hasFindingPath(latest, h.finding, h.page("bob", "gone")) {
+					t.Fatalf("lost completed or unfinished account coverage: %v", latest)
+				}
+				if !h.st.ThrottleAllows(owner, 1) {
+					t.Fatal("timeout counted as a successful run")
+				}
+				var order []string
+				h.list = func(user string) { order = append(order, user) }
+				h.run(t.Context(), false)
+				if !slices.Equal(order, []string{"carol", "dave", "alice", "bob"}) {
+					t.Fatalf("next scan visited %v", order)
+				}
+			})
+		})
+	}
+}
+
 // An incomplete inventory can omit a nested site. Seeing its parent finish
 // then says nothing about whether the child was checked.
 func TestWebScanDeadlineWithIncompleteInventory(t *testing.T) {
