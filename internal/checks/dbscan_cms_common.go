@@ -115,8 +115,9 @@ func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string
 			index = lookupCMSInventory(ctx, scope)
 		}
 		for _, marker := range uniqueStrings(markers) {
-			index.discovery(marker).apply(ctx, owner)
-			out = append(out, index.files[marker]...)
+			coverage, files := index.discovery(ctx, marker)
+			coverage.apply(ctx, owner)
+			out = append(out, files...)
 		}
 	}
 	if ctx.Err() != nil {
@@ -130,7 +131,11 @@ func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string
 func cmsDirectMarker(d *wpDiscovery, path, marker string) string {
 	root := strings.TrimSuffix(path, "/"+marker)
 	info, err := osFS.Lstat(root)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+	if err != nil {
+		d.addUnread(root)
+		return ""
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
 		return path
 	}
 	resolved, err := d.resolve(filepath.Join(root, filepath.Base(marker)))

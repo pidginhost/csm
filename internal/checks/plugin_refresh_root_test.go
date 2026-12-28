@@ -34,6 +34,38 @@ func (o domainMapOS) Glob(pattern string) ([]string, error) {
 	return matches, errors.Join(err, o.globErr)
 }
 
+func TestPluginRefreshInventoriesNestedAddon(t *testing.T) {
+	base := writeConfigTree(t, map[string]string{"home/alice/addon/sites/blog/wp-config.php": ""})
+	home := filepath.Join(base, "home")
+	site := filepath.Join(home, "alice/addon/sites/blog")
+	withAccountHomeRoots(t, home)
+	db := setupPluginStore(t)
+	panel := "addon.example: alice==alice==main==addon.example==" + filepath.Join(home, "alice/addon") + "\n"
+	withMockOS(t, domainMapOS{OS: osFS, data: panel})
+	var lists atomic.Int32
+	withMockCmd(t, &mockCmd{runContextStdout: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), "plugin list") {
+			lists.Add(1)
+			return []byte("[]"), nil
+		}
+		return []byte("https://blog.example"), nil
+	}})
+	for range 2 {
+		ctx, paths := withCoveragePathCollector(t.Context())
+		if !ensurePluginCacheFresh(withWPInstallCache(ctx), nil, db) {
+			t.Fatal("nested inventory did not finish")
+		}
+		for _, owner := range []string{"outdated_plugins", "vulnerable_plugins"} {
+			if gaps := paths.unreadSites(owner); len(gaps) != 0 {
+				t.Errorf("%s left unread sites %v", owner, gaps)
+			}
+		}
+	}
+	if cached, ok := db.GetSitePlugins(site); !ok || cached.Account != "alice" || lists.Load() != 1 {
+		t.Errorf("nested inventory present = %t, owner = %q, lists = %d", ok, cached.Account, lists.Load())
+	}
+}
+
 // One document root that cannot be followed must not make every scan list the
 // plugins of all sites, and must stay reported while the lists are reused.
 func TestUnreadRootDoesNotRepeatThePluginRefresh(t *testing.T) {
@@ -61,8 +93,8 @@ func TestUnreadRootDoesNotRepeatThePluginRefresh(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Not in a place where discovery looks for a site of bob.
-			other := filepath.Join(home, "bob", "sites", "blog")
+			// Keep the foreign target beyond the two levels below Bob's root.
+			other := filepath.Join(home, "bob", "sites", "region", "web", "blog")
 			if err := errors.Join(os.MkdirAll(other, 0700), os.WriteFile(filepath.Join(other, "wp-config.php"), nil, 0600)); err != nil {
 				t.Fatal(err)
 			}

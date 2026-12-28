@@ -83,11 +83,11 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 		markers = cmsMarkers["app"]
 	}
 	for _, marker := range markers {
-		coverage := index.discovery(marker)
+		coverage, files := index.discovery(ctx, marker)
 		if coverage.incomplete || len(coverage.unread) != 0 {
 			return nil, false
 		}
-		for _, path := range index.files[marker] {
+		for _, path := range files {
 			if rel == "app/etc" {
 				path = filepath.Dir(path)
 			}

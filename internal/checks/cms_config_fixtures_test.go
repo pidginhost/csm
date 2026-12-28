@@ -1,8 +1,11 @@
 package checks
 
 import (
+	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -10,7 +13,30 @@ import (
 // retain their logical account paths.
 type cmsConfigFixtureOS struct {
 	OS
-	dir string
+	dir     string
+	parents sync.Map
+}
+
+// These fixtures describe files through Glob. Supply their missing directory
+// metadata too, so checking the site root sees the same tree.
+func (o *cmsConfigFixtureOS) Glob(pattern string) ([]string, error) {
+	matches, err := o.OS.Glob(pattern)
+	for _, path := range matches {
+		for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			o.parents.Store(dir, true)
+		}
+	}
+	return matches, err
+}
+
+func (o *cmsConfigFixtureOS) Lstat(path string) (os.FileInfo, error) {
+	info, err := o.OS.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, ok := o.parents.Load(path); ok {
+			return accountScanFakeInfo{name: filepath.Base(path), mode: os.ModeDir | 0o755, isDir: true}, nil
+		}
+	}
+	return info, err
 }
 
 func (o *cmsConfigFixtureOS) Open(path string) (*os.File, error) {

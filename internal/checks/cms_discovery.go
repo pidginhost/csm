@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -37,23 +38,74 @@ type cmsDocroot struct {
 }
 
 type cmsInventory struct {
-	base   wpDiscovery
-	roots  []cmsDocroot
-	mapped map[string]string // canonical document root to validated account home
-	files  map[string][]string
-	unread map[string][]string
+	base    wpDiscovery
+	roots   []cmsDocroot
+	mapped  map[string]string // canonical document root to validated account home
+	missing []string          // absent panel roots to confirm before clearing WordPress history
+	groups  map[string]*cmsMarkerGroup
+}
+
+type cmsCandidate struct {
+	root  string
+	entry os.DirEntry // nil for a panel root without a full listing
+}
+
+type cmsMarkerGroup struct {
+	markers    []string
+	candidates []cmsCandidate
+	mu         sync.Mutex
+	results    map[string]*cmsMarkerResult
+}
+
+type cmsMarkerResult struct {
+	files, unread []string
+}
+
+// Keep the directory walk shared, but inspect a CMS's files only when
+// its check runs. Magento's two markers share one decision about fallback.
+func (g *cmsMarkerGroup) lookup(ctx context.Context, marker string) cmsMarkerResult {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.results == nil {
+		results := make(map[string]*cmsMarkerResult, len(g.markers))
+		for _, path := range g.markers {
+			results[path] = new(cmsMarkerResult)
+		}
+		for _, candidate := range g.candidates {
+			for _, path := range g.markers {
+				if ctx.Err() != nil {
+					return cmsMarkerResult{}
+				}
+				if !results[path].checkMarker(candidate.root, candidate.entry, path) {
+					break
+				}
+			}
+		}
+		// A canceled worker must leave the candidates for the next one.
+		if ctx.Err() != nil {
+			return cmsMarkerResult{}
+		}
+		g.results = results
+		g.candidates = nil
+	}
+	return *g.results[marker]
 }
 
 // The WordPress pass may add aliases and unread paths to its copy while
 // another worker reads the shared inventory.
-func (index *cmsInventory) discovery(marker string) wpDiscovery {
+func (index *cmsInventory) discovery(ctx context.Context, marker string) (wpDiscovery, []string) {
+	var found cmsMarkerResult
+	name, _, _ := strings.Cut(marker, "/")
+	if group := index.groups[name]; group != nil && slices.Contains(group.markers, marker) {
+		found = group.lookup(ctx, marker)
+	}
 	d := index.base
-	d.unread = slices.Concat(d.unread, index.unread[marker])
+	d.unread = slices.Concat(d.unread, found.unread)
 	d.aliases = maps.Clone(d.aliases)
 	for root, aliases := range d.aliases {
 		d.aliases[root] = slices.Clip(aliases)
 	}
-	return d
+	return d, found.files
 }
 
 func (index *cmsInventory) mappedRoot(path string) string {
@@ -83,8 +135,10 @@ func lookupCMSInventory(ctx context.Context, scope string) *cmsInventory {
 	}
 	index := &cmsInventory{
 		mapped: make(map[string]string),
-		files:  make(map[string][]string),
-		unread: make(map[string][]string),
+		groups: make(map[string]*cmsMarkerGroup),
+	}
+	for name, markers := range cmsMarkers {
+		index.groups[name] = &cmsMarkerGroup{markers: markers}
 	}
 	index.readPanel(ctx, scope)
 	index.walk(ctx, scope)
@@ -190,7 +244,7 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 	if dirLimit == 0 || remaining == 0 {
 		index.base.addUnread(root)
 		if index.mapped[root] != "" {
-			index.probeMapped(ctx, root)
+			index.recordMapped(root)
 		}
 		return
 	}
@@ -212,7 +266,7 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 		if err != nil && (current.depth > 0 || !errors.Is(err, os.ErrNotExist)) {
 			index.base.addUnread(current.dir)
 			if current.depth == 0 && index.mapped[root] != "" {
-				index.probeMapped(ctx, root)
+				index.recordMapped(root)
 			}
 		}
 		remaining -= len(entries)
@@ -224,10 +278,8 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 				return
 			}
 			if err == nil || current.depth > 0 || index.mapped[root] == "" {
-				for _, marker := range cmsMarkers[entry.Name()] {
-					if !index.checkMarker(current.dir, entry, marker) {
-						break
-					}
+				if group := index.groups[entry.Name()]; group != nil {
+					group.candidates = append(group.candidates, cmsCandidate{current.dir, entry})
 				}
 			}
 			if current.depth == cmsNestedDepth || !cmsSiteDirectory(entry) {
@@ -251,21 +303,16 @@ func (index *cmsInventory) walkRoot(ctx context.Context, root string, budget *cm
 
 // A direct panel root is still known when its directory cannot be listed.
 // WordPress has its own direct lookup and retries.
-func (index *cmsInventory) probeMapped(ctx context.Context, root string) {
-	for _, markers := range cmsMarkers {
-		for _, marker := range markers {
-			if ctx.Err() != nil {
-				return
-			}
-			if marker != "wp-config.php" && !index.checkMarker(root, nil, marker) {
-				break
-			}
+func (index *cmsInventory) recordMapped(root string) {
+	for name, group := range index.groups {
+		if name != "wp-config.php" {
+			group.candidates = append(group.candidates, cmsCandidate{root: root})
 		}
 	}
 }
 
 // An unreadable Magento 2 marker rules out trying the legacy marker.
-func (index *cmsInventory) checkMarker(root string, entry os.DirEntry, marker string) bool {
+func (result *cmsMarkerResult) checkMarker(root string, entry os.DirEntry, marker string) bool {
 	path := filepath.Join(root, marker)
 	if InJailMount(path) {
 		return false
@@ -293,10 +340,10 @@ func (index *cmsInventory) checkMarker(root string, entry os.DirEntry, marker st
 		regular = err == nil && info.Mode().IsRegular()
 	}
 	if !regular {
-		index.unread[marker] = append(index.unread[marker], root)
+		result.unread = append(result.unread, root)
 		return false
 	}
-	index.files[marker] = append(index.files[marker], path)
+	result.files = append(result.files, path)
 	return true
 }
 
