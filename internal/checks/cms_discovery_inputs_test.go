@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -99,6 +101,68 @@ func TestCMSDiscoveryCanceledMarkerProbeRetries(t *testing.T) {
 	m.lstat = os.Lstat
 	if got := nestedCMSPaths(ctx, marker); !slices.Equal(got, []string{target}) {
 		t.Errorf("retry = %v, want only %s", got, target)
+	}
+}
+
+func TestCMSDiscoveryConcurrentMarkerRetry(t *testing.T) {
+	const marker = "sites/default/settings.php"
+	base := writeConfigTree(t, map[string]string{"alice/addon/blog/" + marker: ""})
+	m := nestedCMSFS(t, base, "")
+	site := filepath.Join(base, "alice/addon/blog")
+	target := filepath.Join(site, marker)
+	ctx, whole := withIncompleteCheckCollector(withWPInstallCache(t.Context()))
+	ctx, gaps := withCoveragePathCollector(ctx)
+	canceled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var reads, probes atomic.Int32
+	entered := make(chan struct{})
+	m.readDir = func(path string) ([]os.DirEntry, error) {
+		if path == site {
+			reads.Add(1)
+		}
+		return os.ReadDir(path)
+	}
+	m.lstat = func(path string) (os.FileInfo, error) {
+		if path == target && probes.Add(1) == 1 {
+			close(entered)
+			<-canceled.Done()
+			return nil, canceled.Err()
+		}
+		return os.Lstat(path)
+	}
+	first := make(chan []string, 1)
+	go func() { first <- nestedCMSPaths(canceled, marker) }()
+	select {
+	case <-entered:
+	case <-first:
+		t.Fatal("first scan never inspected the Drupal site")
+	}
+
+	const workers = 8
+	results := make(chan []string, workers)
+	var ready sync.WaitGroup
+	ready.Add(workers)
+	for range workers {
+		go func() {
+			ready.Done()
+			results <- cmsDiscover(ctx, "db_content_drupal", "*/*/"+marker)
+		}()
+	}
+	ready.Wait()
+	cancel()
+	if got := <-first; len(got) != 0 || !whole.contains(marker) {
+		t.Errorf("canceled scan = %v, incomplete %t", got, whole.contains(marker))
+	}
+	for range workers {
+		if got := <-results; !slices.Equal(got, []string{target}) {
+			t.Errorf("concurrent result = %v, want only %s", got, target)
+		}
+	}
+	if whole.contains("db_content_drupal") || len(gaps.unreadSites("db_content_drupal")) != 0 {
+		t.Error("canceled scan left a gap for the concurrent readers")
+	}
+	if reads.Load() != 1 || probes.Load() != 2 {
+		t.Errorf("site listings = %d, probes = %d, want one listing and two probes", reads.Load(), probes.Load())
 	}
 }
 

@@ -892,6 +892,8 @@ These rules apply to all five:
 
 Joomla, Drupal, Magento, OpenCart and PrestaShop each search up to two directories below the document root. A marker's own subdirectories do not count toward that depth. Each scan applies `thresholds.account_scan_max_files` to its candidates, newest first. Magento applies the limit separately to each version and prefers Magento 2 at a shared site.
 
+A direct alias can lead to a site beyond the search depth. If CSM later cannot resolve that alias, earlier findings for the site stay open. Findings for other sites in the same account still clear after a clean scan.
+
 | CMS | Install marker | Credentials |
 |-----|----------------|-------------|
 | Joomla | `configuration.php` containing `class JConfig` | The public properties of the `JConfig` class. |
