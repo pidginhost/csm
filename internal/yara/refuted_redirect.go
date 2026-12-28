@@ -5,14 +5,15 @@ import (
 	"net/netip"
 	"regexp"
 	"strconv"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 const rewriteBlank = " \t\v\f\r"
 
 var (
-	rewriteCrawler  = regexp.MustCompile(`googlebot|bingbot|yandex|baidu`)
-	rewriteVariable = regexp.MustCompile(`[%$](?:\{[^}]*\}|[0-9])`)
-	rewritePort     = regexp.MustCompile(`:[0-9\x00]*$`)
+	rewriteCrawler = regexp.MustCompile(`googlebot|bingbot|yandex|baidu`)
+	rewritePort    = regexp.MustCompile(`:[0-9]*$`)
 	// A rewrite rule can only run when mod_rewrite is present.
 	rewriteModule = regexp.MustCompile(`^<ifmodule[ \t\v\f\r]+["']?(?:mod_rewrite\.c|rewrite_module)["']?[ \t\v\f\r]*>`)
 	// Sections whose rules Apache can skip while an earlier condition waits.
@@ -92,27 +93,16 @@ const scriptQuotes = "\"'\x60"
 // each string once, so a flag in a later string cannot affect an earlier rule.
 func programRedirects(text []byte) bool {
 	var scan rewriteScan
-	lineStart := true
 	for len(text) > 0 {
-		if lineStart {
-			text = rewriteStart(text)
-			// A PHP attribute can precede a writer on the same line.
-			if bytes.HasPrefix(text, []byte("#")) && !bytes.HasPrefix(text, []byte("#[")) {
-				_, text, _ = bytes.Cut(text, []byte("\n"))
-				continue
-			}
-		}
-		i := bytes.IndexAny(text, scriptQuotes+"\\\n")
+		// A line that starts with # is read too. It can be the end of a string.
+		i := bytes.IndexAny(text, scriptQuotes+"\\")
 		if i < 0 {
 			break
 		}
 		quote := text[i]
 		letter := i > 0 && unitWordByte(text[i-1])
 		text = text[i+1:]
-		lineStart = quote == '\n'
 		switch {
-		case lineStart:
-			continue
 		case quote == '\\':
 			if len(text) == 0 || text[0] != 'n' || !isRewriteDirective(rewriteStart(text[1:])) {
 				continue
@@ -337,41 +327,84 @@ func (s *rewriteScan) canSkip() bool {
 	return len(s.optional) > 0 && s.optional[len(s.optional)-1]
 }
 
-// rewriteTarget reports whether a substitution is a full address, and whether
-// that address names another host. Apache drops the backslashes, and a variable
-// can be empty.
-func rewriteTarget(target []byte) (address, external bool) {
-	if bytes.IndexByte(target, '\\') >= 0 {
-		target = bytes.ReplaceAll(target, []byte("\\"), nil)
+// What a variable leaves in a target: this site's own host, or any text, which
+// can be none.
+const (
+	anyText = 0
+	ownHost = 1
+)
+
+// expandTarget replaces variables as Apache does before it reads the address.
+// The text inside one is only its name, whatever it looks like.
+func expandTarget(target []byte) []byte {
+	out := make([]byte, 0, len(target))
+	var open []int // where each brace, or the variable it belongs to, starts
+	for i := 0; i < len(target); i++ {
+		c := target[i]
+		variable := len(out) > 0 && (out[len(out)-1] == '%' || out[len(out)-1] == '$')
+		switch {
+		case c == '\\':
+			continue
+		case c == '{' && variable:
+			open = append(open, len(out)-1)
+		case c == '{' && len(open) > 0:
+			open = append(open, len(out))
+		case c == '}' && len(open) > 0:
+			start := open[len(open)-1]
+			open = open[:len(open)-1]
+			if out[start] == '{' {
+				break
+			}
+			mark := byte(anyText)
+			switch string(out[start+2:]) {
+			case "http_host", "http:host", "server_name", "server_addr":
+				mark = ownHost
+			case "request_uri":
+				mark = '/'
+			}
+			out, c = out[:start], mark
+		case '0' <= c && c <= '9' && variable:
+			out, c = out[:len(out)-1], anyText
+		}
+		out = append(out, c)
 	}
-	scheme, host, address := bytes.Cut(target, []byte("://"))
+	return out
+}
+
+// rewriteTarget reports whether a substitution is a full address, and whether
+// that address names another host.
+func rewriteTarget(target []byte) (address, external bool) {
+	scheme, host, address := bytes.Cut(expandTarget(target), []byte("://"))
 	if !address || bytes.ContainsAny(scheme, "/?") {
 		return false, false
 	}
-	// REQUEST_URI starts the path even when there is no literal slash.
-	host, _, _ = bytes.Cut(host, []byte("%{request_uri}"))
 	if end := bytes.IndexAny(host, "/?# \t\"'"); end >= 0 {
 		host = host[:end]
 	}
 	host = host[bytes.LastIndexByte(host, '@')+1:]
+	host = bytes.ReplaceAll(host, []byte{anyText}, nil)
 	if bytes.HasPrefix(host, []byte("[")) {
 		ip, _, _ := bytes.Cut(host[1:], []byte("]"))
 		addr, err := netip.ParseAddr(string(ip))
 		return true, err == nil && !addr.IsLoopback()
 	}
-	host = rewriteVariable.ReplaceAll(host, []byte{0})
 	host = bytes.TrimSuffix(rewritePort.ReplaceAll(host, nil), []byte("."))
-	// A variable may be empty or supply the path. Keep the dots so
-	// a prefix before a variable host cannot supply the final label.
-	host = bytes.ReplaceAll(host, []byte{0}, nil)
+	if own := bytes.TrimSuffix(host, []byte{ownHost}); len(own) < len(host) && (len(own) == 0 || own[len(own)-1] == '.') {
+		return true, false
+	}
+	host = bytes.ReplaceAll(host, []byte{ownHost}, nil)
 	if ip, ok := rewriteIPv4(host); ok {
 		return true, ip>>24 != 127
 	}
-	dot := bytes.LastIndexByte(host, '.')
-	if dot <= 0 || host[dot-1] == '.' {
-		return true, false
+	// A variable stood before the last dots. It was the site's own name when only
+	// a public ending such as co.uk follows.
+	if i := bytes.LastIndex(append([]byte("."), host...), []byte("..")); i >= 0 {
+		name := string(host[i+1:])
+		ending, _ := publicsuffix.PublicSuffix(name)
+		return true, ending != name
 	}
-	return true, len(bytes.Trim(host[dot+1:], "0123456789")) > 0
+	dot := bytes.LastIndexByte(host, '.')
+	return true, dot > 0 && len(bytes.Trim(host[dot+1:], "0123456789")) > 0
 }
 
 // A numeric URL host can use one to four numbers. The final number
