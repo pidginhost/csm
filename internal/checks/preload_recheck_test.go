@@ -467,10 +467,32 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 			t.Fatal(err)
 		}
 		old := "7f1-7f2 r-xp 00000000 fd:01 1 " + path + " (deleted)\n"
-		for _, data := range []string{old + string(current), string(current) + old} {
+		for _, data := range []string{old, old + string(current), string(current) + old} {
 			putFile(t, preloadMaps, data)
 			if err := preloadLoaded([]string{libc}, nil); err == nil || !strings.Contains(err.Error(), libc) {
 				t.Errorf("did not refuse a conflicting mapping: %v", err)
+			}
+		}
+	})
+	t.Run("compressed journal entries", func(t *testing.T) {
+		h := newPreloadHost(t)
+		dir := filepath.Dir(libc)
+		journal := filepath.Join(dir, "libsystemd.so.0")
+		if _, err := os.Stat(journal); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		for _, name := range []string{"libzstd.so.1", "liblz4.so.1", "liblzma.so.5"} {
+			codec := filepath.Join(dir, name)
+			if _, err := os.Stat(codec); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			mapped(t, h.dir, libc, journal, codec)
+			if err := preloadLoaded([]string{"missing.so", h.library(t, "other.so")}, nil); err != nil {
+				t.Errorf("reading the journal with %s blocked the check: %v", codec, err)
+			}
+			mapped(t, h.dir, libc, journal, h.library(t, name))
+			if err := preloadLoaded([]string{filepath.Join(h.dir, name)}, nil); err == nil {
+				t.Errorf("trusted a copy of %s", name)
 			}
 		}
 	})
@@ -638,13 +660,100 @@ func TestPreloadHarmlessEntryDoesNotShieldAnother(t *testing.T) {
 			putFile(t, h.file, known+entry(t, h)+"\n"+liar+"\n")
 			preloadMaps = filepath.Join(h.dir, "maps")
 			putFile(t, preloadMaps, string(real)+
-				"7f1-7f2 r-xp 00000000 fd:01 99 "+h.dir+"/known.so\n"+
+				fmt.Sprintf("7f1-7f2 r-xp 00000000 fd:01 %d %s/known.so\n", fileInode(t, h.dir+"/known.so"), h.dir)+
 				"7f1-7f2 r--s 00000000 fd:01 98 "+h.dir+"/state.db\n")
 			removed, _ := h.respond(t, st)
 			if len(removed) != 1 || !strings.Contains(removed[0], liar) || strings.Contains(h.content(t), liar) {
 				t.Errorf("removed %q, content %q", removed, h.content(t))
 			}
 		})
+	}
+}
+
+func TestPreloadMappedHardLink(t *testing.T) {
+	h := newPreloadHost(t)
+	path := h.library(t, "mapped.so")
+	alias := filepath.Join(h.dir, "alias.so")
+	if err := os.Link(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	old := preloadMaps
+	t.Cleanup(func() { preloadMaps = old })
+	preloadMaps = filepath.Join(h.dir, "maps")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{preloadMapID(info), fmt.Sprintf("00:fe %d", fileInode(t, path))} {
+		putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 "+id+" "+path+"\n")
+		if err := preloadLoaded([]string{alias}, nil); err == nil {
+			t.Errorf("%s: missed a loaded library under another name", id)
+		}
+		if err := preloadLoaded([]string{path, "missing.so"}, []string{alias}); err != nil {
+			t.Errorf("%s: the kept entry explains the mapping: %v", id, err)
+		}
+	}
+}
+
+func TestPreloadOnlyKeptFilesExplainMappings(t *testing.T) {
+	for _, change := range []string{"removed", "replaced", "retargeted"} {
+		t.Run(change, func(t *testing.T) {
+			h, st, _, calls, known := preloadAttack(t, almaHost)
+			path := filepath.Join(h.dir, "known.so")
+			alias := filepath.Join(h.dir, "new.so")
+			if err := os.Link(path, alias); err != nil {
+				t.Fatal(err)
+			}
+			old := preloadMaps
+			t.Cleanup(func() { preloadMaps = old })
+			preloadMaps = filepath.Join(h.dir, "maps")
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := "7f1-7f2 r-xp 00000000 " + preloadMapID(info) + " " + path
+			if change == "removed" {
+				known = ""
+			} else {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				line += " (deleted)"
+				if change == "replaced" {
+					h.library(t, "known.so")
+				} else if err := os.Symlink(h.library(t, "target.so"), path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			putFile(t, preloadMaps, line+"\n")
+			body := known + alias + "\n"
+			putFile(t, h.file, body)
+			removed, doubt := h.respond(t, st)
+			if *calls != 0 || len(removed) != 0 || len(doubt) != 1 || !strings.Contains(doubt[0], alias) || h.content(t) != body {
+				t.Errorf("%d workers, removed %q, doubt %q, content %q", *calls, removed, doubt, h.content(t))
+			}
+		})
+	}
+}
+
+func TestPreloadProgramReplacedWhileRunning(t *testing.T) {
+	h := newPreloadHost(t)
+	path := h.library(t, "old-program")
+	program, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer program.Close()
+	oldProgram, oldMaps := preloadProgram, preloadMaps
+	t.Cleanup(func() { preloadProgram, preloadMaps = oldProgram, oldMaps })
+	preloadProgram = fmt.Sprintf("/proc/self/fd/%d", program.Fd())
+	preloadMaps = filepath.Join(h.dir, "maps")
+	putFile(t, preloadMaps, fmt.Sprintf("7f1-7f2 r-xp 00000000 00:fe %d %s (deleted)\n", fileInode(t, path), path))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := preloadLoaded([]string{"missing.so"}, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 

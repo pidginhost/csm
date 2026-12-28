@@ -3,6 +3,7 @@ package parseworker
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/phar"
 )
@@ -15,4 +16,14 @@ func TestMain(m *testing.M) {
 		pharTimeout *= 5
 	}
 	os.Exit(m.Run())
+}
+
+func TestPharTimeouts(t *testing.T) {
+	split, call := 1500*time.Millisecond, 3*time.Second
+	if testing.CoverMode() != "" {
+		split, call = 7500*time.Millisecond, 15*time.Second
+	}
+	if phar.SplitTimeout != split || pharTimeout != call {
+		t.Fatalf("split and call limits are %v and %v, want %v and %v", phar.SplitTimeout, pharTimeout, split, call)
+	}
 }

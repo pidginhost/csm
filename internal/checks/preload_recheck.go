@@ -213,11 +213,19 @@ func systemLibraries() map[string]bool {
 	if err != nil {
 		return own
 	}
-	needed, err := program.ImportedLibraries()
+	queue, err := program.ImportedLibraries()
 	if err != nil {
 		return own
 	}
-	queue := slices.Concat(needed, []string{filepath.Base(loader), "libsystemd.so.0"})
+	queue = append(queue, filepath.Base(loader))
+	// sdjournal tries these names in order. Newer systemd releases open
+	// the decompressor only when a compressed journal entry is read.
+	for _, name := range []string{"libsystemd-journal.so.0", "libsystemd-journal.so", "libsystemd.so.0", "libsystemd.so"} {
+		if info, err := os.Stat(filepath.Join(filepath.Dir(loader), name)); err == nil && info.Mode().IsRegular() {
+			queue = append(queue, name, "libzstd.so.1", "liblz4.so.1", "liblzma.so.5")
+			break
+		}
+	}
 	switches, _ := os.ReadFile("/etc/nsswitch.conf")
 	for line := range strings.Lines(string(switches)) {
 		line, _, _ = strings.Cut(line, "#")
@@ -239,14 +247,58 @@ func systemLibraries() map[string]bool {
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		own[path] = true
 		if library, err := elf.Open(path); err == nil {
+			own[path] = true
 			more, _ := library.ImportedLibraries()
 			queue = append(queue, more...)
 			_ = library.Close()
 		}
 	}
 	return own
+}
+
+// Compare hard links by file identity. On overlay and btrfs the device in
+// maps can differ from stat's. The same path and inode tie the two together.
+// Never use a replacement at a deleted mapping's former path.
+func preloadMappedFile(path, inode string) string {
+	var info os.FileInfo
+	var err error
+	if strings.HasSuffix(path, " (deleted)") {
+		// /proc/self/exe still identifies the running binary after an upgrade.
+		if exe, readErr := os.Readlink(preloadProgram); readErr != nil || exe != path {
+			return ""
+		}
+		info, err = osFS.Stat(preloadProgram)
+	} else {
+		info, err = osFS.Lstat(path)
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	id := preloadMapID(info)
+	if _, current, _ := strings.Cut(id, " "); current != inode {
+		return ""
+	}
+	return id
+}
+
+func preloadKnownFiles(kept []string) map[string]bool {
+	ids := map[string]bool{}
+	for path := range systemLibraries() {
+		if info, err := osFS.Stat(path); err == nil {
+			ids[preloadMapID(info)] = true
+		}
+	}
+	if info, err := osFS.Stat(preloadProgram); err == nil {
+		ids[preloadMapID(info)] = true
+	}
+	for _, name := range kept {
+		if lib, why := judgePreload(name); why == "" {
+			ids[preloadMapID(lib.file)] = true
+		}
+	}
+	delete(ids, "")
+	return ids
 }
 
 // preloadLoaded reports why this process cannot get an honest answer about
@@ -263,14 +315,9 @@ func preloadLoaded(names, kept []string) error {
 	if len(data) == 0 || data[len(data)-1] != '\n' {
 		return incomplete
 	}
-	own := systemLibraries()
-	for _, name := range kept {
-		lib, _ := inspectPreloadLibrary(name)
-		for _, path := range append(lib.names, name) {
-			own[path] = true
-		}
-	}
-	explained, mapped := map[string]string{}, map[string]bool{}
+	own := preloadKnownFiles(kept)
+	mapped := map[string]bool{}
+	found := false
 	for line := range strings.Lines(string(data)) {
 		// Address, permissions, offset, device, inode, then the path.
 		fields := strings.Fields(line)
@@ -281,16 +328,21 @@ func preloadLoaded(names, kept []string) error {
 		if slash < 0 || fields[1][2] != 'x' {
 			continue
 		}
+		found = true
 		id := fields[3] + " " + fields[4]
-		path := strings.TrimSuffix(strings.TrimSuffix(line[slash:], "\n"), " (deleted)")
-		// Two files under one name: only one of them is the explained one.
-		if first, seen := explained[path]; own[path] && (!seen || first == id) {
-			explained[path] = id
+		path := strings.TrimSuffix(line[slash:], "\n")
+		if own[id] {
 			continue
 		}
-		mapped[id], mapped[path] = true, true
+		if file := preloadMappedFile(path, fields[4]); file != "" {
+			if own[file] {
+				continue
+			}
+			mapped[file] = true
+		}
+		mapped[id], mapped[strings.TrimSuffix(path, " (deleted)")] = true, true
 	}
-	if len(explained)+len(mapped) == 0 {
+	if !found {
 		return incomplete
 	}
 	for _, name := range names {
@@ -406,7 +458,7 @@ func (check *preloadCheck) finish(ctx context.Context, info platform.Info, saved
 		doubt = cmp.Or(doubt, fmt.Errorf("%s came back on the list during the check", strings.Join(back, ", ")))
 	}
 	if doubt == nil {
-		doubt = preloadLoaded(check.Entries, preloadEntries(held))
+		doubt = preloadLoaded(check.Entries, preloadEntries(content))
 	}
 
 	var plan preloadPlan
@@ -862,7 +914,9 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 		return nil
 	}
 	pending := newPreloadEntries(content, slices.Concat(known, owned))
-	if loaded := preloadLoaded(pending, slices.Concat(known, owned)); loaded != nil {
+	// A baseline name may have left the list since it was recorded.
+	kept := newPreloadEntries(content, pending)
+	if loaded := preloadLoaded(pending, kept); loaded != nil {
 		actionlog.Write(actionlog.Record{Op: preloadOp, Actor: actionlog.Daemon, Target: preloadFile, FindingID: req.FindingID, Result: actionlog.Refused, Error: loaded.Error()})
 		doubtful := preloadDoubts(fresh, settled)
 		if len(doubtful) == 0 {
