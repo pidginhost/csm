@@ -394,12 +394,15 @@ type preloadLibrary struct {
 }
 
 func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
-	var lib preloadLibrary
 	info, err := osFS.Stat(name)
 	if err != nil || !info.Mode().IsRegular() {
-		return lib, false
+		return preloadLibrary{}, false
 	}
-	lib.file = info
+	return inspectPreloadLinks(name, info)
+}
+
+func inspectPreloadLinks(name string, info os.FileInfo) (preloadLibrary, bool) {
+	lib := preloadLibrary{file: info}
 	// Linux follows at most 40 links before reaching the file.
 	for range 41 {
 		dir, base := filepath.Split(name)

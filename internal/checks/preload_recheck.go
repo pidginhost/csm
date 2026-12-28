@@ -177,10 +177,19 @@ func readPreloadCheck() (check preloadCheck, saved []byte, err error) {
 	return check, saved, nil
 }
 
-// ownLibraries lists the system libraries this program loads without any list.
-// They sit beside the loader, whose path the program names itself. It returns
-// none if that cannot be read, so that every loaded library counts.
-func ownLibraries() []os.FileInfo {
+// preloadMapID uses the spelling of the device and inode in /proc/self/maps.
+func preloadMapID(info os.FileInfo) string {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	dev := uint64(st.Dev) // #nosec G115 -- a device number, signed on some systems.
+	return fmt.Sprintf("%02x:%02x %d", unix.Major(dev), unix.Minor(dev), st.Ino)
+}
+
+// Only the program's interpreter and direct dependencies beside the resolved
+// interpreter can explain a mapping independently of the preload list.
+func ownLibraries(code map[string]bool) map[string]bool {
 	program, err := elf.Open(preloadProgram)
 	if err != nil {
 		return nil
@@ -194,7 +203,11 @@ func ownLibraries() []os.FileInfo {
 	if err != nil {
 		return nil
 	}
-	loader, err := filepath.EvalSymlinks(strings.TrimRight(string(name), "\x00"))
+	interp, terminated := strings.CutSuffix(string(name), "\x00")
+	if !terminated || !filepath.IsAbs(interp) {
+		return nil
+	}
+	loader, err := filepath.EvalSymlinks(interp)
 	if err != nil {
 		return nil
 	}
@@ -202,13 +215,26 @@ func ownLibraries() []os.FileInfo {
 	if err != nil {
 		return nil
 	}
-	var own []os.FileInfo
+	files := []string{loader}
 	for _, library := range needed {
-		if strings.Contains(library, "/") {
-			continue
+		if !strings.ContainsAny(library, "/$") {
+			files = append(files, filepath.Join(filepath.Dir(loader), library))
 		}
-		if info, err := os.Stat(filepath.Join(filepath.Dir(loader), library)); err == nil {
-			own = append(own, info)
+	}
+	own := make(map[string]bool, len(files))
+	for _, path := range files {
+		info, err := osFS.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		id := preloadMapID(info)
+		// If the interpreter link changed since startup, its current
+		// directory tells us nothing about the libraries in this process.
+		if id == "" || path == loader && !code[id] {
+			return nil
+		}
+		if code[id] {
+			own[id] = true
 		}
 	}
 	return own
@@ -221,32 +247,78 @@ func preloadLoaded(names []string) error {
 	if err != nil {
 		return fmt.Errorf("CSM cannot list the libraries it has loaded: %w", err)
 	}
-	mapped := map[string]bool{}
+	incomplete := errors.New("CSM cannot verify its loaded libraries from incomplete process mappings")
+	if len(data) == 0 || data[len(data)-1] != '\n' {
+		return incomplete
+	}
+	program, err := osFS.Stat(preloadProgram)
+	if err != nil {
+		return fmt.Errorf("CSM cannot identify its executable: %w", err)
+	}
+	code := map[string]bool{}
+	mapped := map[string]string{}
 	for line := range strings.Lines(string(data)) {
 		// Address, permissions, offset, device, inode, then the path.
 		fields := strings.Fields(line)
+		if len(fields) < 5 || len(fields[1]) != 4 {
+			return incomplete
+		}
 		slash := strings.Index(line, "/")
-		if len(fields) < 6 || slash < 0 {
+		if slash < 0 {
 			continue
 		}
-		mapped[fields[3]+" "+fields[4]] = true
-		mapped[strings.TrimSuffix(strings.TrimSuffix(line[slash:], "\n"), " (deleted)")] = true
+		id := fields[3] + " " + fields[4]
+		if fields[1][2] == 'x' {
+			code[id] = true
+		}
+		mapped[id] = id
+		path := strings.TrimSuffix(strings.TrimSuffix(line[slash:], "\n"), " (deleted)")
+		// Old and new versions can both be mapped under the same name.
+		if previous, found := mapped[path]; found && previous != id {
+			id = ""
+		}
+		mapped[path] = id
 	}
-	own := ownLibraries()
+	if len(code) == 0 {
+		return incomplete
+	}
+	own := ownLibraries(code)
+	delete(code, preloadMapID(program))
+	for id := range own {
+		delete(code, id)
+	}
+	otherCode := len(code) != 0
 	for _, name := range names {
-		lib, _ := inspectPreloadLibrary(name)
-		if lib.file != nil && slices.ContainsFunc(own, func(info os.FileInfo) bool { return os.SameFile(info, lib.file) }) {
+		// A literal file says nothing about a loader expansion or search.
+		if !filepath.IsAbs(name) || strings.Contains(name, "$") {
+			if otherCode {
+				return fmt.Errorf("CSM cannot tell whether it loaded %s", name)
+			}
 			continue
 		}
-		keys := append([]string{name}, lib.names...)
-		if lib.file != nil {
-			if st, ok := lib.file.Sys().(*syscall.Stat_t); ok {
-				dev := uint64(st.Dev) // #nosec G115 -- a device number, signed on some systems.
-				keys = append(keys, fmt.Sprintf("%02x:%02x %d", unix.Major(dev), unix.Minor(dev), st.Ino))
-			}
+		info, statErr := osFS.Stat(name)
+		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+			return fmt.Errorf("CSM cannot verify the library at %s: %w", name, statErr)
 		}
-		if slices.ContainsFunc(keys, func(key string) bool { return mapped[key] }) {
-			return fmt.Errorf("CSM was started with %s loaded, which can change every answer CSM gets", name)
+		if statErr != nil || !info.Mode().IsRegular() {
+			// A missing library may appear on a later scan. It cannot
+			// explain code still mapped from a previous file.
+			if _, found := mapped[name]; !found && !otherCode {
+				continue
+			}
+			return fmt.Errorf("CSM cannot tell whether it loaded %s", name)
+		}
+		lib, ok := inspectPreloadLinks(name, info)
+		id := preloadMapID(info)
+		if !ok || id == "" {
+			return fmt.Errorf("CSM cannot verify the library at %s", name)
+		}
+		for _, key := range append(lib.names, name, id) {
+			// A path may now point at a dependency while a different file
+			// is still mapped. Only excuse the matching mapping itself.
+			if loaded, found := mapped[key]; found && (loaded != id || !own[id]) {
+				return fmt.Errorf("CSM was started with %s loaded, which can change every answer CSM gets", name)
+			}
 		}
 	}
 	return nil

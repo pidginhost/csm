@@ -4,8 +4,10 @@ package checks
 
 import (
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -345,8 +347,8 @@ func TestPreloadLoadedReadsItsOwnMappings(t *testing.T) {
 	if err != nil || !strings.Contains(string(maps), binary) {
 		t.Fatalf("%s is not mapped: %v", binary, err)
 	}
-	if err := preloadLoaded([]string{"/nonexistent/x.so", binary}); err == nil {
-		t.Error("did not find a mapped file")
+	if err := preloadLoaded([]string{"/nonexistent/x.so", binary}); err == nil || !strings.Contains(err.Error(), binary) {
+		t.Errorf("did not find the mapped executable: %v", err)
 	}
 	library := newPreloadHost(t).library(t, "x.so")
 	if err := preloadLoaded([]string{library}); err != nil {
@@ -368,6 +370,12 @@ func TestPreloadLoadedReadsItsOwnMappings(t *testing.T) {
 	if err := preloadLoaded([]string{library}); err == nil {
 		t.Error("nothing is loaded, although CSM could not look")
 	}
+	for _, invalid := range []string{"", "7f1-7f2 r-xp 00000000 fd:01 1 /partial", "invalid\n", "7f1-7f2 rw-p 00000000 00:00 0\n"} {
+		putFile(t, preloadMaps, invalid)
+		if err := preloadLoaded([]string{library}); err == nil {
+			t.Errorf("accepted incomplete mappings %q", invalid)
+		}
+	}
 }
 
 // CSM loads the C library with or without a list, so naming it there must not
@@ -376,25 +384,40 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 	oldMaps, oldProgram := preloadMaps, preloadProgram
 	t.Cleanup(func() { preloadMaps, preloadProgram = oldMaps, oldProgram })
 	preloadProgram = "/bin/sh"
-	var libc string
-	for _, path := range []string{"/lib64/libc.so.6", "/lib/x86_64-linux-gnu/libc.so.6", "/lib/aarch64-linux-gnu/libc.so.6"} {
-		if _, err := os.Stat(path); err == nil {
-			libc = path
+	program, err := elf.Open(preloadProgram)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = program.Close() })
+	var interp string
+	for _, p := range program.Progs {
+		if p.Type == elf.PT_INTERP {
+			data, readErr := io.ReadAll(p.Open())
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			interp = strings.TrimSuffix(string(data), "\x00")
 		}
 	}
-	if libc == "" {
-		t.Fatal("no C library to list")
+	loader, err := filepath.EvalSymlinks(interp)
+	if err != nil {
+		t.Fatal(err)
 	}
+	libc := filepath.Join(filepath.Dir(loader), "libc.so.6")
 	mapped := func(t *testing.T, dir string, paths ...string) {
 		t.Helper()
 		preloadMaps = filepath.Join(dir, "maps")
 		var text strings.Builder
-		for _, path := range paths {
+		for _, path := range append([]string{preloadProgram, loader}, paths...) {
 			real, err := filepath.EvalSymlinks(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			fmt.Fprintf(&text, "7f1-7f2 r-xp 00000000 fd:01 1 %s\n", real)
+			var st unix.Stat_t
+			if err := unix.Stat(real, &st); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&text, "7f1-7f2 r-xp 00000000 %02x:%02x %d %s\n", unix.Major(st.Dev), unix.Minor(st.Dev), st.Ino, real)
 		}
 		putFile(t, preloadMaps, text.String())
 	}
@@ -413,6 +436,119 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 			t.Errorf("content = %q", got)
 		}
 	})
+	t.Run("loader and library aliases", func(t *testing.T) {
+		h := newPreloadHost(t)
+		link := h.dir + "/alias.so"
+		if err := os.Symlink(libc, link); err != nil {
+			t.Fatal(err)
+		}
+		mapped(t, h.dir, libc)
+		if err := preloadLoaded([]string{interp, link}); err != nil {
+			t.Fatal(err)
+		}
+		if err := preloadLoaded([]string{h.dir + "/missing.so", h.dir, link}); err != nil {
+			t.Errorf("a missing file or directory blocked the other entries: %v", err)
+		}
+	})
+	t.Run("the same path has two mapped inodes", func(t *testing.T) {
+		h := newPreloadHost(t)
+		mapped(t, h.dir, libc)
+		current, err := os.ReadFile(preloadMaps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := filepath.EvalSymlinks(libc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := "7f1-7f2 r-xp 00000000 fd:01 1 " + path + " (deleted)\n"
+		for _, data := range []string{old + string(current), string(current) + old} {
+			putFile(t, preloadMaps, data)
+			if err := preloadLoaded([]string{libc}); err == nil || !strings.Contains(err.Error(), libc) {
+				t.Errorf("did not refuse a conflicting mapping: %v", err)
+			}
+		}
+	})
+	t.Run("old mapping beside a current dependency", func(t *testing.T) {
+		h, st, _, calls, known := preloadAttack(t, almaHost)
+		entry := h.library(t, "old.so")
+		body := known + entry + "\n" + h.library(t, "other.so") + "\n"
+		mapped(t, h.dir, entry, libc)
+		if err := os.Remove(entry); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(libc, entry); err != nil {
+			t.Fatal(err)
+		}
+		putFile(t, h.file, body)
+		removed, unverified := h.respond(t, st)
+		if *calls != 0 || len(removed) != 0 || len(unverified) != 1 || !strings.Contains(unverified[0], entry) || h.content(t) != body {
+			t.Errorf("%d workers, removed %q, unverified %q, content %q", *calls, removed, unverified, h.content(t))
+		}
+	})
+	t.Run("loader expands the entry before following links", func(t *testing.T) {
+		h := newPreloadHost(t)
+		other := h.library(t, "lib64/other.so")
+		for _, token := range []string{"$LIB", "${ORIGIN}"} {
+			name := h.dir + "/" + token + "/other.so"
+			if err := os.Mkdir(filepath.Dir(name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(libc, name); err != nil {
+				t.Fatal(err)
+			}
+			mapped(t, h.dir, libc, other)
+			if err := preloadLoaded([]string{name}); err == nil {
+				t.Errorf("trusted the literal file at %q", name)
+			}
+			mapped(t, h.dir, libc)
+			if err := preloadLoaded([]string{name}); err != nil {
+				t.Errorf("only the program and its own libraries are mapped: %v", err)
+			}
+		}
+	})
+	t.Run("a link that cannot be inspected", func(t *testing.T) {
+		h := newPreloadHost(t)
+		link := h.dir + "/alias.so"
+		if err := os.Symlink(libc, link); err != nil {
+			t.Fatal(err)
+		}
+		mapped(t, h.dir, libc)
+		withMockOS(t, &mockOS{stat: os.Stat, lstat: os.Lstat, readlink: func(name string) (string, error) {
+			if name == link {
+				return "", unix.EIO
+			}
+			return os.Readlink(name)
+		}})
+		if err := preloadLoaded([]string{link}); err == nil {
+			t.Error("trusted an incomplete link chain")
+		}
+		for _, fail := range []string{link, preloadProgram, loader, libc} {
+			withMockOS(t, &mockOS{lstat: os.Lstat, readlink: os.Readlink, stat: func(path string) (os.FileInfo, error) {
+				if path == fail {
+					return nil, unix.EIO
+				}
+				return os.Stat(path)
+			}})
+			if err := preloadLoaded([]string{link}); err == nil {
+				t.Errorf("trusted the link when stat failed on %s", fail)
+			}
+		}
+	})
+	t.Run("the loader link now leads to a different file", func(t *testing.T) {
+		h := newPreloadHost(t)
+		mapped(t, h.dir, libc)
+		replacement := h.library(t, "replacement")
+		withMockOS(t, &mockOS{lstat: os.Lstat, readlink: os.Readlink, stat: func(path string) (os.FileInfo, error) {
+			if path == loader {
+				return os.Stat(replacement)
+			}
+			return os.Stat(path)
+		}})
+		if err := preloadLoaded([]string{libc}); err == nil {
+			t.Error("trusted a library beside a loader that is not mapped")
+		}
+	})
 	t.Run("still refuses a loaded entry", func(t *testing.T) {
 		h := newPreloadHost(t)
 		liar, impostor := h.library(t, "liar.so"), h.library(t, "libc.so.6")
@@ -420,6 +556,19 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 			mapped(t, h.dir, libc, path)
 			if err := preloadLoaded([]string{libc, path}); err == nil || !strings.Contains(err.Error(), path) {
 				t.Errorf("%s: %v, want a refusal", path, err)
+			}
+		}
+		link, hard := h.dir+"/alias.so", h.dir+"/hard.so"
+		if err := os.Symlink(impostor, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(impostor, hard); err != nil {
+			t.Fatal(err)
+		}
+		mapped(t, h.dir, libc, impostor)
+		for _, name := range []string{link, hard} {
+			if err := preloadLoaded([]string{libc, name}); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("%s: %v, want a refusal", name, err)
 			}
 		}
 	})
@@ -655,7 +804,7 @@ func TestPreloadConfirmedLibraryDoesNotShieldALaterOne(t *testing.T) {
 	run := runPreloadWorker
 	runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
 		calls++
-		putFile(t, preloadMaps, "") // each worker is a new process
+		putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 fd:01 2 /worker\n")
 		return run(ctx, cfg, req)
 	}
 	if removed, _ := h.respond(t, st); len(removed) != 1 || h.content(t) != known+packaged+"\n" || calls != 2 {
