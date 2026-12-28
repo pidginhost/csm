@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -48,12 +50,37 @@ func runCMSQuery(creds wpDBCreds, query string) ([]string, bool) {
 	return rows, !creds.queryState.failed
 }
 
-// cmsDiscover globs every pattern under every account root and returns the
-// unique matches. Installs live under public_html and under addon-domain
-// document roots (<home>/<domain>/...), so callers pass both shapes.
+type cmsScanKey struct{}
+
+// Keep the panel's view of site ownership through ranking and the database
+// scan, even for an individual check running outside the shared scan cycle.
+func withCMSInventory(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, cmsScanKey{}, lookupCMSInventory(ctx, AccountFromContext(ctx)))
+}
+
+// Direct probes run independently of the nested directory budget. A large
+// site cannot push a known home layout out of discovery.
 func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string {
+	scope := AccountFromContext(ctx)
+	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "")) {
+		markCheckIncomplete(ctx, owner)
+		return nil
+	}
 	var out []string
+	var markers []string
+	var direct wpDiscovery
 	for _, p := range patterns {
+		marker := ""
+		if parts := strings.SplitN(p, "/", 3); len(parts) == 3 {
+			marker = parts[2]
+			markers = append(markers, marker)
+		}
+		if scope != "" {
+			p = scope + strings.TrimPrefix(p, "*")
+		}
 		expanded, err := accountScanPatterns(p)
 		if err != nil {
 			markCheckIncomplete(ctx, owner)
@@ -61,26 +88,86 @@ func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string
 		for _, path := range expanded {
 			if ctx.Err() != nil {
 				markCheckIncomplete(ctx, owner)
-				return uniqueStrings(out)
+				return nil
 			}
 			// One root's matches cannot cover another root's discovery error.
 			matches, err := scanGlob(path)
 			if err != nil {
 				markCheckIncomplete(ctx, owner)
 			}
-			out = append(out, matches...)
+			for _, match := range matches {
+				if ctx.Err() != nil {
+					markCheckIncomplete(ctx, owner)
+					return nil
+				}
+				if marker != "" {
+					match = cmsDirectMarker(&direct, match, marker)
+					if match == "" {
+						continue
+					}
+				}
+				out = append(out, match)
+			}
 		}
 	}
+	if len(markers) > 0 {
+		direct.apply(ctx, owner)
+		index, _ := ctx.Value(cmsScanKey{}).(*cmsInventory)
+		if index == nil {
+			index = lookupCMSInventory(ctx, scope)
+		}
+		for _, marker := range uniqueStrings(markers) {
+			index.discovery(marker).apply(ctx, owner)
+			out = append(out, index.files[marker]...)
+		}
+	}
+	if ctx.Err() != nil {
+		markCheckIncomplete(ctx, owner)
+		return nil
+	}
 	return uniqueStrings(out)
+}
+
+// A home alias (often www) can duplicate the panel's canonical root.
+func cmsDirectMarker(d *wpDiscovery, path, marker string) string {
+	root := strings.TrimSuffix(path, "/"+marker)
+	info, err := osFS.Lstat(root)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path
+	}
+	resolved, err := d.resolve(filepath.Join(root, filepath.Base(marker)))
+	if err != nil || filepath.Dir(resolved) == wpInstallAccountRoot(path) || InJailMount(resolved) {
+		d.addUnread(root)
+		return ""
+	}
+	return filepath.Join(filepath.Dir(resolved), marker)
+}
+
+// A folder named home inside a site is not an account boundary. Re-checks
+// get the account from the finding, so use the same owner as attribution.
+func cmsAccount(ctx context.Context, path string) (string, bool) {
+	if account, ok := installOwner(path); ok {
+		return account, true
+	}
+	// The panel may already serve a numbered volume that the account
+	// registry does not yet list. Only trust roots the panel verified.
+	if index, ok := ctx.Value(cmsScanKey{}).(*cmsInventory); ok {
+		for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if home := index.mapped[dir]; home != "" {
+				return filepath.Base(home), true
+			}
+		}
+	}
+	return "unknown", false
 }
 
 // cmsDropSuspended removes installs owned by a suspended account before their
 // configuration is read or counted against the scan file limit. The account's
 // database user is locked, so scanning it only leaves the check incomplete.
-func cmsDropSuspended(paths []string) []string {
+func cmsDropSuspended(ctx context.Context, paths []string) []string {
 	kept := paths[:0:0]
 	for _, path := range paths {
-		if owner, owned := installOwner(path); owned && accountSuspended(owner) {
+		if owner, owned := cmsAccount(ctx, path); owned && accountSuspended(owner) {
 			continue
 		}
 		kept = append(kept, path)
@@ -102,12 +189,10 @@ func rankCMSConfigs(ctx context.Context, owner string, paths []string, maxFiles 
 // iteration short.
 func scanCMSInstalls(ctx context.Context, cfg *config.Config, store *state.Store, check string,
 	scan func(context.Context, string, *state.Store) []alert.Finding, patterns ...string) []alert.Finding {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = withCMSInventory(ctx)
 	var findings []alert.Finding
 
-	configs := cmsDropSuspended(cmsDiscover(ctx, check, patterns...))
+	configs := cmsDropSuspended(ctx, cmsDiscover(ctx, check, patterns...))
 	if len(configs) == 0 {
 		return nil
 	}

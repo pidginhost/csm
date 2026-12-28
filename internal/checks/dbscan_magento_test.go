@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -80,7 +81,7 @@ func (m *fakeMagentoOS) ReadFile(name string) ([]byte, error) {
 	case "/home/alice/public_html/app/etc/local.xml":
 		return []byte(m.m1Body), nil
 	}
-	return nil, nil
+	return nil, os.ErrNotExist
 }
 
 // --- parseMagentoM1 ------------------------------------------------------

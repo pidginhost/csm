@@ -84,7 +84,6 @@ Two gates are open:
 ## Priority 5 -- known coverage gaps
 
 - Account and CMS scans on hosts without cPanel
-- CMS discovery deeper than one directory below a document root
 - Email AV on Postfix hosts
 - PHP Shield content checks stop at WordPress
 - PHP Shield installs only on cPanel, CloudLinux and LiteSpeed PHP

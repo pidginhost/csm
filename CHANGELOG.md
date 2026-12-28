@@ -17,6 +17,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
 - WordPress scans now report scripts from unknown hosts and suspicious code in published Elementor pages, with the affected post IDs.
 - JavaScript scans now follow more keyboard event names and report incomplete coverage when object conversions could hide keystrokes.
+- Database scans and rechecks now cover nested CMS sites under both panel and account document roots.
+- CMS findings keep their account on newly mapped volumes and stay open when an aliased site cannot be read.
 
 ### Changed
 

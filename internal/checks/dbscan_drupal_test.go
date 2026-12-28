@@ -47,7 +47,7 @@ func (m *fakeDrupalOS) ReadFile(name string) ([]byte, error) {
 	if name == "/home/alice/public_html/sites/default/settings.php" {
 		return []byte(m.settingsBody), nil
 	}
-	return nil, nil
+	return nil, os.ErrNotExist
 }
 
 func (m *fakeDrupalOS) Lstat(name string) (os.FileInfo, error) {

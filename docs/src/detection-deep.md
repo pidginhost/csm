@@ -664,15 +664,15 @@ The check is alert-only. CSM never auto-quarantines TimThumb, since deleting it 
 
 #### Where CSM looks for WordPress installs
 
-CSM covers direct WordPress installs in three places:
-
-- every document root the panel serves
-- every addon-domain directory in an account home
-- one directory below a document root
+CSM looks for WordPress in each panel document root, the main site and addon directories in account homes. It checks the root itself and up to two directories below it. A mapped root starts its own search at any depth inside the account. Custom account roots use the same limits.
 
 CSM also checks roots the panel has stopped serving. When the domain map is available, each finding states whether the panel serves the root. Unserved roots hold a live database that publishes again as soon as a domain is pointed at them. When the panel's domain map could not be read, CSM omits the statement entirely and does not guess.
 
-CSM does not cover account backup, cache, staging and metadata directories. Discovery is not recursive: installs deeper than one directory below a document root are not discovered.
+The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search. CSM resolves panel and direct site aliases inside the account. The nested search does not follow directory links.
+
+WordPress and the other CMS scans share one directory search per scan and account scope. It reads up to 512 directories and 16,384 entries per document root. One account gets up to 2,048 directories and 65,536 entries across its roots. The list of homes on each volume has a separate limit of 65,536 entries. These limits leave room for other sites when a directory has many children.
+
+CSM still checks known direct sites if the search reaches a limit. A limit, read error or interruption leaves discovery incomplete. Earlier findings for the affected sites stay open, including findings recorded under a site alias. A recheck cannot clear a finding on the strength of a partial inventory.
 
 The `db_objects`, `admin_overlap`, `credential_reuse`, `wp_core` and plugin checks find installs the same way, and so do their fixers and re-checks. A finding raised here can therefore always be located again by the code that resolves it.
 
@@ -873,10 +873,12 @@ The Joomla, Drupal, Magento, OpenCart and PrestaShop scans work the same way. Ea
 These rules apply to all five:
 
 - Every query is capped at 200 rows and runs under the scan deadline.
-- Installs under addon-domain document roots are discovered too.
+- Each scan uses the [same directory limits as WordPress](#where-csm-looks-for-wordpress-installs) for panel roots, main sites and addon directories.
 - Administrator rows are baselined on the first pass. See [Administrator baselines](#administrator-baselines).
 
 #### How installs are found
+
+Joomla, Drupal, Magento, OpenCart and PrestaShop each search up to two directories below the document root. A marker's own subdirectories do not count toward that depth. Each scan applies `thresholds.account_scan_max_files` to its candidates, newest first. Magento applies the limit separately to each version and prefers Magento 2 at a shared site.
 
 | CMS | Install marker | Credentials |
 |-----|----------------|-------------|
@@ -975,7 +977,7 @@ When the employee query returns more rows than the limit, coverage stays incompl
 
 #### Re-checking a CMS finding
 
-A CMS re-check looks at every install of the account in the layouts the scanner discovers: the account's `public_html` and each folder directly under its home. It uses each install's own database login and endpoint, including custom ports and sockets.
+A CMS re-check covers the same main, addon and nested sites as the scan. Both use the panel's account for a mapped site on a numbered home volume even before the account registry lists it. Each install uses its own database login and endpoint, including custom ports and sockets.
 
 | Finding | Where it is re-checked |
 |---------|------------------------|
@@ -1397,12 +1399,7 @@ These checks are built around the cPanel layout. On other hosts, the ones that w
 | `php_config_changes` | It recursively scans `.user.ini` and `php.ini` below account web roots. Incomplete walks emit a coverage finding and preserve prior findings. |
 | `perf_php_handler` | PHP handler introspection via cPanel's EA-PHP layout. |
 
-The shared WordPress discovery looks in these places:
-
-- the panel document-root map
-- `/home/*/public_html`
-- one directory below it
-- addon-domain directories in an account home
+The [shared CMS search](#where-csm-looks-for-wordpress-installs) checks panel document roots, primary sites and addon directories. It covers two levels below each root.
 
 Unresolved document-root aliases retain prior findings and cached plugin inventory. CSM does not treat a partial walk as a clean result.
 

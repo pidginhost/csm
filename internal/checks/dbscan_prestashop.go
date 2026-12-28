@@ -59,9 +59,7 @@ type prestashopCreds struct {
 // CheckPrestaShopContent discovers PrestaShop installs under every account
 // root and scans their settings, content and back-office employees.
 func CheckPrestaShopContent(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = withCMSInventory(ctx)
 	markers := cmsDiscover(ctx, prestashopOwner, "*/public_html/config/defines.inc.php", "*/*/config/defines.inc.php")
 	var kept []string
 	for _, marker := range markers {
@@ -71,7 +69,7 @@ func CheckPrestaShopContent(ctx context.Context, cfg *config.Config, store *stat
 		}
 		kept = append(kept, marker)
 	}
-	kept = cmsDropSuspended(kept)
+	kept = cmsDropSuspended(ctx, kept)
 	if len(kept) == 0 {
 		return nil
 	}
@@ -105,8 +103,7 @@ func scanPrestaShopInstall(ctx context.Context, root string, store *state.Store)
 	if !isShop {
 		return nil
 	}
-	owner, owned := installOwner(creds.path)
-	account := extractUser(root)
+	account, owned := cmsAccount(ctx, creds.path)
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
 	// Establish employee state before unrelated settings or content limits
@@ -115,7 +112,7 @@ func scanPrestaShopInstall(ctx context.Context, root string, store *state.Store)
 	findings = append(findings, scanPrestaShopSettings(account, creds)...)
 	findings = append(findings, scanPrestaShopContent(account, creds)...)
 	if owned {
-		findings = stampTenantIDIfEmpty(findings, owner)
+		findings = stampTenantIDIfEmpty(findings, account)
 	}
 	return findings
 }

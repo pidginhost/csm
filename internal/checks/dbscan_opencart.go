@@ -20,8 +20,7 @@ import (
 
 // OpenCart database content scanner.
 //
-// Discovery: glob /home/*/public_html/config.php and confirm both
-// it AND /home/*/public_html/admin/config.php contain
+// Discovery checks both config.php and admin/config.php for
 // `define('DB_DRIVER'`. The admin-side config.php pair is the
 // canonical OpenCart marker -- plain PHP sites carry a config.php
 // in the document root that's nothing to do with OpenCart.
@@ -78,8 +77,7 @@ func (c opencartCreds) asWPDBCreds() wpDBCreds {
 // scanners; the discovery and credentials parsing are the only
 // OC-specific bits.
 // scanOpenCartInstall scans one discovered install and stamps its findings
-// with the owner resolved from the configuration path. The display label
-// stays as before; an install outside every account root is not stamped.
+// with the owner resolved from the configuration path.
 func scanOpenCartInstall(ctx context.Context, path string, store *state.Store) []alert.Finding {
 	matched, err := looksLikeOpenCart(ctx, path)
 	if err != nil {
@@ -89,7 +87,7 @@ func scanOpenCartInstall(ctx context.Context, path string, store *state.Store) [
 	if !matched {
 		return nil
 	}
-	account := extractUser(filepath.Dir(path))
+	account, owned := cmsAccount(ctx, path)
 	creds, err := parseOpenCartConfig(ctx, path)
 	if err != nil || creds.dbName == "" || creds.dbUser == "" {
 		markCheckIncomplete(ctx, "db_content_opencart")
@@ -104,8 +102,8 @@ func scanOpenCartInstall(ctx context.Context, path string, store *state.Store) [
 	findings = append(findings, scanOpenCartSettings(account, creds)...)
 	findings = append(findings, scanOpenCartContentTable(account, creds, "product_description", "description")...)
 	findings = append(findings, scanOpenCartContentTable(account, creds, "information_description", "description")...)
-	if owner, ok := installOwner(path); ok {
-		findings = stampTenantIDIfEmpty(findings, owner)
+	if owned {
+		findings = stampTenantIDIfEmpty(findings, account)
 	}
 	return findings
 }
