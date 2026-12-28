@@ -427,9 +427,14 @@ func preloadLoaded(names, kept []string) error {
 			continue
 		}
 		name, file := preloadMappedFile(path, fields[4])
+		if own[file] {
+			continue
+		}
 		// Whatever was at a system library's path is loaded without the list,
-		// also the file that a package update has replaced since.
-		if own[file] || system[name] {
+		// also the file that a package update has replaced since. Only another
+		// name for that very file counts.
+		if system[name] {
+			mapped.files[id] = true
 			continue
 		}
 		if file != "" {

@@ -609,6 +609,11 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 		}
 	})
 	t.Run("cannot be inspected but has the name of loaded code", func(t *testing.T) {
+		// The mappings show the file behind the links.
+		resolved, err := filepath.EvalSymlinks(libc)
+		if err != nil {
+			t.Fatal(err)
+		}
 		h := newPreloadHost(t)
 		loop := h.dir + "/loop.so"
 		if err := os.Symlink(loop, loop); err != nil {
@@ -616,7 +621,7 @@ func TestPreloadOwnLibraryDoesNotShieldAnother(t *testing.T) {
 		}
 		for _, name := range []string{"/$LIB/other.so", "other.so", loop, h.dir + "/gone.so"} {
 			path := filepath.Join(h.dir, filepath.Base(name))
-			lines := fmt.Sprintf("7f1-7f2 r-xp 00000000 fd:01 1 %s\n7f1-7f2 r-xp 00000000 fd:01 2 %s (deleted)\n", libc, path)
+			lines := fmt.Sprintf("7f1-7f2 r-xp 00000000 fd:01 1 %s\n7f1-7f2 r-xp 00000000 fd:01 2 %s (deleted)\n", resolved, path)
 			putFile(t, h.dir+"/maps", lines)
 			preloadMaps = h.dir + "/maps"
 			if err := preloadLoaded([]string{libc, name}, nil); err == nil || !strings.Contains(err.Error(), name) {
@@ -763,6 +768,24 @@ func TestPreloadPackageUpdateDoesNotShieldAnEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("another name for the old file", func(t *testing.T) {
+		old := preloadMaps
+		t.Cleanup(func() { preloadMaps = old })
+		h := newPreloadHost(t)
+		alias := h.library(t, "alias.so")
+		info, err := os.Stat(alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preloadMaps = filepath.Join(h.dir, "maps")
+		putFile(t, preloadMaps, "7f1-7f2 r-xp 00000000 "+preloadMapID(info)+" "+libc+" (deleted)\n")
+		if err := preloadLoaded([]string{alias}, nil); err == nil {
+			t.Error("missed a loaded file under another name")
+		}
+		if err := preloadLoaded([]string{libc}, nil); err != nil {
+			t.Error(err)
+		}
+	})
 	for name, entry := range map[string]string{
 		"missing": "/nonexistent/x.so", "bare name": "x.so", "below a file": "/etc/passwd/x.so",
 		"variable": "/$LIB/x.so", "updated library": libc,
