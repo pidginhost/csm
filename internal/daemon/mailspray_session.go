@@ -1,20 +1,29 @@
 package daemon
 
 import (
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/store"
 )
 
-// GuessedFirst checks a session against one snapshot of both the active
+// sessionTrust checks a session against one snapshot of both the active
 // failure episode and the longer spray history. It never trains mail trust.
-func (m *mailSpray) GuessedFirst(ip, account string, at time.Time) bool {
+// A login after guesses can only renew standing, and one to an account the
+// address cracked cannot even do that.
+func (m *mailSpray) sessionTrust(ip, account string, at time.Time) customerTrust {
 	key := sprayEvidenceKey(ip)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	entry := m.ips[key]
 	if m.cfg.Window <= 0 || entry == nil {
-		return false
+		return customerTrusted
+	}
+	names := mailboxLoginNames(account)
+	for _, name := range names {
+		if revoked, ok := entry.revoked[name]; ok && at.Sub(revoked) <= m.cfg.Window {
+			return customerSummaryOnly
+		}
 	}
 	// A buffered session can precede failures already in memory, even
 	// after a restart. cPanel dates sessions to the second. Keep ties and
@@ -30,17 +39,17 @@ func (m *mailSpray) GuessedFirst(ip, account string, at time.Time) bool {
 			e.failed[name] = f
 		}
 	}
-	names := mailboxLoginNames(account)
 	if failed, _ := e.failedOn(at, m.episodeWindow(0), names...); failed {
-		return true
+		return customerRenewOnly
 	}
-	for _, name := range names {
-		if revoked, ok := e.revoked[name]; ok && at.Sub(revoked) <= m.cfg.Window {
-			return true
-		}
+	untrusted := m.untrusted(&e, key, at)
+	_, tainted := m.taints(&e, names[0], untrusted, at)
+	// A stale device never gets in: a mailbox that failed and was then
+	// cracked is no excuse, even alone.
+	if tainted || slices.ContainsFunc(untrusted, func(n string) bool { return e.trustRevoked(n, at, m.cfg.Window) }) {
+		return customerRenewOnly
 	}
-	_, tainted := m.taints(&e, names[0], m.untrusted(&e, key, at), at)
-	return tainted
+	return customerTrusted
 }
 
 const maxSprayPeriodsPerName = 16

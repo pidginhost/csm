@@ -615,3 +615,45 @@ func TestSessionCannotTrustAnUnusableAccount(t *testing.T) {
 		}
 	}
 }
+
+// A stale device never logs in to the mailbox it fails on. An address that
+// failed on one mailbox and then cracked it is an attacker, whatever account
+// it opens next.
+func TestSessionAfterCrackedMailboxEarnsNoStanding(t *testing.T) {
+	const ip, victim = "203.0.113.79", "victim@example.com"
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	at := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, service, account string
+		standing, want         bool
+	}{
+		{"own webmail", "webmaild", "own@example.com", false, false},
+		{"own hosting account", "cpaneld", "alice", false, false},
+		{"own webmail with standing", "webmaild", "own@example.com", true, true},
+		{"cracked mailbox with standing", "webmaild", victim, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := sprayTestConfig("enforce")
+			d := New(cfg, nil, nil, "")
+			clock := &staticClock{t: at.Add(-time.Minute)}
+			d.knownCustomers.now, d.mailSpray.now = clock.Now, clock.Now
+			if tc.standing {
+				d.knownCustomers.NoteTrusted(ip, knownCustomerWebmail, "own@example.com", at.Add(-24*time.Hour), serviceLog)
+			}
+			d.mailSpray.Failure(ip, victim, mailboxExists)
+			d.mailSpray.RevokeTrust(ip, victim)
+			clock.advance(time.Minute)
+			r, addr, ok := parseSessionNew(sessionNewLine(tc.service, ip, tc.account))
+			if !ok {
+				t.Fatal("setup: the session line was not read")
+			}
+			d.noteSessionCustomer(r, addr, cfg)
+			if got := d.trustedMailLoginSince(ip, at); got != tc.want {
+				t.Errorf("login earned or renewed standing = %v, want %v", got, tc.want)
+			}
+			if got := d.knownCustomers.hasStanding(ip); got != tc.standing {
+				t.Errorf("standing = %v, want %v", got, tc.standing)
+			}
+		})
+	}
+}

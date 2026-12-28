@@ -396,7 +396,9 @@ A successful login from an address in the last 30 days gives it customer standin
 A direct webmail or cPanel login can renew existing standing. Earlier mail failures prevent the address from gaining standing in either case below.
 
 - A failure in the current login attempt window named the same mailbox or hosting account. On cPanel this includes alternate spellings such as `user+example.com` for `user@example.com`.
-- The mail spray history shows attempts on a missing mailbox, several untrusted mailboxes or no named account. One stale password on another existing mailbox alone does not count.
+- The mail spray history shows attempts on a missing mailbox, several untrusted mailboxes or no named account. One stale password on another existing mailbox alone does not count, unless the address then guessed that password.
+
+A login to a mailbox whose password the address guessed does not renew standing either.
 
 CSM checks the failures it still has on record against the login time, even when it reads the session late or after a restart. Failures in the same second count. A login can still appear in a block summary without giving standing or a [reputation exemption](detection-realtime.md#attribution-and-the-reputation-exemption). A trusted proxy's address never earns standing from a session.
 

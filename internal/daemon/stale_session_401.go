@@ -269,10 +269,7 @@ func (d *Daemon) noteSessionCustomer(r checks.SessionRecord, ip string, cfg *con
 	if verified {
 		// Check spray evidence before taking the customer lock. A bare
 		// hosting account can also be the name used to log in to mail.
-		trust = customerTrusted
-		if d.mailSpray.GuessedFirst(ip, r.Account, at) {
-			trust = customerRenewOnly
-		}
+		trust = d.mailSpray.sessionTrust(ip, r.Account, at)
 	}
 	k.note(ip, kind, r.Account, at, serviceLog, trust)
 }
