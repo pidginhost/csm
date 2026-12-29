@@ -856,29 +856,38 @@ func TestMailLoginToCrackedMailboxAlias(t *testing.T) {
 	const ip, alias, mailbox, own = "203.0.113.82", "victim%example.com", "victim@example.com", "own@example.com"
 	useHost(t, platform.PanelCPanel, platform.MTAExim)
 	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
-	for _, release := range []bool{false, true} {
-		t.Run(fmt.Sprintf("release=%v", release), func(t *testing.T) {
+	for _, tc := range []struct{ release, saved bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		t.Run(fmt.Sprintf("release=%v/saved=%v", tc.release, tc.saved), func(t *testing.T) {
 			d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
 			wireTestMailLoginHistory(d, clock)
-			if !release {
+			if !tc.release {
 				d.knownCustomers.NoteTrusted(ip, knownCustomerIMAP, own, clock.Now().Add(-time.Hour), syslogFed)
 			}
-			for range 2 {
-				d.mailAuthTracker.RecordObserved(ip, alias, trustedMailObs)
+			if tc.saved {
+				// Older releases saved an IMAP crack under the typed name only.
+				d.mailSpray.Failure(ip, alias, mailboxExists)
+				d.mailSpray.RevokeTrust(ip, alias)
+			} else {
+				for range 2 {
+					d.mailAuthTracker.RecordObserved(ip, alias, trustedMailObs)
+				}
+				onlyCheck(t, d.mailAuthTracker.RecordSuccess(ip, alias), "mail_account_compromised")
 			}
-			onlyCheck(t, d.mailAuthTracker.RecordSuccess(ip, alias), "mail_account_compromised")
-			if release {
+			if tc.release {
 				d.operatorReleased(ip)
 			}
 			clock.advance(time.Minute)
 			d.smtpAuthTracker.RecordSuccess(ip, mailbox)
-			if !hasRow(d.loginStanding, ip, mailbox) {
-				t.Fatal("SMTP tracker did not accept the clean login")
+			// The trackers refuse a login to a mailbox they saw cracked.
+			// They accept one known only by the typed name, and the
+			// customer check has to refuse it.
+			if hasRow(d.loginStanding, ip, mailbox) != tc.saved {
+				t.Fatalf("SMTP tracker accepted the login = %v, want %v", !tc.saved, tc.saved)
 			}
 			if d.trustedMailLoginSince(ip, clock.Now()) {
 				t.Error("another spelling of a cracked mailbox granted or renewed standing")
 			}
-			if release {
+			if tc.release {
 				noStanding(t, d.knownCustomers, ip)
 				clock.advance(time.Second)
 				d.smtpAuthTracker.RecordSuccess(ip, own)
