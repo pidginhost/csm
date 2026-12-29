@@ -3,6 +3,7 @@ package admission
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"time"
 )
@@ -65,8 +66,11 @@ var severityPattern = [patternSlots]Severity{SeverityCritical, SeverityCritical,
 
 // ScheduleItem is a queued candidate as the scheduler sees it.
 type ScheduleItem struct {
-	ID           CandidateID
-	Scope        string
+	ID    CandidateID
+	Scope string
+	// Source groups work one detector and entry asked for. Every second
+	// turn of a severity goes to the source with the fewest ready members.
+	Source       string
 	Tier         Tier
 	Direct       bool
 	Corroborated bool
@@ -220,9 +224,29 @@ func before(a, b *ScheduleItem) bool {
 	return a.ID < b.ID
 }
 
+// readyMembers are a scope's ready members of one severity, in two orders.
+type readyMembers struct {
+	// aged is oldest first; fair puts members of the smaller sources first.
+	aged, fair []*ScheduleItem
+}
+
+// at is the order the turn at slot serves. The orders alternate, so a burst
+// from one source leaves turns to the others, and small sources cannot
+// starve a large one. A severity's first turn, and the only Warning turn,
+// serve by age.
+func (m *readyMembers) at(slot uint8) []*ScheduleItem {
+	switch {
+	case m == nil:
+		return nil
+	case slot%2 == 1:
+		return m.fair
+	}
+	return m.aged
+}
+
 type ringMembers struct {
 	// ready holds each scope's ready members by severity.
-	ready map[string]map[Severity][]*ScheduleItem
+	ready map[string]map[Severity]*readyMembers
 }
 
 func memberOf(r int, it *ScheduleItem) bool {
@@ -238,7 +262,7 @@ func memberOf(r int, it *ScheduleItem) bool {
 func buildRings(items []ScheduleItem) [ringCount]ringMembers {
 	var rings [ringCount]ringMembers
 	for r := range rings {
-		rings[r] = ringMembers{ready: map[string]map[Severity][]*ScheduleItem{}}
+		rings[r] = ringMembers{ready: map[string]map[Severity]*readyMembers{}}
 	}
 	for i := range items {
 		it := &items[i]
@@ -248,16 +272,30 @@ func buildRings(items []ScheduleItem) [ringCount]ringMembers {
 			}
 			bySeverity := rings[r].ready[it.Scope]
 			if bySeverity == nil {
-				bySeverity = map[Severity][]*ScheduleItem{}
+				bySeverity = map[Severity]*readyMembers{}
 				rings[r].ready[it.Scope] = bySeverity
 			}
-			bySeverity[it.Tier.Severity] = append(bySeverity[it.Tier.Severity], it)
+			members := bySeverity[it.Tier.Severity]
+			if members == nil {
+				members = &readyMembers{}
+				bySeverity[it.Tier.Severity] = members
+			}
+			members.aged = append(members.aged, it)
 		}
 	}
 	for r := range rings {
 		for _, bySeverity := range rings[r].ready {
-			for _, list := range bySeverity {
-				sort.Slice(list, func(i, j int) bool { return before(list[i], list[j]) })
+			for _, m := range bySeverity {
+				sort.Slice(m.aged, func(i, j int) bool { return before(m.aged[i], m.aged[j]) })
+				waiting := map[string]int{}
+				for _, it := range m.aged {
+					waiting[it.Source]++
+				}
+				m.fair = m.aged
+				if len(waiting) > 1 {
+					m.fair = slices.Clone(m.aged)
+					slices.SortStableFunc(m.fair, func(a, b *ScheduleItem) int { return waiting[a.Source] - waiting[b.Source] })
+				}
 			}
 		}
 	}
@@ -283,13 +321,14 @@ func (s *scheduler) fitsRange(it *ScheduleItem, reserved bool) bool {
 
 // head is the member a scope serves next in ring r: the first severity in
 // the pattern from the scope's position that has a ready member, and its
-// oldest member. slot is that severity's pattern position.
+// first member in that turn's order. slot is that severity's pattern
+// position.
 func (s *scheduler) head(r int, scope string) (*ScheduleItem, uint8) {
 	bySeverity := s.rings[r].ready[scope]
 	start := s.st.Rings[r].Scopes[scope].Severity
 	for k := uint8(0); k < patternSlots; k++ {
 		slot := (start + k) % patternSlots
-		for _, it := range bySeverity[severityPattern[slot]] {
+		for _, it := range bySeverity[severityPattern[slot]].at(slot) {
 			if !s.picked[it.ID] && s.fitsRange(it, r >= ringDirect) {
 				return it, slot
 			}
@@ -373,7 +412,8 @@ func (s *scheduler) serve(r int, budget, fullBudget uint32, bytes, recovery uint
 // have work; the general lane follows the C3:C2:C1 pattern, lending an
 // empty class's turn to the next class with work. Inside a ring, verified
 // scopes rotate, a scope serves Critical:High:Warning 4:2:1, and a severity
-// serves its oldest candidate. No candidate is picked twice. The returned
+// serves its oldest candidate, or on every second turn the oldest of the
+// source with the fewest waiting. No candidate is picked twice. The returned
 // state keeps turns only for scopes that still have work in a ring.
 func Schedule(items []ScheduleItem, st ScheduleState, lim ScheduleLimits) ([]Pick, ScheduleState, error) {
 	if lim.Members < 1 || lim.Members > MaxBatchMembers {

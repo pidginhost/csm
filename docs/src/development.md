@@ -1379,7 +1379,7 @@ The scheduler serves in this order:
 1. The reserved lane first, alternating direct and corroborated turns.
 2. Then the general lane, with classes C3, C2 and C1 served in the ratio 4:2:1.
 
-Inside a class, verified scopes rotate. A scope serves Critical, High and Warning in the ratio 4:2:1. A severity serves its oldest candidate.
+Inside a class, verified scopes rotate. A scope serves Critical, High and Warning in the ratio 4:2:1. A severity's turns alternate between its oldest candidate and the oldest candidate of the source with the fewest waiting. A source is one entry and check. A burst from one source, such as incident blocks for many mail guessers, therefore leaves turns to the others. The single Warning turn always serves by age.
 
 Deficit accounting lets a candidate that costs several block units wait its turn without starving. The scheduler's position persists, and every pick is checked again before it is returned.
 
