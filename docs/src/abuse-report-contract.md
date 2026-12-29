@@ -9,7 +9,7 @@ Use it to build a private collector. The central abuse database implements the s
 CSM reports a finding only when all of these hold:
 
 - Its check maps to a class listed in `reputation.report.classes`. The mapping is in [Threat Intelligence](threat-intel.md#reported-findings).
-- It is Critical, or High or above for `bad_asn_egress` and `spam`.
+- It has at least the severity listed there for its check.
 - It names a source address that parses as an IP address.
 - Its finding timestamp is not zero.
 - The address comes from a source local accounts cannot write. See [Sources CSM does not report from](#sources-csm-does-not-report-from).
@@ -100,7 +100,7 @@ These rules apply to every request:
 | `ip` | The source address in canonical text form. IPv6 is compressed and lowercase. An IPv4-mapped IPv6 address is sent as dotted IPv4. |
 | `class` | `bruteforce`, `php_relay`, `credential_stuffing`, `bad_asn_egress` or `spam`. CSM sends no `php_relay` reports at present; earlier releases did. |
 | `count` | Observations in this report. Version 1 always sends 1. |
-| `first_seen`, `last_seen` | RFC 3339 UTC time of the finding, which may carry fractional seconds. Version 1 sends the same value in both. |
+| `first_seen`, `last_seen` | RFC 3339 UTC time of the finding, or of its newest log line when that is older. It may carry fractional seconds. Version 1 sends the same value in both. |
 
 The body carries no hostnames, account names, domains, mailboxes, paths or process data.
 
@@ -193,7 +193,8 @@ CSM ignores the response body.
 | 2xx | Delivered. The report leaves the queue. |
 | 409 | Treated as delivered. Use it only for a report already stored. |
 | 422 | Dropped and counted as lost, never resent. Use it only for a body you will never accept. |
-| 429 | Retried after a positive `Retry-After`, in seconds or as an HTTP date, capped at one hour. A missing, invalid, zero or past value uses one minute. |
+| 429 | Retried after a positive `Retry-After`, in seconds or as an HTTP date, capped at one hour. A missing, invalid, zero or past value uses one minute. Later reports for the target wait too. |
+| 429 with `X-CSM-Retry-Scope: address` | Only reports of the same address wait, for a positive `Retry-After` of up to 24 hours. Other reports continue. Use it for a daily limit on new addresses. Without a usable `Retry-After`, CSM treats it as any other 429. |
 | Any other status, timeout or network error | Retried after one minute. |
 
 Repeated 429 answers can increase short waits. [Threat Intelligence](threat-intel.md#abuse-reporting) describes how waits grow while a collector keeps throttling.
@@ -204,7 +205,7 @@ Repeated 429 answers can increase short waits. [Threat Intelligence](threat-inte
 
 Reports first enter a bounded memory queue, then CSM writes them to disk. Memory overflow, failed persistence or a crash before persistence can lose reports. Normal shutdown drains accepted memory work to disk.
 
-CSM discards queued PHP relay reports without sending them. It also discards reports queued under older address verification rules. Other persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass. Other targets can continue receiving theirs.
+CSM discards queued PHP relay reports without sending them. It also discards reports queued under older address verification rules. Other persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass, unless it refused only [one address](#responses). Other targets can continue receiving theirs.
 
 ### Capacity
 

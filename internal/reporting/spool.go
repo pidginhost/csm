@@ -158,14 +158,15 @@ func (s *Spool) Len() int {
 // order, for the next pass, while other targets keep draining. An item the
 // collector refused as invalid (ErrReportRefused) is dropped, since the same
 // body would be refused again; it counts as lost unless an earlier send of it
-// was acknowledged. A spool read or removal
-// failure stops the pass. Drain returns how many items were delivered and the
-// failures it met.
+// was acknowledged. An item send holds (errReportHeld) stays queued without
+// pausing its target. A spool read or removal failure stops the pass. Drain
+// returns how many items were delivered and the failures it met.
 func (s *Spool) Drain(send func(target string, body []byte) error) (delivered int, err error) {
 	s.drain.Lock()
 	defer s.drain.Unlock()
 
 	paused := make(map[string]bool)
+	held := false
 	refused := make(map[string]int)
 	var failures []error
 	// A paused target contributes one failure per pass; refusals are counted
@@ -186,13 +187,15 @@ func (s *Spool) Drain(send func(target string, body []byte) error) (delivered in
 		}
 		if work == nil {
 			// One target's success must not hide another target's stall.
-			s.health.sendFailed.Store(len(paused) > 0)
+			s.health.sendFailed.Store(len(paused) > 0 || held)
 			return delivered, result(nil)
 		}
 		after = key
 		sendErr, ioErr := s.deliver(key, item, work, send)
 		switch {
 		case sendErr == nil:
+		case errors.Is(sendErr, errReportHeld):
+			held = true
 		case errors.Is(sendErr, ErrReportRefused):
 			// A refused item the spool failed to remove is still queued.
 			if ioErr == nil {

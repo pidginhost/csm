@@ -1027,9 +1027,10 @@ func DispatchNoticesWithNotificationFilter(cfg *config.Config, findings []Findin
 	return dispatchWithSources(cfg, findings, nil, findings, nil, filter, false, nil)
 }
 
-// DispatchWithEnforcement offers central IP enforcement its own finding set
-// instead of the notification set. Suppression rules mute notifications but
-// must not exempt an attacker from central challenges and blocks.
+// DispatchWithEnforcement offers central IP enforcement and the abuse reporter
+// their own finding set instead of the notification set. Suppression rules
+// mute notifications but must not exempt an attacker from central challenges,
+// blocks and reports.
 func DispatchWithEnforcement(cfg *config.Config, findings, sources, enforcement []Finding) error {
 	return dispatchWithSources(cfg, findings, sources, enforcement, nil, nil, true, nil)
 }
@@ -1085,6 +1086,13 @@ func dispatchWithSources(cfg *config.Config, findings, sources, enforcement, can
 	for _, f := range enforcement {
 		callCentralHook(f)
 	}
+	// Offer the abuse reporter every new finding, muted ones included: other
+	// servers need the attacker whether or not this one alerts. Enforcement
+	// leaves out attacks read late from a log, and notifications still carry
+	// them. It gates and minimizes internally, queueing only confirmed abuse.
+	for _, f := range Deduplicate(slices.Concat(enforcement, notifications)) {
+		callReportHook(f)
+	}
 	if len(findings) == 0 && len(candidates) == 0 {
 		return nil
 	}
@@ -1096,12 +1104,6 @@ func dispatchWithSources(cfg *config.Config, findings, sources, enforcement, can
 		for _, f := range findings {
 			FindingBus.Publish(f)
 		}
-	}
-
-	// Offer every finding to the abuse reporter (it gates and minimizes
-	// internally, queueing only confirmed-abuse findings for the drain loop).
-	for _, f := range notifications {
-		callReportHook(f)
 	}
 
 	var errs []error

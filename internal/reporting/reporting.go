@@ -22,36 +22,39 @@ const (
 	ClassSpam               Class = "spam"
 )
 
-// checkClass maps a CSM finding check name to its public abuse class. Only
-// confirmed-abuse checks that carry a source IP appear here; anything absent is
-// never reported. This is the v1 reportable set (host_takeover is an incident
-// Kind, not a finding check, and is added when the gate also taps incidents).
-var checkClass = map[string]Class{
-	"pam_bruteforce":         ClassBruteforce,
-	"wp_login_bruteforce":    ClassBruteforce,
-	"xmlrpc_abuse":           ClassBruteforce,
-	"ftp_bruteforce":         ClassBruteforce,
-	"smtp_bruteforce":        ClassBruteforce,
-	"mail_bruteforce":        ClassBruteforce,
-	"admin_panel_bruteforce": ClassBruteforce,
-	"credential_stuffing":    ClassCredentialStuffing,
-	"bad_asn_outbound":       ClassBadASNEgress,
-	"mail_spam_source":       ClassSpam,
+// reportRule is the class a check reports as and the least severe finding of
+// it that is reported.
+type reportRule struct {
+	class Class
+	min   alert.Severity
 }
 
-// classMinSeverity is the least severe finding a class reports.
-func classMinSeverity(class Class) alert.Severity {
-	switch class {
-	case ClassBadASNEgress, ClassSpam:
-		return alert.High
-	}
-	return alert.Critical
+// reportRules maps a CSM finding check name to its public abuse class. Only
+// confirmed-abuse checks that carry a source IP appear here; anything absent
+// is never reported. A minimum below Critical is for a check whose confirmed
+// finding is High; the others raise doubtful sources as High.
+// (host_takeover is an incident Kind, not a finding check, and is added when
+// the gate also taps incidents.)
+var reportRules = map[string]reportRule{
+	"pam_bruteforce":           {ClassBruteforce, alert.Critical},
+	"wp_login_bruteforce":      {ClassBruteforce, alert.Critical},
+	"xmlrpc_abuse":             {ClassBruteforce, alert.Critical},
+	"ftp_bruteforce":           {ClassBruteforce, alert.High},
+	"smtp_bruteforce":          {ClassBruteforce, alert.Critical},
+	"mail_bruteforce":          {ClassBruteforce, alert.Critical},
+	"mail_account_compromised": {ClassBruteforce, alert.Critical},
+	"stalwart_ban":             {ClassBruteforce, alert.Critical},
+	"webmail_bruteforce":       {ClassBruteforce, alert.High},
+	"admin_panel_bruteforce":   {ClassBruteforce, alert.Critical},
+	"credential_stuffing":      {ClassCredentialStuffing, alert.High},
+	"bad_asn_outbound":         {ClassBadASNEgress, alert.High},
+	"mail_spam_source":         {ClassSpam, alert.High},
 }
 
 // Classify returns the abuse class for a check name, if it is reportable.
 func Classify(check string) (Class, bool) {
-	c, ok := checkClass[check]
-	return c, ok
+	r, ok := reportRules[check]
+	return r.class, ok
 }
 
 // Report is the minimized payload sent for a confirmed-abuse IP. It carries no
@@ -66,7 +69,7 @@ type Report struct {
 }
 
 // Gate decides whether a finding is reportable and, if so, the minimized report
-// to send. Only findings at or above their class minimum severity whose check
+// to send. Only findings at or above their check's minimum severity whose check
 // is an enabled abuse class and that carry a usable source IP are reported.
 type Gate struct {
 	// Enabled is the set of classes the operator has turned on. Empty means
@@ -89,15 +92,13 @@ type Gate struct {
 // reported. The minimizer is deny-by-default: it copies only the IP, class,
 // count, and timestamps, never tenant/domain/mailbox/path/process fields.
 func (g Gate) Consider(f alert.Finding) (Report, bool) {
-	class, ok := Classify(f.Check)
+	rule, ok := reportRules[f.Check]
+	class := rule.class
 	if !ok || !g.Enabled[class] {
 		return Report{}, false
 	}
 	// Severity values grow more severe as they increase (Warning < High < Critical).
-	// Brute-force classes need the Critical verdict; bad-ASN
-	// egress and spam are only ever emitted as High, so demanding Critical
-	// would make those classes dead options.
-	if f.Severity < classMinSeverity(class) {
+	if f.Severity < rule.min {
 		return Report{}, false
 	}
 	ip := net.ParseIP(f.SourceIP)
@@ -113,6 +114,10 @@ func (g Gate) Consider(f alert.Finding) (Report, bool) {
 	ts := f.Timestamp
 	if ts.IsZero() {
 		return Report{}, false
+	}
+	// A scan stamps its own time on evidence that may be days old.
+	if at := f.Observation.ObservedAt; !at.IsZero() && at.Before(ts) {
+		ts = at
 	}
 	return Report{
 		IP:        ip.String(),

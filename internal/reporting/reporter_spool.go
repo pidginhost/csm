@@ -24,6 +24,7 @@ type Spooler struct {
 	now      func() time.Time
 	drainMu  sync.Mutex
 	retries  map[string]targetRetry // guarded by drainMu
+	holds    map[string]addressHold // guarded by drainMu
 	// Protected, when set before the first drain, is asked before each send.
 	// A report whose address became protected while it waited is dropped; one
 	// that cannot be checked yet stays queued.
@@ -36,7 +37,15 @@ type targetRetry struct {
 	logAfter time.Time
 }
 
+// addressHold is a target's refusal of single addresses until a time. Other
+// reports for the target keep going out.
+type addressHold struct {
+	until time.Time
+	ips   map[string]bool
+}
+
 var (
+	errReportHeld        = errors.New("reporting: target refuses this address for now")
 	errRetryPending      = errors.New("reporting: target waiting to retry")
 	errProtectionUnknown = errors.New("reporting: protected address lists cannot be read, report kept")
 )
@@ -44,6 +53,10 @@ var (
 // maxRequestedWait bounds a collector's Retry-After. Retry state lives in
 // memory, so an unbounded value would park the target until a restart.
 const maxRequestedWait = time.Hour
+
+// maxAddressWait bounds the wait for one address. It covers a daily cap, since
+// trying every held address again each hour would repeat the whole queue.
+const maxAddressWait = 24 * time.Hour
 
 // A progressing collector may throttle normally. Preserve the failure for
 // spool accounting without repeating a warning for each delivered batch.
@@ -68,7 +81,7 @@ func NewSpooler(spool *Spool, sender *Sender, targets []Target, interval time.Du
 		}
 	}
 	return &Spooler{spool: spool, sender: sender, targets: m, order: order, interval: interval,
-		logf: log.Printf, now: time.Now, retries: make(map[string]targetRetry)}
+		logf: log.Printf, now: time.Now, retries: make(map[string]targetRetry), holds: make(map[string]addressHold)}
 }
 
 // Enqueue persists r for delivery to every configured target. Dropped-count
@@ -100,6 +113,11 @@ func (s *Spooler) DrainOnce(ctx context.Context) time.Duration {
 	defer s.drainMu.Unlock()
 	progress := make(map[string]bool)
 	pending := make(map[string]time.Time)
+	for target, hold := range s.holds {
+		if !s.now().Before(hold.until) {
+			delete(s.holds, target)
+		}
+	}
 	_, err := s.spool.Drain(func(target string, body []byte) error {
 		t, ok := s.targets[target]
 		if !ok {
@@ -116,6 +134,9 @@ func (s *Spooler) DrainOnce(ctx context.Context) time.Duration {
 		if s.now().Before(retry.ready) {
 			pending[target] = retry.ready
 			return errRetryPending
+		}
+		if s.holds[target].ips[queued.IP] {
+			return errReportHeld
 		}
 		if s.Protected != nil {
 			switch protected, known := s.Protected(queued); {
@@ -134,6 +155,20 @@ func (s *Spooler) DrainOnce(ctx context.Context) time.Duration {
 		now := s.now()
 		delay, quiet := s.interval, false
 		var throttled *ThrottledError
+		if errors.As(err, &throttled) && throttled.Address && throttled.RetryAfter > 0 {
+			// The collector judged this report, so the target itself is up.
+			delete(s.retries, target)
+			progress[target] = true
+			hold, active := s.holds[target]
+			if !active {
+				hold.ips = make(map[string]bool)
+				s.logf("reporting: target %s accepts no more new addresses for now; reports of them wait, others continue", target)
+			}
+			hold.ips[queued.IP] = true
+			hold.until = now.Add(min(throttled.RetryAfter, maxAddressWait))
+			s.holds[target] = hold
+			return errReportHeld
+		}
 		if errors.As(err, &throttled) && throttled.RetryAfter > 0 {
 			// No progress across passes is an outage, even if the collector
 			// keeps asking for a short retry. Bound scans and warning volume.

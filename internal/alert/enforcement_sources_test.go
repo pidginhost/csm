@@ -7,9 +7,9 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
-// Central enforcement is offered exactly the enforcement set, deduplicated,
-// whatever reaches the notification channels. Report hooks and passive
-// observers stay tied to notifications.
+// Central enforcement and the abuse reporter are offered the enforcement set,
+// deduplicated, whatever reaches the notification channels. Passive observers
+// stay tied to notifications.
 func TestEnforcementFindingsStayOffNotificationChannels(t *testing.T) {
 	for _, notify := range []bool{false, true} {
 		t.Run(fmt.Sprintf("notify=%t", notify), func(t *testing.T) {
@@ -40,8 +40,8 @@ func TestEnforcementFindingsStayOffNotificationChannels(t *testing.T) {
 			if err := DispatchWithEnforcement(&config.Config{}, notifications, sources, enforcement); err != nil {
 				t.Fatal(err)
 			}
-			if central != 1 || report != len(notifications) || int(bus.publishCount.Load()) != len(notifications) {
-				t.Fatalf("central=%d report=%d bus=%d; want 1/%d/%d", central, report, bus.publishCount.Load(), len(notifications), len(notifications))
+			if central != 1 || report != 1 || int(bus.publishCount.Load()) != len(notifications) {
+				t.Fatalf("central=%d report=%d bus=%d; want 1/1/%d", central, report, bus.publishCount.Load(), len(notifications))
 			}
 			if !enforcement[0].Timestamp.IsZero() || !sources[0].Timestamp.IsZero() || (notify && !notifications[0].Timestamp.IsZero()) {
 				t.Fatal("dispatch changed caller-owned findings")
