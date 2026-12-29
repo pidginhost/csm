@@ -123,7 +123,7 @@ func TestRecordAdmissionBlocks(t *testing.T) {
 		t.Fatalf("tracker = %+v, want one row", state.IPs)
 	}
 	row := state.IPs[0]
-	if row.IP != b.IP || row.FindingID != b.FindingID || row.Reason != b.Reason || !row.BlockedAt.Equal(at) || !row.ExpiresAt.Equal(b.ExpiresAt) || !countsTowardNetblock(row) {
+	if row.IP != b.IP || row.FindingID != b.FindingID || row.Reason != b.Reason || !row.BlockedAt.Equal(at) || !row.ExpiresAt.Equal(b.ExpiresAt) || sprayOnly(row) {
 		t.Fatalf("tracker row = %+v", row)
 	}
 	if strikes := loadPermBlockTracker(cfg.StatePath).IPs[b.IP]; len(strikes) != 1 {

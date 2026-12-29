@@ -1,7 +1,6 @@
 package checks
 
 import (
-	"errors"
 	"path/filepath"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -85,7 +84,7 @@ func pinYARAResponse(cfg *config.Config, f alert.Finding, clean bool) (*sitePin,
 	}
 	// A new suppression may have arrived while admission waited on disk.
 	if cfg != nil && !yaraMatchMayAct(cfg, f) {
-		return nil, refuseFileResponse(errors.New("YARA response no longer permitted"))
+		return nil, errFileResponseSuppressed
 	}
 	if f.Site == nil && !clean {
 		return nil, nil

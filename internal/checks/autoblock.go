@@ -178,7 +178,7 @@ type blockedIP struct {
 	Reason    string    `json:"reason"`
 	BlockedAt time.Time `json:"blocked_at"`
 	ExpiresAt time.Time `json:"expires_at"`
-	// LoginSpray marks a mail spray block; IPv4 netblock escalation skips it.
+	// LoginSpray marks a mail spray block (sprayOnly).
 	LoginSpray bool `json:"login_spray,omitempty"`
 }
 
@@ -294,16 +294,6 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// global also tripped the race detector.
 	blocker := getIPBlocker()
 
-	// One bulk dump of the kernel's blocked sets answers every membership
-	// question this cycle asks. The per-IP live query dumps the whole set, so
-	// the reconcile pass below cost one full dump per tracked IP.
-	var liveBlocked firewall.LiveBlockedSnapshot
-	var useLiveBlocked bool
-	if blocker != nil {
-		work.progress()
-		liveBlocked, useLiveBlocked = liveBlockedSnapshot(blocker)
-	}
-
 	// exemptLogged holds the exempt subnets this call left alone. The netblock
 	// sweep meets the same ones every few seconds, so a subnet the previous
 	// call also left alone is not logged again.
@@ -317,6 +307,19 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	work.progress()
 	state := work.loadState(cfg.StatePath)
 	claims := loadCentralBlocks(cfg.StatePath)
+	blocks := snapshotBlocks(blocker, cfg.AutoResponse.NetBlock || len(claims.IPs) != 0, work.progress)
+	var history *netblockHistory
+	var historyErr error
+	if cfg.AutoResponse.NetBlock && blocker != nil && blocks.err == nil {
+		work.progress()
+		// Keep unreadable history for inspection and count current blocks only.
+		history, historyErr = loadNetblockHistory(cfg.StatePath)
+		if historyErr != nil {
+			work.observe(historyErr)
+			fmt.Fprintf(os.Stderr, "autoblock: netblock history unavailable, counting current blocks only: %v\n", historyErr)
+			history = &netblockHistory{IPs: map[string]time.Time{}, Subnets: map[string]time.Time{}}
+		}
+	}
 	// A local request for an address central intelligence alone blocked
 	// makes that block local; notices carry the request as the scan's do.
 	claim := func(ip, findingID, check string) {
@@ -337,7 +340,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	for _, b := range state.IPs {
 		work.progress()
 		if blocker != nil {
-			if !blockedLiveOrCached(blocker, liveBlocked, useLiveBlocked, b.IP) {
+			if !blocks.contains(blocker, b.IP) {
 				// Engine expired this block - clean up our state
 				fmt.Fprintf(os.Stderr, "[%s] AUTO-UNBLOCK: %s removed (engine expired)\n", time.Now().Format("2006-01-02 15:04:05"), b.IP)
 				continue
@@ -584,7 +587,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 
 		// Don't re-block already blocked IPs. A local block request still
 		// makes a central-only block local.
-		if isAlreadyBlocked(state, ip) || (blocker != nil && blockedLiveOrCached(blocker, liveBlocked, useLiveBlocked, ip)) {
+		if isAlreadyBlocked(state, ip) || (blocker != nil && blocks.contains(blocker, ip)) {
 			if !challenge {
 				claim(ip, alert.FindingID(f), f.Check)
 			}
@@ -601,8 +604,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		// recurs in fresh findings; the check, severity and reason are refreshed.
 		// The longest asked length survives the refresh. The block stays a
 		// spray block only while every finding for the IP asks for one: any
-		// other finding gives it block_expiry, the scan budget and a place
-		// in netblock counts.
+		// other finding gives it block_expiry and the scan budget.
 		findingID := alert.FindingID(f)
 		if existing, ok := ipsToBlock[ip]; ok {
 			if existing.ActionID == "" || !durableActions {
@@ -891,6 +893,11 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			work.finishCandidate(cand.queueCandidate)
 			continue
 		}
+		// This is a new block even if the previous one ended between scans.
+		delete(blocks.byIP, ip)
+		if history != nil {
+			delete(history.Active, ip)
+		}
 		if blocker.IsBlocked(ip) {
 			fmt.Fprintf(os.Stderr, "[%s] AUTO-BLOCK: %s blocked (expires in %s)\n", time.Now().Format("2006-01-02 15:04:05"), ip, res.actionTTL)
 		}
@@ -961,12 +968,12 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// dry-run too so escalations that would fire (from live blocks recorded
 	// before dry-run was enabled) surface as notices.
 	excludedCentral := make(map[string]bool)
-	netblockRows, netblockRowsErr := reconcileBlockRows(cfg, blocker, state, claims, liveBlocked, useLiveBlocked, excludedCentral, work.progress)
-	if netblockRowsErr != nil {
-		work.observe(netblockRowsErr)
-		fmt.Fprintf(os.Stderr, "autoblock: block provenance unavailable, deferring netblock escalation: %v\n", netblockRowsErr)
+	netblockRows := blocks.reconcileBlockRows(cfg, blocker, state, claims, history, excludedCentral, work.progress)
+	if blocks.err != nil {
+		work.observe(blocks.err)
+		fmt.Fprintf(os.Stderr, "autoblock: block provenance unavailable, deferring netblock escalation: %v\n", blocks.err)
 	}
-	if cfg.AutoResponse.NetBlock && blocker != nil && netblockRowsErr == nil {
+	if history != nil {
 		threshold := NetBlockThreshold(cfg)
 		subnetExpiry := parseExpiry(cfg.AutoResponse.BlockExpiry)
 		// Count addresses blocked inside the window per subnet (IPv4 /24,
@@ -974,23 +981,13 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		// addresses keeps one block live at a time and would never escalate.
 		now := autoBlockNow()
 		window := netblockWindow(cfg)
-		work.progress()
-		// An unreadable history file is kept for inspection and never
-		// overwritten. Escalation falls back to the addresses blocked right
-		// now, which is what it counted before history existed.
-		history, historyErr := loadNetblockHistory(cfg.StatePath)
-		if historyErr != nil {
-			work.observe(historyErr)
-			fmt.Fprintf(os.Stderr, "autoblock: netblock history unavailable, counting current blocks only: %v\n", historyErr)
-			history = &netblockHistory{IPs: map[string]time.Time{}, Subnets: map[string]time.Time{}}
-		}
 		for ip, c := range claims.IPs {
 			// A claim settled this cycle is local now.
 			if !c.settled {
 				excludedCentral[ip] = true
 			}
 		}
-		current := currentlyBlocked(netblockRows, liveBlocked, useLiveBlocked, history, blocker, excludedCentral)
+		current := currentlyBlocked(netblockRows, blocks.live, blocks.listed, history, blocker, excludedCentral)
 		historyChanged := recordNetblockHistory(history, netblockRows, current, blocker, now, window)
 		// Direct mail-spray blocks answer the same prior offenders as a
 		// threshold-based block, even when the IP blocks have already ended.
@@ -998,15 +995,18 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			history.Subnets[cidr] = now
 			historyChanged = true
 		}
-		subnetCounts := netblockCounts(cfg, history, current, blocker, now, window)
-		// The cause is the newest block that counted; IPv4 spray blocks and
-		// listed C2 servers never do.
+		subnetCounts, sprayCounts := netblockCounts(cfg, history, current, blocker, now, window)
+		// The cause is the newest block that counted; listed C2 servers
+		// never do.
 		subnetCauses := make(map[string]blockedIP)
 		subnetBlocked := make(map[string]bool)
 		for _, b := range netblockRows {
+			if b.FindingID == "" || !current[b.IP] || c2Listed(cfg, b.IP) {
+				continue
+			}
 			cidr := subnetEscalationCIDR(b.IP)
 			prior := subnetCauses[cidr]
-			if cidr != "" && b.FindingID != "" && countsTowardNetblock(b) && !excludedCentral[normalizeBlockIP(b.IP)] && !c2Listed(cfg, b.IP) && (prior.FindingID == "" || b.BlockedAt.After(prior.BlockedAt) || (b.BlockedAt.Equal(prior.BlockedAt) && b.FindingID > prior.FindingID)) {
+			if cidr != "" && (prior.FindingID == "" || b.BlockedAt.After(prior.BlockedAt) || (b.BlockedAt.Equal(prior.BlockedAt) && b.FindingID > prior.FindingID)) {
 				subnetCauses[cidr] = b
 			}
 		}
@@ -1021,6 +1021,10 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 						continue
 					}
 					if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
+						continue
+					}
+					// Only scan customer logins if the range needs spray evidence.
+					if count-sprayCounts[cidr] < threshold && CustomerStanding(cidr) {
 						continue
 					}
 					if respondNetblock() {
@@ -1108,14 +1112,14 @@ func liveBlockedSnapshot(b IPBlocker) (firewall.LiveBlockedSnapshot, bool) {
 	return snap, true
 }
 
-// blockedLiveOrCached answers from the cycle's bulk snapshot when it covers
+// contains answers from the cycle's bulk snapshot when it covers
 // the IP's address family. An uncovered family uses cached status; retrying a
 // live query would repeat the same set dump and could turn an unknown result
 // into a false absence. Blockers without snapshot support retain the legacy
 // per-IP live lookup.
-func blockedLiveOrCached(b IPBlocker, snap firewall.LiveBlockedSnapshot, useSnap bool, ip string) bool {
-	if useSnap {
-		if blocked, known := snap.Contains(ip); known {
+func (s blockSnapshot) contains(b IPBlocker, ip string) bool {
+	if s.listed {
+		if blocked, known := s.live.Contains(ip); known {
 			return blocked
 		}
 		return b.IsBlocked(ip)

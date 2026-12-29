@@ -11,6 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- Scheduled and realtime scans skip quarantine for suppressed findings while other checks can still protect the same file.
 - CMS scans and rechecks follow operator links to account homes while keeping customer links within the account.
 - CSM reports the last suspicious file change after the cooldown and keeps protecting identical copies without repeating the notification.
 - File alerts held during startup respect dismissals, and past quarantine decisions no longer block PHP checks on newer writes.
@@ -39,6 +40,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
+- Mail password spray blocks now count toward blocking an IPv4 subnet unless a known customer uses it.
 - Customer addresses that only fail on several mailboxes are reported instead of blocked in `enforce` mode.
 - Customer addresses keep the ordinary block length across retries and restarts, and incidents show when the block ends.
 - Automatic subnet blocks for distributed crawls respect the ordinary block length when they cover a customer address.

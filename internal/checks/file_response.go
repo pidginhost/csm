@@ -56,6 +56,10 @@ var activeFileResponses sync.Map
 // but does not indicate a failed response mechanism.
 var errFileResponseRefused = errors.New("file response refused")
 
+// A suppression saved during admission cancels the reservation before any
+// change to the file. Other safety refusals still count against the limit.
+var errFileResponseSuppressed = errors.New("file response suppressed")
+
 // fileResponseRefusal classifies an error as a refusal for errors.Is while
 // keeping the refusing check's message. Manual remediation shares these
 // checks, so the breaker's accounting must not show up in operator text.
@@ -133,10 +137,6 @@ func fileResponseReadOnly(path string) bool {
 	return errors.Is(siteWriteAccess(dir), unix.EROFS)
 }
 
-// runAutoFileResponse is shared by the automatic PHP/access-file cleaners and
-// both quarantine entry points. Manual remediation does not enter this gate.
-// A bounded process-shared lock protects reservation and outcome updates. The
-// file action runs outside the lock, so a slow copy does not stall other slots.
 func runAutoFileResponse(cfg *config.Config, path string, info os.FileInfo, apply func() error) *alert.Finding {
 	_, account, _ := accountRootOf(path)
 	return runReservedFileResponse(cfg, path, info, account, false, apply)
@@ -153,8 +153,9 @@ func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path
 	return paused
 }
 
-// The inline caller needs the outcome of both the admission recheck and
-// the move. A pause or a failed outcome save never requests a second try.
+// A bounded process-shared lock protects reservation and outcome updates. The
+// file action runs outside the lock, so a slow copy does not stall other slots.
+// Quarantine needs the outcome to decide whether to claim a realtime event.
 func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) (*alert.Finding, error) {
 	now := fileResponseNow()
 	notice := func(reason, account, detail string) *alert.Finding {
@@ -234,18 +235,22 @@ func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path 
 	if err == nil {
 		err = apply()
 	}
-	failed := err != nil && !causedOutside(err)
+	suppressed := errors.Is(err, errFileResponseSuppressed)
+	failed := err != nil && !suppressed && !causedOutside(err)
 	refused := errors.Is(err, errFileResponseRefused)
 	if failed {
 		csmlog.Warn("automatic file response failed", "path", path, "err", err)
 	} else if refused {
 		csmlog.Warn("automatic file response refused", "path", path, "err", err)
 	}
-	failures, saveErr := finishFileResponseAttempt(lockPath, statePath, attemptID, now, failed, refundRefusal && refused)
+	failures, saveErr := finishFileResponseAttempt(lockPath, statePath, attemptID, now, failed, suppressed || refundRefusal && refused)
 	if saveErr != nil {
 		// The durable reservation remains charged even when outcome persistence
 		// fails. Never retry the action or refund its slot based on this error.
 		csmlog.Warn("automatic file response outcome save failed", "err", saveErr)
+		if suppressed {
+			return notice("state", "", "Automatic file response was skipped, but CSM could not release its reservation. It remains charged. Check the safety state storage."), err
+		}
 		return notice("state", "", "An automatic file response completed but its safety outcome could not be saved. Its reservation remains charged; inspect storage and recovery evidence."), nil
 	}
 	if failed && failures >= failureLimit {

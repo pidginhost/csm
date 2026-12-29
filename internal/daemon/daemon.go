@@ -1944,8 +1944,8 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// not undo a dismissal of the current file. Other checks still need
 	// every observation before deduplication.
 	findings = d.store.ReconcileQueuedContent(currentFileReports(findings))
-	preserveEscalationResponseProvenance(findings)
 	suppressions := d.store.LoadSuppressions()
+	d.preserveEscalationResponseProvenance(findings, suppressions)
 	// Keep decisions on the current reports through suppression and
 	// deduplication. Audit also contains decisions for superseded files.
 	escalationSources := make([]alert.Finding, 0, len(findings))
