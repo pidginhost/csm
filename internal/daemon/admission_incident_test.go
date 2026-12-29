@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,6 +53,8 @@ type incidentEngine struct {
 	mu      sync.Mutex
 	asked   int
 	applied []firewall.BlockMember
+	onCheck func()
+	onApply func()
 }
 
 func (e *incidentEngine) refusal() (firewall.BlockRefusal, firewall.ExistingBlock) {
@@ -64,6 +67,10 @@ func (e *incidentEngine) refusal() (firewall.BlockRefusal, firewall.ExistingBloc
 func (e *incidentEngine) CheckBlockBatchEffects(m []firewall.BlockMember) ([]firewall.BlockCheck, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.onCheck != nil && len(m) > 0 {
+		e.onCheck()
+		e.onCheck = nil
+	}
 	e.asked += len(m)
 	out := make([]firewall.BlockCheck, len(m))
 	for i := range m {
@@ -87,6 +94,10 @@ func (e *incidentEngine) BlockAdmissionSnapshot(m []firewall.BlockMember, _ []st
 func (e *incidentEngine) ApplyBlockBatch(m []firewall.BlockMember) ([]firewall.BlockResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.onApply != nil && len(m) > 0 {
+		e.onApply()
+		e.onApply = nil
+	}
 	e.applied = append(e.applied, m...)
 	out := make([]firewall.BlockResult, len(m))
 	for i := range out {
@@ -322,5 +333,161 @@ func TestWeekStepRunsUnderADayLease(t *testing.T) {
 	}
 	if !slices.Equal(flips, []string{admission.FlipLong}) {
 		t.Fatalf("preview flips = %v, want only the 30-day step", flips)
+	}
+}
+
+// Admission must deliver the standing decision made at reservation, even
+// when the login is revoked before the outbox reaches the incident.
+func TestCustomerIncidentExpirySurvivesDelivery(t *testing.T) {
+	const ip, account = "203.0.113.85", "alice@example.com"
+	engine := &incidentEngine{}
+	d, c := startIncidentOwner(t, engine, "1h")
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	engine.mu.Lock()
+	engine.onCheck = func() { d.knownCustomers.NoteTrusted(ip, knownCustomerSMTP, account, time.Now(), serviceLog) }
+	engine.onApply = func() { d.knownCustomers.Revoke(account) }
+	engine.mu.Unlock()
+	at := time.Now().UTC()
+	c.Restore([]incident.Incident{{
+		ID: "inc_customer", Kind: incident.KindWebAttack, Status: incident.StatusOpen, Severity: alert.Critical,
+		CorrelationKey: &incident.Key{RemoteIP: ip}, CreatedAt: at.Add(-2 * time.Hour), UpdatedAt: at,
+		AutoBlock: incident.AutoBlockState{Count: 1, LastAt: at.Add(-2 * time.Hour), ExpiresAt: at.Add(-time.Hour)},
+	}})
+	id, _, err := c.OnFinding(alert.Finding{
+		Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
+		Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
+		Attribution: admission.AttributionHTTPPeer,
+	})
+	if err != nil || id != "inc_customer" {
+		t.Fatalf("finding joined %q: %v", id, err)
+	}
+	wantCustomerIncidentBlock(t, d, c, engine, id, at, time.Hour)
+	if engine.onCheck != nil || engine.onApply != nil || d.knownCustomers.hasStanding(ip) {
+		t.Fatal("expected a login during the check and revocation before delivery")
+	}
+}
+
+func wantCustomerIncidentBlock(t *testing.T, d *Daemon, c *incident.Correlator, engine *incidentEngine, id string, at time.Time, ttl time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		inc, _ := c.Get(id)
+		if inc.AutoBlock.Count == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("customer block did not settle: ladder %+v, request %+v", inc.AutoBlock, inc.BlockRequest)
+		}
+	}
+	d.stopAdmission()
+	inc, _ := c.Get(id)
+	labeled := slices.ContainsFunc(inc.Actions, func(a incident.IncidentAction) bool {
+		return strings.HasSuffix(a.Details, "("+ttl.String()+")")
+	})
+	if !labeled || inc.BlockRequest != (incident.BlockRequest{}) || len(engine.applied) != 1 ||
+		!inc.AutoBlock.ExpiresAt.Equal(engine.applied[0].ExpiresAt) || inc.AutoBlock.ExpiresAt.Before(at.Add(ttl)) ||
+		inc.AutoBlock.ExpiresAt.After(at.Add(ttl+time.Minute)) {
+		t.Fatalf("ladder %+v, actions %+v, applied %+v, want one %v block", inc.AutoBlock, inc.Actions, engine.applied, ttl)
+	}
+}
+
+func TestCustomerIncidentFollowsReloadedExpiry(t *testing.T) {
+	const ip = "203.0.113.86"
+	resetIncidentForTest()
+	t.Cleanup(resetIncidentForTest)
+	checks.SetCustomerStanding(func(addr string) bool { return addr == ip })
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	cfg := &config.Config{}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
+	cfg.AutoResponse.BlockExpiry = "24h"
+	cfg.Incidents.AutoBlock.Enabled = true
+	cfg.Incidents.AutoBlock.BlockAtSeverity = "critical"
+	SetIncidentConfigSource(func() *config.Config { return cfg })
+	var lifetime time.Duration
+	SetIncidentSprayBlocker(func(_ string, _ string, ttl time.Duration, _ string, _ incident.PreparedRoot, _ admission.Entry) (bool, error) {
+		lifetime = ttl
+		return true, nil
+	})
+	c := IncidentCorrelator()
+	at := time.Now().UTC()
+	c.Restore([]incident.Incident{{
+		ID: "inc_reload", Kind: incident.KindWebAttack, Status: incident.StatusOpen, Severity: alert.Critical,
+		CorrelationKey: &incident.Key{RemoteIP: ip}, CreatedAt: at.Add(-25 * time.Hour), UpdatedAt: at,
+		AutoBlock: incident.AutoBlockState{Count: 1, LastAt: at.Add(-25 * time.Hour), ExpiresAt: at.Add(-time.Hour)},
+	}})
+	reloaded := *cfg
+	reloaded.AutoResponse.BlockExpiry = "15m"
+	cfg = &reloaded
+	id, _, err := c.OnFinding(alert.Finding{
+		Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
+	})
+	if err != nil || id != "inc_reload" {
+		t.Fatalf("finding joined %q: %v", id, err)
+	}
+	inc, _ := c.Get(id)
+	if lifetime != 15*time.Minute || inc.AutoBlock.Count != 2 || inc.AutoBlock.ExpiresAt.Sub(inc.AutoBlock.LastAt) != lifetime {
+		t.Fatalf("lifetime %v, ladder %+v, want one 15m block", lifetime, inc.AutoBlock)
+	}
+}
+
+// Standing can change after the correlator selects the rung, before the
+// synchronous hand-off reaches either admission or the legacy writer.
+func TestCustomerLoginInsideIncidentHandoff(t *testing.T) {
+	const ip, account = "203.0.113.87", "alice@example.com"
+	for _, path := range []string{"legacy", "admission"} {
+		t.Run(path, func(t *testing.T) {
+			t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+			var d *Daemon
+			var c *incident.Correlator
+			var legacy *customerTestBlocker
+			engine := &incidentEngine{}
+			if path == "legacy" {
+				resetIncidentForTest()
+				t.Cleanup(resetIncidentForTest)
+				var cfg *config.Config
+				d, cfg, legacy, _ = customerBlockSetup(t)
+				cfg.Incidents.AutoBlock.Enabled = true
+				cfg.Incidents.AutoBlock.BlockAtSeverity = "critical"
+				SetIncidentConfigSource(func() *config.Config { return cfg })
+				SetIncidentSprayBlocker(d.applyIncidentBlock)
+				c = IncidentCorrelator()
+			} else {
+				d, c = startIncidentOwner(t, engine, "1h")
+			}
+			expiry := d.currentCfg().BlockExpiryDuration()
+			first := true
+			checks.SetCustomerStanding(func(addr string) bool {
+				if first && addr == ip {
+					first = false
+					d.knownCustomers.NoteTrusted(addr, knownCustomerSMTP, account, time.Now(), serviceLog)
+					return false
+				}
+				return d.knownCustomers.hasStanding(addr)
+			})
+			at := time.Now().UTC()
+			c.Restore([]incident.Incident{{
+				ID: "inc_login", Kind: incident.KindWebAttack, Status: incident.StatusOpen, Severity: alert.Critical,
+				CorrelationKey: &incident.Key{RemoteIP: ip}, CreatedAt: at.Add(-25 * time.Hour), UpdatedAt: at,
+				AutoBlock: incident.AutoBlockState{Count: 1, LastAt: at.Add(-25 * time.Hour), ExpiresAt: at.Add(-time.Hour)},
+			}})
+			id, _, err := c.OnFinding(alert.Finding{
+				Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
+				Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
+				Attribution: admission.AttributionHTTPPeer,
+			})
+			if err != nil || id != "inc_login" || first {
+				t.Fatalf("finding joined %q, standing unchanged=%t: %v", id, first, err)
+			}
+			inc, _ := c.Get(id)
+			if path == "legacy" {
+				if len(legacy.calls) != 1 || legacy.calls[0].ttl != expiry || inc.AutoBlock.Count != 2 || inc.AutoBlock.ExpiresAt.Sub(inc.AutoBlock.LastAt) != expiry {
+					t.Fatalf("legacy calls %+v and ladder %+v, want %v", legacy.calls, inc.AutoBlock, expiry)
+				}
+				return
+			}
+			if inc.AutoBlock.Count != 2 && inc.BlockRequest.TTL != expiry {
+				t.Fatalf("request %+v and ladder %+v, want %v", inc.BlockRequest, inc.AutoBlock, expiry)
+			}
+			wantCustomerIncidentBlock(t, d, c, engine, id, at, expiry)
+		})
 	}
 }

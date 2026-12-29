@@ -646,7 +646,9 @@ func (l *AdmissionLedger) retireUnknown(id admission.ActionID, lease time.Durati
 		}
 		q.storageDirty = true
 		h.Pinned = false
-		h.Eligible, _ = admission.HistoryTimes(h.Ended, c.ExpiresAt, admission.HistoryUntilExpiry(c))
+		if h.Eligible, txErr = historyEligible(tx, a.Attempt.Candidate, c, h.Ended); txErr != nil {
+			return txErr
+		}
 		a.Retired = true
 		if now.Before(a.ExpiresAt) {
 			a.Drained = now

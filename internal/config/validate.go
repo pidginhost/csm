@@ -959,6 +959,38 @@ func hasEffectiveInfraIPs(cfg *Config) bool {
 	return v4 || v6
 }
 
+// permBlockUnreachable reports when admission cannot lengthen a block.
+// Ordinary blocks of one address follow each other, and
+// admission lengthens the one after the counted blocks, so all the counted
+// blocks must end inside the interval.
+func permBlockUnreachable(cfg *Config) string {
+	count := cfg.AutoResponse.PermBlockCount
+	interval, err := time.ParseDuration(cfg.AutoResponse.PermBlockInterval)
+	if err != nil || interval <= 0 || count < MinBlockEscalationCount {
+		return "" // reported as an error
+	}
+	expiry := cfg.BlockExpiryDuration()
+	// Divide: a large count times the expiry can overflow.
+	fits := func(d time.Duration) bool { return expiry <= (d-1)/time.Duration(count) }
+	if fits(min(interval, admission.HistoryRetention)) {
+		return ""
+	}
+	advice := "lower permblock_count or block_expiry"
+	if fits(admission.HistoryRetention) {
+		advice = "set permblock_interval above " + shortDuration(time.Duration(count)*expiry)
+	}
+	return fmt.Sprintf("no address can reach the 30-day block through admission with %d blocks of %s in %s. To make it reachable, %s",
+		count, shortDuration(expiry), shortDuration(min(interval, admission.HistoryRetention)), advice)
+}
+
+// shortDuration renders whole hours as "96h", as the config writes them.
+func shortDuration(d time.Duration) string {
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", d/time.Hour)
+	}
+	return d.String()
+}
+
 // validateWarnings checks for non-fatal configuration issues.
 func validateWarnings(cfg *Config) []ValidationResult {
 	var results []ValidationResult
@@ -974,6 +1006,9 @@ func validateWarnings(cfg *Config) []ValidationResult {
 		if d, err := time.ParseDuration(raw); err == nil && d > admission.HistoryRetention {
 			h := fmt.Sprintf("%dh", int(admission.HistoryRetention.Hours()))
 			results = append(results, ValidationResult{"warn", "auto_response.permblock_interval", fmt.Sprintf("%s is longer than the %s history admission keeps; admission counts repeat offenses over %s", raw, h, h)})
+		}
+		if msg := permBlockUnreachable(cfg); msg != "" {
+			results = append(results, ValidationResult{"warn", "auto_response.permblock_interval", msg})
 		}
 	}
 	if raw := cfg.AutoResponse.NetBlockWindow; cfg.AutoResponse.NetBlock {

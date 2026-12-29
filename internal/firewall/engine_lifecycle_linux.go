@@ -594,17 +594,36 @@ func (k engineActionKernel) ObserveFirewallAction(a FirewallAction) (ActionObser
 	return result, nil
 }
 
+func normalizeBlockRequest(req ActionRequest) (ActionRequest, error) {
+	canonical, err := canonicalFirewallIP(req.Target)
+	if err != nil {
+		return req, err
+	}
+	req.Target = canonical
+	req.Operation = "block"
+	return normalizeActionRequest(req), nil
+}
+
+// ReplayBlockIPRequest recovers an admitted request without authorizing a
+// new block under the old policy if the first attempt never reached admission.
+func (e *Engine) ReplayBlockIPRequest(req ActionRequest) (bool, error) {
+	req, err := normalizeBlockRequest(req)
+	if err != nil {
+		return false, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.replayActionLocked(req)
+}
+
 // BlockIPRequest carries durable request identity and source-specific admission
 // policy through the existing automatic and manual safety gates.
 func (e *Engine) BlockIPRequest(req ActionRequest, budget *ScanAdmission) (BlockOutcome, error) {
-	canonical, err := canonicalFirewallIP(req.Target)
+	req, err := normalizeBlockRequest(req)
 	if err != nil {
 		recordBlockOutcome(req.Target, req.Reason, req.Source, req.TTL, BlockOutcomeNoop, err, !req.Automatic, req.FindingID)
 		return BlockOutcomeNoop, err
 	}
-	req.Target = canonical
-	req.Operation = "block"
-	req = normalizeActionRequest(req)
 	e.mu.Lock()
 	if found, replayErr := e.replayActionLocked(req); found || replayErr != nil {
 		e.mu.Unlock()

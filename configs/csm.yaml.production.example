@@ -275,7 +275,7 @@ auto_response:
   netblock_threshold: 3
   permblock: false            # lengthen to 30 days after N temp blocks
   permblock_count: 4          # temp blocks before the 30-day block
-  permblock_interval: "24h"   # admission counts at most 168h; csm doctor warns past it
+  permblock_interval: "168h"  # must exceed permblock_count x block_expiry; admission counts at most 168h; csm doctor warns otherwise
   mail_auth_recovery:
     restart_enabled: false
     down_grace: "10m"

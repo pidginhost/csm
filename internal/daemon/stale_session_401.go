@@ -11,6 +11,8 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
+const cpanelSessionLogPath = "/usr/local/cpanel/logs/session_log"
+
 // staleSession401Hold is how long a session-URL 401 waits for the evidence
 // that would explain it. An anonymous request may need a named request at
 // the opposite edge of the denial's match window. Allow both windows plus
@@ -251,27 +253,42 @@ func (d *Daemon) noteSessionCustomer(r checks.SessionRecord, ip string, cfg *con
 	}
 	now := k.now()
 	at := r.At
+	verified := !at.IsZero() && !at.After(now) && cpanelAccountLogin(r) && !checks.IsTrustedProxy(ip, cfg)
 	if at.IsZero() {
 		at = now
 	}
+	kind := knownCustomerCpanel
 	if r.Service == "webmaild" {
-		k.NoteTrusted(ip, knownCustomerWebmail, r.Account, at, serviceLog)
+		kind = knownCustomerWebmail
+	} else if !verified && r.Service != "cpaneld" {
+		// A generic cpsrvd event identifies a customer only when it
+		// records a direct login to that account.
 		return
 	}
-	if !r.At.IsZero() && !at.After(now) && cpanelAccountLogin(r) && !checks.IsTrustedProxy(ip, cfg) {
-		k.NoteTrusted(ip, knownCustomerCpanel, r.Account, at, serviceLog)
-	} else if r.Service == "cpaneld" {
-		// Keep the existing cpaneld summary for block alerts even when
-		// the session cannot identify the account owner's address.
-		k.Note(ip, knownCustomerCpanel, r.Account, at, serviceLog)
+	trust := customerSummaryOnly
+	if verified {
+		// Check spray evidence before taking the customer lock. A bare
+		// hosting account can also be the name used to log in to mail.
+		trust = d.mailSpray.sessionTrust(ip, r.Account, at)
 	}
+	k.note(ip, kind, r.Account, at, serviceLog, trust)
 }
 
 // An API or impersonated session identifies the caller acting on behalf
 // of the account. Missing or conflicting metadata cannot establish ownership.
 func cpanelAccountLogin(r checks.SessionRecord) bool {
+	// A discarded or truncated account cannot identify the owner of a
+	// trusted login, even if the session metadata agrees.
+	account := crackMailbox(r.Account)
+	if account == "" || account == "root" {
+		return false
+	}
+	app := "cpaneld"
+	if r.Service == "webmaild" {
+		app = "webmaild"
+	}
 	method := r.Attr("method")
-	return r.Attr("app") == "cpaneld" && r.Account != "root" &&
+	return r.Attr("app") == app &&
 		r.Attr("creator") == r.Account && r.Attr("possessed") == "0" &&
 		(method == "handle_form_login" || method == "handle_auth_transfer")
 }

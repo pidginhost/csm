@@ -75,9 +75,12 @@ type Candidate struct {
 	// Attempts is the sequence of the latest attempt; zero before the
 	// first reservation.
 	Attempts uint32
-	// ExpiresAt is the absolute effect expiry fixed by the first
-	// reservation. Retries keep it.
+	// ExpiresAt is the absolute effect expiry. Only customer standing
+	// can shorten it on a retry after a proven failure.
 	ExpiresAt time.Time
+	// CustomerLimits records the ordinary lifetime at each reservation
+	// that shortened a request. Unchanged retries keep the earlier limit.
+	CustomerLimits [MaxAttempts]time.Duration
 	// PreviewTTL is the selected lifetime. The first executable request
 	// replaces a preview's lifetime. Zero uses the configured lifetime.
 	PreviewTTL time.Duration
@@ -85,7 +88,7 @@ type Candidate struct {
 	// applies: admission only previews it. An arrival admission must
 	// execute clears it.
 	Preview bool
-	// Long marks a block reserved with the long lifetime; retries keep it.
+	// Long marks a block reserved with the long lifetime.
 	Long bool
 	// Central marks a block central intelligence alone asked for, and
 	// whether its effect was lifted.
@@ -170,6 +173,8 @@ type candidateRecord struct {
 	NotBefore       int64        `json:"not_before,omitempty"`
 	Transitions     uint32       `json:"transitions"`
 	Link            *linkRecord  `json:"link,omitempty"`
+
+	CustomerLimits [MaxAttempts]time.Duration `json:"customer_limits,omitzero"`
 }
 
 // Validate checks the record's invariants.
@@ -218,6 +223,11 @@ func (c Candidate) record() (candidateRecord, error) {
 	}
 	if c.Long && (c.Key.Kind != KindBlockIP || c.Attempts == 0) {
 		return bad("only a reserved block can be long")
+	}
+	for i, limit := range c.CustomerLimits {
+		if limit != 0 && (limit < 0 || c.Key.Kind != KindBlockIP || c.Long || i >= int(c.Attempts)) {
+			return bad("invalid customer lifetime for this attempt")
+		}
 	}
 	switch {
 	case c.Central != 0 && (c.Key.Kind != KindBlockIP || c.Long):
@@ -295,7 +305,9 @@ func (c Candidate) record() (candidateRecord, error) {
 		Generation: c.Key.Generation, OwnerAccount: c.Scope.Owner.account, OwnerGeneration: c.Scope.Owner.generation,
 		Effect: c.Scope.Effect, Entry: c.Entry, Check: c.Check, FindingID: c.FindingID, Roots: c.Roots,
 		FirstQueued: first, AgeOut: ageOut, State: c.State, Reason: c.Reason, Disposition: c.Disposition,
-		Attempts: c.Attempts, ExpiresAt: expires, PreviewTTL: int64(c.PreviewTTL), Preview: c.Preview, Long: c.Long, Central: c.Central, PreviewClaimed: c.PreviewClaimed, NotBefore: notBefore, Transitions: c.Transitions,
+		Attempts: c.Attempts, ExpiresAt: expires, CustomerLimits: c.CustomerLimits,
+		PreviewTTL: int64(c.PreviewTTL), Preview: c.Preview, Long: c.Long, Central: c.Central,
+		PreviewClaimed: c.PreviewClaimed, NotBefore: notBefore, Transitions: c.Transitions,
 	}
 	if c.Link != (EffectLink{}) {
 		if c.State != StateRefused || c.Reason != ReasonExistingEffect {
@@ -330,8 +342,8 @@ func (c Candidate) MarshalBinary() ([]byte, error) {
 // MaxBytes is the largest encoding c can reach while its identity, scope,
 // roots and queue times stay as they are: its state, reason, outcome,
 // attempts, deadlines and transition count at their widest. Storage
-// accounting reserves it for a candidate whose roots are fixed. The long
-// mark counts only once set: the reservation that sets it pays its bytes.
+// accounting reserves it for a candidate whose roots are fixed. Each
+// reservation pays for any long mark or customer limit it adds.
 func (c Candidate) MaxBytes() (int, error) {
 	rec, err := c.record()
 	if err != nil {
@@ -369,7 +381,8 @@ func UnmarshalCandidate(data []byte) (Candidate, error) {
 		Entry: rec.Entry, Check: rec.Check, FindingID: rec.FindingID, Roots: rec.Roots,
 		FirstQueued: fromNano(rec.FirstQueued), AgeOut: fromNano(rec.AgeOut), State: rec.State, Reason: rec.Reason,
 		Disposition: rec.Disposition, Attempts: rec.Attempts, ExpiresAt: fromNano(rec.ExpiresAt), PreviewTTL: time.Duration(rec.PreviewTTL),
-		Preview: rec.Preview, Long: rec.Long, Central: rec.Central, PreviewClaimed: rec.PreviewClaimed, NotBefore: fromNano(rec.NotBefore), Transitions: rec.Transitions,
+		Preview: rec.Preview, Long: rec.Long, CustomerLimits: rec.CustomerLimits, Central: rec.Central,
+		PreviewClaimed: rec.PreviewClaimed, NotBefore: fromNano(rec.NotBefore), Transitions: rec.Transitions,
 	}
 	if rec.Link != nil {
 		c.Link = EffectLink{Effect: rec.Link.Effect, ExpiresAt: fromNano(rec.Link.ExpiresAt)}

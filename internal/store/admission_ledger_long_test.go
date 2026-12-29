@@ -804,3 +804,176 @@ func TestLongFullTableCountsPassedWindowsAsNoStrikes(t *testing.T) {
 		t.Fatalf("table holds %v, want %v: the passed window evicted", got, want)
 	}
 }
+
+// A customer's address never takes the long lifetime. The lookup is asked
+// again at the reservation, so standing earned after the grant counts too.
+func TestAdmissionLedgerNeverLengthensCustomers(t *testing.T) {
+	const addr = "192.0.2.68"
+	f := liveLedgerFixture(t)
+	f.dueBlocks(addr, "192.0.2.69")
+	id, other := f.queuedAt(addr), f.queuedAt("192.0.2.69")
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 100})
+	f.wantLongGrants([]bool{true, true}, id, other)
+	f.l.SetStanding(standingAt("carol", f.target(addr)))
+	f.wantLongGrants([]bool{false, true}, id, other)
+	f.refuseLong(id)
+	c, attempt, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(24*time.Hour))
+	if err != nil || !granted || c.Long {
+		t.Fatalf("ordinary block of a customer = %+v, %v, %v", c, granted, err)
+	}
+	if _, _, _, err = f.l.Execute(attempt.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.Finish(attempt.Attempt.ID, admission.DispositionApplied); err != nil {
+		t.Fatal(err)
+	}
+	if r, found := f.longRecord(addr); !found || r.Strikes != 2 || !r.LongEnd.IsZero() {
+		t.Fatalf("strikes = %+v, %v; want both ordinary strikes", r, found)
+	}
+}
+
+func TestAdmissionLedgerCustomerLongRetry(t *testing.T) {
+	const addr = "192.0.2.73"
+	f := liveLedgerFixture(t)
+	f.dueBlocks(addr)
+	id := f.queuedAt(addr)
+	first := f.reserveLong(id)
+	if _, _, _, err := f.l.Execute(first.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, failed, err := f.l.Finish(first.Attempt.ID, admission.DispositionFailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.tickAt(c.NotBefore)
+	f.l.SetStanding(standingAt("alice", f.target(addr)))
+	before := f.snapshot()
+	var granted bool
+	if _, _, granted, err = f.l.Reserve(id, admission.LaneGeneral, first.ExpiresAt); granted || !errors.Is(err, admission.ErrNotReady) || !maps.Equal(before, f.snapshot()) {
+		t.Fatalf("customer retry kept the long grant: granted=%t, err=%v", granted, err)
+	}
+	// A lease clock ahead of the ledger can make a zero lifetime look
+	// like a future expiry. Zero would lose the proof of shortening.
+	lead := f.wall.Add(time.Minute)
+	_, _, granted, err = f.l.ReserveExtended(id, admission.LaneGeneral, lead, lead, 0)
+	if reason, _ := admission.ReasonOf(err); granted || reason != admission.ReasonInvalid || !maps.Equal(before, f.snapshot()) {
+		t.Fatalf("zero customer lifetime: granted=%t, err=%v", granted, err)
+	}
+	end := f.wall.Add(time.Hour)
+	if _, _, granted, err = f.l.ReserveExtended(id, admission.LaneGeneral, first.ExpiresAt, f.wall, time.Hour); granted || !errors.Is(err, ErrCustomerExpiry) || !maps.Equal(before, f.snapshot()) {
+		t.Fatalf("overlong reservation spent a charge: granted=%t, err=%v", granted, err)
+	}
+	c, a, granted, err := f.l.ReserveExtended(id, admission.LaneGeneral, end, f.wall, time.Hour)
+	if err != nil || !granted || c.Long || c.CustomerLimits[1] != time.Hour || !c.ExpiresAt.Equal(end) || !a.ExpiresAt.Equal(end) || a.Attempt.Prev != first.Attempt.ID {
+		t.Fatalf("customer retry = %+v, %+v, %t, %v", c, a, granted, err)
+	}
+	if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil {
+		t.Fatal(err)
+	}
+	f.reopen()
+	if old, err := f.l.Attempt(first.Attempt.ID); err != nil || old != failed {
+		t.Fatalf("failed attempt changed: %+v, %v", old, err)
+	}
+	if h, ok := f.historyEntry(id); !ok || !h.Eligible.Equal(first.ExpiresAt) {
+		t.Fatalf("failed action history eligible at %v, want %v", h.Eligible, first.ExpiresAt)
+	}
+	if c := f.candidateOf(id); c.State != admission.StateVerified || c.Long || !c.ExpiresAt.Equal(end) {
+		t.Fatalf("reopened retry = %+v, want verified ordinary expiry", c)
+	}
+	if _, tally, _ := f.effectRecords(); tally.Long != 0 {
+		t.Fatalf("retry held a long slot: %+v", tally)
+	}
+	if r, ok := f.longRecord(addr); !ok || r.Strikes != 2 || !r.LongEnd.IsZero() {
+		t.Fatalf("strikes = %+v, want two ordinary strikes", r)
+	}
+	bits, _ := f.metaFeatures()
+	if bits&featureCustomerExpiry == 0 {
+		t.Fatal("shortened retry failed to mark the ledger for older readers")
+	}
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits&^featureCustomerExpiry))
+	if _, err := OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
+		t.Fatalf("reopened a shortened retry without its feature: %v", err)
+	}
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits))
+	retry := f.candidateOf(id)
+	retry.CustomerLimits[1] = 0
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error { return putCandidate(tx, retry) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
+		t.Fatalf("reopened a changed expiry without a shortened retry: %v", err)
+	}
+}
+
+// Recovery may still need the failed action's identity after the shorter
+// retry expires, even when the owner retires an unproven retry.
+func TestAdmissionLedgerCustomerRetryRetainsFailedAction(t *testing.T) {
+	const addr = "192.0.2.75"
+	f := liveLedgerFixture(t)
+	f.dueBlocks(addr)
+	id := f.queuedAt(addr)
+	first := f.reserveLong(id)
+	if _, _, _, err := f.l.Execute(first.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := f.l.Finish(first.Attempt.ID, admission.DispositionFailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.tickAt(c.NotBefore)
+	f.l.SetStanding(standingAt("alice", f.target(addr)))
+	end := f.wall.Add(time.Hour)
+	_, retry, granted, err := f.l.ReserveExtended(id, admission.LaneGeneral, end, f.wall, time.Hour)
+	if err != nil || !granted {
+		t.Fatalf("customer retry = %t, %v", granted, err)
+	}
+	if _, _, _, err = f.l.Execute(retry.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.Finish(retry.Attempt.ID, admission.DispositionUnknown); err != nil {
+		t.Fatal(err)
+	}
+	f.ackAll()
+	f.tickAt(end)
+	if _, _, granted, err = f.l.RetireUnproven(retry.Attempt.ID); err != nil || !granted {
+		t.Fatalf("retire = %t, %v", granted, err)
+	}
+	f.reopen()
+	h, found := f.historyEntry(id)
+	if !found || h.Pinned || !h.Eligible.Equal(first.ExpiresAt) {
+		t.Fatalf("retired retry history = %+v, want first expiry %v", h, first.ExpiresAt)
+	}
+	h.Eligible = h.Ended.Add(admission.HistoryRetention)
+	if err = f.db.bolt.Update(func(tx *bolt.Tx) error { return putHistoryEntry(tx, id, h) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
+		t.Fatalf("accepted early retirement of a shortened retry: %v", err)
+	}
+}
+
+// A local attack still warrants a block. Losing standing between the
+// evidence check and the grant must not lengthen that same reservation.
+func TestAdmissionLedgerOneStandingDecisionPerReservation(t *testing.T) {
+	const addr = "192.0.2.74"
+	f := liveLedgerFixture(t)
+	f.dueBlocks(addr)
+	id := f.queuedAt(addr)
+	calls := 0
+	f.l.SetStanding(func(admission.Target) (string, bool) {
+		calls++
+		return "alice", calls == 1
+	})
+	f.refuseLong(id)
+	if calls != 1 {
+		t.Fatalf("lookups in one reservation = %d, want 1", calls)
+	}
+	// A later reservation must read standing afresh.
+	f.reserveLong(id)
+	if calls != 2 {
+		t.Fatalf("lookups after second reservation = %d, want 2", calls)
+	}
+}

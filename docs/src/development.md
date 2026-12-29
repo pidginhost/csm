@@ -1016,7 +1016,7 @@ A long-block history record expires when both its strike window and its renewal 
 
 With the long-block policy enabled, a verified live address block counts once, even if its slot expired before the outcome arrived. Dry-run outcomes leave strike history untouched.
 
-A first reservation for a long block checks that the policy is still enabled and the address is still due. Long blocks can hold up to a quarter of the known automatic set capacity. A failed attempt releases its slot. A retry keeps its long lifetime and original expiry, even when the cap filled meanwhile.
+A first reservation for a long block checks that the policy is still enabled, the address is still due and it has no customer standing. Long blocks can hold up to a quarter of the known automatic set capacity. A failed attempt releases its slot. A retry keeps its original expiry even when the cap filled meanwhile, unless customer standing shortens the block.
 
 The first strike sets the ledger feature bit for long blocks. A new address always gets its record. A full table first removes expired or unreadable records and any record whose key is not a canonical address key. This includes subnet and service keys, even when the record itself is valid.
 
@@ -1038,7 +1038,7 @@ A new block candidate whose entry is central intelligence carries the central ma
 
 A marked block earns no long-block strike and never takes the long lifetime. A local request for the address clears the mark, previews included, even when it adds no root or the block is already in flight or verified. A local preview claims the block because the older path applies its own block for that address, so a later central withdrawal must not lift it. When an earlier verified block answers an observation from before its removal, the claim belongs to that block even if a later generation is queued. On a live ledger, a verified claim counts toward the long-block policy and ingress reports it once across merged previews and executable requests.
 
-An executable central block that only local previews claimed carries the preview claim mark and never takes the long lifetime, whichever request arrived first. An executable local request clears this mark before the first attempt. After that attempt the lifetime is fixed and the mark no longer changes. Storing the mark sets the preview claim feature bit, so a ledger that only previews central blocks never sets it. The ledger refuses to open if a claimed block lacks the bit.
+An executable central block that only local previews claimed carries the preview claim mark and never takes the long lifetime, whichever request arrived first. An executable local request clears this mark before the first attempt. After that attempt the mark no longer changes. Storing the mark sets the preview claim feature bit, so a ledger that only previews central blocks never sets it. The ledger refuses to open if a claimed block lacks the bit.
 
 The first reservation pays for the mark. Recording a lift takes the same space, and clearing the mark fits within the original charge. When upgrading an old ledger, admission checks for unsupported marks before it discards old endings.
 
@@ -1711,7 +1711,7 @@ On a live ledger the block line records the generation of its latest verified bl
 - Older lines recover that generation from an unbroken chain of retained predecessors on their next arrival, and persist it with the next episode write. A gap leaves the line answered.
 - Opening a ledger does not rewrite older lines. It rejects a reference to an unverified candidate, or to a block older than another retained verified block of the same kind and episode.
 
-The owner caps a re-admission's first attempt at the episode's original verified end: the time left in admission time, added to the lease clock. A retry keeps its first expiry. A re-admission with no time left, or whose episode row has been replaced or lost, is refused as expired, or as invalid in a preview.
+The owner caps a re-admission's first attempt at the episode's original verified end. It adds the time left in admission time to the lease clock. A retry cannot extend that deadline. A re-admission with no time left, or whose episode row has been replaced or lost, is refused as expired, or as invalid in a preview.
 
 A forecast keeps the ledger's original verified end even if a shorter forecast block leaves early. Without a verified end, the forecast caps a return at the expiry of the address block it evicted, rotated out or released under a range.
 
@@ -1810,6 +1810,10 @@ Queued work whose response the configuration has stopped allowing ends refused a
 A schedule checks customer standing before deferring eligible work for recovery or capacity, including when a previous full-set wait has no current set reading. It records the withhold and releases the queue position in one transaction.
 
 Once retry backoff ends, reserving an expired retry returns `stale` even if its target has customer standing or another attempt holds it for recovery.
+
+The reservation checks standing again under the ledger write transaction. If a shorter expiry is needed, the owner checks it with the firewall outside the transaction before reserving it. Only a granted attempt consumes a charge. A verified block still counts toward repeat offenses.
+
+The candidate records the ordinary lifetime at each attempt shortened for standing. This sets the customer expiry feature bit. A retry may shorten the preceding failed attempt's deadline only with this record. History still covers the first attempt's expiry so startup can recognize a leftover firewall row. Delivery uses the recorded limit to match pending incident requests even if standing has since ended.
 
 A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. Recording the reason sets the customer standing feature bit, even when only ingress counters record it. The schema stays the same. A build that does not know the bit refuses the ledger.
 
@@ -1973,7 +1977,7 @@ Forward steps can shorten restored leases. After a step back the lease clock sta
 
 - New rows record expiries that far ahead.
 - The engine logs the first lead beyond the readback slack once per engine.
-- The admission owner reads the engine's lease clock once per batch and sets a first attempt's expiry on it. The lead is then not lost from the block's lifetime, and a short block is not refused as already expired. A retry keeps the first expiry.
+- The admission owner sets the first expiry on the engine's lease clock. The lead is then not lost from the block's lifetime, and a short block is not refused as already expired. A retry can only shorten the expiry for customer standing.
 - The owner already defers while the admission clock is degraded, the only time the lease could trail it.
 
 ### Engine batch entry points
@@ -2685,7 +2689,7 @@ A first attempt uses the selected lifetime or the configured response lifetime, 
 - An executable owner reads that limit from the policy of the epoch.
 - An owner without an engine reads it from the current configuration.
 - A policy whose `auto_response.block_expiry` is not positive is refused.
-- Retries keep that absolute expiry.
+- Retries keep that expiry unless customer standing shortens it.
 
 A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Before reservation, a longer executable local block replaces those fields. A tie keeps the earlier choice. A request without a selected lifetime uses the configured expiry.
 

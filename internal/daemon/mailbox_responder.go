@@ -407,7 +407,7 @@ func loginMailbox(name string) string {
 	return name
 }
 
-// mailboxLoginNames expands aliases only for revocation. Customer summaries
+// Match aliases when checking guesses or revoking trust. Customer summaries
 // and per-name limits keep the spelling recorded at login.
 func mailboxLoginNames(account string) []string {
 	mailbox := normalizeSprayMailbox(loginMailbox(strings.TrimSpace(account)))

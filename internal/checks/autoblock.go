@@ -194,8 +194,9 @@ type pendingIP struct {
 	// TTL is the longest block length the findings asked for. Only a mail
 	// spray block uses it; any other block gets block_expiry. LoginSpray
 	// marks a mail spray block, which draws on its own hourly budget.
-	TTL        time.Duration `json:"ttl,omitempty"`
-	LoginSpray bool          `json:"login_spray,omitempty"`
+	TTL              time.Duration `json:"ttl,omitempty"`
+	LoginSpray       bool          `json:"login_spray,omitempty"`
+	SprayBreadthOnly bool          `json:"spray_breadth_only,omitempty"`
 	// QueuedAt is when the IP first entered the queue; it survives
 	// requeue cycles so age accumulates instead of resetting. Stamped on
 	// the first requeue for eligible entries with no timestamp.
@@ -225,6 +226,23 @@ type blockState struct {
 	PendingDropWarnedHour string `json:"pending_drop_warned_hour,omitempty"`
 }
 
+func (p pendingIP) request(expiry time.Duration, durable bool) ApplyBlockRequest {
+	// A block that mixes in any other finding is a normal block. A
+	// durable retry must first account for its original request.
+	if p.LoginSpray && p.TTL > 0 {
+		expiry = p.TTL
+	}
+	if durable && p.ActionTTL != 0 {
+		expiry = p.ActionTTL
+	}
+	return ApplyBlockRequest{
+		ActionID: p.ActionID, IP: p.IP, Source: BlockSourceScan,
+		EngineReason: fmt.Sprintf("CSM auto-block: %s", truncate(p.Reason, 100)),
+		Reason:       p.Reason, Check: p.Check, FindingID: p.FindingID, TTL: expiry,
+		LoginSpray: p.LoginSpray, previousTTL: p.ActionTTL, sprayBreadthOnly: p.SprayBreadthOnly,
+	}
+}
+
 // blockableCheck reports whether a finding's check may drive a firewall block.
 // The policy is carried by the check registry; see response_policy.go.
 func blockableCheck(check string, blockCpanelLogins bool) bool {
@@ -242,6 +260,22 @@ func blockableFinding(f alert.Finding, blockCpanelLogins bool) bool {
 	return blockableCheck(f.Check, blockCpanelLogins) &&
 		(!ResponsePolicyFor(f.Check).CriticalOnly || f.Severity == alert.Critical) &&
 		!ProducerWritableLog(admission.ProducerID(f.Observation.Producer))
+}
+
+// A login since the detector ran can turn a spray block into an advisory.
+// Keep the evidence, but do not let an incident reuse it as a block request.
+func customerSprayAdvisory(ip string, f alert.Finding) alert.Finding {
+	proto := "SMTP"
+	if f.Check == "mail_bruteforce" {
+		proto = "IMAP/POP"
+	}
+	return alert.Finding{
+		Check: "mail_bruteforce_suspected", Severity: alert.High, SourceIP: ip,
+		Message:   fmt.Sprintf("Suspected %s password spray from %s (customer address, not blocked)", proto, ip),
+		Details:   strings.TrimSpace(f.Message + " " + f.Details),
+		Timestamp: f.Timestamp, LogReplayAt: f.LogReplayAt, DedupKey: f.DedupKey, Cause: f.Cause,
+		Observation: f.Observation, Attribution: f.Attribution, Claims: f.Claims,
+	}
 }
 
 // AutoBlockIPs processes all findings, including repeats, for IP blocking.
@@ -339,11 +373,21 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	type evaluatedBlock struct{ findingID, ip string }
 	evaluated := make(map[evaluatedBlock]bool)
 	freshIPs := make(map[string]bool)
-	for _, f := range findings {
-		if f.AutoIPResponseEvaluated {
+	breadth := make(map[string][]int)
+	for i, f := range findings {
+		switch {
+		case f.AutoIPResponseEvaluated:
 			evaluated[evaluatedBlock{alert.FindingID(f), extractIPFromFinding(f)}] = true
-		} else if BlockableFinding(cfg, f) {
-			freshIPs[extractIPFromFinding(f)] = true
+		case BlockableFinding(cfg, f):
+			ip := extractIPFromFinding(f)
+			if f.SprayBreadthOnly {
+				if CustomerStanding(ip) {
+					findings[i] = customerSprayAdvisory(ip, f)
+					continue
+				}
+				breadth[ip] = append(breadth[ip], i)
+			}
+			freshIPs[ip] = true
 		}
 	}
 
@@ -376,6 +420,28 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		if !p.QueuedAt.IsZero() && autoBlockNow().Sub(p.QueuedAt) > maxPendingAge {
 			fmt.Fprintf(os.Stderr, "auto-block: dropping stale pending %s (queued %s)\n",
 				p.IP, p.QueuedAt.Format(time.RFC3339))
+			continue
+		}
+		if p.SprayBreadthOnly && CustomerStanding(ip) {
+			// Retire a declined spray before merging fresh evidence. An
+			// admitted request may still need its original outcome recovered.
+			if p.ActionTTL != 0 && blocker == nil {
+				deferredPending = append(deferredPending, p)
+				continue
+			}
+			found, err := p.request(p.ActionTTL, true).recoverCustomerBlock(blocker, true)
+			if err != nil && !errors.Is(err, firewall.ErrActionFailed) {
+				work.observe(err)
+				deferredPending = append(deferredPending, p)
+				continue
+			}
+			if !found || err != nil {
+				actions = append(actions, customerSprayAdvisory(ip, alert.Finding{
+					Check: p.Check, Message: p.Reason, Timestamp: autoBlockNow(),
+					Cause: &alert.Cause{FindingID: p.FindingID, Check: p.Check},
+				}))
+			}
+			work.completePending(p)
 			continue
 		}
 		// Redispatch of the same observation must not retry a failed scan
@@ -547,10 +613,12 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				existing.Cause = f.Cause
 				existing.TTL = max(existing.TTL, f.BlockTTL)
 				existing.LoginSpray = existing.LoginSpray && f.BlockTTL > 0
+				existing.SprayBreadthOnly = existing.SprayBreadthOnly && f.SprayBreadthOnly
 			}
 			ipsToBlock[ip] = existing
 		} else {
-			p := pendingIP{IP: ip, Reason: f.Message, Check: f.Check, Severity: f.Severity, FindingID: findingID, Cause: f.Cause, TTL: f.BlockTTL, LoginSpray: f.BlockTTL > 0}
+			p := pendingIP{IP: ip, Reason: f.Message, Check: f.Check, Severity: f.Severity, FindingID: findingID,
+				Cause: f.Cause, TTL: f.BlockTTL, LoginSpray: f.BlockTTL > 0, SprayBreadthOnly: f.SprayBreadthOnly}
 			p.queueCandidate = work.candidate(p, nil)
 			ipsToBlock[ip] = p
 		}
@@ -621,14 +689,18 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 					continue
 				}
 				reason := fmt.Sprintf("CSM auto-block (asn-crawl): %s", truncate(f.Message, 100))
+				ttl := tempban
+				if ttl > expiry && CustomerStanding(cidr) {
+					ttl = expiry
+				}
 				var subnetErr error
 				if durable, ok := blocker.(interface {
 					DurableActionsEnabled() bool
 					BlockSubnetRequest(firewall.ActionRequest, *firewall.ScanAdmission) error
 				}); ok && durable.DurableActionsEnabled() {
-					subnetErr = durable.BlockSubnetRequest(firewall.ActionRequest{ID: rand.Text(), Operation: "block_subnet", Target: cidr, Reason: reason, TTL: tempban, FindingID: alert.FindingID(f), Actor: "daemon", Source: BlockSourceScan, Automatic: true}, &firewall.ScanAdmission{Window: currentHour, Limit: maxPerHour})
+					subnetErr = durable.BlockSubnetRequest(firewall.ActionRequest{ID: rand.Text(), Operation: "block_subnet", Target: cidr, Reason: reason, TTL: ttl, FindingID: alert.FindingID(f), Actor: "daemon", Source: BlockSourceScan, Automatic: true}, &firewall.ScanAdmission{Window: currentHour, Limit: maxPerHour})
 				} else {
-					subnetErr = callBlockSubnet(sb, cidr, reason, tempban, alert.FindingID(f))
+					subnetErr = callBlockSubnet(sb, cidr, reason, ttl, alert.FindingID(f))
 				}
 				if !autoFirewallActionApplied(cidr, subnetErr) {
 					continue
@@ -736,7 +808,6 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 
 		// Block via firewall engine (nftables)
-		blockReason := fmt.Sprintf("CSM auto-block: %s", truncate(cand.Reason, 100))
 		if blocker == nil {
 			work.candidateOutcome(cand.queueCandidate, ErrNoIPBlocker)
 			observeBlockOutcome(firewall.BlockOutcomeNoop, ErrNoIPBlocker, BlockSourceScan)
@@ -747,19 +818,6 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 		if cand.ActionID == "" {
 			cand.ActionID = rand.Text()
-		}
-		// A block that mixes in any other finding is a normal block. The
-		// spray verdict's marker still gives the address a spray block if it
-		// fails a login again after this one ends.
-		requestTTL := expiry
-		if cand.LoginSpray && cand.TTL > 0 {
-			requestTTL = cand.TTL
-		}
-		if durable, ok := blocker.(durableActionBlocker); ok && durable.DurableActionsEnabled() {
-			if cand.ActionTTL == 0 {
-				cand.ActionTTL = requestTTL
-			}
-			requestTTL = cand.ActionTTL
 		}
 		if cand.LoginSpray {
 			// Charge before the kernel call: an uncertain result or a crash
@@ -777,16 +835,11 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			}
 			*used++
 		}
-		res, err := applyBlockLocked(cfg, blocker, state, claims, ApplyBlockRequest{
-			ActionID:     cand.ActionID,
-			IP:           ip,
-			EngineReason: blockReason,
-			Reason:       cand.Reason,
-			TTL:          requestTTL,
-			Source:       BlockSourceScan,
-			FindingID:    cand.FindingID,
-			LoginSpray:   cand.LoginSpray,
-		}, work.progress, func(err error) { work.candidateOutcome(cand.queueCandidate, err) })
+		res, err := applyBlockLocked(cfg, blocker, state, claims, cand.request(expiry, durableActions),
+			work.progress, func(err error) { work.candidateOutcome(cand.queueCandidate, err) })
+		if durableActions {
+			cand.ActionTTL = res.actionTTL
+		}
 		// Release only proven non-blocks. Unknown effects retain their slot
 		// even when later recovery returns a successful no-op for that ID.
 		if cand.LoginSpray && ((err == nil && res.Outcome != firewall.BlockOutcomeLive) ||
@@ -823,16 +876,23 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 		// Each notice names the finding behind the block, so the known-
 		// customer alert and the summary can say which check blocked.
-		for i := range res.Findings {
-			res.Findings[i].Cause = &alert.Cause{FindingID: cand.FindingID, Check: cand.Check}
+		for _, notice := range res.Findings {
+			if notice.Check == "mail_bruteforce_suspected" && len(breadth[ip]) > 0 {
+				// The incident correlator reads this batch after the block.
+				for _, i := range breadth[ip] {
+					findings[i] = customerSprayAdvisory(ip, findings[i])
+				}
+				continue
+			}
+			notice.Cause = &alert.Cause{FindingID: cand.FindingID, Check: cand.Check}
+			actions = append(actions, notice)
 		}
-		actions = append(actions, res.Findings...)
 		if res.Outcome != firewall.BlockOutcomeLive {
 			work.finishCandidate(cand.queueCandidate)
 			continue
 		}
 		if blocker.IsBlocked(ip) {
-			fmt.Fprintf(os.Stderr, "[%s] AUTO-BLOCK: %s blocked (expires in %s)\n", time.Now().Format("2006-01-02 15:04:05"), ip, requestTTL)
+			fmt.Fprintf(os.Stderr, "[%s] AUTO-BLOCK: %s blocked (expires in %s)\n", time.Now().Format("2006-01-02 15:04:05"), ip, res.actionTTL)
 		}
 		if !cand.LoginSpray {
 			*used++
@@ -1324,13 +1384,15 @@ func recordPermBlockStrike(statePath, ip string, count int, interval time.Durati
 	tracker.IPs[ip] = recent
 
 	// Clean old IPs entirely (haven't been seen in 2x the interval)
+	// Doubling a valid duration can overflow.
+	inactiveBefore := cutoff.Add(-interval)
 	for k, times := range tracker.IPs {
 		if len(times) == 0 {
 			delete(tracker.IPs, k)
 			continue
 		}
 		latest := times[len(times)-1]
-		if at.Sub(latest) > interval*2 {
+		if latest.Before(inactiveBefore) {
 			delete(tracker.IPs, k)
 		}
 	}

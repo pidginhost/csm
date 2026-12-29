@@ -61,8 +61,9 @@ const (
 	// lengthen an address's block to 30 days when the key is unset.
 	DefaultPermBlockCount = 4
 	// DefaultPermBlockInterval is the window used to count temporary blocks
-	// when auto_response.permblock_interval is unset.
-	DefaultPermBlockInterval = "24h"
+	// when auto_response.permblock_interval is unset. Blocks of one address
+	// follow each other, so it must exceed the count times the block length.
+	DefaultPermBlockInterval = "168h"
 	// MinBlockEscalationCount is the lowest meaningful value for either
 	// counter. Below it there is no pattern to escalate from.
 	MinBlockEscalationCount = 2
@@ -792,7 +793,7 @@ type Config struct {
 		MaxBlocksPerHour  int    `yaml:"max_blocks_per_hour"`
 		PermBlock         bool   `yaml:"permblock"`          // lengthen to 30 days after N temp blocks
 		PermBlockCount    int    `yaml:"permblock_count"`    // temp blocks before the 30-day block (default 4)
-		PermBlockInterval string `yaml:"permblock_interval"` // window for counting temp blocks (default "24h")
+		PermBlockInterval string `yaml:"permblock_interval"` // window for counting temp blocks (default "168h")
 		CleanDatabase     bool   `yaml:"clean_database"`     // auto-clean malicious DB injections, revoke sessions, block attacker IPs (default false)
 		CleanHtaccess     bool   `yaml:"clean_htaccess"`     // auto-clean .htaccess directives flagged by the hardened detectors and switch off site settings that disable PHP Shield (default false)
 		// MaxBlocksPerHourDefaulted records that the operator left

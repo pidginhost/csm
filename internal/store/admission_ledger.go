@@ -740,6 +740,8 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // or work waiting for a range's share, which an older build would read as
 // corrupt. featurePreviewClaim marks a central block only local previews
 // claimed, whose mark an older build would read as corrupt.
+// featureCustomerExpiry marks a customer lifetime recorded on a candidate.
+// Older readers require every attempt to have the same expiry.
 const (
 	featureLive             uint64 = 1 << 0
 	featurePreview          uint64 = 1 << 1
@@ -752,7 +754,8 @@ const (
 	featureNetblock         uint64 = 1 << 8
 	featureRangeShare       uint64 = 1 << 9
 	featurePreviewClaim     uint64 = 1 << 10
-	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges | featureRangeReplace | featureNetblock | featureRangeShare | featurePreviewClaim
+	featureCustomerExpiry   uint64 = 1 << 11
+	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges | featureRangeReplace | featureNetblock | featureRangeShare | featurePreviewClaim | featureCustomerExpiry
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit

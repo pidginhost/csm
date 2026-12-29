@@ -587,7 +587,7 @@ Long-memory spray detection remembers each address's failed SMTP logins for days
 - The address fails on several mailboxes it holds no trust for (the several-mailboxes rule).
 - The address fails on a missing mailbox after enough networks have tried the same name.
 
-A mailbox is missing when Dovecot reports it as unknown or when the [cPanel lookup](#missing-mailboxes-on-cpanel) finds no such name. For an address that holds trust on some mailbox, a missing name only counts toward the several-mailboxes rule, so one address typo does not block an office.
+A mailbox is missing when Dovecot reports it as unknown or when the [cPanel lookup](#missing-mailboxes-on-cpanel) finds no such name. For an address that holds trust on some mailbox, a missing name only counts toward the several-mailboxes rule, so one address typo does not block an office. The same holds for an address with [customer standing](auto-response.md#customer-standing).
 
 A login after failures on other mailboxes raises `mail_account_compromised`. The exception is when the failures were on just one other mailbox that may exist and the login's own mailbox did not fail.
 
@@ -596,7 +596,7 @@ The `thresholds.mail_spray_*` keys control the mode, the memory window and both 
 | Mode | What the spray rules do |
 |------|-------------------------|
 | Observe (default) | Report `mail_bruteforce_suspected` and block nothing. An address is reported once per memory window, and again sooner only when it fails on more mailboxes |
-| Enforce | Emit `smtp_bruteforce` |
+| Enforce | Emit `smtp_bruteforce`. For an address with customer standing, the several-mailboxes rule only reports `mail_bruteforce_suspected`, as often as in observe mode |
 
 Exim spray evidence comes from authentication failure records. Greetings, subjects and SMTP commands cannot supply a failure record or replace its attempted mailbox.
 
@@ -888,9 +888,9 @@ After recovery, the fast, slow and SMTP crack counters start fresh for every cli
 
 Mail login attribution uses the connection fields outside the raw login name. Names containing field-like text or angle brackets remain one account name. Records without a usable remote address do not count toward IP blocking or login trust.
 
-A mail or cPanel login can excuse its IPv4 address from a threat listing for one day. Mail logins must come from the mail service's own log or journal. A line in a mail log file that any local user can write never qualifies. A mail login must also count toward [login standing](#how-standing-is-earned). A login after failed passwords, on its own mailbox or on others, never qualifies, and neither does one CSM cannot add to its login history.
+A mail, webmail or cPanel login can excuse its IPv4 address from a threat listing for one day. Mail logins must come from the mail service's own log or journal and count toward [login standing](#how-standing-is-earned). A line in a mail log file that any local user can write never qualifies. Neither does a login CSM cannot add to its login history.
 
-For cPanel, the session log must date a login to the customer's own account. A session opened through the API or on someone else's behalf does not qualify. A trusted proxy's address does not identify the customer. A recent SSH login recorded by sshd in the journal still triggers a reputation check.
+For webmail and cPanel, the session log must identify a direct login to the customer's own account and give a valid login time. API sessions, sessions opened on someone else's behalf and logins through trusted proxies do not qualify. Only a login that earns or renews [customer standing](auto-response.md#customer-standing) can renew the exemption. The day starts at login, even if CSM reads the session later. A recent SSH login recorded by sshd in the journal still triggers a reputation check.
 
 The last trusted login is saved independently of FTP activity, which cannot erase or renew the exemption. Older saved customer summaries without verified login history do not qualify. A new trusted login is required.
 
@@ -1997,7 +1997,7 @@ cPanel session log readers match fields by position, so login names and address 
 
 - Scheduled and realtime login alerts skip loopback and non-address origins.
 - API-created sessions never count as direct logins for multi-address or hijack correlation.
-- A login that names its method twice counts as a direct login.
+- A login that names its method twice still counts for login alerts. It cannot grant customer standing or a reputation exemption.
 - A password change entry with an unreadable header or timestamp cannot suppress a shadow-file alert.
 - A WHM or session log entry from `infra_ips` suppresses the shadow-file alert only for the account it names, and only for one change. A request that names no account can explain one change, never one of the root password. If the session log names the account of that request, it explains no other account. An entry that was already there minutes before the previous check of the file explains no later change.
 
@@ -2184,6 +2184,10 @@ Session tracking runs only while the spray rules are on. It is held in memory an
 ### Restored spray memory
 
 Restored spray memory stays within the configured capacity, and expired entries are discarded. Records dated in the future cannot establish login trust or corroborate a missing mailbox. Saved revocations override conflicting trust records.
+
+CSM checks delayed webmail and cPanel logins against the failures and mailbox answers it has on record for the time of login. A later answer cannot change an earlier login's standing.
+
+If a name runs out of room for separate failure episodes, CSM treats the oldest gap as part of the failures. It stops relying on earlier reports that the mailbox exists. A login in that gap can appear in a block summary without earning standing.
 
 ### Which users count as running site code
 

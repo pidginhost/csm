@@ -205,12 +205,18 @@ type AppliedBlock struct {
 	Roots         []admission.EvidenceID
 	IP            string
 	At, ExpiresAt time.Time
+	// CustomerTTL is the ordinary lifetime when admission shortened the
+	// requested block for standing acquired while it waited.
+	CustomerTTL time.Duration
 }
 
 // A merged block can have another primary finding, but must include the
-// request's evidence. Compare expiry to the request, not the outcome time:
-// admission retries keep the expiry fixed at their first attempt.
+// request's evidence. The lease starts before the outcome and a retry
+// cannot extend it. Only a recorded customer limit can shorten it.
 func (b AppliedBlock) answers(r BlockRequest) bool {
+	if b.CustomerTTL > 0 {
+		r.TTL = min(r.TTL, b.CustomerTTL)
+	}
 	if r.IP == "" || normalizeIncidentRemoteIP(b.IP) != r.IP ||
 		b.At.Before(r.At) || b.At.After(r.At.Add(admission.QueueAgeLimit+blockRequestHold)) ||
 		!b.ExpiresAt.After(b.At) || b.ExpiresAt.Before(r.At.Add(r.TTL)) {
@@ -372,6 +378,9 @@ type PreparedRoot struct {
 	admission.Evidence
 	Finding alert.Finding
 	Err     error
+	// OnCustomerExpiry belongs only to the copy handed to a blocker.
+	// It reports a shorter lifetime selected before admission or apply.
+	OnCustomerExpiry func(time.Duration) `json:"-"`
 }
 
 // A verdict can veto a legacy escalation after the evidence leaves memory.

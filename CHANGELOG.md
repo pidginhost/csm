@@ -9,6 +9,12 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- Addresses that resume attacks after each block now qualify for longer blocks by default. Follow the advice from `csm doctor` if your settings prevent longer blocks.
+- An address that guessed or cracked mail passwords no longer gains customer standing from a later mail, webmail or cPanel login.
+- Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
+
 ### Added
 
 - Fedora Server has an experimental signed RPM repository and DNF5 security update checks.
@@ -17,6 +23,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
+- Customer addresses that only fail on several mailboxes are reported instead of blocked in `enforce` mode.
+- Customer addresses keep the ordinary block length across retries and restarts, and incidents show when the block ends.
+- Automatic subnet blocks for distributed crawls respect the ordinary block length when they cover a customer address.
 - Test reports now show fresh package times for race detection and coverage separately.
 
 ### Fixed
