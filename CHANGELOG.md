@@ -11,6 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CMS scans and rechecks follow operator links to account homes while keeping customer links within the account.
 - CSM reports the last suspicious file change after the cooldown and keeps protecting identical copies without repeating the notification.
 - File alerts held during startup respect dismissals, and past quarantine decisions no longer block PHP checks on newer writes.
 - After restart, queued file rewrites respect newer dismissals and baselines without duplicating alerts in history.

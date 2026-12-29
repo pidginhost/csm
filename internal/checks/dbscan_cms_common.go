@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -68,64 +69,55 @@ func withCMSInventory(ctx context.Context) context.Context {
 // site cannot push a known home layout out of discovery.
 func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string {
 	scope := AccountFromContext(ctx)
-	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "")) {
+	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || cmsAccountHome(scope) == "")) {
 		markCheckIncomplete(ctx, owner)
 		return nil
 	}
 	var out []string
 	var markers []string
 	var direct wpDiscovery
+	index, _ := ctx.Value(cmsScanKey{}).(*cmsInventory)
 	for _, p := range patterns {
 		marker := ""
 		if parts := strings.SplitN(p, "/", 3); len(parts) == 3 {
+			if index == nil {
+				index = lookupCMSInventory(ctx, scope)
+			}
 			marker = parts[2]
 			markers = append(markers, marker)
 		}
 		if scope != "" {
 			p = scope + strings.TrimPrefix(p, "*")
 		}
-		expanded, err := accountScanPatterns(p)
+		matches, err := index.directMatches(ctx, &direct, p, marker)
 		if err != nil {
 			markCheckIncomplete(ctx, owner)
 		}
-		for _, path := range expanded {
+		for _, match := range matches {
 			if ctx.Err() != nil {
 				markCheckIncomplete(ctx, owner)
 				return nil
 			}
-			// One root's matches cannot cover another root's discovery error.
-			matches, err := scanGlob(path)
-			if err != nil {
-				markCheckIncomplete(ctx, owner)
-			}
-			for _, match := range matches {
-				if ctx.Err() != nil {
-					markCheckIncomplete(ctx, owner)
-					return nil
+			if marker != "" {
+				match = cmsDirectMarker(&direct, match, marker)
+				if match == "" {
+					continue
 				}
-				if marker != "" {
-					match = cmsDirectMarker(&direct, match, marker)
-					if match == "" {
-						continue
-					}
-				}
-				out = append(out, match)
 			}
+			out = append(out, match)
 		}
 	}
 	var limited bool
 	if len(markers) > 0 {
 		rememberDirectSiteAliases(ctx, direct.aliases)
-		index, _ := ctx.Value(cmsScanKey{}).(*cmsInventory)
-		if index == nil {
-			index = lookupCMSInventory(ctx, scope)
-		}
-		limited = len(index.base.skipped) != 0
 		markers = uniqueStrings(markers)
 		for _, marker := range markers {
 			coverage, files := index.discovery(ctx, marker)
 			coverage.aliases = mergeSiteAliases(coverage.aliases, direct.aliases)
 			coverage.unread = append(coverage.unread, direct.unread...)
+			coverage.skipped = slices.Concat(coverage.skipped, direct.skipped)
+			coverage.coverDirectoryAliases(marker, files)
+			limited = limited || len(coverage.skipped) != 0
 			coverage.apply(ctx, owner)
 			out = append(out, files...)
 		}
@@ -186,6 +178,9 @@ func cmsAccount(ctx context.Context, path string) (string, bool) {
 	// The panel may already serve a numbered volume that the account
 	// registry does not yet list. Only trust roots the panel verified.
 	if index, ok := ctx.Value(cmsScanKey{}).(*cmsInventory); ok {
+		if user := index.homeOwner(path); user != "" {
+			return user, true
+		}
 		for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 			if home := index.mapped[dir]; home != "" {
 				return filepath.Base(home), true

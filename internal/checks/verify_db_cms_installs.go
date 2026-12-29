@@ -29,7 +29,7 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 	if ctx.Err() != nil || !validAccountName.MatchString(account) {
 		return nil, false
 	}
-	home := accountHomeDir(account)
+	home := cmsAccountHome(account)
 	if home == "" {
 		return nil, false
 	}
@@ -56,31 +56,17 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 			return nil, false
 		}
 		root := filepath.Join(home, entry.Name())
-		isDir := entry.IsDir()
 		if entry.Type()&os.ModeSymlink != 0 {
-			info, err := osFS.Stat(root)
-			// A link to nothing holds no install; any other error might hide one.
-			if errors.Is(err, os.ErrNotExist) {
+			resolved, err := canonicalWPInstallPath(filepath.Join(root, filepath.Base(rel)))
+			if errors.Is(err, errWPDocrootMissing) || errors.Is(err, errCMSNotDirectory) ||
+				errors.Is(err, errCMSOutsideHome) && nonDocRootDirs[entry.Name()] {
 				continue
 			}
 			if err != nil {
 				return nil, false
 			}
-			isDir = info.IsDir()
-			if isDir {
-				resolved, err := canonicalWPInstallPath(filepath.Join(root, filepath.Base(rel)))
-				if err != nil || filepath.Dir(resolved) == home {
-					// A link out of the account, such as cPanel's
-					// access-logs, matters only if a site is behind it.
-					if _, err := osFS.Lstat(filepath.Join(root, rel)); errors.Is(err, os.ErrNotExist) {
-						continue
-					}
-					return nil, false
-				}
-				root = filepath.Dir(resolved)
-			}
-		}
-		if !isDir {
+			root = filepath.Dir(resolved)
+		} else if !entry.IsDir() {
 			continue
 		}
 		path := filepath.Join(root, rel)
@@ -88,7 +74,7 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil || root == home || info.Mode()&os.ModeSymlink != 0 {
 			return nil, false
 		}
 		paths = append(paths, path)

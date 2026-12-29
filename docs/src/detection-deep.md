@@ -678,7 +678,11 @@ CSM looks for WordPress in each panel document root, the main site and addon dir
 
 CSM also checks roots the panel has stopped serving. When the domain map is available, each finding states whether the panel serves the root. Unserved roots hold a live database that publishes again as soon as a domain is pointed at them. When the panel's domain map could not be read, CSM omits the statement entirely and does not guess.
 
-The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search. CSM resolves panel and direct site aliases inside the account. The nested search does not follow directory links inside an account. A link in place of `/home` or of one account home works, unless it leads into another account's files.
+The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search.
+
+Root can link a home volume, including a numbered volume, or move an individual home or Plesk subscription to another disk. Two home names can point to the same account directory. CSM checks the entire route to the home before entering it.
+
+Panel and direct site aliases can point anywhere inside that home. This includes `www` pointing to `public_html` and a link under `public_html` to a WordPress site elsewhere in the home. The nested directory search does not follow further links. A cPanel link to external access logs does not prevent site rechecks.
 
 WordPress and the other CMS scans share one directory search per scan and account scope. It reads up to 512 directories and 16,384 entries per document root. One account gets up to 2,048 directories and 65,536 entries across its roots. The list of homes on each volume has a separate limit of 65,536 entries. These limits leave room for other sites when a directory has many children. The search of the whole server also stops after one minute. It starts with a different account each time.
 
