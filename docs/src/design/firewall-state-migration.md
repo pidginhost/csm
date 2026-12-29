@@ -1,57 +1,50 @@
 # Firewall state migration
 
-This note explains why the firewall engine's authoritative state moves from `state.json` into its own bbolt database, and the rules the cutover has to keep.
+CSM plans to move firewall state from `state.json` to a separate bbolt database.
 
 ## Where the work stands
 
-The engine still reads and writes its authoritative runtime state in `state.json`. These parts are in place:
+The engine and `csm firewall lookup` still read `firewall/state.json`. The engine replaces it atomically and persists block intent before changing the kernel.
 
-- The lossless firewall state storage contract is implemented and tested independently of runtime callers. It preserves complete ordered state with revision checks and atomic replacement.
-- Firewall buckets and store methods exist.
-- Pending configuration rollback already uses bbolt.
-
-## Why it matters
-
-This work belongs with response correctness. Two guarantees exist today and stay: JSON writes use atomic replacement, and the block path persists intended state before it touches the kernel. Changing the storage format alone cannot make the database and nftables one transaction.
+The daemon's `csm.db` holds the admission ledger and any pending firewall settings rollback. The bbolt snapshot and action journal are implemented and tested. The daemon does not yet attach them to the running engine.
 
 ## Target database
 
-The state moves into a separate root-only database file, not into the daemon's main one. The firewall action journal lives in the same file, and the admission ledger moves there afterwards. The [privileged helper](privilege-separation.md) will own that file, so a separate file from the start avoids migrating the state twice. The daemon owns it until the helper ships. Ownership passes once, with the daemon stopped from using the file before the helper opens it.
-
-Backup, restore, compaction and store export cover both database files.
+The daemon will first own a separate root-only database for firewall state and the firewall action journal. The entire admission ledger will move there next. Only then will the [privileged helper](privilege-separation.md) take sole ownership of the live file. Desired configuration will stay in YAML.
 
 ## Engine interface
 
-A domain-owned firewall state interface is injected into the engine. It reuses the existing blocked, allowed, subnet and per-port buckets, and it does not expose bbolt transactions to firewall callers.
+The engine will use a firewall state interface that hides bbolt transactions. The snapshot already preserves the order of blocked, allowed, subnet and per-port entries and checks revisions on replacement.
 
-The original store schema and methods were not a lossless engine backend:
+The original subnet rows lacked expiry and used a different creation time. Loaders hid read and decode errors. The cutover must avoid both problems.
 
-- Subnet rows lacked expiry and used a different creation-time field.
-- Loaders hid read and decode failures.
-
-The schema and error contract are extended before cutover. The extended contract follows these rules:
-
-- Original times and explicit provenance are preserved. They are not recreated through add methods.
-- A failed or corrupt read must not become a successful empty or partial ruleset.
-- Each logical state change commits together.
-- The hot-path cache updates only from committed state.
-- Kernel application and recovery follow the [durable action lifecycle](durable-action-lifecycle.md).
+- Keep original times and provenance. Do not recreate entries through add methods.
+- Reject failed or corrupt reads. Never publish an empty or partial ruleset on error.
+- Commit each logical change atomically. Update the cache only from committed state.
+- Persist intent before kernel changes. A database transaction cannot include nftables. Follow the [durable action lifecycle](durable-action-lifecycle.md) for recovery.
 
 ## Cutover
 
-Migration is a one-shot step. It runs through the owning daemon, or under an exclusive offline maintenance lock. The step does four things:
+Each move must run once under the current owner or an exclusive offline lock. Resolve pending firewall confirmation windows first.
 
-- It validates the entire source.
-- It imports transactionally.
-- It records a schema and cutover marker.
-- It retains the original JSON for rollback.
+1. Stop writes and validate the entire source. Preserve budget balances, charges, pauses, the admission clock, the live-start marker, pending work and audit records.
+2. Import the data and schema in one destination transaction. Verify the copy before switching.
+3. Record the switch with a durable, root-owned marker independent of the destination file. After a crash, use the source before that switch and only the destination afterwards. Keep the original JSON for rollback.
 
-A crash at any cutover step is recoverable. After cutover only the new database is authoritative. Rollback preserves post-cutover changes. It does not silently restore the stale JSON.
+Hand off ownership once, after both moves. Under the exclusive state lock, drain requests, close the daemon's handle and record the new owner before the helper opens the file.
 
-The cutover also keeps these rules:
+If ownership is unclear or migrated state is missing or unreadable, stop mutations and report the failure. Never recreate the ledger or fall back to stale JSON.
 
-- Desired configuration stays in YAML.
-- Backup and store export leave out a pending configuration rollback, so a restored archive cannot re-arm an old confirmation window. That property is kept, and the treatment of new action intent is defined with it.
-- Migration must not reset existing response budgets or failure pauses when those move to bbolt.
+## Maintenance and recovery
+
+These rules must apply from the first cutover, even while the daemon owns both files.
+
+- Online commands such as `csm firewall lookup` must ask the owner. A failed connection must never trigger direct file access.
+- Offline database access requires the daemon and helper to be stopped. The root CLI must hold the exclusive state lock throughout backup, restore, import, compaction or clock reset. Neither service may start under that lock.
+- Backup and store export must capture a consistent pair of snapshots and the cutover state or fail. For online exports, including scheduled ones, each owner must supply its own snapshot. Keep the helper's snapshot under root control.
+- Full restore and import must validate both snapshots before replacing either. Recover a complete pair and matching cutover state after a crash. Convert older archives to the current layout or refuse them. An archive cannot transfer ownership back to the daemon.
+- Refuse partial imports that separate firewall state, journal and ledger. Baseline imports must leave firewall state alone. The [ledger age check](../cli.md#archives-with-an-older-admission-ledger) must cover every ledger replacement, including firewall-only imports after the move.
+- Exclude pending configuration rollback from backups and exports. On restore, disarm any old rollback and keep charges and recovery evidence without replaying actions.
+- Block incompatible downgrades, including automatic rollback, before the old build starts. A reverse migration must preserve all changes since cutover, including ledger history.
 
 The open work is listed on the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md).
