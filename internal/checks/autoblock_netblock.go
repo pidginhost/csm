@@ -32,6 +32,9 @@ type netblockHistory struct {
 	// Spray marks the IPv4 addresses in IPs whose only evidence is a mail
 	// spray block. They never block a customer's /24 on their own.
 	Spray map[string]bool `json:"spray,omitempty"`
+	// A later spray advances IPs but cannot extend the window of an
+	// ordinary block. Only addresses with both kinds need a second time.
+	BeforeSpray map[string]time.Time `json:"before_spray,omitempty"`
 	// A replay of an applied admission range can arrive while the firewall
 	// still holds it, even after its offenders leave the counting window.
 	AdmissionUntil map[string]time.Time `json:"admission_until,omitempty"`
@@ -57,18 +60,35 @@ func loadNetblockHistory(statePath string) (*netblockHistory, error) {
 		h.Subnets = make(map[string]time.Time)
 	}
 	// Older trackers could contribute several spellings of the same address.
-	for raw, at := range h.IPs {
-		if ip := canonicalBlockIP(raw); ip != raw {
-			if prev, found := h.IPs[ip]; !found || at.After(prev) {
-				h.IPs[ip] = at
-			}
-			delete(h.IPs, raw)
-		}
-	}
 	for raw, active := range h.Active {
 		if ip := canonicalBlockIP(raw); ip != raw {
 			h.Active[ip] = h.Active[ip] || active
 			delete(h.Active, raw)
+		}
+	}
+	for raw, at := range h.IPs {
+		ip := canonicalBlockIP(raw)
+		if ip == raw {
+			continue
+		}
+		// Merge the two start times independently, regardless of map order.
+		ordinary, found := h.ordinaryStart(raw)
+		if prev, ok := h.ordinaryStart(ip); ok && (!found || prev.After(ordinary)) {
+			ordinary, found = prev, true
+		}
+		if prev, ok := h.IPs[ip]; ok && prev.After(at) {
+			at = prev
+		}
+		// Equal starts can still represent different blocks.
+		latestSpray := h.wasSpray(raw) && h.IPs[raw].Equal(at) || h.wasSpray(ip) && h.IPs[ip].Equal(at)
+		h.forget(raw)
+		h.IPs[ip] = at
+		delete(h.Spray, ip)
+		delete(h.BeforeSpray, ip)
+		if !found {
+			h.markSprayOnly(ip)
+		} else if latestSpray {
+			h.rememberOrdinary(ip, ordinary)
 		}
 	}
 	return h, nil
@@ -78,6 +98,59 @@ func (h *netblockHistory) forget(ip string) {
 	delete(h.IPs, ip)
 	delete(h.Active, ip)
 	delete(h.Spray, ip)
+	delete(h.BeforeSpray, ip)
+}
+
+func (h *netblockHistory) markSprayOnly(ip string) {
+	delete(h.BeforeSpray, ip)
+	if h.Spray == nil {
+		h.Spray = make(map[string]bool)
+	}
+	h.Spray[ip] = true
+}
+
+// Unmarked entries in older files always represent ordinary blocks.
+func (h *netblockHistory) ordinaryStart(ip string) (time.Time, bool) {
+	if at, mixed := h.BeforeSpray[ip]; mixed {
+		return at, true
+	}
+	at, seen := h.IPs[ip]
+	return at, seen && !h.Spray[ip]
+}
+
+func (h *netblockHistory) rememberOrdinary(ip string, at time.Time) {
+	if h.BeforeSpray == nil {
+		h.BeforeSpray = make(map[string]time.Time)
+	}
+	h.BeforeSpray[ip] = at
+}
+
+func (h *netblockHistory) wasSpray(ip string) bool {
+	_, mixed := h.BeforeSpray[ip]
+	return h.Spray[ip] || mixed
+}
+
+// The live row establishes the current block kind even when the
+// firewall's lease clock and the tracker's wall clock disagree.
+func (h *netblockHistory) note(ip string, at time.Time, spray bool) bool {
+	last, seen := h.IPs[ip]
+	newer := !seen || at.After(last)
+	if newer {
+		h.IPs[ip] = at
+	}
+	if spray == h.wasSpray(ip) {
+		return newer
+	}
+	switch {
+	case !spray:
+		delete(h.Spray, ip)
+		delete(h.BeforeSpray, ip)
+	case seen:
+		h.rememberOrdinary(ip, last)
+	default:
+		h.markSprayOnly(ip)
+	}
+	return true
 }
 
 func saveNetblockHistory(statePath string, h *netblockHistory) error {
@@ -131,27 +204,60 @@ func NetBlockThreshold(cfg *config.Config) int {
 	return cfg.AutoResponse.NetBlockThreshold
 }
 
-// reconcileBlockRows checks ownership against the current firewall rows.
-// The returned rows include untracked blocks for subnet escalation only.
-func reconcileBlockRows(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, live firewall.LiveBlockedSnapshot, useLive bool, pending map[string]bool, progress func()) ([]blockedIP, error) {
-	var entries []firewall.BlockedEntry
-	var err error
-	if lister, ok := blocker.(interface {
+type blockSnapshot struct {
+	live   firewall.LiveBlockedSnapshot
+	listed bool
+	byIP   map[string]firewall.BlockedEntry
+	err    error
+}
+
+// Read the tags alongside the kernel membership. A new block in this
+// scan can evict a spray row before the subnet count runs.
+func snapshotBlocks(blocker IPBlocker, needRows bool, progress func()) blockSnapshot {
+	var s blockSnapshot
+	if blocker == nil {
+		return s
+	}
+	progress()
+	s.live, s.listed = liveBlockedSnapshot(blocker)
+	if needRows {
+		s.readRows(blocker, progress)
+	}
+	return s
+}
+
+func (s *blockSnapshot) readRows(blocker IPBlocker, progress func()) {
+	lister, ok := blocker.(interface {
 		BlockedEntries() ([]firewall.BlockedEntry, error)
-	}); ok && (cfg.AutoResponse.NetBlock || len(claims.IPs) != 0) {
-		progress()
-		entries, err = lister.BlockedEntries()
+	})
+	if !ok {
+		return
 	}
+	progress()
+	entries, err := lister.BlockedEntries()
 	if err != nil {
-		claims.prune(state, autoBlockNow())
-		return state.IPs, err
+		s.err = err
+		return
 	}
-	byIP := make(map[string]firewall.BlockedEntry, len(entries))
+	s.byIP = make(map[string]firewall.BlockedEntry, len(entries))
 	for _, entry := range entries {
 		entry.IP = normalizeBlockIP(entry.IP)
-		byIP[entry.IP] = entry
+		// Check even the cached fallback before a scan can evict the row.
+		if entry.LoginSpray && !s.contains(blocker, entry.IP) {
+			continue
+		}
+		s.byIP[entry.IP] = entry
 	}
-	replaced := claims.dropReplacements(state, byIP)
+}
+
+// reconcileBlockRows checks ownership against the current firewall rows.
+// The returned rows include untracked blocks for subnet escalation only.
+func (s blockSnapshot) reconcileBlockRows(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, history *netblockHistory, pending map[string]bool, progress func()) []blockedIP {
+	if s.err != nil {
+		claims.prune(state, autoBlockNow())
+		return nil
+	}
+	replaced := claims.dropReplacements(state, s.byIP)
 	// Check replacements before pruning, even when the central lease expired.
 	for ip, row := range claims.prune(state, autoBlockNow()) {
 		c := claims.IPs[ip]
@@ -159,25 +265,33 @@ func reconcileBlockRows(cfg *config.Config, blocker IPBlocker, state *blockState
 			claims.settleLocalBlock(cfg, blocker, row, c, c.Local.Cause, nil, progress)
 		}
 	}
-	if len(entries) == 0 {
-		return state.IPs, nil
+	if len(s.byIP) != 0 {
+		claims.reconcileAdmission(cfg, blocker, state.IPs, s.byIP, pending, progress)
 	}
-	claims.reconcileAdmission(cfg, blocker, state.IPs, byIP, pending, progress)
-	if !cfg.AutoResponse.NetBlock {
-		return nil, nil
+	if history == nil {
+		return nil
+	}
+	if len(s.byIP) == 0 && len(history.Spray) == 0 && len(history.BeforeSpray) == 0 {
+		return state.IPs
 	}
 	tracked := state.IPs
-	rows := make([]blockedIP, 0, len(tracked)+len(entries))
+	rows := make([]blockedIP, 0, len(tracked)+len(s.byIP))
 	seen := make(map[string]bool, len(tracked))
 	for _, row := range tracked {
 		row.IP = normalizeBlockIP(row.IP)
-		if entry, found := byIP[row.IP]; found {
-			if row.LoginSpray != entry.LoginSpray {
-				// A replacement block cannot inherit the old spray finding.
+		if entry, found := s.byIP[row.IP]; found {
+			// A tracker saved before a crash can still describe a
+			// previous spray that ended before this one started.
+			laterSpray := entry.LoginSpray && !row.ExpiresAt.IsZero() && !entry.BlockedAt.Before(row.ExpiresAt)
+			if row.LoginSpray != entry.LoginSpray || laterSpray {
 				row.FindingID = ""
 				row.BlockedAt, row.ExpiresAt = entry.BlockedAt, entry.ExpiresAt
 			}
 			row.LoginSpray = entry.LoginSpray
+		} else if !row.LoginSpray && history.Active[row.IP] && history.wasSpray(row.IP) && !row.BlockedAt.After(history.IPs[row.IP]) {
+			// A stale tracker is still stale if the firewall stops
+			// returning the tag while the same block is live.
+			row = blockedIP{IP: row.IP, BlockedAt: history.IPs[row.IP], LoginSpray: true}
 		}
 		// The tracker keeps admission's delivery identity, but the subnet
 		// window starts with the local claim.
@@ -187,14 +301,21 @@ func reconcileBlockRows(cfg *config.Config, blocker IPBlocker, state *blockState
 		rows = append(rows, row)
 		seen[row.IP] = true
 	}
-	for _, entry := range byIP {
-		// A replacement has its own block time and no inherited finding.
-		// Saved metadata cannot revive a block absent from the kernel.
-		if (entry.LoginSpray || replaced[entry.IP]) && !seen[entry.IP] && blockedLiveOrCached(blocker, live, useLive, entry.IP) {
-			rows = append(rows, blockedIP{IP: entry.IP, BlockedAt: entry.BlockedAt, ExpiresAt: entry.ExpiresAt, LoginSpray: entry.LoginSpray})
+	for ip, entry := range s.byIP {
+		if seen[ip] {
+			continue
 		}
+		if !entry.LoginSpray {
+			// Only a replacement between scans needs an explicit row.
+			// After a gap, operator blocks start when first observed.
+			replacesSpray := history.Active[ip] && history.wasSpray(ip)
+			if (!replaced[ip] && !replacesSpray) || !s.contains(blocker, ip) {
+				continue
+			}
+		}
+		rows = append(rows, blockedIP{IP: ip, BlockedAt: entry.BlockedAt, ExpiresAt: entry.ExpiresAt, LoginSpray: entry.LoginSpray})
 	}
-	return rows, nil
+	return rows
 }
 
 func (claims *centralBlocks) reconcileAdmission(cfg *config.Config, blocker IPBlocker, tracked []blockedIP, byIP map[string]firewall.BlockedEntry, pending map[string]bool, progress func()) {
@@ -262,40 +383,25 @@ func recordNetblockHistory(h *netblockHistory, tracked []blockedIP, current map[
 			}
 		}
 	}
-	note := func(ip string, at time.Time) {
-		if prev, ok := h.IPs[ip]; !ok || at.After(prev) {
-			h.IPs[ip] = at
-			changed = true
-		}
-	}
 	inTracker := make(map[string]bool, len(tracked))
 	for _, b := range tracked {
 		inTracker[b.IP] = true
-		if current[b.IP] {
-			prev, seen := h.IPs[b.IP]
-			switch {
-			case !sprayOnly(b):
-				if h.Spray[b.IP] {
-					delete(h.Spray, b.IP)
-					changed = true
-				}
-			case !h.Spray[b.IP] && (!seen || now.Sub(prev) > window):
-				// Other evidence inside the window still counts as such.
-				if h.Spray == nil {
-					h.Spray = make(map[string]bool)
-				}
-				h.Spray[b.IP] = true
-				changed = true
-			}
-			note(b.IP, b.BlockedAt)
+		if current[b.IP] && h.note(b.IP, b.BlockedAt, sprayOnly(b)) {
+			changed = true
 		}
 	}
 	for ip := range current {
-		if !inTracker[ip] {
-			if _, ok := h.IPs[ip]; !ok || !h.Active[ip] {
-				delete(h.Spray, ip)
-				note(ip, now)
-			}
+		_, seen := h.IPs[ip]
+		if !inTracker[ip] && (!seen || !h.Active[ip]) && h.note(ip, now, false) {
+			changed = true
+		}
+	}
+	// The ordinary block has ended even if the spray remains live. Check
+	// between prunes and after eviction, when no tracker row remains.
+	for ip, at := range h.BeforeSpray {
+		if now.Sub(at) > window || !at.After(h.Subnets[subnetEscalationCIDR(ip)]) {
+			h.markSprayOnly(ip)
+			changed = true
 		}
 	}
 	for ip := range h.Active {

@@ -39,7 +39,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
-- Addresses blocked for guessing mail passwords now count toward blocking their whole subnet, unless a known customer uses that subnet.
+- Mail password spray blocks now count toward blocking an IPv4 subnet unless a known customer uses it.
 - Customer addresses that only fail on several mailboxes are reported instead of blocked in `enforce` mode.
 - Customer addresses keep the ordinary block length across retries and restarts, and incidents show when the block ends.
 - Automatic subnet blocks for distributed crawls respect the ordinary block length when they cover a customer address.
@@ -47,6 +47,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- Mail password sprays alone no longer trigger a block of a customer's IPv4 subnet after other evidence expires.
 - The service audit no longer suggests disabling firewalld.
 - The security update check no longer calls a repository outdated when its last refresh found nothing new.
 - Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.

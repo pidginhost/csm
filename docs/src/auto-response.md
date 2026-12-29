@@ -281,13 +281,15 @@ Addresses that count:
 Addresses that do not count:
 
 - An address you whitelisted or cleared, including by bulk whitelist. CSM forgets it.
-- A saved spray block that is missing from the kernel.
+- A saved spray block missing from both the kernel and the subnet history.
 - A standing block recorded as central intelligence alone, until a local detection asks to block the address. If its ownership record is missing, damaged or unreadable, CSM counts the address as local. During a read failure, blocking continues. CSM saves ownership changes separately and applies them when it can read the original record again.
 - An address on `c2_blocklist`, whatever finding asked for the block. A listed command-and-control server is where local processes connect, not a source of attacks. Other blocked addresses in its subnet still count. Such an address never counts toward a 30-day repeat-offender block either.
 
 An operator block that goes away and returns starts fresh history once CSM has seen it gone.
 
-Mail login spray blocks alone never block an IPv4 /24 that covers an address with [customer standing](#customer-standing). The threshold must then be met by other blocks. Each guessing address stays blocked. IPv6 spray blocks count toward their /64 without this check, because one /64 is treated as one source.
+If an IPv4 /24 covers an address with [customer standing](#customer-standing), other blocks must reach the threshold without help from mail login sprays. The individual blocks still apply. IPv6 spray blocks count toward their /64 without this check because one /64 is treated as one source.
+
+Each address counts once. If CSM first blocks an address for another reason, a later spray does not restart the earlier block's window. Once that window ends or a subnet block covers the earlier block, only the spray counts. CSM keeps this distinction after expiry, eviction and restart.
 
 A subnet block lasts `block_expiry`. While enough addresses of the range are still blocked, CSM blocks the range again after it ends.
 
@@ -409,7 +411,7 @@ CSM checks for earlier guesses when it receives a mail login. For webmail and cP
 
 Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 
-Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. On the older path, an ASN crawl block covering such an address lasts at most `block_expiry`. Challenges are exempt from the standing check.
+Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. On the older path, an IPv4 /24 covering such an address must reach the [subnet threshold](#subnet-blocking) without mail login sprays. An ASN crawl block covering a customer address lasts at most `block_expiry`. Challenges are exempt from the standing check.
 
 A block that standing permits lasts at most `block_expiry` however often it repeats. CSM checks standing again before granting a longer block, including on retries after a failed attempt. The [30-day repeat-offender block](#what-every-block-records) and the longer [incident blocks](firewall.md#incident-auto-block-escalation) do not apply to the address.
 

@@ -169,7 +169,15 @@ func TestNetblockSprayAloneSparesCustomerRange(t *testing.T) {
 		if len(blocker.subnets) != 0 {
 			t.Fatalf("subnets = %v, want none: ended spray blocks are still spray evidence", blocker.subnets)
 		}
+		cfg.AutoResponse.DryRun = nil
+		if notices := AutoBlockIPs(cfg, nil); len(notices) != 0 {
+			t.Fatalf("dry run proposed a block of a customer range: %+v", notices)
+		}
 		SetCustomerStanding(func(string) bool { return false })
+		if notices := AutoBlockIPs(cfg, nil); len(notices) != 1 || findDryRunSubnetNotice(notices, cidr) == nil || len(blocker.subnets) != 0 {
+			t.Fatalf("dry run after standing ended: notices=%+v subnets=%v", notices, blocker.subnets)
+		}
+		setAutoResponseLive(cfg)
 		AutoBlockIPs(cfg, nil)
 		if len(blocker.subnets) != 1 || blocker.subnets[0] != cidr {
 			t.Fatalf("subnets = %v, want the /24 once standing ended", blocker.subnets)
@@ -234,6 +242,56 @@ func TestNetblockCauseNamesNewestSprayRow(t *testing.T) {
 	AutoBlockIPs(cfg, nil)
 	if len(b.subnetIDs) != 1 || b.subnetIDs[0] != "spray" {
 		t.Fatalf("netblock IDs = %q, want the newest block spray", b.subnetIDs)
+	}
+}
+
+func TestNetblockCauseIgnoresAllowedSprayRow(t *testing.T) {
+	cfg := netblockWindowConfig(t)
+	b := newNetblockBlocker()
+	swapBlocker(t, b)
+	now := time.Now()
+	seed := &blockState{}
+	for i, ip := range []string{"198.51.100.10", "198.51.100.20", "198.51.100.30", "198.51.100.40"} {
+		b.live[ip] = struct{}{}
+		seed.IPs = append(seed.IPs, blockedIP{IP: ip, FindingID: ip, BlockedAt: now.Add(time.Duration(i-4) * time.Minute), LoginSpray: true})
+	}
+	b.allowed["198.51.100.40"] = true
+	saveBlockState(cfg.StatePath, seed)
+	wantCause(t, AutoBlockIPs(cfg, nil), "AUTO-NETBLOCK: ", alert.Cause{FindingID: "198.51.100.30"})
+}
+
+// A range lookup walks every known customer. Only ask when its answer
+// could change the decision.
+func TestNetblockSprayStandingLookups(t *testing.T) {
+	cfg := netblockWindowConfig(t)
+	cfg.WebServer.TrustedProxies = []string{"192.0.2.99"}
+	b := newNetblockBlocker()
+	swapBlocker(t, b)
+	old := customerStanding.Load()
+	t.Cleanup(func() { customerStanding.Store(old) })
+	var lookups []string
+	SetCustomerStanding(func(target string) bool {
+		lookups = append(lookups, target)
+		return true
+	})
+	seed := &blockState{}
+	for _, prefix := range []string{"192.0.2.", "198.51.100.", "203.0.113.", "2001:db8::"} {
+		for i := 1; i <= 3; i++ {
+			ip := fmt.Sprintf("%s%d", prefix, i)
+			b.live[ip] = struct{}{}
+			seed.IPs = append(seed.IPs, blockedIP{IP: ip, BlockedAt: time.Now(), LoginSpray: prefix != "198.51.100."})
+		}
+	}
+	// This range already qualifies on ordinary evidence alone.
+	b.live["198.51.100.4"] = struct{}{}
+	seed.IPs = append(seed.IPs, blockedIP{IP: "198.51.100.4", BlockedAt: time.Now(), LoginSpray: true})
+	saveBlockState(cfg.StatePath, seed)
+	AutoBlockIPs(cfg, nil)
+	if len(lookups) != 1 || lookups[0] != "203.0.113.0/24" {
+		t.Fatalf("standing lookups = %v, want only the eligible spray /24", lookups)
+	}
+	if len(b.subnets) != 2 || !contains(b.subnets, "198.51.100.0/24") || !contains(b.subnets, "2001:db8::/64") {
+		t.Fatalf("subnets = %v, want the ordinary /24 and the spray /64", b.subnets)
 	}
 }
 

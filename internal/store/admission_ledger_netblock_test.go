@@ -185,6 +185,14 @@ func TestNetblockLocalClaimCountsByItsArrival(t *testing.T) {
 		}
 	}
 	f.wantNetblock("claims", "203.0.113.0/24", "203.0.113.1", "203.0.113.2")
+
+	third := f.sprayRequest("203.0.113.3")
+	f.verifiedReq(third, time.Hour)
+	got := f.netblockRanges()
+	if len(got) != 1 || !got[0].Preview || got[0].Key.Target.Key() != "net:203.0.113.0/24" ||
+		!slices.Equal(got[0].Roots, []admission.EvidenceID{third.Primary}) {
+		t.Fatalf("ranges = %+v, want one preview on the spray block's evidence", got)
+	}
 }
 
 // A block whose entry is central never counts at its verification, even
