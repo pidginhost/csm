@@ -32,7 +32,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
 - PHP Shield blocks more web shells that let a request choose which PHP function runs.
 - A burst of blocks from one kind of attack no longer holds up blocks for other attacks.
-- Abuse reports include attacks found at startup or read late from logs, even when alerts are muted.
 
 ### Added
 
@@ -66,7 +65,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - SSH and FTP brute force and credential stuffing now reach the abuse database, as the documentation says.
 - Updates about known attackers keep going out after a server reaches the abuse database's daily limit for new addresses.
 - Abuse reports about attacks found in older log lines now give the time of the attack.
-- Abuse reports now respect each address's retry time independently, even after a restart.
+- Abuse reports now include attacks found while CSM starts.
 
 ## [4.25.0] - 2026-12-28
 
