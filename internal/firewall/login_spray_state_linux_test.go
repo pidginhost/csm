@@ -73,6 +73,30 @@ func TestLoginSprayDurableReplayIdentity(t *testing.T) {
 	}
 }
 
+type missingSprayAction struct{ ActionStore }
+
+func (missingSprayAction) ReadFirewallAction(string) (FirewallAction, error) {
+	return FirewallAction{}, ErrActionMissing
+}
+
+func TestLoginSprayReplayCannotAdmitOldLifetime(t *testing.T) {
+	e := &Engine{lifecycle: &Lifecycle{Store: missingSprayAction{}}}
+	req := ActionRequest{ID: "spray-retry", Target: "192.0.2.128", Automatic: true, TTL: 24 * time.Hour, LoginSpray: true}
+	if found, err := e.ReplayBlockIPRequest(req); found || err != nil {
+		t.Fatalf("absent request: found=%t, err=%v", found, err)
+	}
+	stored := req
+	stored.Operation = "block"
+	e.lifecycle.Store = replayLifecycleStore{action: FirewallAction{Request: normalizeActionRequest(stored), Phase: "verified"}}
+	if found, err := e.ReplayBlockIPRequest(req); !found || err != nil || e.stateCache == nil {
+		t.Fatalf("recorded request: found=%t, err=%v, cache refreshed=%t", found, err, e.stateCache != nil)
+	}
+	req.TTL = time.Hour
+	if _, err := e.ReplayBlockIPRequest(req); !errors.Is(err, ErrStateConflict) {
+		t.Fatalf("changed identity replayed: %v", err)
+	}
+}
+
 func TestBlockedEntriesPreserveLoginSpray(t *testing.T) {
 	at := time.Now().UTC()
 	row := sprayRow("192.0.2.123", at, time.Hour)

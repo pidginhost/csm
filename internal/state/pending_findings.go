@@ -41,7 +41,8 @@ type pendingFinding struct {
 	// ResponseMailLoginFailure keeps mail reputation hits in mail incidents.
 	ResponseMailLoginFailure bool `json:"response_mail_login_failure,omitempty"`
 	// ResponseBlockTTL keeps a spray block's own length.
-	ResponseBlockTTL time.Duration `json:"response_block_ttl,omitempty"`
+	ResponseBlockTTL         time.Duration `json:"response_block_ttl,omitempty"`
+	ResponseSprayBreadthOnly bool          `json:"response_spray_breadth_only,omitempty"`
 	// ResponseLoginAccount keeps the authenticated login name that customer
 	// history reads.
 	ResponseLoginAccount string `json:"response_login_account,omitempty"`
@@ -88,7 +89,8 @@ func toPendingRecords(findings []alert.Finding) []pendingFinding {
 	for i, f := range findings {
 		records[i] = pendingFinding{Finding: f, LogReplayAt: f.LogReplayAt, ResponseCIDRs: f.CIDRs, ResponseSprayTargets: f.SprayTargets, ResponseClaims: f.Claims,
 			ResponseSprayConstituents: pendingConstituents(f.SprayConstituents), ResponseCause: f.Cause, ResponseMailLoginFailure: f.MailLoginFailure,
-			ResponseBlockTTL: f.BlockTTL, ResponseLoginAccount: f.LoginAccount, ResponseAttribution: f.Attribution,
+			ResponseBlockTTL: f.BlockTTL, ResponseSprayBreadthOnly: f.SprayBreadthOnly,
+			ResponseLoginAccount: f.LoginAccount, ResponseAttribution: f.Attribution,
 			ScanCarryForward: f.ScanCarryForward, ResponseFileIdentity: f.FileResponseIdentity, SiteBinding: f.Site}
 		// An unencodable expiry costs only its intel, not the whole batch.
 		if f.Intel != nil {
@@ -122,6 +124,7 @@ func fromPendingRecords(records []pendingFinding) []alert.Finding {
 		findings[i].Cause = r.ResponseCause
 		findings[i].MailLoginFailure = r.ResponseMailLoginFailure
 		findings[i].BlockTTL = r.ResponseBlockTTL
+		findings[i].SprayBreadthOnly = r.ResponseSprayBreadthOnly
 		findings[i].LoginAccount = r.ResponseLoginAccount
 		findings[i].Attribution = r.ResponseAttribution
 		findings[i].ScanCarryForward = r.ScanCarryForward

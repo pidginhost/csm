@@ -38,6 +38,9 @@ type AuditRow struct {
 	// CentralOnly is supplied at delivery from the candidate retained until
 	// acknowledgement. It is not part of the persisted outbox format.
 	CentralOnly bool `json:"-"`
+	// CustomerTTL comes from the same retained candidate. An incident
+	// can settle after the address has already lost its standing.
+	CustomerTTL time.Duration `json:"-"`
 	Attempt     Attempt
 	// Transition is the candidate's transition count after this step.
 	Transition uint32

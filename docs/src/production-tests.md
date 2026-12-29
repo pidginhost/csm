@@ -13,11 +13,13 @@ Both jobs retain artifacts for one year and are explicit dependencies of publica
 - It runs the pinned linter and security analyzer with all shipped tags. The analyzer flags file reads where the caller chooses the path. The scanning APIs do that on purpose, so they keep documented exceptions.
 - Its rule trust checks cover every accepted filename extension, regardless of letter case.
 
-Run the same gate in a suitable Linux image with:
+Run the production race suite in a Linux image with the required libraries.
 
 ```bash
-scripts/production-tests.sh portable
+CSM_TEST_PARALLEL_PACKAGES=8 bash scripts/production-tests.sh portable
 ```
+
+Then run the [rule scan timing checks](development.md#rule-scan-time-budget) on their own. The job requires both runs to pass.
 
 ### What each gate records
 

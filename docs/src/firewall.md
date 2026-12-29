@@ -428,6 +428,8 @@ An incident can request a block more than once. CSM requests a new block wheneve
 | second | 7 days |
 | third and later | 30 days |
 
+An address with [customer standing](auto-response.md#customer-standing) gets the first lifetime every time.
+
 The 30-day block is re-requested each time it lapses while the incident stays active. A ladder from an older build that holds a permanent block keeps it. Concurrent findings still collapse into one firewall call. A declined or dry-run request is not recorded, so it can retry.
 
 Incident and spray blocks need a finding that identified the address as a threat within the past two hours. The age starts at observation. If the evidence expires before the request, the next qualifying finding can still trigger the block.
@@ -441,10 +443,10 @@ The lifetimes in the table are what the older blocking path applies. Admission f
 - An unknown outcome that outlasts `auto_response.block_expiry` is checked once that time has passed since the block was reserved, and frees its slot when nothing of it remains. Shortening the lease brings this check forward. If the firewall still holds the block, recovery checks again at its original expiry.
 - When a block might have evicted another admission block, early retirement releases only the new block's slot. The earlier block stays claimed until its own expiry.
 - When several requests for one address wait together, the block lasts as long as the longest request admission applies. A request it only previews never lengthens the block.
-- A retry keeps an earlier attempt's absolute expiry, even after the cap is lowered.
+- A retry keeps its earlier expiry unless customer standing limits it to a shorter block. The incident records the expiry the firewall applied.
 - It does not turn a non-positive lifetime into a permanent block.
 - The older path never lengthens a block that admission applied while it stands.
-- With `permblock` on, admission can extend a repeat offender's next block to 30 days if the episode permits the full extension. When the long-block slots are full, the ordinary expiry applies.
+- With `permblock` on, admission can extend a repeat offender's next block to 30 days if the episode permits the full extension. When the long-block slots are full, or the address has customer standing, the ordinary expiry applies.
 
 ### When the ladder resets
 

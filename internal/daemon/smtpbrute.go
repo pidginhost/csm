@@ -333,27 +333,28 @@ func (t *smtpAuthTracker) RecordObserved(ip, account string, obs alert.Observati
 // RecordFailure is RecordObserved for a failure whose log said whether the
 // mailbox exists.
 func (t *smtpAuthTracker) RecordFailure(ip, account string, exist mailboxExistence, obs alert.Observation) []alert.Finding {
-	return t.recordFailure(ip, account, exist, obs, true, nil)
+	return t.recordFailure(ip, account, exist, obs, obs.ObservedAt, true, nil)
 }
 
 // RecordResolvedFailure is RecordFailure with the mailbox the failure resolved
 // to: spray memory counts it against mb, the tracker against the typed account.
-func (t *smtpAuthTracker) RecordResolvedFailure(ip, account string, mb sprayMailbox, obs alert.Observation) []alert.Finding {
-	return t.recordFailure(ip, account, mb.exist, obs, true, []string{mb.name})
+// Exim dates the failure separately from the time the file reader saw it.
+func (t *smtpAuthTracker) RecordResolvedFailure(ip, account string, mb sprayMailbox, obs alert.Observation, logged time.Time) []alert.Finding {
+	return t.recordFailure(ip, account, mb.exist, obs, logged, true, []string{mb.name})
 }
 
 // RecordAmbiguousFailure is RecordFailure for a failure whose pending
 // answers named different mailboxes. It counts with no mailbox, and the
 // spray memory gets the names claimed during pairing, existence unknown.
 func (t *smtpAuthTracker) RecordAmbiguousFailure(ip string, names []string, obs alert.Observation) []alert.Finding {
-	return t.recordFailure(ip, "", mailboxExistenceUnknown, obs, true, names)
+	return t.recordFailure(ip, "", mailboxExistenceUnknown, obs, obs.ObservedAt, true, names)
 }
 
 // RecordTemporaryFailure is RecordObserved for a failure the MTA answered
 // with a temporary reply: the auth backend, not the password, failed. It
 // counts as before but is never spray evidence.
 func (t *smtpAuthTracker) RecordTemporaryFailure(ip, account string, obs alert.Observation) []alert.Finding {
-	return t.recordFailure(ip, account, mailboxExistenceUnknown, obs, false, nil)
+	return t.recordFailure(ip, account, mailboxExistenceUnknown, obs, obs.ObservedAt, false, nil)
 }
 
 // RecordHiddenFailure counts a failure whose client cannot be told from an
@@ -383,7 +384,7 @@ func (t *smtpAuthTracker) RecordHiddenFailure(peers string) []alert.Finding {
 	}}
 }
 
-func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExistence, obs alert.Observation, credential bool, names []string) []alert.Finding {
+func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExistence, obs alert.Observation, logged time.Time, credential bool, names []string) []alert.Finding {
 	if ip == "" {
 		return nil
 	}
@@ -535,7 +536,7 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 		var v *sprayVerdict
 		for _, name := range names {
 			// Every name is evidence; one failure still raises one verdict.
-			if nv := t.spray.trackerFailure(ip, name, exist, e.episodeStart, max(t.window, t.slowWindow), &t.outage); v == nil {
+			if nv := t.spray.trackerFailure(ip, name, exist, logged, e.episodeStart, max(t.window, t.slowWindow), &t.outage); v == nil {
 				v = nv
 			}
 		}
@@ -545,6 +546,7 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 			// way. A per-IP block above already covers this address, unless
 			// the spray block carries its own length and takes its place.
 			perIPBlock := slices.IndexFunc(findings, func(p alert.Finding) bool { return p.Check == "smtp_bruteforce" })
+			f.SprayBreadthOnly = f.BlockTTL > 0 && v.breadthOnly(perIPBlock)
 			switch {
 			case f.Check != "smtp_bruteforce" || perIPBlock < 0:
 				findings = append(findings, f)
@@ -670,17 +672,12 @@ func (t *smtpAuthTracker) RecordSuccess(ip, account string) (findings []alert.Fi
 // earns no customer standing or spray trust, as during an auth outage. It can
 // still raise a crack alert, which withdraws nothing.
 func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src loginSource, trusted bool) (findings []alert.Finding) {
-	// Registered before t.mu so it runs after unlock: the customer set takes
-	// its own lock. Only a login that counts toward this tracker's login standing
-	// earns customer standing; any other is recorded without it.
-	earned := false
+	// Decide trust while both protocols serialize logins, but update the
+	// customer set after unlocking.
+	trust := customerSummaryOnly
 	if trusted {
 		defer func() {
-			if earned {
-				t.knownCustomers.NoteTrusted(ip, knownCustomerSMTP, account, at, src)
-			} else {
-				t.knownCustomers.Note(ip, knownCustomerSMTP, account, at, src)
-			}
+			t.knownCustomers.note(ip, knownCustomerSMTP, account, at, src, trust)
 		}()
 	}
 	if ip == "" {
@@ -753,8 +750,8 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 	// spray memory still calls clean. An address that had standing when the
 	// failures began is the owner.
 	if clean && trusted && learn {
-		if (!failed && failures == 0) || t.standing.Has(ip, mailbox, since) {
-			earned = t.standing.Note(ip, mailbox, at)
+		if (!failed && failures == 0 || t.standing.Has(ip, mailbox, since)) && t.standing.Note(ip, mailbox, at) {
+			trust = t.spray.mailLoginTrust(ip, mailbox, now)
 		}
 		if t.mail != nil && !established {
 			t.noteFreshLogin(ip, crackKey, now, cutoff, generation)

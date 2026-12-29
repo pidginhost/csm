@@ -67,9 +67,15 @@ func (d *deferredClaims) request(r deferredRequest) {
 	if !r.valid() {
 		return
 	}
-	for _, old := range d.Requests {
+	for i, old := range d.Requests {
 		if old.IP == r.IP && old.ActionID == r.ActionID && old.BlockedAt.Equal(r.BlockedAt) &&
 			old.ExpiresAt.Equal(r.ExpiresAt) && old.Claim.EngineStart.Equal(r.Claim.EngineStart) {
+			// A second sighting can rule out extension of the original
+			// claim, but must never add another strike.
+			if r.Claim.Customer && !old.Claim.Customer {
+				d.Requests[i].Claim.Customer = true
+				d.dirty = true
+			}
 			return
 		}
 	}
@@ -94,7 +100,10 @@ func (d *deferredClaims) claimLegacy(state *blockState, blocker IPBlocker, ip st
 	if !current {
 		return
 	}
-	r := deferredRequest{IP: ip, BlockedAt: latest.BlockedAt, ExpiresAt: latest.ExpiresAt, Claim: localBlockClaim{At: now, Cause: cause}}
+	r := deferredRequest{
+		IP: ip, BlockedAt: latest.BlockedAt, ExpiresAt: latest.ExpiresAt,
+		Claim: localBlockClaim{At: now, Cause: cause, Customer: CustomerStanding(ip)},
+	}
 	if entry != nil {
 		r.Claim.EngineStart, r.EngineReason = entry.BlockedAt, entry.Reason
 	}
@@ -174,14 +183,17 @@ func (d *deferredClaims) merge(path string, cb *centralBlocks) error {
 			return errors.New("invalid deferred local claim")
 		}
 		c, ok := cb.IPs[r.IP]
-		if !ok || c.Local != nil || !c.ExpiresAt.Equal(r.ExpiresAt) {
+		if !ok || !c.ExpiresAt.Equal(r.ExpiresAt) {
 			continue
 		}
-		if r.ActionID == "" {
+		switch {
+		case r.ActionID == "":
 			if c.Admission || !r.BlockedAt.Equal(c.BlockedAt) || (!r.Claim.EngineStart.IsZero() && r.EngineReason != c.Reason) {
 				continue
 			}
-		} else {
+		case c.Local != nil:
+			continue
+		default:
 			matches, err := c.matchesAdmissionClaim(r.IP, r.ActionID, r.ExpiresAt, firewallRows)
 			if err != nil {
 				return err
@@ -190,7 +202,14 @@ func (d *deferredClaims) merge(path string, cb *centralBlocks) error {
 				continue
 			}
 		}
-		c.Local = &r.Claim
+		if c.Local != nil {
+			if !r.Claim.Customer || !c.Local.EngineStart.Equal(r.Claim.EngineStart) {
+				continue
+			}
+			c.Local.Customer = true
+		} else {
+			c.Local = &r.Claim
+		}
 		cb.put(r.IP, c)
 	}
 	return nil

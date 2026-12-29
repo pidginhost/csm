@@ -52,6 +52,14 @@ type ApplyBlockRequest struct {
 	// Check names the check behind the block for a path that kept neither
 	// a root nor its finding, as a challenge routed without admission.
 	Check string
+	// OnCustomerExpiry reports a shorter incident request before it
+	// reaches admission or the firewall. It must not acquire locks.
+	OnCustomerExpiry func(time.Duration)
+	// A loss of standing during the firewall call cannot extend this block.
+	customer bool
+	// Scan retries can have an admitted action under the previous policy.
+	previousTTL      time.Duration
+	sprayBreadthOnly bool
 }
 
 // originatingCheck is the check whose switch gates the block: the root's,
@@ -72,6 +80,8 @@ func (req ApplyBlockRequest) originatingCheck() string {
 type ApplyBlockResult struct {
 	Outcome  firewall.BlockOutcome
 	Findings []alert.Finding
+	// A scan retry must keep the lifetime of the action it actually sent.
+	actionTTL time.Duration
 }
 
 // ErrNoIPBlocker is returned when no firewall engine is wired. Callers must
@@ -122,6 +132,7 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	if !cfg.AutoResponse.Enabled || !cfg.AutoResponse.BlockIPs || !CheckResponseEnabled(cfg, req.originatingCheck()) {
 		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, ErrAutoBlockDisabled
 	}
+	req.limitCustomerBlock(cfg)
 	if err := respondDerived(req, cfg); err != nil {
 		res := ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}
 		if errors.Is(err, errBlockAdmitted) {
@@ -472,7 +483,7 @@ func RecordAdmissionClaims(cfg *config.Config, notices []admission.BlockClaim) {
 		}
 		if c.Local == nil {
 			matched[ip] = c
-		} else if _, _, done := settleClaimStrike(cfg, nil, ip, c, true, nil, work.progress); !done {
+		} else if _, _, done := claims.settleClaimStrike(cfg, nil, ip, c, true, nil, work.progress); !done {
 			// A scan stamped this claim; its replay owns the strike.
 			continue
 		}
@@ -508,14 +519,19 @@ func RecordAdmissionClaims(cfg *config.Config, notices []admission.BlockClaim) {
 
 // permBlockStrike counts a temporary block of ip toward repeat-offender
 // escalation and returns its tracker when a long block is due. A listed
-// C2 server is no offender.
+// C2 server is no offender. A customer's address is counted, but its blocks
+// keep their length.
 func permBlockStrike(cfg *config.Config, ip string, progress func()) *permBlockTracker {
 	if !cfg.AutoResponse.PermBlock || c2Listed(cfg, ip) {
 		return nil
 	}
 	count, interval := PermBlockLimits(cfg)
 	progress()
-	return checkPermBlockEscalation(cfg.StatePath, ip, count, interval)
+	tracker := checkPermBlockEscalation(cfg.StatePath, ip, count, interval)
+	if CustomerStanding(ip) {
+		return nil
+	}
+	return tracker
 }
 
 // PermBlockLimits is the configured repeat-offender count and interval.
@@ -543,6 +559,57 @@ type durableActionBlocker interface {
 	requestBlocker
 }
 
+// A queued spray or incident can predate the address gaining standing.
+func (req *ApplyBlockRequest) limitCustomerBlock(cfg *config.Config) {
+	ordinary := cfg.BlockExpiryDuration()
+	if !req.customer && (req.LoginSpray || req.TTL > ordinary || cfg.AutoResponse.PermBlock) {
+		req.customer = CustomerStanding(req.IP)
+	}
+	if req.customer {
+		if req.LoginSpray && req.TTL > 0 {
+			// The detector also uses the ordinary length when it already
+			// knows the customer, regardless of the spray setting.
+			req.TTL = ordinary
+		} else if req.TTL > ordinary {
+			req.TTL = ordinary
+			if req.OnCustomerExpiry != nil {
+				req.OnCustomerExpiry(ordinary)
+			}
+		}
+	}
+}
+
+func (req ApplyBlockRequest) durableAction() firewall.ActionRequest {
+	return firewall.ActionRequest{
+		ID: req.ActionID, Operation: "block", Target: req.IP, Reason: req.EngineReason,
+		Source: req.Source, FindingID: req.FindingID, TTL: req.TTL, Actor: "daemon", Automatic: true,
+		LoginSpray: req.LoginSpray,
+	}
+}
+
+// The lifetime is part of the durable identity. Recover an admitted action
+// as-is, but never submit its old lifetime for a new block.
+func (req ApplyBlockRequest) recoverCustomerBlock(blocker IPBlocker, advisory bool) (bool, error) {
+	if req.previousTTL == 0 || (!advisory && req.previousTTL == req.TTL) {
+		return false, nil
+	}
+	recovery, ok := blocker.(interface {
+		ReplayBlockIPRequest(firewall.ActionRequest) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	old := req.durableAction()
+	old.TTL = req.previousTTL
+	found, err := recovery.ReplayBlockIPRequest(old)
+	// A crash can leave the shortened action ahead of the queue.
+	// BlockIPRequest will verify that exact identity.
+	if !advisory && errors.Is(err, firewall.ErrStateConflict) {
+		return false, nil
+	}
+	return found, err
+}
+
 // applyBlockLocked performs one block attempt plus the evidence bookkeeping
 // a live outcome requires. The caller holds blockStateMu and owns loading
 // and saving state and claims. It writes no stderr lines for live blocks -
@@ -550,6 +617,18 @@ type durableActionBlocker interface {
 // dispatching them.
 func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, req ApplyBlockRequest, progress func(), observe func(error)) (ApplyBlockResult, error) {
 	progress()
+	req.limitCustomerBlock(cfg)
+	advisory := req.customer && req.sprayBreadthOnly
+	if recovered, err := req.recoverCustomerBlock(blocker, advisory); recovered || err != nil {
+		observe(err)
+		observeBlockOutcome(firewall.BlockOutcomeNoop, err, req.Source)
+		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop, actionTTL: req.previousTTL}, err
+	}
+	if advisory {
+		observe(nil)
+		f := customerSprayAdvisory(req.IP, alert.Finding{Check: req.Check, Message: req.Reason, Timestamp: autoBlockNow()})
+		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop, Findings: []alert.Finding{f}}, nil
+	}
 	var outcome firewall.BlockOutcome
 	var err error
 	durableOutcome := false
@@ -565,11 +644,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 			}
 			admission = &firewall.ScanAdmission{Window: autoBlockNow().Format("2006-01-02T15"), Limit: limit}
 		}
-		outcome, err = durable.BlockIPRequest(firewall.ActionRequest{
-			ID: req.ActionID, Operation: "block", Target: req.IP, Reason: req.EngineReason,
-			Source: req.Source, FindingID: req.FindingID, TTL: req.TTL, Actor: "daemon", Automatic: true,
-			LoginSpray: req.LoginSpray,
-		}, admission)
+		outcome, err = durable.BlockIPRequest(req.durableAction(), admission)
 	} else if rb, ok := blocker.(requestBlocker); ok && req.LoginSpray {
 		// The request BlockIPOutcomeWithFindingID sends, plus the flag the
 		// engine needs to tag the row.
@@ -582,7 +657,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	}
 	observe(err)
 	observeBlockOutcome(outcome, err, req.Source)
-	res := ApplyBlockResult{Outcome: outcome}
+	res := ApplyBlockResult{Outcome: outcome, actionTTL: req.TTL}
 	verifiedAuditPending := durableOutcome && outcome == firewall.BlockOutcomeLive && errors.Is(err, firewall.ErrActionAuditPending)
 	if err != nil && !verifiedAuditPending {
 		return res, err
@@ -678,7 +753,7 @@ func repeatBlockNotice(ip, escalation string) alert.Finding {
 func repeatBlockDeadline(cfg *config.Config, blocker IPBlocker, req ApplyBlockRequest, blockedAt time.Time, progress func()) (time.Time, string) {
 	expiresAt := blockedAt.Add(req.TTL)
 	tracker := permBlockStrike(cfg, req.IP, progress)
-	if tracker == nil {
+	if tracker == nil || req.customer {
 		return expiresAt, ""
 	}
 	var notice string

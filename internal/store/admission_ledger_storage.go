@@ -472,10 +472,33 @@ func (q *queueTx) unname(id admission.EvidenceID) error {
 	return deleteEvidence(q.tx, id)
 }
 
+// A shortened retry can leave an earlier failed action in firewall state.
+// The first attempt has the latest possible expiry in the chain.
+func historyEligible(tx *bolt.Tx, id admission.CandidateID, c admission.Candidate, ended time.Time) (time.Time, error) {
+	expires := c.ExpiresAt
+	for _, limit := range c.CustomerLimits[1:] {
+		if limit == 0 {
+			continue
+		}
+		first, err := admission.NewAttempt(id, 1)
+		if err != nil {
+			return time.Time{}, admission.ErrCorruptRecord
+		}
+		a, err := loadAttempt(tx, first.ID)
+		if err != nil {
+			return time.Time{}, corruptRecord(err)
+		}
+		expires = a.ExpiresAt
+		break
+	}
+	eligible, _ := admission.HistoryTimes(ended, expires, admission.HistoryUntilExpiry(c))
+	return eligible, nil
+}
+
 // ended records a candidate that has just ended. One that ended before any
 // attempt is not history: it takes the next ended position, and only the
 // newest are kept. An admitted one's history is dated: it may be retired
-// after the review window and, if verified, its effect's lifetime; an
+// after the review window and all possible firewall rows have expired. An
 // unresolved outcome is pinned in the recovery reserve instead.
 func (q *queueTx) ended(id admission.CandidateID, c admission.Candidate) error {
 	if c.Attempts > 0 {
@@ -488,8 +511,8 @@ func (q *queueTx) ended(id admission.CandidateID, c admission.Candidate) error {
 		}
 		h.Ended = q.now
 		if c.State == admission.StateUnknown {
-			s, err := q.storageState()
-			if err != nil {
+			var s *admission.StorageState
+			if s, err = q.storageState(); err != nil {
 				return err
 			}
 			if *s, err = s.PinHistory(h.General, h.Reserved); err != nil {
@@ -499,8 +522,8 @@ func (q *queueTx) ended(id admission.CandidateID, c admission.Candidate) error {
 				return err
 			}
 			h.Pinned, q.storageDirty = true, true
-		} else {
-			h.Eligible, _ = admission.HistoryTimes(q.now, c.ExpiresAt, admission.HistoryUntilExpiry(c))
+		} else if h.Eligible, err = historyEligible(q.tx, id, c, q.now); err != nil {
+			return err
 		}
 		return putHistoryEntry(q.tx, id, h)
 	}
@@ -1245,14 +1268,18 @@ func proveStorageLinks(tx *bolt.Tx) error {
 				// until expiry; such an entry keeps its time. The live
 				// start released a preview's history at its own time; a
 				// ledger without one has none.
-				eligible, _ := admission.HistoryTimes(h.Ended, c.ExpiresAt, admission.HistoryUntilExpiry(c))
+				eligible, historyErr := historyEligible(tx, admission.CandidateID(k), c, h.Ended)
+				if historyErr != nil {
+					return historyErr
+				}
 				earlier, _ := admission.HistoryTimes(h.Ended, c.ExpiresAt, c.State == admission.StateVerified)
+				legacy := c.CustomerLimits == [admission.MaxAttempts]time.Duration{} && h.Eligible.Equal(earlier)
 				switch {
 				case h.Released:
 					if proofErr := proveReleasedHistory(tx, c, h); proofErr != nil {
 						return proofErr
 					}
-				case !h.Eligible.Equal(eligible) && !h.Eligible.Equal(earlier):
+				case !h.Eligible.Equal(eligible) && !legacy:
 					return admission.ErrCorruptRecord
 				}
 			}
