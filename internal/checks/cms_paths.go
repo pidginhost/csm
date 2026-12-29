@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 var errCMSOutsideHome = errors.New("site directory leads outside its account")
@@ -171,8 +173,8 @@ func openAccountDirectory(path string) (*tenantDirectory, error) {
 // links made on the destination disk. All lookups below it are relative
 // to the same descriptor, including while resolving a chain of aliases.
 type cmsHome struct {
-	logical string
-	*os.Root
+	logical, physical string
+	*safepath.Dir
 }
 
 func openCMSHome(home string) (*cmsHome, error) {
@@ -180,11 +182,13 @@ func openCMSHome(home string) (*cmsHome, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(physical)
+	// A writable volume can change after the walk. The physical path
+	// must still consist entirely of directories when we pin the home.
+	root, err := safepath.OpenDirNoFollow(physical)
 	if err != nil {
 		return nil, err
 	}
-	return &cmsHome{logical: home, Root: root}, nil
+	return &cmsHome{logical: home, physical: physical, Dir: root}, nil
 }
 
 // Discovery retains the account name, while PHP uses the physical
@@ -202,14 +206,14 @@ func resolveCMSSite(home, rel string) (logical, physical string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	return filepath.Join(home, dir), filepath.Join(h.Name(), dir), nil
+	return filepath.Join(home, dir), filepath.Join(h.physical, dir), nil
 }
 
 // A shared home can have several absolute names. Only the operator's
 // part of an alternate name may be resolved outside the pinned home.
 // Do not look up any descendants until the home itself agrees.
 func (h *cmsHome) siteTarget(target string) (string, error) {
-	for _, home := range []string{h.logical, h.Name()} {
+	for _, home := range []string{h.logical, h.physical} {
 		if rest, ok := strings.CutPrefix(target+"/", home+"/"); ok {
 			return rest, nil
 		}
@@ -226,16 +230,16 @@ func (h *cmsHome) siteTarget(target string) (string, error) {
 			// A relative link may climb past the volume and come back
 			// by another name. Only the physical ancestors of the
 			// pinned home are already known to contain no links.
-			if !isPathWithinOrEqual(h.Name(), parent) {
+			if !isPathWithinOrEqual(h.physical, parent) {
 				return "", errCMSOutsideHome
 			}
 			parent = filepath.Dir(parent)
 			continue
 		}
 		path := filepath.Join(parent, part)
-		if potentialAccountRoot(roots, parent) || parent == filepath.Dir(h.Name()) {
+		if potentialAccountRoot(roots, parent) || parent == filepath.Dir(h.physical) {
 			physical, err := resolveAccountHome(path)
-			if err == nil && physical == h.Name() {
+			if err == nil && physical == h.physical {
 				return rest, nil
 			}
 			if rest == "" && parent == filepath.Dir(h.logical) && webRootAbsent(err) {
@@ -246,6 +250,32 @@ func (h *cmsHome) siteTarget(target string) (string, error) {
 		parent = path
 	}
 	return "", errCMSOutsideHome
+}
+
+// siteLink returns an empty target for a directory. Only the next name
+// may be a link. A previously checked parent may have changed since then.
+func (h *cmsHome) siteLink(dir, name string) (string, error) {
+	parent := h.Dir
+	if dir != "." {
+		var err error
+		parent, err = h.Walk(dir)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = parent.Close() }()
+	}
+	info, err := parent.Stat(name)
+	if errors.Is(err, syscall.ELOOP) {
+		target, linkErr := parent.Readlink(name)
+		if linkErr != nil {
+			return "", errFileChanged
+		}
+		return target, nil
+	}
+	if err == nil && !info.IsDir() {
+		return "", errCMSNotDirectory
+	}
+	return "", err
 }
 
 func (h *cmsHome) directory(rel string) (string, error) {
@@ -260,7 +290,7 @@ func (h *cmsHome) directory(rel string) (string, error) {
 			continue
 		case "..":
 			if dir == "." {
-				rel, err = h.siteTarget(filepath.Dir(h.Name()) + "/" + rel)
+				rel, err = h.siteTarget(filepath.Dir(h.physical) + "/" + rel)
 				if err != nil {
 					return "", err
 				}
@@ -273,27 +303,20 @@ func (h *cmsHome) directory(rel string) (string, error) {
 		if InJailMount(filepath.Join(h.logical, entry)) {
 			return "", errCMSOutsideHome
 		}
-		info, err := h.Lstat(entry)
+		target, err := h.siteLink(dir, part)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return "", fmt.Errorf("%w: %w", errWPDocrootMissing, err)
 			}
 			return "", err
 		}
-		if info.IsDir() {
+		if target == "" {
 			dir = entry
 			continue
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			return "", errCMSNotDirectory
 		}
 		links++
 		if links > 40 {
 			return "", &os.PathError{Op: "readlink", Path: entry, Err: syscall.ELOOP}
-		}
-		target, err := h.Readlink(entry)
-		if err != nil {
-			return "", errFileChanged
 		}
 		if filepath.IsAbs(target) {
 			target, err = h.siteTarget(target)

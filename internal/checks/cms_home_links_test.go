@@ -584,7 +584,8 @@ func TestCMSOpenVolumeWithoutLinksIsRead(t *testing.T) {
 			fileOwnerTrusted = func(info os.FileInfo) bool { return info.Name() != tc.foreign && trusted(info) }
 			t.Cleanup(func() { fileOwnerTrusted = trusted })
 			ctx, gaps := withCoveragePathCollector(t.Context())
-			if got := wpInstalls(ctx, "db_content"); len(got) != 1 || len(gaps.unreadSites("db_content")) != 0 {
+			want := filepath.Join(volume, "alice/public_html/wp-config.php")
+			if got := wpInstalls(ctx, "db_content"); len(got) != 1 || got[0].ConfigPath != want || len(gaps.unreadSites("db_content")) != 0 {
 				t.Errorf("found %v with gaps %v, want Alice's site", got, gaps.unreadSites("db_content"))
 			}
 			if got, ok := joomlaVerifyInstalls(t.Context(), "alice"); !ok || len(got) != 1 {
@@ -593,8 +594,83 @@ func TestCMSOpenVolumeWithoutLinksIsRead(t *testing.T) {
 			// Someone else could have moved a link here.
 			linked := filepath.Join(volume, "linked")
 			wpDiscoverySymlink(t, "../disk/moved", linked)
-			if got, err := resolveAccountHome(linked); err == nil {
-				t.Errorf("a link in an open volume resolved to %s", got)
+			withMockOS(t, &mockOS{lstat: os.Lstat, readlink: func(path string) (string, error) {
+				t.Errorf("read a link in an open volume: %s", path)
+				return os.Readlink(path)
+			}})
+			if got, err := resolveAccountHome(linked); !errors.Is(err, os.ErrInvalid) {
+				t.Errorf("link in an open volume resolved to %q, %v, want refusal", got, err)
+			}
+		})
+	}
+}
+
+// A link in the volume still counts when the walk reaches the home.
+func TestCMSLinkedVolumeRequiresProtectedHome(t *testing.T) {
+	base := writeConfigTree(t, map[string]string{"disk/alice/public_html/wp-config.php": ""})
+	volume := filepath.Join(base, "home")
+	disk := filepath.Join(base, "disk")
+	home := filepath.Join(volume, "alice")
+	wpDiscoverySymlink(t, "disk", volume)
+	withAccountHomeRoots(t, volume)
+	withMockOS(t, realOS{})
+	trusted := fileOwnerTrusted
+	fileOwnerTrusted = func(info os.FileInfo) bool { return info.Name() != "alice" && trusted(info) }
+	t.Cleanup(func() { fileOwnerTrusted = trusted })
+	if got, err := resolveAccountHome(home); err != nil || got != filepath.Join(disk, "alice") {
+		t.Fatalf("protected home resolved to %q, %v", got, err)
+	}
+	for _, mode := range []os.FileMode{0o775, os.ModeSticky | 0o777} {
+		if err := os.Chmod(disk, mode); err != nil {
+			t.Fatal(err)
+		}
+		// The sticky bit protects the operator's entries, but Alice
+		// can still replace her directory inside the linked volume.
+		got, err := resolveAccountHome(volume)
+		if mode&os.ModeSticky != 0 {
+			if err != nil || got != disk {
+				t.Fatalf("sticky volume resolved to %q, %v, want %s", got, err, disk)
+			}
+		} else if !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("link to a group-writable volume resolved to %q, %v, want refusal", got, err)
+		}
+		if got, err = resolveAccountHome(home); !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("home in linked volume with mode %v resolved to %q, %v, want refusal", mode, got, err)
+		}
+	}
+}
+
+// A writable parent lets the entry change between the last lookup and
+// the open. Even a link back to the same directory needs a protected route.
+func TestCMSHomeChangedBeforeOpen(t *testing.T) {
+	for _, entry := range []string{"home", "home/alice"} {
+		t.Run(entry, func(t *testing.T) {
+			base := writeConfigTree(t, map[string]string{"home/alice/public_html/wp-config.php": ""})
+			volume := filepath.Join(base, "home")
+			home := filepath.Join(volume, "alice")
+			replace := filepath.Join(base, entry)
+			if err := os.Chmod(filepath.Dir(replace), 0o777); err != nil { // #nosec G302 -- model a writable parent in the test tree.
+				t.Fatal(err)
+			}
+			withAccountHomeRoots(t, volume)
+			changed := false
+			withMockOS(t, &mockOS{readlink: os.Readlink, open: os.Open, lstat: func(path string) (os.FileInfo, error) {
+				info, err := os.Lstat(path)
+				if err == nil && path == home && !changed {
+					if renameErr := os.Rename(replace, replace+".old"); renameErr != nil {
+						t.Fatal(renameErr)
+					}
+					wpDiscoverySymlink(t, filepath.Base(replace)+".old", replace)
+					changed = true
+				}
+				return info, err
+			}})
+			_, site, err := resolveCMSSite(home, "public_html")
+			if !changed {
+				t.Fatal("home lookup did not run")
+			}
+			if err == nil || errors.Is(err, errWPDocrootMissing) || errors.Is(err, errCMSNotDirectory) {
+				t.Errorf("changed route resolved to %q, %v, want an unread site", site, err)
 			}
 		})
 	}
