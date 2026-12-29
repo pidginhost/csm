@@ -45,7 +45,7 @@ func TestNetblockC2AddressValues(t *testing.T) {
 					if current[tc.ip] != (mode == "operator permanent fallback") {
 						t.Fatal("fixture did not exercise the cached membership fallback")
 					}
-					counts := netblockCounts(cfg, h, current, cached, now, time.Hour)
+					counts, _ := netblockCounts(cfg, h, current, cached, now, time.Hour)
 					if listed {
 						if len(counts) != 0 {
 							t.Fatalf("listed address counted: %v", counts)

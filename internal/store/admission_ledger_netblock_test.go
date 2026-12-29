@@ -78,10 +78,9 @@ func (f *ledgerFixture) sprayRequest(addr string) admission.CandidateRequest {
 	return req
 }
 
-// Verified address blocks count toward their source range. A block
-// central intelligence alone placed, an IPv4 mail login spray block and a
-// block of a listed C2 server do not; an IPv6 spray block counts toward
-// its /64.
+// Verified address blocks count toward their source range, mail login
+// spray blocks included. A block central intelligence alone placed and a
+// block of a listed C2 server do not.
 func TestNetblockIndexCountsVerifiedBlocks(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.l.SetNetblockPolicy(netblockOn(3))
@@ -93,7 +92,7 @@ func TestNetblockIndexCountsVerifiedBlocks(t *testing.T) {
 	f.verifiedReq(f.centralRequest("203.0.113.4", "central-4"), time.Hour)
 	f.verifiedReq(f.sprayRequest("203.0.113.5"), time.Hour)
 	f.verifiedWith(listed.String(), admission.SeverityHigh, time.Hour)
-	f.wantNetblock("an IPv4 range", "203.0.113.0/24", "203.0.113.1", "203.0.113.2", "203.0.113.3")
+	f.wantNetblock("an IPv4 range", "203.0.113.0/24", "203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.5")
 	f.verifiedReq(f.sprayRequest("2001:db8::5"), time.Hour)
 	f.wantNetblock("an IPv6 range", "2001:db8::/64", "2001:db8::5")
 }
@@ -164,7 +163,7 @@ func TestAdmissionLedgerNetblockSetsFeature(t *testing.T) {
 }
 
 // The local arrival that claims a verified central-only block is its local
-// reason: an IPv4 mail login spray claim does not count, a scan claim does.
+// reason, so a mail login spray claim and a scan claim both count.
 func TestNetblockLocalClaimCountsByItsArrival(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.l.SetNetblockPolicy(netblockOn(3))
@@ -185,7 +184,7 @@ func TestNetblockLocalClaimCountsByItsArrival(t *testing.T) {
 			t.Fatalf("local arrival = %+v, want a claim", res)
 		}
 	}
-	f.wantNetblock("claims", "203.0.113.0/24", "203.0.113.2")
+	f.wantNetblock("claims", "203.0.113.0/24", "203.0.113.1", "203.0.113.2")
 }
 
 // A block whose entry is central never counts at its verification, even

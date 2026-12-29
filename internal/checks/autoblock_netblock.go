@@ -29,6 +29,9 @@ type netblockHistory struct {
 	IPs     map[string]time.Time `json:"ips"`
 	Active  map[string]bool      `json:"active"`
 	Subnets map[string]time.Time `json:"subnets,omitempty"`
+	// Spray marks the IPv4 addresses in IPs whose only evidence is a mail
+	// spray block. They never block a customer's /24 on their own.
+	Spray map[string]bool `json:"spray,omitempty"`
 	// A replay of an applied admission range can arrive while the firewall
 	// still holds it, even after its offenders leave the counting window.
 	AdmissionUntil map[string]time.Time `json:"admission_until,omitempty"`
@@ -71,6 +74,12 @@ func loadNetblockHistory(statePath string) (*netblockHistory, error) {
 	return h, nil
 }
 
+func (h *netblockHistory) forget(ip string) {
+	delete(h.IPs, ip)
+	delete(h.Active, ip)
+	delete(h.Spray, ip)
+}
+
 func saveNetblockHistory(statePath string, h *netblockHistory) error {
 	path := filepath.Join(statePath, netblockHistoryFile)
 	if err := atomicio.AtomicWriteJSON(path, 0o600, h); err != nil {
@@ -95,8 +104,7 @@ func ForgetNetblockHistory(statePath, ip string, clear func() bool) error {
 	if err == nil {
 		ip = canonicalBlockIP(ip)
 		if _, ok := h.IPs[ip]; ok {
-			delete(h.IPs, ip)
-			delete(h.Active, ip)
+			h.forget(ip)
 			err = saveNetblockHistory(statePath, h)
 		}
 	}
@@ -249,8 +257,7 @@ func recordNetblockHistory(h *netblockHistory, tracked []blockedIP, current map[
 		}
 		for ip := range h.IPs {
 			if allow.IsAllowed(ip) {
-				delete(h.IPs, ip)
-				delete(h.Active, ip)
+				h.forget(ip)
 				changed = true
 			}
 		}
@@ -265,12 +272,28 @@ func recordNetblockHistory(h *netblockHistory, tracked []blockedIP, current map[
 	for _, b := range tracked {
 		inTracker[b.IP] = true
 		if current[b.IP] {
+			prev, seen := h.IPs[b.IP]
+			switch {
+			case !sprayOnly(b):
+				if h.Spray[b.IP] {
+					delete(h.Spray, b.IP)
+					changed = true
+				}
+			case !h.Spray[b.IP] && (!seen || now.Sub(prev) > window):
+				// Other evidence inside the window still counts as such.
+				if h.Spray == nil {
+					h.Spray = make(map[string]bool)
+				}
+				h.Spray[b.IP] = true
+				changed = true
+			}
 			note(b.IP, b.BlockedAt)
 		}
 	}
 	for ip := range current {
 		if !inTracker[ip] {
 			if _, ok := h.IPs[ip]; !ok || !h.Active[ip] {
+				delete(h.Spray, ip)
 				note(ip, now)
 			}
 		}
@@ -290,7 +313,7 @@ func recordNetblockHistory(h *netblockHistory, tracked []blockedIP, current map[
 	if now.Sub(h.PrunedAt) >= netblockHistoryPruneEvery {
 		for ip, at := range h.IPs {
 			if !current[ip] && now.Sub(at) > window {
-				delete(h.IPs, ip)
+				h.forget(ip)
 			}
 		}
 		h.pruneSubnets(now, window)
@@ -314,35 +337,27 @@ func (h *netblockHistory) pruneSubnets(now time.Time, window time.Duration) bool
 	return len(h.Subnets) != subnets || len(h.AdmissionUntil) != expiries
 }
 
-// countsTowardNetblock reports whether a block is subnet escalation evidence.
-// IPv4 mail spray blocks stay out of /24 escalation. An IPv6 /64 is one
-// actor, so its spray blocks count like any other block.
-func countsTowardNetblock(b blockedIP) bool {
-	return !b.LoginSpray || net.ParseIP(b.IP).To4() == nil
+// sprayOnly reports a mail spray block of an IPv4 address. An IPv6 /64 is
+// one actor, so its spray blocks need no customer check of their own.
+func sprayOnly(b blockedIP) bool {
+	return b.LoginSpray && net.ParseIP(b.IP).To4() != nil
 }
 
 // currentlyBlocked is every address blocked right now, from the tracker and
-// from the live kernel set when the engine can list it. An address only an
-// IPv4 mail spray block or central intelligence alone holds is left out: such
-// blocks neither enter the history nor count, while history the address
-// earned before still counts.
+// from the live kernel set when the engine can list it. An address central
+// intelligence alone holds is left out: such blocks neither enter the history
+// nor count, while history the address earned before still counts.
 func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, useLive bool, h *netblockHistory, blocker IPBlocker, centralOnly map[string]bool) map[string]bool {
 	current := make(map[string]bool, len(tracked)+len(live.V4)+len(live.V6))
-	sprayed := make(map[string]bool)
 	for _, b := range tracked {
-		switch {
-		case centralOnly[normalizeBlockIP(b.IP)]:
-			continue
-		case !countsTowardNetblock(b):
-			sprayed[b.IP] = true
-		default:
+		if !centralOnly[normalizeBlockIP(b.IP)] {
 			current[b.IP] = true
 		}
 	}
 	if useLive {
 		for _, set := range []map[string]struct{}{live.V4, live.V6} {
 			for ip := range set {
-				if !sprayed[ip] && !centralOnly[normalizeBlockIP(ip)] {
+				if !centralOnly[normalizeBlockIP(ip)] {
 					current[ip] = true
 				}
 			}
@@ -351,7 +366,7 @@ func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, us
 	// A missing family snapshot is unknown, not evidence that an operator's
 	// permanent block ended. Use the same cached fallback as tracker reconciliation.
 	for ip := range h.IPs {
-		if current[ip] || sprayed[ip] || centralOnly[normalizeBlockIP(ip)] {
+		if current[ip] || centralOnly[normalizeBlockIP(ip)] {
 			continue
 		}
 		if _, known := live.Contains(ip); useLive && known {
@@ -367,10 +382,11 @@ func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, us
 // netblockCounts groups addresses by subnet: every address blocked now, and
 // every address whose block ended inside the window. A block that is still in
 // place counts however long ago it began. Addresses the firewall now allows
-// are no longer evidence.
-func netblockCounts(cfg *config.Config, h *netblockHistory, current map[string]bool, blocker IPBlocker, now time.Time, window time.Duration) map[string]int {
+// are no longer evidence. sprays is the part of each count that only mail
+// spray blocks support.
+func netblockCounts(cfg *config.Config, h *netblockHistory, current map[string]bool, blocker IPBlocker, now time.Time, window time.Duration) (counts, sprays map[string]int) {
 	allow, _ := blocker.(allowChecker)
-	counts := make(map[string]int)
+	counts, sprays = make(map[string]int), make(map[string]int)
 	for ip, at := range h.IPs {
 		if !current[ip] && now.Sub(at) > window {
 			continue
@@ -392,6 +408,9 @@ func netblockCounts(cfg *config.Config, h *netblockHistory, current map[string]b
 			continue
 		}
 		counts[cidr]++
+		if h.Spray[ip] {
+			sprays[cidr]++
+		}
 	}
-	return counts
+	return counts, sprays
 }

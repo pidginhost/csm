@@ -54,7 +54,7 @@ func TestNetblockUsesFirewallSprayTags(t *testing.T) {
 			}
 			switch mode {
 			case "operator replacement":
-				if len(b.subnets) != 2 || !contains(b.subnets, "192.0.2.0/24") || !contains(b.subnets, "2001:db8:1::/64") || len(history.IPs) != 6 {
+				if len(b.subnets) != 2 || !contains(b.subnets, "192.0.2.0/24") || !contains(b.subnets, "2001:db8:1::/64") || len(history.IPs) != 6 || len(history.Spray) != 0 {
 					t.Fatalf("operator blocks inherited spray exemption: subnets=%v, history=%v", b.subnets, history.IPs)
 				}
 			case "metadata unavailable", "absent kernel rows":
@@ -62,10 +62,9 @@ func TestNetblockUsesFirewallSprayTags(t *testing.T) {
 					t.Fatalf("unknown or absent blocks became range evidence: subnets=%v, history=%v", b.subnets, history.IPs)
 				}
 			default:
-				// IPv4 spray blocks are never range evidence; IPv6 ones count
-				// toward their /64.
-				_, v4 := history.IPs["192.0.2.10"]
-				if len(b.subnets) != 1 || b.subnets[0] != "2001:db8:1::/64" || len(history.IPs) != 3 || v4 {
+				// The history keeps which IPv4 rows are spray evidence only.
+				if len(b.subnets) != 2 || !contains(b.subnets, "192.0.2.0/24") || !contains(b.subnets, "2001:db8:1::/64") || len(history.IPs) != 6 ||
+					len(history.Spray) != 3 || !history.Spray["192.0.2.10"] {
 					t.Fatalf("spray tags misclassified: subnets=%v, history=%v", b.subnets, history.IPs)
 				}
 			}

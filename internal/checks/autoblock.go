@@ -178,7 +178,7 @@ type blockedIP struct {
 	Reason    string    `json:"reason"`
 	BlockedAt time.Time `json:"blocked_at"`
 	ExpiresAt time.Time `json:"expires_at"`
-	// LoginSpray marks a mail spray block; IPv4 netblock escalation skips it.
+	// LoginSpray marks a mail spray block (sprayOnly).
 	LoginSpray bool `json:"login_spray,omitempty"`
 }
 
@@ -998,15 +998,15 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			history.Subnets[cidr] = now
 			historyChanged = true
 		}
-		subnetCounts := netblockCounts(cfg, history, current, blocker, now, window)
-		// The cause is the newest block that counted; IPv4 spray blocks and
-		// listed C2 servers never do.
+		subnetCounts, sprayCounts := netblockCounts(cfg, history, current, blocker, now, window)
+		// The cause is the newest block that counted; listed C2 servers
+		// never do.
 		subnetCauses := make(map[string]blockedIP)
 		subnetBlocked := make(map[string]bool)
 		for _, b := range netblockRows {
 			cidr := subnetEscalationCIDR(b.IP)
 			prior := subnetCauses[cidr]
-			if cidr != "" && b.FindingID != "" && countsTowardNetblock(b) && !excludedCentral[normalizeBlockIP(b.IP)] && !c2Listed(cfg, b.IP) && (prior.FindingID == "" || b.BlockedAt.After(prior.BlockedAt) || (b.BlockedAt.Equal(prior.BlockedAt) && b.FindingID > prior.FindingID)) {
+			if cidr != "" && b.FindingID != "" && !excludedCentral[normalizeBlockIP(b.IP)] && !c2Listed(cfg, b.IP) && (prior.FindingID == "" || b.BlockedAt.After(prior.BlockedAt) || (b.BlockedAt.Equal(prior.BlockedAt) && b.FindingID > prior.FindingID)) {
 				subnetCauses[cidr] = b
 			}
 		}
@@ -1018,6 +1018,10 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 						continue
 					}
 					if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
+						continue
+					}
+					// Mail guesses alone never block a range a customer logs in from.
+					if count-sprayCounts[cidr] < threshold && sprayCounts[cidr] > 0 && CustomerStanding(cidr) {
 						continue
 					}
 					if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {

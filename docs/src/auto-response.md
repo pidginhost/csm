@@ -275,20 +275,23 @@ Admission keeps 7 days of history. With subnet blocking enabled, `csm doctor` wa
 
 Addresses that count:
 
-- Every currently blocked address, whatever its age, including operator and permanent blocks.
+- Every currently blocked address, whatever its age, including operator, permanent and mail login spray blocks.
 - A block that has ended, if its latest observed start is inside the window and it did not already count toward an earlier subnet block.
 
 Addresses that do not count:
 
 - An address you whitelisted or cleared, including by bulk whitelist. CSM forgets it.
-- IPv4 addresses blocked for a mail login spray. IPv6 spray blocks do count toward their /64, because one /64 is treated as one source.
 - A saved spray block that is missing from the kernel.
 - A standing block recorded as central intelligence alone, until a local detection asks to block the address. If its ownership record is missing, damaged or unreadable, CSM counts the address as local. During a read failure, blocking continues. CSM saves ownership changes separately and applies them when it can read the original record again.
 - An address on `c2_blocklist`, whatever finding asked for the block. A listed command-and-control server is where local processes connect, not a source of attacks. Other blocked addresses in its subnet still count. Such an address never counts toward a 30-day repeat-offender block either.
 
 An operator block that goes away and returns starts fresh history once CSM has seen it gone.
 
-CSM reads the spray classification from the firewall state, so a missing or stale scan tracker cannot turn IPv4 spray blocks into range evidence. If block metadata cannot be read, subnet escalation waits while single-address blocks continue.
+Mail login spray blocks alone never block an IPv4 /24 that covers an address with [customer standing](#customer-standing). The threshold must then be met by other blocks. Each guessing address stays blocked. IPv6 spray blocks count toward their /64 without this check, because one /64 is treated as one source.
+
+A subnet block lasts `block_expiry`. While enough addresses of the range are still blocked, CSM blocks the range again after it ends.
+
+CSM reads the spray classification from the firewall state, so a missing or stale scan tracker cannot hide that a block came from a mail login spray. If block metadata cannot be read, subnet escalation waits while single-address blocks continue.
 
 Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses. Automatic subnet blocks also skip any range that overlaps a built-in CDN or website-firewall edge, or a proxy in `web_server.trusted_proxies` or `challenge.trusted_proxies`.
 
@@ -306,7 +309,7 @@ All crawl subnets in one automatic blocking cycle share one wait for the log. If
 
 Admission uses the newest observations that supply evidence, up to the candidate root limit. Refused addresses take no slots. For ranges that pass these checks, the legacy writer handles blocks without evidence and blocks that admission only previews. A range left to legacy during a firewall outage stays a preview when the engine returns. Admission applies one range at a time with the configured block lifetime, capped at the greater of 30 days and `auto_response.block_expiry`. Ranges receive no repeat-offender extension or verdict callback.
 
-While admission runs blocks, it also counts the address blocks it verified itself in each IPv4 /24 or IPv6 /64. It skips central intelligence blocks no local detection claimed, IPv4 mail login spray blocks and `c2_blocklist` addresses. A local detection can claim a central block. The block counts from its original verification time. A claim outside the window cannot trigger a preview. When a range reaches `netblock_threshold` within `netblock_window`, admission previews one subnet block on it, unless a range admission has queued, is applying or holds in force covers it. The legacy writer still applies the subnet block. Ranges the legacy writer applied do not reset admission's count. The preview ends without an alert if the count falls below the threshold or you turn off `netblock` before admission handles it.
+While admission runs blocks, it also counts the address blocks it verified itself in each IPv4 /24 or IPv6 /64. It skips central intelligence blocks no local detection claimed and `c2_blocklist` addresses. A local detection can claim a central block. The block counts from its original verification time. A claim outside the window cannot trigger a preview. When a range reaches `netblock_threshold` within `netblock_window`, admission previews one subnet block on it, unless a range admission has queued, is applying or holds in force covers it. The legacy writer still applies the subnet block. Ranges the legacy writer applied do not reset admission's count. The preview ends without an alert if the count falls below the threshold or you turn off `netblock` before admission handles it.
 
 Admission checks [customer standing](#customer-standing) first. It withholds a range, or a range preview, as `collateral` if the range overlaps an address or network in `infra_ips` or `firewall.infra_ips`, a DoS-exempt range, an exempt mail provider range, a verified bot range, a built-in CDN edge or a trusted proxy. If the firewall finds an allowed or protected address, admission withholds the range even on the final charged attempt. Customer standing takes precedence over collateral. The hourly comparison counts these refusals, including in dry-run mode. Collateral refusals are silent. A live refusal for customer standing raises a High alert.
 
