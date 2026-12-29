@@ -56,6 +56,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Apache sites can enable PHP Shield when other settings load from the same directory.
 - PHP Shield no longer blocks some plugins that keep form data and a fixed callback name in one list.
 - PHP Shield uses less memory when checking deeply nested lists of form fields.
+- Requests blocked by PHP Shield get the 403 page on every PHP version, also when the server disables some PHP functions.
 
 ## [4.25.0] - 2026-12-28
 

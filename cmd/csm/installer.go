@@ -3122,7 +3122,9 @@ function csm_block($type, $script, $details) {
     csm_deny();
 }
 function csm_deny() {
-    http_response_code(403);
+    // PHP before 5.4 lacks the first function, and an admin can disable both.
+    if (function_exists('http_response_code')) http_response_code(403);
+    elseif (function_exists('header')) header('HTTP/1.1 403 Forbidden', true, 403);
     echo "<!DOCTYPE html><html><head><title>403 Forbidden</title></head><body><h1>403 Forbidden</h1><p>PHP execution is not allowed from this location.</p><hr><small>Security Policy</small></body></html>";
     exit;
 }
@@ -3130,6 +3132,15 @@ function csm_log_field($value) {
     return str_replace(array("\r", "\n"), ' ', $value);
 }
 function csm_log_event($type, $script, $details) {
+    // On PHP 8 a disabled function throws. That must not undo the block that follows.
+    try {
+        csm_send_event($type, $script, $details);
+    } catch (Throwable $e) {
+    } catch (Exception $e) {
+    }
+}
+
+function csm_send_event($type, $script, $details) {
     // Bind quieting evidence to this event, not a later read by the daemon.
     $digest = '-';
     if ($type === 'WEBSHELL_PARAM' && function_exists('hash') && function_exists('file_get_contents')) {
@@ -3142,7 +3153,8 @@ function csm_log_event($type, $script, $details) {
     $line = sprintf("[%s] %s sha256=%s ip=%s script=%s uri=%s ua=%s details=%s\n",
         date('Y-m-d H:i:s'), csm_log_field($type), $digest, csm_log_field($ip), csm_log_field($script),
         csm_log_field($uri), csm_log_field($ua), csm_log_field($details));
-    $socket = @stream_socket_client('udg://' . CSM_SHIELD_SOCKET, $errno, $errstr, 0.05);
+    $socket = false;
+    if (function_exists('stream_socket_client')) $socket = @stream_socket_client('udg://' . CSM_SHIELD_SOCKET, $errno, $errstr, 0.05);
     if ($socket === false) { if (!defined('CSM_SHIELD_LOG_WARNED')) { define('CSM_SHIELD_LOG_WARNED', true); error_log('CSM PHP Shield: event socket unavailable'); } return; }
     @stream_set_blocking($socket, false);
     $sent = @fwrite($socket, $line);

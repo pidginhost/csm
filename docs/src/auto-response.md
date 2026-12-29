@@ -478,6 +478,8 @@ This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 
 When PHP has no tokenizer extension, PHP Shield uses a simpler text check that finds fewer of these forms.
 
+PHP Shield reports each block to CSM through `stream_socket_client`. If `disable_functions` lists that function, PHP Shield still blocks, but CSM shows no finding for it.
+
 The [file scanners](detection-realtime.md) look at files on disk and do not depend on PHP Shield.
 
 ## Process termination

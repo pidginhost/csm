@@ -1868,7 +1868,9 @@ function csm_shield_is_command_value($value, $depth = 0) {
  * Emit a 403 and stop. Shared by every block path.
  */
 function csm_shield_deny() {
-    http_response_code(403);
+    // PHP before 5.4 lacks the first function, and an admin can disable both.
+    if (function_exists('http_response_code')) http_response_code(403);
+    elseif (function_exists('header')) header('HTTP/1.1 403 Forbidden', true, 403);
     echo "<!DOCTYPE html><html><head><title>403 Forbidden</title></head><body>\n";
     echo "<h1>403 Forbidden</h1>\n";
     echo "<p>PHP execution is not allowed from this location.</p>\n";
@@ -2061,6 +2063,15 @@ function csm_shield_log_field($value) {
  * root-only.
  */
 function csm_shield_log($event_type, $script, $details) {
+    // On PHP 8 a disabled function throws. That must not undo the block that follows.
+    try {
+        csm_shield_send_event($event_type, $script, $details);
+    } catch (Throwable $e) {
+    } catch (Exception $e) {
+    }
+}
+
+function csm_shield_send_event($event_type, $script, $details) {
     // Capture content evidence before sending: the daemon may receive this
     // after the file changes. A missing or incomplete read earns no suppression.
     $digest = '-';
@@ -2082,7 +2093,8 @@ function csm_shield_log($event_type, $script, $details) {
         csm_shield_log_field($details)
     );
 
-    $socket = @stream_socket_client('udg://' . CSM_SHIELD_SOCKET, $errno, $errstr, 0.05);
+    $socket = false;
+    if (function_exists('stream_socket_client')) $socket = @stream_socket_client('udg://' . CSM_SHIELD_SOCKET, $errno, $errstr, 0.05);
     if ($socket === false) {
         if (!defined('CSM_SHIELD_LOG_WARNED')) {
             define('CSM_SHIELD_LOG_WARNED', true);
