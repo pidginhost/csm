@@ -55,7 +55,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - WordPress posts whose scripts only print the current date no longer raise an injection alert.
 - Apache sites can enable PHP Shield when other settings load from the same directory.
 - PHP Shield no longer blocks some plugins that keep form data and a fixed callback name in one list.
-- PHP Shield uses less memory when checking large scripts.
+- PHP Shield uses less memory when checking deeply nested lists of form fields.
 
 ## [4.25.0] - 2026-12-28
 

@@ -1328,7 +1328,8 @@ function csm_log_eval_fatal() {
  */
 function csm_inspect($path) {
     $facts = array('exec' => false, 'request' => false, 'eval' => false, 'decode' => false,
-        'call' => false, 'named' => array(), 'sunk' => array(), 'called' => array(), 'overwritten' => array(),
+        'call' => false, 'named' => array(), 'sunk' => array(), 'called' => array(), 'paths' => array(array()),
+        'lists' => 0, 'limits' => array(),
         'scope' => 0, 'scopes' => array(), 'functions' => 0, 'opening' => 0, 'globals' => array(), 'alias' => array(), 'namespace' => false);
     if (!function_exists('token_get_all')) {
         $src = @file_get_contents($path);
@@ -1375,23 +1376,51 @@ function csm_cut($tokens) {
     $item = 0;
     $open = array();
     $nested = 0;
+    $body = false;
+    $attribute = defined('T_ATTRIBUTE') ? constant('T_ATTRIBUTE') : -1;
     foreach ($tokens as $i => $token) {
         if (is_array($token)) {
             if ($token[0] === T_CURLY_OPEN || $token[0] === T_DOLLAR_OPEN_CURLY_BRACES) {
                 $open[] = '$';
                 $nested++;
+            } elseif ($token[0] === $attribute) {
+                $open[] = '[';
+            } elseif (!$open && ($token[0] === T_FUNCTION || $token[0] === T_CLASS)) {
+                $body = csm_anonymous($tokens, $i);
             }
+        } elseif ($token === '{' && !$open) {
+            // Named declarations and control blocks can span pieces. An anonymous
+            // body belongs to the expression that started before its opening brace.
+            if ($body) $open[] = '{';
+            $body = false;
         } elseif ($token === '{' || $token === '(' || $token === '[') {
             $open[] = $token;
         } elseif ($token === '}' || $token === ')' || $token === ']') {
             if (array_pop($open) === '$') $nested--;
         } elseif ($nested === 0) {
-            if ($token === ';' && (!$open || end($open) === '{')) $cut = $i + 1;
+            if ($token === ';' && !$open) {
+                $cut = $i + 1;
+                $body = false;
+            }
             if ($token === ',') $item = $i + 1;
         }
     }
     // shortcut: a statement of this many tokens is read in parts, so the memory stays bounded.
     return $cut === 0 && count($tokens) > 65536 ? $item : $cut;
+}
+
+/** A class without a name may go straight to its base class or body. */
+function csm_anonymous($tokens, $i) {
+    $class = $tokens[$i][0] === T_CLASS;
+    while (isset($tokens[++$i])) {
+        $token = $tokens[$i];
+        if (is_array($token)) {
+            if ($token[1] === '&' || in_array($token[0], array(T_WHITESPACE, T_COMMENT, T_DOC_COMMENT), true)) continue;
+            return $class && ($token[0] === T_EXTENDS || $token[0] === T_IMPLEMENTS);
+        }
+        if ($token !== '&') return $token === '(' || ($class && $token === '{');
+    }
+    return false;
 }
 
 /**
@@ -1418,7 +1447,7 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
     $pass = csm_pass();
 
     // The server sets these, not the visitor.
-    $fixed = array('document_root' => 1, 'script_filename' => 1, 'request_time' => 1, 'request_time_float' => 1);
+    $fixed = array('DOCUMENT_ROOT' => 1, 'SCRIPT_FILENAME' => 1, 'REQUEST_TIME' => 1, 'REQUEST_TIME_FLOAT' => 1);
     $evalEnd = 0;
     $named = $facts['namespace'];
     $more = true;
@@ -1429,8 +1458,27 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
         $token = $tokens[$i];
         unset($tokens[$i]);
         if (!is_array($token)) {
-            // Only a complete key counts, not the start of an expression.
-            if (($token === ']' || $token === '}') && $key === count($code) - 1) $code[$key - 2][1] = '$_SERVER_FIXED';
+            if (($token === ']' || $token === '}') && $key >= 2) {
+                // A fixed key may be written in parts. Only the complete name
+                // can identify server metadata or a particular global array.
+                $base = $key - 2;
+                $value = $code[$key][2];
+                $n = count($code);
+                for ($j = $key + 1; $j + 1 < $n && $code[$j][1] === '.' &&
+                    $code[$j + 1][0] === T_CONSTANT_ENCAPSED_STRING; $j += 2) $value .= $code[$j + 1][2];
+                $key = -1;
+                if ($code[$base][1] === '$_SERVER') {
+                    if ($j === $n && isset($fixed[$value])) $code[$base][1] = '$_SERVER_FIXED';
+                } elseif (csm_is_request('$' . $value)) {
+                    if ($j === $n) {
+                        $code[$base] = array(T_VARIABLE, '$' . $value);
+                        while (--$n > $base) array_pop($code);
+                        continue;
+                    }
+                    // A variable tail can be empty.
+                    if ($code[$j][1] === '.') $facts['request'] = true;
+                }
+            }
             // namespace { ... } returns to the global namespace.
             if ($token === '{' && $code && $code[count($code) - 1][0] === $namespace) $named = false;
             $code[] = array(0, $token);
@@ -1445,24 +1493,23 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
         $text = $token[1];
         if ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE || $id === T_INLINE_HTML) {
             // A binary prefix is outside the quotes. A B inside is part of the name.
-            $name = '';
+            $value = '';
             $literal = '';
             if ($id === T_CONSTANT_ENCAPSED_STRING) {
-                $start = ($text[0] === 'b' || $text[0] === 'B') ? 2 : 1;
-                $name = strtolower(substr($text, $start, -1));
-                if ($name === 'php://input') $facts['request'] = true;
+                $quote = ($text[0] === 'b' || $text[0] === 'B') ? 1 : 0;
+                $value = $token[1] = csm_unescape((string) substr($text, $quote + 1, -1), $text[$quote]);
+                if (strcasecmp($value, 'php://input') === 0) $facts['request'] = true;
                 // Keep empty strings distinct from other literals in joined names.
-                if ($name === '') $literal = '""';
-                $name = ltrim($name, '\\');
+                if ($value === '') $literal = '""';
             }
+            // Only function names ignore case and a leading namespace separator.
+            $name = strtolower(ltrim($value, '\\'));
             $text = isset($sinks[$name]) ? "'" . $name : $literal;
-            if ($name !== '' && $name[0] === '_' && csm_is_request('$' . strtoupper($name))) {
-                $prev = $code ? $code[count($code) - 1][1] : '';
-                $var = count($code) > 1 ? $code[count($code) - 2][1] : '';
-                if ((($prev === '[' || $prev === '{') && $var === '$GLOBALS') || ($prev === '{' && $var === '$')) $facts['request'] = true;
-            } elseif (isset($fixed[$name]) && count($code) > 1 && in_array($code[count($code) - 1][1], array('[', '{'), true) &&
-                $code[count($code) - 2][1] === '$_SERVER') {
-                $key = count($code);
+            $n = count($code);
+            if ($id === T_CONSTANT_ENCAPSED_STRING && $n >= 2 && in_array($code[$n - 1][1], array('[', '{'), true) &&
+                ($n === 2 || !in_array($code[$n - 3][1], array('::', '->', '?->'), true))) {
+                $var = $code[$n - 2][1];
+                if ($var === '$_SERVER' || $var === '$GLOBALS' || ($var === '$' && $code[$n - 1][1] === '{')) $key = $n;
             }
         }
         if ($id === T_STRING_VARNAME && csm_is_request('$' . $text)) $facts['request'] = true;
@@ -1517,7 +1564,7 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
         }
         if ($id === $namespace && $next !== '\\') $facts['namespace'] = $next !== '{';
         if ($id === T_VARIABLE) {
-            if (csm_is_request($text)) $facts['request'] = true;
+            if (csm_is_request($text) && (!$i || $code[$i - 1][1] !== '::')) $facts['request'] = true;
         } elseif ($text === "\x60") {
             $facts['exec'] = true;
         } elseif ($id === T_EVAL) {
@@ -1597,17 +1644,19 @@ function csm_argument_end($code, $j) {
  *   v  its possible values: #A a request array, #R a request value, #S the name
  *      of a command function, #L other text, #E empty text, #I a string built
  *      from variables, #P a request value after fixed text, #N made from bits,
- *      #U anything else, or a variable (its key, as in t)
+ *      #U anything else, or a variable (its key as in t, with ! after fixed text)
  *   t  the variable or element an assignment to it changes: the scope and the
  *      name, then each key after a NUL byte: [name, ->name, + for a new item,
  *      or * for a key only known at run time
  *   i  the items of an array, or the targets of a list, by key
- *   u  what the items with an unknown key hold
- *   x  keys written after the last unknown key in this array
+ *   x  limits on each unknown key in a literal: position, numeric range, later writes
  *   y  what the keys of an array can be
  *   o  keys in insertion order, false for a key missing from some choices
+ *   f  the prefix whose order is known before a dynamic key or spread
+ *   g  smallest nonzero change in the length of an optional tail
+ *   r  the unpacked order when choices have different numeric keys
  *   k  a literal, as an array key
- *   c  what a function named here can do with a piped value
+ *   c  roles of pipe targets and literal parts of their names
  */
 function csm_follow($code, $last, $scopes, $calls, &$facts) {
     $s = new stdClass();
@@ -1615,6 +1664,8 @@ function csm_follow($code, $last, $scopes, $calls, &$facts) {
     $s->last = $last;
     $s->scopes = $scopes;
     $s->calls = $calls;
+    $s->pipe = false;
+    $s->spreads = 0;
     $s->facts = &$facts;
     $s->i = 0;
     csm_statements($s, false);
@@ -1687,11 +1738,13 @@ function csm_expression($s, $min) {
         } elseif ($operator === '|>') {
             // Only the complete right operand names the callable. A lookup can
             // return a fixed callback even when its input comes from the request.
+            $outer = $s->pipe;
+            $s->pipe = true;
             $right = csm_expression($s, $levels[$operator] + 1);
+            $s->pipe = $outer;
             csm_call($s, $right);
-            $role = csm_role($right);
-            if (isset($role[0])) csm_call($s, $node);
-            $node = array('v' => isset($role['text']) ? $node['v'] : array('#U' => 1));
+            if (isset($right['c'][0])) csm_call($s, $node);
+            $node = array('v' => isset($right['c']['text']) ? $node['v'] : array('#U' => 1));
         } elseif ($levels[$operator] === 40 || $operator === '+') {
             // Texts combine bit by bit, and arrays add up.
             csm_bits($node, $operator, csm_expression($s, $levels[$operator] + 1));
@@ -1781,6 +1834,10 @@ function csm_operand($s) {
         return $none;
     }
     $node = csm_postfix($s, $node, true);
+    if ($s->pipe && isset($node['k']) && $node['k'] !== '*') {
+        $parts = csm_pipe_text(substr($node['k'], 1));
+        if ($parts) $node['c'] = $parts;
+    }
     $operator = $s->code[$s->i][1];
     // Only a variable can stand before an assignment, so it binds here
     // whatever operator came first.
@@ -1804,7 +1861,10 @@ function csm_operand($s) {
         if ($s->i === $start + 2 && ($id === T_LNUMBER || $id === T_NUM_STRING || $id === T_DNUMBER) &&
             isset($node['k']) && $node['k'] !== '*' &&
             in_array($s->code[$start][1], array('-', '+'), true)) {
-            $none['k'] = '[' . (int) ($s->code[$start][1] . substr($node['k'], 1));
+            // The unsigned magnitude of the minimum key already wraps to the minimum.
+            $number = (int) substr($node['k'], 1);
+            if ($s->code[$start][1] === '-' && $number !== -PHP_INT_MAX - 1) $number = -$number;
+            $none['k'] = '[' . $number;
         }
         return $none;
     }
@@ -1860,15 +1920,12 @@ function csm_static_property($key) {
 /** Read the keys, members and calls after an operand. Without $calling, stop at the arguments. */
 function csm_postfix($s, $node, $calling) {
     $member = false;
+    $path = '';
     while ($s->i < $s->last) {
         list($id, $text) = $s->code[$s->i];
+        $key = null;
         if ($text === '[') {
             $key = csm_key($s, ']');
-            // Only literal arrays need a selection at each level. Build a variable path once.
-            if (!isset($node['i'])) {
-                while ($s->code[$s->i][1] === '[') $key .= "\0" . csm_key($s, ']');
-            }
-            $node = csm_pick($node, $key);
         } elseif ($text === '{' && $id === 0 && (isset($node['t']) || isset($node['v']['#R']) || isset($node['v']['#A']) || $member ||
             $s->code[$s->i - 1][0] === T_CONSTANT_ENCAPSED_STRING || in_array($s->code[$s->i - 1][1], array(')', ']', '}', '"'), true))) {
             // Braces are the old spelling of an array key. In a string they open the next variable.
@@ -1878,25 +1935,43 @@ function csm_postfix($s, $node, $calling) {
                 $s->i = $at;
                 break;
             }
-            $node = csm_pick($node, $key);
-        } elseif ($text === '->' || $text === '?->' || $text === '::') {
+        } elseif (($text === '->' || $text === '?->') && $s->code[$s->i + 1][0] === T_STRING && $s->code[$s->i + 2][1] !== '(') {
+            $member = true;
+            $key = '->' . $s->code[$s->i + 1][1];
+            $s->i += 2;
+        }
+        if ($key !== null) {
+            // Only literals need a selection at every level. Hash a variable path once.
+            if (isset($node['i']) || isset($node['k'])) $node = csm_pick($node, $key);
+            else $path .= "\0" . $key;
+            continue;
+        }
+        if ($path !== '') {
+            $node = csm_pick($node, substr($path, 1));
+            $path = '';
+        }
+        if ($text === '->' || $text === '?->' || $text === '::') {
             $member = true;
             $s->i++;
             list($id, $name) = $s->code[$s->i++];
             $request = false;
             if ($id === T_VARIABLE) {
-                $request = csm_is_request($name);
                 $node = $text === '::' ? csm_static_property('[' . substr($name, 1)) : csm_pick($node, '*');
-                if ($request) $node = csm_postfix($s, array('v' => array('#A' => 1)), false);
-                elseif ($text === '->' && version_compare(PHP_VERSION, '7.0', '<')) {
-                    // PHP 5 reads $o->$name[0] as $o->{$name[0]}.
+                if (version_compare(PHP_VERSION, '7.0', '<') && ($text === '->' || csm_is_request($name))) {
+                    // PHP 5 reads $o->$name[0] as $o->{$name[0]}. After :: this
+                    // applies to method calls, but a property keeps its offsets.
+                    $offsets = '';
                     while ($s->code[$s->i][1] === '[' || ($s->code[$s->i][0] === 0 && $s->code[$s->i][1] === '{')) {
                         $at = $s->i;
-                        if (csm_key($s, $s->code[$at][1] === '[' ? ']' : '}') === null) {
+                        $offset = csm_key($s, $s->code[$at][1] === '[' ? ']' : '}');
+                        if ($offset === null) {
                             $s->i = $at;
                             break;
                         }
+                        $offsets .= "\0" . $offset;
                     }
+                    $request = $offsets !== '' && csm_is_request($name);
+                    if ($text === '::' && $offsets !== '') $node = csm_pick($node, substr($offsets, 1));
                 }
             } elseif ($name === '{' || $name === '$') {
                 $key = '*';
@@ -1916,7 +1991,7 @@ function csm_postfix($s, $node, $calling) {
             }
             // A method is not the property of that name.
             if ($calling && $s->code[$s->i][1] === '(') {
-                if ($request) csm_call($s, $node);
+                if ($request) $s->facts['call'] = true;
                 csm_arguments($s);
                 $node = array('v' => array('#U' => 1));
             }
@@ -1931,7 +2006,7 @@ function csm_postfix($s, $node, $calling) {
             break;
         }
     }
-    return $node;
+    return $path === '' ? $node : csm_pick($node, substr($path, 1));
 }
 
 /** Read a constant, class or function name, and the call when arguments follow. */
@@ -1994,23 +2069,48 @@ function csm_arguments($s) {
             $s->i += 2;
         }
         $spread = $s->code[$s->i][1] === '...';
-        if ($spread) $s->i++;
+        if ($spread) {
+            $s->i++;
+            $s->spreads++;
+        }
         $node = csm_expression($s, 0);
+        if ($spread) $s->spreads--;
         $text = $s->code[$s->i][1];
         // A type before a parameter is no argument.
         if ($s->i > $at && ($text === ',' || $text === ')')) {
-            if ($spread && csm_ordered($node)) {
+            $items = $spread ? csm_ordered($node) : null;
+            if ($spread && ($items !== null || isset($node['f']))) {
                 // Numeric keys fill positions in insertion order. Strings are argument labels.
+                if ($items === null) $items = $node;
+                $order = isset($items['f']) ? $items['f'] : $items['o'];
+                $start = $n;
                 $min = $n;
-                foreach ($node['o'] as $key => $present) {
+                foreach ($order as $key => $present) {
                     $numeric = csm_index($key);
-                    if (isset($node['i'][$key])) $found[] = array($numeric ? $position : substr($key, 1), $node['i'][$key], $n);
+                    if (isset($items['i'][$key])) $found[] = array($numeric ? $position : substr($key, 1), $items['i'][$key], $n);
                     if ($numeric) {
                         $n++;
                         if ($present) $min++;
                     }
                 }
-                if ($n !== $min) $position = '...';
+                if (isset($items['f'])) {
+                    // A spread can append numbers, but only an explicit key can
+                    // replace a numeric argument in the prefix.
+                    foreach ($items['i'] as $key => $item) {
+                        if (isset($order[$key])) continue;
+                        if ($key[0] === '[' && !csm_index($key)) {
+                            $found[] = array(substr($key, 1), $item, $min);
+                        } else {
+                            $replace = $key[0] === '*' && $items['x'][$key][1] === null;
+                            $found[] = array('...', $item, $replace ? $start : $min);
+                        }
+                    }
+                    $position = '...';
+                } elseif ($n !== $min && (!isset($items['g']) || $items['g'] === 1)) {
+                    // The only callback slots are zero and one. A group that
+                    // adds at least two cannot shift a later value by just one.
+                    $position = '...';
+                }
                 $n = $min;
             } elseif ($spread) {
                 // This array may be empty, or shift later positional arguments to the right.
@@ -2043,12 +2143,21 @@ function csm_next_index($n, $key) {
     $next = (int) substr($key, 1) + 1;
     // PHP 8.0 started counting from a negative first index in a literal.
     if ($n === null && $next < 0 && version_compare(PHP_VERSION, '8.0', '>=')) return $next;
-    return max((int) $n, $next);
+    return max($n === null ? 0 : $n, $next);
 }
 
 /** A union can add items after an optional key, so their positions can vary. */
 function csm_ordered($node) {
-    return isset($node['o']) && (!isset($node['v']['#N']) || !in_array(false, $node['o'], true));
+    if (isset($node['r'])) return $node['r'];
+    if (!isset($node['o']) || (isset($node['v']['#N']) && in_array(false, $node['o'], true))) return null;
+    return $node;
+}
+
+/** An optional group can add two or more elements together, never just one. */
+function csm_range($node, $at, $min, $max) {
+    $limit = array($at, (int) $min, $max);
+    if (isset($node['g']) && $node['g'] > 1) $limit['gap'] = $node['g'];
+    return $limit;
 }
 
 /** A following offset, call or operator belongs to the expression reader. */
@@ -2070,20 +2179,30 @@ function csm_items($s, $close) {
     // Fixed text is nothing to follow, and data files hold a lot of it.
     static $fixed = array('#L' => 1, '#E' => 1, '#U' => 1);
     // Share empty arrays until the first item returns, even for deeply nested lists.
-    static $initial = array('v' => array('#U' => 1), 'i' => array(), 'u' => array('v' => array()), 'y' => array());
+    static $initial = array('v' => array('#U' => 1), 'i' => array(), 'y' => array());
     $parents = array();
     $node = $initial;
     $order = array();
-    $n = null;
+    $n = $high = null;
     $known = $empty = true;
+    // A following offset can select fixed text for a key or a suffix.
+    $indexed = isset($s->code[$s->i][2]) && in_array($s->code[$s->code[$s->i][2] + 1][1], array('[', '{'), true);
     $s->i++;
     while (true) {
         if ($s->i >= $s->last || $s->code[$s->i][1] === $close) {
             if ($known) $node['o'] = $order;
+            elseif (isset($node['x'])) {
+                // Share the last write to each key across all the uncertain items.
+                $list = ++$s->facts['lists'];
+                foreach ($node['x'] as $key => $_) {
+                    $node['x'][$key][] = $order;
+                    $node['x'][$key][] = $list;
+                }
+            }
             csm_end($s);
             if (!$parents) return $node;
             $item = $node;
-            list($node, $order, $n, $known, $close, $at, $spread, $key) = array_pop($parents);
+            list($node, $order, $n, $high, $known, $close, $at, $spread, $key) = array_pop($parents);
         } else {
             $at = $s->i;
             if ($s->code[$at][1] === ',') {
@@ -2094,17 +2213,20 @@ function csm_items($s, $close) {
                 continue;
             }
             $spread = $s->code[$at][1] === '...';
-            if ($spread) $s->i++;
+            if ($spread) {
+                $s->i++;
+                $s->spreads++;
+            }
             $key = null;
             for (;;) {
                 // Each recursive expression takes a large native stack frame in PHP 5.2.
                 $inner = csm_nested_list($s, $close);
                 if ($inner !== null) {
-                    $parents[] = array($node, $order, $n, $known, $close, $at, $spread, $key);
+                    $parents[] = array($node, $order, $n, $high, $known, $close, $at, $spread, $key);
                     $close = $inner;
                     $node = $initial;
                     $order = array();
-                    $n = null;
+                    $n = $high = null;
                     $known = $empty = true;
                     continue 2;
                 }
@@ -2112,49 +2234,91 @@ function csm_items($s, $close) {
                 if ($spread || $key !== null || $s->code[$s->i][1] !== '=>') break;
                 $node['y'] += array_diff_key($item['v'], $fixed);
                 $key = isset($item['k']) ? $item['k'] : '*';
-                if (csm_index($key)) $n = csm_next_index($n, $key);
+                if (csm_index($key)) {
+                    $previous = $n;
+                    $n = csm_next_index($n, $key);
+                    if ($high !== null) {
+                        // An explicit number can advance the shorter arm alone.
+                        $high = csm_next_index($high, $key);
+                        if ($n === $high) unset($node['g']);
+                        elseif (isset($node['g'])) $node['g'] = max(1, $node['g'] - ($n - (int) $previous));
+                    }
+                }
                 $s->i++;
             }
         }
         $empty = false;
         if ($spread) {
+            $s->spreads--;
             $node['y'] += csm_keys($item);
-            if (csm_ordered($item)) {
-                $variable = false;
-                foreach ($item['o'] as $key => $present) {
+            $items = csm_ordered($item);
+            if ($items !== null) {
+                $min = $n;
+                foreach ($items['o'] as $key => $present) {
                     $numeric = csm_index($key);
-                    if ($numeric && !$present) $variable = true;
-                    $dest = $numeric ? ($known ? '[' . (int) $n++ : '+') : $key;
-                    if ($known) $order[$dest] = $present || !empty($order[$dest]);
-                    elseif ($present && !$numeric && isset($node['x'])) $node['x'][$dest] = true;
-                    if (($dest === '+' || !$present) && isset($node['i'][$dest])) {
-                        if (isset($item['i'][$key])) csm_add($node['i'][$dest], $item['i'][$key]);
+                    if ($numeric && $present) $min++;
+                    if ($numeric && !$known) {
+                        if (isset($items['i'][$key])) {
+                            $dest = '+' . $at . $key;
+                            $node['x'][$dest] = csm_range($node, $at, $n, $high);
+                            $node['i'][$dest] = $items['i'][$key];
+                        }
+                        $n++;
+                        if ($high !== null) $high++;
                         continue;
                     }
-                    if (isset($item['i'][$key])) $node['i'][$dest] = $item['i'][$key];
+                    $dest = $numeric ? '[' . (int) $n++ : $key;
+                    if ($known) $order[$dest] = $present || !empty($order[$dest]);
+                    elseif ($present) $order[$dest] = $at;
+                    if (!$present && isset($node['i'][$dest])) {
+                        if (isset($items['i'][$key])) csm_add($node['i'][$dest], $items['i'][$key]);
+                        continue;
+                    }
+                    if (isset($items['i'][$key])) $node['i'][$dest] = $items['i'][$key];
                     else unset($node['i'][$dest]);
                 }
-                if ($variable && $s->code[$s->i][1] === ',' && $s->code[$s->i + 1][1] !== $close) $known = false;
+                // An optional tail can shift the next item, but only by its length.
+                if ($min !== $n && isset($items['g']) && ($known || $high !== null)) {
+                    $node['g'] = isset($node['g']) ? min($node['g'], $items['g']) : $items['g'];
+                }
+                if ($known && $min !== $n && $s->code[$s->i][1] === ',' && $s->code[$s->i + 1][1] !== $close) {
+                    if ($s->spreads) $node['f'] = $order;
+                    $known = false;
+                    $order = array();
+                    $high = $n;
+                }
+                $n = $min;
                 continue;
             }
             $item = csm_pick($item, '*');
             $key = '*';
         } elseif ($key === null) {
-            $key = $known ? '[' . (int) $n++ : '+';
+            $key = $known ? '[' . (int) $n++ : '+' . $at;
         }
-        // Items after an unknown key can have any number.
         if ($key === '*') {
+            if ($known && $s->spreads) $node['f'] = $order;
+            if ($known) $order = array();
             $known = false;
-            $node['x'] = array();
-            csm_add($node['u'], $item);
+            $high = null;
+            unset($node['g']);
+            // Unpacking renumbers numeric keys. An explicit unknown key can
+            // itself be negative and set the first number on PHP 8.
+            if (!$spread && $n === null && version_compare(PHP_VERSION, '8.0', '>=')) $n = -PHP_INT_MAX;
             $key .= $at;
-        } elseif ($key !== '+' && isset($node['x'])) {
-            $node['x'][$key] = true;
+        } elseif ($known) $order[$key] = true;
+        elseif ($key[0] === '[') $order[$key] = $at;
+        // Only unpacking needs the length of a row containing nothing to follow.
+        if (isset($item['t']) || isset($item['c']) || ($indexed && isset($item['k'])) ||
+            ($s->spreads && (isset($item['o']) || isset($item['r']))) ||
+            !empty($item['i']) || !empty($item['y']) || array_diff_key($item['v'], $fixed)) {
+            $node['i'][$key] = $item;
+            if ($key[0] === '+') $node['x'][$key] = csm_range($node, $at, $n, $high);
+            if ($key[0] === '*') $node['x'][$key] = array($at, $spread ? (int) $n : null, null);
+        } else unset($node['i'][$key]);
+        if ($key[0] === '+') {
+            $n++;
+            if ($high !== null) $high++;
         }
-        if ($known) $order[$key] = true;
-        if ($key === '+' && isset($node['i'][$key])) csm_add($node['i'][$key], $item);
-        elseif (isset($item['t']) || !empty($item['i']) || !empty($item['y']) || array_diff_key($item['v'], $fixed)) $node['i'][$key] = $item;
-        else unset($node['i'][$key]);
         if ($s->i === $at) $s->i++;
     }
 }
@@ -2204,12 +2368,13 @@ function csm_string($s) {
     if ($close === '' && $s->code[$s->i][0] === T_END_HEREDOC) {
         $marker = $s->code[$s->i][1];
         $width = strspn($marker, " \t");
-        if ($node === null && $s->i === $start + 2 && isset($raw)) {
-            $literal = (string) substr($raw, $width, substr($raw, -2) === "\r\n" ? -2 : -1);
-            if (strpbrk($literal, "\r\n\\") === false) {
-                $s->i++;
-                return array('v' => array($literal === '' ? '#E' : '#L' => 1), 'k' => csm_string_key($literal));
-            }
+        if ($node === null && ($s->i === $start + 1 || ($s->i === $start + 2 && isset($raw)))) {
+            $literal = isset($raw) ? (string) substr($raw, 0, substr($raw, -2) === "\r\n" ? -2 : -1) : '';
+            // Indentation is stripped from physical lines before escape sequences expand.
+            if ($width) $literal = preg_replace('/(^|[\r\n])[ \t]{1,' . $width . '}/', '$1', $literal);
+            if (strpos($s->code[$start][1], "'") === false) $literal = csm_unescape($literal, '');
+            $s->i++;
+            return array('v' => array($literal === '' ? '#E' : '#L' => 1), 'k' => csm_string_key($literal));
         }
         if ($indent !== substr($marker, 0, $width)) $text = true;
     }
@@ -2300,12 +2465,30 @@ function csm_key($s, $close) {
     return $whole && isset($node['k']) ? $node['k'] : '*';
 }
 
-/** Return the character an escape in double quotes stands for. */
+/** A heredoc has double-quote escapes except that a quote needs no escaping. */
+function csm_unescape($value, $quote) {
+    if (strpos($value, '\\') === false) return $value;
+    if ($quote === "'") return strtr($value, array("\\\\" => "\\", "\\'" => "'"));
+    return preg_replace_callback('/\\\\(?:([0-7]{1,3})|[xX]([0-9a-fA-F]{1,2})|u\{([0-9a-fA-F]+)\}|([\\\\$ntrvfe' . $quote . ']))/',
+        'csm_escape', $value);
+}
+
+/** Return the bytes PHP stores for one escape, without requiring a Unicode extension. */
 function csm_escape($match) {
     static $letters = array('\\' => '\\', '"' => '"', '$' => '$', 'n' => "\n", 't' => "\t", 'r' => "\r");
     if ($match[1] !== '') return chr(octdec($match[1]) & 255);
     if (isset($match[2]) && $match[2] !== '') return chr(hexdec($match[2]));
-    if (isset($match[3]) && $match[3] !== '') return version_compare(PHP_VERSION, '7.0', '<') ? $match[0] : chr(hexdec($match[3]));
+    if (isset($match[3]) && $match[3] !== '') {
+        if (version_compare(PHP_VERSION, '7.0', '<')) return $match[0];
+        $n = hexdec($match[3]);
+        if ($n > 0x10ffff) return $match[0];
+        if ($n < 0x80) return chr($n);
+        $tail = chr(0x80 | ($n & 63));
+        if ($n < 0x800) return chr(0xc0 | ($n >> 6)) . $tail;
+        $tail = chr(0x80 | (($n >> 6) & 63)) . $tail;
+        if ($n < 0x10000) return chr(0xe0 | ($n >> 12)) . $tail;
+        return chr(0xf0 | ($n >> 18)) . chr(0x80 | (($n >> 12) & 63)) . $tail;
+    }
     if (isset($letters[$match[4]])) return $letters[$match[4]];
     // Ask this PHP: \v, \f and \e came with later 5.x releases.
     if ($match[4] === 'v') return "\v";
@@ -2318,7 +2501,15 @@ function csm_literal($token) {
     if ($token[0] === T_NUM_STRING) return '[' . $token[1];
     if ($token[0] === T_DNUMBER) {
         $number = str_replace('_', '', $token[1]);
-        return is_numeric($number) ? '[' . (int) (float) $number : '*';
+        if (!is_numeric($number)) return '*';
+        $number = (float) $number;
+        // PHP 8.5 warns on out-of-range casts. Keep the low bits used for the key.
+        $limit = PHP_INT_MAX + 1.0;
+        if ($number >= $limit && version_compare(PHP_VERSION, '8.5', '>=')) {
+            $number = is_finite($number) ? fmod($number, 2 * $limit) : 0;
+            if ($number >= $limit) $number -= 2 * $limit;
+        }
+        return '[' . (int) $number;
     }
     if ($token[0] === T_LNUMBER) {
         $number = str_replace('_', '', $token[1]);
@@ -2332,16 +2523,7 @@ function csm_literal($token) {
         if ($name === 'true') return '[1';
         if ($name === 'null') return '[';
     }
-    if ($token[0] !== T_CONSTANT_ENCAPSED_STRING) return '*';
-    $quote = strcspn($token[2], '\'"');
-    $value = substr($token[2], $quote + 1, -1);
-    if (strpos($value, '\\') !== false) {
-        if ($token[2][$quote] === "'") $value = strtr($value, array("\\\\" => "\\", "\\'" => "'"));
-        // A character outside ASCII stays unknown.
-        elseif (preg_match('/\\\\u\{0*(?:[89a-fA-F][0-9a-fA-F]|[1-9a-fA-F][0-9a-fA-F]{2})/', $value)) return '*';
-        else $value = preg_replace_callback('/\\\\(?:([0-7]{1,3})|[xX]([0-9a-fA-F]{1,2})|u\{([0-9a-fA-F]+)\}|(.))/s', 'csm_escape', $value);
-    }
-    return csm_string_key($value);
+    return $token[0] === T_CONSTANT_ENCAPSED_STRING ? csm_string_key($token[2]) : '*';
 }
 
 /** Keep the separator between path components out of literal keys. */
@@ -2358,8 +2540,29 @@ function csm_close($s, $close) {
     csm_end($s);
 }
 
+/** A later explicit write replaces an earlier unknown key in this literal only. */
+function csm_possible($limit, $key) {
+    list($at, $min, $max, $writes) = $limit;
+    if (isset($writes[$key]) && $writes[$key] > $at) return false;
+    if ($min === null || !csm_index($key)) return true;
+    $number = (int) substr($key, 1);
+    if (isset($limit['gap']) && $number !== $min && $number - $min < $limit['gap']) return false;
+    return $number >= $min && ($max === null || $number <= $max);
+}
+
 /** Return what the element or property $key of a node holds. */
 function csm_pick($node, $key) {
+    // String offsets count bytes, before the path separator and percent are escaped.
+    if (isset($node['k']) && (isset($node['v']['#L']) || isset($node['v']['#S']) || isset($node['v']['#E'])) &&
+        $key[0] === '[' && preg_match('/^\s*[+-]?[0-9]+\s*$/D', substr($key, 1))) {
+        $bytes = strtr(substr($node['k'], 1), array('%25' => '%', '%00' => "\0"));
+        $offset = (int) substr($key, 1);
+        if ($offset < 0 && version_compare(PHP_VERSION, '7.1', '>=')) $offset += strlen($bytes);
+        if ($offset >= 0 && $offset < strlen($bytes)) {
+            return array('v' => array('#L' => 1), 'k' => csm_string_key($bytes[$offset]));
+        }
+        return array('v' => array('#E' => 1), 'k' => '[');
+    }
     $found = array('v' => array());
     if (isset($node['v']['#A']) || isset($node['v']['#R'])) $found['v']['#R'] = 1;
     foreach ($node['v'] as $value => $_) {
@@ -2372,9 +2575,17 @@ function csm_pick($node, $key) {
         } else {
             // An array cast to an object turns its keys into properties.
             if ($key[0] === '-') $key = '[' . substr($key, 2);
-            if (!isset($node['x'][$key])) csm_add($found, $node['u']);
-            if (isset($node['i']['+']) && csm_index($key)) csm_add($found, $node['i']['+']);
-            if (isset($node['i'][$key])) csm_add($found, $node['i'][$key]);
+            if (isset($node['x'])) {
+                foreach ($node['x'] as $name => $limit) {
+                    if ($name[0] === '+' && !csm_index($key)) continue;
+                    if (csm_possible($limit, $key)) csm_add($found, $node['i'][$name]);
+                }
+            }
+            if (isset($node['i'][$key])) {
+                $item = $node['i'][$key];
+                if (!$found['v'] && isset($item['k'])) $found['k'] = $item['k'];
+                csm_add($found, $item);
+            }
         }
     }
     if (!$found['v']) $found['v']['#U'] = 1;
@@ -2392,50 +2603,110 @@ function csm_order($a, $b) {
     return $order;
 }
 
+/** Unpacking ignores numeric keys but keeps their insertion order. */
+function csm_positions($node) {
+    if (isset($node['r'])) return $node['r'];
+    $result = array('v' => array('#U' => 1), 'o' => array(), 'i' => array());
+    if (isset($node['g'])) $result['g'] = $node['g'];
+    $n = 0;
+    foreach ($node['o'] as $key => $present) {
+        $dest = csm_index($key) ? '[' . $n++ : $key;
+        $result['o'][$dest] = $present;
+        if (isset($node['i'][$key])) $result['i'][$dest] = $node['i'][$key];
+    }
+    return $result;
+}
+
+/** Preserve raw keys for lookups even when only the unpacked positions agree. */
+function csm_merge_order(&$a, $b, $union) {
+    if (!$a['v']) {
+        if (isset($b['o'])) $a['o'] = $b['o'];
+        if (isset($b['r'])) $a['r'] = $b['r'];
+        if (isset($b['f'])) $a['f'] = $b['f'];
+        if (isset($b['g'])) $a['g'] = $b['g'];
+        return;
+    }
+    unset($a['f']);
+    if (isset($a['o'], $b['o'])) {
+        if ($a['o'] === $b['o']) {
+            if (isset($a['g'], $b['g'])) $a['g'] = min($a['g'], $b['g']);
+            return;
+        }
+        if ($union) {
+            $a['o'] += $b['o'];
+            return;
+        }
+        $order = csm_order($a['o'], $b['o']);
+        if ($order !== null) {
+            $left = $right = 0;
+            foreach ($order as $key => $_) {
+                if (!csm_index($key)) continue;
+                if (!empty($a['o'][$key])) $left++;
+                if (!empty($b['o'][$key])) $right++;
+            }
+            // The next length is the longer arm or a longer choice in the shorter arm.
+            $gap = $left === $right ? PHP_INT_MAX : abs($left - $right);
+            if ($left <= $right && isset($a['g'])) $gap = min($gap, $a['g']);
+            if ($right <= $left && isset($b['g'])) $gap = min($gap, $b['g']);
+            if ($gap !== PHP_INT_MAX) $a['g'] = $gap;
+            $a['o'] = $order;
+            return;
+        }
+    }
+    if (!$union && csm_ordered($a) !== null && csm_ordered($b) !== null) {
+        $a['r'] = csm_positions($a);
+        csm_add($a['r'], csm_positions($b));
+    } else unset($a['r']);
+    unset($a['o'], $a['g']);
+}
+
 /** Add the values and items $b can hold to $a. */
 function csm_add(&$a, $b, $union = false) {
-    if (!$a['v'] && isset($b['o'])) $a['o'] = $b['o'];
-    elseif (isset($a['o'])) {
-        if (!isset($b['o'])) unset($a['o']);
-        elseif ($union) $a['o'] += $b['o'];
-        elseif ($a['o'] !== $b['o']) $a['o'] = csm_order($a['o'], $b['o']);
-    }
+    if (isset($a['k']) && (!isset($b['k']) || $a['k'] !== $b['k'])) unset($a['k']);
+    if (!$a['v'] || isset($a['o']) || isset($a['r']) || isset($a['f'])) csm_merge_order($a, $b, $union);
     // A numeric alternative cannot rule out text from another arm.
     if ((isset($a['v']['#N']) && csm_assert_text($b['v'])) ||
         (isset($b['v']['#N']) && csm_assert_text($a['v']))) unset($a['v']['#N'], $b['v']['#N']);
     $a['v'] += $b['v'];
+    if (isset($b['c'])) {
+        if (isset($a['c'])) $a['c'] += $b['c'];
+        else $a['c'] = $b['c'];
+    }
     if (!empty($b['y'])) {
         if (!isset($a['y'])) $a['y'] = array();
         $a['y'] += $b['y'];
     }
-    if (isset($b['x'])) $a['x'] = isset($a['x']) ? array_intersect_key($a['x'], $b['x']) : $b['x'];
+    if (isset($b['x'])) {
+        if (isset($a['x'])) $a['x'] += $b['x'];
+        else $a['x'] = $b['x'];
+    }
     if (empty($b['i'])) return;
     if (empty($a['i'])) {
         $a['i'] = $b['i'];
-        $a['u'] = $b['u'];
         return;
     }
     foreach ($b['i'] as $key => $item) {
         if (isset($a['i'][$key])) csm_add($a['i'][$key], $item);
         else $a['i'][$key] = $item;
     }
-    csm_add($a['u'], $b['u']);
 }
 
-/** What the functions a value can name do with a piped value. */
-function csm_role($node) {
+/** Limit choices of joined names to substrings of the known text functions. */
+function csm_pipe_text($text) {
     static $pass = null;
-    if (isset($node['c'])) return $node['c'];
-    if (!isset($node['k']) || $node['k'] === '*') return array();
     if ($pass === null) $pass = csm_pass();
-    return isset($pass[strtolower(ltrim(substr($node['k'], 1), '\\'))]) ? array('text' => 1) : array();
+    $text = strtolower($text);
+    if ($text === '') return array('[' => 1);
+    if (isset($pass[ltrim($text, '\\')])) return array('text' => 1, '[' . $text => 1);
+    foreach ($pass as $name => $_) {
+        if (strpos('\\' . $name, $text) !== false) return array('[' . $text => 1);
+    }
+    return array();
 }
 
 /** A choice retains the values but no longer denotes a single target or literal. */
 function csm_either(&$a, $b, $union = false) {
-    $role = csm_role($a) + csm_role($b);
-    unset($a['t'], $a['k'], $a['c']);
-    if ($role) $a['c'] = $role;
+    unset($a['t'], $a['k']);
     csm_add($a, $b, $union);
 }
 
@@ -2448,7 +2719,7 @@ function csm_bits(&$node, $operator, $right = null) {
             (isset($right['v']['#R']) && array_intersect_key($strings, $node['v'])));
         csm_either($node, $right, $operator === '+');
     }
-    unset($node['k'], $node['v']['#L'], $node['v']['#E']);
+    unset($node['k'], $node['c'], $node['v']['#L'], $node['v']['#E']);
     if (!$text) $node['v']['#N'] = 1;
 }
 
@@ -2456,8 +2727,27 @@ function csm_bits(&$node, $operator, $right = null) {
 function csm_join(&$a, $b) {
     $fixed = array('#L' => 1, '#S' => 1);
     $before = count($a['v']) <= count($fixed) && !array_diff_key($a['v'], $fixed);
-    $after = !array_diff_key($b['v'], $fixed);
-    $same = $a['v'] === $b['v'];
+    // A group starting with fixed text ends the name on its left just as
+    // the same concatenation without the parentheses would.
+    $after = true;
+    foreach ($b['v'] as $value => $_) {
+        if (!isset($fixed[$value]) && $value !== '#P' && $value[0] !== '!') {
+            $after = false;
+            break;
+        }
+    }
+    $empty = isset($a['v']['#E'], $b['v']['#E']);
+    // A choice can contribute part of a name. Only a complete join decides its role.
+    $parts = array();
+    if (isset($a['c'], $b['c'])) {
+        foreach ($a['c'] as $left => $_) {
+            if (!is_string($left) || $left[0] !== '[') continue;
+            foreach ($b['c'] as $right => $_) {
+                if (!is_string($right) || $right[0] !== '[') continue;
+                $parts += csm_pipe_text(substr($left, 1) . substr($right, 1));
+            }
+        }
+    }
     // Two literal strings can spell a single known function in a pipe.
     if (isset($a['k'], $b['k']) && $a['k'] !== '*' && $b['k'] !== '*' &&
         ($before || isset($a['v']['#E'])) && ($after || isset($b['v']['#E']))) {
@@ -2467,44 +2757,65 @@ function csm_join(&$a, $b) {
     }
     $a = array('v' => $after ? array() : $a['v']);
     if (isset($key)) $a['k'] = $key;
+    if ($parts) $a['c'] = $parts;
     if (!$before) {
         $a['v'] += $b['v'];
     } elseif (isset($b['v']['#A']) || isset($b['v']['#R']) || isset($b['v']['#P'])) {
         // Fixed text builds a different name, but a request value can still complete it.
         $a['v']['#P'] = 1;
+    } elseif (!isset($b['v']['#N'])) {
+        // A stored field can also supply the rest of a directly called name.
+        foreach ($b['v'] as $value => $_) {
+            if ($value[0] !== '#') $a['v'][$value[0] === '!' ? $value : '!' . $value] = 1;
+        }
     }
     if ($before || $after || isset($b['v']['#L'])) $a['v']['#L'] = 1;
-    // Only two empty texts are surely empty.
-    if (!$same) unset($a['v']['#E']);
+    if (!$empty) unset($a['v']['#E']);
     // Joined flags are text, so assert can run them.
     unset($a['v']['#N']);
 }
 
 /** Give the variable, or the targets of the list, in $to what $from holds. */
 function csm_assign($s, $to, $from) {
-    $pending = array(array($to, $from));
+    // A nested literal can have a value at every depth. Keep one edge per
+    // key rather than copying all its parents into every pending write.
+    $pending = array(array(0, $to, $from));
     while ($pending) {
-        list($to, $from) = array_pop($pending);
+        list($parent, $to, $from) = array_pop($pending);
         if (!isset($to['t'])) {
             if (!empty($to['i'])) {
                 foreach ($to['i'] as $key => $item) {
-                    $pending[] = array($item, csm_pick($from, $key[0] === '*' ? '*' : $key));
+                    $pending[] = array(0, $item, csm_pick($from, $key[0] === '*' ? '*' : $key));
                 }
             }
             continue;
         }
-        if (isset($from['v']['#A']) || isset($from['v']['#R']) || isset($from['v']['#P'])) $s->facts['named'][$to['t']] = true;
-        if (isset($from['v']['#S'])) $s->facts['sunk'][$to['t']] = true;
-        if (empty($from['i'])) continue;
-        // A later explicit key replaces only the earlier dynamic entries of this literal.
-        $unknown = '*';
-        if (!empty($from['x'])) {
-            $unknown .= count($s->facts['overwritten']);
-            $s->facts['overwritten'][$unknown] = $from['x'];
+        $named = isset($from['v']['#A']) || isset($from['v']['#R']) || isset($from['v']['#P']);
+        $sunk = isset($from['v']['#S']);
+        if (!$named && !$sunk && empty($from['i'])) continue;
+        foreach (csm_path($to['t']) as $key) {
+            if (!isset($s->facts['paths'][$parent][$key])) {
+                // PHP 5 copies the entire array on count() through a local reference.
+                $s->facts['paths'][$parent][$key] = count($s->facts['paths']);
+                $s->facts['paths'][] = array();
+            }
+            $parent = $s->facts['paths'][$parent][$key];
         }
+        if ($named) $s->facts['named'][$parent] = true;
+        if ($sunk) $s->facts['sunk'][$parent] = true;
+        if (empty($from['i'])) continue;
         foreach ($from['i'] as $key => $item) {
-            if ($key[0] === '*') $key = $unknown;
-            $pending[] = array(array('t' => $to['t'] . "\0" . $key), $item);
+            // Token positions repeat in each piece. Give each constrained
+            // write a unique key before storing it for the rest of the file.
+            if (isset($from['x'][$key])) {
+                $limit = $from['x'][$key];
+                $key = $key[0];
+                if ($limit[1] !== null || $limit[3]) {
+                    $key .= count($s->facts['limits']);
+                    $s->facts['limits'][$key] = $limit;
+                }
+            }
+            $pending[] = array($parent, array('t' => $key), $item);
         }
     }
 }
@@ -2512,60 +2823,126 @@ function csm_assign($s, $to, $from) {
 /** Note that the value of $node is called as a function. */
 function csm_call($s, $node) {
     foreach ($node['v'] as $value => $_) {
-        if ($value === '#R') $s->facts['call'] = true;
+        if ($value === '#R' || $value === '#P') $s->facts['call'] = true;
         elseif ($value === '#S') $s->facts['exec'] = true;
-        elseif ($value[0] !== '#') $s->facts['called'][$value] = true;
+        elseif ($value[0] === '!') {
+            // A prefixed field can complete a name but cannot be the whole name.
+            $s->facts['called'] += array(substr($value, 1) => false);
+        } elseif ($value[0] !== '#') $s->facts['called'][$value] = true;
     }
 }
 
 /** An object cast from an array has the same names. */
-function csm_paths($names) {
-    $paths = array();
-    foreach ($names as $name => $_) {
-        $paths[] = explode("\0", str_replace("\0->", "\0[", $name));
+function csm_path($name) {
+    return explode("\0", str_replace("\0->", "\0[", $name));
+}
+
+/** Index the reads at one depth once, even when many writes can match them. */
+function csm_column(&$column, $reads, $i, $limit) {
+    if ($column === null) {
+        $keys = $names = $numbers = array();
+        foreach ($reads as $read) $keys[$read[$i]] = true;
+        foreach ($keys as $key => $_) {
+            if (csm_index($key)) $numbers[] = (int) substr($key, 1);
+            else $names[$key] = true;
+        }
+        sort($numbers);
+        $column = array('all' => $keys, 'names' => $names, 'numbers' => $numbers);
     }
-    return $paths;
+    list($at, $min, $max, $writes, $list) = $limit;
+    // A dynamic key can take any name until a later write replaces it.
+    $set = $min === null ? 'all' : 'names';
+    if (count($column[$set]) > count($writes)) return true;
+    if (!isset($column[$list][$set])) {
+        $first = PHP_INT_MAX;
+        foreach ($column[$set] as $key => $_) {
+            if (!isset($writes[$key])) {
+                $first = -1;
+                break;
+            }
+            $first = min($first, $writes[$key]);
+        }
+        $column[$list][$set] = $first;
+    }
+    if ($column[$list][$set] < $at) return true;
+    if ($min === null) return false;
+    if (isset($limit['gap'])) {
+        $first = '[' . $min;
+        if (isset($column['all'][$first]) && !isset($writes[$first])) return true;
+        $min += $limit['gap'];
+    }
+
+    // Find the last read at or below the largest possible number.
+    $numbers = $column['numbers'];
+    $end = count($numbers);
+    if ($max !== null) {
+        for ($low = 0; $low < $end;) {
+            $mid = ($low + $end) >> 1;
+            if ($numbers[$mid] > $max) $end = $mid;
+            else $low = $mid + 1;
+        }
+    }
+    // An earlier numeric write is always below the minimum. Cache the
+    // preceding unmasked read for each run of later writes in this list.
+    $pos = $end - 1;
+    while ($pos >= 0 && isset($writes['[' . $numbers[$pos]])) {
+        $pos = isset($column[$list]['prev'][$pos]) ? $column[$list]['prev'][$pos] : $pos - 1;
+    }
+    while (--$end > $pos && !isset($column[$list]['prev'][$end])) $column[$list]['prev'][$end] = $pos;
+    return $pos >= 0 && $numbers[$pos] >= $min;
 }
 
 /** Check overwrites only on matching paths. Filtering earlier copies all reads for each write. */
-function csm_visible($write, $reads, $overwritten, &$columns) {
-    $masks = array();
-    foreach ($write as $i => $key) {
-        if (!isset($overwritten[$key])) continue;
-        // All writes at this point share these reads, often under the same key.
-        if (!isset($columns[$i])) {
-            foreach ($reads as $read) $columns[$i][$read[$i]] = true;
+function csm_visible($head, $links, $reads, &$columns) {
+    if (count($reads) > 1) {
+        for ($p = $head; $p; $p = $links[$p][2]) {
+            list($depth, $limit) = $links[$p];
+            if (!csm_column($columns[$depth], $reads, $depth, $limit)) return false;
         }
-        $mask = $overwritten[$key];
-        if (count($columns[$i]) <= count($mask) && !array_diff_key($columns[$i], $mask)) return false;
-        $masks[$i] = $mask;
+        if (!$links[$head][2]) return true;
     }
-    if (count($masks) < 2) return true;
     // With nested overwrites the same read has to survive at every level.
     foreach ($reads as $read) {
-        foreach ($masks as $i => $mask) {
-            if (isset($mask[$read[$i]])) continue 2;
+        for ($p = $head; $p; $p = $links[$p][2]) {
+            list($depth, $limit) = $links[$p];
+            // Continuing the outer foreach from this for corrupts the iterator on PHP 5.2.
+            if (!csm_possible($limit, $read[$depth])) break;
         }
-        return true;
+        if (!$p) return true;
     }
     return false;
 }
 
+function csm_meets($facts) {
+    return csm_matches($facts, $facts['named'], $facts['called']) ||
+        ($facts['request'] && $facts['sunk'] && csm_matches($facts, $facts['sunk'], array_filter($facts['called'])));
+}
+
 /** True if a called variable or element can be one of $named, or lies inside one. */
-function csm_meets($named, $called, $overwritten) {
+function csm_matches($facts, $named, $called) {
     if (!$named || !$called) return false;
-    $pairs = array(array(csm_paths($named), csm_paths($called), 0));
+    $reads = array();
+    foreach ($called as $name => $_) $reads[] = csm_path($name);
+    // Each candidate is a node in the write tree with the overwrites on its path.
+    $links = array(null);
+    $pairs = array(array(array(0 => 0), $reads, 0));
     while ($pairs) {
         list($writes, $reads, $depth) = array_pop($pairs);
         $byKey = $exact = $dynamic = $fixed = $numbered = $columns = array();
-        foreach ($writes as $path) {
-            if (!isset($path[$depth])) {
-                if (!$overwritten || csm_visible($path, $reads, $overwritten, $columns)) return true;
-                continue;
+        foreach ($writes as $parent => $head) {
+            if (isset($named[$parent]) && (!$head || csm_visible($head, $links, $reads, $columns))) return true;
+            foreach ($facts['paths'][$parent] as $key => $child) {
+                $next = $head;
+                if (isset($facts['limits'][$key])) {
+                    // Share the parent constraints without nesting PHP arrays.
+                    $next = count($links);
+                    $links[] = array($depth, $facts['limits'][$key], $head);
+                    $key = $key[0];
+                }
+                $byKey[$key][$child] = $next;
             }
-            $key = $path[$depth];
-            $byKey[isset($overwritten[$key]) ? '*' : $key][] = $path;
         }
+        if (!$byKey) continue;
         // Keep all the candidates for a dynamic key together. Splitting them
         // here compares every row with every column for $a[0][$i] vs $a[$j][1].
         foreach ($reads as $path) {
@@ -2580,7 +2957,11 @@ function csm_meets($named, $called, $overwritten) {
             }
         }
         $depth++;
-        if ($dynamic) $pairs[] = array($writes, $dynamic, $depth);
+        if ($dynamic) {
+            $all = array();
+            foreach ($byKey as $children) $all += $children;
+            $pairs[] = array($all, $dynamic, $depth);
+        }
         if ($fixed) $pairs[] = array($byKey['*'], $fixed, $depth);
         if ($numbered) $pairs[] = array($byKey['+'], $numbered, $depth);
         foreach ($exact as $key => $paths) $pairs[] = array($byKey[$key], $paths, $depth);
@@ -2612,9 +2993,7 @@ function csm_inspect_text($src, $facts) {
 function csm_is_webshell($facts) {
     return ($facts['request'] && ($facts['exec'] || $facts['eval'])) ||
         ($facts['eval'] && $facts['decode']) ||
-        $facts['call'] ||
-        csm_meets($facts['named'], $facts['called'], $facts['overwritten']) ||
-        ($facts['request'] && csm_meets($facts['sunk'], $facts['called'], $facts['overwritten']));
+        $facts['call'] || csm_meets($facts);
 }
 
 function csm_is_command_value($value, $depth = 0) {

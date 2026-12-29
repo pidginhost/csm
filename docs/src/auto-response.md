@@ -471,7 +471,8 @@ This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 - Code injected into a file that WordPress loads itself, such as a plugin or theme file, when the visitor requests a normal page.
 - Scripts that only upload, write or delete files, send mail or query the database.
 - Code split over several files.
-- A function name that the script completes with fixed text, or passes from one named function to another.
+- A function name built by appending fixed, nonempty text to a request value. Putting the fixed text first can still trigger a block.
+- A function name passed from one named function to another.
 - Code unpacked with a less common function, such as `hex2bin`, and stored in a variable before `eval`, when the file uses no request data.
 - PHP that runs without the Shield. `csm doctor` lists those places.
 
