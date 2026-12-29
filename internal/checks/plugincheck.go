@@ -328,7 +328,16 @@ func canonicalWPInstallPath(wpConfig string) (string, error) {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("WordPress document root is outside an account home: %s", dir)
 	}
+	if _, production := osFS.(realOS); production {
+		resolved, _, err := resolveCMSSite(home, rel)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(resolved, filepath.Base(clean)), nil
+	}
 
+	// Virtual providers supply the site components without an openable
+	// home directory. Keep their lookups within the supplied namespace.
 	parts := strings.Split(rel, string(filepath.Separator))
 	resolved := home
 	const maxSymlinks = 40
@@ -349,7 +358,7 @@ func canonicalWPInstallPath(wpConfig string) (string, error) {
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
 			if !info.IsDir() {
-				return "", fmt.Errorf("WordPress document root is not a directory: %s", candidate)
+				return "", fmt.Errorf("%s: %w", candidate, errCMSNotDirectory)
 			}
 			resolved = candidate
 			continue
@@ -371,7 +380,7 @@ func canonicalWPInstallPath(wpConfig string) (string, error) {
 		}
 		target = filepath.Clean(target)
 		if !isPathWithinOrEqual(target, home) {
-			return "", fmt.Errorf("WordPress document root %s resolves outside its account", candidate)
+			return "", fmt.Errorf("%s: %w", candidate, errCMSOutsideHome)
 		}
 		targetRel, err := filepath.Rel(home, target)
 		if err != nil {

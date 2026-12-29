@@ -128,7 +128,7 @@ func (d wpDiscovery) eachSkipped(visit func(skippedDir)) {
 		if len(aliases) == 0 {
 			continue
 		}
-		home := wpInstallAccountRoot(aliases[0])
+		home := wpInstallAccountRoot(filepath.Join(gap.site, "x"))
 		n := counts[home]
 		if n > cmsAccountDirLimit {
 			continue
@@ -136,6 +136,9 @@ func (d wpDiscovery) eachSkipped(visit func(skippedDir)) {
 		counts[home] = n + len(aliases)
 		if counts[home] > cmsAccountDirLimit {
 			visit(skippedDir{home + "/", home})
+			for _, alias := range d.aliases[home] {
+				visit(skippedDir{alias + "/", alias})
+			}
 			continue
 		}
 		suffix := strings.TrimPrefix(gap.dir, gap.site)
@@ -259,13 +262,82 @@ func lookupWPInstalls(ctx context.Context, account string) wpDiscovery {
 func (d *wpDiscovery) resolve(path string) (string, error) {
 	resolved, err := canonicalWPInstallPath(path)
 	if err == nil && resolved != path {
-		if d.aliases == nil {
-			d.aliases = make(map[string][]string)
-		}
-		root := filepath.Dir(resolved)
-		d.aliases[root] = append(d.aliases[root], filepath.Dir(path))
+		d.addAlias(filepath.Dir(resolved), filepath.Dir(path))
 	}
 	return resolved, err
+}
+
+func (d *wpDiscovery) addAlias(root, alias string) {
+	if d.aliases == nil {
+		d.aliases = make(map[string][]string)
+	}
+	d.aliases[root] = append(d.aliases[root], alias)
+}
+
+// A previous scan can have named a nested site through another home
+// or a directory that is now a link. The parent need not have its own
+// marker. Extend just the original aliases, once per site.
+func (d *wpDiscovery) coverDirectoryAliases(marker string, files []string) {
+	// Each unresolved link can report the same home. Verification keeps
+	// a record for each name, so expand a given gap only once.
+	d.unread = uniqueStrings(d.unread)
+	if len(d.aliases) == 0 {
+		return
+	}
+	for root, names := range d.aliases {
+		if len(names) > 1 {
+			d.aliases[root] = uniqueStrings(names)
+		}
+	}
+	dirs := maps.Clone(d.aliases)
+	counts := make(map[string]int)
+	seen := make(map[string]bool)
+	cover := func(root string) {
+		if seen[root] {
+			return
+		}
+		seen[root] = true
+		home := wpInstallAccountRoot(filepath.Join(root, "x"))
+		if home == "" || home == root || counts[home] > cmsAccountDirLimit {
+			return
+		}
+		extend := func(path, dir, stop string) bool {
+			for ; dir != stop; dir = filepath.Dir(dir) {
+				names := dirs[dir]
+				counts[home] += len(names)
+				if counts[home] > cmsAccountDirLimit {
+					// Bound aliases times sites. Hold omitted paths under
+					// each name of this account, never the whole volume.
+					d.skipped = append(d.skipped, skippedDir{home + "/", home})
+					return false
+				}
+				for _, name := range names {
+					d.addAlias(root, name+strings.TrimPrefix(path, dir))
+				}
+			}
+			return true
+		}
+		if !extend(root, filepath.Dir(root), filepath.Dir(home)) {
+			return
+		}
+		// Direct probes saw the site aliases under each home name,
+		// even when the nested walk visited only one of those homes.
+		for _, other := range dirs[home] {
+			path := other + strings.TrimPrefix(root, home)
+			if !extend(path, path, other) {
+				return
+			}
+		}
+	}
+	for _, file := range files {
+		cover(strings.TrimSuffix(file, "/"+marker))
+	}
+	for _, dir := range d.unread {
+		cover(dir)
+	}
+	for _, gap := range d.skipped {
+		cover(gap.site)
+	}
 }
 
 // A different adapter can have completed the shared inventory before the
@@ -342,13 +414,9 @@ func (index *cmsInventory) readPanel(ctx context.Context, scope string) {
 			mappedConfig := filepath.Join(root, "wp-config.php")
 			wpConfig, err := d.resolve(mappedConfig)
 			if err != nil {
-				if errors.Is(err, errWPDocrootMissing) {
-					// The kernel may resolve a link containing ".." differently
-					// from its cleaned form. Check the original directory too.
-					if _, dirErr := osFS.Stat(root); errors.Is(dirErr, fs.ErrNotExist) {
-						index.missing = append(index.missing, root)
-						continue
-					}
+				if panelRootMissing(root, err) {
+					index.missing = append(index.missing, root)
+					continue
 				}
 				d.addUnresolved(root)
 				continue
@@ -375,6 +443,33 @@ func (index *cmsInventory) readPanel(ctx context.Context, scope string) {
 	}
 }
 
+func panelRootMissing(root string, err error) bool {
+	if !errors.Is(err, errWPDocrootMissing) {
+		return false
+	}
+	if _, production := osFS.(realOS); production {
+		// The pinned walk already checked the original components in order.
+		return true
+	}
+	// A virtual provider can resolve ".." differently from its cleaned path.
+	_, err = osFS.Stat(root)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// The shared directory walk may predate this check. Confirm absence
+// without following a link installed in the meantime.
+func missingWPConfig(root string) bool {
+	if _, production := osFS.(realOS); production {
+		config, err := canonicalWPInstallPath(filepath.Join(root, "wp-config.php"))
+		if err != nil {
+			return errors.Is(err, errWPDocrootMissing)
+		}
+		root = filepath.Dir(config)
+	}
+	_, err := cmsMarkerInfo(root, "wp-config.php")
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 // discoverWPInstalls merges cPanel's document-root map with a walk of the
 // account home layout. Neither source is sufficient alone: the map reaches
 // roots no walk can predict, and the walk reaches roots the panel has stopped
@@ -388,7 +483,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		scope = AccountFromContext(ctx)
 	}
 
-	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "")) {
+	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || cmsAccountHome(scope) == "")) {
 		return wpDiscovery{incomplete: true}
 	}
 	index := lookupCMSInventory(ctx, scope)
@@ -397,7 +492,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		if ctx.Err() != nil {
 			return wpDiscovery{incomplete: true}
 		}
-		if _, err := osFS.Lstat(filepath.Join(root, "wp-config.php")); !errors.Is(err, fs.ErrNotExist) {
+		if !missingWPConfig(root) {
 			d.addUnresolved(root)
 		}
 	}
@@ -425,6 +520,9 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		seen[path] = true
 		if owner == "" {
 			_, owner, _ = accountRootOf(path)
+			if owner == "" {
+				owner = index.homeOwner(path)
+			}
 		}
 		d.installs = append(d.installs, wpInstall{
 			ConfigPath: path,
@@ -464,19 +562,14 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		// asked about one account must not lose that account's main install
 		// because the glob returned nothing, and a missing file here is an
 		// account without WordPress, not a coverage gap.
-		primary := filepath.Join(accountHomeDir(scope), "public_html", "wp-config.php")
-		if _, err := osFS.Lstat(primary); err == nil {
-			canonical, resolveErr := d.resolve(primary)
-			if resolveErr != nil {
-				d.addUnresolved(filepath.Dir(primary))
-			} else {
-				state := homeState
-				if index.mappedRoot(filepath.Dir(canonical)) != "" {
-					state = servedByPanel
-				}
-				add(canonical, scope, state, false)
+		primary := filepath.Join(cmsAccountHome(scope), "public_html", "wp-config.php")
+		if canonical, err := d.resolve(primary); err == nil {
+			state := homeState
+			if index.mappedRoot(filepath.Dir(canonical)) != "" {
+				state = servedByPanel
 			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
+			add(canonical, scope, state, false)
+		} else if !errors.Is(err, errWPDocrootMissing) {
 			d.addUnresolved(filepath.Dir(primary))
 		}
 	}
@@ -488,7 +581,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		if ctx.Err() != nil {
 			return wpDiscovery{incomplete: true}
 		}
-		matches, err := accountHomeGlob(pattern)
+		matches, err := index.directMatches(ctx, &d, pattern, "wp-config.php")
 		if err != nil {
 			d.incomplete = true
 		}
@@ -534,6 +627,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		}
 		add(path, wpConfigUser(filepath.Dir(path)), state, true)
 	}
+	d.coverDirectoryAliases("wp-config.php", nested)
 	return d
 }
 

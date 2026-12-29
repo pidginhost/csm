@@ -3,7 +3,6 @@ package checks
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"math/rand/v2"
@@ -12,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -45,6 +45,7 @@ type cmsDocroot struct {
 
 type cmsInventory struct {
 	base    wpDiscovery
+	homes   []string // logical names for direct site probes, including home aliases
 	roots   []cmsDocroot
 	mapped  map[string]string // canonical document root to validated account home
 	missing []string          // absent panel roots to confirm before clearing WordPress history
@@ -107,11 +108,22 @@ func (index *cmsInventory) discovery(ctx context.Context, marker string) (wpDisc
 	}
 	d := index.base
 	d.unread = slices.Concat(d.unread, found.unread)
+	d.skipped = slices.Clip(d.skipped)
 	d.aliases = maps.Clone(d.aliases)
 	for root, aliases := range d.aliases {
 		d.aliases[root] = slices.Clip(aliases)
 	}
 	return d, found.files
+}
+
+// A registered home on a linked partition belongs to this inventory,
+// without admitting the rest of the partition to unrelated scans.
+func (index *cmsInventory) homeOwner(path string) string {
+	home := wpInstallAccountRoot(path)
+	if _, ok := slices.BinarySearch(index.homes, home); ok {
+		return filepath.Base(home)
+	}
+	return ""
 }
 
 func (index *cmsInventory) mappedRoot(path string) string {
@@ -125,7 +137,7 @@ func (index *cmsInventory) mappedRoot(path string) string {
 }
 
 func lookupCMSInventory(ctx context.Context, scope string) *cmsInventory {
-	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "")) {
+	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || cmsAccountHome(scope) == "")) {
 		return &cmsInventory{base: wpDiscovery{incomplete: true}}
 	}
 	cache := wpInstallCacheFrom(ctx)
@@ -148,6 +160,7 @@ func lookupCMSInventory(ctx context.Context, scope string) *cmsInventory {
 	}
 	index.readPanel(ctx, scope)
 	index.walk(ctx, scope)
+	slices.Sort(index.homes)
 	if ctx.Err() != nil {
 		return &cmsInventory{base: wpDiscovery{incomplete: true}}
 	}
@@ -229,7 +242,9 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 		}
 	}
 	if scope != "" {
-		walkHome(accountHomeDir(scope))
+		home := cmsAccountHome(scope)
+		index.homes = append(index.homes, home)
+		walkHome(home)
 		return
 	}
 	roots := accountHomeRoots()
@@ -250,26 +265,50 @@ func (index *cmsInventory) walk(ctx context.Context, scope string) {
 			if strings.HasPrefix(entry.Name(), ".") || InJailMount(home) {
 				continue
 			}
-			isHome := entry.IsDir()
-			if entry.Type()&os.ModeSymlink != 0 {
-				if isHome, err = linkedHome(root, home); err != nil {
-					index.base.addUnread(home)
+			switch {
+			case entry.Type()&os.ModeSymlink != 0:
+				resolved, err := resolveAccountHome(home)
+				if webRootAbsent(err) {
+					continue
 				}
+				if err != nil {
+					index.base.addUnread(home)
+					continue
+				}
+				// The walk visits a visible sibling under its own name.
+				// Direct sites still belong to both account names.
+				index.homes = append(index.homes, home)
+				if volume, err := resolveAccountHome(root); err == nil && filepath.Dir(resolved) == volume && !strings.HasPrefix(filepath.Base(resolved), ".") {
+					index.base.addAlias(filepath.Join(root, filepath.Base(resolved)), home)
+					continue
+				}
+			case entry.IsDir():
+				index.homes = append(index.homes, home)
+			default:
+				continue
 			}
-			if isHome {
-				all = append(all, home)
-			}
+			all = append(all, home)
 		}
 	}
 	if ctx.Err() != nil {
 		return
 	}
-	extra, err := registeredVolumes.get(roots, time.Now()).presentHomes()
-	if err != nil {
+	extra := registeredVolumes.get(roots, time.Now())
+	if extra.err != nil {
 		index.base.incomplete = true
 	}
-	for _, home := range extra {
-		all = append(all, home.Path())
+	for _, home := range extra.candidates {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := resolveAccountHome(home); err != nil {
+			if !webRootAbsent(err) {
+				index.base.addUnread(home)
+			}
+			continue
+		}
+		all = append(all, home)
+		index.homes = append(index.homes, home)
 	}
 	// When the time does not suffice, other accounts miss out the next time.
 	if len(all) != 0 {
@@ -426,12 +465,31 @@ func cmsMarkerInfo(root, marker string) (os.FileInfo, error) {
 		return nil, os.ErrNotExist
 	}
 	if _, production := osFS.(realOS); production {
-		dir, err := openAccountDirectory(filepath.Dir(path))
+		dir, err := openAccountDirectory(root)
 		if err != nil {
 			return nil, err
 		}
 		defer func() { _ = dir.Close() }()
-		return dir.pinned.Stat(filepath.Base(path))
+		for {
+			part, rest, more := strings.Cut(marker, "/")
+			if !more {
+				return dir.pinned.Stat(part)
+			}
+			next, err := dir.pinned.Walk(part)
+			if err != nil {
+				// O_DIRECTORY with O_NOFOLLOW reports ENOTDIR for
+				// both links and files. Only a file proves absence.
+				if errors.Is(err, syscall.ENOTDIR) {
+					if info, e := dir.pinned.Stat(part); e == nil && info.Mode().IsRegular() {
+						return nil, os.ErrNotExist
+					}
+				}
+				return nil, err
+			}
+			_ = dir.pinned.Close()
+			dir.pinned = next
+			marker = rest
+		}
 	}
 	for _, part := range strings.Split(filepath.Dir(marker), "/") {
 		if part == "." {
@@ -442,99 +500,14 @@ func cmsMarkerInfo(root, marker string) (os.FileInfo, error) {
 		if err != nil {
 			return nil, err
 		}
+		if info.Mode().IsRegular() {
+			return nil, os.ErrNotExist
+		}
 		if !info.IsDir() {
 			return nil, os.ErrInvalid
 		}
 	}
 	return osFS.Lstat(path)
-}
-
-// resolveAccountHome follows links down to an account directory. Only the
-// operator can put one there, to move the accounts or one of them to another
-// disk. A link that leads through an account is refused, wherever it ends:
-// that account could replace the rest of the way.
-func resolveAccountHome(home string) (string, error) {
-	refused := fmt.Errorf("account home %s: %w", home, os.ErrInvalid)
-	roots := accountHomeRoots()
-	for _, root := range roots {
-		if resolved, err := filepath.EvalSymlinks(root); err == nil {
-			roots = append(slices.Clip(roots), resolved)
-		}
-	}
-	split := func(path string) []string {
-		return slices.DeleteFunc(strings.Split(path, "/"), func(part string) bool { return part == "" || part == "." })
-	}
-	dir, pending := "/", split(home)
-	for links := 0; len(pending) > 0; {
-		part := pending[0]
-		pending = pending[1:]
-		if part == ".." {
-			dir = filepath.Dir(dir)
-			continue
-		}
-		path := filepath.Join(dir, part)
-		if InJailMount(path) || len(pending) > 0 && potentialAccountRoot(roots, dir) {
-			return "", refused
-		}
-		info, err := osFS.Lstat(path)
-		if err != nil {
-			return "", err
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			dir = path
-			continue
-		}
-		if links++; links > 40 {
-			return "", refused
-		}
-		target, err := osFS.Readlink(path)
-		if err != nil {
-			return "", err
-		}
-		if filepath.IsAbs(target) {
-			dir = "/"
-		}
-		pending = append(split(target), pending...)
-	}
-	return dir, nil
-}
-
-// openAccountDirectory refuses a link below the account directory.
-func openAccountDirectory(path string) (*tenantDirectory, error) {
-	home := RemediationAccountBoundary(filepath.Join(path, "x"))
-	if home == "" {
-		if !potentialAccountRoot(accountHomeRoots(), path) {
-			return openTenantDirectory(path)
-		}
-		home = path
-	}
-	resolved, err := resolveAccountHome(home)
-	if err != nil {
-		return nil, err
-	}
-	rel, err := filepath.Rel(home, path)
-	if err != nil {
-		return nil, err
-	}
-	return openTenantDirectory(filepath.Join(resolved, rel))
-}
-
-// linkedHome reports whether a link among the accounts leads to a home that
-// the listing does not show under its own name.
-func linkedHome(root, home string) (bool, error) {
-	info, err := osFS.Stat(home)
-	if errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	resolved, err := resolveAccountHome(home)
-	if err != nil {
-		return false, err
-	}
-	root, err = filepath.EvalSymlinks(root)
-	return err == nil && filepath.Dir(resolved) != root, err
 }
 
 // One lookahead entry distinguishes an exact fit from a partial inventory.

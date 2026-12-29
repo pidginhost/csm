@@ -73,9 +73,12 @@ const homeVolumeTTL = time.Minute
 // The published slices are immutable. A partial read can supply scan targets
 // but cannot establish that findings outside them have disappeared.
 type registeredHomes struct {
-	homes   []string
-	volumes []string
-	err     error
+	// CMS discovery can validate operator links. Keep the registry's
+	// candidates separate from the real directories other checks require.
+	candidates []string
+	homes      []string
+	volumes    []string
+	err        error
 }
 
 type homeVolumeCache struct {
@@ -148,6 +151,7 @@ func discoverRegisteredHomes(roots []string, previous registeredHomes) registere
 		if !entry.Type().IsRegular() || !siblingAccountHome(roots, account, home) {
 			continue
 		}
+		result.candidates = append(result.candidates, home)
 		_, valid, err := inspectHome(home)
 		if err != nil {
 			result.err = err
@@ -370,13 +374,20 @@ func registeredAccountHome(roots []string, account string) (string, bool) {
 	return home, validateRegisteredHome(account, home) == nil
 }
 
-func validateRegisteredHome(account, home string) error {
+func validateAccountRegistration(account string) error {
 	info, err := osFS.Stat(filepath.Join("/var/cpanel/users", account))
 	if err != nil {
 		return err
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("invalid registry entry for %s", account)
+	}
+	return nil
+}
+
+func validateRegisteredHome(account, home string) error {
+	if err := validateAccountRegistration(account); err != nil {
+		return err
 	}
 	_, valid, err := inspectHome(home)
 	if err != nil {
