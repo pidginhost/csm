@@ -476,11 +476,18 @@ This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 - Code injected into a file that WordPress loads itself, such as a plugin or theme file, when the visitor requests a normal page.
 - Scripts that only upload, write or delete files, send mail or query the database.
 - Code split over several files.
-- A function name that the script completes with fixed text, or passes from one named function to another.
+- A function name built by appending fixed, nonempty text to a request value. Putting the fixed text first can still trigger a block.
+- A function name passed from one named function to another.
 - Code unpacked with a less common function, such as `hex2bin`, and stored in a variable before `eval`, when the file uses no request data.
 - PHP that runs without the Shield. `csm doctor` lists those places.
 
 When PHP has no tokenizer extension, PHP Shield uses a simpler text check that finds fewer of these forms.
+
+PHP Shield keeps warnings off the page so it can send a 403. It restores the site's error settings before the plugin prelude or script runs, even if a check throws. PHP logs fatal errors as configured. Before PHP 8, if `display_errors` is on, PHP Shield needs permission to change either `error_reporting` or `display_errors` to keep fatal errors in the log.
+
+If a check fails before PHP Shield decides to block, the script can still run. Once PHP Shield decides to block, only a verified account exemption lets the script run. PHP Shield shows the 403 page and sets HTTP status 403 if either `http_response_code` or `header` is available. If neither is available, the script still stops but the HTTP status can remain 200.
+
+PHP Shield reports blocks through a nonblocking socket. If PHP cannot format the event or `disable_functions` lists `stream_socket_client`, `stream_set_blocking` or `fwrite`, CSM receives no finding for that block.
 
 The [file scanners](detection-realtime.md) look at files on disk and do not depend on PHP Shield.
 
