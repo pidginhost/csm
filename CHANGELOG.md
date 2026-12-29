@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- Files covered by a suppression rule stay in place during scheduled scans and realtime detection instead of moving to quarantine.
+- Scheduled and realtime scans skip quarantine for suppressed findings while other checks can still protect the same file.
 - CMS scans and rechecks follow operator links to account homes while keeping customer links within the account.
 - CSM reports the last suspicious file change after the cooldown and keeps protecting identical copies without repeating the notification.
 - File alerts held during startup respect dismissals, and past quarantine decisions no longer block PHP checks on newer writes.

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -64,6 +65,15 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 	if len(candidates) == 0 {
 		return nil
 	}
+	// Rules can change during admission. Unreadable rules pause the
+	// eventual file action, but the analysis must still report its verdict.
+	rules := readQuarantineRules(cfg.StatePath)
+	if rules.err == nil {
+		candidates = slices.DeleteFunc(candidates, rules.matches)
+		if len(candidates) == 0 {
+			return nil
+		}
+	}
 	// A different check can report a later write while startup holds
 	// the batch. Choose after filtering so a repeat cannot win.
 	for i := range candidates {
@@ -75,6 +85,9 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 	seen := make(map[string]bool)
 	for _, response := range responses {
 		path := filepath.Clean(response.FilePath)
+		if !response.AutoFileResponseEvaluated && rules.err == nil && rules.matchesFile(*response, path) {
+			continue
+		}
 		if i, ok := latest[path]; ok && i >= 0 && earlierPHPWrite(response, &candidates[i]) {
 			continue
 		}
