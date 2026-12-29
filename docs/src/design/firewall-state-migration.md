@@ -1,6 +1,6 @@
 # Firewall state migration
 
-This note explains why the firewall engine's authoritative state moves from `state.json` into bbolt, and the rules the cutover has to keep.
+This note explains why the firewall engine's authoritative state moves from `state.json` into its own bbolt database, and the rules the cutover has to keep.
 
 ## Where the work stands
 
@@ -13,6 +13,12 @@ The engine still reads and writes its authoritative runtime state in `state.json
 ## Why it matters
 
 This work belongs with response correctness. Two guarantees exist today and stay: JSON writes use atomic replacement, and the block path persists intended state before it touches the kernel. Changing the storage format alone cannot make the database and nftables one transaction.
+
+## Target database
+
+The state moves into a separate root-only database file, not into the daemon's main one. The firewall action journal lives in the same file, and the admission ledger moves there afterwards. The [privileged helper](privilege-separation.md) will own that file, so a separate file from the start avoids migrating the state twice. The daemon owns it until the helper ships. Ownership passes once, with the daemon stopped from using the file before the helper opens it.
+
+Backup, restore, compaction and store export cover both database files.
 
 ## Engine interface
 
@@ -40,7 +46,7 @@ Migration is a one-shot step. It runs through the owning daemon, or under an exc
 - It records a schema and cutover marker.
 - It retains the original JSON for rollback.
 
-A crash at any cutover step is recoverable. After cutover only bbolt is authoritative. Rollback preserves post-cutover changes. It does not silently restore the stale JSON.
+A crash at any cutover step is recoverable. After cutover only the new database is authoritative. Rollback preserves post-cutover changes. It does not silently restore the stale JSON.
 
 The cutover also keeps these rules:
 

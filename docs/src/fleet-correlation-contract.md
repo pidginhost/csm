@@ -2,6 +2,8 @@
 
 CSM is a per-host sensor. It does not correlate findings across hosts. Cross-host ("fleet") correlation belongs to phpanel, which already receives every deduplicated finding through the per-finding webhook.
 
+An optional standalone [fleet console](design/fleet-console.md) is planned. It will receive signed health reports and finding summaries through a separate delivery path. In a deployment that uses both, only one of them owns fleet incidents. The webhook below stays the phpanel path.
+
 This document defines the contract phpanel implements to turn that stream into one fleet incident per attacker instead of N identical per-host incidents.
 
 This is the phpanel-side correlation design: CSM stays a sensor with no new inbound network surface on hosts. A peer-to-peer ingest endpoint inside CSM was considered and rejected for v1, because it would add an inbound auth plane and key distribution to every host.

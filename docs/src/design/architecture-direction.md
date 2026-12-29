@@ -1,12 +1,14 @@
 # Architecture direction
 
-This note explains why the host agent stays autonomous, keeps one database owner and grows by slices instead of a rewrite.
+This note explains why the host agent stays autonomous, gives each database one owner and grows by slices instead of a rewrite.
 
-## One process owns the database
+## Each database has one owner
 
-The host agent stays autonomous and self-contained. One process owns bbolt, the embedded database that holds CSM's state.
+The host agent stays autonomous and self-contained. State lives in bbolt, an embedded database, and exactly one process owns each database file.
 
-Privilege separation must preserve that ownership. The helper and online CLI clients use scoped requests for reads and writes. They must not open the live database on their own, even read-only, because bbolt's writable owner holds an exclusive file lock. Offline maintenance needs exclusive ownership: the daemon and the helper are quiesced before the handoff.
+Today the daemon owns all of it. The firewall state, the firewall action journal and the admission ledger move to a separate root-only database that the [privileged helper](privilege-separation.md) will own. The daemon keeps the rest.
+
+Every other process, including online CLI clients, uses scoped requests for reads and writes. It must not open a live database on its own, even read-only, because bbolt's writable owner holds an exclusive file lock. Offline maintenance needs exclusive ownership: the daemon and the helper are quiesced before the handoff.
 
 ## When a database replacement is justified
 
@@ -26,9 +28,25 @@ The architectural priorities are privilege isolation, durable host actions and b
 
 Browser sessions and their HTTP/domain boundary are implemented. The rest is delivered in this order:
 
-1. A firewall block/unblock slice of the [durable action lifecycle](durable-action-lifecycle.md), including storage measurements and an explicit state-owner contract. Complete the [firewall state migration](firewall-state-migration.md) with recovery proof, then use that action contract for the first privileged-helper verbs.
+1. A firewall block/unblock slice of the [durable action lifecycle](durable-action-lifecycle.md), including storage measurements and an explicit state-owner contract. Complete the [firewall state migration](firewall-state-migration.md) with recovery proof, move the admission ledger into the same database, then use that action contract for the first privileged-helper verbs.
 2. Expand [helper coverage](privilege-separation.md) and action recovery by response family. Extend the existing job model as each long operation moves behind a service. Drop main-process privileges only when the required reads, descriptors and mutations have verified replacements.
-3. Improve correlation through the shared replay harness, then add outbound fleet ingest. Panel availability must never gate local protection.
+3. Improve correlation through the shared replay harness, then add cross-host correlation. Signed outbound delivery of host health and finding summaries can start earlier. Console or panel availability must never gate local protection.
+
+## Processes and executables
+
+One host package carries one version, one operator configuration and the existing `csm` command.
+
+| Role | Executable | Runs as |
+| --- | --- | --- |
+| CLI and agent | `csm` | Agent keeps reduced privileges once the helper covers its root operations |
+| Privileged helper | Its own executable | Root |
+| Web UI | Its own executable once its dependencies are separated | Unprivileged user |
+
+- All roles on a host come from the same build. A role that meets a different build refuses the connection and reports it.
+- With the Web UI turned off, its service does not run. Protection and the CLI are unaffected.
+- Splitting the CLI from the agent needs a measured benefit first.
+
+The optional [fleet console](fleet-console.md) is a separate package and is not a host role.
 
 ## What stays out of the agent
 

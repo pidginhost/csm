@@ -140,7 +140,7 @@ For firewall blocks, correctness feedback supplements resource limits.
 
 ## One admission authority
 
-The same admission authority covers automatic entry points, retries and recovery. Under [privilege separation](privilege-separation.md) the executor verifies policy and admission independently of caller-supplied findings or state, while a single owner holds the live database.
+The same admission authority covers automatic entry points, retries and recovery. Under [privilege separation](privilege-separation.md) the helper owns the admission ledger and verifies policy and admission independently of caller-supplied findings or state.
 
 ## Calibration
 

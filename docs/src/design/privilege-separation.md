@@ -33,7 +33,7 @@ A minimal privileged helper owns the operations that require root:
 
 Everything else runs with reduced privileges. Reduced, not none: reading every account's files still needs `CAP_DAC_READ_SEARCH`. The unprivileged side keeps a small capability set and loses the ability to write, signal and reconfigure.
 
-The helper exposes a narrow Unix-socket RPC authenticated by peer credentials. Its verbs are fixed. Its arguments are validated against the same path, user, process and firewall scopes the actions enforce today.
+The helper is its own executable in the host package. It exposes a narrow Unix-socket RPC authenticated by peer credentials. Its verbs are fixed. Its arguments are validated against the same path, user, process and firewall scopes the actions enforce today.
 
 ## The inventory is complete
 
@@ -64,6 +64,8 @@ Each stage ships on its own, in this order:
 4. Descriptor passing for fanotify and BPF.
 5. Dropping capabilities in the main process.
 
+The ledger's dependency on the detector package is removed before stage 1.
+
 Each family first needs its safety classification and [durable action contract](durable-action-lifecycle.md). It does not need every other family's migration to be complete.
 
 ## What the helper must enforce
@@ -78,15 +80,34 @@ The helper also keeps these limits:
 
 ### Persisted intent and safety admission
 
-How the helper verifies persisted intent and safety admission is decided before the first helper verbs ship. Safety admission is the check that decides whether an automatic action may go ahead.
+Safety admission is the check that decides whether an automatic action may go ahead. The helper owns it completely. A record in a store writable by the main process is caller-controlled, and reading it back through RPC does not make it trusted approval.
 
-A record in a store writable by the main process is caller-controlled too. Reading it back through RPC does not make it trusted approval. These rules apply:
+The helper owns one root-only database that holds:
 
-- One process owns the store.
-- Helper-enforced policy, budgets and replay protection survive a compromised caller and a helper restart.
-- If the main process remains the owner, its records are evidence only. It must not be able to reset or forge the helper's safety admission.
+- The firewall state.
+- The firewall action journal.
+- The admission ledger, with its budgets, fair shares, priorities and pending blocks.
+
+One transaction can therefore cover a decision, its charge and its intent. The main process sends evidence and requests, and reads results back. These rules apply:
+
+- The helper is the only process that opens this database.
+- Policy, budgets and replay protection survive a compromised caller and a helper restart.
+- The helper reads its limits and protected addresses from the root-owned configuration, not from a request. The path that saves settings must not let a compromised main process raise them.
+- The per-check admission policy is compiled into the helper. The helper does not import the detectors.
 - Forged intent, replay and attempted budget reset are tested alongside valid requests.
 - Socket ownership, protocol compatibility and unavailable-helper behavior are part of the first slice.
 - Findings are retained when a mutation cannot safely proceed.
+- When the helper is unavailable, installed blocks stay in the kernel and new requests are reported as failed. The main process never takes the privilege back.
+
+### What the helper cannot prove
+
+A compromised main process can still send false evidence. The helper limits the result to its permitted verbs, targets, budgets and durations. It does not prove that an attack happened.
+
+### Keeping the helper reviewable
+
+Owning the whole ledger makes the helper larger than a thin executor. This was chosen for stronger limits and a single transaction. In exchange:
+
+- The helper's imports are a fixed, reviewed list, and a build gate fails when it grows.
+- It parses only its own RPC, its configuration, its database and kernel replies. It never parses site files, mail, logs or downloaded data.
 
 The open work is listed on the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md).
