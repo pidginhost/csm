@@ -1,6 +1,7 @@
 package admission
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -149,13 +150,24 @@ type Pick struct {
 type ScopeTurn struct {
 	// Severity is the scope's position in the severity pattern.
 	Severity uint8
-	// Deficit is the block units the scope has earned toward a member that
-	// costs more than one turn; it never exceeds MaxMemberCost.
+	// Deficit counts block units earned toward the next member, including
+	// credit for a lent age turn. It never exceeds MaxMemberCost.
 	Deficit uint32
 	// Bytes is the history the scope has earned toward its next member,
 	// HistoryQuantum per turn while it is short; it never exceeds
 	// MaxHistoryBytes.
 	Bytes uint32
+}
+
+// Earning history can take several visits. Extra block units from those
+// visits would look like an unpaid turn when a ceiling loan ends.
+func (t *ScopeTurn) earn(it *ScheduleItem) {
+	if t.Deficit < it.Cost {
+		t.Deficit++
+	}
+	if t.Bytes < it.Bytes {
+		t.Bytes = min(t.Bytes+HistoryQuantum, MaxHistoryBytes)
+	}
 }
 
 // Ring is the persisted rotation of one ring: the scope served last and
@@ -224,30 +236,12 @@ func before(a, b *ScheduleItem) bool {
 	return a.ID < b.ID
 }
 
-// readyMembers are a scope's ready members of one severity, in two orders.
-type readyMembers struct {
-	// aged is oldest first; fair puts members of the smaller sources first.
-	aged, fair []*ScheduleItem
-}
+// Each source's members of a severity are ordered oldest first.
+type readySources map[string][]*ScheduleItem
 
-// at is the order the turn at slot serves. The orders alternate, so a burst
-// from one source leaves turns to the others, and small sources cannot
-// starve a large one. A severity's first turn, and the only Warning turn,
-// serve by age.
-func (m *readyMembers) at(slot uint8) []*ScheduleItem {
-	switch {
-	case m == nil:
-		return nil
-	case slot%2 == 1:
-		return m.fair
-	}
-	return m.aged
-}
+type scopeMembers [SeverityCritical + 1]readySources
 
-type ringMembers struct {
-	// ready holds each scope's ready members by severity.
-	ready map[string]map[Severity]*readyMembers
-}
+type ringMembers map[string]*scopeMembers
 
 func memberOf(r int, it *ScheduleItem) bool {
 	switch r {
@@ -262,7 +256,7 @@ func memberOf(r int, it *ScheduleItem) bool {
 func buildRings(items []ScheduleItem) [ringCount]ringMembers {
 	var rings [ringCount]ringMembers
 	for r := range rings {
-		rings[r] = ringMembers{ready: map[string]map[Severity]*readyMembers{}}
+		rings[r] = ringMembers{}
 	}
 	for i := range items {
 		it := &items[i]
@@ -270,31 +264,24 @@ func buildRings(items []ScheduleItem) [ringCount]ringMembers {
 			if !memberOf(r, it) || !it.readyOn(r >= ringDirect) {
 				continue
 			}
-			bySeverity := rings[r].ready[it.Scope]
-			if bySeverity == nil {
-				bySeverity = map[Severity]*readyMembers{}
-				rings[r].ready[it.Scope] = bySeverity
+			m := rings[r][it.Scope]
+			if m == nil {
+				m = &scopeMembers{}
+				rings[r][it.Scope] = m
 			}
-			members := bySeverity[it.Tier.Severity]
-			if members == nil {
-				members = &readyMembers{}
-				bySeverity[it.Tier.Severity] = members
+			sources := m[it.Tier.Severity]
+			if sources == nil {
+				sources = readySources{}
+				m[it.Tier.Severity] = sources
 			}
-			members.aged = append(members.aged, it)
+			sources[it.Source] = append(sources[it.Source], it)
 		}
 	}
 	for r := range rings {
-		for _, bySeverity := range rings[r].ready {
-			for _, m := range bySeverity {
-				sort.Slice(m.aged, func(i, j int) bool { return before(m.aged[i], m.aged[j]) })
-				waiting := map[string]int{}
-				for _, it := range m.aged {
-					waiting[it.Source]++
-				}
-				m.fair = m.aged
-				if len(waiting) > 1 {
-					m.fair = slices.Clone(m.aged)
-					slices.SortStableFunc(m.fair, func(a, b *ScheduleItem) int { return waiting[a.Source] - waiting[b.Source] })
+		for _, m := range rings[r] {
+			for _, sources := range m {
+				for _, list := range sources {
+					sort.Slice(list, func(i, j int) bool { return before(list[i], list[j]) })
 				}
 			}
 		}
@@ -319,19 +306,76 @@ func (s *scheduler) fitsRange(it *ScheduleItem, reserved bool) bool {
 	return s.shares.Fits(it.Range, lane)
 }
 
+// A parked member owns a separate turn. It cannot also compete for this
+// lane's independent history promise, even in the same scope.
+func (s *scheduler) available(it *ScheduleItem, reserved, borrowing bool) bool {
+	hold := s.st.GeneralHold
+	if reserved {
+		hold = s.st.ReservedHold
+	}
+	return (hold == nil || it.ID != hold.ID) && (!borrowing || it.CeilingCost == 0) &&
+		!s.picked[it.ID] && s.fitsRange(it, reserved)
+}
+
+// Count at the turn, since earlier picks on either lane can remove a
+// member or exhaust the range share of other members of its source.
+func (s *scheduler) first(sources readySources, slot uint8, reserved, borrowing bool) *ScheduleItem {
+	bySize := slot%2 == 1 && len(sources) > 1
+	var best *ScheduleItem
+	fewest := 0
+	for _, list := range sources {
+		var oldest *ScheduleItem
+		count := 0
+		for _, it := range list {
+			if !s.available(it, reserved, borrowing) {
+				continue
+			}
+			if oldest == nil {
+				oldest = it
+			}
+			count++
+			if !bySize || (best != nil && count > fewest) {
+				break
+			}
+		}
+		if oldest != nil && (best == nil || count < fewest || (count == fewest && before(oldest, best))) {
+			best, fewest = oldest, count
+		}
+	}
+	return best
+}
+
+// Borrowers need the turn cursor when more than one severity or source
+// can use it. A single group always serves its members in age order.
+func (s *scheduler) competingBorrowers(m *scopeMembers, reserved bool) bool {
+	seen := false
+	for _, sources := range m {
+		for _, list := range sources {
+			if slices.ContainsFunc(list, func(peer *ScheduleItem) bool { return s.available(peer, reserved, true) }) {
+				if seen {
+					return true
+				}
+				seen = true
+			}
+		}
+	}
+	return false
+}
+
 // head is the member a scope serves next in ring r: the first severity in
 // the pattern from the scope's position that has a ready member, and its
 // first member in that turn's order. slot is that severity's pattern
 // position.
-func (s *scheduler) head(r int, scope string) (*ScheduleItem, uint8) {
-	bySeverity := s.rings[r].ready[scope]
+func (s *scheduler) head(r int, scope string, borrowing bool) (*ScheduleItem, uint8) {
+	m := s.rings[r][scope]
+	if m == nil {
+		return nil, 0
+	}
 	start := s.st.Rings[r].Scopes[scope].Severity
 	for k := uint8(0); k < patternSlots; k++ {
 		slot := (start + k) % patternSlots
-		for _, it := range bySeverity[severityPattern[slot]].at(slot) {
-			if !s.picked[it.ID] && s.fitsRange(it, r >= ringDirect) {
-				return it, slot
-			}
+		if it := s.first(m[severityPattern[slot]], slot, r >= ringDirect, borrowing); it != nil {
+			return it, slot
 		}
 	}
 	return nil, 0
@@ -339,9 +383,8 @@ func (s *scheduler) head(r int, scope string) (*ScheduleItem, uint8) {
 
 // serve takes one turn of ring r within budget and the history bytes left.
 // It rotates the scopes that have a ready member, from the one after the
-// last served; each visit adds one block unit to the scope's deficit,
-// capped at MaxMemberCost, and HistoryQuantum bytes while its earned bytes
-// fall short of its head, capped at MaxHistoryBytes. The first scope whose
+// last served. Each visit earns one block unit and HistoryQuantum bytes
+// while short of the head's respective costs. The first scope whose
 // deficit and earned bytes cover its head and whose head the budget covers
 // is served. A head above the full budget can still earn bounded credit
 // while other scopes run. A head that fits the full batch budget but not
@@ -351,43 +394,43 @@ func (s *scheduler) head(r int, scope string) (*ScheduleItem, uint8) {
 // boolean reports this budget block; otherwise nil means no head fits.
 func (s *scheduler) serve(r int, budget, fullBudget uint32, bytes, recovery uint64) (*ScheduleItem, bool) {
 	ring := &s.st.Rings[r]
-	if it, _ := s.head(r, ring.Held); it == nil {
-		ring.Held = ""
+	borrowing := fullBudget == 0
+	// Earning a deficit changes neither membership nor severity. Count
+	// sources once per scope, even when a head needs several rotations.
+	type head struct {
+		it   *ScheduleItem
+		slot uint8
 	}
-	var scopes []string
-	fits := false
-	for scope := range s.rings[r].ready {
-		if it, _ := s.head(r, scope); it != nil {
-			scopes = append(scopes, scope)
+	var heads []head
+	fits, held := false, false
+	for scope := range s.rings[r] {
+		if it, slot := s.head(r, scope, borrowing); it != nil {
+			heads = append(heads, head{it, slot})
 			fits = fits || it.CeilingCost <= fullBudget
+			held = held || scope == ring.Held
 		}
+	}
+	if !held {
+		ring.Held = ""
 	}
 	if !fits {
 		return nil, false
 	}
-	sort.Strings(scopes)
-	start := sort.SearchStrings(scopes, ring.Last)
-	if start < len(scopes) && scopes[start] == ring.Last {
-		start++
-	}
-	if ring.Held != "" {
-		start = sort.SearchStrings(scopes, ring.Held)
+	slices.SortFunc(heads, func(a, b head) int { return cmp.Compare(a.it.Scope, b.it.Scope) })
+	start := sort.Search(len(heads), func(i int) bool { return heads[i].it.Scope > ring.Last })
+	if held {
+		start = sort.Search(len(heads), func(i int) bool { return heads[i].it.Scope >= ring.Held })
 	}
 	// A fitting head is served or held for a fresh budget within
 	// MaxMemberCost rotations, since each visit earns a unit.
 	for visit := 0; ; visit++ {
-		scope := scopes[(start+visit)%len(scopes)]
-		it, slot := s.head(r, scope)
+		h := heads[(start+visit)%len(heads)]
+		it, scope := h.it, h.it.Scope
 		if it.CeilingCost > budget && it.CeilingCost <= fullBudget {
 			return it, true
 		}
 		turn := ring.Scopes[scope]
-		if turn.Deficit < MaxMemberCost {
-			turn.Deficit++
-		}
-		if turn.Bytes < it.Bytes {
-			turn.Bytes = min(turn.Bytes+HistoryQuantum, MaxHistoryBytes)
-		}
+		turn.earn(it)
 		earned := it.Cost <= turn.Deficit && it.Bytes <= turn.Bytes
 		if earned && (uint64(it.Bytes) > bytes || uint64(it.Recovery) > recovery) {
 			ring.Scopes[scope] = turn
@@ -399,7 +442,10 @@ func (s *scheduler) serve(r int, budget, fullBudget uint32, bytes, recovery uint
 		if earned && it.CeilingCost <= budget {
 			turn.Deficit -= it.Cost
 			turn.Bytes -= it.Bytes
-			turn.Severity = (slot + 1) % patternSlots
+			turn.Severity = (h.slot + 1) % patternSlots
+			if borrowing {
+				s.lend(r, scope, h.slot, &turn)
+			}
 			ring.Scopes[scope] = turn
 			return it, false
 		}

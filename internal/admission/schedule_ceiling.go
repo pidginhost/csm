@@ -40,8 +40,7 @@ func (s *scheduler) held(h **CeilingHold, items []ScheduleItem) *ScheduleItem {
 			continue
 		}
 		if !s.fitsRange(it, (*h).Ring >= ringDirect) {
-			*h = nil
-			return nil
+			break
 		}
 		if !it.readyOn((*h).Ring >= ringDirect) {
 			// A blocked lane cannot spend the saved turn, but a later
@@ -50,6 +49,7 @@ func (s *scheduler) held(h **CeilingHold, items []ScheduleItem) *ScheduleItem {
 		}
 		return it
 	}
+	s.resumePaid((*h).Ring >= ringDirect)
 	*h = nil
 	return nil
 }
@@ -77,6 +77,56 @@ func (s *scheduler) park(h **CeilingHold, it *ScheduleItem, r int, slot uint8) {
 	}
 }
 
+// A sole group of borrowers can leave the paid turn in place. Competing
+// groups need the cursor for their own rotation. In that case the paid
+// head can still earn a unit toward the age turn it had to lend.
+func (s *scheduler) lend(r int, scope string, slot uint8, turn *ScopeTurn) {
+	head, _ := s.head(r, scope, false)
+	if head.CeilingCost == 0 {
+		return
+	}
+	m := s.rings[r][scope]
+	if !s.competingBorrowers(m, r >= ringDirect) {
+		turn.Severity = s.paidSlot(m, r >= ringDirect, s.st.Rings[r].Scopes[scope])
+		return
+	}
+	if slot%2 == 0 {
+		oldest := s.first(m[severityPattern[slot]], slot, r >= ringDirect, false)
+		if oldest.CeilingCost != 0 && turn.Deficit < oldest.Cost {
+			turn.Deficit++
+		}
+	}
+}
+
+// A loan can consume the age slot on every refill, leaving only size
+// slots for paid work. Let a paid head use its earned credit on the age
+// turn before a later arrival can take the size turn.
+func (s *scheduler) paidSlot(m *scopeMembers, reserved bool, turn ScopeTurn) uint8 {
+	if turn.Deficit > 0 && turn.Severity%2 == 1 {
+		slot := turn.Severity - 1
+		oldest := s.first(m[severityPattern[slot]], slot, reserved, false)
+		if oldest != nil && oldest.CeilingCost != 0 {
+			return slot
+		}
+	}
+	return turn.Severity
+}
+
+func (s *scheduler) resumePaid(reserved bool) {
+	for r := range s.rings {
+		if (r >= ringDirect) != reserved {
+			continue
+		}
+		ring := &s.st.Rings[r]
+		for scope, turn := range ring.Scopes {
+			if m := s.rings[r][scope]; m != nil && scope != ring.Held {
+				turn.Severity = s.paidSlot(m, reserved, turn)
+				ring.Scopes[scope] = turn
+			}
+		}
+	}
+}
+
 func (s *scheduler) historyHeld(reserved bool) (held, charged bool) {
 	first, last := ringC1, ringC3
 	if reserved {
@@ -84,9 +134,11 @@ func (s *scheduler) historyHeld(reserved bool) (held, charged bool) {
 	}
 	for r := first; r <= last; r++ {
 		if scope := s.st.Rings[r].Held; scope != "" {
-			if it, _ := s.head(r, scope); it != nil {
+			if it, _ := s.head(r, scope, false); it != nil {
 				held = true
 				charged = charged || it.CeilingCost > 0
+			} else {
+				s.st.Rings[r].Held = ""
 			}
 		}
 	}
@@ -98,25 +150,18 @@ func (s *scheduler) historyHeld(reserved bool) (held, charged bool) {
 func (s *scheduler) serveHeld(h **CeilingHold, it *ScheduleItem, bytes, recovery uint64) (*ScheduleItem, bool) {
 	hold := *h
 	for hold.Turn.Deficit < it.Cost || hold.Turn.Bytes < it.Bytes {
-		if hold.Turn.Deficit < MaxMemberCost {
-			hold.Turn.Deficit++
-		}
-		if hold.Turn.Bytes < it.Bytes {
-			hold.Turn.Bytes = min(hold.Turn.Bytes+HistoryQuantum, MaxHistoryBytes)
-		}
+		hold.Turn.earn(it)
 	}
 	if uint64(it.Bytes) > bytes || uint64(it.Recovery) > recovery {
 		return nil, true
 	}
+	s.resumePaid(hold.Ring >= ringDirect)
 	ring := &s.st.Rings[hold.Ring]
 	turn := ring.Scopes[it.Scope]
 	turn.Deficit = min(turn.Deficit+hold.Turn.Deficit-it.Cost, MaxMemberCost)
 	turn.Bytes = min(turn.Bytes+hold.Turn.Bytes-it.Bytes, MaxHistoryBytes)
-	// An independent history hold keeps its severity position. Otherwise
-	// this fulfilled fair turn moves to the next severity as usual.
-	if ring.Held != it.Scope {
-		turn.Severity = (hold.Slot + 1) % patternSlots
-	}
+	// The lane settles independent history promises before this turn.
+	turn.Severity = (hold.Slot + 1) % patternSlots
 	ring.Scopes[it.Scope] = turn
 	ring.Last = it.Scope
 	if hold.Ring >= ringDirect {
@@ -130,20 +175,11 @@ func (s *scheduler) serveHeld(h **CeilingHold, it *ScheduleItem, bytes, recovery
 
 // borrow serves only zero-demand work. It uses the same fair rotations and
 // finite history, recovery and member bounds as ordinary work.
-func (s *scheduler) borrow(items []ScheduleItem, reserved bool, bytes, recovery uint64) (*ScheduleItem, Lane, bool) {
+func (s *scheduler) borrow(reserved bool, bytes, recovery uint64) (*ScheduleItem, Lane, bool) {
 	if _, charged := s.historyHeld(reserved); charged {
 		// Filtering to challenges cannot change the owner of earned bytes.
 		return nil, 0, true
 	}
-	var free []ScheduleItem
-	for _, it := range items {
-		if it.CeilingCost == 0 && !s.picked[it.ID] {
-			free = append(free, it)
-		}
-	}
-	original := s.rings
-	s.rings = buildRings(free)
-	defer func() { s.rings = original }()
 	if reserved {
 		order := []int{ringDirect, ringCorroborated}
 		if s.st.NextCorroborated {
@@ -206,7 +242,7 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 		}
 		// A charged history head keeps its earned promise before borrowing.
 		for r := first; r <= last; r++ {
-			if it, slot := s.head(r, s.st.Rings[r].Held); it != nil && it.CeilingCost > 0 {
+			if it, slot := s.head(r, s.st.Rings[r].Held, false); it != nil && it.CeilingCost > 0 {
 				s.park(h, it, r, slot)
 				owed = it
 				break
@@ -226,7 +262,7 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 			}
 			for _, r := range order {
 				var scopes []string
-				for scope := range s.rings[r].ready {
+				for scope := range s.rings[r] {
 					scopes = append(scopes, scope)
 				}
 				sort.Strings(scopes)
@@ -236,7 +272,7 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 				}
 				for visit := 0; visit < len(scopes); visit++ {
 					scope := scopes[(start+visit)%len(scopes)]
-					if it, slot := s.head(r, scope); it != nil && it.CeilingCost > 0 {
+					if it, slot := s.head(r, scope, false); it != nil && it.CeilingCost > 0 {
 						s.park(h, it, r, slot)
 						owed = it
 						break
@@ -251,7 +287,7 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 	// A ceiling promise stops other charged work taking its remainder.
 	// A head above this call's entire budget does not stop affordable peers.
 	if budget == 0 || (owed != nil && owed.CeilingCost <= fullBudget && !chargedHistory) {
-		return s.borrow(items, reserved, bytes, recovery)
+		return s.borrow(reserved, bytes, recovery)
 	}
 	var order []int
 	if reserved {
@@ -263,17 +299,6 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 		for k := uint8(0); k < patternSlots; k++ {
 			order = append(order, int(classPattern[(s.st.ClassSlot+k)%patternSlots])-1)
 		}
-	}
-	original := s.rings
-	if owed != nil {
-		var rest []ScheduleItem
-		for _, it := range items {
-			if it.ID != owed.ID {
-				rest = append(rest, it)
-			}
-		}
-		s.rings = buildRings(rest)
-		defer func() { s.rings = original }()
 	}
 	for k, r := range order {
 		it, blocked := s.serve(r, budget, fullBudget, bytes, recovery)
@@ -289,9 +314,9 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 			if !s.freeReady(items, reserved) {
 				return nil, 0, true
 			}
-			_, slot := s.head(r, it.Scope)
+			_, slot := s.head(r, it.Scope, false)
 			s.park(h, it, r, slot)
-			return s.borrow(items, reserved, bytes, recovery)
+			return s.borrow(reserved, bytes, recovery)
 		}
 		if it != nil {
 			lane := LaneGeneral
@@ -307,5 +332,5 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 			return it, lane, false
 		}
 	}
-	return s.borrow(items, reserved, bytes, recovery)
+	return s.borrow(reserved, bytes, recovery)
 }

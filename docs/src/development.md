@@ -1379,9 +1379,11 @@ The scheduler serves in this order:
 1. The reserved lane first, alternating direct and corroborated turns.
 2. Then the general lane, with classes C3, C2 and C1 served in the ratio 4:2:1.
 
-Inside a class, verified scopes rotate. A scope serves Critical, High and Warning in the ratio 4:2:1. A severity's turns alternate between its oldest candidate and the oldest candidate of the source with the fewest waiting. A source is one entry and check. A burst from one source, such as incident blocks for many mail guessers, therefore leaves turns to the others. The single Warning turn always serves by age.
+Inside a class, verified scopes rotate. Each scope has four Critical turns, two High turns and one Warning turn per cycle. Critical and High alternate between the oldest candidate and the oldest candidate from the source with the fewest ready members. Warning always serves by age.
 
-Deficit accounting lets a candidate that costs several block units wait its turn without starving. The scheduler's position persists, and every pick is checked again before it is returned.
+A source is one entry and check. Each turn counts only candidates of that severity still eligible in that scope on that lane. Earlier picks can remove a member or spend the last range share available to its peers. Ties go to the oldest candidate, then the lowest ID.
+
+Scopes earn block units and history credit separately. A scope stops earning block units when it can cover its next candidate, even if it still needs history credit. The scheduler's position persists, and every pick is checked again before it is returned.
 
 The caller can name two kinds of candidate to a schedule:
 
@@ -2678,9 +2680,9 @@ The scheduler records only ceiling, range share, history-budget and recovery-res
 - Selected work also clears a stale budget reason without another count or notice.
 - The scheduler preserves deferrals owned by other components.
 
-Challenges spend fair turns and history without spending block credit. Bounded durable holds preserve the earned turn of charged work while challenges proceed.
+Before live start, challenges spend fair turns and history without spending block credit. A ceiling hold saves a particular charged candidate's turn while uncharged work borrows the lane. One group of borrowers can leave the paid turn in place. When several sources or severities borrow, they rotate and the scope earns credit for a missed age turn.
 
-Wake times consider both the next charged turn and the history needed by challenges. Independent history holds retain their earned credit through a ceiling wait.
+A history or recovery hold preserves a scope's earned credit. When source sizes change, the history timer follows the cost of the new head. A candidate with a ceiling hold does not compete for this separate turn on the same lane.
 
 #### How the owner serves previews
 
