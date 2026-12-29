@@ -45,16 +45,29 @@ try {
 } catch (Exception $e) {
 }
 
+// Hide warnings during the checks: one can send a 200 before a later block
+// sets 403. Before PHP 8, @ would also keep fatal errors out of the log.
+$csm_level = null;
+try {
+    if (@function_exists('error_reporting')) $csm_level = error_reporting(error_reporting() & E_ERROR);
+} catch (Throwable $e) {
+} catch (Exception $e) {
+}
+
 // Fail open if a check cannot reach a decision.
 try {
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
-    // A warning during a check can send a 200 before a later block sets 403.
-    if ($csm_script !== '' && $csm_script !== __FILE__) @csm_shield_checks($csm_script);
+    if ($csm_script !== '' && $csm_script !== __FILE__) {
+        if ($csm_level === null) @csm_shield_checks($csm_script);
+        else csm_shield_checks($csm_script);
+    }
 
 } catch (Throwable $e) {
 } catch (Exception $e) {
     // Fail open -- don't break sites if shield has a bug
 }
+if ($csm_level !== null) error_reporting($csm_level);
+unset($csm_level);
 
 // --- Plugin prelude, after the checks on every request they did not deny ---
 // Included at file scope, where PHP would have run it as auto_prepend_file.
