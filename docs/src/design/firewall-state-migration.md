@@ -10,7 +10,7 @@ The daemon's `csm.db` holds the admission ledger and any pending firewall settin
 
 ## Target database
 
-The daemon will first own a separate root-only database for firewall state and the firewall action journal. The entire admission ledger will move there next. Only then will the [privileged helper](privilege-separation.md) take sole ownership of the live file. Desired configuration will stay in YAML.
+The daemon will first own a separate root-only database for firewall state and the firewall action journal. The entire admission ledger will move there next. Only then will the [privileged helper](privilege-separation.md) take sole ownership of the live file. Using a separate file from the start avoids migrating the state twice. Desired configuration will stay in YAML.
 
 ## Engine interface
 

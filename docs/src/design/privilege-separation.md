@@ -108,7 +108,7 @@ A compromised main process could still send false evidence. The helper can bound
 
 ### Keeping the helper reviewable
 
-The whole ledger increases the size of the helper. Keep its dependencies and inputs narrow.
+The whole ledger makes the helper larger. That was accepted for stronger limits and a single transaction. Keep its dependencies and inputs narrow.
 
 - The build must reject unreviewed additions to the helper's dependencies.
 - The helper may parse only its own RPC, configuration, database and kernel replies. It must never parse site files, mail, logs or downloaded data.
