@@ -45,11 +45,28 @@ try {
 } catch (Exception $e) {
 }
 
-// Hide warnings during the checks: one can send a 200 before a later block
-// sets 403. Before PHP 8, @ would also keep fatal errors out of the log.
+// A displayed warning can send a 200 before a block sets 403. Keep the
+// fatal errors that PHP 8 leaves visible under @, subject to the site's mask.
 $csm_level = null;
+$csm_display = null;
+$csm_quiet = false;
 try {
-    if (@function_exists('error_reporting')) $csm_level = error_reporting(error_reporting() & E_ERROR);
+    // Probe separately: @ changes the level and function_exists can be disabled.
+    if (@error_reporting() !== null) {
+        $csm_mask = error_reporting() & (E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR);
+        $csm_level = error_reporting($csm_mask);
+        if (error_reporting() !== $csm_mask) $csm_level = null;
+    }
+    // Older PHP can disable or lock the level. Hide output without losing the log.
+    if ($csm_level === null) {
+        $csm_display = @ini_set('display_errors', '0');
+        if ($csm_display === false) $csm_display = null;
+    }
+    $csm_quiet = $csm_level !== null || $csm_display !== null;
+    if (!$csm_quiet) {
+        $csm_current = @ini_get('display_errors');
+        $csm_quiet = $csm_current === '0' || $csm_current === '';
+    }
 } catch (Throwable $e) {
 } catch (Exception $e) {
 }
@@ -58,8 +75,8 @@ try {
 try {
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
     if ($csm_script !== '' && $csm_script !== __FILE__) {
-        if ($csm_level === null) @csm_shield_checks($csm_script);
-        else csm_shield_checks($csm_script);
+        if ($csm_quiet) csm_shield_checks($csm_script);
+        else @csm_shield_checks($csm_script);
     }
 
 } catch (Throwable $e) {
@@ -67,7 +84,8 @@ try {
     // Fail open -- don't break sites if shield has a bug
 }
 if ($csm_level !== null) error_reporting($csm_level);
-unset($csm_level);
+if ($csm_display !== null) ini_set('display_errors', $csm_display);
+unset($csm_level, $csm_mask, $csm_display, $csm_quiet, $csm_current);
 
 // --- Plugin prelude, after the checks on every request they did not deny ---
 // Included at file scope, where PHP would have run it as auto_prepend_file.

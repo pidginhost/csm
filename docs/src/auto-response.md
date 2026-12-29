@@ -478,6 +478,8 @@ This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 
 When PHP has no tokenizer extension, PHP Shield uses a simpler text check that finds fewer of these forms.
 
+PHP Shield keeps warnings off the page so it can send a 403. It restores the site's error settings before the plugin prelude or script runs, even if a check throws. PHP logs fatal errors as configured. Before PHP 8, if `display_errors` is on, PHP Shield needs permission to change either `error_reporting` or `display_errors` to keep fatal errors in the log.
+
 If a check fails before PHP Shield decides to block, the script can still run. Once PHP Shield decides to block, only a verified account exemption lets the script run. PHP Shield shows the 403 page and sets HTTP status 403 if either `http_response_code` or `header` is available. If neither is available, the script still stops but the HTTP status can remain 200.
 
 PHP Shield reports blocks through a nonblocking socket. If PHP cannot format the event or `disable_functions` lists `stream_socket_client`, `stream_set_blocking` or `fwrite`, CSM receives no finding for that block.

@@ -39,7 +39,13 @@ func TestShieldBlocksWithDisabledFunctions(t *testing.T) {
 	}
 	// Keep the site's checks independent of the host config, socket and /tmp policy.
 	conf := filepath.Join(base, "shield.conf.php")
-	if err := os.WriteFile(conf, []byte(`<?php return array('blocked_paths' => array('/wp-content/uploads/'));`), 0o600); err != nil {
+	// A warning before the block must not send the HTTP headers.
+	const config = `<?php
+class TestAddress {
+    function __toString() { trigger_error('address check warning', E_USER_WARNING); return '192.0.2.1'; }
+}
+return array('blocked_paths' => array('/wp-content/uploads/'), 'allowed_ips' => array(new TestAddress));`
+	if err := os.WriteFile(conf, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	const socket = "events.sock"
@@ -90,6 +96,9 @@ func TestShieldBlocksWithDisabledFunctions(t *testing.T) {
 			{"define", http.StatusForbidden},
 			{"dirname", http.StatusForbidden},
 			{"preg_match", http.StatusForbidden},
+			{"error_reporting", http.StatusForbidden},
+			{"error_reporting,ini_set", http.StatusForbidden},
+			{"error_reporting,function_exists", http.StatusForbidden},
 			{"function_exists", http.StatusForbidden},
 			{"function_exists,header", http.StatusForbidden},
 			{"function_exists,http_response_code", http.StatusForbidden},

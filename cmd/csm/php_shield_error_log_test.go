@@ -20,8 +20,10 @@ func TestShieldKeepsFatalErrorsAndErrorLevel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	conf := filepath.Join(dir, "conf.php")
+	dir, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	big := filepath.Join(dir, "wp-content", "big.php")
 	small := filepath.Join(dir, "wp-content", "small.php")
 	if err := os.MkdirAll(filepath.Dir(big), 0o755); err != nil {
@@ -34,9 +36,10 @@ func TestShieldKeepsFatalErrorsAndErrorLevel(t *testing.T) {
 		fmt.Fprintf(&source, "$v%d=array($a,%d,array(\"k\"=>$v%d));\n", i, i, max(0, i-1))
 	}
 	for path, body := range map[string]string{
-		conf:  `<?php return array('blocked_paths' => array('/wp-content/uploads/'));`,
-		big:   source.String(),
-		small: `<?php echo 'level=', error_reporting(), ';';`,
+		big: source.String(),
+		small: `<?php
+$level = function_exists('error_reporting') ? error_reporting() : ini_get('error_reporting');
+echo 'level=', $level, ';display=', ini_get('display_errors'), ';';`,
 	} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -45,23 +48,59 @@ func TestShieldKeepsFatalErrorsAndErrorLevel(t *testing.T) {
 	for name, content := range map[string]string{"deployed": shieldContent, "reference": string(reference)} {
 		t.Run(name, func(t *testing.T) {
 			shield := filepath.Join(dir, name+".php")
-			if err := os.WriteFile(shield, []byte(strings.ReplaceAll(content, "/opt/csm/shield.conf.php", conf)), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			run := func(script string, args ...string) string {
-				args = append([]string{"-d", "auto_prepend_file=" + shield, "-d", "display_errors=0", "-d", "log_errors=1", "-d", "error_log=" + filepath.Join(dir, name+".log")}, args...)
-				out, _ := exec.Command(php, append(args, script)...).Output() // The memory error exits non-zero.
-				return string(out)
-			}
-			for _, level := range []string{"0", "8181"} {
-				if out := run(small, "-d", "error_reporting="+level); out != "level="+level+";" {
-					t.Errorf("error level %s: site got %q", level, out)
+			conf := filepath.Join(dir, name+".conf.php")
+			writeConf := func(body string) {
+				t.Helper()
+				if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
 				}
 			}
-			run(big, "-d", "memory_limit=16M")
-			log, err := os.ReadFile(filepath.Join(dir, name+".log"))
-			if err != nil || !strings.Contains(string(log), "Allowed memory size") || !strings.Contains(string(log), shield) {
-				t.Errorf("memory error in the Shield was not logged: %v, log %q", err, log)
+			quoted := strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(conf)
+			if err := os.WriteFile(shield, []byte(strings.ReplaceAll(content, "/opt/csm/shield.conf.php", quoted)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			run := func(script string, args ...string) ([]byte, error) {
+				args = append([]string{"-d", "auto_prepend_file=" + shield, "-d", "log_errors=1"}, args...)
+				return exec.Command(php, append(args, script)...).CombinedOutput()
+			}
+			checkLevel := func(prefix string) {
+				t.Helper()
+				for _, disabled := range []string{"", "error_reporting", "error_reporting,ini_set"} {
+					for _, level := range []string{"0", "8181", "-1"} {
+						out, err := run(small, "-d", "error_reporting="+level, "-d", "disable_functions="+disabled, "-d", "display_errors=1")
+						if err != nil || string(out) != prefix+"level="+level+";display=1;" {
+							t.Errorf("disabled %q, level %s: %v, site got %q", disabled, level, err, out)
+						}
+					}
+				}
+			}
+			checkFatal := func(script, disabled, message, file string) {
+				t.Helper()
+				path := filepath.Join(t.TempDir(), "php.log")
+				out, err := run(script, "-d", "memory_limit=16M", "-d", "error_log="+path,
+					"-d", "disable_functions="+disabled, "-d", "display_errors=0", "-d", "error_reporting=-1")
+				log, readErr := os.ReadFile(path)
+				if _, exited := err.(*exec.ExitError); !exited || len(out) != 0 || readErr != nil ||
+					!strings.Contains(string(log), message) || !strings.Contains(string(log), file) {
+					t.Errorf("disabled %q: want fatal %q in %s, got %v, output %q, log %q (%v)", disabled, message, file, err, out, log, readErr)
+				}
+			}
+			writeConf(`<?php return array('blocked_paths' => array('/wp-content/uploads/'));`)
+			checkLevel("")
+			checkFatal(big, "", "Allowed memory size", shield)
+
+			writeConf(`<?php echo 'throw;'; throw new Exception('check failed');`)
+			checkLevel("throw;")
+
+			// Trigger the fatal during the IP check, outside the config include's own @.
+			writeConf(`<?php
+class TestAddress {
+    function __toString() { trigger_error('address check failed', E_USER_ERROR); return ''; }
+}
+$_SERVER['REMOTE_ADDR'] = '192.0.2.1';
+return array('allowed_ips' => array(new TestAddress));`)
+			for _, disabled := range []string{"", "function_exists", "error_reporting", "function_exists,error_reporting", "error_reporting,ini_set"} {
+				checkFatal(small, disabled, "address check failed", conf)
 			}
 		})
 	}
