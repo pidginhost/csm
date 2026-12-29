@@ -332,8 +332,7 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 			})
 			continue
 		}
-		owner := scriptOwner{script: f.ScriptKey, user: f.CPUser}
-		a.holds[freezeHold{owner, f.Path}] = f
+		owner := a.hold(f)
 		// Different limits can name the same queue in one dispatch.
 		if batches[owner] != nil {
 			continue
@@ -447,6 +446,28 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 	return emitted
 }
 
+// hold keeps a script under the sweep until it is below its limit.
+func (a *autoFreezer) hold(f alert.Finding) scriptOwner {
+	owner := scriptOwner{script: f.ScriptKey, user: f.CPUser}
+	a.holds[freezeHold{owner, f.Path}] = f
+	return owner
+}
+
+// holdForLater leaves the decision to the sweep, which reads the suppression
+// rules again. No other finding follows while the script stays over its limit.
+func (a *autoFreezer) holdForLater(findings []alert.Finding) {
+	if cfg := a.config(); !cfg.AutoResponse.Enabled || !cfg.PHPRelayFreezeEnabled() || a.eximBin == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, f := range findings {
+		if f.Check == "email_php_relay_abuse" && !f.RelayFromNetwork && canActOnPath(f.Path) {
+			a.hold(f)
+		}
+	}
+}
+
 // freeze runs exim -Mf on one message and records the outcome. A message that
 // is frozen or gone leaves the active set; false means it is still there.
 // Exim refuses a settled message and explains why on stdout only, so the queue
@@ -484,9 +505,9 @@ func (a *autoFreezer) freeze(ctx context.Context, m heldMsg, now time.Time) bool
 	return !failed
 }
 
-// run sweeps until ctx is cancelled. exempt reports a script the operator
-// ignores or whose finding a suppression rule covers.
-func (a *autoFreezer) run(ctx context.Context, eng *evaluator, exempt func(alert.Finding) bool) {
+// run sweeps until ctx is cancelled. exemptions reports the scripts the
+// operator ignores or whose finding a suppression rule covers.
+func (a *autoFreezer) run(ctx context.Context, eng *evaluator, exemptions func() (func(alert.Finding) bool, error)) {
 	ticker := time.NewTicker(relayFreezeInterval)
 	defer ticker.Stop()
 	for {
@@ -494,7 +515,17 @@ func (a *autoFreezer) run(ctx context.Context, eng *evaluator, exempt func(alert
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.sweep(ctx, eng, exempt, time.Now())
+			a.mu.Lock()
+			idle := len(a.holds) == 0
+			a.mu.Unlock()
+			if idle {
+				continue
+			}
+			// An exempt script loses its hold for good, so unreadable
+			// rules must skip the pass and not count as an exemption.
+			if exempt, err := exemptions(); err == nil {
+				a.sweep(ctx, eng, exempt, time.Now())
+			}
 		}
 	}
 }

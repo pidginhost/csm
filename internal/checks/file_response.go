@@ -466,7 +466,9 @@ func fileResponseNotice(statePath string, now time.Time, reason, account, detail
 	}
 	fileResponseNotices.last[key] = now
 	message := "Automatic file response paused"
-	if reason == "read_only" {
+	if reason == "suppressions" {
+		message = "Automatic response paused"
+	} else if reason == "read_only" {
 		message = "Automatic file response skipped a file in a read-only directory"
 	} else if account != "" {
 		message = "Automatic file response paused for accounts at their limit"

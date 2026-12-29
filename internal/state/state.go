@@ -1984,16 +1984,24 @@ type SuppressionRule struct {
 // LoadSuppressions reads suppression rules from disk to filter findings.
 // Unreadable rules filter nothing; each new failure is logged once.
 func (s *Store) LoadSuppressions() []SuppressionRule {
+	rules, _ := s.SuppressionsForResponse()
+	return rules
+}
+
+// SuppressionsForResponse is LoadSuppressions for a caller that also changes
+// the host. After an error it may still show alerts, but any finding could
+// have a rule, so it must not act on one.
+func (s *Store) SuppressionsForResponse() ([]SuppressionRule, error) {
 	rules, err := s.LoadSuppressionsChecked()
 	if err == nil {
 		s.suppressReadErr.Store(nil)
-		return rules
+		return rules, nil
 	}
 	msg := err.Error()
 	if last := s.suppressReadErr.Swap(&msg); last == nil || *last != msg {
 		fmt.Fprintf(os.Stderr, "state: cannot read suppressions.json, showing suppressed findings: %v\n", err)
 	}
-	return nil
+	return nil, err
 }
 
 // LoadSuppressionsChecked distinguishes an absent rule set from an unreadable

@@ -1944,7 +1944,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// not undo a dismissal of the current file. Other checks still need
 	// every observation before deduplication.
 	findings = d.store.ReconcileQueuedContent(currentFileReports(findings))
-	suppressions := d.store.LoadSuppressions()
+	suppressions, rulesErr := d.store.SuppressionsForResponse()
 	d.preserveEscalationResponseProvenance(findings, suppressions)
 	// Keep decisions on the current reports through suppression and
 	// deduplication. Audit also contains decisions for superseded files.
@@ -1957,9 +1957,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// A scan marks what it already cleaned, so this acts on what the realtime
 	// watcher reported. It runs before alert dedup, which would drop a new
 	// injection that shares its key with such a scan finding.
-	htaccessActions := checks.AutoCleanHtaccessWithPolicy(cfg, findings, func(f alert.Finding) bool {
-		return !d.store.IsSuppressed(f, suppressions)
-	})
+	mayChange := func(f alert.Finding) bool {
+		return rulesErr == nil && !d.store.IsSuppressed(f, suppressions)
+	}
+	htaccessActions := autoCleanHtaccess(cfg, findings, mayChange)
 	findings = alert.Deduplicate(findings)
 	for i := range findings {
 		if expiredLogFinding(findings[i]) {
@@ -1967,9 +1968,15 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 		}
 	}
 	d.noteFTPCustomers(findings)
-	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)
+	unsuppressed := filterUnsuppressedFindings(d.store, findings, suppressions)
+	remediable := unsuppressed
+	if rulesErr != nil {
+		remediable = nil
+	}
 	d.queuePreloadResponse(cfg, findings, suppressions)
-	d.revokeCompromisedStanding(remediableFindings)
+	// Standing only decides whether an address may be blocked, and rules
+	// do not gate blocking. Unreadable ones must not preserve it.
+	d.revokeCompromisedStanding(unsuppressed)
 	queueEscalations := func(responses []alert.Finding) {
 		for _, f := range responses {
 			if f.AutoFileResponseEvaluated {
@@ -1996,9 +2003,12 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// the alert. Records must exist before markAppliedBlocks below.
 	challengeActions, blockActions := respondAndRecordAttacks(cfg, findings, auditSources)
 
-	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, remediableFindings)
+	permActions, permFixedKeys := autoFixPermissions(cfg, remediable)
 	permActions = append(permActions, htaccessActions...)
-	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediableFindings)
+	if paused := checks.SuppressionsPause(cfg, rulesErr); paused != nil {
+		permActions = append(permActions, *paused)
+	}
+	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediable)
 	permActions = append(permActions, shieldActions...)
 	permFixedKeys = append(permFixedKeys, shieldFixedKeys...)
 
@@ -2030,12 +2040,14 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 		// Two scripts at the same count raise the same text, and both must be
 		// frozen, so this reads the batch before deduplication.
 		relayFindings := currentResponseEvidence(filterUnsuppressedFindings(d.store, auditSources, suppressions))
-		if freezeFindings := d.autoFreezer.Apply(relayFindings); len(freezeFindings) > 0 {
+		if rulesErr != nil {
+			d.autoFreezer.holdForLater(relayFindings)
+		} else if freezeFindings := d.autoFreezer.Apply(relayFindings); len(freezeFindings) > 0 {
 			responseFindings = append(responseFindings, freezeFindings...)
 		}
 	}
 	// The mail server can take a minute per mailbox, so apply blocks first.
-	mailResponses := d.respondToMailEvidence(cfg, remediableFindings, suppressions, stolenLoginResponses, mailFilterEvidence)
+	mailResponses := d.respondToMailEvidence(cfg, remediable, suppressions, stolenLoginResponses, mailFilterEvidence)
 	responseFindings = append(responseFindings, mailResponses...)
 	// An account whose mailbox suspensions hit the hourly limit is reported
 	// once, whichever response held a mailbox back.
@@ -2046,7 +2058,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 		// A scan applies its own blocks and hands them over as findings,
 		// which the repeat filter may have judged seen.
 		d.observeBlocks(findings)
-		if err := alert.DispatchWithNotificationFilter(cfg, nil, auditSources, nil, d.deliveryCandidates(remediableFindings, nil, suppressions), operatorAlertableFindings, d.store); err != nil {
+		if err := alert.DispatchWithNotificationFilter(cfg, nil, auditSources, nil, d.deliveryCandidates(unsuppressed, nil, suppressions), operatorAlertableFindings, d.store); err != nil {
 			fmt.Fprintf(os.Stderr, "[%s] Alert dispatch error: %v\n", ts(), err)
 		}
 		d.store.Update(findings)
@@ -2065,7 +2077,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Kill and quarantine only run on new, unsuppressed findings. The
 	// companion sweep is queued first so a file quarantined below is
 	// anchored from its live stat.
-	killActions := checks.AutoKillProcesses(d.scanContext(), cfg, newFindings)
+	var killActions []alert.Finding
+	if rulesErr == nil {
+		killActions = checks.AutoKillProcesses(d.scanContext(), cfg, newFindings)
+	}
 	queueCompanionSweeps(newFindings)
 	quarantineActions := checks.AutoQuarantineFiles(cfg, newFindings)
 	// A YARA match deferred to the batch may just have cleaned the file.
@@ -2074,9 +2089,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Database response also reports WordPress session addresses without
 	// blocking them. Suppressions stop SQL writes and session revocation,
 	// but not that report.
-	dbActions := autoRespondDBMalware(cfg, unfilteredNew, func(f alert.Finding) bool {
-		return !d.store.IsSuppressed(f, suppressions)
-	})
+	dbActions := autoRespondDBMalware(cfg, unfilteredNew, mayChange)
 	for _, actions := range [][]alert.Finding{killActions, quarantineActions, dbActions} {
 		responseFindings = append(responseFindings, actions...)
 		newFindings = append(newFindings, filterUnsuppressedFindings(d.store, actions, suppressions)...)
@@ -2102,7 +2115,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Apply notification policy after the phpanel stream and passive
 	// observers receive the findings, so muting email does not lose evidence.
 	auditSources = append(auditSources, responseFindings...)
-	candidates := d.deliveryCandidates(remediableFindings, newFindings, suppressions)
+	candidates := d.deliveryCandidates(unsuppressed, newFindings, suppressions)
 	if err := alert.DispatchWithNotificationFilter(cfg, newFindings, auditSources, currentResponseEvidence(responseFindings), candidates, operatorAlertableFindings, d.store); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Alert dispatch error: %v\n", ts(), err)
 	}
@@ -2152,15 +2165,21 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	d.store.AppendHistory(initialAuditSources)
 	d.forgetRemovedFileAlerts(nil)
 	unfilteredNew := d.store.FilterNew(initialFindings)
-	suppressions := d.store.LoadSuppressions()
+	suppressions, rulesErr := d.store.SuppressionsForResponse()
 	// Copy: with no rules the filter returns its input, and newFindings grows.
 	newFindings := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, unfilteredNew, suppressions)...)
 	recorded := len(newFindings)
 
 	// Permission auto-fix runs on ALL findings (not just new) because
 	// it's safe/idempotent and should fix baseline findings too.
-	remediable := filterUnsuppressedFindings(d.store, initialFindings, suppressions)
-	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, remediable)
+	var remediable []alert.Finding
+	if rulesErr == nil {
+		remediable = filterUnsuppressedFindings(d.store, initialFindings, suppressions)
+	}
+	permActions, permFixedKeys := autoFixPermissions(cfg, remediable)
+	if paused := checks.SuppressionsPause(cfg, rulesErr); paused != nil {
+		permActions = append(permActions, *paused)
+	}
 	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediable)
 	permActions = append(permActions, shieldActions...)
 	permFixedKeys = append(permFixedKeys, shieldFixedKeys...)
@@ -2179,7 +2198,10 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	// central enforcement while newFindings carries what may notify.
 	var responseFindings, blockActions []alert.Finding
 	if len(unfilteredNew) > 0 || len(permActions) > 0 || len(challengeActions) > 0 {
-		killActions := checks.AutoKillProcesses(d.scanContext(), cfg, newFindings)
+		var killActions []alert.Finding
+		if rulesErr == nil {
+			killActions = checks.AutoKillProcesses(d.scanContext(), cfg, newFindings)
+		}
 		queueCompanionSweeps(newFindings)
 		quarantineActions := checks.AutoQuarantineFiles(cfg, newFindings)
 		if len(unfilteredNew) > 0 {
@@ -2285,8 +2307,12 @@ func withoutFixedFindings(findings []alert.Finding, fixedKeys []string) []alert.
 // edits; the checks package covers those side effects directly.
 var autoFixWPCron = checks.AutoFixWPCron
 
-// autoNeutralizeShieldOverrides is a seam for the dispatcher wiring tests.
-var autoNeutralizeShieldOverrides = checks.AutoNeutralizeShieldOverrides
+// Seams for the dispatcher wiring tests.
+var (
+	autoNeutralizeShieldOverrides = checks.AutoNeutralizeShieldOverrides
+	autoFixPermissions            = checks.AutoFixPermissions
+	autoCleanHtaccess             = checks.AutoCleanHtaccessWithPolicy
+)
 
 // attributeFileChanges is a seam for the dispatcher wiring tests.
 var attributeFileChanges = checks.AttributeFileChanges
@@ -2430,12 +2456,14 @@ func scanFindingIsAlertable(f alert.Finding) bool {
 // every perf_wp_cron finding, then clears the fixed findings from the
 // latest-findings surface and records the actions in history. Findings the
 // operator has suppressed are left untouched, so a suppression also stops the
-// automated edit of that account's wp-config.php.
+// automated edit of that account's wp-config.php. Unreadable rules stop all.
 func (d *Daemon) applyWPCronAutoFix(cfg *config.Config, findings []alert.Finding) {
 	if d.store != nil {
-		if suppressions := d.store.LoadSuppressions(); len(suppressions) > 0 {
-			findings = filterUnsuppressedFindings(d.store, findings, suppressions)
+		suppressions, err := d.store.SuppressionsForResponse()
+		if err != nil {
+			return
 		}
+		findings = filterUnsuppressedFindings(d.store, findings, suppressions)
 	}
 	actions, fixedKeys := autoFixWPCron(cfg, findings)
 	for _, key := range fixedKeys {

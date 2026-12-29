@@ -204,10 +204,7 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 	d.wg.Add(1)
 	obs.Go("php-relay-freeze", func() {
 		defer d.wg.Done()
-		freezer.run(ctx, eng, func(f alert.Finding) bool {
-			return ignores.Covers(f.ScriptKey) ||
-				len(filterUnsuppressedFindings(d.store, []alert.Finding{f}, d.store.LoadSuppressions())) == 0
-		})
+		freezer.run(ctx, eng, d.relayFreezeExemptions(ignores))
 	})
 
 	// 13. Flow E maintenance ticker.
@@ -216,6 +213,16 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 		defer d.wg.Done()
 		runPHPRelayFlowE(d, ctx, eng, psw, pip, pacct, idx, persister, ignores, prMetrics)
 	})
+}
+
+// relayFreezeExemptions reads the rules for one pass over the held scripts.
+func (d *Daemon) relayFreezeExemptions(ignores *ignoreList) func() (func(alert.Finding) bool, error) {
+	return func() (func(alert.Finding) bool, error) {
+		rules, err := d.store.SuppressionsForResponse()
+		return func(f alert.Finding) bool {
+			return ignores.Covers(f.ScriptKey) || d.store.IsSuppressed(f, rules)
+		}, err
+	}
 }
 
 // runPHPRelayFlowE drives Phase E maintenance (TTL sweeps + metric

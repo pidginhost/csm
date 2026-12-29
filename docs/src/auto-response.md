@@ -197,6 +197,9 @@ A suppression rule mutes matching alerts. IP blocking, challenges and attack sco
 - Incident blocking, credential-spray containment and central threat responses stay active. They receive suppressed findings and findings from checks that send no notification. Duplicate observations in one batch count once.
 - With database response enabled, a suppression does stop database cleanup and session revocation. The notice listing the session addresses is still sent.
 - To mute an action's notification, suppress the action's own check type. The action still runs.
+- A suppression also stops automatic changes to files and processes for the matching check and path. This covers exposed-file virtual patches and the removal of loader lines. Manual actions still work.
+- If CSM cannot read the suppression rules, any finding could have a rule. It then pauses automatic changes to files, processes and databases, PHP relay freezing, and mailbox responses to reported mail filters and guessed logins. Alerts are still sent, including suppressed ones, and blocking continues. The live mail monitor does not read these rules and can still suspend a mailbox.
+- During that pause CSM raises `auto_response_paused` at most once an hour. Repair `suppressions.json` in the state directory to end it. CSM then judges scripts that are still over the relay limit again. A finding that is reported only once, such as a guessed mailbox password, needs a manual response.
 - Cross-account correlation uses only unsuppressed sources. Its derived alerts can be muted with their own suppression rules and stay in enforcement.
 
 ### What every block records

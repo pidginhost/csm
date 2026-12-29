@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -1461,11 +1462,21 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		// Keep suppressed observations for the scan and carry the decision
 		// into dispatch just like any other refused termination.
 		if store != nil && cfg.AutoResponse.Enabled && cfg.AutoResponse.KillProcesses {
-			rules := store.LoadSuppressions()
+			rules, err := store.SuppressionsForResponse()
+			var paused *alert.Finding
 			for i, f := range findings {
-				if f.Severity == alert.Critical && (state.ProgramOnly(f.Check) || f.Check == RemovedFileRestoredCheck) && store.IsSuppressed(f, rules) {
+				if f.Severity != alert.Critical || !state.ProgramOnly(f.Check) && f.Check != RemovedFileRestoredCheck {
+					continue
+				}
+				if err != nil {
+					paused = cmp.Or(paused, SuppressionsPause(cfg, err))
+				}
+				if err != nil || store.IsSuppressed(f, rules) {
 					findings[i].AutoProcessResponseEvaluated = true
 				}
+			}
+			if paused != nil {
+				findings = append(findings, *paused)
 			}
 		}
 		killActions := AutoKillProcesses(parent, cfg, findings)
@@ -1497,8 +1508,13 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 
 		var canClean func(alert.Finding) bool
 		if store != nil && cfg.AutoResponse.CleanHtaccess {
-			rules := store.LoadSuppressions()
-			canClean = func(f alert.Finding) bool { return !store.IsSuppressed(f, rules) }
+			rules, err := store.SuppressionsForResponse()
+			canClean = func(f alert.Finding) bool { return err == nil && !store.IsSuppressed(f, rules) }
+			if err != nil && slices.ContainsFunc(findings, func(f alert.Finding) bool { return isHtaccessHardenedFinding(f.Check) }) {
+				if paused := SuppressionsPause(cfg, err); paused != nil {
+					findings = append(findings, *paused)
+				}
+			}
 		}
 		htaccessActions := AutoCleanHtaccessWithPolicy(cfg, findings, canClean)
 		for i := range htaccessActions {

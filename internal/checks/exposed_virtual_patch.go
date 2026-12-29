@@ -2,6 +2,7 @@ package checks
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -948,11 +949,20 @@ func AutoVirtualPatchExposedFiles(cfg *config.Config, findings []alert.Finding) 
 	if cfg == nil || !cfg.AutoResponse.Enabled || cfg.VirtualPatchMode() != config.VirtualPatchAuto {
 		return nil
 	}
+	var actions []alert.Finding
 	autoEligible := make([]alert.Finding, 0, len(findings))
-	for _, finding := range findings {
-		if finding.Check != "web_exposed_sample_sql" {
-			autoEligible = append(autoEligible, finding)
+	rules := readResponseRules(cfg.StatePath)
+	for i, finding := range findings {
+		if finding.Check == "web_exposed_sample_sql" || !isVirtualPatchableExposedCheck(finding.Check) {
+			continue
 		}
+		if suppressed, paused := rules.suppressed(&findings[i], cmp.Or(finding.FilePath, extractFilePath(finding.Message))); suppressed {
+			if paused != nil {
+				actions = append(actions, *paused)
+			}
+			continue
+		}
+		autoEligible = append(autoEligible, finding)
 	}
-	return virtualPatchFindings(autoEligible, !cfg.AutoResponseDryRunEnabled(), true)
+	return append(actions, virtualPatchFindings(autoEligible, !cfg.AutoResponseDryRunEnabled(), true)...)
 }

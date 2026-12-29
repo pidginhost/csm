@@ -255,22 +255,22 @@ func recordKillAction(f *alert.Finding, pid, exe string, err error) {
 	actionlog.Write(rec)
 }
 
-const unreadableSuppressionsNote = "Automatic quarantine skipped because CSM cannot read suppression rules"
+const unreadableSuppressionsNote = "Automatic response skipped because CSM cannot read suppression rules"
 
-type quarantineRules struct {
+type responseRules struct {
 	dir     string
 	matches func(alert.Finding) bool
 	err     error
 }
 
-func readQuarantineRules(dir string) quarantineRules {
+func readResponseRules(dir string) responseRules {
 	matches, err := state.SuppressionMatcherAt(dir)
-	return quarantineRules{dir, matches, err}
+	return responseRules{dir, matches, err}
 }
 
 // A caller can supply the path separately or recover it from a message.
 // Check the reported finding and the path used to group file responses.
-func (rules quarantineRules) matchesFile(f alert.Finding, path string) bool {
+func (rules responseRules) matchesFile(f alert.Finding, path string) bool {
 	if rules.matches(f) {
 		return true
 	}
@@ -278,18 +278,31 @@ func (rules quarantineRules) matchesFile(f alert.Finding, path string) bool {
 	return target != f.FilePath && rules.matches(alert.Finding{Check: f.Check, FilePath: target})
 }
 
-func (rules quarantineRules) suppressed(f *alert.Finding, path string) (bool, *alert.Finding) {
+func (rules responseRules) suppressed(f *alert.Finding, path string) (bool, *alert.Finding) {
 	if rules.err == nil {
 		return rules.matchesFile(*f, path), nil
 	}
 	if !strings.Contains(f.Context, unreadableSuppressionsNote) {
 		f.Context = strings.TrimSpace(f.Context + "\n" + unreadableSuppressionsNote)
 	}
-	paused := fileResponseNotice(rules.dir, fileResponseNow(), "suppressions", "", "Automatic quarantine is paused because CSM cannot read the suppression rules. Repair suppressions.json in the state directory; detection continues.")
-	if paused != nil {
-		csmlog.Warn("suppression rules unreadable", "err", rules.err)
+	return true, suppressionsPause(rules.dir, rules.err)
+}
+
+// SuppressionsPause reports, at most once an hour, that automatic actions
+// wait for readable suppression rules: any finding could have a rule.
+func SuppressionsPause(cfg *config.Config, err error) *alert.Finding {
+	if err == nil || cfg == nil || !cfg.AutoResponse.Enabled || cfg.ObserveMode() {
+		return nil
 	}
-	return true, paused
+	return suppressionsPause(cfg.StatePath, err)
+}
+
+func suppressionsPause(dir string, err error) *alert.Finding {
+	paused := fileResponseNotice(dir, fileResponseNow(), "suppressions", "", "Automatic file, process and database actions and some mail actions are paused because CSM cannot read the suppression rules. Repair suppressions.json in the state directory. Detection and IP blocking continue.")
+	if paused != nil {
+		csmlog.Warn("suppression rules unreadable", "err", err)
+	}
+	return paused
 }
 
 // A PHP verdict can reach dispatch while the watcher is still waiting for
@@ -322,7 +335,7 @@ func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, inf
 		defer unlock()
 		if event.Load() {
 			// This detector may have been suppressed while it waited.
-			rules := readQuarantineRules(cfg.StatePath)
+			rules := readResponseRules(cfg.StatePath)
 			f.AutoFileResponseEvaluated = rules.err == nil && !rules.matchesFile(*f, path)
 			return nil, false
 		}
@@ -335,7 +348,7 @@ func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, inf
 			return err
 		}
 		if !yaraMatchChecks[f.Check] {
-			if suppressed, pause := readQuarantineRules(cfg.StatePath).suppressed(f, path); suppressed {
+			if suppressed, pause := readResponseRules(cfg.StatePath).suppressed(f, path); suppressed {
 				notice = pause
 				return errFileResponseSuppressed
 			}
@@ -396,9 +409,9 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			}
 		}
 		// Earlier responses can wait on disk while the operator saves new rules.
-		var rules quarantineRules
+		var rules responseRules
 		if !yara {
-			rules = readQuarantineRules(cfg.StatePath)
+			rules = readResponseRules(cfg.StatePath)
 			if suppressed, paused := rules.suppressed(&findings[i], path); suppressed {
 				if paused != nil {
 					actions = append(actions, *paused)
@@ -1100,7 +1113,7 @@ func InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg *config.Config, f *alert.
 // readContent runs after the admission and returns the content identity.
 func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, readContent func() (judgedContent, error)) (string, bool, *alert.Finding) {
 	if !yaraMatchChecks[f.Check] {
-		if suppressed, paused := readQuarantineRules(cfg.StatePath).suppressed(f, path); suppressed {
+		if suppressed, paused := readResponseRules(cfg.StatePath).suppressed(f, path); suppressed {
 			return "", false, paused
 		}
 	}
