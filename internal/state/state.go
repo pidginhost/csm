@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
@@ -1996,10 +1999,28 @@ func (s *Store) LoadSuppressions() []SuppressionRule {
 // LoadSuppressionsChecked distinguishes an absent rule set from an unreadable
 // one for operations that must leave the host alone on a read error.
 func (s *Store) LoadSuppressionsChecked() ([]SuppressionRule, error) {
-	data, err := os.ReadFile(filepath.Join(s.path, "suppressions.json"))
-	if os.IsNotExist(err) {
+	path := filepath.Join(s.path, "suppressions.json")
+	// Only an absent entry means no rules. A dangling link is a read error.
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
+	// A pipe must not hold up the file monitor or alert delivery.
+	// #nosec G304 -- fixed name in the operator's state directory, opened read-only.
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("suppression rules are not a regular file")
+	}
+	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil, err
 	}

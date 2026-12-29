@@ -191,7 +191,7 @@ Queued block candidates are checked against the current check policy and the log
 
 ### Suppression rules and blocking
 
-A suppression rule hides an alert. It does not stop enforcement:
+A suppression rule mutes matching alerts. IP blocking, challenges and attack scoring continue.
 
 - The findings in the table above still block. To exempt an address, add it to the allowlist.
 - Incident blocking, credential-spray containment and central threat responses stay active. They receive suppressed findings and findings from checks that send no notification. Duplicate observations in one batch count once.
@@ -568,6 +568,12 @@ How the budget is counted:
 - A slow file action does not hold up other actions. An action in progress counts against the failure limit until its result is saved, so concurrent failures cannot pass the limit.
 
 CSM refuses the action when the budget state is busy, unreadable, incomplete or unwritable.
+
+In scheduled scans and in realtime, a suppression stops automatic quarantine and PHP cleaning for the matching check and path. Another check can still act on the same file.
+
+CSM skips suppressed findings before reserving an attempt. If a new rule matches when CSM checks again before acting, it releases the reservation. If CSM cannot save the release, it warns you and the reservation stays charged.
+
+If CSM cannot read the suppression rules, it leaves the file in place. Eligible findings explain the pause and CSM raises `auto_response_paused` at most once an hour. YARA matches stay for review without a pause notice of their own.
 
 Automatic quarantine of a directory or a special file is always refused, because one directory move can affect any number of files. Manual remediation stays available after you review the detection.
 

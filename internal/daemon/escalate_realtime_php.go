@@ -8,13 +8,14 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 var escalateRealtimePHP = checks.EscalateRealtimePHP
 
 // Alert deduplication can discard the finding that already acted. A rule
 // match on different bytes at the same path still needs its own judgement.
-func preserveEscalationResponseProvenance(findings []alert.Finding) {
+func (d *Daemon) preserveEscalationResponseProvenance(findings []alert.Finding, suppressions []state.SuppressionRule) {
 	type snapshot struct{ path, digest string }
 	evaluated := make(map[string]bool)
 	rules := make(map[snapshot]bool)
@@ -27,15 +28,22 @@ func preserveEscalationResponseProvenance(findings []alert.Finding) {
 			}
 		}
 	}
+	if len(evaluated) == 0 {
+		return
+	}
 	for i, f := range findings {
 		if f.FilePath == "" || f.AutoFileResponseEvaluated {
 			continue
 		}
+		var covered bool
 		switch {
 		case f.FileResponseIdentity != "":
-			findings[i].AutoFileResponseEvaluated = evaluated[filepath.Clean(f.FilePath)]
+			covered = evaluated[filepath.Clean(f.FilePath)]
 		case f.Check == "signature_match_realtime" || f.Check == "yara_match_realtime":
-			findings[i].AutoFileResponseEvaluated = rules[snapshot{filepath.Clean(f.FilePath), f.ContentSHA256}]
+			covered = rules[snapshot{filepath.Clean(f.FilePath), f.ContentSHA256}]
+		}
+		if covered && !d.store.IsSuppressed(f, suppressions) {
+			findings[i].AutoFileResponseEvaluated = true
 		}
 	}
 }

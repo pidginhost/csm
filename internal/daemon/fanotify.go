@@ -33,6 +33,7 @@ import (
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/signatures"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/wpcheck"
 	"github.com/pidginhost/csm/internal/yara"
 )
@@ -2830,13 +2831,12 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 	whole := scanned != nil && scanned.Size() == int64(len(data))
 	complete := whole || scanned != nil && len(data) == phpRealtimeHeadBytes
 
-	// An unconfirmed finding only alerts, and a comment is enough to trigger
-	// one. The rules after it can lead to a file response, so they still run. A
-	// confirmed finding has had its response and ends the scan.
+	// An unconfirmed or suppressed finding leaves the event open to
+	// independent checks. A completed response still ends the scan.
 	var response *atomic.Bool
-	report := func(data []byte, judged phpExecution, where string) (confirmed bool) {
+	report := func(data []byte, judged phpExecution, where string) (covered bool) {
 		content := strings.ToLower(string(data))
-		emit := func(f alert.Finding, confirmed bool) {
+		emit := func(f alert.Finding, confirmed bool) bool {
 			if response == nil {
 				response = new(atomic.Bool)
 			}
@@ -2847,16 +2847,16 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 			f.RealtimeFileResponse = response
 			if confirmed {
 				fm.sendConfirmedPHPFinding(fd, data, scanned, f)
-			} else {
-				fm.sendScannedFinding(&f, scanned, nil, f.FilePath)
+				return response.Load() || !fm.fileResponseSuppressed(f)
 			}
+			fm.sendScannedFinding(&f, scanned, nil, f.FilePath)
+			return false
 		}
 		if judged.suspectFlow || looksLikePHPWebshell(data) {
-			emit(alert.Finding{
+			if emit(alert.Finding{
 				Check: webshell.check, FilePath: path, Message: webshell.message,
 				Details: "Request input reaches a dangerous PHP execution primitive",
-			}, judged.confirmed())
-			if judged.confirmed() {
+			}, judged.confirmed()) {
 				return true
 			}
 		} else if line := shellLineWithRequest(content); line != "" {
@@ -2874,11 +2874,10 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 			emit(alert.Finding{Check: "php_dropper_realtime", FilePath: path, Message: message, Details: details}, false)
 		}
 		if judged.packed {
-			emit(alert.Finding{
+			return emit(alert.Finding{
 				Check: "obfuscated_php_realtime", FilePath: path, Message: "Obfuscated PHP detected",
 				Details: "PHP code executes an encoded payload",
 			}, true)
-			return true
 		}
 		if message, details := phpObfuscation(content, judged); message != "" {
 			emit(alert.Finding{Check: "obfuscated_php_realtime", FilePath: path, Message: message, Details: details}, false)
@@ -2906,6 +2905,17 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 	result.matched = result.matched || response != nil
 	result.complete = result.complete && complete
 	return result
+}
+
+// A response shared by several checks must not turn a suppressed report
+// into evidence that another check has already acted on the event.
+func (fm *FileMonitor) fileResponseSuppressed(f alert.Finding) bool {
+	cfg := fm.currentCfg()
+	if cfg == nil || cfg.StatePath == "" {
+		return false
+	}
+	suppressed, err := state.SuppressedAt(cfg.StatePath, f)
+	return suppressed || err != nil
 }
 
 // phpObfuscation describes how lowered content hides the code it runs.
@@ -3463,10 +3473,10 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				ContentSHA256: digest,
 				DetectLogic:   version,
 
-				RuleMayQuarantine:         mayQuarantine,
-				AutoFileResponseEvaluated: attempted,
-				RealtimeFileResponse:      response,
+				RuleMayQuarantine:    mayQuarantine,
+				RealtimeFileResponse: response,
 			}
+			finding.AutoFileResponseEvaluated = attempted && !fm.fileResponseSuppressed(finding)
 			if len(others) != 0 {
 				finding.Details += "\nAlso matched: " + strings.Join(others, ", ")
 			}
