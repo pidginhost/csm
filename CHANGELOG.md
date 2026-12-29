@@ -14,6 +14,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Addresses that resume attacks after each block now qualify for longer blocks by default. Follow the advice from `csm doctor` if your settings prevent longer blocks.
 - An address that guessed or cracked mail passwords no longer gains customer standing from a later mail, webmail or cPanel login.
 - Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
+- PHP Shield blocks more web shells that let a request choose which PHP function runs.
 
 ### Added
 
@@ -32,6 +33,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - The service audit no longer suggests disabling firewalld.
 - The security update check no longer calls a repository outdated when its last refresh found nothing new.
+- PHP Shield no longer blocks some plugins that keep form data and a fixed callback name in one list.
+- PHP Shield uses less memory when checking large scripts.
 
 ## [4.25.0] - 2026-12-28
 
