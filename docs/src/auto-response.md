@@ -564,6 +564,8 @@ How the budget is counted:
 
 CSM refuses the action when the budget state is busy, unreadable, incomplete or unwritable.
 
+A suppression rule for the finding's check and path also stops automatic quarantine of the file, in scheduled scans and in realtime. This uses no capacity. If CSM cannot read the suppression rules, it leaves the file in place, says so on the finding and raises `auto_response_paused`.
+
 Automatic quarantine of a directory or a special file is always refused, because one directory move can affect any number of files. Manual remediation stays available after you review the detection.
 
 On cPanel, jailed-shell directories expose the server's files through a second path. Account scans skip those directories. Manual cleaning, quarantine and restore refuse those paths. Automatic file response refuses them before reserving an action or charging a failure. Review the file at its real location.

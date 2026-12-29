@@ -20,6 +20,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/processhandle"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 // var (not const) so tests can redirect to t.TempDir().
@@ -252,6 +253,26 @@ func recordKillAction(f *alert.Finding, pid, exe string, err error) {
 	actionlog.Write(rec)
 }
 
+const unreadableSuppressionsNote = "Automatic quarantine skipped because CSM cannot read suppression rules"
+
+// quarantineSuppressed applies the stored suppression rules. Scans and the
+// realtime watcher respond before delivery filters their findings. Unreadable
+// rules could name this file, so they pause the response for every file.
+func quarantineSuppressed(cfg *config.Config, f *alert.Finding) (bool, *alert.Finding) {
+	suppressed, err := state.SuppressedAt(cfg.StatePath, *f)
+	if err == nil {
+		return suppressed, nil
+	}
+	if !strings.Contains(f.Context, unreadableSuppressionsNote) {
+		f.Context = strings.TrimSpace(f.Context + "\n" + unreadableSuppressionsNote)
+	}
+	paused := fileResponseNotice(cfg.StatePath, fileResponseNow(), "suppressions", "", "Automatic quarantine is paused because CSM cannot read the suppression rules. Repair suppressions.json in the state directory; detection continues.")
+	if paused != nil {
+		csmlog.Warn("suppression rules unreadable", "err", err)
+	}
+	return true, paused
+}
+
 // AutoQuarantineFiles moves malicious files to quarantine directory.
 // Preserves original path and metadata in a sidecar .meta file.
 // Marks evaluated input findings so alert delivery cannot repeat a response.
@@ -294,6 +315,12 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		// no attempt. A signature match too weak to act stays unmarked for the
 		// same reason. responseContent judges the bytes that are moved.
 		if realtime && (!found || !realtimeMatchAt(f, path, nil, info)) {
+			continue
+		}
+		if suppressed, paused := quarantineSuppressed(cfg, &findings[i]); suppressed {
+			if paused != nil {
+				actions = append(actions, *paused)
+			}
 			continue
 		}
 		findings[i].AutoFileResponseEvaluated = true
@@ -991,6 +1018,9 @@ func claimRealtimeResponse(f alert.Finding) bool {
 
 // readContent runs after the admission and returns the content identity.
 func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, readContent func() (judgedContent, error)) (string, bool, *alert.Finding) {
+	if suppressed, paused := quarantineSuppressed(cfg, f); suppressed {
+		return "", false, paused
+	}
 	if !claimRealtimeResponse(*f) {
 		f.AutoFileResponseEvaluated = true
 		return "", false, nil
