@@ -20,8 +20,13 @@ func TestShieldKeepsOldPHPSyntax(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const scan = `foreach (token_get_all(file_get_contents($argv[1])) as $t) {
-    if (is_array($t) && in_array(token_name($t[0]), array('T_FINALLY', 'T_NS_SEPARATOR', 'T_NAME_FULLY_QUALIFIED', 'T_NAME_QUALIFIED', 'T_DIR', 'T_COALESCE', 'T_YIELD'))) echo token_name($t[0]), ' line ', $t[2], "\n";
+	const scan = `$function = 0;
+foreach (token_get_all(file_get_contents($argv[1])) as $t) {
+    if (is_array($t) && in_array($t[0], array(T_WHITESPACE, T_COMMENT, T_DOC_COMMENT), true)) continue;
+    if ($function && $t === '(') echo 'anonymous function line ', $function, "\n";
+    if ((is_array($t) ? $t[1] : $t) === '&') continue;
+    $function = is_array($t) && $t[0] === T_FUNCTION ? $t[2] : 0;
+    if (is_array($t) && in_array(token_name($t[0]), array('T_FINALLY', 'T_NS_SEPARATOR', 'T_NAME_FULLY_QUALIFIED', 'T_NAME_QUALIFIED', 'T_DIR', 'T_COALESCE', 'T_YIELD', 'T_FN'))) echo token_name($t[0]), ' line ', $t[2], "\n";
 }`
 	for name, src := range map[string]string{"configs/php_shield.php": string(reference), "shieldContent": shieldContent} {
 		path := filepath.Join(t.TempDir(), "shield.php")
