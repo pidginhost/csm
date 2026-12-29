@@ -22,20 +22,34 @@
  * cmd/csm/installer.go (shieldContent). Behaviour must match; only the naming
  * and documentation differ.
  *
- * Safety: fails open -- if the shield file is deleted or errors, PHP continues.
+ * Errors before a block decision fail open. Once the Shield blocks a script,
+ * it stops execution even if PHP cannot log the event or set the status.
  */
 
-// Fail open: wrap everything in try/catch so errors don't break sites
+// A disabled define() must not turn a path into the name of an undefined
+// constant on old PHP. Only publishing these settings to the site needs it.
+class CSMShieldPaths {
+    const SOCKET = '/var/log/csm-php-shield/events.sock';
+    const CONF = '/opt/csm/shield.conf.php';
+    const EXEMPT = '/opt/csm/shield/exempt';
+    const PRELUDES = '/opt/csm/shield/preludes.json';
+}
+
 try {
+    @define('CSM_SHIELD_VERSION', '2.4.0');
+    @define('CSM_SHIELD_SOCKET', CSMShieldPaths::SOCKET);
+    @define('CSM_SHIELD_CONF', CSMShieldPaths::CONF);
+    @define('CSM_SHIELD_EXEMPT', CSMShieldPaths::EXEMPT);
+    @define('CSM_SHIELD_PRELUDES', CSMShieldPaths::PRELUDES);
+} catch (Throwable $e) {
+} catch (Exception $e) {
+}
 
-    define('CSM_SHIELD_VERSION', '2.4.0');
-    define('CSM_SHIELD_SOCKET', '/var/log/csm-php-shield/events.sock');
-    define('CSM_SHIELD_CONF', '/opt/csm/shield.conf.php');
-    define('CSM_SHIELD_EXEMPT', '/opt/csm/shield/exempt');
-    define('CSM_SHIELD_PRELUDES', '/opt/csm/shield/preludes.json');
-
+// Fail open if a check cannot reach a decision.
+try {
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
-    if ($csm_script !== '' && $csm_script !== __FILE__) csm_shield_checks($csm_script);
+    // A warning during a check can send a 200 before a later block sets 403.
+    if ($csm_script !== '' && $csm_script !== __FILE__) @csm_shield_checks($csm_script);
 
 } catch (Throwable $e) {
 } catch (Exception $e) {
@@ -1868,9 +1882,21 @@ function csm_shield_is_command_value($value, $depth = 0) {
  * Emit a 403 and stop. Shared by every block path.
  */
 function csm_shield_deny() {
-    // PHP before 5.4 lacks the first function, and an admin can disable both.
-    if (function_exists('http_response_code')) http_response_code(403);
-    elseif (function_exists('header')) header('HTTP/1.1 403 Forbidden', true, 403);
+    // Even function_exists can be disabled. PHP before 5.4 lacks
+    // http_response_code, and early PHP 5.2 lacks PHP_VERSION_ID.
+    $status = false;
+    try {
+        if (@PHP_VERSION_ID >= 50400) $status = @http_response_code(403);
+    } catch (Throwable $e) {
+    } catch (Exception $e) {
+    }
+    if (!$status) {
+        try {
+            @header('HTTP/1.1 403 Forbidden', true, 403);
+        } catch (Throwable $e) {
+        } catch (Exception $e) {
+        }
+    }
     echo "<!DOCTYPE html><html><head><title>403 Forbidden</title></head><body>\n";
     echo "<h1>403 Forbidden</h1>\n";
     echo "<p>PHP execution is not allowed from this location.</p>\n";
@@ -1904,12 +1930,12 @@ function csm_shield_ip_allowed($ip, $allowlist) {
  */
 function csm_shield_exempt($script) {
     // All exemption checks fail closed, including on pools with disabled file functions.
-    foreach (array('lstat', 'file', 'realpath') as $fn) {
+    foreach (array('lstat', 'file', 'realpath', 'preg_match') as $fn) {
         if (!function_exists($fn)) return false;
     }
-    if ($script === '' || $script[0] !== '/' || preg_match('#/(?:\.{1,2}(?:/|$)|/|$)|[\x00\r\n]#', $script)) return false;
-    if (!csm_shield_trusted_list(CSM_SHIELD_EXEMPT)) return false;
-    $homes = @file(CSM_SHIELD_EXEMPT);
+    if ($script === '' || $script[0] !== '/' || preg_match('#/(?:\.{1,2}(?:/|$)|/|$)|[\x00\r\n]#', $script) !== 0) return false;
+    if (!csm_shield_trusted_list(CSMShieldPaths::EXEMPT)) return false;
+    $homes = @file(CSMShieldPaths::EXEMPT);
     if (!is_array($homes)) return false;
     foreach ($homes as $line) {
         $home = rtrim($line, "\n");
@@ -1941,9 +1967,9 @@ function csm_shield_trusted_list($path) {
  */
 function csm_shield_prelude_for($script) {
     if (PHP_SAPI === 'cli') return null;
-    if (PHP_SAPI === 'phpdbg' || PHP_SAPI === 'cli-server' || !csm_shield_trusted_list(CSM_SHIELD_PRELUDES)) return null;
+    if (PHP_SAPI === 'phpdbg' || PHP_SAPI === 'cli-server' || !csm_shield_trusted_list(CSMShieldPaths::PRELUDES)) return null;
     if (!function_exists('json_decode')) return null;
-    $list = json_decode(@file_get_contents(CSM_SHIELD_PRELUDES), true);
+    $list = json_decode(@file_get_contents(CSMShieldPaths::PRELUDES), true);
     if (!is_array($list)) return null;
     $dir = dirname($script);
     $resolved = @realpath($script);
@@ -2014,7 +2040,14 @@ class CSMShieldPreludeStream {
  * Deny the request, or for an exempt account record that it was allowed.
  */
 function csm_shield_block($type, $script, $details) {
-    if (csm_shield_exempt($script)) {
+    // Only a verified exemption can reverse the decision.
+    $exempt = false;
+    try {
+        $exempt = @csm_shield_exempt($script);
+    } catch (Throwable $e) {
+    } catch (Exception $e) {
+    }
+    if ($exempt) {
         csm_shield_log('EXEMPT_' . $type, $script, $details);
         return;
     }
@@ -2038,8 +2071,8 @@ function csm_shield_load_config() {
         'allowed_ips' => array(),
     );
 
-    if (@file_exists(CSM_SHIELD_CONF)) {
-        $custom = @include CSM_SHIELD_CONF;
+    if (@file_exists(CSMShieldPaths::CONF)) {
+        $custom = @include CSMShieldPaths::CONF;
         if (is_array($custom)) {
             if (isset($custom['blocked_paths']) && is_array($custom['blocked_paths'])) {
                 $defaults['blocked_paths'] = $custom['blocked_paths'];
@@ -2063,15 +2096,20 @@ function csm_shield_log_field($value) {
  * root-only.
  */
 function csm_shield_log($event_type, $script, $details) {
-    // On PHP 8 a disabled function throws. That must not undo the block that follows.
+    // PHP 8 throws for disabled functions. Older versions can print a
+    // warning that sends the headers before the Shield can set a 403.
     try {
-        csm_shield_send_event($event_type, $script, $details);
+        @csm_shield_send_event($event_type, $script, $details);
     } catch (Throwable $e) {
     } catch (Exception $e) {
     }
 }
 
 function csm_shield_send_event($event_type, $script, $details) {
+    // Disabled formatters return null on older PHP. Do not send a partial event.
+    foreach (array('date', 'sprintf', 'str_replace', 'substr') as $fn) {
+        if (!function_exists($fn)) return;
+    }
     // Capture content evidence before sending: the daemon may receive this
     // after the file changes. A missing or incomplete read earns no suppression.
     $digest = '-';
@@ -2094,7 +2132,7 @@ function csm_shield_send_event($event_type, $script, $details) {
     );
 
     $socket = false;
-    if (function_exists('stream_socket_client')) $socket = @stream_socket_client('udg://' . CSM_SHIELD_SOCKET, $errno, $errstr, 0.05);
+    if (function_exists('stream_socket_client')) $socket = @stream_socket_client('udg://' . CSMShieldPaths::SOCKET, $errno, $errstr, 0.05);
     if ($socket === false) {
         if (!defined('CSM_SHIELD_LOG_WARNED')) {
             define('CSM_SHIELD_LOG_WARNED', true);
@@ -2103,8 +2141,7 @@ function csm_shield_send_event($event_type, $script, $details) {
         return;
     }
     // A full daemon receive queue must never stall another tenant's request.
-    @stream_set_blocking($socket, false);
-    $sent = @fwrite($socket, $line);
+    $sent = @stream_set_blocking($socket, false) ? @fwrite($socket, $line) : false;
     @fclose($socket);
     if ($sent !== strlen($line) && !defined('CSM_SHIELD_LOG_WARNED')) {
         define('CSM_SHIELD_LOG_WARNED', true);

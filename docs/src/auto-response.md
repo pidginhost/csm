@@ -478,7 +478,9 @@ This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 
 When PHP has no tokenizer extension, PHP Shield uses a simpler text check that finds fewer of these forms.
 
-PHP Shield reports each block to CSM through `stream_socket_client`. If `disable_functions` lists that function, PHP Shield still blocks, but CSM shows no finding for it.
+If a check fails before PHP Shield decides to block, the script can still run. Once PHP Shield decides to block, only a verified account exemption lets the script run. PHP Shield shows the 403 page and sets HTTP status 403 if either `http_response_code` or `header` is available. If neither is available, the script still stops but the HTTP status can remain 200.
+
+PHP Shield reports blocks through a nonblocking socket. If PHP cannot format the event or `disable_functions` lists `stream_socket_client`, `stream_set_blocking` or `fwrite`, CSM receives no finding for that block.
 
 The [file scanners](detection-realtime.md) look at files on disk and do not depend on PHP Shield.
 

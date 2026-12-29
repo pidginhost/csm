@@ -680,7 +680,8 @@ $id = $_GET['id']; $box = new Box; $box->item = $box; $box->check();`, "id", "5"
 
 func phpShieldWithFileTransport(t *testing.T, content, logPath string) string {
 	t.Helper()
-	start := strings.Index(content, "$socket = @stream_socket_client")
+	// Replace the availability check too. The file transport needs no socket.
+	start := strings.Index(content, "$socket = false;")
 	if start < 0 {
 		t.Fatal("PHP Shield socket transport start not found")
 	}

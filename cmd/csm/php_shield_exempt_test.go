@@ -63,6 +63,8 @@ require getenv('CSM_SHIELD_TEST_FILE');
 		{"sibling_prefix_upload", "alice2", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
 		{"other_account_webshell", "bob", plugin, shell, "", true, true, "] BLOCK_WEBSHELL"},
 		{"missing_list_upload", "alice", upload, "<?php echo 'SAFE';", "", false, true, "] BLOCK_PATH"},
+		{"disabled_path_check", "alice", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
+		{"failed_path_check", "alice", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
 		{"alias_outside_home", "bob", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
 		{"unclean_path", "alice", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
 		{"writable_list", "alice", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
@@ -102,9 +104,14 @@ require getenv('CSM_SHIELD_TEST_FILE');
 				if err := os.WriteFile(script, []byte(tc.body), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				cmd := exec.Command(php, "-d", "auto_prepend_file="+bootstrap, script)
-				cmd.Env = append(os.Environ(), "CSM_SHIELD_TEST_FILE="+shield, "CSM_SHIELD_TEST_PARAM="+tc.param)
+				args := []string{"-d", "auto_prepend_file=" + bootstrap}
+				env := append(os.Environ(), "CSM_SHIELD_TEST_FILE="+shield, "CSM_SHIELD_TEST_PARAM="+tc.param)
 				switch tc.name {
+				case "disabled_path_check":
+					args = append(args, "-d", "disable_functions=preg_match")
+				case "failed_path_check":
+					// Make preg_match return false even on the listed account's clean path.
+					args = append(args, "-d", "pcre.jit=0", "-d", "pcre.backtrack_limit=0")
 				case "alias_outside_home":
 					alias := filepath.Join(dir, "home", "alice", "link")
 					if err := os.MkdirAll(filepath.Dir(alias), 0755); err != nil {
@@ -113,9 +120,9 @@ require getenv('CSM_SHIELD_TEST_FILE');
 					if err := os.Symlink(home, alias); err != nil {
 						t.Fatal(err)
 					}
-					cmd.Env = append(cmd.Env, "CSM_SHIELD_TEST_ALIAS="+filepath.Join(alias, tc.rel))
+					env = append(env, "CSM_SHIELD_TEST_ALIAS="+filepath.Join(alias, tc.rel))
 				case "unclean_path":
-					cmd.Env = append(cmd.Env, "CSM_SHIELD_TEST_ALIAS="+home+"/./"+tc.rel)
+					env = append(env, "CSM_SHIELD_TEST_ALIAS="+home+"/./"+tc.rel)
 				case "writable_list":
 					if err := os.Chmod(list, 0664); err != nil {
 						t.Fatal(err)
@@ -125,6 +132,8 @@ require getenv('CSM_SHIELD_TEST_FILE');
 						t.Fatal(err)
 					}
 				}
+				cmd := exec.Command(php, append(args, script)...)
+				cmd.Env = env
 				out, err := cmd.CombinedOutput()
 				if err != nil {
 					t.Fatalf("php failed: %v (output: %q)", err, out)
