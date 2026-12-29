@@ -2,6 +2,7 @@ package reporting
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,7 @@ type Spool struct {
 	max      int
 	drain    sync.Mutex
 	mutation sync.Mutex
+	holds    addressHolds // guarded by drain
 	health   spoolHealth
 }
 
@@ -46,7 +48,8 @@ func NewSpool(path, bucket string, max int) (*Spool, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Spool{db: db, bucket: []byte(bucket), max: max, health: newSpoolHealth(max)}
+	s := &Spool{db: db, bucket: []byte(bucket), max: max, health: newSpoolHealth(max),
+		holds: newAddressHolds(bucket)}
 	var old [][]byte
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists(s.bucket)
@@ -68,7 +71,22 @@ func NewSpool(path, bucket string, max int) (*Spool, error) {
 				return err
 			}
 		}
-		return nil
+		holds := tx.Bucket(s.holds.bucket)
+		if holds == nil {
+			return nil
+		}
+		return holds.ForEach(func(k, v []byte) error {
+			var addr heldAddress
+			if err := json.Unmarshal(k, &addr); err != nil {
+				return err
+			}
+			var until time.Time
+			if err := until.UnmarshalBinary(v); err != nil {
+				return err
+			}
+			s.holds.remember(addr, until)
+			return nil
+		})
 	}); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -158,14 +176,34 @@ func (s *Spool) Len() int {
 // order, for the next pass, while other targets keep draining. An item the
 // collector refused as invalid (ErrReportRefused) is dropped, since the same
 // body would be refused again; it counts as lost unless an earlier send of it
-// was acknowledged. A spool read or removal
-// failure stops the pass. Drain returns how many items were delivered and the
-// failures it met.
+// was acknowledged. A held report stays queued without pausing its target.
+// A spool read or write failure stops the pass. Drain returns how many items
+// were delivered and the failures it met.
 func (s *Spool) Drain(send func(target string, body []byte) error) (delivered int, err error) {
+	return s.drainContext(context.Background(), time.Now, nil, send)
+}
+
+type drainPass struct {
+	paused map[string]bool
+	held   bool
+	// A removed target discards its reports even during a hold.
+	hold func(target string, until time.Time) bool
+}
+
+func (s *Spool) drainContext(ctx context.Context, now func() time.Time, hold func(string, time.Time) bool, send func(string, []byte) error) (delivered int, err error) {
 	s.drain.Lock()
 	defer s.drain.Unlock()
+	if ctx.Err() != nil {
+		return 0, nil
+	}
+	// Expire only between passes so a later report cannot pass an earlier
+	// one when their deadline falls in the middle of a drain.
+	s.holds.expire(now())
+	if err := s.saveHolds(); err != nil {
+		return 0, err
+	}
 
-	paused := make(map[string]bool)
+	pass := drainPass{paused: make(map[string]bool), hold: hold}
 	refused := make(map[string]int)
 	var failures []error
 	// A paused target contributes one failure per pass; refusals are counted
@@ -180,19 +218,27 @@ func (s *Spool) Drain(send func(target string, body []byte) error) (delivered in
 	}
 	var after []byte
 	for {
-		key, item, work, err := s.next(after, paused)
+		if ctx.Err() != nil {
+			return delivered, result(nil)
+		}
+		key, item, work, err := s.next(ctx, after, &pass)
 		if err != nil {
 			return delivered, result(err)
 		}
 		if work == nil {
+			if ctx.Err() != nil {
+				return delivered, result(nil)
+			}
 			// One target's success must not hide another target's stall.
-			s.health.sendFailed.Store(len(paused) > 0)
+			s.health.sendFailed.Store(len(pass.paused) > 0 || pass.held)
 			return delivered, result(nil)
 		}
 		after = key
 		sendErr, ioErr := s.deliver(key, item, work, send)
 		switch {
 		case sendErr == nil:
+		case errors.Is(sendErr, errReportHeld):
+			pass.held = true
 		case errors.Is(sendErr, ErrReportRefused):
 			// A refused item the spool failed to remove is still queued.
 			if ioErr == nil {
@@ -200,7 +246,7 @@ func (s *Spool) Drain(send func(target string, body []byte) error) (delivered in
 			}
 		default:
 			failures = append(failures, fmt.Errorf("target %s: %w", item.Target, sendErr))
-			paused[item.Target] = true
+			pass.paused[item.Target] = true
 		}
 		if ioErr != nil {
 			return delivered, result(ioErr)
@@ -212,8 +258,8 @@ func (s *Spool) Drain(send func(target string, body []byte) error) (delivered in
 }
 
 // next returns the first queued item after the key `after` (from the start
-// when nil) whose target is not paused in this pass.
-func (s *Spool) next(after []byte, paused map[string]bool) (key []byte, item spoolItem, work *spoolWork, err error) {
+// when nil) whose target and address are ready in this pass.
+func (s *Spool) next(ctx context.Context, after []byte, pass *drainPass) (key []byte, item spoolItem, work *spoolWork, err error) {
 	s.mutation.Lock()
 	defer s.mutation.Unlock()
 	empty := false
@@ -226,13 +272,25 @@ func (s *Spool) next(after []byte, paused map[string]bool) (key []byte, item spo
 		} else if k, v = c.Seek(after); k != nil && bytes.Equal(k, after) {
 			k, v = c.Next()
 		}
-		for ; k != nil; k, v = c.Next() {
+		for ; k != nil && ctx.Err() == nil; k, v = c.Next() {
 			var it spoolItem
 			if decodeErr := json.Unmarshal(v, &it); decodeErr != nil {
 				return decodeErr
 			}
-			if paused[it.Target] {
+			if pass.paused[it.Target] {
 				continue
+			}
+			// A long run of held reports needs only one cursor walk. It
+			// must not start a delivery or protection lookup for each row.
+			if holds := s.holds.byTarget[it.Target]; len(holds) != 0 {
+				var r Report
+				if json.Unmarshal(it.Body, &r) == nil && r.Class != ClassPHPRelay {
+					until := holds[r.IP]
+					if !until.IsZero() && (pass.hold == nil || pass.hold(it.Target, until)) {
+						pass.held = true
+						continue
+					}
+				}
 			}
 			key, item = append([]byte(nil), k...), it
 			return nil
@@ -269,6 +327,9 @@ func (s *Spool) deliver(key []byte, item spoolItem, work *spoolWork, send func(s
 	sent, refused, removed := false, false, false
 	defer func() { s.finishDelivery(work, sent, refused, removed) }()
 	if err := send(item.Target, item.Body); err != nil {
+		if errors.Is(err, errReportHeld) {
+			return err, s.saveHolds()
+		}
 		if !errors.Is(err, ErrReportRefused) {
 			return err, nil
 		}

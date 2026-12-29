@@ -1184,6 +1184,12 @@ func (d *Daemon) Run() error {
 	// Initialize GeoIP databases (after webServer so SetGeoIPDB can attach)
 	d.initGeoIP()
 
+	// The baseline and startup replay mark findings seen. Install the
+	// reporter before either can dispatch them.
+	if reportLoop := d.startAbuseReporting(); reportLoop != nil {
+		obs.Go("abuse-reporter", reportLoop)
+	}
+
 	// The backlog's handlers look addresses up, so it had to wait for GeoIP.
 	d.allowLogReplay()
 
@@ -1451,14 +1457,6 @@ func (d *Daemon) Run() error {
 			csmlog.Info("wp-cron: staggered legacy system cron entries", "upgraded", n)
 		}
 	})
-
-	// Start abuse reporting (opt-in). startAbuseReporting installs the alert
-	// hook and returns the spool drain loop, or nil when disabled. The reporter
-	// stops after the final shutdown alert flush so late findings can still be
-	// queued before the bbolt spool closes.
-	if reportLoop := d.startAbuseReporting(); reportLoop != nil {
-		obs.Go("abuse-reporter", reportLoop)
-	}
 
 	// Start the central scored-set consumer (opt-in). Maintains the verified
 	// set and escalates findings whose IP is listed; nil when disabled.
@@ -2103,7 +2101,8 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// observers receive the findings, so muting email does not lose evidence.
 	auditSources = append(auditSources, responseFindings...)
 	candidates := d.deliveryCandidates(remediableFindings, newFindings, suppressions)
-	if err := alert.DispatchWithNotificationFilter(cfg, newFindings, auditSources, currentResponseEvidence(responseFindings), candidates, operatorAlertableFindings, d.store); err != nil {
+	filters := alert.DispatchFilters{Notifications: operatorAlertableFindings, Enforcement: currentResponseEvidence}
+	if err := filters.Dispatch(cfg, newFindings, auditSources, responseFindings, candidates, d.store); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Alert dispatch error: %v\n", ts(), err)
 	}
 

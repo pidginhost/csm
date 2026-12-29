@@ -191,15 +191,21 @@ The request format is in the [Abuse Report Contract](abuse-report-contract.md).
 
 ### Reported findings
 
-Each class covers these checks. Only Critical findings are reported, except `bad_asn_egress` and `spam`, which report High findings too.
+Each class covers these checks. The columns show the lowest severity each check is reported from.
 
-| Class | Checks |
-|---|---|
-| `bruteforce` | `pam_bruteforce`, `wp_login_bruteforce`, `xmlrpc_abuse`, `ftp_bruteforce`, `smtp_bruteforce`, `mail_bruteforce`, `admin_panel_bruteforce` |
-| `credential_stuffing` | `credential_stuffing` |
-| `php_relay` | None at present |
-| `bad_asn_egress` | `bad_asn_outbound` |
-| `spam` | `mail_spam_source` |
+| Class | High and Critical | Critical only |
+|---|---|---|
+| `bruteforce` | `ftp_bruteforce`, `webmail_bruteforce` | `pam_bruteforce`, `wp_login_bruteforce`, `xmlrpc_abuse`, `smtp_bruteforce`, `mail_bruteforce`, `mail_account_compromised`, `stalwart_ban`, `admin_panel_bruteforce` |
+| `credential_stuffing` | `credential_stuffing` | |
+| `php_relay` | None at present | |
+| `bad_asn_egress` | `bad_asn_outbound` | |
+| `spam` | `mail_spam_source` | |
+
+The High forms of `mail_account_compromised` and `stalwart_ban` describe an address that may be a customer's, so they are not reported.
+
+CSM considers each new finding once per batch, including attacks found at startup or read late from logs. Reporting continues when a [suppression rule](auto-response.md#suppression-rules-and-blocking) mutes the alert or the check never sends one. To keep an address out of reports, [allow or whitelist it](abuse-report-contract.md#addresses-csm-does-not-report).
+
+Other checks that block addresses are not reported: web floods, scanners and WAF blocks, API login failures, SMTP probes, and mail sent with a stolen login.
 
 CSM accepts `php_relay` in the list but reports nothing for it: the address in a PHP relay finding comes from a mail header a local account can forge. The daemon log says so at startup.
 
@@ -368,6 +374,7 @@ Reports wait in a durable queue and are delivered once a minute.
 |------|---------------|
 | The target is down, throttling, or refuses the node | Keeps that target's reports queued in order and retries a minute later. Other targets keep receiving theirs. |
 | The target answers HTTP 429 with `Retry-After`, in seconds or as an HTTP date | Retries after that wait instead, up to an hour. |
+| The central database accepts no more new addresses today | Holds reports for each refused address until midnight UTC, even across restarts. Updates for known addresses and reports to other targets continue. Logs this once per limit. |
 | The target throttles but still accepts reports | Logs nothing. |
 | The target keeps throttling without accepting any report | Doubles the delay on each attempt up to a minute, or the requested wait if longer. Warns at most once a minute per target. |
 | The collector refuses a report as invalid (HTTP 422) | Drops the report and counts it as lost, because it would be refused again. |

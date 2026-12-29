@@ -112,6 +112,8 @@ func TestAbuseReportNeedsASourceLocalAccountsCannotWrite(t *testing.T) {
 		{"mail_bruteforce", "", false},
 		{"smtp_bruteforce", "", false},
 		{"ftp_bruteforce", "", false},
+		{"mail_account_compromised", checks.ProducerMailLog, false},
+		{"mail_account_compromised", "", false},
 
 		{"mail_bruteforce", checks.ProducerMailJournal, true},
 		{"mail_bruteforce", checks.ProducerStalwartLog, true},
@@ -122,6 +124,10 @@ func TestAbuseReportNeedsASourceLocalAccountsCannotWrite(t *testing.T) {
 		{"wp_login_bruteforce", checks.ProducerHAProxyJournal, true},
 		{"pam_bruteforce", checks.ProducerPAMSocket, true},
 		{"credential_stuffing", checks.ProducerPAMSocket, true},
+		{"mail_account_compromised", checks.ProducerMailJournal, true},
+		{"mail_account_compromised", checks.ProducerStalwartLog, true},
+		{"stalwart_ban", checks.ProducerStalwartLog, true},
+		{"webmail_bruteforce", checks.ProducerCpanelScan, true},
 		{"bad_asn_outbound", "", true},
 	} {
 		t.Run(tc.check+"/"+string(tc.producer), func(t *testing.T) {
