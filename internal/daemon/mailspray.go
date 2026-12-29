@@ -99,12 +99,18 @@ const (
 
 type sprayVerdict struct {
 	Rule     sprayRule
-	Block    bool          // missing_mailbox, breadth, repeat, and compromise unless downgraded
+	Block    bool          // missing_mailbox, breadth, repeat and compromise, unless downgraded
 	Mailbox  string        // the login's mailbox (success rules) or the missing one
 	Targets  []string      // untrusted names in memory, sorted; "" is an accountless failure
 	Extra    int           // untrusted names beyond Targets
 	Networks int           // networks that tried the missing name
-	BlockTTL time.Duration // block length; set only on enforce mode block verdicts
+	BlockTTL time.Duration // block length of an enforce mode block; 0 is the ordinary length
+}
+
+// A simultaneous fast or slow block still applies if the address gains
+// standing while the finding waits for dispatch.
+func (v *sprayVerdict) breadthOnly(perIPBlock int) bool {
+	return perIPBlock < 0 && v.Block && (v.Rule == sprayRuleBreadth || v.Rule == sprayRuleMissingMailbox)
 }
 
 // sprayStaleSpread is how long before a login the failures on its mailbox
@@ -125,6 +131,9 @@ type sprayFailure struct {
 	first time.Time // first failure since the name was last idle for a whole window
 	last  time.Time
 	count int // failures since first
+	// Session and mail readers can lag independently. Compare their log
+	// seconds without changing the receipt times used for rate limits.
+	logged failurePeriod
 	// The brute-force episode can restart while spray history remains.
 	episode time.Time
 	exist   mailboxExistence
@@ -148,9 +157,10 @@ type sprayIP struct {
 	revoked         map[string]time.Time   // known cracks cannot earn trust during the window
 	sources         map[string]spraySource // verdict cadence by address
 	untracked       time.Time              // latest untrusted failure refused at the name cap
-	revokedOverflow time.Time              // latest crack refused at the name cap; survives release
+	untrackedLogged failurePeriod
+	revokedOverflow time.Time // latest crack refused at the name cap; survives release
 	verdictAt       time.Time
-	observedAt      time.Time // last observe mode block verdict
+	observedAt      time.Time // last spray advisory in either mode
 	observedNames   int       // untrusted names it listed
 	lastSeen        time.Time
 }
@@ -158,7 +168,10 @@ type sprayIP struct {
 // spraySource is one address's verdict cadence. Blocks target the address,
 // so an IPv6 /64 shares evidence but each of its addresses draws and is
 // suppressed from verdicts on its own.
-type spraySource struct{ blockUntil, compromiseUntil time.Time }
+type spraySource struct {
+	blockUntil, compromiseUntil time.Time
+	advisoryOnly                bool // the last report must not suppress a block after standing is lost
+}
 
 func (s spraySource) lapse() time.Time {
 	if s.blockUntil.After(s.compromiseUntil) {
@@ -176,7 +189,8 @@ type sprayName struct {
 
 // mailSpray is the long-memory login spray detector shared by the SMTP and
 // IMAP/POP trackers. Trackers call it while holding their own lock, so it
-// must never call back into a tracker or take any other lock.
+// must never call back into a tracker or take any lock but the known
+// customers' one, which is a leaf.
 //
 // Mailbox names are taken as given: callers pass them through
 // normalizeSprayMailbox once, at their boundary.
@@ -199,6 +213,10 @@ type mailSpray struct {
 	now   func() time.Time
 	ips   map[string]*sprayIP // evidence pool, by sprayEvidenceKey
 	names map[string]*sprayName
+
+	// customer reports customer standing (SetCustomerStanding); nil means
+	// no address has it. Called under mu: it may take only a leaf lock.
+	customer func(ip string) bool
 
 	trust          map[sprayTrustKey]sprayTrust   // trust pool
 	trustByIP      map[string]map[string]struct{} // ip to its trusted mailboxes
@@ -283,6 +301,13 @@ func (m *mailSpray) SetConfig(cfg sprayConfig) {
 	m.evictTrust(sprayTrustKey{})
 }
 
+// SetCustomerStanding installs the customer standing lookup.
+func (m *mailSpray) SetCustomerStanding(fn func(ip string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.customer = fn
+}
+
 // Enabled reports whether the component keeps memory: with no window it
 // records nothing, so its verdicts say nothing about a login.
 func (m *mailSpray) Enabled() bool {
@@ -310,10 +335,10 @@ func (m *mailSpray) Failure(ip, mailbox string, exist mailboxExistence) *sprayVe
 // failureInEpisode carries the tracker's episode through the shared memory
 // without changing the longer history used by spray verdicts.
 func (m *mailSpray) failureInEpisode(ip, mailbox string, exist mailboxExistence, episode time.Time, within time.Duration) *sprayVerdict {
-	return m.trackerFailure(ip, mailbox, exist, episode, within, nil)
+	return m.trackerFailure(ip, mailbox, exist, time.Time{}, episode, within, nil)
 }
 
-func (m *mailSpray) trackerFailure(ip, mailbox string, exist mailboxExistence, episode time.Time, within time.Duration, outage *authOutage) *sprayVerdict {
+func (m *mailSpray) trackerFailure(ip, mailbox string, exist mailboxExistence, logged, episode time.Time, within time.Duration, outage *authOutage) *sprayVerdict {
 	ip = sprayAddr(ip)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -331,40 +356,54 @@ func (m *mailSpray) trackerFailure(ip, mailbox string, exist mailboxExistence, e
 	// Rank the current IP after its verdict, including it as an eviction
 	// candidate so fresh noise cannot displace stronger evidence.
 	defer m.evictIPs(key, now)
-	stored := m.recordFailure(e, key, mailbox, exist, now, episode, within)
+	stored := m.recordFailure(e, key, mailbox, exist, now, logged, episode, within)
 	networks := 0
 	if exist == mailboxMissing {
 		networks = m.corroborate(mailbox, ip, now)
 	}
 	src := e.sources[ip]
-	if m.cfg.Mode == sprayOff || now.Before(src.blockUntil) {
+	suppressed := now.Before(src.blockUntil)
+	if m.cfg.Mode == sprayOff || (suppressed && (m.cfg.Mode == sprayObserve || !src.advisoryOnly)) {
 		return nil
 	}
 
 	untrusted := m.untrusted(e, key, now)
 	if end, ok := m.blocks[ip]; ok && m.cfg.Mode == sprayEnforce && !now.After(end.Add(m.cfg.Window)) {
-		src.blockUntil = now.Add(m.cfg.Suppression)
+		src.blockUntil, src.advisoryOnly = now.Add(m.cfg.Suppression), false
 		e.setSource(ip, src)
-		return m.verdict(e, ip, sprayRuleRepeat, true, "", untrusted, now)
+		return m.verdict(e, ip, sprayVerdict{Rule: sprayRuleRepeat, Block: true, Targets: untrusted}, m.isCustomer(ip), now)
 	}
 	missing := m.cfg.MissingNetworks > 0 && exist == mailboxMissing &&
 		networks >= m.cfg.MissingNetworks && m.keyTrustCount(key, "", 1, now) == 0
-	if !missing && (m.cfg.BreadthMailboxes <= 0 || !m.breadth(key, mailbox, stored, untrusted, now)) {
+	broad := m.cfg.BreadthMailboxes > 0 && m.breadth(key, mailbox, stored, untrusted, now)
+	if !missing && !broad {
 		return nil
 	}
-	// Observe mode blocks nothing, so an IP over the bar keeps failing.
-	if m.cfg.Mode == sprayObserve && !e.noteObserved(len(untrusted), now, m.cfg.Window) {
+	// A customer's address with old saved passwords also fails on several
+	// mailboxes, so for it these failures alone are only reported.
+	customer := m.isCustomer(ip)
+	if customer {
+		if !broad {
+			return nil
+		}
+		missing = false
+	}
+	// Without a block, an IP over the bar keeps failing.
+	advisory := customer || m.cfg.Mode == sprayObserve
+	if advisory && (suppressed || !e.noteObserved(len(untrusted), now, m.cfg.Window)) {
 		return nil
 	}
-	src.blockUntil = now.Add(m.cfg.Suppression)
+	src.blockUntil, src.advisoryOnly = now.Add(m.cfg.Suppression), advisory
 	e.setSource(ip, src)
+	v := sprayVerdict{Rule: sprayRuleBreadth, Block: !customer, Targets: untrusted}
 	if missing {
-		v := m.verdict(e, ip, sprayRuleMissingMailbox, true, mailbox, untrusted, now)
-		v.Networks = networks
-		return v
+		v.Rule, v.Mailbox, v.Networks = sprayRuleMissingMailbox, mailbox, networks
 	}
-	return m.verdict(e, ip, sprayRuleBreadth, true, "", untrusted, now)
+	return m.verdict(e, ip, v, customer, now)
 }
+
+// isCustomer reports whether ip has customer standing. Caller holds mu.
+func (m *mailSpray) isCustomer(ip string) bool { return m.customer != nil && m.customer(ip) }
 
 // breadth reports whether the key's untrusted names reach the rule 3 bar. A
 // name refused at the per-IP cap still counts, and a full IP satisfies any
@@ -429,13 +468,8 @@ func (m *mailSpray) success(ip, mailbox string, learn, standing bool) (clean boo
 	if e != nil {
 		untrusted = m.untrusted(e, key, now)
 	}
-	others := slices.DeleteFunc(slices.Clone(untrusted), func(n string) bool { return n == mailbox })
-	// One office device with a stale saved password can fail all day on one
-	// other mailbox; that alone taints no login to a mailbox that did not
-	// fail. A missing name, a failure that names no mailbox, a second
-	// mailbox, or failures on the login's own mailbox still do.
-	stale := len(untrusted) == 1 && len(others) == 1 && others[0] != "" && e.failed[others[0]].exist != mailboxMissing
-	if (len(others) == 0 || stale) && (e == nil || !e.hasUntracked(now, m.cfg.Window)) {
+	others, tainted := m.taints(e, mailbox, untrusted, now)
+	if !tainted {
 		if e != nil && e.trustRevoked(mailbox, now, m.cfg.Window) {
 			return false, nil
 		}
@@ -455,7 +489,7 @@ func (m *mailSpray) success(ip, mailbox string, learn, standing bool) (clean boo
 		if m.cfg.Mode == sprayOff || hadTrust || e == nil || !e.staleFailures(mailbox, now, m.cfg.Window) {
 			return true, nil
 		}
-		return true, m.verdict(e, ip, sprayRuleSingleMailboxSuccess, false, mailbox, []string{mailbox}, now)
+		return true, m.verdict(e, ip, sprayVerdict{Rule: sprayRuleSingleMailboxSuccess, Mailbox: mailbox, Targets: []string{mailbox}}, false, now)
 	}
 
 	src := e.sources[ip]
@@ -474,7 +508,23 @@ func (m *mailSpray) success(ip, mailbox string, learn, standing bool) (clean boo
 	}
 	src.compromiseUntil = now.Add(m.cfg.Suppression)
 	e.setSource(ip, src)
-	return false, m.verdict(e, ip, rule, block, mailbox, untrusted, now)
+	verdict := sprayVerdict{Rule: rule, Block: block, Mailbox: mailbox, Targets: untrusted}
+	return false, m.verdict(e, ip, verdict, block && m.isCustomer(ip), now)
+}
+
+// taints returns the untrusted names other than the login's own mailbox ("" for
+// a login that has none) and whether they make the login suspect. e may be nil.
+func (m *mailSpray) taints(e *sprayIP, mailbox string, untrusted []string, now time.Time) (others []string, tainted bool) {
+	if e == nil {
+		return nil, false
+	}
+	others = slices.DeleteFunc(slices.Clone(untrusted), func(n string) bool { return mailbox != "" && n == mailbox })
+	// One office device with a stale saved password can fail all day on one
+	// other mailbox; that alone taints no login to a mailbox that did not
+	// fail. A missing name, a failure that names no mailbox, a second
+	// mailbox, or failures on the login's own mailbox still do.
+	stale := len(untrusted) == 1 && len(others) == 1 && others[0] != "" && e.failed[others[0]].exist != mailboxMissing
+	return others, (len(others) > 0 && !stale) || e.hasUntracked(now, m.cfg.Window)
 }
 
 // trustPredatesFailures reports whether k holds live trust that began
@@ -578,7 +628,7 @@ func (m *mailSpray) forgetOutageFailures(since time.Time) {
 func (m *mailSpray) forgetRecentFailures(key string, e *sprayIP, since time.Time) {
 	changed := false
 	if !e.untracked.IsZero() && !e.untracked.Before(since) {
-		e.untracked = time.Time{}
+		e.untracked, e.untrackedLogged = time.Time{}, failurePeriod{}
 		changed = true
 	}
 	for name, f := range e.failed {
@@ -587,6 +637,12 @@ func (m *mailSpray) forgetRecentFailures(key string, e *sprayIP, since time.Time
 			continue
 		case f.first.Before(since):
 			f.last, f.count = f.first, 1
+			for f.logged.older != nil {
+				f.logged = *f.logged.older
+			}
+			first := time.Unix(f.logged.First, 0)
+			_, exist := f.logged.evidenceAt(first, m.cfg.Window)
+			f.logged.MailFailurePeriod = loggedPeriod(first, first, exist)
 			f.episode = f.first
 			e.failed[name] = f
 		default:
@@ -745,13 +801,15 @@ func (m *mailSpray) FailedOn(ip, mailbox string, within time.Duration) (bool, ti
 	if e == nil {
 		return false, time.Time{}
 	}
-	now := m.now()
-	window := max(within, m.cfg.EpisodeWindow)
+	return e.failedOn(m.now(), max(within, m.cfg.EpisodeWindow), mailbox)
+}
+
+func (e *sprayIP) failedOn(now time.Time, window time.Duration, names ...string) (bool, time.Time) {
 	since := now.Add(-window)
 	failed, first := false, time.Time{}
 	for name, f := range e.failed {
 		if !f.last.Before(since) {
-			failed = failed || name == mailbox || name == ""
+			failed = failed || name == "" || slices.Contains(names, name)
 			if first.IsZero() || f.episode.Before(first) {
 				first = f.episode
 			}
@@ -793,7 +851,7 @@ func (m *mailSpray) Purge() {
 		maps.DeleteFunc(e.weakAlerted, func(_ string, at time.Time) bool { return at.Before(cutoff) })
 		maps.DeleteFunc(e.revoked, func(_ string, at time.Time) bool { return at.Before(cutoff) })
 		if !e.untracked.IsZero() && e.untracked.Before(failureCutoff) {
-			e.untracked = time.Time{}
+			e.untracked, e.untrackedLogged = time.Time{}, failurePeriod{}
 			records++
 		}
 		if !e.revokedOverflow.IsZero() && e.revokedOverflow.Before(cutoff) {
@@ -1038,6 +1096,7 @@ func (m *mailSpray) exportAll() store.MailSprayState {
 func exportSprayIP(e *sprayIP) store.MailSprayIP {
 	s := store.MailSprayIP{
 		Untracked:       e.untracked,
+		UntrackedLogged: e.untrackedLogged.export(e.untracked, e.untracked, mailboxExistenceUnknown),
 		RevokedOverflow: e.revokedOverflow,
 		VerdictAt:       e.verdictAt,
 		ObservedAt:      e.observedAt,
@@ -1048,6 +1107,7 @@ func exportSprayIP(e *sprayIP) store.MailSprayIP {
 		s.Failed = make(map[string]store.MailSprayFailure, len(e.failed))
 		for name, f := range e.failed {
 			row := store.MailSprayFailure{First: f.first, Last: f.last, Count: f.count, Exist: uint8(f.exist)}
+			row.Logged = f.logged.export(f.first, f.last, f.exist)
 			// An absent episode starts at First; only a distinct cutoff
 			// needs another timestamp in each persisted failure.
 			if !f.episode.Equal(f.first) {
@@ -1065,7 +1125,7 @@ func exportSprayIP(e *sprayIP) store.MailSprayIP {
 	if len(e.sources) > 0 {
 		s.Sources = make(map[string]store.MailSpraySource, len(e.sources))
 		for ip, src := range e.sources {
-			s.Sources[ip] = store.MailSpraySource{SuppressedUntil: src.blockUntil, CompromiseUntil: src.compromiseUntil}
+			s.Sources[ip] = store.MailSpraySource{SuppressedUntil: src.blockUntil, AdvisoryOnly: src.advisoryOnly, CompromiseUntil: src.compromiseUntil}
 		}
 	}
 	return s
@@ -1205,13 +1265,18 @@ func (m *mailSpray) loadIP(e *sprayIP, key string, s store.MailSprayIP, cutoff, 
 	failureCutoff := now.Add(-max(m.cfg.Window, m.cfg.EpisodeWindow))
 	if u := sprayNotAfter(s.Untracked, now); !u.Before(failureCutoff) {
 		e.untracked = sprayLatest(e.untracked, u)
+		e.untrackedLogged.merge(m.loadPeriods(s.UntrackedLogged, u, u, mailboxExistenceUnknown), m.failureGapSeconds())
 	}
 	if r := sprayNotAfter(s.RevokedOverflow, now); !r.Before(cutoff) {
 		e.revokedOverflow = sprayLatest(e.revokedOverflow, r)
 	}
 	if o := sprayNotAfter(s.ObservedAt, now); !o.Before(cutoff) {
-		e.observedAt = sprayLatest(e.observedAt, o)
-		e.observedNames = max(e.observedNames, min(max(s.ObservedNames, 0), maxSprayNamesPerIP))
+		// When old IPv6 address keys merge, compare new evidence to
+		// the most recent report, even if an older one named more.
+		n := min(max(s.ObservedNames, 0), maxSprayNamesPerIP)
+		if o.After(e.observedAt) || (o.Equal(e.observedAt) && n > e.observedNames) {
+			e.observedAt, e.observedNames = o, n
+		}
 	}
 	limit := now.Add(m.cfg.Suppression)
 	for addr, saved := range s.Sources {
@@ -1220,7 +1285,10 @@ func (m *mailSpray) loadIP(e *sprayIP, key string, s store.MailSprayIP, cutoff, 
 		}
 		ip := sprayAddr(addr)
 		src := e.sources[ip]
-		src.blockUntil = sprayLatest(src.blockUntil, sprayNotAfter(saved.SuppressedUntil, limit))
+		until := sprayNotAfter(saved.SuppressedUntil, limit)
+		if until.After(src.blockUntil) || (until.Equal(src.blockUntil) && !saved.AdvisoryOnly) {
+			src.blockUntil, src.advisoryOnly = until, saved.AdvisoryOnly
+		}
 		src.compromiseUntil = sprayLatest(src.compromiseUntil, sprayNotAfter(saved.CompromiseUntil, limit))
 		e.setSource(ip, src)
 	}
@@ -1255,30 +1323,26 @@ func (m *mailSpray) loadIP(e *sprayIP, key string, s store.MailSprayIP, cutoff, 
 		if exist > mailboxMissing {
 			exist = mailboxExistenceUnknown
 		}
+		logged := m.loadPeriods(f.Logged, first, last, exist)
 		count := max(f.Count, 1)
 		name = strings.Clone(normalizeSprayMailbox(name))
 		if cur, ok := e.failed[name]; ok {
-			switch {
-			case episode.Sub(cur.last) > m.episodeWindow(0):
-			case cur.episode.Sub(last) > m.episodeWindow(0):
-				episode = cur.episode
-			default:
-				episode = sprayNotAfter(episode, cur.episode)
-			}
+			episode = cur.mergeEpisode(episode, last, m.episodeWindow(0))
 			first = sprayNotAfter(first, cur.first)
+			logged.merge(cur.logged, m.failureGapSeconds())
 			if cur.last.After(last) {
 				last = cur.last
 			}
 			count = max(count, cur.count)
 			exist = foldObservedExistence(exist, cur.exist)
 		}
-		if _, ok := e.failed[name]; !ok && !m.roomForName(e, key, name, last, now) {
+		if _, ok := e.failed[name]; !ok && !m.roomForName(e, key, name, last, now, logged) {
 			continue
 		}
 		if e.failed == nil {
 			e.failed = make(map[string]sprayFailure)
 		}
-		e.failed[name] = sprayFailure{first: first, last: last, count: count, exist: exist, episode: episode}
+		e.failed[name] = sprayFailure{first: first, last: last, count: count, exist: exist, episode: episode, logged: logged}
 	}
 	for mb, at := range s.WeakAlerted {
 		mb = strings.Clone(normalizeSprayMailbox(mb))
@@ -1510,39 +1574,67 @@ func (m *mailSpray) touch(ip string, now time.Time) *sprayIP {
 		e = &sprayIP{}
 		m.ips[ip] = e
 	}
-	e.lastSeen = now
+	e.lastSeen = sprayLatest(e.lastSeen, now)
 	m.markIP(ip)
 	return e
 }
 
 // recordFailure keeps untrusted names ahead of stale-password noise. When
 // no name fits, retain its time so losing the name cannot earn new trust.
-func (m *mailSpray) recordFailure(e *sprayIP, key, name string, exist mailboxExistence, now, episode time.Time, within time.Duration) bool {
+func (m *mailSpray) recordFailure(e *sprayIP, key, name string, exist mailboxExistence, now, logged, episode time.Time, within time.Duration) bool {
+	if logged.IsZero() || logged.After(now) {
+		logged = now
+	}
+	stamp := failurePeriod{MailFailurePeriod: loggedPeriod(logged, logged, exist)}
 	f, ok := e.failed[name]
-	if !ok && !m.roomForName(e, key, name, now, now) {
+	if !ok && !m.roomForName(e, key, name, now, now, stamp) {
 		return false
 	}
 	if episode.IsZero() {
 		episode = now
 	}
-	if ok && episode.Sub(f.last) <= m.episodeWindow(within) && f.episode.Before(episode) {
-		episode = f.episode
+	window := m.episodeWindow(within)
+	if ok {
+		episode = f.mergeEpisode(episode, now, window)
 	}
 	if !ok || now.Sub(f.last) > m.cfg.Window {
-		f = sprayFailure{first: now, exist: exist}
+		// A shorter spray window resets the count while a delayed
+		// session can still fall within the earlier failure episode.
+		if ok && now.Sub(f.last) <= window {
+			stamp.merge(f.logged, m.failureGapSeconds())
+		}
+		f = sprayFailure{first: now, logged: stamp}
 	} else {
+		f.logged.add(stamp.MailFailurePeriod, m.failureGapSeconds())
+	}
+	// Replay can visit the previous spray window after the current
+	// one. Keep its log time without extending the current count.
+	if f.first.Sub(now) <= m.cfg.Window {
+		f.first = sprayNotAfter(f.first, now)
+		f.last = sprayLatest(f.last, now)
 		f.exist = foldObservedExistence(f.exist, exist)
+		if f.count < math.MaxInt {
+			f.count++
+		}
 	}
-	if f.count < math.MaxInt {
-		f.count++
-	}
-	f.last = now
 	f.episode = episode
 	if e.failed == nil {
 		e.failed = make(map[string]sprayFailure)
 	}
 	e.failed[name] = f
 	return true
+}
+
+// Replay and loading saved addresses of one IPv6 network can both
+// deliver the older episode last. Keep the newest or join overlapping ones.
+func (f *sprayFailure) mergeEpisode(start, last time.Time, window time.Duration) time.Time {
+	if start.Sub(f.last) > window {
+		return start
+	}
+	if f.episode.Sub(last) > window {
+		return f.episode
+	}
+	return sprayNotAfter(start, f.episode)
 }
 
 func (m *mailSpray) episodeWindow(within time.Duration) time.Duration {
@@ -1555,7 +1647,7 @@ func (m *mailSpray) episodeWindow(within time.Duration) time.Duration {
 // roomForName makes room in e.failed for a new name that failed at "at",
 // dropping aged-trust names first. With no room it reports false, and an
 // untrusted name leaves its time in untracked.
-func (m *mailSpray) roomForName(e *sprayIP, key, name string, at, now time.Time) bool {
+func (m *mailSpray) roomForName(e *sprayIP, key, name string, at, now time.Time, logged failurePeriod) bool {
 	if len(e.failed) < maxSprayNamesPerIP {
 		return true
 	}
@@ -1574,8 +1666,9 @@ func (m *mailSpray) roomForName(e *sprayIP, key, name string, at, now time.Time)
 	if len(e.failed) < maxSprayNamesPerIP {
 		return true
 	}
-	if !m.excused(key, name, now) && at.After(e.untracked) {
-		e.untracked = at
+	if !m.excused(key, name, now) {
+		e.untracked = sprayLatest(e.untracked, at)
+		e.untrackedLogged.merge(logged, m.failureGapSeconds())
 	}
 	return false
 }
@@ -1601,7 +1694,7 @@ func (e *sprayIP) pruneFailed(cutoff time.Time) {
 // forgetFailures drops e's failure evidence and the record of its verdicts.
 func (e *sprayIP) forgetFailures() {
 	e.failed = nil
-	e.untracked = time.Time{}
+	e.untracked, e.untrackedLogged = time.Time{}, failurePeriod{}
 	e.verdictAt = time.Time{}
 	e.observedAt, e.observedNames = time.Time{}, 0
 }
@@ -1630,7 +1723,7 @@ func (e *sprayIP) noteWeakAlert(mailbox string, now time.Time, window time.Durat
 	return true
 }
 
-// noteObserved reports whether an observe mode block verdict naming n
+// noteObserved reports whether a spray advisory naming n
 // untrusted mailboxes may fire, and records it: once per window, or sooner
 // when n grows past what the last one listed.
 func (e *sprayIP) noteObserved(n int, now time.Time, window time.Duration) bool {
@@ -1887,20 +1980,20 @@ func (m *mailSpray) untrusted(e *sprayIP, key string, now time.Time) []string {
 
 // verdict builds ip's verdict. An enforce mode block with a length leaves
 // a marker for ip until the block ends.
-func (m *mailSpray) verdict(e *sprayIP, ip string, rule sprayRule, block bool, mailbox string, untrusted []string, now time.Time) *sprayVerdict {
-	v := &sprayVerdict{Rule: rule, Block: block, Mailbox: mailbox, Targets: untrusted}
-	if block && m.cfg.Mode == sprayEnforce {
+func (m *mailSpray) verdict(e *sprayIP, ip string, v sprayVerdict, customer bool, now time.Time) *sprayVerdict {
+	// Use the same standing decision for the rule and its block length.
+	if v.Block && m.cfg.Mode == sprayEnforce && !customer {
 		v.BlockTTL = m.cfg.BlockTTL
 		if v.BlockTTL > 0 {
 			m.noteBlock(ip, now.Add(v.BlockTTL))
 		}
 	}
-	if len(untrusted) > maxMailTargetsListed {
-		v.Targets = untrusted[:maxMailTargetsListed:maxMailTargetsListed]
-		v.Extra = len(untrusted) - maxMailTargetsListed
+	if len(v.Targets) > maxMailTargetsListed {
+		v.Extra = len(v.Targets) - maxMailTargetsListed
+		v.Targets = v.Targets[:maxMailTargetsListed:maxMailTargetsListed]
 	}
 	e.verdictAt = now
-	return v
+	return &v
 }
 
 // corroborate notes that ip's network tried the missing name and returns how

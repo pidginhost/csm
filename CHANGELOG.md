@@ -26,12 +26,22 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP scans now report downloaded text used to define a function's parameters as well as its body.
 - CSM explains why it cannot disable PHP Shield on Apache and keeps registered security plugins active.
 - Unreadable CMS settings now affect only the checks for that CMS at that site.
+- Addresses that resume attacks after each block now qualify for longer blocks by default. Follow the advice from `csm doctor` if your settings prevent longer blocks.
+- An address that guessed or cracked mail passwords no longer gains customer standing from a later mail, webmail or cPanel login.
+- Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
 
 ### Added
 
 - Fedora Server has an experimental signed RPM repository and DNF5 security update checks.
 - CSM recognizes Oracle Linux, Amazon Linux 2023 and compatible derivatives using their own distribution IDs and support dates.
 - Fedora and Oracle Linux hosts get a warning when a newer installed kernel, including Oracle's Unbreakable Enterprise Kernel, waits for a reboot.
+
+### Changed
+
+- Customer addresses that only fail on several mailboxes are reported instead of blocked in `enforce` mode.
+- Customer addresses keep the ordinary block length across retries and restarts, and incidents show when the block ends.
+- Automatic subnet blocks for distributed crawls respect the ordinary block length when they cover a customer address.
+- Test reports now show fresh package times for race detection and coverage separately.
 
 ### Fixed
 

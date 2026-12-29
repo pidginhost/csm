@@ -414,7 +414,7 @@ func loginMailbox(name string) string {
 }
 
 // Customer summaries and per-name limits keep the spelling recorded at
-// login. Compromise checks and revocation also need the other spellings.
+// login. Guess checks and revocation also need the other spellings.
 func mailboxLoginNames(account string) []string {
 	mailbox := normalizeSprayMailbox(loginMailbox(strings.TrimSpace(account)))
 	names := []string{mailbox}

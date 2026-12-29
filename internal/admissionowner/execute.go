@@ -198,6 +198,7 @@ func (o *Owner) execute(picks []execPick) error {
 	}
 	var run []int
 	var stopped error
+reservations:
 	for i, p := range picks {
 		refused, endErr := o.endRefused(p, answers[i])
 		if endErr != nil {
@@ -222,16 +223,15 @@ func (o *Owner) execute(picks []execPick) error {
 		if o.applyHold != nil && len(run) > 0 {
 			continue
 		}
-		reserve := reserveLedger
 		normal, long := fallback[p.pick.ID]
-		if long {
-			reserve = reserveLongLedger
+		if !long {
+			normal = members[i].ExpiresAt
 		}
-		_, a, granted, reserveErr := reserve(o.ledger, p.pick.ID, p.pick.Lane, members[i].ExpiresAt)
-		if long && longDeferred(reserveErr) {
+		a, granted, retryAt, reserveErr := o.reserveBlock(p, lease, members[i].ExpiresAt, normal)
+		for !retryAt.IsZero() {
 			// A subnet can cover the fallback without covering the grant.
-			// ReserveLong has released the ledger lock before this check.
-			members[i].ExpiresAt = normal
+			// The ledger has released its lock before this check.
+			members[i].ExpiresAt = retryAt
 			recheck := o.checkForReservation(engine, members[i:i+1])
 			if recheck == nil {
 				stopped = o.deferBlocks(picks[i:], admission.ReasonEngineUnavailable)
@@ -239,20 +239,20 @@ func (o *Owner) execute(picks []execPick) error {
 					return stopped
 				}
 				// Earlier reservations still need their outcomes.
-				break
+				break reservations
 			}
 			check := recheck[0]
-			if normal.Sub(engine.LeaseNow()) < time.Millisecond {
+			if retryAt.Sub(engine.LeaseNow()) < time.Millisecond {
 				check = firewall.BlockCheck{Refusal: firewall.BlockRefusedExpired}
 			}
 			if refused, err = o.endRefused(p, check); err != nil {
 				stopped = err
-				break
+				break reservations
 			}
 			if refused {
-				continue
+				continue reservations
 			}
-			_, a, granted, reserveErr = reserveLedger(o.ledger, p.pick.ID, p.pick.Lane, normal)
+			a, granted, retryAt, reserveErr = o.reserveBlock(p, lease, retryAt, normal)
 		}
 		if reserveErr != nil {
 			if reason, refused := admission.ReasonOf(reserveErr); refused {
@@ -511,6 +511,33 @@ func blockAction(action admission.ActionID, target admission.Target) firewall.Bl
 // executesKind reports whether admission applies blocks of kind itself.
 func executesKind(kind admission.Kind) bool {
 	return kind == admission.KindBlockIP || kind == admission.KindBlockSubnet
+}
+
+// reserveBlock returns a shorter deadline for a new firewall check only
+// when nothing was charged. A long grant can fall back to an incident's
+// lifetime, which can itself exceed the ordinary lifetime for a customer.
+func (o *Owner) reserveBlock(p execPick, lease, end, normal time.Time) (admission.AttemptRecord, bool, time.Time, error) {
+	id, lane := p.pick.ID, p.pick.Lane
+	var retryAt time.Time
+	if end.After(normal) {
+		_, a, granted, err := reserveLongLedger(o.ledger, id, lane, end)
+		if longDeferred(err) {
+			retryAt = normal
+		}
+		return a, granted, retryAt, err
+	}
+	if ttl := o.lease(); ttl > 0 && p.c.Key.Kind == admission.KindBlockIP {
+		ordinary := lease.Add(ttl)
+		if normal.After(ordinary) || p.c.Long {
+			_, a, granted, err := o.ledger.ReserveExtended(id, lane, end, lease, ttl)
+			if errors.Is(err, store.ErrCustomerExpiry) && end.After(ordinary) {
+				retryAt = ordinary
+			}
+			return a, granted, retryAt, err
+		}
+	}
+	_, a, granted, err := reserveLedger(o.ledger, id, lane, end)
+	return a, granted, retryAt, err
 }
 
 // longDeferred reports whether a long reservation was refused without an

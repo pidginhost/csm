@@ -23,7 +23,7 @@ Some tests and builds need more than Go:
 Two of these tests skip when their dependency is missing, and CI turns that skip into a failure so a missing dependency cannot pass silently:
 
 - The release-verifier tests skip when the python3-cryptography module is absent. They fail when `CSM_REQUIRE_PYTHON_VERIFIER=1`, which the CI test jobs set.
-- The Web UI and challenge page JavaScript tests skip without Node. They fail when `CSM_REQUIRE_NODE=1`, which the CI test job sets.
+- The Web UI and challenge page JavaScript tests skip without Node. They fail when `CSM_REQUIRE_NODE=1`, which both default CI jobs set.
 
 ### Where the versions are pinned
 
@@ -33,7 +33,7 @@ A pipeline test checks the image definitions and the versions on this page. When
 
 CI jobs print the versions they ran with:
 
-- Jobs on the shared Go runner print the Go version.
+- Jobs on either Go runner print the Go version.
 - Analyzer jobs also print the scanner version.
 - The kernel job prints the Go version recorded by the test service when its `production-results/kernel/engines.txt` report is available.
 
@@ -51,10 +51,10 @@ CGO_LDFLAGS="$(pkg-config --libs --static yara_x_capi)" go build -tags yara ./cm
 
 ### The default CI suite
 
-The default CI job runs every package twice in sequence. The first run checks for races and supplies the [test report](#test-and-gate-reports). The second collects atomic coverage for the same internal packages as the integration suite. Both runs must pass. Each has a 45-minute timeout per package and uses fresh results. To reproduce them on Linux, run these commands.
+CI runs every package twice, in two jobs. The `test` job checks for races and supplies the [test report](#test-and-gate-reports). The `test:coverage` job collects atomic coverage for the same internal packages as the integration suite. Both must pass. Each has a 45-minute timeout per package and uses fresh results. To reproduce them on Linux, run these commands.
 
 ```bash
-go test -race -count=1 -timeout=45m ./...
+go test -race -count=1 -p=8 -timeout=45m ./...
 go test -count=1 -timeout=45m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...
 ```
 
@@ -75,10 +75,10 @@ None of these default-tag commands tests the shipped optional backends.
 The additional required production job runs:
 
 ```bash
-scripts/production-tests.sh portable
+CSM_TEST_PARALLEL_PACKAGES=8 bash scripts/production-tests.sh portable
 ```
 
-That script selects all packages with `yara,journal,bpf`, `-race`, `-count=1`, `-p=2` and `-timeout=30m`. It retains JSON execution evidence and checks the test inventory. See [production and kernel tests](production-tests.md) for the builder, the tagged lint and security commands, and the required kernel execution.
+That script selects all packages with `yara,journal,bpf`, `-race`, `-count=1` and `-timeout=30m`. CI runs up to eight packages at once. Without the override the script uses up to four. It retains JSON execution evidence and checks the test inventory. The job then repeats the [rule scan timing checks](#rule-scan-time-budget) on their own. See [production and kernel tests](production-tests.md) for the builder and kernel requirements.
 
 ### PHP Shield with Apache
 
@@ -272,7 +272,7 @@ The integration stage does this:
 
 1. It restores the configured cPanel test server and creates disposable AlmaLinux and Ubuntu hosts.
 2. It installs the pipeline-built amd64 packages.
-3. It runs the integration test binary and collects coverage.
+3. It runs the integration test binary and merges the resulting profiles with `coverage.out` from `test:coverage`. Both default jobs must pass first.
 4. It verifies deletion of the two disposable hosts.
 
 The cloud integration job is manual on `main` and can omit cPanel. Version tags exercise the package upgrade, installer, WHM, mail watcher and forward guard on the restored server unless the release records a waiver.
@@ -291,7 +291,7 @@ When an image definition changes on a branch, run its blocking manual image jobs
 
 ### Caches
 
-Lint and test jobs use the shared Go cache runner. Compiled and analysis caches rotate with the CI tools and builder image tags, because Go does not detect changes to installed C libraries. Module downloads remain shared. Release build and package jobs stay on separate runners and do not consume these caches.
+Each Go runner has its own cache for lint and test jobs. Compiled and analysis caches rotate with the CI tools and builder image tags, because Go does not detect changes to installed C libraries. Jobs on the same runner share module downloads across image versions. Release build and package jobs stay on separate runners and do not consume these caches.
 
 ### Retries and cancellation
 
@@ -306,7 +306,7 @@ Inside the integration job, the Ubuntu package index update is retried while the
 
 Every lint, test and integration job keeps a machine-readable report. Analyzers write SARIF. Each job that produces a `go test -json` stream records its final size alongside it so a cut between packages is detectable. Integration keeps verbose test logs with coverage results. Jobs whose existing artifacts hold no such report write one to `gate-results/`.
 
-The default test job saves the race run in `gate-results/unit.jsonl`. Its package events include elapsed times. The coverage run saves package times in `gate-results/coverage.txt`. The release report counts each test once. To print the failures from a saved race run, use this command.
+The `test` job saves the race run in `gate-results/unit.jsonl`. Its package events include elapsed times. The `test:coverage` job saves package times in `gate-results/coverage.txt` and the total in `gate-results/coverage-total.txt`. The release report counts default tests from the race run alone and lists coverage as a separate gate. To print the failures from a saved race run, use this command.
 
 ```bash
 go run ./scripts/testgate -failures gate-results/unit.jsonl
@@ -316,11 +316,22 @@ The tag pipeline builds the [published test results](#published-test-results) fr
 
 ### Coverage
 
-The test job uses `gocover-cobertura -strict`, so unresolved package information fails coverage conversion. A successful test job must include every covered package in its report.
+The `test:coverage` job uses `gocover-cobertura -strict`, so unresolved package information fails coverage conversion. The job logs the total before conversion. Only a successful conversion supplies GitLab's XML report and the total for the release summary. The summary requires one complete Go statement coverage total from 0.0% through 100.0%.
 
 ### The govulncheck pin
 
 Keep govulncheck at v1.9.0 in the Makefile and CI tools image for Go 1.27.4. Version v1.10.0 fails to type-check that toolchain's standard library with "requires go1.27 or later" errors. Recheck that failure before lifting the pin.
+
+### Where the heavy tests run
+
+Two hosts share the heavy tests, and each runs one at a time. Two at once starve each other and fail tests with short deadlines.
+
+| Runner tag | Resource group | Jobs |
+|------------|----------------|------|
+| `runner1-go` | `heavy-tests` | `test`, `test:production` |
+| `runner2-go` | `heavy-tests-runner2` | `test:coverage`, `test:clean-corpus`, `test:attack-corpus` |
+
+Keep the scan timing checks on `runner1-go`, where the budget was measured.
 
 ### Gates every pipeline runs
 
@@ -335,7 +346,7 @@ More detail is on these pages:
 
 ### Rule scan time budget
 
-The job that runs the [clean-corpus gate](clean-corpus.md) also measures the shipped rules against long uninterrupted base64, hex and word runs, dense variable calls, and PDF-shaped streams. A rule with no literal atom to match on can still pass match tests while stalling mail delivery.
+The `test:production` job also measures the shipped rules against long uninterrupted base64, hex and word runs, dense variable calls, and PDF-shaped streams. A rule with no literal atom to match on can still pass match tests while stalling mail delivery.
 
 The job scores scan time this way:
 
@@ -343,12 +354,13 @@ The job scores scan time this way:
 - Each attempt has a 10-second engine timeout. A timeout never counts as a completed scan.
 - A cold timeout alone cannot fail the gate. Both scored attempts timing out fails it.
 
-The job shares the heavy-test resource group, to avoid competing with other heavy tests in this project.
+The production job runs the timing checks alone after the race suite. It records the final event stream size for the release summary only when both runs pass.
 
 Investigate slow rules with `yr scan --profiling`. Run the gate and its fixture and timing checks locally with YARA-X installed:
 
 ```bash
-CGO_LDFLAGS="$(pkg-config --libs --static yara_x_capi)" go test -count=1 -v -tags yara ./internal/yara -run 'TestShippedRulesScanWithinBudget|TestRuleScanBudget'
+yara_ldflags=$(pkg-config --libs --static yara_x_capi) &&
+  CGO_ENABLED=1 CGO_LDFLAGS="$yara_ldflags" go test -count=1 -v -tags yara ./internal/yara -run 'TestShippedRulesScanWithinBudget|TestRuleScanBudget'
 ```
 
 ### Fixture privacy check
@@ -1015,7 +1027,7 @@ A long-block history record expires when both its strike window and its renewal 
 
 With the long-block policy enabled, a verified live address block counts once, even if its slot expired before the outcome arrived. Dry-run outcomes leave strike history untouched.
 
-A first reservation for a long block checks that the policy is still enabled and the address is still due. Long blocks can hold up to a quarter of the known automatic set capacity. A failed attempt releases its slot. A retry keeps its long lifetime and original expiry, even when the cap filled meanwhile.
+A first reservation for a long block checks that the policy is still enabled, the address is still due and it has no customer standing. Long blocks can hold up to a quarter of the known automatic set capacity. A failed attempt releases its slot. A retry keeps its original expiry even when the cap filled meanwhile, unless customer standing shortens the block.
 
 The first strike sets the ledger feature bit for long blocks. A new address always gets its record. A full table first removes expired or unreadable records and any record whose key is not a canonical address key. This includes subnet and service keys, even when the record itself is valid.
 
@@ -1037,7 +1049,7 @@ A new block candidate whose entry is central intelligence carries the central ma
 
 A marked block earns no long-block strike and never takes the long lifetime. A local request for the address clears the mark, previews included, even when it adds no root or the block is already in flight or verified. A local preview claims the block because the older path applies its own block for that address, so a later central withdrawal must not lift it. When an earlier verified block answers an observation from before its removal, the claim belongs to that block even if a later generation is queued. On a live ledger, a verified claim counts toward the long-block policy and ingress reports it once across merged previews and executable requests.
 
-An executable central block that only local previews claimed carries the preview claim mark and never takes the long lifetime, whichever request arrived first. An executable local request clears this mark before the first attempt. After that attempt the lifetime is fixed and the mark no longer changes. Storing the mark sets the preview claim feature bit, so a ledger that only previews central blocks never sets it. The ledger refuses to open if a claimed block lacks the bit.
+An executable central block that only local previews claimed carries the preview claim mark and never takes the long lifetime, whichever request arrived first. An executable local request clears this mark before the first attempt. After that attempt the mark no longer changes. Storing the mark sets the preview claim feature bit, so a ledger that only previews central blocks never sets it. The ledger refuses to open if a claimed block lacks the bit.
 
 The first reservation pays for the mark. Recording a lift takes the same space, and clearing the mark fits within the original charge. When upgrading an old ledger, admission checks for unsupported marks before it discards old endings.
 
@@ -1710,7 +1722,7 @@ On a live ledger the block line records the generation of its latest verified bl
 - Older lines recover that generation from an unbroken chain of retained predecessors on their next arrival, and persist it with the next episode write. A gap leaves the line answered.
 - Opening a ledger does not rewrite older lines. It rejects a reference to an unverified candidate, or to a block older than another retained verified block of the same kind and episode.
 
-The owner caps a re-admission's first attempt at the episode's original verified end: the time left in admission time, added to the lease clock. A retry keeps its first expiry. A re-admission with no time left, or whose episode row has been replaced or lost, is refused as expired, or as invalid in a preview.
+The owner caps a re-admission's first attempt at the episode's original verified end. It adds the time left in admission time to the lease clock. A retry cannot extend that deadline. A re-admission with no time left, or whose episode row has been replaced or lost, is refused as expired, or as invalid in a preview.
 
 A forecast keeps the ledger's original verified end even if a shorter forecast block leaves early. Without a verified end, the forecast caps a return at the expiry of the address block it evicted, rotated out or released under a range.
 
@@ -1809,6 +1821,10 @@ Queued work whose response the configuration has stopped allowing ends refused a
 A schedule checks customer standing before deferring eligible work for recovery or capacity, including when a previous full-set wait has no current set reading. It records the withhold and releases the queue position in one transaction.
 
 Once retry backoff ends, reserving an expired retry returns `stale` even if its target has customer standing or another attempt holds it for recovery.
+
+The reservation checks standing again under the ledger write transaction. If a shorter expiry is needed, the owner checks it with the firewall outside the transaction before reserving it. Only a granted attempt consumes a charge. A verified block still counts toward repeat offenses.
+
+The candidate records the ordinary lifetime at each attempt shortened for standing. This sets the customer expiry feature bit. A retry may shorten the preceding failed attempt's deadline only with this record. History still covers the first attempt's expiry so startup can recognize a leftover firewall row. Delivery uses the recorded limit to match pending incident requests even if standing has since ended.
 
 A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. Recording the reason sets the customer standing feature bit, even when only ingress counters record it. The schema stays the same. A build that does not know the bit refuses the ledger.
 
@@ -1972,7 +1988,7 @@ Forward steps can shorten restored leases. After a step back the lease clock sta
 
 - New rows record expiries that far ahead.
 - The engine logs the first lead beyond the readback slack once per engine.
-- The admission owner reads the engine's lease clock once per batch and sets a first attempt's expiry on it. The lead is then not lost from the block's lifetime, and a short block is not refused as already expired. A retry keeps the first expiry.
+- The admission owner sets the first expiry on the engine's lease clock. The lead is then not lost from the block's lifetime, and a short block is not refused as already expired. A retry can only shorten the expiry for customer standing.
 - The owner already defers while the admission clock is degraded, the only time the lease could trail it.
 
 ### Engine batch entry points
@@ -2684,7 +2700,7 @@ A first attempt uses the selected lifetime or the configured response lifetime, 
 - An executable owner reads that limit from the policy of the epoch.
 - An owner without an engine reads it from the current configuration.
 - A policy whose `auto_response.block_expiry` is not positive is refused.
-- Retries keep that absolute expiry.
+- Retries keep that expiry unless customer standing shortens it.
 
 A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Before reservation, a longer executable local block replaces those fields. A tie keeps the earlier choice. A request without a selected lifetime uses the configured expiry.
 

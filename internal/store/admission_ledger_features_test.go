@@ -11,6 +11,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+const unknownLedgerFeature uint64 = 1 << 12
+
 // metaFeatures reads the ledger's feature bits as stored, or false when the
 // key is absent.
 func (f *ledgerFixture) metaFeatures() (uint64, bool) {
@@ -74,7 +76,7 @@ func TestAdmissionLedgerLiveStartPreservesInvalidFeatures(t *testing.T) {
 		raw  []byte
 		want error
 	}{
-		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1<<11), ErrAdmissionSchema},
+		{"unknown bit", binary.BigEndian.AppendUint64(nil, unknownLedgerFeature), ErrAdmissionSchema},
 		{"malformed", []byte{1}, admission.ErrCorruptRecord},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,7 +103,7 @@ func TestAdmissionLedgerRefusesUnknownFeatures(t *testing.T) {
 		raw  []byte
 		want error
 	}{
-		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1|1<<11), ErrAdmissionSchema},
+		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1|unknownLedgerFeature), ErrAdmissionSchema},
 		{"malformed", []byte{1}, admission.ErrCorruptRecord},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

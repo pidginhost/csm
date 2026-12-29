@@ -241,6 +241,9 @@ type Finding struct {
 	MailLoginFailure bool `json:"-"`
 	// BlockTTL is the finding's own auto-block length; set only by spray block verdicts.
 	BlockTTL time.Duration `json:"-"`
+	// SprayBreadthOnly distinguishes a first breadth or missing-name
+	// verdict from an independent brute-force, repeat or compromise block.
+	SprayBreadthOnly bool `json:"-"`
 	// Cause names the finding a derived finding was made from, such as the
 	// database finding behind a session-attacker block. Internal-only.
 	Cause *Cause `json:"-"`

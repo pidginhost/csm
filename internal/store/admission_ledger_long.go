@@ -63,7 +63,7 @@ func (l *AdmissionLedger) LongGrants(cs []admission.Candidate) ([]bool, error) {
 			if loadErr != nil {
 				return corruptRecord(loadErr)
 			}
-			if longDue(tx, stored, now, l.long) {
+			if longDue(tx, stored, now, l.long, l.standing) {
 				grants[i], room = true, room-1
 			}
 		}
@@ -87,12 +87,22 @@ func longSlots(tx *bolt.Tx, set *admission.SetOccupancy) (int, error) {
 	return admission.LongBlockCap(set.Limit) - tally.Long, nil
 }
 
-func longDue(tx *bolt.Tx, c admission.Candidate, now time.Time, policy admission.LongPolicy) bool {
+// longDue reports whether c's block takes the long lifetime now. A
+// customer's address never does, whatever its record says.
+func longDue(tx *bolt.Tx, c admission.Candidate, now time.Time, policy admission.LongPolicy, standing admission.StandingLookup) bool {
 	if !policy.Enabled || c.State != admission.StateQueued || c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || c.Preview || c.Central != 0 || c.PreviewClaimed {
 		return false
 	}
 	r, found := loadLong(tx, c.Key.Target)
-	return found && r.Due(now, policy)
+	if !found || !r.Due(now, policy) {
+		return false
+	}
+	if standing != nil {
+		if _, customer := standing(c.Key.Target); customer {
+			return false
+		}
+	}
+	return true
 }
 
 // loadLong is target's long-block record; false when it has none. A

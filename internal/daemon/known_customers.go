@@ -157,21 +157,29 @@ func (k *knownCustomers) customerAddr(ip string) (netip.Addr, bool) {
 	return networkKey(addr), true
 }
 
+type customerTrust uint8
+
+const (
+	customerSummaryOnly customerTrust = iota
+	customerRenewOnly
+	customerTrusted
+)
+
 // Note records a successful login of kind from ip at at, read from src. A
 // login older than the TTL is ignored and one stamped in the future counts
 // as now.
 func (k *knownCustomers) Note(ip, kind, account string, at time.Time, src loginSource) {
-	k.note(ip, kind, account, at, src, false)
+	k.note(ip, kind, account, at, src, customerSummaryOnly)
 }
 
 // NoteTrusted also retains mail and cPanel login history for reputation
 // checks. Callers must have verified that the login came from the service's
 // own log or journal.
 func (k *knownCustomers) NoteTrusted(ip, kind, account string, at time.Time, src loginSource) {
-	k.note(ip, kind, account, at, src, true)
+	k.note(ip, kind, account, at, src, customerTrusted)
 }
 
-func (k *knownCustomers) note(ip, kind, account string, at time.Time, src loginSource, trusted bool) {
+func (k *knownCustomers) note(ip, kind, account string, at time.Time, src loginSource, trust customerTrust) {
 	if k == nil {
 		return
 	}
@@ -191,14 +199,16 @@ func (k *knownCustomers) note(ip, kind, account string, at time.Time, src loginS
 		return
 	}
 	c := store.KnownCustomer{Kind: kind, Account: strings.Clone(normalizeSprayMailbox(account)), At: at, Syslog: syslog}
-	if trusted {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	// A revocation or eviction between the lookup and the write must
+	// not let a session after guesses restore standing.
+	if trust == customerTrusted || trust == customerRenewOnly && hasStanding(k.entries[addr], now) {
 		switch kind {
 		case knownCustomerIMAP, knownCustomerPOP, knownCustomerSMTP, knownCustomerWebmail, knownCustomerCpanel:
 			c.MailAt, c.MailAccount = at, c.Account
 		}
 	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
 	k.putLocked(addr, c, now)
 }
 
@@ -537,6 +547,30 @@ func (k *knownCustomers) Standing(addr netip.Addr) (account string, ok bool) {
 		return "", false
 	}
 	return c.MailAccount, true
+}
+
+// hasStanding reports whether ip has customer standing.
+func (k *knownCustomers) hasStanding(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	_, ok := k.Standing(addr)
+	return ok
+}
+
+// A legacy block may cover a whole range. Login trackers only ask
+// hasStanding about individual sources.
+func (k *knownCustomers) blockStanding(target string) bool {
+	if !strings.Contains(target, "/") {
+		return k.hasStanding(target)
+	}
+	p, err := netip.ParsePrefix(target)
+	if err != nil {
+		return false
+	}
+	_, ok := k.StandingWithin(p)
+	return ok
 }
 
 // StandingWithin returns the account of the most recent trusted login within

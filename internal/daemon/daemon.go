@@ -410,6 +410,9 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		d.registerQueueSource("state", store)
 	}
 	d.initMailTrackers(cfg)
+	// Historical replay builds private trackers. Only the live daemon
+	// publishes its customer logins to the block paths.
+	checks.SetCustomerStanding(d.knownCustomers.blockStanding)
 	mailboxResponseStanding.Store(d.loginStanding)
 
 	// Mail auth backend (cpdoveauthd) health: an active socket probe drives
@@ -508,6 +511,7 @@ func (d *Daemon) initMailTrackers(cfg *config.Config) {
 	d.knownCustomers.isInfra = func(ip string) bool { return isInfraIPDaemon(ip, d.currentCfg().InfraIPs) }
 	d.smtpAuthTracker.SetKnownCustomers(d.knownCustomers)
 	d.mailAuthTracker.SetKnownCustomers(d.knownCustomers)
+	d.mailSpray.SetCustomerStanding(d.knownCustomers.hasStanding)
 	// Only the trackers of the services' own logs share login standing:
 	// lines from a log file any local user can write never earn or use it.
 	d.loginStanding = newLoginStanding(time.Now)
@@ -1797,8 +1801,10 @@ func (d *Daemon) drainAlertChannel(batch []alert.Finding) []alert.Finding {
 
 func (d *Daemon) flushPendingAlertsOnShutdown() {
 	d.persistPendingFindingsOnShutdown(d.drainAlertChannel(nil))
-	// Log readers and dispatch can note successes after the periodic saver
-	// observes stopCh. This final save runs once those producers have stopped.
+	// Log readers and dispatch can finish after the periodic savers see
+	// stopCh. Keep those final failures alongside the trusted logins so
+	// a session replayed at startup sees the same evidence.
+	d.persistMailSpray()
 	d.persistKnownCustomers()
 	d.persistLoginStanding()
 	if d.blockDigest != nil {
@@ -3143,7 +3149,8 @@ func (d *Daemon) handleEximLine(line string, obs alert.Observation, cfg *config.
 			// any other reply still counts per IP but is not spray evidence.
 			if strings.HasPrefix(failure.Code, "5") {
 				mb := d.sprayMailboxFor(account, mailboxExistenceUnknown)
-				findings = append(findings, trackers.smtpAuthTracker.RecordResolvedFailure(ip, account, mb, obs)...)
+				logged, _ := eximlog.LineTime(line, at.Location())
+				findings = append(findings, trackers.smtpAuthTracker.RecordResolvedFailure(ip, account, mb, obs, logged)...)
 			} else {
 				findings = append(findings, trackers.smtpAuthTracker.RecordTemporaryFailure(ip, account, obs)...)
 			}
@@ -3443,7 +3450,7 @@ func (d *Daemon) fixedLogSpecs(hostInfo platform.Info, exim ObservedLineHandler,
 	// "not found, will retry every 60s" forever.
 	if hostInfo.IsCPanel() {
 		specs = append(specs,
-			logWatchSpec{path: "/usr/local/cpanel/logs/session_log", handler: d.cpanelSessionLogHandler},
+			logWatchSpec{path: cpanelSessionLogPath, handler: d.cpanelSessionLogHandler},
 			logWatchSpec{path: "/usr/local/cpanel/logs/access_log", handler: d.cpanelAccessLogHandler,
 				observed: d.cpanelAccessLogObservedHandler, producer: checks.ProducerCpanelAccessLog},
 		)
@@ -4081,16 +4088,17 @@ func (d *Daemon) recordAppliedBlocks(findings []alert.Finding) {
 // observation's admission evidence and the path that decided the block.
 func (d *Daemon) applyIncidentBlock(ip, reason string, timeout time.Duration, findingID string, root incident.PreparedRoot, entry admission.Entry) (bool, error) {
 	res, err := checks.ApplyBlock(d.currentCfg(), checks.ApplyBlockRequest{
-		IP:           ip,
-		EngineReason: reason,
-		Reason:       reason,
-		TTL:          timeout,
-		Source:       checks.BlockSourceIncident,
-		FindingID:    findingID,
-		Root:         root.Evidence,
-		Entry:        entry,
-		RootFinding:  root.Finding,
-		RootErr:      root.Err,
+		IP:               ip,
+		EngineReason:     reason,
+		Reason:           reason,
+		TTL:              timeout,
+		Source:           checks.BlockSourceIncident,
+		FindingID:        findingID,
+		Root:             root.Evidence,
+		Entry:            entry,
+		RootFinding:      root.Finding,
+		RootErr:          root.Err,
+		OnCustomerExpiry: root.OnCustomerExpiry,
 	})
 	d.recordAppliedBlocks(res.Findings)
 	// Evidence that rules the address out settles the request: the correlator

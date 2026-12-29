@@ -199,6 +199,11 @@ func (l *AdmissionLedger) PendingAudit(limit int) ([]admission.AuditRow, error) 
 					return err
 				}
 				row.CentralOnly = c.Central != 0
+				for _, ttl := range c.CustomerLimits {
+					if ttl > 0 {
+						row.CustomerTTL = ttl
+					}
+				}
 			}
 			if row.Kind == admission.KindBlockSubnet && row.Disposition == admission.DispositionApplied {
 				if ranges == nil {

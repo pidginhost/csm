@@ -368,6 +368,7 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		findings[i].Cause = r.ResponseCause
 		findings[i].MailLoginFailure = r.ResponseMailLoginFailure
 		findings[i].BlockTTL = r.ResponseBlockTTL
+		findings[i].SprayBreadthOnly = r.ResponseSprayBreadthOnly
 		findings[i].LoginAccount = r.ResponseLoginAccount
 		findings[i].Attribution = r.ResponseAttribution
 		findings[i].ScanCarryForward = r.ScanCarryForward
@@ -431,8 +432,9 @@ func TestAddressProducersAreClassified(t *testing.T) {
 	// A PHP Shield event claiming an exemption CSM does not grant reports the
 	// client like the matching block does.
 	// Admission alerts on a block withheld for a customer login.
-	if len(producers) != 83 {
-		t.Fatalf("scan found %d address producers; review the change from the pinned 83 producers", len(producers))
+	// Delayed mail spray findings can become customer advisories at dispatch.
+	if len(producers) != 84 {
+		t.Fatalf("scan found %d address producers; review the change from the pinned 84 producers", len(producers))
 	}
 	for name, reason := range notAddressEvidence {
 		if strings.TrimSpace(reason) == "" {
@@ -1144,6 +1146,7 @@ func TestAddressProducerScannerRejectsUnreviewedRestoreChanges(t *testing.T) {
 		findings[i].Cause = r.ResponseCause
 		findings[i].MailLoginFailure = r.ResponseMailLoginFailure
 		findings[i].BlockTTL = r.ResponseBlockTTL
+		findings[i].SprayBreadthOnly = r.ResponseSprayBreadthOnly
 		findings[i].LoginAccount = r.ResponseLoginAccount
 		findings[i].Attribution = r.ResponseAttribution
 		findings[i].ScanCarryForward = r.ScanCarryForward
@@ -1171,6 +1174,7 @@ func TestAddressProducerScannerRejectsUnreviewedRestoreChanges(t *testing.T) {
 		{"changed mail classification", strings.Replace(declaration, "findings[i].MailLoginFailure = r.ResponseMailLoginFailure", "findings[i].MailLoginFailure = false", 1), 1, false},
 		{"changed rewrite time", strings.Replace(declaration, "findings[i].FileRewriteAt = r.FileRewriteAt", "findings[i].FileRewriteAt = r.Timestamp", 1), 1, false},
 		{"changed history status", strings.Replace(declaration, "findings[i].RewriteHistorySaved = r.RewriteHistorySaved", "findings[i].RewriteHistorySaved = true", 1), 1, false},
+		{"changed spray classification", strings.Replace(declaration, "findings[i].SprayBreadthOnly = r.ResponseSprayBreadthOnly", "findings[i].SprayBreadthOnly = false", 1), 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

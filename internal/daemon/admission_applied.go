@@ -38,7 +38,7 @@ func (d *Daemon) deliverAppliedBlocks(rows []admission.AuditRow) error {
 	var blocks []incident.AppliedBlock
 	for _, r := range rows {
 		if addr, ok := r.Target.Addr(); ok {
-			blocks = append(blocks, incident.AppliedBlock{IP: addr.String(), Roots: r.Roots, At: r.At, ExpiresAt: r.ExpiresAt})
+			blocks = append(blocks, incident.AppliedBlock{IP: addr.String(), Roots: r.Roots, At: r.At, ExpiresAt: r.ExpiresAt, CustomerTTL: r.CustomerTTL})
 		}
 	}
 	if !c.BlocksApplied(blocks) {

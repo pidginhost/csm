@@ -3,11 +3,79 @@ package incident
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
 )
+
+func TestCustomerStandingAtIncidentHandoff(t *testing.T) {
+	eachBlockPath(t, func(x *pendingFixture) {
+		customer := false
+		x.c.cfg.CustomerStanding = func(string) bool { return customer }
+		x.answer = BlockDeclined
+		x.find()
+		x.c.mu.Lock()
+		pending := x.c.incidents["inc_ladder"]
+		var run func()
+		if pending.Kind == KindCredentialSpray {
+			run = x.c.triggerSprayBlockLocked(pending, x.f.SourceIP, 3, x.now, "retry")
+		} else {
+			run = x.c.triggerIncidentBlockLocked(pending, x.f.SourceIP, x.now, "retry")
+		}
+		x.c.mu.Unlock()
+		if run == nil {
+			x.Fatal("no deferred block")
+		}
+		customer, x.answer = true, BlockLive
+		run()
+		inc := x.want(2, 2)
+		if x.ttls[1] != 24*time.Hour || !inc.AutoBlock.ExpiresAt.Equal(x.now.Add(24*time.Hour)) {
+			x.Fatalf("standing changed before handoff: ttls %v, ladder %+v", x.ttls, inc.AutoBlock)
+		}
+	})
+}
+
+func TestCustomerExpirySettlesIncident(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pending", true: "during handoff"}[early], func(t *testing.T) {
+			eachBlockPath(t, func(x *pendingFixture) {
+				x.c.cfg.CustomerStanding = func(string) bool { return false }
+				if x.f.Check == "modsec_csm_block_escalation" {
+					x.c.cfg.Root = testRoots(x.T)
+				}
+				deliver := func() {
+					row := AppliedBlock{IP: x.f.SourceIP, At: x.now, ExpiresAt: x.now.Add(time.Hour), CustomerTTL: time.Hour}
+					row.Roots = []admission.EvidenceID{"ev_other"}
+					x.c.BlocksApplied([]AppliedBlock{row})
+					x.want(1, 1)
+					row.Roots = nil
+					if x.c.cfg.Root != nil {
+						row.Roots = []admission.EvidenceID{x.c.cfg.Root(x.f).ID()}
+					}
+					row.ExpiresAt = row.ExpiresAt.Add(-time.Second)
+					x.c.BlocksApplied([]AppliedBlock{row})
+					x.want(1, 1)
+					row.ExpiresAt = x.now.Add(time.Hour)
+					x.c.BlocksApplied([]AppliedBlock{row})
+				}
+				if early {
+					x.onBlock = deliver
+				}
+				x.find()
+				if !early {
+					deliver()
+				}
+				inc := x.want(2, 1)
+				if x.ttls[0] != blockWeek || !inc.AutoBlock.ExpiresAt.Equal(x.now.Add(time.Hour)) ||
+					!strings.HasSuffix(inc.Actions[len(inc.Actions)-1].Details, blockDurationLabel(time.Hour)) || x.saved.AutoBlock != inc.AutoBlock {
+					x.Fatalf("applied customer expiry did not settle the request: %+v, %+v", inc.AutoBlock, inc.Actions)
+				}
+			})
+		})
+	}
+}
 
 func TestAppliedBlockMustCoverThisRequest(t *testing.T) {
 	eachBlockPath(t, func(x *pendingFixture) {

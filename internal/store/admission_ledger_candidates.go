@@ -49,6 +49,9 @@ func candidateFeatures(c admission.Candidate) uint64 {
 	if c.PreviewClaimed {
 		bits |= featurePreviewClaim
 	}
+	if c.CustomerLimits != [admission.MaxAttempts]time.Duration{} {
+		bits |= featureCustomerExpiry
+	}
 	return bits
 }
 

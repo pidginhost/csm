@@ -1020,7 +1020,7 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	// The spray memory is shared with SMTP: a line any local user could
 	// write must not add evidence a real failure would complete.
 	if t.spray != nil && (t.fileLines || trustedMailLogin(obs)) {
-		if v := t.spray.trackerFailure(ip, mb.name, mb.exist, e.episodeStart, max(t.window, t.slowWindow), &t.outage); v != nil {
+		if v := t.spray.trackerFailure(ip, mb.name, mb.exist, obs.ObservedAt, e.episodeStart, max(t.window, t.slowWindow), &t.outage); v != nil {
 			f := sprayFinding(protoMail, ip, v, t.spray.Mode(), now)
 			// One block per suppression window: a Dovecot line can carry
 			// several attempts, so the spray block shares the per-IP clock
@@ -1028,6 +1028,7 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 			// takes the place of a per-IP block from this same failure. The
 			// evidence is recorded either way.
 			perIPBlock := slices.IndexFunc(findings, func(p alert.Finding) bool { return p.Check == "mail_bruteforce" })
+			f.SprayBreadthOnly = f.BlockTTL > 0 && v.breadthOnly(perIPBlock)
 			switch {
 			case f.Check != "mail_bruteforce":
 				findings = append(findings, f)
@@ -1332,17 +1333,12 @@ func (t *mailAuthTracker) RecordSuccess(ip, account string) (findings []alert.Fi
 // compromise but earns no customer standing, good source or spray trust.
 // Compromise findings retain the login time for evidence expiry and release.
 func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind string, trusted bool) (findings []alert.Finding) {
-	// Registered before t.mu so it runs after unlock: the customer set takes
-	// its own lock. Only a login that counts toward this tracker's login standing
-	// earns customer standing; any other is recorded without it.
-	earned := false
+	// Decide trust while both protocols serialize logins, but update the
+	// customer set after unlocking. Keep the account spelling from the log.
+	trust := customerSummaryOnly
 	if trusted {
 		defer func(account string) {
-			if earned {
-				t.knownCustomers.NoteTrusted(ip, kind, account, at, syslogFed)
-			} else {
-				t.knownCustomers.Note(ip, kind, account, at, syslogFed)
-			}
+			t.knownCustomers.note(ip, kind, account, at, syslogFed, trust)
 		}(account)
 	}
 	// A tracker key is not an authenticated identity. Keep the logged local
@@ -1420,8 +1416,8 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 			// A login after failures on its own mailbox, or ones naming none,
 			// in this episode may be a password guessed below the crack
 			// threshold; an address that had standing then is the owner.
-			if (!failed && failures == 0) || t.standing.Has(ip, sprayMailbox, since) {
-				earned = t.standing.Note(ip, sprayMailbox, at)
+			if ((!failed && failures == 0) || t.standing.Has(ip, sprayMailbox, since)) && t.standing.Note(ip, sprayMailbox, at) {
+				trust = t.spray.mailLoginTrust(ip, sprayMailbox, now)
 			}
 		}
 		e.lastSeen = now

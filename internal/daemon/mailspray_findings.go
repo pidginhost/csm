@@ -26,7 +26,8 @@ func (p mailProto) String() string {
 
 // sprayFinding turns a mailSpray verdict into a finding under the existing
 // check names. The missing-mailbox, breadth and repeat rules block only in
-// enforce mode; observe mode reports them as mail_bruteforce_suspected. A
+// enforce mode; observe mode, and a verdict that spares a customer's
+// address, report them as mail_bruteforce_suspected. A
 // compromise is Critical only when the verdict blocks in enforce mode. Every
 // other verdict is a High advisory. Only the enforce mode blocks carry the
 // verdict's block length.
@@ -38,7 +39,8 @@ func sprayFinding(proto mailProto, ip string, v *sprayVerdict, mode sprayMode, n
 	}
 	targets := strings.TrimSpace(formatSprayTargets(v.Targets, v.Extra) + " " + sprayScope(ip))
 
-	if v.Block && v.Rule != sprayRuleCompromise {
+	switch v.Rule {
+	case sprayRuleMissingMailbox, sprayRuleBreadth, sprayRuleRepeat:
 		reason := fmt.Sprintf("failed logins on %d mailboxes it has no trusted login for", len(v.Targets)+v.Extra)
 		details := "Long-memory spray detection: failed logins on several mailboxes this address has no trusted login for."
 		switch v.Rule {
@@ -50,10 +52,15 @@ func sprayFinding(proto mailProto, ip string, v *sprayVerdict, mode sprayMode, n
 			details = "Long-memory spray detection: a failed login by an address blocked earlier for login spraying, so it is blocked again."
 		}
 		check, severity := "mail_bruteforce_suspected", alert.High
-		message := fmt.Sprintf("Suspected %s password spray from %s: %s (observe mode, not blocked)", proto, ip, reason)
+		outcome := "observe mode, not blocked"
+		if !v.Block {
+			outcome = "customer address, not blocked"
+			observe = " A customer logged in from this address in the last 30 days, so these are likely old saved passwords. Correct them on the devices there. Brute-force detection can still block the address."
+		}
+		message := fmt.Sprintf("Suspected %s password spray from %s: %s (%s)", proto, ip, reason, outcome)
 		var ttl time.Duration
 		switch {
-		case !enforce:
+		case !enforce || !v.Block:
 		case proto == protoSMTP:
 			check, severity, ttl = "smtp_bruteforce", alert.Critical, v.BlockTTL
 			message = fmt.Sprintf("SMTP brute force from %s: %s", ip, reason)
