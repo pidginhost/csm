@@ -680,7 +680,7 @@ CSM also checks roots the panel has stopped serving. When the domain map is avai
 
 The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search.
 
-Root can link a home volume, including a numbered volume, or move an individual home or Plesk subscription to another disk. Two home names can point to the same account directory. CSM checks the entire route to the home before entering it.
+Root can link a home volume, including a numbered volume, or move an individual home or Plesk subscription to another disk. Two home names can point to the same account directory. CSM checks the entire route to the home before entering it. It does not follow a link when a user other than root can replace part of that route.
 
 Panel and direct site aliases can point anywhere inside that home. This includes `www` pointing to `public_html` and a link under `public_html` to a WordPress site elsewhere in the home. The nested directory search does not follow further links. A cPanel link to external access logs does not prevent site rechecks.
 

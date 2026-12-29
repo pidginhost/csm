@@ -556,6 +556,50 @@ func TestCMSHomeParentMustProtectTenantDirectory(t *testing.T) {
 	}
 }
 
+// Without a link there is no route to protect. The scan reads the homes
+// where they are, whoever may write to the directory above them.
+func TestCMSOpenVolumeWithoutLinksIsRead(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    os.FileMode
+		foreign string
+	}{
+		{"group can write", 0o775, "alice"},
+		{"anyone can write", 0o777, "alice"},
+		{"owned by another user", 0o755, "home"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := writeConfigTree(t, map[string]string{
+				"home/alice/public_html/wp-config.php":     "",
+				"home/alice/public_html/configuration.php": largeSiteJoomla,
+				"disk/moved/public_html/wp-config.php":     "",
+			})
+			volume := filepath.Join(base, "home")
+			if err := os.Chmod(volume, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			withAccountHomeRoots(t, volume)
+			withMockOS(t, realOS{})
+			trusted := fileOwnerTrusted
+			fileOwnerTrusted = func(info os.FileInfo) bool { return info.Name() != tc.foreign && trusted(info) }
+			t.Cleanup(func() { fileOwnerTrusted = trusted })
+			ctx, gaps := withCoveragePathCollector(t.Context())
+			if got := wpInstalls(ctx, "db_content"); len(got) != 1 || len(gaps.unreadSites("db_content")) != 0 {
+				t.Errorf("found %v with gaps %v, want Alice's site", got, gaps.unreadSites("db_content"))
+			}
+			if got, ok := joomlaVerifyInstalls(t.Context(), "alice"); !ok || len(got) != 1 {
+				t.Errorf("re-check returned %d installs, ok=%t", len(got), ok)
+			}
+			// Someone else could have moved a link here.
+			linked := filepath.Join(volume, "linked")
+			wpDiscoverySymlink(t, "../disk/moved", linked)
+			if got, err := resolveAccountHome(linked); err == nil {
+				t.Errorf("a link in an open volume resolved to %s", got)
+			}
+		})
+	}
+}
+
 func TestCMSRecheckEmptyHomeAlias(t *testing.T) {
 	base := writeConfigTree(t, map[string]string{"alice/public_html/configuration.php": largeSiteJoomla})
 	home := filepath.Join(base, "alice")

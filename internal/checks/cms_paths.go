@@ -45,6 +45,7 @@ func cmsAccountHome(account string) string {
 type cmsHomeWalk struct {
 	volumes []string
 	links   int
+	open    bool // someone else may replace a directory passed so far
 }
 
 func resolveAccountHome(home string) (string, error) {
@@ -98,7 +99,7 @@ func (w *cmsHomeWalk) resolve(dir, target string, home bool) (string, error) {
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			w.links++
-			if !fileOwnerTrusted(info) || w.links > 40 {
+			if w.open || !fileOwnerTrusted(info) || w.links > 40 {
 				return "", os.ErrInvalid
 			}
 			link, err := osFS.Readlink(path)
@@ -118,18 +119,22 @@ func (w *cmsHomeWalk) resolve(dir, target string, home bool) (string, error) {
 			return "", &os.PathError{Op: "stat", Path: path, Err: syscall.ENOTDIR}
 		}
 		if !fileOwnerTrusted(info) {
-			if !last {
-				return "", os.ErrInvalid
+			open := !last
+			if last {
+				// A sticky parent protects operator-owned entries only.
+				parent, err := osFS.Lstat(dir)
+				if err != nil {
+					return "", err
+				}
+				open = parent.Mode().Perm()&0o022 != 0
 			}
-			// A sticky parent protects operator-owned entries only.
-			parent, err := osFS.Lstat(dir)
-			if err != nil {
-				return "", err
-			}
-			if parent.Mode().Perm()&0o022 != 0 {
-				return "", os.ErrInvalid
-			}
+			w.open = w.open || open
 		} else if !last && info.Mode().Perm()&0o022 != 0 && info.Mode()&os.ModeSticky == 0 {
+			w.open = true
+		}
+		// Only a link needs a protected route. A home in its own place is
+		// read there, as any other scan reads it.
+		if w.open && w.links > 0 {
 			return "", os.ErrInvalid
 		}
 		dir = path
