@@ -20,7 +20,7 @@ CSM reports a finding only when all of these hold:
 
 Other servers act on a report, so CSM never reports an address a local account or the sender could have chosen:
 
-- Mail, SMTP and FTP brute-force findings read from a syslog file. Any local account can write a line there. The same findings from the systemd journal or from the service's own log, such as Exim's, are reported. This is the rule that keeps these findings from [blocking an address](detection-realtime.md#file-lines-alert-but-never-block).
+- Mail account compromises and mail, SMTP and FTP brute-force findings read from a syslog file. Any local account can write a line there. The same findings from the systemd journal or from the service's own log, such as Exim's, are eligible. This is the rule that keeps these findings from [blocking an address](detection-realtime.md#file-lines-alert-but-never-block).
 - Findings from HAProxy's log while HAProxy may replace the client address it logs.
 - Web findings whose client address the web server may have replaced, unless CSM verified it. See [Web addresses](#web-addresses).
 - PHP relay findings. Their address comes from a mail header a local account can forge.
@@ -194,7 +194,7 @@ CSM ignores the response body.
 | 409 | Treated as delivered. Use it only for a report already stored. |
 | 422 | Dropped and counted as lost, never resent. Use it only for a body you will never accept. |
 | 429 | Retried after a positive `Retry-After`, in seconds or as an HTTP date, capped at one hour. A missing, invalid, zero or past value uses one minute. Later reports for the target wait too. |
-| 429 with `X-CSM-Retry-Scope: address` | Only reports of the same address wait, for a positive `Retry-After` of up to 24 hours. Other reports continue. Use it for a daily limit on new addresses. Without a usable `Retry-After`, CSM treats it as any other 429. |
+| 429 with `X-CSM-Retry-Scope: address` | Only reports of this address to this target wait, for a positive `Retry-After` of up to 24 hours. Each address has its own retry time, which survives a restart. Without a usable `Retry-After`, CSM treats it as an ordinary 429. |
 | Any other status, timeout or network error | Retried after one minute. |
 
 Repeated 429 answers can increase short waits. [Threat Intelligence](threat-intel.md#abuse-reporting) describes how waits grow while a collector keeps throttling.

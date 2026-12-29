@@ -732,17 +732,36 @@ func currentReportHook() func(Finding) {
 	return h
 }
 
-func callReportHook(f Finding) {
-	h := currentReportHook()
-	if h == nil {
+// A muted log replay can be absent from both filtered sets. Audit sources
+// and delivery retries can include old findings, so neither belongs here.
+func reportFindings(now time.Time, responses, findings []Finding) {
+	hook := currentReportHook()
+	if hook == nil {
 		return
 	}
+	seen := make(map[string]bool, len(responses))
+	for _, batch := range [][]Finding{responses, findings} {
+		for _, f := range batch {
+			key := f.Key()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if f.Timestamp.IsZero() {
+				f.Timestamp = now
+			}
+			callReportHook(hook, f)
+		}
+	}
+}
+
+func callReportHook(hook func(Finding), f Finding) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintln(os.Stderr, "alert: report hook panic")
 		}
 	}()
-	h(f)
+	hook(f)
 }
 
 // CentralHook, when set by the daemon, is called once per deduplicated finding
@@ -1010,7 +1029,7 @@ func Dispatch(cfg *config.Config, findings []Finding) error {
 // Both inputs remain caller-owned and must already carry the times used by
 // actions that reference them. Missing times are filled on copies for ad-hoc use.
 func DispatchWithSources(cfg *config.Config, findings, sources []Finding) error {
-	return dispatchWithSources(cfg, findings, sources, findings, nil, nil, true, nil)
+	return DispatchWithEnforcement(cfg, findings, sources, findings)
 }
 
 // DispatchNotices delivers notices whose producer already bounds their rate.
@@ -1024,15 +1043,13 @@ func DispatchNotices(cfg *config.Config, findings []Finding) error {
 // without hiding notices from audit, phpanel or SSE, or spending the routine
 // alert budget.
 func DispatchNoticesWithNotificationFilter(cfg *config.Config, findings []Finding, filter func([]Finding) []Finding) error {
-	return dispatchWithSources(cfg, findings, nil, findings, nil, filter, false, nil)
+	return dispatchWithSources(cfg, findings, nil, findings, nil, DispatchFilters{Notifications: filter}, false, nil)
 }
 
-// DispatchWithEnforcement offers central IP enforcement and the abuse reporter
-// their own finding set instead of the notification set. Suppression rules
-// mute notifications but must not exempt an attacker from central challenges,
-// blocks and reports.
+// DispatchWithEnforcement gives central IP enforcement its own finding set.
+// Reporting sees both sets, including findings muted by suppression rules.
 func DispatchWithEnforcement(cfg *config.Config, findings, sources, enforcement []Finding) error {
-	return dispatchWithSources(cfg, findings, sources, enforcement, nil, nil, true, nil)
+	return DispatchWithNotificationFilter(cfg, findings, sources, enforcement, nil, nil, nil)
 }
 
 // RepeatGate holds back findings alert email and the generic webhook already
@@ -1052,10 +1069,23 @@ type RepeatGate interface {
 // webhook; candidates alone do not repeat observers or enforcement.
 // Nil candidates reuse the findings and their filtered notification set.
 func DispatchWithNotificationFilter(cfg *config.Config, findings, sources, enforcement, candidates []Finding, filter func([]Finding) []Finding, gate RepeatGate) error {
-	return dispatchWithSources(cfg, findings, sources, enforcement, candidates, filter, true, gate)
+	return dispatchWithSources(cfg, findings, sources, enforcement, candidates, DispatchFilters{Notifications: filter}, true, gate)
 }
 
-func dispatchWithSources(cfg *config.Config, findings, sources, enforcement, candidates []Finding, notificationFilter func([]Finding) []Finding, routineBudget bool, gate RepeatGate) error {
+// DispatchFilters separates operator notification policy from the decision
+// to act on a finding. Neither filter limits abuse reporting.
+type DispatchFilters struct {
+	Notifications func([]Finding) []Finding
+	Enforcement   func([]Finding) []Finding
+}
+
+// Dispatch applies Enforcement to responses and Notifications to findings
+// and delivery candidates. Both filters must leave their inputs unchanged.
+func (filters DispatchFilters) Dispatch(cfg *config.Config, findings, sources, responses, candidates []Finding, gate RepeatGate) error {
+	return dispatchWithSources(cfg, findings, sources, responses, candidates, filters, true, gate)
+}
+
+func dispatchWithSources(cfg *config.Config, findings, sources, responses, candidates []Finding, filters DispatchFilters, routineBudget bool, gate RepeatGate) error {
 	// Deduplicate owns a copy, so stamping cannot race with callers sharing
 	// the input or pin a reused unstamped finding to its first dispatch time.
 	findings = Deduplicate(findings)
@@ -1064,8 +1094,8 @@ func dispatchWithSources(cfg *config.Config, findings, sources, enforcement, can
 	sources = append([]Finding(nil), sources...)
 	FillTimestamps(sources, now)
 	notifications := findings
-	if notificationFilter != nil {
-		notifications = notificationFilter(findings)
+	if filters.Notifications != nil {
+		notifications = filters.Notifications(findings)
 		// Audit every observation, while registered notification observers
 		// retain the same suppression policy as operator notifications.
 		sources = append(sources, findings...)
@@ -1081,18 +1111,16 @@ func dispatchWithSources(cfg *config.Config, findings, sources, enforcement, can
 	evidence := slices.Concat(sources, findings, candidates)
 	// The central-intel consumer escalates findings whose IP is in the
 	// verified central scored-set.
+	enforcement := responses
+	if filters.Enforcement != nil {
+		enforcement = filters.Enforcement(responses)
+	}
 	enforcement = Deduplicate(enforcement)
 	FillTimestamps(enforcement, now)
 	for _, f := range enforcement {
 		callCentralHook(f)
 	}
-	// Offer the abuse reporter every new finding, muted ones included: other
-	// servers need the attacker whether or not this one alerts. Enforcement
-	// leaves out attacks read late from a log, and notifications still carry
-	// them. It gates and minimizes internally, queueing only confirmed abuse.
-	for _, f := range Deduplicate(slices.Concat(enforcement, notifications)) {
-		callReportHook(f)
-	}
+	reportFindings(now, responses, findings)
 	if len(findings) == 0 && len(candidates) == 0 {
 		return nil
 	}
@@ -1122,8 +1150,8 @@ func dispatchWithSources(cfg *config.Config, findings, sources, enforcement, can
 	if candidates != nil {
 		findings = Deduplicate(candidates)
 		FillTimestamps(findings, now)
-		if notificationFilter != nil {
-			findings = notificationFilter(findings)
+		if filters.Notifications != nil {
+			findings = filters.Notifications(findings)
 		}
 	}
 

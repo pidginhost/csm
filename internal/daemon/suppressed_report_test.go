@@ -1,12 +1,42 @@
 package daemon
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/reporting"
 	"github.com/pidginhost/csm/internal/state"
 )
+
+// The first scan and parked findings run before the normal scan loops.
+// Both update alert state, so the reporter cannot catch them on a later pass.
+func TestAbuseReporterLifetime(t *testing.T) {
+	source, err := os.ReadFile("daemon.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(source)
+	at := func(call string) int {
+		i := strings.Index(text, "d."+call+"(")
+		if i < 0 {
+			t.Fatalf("missing lifecycle call %q", call)
+		}
+		return i
+	}
+	start := at("startAbuseReporting")
+	for _, call := range []string{"respondToInitialScan", "releaseAlertDispatch", "replayPendingFindings"} {
+		if start > at(call) {
+			t.Errorf("%s can dispatch before reporting starts", call)
+		}
+	}
+	if at("stopAbuseReporting") < at("flushPendingAlertsOnShutdown") {
+		t.Error("reporting stops before the final alert drain")
+	}
+}
 
 // Reports follow what CSM found, not what it tells the operator: a rule that
 // mutes an alert, or a check that never sends one, is still reported once.
@@ -22,12 +52,7 @@ func TestDispatchReportsMutedAttackers(t *testing.T) {
 		"suppressed":         {checkWideSuppression("smtp_bruteforce"), mail},
 		"check never alerts": {nil, ssh},
 	} {
-		for path, dispatch := range map[string]func(*Daemon, []alert.Finding){
-			"batch": func(d *Daemon, f []alert.Finding) { d.dispatchBatch(f) },
-			"first scan": func(d *Daemon, f []alert.Finding) {
-				d.respondToInitialScan(d.currentCfg(), f)
-			},
-		} {
+		for _, path := range []string{"dispatch", "startup", "control", "replay"} {
 			t.Run(name+"/"+path, func(t *testing.T) {
 				cfg, _, _ := suppressionResponseSetup(t)
 				d := suppressionTestDaemon(t, cfg, tc.rules)
@@ -39,7 +64,7 @@ func TestDispatchReportsMutedAttackers(t *testing.T) {
 						got = append(got, f.SourceIP)
 					}
 				})
-				dispatch(d, []alert.Finding{tc.finding})
+				runSuppressionBatch(t, d, path, []alert.Finding{tc.finding})
 				if len(got) != 1 || got[0] != tc.finding.SourceIP {
 					t.Fatalf("offered to the reporter: %v, want %s once", got, tc.finding.SourceIP)
 				}
@@ -66,5 +91,41 @@ func TestDispatchReportsAnAttackReadLate(t *testing.T) {
 	}
 	if len(blockedIPs(blocker)) != 0 {
 		t.Fatal("a late attack was blocked")
+	}
+}
+
+func TestMutedLateReportsDoNotDependOnEnforcement(t *testing.T) {
+	cfg, blocker, rec := suppressionResponseSetup(t)
+	d := suppressionTestDaemon(t, cfg, checkWideSuppression("smtp_bruteforce"))
+	previous, previousCentral := alert.ReportHook, alert.CentralHook
+	t.Cleanup(func() {
+		alert.SetReportHook(previous)
+		alert.SetCentralHook(previousCentral)
+	})
+	at := time.Now().Add(-3 * time.Hour)
+	mail := smtpBruteForceFinding("192.0.2.31")
+	mail.Timestamp, mail.LogReplayAt = at, at
+	mail.Observation = alert.Observation{Producer: string(checks.ProducerEximLog), ObservedAt: at}
+	ssh := alert.Finding{Check: "pam_bruteforce", Severity: alert.Critical, SourceIP: "192.0.2.32",
+		Message: "PAM brute force", Timestamp: at, LogReplayAt: at,
+		Observation: alert.Observation{Producer: string(checks.ProducerPAMSocket), ObservedAt: at}}
+	gate := reporting.Gate{Enabled: map[reporting.Class]bool{reporting.ClassBruteforce: true}}
+	seen := make(map[string]int)
+	alert.SetReportHook(func(f alert.Finding) {
+		seen[f.SourceIP]++
+		r, ok := abuseReportFor(gate, f)
+		if !ok || r.IP != f.SourceIP || !r.FirstSeen.Equal(at) || !r.LastSeen.Equal(at) {
+			t.Errorf("report for %s = %+v (accepted %t), want attack at %v", f.Check, r, ok, at)
+		}
+	})
+	alert.SetCentralHook(func(f alert.Finding) { t.Errorf("late finding reached central enforcement: %s", f.Check) })
+	// Audit sees repeats, and delivery can retry them. Neither is new evidence.
+	runSuppressionBatch(t, d, "replay", []alert.Finding{mail, ssh, mail, ssh})
+	d.dispatchBatch([]alert.Finding{mail, ssh})
+	if len(seen) != 2 || seen[mail.SourceIP] != 1 || seen[ssh.SourceIP] != 1 {
+		t.Errorf("reported %v, want each muted address once", seen)
+	}
+	if len(blockedIPs(blocker)) != 0 || rec.delivered(suppressedDetailsMarker) || rec.delivered(ssh.Message) {
+		t.Fatal("late muted attack caused a block or notification")
 	}
 }

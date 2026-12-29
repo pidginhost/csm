@@ -2,6 +2,7 @@ package alert
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -47,5 +48,38 @@ func TestEnforcementFindingsStayOffNotificationChannels(t *testing.T) {
 				t.Fatal("dispatch changed caller-owned findings")
 			}
 		})
+	}
+}
+
+func TestReportingIncludesNewFindingsBeforeNotificationPolicy(t *testing.T) {
+	previousCentral, previousReport := currentCentralHook(), currentReportHook()
+	t.Cleanup(func() {
+		SetCentralHook(previousCentral)
+		SetReportHook(previousReport)
+	})
+	var central, reported []string
+	SetCentralHook(func(f Finding) { central = append(central, f.Check) })
+	SetReportHook(func(f Finding) {
+		if f.Timestamp.IsZero() {
+			t.Errorf("%s reached reporting without a timestamp", f.Check)
+		}
+		reported = append(reported, f.Check)
+	})
+	both := Finding{Check: "ftp_bruteforce"}
+	muted := Finding{Check: "smtp_bruteforce"}
+	late := Finding{Check: "pam_bruteforce"}
+	findings := []Finding{both, late, late}
+	enforcement := []Finding{muted, both, muted}
+	repeat := []Finding{{Check: "webmail_bruteforce"}}
+	err := DispatchWithNotificationFilter(&config.Config{}, findings, []Finding{{Check: "audit_only"}},
+		enforcement, repeat, func([]Finding) []Finding { return nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(central, []string{muted.Check, both.Check}) {
+		t.Errorf("central got %v, want only current enforcement findings", central)
+	}
+	if !slices.Equal(reported, []string{muted.Check, both.Check, late.Check}) {
+		t.Errorf("reported %v, want each new finding once", reported)
 	}
 }

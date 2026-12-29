@@ -21,6 +21,7 @@ type spoolHealth struct {
 	enqueueFailed atomic.Bool
 	readFailed    atomic.Bool
 	removeFailed  atomic.Bool
+	holdFailed    atomic.Bool
 	sendFailed    atomic.Bool
 }
 
@@ -39,7 +40,7 @@ func (s *Spool) QueueStatuses(now time.Time) map[string]queuehealth.Status {
 	status := s.health.stats.Snapshot(now)
 	status.LagBasis = "observed_age"
 	switch {
-	case s.health.enqueueFailed.Load() || s.health.readFailed.Load() || s.health.removeFailed.Load():
+	case s.health.enqueueFailed.Load() || s.health.readFailed.Load() || s.health.removeFailed.Load() || s.health.holdFailed.Load():
 		status.Status, status.Reason = "degraded", "spool_io"
 	case s.health.sendFailed.Load():
 		status.Status, status.Reason = "degraded", "delivery_failed"
