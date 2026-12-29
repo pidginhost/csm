@@ -327,7 +327,7 @@ type Daemon struct {
 
 	// PHP-relay components wired by startPHPRelay (Linux only). The fields are
 	// declared cross-platform but stay nil on non-cPanel or non-Linux hosts.
-	autoFreezer      *autoFreezer
+	autoFreezer      atomic.Pointer[autoFreezer]
 	phpRelayShutdown []func() // ordered shutdown hooks
 
 	// watcherStatus tracks which top-level watchers have successfully attached.
@@ -1266,6 +1266,10 @@ func (d *Daemon) Run() error {
 	d.releaseAlertDispatch()
 	d.refreshTrustedProxyFinding()
 
+	// Rebuild the mail queue before replay can restore a script's hold.
+	// Dispatch stays live while the spool walker runs.
+	d.startPHPRelay()
+
 	// Findings the previous shutdown drained but could not act on get their
 	// auto-response and alerts now, through the same pipeline.
 	d.replayPendingFindings()
@@ -1374,8 +1378,6 @@ func (d *Daemon) Run() error {
 
 	d.startKernelMitigations(mitigationFacts)
 
-	d.startPHPRelay()
-
 	if mon := StartConnectionTracker(d.alertCh, d.cfg); mon != nil {
 		d.registerBackendQueues("bpf.connection", mon)
 		d.adoptBPFEnforcer(mon)
@@ -1447,7 +1449,11 @@ func (d *Daemon) Run() error {
 	d.wg.Add(1)
 	obs.Go("wpcron-migrate", func() {
 		defer d.wg.Done()
-		if n := checks.MigrateWPCronCrontabs(d.cfg); n > 0 {
+		n, paused := checks.MigrateWPCronCrontabs(checks.ResponseConfig(d.cfg, d.store))
+		if paused != nil {
+			d.enqueueScanAlerts([]alert.Finding{*paused}, "WP-Cron")
+		}
+		if n > 0 {
 			csmlog.Info("wp-cron: staggered legacy system cron entries", "upgraded", n)
 		}
 	})
@@ -1924,6 +1930,10 @@ func respondAndRecordAttacks(cfg *config.Config, findings, observations []alert.
 }
 
 func (d *Daemon) dispatchBatch(findings []alert.Finding) {
+	d.dispatchFindings(findings, false)
+}
+
+func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	defer alert.FinishQueued(findings)
 	// Realtime producers may hand over findings without a Timestamp; stamp
 	// them once here so history, incidents, the latest set and every alert
@@ -1945,6 +1955,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// every observation before deduplication.
 	findings = d.store.ReconcileQueuedContent(currentFileReports(findings))
 	suppressions, rulesErr := d.store.SuppressionsForResponse()
+	responseCfg := checks.ResponseConfig(cfg, d.store)
 	d.preserveEscalationResponseProvenance(findings, suppressions)
 	// Keep decisions on the current reports through suppression and
 	// deduplication. Audit also contains decisions for superseded files.
@@ -1960,7 +1971,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	mayChange := func(f alert.Finding) bool {
 		return rulesErr == nil && !d.store.IsSuppressed(f, suppressions)
 	}
-	htaccessActions := autoCleanHtaccess(cfg, findings, mayChange)
+	htaccessActions := autoCleanHtaccess(responseCfg, findings, mayChange)
 	findings = alert.Deduplicate(findings)
 	for i := range findings {
 		if expiredLogFinding(findings[i]) {
@@ -1972,18 +1983,19 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	remediable := unsuppressed
 	if rulesErr != nil {
 		remediable = nil
+	} else {
+		d.queuePreloadResponse(cfg, findings, suppressions)
 	}
-	d.queuePreloadResponse(cfg, findings, suppressions)
-	// Standing only decides whether an address may be blocked, and rules
-	// do not gate blocking. Unreadable ones must not preserve it.
-	d.revokeCompromisedStanding(unsuppressed)
+	// Standing decides whether an address may be blocked. Even a muted
+	// compromise must revoke it before this batch reaches admission.
+	d.revokeCompromisedStanding(findings)
 	queueEscalations := func(responses []alert.Finding) {
 		for _, f := range responses {
 			if f.AutoFileResponseEvaluated {
 				escalationSources = append(escalationSources, f)
 			}
 		}
-		candidates := checks.FilterRealtimePHPEscalations(cfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
+		candidates := checks.FilterRealtimePHPEscalations(responseCfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
 			return filterUnsuppressedFindings(d.store, d.store.FilterNew(reports), suppressions)
 		})
 		d.queuePHPEscalations(candidates)
@@ -2003,12 +2015,12 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// the alert. Records must exist before markAppliedBlocks below.
 	challengeActions, blockActions := respondAndRecordAttacks(cfg, findings, auditSources)
 
-	permActions, permFixedKeys := autoFixPermissions(cfg, remediable)
+	permActions, permFixedKeys := autoFixPermissions(responseCfg, remediable)
 	permActions = append(permActions, htaccessActions...)
-	if paused := checks.SuppressionsPause(cfg, rulesErr); paused != nil {
+	if paused := checks.SuppressionsPause(responseCfg, rulesErr, findings); paused != nil {
 		permActions = append(permActions, *paused)
 	}
-	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediable)
+	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(responseCfg, remediable)
 	permActions = append(permActions, shieldActions...)
 	permFixedKeys = append(permFixedKeys, shieldFixedKeys...)
 
@@ -2036,18 +2048,32 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// freeze decisions back into the dispatched batch so operators see
 	// the action outcome alongside the original finding. Nil-guard for
 	// non-cPanel / non-linux hosts where wiring is skipped.
-	if d.autoFreezer != nil {
+	if freezer := d.autoFreezer.Load(); freezer != nil && slices.ContainsFunc(auditSources, func(f alert.Finding) bool { return f.Check == "email_php_relay_abuse" }) {
 		// Two scripts at the same count raise the same text, and both must be
 		// frozen, so this reads the batch before deduplication.
 		relayFindings := currentResponseEvidence(filterUnsuppressedFindings(d.store, auditSources, suppressions))
-		if rulesErr != nil {
-			d.autoFreezer.holdForLater(relayFindings)
-		} else if freezeFindings := d.autoFreezer.Apply(relayFindings); len(freezeFindings) > 0 {
-			responseFindings = append(responseFindings, freezeFindings...)
+		freezeErr := rulesErr
+		if freezeErr != nil || replay {
+			// A finding from before shutdown says nothing about the
+			// current queue. The sweep checks both the limit and the rules.
+			freezer.holdForLater(relayFindings)
+		} else {
+			// A command can outlast the rules we read for this batch.
+			read := func() (func(alert.Finding) bool, error) {
+				current, err := d.store.SuppressionsForResponse()
+				freezeErr = err
+				return func(f alert.Finding) bool { return d.store.IsSuppressed(f, current) }, err
+			}
+			responseFindings = append(responseFindings, freezer.Apply(read, relayFindings)...)
+		}
+		if freezeErr != nil {
+			if paused := checks.SuppressionsPause(responseCfg, freezeErr, relayFindings); paused != nil {
+				responseFindings = append(responseFindings, *paused)
+			}
 		}
 	}
 	// The mail server can take a minute per mailbox, so apply blocks first.
-	mailResponses := d.respondToMailEvidence(cfg, remediable, suppressions, stolenLoginResponses, mailFilterEvidence)
+	mailResponses := d.respondToMailEvidence(responseCfg, remediable, stolenLoginResponses, mailFilterEvidence)
 	responseFindings = append(responseFindings, mailResponses...)
 	// An account whose mailbox suspensions hit the hourly limit is reported
 	// once, whichever response held a mailbox back.
@@ -2077,19 +2103,21 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Kill and quarantine only run on new, unsuppressed findings. The
 	// companion sweep is queued first so a file quarantined below is
 	// anchored from its live stat.
-	var killActions []alert.Finding
+	var killActions, quarantineActions []alert.Finding
 	if rulesErr == nil {
-		killActions = checks.AutoKillProcesses(d.scanContext(), cfg, newFindings)
+		killActions = checks.AutoKillProcesses(d.scanContext(), responseCfg, newFindings)
 	}
 	queueCompanionSweeps(newFindings)
-	quarantineActions := checks.AutoQuarantineFiles(cfg, newFindings)
+	if rulesErr == nil {
+		quarantineActions = checks.AutoQuarantineFiles(responseCfg, newFindings)
+	}
 	// A YARA match deferred to the batch may just have cleaned the file.
 	// Only an actual response evaluation covers a PHP candidate.
 	queueEscalations(newFindings)
 	// Database response also reports WordPress session addresses without
 	// blocking them. Suppressions stop SQL writes and session revocation,
 	// but not that report.
-	dbActions := autoRespondDBMalware(cfg, unfilteredNew, mayChange)
+	dbActions := autoRespondDBMalware(responseCfg, unfilteredNew, mayChange)
 	for _, actions := range [][]alert.Finding{killActions, quarantineActions, dbActions} {
 		responseFindings = append(responseFindings, actions...)
 		newFindings = append(newFindings, filterUnsuppressedFindings(d.store, actions, suppressions)...)
@@ -2129,18 +2157,30 @@ type mailResponder func(*config.Config, []alert.Finding) []alert.Finding
 
 // Revoke as each incident returns. Waiting for the next suspension would
 // leave standing active during that call and then revoke fresh logins too.
-func (d *Daemon) respondToMailEvidence(cfg *config.Config, findings []alert.Finding, suppressions []state.SuppressionRule, responders ...mailResponder) []alert.Finding {
+func (d *Daemon) respondToMailEvidence(cfg *config.Config, findings []alert.Finding, responders ...mailResponder) []alert.Finding {
 	var out []alert.Finding
 	for _, respond := range responders {
-		for i := range findings {
-			if expiredLogFinding(findings[i]) {
+		for i, f := range findings {
+			if (f.Check != "mail_account_compromised" && f.Check != "email_filter_exfil") || expiredLogFinding(f) {
+				continue
+			}
+			// A previous mailbox can have kept us waiting on the mail server.
+			// Even recording a sign now could cause a later suspension.
+			rules, err := d.store.SuppressionsForResponse()
+			if err != nil {
+				if paused := checks.SuppressionsPause(cfg, err, findings); paused != nil {
+					out = append(out, *paused)
+				}
+				return out
+			}
+			if d.store.IsSuppressed(f, rules) {
 				continue
 			}
 			responses := respond(cfg, findings[i:i+1])
 			if len(responses) == 0 {
 				continue
 			}
-			d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, responses, suppressions))
+			d.revokeCompromisedStanding(responses)
 			out = append(out, responses...)
 		}
 	}
@@ -2166,6 +2206,7 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	d.forgetRemovedFileAlerts(nil)
 	unfilteredNew := d.store.FilterNew(initialFindings)
 	suppressions, rulesErr := d.store.SuppressionsForResponse()
+	responseCfg := checks.ResponseConfig(cfg, d.store)
 	// Copy: with no rules the filter returns its input, and newFindings grows.
 	newFindings := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, unfilteredNew, suppressions)...)
 	recorded := len(newFindings)
@@ -2176,11 +2217,11 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	if rulesErr == nil {
 		remediable = filterUnsuppressedFindings(d.store, initialFindings, suppressions)
 	}
-	permActions, permFixedKeys := autoFixPermissions(cfg, remediable)
-	if paused := checks.SuppressionsPause(cfg, rulesErr); paused != nil {
+	permActions, permFixedKeys := autoFixPermissions(responseCfg, remediable)
+	if paused := checks.SuppressionsPause(responseCfg, rulesErr, initialFindings); paused != nil {
 		permActions = append(permActions, *paused)
 	}
-	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediable)
+	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(responseCfg, remediable)
 	permActions = append(permActions, shieldActions...)
 	permFixedKeys = append(permFixedKeys, shieldFixedKeys...)
 
@@ -2198,12 +2239,14 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	// central enforcement while newFindings carries what may notify.
 	var responseFindings, blockActions []alert.Finding
 	if len(unfilteredNew) > 0 || len(permActions) > 0 || len(challengeActions) > 0 {
-		var killActions []alert.Finding
+		var killActions, quarantineActions []alert.Finding
 		if rulesErr == nil {
-			killActions = checks.AutoKillProcesses(d.scanContext(), cfg, newFindings)
+			killActions = checks.AutoKillProcesses(d.scanContext(), responseCfg, newFindings)
 		}
 		queueCompanionSweeps(newFindings)
-		quarantineActions := checks.AutoQuarantineFiles(cfg, newFindings)
+		if rulesErr == nil {
+			quarantineActions = checks.AutoQuarantineFiles(responseCfg, newFindings)
+		}
 		if len(unfilteredNew) > 0 {
 			blockActions = checks.AutoBlockIPs(cfg, initialFindings)
 		}
@@ -2225,7 +2268,7 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	}
 	// The scan's log findings may predate a clean login. Only current
 	// redirects can confirm a new incident here, even on a repeat scan.
-	evidence := d.respondToMailEvidence(cfg, remediable, suppressions, mailFilterEvidence)
+	evidence := d.respondToMailEvidence(responseCfg, remediable, mailFilterEvidence)
 	responseFindings = append(responseFindings, evidence...)
 	newFindings = append(newFindings, evidence...)
 	for _, f := range evidence {
@@ -2375,8 +2418,7 @@ func (d *Daemon) processScanFindings(cfg *config.Config, findings []alert.Findin
 
 func (d *Daemon) processScanFindingsWithCoverage(cfg *config.Config, findings []alert.Finding, purgeChecks []string, coverage *state.ScanCoverage, label string) {
 	checks.StoreLatestScanFindingsWithCoverage(d.store, purgeChecks, findings, coverage)
-	d.applyWPCronAutoFix(cfg, findings)
-	if actions := d.removePrivilegeBits(cfg, findings); len(actions) > 0 {
+	if actions := d.applyScanResponses(cfg, findings); len(actions) > 0 {
 		findings = slices.Concat(findings, actions)
 	}
 	syncPHPShieldPreludes(cfg)
@@ -2452,16 +2494,31 @@ func scanFindingIsAlertable(f alert.Finding) bool {
 	return !strings.HasPrefix(f.Check, "perf_") || f.Severity != alert.Warning
 }
 
+// A scan with only performance warnings never reaches dispatch. Forward
+// its pause notice through the same path as the other scan actions.
+func (d *Daemon) applyScanResponses(cfg *config.Config, findings []alert.Finding) []alert.Finding {
+	cfg = checks.ResponseConfig(cfg, d.store)
+	paused := d.applyWPCronAutoFix(cfg, findings)
+	actions := d.removePrivilegeBits(cfg, findings)
+	if paused != nil {
+		actions = append(actions, *paused)
+	}
+	return actions
+}
+
 // applyWPCronAutoFix disables WP-Cron and installs a per-user system cron for
 // every perf_wp_cron finding, then clears the fixed findings from the
 // latest-findings surface and records the actions in history. Findings the
 // operator has suppressed are left untouched, so a suppression also stops the
 // automated edit of that account's wp-config.php. Unreadable rules stop all.
-func (d *Daemon) applyWPCronAutoFix(cfg *config.Config, findings []alert.Finding) {
+func (d *Daemon) applyWPCronAutoFix(cfg *config.Config, findings []alert.Finding) *alert.Finding {
 	if d.store != nil {
 		suppressions, err := d.store.SuppressionsForResponse()
 		if err != nil {
-			return
+			if cfg.AutoResponse.FixWPCron && slices.ContainsFunc(findings, func(f alert.Finding) bool { return f.Check == "perf_wp_cron" }) {
+				return checks.SuppressionsPause(cfg, err, findings)
+			}
+			return nil
 		}
 		findings = filterUnsuppressedFindings(d.store, findings, suppressions)
 	}
@@ -2469,9 +2526,18 @@ func (d *Daemon) applyWPCronAutoFix(cfg *config.Config, findings []alert.Finding
 	for _, key := range fixedKeys {
 		d.store.DismissLatestFinding(key)
 	}
+	// A later site can lose its permission to change while waiting for
+	// the account lock. The pause goes through dispatch and its history.
+	var paused *alert.Finding
+	if i := slices.IndexFunc(actions, func(f alert.Finding) bool { return f.Check == "auto_response_paused" }); i >= 0 {
+		notice := actions[i]
+		paused = &notice
+		actions = slices.Delete(actions, i, i+1)
+	}
 	if len(actions) > 0 {
 		d.store.AppendHistory(actions)
 	}
+	return paused
 }
 
 // autoRemovePrivilegeBits lets daemon wiring tests avoid the root worker.
@@ -2496,9 +2562,13 @@ func (d *Daemon) removePrivilegeBits(cfg *config.Config, findings []alert.Findin
 		return nil
 	}
 	defer privilegeBitsWorkers.Release(1)
-	rules, err := d.store.LoadSuppressionsChecked()
+	rules, err := d.store.SuppressionsForResponse()
 	if err != nil {
-		csmlog.Warn("leaving package permissions unchanged", "err", err)
+		if checks.PrivilegeBitsEnabled(cfg) {
+			if paused := checks.SuppressionsPause(cfg, err, candidates); paused != nil {
+				return []alert.Finding{*paused}
+			}
+		}
 		return nil
 	}
 	candidates = filterUnsuppressedFindings(d.store, candidates, rules)

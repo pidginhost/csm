@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/emailspool"
 	"github.com/pidginhost/csm/internal/obs"
 	"github.com/pidginhost/csm/internal/platform"
@@ -129,7 +130,7 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 		platform:     "cpanel",
 	}
 	if d.controlListener != nil {
-		d.controlListener.phprelay = controller
+		d.controlListener.phprelay.Store(controller)
 	}
 
 	// 9. Spool pipeline (Flow A) + autoFreezer (post-emit hook).
@@ -138,7 +139,8 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 	})
 	freezer := newAutoFreezer(psw, d.cfg, paths.spool, eximBinary,
 		runner, auditor, prMetrics, controller.DryRunFn())
-	d.autoFreezer = freezer
+	freezer.ignores = ignores
+	d.autoFreezer.Store(freezer)
 	// The Exim watcher already runs. Publish only after the index and
 	// policies it can read have been attached.
 	SetPHPRelayEvaluator(eng)
@@ -204,7 +206,7 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 	d.wg.Add(1)
 	obs.Go("php-relay-freeze", func() {
 		defer d.wg.Done()
-		freezer.run(ctx, eng, d.relayFreezeExemptions(ignores))
+		freezer.run(ctx, eng, d.relayFreezeExemptions(ignores), d.reportRelayPause)
 	})
 
 	// 13. Flow E maintenance ticker.
@@ -215,13 +217,27 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 	})
 }
 
-// relayFreezeExemptions reads the rules for one pass over the held scripts.
-func (d *Daemon) relayFreezeExemptions(ignores *ignoreList) func() (func(alert.Finding) bool, error) {
+// The hold may outlive its only finding, so no dispatcher batch need
+// arrive to report a later read failure.
+func (d *Daemon) reportRelayPause(err error) {
+	cfg := checks.ResponseConfig(d.currentCfg(), d.store)
+	if cfg.PHPRelayFreezeEnabled() {
+		if paused := checks.SuppressionsPause(cfg, err, nil); paused != nil {
+			d.enqueueScanAlerts([]alert.Finding{*paused}, "PHP relay freeze")
+		}
+	}
+}
+
+// relayFreezeExemptions reads the rules for the current holds.
+func (d *Daemon) relayFreezeExemptions(ignores *ignoreList) relayExemptions {
 	return func() (func(alert.Finding) bool, error) {
 		rules, err := d.store.SuppressionsForResponse()
+		if err != nil {
+			return nil, err
+		}
 		return func(f alert.Finding) bool {
 			return ignores.Covers(f.ScriptKey) || d.store.IsSuppressed(f, rules)
-		}, err
+		}, nil
 	}
 }
 

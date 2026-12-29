@@ -85,7 +85,7 @@ func TestDeployVirtualPatches_MigratesLegacyBlockPreservingOperatorRules(t *test
 	dest := vpTestOperator + "\n\n" + vpTestSrcV1
 	fs := setupVPTestFS(t, vpTestSrcV2, &dest)
 
-	deployVirtualPatches()
+	deployVirtualPatches(nil)
 
 	got := fs.files[vpTestDest]
 	if !strings.HasPrefix(got, vpTestOperator) {
@@ -111,13 +111,13 @@ func TestDeployVirtualPatches_UpToDateSectionLeavesFileUntouched(t *testing.T) {
 	dest := vpTestOperator
 	fs := setupVPTestFS(t, vpTestSrcV2, &dest)
 
-	deployVirtualPatches()
+	deployVirtualPatches(nil)
 	if fs.writes != 1 {
 		t.Fatalf("setup deploy: writes = %d, want 1", fs.writes)
 	}
 	afterFirst := fs.files[vpTestDest]
 
-	deployVirtualPatches()
+	deployVirtualPatches(nil)
 
 	if fs.writes != 1 {
 		t.Errorf("up-to-date cycle wrote the file: writes = %d, want 1", fs.writes)
@@ -131,7 +131,7 @@ func TestDeployVirtualPatches_UpToDateSectionLeavesFileUntouched(t *testing.T) {
 func TestDeployVirtualPatches_FreshFileGetsDelimitedSection(t *testing.T) {
 	fs := setupVPTestFS(t, vpTestSrcV2, nil)
 
-	deployVirtualPatches()
+	deployVirtualPatches(nil)
 
 	want := vpTestSection(vpTestSrcV2) + vpTestInclude
 	if got := fs.files[vpTestDest]; got != want {
@@ -148,7 +148,7 @@ func TestDeployVirtualPatches_AppendsToOperatorFilePreservingBytes(t *testing.T)
 	dest := vpTestOperator
 	fs := setupVPTestFS(t, vpTestSrcV2, &dest)
 
-	deployVirtualPatches()
+	deployVirtualPatches(nil)
 
 	want := vpTestOperator + "\n" + vpTestSection(vpTestSrcV2) + vpTestInclude
 	if got := fs.files[vpTestDest]; got != want {
@@ -300,7 +300,7 @@ func TestDeployVirtualPatches_ReplacesDelimitedSectionInPlace(t *testing.T) {
 	dest := vpTestOperator + "\n" + vpTestSection(vpTestSrcV1) + after
 	fs := setupVPTestFS(t, vpTestSrcV2, &dest)
 
-	deployVirtualPatches()
+	deployVirtualPatches(nil)
 
 	want := vpTestOperator + "\n" + vpTestSection(vpTestSrcV2) + after
 	if got := fs.files[vpTestDest]; got != want {

@@ -91,7 +91,7 @@ func TestDBResponseRefusesSerializedScriptEdits(t *testing.T) {
 		fmt.Sprintf(`a:1:{s:3:"key";s:%d:"%s";}`, len(sharedDatabaseScript), sharedDatabaseScript),
 		fmt.Sprintf(`s:%d:"%s";`, len(sharedDatabaseScript), sharedDatabaseScript),
 	} {
-		if err := backupAndCleanOption(wpDBCreds{}, "wp_", "widget_text", value, extractMaliciousScriptURL(value)); err == nil {
+		if err := backupAndCleanOption(wpDBCreds{}, "wp_", "widget_text", value, extractMaliciousScriptURL(value), nil); err == nil {
 			t.Error("editing the serialized string invalidates its length")
 		}
 	}

@@ -67,7 +67,7 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 	}
 	// Rules can change during admission. Unreadable rules pause the
 	// eventual file action, but the analysis must still report its verdict.
-	rules := readResponseRules(cfg.StatePath)
+	rules := readResponseRules(suppressionDir(cfg))
 	if rules.err == nil {
 		candidates = slices.DeleteFunc(candidates, rules.matches)
 		if len(candidates) == 0 {

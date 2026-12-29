@@ -24,6 +24,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/systemdrun"
 )
 
@@ -50,14 +51,17 @@ type PrivilegeBitsFile struct {
 
 const privilegeBitsUnchanged = "unchanged"
 
+var errPrivilegeRulesUnreadable = errors.New("cannot read suppression rules for package permissions")
+
 // PrivilegeBitsResult is what happened to one file. Status is an action log
 // result, or "unchanged" when the file no longer has an added bit.
 type PrivilegeBitsResult struct {
-	Path    string `json:"path"`
-	Status  string `json:"status"`
-	OldMode string `json:"old_mode,omitempty"`
-	NewMode string `json:"new_mode,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Path            string `json:"path"`
+	Status          string `json:"status"`
+	OldMode         string `json:"old_mode,omitempty"`
+	NewMode         string `json:"new_mode,omitempty"`
+	Error           string `json:"error,omitempty"`
+	RulesUnreadable bool   `json:"rules_unreadable,omitempty"`
 }
 
 type privilegeBitsRequest struct {
@@ -117,7 +121,7 @@ func privilegeBitsTools(info platform.Info) (packageTools, error) {
 
 // RemoveAddedPrivilegeBits takes away the setuid and setgid bits the packages
 // do not ship, records each decision, and returns one result per file in order.
-func RemoveAddedPrivilegeBits(ctx context.Context, info platform.Info, files []PrivilegeBitsFile, dryRun bool) []PrivilegeBitsResult {
+func RemoveAddedPrivilegeBits(ctx context.Context, info platform.Info, files []PrivilegeBitsFile, cfg *config.Config) []PrivilegeBitsResult {
 	type inventory struct {
 		packages []packagedFiles
 		complete bool
@@ -151,7 +155,8 @@ func RemoveAddedPrivilegeBits(ctx context.Context, info platform.Info, files []P
 			}
 			var shipped os.FileMode
 			if shipped, err = shippedPrivilegeBits(inv.packages, inv.complete, file); err == nil {
-				result.OldMode, result.NewMode, err = removePrivilegeBits(ctx, file.Path, shipped, dryRun, &rec)
+				result.OldMode, result.NewMode, err = removePrivilegeBits(ctx, cfg, tools.check, file.Path, shipped, &rec)
+				result.RulesUnreadable = errors.Is(err, errPrivilegeRulesUnreadable)
 			}
 		}
 		if err == nil && result.OldMode == "" {
@@ -193,7 +198,7 @@ var beforePrivilegeBitsChange = func() {}
 // removePrivilegeBits changes only the file it opened, and only while path
 // still names that file. It returns the old and new mode, or empty modes when
 // there was nothing to remove, and fills in rec.
-func removePrivilegeBits(ctx context.Context, path string, shipped os.FileMode, dryRun bool, rec *actionlog.Record) (oldMode, newMode string, err error) {
+func removePrivilegeBits(ctx context.Context, cfg *config.Config, check, path string, shipped os.FileMode, rec *actionlog.Record) (oldMode, newMode string, err error) {
 	// Older releases list /bin/su while /bin is a link. The directory may be
 	// reached through links, the file itself may not be one.
 	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
@@ -232,13 +237,22 @@ func removePrivilegeBits(ctx context.Context, path string, shipped os.FileMode, 
 	oldMode, newMode = octalMode(before.Mode()), octalMode(want)
 
 	beforePrivilegeBitsChange()
+	// The package inventory can take minutes after the daemon checks the
+	// rules. Check again in the worker before validating the pinned file.
+	suppressed, err := state.SuppressedAt(suppressionDir(cfg), alert.Finding{Check: check, FilePath: path})
+	if err != nil {
+		return oldMode, newMode, fmt.Errorf("%w: %w", errPrivilegeRulesUnreadable, err)
+	}
+	if suppressed {
+		return oldMode, newMode, errFileResponseSuppressed
+	}
 	if err = sameNamedFile(path, before); err != nil {
 		return oldMode, newMode, err
 	}
 	if err = ctx.Err(); err != nil {
 		return oldMode, newMode, err
 	}
-	if dryRun {
+	if cfg.AutoResponseDryRunEnabled() {
 		rec.Result = actionlog.DryRun
 		return oldMode, newMode, nil
 	}
@@ -439,7 +453,7 @@ func AutoRemovePrivilegeBits(ctx context.Context, cfg *config.Config, findings [
 	if cfg.AutoResponseDryRunEnabled() {
 		previewCtx, cancel := context.WithTimeout(ctx, privilegeBitsTimeout)
 		defer cancel()
-		RemoveAddedPrivilegeBits(previewCtx, platform.Detect(), files, true)
+		RemoveAddedPrivilegeBits(previewCtx, platform.Detect(), files, cfg)
 		return nil, nil
 	}
 	for len(files) > 0 && ctx.Err() == nil {
@@ -449,7 +463,7 @@ func AutoRemovePrivilegeBits(ctx context.Context, cfg *config.Config, findings [
 		fixedKeys = append(fixedKeys, fixed...)
 		files, keys = files[n:], keys[n:]
 	}
-	observeAutoResponse("privilege_bits", len(actions))
+	observeFileResponseActions("privilege_bits", actions)
 	return actions, fixedKeys
 }
 
@@ -479,6 +493,13 @@ func applyPrivilegeBitsBatch(ctx context.Context, cfg *config.Config, files []Pr
 		return nil, nil
 	}
 	for i, r := range results {
+		if r.RulesUnreadable {
+			// Only the daemon shares the hourly notice with other responses.
+			if paused := suppressionsPause(suppressionDir(cfg), errPrivilegeRulesUnreadable); paused != nil {
+				actions = append(actions, *paused)
+			}
+			continue
+		}
 		if !r.confirmed() {
 			continue
 		}

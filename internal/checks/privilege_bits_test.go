@@ -91,7 +91,7 @@ func TestRemoveAddedPrivilegeBits(t *testing.T) {
 			packageOwning(t, tc.shipped, path)
 			sink := captureActions(t)
 
-			got := RemoveAddedPrivilegeBits(context.Background(), tc.host, sudoFile(path), false)
+			got := RemoveAddedPrivilegeBits(context.Background(), tc.host, sudoFile(path), liveCfg())
 
 			if len(got) != 1 || got[0].Path != path || got[0].Status != tc.status || got[0].OldMode != tc.old || got[0].NewMode != tc.new || got[0].Error != "" {
 				t.Fatalf("results = %+v", got)
@@ -180,7 +180,7 @@ func TestRemoveAddedPrivilegeBitsChangesNothing(t *testing.T) {
 			tc.setup(t, path)
 			sink := captureActions(t)
 
-			got := RemoveAddedPrivilegeBits(context.Background(), tc.host, sudoFile(path), false)
+			got := RemoveAddedPrivilegeBits(context.Background(), tc.host, sudoFile(path), liveCfg())
 
 			if len(got) != 1 || got[0].Status != "refused" || !strings.Contains(got[0].Error, tc.why) {
 				t.Fatalf("results = %+v, want refused with %q", got, tc.why)
@@ -202,7 +202,7 @@ func TestRemoveAddedPrivilegeBitsDoesNotFollowLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	packageOwning(t, "100755", link)
-	got := RemoveAddedPrivilegeBits(context.Background(), almaHost, sudoFile(link), false)
+	got := RemoveAddedPrivilegeBits(context.Background(), almaHost, sudoFile(link), liveCfg())
 	if len(got) != 1 || got[0].Status != "refused" {
 		t.Fatalf("results = %+v, want refused", got)
 	}
@@ -220,7 +220,7 @@ func TestRemoveAddedPrivilegeBitsFollowsLinkedDirectory(t *testing.T) {
 	}
 	listed := filepath.Join(linked, filepath.Base(path))
 	packageOwning(t, "", listed)
-	got := RemoveAddedPrivilegeBits(context.Background(), debianHost, sudoFile(listed), false)
+	got := RemoveAddedPrivilegeBits(context.Background(), debianHost, sudoFile(listed), liveCfg())
 	if len(got) != 1 || got[0].Status != "applied" || fileMode(t, path) != 0o755 {
 		t.Fatalf("results = %+v, mode = %v", got, fileMode(t, path))
 	}
@@ -234,7 +234,7 @@ func TestRemoveAddedPrivilegeBitsReportsFailedChange(t *testing.T) {
 	chmodFunc = func(*os.File, os.FileMode) error { return syscall.EPERM }
 	t.Cleanup(func() { chmodFunc = old })
 
-	got := RemoveAddedPrivilegeBits(context.Background(), almaHost, sudoFile(path), false)
+	got := RemoveAddedPrivilegeBits(context.Background(), almaHost, sudoFile(path), liveCfg())
 
 	if len(got) != 1 || got[0].Status != "failed" || got[0].Error == "" {
 		t.Fatalf("results = %+v, want failed", got)
@@ -251,7 +251,7 @@ func TestRemoveAddedPrivilegeBitsVerifiesChange(t *testing.T) {
 	old := chmodFunc
 	chmodFunc = func(*os.File, os.FileMode) error { return nil }
 	t.Cleanup(func() { chmodFunc = old })
-	if got := RemoveAddedPrivilegeBits(context.Background(), almaHost, sudoFile(path), false); len(got) != 1 || got[0].Status != "failed" {
+	if got := RemoveAddedPrivilegeBits(context.Background(), almaHost, sudoFile(path), liveCfg()); len(got) != 1 || got[0].Status != "failed" {
 		t.Fatalf("results = %+v, want failed", got)
 	}
 }
@@ -261,7 +261,7 @@ func TestRemoveAddedPrivilegeBitsDryRun(t *testing.T) {
 	packageOwning(t, "100755", path)
 	sink := captureActions(t)
 
-	got := RemoveAddedPrivilegeBits(context.Background(), almaHost, sudoFile(path), true)
+	got := RemoveAddedPrivilegeBits(context.Background(), almaHost, sudoFile(path), &config.Config{})
 
 	if len(got) != 1 || got[0].Status != "dry_run" || got[0].OldMode != "4755" || got[0].NewMode != "0755" {
 		t.Fatalf("results = %+v, want dry_run", got)
@@ -288,7 +288,7 @@ func TestRemoveAddedPrivilegeBitsHandlesEveryFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	packageOwning(t, "100755", paths...)
-	got := RemoveAddedPrivilegeBits(context.Background(), almaHost, files, false)
+	got := RemoveAddedPrivilegeBits(context.Background(), almaHost, files, liveCfg())
 	if len(got) != len(files) || got[0].Status != "refused" {
 		t.Fatalf("%d results, first %+v", len(got), got[0])
 	}
@@ -500,7 +500,7 @@ func TestPrivilegeBitsRejectsStaleModeAndName(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got := RemoveAddedPrivilegeBits(ctx, almaHost, sudoFile(path), false)
+			got := RemoveAddedPrivilegeBits(ctx, almaHost, sudoFile(path), liveCfg())
 			if len(got) != 1 || got[0].Status != "refused" || fileMode(t, wantPath) != wantMode {
 				t.Fatalf("result %+v, mode %v, want refused and %v", got, fileMode(t, wantPath), wantMode)
 			}
@@ -526,7 +526,7 @@ func TestPrivilegeBitsRejectsUncheckedDebianPackage(t *testing.T) {
 	withPackageTools(t, false, map[string]toolReply{
 		"dpkg-query -W ": {out: "csm dpkg installed\n /nonexistent/dpkg\ncsm unrelated installed\n " + path + "\n"},
 	})
-	got := RemoveAddedPrivilegeBits(t.Context(), debianHost, []PrivilegeBitsFile{{Package: "unrelated", Path: path}}, false)
+	got := RemoveAddedPrivilegeBits(t.Context(), debianHost, []PrivilegeBitsFile{{Package: "unrelated", Path: path}}, liveCfg())
 	if len(got) != 1 || got[0].Status != "refused" || fileMode(t, path) != os.ModeSetuid|0o755 {
 		t.Fatalf("unverified package modes used for remediation: %+v", got)
 	}
@@ -664,7 +664,7 @@ func TestPrivilegeBitsChangeDuringChmodWithholdsUndo(t *testing.T) {
 		}
 		return os.WriteFile(path, []byte("new program"), 0o600)
 	}
-	got := RemoveAddedPrivilegeBits(t.Context(), almaHost, sudoFile(path), false)
+	got := RemoveAddedPrivilegeBits(t.Context(), almaHost, sudoFile(path), liveCfg())
 	if len(got) != 1 || got[0].Status != "failed" || len(sink.records) != 1 || sink.records[0].Undo != "" {
 		t.Fatalf("changed program should have no confirmed result or undo: %+v, %+v", got, sink.records)
 	}

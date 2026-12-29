@@ -13,6 +13,10 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
+func noRelayExemptions() (func(alert.Finding) bool, error) {
+	return func(alert.Finding) bool { return false }, nil
+}
+
 func TestMsgIDPattern_AcceptsValid(t *testing.T) {
 	cases := []string{"1wHpIU-0000000G8Fo-1FA1", "abc-def-1234567890abcdef"}
 	for _, c := range cases {
@@ -91,7 +95,7 @@ func TestAutoFreezeRateLimitFollowsLiveConfig(t *testing.T) {
 	live := *startup
 	live.AutoResponse.PHPRelay.MaxActionsPerMinute = 2
 	config.SetActive(&live)
-	af.Apply([]alert.Finding{{
+	af.Apply(noRelayExemptions, []alert.Finding{{
 		Check: "email_php_relay_abuse", Path: "header",
 		ScriptKey: "k:/p", Severity: alert.Critical,
 	}})
@@ -114,7 +118,7 @@ func TestAutoFreezeSnapshotsLiveConfigOnce(t *testing.T) {
 		calls++
 		return cfg
 	}
-	af.Apply(nil)
+	af.Apply(noRelayExemptions, nil)
 	if calls != 1 {
 		t.Fatalf("config snapshots = %d, want 1 per Apply", calls)
 	}
@@ -182,7 +186,7 @@ func TestAutoFreeze_DryRunDoesNotInvokeExim(t *testing.T) {
 		Check: "email_php_relay_abuse", Path: "header",
 		ScriptKey: "k:/p", Severity: alert.Critical,
 	}}
-	out := af.Apply(findings)
+	out := af.Apply(noRelayExemptions, findings)
 	if execCalls != 0 {
 		t.Errorf("dry-run must NOT invoke exec, calls = %d", execCalls)
 	}
@@ -206,7 +210,7 @@ func TestAutoFreeze_RealRunInvokesEximPerMsgID(t *testing.T) {
 	auditor := &fakeAuditor{}
 	af := newAutoFreezer(psw, cfg, "/nonexistent-spool", "/usr/sbin/exim", runner, auditor, nil, neverDryRun)
 
-	af.Apply([]alert.Finding{{Check: "email_php_relay_abuse", Path: "header", ScriptKey: "k:/p", Severity: alert.Critical}})
+	af.Apply(noRelayExemptions, []alert.Finding{{Check: "email_php_relay_abuse", Path: "header", ScriptKey: "k:/p", Severity: alert.Critical}})
 	if len(args) != 2 {
 		t.Errorf("expected 2 exim invocations, got %d", len(args))
 	}
@@ -238,7 +242,7 @@ func TestAutoFreeze_PartialFreezeUnderRateLimit(t *testing.T) {
 	runner := &fakeRunner{onRun: func() {}, recordArgs: &args}
 	af := newAutoFreezer(psw, cfg, "/nonexistent-spool", "/usr/sbin/exim", runner, &fakeAuditor{}, nil, neverDryRun)
 
-	out := af.Apply([]alert.Finding{{Check: "email_php_relay_abuse", Path: "header", ScriptKey: "k:/p", Severity: alert.Critical}})
+	out := af.Apply(noRelayExemptions, []alert.Finding{{Check: "email_php_relay_abuse", Path: "header", ScriptKey: "k:/p", Severity: alert.Critical}})
 	if len(args) != 3 {
 		t.Fatalf("expected 3 freezes (the available budget), got %d", len(args))
 	}
@@ -307,7 +311,7 @@ func TestAutoFreeze_HonoursRuntimeDryRunOverride(t *testing.T) {
 	runner := &fakeRunner{onRun: func() { execCalls++ }}
 	af := newAutoFreezer(psw, cfg, "", "/usr/sbin/exim", runner, &fakeAuditor{}, nil, alwaysDryRun)
 
-	af.Apply([]alert.Finding{{Check: "email_php_relay_abuse", Path: "header", ScriptKey: "k:/p", Severity: alert.Critical}})
+	af.Apply(noRelayExemptions, []alert.Finding{{Check: "email_php_relay_abuse", Path: "header", ScriptKey: "k:/p", Severity: alert.Critical}})
 	if execCalls != 0 {
 		t.Errorf("runtime dry-run override must suppress live exec; got %d calls", execCalls)
 	}
@@ -326,7 +330,7 @@ func TestAutoFreeze_SkipsVolumeAccount(t *testing.T) {
 		Check: "email_php_relay_abuse", Path: "volume_account",
 		Severity: alert.Critical, CPUser: "u",
 	}}
-	out := af.Apply(findings)
+	out := af.Apply(noRelayExemptions, findings)
 	if execCalls != 0 {
 		t.Errorf("volume_account has no scriptKey -- AutoFreeze must skip")
 	}

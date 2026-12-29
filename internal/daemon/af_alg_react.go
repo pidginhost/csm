@@ -15,10 +15,12 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/processhandle"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 var signalAFAlgProcess = processhandle.Signal
@@ -37,7 +39,8 @@ var signalAFAlgProcess = processhandle.Signal
 // Refuses to act on PID 0/1 to avoid catastrophic mistakes if the parser
 // ever returns something unexpected.
 func reactToAFAlgEvent(cfg *config.Config, ev checks.AFAlgEvent) {
-	// The backends hold the startup config, which a reload replaces.
+	// A reload changes the kill setting but does not reopen the state store.
+	startup := cfg
 	if live := config.Active(); live != nil {
 		cfg = live
 	}
@@ -46,6 +49,15 @@ func reactToAFAlgEvent(cfg *config.Config, ev checks.AFAlgEvent) {
 	}
 	pid, err := strconv.Atoi(ev.PID)
 	if err != nil || pid <= 1 {
+		return
+	}
+	dir := cfg.StatePath
+	if startup != nil {
+		dir = startup.StatePath
+	}
+	// Neither live backend verifies a host program path. As for the
+	// detection itself, only a check-wide suppression can apply.
+	if suppressed, rulesErr := state.SuppressedAt(dir, alert.Finding{Check: "af_alg_socket_use"}); rulesErr != nil || suppressed {
 		return
 	}
 	refused := false

@@ -4,7 +4,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 // MigrateWPCronCrontabs upgrades CSM-managed wp-cron crontab lines installed
@@ -12,10 +14,10 @@ import (
 // current staggered format. The perf_wp_cron finding never re-fires once
 // DISABLE_WP_CRON is set, so already-fixed accounts can only be reached by
 // walking the spool directly. Gated on the same fix_wp_cron opt-in as the
-// install path; returns the number of crontabs rewritten.
-func MigrateWPCronCrontabs(cfg *config.Config) int {
+// install path. Returns the number of crontabs rewritten and any pause notice.
+func MigrateWPCronCrontabs(cfg *config.Config) (int, *alert.Finding) {
 	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.FixWPCron {
-		return 0
+		return 0, nil
 	}
 	opts := WPCronFixOptions{
 		IntervalMinutes: cfg.Performance.WPCronFix.IntervalMinutes,
@@ -47,14 +49,26 @@ func MigrateWPCronCrontabs(cfg *config.Config) int {
 			}
 			seen[owner] = true
 			for _, docroot := range docroots {
+				// A managed line belongs to the same site as the original
+				// WP-Cron finding, even after that finding has cleared.
+				f := alert.Finding{Check: "perf_wp_cron", FilePath: filepath.Join(docroot, "wp-config.php")}
+				var rulesErr error
+				opts.mayChange = func() bool {
+					var suppressed bool
+					suppressed, rulesErr = state.SuppressedAt(suppressionDir(cfg), f)
+					return rulesErr == nil && !suppressed
+				}
 				installed, err := installUserWPCron(owner, docroot, opts)
+				if rulesErr != nil {
+					return upgraded, SuppressionsPause(cfg, rulesErr, []alert.Finding{f})
+				}
 				if err == nil && installed {
 					upgraded++
 				}
 			}
 		}
 	}
-	return upgraded
+	return upgraded, nil
 }
 
 // wpCronManagedDocroots extracts docroots from CSM marker lines. The marker

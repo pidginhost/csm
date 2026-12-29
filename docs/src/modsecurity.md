@@ -120,6 +120,8 @@ The ModSec Rules page shows current numbers even while the server logs old ones.
 
 ## Rule activation
 
+During a scan, a check-wide suppression for `waf_status` stops automatic rule deployment and reload. Suppressing `waf_rules_stale` stops cPanel vendor updates. Previews and scans with unreadable suppression rules report the WAF state without changing it. The daemon still installs its configured integrations at startup.
+
 Rule changes from the CLI, daemon and ModSec Rules page share a lock that survives a daemon restart. If another update holds it for 30 seconds, CSM stops waiting. Retry after the other update finishes.
 
 ModSecurity reads rules only when the web server starts or reloads. Outside cPanel, CSM reloads the web server itself after it installs new rules. On cPanel, it does so when you set `modsec.reload_command`:

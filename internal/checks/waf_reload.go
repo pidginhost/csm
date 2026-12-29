@@ -65,14 +65,23 @@ type managedModSec interface {
 	Digest() (string, error)
 }
 
-var newManagedModSec = func(info platform.Info, rules []byte) (managedModSec, error) {
-	return webserver.NewModSec(info, rules)
+var newManagedModSec = func(info platform.Info, rules []byte, beforeChange func() error) (managedModSec, error) {
+	m, err := webserver.NewModSec(info, rules)
+	if err != nil {
+		return nil, err
+	}
+	m.BeforeChange = beforeChange
+	return m, nil
 }
 
 // ReconcileManaged keeps CSM's ModSecurity rules installed and active on
 // Apache and Nginx outside cPanel. rulesFile is modsec.rules_file: an operator
 // who points it elsewhere manages the rules, and CSM adds none beside them.
 func (r *ModSecReloadReconciler) ReconcileManaged(info platform.Info, rulesFile string) error {
+	return r.reconcileManaged(info, rulesFile, nil)
+}
+
+func (r *ModSecReloadReconciler) reconcileManaged(info platform.Info, rulesFile string, mayDeploy func() bool) error {
 	own, ok := modsec.DefaultPaths(info)
 	if !ok || info.IsCPanel() || rulesFile != "" && rulesFile != own.Rules {
 		return nil
@@ -81,12 +90,24 @@ func (r *ModSecReloadReconciler) ReconcileManaged(info platform.Info, rulesFile 
 	if err != nil {
 		return fmt.Errorf("read the CSM ModSecurity rules: %w", err)
 	}
-	m, err := newManagedModSec(info, rules)
+	var beforeChange func() error
+	if mayDeploy != nil {
+		beforeChange = func() error {
+			if !mayDeploy() {
+				return errFileResponseSuppressed
+			}
+			return nil
+		}
+	}
+	m, err := newManagedModSec(info, rules, beforeChange)
 	if err != nil {
 		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if mayDeploy != nil && !mayDeploy() {
+		return nil
+	}
 	sum := sha256.Sum256(rules)
 	if r.refused != nil && r.refusedOf == sum && modsecRetryNow().Sub(r.refusedAt) < modsecRetryAfter {
 		return r.refused
@@ -143,24 +164,25 @@ func WithModSecReload(ctx context.Context, r *ModSecReloadReconciler) context.Co
 	return context.WithValue(ctx, modsecReloadContextKey{}, r)
 }
 
-func deployAndReconcileModSec(ctx context.Context, command string) error {
+func deployAndReconcileModSec(ctx context.Context, command string, mayDeploy func() bool) error {
 	r, _ := ctx.Value(modsecReloadContextKey{}).(*ModSecReloadReconciler)
-	if r == nil {
-		deployVirtualPatches()
-		return nil
-	}
 	// Serialize the write as well as the reload: a concurrent scan must not
 	// truncate the configuration while the web server is reading it.
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	deployVirtualPatches()
-	if strings.TrimSpace(command) == "" {
+	if r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+	}
+	if !mayDeploy() {
+		return nil
+	}
+	deployVirtualPatches(mayDeploy)
+	if r == nil || strings.TrimSpace(command) == "" {
 		return nil // only startup warns about an unset command
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return r.reconcile(command)
+	return r.reconcile(command, mayDeploy)
 }
 
 // Reconcile activates sections already written by startup or the installer.
@@ -168,10 +190,10 @@ func deployAndReconcileModSec(ctx context.Context, command string) error {
 func (r *ModSecReloadReconciler) Reconcile(reloadCommand string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.reconcile(reloadCommand)
+	return r.reconcile(reloadCommand, nil)
 }
 
-func (r *ModSecReloadReconciler) reconcile(reloadCommand string) error {
+func (r *ModSecReloadReconciler) reconcile(reloadCommand string, mayDeploy func() bool) error {
 	db := store.Global()
 	if db == nil {
 		return nil
@@ -196,6 +218,9 @@ func (r *ModSecReloadReconciler) reconcile(reloadCommand string) error {
 	}
 	if strings.TrimSpace(reloadCommand) == "" {
 		return ErrModSecReloadNotConfigured
+	}
+	if mayDeploy != nil && !mayDeploy() {
+		return nil
 	}
 	if _, err := modsecReloadRunner(reloadCommand); err != nil {
 		return fmt.Errorf("web server reload for CSM ModSecurity rules: %w", err)

@@ -489,7 +489,7 @@ func (req PreloadRequest) FinishEntries(ctx context.Context, info platform.Info,
 		// but the entries still have to go back.
 		for range 3 {
 			result = PreloadResult{Undo: rec.Undo}
-			if err = check.finish(ctx, info, saved, doubt, &rec, &result); err == nil {
+			if err = check.finish(ctx, info, saved, doubt, req.RulesDir, &rec, &result); err == nil {
 				break
 			}
 			if errors.Is(err, errPreloadListGone) {
@@ -520,7 +520,7 @@ func (req PreloadRequest) FinishEntries(ctx context.Context, info platform.Info,
 
 var errPreloadListGone = errors.New("the list was deleted during the check, and nobody can say what belongs on it")
 
-func (check *preloadCheck) finish(ctx context.Context, info platform.Info, saved []byte, doubt error, rec *actionlog.Record, result *PreloadResult) error {
+func (check *preloadCheck) finish(ctx context.Context, info platform.Info, saved []byte, doubt error, rulesDir string, rec *actionlog.Record, result *PreloadResult) error {
 	entry, err := os.Lstat(preloadFile)
 	var file *os.File
 	var content []byte
@@ -567,6 +567,12 @@ func (check *preloadCheck) finish(ctx context.Context, info platform.Info, saved
 			file != nil && (statErr != nil || fileResponseIdentity(now) != fileResponseIdentity(entry) || !preloadMatches(preloadFile, entry, file, content)) {
 			return errors.New("the list changed during the check")
 		}
+	}
+	// A new refusal must put the held entries back even if both workers
+	// agree. A deleted list still needs independent proof of ownership.
+	if file != nil && doubt == nil && rulesDir != "" {
+		doubt = CheckPreloadRules(rulesDir)
+		plan.rulesDir = rulesDir
 	}
 	plan.base = saved
 	switch {
@@ -962,6 +968,9 @@ func recoverPreload(ctx context.Context, cfg *config.Config, st *state.Store, tr
 		found = append(found, preloadWarning("CSM could not save the ownership answers: "+err.Error()))
 	}
 	if len(doubtful) > 0 && PreloadRemovalEnabled(cfg) && !cfg.AutoResponseDryRunEnabled() {
+		if skipPreloadRemoval(st, &found) {
+			return found
+		}
 		found = append(found, preloadUncertain(doubtful, cmp.Or(result.Doubt, "the entry returned before the check finished")))
 	}
 	return found
@@ -975,6 +984,21 @@ func preloadDoubts(names, settled []string) []string {
 		_, why := judgePreload(name)
 		return why != ""
 	})
+}
+
+// A rule saved while a worker ran accepts the entry just like a rule
+// present at dispatch. A read failure must leave it eligible for retry.
+func skipPreloadRemoval(st *state.Store, notices *[]alert.Finding) bool {
+	f := PreloadEntryFinding()
+	rules := readResponseRules(st.Directory())
+	skip, paused := rules.suppressed(&f, preloadFile)
+	if paused != nil {
+		*notices = append(*notices, *paused)
+	}
+	if skip && rules.err == nil {
+		AcceptPreloadEntries(st)
+	}
+	return skip
 }
 
 // RespondToPreload serializes the whole transaction, including recovery
@@ -995,6 +1019,10 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 	known, content, fresh := unknownPreloadEntries(st)
 	if len(fresh) == 0 {
 		return nil
+	}
+	var notices []alert.Finding
+	if skipPreloadRemoval(st, &notices) {
+		return notices
 	}
 	req := PreloadRequest{Known: known, FindingID: alert.FindingID(f)}
 	if cfg.AutoResponseDryRunEnabled() {
@@ -1024,6 +1052,11 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 	_, err = runPreloadStep(ctx, cfg, req, false)
 	if preloadCheckOpen() {
 		return recoverPreload(context.WithoutCancel(ctx), cfg, st, true, &preloadCheck{Saved: req.Snapshot, Entries: pending})
+	}
+	// The first worker's reply is untrusted. Check for a policy change
+	// here before reporting a failed package lookup.
+	if skipPreloadRemoval(st, &notices) {
+		return notices
 	}
 	doubtful := preloadDoubts(fresh, settled)
 	if len(doubtful) == 0 {

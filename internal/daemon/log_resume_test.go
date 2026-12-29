@@ -231,7 +231,7 @@ func TestResumeMailResponseExpiresInQueue(t *testing.T) {
 		setReplayIdentity(&f, checks.ProducerEximLog, now)
 		replayClock.Store(nil)
 		time.Sleep(admission.RootFreshness)
-		d.respondToMailEvidence(d.cfg, []alert.Finding{f}, nil, respond)
+		d.respondToMailEvidence(d.cfg, []alert.Finding{f}, respond)
 		if calls != 0 {
 			t.Fatal("expired mail evidence reached response")
 		}

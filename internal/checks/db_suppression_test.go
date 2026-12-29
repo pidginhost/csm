@@ -65,7 +65,7 @@ func TestDBSuppressionPreservesSessionNoticesWithoutDatabaseWrites(t *testing.T)
 func TestDBSuppressionPreventsObjectRemoval(t *testing.T) {
 	var drops int
 	previous := dbDropObjectFn
-	dbDropObjectFn = func(_, _, _, _ string, _ bool) DBCleanResult {
+	dbDropObjectFn = func(_, _, _, _ string, _ bool, _ *dbWritePolicy) DBCleanResult {
 		drops++
 		return DBCleanResult{Success: true}
 	}

@@ -122,6 +122,9 @@ type ScanJobManager struct {
 	// /opt/csm.
 	quarantineFile func(target checks.SiteTarget, f alert.Finding) (checks.RemediationResult, bool)
 	siteActions    func(ctx context.Context, cfg *config.Config) *checks.SiteActions
+	// Only the shared response pause goes to the dispatcher. Scan
+	// findings and individual remediation outcomes stay in the report.
+	reportSuppressionPause func(alert.Finding)
 
 	workCh chan scanJobRequest // bounded; Enqueue returns an error when full
 	stopCh chan struct{}       // closed by Stop()
@@ -801,9 +804,15 @@ func (m *ScanJobManager) annotateAutomaticQuarantine(req scanJobRequest, f alert
 	}
 	// A scan job acts before the dispatcher's suppression filter. Use the
 	// daemon's open store even if the configured state path has changed.
-	rules, err := m.st.LoadSuppressionsChecked()
+	cfg = checks.ResponseConfig(cfg, m.st)
+	rules, err := m.st.SuppressionsForResponse()
 	if err != nil {
 		f.RemediationDetail = "Automatic quarantine skipped because CSM cannot read suppression rules"
+		if m.reportSuppressionPause != nil && cfg != nil && cfg.AutoResponse.QuarantineFiles {
+			if paused := checks.SuppressionsPause(cfg, err, []alert.Finding{f}); paused != nil {
+				m.reportSuppressionPause(*paused)
+			}
+		}
 		return f
 	}
 	if m.st.IsSuppressed(f, rules) {
@@ -815,6 +824,10 @@ func (m *ScanJobManager) annotateAutomaticQuarantine(req scanJobRequest, f alert
 	f = findings[0]
 	var details []string
 	for _, action := range actions {
+		// The rules can also fail while quarantine waits for admission.
+		if m.reportSuppressionPause != nil && action.Check == "auto_response_paused" && action.DedupKey == "suppressions" {
+			m.reportSuppressionPause(action)
+		}
 		details = append(details, action.Message+"\n"+action.Details)
 		switch action.RemediationStatus {
 		case "quarantined", "cleaned", "failed":
@@ -841,6 +854,9 @@ func (d *Daemon) startScanJobManager() (*ScanJobManager, error) {
 		return nil, err
 	}
 
+	m.reportSuppressionPause = func(f alert.Finding) {
+		d.enqueueScanAlerts([]alert.Finding{f}, "account scan")
+	}
 	d.registerQueueSource("scans", m)
 
 	// Track the manager's lifetime in the daemon wait-group using the same

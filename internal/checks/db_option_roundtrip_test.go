@@ -69,7 +69,7 @@ func TestBackupAndCleanOption_BackupStoresTrueOriginal(t *testing.T) {
 		return 1, nil
 	})
 	creds := wpDBCreds{dbName: "db1", dbUser: "u", dbHost: "localhost"}
-	if backupAndCleanOption(creds, "wp_", "opt", original, maliciousURL) != nil || !updated {
+	if backupAndCleanOption(creds, "wp_", "opt", original, maliciousURL, nil) != nil || !updated {
 		t.Fatal("expected backup and update")
 	}
 }
@@ -90,7 +90,7 @@ func TestCleanOptionConcurrentUpdate(t *testing.T) {
 		}
 		return 0, nil
 	})
-	name, err := writeCleanOption(wpDBCreds{}, "wp_", "widget_text", "before", "after")
+	name, err := writeCleanOption(wpDBCreds{}, "wp_", "widget_text", "before", "after", nil)
 	if name == "" || err == nil {
 		t.Fatal("a concurrent edit must report failure and identify the retained backup")
 	}

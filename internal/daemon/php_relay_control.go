@@ -101,7 +101,8 @@ func (c *PHPRelayController) Status(_ context.Context, _ control.PHPRelayStatusR
 // handlePHPRelayStatus is the dispatcher-side adapter that bridges the
 // json.RawMessage args to the typed Status method.
 func (c *ControlListener) handlePHPRelayStatus(argsRaw json.RawMessage) (any, error) {
-	if c.phprelay == nil {
+	relay := c.phprelay.Load()
+	if relay == nil {
 		return nil, c.phpRelayUnavailable()
 	}
 	var req control.PHPRelayStatusRequest
@@ -110,7 +111,7 @@ func (c *ControlListener) handlePHPRelayStatus(argsRaw json.RawMessage) (any, er
 			return nil, fmt.Errorf("bad args: %w", err)
 		}
 	}
-	return c.phprelay.Status(context.Background(), req)
+	return relay.Status(context.Background(), req)
 }
 
 func (c *PHPRelayController) IgnoreScript(_ context.Context, req control.PHPRelayIgnoreScriptRequest) (control.PHPRelayIgnoreScriptResponse, error) {
@@ -166,7 +167,8 @@ func (c *PHPRelayController) IgnoreList(_ context.Context, _ struct{}) (control.
 }
 
 func (c *ControlListener) handlePHPRelayIgnoreScript(argsRaw json.RawMessage) (any, error) {
-	if c.phprelay == nil {
+	relay := c.phprelay.Load()
+	if relay == nil {
 		return nil, c.phpRelayUnavailable()
 	}
 	var req control.PHPRelayIgnoreScriptRequest
@@ -175,11 +177,12 @@ func (c *ControlListener) handlePHPRelayIgnoreScript(argsRaw json.RawMessage) (a
 			return nil, fmt.Errorf("bad args: %w", err)
 		}
 	}
-	return c.phprelay.IgnoreScript(context.Background(), req)
+	return relay.IgnoreScript(context.Background(), req)
 }
 
 func (c *ControlListener) handlePHPRelayUnignore(argsRaw json.RawMessage) (any, error) {
-	if c.phprelay == nil {
+	relay := c.phprelay.Load()
+	if relay == nil {
 		return nil, c.phpRelayUnavailable()
 	}
 	var req control.PHPRelayUnignoreRequest
@@ -188,15 +191,16 @@ func (c *ControlListener) handlePHPRelayUnignore(argsRaw json.RawMessage) (any, 
 			return nil, fmt.Errorf("bad args: %w", err)
 		}
 	}
-	return c.phprelay.Unignore(context.Background(), req)
+	return relay.Unignore(context.Background(), req)
 }
 
 func (c *ControlListener) handlePHPRelayIgnoreList(argsRaw json.RawMessage) (any, error) {
-	if c.phprelay == nil {
+	relay := c.phprelay.Load()
+	if relay == nil {
 		return nil, c.phpRelayUnavailable()
 	}
 	_ = argsRaw // no args expected
-	return c.phprelay.IgnoreList(context.Background(), struct{}{})
+	return relay.IgnoreList(context.Background(), struct{}{})
 }
 
 func (c *PHPRelayController) DryRun(_ context.Context, req control.PHPRelayDryRunRequest) (control.PHPRelayDryRunResponse, error) {
@@ -240,7 +244,8 @@ func (c *PHPRelayController) DryRunFn() func(*config.Config) bool {
 }
 
 func (c *ControlListener) handlePHPRelayDryRun(argsRaw json.RawMessage) (any, error) {
-	if c.phprelay == nil {
+	relay := c.phprelay.Load()
+	if relay == nil {
 		return nil, c.phpRelayUnavailable()
 	}
 	var req control.PHPRelayDryRunRequest
@@ -249,7 +254,7 @@ func (c *ControlListener) handlePHPRelayDryRun(argsRaw json.RawMessage) (any, er
 			return nil, fmt.Errorf("bad args: %w", err)
 		}
 	}
-	return c.phprelay.DryRun(context.Background(), req)
+	return relay.DryRun(context.Background(), req)
 }
 
 // Thaw runs `exim -Mt <msg_id>` to release a frozen message back to the
@@ -278,7 +283,8 @@ func (c *PHPRelayController) Thaw(ctx context.Context, req control.PHPRelayThawR
 }
 
 func (c *ControlListener) handlePHPRelayThaw(argsRaw json.RawMessage) (any, error) {
-	if c.phprelay == nil {
+	relay := c.phprelay.Load()
+	if relay == nil {
 		return nil, c.phpRelayUnavailable()
 	}
 	var req control.PHPRelayThawRequest
@@ -287,5 +293,5 @@ func (c *ControlListener) handlePHPRelayThaw(argsRaw json.RawMessage) (any, erro
 			return nil, fmt.Errorf("bad args: %w", err)
 		}
 	}
-	return c.phprelay.Thaw(context.Background(), req)
+	return relay.Thaw(context.Background(), req)
 }

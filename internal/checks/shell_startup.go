@@ -250,13 +250,8 @@ func AutoCleanShellLoaders(cfg *config.Config, findings []alert.Finding) []alert
 		cron := f.Check == "suspicious_crontab"
 		root, account, ok := loaderTargetRoot(path, cron)
 		eligible := ok && f.Severity == alert.Critical
-		if eligible {
-			if suppressed, paused := readResponseRules(cfg.StatePath).suppressed(&findings[i], path); suppressed {
-				if paused != nil {
-					actions = append(actions, *paused)
-				}
-				continue
-			}
+		if eligible && skipResponse(cfg, &findings[i], path, &actions) {
+			continue
 		}
 		findings[i].AutoFileResponseEvaluated = true
 		if !eligible || seen[path] {
@@ -269,11 +264,8 @@ func AutoCleanShellLoaders(cfg *config.Config, findings []alert.Finding) []alert
 		}
 		paused := runReservedFileResponse(cfg, path, c.target.Info, account, true, func() error {
 			// A rule may have been saved while admission waited on disk.
-			if suppressed, notice := readResponseRules(cfg.StatePath).suppressed(&findings[i], path); suppressed {
+			if skipResponse(cfg, &findings[i], path, &actions) {
 				findings[i].AutoFileResponseEvaluated = false
-				if notice != nil {
-					actions = append(actions, *notice)
-				}
 				return errFileResponseSuppressed
 			}
 			audit := newCleanAction(path)

@@ -9,11 +9,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -57,6 +61,40 @@ func assertPauses(t *testing.T, got []alert.Finding, unreadable bool) {
 	}
 	if n := responsePauses(got); n != want {
 		t.Errorf("pause notices = %d, want %d: %+v", n, want, got)
+	}
+}
+
+func TestSuppressionNoticeSharedForOneHour(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.Enabled = true
+	st := storeForConfig(t, cfg)
+	if err := os.WriteFile(filepath.Join(st.Directory(), "suppressions.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.SuppressionsForResponse()
+	if err == nil {
+		t.Fatal("wanted a read error")
+	}
+	previous := fileResponseNow
+	t.Cleanup(func() { fileResponseNow = previous })
+	now := time.Now()
+	fileResponseNow = func() time.Time { return now }
+	yara := alert.Finding{Check: "yara_match_realtime"}
+	f := alert.Finding{Check: "webshell"}
+	if paused := SuppressionsPause(cfg, err, []alert.Finding{yara}); paused != nil {
+		t.Fatalf("YARA raised a pause: %+v", paused)
+	}
+	if paused := SuppressionsPause(cfg, err, []alert.Finding{yara, f}); paused == nil || paused.DedupKey != "suppressions" {
+		t.Fatalf("mixed batch pause = %+v", paused)
+	}
+	rules := readResponseRules(st.Directory())
+	now = now.Add(time.Hour - time.Nanosecond)
+	if skip, notice := rules.suppressed(&f, ""); !skip || notice != nil {
+		t.Fatalf("before one hour: skip = %t, notice = %+v", skip, notice)
+	}
+	now = now.Add(time.Nanosecond)
+	if skip, notice := rules.suppressed(&f, ""); !skip || notice == nil || notice.DedupKey != "suppressions" {
+		t.Fatalf("after one hour: skip = %t, notice = %+v", skip, notice)
 	}
 }
 
@@ -154,6 +192,695 @@ func TestVirtualPatchHonorsSuppressions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVirtualPatchRechecksRulesBeforeCommit(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		cfg.AutoResponse.VirtualPatchExposedFiles = config.VirtualPatchAuto
+		dir := filepath.Join(vpTestEnv(t), "site")
+		file := filepath.Join(dir, "info.php")
+		mustWrite(t, file, "sample")
+		batch := []alert.Finding{vpFinding("web_exposed_phpinfo", file)}
+		changed := false
+		virtualPatchBeforeCommitForTest = func(string, string) {
+			rule(batch[0])
+			changed = true
+		}
+
+		got := AutoVirtualPatchExposedFiles(cfg, batch)
+
+		if !changed || exists(filepath.Join(dir, ".htaccess")) == kept {
+			t.Fatalf("rule changed = %t, want site untouched = %t, actions = %+v", changed, kept, got)
+		}
+		assertPauses(t, got, unreadable)
+		if !kept {
+			if len(got) != 1 || got[0].Check != "auto_response" {
+				t.Errorf("missing virtual patch action: %+v", got)
+			}
+			return
+		}
+		if len(got) != responsePauses(got) || strings.Contains(batch[0].Context, unreadableSuppressionsNote) != unreadable {
+			t.Errorf("unexpected response: %+v, finding: %+v", got, batch[0])
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(file) {
+			t.Errorf("site contents = %v, %v", entries, err)
+		}
+		if entries, err := os.ReadDir(htaccessBackupDirRoot); err != nil || len(entries) != 0 {
+			t.Errorf("leftover backup: %v, %v", entries, err)
+		}
+		if result := VirtualPatchExposedFile(file); !result.Success {
+			t.Errorf("manual patch failed: %+v", result)
+		}
+	})
+}
+
+func TestVirtualPatchCancellationLeavesIndependentCheckEligible(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.Enabled = true
+	cfg.AutoResponse.VirtualPatchExposedFiles = config.VirtualPatchAuto
+	dryRun := false
+	cfg.AutoResponse.DryRun = &dryRun
+	st := storeForConfig(t, cfg)
+	dir := filepath.Join(vpTestEnv(t), "site")
+	file := filepath.Join(dir, "info.php")
+	mustWrite(t, file, "sample")
+	batch := []alert.Finding{
+		vpFinding("web_exposed_phpinfo", file),
+		vpFinding("web_exposed_config_leak", file),
+	}
+	commits := 0
+	virtualPatchBeforeCommitForTest = func(string, string) {
+		commits++
+		if commits == 1 {
+			if err := st.SaveSuppressions([]state.SuppressionRule{{Check: batch[0].Check, PathPattern: file}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got := AutoVirtualPatchExposedFiles(cfg, batch)
+	if commits != 2 || len(got) != 1 || got[0].Check != "auto_response" || !exists(filepath.Join(dir, ".htaccess")) {
+		t.Errorf("commit attempts = %d, actions = %+v", commits, got)
+	}
+}
+
+func TestVirtualPatchPauseIsNotAnAction(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.Enabled = true
+	cfg.AutoResponse.VirtualPatchExposedFiles = config.VirtualPatchAuto
+	st := storeForConfig(t, cfg)
+	if err := os.WriteFile(filepath.Join(cfg.StatePath, "suppressions.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := scrapeCounterByAction(t)["virtual_patch_exposed"]
+	got, _ := runParallel(cfg, st, []namedCheck{{"source", func(context.Context, *config.Config, *state.Store) []alert.Finding {
+		return []alert.Finding{vpFinding("web_exposed_phpinfo", "/home/alice/info.php")}
+	}}}, "deep", false)
+	assertPauses(t, got, true)
+	if n := scrapeCounterByAction(t)["virtual_patch_exposed"] - before; n != 0 {
+		t.Errorf("counted %.0f patch actions for a pause", n)
+	}
+}
+
+func TestHtaccessRulesChangeDuringAdmission(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restored=%t", restored), func(t *testing.T) {
+			suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+				cfg.AutoResponse.CleanHtaccess = true
+				cfg.AutoResponse.QuarantineFiles = true
+				t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
+				homes := t.TempDir()
+				withAccountHomeRoots(t, homes)
+				content := []byte("Options -Indexes\nSecRuleEngine Off\n")
+				path := responseFile(t, homes, "alice", ".htaccess", content).FilePath
+				batch, _ := AuditHtaccessFile(path)
+				if restored {
+					rememberRemovedFile(path, hashBytes(content), int64(len(content)), "clean")
+					batch = []alert.Finding{restoredFinding(path)}
+				}
+				changed := false
+				quarantineSteps[1].at(t, sync.OnceFunc(func() {
+					rule(batch[0])
+					changed = true
+				}))
+				var got []alert.Finding
+				if restored {
+					got = AutoQuarantineFiles(cfg, batch)
+				} else {
+					got = AutoCleanHtaccessWithPolicy(cfg, batch, func(alert.Finding) bool { return true })
+				}
+				if !changed {
+					t.Fatal("did not reach admission")
+				}
+				assertPauses(t, got, unreadable)
+				want := 1
+				if kept {
+					want = 0
+					assertResponseFile(t, path, content)
+				} else {
+					assertResponseFile(t, path, []byte("Options -Indexes\n"))
+				}
+				if n := fileResponseAttempts(t, cfg.StatePath); n != want || len(got)-responsePauses(got) != want || batch[0].AutoFileResponseEvaluated == kept {
+					t.Errorf("attempts = %d, actions = %+v, evaluated = %t, want %d cleanups", n, got, batch[0].AutoFileResponseEvaluated, want)
+				}
+			})
+		})
+	}
+}
+
+func TestWPCronMigrationHonorsSuppressions(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		spool := t.TempDir()
+		withWPCronSpoolDirs(t, spool)
+		const legacy = "# CSM WP-Cron /home/alice/public_html\n" +
+			"*/5 * * * * cd '/home/alice/public_html' && '/usr/local/bin/php' -d max_execution_time=300 wp-cron.php >/dev/null 2>&1\n"
+		if err := os.WriteFile(filepath.Join(spool, "alice"), []byte(legacy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := &migrateCrontabMock{crontabs: map[string]string{"alice": legacy}, installs: map[string]string{}}
+		withMockCmd(t, rec.mock())
+		cfg.AutoResponse.FixWPCron = true
+		cfg.Performance.WPCronFix = wpCronMigrateConfig().Performance.WPCronFix
+		rule(alert.Finding{Check: "perf_wp_cron", FilePath: "/home/alice/public_html/wp-config.php"})
+
+		want := 1
+		if kept {
+			want = 0
+		}
+		n, paused := MigrateWPCronCrontabs(cfg)
+		if (paused != nil) != unreadable || paused != nil && (paused.Check != "auto_response_paused" || paused.DedupKey != "suppressions") {
+			t.Errorf("pause = %+v, unreadable = %t", paused, unreadable)
+		}
+		if n != want || len(rec.installs) != want || (rec.crontabs["alice"] == legacy) != kept {
+			t.Errorf("upgraded = %d, installs = %d, want %d", n, len(rec.installs), want)
+		}
+	})
+}
+
+func TestWPCronSuppressionWhileReadingCrontab(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		path, root := wpCronTestEnv(t, sampleWPConfig)
+		cfg.AccountRoots = []string{root}
+		cfg.AutoResponse.FixWPCron = true
+		cfg.Performance.WPCronFix = wpCronMigrateConfig().Performance.WPCronFix
+		rec := &crontabRecorder{}
+		cmd := rec.mock()
+		read := cmd.runContextStdout
+		changed := false
+		cmd.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "crontab" && containsArg(args, "-l") {
+				rule(alert.Finding{Check: "perf_wp_cron", FilePath: path})
+				changed = true
+			}
+			return read(ctx, name, args...)
+		}
+		withMockCmd(t, cmd)
+		got, fixed := AutoFixWPCron(cfg, []alert.Finding{wpCronFinding(path)})
+		if !changed {
+			t.Fatal("did not read the crontab")
+		}
+		assertPauses(t, got, unreadable)
+		want := 1
+		if kept {
+			want = 0
+		}
+		content, err := os.ReadFile(path)
+		if err != nil || wpCronHasActiveDisableDefine(content) == kept || rec.installCalls != want || len(fixed) != want || len(got)-responsePauses(got) != want {
+			t.Errorf("kept = %t, read error = %v, installs = %d, fixed = %v, actions = %+v", kept, err, rec.installCalls, fixed, got)
+		}
+	})
+}
+
+func TestManagedModSecScanHonorsSuppressions(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		withReconcileStore(t)
+		f := &fakeManagedModSec{status: "ok", digest: "active"}
+		withManagedModSec(t, f)
+		platform.ResetForTest()
+		t.Cleanup(platform.ResetForTest)
+		platform.SetOverrides(platform.Overrides{WebServer: ptrWebServer(platform.WSNginx)})
+		ctx := WithModSecReload(t.Context(), &ModSecReloadReconciler{})
+		rule(alert.Finding{Check: "waf_status"})
+		got := CheckWAFStatus(ctx, cfg, st)
+		assertPauses(t, got, unreadable)
+		want := 1
+		if kept {
+			want = 0
+		}
+		if f.installs != want || f.reloads != 0 {
+			t.Fatalf("installs = %d, want %d, reloads = %d", f.installs, want, f.reloads)
+		}
+	})
+}
+
+func TestAFAlgRepairHonorsSuppressionAndPreview(t *testing.T) {
+	for _, when := range []string{"before scan", "preview", "during inspection", "after marker"} {
+		t.Run(when, func(t *testing.T) {
+			suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+				// The marker opts in independently of the general response switch.
+				cfg.AutoResponse.Enabled = false
+				preview := when == "preview"
+				save := sync.OnceFunc(func() {
+					rule(alert.Finding{Check: "af_alg_enforcement_corrected", FilePath: afAlgMarkerPath})
+				})
+				if preview || when == "before scan" {
+					save()
+				}
+				modules := filepath.Join(t.TempDir(), "modules")
+				mustWrite(t, modules, "af_alg 16384 0 - Live 0x0\n")
+				writes, unloads := 0, 0
+				withMockOS(t, &mockOS{
+					stat: func(name string) (os.FileInfo, error) {
+						if name == afAlgMarkerPath {
+							return fakeFileInfo{name: name, size: 1}, nil
+						}
+						return nil, os.ErrNotExist
+					},
+					readFile: func(string) ([]byte, error) {
+						if when == "during inspection" {
+							save()
+						}
+						return []byte("changed"), nil
+					},
+					open: func(name string) (*os.File, error) {
+						if name == "/proc/modules" {
+							return os.Open(modules)
+						}
+						return nil, os.ErrNotExist
+					},
+					writeFile: func(string, []byte, os.FileMode) error {
+						writes++
+						if when == "after marker" {
+							save()
+						}
+						return nil
+					},
+				})
+				withMockCmd(t, &mockCmd{run: func(name string, _ ...string) ([]byte, error) {
+					if name == "modprobe" {
+						unloads++
+					}
+					return nil, nil
+				}})
+				ctx := context.WithValue(t.Context(), scanDryRunKey{}, preview)
+				got := CheckAFAlgEnforcement(ctx, cfg, st)
+				want := 1
+				if kept || preview {
+					want = 0
+				}
+				wantWrites := want
+				if when == "after marker" {
+					wantWrites = 1
+				}
+				if writes != wantWrites || unloads != want {
+					t.Errorf("marker writes = %d, unloads = %d, want %d/%d", writes, unloads, wantWrites, want)
+				}
+				assertPauses(t, got, unreadable && !preview)
+				if len(got) != 1+responsePauses(got) || got[0].Check != "af_alg_enforcement_corrected" || got[0].FilePath != afAlgMarkerPath || strings.Contains(got[0].Message, "re-applied") != (want == 1) {
+					t.Errorf("drift report = %+v", got)
+				}
+				if kept && !preview {
+					if res, err := EnforceAFAlgBlocked(); err != nil || !res.MarkerWritten || writes != wantWrites+1 || unloads != 1 {
+						t.Errorf("manual hardening = %+v, %v", res, err)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestShieldSuppressionDuringAdmission(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		shield, ini, list, f := shieldResponseFixture(t, "")
+		shield.StatePath = cfg.StatePath
+		before, err := os.ReadFile(ini)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := false
+		quarantineSteps[1].at(t, sync.OnceFunc(func() {
+			rule(f)
+			changed = true
+		}))
+		batch := []alert.Finding{f}
+		got, fixed := AutoNeutralizeShieldOverrides(shield, batch)
+		if !changed {
+			t.Fatal("did not reach admission")
+		}
+		assertPauses(t, got, unreadable)
+		want := 1
+		if kept {
+			want = 0
+			assertResponseFile(t, ini, before)
+		}
+		if exists(list) == kept || ShieldOverridesRecorded(cfg.StatePath) == kept || len(fixed) != want || len(got)-responsePauses(got) != want || batch[0].AutoFileResponseEvaluated == kept {
+			t.Errorf("kept = %t, prelude list = %t, recorded = %t, fixed = %v, actions = %+v, evaluated = %t", kept, exists(list), ShieldOverridesRecorded(cfg.StatePath), fixed, got, batch[0].AutoFileResponseEvaluated)
+		}
+		budget, err := readFileResponseState(filepath.Join(cfg.StatePath, shieldResponseBucket.state), fileResponseNow())
+		if err != nil || len(budget.Attempts) != want {
+			t.Errorf("budget = %+v, %v, want %d attempts", budget, err, want)
+		}
+	})
+}
+
+func TestScanUsesOpenStoreForFileResponses(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		path := filepath.Join(vpTestEnv(t), "site", "info.php")
+		mustWrite(t, path, "sample")
+		f := vpFinding("web_exposed_phpinfo", path)
+		rule(f)
+		cfg.AutoResponse.VirtualPatchExposedFiles = config.VirtualPatchAuto
+		reloaded := t.TempDir()
+		cfg.StatePath = reloaded
+		got, _ := runParallel(cfg, st, []namedCheck{{"source", func(context.Context, *config.Config, *state.Store) []alert.Finding {
+			return []alert.Finding{f}
+		}}}, "deep", false)
+		assertPauses(t, got, unreadable)
+		if exists(filepath.Join(filepath.Dir(path), ".htaccess")) == kept || cfg.StatePath != reloaded {
+			t.Errorf("wanted site untouched = %t and config unchanged, got actions %+v, state path %q", kept, got, cfg.StatePath)
+		}
+	})
+}
+
+func TestScanUsesConfiguredBudgetWithOpenStoreRules(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		home := shellTestDir(t)
+		withShellCleanRoots(t, home, shellTestDir(t))
+		cfg.AutoResponse.QuarantineFiles = true
+		path := filepath.Join(home, "alice", ".bashrc")
+		writeShellTestFile(t, path, testLoaderMarker+"\n", 0o600)
+		f := alert.Finding{Check: "shell_startup_backdoor", Severity: alert.Critical, FilePath: path}
+		rule(f)
+		cfg.StatePath = t.TempDir()
+		got, _ := runParallel(cfg, st, []namedCheck{{"source", func(context.Context, *config.Config, *state.Store) []alert.Finding {
+			return []alert.Finding{f}
+		}}}, "deep", false)
+		assertPauses(t, got, unreadable)
+		want := 1
+		if kept {
+			want = 0
+		}
+		if n := fileResponseAttempts(t, cfg.StatePath); n != want || fileResponseAttempts(t, st.Directory()) != 0 {
+			t.Errorf("charged %d attempts in the configured budget, want %d there and none in the store", n, want)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || strings.Contains(string(data), testLoaderMarker) != kept {
+			t.Errorf("kept = %t, file = %q, err = %v", kept, data, err)
+		}
+	})
+}
+
+func TestPermissionFixRechecksSuppression(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		cfg.AutoResponse.EnforcePermissions = true
+		dir := t.TempDir()
+		withFixPermissionsAllowedRoots(t, dir)
+		path := filepath.Join(dir, "index.php")
+		mustWrite(t, path, "test")
+		if err := os.Chmod(path, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		f := alert.Finding{Check: "world_writable_php", FilePath: path, Severity: alert.High}
+		rule(f)
+		got, fixed := AutoFixPermissions(cfg, []alert.Finding{f})
+		assertPauses(t, got, unreadable)
+		want, mode := 1, os.FileMode(0o644)
+		if kept {
+			want, mode = 0, 0o666
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != mode || len(fixed) != want || len(got)-responsePauses(got) != want {
+			t.Errorf("file = %v, %v, actions = %+v, fixed = %v, want mode %o and %d changes", info, err, got, fixed, mode, want)
+		}
+	})
+}
+
+func TestPreloadRetryReportsUnreadableRules(t *testing.T) {
+	h, st := newPreloadHost(t), newTestStore(t)
+	cfg := preloadCfg()
+	RecordPreloadEntries(st)
+	if err := os.WriteFile(filepath.Join(st.Directory(), "suppressions.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if due, paused := preloadRemovalDue(t.Context(), debianHost, cfg, st); due || paused != nil {
+		t.Fatalf("no new entries: due = %t, notice = %+v", due, paused)
+	}
+	added := h.library(t, "later.so")
+	putFile(t, h.file, added+"\n")
+	if due, paused := preloadRemovalDue(t.Context(), debianHost, cfg, st); due || paused == nil || paused.Check != "auto_response_paused" || paused.DedupKey != "suppressions" {
+		t.Fatalf("unreadable: due = %t, notice = %+v", due, paused)
+	}
+	if due, paused := preloadRemovalDue(t.Context(), debianHost, cfg, st); due || paused != nil {
+		t.Fatalf("repeated check: due = %t, notice = %+v", due, paused)
+	}
+	if err := st.SaveSuppressions([]state.SuppressionRule{}); err != nil {
+		t.Fatal(err)
+	}
+	if due, paused := preloadRemovalDue(t.Context(), debianHost, cfg, st); !due || paused != nil {
+		t.Fatalf("repaired: due = %t, notice = %+v", due, paused)
+	}
+}
+
+func TestPreloadRulesDuringPackageCheck(t *testing.T) {
+	for _, when := range []string{"before worker", "first query", "backup", "confirmation"} {
+		t.Run(when, func(t *testing.T) {
+			suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+				cfg.AutoResponse.QuarantineFiles = true
+				h := newPreloadHost(t)
+				captureActions(t)
+				calls := stubPreloadWorkerOn(t, debianHost)
+				run := runPreloadWorker
+				runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
+					req.RulesDir = cfg.StatePath
+					return run(ctx, cfg, req)
+				}
+				known := h.library(t, "known.so") + "\n"
+				putFile(t, h.file, known)
+				RecordPreloadEntries(st)
+				added := h.library(t, "new.so")
+				body := known + added + "\n"
+				putFile(t, h.file, body)
+				f := preloadFinding(h.file)
+				changed := false
+				save := func() { rule(f); changed = true }
+				switch when {
+				case "before worker":
+					save()
+				case "backup":
+					syncUndo := hardeningUndoSync
+					t.Cleanup(func() { hardeningUndoSync = syncUndo })
+					hardeningUndoSync = func(file *os.File) error {
+						hardeningUndoSync = syncUndo
+						save()
+						return syncUndo(file)
+					}
+				default:
+					h.onQuery = func() {
+						if !changed && (h.content(t) == known) == (when == "confirmation") {
+							save()
+						}
+					}
+				}
+				got := RespondToPreload(t.Context(), cfg, st, f)
+				assertPauses(t, got, unreadable)
+				want, workers := known, 2
+				if kept {
+					want = body
+					switch when {
+					case "before worker":
+						workers = 0
+					case "first query", "backup":
+						workers = 1
+					}
+				}
+				removed := slices.ContainsFunc(got, func(f alert.Finding) bool { return f.Check == "auto_response" })
+				if !changed || *calls != workers || h.content(t) != want || preloadCheckOpen() || removed == kept {
+					t.Errorf("saved = %t, workers = %d, list = %q, open = %t, actions = %+v", changed, *calls, h.content(t), preloadCheckOpen(), got)
+				}
+				if err := st.SaveSuppressions([]state.SuppressionRule{}); err != nil {
+					t.Fatal(err)
+				}
+				_, _, fresh := unknownPreloadEntries(st)
+				var pending []string
+				if unreadable {
+					pending = []string{added}
+				}
+				if !slices.Equal(fresh, pending) {
+					t.Errorf("new entries after clearing rules = %q, should retry only for unreadable rules", fresh)
+				}
+			})
+		})
+	}
+}
+
+func TestPrivilegeBitsRecheckRulesBeforeChmod(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		cfg.AutoResponse.EnforcePermissions = true
+		const mode = 0o755 | os.ModeSetuid
+		path := packagedProgram(t, mode)
+		packageOwning(t, "100755", path)
+		f := privilegeFinding(path)
+		f.FilePath = path
+		old := beforePrivilegeBitsChange
+		t.Cleanup(func() { beforePrivilegeBitsChange = old })
+		beforePrivilegeBitsChange = func() { rule(f) }
+		sink := captureActions(t)
+		stubPrivilegeBitsWorker(t, func(files []PrivilegeBitsFile) ([]PrivilegeBitsResult, error) {
+			return RemoveAddedPrivilegeBits(t.Context(), almaHost, files, cfg), nil
+		})
+		got, fixed := AutoRemovePrivilegeBits(t.Context(), cfg, []alert.Finding{f})
+		assertPauses(t, got, unreadable)
+		if len(sink.records) != 1 {
+			t.Fatalf("action log = %+v", sink.records)
+		}
+		if kept {
+			if fileMode(t, path) != mode || len(fixed) != 0 || len(got) != responsePauses(got) || sink.records[0].Result != "refused" {
+				t.Fatalf("mode = %v, fixed = %v, actions = %+v, records = %+v", fileMode(t, path), fixed, got, sink.records)
+			}
+		} else if fileMode(t, path) != 0o755 || !slices.Equal(fixed, []string{f.Key()}) || len(got) != 1 || got[0].Check != "auto_response" || sink.records[0].Result != "applied" {
+			t.Fatalf("mode = %v, fixed = %v, actions = %+v, records = %+v", fileMode(t, path), fixed, got, sink.records)
+		}
+	})
+}
+
+func TestProcessResponseRechecksSuppression(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		cfg.AutoResponse.KillProcesses = true
+		withActionSink(t)
+		calls := withSimulatedProcessSignal(t)
+		withMockOS(t, &procMock{uid: "1001", exe: "/tmp/other", uptime: 1000, startTick: 1})
+		f := alert.Finding{Check: "suspicious_process", Severity: alert.Critical, PID: 43, Program: "/tmp/other", Timestamp: time.Now()}
+		rule(alert.Finding{Check: f.Check, FilePath: f.Program})
+		batch := []alert.Finding{f}
+		got := AutoKillProcesses(t.Context(), cfg, batch)
+		assertPauses(t, got, unreadable)
+		want := 1
+		if kept {
+			want = 0
+		}
+		if len(calls.signaled) != want || len(got)-responsePauses(got) != want || !batch[0].AutoProcessResponseEvaluated {
+			t.Errorf("signals = %v, actions = %+v, evaluated = %t, want %d terminations", calls.signaled, got, batch[0].AutoProcessResponseEvaluated, want)
+		}
+	})
+}
+
+func TestProcessResponseRechecksRulesWithProcessHandle(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		cfg.AutoResponse.KillProcesses = true
+		withActionSink(t)
+		calls := withSimulatedProcessSignal(t)
+		withMockOS(t, &procMock{uid: "1001", exe: "/tmp/other", uptime: 1000, startTick: 1})
+		f := alert.Finding{Check: "suspicious_process", Severity: alert.Critical, PID: 43, Program: "/tmp/other", Timestamp: time.Now()}
+		simulated := signalProcess
+		signalProcess = func(ctx context.Context, pid int, sig syscall.Signal, verify func() error) error {
+			rule(alert.Finding{Check: f.Check, FilePath: f.Program})
+			return simulated(ctx, pid, sig, verify)
+		}
+		got := AutoKillProcesses(t.Context(), cfg, []alert.Finding{f})
+		assertPauses(t, got, unreadable)
+		want := 1
+		if kept {
+			want = 0
+		}
+		if !slices.Equal(calls.requested, []int{f.PID}) || len(calls.signaled) != want || len(got)-responsePauses(got) != want {
+			t.Errorf("requested = %v, signaled = %v, actions = %+v", calls.requested, calls.signaled, got)
+		}
+	})
+}
+
+func TestDBResponseRechecksRulesAfterSessionQuery(t *testing.T) {
+	for _, check := range []string{"db_options_injection", "db_siteurl_hijack"} {
+		t.Run(check, func(t *testing.T) {
+			suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+				cfg.AutoResponse.CleanDatabase = true
+				withDatabaseCoverageInstalls(t, map[string]string{
+					"/home/alice/public_html/wp-config.php": databaseCoverageConfig("site"),
+				}, nil)
+				f := alert.Finding{Check: check, Severity: alert.High, Message: "database compromise", Details: "Database: site\nOption: injected_option\nsiteurl = " + sharedDatabaseScript}
+				writes, queries := 0, 0
+				const session = `a:1:{s:2:"ip";s:10:"192.0.2.10";}`
+				mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+					switch {
+					case strings.Contains(query, "SELECT option_value"):
+						return []string{sharedDatabaseScript}, nil
+					case strings.Contains(query, "SELECT meta_value FROM wp_usermeta"):
+						return []string{session}, nil
+					case strings.Contains(query, "SELECT user_id, meta_value"):
+						queries++
+						rule(f)
+						return []string{"1\t" + session}, nil
+					case !strings.HasPrefix(query, "SELECT "):
+						writes++
+					}
+					return nil, nil
+				})
+				t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+				withOptionExec(t, func(string, []any) (int64, error) {
+					writes++
+					return 1, nil
+				})
+				got := AutoRespondDBMalwareWithPolicy(cfg, []alert.Finding{f}, func(alert.Finding) bool { return true })
+				assertPauses(t, got, unreadable)
+				wantWrites := 0
+				if !kept {
+					wantWrites = 1
+					if check == "db_options_injection" {
+						wantWrites += 2
+					}
+				}
+				if queries != 1 || writes != wantWrites || len(got) == 0 || !strings.Contains(got[0].Details, "192.0.2.10") || kept && len(got) != 1+responsePauses(got) {
+					t.Errorf("queries = %d, writes = %d, actions = %+v", queries, writes, got)
+				}
+			})
+		})
+	}
+}
+
+func TestDBResponseRechecksRulesAfterOptionBackup(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		cfg.AutoResponse.CleanDatabase = true
+		withDatabaseCoverageInstalls(t, map[string]string{
+			"/home/alice/public_html/wp-config.php": databaseCoverageConfig("site"),
+		}, nil)
+		f := alert.Finding{Check: "db_options_injection", Severity: alert.High, Details: "Database: site\nOption: injected_option"}
+		mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+			if strings.Contains(query, "SELECT option_value") {
+				return []string{sharedDatabaseScript}, nil
+			}
+			return nil, nil
+		})
+		t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+		backups, updates := 0, 0
+		withOptionExec(t, func(stmt string, _ []any) (int64, error) {
+			if strings.HasPrefix(stmt, "INSERT ") {
+				backups++
+				rule(f)
+			} else {
+				updates++
+			}
+			return 1, nil
+		})
+		got := AutoRespondDBMalware(cfg, []alert.Finding{f})
+		assertPauses(t, got, unreadable)
+		want := 1
+		if kept {
+			want = 0
+		}
+		if backups != 1 || updates != want || len(got) != want+responsePauses(got) {
+			t.Errorf("backups = %d, updates = %d, actions = %+v", backups, updates, got)
+		}
+	})
+}
+
+func TestDBResponseRechecksRulesAfterReadingObject(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		cfg.AutoResponse.CleanDatabase = true
+		db := withDBObjectsTempStore(t)
+		withMockOS(t, &mockOSWPConfig{schema: "alice_wp"})
+		f := maliciousObjectFinding()
+		reads, drops := 0, 0
+		withMockCmd(t, &mockCmd{run: func(_ string, args ...string) ([]byte, error) {
+			stmt := strings.Join(args, " ")
+			switch {
+			case strings.Contains(stmt, "SHOW CREATE"):
+				reads++
+				rule(f)
+				return []byte("evil_obj\tSTRICT_TRANS_TABLES\tCREATE TRIGGER `evil_obj` BEFORE INSERT ON x FOR EACH ROW BEGIN END\tutf8mb4\tutf8mb4_0900_ai_ci\tutf8mb4_0900_ai_ci\n"), nil
+			case strings.Contains(stmt, "DROP"):
+				drops++
+			}
+			return nil, nil
+		}})
+		got := AutoRespondDBMalware(cfg, []alert.Finding{f})
+		assertPauses(t, got, unreadable)
+		want := 1
+		if kept {
+			want = 0
+		}
+		backups, err := db.ListDBObjectBackups("alice")
+		if err != nil || len(backups) != want || reads != 1 || drops != want || len(got) != want+responsePauses(got) {
+			t.Errorf("reads = %d, backups = %d (%v), drops = %d, actions = %+v", reads, len(backups), err, drops, got)
+		}
+	})
 }
 
 // The scan loads the rules for these two responses itself.

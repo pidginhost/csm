@@ -60,7 +60,7 @@ func yaraMatchMayAct(cfg *config.Config, f alert.Finding) bool {
 	if !f.RuleMayQuarantine || f.Severity != alert.Critical || f.ScanCarryForward || f.ScanQuarantineRefusal != "" || f.FilePath == "" || ignoredPath(cfg, f.FilePath) {
 		return false
 	}
-	suppressed, err := state.SuppressedAt(cfg.StatePath, f)
+	suppressed, err := state.SuppressedAt(suppressionDir(cfg), f)
 	return err == nil && !suppressed
 }
 

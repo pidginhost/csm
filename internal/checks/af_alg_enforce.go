@@ -106,12 +106,7 @@ func loadedTargetedModules() []string {
 	return loaded
 }
 
-// enforceAFAlgBlocked inspects the marker file and /proc/modules, calls the
-// pure decideAFAlgEnforcement, and applies the resulting action via osFS
-// and cmdExec. Errors from osFS.WriteFile or unexpected osFS.Stat failures
-// are returned; modprobe outcomes are observed via a post-call /proc/modules
-// re-read, so an attempted unload is never reported as an observed success.
-func enforceAFAlgBlocked() (EnforceResult, error) {
+func enforceAFAlgBlocked(mayChange func() bool) (EnforceResult, error) {
 	res := EnforceResult{}
 
 	// Marker presence + content check. ErrNotExist is the expected "advisory
@@ -133,9 +128,11 @@ func enforceAFAlgBlocked() (EnforceResult, error) {
 	res.ModulesLoaded = loadedTargetedModules()
 
 	res.Action = decideAFAlgEnforcement(res.MarkerPresent, res.MarkerValid, len(res.ModulesLoaded) > 0)
-
 	switch res.Action {
 	case EnforceActionRestoreMarker, EnforceActionRestoreAndUnload:
+		if mayChange != nil && !mayChange() {
+			return res, nil
+		}
 		if err := osFS.WriteFile(afAlgMarkerPath, []byte(canonicalAFAlgMarker), 0o644); err != nil {
 			return res, err
 		}
@@ -144,6 +141,9 @@ func enforceAFAlgBlocked() (EnforceResult, error) {
 
 	switch res.Action {
 	case EnforceActionUnloadModules, EnforceActionRestoreAndUnload:
+		if mayChange != nil && !mayChange() {
+			return res, nil
+		}
 		if err := unloadAFAlgModules(); err != nil {
 			res.Notes = append(res.Notes, fmt.Sprintf("module unload command failed: %v", err))
 		}
@@ -183,10 +183,8 @@ func WriteAFAlgMarker() error {
 	return osFS.WriteFile(afAlgMarkerPath, []byte(canonicalAFAlgMarker), 0o644)
 }
 
-// EnforceAFAlgBlocked is the exported alias of enforceAFAlgBlocked for use
-// by cmd/csm. The unexported form stays internal to the package so the
-// periodic Check can call it without going through the export.
-func EnforceAFAlgBlocked() (EnforceResult, error) { return enforceAFAlgBlocked() }
+// EnforceAFAlgBlocked applies an operator's explicit hardening request.
+func EnforceAFAlgBlocked() (EnforceResult, error) { return enforceAFAlgBlocked(nil) }
 
 // enforceAFAlgBlockedFn is indirected so the observe-mode gate can be tested
 // without a kernel to unload modules from.
@@ -197,39 +195,50 @@ var enforceAFAlgBlockedFn = enforceAFAlgBlocked
 // `csm harden --copy-fail`, which writes the marker file), this check
 // reverts any drift on each tick. It is a no-op in advisory mode.
 //
-// Emits a Warning finding (one per tick that took action) so the operator
-// has an alert-pipeline record that system state was modified. Steady-state
-// ticks emit no findings. Warning is the lowest severity available in the
-// alert.Severity enum (Warning < High < Critical, no Info level).
-func CheckAFAlgEnforcement(_ context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+// Report drift even when a preview or a suppression prevents correction.
+func CheckAFAlgEnforcement(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
 	if cfg != nil && (cfg.AutoResponse.DisableEnforceAFAlg || cfg.ObserveMode()) {
 		return nil
 	}
 
-	res, err := enforceAFAlgBlockedFn()
+	f := alert.Finding{Severity: alert.Warning, Check: "af_alg_enforcement_corrected", FilePath: afAlgMarkerPath}
+	dry, _ := ctx.Value(scanDryRunKey{}).(bool)
+	dir := scanSuppressionDir(cfg, st)
+	var suppressed bool
+	var rulesErr error
+	res, err := enforceAFAlgBlockedFn(func() bool {
+		if dry {
+			return false
+		}
+		suppressed, rulesErr = state.SuppressedAt(dir, f)
+		return rulesErr == nil && !suppressed
+	})
 	if err != nil {
-		return []alert.Finding{{
-			Severity: alert.Warning,
-			Check:    "af_alg_enforcement_corrected",
-			Message:  "AF_ALG enforcement encountered an error",
-			Details:  fmt.Sprintf("error: %v\nresult: %+v", err, res),
-		}}
+		f.Message = "AF_ALG enforcement encountered an error"
+		f.Details = fmt.Sprintf("error: %v\nresult: %+v", err, res)
+		return []alert.Finding{f}
 	}
 
 	if res.Action == EnforceActionNoop {
 		return nil
 	}
 
-	return []alert.Finding{{
-		Severity: alert.Warning,
-		Check:    "af_alg_enforcement_corrected",
-		Message:  fmt.Sprintf("AF_ALG enforcement re-applied (%s)", actionName(res.Action)),
-		Details: fmt.Sprintf(
-			"Action: %s\nMarker present: %v\nMarker valid: %v\nModules loaded: %v\nMarker written: %v\nModule unload succeeded: %v\nNotes: %v",
-			actionName(res.Action), res.MarkerPresent, res.MarkerValid, res.ModulesLoaded,
-			res.MarkerWritten, res.ModuleUnloaded, res.Notes,
-		),
-	}}
+	f.Message = fmt.Sprintf("AF_ALG enforcement re-applied (%s)", actionName(res.Action))
+	if dry || suppressed || rulesErr != nil {
+		f.Message = fmt.Sprintf("AF_ALG enforcement drift detected (%s)", actionName(res.Action))
+	}
+	f.Details = fmt.Sprintf(
+		"Action: %s\nMarker present: %v\nMarker valid: %v\nModules loaded: %v\nMarker written: %v\nModule unload succeeded: %v\nNotes: %v",
+		actionName(res.Action), res.MarkerPresent, res.MarkerValid, res.ModulesLoaded,
+		res.MarkerWritten, res.ModuleUnloaded, res.Notes,
+	)
+	if rulesErr != nil {
+		// The marker opts in even when general auto-response is disabled.
+		if paused := suppressionsPause(dir, rulesErr); paused != nil {
+			return []alert.Finding{f, *paused}
+		}
+	}
+	return []alert.Finding{f}
 }
 
 func actionName(a EnforceAction) string {

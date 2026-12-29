@@ -69,9 +69,10 @@ func runWHMAPI(onError readErrorFunc, args ...string) []byte {
 // CheckWAFStatus verifies that ModSecurity is loaded, the engine is in
 // enforcement mode (not DetectionOnly), OWASP/Comodo rules are active,
 // and rules are up to date.
-func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+func CheckWAFStatus(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
 	var findings []alert.Finding
-	manageHost := cfg == nil || !cfg.ObserveMode()
+	dry, _ := ctx.Value(scanDryRunKey{}).(bool)
+	manageHost := !dry && (cfg == nil || !cfg.ObserveMode())
 
 	info := platform.Detect()
 
@@ -79,6 +80,22 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 	if info.WebServer == platform.WSNone {
 		return findings
 	}
+
+	// Vendor updates and installing CSM's own files are independent.
+	// Both can wait behind a previous update, so read at the write.
+	dir := scanSuppressionDir(cfg, st)
+	mayChange := func(check string) bool {
+		suppressed, err := state.SuppressedAt(dir, alert.Finding{Check: check})
+		if err != nil {
+			// WAF maintenance runs independently of general auto-response.
+			if paused := suppressionsPause(dir, err); paused != nil {
+				findings = append(findings, *paused)
+			}
+			return false
+		}
+		return !suppressed
+	}
+	mayDeploy := func() bool { return mayChange("waf_status") }
 
 	// Everything read here belongs to root, so a file that is there and cannot
 	// be read is a failed look, never a tenant's doing.
@@ -91,7 +108,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 		if cfg != nil {
 			rulesFile = cfg.ModSec.RulesFile
 		}
-		if err := r.ReconcileManaged(info, rulesFile); err != nil {
+		if err := r.reconcileManaged(info, rulesFile, mayDeploy); err != nil && !errors.Is(err, errFileResponseSuppressed) {
 			findings = append(findings, alert.Finding{
 				Severity: alert.Warning,
 				Check:    "waf_status",
@@ -172,7 +189,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 			// Attempt auto-update before alerting
 			updated := false
 			if info.IsCPanel() && manageHost {
-				updated = autoUpdateWAFRules()
+				updated = autoUpdateWAFRules(func() bool { return mayChange("waf_rules_stale") })
 			}
 			if updated {
 				// Re-check age after update
@@ -198,7 +215,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 		}
 		// Hosts without a reload command are warned at daemon startup; a
 		// finding here would repeat every scan with nothing CSM can verify.
-		if err := deployAndReconcileModSec(ctx, reloadCommand); err != nil {
+		if err := deployAndReconcileModSec(ctx, reloadCommand, mayDeploy); err != nil {
 			findings = append(findings, alert.Finding{
 				Severity: alert.Warning,
 				Check:    "waf_status",
@@ -1124,12 +1141,12 @@ const (
 // The destination is shared with operator rules, so CSM only ever creates
 // or rewrites its own marker-delimited section; every byte outside the
 // section is preserved verbatim.
-func deployVirtualPatches() {
+func deployVirtualPatches(mayDeploy func() bool) {
 	srcData, err := osFS.ReadFile(modsecRulesPath)
 	if err != nil {
 		return // no custom rules to deploy
 	}
-	DeployModSecUserConf(vpDestPaths, srcData)
+	deployModSecUserConf(vpDestPaths, srcData, mayDeploy)
 }
 
 // MergeModSecUserConfSection merges CSM's ModSecurity rules payload into
@@ -1321,7 +1338,7 @@ func vpSectionEnd(data []byte) int {
 
 // autoUpdateWAFRules triggers ModSecurity vendor rule updates via whmapi1.
 // Returns true if an update was successfully triggered.
-func autoUpdateWAFRules() bool {
+func autoUpdateWAFRules(mayUpdate func() bool) bool {
 	// Get installed vendors
 	out, err := runCmd("whmapi1", "modsec_get_vendors")
 	if err != nil || out == nil {
@@ -1350,6 +1367,9 @@ func autoUpdateWAFRules() bool {
 	// Update each vendor
 	updated := false
 	for _, vid := range vendors {
+		if !mayUpdate() {
+			break
+		}
 		out, err := runCmd("whmapi1", "modsec_update_vendor", fmt.Sprintf("vendor_id=%s", vid))
 		if err == nil && out != nil && strings.Contains(string(out), "result: 1") {
 			fmt.Fprintf(os.Stderr, "[%s] WAF auto-update: vendor %s updated successfully\n",

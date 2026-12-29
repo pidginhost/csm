@@ -31,6 +31,9 @@ type WPCronFixOptions struct {
 	// PHPBin is the interpreter the cron line invokes. Empty uses an unambiguous
 	// cPanel vhost version, then LookPath("php"), then /usr/local/bin/php.
 	PHPBin string
+	// Only automatic changes need a fresh decision after both locks and
+	// the crontab read. Once the job is installed, finish the paired edit.
+	mayChange func() bool
 }
 
 const (
@@ -477,6 +480,9 @@ func installUserWPCron(owner, docroot string, opts WPCronFixOptions) (bool, erro
 	existing, err := readUserCrontab(owner)
 	if err != nil {
 		return false, err
+	}
+	if opts.mayChange != nil && !opts.mayChange() {
+		return false, errFileResponseSuppressed
 	}
 	if !authoritativePHPBin {
 		if existingPHPBin := currentManagedWPCronPHPBin(existing, owner, docroot); existingPHPBin != "" {

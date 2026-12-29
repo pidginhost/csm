@@ -132,6 +132,69 @@ func TestRespawnScanUsesAutomaticQuarantine(t *testing.T) {
 	}
 }
 
+func TestRespawnScanWithoutConfigurationLeavesFileForReview(t *testing.T) {
+	st, _ := openTestScanJobStores(t)
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(nil)
+	m := &ScanJobManager{st: st}
+	f := alert.Finding{Check: "webshell", Severity: alert.Critical, FilePath: filepath.Join(t.TempDir(), "sample.php")}
+	if got := m.annotateQuarantine(scanJobRequest{automatic: true}, f); got.RemediationStatus != "left_for_review" || got.RemediationDetail != "" {
+		t.Errorf("unexpected response without configuration: %+v", got)
+	}
+}
+
+// Account scans keep their own reports. A blocked automatic response
+// still owes the operator the same hourly notice as a scheduled scan.
+func TestRespawnScanReportsUnreadableRules(t *testing.T) {
+	st, _ := openTestScanJobStores(t)
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(cfg)
+	d := &Daemon{cfg: cfg, store: st, alertCh: make(chan alert.Finding, 4), stopCh: make(chan struct{})}
+	if err := os.WriteFile(filepath.Join(st.Directory(), "suppressions.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.startScanJobManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		m.Stop()
+		d.wg.Wait()
+	}()
+	d.scanJobs = m
+	m.runAccountScan = func(_ context.Context, _ *config.Config, _ *state.Store, target string, _ checks.AccountScanOptions) []alert.Finding {
+		check := "webshell"
+		if target == "yara" {
+			check = "yara_match_scheduled"
+		}
+		return []alert.Finding{{Check: check, Severity: alert.Critical, FilePath: filepath.Join(cfg.StatePath, target)}}
+	}
+	for _, target := range []string{"manual", "yara", "first", "repeat"} {
+		var id string
+		if target == "manual" {
+			id, err = m.Enqueue("account", target, checks.AccountScanOptions{}, false)
+		} else {
+			id, err = d.requestAccountScan(target)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForState(t, m, id, "done", 5*time.Second)
+		got := drainAlertCh(d)
+		if target == "first" {
+			if len(got) != 1 || got[0].Check != "auto_response_paused" || got[0].DedupKey != "suppressions" {
+				t.Fatalf("first automatic quarantine: notices = %+v", got)
+			}
+		} else if len(got) != 0 {
+			t.Errorf("%s unexpectedly alerted: %+v", target, got)
+		}
+	}
+}
+
 func TestRespawnScanHonorsSuppressions(t *testing.T) {
 	for _, tc := range []struct {
 		name, detail string
@@ -141,12 +204,21 @@ func TestRespawnScanHonorsSuppressions(t *testing.T) {
 		{name: "whole check", detail: "suppressed"},
 		{name: "unreadable", detail: "cannot read suppression"},
 		{name: "different path", move: true},
+		{name: "different state after reload", move: true},
 		{name: "operator", manual: true, move: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, _ := openTestScanJobStores(t)
 			cfg := &config.Config{StatePath: st.Directory()}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			if tc.name == "different state after reload" {
+				// Rules from the next start must not override the open store
+				// when the responder checks again before the move.
+				cfg.StatePath = t.TempDir()
+				if err := os.WriteFile(filepath.Join(cfg.StatePath, "suppressions.json"), []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			prev := config.Active()
 			t.Cleanup(func() { config.SetActive(prev) })
 			config.SetActive(cfg)
@@ -165,7 +237,7 @@ func TestRespawnScanHonorsSuppressions(t *testing.T) {
 			switch tc.name {
 			case "whole check":
 				rule.PathPattern = ""
-			case "different path":
+			case "different path", "different state after reload":
 				rule.PathPattern = path + ".other"
 			}
 			if tc.name == "unreadable" {

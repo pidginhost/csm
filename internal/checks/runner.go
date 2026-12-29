@@ -1,7 +1,6 @@
 package checks
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -1458,37 +1457,17 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		}
 		findings = append(findings, challengeActions...)
 
-		// The scan signals processes before the dispatcher sees the rows.
-		// Keep suppressed observations for the scan and carry the decision
-		// into dispatch just like any other refused termination.
-		if store != nil && cfg.AutoResponse.Enabled && cfg.AutoResponse.KillProcesses {
-			rules, err := store.SuppressionsForResponse()
-			var paused *alert.Finding
-			for i, f := range findings {
-				if f.Severity != alert.Critical || !state.ProgramOnly(f.Check) && f.Check != RemovedFileRestoredCheck {
-					continue
-				}
-				if err != nil {
-					paused = cmp.Or(paused, SuppressionsPause(cfg, err))
-				}
-				if err != nil || store.IsSuppressed(f, rules) {
-					findings[i].AutoProcessResponseEvaluated = true
-				}
-			}
-			if paused != nil {
-				findings = append(findings, *paused)
-			}
-		}
-		killActions := AutoKillProcesses(parent, cfg, findings)
+		responseCfg := ResponseConfig(cfg, store)
+		killActions := AutoKillProcesses(parent, responseCfg, findings)
 		for i := range killActions {
 			if killActions[i].Timestamp.IsZero() {
 				killActions[i].Timestamp = now
 			}
 		}
-		observeAutoResponse("kill", len(killActions))
+		observeFileResponseActions("kill", killActions)
 		findings = append(findings, killActions...)
 
-		quarantineActions := AutoQuarantineFiles(cfg, findings)
+		quarantineActions := AutoQuarantineFiles(responseCfg, findings)
 		for i := range quarantineActions {
 			if quarantineActions[i].Timestamp.IsZero() {
 				quarantineActions[i].Timestamp = now
@@ -1497,7 +1476,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		observeFileResponseActions("quarantine", quarantineActions)
 		findings = append(findings, quarantineActions...)
 
-		loaderActions := AutoCleanShellLoaders(cfg, findings)
+		loaderActions := AutoCleanShellLoaders(responseCfg, findings)
 		for i := range loaderActions {
 			if loaderActions[i].Timestamp.IsZero() {
 				loaderActions[i].Timestamp = now
@@ -1507,16 +1486,16 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		findings = append(findings, loaderActions...)
 
 		var canClean func(alert.Finding) bool
-		if store != nil && cfg.AutoResponse.CleanHtaccess {
-			rules, err := store.SuppressionsForResponse()
-			canClean = func(f alert.Finding) bool { return err == nil && !store.IsSuppressed(f, rules) }
-			if err != nil && slices.ContainsFunc(findings, func(f alert.Finding) bool { return isHtaccessHardenedFinding(f.Check) }) {
-				if paused := SuppressionsPause(cfg, err); paused != nil {
+		if responseCfg.AutoResponse.CleanHtaccess {
+			rules := readResponseRules(suppressionDir(responseCfg))
+			canClean = func(f alert.Finding) bool { return rules.err == nil && !rules.matches(f) }
+			if rules.err != nil && slices.ContainsFunc(findings, func(f alert.Finding) bool { return isHtaccessHardenedFinding(f.Check) }) {
+				if paused := SuppressionsPause(responseCfg, rules.err, findings); paused != nil {
 					findings = append(findings, *paused)
 				}
 			}
 		}
-		htaccessActions := AutoCleanHtaccessWithPolicy(cfg, findings, canClean)
+		htaccessActions := AutoCleanHtaccessWithPolicy(responseCfg, findings, canClean)
 		for i := range htaccessActions {
 			if htaccessActions[i].Timestamp.IsZero() {
 				htaccessActions[i].Timestamp = now
@@ -1525,13 +1504,13 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		observeFileResponseActions("htaccess_clean", htaccessActions)
 		findings = append(findings, htaccessActions...)
 
-		vpatchActions := AutoVirtualPatchExposedFiles(cfg, findings)
+		vpatchActions := AutoVirtualPatchExposedFiles(responseCfg, findings)
 		for i := range vpatchActions {
 			if vpatchActions[i].Timestamp.IsZero() {
 				vpatchActions[i].Timestamp = now
 			}
 		}
-		observeAutoResponse("virtual_patch_exposed", len(vpatchActions))
+		observeFileResponseActions("virtual_patch_exposed", vpatchActions)
 		findings = append(findings, vpatchActions...)
 
 		for i := range blockActions {

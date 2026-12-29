@@ -37,7 +37,7 @@ func TestPreloadFirstMissCannotRemovePackagedLibrary(t *testing.T) {
 				t.Fatalf("got %q, %q, %q in %d calls", removed, uncertain, h.content(t), *calls)
 			}
 			h.owned = nil
-			if preloadRemovalDue(t.Context(), info, preloadCfg(), st) {
+			if due, paused := preloadRemovalDue(t.Context(), info, preloadCfg(), st); due || paused != nil {
 				t.Fatal("an untrusted miss overrode the confirmed answer")
 			}
 		})
@@ -421,7 +421,7 @@ func TestPreloadLostFinalReplyDoesNotRepeatHold(t *testing.T) {
 		t.Fatalf("got %q, %q, file %q", removed, uncertain, h.content(t))
 	}
 	h.respond(t, st)
-	if *calls != 2 || preloadRemovalDue(t.Context(), debianHost, preloadCfg(), st) {
+	if due, paused := preloadRemovalDue(t.Context(), debianHost, preloadCfg(), st); *calls != 2 || due || paused != nil {
 		t.Fatalf("repeated the hold after losing the final reply (%d calls)", *calls)
 	}
 }
@@ -525,7 +525,7 @@ func TestPreloadCrashBeforeFinalReply(t *testing.T) {
 	if _, _, fresh := unknownPreloadEntries(restarted); len(fresh) != 1 {
 		t.Fatal("lost the original baseline")
 	}
-	if preloadRemovalDue(t.Context(), debianHost, preloadCfg(), restarted) {
+	if due, paused := preloadRemovalDue(t.Context(), debianHost, preloadCfg(), restarted); due || paused != nil {
 		t.Fatal("would hold the just restored library again")
 	}
 	if _, owned := settledPreload(restarted, []string{lib}); len(owned) != 0 {

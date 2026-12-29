@@ -55,7 +55,11 @@ func (d *Daemon) preloadResponder() {
 			d.finishPreloadCheck()
 			// An entry can stay after its finding was answered, and a finding
 			// that is still open is not raised again.
-			if preloadRemovalDue(d.scanContext(), d.currentCfg(), d.store) {
+			due, paused := preloadRemovalDue(d.scanContext(), d.currentCfg(), d.store)
+			if paused != nil {
+				d.enqueueScanAlerts([]alert.Finding{*paused}, "preload response")
+			}
+			if due {
 				d.answerPreloadChange(checks.PreloadEntryFinding())
 			}
 		}
@@ -67,11 +71,16 @@ func (d *Daemon) finishPreloadCheck() {
 }
 
 func (d *Daemon) answerPreloadChange(f alert.Finding) {
-	rules, err := d.store.LoadSuppressionsChecked()
+	rules, err := d.store.SuppressionsForResponse()
+	cfg := d.currentCfg()
 	if err != nil {
+		if checks.PreloadRemovalEnabled(cfg) {
+			if paused := checks.SuppressionsPause(checks.ResponseConfig(cfg, d.store), err, nil); paused != nil {
+				d.enqueueScanAlerts([]alert.Finding{*paused}, "preload response")
+			}
+		}
 		return
 	}
-	cfg := d.currentCfg()
 	if !checks.PreloadRemovalEnabled(cfg) || d.store.IsSuppressed(f, rules) {
 		checks.AcceptPreloadEntries(d.store)
 		return

@@ -286,15 +286,32 @@ func TestHardeningAuditSuppressedLossIsLeftAlone(t *testing.T) {
 
 func TestHardeningAuditUnreadableSuppressionsBlockReapply(t *testing.T) {
 	h := newDriftHost(t)
-	h.set(driftPass("ssh_use_dns"))
+	h.set(driftPass("ssh_use_dns"), driftPass("ssh_port"))
 	h.operatorApplied("ssh_use_dns")
 	h.run()
 	if err := os.WriteFile(filepath.Join(h.dir, "suppressions.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.set(driftFail("ssh_use_dns"))
-	if lost, _ := h.run(); len(h.applied) != 0 || len(lost) != 1 {
-		t.Fatalf("applied %v, lost %v", h.applied, lost)
+	h.set(driftFail("ssh_port"))
+	if lost, notices := h.run(); len(h.applied) != 0 || len(lost) != 1 || len(notices) != 0 {
+		t.Fatalf("without an operator fix: applied %v, lost %v, notices %v", h.applied, lost, notices)
+	}
+	h.set(driftPass("ssh_port"), driftFail("ssh_use_dns"))
+	lost, notices := h.run()
+	if len(h.applied) != 0 || len(lost) != 1 || lost[0].DedupKey != "ssh_use_dns" || len(notices) != 1 || notices[0].Check != "auto_response_paused" || notices[0].DedupKey != "suppressions" {
+		t.Fatalf("applied %v, lost %v, notices %v", h.applied, lost, notices)
+	}
+	if lost, notices = h.run(); len(h.applied) != 0 || len(lost) != 1 || len(notices) != 0 {
+		t.Fatalf("repeat: applied %v, lost %v, notices %v", h.applied, lost, notices)
+	}
+	if got := loadHardeningDrift(h.st)["ssh_use_dns"].Reapplied; len(got) != 0 {
+		t.Fatalf("unreadable rules spent attempts: %v", got)
+	}
+	if err := h.st.SaveSuppressions(nil); err != nil {
+		t.Fatal(err)
+	}
+	if lost, acted := h.run(); len(h.applied) != 1 || len(lost) != 0 || len(acted) != 1 || acted[0].Check != "auto_response" {
+		t.Fatalf("after repair: applied %v, lost %v, actions %v", h.applied, lost, acted)
 	}
 }
 

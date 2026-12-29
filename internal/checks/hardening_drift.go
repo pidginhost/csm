@@ -113,10 +113,14 @@ func CheckHardeningAudit(ctx context.Context, cfg *config.Config, st *state.Stor
 	drift.observe(report.Results, hardeningDriftNow())
 
 	var findings []alert.Finding
-	if tried := drift.reapply(ctx, cfg, st, report.Results); len(tried) > 0 {
+	tried, paused := drift.reapply(ctx, cfg, st, report.Results)
+	if len(tried) > 0 {
 		report = hardeningDriftAudit(cfg)
 		drift.observe(report.Results, hardeningDriftNow())
 		findings = drift.settle(tried)
+	}
+	if paused != nil {
+		findings = append(findings, *paused)
 	}
 
 	if db := store.Global(); db != nil {
@@ -255,7 +259,7 @@ func hardeningBlocked(cfg *config.Config, name string) string {
 	return ""
 }
 
-func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *state.Store, results []store.AuditResult) map[string]hardeningAttempt {
+func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *state.Store, results []store.AuditResult) (map[string]hardeningAttempt, *alert.Finding) {
 	targets := make(map[string][]string)
 	for _, r := range results {
 		h := d[r.Name]
@@ -268,15 +272,18 @@ func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *sta
 	for category, all := range targets {
 		for batch := range slices.Chunk(all, hardeningApplyMaxNames) {
 			if ctx.Err() != nil {
-				return tried
+				return tried, nil
 			}
-			names, prior := d.reserve(cfg, st, batch)
+			names, prior, rulesErr := d.reserve(cfg, st, batch)
+			if rulesErr != nil {
+				return tried, suppressionsPause(st.Directory(), rulesErr)
+			}
 			if len(names) == 0 {
 				continue
 			}
 			if ctx.Err() != nil {
 				d.uncount(prior, "")
-				return tried
+				return tried, nil
 			}
 			// Hold the lock for each worker's full lifetime even if
 			// the scan times out midway through a change.
@@ -302,22 +309,18 @@ func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *sta
 			}
 		}
 	}
-	return tried
+	return tried, nil
 }
 
 // reserve checks permission and persists attempts for just the next worker.
 // A failure or restart must not spend the budget of later batches.
-func (d hardeningDrift) reserve(cfg *config.Config, st *state.Store, batch []string) ([]string, map[string][]time.Time) {
+func (d hardeningDrift) reserve(cfg *config.Config, st *state.Store, batch []string) ([]string, map[string][]time.Time, error) {
 	recorded, err := HardeningUndoNames()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hardening_audit: listing undo records: %v\n", err)
-		return nil, nil
+		return nil, nil, nil
 	}
-	suppressions, err := st.LoadSuppressionsChecked()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "hardening_audit: reading suppression rules, no fix applied: %v\n", err)
-		return nil, nil
-	}
+	suppressions, rulesErr := st.SuppressionsForResponse()
 	var names []string
 	prior := make(map[string][]time.Time)
 	now := hardeningDriftNow()
@@ -334,6 +337,10 @@ func (d hardeningDrift) reserve(cfg *config.Config, st *state.Store, batch []str
 			h.stop()
 			continue
 		}
+		if rulesErr != nil {
+			// Only a fix that would have run needs the shared pause notice.
+			return nil, nil, rulesErr
+		}
 		names = append(names, name)
 		prior[name] = h.Reapplied
 		h.countAttempt(now)
@@ -342,10 +349,10 @@ func (d hardeningDrift) reserve(cfg *config.Config, st *state.Store, batch []str
 		if err := d.save(st); err != nil {
 			fmt.Fprintf(os.Stderr, "hardening_audit: saving the history, no fix applied: %v\n", err)
 			d.uncount(prior, "CSM did not apply this fix again because it could not save its history.")
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
-	return names, prior
+	return names, prior, nil
 }
 
 func (d hardeningDrift) uncount(prior map[string][]time.Time, note string) {

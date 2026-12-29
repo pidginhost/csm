@@ -247,8 +247,9 @@ func TestSuppressionKeepsPHPFreezeGated(t *testing.T) {
 			psw := newPerScriptWindow()
 			psw.getOrCreate("k:/p", "").recordActive("11abcdefghij1234", time.Now(), "")
 			var args [][]string
-			d.autoFreezer = newAutoFreezer(psw, cfg, t.TempDir(), "/usr/sbin/exim",
+			freezer := newAutoFreezer(psw, cfg, t.TempDir(), "/usr/sbin/exim",
 				&fakeRunner{onRun: func() {}, recordArgs: &args}, &fakeAuditor{}, nil, neverDryRun)
+			d.autoFreezer.Store(freezer)
 			d.dispatchBatch([]alert.Finding{{
 				Check: "email_php_relay_abuse", Path: "header", ScriptKey: "k:/p",
 				Severity: alert.Critical, Message: "PHP relay abuse", Details: suppressedDetailsMarker,

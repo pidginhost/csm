@@ -262,8 +262,7 @@ func (c *ControlListener) handleTierRun(argsRaw json.RawMessage) (any, error) {
 func (c *ControlListener) recordTierRunFindings(cfg *config.Config, findings []alert.Finding, purgeChecks []string, coverage *state.ScanCoverage, live, alerts bool) {
 	checks.StoreLatestScanFindingsWithCoverage(c.d.store, purgeChecks, findings, coverage)
 	if live {
-		c.d.applyWPCronAutoFix(cfg, findings)
-		actions := c.d.removePrivilegeBits(cfg, findings)
+		actions := c.d.applyScanResponses(cfg, findings)
 		if alerts {
 			findings = slices.Concat(findings, actions)
 		} else if len(actions) > 0 {
