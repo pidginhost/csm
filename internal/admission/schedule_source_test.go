@@ -29,6 +29,215 @@ func TestScheduleCountsRemainingSourceMembers(t *testing.T) {
 	}
 }
 
+// On a size turn the two previews neither lead their source nor count
+// toward its size. On the following age turn the older preview is due.
+func TestScheduleMixedSourceSizeTurn(t *testing.T) {
+	for _, borrow := range []bool{false, true} {
+		for _, peer := range []bool{false, true} {
+			t.Run(fmt.Sprintf("borrow=%t/peer=%t", borrow, peer), func(t *testing.T) {
+				items := []ScheduleItem{
+					sourceItem("preview", "mixed", 5*time.Hour),
+					sourceItem("preview-2", "mixed", 4*time.Hour),
+					sourceItem("charged", "mixed", 0),
+				}
+				items[0].CeilingCost, items[1].CeilingCost = 0, 0
+				if peer {
+					items = append(items, sourceItem("older", "peer", 3*time.Hour), sourceItem("other", "peer", time.Hour))
+				}
+				lim := ScheduleLimits{General: 2, Members: 2}
+				if borrow {
+					// Challenges still spend history when the ceiling is empty.
+					lim.General, lim.GeneralBytes = 0, 2
+					for i := range items {
+						items[i].Bytes, items[i].CeilingCost = items[i].CeilingCost, 0
+					}
+				}
+				st := ScheduleState{}
+				st.Rings[ringC3].Scopes = map[string]ScopeTurn{"s": {Severity: 5}}
+				picks, _ := mustSchedule(t, items, st, lim)
+				if got := picked(picks); !slices.Equal(got, []string{"charged", "preview"}) {
+					t.Fatalf("size then age = %v, want charged then preview", got)
+				}
+			})
+		}
+	}
+}
+
+// While another scope holds the ceiling, a single source can have both
+// history-paying borrowers and previews. Repeating the size turn would
+// keep the older preview waiting as long as challenges keep arriving.
+func TestScheduleMixedBorrowersRotateWithinSource(t *testing.T) {
+	held := sourceItem("held", "blocks", time.Hour)
+	held.Scope = "a"
+	block := sourceItem("block", "mixed", 3*time.Hour)
+	preview := sourceItem("preview", "mixed", 2*time.Hour)
+	preview.CeilingCost = 0
+	first := sourceItem("first", "mixed", time.Hour)
+	second := sourceItem("second", "mixed", 0)
+	first.CeilingCost, second.CeilingCost = 0, 0
+	first.Bytes, second.Bytes = 1, 1
+	st := ScheduleState{}
+	st.Rings[ringC3].Scopes = map[string]ScopeTurn{"s": {Severity: 5}}
+	items := []ScheduleItem{held, block, preview, first, second}
+	picks, st := mustSchedule(t, items, st, ScheduleLimits{Members: 2, GeneralBytes: 2})
+	if got := picked(picks); !slices.Equal(got, []string{"first", "preview"}) || st.GeneralHold == nil || st.GeneralHold.ID != held.ID {
+		t.Fatalf("borrowed turns = %v, hold = %+v, want first then preview with held parked", got, st.GeneralHold)
+	}
+	// A new singleton would win by size. The block is owed the age turn
+	// it lent to the preview before the refill.
+	arrival := sourceItem("arrival", "other", 0)
+	picks, _ = mustSchedule(t, []ScheduleItem{held, block, second, arrival}, st, ScheduleLimits{General: 2, Members: 2, GeneralBytes: 1})
+	if got := picked(picks); !slices.Equal(got, []string{"held", "block"}) {
+		t.Fatalf("refill = %v, want held then block", got)
+	}
+}
+
+// A preview becoming ready cannot take the charged member's earned
+// history when its ceiling runs out. It can borrow the lane immediately.
+func TestScheduleMixedSourceKeepsHeldSizeTurn(t *testing.T) {
+	paid := sourceItem("paid", "mixed", time.Hour)
+	paid.Bytes = HistoryQuantum
+	st := ScheduleState{}
+	st.Rings[ringC3].Scopes = map[string]ScopeTurn{"s": {Severity: 5}}
+	picks, st := mustSchedule(t, []ScheduleItem{paid}, st, ScheduleLimits{General: 1, Members: 1})
+	earned := ScopeTurn{Severity: 5, Deficit: 1, Bytes: HistoryQuantum}
+	if len(picks) != 0 || st.Rings[ringC3].Held != paid.Scope || st.Rings[ringC3].Scopes[paid.Scope] != earned {
+		t.Fatalf("history wait = %v, ring = %+v", picks, st.Rings[ringC3])
+	}
+
+	preview := sourceItem("preview", "mixed", 2*time.Hour)
+	preview.CeilingCost = 0
+	picks, st = mustSchedule(t, []ScheduleItem{paid, preview}, st, ScheduleLimits{Members: 1})
+	hold := st.GeneralHold
+	if !slices.Equal(picked(picks), []string{"preview"}) || hold == nil || hold.ID != paid.ID || hold.Slot != 5 || hold.Turn != earned || st.Rings[ringC3].Held != "" {
+		t.Fatalf("loan = %v, hold = %+v, ring = %+v", picks, hold, st.Rings[ringC3])
+	}
+
+	// With the paid member blocked, every turn can serve previews.
+	paid.BlockedGeneral = true
+	a, b := sourceItem("a", "mixed", time.Hour), sourceItem("b", "mixed", time.Minute)
+	lone := sourceItem("lone", "other", 0)
+	a.CeilingCost, b.CeilingCost, lone.CeilingCost = 0, 0, 0
+	picks, st = mustSchedule(t, []ScheduleItem{paid, a, b, lone}, st, wide)
+	if got := picked(picks); !slices.Equal(got, []string{"lone", "a", "b"}) || st.GeneralHold == nil || *st.GeneralHold != *hold {
+		t.Fatalf("blocked turn = %v, hold = %+v", got, st.GeneralHold)
+	}
+	paid.BlockedGeneral = false
+	picks, st = mustSchedule(t, []ScheduleItem{paid, sourceItem("older", "other", 3*time.Hour)}, st, ScheduleLimits{General: 1, GeneralBytes: HistoryQuantum, Members: 1})
+	if !slices.Equal(picked(picks), []string{"paid"}) || st.GeneralHold != nil {
+		t.Fatalf("refill = %v, hold = %+v", picks, st.GeneralHold)
+	}
+}
+
+// A lane can have both a parked block and a separate history promise.
+// Neither needs to give up its turn for an uncharged peer to run.
+func TestSchedulePreviewWithBothHolds(t *testing.T) {
+	parked := sourceItem("parked", "blocks", time.Hour)
+	parked.Scope = "a"
+	paid := sourceItem("paid", "blocks", time.Minute)
+	paid.Bytes = HistoryQuantum
+	first := sourceItem("first", "previews", time.Hour)
+	first.CeilingCost = 0
+	picks, st := mustSchedule(t, []ScheduleItem{parked, paid, first}, ScheduleState{}, ScheduleLimits{Members: 1})
+	if !slices.Equal(picked(picks), []string{"first"}) || st.GeneralHold == nil || st.GeneralHold.ID != parked.ID {
+		t.Fatalf("initial loan = %v, hold = %+v", picks, st.GeneralHold)
+	}
+	parked.BlockedGeneral = true
+	picks, st = mustSchedule(t, []ScheduleItem{parked, paid}, st, ScheduleLimits{General: 1, Members: 1})
+	if len(picks) != 0 || st.GeneralHold == nil || st.Rings[ringC3].Held != paid.Scope {
+		t.Fatalf("independent promises = %v, state = %+v", picks, st)
+	}
+	parked.BlockedGeneral = false
+	preview := sourceItem("preview", "previews", time.Hour)
+	preview.CeilingCost = 0
+	picks, next := mustSchedule(t, []ScheduleItem{parked, paid, preview}, st, ScheduleLimits{Members: 1})
+	if !slices.Equal(picked(picks), []string{"preview"}) || next.GeneralHold == nil || *next.GeneralHold != *st.GeneralHold {
+		t.Fatalf("second loan = %v, state = %+v", picks, next)
+	}
+	if ring := next.Rings[ringC3]; ring.Held != paid.Scope || ring.Scopes[paid.Scope] != st.Rings[ringC3].Scopes[paid.Scope] {
+		t.Fatalf("second loan spent the history promise: %+v", ring)
+	}
+	picks, _ = mustSchedule(t, []ScheduleItem{parked, paid}, next, ScheduleLimits{General: 2, GeneralBytes: HistoryQuantum, Members: 2})
+	if got := picked(picks); !slices.Equal(got, []string{"paid", "parked"}) {
+		t.Fatalf("refill = %v, want paid then parked", got)
+	}
+}
+
+// A storage wait can outlast a preview. Serving it during that wait must
+// leave the charged size turn intact for the first refill.
+func TestSchedulePreviewDuringSizeTurnStorageWait(t *testing.T) {
+	for _, lane := range []Lane{LaneGeneral, LaneDirect, LaneCorroborated} {
+		for _, path := range []string{"history", "recovery", "borrowed", "parked"} {
+			t.Run(fmt.Sprintf("%s/%s", lane, path), func(t *testing.T) {
+				r := ringC3
+				switch lane {
+				case LaneDirect:
+					r = ringDirect
+				case LaneCorroborated:
+					r = ringCorroborated
+				}
+				item := func(id, source string, age time.Duration) ScheduleItem {
+					it := sourceItem(id, source, age)
+					it.Direct, it.Corroborated = lane == LaneDirect, lane == LaneCorroborated
+					it.BlockedGeneral = lane != LaneGeneral
+					return it
+				}
+				old := item("old", "burst", 3*time.Hour)
+				peer := item("peer", "burst", 2*time.Hour)
+				small := item("small", "blocks", time.Minute)
+				preview := item("preview", "preview", time.Hour)
+				preview.CeilingCost = 0
+				small.Bytes = HistoryQuantum
+				lim := ScheduleLimits{Members: 1, General: 1, Reserved: 1}
+				if path == "recovery" {
+					small.Bytes, small.Recovery = 0, HistoryQuantum
+				}
+				if path == "borrowed" {
+					lim.General, lim.Reserved = 0, 0
+					small.CeilingCost = 0
+					old.CeilingCost, peer.CeilingCost = 0, 0
+					old.Bytes, peer.Bytes = 1, 1
+				}
+				st := ScheduleState{}
+				st.Rings[r].Scopes = map[string]ScopeTurn{"s": {Severity: 5}}
+				items := []ScheduleItem{small, old, peer}
+				if path == "parked" {
+					loan := item("loan", "loan", 0)
+					loan.CeilingCost = 0
+					picks, next := mustSchedule(t, append(items, loan), st, ScheduleLimits{Members: 1})
+					if !slices.Equal(picked(picks), []string{"loan"}) {
+						t.Fatalf("initial loan = %v", picks)
+					}
+					st = next
+				}
+				// Neither the history nor the recovery promise can be lent.
+				waiting := item("waiting", "burst", 4*time.Hour)
+				waiting.CeilingCost, waiting.Recovery = 0, 1
+				picks, st := mustSchedule(t, append(items, preview, waiting), st, lim)
+				if !slices.Equal(picked(picks), []string{"preview"}) || picks[0].Lane != lane {
+					t.Fatalf("storage wait = %v, want preview on %s", picks, lane)
+				}
+				if path == "parked" {
+					hold := st.GeneralHold
+					if lane != LaneGeneral {
+						hold = st.ReservedHold
+					}
+					if hold == nil || hold.ID != small.ID || hold.Slot != 5 || hold.Turn.Deficit != 1 || hold.Turn.Bytes != small.Bytes {
+						t.Fatalf("lost the parked size turn: %+v", hold)
+					}
+				} else if st.Rings[r].Held != "s" || st.Rings[r].Scopes["s"] != (ScopeTurn{Severity: 5, Deficit: 1, Bytes: small.Bytes}) {
+					t.Fatalf("lost the charged size turn: %+v", st.Rings[r])
+				}
+				lim.GeneralBytes, lim.ReservedBytes, lim.RecoveryBytes = HistoryQuantum, HistoryQuantum, HistoryQuantum
+				picks, _ = mustSchedule(t, items, st, lim)
+				if !slices.Equal(picked(picks), []string{"small"}) || picks[0].Lane != lane {
+					t.Fatalf("refill = %v, want small on %s", picks, lane)
+				}
+			})
+		}
+	}
+}
+
 // A reserved pick can shrink a general source by taking a member directly
 // or spending the last range share available to its peers.
 func TestScheduleSourceSizeAfterReservedPick(t *testing.T) {

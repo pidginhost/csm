@@ -127,7 +127,10 @@ func (s *scheduler) resumePaid(reserved bool) {
 	}
 }
 
-func (s *scheduler) historyHeld(reserved bool) (held, charged bool) {
+// A history promise that also needs ceiling credit can only lend to
+// uncharged peers. Return its ring, or -1 if there is no such promise.
+func (s *scheduler) historyHeld(reserved bool) (held bool, chargedRing int) {
+	chargedRing = -1
 	first, last := ringC1, ringC3
 	if reserved {
 		first, last = ringDirect, ringCorroborated
@@ -136,13 +139,15 @@ func (s *scheduler) historyHeld(reserved bool) (held, charged bool) {
 		if scope := s.st.Rings[r].Held; scope != "" {
 			if it, _ := s.head(r, scope, false); it != nil {
 				held = true
-				charged = charged || it.CeilingCost > 0
+				if it.CeilingCost > 0 {
+					chargedRing = r
+				}
 			} else {
 				s.st.Rings[r].Held = ""
 			}
 		}
 	}
-	return held, charged
+	return held, chargedRing
 }
 
 // serveHeld spends the suspended head's own fair credits; borrowing never
@@ -153,7 +158,8 @@ func (s *scheduler) serveHeld(h **CeilingHold, it *ScheduleItem, bytes, recovery
 		hold.Turn.earn(it)
 	}
 	if uint64(it.Bytes) > bytes || uint64(it.Recovery) > recovery {
-		return nil, true
+		peer := s.lendSizeTurn(int(hold.Ring), hold.Scope, hold.Slot)
+		return peer, peer == nil
 	}
 	s.resumePaid(hold.Ring >= ringDirect)
 	ring := &s.st.Rings[hold.Ring]
@@ -173,12 +179,43 @@ func (s *scheduler) serveHeld(h **CeilingHold, it *ScheduleItem, bytes, recovery
 	return it, false
 }
 
+// A storage promise belongs to the scope's current head, even when
+// the lane is serving only borrowers.
+func (s *scheduler) storageWait(r int, borrowing bool) (*ScheduleItem, Lane, bool) {
+	scope := s.st.Rings[r].Held
+	_, slot := s.head(r, scope, borrowing)
+	it := s.lendSizeTurn(r, scope, slot)
+	if it == nil {
+		return nil, 0, true
+	}
+	switch r {
+	case ringDirect:
+		return it, LaneDirect, false
+	case ringCorroborated:
+		return it, LaneCorroborated, false
+	}
+	return it, LaneGeneral, false
+}
+
+// A size turn can wait longer for storage than a preview can stay queued.
+// Serve the oldest uncharged peer without spending the held turn, its
+// credits or any of the storage it needs.
+func (s *scheduler) lendSizeTurn(r int, scope string, slot uint8) *ScheduleItem {
+	if slot%2 == 0 {
+		return nil
+	}
+	sources := s.rings[r][scope][severityPattern[slot]]
+	return firstOf(sources, false, func(it *ScheduleItem) bool {
+		return it.uncharged() && it.Recovery == 0 && s.available(it, r >= ringDirect, true)
+	})
+}
+
 // borrow serves only zero-demand work. It uses the same fair rotations and
 // finite history, recovery and member bounds as ordinary work.
 func (s *scheduler) borrow(reserved bool, bytes, recovery uint64) (*ScheduleItem, Lane, bool) {
-	if _, charged := s.historyHeld(reserved); charged {
+	if _, r := s.historyHeld(reserved); r >= 0 {
 		// Filtering to challenges cannot change the owner of earned bytes.
-		return nil, 0, true
+		return s.storageWait(r, false)
 	}
 	if reserved {
 		order := []int{ringDirect, ringCorroborated}
@@ -189,7 +226,7 @@ func (s *scheduler) borrow(reserved bool, bytes, recovery uint64) (*ScheduleItem
 			it, blocked := s.serve(r, 0, 0, bytes, recovery)
 			if blocked {
 				s.st.NextCorroborated = r == ringCorroborated
-				return nil, 0, true
+				return s.storageWait(r, true)
 			}
 			if it != nil {
 				s.st.NextCorroborated = r == ringDirect
@@ -203,10 +240,11 @@ func (s *scheduler) borrow(reserved bool, bytes, recovery uint64) (*ScheduleItem
 	} else {
 		for k := uint8(0); k < patternSlots; k++ {
 			slot := (s.st.ClassSlot + k) % patternSlots
-			it, blocked := s.serve(int(classPattern[slot])-1, 0, 0, bytes, recovery)
+			r := int(classPattern[slot]) - 1
+			it, blocked := s.serve(r, 0, 0, bytes, recovery)
 			if blocked {
 				s.st.ClassSlot = slot
-				return nil, 0, true
+				return s.storageWait(r, true)
 			}
 			if it != nil {
 				s.st.ClassSlot = (slot + 1) % patternSlots
@@ -223,7 +261,7 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 		h = &s.st.ReservedHold
 	}
 	owed := s.held(h, items)
-	history, chargedHistory := s.historyHeld(reserved)
+	history, chargedRing := s.historyHeld(reserved)
 	if owed != nil && owed.CeilingCost <= budget && !history {
 		it, blocked := s.serveHeld(h, owed, bytes, recovery)
 		lane := LaneGeneral
@@ -286,7 +324,7 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 	}
 	// A ceiling promise stops other charged work taking its remainder.
 	// A head above this call's entire budget does not stop affordable peers.
-	if budget == 0 || (owed != nil && owed.CeilingCost <= fullBudget && !chargedHistory) {
+	if budget == 0 || (owed != nil && owed.CeilingCost <= fullBudget && chargedRing < 0) {
 		return s.borrow(reserved, bytes, recovery)
 	}
 	var order []int
@@ -309,7 +347,7 @@ func (s *scheduler) lane(items []ScheduleItem, reserved bool, budget, fullBudget
 				s.st.ClassSlot = (s.st.ClassSlot + uint8(k)) % patternSlots
 			}
 			if it == nil {
-				return nil, 0, true
+				return s.storageWait(r, false)
 			}
 			if !s.freeReady(items, reserved) {
 				return nil, 0, true

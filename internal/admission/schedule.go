@@ -69,8 +69,8 @@ var severityPattern = [patternSlots]Severity{SeverityCritical, SeverityCritical,
 type ScheduleItem struct {
 	ID    CandidateID
 	Scope string
-	// Source groups work one detector and entry asked for. Every second
-	// turn of a severity goes to the source with the fewest ready members.
+	// Source groups work one detector and entry asked for. Size turns
+	// count only charged members while any are eligible.
 	Source       string
 	Tier         Tier
 	Direct       bool
@@ -98,6 +98,10 @@ type ScheduleItem struct {
 
 func (it ScheduleItem) readyOn(reserved bool) bool {
 	return it.Ready && ((!reserved && !it.BlockedGeneral) || (reserved && !it.BlockedReserved))
+}
+
+func (it *ScheduleItem) uncharged() bool {
+	return it.CeilingCost == 0 && it.Bytes == 0
 }
 
 // Answer is an outside answer a queued candidate waits on, such as the
@@ -320,33 +324,34 @@ func (s *scheduler) available(it *ScheduleItem, reserved, borrowing bool) bool {
 // Count at the turn, since earlier picks on either lane can remove a
 // member or exhaust the range share of other members of its source.
 func (s *scheduler) first(sources readySources, slot uint8, reserved, borrowing bool) *ScheduleItem {
-	bySize := slot%2 == 1 && len(sources) > 1
-	if bySize && !borrowing {
-		// Uncharged work is often the smallest source, but nothing it needs
-		// runs out in a burst. It is served by age, or once no charged work
-		// is left, so that these turns go to blocks.
-		if it := s.firstOf(sources, bySize, true, reserved, borrowing); it != nil {
-			return it
-		}
+	available := func(it *ScheduleItem) bool { return s.available(it, reserved, borrowing) }
+	if slot%2 == 0 {
+		return firstOf(sources, false, available)
 	}
-	return s.firstOf(sources, bySize, false, reserved, borrowing)
+	// Even a lone source can mix previews with charged work. Borrowing
+	// excludes ceiling costs, but a borrower can still spend history.
+	charged := func(it *ScheduleItem) bool { return !it.uncharged() && available(it) }
+	if it := firstOf(sources, true, charged); it != nil {
+		return it
+	}
+	return firstOf(sources, true, available)
 }
 
-func (s *scheduler) firstOf(sources readySources, bySize, charged, reserved, borrowing bool) *ScheduleItem {
+func firstOf(sources readySources, bySize bool, eligible func(*ScheduleItem) bool) *ScheduleItem {
 	var best *ScheduleItem
 	fewest := 0
 	for _, list := range sources {
 		var oldest *ScheduleItem
 		count := 0
 		for _, it := range list {
-			if !s.available(it, reserved, borrowing) || (charged && it.CeilingCost == 0 && it.Bytes == 0) {
+			if !eligible(it) {
 				continue
 			}
 			if oldest == nil {
 				oldest = it
 			}
 			count++
-			if !bySize || (best != nil && count > fewest) {
+			if !bySize || len(sources) == 1 || (best != nil && count > fewest) {
 				break
 			}
 		}
@@ -357,17 +362,26 @@ func (s *scheduler) firstOf(sources readySources, bySize, charged, reserved, bor
 	return best
 }
 
-// Borrowers need the turn cursor when more than one severity or source
-// can use it. A single group always serves its members in age order.
+// Borrowers need the cursor to rotate between severities or sources.
+// Even one source needs it when size turns skip its older previews.
 func (s *scheduler) competingBorrowers(m *scopeMembers, reserved bool) bool {
-	seen := false
+	var first *ScheduleItem
 	for _, sources := range m {
 		for _, list := range sources {
-			if slices.ContainsFunc(list, func(peer *ScheduleItem) bool { return s.available(peer, reserved, true) }) {
-				if seen {
+			for _, peer := range list {
+				if !s.available(peer, reserved, true) {
+					continue
+				}
+				if first == nil {
+					first = peer
+					continue
+				}
+				if first.Source != peer.Source || first.Tier.Severity != peer.Tier.Severity {
 					return true
 				}
-				seen = true
+				if peer.Tier.Severity != SeverityWarning && first.uncharged() != peer.uncharged() {
+					return true
+				}
 			}
 		}
 	}
@@ -471,7 +485,8 @@ func (s *scheduler) serve(r int, budget, fullBudget uint32, bytes, recovery uint
 // empty class's turn to the next class with work. Inside a ring, verified
 // scopes rotate, a scope serves Critical:High:Warning 4:2:1, and a severity
 // serves its oldest candidate, or on every second turn the oldest of the
-// source with the fewest waiting. No candidate is picked twice. The returned
+// source with the fewest waiting. These size turns prefer work that spends
+// ceiling or history credit. No candidate is picked twice. The returned
 // state keeps turns only for scopes that still have work in a ring.
 func Schedule(items []ScheduleItem, st ScheduleState, lim ScheduleLimits) ([]Pick, ScheduleState, error) {
 	if lim.Members < 1 || lim.Members > MaxBatchMembers {
