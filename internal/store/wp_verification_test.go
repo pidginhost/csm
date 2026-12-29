@@ -112,12 +112,12 @@ func TestWPVerificationKeepsOnlyRowsOfUnreadDirectories(t *testing.T) {
 		scope      string
 		after      time.Duration
 		discovered map[string]string
-		unread     []string
+		unread     []WPDiscoveryGap
 		rows       []string
 		reported   []string
 	}{
 		{discovered: paths, rows: []string{link, beside, below, gone}, reported: []string{gone}},
-		{after: 2 * time.Hour, unread: []string{link + "/", odd}, rows: []string{link, below}, reported: []string{link, odd}},
+		{after: 2 * time.Hour, unread: []WPDiscoveryGap{{Path: link + "/"}, {Path: odd}}, rows: []string{link, below}, reported: []string{link, odd}},
 		// Neither one account nor an older scan replaces what the host scan saw.
 		{after: 3 * time.Hour, scope: "bob", rows: []string{link, below}, reported: []string{link, odd}},
 		{after: time.Hour, rows: []string{link, below}, reported: []string{link, odd}},
@@ -127,14 +127,17 @@ func TestWPVerificationKeepsOnlyRowsOfUnreadDirectories(t *testing.T) {
 			t.Fatal(updateErr)
 		}
 		rows, readErr := db.WPVerification("plugins")
-		unread, unreadErr := db.UnreadPluginSites()
+		gaps, unreadErr := db.PluginDiscoveryGaps()
+		if len(gaps.Skipped) != 0 {
+			t.Errorf("read errors reported as search limits: %v", gaps.Skipped)
+		}
 		if readErr != nil || unreadErr != nil {
 			t.Fatal(readErr, unreadErr)
 		}
 		if got := slices.Sorted(maps.Keys(rows)); !slices.Equal(got, slices.Sorted(slices.Values(step.rows))) {
 			t.Errorf("step %d: rows of %q, want %q", i, got, step.rows)
 		}
-		if got := slices.Sorted(maps.Keys(unread)); !slices.Equal(got, step.reported) {
+		if got := slices.Sorted(maps.Keys(gaps.Unread)); !slices.Equal(got, step.reported) {
 			t.Errorf("step %d: unread %q, want %q", i, got, step.reported)
 		}
 	}
@@ -153,7 +156,11 @@ func TestWPVerificationUnreadDirectoryDoesNotDiscardPendingAttempts(t *testing.T
 				for path := range paths {
 					results[path] = WPVerificationResult{State: "unverified"}
 				}
-				if err := db.UpdateWPVerification("plugins", start.Add(time.Duration(tick)*time.Minute), account, paths, results, true, unread...); err != nil {
+				var gaps []WPDiscoveryGap
+				for _, path := range unread {
+					gaps = append(gaps, WPDiscoveryGap{Path: path})
+				}
+				if err := db.UpdateWPVerification("plugins", start.Add(time.Duration(tick)*time.Minute), account, paths, results, true, gaps...); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -186,19 +193,19 @@ func TestWPVerificationLateHostPreservesUnreadAccountHistory(t *testing.T) {
 		map[string]WPVerificationResult{site: {State: "verified"}, other: {State: "verified"}}, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateWPVerification("plugins", at.Add(2*time.Minute), "alice", nil, nil, true, site); err != nil {
+	if err := db.UpdateWPVerification("plugins", at.Add(2*time.Minute), "alice", nil, nil, true, WPDiscoveryGap{Path: site}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateWPVerification("plugins", at.Add(time.Minute), "", nil, nil, true, "/home/bob/shop"); err != nil {
+	if err := db.UpdateWPVerification("plugins", at.Add(time.Minute), "", nil, nil, true, WPDiscoveryGap{Path: "/home/bob/shop"}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := db.WPVerification("plugins")
 	if err != nil || len(rows) != 1 || rows[site].State != "verified" || !rows[site].AttemptAt.Equal(at) {
 		t.Errorf("late host erased newer scoped evidence: %+v, %v", rows, err)
 	}
-	unread, err := db.UnreadPluginSites()
-	if err != nil || !maps.Equal(unread, map[string]bool{"/home/bob/shop": true}) {
-		t.Errorf("scoped gaps replaced host gaps: %v, %v", unread, err)
+	gaps, err := db.PluginDiscoveryGaps()
+	if err != nil || !maps.Equal(gaps.Unread, map[string]bool{"/home/bob/shop": true}) {
+		t.Errorf("scoped gaps replaced host gaps: %v, %v", gaps, err)
 	}
 }
 
@@ -207,11 +214,11 @@ func TestWPVerificationWideningUnreadRootKeepsEarlierRemovalTimes(t *testing.T) 
 	const home = "/home/alice"
 	const shop, blog = home + "/shop", home + "/blog"
 	at := time.Now()
-	if err := db.UpdateWPVerification("plugins", at.Add(time.Minute), "", nil, nil, true, shop); err != nil {
+	if err := db.UpdateWPVerification("plugins", at.Add(time.Minute), "", nil, nil, true, WPDiscoveryGap{Path: shop}); err != nil {
 		t.Fatal(err)
 	}
 	for i, child := range []string{blog, home + "/new"} {
-		if err := db.UpdateWPVerification("plugins", at.Add(time.Duration(i+2)*time.Minute), "", nil, nil, true, home, child); err != nil {
+		if err := db.UpdateWPVerification("plugins", at.Add(time.Duration(i+2)*time.Minute), "", nil, nil, true, WPDiscoveryGap{Path: home}, WPDiscoveryGap{Path: child}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -225,9 +232,9 @@ func TestWPVerificationWideningUnreadRootKeepsEarlierRemovalTimes(t *testing.T) 
 	if err != nil || len(rows) != 1 || rows[shop].State != "verified" {
 		t.Fatalf("wider gap lost a pending site or revived a removed one: %v, %v", rows, err)
 	}
-	unread, err := db.UnreadPluginSites()
-	if err != nil || !maps.Equal(unread, map[string]bool{home: true, home + "/new": true}) {
-		t.Fatalf("cached gaps include former directories: %v, %v", unread, err)
+	gaps, err := db.PluginDiscoveryGaps()
+	if err != nil || !maps.Equal(gaps.Unread, map[string]bool{home: true, home + "/new": true}) {
+		t.Fatalf("cached gaps include former directories: %v, %v", gaps, err)
 	}
 	// The account can supply new unread names under the same gap forever.
 	// Only the shop has an earlier boundary than the rest of the account.
@@ -237,5 +244,70 @@ func TestWPVerificationWideningUnreadRootKeepsEarlierRemovalTimes(t *testing.T) 
 	}
 	if len(saved.Prior[""]) != 2 {
 		t.Errorf("accumulated redundant discovery times: %v", saved.Prior)
+	}
+}
+
+func TestWPVerificationSkippedSubtreeKeepsItsOwnBoundary(t *testing.T) {
+	db := openTestDB(t)
+	const root = "/home/alice/site\xff"
+	const hidden, read = root + "/blog", root + "/shop"
+	start := time.Now()
+	update := func(tick int, paths map[string]string, results map[string]WPVerificationResult, gaps ...WPDiscoveryGap) {
+		t.Helper()
+		if err := db.UpdateWPVerification("plugins", start.Add(time.Duration(tick)*time.Minute), "", paths, results, true, gaps...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skip := WPDiscoveryGap{Path: root + "/", SkippedFrom: root}
+	update(2, nil, nil, skip)
+	update(4, nil, nil, WPDiscoveryGap{Path: root})
+	update(1, map[string]string{root: "alice", hidden: "alice"}, map[string]WPVerificationResult{
+		root: {State: "unverified"}, hidden: {State: "unverified"},
+	})
+	rows, err := db.WPVerification("plugins")
+	if err != nil || len(rows) != 1 || rows[hidden].Failures != 1 {
+		t.Fatalf("older scan restored the missing parent or lost a child: %v, %v", rows, err)
+	}
+	update(5, map[string]string{read: "alice"}, map[string]WPVerificationResult{read: {State: "verified"}}, skip)
+	gaps, err := db.PluginDiscoveryGaps()
+	if err != nil || !maps.Equal(gaps.Skipped, map[string]string{root + "/": root}) ||
+		!maps.Equal(gaps.Discovered, map[string]bool{read: true}) || len(gaps.Unread) != 0 {
+		t.Errorf("cache changed a limit into a read failure or lost a direct probe: %+v, %v", gaps, err)
+	}
+	// A later interrupted scan found the old site but never ran its
+	// inventory. It cannot certify the previous list in the skipped tree.
+	if updateErr := db.UpdateWPVerification("plugins", start.Add(6*time.Minute), "alice", map[string]string{hidden: "alice"}, nil, false); updateErr != nil {
+		t.Fatal(updateErr)
+	}
+	gaps, err = db.PluginDiscoveryGaps()
+	if err != nil || !maps.Equal(gaps.Discovered, map[string]bool{read: true}) {
+		t.Errorf("unattempted site credited on cache reuse: %+v, %v", gaps, err)
+	}
+	update(7, map[string]string{hidden: "alice"}, map[string]WPVerificationResult{hidden: {State: "unverified"}}, skip)
+	gaps, err = db.PluginDiscoveryGaps()
+	if err != nil || !maps.Equal(gaps.Unread, map[string]bool{hidden: true}) {
+		t.Errorf("new read failure lost inside a skipped folder: %+v, %v", gaps, err)
+	}
+}
+
+func TestWPVerificationSkippedAliasRetiresOnlyItsOwnRow(t *testing.T) {
+	const root, alias = "/home/alice/site", "/home/alice/www"
+	const child = alias + "/blog"
+	db := openTestDB(t)
+	at := time.Now()
+	skip := WPDiscoveryGap{Path: "/home/alice/", SkippedFrom: "/home/alice"}
+	if err := db.UpdateWPVerification("plugins", at, "", map[string]string{root: "alice"},
+		map[string]WPVerificationResult{root: {State: "verified", Aliases: [][]byte{[]byte(alias)}}}, true, skip); err != nil {
+		t.Fatal(err)
+	}
+	// A scan already in flight can finish under the old path. Its child
+	// went unseen by the newer scan and still owns that attempt.
+	if err := db.UpdateWPVerification("plugins", at.Add(-time.Minute), "", map[string]string{alias: "alice", child: "alice"},
+		map[string]WPVerificationResult{alias: {State: "unverified"}, child: {State: "unverified"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.WPVerification("plugins")
+	if err != nil || len(rows) != 2 || rows[child].Failures != 1 || rows[root].State != "verified" {
+		t.Errorf("unexpected rows after a late verification: %v, %v", rows, err)
 	}
 }

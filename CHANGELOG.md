@@ -11,6 +11,21 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CMS scans and rechecks follow operator links to account homes while keeping customer links within the account.
+- CSM reports the last suspicious file change after the cooldown and keeps protecting identical copies without repeating the notification.
+- File alerts held during startup respect dismissals, and past quarantine decisions no longer block PHP checks on newer writes.
+- After restart, queued file rewrites respect newer dismissals and baselines without duplicating alerts in history.
+- Concurrent edits during website configuration cleanup no longer pause automatic file protection for other accounts.
+- CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
+- IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
+- WordPress scans list affected Elementor post IDs and rate scripts from suspicious hosts more severely than scripts from other unfamiliar hosts.
+- JavaScript scans follow computed keyboard event names and flag possible gaps when object conversions or class methods could expose keystrokes.
+- Database scans and rechecks now cover nested CMS sites under both panel and account document roots.
+- CMS findings keep the correct account on newly mapped volumes and stay open while a site alias is unreadable.
+- Accounts can no longer replace PHP Shield on sites served by Apache's PHP module when the lock is enabled.
+- PHP scans now report downloaded text used to define a function's parameters as well as its body.
+- CSM explains why it cannot disable PHP Shield on Apache and keeps registered security plugins active.
+- Unreadable CMS settings now affect only the checks for that CMS at that site.
 - Addresses that resume attacks after each block now qualify for longer blocks by default. Follow the advice from `csm doctor` if your settings prevent longer blocks.
 - An address that guessed or cracked mail passwords no longer gains customer standing from a later mail, webmail or cPanel login.
 - Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
@@ -33,6 +48,12 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - The service audit no longer suggests disabling firewalld.
 - The security update check no longer calls a repository outdated when its last refresh found nothing new.
+- Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.
+- A failed quarantine now counts once when several alerts report the same PHP file change.
+- After a timeout, phishing and exposed-file scans clear fixed findings only for completed accounts and resume with the remaining accounts.
+- Phishing and exposed-file findings stay visible if the daemon shuts down while saving scan progress.
+- WordPress posts whose scripts only print the current date no longer raise an injection alert.
+- Apache sites can enable PHP Shield when other settings load from the same directory.
 - PHP Shield no longer blocks some plugins that keep form data and a fixed callback name in one list.
 - PHP Shield uses less memory when checking large scripts.
 

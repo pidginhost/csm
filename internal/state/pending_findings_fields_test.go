@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -46,6 +47,56 @@ func TestPendingFindingsKeepResponseFields(t *testing.T) {
 	}
 	if replayed[2].BlockTTL != parked[2].BlockTTL {
 		t.Errorf("BlockTTL = %v, want %v", replayed[2].BlockTTL, parked[2].BlockTTL)
+	}
+}
+
+// A newer report can take the place of a rewrite. Whether its own history
+// write succeeded is independent of the rewrite time.
+func TestPendingFindingsKeepRewriteHistoryPrivate(t *testing.T) {
+	st := openTestStore(t)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 123, time.UTC)
+	plain := alert.Finding{Check: "webshell_realtime", FilePath: "/example/index.php", Timestamp: at.Add(time.Second)}
+	rewrite, saved := plain, plain
+	rewrite.FileRewriteAt = at
+	saved.RewriteHistorySaved = true
+	both := rewrite
+	both.RewriteHistorySaved = true
+
+	public, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := []alert.Finding{plain, rewrite, saved, both}
+	seen := make(map[pendingImage]bool)
+	for i := range batch {
+		data, marshalErr := json.Marshal(batch[i])
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		if !bytes.Equal(public, data) {
+			t.Fatalf("report %d exposed rewrite state in public JSON", i)
+		}
+		image := pendingIdentity(batch[i : i+1])
+		if !image.valid || seen[image] {
+			t.Fatalf("report %d has no distinct queue identity", i)
+		}
+		seen[image] = true
+	}
+	if appendErr := st.AppendPendingFindings(batch); appendErr != nil {
+		t.Fatal(appendErr)
+	}
+	got, err := st.TakePendingFindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(batch) {
+		t.Fatalf("replayed %d reports, want %d", len(got), len(batch))
+	}
+	for i := range batch {
+		if !got[i].FileRewriteAt.Equal(batch[i].FileRewriteAt) || got[i].RewriteHistorySaved != batch[i].RewriteHistorySaved {
+			t.Errorf("report %d replayed rewrite time %v and saved %t, want %v and %t", i,
+				got[i].FileRewriteAt, got[i].RewriteHistorySaved, batch[i].FileRewriteAt, batch[i].RewriteHistorySaved)
+		}
 	}
 }
 

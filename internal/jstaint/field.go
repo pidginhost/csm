@@ -4,6 +4,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"unsafe"
 
 	"github.com/tdewolff/parse/v2/js"
@@ -270,6 +271,36 @@ func (o *object) updateIndexes(st *state, v value, strong bool) {
 	}
 }
 
+// Only the last element can be gone. A position below one that surely
+// exists retains both its identity and its known text.
+func (o *object) popIndexes(st *state) {
+	// A push can put the last element in the set of unknown indexes.
+	o.elemMust = false
+	o.elem.known = nameState{}
+	var last uint64
+	for name, f := range o.fields.all {
+		*st.work++
+		if f.must && isArrayIndexName(name) {
+			n, _ := strconv.ParseUint(name, 10, 32)
+			last = max(last, n)
+		}
+	}
+	for name, f := range o.fields.all {
+		*st.work++
+		if !isArrayIndexName(name) {
+			continue
+		}
+		n, _ := strconv.ParseUint(name, 10, 32)
+		if f.must && n < last {
+			continue
+		}
+		v := f.value
+		v.known = nameState{}
+		o.fields.set(st.vars, name, v, false)
+	}
+	o.all = nil
+}
+
 // beforeFieldWrite is beforeWrite for a property of the objects.
 func (a *analysis) beforeFieldWrite(st *state, ids map[allocID]bool, key fieldKey, next value) {
 	if len(a.broken) == 0 || key.name == "" {
@@ -412,6 +443,39 @@ func (a *analysis) skipAccessors(st *state, getters funcSet) {
 	a.unfollowed = a.unfollowed || slices.ContainsFunc(getters, func(fn *funcInfo) bool { return fn.relevant })
 }
 
+// Converting an object can call user code, including a method inherited
+// from its class. Like a skipped getter this can return a key. The default
+// conversion is still followed: the method may be absent on some path, or
+// return the same fields.
+func (a *analysis) noteConversion(st *state, o *object, name string) {
+	var method value
+	own := o.fields.get(name)
+	if own != nil {
+		method = own.value
+	}
+	if (own == nil || !own.must) && len(o.proto.allocs) != 0 {
+		parent, _ := a.inherited(st, o.proto, fieldKeyOfName(name))
+		method = mergeValue(method, parent)
+	}
+	if len(method.fns) == 0 && len(method.getters) == 0 {
+		return
+	}
+	if !a.eventBound {
+		if a.root >= 0 {
+			a.reach.roots[a.root].converts = true
+		}
+		// Before an event exists, only a method that itself handles
+		// keys or sends data matters. Other listeners are common.
+		*st.work += len(method.fns) + len(method.getters)
+		matters := func(fn *funcInfo) bool { return fn.relevant }
+		a.unfollowed = a.unfollowed || slices.ContainsFunc(method.fns, matters) || slices.ContainsFunc(method.getters, matters)
+		return
+	}
+	// A conversion can use its receiver, prototype and closed-over
+	// variables. A key read elsewhere in the bundle need not reach it.
+	a.unfollowed = a.unfollowed || a.relevantValues(st, []value{o.union(st.vars, st.work), o.proto}, true)
+}
+
 type stringifySlot struct {
 	value      value
 	optional   bool
@@ -483,6 +547,7 @@ func (a *analysis) walkStringify(st *state, root allocID) (taintSet, bool) {
 		var values []stringifySlot
 		if o := st.object(ref); o != nil {
 			*st.work += o.size()
+			a.noteConversion(st, o, "toJSON")
 			a.skipGetters(st, o)
 			values = stringifyValues(o)
 		}
@@ -593,12 +658,30 @@ func (a *analysis) walkStringify(st *state, root allocID) (taintSet, bool) {
 // A self-referential element contributes no taint when revisited, but other
 // tainted elements still propagate and the walk always terminates. It is
 // iterative for the same stack-safety reason as serializeStringify.
-func (a *analysis) serializeArray(st *state, v value) taintSet {
+func (a *analysis) serializeArray(st *state, v value, explicitJoin bool) taintSet {
 	var out taintSet
 	done := map[allocID]bool{}
 	stack := make([]allocID, 0, len(v.allocs))
+	elements := func(o *object) {
+		*st.work += o.size()
+		a.skipGetters(st, o)
+		for _, aid := range arrayNeighbors(o, out.include) {
+			if !done[aid] {
+				stack = append(stack, aid)
+			}
+		}
+	}
 	for ref := range v.allocs {
-		stack = append(stack, ref)
+		if explicitJoin {
+			if !a.alive() {
+				return out
+			}
+			// join converts only the elements. The receiver can also
+			// appear as an element and use a custom method there.
+			elements(st.object(ref))
+		} else {
+			stack = append(stack, ref)
+		}
 	}
 	for len(stack) > 0 {
 		if !a.alive() {
@@ -611,23 +694,20 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 		}
 		done[ref] = true
 		o := st.object(ref)
-		if o != nil && o.kind == kindText {
+		if o == nil {
+			continue
+		}
+		a.noteConversion(st, o, "toString")
+		if o.kind == kindText {
 			out.include(o.elem.scalar)
 			continue
 		}
-		if o != nil && o.kind == kindError {
+		if o.kind == kindError {
 			out.include(o.fields.value("message").scalar)
 			continue
 		}
-		if o == nil || !o.array {
-			continue
-		}
-		*st.work += o.size()
-		a.skipGetters(st, o)
-		for _, aid := range arrayNeighbors(o, out.include) {
-			if !done[aid] {
-				stack = append(stack, aid)
-			}
+		if o.array {
+			elements(o)
 		}
 	}
 	return out

@@ -5,16 +5,59 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/health"
+	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
 )
+
+var inspectApacheShield = webserver.InspectApacheShield
+var apacheShieldPresent = webserver.ApacheShieldPresent
+
+func phpShieldApacheDoctorChecks(cfg *config.Config) []DoctorCheck {
+	dirs := shieldPinDirs(cfg)
+	st, err := inspectApacheShield(platform.Detect(), dirs)
+	check := DoctorCheck{Name: "php shield: Apache module", Status: "warn", Fix: "run csm enable --php-shield and check the Apache configuration"}
+	switch {
+	case err != nil:
+		check.Message = "cannot verify Apache PHP Shield settings"
+		check.Fix = "check the Apache configuration test, service state and ownership of the PHP Shield includes"
+	case st.Module == "" && !st.Installed:
+		return nil
+	case !checks.ShieldPinAllowed(cfg) && st.Installed:
+		check.Message = "Apache PHP Shield settings remain while automatic cleaning is off"
+	case st.Module == "":
+		check.Message = "Apache does not report a supported PHP module for the installed lock"
+	case !checks.ShieldPinAllowed(cfg):
+		check.Message = "accounts can replace the Shield under the Apache PHP module while automatic cleaning is off"
+		check.Fix = "to lock it, enable automatic .htaccess cleaning outside observe mode and run csm enable --php-shield"
+	case !st.Loaded:
+		check.Message = "accounts can still replace the Shield under the Apache PHP module. Cannot confirm a lock for " + strings.Join(dirs, ", ")
+	case !st.Running:
+		check.Message = "the Apache configuration includes the lock but the service is not running"
+		check.Fix = "check the service and reload Apache if it runs outside systemd"
+	default:
+		check.Status = "ok"
+		check.Message = "Apache configuration loads the " + st.Module + " lock under " + strings.Join(dirs, ", ") + ". Live workers and individual sites are unverified"
+		check.Fix = ""
+	}
+	return []DoctorCheck{check}
+}
 
 // phpShieldCoverageDoctorChecks reports where PHP runs without the Shield:
 // PHP versions that do not load it, and per-directory settings that still
 // switch it off.
 func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []DoctorCheck {
 	if !cfg.PHPShield.Enabled {
+		if apacheShieldPresent(platform.Detect()) {
+			return []DoctorCheck{{
+				Name: "php shield: Apache module", Status: "warn",
+				Message: "the Apache PHP Shield lock remains while monitoring is disabled",
+				Fix:     "run csm disable --php-shield and restart CSM",
+			}}
+		}
 		return nil
 	}
 	const name = "php shield: coverage"
@@ -35,9 +78,10 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Fix:     "run `csm install --php-shield-only`",
 		}}
 	}
+	apache := phpShieldApacheDoctorChecks(cfg)
 	written, missing, installed := phpshield.IniCoverage(phpShieldIniDirGlobs, phpShieldPath)
 	var warnings, fixes []string
-	if !installed {
+	if !installed && len(apache) == 0 {
 		warnings = append(warnings, "no supported PHP installation was found")
 		fixes = append(fixes, "verify the active PHP configuration")
 	} else if len(missing) > 0 {
@@ -60,9 +104,12 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 		fixes = append(fixes, fix)
 	}
 	if len(warnings) > 0 {
-		return []DoctorCheck{{Name: name, Status: "warn", Message: strings.Join(warnings, ". "), Fix: strings.Join(fixes, "\n")}}
+		return append(apache, DoctorCheck{Name: name, Status: "warn", Message: strings.Join(warnings, ". "), Fix: strings.Join(fixes, "\n")})
 	}
-	return []DoctorCheck{{Name: name, Status: "ok", Message: "every detected PHP version is configured to load the Shield and no site override has been reported"}}
+	if !installed {
+		return apache
+	}
+	return append(apache, DoctorCheck{Name: name, Status: "ok", Message: "every detected PHP version with an ini directory is configured to load the Shield and no site override has been reported"})
 }
 
 func fpmCoverageWarning(written map[string]time.Time) (string, string) {

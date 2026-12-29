@@ -121,6 +121,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	// 2. Daemon reachable
 	resp, err := readStatus()
 	if err != nil {
+		report.Checks = append(report.Checks, phpShieldCoverageDoctorChecks(cfg, nil)...)
 		report.Checks = append(report.Checks, DoctorCheck{
 			Name:    "daemon reachable",
 			Status:  "fail",

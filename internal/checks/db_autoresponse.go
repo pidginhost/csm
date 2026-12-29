@@ -883,8 +883,15 @@ func dbFindingSites(f alert.Finding, dbName string) []dbFindingSite {
 	target := detailField(f.Details, "Table prefix")
 	unit, _, _ := strings.Cut(f.CoverageScope, "\x00")
 
+	// One finding needs its own account, not a search of every home.
+	var installs []wpInstall
+	if validAccountName.MatchString(account) && account != unknownAccount {
+		installs = wpInstallsForAccount(context.Background(), "db_content", account)
+	} else {
+		installs = wpInstalls(context.Background(), "db_content")
+	}
 	var sites []dbFindingSite
-	for _, path := range wpInstallConfigPaths(wpInstalls(context.Background(), "db_content")) {
+	for _, path := range wpInstallConfigPaths(installs) {
 		user := wpConfigUser(filepath.Dir(path))
 		if account != "" && user != account {
 			continue

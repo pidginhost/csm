@@ -340,10 +340,8 @@ func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
 	if name == "" {
 		name = a.globalFuncName(c.expr, st)
 	}
-	if name == "addEventListener" && len(args) > 1 && c.via != "apply" && !c.expanded {
-		// With call, the receiver precedes the arguments.
-		first := c.call.Args.List[len(c.call.Args.List)-len(args)]
-		if event, ok := staticStringOrIdent(ungroupExpr(first.Value)); ok {
+	if name == "addEventListener" {
+		if event, ok := c.listenerEvent(args); ok {
 			a.registerListener(args[1], isDOMEventName(event), st)
 			return
 		}
@@ -380,6 +378,23 @@ func (a *analysis) registerCallbacks(c *callTarget, args []value, st *state) {
 			a.addRoot(rootSite{fn: fn, event: timer && i == 0, argCount: provided})
 		}
 	}
+}
+
+func (c *callTarget) listenerEvent(args []value) (string, bool) {
+	if len(args) < 2 || c.via == "apply" || c.expanded {
+		return "", false
+	}
+	// A spread before or at the handler can change its position. With
+	// Function.call the receiver also precedes the event name.
+	list := c.call.Args.List
+	offset := len(list) - len(args)
+	if slices.ContainsFunc(list[:offset+2], func(arg js.Arg) bool { return arg.Rest }) {
+		return "", false
+	}
+	if event := args[0].known.text; isDOMEventName(event) {
+		return event, true
+	}
+	return staticStringOrIdent(ungroupExpr(list[offset].Value))
 }
 
 // isCodeText reports whether a timer runs text that was not turned into a

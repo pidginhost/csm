@@ -1829,7 +1829,7 @@ func (d *Daemon) persistPendingFindingsOnShutdown(batch []alert.Finding) {
 		return
 	}
 	alert.FillTimestamps(batch, time.Now())
-	d.store.AppendHistory(batch)
+	d.recordShutdownHistory(batch)
 	if err := d.store.AppendPendingFindings(batch); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Could not park %d pending finding(s) for the next start: %v\n", ts(), len(batch), err)
 	}
@@ -1940,11 +1940,20 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 
 	// A file removed since the last batch may already be back in this one.
 	d.forgetRemovedFileAlerts(nil)
-	// Reconcile every observation before deduplication can discard new content
-	// behind an unchanged, hashless or carried finding with the same key.
-	findings = d.store.ReconcileDismissedContent(findings)
+	// A startup hold can span a file cooldown. Superseded evidence must
+	// not undo a dismissal of the current file. Other checks still need
+	// every observation before deduplication.
+	findings = d.store.ReconcileQueuedContent(currentFileReports(findings))
 	preserveEscalationResponseProvenance(findings)
 	suppressions := d.store.LoadSuppressions()
+	// Keep decisions on the current reports through suppression and
+	// deduplication. Audit also contains decisions for superseded files.
+	escalationSources := make([]alert.Finding, 0, len(findings))
+	for _, f := range findings {
+		if f.AutoFileResponseEvaluated || !d.store.IsSuppressed(f, suppressions) {
+			escalationSources = append(escalationSources, f)
+		}
+	}
 	// A scan marks what it already cleaned, so this acts on what the realtime
 	// watcher reported. It runs before alert dedup, which would drop a new
 	// injection that shares its key with such a scan finding.
@@ -1961,15 +1970,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)
 	d.queuePreloadResponse(cfg, findings, suppressions)
 	d.revokeCompromisedStanding(remediableFindings)
-	// Suppressed checks do not promise a response, but an already evaluated
-	// response must survive suppression and deduplication of its finding.
-	escalationSources := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, auditSources, suppressions)...)
 	queueEscalations := func(responses []alert.Finding) {
-		for _, batch := range [][]alert.Finding{auditSources, responses} {
-			for _, f := range batch {
-				if f.AutoFileResponseEvaluated {
-					escalationSources = append(escalationSources, f)
-				}
+		for _, f := range responses {
+			if f.AutoFileResponseEvaluated {
+				escalationSources = append(escalationSources, f)
 			}
 		}
 		candidates := checks.FilterRealtimePHPEscalations(cfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
@@ -2052,7 +2056,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 
 	// Copy: with no rules the filter returns its input, and both slices grow.
 	newFindings := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, responseFindings, suppressions)...)
-	d.store.AppendHistory(newFindings)
+	d.store.AppendHistory(missingRewriteHistory(newFindings))
 	recorded := len(newFindings)
 	// Periodic scans run their own auto-response, so their blocks arrive in
 	// findings; nothing else hands this dispatcher a Critical auto_block.

@@ -271,8 +271,63 @@ func MayBeJSSource(prefix []byte) bool {
 // token. Matching is ASCII-case-insensitive so React's onKeyDown and a quoted
 // "KeyDown" event name are admitted alongside the lowercase spellings.
 func isCandidate(src []byte) bool {
-	return containsAnyASCIIFold(src, "keydown", "keypress", "keyup") &&
-		containsAnyASCIIFold(src, "fetch", "sendbeacon", "send", "open", "src", "websocket")
+	return containsAnyASCIIFold(src, "fetch", "sendbeacon", "send", "open", "src", "websocket") &&
+		(containsAnyASCIIFold(src, keyEventTypes[:]...) || hasSplitKeyName(src))
+}
+
+// Parts of an event name may come from separate variables in any order.
+// Check whether quoted fragments can spell a name before paying to parse
+// the file. The analysis still has to see them joined at a registration.
+func hasSplitKeyName(src []byte) bool {
+	if bytes.IndexByte(src, '+') < 0 && !bytes.Contains(src, []byte("${")) &&
+		!bytes.Contains(src, []byte("join")) && !bytes.Contains(src, []byte("concat")) {
+		return false
+	}
+	const longest = len("onkeypress")
+	var pieces [len(keyEventTypes)][longest][longest + 1]bool
+	for i, quote := range src {
+		if quote != '\'' && quote != '"' && quote != '`' && quote != '}' {
+			continue
+		}
+		start, end := i+1, i+1
+		for end < len(src) && end-start < longest && 'a' <= src[end] && src[end] <= 'z' {
+			end++
+		}
+		if end == start || end == len(src) {
+			continue
+		}
+		if quote == '`' || quote == '}' {
+			if src[end] != '`' && !bytes.HasPrefix(src[end:], []byte("${")) {
+				continue
+			}
+		} else if src[end] != quote {
+			continue
+		}
+		length := end - start
+		for n, event := range keyEventTypes {
+			word := "on" + event
+			for j := 0; j+length <= len(word); j++ {
+				if word[j:j+length] == string(src[start:end]) {
+					pieces[n][j][j+length] = true
+				}
+			}
+		}
+	}
+	for n, event := range keyEventTypes {
+		// The DOM property starts with "on". A listener takes just the event.
+		possible := [longest + 1]bool{0: true, 2: true}
+		for start := range pieces[n] {
+			if possible[start] {
+				for end, found := range pieces[n][start] {
+					possible[end] = possible[end] || found
+				}
+			}
+		}
+		if possible[len("on")+len(event)] {
+			return true
+		}
+	}
+	return false
 }
 
 func containsAnyASCIIFold(src []byte, tokens ...string) bool {

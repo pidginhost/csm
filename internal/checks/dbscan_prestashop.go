@@ -59,9 +59,7 @@ type prestashopCreds struct {
 // CheckPrestaShopContent discovers PrestaShop installs under every account
 // root and scans their settings, content and back-office employees.
 func CheckPrestaShopContent(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = withCMSInventory(ctx)
 	markers := cmsDiscover(ctx, prestashopOwner, "*/public_html/config/defines.inc.php", "*/*/config/defines.inc.php")
 	var kept []string
 	for _, marker := range markers {
@@ -71,7 +69,7 @@ func CheckPrestaShopContent(ctx context.Context, cfg *config.Config, store *stat
 		}
 		kept = append(kept, marker)
 	}
-	kept = cmsDropSuspended(kept)
+	kept = cmsDropSuspended(ctx, kept)
 	if len(kept) == 0 {
 		return nil
 	}
@@ -105,8 +103,7 @@ func scanPrestaShopInstall(ctx context.Context, root string, store *state.Store)
 	if !isShop {
 		return nil
 	}
-	owner, owned := installOwner(creds.path)
-	account := extractUser(root)
+	account, owned := cmsAccount(ctx, creds.path)
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
 	// Establish employee state before unrelated settings or content limits
@@ -115,7 +112,7 @@ func scanPrestaShopInstall(ctx context.Context, root string, store *state.Store)
 	findings = append(findings, scanPrestaShopSettings(account, creds)...)
 	findings = append(findings, scanPrestaShopContent(account, creds)...)
 	if owned {
-		findings = stampTenantIDIfEmpty(findings, owner)
+		findings = stampTenantIDIfEmpty(findings, account)
 	}
 	return findings
 }
@@ -636,6 +633,7 @@ func scanPrestaShopContent(account string, creds prestashopCreds) []alert.Findin
 }
 
 const (
+	prestashopSuperAdminPrefix = "_pssuperadmin:v1:"
 	// prestashopSuperAdminProfile is _PS_ADMIN_PROFILE_, unchanged from 1.6 to
 	// 9.2. Profile names are localised, so the id is what identifies it.
 	prestashopSuperAdminProfile  = "1"
@@ -664,8 +662,9 @@ func scanPrestaShopEmployees(store *state.Store, account string, creds prestasho
 	}
 	// Promotions are judged before the shared baseline records this pass's
 	// new ids, so a new SuperAdmin is reported once, by the new-employee path.
-	findings := prestashopPromotions(store, account, w, rows, complete, describe)
-	return append(findings, cmsAdminFindingsEscalated(store, "prestashop", "prestashop_admin_injection", account, w, rows, complete, describe,
+	inv := loadCMSAdminInventory(store, account, w, "prestashop")
+	findings := prestashopPromotions(inv, rows, complete, describe)
+	return append(findings, inv.findings("prestashop_admin_injection", rows, complete, describe,
 		func(fields []string) (alert.Severity, string, bool) {
 			if len(fields) > 1 && fields[1] == prestashopSuperAdminProfile {
 				return alert.Critical, prestashopEventNewSuperAdmin, true
@@ -677,16 +676,15 @@ func scanPrestaShopEmployees(store *state.Store, account string, creds prestasho
 // prestashopPromotions reports known employees that moved to the SuperAdmin
 // profile since the recorded set. The set changes only after a complete
 // result; a demotion drops the id, so a later re-promotion alerts again.
-func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows []string, complete bool,
+func prestashopPromotions(inv cmsAdminInventory, rows []string, complete bool,
 	describe func(fields []string) (string, string)) []alert.Finding {
+	store, w := inv.store, inv.creds
 	if store == nil {
 		return nil
 	}
-	setKey := "_pssuperadmin:v1:" + dbContentDedupKey(account, w, w.tablePrefix, "cms-admin=prestashop", "superadmins")
-	stored, recorded := store.GetRaw(setKey)
-	generation, _ := cmsAdminGeneration(store, "_cmsadmin_baseline:v2:"+dbContentDedupKey(account, w, w.tablePrefix, "cms-admin=prestashop"))
+	set := inv.reference(prestashopSuperAdminPrefix, "superadmins")
 	known := map[string]bool{}
-	for _, id := range strings.Split(stored, ",") {
+	for _, id := range strings.Split(set.value, ",") {
 		known[id] = id != ""
 	}
 	var current []string
@@ -705,15 +703,14 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 		}
 		seen[id] = true
 		current = append(current, id)
-		if !recorded || known[id] {
+		if !set.found || known[id] {
 			continue
 		}
-		key := cmsAdminSeenKey(account, w, "prestashop", id)
-		if value, existing := store.GetRaw(key); !existing || value != generation {
+		if ref := inv.reference(cmsAdminSeenPrefix, "id="+id); !ref.found || ref.value != inv.generation {
 			continue
 		}
 		promoted = true
-		if duplicateAdminReport(w.queryCtx, key, alert.Critical) {
+		if duplicateAdminReport(w.queryCtx, cmsAdminSeenPrefix+inv.findingKey("id="+id), alert.Critical) {
 			continue
 		}
 		message, details := describe(fields)
@@ -722,12 +719,12 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 			Check:    "prestashop_admin_injection",
 			Message:  message + " (" + prestashopEventPromoted + ")",
 			Details:  prestashopFindingDetails(w, details) + "\nEvent: " + prestashopEventPromoted,
-			DedupKey: dbContentDedupKey(account, w, w.tablePrefix, "cms-admin=prestashop", "id="+id, "event="+prestashopEventPromoted),
+			DedupKey: inv.findingKey("id="+id, "event="+prestashopEventPromoted),
 		})
 	}
 	if complete {
 		sort.Strings(current)
-		recordScanReference(w.queryCtx, store, setKey, stored, strings.Join(current, ","), promoted)
+		recordScanReference(w.queryCtx, store, prestashopSuperAdminPrefix+set.identity, set.previous, strings.Join(current, ","), promoted)
 	}
 	return findings
 }

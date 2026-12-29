@@ -13,7 +13,7 @@ func (a *analysis) text(st *state, v value) taintSet {
 	if len(v.allocs) == 0 {
 		return v.scalar
 	}
-	return mergeTaint(v.scalar, a.serializeArray(st, v))
+	return mergeTaint(v.scalar, a.serializeArray(st, v, false))
 }
 
 // asText is v converted to a string for an operand or an argument that takes one.
@@ -196,10 +196,16 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 		a.shuffleArrays(st, arrays)
 		return arrays
 	case "pop", "shift", "at", "find", "findLast":
-		if prop == "shift" {
+		result := a.collectArrayElements(st, arrays)
+		switch prop {
+		case "shift":
 			a.shuffleArrays(st, arrays)
+		case "pop":
+			for id := range arrays.allocs {
+				st.mutObject(id).popIndexes(st)
+			}
 		}
-		return a.collectArrayElements(st, arrays)
+		return result
 	case "splice":
 		removed := a.collectArrayElements(st, arrays)
 		a.shuffleArrays(st, arrays)
@@ -218,9 +224,13 @@ func (a *analysis) arrayMethod(st *state, call *js.CallExpr, prop string, recv v
 	case "toSpliced", "with":
 		return a.newArray(st, call, a.listItems(st, arrays, value{scalar: unionArgScalars(args)}))
 	case "join":
-		return value{scalar: mergeTaint(a.serializeArray(st, arrays), a.text(st, argValue(args, 0)))}
+		result := value{scalar: mergeTaint(a.serializeArray(st, arrays, true), a.text(st, argValue(args, 0)))}
+		if !slices.ContainsFunc(call.Args.List, func(arg js.Arg) bool { return arg.Rest }) {
+			result.known = joinedName(st, recv, args)
+		}
+		return result
 	case "toString", "toLocaleString":
-		return value{scalar: a.serializeArray(st, arrays)}
+		return value{scalar: a.serializeArray(st, arrays, false)}
 	}
 	return value{}
 }
@@ -303,7 +313,7 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		return value{host: hostText}, true
 	case owner == "Object" && prop == "assign" && len(args) != 0:
 		return a.objectAssign(st, args), true
-	case owner == "Object" && prop == "create" && len(arg.allocs) != 0:
+	case owner == "Object" && prop == "create" && (len(arg.allocs) != 0 || nullPrototype(c)):
 		site, ok := a.sites[c.call]
 		if !ok {
 			return value{}, false
@@ -329,6 +339,16 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		return out, true
 	}
 	return value{}, false
+}
+
+// A literal null creates an ordinary allocation with no inherited fields.
+// Other untracked primitive arguments would throw.
+func nullPrototype(c *callTarget) bool {
+	if c.via != "" || len(c.call.Args.List) == 0 || c.call.Args.List[0].Rest {
+		return false
+	}
+	lit, ok := ungroupExpr(c.call.Args.List[0].Value).(*js.LiteralExpr)
+	return ok && lit.TokenType == js.NullToken
 }
 
 // storedMarks returns the kinds of text in the properties of v and of the objects

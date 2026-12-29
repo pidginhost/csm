@@ -100,6 +100,19 @@ func cmsConfigFolder(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if _, production := osFS.(realOS); production {
+		if home := wpInstallAccountRoot(abs); home != "" {
+			rel, relErr := filepath.Rel(home, filepath.Dir(abs))
+			if relErr != nil {
+				return "", relErr
+			}
+			_, dir, resolveErr := resolveCMSSite(home, rel)
+			if errors.Is(resolveErr, errCMSOutsideHome) {
+				return "", cmsconfig.ErrUndecidable
+			}
+			return dir, resolveErr
+		}
+	}
 	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
 	if err != nil {
 		// Injected filesystems can supply files with no directory on disk.

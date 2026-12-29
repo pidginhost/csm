@@ -795,10 +795,24 @@ func (m *ScanJobManager) annotateAutomaticQuarantine(req scanJobRequest, f alert
 	if cfg == nil {
 		cfg = m.cfg
 	}
+	f.RemediationStatus = "left_for_review"
+	if f.Severity != alert.Critical {
+		return f
+	}
+	// A scan job acts before the dispatcher's suppression filter. Use the
+	// daemon's open store even if the configured state path has changed.
+	rules, err := m.st.LoadSuppressionsChecked()
+	if err != nil {
+		f.RemediationDetail = "Automatic quarantine skipped because CSM cannot read suppression rules"
+		return f
+	}
+	if m.st.IsSuppressed(f, rules) {
+		f.RemediationDetail = "Automatic quarantine suppressed for this finding"
+		return f
+	}
 	findings := []alert.Finding{f}
 	actions := checks.AutoQuarantineFiles(cfg, findings)
 	f = findings[0]
-	f.RemediationStatus = "left_for_review"
 	var details []string
 	for _, action := range actions {
 		details = append(details, action.Message+"\n"+action.Details)

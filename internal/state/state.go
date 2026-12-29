@@ -104,6 +104,12 @@ type Entry struct {
 	KeptAt time.Time `json:"kept_at,omitzero"`
 	// ContentSHA256 is the file content a dismissal or baseline covers.
 	ContentSHA256 string `json:"content_sha256,omitempty"`
+	// ContentObservedAt dates the acknowledged file, independent of when
+	// it was dispatched or the operator dismissed it.
+	ContentObservedAt time.Time `json:"content_observed_at,omitzero"`
+	// LastFileRewrite is the observation time of the last cooldown report.
+	// LastSeen dates dispatch, which can run after several observations.
+	LastFileRewrite time.Time `json:"last_file_rewrite,omitzero"`
 	// Path is the file the finding names, so alert state about a file CSM
 	// removed can be cleared.
 	Path string `json:"path,omitempty"`
@@ -437,21 +443,51 @@ func (s *Store) ForgetCleared(findings []alert.Finding) {
 	}
 }
 
-// ReconcileDismissedContent ends a dismissal or baseline once its finding
-// reports different file content, and records the content of one that has
-// none yet (a dismissal from before content was recorded, or made while the
-// hash was unknown). It must run before FilterNew and delivery see the batch.
+func observedFileTime(f alert.Finding) time.Time {
+	if f.FilePath == "" || f.ContentSHA256 == "" || f.ScanCarryForward {
+		return time.Time{}
+	}
+	return f.Timestamp
+}
+
+// ReconcileQueuedContent excludes observations older than the file the
+// operator acknowledged. A fresh initial scan has no such queue delay.
+func (s *Store) ReconcileQueuedContent(findings []alert.Finding) []alert.Finding {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	older := func(f alert.Finding) bool {
+		at := observedFileTime(f)
+		if at.IsZero() {
+			return false
+		}
+		entry := s.entries[findingKey(f)]
+		return entry != nil && entry.IsBaseline && at.Before(entry.ContentObservedAt)
+	}
+	if slices.ContainsFunc(findings, older) {
+		findings = slices.DeleteFunc(slices.Clone(findings), older)
+	}
+	return s.reconcileDismissedContentLocked(findings)
+}
+
+// ReconcileDismissedContent reopens an active alert on the monitor's final
+// rewrite. A dismissal or baseline ends only on different content. One
+// made without a digest adopts the first known digest. This must run
+// before FilterNew and delivery see the batch.
 // The entry is deleted rather than un-dismissed so no AlertSent or Emailed
 // receipt survives: the changed file alerts as a new detection. A finding
-// without a content hash, or carried from an unexamined path, proves nothing
-// and changes nothing. The returned batch keeps, for an ended dismissal, only
+// without a content hash, or carried from an unexamined path, cannot end a
+// dismissal. The returned batch keeps, for an ended dismissal, only
 // the observations of new content, so deduplication alerts on those.
 func (s *Store) ReconcileDismissedContent(findings []alert.Finding) []alert.Finding {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.reconcileDismissedContentLocked(findings)
+}
+
+func (s *Store) reconcileDismissedContentLocked(findings []alert.Finding) []alert.Finding {
 	var ended map[string]string
 	for _, f := range findings {
-		if f.ContentSHA256 == "" || f.ScanCarryForward {
+		if f.ScanCarryForward || f.ContentSHA256 == "" && f.FileRewriteAt.IsZero() {
 			continue
 		}
 		key := findingKey(f)
@@ -459,11 +495,25 @@ func (s *Store) ReconcileDismissedContent(findings []alert.Finding) []alert.Find
 			continue
 		}
 		entry, ok := s.entries[key]
-		if !ok || !entry.IsBaseline || entry.ContentSHA256 == f.ContentSHA256 {
+		if !ok {
+			continue
+		}
+		if !entry.IsBaseline {
+			// A verified rewrite can have identical alert text. Retire
+			// only the previous report's receipts. A dismissal still
+			// requires proof of changed content below.
+			if f.FileRewriteAt.After(entry.LastFileRewrite) {
+				delete(s.entries, key)
+				s.dirty = true
+			}
+			continue
+		}
+		if f.ContentSHA256 == "" || entry.ContentSHA256 == f.ContentSHA256 {
 			continue
 		}
 		if entry.ContentSHA256 == "" {
 			entry.ContentSHA256 = f.ContentSHA256
+			entry.ContentObservedAt = observedFileTime(f)
 		} else {
 			if ended == nil {
 				ended = make(map[string]string)
@@ -541,6 +591,9 @@ func (s *Store) Update(findings []alert.Finding) {
 		}
 		if f.FilePath != "" {
 			entry.Path = filepath.Clean(f.FilePath)
+		}
+		if !f.ScanCarryForward && f.FileRewriteAt.After(entry.LastFileRewrite) {
+			entry.LastFileRewrite = f.FileRewriteAt
 		}
 	}
 
@@ -1222,7 +1275,7 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		// colliding finding from another path.
 		preserved := holdChecks[f.Check] || pathMatchesPreservedAliases(f.FilePath, preserveAliases[f.Check])
 		unreadScope, unread := scopes.unreadScope(f)
-		completed := coverage.completed(f)
+		completed := coverage.completed(f, unread)
 		purge := shouldPurgeLatestFinding(f, remove)
 		retire := purge && !unread || retireScopes && completed
 		// Completing a shared catalog replaces its old evidence. A fresh
@@ -1263,8 +1316,9 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 			continue
 		}
 		if scope, held := unreadScopes[key]; held && isSiteScope(f.CoverageScope) {
-			f.CoverageScope = joinUnreadScope(f.CoverageScope, scope)
+			f.CoverageScope = joinUnreadScope(f.CoverageScope, scope, f.ScanSiteHomes)
 		}
+		f.ScanSiteHomes = nil
 		f.ScanCarryForward = false
 		f.FirstSeen = earliestObservation(alert.Finding{FirstSeen: observations[key]}, f)
 		observations[key] = f.FirstSeen
@@ -1783,7 +1837,8 @@ type DismissUndo struct {
 	Removed       []alert.Finding `json:"removed,omitempty"`
 	// PrevContent is nil when an earlier baseline's content was left alone.
 	// Undo must preserve evidence that baseline adopts after the dismissal.
-	PrevContent *string `json:"prev_content,omitempty"`
+	PrevContent           *string   `json:"prev_content,omitempty"`
+	PrevContentObservedAt time.Time `json:"prev_content_observed_at,omitzero"`
 }
 
 // DismissFindingWithUndo marks a finding as baseline and removes it from the
@@ -1842,13 +1897,20 @@ func (s *Store) dismissLocked(key string, shown *string) (DismissUndo, bool) {
 	}
 	if entry != nil {
 		u.ClearBaseline = !entry.IsBaseline
-		if u.ClearBaseline || (content != "" && content != entry.ContentSHA256) {
+		var observed time.Time
+		if len(u.Removed) > 0 {
+			observed = observedFileTime(u.Removed[0])
+		}
+		record := content != "" && (content != entry.ContentSHA256 || observed.After(entry.ContentObservedAt))
+		if u.ClearBaseline || record {
 			previous := entry.ContentSHA256
 			u.PrevContent = &previous
+			u.PrevContentObservedAt = entry.ContentObservedAt
 		}
 		entry.IsBaseline = true
-		if content != "" {
+		if record {
 			entry.ContentSHA256 = content
+			entry.ContentObservedAt = observed
 		}
 		entry.DismissalID = rand.Text()
 		u.DismissalID, u.Hash = entry.DismissalID, entry.Hash
@@ -1874,6 +1936,7 @@ func (s *Store) UndoDismiss(u DismissUndo) bool {
 	entry.DismissalID = ""
 	if u.PrevContent != nil {
 		entry.ContentSHA256 = *u.PrevContent
+		entry.ContentObservedAt = u.PrevContentObservedAt
 	}
 	if u.CreatedEntry {
 		delete(s.entries, u.Key)

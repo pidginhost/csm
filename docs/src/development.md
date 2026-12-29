@@ -80,6 +80,17 @@ CSM_TEST_PARALLEL_PACKAGES=8 bash scripts/production-tests.sh portable
 
 That script selects all packages with `yara,journal,bpf`, `-race`, `-count=1` and `-timeout=30m`. CI runs up to eight packages at once. Without the override the script uses up to four. It retains JSON execution evidence and checks the test inventory. The job then repeats the [rule scan timing checks](#rule-scan-time-budget) on their own. See [production and kernel tests](production-tests.md) for the builder and kernel requirements.
 
+### PHP Shield with Apache
+
+With Docker and the official `php:8.4-apache` image already available locally, run the following from the repository root on Linux.
+
+```bash
+go build -o ./csm ./cmd/csm
+sh scripts/php-shield-apache-test.sh ./csm
+```
+
+The test starts a disposable container with external networking disabled. It sends local HTTP requests to an ordinary application, a nested site and a site with distinct Apache and PHP-FPM plugin settings. It checks enable, plugin selection, a script update, doctor and removal. The container runs Apache without systemd. A test adapter forwards reload requests to Apache's graceful reload command.
+
 ### Running Linux tests from macOS
 
 On macOS, use `scripts/go-linux.sh` for Linux code. Build the repository's PHP-enabled test image once with an available container builder:
@@ -2792,22 +2803,22 @@ A dismissal of a finding is bound to the content it was made for. The rules belo
 - An explicit new hash replaces the earlier one.
 - Findings absent from the new baseline are still removed.
 
-`ReconcileDismissedContent` accepts fresh content evidence only. Empty hashes and `ScanCarryForward` snapshots neither adopt content nor revoke a dismissal.
+The baseline or dismissal records when CSM observed the file it covers, if known. Empty hashes and `ScanCarryForward` snapshots neither advance that time nor revoke a dismissal.
 
 Revocation deletes the entry, which invalidates pending delivery and resolution callbacks tied to it. Finding keys and fingerprints stay unchanged.
 
-The daemon calls `ReconcileDismissedContent` in two places:
+The daemon checks content before deduplication, `FilterNew` and delivery.
 
-- in `dispatchBatch`, before deduplication, `FilterNew` and delivery;
-- in `respondToInitialScan`, before filtering and delivery.
-
-Every observation in the batch contributes content evidence, even when notification deduplication keeps only one finding.
+- `dispatchBatch` uses `ReconcileQueuedContent` to drop reports older than the acknowledged file. For a key with a verified rewrite, the latest direct observation supplies the evidence. Audit keeps the full batch.
+- `respondToInitialScan` uses `ReconcileDismissedContent` to check every fresh observation, regardless of timestamp.
 
 For an ended dismissal, the call returns the batch without that key's hashless, carried or already dismissed observations, so deduplication keeps the new content. It logs the ended dismissal with the key quoted, so file names cannot inject log lines or terminal controls.
 
 The initial scan retains the full batch in history and audit, including the observations omitted from notification and response. Pending shutdown findings retain `ScanCarryForward` in their private storage format, so replay cannot treat stale content as fresh.
 
-Undo restores the earlier content hash only when the dismissal created the baseline or changed its content. Content adopted after a dismissal that left it alone survives the undo.
+The private record also keeps the time of a verified rewrite and whether the report reached history. If a newer report replaces the rewrite, it keeps its own history status. Replay retries a missed write and skips a saved one. Neither field appears in public alerts.
+
+Undo restores the previous hash and observation time when the dismissal created the baseline or changed either value. Content adopted after a dismissal that left it alone survives the undo.
 
 ### Stored references and the baseline
 

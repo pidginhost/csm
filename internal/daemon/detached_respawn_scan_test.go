@@ -131,3 +131,88 @@ func TestRespawnScanUsesAutomaticQuarantine(t *testing.T) {
 		})
 	}
 }
+
+func TestRespawnScanHonorsSuppressions(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail string
+		manual, move bool
+	}{
+		{name: "path", detail: "suppressed"},
+		{name: "whole check", detail: "suppressed"},
+		{name: "unreadable", detail: "cannot read suppression"},
+		{name: "different path", move: true},
+		{name: "operator", manual: true, move: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _ := openTestScanJobStores(t)
+			cfg := &config.Config{StatePath: st.Directory()}
+			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			prev := config.Active()
+			t.Cleanup(func() { config.SetActive(prev) })
+			config.SetActive(cfg)
+			root, rootErr := filepath.EvalSymlinks(t.TempDir())
+			if rootErr != nil {
+				t.Fatal(rootErr)
+			}
+			t.Cleanup(checks.SetQuarantineFixRootsForTest([]string{root}))
+			t.Cleanup(checks.SetQuarantineDirForTest(t.TempDir()))
+			path := filepath.Join(root, "candidate.php")
+			const content = "test evidence"
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			rule := state.SuppressionRule{Check: "webshell", PathPattern: path}
+			switch tc.name {
+			case "whole check":
+				rule.PathPattern = ""
+			case "different path":
+				rule.PathPattern = path + ".other"
+			}
+			if tc.name == "unreadable" {
+				if err := os.WriteFile(filepath.Join(st.Directory(), "suppressions.json"), []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := st.SaveSuppressions([]state.SuppressionRule{rule}); err != nil {
+				t.Fatal(err)
+			}
+
+			m, err := NewScanJobManager(st, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Stop()
+			m.runAccountScan = func(context.Context, *config.Config, *state.Store, string, checks.AccountScanOptions) []alert.Finding {
+				return []alert.Finding{{Check: "webshell", Severity: alert.Critical, FilePath: path}}
+			}
+			var id string
+			if tc.manual {
+				id, err = m.Enqueue("account", "alice", checks.AccountScanOptions{}, true)
+			} else {
+				d := &Daemon{cfg: cfg, scanJobs: m}
+				id, err = d.requestAccountScan("alice")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitForState(t, m, id, "done", 10*time.Second)
+			findings, _, err := m.ListFindings(id, 0, 0)
+			if err != nil || len(findings) != 1 || findings[0].FilePath != path || findings[0].Check != "webshell" {
+				t.Fatalf("scan lost the finding: %+v, %v", findings, err)
+			}
+			f := findings[0]
+			data, err := os.ReadFile(path)
+			if tc.move {
+				if f.RemediationStatus != "quarantined" || !os.IsNotExist(err) {
+					t.Fatalf("expected a move, got %q (%s), file error %v", f.RemediationStatus, f.RemediationDetail, err)
+				}
+				return
+			}
+			if err != nil || string(data) != content || f.RemediationStatus != "left_for_review" || !strings.Contains(f.RemediationDetail, tc.detail) {
+				t.Fatalf("expected unchanged file and review reason, got %q (%s), file error %v", f.RemediationStatus, f.RemediationDetail, err)
+			}
+			if _, err := os.Stat(filepath.Join(cfg.StatePath, "file-response.json")); !os.IsNotExist(err) {
+				t.Fatalf("suppressed scan reached the response budget: %v", err)
+			}
+		})
+	}
+}

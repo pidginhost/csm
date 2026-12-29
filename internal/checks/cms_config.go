@@ -73,7 +73,7 @@ func readCMSConfigIn(ctx context.Context, folder, path string, check func(os.Fil
 	if statErr != nil {
 		return nil, statErr
 	}
-	current, statErr := osFS.Stat(filepath.Dir(path))
+	current, statErr := currentCMSConfigFolder(path, folder)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -81,6 +81,24 @@ func readCMSConfigIn(ctx context.Context, folder, path string, check func(os.Fil
 		return nil, errFileChanged
 	}
 	return data, cmsConfigPathError(path, err)
+}
+
+// A replacement link can reach the same directory through another
+// account. Check the route again before comparing the two directories.
+func currentCMSConfigFolder(path, folder string) (os.FileInfo, error) {
+	if _, production := osFS.(realOS); !production {
+		return osFS.Stat(filepath.Dir(path))
+	}
+	resolved, err := cmsConfigFolder(path)
+	if err != nil || resolved != folder {
+		return nil, errFileChanged
+	}
+	dir, err := openTenantDirectory(resolved)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Stat()
 }
 
 // Descriptor-relative operations name only the basename. Coverage follows the

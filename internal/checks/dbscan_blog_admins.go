@@ -18,6 +18,7 @@ const maxWPBlogAdmins = 1000
 const wpBlogsCMS = "wordpress-blogs"
 const wpBlogsCoveredCMS = "wordpress-blogs-covered"
 const wpSignupEvent = "network sign-up no longer closed"
+const wpBlogAdminRole = "administrator of a secondary blog"
 
 // wpBlogAdminCondition matches a row u of the users table that administers a
 // secondary blog. Match validSecondaryBlogID: blog 1 has no number in
@@ -43,28 +44,6 @@ func wpSignupQuery(prefix string) string {
 			"WHEN SUM(CAST(s.meta_value AS BINARY) = 'none') = COUNT(*) THEN 'closed' ELSE 'open' END "+
 			"FROM `%ssitemeta` s WHERE s.meta_key = 'registration'",
 		prefix)
-}
-
-// Two first scans may have read different lists. Publish one inventory and
-// compare the other against it. Each closure gets a new generation so an
-// earlier opening delivered late cannot clear it.
-func (inv *cmsAdminInventory) startWPBlogInventory(rows []string) bool {
-	scanReferenceMu.Lock()
-	defer scanReferenceMu.Unlock()
-	if marker, _ := inv.store.GetRaw(inv.adminInventoryKey()); marker != "" {
-		inv.marker, inv.generation = marker, adminGeneration(marker)
-		return false
-	}
-	for _, row := range rows {
-		id, _, _ := strings.Cut(row, "\t")
-		cms := wpBlogsCMS
-		if strings.HasSuffix(row, "\t1") {
-			cms = wpBlogsCoveredCMS
-		}
-		inv.store.SetRaw(cmsAdminSeenKey(inv.account, inv.creds, cms, id), inv.generation)
-	}
-	inv.store.SetRaw(inv.adminInventoryKey(), inv.generation)
-	return true
 }
 
 // checkWPBlogAdmins reports new administrators of the secondary blogs of a
@@ -111,7 +90,7 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 	}
 	if closed {
 		inv = loadCMSAdminInventory(known, user, creds, wpBlogsCMS)
-		if inv.marker == "" && (!complete || inv.startWPBlogInventory(rows)) {
+		if inv.marker == "" && (!complete || inv.startInventory(rows)) {
 			return nil
 		}
 	}
@@ -130,8 +109,8 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 	})
 	findings := inv.findings("db_rogue_admin", rows, complete, func(fields []string) (string, string) {
 		return fmt.Sprintf("WordPress network blog administrator on %s: %s", user, fields[0]),
-			fmt.Sprintf("Account: %s\nUser ID: %s\nLogin: %s\nEmail: %s\nRegistered: %s\nRole: administrator of a secondary blog",
-				user, fields[0], fields[1], fields[2], fields[3])
+			fmt.Sprintf("Account: %s\nUser ID: %s\nLogin: %s\nEmail: %s\nRegistered: %s\nRole: %s",
+				user, fields[0], fields[1], fields[2], fields[3], wpBlogAdminRole)
 	}, func(fields []string) (alert.Severity, string, bool) {
 		_, err := parseWPRegistered(fields[3])
 		return alert.Critical, "registered in the last 7 days or without a valid date",

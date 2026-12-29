@@ -23,35 +23,87 @@ type wpVerificationBatch struct {
 	kind, owner string
 	at          time.Time
 	paths       map[string]string
+	gaps        []store.WPDiscoveryGap
+	unread      dirSet
+	skipped     dirSet
+	aliases     map[string][]string
 	mu          sync.Mutex
 	results     map[string]store.WPVerificationResult
+	checked     map[string]bool
 }
 
-func newWPVerificationBatch(ctx context.Context, db *store.DB, kind, owner string, configs []string) *wpVerificationBatch {
+func newWPVerificationBatch(ctx context.Context, db *store.DB, kind, owner string, found wpDiscovery) *wpVerificationBatch {
 	at := time.Now()
 	if cycle := wpInstallCacheFrom(ctx); cycle != nil {
 		at = cycle.started
 	}
-	b := &wpVerificationBatch{db: db, kind: kind, owner: owner, at: at, paths: make(map[string]string), results: make(map[string]store.WPVerificationResult)}
-	for _, path := range configs {
-		b.paths[filepath.Dir(path)] = wpConfigUser(filepath.Dir(path))
+	b := &wpVerificationBatch{
+		db: db, kind: kind, owner: owner, at: at, paths: make(map[string]string),
+		gaps: found.verificationGaps(), aliases: found.aliases, unread: make(dirSet), skipped: make(dirSet),
+		results: make(map[string]store.WPVerificationResult), checked: make(map[string]bool),
+	}
+	for _, install := range found.installs {
+		root := filepath.Dir(install.ConfigPath)
+		b.paths[root] = wpConfigUser(root)
+	}
+	for _, gap := range b.gaps {
+		if gap.SkippedFrom == "" {
+			b.unread[gap.Directory()] = true
+		} else {
+			b.skipped[gap.Directory()] = true
+		}
 	}
 	return b
 }
 
 func (b *wpVerificationBatch) record(path string, result store.WPVerificationResult) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	// A successful direct lookup can retire an alias even inside a
+	// skipped subtree. Elsewhere ordinary discovery already retires it.
+	if len(b.skipped) != 0 && result.Completed(b.kind) {
+		for _, alias := range b.aliases[path] {
+			if !b.checked[alias] && b.skipped.holds(alias) && !b.unread.holds(alias) {
+				b.checked[alias] = true
+				result.Aliases = append(result.Aliases, []byte(alias))
+			}
+		}
+	}
 	b.results[path] = result
-	b.mu.Unlock()
+}
+
+func (b *wpVerificationBatch) holds(path string) bool {
+	return b.unread.holds(path) || b.skipped.holds(path) && !b.checked[path]
+}
+
+// The cache and verification records must keep the same installations,
+// including any previously observed spelling of an unread site.
+func (d wpDiscovery) verificationGaps() []store.WPDiscoveryGap {
+	gaps := make([]store.WPDiscoveryGap, 0, len(d.unread)+len(d.skipped))
+	for _, root := range d.unread {
+		gaps = append(gaps, store.WPDiscoveryGap{Path: root})
+		for _, alias := range d.aliases[root] {
+			gaps = append(gaps, store.WPDiscoveryGap{Path: alias})
+		}
+	}
+	d.eachSkipped(func(skipped skippedDir) {
+		gaps = append(gaps, store.WPDiscoveryGap{Path: skipped.dir, SkippedFrom: skipped.site})
+	})
+	return gaps
 }
 
 // finish runs after workers join, including on partial discovery or shutdown.
 // Attempted sites advance; unattempted sites retain their previous evidence.
-func (b *wpVerificationBatch) finish(ctx context.Context, complete bool, unread ...string) error {
+func (b *wpVerificationBatch) finish(ctx context.Context, complete bool) error {
+	if b.kind == "core" {
+		for alias := range b.checked {
+			markDiscoveredSite(ctx, "wp_core", alias)
+		}
+	}
 	if b.db == nil {
 		return nil
 	}
-	err := b.db.UpdateWPVerification(b.kind, b.at, AccountFromContext(ctx), b.paths, b.results, complete && ctx.Err() == nil, unread...)
+	err := b.db.UpdateWPVerification(b.kind, b.at, AccountFromContext(ctx), b.paths, b.results, complete && ctx.Err() == nil, b.gaps...)
 	if err != nil {
 		markCheckIncomplete(ctx, b.owner)
 	}

@@ -55,6 +55,10 @@ When a database, plugin, WP-Cron or error log check cannot read one site, it kee
 
 The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. An unread page also keeps the finding for its suspected phishing folder. Fixed findings for other files in that folder clear. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
 
+If a scheduled phishing or exposed-file check times out, CSM reports what it found and clears fixed findings only for accounts it finished. Unfinished accounts keep their earlier findings. The next phishing check starts with the account that ran out of time. If that account alone uses up the whole check, the one after starts with the following account. The next exposed-file check starts after the account that ran out of time and wraps around to try it again.
+
+Stopping the daemon before it accepts the scan leaves the previous findings and starting position in place. Once CSM starts saving progress, it keeps the new findings even if shutdown begins during the save.
+
 `csm doctor` and the status API name sites and paths that several scans in a row could not read. See [sites readable](cli.md#sites-readable).
 
 A missing file or program counts as absent. So does a looping link, socket or file that an account puts where a directory belongs. The nulled plugin, TimThumb, PHP isolation and panel WordPress settings checks skip files under a write lease and continue with other accounts. Earlier nulled plugin and TimThumb alerts for the leased script stay active.
@@ -105,9 +109,9 @@ On LiteSpeed, CSM switches off a plugin setting inside `<IfModule LiteSpeed>` or
 
 Plugin settings inside request scopes such as `<Files>` or `<If>` stay in place even inside a confirmed module. Review the active overrides listed by `csm doctor` before editing them. Preserve any routing or other settings on the same line.
 
-The closest matching directory supplies the plugin. A `.user.ini` entry applies only at or below the document root. PHP opens the plugin at request time and checks its file identity before running it. If an update replaces the file, the next scan can register the new copy. Requests continue when a plugin is missing or throws an exception. Command-line PHP never loads a listed plugin.
+The closest matching directory supplies the plugin. A `.user.ini` entry applies only at or below the document root. Apache's PHP module ignores these entries and uses the closest applicable `.htaccess` plugin. PHP opens the plugin at request time and checks its file identity before running it. If an update replaces the file, the next scan can register the new copy. Requests continue when a plugin is missing or throws an exception. Command-line PHP never loads a listed plugin.
 
-The response has its own hourly budget with the same limits as automatic quarantine. Each line it comments out keeps the original text after the marker. Automatic rewrites require a filesystem that supports atomic file exchange. A concurrent site edit takes precedence. Uninstalling CSM, removing the package, or disabling the Shield and restarting CSM puts the `csm-shield-off` lines back. With the daemon stopped, `csm disable --php-shield-overrides` restores them from the configured state directory. A restore error stops `csm uninstall` before it removes anything. Package removal warns and continues; the Shield then keeps loading the listed plugins.
+The response has its own hourly budget with the same limits as automatic quarantine. Each line it comments out keeps the original text after the marker. Automatic rewrites require a filesystem that supports atomic file exchange. A concurrent site edit takes precedence. Uninstalling CSM, removing the package, or disabling the Shield and restarting CSM puts the `csm-shield-off` lines back. With the daemon stopped, `csm disable --php-shield-overrides` restores them from the configured state directory. Restore waits for the Apache lock to be removed. A restore error stops `csm uninstall` before it removes the service. Package removal warns and continues. The Shield then keeps loading the listed plugins.
 
 ##### Locking the setting
 
@@ -116,17 +120,21 @@ The response has its own hourly budget with the same limits as automatic quarant
 | PHP handler | Effect |
 |-------------|--------|
 | PHP-FPM, CGI, LiteSpeed PHP, mod_lsapi | `.user.ini`, `.htaccess`, `PHP_VALUE` and `PHP_ADMIN_VALUE` cannot replace the Shield. |
-| PHP as an Apache module (`mod_php`) | No effect. CSM reports and switches off the settings as above. |
+| PHP as an Apache module (`mod_php`) | Apache locks the prepend setting for each account volume and its subdirectories. A site's `.htaccess` cannot replace it. |
+
+For Apache, CSM checks for `php_module`, `php7_module` or `php8_module` and adds a guarded server include. The lock covers the top-level directories containing account homes and configured web roots. It also covers nested sites. Apache must load the include directly from its main configuration, outside any section. A wildcard can load it alongside other settings. If CSM cannot verify that the lock applies server-wide, enable stops and doctor warns. CSM accepts an alias to the standard EasyApache configuration directory. A custom configuration tree or a per-site include is unsupported.
+
+Run `csm enable --php-shield` after upgrading to apply the lock. A script update alone preserves existing settings. Check `csm doctor` and verify a request for each site where you use a different handler or an administrator setting. The Apache check cannot tell which handler serves a request or detect a later administrator override.
 
 | Site setting | After locking |
 |--------------|---------------|
-| A recognised security plugin | Keeps loading, after the Shield's checks. The command registers at most `auto_response.max_file_actions_per_account_per_hour` settings per account. The daemon adds the rest within its hourly limits. |
+| A recognised security plugin | Registered plugins load after the Shield's checks. The command registers at most `auto_response.max_file_actions_per_account_per_hour` settings per account. |
 | A recognised plugin inside a condition such as `<Files>` | Stops loading. The command lists the file. |
 | Any other prepend file | Stops loading. The command lists the file. |
 
 CSM registers only plugins that apply to the whole directory. It lists settings it cannot keep and continues with the other sites. Running the command again keeps existing registrations that still qualify and applies the same account limit. If registration fails, existing locks stay in place.
 
-A security plugin installed later starts loading once CSM has seen its setting and switched it off, usually within seconds. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
+A security plugin installed later starts loading once CSM has seen its setting and switched it off. On a host with only the Apache PHP module and no supported PHP ini directory, CSM cannot register extra plugins automatically. Use an unconditional `.htaccess` setting. For plugins over the limit, reduce the number of settings or raise the account limit. Run `csm enable --php-shield` again to register new or deferred plugins. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
 
 To let sites use their own setting again, turn either option off and run `csm enable --php-shield`, or disable the Shield. Unlocking drops registrations for active site settings. The Shield still loads plugins whose settings CSM switched off. Uninstall leaves files that CSM only registered untouched.
 
@@ -182,11 +190,15 @@ CSM limits the work it repeats for calls nested in each other. A file built to e
 
 A key stays followed through string methods such as `toUpperCase` or `replace`, through array methods and the callbacks they run, and through an array that JavaScript turns into text. It also stays followed inside `FormData`, `URLSearchParams`, `URL`, `Blob`, `Headers` and `Request` objects, and in fetch options kept in a variable.
 
-The analyzer follows keys through copied properties and getters in object literals and classes. A spread copies the object's own properties and leaves inherited properties behind. Some operations read properties without letting the analyzer run their getters. These include converting an object to text, listing its values or entries and collecting the rest of its properties. When a script reads keys and the analyzer skips a getter, the file counts as not completed unless a leak was confirmed.
+The analyzer follows keys through copied properties, dictionaries made with `Object.create(null)` and getters in object literals and classes. A spread copies the object's own properties and leaves inherited properties behind. Some operations read properties without letting the analyzer run their getters. These include converting an object to text, listing its values or entries and collecting the rest of its properties. When a script reads keys and the analyzer skips a getter, the file counts as incomplete unless a leak was confirmed.
+
+An implicit `toString` or `toJSON` call can read a key from the object, its prototype or a variable used by the method. CSM checks variables used by local helpers, including static methods and helpers stored on functions. If a conversion could conceal a leak or the helper chain exceeds the analysis limits, CSM reports incomplete coverage. An unrelated conversion before the first keyboard event does not make the file incomplete.
 
 The analyzer also detects keystroke leaks in modules that use import or export attributes. It traces leaks through destructured arrow parameter defaults and through statements whose semicolon starts the next line.
 
-A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property or global variable, or a React key prop. Method and property names are read in dot form and as a string in brackets. A template string without substitutions counts as a string.
+A key handler can be registered through `addEventListener`, an `onkeydown`, `onkeypress` or `onkeyup` property or global variable, or a React key prop. Method and property names are read in dot form and as a string in brackets. For DOM listeners and event properties, CSM also follows event names stored in variables or assembled from known text with `+`, template strings, `concat` or an array joined with an empty string. Empty parts are allowed.
+
+An explicit `join` converts each element to text even if the array has its own `toString`. CSM needs a known separator and element order to identify the resulting event name. It recognizes a name returned by `pop()` from a single-element array and names at positions known to survive a `pop()`.
 
 The analyzer reads code that can run: the top level, functions it calls, listeners, timers, and functions assigned to event properties such as `onload` or `onclick`. Functions also run when they are:
 
@@ -340,6 +352,8 @@ The analyzer runs as part of the scheduled deep-content scan, alongside the YARA
 ### What the analyzer tracks
 
 The analyzer parses PHP source. It tracks whether a value returned by a remote-fetching call reaches a code-execution construct: `eval`, `include`, `include_once`, `require`, `require_once`, `create_function`, or `assert` given a string argument.
+
+For `create_function`, CSM checks both the parameter list and the function body. If the same source supplies both, the finding lists that source once.
 
 It follows the value through:
 
@@ -646,7 +660,7 @@ The check is alert-only. CSM never auto-quarantines TimThumb, since deleting it 
 | `db_rogue_admin` | A WordPress administrator registered in the last 7 days or without a valid registration date, normally Critical. Also an administrator that was not there when CSM first scanned the site, whatever its date. High. See [Administrator baselines](#administrator-baselines). |
 | `db_options_new_external_script` | An external script loader in an option, on an ordinary HTTPS host that carries no attacker marker. Warning. |
 | `db_options_plugin_notice_injection` | Markup that executes inside a plugin status option that WordPress renders as a dashboard notice. Critical. |
-| `db_post_injection` | Injected scripts in published posts. A script that spells out only quotes, ampersands or line breaks with simple character codes does not trigger an obfuscation finding. |
+| `db_post_injection` | Injected scripts in published posts and [Elementor page data](#elementor-page-data). A script that spells out only quotes, ampersands or line breaks with simple character codes does not trigger an obfuscation finding. |
 | `db_post_volume_burst` | A sudden publishing flood measured against the site's own history. Alert-only. |
 | `db_spam_taxonomy` | Spam categories, tags and other taxonomy terms left behind when spam posts are removed. |
 | `db_stored_code_execution` | PHP-capable snippets stored in the database by WPCode. |
@@ -660,15 +674,25 @@ The check is alert-only. CSM never auto-quarantines TimThumb, since deleting it 
 
 #### Where CSM looks for WordPress installs
 
-CSM covers direct WordPress installs in three places:
-
-- every document root the panel serves
-- every addon-domain directory in an account home
-- one directory below a document root
+CSM looks for WordPress in each panel document root, the main site and addon directories in account homes. It checks the root itself and up to two directories below it. A mapped root starts its own search at any depth inside the account. Custom account roots use the same limits.
 
 CSM also checks roots the panel has stopped serving. When the domain map is available, each finding states whether the panel serves the root. Unserved roots hold a live database that publishes again as soon as a domain is pointed at them. When the panel's domain map could not be read, CSM omits the statement entirely and does not guess.
 
-CSM does not cover account backup, cache, staging and metadata directories. Discovery is not recursive: installs deeper than one directory below a document root are not discovered.
+The home search skips account metadata, backup, cache, staging and hidden directories. A panel document root inside one of these directories starts a separate search.
+
+Root can link a home volume, including a numbered volume, or move an individual home or Plesk subscription to another disk. Two home names can point to the same account directory. CSM checks the entire route to the home before entering it. It does not follow a link when a user other than root can replace part of that route.
+
+Panel and direct site aliases can point anywhere inside that home. This includes `www` pointing to `public_html` and a link under `public_html` to a WordPress site elsewhere in the home. The nested directory search does not follow further links. A cPanel link to external access logs does not prevent site rechecks.
+
+WordPress and the other CMS scans share one directory search per scan and account scope. It reads up to 512 directories and 16,384 entries per document root. One account gets up to 2,048 directories and 65,536 entries across its roots. The list of homes on each volume has a separate limit of 65,536 entries. These limits leave room for other sites when a directory has many children. The search of the whole server also stops after one minute. It starts with a different account each time.
+
+CSM still checks the sites it found if the search reaches a limit. Findings for sites it could not reach stay open. A direct check can clear a finding for one site inside a skipped folder without clearing findings for its neighbors. Findings about the whole account clear as usual. If a site exceeds a limit in several scans in a row, CSM reports it as repeatedly incomplete.
+
+A read error or interruption leaves discovery incomplete. Earlier findings for the affected sites stay open, including findings recorded under a site alias.
+
+After a read error, a recheck cannot clear any database finding of the account. If only a limit was reached, a recheck can still clear a finding when its recorded database host, name and table prefix unambiguously match a site it reached. Other findings stay open until a scan or recheck covers them.
+
+Each CMS scan checks only its own installation files. An unreadable Drupal settings file, for example, leaves the Drupal site unchecked without delaying WordPress checks. If CSM cannot verify a direct site alias, it skips that alias and keeps its earlier findings.
 
 The `db_objects`, `admin_overlap`, `credential_reuse`, `wp_core` and plugin checks find installs the same way, and so do their fixers and re-checks. A finding raised here can therefore always be located again by the code that resolves it.
 
@@ -676,7 +700,7 @@ The `db_objects`, `admin_overlap`, `credential_reuse`, `wp_core` and plugin chec
 
 When several WordPress installs match a finding, CSM checks each login. For older findings without a table prefix, the same limit on secondary blogs applies as during a scan.
 
-Discovery and all queries share a 30-second limit. A timeout, incomplete discovery, a failed login or more rows than requested leaves the finding unchecked.
+Discovery and all queries share a 30-second limit. A timeout, a discovery error, a failed login or more rows than requested leaves the finding unchecked.
 
 CSM opens a site's database socket as an unprivileged user. A login that works only because CSM runs as root is refused. In a directory that other users can write to, CSM accepts only a database server that runs as `mysql` or `root`.
 
@@ -696,7 +720,7 @@ CSM reports a new administrator of a secondary blog as `db_rogue_admin`, once pe
 - Scans and re-checks match the exact `administrator` role for a secondary blog. A custom role such as `shop_administrator` or a blog number outside the unsigned 64-bit range does not count.
 - A new administrator with an invalid or missing registration date is Critical. A registration in the last 7 days is also Critical unless it falls within the site's installation grace period. Other new administrators are High.
 - An administrator of the main site or the network is not reported again for a blog.
-- Changing the database host in `wp-config.php` does not start a new baseline here. Networks of one account with the same database name and prefix on different servers therefore share it.
+- Changing the database host in `wp-config.php` does not start a new baseline here. Networks of one account with the same database name and prefix on different servers therefore share it. A re-check must cover all these networks before it can clear a finding.
 - When a closed network opens, the next scan still reports the administrators added since the last one. It also raises a Warning. Re-check resolves the Warning only when all matching networks confirm that sign-up is closed.
 - When sign-up closes again or the operator takes a new baseline, CSM records the current administrators. Anyone absent from that list is new if they return, even if they previously managed the main site or the network.
 - A missing or unknown setting counts as open and leaves the scan incomplete. If the setting cannot be read at all, the scan is incomplete and the recorded administrators stay as they are.
@@ -717,6 +741,15 @@ CSM checks script sources in each stored fragment, including lazy loaders and th
 On a site with an existing inventory, CSM records ordinary hosts it could not read before without a warning. It still reports a new host in plain markup and any host with an attacker marker. If the main script query fails, CSM leaves the inventory unfinished.
 
 If the SVG lookup fails or stops before the last page, CSM reports the check as incomplete. A regular scan can still report new hosts on the first page. CSM waits for both lookups to finish before treating later pages as inventoried. If the SVG lookup fails, `csm baseline` keeps the previous inventory.
+
+#### Elementor page data
+
+Elementor leaves scripts out of the plain text it copies into the post. CSM checks the JSON in `_elementor_data` for published posts and pages on each blog. It skips revisions and drafts.
+
+- CSM checks each JSON string value separately. It reports scripts from unknown hosts and the same code patterns it checks in post content. It recognizes the blog's own addresses, with or without `www`, and known script services. An inline script alone does not trigger a finding, and neither does one that only prints the date or plain text.
+- A script from an unknown host is a Warning, because booking, review and form widgets load this way. It is High when the host is an IP address, uses an abused domain ending or is a known drop site.
+- The finding lists up to five post IDs. If a script host raises the severity to High, the sample includes a post with that host. Re-check reads the page data again, including posts outside that sample. CSM leaves the layout and post intact for manual review.
+- This scan shares the site's time for script checks. If time runs out, a layout exceeds 4 MiB or CSM cannot read its JSON, the scan stays incomplete and earlier findings remain open.
 
 #### Plugin notice options
 
@@ -861,10 +894,16 @@ The Joomla, Drupal, Magento, OpenCart and PrestaShop scans work the same way. Ea
 These rules apply to all five:
 
 - Every query is capped at 200 rows and runs under the scan deadline.
-- Installs under addon-domain document roots are discovered too.
+- Each scan uses the [same directory limits as WordPress](#where-csm-looks-for-wordpress-installs) for panel roots, main sites and addon directories.
 - Administrator rows are baselined on the first pass. See [Administrator baselines](#administrator-baselines).
 
 #### How installs are found
+
+Joomla, Drupal, Magento, OpenCart and PrestaShop each search up to two directories below the document root. A marker's own subdirectories do not count toward that depth. Each scan applies `thresholds.account_scan_max_files` to its candidates, newest first. Magento applies the limit separately to each version and prefers Magento 2 at a shared site.
+
+A direct alias can lead to a site beyond the search depth. If CSM later cannot read or resolve that alias, earlier findings for the site stay open. A clean scan of another site in the same account still clears that site's findings.
+
+CSM tracks up to 100 distinct direct aliases per site, including unread aliases from earlier scans. CSM still scans sites with more aliases. Their findings stay open if any site in that account goes unread. Other accounts can still clear their findings. A complete scan with at most 100 aliases restores individual tracking.
 
 | CMS | Install marker | Credentials |
 |-----|----------------|-------------|
@@ -902,7 +941,13 @@ OpenCart stores settings and descriptions HTML-encoded and decodes them when it 
 
 On the first pass CSM records the administrators that exist. Only an administrator that appears later is reported, once, as High. Later additions produce one High finding per new administrator. Finding details identify the affected database and prefix.
 
-Baselines for WordPress, Joomla, Drupal, Magento, OpenCart, and PrestaShop are scoped to the hosting account, CMS, database host, database name, and table prefix. The baseline for the secondary blogs of a WordPress network leaves out the database host.
+CSM keeps a separate administrator list for each combination of hosting account, CMS, database server, database name and table prefix. This applies to WordPress, Joomla, Drupal, Magento, OpenCart and PrestaShop. Secondary blogs of a WordPress network share a list across database hosts.
+
+Changing the case of a DNS name, spelling an IP address differently or writing out the default TCP port keeps the same list. Local socket names follow the database client's selection. Extra slashes and single-dot components in socket paths do not change the list. CSM keeps different DNS names, TCP ports and socket paths separate. A TCP connection to the local machine can reach a different server from the local socket.
+
+On upgrade CSM uses the list for the configured spelling first. If that list is missing, it checks common alternatives. For sites that older versions could not assign to an account, CSM can use the earlier list as a starting point. Each account records later changes separately. When older lists disagree, CSM keeps the chosen list across spelling changes and restarts. An explicit baseline replaces it.
+
+If you also plan to change the database address, let the first complete scan finish with the old spelling. Earlier records do not contain the original address, so a change from an unusual spelling during the upgrade can start a new list.
 
 - Two sites under one account keep separate baselines when they use different databases or prefixes.
 - Paths that share the same database and prefix share the same administrator set. A second path does not repeat a new administrator finding at the same severity.
@@ -957,7 +1002,7 @@ When the employee query returns more rows than the limit, coverage stays incompl
 
 #### Re-checking a CMS finding
 
-A CMS re-check looks at every install of the account in the layouts the scanner discovers: the account's `public_html` and each folder directly under its home. It uses each install's own database login and endpoint, including custom ports and sockets.
+A CMS re-check covers the same main, addon and nested sites as the scan. Both use the panel's account for a mapped site on a numbered home volume even before the account registry lists it. Each install uses its own database login and endpoint, including custom ports and sockets.
 
 | Finding | Where it is re-checked |
 |---------|------------------------|
@@ -1390,12 +1435,7 @@ These checks are built around the cPanel layout. On other hosts, the ones that w
 | `php_config_changes` | It recursively scans `.user.ini` and `php.ini` below account web roots. Incomplete walks emit a coverage finding and preserve prior findings. |
 | `perf_php_handler` | PHP handler introspection via cPanel's EA-PHP layout. |
 
-The shared WordPress discovery looks in these places:
-
-- the panel document-root map
-- `/home/*/public_html`
-- one directory below it
-- addon-domain directories in an account home
+The [shared CMS search](#where-csm-looks-for-wordpress-installs) checks panel document roots, primary sites and addon directories. It covers two levels below each root.
 
 Unresolved document-root aliases retain prior findings and cached plugin inventory. CSM does not treat a partial walk as a clean result.
 
@@ -1782,7 +1822,7 @@ Plugin coverage:
 Discovery:
 
 - Cancellation and incomplete discovery retain earlier evidence.
-- A completed scan removes missing installations and aliases within its scope. An unread directory still keeps earlier plugin results, including those from an overlapping scan that finishes later.
+- A completed scan removes missing installations and aliases within its scope. Sites left out by a search limit keep their core verification history and plugin results, including on cached scans. An unread directory also keeps results from an overlapping scan that finishes later.
 - A domain the panel still lists after its directory was deleted holds no installation. It does not make discovery incomplete when the original mapped config path is also confirmed absent.
 - Ambiguous links, account boundary violations and inspection errors retain earlier evidence. When CSM cannot resolve a link, it also protects possible earlier targets in the same account.
 
@@ -1854,7 +1894,7 @@ Configuration reads:
 Incomplete scans:
 
 - Database errors and query limits keep earlier findings for the affected site.
-- Incomplete discovery or a limit on the number of sites keeps earlier findings for the whole CMS check.
+- A search limit keeps findings for sites the search missed. An interrupted search or a limit on the number of configurations to scan keeps earlier findings for the whole CMS check.
 
 Queries:
 

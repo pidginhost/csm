@@ -36,16 +36,23 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.QuarantineFiles || cfg.ObserveMode() {
 		return nil
 	}
-	seen := make(map[string]bool)
+	var latest map[string]int
+	var responses []*alert.Finding
 	var candidates []alert.Finding
-	for _, f := range findings {
+	for i, f := range findings {
 		if f.FilePath == "" {
 			continue
+		}
+		if !f.FileRewriteAt.IsZero() && !f.ScanCarryForward {
+			if latest == nil {
+				latest = make(map[string]int)
+			}
+			latest[filepath.Clean(f.FilePath)] = -1
 		}
 		// A signature or YARA match only covers the path if it passed judgment.
 		if f.AutoFileResponseEvaluated ||
 			(autoQuarantineChecks[f.Check] && f.Check != "signature_match_realtime" && !yaraMatchChecks[f.Check] && f.Severity == alert.Critical) {
-			seen[filepath.Clean(f.FilePath)] = true
+			responses = append(responses, &findings[i])
 		} else if realtimePHPChecks[f.Check] && f.Severity == alert.Critical {
 			f.FilePath = filepath.Clean(f.FilePath)
 			candidates = append(candidates, f)
@@ -54,9 +61,31 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 	if filter != nil && len(candidates) != 0 {
 		candidates = filter(candidates)
 	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	// A different check can report a later write while startup holds
+	// the batch. Choose after filtering so a repeat cannot win.
+	for i := range candidates {
+		f := &candidates[i]
+		if prev, ok := latest[f.FilePath]; ok && !f.ScanCarryForward && (prev < 0 || f.Timestamp.After(candidates[prev].Timestamp)) {
+			latest[f.FilePath] = i
+		}
+	}
+	seen := make(map[string]bool)
+	for _, response := range responses {
+		path := filepath.Clean(response.FilePath)
+		if i, ok := latest[path]; ok && i >= 0 && earlierPHPWrite(response, &candidates[i]) {
+			continue
+		}
+		seen[path] = true
+	}
 	out := candidates[:0]
-	for _, f := range candidates {
-		if seen[f.FilePath] {
+	for i, f := range candidates {
+		if seen[f.FilePath] || f.RealtimeFileResponse != nil && f.RealtimeFileResponse.Load() {
+			continue
+		}
+		if current, ok := latest[f.FilePath]; ok && i != current {
 			continue
 		}
 		seen[f.FilePath] = true
@@ -65,12 +94,28 @@ func FilterRealtimePHPEscalations(cfg *config.Config, findings []alert.Finding, 
 	return out
 }
 
+// Keep other responses from the same event even when they arrived first.
+// Pending replay has only the digest and the time of the observation.
+func earlierPHPWrite(f, current *alert.Finding) bool {
+	if f.Timestamp.After(current.Timestamp) {
+		return false
+	}
+	if f.RealtimeFileResponse != nil && current.RealtimeFileResponse != nil {
+		return f.RealtimeFileResponse != current.RealtimeFileResponse
+	}
+	if f.ContentSHA256 != "" && current.ContentSHA256 != "" {
+		return f.ContentSHA256 != current.ContentSHA256
+	}
+	return f.Timestamp.Before(current.Timestamp)
+}
+
 // EscalateRealtimePHP runs scheduled analysis outside the alert dispatcher.
 // Results must re-enter normal dispatch for state and suppression checks.
 func EscalateRealtimePHP(cfg *config.Config, findings []alert.Finding) []alert.Finding {
 	var out []alert.Finding
 	for _, f := range RealtimePHPEscalationCandidates(cfg, findings) {
 		if finding, ok := scheduledPHPFinding(f.FilePath); ok {
+			finding.RealtimeFileResponse = f.RealtimeFileResponse
 			finding.TenantID = f.TenantID
 			finding.Domain = f.Domain
 			finding.ProcessInfo = f.ProcessInfo

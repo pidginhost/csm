@@ -1,13 +1,20 @@
 package jstaint
 
-import "github.com/tdewolff/parse/v2/js"
+import (
+	"strconv"
+	"strings"
+
+	"github.com/tdewolff/parse/v2/js"
+)
 
 // nameState is what is definite about a value used as the name of a property. Like a
 // URL scheme, it is lost when different values meet.
 type nameState struct {
-	// text is the text of the value when hasText is set.
-	text    string
-	hasText bool
+	// The first pass needs event names to find sources. Only the second
+	// pass (hasText) can use other names to rule out possible flows.
+	text      string
+	hasText   bool
+	eventPart bool
 	// eventType is set for the type of a keyboard event.
 	eventType bool
 	// byKey is set for a function that the script picked by the key itself.
@@ -33,10 +40,35 @@ func knownText(text []byte) nameState {
 
 // nameOf returns the text of a string or a template without values.
 func (a *analysis) nameOf(expr js.IExpr) nameState {
-	if !a.names {
+	if a.names {
+		return knownLiteral(expr)
+	}
+	if data, ok := staticBytesOrIdent(expr); ok && len(data) <= maxKnownText {
+		return eventPart(string(unescape(data)))
+	}
+	return nameState{}
+}
+
+func eventPart(text string) nameState {
+	// A known empty part leaves the other pieces unchanged.
+	for _, event := range keyEventTypes {
+		if strings.Contains("on"+event, text) {
+			return nameState{text: text, eventPart: true}
+		}
+	}
+	return nameState{}
+}
+
+func (a *analysis) templatePart(raw []byte) nameState {
+	data := templateCooked(raw)
+	if len(data) > maxKnownText {
 		return nameState{}
 	}
-	return knownLiteral(expr)
+	data = unescape(data)
+	if a.names {
+		return knownText(data)
+	}
+	return eventPart(string(data))
 }
 
 func knownLiteral(expr js.IExpr) nameState {
@@ -54,10 +86,58 @@ func knownLiteral(expr js.IExpr) nameState {
 }
 
 func joinKnown(a, b nameState) nameState {
+	if a.eventPart && b.eventPart {
+		return eventPart(a.text + b.text)
+	}
 	if !a.hasText || !b.hasText {
 		return nameState{}
 	}
 	return knownText([]byte(a.text + b.text))
+}
+
+// A sparse index must not determine how much memory a name costs. Keep
+// the same bound as for the text and require every position to be known.
+func joinedName(st *state, array value, args []value) nameState {
+	if !array.allocOnly || len(array.allocs) != 1 || len(args) != 1 {
+		return nameState{}
+	}
+	if sep := args[0].known; (!sep.hasText && !sep.eventPart) || sep.text != "" {
+		return nameState{}
+	}
+	var parts [maxKnownText]nameState
+	length := 0
+	for ref := range array.allocs {
+		o := st.object(ref)
+		if o == nil || !o.array || o.elemMay || o.wildMay {
+			return nameState{}
+		}
+		for key, field := range o.fields.all {
+			*st.work++
+			if key == "length" || key == "join" {
+				return nameState{}
+			}
+			if !isArrayIndexName(key) {
+				continue
+			}
+			if !field.must {
+				return nameState{}
+			}
+			index, err := strconv.Atoi(key)
+			if err != nil || index >= len(parts) {
+				return nameState{}
+			}
+			parts[index] = field.value.known
+			length = max(length, index+1)
+		}
+	}
+	if length == 0 {
+		return nameState{}
+	}
+	name := parts[0]
+	for _, part := range parts[1:length] {
+		name = joinKnown(name, part)
+	}
+	return name
 }
 
 var keyEventTypes = [...]string{"keydown", "keypress", "keyup"}

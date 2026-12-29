@@ -89,6 +89,7 @@ var baselineRules = []baselineRule{
 	{key: "_perf_wp_loopback", action: baselineKeep, reason: "request counts so far; a reset would delay the finding"},
 	{key: "_perf_error_log_sizes", action: baselineKeep, reason: "sizes that give the growth rate shown in a finding"},
 	{key: "_wpcron_scan_cursor", action: baselineKeep, reason: "position of a scan that takes several runs"},
+	{key: "_phishing_cursor", action: baselineKeep, reason: "position of a scan that takes several runs"},
 	{key: "_exposed_files_cursor", action: baselineKeep, reason: "position of a scan that takes several runs"},
 
 	{key: "_throttle:", action: baselineClear, reason: "the next scan runs every check, so a new change does not wait out an interval"},
@@ -286,6 +287,7 @@ func (s *Store) CommitBaseline(findings []alert.Finding) error {
 			continue
 		}
 		content := f.ContentSHA256
+		observed := observedFileTime(f)
 		if content == "" {
 			entry := next[key]
 			if entry == nil {
@@ -293,9 +295,13 @@ func (s *Store) CommitBaseline(findings []alert.Finding) error {
 			}
 			if entry != nil {
 				content = entry.ContentSHA256
+				observed = entry.ContentObservedAt
 			}
 		}
-		next[key] = &Entry{Hash: findingHash(f), FirstSeen: now, LastSeen: now, IsBaseline: true, ContentSHA256: content}
+		next[key] = &Entry{
+			Hash: findingHash(f), FirstSeen: now, LastSeen: now, IsBaseline: true,
+			ContentSHA256: content, ContentObservedAt: observed,
+		}
 	}
 	save := func() error {
 		live.entries = next

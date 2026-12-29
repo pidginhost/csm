@@ -380,6 +380,7 @@ type FileMonitor struct {
 	// Delivered alerts use "check:filepath". Pending alerts reserve the
 	// same key at their own severity until delivery finishes.
 	alertDedup sync.Map
+	muted      mutedFiles
 
 	// tmpVouches holds the temp work directories a proven writer wrote into.
 	tmpVouches tmpVouches
@@ -842,6 +843,9 @@ func (fm *FileMonitor) Run(stopCh <-chan struct{}) {
 	// Start overflow reporter
 	fm.wg.Add(1)
 	obs.Go("fanotify-overflow", fm.overflowReporter)
+
+	fm.wg.Add(1)
+	obs.Go("fanotify-rewrites", fm.mutedFileLoop)
 
 	// Resolve staged WordPress package files once their checksums land.
 	fm.wg.Add(1)
@@ -1870,9 +1874,9 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		var sensitive string
 		sensitive, cageTemp = fm.phpLocation(path)
 		if sensitive != "" {
-			fm.sendAlertWithPath(alert.Critical, "php_in_sensitive_dir_realtime",
+			fm.sendScannedAlert(alert.Critical, "php_in_sensitive_dir_realtime",
 				fmt.Sprintf("PHP file in critical directory: %s", path),
-				fmt.Sprintf("PHP should never exist in %s - likely webshell or backdoor", sensitive), path, procInfo)
+				fmt.Sprintf("PHP should never exist in %s - likely webshell or backdoor", sensitive), path, procInfo, scannedIdentity(event.fd))
 			// The location has no file response of its own.
 			if fm.checkPHPContent(event.fd, path, procInfo) {
 				markDropperContentSuspicious()
@@ -1903,8 +1907,8 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 
 	// Webshell extensions
 	if strings.HasSuffix(nameLower, ".haxor") || strings.HasSuffix(nameLower, ".cgix") {
-		fm.sendAlertWithPath(alert.Critical, "webshell_realtime",
-			fmt.Sprintf("Suspicious CGI file created: %s", path), "", path, procInfo)
+		fm.sendScannedAlert(alert.Critical, "webshell_realtime",
+			fmt.Sprintf("Suspicious CGI file created: %s", path), "", path, procInfo, scannedIdentity(event.fd))
 		return
 	}
 
@@ -1936,9 +1940,9 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		if err := unix.Fstat(event.fd, &cfgStat); err == nil {
 			isDir := cfgStat.Mode&unix.S_IFMT == unix.S_IFDIR
 			if !isDir && cfgStat.Mode&0111 != 0 {
-				fm.sendAlertWithPath(alert.Critical, "executable_in_config_realtime",
+				fm.sendScannedAlert(alert.Critical, "executable_in_config_realtime",
 					fmt.Sprintf("Executable created in .config: %s", path),
-					fmt.Sprintf("Size: %d", cfgStat.Size), path, procInfo)
+					fmt.Sprintf("Size: %d", cfgStat.Size), path, procInfo, scannedIdentity(event.fd))
 			}
 		}
 	}
@@ -2015,10 +2019,10 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		if looksLikeWPOptimizeProbe(path, data) {
 			return
 		}
-		fm.sendAlertWithPath(alert.Warning, "php_in_uploads_realtime",
+		fm.sendScannedAlert(alert.Warning, "php_in_uploads_realtime",
 			fmt.Sprintf("PHP file in uploads (no webshell markers): %s", path),
 			"Anomalous location for PHP, but content is clean",
-			path, procInfo)
+			path, procInfo, scannedIdentity(event.fd))
 		return
 	}
 
@@ -2061,8 +2065,8 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 			if data != nil && checks.IsWPVersionDataBytesComplete(data, true) {
 				return
 			}
-			fm.sendAlertWithPath(alert.Warning, "php_in_sensitive_dir_realtime",
-				fmt.Sprintf("PHP file created in sensitive WP directory (content clean): %s", path), "", path, procInfo)
+			fm.sendScannedAlert(alert.Warning, "php_in_sensitive_dir_realtime",
+				fmt.Sprintf("PHP file created in sensitive WP directory (content clean): %s", path), "", path, procInfo, scannedIdentity(event.fd))
 		}
 		return
 	}
@@ -2103,7 +2107,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 
 	// Phishing kit ZIP archives (path-based)
 	if strings.HasSuffix(nameLower, ".zip") {
-		fm.checkPhishingZip(path, nameLower, procInfo)
+		fm.checkPhishingZip(path, nameLower, procInfo, event.fd)
 		return
 	}
 
@@ -2183,7 +2187,11 @@ func (fm *FileMonitor) checkTmpExecutable(event fileEvent, procInfo string) {
 				// even when a top-level file has no directory group.
 				dedupPath = work + "\x00maintenance"
 			}
-			fm.sendFileFindingWithDedup(finding, dedupPath)
+			if dedupPath == path {
+				fm.sendScannedFinding(&finding, scannedIdentity(event.fd), nil, path)
+			} else {
+				fm.sendFileFindingWithDedup(finding, dedupPath)
+			}
 		}
 	}
 }
@@ -2200,7 +2208,7 @@ func (fm *FileMonitor) checkCrontab(fd int, path, procInfo string) {
 	}
 	const limit = 65536
 	recordReadTruncation(fd, limit, "crontab")
-	data := readFromFd(fd, limit+1)
+	data, scanned := readVersionedFileFromFd(fd, limit+1)
 	if data == nil {
 		return
 	}
@@ -2208,21 +2216,21 @@ func (fm *FileMonitor) checkCrontab(fd int, path, procInfo string) {
 	if len(matched) == 0 {
 		if len(data) > limit {
 			// A size warning must not claim the cooldown for a confirmed match.
-			fm.sendFileFindingWithDedup(alert.Finding{
+			fm.sendScannedFinding(&alert.Finding{
 				Severity:    alert.High,
 				Check:       "suspicious_crontab",
 				Message:     fmt.Sprintf("Crontab too large to inspect in real time: %s", path),
 				Details:     "Only the start of the crontab was checked. Review the full file.",
 				FilePath:    path,
 				ProcessInfo: procInfo,
-			}, path+"\x00oversized")
+			}, scanned, nil, path+"\x00oversized")
 		}
 		return
 	}
-	fm.sendAlertWithPath(alert.Critical, "suspicious_crontab",
+	fm.sendScannedAlert(alert.Critical, "suspicious_crontab",
 		fmt.Sprintf("Suspicious crontab written for user %s: %v", user, matched),
 		fmt.Sprintf("File: %s\nPatterns matched: %v", path, matched),
-		path, procInfo)
+		path, procInfo, scanned)
 }
 
 // checkHtaccess reads .htaccess content from the event fd and checks for injection.
@@ -2235,14 +2243,14 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 	}
 	if len(data) > htaccessRealtimeMaxBytes {
 		// A size warning must not claim the cooldown for a confirmed match.
-		fm.sendFileFindingWithDedup(alert.Finding{
+		fm.sendScannedFinding(&alert.Finding{
 			Severity:    alert.High,
 			Check:       "htaccess_injection_realtime",
 			Message:     fmt.Sprintf(".htaccess too large to inspect in real time: %s", path),
 			Details:     "The file exceeds the real-time .htaccess scan limit and may hide malicious directives.",
 			FilePath:    path,
 			ProcessInfo: procInfo,
-		}, path+"\x00oversized")
+		}, scanned, nil, path+"\x00oversized")
 		return
 	}
 
@@ -2257,7 +2265,7 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 		}
 		seen[f.Check] = true
 		if f.Check == "htaccess_injection" {
-			fm.sendAlertWithPath(f.Severity, "htaccess_injection_realtime", f.Message, f.Details, path, procInfo)
+			fm.sendScannedAlert(f.Severity, "htaccess_injection_realtime", f.Message, f.Details, path, procInfo, scanned)
 			continue
 		}
 		// Automatic cleaning acts on these checks. A cooldown on the path
@@ -2272,20 +2280,20 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 		fm.sendFileFindingWithDedup(finding, version)
 	}
 
-	fm.sendShieldOverrideAlerts(path, data, procInfo)
+	fm.sendShieldOverrideAlerts(path, data, procInfo, scanned)
 
 	// Run signature/YARA scanning on .htaccess content
-	fm.runEventSignatureScan(fd, data, htaccessRealtimeMaxBytes+1, path, ".htaccess", procInfo)
+	fm.scanSignatures(data, int64(len(data)), path, ".htaccess", procInfo, fd, scanned, nil)
 }
 
 // sendShieldOverrideAlerts reports settings that switch PHP Shield off, only
 // while the Shield is in use.
-func (fm *FileMonitor) sendShieldOverrideAlerts(path string, data []byte, procInfo string) {
+func (fm *FileMonitor) sendShieldOverrideAlerts(path string, data []byte, procInfo string, scanned os.FileInfo) {
 	if fm.cfg == nil || !fm.cfg.PHPShield.Enabled {
 		return
 	}
 	for _, f := range checks.ShieldOverrideFindings(path, data) {
-		fm.sendAlertWithPath(f.Severity, f.Check, f.Message, f.Details, path, procInfo)
+		fm.sendScannedAlert(f.Severity, f.Check, f.Message, f.Details, path, procInfo, scanned)
 	}
 }
 
@@ -2293,27 +2301,27 @@ func (fm *FileMonitor) sendShieldOverrideAlerts(path string, data []byte, procIn
 // content being analyzed.
 func (fm *FileMonitor) checkUserINI(fd int, path, procInfo string) {
 	recordReadTruncation(fd, checks.PHPConfigMaxBytes, "user_ini")
-	data := readFromFd(fd, checks.PHPConfigMaxBytes+1)
+	data, scanned := readVersionedFileFromFd(fd, checks.PHPConfigMaxBytes+1)
 	if data == nil {
 		return
 	}
 	if len(data) > checks.PHPConfigMaxBytes {
-		fm.sendAlertWithPath(alert.High, "php_config_realtime",
+		fm.sendScannedAlert(alert.High, "php_config_realtime",
 			fmt.Sprintf("PHP configuration too large to inspect: %s", path),
 			"The file exceeds the PHP configuration scan limit and may hide dangerous directives.",
-			path, procInfo)
+			path, procInfo, scanned)
 		return
 	}
-	fm.sendShieldOverrideAlerts(path, data, procInfo)
+	fm.sendShieldOverrideAlerts(path, data, procInfo, scanned)
 	if dangerous := checks.PHPConfigSecurityBypasses(string(data)); len(dangerous) > 0 {
-		fm.sendAlertWithPath(alert.Critical, "php_config_realtime",
+		fm.sendScannedAlert(alert.Critical, "php_config_realtime",
 			fmt.Sprintf("PHP security configuration weakened: %s", path),
-			fmt.Sprintf("Dangerous settings:\n- %s", strings.Join(dangerous, "\n- ")), path, procInfo)
+			fmt.Sprintf("Dangerous settings:\n- %s", strings.Join(dangerous, "\n- ")), path, procInfo, scanned)
 		return
 	}
 
 	// Run signature/YARA scanning on PHP configuration content.
-	fm.runEventSignatureScan(fd, data, checks.PHPConfigMaxBytes+1, path, ".ini", procInfo)
+	fm.scanSignatures(data, int64(len(data)), path, ".ini", procInfo, fd, scanned, nil)
 }
 
 var realtimePHPDecoders = [...]string{"base64_decode", "gzinflate", "gzuncompress", "str_rot13", "gzdecode"}
@@ -2825,37 +2833,55 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 	// An unconfirmed finding only alerts, and a comment is enough to trigger
 	// one. The rules after it can lead to a file response, so they still run. A
 	// confirmed finding has had its response and ends the scan.
-	suspicious := false
+	var response *atomic.Bool
 	report := func(data []byte, judged phpExecution, where string) (confirmed bool) {
 		content := strings.ToLower(string(data))
-		send := func(check, message, details string) {
-			fm.sendAlertWithPath(alert.Critical, check, fmt.Sprintf("%s: %s", message, path), details+where, path, procInfo)
-			suspicious = true
+		emit := func(f alert.Finding, confirmed bool) {
+			if response == nil {
+				response = new(atomic.Bool)
+			}
+			f.Severity = alert.Critical
+			f.Message += ": " + f.FilePath
+			f.Details += where
+			f.ProcessInfo = procInfo
+			f.RealtimeFileResponse = response
+			if confirmed {
+				fm.sendConfirmedPHPFinding(fd, data, scanned, f)
+			} else {
+				fm.sendScannedFinding(&f, scanned, nil, f.FilePath)
+			}
 		}
-		const flow = "Request input reaches a dangerous PHP execution primitive"
 		if judged.suspectFlow || looksLikePHPWebshell(data) {
+			emit(alert.Finding{
+				Check: webshell.check, FilePath: path, Message: webshell.message,
+				Details: "Request input reaches a dangerous PHP execution primitive",
+			}, judged.confirmed())
 			if judged.confirmed() {
-				fm.sendConfirmedPHPFinding(fd, data, scanned, webshell.check, fmt.Sprintf("%s: %s", webshell.message, path), flow, path, procInfo)
 				return true
 			}
-			send(webshell.check, webshell.message, flow)
 		} else if line := shellLineWithRequest(content); line != "" {
-			send(webshellContentAlert.check, webshellContentAlert.message, "Shell execution with request input on same line: "+line)
+			emit(alert.Finding{
+				Check: webshellContentAlert.check, FilePath: path, Message: webshellContentAlert.message,
+				Details: "Shell execution with request input on same line: " + line,
+			}, false)
 		} else if judged.shellCall {
-			send(webshellContentAlert.check, webshellContentAlert.message, "Shell execution with request input")
+			emit(alert.Finding{
+				Check: webshellContentAlert.check, FilePath: path, Message: webshellContentAlert.message,
+				Details: "Shell execution with request input",
+			}, false)
 		}
 		if message, details := phpDropperURL(content); message != "" {
-			fm.sendAlertWithPath(alert.Critical, "php_dropper_realtime", fmt.Sprintf("%s: %s", message, path), details+where, path, procInfo)
-			suspicious = true
+			emit(alert.Finding{Check: "php_dropper_realtime", FilePath: path, Message: message, Details: details}, false)
 		}
 		if judged.packed {
-			fm.sendConfirmedPHPFinding(fd, data, scanned, "obfuscated_php_realtime",
-				fmt.Sprintf("Obfuscated PHP detected: %s", path),
-				"PHP code executes an encoded payload", path, procInfo)
+			emit(alert.Finding{
+				Check: "obfuscated_php_realtime", FilePath: path, Message: "Obfuscated PHP detected",
+				Details: "PHP code executes an encoded payload",
+			}, true)
 			return true
 		}
 		if message, details := phpObfuscation(content, judged); message != "" {
-			send("obfuscated_php_realtime", message, details)
+			emit(alert.Finding{Check: "obfuscated_php_realtime", FilePath: path, Message: message, Details: details}, false)
 		}
 		return false
 	}
@@ -2876,8 +2902,8 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell
 		report(tail, end, " (end of file)")
 	}
 
-	result := fm.scanPHPRules(fd, data, scanned, path, procInfo)
-	result.matched = result.matched || suspicious
+	result := fm.scanPHPRules(fd, data, scanned, path, procInfo, response)
+	result.matched = result.matched || response != nil
 	result.complete = result.complete && complete
 	return result
 }
@@ -2950,7 +2976,7 @@ func shellLineWithRequest(content string) string {
 }
 
 // scanPHPRules runs the signature and YARA rules over the start of a PHP file.
-func (fm *FileMonitor) scanPHPRules(fd int, data []byte, scanned os.FileInfo, path, procInfo string) contentScanResult {
+func (fm *FileMonitor) scanPHPRules(fd int, data []byte, scanned os.FileInfo, path, procInfo string, response *atomic.Bool) contentScanResult {
 	contentSize := ruleFileSize(fd, data, scanned)
 
 	// Skip signature/YARA scanning for verified CMS core files.
@@ -2968,7 +2994,7 @@ func (fm *FileMonitor) scanPHPRules(fd int, data []byte, scanned os.FileInfo, pa
 	}
 
 	head := data[:min(len(data), checks.RealtimeCodeHeadBytes)]
-	return fm.scanSignatures(head, contentSize, path, phpRuleExt(path, head), procInfo, fd, scanned)
+	return fm.scanSignatures(head, contentSize, path, phpRuleExt(path, head), procInfo, fd, scanned, response)
 }
 
 // Images fitting the combined read budget are scanned in one piece so a
@@ -2999,6 +3025,7 @@ func (fm *FileMonitor) checkImagePayload(fd int, path, procInfo string) bool {
 	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size <= 0 {
 		return false
 	}
+	scanned := scannedIdentity(fd)
 	const readBudget = imagePayloadHeadBytes + imagePayloadTailBytes
 	headBytes := imagePayloadHeadBytes
 	if st.Size <= readBudget {
@@ -3027,10 +3054,10 @@ func (fm *FileMonitor) checkImagePayload(fd int, path, procInfo string) bool {
 	if describedContainer == "" {
 		describedContainer = "none (file is not a valid image)"
 	}
-	fm.sendAlertWithPath(alert.Critical, "php_in_image_realtime",
+	fm.sendScannedAlert(alert.Critical, "php_in_image_realtime",
 		fmt.Sprintf("Executable PHP inside image file: %s", path),
 		fmt.Sprintf("Container: %s\nEvidence: %s\nRemediation: this path is the payload; find and remove the PHP file that includes it", describedContainer, evidence),
-		path, procInfo)
+		path, procInfo, scanned)
 	return true
 }
 
@@ -3059,14 +3086,14 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 
 	size := ruleFileSize(fd, data, scanned)
 	if brand := impersonatedBrand(data, size); brand != "" {
-		fm.sendAlertWithPath(alert.Critical, "phishing_realtime",
+		fm.sendScannedAlert(alert.Critical, "phishing_realtime",
 			fmt.Sprintf("Phishing page created (%s impersonation): %s", brand, path),
-			fmt.Sprintf("Size: %d bytes", size), path, procInfo)
+			fmt.Sprintf("Size: %d bytes", size), path, procInfo, scanned)
 	}
 
 	// The rules know the whole size, so a size-limited one is not fooled by
 	// the part that was read.
-	fm.scanSignatures(data, size, path, ".html", procInfo, fd, scanned)
+	fm.scanSignatures(data, size, path, ".html", procInfo, fd, scanned, nil)
 }
 
 // impersonatedBrand names the brand a page imitates: brand text, a credential
@@ -3172,7 +3199,7 @@ func (fm *FileMonitor) checkCredentialLog(fd int, path, procInfo string) {
 		}
 	}
 
-	data := readFromFd(fd, 4096)
+	data, scanned := readVersionedFileFromFd(fd, 4096)
 	detail, credentials := checks.AnalyzeCredentialLog(data, path)
 	// The exact names are specific enough to accept looser content.
 	if !credentials && credentialLogNames[strings.ToLower(filepath.Base(atomicWriteContentPath(path)))] {
@@ -3186,11 +3213,11 @@ func (fm *FileMonitor) checkCredentialLog(fd int, path, procInfo string) {
 	}
 	switch {
 	case credentials:
-		fm.sendAlertWithPath(alert.Critical, "credential_log_realtime",
-			fmt.Sprintf("Harvested credential log detected: %s", path), detail, path, procInfo)
+		fm.sendScannedAlert(alert.Critical, "credential_log_realtime",
+			fmt.Sprintf("Harvested credential log detected: %s", path), detail, path, procInfo, scanned)
 	case detail != "":
-		fm.sendAlertWithPath(alert.High, "credential_log_realtime",
-			fmt.Sprintf("Possible harvested email list: %s", path), detail, path, procInfo)
+		fm.sendScannedAlert(alert.High, "credential_log_realtime",
+			fmt.Sprintf("Possible harvested email list: %s", path), detail, path, procInfo, scanned)
 	}
 }
 
@@ -3221,7 +3248,7 @@ func countLooseCredentialLines(content string) (credLines, emailCount int) {
 // "office365-login.zip", "paypal-verify.zip", "microsoft-secure.zip".
 // Plain plugin distribution backups (google-site-kit.zip, mailchimp.zip)
 // have a brand without an action verb and don't fire.
-func (fm *FileMonitor) checkPhishingZip(path, nameLower, procInfo string) {
+func (fm *FileMonitor) checkPhishingZip(path, nameLower, procInfo string, fd int) {
 	if !fm.underDocRoot(path) {
 		return
 	}
@@ -3268,10 +3295,10 @@ func (fm *FileMonitor) checkPhishingZip(path, nameLower, procInfo string) {
 	if matchedIndicator == "" {
 		return
 	}
-	fm.sendAlertWithPath(alert.High, "phishing_kit_realtime",
+	fm.sendScannedAlert(alert.High, "phishing_kit_realtime",
 		fmt.Sprintf("Suspected phishing kit archive uploaded: %s", path),
 		fmt.Sprintf("Filename combines brand '%s' with phishing indicator '%s'", matchedBrand, matchedIndicator),
-		path, procInfo)
+		path, procInfo, scannedIdentity(fd))
 }
 
 // runSignatureScan runs YAML and YARA signature scanning on file content.
@@ -3321,14 +3348,14 @@ func (fm *FileMonitor) runEventSignatureScan(fd int, data []byte, window int, pa
 	if len(data) >= window && scanned != nil {
 		size = max(size, scanned.Size())
 	}
-	return fm.scanSignatures(data, size, path, ext, procInfo, fd, scanned)
+	return fm.scanSignatures(data, size, path, ext, procInfo, fd, scanned, nil)
 }
 
 func (fm *FileMonitor) runSignatureScanWithSize(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo) bool {
-	return fm.scanSignatures(data, contentSize, path, ext, procInfo, fd, scanned).matched
+	return fm.scanSignatures(data, contentSize, path, ext, procInfo, fd, scanned, nil).matched
 }
 
-func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo) contentScanResult {
+func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo, response *atomic.Bool) contentScanResult {
 	// Both engines inspect the same event. Keep the stamp even when the
 	// file is too large to hash, so delivery never fingerprints a new name.
 	fingerprint := sync.OnceValues(func() (string, string) {
@@ -3393,19 +3420,18 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				// Capture provenance before remediation can remove the source.
 				// A file cooldown must not prevent quarantine.
 				prepare()
+				if response == nil {
+					response = new(atomic.Bool)
+				}
+				finding.RealtimeFileResponse = response
 				fm.siteRoots.BindFinding(&finding)
 				qPath, quarantined, paused = inlineQuarantineSignature(fm.currentCfg(), &finding, path, data, scanned)
 				attempted = finding.AutoFileResponseEvaluated
-				fm.sendFileFinding(finding)
+				fm.sendScannedFinding(&finding, scanned, nil, path)
 			} else {
 				// One alert per rule and directory for a plugin update.
 				dirKey := m.RuleName + ":" + filepath.Dir(path)
-				fm.withAlertCooldown(finding.Check, finding.Severity, time.Now(), func() {
-					finding.Timestamp = time.Now()
-					prepare()
-				}, func() bool {
-					return fm.enqueueFinding(finding)
-				}, dirKey, path)
+				fm.sendScannedFinding(&finding, scanned, prepare, dirKey, path)
 			}
 			if paused != nil {
 				fm.enqueueFinding(*paused)
@@ -3439,6 +3465,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 
 				RuleMayQuarantine:         mayQuarantine,
 				AutoFileResponseEvaluated: attempted,
+				RealtimeFileResponse:      response,
 			}
 			if len(others) != 0 {
 				finding.Details += "\nAlso matched: " + strings.Join(others, ", ")
@@ -3452,7 +3479,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				fm.siteRoots.BindFinding(&finding)
 				qPath, quarantined, paused = inlineQuarantineSignature(fm.currentCfg(), &finding, path, data, scanned)
 			}
-			fm.sendFileFinding(finding)
+			fm.sendScannedFinding(&finding, scanned, nil, path)
 			if paused != nil {
 				fm.enqueueFinding(*paused)
 			}
@@ -3587,15 +3614,8 @@ var inlineQuarantineSignature = checks.InlineQuarantineGatedIdentified
 // the exact content window and file identity that proved a Critical PHP
 // execution finding. The finding is published after the response decision so
 // alert delivery cannot retry an attempt that already consumed the budget.
-func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.FileInfo, check, message, details, filePath, processInfo string) {
-	finding := alert.Finding{
-		Severity:    alert.Critical,
-		Check:       check,
-		Message:     message,
-		Details:     details,
-		FilePath:    filePath,
-		ProcessInfo: processInfo,
-	}
+func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.FileInfo, finding alert.Finding) {
+	filePath, check := finding.FilePath, finding.Check
 	dedupPath := fileVersionDedupPath(filePath, data, scanned)
 	var qPath string
 	var quarantined bool
@@ -3658,6 +3678,8 @@ func fileVersionDedupPath(path string, data []byte, scanned os.FileInfo) string 
 type alertClaim struct {
 	at       time.Time
 	severity alert.Severity
+	version  os.FileInfo
+	digest   string
 }
 
 // Keep preparation separate from the delivered cooldown. A failed upgrade
@@ -3668,8 +3690,39 @@ type pendingAlertKey struct {
 }
 
 func (fm *FileMonitor) withAlertCooldown(check string, severity alert.Severity, now time.Time, prepare func(), send func() bool, paths ...string) bool {
+	return fm.tryAlert(check, alertClaim{at: now, severity: severity}, prepare, func() (string, bool) {
+		return "", send()
+	}, paths...)
+}
+
+// A worker with its own reservation only competes with higher pending
+// severities. After releasing it, a muted scan must also account for a peer
+// still preparing the first alert. Delivery publishes before releasing.
+func (fm *FileMonitor) blockingClaim(key string, claim alertClaim, reserved bool) (alertClaim, bool) {
+	first := claim.severity
+	if reserved {
+		first++
+	}
+	for severity := first; severity <= alert.Critical; severity++ {
+		if value, ok := fm.alertDedup.Load(pendingAlertKey{key, severity}); ok {
+			held := value.(alertClaim)
+			if claim.at.Sub(held.at) < alertDedupTTL {
+				return held, true
+			}
+		}
+	}
+	if value, ok := fm.alertDedup.Load(key); ok {
+		held := value.(alertClaim)
+		if held.severity >= claim.severity && claim.at.Sub(held.at) < alertDedupTTL {
+			return held, true
+		}
+	}
+	return alertClaim{}, false
+}
+
+func (fm *FileMonitor) tryAlert(check string, claim alertClaim, prepare func(), send func() (string, bool), paths ...string) bool {
+	now, severity := claim.at, claim.severity
 	keys := make([]string, 0, len(paths))
-	claim := alertClaim{now, severity}
 	defer func() {
 		for _, key := range keys {
 			fm.alertDedup.CompareAndDelete(pendingAlertKey{key, severity}, claim)
@@ -3688,17 +3741,11 @@ func (fm *FileMonitor) withAlertCooldown(check string, severity alert.Severity, 
 	// Check after taking the reservation so an earlier sender cannot
 	// finish and release it between the cooldown check and the claim.
 	blocked := func(at time.Time) bool {
+		candidate := claim
+		candidate.at = at
 		for _, key := range keys {
-			for higher := severity + 1; higher <= alert.Critical; higher++ {
-				if value, ok := fm.alertDedup.Load(pendingAlertKey{key, higher}); ok && at.Sub(value.(alertClaim).at) < alertDedupTTL {
-					return true
-				}
-			}
-			if value, ok := fm.alertDedup.Load(key); ok {
-				held := value.(alertClaim)
-				if held.severity >= severity && at.Sub(held.at) < alertDedupTTL {
-					return true
-				}
+			if _, held := fm.blockingClaim(key, candidate, true); held {
+				return true
 			}
 		}
 		return false
@@ -3712,18 +3759,21 @@ func (fm *FileMonitor) withAlertCooldown(check string, severity alert.Severity, 
 		// or another worker may have reported. Reclaim without repeating
 		// preparation or any inline quarantine.
 		if time.Since(now) >= alertDedupTTL {
-			return fm.withAlertCooldown(check, severity, time.Now(), nil, send, paths...)
+			retry := claim
+			retry.at = time.Now()
+			return fm.tryAlert(check, retry, nil, send, paths...)
 		}
 		if blocked(time.Now()) {
 			return false
 		}
 	}
-	if !send() {
+	digest, sent := send()
+	if !sent {
 		return false
 	}
-	sent := alertClaim{time.Now(), severity}
+	delivered := alertClaim{at: time.Now(), severity: severity, version: claim.version, digest: digest}
 	for _, key := range keys {
-		fm.claimAlert(key, sent)
+		fm.claimAlert(key, delivered)
 	}
 	return true
 }
@@ -3795,6 +3845,11 @@ func (fm *FileMonitor) overflowReporter() {
 			now := time.Now()
 			fm.alertDedup.Range(func(key, value any) bool {
 				if now.Sub(value.(alertClaim).at) > alertDedupTTL {
+					// A pending rewrite may still need the digest of the
+					// first delivery even though its cooldown expired.
+					if path, ok := key.(string); ok && fm.muted.waiting(path) {
+						return true
+					}
 					fm.alertDedup.CompareAndDelete(key, value)
 				}
 				return true
@@ -3909,20 +3964,20 @@ func (fm *FileMonitor) checkCGIBackdoor(fd int, path, procInfo string) {
 	// 4+ indicators = likely backdoor. Neither finding below has a file
 	// response, so the signature scan still runs.
 	if indicators >= 4 {
-		fm.sendAlertWithPath(alert.Critical, "cgi_backdoor_realtime",
+		fm.sendScannedAlert(alert.Critical, "cgi_backdoor_realtime",
 			fmt.Sprintf("CGI backdoor detected: %s", path),
-			fmt.Sprintf("Indicators (%d): %s", indicators, strings.Join(matched, ", ")), path, procInfo)
+			fmt.Sprintf("Indicators (%d): %s", indicators, strings.Join(matched, ", ")), path, procInfo, scanned)
 	} else if strings.Contains(path, "/img/") || strings.Contains(path, "/images/") ||
 		strings.Contains(path, "/css/") || strings.Contains(path, "/js/") ||
 		strings.Contains(path, "/fonts/") || strings.Contains(path, "/icons/") {
 		// CGI scripts in unusual locations (images, css, js directories)
-		fm.sendAlertWithPath(alert.High, "cgi_suspicious_location_realtime",
+		fm.sendScannedAlert(alert.High, "cgi_suspicious_location_realtime",
 			fmt.Sprintf("CGI script in non-CGI directory: %s", path),
-			"Scripts should not exist in image/css/js directories", path, procInfo)
+			"Scripts should not exist in image/css/js directories", path, procInfo, scanned)
 	}
 
 	// Run signature scan on the content
-	fm.scanSignatures(data, ruleFileSize(fd, data, scanned), path, filepath.Ext(path), procInfo, fd, scanned)
+	fm.scanSignatures(data, ruleFileSize(fd, data, scanned), path, filepath.Ext(path), procInfo, fd, scanned, nil)
 }
 
 // suppressedPath reports whether an operator suppression covers path.

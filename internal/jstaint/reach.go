@@ -25,6 +25,9 @@ type rootSite struct {
 	// analyzed again, because it has handled no key. cold is set when it is to run
 	// again all the same.
 	waiting, cold bool
+	// converts is set when the callback converted an object with a method of
+	// its own before any key handler was known.
+	converts bool
 }
 
 type reachableFunction struct {
@@ -208,6 +211,15 @@ func (r *reachability) unsettle(before, after *state) {
 		return in, true
 	}}
 	holders.merge(before.holders, after.holders)
+}
+
+// eventBound runs the callbacks again whose conversions were judged too early.
+func (r *reachability) eventBound() {
+	for i := range r.roots {
+		if root := &r.roots[i]; root.converts {
+			root.settled = false
+		}
+	}
 }
 
 // wake lets the waiting roots run again and reports whether there are any.

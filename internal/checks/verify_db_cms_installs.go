@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
 // Re-checks for the non-WordPress CMS findings look at every install of the
-// account in the layouts the scanner discovers: the account's public_html and
-// each folder directly under its home. Each install is queried with its own
+// account in the layouts the scanner discovers. Each install is queried with its own
 // database login and endpoint, the ones the scanner used. Root on the local
 // server could read a same-named schema that is not the install's database.
 
@@ -28,15 +29,26 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 	if ctx.Err() != nil || !validAccountName.MatchString(account) {
 		return nil, false
 	}
-	home := accountHomeDir(account)
+	home := cmsAccountHome(account)
 	if home == "" {
 		return nil, false
 	}
+	index := lookupCMSInventory(ctx, account)
 	// Glob discards filesystem errors, so an inaccessible addon could vanish
 	// from the inventory and let a clean site clear its finding.
-	entries, err := osFS.ReadDir(home)
-	if err != nil {
-		return nil, false
+	entries, err := cmsReadDir(ctx, home, cmsAccountEntryLimit)
+	limited := errors.Is(err, io.ErrShortBuffer)
+	if err != nil && !limited {
+		// A mapped site on another volume can predate the account
+		// registry. Only the absent default home may be skipped.
+		if !errors.Is(err, os.ErrNotExist) || len(index.roots) == 0 {
+			return nil, false
+		}
+		for _, root := range index.roots {
+			if root.home == home {
+				return nil, false
+			}
+		}
 	}
 	var paths []string
 	for _, entry := range entries {
@@ -44,38 +56,53 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 			return nil, false
 		}
 		root := filepath.Join(home, entry.Name())
-		isDir := entry.IsDir()
 		if entry.Type()&os.ModeSymlink != 0 {
-			info, err := osFS.Stat(root)
-			// A link to nothing holds no install; any other error might hide one.
-			if errors.Is(err, os.ErrNotExist) {
+			resolved, err := canonicalWPInstallPath(filepath.Join(root, filepath.Base(rel)))
+			if errors.Is(err, errWPDocrootMissing) || errors.Is(err, errCMSNotDirectory) ||
+				errors.Is(err, errCMSOutsideHome) && nonDocRootDirs[entry.Name()] {
 				continue
 			}
 			if err != nil {
 				return nil, false
 			}
-			isDir = info.IsDir()
-		}
-		if !isDir {
+			root = filepath.Dir(resolved)
+		} else if !entry.IsDir() {
 			continue
 		}
 		path := filepath.Join(root, rel)
-		_, err := osFS.Lstat(path)
+		info, err := cmsMarkerInfo(root, rel)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil {
+		if err != nil || root == home || info.Mode()&os.ModeSymlink != 0 {
 			return nil, false
 		}
 		paths = append(paths, path)
 	}
+	markers := []string{rel}
+	if rel == "app/etc" {
+		markers = cmsMarkers["app"]
+	}
+	for _, marker := range markers {
+		coverage, files := index.discovery(ctx, marker)
+		if coverage.incomplete || len(coverage.unread) != 0 {
+			return nil, false
+		}
+		for _, path := range files {
+			if rel == "app/etc" {
+				path = filepath.Dir(path)
+			}
+			paths = append(paths, path)
+		}
+	}
+	limited = limited || len(index.base.skipped) != 0
 	var installs []wpDBCreds
 	type installKey struct {
 		login  mysqlclient.Creds
 		prefix string
 	}
 	seen := map[installKey]bool{}
-	for _, path := range paths {
+	for _, path := range uniqueStrings(paths) {
 		if ctx.Err() != nil {
 			return nil, false
 		}
@@ -95,6 +122,7 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 		if !seen[identity] {
 			seen[identity] = true
 			creds.queryCtx = ctx
+			creds.moreSites = limited
 			installs = append(installs, creds)
 		}
 	}
@@ -103,14 +131,40 @@ func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstall
 
 // Administrator and PrestaShop findings identify the tables, but not the login.
 func cmsVerifyRecordedInstalls(ctx context.Context, discover func(context.Context, string) ([]wpDBCreds, bool), message, details string) ([]wpDBCreds, bool) {
-	installs, ok := discover(ctx, dbFindingAccount(message, details))
+	account := dbFindingAccount(message, details)
+	installs, ok := discover(ctx, account)
 	if !ok {
 		return nil, false
 	}
-	db, hasDB := detailFieldPresent(details, "Database")
-	prefix, hasPrefix := detailFieldPresent(details, "Table prefix")
-	host, hasHost := detailFieldPresent(details, "Database host")
-	if !hasDB || !hasPrefix || !hasHost {
+	return recordedDatabaseSites(ctx, installs, account, details, false)
+}
+
+// Names and hosts come from the site's configuration. Trimming a field or
+// accepting an extra line could point at another site's clean tables. Match
+// the whole recorded identity, including the boundary after the host.
+func recordedDatabaseSites(ctx context.Context, installs []wpDBCreds, account, details string, acrossHosts bool) ([]wpDBCreds, bool) {
+	if strings.Count(details, "\nTable prefix: ") != 1 || strings.Count(details, "\nDatabase host: ") != 1 ||
+		strings.Count(details, "\nAccount: ") != 1 {
+		return nil, false
+	}
+	db := detailField(details, "Database")
+	prefix := detailField(details, "Table prefix")
+	host := detailField(details, "Database host")
+	// JSON replaces invalid bytes with the replacement character.
+	if strings.ContainsRune(db, utf8.RuneError) || strings.ContainsRune(host, utf8.RuneError) {
+		return nil, false
+	}
+	identity := wpDBCreds{dbName: db}
+	matched := false
+	for _, served := range []servedState{servedUnknown, servedByPanel, notServed} {
+		identity.docrootServed = served
+		header := dbContentFindingDetails(identity, prefix, "Database host: "+host, "Account: "+account)
+		if strings.HasPrefix(details, header+"\n") {
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return nil, false
 	}
 	var matches []wpDBCreds
@@ -118,7 +172,8 @@ func cmsVerifyRecordedInstalls(ctx context.Context, discover func(context.Contex
 		if ctx.Err() != nil {
 			return nil, false
 		}
-		if creds.dbName == db && creds.tablePrefix == prefix && creds.dbHost == host {
+		if creds.dbName == db && creds.tablePrefix == prefix && (acrossHosts || creds.dbHost == host) {
+			creds.moreSites = acrossHosts && creds.moreSites
 			matches = append(matches, creds)
 		}
 	}
@@ -172,7 +227,7 @@ func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(
 	if injected {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged row still contains injected content"}
 	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged row no longer contains injected content"}
+	return dbVerifyResolved(installs, "the flagged row no longer contains injected content")
 }
 
 // cmsVerifyNamedRow is cmsVerifyEveryInstall for a settings row that the
@@ -186,7 +241,7 @@ func cmsVerifyNamedRow(installs []wpDBCreds, table, nameCol, valueCol, name stri
 }
 
 func drupalVerifyInstall(ctx context.Context, path string) (wpDBCreds, bool, error) {
-	// public_html is three folders up from sites/default/settings.php.
+	// The site root is three folders up from sites/default/settings.php.
 	matched, err := looksLikeDrupal8Plus(filepath.Dir(filepath.Dir(filepath.Dir(path))))
 	if err != nil || !matched {
 		return wpDBCreds{}, false, err

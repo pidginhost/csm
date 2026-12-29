@@ -20,7 +20,14 @@ import (
 // WordPress installs whose database matches dbName. The users/usermeta tables
 // are network-wide in multisite, so secondary blog prefixes are left out.
 func findWPAdminVerifySites(ctx context.Context, account, dbName, details string) ([]wpDBCreds, bool) {
-	return wpVerifySites(ctx, account, dbName, detailField(details, "Table prefix"), false)
+	sites, ok := wpVerifySites(ctx, account, dbName, detailField(details, "Table prefix"), false)
+	if _, recorded := detailFieldPresent(details, "Database host"); !ok || !recorded {
+		return sites, ok
+	}
+	// Secondary blogs share their administrator history across hosts.
+	// One network cannot answer for another that discovery left out.
+	acrossHosts := detailField(details, "Event") == wpSignupEvent || detailField(details, "Role") == wpBlogAdminRole
+	return recordedDatabaseSites(ctx, sites, account, details, acrossHosts)
 }
 
 // wpAdminQueryTables backtick-quotes the users and usermeta table names for the
@@ -84,7 +91,7 @@ func verifyDBRogueAdmin(message, details string) VerifyResult {
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged account is still a WordPress administrator"}
 	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged account is no longer a WordPress administrator"}
+	return dbVerifyResolved(sites, "the flagged account is no longer a WordPress administrator")
 }
 
 // The warning concerns the network setting. A missing network or failed
@@ -108,7 +115,7 @@ func verifyWPNetworkSignup(sites []wpDBCreds) VerifyResult {
 		}
 	}
 	if closed {
-		return VerifyResult{Checked: true, Resolved: true, Detail: "WordPress network sign-up is closed again"}
+		return dbVerifyResolved(sites, "WordPress network sign-up is closed again")
 	}
 	return VerifyResult{Checked: true, Detail: "WordPress network sign-up is still open or unknown"}
 }
@@ -149,7 +156,7 @@ func verifyDBSuspiciousAdminEmail(message, details string) VerifyResult {
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "an administrator still uses the flagged email address"}
 	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: "no administrator still uses the flagged email address"}
+	return dbVerifyResolved(sites, "no administrator still uses the flagged email address")
 }
 
 // dbAdminRowID extracts the numeric account id from a per-CMS admin finding's

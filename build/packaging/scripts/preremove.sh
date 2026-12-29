@@ -90,6 +90,13 @@ case "$status" in
         if mail_applied; then
             refuse "Mail integrations are still applied and /opt/csm/csm is unavailable. Reinstall the package, then remove it again."
         fi
+        for dir in /etc/apache2/conf-enabled /etc/apache2/conf.d /etc/httpd/conf.d; do
+            for file in "$dir/csm-php-shield.conf" "$dir/csm-php-shield.inc"; do
+                if [ -e "$file" ] || [ -L "$file" ]; then
+                    refuse "Cannot verify the Apache PHP Shield settings without /opt/csm/csm. Reinstall the package, then remove it again."
+                fi
+            done
+        done
         ;;
     *)
         # The command stops the daemon before taking its lock. It has

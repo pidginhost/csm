@@ -117,6 +117,10 @@ func (a *analysis) evalCallReturn(st *state, c *callTarget, args []value) value 
 	if prop == "concat" {
 		if !isDefiniteNonString(c.base) && (!recv.allocOnly || len(recv.allocs) == 0) {
 			out.scalar = mergeTaint(out.scalar, mergeTaint(recv.scalar, a.unionText(st, args)))
+			out.known = recv.known
+			for _, arg := range args {
+				out.known = joinKnown(out.known, arg.known)
+			}
 		}
 		return out
 	}

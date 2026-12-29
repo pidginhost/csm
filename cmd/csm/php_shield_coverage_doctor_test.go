@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/health"
+	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -17,6 +18,16 @@ import (
 // two installed PHP versions, the first with the Shield's ini file.
 func setupShieldCoverageDoctor(t *testing.T, shield string, bothLoad bool) (cfg *config.Config, unloaded string) {
 	t.Helper()
+	prevInspect := inspectApacheShield
+	prevPresent := apacheShieldPresent
+	t.Cleanup(func() { apacheShieldPresent = prevPresent })
+	apacheShieldPresent = func(platform.Info) bool { return false }
+	prevDirs := shieldPinDirs
+	t.Cleanup(func() { inspectApacheShield, shieldPinDirs = prevInspect, prevDirs })
+	shieldPinDirs = func(*config.Config) []string { return []string{"/home"} }
+	inspectApacheShield = func(platform.Info, []string) (webserver.ApacheShieldStatus, error) {
+		return webserver.ApacheShieldStatus{}, nil
+	}
 	dir := t.TempDir()
 	script := filepath.Join(dir, "php_shield.php")
 	if err := os.WriteFile(script, []byte(shield), 0o644); err != nil {

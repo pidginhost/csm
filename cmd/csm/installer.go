@@ -26,6 +26,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/integrity"
+	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
@@ -68,6 +69,7 @@ type installerOperations struct {
 	// reloadApache reloads Apache if it is running and reports whether it did.
 	// It can also fail after a reload, when old mod_lsapi sockets stay.
 	reloadApache func() (bool, error)
+	apacheShield func([]string) (webserver.ApacheShieldStatus, error)
 	// restoreShieldOverrides puts back the per-directory prepend settings
 	// CSM switched off, returning how many lines it restored.
 	restoreShieldOverrides func(statePath string) (int, error)
@@ -123,6 +125,9 @@ func (inst *Installer) ops() installerOperations {
 		daemonLive:                 isDaemonLive,
 		removeWebserverIntegration: removeWebserverIntegrationSnippet,
 		reloadApache:               func() (bool, error) { return webserver.ReloadApache(platform.Detect()) },
+		apacheShield: func(dirs []string) (webserver.ApacheShieldStatus, error) {
+			return webserver.ConfigureApacheShield(platform.Detect(), dirs)
+		},
 		restoreShieldOverrides: func(statePath string) (int, error) {
 			return checks.RestoreAllShieldOverrides(context.Background(), statePath)
 		},
@@ -185,6 +190,10 @@ func (inst *Installer) ops() installerOperations {
 	ops.reloadApache = custom.reloadApache
 	if ops.reloadApache == nil {
 		ops.reloadApache = func() (bool, error) { return false, nil }
+	}
+	ops.apacheShield = custom.apacheShield
+	if ops.apacheShield == nil {
+		ops.apacheShield = func([]string) (webserver.ApacheShieldStatus, error) { return webserver.ApacheShieldStatus{}, nil }
 	}
 	// As above: a test operations table never changes host mail configuration.
 	ops.revertMailIntegrations = custom.revertMailIntegrations
@@ -361,6 +370,9 @@ func (inst *Installer) removeService(ops installerOperations, purge bool) error 
 			return fmt.Errorf("purge stopped: %w", err)
 		}
 	}
+	if err := ops.removeApacheShield(); err != nil {
+		return err
+	}
 	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
 		return fmt.Errorf("restoring website prepend settings: %w", err)
 	} else if restored > 0 {
@@ -440,10 +452,15 @@ func (inst *Installer) withRestartHint(err, stopErr error) error {
 	return fmt.Errorf("%w. CSM is stopped. To start it again, run systemctl start csm", err)
 }
 
-// RevertMailForPackage is the part of Uninstall a package removal needs while
+// RevertForPackage is the part of Uninstall a package removal needs while
 // the binary still exists. The package manager removes the files itself, and
 // its script restarts the daemon after a failure and reports its state.
-func (inst *Installer) RevertMailForPackage() error {
+func (inst *Installer) RevertForPackage() error {
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	ops := inst.ops()
 	release, _, err := inst.stopForRemoval(ops)
 	if err != nil {
@@ -454,11 +471,23 @@ func (inst *Installer) RevertMailForPackage() error {
 		return fmt.Errorf("reverting mail integrations: %w", err)
 	}
 	fmt.Println("  mail integrations reverted")
+	return ops.removeApacheShield()
+}
+
+func (ops installerOperations) removeApacheShield() error {
+	if _, err := ops.apacheShield(nil); err != nil {
+		return fmt.Errorf("removing Apache PHP Shield settings: %w", err)
+	}
 	return nil
 }
 
 func (inst *Installer) Uninstall(purge bool) error {
 	fmt.Println("=== Continuous Security Monitor - Uninstall ===")
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	ops := inst.ops()
 
 	releaseStateLock, stopErr, err := inst.stopForRemoval(ops)
@@ -2655,6 +2684,7 @@ function csm_prelude_for($script) {
         if (!is_string($d) || $d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0) ||
             strpos($resolved, $d . '/') !== 0) continue;
         if ($entry['kind'] === 'user_ini') {
+            if (PHP_SAPI === 'apache2handler') continue;
             if ($root === false || ($d !== $root && strpos($d, rtrim($root, '/') . '/') !== 0)) continue;
         } elseif ($entry['kind'] !== 'htaccess') {
             continue;
@@ -2924,16 +2954,21 @@ func writePHPShieldIniFiles(pinDirs []string) (deployed int, changed []string, e
 	return deployed, changed, err
 }
 
-func (inst *Installer) restartWebPHP() error {
+func shieldWebServer(cfg *config.Config) platform.WebServer {
 	// The CLI runs without the daemon's platform overrides. A config that
 	// does not load must not fail the change, so detection fills in.
-	server := platform.WSNone
-	if cfg, err := inst.loadPHPShieldConfig(); err == nil {
-		server = platform.WebServer(cfg.WebServer.Type)
+	if cfg != nil && platform.WebServer(cfg.WebServer.Type) != platform.WSNone {
+		return platform.WebServer(cfg.WebServer.Type)
 	}
-	if server == platform.WSNone {
-		server = platform.Detect().WebServer
+	return platform.Detect().WebServer
+}
+
+func (inst *Installer) restartWebPHP() error {
+	cfg, loadErr := inst.loadPHPShieldConfig()
+	if loadErr != nil {
+		cfg = nil
 	}
+	server := shieldWebServer(cfg)
 	if server == platform.WSLiteSpeed {
 		if err := safepath.TouchRegular(phpShieldLSPHPRestartFile, 0o644); err != nil {
 			return fmt.Errorf("restart LiteSpeed PHP manually: %w", err)
@@ -2951,15 +2986,19 @@ func (inst *Installer) restartWebPHP() error {
 	return err
 }
 
-// A reload re-executes the master with its old start time, so only a
-// restart lets coverage checks establish that it read the new setting.
 func (inst *Installer) restartShieldPHP(dirs []string) error {
 	if len(dirs) == 0 {
 		return nil
 	}
+	return errors.Join(inst.restartWebPHP(), inst.restartShieldFPM(dirs))
+}
+
+// A reload re-executes the master with its old start time, so only a
+// restart lets coverage checks establish that it read the new setting.
+func (inst *Installer) restartShieldFPM(dirs []string) error {
 	ops := inst.ops()
 	var done []string
-	err := inst.restartWebPHP()
+	var err error
 	masters, scanErr := phpshield.FPMMasters(phpShieldProcRoot)
 	if scanErr != nil {
 		err = errors.Join(err, fmt.Errorf("incomplete PHP-FPM scan, verify affected services manually: %w", scanErr))
@@ -2992,11 +3031,6 @@ func (inst *Installer) restartShieldPHP(dirs []string) error {
 // with reference to this constraint.
 func (inst *Installer) InstallPHPShield() error {
 	fmt.Println("\n=== PHP Shield - Runtime Protection ===")
-
-	// #nosec G301 -- /opt/csm root; other installer paths already use 0755.
-	if err := os.MkdirAll(filepath.Dir(phpShieldPath), 0755); err != nil {
-		return fmt.Errorf("creating shield directory: %w", err)
-	}
 	return inst.installPHPShield(false)
 }
 
@@ -3006,6 +3040,17 @@ func (inst *Installer) RedeployPHPShield() error {
 }
 
 func (inst *Installer) installPHPShield(redeploy bool) error {
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if !redeploy {
+		// #nosec G301 -- script parent must be accessible to PHP workers.
+		if err := os.MkdirAll(filepath.Dir(phpShieldPath), 0755); err != nil {
+			return fmt.Errorf("creating shield directory: %w", err)
+		}
+	}
 	cfg, loadErr := inst.loadPHPShieldConfig()
 	if err := inst.deployPHPShield(cfg, redeploy); err != nil {
 		if errors.Is(err, errShieldMigrationDeferred) {
@@ -3042,7 +3087,7 @@ func (inst *Installer) installPHPShield(redeploy bool) error {
 		fmt.Println("  Warning: no PHP versions found to configure. Deploy manually:")
 		fmt.Printf("  echo 'auto_prepend_file = %s' > /path/to/php.d/zzz_csm_shield.ini\n", phpShieldPath)
 	} else if deployed > 0 {
-		fmt.Printf("  PHP Shield configured for %d PHP versions\n", deployed)
+		fmt.Printf("  PHP Shield configured for %d PHP installations\n", deployed)
 	}
 
 	var patchErr error
@@ -3054,9 +3099,14 @@ func (inst *Installer) installPHPShield(redeploy bool) error {
 
 // EnablePHPShield re-creates .ini files and enables config monitoring.
 func (inst *Installer) EnablePHPShield() error {
-	if os.Getuid() != 0 {
+	if inst.ops().getuid() != 0 {
 		return fmt.Errorf("must be run as root")
 	}
+	lock, lockErr := modsec.LockPHPShield()
+	if lockErr != nil {
+		return lockErr
+	}
+	defer func() { _ = lock.Close() }()
 	// Reinstall the current Shield even when an older copy exists. This keeps
 	// its event transport in sync with the daemon before runtime paths are
 	// hardened for the socket-only protocol.
@@ -3082,16 +3132,24 @@ func (inst *Installer) EnablePHPShield() error {
 		return err
 	}
 
-	fmt.Printf("PHP Shield enabled for %d PHP versions\n", deployed)
+	fmt.Printf("PHP Shield enabled for %d PHP installations\n", deployed)
 	fmt.Println("Restart CSM: systemctl restart csm.service")
 	return nil
 }
 
-// DisablePHPShield removes .ini files but keeps the shield PHP for easy re-enable.
+// DisablePHPShield keeps the script for easy re-enable.
 func (inst *Installer) DisablePHPShield() error {
 	ops := inst.ops()
 	if ops.getuid() != 0 {
 		return fmt.Errorf("must be run as root")
+	}
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if err := ops.removeApacheShield(); err != nil {
+		return err
 	}
 
 	var removed []string
@@ -3127,6 +3185,11 @@ func (inst *Installer) RestorePHPShieldOverrides() error {
 	if ops.daemonLive() {
 		return fmt.Errorf("csm.service is running; stop it first, or disable PHP Shield and restart csm instead")
 	}
+	lock, err := modsec.LockPHPShield()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	release, err := ops.acquireStateLock(inst.StatePath)
 	if err != nil {
 		return fmt.Errorf("acquiring stopped daemon state lock: %w", err)

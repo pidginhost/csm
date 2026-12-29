@@ -1554,7 +1554,8 @@ function csm_shield_trusted_list($path) {
 /**
  * Return the plugin prelude listed for the script's directory, or null. A
  * .user.ini entry reaches only scripts inside the document root, as PHP reads
- * .user.ini files no higher than it; an .htaccess entry reaches its subtree.
+ * .user.ini files no higher than it. Apache's PHP module ignores .user.ini.
+ * An .htaccess entry reaches its subtree.
  * The command line never reads per-directory settings, so it chains nothing.
  */
 function csm_shield_prelude_for($script) {
@@ -1574,6 +1575,7 @@ function csm_shield_prelude_for($script) {
         if (!is_string($d) || $d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0) ||
             strpos($resolved, $d . '/') !== 0) continue;
         if ($entry['kind'] === 'user_ini') {
+            if (PHP_SAPI === 'apache2handler') continue;
             if ($root === false || ($d !== $root && strpos($d, rtrim($root, '/') . '/') !== 0)) continue;
         } elseif ($entry['kind'] !== 'htaccess') {
             continue;

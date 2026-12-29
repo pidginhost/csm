@@ -592,18 +592,21 @@ func TestShouldAlertDedupMapGrowsThenEvicts(t *testing.T) {
 		count++
 		return true
 	})
-	if count < 3 {
-		t.Errorf("expected >=3 dedup entries, got %d", count)
+	if count != 3 {
+		t.Errorf("expected 3 dedup entries, got %d", count)
 	}
 
 	// Force-expire all and re-alert - entries get refreshed.
 	fm.alertDedup.Range(func(k, _ any) bool {
-		fm.alertDedup.Store(k, alertClaim{time.Now().Add(-2 * alertDedupTTL), alert.Critical})
+		fm.alertDedup.Store(k, alertClaim{at: time.Now().Add(-2 * alertDedupTTL), severity: alert.Critical})
 		return true
 	})
 
 	if !fm.shouldAlert("c", "/a.php") {
 		t.Error("expired entry should allow re-alert")
+	}
+	if fm.shouldAlert("c", "/a.php") {
+		t.Error("the re-alert should take a fresh cooldown")
 	}
 }
 

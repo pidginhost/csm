@@ -55,6 +55,8 @@ require getenv('CSM_SHIELD_TEST_FILE');
 		chained, blocked                          bool
 	}{
 		{name: "closest", script: "public_html/blog/index.php", entryDir: "public_html/blog", kind: phpshield.PreludeKindUserINI, preludeBody: prelude, chained: true},
+		{name: "apache_module", script: "public_html/blog/index.php", entryDir: "public_html", kind: phpshield.PreludeKindHtaccess, preludeBody: prelude, chained: true},
+		{name: "apache_module_ini_only", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude},
 		{name: "broken_plugin", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: "<?php throw new Exception('plugin failed');"},
 		{name: "replaced_plugin", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude},
 		{name: "plugin_file_scope", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: "<?php if (__FILE__ === getenv('CSM_SHIELD_TEST_DOCROOT') . '/wordfence-waf.php') echo \"PRELUDE\\n\";", chained: true},
@@ -117,9 +119,13 @@ require getenv('CSM_SHIELD_TEST_FILE');
 					entry.FileID = phpshield.PreludeFileID(info)
 				}
 				entries := []phpshield.PreludeEntry{entry}
-				if tc.name == "closest" {
+				if tc.name == "closest" || tc.name == "apache_module" {
 					parent := entry
 					parent.Dir = docroot
+					if tc.name == "apache_module" {
+						parent.Dir = filepath.Dir(script)
+						parent.Kind = phpshield.PreludeKindUserINI
+					}
 					parent.Prelude = script
 					info, err := os.Stat(script)
 					if err != nil {
@@ -166,6 +172,9 @@ require getenv('CSM_SHIELD_TEST_FILE');
 				}
 				if tc.name == "development_server" {
 					content = strings.ReplaceAll(content, "PHP_SAPI", "'cli-server'")
+				}
+				if strings.HasPrefix(tc.name, "apache_module") {
+					content = strings.ReplaceAll(content, "PHP_SAPI", "'apache2handler'")
 				}
 				shield := filepath.Join(dir, "php_shield.php")
 				if err := os.WriteFile(shield, []byte(content), 0o644); err != nil {

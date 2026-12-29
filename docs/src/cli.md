@@ -285,6 +285,10 @@ Use a literal plugin filename in `.user.ini`. CSM cannot register a plugin from 
 
 With PHP Shield and automatic `.htaccess` cleaning on, doctor warns about each home volume where sites can still replace the Shield. It checks installed PHP versions and those still running under PHP-FPM. It also warns when site settings are still locked out after cleaning was turned off. In both cases run `csm enable --php-shield`. See [Locking the setting](detection-deep.md#locking-the-setting).
 
+#### `php shield: Apache module`
+
+Doctor checks the Apache module list, the loaded includes, the protected volumes and the service state. It warns if the lock is missing, outdated, left behind after cleaning or monitoring was disabled, or cannot be verified. This check also runs when the CSM daemon is down. It checks the configuration Apache would load. It cannot verify live workers, individual sites or PHP handlers chosen by a virtual host.
+
 #### PHP Shield on CloudLinux
 
 On CloudLinux with PHP Shield enabled, doctor reports whether the Shield event mount has been applied to the cages.
@@ -691,7 +695,13 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 
 Installing, enabling, disabling or uninstalling PHP Shield through the CLI restarts recognized system PHP-FPM services whose Shield setting changed. Disabling and `csm uninstall` remove the setting from every supported PHP installation.
 
-RPM and Debian package removal also clear these settings and warn if removal fails. They keep the Shield script and leave PHP running. Restart PHP to stop workers that still load the Shield.
+RPM and Debian package removal also clear PHP ini settings and warn if removal fails. They keep the Shield script and leave PHP workers running. Restart PHP to stop workers that still load the Shield.
+
+For Apache's PHP module, CSM manages `csm-php-shield.conf` and `csm-php-shield.inc` in Apache's standard `conf-enabled` or `conf.d` directory. It leaves edited files alone. CSM checks the configuration and requests a graceful reload on changes. If either step fails, CSM tries to restore the previous settings and reports any failure. A failed Apache unlock stops disable, uninstall and package removal. Fix the reported problem before retrying.
+
+If CSM cannot verify the lock at Apache server scope, check that the main Apache configuration loads the include outside every section. If a reload fails, check the Apache service and run its configuration test before retrying.
+
+If Apache runs outside systemd, stop it before removing its lock. CSM keeps the script and plugin registrations if it cannot verify that Apache stopped. Retry removal before starting Apache again. If another PHP Shield command is in progress, let it finish and retry.
 
 When a setting changes, CSM uses `web_server.type`. If the setting is empty or CSM cannot load the configuration, it detects the web server. On LiteSpeed it requests a graceful restart of detached PHP workers.
 
@@ -715,7 +725,7 @@ To exempt an account from PHP Shield blocking, list it as root in `php_shield.ex
 
 CSM reports website settings that replace PHP Shield. With `auto_response.enabled` and `auto_response.clean_htaccess` on, CSM switches off eligible settings and lets the Shield load recognised plugins after its checks. Conditional plugin settings and rules with other effects need operator review. See [PHP Shield prepend settings](detection-deep.md#php-shield-prepend-settings).
 
-Disabling the Shield restores the marked plugin and cleared-value lines when CSM restarts. Uninstall and package removal restore them before removing CSM. With the daemon stopped, `csm disable --php-shield-overrides` restores them using the configured state directory.
+Disabling the Shield restores the marked plugin and cleared-value lines when CSM restarts. Uninstall and package removal restore them before removing CSM. With the daemon stopped, `csm disable --php-shield-overrides` restores them using the configured state directory. Changing `php_shield.enabled` alone leaves the Apache lock in place. Run `csm disable --php-shield` to remove it before restoring site settings.
 
 With the same two options on and outside observe mode, `csm enable --php-shield` also stops sites from replacing the Shield. Before it does, it checks every site and makes the Shield load the security plugins it recognises. It then lists the settings that no longer apply. Run the command again after changing these options or adding a home volume. An upgrade does not change it. See [Locking the setting](detection-deep.md#locking-the-setting).
 

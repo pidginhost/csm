@@ -48,20 +48,13 @@ Two gates are open:
   Until then kernel capabilities are probed at runtime and reported by
   `csm doctor`.
 
-## Priority 1 -- protection that fails silently
-
-- An account can override PHP Shield where PHP runs as an Apache module
-
 ## Priority 2 -- detection precision and response safety
 
 - Range and long blocks outside admission
-- WAF block scoring needs recorded-stream evidence
 - Auto-response safety model
 - Durable action lifecycle
 - Firewall state migration to bbolt
-- Taint laundering through value encoders
 - Local-path provenance through object properties
-- Content rules versus archive containers
 - Clean corpus growth and per-detector false-positive tracking
 - Detection quality metrics per release
 
@@ -87,9 +80,7 @@ Two gates are open:
 ## Priority 5 -- known coverage gaps
 
 - Account and CMS scans on hosts without cPanel
-- CMS discovery deeper than one directory below a document root
 - Email AV on Postfix hosts
-- SMTP logins have no crack detector
 - PHP Shield content checks stop at WordPress
 - PHP Shield installs only on cPanel, CloudLinux and LiteSpeed PHP
 - PHP Shield cannot see what a script does once it runs

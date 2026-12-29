@@ -104,6 +104,9 @@ type analysis struct {
 	timers      *codeTimers
 	// ranUnreadable is set once a timer started code that was not read.
 	ranUnreadable bool
+	// A conversion can read the first key through a captured event.
+	// Until the first handler starts, there is no such event to find.
+	eventBound bool
 	// keyRead is set once any key was read. Until then nothing can carry one.
 	keyRead bool
 	// sockets is set once the file opens a WebSocket.
@@ -124,7 +127,7 @@ type analysis struct {
 	// lostSetup is set once something that a lost key could depend on was given to
 	// too many functions to follow.
 	lostSetup bool
-	// lostGetter is set once a getter did not run where JavaScript runs it.
+	// lostGetter covers skipped getters, including during serialization.
 	lostGetter bool
 	// broken holds, for each block being analyzed whose exceptions are handled,
 	// the states in which an exception may leave it. See beforeWrite.
@@ -147,10 +150,10 @@ type analysis struct {
 // the structural depth, node, and cancellation limits with a bounded walk, then
 // runs the taint analysis on the within-limit tree.
 //
-// Names are followed only to check a leak that was found without them, and only a
-// leak that is found again is reported. Code can change a name in ways that are
-// not seen, so a leak that needs another name than the known one does not make the
-// file clean.
+// The first pass follows event names to find handlers but leaves computed
+// field names open. The second uses known names to narrow field accesses.
+// Code can change a name in ways that are not seen, so a leak found only
+// on the first pass does not make the file clean.
 func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Result, int, bool, error) {
 	timers := expandCodeText(ast)
 	lv := &limitVisitor{ctx: ctx, budget: budget}
@@ -378,6 +381,10 @@ func (a *analysis) popFlowExits(normalExit *state) []flowExit {
 // bindRootParams binds a callback's parameters before its body. The event of a
 // keyboard handler is also the global variable event.
 func (a *analysis) bindRootParams(r rootSite, st *state) {
+	if r.key && !a.eventBound {
+		a.eventBound = true
+		a.reach.eventBound()
+	}
 	event := value{host: hostKeyEvent}
 	if r.key && a.eventVar != nil {
 		st.setEnv(a.eventVar, event)

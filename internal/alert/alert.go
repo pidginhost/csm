@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -121,11 +122,22 @@ type Finding struct {
 	// current scan could not examine its path. This internal provenance survives
 	// pending replay but is not part of the public finding contract.
 	ScanCarryForward bool `json:"-"`
+	// A later observation in the same batch can replace the rewrite's
+	// evidence. Keep its original time for the delivery receipt.
+	FileRewriteAt time.Time `json:"-"`
+	// A parked rewrite may already have reached history at shutdown.
+	RewriteHistorySaved bool `json:"-"`
+	// ScanSiteHomes maps the canonical CMS roots in this report to their
+	// verified homes. Only the scan merging unread aliases needs this map.
+	ScanSiteHomes map[string]string `json:"-"`
 	// AutoFileResponseEvaluated records process-local delivery provenance.
 	// A detector or scan already considered automatic file remediation, so
 	// the alert dispatcher must not retry it, including a refused attempt.
 	// New detections and findings read from storage get a fresh evaluation.
 	AutoFileResponseEvaluated bool `json:"-"`
+	// RealtimeFileResponse shares a single attempt across findings from one
+	// file event. A later write at the same path gets its own decision.
+	RealtimeFileResponse *atomic.Bool `json:"-"`
 	// FileResponseIdentity pins asynchronous content analysis to the inspected
 	// file version. A replacement must not receive the older file's response.
 	FileResponseIdentity string `json:"-"`
@@ -417,7 +429,7 @@ func SplitEmail(addr string) (localpart, domain string) {
 	return addr[:at], addr[at+1:]
 }
 
-// Deduplicate removes findings with the same Check+Message, keeping the first.
+// Deduplicate keeps the first finding per key.
 func Deduplicate(findings []Finding) []Finding {
 	seen := make(map[string]bool)
 	var result []Finding

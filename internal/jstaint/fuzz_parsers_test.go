@@ -17,6 +17,8 @@ func FuzzDocumentClassification(f *testing.F) {
 	for _, src := range []string{
 		`<html><?php $src = 'keydown'; ?>`,
 		`{"keydown":"send"}`,
+		`const parts=["on","ke","yup"]; target[parts.join("")]=handler; fetch("/fixture")`,
+		"const end='down'; target.addEventListener(`key${end}`,handler); fetch('/fixture')",
 		`.onkeydown { content: "send"; }`,
 		"msgid \"keydown\"\nmsgstr \"send\"\n",
 		"/* <?php */\n" + candidateSrc,

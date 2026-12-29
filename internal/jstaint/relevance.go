@@ -132,6 +132,11 @@ func (c *relevanceCollector) name(fn *funcInfo, name string) {
 	fn.sends = fn.sends || sendingName(name)
 	fn.reads = fn.reads || isKeyboardProp([]byte(name))
 	fn.installs = fn.installs || name == "addEventListener" || isDOMHandlerProp(name)
+	if fn.reads || fn.installs {
+		for i := len(c.open) - 1; i >= 0 && !c.open[i].handlesKeys; i-- {
+			c.open[i].handlesKeys = true
+		}
+	}
 }
 
 func (c *relevanceCollector) Exit(n js.INode) {
@@ -198,17 +203,61 @@ const maxHeldObjects = 64
 // its free variables. Inspect their values, without treating every function
 // in a shared library as a call made by the closure.
 func (a *analysis) relevantValue(v value, st *state) bool {
+	return a.relevantValues(st, []value{v}, false)
+}
+
+// An implicit conversion has no call site for the analyzer to follow.
+// Its result can come from a helper's own closure, including a method
+// on a captured object. Follow those bindings within the call limits.
+// Only a key can end up in that result, so code that merely sends data
+// does not matter there.
+func (a *analysis) relevantValues(st *state, roots []value, followHelpers bool) bool {
 	// Many objects can share the same methods and closure environment.
 	checked := map[*funcInfo]bool{}
+	bindings := map[*js.Var]bool{}
+	var next []value
+	capture := func(v value) bool {
+		if !followHelpers {
+			return a.relevantCapture(st, v)
+		}
+		if v.hot() {
+			return true
+		}
+		if len(v.fns)+len(v.getters)+len(v.allocs) != 0 {
+			if len(next) == maxHeldObjects {
+				return true
+			}
+			next = append(next, v)
+		}
+		return false
+	}
 	relevant := func(fn *funcInfo) bool {
+		if followHelpers && fn.handlesKeys || !followHelpers && fn.relevant {
+			return true
+		}
 		if checked[fn] {
 			return false
 		}
 		checked[fn] = true
-		return a.relevantFunction(fn, st)
+		// Static methods and properties assigned to functions live on
+		// the function object, outside its lexical environment.
+		for _, ref := range []allocID{a.funcObject(fn), a.prototype(fn)} {
+			o := st.object(ref)
+			if o == nil {
+				continue
+			}
+			if followHelpers {
+				if capture(o.union(st.vars, st.work)) || capture(o.proto) {
+					return true
+				}
+			} else if a.relevant(o, st) || a.capturedData(st, o.union(st.vars, st.work)) {
+				return true
+			}
+		}
+		return a.relevantBindings(fn, st, bindings, capture)
 	}
-	found, complete := a.heldData(st, []value{v}, func(v value) bool {
-		if a.keysOrSends(v, st) {
+	inspect := func(v value) bool {
+		if v.hot() || !followHelpers && a.keysOrSends(v, st) {
 			return true
 		}
 		a.budget.work += len(v.getters)
@@ -218,35 +267,48 @@ func (a *analysis) relevantValue(v value, st *state) bool {
 			}
 		}
 		return slices.ContainsFunc(v.fns, relevant)
-	})
-	return found || !complete
-}
-
-func (a *analysis) relevantFunction(fn *funcInfo, st *state) bool {
-	if fn.relevant {
-		return true
 	}
-	for _, ref := range []allocID{a.funcObject(fn), a.prototype(fn)} {
-		if o := st.object(ref); o != nil && (a.relevant(o, st) || a.capturedData(st, o.union(st.vars, st.work))) {
+	for depth := 0; len(roots) != 0; depth++ {
+		if depth > maxKeyNesting {
 			return true
 		}
+		found, complete := a.heldData(st, roots, inspect)
+		if found || !complete {
+			return true
+		}
+		roots, next = next, nil
 	}
+	return false
+}
+
+func (a *analysis) relevantBindings(fn *funcInfo, st *state, bindings map[*js.Var]bool, capture func(value) bool) bool {
 	if fn.body != nil {
 		a.budget.work += len(fn.body.Undeclared)
 		for _, cv := range fn.body.Undeclared {
 			if !a.alive() {
 				return true
 			}
-			v := a.varValue(canonicalVar(cv), st)
-			a.budget.work += len(v.fns)
-			if a.capturedData(st, v) || a.carriesData(st, v) || slices.ContainsFunc(v.fns, func(f *funcInfo) bool { return f.relevant }) {
+			cv = canonicalVar(cv)
+			if bindings[cv] {
+				continue
+			}
+			bindings[cv] = true
+			if capture(a.varValue(cv, st)) {
 				return true
 			}
-			for id := range v.allocs {
-				if o := st.object(id); o != nil && a.relevant(o, st) {
-					return true
-				}
-			}
+		}
+	}
+	return false
+}
+
+func (a *analysis) relevantCapture(st *state, v value) bool {
+	a.budget.work += len(v.fns)
+	if a.capturedData(st, v) || a.carriesData(st, v) || slices.ContainsFunc(v.fns, func(f *funcInfo) bool { return f.relevant }) {
+		return true
+	}
+	for id := range v.allocs {
+		if o := st.object(id); o != nil && a.relevant(o, st) {
+			return true
 		}
 	}
 	return false

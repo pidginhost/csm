@@ -212,8 +212,11 @@ func pluginCacheFresh(db *store.DB, cfg *config.Config) bool {
 // sites and document roots that it could not read keep their last list, so a
 // scan that reuses the cache has not read them either.
 func cachedPluginRefresh(db *store.DB) pluginRefreshResult {
-	unread, err := db.UnreadPluginSites()
-	return pluginRefreshResult{finished: err == nil, fresh: err == nil, historyFailed: err != nil, unread: unread}
+	gaps, err := db.PluginDiscoveryGaps()
+	return pluginRefreshResult{
+		finished: err == nil, fresh: err == nil, historyFailed: err != nil,
+		unread: gaps.Unread, skipped: gaps.Skipped, discovered: gaps.Discovered,
+	}
 }
 
 // ensurePluginCacheFreshShared coalesces refreshes shared by the outdated and
@@ -262,6 +265,8 @@ func ensurePluginCacheFreshShared(ctx context.Context, cfg *config.Config, db *s
 		fresh:         pluginCacheFresh(db, cfg),
 		historyFailed: whole.contains("wp_plugin_inventory"),
 		unread:        paths.unreadSites("outdated_plugins"),
+		skipped:       paths.skippedSites("outdated_plugins"),
+		discovered:    paths.discoveredSites("outdated_plugins"),
 	}
 	return call.result
 }
@@ -323,7 +328,16 @@ func canonicalWPInstallPath(wpConfig string) (string, error) {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("WordPress document root is outside an account home: %s", dir)
 	}
+	if _, production := osFS.(realOS); production {
+		resolved, _, err := resolveCMSSite(home, rel)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(resolved, filepath.Base(clean)), nil
+	}
 
+	// Virtual providers supply the site components without an openable
+	// home directory. Keep their lookups within the supplied namespace.
 	parts := strings.Split(rel, string(filepath.Separator))
 	resolved := home
 	const maxSymlinks = 40
@@ -344,7 +358,7 @@ func canonicalWPInstallPath(wpConfig string) (string, error) {
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
 			if !info.IsDir() {
-				return "", fmt.Errorf("WordPress document root is not a directory: %s", candidate)
+				return "", fmt.Errorf("%s: %w", candidate, errCMSNotDirectory)
 			}
 			resolved = candidate
 			continue
@@ -366,7 +380,7 @@ func canonicalWPInstallPath(wpConfig string) (string, error) {
 		}
 		target = filepath.Clean(target)
 		if !isPathWithinOrEqual(target, home) {
-			return "", fmt.Errorf("WordPress document root %s resolves outside its account", candidate)
+			return "", fmt.Errorf("%s: %w", candidate, errCMSOutsideHome)
 		}
 		targetRel, err := filepath.Rel(home, target)
 		if err != nil {
@@ -426,17 +440,12 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 		}
 	}
 	wpConfigs, found := findAllWPInstalls(ctx)
-	unread := slices.Clone(found.unread)
-	for _, root := range found.unread {
-		unread = append(unread, found.aliases[root]...)
-	}
-	unreadDirs := newDirSet(unread)
 	discoveryIncomplete := checkMarkedIncomplete(ctx, "vulnerable_plugins")
 	scope := AccountFromContext(ctx)
-	coverage := newWPVerificationBatch(ctx, db, "plugins", "wp_plugin_inventory", wpConfigs)
+	coverage := newWPVerificationBatch(ctx, db, "plugins", "wp_plugin_inventory", found)
 	publish := false
 	defer func() {
-		if err := coverage.finish(ctx, !discoveryIncomplete, unread...); err != nil {
+		if err := coverage.finish(ctx, !discoveryIncomplete); err != nil {
 			fmt.Fprintln(os.Stderr, "plugincheck: could not save verification history")
 			return
 		}
@@ -455,7 +464,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 			return
 		}
 		for path := range db.AllSitePlugins() {
-			if scope != "" && wpConfigUser(path) != scope || unreadDirs.holds(path) {
+			if scope != "" && wpConfigUser(path) != scope || coverage.holds(path) {
 				continue
 			}
 			if err := db.DeleteSitePlugins(path); err != nil {
@@ -613,7 +622,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	if !discoveryIncomplete {
 		allCached := db.AllSitePlugins()
 		for path := range allCached {
-			if !discoveredPaths[path] && !unreadDirs.holds(path) && (scope == "" || wpConfigUser(path) == scope) {
+			if !discoveredPaths[path] && !coverage.holds(path) && (scope == "" || wpConfigUser(path) == scope) {
 				if err := db.DeleteSitePlugins(path); err != nil {
 					fmt.Fprintf(os.Stderr, "plugincheck: prune failed for %s: %v\n", path, err)
 					cleanupFailCount++

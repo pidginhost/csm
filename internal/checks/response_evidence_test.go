@@ -349,7 +349,7 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 }`,
 	},
 	"internal/state.fromPendingRecords": {
-		reason: "restores the subnets, attribution, site and log time a finding carried when it was parked at shutdown",
+		reason: "restores subnets, attribution, site, log time, rewrite time and history status from the same finding saved at shutdown",
 		declaration: `func fromPendingRecords(records []pendingFinding) []alert.Finding {
 	if records == nil {
 		return nil
@@ -372,6 +372,8 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		findings[i].LoginAccount = r.ResponseLoginAccount
 		findings[i].Attribution = r.ResponseAttribution
 		findings[i].ScanCarryForward = r.ScanCarryForward
+		findings[i].FileRewriteAt = r.FileRewriteAt
+		findings[i].RewriteHistorySaved = r.RewriteHistorySaved
 		findings[i].FileResponseIdentity = r.ResponseFileIdentity
 		findings[i].Site = r.SiteBinding
 		if r.ResponseObservation != nil {
@@ -1148,6 +1150,8 @@ func TestAddressProducerScannerRejectsUnreviewedRestoreChanges(t *testing.T) {
 		findings[i].LoginAccount = r.ResponseLoginAccount
 		findings[i].Attribution = r.ResponseAttribution
 		findings[i].ScanCarryForward = r.ScanCarryForward
+		findings[i].FileRewriteAt = r.FileRewriteAt
+		findings[i].RewriteHistorySaved = r.RewriteHistorySaved
 		findings[i].FileResponseIdentity = r.ResponseFileIdentity
 		findings[i].Site = r.SiteBinding
 		if r.ResponseObservation != nil {
@@ -1168,6 +1172,8 @@ func TestAddressProducerScannerRejectsUnreviewedRestoreChanges(t *testing.T) {
 		{"new field", strings.Replace(declaration, "return findings", `findings[0].SourceIP = "192.0.2.2"; return findings`, 1), 2, false},
 		{"changed provenance", strings.Replace(declaration, "findings[i] = r.Finding", `findings[i] = alert.Finding{Check: "other"}`, 1), 1, false},
 		{"changed mail classification", strings.Replace(declaration, "findings[i].MailLoginFailure = r.ResponseMailLoginFailure", "findings[i].MailLoginFailure = false", 1), 1, false},
+		{"changed rewrite time", strings.Replace(declaration, "findings[i].FileRewriteAt = r.FileRewriteAt", "findings[i].FileRewriteAt = r.Timestamp", 1), 1, false},
+		{"changed history status", strings.Replace(declaration, "findings[i].RewriteHistorySaved = r.RewriteHistorySaved", "findings[i].RewriteHistorySaved = true", 1), 1, false},
 		{"changed spray classification", strings.Replace(declaration, "findings[i].SprayBreadthOnly = r.ResponseSprayBreadthOnly", "findings[i].SprayBreadthOnly = false", 1), 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

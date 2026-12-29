@@ -3,7 +3,6 @@ package checks
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -15,8 +14,7 @@ import (
 
 // Joomla database content scanner.
 //
-// Discovery: glob /home/*/public_html/configuration.php and
-// verify the file contains `class JConfig` -- the canonical marker
+// Discovery checks configuration.php for `class JConfig`, the marker
 // for a Joomla site, distinguishing it from PHP files that happen
 // to share the configuration.php filename. CSM reads the public
 // properties of JConfig without running the file.
@@ -79,20 +77,14 @@ func (c jConfigCreds) asWPDBCreds() wpDBCreds {
 	}
 }
 
-// CheckJoomlaContent scans every Joomla installation under
-// /home/*/public_html for malware-pattern matches in the three
-// canonical attacker-touched tables. Mirrors the structure of
-// CheckDatabaseContent without sharing code -- the credentials and
-// table layout differ enough that a generic dispatcher is more
-// abstraction than this point in the codebase needs.
+// CheckJoomlaContent checks Joomla settings, articles and administrators.
 func CheckJoomlaContent(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
 	return scanCMSInstalls(ctx, cfg, store, "db_content_joomla", scanJoomlaInstall,
 		"*/public_html/configuration.php", "*/*/configuration.php")
 }
 
 // scanJoomlaInstall scans one discovered install and stamps its findings
-// with the owner resolved from the configuration path. The display label
-// stays as before; an install outside every account root is not stamped.
+// with the owner resolved from the configuration path.
 func scanJoomlaInstall(ctx context.Context, path string, store *state.Store) []alert.Finding {
 	matched, err := looksLikeJoomlaConfig(ctx, path)
 	if err != nil {
@@ -102,7 +94,7 @@ func scanJoomlaInstall(ctx context.Context, path string, store *state.Store) []a
 	if !matched {
 		return nil
 	}
-	account := extractUser(filepath.Dir(path))
+	account, owned := cmsAccount(ctx, path)
 	creds, err := parseJConfig(ctx, path)
 	if err != nil || creds.dbName == "" || creds.dbUser == "" {
 		markCheckIncomplete(ctx, "db_content_joomla")
@@ -117,8 +109,8 @@ func scanJoomlaInstall(ctx context.Context, path string, store *state.Store) []a
 	findings := scanJoomlaSuperUsers(store, account, creds, prefix)
 	findings = append(findings, scanJoomlaExtensions(account, creds, prefix)...)
 	findings = append(findings, scanJoomlaContent(account, creds, prefix)...)
-	if owner, ok := installOwner(path); ok {
-		findings = stampTenantIDIfEmpty(findings, owner)
+	if owned {
+		findings = stampTenantIDIfEmpty(findings, account)
 	}
 	return findings
 }

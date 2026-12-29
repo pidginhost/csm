@@ -48,7 +48,13 @@ Both rule engines read the first 32KB of a PHP file or script and the first 16KB
 
 ### Alerts and automatic quarantine
 
-- File alerts have a 30s cooldown per check and path. A more severe finding of the same check is still sent during the cooldown and starts a new one. A repeat at the same or a lower severity stays muted. The warning that an `.htaccess` file is too large has its own cooldown. A cooldown starts when an alert enters the queue, even after a slow scan. Workers skip concurrent duplicates without waiting. Each attempt that finds the queue full counts as one drop. The next match can alert as soon as space is available.
+- File alerts have a 30s cooldown per check and path. It starts when an alert enters the queue, even after a slow scan. A more severe finding goes through immediately and starts a new cooldown. The warning that an `.htaccess` file is too large has its own cooldown.
+- CSM inspects rewrites during the cooldown. When it ends, CSM reports the last matching rewrite once if that version is still in place and the path is still monitored. A new copy with identical content still gets automatic response without another notification. More writes do not extend the wait. Reporting the rewrite does not repeat an inline quarantine attempt.
+- The final rewrite reaches alert history and notifications even if the alert text stays the same. CSM checks path suppressions again when the cooldown ends. A reload that suppresses another path leaves this alert pending. Notification limits still apply. A dismissal stays in effect until CSM verifies different content.
+- If startup delays delivery, CSM checks dismissals against the latest observation of a rewritten file. The audit log keeps each observation. When several PHP checks report the same file, follow-up uses the newest eligible report and its writer.
+- A rewrite already in the alert queue at shutdown can still notify after restart. Replay respects a dismissal or baseline for any newer file version. Even if a later report takes its place, CSM adds that report to history only once.
+- When a rewrite matches a different signature, it also waits for that signature's directory cooldown. CSM compares the saved content digest when available, even if a rewrite arrived before the first alert was ready. This comparison runs separately from queue overflow reporting.
+- The monitor can hold one alert queue's worth of pending rewrites. At shutdown it queues those that still match and are still monitored. Each attempt that finds either queue full counts as one drop. The next match can alert as soon as space is available.
 - Each alert is enriched with process information: PID, command and UID.
 - With automatic quarantine enabled, CSM can quarantine a file on a high-confidence realtime signature match. The match is validated by category, size, entropy and hex/execution checks.
 - A PHP file that is reported only for a suspicious pattern or its location is still checked against the signatures, so it can raise two alerts. A file that matches a verified CMS core file skips the signatures.
@@ -765,6 +771,10 @@ A mail login after failed logins on the same mailbox raises `mail_account_compro
 
 Failures count only inside the tracker window and on the same mailbox. Only trusted login observations add a sign. An address with prior standing on the mailbox or established history on several other mailboxes raises a High advisory with no sign. Its advisory cannot silence a later login that adds evidence.
 
+On cPanel, `user@example.com`, `user+example.com` and `user%example.com` name one mailbox. IMAP and POP3 share a count. SMTP keeps a separate count. Both include all three spellings. When CSM withdraws login standing for a password crack, it clears all three. Other hosts keep the names separate.
+
+With `mail_bruteforce_threshold: 0`, IMAP and POP3 still report a login after repeated failures. That finding alone stays High. The per-window limit on login standing is off. The daily limit still applies.
+
 A guessed login (at least `mail_bruteforce_threshold` failures, or `smtp_bruteforce_threshold` for SMTP) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign, and a replayed High finding adds none.
 
 This sign uses the logged login time, including when a backlog is read. Expired logins and logins from before a mailbox's release do not become new evidence. The resulting incident records which hosting account owns the mailbox. The response uses that record even if the general account lookup is unavailable or stale.
@@ -860,6 +870,7 @@ The slow brute-force block downgrades to `mail_bruteforce_suspected` only when t
 |---------|-------|
 | `mail_bruteforce` | At most one per address per suppression period |
 | `mail_account_compromised` | At most one per login |
+| Another login after repeated failures on the same mailbox | Once per suppression period across SMTP, IMAP and POP3 for the same kind of alert. A repeat does not extend the period |
 | The High advisory for a login after failures on other mailboxes | Once per address and mailbox per memory window, so a client that polls every few minutes does not repeat it |
 | In observe mode, a login after a missing name that several networks tried | The same limit as the High advisory |
 
@@ -1816,6 +1827,8 @@ Queue health and content-read truncation remain visible through the existing met
 ### Follow-up analysis after a Critical alert
 
 A Critical `obfuscated_php_realtime`, `webshell_content_realtime` or `php_dropper_realtime` alert whose file has not already had a file response queues the scheduled content analysis of that file. The analysis runs on one background worker, so slow storage cannot delay other alerts.
+
+A decision from a suppressed check still covers the same write. A queued report older than a dismissed file version cannot block analysis of a newer write.
 
 A Critical result goes through normal dispatch and the scheduled response, under `quarantine_files` and the file response budget.
 

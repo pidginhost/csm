@@ -934,7 +934,8 @@ func runAll(cfg *config.Config, store *state.Store, dryRun bool) ([]alert.Findin
 // emitted findings plus the per-scan purge name list. Throttled checks whose
 // window has not elapsed stay out of the purge list so the previous cycle's
 // findings persist; the same applies to checks that hit their per-check
-// timeout, since a timed-out run produced no results to merge back.
+// timeout. A timed-out web scan can still replace completed accounts
+// through the coverage snapshot.
 // Disabled checks do not run, but their names stay in the purge list so
 // disabling a check clears any findings it previously owned.
 func runParallel(cfg *config.Config, store *state.Store, checks []namedCheck, tier string, dryRun bool) ([]alert.Finding, []string) {
@@ -998,7 +999,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 
 	// Hide the caller's sink from nested runners and late check goroutines. The
 	// private path collector below is copied out only after this runner's workers
-	// completed inside their budgets.
+	// returned or handed off a snapshot at their deadline.
 	scanCtx := context.WithValue(parent, coverageGapsContextKey{}, (*CoverageGaps)(nil))
 	scanCtx = context.WithValue(scanCtx, scanDryRunKey{}, dryRun)
 	ftpObservation := &ftpScanObservation{}
@@ -1024,12 +1025,13 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 
 	// completedChecks collects the checks whose function returned within
 	// budget (guarded by mu; workers run concurrently). Only completed
-	// checks join the purge list: a timed-out check produced no results,
-	// so purging its names would wipe every finding from earlier cycles
-	// while merging nothing back.
+	// checks join the purge list. A timed-out check cannot replace
+	// findings from earlier cycles for work it never reached.
 	completedChecks := make([]namedCheck, 0, len(enabledChecks))
 	completedOwners := make([]string, 0)
 	completedThrottled := make([]string, 0)
+	var webCursors []func()
+	var retryThrottles []string
 	recoveredPanicKeys := make([]string, 0)
 	// scanClaims holds what the watchers left to checks whose findings this
 	// scan returns, unless it is interrupted.
@@ -1060,6 +1062,77 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			}
 			for path := range paths {
 				coverageGapPaths[findingName][path] = true
+			}
+		}
+	}
+
+	skippedSiteNames := make(map[string]map[string]bool)
+	discoveredSiteNames := make(map[string]map[string]bool)
+	// Called with mu held. A timed-out web scan can vouch for the
+	// accounts already read but cannot reset counts for unread sites.
+	recordCoverage := func(owner string, scopes map[string]bool, timedOut bool) {
+		if len(scopes) > 0 {
+			names := append([]string{owner}, runnerFindingNames[owner]...)
+			for _, name := range names {
+				completedScopeNames[name] = scopes
+			}
+		}
+		discovered := coveragePaths.discoveredSites(owner)
+		limits := coveragePaths.skippedSites(owner)
+		// A user-table failure holds that site's token finding. The
+		// catalog may still be complete there and limited below it.
+		withSkipped := func(check string) (sites, skipped map[string]bool) {
+			sites = coveragePaths.unreadSites(check)
+			if len(limits) == 0 {
+				return sites, nil
+			}
+			if sites == nil {
+				sites = make(map[string]bool, len(limits))
+			}
+			skipped = make(map[string]bool, len(limits))
+			for dir := range limits {
+				if !sites[dir] {
+					sites[dir], skipped[dir] = true, true
+				}
+			}
+			return sites, skipped
+		}
+		sites, skipped := withSkipped(owner)
+		if !timedOut && coverageGaps == nil && len(sites) > 0 {
+			// The caller sees only the purge list, which cannot
+			// spare the findings of single sites.
+			markCheckIncomplete(scanCtx, owner)
+		}
+		if !timedOut {
+			unreadSites[owner] = coveragePaths.reportedSites(owner)
+		}
+		units := coveragePaths.unreadUnits(owner)
+		var catalogScopes, catalogSites, catalogSkipped map[string]bool
+		var catalogUnits map[string]string
+		if owner == "db_objects" {
+			catalogScopes = coveragePaths.completedScopes(dbCatalogCoverage)
+			catalogSites, catalogSkipped = withSkipped(dbCatalogCoverage)
+			catalogUnits = coveragePaths.unreadUnits(dbCatalogCoverage)
+		}
+		for _, name := range append([]string{owner}, runnerFindingNames[owner]...) {
+			gaps, limited, unread := sites, skipped, units
+			if catalogScopes != nil && name != "db_magic_token_user" {
+				completedScopeNames[name] = catalogScopes
+				gaps, limited, unread = catalogSites, catalogSkipped, catalogUnits
+			}
+			if len(limited) != 0 {
+				skippedSiteNames[name] = limited
+				discoveredSiteNames[name] = discovered
+			}
+			unreadSiteNames[name] = gaps
+			if name == "phishing_directory" {
+				if folders := coveragePaths.unreadSites(name); len(folders) > 0 {
+					maps.Copy(folders, gaps)
+					unreadSiteNames[name] = folders
+				}
+			}
+			if len(unread) > 0 {
+				unreadUnits[name] = unread
 			}
 		}
 	}
@@ -1121,11 +1194,54 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			ctx, cancel := context.WithTimeout(withCheckDispatch(scanCtx, task), budget)
 			ctx, claims := withCheckClaims(ctx)
 			checkStore := store.BaselineCheck()
+			ctx, web := withWebScanProgress(ctx, c.name, checkStore)
 			start := time.Now()
 			execution := executeCheckAsync(ctx, "check-exec", func() []alert.Finding {
 				return c.fn(ctx, cfg, checkStore)
 			})
 			defer execution.finishCaller()
+
+			// A check can finish as the timer fires. Settle both paths
+			// alike whether select receives the result or the deadline.
+			timedOut := func(results []alert.Finding, returned bool) {
+				cancel()
+				observeCheckDuration(c.name, tier, time.Since(start))
+				if scanCtx.Err() != nil || store.Baselining() {
+					if throttleReserved {
+						store.ReleaseThrottle(throttleSlot)
+					}
+					parkWithheld(store, claims)
+					return
+				}
+				save, scopes, prefix := web.snapshot(c.name, store, true, returned)
+				mu.Lock()
+				defer mu.Unlock()
+				if save != nil && !dryRun {
+					webCursors = append(webCursors, save)
+					if throttleReserved {
+						retryThrottles = append(retryThrottles, throttleSlot)
+					}
+				} else if throttleReserved {
+					store.ReleaseThrottle(throttleSlot)
+				}
+				if len(scopes) != 0 {
+					recordCoverage(c.name, scopes, true)
+				}
+				if returned {
+					scanClaims = append(scanClaims, claims)
+				} else {
+					results = prefix
+					failedClaims = append(failedClaims, claims)
+				}
+				findings = append(findings, results...)
+				findings = append(findings, alert.Finding{
+					Severity:  alert.Warning,
+					Check:     "check_timeout",
+					Message:   fmt.Sprintf("Check '%s' timed out after %s", c.name, budget),
+					Timestamp: time.Now(),
+				})
+				failedRuns = append(failedRuns, c.name)
+			}
 
 			select {
 			case outcome := <-execution.done:
@@ -1159,30 +1275,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				results := outcome.findings
 				if ctx.Err() != nil {
 					execution.withdraw(ctx.Err())
-					cancel()
-					if throttleReserved {
-						store.ReleaseThrottle(throttleSlot)
-					}
-					observeCheckDuration(c.name, tier, time.Since(start))
-					if scanCtx.Err() != nil || store.Baselining() {
-						parkWithheld(store, claims)
-						return
-					}
-					mu.Lock()
-					// A heavy scan returns what it found before the budget ran
-					// out. The check stays out of completedChecks either way, so
-					// these findings merge into the latest set without
-					// authorizing a purge of anything the run never reached.
-					findings = append(findings, results...)
-					scanClaims = append(scanClaims, claims)
-					findings = append(findings, alert.Finding{
-						Severity:  alert.Warning,
-						Check:     "check_timeout",
-						Message:   fmt.Sprintf("Check '%s' timed out after %s", c.name, budget),
-						Timestamp: time.Now(),
-					})
-					failedRuns = append(failedRuns, c.name)
-					mu.Unlock()
+					timedOut(results, true)
 					return
 				}
 				cancel()
@@ -1201,44 +1294,10 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				}
 				mu.Lock()
 				recoveredPanicKeys = append(recoveredPanicKeys, (alert.Finding{Check: "check_panic", DedupKey: "check:" + c.name}).Key())
-				if scopes := coveragePaths.completedScopes(c.name); len(scopes) > 0 {
-					names := append([]string{c.name}, runnerFindingNames[c.name]...)
-					for _, name := range names {
-						completedScopeNames[name] = scopes
-					}
-				}
-				sites := coveragePaths.unreadSites(c.name)
-				if coverageGaps == nil && len(sites) > 0 {
-					// The caller sees only the purge list, which cannot
-					// spare the findings of single sites.
-					markCheckIncomplete(scanCtx, c.name)
-				}
-				unreadSites[c.name] = coveragePaths.reportedSites(c.name)
-				units := coveragePaths.unreadUnits(c.name)
-				var catalogScopes, catalogSites map[string]bool
-				var catalogUnits map[string]string
-				if c.name == "db_objects" {
-					catalogScopes = coveragePaths.completedScopes(dbCatalogCoverage)
-					catalogSites = coveragePaths.unreadSites(dbCatalogCoverage)
-					catalogUnits = coveragePaths.unreadUnits(dbCatalogCoverage)
-				}
-				for _, name := range append([]string{c.name}, runnerFindingNames[c.name]...) {
-					if catalogScopes != nil && name != "db_magic_token_user" {
-						completedScopeNames[name] = catalogScopes
-						unreadSiteNames[name] = catalogSites
-						unreadUnits[name] = catalogUnits
-						continue
-					}
-					unreadSiteNames[name] = sites
-					if name == "phishing_directory" {
-						if folders := coveragePaths.unreadSites(name); len(folders) > 0 {
-							maps.Copy(folders, sites)
-							unreadSiteNames[name] = folders
-						}
-					}
-					if len(units) > 0 {
-						unreadUnits[name] = units
-					}
+				recordCoverage(c.name, coveragePaths.completedScopes(c.name), false)
+				save, _, _ := web.snapshot(c.name, store, false, true)
+				if save != nil && !dryRun {
+					webCursors = append(webCursors, save)
 				}
 				if !incompleteChecks.contains(c.name) {
 					completedChecks = append(completedChecks, c)
@@ -1274,7 +1333,11 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				}
 				scanClaims = append(scanClaims, claims)
 				if throttleReserved && incompleteChecks.contains(c.name) {
-					store.ReleaseThrottle(throttleSlot)
+					if save != nil && !dryRun {
+						retryThrottles = append(retryThrottles, throttleSlot)
+					} else {
+						store.ReleaseThrottle(throttleSlot)
+					}
 				} else if throttleReserved {
 					completedThrottled = append(completedThrottled, throttleSlot)
 				}
@@ -1296,6 +1359,8 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					if outcome.panicErr == "" {
 						drained = outcome.findings
 						returned = true
+					} else {
+						web = nil
 					}
 				case <-grace.C:
 				case <-scanCtx.Done():
@@ -1303,37 +1368,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					// not wait for checks that ignore cancellation.
 				}
 				grace.Stop()
-				cancel()
-				if throttleReserved {
-					store.ReleaseThrottle(throttleSlot)
-				}
-				observeCheckDuration(c.name, tier, time.Since(start))
-				// Distinguish a real per-check timeout from a daemon shutdown.
-				// On shutdown the parent scan context is cancelled, so abort
-				// quietly rather than flooding the scan with bogus check_timeout
-				// findings for work that was deliberately interrupted.
-				if scanCtx.Err() != nil || store.Baselining() {
-					parkWithheld(store, claims)
-					return
-				}
-				mu.Lock()
-				if returned {
-					scanClaims = append(scanClaims, claims)
-				} else {
-					failedClaims = append(failedClaims, claims)
-				}
-				// The check stays out of completedChecks, so these merge into
-				// the latest set without authorizing a purge of the range the
-				// run never reached.
-				findings = append(findings, drained...)
-				findings = append(findings, alert.Finding{
-					Severity:  alert.Warning,
-					Check:     "check_timeout",
-					Message:   fmt.Sprintf("Check '%s' timed out after %s", c.name, budget),
-					Timestamp: time.Now(),
-				})
-				failedRuns = append(failedRuns, c.name)
-				mu.Unlock()
+				timedOut(drained, returned)
 			}
 		}))
 	}
@@ -1342,14 +1377,22 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	// Before correlation and responses, which act on every finding left.
 	findings = dropStockFindings(scanCtx, findings, 0)
 
+	// Decide once for both findings and positions. Shutdown during a
+	// cursor write must not discard the findings it advances past.
 	if scanCtx.Err() != nil {
-		for _, name := range completedThrottled {
+		for _, name := range append(completedThrottled, retryThrottles...) {
 			store.ReleaseThrottle(name)
 		}
 		parkWithheld(store, append(scanClaims, failedClaims...)...)
 		// The scan did not complete, so keep the caller from replacing the
 		// last completed scan state with partial findings or an empty purge.
 		return nil, nil
+	}
+	for _, save := range webCursors {
+		save()
+	}
+	for _, name := range retryThrottles {
+		store.ReleaseThrottle(name)
 	}
 
 	// A check can fail before another check interrupts the whole scan.
@@ -1563,7 +1606,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	}
 	coverageGaps.replace(state.ScanCoverage{
 		PreservePaths: coverageGapPaths, CompletedScopes: completedScopeNames, IncompleteChecks: incompleteFindingNames,
-		UnreadSites: unreadSiteNames, UnreadUnits: unreadUnits,
+		UnreadSites: unreadSiteNames, SkippedSites: skippedSiteNames, DiscoveredSites: discoveredSiteNames, UnreadUnits: unreadUnits,
 	})
 	return findings, mergePerRunPurgeNames(purgeNames, incompleteRan)
 }

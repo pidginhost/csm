@@ -23,6 +23,8 @@ type pluginInventoryKey struct {
 type pluginRefreshResult struct {
 	finished, fresh, historyFailed bool
 	unread                         map[string]bool
+	skipped                        map[string]string
+	discovered                     map[string]bool
 }
 
 func (r pluginRefreshResult) apply(ctx context.Context) bool {
@@ -34,6 +36,18 @@ func (r pluginRefreshResult) apply(ctx context.Context) bool {
 	for path := range r.unread {
 		if scope == "" || wpConfigUser(path) == scope {
 			markPluginSiteUnread(ctx, path)
+		}
+	}
+	for dir, site := range r.skipped {
+		if scope == "" || wpConfigUser(dir) == scope {
+			markSiteSkipped(ctx, "outdated_plugins", skippedDir{dir, site})
+			markSiteSkipped(ctx, "vulnerable_plugins", skippedDir{dir, site})
+		}
+	}
+	for root := range r.discovered {
+		if scope == "" || wpConfigUser(root) == scope {
+			markDiscoveredSite(ctx, "outdated_plugins", root)
+			markDiscoveredSite(ctx, "vulnerable_plugins", root)
 		}
 	}
 	if r.historyFailed {
