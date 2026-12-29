@@ -321,13 +321,25 @@ func (s *scheduler) available(it *ScheduleItem, reserved, borrowing bool) bool {
 // member or exhaust the range share of other members of its source.
 func (s *scheduler) first(sources readySources, slot uint8, reserved, borrowing bool) *ScheduleItem {
 	bySize := slot%2 == 1 && len(sources) > 1
+	if bySize && !borrowing {
+		// Uncharged work is often the smallest source, but nothing it needs
+		// runs out in a burst. It is served by age, or once no charged work
+		// is left, so that these turns go to blocks.
+		if it := s.firstOf(sources, bySize, true, reserved, borrowing); it != nil {
+			return it
+		}
+	}
+	return s.firstOf(sources, bySize, false, reserved, borrowing)
+}
+
+func (s *scheduler) firstOf(sources readySources, bySize, charged, reserved, borrowing bool) *ScheduleItem {
 	var best *ScheduleItem
 	fewest := 0
 	for _, list := range sources {
 		var oldest *ScheduleItem
 		count := 0
 		for _, it := range list {
-			if !s.available(it, reserved, borrowing) {
+			if !s.available(it, reserved, borrowing) || (charged && it.CeilingCost == 0 && it.Bytes == 0) {
 				continue
 			}
 			if oldest == nil {

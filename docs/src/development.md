@@ -1381,7 +1381,7 @@ The scheduler serves in this order:
 
 Inside a class, verified scopes rotate. Each scope has four Critical turns, two High turns and one Warning turn per cycle. Critical and High alternate between the oldest candidate and the oldest candidate from the source with the fewest ready members. Warning always serves by age.
 
-A source is one entry and check. Each turn counts only candidates of that severity still eligible in that scope on that lane. Earlier picks can remove a member or spend the last range share available to its peers. Ties go to the oldest candidate, then the lowest ID.
+A source is one entry and check. Each turn counts only candidates of that severity still eligible in that scope on that lane. Earlier picks can remove a member or spend the last range share available to its peers. Ties go to the oldest candidate, then the lowest ID. Work that costs neither ceiling nor history, such as a preview on a live ledger, takes no smallest-source turn while charged work waits.
 
 Scopes earn block units and history credit separately. A scope stops earning block units when it can cover its next candidate, even if it still needs history credit. The scheduler's position persists, and every pick is checked again before it is returned.
 

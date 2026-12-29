@@ -140,6 +140,46 @@ func TestScheduleFloodLeavesTurnsToOtherSources(t *testing.T) {
 	}
 }
 
+// Uncharged work, such as a preview on a live ledger, is often the smallest
+// source. It must not use up the turns that keep a second source's backlog
+// from waiting behind a flood, and it is still served by age.
+func TestScheduleUnchargedWorkLeavesSizeTurnsToBlocks(t *testing.T) {
+	var items []ScheduleItem
+	add := func(id, source string, bytes uint32, age time.Duration) {
+		it := schedItem(id, "s", ClassC2, SeverityCritical, age)
+		it.Source, it.Bytes = source, bytes
+		if bytes == 0 {
+			it.CeilingCost = 0
+		}
+		items = append(items, it)
+	}
+	for i := range 60 {
+		add(fmt.Sprintf("flood-%02d", i), "incident/smtp", 4000, 2*time.Hour)
+	}
+	for i := range 20 {
+		add(fmt.Sprintf("batch-%02d", i), "scan/rep", 4000, time.Hour)
+	}
+	st, counts := ScheduleState{}, map[string]int{}
+	for step := range 40 {
+		add(fmt.Sprintf("preview-%02d", step), "scan/smtp", 0, -time.Duration(step)*time.Second)
+		var picks []Pick
+		// The history credit pays for one block a call.
+		picks, st = mustSchedule(t, items, st, ScheduleLimits{General: 100, GeneralBytes: 4000, RecoveryBytes: 1 << 30, Members: 8})
+		for _, p := range picks {
+			counts[strings.SplitN(string(p.ID), "-", 2)[0]]++
+			items = slices.DeleteFunc(items, func(it ScheduleItem) bool { return it.ID == p.ID })
+		}
+	}
+	if counts["flood"] != 20 || counts["batch"] != 20 {
+		t.Fatalf("40 blocks were split %v, want 20 each", counts)
+	}
+	// With the blocks gone, uncharged work drains on every turn.
+	items = slices.DeleteFunc(items, func(it ScheduleItem) bool { return it.CeilingCost != 0 })
+	if picks, _ := mustSchedule(t, items, st, ScheduleLimits{General: 100, RecoveryBytes: 1 << 30, Members: 64}); len(picks) != len(items) {
+		t.Fatalf("served %d of %d uncharged candidates", len(picks), len(items))
+	}
+}
+
 // New work from small sources cannot starve a large one: its oldest
 // candidate still gets the other turns.
 func TestScheduleSmallSourcesCannotStarveAFlood(t *testing.T) {
