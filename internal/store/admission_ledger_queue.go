@@ -963,7 +963,7 @@ func (l *AdmissionLedger) previewTx(q *queueTx, answers map[admission.CandidateI
 		}
 		byID[lc.id], held[lc.id] = lc, h
 		item := admission.ScheduleItem{
-			ID: lc.id, Scope: lc.c.Scope.Key(), Tier: lc.entry.Tier, Direct: lc.entry.Direct, Corroborated: lc.entry.Corroborated,
+			ID: lc.id, Scope: lc.c.Scope.Key(), Source: turnSource(lc.c), Tier: lc.entry.Tier, Direct: lc.entry.Direct, Corroborated: lc.entry.Corroborated,
 			Queued: lc.c.FirstQueued, Cost: unitCost, CeilingCost: unitCost,
 			Ready: !h && !q.now.Before(lc.c.NotBefore) && answers[lc.id] != admission.AnswerPending,
 		}
@@ -1391,6 +1391,11 @@ func (q *queueTx) scheduleLimits(lim admission.ScheduleLimits) (admission.Schedu
 	return lim, ceiling, err
 }
 
+// turnSource is the entry and check that asked for c. A burst through one
+// entry, such as an incident block for every mail guesser, then leaves turns
+// to the same check through another entry and to every other check.
+func turnSource(c admission.Candidate) string { return c.Entry.String() + "/" + c.Check }
+
 // scheduleItems are the queued candidates as the scheduler sees them, each
 // with the history a reservation of it would charge now. One whose details
 // would not fit the recovery reserve is not ready: it waits for recovery to
@@ -1426,7 +1431,7 @@ func (q *queueTx) scheduleItems(live []liveCandidate, room uint64, answers map[a
 			rng, _ = admission.ShareRange(lc.c.Key.Kind, lc.c.Key.Target)
 		}
 		items = append(items, admission.ScheduleItem{
-			ID: lc.id, Range: rng, Scope: lc.c.Scope.Key(), Tier: lc.entry.Tier, Direct: lc.entry.Direct,
+			ID: lc.id, Range: rng, Scope: lc.c.Scope.Key(), Source: turnSource(lc.c), Tier: lc.entry.Tier, Direct: lc.entry.Direct,
 			Corroborated: lc.entry.Corroborated, Queued: lc.c.FirstQueued, Cost: unitCost, CeilingCost: cost, Bytes: bytes, Recovery: recovery,
 			Ready: fits && !held && !q.now.Before(lc.c.NotBefore) && answers[lc.id] != admission.AnswerPending,
 		})
