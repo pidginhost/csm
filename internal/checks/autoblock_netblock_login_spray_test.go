@@ -78,11 +78,9 @@ func TestApplyBlockPassesLoginSpray(t *testing.T) {
 	})
 }
 
-// IPv4 spray blocks do not feed /24 escalation. An IPv6 /64 is one actor, so
-// its spray blocks count toward it like any other block. Old-rule blocks
-// still count in both families, and history an address earned before its
-// spray block still counts within the window.
-func TestNetblockIgnoresLoginSprayBlocks(t *testing.T) {
+// Mail spray blocks count toward their /24 or /64 like any other block, also
+// when the blocker cannot list its live set.
+func TestNetblockCountsLoginSprayBlocks(t *testing.T) {
 	addresses := []string{"198.51.100.10", "198.51.100.20", "198.51.100.30", "2001:db8:1::10", "2001:db8:1::20", "2001:db8:1::30"}
 	run := func(t *testing.T, finding func(string) alert.Finding) []string {
 		t.Helper()
@@ -102,46 +100,110 @@ func TestNetblockIgnoresLoginSprayBlocks(t *testing.T) {
 		return blocker.subnets
 	}
 
-	t.Run("spray blocks", func(t *testing.T) {
-		if subnets := run(t, loginSprayFinding); len(subnets) != 1 || subnets[0] != "2001:db8:1::/64" {
-			t.Fatalf("subnets = %v, want only the /64 from spray blocks", subnets)
-		}
-	})
-	t.Run("old-rule blocks", func(t *testing.T) {
-		subnets := run(t, perIPMailFinding)
-		if len(subnets) != 2 || !contains(subnets, "198.51.100.0/24") || !contains(subnets, "2001:db8:1::/64") {
-			t.Fatalf("subnets = %v, want the /24 and the /64", subnets)
-		}
-	})
-	// Without a live listing the history fallback asks the blocker per
-	// address; a spray block must not count there either.
+	for name, finding := range map[string]func(string) alert.Finding{"spray blocks": loginSprayFinding, "old-rule blocks": perIPMailFinding} {
+		t.Run(name, func(t *testing.T) {
+			subnets := run(t, finding)
+			if len(subnets) != 2 || !contains(subnets, "198.51.100.0/24") || !contains(subnets, "2001:db8:1::/64") {
+				t.Fatalf("subnets = %v, want the /24 and the /64", subnets)
+			}
+		})
+	}
 	for _, listed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("earlier history listed=%t", listed), func(t *testing.T) {
+		t.Run(fmt.Sprintf("mixed listed=%t", listed), func(t *testing.T) {
 			cfg := netblockWindowConfig(t)
-			now := time.Now()
-			setAutoBlockNow(t, now)
-			mustSaveNetblockHistory(t, cfg.StatePath, &netblockHistory{IPs: map[string]time.Time{
-				"203.0.113.10": now.Add(-time.Hour),
-				"203.0.113.20": now.Add(-8 * 24 * time.Hour),
-				"203.0.113.30": now.Add(-8 * 24 * time.Hour),
-			}})
 			blocker := newNetblockBlocker()
 			if listed {
 				swapBlocker(t, blocker)
 			} else {
 				swapBlocker(t, unlistedNetblockBlocker{blocker})
 			}
-
-			AutoBlockIPs(cfg, []alert.Finding{loginSprayFinding("203.0.113.10"), loginSprayFinding("203.0.113.20"), loginSprayFinding("203.0.113.30")})
-			if len(blocker.live) != 3 || len(blocker.subnets) != 0 {
-				t.Fatalf("blocked = %v, subnets = %v; want three spray blocks and no subnet", blocker.live, blocker.subnets)
+			AutoBlockIPs(cfg, []alert.Finding{loginSprayFinding("203.0.113.10"), loginSprayFinding("203.0.113.20")})
+			if len(blocker.live) != 2 || len(blocker.subnets) != 0 {
+				t.Fatalf("blocked = %v, subnets = %v; want two addresses and no subnet", blocker.live, blocker.subnets)
 			}
-			AutoBlockIPs(cfg, []alert.Finding{perIPMailFinding("203.0.113.40"), perIPMailFinding("203.0.113.50")})
+			AutoBlockIPs(cfg, []alert.Finding{perIPMailFinding("203.0.113.30")})
 			if len(blocker.subnets) != 1 || blocker.subnets[0] != "203.0.113.0/24" {
-				t.Fatalf("subnets = %v, want the /24 from the earlier offender and two old-rule blocks", blocker.subnets)
+				t.Fatalf("subnets = %v, want the /24", blocker.subnets)
 			}
 		})
 	}
+}
+
+// customerRange gives one range customer standing.
+func customerRange(t *testing.T, cidr string) {
+	t.Helper()
+	old := customerStanding.Load()
+	SetCustomerStanding(func(target string) bool { return target == cidr })
+	t.Cleanup(func() { customerStanding.Store(old) })
+}
+
+// Mail spray blocks alone never block a /24 a known customer logs in from.
+// Other evidence still does, and so do spray blocks once standing ends.
+func TestNetblockSprayAloneSparesCustomerRange(t *testing.T) {
+	const cidr = "203.0.113.0/24"
+	sprays := []alert.Finding{loginSprayFinding("203.0.113.10"), loginSprayFinding("203.0.113.20"), loginSprayFinding("203.0.113.30")}
+
+	t.Run("spray only", func(t *testing.T) {
+		cfg := netblockWindowConfig(t)
+		blocker := newNetblockBlocker()
+		swapBlocker(t, blocker)
+		customerRange(t, cidr)
+		AutoBlockIPs(cfg, sprays)
+		AutoBlockIPs(cfg, []alert.Finding{perIPMailFinding("203.0.113.40"), perIPMailFinding("203.0.113.50")})
+		if len(blocker.live) != 5 || len(blocker.subnets) != 0 {
+			t.Fatalf("blocked = %v, subnets = %v; want five addresses and no subnet", blocker.live, blocker.subnets)
+		}
+		AutoBlockIPs(cfg, []alert.Finding{perIPMailFinding("203.0.113.60")})
+		if len(blocker.subnets) != 1 || blocker.subnets[0] != cidr {
+			t.Fatalf("subnets = %v, want the /24 from three other blocks", blocker.subnets)
+		}
+	})
+	t.Run("spray blocks ended", func(t *testing.T) {
+		cfg := netblockWindowConfig(t)
+		blocker := newNetblockBlocker()
+		swapBlocker(t, blocker)
+		customerRange(t, cidr)
+		AutoBlockIPs(cfg, sprays)
+		clear(blocker.live)
+		AutoBlockIPs(cfg, nil)
+		if len(blocker.subnets) != 0 {
+			t.Fatalf("subnets = %v, want none: ended spray blocks are still spray evidence", blocker.subnets)
+		}
+		cfg.AutoResponse.DryRun = nil
+		if notices := AutoBlockIPs(cfg, nil); len(notices) != 0 {
+			t.Fatalf("dry run proposed a block of a customer range: %+v", notices)
+		}
+		SetCustomerStanding(func(string) bool { return false })
+		if notices := AutoBlockIPs(cfg, nil); len(notices) != 1 || findDryRunSubnetNotice(notices, cidr) == nil || len(blocker.subnets) != 0 {
+			t.Fatalf("dry run after standing ended: notices=%+v subnets=%v", notices, blocker.subnets)
+		}
+		setAutoResponseLive(cfg)
+		AutoBlockIPs(cfg, nil)
+		if len(blocker.subnets) != 1 || blocker.subnets[0] != cidr {
+			t.Fatalf("subnets = %v, want the /24 once standing ended", blocker.subnets)
+		}
+	})
+	t.Run("earlier evidence", func(t *testing.T) {
+		cfg := netblockWindowConfig(t)
+		blocker := newNetblockBlocker()
+		swapBlocker(t, blocker)
+		customerRange(t, cidr)
+		now := time.Now()
+		setAutoBlockNow(t, now)
+		mustSaveNetblockHistory(t, cfg.StatePath, &netblockHistory{IPs: map[string]time.Time{
+			"203.0.113.10": now.Add(-time.Hour),
+			"203.0.113.20": now.Add(-time.Hour),
+			"203.0.113.30": now.Add(-8 * 24 * time.Hour),
+		}})
+		AutoBlockIPs(cfg, sprays)
+		if len(blocker.subnets) != 0 {
+			t.Fatalf("subnets = %v, want none: one address has no other evidence in the window", blocker.subnets)
+		}
+		AutoBlockIPs(cfg, []alert.Finding{perIPMailFinding("203.0.113.40")})
+		if len(blocker.subnets) != 1 || blocker.subnets[0] != cidr {
+			t.Fatalf("subnets = %v, want the /24 from earlier evidence and one other block", blocker.subnets)
+		}
+	})
 }
 
 // unlistedNetblockBlocker is a netblockBlocker that cannot list its live set.
@@ -158,9 +220,9 @@ func (u unlistedNetblockBlocker) BlockSubnet(cidr, reason string, ttl time.Durat
 func (u unlistedNetblockBlocker) IsSubnetBlocked(cidr string) bool { return u.b.IsSubnetBlocked(cidr) }
 func (u unlistedNetblockBlocker) IsAllowed(ip string) bool         { return u.b.IsAllowed(ip) }
 
-// A netblock names the newest block that counted toward it, never a newer
-// spray block in the same subnet: spray blocks are not its evidence.
-func TestNetblockCauseSkipsLoginSprayRows(t *testing.T) {
+// A netblock names the newest block that counted toward it, spray blocks
+// included.
+func TestNetblockCauseNamesNewestSprayRow(t *testing.T) {
 	cfg := pendingTestConfig(t)
 	cfg.AutoResponse.NetBlock = true
 	cfg.AutoResponse.NetBlockThreshold = 3
@@ -178,8 +240,58 @@ func TestNetblockCauseSkipsLoginSprayRows(t *testing.T) {
 	saveBlockState(cfg.StatePath, seed)
 
 	AutoBlockIPs(cfg, nil)
-	if len(b.subnetIDs) != 1 || b.subnetIDs[0] != "old-rule-3" {
-		t.Fatalf("netblock IDs = %q, want the newest non-spray block old-rule-3", b.subnetIDs)
+	if len(b.subnetIDs) != 1 || b.subnetIDs[0] != "spray" {
+		t.Fatalf("netblock IDs = %q, want the newest block spray", b.subnetIDs)
+	}
+}
+
+func TestNetblockCauseIgnoresAllowedSprayRow(t *testing.T) {
+	cfg := netblockWindowConfig(t)
+	b := newNetblockBlocker()
+	swapBlocker(t, b)
+	now := time.Now()
+	seed := &blockState{}
+	for i, ip := range []string{"198.51.100.10", "198.51.100.20", "198.51.100.30", "198.51.100.40"} {
+		b.live[ip] = struct{}{}
+		seed.IPs = append(seed.IPs, blockedIP{IP: ip, FindingID: ip, BlockedAt: now.Add(time.Duration(i-4) * time.Minute), LoginSpray: true})
+	}
+	b.allowed["198.51.100.40"] = true
+	saveBlockState(cfg.StatePath, seed)
+	wantCause(t, AutoBlockIPs(cfg, nil), "AUTO-NETBLOCK: ", alert.Cause{FindingID: "198.51.100.30"})
+}
+
+// A range lookup walks every known customer. Only ask when its answer
+// could change the decision.
+func TestNetblockSprayStandingLookups(t *testing.T) {
+	cfg := netblockWindowConfig(t)
+	cfg.WebServer.TrustedProxies = []string{"192.0.2.99"}
+	b := newNetblockBlocker()
+	swapBlocker(t, b)
+	old := customerStanding.Load()
+	t.Cleanup(func() { customerStanding.Store(old) })
+	var lookups []string
+	SetCustomerStanding(func(target string) bool {
+		lookups = append(lookups, target)
+		return true
+	})
+	seed := &blockState{}
+	for _, prefix := range []string{"192.0.2.", "198.51.100.", "203.0.113.", "2001:db8::"} {
+		for i := 1; i <= 3; i++ {
+			ip := fmt.Sprintf("%s%d", prefix, i)
+			b.live[ip] = struct{}{}
+			seed.IPs = append(seed.IPs, blockedIP{IP: ip, BlockedAt: time.Now(), LoginSpray: prefix != "198.51.100."})
+		}
+	}
+	// This range already qualifies on ordinary evidence alone.
+	b.live["198.51.100.4"] = struct{}{}
+	seed.IPs = append(seed.IPs, blockedIP{IP: "198.51.100.4", BlockedAt: time.Now(), LoginSpray: true})
+	saveBlockState(cfg.StatePath, seed)
+	AutoBlockIPs(cfg, nil)
+	if len(lookups) != 1 || lookups[0] != "203.0.113.0/24" {
+		t.Fatalf("standing lookups = %v, want only the eligible spray /24", lookups)
+	}
+	if len(b.subnets) != 2 || !contains(b.subnets, "198.51.100.0/24") || !contains(b.subnets, "2001:db8::/64") {
+		t.Fatalf("subnets = %v, want the ordinary /24 and the spray /64", b.subnets)
 	}
 }
 
@@ -203,26 +315,5 @@ func TestNetblockCauseNamesIPv6SprayRows(t *testing.T) {
 	AutoBlockIPs(cfg, nil)
 	if len(b.subnetIDs) != 1 || b.subnetIDs[0] != "spray-3" {
 		t.Fatalf("netblock IDs = %q, want the newest spray block spray-3", b.subnetIDs)
-	}
-}
-
-func TestNetblockSprayAddressFamilies(t *testing.T) {
-	for _, tc := range []struct {
-		ip   string
-		want bool
-	}{
-		{"192.0.2.10", false},
-		{"::ffff:192.0.2.10", false},
-		{"::ffff:c000:20a", false},
-		{"2001:db8:1::10", true},
-	} {
-		t.Run(tc.ip, func(t *testing.T) {
-			if got := countsTowardNetblock(blockedIP{IP: tc.ip, LoginSpray: true}); got != tc.want {
-				t.Errorf("spray counts=%t, want %t", got, tc.want)
-			}
-			if !countsTowardNetblock(blockedIP{IP: tc.ip}) {
-				t.Error("non-spray block excluded from netblock evidence")
-			}
-		})
 	}
 }

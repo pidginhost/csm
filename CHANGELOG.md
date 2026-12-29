@@ -39,6 +39,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
+- Mail password spray blocks now count toward blocking an IPv4 subnet unless a known customer uses it.
 - Customer addresses that only fail on several mailboxes are reported instead of blocked in `enforce` mode.
 - Customer addresses keep the ordinary block length across retries and restarts, and incidents show when the block ends.
 - Automatic subnet blocks for distributed crawls respect the ordinary block length when they cover a customer address.

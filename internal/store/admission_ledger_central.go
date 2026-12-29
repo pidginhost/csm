@@ -19,8 +19,8 @@ func centralArrival(req admission.CandidateRequest, e admission.Evidence) bool {
 // claimLocal makes c's central-only block local, as local arrival req with
 // evidence e does. A verified block on a live ledger earns the strike its
 // central origin withheld and counts toward its source range's netblock
-// from its verification, under req's reason: an IPv4 mail login spray
-// claim does not count. Only that claim is reported to the caller.
+// from its verification, including when a mail login spray claims it.
+// Only a claim of a verified block is reported to the caller.
 func (q *queueTx) claimLocal(c *admission.Candidate, req admission.CandidateRequest, e admission.Evidence) (*admission.BlockClaim, error) {
 	if c.Central != admission.CentralOnly {
 		return nil, nil
