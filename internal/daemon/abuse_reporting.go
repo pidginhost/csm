@@ -110,6 +110,9 @@ func (d *Daemon) startAbuseReporting() func() {
 		if r.Class == reporting.ClassSpam && (spam == nil || spam.covers(net.ParseIP(r.IP))) {
 			return true, true
 		}
+		if customerWebAttack(r) {
+			return true, true
+		}
 		return d.reportProtection(r.IP)
 	}
 	var withheld sync.Once
@@ -123,7 +126,7 @@ func (d *Daemon) startAbuseReporting() func() {
 			}
 			return nil
 		}
-		if d.neverReported(q.report.IP) {
+		if customerWebAttack(q.report) || d.neverReported(q.report.IP) {
 			return nil
 		}
 		return spooler.Enqueue(q.report)
@@ -158,6 +161,13 @@ func abuseReportFor(gate reporting.Gate, f alert.Finding) (reporting.Report, boo
 		return reporting.Report{}, false
 	}
 	return gate.Consider(f)
+}
+
+// customerWebAttack reports whether r names a known customer for a web attack.
+// Site owners trip the web firewall on their own sites, and other servers must
+// not act on that.
+func customerWebAttack(r reporting.Report) bool {
+	return r.Class == reporting.ClassWebAttack && checks.CustomerStanding(r.IP)
 }
 
 // neverReported reports whether a new report must not name ip. A list that
@@ -257,6 +267,7 @@ func classSet(names []string) map[reporting.Class]bool {
 		reporting.ClassCredentialStuffing: true,
 		reporting.ClassBadASNEgress:       true,
 		reporting.ClassSpam:               true,
+		reporting.ClassWebAttack:          true,
 	}
 	out := make(map[reporting.Class]bool)
 	for _, n := range names {

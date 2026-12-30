@@ -200,18 +200,27 @@ Each class covers these checks. The columns show the lowest severity each check 
 | `php_relay` | None at present | |
 | `bad_asn_egress` | `bad_asn_outbound` | |
 | `spam` | `mail_spam_source` | |
+| `web_attack` | `waf_attack_blocked` | `modsec_block_escalation`, `modsec_csm_block_escalation` |
 
 The High forms of `mail_account_compromised` and `stalwart_ban` describe an address that may be a customer's, so they are not reported.
 
 CSM considers each new finding once per batch, including attacks found at startup or read late from logs. Reporting continues when a [suppression rule](auto-response.md#suppression-rules-and-blocking) mutes the alert or the check never sends one. To keep an address out of reports, [allow or whitelist it](abuse-report-contract.md#addresses-csm-does-not-report).
 
-Other checks that block addresses are not reported: web floods, scanners and WAF blocks, API login failures, SMTP probes, and mail sent with a stolen login.
+Other checks that block addresses are not reported: web floods, scanners, API login failures, SMTP probes, and mail sent with a stolen login.
 
 CSM accepts `php_relay` in the list but reports nothing for it: the address in a PHP relay finding comes from a mail header a local account can forge. The daemon log says so at startup.
 
 Findings read from a syslog file that local accounts can write are not reported either. To report mail brute force on such a host, read the mail log [from the journal](detection-realtime.md#mail-log-source).
 
 On a server whose web server may replace client addresses, web findings are reported only for [addresses CSM verified](abuse-report-contract.md#web-addresses). The [Abuse Report Contract](abuse-report-contract.md#what-csm-reports) lists every rule.
+
+### The web attack class
+
+With `web_attack` in `reputation.report.classes`, a node reports addresses whose requests its web application firewall keeps denying. Turn it on only when every collector you report to accepts the class; one that does not refuses those reports.
+
+An address with [customer standing](auto-response.md#customer-standing) is not reported for web attacks, because site owners can trip the firewall on their own sites. The firewall's other responses to it do not change.
+
+The list CSM downloads at present names no web attacks. An address also reported for another class can still be on it, and its web attack reports count toward its score.
 
 ### The spam class
 

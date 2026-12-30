@@ -41,7 +41,7 @@ func reportedBy(t *testing.T, change func(*Daemon), findings ...alert.Finding) [
 	t.Setenv("CSM_REPORT_HMAC", "example-secret")
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.Reputation.Report.Enabled = true
-	cfg.Reputation.Report.Classes = []string{"bruteforce", "php_relay", "credential_stuffing", "bad_asn_egress"}
+	cfg.Reputation.Report.Classes = []string{"bruteforce", "php_relay", "credential_stuffing", "bad_asn_egress", "web_attack"}
 	cfg.Reputation.Report.Targets = []reportTargetConfig{{
 		Name: "priv", URL: "https://collector.example/report", Transport: "hmac",
 		NodeID: "n1", KeyID: "k1", KeyEnv: "CSM_REPORT_HMAC",
@@ -129,6 +129,9 @@ func TestAbuseReportNeedsASourceLocalAccountsCannotWrite(t *testing.T) {
 		{"stalwart_ban", checks.ProducerStalwartLog, true},
 		{"webmail_bruteforce", checks.ProducerCpanelScan, true},
 		{"bad_asn_outbound", "", true},
+		{"modsec_block_escalation", checks.ProducerModSecLog, true},
+		{"modsec_csm_block_escalation", checks.ProducerModSecLog, true},
+		{"waf_attack_blocked", checks.ProducerModSecAuditScan, true},
 	} {
 		t.Run(tc.check+"/"+string(tc.producer), func(t *testing.T) {
 			got := reportedBy(t, nil, gateFinding(tc.check, tc.producer, gateIP))
@@ -466,5 +469,23 @@ func TestAbuseReportReloadDuringLookup(t *testing.T) {
 				t.Fatalf("queued %+v, want only the control", got)
 			}
 		})
+	}
+}
+
+// A site owner can trip the web firewall while editing their own site. The
+// standing of a customer keeps web attacks out of reports, and nothing else.
+func TestAbuseReportLeavesOutWebAttacksByCustomers(t *testing.T) {
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	customer := func(*Daemon) {
+		checks.SetCustomerStanding(func(ip string) bool { return ip == gateIP })
+	}
+	got := reportedBy(t, customer,
+		gateFinding("modsec_block_escalation", checks.ProducerModSecLog, gateIP),
+		gateFinding("waf_attack_blocked", checks.ProducerModSecAuditScan, gateIP),
+		gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateIP),
+		gateFinding("modsec_block_escalation", checks.ProducerModSecLog, gateControl))
+	if len(got) != 2 || got[0].IP != gateIP || got[0].Class != reporting.ClassBruteforce ||
+		got[1].IP != gateControl || got[1].Class != reporting.ClassWebAttack {
+		t.Fatalf("reports = %+v, want the customer's brute force and the other address's web attack", got)
 	}
 }

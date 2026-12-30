@@ -31,14 +31,11 @@ var notReported = map[string]string{
 	"email_php_form_relay":        "its address comes from a mail header a local account can forge",
 	"c2_connection":               "its address is a destination, not a client",
 	"ip_reputation":               "its evidence is another list",
-	"http_request_flood":          "web abuse has no class",
-	"http_scanner_profile":        "web abuse has no class",
-	"http_claimed_bot_unverified": "web abuse has no class",
-	"http_ua_spoof":               "web abuse has no class",
-	"wp_comment_flood":            "web abuse has no class",
-	"modsec_block_escalation":     "web abuse has no class",
-	"modsec_csm_block_escalation": "web abuse has no class",
-	"waf_attack_blocked":          "web abuse has no class",
+	"http_request_flood":          "a busy crawler or a shared office can look the same",
+	"http_scanner_profile":        "a crawler that follows dead links can look the same",
+	"http_claimed_bot_unverified": "a real crawler whose DNS check failed looks the same",
+	"http_ua_spoof":               "a script or an unusual client is not an attack by itself",
+	"wp_comment_flood":            "comment spam fits no class",
 }
 
 func TestEveryBlockingCheckIsReportedOrLeftOut(t *testing.T) {
@@ -83,6 +80,10 @@ func TestReportedChecksHaveTheirMinimumSeverity(t *testing.T) {
 		"credential_stuffing":      {reporting.ClassCredentialStuffing, alert.High},
 		"bad_asn_outbound":         {reporting.ClassBadASNEgress, alert.High},
 		"mail_spam_source":         {reporting.ClassSpam, alert.High},
+
+		"modsec_block_escalation":     {reporting.ClassWebAttack, alert.Critical},
+		"modsec_csm_block_escalation": {reporting.ClassWebAttack, alert.Critical},
+		"waf_attack_blocked":          {reporting.ClassWebAttack, alert.High},
 	}
 	emitted := emittedSeverities(t, "../checks", "../daemon")
 	for _, check := range checks.AllCheckNames() {
@@ -112,7 +113,8 @@ func TestReportedChecksHaveTheirMinimumSeverity(t *testing.T) {
 
 // emittedSeverities reads from the source of dirs which severities each check
 // is raised with: a finding literal's own Severity, or every severity its
-// function assigns to the variable the literal uses.
+// function assigns to the variable the literal uses. A check named by a
+// variable stands for every name the function assigns to it.
 func emittedSeverities(t *testing.T, dirs ...string) map[string]map[alert.Severity]bool {
 	t.Helper()
 	levels := map[string]alert.Severity{"Warning": alert.Warning, "High": alert.High, "Critical": alert.Critical}
@@ -130,12 +132,16 @@ func emittedSeverities(t *testing.T, dirs ...string) map[string]map[alert.Severi
 	out := make(map[string]map[alert.Severity]bool)
 	inFunc := func(fn *ast.FuncDecl) {
 		assigned := make(map[string][]alert.Severity)
+		named := make(map[string][]string)
 		ast.Inspect(fn, func(n ast.Node) bool {
 			if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == len(as.Rhs) {
 				for i, rhs := range as.Rhs {
 					if id, ok := as.Lhs[i].(*ast.Ident); ok {
 						if sev, ok := level(rhs); ok {
 							assigned[id.Name] = append(assigned[id.Name], sev)
+						} else if s, ok := rhs.(*ast.BasicLit); ok && s.Kind == token.STRING {
+							name, _ := strconv.Unquote(s.Value)
+							named[id.Name] = append(named[id.Name], name)
 						}
 					}
 				}
@@ -147,7 +153,7 @@ func emittedSeverities(t *testing.T, dirs ...string) map[string]map[alert.Severi
 			if !ok {
 				return true
 			}
-			var check string
+			var names []string
 			var sevs []alert.Severity
 			for _, el := range lit.Elts {
 				kv, ok := el.(*ast.KeyValueExpr)
@@ -159,7 +165,10 @@ func emittedSeverities(t *testing.T, dirs ...string) map[string]map[alert.Severi
 				case key == nil:
 				case key.Name == "Check":
 					if s, ok := kv.Value.(*ast.BasicLit); ok {
-						check, _ = strconv.Unquote(s.Value)
+						name, _ := strconv.Unquote(s.Value)
+						names = []string{name}
+					} else if id, ok := kv.Value.(*ast.Ident); ok {
+						names = named[id.Name]
 					}
 				case key.Name == "Severity":
 					if sev, ok := level(kv.Value); ok {
@@ -169,14 +178,13 @@ func emittedSeverities(t *testing.T, dirs ...string) map[string]map[alert.Severi
 					}
 				}
 			}
-			if check == "" {
-				return true
-			}
-			if out[check] == nil {
-				out[check] = make(map[alert.Severity]bool)
-			}
-			for _, sev := range sevs {
-				out[check][sev] = true
+			for _, check := range names {
+				if out[check] == nil {
+					out[check] = make(map[alert.Severity]bool)
+				}
+				for _, sev := range sevs {
+					out[check][sev] = true
+				}
 			}
 			return true
 		})

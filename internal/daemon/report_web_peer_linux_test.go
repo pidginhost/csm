@@ -150,7 +150,7 @@ func TestSpamSourceStartupReportsStaleQueuePolicy(t *testing.T) {
 
 func checkQueuedReports(t *testing.T, change func(*testing.T, *config.Config), sendSpam bool) {
 	t.Helper()
-	const sender = "192.0.2.80"
+	const sender, customer = "192.0.2.80", "203.0.113.81"
 	useSpamStore(t)
 	cfg := spamSourceConfig(t)
 	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
@@ -165,6 +165,7 @@ func checkQueuedReports(t *testing.T, change func(*testing.T, *config.Config), s
 	for _, r := range []reporting.Report{
 		{IP: gateIP, Class: reporting.ClassBruteforce, Count: 1},
 		{IP: "203.0.113.80", Class: reporting.ClassSpam, Count: 1},
+		{IP: customer, Class: reporting.ClassWebAttack, Count: 1},
 		{IP: sender, Class: reporting.ClassSpam, Count: 1},
 		{IP: gateControl, Class: reporting.ClassBruteforce, Count: 1},
 	} {
@@ -196,6 +197,9 @@ func checkQueuedReports(t *testing.T, change func(*testing.T, *config.Config), s
 	cfg.Reputation.Report.Targets[0].URL = srv.URL
 	d := New(cfg, nil, nil, "")
 	d.spamSourceDNS = &spamDNS{}
+	// The customer logged in after the web attack was queued.
+	checks.SetCustomerStanding(func(ip string) bool { return ip == customer })
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
 	loop := d.startAbuseReporting()
 	if loop == nil {
 		t.Fatal("reporting did not start")
