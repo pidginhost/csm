@@ -23,6 +23,30 @@ func TestAdvisoriesDefaults(t *testing.T) {
 	}
 }
 
+// Default settings must verify the project's own feed, also when an old
+// config carries an empty key. An operator's key stays.
+func TestAdvisoriesDefaultSigningKey(t *testing.T) {
+	own := strings.Repeat("ab", 32)
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"unset":      {"", DefaultAdvisorySigningKey},
+		"empty":      {"advisories:\n  signing_key: \"\"\n", DefaultAdvisorySigningKey},
+		"own mirror": {"advisories:\n  signing_key: " + own + "\n", own},
+	} {
+		cfg, err := LoadBytes([]byte("hostname: test\n" + tc.yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Advisories.SigningKey == "" || cfg.Advisories.SigningKey != tc.want {
+			t.Errorf("%s: signing key = %q, want %q", name, cfg.Advisories.SigningKey, tc.want)
+		}
+		for _, r := range Validate(cfg) {
+			if strings.HasPrefix(r.Field, "advisories.") {
+				t.Errorf("%s: %v", name, r)
+			}
+		}
+	}
+}
+
 func TestValidateAdvisories(t *testing.T) {
 	key := strings.Repeat("ab", 32)
 	for name, tc := range map[string]struct {

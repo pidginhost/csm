@@ -1,6 +1,6 @@
 # Vulnerability Advisories
 
-CSM compares installed WordPress plugins, `composer.lock` and `package-lock.json` with published security advisories. With a signing key configured, the daemon downloads them each day as one signed file. You can add your own file on top.
+CSM compares installed WordPress plugins, `composer.lock` and `package-lock.json` with published security advisories. The daemon downloads them each day as one signed file. You can add your own file on top.
 
 ## The downloaded feed
 
@@ -14,7 +14,7 @@ The project builds the feed daily from these sources:
 
 Every feed file names its sources with their licences and copyright notices.
 
-This build has no default advisory verification key. Until you configure `advisories.signing_key`, CSM cannot download the feed. Upgrades can start with the previous configuration.
+CSM checks the file with the [advisory feed key](release-signing.md#advisory-feed), which is built in. Hosts never contact the sources above.
 
 The first download starts 1 to 11 minutes after the daemon starts, then once a day. A failed download is tried again after an hour. CSM keeps the feed it has when:
 

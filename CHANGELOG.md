@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Added
+
+- CSM now downloads vulnerability data each day by default and reports sites with known holes in WordPress plugins, Composer or npm packages. Critical holes in active plugins are emailed.
+
 ## [4.26.0] - 2026-12-30
 
 ### Highlights

@@ -25,7 +25,7 @@ Current releases fail before execution if the key, signature, or compatible veri
 
 ## Public key
 
-The same Ed25519 key signs release artifacts and YARA Forge rule ZIPs.
+The same Ed25519 key signs release artifacts and YARA Forge rule ZIPs. The [advisory feed](#advisory-feed) has its own key.
 
 Hex form, for `signatures.signing_key` in CSM config:
 
@@ -70,6 +70,12 @@ To withdraw a bad release, run the job once with `YARA_FORGE_REPUBLISH` set to t
 ## Advisory feed
 
 Schedule `ADVISORY_FEED=1` on the protected default branch. The build downloads and converts the [sources](supply-chain-advisories.md#the-downloaded-feed). The publish job signs the result and keeps the last seven versions.
+
+Public key in hex form, the default of `advisories.signing_key`:
+
+```text
+c3a369100f20d9b67f2a56205cfca207ad465e6b2fc784304816fe216ca4906b
+```
 
 Use protected GitLab variables with these exact environment scopes. Remove any wildcard copies before enabling the schedule. A project-wide signing variable would expose the key to the build job.
 
