@@ -9,9 +9,9 @@ import (
 	"testing"
 )
 
-// Inspect the samples without executing them. Keep the two implementations
-// identical so a positive or negative case tests both distributions.
-func TestShieldInspectsCallbackValues(t *testing.T) {
+// Keep the two implementations identical so a positive or negative
+// case tests both distributions, even on builders without a PHP runtime.
+func TestShieldInspectorCopiesMatch(t *testing.T) {
 	ref, err := os.ReadFile(filepath.Join("..", "..", "configs", "php_shield.php"))
 	if err != nil {
 		t.Fatal(err)
@@ -32,10 +32,13 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 	if section(strings.ReplaceAll(string(ref), "csm_shield_", "csm_")) != section(shieldContent) {
 		t.Fatal("deployed and reference Shield inspectors differ")
 	}
+}
 
+// Inspect the samples without executing them.
+func TestShieldInspectsCallbackValues(t *testing.T) {
 	dir := t.TempDir()
 	shield := filepath.Join(dir, "shield.php")
-	if err = os.WriteFile(shield, []byte(shieldContent), 0o600); err != nil {
+	if err := os.WriteFile(shield, []byte(shieldContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// Ask the running PHP about the expressions whose meaning changed. In
@@ -49,7 +52,7 @@ $doc = token_get_all("<?php <<<LABEL\n  x\n  LABEL;\n");
 echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
     (int) (strlen("\e") === 2), " ", (int) ("\u{e9}" === "\xc3\xa9"), " ",
     (int) defined('T_ELLIPSIS'), " ", (int) defined('T_PIPE'), " ", PHP_INT_MAX, " ", -PHP_INT_MAX - 1, " ",
-    (int) (@$name[-1] === 'b'), " ", (int) (isset($doc[3]) && $doc[3][0] === T_END_HEREDOC);`
+    (int) (@$name[-1] === 'b'), " ", (int) (isset($doc[3]) && $doc[3][0] === T_END_HEREDOC), " ", (int) defined('T_FN');`
 	out, err := exec.Command("php", "-r", probe).Output()
 	if err != nil {
 		t.Fatal(err)
@@ -57,9 +60,9 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 	var literalIndex, appendIndex int
 	var indexName, concatLast, slashE, unicodeEscape, ellipsis, pipe bool
 	var maxKey, minKey string
-	var negativeOffset, flexibleHeredoc bool
+	var negativeOffset, flexibleHeredoc, arrow bool
 	if _, err := fmt.Sscan(string(out), &literalIndex, &appendIndex, &indexName, &concatLast, &slashE, &unicodeEscape,
-		&ellipsis, &pipe, &maxKey, &minKey, &negativeOffset, &flexibleHeredoc); err != nil {
+		&ellipsis, &pipe, &maxKey, &minKey, &negativeOffset, &flexibleHeredoc, &arrow); err != nil {
 		t.Fatalf("PHP expression probe returned %q: %v", out, err)
 	}
 	optionalItems := `$ok ? array('trim') : array()`
@@ -71,6 +74,12 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 	indent := ""
 	if flexibleHeredoc {
 		indent = "  "
+	}
+	shadow := "function ($f) { return $f('x'); }"
+	capture := "function () use ($f) { return $f('x'); }"
+	if arrow {
+		shadow = "fn($f) => $f('x')"
+		capture = "fn() => $f('x')"
 	}
 	// Older tokenizers read three dots as concatenations. Give them the expanded arguments.
 	unpack := func(src, expanded string) string {
@@ -124,6 +133,18 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 		{"copy before a stored suffix", `$a = $_GET['page']; $f = $a . $x . $suffix; $f();`, false},
 		{"many copies", `$a = $_GET['q']; $f = $a;` + copies.String() + `$f('x');`, true},
 		{"many unrelated copies", `$a = $_GET['q'];` + copies.String() + `$f('x');`, false},
+		{"many copies keep fields apart", `$a = array('title' => $_GET['q'], 'filter' => 'trim'); $f = $a;` + copies.String() + `$f['filter']('x');`, false},
+		{"many copies of one field", `$a = array('filter' => $_GET['q']); $f = $a['filter'];` + copies.String() + `$f('x');`, true},
+		{"many copies of a record", `$a = array('filter' => $_GET['q']); $f = $a;` + copies.String() + `$f['filter']('x');`, true},
+		{"copied command function", `$a = 'exec'; $f = $a; $f($_GET['q']);`, true},
+		{"copied command in another field", `$a = array('name' => 'exec', 'filter' => 'trim'); $f = $a; $f['filter']($_GET['q']);`, false},
+		{"copied into a closure", `$a = $_GET['q']; $f = $a; $run = function () use ($f) { $f('x'); };`, true},
+		{"closure parameter shadows copy", `$a = $_GET['q']; $f = $a; $run = function ($f) { return $f('x'); }; $run('trim');`, false},
+		{"copy local to closure", `$f = 'trim'; $run = function () { $v = $_GET['page']; $f = $v; }; $f('x');`, false},
+		{"copy into captured local", `$f = 'trim'; $run = function () use ($f) { $v = $_GET['page']; $f = $v; }; $f('x');`, false},
+		{"copy into captured reference", `$f = 'trim'; $run = function () use (&$f) { $v = $_GET['page']; $f = $v; }; $run(); $f('x');`, true},
+		{"arrow parameter shadows copy", `$a = $_GET['q']; $f = $a; $run = ` + shadow + `; $run('trim');`, false},
+		{"arrow captures copy", `$a = $_GET['q']; $f = $a; $run = ` + capture + `; $run();`, true},
 		{"long comment in closure", `$f = 0 ? function () { echo 1; /*` + strings.Repeat("x", 70000) + `*/ } : $_GET['q']; $f('x');`, true},
 		{"long list with last request", `$x = [` + strings.Repeat("0, ", 70000) + `$_GET['q']]; $x[70000]('x');`, true},
 		{"long list with other item", `$x = [` + strings.Repeat("0, ", 70000) + `$_GET['text']]; $x[69999]('x');`, false},
@@ -149,6 +170,9 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 		{"own function collects arguments", `function all(...$v) { return $v; } $f = all($_GET['page']); $f();`, false},
 		{"unknown function", `$f = resolve($_GET['page']); $f();`, false},
 		{"own methods with one name", `class A { static function t($v) { return $v; } } class B { static function t($v) { return 'trim'; } } $f = B::t($_GET['page']); $f('x');`, false},
+		{"function and unrelated method", own + `$f = $router->same($_GET['page']); $f('x');`, false},
+		{"method and unrelated function", own + `$f = m($_GET['page']); $f('x');`, false},
+		{"different namespace", own + unpack(`$f = Another\same($_GET['page']); $f('x');`, `$f = Another_same($_GET['page']); $f('x');`), false},
 		{"stored text function", `$t = 'trim'; $f = $t($_GET['q']); $f('x');`, true},
 		{"stored text function on a copy", `$t = 'trim'; $a = $_GET['q']; $f = $t($a); $f('x');`, true},
 		{"stored lookup function", `$t = 'findPage'; $f = $t($_GET['page']); $f('x');`, false},

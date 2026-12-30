@@ -206,6 +206,7 @@ function csm_shield_inspect($path) {
         'call' => false, 'named' => array(), 'sunk' => array(), 'called' => array(), 'paths' => array(array()),
         'lists' => 0, 'limits' => array(),
         'copies' => array(), 'roles' => array(), 'own' => array(), 'sent' => array(),
+        'captures' => array(), 'classes' => array(), 'class_open' => false,
         'scope' => 0, 'scopes' => array(), 'functions' => 0, 'opening' => 0, 'globals' => array(), 'alias' => array(), 'namespace' => false);
     if (!function_exists('token_get_all')) {
         $src = @file_get_contents($path);
@@ -492,22 +493,46 @@ function csm_shield_inspect_tokens(&$tokens, $count, &$facts) {
     $last = count($code);
     for ($i = 0; $i < 6; $i++) $code[] = array(0, "", "");
 
-    $scopes = $calls = $groups = array();
+    $scopes = $calls = $groups = $captured = array();
+    $trait = defined('T_TRAIT') ? constant('T_TRAIT') : -1;
+    $enum = defined('T_ENUM') ? constant('T_ENUM') : -1;
     for ($i = 0; $i < $last; $i++) {
         $id = $code[$i][0];
         $text = $code[$i][1];
         $next = $code[$i + 1][1];
         if ($text === '(' || $text === '[' || $text === '#[') $groups[] = $i;
         if (($text === ')' || $text === ']') && $groups) $code[array_pop($groups)][2] = $i;
-        // Two functions may use one variable name for different things.
-        if ($id === T_FUNCTION && $code[$i + ($next === '&' ? 2 : 1)][1] !== '(' &&
-            ($i === 0 || $code[$i - 1][0] !== T_USE)) {
+        // A method and an unrelated function can have the same name.
+        if (($id === T_CLASS && (!$i || $code[$i - 1][1] !== '::')) || $id === $trait || $id === $enum) {
+            $facts['class_open'] = true;
+        }
+        // Closures have their own locals. Only explicit captures and globals
+        // can refer to an outer variable with the same name.
+        if ($id === T_FUNCTION && (!$i || $code[$i - 1][0] !== T_USE)) {
+            if (isset($facts['classes'][count($facts['scopes'])])) $code[$i][2] = true;
             $facts['opening'] = ++$facts['functions'];
+        } elseif ($id === T_USE && $next === '(' && $facts['opening']) {
+            for ($j = $i + 2; $j < $last && $code[$j][1] !== ')'; $j++) {
+                if ($code[$j][1] === ',' || $code[$j][1] === '&') continue;
+                if ($code[$j][0] !== T_VARIABLE) break;
+                $name = $code[$j][1];
+                $inner = $facts['opening'] . $name;
+                $outer = $facts['scope'] . $name;
+                if (isset($facts['globals'][$outer])) $outer = '0' . $name;
+                if (isset($facts['captures'][$outer])) $outer = $facts['captures'][$outer];
+                if ($code[$j - 1][1] === '&') $facts['captures'][$inner] = $outer;
+                else $captured[$inner] = $outer;
+            }
         } elseif ($text === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
             $facts['scopes'][] = $facts['scope'];
+            if ($facts['class_open']) {
+                $facts['classes'][count($facts['scopes'])] = true;
+                $facts['class_open'] = false;
+            }
             if ($facts['opening']) $facts['scope'] = $facts['opening'];
             $facts['opening'] = 0;
         } elseif ($text === '}') {
+            unset($facts['classes'][count($facts['scopes'])]);
             $facts['scope'] = (int) array_pop($facts['scopes']);
         } elseif ($text === ';') {
             $facts['opening'] = 0;
@@ -553,7 +578,7 @@ function csm_shield_inspect_tokens(&$tokens, $count, &$facts) {
             }
         }
     }
-    csm_shield_follow($code, $last, $scopes, $calls, $facts);
+    csm_shield_follow($code, $last, $scopes, $calls, $captured, $facts);
     return $more;
 }
 
@@ -599,10 +624,11 @@ function csm_shield_roles($key) {
     return isset($known[$name]) ? array($known[$name] => 1) : array();
 }
 
-/** Return the role of the script's own function or method, without its namespace or class. */
+/** Keep qualified functions distinct. Methods share a name across classes. */
 function csm_shield_own($name) {
-    $name = strtolower(strtr($name, ':', '\\'));
-    return '(' . substr($name, (int) strrpos('\\' . $name, '\\'));
+    $name = strtolower(ltrim($name, '\\'));
+    $method = strrpos($name, '::');
+    return '(' . ($method === false ? $name : substr($name, $method));
 }
 
 /** Functions that return the text they are given. */
@@ -649,7 +675,7 @@ function csm_shield_argument_end($code, $j) {
  *      and literal parts of the names of pipe targets
  *   j  every variable in v is already marked as joined
  */
-function csm_shield_follow($code, $last, $scopes, $calls, &$facts) {
+function csm_shield_follow($code, $last, $scopes, $calls, $captured, &$facts) {
     $s = new stdClass();
     $s->code = $code;
     $s->last = $last;
@@ -659,6 +685,10 @@ function csm_shield_follow($code, $last, $scopes, $calls, &$facts) {
     $s->spreads = 0;
     $s->facts = &$facts;
     $s->i = 0;
+    $s->parameters = array();
+    foreach ($captured as $inner => $outer) {
+        csm_shield_assign($s, array('t' => $inner), array('v' => array($outer => 1)));
+    }
     csm_shield_statements($s, false);
 }
 
@@ -802,13 +832,28 @@ function csm_shield_operand($s) {
         $s->i++;
         if ($s->code[$s->i][1] === '&') $s->i++;
         $param = '';
+        $locals = array();
         if ($s->code[$s->i][1] === '(') {
             $param = csm_shield_parameter($s);
+            $begin = $s->i;
             csm_shield_arguments($s);
+            // Arrow functions capture outer variables except their parameters.
+            $scope = ++$s->facts['functions'];
+            for ($i = $begin + 1; $i < $s->i; $i++) {
+                if ($s->code[$i][0] !== T_VARIABLE) continue;
+                $name = $s->code[$i][1];
+                $key = $s->scopes[$i] . $name;
+                $locals[$key] = isset($s->parameters[$key]) ? $s->parameters[$key] : null;
+                $s->parameters[$key] = $scope . $name;
+            }
         }
         while ($s->i < $s->last && $s->code[$s->i][1] !== '=>') $s->i++;
-        $s->i++;
+        csm_shield_end($s);
         if (csm_shield_returns(csm_shield_expression($s, 15), $param)) $node['c'] = array('text' => 1);
+        foreach ($locals as $key => $previous) {
+            if ($previous === null) unset($s->parameters[$key]);
+            else $s->parameters[$key] = $previous;
+        }
     } elseif (defined('T_MATCH') && $id === constant('T_MATCH')) {
         $node = csm_shield_match($s);
     } elseif ($id === T_NEW) {
@@ -900,6 +945,8 @@ function csm_shield_group($s) {
 function csm_shield_variable($s, $name) {
     if (csm_shield_is_request($name)) return array('v' => array('#A' => 1));
     $key = $s->scopes[$s->i - 1] . $name;
+    if (isset($s->parameters[$key])) $key = $s->parameters[$key];
+    elseif (isset($s->facts['captures'][$key])) $key = $s->facts['captures'][$key];
     // All methods share $this, and a global is the script's own variable.
     if ($name === '$this' || isset($s->facts['globals'][$key])) $key = '0' . $name;
     return array('v' => array($key => 1), 't' => $key);
@@ -985,7 +1032,7 @@ function csm_shield_postfix($s, $node, $calling) {
             // A method is not the property of that name.
             if ($calling && $s->code[$s->i][1] === '(') {
                 if ($request) $s->facts['call'] = true;
-                $node = csm_shield_own_call($s, $id === T_STRING ? $name : '');
+                $node = csm_shield_own_call($s, $id === T_STRING ? '::' . $name : '');
             }
         } elseif ($text === '(' && $calling) {
             $value = csm_shield_first(csm_shield_arguments($s));
@@ -1003,6 +1050,7 @@ function csm_shield_postfix($s, $node, $calling) {
 
 /** Read a constant, class or function name, and the call when arguments follow. */
 function csm_shield_name($s) {
+    $start = $s->i;
     while (defined('T_NAMESPACE') && ($s->code[$s->i][0] === T_NS_SEPARATOR || $s->code[$s->i][0] === T_NAMESPACE)) $s->i++;
     $at = $s->i++;
     while (defined('T_NS_SEPARATOR') && $s->code[$s->i][0] === T_NS_SEPARATOR) {
@@ -1014,7 +1062,11 @@ function csm_shield_name($s) {
         if ($s->code[$at][0] === T_STRING) $node['k'] = csm_shield_literal($s->code[$at]);
         return $node;
     }
-    if (!isset($s->calls[$at])) return csm_shield_own_call($s, $s->code[$at][1]);
+    if (!isset($s->calls[$at])) {
+        $name = '';
+        for ($i = $start; $i <= $at; $i++) $name .= $s->code[$i][1];
+        return csm_shield_own_call($s, $name);
+    }
     if ($s->code[$s->i + 1][1] === '...' && $s->code[$s->i + 2][1] === ')') {
         $node['c'] = array($s->calls[$at] => 1);
         $s->i += 3;
@@ -1070,7 +1122,11 @@ function csm_shield_send($s, $target, $value) {
     if (isset($roles['text'])) return array('v' => $value['v']);
     if (empty($value['i']) && !array_diff_key($value['v'], $fixed)) return $none;
     // The second item of a callable array names the method.
-    if (isset($target['i']['[1']['c'])) $roles += $target['i']['[1']['c'];
+    if (isset($target['i']['[1']['c'])) {
+        foreach ($target['i']['[1']['c'] as $role => $_) {
+            if (is_string($role) && $role[0] === '(') $roles['(::' . substr($role, 1)] = 1;
+        }
+    }
     $targets = array();
     foreach ($roles as $role => $_) {
         if (is_string($role) && $role[0] === '(') $targets[$role] = true;
@@ -1454,6 +1510,7 @@ function csm_shield_function($s) {
  * argument. Returns null for a declaration without a body.
  */
 function csm_shield_header($s) {
+    $method = !empty($s->code[$s->i][2]);
     $param = null;
     $name = '';
     while ($s->i < $s->last && $s->code[$s->i][1] !== '{' && $s->code[$s->i][1] !== ';') {
@@ -1476,7 +1533,7 @@ function csm_shield_header($s) {
     }
     if ($name !== '') {
         // Methods of different classes can share a name. All of them have to return the argument.
-        $own = csm_shield_own($name);
+        $own = csm_shield_own($method ? '::' . $name : $name);
         $s->facts['own'][$own] = $same && (!isset($s->facts['own'][$own]) || $s->facts['own'][$own]);
     }
     return $same;
@@ -2047,9 +2104,14 @@ function csm_shield_visible($head, $links, $reads, &$columns) {
 function csm_shield_meets($facts) {
     if (!$facts['called']) return false;
     if ($facts['sent']) $facts = csm_shield_settle($facts);
-    return csm_shield_matches($facts, $facts['named'], $facts['called']) ||
-        ($facts['request'] && $facts['sunk'] && csm_shield_matches($facts, $facts['sunk'], array_filter($facts['called']))) ||
-        ($facts['copies'] && csm_shield_reach($facts, $facts['named'], array_filter($facts['called'])));
+    if (csm_shield_matches($facts, $facts['named'], $facts['called'])) return true;
+    $called = array_filter($facts['called']);
+    $marks = $facts['named'];
+    if ($facts['request'] && $facts['sunk']) {
+        if (csm_shield_matches($facts, $facts['sunk'], $called)) return true;
+        $marks += $facts['sunk'];
+    }
+    return $facts['copies'] && csm_shield_reach($facts, $marks, $called);
 }
 
 /** Keep the values passed to a callable that returns them, and call those passed to one that calls them. */
@@ -2086,15 +2148,18 @@ function csm_shield_reach($facts, $marks, $starts) {
     if (!$marks || !$starts) return $found;
     // Each source is read once, however many copies wait for it. This also ends
     // for a variable copied from its own element.
-    $ids = $keys = $work = $seen = $hits = $waits = $ends = $loose = array();
+    $ids = $keys = $work = $seen = $hits = $waits = $ends = $loose = $sources = array();
+    $left = 20000;
+    if (count($starts) > $left) return csm_shield_reach_fixed($facts, $marks, $starts);
     foreach ($starts as $path => $_) {
         $ids[$path] = count($keys);
         $work[] = '0:' . count($keys) . ':0';
         $keys[] = csm_shield_path($path);
     }
-    for ($left = 20000; $work;) {
-        // Only a script built to exhaust the exact search gets the coarse answer.
-        if (--$left < 0 || count($work) > 100000) return csm_shield_reach_names($facts, $marks, $starts);
+    while ($work) {
+        // Charge each expansion before building it. One step can otherwise
+        // queue every combination of two large groups of copies.
+        if (--$left < 0) return csm_shield_reach_fixed($facts, $marks, $starts);
         $item = array_pop($work);
         if (isset($seen[$item])) continue;
         $seen[$item] = true;
@@ -2103,7 +2168,18 @@ function csm_shield_reach($facts, $marks, $starts) {
         if (isset($hits[$id])) continue;
         $hit = isset($marks[$node]);
         if (!$hit && isset($facts['copies'][$node])) {
-            foreach ($facts['copies'][$node] as $path => $_) {
+            // A variable with no writes cannot supply a value. Filter once,
+            // even if many different reads reach the same variable.
+            if (!isset($sources[$node])) {
+                $sources[$node] = array();
+                foreach ($facts['copies'][$node] as $path => $_) {
+                    $root = substr($path, 0, strcspn($path, "\0"));
+                    if (isset($facts['paths'][0][$root])) $sources[$node][] = $path;
+                }
+            }
+            $left -= count($sources[$node]);
+            if ($left < 0) return csm_shield_reach_fixed($facts, $marks, $starts);
+            foreach ($sources[$node] as $path) {
                 if (!isset($ids[$path])) {
                     $ids[$path] = count($keys);
                     $work[] = '0:' . count($keys) . ':0';
@@ -2116,6 +2192,8 @@ function csm_shield_reach($facts, $marks, $starts) {
                 }
                 $waits[$from][$id . ':' . $at] = true;
                 if (!isset($ends[$from])) continue;
+                $left -= count($ends[$from]);
+                if ($left < 0) return csm_shield_reach_fixed($facts, $marks, $starts);
                 foreach ($ends[$from] as $end => $_) $work[] = $end . ':' . $id . ':' . $at;
             }
         }
@@ -2125,6 +2203,8 @@ function csm_shield_reach($facts, $marks, $starts) {
                 if (isset($hits[$id])) continue;
                 $hits[$id] = true;
                 if (!isset($waits[$id])) continue;
+                $left -= count($waits[$id]);
+                if ($left < 0) return csm_shield_reach_fixed($facts, $marks, $starts);
                 foreach ($waits[$id] as $wait => $_) $reached[] = $wait;
             }
             continue;
@@ -2132,6 +2212,8 @@ function csm_shield_reach($facts, $marks, $starts) {
         if (!isset($keys[$id][$at])) {
             $ends[$id][$node] = true;
             if (isset($waits[$id])) {
+                $left -= count($waits[$id]);
+                if ($left < 0) return csm_shield_reach_fixed($facts, $marks, $starts);
                 foreach ($waits[$id] as $wait => $_) $work[] = $node . ':' . $wait;
             }
             continue;
@@ -2140,6 +2222,8 @@ function csm_shield_reach($facts, $marks, $starts) {
         $rest = ':' . $id . ':' . ($at + 1);
         $children = $facts['paths'][$node];
         if ($key === '*') {
+            $left -= count($children);
+            if ($left < 0) return csm_shield_reach_fixed($facts, $marks, $starts);
             foreach ($children as $child) $work[] = $child . $rest;
             continue;
         }
@@ -2147,9 +2231,11 @@ function csm_shield_reach($facts, $marks, $starts) {
         foreach (array($key, '*', $index ? '+' : '*') as $name) {
             if (isset($children[$name])) $work[] = $children[$name] . $rest;
         }
+        if (!$facts['limits']) continue;
         if (!isset($loose[$node])) $loose[$node] = array_intersect_key($children, $facts['limits']);
+        $left -= count($loose[$node]);
+        if ($left < 0) return csm_shield_reach_fixed($facts, $marks, $starts);
         foreach ($loose[$node] as $name => $child) {
-            $left--;
             if (($index || $name[0] === '*') && csm_shield_possible($facts['limits'][$name], $key)) $work[] = $child . $rest;
         }
     }
@@ -2159,30 +2245,41 @@ function csm_shield_reach($facts, $marks, $starts) {
     return $found;
 }
 
-/** The same by variable alone, without its keys. */
-function csm_shield_reach_names($facts, $marks, $starts) {
-    $found = $held = $flows = array();
-    foreach ($facts['paths'][0] as $name => $root) {
-        for ($work = array($root); $work;) {
-            $node = array_pop($work);
-            if (isset($marks[$node])) $held[$name] = true;
-            if (isset($facts['copies'][$node])) {
-                foreach ($facts['copies'][$node] as $path => $_) $flows[substr($path, 0, strcspn($path, "\0"))][$name] = true;
+/**
+ * For a large graph follow fixed paths once. A request array supplies its
+ * elements, but one request field does not supply the other fields.
+ */
+function csm_shield_reach_fixed($facts, $held, $starts) {
+    $found = $flows = array();
+    foreach ($facts['copies'] as $to => $copies) {
+        foreach ($copies as $path => $_) {
+            $node = 0;
+            foreach (csm_shield_path($path) as $key) {
+                if ($key === '*' || !isset($facts['paths'][$node][$key])) break;
+                $node = $facts['paths'][$node][$key];
+                $flows[$node][$to] = true;
             }
-            foreach ($facts['paths'][$node] as $child) $work[] = $child;
         }
     }
     for ($work = array_keys($held); $work;) {
-        $name = array_pop($work);
-        if (!isset($flows[$name])) continue;
-        foreach ($flows[$name] as $to => $_) {
+        $node = array_pop($work);
+        if (!isset($flows[$node])) continue;
+        foreach ($flows[$node] as $to => $_) {
             if (isset($held[$to])) continue;
             $held[$to] = true;
             $work[] = $to;
         }
     }
     foreach ($starts as $path => $_) {
-        if (isset($held[substr($path, 0, strcspn($path, "\0"))])) $found[$path] = true;
+        $node = 0;
+        foreach (csm_shield_path($path) as $key) {
+            if ($key === '*' || !isset($facts['paths'][$node][$key])) break;
+            $node = $facts['paths'][$node][$key];
+            if (isset($held[$node])) {
+                $found[$path] = true;
+                break;
+            }
+        }
     }
     return $found;
 }
