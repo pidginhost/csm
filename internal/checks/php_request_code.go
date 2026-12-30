@@ -261,6 +261,13 @@ func (p *phpRequestScan) verdict() PHPRequestCode {
 			}
 		}
 	}
+	// A function that gets the whole request can check any of its values, but
+	// it can also be extract() or array_key_exists(). A write to the whole
+	// request can be a fixed list. Report both without proof.
+	whole := false
+	for key, in := range p.inputs {
+		whole = whole || (in.checked || in.uncertain) && isPHPRequestArray(key)
+	}
 	var out PHPRequestCode
 	for _, call := range p.calls {
 		if !call.name.checked {
@@ -274,6 +281,7 @@ func (p *phpRequestScan) verdict() PHPRequestCode {
 			out.Proven = out.Proven || shell.command != nil && !shell.command.checked && !shell.command.uncertain
 		}
 	}
+	out.Proven = out.Proven && !whole
 	return out
 }
 
@@ -374,9 +382,6 @@ func (p *phpRequestScan) lookup(base, index string) phpRequestVar {
 			return v
 		}
 		base = v.array
-	}
-	if replaced := p.inputs[base]; replaced != nil && replaced.checked {
-		return phpRequestVar{}
 	}
 	if index == "" {
 		v := phpRequestVar{array: base}
@@ -600,10 +605,9 @@ func (p *phpRequestScan) variable(i int) int {
 
 func (p *phpRequestScan) assign(value int, base, index string, w phpRequestWrite) {
 	if isPHPRequestArray(base) {
-		// The script now decides what the request holds there.
-		if w.direct {
-			p.input(base + index).checked = true
-		}
+		// The script may decide what the request holds there. The write can
+		// also not run or put input back, so it only takes the proof away.
+		p.input(base + index).uncertain = true
 		return
 	}
 	w.base, w.index = base, index

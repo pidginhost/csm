@@ -137,7 +137,6 @@ func TestPHPRequestCodeQuiet(t *testing.T) {
 		`<?php $row['filter'] = $_GET['filter']; if ($debug) { $row = []; $x = fn($arg }`,
 		`<?php $filter = $_GET['filter']; $params = $_REQUEST; if (isset($allowed[$params['filter']])) $filter($_POST['text']);`,
 		`<?php $filter = $_GET['filter']; $render = fn($value) => ($filter = 'trim') && $filter($_POST['text']);`,
-		`<?php $_GET = ['filter' => 'trim']; $_GET['filter']($_POST['text']);`,
 		`<?php if (!in_array($_GET['filter'], $allowed)) exit; $_REQUEST['filter']($_POST['text']);`,
 		`<?php $key = $_GET['filter']; if (!isset($allowed[$key])) exit; $f = $_GET[ 'filter' ]; $f($_POST['text']);`,
 		`<?php $filter = $_GET['filter']; if (isset($allowed["$filter"])) $filter($_POST['text']);`,
@@ -170,7 +169,6 @@ func TestPHPRequestCodeQuiet(t *testing.T) {
 		`<?php $f = $_GET['a']; $f = 'show'; $f($_GET['b']);`,
 		`<?php $f = 'action_' . $_GET['a']; $f($_GET['b']);`,
 		`<?php $f = "action_$_GET[a]"; $f($_GET['b']);`,
-		`<?php $_GET['a'] = 'show'; $_GET['a']($_GET['b']);`,
 		// A request mapped to a method or a class.
 		`<?php $m = $_GET['a']; $this->$m($_GET['b']);`,
 		`<?php $this->{$_GET['a']}($_GET['b']);`,
@@ -224,6 +222,38 @@ func TestPHPContentReportsRequestCode(t *testing.T) {
 		got := analyzePHPString(t, tc.src)
 		if got.check != tc.check || got.severity != tc.severity {
 			t.Errorf("%s: %s %v, want %s %v; details %q", tc.name, got.check, got.severity, tc.check, tc.severity, got.details)
+		}
+	}
+}
+
+// Passing the whole request to a function, or writing to it, can limit what the
+// request names. It can also change nothing, so the call is reported without proof.
+func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
+	const call = `$_GET['a']($_GET['b']);`
+	for _, tc := range []struct {
+		src  string
+		want PHPRequestCode
+	}{
+		{`if (array_key_exists('a', $_GET)) ` + call, PHPRequestCode{Call: true}},
+		{`extract($_GET); ` + call, PHPRequestCode{Call: true}},
+		{call + ` extract($_GET);`, PHPRequestCode{Call: true}},
+		{`$_GET = array_map('stripslashes', $_GET); ` + call, PHPRequestCode{Call: true}},
+		{`$_GET = $_GET; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['a'] = $_GET['a']; ` + call, PHPRequestCode{Call: true}},
+		// Nothing proves that a write runs, comes first or stays in place.
+		{`$_GET = ['a' => 'show']; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['a'] = 'show'; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET = []; parse_str($_SERVER['QUERY_STRING'], $_GET); ` + call, PHPRequestCode{Call: true}},
+		{call + ` $_GET['a'] = 'show';`, PHPRequestCode{Call: true}},
+		{call + ` $_GET = [];`, PHPRequestCode{Call: true}},
+		{`if ($x) { $_GET = []; } ` + call, PHPRequestCode{Call: true}},
+		{`if ($x) { $_GET['a'] = 'show'; } ` + call, PHPRequestCode{Call: true}},
+		{`$_GET = json_decode(file_get_contents('php://input'), true); ` + call, PHPRequestCode{Call: true}},
+		{`$_GET = ['a' => $_POST['x'], 'b' => $_POST['y']]; ` + call, PHPRequestCode{Call: true}},
+		{`$r = $_GET; $_GET = []; $r['a']($r['b']);`, PHPRequestCode{Call: true}},
+	} {
+		if got := judgePHPRequest("<?php " + tc.src); got != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.src, got, tc.want)
 		}
 	}
 }
