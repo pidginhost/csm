@@ -138,8 +138,17 @@ Embed the matching public key in `scripts/install.sh`, `scripts/deploy.sh`, and 
 Signature verification is mandatory for current standalone releases. To also reject missing signatures on historical pre-signing releases:
 
 ```bash
-curl -fsSLo /tmp/csm-install.sh https://raw.githubusercontent.com/pidginhost/csm/main/scripts/install.sh
-sudo env CSM_REQUIRE_SIGNATURES=1 bash /tmp/csm-install.sh
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  curl -fsSL -o "$work/csm-install.sh" https://raw.githubusercontent.com/pidginhost/csm/main/scripts/install.sh
+  sha256sum "$work/csm-install.sh"
+  less "$work/csm-install.sh"
+  read -rp 'Run this script? [y/N] ' answer
+  [ "$answer" = y ]
+  sudo env CSM_REQUIRE_SIGNATURES=1 bash "$work/csm-install.sh"
+)
 ```
 
 Standalone installs need OpenSSL 3.0 or newer, an installed CSM binary with `verify-release`, or Python with `cryptography`. The signed APT/DNF repository uses GPG.
