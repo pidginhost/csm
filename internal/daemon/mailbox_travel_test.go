@@ -1,0 +1,351 @@
+package daemon
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/geoip"
+	"github.com/pidginhost/csm/internal/store"
+)
+
+const travelMailbox = "real@victim.example"
+
+// Addresses of the places a mailbox is used from. The country of the
+// satellite, in-flight and Exchange Online ones is where their gateway is.
+const (
+	homeIP       = "203.0.113.5"
+	airportIP    = "198.51.100.1"
+	hotelIP      = "198.51.100.2"
+	otherHotelIP = "198.51.100.3"
+	satelliteIP  = "192.0.2.1"
+	satelliteIP2 = "192.0.2.2"
+	inFlightIP   = "192.0.2.3"
+)
+
+var travelPlaces = map[string]geoip.Info{
+	homeIP:       {Country: "RO", ASN: 64496},
+	airportIP:    {Country: "TR", ASN: 64497},
+	hotelIP:      {Country: "LK", ASN: 64498},
+	otherHotelIP: {Country: "RS", ASN: 64499},
+	satelliteIP:  {Country: "DE", ASN: 14593},
+	satelliteIP2: {Country: "BG", ASN: 14593},
+	inFlightIP:   {Country: "CH", ASN: 206433},
+}
+
+type travelStep struct {
+	via string // imap, webmail, smtp, webmail send
+	ip  string
+	ago time.Duration
+}
+
+func withTravelPlaces(t *testing.T, places map[string]geoip.Info) {
+	t.Helper()
+	prev := geoLookup
+	geoLookup = func(ip string) geoip.Info { return places[ip] }
+	t.Cleanup(func() { geoLookup = prev })
+}
+
+// travel replays the steps through the log parsers and returns the findings.
+func travel(t *testing.T, steps ...travelStep) []alert.Finding {
+	t.Helper()
+	cfg := eximAutoHoldConfig()
+	d := sessionLogDaemon(cfg)
+	now := time.Now()
+	var out []alert.Finding
+	for _, s := range steps {
+		at := now.Add(-s.ago)
+		switch s.via {
+		case "imap":
+			out = append(out, parseDovecotLogLine(geoDovecotLine(at, s.ip, travelMailbox), cfg, true)...)
+		case "webmail":
+			out = append(out, d.cpanelSessionLogHandler(geoSessionLine(at, s.ip, travelMailbox), cfg)...)
+		case "smtp":
+			out = append(out, parseEximLogLine(geoSendAt(travelMailbox, s.ip, at), cfg)...)
+		case "webmail send":
+			out = append(out, parseEximLogLine(geoSendAt(travelMailbox, netip.IPv6Loopback().String(), at), cfg)...)
+		default:
+			t.Fatalf("unknown step %q", s.via)
+		}
+	}
+	return out
+}
+
+func travelCase(t *testing.T) (*store.DB, *[][]string) {
+	t.Helper()
+	db, calls := evidenceCase(t)
+	resetSenderProfileState()
+	resetBulkRecipientState()
+	resetPurgeTrackerState()
+	withTravelPlaces(t, travelPlaces)
+	homeHistory(t, db, travelMailbox, nil)
+	return db, calls
+}
+
+func TestMailboxTravel(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		steps   []travelStep
+		suspend bool
+	}{
+		{"airport, satellite overnight, in-flight network", []travelStep{
+			{"imap", airportIP, 14 * time.Hour}, {"smtp", airportIP, 14 * time.Hour}, {"imap", satelliteIP, 8 * time.Hour},
+			{"smtp", satelliteIP, 7 * time.Hour}, {"imap", inFlightIP, time.Hour}, {"smtp", inFlightIP, time.Hour}}, false},
+		{"airport, two satellite gateways an hour apart", []travelStep{
+			{"imap", airportIP, 4 * time.Hour}, {"smtp", satelliteIP, 2 * time.Hour}, {"smtp", satelliteIP2, time.Hour}}, false},
+		{"two countries on ordinary networks, nothing sent", []travelStep{
+			{"imap", airportIP, 20 * time.Hour}, {"imap", hotelIP, time.Hour}}, false},
+		{"two countries, mail answered from each after logging in", []travelStep{
+			{"imap", airportIP, 20 * time.Hour}, {"smtp", airportIP, 19 * time.Hour},
+			{"imap", hotelIP, 2 * time.Hour}, {"smtp", hotelIP, time.Hour}}, false},
+		{"two countries, mail answered in webmail", []travelStep{
+			{"webmail", airportIP, 20 * time.Hour}, {"webmail send", "", 19 * time.Hour},
+			{"webmail", hotelIP, 2 * time.Hour}, {"webmail send", "", time.Hour}}, false},
+		{"stolen: one login, then sends from two more countries", []travelStep{
+			{"imap", airportIP, 20 * time.Hour}, {"smtp", hotelIP, time.Hour}, {"smtp", otherHotelIP, 30 * time.Minute}}, true},
+		{"stolen: sends from two countries, never logged in", []travelStep{
+			{"smtp", hotelIP, time.Hour}, {"smtp", otherHotelIP, 30 * time.Minute}}, true},
+		{"stolen: a send, then a login from the same country and another", []travelStep{
+			{"smtp", hotelIP, 2 * time.Hour}, {"imap", hotelIP, time.Hour}, {"imap", otherHotelIP, 30 * time.Minute}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, calls := travelCase(t)
+			got := findingsOf(travel(t, tc.steps...), "email_mailbox_compromise")
+			if tc.suspend {
+				onlyIncident(t, got)
+			} else if len(got) != 0 {
+				t.Errorf("reported an incident: %+v", got)
+			}
+			if suspended := len(*calls) > 0; suspended != tc.suspend {
+				t.Errorf("suspended = %v, want %v", suspended, tc.suspend)
+			}
+		})
+	}
+}
+
+// A login-only pair raises no incident, so the second country needs a finding
+// of its own.
+func TestEveryNewLoginCountryIsReported(t *testing.T) {
+	travelCase(t)
+	got := findingsOf(travel(t,
+		travelStep{"imap", airportIP, 2 * time.Hour}, travelStep{"imap", hotelIP, time.Hour},
+		travelStep{"imap", hotelIP, time.Hour}, travelStep{"webmail", airportIP, time.Hour}), "email_suspicious_geo")
+	if len(got) != 2 || got[0].SourceIP != airportIP || got[1].SourceIP != hotelIP {
+		t.Fatalf("geo findings = %+v, want one for each new country", got)
+	}
+}
+
+// A gateway's country must not become one the mailbox is known in, or a
+// thief there would be taken for the owner.
+func TestUnlocatedNetworkLeavesCountriesAlone(t *testing.T) {
+	db, _ := travelCase(t)
+	before, _ := db.GetGeoHistory(travelMailbox)
+	if got := travel(t, travelStep{"imap", satelliteIP, 3 * time.Hour}, travelStep{"smtp", inFlightIP, 2 * time.Hour},
+		travelStep{"webmail", satelliteIP2, time.Hour}, travelStep{"webmail send", "", time.Hour}); len(got) != 0 {
+		t.Errorf("findings = %+v, want none", got)
+	}
+	h, _ := db.GetGeoHistory(travelMailbox)
+	if len(h.Countries) != 1 || h.Countries["RO"] == 0 {
+		t.Errorf("known countries = %v, want only RO", h.Countries)
+	}
+	// The logins still count, or a mailbox only ever used through such a
+	// network would never be checked for new countries at all.
+	if h.LoginCount != before.LoginCount+2 {
+		t.Errorf("login count = %d, want %d", h.LoginCount, before.LoginCount+2)
+	}
+	if h.Webmail == nil || h.Webmail.IP != satelliteIP2 || h.Webmail.Country != "" {
+		t.Errorf("last webmail login = %+v, want it unlocated", h.Webmail)
+	}
+	if got := todaysSendCountriesOrNone(t, db); len(got) != 0 {
+		t.Errorf("sender profile countries = %v, want none", got)
+	}
+	if e, err := db.GetMailboxEvidence(travelMailbox); err != nil || len(e.Signals) != 0 || !e.LastNewCountry.IsZero() {
+		t.Errorf("ledger = %+v, %v; want empty", e, err)
+	}
+}
+
+func todaysSendCountriesOrNone(t *testing.T, db *store.DB) []string {
+	t.Helper()
+	flushSenderProfiles()
+	p, err := db.GetSenderProfile(travelMailbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, day := range p.Days {
+		out = append(out, day.Countries...)
+	}
+	return out
+}
+
+func TestMailboxOnlyUsedThroughUnlocatedNetworkIsStillChecked(t *testing.T) {
+	_, calls := evidenceCase(t)
+	resetSenderProfileState()
+	resetBulkRecipientState()
+	withTravelPlaces(t, travelPlaces)
+	for range geoMinLoginCount {
+		travel(t, travelStep{"imap", satelliteIP, 3 * time.Hour})
+	}
+	got := travel(t, travelStep{"smtp", hotelIP, time.Hour}, travelStep{"smtp", otherHotelIP, time.Hour})
+	onlyIncident(t, findingsOf(got, "email_mailbox_compromise"))
+	if len(*calls) == 0 {
+		t.Error("the stolen mailbox was not suspended")
+	}
+}
+
+// Satellite gateways change between messages, which must not look like
+// sending from three countries within an hour.
+func TestUnlocatedNetworkSendsAreNotCountryChurn(t *testing.T) {
+	_, calls := travelCase(t)
+	got := travel(t, travelStep{"smtp", homeIP, 30 * time.Minute}, travelStep{"smtp", satelliteIP, 20 * time.Minute},
+		travelStep{"smtp", satelliteIP2, 10 * time.Minute})
+	if len(got) != 0 || len(*calls) != 0 {
+		t.Fatalf("findings = %+v, uapi %v; want none", got, *calls)
+	}
+}
+
+// A database without network numbers cannot tell a satellite gateway from
+// an ordinary address: its country counts, and logins alone still never
+// suspend.
+func TestMailboxTravelWithoutNetworkDatabase(t *testing.T) {
+	_, calls := travelCase(t)
+	places := map[string]geoip.Info{}
+	for ip, info := range travelPlaces {
+		info.ASN = 0
+		places[ip] = info
+	}
+	withTravelPlaces(t, places)
+	if got := findingsOf(travel(t, travelStep{"imap", airportIP, 3 * time.Hour}, travelStep{"imap", satelliteIP, 2 * time.Hour}), "email_mailbox_compromise"); len(got) != 0 || len(*calls) != 0 {
+		t.Fatalf("logins alone produced %+v, uapi %v", got, *calls)
+	}
+	onlyIncident(t, findingsOf(travel(t, travelStep{"smtp", otherHotelIP, time.Hour}), "email_mailbox_compromise"))
+}
+
+func TestOneNewCountryKeepsItsWeightWithOtherSigns(t *testing.T) {
+	for _, tc := range []struct {
+		kind    string
+		suspend bool
+	}{
+		{signalCrack, true}, {signalBruteCrack, true}, {signalRedirect, true},
+		{signalForgedSender, true}, {signalBulkRecipients, true}, {signalReputation, false},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			_, calls := evidenceCase(t)
+			at := time.Now()
+			observeMailboxSignal(eximAutoHoldConfig(), travelMailbox, newCountry("DE", at.Add(-time.Minute)))
+			got := observeMailboxSignal(eximAutoHoldConfig(), travelMailbox, mailboxSignal{kind: tc.kind, key: "k", at: at, detail: tc.kind})
+			if (len(got) == 1) != tc.suspend || (len(*calls) > 0) != tc.suspend {
+				t.Fatalf("findings = %+v, uapi %v; want suspended = %v", got, *calls, tc.suspend)
+			}
+		})
+	}
+}
+
+func TestExchangeOnlineHidesTheCountry(t *testing.T) {
+	inside := exchangeOnlineRanges[0].Addr().Next()
+	outside := exchangeOnlineRanges[0].Addr().Prev() // the next block is shared with rented servers
+	prev := geoLookup
+	geoLookup = func(string) geoip.Info { return geoip.Info{Country: "NL", ASN: 8075} }
+	t.Cleanup(func() { geoLookup = prev })
+	for ip, want := range map[string]bool{
+		inside.String(): true, "::ffff:" + inside.String(): true, outside.String(): false, homeIP: false, "": false,
+	} {
+		if info, hidden := mailboxLocation(ip); hidden != want || (info.Country == "") != want {
+			t.Errorf("mailboxLocation(%q) = %+v, %v; want hidden = %v", ip, info, hidden, want)
+		}
+	}
+}
+
+// Outlook syncs from whichever Microsoft server is free, in any country.
+func TestOutlookSyncIsNotTravel(t *testing.T) {
+	db, calls := travelCase(t)
+	places := map[string]geoip.Info{homeIP: travelPlaces[homeIP]}
+	var steps []travelStep
+	for i, country := range []string{"NL", "IE", "AT"} {
+		ip := exchangeOnlineRanges[i].Addr().Next().String()
+		places[ip] = geoip.Info{Country: country} // no network database needed
+		steps = append(steps, travelStep{"imap", ip, time.Hour}, travelStep{"smtp", ip, time.Hour})
+	}
+	withTravelPlaces(t, places)
+	if got := travel(t, steps...); len(got) != 0 || len(*calls) != 0 {
+		t.Fatalf("findings = %+v, uapi %v; want none", got, *calls)
+	}
+	if h, _ := db.GetGeoHistory(travelMailbox); len(h.Countries) != 1 {
+		t.Errorf("known countries = %v, want only home", h.Countries)
+	}
+}
+
+func TestSendMarkerSurvivesLoginsInTheSameRow(t *testing.T) {
+	at := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
+	for name, signs := range map[string][]mailboxSignal{
+		"send then login":  {newCountrySend("DE", at), newCountry("DE", at.Add(time.Hour))},
+		"login then send":  {newCountry("DE", at.Add(-time.Hour)), newCountrySend("DE", at)},
+		"older send later": {newCountrySend("DE", at), newCountrySend("DE", at.Add(-time.Hour))},
+	} {
+		var e store.MailboxEvidence
+		for _, s := range signs {
+			recordMailboxSignal(&e, s)
+		}
+		if len(e.Signals) != 1 || e.Signals[0].Count != 2 || !e.Signals[0].LastSend.Equal(at) {
+			t.Errorf("%s: ledger = %+v, want one row last sent from at %v", name, e.Signals, at)
+		}
+	}
+}
+
+// Displaced countries are no longer told apart, so their sends pair with
+// nothing. The newest send always keeps its own row.
+func TestSendMarkerInOverflow(t *testing.T) {
+	now := time.Now().UTC()
+	e := store.MailboxEvidence{Signals: []store.MailboxSignal{
+		{Kind: signalNewCountry, Overflow: true, First: now, Last: now, LastSend: now, Count: 3},
+		{Kind: signalNewCountry, Key: "DE", First: now, Last: now, Count: 1}}}
+	if got := mailboxEvidenceScore(e); got >= mailboxCompromiseScore {
+		t.Errorf("a grouped send formed a pair: score %d", got)
+	}
+	e = store.MailboxEvidence{}
+	for i := range 2 * mailboxSignalKeysPerKind {
+		recordMailboxSignal(&e, newCountry(string(rune('a'+i)), now.Add(time.Duration(i-100)*time.Minute)))
+	}
+	if got := mailboxEvidenceScore(e); got >= mailboxCompromiseScore {
+		t.Fatalf("logins alone scored %d", got)
+	}
+	recordMailboxSignal(&e, newCountrySend("DE", now))
+	if got := mailboxEvidenceScore(e); got < mailboxCompromiseScore {
+		t.Errorf("a send after many logins scored %d", got)
+	}
+}
+
+// Only a send seen after the release may count toward a new incident.
+func TestReleaseDropsEarlierSendMarker(t *testing.T) {
+	released := time.Now().Add(-2 * time.Hour)
+	for name, tc := range map[string]struct {
+		lastSend time.Time
+		kept     bool
+	}{
+		"sent before release": {released.Add(-time.Hour), false},
+		"sent after release":  {released.Add(time.Hour), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, _ := evidenceCase(t)
+			row := cpanelRow(travelMailbox, store.AppliedSuspendLogin)
+			row.ReleasedAt = &released
+			putRows(t, db, row)
+			last := released.Add(time.Hour)
+			if _, err := db.UpdateMailboxEvidence(travelMailbox, func(e *store.MailboxEvidence) {
+				e.Signals = []store.MailboxSignal{
+					{Kind: signalNewCountry, Key: "DE", First: released.Add(-2 * time.Hour), Last: last, LastSend: tc.lastSend, Count: 3},
+					{Kind: signalNewCountry, Key: "BR", First: last, Last: last, Count: 1}}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			e, err := evidenceResponse{id: row.ID}.currentEvidence(db, travelMailbox)
+			if err != nil || len(e.Signals) != 2 {
+				t.Fatalf("evidence = %+v, %v", e, err)
+			}
+			if kept := !e.Signals[0].LastSend.IsZero(); kept != tc.kept || (mailboxEvidenceScore(e) >= mailboxCompromiseScore) != tc.kept {
+				t.Errorf("send marker kept = %v, score %d; want kept = %v", kept, mailboxEvidenceScore(e), tc.kept)
+			}
+		})
+	}
+}

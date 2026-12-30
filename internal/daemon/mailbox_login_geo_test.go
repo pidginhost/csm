@@ -60,12 +60,11 @@ func TestWebmailLoginFromNewCountryIsEvidence(t *testing.T) {
 		t.Fatalf("last webmail login = %+v", h.Webmail)
 	}
 
-	// A second new country within a day completes the incident, even
-	// though the per-mailbox geo finding is still in its cooldown.
+	// Logins alone do not complete an incident, so a second new country is
+	// reported even though the per-mailbox geo finding is in its cooldown.
 	got = d.cpanelSessionLogHandler(geoSessionLine(time.Now(), "192.0.2.9", "real@victim.example"), cfg)
-	onlyIncident(t, got)
-	if len(*calls) != 2 {
-		t.Fatalf("uapi calls = %v, want one suspension", *calls)
+	if len(got) != 1 || got[0].Check != "email_suspicious_geo" || got[0].SourceIP != "192.0.2.9" || len(*calls) != 0 {
+		t.Fatalf("second foreign webmail login: %+v, uapi %v; want only its email_suspicious_geo", got, *calls)
 	}
 }
 
@@ -117,7 +116,7 @@ func TestGeoLoginUsesEventTimeAcrossReaders(t *testing.T) {
 	}
 	d.cpanelSessionLogHandler(geoSessionLine(now, "198.51.100.7", account), cfg)
 	got := parseDovecotLogLine(geoDovecotLine(older, "192.0.2.9", account), cfg, true)
-	if len(got) != 0 || len(*calls) != 0 {
+	if len(got) != 1 || got[0].Check != "email_suspicious_geo" || len(*calls) != 0 {
 		t.Errorf("logins two days apart produced %+v, calls %v", got, *calls)
 	}
 	d.cpanelSessionLogHandler(geoSessionLine(older, "203.0.113.5", account), cfg)
@@ -188,7 +187,7 @@ func TestConcurrentMailboxLoginsShareHistoryAndCooldown(t *testing.T) {
 	if h.LoginCount != geoMinLoginCount+2*pairs || len(h.Countries) != 3 || h.Webmail == nil || h.Webmail.Country != "DE" {
 		t.Errorf("concurrent history = %+v", h)
 	}
-	if len(findingsOf(findings, "email_suspicious_geo")) != 1 || len(findingsOf(findings, "email_mailbox_compromise")) != 1 {
+	if len(findingsOf(findings, "email_suspicious_geo")) != 2 || len(findingsOf(findings, "email_mailbox_compromise")) != 0 {
 		t.Errorf("concurrent findings = %+v", findings)
 	}
 	e, err := db.UpdateMailboxEvidence(account, func(*store.MailboxEvidence) {})
@@ -221,9 +220,9 @@ func TestGeoLedgerKeepsAuthenticatedMailboxIdentity(t *testing.T) {
 		parseDovecotLogLine(geoDovecotLine(time.Now(), "203.0.113.5", mailbox), cfg, true)
 	}
 	parseDovecotLogLine(geoDovecotLine(time.Now(), "198.51.100.7", mailbox), cfg, true)
-	got := parseDovecotLogLine(geoDovecotLine(time.Now(), "192.0.2.9", mailbox), cfg, true)
+	got := findingsOf(parseEximLogLine(geoSendAt(mailbox, "192.0.2.9", time.Now()), cfg), "email_mailbox_compromise")
 	if len(got) != 1 || got[0].Check != "email_mailbox_compromise" || got[0].Mailbox != mailbox {
-		t.Fatalf("foreign logins for %q produced %+v", mailbox, got)
+		t.Fatalf("foreign use of %q produced %+v", mailbox, got)
 	}
 	for account, want := range map[string]int{mailbox: 2, "kim@victim.example": 0} {
 		e, err := db.UpdateMailboxEvidence(account, func(*store.MailboxEvidence) {})

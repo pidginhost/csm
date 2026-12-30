@@ -45,8 +45,9 @@ const (
 	mailboxEvidenceTTL = 7 * 24 * time.Hour
 	// A thief plants a redirect soon after the login that stole the box.
 	redirectAfterLoginWindow = 30 * 24 * time.Hour
-	// A traveller crosses one border a day; two new countries in a day
-	// is a shared password.
+	// A traveller's devices log in from two new countries in a day before
+	// they send from there. Mail sent from one of the two with no login
+	// first is somebody else using the password.
 	newCountryPairWindow = 24 * time.Hour
 	// Keys come from attacker-chosen values such as a forged sender
 	// domain; rotating them must not grow the ledger.
@@ -56,12 +57,14 @@ const (
 // mailboxSignal is one sign of compromise. since, when set, is when the
 // evidence began, earlier than its observation: a redirect's file time.
 // summary, when set, is the summary-class finding that reports the sign
-// the first time the ledger holds it.
+// the first time the ledger holds it. send marks a new country as seen on
+// sent mail rather than a login.
 type mailboxSignal struct {
 	kind    string
 	key     string
 	at      time.Time
 	since   time.Time
+	send    bool
 	detail  string
 	summary alert.Finding
 	source  *mailResponseSource
@@ -77,7 +80,8 @@ func mailboxEvidenceScore(e store.MailboxEvidence) int {
 		case signalNewCountry:
 			if !s.Overflow && !countryPair {
 				countryPair = slices.ContainsFunc(e.Signals[:i], func(other store.MailboxSignal) bool {
-					return other.Kind == s.Kind && !other.Overflow && other.Key != s.Key && nearbyCountrySightings(s, other)
+					return other.Kind == s.Kind && !other.Overflow && other.Key != s.Key &&
+						(!s.LastSend.IsZero() || !other.LastSend.IsZero()) && nearbyCountrySightings(s, other)
 				})
 			}
 		case signalRedirect:
@@ -317,6 +321,9 @@ func recordMailboxSignal(e *store.MailboxEvidence, s mailboxSignal) bool {
 		if old.Key == s.key && (s.kind != signalNewCountry || sameDay) {
 			old.Count++
 			old.Last = maxTime(old.Last, s.at)
+			if s.send {
+				old.LastSend = maxTime(old.LastSend, s.at)
+			}
 			if first.Before(old.First) {
 				old.First = first
 				old.LastDatedRedirect = time.Time{}
@@ -328,6 +335,9 @@ func recordMailboxSignal(e *store.MailboxEvidence, s mailboxSignal) bool {
 		}
 	}
 	next := store.MailboxSignal{Kind: s.kind, Key: s.key, First: first, Last: s.at, Count: 1, Detail: truncateDaemon(s.detail, 300)}
+	if s.send {
+		next.LastSend = s.at
+	}
 	if keys < mailboxSignalKeysPerKind {
 		e.Signals = append(e.Signals, next)
 		return true
@@ -430,6 +440,9 @@ func (r evidenceResponse) currentEvidence(db *store.DB, mailbox string) (store.M
 					s.First = s.Last
 				}
 				s.Count = 1
+			}
+			if !s.LastSend.After(released) {
+				s.LastSend = time.Time{}
 			}
 			s.LastDatedRedirect = time.Time{}
 		}

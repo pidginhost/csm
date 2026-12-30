@@ -76,18 +76,20 @@ func webmailLogin(line string) (user, ip string, at time.Time, ok bool) {
 // observeMailboxLoginGeo records a mailbox login's country. A country new
 // for the mailbox is compromise evidence and a summary-class
 // email_suspicious_geo finding. A webmail login is also kept as the
-// mailbox's last one, so the loopback sends webmail makes can be placed.
+// mailbox's last one, so the loopback sends webmail makes can be placed. A
+// login through a network that hides the country counts as a login only.
 func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, webmail, record bool) []alert.Finding {
 	db := store.Global()
 	if db == nil {
 		return nil
 	}
 	var info geoip.Info
+	var hidden bool
 	if !skipSourceAddress(ip) && !isInfraIPDaemon(ip, cfg.InfraIPs) {
-		info = geoLookup(ip)
+		info, hidden = mailboxLocation(ip)
 	}
 	country := info.Country
-	if country == "" && !webmail {
+	if country == "" && !webmail && !hidden {
 		return nil
 	}
 	now := logNow()
@@ -127,6 +129,8 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 			h.Countries[country] = max(seenAt, at.Unix())
 			h.LoginCount++
 			novel = !trusted && !known && h.LoginCount >= geoMinLoginCount
+		} else if hidden {
+			h.LoginCount++
 		}
 		// A newer unlocated session invalidates the last webmail origin.
 		if webmail && (h.Webmail == nil || !at.Before(h.Webmail.At)) {
@@ -149,16 +153,6 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 	if webmail {
 		via = "webmail"
 	}
-	var findings []alert.Finding
-	if record {
-		findings = observeMailboxSignal(cfg, user, mailboxSignal{
-			kind: signalNewCountry, key: country, at: at,
-			detail: fmt.Sprintf("%s login from %s (%s)", via, countryName, ip),
-		})
-	}
-	if !result.Notify {
-		return findings
-	}
 	history := result.History
 
 	// Build "previously seen" country list
@@ -175,7 +169,7 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 
 	mailbox, domain, _ := splitMailAccount(user)
 	tenant := mailAccountOwner(user)
-	return append(findings, alert.Finding{
+	finding := alert.Finding{
 		Severity: alert.High,
 		Check:    "email_suspicious_geo",
 		Message: fmt.Sprintf("Suspicious %s login for %s from %s (%s) - previously seen: %s",
@@ -187,7 +181,24 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		Domain:    domain,
 		TenantID:  tenant,
 		Timestamp: now,
-	})
+	}
+	var findings []alert.Finding
+	if record {
+		s := mailboxSignal{
+			kind: signalNewCountry, key: country, at: at,
+			detail: fmt.Sprintf("%s login from %s (%s)", via, countryName, ip),
+		}
+		// Logins alone never suspend, so a second country inside the
+		// cooldown is reported here or not at all.
+		if !result.Notify {
+			s.summary = finding
+		}
+		findings = observeMailboxSignal(cfg, user, s)
+	}
+	if result.Notify {
+		findings = append(findings, finding)
+	}
+	return findings
 }
 
 // parseDovecotLoginFields extracts user and remote IP from a Dovecot login line.

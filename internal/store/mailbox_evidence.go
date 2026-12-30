@@ -40,13 +40,16 @@ func FoldMailName(name string) string {
 // apart from new evidence of that kind.
 type MailboxSignal struct {
 	LastDatedRedirect time.Time `json:"last_dated_redirect,omitzero"`
-	Overflow          bool      `json:"overflow,omitempty"`
-	Kind              string    `json:"kind"`
-	Key               string    `json:"key,omitempty"`
-	First             time.Time `json:"first"`
-	Last              time.Time `json:"last"`
-	Count             int       `json:"count"`
-	Detail            string    `json:"detail"`
+	// LastSend is the latest mail sent from a new country no login had made
+	// known. Rows stored before the field existed read as logins.
+	LastSend time.Time `json:"last_send,omitzero"`
+	Overflow bool      `json:"overflow,omitempty"`
+	Kind     string    `json:"kind"`
+	Key      string    `json:"key,omitempty"`
+	First    time.Time `json:"first"`
+	Last     time.Time `json:"last"`
+	Count    int       `json:"count"`
+	Detail   string    `json:"detail"`
 }
 
 // MailboxEvidence is a mailbox's compromise ledger. ReportedAt marks the

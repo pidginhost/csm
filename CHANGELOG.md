@@ -13,6 +13,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
 
+### Changed
+
+- CSM now reports every new country a mailbox logs in from, not only the first one each day.
+
+### Fixed
+
+- Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
+
 ## [4.26.0] - 2026-12-30
 
 ### Highlights
