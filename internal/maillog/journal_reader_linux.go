@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -52,10 +53,22 @@ func (r *JournalReader) Run(ctx context.Context) (<-chan Line, error) {
 		close(out)
 		return nil, err
 	}
-	boot, err := j.GetBootID()
+	follow, err := r.place(j)
 	if err != nil {
 		_ = j.Close()
 		close(out)
+		return nil, err
+	}
+
+	r.queue.file.replaced()
+	go r.loop(ctx, follow, out)
+	return out, nil
+}
+
+// place puts j where r starts and returns the journal to follow from there.
+func (r *JournalReader) place(j *sdjournal.Journal) (*followJournal, error) {
+	boot, err := journalBootID(j)
+	if err != nil {
 		return nil, fmt.Errorf("boot id: %w", err)
 	}
 	live := followMatches(r.units, r.identifiers, boot)
@@ -81,15 +94,19 @@ func (r *JournalReader) Run(ctx context.Context) (<-chan Line, error) {
 			err = seekJournalTail(j)
 		}
 	}
-	if err != nil {
-		_ = j.Close()
-		close(out)
-		return nil, err
-	}
+	return &followJournal{journalEntries: j, refilter: refilter}, err
+}
 
-	r.queue.file.replaced()
-	go r.loop(ctx, &followJournal{journalEntries: j, refilter: refilter}, out)
-	return out, nil
+// journalBootID returns the boot id journald records, which is the one init
+// sees. In a container, systemd 249 and 252 show the host's id to a service with
+// ProtectKernelTunables, and a filter on that id would match nothing.
+func journalBootID(j *sdjournal.Journal) (string, error) {
+	id, err := os.ReadFile("/proc/1/root/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		// Only root can look through init.
+		return j.GetBootID()
+	}
+	return strings.ReplaceAll(strings.TrimSpace(string(id)), "-", ""), nil
 }
 
 // seekJournalTail places j so that Next returns the first entry written from
