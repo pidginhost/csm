@@ -153,6 +153,33 @@ func TestEnablePHPShieldLocksApacheBesideRestrictedPool(t *testing.T) {
 	}
 }
 
+// Only csm.yaml is edited, so a conf.d file can keep the Shield enabled. The
+// daemon would then add it back without a word.
+func TestDisablePHPShieldReportsDropinThatKeepsIt(t *testing.T) {
+	inst, root, _ := setupShieldDebian(t, "")
+	inst.operations.remove = os.Remove
+	inst.operations.apacheShield = func([]string) (webserver.ApacheShieldStatus, error) { return webserver.ApacheShieldStatus{}, nil }
+	if err := os.WriteFile(shieldFPMIni(root, "8.4"), []byte(phpshield.IniContent(phpShieldPath, nil)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	confDir := filepath.Join(t.TempDir(), "conf.d")
+	if err := os.Mkdir(confDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(confDir, "50-shield.yaml"), []byte("php_shield:\n  enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := os.Args
+	t.Cleanup(func() { os.Args = prev })
+	os.Args = []string{"csm", "disable", "--config-dir", confDir}
+	if err := inst.DisablePHPShield(); err == nil || !strings.Contains(err.Error(), confDir) {
+		t.Fatalf("err = %v, want the conf.d directory", err)
+	}
+	if _, err := os.Lstat(shieldFPMIni(root, "8.4")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("setting still there: %v", err)
+	}
+}
+
 // The package manager can keep the pool of a removed version. It serves
 // nobody, so it must not fail the command.
 func TestEnablePHPShieldIgnoresRestrictedRemovedPHP(t *testing.T) {

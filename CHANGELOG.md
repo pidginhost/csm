@@ -20,6 +20,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Changed
 
 - CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
+- `csm disable --php-shield` now reports an error when a drop-in file still enables PHP Shield. Set it to false in that file.
 
 ### Fixed
 

@@ -4209,6 +4209,9 @@ func (inst *Installer) DisablePHPShield() error {
 	if err := errors.Join(removeErr, restartErr, inst.patchConfigPHPShield(false)); err != nil {
 		return err
 	}
+	if cfg, err := inst.loadPHPShieldConfig(); err == nil && cfg.PHPShield.Enabled {
+		return fmt.Errorf("the Shield is off, but a file in %s still sets php_shield.enabled, so CSM adds the Shield again. Set it to false there and restart CSM", cfg.ConfigDir)
+	}
 
 	fmt.Println("PHP Shield disabled (ini files removed, shield PHP file preserved)")
 	fmt.Println("Restart CSM: systemctl restart csm.service (puts back the per-directory prepend settings CSM switched off)")
