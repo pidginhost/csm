@@ -66,7 +66,8 @@ var (
 const adminCallLimit = 64
 
 // adminTailLimit is how far after an account's creation the rest of the proof
-// may lie. A function is far shorter, and every creation reads its own tail.
+// may lie, and how long a callback may be. A function is far shorter, and
+// every creation and every hook reads its own part.
 const adminTailLimit = 64 << 10
 
 // phpCallArguments allocates a slice entry per argument. A corrupt file
@@ -408,6 +409,7 @@ func adminCallbackBody(functions map[string]string, owner, callback string) (par
 		}
 		callback = functions[strings.ToLower(name)]
 	}
+	callback = callback[:min(len(callback), adminTailLimit)]
 	m := adminCallback.FindStringSubmatch(callback)
 	if m == nil {
 		return "", ""
@@ -426,12 +428,18 @@ func adminCallbackBody(functions map[string]string, owner, callback string) (par
 
 func adminHidesPlugin(slugs map[string]bool, param, body string) bool {
 	structure := stripPHPStringsFromCode(body)
+	returns := adminReturn.FindAllStringSubmatchIndex(structure, -1)
 	for _, at := range adminUnset.FindAllStringSubmatchIndex(structure, adminCallLimit) {
 		if structure[at[2]:at[3]] != param || !yaraFunctionCall(structure, at[0]) {
 			continue
 		}
-		ret := adminReturn.FindStringSubmatch(structure[at[1]:])
-		if ret == nil || ret[1] != param {
+		for len(returns) > 0 && returns[0][0] < at[1] {
+			returns = returns[1:]
+		}
+		if len(returns) == 0 {
+			return false
+		}
+		if ret := returns[0]; structure[ret[2]:ret[3]] != param {
 			continue
 		}
 		key := structure[at[4]:at[5]]

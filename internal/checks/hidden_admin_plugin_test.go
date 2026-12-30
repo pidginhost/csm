@@ -492,3 +492,23 @@ func TestHiddenAdminCraftedCost(t *testing.T) {
 		t.Fatalf("%d accounts took %s, one took %s", adminCallLimit, many, one)
 	}
 }
+
+// Many hooks may name one huge callback. Reading it again for each of them
+// would hold up the scanner.
+func TestHiddenAdminCallbackCost(t *testing.T) {
+	const hook = "add_filter('pre_user_query', ['Example_Tools', 'users'], 1);"
+	measure := func(hooks int) time.Duration {
+		source := strings.Replace(hiddenAdminPluginSource, "$q->query_where .=", strings.Repeat("$a = 'b';", 1<<17)+"$q->example .=", 1)
+		source = strings.Replace(source, hook, strings.Repeat(hook+"\n", hooks), 1)
+		start := time.Now()
+		if !hiddenAdminCandidate(source+"// query_where") || hidesCreatedAdmin(source+"// query_where") {
+			t.Fatal("the crafted file must reach the hooks and fail there")
+		}
+		return time.Since(start)
+	}
+	one, many := measure(1), measure(adminCallLimit-1)
+	t.Logf("one hook %s, %d hooks %s", one, adminCallLimit-1, many)
+	if many > 8*one {
+		t.Fatalf("%d hooks took %s, one took %s", adminCallLimit-1, many, one)
+	}
+}
