@@ -244,3 +244,43 @@ func TestUnbanReleaseHookReportsUnban(t *testing.T) {
 		t.Fatalf("hook calls after failed unbans = %q, want none", *calls)
 	}
 }
+
+// Replay a verified release with its audit still undelivered. The release
+// hook must clear the re-block marker even when the audit sink is down.
+type releaseAuditStore struct{ *batchPlanStore }
+
+func (s releaseAuditStore) AdmitFirewallAction(plan FirewallAction) (FirewallAction, bool, error) {
+	plan.Phase = "verified"
+	s.state = plan.After
+	return plan, false, nil
+}
+
+func (releaseAuditStore) FirewallAuditPending() ([]FirewallAction, error) {
+	return nil, errors.New("audit unavailable")
+}
+
+func TestPendingAuditStillRunsReleaseHook(t *testing.T) {
+	const ip = "192.0.2.45"
+	for _, tc := range []struct {
+		want    string
+		release func(*Engine, string) error
+	}{
+		{ip, (*Engine).UnblockIP},
+		{"unban " + ip, (*Engine).UnbanIP},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			e, s := batchPlanEngine(t, FirewallConfig{}, FirewallState{Blocked: []BlockedEntry{{IP: ip, Reason: "spray", BlockedAt: time.Now()}}})
+			e.lifecycle.Store = releaseAuditStore{s}
+			var calls []string
+			e.SetOperatorReleaseHook(func(addr string, kind ReleaseKind) {
+				calls = append(calls, releaseCall(addr, kind))
+			})
+			if err := tc.release(e, "::ffff:"+ip); !errors.Is(err, ErrActionAuditPending) {
+				t.Fatalf("release = %v, want pending audit", err)
+			}
+			if e.IsBlocked(ip) || !slices.Equal(calls, []string{tc.want}) {
+				t.Fatalf("blocked = %v, release hooks = %q, want one %q", e.IsBlocked(ip), calls, tc.want)
+			}
+		})
+	}
+}

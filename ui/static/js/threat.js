@@ -544,7 +544,9 @@ function blockIP(ip, permanent) {
     return CSM.confirm(question, { danger: true, okLabel: 'Block' }).then(function() {
         return CSM.post(url,{ip:ip}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
-            CSM.toast(done+'\n\nActions: '+(data.actions||[]).join(', '),'success');
+            var msg=done+'\n\nActions: '+(data.actions||[]).join(', ');
+            if(data.warning)CSM.toast(msg+'\n\n'+data.warning,'warning');
+            else CSM.toast(msg,'success');
             afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });

@@ -223,35 +223,37 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	defer s.lockThreatActions()()
+	unlock := s.lockThreatActions()
+	defer unlock()
+	detail := "permanent allow: " + req.Reason
 	if dur > 0 {
 		allower, ok := s.blocker.(ipTempAllower)
 		if !ok || allower == nil {
+			unlock()
 			writeJSONError(w, "Firewall allow rules are not available", http.StatusServiceUnavailable)
 			return
 		}
-		if err := allower.TempAllowIP(req.IP, req.Reason, firewall.SourceWebUI, dur); err != nil {
-			writeJSONError(w, fmt.Sprintf("Allow failed: %v", err), http.StatusInternalServerError)
+		err = allower.TempAllowIP(req.IP, req.Reason, firewall.SourceWebUI, dur)
+		detail = fmt.Sprintf("temporary allow %s: %s", dur, req.Reason)
+	} else {
+		allower, ok := s.blocker.(ipAllower)
+		if !ok || allower == nil {
+			unlock()
+			writeJSONError(w, "Firewall allow rules are not available", http.StatusServiceUnavailable)
 			return
 		}
-		invalidateIPUndo(req.IP)
-		s.auditLog(r, "firewall_allow", req.IP, fmt.Sprintf("temporary allow %s: %s", dur, req.Reason))
-		writeOK(w, map[string]interface{}{"ip": req.IP, "temporary": true})
-		return
+		err = allower.AllowIP(req.IP, req.Reason, firewall.SourceWebUI)
 	}
-
-	allower, ok := s.blocker.(ipAllower)
-	if !ok || allower == nil {
-		writeJSONError(w, "Firewall allow rules are not available", http.StatusServiceUnavailable)
-		return
-	}
-	if err := allower.AllowIP(req.IP, req.Reason, firewall.SourceWebUI); err != nil {
+	if err != nil {
+		unlock()
 		writeJSONError(w, fmt.Sprintf("Allow failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-	invalidateIPUndo(req.IP)
-	s.auditLog(r, "firewall_allow", req.IP, "permanent allow: "+req.Reason)
-	writeOK(w, map[string]interface{}{"ip": req.IP, "temporary": false})
+	undoErr := invalidateIPUndo(req.IP)
+	unlock()
+	logRecordFailures(undoErr)
+	s.auditLog(r, "firewall_allow", req.IP, detail)
+	writeOK(w, map[string]interface{}{"ip": req.IP, "temporary": dur > 0})
 }
 
 // apiFirewallRemoveAllow removes a firewall allow rule.
@@ -276,17 +278,22 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 	// Audit, incident and threat records key on the canonical spelling.
 	req.IP = parsedIP.String()
 
-	defer s.lockThreatActions()()
+	unlock := s.lockThreatActions()
+	defer unlock()
 	allower, ok := s.blocker.(allowRemover)
 	if !ok || allower == nil {
+		unlock()
 		writeJSONError(w, "Firewall allow rules are not available", http.StatusServiceUnavailable)
 		return
 	}
 	if err := allower.RemoveAllowIP(req.IP); err != nil {
+		unlock()
 		writeJSONError(w, fmt.Sprintf("Remove failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-	invalidateIPUndo(req.IP)
+	undoErr := invalidateIPUndo(req.IP)
+	unlock()
+	logRecordFailures(undoErr)
 	s.auditLog(r, "firewall_remove_allow", req.IP, "removed allow rule")
 	writeOK(w, map[string]interface{}{"ip": req.IP})
 }
@@ -506,8 +513,6 @@ func (s *Server) apiFirewallRemoveSubnet(w http.ResponseWriter, r *http.Request)
 
 // apiFirewallFlush clears all blocked IPs.
 func (s *Server) apiFirewallFlush(w http.ResponseWriter, r *http.Request) {
-	defer s.lockThreatActions()()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -519,7 +524,10 @@ func (s *Server) apiFirewallFlush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	unlock := s.lockThreatActions()
+	defer unlock()
 	result, err := checks.FlushAutoBlockState(s.cfg.StatePath, fb.FlushBlocked)
+	unlock()
 	if result.SnapshotErr != nil {
 		csmlog.Warn("web firewall flush could not snapshot persisted blocks", "err", result.SnapshotErr)
 	}
@@ -761,15 +769,26 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, blockop.ErrUnavailable):
 		// Nothing is blocked while the firewall is off; the stale automatic
 		// record still goes.
-		checks.DropAutoBlockThreatRow(req.IP)
+		if cleanupErr := checks.RemoveAutoBlockThreatRow(req.IP, nil); cleanupErr != nil {
+			res.Failures = append(res.Failures, fmt.Errorf("drop automatic threat record of %s: %w", req.IP, cleanupErr))
+		}
 	case errors.Is(err, blockop.ErrSelfServiceUnsupported):
+		action.End()
 		writeJSONError(w, "Self-service unban is not supported", http.StatusNotImplemented)
 		return
 	case err != nil:
+		action.End()
 		writeJSONError(w, "Failed to unblock IP: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	logRecordFailures(res)
+	subnetFailure := func(message string, status int) {
+		action.End()
+		logRecordFailures(res.Failures...)
+		if res.AuditPending {
+			message = "IP unblocked. A release audit record is pending. " + message
+		}
+		writeJSONError(w, message, status)
+	}
 
 	// 2. Also remove covering subnet blocks that CSM added automatically:
 	// a legacy automatic row, or a range admission applied and confirmed.
@@ -792,19 +811,26 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 		}
 		sb, ok := s.blocker.(conditionalSubnetUnblocker)
 		if !ok {
-			writeJSONError(w, "Safe subnet removal is not supported: "+sn.CIDR, http.StatusNotImplemented)
+			subnetFailure("Safe subnet removal is not supported: "+sn.CIDR, http.StatusNotImplemented)
 			return
 		}
-		if err := sb.UnblockSubnetIfUnchanged(sn); err != nil {
+		if err := sb.UnblockSubnetIfUnchanged(sn); errors.Is(err, firewall.ErrActionAuditPending) {
+			res.AuditPending = true
+		} else if err != nil {
 			message := "Failed to remove subnet " + sn.CIDR + ": " + err.Error()
 			if errors.Is(err, firewall.ErrBlockChanged) {
-				message = "Subnet " + sn.CIDR + " changed during unban; retry the request"
+				message = "Subnet " + sn.CIDR + " changed during unban"
+				if !res.AuditPending {
+					message += "; retry the request"
+				}
 			}
-			writeJSONError(w, message, http.StatusInternalServerError)
+			subnetFailure(message, http.StatusInternalServerError)
 			return
 		}
 		removed = append(removed, sn.CIDR)
 	}
+	action.End()
+	logRecordFailures(res.Failures...)
 	// Removing a row does not lift the range if a sibling still holds it.
 	for _, cidr := range removed {
 		if !slices.Contains(kept, cidr) && !slices.Contains(released, cidr) {
@@ -815,6 +841,9 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// "success" is the deprecated alias phclient reads; see apiFirewallCheck.
 	result := map[string]interface{}{"ok": true, "success": true, "ip": req.IP}
 	details := "unblock, clear auto-block state, flush cPHulk"
+	if res.AuditPending {
+		result["warning"] = blockop.AuditPendingWarning
+	}
 	if len(released) > 0 {
 		result["subnet_removed"], result["subnets_removed"] = released[0], released
 	}
@@ -828,7 +857,6 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 		details += ", kept subnet " + cidr
 	}
 	s.auditLog(r, "firewall_unban", req.IP, details)
-	action.End()
 	_ = flushCphulk(req.IP) // best effort: the unblock is what was asked
 	writeJSON(w, result)
 }

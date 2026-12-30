@@ -2,7 +2,6 @@ package webui
 
 import (
 	"fmt"
-	"log"
 	"net"
 	"time"
 
@@ -28,6 +27,11 @@ func (s *Server) lifetimeBlocker() blockop.Firewall {
 type savedLifetimeBlocker struct {
 	blockop.Firewall
 	statePath string
+}
+
+func (b savedLifetimeBlocker) CloudflareCovers(ip string) bool {
+	c, ok := b.Firewall.(blockop.CloudflareChecker)
+	return ok && c.CloudflareCovers(ip)
 }
 
 func (b savedLifetimeBlocker) BlockIPForce(ip, reason, source string, ttl time.Duration) error {
@@ -76,12 +80,13 @@ func blocksByIP(state *firewall.FirewallState) map[string]firewall.BlockedEntry 
 	return blocks
 }
 
-func invalidateIPUndo(ip string) {
+func invalidateIPUndo(ip string) error {
 	if db := store.Global(); db != nil {
 		if err := db.InvalidateUndoTargets([]string{ip}); err != nil {
-			log.Printf("webui: invalidate IP undo: %v", err)
+			return fmt.Errorf("invalidate IP undo: %w", err)
 		}
 	}
+	return nil
 }
 
 func threatRowsForIP(rows []undoThreatRow, ip string) []undoThreatRow {

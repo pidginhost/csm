@@ -1283,11 +1283,12 @@ func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
 		TTL:        dur,
 		IncidentID: incidentID,
 	})
+	action.End()
 	if err != nil {
 		writeOperatorActionError(w, "Block failed", err)
 		return
 	}
-	logRecordFailures(res)
+	logRecordFailures(res.Failures...)
 	s.auditLog(r, "block_ip", res.IP, req.Reason)
 	writeOK(w, operatorActionReply(res))
 }
@@ -1311,16 +1312,16 @@ func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
 	action := s.beginOperatorAction()
 	defer action.End()
 	res, err := action.UnblockAddress(blockop.UnblockRequest{IP: req.IP, Source: firewall.SourceWebUI})
+	action.End()
 	if err != nil {
 		writeOperatorActionError(w, "Unblock failed", err)
 		return
 	}
-	logRecordFailures(res)
+	logRecordFailures(res.Failures...)
 	s.auditLog(r, "unblock_ip", res.IP, "manual unblock via UI")
 
 	// Also flush from cphulk (cPanel brute force detector); best effort,
 	// the unblock is what was asked.
-	action.End()
 	_ = flushCphulk(res.IP)
 	writeOK(w, operatorActionReply(res))
 }
@@ -1345,13 +1346,13 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "IPs must be 1-500 items", http.StatusBadRequest)
 		return
 	}
-	unlock := s.lockThreatActions()
-	defer unlock()
 	if s.blocker == nil {
 		writeJSONError(w, "Firewall engine not available", http.StatusServiceUnavailable)
 		return
 	}
 
+	unlock := s.lockThreatActions()
+	defer unlock()
 	priorBlocks := make(map[string]firewall.BlockedEntry)
 	seen := make(map[string]bool, len(req.IPs))
 
@@ -1383,14 +1384,14 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 			removedThreats = append(removedThreats, row)
 		}
 		checks.DropAutoBlockThreatRow(ip)
-		s.auditLog(r, "unblock_ip", ip, "bulk unblock via UI")
 		unblocked = append(unblocked, ip)
 		succeeded++
 	}
 
 	var undoToken string
+	var undoErr error
 	if succeeded > 0 {
-		undoToken = s.recordUndoEntry(r, "firewall_bulk_unblock", undoInverseFirewallUnblock,
+		undoToken, undoErr = s.appendUndoEntry(r, "firewall_bulk_unblock", undoInverseFirewallUnblock,
 			fmt.Sprintf("Unblocked %d IPs", succeeded),
 			undoPayloadIPs{
 				IPs:            unblocked,
@@ -1400,6 +1401,10 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 			})
 	}
 	unlock()
+	logRecordFailures(undoErr)
+	for _, ip := range unblocked {
+		s.auditLog(r, "unblock_ip", ip, "bulk unblock via UI")
+	}
 	_ = flushCphulkIPs(unblocked) // best effort: the unblocks are what was asked
 
 	fields := map[string]interface{}{

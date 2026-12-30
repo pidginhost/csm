@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,8 +59,9 @@ type (
 	LifetimeKeeper interface {
 		BlockIPForcePreserveLifetime(ip, reason, source string, timeout time.Duration) error
 	}
+	// CloudflareChecker reports whether the firewall still accepts web traffic.
+	CloudflareChecker interface{ CloudflareCovers(ip string) bool }
 	selfUnbanner      interface{ UnbanIP(ip string) error }
-	cloudflareChecker interface{ CloudflareCovers(ip string) bool }
 	subnetCoverer     interface {
 		BlockedSubnetCovering(ip string) (string, bool)
 	}
@@ -68,10 +70,11 @@ type (
 // A renamed engine method fails the build here instead of dropping a step.
 var (
 	_ Firewall          = (*firewall.Engine)(nil)
+	_ checks.IPBlocker  = (*firewall.Engine)(nil)
 	_ ForceBlocker      = (*firewall.Engine)(nil)
 	_ LifetimeKeeper    = (*firewall.Engine)(nil)
 	_ selfUnbanner      = (*firewall.Engine)(nil)
-	_ cloudflareChecker = (*firewall.Engine)(nil)
+	_ CloudflareChecker = (*firewall.Engine)(nil)
 	_ subnetCoverer     = (*firewall.Engine)(nil)
 )
 
@@ -86,18 +89,29 @@ func ActionMutex() *sync.Mutex { return &actionMu }
 type Action struct {
 	fw        Firewall
 	incidents *incident.Correlator
-	end       func()
+	saves     []func()
+	end       sync.Once
 }
 
 // Begin waits for its turn. fw is nil while the firewall is off; incidents
 // may be nil.
 func Begin(fw Firewall, incidents *incident.Correlator) *Action {
 	actionMu.Lock()
-	return &Action{fw: fw, incidents: incidents, end: sync.OnceFunc(actionMu.Unlock)}
+	return &Action{fw: fw, incidents: incidents}
 }
 
-// End lets the next action run. It may be called more than once.
-func (a *Action) End() { a.end() }
+// End lets the next action run before waiting for incident writes. It may
+// be called more than once.
+func (a *Action) End() {
+	a.end.Do(func() {
+		actionMu.Unlock()
+		// Each save must run in order even if its predecessor panics.
+		// Otherwise the correlator's queue would wait forever.
+		for _, save := range slices.Backward(a.saves) {
+			defer save()
+		}
+	})
+}
 
 // BlockRequest asks for one block. Source is firewall.SourceCLI or
 // firewall.SourceWebUI. A zero TTL is permanent.
@@ -185,26 +199,27 @@ func (a *Action) BlockAddress(req BlockRequest) (Result, error) {
 	}
 	if req.Evidence {
 		if tdb := checks.GetThreatDB(); tdb != nil {
-			if req.TTL == 0 {
-				tdb.AddPermanent(ip, req.Reason)
-			} else {
-				tdb.AddOperatorTemporary(ip, req.Reason, req.TTL)
+			recorded, saveErr := tdb.RecordOperatorBlock(ip, req.Reason, req.TTL)
+			res.ThreatRecorded = recorded
+			if saveErr != nil {
+				res.Failures = append(res.Failures, fmt.Errorf("save threat record of %s: %w", ip, saveErr))
 			}
-			res.ThreatRecorded = true
 		}
 		if adb := attackdb.Global(); adb != nil {
-			adb.MarkBlocked(ip)
-			res.AttackRecorded = true
+			res.AttackRecorded = adb.MarkBlocked(ip)
 		}
 	}
 	// A stale incident ID is the operator's page being out of date, not a
 	// reason to refuse the block.
 	if req.IncidentID != "" && a.incidents != nil {
-		if err := a.incidents.RecordOperatorBlock(req.IncidentID, ip, req.TTL); err != nil {
+		save, err := a.incidents.QueueOperatorBlock(req.IncidentID, ip, req.TTL)
+		if err != nil {
 			res.Failures = append(res.Failures, fmt.Errorf("could not note an operator block on incident %q: %w", req.IncidentID, err))
+		} else if save != nil {
+			a.saves = append(a.saves, save)
 		}
 	}
-	if c, ok := a.fw.(cloudflareChecker); ok {
+	if c, ok := a.fw.(CloudflareChecker); ok {
 		res.CloudflareCovered = c.CloudflareCovers(ip)
 	}
 	return res, nil
@@ -233,7 +248,8 @@ func (a *Action) UnblockAddress(req UnblockRequest) (Result, error) {
 	if res.AuditPending = errors.Is(err, firewall.ErrActionAuditPending); err != nil && !res.AuditPending {
 		return Result{}, err
 	}
-	if err := checks.RemoveAutoBlockThreatRow(ip); err != nil {
+	blocker, _ := a.fw.(checks.IPBlocker)
+	if err := checks.RemoveAutoBlockThreatRow(ip, blocker); err != nil {
 		res.Failures = append(res.Failures, fmt.Errorf("drop automatic threat record of %s: %w", ip, err))
 	}
 	res.CoveringSubnet = CoveringSubnet(a.fw, ip)

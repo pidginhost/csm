@@ -50,6 +50,10 @@ func TestCphulkFlushDoesNotHoldTheActionLock(t *testing.T) {
 		{"unblock", "ip=" + a + " ", func(_ *testing.T, s *Server) func() int {
 			return func() int { return postJSON(s.apiUnblockIP, `{"ip":"`+a+`"}`).Code }
 		}},
+		{"unban", "ip=" + a + " ", func(_ *testing.T, s *Server) func() int {
+			s.blocker = newFullBlocker()
+			return func() int { return postJSON(s.apiFirewallUnban, `{"ip":"`+a+`"}`).Code }
+		}},
 		{"bulk unblock", "ip=" + a + " ip-1=" + b + " ", func(_ *testing.T, s *Server) func() int {
 			return func() int { return postJSON(s.apiUnblockBulk, `{"ips":["`+a+`","`+b+`"]}`).Code }
 		}},

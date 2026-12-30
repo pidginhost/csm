@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/pidginhost/csm/internal/blockop"
-	"github.com/pidginhost/csm/internal/firewall"
 )
 
 func (s *Server) beginOperatorAction() *blockop.Action {
@@ -24,8 +23,6 @@ func writeOperatorActionError(w http.ResponseWriter, failed string, err error) {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, blockop.ErrUnavailable):
 		writeJSONError(w, "Firewall engine not available", http.StatusServiceUnavailable)
-	case errors.Is(err, firewall.ErrPermanentBlock), errors.Is(err, firewall.ErrLongerBlock):
-		writeJSONError(w, fmt.Sprintf("%s: %v", failed, err), http.StatusConflict)
 	default:
 		writeJSONError(w, fmt.Sprintf("%s: %v", failed, err), http.StatusInternalServerError)
 	}
@@ -39,8 +36,10 @@ func operatorActionReply(res blockop.Result) map[string]interface{} {
 	return reply
 }
 
-func logRecordFailures(res blockop.Result) {
-	for _, err := range res.Failures {
-		log.Printf("webui: %v", err)
+func logRecordFailures(failures ...error) {
+	for _, err := range failures {
+		if err != nil {
+			log.Printf("webui: %v", err)
+		}
 	}
 }

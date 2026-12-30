@@ -67,6 +67,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - The Web UI now warns when an address you unblocked is still dropped by a blocked subnet.
+- Slow Web UI replies and incident saves no longer delay other firewall actions.
+- The Threat page warns when Cloudflare still carries traffic from a blocked address and lists only completed updates.
+- Unblocking an address no longer hides evidence of a new automatic block on the same address.
+- Unbans now report a completed release even when its audit record is pending.
 - Cross-account scan summaries now exclude muted findings.
 - The service audit no longer suggests disabling firewalld.
 - The security update check no longer calls a repository outdated when its last refresh found nothing new.

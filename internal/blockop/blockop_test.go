@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/blockop/blockoptest"
 	"github.com/pidginhost/csm/internal/checks"
@@ -51,6 +54,206 @@ func TestFailedRecordsAreReported(t *testing.T) {
 	}
 	if len(res.Failures) != 1 || !strings.Contains(res.Failures[0].Error(), "threat record of 192.0.2.10") {
 		t.Errorf("unblock failures = %v, want the threat record", res.Failures)
+	}
+}
+
+func TestBlockReportsFailedThreatWrites(t *testing.T) {
+	const ip = "192.0.2.10"
+	for _, tc := range []struct {
+		name     string
+		ttl      time.Duration
+		flatFile bool
+	}{
+		{"timed", time.Hour, false},
+		{"permanent", 0, false},
+		{"permanent file", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Cleanup(checks.SetGlobalThreatDBForTest(dir))
+			if tc.flatFile {
+				if err := os.Mkdir(filepath.Join(dir, "threat_db", "permanent.txt"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				closedStore(t)
+			}
+			fw := &blockoptest.Firewall{}
+			a := blockop.Begin(fw, nil)
+			defer a.End()
+			res, err := a.BlockAddress(blockop.BlockRequest{
+				IP: ip, Reason: "operator", Source: firewall.SourceWebUI, TTL: tc.ttl, Evidence: true,
+			})
+			if err != nil || len(fw.Changes) != 1 || res.IP != ip || res.ThreatRecorded {
+				t.Errorf("block = %+v, %v, changes = %+v", res, err, fw.Changes)
+			}
+			want := 2 // the closed store also rejects undo invalidation
+			if tc.flatFile {
+				want = 1
+			}
+			if len(res.Failures) != want || !strings.Contains(res.Failures[want-1].Error(), "threat record of "+ip) {
+				t.Errorf("want %d failures ending with the threat write, got %v", want, res.Failures)
+			}
+			if got, ok := checks.GetThreatDB().Lookup(ip); !ok || got != "operator" {
+				t.Errorf("live block lost in-memory evidence: %q, %t", got, ok)
+			}
+		})
+	}
+}
+
+func TestBlockNamesOnlyRecordedEvidence(t *testing.T) {
+	const ip = "192.0.2.10"
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+	previous := attackdb.Global()
+	t.Cleanup(func() { attackdb.SetGlobal(previous) })
+	attackdb.SetGlobal(attackdb.NewForTest(map[string]*attackdb.IPRecord{ip: {IP: ip}}))
+	tdb := checks.GetThreatDB()
+	tdb.AddPermanent(ip, "standing evidence")
+	a := blockop.Begin(&blockoptest.Firewall{}, nil)
+	defer a.End()
+	req := blockop.BlockRequest{IP: ip, Reason: "operator", TTL: time.Hour, Source: firewall.SourceWebUI, Evidence: true}
+	res, err := a.BlockAddress(req)
+	if err != nil || len(res.Failures) != 0 || res.ThreatRecorded || !res.AttackRecorded {
+		t.Errorf("with a stronger threat record and existing attack record: %+v, %v", res, err)
+	}
+	if got, ok := tdb.Lookup(ip); !ok || got != "standing evidence" {
+		t.Errorf("stronger evidence missing: %q", got)
+	}
+	if rec := attackdb.Global().LookupIP(ip); rec == nil || !rec.AutoBlocked {
+		t.Errorf("missing blocked flag on attack record: %+v", rec)
+	}
+	req.IP = "192.0.2.11"
+	res, err = a.BlockAddress(req)
+	if err != nil || len(res.Failures) != 0 || !res.ThreatRecorded || res.AttackRecorded || attackdb.Global().LookupIP(req.IP) != nil {
+		t.Fatalf("without an attack record: %+v, %v", res, err)
+	}
+}
+
+// The engine drops its lock before it runs a release hook. A new automatic
+// block and its evidence can land before UnblockIP returns to the caller.
+type renewedBlockFirewall struct {
+	*blockoptest.Firewall
+	renew   bool
+	renewed string
+}
+
+func (f *renewedBlockFirewall) UnblockIP(ip string) error {
+	if err := f.Firewall.UnblockIP(ip); err != nil {
+		return err
+	}
+	if !f.renew {
+		f.renewed = ""
+		return nil
+	}
+	f.renewed = ip
+	return checks.GetThreatDB().AddTemporaryUntil(ip, "new automatic block", time.Now().Add(time.Hour))
+}
+
+func (f *renewedBlockFirewall) IsBlocked(ip string) bool { return ip == f.renewed }
+
+func TestUnblockKeepsEvidenceOfANewerBlock(t *testing.T) {
+	const ip = "192.0.2.10"
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := store.Global()
+	store.SetGlobal(db)
+	t.Cleanup(func() { store.SetGlobal(previous); _ = db.Close() })
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+	fw := &renewedBlockFirewall{Firewall: &blockoptest.Firewall{}, renew: true}
+	a := blockop.Begin(fw, nil)
+	defer a.End()
+	res, err := a.UnblockAddress(blockop.UnblockRequest{IP: "::ffff:" + ip, Source: firewall.SourceCLI})
+	if err != nil || len(res.Failures) != 0 || !fw.IsBlocked(ip) || len(fw.Changes) != 1 {
+		t.Fatalf("release = %+v, %v, renewed = %q, changes = %+v", res, err, fw.renewed, fw.Changes)
+	}
+	row, saved, err := db.ReadPermanentBlock(ip)
+	match, live := checks.GetThreatDB().LookupMatch(ip)
+	if err != nil || !saved || !live || row.Reason != "new automatic block" || match.Source != row.Reason || !row.ExpiresAt.Equal(match.ExpiresAt) {
+		t.Errorf("replacement evidence: stored=%t %+v, live=%t %+v, err=%v", saved, row, live, match, err)
+	}
+	fw.renew = false
+	res, err = a.UnblockAddress(blockop.UnblockRequest{IP: ip, Source: firewall.SourceWebUI})
+	if err != nil || len(res.Failures) != 0 || fw.IsBlocked(ip) || len(fw.Changes) != 2 {
+		t.Fatalf("second release = %+v, %v, renewed = %q, changes = %+v", res, err, fw.renewed, fw.Changes)
+	}
+	_, saved, err = db.ReadPermanentBlock(ip)
+	_, live = checks.GetThreatDB().LookupMatch(ip)
+	if err != nil || saved || live {
+		t.Errorf("second release left evidence: stored=%t, live=%t, err=%v", saved, live, err)
+	}
+}
+
+// Settle the incident before another operator can act, but leave the lock
+// free while the correlator waits for its turn to persist the snapshot.
+func TestIncidentWriteRunsAfterOperatorUnlock(t *testing.T) {
+	const ip, id = "192.0.2.10", "inc_operator"
+	var saved []incident.Incident
+	c := incident.NewCorrelator(incident.CorrelatorConfig{Persist: func(inc incident.Incident) error {
+		if !blockop.ActionMutex().TryLock() {
+			t.Error("incident persistence held the operator lock")
+		} else {
+			blockop.ActionMutex().Unlock()
+		}
+		saved = append(saved, inc)
+		return nil
+	}})
+	c.Restore([]incident.Incident{{ID: id, Status: incident.StatusOpen, CorrelationKey: &incident.Key{RemoteIP: ip}}})
+	fw := &blockoptest.Firewall{Err: firewall.ErrActionAuditPending}
+	a := blockop.Begin(fw, c)
+	defer a.End()
+	res, err := a.BlockAddress(blockop.BlockRequest{IP: ip, Source: firewall.SourceWebUI, IncidentID: id})
+	if err != nil || len(res.Failures) != 0 || !res.AuditPending {
+		t.Fatalf("block = %+v, %v", res, err)
+	}
+	if current, ok := c.Get(id); !ok || len(current.Actions) != 1 || current.AutoBlock.Count != 1 {
+		t.Fatalf("incident before releasing the action: %+v", current)
+	}
+	if len(saved) != 0 {
+		t.Error("incident persisted before End")
+	}
+	if blockop.ActionMutex().TryLock() {
+		blockop.ActionMutex().Unlock()
+		t.Error("operator lock released before End")
+	}
+	a.End()
+	a.End()
+	if len(saved) != 1 || saved[0].ID != id || len(saved[0].Actions) != 1 || saved[0].Actions[0].Action != "operator_block" {
+		t.Errorf("saved incidents = %+v", saved)
+	}
+}
+
+// Each queued snapshot owns a place in the correlator's write order.
+// Leaving one unstarted would block all future incident writes.
+func TestIncidentWritePanicDoesNotStrandLaterSnapshots(t *testing.T) {
+	const ip, id = "192.0.2.10", "inc_operator"
+	var writes []int
+	c := incident.NewCorrelator(incident.CorrelatorConfig{Persist: func(inc incident.Incident) error {
+		writes = append(writes, len(inc.Actions))
+		if len(writes) == 1 {
+			panic("interrupted save")
+		}
+		return nil
+	}})
+	c.Restore([]incident.Incident{{ID: id, Status: incident.StatusOpen, CorrelationKey: &incident.Key{RemoteIP: ip}}})
+	func() {
+		defer func() {
+			if got := recover(); got != "interrupted save" {
+				t.Errorf("panic = %v, want the persistence panic", got)
+			}
+		}()
+		a := blockop.Begin(&blockoptest.Firewall{}, c)
+		defer a.End()
+		for range 2 {
+			res, err := a.BlockAddress(blockop.BlockRequest{IP: ip, Source: firewall.SourceWebUI, IncidentID: id})
+			if err != nil || len(res.Failures) != 0 {
+				t.Fatalf("block = %+v, %v", res, err)
+			}
+		}
+	}()
+	if len(writes) != 2 || writes[0] != 1 || writes[1] != 2 {
+		t.Errorf("saved action counts = %v, want [1 2]", writes)
 	}
 }
 

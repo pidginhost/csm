@@ -1024,15 +1024,26 @@ func (c *Correlator) persistLocked(snap Incident) {
 // the operator just blocked. A zero ttl is a permanent block, which the ladder
 // records as never lapsing.
 func (c *Correlator) RecordOperatorBlock(id, ip string, ttl time.Duration) error {
+	save, err := c.QueueOperatorBlock(id, ip, ttl)
+	if save != nil {
+		save()
+	}
+	return err
+}
+
+// QueueOperatorBlock settles the incident now and reserves the snapshot's
+// place in persistence order. The caller must run a non-nil save exactly
+// once after releasing its operator lock. Later writes wait for this one.
+func (c *Correlator) QueueOperatorBlock(id, ip string, ttl time.Duration) (save func(), err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	inc, ok := c.incidents[id]
 	if !ok {
-		return ErrIncidentNotFound
+		return nil, ErrIncidentNotFound
 	}
 	ip = normalizeIncidentRemoteIP(ip)
 	if ip == "" || ip != incidentBlockCandidate(inc) {
-		return errors.New("incident: blocked address does not match incident source")
+		return nil, errors.New("incident: blocked address does not match incident source")
 	}
 	now := c.now()
 	if incidentStatusActive(inc.Status) {
@@ -1060,8 +1071,10 @@ func (c *Correlator) RecordOperatorBlock(id, ip string, ttl time.Duration) error
 		Details: ip + " blocked by operator " + blockDurationLabel(ttl),
 	})
 	c.markPersistedLocked(id, now)
-	c.persistLocked(*inc)
-	return nil
+	if req, ok := c.queuePersistLocked(*inc); ok {
+		return func() { c.runQueuedPersist(req) }, nil
+	}
+	return nil, nil
 }
 
 // resetAutoBlockLocked ends the ladder and invalidates any callback still

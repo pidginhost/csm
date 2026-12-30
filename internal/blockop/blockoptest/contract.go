@@ -196,6 +196,44 @@ func Run(t *testing.T, attach func(t *testing.T, fw blockop.Firewall) Caller) {
 		want(t, fw, Change{"block", ip, c.Source, 0}, Change{Op: "unblock", IP: "2001:db8::1"})
 	})
 
+	t.Run("only applied changes invalidate undo", func(t *testing.T) {
+		fw := &Firewall{}
+		c := start(t, fw)
+		db := store.Global()
+		queue := func(target string) store.UndoEntry {
+			t.Helper()
+			entry, err := db.AppendUndoEntry("operator", store.UndoEntry{Targets: []string{target}, Inverse: "restore"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return entry
+		}
+		other := queue("192.0.2.11")
+		const mapped = "::ffff:192.0.2.10"
+		for _, cause := range []error{nil, firewall.ErrActionAuditPending, firewall.ErrIPProtected} {
+			fw.Err = cause
+			for name, call := range map[string]func() (string, error){
+				"block":   func() (string, error) { return c.Block(mapped, 0) },
+				"unblock": func() (string, error) { return c.Unblock(mapped) },
+			} {
+				prior := queue(ip)
+				_, err := call()
+				refused := cause == firewall.ErrIPProtected
+				if (err != nil) != refused {
+					t.Fatalf("%s with %v returned %v", name, cause, err)
+				}
+				expected := other
+				if refused {
+					expected = prior
+				}
+				got, ok, err := db.LatestUndoEntry("operator")
+				if err != nil || !ok || got.ID != expected.ID {
+					t.Fatalf("%s with %v left undo %q, %t, %v, want %q", name, cause, got.ID, ok, err, expected.ID)
+				}
+			}
+		}
+	})
+
 	// The firewall change stands: reporting an error would invite a retry.
 	t.Run("failed records do not fail an applied change", func(t *testing.T) {
 		fw := &Firewall{}
@@ -245,8 +283,16 @@ func Run(t *testing.T, attach func(t *testing.T, fw blockop.Firewall) Caller) {
 		c := start(t, fw)
 		var wg sync.WaitGroup
 		for range 8 {
-			wg.Go(func() { _, _ = c.Block(ip, 0) })
-			wg.Go(func() { _, _ = c.Unblock(ip) })
+			wg.Go(func() {
+				if _, err := c.Block(ip, 0); err != nil {
+					t.Error(err)
+				}
+			})
+			wg.Go(func() {
+				if _, err := c.Unblock(ip); err != nil {
+					t.Error(err)
+				}
+			})
 		}
 		wg.Wait()
 		if fw.Overlapped || len(fw.Changes) != 16 {

@@ -25,6 +25,7 @@ func (c *ControlListener) runOperatorAction(verb, ip string, run func(*blockop.A
 	action := blockop.Begin(c.d.operatorFW, nil)
 	defer action.End()
 	res, err := run(action)
+	action.End()
 	var invalid *blockop.InvalidRequestError
 	switch {
 	case errors.As(err, &invalid):

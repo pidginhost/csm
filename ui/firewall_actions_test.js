@@ -38,6 +38,19 @@ const blockedIPs = page => Array.from(page.document.querySelectorAll('#blocked-t
     .filter(row => row.style.display !== 'none')
     .map(row => row.querySelector('.fw-blocked-cb').getAttribute('data-ip'));
 
+test('unban shows a pending audit alongside a retained subnet', async () => {
+    const { page, toasts } = await inspectPage({ cphulk: true });
+    page.document.querySelector('.lookup-unban-btn').click();
+    await settle();
+    const warning = 'applied; its audit record is still pending';
+    page.respond('/api/v1/firewall/unban', 200, { ok: true, warning, subnet_kept: '203.0.113.0/24' });
+    await settle();
+    assert.deepEqual(toasts, [{
+        message: 'Removed lockouts for 203.0.113.9; ' + warning + '; still dropped by blocked subnet 203.0.113.0/24, unblock that subnet to restore access',
+        kind: 'warning'
+    }]);
+});
+
 test('a permanent whitelist shows the covering subnet warning', async () => {
     const { page, toasts } = await blocksPage([{ ip: '203.0.113.9', reason: 'r', source: 'web_ui' }]);
     page.document.querySelector('.fw-whitelist-btn').click();
