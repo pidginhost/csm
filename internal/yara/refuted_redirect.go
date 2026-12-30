@@ -23,6 +23,13 @@ var (
 	// Only plain quotes hold a value together. After an escaped one a comma
 	// still ends the flag.
 	rewriteQuotedEnv = regexp.MustCompile(`^(?:e|env)=(?:"[^"]*"|'[^']*')`)
+	// Patterns that match every path, also the empty one of a home page.
+	rewriteEveryPath = regexp.MustCompile(`^(?:\^?|\$|\^?(?:\.\*|\(\.\*\))\$?)$`)
+	// Words that ordinary browsers send.
+	rewriteBrowser = regexp.MustCompile(`mozilla|gecko|webkit|khtml|chrome|safari|firefox|edge|opera|windows|macintosh|linux|android|iphone|ipad|mobile`)
+	// Sections whose rules apply in the list around them, unless they are skipped,
+	// and sections with a list of their own.
+	rewriteScope = regexp.MustCompile(`^<(/?)(?:(if(?:module|define|version|file|directive|section))|if|elseif|else|(?:files|directory|location|proxy)(?:match)?|virtualhost)[ \t\v\f\r>]`)
 )
 
 // crawlerRedirect reports whether a crawler condition leads to a redirect to
@@ -64,11 +71,14 @@ func (s *rewriteScan) configuration(text []byte) bool {
 		}
 		// Apache skips a rule on a continued comment. Other servers may not, so
 		// it can redirect but cannot consume the condition.
-		waiting := comment && s.crawler
+		waiting, visitors := comment && s.crawler, s.visitors
 		if s.line(line) {
 			return true
 		}
 		s.crawler = s.crawler || waiting
+		if comment {
+			s.visitors = visitors
+		}
 		comment = false
 	}
 	return false
@@ -81,6 +91,86 @@ func rewriteStart(b []byte) []byte {
 type rewriteScan struct {
 	crawler  bool
 	optional []bool // whether each nested section can skip a pending rule
+	visitors rewriteVisitors
+}
+
+// rewriteVisitors follows whether a rule let everyone but a crawler out, so that
+// only a crawler reaches the rules after it.
+type rewriteVisitors struct {
+	tested bool  // a condition waits for the next rule
+	spared bool  // each waiting condition spares only crawlers
+	skips  int   // following rules that a chain or a skip can pass over
+	gone   bool  // everyone but a crawler has left
+	within int   // the section that this holds in, 0 for the whole file
+	apart  int   // an open section with a list of its own, 0 for none
+	open   []int // for each open section, the innermost one that is not always used
+}
+
+func (v *rewriteVisitors) section(line []byte) {
+	m := rewriteScope.FindSubmatch(line)
+	if m == nil {
+		return
+	}
+	if len(m[1]) == 0 {
+		inner := v.inner()
+		if !rewriteModule.Match(line) {
+			inner = len(v.open) + 1
+		}
+		v.open = append(v.open, inner)
+		if len(m[2]) == 0 && v.apart == 0 {
+			v.apart = inner
+		}
+		return
+	}
+	v.open = v.open[:max(len(v.open)-1, 0)]
+	v.gone = v.gone && len(v.open) >= v.within
+	if len(v.open) < v.apart {
+		v.apart = 0
+	}
+}
+
+func (v *rewriteVisitors) inner() int {
+	if len(v.open) == 0 {
+		return 0
+	}
+	return v.open[len(v.open)-1]
+}
+
+func (v *rewriteVisitors) condition(sparesCrawler bool) {
+	v.spared = sparesCrawler && (v.spared || !v.tested)
+	v.tested = true
+}
+
+// rule reports whether only a crawler reaches a rule, and then follows who
+// leaves at it.
+func (v *rewriteVisitors) rule(pattern []byte, flags rewriteFlagSet) bool {
+	alone := v.gone && v.apart == 0
+	if v.skips == 0 && flags.leaves && rewriteEveryPath.Match(pattern) {
+		switch {
+		case v.tested && v.spared:
+			v.gone, v.within, v.apart = true, v.inner(), 0
+		case !v.tested && alone && v.inner() == v.within:
+			v.gone = false // the crawler leaves here too
+		}
+	}
+	v.tested, v.spared = false, false
+	v.skips = max(v.skips-1, flags.skips)
+	return alone
+}
+
+// sparesCrawler reports whether a negated test holds for every visitor but a
+// crawler. A name that browsers send too would spare them as well.
+func sparesCrawler(pattern []byte) bool {
+	names, negated := bytes.CutPrefix(pattern, []byte("!"))
+	if !negated {
+		return false
+	}
+	for name := range bytes.SplitSeq(names, []byte("|")) {
+		if rewriteBrowser.Match(name) && !rewriteCrawler.Match(name) {
+			return false
+		}
+	}
+	return true
 }
 
 const scriptQuotes = "\"'\x60"
@@ -369,6 +459,9 @@ func isRewriteDirective(line []byte) bool {
 
 // directive reports whether line redirects a crawler to another host.
 func (s *rewriteScan) directive(line []byte, copied bool) bool {
+	if len(line) > 0 && line[0] == '<' {
+		s.visitors.section(line)
+	}
 	if s.crawler {
 		if m := rewriteSection.FindSubmatch(line); m != nil {
 			if len(m[1]) == 0 {
@@ -389,20 +482,22 @@ func (s *rewriteScan) directive(line []byte, copied bool) bool {
 		if string(first) == "expr" {
 			first = second
 		}
-		if !s.crawler && bytes.Contains(first, []byte("http_user_agent")) && rewriteCrawler.Match(second) {
+		crawler := bytes.Contains(first, []byte("http_user_agent")) && rewriteCrawler.Match(second)
+		s.visitors.condition(crawler && sparesCrawler(second))
+		if !s.crawler && crawler {
 			s.crawler, s.optional = true, s.optional[:0]
 		}
 		return false
 	}
-	if !s.crawler {
+	flags := rewriteFlags(second, rest, copied)
+	if alone := s.visitors.rule(first, flags); !s.crawler && !alone {
 		return false
 	}
-	stops, passes := rewriteFlags(second, rest, copied)
 	address, external := rewriteTarget(second)
-	if external && !stops {
+	if external && !flags.stops {
 		return true
 	}
-	s.crawler = s.canSkip() || passes && !address
+	s.crawler = s.crawler && (s.canSkip() || flags.passes && !address)
 	return false
 }
 
@@ -564,9 +659,17 @@ func rewriteArgument(b []byte) (arg, rest []byte) {
 	return b, nil
 }
 
+// rewriteFlagSet is what the flags of a rule do.
+type rewriteFlagSet struct {
+	stops  bool // no redirect is sent
+	passes bool // the next rule stays tied to the same visitor
+	leaves bool // whoever matches reaches no later rule, and the others reach the next one
+	skips  int  // following rules that some visitors pass over
+}
+
 // Only the flags argument can override an implicit external redirect. A
 // bracket in a URL, a flag value or trailing text does not end the list.
-func rewriteFlags(target, rest []byte, copied bool) (stops, passes bool) {
+func rewriteFlags(target, rest []byte, copied bool) rewriteFlagSet {
 	// The raw reading of a multiline script also sees the flags.
 	// Resolve a string boundary here before judging an implicit redirect.
 	rest = bytes.TrimLeft(rest, rewriteBlank)
@@ -589,39 +692,49 @@ func rewriteFlags(target, rest []byte, copied bool) (stops, passes bool) {
 	}
 	flags := bytes.TrimLeft(rest, rewriteBlank+scriptQuotes+"\\")
 	if len(flags) == 0 || flags[0] != '[' {
-		return false, false
+		return rewriteFlagSet{}
 	}
 	// Without an opening quote the script reader can miss the condition.
 	// Keep both readings of a copied list until the last action in each.
-	stops, passes = rewriteActions(flags[1:])
+	set := rewriteActions(flags[1:])
 	if copied && (bytes.Contains(flags, []byte(`\"`)) || bytes.Contains(flags, []byte(`\'`))) {
 		decoded, _, _, _ := parseScriptString(flags[1:], 0, true)
 		decoded, _, _ = bytes.Cut(decoded, []byte("\n"))
-		otherStops, otherPasses := rewriteActions(decoded)
-		return stops && otherStops, passes || otherPasses
+		other := rewriteActions(decoded)
+		set.stops, set.passes = set.stops && other.stops, set.passes || other.passes
+		set.leaves, set.skips = set.leaves && other.leaves, max(set.skips, other.skips)
 	}
-	return stops, passes
+	return set
 }
 
-func rewriteActions(flags []byte) (stops, passes bool) {
-	passes = true
-	marks, ends := false, false
+func rewriteActions(flags []byte) rewriteFlagSet {
+	stops, passes, marks, ends := false, true, false, false
+	last, again, chained := false, false, false
+	skips := 0
 	// A later action can still send the crawler to the original address.
 	for {
 		flags = bytes.TrimLeft(flags, rewriteBlank)
 		i := rewriteFlagEnd(flags)
 		if i < 0 {
-			return false, false
+			return rewriteFlagSet{}
 		}
 		flag := bytes.TrimRight(flags[:i], rewriteBlank)
 		key, value, _ := bytes.Cut(flag, []byte("="))
 		switch string(key) {
 		case "p", "proxy", "f", "forbidden", "g", "gone":
 			stops = true
-		case "l", "last", "end", "n", "next":
-			ends = true
-		case "e", "env", "s", "skip", "c", "chain":
+		case "l", "last", "end":
+			ends, last = true, true
+		case "n", "next":
+			ends, again = true, true
+		case "e", "env":
 			marks = true
+		case "s", "skip":
+			marks = true
+			n, _ := strconv.Atoi(string(value))
+			skips = max(skips, n)
+		case "c", "chain":
+			marks, chained = true, true
 		case "r", "redirect":
 			ends = true
 			stops = rewriteRedirectStops(value, stops)
@@ -634,7 +747,15 @@ func rewriteActions(flags []byte) (stops, passes bool) {
 	}
 	// A rule that marks the crawler can carry any other flag that does not end
 	// the round.
-	return stops, !stops && (passes || marks && !ends)
+	set := rewriteFlagSet{stops: stops, passes: !stops && (passes || marks && !ends), skips: skips}
+	if (last || stops) && !again {
+		set.leaves, set.skips = true, 0 // a visitor who leaves skips nothing
+	}
+	if chained {
+		// Whoever does not match passes over the next rule.
+		set.leaves, set.skips = false, max(set.skips, 1)
+	}
+	return set
 }
 
 func rewriteRedirectStops(value []byte, stopped bool) bool {
