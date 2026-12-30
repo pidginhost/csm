@@ -113,6 +113,7 @@ func TestHidesCreatedAdmin(t *testing.T) {
 func TestHiddenAdminPluginIsQuarantinedWhole(t *testing.T) {
 	const plugin = "wp-content/plugins/example/example.php"
 	infected := wholeFileShell + strings.TrimPrefix(hiddenAdminPluginSource, "<?php\n")
+	importer := strings.Replace(storedAdminPluginSource, "$wpdb->update(", "$base = strtotime($record['registered']); $wpdb->update(", 1)
 	for _, tc := range []struct {
 		name, rel, source string
 		listed, known     bool
@@ -120,6 +121,7 @@ func TestHiddenAdminPluginIsQuarantinedWhole(t *testing.T) {
 	}{
 		{name: "unknown plugin", rel: plugin, source: hiddenAdminPluginSource, quarantined: true},
 		{name: "login kept in an option", rel: plugin, source: storedAdminPluginSource, quarantined: true},
+		{name: "imported timestamp replaces estimate", rel: plugin, source: importer},
 		{name: "with a removable injection", rel: plugin, source: infected, quarantined: true},
 		{name: "not in the release", rel: plugin, source: hiddenAdminPluginSource, known: true, quarantined: true},
 		{name: "unpacked upload", rel: "wp-content/upgrade/example/example.php", source: hiddenAdminPluginSource, quarantined: true},
@@ -180,6 +182,10 @@ func TestHiddenAdminRequiresConcealment(t *testing.T) {
 		"non-interpolating query":          {`" AND {$wpdb->users}.user_login != %s"`, `' AND {$wpdb->users}.user_login != %s'`},
 		"alternative search condition":     {" AND {", " OR {"},
 		"account array passed as login":    {"wp_insert_user([", "wp_create_user(["},
+		"missing login":                    {"'user_login' =>", "'display_name' =>"},
+		"empty login":                      {"'user_login' => self::login()", "'user_login' => ''"},
+		"no login excluded":                {"%s\", self::login()", "%s\", ''"},
+		"missing prepare argument":         {"%s\", self::login()", "%s\","},
 		"replaced plugin list":             {"return $plugins;", "$plugins = $original; return $plugins;"},
 		"unrelated query object":           {"$q->query_where", "$q = new WP_User_Query(); $q->query_where"},
 		"white label metadata":             {"unset($plugins[EXAMPLE_SLUG]);", "$plugins[EXAMPLE_SLUG]['Name'] = 'Support';"},
@@ -239,6 +245,14 @@ func TestHiddenAdminAccountVariants(t *testing.T) {
 	} {
 		if !hidesCreatedAdmin(before + create + "\n$wpdb->update(" + after) {
 			t.Errorf("%s: missed administrator", name)
+		}
+	}
+	for name, call := range map[string]string{
+		"missing password":         "wp_create_user($name)",
+		"unknown insert or update": "wp_insert_user($record)",
+	} {
+		if hidesCreatedAdmin(before + "$uid = " + call + "; (new WP_User($uid))->set_role('administrator');\n$wpdb->update(" + after) {
+			t.Errorf("%s: treated as account creation", name)
 		}
 	}
 }
@@ -318,19 +332,41 @@ func TestHiddenAdminReviewOnlyWithPackedData(t *testing.T) {
 	}
 }
 
-// A date counted from something else can belong to an import.
 func TestHiddenAdminComputedDate(t *testing.T) {
 	if !hidesCreatedAdmin(storedAdminPluginSource) {
 		t.Fatal("a date counted back from the oldest account was missed")
 	}
+	// Once the timestamp is computed, reusing the query variable cannot change it.
+	reused := strings.Replace(storedAdminPluginSource, "$wpdb->update(", "$oldest = $record; $wpdb->update(", 1)
+	if reused == storedAdminPluginSource || !hidesCreatedAdmin(reused) {
+		t.Fatal("a later assignment changed the computed timestamp")
+	}
+}
+
+// A date counted from something else can belong to an import.
+func TestHiddenAdminRejectsUnrelatedDates(t *testing.T) {
+	const offset = "random_int(86400, 2592000)"
+	const stamp = "$base = strtotime($oldest) - " + offset + ";"
 	for name, change := range map[string][2]string{
+		"query after use":         {stamp, `$base = strtotime($record) - 86400; $record = $wpdb->get_var("SELECT MIN(user_registered) FROM {$wpdb->users}");`},
+		"replaced query result":   {"if ($oldest)", "$oldest = $record; if ($oldest)"},
+		"replaced timestamp":      {"$wpdb->update(", "$base = $imported; $wpdb->update("},
+		"adjusted timestamp":      {"$wpdb->update(", "$base += $adjustment; $wpdb->update("},
+		"unrelated property":      {"$base = strtotime", "$base = $record; self::$base = strtotime"},
+		"timestamp name suffix":   {"$base = strtotime", "$base = $record; $database = strtotime"},
+		"query name suffix":       {"$oldest = $wpdb", "$oldest = $record; $not_oldest = $wpdb"},
+		"separate branch":         {stamp, "if ($estimate) { " + stamp + " return; } else { $base = $record; }"},
+		"oldest in a subset":      {"user_registered > '1980-01-01'", "ID = 42"},
+		"offset added back":       {offset, "86400 + 172800"},
+		"zero offset":             {offset, "random_int(0, 0)"},
+		"negative offset":         {offset, "random_int(-86400, -1)"},
 		"oldest order":            {"FROM {$wpdb->users}", "FROM {$wpdb->posts}"},
 		"newest account":          {"MIN(user_registered)", "MAX(user_registered)"},
 		"same as the oldest":      {"strtotime($oldest) - random_int(86400, 2592000)", "strtotime($oldest)"},
 		"after the oldest":        {"strtotime($oldest) - random_int", "strtotime($oldest) + random_int"},
 		"imported value":          {"strtotime($oldest)", "strtotime($record)"},
 		"comparison, not a value": {"$base = strtotime", "$base == strtotime"},
-		"text in a string":        {"$base = strtotime($oldest) - random_int(86400, 2592000);", "$note = '$base = strtotime($oldest) - 5;';"},
+		"text in a string":        {stamp, "$note = '$base = strtotime($oldest) - 5;';"},
 	} {
 		source := strings.Replace(storedAdminPluginSource, change[0], change[1], 1)
 		if source == storedAdminPluginSource || hidesCreatedAdmin(source) {

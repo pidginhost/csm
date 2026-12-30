@@ -41,8 +41,6 @@ var (
 	adminUpdate     = regexp.MustCompile(`\$wpdb\s*->\s*(?i:update)\s*\(\s*\$wpdb\s*->\s*users\s*,`)
 	adminEpoch      = regexp.MustCompile(`^(?:['"]1970-01-01 00:00:0[01]['"]|\\?(?i:(?:gm)?date)\s*\(\s*['"]Y-m-d H:i:s['"]\s*,\s*[01]\s*\))$`)
 	adminDate       = regexp.MustCompile(`(?s)^\\?(?i:(?:gm)?date)\s*\(\s*['"]Y-m-d H:i:s['"]\s*,\s*(.+)\)$`)
-	adminBefore     = regexp.MustCompile(`(?s)^\\?(?i:strtotime)\s*\((.+)\)\s*-\s*(?:[1-9]|\\?(?i:random_int|mt_rand|rand|wp_rand)\s*\(|[A-Z]+_IN_SECONDS\b)`)
-	adminOldest     = regexp.MustCompile(`(?s)^\$wpdb\s*->\s*(?i:get_var)\s*\(\s*"\s*(?i:SELECT\s+MIN\s*\(\s*` + "`?user_registered`?" + `\s*\)\s+FROM)\s+\{?\$wpdb->users\}?(?:\s[^"]*)?"\s*\)$`)
 	adminClearList  = regexp.MustCompile(`(?i:\bwfConfig\s*::\s*set)\s*\(\s*['"]adminUserList['"]\s*,\s*(?:''|""|\[\s*\]|array\s*\(\s*\))\s*\)`)
 	adminHook       = regexp.MustCompile(`(?i:\badd_(?:action|filter))\s*\(\s*['"](pre_user_query|all_plugins)['"]\s*,`)
 	adminCallback   = regexp.MustCompile(`(?i)^(?:static\s+)?function\s*&?\s*(\w*)\s*\(\s*(?:[\\\w]+\s+)?&?\s*(\$\w+)\b`)
@@ -54,6 +52,12 @@ var (
 	adminUnset      = regexp.MustCompile(`(?i)\bunset\s*\(\s*(\$\w+)\s*\[\s*(\w+|\\?plugin_basename\s*\(\s*__FILE__\s*\))\s*\]\s*\)`)
 	adminDefine     = regexp.MustCompile(`(?i)\bdefine\s*\(\s*['"](\w+)['"]\s*,\s*\\?plugin_basename\s*\(\s*__FILE__\s*\)\s*\)`)
 	adminReturn     = regexp.MustCompile(`(?i)\breturn\s+(\$\w+)\s*;`)
+
+	adminNegative = regexp.MustCompile(`^(?i:if)\s*\(\s*(\$\w+)\s*<\s*0\s*\)$`)
+	adminBefore   = regexp.MustCompile(`(?s)^\\?(?i:strtotime)\s*\((.+)\)\s*-\s*(?:[1-9]\d*|(?:MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)_IN_SECONDS|` +
+		`\\?(?i:random_int|mt_rand|rand|wp_rand)\s*\(\s*[1-9]\d*\s*,\s*[1-9]\d*\s*\))$`)
+	adminOldest = regexp.MustCompile(`^\$wpdb\s*->\s*(?i:get_var)\s*\(\s*"\s*(?i:SELECT\s+MIN\s*\(\s*` + "`?user_registered`?" +
+		`\s*\)\s+FROM)\s+(?:\{\$wpdb->users\}|\$wpdb->users)(?:\s+(?i:WHERE\s+user_registered)\s*>\s*'\d{4}-\d\d-\d\d')?\s*"\s*\)$`)
 )
 
 // Match only calls whose opening token survived PHP string masking. Keep
@@ -70,7 +74,6 @@ func adminArgs(code string, start, end int) []string {
 }
 
 func hiddenAdminInCode(code, structure string) bool {
-	created := false
 	for _, at := range adminCreate.FindAllStringSubmatchIndex(structure, adminCallLimit) {
 		if !yaraFunctionCall(structure, at[4]) {
 			continue
@@ -87,6 +90,7 @@ func hiddenAdminInCode(code, structure string) bool {
 		tail := structure[end+1:]
 		tail = adminBeforeAssignment(tail[:phpScopeEnd(tail)], uid)
 		after := code[end+1 : end+1+len(tail)]
+		login := args[0]
 		var role string
 		if strings.EqualFold(code[at[4]:at[5]], "wp_insert_user") {
 			input := args[0]
@@ -96,14 +100,24 @@ func hiddenAdminInCode(code, structure string) bool {
 			if adminField(input, "ID") != "" {
 				continue // wp_insert_user also updates existing accounts.
 			}
+			login = adminField(input, "user_login")
 			role, _, _ = phpStringLiteralExpression(adminField(input, "role"))
+		} else if len(args) < 2 || args[1] == "" {
+			continue
 		}
-		if (role == "administrator" || adminSetsRole(after, tail, uid)) && adminConcealsCreation(after, tail, uid) {
-			created = true
-			break
+		if !adminHasLogin(login) || role != "administrator" && !adminSetsRole(after, tail, uid) {
+			continue
+		}
+		if adminConcealsCreation(after, tail, uid) {
+			return adminHooksHide(code, structure)
 		}
 	}
-	return created && adminHooksHide(code, structure)
+	return false
+}
+
+func adminHasLogin(expr string) bool {
+	value, _, literal := phpStringLiteralExpression(expr)
+	return expr != "" && (!literal || strings.TrimSpace(value) != "")
 }
 
 // A reassignment breaks the link to the new account or the hook argument.
@@ -198,9 +212,8 @@ func adminConcealsCreation(code, mask, uid string) bool {
 	return false
 }
 
-// adminBackdates reports a date that is fixed at the epoch, or counted back
-// from the oldest account of the site. No importer or support plugin needs
-// either. code and mask end where the date is used.
+// Resolve each input at the point it was read. A later query cannot
+// supply the date used to compute an earlier timestamp.
 func adminBackdates(date, code, mask string) bool {
 	if adminEpoch.MatchString(date) {
 		return true
@@ -209,46 +222,47 @@ func adminBackdates(date, code, mask string) bool {
 	if m == nil {
 		return false
 	}
-	for _, stamp := range adminValues(m[1], code, mask) {
-		before := adminBefore.FindStringSubmatch(stamp)
-		if before == nil {
-			continue
-		}
-		for _, oldest := range adminValues(before[1], code, mask) {
-			if adminOldest.MatchString(oldest) {
-				return true
-			}
-		}
+	stamp, at := adminDateValue(m[1], code, mask)
+	before := adminBefore.FindStringSubmatch(stamp)
+	if before == nil {
+		return false
 	}
-	return false
+	oldest, _ := adminDateValue(before[1], code[:at], mask[:at])
+	return adminOldest.MatchString(oldest)
 }
 
-// adminValues returns what expr holds: itself, or for a variable every value
-// assigned to it. A fallback for an empty site can follow the real one.
-func adminValues(expr, code, mask string) []string {
+// Only the last write can supply a value. Stay in the current block or
+// its parents, since a write in a finished branch may never have run.
+func adminDateValue(expr, code, mask string) (string, int) {
 	expr = strings.TrimSpace(expr)
-	name, variable := singlePHPVariableExpr(expr)
-	if !variable {
-		return []string{expr}
+	if _, variable := singlePHPVariableExpr(expr); !variable {
+		return expr, len(code)
 	}
-	var values []string
-	for pos := 0; len(values) < adminCallLimit; {
-		offset := strings.Index(mask[pos:], name)
-		if offset < 0 {
+	start := strings.LastIndexByte(mask, '}') + 1
+	for pos := len(mask); pos > start; {
+		// Keep the dollar sign so a longer name cannot supply a suffix.
+		i := strings.LastIndex(mask[start:pos], expr)
+		if i < 0 {
 			break
 		}
-		pos += offset + len(name)
-		at := skipPHPWhitespace(mask, pos)
-		if at+1 >= len(mask) || mask[at] != '=' || mask[at+1] == '=' || mask[at+1] == '>' {
+		pos = start + i
+		at := skipPHPWhitespace(mask, pos+len(expr))
+		_, direct, _, assigned := phpAssignmentOperator(mask, at)
+		if !assigned {
+			continue
+		}
+		prefix := strings.TrimSpace(mask[strings.LastIndexAny(mask[:pos], ";{}")+1 : pos])
+		// The fallback for a negative timestamp leaves valid dates alone.
+		if guard := adminNegative.FindStringSubmatch(prefix); guard != nil && guard[1] == expr {
 			continue
 		}
 		end := strings.IndexByte(mask[at:], ';')
-		if end < 0 {
+		if !direct || prefix != "" || end < 0 {
 			break
 		}
-		values = append(values, strings.TrimSpace(code[at+1:at+end]))
+		return strings.TrimSpace(code[at+1 : at+end]), pos
 	}
-	return values
+	return "", 0
 }
 
 func adminHooksHide(code, mask string) bool {
@@ -402,7 +416,7 @@ func adminHidesLogin(param, body string) bool {
 			continue
 		}
 		args := adminArgs(expr, open+1, end)
-		if len(args) != 2 {
+		if len(args) != 2 || !adminHasLogin(args[1]) {
 			continue
 		}
 		sql, quote, literal := phpStringLiteralExpression(args[0])

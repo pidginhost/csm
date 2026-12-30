@@ -295,7 +295,9 @@ Some backdoor plugins are plain, readable PHP. The realtime text signature repor
 - Excludes a login from the user query and removes itself from the plugin list.
 - Dates the new account before every other one, or clears the Wordfence administrator list.
 
-Importing a registration date or refreshing the administrator list is insufficient. If CSM cannot link the callbacks to the changes, the match stays for review. For installed plugins, only the main file is eligible for this whole-file exception. Files listed in the official release stay with the cleaner.
+CSM checks the registration date the plugin writes. An earlier estimate that the plugin replaces with an imported date does not count. Refreshing the administrator list is also insufficient. If CSM cannot link the callbacks to the changes, the match stays for review.
+
+For installed plugins, only the main file is eligible for this whole-file exception. Files listed in the official release stay with the cleaner.
 
 Quarantine does not remove the account. Delete administrators you do not know, end all administrator sessions and change the remaining passwords.
 
