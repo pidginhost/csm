@@ -210,7 +210,7 @@ var errCleanLeavesNothing = errors.New("cleaning would leave nothing of the file
 // a plugin whose file is gone, so a backdoor plugin can go whole. A theme or
 // a file of an official release stays with the cleaner.
 func cleanedContent(path string, data []byte) (string, []string, error) {
-	if strings.Contains(path, "/wp-content/plugins/") && !shippedByRelease(path) && hidesCreatedAdmin(string(data)) {
+	if installedPluginEntry(path) && hidesCreatedAdmin(string(data)) && !shippedByRelease(path) {
 		return "", nil, errHidesCreatedAdmin
 	}
 	return surgicalClean(data)

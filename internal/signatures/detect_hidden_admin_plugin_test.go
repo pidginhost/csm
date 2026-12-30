@@ -30,6 +30,17 @@ func checkHiddenAdminPluginSamples(t *testing.T, matches func(source string) boo
 	if !matches(sample(alternative)) {
 		t.Error("the variant that edits a scanner's list was not detected")
 	}
+	commented := strings.NewReplacer(
+		"wp_insert_user(", "wp_insert_user /* import */ (",
+		"'role' =>", "'role' /**/ =>",
+		"add_filter(", "add_filter // hook\n ( /**/ ",
+		"->query_where", "-> /* SQL */ query_where",
+		"plugin_basename(", "plugin_basename( /**/ ",
+		"->update(", "->update /* date */ (",
+	).Replace(sample(hiddenAdminPluginLines))
+	if !matches(commented) {
+		t.Error("comments between PHP tokens lost the match")
+	}
 	for i, line := range hiddenAdminPluginLines {
 		rest := append(append([]string(nil), hiddenAdminPluginLines[:i]...), hiddenAdminPluginLines[i+1:]...)
 		if matches(sample(rest)) {
@@ -40,7 +51,10 @@ func checkHiddenAdminPluginSamples(t *testing.T, matches func(source string) boo
 
 func TestHiddenAdminPluginSignature(t *testing.T) {
 	checkHiddenAdminPluginSamples(t, func(source string) bool {
-		_, ok := scanRepoRules(t, []byte(source))["wp_hidden_admin_plugin"]
+		match, ok := scanRepoRules(t, []byte(source))["wp_hidden_admin_plugin"]
+		if ok && match.Category != "backdoor" {
+			t.Error("a text match can move a high-entropy plugin before YARA checks executable evidence")
+		}
 		return ok
 	})
 }

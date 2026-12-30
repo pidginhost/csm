@@ -6,49 +6,379 @@ import (
 	"strings"
 )
 
-// errHidesCreatedAdmin marks a plugin file with no site code worth keeping.
 var errHidesCreatedAdmin = errors.New("the plugin creates an administrator and hides it - quarantine it whole instead")
 
-// hiddenAdminFacts must all hold. Hosting companies ship support plugins that
-// add an administrator and hide it, so concealment alone proves nothing. The
-// last fact is what no honest plugin does: date the account before every other
-// one, or take it off a security scanner's list of administrators. The group
-// names the token that must be code and not text in a string.
-var hiddenAdminFacts = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\b(wp_(?:insert|create)_user)\s*\(`),
-	regexp.MustCompile(`(?i)(?:['"]role['"]\s*(=>)|->\s*(set_role)\s*\()\s*['"]administrator['"]`),
-	regexp.MustCompile(`(?i)\b(add_(?:filter|action))\s*\(\s*['"]pre_user_query['"]`),
-	regexp.MustCompile(`(?i)->\s*(query_where)\s*\.?=[^=]`),
-	regexp.MustCompile(`(?i)\b(add_(?:filter|action))\s*\(\s*['"]all_plugins['"]`),
-	regexp.MustCompile(`(?i)\b(plugin_basename)\s*\(\s*__FILE__`),
-	regexp.MustCompile(`(?i)->\s*(update)\s*\(\s*\$wpdb\s*->\s*users\s*,[^;]{0,300}['"]user_registered['"]\s*=>|\b(wfConfig)\s*::\s*set\s*\(\s*['"]adminUserList['"]`),
+// A file included by a plugin can be required on every request. Only removing
+// the entry point itself lets WordPress skip loading the plugin.
+func installedPluginEntry(path string) bool {
+	_, rel, ok := strings.Cut(path, "/wp-content/plugins/")
+	return ok && strings.Count(rel, "/") <= 1 && strings.HasSuffix(rel, ".php")
 }
 
-// hidesCreatedAdmin reports whether source is a plugin that creates an
-// administrator, conceals it from the owner and conceals itself.
+var adminHeader = regexp.MustCompile(`(?im)^(?:[ \t]*<\?php)?[ \t/*#@]*Plugin Name:[ \t]*[^ \t\r\n*/]`)
+
+// WordPress looks in the first 8 KiB for the header. Hook names and PHP
+// property names are case sensitive. Check them before allocating PHP views.
+func hiddenAdminCandidate(source string) bool {
+	return strings.Contains(source, "pre_user_query") && strings.Contains(source, "all_plugins") &&
+		strings.Contains(source, "query_where") && strings.Contains(source, "administrator") &&
+		(strings.Contains(source, "user_registered") || strings.Contains(source, "adminUserList")) &&
+		adminHeader.MatchString(source[:min(len(source), 8192)])
+}
+
 func hidesCreatedAdmin(source string) bool {
-	code, structure := yaraExecutableCode(source)
-	for _, fact := range hiddenAdminFacts {
-		if !factInCode(code, structure, fact) {
-			return false
-		}
+	if !hiddenAdminCandidate(source) {
+		return false
 	}
-	return true
+	return hiddenAdminInCode(yaraExecutableCode(source))
 }
 
-func factInCode(code, structure string, fact *regexp.Regexp) bool {
-	for _, at := range fact.FindAllStringSubmatchIndex(code, -1) {
-		for group := 2; group < len(at); group += 2 {
-			start, end := at[group], at[group+1]
-			if start < 0 || structure[start:end] != code[start:end] {
+var (
+	adminCreate     = regexp.MustCompile(`(?i)(\$\w+)\s*=\s*\\?(wp_(?:insert|create)_user)\s*\(`)
+	adminInput      = regexp.MustCompile(`^(\$\w+)\s*=`)
+	adminObjectRole = regexp.MustCompile(`(?i)(\$\w+)\s*=\s*new\s+\\?WP_User\s*\(\s*(\$\w+)\s*\)\s*;\s*(\$\w+)\s*->\s*set_role\s*\(\s*['"]administrator['"]\s*\)`)
+	adminRole       = regexp.MustCompile(`(?i)\(\s*new\s+\\?WP_User\s*\(\s*(\$\w+)\s*\)\s*\)\s*->\s*set_role\s*\(\s*['"]administrator['"]\s*\)`)
+	adminUpdate     = regexp.MustCompile(`\$wpdb\s*->\s*(?i:update)\s*\(\s*\$wpdb\s*->\s*users\s*,`)
+	adminBackdate   = regexp.MustCompile(`^(?:['"]1970-01-01 00:00:0[01]['"]|\\?(?i:(?:gm)?date)\s*\(\s*['"]Y-m-d H:i:s['"]\s*,\s*(?:[01]|` +
+		`(?i:strtotime\s*\(\s*\$wpdb\s*->\s*get_var\s*\(\s*"SELECT\s+MIN\s*\(\s*user_registered\s*\)\s+FROM\s+\{?\$wpdb->users\}?"\s*\)\s*\))\s*-\s*[1-9]\d*)\s*\))$`)
+	adminClearList = regexp.MustCompile(`(?i:\bwfConfig\s*::\s*set)\s*\(\s*['"]adminUserList['"]\s*,\s*(?:''|""|\[\s*\]|array\s*\(\s*\))\s*\)`)
+	adminHook      = regexp.MustCompile(`(?i:\badd_(?:action|filter))\s*\(\s*['"](pre_user_query|all_plugins)['"]\s*,`)
+	adminCallback  = regexp.MustCompile(`(?i)^(?:static\s+)?function\s*&?\s*(\w*)\s*\(\s*(?:[\\\w]+\s+)?&?\s*(\$\w+)\b`)
+	adminClassDecl = regexp.MustCompile(`(?i)\bclass\s+(\w+)\b[^;{}]*\{`)
+	adminFunction  = regexp.MustCompile(`(?i)\bfunction\s*&?\s*(\w+)\s*\(`)
+	adminWhere     = regexp.MustCompile(`(\$\w+)\s*->\s*query_where\s*\.?=\s*`)
+	adminPrepare   = regexp.MustCompile(`^\$wpdb\s*->\s*(?i:prepare)\s*\(`)
+	adminExclude   = regexp.MustCompile("(?i)^\\s*AND\\s+(?:(?:\\{?\\$wpdb->users\\}?|`?\\w+`?)\\s*\\.\\s*)?`?user_login`?\\s*(?:(?:!=|<>)\\s*%s|NOT\\s+IN\\s*\\(\\s*%s\\s*\\))\\s*$")
+	adminUnset     = regexp.MustCompile(`(?i)\bunset\s*\(\s*(\$\w+)\s*\[\s*(\w+|\\?plugin_basename\s*\(\s*__FILE__\s*\))\s*\]\s*\)`)
+	adminDefine    = regexp.MustCompile(`(?i)\bdefine\s*\(\s*['"](\w+)['"]\s*,\s*\\?plugin_basename\s*\(\s*__FILE__\s*\)\s*\)`)
+	adminReturn    = regexp.MustCompile(`(?i)\breturn\s+(\$\w+)\s*;`)
+)
+
+// Match only calls whose opening token survived PHP string masking. Keep
+// bounded work per candidate even on malformed or deeply nested input.
+const adminCallLimit = 64
+
+// phpCallArguments allocates a slice entry per argument. A corrupt file
+// can fill the entire scan window with commas.
+func adminArgs(code string, start, end int) []string {
+	if strings.Count(code[start:end], ",") >= adminCallLimit {
+		return nil
+	}
+	return phpCallArguments(code, start, end)
+}
+
+func hiddenAdminInCode(code, structure string) bool {
+	logins := make(map[string]bool)
+	for _, at := range adminCreate.FindAllStringSubmatchIndex(structure, adminCallLimit) {
+		if !yaraFunctionCall(structure, at[4]) {
+			continue
+		}
+		end := matchingParen(structure, at[1]-1)
+		if end == len(structure) {
+			continue
+		}
+		args := adminArgs(code, at[1], end)
+		if len(args) == 0 {
+			continue
+		}
+		uid := code[at[2]:at[3]]
+		tail := structure[end+1:]
+		tail = adminBeforeAssignment(tail[:phpScopeEnd(tail)], uid)
+		after := code[end+1 : end+1+len(tail)]
+		var login, role string
+		if strings.EqualFold(code[at[4]:at[5]], "wp_create_user") {
+			if len(args) < 2 || args[1] == "" {
 				continue
 			}
-			// The other tokens are operators, members or a class.
-			name := strings.ToLower(code[start:end])
-			if !strings.HasPrefix(name, "wp_") && !strings.HasPrefix(name, "add_") && name != "plugin_basename" ||
-				yaraFunctionCall(structure, start) {
-				return true
+			login = args[0]
+		} else {
+			input := args[0]
+			if strings.HasPrefix(input, "$") {
+				input = adminPreviousInput(code[:at[0]], structure[:at[0]], input)
 			}
+			if adminField(input, "ID") != "" {
+				continue // wp_insert_user also updates existing accounts.
+			}
+			login = adminField(input, "user_login")
+			role, _, _ = phpStringLiteralExpression(adminField(input, "role"))
+		}
+		login = adminLoginKey(login, code[:at[0]], structure[:at[0]])
+		if login == "" || role != "administrator" && !adminSetsRole(after, tail, uid) {
+			continue
+		}
+		if adminConcealsCreation(after, tail, uid) {
+			logins[login] = true
+		}
+	}
+	return len(logins) > 0 && adminHooksHide(code, structure, logins)
+}
+
+// A reassignment breaks the link to the new account or the hook argument.
+func adminBeforeAssignment(mask, variable string) string {
+	for pos := 0; pos < len(mask); {
+		offset := strings.Index(mask[pos:], variable)
+		if offset < 0 {
+			break
+		}
+		start := pos + offset
+		pos = start + len(variable)
+		if _, _, _, assigned := phpAssignmentOperator(mask, skipPHPWhitespace(mask, pos)); assigned {
+			return mask[:start]
+		}
+	}
+	return mask
+}
+
+// Only follow a value assigned immediately before the call.
+func adminPreviousInput(code, mask, name string) string {
+	end, _ := phpTokenBefore(mask, len(mask))
+	if end < 0 || mask[end] != ';' {
+		return ""
+	}
+	start := strings.LastIndexAny(mask[:end], ";{}") + 1
+	start = skipPHPWhitespace(mask, start)
+	m := adminInput.FindStringSubmatchIndex(mask[start:end])
+	if m == nil || code[start+m[2]:start+m[3]] != name {
+		return ""
+	}
+	return strings.TrimSpace(code[start+m[1] : end])
+}
+
+// A variable name is local to its function. Compare the values supplied
+// to the two calls, never names borrowed from an unrelated scope.
+func adminLoginKey(expr, before, mask string) string {
+	if _, local := singlePHPVariableExpr(expr); local {
+		expr = adminPreviousInput(before, mask, expr)
+	}
+	if strings.Contains(expr, "$") {
+		return ""
+	}
+	if value, _, literal := phpStringLiteralExpression(expr); literal {
+		return value
+	}
+	if strings.ContainsAny(expr, "'\"") {
+		return ""
+	}
+	return strings.Join(strings.Fields(expr), "")
+}
+
+// A field nested under another key, or in the WHERE argument of update,
+// says nothing about the values written to the account.
+func adminArray(expr string) []string {
+	switch {
+	case strings.HasPrefix(expr, "[") && strings.HasSuffix(expr, "]"):
+		return adminArgs(expr, 1, len(expr)-1)
+	case len(expr) > 5 && strings.EqualFold(expr[:5], "array"):
+		if rest := strings.TrimSpace(expr[5:]); strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
+			return adminArgs(rest, 1, len(rest)-1)
+		}
+	}
+	return nil
+}
+
+func adminField(expr, key string) string {
+	var result string
+	for _, item := range adminArray(expr) {
+		left, right, ok := strings.Cut(item, "=>")
+		if name, _, literal := phpStringLiteralExpression(left); ok && literal && name == key {
+			result = strings.TrimSpace(right)
+		}
+	}
+	return result
+}
+
+func adminSetsRole(code, mask, uid string) bool {
+	for _, at := range adminObjectRole.FindAllStringSubmatchIndex(code, adminCallLimit) {
+		if mask[at[0]] == '$' && code[at[4]:at[5]] == uid && code[at[2]:at[3]] == code[at[6]:at[7]] {
+			return true
+		}
+	}
+	for _, at := range adminRole.FindAllStringSubmatchIndex(code, adminCallLimit) {
+		if mask[at[0]] == '(' && code[at[2]:at[3]] == uid {
+			return true
+		}
+	}
+	return false
+}
+
+// Importers preserve dates and security plugins refresh the administrator
+// list. Neither is evidence of forging a date or clearing the list.
+func adminConcealsCreation(code, mask, uid string) bool {
+	for _, at := range adminClearList.FindAllStringIndex(code, adminCallLimit) {
+		if mask[at[0]] != ' ' && yaraFunctionCall(mask, at[0]) {
+			return true
+		}
+	}
+	for _, at := range adminUpdate.FindAllStringIndex(mask, adminCallLimit) {
+		open := at[0] + strings.IndexByte(mask[at[0]:at[1]], '(')
+		end := matchingParen(mask, open)
+		if end == len(mask) {
+			continue
+		}
+		args := adminArgs(code, at[1], end)
+		if len(args) >= 2 && adminField(args[1], "ID") == uid && adminBackdate.MatchString(adminField(args[0], "user_registered")) {
+			return true
+		}
+	}
+	return false
+}
+
+func adminHooksHide(code, mask string, logins map[string]bool) bool {
+	var classes adminClasses
+	for _, at := range adminClassDecl.FindAllStringSubmatchIndex(mask, adminCallLimit) {
+		end, ok := phpDeclarationEnd(mask, at[1]-1)
+		if !ok {
+			return false
+		}
+		classes = append(classes, adminClass{at[1], end, mask[at[2]:at[3]]})
+	}
+	functions := classes.functions(code, mask)
+	slugs := make(map[string]bool)
+	for _, def := range adminDefine.FindAllStringSubmatchIndex(code, adminCallLimit) {
+		if mask[def[0]] != ' ' && yaraFunctionCall(mask, def[0]) {
+			slugs[code[def[2]:def[3]]] = true
+		}
+	}
+	var users, plugins bool
+	for _, at := range adminHook.FindAllStringSubmatchIndex(code, adminCallLimit) {
+		if mask[at[0]] == ' ' || !yaraFunctionCall(mask, at[0]) {
+			continue
+		}
+		open := at[0] + strings.IndexByte(mask[at[0]:at[1]], '(')
+		end := matchingParen(mask, open)
+		if end == len(mask) {
+			continue
+		}
+		args := adminArgs(code, at[1], end)
+		if len(args) == 0 {
+			continue
+		}
+		param, body := adminCallbackBody(functions, classes.owner(at[0]), args[0])
+		if body == "" {
+			continue
+		}
+		if code[at[2]:at[3]] == "all_plugins" {
+			plugins = plugins || adminHidesPlugin(slugs, param, body)
+		} else {
+			users = users || adminHidesLogin(param, body, logins)
+		}
+		if users && plugins {
+			return true
+		}
+	}
+	return false
+}
+
+type adminClass struct {
+	start, end int
+	name       string
+}
+
+type adminClasses []adminClass
+
+func (classes adminClasses) owner(pos int) string {
+	for _, class := range classes {
+		if class.start <= pos && pos < class.end {
+			return class.name
+		}
+	}
+	return ""
+}
+
+// Keep class methods separate from global functions of the same name.
+func (classes adminClasses) functions(code, mask string) map[string]string {
+	functions := make(map[string]string)
+	for _, fn := range adminFunction.FindAllStringSubmatchIndex(mask, adminCallLimit) {
+		name := mask[fn[2]:fn[3]]
+		if class := classes.owner(fn[0]); class != "" {
+			name = class + "::" + name
+		}
+		name = strings.ToLower(name)
+		if _, duplicate := functions[name]; duplicate {
+			functions[name] = ""
+		} else {
+			functions[name] = code[fn[0]:]
+		}
+	}
+	return functions
+}
+
+// Resolve inline closures, function names, static callables and method arrays.
+func adminCallbackBody(functions map[string]string, owner, callback string) (param, body string) {
+	if !adminCallback.MatchString(callback) {
+		name, _, _ := phpStringLiteralExpression(callback)
+		if parts := adminArray(callback); len(parts) == 2 {
+			class, _, quoted := phpStringLiteralExpression(parts[0])
+			if !quoted {
+				class = strings.TrimSuffix(strings.Join(strings.Fields(parts[0]), ""), "::class")
+				switch strings.ToLower(class) {
+				case "$this", "self", "__class__", "static":
+					class = owner
+				}
+			}
+			method, _, _ := phpStringLiteralExpression(parts[1])
+			name = class + "::" + method
+		}
+		callback = functions[strings.ToLower(name)]
+	}
+	m := adminCallback.FindStringSubmatch(callback)
+	if m == nil {
+		return "", ""
+	}
+	end, ok := phpDeclarationEnd(callback, 0)
+	if !ok {
+		return "", ""
+	}
+	body = callback[len(m[0]):end]
+	mask := stripPHPStringsFromCode(body)
+	if phpClosureRe.MatchString(mask) || len(adminBeforeAssignment(mask, m[2])) != len(mask) {
+		return "", ""
+	}
+	return m[2], body
+}
+
+func adminHidesPlugin(slugs map[string]bool, param, body string) bool {
+	structure := stripPHPStringsFromCode(body)
+	for _, at := range adminUnset.FindAllStringSubmatchIndex(structure, adminCallLimit) {
+		if structure[at[2]:at[3]] != param || !yaraFunctionCall(structure, at[0]) {
+			continue
+		}
+		ret := adminReturn.FindStringSubmatch(structure[at[1]:])
+		if ret == nil || ret[1] != param {
+			continue
+		}
+		key := structure[at[4]:at[5]]
+		if strings.Contains(key, "(") || slugs[key] {
+			return true
+		}
+	}
+	return false
+}
+
+func adminHidesLogin(param, body string, logins map[string]bool) bool {
+	structure := stripPHPStringsFromCode(body)
+	for _, at := range adminWhere.FindAllStringSubmatchIndex(structure, adminCallLimit) {
+		if structure[at[2]:at[3]] != param {
+			continue
+		}
+		expr, _, _ := strings.Cut(body[at[1]:], ";")
+		prepare := adminPrepare.FindStringIndex(expr)
+		if prepare == nil {
+			continue
+		}
+		open := prepare[1] - 1
+		end := matchingParen(expr, open)
+		if end == len(expr) {
+			continue
+		}
+		args := adminArgs(expr, open+1, end)
+		if len(args) != 2 || !logins[adminLoginKey(args[1], body[:at[0]], structure[:at[0]])] {
+			continue
+		}
+		sql, quote, literal := phpStringLiteralExpression(args[0])
+		// In single quotes the table expression would be sent verbatim.
+		if literal && (quote == '"' || !strings.Contains(sql, "$")) && adminExclude.MatchString(sql) {
+			return true
 		}
 	}
 	return false

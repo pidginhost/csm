@@ -61,8 +61,12 @@ func TestHidesCreatedAdmin(t *testing.T) {
 		t.Fatal("the backdoor plugin was not recognized")
 	}
 	variants := map[string]string{
-		"wp_create_user and set_role": strings.NewReplacer("wp_insert_user([", "wp_create_user([", "'role'       => 'administrator',", "",
-			"$wpdb->update(", "(new WP_User($uid))->set_role('administrator');\n        $wpdb->update(").Replace(hiddenAdminPluginSource),
+		"wp_create_user and set_role": strings.Replace(hiddenAdminPluginSource, `wp_insert_user([
+            'user_login' => self::login(),
+            'user_pass'  => self::pass(),
+            'role'       => 'administrator',
+        ]);`, `wp_create_user(self::login(), self::pass());
+        (new WP_User($uid))->set_role('administrator');`, 1),
 		"actions and double quotes": strings.NewReplacer("add_filter('pre_user_query'", `add_action( "pre_user_query"`, "add_filter('all_plugins'", `add_action( "all_plugins"`).Replace(hiddenAdminPluginSource),
 		"scanner list instead of date": strings.Replace(hiddenAdminPluginSource, "$wpdb->update($wpdb->users, ['user_registered' => gmdate('Y-m-d H:i:s', 1)], ['ID' => $uid]);",
 			"wfConfig::set('adminUserList', '');", 1),
@@ -96,6 +100,8 @@ func TestHiddenAdminPluginIsQuarantinedWhole(t *testing.T) {
 		{name: "unpacked upload", rel: "wp-content/upgrade/example/example.php", source: hiddenAdminPluginSource, quarantined: true},
 		// Moving these takes a page or the site down, so they stay for review.
 		{name: "shipped by the release", rel: plugin, source: hiddenAdminPluginSource, listed: true, known: true},
+		{name: "plugin include", rel: "wp-content/plugins/example/inc/support.php", source: hiddenAdminPluginSource},
+		{name: "no plugin header", rel: plugin, source: strings.Replace(hiddenAdminPluginSource, "Plugin Name:", "Package:", 1)},
 		{name: "theme file", rel: "wp-content/themes/example/functions.php", source: hiddenAdminPluginSource},
 		{name: "near miss", rel: plugin, source: hiddenAdminNearMisses["date left alone"]},
 	} {
@@ -131,5 +137,173 @@ func TestHiddenAdminProofNeedsAYARAMatch(t *testing.T) {
 	f := alert.Finding{Check: "signature_match_realtime", Details: "Category: webshell"}
 	if realtimeMatchAt(f, "/home/alice/example.php", []byte(hiddenAdminPluginSource), nil) {
 		t.Fatal("a signature finding used the YARA proof")
+	}
+}
+
+func TestHiddenAdminRequiresConcealment(t *testing.T) {
+	const date = "gmdate('Y-m-d H:i:s', 1)"
+	const update = "$wpdb->update($wpdb->users, ['user_registered' => " + date + "], ['ID' => $uid]);"
+	for name, change := range map[string][2]string{
+		"imported registration":            {date, "$record['registered']"},
+		"support account created today":    {date, "current_time('mysql')"},
+		"date is a condition":              {update, "$wpdb->update($wpdb->users, ['display_name' => $name], ['user_registered' => " + date + "]);"},
+		"date of another user":             {"'ID' => $uid", "'ID' => $other"},
+		"ordinary timestamp":               {date, "gmdate('Y-m-d H:i:s', time())"},
+		"rebuild scanner list":             {update, "wfConfig::set('adminUserList', $current_admins);"},
+		"unrelated role":                   {"'role'       => 'administrator',", "'role' => 'subscriber',\n            'settings' => ['role' => 'administrator'],"},
+		"unrelated query":                  {"user_login != %s", "user_login LIKE %s"},
+		"non-interpolating query":          {`" AND {$wpdb->users}.user_login != %s"`, `' AND {$wpdb->users}.user_login != %s'`},
+		"alternative search condition":     {" AND {", " OR {"},
+		"account array passed as login":    {"wp_insert_user([", "wp_create_user(["},
+		"replaced plugin list":             {"return $plugins;", "$plugins = $original; return $plugins;"},
+		"unrelated query object":           {"$q->query_where", "$q = new WP_User_Query(); $q->query_where"},
+		"other login":                      {"%s\", self::login()", "%s\", $another"},
+		"white label metadata":             {"unset($plugins[EXAMPLE_SLUG]);", "$plugins[EXAMPLE_SLUG]['Name'] = 'Support';"},
+		"hide a different plugin":          {"unset($plugins[EXAMPLE_SLUG]);", "unset($plugins[OTHER_SLUG]);"},
+		"other class":                      {"'Example_Tools', 'plugins'", "'Other_Tools', 'plugins'"},
+		"other account selected":           {"$wpdb->update(", "$uid = $other; $wpdb->update("},
+		"ordinary update of existing user": {"'user_login' =>", "'ID' => $existing, 'user_login' =>"},
+		"query only compares":              {"query_where .=", "query_where =="},
+		"unrelated user callback":          {"'Example_Tools', 'users'", "'Example_Tools', 'search'"},
+		"unrelated plugin callback":        {"'Example_Tools', 'plugins'", "'Example_Tools', 'rename'"},
+		"hook names are case sensitive":    {"all_plugins", "ALL_PLUGINS"},
+		"nested callback":                  {"unset($plugins[EXAMPLE_SLUG]);", "$other = function ($plugins) { unset($plugins[EXAMPLE_SLUG]); return $plugins; };"},
+		"example in a string":              {"unset($plugins[EXAMPLE_SLUG]);", "echo 'unset($plugins[EXAMPLE_SLUG]);';"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := strings.Replace(hiddenAdminPluginSource, change[0], change[1], 1)
+			if source == hiddenAdminPluginSource || hidesCreatedAdmin(source) {
+				t.Fatal("inconclusive plugin accepted for removal or fixture unchanged")
+			}
+			if _, _, err := cleanedContent("/home/alice/wp-content/plugins/tools/tools.php", []byte(source)); err == errHidesCreatedAdmin {
+				t.Fatal("cleaning promoted an inconclusive plugin to whole-file quarantine")
+			}
+		})
+	}
+}
+
+func TestHiddenAdminCallbacks(t *testing.T) {
+	for name, change := range map[string][2]string{
+		"static callable":          {"['Example_Tools', 'users']", "'Example_Tools::users'"},
+		"named function":           {"['Example_Tools', 'plugins']", "'hide_tools'"},
+		"array callback":           {"['Example_Tools', 'plugins']", "array(Example_Tools::class, 'plugins')"},
+		"inline callback":          {"['Example_Tools', 'plugins']", "static function ($items) { unset($items[plugin_basename(__FILE__)]); return $items; }"},
+		"login expression spacing": {"%s\", self::login()", "%s\", self /* login */ :: login ( )"},
+		"predates other accounts":  {"gmdate('Y-m-d H:i:s', 1)", `gmdate('Y-m-d H:i:s', strtotime($wpdb->get_var("SELECT MIN(user_registered) FROM {$wpdb->users}")) - 86400)`},
+		"epoch literal":            {"gmdate('Y-m-d H:i:s', 1)", "'1970-01-01 00:00:00'"},
+		"comment gaps":             {"add_filter('pre_user_query'", "add_filter /* users */ (\n // query\n 'pre_user_query'"},
+	} {
+		source := strings.Replace(hiddenAdminPluginSource, change[0], change[1], 1)
+		if name == "named function" {
+			source += "function hide_tools($all) { unset($all[EXAMPLE_SLUG]); return $all; }"
+		}
+		if source == hiddenAdminPluginSource || !hidesCreatedAdmin(source) {
+			t.Errorf("%s: missed plugin or fixture unchanged", name)
+		}
+	}
+}
+
+func TestHiddenAdminAccountVariants(t *testing.T) {
+	before, rest, _ := strings.Cut(hiddenAdminPluginSource, "$uid = wp_insert_user(")
+	_, after, _ := strings.Cut(rest, "$wpdb->update(")
+	for name, create := range map[string]string{
+		"role assigned via object": `$uid = wp_create_user(self::login(), self::pass());
+		    $account = new WP_User($uid);
+		    $account->set_role('administrator');`,
+		"named input": `$account = array('user_login' => self::login(), 'role' => 'administrator');
+		    $uid = wp_insert_user($account);`,
+	} {
+		if !hidesCreatedAdmin(before + create + "\n$wpdb->update(" + after) {
+			t.Errorf("%s: missed administrator", name)
+		}
+	}
+}
+
+func TestHiddenAdminHexData(t *testing.T) {
+	root, _ := redirectQuarantineForFullScan(t)
+	path := filepath.Join(root, "wp-content/plugins/tools/tools.php")
+	data := []byte(hiddenAdminPluginSource + "/*" + strings.Repeat(`\x41`, 1024) + "*/")
+	writeYARATarget(t, path, data)
+	if hexEncodingDensity(string(data)) <= 0.20 || hasObfuscatedExecutionSignal(string(data)) || shannonEntropy(string(data)) >= 5.5 {
+		t.Fatal("fixture must exercise the independent structural proof")
+	}
+	f := testYARAFinding(t, acceptedYARAMatch(), path, data, hashBytes(data))
+	if !f.RuleMayQuarantine {
+		t.Fatal("inert data cancelled executable evidence")
+	}
+}
+
+func TestHiddenAdminNonCandidateCost(t *testing.T) {
+	source := "<?php\n" + strings.Repeat("echo 1;\n", 1<<16)
+	if allocs := testing.AllocsPerRun(3, func() {
+		if hidesCreatedAdmin(source) {
+			t.Fatal("ordinary PHP matched")
+		}
+	}); allocs != 0 {
+		t.Errorf("unrelated PHP allocated %.0f times", allocs)
+	}
+}
+
+func TestHiddenAdminOversizedArgumentList(t *testing.T) {
+	source := strings.Replace(hiddenAdminPluginSource, "'user_pass'", strings.Repeat("'field' => 1,", 1<<14)+"'user_pass'", 1)
+	if hidesCreatedAdmin(source) {
+		t.Fatal("unbounded argument list authorized a move")
+	}
+}
+
+func BenchmarkHiddenAdminUnrelated(b *testing.B) {
+	source := "<?php\n" + strings.Repeat("echo 1;\n", 1<<17)
+	b.SetBytes(int64(len(source)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if hidesCreatedAdmin(source) {
+			b.Fatal("ordinary PHP matched")
+		}
+	}
+}
+
+func TestHiddenAdminClassCallbacks(t *testing.T) {
+	before, rest, _ := strings.Cut(hiddenAdminPluginSource, "add_filter('pre_user_query'")
+	for _, callable := range []string{"$this", "self::class", "__CLASS__"} {
+		source := strings.Replace(before, "class Example_Tools {", `class Example_Tools {
+		    public function register() {
+		        add_filter('pre_user_query', [`+callable+`, 'users']);
+		        add_filter('all_plugins', array(`+callable+`, 'plugins'));
+		    }`, 1) + "\n(new Example_Tools())->register();"
+		if rest == "" || !hidesCreatedAdmin(source) {
+			t.Errorf("missed %s callbacks", callable)
+		}
+	}
+}
+
+func TestHiddenAdminReviewOnlyWithPackedData(t *testing.T) {
+	root, _ := redirectQuarantineForFullScan(t)
+	path := filepath.Join(root, "wp-content/plugins/tools/tools.php")
+	ordinary := strings.Replace(hiddenAdminPluginSource, "gmdate('Y-m-d H:i:s', 1)", "$record['registered']", 1)
+	data := []byte(ordinary + "\n// " + strings.Repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-", 128))
+	if shannonEntropy(string(data)) < 5.5 {
+		t.Fatal("expected high entropy")
+	}
+	writeYARATarget(t, path, data)
+	match := acceptedYARAMatch()
+	match.RuleName = "wp_hidden_admin_plugin"
+	match.Meta["category"] = "dropper"
+	f := testYARAFinding(t, match, path, data, hashBytes(data))
+	if f.RuleMayQuarantine {
+		t.Fatal("an importer passed the YARA executable evidence check")
+	}
+}
+
+func TestHiddenAdminLoginScope(t *testing.T) {
+	source := strings.NewReplacer(
+		"self::login()", "$login",
+		"$uid = wp_insert_user", "$login = 'support'; $uid = wp_insert_user",
+		"$q->query_where", "$login = 'service'; $q->query_where",
+	).Replace(hiddenAdminPluginSource)
+	if hidesCreatedAdmin(source) {
+		t.Fatal("same local name in different functions linked unrelated accounts")
+	}
+	if !hidesCreatedAdmin(strings.Replace(source, "'service'", "'support'", 1)) {
+		t.Fatal("missed matching literal logins")
 	}
 }

@@ -781,7 +781,7 @@ WordPress core, plugin and theme files are cleaned in place, with eleven excepti
 | Case | What CSM does |
 |------|---------------|
 | Cleaning would leave nothing of a file that sends no page output | Quarantines the whole file. A stub would lose the same content, and quarantine keeps it for a restore. |
-| A plugin file [creates an administrator and hides it](signatures.md#plugins-that-hide-an-administrator), and is not part of the wordpress.org release the site runs | Quarantines the whole file. WordPress then deactivates the plugin. |
+| The main file of a plugin [creates an administrator and hides it](signatures.md#plugins-that-hide-an-administrator), and CSM has no official release listing for that file | Quarantines the main file so WordPress stops loading the plugin. |
 | Cleaning would erase the file's page output | Leaves the file untouched for review. |
 | Malicious code the cleaner cannot remove would remain | Leaves the file untouched for review and does not report it as cleaned. One sign of such code is enough. |
 | The last PHP block after a closing tag includes a file by a computed or temporary path, calls a function through a value or a callback, runs a command or writes a file | Leaves the file untouched for review. Appended code goes there, and CSM cannot tell what such code does. |

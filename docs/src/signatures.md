@@ -289,13 +289,13 @@ A real-time finding names the strongest matching rule and takes its severity. Th
 
 ### Plugins that hide an administrator
 
-Some backdoor plugins are plain, readable PHP. CSM quarantines one when its code does all of this:
+Some backdoor plugins are plain, readable PHP. The realtime text signature reports a possible match for review. A qualifying YARA match can authorize quarantine without obfuscation when CSM finds all of these actions in executable plugin code:
 
 - Creates a WordPress administrator.
-- Leaves that account out of the user list, and itself out of the plugin list.
-- Gives the account a false registration date, or removes it from the administrators Wordfence knows.
+- Excludes that login from the user query and removes itself from the plugin list.
+- Backdates the new account or clears the Wordfence administrator list.
 
-The last point matters. Support plugins from hosting companies can also add and hide an administrator, so a plugin without it stays a finding for review.
+Importing a registration date or refreshing the administrator list is insufficient. If CSM cannot link the callbacks to the changes, the match stays for review. For installed plugins, only the main file is eligible for this whole-file exception. Files listed in the official release stay with the cleaner.
 
 Quarantine does not remove the account. Delete administrators you do not know, end all administrator sessions and change the remaining passwords.
 
