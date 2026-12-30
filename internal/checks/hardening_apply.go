@@ -78,10 +78,11 @@ const (
 
 // HardeningFixResult is the outcome of applying one check, or of undoing it.
 type HardeningFixResult struct {
-	Name    string `json:"name"`
-	Title   string `json:"title"`
-	Status  string `json:"status"` // applied, failed or skipped; undone, refused or failed for an undo
-	Message string `json:"message"`
+	Name            string `json:"name"`
+	Title           string `json:"title"`
+	Status          string `json:"status"` // applied, failed or skipped; undone, refused or failed for an undo
+	Message         string `json:"message"`
+	RulesUnreadable bool   `json:"rules_unreadable,omitempty"`
 }
 
 // HardeningCategories lists the sections of the hardening report.
@@ -280,17 +281,27 @@ func AnnotateHardeningCautions(results []store.AuditResult) {
 	}
 }
 
-// ApplyHardening applies the automatic fixes for one category. names limits
-// the run to those checks; empty selects only uncautioned fixes in the category.
-// Only checks that fail a fresh audit are touched. The caller re-runs the
-// audit afterwards to show the result.
-func ApplyHardening(cfg *config.Config, category string, names []string) ([]HardeningFixResult, error) {
-	if !slices.Contains(HardeningCategories, category) {
-		return nil, fmt.Errorf("unknown hardening category %q", category)
+// ApplyHardening fixes only checks that fail a fresh audit. An empty
+// manual selection includes only uncautioned fixes in the category.
+func (req HardeningApplyRequest) ApplyHardening(cfg *config.Config) ([]HardeningFixResult, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
 	}
+	category, names := req.Category, req.Names
 	serverType := detectServerType()
 	installs := discoverPHPInstalls(serverType)
 	report := RunHardeningAudit(cfg)
+	var policy hardeningPolicy
+	if req.reapply != "" {
+		if !req.reapply.matches(cfg.StatePath) {
+			out := make([]HardeningFixResult, len(names))
+			for i, name := range names {
+				out[i] = HardeningFixResult{Name: name, Status: "skipped", Message: errWorkerRulesMismatch.Error(), RulesUnreadable: true}
+			}
+			return out, nil
+		}
+		policy = hardeningWorkerPolicy(cfg)
+	}
 
 	var targets []store.AuditResult
 	var out []HardeningFixResult
@@ -331,17 +342,20 @@ func ApplyHardening(cfg *config.Config, category string, names []string) ([]Hard
 		case strings.HasPrefix(r.Name, "php_"):
 			php = append(php, r)
 		default:
-			out = append(out, applyHardeningSingle(r))
+			out = append(out, policy.applyHardeningSingle(r))
 		}
 	}
+	ssh = slices.DeleteFunc(ssh, func(r store.AuditResult) bool {
+		return policy.stop(r, "", &out)
+	})
 	if len(ssh) > 0 {
-		out = append(out, applySSHFixes(ssh)...)
+		out = append(out, policy.applySSHFixes(ssh)...)
 	}
 	if len(sysctl) > 0 {
-		out = append(out, applySysctlFixes(sysctl)...)
+		out = append(out, policy.applySysctlFixes(sysctl)...)
 	}
 	if len(php) > 0 {
-		out = append(out, applyPHPFixes(php, installs)...)
+		out = append(out, policy.applyPHPFixes(php, installs)...)
 	}
 	return out, nil
 }
@@ -536,16 +550,22 @@ func firstLines(s string, n int) string {
 	return strings.Join(lines, " / ")
 }
 
-func applyHardeningSingle(r store.AuditResult) HardeningFixResult {
+func (policy hardeningPolicy) applyHardeningSingle(r store.AuditResult) HardeningFixResult {
 	prior := readUndoPrior(r.Name)
 	if kv, ok := cpTweakFixes[r.Name]; ok {
 		prev, had, readErr := getWHMTweak(kv.key)
+		if refused := policy.refusal(r); refused != nil {
+			return *refused
+		}
 		if err := setWHMTweak(kv.key, kv.value); err != nil {
 			return failed(r, err)
 		}
 		undo := tweakUndoState{Key: kv.key, Previous: prev, HadValue: had, Applied: kv.value}
 		note := recordHardeningUndo(r, HardeningUndoRecord{Kind: "tweak", Tweak: &undo}, prior, readErr)
 		return applied(r, fmt.Sprintf("Tweak setting %s set to %s.", kv.key, kv.value)+note)
+	}
+	if refused := policy.refusal(r); refused != nil {
+		return *refused
 	}
 	if dir, ok := hardeningTmpDirs[r.Name]; ok {
 		undo, err := fixTmpDir(dir)
@@ -834,7 +854,7 @@ func stModeBits(mode os.FileMode) uint32 {
 // applySysctlFixes sets each key at runtime, then persists the ones the
 // kernel accepted. A key the kernel rejects is not written, so the next
 // boot does not log errors for it.
-func applySysctlFixes(items []store.AuditResult) []HardeningFixResult {
+func (policy hardeningPolicy) applySysctlFixes(items []store.AuditResult) []HardeningFixResult {
 	var out []HardeningFixResult
 	// Detect a missing drop-in directory before changing the live kernel.
 	dir := filepath.Dir(hardeningSysctlConfPath)
@@ -856,11 +876,13 @@ func applySysctlFixes(items []store.AuditResult) []HardeningFixResult {
 		note    string
 	}
 	var changes []change
-	var accepted []keyValue
 	for _, r := range items {
 		kv := sysctlFixes[r.Name]
 		prior := readUndoPrior(r.Name)
 		prev, readErr := sysctlRuntime(kv.key)
+		if policy.stop(r, "", &out) {
+			continue
+		}
 		if _, err := hardeningRun("sysctl", "-w", kv.key+"="+kv.value); err != nil {
 			out = append(out, failed(r, err))
 			continue
@@ -870,10 +892,18 @@ func applySysctlFixes(items []store.AuditResult) []HardeningFixResult {
 		// change undoable even before the batch reaches persistence.
 		note := recordHardeningUndo(r, HardeningUndoRecord{Kind: "sysctl", Sysctl: &undo}, prior, readErr)
 		changes = append(changes, change{r, undo, prior, readErr, note})
-		accepted = append(accepted, kv)
 	}
-	if len(accepted) == 0 {
+	// A later command can leave an earlier setting waiting for the
+	// shared file edit. Its runtime-only undo record is already durable.
+	changes = slices.DeleteFunc(changes, func(c change) bool {
+		return policy.stop(c.r, "Set at runtime but not persisted."+c.note, &out)
+	})
+	if len(changes) == 0 {
 		return out
+	}
+	accepted := make([]keyValue, len(changes))
+	for i, c := range changes {
+		accepted[i] = sysctlFixes[c.r.Name]
 	}
 	prevLines, persistErr := persistSysctl(accepted)
 	for i, c := range changes {
@@ -943,13 +973,42 @@ func sysctlLineValue(line, key string) (string, bool) {
 	return strings.TrimSpace(v), true
 }
 
+// A service reload applies several settings at once. It still runs if any
+// of those repairs needs it. A stopped reload leaves the writes undoable.
+type hardeningReload struct {
+	policy  hardeningPolicy
+	changes []*HardeningFixResult
+}
+
+func (r hardeningReload) stop() bool {
+	if r.policy.cfg == nil {
+		return false
+	}
+	unreadable := false
+	for _, change := range r.changes {
+		refusal := r.policy.refusal(store.AuditResult{Name: change.Name})
+		if refusal == nil {
+			return false
+		}
+		if refusal.RulesUnreadable {
+			unreadable = true
+			break
+		}
+	}
+	for _, change := range r.changes {
+		change.Status = "failed"
+		change.RulesUnreadable = unreadable
+	}
+	return true
+}
+
 // --- SSH ---
 
 // applySSHFixes writes the directives into one CSM block at the top of
 // sshd_config, where sshd's first-value-wins rule makes them effective over
 // Includes and later lines. The change is rolled back when sshd -t rejects
 // the new file, so a bad edit never reaches the running daemon.
-func applySSHFixes(items []store.AuditResult) []HardeningFixResult {
+func (policy hardeningPolicy) applySSHFixes(items []store.AuditResult) []HardeningFixResult {
 	var directives []keyValue
 	var priors []undoPrior
 	for _, r := range items {
@@ -984,17 +1043,19 @@ func applySSHFixes(items []store.AuditResult) []HardeningFixResult {
 		return fail(err)
 	}
 
-	notes := make([]string, len(items))
+	reload := hardeningReload{policy: policy}
+	out := make([]HardeningFixResult, len(items))
 	for i, r := range items {
-		notes[i] = recordHardeningUndo(r, HardeningUndoRecord{Kind: "ssh", SSH: &undo[i]}, priors[i], nil)
+		note := recordHardeningUndo(r, HardeningUndoRecord{Kind: "ssh", SSH: &undo[i]}, priors[i], nil)
+		out[i] = applied(r, note)
+		reload.changes = append(reload.changes, &out[i])
 	}
 	msg := "Written to " + sshdConfigPath + " and sshd reloaded."
-	if err := reloadSSHD(); err != nil {
+	if err := reload.sshd(); err != nil {
 		msg = "Written to " + sshdConfigPath + ", but reloading sshd failed (" + err.Error() + "); reload it manually."
 	}
-	out := make([]HardeningFixResult, 0, len(items))
-	for i, r := range items {
-		out = append(out, applied(r, msg+notes[i]))
+	for i := range out {
+		out[i].Message = msg + out[i].Message
 	}
 	return out
 }
@@ -1033,9 +1094,12 @@ func sshdBinary() string {
 	return "sshd"
 }
 
-func reloadSSHD() error {
+func (r hardeningReload) sshd() error {
 	var errs []error
 	for _, unit := range []string{"sshd", "ssh"} {
+		if r.stop() {
+			return errors.New("automatic reload paused")
+		}
 		_, err := hardeningRun("systemctl", "reload", unit)
 		if err == nil {
 			return nil
@@ -1183,12 +1247,17 @@ func splitSSHDKeyword(line string) (string, string, bool) {
 // applyPHPFixes writes the drop-ins, one per scan directory, then restarts
 // PHP once. A check is applied only when every directory of its build took
 // the drop-in.
-func applyPHPFixes(items []store.AuditResult, installs []phpInstall) []HardeningFixResult {
+func (policy hardeningPolicy) applyPHPFixes(items []store.AuditResult, installs []phpInstall) []HardeningFixResult {
+	type change struct {
+		item  store.AuditResult
+		key   string
+		prior undoPrior
+		undo  []phpUndoState
+		note  string
+	}
 	type plan struct {
-		dirs   []string
-		keys   []string
-		items  []store.AuditResult
-		priors []undoPrior
+		dirs    []string
+		changes []change
 	}
 	byScanDir := map[string]*plan{}
 	var plans []*plan
@@ -1215,52 +1284,69 @@ func applyPHPFixes(items []store.AuditResult, installs []phpInstall) []Hardening
 			byScanDir[inst.scanDir] = p
 			plans = append(plans, p)
 		}
-		p.keys = append(p.keys, key)
-		p.items = append(p.items, r)
-		p.priors = append(p.priors, readUndoPrior(r.Name))
+		p.changes = append(p.changes, change{item: r, key: key, prior: readUndoPrior(r.Name)})
 	}
 
 	var partial []int
 	var completed []HardeningFixResult
 	for _, p := range plans {
 		var err error
-		undo := make([][]phpUndoState, len(p.items))
-		notes := make([]string, len(p.items))
 		for _, d := range p.dirs {
+			// A directory and its undo records can take long enough for a
+			// rule to change. Keep the remaining directives independent.
+			p.changes = slices.DeleteFunc(p.changes, func(c change) bool {
+				var progress string
+				if len(c.undo) > 0 {
+					progress = "Only some PHP directories were updated." + c.note
+				}
+				return policy.stop(c.item, progress, &out)
+			})
+			if len(p.changes) == 0 {
+				break
+			}
+			keys := make([]string, len(p.changes))
+			for i, c := range p.changes {
+				keys[i] = c.key
+			}
 			path := filepath.Join(d, hardeningPHPIniName)
 			var prev []phpUndoState
-			if prev, err = writePHPDropIn(path, p.keys); err != nil {
+			if prev, err = writePHPDropIn(path, keys); err != nil {
 				err = fmt.Errorf("updating %s: %w", path, err)
 				break
 			}
-			for i := range undo {
-				undo[i] = append(undo[i], prev[i])
+			for i := range p.changes {
+				c := &p.changes[i]
+				c.undo = append(c.undo, prev[i])
 				// The next directory can fail or stall. Save the completed
 				// subset now, extending it after each successful write.
-				notes[i] = recordHardeningUndo(p.items[i], HardeningUndoRecord{Kind: "php", PHP: undo[i]}, p.priors[i], nil)
+				c.note = recordHardeningUndo(c.item, HardeningUndoRecord{Kind: "php", PHP: c.undo}, c.prior, nil)
 			}
 		}
-		for i, r := range p.items {
+		for _, c := range p.changes {
 			if err != nil {
-				res := failed(r, err)
-				res.Message += notes[i]
+				res := failed(c.item, err)
+				res.Message += c.note
 				// Earlier SAPIs still take effect even if a later write failed.
-				if len(undo[i]) > 0 {
+				if len(c.undo) > 0 {
 					partial = append(partial, len(out))
 				}
 				out = append(out, res)
 				continue
 			}
-			completed = append(completed, applied(r, fmt.Sprintf("%s = Off written to %s.", p.keys[i], strings.Join(phpDropInPaths(p.dirs), ", "))+notes[i]))
+			completed = append(completed, applied(c.item, fmt.Sprintf("%s = Off written to %s.", c.key, strings.Join(phpDropInPaths(p.dirs), ", "))+c.note))
 		}
 	}
 	if len(partial) > 0 || len(completed) > 0 {
-		msg := reloadPHP()
+		reload := hardeningReload{policy: policy}
 		for _, i := range partial {
-			out[i].Message += " " + msg
+			reload.changes = append(reload.changes, &out[i])
 		}
 		for i := range completed {
-			completed[i].Message += " " + msg
+			reload.changes = append(reload.changes, &completed[i])
+		}
+		msg := reload.php()
+		for _, change := range reload.changes {
+			change.Message += " " + msg
 		}
 	}
 	out = append(out, completed...)
@@ -1340,11 +1426,15 @@ func restartPHPFPM() (string, error) {
 	return "Running PHP-FPM services restarted.", nil
 }
 
-// reloadPHP makes running PHP load the new drop-ins: PHP-FPM, the PHP Apache
+// php makes running PHP load the new drop-ins: PHP-FPM, the PHP Apache
 // runs, and LiteSpeed's detached lsphp processes. It reports what it did; a
 // failure names what to restart by hand.
-func reloadPHP() string {
+func (r hardeningReload) php() string {
+	const paused = "Automatic reload paused. Review the PHP settings before restarting services."
 	var notes []string
+	if r.stop() {
+		return paused
+	}
 	if msg, err := restartPHPFPM(); err != nil {
 		notes = append(notes, "Restart PHP-FPM manually ("+err.Error()+").")
 	} else {
@@ -1353,6 +1443,9 @@ func reloadPHP() string {
 	// Not only when Apache is the detected server: nginx may pass its PHP
 	// requests to one.
 	if platform.Detect().WebServer != platform.WSLiteSpeed {
+		if r.stop() {
+			return strings.Join(append(notes, paused), " ")
+		}
 		reloaded, err := hardeningReloadApache()
 		if reloaded {
 			notes = append(notes, "Apache reloaded.")
@@ -1362,6 +1455,9 @@ func reloadPHP() string {
 		}
 	}
 	if info, err := os.Stat(hardeningLSWSCtrl); err == nil && info.Mode().IsRegular() {
+		if r.stop() {
+			return strings.Join(append(notes, paused), " ")
+		}
 		if err := safepath.TouchRegular(hardeningLSPHPRestartMarker, 0o600); err != nil {
 			notes = append(notes, "Restart LiteSpeed PHP manually ("+err.Error()+").")
 		} else {

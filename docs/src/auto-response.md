@@ -191,13 +191,25 @@ Queued block candidates are checked against the current check policy and the log
 
 ### Suppression rules and blocking
 
-A suppression rule mutes matching alerts. IP blocking, challenges, attack scoring and [abuse reports](threat-intel.md#reported-findings) continue.
+A suppression rule mutes matching alerts. IP blocking, challenges, attack scoring, incident handling and [abuse reports](threat-intel.md#reported-findings) continue.
 
 - The findings in the table above still block. To exempt an address, add it to the allowlist.
 - Incident blocking, credential-spray containment and central threat responses stay active. They receive suppressed findings and findings from checks that send no notification. Duplicate observations in one batch count once.
+- When one scanner hits several sites in a batch, the alert names the first site you have not muted. Enforcement still uses the first report.
 - With database response enabled, a suppression does stop database cleanup and session revocation. The notice listing the session addresses is still sent.
 - To mute an action's notification, suppress the action's own check type. The action still runs.
-- Cross-account correlation uses only unsuppressed sources. Its derived alerts can be muted with their own suppression rules and stay in enforcement.
+- A suppression also stops automatic file and process responses to the matching finding. This includes virtual patches for exposed files, loader removal, PHP Shield repairs and updates to existing WP-Cron jobs. Manual actions still work.
+- If you save a suppression while a response is waiting, it can still stop the pending change. It does not undo a change already made. After a reload, the running daemon reads rules from the state directory it opened at startup.
+- If you change `state_path`, restart CSM. Until then, workers that see the new directory pause automatic hardening, preload removal and package permission fixes.
+- If CSM cannot read the suppression rules, any finding could have a rule. It then pauses file, process and database responses to findings, PHP relay freezing, and mailbox responses to reported mail filters and guessed logins. Alerts are still sent, including suppressed ones, and blocking continues. The live mail monitor does not read these rules and can still suspend a mailbox.
+- If the state directory is unavailable, the same pause applies. An available directory with no `suppressions.json` means there are no rules.
+- While the problem persists, CSM sends another `auto_response_paused` notice on the first affected response after an hour. A cancelled scan leaves the notice available to the next response. YARA matches and their cross-account summaries stay available for review without raising this notice. Restore access to the state directory and repair `suppressions.json` to end the pause.
+- CSM then checks held PHP scripts again. It releases every hold covered by an exemption, even when one script exceeded several limits. It freezes eligible mail from scripts still over a limit. Removing an exemption later does not revive a released hold. CSM makes the same checks for findings queued before a restart.
+- Mail filter and guessed login findings seen during the pause add no mailbox evidence. Review one-time reports by hand. A confirmed password guess still revokes [login standing](detection-realtime.md#login-standing) on that mailbox, even when its alert is muted.
+- For these findings, CSM checks suppressions before recording evidence and before each mail server change. A pause after CSM confirms a compromise leaves the incident open. If cPanel has already stopped logins, CSM records that restriction so you can release it.
+- A suppression for `email_mailbox_compromise` keeps the incident from revoking [customer standing](#customer-standing). It does not undo a revocation based on an earlier guessed login.
+- Muting `waf_status`, `waf_rules_stale`, `af_alg_enforcement_corrected` or `mail_auth_backend_degraded` hides only the matching alert. Web firewall updates, AF_ALG marker repairs and configured mail login service restarts continue even when CSM cannot read the suppression rules. Their reports and action results do not trigger the hourly pause notice.
+- Cross-account summaries in scan results and active findings count only unsuppressed sources. You can mute the summary itself without affecting enforcement.
 
 ### What every block records
 
@@ -421,7 +433,9 @@ One account gives standing to at most 64 addresses. Past that, its oldest login 
 
 A compromise takes standing away at once from every address whose last trusted login named the mailbox or account. Except on Stalwart, this includes the `user@domain`, `user+domain` and `user%domain` forms of the same mailbox. Stalwart treats these as distinct names.
 
-The findings that do this are `email_mailbox_compromise` and `email_cloud_relay_abuse` at Critical, `email_compromised_account` at Critical when it names an authenticated login, and `mail_account_compromised` at Critical or when it adds a sign toward [mailbox suspension](#when-a-mailbox-is-suspended). This includes a compromise confirmed by combining login or mail filter evidence, also when the first scan after a restart reads the mail filters. CSM combines that evidence after it applies the blocks of the same round, so such a compromise affects later blocks. Suppressed findings, customer-writable syslog files and the startup log scan do not revoke standing.
+The findings that do this are `email_mailbox_compromise` and `email_cloud_relay_abuse` at Critical, `email_compromised_account` at Critical when it names an authenticated login, and `mail_account_compromised` at Critical or when it adds a sign toward [mailbox suspension](#when-a-mailbox-is-suspended). This includes a compromise confirmed by combining login or mail filter evidence, also when the first scan after a restart reads the mail filters. CSM combines that evidence after it applies the blocks of the same round, so such a compromise affects later blocks.
+
+Suppressed findings, customer-writable syslog files and the startup log scan do not revoke standing. CSM checks the current rules before revoking standing, including changes you made while it waited for the mail server. While CSM cannot read the rules, no finding counts as suppressed here.
 
 A cPanel outgoing mail hold names only a sender, so its `email_compromised_account` finding leaves standing intact. On failed or deferred deliveries, CSM reads the hold from the router message and ignores text inside the recipient address.
 
@@ -544,7 +558,7 @@ If EL8's system Python is still in the shell's ancestry, CSM applies the [servic
 
 When CSM stops such a shell a second time within 24 hours for the same account, or the same user outside an account, it raises `detached_web_process_respawn` once a day. Something keeps starting it, most likely a PHP file that requests still run. For a hosting account CSM also queues a malware scan of the account. That scan quarantines and cleans only what automatic quarantine would at that moment, within the same safety limits. Its report shows what it quarantined, cleaned or refused.
 
-This automatic scan checks suppression rules before acting on a critical finding. If a rule matches or CSM cannot read the rules, the scan leaves the file in place and explains why in the report. This uses no quarantine capacity. A scan you start with `--quarantine` still uses your explicit permission.
+This automatic scan checks suppression rules before acting on a critical finding. If a rule matches or CSM cannot read the rules, the scan leaves the file in place and explains why in the report. This uses no quarantine capacity. Unreadable rules share the [hourly pause notice](#suppression-rules-and-blocking) with scheduled scans. A scan you start with `--quarantine` still uses your explicit permission.
 
 The daily alert limit does not limit termination attempts. CSM tracks up to 4096 owners and forgets them when it restarts. Past that number, a new owner's shells are still stopped but not escalated until a tracked owner has gone a day without a stop.
 
@@ -679,7 +693,7 @@ After a deep scan, CSM asks the package system again and removes only the added 
 
 On Debian 11 and 12 and Ubuntu 20.04 through 23.10, some packages shipped `wall` with setgid. CSM keeps that bit throughout those releases, even after package updates. On Debian 13 and Ubuntu 24.04 through 26.10, CSM treats it as an added bit.
 
-Overlapping scans take turns fixing permissions. Each scan clears only the findings it confirmed. A refusal on one file does not prevent fixes on the others.
+Overlapping scans take turns fixing permissions. The worker checks suppressions again after reading the package inventory. Each scan clears only the findings it confirmed. A refusal on one file does not prevent fixes on the others.
 
 CSM leaves the file alone and keeps the finding when:
 
@@ -704,6 +718,8 @@ CSM removes an entry only when all of these hold:
 - `rpm` or `dpkg` answers completely, and no package owns the file under any of its names. See [False owners](#false-owners).
 
 Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. CSM checks the entry again every ten minutes, in case its library appears later. A path diverted with `dpkg-divert` counts as unowned unless a package lists it. CSM treats entries observed with the response off, in dry run or under suppression as known. Turning on live response later leaves them in place.
+
+CSM checks suppressions again after each package lookup. If the rules become unreadable, CSM retries at the next scheduled check after you repair them. This also applies during independent confirmation. A matching rule accepts the entry even if you remove the rule later.
 
 CSM checks names along the chain of directory and library links, including links to a specific version. It checks both `/lib` and `/usr/lib` spellings when they refer to the same directory and file. If the package manager cannot answer for one name, CSM keeps the affected entries and checks the others separately.
 
@@ -747,6 +763,8 @@ CSM applies a fix again only when all of these hold:
 - The check passed after that and now reports a failure or warning. The worker verifies the setting before changing it.
 - The audit, the regression finding and the individual check are all enabled.
 - No suppression rule matches the `hardening_regression` finding, and CSM can read the rules.
+
+CSM checks the original finding against the current rules before each change. A suppression saved during the audit can still stop pending changes. A shared service reload runs only if at least one eligible repair needs it. If the rules become unreadable, CSM reports the [pause](#suppression-rules-and-blocking). A repair that never started costs no attempt. A partial repair counts as an attempt and keeps its undo records.
 
 When the check passes again, CSM reports the change as an `auto_response` finding with both values. If the fix fails or does not hold, the `hardening_regression` finding stays and says so.
 
@@ -952,6 +970,8 @@ CSM opens the `cpdoveauthd` socket on a short interval. During a `cpdoveauthd` o
 When the socket is unreachable, CSM raises `mail_auth_backend_degraded` and pauses automatic blocking for both mail and SMTP brute force, so customers are not blocked for the outage.
 
 With `auto_response.mail_auth_recovery.restart_enabled`, CSM can restart the mail service even with auto-response disabled or in dry run. It attempts recovery after the backend has been down without a break for `down_grace` (10 minutes by default). Restarts are rate-limited, and a short interruption during maintenance does not trigger one. Changes to the mail auth recovery settings need a daemon restart.
+
+Muting `mail_auth_backend_degraded` hides the outage alert. Recovery continues even if CSM cannot read the suppression rules. A separate `auto_response` alert reports the restart result.
 
 The log-based outage signals are described in [Real-time detection](detection-realtime.md#mail-auth-brute-force-tracker).
 

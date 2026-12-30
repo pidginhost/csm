@@ -156,7 +156,7 @@ func undoSSH(rec HardeningUndoRecord, keyword string) (string, error) {
 	msg := keyword + " restored in " + sshdConfigPath + " and sshd reloaded."
 	// As on apply, sshd -t passed the file, so a failed reload leaves it for
 	// a manual reload; a host where the reload always fails can still undo.
-	if err := reloadSSHD(); err != nil {
+	if err := (hardeningReload{}).sshd(); err != nil {
 		msg = keyword + " restored in " + sshdConfigPath + ", but reloading sshd failed (" + err.Error() + "); reload it manually."
 	}
 	return msg, nil
@@ -758,7 +758,7 @@ func undoPHP(rec HardeningUndoRecord, key, suffix string) (string, error) {
 	}
 	// As on apply, a failed reload leaves the drop-ins and names what to
 	// restart by hand.
-	return key + " restored in " + strings.Join(phpDropInPaths(dirs), ", ") + ". " + reloadPHP(), nil
+	return key + " restored in " + strings.Join(phpDropInPaths(dirs), ", ") + ". " + hardeningReload{}.php(), nil
 }
 
 // restorePHPDropIn returns the drop-in's lines with the key's earlier line

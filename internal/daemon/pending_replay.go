@@ -27,7 +27,7 @@ func (d *Daemon) replayPendingFindings() {
 			return
 		}
 		fmt.Fprintf(os.Stderr, "[%s] Replaying %d finding(s) left queued by the previous shutdown\n", ts(), len(active))
-		d.dispatchBatch(active)
+		d.dispatchFindings(active, true)
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Cannot replay pending findings: %v\n", ts(), err)

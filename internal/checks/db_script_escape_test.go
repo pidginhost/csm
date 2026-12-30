@@ -39,7 +39,7 @@ func TestEscapedPayloadBlocksPartialAutoClean(t *testing.T) {
 			if removed := removeMaliciousScripts(value); removed == value || !strings.Contains(removed, `<\/script>`) {
 				t.Fatal("fixture must remove the literal loader and leave the escaped bytes intact")
 			}
-			if backupAndCleanOption(wpDBCreds{dbName: "alice_wp"}, "wp_", "litespeed.cdn_setup._summary", value, "http://198.51.100.7/speed.js") == nil {
+			if backupAndCleanOption(wpDBCreds{dbName: "alice_wp"}, "wp_", "litespeed.cdn_setup._summary", value, "http://198.51.100.7/speed.js", nil) == nil {
 				t.Fatal("partial removal claimed a clean")
 			}
 			if queries != 0 {
@@ -108,7 +108,7 @@ func TestEscapedPayloadIsNotAutoCleaned(t *testing.T) {
 	var wrote bool
 	withOptionExec(t, func(string, []any) (int64, error) { wrote = true; return 1, nil })
 
-	cleaned := backupAndCleanOption(wpDBCreds{dbName: "alice_wp"}, "wp_", "litespeed.cdn_setup._summary", value, "http://198.51.100.7/speed.js") == nil
+	cleaned := backupAndCleanOption(wpDBCreds{dbName: "alice_wp"}, "wp_", "litespeed.cdn_setup._summary", value, "http://198.51.100.7/speed.js", nil) == nil
 
 	if cleaned {
 		t.Fatal("backupAndCleanOption claimed a clean for an escaped payload")

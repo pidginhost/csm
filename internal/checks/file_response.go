@@ -441,6 +441,20 @@ var fileResponseNotices = struct {
 	last map[string]time.Time
 }{last: make(map[string]time.Time)}
 
+// ReleaseSuppressionPause lets dispatch report a read failure when the
+// queue dropped its notice. Other causes and later notices keep their slots.
+func ReleaseSuppressionPause(cfg *config.Config, notice alert.Finding) {
+	if notice.Check != "auto_response_paused" || notice.DedupKey != "suppressions" {
+		return
+	}
+	key := suppressionDir(cfg) + "\x00" + notice.DedupKey
+	fileResponseNotices.Lock()
+	defer fileResponseNotices.Unlock()
+	if fileResponseNotices.last[key].Equal(notice.Timestamp) {
+		delete(fileResponseNotices.last, key)
+	}
+}
+
 // Pause notices must not become a second alert flood during a detector or
 // storage failure. Dedup is local (restart reports the pause again), bounded,
 // and independent of the safety state so storage failures are reportable.
@@ -466,9 +480,12 @@ func fileResponseNotice(statePath string, now time.Time, reason, account, detail
 	}
 	fileResponseNotices.last[key] = now
 	message := "Automatic file response paused"
-	if reason == "read_only" {
+	switch {
+	case reason == "suppressions":
+		message = "Automatic response paused"
+	case reason == "read_only":
 		message = "Automatic file response skipped a file in a read-only directory"
-	} else if account != "" {
+	case account != "":
 		message = "Automatic file response paused for accounts at their limit"
 	}
 	return &alert.Finding{Check: "auto_response_paused", Severity: alert.Warning, Message: message, Details: detail, DedupKey: reason, Timestamp: now}

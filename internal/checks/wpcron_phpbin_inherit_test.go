@@ -512,7 +512,7 @@ func TestMigrateWPCronCrontabsRewritesInheritedHandlerPHP(t *testing.T) {
 	cfg := wpCronMigrateConfig()
 	cfg.Performance.WPCronFix.PHPBin = ""
 
-	if got := MigrateWPCronCrontabs(cfg); got != 1 {
+	if got := mustMigrateWPCronCrontabs(t, cfg); got != 1 {
 		t.Fatalf("migration pass = %d, want 1", got)
 	}
 	installed := rec.installs["alice"]

@@ -1091,7 +1091,7 @@ func TestRevokeCompromisedSessions_OnlySuspicious(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil, nil)
 	if revoked != 1 {
 		t.Errorf("expected 1 revoked, got %d", revoked)
 	}
@@ -1104,7 +1104,7 @@ func TestRevokeCompromisedSessions_NoSuspicious(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb2", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil, nil)
 	if revoked != 0 {
 		t.Errorf("expected 0, got %d", revoked)
 	}
@@ -1117,7 +1117,7 @@ func TestRevokeCompromisedSessions_MalformedLine(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb3", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil, nil)
 	if revoked != 0 {
 		t.Errorf("expected 0, got %d", revoked)
 	}
@@ -1129,7 +1129,7 @@ func TestRevokeCompromisedSessions_MalformedLine(t *testing.T) {
 
 func TestBackupAndCleanOption_NoChange(t *testing.T) {
 	creds := wpDBCreds{dbName: "db1", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	cleaned := backupAndCleanOption(creds, "wp_", "opt", "safe content", "") == nil
+	cleaned := backupAndCleanOption(creds, "wp_", "opt", "safe content", "", nil) == nil
 	if cleaned {
 		t.Error("should return false when content is unchanged")
 	}
@@ -1154,7 +1154,7 @@ func TestBackupAndCleanOption_SuccessfulClean(t *testing.T) {
 	})
 	creds := wpDBCreds{dbName: "db2", dbUser: "u", dbPass: "p", dbHost: "localhost"}
 	original := `stuff <script src="https://evil.top/x.js"></script> more`
-	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js") == nil
+	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js", nil) == nil
 	if !cleaned {
 		t.Error("should return true")
 	}
@@ -1177,7 +1177,7 @@ func TestBackupAndCleanOption_AllowsCleanWhenURLRemainsAsText(t *testing.T) {
 	creds := wpDBCreds{dbName: "db3", dbUser: "u", dbPass: "p", dbHost: "localhost"}
 	original := `text reference https://evil.top/x.js <script src="https://evil.top/x.js"></script>`
 
-	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js") == nil
+	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js", nil) == nil
 
 	if !cleaned {
 		t.Fatal("should clean when the attacker URL remains only as inert text")
@@ -1200,7 +1200,7 @@ func TestBackupAndCleanOption_RejectsRemainingAttackerScript(t *testing.T) {
 	creds := wpDBCreds{dbName: "db4", dbUser: "u", dbPass: "p", dbHost: "localhost"}
 	original := `text <script src="https://evil.top/x.js">`
 
-	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js") == nil
+	cleaned := backupAndCleanOption(creds, "wp_", "widget_text", original, "https://evil.top/x.js", nil) == nil
 
 	if cleaned {
 		t.Fatal("should reject when an attacker script src remains after cleanup")

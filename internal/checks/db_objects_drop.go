@@ -112,6 +112,10 @@ var errInvalidAccountName = errors.New("invalid account name (want [a-zA-Z][a-zA
 //
 // Detection is enabled by default; dropping objects is operator-driven.
 func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResult {
+	return dbDropObject(account, schema, kind, name, preview, nil)
+}
+
+func dbDropObject(account, schema, kind, name string, preview bool, policy *dbWritePolicy) DBCleanResult {
 	result := DBCleanResult{
 		Account: account,
 		Action:  "drop-object",
@@ -217,11 +221,17 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 		result.Message = "bbolt store not available; refusing to drop without a recorded backup"
 		return result
 	}
+	if !policy.mayWrite() {
+		return result
+	}
 	if err := sdb.PutDBObjectBackup(backup); err != nil {
 		result.Message = fmt.Sprintf("recording backup failed (refusing to drop): %v", err)
 		return result
 	}
 
+	if !policy.mayWrite() {
+		return result
+	}
 	dropSQL := fmt.Sprintf("DROP %s IF EXISTS %s.%s",
 		strings.ToUpper(kind), quotedSchema, quotedName)
 	if _, err := admin.Exec(ctx, dropSQL); err != nil {

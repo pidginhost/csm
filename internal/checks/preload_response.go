@@ -56,8 +56,11 @@ var preloadFile = "/etc/ld.so.preload"
 
 // PreloadRequest names the entries that stay.
 type PreloadRequest struct {
-	Known     []string `json:"known"`
-	FindingID string   `json:"finding_id,omitempty"`
+	// Only the worker's own configuration can supply the rules directory.
+	RulesDir  string        `json:"-"`
+	RulesID   workerRulesID `json:"rules_id,omitempty"`
+	Known     []string      `json:"known"`
+	FindingID string        `json:"finding_id,omitempty"`
 	// Settled entries have a current package confirmation.
 	Settled []string `json:"settled,omitempty"`
 	// Hold requires a second, independent answer before permanent removal.
@@ -68,6 +71,27 @@ type PreloadRequest struct {
 	Finish bool `json:"finish,omitempty"`
 	// RestoreOnly carries the daemon's refusal into the finishing unit.
 	RestoreOnly bool `json:"restore_only,omitempty"`
+}
+
+var (
+	errPreloadRulesUnreadable = errors.New("cannot read suppression rules for preload changes")
+	errPreloadSuppressed      = errors.New("preload change is suppressed")
+)
+
+// CheckPreloadRules checks the worker's own state directory again after
+// package queries or staging a replacement. Either can take several seconds.
+func CheckPreloadRules(dir string) error {
+	if err := CheckPreloadState(dir, os.Geteuid()); err != nil {
+		return fmt.Errorf("%w: %w", errPreloadRulesUnreadable, err)
+	}
+	suppressed, err := state.SuppressedAt(dir, PreloadEntryFinding())
+	if err != nil {
+		return fmt.Errorf("%w: %w", errPreloadRulesUnreadable, err)
+	}
+	if suppressed {
+		return errPreloadSuppressed
+	}
+	return nil
 }
 
 // PreloadResult is what the worker did. Status is an action log result, or
@@ -87,6 +111,10 @@ type PreloadResult struct {
 	Disowned  []string `json:"disowned,omitempty"`  // removed, against the first answer
 	Off       []string `json:"off,omitempty"`       // not put back, without proof that no package owns them
 	Doubt     string   `json:"doubt,omitempty"`     // why other entries stay
+
+	// The daemon can see different rules by the time the reply arrives.
+	Suppressed      bool `json:"suppressed,omitempty"`
+	RulesUnreadable bool `json:"rules_unreadable,omitempty"`
 }
 
 // preloadSpans returns where each name in content starts and ends. Like the
@@ -286,6 +314,9 @@ func RemoveNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 func removeNewPreloadEntries(ctx context.Context, info platform.Info, req PreloadRequest, dryRun bool, rec *actionlog.Record) (PreloadResult, error) {
 	var result PreloadResult
 	if !dryRun {
+		if !req.RulesID.matches(req.RulesDir) {
+			return result, errWorkerRulesMismatch
+		}
 		lock, err := lockPreloadUndo(true)
 		if err != nil {
 			return result, err
@@ -337,6 +368,12 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 	}
 	if err = ctx.Err(); err != nil {
 		return result, err
+	}
+	if req.RulesDir != "" {
+		if err = CheckPreloadRules(req.RulesDir); err != nil {
+			return result, err
+		}
+		plan.rulesDir = req.RulesDir
 	}
 	// Named after its content, so a file that keeps coming back leaves one copy.
 	saved := preloadCopyName(content)
@@ -532,6 +569,7 @@ func (plan preloadPlan) unchanged(name string) bool {
 }
 
 type preloadPlan struct {
+	rulesDir  string   // only removals need permission, never a rollback
 	base      []byte   // the list to take the entries from
 	left      []string // entries that stay, each with the reason
 	names     []string // entries no package owns
@@ -1052,6 +1090,13 @@ func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *o
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Saving the check waits on disk. A new suppression must prevent
+	// even a temporary removal. Restoring held entries needs no permission.
+	if plan.rulesDir != "" {
+		if err = CheckPreloadRules(plan.rulesDir); err != nil {
+			return nil, err
+		}
+	}
 	if entry.Mode().IsRegular() {
 		restore, unlockErr := unlockFile(file)
 		if unlockErr != nil {
@@ -1186,6 +1231,7 @@ var runPreloadWorker = func(ctx context.Context, cfg *config.Config, req Preload
 
 func launchPreloadWorker(ctx context.Context, binary string, cfg *config.Config, lookPath systemdrun.LookPathFunc, run systemdrun.InputRunnerFunc, req PreloadRequest) (PreloadResult, error) {
 	var result PreloadResult
+	req.RulesID = rulesID(suppressionDir(cfg))
 	req.Known, req.Settled = encodedPreloadNames(req.Known), encodedPreloadNames(req.Settled)
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -1204,40 +1250,49 @@ func launchPreloadWorker(ctx context.Context, binary string, cfg *config.Config,
 // PreloadRemovalDue reports whether the file has a new entry that can be
 // removed now, or one whose owner nobody confirmed. The response to a finding
 // can have left it: the library was not there yet, or the package system did
-// not answer.
-func PreloadRemovalDue(ctx context.Context, cfg *config.Config, st *state.Store) bool {
+// not answer. If unreadable rules prevent a retry, return the pause notice
+// here because the original finding need not fire again.
+func PreloadRemovalDue(ctx context.Context, cfg *config.Config, st *state.Store) (bool, *alert.Finding) {
 	return preloadRemovalDue(ctx, platform.Detect(), cfg, st)
 }
 
-func preloadRemovalDue(ctx context.Context, info platform.Info, cfg *config.Config, st *state.Store) bool {
-	if st == nil || ctx.Err() != nil || preloadCheckOpen() || CheckPreloadState(st.Directory(), hardeningUndoOwner) != nil {
-		return false
+func preloadRemovalDue(ctx context.Context, info platform.Info, cfg *config.Config, st *state.Store) (bool, *alert.Finding) {
+	if st == nil || ctx.Err() != nil || preloadCheckOpen() || checkPreloadBaseline(st.Directory(), hardeningUndoOwner) != nil {
+		return false, nil
 	}
 	_, content, fresh := unknownPreloadEntries(st)
 	if len(fresh) == 0 {
-		return false
+		return false, nil
 	}
-	rules, err := st.LoadSuppressionsChecked()
+	live := PreloadRemovalEnabled(cfg) && !cfg.AutoResponseDryRunEnabled()
+	var rules []state.SuppressionRule
+	err := checkPreloadStateFile(st.Directory(), "suppressions.json", hardeningUndoOwner)
+	if err == nil {
+		rules, err = st.LoadSuppressionsChecked()
+	}
 	if err != nil {
-		return false
+		if live {
+			return false, suppressionsPause(st.Directory(), err)
+		}
+		return false, nil
 	}
-	if !PreloadRemovalEnabled(cfg) || cfg.AutoResponseDryRunEnabled() || st.IsSuppressed(PreloadEntryFinding(), rules) {
+	if !live || st.IsSuppressed(PreloadEntryFinding(), rules) {
 		acceptPreloadSnapshot(st, content)
-		return false
+		return false, nil
 	}
 	if preloadPackages(info) == nil {
-		return false
+		return false, nil
 	}
 	// No package reply obtained with the entry loaded can make it due.
 	settled, _ := settledPreload(st, fresh)
 	for _, name := range fresh {
 		if !slices.Contains(settled, name) {
 			if _, why := judgePreload(name); why == "" {
-				return ctx.Err() == nil
+				return ctx.Err() == nil, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 // unknownPreloadEntries returns the recorded entries, the present content and

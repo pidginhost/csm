@@ -45,9 +45,9 @@ func TestRelayRetryWaitsForMinuteAcrossFindings(t *testing.T) {
 	q.now = q.now.Add(50 * time.Second)
 	id := q.sendLocked("usera", relayScript, relayClient)
 	f := alert.Finding{Check: "email_php_relay_abuse", Path: "volume", ScriptKey: "site-a.example:/form.php", CPUser: "usera", Timestamp: q.now}
-	q.af.Apply([]alert.Finding{f})
+	q.af.Apply(noRelayExemptions, []alert.Finding{f})
 	f.Path = "header"
-	q.af.Apply([]alert.Finding{f})
+	q.af.Apply(noRelayExemptions, []alert.Finding{f})
 	if q.tries[id] != 1 {
 		t.Fatalf("same message tried %d times without waiting", q.tries[id])
 	}
@@ -110,7 +110,7 @@ func TestRelayLocalSMTPNeverHoldsLocalSubmissions(t *testing.T) {
 	if err := json.Unmarshal(data, &replay); err != nil {
 		t.Fatal(err)
 	}
-	q.af.Apply(replay)
+	q.af.Apply(noRelayExemptions, replay)
 	if !replay[0].RelayFromNetwork || q.calls != 0 || len(q.af.holds) != 0 {
 		t.Fatal("stored SMTP advisory lost its provenance")
 	}
@@ -141,8 +141,11 @@ func TestRelayPendingSweepRechecksAttempt(t *testing.T) {
 	s := q.eng.scripts.load(f.ScriptKey, f.CPUser)
 	msgs, _ := s.activeMessages()
 	// The sweep took its snapshot just before dispatch handled a new finding.
-	q.af.Apply([]alert.Finding{f})
-	q.af.freezeHeld(t.Context(), heldMsg{activeMsg: msgs[0], s: s, f: &f}, 60, q.now)
+	q.af.Apply(noRelayExemptions, []alert.Finding{f})
+	owner := scriptOwner{script: f.ScriptKey, user: f.CPUser}
+	if more, err := q.af.freezeHeld(t.Context(), heldMsg{activeMsg: msgs[0], owner: owner, s: s, f: &f}, 60, q.now, noRelayExemptions); !more || err != nil {
+		t.Fatalf("stale snapshot stopped the sweep: %v", err)
+	}
 	if q.tries[id] != 1 {
 		t.Fatalf("stale snapshot caused %d attempts", q.tries[id])
 	}
@@ -161,7 +164,7 @@ func TestRelayFirstBatchSharesRate(t *testing.T) {
 		}
 		newest = append(newest, last)
 	}
-	q.af.Apply(q.found)
+	q.af.Apply(noRelayExemptions, q.found)
 	q.requireFrozen(true, newest...)
 	if q.calls != 2 {
 		t.Fatalf("got %d calls for two accounts, want 2", q.calls)

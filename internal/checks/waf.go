@@ -71,7 +71,8 @@ func runWHMAPI(onError readErrorFunc, args ...string) []byte {
 // and rules are up to date.
 func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
-	manageHost := cfg == nil || !cfg.ObserveMode()
+	dry, _ := ctx.Value(scanDryRunKey{}).(bool)
+	manageHost := !dry && (cfg == nil || !cfg.ObserveMode())
 
 	info := platform.Detect()
 

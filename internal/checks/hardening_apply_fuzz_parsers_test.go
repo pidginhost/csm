@@ -8,13 +8,21 @@ import (
 )
 
 func FuzzHardeningApplyRequest(f *testing.F) {
-	for _, seed := range []string{`{"category":"php"}`, `{"category":"ssh","names":["ssh_use_dns"]}`, `{"category":"os","names":null}`, `{"category":"os"}]`} {
+	id := string(rulesID("/state"))
+	for _, seed := range []string{`{"category":"php"}`, `{"category":"ssh","names":["ssh_use_dns"]}`, `{"category":"os","names":null}`, `{"category":"os"}]`, `{"category":"os","names":["os_sysctl_aslr"],"reapply":"` + id + `"}`, `{"category":"os","reapply":"` + id + `"}`} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, body string) {
 		req, err := ReadHardeningApplyRequest(strings.NewReader(body))
+		worker, workerErr := readHardeningApplyRequest(strings.NewReader(body), true)
+		if workerErr == nil && worker.reapply != "" && (err == nil || len(worker.Names) == 0) {
+			t.Fatal("scheduled repair accepted from HTTP or without a selection")
+		}
 		if err != nil {
 			return
+		}
+		if workerErr != nil || worker.reapply != "" || worker.Category != req.Category || !slices.Equal(worker.Names, req.Names) {
+			t.Fatal("manual selection changed at the worker boundary")
 		}
 		var wire struct {
 			Category string

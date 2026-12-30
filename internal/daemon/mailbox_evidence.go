@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/mail"
 	"os"
@@ -63,6 +64,7 @@ type mailboxSignal struct {
 	since   time.Time
 	detail  string
 	summary alert.Finding
+	source  *mailResponseSource
 }
 
 // mailboxEvidenceScore weighs each kind of sign once, whatever its repeats.
@@ -183,6 +185,19 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	}
 	addressID := evidenceAddressLock(activeMailBackend.name(), mailbox)
 	unlockAddress := lockMailResponse(addressID)
+	if s.source != nil {
+		defer func() {
+			if s.source.pause != nil {
+				out = append(out, *s.source.pause)
+			}
+		}()
+		// A release or suspension can hold this lock for a minute. Even
+		// one weak sign saved after that wait can suspend a mailbox later.
+		if s.source.check() != nil {
+			unlockAddress()
+			return nil
+		}
+	}
 	fresh := false
 	e, err := db.UpdateMailboxEvidence(mailbox, func(e *store.MailboxEvidence) {
 		expireMailboxEvidence(e, now)
@@ -205,7 +220,7 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 		return out
 	}
 
-	response := evidenceResponse{hasBackend: hostHasMailBackend(), id: addressID}
+	response := evidenceResponse{hasBackend: hostHasMailBackend(), id: addressID, source: s.source}
 	if response.hasBackend && cfg != nil && cfg.AutoResponse.Enabled && !cfg.AutoResponseDryRunEnabled() && cfg.SuspendMailboxesEnabled() {
 		response.id, response.ref, response.err = mailResponseTarget(mailbox)
 		if response.err != nil {
@@ -228,17 +243,20 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	if mailboxResponseReported(e) || !s.at.After(e.ClearedAt) || score < mailboxCompromiseScore {
 		return out
 	}
-	f, sendingHandled := response.finding(cfg, db, mailbox, e, score)
+	report := response.finding(cfg, db, mailbox, e, score)
+	if report.finding.Check != "" {
+		out = append(out, report.finding)
+	}
+	if report.pending {
+		return out
+	}
 	// A daemon restart between recording evidence and attempting the response
 	// must leave the next observation able to finish the incident.
 	if _, err := db.UpdateMailboxEvidence(mailbox, func(current *store.MailboxEvidence) {
 		current.ReportedAt = &now
-		current.SendingHandled = sendingHandled
+		current.SendingHandled = report.sendingHandled
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: marking mailbox incident for %s: %v\n", ts(), mailbox, err)
-	}
-	if f.Check != "" {
-		out = append(out, f)
 	}
 	return out
 }
@@ -343,6 +361,7 @@ type evidenceResponse struct {
 	id, ref    string
 	err        error
 	hasBackend bool
+	source     *mailResponseSource
 }
 
 // Older releases have a suspension record but no cutoff in the ledger.
@@ -412,10 +431,15 @@ func mailboxResponseReported(e store.MailboxEvidence) bool {
 	return e.ReportedAt != nil && (e.SendingHandled || !mailboxHasSendingEvidence(e))
 }
 
-// finding responds to evidence and describes the incident. An already
-// reported incident whose restrictions remain active needs no new finding.
-// The boolean says sending is handled, so later sends need no new response.
-func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox string, e store.MailboxEvidence, score int) (alert.Finding, bool) {
+type mailboxIncidentReport struct {
+	finding        alert.Finding
+	sendingHandled bool
+	pending        bool
+}
+
+// A rule saved after the sign was recorded can stop a suspension. The
+// incident still reaches dispatch, where its own rule governs customer standing.
+func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox string, e store.MailboxEvidence, score int) mailboxIncidentReport {
 	// Declaring the mailbox compromised withdraws its login standing in
 	// every response mode, as respondToCompromise does.
 	mailboxResponseStanding.Load().Revoke(mailbox)
@@ -437,9 +461,9 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 	if sending {
 		evidence = evidenceSending
 	}
-	sendingHandled := sending
+	report := mailboxIncidentReport{sendingHandled: sending}
 	var applied store.MailboxSuspension
-	c := mailboxCompromise{Subject: mailbox, Ref: r.ref, Check: "email_mailbox_compromise", Reason: reason, Evidence: evidence, At: latest}
+	c := mailboxCompromise{Subject: mailbox, Ref: r.ref, Check: "email_mailbox_compromise", Reason: reason, Evidence: evidence, At: latest, source: r.source}
 	var verb, todo string
 	switch {
 	case !r.hasBackend:
@@ -453,12 +477,18 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 		verb, todo = "Would suspend", "Mailbox suspension is off (auto_response.suspend_mailboxes). Change the mailbox password now."
 	default:
 		result := mailResponseResult{err: r.err}
-		if r.err == nil {
+		if err := r.source.check(); err != nil {
+			result.err = err
+		} else if r.err == nil {
 			result = applyMailResponse(db, r.id, c)
 		}
 		applied = result.record
-		sendingHandled = sending || result.stopped
+		report.sendingHandled = sending || result.stopped
 		switch {
+		case errors.Is(result.err, errMailSuppressed):
+			// A later observation may finish the response after repair.
+			report.pending = true
+			verb, todo = "Would suspend", "Automatic mailbox changes are paused. Change the mailbox password now."
 		case result.withheld != "":
 			verb = "Would suspend"
 			todo = fmt.Sprintf("Mailbox suspension is paused for %s after %d suspensions in the last hour. Change the mailbox password now.", result.withheld, mailboxSuspensionsPerHour)
@@ -472,7 +502,7 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 			}
 		case result.stopped:
 			if e.ReportedAt != nil {
-				return alert.Finding{}, true
+				return report
 			}
 			verb, todo = "Already restricted", "The mailbox or its account is already restricted. Review the existing restrictions and change the mailbox password."
 		default:
@@ -519,5 +549,6 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 	if tenant != "" {
 		f[0].TenantID = tenant
 	}
-	return f[0], sendingHandled
+	report.finding = f[0]
+	return report
 }

@@ -15,10 +15,12 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/processhandle"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 var signalAFAlgProcess = processhandle.Signal
@@ -36,26 +38,52 @@ var signalAFAlgProcess = processhandle.Signal
 //
 // Refuses to act on PID 0/1 to avoid catastrophic mistakes if the parser
 // ever returns something unexpected.
-func reactToAFAlgEvent(cfg *config.Config, ev checks.AFAlgEvent) {
-	// The backends hold the startup config, which a reload replaces.
+func reactToAFAlgEvent(cfg *config.Config, ev checks.AFAlgEvent, alertCh chan<- alert.Finding) {
+	// A reload changes the kill setting but does not reopen the state store.
+	startup := cfg
 	if live := config.Active(); live != nil {
 		cfg = live
 	}
 	if cfg == nil || !cfg.AutoResponse.CopyFailKillProcess {
 		return
 	}
-	pid, err := strconv.Atoi(ev.PID)
-	if err != nil || pid <= 1 {
+	pid, parseErr := strconv.Atoi(ev.PID)
+	if parseErr != nil || pid <= 1 {
+		return
+	}
+	dir := cfg.StatePath
+	if startup != nil {
+		dir = startup.StatePath
+	}
+	// Neither live backend verifies a host program path. As for the
+	// detection itself, only a check-wide suppression can apply.
+	source := alert.Finding{Check: "af_alg_socket_use"}
+	maySignal := func() error {
+		suppressed, err := state.SuppressedAt(dir, source)
+		if err != nil {
+			// The kernel monitor coalesces detections and dispatch may
+			// see repaired rules. Report the pause at the failed read.
+			policy := *cfg
+			policy.Suppressions.RulesDir = dir
+			paused := checks.SuppressionsPause(&policy, err, []alert.Finding{source})
+			if paused != nil && !alert.TryEnqueue(alertCh, *paused) {
+				checks.ReleaseSuppressionPause(&policy, *paused)
+			}
+			return fmt.Errorf("reading suppressions: %w", err)
+		}
+		if suppressed {
+			return errors.New("AF_ALG reaction suppressed")
+		}
+		return nil
+	}
+	if maySignal() != nil {
 		return
 	}
 	refused := false
-	err = signalAFAlgProcess(context.Background(), pid, unix.SIGKILL, func() error {
-		_, valid, reason := afAlgKillTarget(ev)
-		if !valid {
-			refused = true
-			return fmt.Errorf("refusing to kill: %s", reason)
-		}
-		return nil
+	err := signalAFAlgProcess(context.Background(), pid, unix.SIGKILL, func() error {
+		err := verifyAFAlgSignal(ev, maySignal)
+		refused = err != nil
+		return err
 	})
 	rec := actionlog.Record{Op: "respond.kill_process", Target: "pid " + strconv.Itoa(pid), Actor: actionlog.Daemon, ActorDetail: ev.Exe, Reason: "AF_ALG socket open", Result: actionlog.Applied}
 	if err != nil {
@@ -77,6 +105,18 @@ func reactToAFAlgEvent(cfg *config.Config, ev checks.AFAlgEvent) {
 	csmlog.Info("af_alg react: killed offending process",
 		"pid", pid, "exe", ev.Exe, "uid", ev.UID, "comm", ev.Comm,
 	)
+}
+
+func verifyAFAlgSignal(ev checks.AFAlgEvent, maySignal func() error) error {
+	// A process can change its executable or credentials while we wait
+	// for the rules on disk, even with its PID pinned.
+	if err := maySignal(); err != nil {
+		return err
+	}
+	if _, valid, reason := afAlgKillTarget(ev); !valid {
+		return fmt.Errorf("refusing to kill: %s", reason)
+	}
+	return nil
 }
 
 // afAlgKillTarget reports whether ev still names the process it described, and

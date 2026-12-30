@@ -457,14 +457,14 @@ func TestPreloadRecheckAcceptsSuppressedMissingEntry(t *testing.T) {
 	if err := st.SaveSuppressions([]state.SuppressionRule{{Check: "sensitive_file_modified", PathPattern: h.file}}); err != nil {
 		t.Fatal(err)
 	}
-	if PreloadRemovalDue(t.Context(), preloadCfg(), st) {
+	if due, paused := PreloadRemovalDue(t.Context(), preloadCfg(), st); due || paused != nil {
 		t.Fatal("due with suppression")
 	}
 	if err := st.SaveSuppressions(nil); err != nil {
 		t.Fatal(err)
 	}
 	h.library(t, "later.so")
-	if PreloadRemovalDue(t.Context(), preloadCfg(), st) {
+	if due, paused := PreloadRemovalDue(t.Context(), preloadCfg(), st); due || paused != nil {
 		t.Error("did not accept the suppressed entry")
 	}
 }

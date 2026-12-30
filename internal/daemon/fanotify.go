@@ -3597,6 +3597,7 @@ func (fm *FileMonitor) sendAlert(severity alert.Severity, check, message, detail
 func (fm *FileMonitor) enqueueFinding(finding alert.Finding) bool {
 	fm.siteRoots.BindFinding(&finding)
 	if !alert.TryEnqueue(fm.alertCh, finding) {
+		checks.ReleaseSuppressionPause(fm.currentCfg(), finding)
 		atomic.AddInt64(&fm.droppedAlerts, 1)
 		return false
 	}

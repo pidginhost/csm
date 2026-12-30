@@ -1984,25 +1984,35 @@ type SuppressionRule struct {
 // LoadSuppressions reads suppression rules from disk to filter findings.
 // Unreadable rules filter nothing; each new failure is logged once.
 func (s *Store) LoadSuppressions() []SuppressionRule {
+	rules, _ := s.SuppressionsForResponse()
+	return rules
+}
+
+// SuppressionsForResponse is LoadSuppressions for a caller that also changes
+// the host. After an error it may still show alerts, but any finding could
+// have a rule, so it must not act on one.
+func (s *Store) SuppressionsForResponse() ([]SuppressionRule, error) {
 	rules, err := s.LoadSuppressionsChecked()
 	if err == nil {
 		s.suppressReadErr.Store(nil)
-		return rules
+		return rules, nil
 	}
 	msg := err.Error()
 	if last := s.suppressReadErr.Swap(&msg); last == nil || *last != msg {
 		fmt.Fprintf(os.Stderr, "state: cannot read suppressions.json, showing suppressed findings: %v\n", err)
 	}
-	return nil
+	return nil, err
 }
 
 // LoadSuppressionsChecked distinguishes an absent rule set from an unreadable
 // one for operations that must leave the host alone on a read error.
 func (s *Store) LoadSuppressionsChecked() ([]SuppressionRule, error) {
 	path := filepath.Join(s.path, "suppressions.json")
-	// Only an absent entry means no rules. A dangling link is a read error.
+	// Only an absent entry in an available directory means no rules. A
+	// dangling link or a lost state directory must stop automatic changes.
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
-		return nil, nil
+		_, dirErr := os.Stat(filepath.Dir(path))
+		return nil, dirErr
 	} else if err != nil {
 		return nil, err
 	}

@@ -41,9 +41,36 @@ func AutoRespondDBMalware(cfg *config.Config, findings []alert.Finding) []alert.
 	return AutoRespondDBMalwareWithPolicy(cfg, findings, nil)
 }
 
+// Database reads and backups can outlast the rule snapshot at dispatch.
+// Once a write is refused, leave the rest of that response alone. Manual
+// database commands have no automatic response policy.
+type dbWritePolicy struct {
+	cfg     *config.Config
+	finding alert.Finding
+	stopped bool
+	paused  *alert.Finding
+}
+
+func (p *dbWritePolicy) mayWrite() bool {
+	if p == nil {
+		return true
+	}
+	if !p.stopped {
+		p.stopped, p.paused = readResponseRules(suppressionDir(p.cfg)).suppressed(&p.finding, "")
+	}
+	return !p.stopped
+}
+
+func (p *dbWritePolicy) appendPause(actions []alert.Finding) []alert.Finding {
+	if p.paused != nil {
+		return append(actions, *p.paused)
+	}
+	return actions
+}
+
 // AutoRespondDBMalwareWithPolicy reports session addresses whether or not it
-// may edit a database or revoke sessions. A nil policy permits both; callers
-// with suppressions supply a per-finding remediation decision.
+// may edit a database or revoke sessions. A caller's policy can veto the
+// response, and the current rules can still stop it after a slow query.
 func AutoRespondDBMalwareWithPolicy(cfg *config.Config, findings []alert.Finding, canRemediate func(alert.Finding) bool) []alert.Finding {
 	if !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanDatabase {
 		return nil
@@ -65,7 +92,7 @@ func AutoRespondDBMalwareWithPolicy(cfg *config.Config, findings []alert.Finding
 			if !remediate {
 				continue
 			}
-			acts := handleMaliciousDBObject(f)
+			acts := handleMaliciousDBObject(cfg, f)
 			actions = append(actions, acts...)
 		}
 	}
@@ -76,7 +103,7 @@ func AutoRespondDBMalwareWithPolicy(cfg *config.Config, findings []alert.Finding
 // dbDropObjectFn is the seam through which handleMaliciousDBObject performs
 // the backup-then-DROP. Overridden in tests so the routing and action
 // emission can be exercised without a live MySQL server.
-var dbDropObjectFn = DBDropObject
+var dbDropObjectFn = dbDropObject
 
 // handleMaliciousDBObject auto-cleans a confirmed malicious stored database
 // object (trigger/event/procedure/function). Detection always fires; the
@@ -85,7 +112,7 @@ var dbDropObjectFn = DBDropObject
 // (db_malicious_<kind>); account/schema/name come from the finding details.
 // DBDropObject records a SHOW CREATE backup in bbolt before dropping, so the
 // action is reversible.
-func handleMaliciousDBObject(f alert.Finding) []alert.Finding {
+func handleMaliciousDBObject(cfg *config.Config, f alert.Finding) []alert.Finding {
 	kind := maliciousDBObjectKind(f.Check)
 	if kind == "" {
 		return nil
@@ -98,7 +125,14 @@ func handleMaliciousDBObject(f alert.Finding) []alert.Finding {
 		return nil
 	}
 
-	res := dbDropObjectFn(account, schema, kind, name, false)
+	policy := &dbWritePolicy{cfg: cfg, finding: f}
+	if !policy.mayWrite() {
+		return policy.appendPause(nil)
+	}
+	res := dbDropObjectFn(account, schema, kind, name, false, policy)
+	if policy.stopped {
+		return policy.appendPause(nil)
+	}
 	if !res.Success {
 		return []alert.Finding{{
 			Severity:  alert.Warning,
@@ -253,7 +287,8 @@ func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSit
 
 	// 2. Revoke sessions only for users with suspicious IPs.
 	// This preserves the site admin's session if they're on an infra IP.
-	revoked, failed, revokeErr := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
+	policy := &dbWritePolicy{cfg: cfg, finding: f}
+	revoked, failed, revokeErr := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs, policy)
 	if readErr != nil || revokeErr != nil {
 		actions = append(actions, sessionReadFailure(dbName))
 	}
@@ -270,7 +305,11 @@ func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSit
 	}
 
 	// 3. Back up the original value, then clean the malicious content.
-	if err := backupAndCleanOption(creds, site.tablePrefix, optionName, fullValue, maliciousURL); err != nil {
+	err := backupAndCleanOption(creds, site.tablePrefix, optionName, fullValue, maliciousURL, policy)
+	if policy.stopped {
+		return policy.appendPause(actions)
+	}
+	if err != nil {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
 			Check:     "auto_response",
@@ -343,7 +382,8 @@ func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingS
 		return actions, readErr
 	}
 
-	revoked, failed, revokeErr := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
+	policy := &dbWritePolicy{cfg: cfg, finding: f}
+	revoked, failed, revokeErr := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs, policy)
 	if revoked > 0 {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -356,7 +396,7 @@ func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingS
 		actions = append(actions, sessionRevokeFailure(failed, dbName))
 	}
 
-	return actions, errors.Join(readErr, revokeErr)
+	return policy.appendPause(actions), errors.Join(readErr, revokeErr)
 }
 
 func sessionReadFailure(dbName string) alert.Finding {
@@ -994,7 +1034,7 @@ func extractSuspiciousSessionIPs(creds wpDBCreds, prefix string, infraIPs []stri
 // sessions contain non-infra, non-private IPs. Returns the count of users
 // revoked and the IDs of those the database refused to change, or an error
 // when the sessions could not be read.
-func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string) (revoked int, failed []string, err error) {
+func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string, policy *dbWritePolicy) (revoked int, failed []string, err error) {
 	// Get user IDs with active sessions.
 	query := fmt.Sprintf(
 		"SELECT user_id, meta_value FROM %susermeta WHERE meta_key='session_tokens' AND meta_value != ''",
@@ -1041,6 +1081,9 @@ func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string
 		}
 
 		if hasSuspicious {
+			if !policy.mayWrite() {
+				break
+			}
 			revokeQuery := fmt.Sprintf(
 				"UPDATE %susermeta SET meta_value='' WHERE user_id=%s AND meta_key='session_tokens'",
 				prefix, userID)
@@ -1058,7 +1101,7 @@ func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string
 // backupAndCleanOption saves the original value to a backup option, then
 // removes malicious script injections from the option value. The error says
 // why the option was left as it is.
-func backupAndCleanOption(creds wpDBCreds, prefix, optionName, originalValue, maliciousURL string) error {
+func backupAndCleanOption(creds wpDBCreds, prefix, optionName, originalValue, maliciousURL string, policy *dbWritePolicy) error {
 	if maliciousURL == "" {
 		return errors.New("no malicious script found")
 	}
@@ -1067,7 +1110,7 @@ func backupAndCleanOption(creds wpDBCreds, prefix, optionName, originalValue, ma
 	if refusal != "" {
 		return errors.New(strings.ToLower(refusal))
 	}
-	_, err := writeCleanOption(creds, prefix, optionName, originalValue, cleaned)
+	_, err := writeCleanOption(creds, prefix, optionName, originalValue, cleaned, policy)
 	return err
 }
 
@@ -1094,7 +1137,7 @@ func (c wpDBCreds) siteLogin() mysqlclient.Creds {
 
 var execSiteWrite = mysqlclient.PerAccountExec
 
-func writeCleanOption(creds wpDBCreds, prefix, name, before, after string) (string, error) {
+func writeCleanOption(creds wpDBCreds, prefix, name, before, after string, policy *dbWritePolicy) (string, error) {
 	ctx := creds.queryCtx
 	if ctx == nil {
 		ctx = context.Background()
@@ -1104,12 +1147,18 @@ func writeCleanOption(creds wpDBCreds, prefix, name, before, after string) (stri
 	suffix := "_" + rand.Text()
 	backupName := backupPrefix + name[:min(len(name), 191-len(backupPrefix)-len(suffix))] + suffix
 	insert := "INSERT INTO " + prefix + "options (option_name, option_value, autoload) VALUES (?, ?, 'no')"
+	if !policy.mayWrite() {
+		return "", errors.New("database response suppressed")
+	}
 	if _, err := execSiteWrite(ctx, conn, insert, backupName, before); err != nil {
 		return "", errors.New("failed to back up option")
 	}
 	// A concurrent WordPress update wins, even if the option's collation
 	// considers its new value equal to the one we previewed.
 	update := "UPDATE " + prefix + "options SET option_value=? WHERE option_name=? AND BINARY option_value=?"
+	if !policy.mayWrite() {
+		return backupName, errors.New("database response suppressed")
+	}
 	rows, err := execSiteWrite(ctx, conn, update, after, name, before)
 	if err != nil {
 		return backupName, errors.New("failed to write cleaned option")

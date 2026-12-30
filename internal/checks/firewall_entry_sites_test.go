@@ -132,7 +132,7 @@ var nonFirewallReferences = map[string]map[string]string{
 	"internal/antispam/worker/handle.go:handle":                                               {"t.Apply": "anti-spam settings transaction"},
 	"internal/central/pull.go:Client.pullOnce":                                                {"held.Apply": "central list diff"},
 	"internal/daemon/control_handlers_incidents.go:ControlListener.handleIncidentsBulkStatus": {"args.Apply": "boolean request field"},
-	"internal/daemon/daemon.go:Daemon.dispatchBatch":                                          {"d.autoFreezer.Apply": "mail queue freezer"},
+	"internal/daemon/daemon.go:Daemon.dispatchFindings":                                       {"freezer.Apply": "mail queue freezer"},
 	"internal/mailfwd/adapter/service.go:eximMutation.applyTo":                                {"target.Apply": "Exim configuration adapter"},
 	"internal/mailfwd/guard/reconciler.go:Reconciler.Reconcile":                               {"r.Guard.Apply": "mail forwarding policy"},
 	"internal/webui/firewall_rollback_api.go:Server.apiFirewallTentativeApply":                {"mgr.Apply": "configuration rollback manager"},

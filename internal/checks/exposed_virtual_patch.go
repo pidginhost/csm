@@ -222,6 +222,9 @@ func virtualPatchExposedFile(filePath string, deny htaccessDenyFunc) Remediation
 
 	block := buildDenyBlock(name, dirDeny)
 	reverted, err := deny(dir, pinned, block)
+	if errors.Is(err, errFileResponseSuppressed) {
+		return RemediationResult{}
+	}
 	primaryChanged := err == nil
 	if err != nil && !errors.Is(err, errVirtualPatchAlreadyApplied) {
 		return RemediationResult{Error: err.Error()}
@@ -266,6 +269,10 @@ func virtualPatchExposedFile(filePath string, deny htaccessDenyFunc) Remediation
 // block is already present, keeping a restorable pre-patch copy. It reports
 // whether an earlier CSM block had been removed or damaged in that file.
 func applyHtaccessDeny(dir string, pinned *safepath.Dir, block []byte) (bool, error) {
+	return applyHtaccessDenyWithPolicy(dir, pinned, block, nil)
+}
+
+func applyHtaccessDenyWithPolicy(dir string, pinned *safepath.Dir, block []byte, canCommit func() bool) (bool, error) {
 	htaccess, state, newContent, err := planHtaccessDeny(dir, pinned, block, nil)
 	if err != nil {
 		return false, err
@@ -292,6 +299,11 @@ func applyHtaccessDeny(dir string, pinned *safepath.Dir, block []byte) (bool, er
 	}
 	if virtualPatchBeforeCommitForTest != nil {
 		virtualPatchBeforeCommitForTest(htaccess, filepath.Join(dir, tmp))
+	}
+	// The operator may have saved a rule while the backup was syncing.
+	if canCommit != nil && !canCommit() {
+		removeVirtualPatchTemp(pinned, tmp, tempState)
+		return false, errFileResponseSuppressed
 	}
 	if err := commitVirtualPatchTemp(dir, pinned, tmp, state, tempState); err != nil {
 		removeVirtualPatchTemp(pinned, tmp, tempState)
@@ -359,7 +371,7 @@ func denyArchiveExtensionInParent(dir string, pinned *safepath.Dir, deny htacces
 			return true, fmt.Sprintf("re-applied the durable %s deny under %s", ext, parent)
 		}
 		return true, fmt.Sprintf("also denied %s under %s", ext, parent)
-	case errors.Is(err, errVirtualPatchAlreadyApplied):
+	case errors.Is(err, errVirtualPatchAlreadyApplied), errors.Is(err, errFileResponseSuppressed):
 		return false, ""
 	default:
 		return false, fmt.Sprintf("durable %s deny in %s could not be written: %v", ext, filepath.Join(parent, ".htaccess"), err)
@@ -857,15 +869,15 @@ func parseVirtualPatchMode(value string) (os.FileMode, error) {
 // deny rule for each virtual-patchable web_exposed_* finding, deduplicated by
 // path. It returns one auto_response action finding per file.
 func VirtualPatchExposedFindings(_ *config.Config, findings []alert.Finding, apply bool) []alert.Finding {
-	return virtualPatchFindings(findings, apply, false)
+	return virtualPatchFindings(findings, apply, nil)
 }
 
-func virtualPatchFindings(findings []alert.Finding, apply, alertPreview bool) []alert.Finding {
+func virtualPatchFindings(findings []alert.Finding, apply bool, auto *config.Config) []alert.Finding {
 	planned := make(map[string][]byte)
 	var actions []alert.Finding
 	seen := make(map[string]struct{})
-	for _, f := range findings {
-		if !isVirtualPatchableExposedCheck(f.Check) {
+	for i, f := range findings {
+		if !isVirtualPatchableExposedCheck(f.Check) || auto != nil && f.Check == "web_exposed_sample_sql" {
 			continue
 		}
 		path := f.FilePath
@@ -878,10 +890,27 @@ func virtualPatchFindings(findings []alert.Finding, apply, alertPreview bool) []
 		if _, ok := seen[path]; ok {
 			continue
 		}
+		deny := applyHtaccessDeny
+		if auto != nil {
+			allowed := func() bool {
+				if skipResponse(auto, &findings[i], path, &actions) {
+					// Cancellation leaves independent checks on this path eligible.
+					delete(seen, path)
+					return false
+				}
+				return true
+			}
+			if !allowed() {
+				continue
+			}
+			deny = func(dir string, pinned *safepath.Dir, block []byte) (bool, error) {
+				return applyHtaccessDenyWithPolicy(dir, pinned, block, allowed)
+			}
+		}
 		seen[path] = struct{}{}
 
 		if !apply {
-			res, diff := previewVirtualPatchExposedFile(path, planned, alertPreview)
+			res, diff := previewVirtualPatchExposedFile(path, planned, auto != nil)
 			switch {
 			case res.Error == virtualPatchAlreadyApplied:
 			case res.Error != "":
@@ -908,7 +937,7 @@ func virtualPatchFindings(findings []alert.Finding, apply, alertPreview bool) []
 			continue
 		}
 
-		res := VirtualPatchExposedFile(path)
+		res := virtualPatchExposedFile(path, deny)
 		switch {
 		case res.Success && res.Reverted:
 			actions = append(actions, alert.Finding{
@@ -948,11 +977,5 @@ func AutoVirtualPatchExposedFiles(cfg *config.Config, findings []alert.Finding) 
 	if cfg == nil || !cfg.AutoResponse.Enabled || cfg.VirtualPatchMode() != config.VirtualPatchAuto {
 		return nil
 	}
-	autoEligible := make([]alert.Finding, 0, len(findings))
-	for _, finding := range findings {
-		if finding.Check != "web_exposed_sample_sql" {
-			autoEligible = append(autoEligible, finding)
-		}
-	}
-	return virtualPatchFindings(autoEligible, !cfg.AutoResponseDryRunEnabled(), true)
+	return virtualPatchFindings(findings, !cfg.AutoResponseDryRunEnabled(), cfg)
 }

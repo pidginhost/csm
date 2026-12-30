@@ -63,6 +63,21 @@ var autoQuarantineChecks = map[string]bool{
 var signalProcess = processhandle.Signal
 var errProcessNotEligible = errors.New("process is no longer eligible for termination")
 
+// ResponseConfig keeps suppression reads in the open store. A reload can
+// name a different state directory before the next restart.
+func ResponseConfig(cfg *config.Config, st *state.Store) *config.Config {
+	if cfg == nil || st == nil || suppressionDir(cfg) == st.Directory() {
+		return cfg
+	}
+	local := *cfg
+	local.Suppressions.RulesDir = st.Directory()
+	return &local
+}
+
+func suppressionDir(cfg *config.Config) string {
+	return cmp.Or(cfg.Suppressions.RulesDir, cfg.StatePath)
+}
+
 // AutoKillProcesses kills processes that match critical findings.
 // Only targets: fake kernel threads, shells controlled over the network,
 // GSocket processes, PHP workers running a script from a suspicious path,
@@ -99,6 +114,10 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 		// A scan hands its findings to alert delivery, which must not
 		// signal the same process again.
 		findings[i].AutoProcessResponseEvaluated = true
+		maySignal := func() bool { return !skipResponse(cfg, &findings[i], "", &actions) }
+		if !maySignal() {
+			continue
+		}
 
 		if f.Check == RemovedFileRestoredCheck || f.Check == DetachedWebProcessCheck {
 			// The parents go first so a loop cannot start another writer.
@@ -120,7 +139,7 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 					// Read again after the ancestry walk, which can span an exec.
 					return !detached || isShellProcess(strconv.Itoa(pid), exe)
 				}
-				if action, uid, ok := killFindingProcess(ctx, f, pid, allow); ok {
+				if action, uid, ok := killFindingProcess(ctx, f, pid, maySignal, allow); ok {
 					killed[pid] = true
 					actions = append(actions, action)
 					stoppedUID = cmp.Or(stoppedUID, uid)
@@ -152,7 +171,7 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 				scripts.judge(pid, cmdline)
 			}
 		}
-		if action, _, ok := killFindingProcess(ctx, f, pidInt, func(exe string) bool {
+		if action, _, ok := killFindingProcess(ctx, f, pidInt, maySignal, func(exe string) bool {
 			// A reverse shell runs the system's own shell, so what it is
 			// connected to decides, not where the program is installed.
 			if f.Check == "suspicious_process" && strings.HasPrefix(f.Message, remoteShellMessage) {
@@ -192,7 +211,7 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 // captured handle, that it is still a non-root process with an executable
 // allowExe accepts that started before the finding. It returns the action
 // and the uid it verified.
-func killFindingProcess(ctx context.Context, f alert.Finding, pidInt int, allowExe func(string) bool) (alert.Finding, string, bool) {
+func killFindingProcess(ctx context.Context, f alert.Finding, pidInt int, maySignal func() bool, allowExe func(string) bool) (alert.Finding, string, bool) {
 	pid := strconv.Itoa(pidInt)
 	var uid, exe string
 	err := signalProcess(ctx, pidInt, syscall.SIGKILL, func() error {
@@ -200,9 +219,9 @@ func killFindingProcess(ctx context.Context, f alert.Finding, pidInt int, allowE
 		if uid == "0" || uid == "" || exe == "" || !processStartedBefore(pid, f.Timestamp) || !allowExe(exe) {
 			return errProcessNotEligible
 		}
-		// Checking the connection can span a process table walk. A pidfd
-		// pins the process but cannot prevent an exec or credential change.
-		if getProcessExe(pid) != exe || getProcessUID(pid) != uid {
+		// Verification can span a process table walk. Refresh the rules
+		// before the final identity check since the read can also wait.
+		if !maySignal() || getProcessExe(pid) != exe || getProcessUID(pid) != uid {
 			return errProcessNotEligible
 		}
 		return nil
@@ -255,41 +274,81 @@ func recordKillAction(f *alert.Finding, pid, exe string, err error) {
 	actionlog.Write(rec)
 }
 
-const unreadableSuppressionsNote = "Automatic quarantine skipped because CSM cannot read suppression rules"
+const unreadableSuppressionsNote = "Automatic response skipped because CSM cannot read suppression rules"
 
-type quarantineRules struct {
+type responseRules struct {
 	dir     string
 	matches func(alert.Finding) bool
 	err     error
 }
 
-func readQuarantineRules(dir string) quarantineRules {
+func readResponseRules(dir string) responseRules {
 	matches, err := state.SuppressionMatcherAt(dir)
-	return quarantineRules{dir, matches, err}
+	return responseRules{dir, matches, err}
 }
 
 // A caller can supply the path separately or recover it from a message.
 // Check the reported finding and the path used to group file responses.
-func (rules quarantineRules) matchesFile(f alert.Finding, path string) bool {
+func (rules responseRules) matchesFile(f alert.Finding, path string) bool {
 	if rules.matches(f) {
 		return true
 	}
 	target := filepath.Clean(path)
-	return target != f.FilePath && rules.matches(alert.Finding{Check: f.Check, FilePath: target})
+	return path != "" && target != f.FilePath && rules.matches(alert.Finding{Check: f.Check, FilePath: target})
 }
 
-func (rules quarantineRules) suppressed(f *alert.Finding, path string) (bool, *alert.Finding) {
+func (rules responseRules) suppressed(f *alert.Finding, path string) (bool, *alert.Finding) {
 	if rules.err == nil {
 		return rules.matchesFile(*f, path), nil
 	}
 	if !strings.Contains(f.Context, unreadableSuppressionsNote) {
 		f.Context = strings.TrimSpace(f.Context + "\n" + unreadableSuppressionsNote)
 	}
-	paused := fileResponseNotice(rules.dir, fileResponseNow(), "suppressions", "", "Automatic quarantine is paused because CSM cannot read the suppression rules. Repair suppressions.json in the state directory; detection continues.")
+	return true, suppressionsPause(rules.dir, rules.err)
+}
+
+// A batch can take minutes to reach a target. Check the current rules at
+// the action as well as filtering the original batch for notification.
+func skipResponse(cfg *config.Config, f *alert.Finding, path string, actions *[]alert.Finding) bool {
+	skip, paused := readResponseRules(suppressionDir(cfg)).suppressed(f, path)
 	if paused != nil {
-		csmlog.Warn("suppression rules unreadable", "err", rules.err)
+		*actions = append(*actions, *paused)
 	}
-	return true, paused
+	return skip
+}
+
+// SuppressionsPause reports, at most once an hour, that responses to
+// findings wait for readable suppression rules.
+func SuppressionsPause(cfg *config.Config, err error, findings []alert.Finding) *alert.Finding {
+	if err == nil || cfg == nil || cfg.ObserveMode() {
+		return nil
+	}
+	// The optional AF_ALG signal has its own switch.
+	if !cfg.AutoResponse.Enabled && (!cfg.AutoResponse.CopyFailKillProcess || !slices.ContainsFunc(findings, func(f alert.Finding) bool { return f.Check == "af_alg_socket_use" })) {
+		return nil
+	}
+	// Maintenance continues without readable rules. Its reports and
+	// action results must leave the notice for a response that can pause.
+	// YARA matches and their separately queued summaries only need review.
+	if len(findings) > 0 && !slices.ContainsFunc(findings, func(f alert.Finding) bool {
+		switch f.Check {
+		case "auto_response", "mail_auth_backend_degraded", "af_alg_enforcement_corrected":
+			return false
+		}
+		return !slices.Contains(runnerFindingNames["waf_status"], f.Check) &&
+			!yaraMatchChecks[f.Check] && !IsDerivedCorrelationCheck(f.Check)
+	}) {
+		return nil
+	}
+	return suppressionsPause(suppressionDir(cfg), err)
+}
+
+func suppressionsPause(dir string, err error) *alert.Finding {
+	paused := fileResponseNotice(dir, fileResponseNow(), "suppressions", "", "CSM cannot read the suppression rules. Automatic responses to file, process, database and some mail findings are paused. Repair suppressions.json in the state directory. Detection and IP blocking continue.")
+	if paused != nil {
+		csmlog.Warn("suppression rules unreadable", "err", err)
+	}
+	return paused
 }
 
 // A PHP verdict can reach dispatch while the watcher is still waiting for
@@ -322,7 +381,7 @@ func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, inf
 		defer unlock()
 		if event.Load() {
 			// This detector may have been suppressed while it waited.
-			rules := readQuarantineRules(cfg.StatePath)
+			rules := readResponseRules(suppressionDir(cfg))
 			f.AutoFileResponseEvaluated = rules.err == nil && !rules.matchesFile(*f, path)
 			return nil, false
 		}
@@ -335,7 +394,7 @@ func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, inf
 			return err
 		}
 		if !yaraMatchChecks[f.Check] {
-			if suppressed, pause := readQuarantineRules(cfg.StatePath).suppressed(f, path); suppressed {
+			if suppressed, pause := readResponseRules(suppressionDir(cfg)).suppressed(f, path); suppressed {
 				notice = pause
 				return errFileResponseSuppressed
 			}
@@ -348,7 +407,12 @@ func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, inf
 	if event != nil {
 		event.Store(f.AutoFileResponseEvaluated)
 	}
-	return cmp.Or(paused, notice), f.AutoFileResponseEvaluated
+	// Inline callers can deliver only one notice. A failed refund must
+	// not swallow the shared suppression warning for the entire hour.
+	if notice != nil && paused != nil {
+		notice.Details += "\n" + paused.Details
+	}
+	return cmp.Or(notice, paused), f.AutoFileResponseEvaluated
 }
 
 // AutoQuarantineFiles moves malicious files to quarantine directory.
@@ -396,9 +460,9 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			}
 		}
 		// Earlier responses can wait on disk while the operator saves new rules.
-		var rules quarantineRules
+		var rules responseRules
 		if !yara {
-			rules = readQuarantineRules(cfg.StatePath)
+			rules = readResponseRules(suppressionDir(cfg))
 			if suppressed, paused := rules.suppressed(&findings[i], path); suppressed {
 				if paused != nil {
 					actions = append(actions, *paused)
@@ -602,7 +666,7 @@ func AutoFixPermissions(cfg *config.Config, findings []alert.Finding) (actions [
 		return nil, nil
 	}
 
-	for _, f := range findings {
+	for i, f := range findings {
 		switch f.Check {
 		case "world_writable_php", "group_writable_php":
 		default:
@@ -610,11 +674,13 @@ func AutoFixPermissions(cfg *config.Config, findings []alert.Finding) (actions [
 		}
 
 		path := selectFindingPath(f.Message, f.FilePath)
-		if path == "" {
+		if path == "" || skipResponse(cfg, &findings[i], path, &actions) {
 			continue
 		}
 
-		result, oldMode := SiteTarget{}.fixPermissions(path, f.Check)
+		result, oldMode := SiteTarget{}.fixPermissionsIf(path, f.Check, func(resolved string) bool {
+			return !skipResponse(cfg, &findings[i], resolved, &actions)
+		})
 		if !result.Success {
 			continue
 		}
@@ -647,13 +713,16 @@ func AutoFixWPCron(cfg *config.Config, findings []alert.Finding) (actions []aler
 	}
 	allowedRoots := ResolveValidatedDocroots(cfg)
 
-	for _, f := range findings {
+	for i, f := range findings {
 		if f.Check != "perf_wp_cron" {
 			continue
 		}
 		path := extractWPConfigPath(f.Details)
-		if path == "" {
+		if path == "" || skipResponse(cfg, &findings[i], path, &actions) {
 			continue
+		}
+		opts.mayChange = func() bool {
+			return !skipResponse(cfg, &findings[i], path, &actions)
 		}
 		res := FixDisableWPCronInRoots(path, allowedRoots, opts)
 		if !res.Success {
@@ -1100,7 +1169,7 @@ func InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg *config.Config, f *alert.
 // readContent runs after the admission and returns the content identity.
 func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, readContent func() (judgedContent, error)) (string, bool, *alert.Finding) {
 	if !yaraMatchChecks[f.Check] {
-		if suppressed, paused := readQuarantineRules(cfg.StatePath).suppressed(f, path); suppressed {
+		if suppressed, paused := readResponseRules(suppressionDir(cfg)).suppressed(f, path); suppressed {
 			return "", false, paused
 		}
 	}
@@ -1263,7 +1332,7 @@ func extractCategory(details string) string {
 	return ""
 }
 
-// AutoCleanHtaccess is AutoCleanHtaccessWithPolicy without suppressions.
+// AutoCleanHtaccess reads the rules when the caller has no batch filter.
 func AutoCleanHtaccess(cfg *config.Config, findings []alert.Finding) []alert.Finding {
 	return AutoCleanHtaccessWithPolicy(cfg, findings, nil)
 }
@@ -1320,8 +1389,8 @@ func runHtaccessVersionOnce(cfg *config.Config, path string, info os.FileInfo, a
 //
 // The file is judged as it is now, not as it was reported: every byte no
 // detector flags is kept, and an injection that changes between report and
-// response is still removed. A nil canClean permits every check; directives
-// flagged only by checks it refuses stay in place.
+// response is still removed. Directives flagged only by suppressed checks
+// stay in place.
 func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, canClean func(alert.Finding) bool) []alert.Finding {
 	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanHtaccess || cfg.ObserveMode() {
 		return nil
@@ -1334,7 +1403,17 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		if f.AutoFileResponseEvaluated || (!isHtaccessHardenedFinding(f.Check) && !restored) {
 			continue
 		}
-		if canClean != nil && !canClean(f) {
+		if canClean == nil {
+			rules := readResponseRules(suppressionDir(cfg))
+			if rules.err != nil {
+				if paused := suppressionsPause(rules.dir, rules.err); paused != nil {
+					return []alert.Finding{*paused}
+				}
+				return nil
+			}
+			canClean = func(f alert.Finding) bool { return !rules.matches(f) }
+		}
+		if !canClean(f) {
 			continue
 		}
 		// Quarantine also answers restores, so keep this decision for delivery.
@@ -1383,13 +1462,10 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		if err != nil || !ok {
 			continue
 		}
-		var allow func(check string) bool
 		var newSuppression func(alert.Finding) bool
-		if canClean != nil {
-			allow = func(check string) bool {
-				directive := alert.Finding{Check: check, FilePath: path}
-				return canClean(directive) && (newSuppression == nil || !newSuppression(directive))
-			}
+		allow := func(check string) bool {
+			directive := alert.Finding{Check: check, FilePath: path}
+			return canClean(directive) && (newSuppression == nil || !newSuppression(directive))
 		}
 		directives, ranges := auditHtaccessPatternsContext(context.Background(), path, content, allow)
 		if len(ranges) == 0 {
@@ -1402,20 +1478,23 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 			if restored && !isCleanedHtaccessRestored(f) {
 				return refuseFileResponse(errors.New("restored file evidence changed before response"))
 			}
-			// A new rule may cancel the restore or protect just one of its
-			// directives. Retain the caller's policy for all other checks.
-			if restored && canClean != nil {
-				if matches, err := state.SuppressionMatcherAt(cfg.StatePath); err == nil {
-					newSuppression = matches
+			// Admission can wait on disk. A restore rule cancels the entire
+			// response, while a directive rule protects only its own ranges.
+			rules := readResponseRules(suppressionDir(cfg))
+			if suppressed, notice := rules.suppressed(&findings[i], path); suppressed {
+				findings[i].AutoFileResponseEvaluated = false
+				if notice != nil {
+					actions = append(actions, *notice)
+				}
+				if restored || rules.err != nil {
+					delete(seen, path)
+					return errFileResponseSuppressed
 				}
 			}
-			if newSuppression != nil && newSuppression(f) {
-				findings[i].AutoFileResponseEvaluated = false
-				delete(seen, path)
-				return errFileResponseSuppressed
-			}
-			if newSuppression != nil && slices.ContainsFunc(directives, newSuppression) {
+			newSuppression = rules.matches
+			if slices.ContainsFunc(directives, newSuppression) {
 				if _, remaining := auditHtaccessPatternsContext(context.Background(), path, content, allow); len(remaining) == 0 {
+					seen[path] = false
 					return errFileResponseSuppressed
 				}
 			}

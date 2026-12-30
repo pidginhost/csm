@@ -11,7 +11,18 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- Removing a PHP script exemption no longer freezes mail from a released hold when the script exceeded several limits.
 - Scheduled and realtime scans skip quarantine for suppressed findings while other checks can still protect the same file.
+- Suppressed findings no longer trigger loader removal or virtual patches for exposed files.
+- Suppressing a reported mail filter or guessed login now stops pending mailbox restrictions and outgoing mail holds.
+- Muting a compromise alert no longer preserves login standing for the affected mailbox.
+- Muting a compromise alert while CSM waits for the mail server now preserves customer standing for the affected addresses.
+- Suppressions saved during a scan or while alerts are queued can stop pending file, process and database changes, including hardening audit repairs.
+- While suppression rules are unreadable, automatic responses to file, process, database and some mail findings pause with an hourly warning.
+- Muting alerts for one site no longer hides alerts about other sites hit by the same scanner.
+- CSM retries pending preload checks once it can read suppressions again.
+- After a restart or a pause, CSM freezes queued mail only for eligible scripts still over their sending limit.
+- Scan previews leave kernel hardening settings and web firewall files unchanged.
 - CMS scans and rechecks follow operator links to account homes while keeping customer links within the account.
 - CSM reports the last suspicious file change after the cooldown and keeps protecting identical copies without repeating the notification.
 - File alerts held during startup respect dismissals, and past quarantine decisions no longer block PHP checks on newer writes.
@@ -51,6 +62,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- Cross-account scan summaries now exclude muted findings.
 - The service audit no longer suggests disabling firewalld.
 - The security update check no longer calls a repository outdated when its last refresh found nothing new.
 - Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.

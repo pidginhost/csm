@@ -54,6 +54,15 @@ func wpCronMigrateConfig() *config.Config {
 	return cfg
 }
 
+func mustMigrateWPCronCrontabs(t *testing.T, cfg *config.Config) int {
+	t.Helper()
+	n, paused := MigrateWPCronCrontabs(cfg)
+	if paused != nil {
+		t.Fatalf("unexpected pause: %+v", paused)
+	}
+	return n
+}
+
 func TestMigrateWPCronCrontabsUpgradesLegacyManagedEntries(t *testing.T) {
 	spool := t.TempDir()
 	withWPCronSpoolDirs(t, spool)
@@ -83,7 +92,7 @@ func TestMigrateWPCronCrontabsUpgradesLegacyManagedEntries(t *testing.T) {
 	rec := &migrateCrontabMock{crontabs: files, installs: map[string]string{}}
 	withMockCmd(t, rec.mock())
 
-	upgraded := MigrateWPCronCrontabs(wpCronMigrateConfig())
+	upgraded := mustMigrateWPCronCrontabs(t, wpCronMigrateConfig())
 	if upgraded != 1 {
 		t.Fatalf("MigrateWPCronCrontabs = %d, want 1", upgraded)
 	}
@@ -119,7 +128,7 @@ func TestMigrateWPCronCrontabsRespectsOptIn(t *testing.T) {
 		func() *config.Config { c := wpCronMigrateConfig(); c.AutoResponse.Enabled = false; return c }(),
 		func() *config.Config { c := wpCronMigrateConfig(); c.AutoResponse.FixWPCron = false; return c }(),
 	} {
-		if got := MigrateWPCronCrontabs(cfg); got != 0 {
+		if got := mustMigrateWPCronCrontabs(t, cfg); got != 0 {
 			t.Errorf("migration must be gated on the fix_wp_cron opt-in, got %d upgrades", got)
 		}
 	}
@@ -148,7 +157,7 @@ func TestMigrateWPCronCrontabsSkipsUnsafeDocroots(t *testing.T) {
 	rec := &migrateCrontabMock{crontabs: map[string]string{"alice": tampered}, installs: map[string]string{}}
 	withMockCmd(t, rec.mock())
 
-	if got := MigrateWPCronCrontabs(wpCronMigrateConfig()); got != 0 {
+	if got := mustMigrateWPCronCrontabs(t, wpCronMigrateConfig()); got != 0 {
 		t.Errorf("unsafe docroots must be skipped, got %d upgrades", got)
 	}
 	if len(rec.installs) != 0 {
@@ -179,7 +188,7 @@ func TestMigrateWPCronCrontabsContinuesAfterStaleEmptySpool(t *testing.T) {
 	rec := &migrateCrontabMock{crontabs: map[string]string{"alice": legacy}, installs: map[string]string{}}
 	withMockCmd(t, rec.mock())
 
-	if got := MigrateWPCronCrontabs(wpCronMigrateConfig()); got != 1 {
+	if got := mustMigrateWPCronCrontabs(t, wpCronMigrateConfig()); got != 1 {
 		t.Fatalf("stale first spool must not hide managed second spool, got %d upgrades", got)
 	}
 	if _, ok := rec.installs["alice"]; !ok {
@@ -210,7 +219,7 @@ func TestMigrateWPCronCrontabsSkipsUnsafeOwnersBeforeCrontab(t *testing.T) {
 		},
 	})
 
-	if got := MigrateWPCronCrontabs(wpCronMigrateConfig()); got != 0 {
+	if got := mustMigrateWPCronCrontabs(t, wpCronMigrateConfig()); got != 0 {
 		t.Errorf("unsafe owners must be skipped, got %d upgrades", got)
 	}
 	if called {
@@ -249,7 +258,7 @@ func TestMigrateWPCronCrontabsPreservesManagedPHPWhenMapUnavailable(t *testing.T
 	cfg.Performance.WPCronFix.PHPBin = ""
 
 	for pass := 1; pass <= 2; pass++ {
-		if got := MigrateWPCronCrontabs(cfg); got != 0 {
+		if got := mustMigrateWPCronCrontabs(t, cfg); got != 0 {
 			t.Errorf("pass %d rewrote %d crontabs with no authoritative PHP mapping", pass, got)
 		}
 	}
@@ -288,7 +297,7 @@ func TestMigrateWPCronCrontabsUpdatesScheduleWithoutPHPMapping(t *testing.T) {
 	cfg := wpCronMigrateConfig()
 	cfg.Performance.WPCronFix.PHPBin = ""
 
-	if got := MigrateWPCronCrontabs(cfg); got != 1 {
+	if got := mustMigrateWPCronCrontabs(t, cfg); got != 1 {
 		t.Fatalf("schedule migration = %d, want 1", got)
 	}
 	installed := rec.installs["alice"]
@@ -302,7 +311,7 @@ func TestMigrateWPCronCrontabsUpdatesScheduleWithoutPHPMapping(t *testing.T) {
 	if !strings.Contains(installed, wantJob) {
 		t.Fatalf("schedule migration did not install the configured interval:\n%s", installed)
 	}
-	if got := MigrateWPCronCrontabs(cfg); got != 0 {
+	if got := mustMigrateWPCronCrontabs(t, cfg); got != 0 {
 		t.Errorf("second schedule migration = %d, want 0", got)
 	}
 }
@@ -338,13 +347,13 @@ func TestMigrateWPCronCrontabsUsesVhostPHPOnce(t *testing.T) {
 	cfg := wpCronMigrateConfig()
 	cfg.Performance.WPCronFix.PHPBin = ""
 
-	if got := MigrateWPCronCrontabs(cfg); got != 1 {
+	if got := mustMigrateWPCronCrontabs(t, cfg); got != 1 {
 		t.Fatalf("first migration pass = %d, want 1", got)
 	}
 	if got := rec.installs["alice"]; !strings.Contains(got, "'/opt/cpanel/ea-php74/root/usr/bin/php'") {
 		t.Fatalf("migration did not install the vhost PHP path:\n%s", got)
 	}
-	if got := MigrateWPCronCrontabs(cfg); got != 0 {
+	if got := mustMigrateWPCronCrontabs(t, cfg); got != 0 {
 		t.Errorf("second migration pass = %d, want 0", got)
 	}
 }

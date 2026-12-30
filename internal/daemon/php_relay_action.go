@@ -239,6 +239,8 @@ type freezeHold struct {
 	path  string
 }
 
+type relayExemptions func() (func(alert.Finding) bool, error)
+
 // autoFreezer holds the wiring needed to translate findings into exim -Mf
 // invocations. Constructed once at daemon start; Apply is invoked per
 // post-emit AutoResponse pass. Findings pause for a cooldown, so each script
@@ -260,6 +262,7 @@ type autoFreezer struct {
 	rateLim   *actionRateLimiter
 	metrics   *phpRelayMetrics
 	dryRunFn  func(*config.Config) bool
+	ignores   *ignoreList
 
 	mu    sync.Mutex // guards holds and keeps two freezes off one message
 	holds map[freezeHold]alert.Finding
@@ -299,7 +302,7 @@ func newAutoFreezer(scripts *perScriptWindow, cfg *config.Config, spoolRoot, exi
 // alert pipeline.
 //
 //nolint:unused // wired in O2 by daemon controller
-func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
+func (a *autoFreezer) Apply(exemptions relayExemptions, findings []alert.Finding) []alert.Finding {
 	var emitted []alert.Finding
 	cfg := a.config()
 	if !cfg.AutoResponse.Enabled || !cfg.PHPRelayFreezeEnabled() {
@@ -332,10 +335,14 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 			})
 			continue
 		}
-		owner := scriptOwner{script: f.ScriptKey, user: f.CPUser}
-		a.holds[freezeHold{owner, f.Path}] = f
+		owner := a.hold(f)
 		// Different limits can name the same queue in one dispatch.
-		if batches[owner] != nil {
+		if b := batches[owner]; b != nil {
+			// A repeated finding renewed this hold while the pending
+			// messages still point at the first one.
+			if b.f.Path == f.Path && f.Timestamp.After(b.f.Timestamp) {
+				b.f = f
+			}
 			continue
 		}
 		batches[owner] = &batch{f: f}
@@ -396,6 +403,13 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 			m.s.removeActive(m.id)
 			continue
 		}
+		allowed, err := a.checkHold(m, exemptions)
+		if err != nil {
+			break
+		}
+		if !allowed {
+			continue
+		}
 		b.requested++
 		if !a.takeAction(m.activeMsg, limit) {
 			b.deferred++
@@ -447,6 +461,32 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 	return emitted
 }
 
+// hold keeps a script under the sweep until it is below its limit.
+func (a *autoFreezer) hold(f alert.Finding) scriptOwner {
+	owner := scriptOwner{script: f.ScriptKey, user: f.CPUser}
+	h := freezeHold{owner, f.Path}
+	// Dispatch can renew the hold before shutdown replay reaches it.
+	if !a.holds[h].Timestamp.After(f.Timestamp) {
+		a.holds[h] = f
+	}
+	return owner
+}
+
+// holdForLater leaves the decision to the sweep, which reads the suppression
+// rules again. No other finding follows while the script stays over its limit.
+func (a *autoFreezer) holdForLater(findings []alert.Finding) {
+	if cfg := a.config(); !cfg.AutoResponse.Enabled || !cfg.PHPRelayFreezeEnabled() || a.eximBin == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, f := range findings {
+		if f.Check == "email_php_relay_abuse" && !f.RelayFromNetwork && canActOnPath(f.Path) {
+			a.hold(f)
+		}
+	}
+}
+
 // freeze runs exim -Mf on one message and records the outcome. A message that
 // is frozen or gone leaves the active set; false means it is still there.
 // Exim refuses a settled message and explains why on stdout only, so the queue
@@ -484,9 +524,9 @@ func (a *autoFreezer) freeze(ctx context.Context, m heldMsg, now time.Time) bool
 	return !failed
 }
 
-// run sweeps until ctx is cancelled. exempt reports a script the operator
-// ignores or whose finding a suppression rule covers.
-func (a *autoFreezer) run(ctx context.Context, eng *evaluator, exempt func(alert.Finding) bool) {
+// run sweeps until ctx is cancelled. exemptions reports the scripts the
+// operator ignores or whose finding a suppression rule covers.
+func (a *autoFreezer) run(ctx context.Context, eng *evaluator, exemptions relayExemptions, onReadError func(error)) {
 	ticker := time.NewTicker(relayFreezeInterval)
 	defer ticker.Stop()
 	for {
@@ -494,7 +534,11 @@ func (a *autoFreezer) run(ctx context.Context, eng *evaluator, exempt func(alert
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.sweep(ctx, eng, exempt, time.Now())
+			// A full alert queue may need the dispatcher to finish its
+			// own freeze. Report only after releasing the freezer lock.
+			if err := a.sweep(ctx, eng, exemptions, time.Now()); err != nil {
+				onReadError(err)
+			}
 		}
 	}
 }
@@ -505,12 +549,18 @@ func (a *autoFreezer) run(ctx context.Context, eng *evaluator, exempt func(alert
 // crossing raises no finding, so only the hold can answer it. For fanout only
 // the account's own scripts count, or another account could keep its mail
 // frozen by naming one of its visitors.
-func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(alert.Finding) bool, now time.Time) {
+func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exemptions relayExemptions, now time.Time) error {
 	a.mu.Lock()
 	holds := maps.Clone(a.holds)
 	a.mu.Unlock()
 	if len(holds) == 0 {
-		return
+		return nil
+	}
+	// Read after taking the snapshot. A hold added while we read needs
+	// the next pass's rules. An unreadable set must never release a hold.
+	exempt, err := exemptions()
+	if err != nil {
+		return err
 	}
 	cfg := a.config()
 	limit := cfg.AutoResponse.PHPRelay.MaxActionsPerMinute
@@ -584,10 +634,20 @@ func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(ale
 	// Stop after an interval: limits and settings may change.
 	started := time.Now()
 	for _, m := range freezeOrder(slices.Collect(maps.Values(pending))) {
-		if ctx.Err() != nil || time.Since(started) >= relayFreezeInterval || !a.freezeHeld(ctx, m, limit, now) {
-			return
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
+		}
+		if time.Since(started) >= relayFreezeInterval {
+			break
+		}
+		more, readErr := a.freezeHeld(ctx, m, limit, now, exemptions)
+		if readErr != nil || !more {
+			return readErr
 		}
 	}
+	return nil
 }
 
 // heldMsg is queued mail of a script under freeze.
@@ -642,24 +702,51 @@ func (a *autoFreezer) release(h freezeHold, f alert.Finding) {
 	}
 }
 
-// freezeHeld freezes one message of a held script. It returns false once the
-// rate is used up. Failures reach the audit log and the metrics only: the
-// finding that started the freeze already reported the script.
-func (a *autoFreezer) freezeHeld(ctx context.Context, m heldMsg, limit int, now time.Time) bool {
+// A spool read or another command can take seconds. Check again before
+// spending a freeze on this message. Callers hold a.mu.
+func (a *autoFreezer) checkHold(m heldMsg, exemptions relayExemptions) (bool, error) {
+	h := freezeHold{m.owner, m.f.Path}
+	if current, ok := a.holds[h]; !ok || !current.Timestamp.Equal(m.f.Timestamp) {
+		return false, nil
+	}
+	exempt, err := exemptions()
+	if err != nil {
+		return false, err
+	}
+	// Each queued message is tried once even when several limits fired.
+	// No matching hold should revive when the exemption ends.
+	ignored := a.ignores != nil && a.ignores.Covers(m.f.ScriptKey)
+	for _, path := range relayFreezePaths {
+		limit := freezeHold{m.owner, path}
+		if f, ok := a.holds[limit]; ok && (ignored || exempt(f)) {
+			delete(a.holds, limit)
+		}
+	}
+	_, held := a.holds[h]
+	return held, nil
+}
+
+// freezeHeld freezes one message of a held script. It returns false on a
+// rule read error or an exhausted budget. Failures reach the audit log and
+// the metrics only. The original finding already reported the script.
+func (a *autoFreezer) freezeHeld(ctx context.Context, m heldMsg, limit int, now time.Time, exemptions relayExemptions) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !m.s.sameAttempt(m.activeMsg) {
-		return true
+		return true, nil
 	}
 	if !a.freezable(m.id) {
 		m.s.removeActive(m.id)
-		return true
+		return true, nil
+	}
+	if allowed, err := a.checkHold(m, exemptions); !allowed {
+		return err == nil, err
 	}
 	if !a.takeAction(m.activeMsg, limit) {
-		return false
+		return false, nil
 	}
 	a.freeze(ctx, m, now)
-	return true
+	return true, nil
 }
 
 func (a *autoFreezer) takeAction(m activeMsg, limit int) bool {
@@ -761,17 +848,11 @@ func (r *queueRefill) install() {
 	}
 }
 
-// canActOnPath reports whether AutoFreeze can act on a finding's Path.
-// volume_account fires per-cpuser without scriptKey; baseline / reputation /
-// header / volume / fanout all carry scriptKey.
-//
-//nolint:unused // wired in O2 by daemon controller
+// volume_account fires per account without a script key.
+var relayFreezePaths = [...]string{"header", "volume", "fanout", "baseline", "reputation"}
+
 func canActOnPath(p string) bool {
-	switch p {
-	case "header", "volume", "fanout", "baseline", "reputation":
-		return true
-	}
-	return false
+	return slices.Contains(relayFreezePaths[:], p)
 }
 
 type structuredAuditor struct {

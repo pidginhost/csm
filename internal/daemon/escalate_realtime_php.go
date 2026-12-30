@@ -78,10 +78,9 @@ func (d *Daemon) phpEscalationWorker() {
 				return
 			default:
 			}
-			if d.store.IsSuppressed(f, d.store.LoadSuppressions()) {
-				continue
-			}
-			findings := escalateRealtimePHP(d.currentCfg(), []alert.Finding{f})
+			// Candidate selection rechecks the rules after the queue wait.
+			cfg := checks.ResponseConfig(d.currentCfg(), d.store)
+			findings := escalateRealtimePHP(cfg, []alert.Finding{f})
 			// Returning through intake gives results normal timestamps, state
 			// deduplication, history, suppression and incident correlation.
 			d.enqueueScanAlerts(findings, "PHP escalation")

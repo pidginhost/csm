@@ -24,6 +24,7 @@ func TestHandleHardeningApplyRefusesBadRequests(t *testing.T) {
 		"unknown field":    `{"category":"ssh","names":[],"force":true}`,
 		"duplicate names":  `{"category":"ssh","names":["ssh_use_dns"],"names":[]}`,
 		"null names":       `{"category":"ssh","names":null}`,
+		"reapply section":  `{"category":"ssh","reapply":"` + string(rulesID("/state")) + `"}`,
 		"trailing data":    `{"category":"ssh"}{}`,
 		"unknown category": `{"category":"nope"}`,
 		"no category":      `{"names":["ssh_use_dns"]}`,
@@ -36,7 +37,7 @@ func TestHandleHardeningApplyRefusesBadRequests(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			called := false
 			var out bytes.Buffer
-			err := HandleHardeningApply(strings.NewReader(body), &out, func(string, []string) ([]HardeningFixResult, error) {
+			err := HandleHardeningApply(strings.NewReader(body), &out, func(HardeningApplyRequest) ([]HardeningFixResult, error) {
 				called = true
 				return nil, nil
 			})
@@ -51,8 +52,11 @@ func TestHandleHardeningApplyWritesResults(t *testing.T) {
 	var gotCat string
 	var gotNames []string
 	var out bytes.Buffer
-	err := HandleHardeningApply(strings.NewReader(`{"category":"ssh","names":["ssh_use_dns"]}`), &out, func(cat string, names []string) ([]HardeningFixResult, error) {
-		gotCat, gotNames = cat, names
+	err := HandleHardeningApply(strings.NewReader(`{"category":"ssh","names":["ssh_use_dns"]}`), &out, func(req HardeningApplyRequest) ([]HardeningFixResult, error) {
+		if req.reapply != "" {
+			t.Fatal("manual request treated as a scheduled repair")
+		}
+		gotCat, gotNames = req.Category, req.Names
 		return []HardeningFixResult{{Name: "ssh_use_dns", Status: "applied", Message: "done"}}, nil
 	})
 	if err != nil {
@@ -72,11 +76,17 @@ func TestHandleHardeningApplyWritesResults(t *testing.T) {
 
 func TestHandleHardeningApplyReportsApplyError(t *testing.T) {
 	var out bytes.Buffer
-	err := HandleHardeningApply(strings.NewReader(`{"category":"ssh"}`), &out, func(string, []string) ([]HardeningFixResult, error) {
+	err := HandleHardeningApply(strings.NewReader(`{"category":"ssh"}`), &out, func(HardeningApplyRequest) ([]HardeningFixResult, error) {
 		return nil, errors.New("boom")
 	})
 	if err == nil || !strings.Contains(err.Error(), "boom") || out.Len() != 0 {
 		t.Fatalf("err=%v out=%q", err, out.String())
+	}
+}
+
+func TestHardeningApplyRequestRejectsWorkerField(t *testing.T) {
+	if _, err := ReadHardeningApplyRequest(strings.NewReader(`{"category":"ssh","names":["ssh_use_dns"],"reapply":"` + string(rulesID("/state")) + `"}`)); err == nil {
+		t.Fatal("HTTP request accepted a worker-only field")
 	}
 }
 

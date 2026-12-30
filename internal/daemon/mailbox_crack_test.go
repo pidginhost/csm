@@ -11,6 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
@@ -68,6 +69,21 @@ func TestCrackWithAnotherSignSuspends(t *testing.T) {
 	}
 }
 
+func loginResponseDaemon(t *testing.T, cfg *config.Config, s *loginStanding) *Daemon {
+	t.Helper()
+	resetIncidentForTest()
+	t.Cleanup(resetIncidentForTest)
+	prev := mailboxResponseStanding.Load()
+	t.Cleanup(func() { mailboxResponseStanding.Store(prev) })
+	d := suppressionTestDaemon(t, cfg, nil)
+	cfg.StatePath = d.store.Directory()
+	d.loginStanding = s
+	d.mailAuthTracker.SetLoginStanding(s)
+	d.smtpAuthTracker.SetLoginStanding(s)
+	mailboxResponseStanding.Store(s)
+	return d
+}
+
 // A crack withdraws the mailbox's login standing when its finding is handled,
 // whoever raised it: the address that cracked it may have earned standing.
 func TestCrackRevokesMailboxStanding(t *testing.T) {
@@ -76,8 +92,8 @@ func TestCrackRevokesMailboxStanding(t *testing.T) {
 	s := newLoginStanding(clock.Now)
 	earnStanding(t, s, standingIP, "real@victim.example")
 	earnStanding(t, s, standingIP, "other@victim.example")
-	withMailboxResponseStanding(t, s)
-	stolenLoginResponses(eximAutoHoldConfig(), []alert.Finding{stolenLogin("real@victim.example", alert.Critical)})
+	d := loginResponseDaemon(t, eximAutoHoldConfig(), s)
+	d.dispatchBatch([]alert.Finding{stolenLogin("real@victim.example", alert.Critical)})
 	if hasRow(s, standingIP, "real@victim.example") || !hasRow(s, standingIP, "other@victim.example") {
 		t.Fatal("the crack did not withdraw exactly the cracked mailbox's standing")
 	}
@@ -302,7 +318,7 @@ func TestHighMailLoginAcrossPendingReplay(t *testing.T) {
 			db, calls := evidenceCase(t)
 			clock := &staticClock{t: time.Now().UTC().Truncate(time.Second).Add(-48 * time.Hour)}
 			tr, standing := newStandingMailTracker(t, clock)
-			withMailboxResponseStanding(t, standing)
+			d := loginResponseDaemon(t, eximAutoHoldConfig(), standing)
 			const mailbox = "real@victim.example"
 			const login = "real+victim.example"
 			standing.Note(standingIP, mailbox, clock.Now().Add(-30*time.Hour))
@@ -338,7 +354,10 @@ func TestHighMailLoginAcrossPendingReplay(t *testing.T) {
 				}
 				f = out[0]
 			}
-			got := stolenLoginResponses(eximAutoHoldConfig(), []alert.Finding{f})
+			batch := []alert.Finding{f}
+			d.revokeLoginStanding(batch)
+			d.revokeCompromisedStanding(batch)
+			got := d.respondToMailEvidence(d.cfg, batch, stolenLoginResponses)
 			e, err := db.GetMailboxEvidence(mailbox)
 			wantScore := 2
 			if parked {

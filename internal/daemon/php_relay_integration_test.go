@@ -98,7 +98,7 @@ info@example.com
 	if len(snapshot) == 0 {
 		t.Fatal("expected at least one finding from the inotify pipeline")
 	}
-	auto := freezer.Apply(snapshot)
+	auto := freezer.Apply(noRelayExemptions, snapshot)
 	if len(auto) == 0 {
 		t.Fatal("expected at least one dry-run AutoFreeze finding")
 	}

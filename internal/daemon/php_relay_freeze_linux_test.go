@@ -59,7 +59,7 @@ func newRelayQueue(t *testing.T) *relayQueue {
 	q.p = newSpoolPipeline(q.eng, newUserDomainsResolverWithRoot(t.TempDir(), time.Hour), newTestPolicies(t),
 		newMsgIDIndex(nil, 0), newIgnoreList(), func(f alert.Finding) {
 			q.found = append(q.found, f)
-			q.outcome = append(q.outcome, q.af.Apply([]alert.Finding{f})...)
+			q.outcome = append(q.outcome, q.af.Apply(noRelayExemptions, []alert.Finding{f})...)
 		})
 	return q
 }
@@ -110,7 +110,11 @@ func (q *relayQueue) Run(_ context.Context, _ string, args []string) (string, er
 
 func (q *relayQueue) tick(d time.Duration) {
 	q.now = q.now.Add(d)
-	q.af.sweep(context.Background(), q.eng, q.exempt, q.now)
+	if err := q.af.sweep(context.Background(), q.eng, func() (func(alert.Finding) bool, error) {
+		return q.exempt, nil
+	}, q.now); err != nil {
+		q.t.Fatal(err)
+	}
 }
 
 func (q *relayQueue) requireFrozen(want bool, ids ...string) {
@@ -405,7 +409,7 @@ func TestRelayFreezeSkipsSettledMailAtStartup(t *testing.T) {
 	for _, id := range fresh {
 		q.p.onFileAt(q.path(id), q.now)
 	}
-	q.af.Apply([]alert.Finding{{Check: "email_php_relay_abuse", Path: "volume", ScriptKey: "site-a.example:/form.php", CPUser: "usera", Timestamp: q.now}})
+	q.af.Apply(noRelayExemptions, []alert.Finding{{Check: "email_php_relay_abuse", Path: "volume", ScriptKey: "site-a.example:/form.php", CPUser: "usera", Timestamp: q.now}})
 	q.requireFrozen(true, fresh...)
 	q.requireFrozen(false, thawed...)
 	if q.refused != 0 {
@@ -439,7 +443,7 @@ func TestRelayFreezeRefusals(t *testing.T) {
 			id := q.send("usera", relayScript, relayClient)
 			tc.settle(q, id)
 			f := alert.Finding{Check: "email_php_relay_abuse", Path: "volume", ScriptKey: "site-a.example:/form.php", CPUser: "usera", Timestamp: q.now}
-			out := q.af.Apply([]alert.Finding{f})
+			out := q.af.Apply(noRelayExemptions, []alert.Finding{f})
 			if q.refused != 1 {
 				t.Fatalf("%d refusals, want 1", q.refused)
 			}
@@ -550,7 +554,7 @@ func TestRelayFreezeAlertsDoNotRetryFirst(t *testing.T) {
 	q.now = q.now.Add(time.Minute)
 	f := q.found[0]
 	f.Timestamp = q.now
-	q.af.Apply([]alert.Finding{f})
+	q.af.Apply(noRelayExemptions, []alert.Finding{f})
 	if q.calls != refused {
 		t.Errorf("a repeated alert retried %d refused messages at the start of the minute", q.calls-refused)
 	}
@@ -661,11 +665,43 @@ func TestRelayFreezeAnswersEveryScriptInABatch(t *testing.T) {
 		})
 	}
 	var args [][]string
-	d.autoFreezer = newAutoFreezer(psw, cfg, t.TempDir(), "/usr/sbin/exim",
+	freezer := newAutoFreezer(psw, cfg, t.TempDir(), "/usr/sbin/exim",
 		&fakeRunner{onRun: func() {}, recordArgs: &args}, &fakeAuditor{}, nil, neverDryRun)
+	d.autoFreezer.Store(freezer)
 	d.dispatchBatch(batch)
-	if len(args) != 2 || len(d.autoFreezer.holds) != 2 {
-		t.Errorf("froze %v and held %d scripts, want 2 of each", args, len(d.autoFreezer.holds))
+	if len(args) != 2 || len(freezer.holds) != 2 {
+		t.Errorf("froze %v and held %d scripts, want 2 of each", args, len(freezer.holds))
+	}
+}
+
+// The dispatcher and the control socket already run when the relay starts.
+func TestRelayStartupDuringDispatch(t *testing.T) {
+	resetIncidentForTest()
+	t.Cleanup(resetIncidentForTest)
+	d, paths, stop := phpRelayStartupQueueFixture(t)
+	if err := os.Mkdir(paths.spool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	defer stop()
+	d.store = st
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = d.controlListener.handlePHPRelayIgnoreList(nil)
+		d.dispatchBatch([]alert.Finding{{Check: "email_php_relay_abuse", Severity: alert.Critical, Message: "Startup report"}})
+	}()
+	startPHPRelayLinuxAt(d, paths)
+	<-done
+	if _, err := d.controlListener.handlePHPRelayIgnoreList(nil); err != nil {
+		t.Fatal(err)
+	}
+	if freezer := d.autoFreezer.Load(); freezer == nil || freezer.ignores != d.controlListener.phprelay.Load().ignores {
+		t.Fatal("dispatcher and controller do not share the script exemptions")
 	}
 }
 
@@ -703,11 +739,11 @@ func TestPHPRelayStartupRunsTheFreezer(t *testing.T) {
 	const ignored, active = "site-a.example:/form.php", "site-b.example:/form.php"
 	for _, script := range []string{ignored, active} {
 		PHPRelayEvaluator().scripts.getOrCreate(script, "u").append(scriptEvent{At: time.Now()})
-		d.autoFreezer.Apply([]alert.Finding{{
+		d.autoFreezer.Load().Apply(d.relayFreezeExemptions(d.controlListener.phprelay.Load().ignores), []alert.Finding{{
 			Check: "email_php_relay_abuse", Path: "volume", ScriptKey: script, CPUser: "u", Timestamp: time.Now(),
 		}})
 	}
-	d.controlListener.phprelay.ignores.Add(ignored, time.Now().Add(time.Hour), "test", "")
+	d.controlListener.phprelay.Load().ignores.Add(ignored, time.Now().Add(time.Hour), "test", "")
 	send := func(script, id string) {
 		if err := os.WriteFile(filepath.Join(paths.spool, id+"-H"), []byte(eximPreamble(id)), 0o600); err != nil {
 			t.Fatal(err)

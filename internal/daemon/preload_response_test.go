@@ -108,12 +108,12 @@ func TestPreloadEntryIsCheckedAgain(t *testing.T) {
 			looked := make(chan struct{}, 1)
 			oldDue, oldEvery := preloadRemovalDue, preloadRecheck
 			preloadRecheck = time.Millisecond
-			preloadRemovalDue = func(context.Context, *config.Config, *state.Store) bool {
+			preloadRemovalDue = func(context.Context, *config.Config, *state.Store) (bool, *alert.Finding) {
 				select {
 				case looked <- struct{}{}:
 				default:
 				}
-				return true
+				return true, nil
 			}
 			d.wg.Add(1)
 			go d.preloadResponder()

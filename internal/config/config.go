@@ -753,6 +753,9 @@ type Config struct {
 	} `yaml:"detection" hotreload:"safe"`
 
 	Suppressions struct {
+		// RulesDir comes from the open store for a response after a reload.
+		// Response budgets and other state still use StatePath.
+		RulesDir            string   `yaml:"-" json:"-"`
 		UPCPWindowStart     string   `yaml:"upcp_window_start"`
 		UPCPWindowEnd       string   `yaml:"upcp_window_end"`
 		KnownAPITokens      []string `yaml:"known_api_tokens"`

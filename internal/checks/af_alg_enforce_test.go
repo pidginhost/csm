@@ -68,7 +68,7 @@ func TestEnforceAFAlgBlocked_NoopWhenMarkerAbsent(t *testing.T) {
 	})
 	withMockCmd(t, &mockCmd{}) // no calls expected
 
-	res, err := enforceAFAlgBlocked()
+	res, err := EnforceAFAlgBlocked()
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -124,7 +124,7 @@ func TestEnforceAFAlgBlocked_WritesMarkerOnDriftWhenMarkerExistsButContentBad(t 
 	})
 	withMockCmd(t, &mockCmd{}) // no modprobe expected
 
-	res, err := enforceAFAlgBlocked()
+	res, err := EnforceAFAlgBlocked()
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -186,7 +186,7 @@ func TestEnforceAFAlgBlocked_UnloadsModulesWhenMarkerValidButLoaded(t *testing.T
 		},
 	})
 
-	res, err := enforceAFAlgBlocked()
+	res, err := EnforceAFAlgBlocked()
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -240,7 +240,7 @@ func TestEnforceAFAlgBlocked_ReportsStuckModuleWhenUnloadFails(t *testing.T) {
 		},
 	})
 
-	res, err := enforceAFAlgBlocked()
+	res, err := EnforceAFAlgBlocked()
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -273,7 +273,7 @@ func TestEnforceAFAlgBlocked_ReturnsErrorWhenStatFailsUnexpectedly(t *testing.T)
 	})
 	withMockCmd(t, &mockCmd{})
 
-	_, err := enforceAFAlgBlocked()
+	_, err := EnforceAFAlgBlocked()
 	if err == nil {
 		t.Fatal("EACCES on stat must be surfaced as an error, not silently ignored")
 	}

@@ -833,11 +833,27 @@ func revokesCustomerStanding(f alert.Finding) bool {
 	return f.Severity == alert.Critical && trustedMailLogin(f.Observation)
 }
 
-// A login with a compromised password must not hold back a block of the
-// address or its range. Call before admission, even for repeat findings.
-func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
+// revokeLoginStanding withdraws the trust of a cracked mailbox's own logins,
+// which would excuse later blocks. The tracker already handled High signs at
+// login time.
+func (d *Daemon) revokeLoginStanding(findings []alert.Finding) {
 	for _, f := range findings {
-		if expiredLogFinding(f) || !revokesCustomerStanding(f) {
+		if f.Severity != alert.Critical || !isStolenLogin(f) || expiredLogFinding(f) {
+			continue
+		}
+		for _, name := range mailCrackNames(mailCrackKey(f.Mailbox)) {
+			d.loginStanding.Revoke(name)
+		}
+	}
+}
+
+// File cleanup or a mail server call can outlast the rules read for the
+// batch. Read them again only for a compromise. Unreadable rules suppress
+// nothing here, since preserving standing could hold back a block.
+func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
+	rules := sync.OnceValue(d.store.LoadSuppressions)
+	for _, f := range findings {
+		if expiredLogFinding(f) || !revokesCustomerStanding(f) || d.store.IsSuppressed(f, rules()) {
 			continue
 		}
 		account := f.Mailbox

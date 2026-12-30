@@ -130,7 +130,7 @@ func TestPreloadPackagedEntryIsPutBackAndRemembered(t *testing.T) {
 			onList := true
 			h.onQuery = func() { onList = onList && h.content(t) == body }
 			for range 3 {
-				if preloadRemovalDue(t.Context(), info, preloadCfg(), st) {
+				if due, paused := preloadRemovalDue(t.Context(), info, preloadCfg(), st); due || paused != nil {
 					t.Fatal("due again")
 				}
 				h.respond(t, st)
@@ -140,7 +140,7 @@ func TestPreloadPackagedEntryIsPutBackAndRemembered(t *testing.T) {
 			}
 			// Another library behind the same name is another question.
 			putFile(t, packaged, "\x7fELF other")
-			if !preloadRemovalDue(t.Context(), info, preloadCfg(), st) {
+			if due, paused := preloadRemovalDue(t.Context(), info, preloadCfg(), st); !due || paused != nil {
 				t.Error("the outcome outlived the library")
 			}
 		})
@@ -210,7 +210,7 @@ func TestPreloadWithoutTrustworthyAnswer(t *testing.T) {
 				h.fails = false
 				disturb = func(*testing.T, *preloadHost, string) { t.Error("taken off again") }
 				putFile(t, h.file, body)
-				if preloadRemovalDue(t.Context(), info, preloadCfg(), st) {
+				if due, paused := preloadRemovalDue(t.Context(), info, preloadCfg(), st); due || paused != nil {
 					t.Error("due again at once")
 				}
 				if _, unverified = h.respond(t, st); len(unverified) != 0 {
@@ -219,7 +219,7 @@ func TestPreloadWithoutTrustworthyAnswer(t *testing.T) {
 				raw, _ := st.GetRaw(preloadAnswersKey)
 				old := time.Now().Add(-preloadDoubtTTL).Format("2006-01-02")
 				st.SetRaw(preloadAnswersKey, strings.ReplaceAll(raw, time.Now().Format("2006-01-02"), old))
-				if !preloadRemovalDue(t.Context(), info, preloadCfg(), st) {
+				if due, paused := preloadRemovalDue(t.Context(), info, preloadCfg(), st); !due || paused != nil {
 					t.Error("never asked again")
 				}
 			})
@@ -263,7 +263,7 @@ func TestPreloadDaemonReadsTheListItself(t *testing.T) {
 			if _, report := EvaluateSensitiveFileAppearance(h.file); !report {
 				t.Error("the hostile list counts as CSM's own write")
 			}
-			if !preloadRemovalDue(t.Context(), debianHost, preloadCfg(), st) {
+			if due, paused := preloadRemovalDue(t.Context(), debianHost, preloadCfg(), st); !due || paused != nil {
 				t.Error("not tried again although the entry never left the list")
 			}
 		})
@@ -328,7 +328,7 @@ func TestPreloadDaemonStartedWithTheLibrary(t *testing.T) {
 			if len(sink.records) != 1 || sink.records[0].Result != actionlog.Refused {
 				t.Errorf("records = %+v", sink.records)
 			}
-			if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+			if due, paused := preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st); due || paused != nil {
 				t.Error("due again at once")
 			}
 			// Even a negative reply could be forged against a different library.
@@ -1031,7 +1031,7 @@ func TestPreloadUnfinishedCheckIsReportedAndRetried(t *testing.T) {
 	if got := FinishPreloadCheck(t.Context(), preloadCfg(), st); len(got) != 0 || h.content(t) != body {
 		t.Errorf("findings %+v, content %q, want %q", got, h.content(t), body)
 	}
-	if preloadRemovalDue(t.Context(), debianHost, preloadCfg(), st) {
+	if due, paused := preloadRemovalDue(t.Context(), debianHost, preloadCfg(), st); due || paused != nil {
 		t.Error("due after the answer")
 	}
 }

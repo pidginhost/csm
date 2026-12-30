@@ -71,7 +71,7 @@ func TestMailCrackLiteralLoginNames(t *testing.T) {
 func TestMailCrackLiteralLoginStandingAfterDelivery(t *testing.T) {
 	useHost(t, platform.PanelNone, platform.MTAPostfix)
 	r := newCrackRig(t)
-	withMailboxResponseStanding(t, r.s)
+	d := loginResponseDaemon(t, dryRunConfig(), r.s)
 	earnStanding(t, r.s, standingIP, standingBox)
 	const literal = "box+example.com"
 	crackProtos["imap"].failN(r, crackIP, literal, r.mail.perIPThreshold)
@@ -80,7 +80,7 @@ func TestMailCrackLiteralLoginStandingAfterDelivery(t *testing.T) {
 	if f.Severity != alert.Critical || !f.BruteForced || f.Mailbox != literal {
 		t.Fatalf("wrong literal login: %+v", f)
 	}
-	stolenLoginResponses(dryRunConfig(), out)
+	d.dispatchBatch(out)
 	if !hasRow(r.s, standingIP, standingBox) {
 		t.Error("delivering a literal login alert withdrew another mailbox's standing")
 	}

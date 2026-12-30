@@ -98,7 +98,7 @@ func DBCleanOption(account, optionName string, preview bool) DBCleanResult {
 	}
 
 	// Backup and clean.
-	backupName, err := writeCleanOption(creds, prefix, optionName, value, cleaned)
+	backupName, err := writeCleanOption(creds, prefix, optionName, value, cleaned, nil)
 	if backupName != "" {
 		result.BackupNames = append(result.BackupNames, backupName)
 		result.Details = append(result.Details, fmt.Sprintf("Backup saved as: %s", backupName))

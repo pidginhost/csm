@@ -73,5 +73,5 @@ func (a *afAlgBPF) Run(ctx context.Context) {
 func (a *afAlgBPF) handle(e kmitigation.Event) {
 	a.count.Add(1)
 	a.alerts.handle(e)
-	reactToAFAlgEvent(a.cfg, afAlgEventFromMitigation(e))
+	reactToAFAlgEvent(a.cfg, afAlgEventFromMitigation(e), a.alerts.alertCh)
 }

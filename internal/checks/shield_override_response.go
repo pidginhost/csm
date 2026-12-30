@@ -76,7 +76,7 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 		seen[path] = true
 		// The record cannot hold this path, so a rewrite always fails, and
 		// a few failures pause the response for the whole host.
-		if !utf8.ValidString(path) {
+		if !utf8.ValidString(path) || skipResponse(cfg, &findings[i], path, &actions) {
 			continue
 		}
 		// A file already switched back spends no response capacity.
@@ -107,6 +107,11 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 			pins, err := readShieldPaths(cfg.StatePath, shieldPinRecordName)
 			if err != nil {
 				return err
+			}
+			// Both admission and the Shield lock can wait for another writer.
+			if skipResponse(cfg, &findings[i], path, &actions) {
+				findings[i].AutoFileResponseEvaluated = false
+				return errFileResponseSuppressed
 			}
 			listAttempted := false
 			result, complete := neutralizeShieldOverrides(path, info, !chains, pins, func(resolved string, chain []phpshield.PreludeEntry) error {

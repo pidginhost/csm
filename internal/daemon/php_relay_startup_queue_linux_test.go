@@ -88,7 +88,7 @@ func TestPHPRelayStartupPublishesQueueOwners(t *testing.T) {
 	if index.Capacity != 4096 || index.Depth != 0 || index.InFlight != 0 || index.DroppedTotal != 0 || index.Status != "ok" || kernel.DepthUnit != "bytes" || !kernel.CapacityUnavailable || kernel.DepthUnavailable || kernel.Depth != 0 || kernel.DroppedTotal != 0 || reader.Depth != 0 || reader.InFlight != 0 || reader.DroppedTotal != 0 {
 		t.Fatalf("unexpected startup measurements: index=%+v kernel=%+v reader=%+v", index, kernel, reader)
 	}
-	controller := d.controlListener.phprelay
+	controller := d.controlListener.phprelay.Load()
 	if controller == nil || controller.msgIndex == nil || controller.msgIndex.persister == nil {
 		t.Fatal("startup did not wire the controller to the actual persister")
 	}

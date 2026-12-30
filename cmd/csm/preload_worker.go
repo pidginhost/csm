@@ -11,7 +11,6 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
-	"github.com/pidginhost/csm/internal/state"
 )
 
 func runPreloadWorker() {
@@ -26,6 +25,7 @@ func removePreloadWithConfig(req checks.PreloadRequest) (checks.PreloadResult, e
 		return checks.PreloadResult{}, err
 	}
 	if cfg != nil {
+		req.RulesDir = cfg.StatePath
 		actionlog.SetSink(actionlog.NewFileSink(func() string { return actionLogFileFor(cfg) }, func(err error) { fmt.Fprintf(os.Stderr, "action log write failed: %v\n", err) }), cfg.Hostname)
 	}
 	if req.Finish {
@@ -47,17 +47,7 @@ func preloadWorkerConfig() (*config.Config, error) {
 	if !checks.PreloadRemovalEnabled(cfg) || cfg.AutoResponseDryRunEnabled() {
 		return cfg, errors.New("current configuration does not permit removing preload entries")
 	}
-	if err = checks.CheckPreloadState(cfg.StatePath, os.Geteuid()); err != nil {
-		return cfg, fmt.Errorf("checking suppression directory: %w", err)
-	}
-	suppressed, err := state.SuppressedAt(cfg.StatePath, checks.PreloadEntryFinding())
-	if err != nil {
-		return cfg, fmt.Errorf("reading suppressions: %w", err)
-	}
-	if suppressed {
-		return cfg, errors.New("preload change is suppressed")
-	}
-	return cfg, nil
+	return cfg, checks.CheckPreloadRules(cfg.StatePath)
 }
 
 // preloadWorker handles one request for a root caller and writes the result to

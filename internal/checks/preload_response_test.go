@@ -476,7 +476,7 @@ func TestPreloadEntryWhoseLibraryAppearsLater(t *testing.T) {
 	}
 	refusals := len(sink.records)
 	for range 3 {
-		if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+		if due, paused := preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st); due || paused != nil {
 			t.Fatal("due although nothing can be decided yet")
 		}
 	}
@@ -484,17 +484,17 @@ func TestPreloadEntryWhoseLibraryAppearsLater(t *testing.T) {
 		t.Errorf("looking again wrote %d records", len(sink.records)-refusals)
 	}
 	h.library(t, "later.so")
-	if !preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+	if due, paused := preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st); !due || paused != nil {
 		t.Fatal("not due although no package owns the library")
 	}
 	h.owned = []string{later}
-	if !preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+	if due, paused := preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st); !due || paused != nil {
 		t.Error("the library was believed when it named its own owner")
 	}
 	if got := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file)); len(got) != 0 || h.content(t) != later+"\n" {
 		t.Errorf("actions = %+v, content %q", got, h.content(t))
 	}
-	if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+	if due, paused := preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st); due || paused != nil {
 		t.Error("due although a package owns the library")
 	}
 	h.owned = nil
@@ -504,12 +504,12 @@ func TestPreloadEntryWhoseLibraryAppearsLater(t *testing.T) {
 	} {
 		cfg := preloadCfg()
 		set(cfg)
-		if preloadRemovalDue(t.Context(), almaHost, cfg, st) {
+		if due, paused := preloadRemovalDue(t.Context(), almaHost, cfg, st); due || paused != nil {
 			t.Errorf("due with the response %s", name)
 		}
 	}
 	AcceptPreloadEntries(st)
-	if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+	if due, paused := preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st); due || paused != nil {
 		t.Error("due although the entry was accepted")
 	}
 }
@@ -591,7 +591,7 @@ func TestPreloadWorkerRunsOutsideSandbox(t *testing.T) {
 		return json.Marshal(PreloadResult{Status: "applied", Removed: []string{"/x.so"}})
 	}
 	lookPath := func(string) (string, error) { return "/usr/bin/systemd-run", nil }
-	got, err := launchPreloadWorker(t.Context(), "/usr/sbin/csm", preloadCfg(), lookPath, run, PreloadRequest{Known: []string{"/k.so"}, FindingID: "0011aabb"})
+	got, err := launchPreloadWorker(t.Context(), "/usr/sbin/csm", preloadCfg(), lookPath, run, PreloadRequest{RulesDir: t.TempDir(), Known: []string{"/k.so"}, FindingID: "0011aabb"})
 	if err != nil || got.Status != "applied" {
 		t.Fatalf("result=%+v err=%v", got, err)
 	}
@@ -604,7 +604,7 @@ func TestPreloadWorkerRunsOutsideSandbox(t *testing.T) {
 }
 
 func TestHandlePreloadRefusesBadRequests(t *testing.T) {
-	for _, body := range []string{"", "[]", `{"known":[],"path":"/etc/passwd"}`, `{"finding_id":"../x"}`, `{"known":["` + strings.Repeat("a", preloadSizeLimit) + `"]}`} {
+	for _, body := range []string{"", "[]", `{"known":[],"path":"/etc/passwd"}`, `{"known":[],"RulesDir":"/tmp"}`, `{"known":[],"rules_dir":"/tmp"}`, `{"finding_id":"../x"}`, `{"known":["` + strings.Repeat("a", preloadSizeLimit) + `"]}`} {
 		err := HandlePreload(strings.NewReader(body), &strings.Builder{}, func(PreloadRequest) (PreloadResult, error) {
 			t.Errorf("ran for %.40q", body)
 			return PreloadResult{}, nil
