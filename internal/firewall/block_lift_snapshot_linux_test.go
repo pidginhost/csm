@@ -105,49 +105,19 @@ func TestLiftRejectsUnreadableStateWithWarmCache(t *testing.T) {
 	}
 }
 
-func TestLiftPinsComparedRevision(t *testing.T) {
-	row := liftRow()
-	replacement := row
-	replacement.Reason = "operator replacement"
-	current := FirewallState{Blocked: []BlockedEntry{replacement}}
-	e, base := batchPlanEngine(t, FirewallConfig{}, current)
-	s := &batchChangingStateStore{batchPlanStore: base, revision: 7}
-	s.state = FirewallState{Blocked: []BlockedEntry{row}}
-	s.onRead = func(reads int) {
-		if reads == 1 {
-			s.state = current
-			s.revision++
-		}
-	}
-	e.lifecycle.Store = s
-	if err := e.LiftBlockIfUnchanged(row, liftReason); !errors.Is(err, ErrStateConflict) || len(s.admitted) != 0 {
-		t.Fatalf("stale lift = %v, admissions %d", err, len(s.admitted))
-	}
-}
-
-func TestLiftRequiresBlockedSetEvidence(t *testing.T) {
-	plan := FirewallAction{Request: ActionRequest{Operation: "lift", Target: "203.0.113.90"}}
-	if err := (engineActionKernel{}).ValidateEvidence(plan); err == nil {
-		t.Fatal("lift accepted without blocked set evidence")
-	}
-}
-
 func TestLiftJournalsComparedRow(t *testing.T) {
-	row := liftRow()
-	e, s := batchPlanEngine(t, FirewallConfig{}, FirewallState{Blocked: []BlockedEntry{row}})
-	if err := e.LiftBlockIfUnchanged(row, liftReason); !errors.Is(err, errBatchPlanStop) || len(s.admitted) != 1 {
-		t.Fatalf("lift = %v, admissions %d", err, len(s.admitted))
+	f := newJournalFixture(t)
+	row := f.j.saved().Blocked[0]
+	if err := f.e.LiftBlockIfUnchanged(row, liftReason); err != nil {
+		t.Fatal(err)
 	}
-	plan := s.admitted[0]
-	req := plan.Request
+	rec := f.j.last(t)
+	req := rec.Request
 	if req.Operation != "lift" || !req.Automatic || req.Target != row.IP || req.Source != SourceAutoResponse || req.Reason != liftReason {
 		t.Fatalf("lift request = %+v", req)
 	}
-	if len(plan.Before.Blocked) != 1 || !SameBlockedEntry(plan.Before.Blocked[0], row) || len(plan.After.Blocked) != 0 {
-		t.Fatalf("lift from %+v to %+v", plan.Before, plan.After)
-	}
-	if err := (engineActionKernel{}).ValidateEvidence(plan); err != nil {
-		t.Fatal(err)
+	if len(rec.Before.Blocked) != 1 || !SameBlockedEntry(rec.Before.Blocked[0], row) || len(rec.After.Blocked) != 0 {
+		t.Fatalf("lift from %+v to %+v", rec.Before, rec.After)
 	}
 }
 

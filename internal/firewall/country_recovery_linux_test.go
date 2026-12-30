@@ -42,16 +42,25 @@ func TestCountryRetryIgnoresUnsentFiles(t *testing.T) {
 	}
 }
 
-func TestCountryRefreshAfterUnverifiedTableSwap(t *testing.T) {
+func TestCountryRefreshAfterEmptyTableSwap(t *testing.T) {
 	f := countryFixture(t, "192.0.2.0/24\n", "2001:db8::/64\n")
 	e := f.e
 	if err := e.Apply(); err != nil {
 		t.Fatal(err)
 	}
-	// The table committed but verification did not authorize the initial load.
-	if err := e.applyRulesetLocked("csm_action_fixture"); err != nil {
+	// The new table committed but its first country load was refused.
+	f.sends = 0
+	f.onFlush = func() {
+		if f.sends == 1 {
+			f.reply = func(req []netlink.Message) ([]netlink.Message, error) {
+				return nltest.Error(int(syscall.EPERM), req[1:])
+			}
+		}
+	}
+	if err := e.Apply(); err != nil {
 		t.Fatal(err)
 	}
+	f.onFlush, f.reply = nil, nil
 	writeRefreshList(t, e, "RO.cidr6", "")
 	f.sends, f.sent = 0, nil
 	if err := e.RefreshChangedCountrySets(); err != nil || f.sends != 1 || !sentNames(f.sent, newElemMsg, "country_blocked") {

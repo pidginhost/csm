@@ -9,11 +9,9 @@ import (
 )
 
 func TestFirewallMutationCoverage(t *testing.T) {
-	// These APIs also install or settle firewall state, even when no
-	// production caller currently uses the batch entry point.
+	// These APIs also install or settle firewall state.
 	for _, name := range []string{
-		"Apply", "BlockBatchRequest", "MarkBlockActionsUnverified", "RecoverActions", "ResolveAction",
-		"RefreshDOSExemptSets", "UpdateCloudflareSet",
+		"Apply", "MarkBlockActionsUnverified", "RefreshDOSExemptSets", "UpdateCloudflareSet",
 	} {
 		if !slices.Contains(firewallMutations, name) {
 			t.Errorf("firewall mutation %s is not watched", name)

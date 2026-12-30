@@ -3,7 +3,6 @@
 package firewall
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"syscall"
@@ -36,7 +35,7 @@ func TestOperatorOccupancyDecisionUsesOneImage(t *testing.T) {
 				wantDumps = 0
 			}
 			f.e.mu.Lock()
-			_, _, _, victim, err := f.e.blockIPTargetFromStates("203.0.113.92", time.Hour, false, state, state)
+			_, _, _, victim, err := f.e.blockIPTargetFromState("203.0.113.92", time.Hour, false, state)
 			f.e.mu.Unlock()
 			if err != nil || victim != "203.0.113.91" || dumps != wantDumps || counts != 0 {
 				t.Fatalf("decision: victim=%q err=%v dumps=%d counts=%d", victim, err, dumps, counts)
@@ -142,25 +141,6 @@ func TestLegacyStampRecoveryPaths(t *testing.T) {
 		got, ok := blockedStateEntry(readRawFirewallState(t, e), row.IP)
 		if !ok || !got.Automatic || !got.ExpiresAt.Equal(row.ExpiresAt) {
 			t.Fatalf("failed replacement lost prior state: %+v", got)
-		}
-	})
-	t.Run("durable replay", func(t *testing.T) {
-		e, store := batchPlanEngine(t, FirewallConfig{}, FirewallState{})
-		a, b := batchMember("member-a", "203.0.113.90"), batchMember("member-b", "203.0.113.91")
-		row := BlockedEntry{IP: a.Target, ActionID: a.ID, Automatic: true, ExpiresAt: time.Now().Add(time.Hour)}
-		saved := FirewallAction{Request: batchHeader(), Members: []ActionMember{{Request: a}, {Request: b}}, Phase: "verified", AuditVersion: 2, AuditAck: 2, Before: FirewallState{Blocked: []BlockedEntry{row}}, After: FirewallState{Blocked: []BlockedEntry{row}}}
-		raw, err := json.Marshal(saved)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var loaded FirewallAction
-		if err = json.Unmarshal(raw, &loaded); err != nil {
-			t.Fatal(err)
-		}
-		store.stored[saved.Request.ID] = loaded
-		result, err := e.BlockBatchRequest(batchHeader(), []ActionRequest{a, b}, nil)
-		if err != nil || len(store.admitted) != 0 || len(result.Action.Before.Blocked) != 1 || len(result.Action.After.Blocked) != 1 || !result.Action.Before.Blocked[0].Automatic || !result.Action.After.Blocked[0].Automatic {
-			t.Fatalf("replay lost provenance: %+v %v", result, err)
 		}
 	})
 }

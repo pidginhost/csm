@@ -17,7 +17,7 @@ func TestSubnetSourceUsesAutomaticIntent(t *testing.T) {
 				conn, _ := nftConnCapturingRules(t)
 				e := newProtectedAddressEngine(t, conn)
 				e.SetDryRunEnabledFunc(func() bool { return false })
-				if err := e.BlockSubnetRequest(ActionRequest{Target: "192.0.2.0/24", Reason: reason, Automatic: automatic}, nil); err != nil {
+				if err := e.BlockSubnetRequest(ActionRequest{Target: "192.0.2.0/24", Reason: reason, Automatic: automatic}); err != nil {
 					t.Fatal(err)
 				}
 				entries := readRawFirewallState(t, e).BlockedNet

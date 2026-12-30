@@ -482,7 +482,7 @@ func (s *Server) apiFirewallDenySubnet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var pending firewall.PendingAudit
-	if err := pending.Settle(sb.BlockSubnetRequest(firewall.ActionRequest{Target: req.CIDR, Reason: req.Reason, TTL: dur, Source: firewall.SourceWebUI}, nil)); err != nil {
+	if err := pending.Settle(sb.BlockSubnetRequest(firewall.ActionRequest{Target: req.CIDR, Reason: req.Reason, TTL: dur, Source: firewall.SourceWebUI})); err != nil {
 		writeJSONError(w, fmt.Sprintf("Block failed: %v", err), http.StatusInternalServerError)
 		return
 	}

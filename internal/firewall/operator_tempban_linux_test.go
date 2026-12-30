@@ -25,8 +25,7 @@ func TestEvictionVictimSparesOperatorRowsForAutomaticBlocks(t *testing.T) {
 	legacy := &Engine{statePath: t.TempDir(), cfg: &FirewallConfig{}, expiryClock: func() time.Time { return at }}
 	unproven := &Engine{statePath: t.TempDir(), cfg: &FirewallConfig{}, expiryClock: func() time.Time { return at }}
 	unproven.SetBlockActionsUnproven(errors.New("ledger unreadable"))
-	durable, _ := batchPlanEngine(t, FirewallConfig{}, FirewallState{})
-	for name, e := range map[string]*Engine{"legacy": legacy, "unproven ledger": unproven, "durable": durable} {
+	for name, e := range map[string]*Engine{"legacy": legacy, "unproven ledger": unproven} {
 		e.mu.Lock()
 		auto, autoOK := e.evictionVictimLocked(FirewallState{Blocked: []BlockedEntry{operator, unflagged, automatic}}, "", true)
 		manual, manualOK := e.evictionVictimLocked(FirewallState{Blocked: []BlockedEntry{operator, unflagged, automatic}}, "", false)

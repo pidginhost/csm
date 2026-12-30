@@ -226,11 +226,7 @@ func rangeInside(r addrRange, prefixes []netip.Prefix) bool {
 	}
 }
 
-func (e *Engine) updateSubnetMutation(prior, next FirewallState, req ActionRequest, budget *ScanAdmission) (resultErr error) {
-	if e.lifecycle != nil {
-		return e.runDurableLocked(req, budget, next)
-	}
-
+func (e *Engine) updateSubnetMutation(prior, next FirewallState, req ActionRequest) (resultErr error) {
 	act, beginErr := e.beginActionLocked(req, "", prior, next)
 	if beginErr != nil {
 		return beginErr

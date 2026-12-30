@@ -35,7 +35,7 @@ func (e *Engine) keepVerdictLocked(id string, v journalVerdict) {
 func (e *Engine) CompareOpenActions() (*JournalSettlement, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.journalOn || e.lifecycle != nil {
+	if !e.journalOn {
 		return nil, nil
 	}
 	return e.compareOpenLocked()
@@ -142,7 +142,7 @@ func (e *Engine) journalVerdictLocked(rec JournalRecord, state FirewallState, le
 func (e *Engine) FinishOpenActions(s *JournalSettlement) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.journalOn || e.lifecycle != nil {
+	if !e.journalOn {
 		return nil
 	}
 	if s == nil {
@@ -239,7 +239,7 @@ func (e *Engine) settleActionLocked(rec JournalRecord, v journalVerdict) error {
 func (e *Engine) SettleOpenActions() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.journal == nil || e.lifecycle != nil {
+	if e.journal == nil {
 		return nil
 	}
 	due, readErr := e.journal.UndeliveredFirewallActions()

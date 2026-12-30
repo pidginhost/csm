@@ -257,19 +257,6 @@ func TestRetimeBlocksRejectsEveryUnreadableImage(t *testing.T) {
 	}
 }
 
-// The durable owner must be bypassed before any state or kernel operation.
-func TestRetimeBlocksLeavesDurableOwnershipAlone(t *testing.T) {
-	conn, captured := nftConnCapturingRules(t)
-	e := retimeEngine(t, conn)
-	e.lifecycle = &Lifecycle{}
-	if err := e.RetimeBlocks(); err != nil {
-		t.Fatal(err)
-	}
-	if got := setChanges(t, *captured, "blocked_ips"); len(got) != 0 {
-		t.Fatalf("durable retiming sent changes: %v", got)
-	}
-}
-
 // A transaction the engine cannot finish queueing is dropped whole: the
 // emptying it began with must never ride along with a later change.
 func TestRetimeBlocksDropsATransactionItCannotFinish(t *testing.T) {

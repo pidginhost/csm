@@ -101,14 +101,14 @@ const severalBatches = countryBatchRanges + 500
 func TestKernelCountryRefreshIsOneTransaction(t *testing.T) {
 	e, dir := kernelCountryEngine(t, severalBatches)
 	writeCountryRanges(t, dir, "AA", severalBatches+1)
-	before, err := e.actionGeneration()
+	before, err := e.rulesetGeneration()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = e.RefreshCountrySets(); err != nil {
 		t.Fatal(err)
 	}
-	after, err := e.actionGeneration()
+	after, err := e.rulesetGeneration()
 	if err != nil {
 		t.Fatal(err)
 	}

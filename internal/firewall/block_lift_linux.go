@@ -23,7 +23,7 @@ func (e *Engine) LiftBlockIfUnchanged(expected BlockedEntry, reason string) erro
 		return err
 	}
 	expected.IP = ip
-	op := e.newOp()
+	op := &journalOp{}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.blockBatchesHeld {
@@ -33,7 +33,7 @@ func (e *Engine) LiftBlockIfUnchanged(expected BlockedEntry, reason string) erro
 	// Neither view proves that this is still the only row for the address.
 	state, readable := e.loadStateFileRawLocked()
 	if !readable {
-		return errors.Join(errors.New("firewall state unreadable"), e.stateReadErr, e.stateAsideErr)
+		return errors.Join(errors.New("firewall state unreadable"), e.stateAsideErr)
 	}
 	state = copyFirewallState(state)
 	e.overlayUnverifiedBlockActionsLocked(&state)
@@ -96,9 +96,6 @@ func (e *Engine) LiftBlockActions(actions []BlockAction, reason string) ([]bool,
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.lifecycle != nil {
-		return nil, errDurableBlockRows
-	}
 	canonical, unread, err := e.canonicalBlockActions(actions, "lifting")
 	if err != nil {
 		return nil, err

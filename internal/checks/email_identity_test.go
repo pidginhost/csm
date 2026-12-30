@@ -94,9 +94,6 @@ func TestReReportKeepsEmailIdentity(t *testing.T) {
 			return derivedFinding(t, "cross_account_malware", criticalWebshells("webshell", "alice", "bob")),
 				derivedFinding(t, "cross_account_malware", criticalWebshells("backdoor_binary", "alice", "bob"))
 		}},
-		{name: "auto_block accounting", build: func(t *testing.T) (alert.Finding, alert.Finding) {
-			return scanAccountingNotice(t, "budget storage unavailable"), scanAccountingNotice(t, "budget bucket locked")
-		}},
 		{name: "auto_block spray accounting", build: func(t *testing.T) (alert.Finding, alert.Finding) {
 			return sprayAccountingNotice(t, "state file read-only"), sprayAccountingNotice(t, "no space left on device")
 		}},
@@ -240,14 +237,6 @@ func autoBlockNotice(t *testing.T, actions []alert.Finding, prefix string) alert
 		}
 	}
 	return onlyFinding(t, out)
-}
-
-func scanAccountingNotice(t *testing.T, cause string) alert.Finding {
-	t.Helper()
-	cfg := pendingTestConfig(t)
-	applyBlockTestSetup(t, &scanAdmissionBlocker{readErr: errors.New(cause)})
-	actions := AutoBlockIPs(cfg, []alert.Finding{wafFinding("192.0.2.71")})
-	return autoBlockNotice(t, actions, "Firewall action accounting unavailable")
 }
 
 func sprayAccountingNotice(t *testing.T, cause string) alert.Finding {

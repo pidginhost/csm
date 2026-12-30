@@ -13,21 +13,8 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
-type sprayBudgetBlocker struct {
-	outcomeStubBlocker
-	requests []firewall.ActionRequest
-	apply    func(firewall.ActionRequest) (firewall.BlockOutcome, error)
-}
-
-func (*sprayBudgetBlocker) DurableActionsEnabled() bool { return true }
-
-func (b *sprayBudgetBlocker) BlockIPRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) (firewall.BlockOutcome, error) {
-	b.requests = append(b.requests, req)
-	return b.apply(req)
-}
-
 // An uncertain result can already have changed the firewall. It must spend
-// spray credit even if recovery later reports the request as a no-op.
+// spray credit even if the retry later finds nothing left to do.
 func TestAutoBlockSprayUncertainOutcomeUsesBudget(t *testing.T) {
 	for _, failure := range []error{firewall.ErrActionUnknown, firewall.ErrStateCommitUncertain} {
 		t.Run(failure.Error(), func(t *testing.T) {
@@ -35,7 +22,7 @@ func TestAutoBlockSprayUncertainOutcomeUsesBudget(t *testing.T) {
 			cfg.AutoResponse.MaxBlocksPerHour = 1
 			now := time.Now()
 			setAutoBlockNow(t, now)
-			b := &sprayBudgetBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
+			b := &recordingRequestBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
 				return firewall.BlockOutcomeNoop, failure
 			}}
 			applyBlockTestSetup(t, b)
@@ -55,7 +42,7 @@ func TestAutoBlockSprayUncertainOutcomeUsesBudget(t *testing.T) {
 			if state.LoginSprayBlocksThisHour != 1 || state.BlocksThisHour != 1 || len(state.Pending) != 2 {
 				t.Fatalf("separate budgets or pending candidates changed: %+v", state)
 			}
-			// With no fresh competitor, the original request retries next hour.
+			// With no fresh competitor, the same block retries next hour.
 			state.Pending = first.Pending
 			saveBlockState(cfg.StatePath, state)
 			autoBlockNow = func() time.Time { return now.Add(time.Hour) }
@@ -64,7 +51,7 @@ func TestAutoBlockSprayUncertainOutcomeUsesBudget(t *testing.T) {
 			}
 			AutoBlockIPs(cfg, nil)
 			if len(b.requests) != 3 || b.requests[2] != b.requests[0] {
-				t.Fatalf("recovery changed the original request: %+v", b.requests)
+				t.Fatalf("the retry changed the request: %+v", b.requests)
 			}
 			if state := loadBlockState(cfg.StatePath); len(state.Pending) != 0 || state.LoginSprayBlocksThisHour != 0 {
 				t.Fatalf("completed no-op retained queue or spent new credit: %+v", state)
@@ -84,7 +71,7 @@ func TestAutoBlockSprayReservesBudgetBeforeMutation(t *testing.T) {
 	saveBlockState(cfg.StatePath, &blockState{HourKey: now.Format("2006-01-02T15"), BlocksThisHour: 1, Pending: []pendingIP{queued}})
 	originalPersist := persistAutoBlockState
 	t.Cleanup(func() { persistAutoBlockState = originalPersist })
-	b := &sprayBudgetBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
+	b := &recordingRequestBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
 		state := loadBlockState(cfg.StatePath)
 		if state.LoginSprayBlocksThisHour != 1 || state.BlocksThisHour != 1 || len(state.Pending) != 1 || state.Pending[0].IP != queued.IP {
 			t.Errorf("mutation ran without a saved reservation or erased pending work: %+v", state)
@@ -106,7 +93,7 @@ func TestAutoBlockSprayBudgetStorageFailureDefersMutation(t *testing.T) {
 	cfg.AutoResponse.MaxBlocksPerHour = 1
 	setAutoBlockNow(t, time.Now())
 	saveBlockState(cfg.StatePath, &blockState{HourKey: autoBlockNow().Format("2006-01-02T15"), BlocksThisHour: 1})
-	b := &sprayBudgetBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
+	b := &recordingRequestBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
 		return firewall.BlockOutcomeLive, nil
 	}}
 	applyBlockTestSetup(t, b)
@@ -141,13 +128,13 @@ func TestAutoBlockSprayReservationSettlesByOutcome(t *testing.T) {
 		{name: "allowlisted", outcome: firewall.BlockOutcomeAllowlisted},
 		{name: "no-op", outcome: firewall.BlockOutcomeNoop},
 		{name: "protected", outcome: firewall.BlockOutcomeNoop, err: firewall.ErrIPProtected},
-		{name: "rejected", outcome: firewall.BlockOutcomeNoop, err: firewall.ErrActionFailed},
+		{name: "journal unavailable", outcome: firewall.BlockOutcomeNoop, err: firewall.ErrJournalUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := pendingTestConfig(t)
 			cfg.AutoResponse.MaxBlocksPerHour = 1
 			setAutoBlockNow(t, time.Now())
-			b := &sprayBudgetBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
+			b := &recordingRequestBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
 				return tc.outcome, tc.err
 			}}
 			applyBlockTestSetup(t, b)
@@ -176,7 +163,7 @@ func TestAutoBlockSprayReservationFailureKeepsScanBudget(t *testing.T) {
 		}
 		return writeBlockState(path, state)
 	}
-	b := &sprayBudgetBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
+	b := &recordingRequestBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
 		return firewall.BlockOutcomeLive, nil
 	}}
 	applyBlockTestSetup(t, b)
@@ -203,7 +190,7 @@ func TestAutoBlockUnreadableStateKeepsBlocking(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg.StatePath, blockStateFile), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	b := &sprayBudgetBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
+	b := &recordingRequestBlocker{apply: func(firewall.ActionRequest) (firewall.BlockOutcome, error) {
 		return firewall.BlockOutcomeLive, nil
 	}}
 	applyBlockTestSetup(t, b)

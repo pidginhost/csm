@@ -226,7 +226,7 @@ var journalCases = []journalCase{
 		func(s FirewallState) bool { return hasBlock(s, journalFree) }},
 	{"mail spray", "block", true, func(e *Engine) error {
 		_, err := e.BlockIPRequest(ActionRequest{Target: journalFree, Reason: "mail spray", TTL: time.Hour,
-			Automatic: true, LoginSpray: true, Actor: string(actionlog.Daemon)}, nil)
+			Automatic: true, LoginSpray: true, Actor: string(actionlog.Daemon)})
 		return err
 	}, func(s FirewallState) bool { return hasBlock(s, journalFree) }},
 	{"longer block", "promote", true, func(e *Engine) error {
@@ -250,7 +250,7 @@ var journalCases = []journalCase{
 	{"range", "block_subnet", true, func(e *Engine) error { return e.BlockSubnet(journalRange, "abuse", time.Hour) },
 		func(s FirewallState) bool { return hasRange(s, journalRange) }},
 	{"automatic range", "block_subnet", true, func(e *Engine) error {
-		return e.BlockSubnetRequest(ActionRequest{Target: journalRange, Source: SourceCLI, Automatic: true, TTL: time.Hour}, nil)
+		return e.BlockSubnetRequest(ActionRequest{Target: journalRange, Source: SourceCLI, Automatic: true, TTL: time.Hour})
 	}, func(s FirewallState) bool { return hasRange(s, journalRange) }},
 	{"unblock range", "unblock_subnet", true, func(e *Engine) error { return e.UnblockSubnet("198.51.100.64/28") },
 		func(s FirewallState) bool { return !hasRange(s, "198.51.100.64/28") }},
@@ -529,10 +529,10 @@ func TestJournalKeepsTheAuditText(t *testing.T) {
 			return e.BlockSubnet("198.51.100.64/28", "operator", time.Hour)
 		}},
 		{name: "range with request metadata", kernel: true, call: func(e *Engine) error {
-			return e.BlockSubnetRequest(ActionRequest{Target: journalRange, Source: SourceCLI, Actor: string(actionlog.Daemon), ActorDetail: "operator"}, nil)
+			return e.BlockSubnetRequest(ActionRequest{Target: journalRange, Source: SourceCLI, Actor: string(actionlog.Daemon), ActorDetail: "operator"})
 		}},
 		{name: "block with request metadata", kernel: true, call: func(e *Engine) error {
-			_, err := e.BlockIPRequest(ActionRequest{Target: journalFree, Source: SourceWebUI, ActorDetail: "operator"}, nil)
+			_, err := e.BlockIPRequest(ActionRequest{Target: journalFree, Source: SourceWebUI, ActorDetail: "operator"})
 			return err
 		}},
 		{name: "whitelist", kernel: true, call: func(e *Engine) error {
@@ -591,7 +591,7 @@ func TestJournalKeepsAutomaticRequestSource(t *testing.T) {
 		Source: "scan", Actor: string(actionlog.Daemon), Reason: "automatic", Automatic: true,
 		FindingID: "f1", IncidentID: "i1", TTL: time.Minute,
 	}
-	if outcome, err := f.e.BlockIPRequest(req, nil); err != nil || outcome != BlockOutcomeLive {
+	if outcome, err := f.e.BlockIPRequest(req); err != nil || outcome != BlockOutcomeLive {
 		t.Fatalf("outcome %v, error %v", outcome, err)
 	}
 	rec := f.j.last(t)

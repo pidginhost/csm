@@ -14,17 +14,6 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 )
 
-// The journal can be attached while a verdict callback is running. Keep
-// the marker through that gap, but out of lifecycle request comparisons.
-func (e *Engine) newOp() *journalOp {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.lifecycle != nil {
-		return nil
-	}
-	return &journalOp{}
-}
-
 // AttachJournal records every later change the admission ledger does not
 // own. A nil journal means it could not be opened: automatic blocks outside
 // the ledger are then refused and all other changes run without a record.
@@ -81,7 +70,7 @@ func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, nex
 	case "temp_allow_expired", "temp_subnet_expired":
 		return nil, nil // the end time is part of the original action
 	}
-	if !e.journalOn || e.lifecycle != nil {
+	if !e.journalOn {
 		return nil, nil
 	}
 	if e.journal == nil {

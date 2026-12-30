@@ -86,7 +86,6 @@ func TestSplitByClassSummaryNotices(t *testing.T) {
 		{Check: "auto_block", Severity: alert.Warning, Message: admission.AppliedSummaryMessage, Details: "events=3 first=2026-01-02T10:00:00Z last=2026-01-02T10:05:00Z"},
 	}
 	immediate := []alert.Finding{
-		{Check: "auto_block", Severity: alert.Warning, Message: "Firewall action accounting unavailable; scan blocks deferred", DedupKey: "accounting"},
 		{Check: "auto_block", Severity: alert.Warning, Message: "Block accounting unavailable; mail spray blocks deferred", DedupKey: "spray_accounting"},
 		{Check: "auto_block", Severity: alert.Warning, Message: "Firewall action journal unavailable; some automatic blocks deferred", DedupKey: "firewall_journal"},
 		{Check: "auto_block", Severity: alert.Warning, Message: "Auto-block rate limit reached, 3 IPs queued for retry, 0 dropped", DedupKey: "rate_limit"},

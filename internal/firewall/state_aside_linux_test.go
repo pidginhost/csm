@@ -128,10 +128,10 @@ func TestApplyRefusesStateItCannotKeepAside(t *testing.T) {
 		t.Fatalf("repeat Apply = %v, sent=%d; want the refusal to remain", err, len(*sent))
 	}
 	e.mu.Lock()
-	err = e.applyRulesetLocked("csm_action_fixture")
+	err = e.applyRulesetLocked()
 	e.mu.Unlock()
 	if !errors.Is(err, ErrStateNotKeptAside) || len(*sent) != 0 || e.appliedRuleset != "running baseline" {
-		t.Fatalf("marked Apply = %v, sent=%d baseline=%q; want no replacement or marker", err, len(*sent), e.appliedRuleset)
+		t.Fatalf("unguarded Apply = %v, sent=%d baseline=%q; want no replacement", err, len(*sent), e.appliedRuleset)
 	}
 }
 
@@ -434,7 +434,7 @@ func TestApplyBaseRulesIgnoreStateAfterPreservationFailure(t *testing.T) {
 				capturedTypes(*sent, unix.NFNL_SUBSYS_NFTABLES<<8|unix.NFT_MSG_NEWCHAIN) != 2 {
 				t.Fatal("base table and input/output chains were not installed")
 			}
-			for _, set := range actionSetNames(true) {
+			for _, set := range []string{"blocked_ips", "blocked_ips6", "allowed_ips", "allowed_ips6", "blocked_nets", "blocked_nets6"} {
 				if got := len(newSetElemTimeouts(t, *sent, set)); got != 0 {
 					t.Errorf("%s seeded %d entries after preservation failed", set, got)
 				}
@@ -461,4 +461,14 @@ func TestApplyBaseRulesIgnoreStateAfterPreservationFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func capturedTypes(messages []netlink.Message, want uint16) int {
+	count := 0
+	for _, msg := range messages {
+		if uint16(msg.Header.Type) == want {
+			count++
+		}
+	}
+	return count
 }

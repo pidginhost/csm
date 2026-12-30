@@ -52,10 +52,8 @@ const (
 	CmdFirewallRestart        = "firewall.restart"
 	CmdFirewallApplyConfirmed = "firewall.apply_confirmed"
 	CmdFirewallConfirm        = "firewall.confirm"
-	// Durable firewall actions. Actions lists what recovery could not settle,
-	// and ActionResolve records the outcome an operator established by hand.
-	CmdFirewallActions       = "firewall.actions"
-	CmdFirewallActionResolve = "firewall.action_resolve"
+	// CmdFirewallActions lists the firewall changes without a settled outcome.
+	CmdFirewallActions = "firewall.actions"
 
 	CmdFirewallRollbackStatus = "firewall.rollback_status"
 	CmdFirewallRollbackRevert = "firewall.rollback_revert"
@@ -249,15 +247,6 @@ type FirewallGrepArgs struct {
 // "use the handler default" (currently 50 lines, matching the old CLI).
 type FirewallAuditArgs struct {
 	Limit int `json:"limit"`
-}
-
-// FirewallActionResolveArgs carries an operator decision about one durable
-// firewall action. Outcome is "applied" or "rejected", in the operator's own
-// terms; Note records the evidence they went on.
-type FirewallActionResolveArgs struct {
-	ID      string `json:"id"`
-	Outcome string `json:"outcome"`
-	Note    string `json:"note,omitempty"`
 }
 
 // FirewallApplyConfirmedArgs mirrors the CLI's minutes argument.

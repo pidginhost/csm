@@ -1,7 +1,6 @@
 package checks
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -191,8 +190,6 @@ type blockedIP struct {
 }
 
 type pendingIP struct {
-	ActionID  string         `json:"action_id,omitempty"`
-	ActionTTL time.Duration  `json:"action_ttl,omitempty"`
 	FindingID string         `json:"finding_id,omitempty"`
 	Cause     *alert.Cause   `json:"cause,omitempty"`
 	IP        string         `json:"ip"`
@@ -234,20 +231,16 @@ type blockState struct {
 	PendingDropWarnedHour string `json:"pending_drop_warned_hour,omitempty"`
 }
 
-func (p pendingIP) request(expiry time.Duration, durable bool) ApplyBlockRequest {
-	// A block that mixes in any other finding is a normal block. A
-	// durable retry must first account for its original request.
+func (p pendingIP) request(expiry time.Duration) ApplyBlockRequest {
+	// A block that mixes in any other finding is a normal block.
 	if p.LoginSpray && p.TTL > 0 {
 		expiry = p.TTL
 	}
-	if durable && p.ActionTTL != 0 {
-		expiry = p.ActionTTL
-	}
 	return ApplyBlockRequest{
-		ActionID: p.ActionID, IP: p.IP, Source: BlockSourceScan,
+		IP: p.IP, Source: BlockSourceScan,
 		EngineReason: fmt.Sprintf("CSM auto-block: %s", truncate(p.Reason, 100)),
 		Reason:       p.Reason, Check: p.Check, FindingID: p.FindingID, TTL: expiry,
-		LoginSpray: p.LoginSpray, previousTTL: p.ActionTTL, sprayBreadthOnly: p.SprayBreadthOnly,
+		LoginSpray: p.LoginSpray, sprayBreadthOnly: p.SprayBreadthOnly,
 	}
 }
 
@@ -436,25 +429,11 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			continue
 		}
 		if p.SprayBreadthOnly && CustomerStanding(ip) {
-			// Retire a declined spray before merging fresh evidence. An
-			// admitted request may still need its original outcome recovered.
-			if p.ActionTTL != 0 && blocker == nil {
-				deferredPending = append(deferredPending, p)
-				continue
-			}
-			found, err := p.request(p.ActionTTL, true).recoverCustomerBlock(blocker, true)
-			err = pending.Settle(err)
-			if err != nil && !errors.Is(err, firewall.ErrActionFailed) {
-				work.observe(err)
-				deferredPending = append(deferredPending, p)
-				continue
-			}
-			if !found || err != nil {
-				actions = append(actions, customerSprayAdvisory(ip, alert.Finding{
-					Check: p.Check, Message: p.Reason, Timestamp: autoBlockNow(),
-					Cause: &alert.Cause{FindingID: p.FindingID, Check: p.Check},
-				}))
-			}
+			// Retire a declined spray before merging fresh evidence.
+			actions = append(actions, customerSprayAdvisory(ip, alert.Finding{
+				Check: p.Check, Message: p.Reason, Timestamp: autoBlockNow(),
+				Cause: &alert.Cause{FindingID: p.FindingID, Check: p.Check},
+			}))
 			work.completePending(p)
 			continue
 		}
@@ -538,12 +517,6 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		})
 	}
 
-	// A durable retry must replay its stored request unchanged. Without
-	// durable actions an action ID names no stored request.
-	durableActions := false
-	if durable, ok := blocker.(durableActionBlocker); ok {
-		durableActions = durable.DurableActionsEnabled()
-	}
 	// An address admission accepted a block for has one enforcer: legacy
 	// drops its queued retry and every other finding for that address this
 	// scan. A refusal ends only a retry of that finding; independent evidence
@@ -619,16 +592,14 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		// other finding gives it block_expiry and the scan budget.
 		findingID := alert.FindingID(f)
 		if existing, ok := ipsToBlock[ip]; ok {
-			if existing.ActionID == "" || !durableActions {
-				existing.Reason = f.Message
-				existing.Check = f.Check
-				existing.Severity = f.Severity
-				existing.FindingID = findingID
-				existing.Cause = f.Cause
-				existing.TTL = max(existing.TTL, f.BlockTTL)
-				existing.LoginSpray = existing.LoginSpray && f.BlockTTL > 0
-				existing.SprayBreadthOnly = existing.SprayBreadthOnly && f.SprayBreadthOnly
-			}
+			existing.Reason = f.Message
+			existing.Check = f.Check
+			existing.Severity = f.Severity
+			existing.FindingID = findingID
+			existing.Cause = f.Cause
+			existing.TTL = max(existing.TTL, f.BlockTTL)
+			existing.LoginSpray = existing.LoginSpray && f.BlockTTL > 0
+			existing.SprayBreadthOnly = existing.SprayBreadthOnly && f.SprayBreadthOnly
 			ipsToBlock[ip] = existing
 		} else {
 			p := pendingIP{IP: ip, Reason: f.Message, Check: f.Check, Severity: f.Severity, FindingID: findingID,
@@ -650,19 +621,6 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		maxPerHour = config.DefaultMaxBlocksPerHour
 	}
 
-	budgetUnavailable := false
-	if durable, ok := blocker.(interface {
-		DurableActionsEnabled() bool
-		FirewallScanBudget(string) (int, error)
-	}); ok && durable.DurableActionsEnabled() {
-		used, budgetErr := durable.FirewallScanBudget(currentHour)
-		if budgetErr != nil {
-			budgetUnavailable = true
-			actions = append(actions, alert.Finding{Severity: alert.Warning, Check: "auto_block", Message: "Firewall action accounting unavailable; scan blocks deferred", Details: budgetErr.Error(), DedupKey: "accounting", Timestamp: time.Now()})
-		} else {
-			state.BlocksThisHour = used
-		}
-	}
 	// http_asn_crawl: surgical subnet tempban for confirmed Critical findings.
 	// Each CIDR consumes one MaxBlocksPerHour slot. Independent of the per-IP
 	// list but shares its hourly budget. Skips infra intersections and
@@ -699,7 +657,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 					actions = append(actions, dryRunSubnetNotice(cidr, " (asn-crawl)", f))
 					continue
 				}
-				if budgetUnavailable || state.BlocksThisHour >= maxPerHour {
+				if state.BlocksThisHour >= maxPerHour {
 					continue
 				}
 				reason := fmt.Sprintf("CSM auto-block (asn-crawl): %s", truncate(f.Message, 100))
@@ -707,15 +665,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				if ttl > expiry && CustomerStanding(cidr) {
 					ttl = expiry
 				}
-				var subnetErr error
-				if durable, ok := blocker.(interface {
-					DurableActionsEnabled() bool
-					BlockSubnetRequest(firewall.ActionRequest, *firewall.ScanAdmission) error
-				}); ok && durable.DurableActionsEnabled() {
-					subnetErr = durable.BlockSubnetRequest(firewall.ActionRequest{ID: rand.Text(), Operation: "block_subnet", Target: cidr, Reason: reason, TTL: ttl, FindingID: alert.FindingID(f), Actor: "daemon", Source: BlockSourceScan, Automatic: true}, &firewall.ScanAdmission{Window: currentHour, Limit: maxPerHour})
-				} else {
-					subnetErr = callBlockSubnet(sb, cidr, reason, ttl, alert.FindingID(f))
-				}
+				subnetErr := callBlockSubnet(sb, cidr, reason, ttl, alert.FindingID(f))
 				if !claims.audit.applied(cidr, subnetErr, true) {
 					continue
 				}
@@ -796,23 +746,13 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			requeue(cand)
 			continue
 		}
-		durableRetry := false
-		if durable, ok := blocker.(durableActionBlocker); ok {
-			durableRetry = cand.ActionID != "" && durable.DurableActionsEnabled()
-		}
-		// Spray blocks have their own budget of the same size. The durable
-		// store counts only the scan budget.
+		// Spray blocks have their own budget of the same size.
 		used := &state.BlocksThisHour
 		if cand.LoginSpray {
 			used = &state.LoginSprayBlocksThisHour
-			// Nothing in the store caps a spray block: its retries wait
-			// for the spray budget like a first attempt.
-			durableRetry = false
 		}
-		// Existing requests need recovery even when their admission used the
-		// last slot. The durable store still caps any identity not yet admitted.
-		accountingUnavailable := budgetUnavailable || (cand.LoginSpray && sprayBudgetUnavailable)
-		if accountingUnavailable || (*used >= maxPerHour && !durableRetry) {
+		accountingUnavailable := cand.LoginSpray && sprayBudgetUnavailable
+		if accountingUnavailable || *used >= maxPerHour {
 			requeue(cand)
 			if !accountingUnavailable {
 				sprayLimited = sprayLimited || cand.LoginSpray
@@ -830,9 +770,6 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			}
 			continue
 		}
-		if cand.ActionID == "" {
-			cand.ActionID = rand.Text()
-		}
 		if cand.LoginSpray {
 			// Charge before the kernel call: an uncertain result or a crash
 			// after mutation must not leave the next cycle with fresh credit.
@@ -849,26 +786,17 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			}
 			*used++
 		}
-		res, err := applyBlockLocked(cfg, blocker, state, claims, cand.request(expiry, durableActions),
+		res, err := applyBlockLocked(cfg, blocker, state, claims, cand.request(expiry),
 			work.progress, func(err error) { work.candidateOutcome(cand.queueCandidate, err) })
-		if durableActions {
-			cand.ActionTTL = res.actionTTL
-		}
 		err = pending.Settle(err)
-		// Keep the original reservation for an uncertain block. A verified
-		// replay is a no-op and must release this attempt's reservation.
+		// Keep the reservation for an uncertain block. Anything that surely
+		// blocked nothing releases it.
 		if cand.LoginSpray && ((err == nil && res.Outcome != firewall.BlockOutcomeLive) ||
-			errors.Is(err, firewall.ErrActionFailed) || errors.Is(err, firewall.ErrIPProtected) || errors.Is(err, firewall.ErrActionDryRun) ||
+			errors.Is(err, firewall.ErrIPProtected) || errors.Is(err, firewall.ErrActionDryRun) ||
 			errors.Is(err, firewall.ErrJournalUnavailable)) {
 			*used--
 		}
 		if err != nil {
-			if errors.Is(err, firewall.ErrActionFailed) {
-				// A proven rejection is terminal for this request ID. A later
-				// attempt gets independent admission under the current policy.
-				cand.ActionID = ""
-				cand.ActionTTL = 0
-			}
 			// Protected IPs (the server's own interface or infra_ips) are
 			// intentionally never blocked -- an expected no-op, not a failure.
 			// The triggering finding still stands, so suspicious activity from a
@@ -909,7 +837,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			delete(history.Active, ip)
 		}
 		if blocker.IsBlocked(ip) {
-			fmt.Fprintf(os.Stderr, "[%s] AUTO-BLOCK: %s blocked (expires in %s)\n", time.Now().Format("2006-01-02 15:04:05"), ip, res.actionTTL)
+			fmt.Fprintf(os.Stderr, "[%s] AUTO-BLOCK: %s blocked (expires in %s)\n", time.Now().Format("2006-01-02 15:04:05"), ip, res.ttl)
 		}
 		if !cand.LoginSpray {
 			*used++
@@ -1877,9 +1805,7 @@ func extractCIDRFromFinding(f alert.Finding) string {
 
 // History-only escalations are automatic even when no finding ID survives.
 func callBlockSubnet(b subnetBlocker, cidr, reason string, timeout time.Duration, findingID string) error {
-	if sb, ok := b.(interface {
-		BlockSubnetRequest(firewall.ActionRequest, *firewall.ScanAdmission) error
-	}); ok {
+	if sb, ok := b.(subnetRequestBlocker); ok {
 		return sb.BlockSubnetRequest(firewall.ActionRequest{
 			Operation: "block_subnet",
 			Target:    cidr,
@@ -1888,7 +1814,7 @@ func callBlockSubnet(b subnetBlocker, cidr, reason string, timeout time.Duration
 			FindingID: findingID,
 			Source:    firewall.SourceAutoResponse,
 			Automatic: true,
-		}, nil)
+		})
 	}
 	return b.BlockSubnet(cidr, reason, timeout)
 }

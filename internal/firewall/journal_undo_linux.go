@@ -43,7 +43,7 @@ func (e *Engine) UndoJournaled(id string) (undo JournalRecord, resultErr error) 
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.journal == nil || e.lifecycle != nil {
+	if e.journal == nil {
 		return undo, ErrJournalUnavailable
 	}
 	rec, err := e.journal.FirewallActionRecord(id)
@@ -63,8 +63,8 @@ func (e *Engine) UndoJournaled(id string) (undo JournalRecord, resultErr error) 
 		return undo, fmt.Errorf("%w: the saved state is missing", ErrActionStale)
 	}
 	prior := e.loadStateFile()
-	if err = errors.Join(e.stateReadErr, e.stateAsideErr); err != nil {
-		return undo, err
+	if e.stateAsideErr != nil {
+		return undo, e.stateAsideErr
 	}
 	plan, err = e.planUndoLocked(rec, prior, saved)
 	if err != nil {
@@ -77,7 +77,7 @@ func (e *Engine) UndoJournaled(id string) (undo JournalRecord, resultErr error) 
 	case "configure_port_allow", "remove_port_allow":
 		err = e.commitPortPolicyLocked(&plan.next, plan.req)
 	case "block_subnet", "unblock_subnet":
-		err = e.updateSubnetMutation(prior, plan.next, plan.req, nil)
+		err = e.updateSubnetMutation(prior, plan.next, plan.req)
 	default:
 		err = e.undoAddressLocked(prior, plan)
 	}

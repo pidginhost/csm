@@ -345,10 +345,6 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 		engine.SetCloudflareRanges(firewall.LoadCFState(d.cfg.StatePath))
 	}
 
-	// Apply is itself a mutation and refuses pending actions. Recover first,
-	// retaining the boundary for operator resolution even if Apply fails.
-	d.fwActions, _ = any(engine).(firewallActionBoundary)
-	recoverFirewallActions(d.fwActions)
 	seedFirewallLease(engine, ops)
 	// Keep the first verdict: a retried start sees rows this one moved.
 	d.fwJournal.attach(engine, d.cfg.StatePath)

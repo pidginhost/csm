@@ -29,12 +29,12 @@ func TestKernelCountryRefreshOverSocketLimit(t *testing.T) {
 
 	writeRefreshList(t, e, "AA.cidr", "192.0.2.0/25\n")
 	writeRefreshList(t, e, "AA.cidr6", "2001:db8::/64\n")
-	before, err := e.actionGeneration()
+	before, err := e.rulesetGeneration()
 	if err != nil {
 		t.Fatal(err)
 	}
 	refresh()
-	if after, err := e.actionGeneration(); err != nil || after != before+1 {
+	if after, err := e.rulesetGeneration(); err != nil || after != before+1 {
 		t.Fatalf("replacement took %d transactions: %v", after-before, err)
 	}
 
@@ -67,7 +67,7 @@ func TestKernelCountryDeltaClearsAdjacentRanges(t *testing.T) {
 	if err := e.sendCountryBatchLocked(adjacent, false); err != nil {
 		t.Fatal(err)
 	}
-	before, err := e.actionGeneration()
+	before, err := e.rulesetGeneration()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestKernelCountryDeltaClearsAdjacentRanges(t *testing.T) {
 	if err = e.refreshCountryDeltaLocked([]countryFill{same}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if after, genErr := e.actionGeneration(); genErr != nil || after != before {
+	if after, genErr := e.rulesetGeneration(); genErr != nil || after != before {
 		t.Fatalf("unchanged adjacent ranges took %d transactions: %v", after-before, genErr)
 	}
 	writeRefreshList(t, e, "AA.cidr6", "2001:db8::/64\n")

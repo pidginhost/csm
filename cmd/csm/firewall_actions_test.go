@@ -27,32 +27,6 @@ func TestRunFirewallActionsListsPendingWork(t *testing.T) {
 	}
 }
 
-func TestRunFirewallActionsResolveSendsOperatorDecision(t *testing.T) {
-	var got control.Request
-	cleanup := fakeDaemon(t, func(req control.Request) control.Response {
-		got = req
-		return control.Response{OK: true, Result: json.RawMessage(`{"message":"action stranded recorded as verified"}`)}
-	})
-	out, err := runFirewallActions([]string{"resolve", "stranded", "applied", "rule", "present"})
-	cleanup()
-	if err != nil {
-		t.Fatalf("resolve: %v", err)
-	}
-	if got.Cmd != control.CmdFirewallActionResolve {
-		t.Fatalf("cmd = %q", got.Cmd)
-	}
-	var args control.FirewallActionResolveArgs
-	if err := json.Unmarshal(got.Args, &args); err != nil {
-		t.Fatal(err)
-	}
-	if args.ID != "stranded" || args.Outcome != "applied" || args.Note != "rule present" {
-		t.Fatalf("args = %#v", args)
-	}
-	if !strings.Contains(out, "verified") {
-		t.Fatalf("output = %q", out)
-	}
-}
-
 func TestRunFirewallActionsRejectsUnusableArguments(t *testing.T) {
 	called := false
 	cleanup := fakeDaemon(t, func(control.Request) control.Response {
@@ -62,7 +36,7 @@ func TestRunFirewallActionsRejectsUnusableArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"resolve"},
 		{"resolve", "stranded"},
-		{"resolve", "stranded", "maybe"},
+		{"resolve", "stranded", "applied"},
 		{"show", "stranded"},
 		{"extra"},
 	} {

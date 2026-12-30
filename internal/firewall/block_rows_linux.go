@@ -11,8 +11,8 @@ func (e *Engine) BlockedEntries() ([]BlockedEntry, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state := e.loadStateFile()
-	if err := errors.Join(e.stateReadErr, e.stateAsideErr); err != nil {
-		return nil, err
+	if e.stateAsideErr != nil {
+		return nil, e.stateAsideErr
 	}
 	rows := state.Blocked[:0]
 	for _, row := range state.Blocked {
@@ -22,10 +22,6 @@ func (e *Engine) BlockedEntries() ([]BlockedEntry, error) {
 	}
 	return rows, nil
 }
-
-// errDurableBlockRows refuses batch row changes while a durable lifecycle
-// owns the state: its batch manifest is not built yet.
-var errDurableBlockRows = errors.New("firewall state is owned by the durable lifecycle")
 
 func unverifiedRows(entries []BlockedEntry) int {
 	n := 0
@@ -46,9 +42,6 @@ func unverifiedRows(entries []BlockedEntry) int {
 func (e *Engine) MarkBlockActionsUnverified(actions []string) (int, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.lifecycle != nil {
-		return 0, errDurableBlockRows
-	}
 	named := make(map[string]bool, len(actions))
 	for _, id := range actions {
 		if id != "" {
@@ -151,40 +144,16 @@ func heldRows(st FirewallState, live map[string]bool) FirewallState {
 // automatic or operator, removes a block admission owns. An automatic block
 // replaces only rows that recorded an automatic origin, so automatic work
 // can never lift an operator's temporary block.
-// Under the durable lifecycle, where no admission action writes rows,
-// only an automatic block or unproven rows leave its action rows out. Among
-// the rows left, a mail spray row goes first, so a spray wave replaces its
-// own blocks before any other.
+// Among the rows left, a mail spray row goes first, so a spray wave replaces
+// its own blocks before any other.
 func (e *Engine) evictionVictimLocked(st FirewallState, excludeIP string, automatic bool) (string, bool) {
-	addresses := make(map[string]int)
-	if e.lifecycle != nil {
-		for _, row := range st.Blocked {
-			addresses[stateIPKey(row.IP)]++
+	var kept []BlockedEntry
+	for _, row := range st.Blocked {
+		if row.ActionID == "" && (!automatic || row.Automatic) {
+			kept = append(kept, row)
 		}
 	}
-	if e.lifecycle == nil || e.blockActionsUnproven != nil || automatic {
-		var kept []BlockedEntry
-		for _, row := range st.Blocked {
-			if row.ActionID == "" && (!automatic || row.Automatic) {
-				kept = append(kept, row)
-			}
-		}
-		st.Blocked = kept
-	}
-	if e.lifecycle != nil {
-		// The saved Before must identify exactly one row at this address.
-		at := e.leaseNowLocked()
-		var recordable []BlockedEntry
-		for _, row := range st.Blocked {
-			if e.unverifiedBlockActions[row.ActionID] || e.failedBlockActions[row.ActionID] {
-				continue
-			}
-			if row.IP == stateIPKey(row.IP) && addresses[stateIPKey(row.IP)] == 1 && row.ExpiresAt.After(at) {
-				recordable = append(recordable, row)
-			}
-		}
-		st.Blocked = recordable
-	}
+	st.Blocked = kept
 	spray := FirewallState{}
 	for _, row := range st.Blocked {
 		if row.LoginSpray {

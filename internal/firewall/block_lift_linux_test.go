@@ -359,9 +359,6 @@ func TestLiftBlockActionsRefusesDuringConfirm(t *testing.T) {
 	if _, err := f.e.LiftBlockActions(make([]BlockAction, MaxBlockBatchMembers+1), ""); err == nil {
 		t.Fatal("an oversized lift was accepted")
 	}
-	if _, err := (&Engine{statePath: t.TempDir(), cfg: &FirewallConfig{}, lifecycle: &Lifecycle{}}).LiftBlockActions(nil, ""); !errors.Is(err, errDurableBlockRows) {
-		t.Fatalf("durable lift = %v, want errDurableBlockRows", err)
-	}
 }
 
 // A failed kernel batch answers nothing and leaves the address blocked: the

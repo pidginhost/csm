@@ -42,7 +42,7 @@ func TestNonLinuxStubMutatorsReturnErrUnsupportedPlatform(t *testing.T) {
 		{"RemoveAllowIP", e.RemoveAllowIP("203.0.113.5")},
 		{"RemoveAllowIPBySrc", e.RemoveAllowIPBySource("203.0.113.5", "cli")},
 		{"BlockSubnet", e.BlockSubnet("203.0.113.0/24", "r", 0)},
-		{"BlockSubnetRequest", e.BlockSubnetRequest(ActionRequest{Target: "203.0.113.0/24", Source: SourceCLI}, nil)},
+		{"BlockSubnetRequest", e.BlockSubnetRequest(ActionRequest{Target: "203.0.113.0/24", Source: SourceCLI})},
 		{"ValidateSubnetBlock", e.ValidateSubnetBlock("203.0.113.0/24")},
 		{"UnblockSubnet", e.UnblockSubnet("203.0.113.0/24")},
 		{"UnblockSubnetIfUnchanged", e.UnblockSubnetIfUnchanged(SubnetEntry{CIDR: "203.0.113.0/24"})},

@@ -31,7 +31,6 @@ import (
 // Engine manages the nftables firewall ruleset.
 // Manages the nftables ruleset via netlink.
 type Engine struct {
-	lifecycle              *Lifecycle
 	journal                Journal
 	journalOn              bool               // AttachJournal was called, even with nil
 	journalErr             error              // last write or audit failure
@@ -45,8 +44,6 @@ type Engine struct {
 	blockBatchStateErr     error
 	blockBatchesHeld       bool
 	blockRemovalPending    bool
-	stateRevision          uint64
-	stateReadErr           error
 	stateSetAside          string
 	stateAsideErr          error
 	renameStateAside       func(string, string) error
@@ -634,10 +631,6 @@ func (e *Engine) RefreshDOSExemptSets(providerNets []*net.IPNet) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if err := e.lifecycleReadyLocked(); err != nil {
-		return err
-	}
-
 	if e.setDOSExempt == nil {
 		return fmt.Errorf("dos_exempt_nets set not initialized")
 	}
@@ -705,9 +698,9 @@ func (e *Engine) dosExemptV6Lookup(reg uint32) []expr.Any {
 // load; an attacker IP from state.json is blocked from the moment
 // the new table becomes the live one.
 func (e *Engine) Apply() (resultErr error) {
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() {
-		if e.legacyOutcome(op, resultErr) {
+		if !op.done() {
 			recordFirewallResult("apply", "csm", "", "", 0, actionlog.Applied, resultErr)
 		}
 	}()
@@ -715,51 +708,39 @@ func (e *Engine) Apply() (resultErr error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	// Durable planning and verification need the same clock as installation.
+	// The rows are compared and installed on the same clock.
 	if err := e.resumeLeaseLocked(); err != nil {
 		fmt.Fprintf(os.Stderr, "firewall: restoring timed blocks without the lease checkpoint: %v\n", err)
 	}
-	if err := e.lifecycleReadyLocked(); err != nil {
+
+	if !e.journalOn {
+		return e.applyRulesetLocked()
+	}
+	// Startup already captured its rows before the ledger gate. On
+	// a running engine, keep the comparison and rebuild under one lock
+	// so no change or maintenance pass can intervene.
+	var restart *JournalSettlement
+	if e.settlement != nil {
+		restart, _ = e.compareOpenLocked()
+	}
+	state := e.loadStateFile()
+	act, beginErr := e.beginActionLocked(ActionRequest{Operation: "apply", Target: "csm", Source: SourceSystem, op: op}, "", state, state)
+	if beginErr != nil {
+		return beginErr
+	}
+	e.applying = act
+	defer func() { e.applying = nil }()
+	if err := act.finish(e.applyRulesetLocked()); err != nil {
 		return err
 	}
-
-	if e.lifecycle == nil {
-		if !e.journalOn {
-			return e.applyRulesetLocked("")
-		}
-		// Startup already captured its rows before the ledger gate. On
-		// a running engine, keep the comparison and rebuild under one lock
-		// so no change or maintenance pass can intervene.
-		var restart *JournalSettlement
-		if e.settlement != nil {
-			restart, _ = e.compareOpenLocked()
-		}
-		state := e.loadStateFile()
-		act, beginErr := e.beginActionLocked(ActionRequest{Operation: "apply", Target: "csm", Source: SourceSystem, op: op}, "", state, state)
-		if beginErr != nil {
-			return beginErr
-		}
-		e.applying = act
-		defer func() { e.applying = nil }()
-		if err := act.finish(e.applyRulesetLocked("")); err != nil {
-			return err
-		}
-		if restart != nil {
-			// A journal fault is reported in status. The new rules are live.
-			_ = e.finishOpenLocked(restart)
-		}
-		return nil
+	if restart != nil {
+		// A journal fault is reported in status. The new rules are live.
+		_ = e.finishOpenLocked(restart)
 	}
-	// Durable verification expects exactly one generation change. Only
-	// after it succeeds may country batches advance the generation again.
-	resultErr = e.applyDurableLocked()
-	if resultErr == nil || errors.Is(resultErr, ErrActionAuditPending) {
-		e.loadInitialCountrySetsLocked()
-	}
-	return resultErr
+	return nil
 }
 
-func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
+func (e *Engine) applyRulesetLocked() (resultErr error) {
 	// Compute the elements to seed each set from persisted state
 	// BEFORE touching nft. Pure computation; if state.json is
 	// missing or malformed the slices stay empty and the new table
@@ -843,10 +824,6 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 		return fmt.Errorf("queueing initial firewall state: %w", err)
 	}
 
-	if marker != "" {
-		e.conn.AddChain(&nftables.Chain{Name: marker, Table: e.table})
-	}
-
 	// Apply atomically - if this fails, nftables keeps whatever was running before
 	use := moduleUse{
 		rules: true, log: e.cfg.LogDropped, count: e.cfg.ConnLimit > 0, counter: e.cfg.DropIPv4Options,
@@ -864,13 +841,11 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 		}
 		return fmt.Errorf("applying ruleset: %w", flushErr)
 	}
-	// The new sets are empty even if durable verification later fails.
+	// The new sets are empty.
 	e.countryFiles, e.countryLoaded = make(map[string]bool), [sha256.Size]byte{}
-	// Without a durable action the table is now live, even when unreadable
-	// saved state requires us to report a startup error on return.
-	if marker == "" {
-		e.loadInitialCountrySetsLocked()
-	}
+	// The table is now live, even when unreadable saved state requires us
+	// to report a startup error on return.
+	e.loadInitialCountrySetsLocked()
 	e.lockedLocalPorts = configuredLockPorts(e.cfg)
 	e.lockedLocalUIDs = e.pendingLocalUIDs
 	if err := e.saveLeaseLocked(); err != nil {
@@ -2526,13 +2501,13 @@ func (e *Engine) BlockIPOutcome(ip string, reason string, timeout time.Duration)
 // BlockIPOutcomeWithFindingID preserves the originating audit identity across
 // every automatic outcome without changing the block policy or result.
 func (e *Engine) BlockIPOutcomeWithFindingID(ip, reason string, timeout time.Duration, findingID string) (outcome BlockOutcome, resultErr error) {
-	return e.BlockIPRequest(ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout, FindingID: findingID, Automatic: true, Actor: string(actionlog.Daemon)}, nil)
+	return e.BlockIPRequest(ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout, FindingID: findingID, Automatic: true, Actor: string(actionlog.Daemon)})
 }
 
-func (e *Engine) blockIPOutcomeRequest(req ActionRequest, budget *ScanAdmission) (outcome BlockOutcome, resultErr error) {
+func (e *Engine) blockIPOutcomeRequest(req ActionRequest) (outcome BlockOutcome, resultErr error) {
 	ip, reason, timeout, findingID := req.Target, req.Reason, req.TTL, req.FindingID
 	defer func() {
-		if !req.op.done() && (e.shouldLegacyOutcome(resultErr) || resultErr == nil && outcome != BlockOutcomeLive) {
+		if !req.op.done() {
 			recordBlockOutcome(ip, reason, req.Source, timeout, outcome, resultErr, false, findingID)
 		}
 	}()
@@ -2606,7 +2581,7 @@ func (e *Engine) blockIPOutcomeRequest(req ActionRequest, budget *ScanAdmission)
 		e.logAutoBlockSoftAllowed(ip)
 		return BlockOutcomeAllowlisted, nil
 	}
-	lockedOutcome, err := e.blockIPLockedRequest(ip, reason, timeout, true, true, req, budget)
+	lockedOutcome, err := e.blockIPLockedRequest(ip, reason, timeout, true, true, req)
 	if err != nil {
 		return lockedOutcome, err
 	}
@@ -2629,28 +2604,28 @@ func (e *Engine) autoResponseDryRunEnabled() bool {
 // Web UI manual block) where the operator has explicitly decided to block.
 // source names the operator's channel; a free-text reason cannot.
 func (e *Engine) BlockIPForce(ip, reason, source string, timeout time.Duration) (resultErr error) {
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() {
-		if e.legacyOutcome(op, resultErr) {
+		if !op.done() {
 			recordBlockOutcome(ip, reason, source, timeout, BlockOutcomeLive, resultErr, true, "")
 		}
 	}()
 	_, err := e.blockIPLockedRequest(ip, reason, timeout, false, false,
-		ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout, Source: source, op: op}, nil)
+		ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout, Source: source, op: op})
 	return err
 }
 
 // BlockIPForcePreserveLifetime is the Web UI timed-block path. The guard
 // and replacement share the engine lock, including concurrent CLI promotions.
 func (e *Engine) BlockIPForcePreserveLifetime(ip, reason, source string, timeout time.Duration) (resultErr error) {
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() {
-		if e.legacyOutcome(op, resultErr) {
+		if !op.done() {
 			recordBlockOutcome(ip, reason, source, timeout, BlockOutcomeLive, resultErr, true, "")
 		}
 	}()
 	_, err := e.blockIPLockedRequestGuarded(ip, reason, timeout, false, false,
-		ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout, Source: source, op: op}, nil, true)
+		ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout, Source: source, op: op}, true)
 	return err
 }
 
@@ -2683,9 +2658,9 @@ func (e *Engine) LengthenBlockIfUnchanged(row BlockedEntry, reason, findingID st
 func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Duration, expected *BlockedEntry) (outcome BlockOutcome, resultErr error) {
 	timeout = max(timeout, 0)
 	source := InferProvenance("permblock", reason)
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() {
-		if (outcome == BlockOutcomeLive || resultErr != nil) && e.legacyOutcome(op, resultErr) {
+		if (outcome == BlockOutcomeLive || resultErr != nil) && !op.done() {
 			recordFirewallFindingResult("permblock", ip, reason, source, timeout, actionlog.Applied, resultErr, findingID)
 		}
 	}()
@@ -2705,11 +2680,8 @@ func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Durati
 	if err != nil {
 		return BlockOutcomeNoop, err
 	}
-	prior, active, err := e.blockPlanningStatesLocked()
-	if err != nil {
-		return BlockOutcomeNoop, err
-	}
-	entry, found := blockedStateEntry(active, ip)
+	prior := e.loadStateFile()
+	entry, found := blockedStateEntry(prior, ip)
 	if !found || entry.Unverified {
 		return BlockOutcomeNoop, fmt.Errorf("cannot promote %s: not currently blocked", ip)
 	}
@@ -2736,9 +2708,9 @@ func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Durati
 		entry.Held = e.heldStampLocked(at, expiresAt)
 	} else {
 		if !entry.ExpiresAt.IsZero() && e.cfg != nil && e.cfg.DenyIPLimit > 0 {
-			perm, _, _, ok := e.livePermTempCountsLocked(active)
+			perm, _, _, ok := e.livePermTempCountsLocked(prior)
 			if !ok {
-				perm = countPermanentBlockedEntries(active)
+				perm = countPermanentBlockedEntries(prior)
 			}
 			if perm >= e.cfg.DenyIPLimit {
 				return BlockOutcomeNoop, fmt.Errorf("permanent deny limit reached (%d)", e.cfg.DenyIPLimit)
@@ -2754,13 +2726,6 @@ func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Durati
 	next := copyFirewallState(prior)
 	upsertBlockedEntryInState(&next, entry)
 	req := ActionRequest{Operation: "promote", Target: ip, Reason: reason, FindingID: findingID, TTL: timeout, Automatic: timeout > 0 || findingID != ""}
-	if e.lifecycle != nil {
-		err := e.runDurableLocked(req, nil, next)
-		if err != nil && !errors.Is(err, ErrActionAuditPending) {
-			return BlockOutcomeNoop, err
-		}
-		return BlockOutcomeLive, err
-	}
 
 	req.Source, req.op = entry.Source, op
 	act, beginErr := e.beginActionLocked(req, "", prior, next)
@@ -2808,11 +2773,11 @@ func (e *Engine) recordDryRunBlock(ip, reason string, timeout time.Duration) {
 	}
 }
 
-func (e *Engine) blockIPLockedRequest(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, budget *ScanAdmission) (BlockOutcome, error) {
-	return e.blockIPLockedRequestGuarded(ip, reason, timeout, skipExisting, enforceSoftAllow, req, budget, false)
+func (e *Engine) blockIPLockedRequest(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest) (BlockOutcome, error) {
+	return e.blockIPLockedRequestGuarded(ip, reason, timeout, skipExisting, enforceSoftAllow, req, false)
 }
 
-func (e *Engine) blockIPLockedRequestGuarded(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, budget *ScanAdmission, preserveLifetime bool) (BlockOutcome, error) {
+func (e *Engine) blockIPLockedRequestGuarded(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, preserveLifetime bool) (BlockOutcome, error) {
 	canonical, err := canonicalFirewallIP(ip)
 	if err != nil {
 		return BlockOutcomeNoop, err
@@ -2822,37 +2787,25 @@ func (e *Engine) blockIPLockedRequestGuarded(ip string, reason string, timeout t
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	return e.blockIPRequestLocked(ip, reason, timeout, skipExisting, enforceSoftAllow, req, budget, preserveLifetime, nil)
+	return e.blockIPRequestLocked(ip, reason, timeout, skipExisting, enforceSoftAllow, req, preserveLifetime, nil)
 }
 
 // blockIPRequestLocked runs with e.mu held, including snapshot-checked undo.
-func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, budget *ScanAdmission, preserveLifetime bool, restore *BlockedEntry) (outcome BlockOutcome, resultErr error) {
+func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, preserveLifetime bool, restore *BlockedEntry) (outcome BlockOutcome, resultErr error) {
 	if req.op != nil && req.Target != ip {
 		req.op.auditTarget = req.Target
 	}
 	req.Target = ip
 	req = normalizeActionRequest(req)
-	if found, replayErr := e.replayActionLocked(req); found || replayErr != nil {
-		return BlockOutcomeNoop, replayErr
-	}
-	if readyErr := e.lifecycleReadyLocked(); readyErr != nil {
-		return BlockOutcomeNoop, readyErr
-	}
 
-	priorState, policyState, readErr := e.blockPlanningStatesLocked()
-	if readErr != nil {
-		return BlockOutcomeNoop, readErr
-	}
+	priorState := e.loadStateFile()
 	if preserveLifetime && timeout > 0 {
-		if e.stateReadErr != nil {
-			return BlockOutcomeNoop, e.stateReadErr
-		}
 		// A legacy lifetime or failed kernel probe must not mask the address
 		// refusal. Capacity checks still follow lifetime checks for usable IPs.
 		if isUnblockableAddress(ip) {
 			return BlockOutcomeNoop, ipProtectedErrorf("refusing to block non-routable address: %s", ip)
 		}
-		if entry, found := blockedStateEntry(policyState, ip); found {
+		if entry, found := blockedStateEntry(priorState, ip); found {
 			if entry.ExpiresAt.IsZero() {
 				return BlockOutcomeNoop, ErrPermanentBlock
 			}
@@ -2879,7 +2832,7 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 		return BlockOutcomeAllowlisted, nil
 	}
 
-	targetSet, key, alreadyBlocked, evictTempIP, err := e.blockIPTargetFromStates(ip, timeout, skipExisting, policyState, priorState)
+	targetSet, key, alreadyBlocked, evictTempIP, err := e.blockIPTargetFromState(ip, timeout, skipExisting, priorState)
 	if err != nil {
 		return BlockOutcomeNoop, err
 	}
@@ -2934,7 +2887,7 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	// an acknowledged no-op that keeps the old timeout, so the element must be
 	// deleted and re-added in the same batch, as PromoteToPermanentBlock does;
 	// otherwise state.json and every CSM surface disagree with the kernel.
-	replaceExisting := !skipExisting && firewallStateHasBlocked(policyState, ip)
+	replaceExisting := !skipExisting && firewallStateHasBlocked(priorState, ip)
 	if !skipExisting && !replaceExisting {
 		// State is normally written before the kernel batch, but older builds
 		// and partial recovery can leave a live kernel element without a state
@@ -2957,24 +2910,6 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 		if err := e.saveLeaseLocked(); err != nil {
 			return BlockOutcomeNoop, fmt.Errorf("saving block lease: %w", err)
 		}
-	}
-	if e.lifecycle != nil {
-		plan := FirewallAction{Request: req, Budget: budget, After: nextState}
-		if evictTempIP != "" {
-			for _, row := range priorState.Blocked {
-				if row.IP == evictTempIP {
-					plan.Members = []ActionMember{{Request: req, Budget: budget, Victims: []BlockedEntry{row}}}
-					break
-				}
-			}
-		}
-		if _, err := e.runDurablePlanLocked(plan); err != nil {
-			if errors.Is(err, ErrActionAuditPending) {
-				return BlockOutcomeLive, err
-			}
-			return BlockOutcomeNoop, err
-		}
-		return BlockOutcomeLive, nil
 	}
 
 	req.Reason, req.TTL = reason, timeout
@@ -3152,32 +3087,12 @@ func (e *Engine) validateBlockIP(ip string, timeout time.Duration, skipExisting 
 	return alreadyBlocked, err
 }
 
-// blockPlanningStatesLocked keeps saved rows separate from active policy
-// rows, both from one read. Expiry must not erase victim identity or make
-// an expired row occupy a policy slot.
-func (e *Engine) blockPlanningStatesLocked() (FirewallState, FirewallState, error) {
-	if e.lifecycle == nil {
-		state := e.loadStateFile()
-		return state, state, nil
-	}
-	state, _, err := e.readCommittedStateLocked()
-	if err != nil {
-		return FirewallState{}, FirewallState{}, err
-	}
-	e.installCommittedCache(state)
-	return state, copyFirewallState(*e.stateCache), nil
-}
-
-//nolint:unparam // keeps the result shape of blockIPTargetFromStates, which it forwards
+//nolint:unparam // keeps the result shape of blockIPTargetFromState, which it forwards
 func (e *Engine) blockIPTarget(ip string, timeout time.Duration, skipExisting bool) (*nftables.Set, []byte, bool, string, error) {
-	state, policyState, err := e.blockPlanningStatesLocked()
-	if err != nil {
-		return nil, nil, false, "", err
-	}
-	return e.blockIPTargetFromStates(ip, timeout, skipExisting, policyState, state)
+	return e.blockIPTargetFromState(ip, timeout, skipExisting, e.loadStateFile())
 }
 
-func (e *Engine) blockIPTargetFromStates(ip string, timeout time.Duration, skipExisting bool, st, victimState FirewallState) (*nftables.Set, []byte, bool, string, error) {
+func (e *Engine) blockIPTargetFromState(ip string, timeout time.Duration, skipExisting bool, st FirewallState) (*nftables.Set, []byte, bool, string, error) {
 	parsed := net.ParseIP(ip)
 	if parsed == nil {
 		return nil, nil, false, "", fmt.Errorf("invalid IP: %s", ip)
@@ -3218,11 +3133,11 @@ func (e *Engine) blockIPTargetFromStates(ip string, timeout time.Duration, skipE
 	if e.cfg.DenyIPLimit > 0 || e.cfg.DenyTempIPLimit > 0 {
 		// A row of a family the firewall does not filter holds no element:
 		// it fills no slot and no block can replace it.
-		st, victimState = e.filteredRowsLocked(st), e.filteredRowsLocked(victimState)
+		st = e.filteredRowsLocked(st)
 		var perm, temp int
 		// The addresses the count found in the kernel, when it read them.
 		var live map[string]bool
-		if timeout > 0 && !skipExisting && e.lifecycle == nil && hasAdmissionRows(st) {
+		if timeout > 0 && !skipExisting && hasAdmissionRows(st) {
 			// Count ownership and occupancy from one image, including replacement.
 			temp, live = e.operatorTempCountLocked(st, ip)
 		} else {
@@ -3266,7 +3181,7 @@ func (e *Engine) blockIPTargetFromStates(ip string, timeout time.Duration, skipE
 		if timeout > 0 && e.cfg.DenyTempIPLimit > 0 && temp >= e.cfg.DenyTempIPLimit {
 			// Validation must stay read-only because verdict and dry-run gates run
 			// after it. The live block path applies this eviction target.
-			victim, ok := e.evictionVictimLocked(heldRows(victimState, live), ip, skipExisting)
+			victim, ok := e.evictionVictimLocked(heldRows(st, live), ip, skipExisting)
 			if !ok {
 				return nil, nil, false, "", fmt.Errorf("temporary deny limit reached (%d) and no temp entry to evict", e.cfg.DenyTempIPLimit)
 			}
@@ -3494,7 +3409,7 @@ func (e *Engine) UnbanIP(ip string) error {
 }
 
 func (e *Engine) unblockIP(ip string, kind ReleaseKind) (resultErr error) {
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() { e.legacyFirewallFailure(op, "unblock", ip, "", "", 0, resultErr) }()
 
 	canonical, err := canonicalFirewallIP(ip)
@@ -3519,8 +3434,7 @@ func (e *Engine) unblockIPLocked(ip string, op *journalOp) error {
 }
 
 // removeBlockedIPLocked removes the block at req.Target from state and the
-// kernel. The caller writes the legacy audit; a durable request delivers its
-// own journal event.
+// kernel. The caller writes the audit.
 func (e *Engine) removeBlockedIPLocked(req ActionRequest, checked *FirewallState) (resultErr error) {
 	ip := req.Target
 	targetSet, key, err := e.resolveIPSet(ip, e.setBlocked, e.setBlocked6)
@@ -3548,9 +3462,6 @@ func (e *Engine) removeBlockedIPLocked(req ActionRequest, checked *FirewallState
 	}
 	nextState := copyFirewallState(priorState)
 	removeBlockedIPFromState(&nextState, ip)
-	if e.lifecycle != nil {
-		return e.runDurableLocked(req, nil, nextState)
-	}
 
 	act, beginErr := e.beginActionLocked(req, "", priorState, nextState)
 	if beginErr != nil {
@@ -3895,7 +3806,7 @@ func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, a
 		actorSource = SourceWebUI
 		req.Actor = string(actionlog.WebUI)
 	}
-	req.op = e.newOp()
+	req.op = &journalOp{}
 	defer func() {
 		e.legacyFirewallFailure(req.op, action, ip, reason, actorSource, timeout, resultErr)
 	}()
@@ -3949,9 +3860,6 @@ func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, a
 	removeBlockedIPFromState(&nextState, ip)
 	upsertAllowedEntryInState(&nextState, entry)
 	req.Target = ip
-	if e.lifecycle != nil {
-		return e.runDurableLocked(req, nil, nextState)
-	}
 
 	act, beginErr := e.beginActionLocked(req, "", priorState, nextState)
 	if beginErr != nil {
@@ -4051,9 +3959,7 @@ func (e *Engine) CleanExpiredAllows() int {
 	e.expiredRows = FirewallState{}
 	if err := e.commitAllowedRemovals(prior, next, removeIPs, ActionRequest{Operation: "temp_allow_expired", Target: "*", Actor: "daemon", Source: SourceSystem}); err != nil {
 		for _, entry := range expired {
-			if e.lifecycle == nil {
-				recordFirewallFailure("temp_allow_expired", entry.IP, "", SourceSystem, 0, err)
-			}
+			recordFirewallFailure("temp_allow_expired", entry.IP, "", SourceSystem, 0, err)
 		}
 		fmt.Fprintf(os.Stderr, "firewall: expired-allow cleanup failed: %v\n", err)
 		return 0
@@ -4089,11 +3995,9 @@ func (e *Engine) CleanExpiredSubnets() int {
 	}
 	next.BlockedNet = active
 	e.expiredRows = FirewallState{}
-	if err := e.updateSubnetMutation(prior, next, ActionRequest{Operation: "temp_subnet_expired", Target: "*", Actor: "daemon", Source: SourceSystem}, nil); err != nil {
+	if err := e.updateSubnetMutation(prior, next, ActionRequest{Operation: "temp_subnet_expired", Target: "*", Actor: "daemon", Source: SourceSystem}); err != nil {
 		for _, entry := range expired {
-			if e.lifecycle == nil {
-				recordFirewallFailure("temp_subnet_expired", entry.CIDR, "", SourceSystem, 0, err)
-			}
+			recordFirewallFailure("temp_subnet_expired", entry.CIDR, "", SourceSystem, 0, err)
 		}
 		fmt.Fprintf(os.Stderr, "firewall: expired-subnet cleanup failed: %v\n", err)
 		return 0
@@ -4106,7 +4010,7 @@ func (e *Engine) CleanExpiredSubnets() int {
 
 // RemoveAllowIP removes an IP from the allowed set and state.
 func (e *Engine) RemoveAllowIP(ip string) (resultErr error) {
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() { e.legacyFirewallFailure(op, "remove_allow", ip, "", "", 0, resultErr) }()
 
 	canonical, err := canonicalFirewallIP(ip)
@@ -4160,7 +4064,7 @@ func (e *Engine) removeAllowIPBySourceLocked(ip, source string, op *journalOp) e
 // and applied on the next Apply(). For immediate effect, call Apply() after.
 func (e *Engine) AllowIPPort(ip string, port int, proto, reason, source string) (resultErr error) {
 	source = normalizeActionRequest(ActionRequest{Operation: "allow_port", Reason: reason, Source: source}).Source
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() {
 		e.legacyFirewallFailure(op, "allow_port", fmt.Sprintf("%s:%d/%s", ip, port, proto), reason, source, 0, resultErr)
 	}()
@@ -4184,7 +4088,7 @@ func (e *Engine) AllowIPPort(ip string, port int, proto, reason, source string) 
 	// Deduplicate
 	for _, existing := range st.PortAllowed {
 		if sameIPString(existing.IP, ip) && existing.Port == port && existing.Proto == proto {
-			return e.savePortPolicyLocked(&st, ActionRequest{Operation: "configure_port_allow", Target: fmt.Sprintf("%s:%d/%s", ip, port, proto), Reason: reason, Source: source, op: op}) // Confirm durability even after a prior uncertain write.
+			return e.saveState(&st) // Confirm durability even after a prior uncertain write.
 		}
 	}
 	st.PortAllowed = append(st.PortAllowed, PortAllowEntry{
@@ -4199,7 +4103,7 @@ func (e *Engine) AllowIPPort(ip string, port int, proto, reason, source string) 
 
 // RemoveAllowIPPort removes a port-specific IP allow from state.
 func (e *Engine) RemoveAllowIPPort(ip string, port int, proto string) (resultErr error) {
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() {
 		e.legacyFirewallFailure(op, "remove_port_allow", fmt.Sprintf("%s:%d/%s", ip, port, proto), "", "", 0, resultErr)
 	}()
@@ -4241,7 +4145,7 @@ func (e *Engine) commitPortPolicyLocked(state *FirewallState, req ActionRequest)
 	if err != nil {
 		return err
 	}
-	if err = e.savePortPolicyLocked(state, req); err != nil {
+	if err = e.saveState(state); err != nil {
 		err = fmt.Errorf("persisting port allow change: %w", err)
 	}
 	return act.finish(err)
@@ -4249,7 +4153,7 @@ func (e *Engine) commitPortPolicyLocked(state *FirewallState, req ActionRequest)
 
 // FlushBlocked removes all IPs from the blocked set and clears persisted state.
 func (e *Engine) FlushBlocked() (resultErr error) {
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() { e.legacyFirewallFailure(op, "flush", "", "", "", 0, resultErr) }()
 	defer func() { e.released("", ReleaseOperator, resultErr, op) }()
 
@@ -4263,9 +4167,6 @@ func (e *Engine) FlushBlocked() (resultErr error) {
 	nextState := copyFirewallState(priorState)
 	nextState.Blocked = nil
 	cleared := fmt.Sprintf("cleared %d entries", len(priorState.Blocked))
-	if e.lifecycle != nil {
-		return e.runDurableLocked(ActionRequest{Operation: "flush", Target: "*"}, nil, nextState)
-	}
 
 	act, beginErr := e.beginActionLocked(ActionRequest{Operation: "flush", Source: SourceSystem, Reason: cleared, op: op}, "", priorState, nextState)
 	if beginErr != nil {
@@ -4301,9 +4202,6 @@ func (e *Engine) FlushBlocked() (resultErr error) {
 // Must be called with e.mu held.
 func (e *Engine) subnetSafetyGuardLocked(network *net.IPNet) error {
 	state := e.loadStateFile()
-	if e.lifecycle != nil && e.stateReadErr != nil {
-		return e.stateReadErr
-	}
 	return e.subnetSafetyGuardStateLocked(network, state)
 }
 
@@ -4391,7 +4289,7 @@ func (e *Engine) validateSubnetBlockLocked(network *net.IPNet, state FirewallSta
 // decisions keeps the longest remaining lifetime and leaves unverified
 // rows for their owner to settle. Return the effective expiry even when
 // the operator's row already exists after an interrupted write.
-func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (FirewallState, time.Time, bool) {
+func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (FirewallState, time.Time) {
 	now := row.BlockedAt
 	lease := e.leaseAtLocked(now)
 	next := make([]SubnetEntry, 0, len(state.BlockedNet)+1)
@@ -4401,7 +4299,7 @@ func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (Fi
 			continue
 		}
 		if row.Automatic || !entry.ConfirmedAutomatic() {
-			return state, entry.ExpiresAt, false
+			return state, entry.ExpiresAt
 		}
 		until := entry.ExpiresAt
 		if entry.ActionID != "" && !until.IsZero() {
@@ -4418,7 +4316,7 @@ func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (Fi
 	}
 	next = append(next, row)
 	state.BlockedNet = next
-	return state, row.ExpiresAt, true
+	return state, row.ExpiresAt
 }
 
 // ValidateSubnetBlock runs the same safety and capability checks as
@@ -4428,9 +4326,6 @@ func (e *Engine) ValidateSubnetBlock(cidr string) error {
 	defer e.mu.Unlock()
 
 	state := e.loadStateFile()
-	if e.lifecycle != nil && e.stateReadErr != nil {
-		return e.stateReadErr
-	}
 	_, network, err := net.ParseCIDR(cidr)
 	if err != nil {
 		return fmt.Errorf("invalid CIDR: %s", cidr)
@@ -4447,9 +4342,11 @@ func (e *Engine) BlockSubnet(cidr string, reason string, timeout time.Duration) 
 // BlockSubnetWithFindingID records a causal finding for an automatic subnet
 // decision. Manual and maintenance callers use BlockSubnet without one.
 func (e *Engine) BlockSubnetWithFindingID(cidr, reason string, timeout time.Duration, findingID string) (resultErr error) {
-	return e.BlockSubnetRequest(ActionRequest{Operation: "block_subnet", Target: cidr, Reason: reason, TTL: timeout, FindingID: findingID, Automatic: findingID != ""}, nil)
+	return e.BlockSubnetRequest(ActionRequest{Operation: "block_subnet", Target: cidr, Reason: reason, TTL: timeout, FindingID: findingID, Automatic: findingID != ""})
 }
-func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (resultErr error) {
+
+// BlockSubnetRequest blocks a range with the source, actor and cause of req.
+func (e *Engine) BlockSubnetRequest(req ActionRequest) (resultErr error) {
 	cidr, reason, timeout, findingID := req.Target, req.Reason, req.TTL, req.FindingID
 	// Keep display provenance aligned with the request's automatic intent.
 	// Free-form operator reasons cannot establish automatic ownership.
@@ -4463,9 +4360,9 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 		source = SourceUnknown
 	}
 
-	req.op = e.newOp()
+	req.op = &journalOp{}
 	defer func() {
-		if e.legacyOutcome(req.op, resultErr) {
+		if !req.op.done() {
 			result, auditErr := actionlog.Applied, resultErr
 			if errors.Is(resultErr, ErrActionDryRun) {
 				result, auditErr = actionlog.DryRun, nil
@@ -4485,21 +4382,8 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if e.lifecycle != nil {
-		req = normalizeActionRequest(req)
-	} else {
-		req.Source = source
-	}
-	if found, replayErr := e.replayActionLocked(req); found || replayErr != nil {
-		return replayErr
-	}
-	if readyErr := e.lifecycleReadyLocked(); readyErr != nil {
-		return readyErr
-	}
+	req.Source = source
 	priorState := e.loadStateFile()
-	if e.lifecycle != nil && e.stateReadErr != nil {
-		return e.stateReadErr
-	}
 	if err := e.validateSubnetBlockLocked(network, priorState); err != nil {
 		return err
 	}
@@ -4518,10 +4402,7 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 		entry.ExpiresAt = entry.BlockedAt.Add(timeout)
 	}
 	entry.Held = e.heldStampLocked(entry.BlockedAt, entry.ExpiresAt)
-	next, expires, changed := e.planSubnetBlockLocked(priorState, entry)
-	if !changed && e.lifecycle != nil {
-		return nil
-	}
+	next, expires := e.planSubnetBlockLocked(priorState, entry)
 	// A prior file write can be visible despite a durability error before
 	// the kernel changed. Reconcile that intent even on an unchanged retry.
 	left := timeout
@@ -4534,7 +4415,7 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	if req.op != nil && left != timeout {
 		req.op.appliedTTL = &left
 	}
-	if err := e.updateSubnetMutation(priorState, next, req, budget); err != nil {
+	if err := e.updateSubnetMutation(priorState, next, req); err != nil {
 		return err
 	}
 	// Failures describe the request. A successful operator action reports
@@ -4579,7 +4460,7 @@ func (e *Engine) UnblockSubnetIfUnchanged(expected SubnetEntry) error {
 }
 
 func (e *Engine) unblockSubnet(cidr string, expected *SubnetEntry) (resultErr error) {
-	op := e.newOp()
+	op := &journalOp{}
 	defer func() { e.legacyFirewallFailure(op, "unblock_subnet", cidr, "", "", 0, resultErr) }()
 
 	e.mu.Lock()
@@ -4601,9 +4482,6 @@ func (e *Engine) unblockSubnet(cidr string, expected *SubnetEntry) (resultErr er
 	if expected == nil {
 		next.BlockedNet = slices.DeleteFunc(next.BlockedNet, func(entry SubnetEntry) bool { return entry.CIDR == cidr })
 	} else {
-		if e.stateReadErr != nil {
-			return e.stateReadErr
-		}
 		now := e.expiryNow()
 		lease := e.leaseAtLocked(now)
 		// A conditional unban consumes one row from the caller's snapshot.
@@ -4618,7 +4496,7 @@ func (e *Engine) unblockSubnet(cidr string, expected *SubnetEntry) (resultErr er
 		}
 		next.BlockedNet = slices.Delete(next.BlockedNet, i, i+1)
 	}
-	if err := e.updateSubnetMutation(prior, next, ActionRequest{Operation: "unblock_subnet", Target: cidr, op: op}, nil); err != nil {
+	if err := e.updateSubnetMutation(prior, next, ActionRequest{Operation: "unblock_subnet", Target: cidr, op: op}); err != nil {
 		return err
 	}
 
@@ -4926,10 +4804,6 @@ func (e *Engine) initialBlockStateFromRowsLocked(state FirewallState, now time.T
 	// Timeouts come from the lease clock, which a step back of the wall
 	// clock cannot rewind: a reapplied block keeps only the time it had.
 	lease := e.leaseAtLocked(now)
-	if e.lifecycle != nil {
-		sets := desiredActionSets(state, e.cfg.IPv6, now)
-		return initialBlockState{leaseAt: lease, blocked4: actionElements(sets["blocked_ips"], lease), blocked6: actionElements(sets["blocked_ips6"], lease), allowed4: actionElements(sets["allowed_ips"], now), allowed6: actionElements(sets["allowed_ips6"], now), blockedNet4: actionElements(sets["blocked_nets"], now), blockedNet6: actionElements(sets["blocked_nets6"], now)}
-	}
 
 	// One reading for every row: a row must not pass the expiry check and
 	// then encode the time left after a later reading.
@@ -5099,10 +4973,6 @@ func (e *Engine) loadStateFileAtLocked(now time.Time) FirewallState {
 // Expiry cleanup needs the stale rows so it can remove matching nftables
 // elements before writing the active state back.
 func (e *Engine) loadStateFileRawLocked() (FirewallState, bool) {
-	if e.lifecycle != nil {
-		state, _, err := e.readCommittedStateLocked()
-		return state, err == nil
-	}
 	if e.stateAsideErr != nil {
 		return FirewallState{}, false
 	}
@@ -5136,13 +5006,6 @@ func (e *Engine) ensureStateCacheLocked() {
 }
 
 func (e *Engine) ensureStateCacheAtLocked(now time.Time) {
-	if e.lifecycle != nil {
-		state, _, err := e.readCommittedStateLocked()
-		if err == nil {
-			e.installCommittedCacheAtLocked(state, now)
-		}
-		return
-	}
 	// Preservation failure is terminal for this engine. In particular, the
 	// port-allow read during a base install must not adopt replacement state.
 	if e.stateAsideErr != nil {
@@ -5509,10 +5372,6 @@ var writeFirewallStateJSON = atomicio.AtomicWriteJSON
 // keeps mutating the local FirewallState after saveState returns cannot
 // corrupt the cache.
 func (e *Engine) saveState(s *FirewallState) error {
-	if e.lifecycle != nil {
-		return e.runDurableLocked(ActionRequest{Operation: "state", Target: "*"}, nil, *s)
-	}
-
 	if e.stateCache == nil {
 		_, _ = e.loadStateFileRawLocked()
 	}

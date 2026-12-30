@@ -89,6 +89,9 @@ func (e *Engine) ReportProtection(_ net.IP) (protected, known bool) { return fal
 func (e *Engine) BlockIPOutcome(_ string, _ string, _ time.Duration) (BlockOutcome, error) {
 	return BlockOutcomeNoop, ErrUnsupportedPlatform
 }
+func (e *Engine) BlockIPRequest(_ ActionRequest) (BlockOutcome, error) {
+	return BlockOutcomeNoop, ErrUnsupportedPlatform
+}
 func (e *Engine) BlockIPForce(_, _, _ string, _ time.Duration) error {
 	return ErrUnsupportedPlatform
 }
@@ -183,7 +186,7 @@ func (e *Engine) RemoveAllowIPBySource(_ string, _ string) error {
 func (e *Engine) BlockSubnet(_ string, _ string, _ time.Duration) error {
 	return ErrUnsupportedPlatform
 }
-func (e *Engine) BlockSubnetRequest(_ ActionRequest, _ *ScanAdmission) error {
+func (e *Engine) BlockSubnetRequest(_ ActionRequest) error {
 	return ErrUnsupportedPlatform
 }
 func (e *Engine) ValidateSubnetBlock(_ string) error            { return ErrUnsupportedPlatform }

@@ -106,13 +106,13 @@ func TestLateAuditLocalClaimsWarnOncePerScan(t *testing.T) {
 
 func TestLateAuditReplayIsNotQueuedOrCountedAgain(t *testing.T) {
 	cfg := pendingTestConfig(t)
-	b := &scanAdmissionBlocker{fail: firewall.ErrActionUnknown}
+	b := &recordingRequestBlocker{fail: firewall.ErrActionUnknown}
 	applyBlockTestSetup(t, b)
 	AutoBlockIPs(cfg, []alert.Finding{{Severity: alert.Critical, Check: "wp_login_bruteforce", SourceIP: "192.0.2.14", Message: "abuse"}})
 	if len(loadBlockState(cfg.StatePath).Pending) != 1 {
 		t.Fatal("unknown block was not queued")
 	}
-	b.fail = errLateAudit // the existing action was verified with no new effect
+	b.fail = errLateAudit // the block was live already
 	actions := AutoBlockIPs(cfg, nil)
 	state := loadBlockState(cfg.StatePath)
 	AutoBlockIPs(cfg, nil)
@@ -125,7 +125,7 @@ func TestLateAuditSprayReplayKeepsOnlyOriginalCharge(t *testing.T) {
 	cfg := pendingTestConfig(t)
 	cfg.AutoResponse.MaxBlocksPerHour = 2
 	setAutoBlockNow(t, time.Now())
-	b := &scanAdmissionBlocker{fail: firewall.ErrActionUnknown}
+	b := &recordingRequestBlocker{fail: firewall.ErrActionUnknown}
 	applyBlockTestSetup(t, b)
 	AutoBlockIPs(cfg, []alert.Finding{loginSprayFinding("192.0.2.15")})
 	if st := loadBlockState(cfg.StatePath); len(st.Pending) != 1 || st.LoginSprayBlocksThisHour != 1 {
@@ -138,39 +138,6 @@ func TestLateAuditSprayReplayKeepsOnlyOriginalCharge(t *testing.T) {
 	if len(b.requests) != 2 || b.requests[0] != b.requests[1] || len(actions) != 0 ||
 		len(st.Pending) != 0 || st.LoginSprayBlocksThisHour != 1 {
 		t.Fatalf("replay requests %+v, actions %+v, state %+v", b.requests, actions, st)
-	}
-}
-
-type lateCustomerReplay struct{ recordedSprayBlocker }
-
-func (b *lateCustomerReplay) ReplayBlockIPRequest(req firewall.ActionRequest) (bool, error) {
-	b.replays = append(b.replays, req)
-	return true, errLateAudit
-}
-
-func TestLateAuditCustomerSprayRecovery(t *testing.T) {
-	const ip = "192.0.2.16"
-	for _, breadth := range []bool{false, true} {
-		t.Run(fmt.Sprintf("breadth=%t", breadth), func(t *testing.T) {
-			cfg := pendingTestConfig(t)
-			cfg.AutoResponse.MaxBlocksPerHour = 2
-			setAutoBlockNow(t, time.Now())
-			b := &lateCustomerReplay{}
-			b.fail = firewall.ErrActionUnknown
-			applyBlockTestSetup(t, b)
-			f := loginSprayFinding(ip)
-			f.SprayBreadthOnly = breadth
-			AutoBlockIPs(cfg, []alert.Finding{f})
-			setCustomerStanding(t, ip)
-			var actions []alert.Finding
-			log := captureStderr(t, func() { actions = AutoBlockIPs(cfg, nil) })
-			st := loadBlockState(cfg.StatePath)
-			if len(b.requests) != 1 || len(b.replays) != 1 || b.replays[0] != b.requests[0] ||
-				len(actions) != 0 || len(st.Pending) != 0 || len(st.IPs) != 0 || st.LoginSprayBlocksThisHour != 1 ||
-				strings.Count(log, firewall.ErrActionAuditPending.Error()) != 1 {
-				t.Fatalf("requests %d, replays %d, actions %+v, state %+v, log %q", len(b.requests), len(b.replays), actions, st, log)
-			}
-		})
 	}
 }
 

@@ -332,12 +332,7 @@ func TestApplyBlockBatchRefusesTheWholeCall(t *testing.T) {
 	if _, err := f.e.ApplyBlockBatch(tooMany[:1]); err == nil {
 		t.Fatal("a batch ran without a kernel snapshot")
 	}
-	durable := newBatchFixture(t, FirewallState{})
-	durable.e.lifecycle = &Lifecycle{}
-	if _, err := durable.e.ApplyBlockBatch(tooMany[:1]); err == nil {
-		t.Fatal("a batch ran against durable state")
-	}
-	if f.sends != 0 || durable.sends != 0 {
+	if f.sends != 0 {
 		t.Fatal("a refused call reached the kernel")
 	}
 }

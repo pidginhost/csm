@@ -36,8 +36,8 @@ func (b lateBlocker) TempAllowIP(ip, reason, source string, ttl time.Duration) e
 	return late(b.fullBlocker.TempAllowIP(ip, reason, source, ttl))
 }
 func (b lateBlocker) RemoveAllowIP(ip string) error { return late(b.fullBlocker.RemoveAllowIP(ip)) }
-func (b lateBlocker) BlockSubnetRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) error {
-	return late(b.fullBlocker.BlockSubnetRequest(req, budget))
+func (b lateBlocker) BlockSubnetRequest(req firewall.ActionRequest) error {
+	return late(b.fullBlocker.BlockSubnetRequest(req))
 }
 func (b lateBlocker) UnblockSubnet(cidr string) error { return late(b.fullBlocker.UnblockSubnet(cidr)) }
 func (b lateBlocker) FlushBlocked() error             { return late(b.fullBlocker.FlushBlocked()) }

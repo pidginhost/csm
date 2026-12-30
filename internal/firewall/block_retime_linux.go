@@ -18,9 +18,8 @@ import (
 // outlast its row by the dump's age and no row would prove its element.
 // As at Apply, a row held back as unverified gets no element and an
 // element no row names goes. Nothing is sent when the rows could not be
-// read, or under the durable lifecycle, which changes the kernel only
-// through its own actions. The transaction has its own connection, so one
-// that cannot be finished is dropped whole.
+// read. The transaction has its own connection, so one that cannot be
+// finished is dropped whole.
 func (e *Engine) RetimeBlocks() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -28,10 +27,6 @@ func (e *Engine) RetimeBlocks() error {
 }
 
 func (e *Engine) retimeBlocksLocked() error {
-	if e.lifecycle != nil {
-		e.retimeDue = false
-		return nil
-	}
 	if e.setBlocked == nil {
 		return errors.New("blocked sets unavailable")
 	}

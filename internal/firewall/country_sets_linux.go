@@ -129,19 +129,6 @@ func (e *Engine) readCountryLists() ([]countryFill, map[string]bool, error) {
 }
 
 func (e *Engine) loadInitialCountrySetsLocked() {
-	// A durable apply can verify the new table after a lost reply left
-	// the old set handles installed. The verified configuration determines
-	// which names exist, including when a family was switched off.
-	if e.lifecycle != nil {
-		e.countryFiles, e.countryLoaded = make(map[string]bool), [sha256.Size]byte{}
-		e.setCountry, e.setCountry6 = nil, nil
-		if countryBlockingActive(e.cfg) {
-			e.setCountry = &nftables.Set{Table: e.table, Name: "country_blocked", KeyType: nftables.TypeIPAddr, Interval: true}
-			if e.cfg.IPv6 {
-				e.setCountry6 = &nftables.Set{Table: e.table, Name: "country_blocked6", KeyType: nftables.TypeIP6Addr, Interval: true}
-			}
-		}
-	}
 	if e.setCountry == nil {
 		return
 	}
@@ -269,9 +256,6 @@ func (e *Engine) refreshCountrySets(always bool) error {
 	defer e.mu.Unlock()
 	if !countryBlockingActive(e.cfg) || e.setCountry == nil && e.table == nil {
 		return nil
-	}
-	if err := e.lifecycleReadyLocked(); err != nil {
-		return err
 	}
 	if e.countryFiles == nil {
 		// After an uncertain table swap even the installed families may

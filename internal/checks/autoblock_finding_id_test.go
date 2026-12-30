@@ -78,7 +78,7 @@ func (b *findingIDBlocker) BlockSubnet(string, string, time.Duration) error {
 	b.subnetIDs = append(b.subnetIDs, "")
 	return nil
 }
-func (b *findingIDBlocker) BlockSubnetRequest(req firewall.ActionRequest, _ *firewall.ScanAdmission) error {
+func (b *findingIDBlocker) BlockSubnetRequest(req firewall.ActionRequest) error {
 	b.subnetIDs = append(b.subnetIDs, req.FindingID)
 	return nil
 }

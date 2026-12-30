@@ -72,7 +72,7 @@ func rawFirewallImportTarget(t *testing.T) string {
 func TestArchiveImportFirewallRefusalDoesNotInitialize(t *testing.T) {
 	for _, kind := range []string{"raw", "initialized"} {
 		t.Run(kind, func(t *testing.T) {
-			sourcePath, source := firewallJournalHost(t, completeFirewallState(), "batch-a", true, true, "member-1", "member-2")
+			sourcePath, source := firewallSnapshotHost(t, completeFirewallState(), "from-archive")
 			archive := exportFirewallArchive(t, source, sourcePath)
 			var targetPath string
 			if kind == "raw" {
@@ -82,7 +82,7 @@ func TestArchiveImportFirewallRefusalDoesNotInitialize(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := db.Update(func(tx *bolt.Tx) error {
-					_, err := tx.CreateBucket([]byte(firewallActionIndexBucket))
+					_, err := tx.CreateBucket([]byte(firewallSnapshotBucket))
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -91,19 +91,16 @@ func TestArchiveImportFirewallRefusalDoesNotInitialize(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				path, target := firewallJournalHost(t, targetFirewallState(), "batch-t", false, false, "member-8", "member-9")
+				path, target := firewallSnapshotHost(t, targetFirewallState(), "local")
+				damageFirewallSnapshot(t, target)
 				targetPath = path
 				if err := target.Close(); err != nil {
 					t.Fatal(err)
 				}
 			}
 			before := readFirewallImportImage(t, targetPath)
-			want := firewall.ErrStateConflict
-			if kind == "raw" {
-				want = firewall.ErrStateCorrupt
-			}
-			if err := importFirewallArchive(archive, targetPath); !errors.Is(err, want) {
-				t.Fatalf("local refusal = %v, want %v", err, want)
+			if err := importFirewallArchive(archive, targetPath); !errors.Is(err, firewall.ErrStateCorrupt) {
+				t.Fatalf("local refusal = %v, want corruption refusal", err)
 			}
 			assertFirewallImportUnchanged(t, targetPath, before)
 		})
@@ -111,48 +108,31 @@ func TestArchiveImportFirewallRefusalDoesNotInitialize(t *testing.T) {
 }
 
 func TestArchiveImportFirewallRefusesIncompleteUnits(t *testing.T) {
-	cases := []struct{ name, bucket string }{
-		{"orphan actions", firewallActionsBucket},
-		{"orphan audit", firewallAuditBucket},
-		{"orphan budget", firewallBudgetBucket},
-		{"orphan budget index", firewallBudgetIndexBucket},
-		{"orphan history", firewallActionHistoryBucket},
-		{"orphan member index", firewallMemberIndexBucket},
-		{"orphan member list", firewallBatchMembersBucket},
-		{"missing snapshot", ""},
-	}
 	for _, side := range []string{"source", "destination"} {
-		for _, c := range cases {
-			t.Run(side+"/"+c.name, func(t *testing.T) {
-				sourcePath, source := firewallJournalHost(t, completeFirewallState(), "batch-a", true, true, "member-1", "member-2")
-				targetPath, target := firewallJournalHost(t, targetFirewallState(), "batch-t", true, true, "member-8", "member-9")
+		for _, bucket := range append([]string{firewallSnapshotBucket}, firewallSnapshotBuckets[:]...) {
+			t.Run(side+"/"+bucket, func(t *testing.T) {
+				sourcePath, source := firewallSnapshotHost(t, completeFirewallState(), "from-archive")
+				targetPath, target := firewallSnapshotHost(t, targetFirewallState(), "local")
 				damaged := source
 				if side == "destination" {
 					damaged = target
 				}
-				if err := damaged.bolt.Update(func(tx *bolt.Tx) error {
-					if c.bucket == "" {
-						return tx.DeleteBucket([]byte(firewallSnapshotBucket))
+				updateFirewallStore(t, damaged, func(tx *bolt.Tx) error {
+					if err := tx.DeleteBucket([]byte(bucket)); err != nil || bucket != firewallSnapshotBucket {
+						return err
 					}
-					for _, name := range []string{firewallSnapshotBucket, firewallActionIndexBucket, firewallActionsBucket, firewallAuditBucket, firewallBudgetBucket, firewallBudgetIndexBucket, firewallActionHistoryBucket, firewallMemberIndexBucket, firewallBatchMembersBucket} {
-						if tx.Bucket([]byte(name)) != nil {
-							if err := tx.DeleteBucket([]byte(name)); err != nil {
-								return err
-							}
-						}
-					}
-					_, err := tx.CreateBucket([]byte(c.bucket))
+					// Without its bucket the rows are ordinary rows; an empty
+					// one is a snapshot that lost its record.
+					_, err := tx.CreateBucket([]byte(bucket))
 					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
+				})
 				archive := exportFirewallArchive(t, source, sourcePath)
 				if err := target.Close(); err != nil {
 					t.Fatal(err)
 				}
 				before := readFirewallImportImage(t, targetPath)
 				if err := importFirewallArchive(archive, targetPath); !errors.Is(err, firewall.ErrStateCorrupt) {
-					t.Fatalf("incomplete durable unit imported: %v, want corruption refusal", err)
+					t.Fatalf("incomplete snapshot imported: %v, want corruption refusal", err)
 				}
 				assertFirewallImportUnchanged(t, targetPath, before)
 			})
@@ -161,19 +141,20 @@ func TestArchiveImportFirewallRefusesIncompleteUnits(t *testing.T) {
 }
 
 func TestArchiveImportFirewallRejectsSourceBeforeCreatingTarget(t *testing.T) {
-	sourcePath, source := firewallJournalHost(t, completeFirewallState(), "batch-a", false, false, "member-1", "member-2")
+	sourcePath, source := firewallSnapshotHost(t, completeFirewallState(), "from-archive")
+	damageFirewallSnapshot(t, source)
 	archive := exportFirewallArchive(t, source, sourcePath)
 	targetPath := filepath.Join(t.TempDir(), "absent")
-	if err := importFirewallArchive(archive, targetPath); !errors.Is(err, firewall.ErrStateConflict) {
-		t.Fatalf("pending archive refusal = %v", err)
+	if err := importFirewallArchive(archive, targetPath); !errors.Is(err, firewall.ErrStateCorrupt) {
+		t.Fatalf("damaged archive refusal = %v", err)
 	}
 	if _, err := os.Stat(targetPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("refused source created destination: %v", err)
 	}
 	existingPath := rawFirewallImportTarget(t)
 	before := readFirewallImportImage(t, existingPath)
-	if err := importFirewallArchive(archive, existingPath); !errors.Is(err, firewall.ErrStateConflict) {
-		t.Fatalf("pending archive refusal over raw destination = %v", err)
+	if err := importFirewallArchive(archive, existingPath); !errors.Is(err, firewall.ErrStateCorrupt) {
+		t.Fatalf("damaged archive refusal over raw destination = %v", err)
 	}
 	assertFirewallImportUnchanged(t, existingPath, before)
 }
@@ -181,7 +162,7 @@ func TestArchiveImportFirewallRejectsSourceBeforeCreatingTarget(t *testing.T) {
 func TestArchiveImportFirewallMalformedTargetPreservesRollback(t *testing.T) {
 	for _, failure := range []string{"copy", "disarm"} {
 		t.Run(failure, func(t *testing.T) {
-			sourcePath, source := firewallJournalHost(t, completeFirewallState(), "batch-a", true, true, "member-1", "member-2")
+			sourcePath, source := firewallSnapshotHost(t, completeFirewallState(), "from-archive")
 			if err := source.bolt.Update(func(tx *bolt.Tx) error {
 				b, err := tx.CreateBucket([]byte("fw:zz-late"))
 				if err != nil {
@@ -192,7 +173,7 @@ func TestArchiveImportFirewallMalformedTargetPreservesRollback(t *testing.T) {
 				t.Fatal(err)
 			}
 			archive := exportFirewallArchive(t, source, sourcePath)
-			targetPath, target := firewallJournalHost(t, targetFirewallState(), "batch-t", true, true, "member-8", "member-9")
+			targetPath, target := firewallSnapshotHost(t, targetFirewallState(), "local")
 			if err := target.bolt.Update(func(tx *bolt.Tx) error {
 				rollback := tx.Bucket([]byte(fwRollbackBucket))
 				if failure == "disarm" {
@@ -224,7 +205,7 @@ func TestArchiveImportFirewallMalformedTargetPreservesRollback(t *testing.T) {
 }
 
 func TestArchiveImportFirewallCommitsOnce(t *testing.T) {
-	sourcePath, source := firewallJournalHost(t, completeFirewallState(), "batch-a", true, true, "member-1", "member-2")
+	sourcePath, source := firewallSnapshotHost(t, completeFirewallState(), "from-archive")
 	archive := exportFirewallArchive(t, source, sourcePath)
 	targetPath := rawFirewallImportTarget(t)
 	target, openErr := bolt.Open(filepath.Join(targetPath, "csm.db"), 0600, nil)
@@ -266,8 +247,8 @@ func TestArchiveImportFirewallCommitsOnce(t *testing.T) {
 		if tx.Bucket([]byte(fwRollbackBucket)).Get([]byte(fwRollbackKey)) != nil {
 			t.Error("import kept local pending rollback")
 		}
-		if _, err := readFirewallAction(tx, "batch-a"); err != nil {
-			t.Fatalf("imported action unreadable: %v", err)
+		if found, err := firewallImportSnapshot(tx); err != nil || !found {
+			t.Fatalf("imported snapshot unreadable: %t, %v", found, err)
 		}
 		return nil
 	}); err != nil {
@@ -277,7 +258,7 @@ func TestArchiveImportFirewallCommitsOnce(t *testing.T) {
 
 func TestArchiveImportFirewallAcceptsLegacyAndSnapshotOnly(t *testing.T) {
 	for _, sourceSnapshot := range []bool{false, true} {
-		for _, targetKind := range []string{"absent", "legacy", "snapshot", "journal"} {
+		for _, targetKind := range []string{"absent", "legacy", "snapshot"} {
 			name := targetKind
 			if sourceSnapshot {
 				name += "/source snapshot"
@@ -300,19 +281,7 @@ func TestArchiveImportFirewallAcceptsLegacyAndSnapshotOnly(t *testing.T) {
 				}
 				archive := exportFirewallArchive(t, source, sourcePath)
 				targetPath := filepath.Join(t.TempDir(), "absent")
-				targetRevision := uint64(1)
-				if targetKind == "journal" {
-					path, target := firewallJournalHost(t, targetFirewallState(), "batch-t", true, true, "member-8", "member-9")
-					targetPath = path
-					_, revision, readErr := target.ReadFirewallState()
-					if readErr != nil {
-						t.Fatal(readErr)
-					}
-					targetRevision = revision
-					if err := target.Close(); err != nil {
-						t.Fatal(err)
-					}
-				} else if targetKind != "absent" {
+				if targetKind != "absent" {
 					targetPath = t.TempDir()
 					target, err := Open(targetPath)
 					if err != nil {
@@ -338,16 +307,8 @@ func TestArchiveImportFirewallAcceptsLegacyAndSnapshotOnly(t *testing.T) {
 				switch {
 				case sourceSnapshot:
 					assertFirewallSnapshot(t, db, completeFirewallState(), 1)
-					if _, err := db.ReadFirewallAction("batch-t"); !errors.Is(err, ErrFirewallActionMissing) {
-						t.Fatalf("snapshot-only import kept old journal: %v", err)
-					}
-				case targetKind == "snapshot" || targetKind == "journal":
-					assertFirewallSnapshot(t, db, targetFirewallState(), targetRevision)
-					if targetKind == "journal" {
-						if _, err := db.ReadFirewallAction("batch-t"); err != nil {
-							t.Fatal(err)
-						}
-					}
+				case targetKind == "snapshot":
+					assertFirewallSnapshot(t, db, targetFirewallState(), 1)
 				default:
 					row, found := db.GetBlockedIP("192.0.2.42")
 					if !found || row.IP != "192.0.2.42" {
@@ -360,9 +321,9 @@ func TestArchiveImportFirewallAcceptsLegacyAndSnapshotOnly(t *testing.T) {
 }
 
 func TestArchiveImportFirewallRejectsNestedSourceBuckets(t *testing.T) {
-	for _, bucket := range []string{"fw:extra", firewallActionsBucket, firewallMemberIndexBucket, firewallBatchMembersBucket, firewallBudgetBucket} {
+	for _, bucket := range []string{"fw:extra", "fw:blocked", firewallSnapshotBucket} {
 		t.Run(bucket, func(t *testing.T) {
-			sourcePath, source := firewallJournalHost(t, completeFirewallState(), "batch-a", true, true, "member-1", "member-2")
+			sourcePath, source := firewallSnapshotHost(t, completeFirewallState(), "from-archive")
 			if err := source.bolt.Update(func(tx *bolt.Tx) error {
 				b := tx.Bucket([]byte(bucket))
 				if b == nil {
@@ -377,7 +338,7 @@ func TestArchiveImportFirewallRejectsNestedSourceBuckets(t *testing.T) {
 				t.Fatal(err)
 			}
 			archive := exportFirewallArchive(t, source, sourcePath)
-			targetPath, target := firewallJournalHost(t, targetFirewallState(), "batch-t", true, true, "member-8", "member-9")
+			targetPath, target := firewallSnapshotHost(t, targetFirewallState(), "local")
 			if err := target.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -398,11 +359,11 @@ func TestArchiveImportFirewallRejectsNestedSourceBuckets(t *testing.T) {
 }
 
 func TestArchiveImportFirewallRejectsNestedTargetBuckets(t *testing.T) {
-	for _, bucket := range []string{"fw:extra", firewallActionsBucket, firewallMemberIndexBucket, firewallBatchMembersBucket, firewallBudgetBucket, firewallBudgetIndexBucket, firewallActionHistoryBucket, firewallSnapshotBucket} {
+	for _, bucket := range []string{"fw:extra", "fw:blocked", firewallSnapshotBucket} {
 		t.Run(bucket, func(t *testing.T) {
-			sourcePath, source := firewallJournalHost(t, completeFirewallState(), "batch-a", true, true, "member-1", "member-2")
+			sourcePath, source := firewallSnapshotHost(t, completeFirewallState(), "from-archive")
 			archive := exportFirewallArchive(t, source, sourcePath)
-			targetPath, target := firewallJournalHost(t, targetFirewallState(), "batch-t", true, true, "member-8", "member-9")
+			targetPath, target := firewallSnapshotHost(t, targetFirewallState(), "local")
 			if err := target.bolt.Update(func(tx *bolt.Tx) error {
 				nested, err := tx.Bucket([]byte(bucket)).CreateBucket([]byte("nested"))
 				if err != nil {

@@ -24,8 +24,7 @@ type lifecycleAuditBlocker struct {
 	err     error
 }
 
-func (b *lifecycleAuditBlocker) DurableActionsEnabled() bool { return true }
-func (b *lifecycleAuditBlocker) BlockIPRequest(firewall.ActionRequest, *firewall.ScanAdmission) (firewall.BlockOutcome, error) {
+func (b *lifecycleAuditBlocker) BlockIPOutcome(string, string, time.Duration) (firewall.BlockOutcome, error) {
 	return b.outcome, b.err
 }
 

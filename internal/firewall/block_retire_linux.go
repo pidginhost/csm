@@ -18,9 +18,6 @@ import (
 func (e *Engine) RemoveBlockActionRows(actions []string, replaced ...string) (int, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.lifecycle != nil {
-		return 0, errDurableBlockRows
-	}
 	named := make(map[string]bool, len(actions))
 	for _, id := range actions {
 		if id != "" {
@@ -95,9 +92,6 @@ func (e *Engine) RetireBlockActions(actions []BlockAction) ([]bool, error) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.lifecycle != nil {
-		return nil, errDurableBlockRows
-	}
 	canonical, unread, err := e.canonicalBlockActions(actions, "retiring")
 	if err != nil {
 		return nil, err

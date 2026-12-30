@@ -40,7 +40,7 @@ type (
 		RemoveAllowIPBySource(ip, source string) error
 	}
 	subnetBlocker interface {
-		BlockSubnetRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) error
+		BlockSubnetRequest(req firewall.ActionRequest) error
 	}
 	subnetUnblocker interface {
 		UnblockSubnet(cidr string) error

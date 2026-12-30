@@ -238,43 +238,6 @@ func TestEngineKeptPriorCacheStillExpires(t *testing.T) {
 	}
 }
 
-type committedStateOnlyStore struct {
-	ActionStore
-	current *FirewallState
-}
-
-func (s committedStateOnlyStore) ReadFirewallState() (FirewallState, uint64, error) {
-	return copyFirewallState(*s.current), 1, nil
-}
-
-// Installing committed lifecycle state replaces the cache, so its expiry
-// times apply even when an earlier snapshot expired later.
-func TestEngineCommittedStateExpiryIsHonored(t *testing.T) {
-	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-	clock := &expiryTestClock{now: base}
-	current := FirewallState{
-		Blocked: []BlockedEntry{{IP: "192.0.2.50", BlockedAt: base, ExpiresAt: base.Add(time.Hour)}},
-	}
-	e := &Engine{
-		expiryClock: clock.Now,
-		lifecycle:   &Lifecycle{Store: committedStateOnlyStore{current: &current}},
-	}
-	if !e.IsBlocked("192.0.2.50") {
-		t.Fatal("unexpired committed block not reported")
-	}
-	current.Blocked = append(current.Blocked, BlockedEntry{IP: "192.0.2.51", BlockedAt: base, ExpiresAt: base.Add(time.Minute)})
-	if !e.IsBlocked("192.0.2.51") {
-		t.Fatal("newly committed block not reported")
-	}
-	clock.now = base.Add(time.Minute)
-	if e.IsBlocked("192.0.2.51") {
-		t.Fatal("committed block outlived its expiry")
-	}
-	if !e.IsBlocked("192.0.2.50") {
-		t.Fatal("unexpired committed block dropped")
-	}
-}
-
 // The skip must never outlast what the prune itself would drop, whether a
 // cached expiry carries a monotonic reading (made in this process) or not
 // (decoded from disk), and whether the clock does.

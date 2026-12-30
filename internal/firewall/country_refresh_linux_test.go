@@ -193,23 +193,6 @@ func TestCountryOversizeRefreshKeepsOldRanges(t *testing.T) {
 	}
 }
 
-func TestCountryVerifiedApplyAfterLostReply(t *testing.T) {
-	f := countryFixture(t, "192.0.2.0/24\n", "2001:db8::/32\n")
-	e := f.e
-	e.lifecycle = &Lifecycle{Store: replayLifecycleStore{}}
-	f.reply = func([]netlink.Message) ([]netlink.Message, error) { return nil, os.ErrDeadlineExceeded }
-	if err := e.applyRulesetLocked("csm_action_fixture"); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatal(err)
-	}
-	// The durable marker and generation can prove the new table was
-	// installed even when Apply did not receive its acknowledgement.
-	f.sent, f.sends, f.reply = nil, 0, nil
-	e.loadInitialCountrySetsLocked()
-	if f.sends != 1 || !sentNames(f.sent, newElemMsg, "country_blocked") || !sentNames(f.sent, newElemMsg, "country_blocked6") {
-		t.Fatalf("verified replacement lost its country sets: %d sends", f.sends)
-	}
-}
-
 func TestCountryRefreshMissingListAfterRollback(t *testing.T) {
 	f := countryFixture(t, "192.0.2.0/24\n", "2001:db8::/32\n")
 	e := f.e

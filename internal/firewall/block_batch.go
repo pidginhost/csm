@@ -50,8 +50,7 @@ const (
 	// BlockRefusedInvalid: a malformed action ID, address, reason or
 	// expiry, or an address not in canonical form.
 	BlockRefusedInvalid BlockRefusal = "invalid"
-	// BlockRefusedExpired: less than a millisecond of the block is left, or
-	// a durable batch member too short to outlive its verification.
+	// BlockRefusedExpired: less than a millisecond of the block is left.
 	BlockRefusedExpired BlockRefusal = "expired"
 	// BlockRefusedUnsupported: the address family is not enabled.
 	BlockRefusedUnsupported BlockRefusal = "unsupported"
@@ -151,6 +150,11 @@ var ErrBlockBatchRejected = errors.New("kernel rejected the block batch")
 // ErrBlockBatchState requires the owner to hold automatic execution while
 // the engine's state safety changes lack a durable acknowledgement.
 var ErrBlockBatchState = errors.New("firewall batch state is unproven")
+
+// blockBatchMinLifetime is the shortest time an element must have left to
+// be named in a batch. It covers the kernel's timeout granularity and the
+// readback that runs before verification.
+const blockBatchMinLifetime = blockReadbackSlack + 2*time.Second
 
 // blockReadbackSlack covers the kernel's timeout granularity and the
 // clock reads around the batch.

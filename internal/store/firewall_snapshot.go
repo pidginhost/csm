@@ -90,9 +90,6 @@ func (db *DB) ReplaceFirewallState(expectedRevision uint64, state firewall.Firew
 		return 0, err
 	}
 	err = db.updateFirewallSnapshot(len(state.Blocked)+len(state.BlockedNet)+len(state.Allowed)+len(state.PortAllowed), func(tx *bolt.Tx) error {
-		if pendingErr := refusePendingFirewallActions(tx); pendingErr != nil {
-			return pendingErr
-		}
 		return replaceFirewallSnapshot(tx, expectedRevision, meta, rows, encoded)
 	})
 	if err != nil {
@@ -146,6 +143,21 @@ func replaceFirewallSnapshot(tx *bolt.Tx, expected uint64, next firewallSnapshot
 		return err
 	}
 	return b.Put([]byte(firewallSnapshotKey), encoded)
+}
+
+// Only the version belongs to every schema. Newer records may change any
+// other field, including its type or text encoding.
+func decodeFirewallVersion(raw []byte, newest uint64) (uint64, error) {
+	var header struct {
+		Version uint64 `json:"version"`
+	}
+	if json.Unmarshal(raw, &header) != nil || header.Version == 0 {
+		return 0, firewall.ErrStateCorrupt
+	}
+	if header.Version > newest {
+		return 0, firewall.ErrStateUnsupported
+	}
+	return header.Version, nil
 }
 
 func readFirewallSnapshotMeta(tx *bolt.Tx) (firewallSnapshotMeta, error) {

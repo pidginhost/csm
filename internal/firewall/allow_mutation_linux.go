@@ -13,9 +13,6 @@ import (
 // requested policy. A failed atomic kernel batch restores the previous intent.
 // The caller holds e.mu across both writes and the kernel transaction.
 func (e *Engine) commitAllowedRemovals(prior, next FirewallState, removeIPs []string, req ActionRequest) (resultErr error) {
-	if e.lifecycle != nil {
-		return e.runDurableLocked(req, nil, next)
-	}
 	act, beginErr := e.beginActionLocked(req, "", prior, next)
 	if beginErr != nil {
 		return beginErr

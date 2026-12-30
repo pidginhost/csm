@@ -59,7 +59,7 @@ func (c *ControlListener) handleFirewallDenySubnet(argsRaw json.RawMessage) (any
 		reason = "Blocked via CLI"
 	}
 	var pending firewall.PendingAudit
-	if err := pending.Settle(c.d.fwEngine.BlockSubnetRequest(firewall.ActionRequest{Target: args.CIDR, Reason: reason, Source: firewall.SourceCLI}, nil)); err != nil {
+	if err := pending.Settle(c.d.fwEngine.BlockSubnetRequest(firewall.ActionRequest{Target: args.CIDR, Reason: reason, Source: firewall.SourceCLI})); err != nil {
 		return nil, fmt.Errorf("block subnet %s: %w", args.CIDR, err)
 	}
 	return control.FirewallAckResult{

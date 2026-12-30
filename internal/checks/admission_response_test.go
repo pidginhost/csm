@@ -468,8 +468,8 @@ func TestFreshFindingCanRetryAnEvaluatedAddress(t *testing.T) {
 	findings = append(findings, fresh)
 	ChallengeThenBlock(cfg, findings)
 	state = loadBlockState(cfg.StatePath)
-	if len(b.calls) != 2 || len(state.Pending) != 1 || state.Pending[0].ActionID != queued.ActionID || !state.Pending[0].QueuedAt.Equal(queued.QueuedAt) {
-		t.Fatalf("fresh evidence changed retry identity or duplicated it: calls=%+v pending=%+v", b.calls, state.Pending)
+	if len(b.calls) != 2 || len(state.Pending) != 1 || !state.Pending[0].QueuedAt.Equal(queued.QueuedAt) {
+		t.Fatalf("fresh evidence changed the queue time or duplicated the retry: calls=%+v pending=%+v", b.calls, state.Pending)
 	}
 }
 

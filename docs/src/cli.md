@@ -815,7 +815,7 @@ systemctl start csm
 
 The action history in `firewall/firewall.db` moves with `firewall/state.json`. Full and baseline imports that replace the saved state also replace its history, or remove the old history if the archive has none. Without the saved state, both files stay untouched. Import skips other entries that point to either destination, including copies in the signature cache.
 
-`--only=firewall` leaves both files untouched. It merges firewall buckets in the main database, including the separate durable journal and its snapshot. The merge refuses unresolved durable actions or undelivered audits on either side.
+`--only=firewall` leaves both files untouched. It merges the firewall buckets in the main database. A firewall state snapshot there replaces the target's as a whole. The merge refuses a snapshot it cannot read on either side.
 
 ### Audit export
 
