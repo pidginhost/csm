@@ -960,11 +960,7 @@ func (e *Engine) savePortPolicyLocked(state *FirewallState, req ActionRequest) e
 	if e.lifecycle != nil {
 		return e.runDurableLocked(req, nil, *state)
 	}
-	act, err := e.beginActionLocked(req, "", e.loadStateFile(), *state)
-	if err != nil {
-		return err
-	}
-	return act.finish(e.saveState(state))
+	return e.saveState(state)
 }
 
 // An admitted action owns its versioned outcome; rejected attempts retain the

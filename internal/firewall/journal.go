@@ -33,7 +33,9 @@ var (
 // explains what happened to them; state.json alone decides what is blocked.
 type Journal interface {
 	BeginFirewallAction(JournalRecord) error
-	FinishFirewallAction(id, phase, detail string, at time.Time) (JournalRecord, error)
+	// A send can use less time than requested. Pass nil when settling
+	// an open action without a fresh timeout from the kernel batch.
+	FinishFirewallAction(id, phase, detail string, at time.Time, appliedTTL *time.Duration) (JournalRecord, error)
 	// AckFirewallAudit marks the audit of that version delivered.
 	AckFirewallAudit(id string, version uint64) error
 	FirewallActionRecord(id string) (JournalRecord, error)
@@ -61,6 +63,11 @@ type JournalSummary struct {
 // JournalRecord is one action: its intent, then its outcome.
 type JournalRecord struct {
 	Request ActionRequest `json:"request"`
+	// The action log keeps the spelling supplied to a forced block.
+	AuditTarget string `json:"audit_target,omitempty"`
+	// A block can lose time before its send. A subnet can inherit a
+	// longer or permanent lifetime. Zero means permanent, nil means unchanged.
+	AppliedTTL *time.Duration `json:"applied_ttl,omitempty"`
 	// Evicted is the address whose block made room for this one.
 	Evicted      string          `json:"evicted,omitempty"`
 	Before       JournalRows     `json:"before"`
@@ -78,9 +85,13 @@ type JournalRecord struct {
 
 // journalOp tells a public method whether its change was journaled: the
 // journal then writes both audit records, once the outcome is saved.
-type journalOp struct{ recorded bool }
+type journalOp struct {
+	record      *JournalRecord
+	auditTarget string
+	appliedTTL  *time.Duration
+}
 
-func (op *journalOp) done() bool { return op != nil && op.recorded }
+func (op *journalOp) done() bool { return op != nil && op.record != nil }
 
 // Open reports whether the outcome is still to be settled.
 func (r JournalRecord) Open() bool { return r.Phase == JournalPlanned || r.Phase == JournalUnknown }
@@ -96,7 +107,11 @@ func newJournalRecord(req ActionRequest, evicted string, before, after FirewallS
 }
 
 func summarized(operation string) bool {
-	return operation == "flush" || operation == "apply" || operation == "restore_ruleset"
+	return operation == "flush" || rulesetAction(operation)
+}
+
+func rulesetAction(operation string) bool {
+	return operation == "apply" || operation == "restore_ruleset"
 }
 
 func summarizeBlocks(rows []BlockedEntry) *JournalSummary {
@@ -274,33 +289,51 @@ func (r JournalRecord) audit() ([]actionlog.Record, []AuditEntry) {
 	case "restore_ruleset":
 		return nil, nil // the rollback writes its own record
 	}
-	rec := firewallRecord(action, req.Target, req.Reason, req.Source, req.TTL)
-	if rec.ActorDetail == "" {
-		rec.ActorDetail = req.ActorDetail
+	source, target, ttl := req.Source, req.Target, req.TTL
+	if r.AuditTarget != "" {
+		target = r.AuditTarget
 	}
-	if req.Actor != "" {
-		rec.Actor = actionlog.Actor(req.Actor)
+	if action == "block_subnet" && r.Phase == JournalApplied && r.AppliedTTL != nil {
+		ttl = *r.AppliedTTL
 	}
+	if action == "permblock" && r.Phase != JournalApplied {
+		source = InferProvenance(action, req.Reason)
+	}
+	// Only an explicit whitelist request identifies a Web UI operator.
+	// The same source can also be inferred from a free-text reason.
+	if (action == "allow" || action == "temp_allow") && source == SourceWhitelist && req.Actor == string(actionlog.WebUI) {
+		source = SourceWebUI
+	}
+	rec := firewallRecord(action, target, req.Reason, source, ttl)
 	switch {
 	case action == "apply":
 		rec.Reason = ""
-	case rec.Actor == actionlog.CLI || rec.Actor == actionlog.WebUI || action == "block" && !req.Automatic:
-		rec.Op = "operate.manual_firewall"
-	case action == "block":
+	case action == "block" && req.Automatic:
 		rec.Op = "respond.block_ip"
+	case action == "block":
+		rec.Op = "operate.manual_firewall"
 	}
 	rec.Timestamp = r.UpdatedAt
 	rec.FindingID, rec.IncidentID, rec.UndoOf = req.FindingID, req.IncidentID, req.UndoOf
 	rec.ActionID, rec.ActionVersion = req.ID, r.Version
 	if r.Phase != JournalApplied {
 		rec.Result, rec.Error = actionlog.Failed, r.Detail
-		if action == "flush" {
-			rec.Reason = "" // it says how many blocks were cleared
+		if action == "flush" || action == "remove_allow" {
+			rec.Reason = "" // these reasons describe the successful removal
 		}
 	}
 	entry := AuditEntry{Timestamp: r.UpdatedAt, Action: action, IP: req.Target, Reason: req.Reason, Source: req.Source}
-	if req.TTL > 0 {
-		entry.Duration = req.TTL.String()
+	if action == "block" {
+		entry.Source = req.blockEntrySource()
+		// Only the firewall audit reports time left at the kernel send.
+		// The action log keeps the duration the caller requested.
+		if r.AppliedTTL != nil {
+			ttl = *r.AppliedTTL
+		}
+		ttl = ttl.Truncate(time.Millisecond)
+	}
+	if ttl > 0 {
+		entry.Duration = ttl.String()
 	}
 	records, entries := []actionlog.Record{rec}, []AuditEntry{entry}
 	if action == "lift" {

@@ -40,7 +40,7 @@ func journalRecord(id string, at time.Time) firewall.JournalRecord {
 
 func finishJournal(t *testing.T, j *FirewallJournal, id, phase string, at time.Time) firewall.JournalRecord {
 	t.Helper()
-	rec, err := j.FinishFirewallAction(id, phase, "done", at)
+	rec, err := j.FinishFirewallAction(id, phase, "done", at, nil)
 	if err != nil {
 		t.Fatalf("finish %s: %v", id, err)
 	}
@@ -51,13 +51,18 @@ func TestFirewallJournalRoundTrip(t *testing.T) {
 	dir, at := t.TempDir(), time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 	j := openTestJournal(t, dir)
 	want := journalRecord("a", at)
+	want.Request.TTL = time.Hour
+	want.AuditTarget = "::ffff:" + want.Request.Target
 	if err := j.BeginFirewallAction(want); err != nil {
 		t.Fatal(err)
 	}
 	if open, err := j.OpenFirewallActions(); err != nil || len(open) != 1 || !reflect.DeepEqual(open[0], want) {
 		t.Fatalf("open = %+v, %v", open, err)
 	}
-	finishJournal(t, j, "a", firewall.JournalApplied, at.Add(time.Second))
+	left := time.Hour - time.Second
+	if _, err := j.FinishFirewallAction("a", firewall.JournalApplied, "done", at.Add(time.Second), &left); err != nil {
+		t.Fatal(err)
+	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +72,7 @@ func TestFirewallJournalRoundTrip(t *testing.T) {
 
 	j = openTestJournal(t, dir)
 	want.Phase, want.Detail, want.Version, want.AuditPending = firewall.JournalApplied, "done", 2, true
+	want.AppliedTTL = &left
 	want.UpdatedAt = at.Add(time.Second)
 	if got, err := j.FirewallActionRecord("a"); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("record = %+v, %v\nwant %+v", got, err, want)
@@ -114,14 +120,14 @@ func TestFirewallJournalFinishClosedRecordRefused(t *testing.T) {
 		if rec := finishJournal(t, j, end, end, at); rec.Version != 3 {
 			t.Fatalf("version = %d", rec.Version)
 		}
-		if _, err := j.FinishFirewallAction(end, firewall.JournalFailed, "", at); err == nil {
+		if _, err := j.FinishFirewallAction(end, firewall.JournalFailed, "", at, nil); err == nil {
 			t.Fatalf("a closed %s record changed", end)
 		}
 	}
 	if err := j.BeginFirewallAction(journalRecord("p", at)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := j.FinishFirewallAction("p", firewall.JournalPlanned, "", at); err == nil {
+	if _, err := j.FinishFirewallAction("p", firewall.JournalPlanned, "", at, nil); err == nil {
 		t.Fatal("planned was accepted as an outcome")
 	}
 }
@@ -131,8 +137,12 @@ func TestFirewallJournalUnknownAuditVersion(t *testing.T) {
 	if err := j.BeginFirewallAction(journalRecord("a", at)); err != nil {
 		t.Fatal(err)
 	}
-	unknown := finishJournal(t, j, "a", firewall.JournalUnknown, at)
-	if _, err := j.FinishFirewallAction("a", firewall.JournalUnknown, "again", at); err == nil {
+	left := 59 * time.Second
+	unknown, finishErr := j.FinishFirewallAction("a", firewall.JournalUnknown, "reply lost", at, &left)
+	if finishErr != nil {
+		t.Fatal(finishErr)
+	}
+	if _, err := j.FinishFirewallAction("a", firewall.JournalUnknown, "again", at, nil); err == nil {
 		t.Error("repeated unknown created another audit")
 	}
 	applied := finishJournal(t, j, "a", firewall.JournalApplied, at)
@@ -140,7 +150,8 @@ func TestFirewallJournalUnknownAuditVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	due, err := j.UndeliveredFirewallActions()
-	if err != nil || len(due) != 1 || due[0].Phase != firewall.JournalApplied || due[0].Version != 3 || applied.Version != 3 {
+	if err != nil || len(due) != 1 || due[0].Phase != firewall.JournalApplied || due[0].Version != 3 || applied.Version != 3 ||
+		due[0].AppliedTTL == nil || *due[0].AppliedTTL != left {
 		t.Fatalf("audit after a late acknowledgement: %+v, %v", due, err)
 	}
 }
@@ -266,7 +277,7 @@ func TestFirewallJournalUndoSurvivesRestart(t *testing.T) {
 	}
 	// Force bbolt to reject the commit after all of its writes were queued.
 	j.db.MaxSize = 1
-	_, err := j.FinishFirewallAction("undo", firewall.JournalApplied, strings.Repeat("x", 1<<20), at)
+	_, err := j.FinishFirewallAction("undo", firewall.JournalApplied, strings.Repeat("x", 1<<20), at, nil)
 	j.db.MaxSize = 0
 	if !errors.Is(err, bolterrors.ErrMaxSizeReached) {
 		t.Fatalf("commit without disk space: %v", err)
@@ -358,7 +369,7 @@ func TestFirewallJournalFailedUndoTransaction(t *testing.T) {
 	if err := j.BeginFirewallAction(undo); err != nil {
 		t.Fatalf("failed begin kept the reservation: %v", err)
 	}
-	if got, err := j.FinishFirewallAction("undo", firewall.JournalApplied, "", bad.CreatedAt); err == nil || got.Phase == firewall.JournalApplied {
+	if got, err := j.FinishFirewallAction("undo", firewall.JournalApplied, "", bad.CreatedAt, nil); err == nil || got.Phase == firewall.JournalApplied {
 		t.Errorf("reported uncommitted outcome %q, err %v", got.Phase, err)
 	}
 	if n, err := j.Sweep(at.Add(time.Hour)); err != nil || n != 0 {

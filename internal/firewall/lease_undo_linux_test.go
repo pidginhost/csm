@@ -26,7 +26,7 @@ func TestLeaseUndoRetryUsesRemainingTime(t *testing.T) {
 		}
 		elem := []nftables.SetElement{{Key: net.ParseIP("192.0.2.113").To4(), Timeout: time.Hour}}
 		e.mu.Lock()
-		err := e.retryBlockAddAfterMissingElement(e.setBlocked, elem, nil, nil, false, expires)
+		err := e.retryBlockAddAfterMissingElement(e.setBlocked, elem, nil, nil, false, expires, nil)
 		e.mu.Unlock()
 		if expired {
 			if err == nil || len(*captured) != 0 {

@@ -262,6 +262,11 @@ type stateFileCacheKey struct {
 	size       int64
 	dev        uint64
 	ino        uint64
+	savedRows  int // before address deduplication and expiry
+}
+
+func (s FirewallState) rowCount() int {
+	return len(s.Blocked) + len(s.BlockedNet) + len(s.Allowed) + len(s.PortAllowed)
 }
 
 func stateFileCacheKeyFromInfo(info os.FileInfo) stateFileCacheKey {
@@ -507,7 +512,10 @@ func (e *Engine) SetOperatorReleaseHook(fn func(ip string, kind ReleaseKind)) {
 
 // A verified release must clear re-block markers even if audit delivery
 // failed. Callers defer this before taking e.mu so the hook can re-enter.
-func (e *Engine) released(ip string, kind ReleaseKind, err error) {
+func (e *Engine) released(ip string, kind ReleaseKind, err error, op *journalOp) {
+	if op.done() && op.record.Phase != JournalApplied {
+		return
+	}
 	if err != nil && !errors.Is(err, ErrActionAuditPending) {
 		return
 	}
@@ -722,14 +730,8 @@ func (e *Engine) Apply() (resultErr error) {
 			return beginErr
 		}
 		e.applying = act
-		err := act.finish(e.applyRulesetLocked(""))
-		e.applying = nil
-		if errors.Is(err, ErrActionAuditPending) {
-			// The rules are live. A log fault must not read as a failed start.
-			fmt.Fprintf(os.Stderr, "firewall: ruleset applied: %v\n", err)
-			return nil
-		}
-		return err
+		defer func() { e.applying = nil }()
+		return act.finish(e.applyRulesetLocked(""))
 	}
 	// Durable verification expects exactly one generation change. Only
 	// after it succeeds may country batches advance the generation again.
@@ -836,8 +838,7 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 		reject: len(e.pendingLocalUIDs) > 0 || *e.chainOut.Policy == nftables.ChainPolicyDrop,
 	}
 	before = loadedModules()
-	flushErr := e.conn.Flush()
-	_ = e.applying.flushed(flushErr)
+	flushErr := e.applying.flushed(e.conn.Flush())
 	use.record(e.statePath, before)
 	if flushErr != nil {
 		if !kernelRejected(flushErr) {
@@ -2514,7 +2515,7 @@ func (e *Engine) BlockIPOutcomeWithFindingID(ip, reason string, timeout time.Dur
 func (e *Engine) blockIPOutcomeRequest(req ActionRequest, budget *ScanAdmission) (outcome BlockOutcome, resultErr error) {
 	ip, reason, timeout, findingID := req.Target, req.Reason, req.TTL, req.FindingID
 	defer func() {
-		if e.legacyOutcome(req.op, resultErr) || (resultErr == nil && outcome != BlockOutcomeLive) {
+		if !req.op.done() && (e.shouldLegacyOutcome(resultErr) || resultErr == nil && outcome != BlockOutcomeLive) {
 			recordBlockOutcome(ip, reason, req.Source, timeout, outcome, resultErr, false, findingID)
 		}
 	}()
@@ -2749,12 +2750,12 @@ func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Durati
 	if beginErr != nil {
 		return BlockOutcomeNoop, beginErr
 	}
-	defer func() { resultErr = act.finish(resultErr) }()
+	defer act.finishFailure(&resultErr)
 	if err := e.persistFirewallIntent(prior, next); err != nil {
 		return BlockOutcomeNoop, fmt.Errorf("persisting block promotion for %s: %w", ip, err)
 	}
 	rollback := func(err error) (BlockOutcome, error) {
-		return BlockOutcomeNoop, errors.Join(err, e.restoreBlockStateAfterFailureLocked(prior, ip))
+		return BlockOutcomeNoop, errors.Join(err, act.restored(e.restoreBlockStateAfterFailureLocked(prior, ip)))
 	}
 	var kernelTTL time.Duration
 	if timeout > 0 {
@@ -2775,7 +2776,7 @@ func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Durati
 	}
 	source = entry.Source
 	e.legacyFileAuditLocked(op, "permblock", ip, reason, entry.Source, timeout)
-	return BlockOutcomeLive, nil
+	return BlockOutcomeLive, act.finish(nil)
 }
 
 // recordDryRunBlock persists a dry-run record through the daemon-installed
@@ -2809,6 +2810,9 @@ func (e *Engine) blockIPLockedRequestGuarded(ip string, reason string, timeout t
 
 // blockIPRequestLocked runs with e.mu held, including snapshot-checked undo.
 func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, budget *ScanAdmission, preserveLifetime bool, restore *BlockedEntry) (outcome BlockOutcome, resultErr error) {
+	if req.op != nil && req.Target != ip {
+		req.op.auditTarget = req.Target
+	}
 	req.Target = ip
 	req = normalizeActionRequest(req)
 	if found, replayErr := e.replayActionLocked(req); found || replayErr != nil {
@@ -2956,12 +2960,17 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 		return BlockOutcomeLive, nil
 	}
 
-	req.Reason, req.Source, req.TTL = reason, auditSource, timeout
+	req.Reason, req.TTL = reason, timeout
+	if restore != nil {
+		// The row retains its spray eviction priority. Its restoration
+		// is an operator decision even when the row was automatic.
+		req.Automatic, req.LoginSpray = false, false
+	}
 	act, beginErr := e.beginActionLocked(req, evictTempIP, priorState, nextState)
 	if beginErr != nil {
 		return BlockOutcomeNoop, beginErr
 	}
-	defer func() { resultErr = act.finish(resultErr) }()
+	defer act.finishFailure(&resultErr)
 	if err := e.persistFirewallIntent(priorState, nextState); err != nil {
 		return BlockOutcomeNoop, fmt.Errorf("persisting block for %s: %w", ip, err)
 	}
@@ -2969,42 +2978,47 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	if !expiresAt.IsZero() {
 		var ok bool
 		if timeout, ok = blockTimeout(expiresAt, e.leaseNowLocked()); !ok {
-			restoreErr := e.restoreBlockStateAfterFailureLocked(priorState, ip)
+			restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip))
 			return BlockOutcomeNoop, errors.Join(errors.New("restored block expired before send"), restoreErr)
 		}
 	}
+	conn := e.blockMutationConn()
 	elem := []nftables.SetElement{{Key: key, Timeout: timeout}}
 	if replaceExisting {
-		if err := e.conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: key}}); err != nil {
-			if restoreErr := e.restoreBlockStateAfterFailureLocked(priorState, ip); restoreErr != nil {
+		if err := conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: key}}); err != nil {
+			if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
 				return BlockOutcomeNoop, fmt.Errorf("replacing blocked element: %w (state restore failed: %v)", err, restoreErr)
 			}
 			return BlockOutcomeNoop, fmt.Errorf("replacing blocked element: %w", err)
 		}
 	}
-	if err := e.conn.SetAddElements(targetSet, elem); err != nil {
-		if restoreErr := e.restoreBlockStateAfterFailureLocked(priorState, ip); restoreErr != nil {
+	if err := conn.SetAddElements(targetSet, elem); err != nil {
+		if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
 			return BlockOutcomeNoop, fmt.Errorf("adding to blocked set: %w (state restore failed: %v)", err, restoreErr)
 		}
 		return BlockOutcomeNoop, fmt.Errorf("adding to blocked set: %w", err)
 	}
 	if evictTempIP != "" {
-		if err := e.conn.SetDeleteElements(evictSet, []nftables.SetElement{{Key: evictKey}}); err != nil {
-			if restoreErr := e.restoreBlockStateAfterFailureLocked(priorState, ip); restoreErr != nil {
+		if err := conn.SetDeleteElements(evictSet, []nftables.SetElement{{Key: evictKey}}); err != nil {
+			if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
 				return BlockOutcomeNoop, fmt.Errorf("evicting temp block %s: %w (state restore failed: %v)", evictTempIP, err, restoreErr)
 			}
 			return BlockOutcomeNoop, fmt.Errorf("evicting temp block %s: %w", evictTempIP, err)
 		}
 	}
-	if err := act.flushed(e.conn.Flush()); err != nil {
-		if (replaceExisting || evictSet != nil) && isNftNotFound(err) {
+	// A lost reply can still be confirmed from the saved intent later.
+	if act != nil && timeout != req.TTL {
+		act.rec.AppliedTTL = &timeout
+	}
+	if err := act.flushed(conn.Flush()); err != nil {
+		if (replaceExisting || evictSet != nil) && act.missingElement(err) {
 			// state.json said blocked but the kernel had already expired the
 			// replacement or eviction element, so the whole batch was rejected
 			// on that delete. Retry without whichever stale delete failed.
-			err = act.flushed(e.retryBlockAddAfterMissingElement(targetSet, elem, evictSet, evictKey, replaceExisting, expiresAt))
+			err = e.retryBlockAddAfterMissingElement(targetSet, elem, evictSet, evictKey, replaceExisting, expiresAt, act)
 		}
 		if err != nil {
-			if restoreErr := e.restoreBlockStateAfterFailureLocked(priorState, ip); restoreErr != nil {
+			if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
 				return BlockOutcomeNoop, fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
 			}
 			return BlockOutcomeNoop, fmt.Errorf("flushing: %w", err)
@@ -3015,12 +3029,22 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	}
 	e.legacyFileAuditLocked(req.op, "block", ip, reason, auditSource, timeout)
 
-	return BlockOutcomeLive, nil
+	return BlockOutcomeLive, act.finish(nil)
+}
+
+// A failed eviction must not leave a queued block for a later flush,
+// even if the operator is working through a journal outage.
+func (e *Engine) blockMutationConn() *nftables.Conn {
+	if e.journalOn {
+		return e.newMutationConn()
+	}
+	return e.conn
 }
 
 // retryBlockAddAfterMissingElement re-queues a block batch without the
 // delete of an element the kernel no longer holds. Caller must hold e.mu.
-func (e *Engine) retryBlockAddAfterMissingElement(targetSet *nftables.Set, elem []nftables.SetElement, evictSet *nftables.Set, evictKey []byte, replaceExisting bool, expiresAt time.Time) error {
+func (e *Engine) retryBlockAddAfterMissingElement(targetSet *nftables.Set, elem []nftables.SetElement, evictSet *nftables.Set, evictKey []byte, replaceExisting bool, expiresAt time.Time, act *journalAction) error {
+	conn := e.blockMutationConn()
 	refresh := func() error {
 		if !expiresAt.IsZero() {
 			timeout, ok := blockTimeout(expiresAt, e.leaseNowLocked())
@@ -3035,13 +3059,13 @@ func (e *Engine) retryBlockAddAfterMissingElement(targetSet *nftables.Set, elem 
 		if err := refresh(); err != nil {
 			return err
 		}
-		if err := e.conn.SetAddElements(targetSet, elem); err != nil {
+		if err := conn.SetAddElements(targetSet, elem); err != nil {
 			return fmt.Errorf("retry adding to blocked set: %w", err)
 		}
 		return nil
 	}
 	flush := func(stage string) error {
-		if err := e.conn.Flush(); err != nil {
+		if err := act.flushed(conn.Flush()); err != nil {
 			return fmt.Errorf("%s: %w", stage, err)
 		}
 		return nil
@@ -3062,13 +3086,13 @@ func (e *Engine) retryBlockAddAfterMissingElement(targetSet *nftables.Set, elem 
 		return err
 	}
 	if evictSet != nil {
-		if err := e.conn.SetDeleteElements(evictSet, []nftables.SetElement{{Key: evictKey}}); err != nil {
+		if err := conn.SetDeleteElements(evictSet, []nftables.SetElement{{Key: evictKey}}); err != nil {
 			return fmt.Errorf("retry evicting temp block: %w", err)
 		}
 	}
 	if err := flush("retry flushing block after missing replacement"); err == nil {
 		return nil
-	} else if !isNftNotFound(err) {
+	} else if !act.missingElement(err) {
 		return err
 	}
 
@@ -3078,15 +3102,15 @@ func (e *Engine) retryBlockAddAfterMissingElement(targetSet *nftables.Set, elem 
 	if err := refresh(); err != nil {
 		return err
 	}
-	if err := e.conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: elem[0].Key}}); err != nil {
+	if err := conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: elem[0].Key}}); err != nil {
 		return fmt.Errorf("retry deleting replacement target: %w", err)
 	}
-	if err := e.conn.SetAddElements(targetSet, elem); err != nil {
+	if err := conn.SetAddElements(targetSet, elem); err != nil {
 		return fmt.Errorf("retry adding to blocked set: %w", err)
 	}
 	if err := flush("retry flushing block without eviction"); err == nil {
 		return nil
-	} else if !isNftNotFound(err) {
+	} else if !act.missingElement(err) {
 		return err
 	}
 
@@ -3461,7 +3485,7 @@ func (e *Engine) unblockIP(ip string, kind ReleaseKind) (resultErr error) {
 		return err
 	}
 	ip = canonical
-	defer func() { e.released(ip, kind, resultErr) }()
+	defer func() { e.released(ip, kind, resultErr, op) }()
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -3515,29 +3539,29 @@ func (e *Engine) removeBlockedIPLocked(req ActionRequest, checked *FirewallState
 	if beginErr != nil {
 		return beginErr
 	}
-	defer func() { resultErr = act.finish(resultErr) }()
+	defer act.finishFailure(&resultErr)
 	if err := persistStateIntent(&priorState, &nextState, save); err != nil {
 		return fmt.Errorf("persisting unblock for %s: %w", ip, err)
 	}
 
 	if err := e.conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: key}}); err != nil {
-		if restoreErr := save(&priorState); restoreErr != nil {
+		if restoreErr := act.restored(save(&priorState)); restoreErr != nil {
 			return fmt.Errorf("removing from blocked set: %w (state restore failed: %v)", err, restoreErr)
 		}
 		return fmt.Errorf("removing from blocked set: %w", err)
 	}
 	if err := act.flushed(e.conn.Flush()); err != nil {
-		if isNftNotFound(err) {
+		if act.missingElement(err) {
 			// The delete target already disappeared from nft, so the
 			// persisted removal is the only remaining state to keep.
-			return nil
+			return act.finish(nil)
 		}
-		if restoreErr := save(&priorState); restoreErr != nil {
+		if restoreErr := act.restored(save(&priorState)); restoreErr != nil {
 			return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
 		}
 		return fmt.Errorf("flushing: %w", err)
 	}
-	return nil
+	return act.finish(nil)
 }
 
 // IsBlocked returns true if the IP is currently in the engine's blocked state.
@@ -3866,7 +3890,7 @@ func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, a
 	ip = canonical
 	defer func() {
 		if action != "remove_allow" {
-			e.released(ip, ReleaseOperator, resultErr)
+			e.released(ip, ReleaseOperator, resultErr, req.op)
 		}
 	}()
 
@@ -3916,7 +3940,7 @@ func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, a
 	if beginErr != nil {
 		return beginErr
 	}
-	defer func() { resultErr = act.finish(resultErr) }()
+	defer act.finishFailure(&resultErr)
 	if err := e.persistFirewallIntent(priorState, nextState); err != nil {
 		return fmt.Errorf("persisting %s for %s: %w", action, ip, err)
 	}
@@ -3924,7 +3948,7 @@ func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, a
 	conn := e.newMutationConn()
 	if blockedSet != nil {
 		if err := conn.SetDeleteElements(blockedSet, []nftables.SetElement{{Key: blockedKey}}); err != nil {
-			if restoreErr := e.saveState(&priorState); restoreErr != nil {
+			if restoreErr := act.restored(e.saveState(&priorState)); restoreErr != nil {
 				return fmt.Errorf("removing from blocked set: %w (state restore failed: %v)", err, restoreErr)
 			}
 			logNftSetOpErr(action+" remove from blocked", ip, err)
@@ -3932,17 +3956,17 @@ func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, a
 		}
 	}
 	if err := conn.SetAddElements(allowedSet, []nftables.SetElement{{Key: allowedKey}}); err != nil {
-		if restoreErr := e.saveState(&priorState); restoreErr != nil {
+		if restoreErr := act.restored(e.saveState(&priorState)); restoreErr != nil {
 			return fmt.Errorf("adding to allowed set: %w (state restore failed: %v)", err, restoreErr)
 		}
 		return fmt.Errorf("adding to allowed set: %w", err)
 	}
 	if err := act.flushed(conn.Flush()); err != nil {
-		if retryErr := act.flushed(e.retryAllowAfterBenignFlushError(allowedSet, allowedKey, err)); retryErr != nil {
-			if restoreErr := e.saveState(&priorState); restoreErr != nil {
+		if retryErr := e.retryAllowAfterBenignFlushError(allowedSet, allowedKey, err, act); retryErr != nil {
+			if restoreErr := act.restored(e.saveState(&priorState)); restoreErr != nil {
 				return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
 			}
-			if isNftNotFound(err) {
+			if act.missingElement(err) {
 				return fmt.Errorf("flushing: %w (retry failed: %w)", err, retryErr)
 			}
 			return fmt.Errorf("flushing: %w", err)
@@ -3953,11 +3977,11 @@ func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, a
 		appendAudit(e.statePath, action, ip, reason, entry.Source, timeout)
 	}
 
-	return nil
+	return act.finish(nil)
 }
 
-func (e *Engine) retryAllowAfterBenignFlushError(allowedSet *nftables.Set, allowedKey []byte, flushErr error) error {
-	if !isNftNotFound(flushErr) {
+func (e *Engine) retryAllowAfterBenignFlushError(allowedSet *nftables.Set, allowedKey []byte, flushErr error, act *journalAction) error {
+	if !act.missingElement(flushErr) {
 		return flushErr
 	}
 	// Only the blocked delete can be absent when the allowed set exists.
@@ -3967,7 +3991,7 @@ func (e *Engine) retryAllowAfterBenignFlushError(allowedSet *nftables.Set, allow
 	if err := conn.SetAddElements(allowedSet, []nftables.SetElement{{Key: allowedKey}}); err != nil {
 		return fmt.Errorf("retry adding to allowed set: %w", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := act.flushed(conn.Flush()); err != nil {
 		return fmt.Errorf("retry flushing allowed add: %w", err)
 	}
 	return nil
@@ -4149,8 +4173,8 @@ func (e *Engine) AllowIPPort(ip string, port int, proto, reason, source string) 
 	st.PortAllowed = append(st.PortAllowed, PortAllowEntry{
 		IP: ip, Port: port, Proto: proto, Reason: reason, Source: source,
 	})
-	if err := e.savePortPolicyLocked(&st, ActionRequest{Operation: "configure_port_allow", Target: fmt.Sprintf("%s:%d/%s", ip, port, proto), Reason: reason, Source: source, op: op}); err != nil {
-		return fmt.Errorf("persisting port allow change: %w", err)
+	if err := e.commitPortPolicyLocked(&st, ActionRequest{Operation: "configure_port_allow", Target: fmt.Sprintf("%s:%d/%s", ip, port, proto), Reason: reason, Source: source, op: op}); err != nil {
+		return err
 	}
 	e.legacyActionAuditLocked(op, "allow_port", fmt.Sprintf("%s:%d/%s", ip, port, proto), reason, source, 0)
 	return nil
@@ -4186,18 +4210,31 @@ func (e *Engine) RemoveAllowIPPort(ip string, port int, proto string) (resultErr
 		return fmt.Errorf("port allow not found: %s:%d/%s", ip, port, proto)
 	}
 	st.PortAllowed = remaining
-	if err := e.savePortPolicyLocked(&st, ActionRequest{Operation: "remove_port_allow", Target: fmt.Sprintf("%s:%d/%s", ip, port, proto), op: op}); err != nil {
-		return fmt.Errorf("persisting port allow change: %w", err)
+	if err := e.commitPortPolicyLocked(&st, ActionRequest{Operation: "remove_port_allow", Target: fmt.Sprintf("%s:%d/%s", ip, port, proto), op: op}); err != nil {
+		return err
 	}
 	e.legacyActionAuditLocked(op, "remove_port_allow", fmt.Sprintf("%s:%d/%s", ip, port, proto), "", "", 0)
 	return nil
+}
+
+// A duplicate port allow still confirms durability, but only an actual
+// policy change gets a journal record and a success audit.
+func (e *Engine) commitPortPolicyLocked(state *FirewallState, req ActionRequest) error {
+	act, err := e.beginActionLocked(req, "", FirewallState{}, *state)
+	if err != nil {
+		return err
+	}
+	if err = e.savePortPolicyLocked(state, req); err != nil {
+		err = fmt.Errorf("persisting port allow change: %w", err)
+	}
+	return act.finish(err)
 }
 
 // FlushBlocked removes all IPs from the blocked set and clears persisted state.
 func (e *Engine) FlushBlocked() (resultErr error) {
 	op := e.newOp()
 	defer func() { e.legacyFirewallFailure(op, "flush", "", "", "", 0, resultErr) }()
-	defer func() { e.released("", ReleaseOperator, resultErr) }()
+	defer func() { e.released("", ReleaseOperator, resultErr, op) }()
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -4217,7 +4254,7 @@ func (e *Engine) FlushBlocked() (resultErr error) {
 	if beginErr != nil {
 		return beginErr
 	}
-	defer func() { resultErr = act.finish(resultErr) }()
+	defer act.finishFailure(&resultErr)
 	if err := e.persistFirewallIntent(priorState, nextState); err != nil {
 		return fmt.Errorf("persisting flush: %w", err)
 	}
@@ -4227,7 +4264,7 @@ func (e *Engine) FlushBlocked() (resultErr error) {
 		e.conn.FlushSet(e.setBlocked6)
 	}
 	if err := act.flushed(e.conn.Flush()); err != nil {
-		if restoreErr := e.saveState(&priorState); restoreErr != nil {
+		if restoreErr := act.restored(e.saveState(&priorState)); restoreErr != nil {
 			return fmt.Errorf("flushing blocked set: %w (state restore failed: %v)", err, restoreErr)
 		}
 		return fmt.Errorf("flushing blocked set: %w", err)
@@ -4235,7 +4272,7 @@ func (e *Engine) FlushBlocked() (resultErr error) {
 
 	e.legacyActionAuditLocked(op, "flush", "", cleared, SourceSystem, 0)
 
-	return nil
+	return act.finish(nil)
 }
 
 // subnetSafetyGuardLocked refuses a CIDR block that would firewall traffic the
@@ -4426,12 +4463,16 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	}
 	req.Operation = "block_subnet"
 	req.Target = network.String()
-	req = normalizeActionRequest(req)
 	dryRun := req.Automatic && e.autoResponseDryRunEnabled()
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	if e.lifecycle != nil {
+		req = normalizeActionRequest(req)
+	} else {
+		req.Source = source
+	}
 	if found, replayErr := e.replayActionLocked(req); found || replayErr != nil {
 		return replayErr
 	}
@@ -4473,9 +4514,8 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 			left = expires.Sub(entry.BlockedAt)
 		}
 	}
-	req.Source = source
-	if e.lifecycle == nil {
-		req.TTL = left
+	if req.op != nil && left != timeout {
+		req.op.appliedTTL = &left
 	}
 	if err := e.updateSubnetMutation(priorState, next, req, budget); err != nil {
 		return err
@@ -5113,6 +5153,7 @@ func (e *Engine) ensureStateCacheAtLocked(now time.Time) {
 			return
 		}
 		e.stateCacheKey = stateFileCacheKeyFromInfo(info)
+		e.stateCacheKey.savedRows = fresh.rowCount()
 	case os.IsNotExist(statErr):
 		e.stateCacheKey = stateFileCacheKey{}
 	default:
@@ -5548,6 +5589,7 @@ func (e *Engine) setStateCacheLocked(path string, s *FirewallState) {
 	var cacheKey stateFileCacheKey
 	if info, statErr := os.Stat(path); statErr == nil {
 		cacheKey = stateFileCacheKeyFromInfo(info)
+		cacheKey.savedRows = s.rowCount()
 	}
 
 	state := copyFirewallState(*s)

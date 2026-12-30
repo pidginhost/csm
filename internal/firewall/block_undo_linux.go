@@ -49,7 +49,7 @@ func (e *Engine) UnblockIPForUndo(ip string) (before *BlockedEntry, resultErr er
 		return nil, err
 	}
 	ip = canonical
-	defer func() { e.released(ip, ReleaseOperator, resultErr) }()
+	defer func() { e.released(ip, ReleaseOperator, resultErr, op) }()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state := e.loadStateFile()
@@ -82,7 +82,7 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 			}
 		case "unblock":
 			e.legacyFirewallFailure(op, "unblock", ip, "", "", 0, resultErr)
-			e.released(ip, ReleaseOperator, resultErr)
+			e.released(ip, ReleaseOperator, resultErr, op)
 		}
 	}()
 	canonical, err := canonicalFirewallIP(ip)

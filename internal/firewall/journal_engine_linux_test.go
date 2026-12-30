@@ -24,6 +24,7 @@ import (
 // the engine called it.
 type memJournal struct {
 	path                        string
+	calls                       int
 	records                     map[string]*JournalRecord
 	order                       []string
 	atBegin, atFinish           FirewallState
@@ -46,6 +47,7 @@ func (j *memJournal) saved() FirewallState {
 }
 
 func (j *memJournal) BeginFirewallAction(r JournalRecord) error {
+	j.calls++
 	if j.beginErr != nil {
 		return j.beginErr
 	}
@@ -55,18 +57,23 @@ func (j *memJournal) BeginFirewallAction(r JournalRecord) error {
 	return nil
 }
 
-func (j *memJournal) FinishFirewallAction(id, phase, detail string, at time.Time) (JournalRecord, error) {
+func (j *memJournal) FinishFirewallAction(id, phase, detail string, at time.Time, appliedTTL *time.Duration) (JournalRecord, error) {
+	j.calls++
 	if j.finishErr != nil {
 		return JournalRecord{}, j.finishErr
 	}
 	j.atFinish = j.saved()
 	r := j.records[id]
+	if appliedTTL != nil {
+		r.AppliedTTL = appliedTTL
+	}
 	r.Phase, r.Detail, r.UpdatedAt, r.AuditPending = phase, detail, at, true
 	r.Version++
 	return *r, nil
 }
 
 func (j *memJournal) AckFirewallAudit(id string, version uint64) error {
+	j.calls++
 	if j.ackErr != nil {
 		return j.ackErr
 	}
@@ -77,6 +84,7 @@ func (j *memJournal) AckFirewallAudit(id string, version uint64) error {
 }
 
 func (j *memJournal) FirewallActionRecord(id string) (JournalRecord, error) {
+	j.calls++
 	if r := j.records[id]; r != nil {
 		return *r, nil
 	}
@@ -93,10 +101,12 @@ func (j *memJournal) list(keep func(*JournalRecord) bool) (out []JournalRecord, 
 }
 
 func (j *memJournal) OpenFirewallActions() ([]JournalRecord, error) {
+	j.calls++
 	return j.list(func(r *JournalRecord) bool { return r.Open() })
 }
 
 func (j *memJournal) UndeliveredFirewallActions() ([]JournalRecord, error) {
+	j.calls++
 	return j.list(func(r *JournalRecord) bool { return r.AuditPending })
 }
 
@@ -205,6 +215,11 @@ var journalCases = []journalCase{
 		func(s FirewallState) bool { return hasBlock(s, journalFree) }},
 	{"automatic block", "block", true, func(e *Engine) error { return e.BlockIP(journalFree, "mail spray", time.Hour) },
 		func(s FirewallState) bool { return hasBlock(s, journalFree) }},
+	{"mail spray", "block", true, func(e *Engine) error {
+		_, err := e.BlockIPRequest(ActionRequest{Target: journalFree, Reason: "mail spray", TTL: time.Hour,
+			Automatic: true, LoginSpray: true, Actor: string(actionlog.Daemon)}, nil)
+		return err
+	}, func(s FirewallState) bool { return hasBlock(s, journalFree) }},
 	{"longer block", "promote", true, func(e *Engine) error {
 		_, err := e.LengthenBlockWithFindingID(journalBlocked, "repeat", "f1", 48*time.Hour)
 		return err
@@ -225,6 +240,9 @@ var journalCases = []journalCase{
 		func(s FirewallState) bool { return len(s.PortAllowed) == 0 }},
 	{"range", "block_subnet", true, func(e *Engine) error { return e.BlockSubnet(journalRange, "abuse", time.Hour) },
 		func(s FirewallState) bool { return hasRange(s, journalRange) }},
+	{"automatic range", "block_subnet", true, func(e *Engine) error {
+		return e.BlockSubnetRequest(ActionRequest{Target: journalRange, Source: SourceCLI, Automatic: true, TTL: time.Hour}, nil)
+	}, func(s FirewallState) bool { return hasRange(s, journalRange) }},
 	{"unblock range", "unblock_subnet", true, func(e *Engine) error { return e.UnblockSubnet("198.51.100.64/28") },
 		func(s FirewallState) bool { return !hasRange(s, "198.51.100.64/28") }},
 	{"flush", "flush", true, func(e *Engine) error { return e.FlushBlocked() },
@@ -310,8 +328,8 @@ func TestJournalKernelFailure(t *testing.T) {
 // answer leaves the outcome open.
 func TestJournalLostRetryIsUnclear(t *testing.T) {
 	for _, tc := range journalCases {
-		if tc.name != "allow" && tc.name != "operator block" {
-			continue // the others send once
+		if !slices.Contains([]string{"allow", "remove allow", "operator block"}, tc.name) {
+			continue
 		}
 		f := newJournalFixture(t)
 		if tc.name == "operator block" {
@@ -355,7 +373,7 @@ func TestJournalStateRestoreFailureIsUnclear(t *testing.T) {
 }
 
 func TestJournalUnavailable(t *testing.T) {
-	automatic := map[string]bool{"automatic block": true, "longer block": true}
+	automatic := map[string]bool{"automatic block": true, "mail spray": true, "longer block": true, "automatic range": true}
 	for name, attach := range map[string]func(*journalFixture){
 		"not opened": func(f *journalFixture) { f.e.AttachJournal(nil) },
 		"disk full":  func(f *journalFixture) { f.j.beginErr = syscall.ENOSPC },
@@ -482,7 +500,34 @@ func TestJournalKeepsTheAuditText(t *testing.T) {
 		}
 		return log, file
 	}
-	for _, tc := range journalCases {
+	cases := slices.Concat(journalCases, []journalCase{
+		{name: "mapped operator block", kernel: true, call: func(e *Engine) error {
+			return e.BlockIPForce("::ffff:"+journalFree, "operator", SourceCLI, time.Hour+time.Microsecond)
+		}},
+		{name: "automatic block with a reason naming the CLI", kernel: true, call: func(e *Engine) error {
+			return e.BlockIP(journalFree, "via CLI", time.Hour)
+		}},
+		{name: "promotion via CLI", kernel: true, call: func(e *Engine) error {
+			return e.PromoteToPermanentBlock(journalBlocked, "via CLI")
+		}},
+		{name: "operator retry of a permanent range", kernel: true, call: func(e *Engine) error {
+			return e.BlockSubnet("198.51.100.64/28", "operator", time.Hour)
+		}},
+		{name: "range with request metadata", kernel: true, call: func(e *Engine) error {
+			return e.BlockSubnetRequest(ActionRequest{Target: journalRange, Source: SourceCLI, Actor: string(actionlog.Daemon), ActorDetail: "operator"}, nil)
+		}},
+		{name: "block with request metadata", kernel: true, call: func(e *Engine) error {
+			_, err := e.BlockIPRequest(ActionRequest{Target: journalFree, Source: SourceWebUI, ActorDetail: "operator"}, nil)
+			return err
+		}},
+		{name: "whitelist", kernel: true, call: func(e *Engine) error {
+			return e.AllowIP(journalFree, "office", SourceWhitelist)
+		}},
+		{name: "inferred whitelist", kernel: true, call: func(e *Engine) error {
+			return e.AllowIP(journalFree, "whitelist", "")
+		}},
+	})
+	for _, tc := range cases {
 		for _, fail := range []bool{false, true} {
 			if fail && !tc.kernel {
 				continue
@@ -490,9 +535,6 @@ func TestJournalKeepsTheAuditText(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/failed=%v", tc.name, fail), func(t *testing.T) {
 				wantLog, wantFile := run(t, tc, false, fail)
 				gotLog, gotFile := run(t, tc, true, fail)
-				if fail && tc.name == "remove allow by source" {
-					wantLog[0].Reason = "source: " + SourceCLI // a failure now names it too
-				}
 				if len(gotLog) != 1 || !slices.Equal(gotLog, wantLog) {
 					t.Errorf("action log\n got %+v\nwant %+v", gotLog, wantLog)
 				}
@@ -527,6 +569,31 @@ func TestJournalRecordsAnEvictedBlock(t *testing.T) {
 	}
 }
 
+func TestJournalKeepsAutomaticRequestSource(t *testing.T) {
+	f := newJournalFixture(t)
+	req := ActionRequest{
+		ID: "act_request", Operation: "block", Target: journalFree,
+		Source: "scan", Actor: string(actionlog.Daemon), Reason: "automatic", Automatic: true,
+		FindingID: "f1", IncidentID: "i1", TTL: time.Minute,
+	}
+	if outcome, err := f.e.BlockIPRequest(req, nil); err != nil || outcome != BlockOutcomeLive {
+		t.Fatalf("outcome %v, error %v", outcome, err)
+	}
+	rec := f.j.last(t)
+	if rec.Request != req {
+		t.Fatalf("recorded request %+v, want %+v", rec.Request, req)
+	}
+	row, ok := blockedStateEntry(f.j.saved(), req.Target)
+	entries := auditLines(t, f.e)
+	if !ok || row.Source != SourceAutoResponse || row.ActionID != "" || len(entries) != 1 || entries[0].Source != row.Source {
+		t.Fatalf("saved row %+v, audit entries %+v", row, entries)
+	}
+	if len(f.sink.records) != 1 || f.sink.records[0].ActionID != req.ID || f.sink.records[0].FindingID != req.FindingID ||
+		f.sink.records[0].IncidentID != req.IncidentID || f.sink.records[0].Op != "respond.block_ip" {
+		t.Fatalf("actions %+v", f.sink.records)
+	}
+}
+
 // Rows the save adds on its own must not make a good change look replaced.
 func TestJournalAfterMatchesWrittenState(t *testing.T) {
 	f := newJournalFixture(t)
@@ -555,12 +622,18 @@ func TestJournalSkipsRefusedAndExpired(t *testing.T) {
 	if got, err := f.e.BlockIPOutcome(journalFree, "scan", time.Hour); err != nil || got != BlockOutcomeDryRun {
 		t.Fatalf("dry run = %v, %v", got, err)
 	}
-	if len(f.sink.records) != 2 || len(f.j.order) != 0 {
+	if len(f.sink.records) != 2 || f.j.calls != 0 {
 		t.Fatalf("log %+v, journal %v", f.sink.records, f.j.order)
 	}
-	writeEngineStateFile(t, f.e.statePath, FirewallState{Allowed: []AllowedEntry{{IP: journalFree, Source: SourceCLI, ExpiresAt: time.Now().Add(-time.Hour)}}})
-	if n := f.e.CleanExpiredAllows(); n != 1 || len(f.j.order) != 0 {
-		t.Fatalf("cleaned %d, journal %v", n, f.j.order)
+	writeEngineStateFile(t, f.e.statePath, FirewallState{
+		Allowed:    []AllowedEntry{{IP: journalFree, Source: SourceCLI, ExpiresAt: time.Now().Add(-time.Hour)}},
+		BlockedNet: []SubnetEntry{{CIDR: journalRange, Source: SourceCLI, ExpiresAt: f.at.Add(-time.Hour)}},
+	})
+	if n := f.e.CleanExpiredAllows(); n != 1 || f.j.calls != 0 {
+		t.Fatalf("cleaned %d allows, %d journal calls", n, f.j.calls)
+	}
+	if n := f.e.CleanExpiredSubnets(); n != 1 || f.j.calls != 0 {
+		t.Fatalf("cleaned %d subnets, %d journal calls", n, f.j.calls)
 	}
 }
 
@@ -569,12 +642,21 @@ func TestJournalApply(t *testing.T) {
 	writeEngineStateFile(t, dir, FirewallState{Blocked: []BlockedEntry{{IP: journalBlocked, Reason: "old"}}})
 	e, _ := stateAsideEngine(t, dir)
 	j := &memJournal{path: filepath.Join(dir, "state.json"), records: map[string]*JournalRecord{}, ackErr: errors.New("disk")}
+	sink := &durableSink{}
+	actionlog.SetSink(sink, "test")
+	t.Cleanup(func() { actionlog.SetSink(nil, "") })
 	e.AttachJournal(j)
 	// An audit still due must not fail a firewall start.
-	if err := e.Apply(); err != nil {
-		t.Fatal(err)
+	log := captureStderr(t, func() {
+		if err := e.Apply(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !errors.Is(e.JournalError(), j.ackErr) || strings.Count(log, "disk") != 1 || len(sink.records) != 1 {
+		t.Fatalf("journal fault %v, warning %q, action log %+v", e.JournalError(), log, sink.records)
 	}
-	if rec := j.last(t); rec.Request.Operation != "apply" || rec.Phase != JournalApplied || rec.Summary == nil || rec.Summary.Count != 1 {
+	if rec := j.last(t); rec.Request.Operation != "apply" || rec.Phase != JournalApplied || !rec.AuditPending ||
+		rec.Summary == nil || rec.Summary.Count != 1 || sink.records[0].ActionID != rec.Request.ID {
 		t.Fatalf("record = %+v", rec)
 	}
 	e.conn = nftConnReturningErr(t, syscall.EPERM)
@@ -593,11 +675,70 @@ func TestJournalApply(t *testing.T) {
 }
 
 func TestJournalRestoreRuleset(t *testing.T) {
+	source, captured := gateTestEngine(t, gateTestConfig(false, true))
+	restored := applyCaptured(t, source, captured)
 	f := newJournalFixture(t)
 	if restoreErr, _ := f.e.RestoreRuleset("", func() error { return errors.New("no answer") }); restoreErr == nil {
 		t.Fatal("a failed restore reported success")
 	}
 	if rec := f.j.last(t); rec.Request.Operation != "restore_ruleset" || rec.Phase != JournalUnknown {
 		t.Fatalf("record = %+v", rec)
+	}
+	f.e.conn = chainListing(t, restored, nil)
+	f.e.readRuleset = func() (string, error) { return "restored", nil }
+	f.j.ackErr = syscall.ENOSPC
+	restoreErr, monitorErr := f.e.RestoreRuleset("restored", func() error {
+		if rec := f.j.last(t); rec.Phase != JournalPlanned || rec.Summary == nil || rec.Summary.Count != 1 {
+			t.Fatalf("missing intent before rollback: %+v", rec)
+		}
+		return nil
+	})
+	if restoreErr != nil || monitorErr != nil || f.e.AppliedRuleset() != "restored" || !errors.Is(f.e.JournalError(), syscall.ENOSPC) {
+		t.Fatalf("restore %v, monitoring %v, baseline %q, journal %v", restoreErr, monitorErr, f.e.AppliedRuleset(), f.e.JournalError())
+	}
+	if rec := f.j.last(t); rec.Phase != JournalApplied || !rec.AuditPending || len(f.sink.records) != 0 {
+		t.Fatalf("rollback = %+v, actions %+v", rec, f.sink.records)
+	}
+	assertNoMutationAudit(t, f.e.statePath)
+}
+
+// On a fresh boot, Apply installs the base rules even if it cannot keep
+// the unreadable file safe. The startup error is not a kernel rejection.
+func TestJournalBaseRulesInstalledDespiteStartupError(t *testing.T) {
+	e, sent := stateAsideEngine(t, t.TempDir())
+	e.listTables = func() ([]*nftables.Table, error) { return nil, nil }
+	e.syncStateAside = func(string) error { return syscall.EIO }
+	j := &memJournal{path: filepath.Join(e.statePath, "state.json"), records: map[string]*JournalRecord{}}
+	sink := &durableSink{}
+	actionlog.SetSink(sink, "test")
+	t.Cleanup(func() { actionlog.SetSink(nil, "") })
+	e.AttachJournal(j)
+	if err := os.WriteFile(j.path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply(); !errors.Is(err, ErrStateNotKeptAside) || len(*sent) == 0 {
+		t.Fatalf("apply = %v, sent %d messages", err, len(*sent))
+	}
+	if rec := j.last(t); rec.Phase != JournalUnknown || rec.Detail == "" || rec.AuditPending ||
+		len(sink.records) != 1 || sink.records[0].Error != rec.Detail || sink.records[0].ActionID != rec.Request.ID {
+		t.Fatalf("base install = %+v, actions %+v", rec, sink.records)
+	}
+}
+
+func TestJournalInterruptedApply(t *testing.T) {
+	f := newJournalFixture(t)
+	stop := errors.New("interrupted during table lookup")
+	f.e.listTables = func() ([]*nftables.Table, error) { panic(stop) }
+	func() {
+		defer func() {
+			if got := recover(); got != stop {
+				t.Fatalf("interruption = %v", got)
+			}
+		}()
+		_ = f.e.Apply()
+	}()
+	rec := f.j.last(t)
+	if f.e.applying != nil || rec.Phase != JournalPlanned || f.sends != 0 || len(f.sink.records) != 0 {
+		t.Fatalf("still applying %t, phase %s, %d sends, actions %+v", f.e.applying != nil, rec.Phase, f.sends, f.sink.records)
 	}
 }

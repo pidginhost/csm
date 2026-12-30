@@ -7,7 +7,10 @@ import (
 	"fmt"
 )
 
-type stateDurabilityError struct{ cause error }
+type stateDurabilityError struct {
+	cause    error
+	restored bool // a subsequent write durably restored the previous intent
+}
 
 func (e *stateDurabilityError) Error() string {
 	return fmt.Sprintf("state file matches requested change but durability is unconfirmed: %v", e.cause)
@@ -34,5 +37,6 @@ func persistStateIntent(prior, next *FirewallState, save func(*FirewallState) er
 	if restoreErr := save(prior); restoreErr != nil {
 		return fmt.Errorf("partial failure: %w (state restore failed: %w)", err, restoreErr)
 	}
+	uncertain.restored = true
 	return fmt.Errorf("intent write failed; previous state restored: %w", err)
 }

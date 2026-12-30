@@ -7,16 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
 )
 
-// newOp returns the marker for one public call, nil without a journal.
+// The journal can be attached while a verdict callback is running. Keep
+// the marker through that gap, but out of lifecycle request comparisons.
 func (e *Engine) newOp() *journalOp {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.journalOn {
+	if e.lifecycle != nil {
 		return nil
 	}
 	return &journalOp{}
@@ -28,9 +30,11 @@ func (e *Engine) newOp() *journalOp {
 func (e *Engine) AttachJournal(j Journal) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.journal, e.journalOn, e.journalErr = j, true, nil
+	e.journal, e.journalOn = j, true
 	if j == nil {
-		e.journalErr = ErrJournalUnavailable
+		e.noteJournalLocked(ErrJournalUnavailable)
+	} else {
+		e.noteJournalLocked(nil)
 	}
 }
 
@@ -45,7 +49,7 @@ func (e *Engine) JournalError() error {
 // noteJournalLocked logs a fault once, until it clears.
 func (e *Engine) noteJournalLocked(err error) {
 	if err != nil && e.journalErr == nil {
-		fmt.Fprintf(os.Stderr, "firewall: action journal: %v; crash recovery and undo are not available for new changes\n", err)
+		fmt.Fprintf(os.Stderr, "firewall: action journal: %v. Crash recovery and undo may be unavailable.\n", err)
 	}
 	e.journalErr = err
 }
@@ -63,11 +67,9 @@ func needsJournal(req ActionRequest) bool {
 // journalAction is one change between its intent and its outcome. A nil
 // action is a change that is not journaled.
 type journalAction struct {
-	e         *Engine
-	id        string
-	rec       JournalRecord
-	sent      bool
-	kernelErr error
+	e              *Engine
+	rec            JournalRecord
+	mayHaveChanged bool
 }
 
 // beginActionLocked saves the intent of a change from prior to next, before
@@ -77,8 +79,11 @@ func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, nex
 	case "temp_allow_expired", "temp_subnet_expired":
 		return nil, nil // the end time is part of the original action
 	}
-	if !e.journalOn {
+	if !e.journalOn || e.lifecycle != nil {
 		return nil, nil
+	}
+	if e.journal == nil {
+		return nil, e.journalBeginFailureLocked(req, ErrJournalUnavailable)
 	}
 	op := req.op
 	req = normalizeActionRequest(req)
@@ -86,40 +91,88 @@ func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, nex
 	if req.ID == "" {
 		req.ID = rand.Text()
 	}
-	if !summarized(req.Operation) {
-		prior, next = e.prepareStateLocked(prior), e.prepareStateLocked(next)
-	}
-	a := &journalAction{e: e, id: req.ID, rec: newJournalRecord(req, evicted, prior, next, time.Now())}
-	err := ErrJournalUnavailable
-	if e.journal != nil {
-		err = e.journal.BeginFirewallAction(a.rec)
-	}
-	if err == nil {
-		e.noteJournalLocked(nil)
-		if op != nil {
-			op.recorded = true
+	if req.Operation != "apply" {
+		var err error
+		prior, err = e.savedJournalStateLocked()
+		if err != nil {
+			return nil, e.journalBeginFailureLocked(req, err)
 		}
-		return a, nil
 	}
+	if !summarized(req.Operation) {
+		next = e.prepareStateLocked(next)
+	}
+	a := &journalAction{e: e, rec: newJournalRecord(req, evicted, prior, next, time.Now())}
+	if op != nil {
+		a.rec.AuditTarget, a.rec.AppliedTTL = op.auditTarget, op.appliedTTL
+		op.record = &a.rec
+	}
+	if err := e.journal.BeginFirewallAction(a.rec); err != nil {
+		if op != nil {
+			op.record = nil
+		}
+		return nil, e.journalBeginFailureLocked(req, err)
+	}
+	return a, nil
+}
+
+// Recovery reads the saved rows. The cache uses the same address spelling
+// as journalRows, but it can drop expired or duplicate rows and overlay
+// pending ledger marks. Only those cases need a second parse of a current file.
+func (e *Engine) savedJournalStateLocked() (FirewallState, error) {
+	if e.stateCache != nil && e.stateCache.rowCount() == e.stateCacheKey.savedRows &&
+		len(e.unverifiedBlockActions) == 0 && len(e.failedBlockActions) == 0 {
+		if info, err := os.Stat(filepath.Join(e.statePath, "state.json")); err == nil && e.stateCacheKey.matches(info) {
+			return *e.stateCache, nil
+		}
+	}
+	state, _, err := readClockResetState(e.statePath, "state.json")
+	return state, err
+}
+
+func (e *Engine) journalBeginFailureLocked(req ActionRequest, err error) error {
 	if req.UndoOf != "" {
-		return nil, err
+		return err
 	}
 	if !errors.Is(err, ErrJournalUnavailable) {
 		err = fmt.Errorf("%w: %w", ErrJournalUnavailable, err)
 	}
 	e.noteJournalLocked(err)
 	if needsJournal(req) {
-		return nil, err
+		return err
 	}
-	return nil, nil
+	return nil
 }
 
-// flushed notes and returns the kernel's answer to the last batch sent.
+// Each retry can prove only its own rejection. Never let a later rejection
+// erase evidence that a previous batch could have taken effect.
 func (a *journalAction) flushed(err error) error {
-	if a != nil {
-		a.sent, a.kernelErr = true, err
+	if a != nil && !kernelRejected(err) {
+		a.mayHaveChanged = true
 	}
 	return err
+}
+
+// Only a kernel rejection proves that the batch did nothing. A local
+// receive error wrapping ENOENT cannot justify dropping a delete on retry.
+func (a *journalAction) missingElement(err error) bool {
+	return isNftNotFound(err) && (a == nil || kernelRejected(err))
+}
+
+// A failed sync can leave the old bytes visible until the next reboot.
+func (a *journalAction) restored(err error) error {
+	if a != nil && err != nil {
+		a.mayHaveChanged = true
+	}
+	return err
+}
+
+// Only an explicit success can close an intent as applied. During panic
+// unwinding a nil return value leaves it open. An audit warning already
+// has a live outcome and must not finish the same intent twice.
+func (a *journalAction) finishFailure(result *error) {
+	if a != nil && a.rec.Phase == JournalPlanned && *result != nil {
+		*result = a.finish(*result)
+	}
 }
 
 // finish saves the outcome of a change that ended with err and delivers its
@@ -132,16 +185,19 @@ func (a *journalAction) finish(err error) error {
 	phase, detail := JournalApplied, ""
 	if err != nil {
 		phase, detail = JournalUnknown, err.Error()
-		if a.rejected() {
+		if a.rejected(err) {
 			phase = JournalFailed
 		}
 	}
-	rec, saveErr := a.e.journal.FinishFirewallAction(a.id, phase, detail, time.Now())
-	a.e.noteJournalLocked(saveErr)
+	// Release hooks need the live outcome even if recording it fails.
+	a.rec.Phase = phase
+	rec, saveErr := a.e.journal.FinishFirewallAction(a.rec.Request.ID, phase, detail, time.Now(), a.rec.AppliedTTL)
 	if saveErr == nil {
 		saveErr = a.e.deliverJournalAuditLocked(rec)
 	}
-	if err == nil && saveErr != nil {
+	a.e.noteJournalLocked(saveErr)
+	// A logging fault must never fail startup or a successful rollback.
+	if err == nil && saveErr != nil && !rulesetAction(a.rec.Request.Operation) {
 		return fmt.Errorf("%w: %w", ErrActionAuditPending, saveErr)
 	}
 	return err
@@ -150,26 +206,36 @@ func (a *journalAction) finish(err error) error {
 // rejected reports a failed change proven to have left nothing behind:
 // state.json holds the earlier rows and the kernel refused, or was never
 // asked.
-func (a *journalAction) rejected() bool {
-	if a.sent && !kernelRejected(a.kernelErr) {
+func (a *journalAction) rejected(err error) bool {
+	if a.mayHaveChanged {
 		return false
 	}
-	saved, ok := a.e.loadStateFileRawLocked()
-	return ok && a.rec.unchanged(saved)
+	var uncertain *stateDurabilityError
+	if errors.As(err, &uncertain) && !uncertain.restored {
+		return false
+	}
+	if rulesetAction(a.rec.Request.Operation) {
+		return true
+	}
+	saved, _, readErr := readClockResetState(a.e.statePath, "state.json")
+	return readErr == nil && a.rec.unchanged(saved)
 }
 
 // deliverJournalAuditLocked writes the audit records of an outcome and
 // marks them delivered. It repeats them if only the mark was lost.
 func (e *Engine) deliverJournalAuditLocked(rec JournalRecord) error {
 	records, entries := rec.audit()
-	// Without a durable sink there is no log to deliver to.
-	if err := actionlog.WriteDurableBatch(records); err != nil && !errors.Is(err, actionlog.ErrDurableUnavailable) {
+	var err error
+	if len(records) == 1 {
+		err = actionlog.WriteDurable(records[0])
+	} else {
+		err = actionlog.WriteDurableBatch(records)
+	}
+	if err != nil {
 		return fmt.Errorf("action log: %w", err)
 	}
-	for _, entry := range entries {
-		if err := writeAudit(e.statePath, entry); err != nil {
-			return err
-		}
+	if err := writeAudit(e.statePath, entries, true); err != nil {
+		return err
 	}
 	return e.journal.AckFirewallAudit(rec.Request.ID, rec.Version)
 }

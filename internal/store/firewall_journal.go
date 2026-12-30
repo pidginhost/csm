@@ -34,6 +34,8 @@ var (
 // a fault in it cannot reach csm.db or the saved firewall state.
 type FirewallJournal struct{ db *bolt.DB }
 
+var _ firewall.Journal = (*FirewallJournal)(nil)
+
 func (j *FirewallJournal) Close() error { return j.db.Close() }
 
 // A missing index entry can hide work from recovery or let a sweep drop it.
@@ -187,7 +189,7 @@ func (j *FirewallJournal) BeginFirewallAction(rec firewall.JournalRecord) error 
 
 // FinishFirewallAction records the outcome of an open action and makes its
 // audit due. A settled outcome never changes.
-func (j *FirewallJournal) FinishFirewallAction(id, phase, detail string, at time.Time) (rec firewall.JournalRecord, err error) {
+func (j *FirewallJournal) FinishFirewallAction(id, phase, detail string, at time.Time, appliedTTL *time.Duration) (rec firewall.JournalRecord, err error) {
 	switch phase {
 	case firewall.JournalApplied, firewall.JournalFailed, firewall.JournalUnknown, firewall.JournalSuperseded:
 	default:
@@ -199,6 +201,9 @@ func (j *FirewallJournal) FinishFirewallAction(id, phase, detail string, at time
 		}
 		if !rec.Open() || rec.Phase == phase {
 			return fmt.Errorf("firewall action %s is already %s", id, rec.Phase)
+		}
+		if appliedTTL != nil {
+			rec.AppliedTTL = appliedTTL
 		}
 		return finishJournalRecord(tx, &rec, phase, detail, at)
 	})
