@@ -849,7 +849,8 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		// Keep the original reservation for an uncertain block. A verified
 		// replay is a no-op and must release this attempt's reservation.
 		if cand.LoginSpray && ((err == nil && res.Outcome != firewall.BlockOutcomeLive) ||
-			errors.Is(err, firewall.ErrActionFailed) || errors.Is(err, firewall.ErrIPProtected) || errors.Is(err, firewall.ErrActionDryRun)) {
+			errors.Is(err, firewall.ErrActionFailed) || errors.Is(err, firewall.ErrIPProtected) || errors.Is(err, firewall.ErrActionDryRun) ||
+			errors.Is(err, firewall.ErrJournalUnavailable)) {
 			*used--
 		}
 		if err != nil {
@@ -1068,6 +1069,14 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				work.observe(err)
 				fmt.Fprintf(os.Stderr, "autoblock: %v\n", err)
 			}
+		}
+	}
+
+	// One notice stands for every address and range the engine refuses until
+	// it can record what it blocks.
+	if j, ok := blocker.(interface{ JournalError() error }); ok && isAutoResponseActive(cfg) {
+		if err := j.JournalError(); errors.Is(err, firewall.ErrJournalUnavailable) {
+			actions = append(actions, alert.Finding{Severity: alert.Warning, Check: "auto_block", Message: "Firewall action journal unavailable; some automatic blocks deferred", Details: err.Error(), DedupKey: "firewall_journal", Timestamp: time.Now()})
 		}
 	}
 
