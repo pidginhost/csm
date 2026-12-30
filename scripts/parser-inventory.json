@@ -1031,6 +1031,7 @@
       "internal/store.readFirewallJournalIndex": "CSM's own bbolt record: firewall journal index",
       "internal/store.readFirewallScanBudgetCount": "CSM's own bbolt record: firewall scan budget",
       "internal/store.readFirewallSnapshotMeta": "CSM's own bbolt record: firewall snapshot metadata",
+      "internal/store.readJournalRecord": "CSM's own bbolt record: firewall action",
       "internal/store.readSignatureRescan": "CSM's own bbolt record: signature rescan marker",
       "internal/store.readWPVerification": "CSM's own bbolt record: WordPress verification state",
       "internal/store.releaseFirewallBatchMembers": "CSM's own bbolt record: firewall batch member list",
