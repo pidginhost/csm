@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -71,6 +72,10 @@ echo "$(( $(cat "$clock" 2>/dev/null || echo 0) + 1 ))" > "$clock"
 shift
 exec "$@"
 `
+	// A child forked while a tool is open for writing inherits that descriptor,
+	// and running the tool then fails with "Text file busy" (golang/go#22315).
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	for name, body := range map[string]string{
 		"phctl": phctl, "ssh": ssh, "systemctl": systemctl,
 		"cut": cut, "sleep": sleep, "timeout": timeout,
