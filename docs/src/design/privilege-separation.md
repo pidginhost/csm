@@ -21,7 +21,9 @@ Some work already runs outside the root daemon:
 - The mail forward guard executes a fixed helper subcommand of the same binary.
 - Root helpers save configuration, apply hardening fixes and manage their undo records. The standard systemd unit gives the daemon read-only access to `/etc/csm`.
 
-`internal/admissionowner` does not import the detectors. It reads the policy of each check from `internal/checkpolicy` and takes finished evidence from the daemon. A test fails when a detector becomes reachable from it. The ledger lives in `csm.db` and is implemented in `internal/store`.
+`internal/admissionowner` reads each check's policy from `internal/checkpolicy` and takes finished evidence from the daemon. A test rejects direct and indirect imports of `internal/checks`, `internal/signatures`, `internal/phptaint` and `internal/jstaint`.
+
+The finding adapter also passes block ownership queries to the admission owner. Scans exclude pending central blocks from subnet counts and recognize later local claims for subnet and repeat-offender escalation. The ledger lives in `csm.db` and is implemented in `internal/store`.
 
 ## Planned split
 

@@ -134,7 +134,7 @@ type CorrelatorConfig struct {
 	// UnverifiedAddress reports whether a finding of check stamped by
 	// producer cannot attest its address: a syslog file line, or older
 	// stored evidence that never recorded its producer. The daemon passes
-	// checks.UnverifiedAddress; nil verifies everything.
+	// checkpolicy.UnverifiedAddress. A nil callback skips this lookup.
 	UnverifiedAddress func(check, producer string) bool
 
 	// OnIncidentBlock fires when the generic auto-block gate trips. The

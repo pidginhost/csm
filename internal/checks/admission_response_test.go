@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 )
 
 type respondCall struct {
@@ -51,6 +52,10 @@ type fakeAdmission struct {
 	mintErrFor func(f alert.Finding) error
 	// entries, when set, are the only entries executes covers.
 	entries []admission.Entry
+}
+
+func (*fakeAdmission) AdmissionBlockOwnership(map[string]firewall.BlockedEntry, map[string]bool, map[string]bool) error {
+	return nil
 }
 
 func (a *fakeAdmission) ExecutesBlock(entry admission.Entry, lifetime time.Duration) (bool, bool) {

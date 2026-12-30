@@ -245,7 +245,6 @@ func (p pendingIP) request(expiry time.Duration, durable bool) ApplyBlockRequest
 }
 
 // blockableCheck reports whether a finding's check may drive a firewall block.
-// The policy is carried by the check registry; see response_policy.go.
 func blockableCheck(check string, blockCpanelLogins bool) bool {
 	switch checkpolicy.ResponsePolicyFor(check).Block {
 	case checkpolicy.BlockAlways:

@@ -38,7 +38,8 @@ type EvidenceAdmission interface {
 	admissionResponder
 }
 
-// admissionResponder is what both share: everything after the mint.
+// admissionResponder is the owner contract shared by both sides of the
+// finding adapter.
 type admissionResponder interface {
 	// Refuse counts a response that could not be answered because f could
 	// not be minted.
@@ -55,6 +56,9 @@ type admissionResponder interface {
 	// and whether it applies a block of lifetime through entry, so legacy
 	// must leave it alone (executes). Zero lifetime is the entry's own.
 	ExecutesBlock(entry admission.Entry, lifetime time.Duration) (live, executes bool)
+	// AdmissionBlockOwnership identifies pending central deliveries and
+	// later local claims before the scan counts blocks toward escalation.
+	AdmissionBlockOwnership(rows map[string]firewall.BlockedEntry, pending, local map[string]bool) error
 }
 
 type findingAdmission struct{ EvidenceAdmission }

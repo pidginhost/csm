@@ -56,7 +56,7 @@ func TestCentralWriteFailureDoesNotPublishTracker(t *testing.T) {
 }
 
 type localAdmissionProof struct {
-	ResponseAdmission
+	EvidenceAdmission
 	ip string
 }
 
@@ -83,7 +83,7 @@ func TestRecordedCentralBlockFollowsAdmissionClaim(t *testing.T) {
 		RecordAdmissionBlocks(cfg, delivery)
 		prev := getResponseAdmission()
 		t.Cleanup(func() { SetResponseAdmission(prev) })
-		SetResponseAdmission(localAdmissionProof{ip: ip})
+		SetResponseAdmission(AdmitFindings(localAdmissionProof{ip: ip}))
 		write := persistAutoBlockState
 		t.Cleanup(func() { persistAutoBlockState = write })
 		persistAutoBlockState = func(string, *blockState) error { return os.ErrPermission }

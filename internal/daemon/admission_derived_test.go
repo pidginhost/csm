@@ -15,6 +15,7 @@ import (
 	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/incident"
 	"github.com/pidginhost/csm/internal/reporting"
 )
@@ -53,6 +54,10 @@ func (a *recordingAdmission) Mint(f alert.Finding, peers ...*checks.WebPeerBatch
 		return admission.Evidence{}, &admission.Error{Reason: admission.ReasonAttribution, Detail: "finding has no observation"}
 	}
 	return mintRoot(a.t, f, peers...)
+}
+
+func (*recordingAdmission) AdmissionBlockOwnership(map[string]firewall.BlockedEntry, map[string]bool, map[string]bool) error {
+	return nil
 }
 
 func (a *recordingAdmission) ExecutesBlock(_ admission.Entry, lifetime time.Duration) (bool, bool) {
