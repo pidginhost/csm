@@ -33,7 +33,7 @@ func OpenFirewallJournal(dir string) (j *FirewallJournal, setAside string, err e
 	if err != nil {
 		return nil, "", err
 	}
-	j, setAside, err = openFirewallJournal(root, f, true)
+	j, setAside, err = openFirewallJournal(root, f, journalRepair)
 	if setAside != "" {
 		setAside = filepath.Join(dir, setAside)
 	}
@@ -47,8 +47,17 @@ func OpenFirewallJournal(dir string) (j *FirewallJournal, setAside string, err e
 	return j, setAside, nil
 }
 
+type journalOpenMode int
+
+const (
+	journalReadOnly journalOpenMode = iota
+	journalSnapshot
+	journalCreate
+	journalRepair
+)
+
 // openFirewallJournal takes ownership of f, including on failure.
-func openFirewallJournal(dir *safepath.Dir, f *os.File, repair bool) (j *FirewallJournal, aside string, err error) {
+func openFirewallJournal(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *FirewallJournal, aside string, err error) {
 	var db *bolt.DB
 	defer func() {
 		if p := recover(); p != nil {
@@ -61,20 +70,38 @@ func openFirewallJournal(dir *safepath.Dir, f *os.File, repair bool) (j *Firewal
 		}
 	}()
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	if err = checkJournalFile(dir, f); err == nil {
+	// Even opening bbolt writable can persist a missing freelist. A backup
+	// must never chmod, initialize or repair the source.
+	existing := mode == journalReadOnly || mode == journalSnapshot
+	if existing {
+		lock := syscall.LOCK_EX
+		if mode == journalReadOnly {
+			lock = syscall.LOCK_SH
+		}
+		var info os.FileInfo
+		if info, err = lockJournalFile(dir, f, lock); err == nil {
+			err = checkJournalPages(f, info.Size())
+		}
+	} else {
+		err = checkJournalFile(dir, f)
+	}
+	if err == nil {
 		// Pass the locked descriptor through to bbolt. Reopening by name
 		// would race another writer and lose the lock during replacement.
 		db, err = bolt.Open(f.Name(), 0o600, &bolt.Options{
+			ReadOnly: mode == journalReadOnly,
 			OpenFile: func(string, int, os.FileMode) (*os.File, error) { return f, nil },
 		})
-		if err == nil {
+		if err == nil && existing {
+			err = db.View(checkJournalRecords)
+		} else if err == nil {
 			err = initJournal(db)
 		}
 	}
 	if err == nil {
 		return &FirewallJournal{db: db}, "", nil
 	}
-	if !repair || !damagedJournal(err) {
+	if mode != journalRepair || !damagedJournal(err) {
 		return nil, "", err
 	}
 	return replaceFirewallJournal(dir)
@@ -103,37 +130,9 @@ func initJournal(db *bolt.DB) error {
 }
 
 func checkJournalFile(dir *safepath.Dir, f *os.File) error {
-	// Take bbolt's lock before checking pages. A live writer can otherwise
-	// make a good file look torn, and bbolt maps the freelist during Open.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		// #nosec G115 -- an open descriptor fits in int.
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			return err
-		}
-		if time.Now().After(deadline) {
-			return bolterrors.ErrTimeout
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	info, err := f.Stat()
+	info, err := lockJournalFile(dir, f, syscall.LOCK_EX)
 	if err != nil {
 		return err
-	}
-	current, err := dir.Stat(f.Name())
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(info, current) {
-		return errors.New("firewall journal changed while waiting for the lock")
-	}
-	stat := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || stat.Nlink != 1 || int(stat.Uid) != os.Geteuid() {
-		return errors.New("firewall journal must be a private regular file owned by the daemon")
 	}
 	if info.Mode().Perm() != 0o600 {
 		if err := f.Chmod(0o600); err != nil {
@@ -144,6 +143,46 @@ func checkJournalFile(dir *safepath.Dir, f *os.File) error {
 		return nil
 	}
 	return checkJournalPages(f, info.Size())
+}
+
+func lockJournalFile(dir *safepath.Dir, f *os.File, how int) (os.FileInfo, error) {
+	// Take bbolt's lock before checking pages. A live writer can otherwise
+	// make a good file look torn, and bbolt maps the freelist during Open.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		// #nosec G115 -- an open descriptor fits in int.
+		err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			return nil, bolterrors.ErrTimeout
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	current, err := dir.Stat(f.Name())
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, current) {
+		return nil, errors.New("firewall journal changed while waiting for the lock")
+	}
+	return info, checkJournalOwner(info)
+}
+
+func checkJournalOwner(info os.FileInfo) error {
+	stat := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || stat.Nlink != 1 || int(stat.Uid) != os.Geteuid() {
+		return errors.New("firewall journal must be a private regular file owned by the daemon")
+	}
+	return nil
 }
 
 // The snapshot verifier tries the other metadata page on a read failure.
@@ -191,7 +230,7 @@ func replaceFirewallJournal(dir *safepath.Dir) (*FirewallJournal, string, error)
 		if err != nil {
 			return nil, "", err
 		}
-		fresh, _, err := openFirewallJournal(dir, f, false)
+		fresh, _, err := openFirewallJournal(dir, f, journalCreate)
 		if err != nil {
 			return nil, "", errors.Join(err, dir.Remove(name))
 		}

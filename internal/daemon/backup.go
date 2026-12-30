@@ -186,7 +186,7 @@ func recoverAndListBackupArchives(plan config.BackupPlan) (map[string]time.Time,
 		if !e.Type().IsRegular() {
 			continue
 		}
-		if backupScratch.MatchString(e.Name()) {
+		if store.IsExportScratch(e.Name()) {
 			if err := os.Remove(path); err != nil {
 				return nil, err
 			}
@@ -201,10 +201,7 @@ func recoverAndListBackupArchives(plan config.BackupPlan) (map[string]time.Time,
 
 const backupStagePrefix = ".csm-b-"
 
-var (
-	backupTimestamp = regexp.MustCompile(`[0-9]{8}T[0-9]{6}Z`)
-	backupScratch   = regexp.MustCompile(`^(csm-export-bbolt-[0-9]+\.snap|\.session-free-[0-9]+)$`)
-)
+var backupTimestamp = regexp.MustCompile(`[0-9]{8}T[0-9]{6}Z`)
 
 func pruneBackup(path string) error {
 	// Keep the archive discoverable for retry until its checksum is gone.
@@ -341,7 +338,7 @@ func cleanBackupStage(stage string) error {
 	}
 	for _, entry := range entries {
 		n := entry.Name()
-		if !entry.Type().IsRegular() || (n != name && n != name+".sha256" && !backupScratch.MatchString(n)) {
+		if !entry.Type().IsRegular() || (n != name && n != name+".sha256" && !store.IsExportScratch(n)) {
 			// An operator directory that happens to share our prefix.
 			return nil
 		}

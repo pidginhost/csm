@@ -463,14 +463,15 @@ Review logs and store data for older credentials, embedded backups, account name
 
 - It omits runtime lock files, in-progress export staging, and unconfirmed firewall rollback artifacts.
 - It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. A database file it cannot read cleanly is also left out, with a warning on stderr. `csm store export` and support bundles omit them too.
-- It includes a copy of the firewall journal, the record of firewall changes behind `csm action show` and `undo`. Changes still open are closed in the copy, so a restore resumes nothing. A damaged journal is left out, with a warning on stderr. `csm store export` does the same.
-- It follows a state, `conf.d` or learning directory that is itself a symlink. A symlink inside one of them is left out, with a warning on stderr.
+- It copies the firewall journal behind `csm action show` and `undo` without changing the original. The copy marks unfinished changes as superseded and clears pending audits. A damaged journal is left out with a warning on stderr. Other copy errors fail the backup. `csm store export` does the same.
+- It follows a state, `conf.d` or learning directory that is itself a symlink. Inside those directories it skips symlinks with a warning on stderr. A symlink in place of the firewall directory or its journal stops the backup or export.
 - It verifies both the control socket and the state lock before reading data.
 
 ### What restore does
 
 - It refuses a running or starting daemon.
 - It stages all data beside its destination before replacement, so validation failures leave the live installation unchanged.
+- Restore and store import also close unfinished changes and clear pending audits in older archives. They refuse a damaged journal before replacing any files if the journal would be restored.
 - It rolls back failed replacements and removes stale state entries.
 - It moves the antispam learning directory it replaces aside instead of deleting it. Restored learning state holds new reports until the daemon has run with learning disabled outside observe mode. See [Antispam](antispam.md#teaching-and-correcting-learning).
 
@@ -493,7 +494,7 @@ Both commands stream file contents. They limit the total uncompressed tar archiv
 
 ### Disk space
 
-Backup checks space before copying the state database snapshot. Restore checks before each staged file and each replacement copy, including copies onto a different destination filesystem. These checks leave 64 MiB free beyond the file being copied.
+Backup checks space before copying the state database and firewall journal snapshots. Restore checks before each staged file and each replacement copy, including copies onto a different destination filesystem. These checks leave 64 MiB free beyond the file being copied.
 
 Allow space for the old installation, the full extracted archive, and a second copy of the restored files during replacement.
 
@@ -525,7 +526,7 @@ Pass `--force` to either command to bypass this comparison.
 
 ### Damaged databases
 
-Backup, export, import and restore check each database snapshot before reading or changing it. They refuse a damaged one, including one with leaked pages. They make consistent backups, not salvage copies of damaged databases.
+Backup, export, import and restore check snapshots of the main state database before using them. They refuse a damaged snapshot, including one with leaked pages. The separate firewall journal tolerates leaked pages.
 
 Two operations also check the live database:
 
@@ -807,14 +808,14 @@ systemctl start csm
 
 | Flag | Effect |
 |------|--------|
-| `--only=baseline` | Restores only state JSON files (file hashes). |
+| `--only=baseline` | Restores state files, including file hashes and saved firewall state. Skips the main database and signature cache. |
 | `--only=firewall` | Merges the firewall buckets into the existing bbolt in one transaction. |
 | `--force-platform-mismatch` | Allows restoring an archive captured on a different OS / panel / web server. |
 | `--force` | Allows an admission ledger behind this host's live one (see Backup & restore). |
 
-The record of firewall changes moves together with `firewall/state.json`. An import that replaces that file also replaces the record, or starts an empty one if the archive has none. `--only=firewall` changes neither.
+The action history in `firewall/firewall.db` moves with `firewall/state.json`. Full and baseline imports that replace the saved state also replace its history, or remove the old history if the archive has none. Without the saved state, both files stay untouched. Import skips other entries that point to either destination, including copies in the signature cache.
 
-With `--only=firewall`, a durable firewall journal and its snapshot in the archive's database replace the target's. The import refuses while either side has a durable firewall action unresolved or its audit undelivered.
+`--only=firewall` leaves both files untouched. It merges firewall buckets in the main database, including the separate durable journal and its snapshot. The merge refuses unresolved durable actions or undelivered audits on either side.
 
 ### Audit export
 

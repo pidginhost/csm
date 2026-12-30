@@ -2,12 +2,14 @@ package store
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -424,11 +426,71 @@ func (j *FirewallJournal) Sweep(before time.Time) (removed int, err error) {
 	return removed, nil
 }
 
+// The configured root can be a symlink. Descendants must not be.
+func openFirewallDir(statePath string) (*safepath.Dir, error) {
+	root, err := safepath.OpenDir(statePath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Walk(filepath.Dir(FirewallJournalPath))
+}
+
+// ArchiveJournalSource identifies the live file to exclude from every input
+// tree. Protect its name even before the first action creates the journal.
+func ArchiveJournalSource(statePath, output string) (os.FileInfo, error) {
+	dir, err := openFirewallDir(statePath)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	if parent, name := filepath.Split(output); name == FirewallJournalName {
+		src, statErr := dir.Info()
+		if statErr != nil {
+			return nil, statErr
+		}
+		if parent == "" {
+			parent = "."
+		}
+		dst, statErr := os.Stat(parent)
+		if statErr != nil {
+			return nil, statErr
+		}
+		if os.SameFile(src, dst) {
+			return nil, errors.New("archive output must not overwrite the firewall journal")
+		}
+	}
+	info, err := dir.Stat(FirewallJournalName)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return info, checkJournalOwner(info)
+}
+
+func warnDamagedJournal(err error) bool {
+	if !damagedJournal(err) {
+		return false
+	}
+	// A failed cleanup can accompany the structural error. Never turn
+	// a filesystem failure into a successful backup.
+	if _, failed := errors.AsType[syscall.Errno](err); failed {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "store: the firewall action journal is damaged and is not in the archive: %v\n", err)
+	return true
+}
+
 // CopyFirewallJournal writes a backup copy of the journal below statePath
 // to path when no daemon holds it open. It reports false without a journal.
-// A damaged one is left out: the daemon replaces it with an empty one.
-func CopyFirewallJournal(statePath, path string) (bool, error) {
-	dir, err := safepath.OpenDir(filepath.Join(statePath, filepath.Dir(FirewallJournalPath)))
+// Run size checks only on a verified journal, before creating any output.
+func CopyFirewallJournal(statePath, path string, checks ...func(int64) error) (bool, error) {
+	dir, err := openFirewallDir(statePath)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -436,22 +498,35 @@ func CopyFirewallJournal(statePath, path string) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = dir.Close() }()
-	f, err := dir.OpenFile(FirewallJournalName, os.O_RDWR, 0)
+	f, err := dir.OpenFile(FirewallJournalName, os.O_RDONLY, 0)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	j, _, err := openFirewallJournal(dir, f, false)
-	if damagedJournal(err) {
-		fmt.Fprintf(os.Stderr, "store: the firewall action journal is damaged and is not in the archive: %v\n", err)
+	j, _, err := openFirewallJournal(dir, f, journalReadOnly)
+	if warnDamagedJournal(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return true, errors.Join(j.SnapshotTo(path), j.Close())
+	if len(checks) != 0 {
+		err = j.db.View(func(tx *bolt.Tx) error {
+			for _, check := range checks {
+				if checkErr := check(tx.Size()); checkErr != nil {
+					return checkErr
+				}
+			}
+			return nil
+		})
+	}
+	if err == nil {
+		err = j.SnapshotTo(path)
+	}
+	err = errors.Join(err, j.Close())
+	return err == nil, err
 }
 
 // SnapshotTo writes a consistent copy to path for a backup. Its open
@@ -463,8 +538,9 @@ func (j *FirewallJournal) SnapshotTo(path string) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	// A crash must never publish a copy that can still resume open actions.
-	out, err := dir.CreateTemp()
+	// Until disarmed, the copy needs a name that backup walkers skip
+	// and scheduled export recovery can distinguish from unrelated files.
+	out, err := dir.OpenFile(".csm-journal-"+rand.Text(), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -483,14 +559,50 @@ func (j *FirewallJournal) writeSnapshot(dir *safepath.Dir, out *os.File) error {
 		_, copyErr := tx.WriteTo(out)
 		return copyErr
 	})
+	if err == nil {
+		err = out.Sync()
+	}
 	if err != nil {
 		return errors.Join(err, out.Close())
 	}
-	copied, _, err := openFirewallJournal(dir, out, false)
+	return disarmJournalFile(dir, out)
+}
+
+// DisarmFirewallJournalSnapshot checks a private, staged journal. Older
+// archives could contain the original database with work still pending.
+func DisarmFirewallJournalSnapshot(path string) error {
+	dir, err := safepath.OpenDir(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	return errors.Join(copied.disarm(time.Now()), copied.Close())
+	defer func() { _ = dir.Close() }()
+	f, err := dir.OpenFile(filepath.Base(path), os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	if err = disarmJournalFile(dir, f); damagedJournal(err) {
+		return fmt.Errorf("%w: %w", ErrCorruptArchive, err)
+	}
+	return err
+}
+
+func disarmJournalFile(dir *safepath.Dir, f *os.File) error {
+	copied, _, err := openFirewallJournal(dir, f, journalSnapshot)
+	if err != nil {
+		return err
+	}
+	// A write transaction rewrites the metadata even if it changes no rows.
+	var pending bool
+	err = copied.db.View(func(tx *bolt.Tx) error {
+		open, _ := tx.Bucket(journalOpen).Cursor().First()
+		due, _ := tx.Bucket(journalUndelivered).Cursor().First()
+		pending = open != nil || due != nil
+		return nil
+	})
+	if err == nil && pending {
+		err = copied.disarm(time.Now())
+	}
+	return errors.Join(err, copied.Close())
 }
 
 func (j *FirewallJournal) disarm(at time.Time) error {

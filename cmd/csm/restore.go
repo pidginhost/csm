@@ -60,9 +60,15 @@ func RestoreBackupArchive(archive string, dst BackupSources) (err error) {
 	} else if !os.IsNotExist(statErr) {
 		return fmt.Errorf("inspecting restored state database: %w", statErr)
 	}
-	if staged.hasState && dst.StateDir != "" && !dst.Force {
-		if err := csmstore.CheckLedgerRestore(stagedDB, filepath.Join(dst.StateDir, "csm.db")); err != nil {
-			return err
+	if staged.hasState && dst.StateDir != "" {
+		if !dst.Force {
+			if err := csmstore.CheckLedgerRestore(stagedDB, filepath.Join(dst.StateDir, "csm.db")); err != nil {
+				return err
+			}
+		}
+		journal := filepath.Join(stageRoot, "state", csmstore.FirewallJournalPath)
+		if err := csmstore.DisarmFirewallJournalSnapshot(journal); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("disarming restored firewall journal: %w", err)
 		}
 	}
 	if staged.hasLearning && !staged.hasState && dst.StateDir != "" {

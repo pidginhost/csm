@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -228,7 +229,8 @@ func TestScheduledBackupRecoversInterruptedExport(t *testing.T) {
 	if err := os.MkdirAll(stage, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeBackupFixture(t, stage, name, name+".sha256", "csm-export-bbolt-123.snap", ".session-free-456")
+	writeBackupFixture(t, stage, name, name+".sha256", "csm-export-bbolt-123.snap",
+		"csm-export-bbolt-123.snap.journal", ".csm-journal-"+rand.Text(), ".session-free-456")
 	if err := os.Link(filepath.Join(stage, name+".sha256"), filepath.Join(plan.Dir, name+".sha256")); err != nil {
 		t.Fatal(err)
 	}
@@ -319,11 +321,14 @@ func TestScheduledBackupRecoversLooseSnapshot(t *testing.T) {
 	const snap = "csm-export-bbolt-1024.snap"
 	const foreign = "csm-export-bbolt-other.snap"
 	incomplete := plan.ArchiveName(backupTestNow.Add(-time.Minute))
-	writeBackupFixture(t, plan.Dir, snap, foreign, incomplete)
+	working := ".csm-journal-" + rand.Text()
+	writeBackupFixture(t, plan.Dir, snap, snap+".journal", working, foreign, incomplete)
 	d.runBackupIfDue(d.currentCfg(), backupTestNow, time.Time{})
 	assertNoAlert(t, d)
-	if _, err := os.Stat(filepath.Join(plan.Dir, snap)); !os.IsNotExist(err) {
-		t.Fatalf("abandoned snapshot remains: %v", err)
+	for _, file := range []string{snap, snap + ".journal", working} {
+		if _, err := os.Stat(filepath.Join(plan.Dir, file)); !os.IsNotExist(err) {
+			t.Fatalf("abandoned snapshot %s remains: %v", file, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(plan.Dir, foreign)); err != nil {
 		t.Fatal(err)

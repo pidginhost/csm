@@ -5,6 +5,7 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -245,5 +246,27 @@ func TestStoreExportCopiesTheOpenJournal(t *testing.T) {
 	defer func() { _ = j.Close() }()
 	if rec, err := j.FirewallActionRecord(sink.records[0].ActionID); err != nil || rec.Request.Reason != "office" {
 		t.Fatalf("%+v, %v", rec, err)
+	}
+}
+
+func TestStoreExportRefusesStagedJournalDestination(t *testing.T) {
+	d, cfg := newBackupTestDaemon(t)
+	dir := filepath.Join(cfg.StatePath, "firewall")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	args, err := json.Marshal(control.StoreExportArgs{Stage: true, DstPath: filepath.Join(alias, store.FirewallJournalName)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&ControlListener{d: d}).handleStoreExport(args); err == nil || !strings.Contains(err.Error(), "firewall journal") {
+		t.Fatalf("allowed the CLI to move the export over the journal: %v", err)
+	}
+	if entries := dirNames(t, filepath.Join(cfg.StatePath, "exports")); len(entries) != 0 {
+		t.Fatalf("refused export left staging files: %v", entries)
 	}
 }
