@@ -697,6 +697,7 @@
       "internal/crawlreplay.ReadBudget.UnmarshalJSON": "budget tick inside an offline crawl replay JSON file",
       "internal/crawlreplay.ReadBundleFile": "replay bundle files given to the offline crawl replay",
       "internal/daemon.ControlListener.handleActionShow": "JSON arguments of a csm command on the root-only control socket",
+      "internal/daemon.ControlListener.handleActionUndo": "JSON arguments of a csm command on the root-only control socket",
       "internal/daemon.ControlListener.handleAntispamLearn": "JSON arguments of a csm command on the root-only control socket",
       "internal/daemon.ControlListener.handleAntispamLearnStatus": "JSON arguments of a csm command on the root-only control socket",
       "internal/daemon.ControlListener.handleBaseline": "JSON arguments of a csm command on the root-only control socket",
