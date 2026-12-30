@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
+
 ## [4.26.0] - 2026-12-30
 
 ### Highlights

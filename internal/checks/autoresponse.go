@@ -881,6 +881,7 @@ func cleanedSinceScan(f alert.Finding, path string, info os.FileInfo, content []
 //     This applies to BOTH dropper and webshell categories to avoid
 //     false-positive quarantine of legitimate plugins that happen to
 //     match a dropper rule (e.g. curl_exec + eval on distant lines).
+//     A YARA match can instead prove a plugin that hides its administrator.
 func isHighConfidenceRealtimeMatch(f alert.Finding, path string, data []byte) bool {
 	return realtimeMatchAt(f, path, data, nil)
 }
@@ -942,7 +943,8 @@ func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.File
 	if hexEncodingDensity(content) > 0.20 {
 		return hasObfuscatedExecutionSignal(content)
 	}
-	return false
+	// Nothing in this plugin needs hiding from a reader, only from the owner.
+	return yaraMatchChecks[f.Check] && hidesCreatedAdmin(content)
 }
 
 var (

@@ -98,14 +98,8 @@ func yaraExecutableEvidence(path string, data []byte, size int64) bool {
 	if start := strings.TrimSpace(source); len(start) <= 5 || !strings.EqualFold(start[:5], "<?php") || !isPHPOpenTagSpace(start[5]) {
 		return false
 	}
-	// A short tag can be literal page output on the same host.
-	views := phpShortTagViews(source)
-	code := PHPExecutableCode(views[len(views)-1])
-	structure := stripPHPStringsFromCode(code)
-	if halt := yaraHalt.FindStringIndex(structure); halt != nil {
-		structure, code = structure[:halt[0]], code[:halt[0]]
-	}
-	if yaraSinkInCode(structure, yaraRequestSink) || yaraSinkInCode(structure, yaraPackedSink) {
+	code, structure := yaraExecutableCode(source)
+	if yaraSinkInCode(structure, yaraRequestSink) || yaraSinkInCode(structure, yaraPackedSink) || hidesCreatedAdmin(source) {
 		return true
 	}
 	for offset := 0; offset < len(code); {
@@ -147,6 +141,19 @@ func yaraExecutableEvidence(path string, data []byte, size int64) bool {
 		offset += at[1]
 	}
 	return false
+}
+
+// yaraExecutableCode returns the code PHP runs, and the same code with its
+// strings blanked. Offsets are the same in both.
+func yaraExecutableCode(source string) (code, structure string) {
+	// A short tag can be literal page output on the same host.
+	views := phpShortTagViews(source)
+	code = PHPExecutableCode(views[len(views)-1])
+	structure = stripPHPStringsFromCode(code)
+	if halt := yaraHalt.FindStringIndex(structure); halt != nil {
+		structure, code = structure[:halt[0]], code[:halt[0]]
+	}
+	return code, structure
 }
 
 func yaraSinkInCode(structure string, sink *regexp.Regexp) bool {

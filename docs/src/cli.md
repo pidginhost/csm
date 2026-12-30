@@ -87,7 +87,7 @@ A full scan (`--full`) bypasses the per-account file cap. It also runs the YARA 
 
 With `--quarantine`:
 
-- WordPress core, plugin and theme files are cleaned in place, unless cleaning would leave them empty or their release does not ship them.
+- WordPress core, plugin and theme files are cleaned in place, unless cleaning would leave them empty, their release does not ship them, or a plugin [hides an administrator it created](signatures.md#plugins-that-hide-an-administrator).
 - A YARA match acts only for [certain shipped rules](signatures.md#yara-matches-that-act-on-a-file). All other YARA matches are left for review.
 - Directories, symlinks and lower-severity findings are left for review.
 

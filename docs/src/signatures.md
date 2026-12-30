@@ -273,19 +273,31 @@ Most YARA matches are findings for review. With [automatic quarantine](auto-resp
 - The rule has severity `critical` and category `webshell` or `dropper`.
 - The rule matches the file itself. Matches on individual archive parts stay visible for review.
 - The bytes that matched pass the content check in [Safety guards](auto-response.md#safety-guards).
-- CSM finds execution of request input, a loader, or a command runner probe that reports disabled functions in executable PHP. A short PHP tag alone is insufficient. For a PHP archive, the cookie file gadget carrying a request shell must be in the global metadata of a complete archive with a matching checksum.
+- CSM finds execution of request input, a loader, a command runner probe that reports disabled functions, or a [plugin that hides its own administrator](#plugins-that-hide-an-administrator) in executable PHP. A short PHP tag alone is insufficient. For a PHP archive, the cookie file gadget carrying a request shell must be in the global metadata of a complete archive with a matching checksum.
 - The file is at most 16 MiB. CSM must verify the same file, the whole contents, the bytes matched by the rule and any recorded site owner.
 - No ignored path or suppression rule covers the finding, and CSM can read the suppression rules.
 
 A match in an export, backup, message or documentation stays visible for review. A PHP example in a comment or string cannot by itself authorize a move. The automatic response shares the [file action limits](auto-response.md#automatic-file-response-limits) with other detectors. As with other file actions, `dry_run` does not prevent it.
 
-WordPress core, plugin and theme files are cleaned in place, with the [same exceptions](cli.md#full-scans) as for other findings. Other files move to quarantine. If the file has other hard links, CSM replaces or removes only the detected name and reports the remaining links. Check those names separately.
+WordPress core, plugin and theme files are cleaned in place, with the [same exceptions](auto-response.md#wordpress-files) as for other findings. Other files move to quarantine. If the file has other hard links, CSM replaces or removes only the detected name and reports the remaining links. Check those names separately.
 
 `csm scan <user> --full --quarantine` applies the same bar to the rule and the file. As for all other findings, it needs no `auto_response` setting and does not read suppression rules.
 
 Rules from YARA Forge and your own rules never act, whatever severity and category they declare. If you edit `malware.yar`, none of its rules act any more, and the daemon log says so at each rule load. A package upgrade replaces `malware.yar`. Put your own rules in a separate `.yar` file and turn a shipped rule off with [`signatures.disabled_rules`](#disabling-rules) instead. The other shipped rules then keep acting.
 
 A real-time finding names the strongest matching rule and takes its severity. The details list the other rules.
+
+### Plugins that hide an administrator
+
+Some backdoor plugins are plain, readable PHP. CSM quarantines one when its code does all of this:
+
+- Creates a WordPress administrator.
+- Leaves that account out of the user list, and itself out of the plugin list.
+- Gives the account a false registration date, or removes it from the administrators Wordfence knows.
+
+The last point matters. Support plugins from hosting companies can also add and hide an administrator, so a plugin without it stays a finding for review.
+
+Quarantine does not remove the account. Delete administrators you do not know, end all administrator sessions and change the remaining passwords.
 
 ### When a scan cannot finish
 

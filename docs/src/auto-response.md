@@ -776,11 +776,12 @@ The [action log](action-log.md) records each attempt as `respond.reapply_hardeni
 
 ### WordPress files
 
-WordPress core, plugin and theme files are cleaned in place, with ten exceptions:
+WordPress core, plugin and theme files are cleaned in place, with eleven exceptions:
 
 | Case | What CSM does |
 |------|---------------|
 | Cleaning would leave nothing of a file that sends no page output | Quarantines the whole file. A stub would lose the same content, and quarantine keeps it for a restore. |
+| A plugin file [creates an administrator and hides it](signatures.md#plugins-that-hide-an-administrator), and is not part of the wordpress.org release the site runs | Quarantines the whole file. WordPress then deactivates the plugin. |
 | Cleaning would erase the file's page output | Leaves the file untouched for review. |
 | Malicious code the cleaner cannot remove would remain | Leaves the file untouched for review and does not report it as cleaned. One sign of such code is enough. |
 | The last PHP block after a closing tag includes a file by a computed or temporary path, calls a function through a value or a callback, runs a command or writes a file | Leaves the file untouched for review. Appended code goes there, and CSM cannot tell what such code does. |
@@ -1008,7 +1009,7 @@ Files:
 
 - Quarantined files keep their full metadata for restoration.
 - Every regular file is copied from its verified open descriptor into a private quarantine copy before the detected name is removed. Other hard links are reported after removal. A file swapped into the detected path is reported as a refused remediation: the captured copy is kept as evidence and the replacement is left untouched.
-- Quarantine for a realtime signature or a YARA match needs high confidence: a critical rule, category `webshell` or `dropper`, a file of at least 512 bytes, and either Shannon entropy of 5.5 or more, or hex density over 20% with an obfuscated-execution signal. YARA matches also need [evidence of executable malware](signatures.md#yara-matches-that-act-on-a-file).
+- Quarantine for a realtime signature or a YARA match needs high confidence: a critical rule, category `webshell` or `dropper`, a file of at least 512 bytes, and either Shannon entropy of 5.5 or more, or hex density over 20% with an obfuscated-execution signal. A YARA match on a [plugin that hides its administrator](signatures.md#plugins-that-hide-an-administrator) needs neither. YARA matches also need [evidence of executable malware](signatures.md#yara-matches-that-act-on-a-file).
 
 Alerts:
 
