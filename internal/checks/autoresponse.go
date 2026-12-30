@@ -881,6 +881,7 @@ func cleanedSinceScan(f alert.Finding, path string, info os.FileInfo, content []
 //     This applies to BOTH dropper and webshell categories to avoid
 //     false-positive quarantine of legitimate plugins that happen to
 //     match a dropper rule (e.g. curl_exec + eval on distant lines).
+//     A YARA match can instead prove a plugin that hides its administrator.
 func isHighConfidenceRealtimeMatch(f alert.Finding, path string, data []byte) bool {
 	return realtimeMatchAt(f, path, data, nil)
 }
@@ -914,6 +915,11 @@ func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.File
 		return false
 	}
 
+	content := string(data)
+	return packedRealtimeContent(content) || yaraMatchChecks[f.Check] && hidesCreatedAdmin(content)
+}
+
+func packedRealtimeContent(content string) bool {
 	// Both dropper and webshell categories go through the same entropy/encoding
 	// checks to avoid false positives. Normal PHP with heavy class constants
 	// (binary literals, many named constants) lands in the 4.5-5.3 range --
@@ -921,7 +927,6 @@ func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.File
 	// The 5.5 floor leaves that headroom. Obfuscated packers land at 5.8+.
 	// Files that use long hex-string payloads (LEVIATHAN signature) are
 	// caught by the hex-density arm instead, which stays at 20%.
-	content := string(data)
 
 	// High Shannon entropy is a strong standalone signal: packed/encrypted
 	// payloads land at 5.8+, while ordinary library code (even with a handful
@@ -939,10 +944,7 @@ func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.File
 	// under any "trusted" directory -- the file is now judged by content, so a
 	// hex-encoded packer still quarantines wherever it hides and a benign
 	// data-heavy library file is spared on any path.
-	if hexEncodingDensity(content) > 0.20 {
-		return hasObfuscatedExecutionSignal(content)
-	}
-	return false
+	return hexEncodingDensity(content) > 0.20 && hasObfuscatedExecutionSignal(content)
 }
 
 var (
