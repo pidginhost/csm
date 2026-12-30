@@ -23,7 +23,7 @@ func BindYARAResponse(f *alert.Finding, info os.FileInfo, window []byte) {
 		f.RuleMayQuarantine = false
 		return
 	}
-	if !realtimeMatchAt(*f, f.FilePath, window, info) || !yaraExecutableEvidence(f.FilePath, window, info.Size()) {
+	if !yaraExecutableEvidence(f.FilePath, window, info.Size()) {
 		f.RuleMayQuarantine = false
 		return
 	}
@@ -77,11 +77,17 @@ var (
 // as data. Entropy is common in all three. Require independent evidence in
 // executable code before allowing a match to change a file.
 func yaraExecutableEvidence(path string, data []byte, size int64) bool {
+	source := string(data)
+	packed := packedRealtimeContent(source)
+	candidate := hiddenAdminCandidate(source)
+	if !packed && !candidate {
+		return false
+	}
 	// A PHAR can run its deserialization gadget without a PHP handler for
 	// its extension. An image containing example PHP alone is not a gadget.
 	if metadata := phar.Metadata(data); metadata != nil && int64(len(data)) == size {
 		jar, ok := bytes.CutPrefix(metadata, []byte(`O:31:"GuzzleHttp\Cookie\FileCookieJar":`))
-		if !ok || !yaraCookieFile.Match(jar) {
+		if !packed || !ok || !yaraCookieFile.Match(jar) {
 			return false
 		}
 		_, cookie, ok := bytes.Cut(jar, []byte(`O:27:"GuzzleHttp\Cookie\SetCookie":`))
@@ -94,16 +100,15 @@ func yaraExecutableEvidence(path string, data []byte, size int64) bool {
 	if !contenttype.IsExecutablePHPExt(filepath.Ext(path)) || bytes.IndexByte(data, 0) >= 0 {
 		return false
 	}
-	source := string(data)
 	if start := strings.TrimSpace(source); len(start) <= 5 || !strings.EqualFold(start[:5], "<?php") || !isPHPOpenTagSpace(start[5]) {
 		return false
 	}
-	// A short tag can be literal page output on the same host.
-	views := phpShortTagViews(source)
-	code := PHPExecutableCode(views[len(views)-1])
-	structure := stripPHPStringsFromCode(code)
-	if halt := yaraHalt.FindStringIndex(structure); halt != nil {
-		structure, code = structure[:halt[0]], code[:halt[0]]
+	code, structure := yaraExecutableCode(source)
+	if candidate && hiddenAdminInCode(code, structure) {
+		return true
+	}
+	if !packed {
+		return false
 	}
 	if yaraSinkInCode(structure, yaraRequestSink) || yaraSinkInCode(structure, yaraPackedSink) {
 		return true
@@ -147,6 +152,19 @@ func yaraExecutableEvidence(path string, data []byte, size int64) bool {
 		offset += at[1]
 	}
 	return false
+}
+
+// yaraExecutableCode returns the code PHP runs, and the same code with its
+// strings blanked. Offsets are the same in both.
+func yaraExecutableCode(source string) (code, structure string) {
+	// A short tag can be literal page output on the same host.
+	views := phpShortTagViews(source)
+	code = PHPExecutableCode(views[len(views)-1])
+	structure = stripPHPStringsFromCode(code)
+	if halt := yaraHalt.FindStringIndex(structure); halt != nil {
+		structure, code = structure[:halt[0]], code[:halt[0]]
+	}
+	return code, structure
 }
 
 func yaraSinkInCode(structure string, sink *regexp.Regexp) bool {

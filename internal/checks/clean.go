@@ -164,12 +164,12 @@ func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBind
 	}
 	result.BackupPath = backupPath
 
-	content, removals, refusal := surgicalClean(data)
+	content, removals, refusal := cleanedContent(path, data)
 	if refusal != nil {
 		audit.rec.Result = actionlog.Refused
 		result.Refused = true
 		result.Error = refusal.Error()
-		if errors.Is(refusal, errCleanLeavesNothing) {
+		if errors.Is(refusal, errCleanLeavesNothing) || errors.Is(refusal, errHidesCreatedAdmin) {
 			result.WholeFile = true
 			result.wholeFileInfo = target.Info
 			result.wholeFileContent = data
@@ -205,6 +205,16 @@ func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBind
 }
 
 var errCleanLeavesNothing = errors.New("cleaning would leave nothing of the file - quarantine it whole instead")
+
+// cleanedContent is surgicalClean for the file at path. WordPress deactivates
+// a plugin whose file is gone, so a backdoor plugin can go whole. A theme or
+// a file of an official release stays with the cleaner.
+func cleanedContent(path string, data []byte) (string, []string, error) {
+	if installedPluginEntry(path) && hidesCreatedAdmin(string(data)) && !shippedByRelease(path) {
+		return "", nil, errHidesCreatedAdmin
+	}
+	return surgicalClean(data)
+}
 
 // surgicalClean returns data with every known injection removed and a
 // description of each removal, or why the result must not replace the file.
@@ -325,7 +335,7 @@ func PreviewCleanInfectedFile(path string) (string, error) {
 	if previewTooLarge(data) {
 		return "", errPreviewTooLarge
 	}
-	content, _, err := surgicalClean(data)
+	content, _, err := cleanedContent(target.Path, data)
 	if err != nil {
 		return "", err
 	}
