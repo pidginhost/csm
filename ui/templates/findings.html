@@ -120,7 +120,7 @@
                     <button type="button" id="bulk-dismiss-btn" class="btn btn-sm btn-ghost-secondary" title="Dismiss all selected findings">
                         <i class="ti ti-x"></i>&nbsp;Dismiss
                     </button>
-                    <button type="button" id="bulk-suppress-btn" class="btn btn-sm btn-ghost-secondary" title="Create a suppression rule for the file of each selected finding">
+                    <button type="button" id="bulk-suppress-btn" class="btn btn-sm btn-ghost-secondary" title="Create a suppression rule for the file, mailbox or domain of each selected finding">
                         <i class="ti ti-eye-off"></i>&nbsp;Suppress
                     </button>
                     <button type="button" id="bulk-cancel-btn" class="btn btn-sm btn-ghost-secondary" title="Clear selection">
@@ -206,13 +206,13 @@
                         <legend class="form-label">Which findings to hide</legend>
                         <label class="form-check">
                             <input class="form-check-input" type="radio" name="suppress-finding-scope" id="suppress-finding-scope-path" value="path" checked>
-                            <span class="form-check-label">Only findings whose path matches</span>
+                            <span class="form-check-label">Only findings whose path, mailbox or domain matches</span>
                         </label>
-                        <input type="text" class="form-control font-monospace mb-2" id="suppress-finding-pattern" aria-label="Path or glob pattern" placeholder="/home/user/site/crud/*" autocomplete="off" aria-describedby="suppress-finding-program">
+                        <input type="text" class="form-control font-monospace mb-2" id="suppress-finding-pattern" aria-label="Path, mailbox, domain or glob pattern" placeholder="/home/user/site/crud/*" autocomplete="off" aria-describedby="suppress-finding-program">
                         <div class="form-text mb-2" id="suppress-finding-program"></div>
                         <label class="form-check">
                             <input class="form-check-input" type="radio" name="suppress-finding-scope" id="suppress-finding-scope-all" value="all">
-                            <span class="form-check-label">Every finding of this check, on every path</span>
+                            <span class="form-check-label">Every finding of this check</span>
                         </label>
                     </fieldset>
                     <label class="form-label" for="suppress-finding-reason">Reason</label>

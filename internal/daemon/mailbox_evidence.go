@@ -220,8 +220,9 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 		return out
 	}
 
-	response := evidenceResponse{hasBackend: hostHasMailBackend(), id: addressID, source: s.source}
-	if response.hasBackend && cfg != nil && cfg.AutoResponse.Enabled && !cfg.AutoResponseDryRunEnabled() && cfg.SuspendMailboxesEnabled() {
+	response := evidenceResponse{hasBackend: hostHasMailBackend(), id: addressID, source: s.source,
+		muted: mailboxCompromise{Subject: mailbox, Check: "email_mailbox_compromise"}.muted()}
+	if response.hasBackend && !response.muted && cfg != nil && cfg.AutoResponse.Enabled && !cfg.AutoResponseDryRunEnabled() && cfg.SuspendMailboxesEnabled() {
 		response.id, response.ref, response.err = mailResponseTarget(mailbox)
 		if response.err != nil {
 			response.id = addressID
@@ -362,6 +363,7 @@ type evidenceResponse struct {
 	err        error
 	hasBackend bool
 	source     *mailResponseSource
+	muted      bool
 }
 
 // Older releases have a suspension record but no cutoff in the ledger.
@@ -470,6 +472,14 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 		verb, todo = "Would suspend", "This mail server has no mailbox suspension. Change the mailbox password now."
 	case cfg == nil || !cfg.AutoResponse.Enabled:
 		verb, todo = "Would suspend", "Automatic response is off. Change the mailbox password now."
+	case r.muted:
+		// Report it once, but leave sending abuse open so the next send can
+		// suspend the mailbox after the rule is deleted.
+		report.sendingHandled = false
+		if e.ReportedAt != nil {
+			return report
+		}
+		verb, todo = "Would suspend", "A suppression rule covers this mailbox, so CSM leaves it active. If the mailbox is compromised, delete the rule and change the password now."
 	case cfg.AutoResponseDryRunEnabled():
 		recordMailDryRun(c)
 		verb, todo = "Would suspend", "Automatic response is in dry-run. Change the mailbox password now."

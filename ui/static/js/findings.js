@@ -189,6 +189,7 @@ function renderFindings(data) {
             ' data-context="' + CSM.esc(f.context || '') + '"' +
             ' data-filepath="' + CSM.esc(f.file_path || '') + '"' +
             (f.program === undefined ? '' : ' data-program="' + CSM.esc(f.program) + '"') +
+            ' data-mail-target="' + CSM.esc(f.mail_target || '') + '"' +
             ' data-content-sha256="' + CSM.esc(f.content_sha256 || '') + '"' +
             ' data-account="' + CSM.esc(f.account || '') + '"' +
             ' data-block-ip="' + CSM.esc(f.block_ip || '') + '"' +
@@ -427,7 +428,7 @@ function buildActionButtons(row) {
     });
     var suppressBtn = cell.querySelector('.suppress-btn');
     if (suppressBtn) suppressBtn.addEventListener('click', function() {
-        suppressFinding(row.getAttribute('data-check'), row.getAttribute('data-message'), row.getAttribute('data-filepath'), row.getAttribute('data-program'));
+        suppressFinding(row.getAttribute('data-check'), row.getAttribute('data-message'), row.getAttribute('data-filepath'), row.getAttribute('data-program'), row.getAttribute('data-mail-target'));
     });
 }
 
@@ -730,9 +731,10 @@ function dismissOne(key, sha) {
 // match that file literally. A finding about a process has a program, "" when
 // it is unknown: its rules match nothing else, least of all the message, which
 // quotes text the account wrote.
-function suppressDefaultPattern(message, filePath, program) {
+function suppressDefaultPattern(message, filePath, program, mailTarget) {
     var isProcess = typeof program === 'string';
-    var path = isProcess ? program : filePath;
+    // A mail finding without a file is about a mailbox or a domain.
+    var path = isProcess ? program : (filePath || mailTarget);
     // Text inputs drop line breaks. The dialog and the API also trim
     // whitespace, including U+0085 on the server.
     if (isProcess && (/[\r\n]/.test(path) || /[\s\u0085]$/.test(path))) return '';
@@ -796,10 +798,10 @@ function bindSuppressDialog() {
 
 var PROGRAM_RULE = 'A rule for an interpreter such as php or bash covers every process of it, whatever script it runs.';
 
-function suppressFinding(check, message, filePath, program) {
+function suppressFinding(check, message, filePath, program, mailTarget) {
     bindSuppressDialog();
     document.getElementById('suppress-finding-check').textContent = check;
-    var pattern = suppressDefaultPattern(message, filePath, program);
+    var pattern = suppressDefaultPattern(message, filePath, program, mailTarget);
     document.getElementById('suppress-finding-pattern').value = pattern;
     var note = '';
     if (program && !pattern) note = 'This form cannot preserve the exact program name. ' + PROGRAM_RULE;
@@ -845,6 +847,7 @@ function selectedItems() {
             details: row.getAttribute('data-details') || '',
             file_path: row.getAttribute('data-filepath') || '',
             program: row.getAttribute('data-program'),
+            mail_target: row.getAttribute('data-mail-target') || '',
             content_sha256: row.getAttribute('data-content-sha256') || '',
             fixable: row.getAttribute('data-hasFix') === 'true'
         };
@@ -931,8 +934,8 @@ function bulkAction(action) {
     }
 }
 
-// bulkSuppress creates one rule per check and file or program. A finding
-// without either is skipped: its only rule would hide the whole check, which stays a
+// bulkSuppress creates one rule per check and file, program, mailbox or
+// domain. A finding without any is skipped: its only rule would hide the whole check, which stays a
 // deliberate choice made from that one finding.
 var _bulkSuppressInFlight = false;
 function bulkSuppress(items) {
@@ -940,7 +943,7 @@ function bulkSuppress(items) {
     var seen = new Set(), rules = [], skipped = 0, programs = false;
     for (var i = 0; i < items.length; i++) {
         var item = items[i];
-        var pattern = suppressDefaultPattern(item.message, item.file_path, item.program);
+        var pattern = suppressDefaultPattern(item.message, item.file_path, item.program, item.mail_target);
         if (!pattern) { skipped++; continue; }
         if (item.program) programs = true;
         var id = item.check + '\u0000' + pattern;
@@ -954,7 +957,7 @@ function bulkSuppress(items) {
         rules.push(rule);
     }
     if (rules.length === 0) {
-        CSM.toast('None of the selected findings names a file or a known program. Suppress them one at a time to choose a scope.', 'warning');
+        CSM.toast('None of the selected findings names a file, a known program, a mailbox or a domain. Suppress them one at a time to choose a scope.', 'warning');
         return;
     }
     if (rules.length > CSM.SUPPRESS_BULK_MAX) {
@@ -968,7 +971,7 @@ function bulkSuppress(items) {
         return findingsTable && findingsTable.allRows.some(function(entry) {
             var data = entry.row.dataset;
             if (selected.has(data.key)) return false;
-            return seen.has(data.check + '\u0000' + suppressDefaultPattern(data.message, data.filepath, data.program));
+            return seen.has(data.check + '\u0000' + suppressDefaultPattern(data.message, data.filepath, data.program, data.mailTarget));
         });
     }
     if (coversOthers()) {
@@ -1345,7 +1348,7 @@ function toggleFindingDetail(row) {
             if (suppressBtn) suppressBtn.addEventListener('click', function() {
                 // The panel traps focus; close it so the dialog owns the keyboard.
                 CSM.detailPanel.close();
-                suppressFinding(check, message, filepath, row.getAttribute('data-program'));
+                suppressFinding(check, message, filepath, row.getAttribute('data-program'), row.getAttribute('data-mail-target'));
             });
         })
         .catch(function(err) {

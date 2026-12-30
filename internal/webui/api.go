@@ -266,6 +266,9 @@ type enrichedFinding struct {
 	// Program is what a suppression path rule for a finding about a process
 	// matches: "" when no path rule can, nil for every other finding.
 	Program *string `json:"program,omitempty"`
+	// MailTarget is the mailbox or domain a suppression rule for a mail
+	// finding can name.
+	MailTarget string `json:"mail_target,omitempty"`
 	// BlockIP is the attacker address an operator may block from this
 	// finding; empty for checks that do not report one.
 	BlockIP string `json:"block_ip,omitempty"`
@@ -347,6 +350,7 @@ func (s *Server) apiFindingsEnriched(w http.ResponseWriter, r *http.Request) {
 		items = append(items, enrichedFinding{
 			Key:           f.Key(),
 			Program:       program,
+			MailTarget:    state.MailRuleTarget(f),
 			Severity:      severityLabel(f.Severity),
 			Check:         f.Check,
 			Message:       f.Message,

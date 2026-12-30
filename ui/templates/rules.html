@@ -83,7 +83,7 @@
             <h2 class="card-title"><i class="ti ti-eye-off"></i>&nbsp;Suppression Rules</h2>
         </div>
         <div class="card-body">
-            <p class="text-muted small mb-3">Suppression rules hide matching findings, stop their email/webhook alerts, and stop file, process and account remediation for them. They do not stop IP blocking or challenges; whitelist an address under <a href="/firewall?view=allow">Firewall, Allow Rules</a> instead. Rules are stored in state, not in rule files, so they survive rule updates.</p>
+            <p class="text-muted small mb-3">Suppression rules hide matching findings, stop their email/webhook alerts, and stop file, process and account remediation for them, including mailbox suspension. For a mail check, name one mailbox or domain so the others stay protected. They do not stop IP blocking or challenges; whitelist an address under <a href="/firewall?view=allow">Firewall, Allow Rules</a> instead. Rules are stored in state, not in rule files, so they survive rule updates.</p>
             <form id="suppression-form" class="row g-2 align-items-end">
                 <div class="col-sm-3">
                     <label class="form-label" for="suppress-check">Check Type</label>
@@ -91,11 +91,11 @@
                     <datalist id="check-types"></datalist>
                 </div>
                 <div class="col-sm-4">
-                    <label class="form-label" for="suppress-path">Path Pattern</label>
-                    <input type="text" class="form-control font-monospace" id="suppress-path" placeholder="e.g. /home/user/site/crud/*">
+                    <label class="form-label" for="suppress-path">Path, Mailbox or Domain</label>
+                    <input type="text" class="form-control font-monospace" id="suppress-path" placeholder="e.g. /home/user/site/crud/* or user@example.com">
                     <label class="form-check mt-1 mb-0">
                         <input class="form-check-input" type="checkbox" id="suppress-all-paths">
-                        <span class="form-check-label small">Every finding of this check, on every path</span>
+                        <span class="form-check-label small">Every finding of this check</span>
                     </label>
                 </div>
                 <div class="col-sm-3">

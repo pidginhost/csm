@@ -124,13 +124,14 @@ function loadSuppressions() {
             return;
         }
         var html = '<div class="table-responsive"><table class="table table-vcenter card-table table-sm">';
-        html += '<thead><tr><th>Check</th><th>Path Pattern</th><th>Reason</th><th>Created</th><th>Actions</th></tr></thead><tbody>';
+        html += '<thead><tr><th>Check</th><th>Path, Mailbox or Domain</th><th>Reason</th><th>Created</th><th>Actions</th></tr></thead><tbody>';
         for (var i = 0; i < data.length; i++) {
             var s = data[i];
             var created = CSM.fmtDate(s.created_at);
             html += '<tr>';
             html += '<td><code>' + CSM.esc(s.check) + '</code></td>';
-            html += '<td class="font-monospace small">' + CSM.esc(s.path_pattern || '(all)') + '</td>';
+            html += '<td class="font-monospace small">' + CSM.esc(s.path_pattern || '(all)') +
+                (!s.path_pattern && CSM.suppressionMailWarning(s.check) ? '<div class="text-warning">Mail suspension is off for this check</div>' : '') + '</td>';
             html += '<td class="text-muted">' + CSM.esc(s.reason || '') + '</td>';
             html += '<td class="text-nowrap small">' + CSM.esc(created) + '</td>';
             html += '<td><button class="btn btn-ghost-danger btn-sm delete-suppression-btn" data-id="' + CSM.esc(s.id) + '" aria-label="Delete the ' + CSM.attr(s.check) + ' suppression rule" title="Delete rule"><i class="ti ti-trash" aria-hidden="true"></i></button></td>';
@@ -231,7 +232,11 @@ document.getElementById('suppression-form').addEventListener('submit', function(
         CSM.toast(body.error, 'error');
         return;
     }
-    CSM.post('/api/v1/suppressions', body).then(function(resp) {
+    var warning = allPaths.checked ? CSM.suppressionMailWarning(check) : '';
+    var confirmed = warning ? CSM.confirm(warning + ' Create the rule for the whole check?') : Promise.resolve();
+    confirmed.then(function() {
+        return CSM.post('/api/v1/suppressions', body);
+    }).then(function(resp) {
         CSM.suppressionSaved(resp);
         document.getElementById('suppress-check').value = '';
         document.getElementById('suppress-path').value = '';
@@ -239,6 +244,7 @@ document.getElementById('suppression-form').addEventListener('submit', function(
         allPaths.checked = false;
         loadSuppressions();
     }).catch(function(err) {
+        if (warning && CSM.isCancel(err)) return;
         CSM.toast('Suppression not saved: ' + (err && err.message ? err.message : 'request failed'), 'error');
     });
 });

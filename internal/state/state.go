@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -2075,6 +2076,9 @@ func (s *Store) IsSuppressed(f alert.Finding, rules []SuppressionRule) bool {
 		if rule.PathPattern == "" {
 			return true
 		}
+		if mailRuleMatches(rule.PathPattern, f) {
+			return true
+		}
 		// This row stands for several sites. A rule for one of the sites it
 		// lists must not hide the others.
 		if f.Check == "site_dropped" && f.FilePath == "" {
@@ -2087,6 +2091,40 @@ func (s *Store) IsSuppressed(f alert.Finding, rules []SuppressionRule) bool {
 		}
 	}
 	return false
+}
+
+func mailCheck(check string) bool {
+	return strings.HasPrefix(check, "email_") || strings.HasPrefix(check, "mail_")
+}
+
+// MailRuleTarget is the mailbox, or else the domain, that a rule for this
+// mail finding can name. It is empty for every other finding.
+func MailRuleTarget(f alert.Finding) string {
+	if !mailCheck(f.Check) {
+		return ""
+	}
+	return cmp.Or(f.Mailbox, f.Domain)
+}
+
+// mailRuleMatches lets a rule for a mail check name a mailbox or a domain
+// where other rules name a path. A pattern without "@" or "." names neither:
+// a lone "*" saved for a mail check must not start covering every mailbox.
+func mailRuleMatches(pattern string, f alert.Finding) bool {
+	if !mailCheck(f.Check) || strings.Contains(pattern, "/") {
+		return false
+	}
+	name := f.Mailbox
+	if !strings.Contains(pattern, "@") {
+		if !strings.Contains(pattern, ".") {
+			return false
+		}
+		name = f.Domain
+		if _, domain, ok := strings.Cut(f.Mailbox, "@"); name == "" && ok {
+			name = domain
+		}
+	}
+	matched, _ := filepath.Match(strings.ToLower(pattern), strings.ToLower(name))
+	return name != "" && matched
 }
 
 // processTextChecks names the checks that report a process with a command line

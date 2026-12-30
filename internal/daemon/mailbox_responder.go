@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
@@ -64,6 +65,37 @@ func (s *mailResponseSource) check() error {
 		return nil
 	}
 	return errMailSuppressed
+}
+
+// liveMailRules holds the suppression rules for mail responses that act before
+// their finding reaches the dispatcher.
+var liveMailRules atomic.Pointer[state.Store]
+
+// muted reports whether a rule covers the finding this response belongs to.
+// Unreadable rules mute nothing: a stolen mailbox that keeps sending costs
+// every customer on the server, and a wrong suspension can be released.
+func (c mailboxCompromise) muted() bool {
+	rules := liveMailRules.Load()
+	if rules == nil {
+		return false
+	}
+	f := alert.Finding{Check: c.Check}
+	if f.Mailbox, f.Domain, _ = splitMailAccount(c.Subject); f.Mailbox == "" && strings.Contains(c.Subject, ".") {
+		f.Domain = c.Subject
+	}
+	return rules.IsSuppressed(f, rules.LoadSuppressions())
+}
+
+// check runs right before each mail server change, since a rule can be saved
+// while the response waits for a lock or an earlier change.
+func (c mailboxCompromise) check() error {
+	if err := c.source.check(); err != nil {
+		return err
+	}
+	if c.muted() {
+		return errMailSuppressed
+	}
+	return nil
 }
 
 // mailBackend is the mail server's side of a suspension. suspend fills Kind,
@@ -131,6 +163,10 @@ func compromiseResponse(cfg *config.Config, c mailboxCompromise) mailResponseRes
 	if cfg == nil || !cfg.AutoResponse.Enabled {
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: would suspend %s (auto_response disabled)\n", stamp, c.Subject)
 		return mailResponseResult{}
+	}
+	if c.muted() {
+		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: %s left active, a suppression rule covers %s\n", stamp, c.Subject, c.Check)
+		return mailResponseResult{err: errMailSuppressed}
 	}
 	if cfg.AutoResponseDryRunEnabled() {
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: would suspend %s (dry-run)\n", stamp, c.Subject)

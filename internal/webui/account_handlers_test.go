@@ -873,6 +873,32 @@ func TestAPIFindingsEnrichedProgram(t *testing.T) {
 	}
 }
 
+// The page offers a rule for the mailbox or domain of a mail finding, since
+// such a finding names no file.
+func TestAPIFindingsEnrichedMailTarget(t *testing.T) {
+	s := newTestServer(t, "tok")
+	now := time.Now()
+	s.store.SetLatestFindings([]alert.Finding{
+		{Check: "email_compromised_account", Message: "a", Mailbox: "alice@example.com", Domain: "example.com", Timestamp: now},
+		{Check: "email_spam_outbreak", Message: "b", Domain: "example.com", Timestamp: now},
+		{Check: "email_rate_warning", Message: "c", Timestamp: now},
+		{Check: "webshell", Message: "d", Domain: "example.com", Timestamp: now},
+	})
+	w := httptest.NewRecorder()
+	s.apiFindingsEnriched(w, httptest.NewRequest("GET", "/", nil))
+	var items []map[string]any
+	decodeItems(t, w.Body.Bytes(), &items)
+	got := map[string]any{}
+	for _, item := range items {
+		if target, ok := item["mail_target"]; ok {
+			got[item["check"].(string)] = target
+		}
+	}
+	if want := map[string]any{"email_compromised_account": "alice@example.com", "email_spam_outbreak": "example.com"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("mail_target = %v, want %v", got, want)
+	}
+}
+
 // block_ip offers Block in the finding detail only for attacker evidence.
 func TestAPIFindingsEnrichedBlockIP(t *testing.T) {
 	s := newTestServer(t, "tok")

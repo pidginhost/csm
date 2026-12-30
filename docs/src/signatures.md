@@ -97,8 +97,8 @@ A valid ruleset whose rules are all disabled loads as an empty set, including on
 
 A suppression rule silences a known false positive. You can create one in four ways:
 
-- On the Findings page, click the suppress button on any finding. The path pattern is a glob. The dialog pre-fills the finding's own file with `[`, `]`, `*`, `?` and `\` escaped, so the rule matches that file only. For a finding about a process it pre-fills the running program instead, or nothing when the program is not known.
-- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file or program. Both forms skip program names with line breaks or trailing whitespace because the form can change the name.
+- On the Findings page, click the suppress button on any finding. The path pattern is a glob. The dialog pre-fills the finding's own file with `[`, `]`, `*`, `?` and `\` escaped, so the rule matches that file only. For a finding about a process it pre-fills the running program instead, or nothing when the program is not known. For a mail finding without a file it pre-fills the mailbox or domain.
+- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file, program, mailbox or domain. Both forms skip program names with line breaks or trailing whitespace because the form can change the name.
 - On the Rules page, manage suppression rules directly.
 - Through the API, call `POST /api/v1/suppressions`.
 
@@ -108,7 +108,7 @@ A suppression rule silences a known false positive. You can create one in four w
 |--------------------------|------------------|
 | Showing matching findings on the Findings page | IP blocking |
 | Email and webhook alerts for them | Challenge routing |
-| File, process and account remediation for them | Attack scoring |
+| File, process and account remediation for them, including mailbox suspension | Attack scoring |
 
 The right column stays active because a rule that mutes a whole check would otherwise leave every attacker that check reports unblocked. To exempt an address that was blocked by mistake, whitelist it on the Firewall page under Allow Rules or with `csm firewall allow`.
 
@@ -119,6 +119,21 @@ These points also hold:
 - IP action notifications are separate findings. Suppressing their check type mutes those notifications without stopping the action.
 
 These rules apply to startup, scheduled and real-time scans, control-socket runs with alerts enabled, and replay after restart.
+
+### Rules for mail findings
+
+For a check whose name starts with `email_` or `mail_`, the path pattern can also name a mailbox or a domain:
+
+- `user@example.com` matches findings about that mailbox. `*@example.com` matches every mailbox of the domain.
+- `example.com` matches the domain and its mailboxes, but not its subdomains. Use it for `email_spam_outbreak`, which names only a domain.
+- Letter case does not matter. A finding that names neither a mailbox nor a domain needs a rule for the whole check.
+
+A rule for one of these checks also stops its mail response: `email_compromised_account`, `email_cloud_relay_abuse`, `email_spam_outbreak`, `email_mailbox_compromise` and `mail_account_compromised`. Name the mailbox or domain of the false positive, so the others stay protected. The web interface warns before you mute one of these checks as a whole.
+
+- A mailbox can be suspended for more than one of these findings. A rule for one check does not cover the others.
+- A rule does not lift a suspension already in place. Release it on the Email page.
+- After you delete the rule, CSM suspends the mailbox the next time it sends abuse.
+- If CSM cannot read the rules, the live mail monitor still suspends abused mailboxes.
 
 ### Path patterns for process findings
 
