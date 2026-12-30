@@ -26,7 +26,7 @@ var (
 	shieldPreludeListPath  = phpshield.PreludeListPath
 	shieldPreludeListOwner = 0 // the installed list belongs to root
 	shieldScriptPath       = phpshield.ScriptPath
-	shieldIniDirGlobs      = phpshield.IniDirGlobs
+	shieldIniDirGlobs      = slices.Concat(phpshield.IniDirGlobs, phpshield.ManualIniDirGlobs)
 	shieldProcRoot         = "/proc"
 )
 

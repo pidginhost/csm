@@ -139,7 +139,7 @@ func readFPMMaster(proc *os.Root, pid int, boot time.Time) (FPMMaster, error) {
 	if !left || !right || !filepath.IsAbs(config) || filepath.Clean(config) != config || strings.ContainsAny(config, "\x00\r\n") {
 		return FPMMaster{}, errors.New("ambiguous PHP-FPM configuration path")
 	}
-	m := FPMMaster{PID: pid, IniDir: filepath.Join(filepath.Dir(config), "php.d")}
+	m := FPMMaster{PID: pid, IniDir: fpmIniDir(filepath.Dir(config))}
 	if data, err := proc.ReadFile("cgroup"); err == nil {
 		m.Unit = procUnit(data)
 	}
@@ -149,6 +149,17 @@ func readFPMMaster(proc *os.Root, pid int, boot time.Time) (FPMMaster, error) {
 		}
 	}
 	return m, nil
+}
+
+// fpmIniDir returns the scan directory of the PHP-FPM configured in dir.
+func fpmIniDir(dir string) string {
+	if debian := filepath.Join(dir, "conf.d"); debianIniDir.MatchString(debian) {
+		return debian
+	}
+	if root := filepath.Dir(dir); directAdminPHP.MatchString(root) {
+		return filepath.Join(root, "lib/php.conf.d")
+	}
+	return filepath.Join(dir, "php.d")
 }
 
 // UncoveredFPM compares only against the installer's scan directories.

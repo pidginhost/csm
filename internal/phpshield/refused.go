@@ -1,0 +1,127 @@
+package phpshield
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// maxPHPConfig bounds one file. Hosts with many sites can keep every virtual
+// host in one.
+const maxPHPConfig = 8 << 20
+
+// RefusedBy returns the configuration files that would stop the PHP reading
+// iniDir from opening the Shield. That PHP fails every request once a setting
+// loads it. A file CSM cannot read counts too.
+//
+// Only distribution and Remi PHP are checked. EasyApache, alt-php and LiteSpeed
+// PHP get the setting in any case.
+//
+// shortcut: include directives are not followed, and values from .user.ini,
+// .htaccess or a web server's PHP_VALUE parameters are not seen. Read them when
+// CSM knows the sites of a distribution PHP.
+func RefusedBy(iniDir string) []string {
+	var apache []string
+	if m := debianIniDir.FindStringSubmatch(iniDir); m != nil {
+		if m[3] == "apache2" {
+			etc := filepath.Join(m[1]+"/", "etc/apache2")
+			apache = []string{etc, filepath.Join(etc, "conf-enabled"), filepath.Join(etc, "mods-enabled"), filepath.Join(etc, "sites-enabled")}
+		}
+	} else {
+		etc := filepath.Dir(rhelIniDir)
+		if m := remiIniDir.FindStringSubmatch(iniDir); m != nil {
+			etc = filepath.Join(m[1]+"/", "etc")
+		} else if iniDir != rhelIniDir {
+			return nil
+		}
+		apache = []string{filepath.Join(etc, "httpd/conf"), filepath.Join(etc, "httpd/conf.d")}
+	}
+
+	var refused []string
+	check := func(path string, restricts func([]byte) bool) {
+		if _, err := os.Lstat(path); isAbsent(err) {
+			return
+		}
+		if data, err := readConfigFile(path, maxPHPConfig); err != nil || restricts(data) {
+			refused = append(refused, path)
+		}
+	}
+	checkDir := func(dir, suffix string, restricts func([]byte) bool) {
+		entries, err := os.ReadDir(dir)
+		if err != nil && !isAbsent(err) {
+			refused = append(refused, dir)
+		}
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), suffix) {
+				check(filepath.Join(dir, entry.Name()), restricts)
+			}
+		}
+	}
+	base := filepath.Dir(iniDir)
+	check(filepath.Join(base, "php.ini"), parseINIRefusal)
+	check(filepath.Join(base, "php-fpm.conf"), parseINIRefusal)
+	checkDir(iniDir, ".ini", parseINIRefusal)
+	checkDir(filepath.Join(base, "pool.d"), ".conf", parseINIRefusal)
+	checkDir(filepath.Join(base, "php-fpm.d"), ".conf", parseINIRefusal)
+	for _, dir := range apache {
+		checkDir(dir, ".conf", parseApacheRefusal)
+	}
+	slices.Sort(refused)
+	return refused
+}
+
+// parseINIRefusal reports whether a setting in data keeps PHP from opening the
+// Shield. It also reads PHP-FPM pools, which use PHP's own ini syntax.
+// Every value counts, whatever section or pool it is for.
+func parseINIRefusal(data []byte) bool {
+	for _, old := range []bool{false, true} {
+		for raw := range INIStatements(data, old) {
+			key, rest, ok := bytes.Cut(bytes.TrimPrefix(raw, []byte("\ufeff")), []byte("="))
+			if !ok {
+				continue
+			}
+			name := strings.TrimSpace(string(key))
+			if setting, offset, indexed := strings.Cut(name, "["); indexed && (setting == "php_value" || setting == "php_admin_value") {
+				name = strings.Trim(offset, " \t]\"'")
+			}
+			if name != "open_basedir" && name != "chroot" {
+				continue
+			}
+			value := strings.TrimSpace(string(INIValue(rest, old)))
+			// PHP reads these words as an empty value unless they are quoted.
+			switch strings.ToLower(value) {
+			case "", "none", "no", "off", "false", "null":
+				continue
+			}
+			if value, _ = prependValue([]byte(value), old); value != "" && (name == "chroot" || !coversShield(value)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var apacheOpenBasedir = regexp.MustCompile(`(?m)^[ \t]*(?i:php_(?:admin_)?value)[ \t]+["']?open_basedir["']?[ \t]+(.*)$`)
+
+func parseApacheRefusal(data []byte) bool {
+	joined := strings.NewReplacer("\\\r\n", " ", "\\\n", " ").Replace(string(data))
+	for _, m := range apacheOpenBasedir.FindAllStringSubmatch(joined, -1) {
+		value := strings.Trim(strings.TrimSpace(m[1]), `"'`)
+		if value != "" && !strings.EqualFold(value, "none") && !coversShield(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// coversShield reports whether an open_basedir value lets PHP open the script.
+// PHP takes blanks before an entry as part of a relative path.
+func coversShield(value string) bool {
+	return slices.ContainsFunc(strings.Split(value, ":"), func(dir string) bool {
+		dir = filepath.Clean(strings.TrimRight(dir, " \t"))
+		return dir == ScriptPath || strings.HasPrefix(ScriptPath, strings.TrimSuffix(dir, "/")+"/")
+	})
+}

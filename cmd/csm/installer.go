@@ -3966,8 +3966,16 @@ func discoverPHPShieldIniDirs() []string {
 // Shield and the ini directories whose setting it wrote. An unchanged file
 // is left alone, so its PHP-FPM needs no restart.
 func writePHPShieldIniFiles(pinDirs []string) (deployed int, changed []string, err error) {
+	return writePHPShieldIniDirs(discoverPHPShieldIniDirs(), pinDirs)
+}
+
+func writePHPShieldIniDirs(iniDirs, pinDirs []string) (deployed int, changed []string, err error) {
 	iniContent := phpshield.IniContent(phpShieldPath, pinDirs)
-	for _, iniDir := range discoverPHPShieldIniDirs() {
+	for _, iniDir := range iniDirs {
+		if refused, refusal := refusedShieldIni(iniDir); refused {
+			err = errors.Join(err, refusal)
+			continue
+		}
 		iniPath := filepath.Join(iniDir, phpshield.IniName)
 		if info, statErr := os.Lstat(iniPath); statErr == nil && info.Mode().IsRegular() && info.Size() == int64(len(iniContent)) {
 			if current, readErr := os.ReadFile(iniPath); readErr == nil && string(current) == iniContent { // #nosec G304 -- fixed regular file in a root-owned PHP scan directory.

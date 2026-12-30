@@ -271,6 +271,8 @@ See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-
 
 With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, a PHP-FPM service whose coverage CSM cannot verify, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.
 
+If `open_basedir` or a PHP-FPM `chroot` may keep PHP from opening the Shield, CSM leaves the Shield off for that version. Doctor names the files to change. It also names Plesk and DirectAdmin PHP that runs without the Shield, because you set that up yourself. See [PHP versions the Shield covers](#php-versions-the-shield-covers).
+
 Doctor ignores leftover PHP settings only when it can confirm that PHP was removed. It still checks running PHP-FPM services, even when their configuration directories are gone.
 
 Only the exact name `auto_prepend_file` counts toward coverage. CSM checks how PHP 7 and PHP 8 read quoted values. If either reading disables the Shield, doctor warns. CSM ignores directives and restore markers that both versions read as quoted text. A heading that starts with `PATH` or `HOST` opens a conditional section, and a later ordinary heading does not end it.
@@ -695,6 +697,26 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 
 Installing, enabling, disabling or uninstalling PHP Shield through the CLI restarts recognized system PHP-FPM services whose Shield setting changed. Disabling and `csm uninstall` remove the setting from every supported PHP installation.
 
+#### PHP versions the Shield covers
+
+| PHP | Covered |
+|-----|---------|
+| EasyApache, alt-php, LiteSpeed lsphp | Yes |
+| Debian, Ubuntu and Sury packages | PHP-FPM, the Apache module, CGI and LiteSpeed. Not the command line. |
+| RHEL-family and Remi packages | Yes, including the command line, which reads the same directory. |
+| Plesk, DirectAdmin | By hand. Doctor lists the directories. |
+| Your own build | By hand. |
+
+To set a PHP up by hand, write `auto_prepend_file = /opt/csm/php_shield.php` to `zzz_csm_shield.ini` in its ini scan directory, which `php --ini` shows, and restart it. Remove the file before you uninstall CSM. PHP that still loads a deleted script fails every request.
+
+Where command-line PHP loads the Shield, it also refuses scripts in blocked places, so `php /tmp/job.php` stops working.
+
+PHP that cannot open the Shield fails every request. For Debian, Ubuntu, RHEL-family and Remi PHP, CSM first reads `php.ini`, the ini files, the PHP-FPM pools and the Apache sites. If `open_basedir` leaves out `/opt/csm/`, a pool sets `chroot`, or a file cannot be read, CSM skips that version. `csm enable --php-shield` then reports an error that names the file. Add `/opt/csm/` to `open_basedir` and run the command again.
+
+CSM does not check included files outside the standard directories, or an `open_basedir` set in `.user.ini`, in `.htaccess`, or by a web server through `PHP_VALUE` or `PHP_ADMIN_VALUE`. Allow `/opt/csm/` there before you enable the Shield.
+
+#### Restarts, removal and settings
+
 RPM and Debian package removal also clear PHP ini settings and warn if removal fails. They keep the Shield script and leave PHP workers running. Restart PHP to stop workers that still load the Shield.
 
 For Apache's PHP module, CSM manages `csm-php-shield.conf` and `csm-php-shield.inc` in Apache's standard `conf-enabled` or `conf.d` directory. It leaves edited files alone. CSM checks the configuration and requests a graceful reload on changes. If either step fails, CSM tries to restore the previous settings and reports any failure. A failed Apache unlock stops disable, uninstall and package removal. Fix the reported problem before retrying.
@@ -719,7 +741,7 @@ If `csm uninstall` cannot check or remove a Shield setting, it keeps the script 
 
 Installing or enabling PHP Shield creates `/opt/csm/shield.conf.php` only when it is missing, so your edits survive. Update its allowed IPs by hand after changing `infra_ips`. Disabling keeps the file. Uninstalling removes it.
 
-A PHP pool with `open_basedir` must allow `/opt/csm/`, not just the shield script. Otherwise the shield ignores `/opt/csm/shield.conf.php` and uses its defaults.
+A PHP pool with `open_basedir` must allow `/opt/csm/`. If it does not allow the Shield script, PHP fails every request. If it allows only the script, the Shield ignores `/opt/csm/shield.conf.php` and uses its defaults.
 
 To exempt an account from PHP Shield blocking, list it as root in `php_shield.exempt_accounts` (Settings, PHP Shield) and restart CSM. The Shield then lets that account's scripts run and reports each one it would have blocked as a Warning finding, without blocking the visitor's address. An unreadable or tenant-writable list exempts no one. A script reached through a symlink must also resolve inside the same exempt home. If CSM cannot verify a reported exemption, it rates the event Critical.
 

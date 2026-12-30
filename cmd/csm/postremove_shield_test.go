@@ -18,7 +18,7 @@ func TestPostremoveRemovesShieldSettingFromEveryPHP(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	rebase := strings.NewReplacer(" /opt/", " ./opt/", " /usr/", " ./usr/")
+	rebase := strings.NewReplacer(" /etc/", " ./etc/", " /opt/", " ./opt/", " /usr/", " ./usr/")
 	var script string
 	for block := range strings.SplitSeq(string(body), "\n\n") {
 		if strings.Contains(block, phpshield.IniName) {

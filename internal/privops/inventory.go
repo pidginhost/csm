@@ -942,7 +942,7 @@ var operations = []Op{
 		Privileges:       []Privilege{Root},
 		Trigger:          Operator,
 		Unsandboxed:      true,
-		Writes:           []string{"/opt/csm", "/var/log/csm-php-shield", "/etc/cagefs", "/etc/csm", "/opt/cpanel", "/opt/alt", "/usr/local/lsws", "/var/mod_lsapi", "php:runtime configuration", "service:PHP-FPM restart and web server reload"},
+		Writes:           []string{"/opt/csm", "/var/log/csm-php-shield", "/etc/cagefs", "/etc/csm", "/opt/cpanel", "/opt/alt", "/usr/local/lsws", "/etc/php", "/etc/php.d", "/etc/opt/remi", "/var/mod_lsapi", "php:runtime configuration", "service:PHP-FPM restart and web server reload"},
 		WithoutPrivilege: "no PHP runtime blocking of uploads and temp-directory execution",
 	},
 	{
@@ -1154,7 +1154,7 @@ var operations = []Op{
 		Privileges:       []Privilege{CapAuditControl, CapLinuxImmutable, Root},
 		Trigger:          Operator,
 		Unsandboxed:      true,
-		Writes:           []string{"/opt/csm", "/etc/csm", "/var/lib/csm", "/var/log/csm", "/etc/systemd/system", "/etc/pam.d", "/etc/logrotate.d", "/etc/audit", "/usr/sbin/csm", "/lib64/security", "/usr/lib64/security", "/lib/security", "/lib/x86_64-linux-gnu/security", "/usr/lib/x86_64-linux-gnu/security", "/lib/aarch64-linux-gnu/security", "/usr/lib/aarch64-linux-gnu/security", "/usr/local/cpanel/whostmgr/docroot/cgi", "/var/cpanel", "service:csm and panel integrations", "/etc/cron.d", "/var/cache/csm", "/opt/cpanel", "/var/run/csm", "/etc/apache2/conf.d", "/etc/apache2/conf-enabled", "/etc/httpd/conf.d", "/etc/nginx/conf.d", "/usr/local/apache/conf", "/usr/local/lsws/conf/templates"},
+		Writes:           []string{"/opt/csm", "/etc/csm", "/var/lib/csm", "/var/log/csm", "/etc/systemd/system", "/etc/pam.d", "/etc/logrotate.d", "/etc/audit", "/usr/sbin/csm", "/lib64/security", "/usr/lib64/security", "/lib/security", "/lib/x86_64-linux-gnu/security", "/usr/lib/x86_64-linux-gnu/security", "/lib/aarch64-linux-gnu/security", "/usr/lib/aarch64-linux-gnu/security", "/usr/local/cpanel/whostmgr/docroot/cgi", "/var/cpanel", "service:csm and panel integrations", "/etc/cron.d", "/var/cache/csm", "/opt/cpanel", "/etc/php", "/etc/php.d", "/etc/opt/remi", "/var/run/csm", "/etc/apache2/conf.d", "/etc/apache2/conf-enabled", "/etc/httpd/conf.d", "/etc/nginx/conf.d", "/usr/local/apache/conf", "/usr/local/lsws/conf/templates"},
 		WithoutPrivilege: "CSM cannot be installed as a service",
 	},
 }

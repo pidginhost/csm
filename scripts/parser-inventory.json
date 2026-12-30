@@ -1107,6 +1107,8 @@
       "internal/mysqlclient.loadRootCreds": "/root/.my.cnf client section",
       "internal/mysqlclient.unquote": "values in /root/.my.cnf",
       "internal/netutil.ParseCIDROrIP": "csm.yaml address lists: infra_ips, trusted proxies, bot ranges",
+      "internal/phpshield.parseApacheRefusal": "root-owned PHP and web server configuration",
+      "internal/phpshield.parseINIRefusal": "root-owned PHP and web server configuration",
       "internal/reporting.ParseAction": "reputation.central.action value from csm.yaml",
       "internal/reporting.pullURL": "central set URL from csm.yaml",
       "internal/sshdconf.Config.parseFile": "sshd_config and the files it includes",

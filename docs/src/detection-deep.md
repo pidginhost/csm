@@ -101,7 +101,7 @@ With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.
 | A cleared value | High | Commented out with `csm-shield-off`. | Put back |
 | Any other file, including a file set through `PHP_VALUE` | High | Commented out with `csm-shield-blocked`. | Stays commented out |
 
-The response runs with `auto_response.enabled` and `auto_response.clean_htaccess`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting for every installed PHP version. It follows linked directories and ignores a version only when it can confirm removal.
+The response runs with `auto_response.enabled` and `auto_response.clean_htaccess`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting for every installed PHP version, including Plesk and DirectAdmin PHP that you set up by hand. It follows linked directories and ignores a version only when it can confirm removal.
 
 Each running PHP-FPM master for a supported installation must have started after the Shield setting was written. This applies even if the installation has since been deleted. Unrelated services such as cPanel's own PHP-FPM do not count. If the process scan is incomplete, existing plugin entries remain available to other PHP versions. Run `csm doctor` to check coverage.
 
@@ -134,7 +134,7 @@ Run `csm enable --php-shield` after upgrading to apply the lock. A script update
 
 CSM registers only plugins that apply to the whole directory. It lists settings it cannot keep and continues with the other sites. Running the command again keeps existing registrations that still qualify and applies the same account limit. If registration fails, existing locks stay in place.
 
-A security plugin installed later starts loading once CSM has seen its setting and switched it off. On a host with only the Apache PHP module and no supported PHP ini directory, CSM cannot register extra plugins automatically. Use an unconditional `.htaccess` setting. For plugins over the limit, reduce the number of settings or raise the account limit. Run `csm enable --php-shield` again to register new or deferred plugins. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
+A security plugin installed later starts loading once CSM has seen its setting and switched it off. On a host where only an unsupported PHP build runs as an Apache module, CSM cannot register extra plugins automatically. Use an unconditional `.htaccess` setting. For plugins over the limit, reduce the number of settings or raise the account limit. Run `csm enable --php-shield` again to register new or deferred plugins. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
 
 To let sites use their own setting again, turn either option off and run `csm enable --php-shield`, or disable the Shield. Unlocking drops registrations for active site settings. The Shield still loads plugins whose settings CSM switched off. Uninstall leaves files that CSM only registered untouched.
 

@@ -72,3 +72,40 @@ func TestDetectPHPFallsBackToPath(t *testing.T) {
 		t.Error("php on PATH not detected")
 	}
 }
+
+// Every Debian SAPI is a package of its own, so one says nothing about another.
+func TestMayHaveDebianPHP(t *testing.T) {
+	programs := map[string]string{
+		"fpm":       "usr/sbin/php-fpm8.4",
+		"cgi":       "usr/bin/php-cgi8.4",
+		"litespeed": "usr/bin/lsphp8.4",
+		"apache2":   "usr/lib/apache2/modules/libphp8.4.so",
+	}
+	for sapi, program := range programs {
+		t.Run(sapi, func(t *testing.T) {
+			root := t.TempDir()
+			mode := os.FileMode(0o755)
+			if sapi == "apache2" {
+				mode = 0o644
+			}
+			writePHPTestFile(t, root, program, mode)
+			for other := range programs {
+				if got := MayHaveDebianPHP(root, "8.4", other); got != (other == sapi) {
+					t.Errorf("%s with only %s installed = %v", other, program, got)
+				}
+			}
+			if MayHaveDebianPHP(root, "8.3", sapi) {
+				t.Errorf("%s counts as PHP 8.3", program)
+			}
+			if sapi == "apache2" {
+				return
+			}
+			if err := os.Chmod(filepath.Join(root, program), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if MayHaveDebianPHP(root, "8.4", sapi) {
+				t.Errorf("non-executable %s counts as installed", program)
+			}
+		})
+	}
+}

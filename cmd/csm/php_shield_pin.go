@@ -59,6 +59,39 @@ func installedShieldPins(dir string) ([]string, error) {
 	return phpshield.PinnedDirs(data, phpShieldPath), nil
 }
 
+const shieldRefusedFix = "add /opt/csm/ to open_basedir in these files, or remove chroot, then run csm enable --php-shield"
+
+// refusedShieldIni reports whether the PHP reading iniDir must not get a new
+// Shield setting, because it may be unable to open the script. A removed version
+// is skipped without an error.
+func refusedShieldIni(iniDir string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(iniDir, phpshield.IniName)); !errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	files := phpshield.RefusedBy(iniDir)
+	if len(files) == 0 {
+		return false, nil
+	}
+	if _, _, installed := phpshield.IniCoverage([]string{iniDir}, phpShieldPath); !installed {
+		return true, nil
+	}
+	return true, fmt.Errorf("skipped %s: PHP may be unable to open the Shield. Check open_basedir and chroot in %s. To fix it, %s", iniDir, strings.Join(files, ", "), shieldRefusedFix)
+}
+
+// installedShieldPinDirs returns the pins of every PHP version together. An
+// error names a setting it could not read.
+func installedShieldPinDirs() (dirs []string, err error) {
+	for _, dir := range discoverPHPShieldIniDirs() {
+		pins, readErr := installedShieldPins(dir)
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("%s: %w", dir, readErr))
+		}
+		dirs = append(dirs, pins...)
+	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs), err
+}
+
 // configureShieldPHP writes the Shield's PHP settings. Only a config that loads
 // and forbids pinning may undo a pin. When CSM cannot decide, the pins in
 // place stay and also apply to PHP versions added since: the plugins were
@@ -66,15 +99,10 @@ func installedShieldPins(dir string) ([]string, error) {
 func (inst *Installer) configureShieldPHP(cfg *config.Config) (int, error) {
 	dirs, pinErr := inst.preparePin(cfg)
 	if pinErr != nil || cfg == nil {
-		for _, dir := range discoverPHPShieldIniDirs() {
-			pins, err := installedShieldPins(dir)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return 0, errors.Join(pinErr, fmt.Errorf("kept PHP settings, cannot read the installed one: %w", err))
-			}
-			dirs = append(dirs, pins...)
+		var err error
+		if dirs, err = installedShieldPinDirs(); err != nil {
+			return 0, errors.Join(pinErr, fmt.Errorf("kept PHP settings, cannot read the installed one: %w", err))
 		}
-		slices.Sort(dirs)
-		dirs = slices.Compact(dirs)
 	}
 	deployed, changed, writeErr := writePHPShieldIniFiles(dirs)
 	err := errors.Join(pinErr, writeErr)

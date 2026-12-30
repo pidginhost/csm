@@ -598,3 +598,51 @@ func TestAutoNeutralizeIgnoresFPMOutsideShieldDirs(t *testing.T) {
 		t.Fatalf("plugin left on because of an unrelated PHP-FPM: %q", body)
 	}
 }
+
+// Covered distribution PHP says nothing about the panel's own PHP. A site there
+// would lose its plugin and still run without the Shield.
+func TestAutoNeutralizeKeepsPluginBesidePanelPHP(t *testing.T) {
+	defaults := shieldIniDirGlobs
+	for name, panel := range map[string]struct{ program, dir string }{
+		"plesk":       {"opt/plesk/php/8.3/bin/php", "opt/plesk/php/8.3/etc/php.d"},
+		"directadmin": {"usr/local/php83/bin/php", "usr/local/php83/lib/php.conf.d"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, ini, _, f := shieldResponseFixture(t, "")
+			root := t.TempDir()
+			shieldIniDirGlobs = nil
+			for _, pattern := range defaults {
+				shieldIniDirGlobs = append(shieldIniDirGlobs, filepath.Join(root, pattern))
+			}
+			debian := filepath.Join(root, "etc/php/8.4/fpm/conf.d")
+			for _, path := range []string{"usr/sbin/php-fpm8.4", panel.program} {
+				path = filepath.Join(root, path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, nil, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			load := func(dir string) {
+				t.Helper()
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, phpshield.IniName), []byte(phpshield.IniContent(shieldScriptPath, nil)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			load(debian)
+			before, _ := os.ReadFile(ini)
+			actions, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
+			if after, _ := os.ReadFile(ini); string(after) != string(before) || len(actions) != 0 || len(fixed) != 0 {
+				t.Fatalf("plugin switched off: %q %+v %v", after, actions, fixed)
+			}
+			load(filepath.Join(root, panel.dir))
+			if _, fixed = AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+				t.Fatal("plugin setting left in place although every PHP loads the Shield")
+			}
+		})
+	}
+}

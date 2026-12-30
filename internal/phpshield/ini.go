@@ -8,6 +8,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,56 @@ var IniDirGlobs = []string{
 	"/opt/cpanel/ea-php*/root/etc/php.d",
 	"/opt/alt/php*/etc/php.d",
 	"/usr/local/lsws/lsphp*/etc/php.d",
+	// Debian and Ubuntu give each SAPI its own directory. Leave out the CLI's.
+	"/etc/php/*/fpm/conf.d",
+	"/etc/php/*/apache2/conf.d",
+	"/etc/php/*/cgi/conf.d",
+	"/etc/php/*/litespeed/conf.d",
+	// The RHEL family and Remi share one directory between all SAPIs.
+	rhelIniDir,
+	"/etc/opt/remi/php*/php.d",
+}
+
+// ManualIniDirGlobs are scan directories an operator sets the Shield up in by
+// hand. CSM reads them to tell whether every PHP loads it, and never writes or
+// removes a setting there: the panel owns them.
+var ManualIniDirGlobs = []string{
+	"/opt/plesk/php/*/etc/php.d",
+	"/usr/local/php[0-9]*/lib/php.conf.d", // DirectAdmin
+}
+
+var (
+	rhelIniDir     = "/etc/php.d"
+	debianIniDir   = regexp.MustCompile(`^(.*)/etc/php/([0-9]+\.[0-9]+)/(fpm|apache2|cgi|litespeed)/conf\.d$`)
+	remiIniDir     = regexp.MustCompile(`^(.*)/etc/opt/remi/(php[0-9]+)/php\.d$`)
+	directAdminPHP = regexp.MustCompile(`^(.*)/usr/local/php[0-9]+$`)
+)
+
+// mayHavePHP finds the PHP that reads dir. Most stacks keep both in one tree.
+func mayHavePHP(dir string) bool {
+	if m := debianIniDir.FindStringSubmatch(dir); m != nil {
+		return platform.MayHaveDebianPHP(m[1]+"/", m[2], m[3])
+	}
+	if m := remiIniDir.FindStringSubmatch(dir); m != nil {
+		return platform.MayHavePHP(filepath.Join(m[1]+"/", "opt/remi", m[2], "root"))
+	}
+	return platform.MayHavePHP(filepath.Dir(filepath.Dir(dir)))
+}
+
+// UnconfiguredIniDirs lists installed PHP versions with no Shield setting at
+// all that could load it. A setting another file overrides is the operator's
+// choice, not a gap.
+func UnconfiguredIniDirs(globs []string) []string {
+	var dirs []string
+	for _, dir := range iniDirectories(globs) {
+		if !dir.installed || !dir.readable {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir.path, IniName)); isAbsent(err) && len(RefusedBy(dir.path)) == 0 {
+			dirs = append(dirs, dir.path)
+		}
+	}
+	return dirs
 }
 
 // IniCoverage records the Shield ini write time for each discovered PHP
@@ -90,9 +141,7 @@ func iniDirectories(globs []string) []iniDirectory {
 		}
 		for _, dir := range dirs {
 			aliases, err := iniDirAliases(dir)
-			present := err != nil && !isAbsent(err) || slices.ContainsFunc(aliases, func(alias string) bool {
-				return platform.MayHavePHP(filepath.Dir(filepath.Dir(alias)))
-			})
+			present := err != nil && !isAbsent(err) || slices.ContainsFunc(aliases, mayHavePHP)
 			if present || err == nil {
 				out = append(out, iniDirectory{path: dir, aliases: aliases, installed: present, readable: err == nil})
 			}
@@ -106,6 +155,10 @@ func iniDirectories(globs []string) []iniDirectory {
 func iniCandidates(pattern string) ([]string, error) {
 	i := strings.IndexAny(pattern, "*?[")
 	if i < 0 {
+		// A host with PHP from another stack has no such directory.
+		if _, err := os.Lstat(pattern); isAbsent(err) {
+			return nil, nil
+		}
 		return []string{pattern}, nil
 	}
 	root, _ := filepath.Split(pattern[:i])
@@ -198,7 +251,7 @@ func iniDirLoadsShield(dir, script string) bool {
 			}
 			installed = true
 		}
-		data, err := readINIFile(filepath.Join(dir, name))
+		data, err := readConfigFile(filepath.Join(dir, name), 64<<10)
 		if err != nil {
 			return false
 		}
@@ -223,7 +276,7 @@ func iniDirLoadsShield(dir, script string) bool {
 	return installed && loaded[0] && loaded[1]
 }
 
-func readINIFile(path string) ([]byte, error) {
+func readConfigFile(path string, limit int64) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -231,17 +284,16 @@ func readINIFile(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, os.ErrInvalid
 	}
-	f, err := os.Open(path) // #nosec G304 -- file in a root-owned PHP ini scan directory.
+	f, err := os.Open(path) // #nosec G304 -- root-owned PHP or web server configuration.
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	const maxINI = 64 << 10
-	data, err := io.ReadAll(io.LimitReader(f, maxINI+1))
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxINI {
+	if int64(len(data)) > limit {
 		return nil, os.ErrInvalid
 	}
 	return data, nil

@@ -1,0 +1,199 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/health"
+	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
+)
+
+// setupShieldDebian has the Shield enabled on a Debian host with running PHP-FPM
+// 8.3 and 8.4. root is the host's file system.
+func setupShieldDebian(t *testing.T, settings string) (inst *Installer, root string, commands *[]string) {
+	t.Helper()
+	shieldRestartMarker(t, platform.WSNginx)
+	inst, _ = setupShieldInstall(t, "php_shield:\n  enabled: true\n"+settings+shieldPinIntegrity)
+	if err := os.WriteFile(phpShieldPath, []byte(shieldContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root = t.TempDir()
+	phpShieldIniDirGlobs = nil
+	for _, pattern := range phpshield.IniDirGlobs {
+		phpShieldIniDirGlobs = append(phpShieldIniDirGlobs, filepath.Join(root, pattern))
+	}
+	for pid, version := range map[string]string{"83": "8.3", "84": "8.4"} {
+		etc := filepath.Join(root, "etc/php", version, "fpm")
+		for path, body := range map[string]string{
+			filepath.Join(root, "usr/sbin/php-fpm"+version):  "",
+			filepath.Join(etc, "conf.d/10-opcache.ini"):      "zend_extension=opcache.so\n",
+			filepath.Join(etc, "pool.d/www.conf"):            "[www]\nuser = www-data\n",
+			filepath.Join(phpShieldProcRoot, pid, "status"):  "Uid:\t0\t0\t0\t0\n",
+			filepath.Join(phpShieldProcRoot, pid, "cmdline"): "php-fpm: master process (" + filepath.Join(etc, "php-fpm.conf") + ")",
+			filepath.Join(phpShieldProcRoot, pid, "stat"):    pid + " (php-fpm) S " + strings.Repeat("0 ", 18) + "0 0 0\n",
+			filepath.Join(phpShieldProcRoot, pid, "cgroup"):  "0::/system.slice/php" + version + "-fpm.service\n",
+		} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink("/usr/sbin/php-fpm"+version, filepath.Join(phpShieldProcRoot, pid, "exe")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commands = new([]string)
+	inst.operations = &installerOperations{
+		getuid:       func() int { return 0 },
+		reloadApache: func() (bool, error) { return false, nil },
+		runCommand: func(name string, args ...string) error {
+			*commands = append(*commands, strings.Join(append([]string{name}, args...), " "))
+			return nil
+		},
+	}
+	return inst, root, commands
+}
+
+func shieldFPMIni(root, version string) string {
+	return filepath.Join(root, "etc/php", version, "fpm/conf.d", phpshield.IniName)
+}
+
+func restrictShieldPool(t *testing.T, root, version string) string {
+	t.Helper()
+	pool := filepath.Join(root, "etc/php", version, "fpm/pool.d/www.conf")
+	if err := os.WriteFile(pool, []byte("[www]\nphp_admin_value[open_basedir] = /var/www\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+func TestEnablePHPShieldSkipsRestrictedPool(t *testing.T) {
+	inst, root, commands := setupShieldDebian(t, "")
+	pool := restrictShieldPool(t, root, "8.3")
+	err := inst.EnablePHPShield()
+	if err == nil || !strings.Contains(err.Error(), pool) || !strings.Contains(err.Error(), "/opt/csm/") {
+		t.Fatalf("err = %v, want the pool file and the entry to add", err)
+	}
+	if _, statErr := os.Lstat(shieldFPMIni(root, "8.3")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("restricted PHP got the setting: %v", statErr)
+	}
+	if _, statErr := os.Stat(shieldFPMIni(root, "8.4")); statErr != nil {
+		t.Error(statErr)
+	}
+	if !slices.Equal(*commands, []string{"systemctl restart php8.4-fpm.service"}) {
+		t.Errorf("commands = %v", *commands)
+	}
+
+	// A version that already loads the Shield is updated as before.
+	if err := os.WriteFile(shieldFPMIni(root, "8.3"), []byte("; old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.EnablePHPShield(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(shieldFPMIni(root, "8.3")); string(got) != phpshield.IniContent(phpShieldPath, nil) {
+		t.Errorf("existing setting not updated: %q", got)
+	}
+}
+
+// The package manager can keep the pool of a removed version. It serves
+// nobody, so it must not fail the command.
+func TestEnablePHPShieldIgnoresRestrictedRemovedPHP(t *testing.T) {
+	inst, root, _ := setupShieldDebian(t, "")
+	restrictShieldPool(t, root, "8.3")
+	if err := os.Remove(filepath.Join(root, "usr/sbin/php-fpm8.3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.EnablePHPShield(); err != nil {
+		t.Fatal(err)
+	}
+	// Installing it again must not find a setting that stops its sites.
+	if _, err := os.Lstat(shieldFPMIni(root, "8.3")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("setting left for the removed version: %v", err)
+	}
+}
+
+func TestPHPShieldCoverageDoctorDistributionPHP(t *testing.T) {
+	inst, root, _ := setupShieldDebian(t, "")
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	phpShieldIniDirGlobs = nil
+	for _, pattern := range phpshield.IniDirGlobs {
+		phpShieldIniDirGlobs = append(phpShieldIniDirGlobs, filepath.Join(root, pattern))
+	}
+	check := func() DoctorCheck {
+		t.Helper()
+		got := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+		if len(got) != 1 {
+			t.Fatalf("checks = %+v", got)
+		}
+		return got[0]
+	}
+	pool := restrictShieldPool(t, root, "8.3")
+	if err := os.WriteFile(shieldFPMIni(root, "8.4"), []byte(phpshield.IniContent(phpShieldPath, nil)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := check()
+	if got.Status != "warn" || !strings.Contains(got.Message, filepath.Dir(shieldFPMIni(root, "8.3"))) || !strings.Contains(got.Message, pool) ||
+		strings.Contains(got.Message, "8.4") || !strings.Contains(got.Fix, "/opt/csm/") || !strings.Contains(got.Fix, "csm enable --php-shield") {
+		t.Fatalf("restricted pool: %+v", got)
+	}
+	if err := os.WriteFile(pool, []byte("[www]\nphp_admin_value[open_basedir] = /var/www:/opt/csm/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got = check()
+	if got.Status != "warn" || !strings.Contains(got.Message, "/8.3/") || strings.Contains(got.Message, pool) {
+		t.Fatalf("missing version: %+v", got)
+	}
+	inst.ConfigPath = shieldRestartConfig(t)
+	if err := inst.EnablePHPShield(); err != nil {
+		t.Fatal(err)
+	}
+	if got = check(); got.Status != "ok" {
+		t.Fatalf("after enable: %+v", got)
+	}
+
+	// Plesk's own PHP needs the operator, also beside covered PHP.
+	prev := phpShieldManualIniDirGlobs
+	t.Cleanup(func() { phpShieldManualIniDirGlobs = prev })
+	phpShieldManualIniDirGlobs = []string{filepath.Join(root, "opt/plesk/php/*/etc/php.d")}
+	plesk := filepath.Join(root, "opt/plesk/php/8.2/etc/php.d")
+	bin := filepath.Join(root, "opt/plesk/php/8.2/bin")
+	for _, dir := range []string{plesk, bin} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bin, "php"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, managed := range [][]string{phpShieldIniDirGlobs, nil} {
+		phpShieldIniDirGlobs = managed
+		if got = check(); got.Status != "warn" || !strings.Contains(got.Message, plesk) || strings.Contains(got.Message, "no supported PHP") ||
+			!strings.Contains(got.Fix, phpshield.IniName) {
+			t.Fatalf("Plesk PHP without the Shield: %+v", got)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(plesk, phpshield.IniName), []byte("auto_prepend_file = "+phpShieldPath+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got = check(); got.Status != "ok" {
+		t.Fatalf("Plesk PHP set up by hand: %+v", got)
+	}
+}
+
+// A restart cannot help a version CSM left without the setting on purpose.
+func TestFPMCoverageWarningLeavesOutRefusedVersions(t *testing.T) {
+	_, root, _ := setupShieldDebian(t, "")
+	dir := func(version string) string { return filepath.Dir(shieldFPMIni(root, version)) }
+	warning, _ := fpmCoverageWarning(nil, []string{dir("8.3")})
+	if strings.Contains(warning, dir("8.3")) || !strings.Contains(warning, dir("8.4")) {
+		t.Fatalf("warning = %q", warning)
+	}
+}

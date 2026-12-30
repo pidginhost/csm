@@ -130,3 +130,37 @@ func TestFPMSystemdHierarchyWins(t *testing.T) {
 		t.Fatalf("wrong service from a different controller: %q", unit)
 	}
 }
+
+func TestFPMMasterIniDirByLayout(t *testing.T) {
+	for config, want := range map[string]string{
+		"/etc/php/8.4/fpm/php-fpm.conf":              "/etc/php/8.4/fpm/conf.d",
+		"/etc/php-fpm.conf":                          "/etc/php.d",
+		"/etc/opt/remi/php84/php-fpm.conf":           "/etc/opt/remi/php84/php.d",
+		"/opt/plesk/php/8.3/etc/php-fpm.conf":        "/opt/plesk/php/8.3/etc/php.d",
+		"/usr/local/php83/etc/php-fpm.conf":          "/usr/local/php83/lib/php.conf.d",
+		"/opt/cpanel/ea-php84/root/etc/php-fpm.conf": "/opt/cpanel/ea-php84/root/etc/php.d",
+	} {
+		proc := t.TempDir()
+		dir := filepath.Join(proc, "42")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/usr/sbin/php-fpm8.4", filepath.Join(dir, "exe")); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{
+			"status":  "Uid:\t0\t0\t0\t0\n",
+			"cmdline": "php-fpm: master process (" + config + ")",
+			"cgroup":  "0::/system.slice/php8.4-fpm.service\n",
+			"stat":    "42 (php-fpm8.4) S " + strings.Repeat("0 ", 18) + "1 0 0\n",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		masters, _ := FPMMasters(proc)
+		if len(masters) != 1 || masters[0].IniDir != want || masters[0].Unit != "php8.4-fpm.service" {
+			t.Errorf("%s: masters = %+v, want %s", config, masters, want)
+		}
+	}
+}
