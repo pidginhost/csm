@@ -34,7 +34,7 @@ func (f *fakeManagedModSec) Digest() (string, error) {
 func withManagedModSec(t *testing.T, f *fakeManagedModSec) {
 	t.Helper()
 	old, oldNow := newManagedModSec, modsecRetryNow
-	newManagedModSec = func(got platform.Info, _ []byte, _ func() error) (managedModSec, error) {
+	newManagedModSec = func(got platform.Info, _ []byte) (managedModSec, error) {
 		if got.IsCPanel() {
 			return nil, webserver.ErrModSecUnsupported
 		}

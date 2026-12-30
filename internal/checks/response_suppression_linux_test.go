@@ -19,7 +19,6 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
-	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -483,100 +482,48 @@ func TestWPCronSuppressionWhileReadingCrontab(t *testing.T) {
 	})
 }
 
-func TestManagedModSecScanHonorsSuppressions(t *testing.T) {
-	suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), kept, unreadable bool) {
-		withReconcileStore(t)
-		f := &fakeManagedModSec{status: "ok", digest: "active"}
-		withManagedModSec(t, f)
-		platform.ResetForTest()
-		t.Cleanup(platform.ResetForTest)
-		platform.SetOverrides(platform.Overrides{WebServer: ptrWebServer(platform.WSNginx)})
-		ctx := WithModSecReload(t.Context(), &ModSecReloadReconciler{})
-		rule(alert.Finding{Check: "waf_status"})
-		got := CheckWAFStatus(ctx, cfg, st)
-		assertPauses(t, got, unreadable)
-		want := 1
-		if kept {
-			want = 0
-		}
-		if f.installs != want || f.reloads != 0 {
-			t.Fatalf("installs = %d, want %d, reloads = %d", f.installs, want, f.reloads)
-		}
-	})
-}
-
-func TestAFAlgRepairHonorsSuppressionAndPreview(t *testing.T) {
-	for _, when := range []string{"before scan", "preview", "during inspection", "after marker"} {
-		t.Run(when, func(t *testing.T) {
-			suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), kept, unreadable bool) {
-				// The marker opts in independently of the general response switch.
-				cfg.AutoResponse.Enabled = false
-				preview := when == "preview"
-				save := sync.OnceFunc(func() {
-					rule(alert.Finding{Check: "af_alg_enforcement_corrected", FilePath: afAlgMarkerPath})
-				})
-				if preview || when == "before scan" {
-					save()
-				}
-				modules := filepath.Join(t.TempDir(), "modules")
-				mustWrite(t, modules, "af_alg 16384 0 - Live 0x0\n")
-				writes, unloads := 0, 0
-				withMockOS(t, &mockOS{
-					stat: func(name string) (os.FileInfo, error) {
-						if name == afAlgMarkerPath {
-							return fakeFileInfo{name: name, size: 1}, nil
-						}
-						return nil, os.ErrNotExist
-					},
-					readFile: func(string) ([]byte, error) {
-						if when == "during inspection" {
-							save()
-						}
-						return []byte("changed"), nil
-					},
-					open: func(name string) (*os.File, error) {
-						if name == "/proc/modules" {
-							return os.Open(modules)
-						}
-						return nil, os.ErrNotExist
-					},
-					writeFile: func(string, []byte, os.FileMode) error {
-						writes++
-						if when == "after marker" {
-							save()
-						}
-						return nil
-					},
-				})
-				withMockCmd(t, &mockCmd{run: func(name string, _ ...string) ([]byte, error) {
-					if name == "modprobe" {
-						unloads++
+// A muted report must not leave the kernel open, and a preview must not
+// change it.
+func TestAFAlgRepairIgnoresSuppressionAndPreviewChangesNothing(t *testing.T) {
+	for _, preview := range []bool{false, true} {
+		suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), _, _ bool) {
+			rule(alert.Finding{Check: "af_alg_enforcement_corrected", FilePath: afAlgMarkerPath})
+			modules := filepath.Join(t.TempDir(), "modules")
+			mustWrite(t, modules, "af_alg 16384 0 - Live 0x0\n")
+			writes, unloads := 0, 0
+			withMockOS(t, &mockOS{
+				stat: func(name string) (os.FileInfo, error) {
+					if name == afAlgMarkerPath {
+						return fakeFileInfo{name: name, size: 1}, nil
 					}
-					return nil, nil
-				}})
-				ctx := context.WithValue(t.Context(), scanDryRunKey{}, preview)
-				got := CheckAFAlgEnforcement(ctx, cfg, st)
-				want := 1
-				if kept || preview {
-					want = 0
-				}
-				wantWrites := want
-				if when == "after marker" {
-					wantWrites = 1
-				}
-				if writes != wantWrites || unloads != want {
-					t.Errorf("marker writes = %d, unloads = %d, want %d/%d", writes, unloads, wantWrites, want)
-				}
-				assertPauses(t, got, unreadable && !preview)
-				if len(got) != 1+responsePauses(got) || got[0].Check != "af_alg_enforcement_corrected" || got[0].FilePath != afAlgMarkerPath || strings.Contains(got[0].Message, "re-applied") != (want == 1) {
-					t.Errorf("drift report = %+v", got)
-				}
-				if kept && !preview {
-					if res, err := EnforceAFAlgBlocked(); err != nil || !res.MarkerWritten || writes != wantWrites+1 || unloads != 1 {
-						t.Errorf("manual hardening = %+v, %v", res, err)
+					return nil, os.ErrNotExist
+				},
+				readFile: func(string) ([]byte, error) { return []byte("changed"), nil },
+				open: func(name string) (*os.File, error) {
+					if name == "/proc/modules" {
+						return os.Open(modules)
 					}
-				}
+					return nil, os.ErrNotExist
+				},
+				writeFile: func(string, []byte, os.FileMode) error { writes++; return nil },
 			})
+			withMockCmd(t, &mockCmd{run: func(name string, _ ...string) ([]byte, error) {
+				if name == "modprobe" {
+					unloads++
+				}
+				return nil, nil
+			}})
+			got := CheckAFAlgEnforcement(context.WithValue(t.Context(), scanDryRunKey{}, preview), cfg, st)
+			want := 1
+			if preview {
+				want = 0
+			}
+			if writes != want || unloads != want {
+				t.Errorf("preview = %t: marker writes = %d, unloads = %d, want %d", preview, writes, unloads, want)
+			}
+			if len(got) != 1 || got[0].Check != "af_alg_enforcement_corrected" || strings.Contains(got[0].Message, "re-applied") == preview {
+				t.Errorf("preview = %t: report = %+v", preview, got)
+			}
 		})
 	}
 }

@@ -428,7 +428,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		time.Now,
 		dialMailAuthBackend,
 		func() error { return restartMailAuthBackend(restartCmd) },
-		checks.ResponseConfig(cfg, store),
+		cfg.AutoResponse.MailAuthRecovery.RestartEnabled,
 		graceDur,
 		mailAuthRestartCooldown,
 		cfg.AutoResponse.MailAuthRecovery.MaxRestartsPerHour,
@@ -1992,9 +1992,11 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	} else {
 		d.queuePreloadResponse(cfg, findings, suppressions)
 	}
-	// Standing decides whether an address may be blocked. Even a muted
-	// compromise must revoke it before this batch reaches admission.
-	d.revokeCompromisedStanding(findings)
+	// A muted crack still withdraws the mailbox's login standing. An address
+	// keeps its customer standing under a rule, but not when the rules cannot
+	// be read, since that would hold back blocks.
+	d.revokeLoginStanding(findings)
+	d.revokeCompromisedStanding(unsuppressed)
 	queueEscalations := func(responses []alert.Finding) {
 		for _, f := range responses {
 			if f.AutoFileResponseEvaluated {
@@ -2184,7 +2186,7 @@ func (d *Daemon) respondToMailEvidence(cfg *config.Config, findings []alert.Find
 			if len(responses) == 0 {
 				continue
 			}
-			d.revokeCompromisedStanding(responses)
+			d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, responses, rules))
 			out = append(out, responses...)
 		}
 	}

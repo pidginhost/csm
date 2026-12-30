@@ -289,7 +289,7 @@ func TestUserConfDoesNotReinterpretOperatorIncludes(t *testing.T) {
 		if err := os.WriteFile(dest, []byte(before), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := deployUserConf(dest, []byte(renumberSrc), nil); err == nil || readString(t, dest) != before {
+		if _, err := deployUserConf(dest, []byte(renumberSrc)); err == nil || readString(t, dest) != before {
 			t.Fatalf("unsafe change with %s", directive)
 		}
 	}

@@ -191,7 +191,7 @@ Queued block candidates are checked against the current check policy and the log
 
 ### Suppression rules and blocking
 
-A suppression rule mutes matching alerts. IP blocking, challenges, attack scoring, incident handling and customer standing decisions continue.
+A suppression rule mutes matching alerts. IP blocking, challenges, attack scoring and incident handling continue.
 
 - The findings in the table above still block. To exempt an address, add it to the allowlist.
 - Incident blocking, credential-spray containment and central threat responses stay active. They receive suppressed findings and findings from checks that send no notification. Duplicate observations in one batch count once.
@@ -207,6 +207,7 @@ A suppression rule mutes matching alerts. IP blocking, challenges, attack scorin
 - CSM then checks held PHP scripts again. It releases every hold covered by an exemption, even when one script exceeded several limits. It freezes eligible mail from scripts still over a limit. Removing an exemption later does not revive a released hold. CSM makes the same checks for findings queued before a restart.
 - Mail filter and guessed login findings seen during the pause add no mailbox evidence. Review one-time reports by hand. A confirmed password guess still revokes [login standing](detection-realtime.md#login-standing) on that mailbox, even when its alert is muted.
 - For these findings, CSM checks suppressions before recording evidence and before each mail server change. A pause after CSM confirms a compromise still leaves the incident open and revokes customer standing. If cPanel has already stopped logins, CSM records that restriction so you can release it.
+- Muting `waf_status`, `waf_rules_stale`, `af_alg_enforcement_corrected` or `mail_auth_backend_degraded` hides the report only. CSM keeps the web firewall rules and the kernel protection in place and still restarts a failed mail login service, also while the rules are unreadable.
 - Cross-account summaries in scan results and active findings count only unsuppressed sources. You can mute the summary itself without affecting enforcement.
 
 ### What every block records
@@ -431,7 +432,7 @@ One account gives standing to at most 64 addresses. Past that, its oldest login 
 
 A compromise takes standing away at once from every address whose last trusted login named the mailbox or account. Except on Stalwart, this includes the `user@domain`, `user+domain` and `user%domain` forms of the same mailbox. Stalwart treats these as distinct names.
 
-The findings that do this are `email_mailbox_compromise` and `email_cloud_relay_abuse` at Critical, `email_compromised_account` at Critical when it names an authenticated login, and `mail_account_compromised` at Critical or when it adds a sign toward [mailbox suspension](#when-a-mailbox-is-suspended). This includes a compromise confirmed by combining login or mail filter evidence, also when the first scan after a restart reads the mail filters. CSM combines that evidence after it applies the blocks of the same round, so such a compromise affects later blocks. A confirmed compromise revokes standing even when its alert is suppressed. Customer-writable syslog files and the startup log scan do not revoke standing.
+The findings that do this are `email_mailbox_compromise` and `email_cloud_relay_abuse` at Critical, `email_compromised_account` at Critical when it names an authenticated login, and `mail_account_compromised` at Critical or when it adds a sign toward [mailbox suspension](#when-a-mailbox-is-suspended). This includes a compromise confirmed by combining login or mail filter evidence, also when the first scan after a restart reads the mail filters. CSM combines that evidence after it applies the blocks of the same round, so such a compromise affects later blocks. Suppressed findings, customer-writable syslog files and the startup log scan do not revoke standing. While CSM cannot read the suppression rules, no finding counts as suppressed here.
 
 A cPanel outgoing mail hold names only a sender, so its `email_compromised_account` finding leaves standing intact. On failed or deferred deliveries, CSM reads the hold from the router message and ignores text inside the recipient address.
 
@@ -966,8 +967,6 @@ CSM opens the `cpdoveauthd` socket on a short interval. During a `cpdoveauthd` o
 When the socket is unreachable, CSM raises `mail_auth_backend_degraded` and pauses automatic blocking for both mail and SMTP brute force, so customers are not blocked for the outage.
 
 With `auto_response.mail_auth_recovery.restart_enabled`, CSM can restart the mail service even with auto-response disabled or in dry run. It attempts recovery after the backend has been down without a break for `down_grace` (10 minutes by default). Restarts are rate-limited, and a short interruption during maintenance does not trigger one. Changes to the mail auth recovery settings need a daemon restart.
-
-Suppressing `mail_auth_backend_degraded` pauses restarts during the outage. Unreadable suppressions have the same effect. Probes continue, and skipped restarts do not count against the limit.
 
 The log-based outage signals are described in [Real-time detection](detection-realtime.md#mail-auth-brute-force-tracker).
 

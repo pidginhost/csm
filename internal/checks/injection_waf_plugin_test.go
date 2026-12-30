@@ -166,7 +166,7 @@ func TestCheckEngineMode_CPanelGlobalConfigFailureStaysUnknown(t *testing.T) {
 
 func TestDeployVirtualPatches_NoSource(t *testing.T) {
 	withMockOS(t, &mockOS{readFile: func(string) ([]byte, error) { return nil, os.ErrNotExist }})
-	deployVirtualPatches(nil) // should not panic
+	deployVirtualPatches() // should not panic
 }
 
 func TestDeployVirtualPatches_NoDest(t *testing.T) {
@@ -179,14 +179,14 @@ func TestDeployVirtualPatches_NoDest(t *testing.T) {
 		},
 		stat: func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
 	})
-	deployVirtualPatches(nil) // should not panic
+	deployVirtualPatches() // should not panic
 }
 
 // --- autoUpdateWAFRules (waf.go:549, 0%) ----------------------------------
 
 func TestAutoUpdateWAFRules_NoVendors(t *testing.T) {
 	withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) { return nil, fmt.Errorf("not found") }})
-	if autoUpdateWAFRules(func() bool { return true }) {
+	if autoUpdateWAFRules() {
 		t.Error("expected false")
 	}
 }
@@ -203,7 +203,7 @@ func TestAutoUpdateWAFRules_WithVendors(t *testing.T) {
 			return nil, nil
 		},
 	})
-	if !autoUpdateWAFRules(func() bool { return true }) {
+	if !autoUpdateWAFRules() {
 		t.Error("expected true")
 	}
 }

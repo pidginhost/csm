@@ -833,20 +833,26 @@ func revokesCustomerStanding(f alert.Finding) bool {
 	return f.Severity == alert.Critical && trustedMailLogin(f.Observation)
 }
 
+// revokeLoginStanding withdraws the trust of a cracked mailbox's own logins,
+// which would excuse later blocks. The tracker already handled High signs at
+// login time.
+func (d *Daemon) revokeLoginStanding(findings []alert.Finding) {
+	for _, f := range findings {
+		if f.Severity != alert.Critical || !isStolenLogin(f) || expiredLogFinding(f) {
+			continue
+		}
+		for _, name := range mailCrackNames(mailCrackKey(f.Mailbox)) {
+			d.loginStanding.Revoke(name)
+		}
+	}
+}
+
 // A login with a compromised password must not hold back a block of the
 // address or its range. Call before admission, even for repeat findings.
 func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
 	for _, f := range findings {
 		if expiredLogFinding(f) || !revokesCustomerStanding(f) {
 			continue
-		}
-		// A spray verdict can also withdraw the mailbox's login standing.
-		// Waiting for mailbox response would let muted logins excuse later
-		// blocks. The tracker already handled High signs at login time.
-		if f.Check == "mail_account_compromised" && f.Severity == alert.Critical {
-			for _, name := range mailCrackNames(mailCrackKey(f.Mailbox)) {
-				d.loginStanding.Revoke(name)
-			}
 		}
 		account := f.Mailbox
 		if account == "" {

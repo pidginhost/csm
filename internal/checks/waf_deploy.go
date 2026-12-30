@@ -32,10 +32,6 @@ var userConfPlatform = platform.DetectFreshWithOverrides
 //
 // Apache alone gets the request limits. LiteSpeed reads the same file.
 func DeployModSecUserConf(dests []string, src []byte) string {
-	return deployModSecUserConf(dests, src, nil)
-}
-
-func deployModSecUserConf(dests []string, src []byte, mayDeploy func() bool) string {
 	if info := userConfPlatform(); !info.IsCPanel() || info.WebServer != platform.WSApache {
 		src = webserver.WithoutRequestLimits(src)
 	}
@@ -43,7 +39,7 @@ func deployModSecUserConf(dests []string, src []byte, mayDeploy func() bool) str
 		if _, err := osFS.Stat(filepath.Dir(dest)); err != nil {
 			continue
 		}
-		changed, err := deployUserConf(dest, src, mayDeploy)
+		changed, err := deployUserConf(dest, src)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "ModSecurity deployment to %s failed: %v\n", dest, err)
 			return ""
@@ -58,7 +54,7 @@ func deployModSecUserConf(dests []string, src []byte, mayDeploy func() bool) str
 	return ""
 }
 
-func deployUserConf(dest string, src []byte, mayDeploy func() bool) (bool, error) {
+func deployUserConf(dest string, src []byte) (bool, error) {
 	_, onDisk := osFS.(realOS)
 	if onDisk {
 		lock, err := modsec.LockConfig(dest)
@@ -88,11 +84,6 @@ func deployUserConf(dest string, src []byte, mayDeploy func() bool) (bool, error
 	}
 	if err != nil {
 		return false, err
-	}
-	// Acquiring the configuration lock and reading exclusions can take
-	// time. Once the first file is published, both files must agree.
-	if mayDeploy != nil && !mayDeploy() {
-		return false, nil
 	}
 	changed, _, err := publishUserConf(dest, existing, rules, o, o.Disabled)
 	return changed, err

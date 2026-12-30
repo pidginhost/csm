@@ -119,22 +119,14 @@ func TestRevokeStalwartKeepsLiteralLogin(t *testing.T) {
 	mustStanding(t, d.knownCustomers, "192.0.2.30", "alice+example.com")
 }
 
-func TestRevokeIgnoresAlertSuppression(t *testing.T) {
-	cfg, _, rec := suppressionResponseSetup(t)
-	d := suppressionTestDaemon(t, cfg, nil)
+func TestRevokeRespectsSuppression(t *testing.T) {
+	d := newTestDaemon(t)
 	standingFor(d)
 	f := compromiseOf("mail_account_compromised", "alice@example.com")
-	f.Details = suppressedDetailsMarker
 	if err := d.store.SaveSuppressions(checkWideSuppression(f.Check)); err != nil {
 		t.Fatal(err)
 	}
 	d.dispatchBatch([]alert.Finding{f})
-	aliceLostStanding(t, d)
-	if rec.delivered(suppressedDetailsMarker) {
-		t.Fatal("suppressed login notified the operator")
-	}
-	// The same observation must still revoke standing on a repeat.
-	standingFor(d)
 	aliceKeepsStanding(t, d)
 	if err := d.store.SaveSuppressions(nil); err != nil {
 		t.Fatal(err)
@@ -242,9 +234,9 @@ func TestRevokeBeforeNextMailboxResponse(t *testing.T) {
 	}
 }
 
-// A suppressed incident still affects IP protection as soon as the
-// redirect confirms the compromise, including on the first scan.
-func TestRevokeFromSuppressedEvidenceIncident(t *testing.T) {
+// A rule that mutes the incident a redirect completes also keeps standing,
+// in a batch or in the first scan after a restart.
+func TestRevokeSkipsSuppressedEvidenceIncident(t *testing.T) {
 	for _, startup := range []bool{false, true} {
 		t.Run(map[bool]string{false: "batch", true: "startup"}[startup], func(t *testing.T) {
 			db, _ := evidenceCase(t)
@@ -265,11 +257,7 @@ func TestRevokeFromSuppressedEvidenceIncident(t *testing.T) {
 			if e, err := db.GetMailboxEvidence(f.Mailbox); err != nil || e.ReportedAt == nil {
 				t.Fatalf("evidence = %+v (err %v), want the incident reported", e, err)
 			}
-			noStanding(t, d.knownCustomers, "192.0.2.30")
-			history, _ := d.store.ReadHistory(10, 0)
-			if got := findingsOf(history, "email_mailbox_compromise"); len(got) != 0 {
-				t.Errorf("suppressed incident appeared in alert history: %+v", got)
-			}
+			mustStanding(t, d.knownCustomers, "192.0.2.30", f.Mailbox)
 		})
 	}
 }

@@ -198,44 +198,6 @@ func TestModSecConcurrentOperatorEdit(t *testing.T) {
 	}
 }
 
-// A scan can wait on the configuration lock and the web server's own
-// configuration test. Consent can change during either wait.
-func TestModSecRechecksBeforeChanges(t *testing.T) {
-	eachModSecServer(t, func(t *testing.T, f *fakeModSecHost) {
-		paused := errors.New("paused")
-		inspected := false
-		f.m.runner = nginxRunnerFunc(func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			out, err := f.Run(ctx, name, args...)
-			inspected = true
-			return out, err
-		})
-		policy := func() error {
-			if inspected {
-				return paused
-			}
-			return nil
-		}
-		f.m.BeforeChange = policy
-		if _, err := f.m.Install(); !errors.Is(err, paused) || f.reloads != 0 || len(f.files()) != 0 {
-			t.Fatalf("paused install: files %v, reloads %d, error %v", f.files(), f.reloads, err)
-		}
-		f.m.BeforeChange = nil
-		if _, err := f.m.Install(); err != nil || f.reloads != 1 {
-			t.Fatalf("install: reloads %d, error %v", f.reloads, err)
-		}
-		inspected = false
-		f.m.BeforeChange = policy
-		if err := f.m.Reload(); !errors.Is(err, paused) || f.reloads != 1 {
-			t.Errorf("paused reload: reloads %d, error %v", f.reloads, err)
-		}
-		inspected = false
-		f.active, f.moduleGone = false, true
-		if _, err := f.m.Install(); !errors.Is(err, paused) || f.reloads != 1 || readModSecFile(t, f.m.Paths.Include) == "" {
-			t.Errorf("paused cleanup: files %v, reloads %d, error %v", f.files(), f.reloads, err)
-		}
-	})
-}
-
 func TestModSecReloadFailureIsRetryable(t *testing.T) {
 	f := newModSecHost(t, false)
 	f.reloadErrs = []error{errors.New("temporary reload failure")}

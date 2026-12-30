@@ -32,56 +32,6 @@ func breakSuppressions(t *testing.T, d *Daemon) {
 	}
 }
 
-func TestSuppressionDuringAuthBackendOutage(t *testing.T) {
-	const check = "mail_auth_backend_degraded"
-	for _, mode := range []string{"muted", "unreadable"} {
-		t.Run(mode, func(t *testing.T) {
-			// Service recovery has its own switch, even with auto-response off.
-			cfg := &config.Config{StatePath: t.TempDir()}
-			cfg.AutoResponse.MailAuthRecovery.RestartEnabled = true
-			cfg.AutoResponse.MailAuthRecovery.DownGrace = "1m"
-			cfg.AutoResponse.MailAuthRecovery.MaxRestartsPerHour = 1
-			d := suppressionTestDaemon(t, cfg, nil)
-			now := time.Now()
-			restarts := 0
-			d.authBackend.now = func() time.Time { return now }
-			d.authBackend.probe = func() bool { return false }
-			d.authBackend.restart = func() error { restarts++; return nil }
-			probe := func() []alert.Finding {
-				t.Helper()
-				if !d.emitAuthBackendFindings() || !d.authBackend.Degraded() {
-					t.Fatal("outage tracking stopped")
-				}
-				return drainAlertCh(d)
-			}
-			if got := probe(); len(got) != 1 || got[0].Check != check {
-				t.Fatalf("initial outage findings = %+v", got)
-			}
-			wantPause := 0
-			if mode == "unreadable" {
-				breakSuppressions(t, d)
-				wantPause = 1
-			} else if err := d.store.SaveSuppressions(checkWideSuppression(check)); err != nil {
-				t.Fatal(err)
-			}
-			now = now.Add(time.Minute)
-			got := probe()
-			now = now.Add(mailAuthProbeInterval)
-			got = append(got, probe()...)
-			if restarts != 0 || len(got) != wantPause || countCheck(got, "auto_response_paused") != wantPause {
-				t.Fatalf("while paused: restarts = %d, findings = %+v", restarts, got)
-			}
-			if err := d.store.SaveSuppressions(checkWideSuppression("auto_response")); err != nil {
-				t.Fatal(err)
-			}
-			now = now.Add(mailAuthProbeInterval)
-			if got := probe(); restarts != 1 || len(got) != 1 || got[0].Check != "auto_response" {
-				t.Fatalf("after repair: restarts = %d, findings = %+v", restarts, got)
-			}
-		})
-	}
-}
-
 // With unreadable rules any finding could be suppressed. The daemon still
 // reports and blocks addresses, but leaves files, processes and databases.
 func TestUnreadableRulesPauseHostActions(t *testing.T) {

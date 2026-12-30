@@ -11,13 +11,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- Suppressing a reported mail filter or guessed login now stops pending mailbox restrictions and outgoing mail holds.
 - Removing a PHP script exemption no longer freezes mail from a released hold when the script exceeded several limits.
 - Scheduled and realtime scans skip quarantine for suppressed findings while other checks can still protect the same file.
 - Suppressed findings no longer lead to loader removal or virtual patches, and automatic changes pause with a warning while suppression rules are unreadable.
-- Muting a compromise alert no longer preserves login standing for the affected mailbox or customer standing for its addresses.
-- Suppressions saved during a scan or while alerts are queued can stop pending file, process, database and mailbox changes, including hardening repairs and mail service restarts.
-- Operators keep getting hourly warnings while unreadable suppressions interrupt automatic responses, including background work and account scans.
+- Muting a compromise alert no longer preserves login standing for the affected mailbox.
+- Suppressions saved during a scan or while alerts are queued also stop pending file, process, database and mailbox changes, including hardening repairs.
 - Muting alerts for one site no longer hides alerts about other sites hit by the same scanner.
 - CSM retries pending preload checks once it can read suppressions again.
 - After a restart or a pause, CSM freezes queued mail only for eligible scripts still over their sending limit.
@@ -59,8 +57,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - Cross-account scan summaries now exclude muted findings.
-- YARA matches across several accounts no longer trigger a warning about paused responses.
-- Interrupted scans no longer silence warnings about paused automatic responses.
 - The service audit no longer suggests disabling firewalld.
 - The security update check no longer calls a repository outdated when its last refresh found nothing new.
 - Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.

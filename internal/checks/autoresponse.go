@@ -78,17 +78,6 @@ func suppressionDir(cfg *config.Config) string {
 	return cmp.Or(cfg.Suppressions.RulesDir, cfg.StatePath)
 }
 
-// Standalone checks can run with only a store or only a configuration.
-func scanSuppressionDir(cfg *config.Config, st *state.Store) string {
-	if st != nil {
-		return st.Directory()
-	}
-	if cfg != nil {
-		return suppressionDir(cfg)
-	}
-	return ""
-}
-
 // AutoKillProcesses kills processes that match critical findings.
 // Only targets: fake kernel threads, shells controlled over the network,
 // GSocket processes, PHP workers running a script from a suspicious path,
@@ -125,7 +114,7 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 		// A scan hands its findings to alert delivery, which must not
 		// signal the same process again.
 		findings[i].AutoProcessResponseEvaluated = true
-		maySignal := func() bool { return !SkipProcessResponse(cfg, &findings[i], &actions) }
+		maySignal := func() bool { return !skipResponse(cfg, &findings[i], "", &actions) }
 		if !maySignal() {
 			continue
 		}
@@ -316,12 +305,6 @@ func (rules responseRules) suppressed(f *alert.Finding, path string) (bool, *ale
 		f.Context = strings.TrimSpace(f.Context + "\n" + unreadableSuppressionsNote)
 	}
 	return true, suppressionsPause(rules.dir, rules.err)
-}
-
-// SkipProcessResponse checks the current suppression rules before an enabled
-// process action and adds the shared pause notice on a read failure.
-func SkipProcessResponse(cfg *config.Config, f *alert.Finding, actions *[]alert.Finding) bool {
-	return skipResponse(cfg, f, "", actions)
 }
 
 // A batch can take minutes to reach a target. Check the current rules at

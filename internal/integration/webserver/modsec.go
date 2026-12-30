@@ -46,9 +46,6 @@ const (
 type ModSec struct {
 	Paths modsec.Paths
 	Rules []byte // the shipped rules
-	// BeforeChange lets a scan withdraw consent after the configuration
-	// test. A transaction already in progress must finish or roll back.
-	BeforeChange func() error
 
 	nginx    bool
 	unit     string
@@ -183,11 +180,6 @@ func (m *ModSec) Reload() error {
 	}
 	if !state.active || !m.loaded(state, m.Paths.Include) {
 		return m.notRead()
-	}
-	if m.BeforeChange != nil {
-		if err := m.BeforeChange(); err != nil {
-			return err
-		}
 	}
 	return m.reload()
 }
@@ -395,11 +387,6 @@ func (m *ModSec) prepare(prev []managedFile) (modSecState, bool, error) {
 	state, testErr := m.inspect()
 	if err := m.unchanged(prev); err != nil {
 		return state, false, err
-	}
-	if m.BeforeChange != nil {
-		if err := m.BeforeChange(); err != nil {
-			return state, false, err
-		}
 	}
 	include := &prev[len(prev)-1]
 	missing := slices.ContainsFunc(prev[:len(prev)-1], func(f managedFile) bool { return !f.exists })

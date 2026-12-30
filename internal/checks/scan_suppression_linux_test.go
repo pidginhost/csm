@@ -4,6 +4,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,23 +114,23 @@ func TestScanSuppressionPauseSurvivesDiscardedResults(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(st.Directory(), "suppressions.json"), []byte("{"), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				previous, timeout := enforceAFAlgBlockedFn, timeoutForFunc
-				defer func() { enforceAFAlgBlockedFn, timeoutForFunc = previous, timeout }()
+				timeout := timeoutForFunc
+				defer func() { timeoutForFunc = timeout }()
 				timeoutForFunc = func(string) time.Duration { return time.Second }
-				enforceAFAlgBlockedFn = func(mayChange func() bool) (EnforceResult, error) {
-					if mayChange() {
-						t.Error("allowed a repair with unreadable rules")
+				blocked := func(ctx context.Context) (out []alert.Finding) {
+					if paused := scanSuppressionPause(ctx, st.Directory(), errors.New("unreadable")); paused != nil {
+						out = append(out, *paused)
 					}
-					return EnforceResult{Action: EnforceActionRestoreMarker}, nil
+					return out
 				}
 				parent, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				release := make(chan struct{})
-				check := namedCheck{"af_alg_enforce", func(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
+				check := namedCheck{"af_alg_enforce", func(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
 					if mode == "late return" {
 						<-release
 					}
-					results := CheckAFAlgEnforcement(ctx, cfg, st)
+					results := blocked(ctx)
 					switch mode {
 					case "cancelled":
 						cancel()
@@ -147,8 +148,8 @@ func TestScanSuppressionPauseSurvivesDiscardedResults(t *testing.T) {
 				// Only the timed-out check reported the problem before a
 				// publishable batch left the runner.
 				assertPauses(t, got, mode == "timeout")
-				assertPauses(t, CheckAFAlgEnforcement(t.Context(), cfg, st), mode != "timeout")
-				assertPauses(t, CheckAFAlgEnforcement(t.Context(), cfg, st), false)
+				assertPauses(t, blocked(t.Context()), mode != "timeout")
+				assertPauses(t, blocked(t.Context()), false)
 			})
 		})
 	}
