@@ -786,7 +786,7 @@ func readFilterMessage(home, path string, limit int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	base, err := root.Info()
 	if err != nil {
 		return nil, err
@@ -798,8 +798,8 @@ func readFilterMessage(home, path string, limit int) ([]byte, error) {
 		if !inside || !mailFileOwnedByHome(base, info) {
 			return os.ErrPermission
 		}
-		pinned, err := safepath.OpenTargetIn(root, rel, false)
-		if err != nil {
+		pinned, openErr := safepath.OpenTargetIn(root, rel, false)
+		if openErr != nil {
 			return errFileChanged
 		}
 		target = pinned
@@ -848,7 +848,7 @@ func checkMailRead(home, path string, base, before os.FileInfo, target *safepath
 	if err != nil {
 		return errFileChanged
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	current, err := root.Info()
 	if err != nil || !os.SameFile(base, current) || !mailFileOwnedByHome(current, after) {
 		return errFileChanged
