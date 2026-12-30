@@ -713,11 +713,17 @@ func (a *autoFreezer) checkHold(m heldMsg, exemptions relayExemptions) (bool, er
 	if err != nil {
 		return false, err
 	}
-	if exempt(*m.f) || a.ignores != nil && a.ignores.Covers(m.f.ScriptKey) {
-		delete(a.holds, h)
-		return false, nil
+	// Each queued message is tried once even when several limits fired.
+	// No matching hold should revive when the exemption ends.
+	ignored := a.ignores != nil && a.ignores.Covers(m.f.ScriptKey)
+	for _, path := range relayFreezePaths {
+		limit := freezeHold{m.owner, path}
+		if f, ok := a.holds[limit]; ok && (ignored || exempt(f)) {
+			delete(a.holds, limit)
+		}
 	}
-	return true, nil
+	_, held := a.holds[h]
+	return held, nil
 }
 
 // freezeHeld freezes one message of a held script. It returns false on a
@@ -842,17 +848,11 @@ func (r *queueRefill) install() {
 	}
 }
 
-// canActOnPath reports whether AutoFreeze can act on a finding's Path.
-// volume_account fires per-cpuser without scriptKey; baseline / reputation /
-// header / volume / fanout all carry scriptKey.
-//
-//nolint:unused // wired in O2 by daemon controller
+// volume_account fires per account without a script key.
+var relayFreezePaths = [...]string{"header", "volume", "fanout", "baseline", "reputation"}
+
 func canActOnPath(p string) bool {
-	switch p {
-	case "header", "volume", "fanout", "baseline", "reputation":
-		return true
-	}
-	return false
+	return slices.Contains(relayFreezePaths[:], p)
 }
 
 type structuredAuditor struct {

@@ -203,10 +203,11 @@ A suppression rule mutes matching alerts. IP blocking, challenges, attack scorin
 - If you change `state_path`, restart CSM. Until then, workers that see the new directory pause automatic hardening, preload removal and package permission fixes.
 - If CSM cannot read the suppression rules, any finding could have a rule. It then pauses automatic changes to files, processes and databases, PHP relay freezing, and mailbox responses to reported mail filters and guessed logins. Alerts are still sent, including suppressed ones, and blocking continues. The live mail monitor does not read these rules and can still suspend a mailbox.
 - If the state directory is unavailable, the same pause applies. An available directory with no `suppressions.json` means there are no rules.
-- While the problem persists, CSM sends another `auto_response_paused` notice on the first affected response after an hour. A YARA match alone stays available for review without raising this notice. Restore access to the state directory and repair `suppressions.json` to end the pause.
-- CSM then checks held PHP scripts again. It releases exempt scripts and freezes eligible mail from other scripts still over the limit. Removing an exemption later does not revive a released hold. CSM makes the same checks for findings queued before a restart.
+- While the problem persists, CSM sends another `auto_response_paused` notice on the first affected response after an hour. A cancelled scan leaves the notice available to the next response. YARA matches and their cross-account summaries stay available for review without raising this notice. Restore access to the state directory and repair `suppressions.json` to end the pause.
+- CSM then checks held PHP scripts again. It releases every hold covered by an exemption, even when one script exceeded several limits. It freezes eligible mail from scripts still over a limit. Removing an exemption later does not revive a released hold. CSM makes the same checks for findings queued before a restart.
 - Mail filter and guessed login findings seen during the pause add no mailbox evidence. Review one-time reports by hand. A confirmed password guess still revokes [login standing](detection-realtime.md#login-standing) on that mailbox, even when its alert is muted.
-- Cross-account correlation uses only unsuppressed sources. Its derived alerts can be muted with their own suppression rules and stay in enforcement.
+- For these findings, CSM checks suppressions before recording evidence and before each mail server change. A pause after CSM confirms a compromise still leaves the incident open and revokes customer standing. If cPanel has already stopped logins, CSM records that restriction so you can release it.
+- Cross-account summaries in scan results and active findings count only unsuppressed sources. You can mute the summary itself without affecting enforcement.
 
 ### What every block records
 

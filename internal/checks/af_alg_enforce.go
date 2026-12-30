@@ -234,7 +234,7 @@ func CheckAFAlgEnforcement(ctx context.Context, cfg *config.Config, st *state.St
 	)
 	if rulesErr != nil {
 		// The marker opts in even when general auto-response is disabled.
-		if paused := suppressionsPause(dir, rulesErr); paused != nil {
+		if paused := scanSuppressionPause(ctx, dir, rulesErr); paused != nil {
 			return []alert.Finding{f, *paused}
 		}
 	}

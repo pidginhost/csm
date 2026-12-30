@@ -345,7 +345,11 @@ func SuppressionsPause(cfg *config.Config, err error, findings []alert.Finding) 
 	if !cfg.AutoResponse.Enabled && (!cfg.AutoResponse.CopyFailKillProcess || !slices.ContainsFunc(findings, func(f alert.Finding) bool { return f.Check == "af_alg_socket_use" })) {
 		return nil
 	}
-	if len(findings) > 0 && !slices.ContainsFunc(findings, func(f alert.Finding) bool { return !yaraMatchChecks[f.Check] }) {
+	// A scan can enqueue its summary separately from the YARA matches
+	// that produced it. The summary has no host response of its own.
+	if len(findings) > 0 && !slices.ContainsFunc(findings, func(f alert.Finding) bool {
+		return !yaraMatchChecks[f.Check] && !IsDerivedCorrelationCheck(f.Check)
+	}) {
 		return nil
 	}
 	return suppressionsPause(suppressionDir(cfg), err)

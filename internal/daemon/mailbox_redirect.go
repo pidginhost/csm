@@ -44,6 +44,7 @@ func mailFilterEvidence(cfg *config.Config, findings []alert.Finding) []alert.Fi
 		}
 		out = append(out, observeMailboxSignal(cfg, f.Mailbox, mailboxSignal{
 			kind: signalRedirect, key: dest, at: at, since: since,
+			source: &mailResponseSource{cfg: cfg, finding: f},
 			detail: fmt.Sprintf("mail filter %s sends mail to %s", f.FilePath, dest),
 		})...)
 	}

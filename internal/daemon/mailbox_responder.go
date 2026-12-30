@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -11,8 +12,10 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 	"github.com/pidginhost/csm/internal/webui"
 )
@@ -37,6 +40,30 @@ type mailboxCompromise struct {
 	Evidence compromiseEvidence
 	At       time.Time
 	Previous store.MailboxSuspension
+	source   *mailResponseSource
+}
+
+// Only dispatched login and filter findings carry a source. The incident
+// has a different check and no filter path, so it cannot stand in for one.
+type mailResponseSource struct {
+	cfg     *config.Config
+	finding alert.Finding
+	pause   *alert.Finding
+}
+
+var errMailSuppressed = errors.New("mail response suppressed")
+
+func (s *mailResponseSource) check() error {
+	if s == nil || s.cfg == nil {
+		return nil
+	}
+	suppressed, err := state.SuppressedAt(cmp.Or(s.cfg.Suppressions.RulesDir, s.cfg.StatePath), s.finding)
+	if err != nil {
+		s.pause = checks.SuppressionsPause(s.cfg, err, []alert.Finding{s.finding})
+	} else if !suppressed {
+		return nil
+	}
+	return errMailSuppressed
 }
 
 // mailBackend is the mail server's side of a suspension. suspend fills Kind,
@@ -245,6 +272,9 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 	}
 	c.Previous = uncertain
 	applied, err := backend.suspend(c)
+	if errors.Is(err, errMailSuppressed) {
+		return mailResponseResult{err: err}
+	}
 	if errors.Is(err, errMailAlreadyRestricted) {
 		return mailResponseResult{stopped: true}
 	}
@@ -345,7 +375,7 @@ func stolenLoginResponses(cfg *config.Config, findings []alert.Finding) []alert.
 			}
 			continue
 		}
-		s := mailboxSignal{kind: signalCrack, key: f.SourceIP, at: f.Timestamp,
+		s := mailboxSignal{kind: signalCrack, key: f.SourceIP, at: f.Timestamp, source: &mailResponseSource{cfg: cfg, finding: f},
 			detail: "login from " + f.SourceIP + " after failed logins"}
 		if f.BruteForced {
 			s.kind, s.detail = signalBruteCrack, "login from "+f.SourceIP+" after brute-force failures"
@@ -362,7 +392,14 @@ func holdCrackedAccount(cfg *config.Config, subject string, f alert.Finding) []a
 	if f.Timestamp.Before(time.Now().Add(-mailboxEvidenceTTL)) {
 		return nil
 	}
-	res := compromiseResponse(cfg, mailboxCompromise{Subject: subject, Check: f.Check, Reason: f.Message, Evidence: evidenceLogin, At: f.Timestamp})
+	source := &mailResponseSource{cfg: cfg, finding: f}
+	res := compromiseResponse(cfg, mailboxCompromise{Subject: subject, Check: f.Check, Reason: f.Message, Evidence: evidenceLogin, At: f.Timestamp, source: source})
+	if errors.Is(res.err, errMailSuppressed) {
+		if source.pause != nil {
+			return []alert.Finding{*source.pause}
+		}
+		return nil
+	}
 	if !res.changed && res.err == nil {
 		return nil
 	}

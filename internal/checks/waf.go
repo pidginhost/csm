@@ -88,7 +88,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, st *state.Store) []
 		suppressed, err := state.SuppressedAt(dir, alert.Finding{Check: check})
 		if err != nil {
 			// WAF maintenance runs independently of general auto-response.
-			if paused := suppressionsPause(dir, err); paused != nil {
+			if paused := scanSuppressionPause(ctx, dir, err); paused != nil {
 				findings = append(findings, *paused)
 			}
 			return false

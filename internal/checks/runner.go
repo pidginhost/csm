@@ -700,6 +700,18 @@ var latestVolatileCheckNames = []string{
 // merge once both have returned from the store.
 var latestScanMergeMu sync.Mutex
 
+// Apply source policy only to the summary. Keep every original finding
+// for incident handling, IP responses and later review.
+func scanCorrelationExclusions(st *state.Store, rows, observed []alert.Finding, rules []state.SuppressionRule) []bool {
+	excluded := st.ScanAcknowledgements(rows, observed)
+	if len(rules) > 0 {
+		for i, f := range rows {
+			excluded[i] = excluded[i] || st.IsSuppressed(f, rules)
+		}
+	}
+	return excluded
+}
+
 // StoreLatestScanFindings replaces the latest findings owned by a scan, then
 // rebuilds derived correlation findings from the merged current set. One-shot
 // auto-response actions stay in history and alerts, not the active findings
@@ -729,6 +741,7 @@ func StoreLatestScanFindingsWithCoverage(st *state.Store, purgeChecks []string, 
 	// read cached platform roots.
 	platform.Detect()
 	latestScanMergeMu.Lock()
+	rules := st.LoadSuppressions()
 	var healthChecks []string
 	for _, check := range purgeChecks {
 		switch check {
@@ -759,7 +772,7 @@ func StoreLatestScanFindingsWithCoverage(st *state.Store, purgeChecks []string, 
 		coverage,
 		DerivedCorrelationChecks(),
 		func(merged []alert.Finding) []alert.Finding {
-			res := defaultCorrelator.correlate(merged, now, st.ScanAcknowledgements(merged, findings))
+			res := defaultCorrelator.correlate(merged, now, scanCorrelationExclusions(st, merged, findings, rules))
 			for i := range res.Derived {
 				if res.Derived[i].Timestamp.IsZero() {
 					res.Derived[i].Timestamp = now
@@ -948,6 +961,23 @@ var scansInFlight atomic.Int64
 
 type scanDryRunKey struct{}
 
+type scanSuppressionErrorKey struct{}
+
+type scanSuppressionError struct {
+	dir string
+	err error
+}
+
+// A check can outlive its deadline, and a cancelled scan publishes nothing.
+// Leave the hourly notice to the runner once it knows it can deliver a batch.
+func scanSuppressionPause(ctx context.Context, dir string, err error) *alert.Finding {
+	if first, ok := ctx.Value(scanSuppressionErrorKey{}).(*atomic.Pointer[scanSuppressionError]); ok {
+		first.CompareAndSwap(nil, &scanSuppressionError{dir, err})
+		return nil
+	}
+	return suppressionsPause(dir, err)
+}
+
 // previewScan reports that a scan only shows its findings to the operator who
 // asked. A change it reports must not become the reference, or no scan ever
 // alerts on it. A baseline also runs dry, but accepts what it finds.
@@ -1002,6 +1032,8 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	// returned or handed off a snapshot at their deadline.
 	scanCtx := context.WithValue(parent, coverageGapsContextKey{}, (*CoverageGaps)(nil))
 	scanCtx = context.WithValue(scanCtx, scanDryRunKey{}, dryRun)
+	var suppressionFailure atomic.Pointer[scanSuppressionError]
+	scanCtx = context.WithValue(scanCtx, scanSuppressionErrorKey{}, &suppressionFailure)
 	ftpObservation := &ftpScanObservation{}
 	if !dryRun {
 		scanCtx = context.WithValue(scanCtx, ftpScanObservationKey{}, ftpObservation)
@@ -1431,7 +1463,11 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		annotateModsecDisabledMalware(platform.Detect(), findings)
 		AttributeFileChanges(findings)
 	}
-	correlated := correlateBatchFindings(findings, store.ScanAcknowledgements(findings, findings))
+	var rules []state.SuppressionRule
+	if store != nil && len(findings) > 0 {
+		rules = store.LoadSuppressions()
+	}
+	correlated := correlateBatchFindings(findings, scanCorrelationExclusions(store, findings, findings, rules))
 	for i := range correlated.Derived {
 		if correlated.Derived[i].Timestamp.IsZero() {
 			correlated.Derived[i].Timestamp = now
@@ -1444,6 +1480,11 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	// Auto-response: skip when the caller requested a dry run
 	// (check/baseline commands).
 	if !dryRun {
+		if failure := suppressionFailure.Load(); failure != nil {
+			if paused := suppressionsPause(failure.dir, failure.err); paused != nil {
+				findings = append(findings, *paused)
+			}
+		}
 		// Challenge routing and hard-blocking are resolved together, in order,
 		// so an eligible IP lands on the challenge list before the block stage
 		// checks membership. The block actions are appended in their own slot

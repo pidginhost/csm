@@ -333,7 +333,7 @@ func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *sta
 			}
 			names, prior, rulesErr := d.reserve(cfg, st, batch)
 			if rulesErr != nil {
-				return tried, suppressionsPause(st.Directory(), rulesErr)
+				return tried, scanSuppressionPause(ctx, st.Directory(), rulesErr)
 			}
 			if len(names) == 0 {
 				continue
@@ -365,7 +365,7 @@ func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *sta
 				d.logReapply(name, fix)
 			}
 			if slices.ContainsFunc(fixes, func(f HardeningFixResult) bool { return f.RulesUnreadable }) {
-				return tried, suppressionsPause(st.Directory(), errors.New("worker could not read hardening suppressions"))
+				return tried, scanSuppressionPause(ctx, st.Directory(), errors.New("worker could not read hardening suppressions"))
 			}
 		}
 	}

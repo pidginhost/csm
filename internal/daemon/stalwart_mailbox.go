@@ -92,6 +92,9 @@ func (b stalwartMailBackend) suspend(c mailboxCompromise) (store.MailboxSuspensi
 		}
 		return store.MailboxSuspension{}, errMailAlreadyRestricted
 	}
+	if err = c.source.check(); err != nil {
+		return store.MailboxSuspension{}, err
+	}
 	err = client.DisableSignIn(ctx, acct)
 	if stalwartMethodForbidden(err) {
 		// Stalwart refuses a key that lacks one of the account's own
