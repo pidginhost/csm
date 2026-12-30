@@ -15,6 +15,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A public advisory page now lists CSM security problems with severity, affected and fixed versions, and what to do. Release pages link to it.
 - PHP Shield now covers the PHP packages of Debian, Ubuntu, the RHEL family and Remi.
 - PHP Shield now covers Debian, Ubuntu, RHEL-family and Remi PHP, and picks up PHP versions installed later. Hosts with it already enabled start blocking after the upgrade.
+- PHP Shield now covers Debian, Ubuntu, RHEL-family and Remi PHP, and picks up PHP versions installed later. Hosts with it enabled start blocking after the upgrade, so allow `/opt/csm/` in `open_basedir` first.
 
 ### Changed
 

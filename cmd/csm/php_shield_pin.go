@@ -68,7 +68,7 @@ func refusedShieldIni(iniDir string) (bool, error) {
 	if _, err := os.Lstat(filepath.Join(iniDir, phpshield.IniName)); !errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	files := phpshield.RefusedBy(iniDir)
+	files := phpshield.RefusedBy(iniDir, phpShieldIniDirGlobs)
 	if len(files) == 0 {
 		return false, nil
 	}

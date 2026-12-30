@@ -167,6 +167,7 @@ func TestRefusedBy(t *testing.T) {
 		{"apache lifted", "etc/php/8.4/apache2/", vhost, "php_admin_value open_basedir None\n", false},
 		{"apache word is a path", "etc/php/8.4/apache2/", vhost, "php_admin_value open_basedir off\n", true},
 		{"apache comment", "etc/php/8.4/apache2/", vhost, "# php_admin_value open_basedir /var/www\n", false},
+		{"apache site with another suffix", "etc/php/8.4/apache2/", "etc/apache2/sites-enabled/100-site.vhost", "php_admin_value open_basedir /var/www\n", true},
 		{"apache main file", "etc/php/8.4/apache2/", "etc/apache2/apache2.conf", "php_admin_value open_basedir /var/www\n", true},
 		{"apache fragment", "etc/php/8.4/apache2/", "etc/apache2/conf-enabled/php.conf", "php_value open_basedir /var/www\n", true},
 		{"remi pool", "etc/opt/remi/php84/", "etc/opt/remi/php84/php-fpm.d/www.conf", "[www]\nchroot = /srv\n", true},
@@ -184,8 +185,43 @@ func TestRefusedBy(t *testing.T) {
 			if tc.refused {
 				want = []string{file}
 			}
-			if got := RefusedBy(filepath.Join(root, tc.dir, name)); !slices.Equal(got, want) {
+			if got := RefusedBy(filepath.Join(root, tc.dir, name), nil); !slices.Equal(got, want) {
 				t.Fatalf("refused by %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Writing one directory reaches every PHP that links to it, so each of them
+// must be able to open the Shield.
+func TestUnconfiguredIniDirsLinkedDirectory(t *testing.T) {
+	const pool, vhost = "etc/php/8.4/fpm/pool.d/www.conf", "etc/apache2/sites-enabled/site.conf"
+	for _, tc := range []struct{ name, link, target, program, file, body string }{
+		{"linked version", "etc/php/current", "8.4", "usr/sbin/php-fpm8.4", pool, "[www]\nchroot = /srv\n"},
+		{"shared by two interfaces", "etc/php/8.4/apache2/conf.d", "../fpm/conf.d", "usr/lib/apache2/modules/libphp8.4.so", vhost, "php_admin_value open_basedir /var/www\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			fpm := filepath.Join(root, "etc/php/8.4/fpm/conf.d")
+			addPHP(t, root, "usr/sbin/php-fpm8.4")
+			putFile(t, filepath.Join(fpm, "10-opcache.ini"), "")
+			link := filepath.Join(root, tc.link)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Fatal(err)
+			}
+			putFile(t, filepath.Join(root, tc.file), tc.body)
+			addPHP(t, root, tc.program)
+			if got := UnconfiguredIniDirs(distroGlobs(root, IniDirGlobs)); len(got) != 0 {
+				t.Fatalf("unconfigured = %v, want none", got)
+			}
+			if err := os.Remove(filepath.Join(root, tc.file)); err != nil {
+				t.Fatal(err)
+			}
+			if got := UnconfiguredIniDirs(distroGlobs(root, IniDirGlobs)); !slices.Contains(got, fpm) {
+				t.Fatalf("unconfigured = %v without the restriction, want %s", got, fpm)
 			}
 		})
 	}
@@ -196,7 +232,7 @@ func TestRefusedByUnreadableFile(t *testing.T) {
 	dir := filepath.Join(root, "etc/php/8.4/fpm/conf.d")
 	pool := filepath.Join(root, "etc/php/8.4/fpm/pool.d/www.conf")
 	putFile(t, pool, strings.Repeat(";\n", maxPHPConfig/2+1))
-	if got := RefusedBy(dir); !slices.Equal(got, []string{pool}) {
+	if got := RefusedBy(dir, nil); !slices.Equal(got, []string{pool}) {
 		t.Errorf("file over the limit: %v", got)
 	}
 	if err := os.Remove(pool); err != nil {
@@ -205,7 +241,7 @@ func TestRefusedByUnreadableFile(t *testing.T) {
 	if err := os.Symlink("gone", pool); err != nil {
 		t.Fatal(err)
 	}
-	if got := RefusedBy(dir); !slices.Equal(got, []string{pool}) {
+	if got := RefusedBy(dir, nil); !slices.Equal(got, []string{pool}) {
 		t.Errorf("dangling link: %v", got)
 	}
 	// Not a directory, so there are no pool files to read.
@@ -216,7 +252,7 @@ func TestRefusedByUnreadableFile(t *testing.T) {
 	if err := os.Symlink("pool.d", pools); err != nil {
 		t.Fatal(err)
 	}
-	if got := RefusedBy(dir); !slices.Equal(got, []string{pools}) {
+	if got := RefusedBy(dir, nil); !slices.Equal(got, []string{pools}) {
 		t.Errorf("unreadable pool directory: %v", got)
 	}
 }
@@ -226,7 +262,7 @@ func TestRefusedByRHELDirectory(t *testing.T) {
 	prev := rhelIniDir
 	t.Cleanup(func() { rhelIniDir = prev })
 	rhelIniDir = filepath.Join(root, "etc/php.d")
-	if got := RefusedBy(rhelIniDir); len(got) != 0 {
+	if got := RefusedBy(rhelIniDir, nil); len(got) != 0 {
 		t.Fatalf("refused by %v with no configuration", got)
 	}
 	var want []string
@@ -240,7 +276,7 @@ func TestRefusedByRHELDirectory(t *testing.T) {
 		want = append(want, filepath.Join(root, file))
 	}
 	slices.Sort(want)
-	if got := RefusedBy(rhelIniDir); !slices.Equal(got, want) {
+	if got := RefusedBy(rhelIniDir, nil); !slices.Equal(got, want) {
 		t.Fatalf("refused by %v, want %v", got, want)
 	}
 }
@@ -250,7 +286,7 @@ func TestRefusedByLeavesOtherStacksAlone(t *testing.T) {
 	for _, etc := range []string{"opt/cpanel/ea-php84/root/etc", "opt/alt/php84/etc", "usr/local/lsws/lsphp84/etc"} {
 		root := t.TempDir()
 		putFile(t, filepath.Join(root, etc, "php.ini"), "open_basedir = /home\n")
-		if got := RefusedBy(filepath.Join(root, etc, "php.d")); len(got) != 0 {
+		if got := RefusedBy(filepath.Join(root, etc, "php.d"), nil); len(got) != 0 {
 			t.Errorf("%s refused by %v", etc, got)
 		}
 	}

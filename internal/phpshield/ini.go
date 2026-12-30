@@ -71,7 +71,7 @@ func UnconfiguredIniDirs(globs []string) []string {
 		if !dir.installed || !dir.readable {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(dir.path, IniName)); isAbsent(err) && len(RefusedBy(dir.path)) == 0 {
+		if _, err := os.Lstat(filepath.Join(dir.path, IniName)); isAbsent(err) && len(RefusedBy(dir.path, globs)) == 0 {
 			dirs = append(dirs, dir.path)
 		}
 	}

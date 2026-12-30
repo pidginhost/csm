@@ -87,7 +87,7 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 	installed = installed || manualInstalled
 	var refused, refusing []string
 	missing = slices.DeleteFunc(missing, func(dir string) bool {
-		files := phpshield.RefusedBy(dir)
+		files := phpshield.RefusedBy(dir, phpShieldIniDirGlobs)
 		if len(files) == 0 {
 			return false
 		}

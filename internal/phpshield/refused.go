@@ -23,7 +23,25 @@ const maxPHPConfig = 8 << 20
 // shortcut: include directives are not followed, and values from .user.ini,
 // .htaccess or a web server's PHP_VALUE parameters are not seen. Read them when
 // CSM knows the sites of a distribution PHP.
-func RefusedBy(iniDir string) []string {
+func RefusedBy(iniDir string, globs []string) []string {
+	// Installed PHP that links to the same directory reads the setting too.
+	aliases, _ := iniDirAliases(iniDir)
+	if info, err := os.Stat(iniDir); err == nil {
+		for _, dir := range iniDirectories(globs) {
+			if other, statErr := os.Stat(dir.path); statErr == nil && dir.installed && os.SameFile(info, other) {
+				aliases = append(aliases, dir.aliases...)
+			}
+		}
+	}
+	var refused []string
+	for _, alias := range aliases {
+		refused = append(refused, refusedBy(alias)...)
+	}
+	slices.Sort(refused)
+	return slices.Compact(refused)
+}
+
+func refusedBy(iniDir string) []string {
 	var apache []string
 	if m := debianIniDir.FindStringSubmatch(iniDir); m != nil {
 		if m[3] == "apache2" {
@@ -55,7 +73,7 @@ func RefusedBy(iniDir string) []string {
 			refused = append(refused, dir)
 		}
 		for _, entry := range entries {
-			if strings.HasSuffix(entry.Name(), suffix) {
+			if strings.HasSuffix(entry.Name(), suffix) && (suffix != "" || !entry.IsDir()) {
 				check(filepath.Join(dir, entry.Name()), restricts)
 			}
 		}
@@ -67,9 +85,12 @@ func RefusedBy(iniDir string) []string {
 	checkDir(filepath.Join(base, "pool.d"), ".conf", parseINIRefusal)
 	checkDir(filepath.Join(base, "php-fpm.d"), ".conf", parseINIRefusal)
 	for _, dir := range apache {
-		checkDir(dir, ".conf", parseApacheRefusal)
+		suffix := ".conf"
+		if filepath.Base(dir) == "sites-enabled" {
+			suffix = "" // Hosting panels link sites under names of their own.
+		}
+		checkDir(dir, suffix, parseApacheRefusal)
 	}
-	slices.Sort(refused)
 	return refused
 }
 
