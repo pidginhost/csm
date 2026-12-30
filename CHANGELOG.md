@@ -9,10 +9,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
-### Fixed
-
-- Blocks from central intelligence count toward subnet and repeat-offender escalation only when a local detection claims them.
-
 ## [4.26.0] - 2026-12-30
 
 ### Highlights
