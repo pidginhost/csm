@@ -3408,7 +3408,7 @@ function csm_reach($facts, $marks, $starts) {
     // for a variable copied from its own element.
     $ids = $keys = $work = $seen = $hits = $waits = $ends = $loose = $sources = array();
     $left = 20000;
-    if (count($starts) > $left) return csm_reach_fixed($facts, $marks, $starts);
+    if (count($starts) > $left) return csm_reach_names($facts, $marks, $starts);
     foreach ($starts as $path => $_) {
         $ids[$path] = count($keys);
         $work[] = '0:' . count($keys) . ':0';
@@ -3417,7 +3417,7 @@ function csm_reach($facts, $marks, $starts) {
     while ($work) {
         // Charge each expansion before building it. One step can otherwise
         // queue every combination of two large groups of copies.
-        if (--$left < 0) return csm_reach_fixed($facts, $marks, $starts);
+        if (--$left < 0) return csm_reach_names($facts, $marks, $starts);
         $item = array_pop($work);
         if (isset($seen[$item])) continue;
         $seen[$item] = true;
@@ -3436,7 +3436,7 @@ function csm_reach($facts, $marks, $starts) {
                 }
             }
             $left -= count($sources[$node]);
-            if ($left < 0) return csm_reach_fixed($facts, $marks, $starts);
+            if ($left < 0) return csm_reach_names($facts, $marks, $starts);
             foreach ($sources[$node] as $path) {
                 if (!isset($ids[$path])) {
                     $ids[$path] = count($keys);
@@ -3451,7 +3451,7 @@ function csm_reach($facts, $marks, $starts) {
                 $waits[$from][$id . ':' . $at] = true;
                 if (!isset($ends[$from])) continue;
                 $left -= count($ends[$from]);
-                if ($left < 0) return csm_reach_fixed($facts, $marks, $starts);
+                if ($left < 0) return csm_reach_names($facts, $marks, $starts);
                 foreach ($ends[$from] as $end => $_) $work[] = $end . ':' . $id . ':' . $at;
             }
         }
@@ -3462,7 +3462,7 @@ function csm_reach($facts, $marks, $starts) {
                 $hits[$id] = true;
                 if (!isset($waits[$id])) continue;
                 $left -= count($waits[$id]);
-                if ($left < 0) return csm_reach_fixed($facts, $marks, $starts);
+                if ($left < 0) return csm_reach_names($facts, $marks, $starts);
                 foreach ($waits[$id] as $wait => $_) $reached[] = $wait;
             }
             continue;
@@ -3471,7 +3471,7 @@ function csm_reach($facts, $marks, $starts) {
             $ends[$id][$node] = true;
             if (isset($waits[$id])) {
                 $left -= count($waits[$id]);
-                if ($left < 0) return csm_reach_fixed($facts, $marks, $starts);
+                if ($left < 0) return csm_reach_names($facts, $marks, $starts);
                 foreach ($waits[$id] as $wait => $_) $work[] = $node . ':' . $wait;
             }
             continue;
@@ -3481,7 +3481,7 @@ function csm_reach($facts, $marks, $starts) {
         $children = $facts['paths'][$node];
         if ($key === '*') {
             $left -= count($children);
-            if ($left < 0) return csm_reach_fixed($facts, $marks, $starts);
+            if ($left < 0) return csm_reach_names($facts, $marks, $starts);
             foreach ($children as $child) $work[] = $child . $rest;
             continue;
         }
@@ -3492,7 +3492,7 @@ function csm_reach($facts, $marks, $starts) {
         if (!$facts['limits']) continue;
         if (!isset($loose[$node])) $loose[$node] = array_intersect_key($children, $facts['limits']);
         $left -= count($loose[$node]);
-        if ($left < 0) return csm_reach_fixed($facts, $marks, $starts);
+        if ($left < 0) return csm_reach_names($facts, $marks, $starts);
         foreach ($loose[$node] as $name => $child) {
             if (($index || $name[0] === '*') && csm_possible($facts['limits'][$name], $key)) $work[] = $child . $rest;
         }
@@ -3503,73 +3503,33 @@ function csm_reach($facts, $marks, $starts) {
     return $found;
 }
 
-/** A whole record copied into an otherwise empty variable keeps its fields.
- * Collapse each chain once, stopping on a cycle or at competing sources.
- */
-function csm_records($facts) {
-    $records = array();
-    foreach ($facts['copies'] as $to => $copies) {
-        if ($facts['paths'][$to]) continue;
-        foreach ($copies as $path => $_) {
-            if (!isset($facts['paths'][0][$path])) continue;
-            if (isset($records[$to])) {
-                unset($records[$to]);
-                break;
-            }
-            $records[$to] = $facts['paths'][0][$path];
-        }
-    }
-    foreach (array_keys($records) as $node) {
-        $chain = array();
-        while (isset($records[$node]) && $records[$node] !== $node) {
-            $chain[] = $node;
-            $next = $records[$node];
-            $records[$node] = $node;
-            $node = $next;
-        }
-        foreach ($chain as $member) $records[$member] = $node;
-    }
-    return $records;
-}
-
 /**
- * For a large graph follow fixed paths once. A request array supplies its
- * elements, but one request field does not supply the other fields.
+ * The same by variable alone, without its keys. Only a script built to exhaust
+ * the exact search gets this coarse answer, so it must not miss a copy.
  */
-function csm_reach_fixed($facts, $held, $starts) {
-    $found = $flows = array();
-    $records = csm_records($facts);
-    foreach ($facts['copies'] as $to => $copies) {
-        foreach ($copies as $path => $_) {
-            $node = 0;
-            foreach (csm_path($path) as $key) {
-                if ($key === '*' || !isset($facts['paths'][$node][$key])) break;
-                $node = $facts['paths'][$node][$key];
-                $flows[$node][$to] = true;
-                if (isset($records[$node])) $node = $records[$node];
+function csm_reach_names($facts, $marks, $starts) {
+    $found = $held = $flows = array();
+    foreach ($facts['paths'][0] as $name => $root) {
+        for ($work = array($root); $work;) {
+            $node = array_pop($work);
+            if (isset($marks[$node])) $held[$name] = true;
+            if (isset($facts['copies'][$node])) {
+                foreach ($facts['copies'][$node] as $path => $_) $flows[substr($path, 0, strcspn($path, "\0"))][$name] = true;
             }
+            foreach ($facts['paths'][$node] as $child) $work[] = $child;
         }
     }
     for ($work = array_keys($held); $work;) {
-        $node = array_pop($work);
-        if (!isset($flows[$node])) continue;
-        foreach ($flows[$node] as $to => $_) {
+        $name = array_pop($work);
+        if (!isset($flows[$name])) continue;
+        foreach ($flows[$name] as $to => $_) {
             if (isset($held[$to])) continue;
             $held[$to] = true;
             $work[] = $to;
         }
     }
     foreach ($starts as $path => $_) {
-        $node = 0;
-        foreach (csm_path($path) as $key) {
-            if ($key === '*' || !isset($facts['paths'][$node][$key])) break;
-            $node = $facts['paths'][$node][$key];
-            if (isset($held[$node])) {
-                $found[$path] = true;
-                break;
-            }
-            if (isset($records[$node])) $node = $records[$node];
-        }
+        if (isset($held[substr($path, 0, strcspn($path, "\0"))])) $found[$path] = true;
     }
     return $found;
 }
