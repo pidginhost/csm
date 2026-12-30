@@ -186,7 +186,7 @@ func ExpandValiasIncludes(entries []ValiasEntry, fileDomain string) []ValiasEntr
 		return entries
 	}
 	home := ""
-	if owner := MailOwner(fileDomain); owner != "" {
+	if owner := MailOwner(fileDomain); filepath.IsLocal(owner) && filepath.Base(owner) == owner && owner != "." {
 		home = accountHomeDir(owner)
 	}
 	budget := newFilterBudget()
@@ -222,7 +222,8 @@ func expandValiasInclude(out []ValiasEntry, e ValiasEntry, home string, budget *
 			}
 			complete = err == nil
 			parseIncludedList(text, func(dest string) bool {
-				complete = budget.take(1, valiasDestOverhead+len(e.LocalPart)+len(dest))
+				// Every finding repeats the address and the source of the list.
+				complete = budget.take(1, valiasDestOverhead+len(e.LocalPart)+len(e.Domain)+len(file.path)+len(dest))
 				if !complete {
 					return false
 				}

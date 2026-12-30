@@ -103,14 +103,15 @@ func sourceOption(line string) (name, value string, ok bool) {
 }
 
 // ACLValueLength reads "-aclm <name> <length>", the option line of an ACL
-// variable. Its value follows on the next lines.
+// variable. A length too large to represent extends past any spool file
+// we can read, so keep skipping the value through EOF.
 func ACLValueLength(line string) (int, bool) {
 	name, value, _ := sourceOption(line)
 	if name != "acl" && name != "aclc" && name != "aclm" {
 		return 0, false
 	}
 	n, err := strconv.Atoi(lastSourceField(value))
-	return n, err == nil && n >= 0
+	return n, n >= 0 && (err == nil || errors.Is(err, strconv.ErrRange))
 }
 
 func lastSourceField(s string) string {

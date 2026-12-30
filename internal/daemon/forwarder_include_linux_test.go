@@ -42,4 +42,29 @@ func TestForwarderWatcherReportsIncludeOnce(t *testing.T) {
 	if key == "" || isNew {
 		t.Errorf("key = %q, new = %v: the audit would report the include again", key, isNew)
 	}
+
+	// Changing just the alias file must not report the same list again.
+	if err := os.WriteFile(filepath.Join(dir, domain), append(content, []byte("# edited\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fw.handleFileChange(domain)
+	if len(alerts) != 0 {
+		t.Fatalf("unchanged include produced %d findings", len(alerts))
+	}
+	// Model an include that was readable at the last audit. A rescan must
+	// check that list even if the alias file itself has not changed.
+	if err := db.SetForwarderHash(key, "previous-list"); err != nil {
+		t.Fatal(err)
+	}
+	fw.rescan()
+	if len(alerts) != 1 {
+		t.Fatalf("changed include produced %d findings, want one", len(alerts))
+	}
+	if f := <-alerts; !strings.Contains(f.Details, "could not be checked") {
+		t.Errorf("rescan finding = %+v", f)
+	}
+	fw.rescan()
+	if len(alerts) != 0 {
+		t.Fatalf("unchanged list after rescan produced %d findings", len(alerts))
+	}
 }

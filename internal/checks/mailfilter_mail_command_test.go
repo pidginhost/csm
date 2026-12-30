@@ -1,11 +1,24 @@
 package checks
 
 import (
+	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
+
+func TestEximMailRecipientBudget(t *testing.T) {
+	for name, script := range map[string]string{
+		"repeated file": `mail to "` + strings.Repeat("a@b,", 5000) + `c@d" expand file $home/` + strings.Repeat("d/", 1800) + "file",
+		"large list":    `mail to "` + strings.Repeat("a@b,", 50000) + `c@d" return message`,
+	} {
+		if rules, err := parseEximFilter(script); !errors.Is(err, errAccountFileTooLarge) || len(rules) != 0 {
+			t.Errorf("%s returned %d rules, %v, want the size limit", name, len(rules), err)
+		}
+	}
+}
 
 func scoreMailCommand(t *testing.T, script string, files map[string]string) []filterFinding {
 	t.Helper()

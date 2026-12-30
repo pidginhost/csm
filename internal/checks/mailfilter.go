@@ -12,12 +12,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -513,7 +515,11 @@ func parseEximFilter(content string) ([]filterRule, error) {
 				// unquoted them, so an escape there can hide the "$".
 				action.unresolved = strings.ContainsAny(eximOwnAddress.ReplaceAllLiteralString(action.arg, ""), `$\`)
 			case "mail", "vacation":
-				for _, forward := range s.readMailOptions(verb) {
+				forwards, ok := s.readMailOptions(verb, &budget)
+				if !ok {
+					return nil, errAccountFileTooLarge
+				}
+				for _, forward := range forwards {
 					addAction(forward)
 				}
 			}
@@ -673,7 +679,7 @@ var (
 // readMailOptions reads past the options of mail and vacation, whose values can
 // be any word, and records the message files that Exim expands. It returns one
 // action for each address that gets, or may get, the text of the mail.
-func (s *eximScanner) readMailOptions(verb string) []filterAction {
+func (s *eximScanner) readMailOptions(verb string, budget *filterBudget) ([]filterAction, bool) {
 	var files []string
 	// Exim keeps the last value of a repeated option.
 	values := map[string]string{}
@@ -716,28 +722,39 @@ options:
 	messageFile := ""
 	if !copies {
 		if !expand || len(files) == 0 {
-			return nil
+			return nil, true
 		}
 		messageFile = files[len(files)-1]
 	}
 	var out []filterAction
 	for _, list := range mailRecipientLists(values) {
+		expands := !strings.Contains(list, `\`)
+		within := true
 		// Only a forward list ends at a "#" or a directive in its first item.
 		walkMailList("x,"+expandEximEscapes(list), func(item string, _ bool) bool {
 			dest := unquoteValiasDest(item)
 			if !strings.ContainsAny(dest, "@$") || eximReplyAddress.MatchString(dest) {
 				return true
 			}
+			// Charge the delivery before allocating it, including short
+			// recipients in a long list. Flattening charges the repeated text.
+			within = budget.take(1, valiasDestOverhead)
+			if !within {
+				return false
+			}
 			out = append(out, filterAction{
 				verb: "mail", arg: dest, unseen: true,
-				expands:     !strings.Contains(list, `\`),
+				expands:     expands,
 				unresolved:  strings.Contains(eximOwnAddress.ReplaceAllLiteralString(dest, ""), "$"),
 				messageFile: messageFile, captured: s.captured,
 			})
 			return true
 		})
+		if !within {
+			return nil, false
+		}
 	}
-	return out
+	return out, true
 }
 
 // mailRecipientLists returns the address lists of a mail command. Exim takes
@@ -759,48 +776,58 @@ func mailRecipientLists(values map[string]string) []string {
 }
 
 // readFilterMessage accepts links within the home, including absolute ones.
-// Resolving a name only suggests a relative path. The file opened for reading
-// must match the one reached through the confined home directory.
+// The resolved name is only a hint. Reach the same inode again without
+// following links beneath a pinned home, and refuse links to other names.
 func readFilterMessage(home, path string, limit int) ([]byte, error) {
 	if _, production := osFS.(realOS); !production {
 		return osFS.ReadFile(path)
 	}
-	base, err := filepath.EvalSymlinks(home)
+	root, err := safepath.OpenDirNoFollow(home)
 	if err != nil {
 		return nil, err
 	}
-	target, err := filepath.EvalSymlinks(path)
+	defer root.Close()
+	base, err := root.Info()
 	if err != nil {
 		return nil, err
 	}
-	rel, err := filepath.Rel(base, target)
-	if err != nil || !filepath.IsLocal(rel) {
-		return nil, os.ErrPermission
-	}
-	root, err := os.OpenRoot(home)
+	var checked os.FileInfo
+	f, err := openMailFile(path, func(resolved string, info os.FileInfo) error {
+		rel, inside := strings.CutPrefix(resolved, home+"/")
+		st := info.Sys().(*syscall.Stat_t)
+		if !inside || st.Nlink != 1 || st.Uid != base.Sys().(*syscall.Stat_t).Uid {
+			return os.ErrPermission
+		}
+		target, err := safepath.OpenTargetIn(root, rel, false)
+		if err != nil {
+			return errFileChanged
+		}
+		defer target.Close()
+		held, err := target.Parent.Stat(target.Name)
+		if err != nil || !SameFileVersion(held, info) || target.Check() != nil {
+			return errFileChanged
+		}
+		checked = info
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	info, err := root.Stat(rel)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, errFileChanged
-	}
-	f, err := openSiteSettings(path, 0)
-	if err != nil {
-		return nil, errFileChanged
 	}
 	defer f.Close()
 	before, err := f.Stat()
-	if err != nil || !sameFileSnapshot(info, before) {
+	if err != nil || !SameFileVersion(checked, before) {
 		return nil, errFileChanged
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return data, err
 	}
-	after, err := f.Stat()
-	if err != nil || !sameFileSnapshot(before, after) {
+	after, err := os.Stat(path)
+	if err != nil || !SameFileVersion(before, after) {
+		return data, errFileChanged
+	}
+	current, err := os.Lstat(home)
+	if err != nil || !os.SameFile(base, current) {
 		return data, errFileChanged
 	}
 	return data, nil
@@ -901,7 +928,7 @@ func flattenRuleNode(node *filterRuleNode, budget *filterBudget) (filterRule, bo
 			return filterRule{}, false
 		}
 		for _, action := range n.rule.actions {
-			if !budget.take(1, len(action.arg)) {
+			if !budget.take(1, len(action.arg)+len(action.messageFile)) {
 				return filterRule{}, false
 			}
 		}

@@ -509,7 +509,7 @@ func reconstructEximHeaderBytes(data []byte) []byte {
 	var out bytes.Buffer
 	lineNum := 0
 	inHeaders := false
-	variableBytes := 0 // left of an ACL variable's value and its newline
+	variableBytes := -1 // zero still needs the newline after a value
 	skippingDeleted := false
 	haveLiveHeader := false
 	for sc.Scan() {
@@ -520,10 +520,10 @@ func reconstructEximHeaderBytes(data []byte) []byte {
 		}
 		if !inHeaders {
 			// The value may hold any text, blank and header lines included.
-			if variableBytes > 0 {
+			if variableBytes >= 0 {
 				variableBytes -= lineBytes
 			} else if n, ok := emailspool.ACLValueLength(line); ok {
-				variableBytes = n + 1
+				variableBytes = n
 			} else if line == "" {
 				inHeaders = true
 			}
@@ -569,6 +569,9 @@ func reconstructEximHeaderBytes(data []byte) []byte {
 
 		skippingDeleted = false
 		haveLiveHeader = false
+	}
+	if variableBytes >= 0 {
+		return nil // leave the header block incomplete for ReadMIMEHeader
 	}
 	out.WriteString("\r\n") // terminate the header block for ReadMIMEHeader
 	return out.Bytes()

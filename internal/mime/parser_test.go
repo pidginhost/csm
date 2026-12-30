@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -324,6 +325,16 @@ func TestParseEximHeaderDataReconstructsMultiDigitFoldedHeader(t *testing.T) {
 // line and the value, which can hold any text, below it.
 func eximVariable(option, value string) string {
 	return fmt.Sprintf("%s _report %d\n%s\n", option, len(value), value)
+}
+
+func TestParseEximHeaderDataIncompleteVariable(t *testing.T) {
+	for _, length := range []string{"500", fmt.Sprint(math.MaxInt), "9999999999999999999999999999"} {
+		data := "id-H\nuser 100 100\n<>\n0 0\n-aclm _x " + length + "\n\n" + eximStoredHeader(' ', "Subject: variable\n")
+		env, hdrs := parseEximHeaderData([]byte(data))
+		if !env.incomplete || len(hdrs) != 0 {
+			t.Errorf("length %s: incomplete = %v, headers = %v, want an incomplete envelope only", length, env.incomplete, hdrs)
+		}
+	}
 }
 
 func TestParseEximHeaderDataSkipsVariableText(t *testing.T) {

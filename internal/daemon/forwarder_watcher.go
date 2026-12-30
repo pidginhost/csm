@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -140,19 +141,40 @@ func (fw *ForwarderWatcher) handleFileChange(domain string) {
 	if err != nil {
 		return
 	}
+	entries, err := valiasEntries(data, domain)
+	if err != nil {
+		if finding, oversized := checks.OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
+			fw.enqueue(domain, path, finding)
+		}
+		return
+	}
 
 	// Only the first audit can treat unknown files as install backlog.
 	// Always parse the same snapshot that supplies the saved hash.
 	includeExternal := true
 	db := store.Global()
 	key := "valiases:" + domain
-	var current string
+	var current, includeKey, includeHash string
 	if db != nil {
 		current = fmt.Sprintf("%x", sha256.Sum256(data))
 		old, found := db.GetForwarderHash(key)
-		if found && old == current {
+		sameFile := found && old == current
+		// A list can change without an edit to the alias file, and vice versa.
+		includeKey, includeHash, _ = checks.ValiasIncludeState(db, domain, entries)
+		sameList := includeKey == ""
+		if !sameList {
+			previous, known := db.GetForwarderHash(includeKey)
+			sameList = known && previous == includeHash
+		}
+		if sameFile && sameList {
 			return
 		}
+		entries = slices.DeleteFunc(entries, func(e checks.ValiasEntry) bool {
+			if e.ListFile != "" {
+				return sameList
+			}
+			return sameFile
+		})
 		includeExternal = found || db.GetMetaString("email:fwd_last_refresh") != ""
 	}
 
@@ -163,7 +185,7 @@ func (fw *ForwarderWatcher) handleFileChange(domain string) {
 	if fw.knownForwarders != nil {
 		known = fw.knownForwarders()
 	}
-	findings, entries := valiasFindingsAndEntries(data, path, domain, loadLocalDomainsForWatcher(), known, includeExternal)
+	findings := valiasEntryFindings(entries, path, loadLocalDomainsForWatcher(), known, includeExternal)
 	for _, f := range findings {
 		if !fw.enqueue(domain, path, f) {
 			delivered = false
@@ -171,8 +193,8 @@ func (fw *ForwarderWatcher) handleFileChange(domain string) {
 	}
 	if delivered && db != nil {
 		_ = db.SetForwarderHash(key, current)
-		if includeKey, hash, _ := checks.ValiasIncludeState(db, domain, entries); includeKey != "" {
-			_ = db.SetForwarderHash(includeKey, hash)
+		if includeKey != "" {
+			_ = db.SetForwarderHash(includeKey, includeHash)
 		}
 	}
 }

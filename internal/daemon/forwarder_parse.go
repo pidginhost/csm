@@ -27,19 +27,22 @@ func parseValiasFileForFindingsFiltered(path, domain string, localDomains map[st
 }
 
 func valiasFindings(data []byte, path, domain string, localDomains map[string]bool, knownForwarders []string, includeExternal bool) []alert.Finding {
-	findings, _ := valiasFindingsAndEntries(data, path, domain, localDomains, knownForwarders, includeExternal)
-	return findings
+	entries, err := valiasEntries(data, domain)
+	if finding, oversized := checks.OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
+		return []alert.Finding{finding}
+	}
+	return valiasEntryFindings(entries, path, localDomains, knownForwarders, includeExternal)
 }
 
-// valiasFindingsAndEntries also returns the entries that it judged, with the
-// destinations of included files.
-func valiasFindingsAndEntries(data []byte, path, domain string, localDomains map[string]bool, knownForwarders []string, includeExternal bool) ([]alert.Finding, []checks.ValiasEntry) {
+func valiasEntries(data []byte, domain string) ([]checks.ValiasEntry, error) {
 	entries, err := checks.ParseValiasEntries(bytes.NewReader(data), domain)
-	if finding, oversized := checks.OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
-		return []alert.Finding{finding}, nil
+	if err != nil {
+		return nil, err
 	}
-	entries = checks.ExpandValiasIncludes(entries, domain)
+	return checks.ExpandValiasIncludes(entries, domain), nil
+}
 
+func valiasEntryFindings(entries []checks.ValiasEntry, path string, localDomains map[string]bool, knownForwarders []string, includeExternal bool) []alert.Finding {
 	var findings []alert.Finding
 	for _, e := range entries {
 		localPart, mailDomain, d := e.LocalPart, e.Domain, e.Dest
@@ -82,5 +85,5 @@ func valiasFindingsAndEntries(data []byte, path, domain string, localDomains map
 		}
 	}
 
-	return findings, entries
+	return findings
 }

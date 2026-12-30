@@ -96,8 +96,12 @@ func TestValiasIncludeStaysUnderHome(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.Link(filepath.Join(outside, "list"), filepath.Join(home, "linked")); err != nil {
+		t.Fatal(err)
+	}
 	for link, target := range map[string]string{
-		"inside": "list", "elsewhere": filepath.Join(outside, "list"), "other": outside, "self": "self",
+		"inside": "list", "absolute": filepath.Join(home, "list"),
+		"elsewhere": filepath.Join(outside, "list"), "other": outside, "self": "self",
 	} {
 		if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
 			t.Fatal(err)
@@ -108,6 +112,7 @@ func TestValiasIncludeStaysUnderHome(t *testing.T) {
 	}
 	for path, read := range map[string]bool{
 		home + "/list": true, home + "/inside": true, " " + home + "/list ": true,
+		home + "/absolute": true, home + "/linked": false,
 		home + "/elsewhere": false, home + "/other/list": false, home + "/self": false, home + "/dir": false,
 		outside + "/list": false, home + "/../" + filepath.Base(outside) + "/list": false, "list": false, "": false,
 	} {
@@ -120,6 +125,15 @@ func TestValiasIncludeStaysUnderHome(t *testing.T) {
 			t.Errorf("%q = %q, want %q", path, got, want)
 		}
 	}
+	alias := filepath.Join(outside, "home")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	aliased := alias + "/list"
+	b := newFilterBudget()
+	if got := includedDests(alias, aliased, &b); !slices.Equal(got, []string{valiasInclude + aliased}) {
+		t.Errorf("linked account home = %q, want an unchecked include", got)
+	}
 	budget := newFilterBudget()
 	if got := includedDests(home, home+"/missing", &budget); len(got) != 0 {
 		t.Errorf("missing file = %q", got)
@@ -130,6 +144,25 @@ func TestValiasIncludeStaysUnderHome(t *testing.T) {
 	unread := ValiasEntry{Dest: ":include:" + home + "/elsewhere"}
 	if !unread.IsExternal(nil) {
 		t.Error("an include that was not read counts as local")
+	}
+}
+
+func TestValiasIncludeCountsRepeatedFindingText(t *testing.T) {
+	const list = "one@example.org,two@example.org"
+	withMockOS(t, &mockOS{readFile: func(string) ([]byte, error) { return []byte(list), nil }})
+	for _, field := range []string{"domain", "path"} {
+		path, domain := "/home/u/list", "example.com"
+		if field == "domain" {
+			domain = strings.Repeat("x", 1024)
+		} else {
+			path += strings.Repeat("x", 1024)
+		}
+		e := ValiasEntry{LocalPart: "owner", Domain: domain, Dest: valiasInclude + path}
+		b := filterBudget{steps: 10, text: valiasIncludeCost + len(list) + 2*valiasDestOverhead + 1200}
+		got := expandValiasInclude(nil, e, "/home/u", &b)
+		if len(got) != 2 || got[0].Dest != "one@example.org" || got[1].Dest != e.Dest {
+			t.Errorf("%s reused beyond the budget, want one recipient and an unchecked include", field)
+		}
 	}
 }
 
