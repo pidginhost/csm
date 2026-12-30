@@ -4,7 +4,6 @@ package checks
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +13,31 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
+
+func TestManagedModSecScanIgnoresAlertSuppression(t *testing.T) {
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), _, _ bool) {
+		withReconcileStore(t)
+		f := &fakeManagedModSec{status: "no-op", digest: "pending"}
+		withManagedModSec(t, f)
+		platform.ResetForTest()
+		t.Cleanup(platform.ResetForTest)
+		platform.SetOverrides(platform.Overrides{Panel: ptrPanel(platform.PanelNone), WebServer: ptrWebServer(platform.WSNginx)})
+		ctx := WithModSecReload(t.Context(), &ModSecReloadReconciler{})
+		rule(alert.Finding{Check: "waf_status"})
+		CheckWAFStatus(context.WithValue(ctx, scanDryRunKey{}, true), cfg, st)
+		if f.installs != 0 || f.reloads != 0 {
+			t.Fatalf("preview attempted %d installs and %d reloads", f.installs, f.reloads)
+		}
+		got := CheckWAFStatus(ctx, cfg, st)
+		assertPauses(t, got, false)
+		if f.installs != 1 || f.reloads != 1 {
+			t.Fatalf("installs = %d, reloads = %d, want one each", f.installs, f.reloads)
+		}
+	})
+}
 
 // Scans build their own summaries before dispatch, and rebuild them again
 // from the active set. Only the summaries exclude muted sources.
@@ -114,11 +136,15 @@ func TestScanSuppressionPauseSurvivesDiscardedResults(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(st.Directory(), "suppressions.json"), []byte("{"), 0o600); err != nil {
 					t.Fatal(err)
 				}
+				_, rulesErr := st.SuppressionsForResponse()
+				if rulesErr == nil {
+					t.Fatal("wanted a suppression read error")
+				}
 				timeout := timeoutForFunc
 				defer func() { timeoutForFunc = timeout }()
 				timeoutForFunc = func(string) time.Duration { return time.Second }
 				blocked := func(ctx context.Context) (out []alert.Finding) {
-					if paused := scanSuppressionPause(ctx, st.Directory(), errors.New("unreadable")); paused != nil {
+					if paused := scanSuppressionPause(ctx, st.Directory(), rulesErr); paused != nil {
 						out = append(out, *paused)
 					}
 					return out
@@ -126,7 +152,7 @@ func TestScanSuppressionPauseSurvivesDiscardedResults(t *testing.T) {
 				parent, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				release := make(chan struct{})
-				check := namedCheck{"af_alg_enforce", func(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
+				check := namedCheck{hardeningAuditCheck, func(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
 					if mode == "late return" {
 						<-release
 					}

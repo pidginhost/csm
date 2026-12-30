@@ -10,11 +10,21 @@ import (
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 func TestObserveModeWAFReportsWithoutUpdatingHost(t *testing.T) {
-	for _, mode := range []string{config.ModeObserve, config.ModeEnforce, "preview"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{config.ModeObserve, 0},
+		{config.ModeEnforce, 1},
+		{"preview", 0},
+		{"muted", 1},
+		{"unreadable", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			platform.ResetForTest()
 			t.Cleanup(platform.ResetForTest)
 			platform.SetOverrides(platform.Overrides{Panel: ptrPanel(platform.PanelCPanel), WebServer: ptrWebServer(platform.WSApache), ApacheConfigDir: "/etc/apache2"})
@@ -58,12 +68,25 @@ func TestObserveModeWAFReportsWithoutUpdatingHost(t *testing.T) {
 				}
 				return nil, os.ErrNotExist
 			}})
-			cfg := &config.Config{Mode: mode}
-			if mode == "preview" {
-				cfg.Mode = config.ModeEnforce
+			st := newTestStore(t)
+			cfg := &config.Config{Mode: config.ModeEnforce, StatePath: st.Directory()}
+			cfg.ModSec.ReloadCommand = "apachectl graceful"
+			switch tc.name {
+			case config.ModeObserve:
+				cfg.Mode = config.ModeObserve
+			case "muted":
+				if err := st.SaveSuppressions([]state.SuppressionRule{{Check: "waf_status"}, {Check: "waf_rules_stale"}}); err != nil {
+					t.Fatal(err)
+				}
+			case "unreadable":
+				if err := os.WriteFile(filepath.Join(cfg.StatePath, "suppressions.json"), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			ctx := context.WithValue(t.Context(), scanDryRunKey{}, mode == "preview")
-			findings := CheckWAFStatus(ctx, cfg, nil)
+			withReconcileStore(t)
+			rec := withReloadRecorder(t, nil)
+			ctx := context.WithValue(t.Context(), scanDryRunKey{}, tc.name == "preview")
+			findings := CheckWAFStatus(WithModSecReload(ctx, &ModSecReloadReconciler{}), cfg, st)
 			seen := map[string]int{}
 			for _, f := range findings {
 				seen[f.Check]++
@@ -71,14 +94,13 @@ func TestObserveModeWAFReportsWithoutUpdatingHost(t *testing.T) {
 			if seen["waf_detection_only"] != 1 || seen["waf_rules_stale"] != 1 {
 				t.Fatalf("detection lost: %+v", findings)
 			}
-			want := 0
-			if mode == config.ModeEnforce {
-				want = 1
+			if seen["auto_response_paused"] != 0 {
+				t.Errorf("WAF maintenance reported a pause: %+v", findings)
 			}
-			if fs.writes != want || updates != want {
-				t.Fatalf("host writes/vendor updates = %d/%d, want %d/%d", fs.writes, updates, want, want)
+			if fs.writes != tc.want || updates != tc.want || len(rec.commands) != tc.want {
+				t.Fatalf("writes = %d, vendor updates = %d, reloads = %v, want %d each", fs.writes, updates, rec.commands, tc.want)
 			}
-			if mode != config.ModeEnforce && fs.files[vpTestDest] != dest {
+			if tc.want == 0 && fs.files[vpTestDest] != dest {
 				t.Fatal("operator WAF config changed")
 			}
 		})

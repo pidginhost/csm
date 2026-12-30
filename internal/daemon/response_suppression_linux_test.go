@@ -194,8 +194,8 @@ func TestPathSuppressionBeforeAlertDeduplication(t *testing.T) {
 	}
 }
 
-// Standing decides whether an address may be blocked. Suppressions do not
-// gate blocking, so a compromised login loses it while the rules are broken.
+// Only a matching rule preserves customer standing. A failed read must not
+// hold back a block.
 func TestUnreadableRulesStillRevokeStanding(t *testing.T) {
 	d := newTestDaemon(t)
 	standingFor(d)
@@ -612,6 +612,39 @@ func TestUnreadableRulesReportWPCronOnlyScan(t *testing.T) {
 			}
 			if got := drainAlertCh(d); len(got) != 1 || got[0].Check != "auto_response_paused" || got[0].DedupKey != "suppressions" {
 				t.Fatalf("want one pause and no performance warning, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestMaintenanceLeavesPauseForNextResponse(t *testing.T) {
+	for _, path := range []string{"dispatch", "startup"} {
+		t.Run(path, func(t *testing.T) {
+			cfg, hook := emailRepeatSetup(t)
+			cfg.AutoResponse.Enabled = true
+			cfg.AutoResponse.QuarantineFiles = true
+			d := openRepeatDaemon(t, cfg)
+			breakSuppressions(t, d)
+			maintenance := []alert.Finding{
+				{Check: "waf_status", Severity: alert.Warning, Message: "Reload failed"},
+				{Check: "waf_detection_only", Severity: alert.High, Message: "Detection only"},
+				{Check: "waf_rules_stale", Severity: alert.Warning, Message: "Vendor rules still stale"},
+				{Check: "af_alg_enforcement_corrected", Severity: alert.Warning, Message: "Marker repaired"},
+			}
+			runSuppressionBatch(t, d, path, maintenance)
+			for _, f := range maintenance {
+				if got := hook.count(f.Check); got != 1 {
+					t.Errorf("delivered %d alerts for %s, want one", got, f.Check)
+				}
+			}
+			before := hook.count("auto_response_paused")
+			if before != 0 {
+				t.Errorf("maintenance raised %d pause notices", before)
+			}
+			webshell := alert.Finding{Check: "webshell", Severity: alert.Critical, FilePath: filepath.Join(cfg.StatePath, "sample")}
+			runSuppressionBatch(t, d, path, []alert.Finding{maintenance[0], webshell})
+			if n := hook.count("auto_response_paused") - before; n != 1 {
+				t.Errorf("mixed batch raised %d pause notices, want one", n)
 			}
 		})
 	}

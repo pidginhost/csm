@@ -438,7 +438,7 @@ type mailboxIncidentReport struct {
 }
 
 // A rule saved after the sign was recorded can stop a suspension. The
-// confirmed compromise still revokes standing and reaches incident handling.
+// incident still reaches dispatch, where its own rule governs customer standing.
 func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox string, e store.MailboxEvidence, score int) mailboxIncidentReport {
 	// Declaring the mailbox compromised withdraws its login standing in
 	// every response mode, as respondToCompromise does.

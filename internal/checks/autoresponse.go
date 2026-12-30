@@ -317,9 +317,8 @@ func skipResponse(cfg *config.Config, f *alert.Finding, path string, actions *[]
 	return skip
 }
 
-// SuppressionsPause reports, at most once an hour, that automatic actions
-// wait for readable suppression rules. A YARA match stays for review
-// without raising or consuming the notice for other responses.
+// SuppressionsPause reports, at most once an hour, that responses to
+// findings wait for readable suppression rules.
 func SuppressionsPause(cfg *config.Config, err error, findings []alert.Finding) *alert.Finding {
 	if err == nil || cfg == nil || cfg.ObserveMode() {
 		return nil
@@ -328,10 +327,16 @@ func SuppressionsPause(cfg *config.Config, err error, findings []alert.Finding) 
 	if !cfg.AutoResponse.Enabled && (!cfg.AutoResponse.CopyFailKillProcess || !slices.ContainsFunc(findings, func(f alert.Finding) bool { return f.Check == "af_alg_socket_use" })) {
 		return nil
 	}
-	// A scan can enqueue its summary separately from the YARA matches
-	// that produced it. The summary has no host response of its own.
+	// Maintenance continues without readable rules. Its reports and
+	// action results must leave the notice for a response that can pause.
+	// YARA matches and their separately queued summaries only need review.
 	if len(findings) > 0 && !slices.ContainsFunc(findings, func(f alert.Finding) bool {
-		return !yaraMatchChecks[f.Check] && !IsDerivedCorrelationCheck(f.Check)
+		switch f.Check {
+		case "auto_response", "mail_auth_backend_degraded", "af_alg_enforcement_corrected":
+			return false
+		}
+		return !slices.Contains(runnerFindingNames["waf_status"], f.Check) &&
+			!yaraMatchChecks[f.Check] && !IsDerivedCorrelationCheck(f.Check)
 	}) {
 		return nil
 	}
@@ -339,7 +344,7 @@ func SuppressionsPause(cfg *config.Config, err error, findings []alert.Finding) 
 }
 
 func suppressionsPause(dir string, err error) *alert.Finding {
-	paused := fileResponseNotice(dir, fileResponseNow(), "suppressions", "", "Automatic file, process and database actions and some mail actions are paused because CSM cannot read the suppression rules. Repair suppressions.json in the state directory. Detection and IP blocking continue.")
+	paused := fileResponseNotice(dir, fileResponseNow(), "suppressions", "", "CSM cannot read the suppression rules. Automatic responses to file, process, database and some mail findings are paused. Repair suppressions.json in the state directory. Detection and IP blocking continue.")
 	if paused != nil {
 		csmlog.Warn("suppression rules unreadable", "err", err)
 	}

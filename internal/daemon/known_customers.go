@@ -847,11 +847,13 @@ func (d *Daemon) revokeLoginStanding(findings []alert.Finding) {
 	}
 }
 
-// A login with a compromised password must not hold back a block of the
-// address or its range. Call before admission, even for repeat findings.
+// File cleanup or a mail server call can outlast the rules read for the
+// batch. Read them again only for a compromise. Unreadable rules suppress
+// nothing here, since preserving standing could hold back a block.
 func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
+	rules := sync.OnceValue(d.store.LoadSuppressions)
 	for _, f := range findings {
-		if expiredLogFinding(f) || !revokesCustomerStanding(f) {
+		if expiredLogFinding(f) || !revokesCustomerStanding(f) || d.store.IsSuppressed(f, rules()) {
 			continue
 		}
 		account := f.Mailbox

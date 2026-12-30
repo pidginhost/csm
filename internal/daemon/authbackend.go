@@ -119,7 +119,6 @@ func (h *authBackendHealth) Observe() []alert.Finding {
 	}
 
 	var out []alert.Finding
-	var runRestart bool
 	var restart func() error
 	if h.downSince.IsZero() {
 		h.downSince = now
@@ -139,11 +138,10 @@ func (h *authBackendHealth) Observe() []alert.Finding {
 		h.lastRestart = now
 		h.restartsThisHour++
 		restart = h.restart
-		runRestart = true
 	}
 	h.mu.Unlock()
 
-	if runRestart {
+	if restart != nil {
 		if err := restart(); err != nil {
 			out = append(out, alert.Finding{
 				Severity:  alert.High,

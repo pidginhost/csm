@@ -354,8 +354,10 @@ func TestHighMailLoginAcrossPendingReplay(t *testing.T) {
 				}
 				f = out[0]
 			}
-			d.revokeCompromisedStanding([]alert.Finding{f})
-			got := d.respondToMailEvidence(d.cfg, []alert.Finding{f}, stolenLoginResponses)
+			batch := []alert.Finding{f}
+			d.revokeLoginStanding(batch)
+			d.revokeCompromisedStanding(batch)
+			got := d.respondToMailEvidence(d.cfg, batch, stolenLoginResponses)
 			e, err := db.GetMailboxEvidence(mailbox)
 			wantScore := 2
 			if parked {

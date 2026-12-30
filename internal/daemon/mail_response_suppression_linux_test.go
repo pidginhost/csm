@@ -16,7 +16,57 @@ import (
 	"github.com/pidginhost/csm/internal/store"
 )
 
-// Once the evidence confirms a compromise it still revokes standing.
+func TestMailAuthRecoveryIgnoresAlertSuppression(t *testing.T) {
+	const check = "mail_auth_backend_degraded"
+	for _, mode := range []string{"muted", "unreadable", "unreadable with auto-response"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, hook := emailRepeatSetup(t)
+			cfg.AutoResponse.Enabled = mode == "unreadable with auto-response"
+			cfg.AutoResponse.MailAuthRecovery.RestartEnabled = true
+			cfg.AutoResponse.MailAuthRecovery.DownGrace = "1m"
+			cfg.AutoResponse.MailAuthRecovery.MaxRestartsPerHour = 1
+			d := openRepeatDaemon(t, cfg)
+			wantOutage := 0
+			if mode != "muted" {
+				breakSuppressions(t, d)
+				wantOutage = 1
+			} else if err := d.store.SaveSuppressions(checkWideSuppression(check)); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Truncate(time.Hour)
+			restarts := 0
+			d.authBackend.now = func() time.Time { return now }
+			d.authBackend.probe = func() bool { return false }
+			d.authBackend.restart = func() error { restarts++; return nil }
+			for _, step := range []struct {
+				after time.Duration
+				want  string
+			}{{0, check}, {time.Minute, "auto_response"}, {mailAuthRestartCooldown, ""}} {
+				now = now.Add(step.after)
+				if !d.emitAuthBackendFindings() || !d.authBackend.Degraded() {
+					t.Fatal("outage tracking stopped")
+				}
+				batch := drainAlertCh(d)
+				if step.want == "" {
+					if len(batch) != 0 {
+						t.Fatalf("hourly cap allowed another report: %+v", batch)
+					}
+					continue
+				}
+				if len(batch) != 1 || batch[0].Check != step.want {
+					t.Fatalf("probe emitted %+v, want only %s", batch, step.want)
+				}
+				d.dispatchBatch(batch)
+			}
+			if restarts != 1 || hook.count(check) != wantOutage || hook.count("AUTO-RESTART") != 1 || hook.count("auto_response_paused") != 0 {
+				t.Fatalf("restarts = %d, outage alerts = %d, restart alerts = %d, pauses = %d",
+					restarts, hook.count(check), hook.count("AUTO-RESTART"), hook.count("auto_response_paused"))
+			}
+		})
+	}
+}
+
+// A paused suspension still reports the compromise and revokes login standing.
 // The response must say that no restriction took effect.
 func requireDeferredIncident(t *testing.T, got []alert.Finding, mailbox string, wantPause int) {
 	t.Helper()
@@ -25,6 +75,91 @@ func requireDeferredIncident(t *testing.T, got []alert.Finding, mailbox string, 
 		len(incidents) != 1 || incidents[0].Severity != alert.Critical || incidents[0].Mailbox != mailbox ||
 		!strings.Contains(incidents[0].Details, "Automatic mailbox changes are paused") {
 		t.Fatalf("want confirmed incident and %d pause notice(s), got %+v", wantPause, got)
+	}
+}
+
+func changeStandingRule(t *testing.T, d *Daemon, check, change string) func() {
+	t.Helper()
+	rules := checkWideSuppression(check)
+	if change != "mute" {
+		if err := d.store.SaveSuppressions(rules); err != nil {
+			t.Fatal(err)
+		}
+		rules = nil
+	}
+	return func() {
+		t.Helper()
+		if change == "unreadable" {
+			breakSuppressions(t, d)
+		} else if err := d.store.SaveSuppressions(rules); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// File cleanup in the same batch can delay the standing decision.
+func TestStandingUsesCurrentLoginRules(t *testing.T) {
+	for _, change := range []string{"mute", "unmute", "unreadable"} {
+		t.Run(change, func(t *testing.T) {
+			d := newTestDaemon(t)
+			d.cfg.AutoResponse.Enabled, d.cfg.AutoResponse.CleanHtaccess = true, true
+			standingFor(d)
+			f := compromiseOf("mail_account_compromised", "alice@example.com")
+			update := changeStandingRule(t, d, f.Check, change)
+			old := autoCleanHtaccess
+			t.Cleanup(func() { autoCleanHtaccess = old })
+			cleanup := alert.Finding{Check: "htaccess_security_disabled", FilePath: "/home/alice/public_html/.htaccess"}
+			autoCleanHtaccess = func(_ *config.Config, batch []alert.Finding, mayChange func(alert.Finding) bool) []alert.Finding {
+				if len(findingsOf(batch, cleanup.Check)) == 1 && mayChange(cleanup) {
+					update()
+				}
+				return nil
+			}
+			d.dispatchBatch([]alert.Finding{cleanup, f})
+			if change == "mute" {
+				aliceKeepsStanding(t, d)
+			} else {
+				aliceLostStanding(t, d)
+			}
+		})
+	}
+}
+
+// The mail server can take a minute to reply. The rule for the resulting
+// incident can change independently of the rule for the original filter.
+func TestStandingUsesCurrentIncidentRules(t *testing.T) {
+	const incident = "email_mailbox_compromise"
+	for _, change := range []string{"mute", "unmute", "unreadable"} {
+		t.Run(change, func(t *testing.T) {
+			evidenceCase(t)
+			clock := &staticClock{t: standingBase}
+			d := loginResponseDaemon(t, eximAutoHoldConfig(), newLoginStanding(clock.Now))
+			f := exfilFinding(t, time.Now().Add(-time.Hour))
+			earnStanding(t, d.loginStanding, standingIP, f.Mailbox)
+			d.knownCustomers.NoteTrusted(standingIP, knownCustomerIMAP, f.Mailbox, time.Now(), syslogFed)
+			mustStanding(t, d.knownCustomers, standingIP, f.Mailbox)
+			observeMailboxSignal(d.cfg, f.Mailbox, newCountry("DE", time.Now()))
+			update := changeStandingRule(t, d, incident, change)
+			calls := stubMailboxActions(t, func(args []string) ([]byte, error) {
+				if uapiFn(args) == store.AppliedSuspendOutgoing {
+					update()
+				}
+				return uapiOK()
+			})
+			got := d.respondToMailEvidence(d.cfg, []alert.Finding{f}, mailFilterEvidence)
+			onlyIncident(t, got)
+			if len(*calls) != 2 || uapiFn((*calls)[0]) != store.AppliedSuspendLogin || uapiFn((*calls)[1]) != store.AppliedSuspendOutgoing {
+				t.Fatalf("mail calls = %v, want login and outgoing mail suspended", *calls)
+			}
+			if hasRow(d.loginStanding, standingIP, f.Mailbox) {
+				t.Error("confirmed compromise kept mailbox login standing")
+			}
+			if change == "mute" {
+				mustStanding(t, d.knownCustomers, standingIP, f.Mailbox)
+			} else {
+				noStanding(t, d.knownCustomers, standingIP)
+			}
+		})
 	}
 }
 

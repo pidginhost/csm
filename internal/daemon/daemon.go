@@ -1990,11 +1990,10 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	} else {
 		d.queuePreloadResponse(cfg, findings, suppressions)
 	}
-	// A muted crack still withdraws the mailbox's login standing. An address
-	// keeps its customer standing under a rule, but not when the rules cannot
-	// be read, since that would hold back blocks.
+	// A muted crack still withdraws the mailbox's login standing. Customer
+	// standing depends on the rules in effect just before admission.
 	d.revokeLoginStanding(findings)
-	d.revokeCompromisedStanding(unsuppressed)
+	d.revokeCompromisedStanding(findings)
 	queueEscalations := func(responses []alert.Finding) {
 		for _, f := range responses {
 			if f.AutoFileResponseEvaluated {
@@ -2185,7 +2184,7 @@ func (d *Daemon) respondToMailEvidence(cfg *config.Config, findings []alert.Find
 			if len(responses) == 0 {
 				continue
 			}
-			d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, responses, rules))
+			d.revokeCompromisedStanding(responses)
 			out = append(out, responses...)
 		}
 	}
