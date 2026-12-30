@@ -232,17 +232,24 @@ func sendCountry(cfg *config.Config, user, ip string, now time.Time) (string, *s
 		if h.Webmail == nil || now.Before(h.Webmail.At) || now.Sub(h.Webmail.At) > webmailSendWindow {
 			return "", nil
 		}
+		// The login may predate a network database update or an upgrade.
+		if _, hidden := mailboxLocation(h.Webmail.IP); hidden {
+			return "", nil
+		}
 		return h.Webmail.Country, h.Webmail
 	}
 	if skipSourceAddress(ip) || isInfraIPDaemon(ip, cfg.InfraIPs) {
 		return "", nil
 	}
-	return geoLookup(ip).Country, nil
+	info, _ := mailboxLocation(ip)
+	return info.Country, nil
 }
 
 // observeSendCountry records an authenticated send from a country new for
 // the mailbox as compromise evidence. A direct send is judged against the
-// mailbox's login history; a webmail send inherits its login's verdict.
+// mailbox's login history; a webmail send inherits its login's verdict. Only
+// a direct send counts as sent from a new country: like a device that logged
+// in there first, webmail shows no more than its login did.
 func observeSendCountry(cfg *config.Config, user, ip, country string, webmail *store.WebmailLogin, now time.Time) []alert.Finding {
 	if country == "" || countryTrusted(country, cfg.Suppressions.TrustedCountries) {
 		return nil
@@ -259,8 +266,7 @@ func observeSendCountry(cfg *config.Config, user, ip, country string, webmail *s
 			return nil
 		}
 		h, _ := db.GetGeoHistory(user)
-		seen, known := h.Countries[country]
-		if (known && seen >= now.Unix()-geoHistoryMaxAge) || h.LoginCount < geoMinLoginCount {
+		if h.LoginCount < geoMinLoginCount || loginBeforeSend(h, country, now) {
 			return nil
 		}
 		detail = fmt.Sprintf("authenticated send from %s (%s)", country, ip)
@@ -280,7 +286,10 @@ func observeSendCountry(cfg *config.Config, user, ip, country string, webmail *s
 		Timestamp: now,
 	}}
 	stampMailAccountOwner(summary, user)
-	return observeMailboxSignal(cfg, user, mailboxSignal{kind: signalNewCountry, key: country, at: now, detail: detail, summary: summary[0]})
+	return observeMailboxSignal(cfg, user, mailboxSignal{
+		kind: signalNewCountry, key: country, at: now, send: webmail == nil, webmailSend: webmail != nil,
+		detail: detail, summary: summary[0],
+	})
 }
 
 // senderProfileObserve judges one authenticated send by user against the

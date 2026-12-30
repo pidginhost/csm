@@ -36,6 +36,7 @@ You can also enter the credentials on the Settings page. A save warns about data
 - The firewall audit log shows country flags.
 - Login alerts carry geographic context.
 - Country-based login suppression (`trusted_countries`) uses the country.
+- Mailbox checks use the network number to recognize satellite and in-flight gateways. See [A login or send from a new country](detection-realtime.md#a-login-or-send-from-a-new-country).
 - Country blocking (`firewall.country_block`) uses address lists made from the databases. See [Country blocking](firewall.md#country-blocking).
 
 ## CLI

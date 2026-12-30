@@ -76,18 +76,20 @@ func webmailLogin(line string) (user, ip string, at time.Time, ok bool) {
 // observeMailboxLoginGeo records a mailbox login's country. A country new
 // for the mailbox is compromise evidence and a summary-class
 // email_suspicious_geo finding. A webmail login is also kept as the
-// mailbox's last one, so the loopback sends webmail makes can be placed.
+// mailbox's last one, so the loopback sends webmail makes can be placed. A
+// login through a network that hides the country counts as a login only.
 func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, webmail, record bool) []alert.Finding {
 	db := store.Global()
 	if db == nil {
 		return nil
 	}
 	var info geoip.Info
+	var hidden bool
 	if !skipSourceAddress(ip) && !isInfraIPDaemon(ip, cfg.InfraIPs) {
-		info = geoLookup(ip)
+		info, hidden = mailboxLocation(ip)
 	}
 	country := info.Country
-	if country == "" && !webmail {
+	if country == "" && !webmail && !hidden {
 		return nil
 	}
 	now := logNow()
@@ -95,10 +97,10 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		at = now
 	}
 	if at.IsZero() {
-		at, country = now, ""
+		at, country, hidden = now, "", false
 	}
 	trusted := countryTrusted(country, cfg.Suppressions.TrustedCountries)
-	var novel bool
+	var novel, earlier bool
 	apply := db.UpdateGeoLogin
 	if !record {
 		// A line any local user could have written gets the verdict the
@@ -123,10 +125,24 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 	result, err := apply(user, now, geoAlertCooldownH*time.Hour, func(h *store.GeoHistory) bool {
 		if country != "" {
 			h.Countries = pruneOldCountries(h.Countries, at.Unix(), geoHistoryMaxAge)
+			for c := range h.NewSince {
+				if _, ok := h.Countries[c]; !ok {
+					delete(h.NewSince, c)
+				}
+			}
 			seenAt, known := h.Countries[country]
 			h.Countries[country] = max(seenAt, at.Unix())
 			h.LoginCount++
 			novel = !trusted && !known && h.LoginCount >= geoMinLoginCount
+			earlier = at.Before(h.NewSince[country])
+			if novel || earlier {
+				if h.NewSince == nil {
+					h.NewSince = make(map[string]time.Time)
+				}
+				h.NewSince[country] = at
+			}
+		} else if hidden {
+			h.LoginCount++
 		}
 		// A newer unlocated session invalidates the last webmail origin.
 		if webmail && (h.Webmail == nil || !at.Before(h.Webmail.At)) {
@@ -138,7 +154,10 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to record geo login for %s: %v\n", ts(), user, err)
 		return nil
 	}
-	if !novel {
+	if record && earlier {
+		correctCountryLogin(db, user, result.History)
+	}
+	if !novel || !record && !result.Notify {
 		return nil
 	}
 	countryName := info.CountryName
@@ -148,16 +167,6 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 	via := "email"
 	if webmail {
 		via = "webmail"
-	}
-	var findings []alert.Finding
-	if record {
-		findings = observeMailboxSignal(cfg, user, mailboxSignal{
-			kind: signalNewCountry, key: country, at: at,
-			detail: fmt.Sprintf("%s login from %s (%s)", via, countryName, ip),
-		})
-	}
-	if !result.Notify {
-		return findings
 	}
 	history := result.History
 
@@ -175,7 +184,7 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 
 	mailbox, domain, _ := splitMailAccount(user)
 	tenant := mailAccountOwner(user)
-	return append(findings, alert.Finding{
+	finding := alert.Finding{
 		Severity: alert.High,
 		Check:    "email_suspicious_geo",
 		Message: fmt.Sprintf("Suspicious %s login for %s from %s (%s) - previously seen: %s",
@@ -187,6 +196,13 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		Domain:    domain,
 		TenantID:  tenant,
 		Timestamp: now,
+	}
+	if !record {
+		return []alert.Finding{finding}
+	}
+	return observeMailboxSignal(cfg, user, mailboxSignal{
+		kind: signalNewCountry, key: country, at: at, summary: finding,
+		detail: fmt.Sprintf("%s login from %s (%s)", via, countryName, ip),
 	})
 }
 

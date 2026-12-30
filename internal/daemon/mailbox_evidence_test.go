@@ -43,6 +43,14 @@ func newCountry(country string, at time.Time) mailboxSignal {
 		detail: "webmail login from " + country + " (203.0.113.7)"}
 }
 
+// newCountrySend is the same sign seen on sent mail. Its text does not say so:
+// the score must not depend on it.
+func newCountrySend(country string, at time.Time) mailboxSignal {
+	s := newCountry(country, at)
+	s.send = true
+	return s
+}
+
 func onlyIncident(t *testing.T, findings []alert.Finding) alert.Finding {
 	t.Helper()
 	if len(findings) != 1 {
@@ -78,7 +86,7 @@ func TestMailboxEvidence_SuspendsOnceAndReportsOnce(t *testing.T) {
 	at := time.Now()
 
 	observeMailboxSignal(cfg, "real@victim.example", newCountry("DE", at.Add(-3*time.Hour)))
-	f := onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountry("BR", at)))
+	f := onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountrySend("BR", at)))
 	if !strings.HasPrefix(f.Message, "Suspended mailbox real@victim.example: compromise evidence scored 4") {
 		t.Fatalf("message = %q", f.Message)
 	}
@@ -118,7 +126,7 @@ func TestMailboxEvidence_DryRunAndDisabledReportWouldSuspendOnce(t *testing.T) {
 			_, calls := evidenceCase(t)
 			at := time.Now()
 			observeMailboxSignal(cfg, "real@victim.example", newCountry("DE", at.Add(-time.Hour)))
-			f := onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountry("BR", at)))
+			f := onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountrySend("BR", at)))
 			if !strings.HasPrefix(f.Message, "Would suspend mailbox real@victim.example") {
 				t.Fatalf("message = %q", f.Message)
 			}
@@ -137,6 +145,10 @@ func TestMailboxEvidence_Score(t *testing.T) {
 	sig := func(kind, key string, first time.Time) store.MailboxSignal {
 		return store.MailboxSignal{Kind: kind, Key: key, First: first, Last: first, Count: 1}
 	}
+	sent := func(s store.MailboxSignal) store.MailboxSignal {
+		s.LastSend = s.Last
+		return s
+	}
 	cases := []struct {
 		name string
 		e    store.MailboxEvidence
@@ -145,8 +157,14 @@ func TestMailboxEvidence_Score(t *testing.T) {
 		{"one country", store.MailboxEvidence{Signals: []store.MailboxSignal{sig(signalNewCountry, "DE", now)}}, 2},
 		{"two countries a day apart", store.MailboxEvidence{Signals: []store.MailboxSignal{
 			sig(signalNewCountry, "DE", now.Add(-25*time.Hour)), sig(signalNewCountry, "BR", now)}}, 2},
-		{"two countries within a day", store.MailboxEvidence{Signals: []store.MailboxSignal{
-			sig(signalNewCountry, "DE", now.Add(-23*time.Hour)), sig(signalNewCountry, "BR", now)}}, 4},
+		{"logins from two countries within a day", store.MailboxEvidence{Signals: []store.MailboxSignal{
+			sig(signalNewCountry, "DE", now.Add(-23*time.Hour)), sig(signalNewCountry, "BR", now)}}, 2},
+		{"a login, then a send within a day", store.MailboxEvidence{Signals: []store.MailboxSignal{
+			sig(signalNewCountry, "DE", now.Add(-23*time.Hour)), sent(sig(signalNewCountry, "BR", now))}}, 4},
+		{"a send, then a login within a day", store.MailboxEvidence{Signals: []store.MailboxSignal{
+			sent(sig(signalNewCountry, "DE", now.Add(-23*time.Hour))), sig(signalNewCountry, "BR", now)}}, 4},
+		{"sends more than a day apart", store.MailboxEvidence{Signals: []store.MailboxSignal{
+			sent(sig(signalNewCountry, "DE", now.Add(-25*time.Hour))), sent(sig(signalNewCountry, "BR", now))}}, 2},
 		{"forged sender once per kind", store.MailboxEvidence{Signals: []store.MailboxSignal{
 			sig(signalForgedSender, "a.example", now), sig(signalForgedSender, "b.example", now)}}, 3},
 		{"bulk and reputation", store.MailboxEvidence{Signals: []store.MailboxSignal{
@@ -172,7 +190,7 @@ func TestMailboxEvidence_ExpiredEvidenceEndsTheIncident(t *testing.T) {
 	cfg := dryRunConfig()
 	at := time.Now()
 	observeMailboxSignal(cfg, "real@victim.example", newCountry("DE", at))
-	onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountry("BR", at)))
+	onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountrySend("BR", at)))
 
 	if err := pruneMailboxEvidence(db, at.Add(8*24*time.Hour)); err != nil {
 		t.Fatal(err)
@@ -187,7 +205,7 @@ func TestMailboxEvidence_ExpiredEvidenceEndsTheIncident(t *testing.T) {
 
 	// New evidence after the old incident expired is a new incident.
 	observeMailboxSignal(cfg, "real@victim.example", newCountry("DE", time.Now()))
-	onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountry("BR", time.Now())))
+	onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountrySend("BR", time.Now())))
 	if len(*calls) != 0 {
 		t.Fatalf("dry-run acted: %v", *calls)
 	}
@@ -198,7 +216,7 @@ func TestMailboxEvidence_StaleSignalDoesNotCount(t *testing.T) {
 	cfg := dryRunConfig()
 	old := time.Now().Add(-8 * 24 * time.Hour)
 	observeMailboxSignal(cfg, "real@victim.example", newCountry("DE", old))
-	if got := observeMailboxSignal(cfg, "real@victim.example", newCountry("BR", old)); len(got) != 0 {
+	if got := observeMailboxSignal(cfg, "real@victim.example", newCountrySend("BR", old)); len(got) != 0 {
 		t.Fatalf("replayed week-old evidence reported %+v", got)
 	}
 	e, err := db.GetMailboxEvidence("real@victim.example")
@@ -212,7 +230,7 @@ func TestMailboxEvidence_ReleaseForgetsEvidence(t *testing.T) {
 	cfg := eximAutoHoldConfig()
 	at := time.Now()
 	observeMailboxSignal(cfg, "real@victim.example", newCountry("DE", at))
-	onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountry("BR", at)))
+	onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountrySend("BR", at)))
 
 	if err := releaseMailboxSuspension(store.MailboxSuspensionID("cpanel", "real@victim.example"), "admin", false); err != nil {
 		t.Fatal(err)
@@ -265,7 +283,7 @@ func TestMailboxCompromiseFindingCarriesTenant(t *testing.T) {
 	evidenceCase(t)
 	at := time.Now()
 	observeMailboxSignal(dryRunConfig(), "real@victim.example", newCountry("DE", at))
-	f := onlyIncident(t, observeMailboxSignal(dryRunConfig(), "real@victim.example", newCountry("BR", at)))
+	f := onlyIncident(t, observeMailboxSignal(dryRunConfig(), "real@victim.example", newCountrySend("BR", at)))
 	if f.TenantID != "cpuser" || len(f.Claims) != 1 || f.Claims[0].Value != "real@victim.example" {
 		t.Fatalf("tenant = %q, claims = %+v; want the owning account and the mailbox claim", f.TenantID, f.Claims)
 	}
@@ -318,7 +336,7 @@ func TestMailboxEvidence_QueuedBeforeRelease(t *testing.T) {
 	done := make(chan []alert.Finding, 1)
 	var returned atomic.Bool
 	go func() {
-		done <- observeMailboxSignal(cfg, row.Subject, newCountry("BR", at))
+		done <- observeMailboxSignal(cfg, row.Subject, newCountrySend("BR", at))
 		returned.Store(true)
 	}()
 	waitMailLifecycle(t, row.ID, returned.Load)
@@ -329,7 +347,7 @@ func TestMailboxEvidence_QueuedBeforeRelease(t *testing.T) {
 	if got := <-done; len(got) != 0 {
 		t.Errorf("reported evidence cleared by release: %+v", got)
 	}
-	observeMailboxSignal(cfg, row.Subject, newCountry("BR", at))
+	observeMailboxSignal(cfg, row.Subject, newCountrySend("BR", at))
 	if got := observeMailboxSignal(cfg, row.Subject, newCountry("DE", time.Now())); len(got) != 0 {
 		t.Errorf("used a pre-release observation: %+v", got)
 	}
@@ -347,7 +365,7 @@ func TestMailboxEvidence_ConcurrentDryRun(t *testing.T) {
 	for range workers {
 		go func() {
 			<-start
-			done <- observeMailboxSignal(cfg, mailbox, newCountry("BR", at))
+			done <- observeMailboxSignal(cfg, mailbox, newCountrySend("BR", at))
 		}()
 	}
 	close(start)
@@ -379,7 +397,7 @@ func TestMailboxEvidence_DescribesAppliedRestrictions(t *testing.T) {
 			row := cpanelRow("real@victim.example", tc.part)
 			withLifecycleBackend(t, lifecycleBackend{suspendFn: func(mailboxCompromise) (store.MailboxSuspension, error) { return row, tc.err }})
 			observeMailboxSignal(cfg, row.Subject, newCountry("DE", at))
-			f := onlyIncident(t, observeMailboxSignal(cfg, row.Subject, newCountry("BR", at)))
+			f := onlyIncident(t, observeMailboxSignal(cfg, row.Subject, newCountrySend("BR", at)))
 			if !strings.Contains(f.Message+" "+f.Details, tc.want) || tc.err != nil && strings.Contains(f.Details, "Suspended tab") {
 				t.Errorf("incorrect response: %+v", f)
 			}
@@ -437,7 +455,7 @@ func TestMailboxEvidence_HighVolumeExemptsOnlySendingPatterns(t *testing.T) {
 		}
 	}
 	observeMailboxSignal(cfg, mailbox, newCountry("DE", at))
-	onlyIncident(t, observeMailboxSignal(cfg, mailbox, newCountry("BR", at)))
+	onlyIncident(t, observeMailboxSignal(cfg, mailbox, newCountrySend("BR", at)))
 }
 
 func TestMailboxEvidence_StalwartResolvesOnlyForLiveIncidents(t *testing.T) {
@@ -448,7 +466,7 @@ func TestMailboxEvidence_StalwartResolvesOnlyForLiveIncidents(t *testing.T) {
 	mailbox := "real@victim.example"
 	at := time.Now()
 	observeMailboxSignal(cfg, mailbox, newCountry("DE", at))
-	onlyIncident(t, observeMailboxSignal(cfg, mailbox, newCountry("BR", at)))
+	onlyIncident(t, observeMailboxSignal(cfg, mailbox, newCountrySend("BR", at)))
 	if *clients != 0 {
 		t.Fatalf("read-only evidence made %d mail server requests", *clients)
 	}
@@ -464,7 +482,7 @@ func TestMailboxEvidence_LaterCountrySightingsFormPair(t *testing.T) {
 			t.Fatalf("observations outside a day reported %+v", got)
 		}
 	}
-	onlyIncident(t, observeMailboxSignal(cfg, mailbox, newCountry("BR", at.Add(-2*24*time.Hour))))
+	onlyIncident(t, observeMailboxSignal(cfg, mailbox, newCountrySend("BR", at.Add(-2*24*time.Hour))))
 }
 
 func TestMailboxEvidence_RedirectBetweenForeignLogins(t *testing.T) {
@@ -498,7 +516,7 @@ func TestMailboxEvidence_ReleaseAdviceRequiresStoredSuspension(t *testing.T) {
 	}})
 	cfg, at := eximAutoHoldConfig(), time.Now()
 	observeMailboxSignal(cfg, row.Subject, newCountry("DE", at))
-	f := onlyIncident(t, observeMailboxSignal(cfg, row.Subject, newCountry("BR", at)))
+	f := onlyIncident(t, observeMailboxSignal(cfg, row.Subject, newCountrySend("BR", at)))
 	if !strings.Contains(f.Message, "Suspended") || !strings.Contains(f.Details, "action log") || strings.Contains(f.Details, "Suspended tab") {
 		t.Errorf("unrecorded restriction: %+v", f)
 	}
@@ -512,7 +530,7 @@ func TestMailboxEvidence_ReleasePredatingLedger(t *testing.T) {
 	row.ReleasedAt = &at
 	putRows(t, db, row)
 	observeMailboxSignal(cfg, row.Subject, newCountry("DE", at))
-	if got := observeMailboxSignal(cfg, row.Subject, newCountry("BR", time.Now())); len(got) != 0 {
+	if got := observeMailboxSignal(cfg, row.Subject, newCountrySend("BR", time.Now())); len(got) != 0 {
 		t.Fatalf("used evidence from before the stored release: %+v", got)
 	}
 }

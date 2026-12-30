@@ -118,3 +118,26 @@ func TestMailboxEvidencePruneIsolatesDamagedRow(t *testing.T) {
 		t.Fatal("prune lost damaged ledger")
 	}
 }
+
+// A row written before sends were marked reads as a login and stays readable.
+func TestMailboxSignalWithoutSendMarker(t *testing.T) {
+	db := openTestDB(t)
+	const old = `{"signals":[{"kind":"new_country","key":"DE","first":"2026-01-02T03:04:05Z","last":"2026-01-02T03:04:05Z","count":1,"detail":"authenticated send from DE"}]}`
+	if err := db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(mailboxEvidenceBucket)).Put([]byte("a@host.example"), []byte(old))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sent := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
+	if _, err := db.UpdateMailboxEvidence("a@host.example", func(e *MailboxEvidence) {
+		if len(e.Signals) != 1 || e.Signals[0].Key != "DE" || !e.Signals[0].LastSend.IsZero() {
+			t.Fatalf("old row = %+v, want one sign without a send", e)
+		}
+		e.Signals[0].LastSend = sent
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := db.GetMailboxEvidence("a@host.example"); err != nil || !e.Signals[0].LastSend.Equal(sent) {
+		t.Fatalf("stored send = %+v, %v", e, err)
+	}
+}

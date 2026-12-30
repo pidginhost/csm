@@ -186,7 +186,7 @@ func TestMailboxEvidenceRevokesStanding(t *testing.T) {
 			earnStanding(t, s, "198.51.100.1", box)
 			at := time.Now()
 			observeMailboxSignal(cfg, box, newCountry("DE", at.Add(-3*time.Hour)))
-			onlyIncident(t, observeMailboxSignal(cfg, box, newCountry("BR", at)))
+			onlyIncident(t, observeMailboxSignal(cfg, box, newCountrySend("BR", at)))
 			if hasRow(s, standingIP, box) || hasRow(s, "198.51.100.1", box) {
 				t.Fatal("a mailbox CSM declared compromised kept its standing")
 			}

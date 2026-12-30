@@ -13,6 +13,15 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
 
+### Changed
+
+- CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
+
+### Fixed
+
+- Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
+- Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
+
 ### Security
 
 - With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
