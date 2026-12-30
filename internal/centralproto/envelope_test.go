@@ -27,7 +27,7 @@ type envelopeVector struct {
 }
 
 func TestEnvelopeVectors(t *testing.T) {
-	for _, name := range []string{"envelope-v2", "envelope-v2-list"} {
+	for _, name := range []string{"envelope-v2", "envelope-v2-list", "envelope-v2-register", "envelope-v2-key"} {
 		t.Run(name, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(vectorsDir, name+".json"))
 			if err != nil {
