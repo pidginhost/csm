@@ -5,6 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"net/textproto"
+	"unicode/utf8"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // ErrInvalidEnvelope is returned for an envelope that cannot be encoded.
@@ -45,6 +49,11 @@ func (e Envelope) Canonical() ([]byte, error) {
 			return nil, ErrInvalidEnvelope
 		}
 		size += 4 + len(f)
+	}
+	// The nonce must reach the verifier unchanged. HTTP trims outer whitespace.
+	if e.Nonce == "" || !utf8.ValidString(e.Nonce) || !httpguts.ValidHeaderFieldValue(e.Nonce) ||
+		textproto.TrimString(e.Nonce) != e.Nonce {
+		return nil, ErrInvalidEnvelope
 	}
 	buf := make([]byte, 0, size)
 	for _, f := range fields {
