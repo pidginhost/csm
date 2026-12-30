@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
@@ -53,18 +54,24 @@ func MigrateWPCronCrontabs(cfg *config.Config) (int, *alert.Finding) {
 				// WP-Cron finding, even after that finding has cleared.
 				f := alert.Finding{Check: "perf_wp_cron", FilePath: filepath.Join(docroot, "wp-config.php")}
 				var rulesErr error
+				opts.preview = ResponseDryRun(cfg)
 				opts.mayChange = func() bool {
 					var suppressed bool
 					suppressed, rulesErr = state.SuppressedAt(suppressionDir(cfg), f)
-					return rulesErr == nil && !suppressed
+					return rulesErr == nil && !suppressed && (opts.preview || !ResponseDryRun(cfg))
 				}
 				installed, err := installUserWPCron(owner, docroot, opts)
 				if rulesErr != nil {
 					return upgraded, SuppressionsPause(cfg, rulesErr, []alert.Finding{f})
 				}
-				if err == nil && installed {
-					upgraded++
+				if err != nil || !installed {
+					continue
 				}
+				if opts.preview {
+					RecordPreview(actionlog.Record{Op: "respond.fix_wp_cron", Target: f.FilePath, Reason: f.Check + ": would have updated the system cron job of " + owner, FindingID: alert.FindingID(f)})
+					continue
+				}
+				upgraded++
 			}
 		}
 	}

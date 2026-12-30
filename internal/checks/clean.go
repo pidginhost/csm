@@ -169,7 +169,7 @@ func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBind
 		audit.rec.Result = actionlog.Refused
 		result.Refused = true
 		result.Error = refusal.Error()
-		if errors.Is(refusal, errCleanLeavesNothing) || errors.Is(refusal, errHidesCreatedAdmin) {
+		if removesWholeFile(refusal) {
 			result.WholeFile = true
 			result.wholeFileInfo = target.Info
 			result.wholeFileContent = data
@@ -205,6 +205,10 @@ func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBind
 }
 
 var errCleanLeavesNothing = errors.New("cleaning would leave nothing of the file - quarantine it whole instead")
+
+func removesWholeFile(refusal error) bool {
+	return errors.Is(refusal, errCleanLeavesNothing) || errors.Is(refusal, errHidesCreatedAdmin)
+}
 
 // cleanedContent is surgicalClean for the file at path. WordPress deactivates
 // a plugin whose file is gone, so a backdoor plugin can go whole. A theme or
@@ -323,23 +327,28 @@ func keptCodeNeedsReview(content string, keptBlock bool) bool {
 // PreviewCleanInfectedFile shows the change CleanInfectedFile would make to
 // path as a unified diff. It writes no backup, file or action record.
 func PreviewCleanInfectedFile(path string) (string, error) {
-	target, err := openCleanTarget(path)
-	if err != nil {
-		return "", fmt.Errorf("cannot read file: %w", err)
-	}
-	defer target.Close()
-	data, err := target.readForClean()
+	path, data, err := readCleanTarget(path)
 	if err != nil {
 		return "", err
 	}
 	if previewTooLarge(data) {
 		return "", errPreviewTooLarge
 	}
-	content, _, err := cleanedContent(target.Path, data)
+	content, _, err := cleanedContent(path, data)
 	if err != nil {
 		return "", err
 	}
-	return renderChangeDiff(target.Path, data, []byte(content))
+	return renderChangeDiff(path, data, []byte(content))
+}
+
+func readCleanTarget(path string) (string, []byte, error) {
+	target, err := openCleanTarget(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("cannot read file: %w", err)
+	}
+	defer target.Close()
+	data, err := target.readForClean()
+	return target.Path, data, err
 }
 
 func (t *cleanTarget) readForClean() ([]byte, error) {

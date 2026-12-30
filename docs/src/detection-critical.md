@@ -57,7 +57,7 @@ Together these mean that a web request started the process and it outlived the r
 
 | Process | Severity | Response |
 |---------|----------|----------|
-| A shell | Critical. This is the loop shape a webshell leaves behind. | With `kill_processes` on, CSM stops it together with its shell parents of the same account. |
+| A shell | Critical. This is the loop shape a webshell leaves behind. | With `kill_processes` on and dry run off, CSM stops it together with its shell parents of the same account. |
 | Anything else, such as a site's PHP worker or an image job | Warning for review | Never stopped on this evidence. |
 
 CSM stops the shell under the rules for loops that write back a removed file; see [Auto-Response](auto-response.md). It does not stop the shell when a terminal or an SSH, cron or cPanel session is in its ancestry.

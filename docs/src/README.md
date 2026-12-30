@@ -24,7 +24,7 @@ Platform-specific checks skip when their required panel or service is absent. Th
 
 ## Safety model
 
-Auto-response is off by default. Automatic IP blocking has a dry-run default. File, process, mail, and BPF actions have their own gates.
+Auto-response is off by default. Once enabled it starts in dry run, which records IP, file, process, database and mailbox actions without making them. BPF enforcement and PHP relay freezing have their own dry run.
 
 Three more safeguards apply:
 

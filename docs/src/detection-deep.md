@@ -101,7 +101,7 @@ With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.
 | A cleared value | High | Commented out with `csm-shield-off`. | Put back |
 | Any other file, including a file set through `PHP_VALUE` | High | Commented out with `csm-shield-blocked`. | Stays commented out |
 
-The response runs with `auto_response.enabled` and `auto_response.clean_htaccess`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting for every installed PHP version. It follows linked directories and ignores a version only when it can confirm removal.
+The response runs with `auto_response.enabled` and `auto_response.clean_htaccess` on and `auto_response.dry_run: false`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting for every installed PHP version. It follows linked directories and ignores a version only when it can confirm removal.
 
 Each running PHP-FPM master for a supported installation must have started after the Shield setting was written. This applies even if the installation has since been deleted. Unrelated services such as cPanel's own PHP-FPM do not count. If the process scan is incomplete, existing plugin entries remain available to other PHP versions. Run `csm doctor` to check coverage.
 
@@ -115,7 +115,7 @@ The response has its own hourly budget with the same limits as automatic quarant
 
 ##### Locking the setting
 
-`csm enable --php-shield` can make PHP ignore every site setting that would replace the Shield. It does so only with `auto_response.enabled` and `auto_response.clean_htaccess` on, outside observe mode.
+`csm enable --php-shield` can make PHP ignore every site setting that would replace the Shield. It does so only with `auto_response.enabled` and `auto_response.clean_htaccess` on, outside observe mode. Dry run does not hold this command.
 
 | PHP handler | Effect |
 |-------------|--------|
@@ -134,13 +134,13 @@ Run `csm enable --php-shield` after upgrading to apply the lock. A script update
 
 CSM registers only plugins that apply to the whole directory. It lists settings it cannot keep and continues with the other sites. Running the command again keeps existing registrations that still qualify and applies the same account limit. If registration fails, existing locks stay in place.
 
-A security plugin installed later starts loading once CSM has seen its setting and switched it off. On a host with only the Apache PHP module and no supported PHP ini directory, CSM cannot register extra plugins automatically. Use an unconditional `.htaccess` setting. For plugins over the limit, reduce the number of settings or raise the account limit. Run `csm enable --php-shield` again to register new or deferred plugins. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
+A security plugin installed later starts loading once CSM has seen its setting and switched it off. In dry run CSM leaves the setting alone, so the plugin does not load until you run `csm enable --php-shield` again, and `csm doctor` warns about it. On a host with only the Apache PHP module and no supported PHP ini directory, CSM cannot register extra plugins automatically. Use an unconditional `.htaccess` setting. For plugins over the limit, reduce the number of settings or raise the account limit. Run `csm enable --php-shield` again to register new or deferred plugins. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
 
 To let sites use their own setting again, turn either option off and run `csm enable --php-shield`, or disable the Shield. Unlocking drops registrations for active site settings. The Shield still loads plugins whose settings CSM switched off. Uninstall leaves files that CSM only registered untouched.
 
 #### Automatic .htaccess cleaning
 
-Automatic cleaning runs only when `auto_response.enabled` and `auto_response.clean_htaccess` are on. It acts on scan findings and on realtime findings. Observe mode changes nothing.
+Automatic cleaning runs only when `auto_response.enabled` and `auto_response.clean_htaccess` are on and `auto_response.dry_run` is `false`. It acts on scan findings and on realtime findings. Observe mode changes nothing.
 
 - It acts on the per-pattern findings and on `htaccess_handler_abuse`. That finding is a handler mapping for a file extension that no site uses.
 - It removes only the directives of those findings. Directives flagged only by a suppressed check stay in place.

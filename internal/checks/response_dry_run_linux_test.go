@@ -1,0 +1,1024 @@
+//go:build linux
+
+package checks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+const (
+	quarantineOp = "respond.quarantine_file"
+	cleanOp      = "respond.clean_file"
+)
+
+// heldSettings are the two ways a host is in dry run.
+var heldSettings = map[string]*bool{"omitted": nil, "true": new(true)}
+
+// dryRunSink collects action records and forgets the previews and pending
+// database findings of earlier tests.
+func dryRunSink(t *testing.T) *recordingSink {
+	t.Helper()
+	previews, pending := responsePreviews, previewedDatabase.keys
+	responsePreviews, previewedDatabase.keys = newResponsePreviewMemory(time.Now), map[string]bool{}
+	t.Cleanup(func() { responsePreviews, previewedDatabase.keys = previews, pending })
+	return withActionSink(t)
+}
+
+func goLive(cfg *config.Config) { cfg.AutoResponse.DryRun = new(false) }
+
+// fileDryRun is one file a responder would change.
+type fileDryRun struct {
+	cfg     *config.Config
+	path    string
+	op      string
+	finding alert.Finding
+	respond func([]alert.Finding) (actions []alert.Finding, fixedKeys []string)
+}
+
+func batchQuarantine(cfg *config.Config) func([]alert.Finding) ([]alert.Finding, []string) {
+	return func(fs []alert.Finding) ([]alert.Finding, []string) { return AutoQuarantineFiles(cfg, fs), nil }
+}
+
+func inlineAction(qPath string, moved bool, paused *alert.Finding) ([]alert.Finding, []string) {
+	var actions []alert.Finding
+	if moved || qPath != "" {
+		actions = append(actions, alert.Finding{Check: "auto_response", RemediationStatus: "quarantined"})
+	}
+	if paused != nil {
+		actions = append(actions, *paused)
+	}
+	return actions, nil
+}
+
+func fileDryRunCases() map[string]func(*testing.T) fileDryRun {
+	const infected = "<?php\n@include('/tmp/payload.php');\necho 'site';\n"
+	batch := func(name, body, check, op string) func(*testing.T) fileDryRun {
+		return func(t *testing.T) fileDryRun {
+			cfg, homes := fileResponseFixture(t, "")
+			f := responseFile(t, homes, "alice", name, []byte(body))
+			f.Check = check
+			return fileDryRun{cfg, f.FilePath, op, f, batchQuarantine(cfg)}
+		}
+	}
+	return map[string]func(*testing.T) fileDryRun{
+		"batch quarantine": batch("source.bin", "test evidence", "backdoor_binary", quarantineOp),
+		"plugin clean":     batch("wp-content/plugins/example/main.php", infected, "backdoor_binary", cleanOp),
+		"whole file":       batch("wp-content/plugins/example/includes/index.php", wholeFileShell, "obfuscated_php", quarantineOp),
+		"restored file": func(t *testing.T) fileDryRun {
+			d := batch("restore.php", "previously removed content", RemovedFileRestoredCheck, quarantineOp)(t)
+			snapshot := actionlog.Stat(d.path)
+			rememberRemovedFile(d.path, snapshot.Digest, snapshot.Size, "quarantine")
+			d.finding = restoredFinding(d.path)
+			return d
+		},
+		"yara quarantine": func(t *testing.T) fileDryRun {
+			cfg, homes := fileResponseFixture(t, "")
+			body := yaraScript(t, 2048)
+			path := responseFile(t, homes, "alice", "kit.php", body).FilePath
+			return fileDryRun{cfg, path, quarantineOp, testYARAFinding(t, acceptedYARAMatch(), path, body, hashBytes(body)), batchQuarantine(cfg)}
+		},
+		"yara clean": func(t *testing.T) fileDryRun {
+			cfg, homes := fileResponseFixture(t, "")
+			body := injectedYARAPlugin(t)
+			path := responseFile(t, homes, "alice", "wp-content/plugins/example/main.php", body).FilePath
+			return fileDryRun{cfg, path, cleanOp, testYARAFinding(t, acceptedYARAMatch(), path, body, hashBytes(body)), batchQuarantine(cfg)}
+		},
+		"inline signature": func(t *testing.T) fileDryRun {
+			cfg, homes := fileResponseFixture(t, "")
+			f := realtimeDropper(t, responseFile(t, homes, "alice", "drop.php", nil).FilePath)
+			f.RealtimeFileResponse = new(atomic.Bool)
+			data, err := os.ReadFile(f.FilePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fileDryRun{cfg, f.FilePath, quarantineOp, f, func(fs []alert.Finding) ([]alert.Finding, []string) {
+				return inlineAction(InlineQuarantineGatedIdentified(cfg, &fs[0], f.FilePath, data, nil))
+			}}
+		},
+		"inline yara": func(t *testing.T) fileDryRun {
+			cfg, homes := fileResponseFixture(t, "")
+			body := yaraScript(t, 2048)
+			path := responseFile(t, homes, "alice", "kit.php", body).FilePath
+			f := testYARAFinding(t, acceptedYARAMatch(), path, body, hashBytes(body))
+			f.Check, f.RealtimeFileResponse = "yara_match_realtime", new(atomic.Bool)
+			return fileDryRun{cfg, path, quarantineOp, f, func(fs []alert.Finding) ([]alert.Finding, []string) {
+				return inlineAction(InlineQuarantineGatedIdentified(cfg, &fs[0], path, body, nil))
+			}}
+		},
+		"inline confirmed php": func(t *testing.T) fileDryRun {
+			cfg, homes := fileResponseFixture(t, "")
+			f := responseFile(t, homes, "alice", "shell.php", []byte(confirmedShell))
+			f.Check, f.RealtimeFileResponse = "webshell_content_realtime", new(atomic.Bool)
+			info, err := os.Lstat(f.FilePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fileDryRun{cfg, f.FilePath, quarantineOp, f, func(fs []alert.Finding) ([]alert.Finding, []string) {
+				return inlineAction(InlineQuarantineConfirmedPHPGatedIdentified(cfg, &fs[0], f.FilePath, []byte(confirmedShell), info))
+			}}
+		},
+		"htaccess directive": func(t *testing.T) fileDryRun {
+			cfg, homes := restoreFileResponseFixture(t, "")
+			t.Cleanup(SetHtaccessBackupDirForTest(filepath.Join(quarantineDir, "pre_clean")))
+			path := responseFile(t, homes, "alice", ".htaccess", []byte("Options -Indexes\nSecRuleEngine Off\n")).FilePath
+			findings, _ := AuditHtaccessFile(path)
+			if len(findings) == 0 {
+				t.Fatal("fixture raised no finding")
+			}
+			return fileDryRun{cfg, path, cleanOp, findings[0], func(fs []alert.Finding) ([]alert.Finding, []string) {
+				return AutoCleanHtaccess(cfg, fs), nil
+			}}
+		},
+		"htaccess restored": func(t *testing.T) fileDryRun {
+			cfg, homes := restoreFileResponseFixture(t, "")
+			t.Cleanup(SetHtaccessBackupDirForTest(filepath.Join(quarantineDir, "pre_clean")))
+			content := []byte("Options -Indexes\nSecRuleEngine Off\n")
+			path := responseFile(t, homes, "alice", ".htaccess", content).FilePath
+			if result := (SiteTarget{}).CleanHtaccessFile(path); !result.Success {
+				t.Fatal(result.Error)
+			}
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return fileDryRun{cfg, path, cleanOp, restoredFinding(path), batchQuarantine(cfg)}
+		},
+		"shell startup file": shellLoaderDryRun("shell_startup_backdoor"),
+		"crontab":            shellLoaderDryRun("suspicious_crontab"),
+		"shield override": func(t *testing.T) fileDryRun {
+			cfg, ini, list, f := shieldResponseFixture(t, "")
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("prelude list: %s", list)
+				}
+			})
+			return fileDryRun{cfg, ini, cleanOp, f, func(fs []alert.Finding) ([]alert.Finding, []string) {
+				return AutoNeutralizeShieldOverrides(cfg, fs)
+			}}
+		},
+	}
+}
+
+func shellLoaderDryRun(check string) func(*testing.T) fileDryRun {
+	return func(t *testing.T) fileDryRun {
+		home, spool := shellTestDir(t), shellTestDir(t)
+		restoreQuarantineDir(t)
+		withShellCleanRoots(t, home, spool)
+		htaccessBackupDirRoot = filepath.Join(quarantineDir, "pre_clean")
+		path := filepath.Join(home, "alice", ".bashrc")
+		if check == "suspicious_crontab" {
+			path = filepath.Join(spool, "alice")
+		}
+		writeShellTestFile(t, path, testLoaderMarker+"\nMAILTO=\"\"\n", 0o600)
+		cfg := shellCleanConfig(t)
+		return fileDryRun{cfg, path, cleanOp, alert.Finding{Check: check, Severity: alert.Critical, FilePath: path}, func(fs []alert.Finding) ([]alert.Finding, []string) {
+			return AutoCleanShellLoaders(cfg, fs), nil
+		}}
+	}
+}
+
+// hostState is every byte a file response can write: the site tree, the
+// quarantine, the budgets with the Shield records, and the prelude list.
+func (d fileDryRun) hostState(t *testing.T) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, dir := range []string{filepath.Dir(d.path), quarantineDir, d.cfg.StatePath, filepath.Dir(shieldPreludeListPath)} {
+		if exists(dir) {
+			maps.Copy(out, treeState(t, dir))
+		} else {
+			out[dir] = "absent"
+		}
+	}
+	info, err := os.Lstat(d.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out["target"] = fmt.Sprint(info.Mode(), info.ModTime(), fileResponseIdentity(info))
+	return out
+}
+
+func requirePreview(t *testing.T, records []actionlog.Record, op, target string) actionlog.Record {
+	t.Helper()
+	if len(records) != 1 {
+		t.Fatalf("records = %+v, want one preview", records)
+	}
+	rec := records[0]
+	if rec.Result != actionlog.DryRun || rec.Op != op || rec.Target != target || rec.Reason == "" || rec.Error != "" {
+		t.Fatalf("record = %+v, want a dry run of %s on %s with a reason", rec, op, target)
+	}
+	return rec
+}
+
+func TestDryRunFileResponsesChangeNothingUntilLive(t *testing.T) {
+	for name, setup := range fileDryRunCases() {
+		for setting, value := range heldSettings {
+			t.Run(name+"/"+setting, func(t *testing.T) {
+				d := setup(t)
+				d.cfg.AutoResponse.DryRun = value
+				sink := dryRunSink(t)
+				before := d.hostState(t)
+				findings := []alert.Finding{d.finding}
+
+				// A scan, then alert delivery of the same report, then the next scan.
+				for range 2 {
+					if actions, fixed := d.respond(findings); len(actions) != 0 || len(fixed) != 0 {
+						t.Fatalf("dry run returned actions %+v and fixed keys %v", actions, fixed)
+					}
+				}
+				if actions, _ := d.respond([]alert.Finding{d.finding}); len(actions) != 0 {
+					t.Fatalf("the next scan acted: %+v", actions)
+				}
+
+				if after := d.hostState(t); !maps.Equal(before, after) {
+					t.Fatalf("dry run changed the host from\n%v\nto\n%v", before, after)
+				}
+				if findings[0].AutoFileResponseEvaluated || findings[0].RemediationStatus != "" {
+					t.Error("a preview marked the finding as handled")
+				}
+				if event := d.finding.RealtimeFileResponse; event != nil && event.Load() {
+					t.Error("a preview claimed the write event")
+				}
+				if rec := requirePreview(t, sink.records, d.op, d.path); rec.FindingID != alert.FindingID(d.finding) {
+					t.Errorf("record finding ID = %q, want %q", rec.FindingID, alert.FindingID(d.finding))
+				}
+
+				// The report a preview left open is still acted on after a reload.
+				goLive(d.cfg)
+				actions, _ := d.respond(findings)
+				if len(actions) != 1 || actions[0].Check != "auto_response" {
+					t.Fatalf("live actions = %+v, want one", actions)
+				}
+				if data, err := os.ReadFile(d.path); err == nil && string(data) == before[d.path] {
+					t.Error("the live response left the file as it was")
+				}
+				if !findings[0].AutoFileResponseEvaluated {
+					t.Error("the live response left the finding open")
+				}
+			})
+		}
+	}
+}
+
+func TestLiveFileResponsesWriteNoPreview(t *testing.T) {
+	for name, setup := range fileDryRunCases() {
+		t.Run(name, func(t *testing.T) {
+			d := setup(t)
+			goLive(d.cfg)
+			sink := dryRunSink(t)
+			before, err := os.ReadFile(d.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if actions, _ := d.respond([]alert.Finding{d.finding}); len(actions) != 1 {
+				t.Fatalf("actions = %+v, want one", actions)
+			}
+			if after, err := os.ReadFile(d.path); err == nil && string(after) == string(before) {
+				t.Error("the file was left as it was")
+			}
+			for _, rec := range sink.records {
+				if rec.Result == actionlog.DryRun {
+					t.Errorf("live response recorded a dry run: %+v", rec)
+				}
+			}
+		})
+	}
+}
+
+// A reload to dry run stops work that is already on its way, including an
+// attempt waiting for its budget reservation.
+func TestReloadToDryRunStopsPendingFileResponses(t *testing.T) {
+	for name, setup := range fileDryRunCases() {
+		for _, when := range []string{"before", "during admission"} {
+			t.Run(name+"/"+when, func(t *testing.T) {
+				d := setup(t)
+				goLive(d.cfg)
+				prev := config.Active()
+				t.Cleanup(func() { config.SetActive(prev) })
+				live := *d.cfg
+				config.SetActive(&live)
+				held := live
+				held.AutoResponse.DryRun = nil
+				before := d.hostState(t)
+				write := writeFileResponseState
+				if when == "before" {
+					config.SetActive(&held)
+				} else {
+					t.Cleanup(func() { writeFileResponseState = write })
+					writeFileResponseState = func(path string, mode os.FileMode, v any) error {
+						config.SetActive(&held)
+						return write(path, mode, v)
+					}
+				}
+				findings := []alert.Finding{d.finding}
+				actions, fixed := d.respond(findings)
+				if len(actions) != 0 || len(fixed) != 0 || findings[0].AutoFileResponseEvaluated {
+					t.Errorf("actions = %+v, fixed = %v, evaluated = %t", actions, fixed, findings[0].AutoFileResponseEvaluated)
+				}
+				if event := d.finding.RealtimeFileResponse; event != nil && event.Load() {
+					t.Error("the write event stayed claimed")
+				}
+				for _, bucket := range []fileResponseBucket{quarantineResponseBucket, shieldResponseBucket} {
+					st, err := readFileResponseState(filepath.Join(d.cfg.StatePath, bucket.state), time.Now())
+					if err != nil || len(st.Attempts) != 0 {
+						t.Errorf("%s keeps %+v, %v; want the reservation released", bucket.state, st, err)
+					}
+				}
+				after := d.hostState(t)
+				if after[d.path] != before[d.path] || after["target"] != before["target"] || after[quarantineDir] != before[quarantineDir] {
+					t.Error("the file or the quarantine changed")
+				}
+
+				writeFileResponseState = write
+				config.SetActive(&live)
+				if actions, _ := d.respond(findings); len(actions) != 1 {
+					t.Errorf("after going live again: %+v, want one action", actions)
+				}
+			})
+		}
+	}
+}
+
+func TestDryRunSkipsPathsTheLiveResponseRefuses(t *testing.T) {
+	for name, setup := range fileDryRunCases() {
+		t.Run(name, func(t *testing.T) {
+			d := setup(t)
+			d.cfg.AutoResponse.DryRun = nil
+			sink := dryRunSink(t)
+			withSiteWriteAccess(t, func() error { return syscall.EROFS })
+			if actions, _ := d.respond([]alert.Finding{d.finding}); len(actions) != 0 {
+				t.Errorf("actions = %+v, want none", actions)
+			}
+			if len(sink.records) != 0 {
+				t.Errorf("records = %+v for a read-only directory", sink.records)
+			}
+		})
+	}
+}
+
+func TestDryRunFileResponsesHonorSwitchesAndSuppressions(t *testing.T) {
+	for name, setup := range fileDryRunCases() {
+		for _, why := range []string{"response off", "switches off", "observe", "muted", "unreadable rules"} {
+			t.Run(name+"/"+why, func(t *testing.T) {
+				d := setup(t)
+				d.cfg.AutoResponse.DryRun = nil
+				switch why {
+				case "response off":
+					d.cfg.AutoResponse.Enabled = false
+				case "switches off":
+					d.cfg.AutoResponse.QuarantineFiles, d.cfg.AutoResponse.CleanHtaccess = false, false
+				case "observe":
+					d.cfg.Mode = config.ModeObserve
+				case "muted":
+					rules := []state.SuppressionRule{{Check: d.finding.Check}}
+					if err := storeForConfig(t, d.cfg).SaveSuppressions(rules); err != nil {
+						t.Fatal(err)
+					}
+				case "unreadable rules":
+					if err := os.WriteFile(filepath.Join(d.cfg.StatePath, "suppressions.json"), []byte("{"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				sink := dryRunSink(t)
+				findings := []alert.Finding{d.finding}
+				actions, _ := d.respond(findings)
+				if len(sink.records) != 0 || findings[0].AutoFileResponseEvaluated {
+					t.Errorf("records = %+v, evaluated = %t", sink.records, findings[0].AutoFileResponseEvaluated)
+				}
+				if why != "unreadable rules" && len(actions) != 0 {
+					t.Errorf("actions = %+v, want none", actions)
+				}
+			})
+		}
+	}
+}
+
+// The cleaner's own refusals are not previewed: a live run leaves such a file.
+func TestDryRunRecordsNothingForAFileTheCleanerRefuses(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	cfg.AutoResponse.DryRun = nil
+	f := responseFile(t, homes, "alice", "wp-content/plugins/example/main.php", []byte("<?php\necho 'site';\n"))
+	sink := dryRunSink(t)
+	for range 2 {
+		if actions := AutoQuarantineFiles(cfg, []alert.Finding{f}); len(actions) != 0 || len(sink.records) != 0 {
+			t.Fatalf("actions = %+v, records = %+v", actions, sink.records)
+		}
+	}
+	// New content at the same path gets its own judgement.
+	infected := "<?php\n@include('/tmp/payload.php');\necho 'site';\n"
+	if err := os.WriteFile(f.FilePath, []byte(infected), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	AutoQuarantineFiles(cfg, []alert.Finding{f})
+	requirePreview(t, sink.records, cleanOp, f.FilePath)
+	assertResponseFile(t, f.FilePath, []byte(infected))
+}
+
+func TestDryRunSkipsChangedContent(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	cfg.AutoResponse.DryRun = nil
+	body := yaraScript(t, 2048)
+	path := responseFile(t, homes, "alice", "kit.php", body).FilePath
+	f := testYARAFinding(t, acceptedYARAMatch(), path, body, hashBytes(body))
+	if err := os.WriteFile(path, yaraScript(t, 2048), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := dryRunSink(t)
+	AutoQuarantineFiles(cfg, []alert.Finding{f})
+	if len(sink.records) != 0 {
+		t.Fatalf("records = %+v for content the rule never judged", sink.records)
+	}
+}
+
+// An operator asks for these by hand, so the dry run of automatic response
+// does not hold them.
+func TestManualFileActionsIgnoreDryRun(t *testing.T) {
+	cfg, homes := restoreFileResponseFixture(t, "")
+	cfg.AutoResponse.DryRun = nil
+	prev := config.Active()
+	config.SetActive(cfg)
+	t.Cleanup(func() { config.SetActive(prev) })
+	t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
+	withFixPermissionsAllowedRoots(t, homes)
+
+	infected := responseFile(t, homes, "alice", "main.php", []byte("<?php\n@include('/tmp/payload.php');\necho 'site';\n")).FilePath
+	if res := CleanInfectedFile(infected); !res.Cleaned {
+		t.Errorf("manual clean = %+v", res)
+	}
+	htaccess := responseFile(t, homes, "alice", ".htaccess", []byte("SecRuleEngine Off\nOptions -Indexes\n")).FilePath
+	if res := (SiteTarget{}).CleanHtaccessFile(htaccess); !res.Success {
+		t.Errorf("manual .htaccess clean = %+v", res)
+	}
+	loose := responseFile(t, homes, "alice", "loose.php", []byte("<?php")).FilePath
+	if err := os.Chmod(loose, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if res := (SiteTarget{}).ApplyFix(context.Background(), "world_writable_php", "", "", loose); !res.Success {
+		t.Errorf("manual chmod = %+v", res)
+	}
+	if info, err := os.Stat(loose); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("mode = %v, %v", info.Mode(), err)
+	}
+	moved := responseFile(t, homes, "alice", "shell.php", []byte(confirmedShell))
+	moved.Check = "webshell"
+	if res, eligible := (SiteTarget{}).QuarantineFindingFile(moved); !eligible || !res.Success || exists(moved.FilePath) {
+		t.Errorf("manual quarantine = %+v, eligible = %t", res, eligible)
+	}
+}
+
+func looseFinding(t *testing.T) (*config.Config, alert.Finding) {
+	t.Helper()
+	dir := realTempDir(t)
+	withFixPermissionsAllowedRoots(t, dir)
+	path := filepath.Join(dir, "loose.php")
+	if err := os.WriteFile(path, []byte("<?php"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.EnforcePermissions = true, true
+	return cfg, alert.Finding{Check: "world_writable_php", Severity: alert.High, FilePath: path, Message: "World-writable PHP file"}
+}
+
+func requireMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != want {
+		t.Fatalf("mode of %s = %v, %v; want %o", path, info.Mode(), err, want)
+	}
+}
+
+func TestDryRunPermissions(t *testing.T) {
+	for setting, value := range heldSettings {
+		t.Run(setting, func(t *testing.T) {
+			cfg, f := looseFinding(t)
+			cfg.AutoResponse.DryRun = value
+			sink := dryRunSink(t)
+			for range 2 {
+				if actions, fixed := AutoFixPermissions(cfg, []alert.Finding{f}); len(actions) != 0 || len(fixed) != 0 {
+					t.Fatalf("actions = %+v, fixed = %v", actions, fixed)
+				}
+			}
+			requireMode(t, f.FilePath, 0o666)
+			if rec := requirePreview(t, sink.records, "respond.enforce_permissions", f.FilePath); !strings.Contains(rec.Reason, "666") {
+				t.Errorf("reason = %q, want the old mode", rec.Reason)
+			}
+
+			goLive(cfg)
+			if actions, fixed := AutoFixPermissions(cfg, []alert.Finding{f}); len(actions) != 1 || !slices.Equal(fixed, []string{f.Key()}) {
+				t.Fatalf("live actions = %+v, fixed = %v", actions, fixed)
+			}
+			requireMode(t, f.FilePath, 0o644)
+			if len(sink.records) != 1 {
+				t.Errorf("records = %+v, want only the preview", sink.records)
+			}
+		})
+	}
+}
+
+func TestDryRunPermissionsWithNothingToFix(t *testing.T) {
+	for _, why := range []string{"already safe", "read-only", "switch off", "muted"} {
+		t.Run(why, func(t *testing.T) {
+			cfg, f := looseFinding(t)
+			switch why {
+			case "already safe":
+				if err := os.Chmod(f.FilePath, 0o640); err != nil {
+					t.Fatal(err)
+				}
+			case "read-only":
+				withSiteWriteAccess(t, func() error { return syscall.EROFS })
+			case "switch off":
+				cfg.AutoResponse.EnforcePermissions = false
+			case "muted":
+				if err := storeForConfig(t, cfg).SaveSuppressions([]state.SuppressionRule{{Check: f.Check}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sink := dryRunSink(t)
+			AutoFixPermissions(cfg, []alert.Finding{f})
+			if len(sink.records) != 0 {
+				t.Fatalf("records = %+v", sink.records)
+			}
+		})
+	}
+}
+
+func TestReloadToDryRunStopsPermissionFix(t *testing.T) {
+	cfg, f := looseFinding(t)
+	goLive(cfg)
+	prev := config.Active()
+	config.SetActive(&config.Config{})
+	t.Cleanup(func() { config.SetActive(prev) })
+	if actions, fixed := AutoFixPermissions(cfg, []alert.Finding{f}); len(actions) != 0 || len(fixed) != 0 {
+		t.Fatalf("actions = %+v, fixed = %v", actions, fixed)
+	}
+	requireMode(t, f.FilePath, 0o666)
+}
+
+func TestDryRunWPCron(t *testing.T) {
+	for setting, value := range heldSettings {
+		t.Run(setting, func(t *testing.T) {
+			cfgPath, _ := wpCronTestEnv(t, sampleWPConfig)
+			rec := &crontabRecorder{}
+			withMockCmd(t, rec.mock())
+			cfg := wpCronMigrateConfig()
+			cfg.AccountRoots = []string{filepath.Dir(cfgPath)}
+			cfg.AutoResponse.DryRun = value
+			sink := dryRunSink(t)
+			f := wpCronFinding(cfgPath)
+			for range 2 {
+				if actions, fixed := AutoFixWPCron(cfg, []alert.Finding{f}); len(actions) != 0 || len(fixed) != 0 {
+					t.Fatalf("actions = %+v, fixed = %v", actions, fixed)
+				}
+			}
+			assertResponseFile(t, cfgPath, []byte(sampleWPConfig))
+			if rec.installCalls != 0 {
+				t.Fatalf("dry run installed %d crontabs", rec.installCalls)
+			}
+			requirePreview(t, sink.records, "respond.fix_wp_cron", cfgPath)
+
+			goLive(cfg)
+			if actions, fixed := AutoFixWPCron(cfg, []alert.Finding{f}); len(actions) != 1 || len(fixed) != 1 {
+				t.Fatalf("live actions = %+v, fixed = %v", actions, fixed)
+			}
+			if data, _ := os.ReadFile(cfgPath); !wpCronHasActiveDisableDefine(data) || rec.installCalls != 1 {
+				t.Fatalf("live run installed %d crontabs, config %q", rec.installCalls, data)
+			}
+		})
+	}
+}
+
+func TestDryRunWPCronWithNothingToChange(t *testing.T) {
+	cfgPath, docroot := wpCronTestEnv(t, sampleWPConfig)
+	rec := &crontabRecorder{}
+	withMockCmd(t, rec.mock())
+	cfg := wpCronMigrateConfig()
+	cfg.AccountRoots = []string{docroot}
+	goLive(cfg)
+	f := wpCronFinding(cfgPath)
+	if actions, _ := AutoFixWPCron(cfg, []alert.Finding{f}); len(actions) != 1 {
+		t.Fatalf("setup actions = %+v", actions)
+	}
+	rec.existing = rec.lastInstalled
+	cfg.AutoResponse.DryRun = nil
+	sink := dryRunSink(t)
+	if actions, fixed := AutoFixWPCron(cfg, []alert.Finding{f}); len(actions) != 0 || len(fixed) != 0 || len(sink.records) != 0 {
+		t.Fatalf("actions = %+v, fixed = %v, records = %+v", actions, fixed, sink.records)
+	}
+}
+
+func TestReloadToDryRunStopsWPCron(t *testing.T) {
+	cfgPath, docroot := wpCronTestEnv(t, sampleWPConfig)
+	rec := &crontabRecorder{}
+	mock := rec.mock()
+	read := mock.runContextStdout
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	// The reload lands while CSM reads the account's crontab.
+	mock.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		config.SetActive(&config.Config{})
+		return read(ctx, name, args...)
+	}
+	withMockCmd(t, mock)
+	cfg := wpCronMigrateConfig()
+	cfg.AccountRoots = []string{docroot}
+	goLive(cfg)
+	if actions, fixed := AutoFixWPCron(cfg, []alert.Finding{wpCronFinding(cfgPath)}); len(actions) != 0 || len(fixed) != 0 {
+		t.Fatalf("actions = %+v, fixed = %v", actions, fixed)
+	}
+	assertResponseFile(t, cfgPath, []byte(sampleWPConfig))
+	if rec.installCalls != 0 {
+		t.Fatalf("installed %d crontabs after the reload", rec.installCalls)
+	}
+}
+
+func TestDryRunWPCronMigration(t *testing.T) {
+	const docroot = "/home/alice/public_html"
+	legacy := "# CSM WP-Cron " + docroot + "\n*/5 * * * * cd '" + docroot + "' && '/usr/local/bin/php' -d max_execution_time=300 wp-cron.php >/dev/null 2>&1\n"
+	for setting, value := range heldSettings {
+		t.Run(setting, func(t *testing.T) {
+			spool := t.TempDir()
+			withWPCronSpoolDirs(t, spool)
+			if err := os.WriteFile(filepath.Join(spool, "alice"), []byte(legacy), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mock := &migrateCrontabMock{crontabs: map[string]string{"alice": legacy}, installs: map[string]string{}}
+			withMockCmd(t, mock.mock())
+			cfg := wpCronMigrateConfig()
+			cfg.AutoResponse.DryRun = value
+			sink := dryRunSink(t)
+			if n := mustMigrateWPCronCrontabs(t, cfg); n != 0 || len(mock.installs) != 0 {
+				t.Fatalf("dry run upgraded %d, installed %v", n, mock.installs)
+			}
+			requirePreview(t, sink.records, "respond.fix_wp_cron", docroot+"/wp-config.php")
+
+			goLive(cfg)
+			if n := mustMigrateWPCronCrontabs(t, cfg); n != 1 || len(mock.installs) != 1 {
+				t.Fatalf("live run upgraded %d, installed %v", n, mock.installs)
+			}
+			cfg.AutoResponse.DryRun = value
+			sink.records = nil
+			if mustMigrateWPCronCrontabs(t, cfg); len(sink.records) != 0 {
+				t.Fatalf("records = %+v for a current crontab", sink.records)
+			}
+		})
+	}
+}
+
+// startShell runs a copy of the shell outside the system directories, which
+// automatic kill accepts as a target.
+func startShell(t *testing.T) (pid int, exited <-chan struct{}) {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("CSM stops no process of root")
+	}
+	shell, err := os.ReadFile("/bin/sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(realTempDir(t), "worker")
+	if err := os.WriteFile(path, shell, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(path, "-c", "read line")
+	cmd.Args[0] = "sh"
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// CSM stops only a process that clearly started before the finding.
+	time.Sleep(100 * time.Millisecond)
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	return cmd.Process.Pid, done
+}
+
+func requireRunning(t *testing.T, exited <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-exited:
+		t.Fatal("the process was stopped")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func killConfig(t *testing.T) *config.Config {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+	return cfg
+}
+
+func TestDryRunKillSparesProcess(t *testing.T) {
+	for setting, value := range heldSettings {
+		t.Run(setting, func(t *testing.T) {
+			pid, exited := startShell(t)
+			cfg := killConfig(t)
+			cfg.AutoResponse.DryRun = value
+			sink := dryRunSink(t)
+			findings := []alert.Finding{{Check: "suspicious_process", Severity: alert.Critical, PID: pid, Timestamp: time.Now()}}
+			for range 2 {
+				if actions := AutoKillProcesses(context.Background(), cfg, findings); len(actions) != 0 {
+					t.Fatalf("actions = %+v", actions)
+				}
+			}
+			requireRunning(t, exited)
+			if findings[0].AutoProcessResponseEvaluated {
+				t.Error("a preview marked the finding as handled")
+			}
+			rec := requirePreview(t, sink.records, "respond.kill_process", fmt.Sprintf("pid %d", pid))
+			if rec.FindingID != alert.FindingID(findings[0]) || !strings.HasSuffix(rec.ActorDetail, "/worker") {
+				t.Errorf("record = %+v, want the finding and the program", rec)
+			}
+
+			goLive(cfg)
+			if actions := AutoKillProcesses(context.Background(), cfg, findings); len(actions) != 1 || !findings[0].AutoProcessResponseEvaluated {
+				t.Fatalf("live actions = %+v", actions)
+			}
+			select {
+			case <-exited:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the live response left the process running")
+			}
+		})
+	}
+}
+
+func TestReloadToDryRunStopsPendingKill(t *testing.T) {
+	pid, exited := startShell(t)
+	cfg := killConfig(t)
+	goLive(cfg)
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	signal := signalProcess
+	t.Cleanup(func() { signalProcess = signal })
+	signalProcess = func(ctx context.Context, pid int, sig syscall.Signal, verify func() error) error {
+		config.SetActive(&config.Config{})
+		return signal(ctx, pid, sig, verify)
+	}
+	findings := []alert.Finding{{Check: "suspicious_process", Severity: alert.Critical, PID: pid, Timestamp: time.Now()}}
+	if actions := AutoKillProcesses(context.Background(), cfg, findings); len(actions) != 0 || findings[0].AutoProcessResponseEvaluated {
+		t.Fatalf("actions = %+v, evaluated = %t", actions, findings[0].AutoProcessResponseEvaluated)
+	}
+	requireRunning(t, exited)
+}
+
+// A dry run says what CSM would stop. A process it would refuse, or a kernel
+// that cannot pin one, is no answer to that and must not be reported per scan.
+func TestDryRunKillRecordsNoRefusal(t *testing.T) {
+	for _, why := range []string{"root", "no kernel support", "switch off"} {
+		t.Run(why, func(t *testing.T) {
+			sink := dryRunSink(t)
+			calls := withSimulatedProcessSignal(t)
+			proc := &procMock{uid: "1001", exe: "/tmp/evil", uptime: 1000, startTick: 10000}
+			withMockOS(t, proc)
+			cfg := killConfig(t)
+			switch why {
+			case "root":
+				proc.uid = "0"
+			case "no kernel support":
+				signalProcess = func(context.Context, int, syscall.Signal, func() error) error { return syscall.ENOSYS }
+			case "switch off":
+				cfg.AutoResponse.KillProcesses = false
+			}
+			AutoKillProcesses(context.Background(), cfg, []alert.Finding{{Check: "suspicious_process", PID: 4242, Severity: alert.Critical, Timestamp: time.Now()}})
+			if len(sink.records) != 0 || len(calls.signaled) != 0 {
+				t.Fatalf("records = %+v, signals = %v", sink.records, calls.signaled)
+			}
+		})
+	}
+}
+
+// A preview is no stop, so it must not count toward the respawn limit that
+// queues an account scan.
+func TestDryRunDetachedShellCountsNoRespawn(t *testing.T) {
+	withRespawnMemory(t)
+	calls := withSimulatedProcessSignal(t)
+	sink := dryRunSink(t)
+	cfg := killConfig(t)
+	for pid := 4001; pid < 4006; pid++ {
+		withWebProcTable(t, map[int]fakeProc{pid: {ppid: 1, uid: "1001", exe: bashPath}}, map[int][]string{pid: {socketFD(5001)}})
+		findings := CheckDetachedWebProcesses(context.Background(), cfg, nil)
+		if len(findings) != 1 {
+			t.Fatalf("setup: findings = %+v", findings)
+		}
+		if actions := AutoKillProcesses(context.Background(), cfg, findings); len(actions) != 0 {
+			t.Fatalf("actions = %+v", actions)
+		}
+	}
+	if len(calls.signaled) != 0 || len(sink.records) != 5 {
+		t.Fatalf("signals = %v, records = %+v", calls.signaled, sink.records)
+	}
+	if len(detachedRespawns.owners) != 0 {
+		t.Fatalf("previews counted as stops: %+v", detachedRespawns.owners)
+	}
+}
+
+type databaseDryRun struct {
+	writes, drops, previews int
+}
+
+// databaseHost is a site whose option holds an attacker script and whose
+// sessions include a public address.
+func databaseHost(t *testing.T) (*config.Config, *databaseDryRun) {
+	t.Helper()
+	withDatabaseCoverageInstalls(t, map[string]string{
+		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("site"),
+	}, nil)
+	seen := &databaseDryRun{}
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+		switch {
+		case strings.Contains(query, "SELECT option_value"):
+			return []string{`<script src="http://192.0.2.1/payload.js"></script>`}, nil
+		case strings.Contains(query, "SELECT meta_value FROM wp_usermeta"):
+			return []string{`a:1:{s:2:"ip";s:10:"192.0.2.10";}`}, nil
+		case strings.Contains(query, "SELECT user_id, meta_value"):
+			return []string{"1\t" + `a:1:{s:2:"ip";s:10:"192.0.2.10";}`}, nil
+		case !strings.HasPrefix(query, "SELECT "):
+			seen.writes++
+		}
+		return nil, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	withOptionExec(t, func(string, []any) (int64, error) { seen.writes++; return 1, nil })
+	drop := dbDropObjectFn
+	t.Cleanup(func() { dbDropObjectFn = drop })
+	dbDropObjectFn = func(_, _, _, _ string, preview bool, _ *dbWritePolicy) DBCleanResult {
+		if preview {
+			seen.previews++
+		} else {
+			seen.drops++
+		}
+		return DBCleanResult{Success: true}
+	}
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanDatabase = true, true
+	return cfg, seen
+}
+
+func databaseFindings() map[string]alert.Finding {
+	return map[string]alert.Finding{
+		"option":  {Check: "db_options_injection", Severity: alert.High, Message: "database compromise", Details: "Database: site\nOption: injected_option"},
+		"siteurl": {Check: "db_siteurl_hijack", Severity: alert.High, Message: "database compromise", Details: "Database: site\nsiteurl = " + sharedDatabaseScript},
+		"object":  maliciousObjectFinding(),
+	}
+}
+
+func TestDryRunDatabase(t *testing.T) {
+	wantRecords := map[string]int{"option": 2, "siteurl": 1, "object": 1}
+	for name, f := range databaseFindings() {
+		for setting, value := range heldSettings {
+			t.Run(name+"/"+setting, func(t *testing.T) {
+				cfg, seen := databaseHost(t)
+				cfg.AutoResponse.DryRun = value
+				sink := dryRunSink(t)
+				actions := AutoRespondDBMalware(cfg, []alert.Finding{f})
+				if seen.writes != 0 || seen.drops != 0 {
+					t.Fatalf("dry run wrote to the database: %+v", *seen)
+				}
+				// The session addresses are a report, not an action.
+				notices := 1
+				if name == "object" {
+					notices = 0
+				}
+				if len(actions) != notices || notices == 1 && !strings.Contains(actions[0].Details, "192.0.2.10") {
+					t.Fatalf("actions = %+v, want %d session notices", actions, notices)
+				}
+				if len(sink.records) != wantRecords[name] {
+					t.Fatalf("records = %+v, want %d", sink.records, wantRecords[name])
+				}
+				for _, rec := range sink.records {
+					if rec.Op != "respond.database_cleanup" || rec.Result != actionlog.DryRun || rec.Target == "" || rec.Reason == "" || rec.FindingID != alert.FindingID(f) {
+						t.Errorf("record = %+v", rec)
+					}
+				}
+
+				goLive(cfg)
+				AutoRespondDBMalware(cfg, []alert.Finding{f})
+				if seen.writes+seen.drops == 0 {
+					t.Error("the live response changed nothing")
+				}
+				if len(sink.records) != wantRecords[name] {
+					t.Errorf("live run added a preview: %+v", sink.records)
+				}
+			})
+		}
+	}
+}
+
+func TestDryRunDatabaseMutedFindingHasNoPreview(t *testing.T) {
+	for name, f := range databaseFindings() {
+		for _, muted := range []string{"by the caller", "by the current rules"} {
+			t.Run(name+"/"+muted, func(t *testing.T) {
+				cfg, seen := databaseHost(t)
+				if muted == "by the current rules" {
+					if err := storeForConfig(t, cfg).SaveSuppressions([]state.SuppressionRule{{Check: f.Check}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				sink := dryRunSink(t)
+				AutoRespondDBMalwareWithPolicy(cfg, []alert.Finding{f}, func(alert.Finding) bool { return muted != "by the caller" })
+				if len(sink.records) != 0 || *seen != (databaseDryRun{}) {
+					t.Fatalf("records = %+v, calls = %+v", sink.records, *seen)
+				}
+			})
+		}
+	}
+}
+
+// The value the live cleaner would refuse gets no clean preview.
+func TestDryRunDatabaseSkipsRefusedOption(t *testing.T) {
+	cfg, seen := databaseHost(t)
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+		if strings.Contains(query, "SELECT option_value") {
+			return []string{`a:1:{i:0;s:51:"<script src="http://192.0.2.1/payload.js"></script>";}`}, nil
+		}
+		return nil, nil
+	})
+	sink := dryRunSink(t)
+	AutoRespondDBMalware(cfg, []alert.Finding{databaseFindings()["option"]})
+	if len(sink.records) != 0 || seen.writes != 0 {
+		t.Fatalf("records = %+v, writes = %d", sink.records, seen.writes)
+	}
+}
+
+func TestReloadToDryRunStopsDatabaseWrites(t *testing.T) {
+	for name, f := range databaseFindings() {
+		t.Run(name, func(t *testing.T) {
+			cfg, seen := databaseHost(t)
+			goLive(cfg)
+			prev := config.Active()
+			t.Cleanup(func() { config.SetActive(prev) })
+			// The reload lands after the response was planned as live.
+			AutoRespondDBMalwareWithPolicy(cfg, []alert.Finding{f}, func(alert.Finding) bool {
+				config.SetActive(&config.Config{})
+				return true
+			})
+			if seen.writes != 0 || seen.drops != 0 {
+				t.Fatalf("writes after the reload: %+v", *seen)
+			}
+			policy := &dbWritePolicy{cfg: cfg, finding: f}
+			if policy.mayWrite() || policy.paused != nil {
+				t.Errorf("a write is still allowed, or reports a pause: %+v", policy)
+			}
+			var manual *dbWritePolicy
+			if !manual.mayWrite() {
+				t.Error("dry run holds a manual database command")
+			}
+		})
+	}
+}
+
+// Asking for budget can raise a notice and rewrites the state, so dry run must
+// stop before that and not only before the change.
+func TestDryRunAsksForNoFileBudget(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	f := responseFile(t, homes, "alice", "source.bin", []byte("test evidence"))
+	dir, err := os.Lstat(filepath.Dir(f.FilePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Lstat(f.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := func(info os.FileInfo) (*alert.Finding, error) {
+		return runFileResponseAttempt(cfg, quarantineResponseBucket, f.FilePath, info, "alice", false, func() error {
+			return errors.New("applied")
+		})
+	}
+	cfg.AutoResponse.DryRun = nil
+	before := treeState(t, cfg.StatePath)
+	for _, info := range []os.FileInfo{dir, file} {
+		if notice, err := attempt(info); notice != nil || !errors.Is(err, errFileResponseSuppressed) {
+			t.Errorf("notice = %+v, err = %v", notice, err)
+		}
+	}
+	if after := treeState(t, cfg.StatePath); !maps.Equal(before, after) {
+		t.Errorf("dry run wrote state: %v, was %v", after, before)
+	}
+	goLive(cfg)
+	if notice, _ := attempt(dir); notice == nil {
+		t.Error("a live response to a directory raised no notice")
+	}
+}

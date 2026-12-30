@@ -95,6 +95,10 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 		if len(switchOff) == 0 {
 			continue
 		}
+		if ResponseDryRun(cfg) {
+			previewFileResponse(&findings[i], path, info, "respond.clean_file", f.Check, nil)
+			continue
+		}
 		findings[i].AutoFileResponseEvaluated = true
 		key := f.Key()
 		_, account, _ := accountRootOf(path)
@@ -159,6 +163,10 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 			}
 			return errors.New(result.Error)
 		})
+		if ResponseDryRun(cfg) {
+			// The reload may have stopped this attempt.
+			findings[i].AutoFileResponseEvaluated = false
+		}
 		if paused != nil {
 			actions = append(actions, *paused)
 		}

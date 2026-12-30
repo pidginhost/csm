@@ -8,7 +8,7 @@ Two terms recur. Admission is the check an automatic action must pass before it 
 
 These safeguards are in place:
 
-- `auto_response.dry_run` defaults to on.
+- `auto_response.dry_run` defaults to on. It covers blocks, file, process, permission, cron, database and mailbox responses.
 - The scan block path uses the configurable `max_blocks_per_hour` budget. Service restarts use `max_restarts_per_hour`.
 - The virtual-patch mode has a safe default.
 - The verdict callback lets a panel downgrade a block.

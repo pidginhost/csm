@@ -174,6 +174,13 @@ func phpShieldPinDoctorChecks(cfg *config.Config) []DoctorCheck {
 			Message: "accounts can still replace the Shield in " + strings.Join(open, ", "),
 			Fix:     fix,
 		}}
+	case cfg.AutoResponseDryRunEnabled() && len(pinned) > 0:
+		return []DoctorCheck{{
+			Name:    name,
+			Status:  "warn",
+			Message: "site prepend settings are ignored and automatic response is in dry run, so security plugins added since then do not load",
+			Fix:     "set auto_response.dry_run: false, or " + fix + " again after adding a plugin",
+		}}
 	}
 	return []DoctorCheck{{Name: name, Status: "ok", Message: "accounts cannot replace it under PHP-FPM, CGI or LiteSpeed PHP"}}
 }

@@ -318,7 +318,7 @@ func TestRemovedFileRestoredFindingExplainsOriginAndRelease(t *testing.T) {
 		if !strings.Contains(f.Details, want) || !strings.Contains(f.Details, "Quarantine page") || !strings.Contains(f.Details, until) {
 			t.Fatalf("origin %q: details = %q", origin, f.Details)
 		}
-		for _, policy := range []string{"With automatic file quarantine enabled", "each successful removal starts a new seven-day window"} {
+		for _, policy := range []string{"With automatic file quarantine enabled and dry run off", "each successful removal starts a new seven-day window"} {
 			if !strings.Contains(f.Details, policy) {
 				t.Fatalf("details omit response policy %q: %q", policy, f.Details)
 			}

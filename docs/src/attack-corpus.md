@@ -376,7 +376,7 @@ What the corpus does not measure yet:
 - The full scan quarantine step is a copy of the scan job's loop. A change to that loop must be mirrored in the driver.
 - The daemon's batch responders are not driven. See [Batch responders are not driven](#batch-responders-are-not-driven).
 - The `cleaned` remediation is not exercised. See [`cleaned` is not exercised](#cleaned-is-not-exercised).
-- The events path stops before batch response. Inline mail checks use the shipped dry-run setting.
+- The events path stops before batch response. It uses the shipped dry-run setting. The other paths run with dry run off, so their file responses act.
 - Web server access logs, the journal, the PAM listener, the Postfix queue and ModSecurity are not replayed. Failed SSH passwords reach the daemon through the PAM listener, so the events path records them as a gap.
 - Lines without a time zone are read in the local zone. A sample that mixes zoned and unzoned sources therefore depends on the zone the gate runs in, which is UTC in CI.
 - The incident replay correlates every finding a path raised, once per instant. In production the daemon does not correlate a finding it already alerted on again, and responders add findings of their own. Neither is modeled, so a replay can see more sightings and fewer response findings than the host would.

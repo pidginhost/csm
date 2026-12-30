@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Changed
 
 - CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
+- Dry run now also previews file, process, permission, WP-Cron and database responses instead of making the change. To keep them active, set `auto_response.dry_run: false` and reload.
 
 ### Fixed
 

@@ -72,7 +72,7 @@ csm systemd-roots --found-sites
 
 The command only prints. It exits with status 1 and prints no grant when no site needs or can get one.
 
-A grant opens a whole directory: for `/var/www/shop` it is usually `/var/www`. The performance fixes, scan quarantine and restores you start need it. If `auto_response.enabled` and `quarantine_files` are on, it also lets automatic quarantine act anywhere below that directory: CSM moves malicious files to quarantine, and cleans injected code out of PHP files that belong to WordPress, a plugin or a theme.
+A grant opens a whole directory: for `/var/www/shop` it is usually `/var/www`. The performance fixes, scan quarantine and restores you start need it. If `auto_response.enabled` and `quarantine_files` are on and `auto_response.dry_run` is `false`, it also lets automatic quarantine act anywhere below that directory: CSM moves malicious files to quarantine, and cleans injected code out of PHP files that belong to WordPress, a plugin or a theme.
 
 The block below prints the exact file it will install. Review every line before typing `yes`. The block stops if a command fails.
 

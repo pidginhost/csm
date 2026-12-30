@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
@@ -55,6 +56,10 @@ func (p *dbWritePolicy) mayWrite() bool {
 	if p == nil {
 		return true
 	}
+	if !p.stopped && ResponseDryRun(p.cfg) {
+		p.stopped = true
+		rememberDatabasePreview(p.finding)
+	}
 	if !p.stopped {
 		p.stopped, p.paused = readResponseRules(suppressionDir(p.cfg)).suppressed(&p.finding, "")
 	}
@@ -68,6 +73,19 @@ func (p *dbWritePolicy) appendPause(actions []alert.Finding) []alert.Finding {
 	return actions
 }
 
+// previewsDatabase also keeps f for the responder until the host goes live.
+func previewsDatabase(cfg *config.Config, f alert.Finding, remediate bool) bool {
+	if !remediate || !ResponseDryRun(cfg) {
+		return false
+	}
+	rememberDatabasePreview(f)
+	return true
+}
+
+func recordDatabasePreview(f alert.Finding, target, reason string) {
+	RecordPreview(actionlog.Record{Op: "respond.database_cleanup", Target: target, Reason: reason, FindingID: alert.FindingID(f)})
+}
+
 // AutoRespondDBMalwareWithPolicy reports session addresses whether or not it
 // may edit a database or revoke sessions. A caller's policy can veto the
 // response, and the current rules can still stop it after a slow query.
@@ -79,7 +97,11 @@ func AutoRespondDBMalwareWithPolicy(cfg *config.Config, findings []alert.Finding
 	var actions []alert.Finding
 
 	for _, f := range findings {
+		handled := f.Check == "db_options_injection" || f.Check == "db_siteurl_hijack" || maliciousDBObjectKind(f.Check) != ""
 		remediate := canRemediate == nil || canRemediate(f)
+		if handled && previewsDatabase(cfg, f, remediate) {
+			remediate = !skipResponse(cfg, &f, "", &actions)
+		}
 		switch f.Check {
 		case "db_options_injection":
 			acts := handleMaliciousOption(cfg, f, remediate)
@@ -122,6 +144,13 @@ func handleMaliciousDBObject(cfg *config.Config, f alert.Finding) []alert.Findin
 		return nil
 	}
 	if detailKind != kind {
+		return nil
+	}
+
+	if previewsDatabase(cfg, f, true) {
+		if dbDropObjectFn(account, schema, kind, name, true, nil).Success {
+			recordDatabasePreview(f, fmt.Sprintf("%s %s.%s", kind, schema, name), f.Check+": would back up and drop it")
+		}
 		return nil
 	}
 
@@ -278,7 +307,15 @@ func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSit
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active WP session on compromised site, DB: %s", dbName), alert.CauseOf(f)))
 	}
-	if !remediate {
+	preview := previewsDatabase(cfg, f, remediate)
+	if preview {
+		previewSessionRevoke(f, site, suspiciousIPs)
+		if _, refusal := cleanOptionValue(optionName, fullValue); refusal == "" {
+			recordDatabasePreview(f, fmt.Sprintf("option %s in %s.%soptions", optionName, dbName, site.tablePrefix),
+				f.Check+": would remove the script from "+maliciousURL)
+		}
+	}
+	if !remediate || preview {
 		if readErr != nil {
 			actions = append(actions, sessionReadFailure(dbName))
 		}
@@ -378,7 +415,11 @@ func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingS
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active session on hijacked site, DB: %s", dbName), alert.CauseOf(f)))
 	}
-	if !remediate {
+	preview := previewsDatabase(cfg, f, remediate)
+	if preview {
+		previewSessionRevoke(f, site, suspiciousIPs)
+	}
+	if !remediate || preview {
 		return actions, readErr
 	}
 
@@ -397,6 +438,14 @@ func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingS
 	}
 
 	return policy.appendPause(actions), errors.Join(readErr, revokeErr)
+}
+
+func previewSessionRevoke(f alert.Finding, site dbFindingSite, ips []string) {
+	if len(ips) == 0 {
+		return
+	}
+	recordDatabasePreview(f, fmt.Sprintf("WordPress sessions in %s.%susermeta", site.dbName, site.usersPrefix),
+		fmt.Sprintf("%s: would log out the users of %d addresses", f.Check, len(ips)))
 }
 
 func sessionReadFailure(dbName string) alert.Finding {

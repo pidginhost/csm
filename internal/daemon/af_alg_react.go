@@ -25,10 +25,13 @@ import (
 
 var signalAFAlgProcess = processhandle.Signal
 
+var errAFAlgPreview = errors.New("automatic response is in dry run")
+
 // reactToAFAlgEvent applies opt-in live reactions when an AF_ALG socket
 // open is caught by either the audit-log listener or the BPF LSM hook.
 // Currently supports a single reaction: SIGKILL the offending process
-// (gated by config.AutoResponse.CopyFailKillProcess).
+// (gated by config.AutoResponse.CopyFailKillProcess). In dry run it records
+// the process it would have stopped.
 //
 // Reactions are intentionally narrow: a critical alert is always emitted
 // by the listener itself (this function is for *additional* responses
@@ -79,13 +82,24 @@ func reactToAFAlgEvent(cfg *config.Config, ev checks.AFAlgEvent, alertCh chan<- 
 	if maySignal() != nil {
 		return
 	}
-	refused := false
+	refused, previewed := false, false
 	err := signalAFAlgProcess(context.Background(), pid, unix.SIGKILL, func() error {
 		err := verifyAFAlgSignal(ev, maySignal)
+		if err == nil && checks.ResponseDryRun(cfg) {
+			previewed = true
+			err = errAFAlgPreview
+		}
 		refused = err != nil
 		return err
 	})
 	rec := actionlog.Record{Op: "respond.kill_process", Target: "pid " + strconv.Itoa(pid), Actor: actionlog.Daemon, ActorDetail: ev.Exe, Reason: "AF_ALG socket open", Result: actionlog.Applied}
+	if previewed {
+		checks.RecordPreview(rec)
+		return
+	}
+	if err != nil && checks.ResponseDryRun(cfg) {
+		return
+	}
 	if err != nil {
 		rec.Result = actionlog.Failed
 		rec.Error = err.Error()

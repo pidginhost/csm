@@ -253,13 +253,19 @@ func AutoCleanShellLoaders(cfg *config.Config, findings []alert.Finding) []alert
 		if eligible && skipResponse(cfg, &findings[i], path, &actions) {
 			continue
 		}
-		findings[i].AutoFileResponseEvaluated = true
+		dry := ResponseDryRun(cfg)
+		findings[i].AutoFileResponseEvaluated = !dry
 		if !eligible || seen[path] {
 			continue
 		}
-		seen[path] = true
+		seen[path] = !dry
 		c, err := prepareLoaderCleanup(path, root, cron, cfg, f)
 		if err != nil {
+			continue
+		}
+		if dry {
+			previewFileResponse(&findings[i], path, c.target.Info, "respond.clean_file", fmt.Sprintf("%s: %d loader line(s)", f.Check, c.lines), nil)
+			c.target.Close()
 			continue
 		}
 		paused := runReservedFileResponse(cfg, path, c.target.Info, account, true, func() error {
@@ -295,6 +301,10 @@ func AutoCleanShellLoaders(cfg *config.Config, findings []alert.Finding) []alert
 			return nil
 		})
 		c.target.Close()
+		if ResponseDryRun(cfg) {
+			// The reload may have stopped this attempt.
+			seen[path], findings[i].AutoFileResponseEvaluated = false, false
+		}
 		if paused != nil {
 			actions = append(actions, *paused)
 		}

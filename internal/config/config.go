@@ -826,11 +826,12 @@ type Config struct {
 			RestartCommand     string `yaml:"restart_command"`       // command to run (default cPanel restartsrv_dovecot)
 		} `yaml:"mail_auth_recovery" hotreload:"restart"`
 
-		// DryRun, when true (or absent - safety default), logs the intended
-		// action but does NOT touch nftables. Mirrors the PHPRelay.DryRun
-		// pattern: pointer-bool to distinguish "operator explicitly set false"
-		// from "operator omitted the key". Implicit nil means dry-run on, so
-		// flipping block_ips: true alone never causes a real block.
+		// DryRun, when true (or absent - safety default), records what
+		// automatic response would do and changes nothing: no block, virtual
+		// patch, file, permission, cron, database or process action.
+		// Responses with their own dry-run or enable switch do not read it.
+		// Pointer-bool to distinguish "operator explicitly set false" from
+		// "operator omitted the key".
 		DryRun *bool `yaml:"dry_run,omitempty"`
 
 		// PHPRelay controls the auto-freeze behaviour that companion
@@ -1643,7 +1644,7 @@ func (cfg *Config) PHPRelayDryRunEnabled() bool {
 
 // AutoResponseDryRunEnabled mirrors PHPRelayDryRunEnabled: nil-or-true means true.
 // When dry_run is absent from YAML the operator gets safe dry-run behaviour;
-// explicit false is required to enable live nftables blocking.
+// explicit false is required before automatic response changes the host.
 func (cfg *Config) AutoResponseDryRunEnabled() bool {
 	return cfg.AutoResponse.DryRun == nil || *cfg.AutoResponse.DryRun
 }

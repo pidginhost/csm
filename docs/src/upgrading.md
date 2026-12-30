@@ -154,7 +154,22 @@ Then `systemctl daemon-reload && systemctl restart csm`. Verify with `systemctl 
 
 ## Auto-response dry-run safety default
 
-`auto_response.dry_run` defaults to `true` when the key is absent. Automatic IP blocks are not applied.
+`auto_response.dry_run` defaults to `true` when the key is absent. Automatic response then changes nothing on the host, except [actions with their own switch](auto-response.md#dry-run-safety-default).
+
+### Dry run now also covers files, processes and databases
+
+Earlier releases quarantined and cleaned files, stopped processes, set PHP file permissions, fixed WP-Cron and cleaned databases as soon as their switch was on, whatever `dry_run` said. They now need `dry_run: false`.
+
+You are affected if any of `quarantine_files`, `clean_htaccess`, `kill_processes`, `enforce_permissions`, `fix_wp_cron`, `clean_database` or `copy_fail_kill_process` is on and `dry_run` is `true` or missing. The packaged configuration sets `dry_run: true`, so a host that never changed it is affected too. CSM does not change the setting for you.
+
+1. Run `csm validate`. It names the switches that dry run holds.
+2. Check the running daemon: `csm status --json | jq .automation.auto_response_dry_run`.
+3. To keep these responses, set `auto_response.dry_run: false` and run `systemctl reload csm`. This also turns on automatic IP blocks if `block_ips` is on, and mailbox suspensions unless `suspend_mailboxes: false` is set.
+4. To review first, leave dry run on and read [what you see in dry run](auto-response.md#what-you-see-in-dry-run). [Going live](auto-response.md#going-live) says which open findings CSM then acts on.
+
+Manual actions from the command line and the Web UI work as before.
+
+### Automatic IP blocks
 
 If your `auto_response:` block sets `enabled: true` and `block_ips: true` but does **not** set `dry_run`, **add `dry_run: false` explicitly** before relying on auto-block. Read the live setting from the running daemon:
 

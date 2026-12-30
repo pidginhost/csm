@@ -157,6 +157,9 @@ func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path
 // file action runs outside the lock, so a slow copy does not stall other slots.
 // Quarantine needs the outcome to decide whether to claim a realtime event.
 func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) (*alert.Finding, error) {
+	if ResponseDryRun(cfg) {
+		return nil, errFileResponseSuppressed
+	}
 	now := fileResponseNow()
 	notice := func(reason, account, detail string) *alert.Finding {
 		return fileResponseNotice(cfg.StatePath, now, reason, account, detail)
@@ -232,7 +235,9 @@ func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path 
 	if err == nil && !sameFileAndSize(info, current) {
 		err = refuseFileResponse(errChangedSinceScan)
 	}
-	if err == nil {
+	if ResponseDryRun(cfg) {
+		err = errFileResponseSuppressed
+	} else if err == nil {
 		err = apply()
 	}
 	suppressed := errors.Is(err, errFileResponseSuppressed)

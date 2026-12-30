@@ -2047,6 +2047,9 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 
 	// Filter through state - only new findings get alerted and logged
 	unfilteredNew := d.store.FilterNew(findings)
+	// Scans repeat a finding, but only a new one reaches the database
+	// responder. One it only previewed needs another turn after dry run ends.
+	pendingDB := checks.TakePreviewedDatabaseFindings(responseCfg, remediable, unfilteredNew)
 	notifyNew := unfilteredNew
 	if len(suppressions) > 0 {
 		notifyNew = d.store.FilterNew(unsuppressed)
@@ -2088,7 +2091,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	// once, whichever response held a mailbox back.
 	actions = append(actions, drainMailboxCapNotices()...)
 
-	if len(unfilteredNew) == 0 && len(notifyNew) == 0 && len(actions) == 0 {
+	if len(unfilteredNew) == 0 && len(notifyNew) == 0 && len(actions) == 0 && len(pendingDB) == 0 {
 		queueEscalations(nil)
 		// A scan applies its own blocks and hands them over as findings,
 		// which the repeat filter may have judged seen.
@@ -2128,7 +2131,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	// Database response also reports WordPress session addresses without
 	// blocking them. Suppressions stop SQL writes and session revocation,
 	// but not that report.
-	dbActions := autoRespondDBMalware(responseCfg, unfilteredNew, mayChange)
+	dbActions := autoRespondDBMalware(responseCfg, slices.Concat(unfilteredNew, pendingDB), mayChange)
 	for _, actions := range [][]alert.Finding{killActions, quarantineActions, dbActions} {
 		responseFindings = append(responseFindings, actions...)
 		newFindings = append(newFindings, filterUnsuppressedFindings(d.store, actions, suppressions)...)

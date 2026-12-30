@@ -61,6 +61,8 @@ Each line of the file is one JSON record.
 - An already blocked address does not produce another applied record.
 - A successful file replacement or quarantine with a later warning stays visible with its recovery path.
 
+- In dry run, each target of an automatic file, process, permission, WP-Cron or database response is recorded once a day with `result: dry_run`. Records for blocks follow [Dry-run predictions in summaries](#dry-run-predictions-in-summaries).
+
 A refused action is recorded too. "The safety rules stopped this" and "CSM never looked" are different operational states, and only one of them is a reason to change the configuration.
 
 ### Who the actor is

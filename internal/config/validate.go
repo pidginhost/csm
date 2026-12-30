@@ -1041,6 +1041,32 @@ func validateWarnings(cfg *Config) []ValidationResult {
 		}
 	}
 
+	// Never an error: these switches acted in dry run before, and a host
+	// upgraded with such a config has to start.
+	if cfg.AutoResponseDryRunEnabled() {
+		ar := cfg.AutoResponse
+		var held []string
+		for _, action := range []struct {
+			key string
+			on  bool
+		}{
+			{"quarantine_files", ar.Enabled && ar.QuarantineFiles},
+			{"kill_processes", ar.Enabled && ar.KillProcesses},
+			{"clean_htaccess", ar.Enabled && ar.CleanHtaccess},
+			{"clean_database", ar.Enabled && ar.CleanDatabase},
+			{"enforce_permissions", ar.Enabled && ar.EnforcePermissions},
+			{"fix_wp_cron", ar.Enabled && ar.FixWPCron},
+			{"copy_fail_kill_process", ar.CopyFailKillProcess},
+		} {
+			if action.on {
+				held = append(held, action.key)
+			}
+		}
+		if len(held) > 0 {
+			results = append(results, ValidationResult{"warn", "auto_response.dry_run", fmt.Sprintf("dry run is on, so these actions are only recorded and change nothing: %s; set dry_run: false to enforce them", strings.Join(held, ", "))})
+		}
+	}
+
 	// block_ips wants to mutate nftables, but the firewall engine that
 	// would apply those rules is disabled or absent. Without this check
 	// the daemon happily logs "auto-blocked" actions that never reach
