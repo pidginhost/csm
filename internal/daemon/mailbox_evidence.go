@@ -262,6 +262,7 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	if _, err := db.UpdateMailboxEvidence(mailbox, func(current *store.MailboxEvidence) {
 		current.ReportedAt = &now
 		current.SendingHandled = report.sendingHandled
+		current.MutedReport = report.muted
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: marking mailbox incident for %s: %v\n", ts(), mailbox, err)
 	}
@@ -435,9 +436,13 @@ func mailboxSendingSignal(kind string) bool {
 	return kind == signalForgedSender || kind == signalBulkRecipients || kind == signalReputation
 }
 
-// Only another sending observation can resume a reported incident. A login
-// or a filter rescan must not replay old sending abuse after a rule is removed.
+// Another sending observation can resume a reported incident, and so can a
+// newly guessed login once the rule that muted the report is gone. An ordinary
+// login or a filter rescan must not replay old abuse.
 func mailboxResponseReported(e store.MailboxEvidence, kind string) bool {
+	if e.MutedReport && (kind == signalCrack || kind == signalBruteCrack) {
+		return false
+	}
 	return e.ReportedAt != nil && (e.SendingHandled || !mailboxSendingSignal(kind))
 }
 
@@ -445,6 +450,7 @@ type mailboxIncidentReport struct {
 	finding        alert.Finding
 	sendingHandled bool
 	pending        bool
+	muted          bool
 }
 
 // A rule saved after the sign was recorded can stop a suspension. The
@@ -487,7 +493,7 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 	case r.muted || errors.Is(result.err, errMailMuted):
 		// A mute saved during a mail server lookup has the same effect as
 		// one already present when the evidence reached the threshold.
-		report.sendingHandled = false
+		report.muted, report.sendingHandled = true, false
 		if e.ReportedAt != nil {
 			report.pending = true
 			return report
@@ -521,7 +527,7 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 				todo += " CSM could not save the suspension. Check the action log and release the restrictions on the mail server."
 			}
 		case result.stopped:
-			if e.ReportedAt != nil {
+			if e.ReportedAt != nil && !e.MutedReport {
 				report.pending = applied.OutgoingPending
 				return report
 			}

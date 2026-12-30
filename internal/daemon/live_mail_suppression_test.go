@@ -533,3 +533,27 @@ func TestIncidentMutedBetweenMailboxChanges(t *testing.T) {
 		t.Fatalf("resumed suspension = %+v, changes = %v", again, changes)
 	}
 }
+
+// A guessed password needs no sending abuse. Once the rule is gone, the next
+// login must suspend the mailbox even though the muted incident was reported.
+func TestUnmutedGuessedLoginSuspends(t *testing.T) {
+	_, calls := evidenceCase(t)
+	cfg := eximAutoHoldConfig()
+	d := loginResponseDaemon(t, cfg, newLoginStanding(time.Now))
+	if err := d.store.SaveSuppressions([]state.SuppressionRule{{Check: "email_mailbox_compromise", PathPattern: mutedMailbox}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	login := func(at time.Time) int {
+		return len(observeMailboxSignal(cfg, mutedMailbox, mailboxSignal{kind: signalBruteCrack, key: "203.0.113.7", at: at, detail: "login from 203.0.113.7 after brute-force failures"}))
+	}
+	if first, second := login(now.Add(-3*time.Second)), login(now.Add(-2*time.Second)); first != 1 || second != 0 || len(*calls) != 0 {
+		t.Fatalf("muted logins raised %d and %d incidents with calls %v, want 1, 0 and none", first, second, *calls)
+	}
+	if err := d.store.SaveSuppressions(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := login(now.Add(-time.Second)); got != 1 || len(*calls) != 2 {
+		t.Fatalf("after the rule was deleted: %d incidents, calls = %v", got, *calls)
+	}
+}

@@ -61,6 +61,9 @@ type MailboxEvidence struct {
 	// evidence has had its own response. A withheld login response is not
 	// enough, including after a restart.
 	SendingHandled bool `json:"sending_handled,omitempty"`
+	// MutedReport says a suppression rule held the response back when the
+	// incident was reported, so a newly guessed login can still get one.
+	MutedReport bool `json:"muted_report,omitempty"`
 }
 
 // earliestSignal returns the first dated observation, or the supplied

@@ -135,7 +135,7 @@ A rule for one of these checks also stops its mail response: `email_compromised_
 - A mailbox can be suspended for more than one of these findings. A rule for one check does not cover the others.
 - Muting a mail filter finding keeps that redirect out of the evidence for a mailbox compromise. The web interface warns before you mute all such findings.
 - A rule does not lift a suspension already in place. Release it on the Email page.
-- CSM records a muted compromise once. After you delete the rule, new sending abuse can trigger suspension even while repeat alerts are quiet. A login or a filter scan alone does not replay the muted send.
+- CSM records a muted compromise once. After you delete the rule, new sending abuse or a newly guessed login can trigger suspension even while repeat alerts are quiet. An ordinary login or a filter scan alone does not.
 - If you mute the finding after cPanel stops logins, CSM keeps the login restriction available for release. After you unmute it, new abuse can stop outgoing mail too.
 - If CSM cannot read the rules, the live mail monitor still suspends abused mailboxes.
 
