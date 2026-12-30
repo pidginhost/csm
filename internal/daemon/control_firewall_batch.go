@@ -58,11 +58,12 @@ func (c *ControlListener) handleFirewallDenySubnet(argsRaw json.RawMessage) (any
 	if reason == "" {
 		reason = "Blocked via CLI"
 	}
-	if err := c.d.fwEngine.BlockSubnetRequest(firewall.ActionRequest{Target: args.CIDR, Reason: reason, Source: firewall.SourceCLI}, nil); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(c.d.fwEngine.BlockSubnetRequest(firewall.ActionRequest{Target: args.CIDR, Reason: reason, Source: firewall.SourceCLI}, nil)); err != nil {
 		return nil, fmt.Errorf("block subnet %s: %w", args.CIDR, err)
 	}
 	return control.FirewallAckResult{
-		Message: fmt.Sprintf("Blocked subnet %s - %s", args.CIDR, reason),
+		Message: fmt.Sprintf("Blocked subnet %s - %s", args.CIDR, reason) + auditSuffix(pending, blockop.AuditPendingWarning),
 	}, nil
 }
 
@@ -79,11 +80,12 @@ func (c *ControlListener) handleFirewallRemoveSubnet(argsRaw json.RawMessage) (a
 	if c.d.fwEngine == nil {
 		return nil, fmt.Errorf("firewall disabled in csm.yaml")
 	}
-	if err := c.d.fwEngine.UnblockSubnet(args.CIDR); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(c.d.fwEngine.UnblockSubnet(args.CIDR)); err != nil {
 		return nil, fmt.Errorf("remove subnet %s: %w", args.CIDR, err)
 	}
 	return control.FirewallAckResult{
-		Message: fmt.Sprintf("Removed subnet block %s", args.CIDR),
+		Message: fmt.Sprintf("Removed subnet block %s", args.CIDR) + auditSuffix(pending, blockop.AuditPendingWarning),
 	}, nil
 }
 
@@ -105,13 +107,14 @@ func (c *ControlListener) handleFirewallDenyFile(argsRaw json.RawMessage) (any, 
 		reason = "Bulk block via CLI"
 	}
 	blocked, failed, skipped := 0, 0, 0
+	var pending firewall.PendingAudit
 	for _, ip := range args.IPs {
 		if net.ParseIP(ip) == nil {
 			skipped++
 			continue
 		}
 		// Operator-initiated batch: bypass auto_response.dry_run gate.
-		if err := blockop.ForceBlock(c.d.fwEngine, ip, reason, firewall.SourceCLI, 0, false); err != nil {
+		if err := pending.Settle(blockop.ForceBlock(c.d.fwEngine, ip, reason, firewall.SourceCLI, 0, false)); err != nil {
 			failed++
 			continue
 		}
@@ -121,7 +124,7 @@ func (c *ControlListener) handleFirewallDenyFile(argsRaw json.RawMessage) (any, 
 	if failed > 0 {
 		msg = fmt.Sprintf("Blocked %d, failed %d, skipped %d invalid", blocked, failed, skipped)
 	}
-	return control.FirewallAckResult{Message: msg}, nil
+	return control.FirewallAckResult{Message: msg + auditSuffix(pending, blockop.BatchAuditPendingWarning)}, nil
 }
 
 func (c *ControlListener) handleFirewallAllowFile(argsRaw json.RawMessage) (any, error) {
@@ -142,12 +145,13 @@ func (c *ControlListener) handleFirewallAllowFile(argsRaw json.RawMessage) (any,
 		reason = "Bulk allow via CLI"
 	}
 	allowed, failed, skipped := 0, 0, 0
+	var pending firewall.PendingAudit
 	for _, ip := range args.IPs {
 		if net.ParseIP(ip) == nil {
 			skipped++
 			continue
 		}
-		if err := c.d.fwEngine.AllowIP(ip, reason, firewall.SourceCLI); err != nil {
+		if err := pending.Settle(c.d.fwEngine.AllowIP(ip, reason, firewall.SourceCLI)); err != nil {
 			failed++
 			continue
 		}
@@ -157,7 +161,7 @@ func (c *ControlListener) handleFirewallAllowFile(argsRaw json.RawMessage) (any,
 	if failed > 0 {
 		msg = fmt.Sprintf("Allowed %d, failed %d, skipped %d invalid", allowed, failed, skipped)
 	}
-	return control.FirewallAckResult{Message: msg}, nil
+	return control.FirewallAckResult{Message: msg + auditSuffix(pending, blockop.BatchAuditPendingWarning)}, nil
 }
 
 func (c *ControlListener) handleFirewallFlush(_ json.RawMessage) (any, error) {
@@ -182,6 +186,7 @@ func (c *ControlListener) handleFirewallFlush(_ json.RawMessage) (any, error) {
 	if result.SnapshotErr == nil {
 		message = fmt.Sprintf("Flushed %d blocked IPs (subnet blocks kept; use remove-subnet)", result.BlockedCount)
 	}
+	message += auditSuffix(result.AuditPending, blockop.AuditPendingWarning)
 	return control.FirewallAckResult{
 		Message: message,
 	}, nil

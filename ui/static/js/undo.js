@@ -141,8 +141,11 @@ CSM.undo = (function() {
             hide();
             var count = resp.count || 0;
             var done = (label || 'Action') + ' undone (' + count + ' items)';
-            if (resp.warnings && resp.warnings.length) {
-                CSM.toast.error(done + '. Not undone:\n' + resp.warnings.join('\n'));
+            if (resp.warning) done += '; ' + resp.warning;
+            var failed = resp.warnings && resp.warnings.length;
+            if (failed || resp.warning) {
+                if (failed) CSM.toast.error(done + '. Not undone:\n' + resp.warnings.join('\n'));
+                else CSM.toast(done, 'warning');
                 // A reload would wipe the message; the page's own refresh keeps it.
                 window.dispatchEvent(new CustomEvent('csm:refresh-now'));
                 return;

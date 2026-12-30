@@ -313,7 +313,8 @@ func liftLegacyRow(c centralBlock, ip, reason string) error {
 	if !c.legacyRow(rows[i]) {
 		return firewall.ErrBlockChanged
 	}
-	return engine.LiftBlockIfUnchanged(rows[i], reason)
+	var pending firewall.PendingAudit // the row is gone either way
+	return pending.Settle(engine.LiftBlockIfUnchanged(rows[i], reason))
 }
 
 func (w *autoBlockStateWork) saveClaims(statePath string, claims *centralBlocks) error {

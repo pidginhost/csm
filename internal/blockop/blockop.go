@@ -29,6 +29,9 @@ import (
 // written yet. The change must not be sent again.
 const AuditPendingWarning = "applied; its audit record is still pending"
 
+// BatchAuditPendingWarning says so once for a request with many changes.
+const BatchAuditPendingWarning = "applied; some audit records are still pending"
+
 var (
 	// ErrUnavailable means no firewall engine is running.
 	ErrUnavailable = errors.New("firewall engine not available")
@@ -134,7 +137,7 @@ type UnblockRequest struct {
 // could not be written: log them, but do not report the change as failed.
 type Result struct {
 	IP                             string // canonical spelling
-	AuditPending                   bool
+	AuditPending                   firewall.PendingAudit
 	CloudflareCovered              bool   // the block does not stop web traffic
 	CoveringSubnet                 string // still drops the released address
 	ThreatRecorded, AttackRecorded bool
@@ -187,8 +190,7 @@ func (a *Action) BlockAddress(req BlockRequest) (Result, error) {
 		return Result{}, ErrUnavailable
 	}
 	res := Result{IP: ip}
-	err = ForceBlock(a.fw, ip, req.Reason, req.Source, req.TTL, req.KeepLonger)
-	if res.AuditPending = errors.Is(err, firewall.ErrActionAuditPending); err != nil && !res.AuditPending {
+	if err := res.AuditPending.Settle(ForceBlock(a.fw, ip, req.Reason, req.Source, req.TTL, req.KeepLonger)); err != nil {
 		return Result{}, err
 	}
 
@@ -244,8 +246,7 @@ func (a *Action) UnblockAddress(req UnblockRequest) (Result, error) {
 		unblock = u.UnbanIP
 	}
 	res := Result{IP: ip}
-	err = unblock(ip)
-	if res.AuditPending = errors.Is(err, firewall.ErrActionAuditPending); err != nil && !res.AuditPending {
+	if err := res.AuditPending.Settle(unblock(ip)); err != nil {
 		return Result{}, err
 	}
 	blocker, _ := a.fw.(checks.IPBlocker)
@@ -272,11 +273,7 @@ func ForceBlock(fw Firewall, ip, reason, source string, ttl time.Duration, keepL
 	} else {
 		err = fw.BlockIP(ip, reason, ttl)
 	}
-	counted := err
-	if errors.Is(err, firewall.ErrActionAuditPending) {
-		counted = nil // the block is live
-	}
-	checks.ObserveOperatorBlock(counted, source)
+	checks.ObserveOperatorBlock(err, source)
 	return err
 }
 

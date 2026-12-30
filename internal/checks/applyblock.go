@@ -632,11 +632,9 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	}
 	var outcome firewall.BlockOutcome
 	var err error
-	durableOutcome := false
 	if req.TTL <= 0 {
 		outcome, err = firewall.BlockOutcomeNoop, errors.New("automatic block requires a positive lifetime")
 	} else if durable, ok := blocker.(durableActionBlocker); ok && durable.DurableActionsEnabled() {
-		durableOutcome = true
 		var admission *firewall.ScanAdmission
 		if req.Source == BlockSourceScan && !req.LoginSpray {
 			limit := cfg.AutoResponse.MaxBlocksPerHour
@@ -656,11 +654,17 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	} else {
 		outcome, err = callBlockIP(blocker, req.IP, req.EngineReason, req.TTL, req.FindingID)
 	}
-	observe(err)
-	observeBlockOutcome(outcome, err, req.Source)
+	// A live block whose audit record is still due is a block: the caller
+	// gets the error with the evidence below already recorded.
+	failure := err
+	if outcome == firewall.BlockOutcomeLive {
+		var pending firewall.PendingAudit
+		failure = pending.Settle(err)
+	}
+	observe(failure)
+	observeBlockOutcome(outcome, failure, req.Source)
 	res := ApplyBlockResult{Outcome: outcome, actionTTL: req.TTL}
-	verifiedAuditPending := durableOutcome && outcome == firewall.BlockOutcomeLive && errors.Is(err, firewall.ErrActionAuditPending)
-	if err != nil && !verifiedAuditPending {
+	if failure != nil {
 		return res, err
 	}
 

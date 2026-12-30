@@ -1452,6 +1452,7 @@ type AutoBlockFlushResult struct {
 	Flushed      bool
 	BlockedCount int
 	SnapshotErr  error
+	AuditPending firewall.PendingAudit // flushed, but not logged yet
 }
 
 // FlushAutoBlockState snapshots the engine's pre-flush IPs, runs an operator
@@ -1486,7 +1487,7 @@ func FlushAutoBlockState(statePath string, flush func() error) (AutoBlockFlushRe
 		result.BlockedCount = len(ips)
 	}
 	work.progress()
-	if err := flush(); err != nil {
+	if err := result.AuditPending.Settle(flush()); err != nil {
 		work.observe(err)
 		work.complete()
 		return result, fmt.Errorf("flushing blocked IPs: %w", err)
@@ -1773,7 +1774,8 @@ func pruneExemptAutoSubnets(cfg *config.Config, b IPBlocker, progress func()) in
 		if autoSubnetExemptReason(entry.CIDR, dosNets, proxies) == "" {
 			continue
 		}
-		if err := sm.UnblockSubnetIfUnchanged(entry); err != nil {
+		var pending firewall.PendingAudit
+		if err := pending.Settle(sm.UnblockSubnetIfUnchanged(entry)); err != nil {
 			fmt.Fprintf(os.Stderr, "auto-block: prune exempt subnet %s: %v\n", entry.CIDR, err)
 			continue
 		}

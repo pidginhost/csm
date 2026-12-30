@@ -117,6 +117,6 @@ func blockSourceLabel(source string) string {
 // web UI) into the outcome metric. Force blocks bypass the dry-run gate, so
 // a nil error means the block landed live.
 func ObserveOperatorBlock(err error, source string) {
-	outcome := firewall.BlockOutcomeLive
-	observeBlockOutcome(outcome, err, source)
+	var pending firewall.PendingAudit // such a block is live
+	observeBlockOutcome(firewall.BlockOutcomeLive, pending.Settle(err), source)
 }

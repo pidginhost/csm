@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -417,7 +418,7 @@ func TestUndoBulkWhitelistRestoresAutoBlockThreatBesideFeed(t *testing.T) {
 	s.undoBulkWhitelist(undoPayloadIPs{
 		IPs:            []string{ip},
 		RestoreThreats: []undoThreatRow{{IP: ip, Reason: "web attack", Source: store.ThreatSourceAutoBlock, ExpiresAt: expiresAt}},
-	})
+	}, new(firewall.PendingAudit))
 	if match, _ := checks.GetThreatDB().LookupMatch(ip); match.Source != "web attack" || !match.ExpiresAt.Equal(expiresAt) {
 		t.Errorf("match = %+v, want the auto-block evidence with its deadline", match)
 	}

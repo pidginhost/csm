@@ -415,7 +415,8 @@ func (d *DynDNSResolver) applyAnswer(host string, newIPs []string, err error) {
 			successIPs = append(successIPs, ip) // already allowed
 			continue
 		}
-		if err := d.engine.AllowIP(ip, reason, SourceDynDNS); err != nil {
+		var pending PendingAudit // the engine reports a late audit record
+		if err := pending.Settle(d.engine.AllowIP(ip, reason, SourceDynDNS)); err != nil {
 			fmt.Fprintf(os.Stderr, "dyndns: error allowing %s (%s): %v\n", ip, host, err)
 			// A shared allow already exists. Losing this claim would let
 			// the previous host remove it when that host retires.
@@ -462,7 +463,8 @@ func (d *DynDNSResolver) dropStale(host string, ips []string) []string {
 			kept = append(kept, ip)
 			continue
 		}
-		if err := d.engine.RemoveAllowIPBySource(ip, SourceDynDNS); err != nil {
+		var pending PendingAudit
+		if err := pending.Settle(d.engine.RemoveAllowIPBySource(ip, SourceDynDNS)); err != nil {
 			kept = append(kept, ip)
 			fmt.Fprintf(os.Stderr, "dyndns: error removing %s (%s): %v\n", ip, host, err)
 			continue

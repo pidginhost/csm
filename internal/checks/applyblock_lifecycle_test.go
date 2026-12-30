@@ -101,7 +101,7 @@ func TestApplyBlockVerifiedAuditFailureKeepsBookkeeping(t *testing.T) {
 	}{
 		{name: "verified", durable: true, outcome: firewall.BlockOutcomeLive, wantLive: true},
 		{name: "replayed", durable: true, outcome: firewall.BlockOutcomeNoop},
-		{name: "legacy", outcome: firewall.BlockOutcomeLive},
+		{name: "journal", outcome: firewall.BlockOutcomeLive, wantLive: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := pendingTestConfig(t)

@@ -83,6 +83,20 @@ type JournalRecord struct {
 	UndoneBy string `json:"undone_by,omitempty"`
 }
 
+// PendingAudit collects over one request the changes that are live while
+// their audit record is still due. Such a change must not be repeated or
+// reported as failed.
+type PendingAudit bool
+
+// Settle returns the error of a change that did not happen, nil otherwise.
+func (p *PendingAudit) Settle(err error) error {
+	if errors.Is(err, ErrActionAuditPending) {
+		*p = true
+		return nil
+	}
+	return err
+}
+
 // journalOp tells a public method whether its change was journaled: the
 // journal then writes both audit records, once the outcome is saved.
 type journalOp struct {
