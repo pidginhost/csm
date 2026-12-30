@@ -115,7 +115,7 @@ var (
 	yaraRunnerReport = regexp.MustCompile(`(?i)\becho\s+[^;]{0,128}\b(?:implode|join)\s*\([^;]{1,128}\)\s*:\s*ini_get\s*\(\s*['"]disable_functions['"]\s*\)`)
 
 	yaraNamedCall    = regexp.MustCompile(`(?i)\b(?:` + yaraRunNames + `|pcntl_exec|assert|create_function)\s*\(`)
-	yaraVariableSink = regexp.MustCompile(`(?i)\b(` + yaraRunNames + `|assert)` + yaraFirstArgument + `\$`)
+	yaraVariableSink = regexp.MustCompile(`(?i)\b(` + yaraRunNames + `)` + yaraFirstArgument + `\$`)
 	yaraVariableArg  = regexp.MustCompile(`(?i)^` + yaraFirstArgument + `\$`)
 	// Group 1, 2 or 3 is the key of a request value, group 4 a variable name.
 	yaraValue = regexp.MustCompile(`^\$(?:_(?:POST|GET|COOKIE|REQUEST)\s*\[\s*(?:'([^'\\\]]*)'|"([^"\\\]$]*)"|(\w+))\s*\]|(` + phpName + `))`)
@@ -123,7 +123,7 @@ var (
 	// set when it gets decoded text.
 	yaraAssigned = regexp.MustCompile(`(?i)^\s*=\s*@?\s*(?:(` + yaraRequestKey + `)\s*;|` + yaraUnwrap + `(` + yaraRequestKey + `)\s*\)\s*;|` +
 		`(?:base64_decode|gzinflate|gzuncompress|str_rot13|gzdecode|openssl_decrypt)\s*\()`)
-	yaraExistence = regexp.MustCompile(`(?i)\b(?:isset|empty|function_exists|is_callable|if|elseif|while)\s*\([^()]*\)`)
+	yaraExistence = regexp.MustCompile(`(?i)\b(?:isset|empty|if|elseif|while)\s*\([^()]*\)`)
 	yaraLookalike = regexp.MustCompile(`(?i)\$_(?:POST|GET|COOKIE|REQUEST)\b`)
 	// yaraOwnPath is a path below the file itself, whatever functions build it.
 	yaraOwnPath = regexp.MustCompile(`(?i)(?:\w+\s*\(\s*)+__(?:FILE|DIR)__\s*(?:(?:,\s*\d+\s*)?\)\s*)+`)
@@ -166,7 +166,7 @@ func yaraExecutableEvidence(path string, data []byte, size int64) (proven bool, 
 	// PHP also runs the expressions inside its strings.
 	structure = exposePHPInterpolations(structure, executable)
 	calls := scanPHPIndirectCalls(executable)
-	if calls.hiddenName || calls.evalSink || yaraRequestRuns(executable, structure, calls.named) {
+	if calls.resolvedHidden || yaraRequestRuns(executable, structure, calls) {
 		return true, nil
 	}
 	// A backtick is a command, not a string.
@@ -202,7 +202,7 @@ func yaraPlainPHP(source string) bool {
 // yaraDirectEvidence reports request input or packed code given straight to
 // eval or a shell, a loader, or a probe for command runners.
 func yaraDirectEvidence(code, structure string) bool {
-	if yaraSinkInCode(structure, yaraRequestSink) || yaraSinkInCode(structure, yaraPackedSink) {
+	if yaraSinkInCode(structure, yaraPackedSink) || yaraRequestSink.MatchString(structure) && yaraRequestRuns(code, structure, nil) {
 		return true
 	}
 	for offset := 0; offset < len(code); {
@@ -253,13 +253,26 @@ func yaraExecutableCode(source string) (code, structure string) {
 	views := phpShortTagViews(source)
 	code = PHPExecutableCode(views[len(views)-1])
 	structure = stripPHPStringsFromCode(code)
-	for _, halt := range yaraHalt.FindAllStringIndex(structure, -1) {
-		// "\__halt_compiler" is a function PHP does not have. Code before it runs.
-		if yaraFunctionCall(structure, halt[0]) && (halt[0] == 0 || structure[halt[0]-1] != '\\') {
-			return code[:halt[0]], structure[:halt[0]]
+	end := phpCompiledEnd(structure)
+	return code[:end], structure[:end]
+}
+
+// PHP stops compiling at __halt_compiler. Data after it may contain
+// arbitrary examples, including intact PHP opening tags.
+func phpCompiledEnd(structure string) int {
+	for offset := 0; offset < len(structure); {
+		halt := yaraHalt.FindStringIndex(structure[offset:])
+		if halt == nil {
+			break
 		}
+		at := offset + halt[0]
+		// "\__halt_compiler" is a function PHP does not have. Code before it runs.
+		if yaraFunctionCall(structure, at) && (at == 0 || structure[at-1] != '\\') {
+			return at
+		}
+		offset += halt[1]
 	}
-	return code, structure
+	return len(structure)
 }
 
 func yaraSinkInCode(structure string, sink *regexp.Regexp) bool {
@@ -287,43 +300,71 @@ func yaraFunctionCall(structure string, start int) bool {
 
 // yaraRequestValue is a request value, or a variable the script puts one in.
 type yaraRequestValue struct {
-	source  string // the request value the variable holds
-	decoded bool   // the variable holds decoded text
-	run     bool   // called, or run by eval or a shell
-	eval    bool   // run by eval
-	other   bool   // used for anything else
+	source  *yaraRequestValue // the request value the variable holds
+	array   string            // the superglobal this key came from
+	decoded bool              // the variable holds decoded text
+	run     bool              // called, or run by eval or a shell
+	eval    bool              // run by eval
+	other   bool              // used for anything else
 }
 
 // yaraRequestRuns reports whether a request names the function PHP calls, or
 // whether its value, or decoded text, reaches eval or a shell through a
 // variable. The script must use the value for nothing else: any other use can
-// be the check that makes the call harmless. named holds the openings of calls
-// by value that resolve to eval or a shell.
-func yaraRequestRuns(code, structure string, named []int) bool {
+// be the check that makes the call harmless. Without the indirect scan only
+// direct arguments from a superglobal can qualify.
+func yaraRequestRuns(code, structure string, calls *phpIndirectScan) bool {
 	sinks := map[int]bool{} // offset of the argument, and whether eval runs it
+	redirects := phpMayRedirectUnqualifiedBuiltin(code)
 	for _, m := range yaraVariableSink.FindAllStringSubmatchIndex(structure, -1) {
-		if yaraFunctionCall(structure, m[0]) {
-			sinks[m[1]-1] = strings.EqualFold(structure[m[2]:m[3]], "eval")
+		eval := strings.EqualFold(structure[m[2]:m[3]], "eval")
+		if yaraFunctionCall(structure, m[0]) && (eval || !redirects || m[0] > 0 && structure[m[0]-1] == '\\') {
+			sinks[m[1]-1] = eval
 		}
 	}
-	for _, open := range named {
-		if m := yaraVariableArg.FindStringIndex(structure[open:]); m != nil {
-			sinks[open+m[1]-1] = false
+	var boundaries []int
+	if calls != nil {
+		boundaries = calls.boundaries
+		for _, open := range calls.named {
+			if m := yaraVariableArg.FindStringIndex(structure[open:]); m != nil {
+				sinks[open+m[1]-1] = false
+			}
 		}
 	}
 	tests := yaraExistence.FindAllStringIndex(structure, -1)
-	values := map[string]*yaraRequestValue{}
+	type binding struct {
+		name  string
+		scope int
+	}
+	values := map[binding]*yaraRequestValue{}
+	replaced := map[string]bool{}
+	value := func(key string, at int) *yaraRequestValue {
+		id := binding{key, len(boundaries)}
+		if key[0] == '[' {
+			id.scope = -1 // request keys are shared across functions
+		}
+		v := values[id]
+		if v == nil {
+			v = &yaraRequestValue{}
+			values[id] = v
+		}
+		if key[0] == '[' {
+			base, _, _ := readPHPVariableName(code, at)
+			v.other = v.other || replaced[base]
+			v.array = base
+		}
+		return v
+	}
 	assigned := -1
 	walkPHPInterpolations(code, nil, func(at int, _ byte, _ bool) {
 		key, end := yaraValueAt(code, at)
 		if end == 0 || at == assigned {
 			return
 		}
-		v := values[key]
-		if v == nil {
-			v = &yaraRequestValue{}
-			values[key] = v
+		for len(boundaries) > 0 && boundaries[0] <= at {
+			boundaries = boundaries[1:]
 		}
+		v := value(key, at)
 		// Return early: a long blanked string would be searched once per variable.
 		if structure[at] != '$' {
 			v.other = true
@@ -340,11 +381,19 @@ func yaraRequestRuns(code, structure string, named []int) bool {
 		eval, sink := sinks[at]
 		starts := StartsPHPFunctionCall(structure, at)
 		switch {
-		case starts && next == '(':
-			v.run = true
+		case starts && next == '(' && calls != nil:
+			v.run = key[0] == '[' || v.source != nil
 		case sink && strings.IndexByte("),.;", next) >= 0:
-			v.run, v.eval = true, v.eval || eval
+			if key[0] == '[' || calls != nil && (v.source != nil || v.decoded && eval) {
+				v.run, v.eval = true, v.eval || eval
+			}
 		case starts && next == '=' && key[0] != '[':
+			if isPHPRequestArray(key) {
+				if _, direct, _, _ := phpAssignmentOperator(code, skipPHPWhitespace(code, end)); direct {
+					replaced[key] = true
+				}
+				return
+			}
 			m := yaraAssigned.FindStringSubmatchIndex(code[end:])
 			if m == nil {
 				v.other = true
@@ -352,12 +401,19 @@ func yaraRequestRuns(code, structure string, named []int) bool {
 			}
 			from := max(m[2], m[4])
 			if from < 0 {
+				close := phpRequestIndexEnd(structure, end+m[1]-1)
+				if close < 0 || structure[close] != ')' || !strings.HasPrefix(strings.TrimLeft(code[close+1:], " \t\r\n"), ";") {
+					v.other = true
+					return
+				}
+				v.other = v.other || v.source != nil
 				v.decoded = true
 				return
 			}
 			assigned = end + from
-			source, _ := yaraValueAt(code, assigned)
-			v.other = v.other || v.source != "" && v.source != source
+			name, _ := yaraValueAt(code, assigned)
+			source := value(name, assigned)
+			v.other = v.other || v.decoded || v.source != nil && v.source != source
 			v.source = source
 		case len(tests) > 0 && tests[0][0] < at && prev >= 0 &&
 			strings.IndexByte("(,!&|@", structure[prev]) >= 0 && strings.IndexByte("),&|", next) >= 0:
@@ -366,14 +422,21 @@ func yaraRequestRuns(code, structure string, named []int) bool {
 			v.other = true
 		}
 	})
+	// A check on one copy limits the same key read again or through
+	// $_REQUEST. Propagate it before judging any call, in either order.
+	for _, v := range values {
+		if v.other && v.source != nil {
+			v.source.other = true
+		}
+	}
 	for key, v := range values {
 		if !v.run || v.other {
 			continue
 		}
-		if key[0] == '[' || v.decoded && v.eval {
+		if key.name[0] == '[' && !replaced[v.array] || v.decoded && v.eval {
 			return true
 		}
-		if source := values[v.source]; v.source != "" && (source == nil || !source.other) {
+		if source := v.source; source != nil && !source.other && !replaced[source.array] {
 			return true
 		}
 	}

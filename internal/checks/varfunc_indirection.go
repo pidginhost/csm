@@ -152,27 +152,28 @@ type phpIndirectScan struct {
 	stmt phpCallWindow
 	line phpCallWindow
 
-	targets     []phpNameWrite   // variables the current statement assigns
-	carried     indirectFuncKind // names the statement's values spell
-	binding     bool             // between a foreach `as` and its closing paren
-	foldedTo    int              // end of the last folded expression
-	codes       []byte           // current run of comma-separated numbers
-	callback    int
-	callbackArg int
-	parens      []phpCallFrame
-	openings    map[int]phpCallWindow
-	scopes      []phpFunctionScope
-	depth       int
-	function    bool
-	arrow       bool
-	captures    bool
-	global      bool
-	indirect    bool
-	sameLine    bool
-	hiddenName  bool
-	charCodes   bool
-	evalSink    bool  // indirect, with eval or assert as the sink
-	named       []int // openings of calls by value that resolve to eval or a shell
+	targets        []phpNameWrite   // variables the current statement assigns
+	carried        indirectFuncKind // names the statement's values spell
+	binding        bool             // between a foreach `as` and its closing paren
+	foldedTo       int              // end of the last folded expression
+	codes          []byte           // current run of comma-separated numbers
+	callback       int
+	callbackArg    int
+	parens         []phpCallFrame
+	openings       map[int]phpCallWindow
+	scopes         []phpFunctionScope
+	depth          int
+	function       bool
+	arrow          bool
+	captures       bool
+	global         bool
+	indirect       bool
+	sameLine       bool
+	hiddenName     bool
+	charCodes      bool
+	resolvedHidden bool  // the current value itself spells a hidden execution function
+	named          []int // openings of calls by value that resolve to eval or a shell
+	boundaries     []int // entering or leaving a function changes local bindings
 }
 
 // detectVarFuncDangerousAssignment reports whether content calls a decoder,
@@ -244,7 +245,7 @@ func (p *phpIndirectScan) step(i int) int {
 		}
 		if scope.brackets == 0 && strings.IndexByte(",;)]}", c) >= 0 {
 			p.endStatement()
-			p.leaveFunction()
+			p.leaveFunction(i)
 			continue
 		}
 		switch c {
@@ -274,7 +275,7 @@ func (p *phpIndirectScan) step(i int) int {
 			p.depth--
 		}
 		if n := len(p.scopes); n > 0 && p.scopes[n-1].depth > p.depth {
-			p.leaveFunction()
+			p.leaveFunction(i)
 		}
 		p.function, p.arrow = false, false
 		p.captures = false
@@ -283,6 +284,7 @@ func (p *phpIndirectScan) step(i int) int {
 		// Defaults belong to the function. Suspend the enclosing expression
 		// so use ($f) sees the value before $f = function ... completes.
 		if p.function {
+			p.boundaries = append(p.boundaries, i)
 			p.endLine()
 			depth := p.depth + 1
 			if p.arrow {
@@ -340,7 +342,8 @@ func (p *phpIndirectScan) step(i int) int {
 	return i + 1
 }
 
-func (p *phpIndirectScan) leaveFunction() {
+func (p *phpIndirectScan) leaveFunction(at int) {
+	p.boundaries = append(p.boundaries, at)
 	n := len(p.scopes)
 	scope := p.scopes[n-1]
 	for _, a := range scope.shared {
@@ -470,9 +473,6 @@ func (p *phpIndirectScan) call(open int, kind, hidden indirectFuncKind, coded bo
 		f.codedCall = f.codedCall || coded
 	} else {
 		p.openings[open] = w
-		if w.calls&(indirectEval|indirectShell) != 0 {
-			p.named = append(p.named, open)
-		}
 	}
 	p.line.calls |= w.calls
 	p.stmt.calls |= w.calls
@@ -501,7 +501,6 @@ func (p *phpIndirectScan) closeParen(i int) {
 	p.parens = p.parens[:len(p.parens)-1]
 	sink, hidden := f.sink()
 	p.indirect = p.indirect || sink
-	p.evalSink = p.evalSink || sink && (f.calls|f.direct)&indirectEval != 0
 	p.hiddenName = p.hiddenName || hidden
 	p.charCodes = p.charCodes || f.codedCall && f.marks&markRequest != 0
 	marks := f.marks
@@ -544,8 +543,10 @@ func (p *phpIndirectScan) fold(i int) {
 	switch {
 	case end < len(p.code) && p.code[end] == '(':
 		p.call(end, 0, kind, false)
+		p.resolvedCall(end, v)
 	case p.inCallback(i) && (p.nextIs(end, ',') || p.nextIs(end, ')')):
 		p.call(-1, 0, kind, false)
+		p.resolvedCall(-1, v)
 	case kind != 0 && len(p.targets) > 0 && !p.follows(i, ".") && (p.follows(i, "?:") || end < len(p.code) && p.code[end] == '?'):
 		// A dynamic alternative does not invalidate a complete constant arm.
 		p.targets[len(p.targets)-1].value.hidden |= kind
@@ -691,7 +692,9 @@ func (p *phpIndirectScan) variable(i int) int {
 	}
 	at := skipPHPWhitespace(p.code, next)
 	if at < len(p.code) && p.code[at] == '(' {
-		p.callVariable(base, key, at)
+		if StartsPHPFunctionCall(p.code, i) {
+			p.callVariable(base, key, at)
+		}
 		return next
 	}
 	if op, direct, appended, assigns := phpAssignmentOperator(p.code, at); assigns {
@@ -719,6 +722,21 @@ func (p *phpIndirectScan) callVariable(base, key string, open int) {
 	hidden := v.hidden | v.digits
 	coded := v.kind|hidden == 0 && !v.known && v.marks&markCharCodes != 0
 	p.call(open, v.kind, hidden, coded)
+	if v.known {
+		p.resolvedCall(open, v)
+	}
+}
+
+// Heuristic marks survive a reassignment and can describe any array element.
+// Only the name actually resolved at the call is independent evidence.
+func (p *phpIndirectScan) resolvedCall(open int, v phpNameValue) {
+	if indirectNameKind(v.text)&(indirectEval|indirectShell) == 0 {
+		return
+	}
+	p.resolvedHidden = p.resolvedHidden || v.assembled
+	if open >= 0 {
+		p.named = append(p.named, open)
+	}
 }
 
 // Apply writes at the end of the statement so a read on the right hand
@@ -742,7 +760,9 @@ func (p *phpIndirectScan) assign(base, key string, pos int, appended bool) phpNa
 	if ok {
 		set.classify()
 		if end < len(p.code) && p.code[end] == ')' && p.nextIs(end+1, '(') {
-			p.call(skipPHPWhitespace(p.code, end+1), set.kind, set.hidden, false)
+			open := skipPHPWhitespace(p.code, end+1)
+			p.call(open, set.kind, set.hidden, false)
+			p.resolvedCall(open, set)
 		}
 	} else {
 		if end < len(p.code) && p.code[end] == '?' {

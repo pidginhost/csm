@@ -13,6 +13,10 @@ func judgePHPRequest(source string) PHPRequestCode {
 
 func TestPHPRequestCodeProven(t *testing.T) {
 	for _, src := range []string{
+		`<?php $f = $_GET['filter']; $render = fn($value) => $f($_POST['text']);`,
+		`<?php $f = $_GET['filter']; $render = fn($f) => trim($f); $f($_POST['text']);`,
+		`<?php $f = $_GET['filter']; $page['other'] = 'trim'; $f($_POST['text']);`,
+		`<?php $f = $_GET['filter']; $obj->__halt_compiler(); $f($_POST['text']);`,
 		`<?php $_GET['a']($_GET['b']);`,
 		`<?php @$_GET["a"]/* x */ (/* y */ $_GET["b"]);`,
 		`<?php $_POST[0]($_POST[1]);`,
@@ -70,6 +74,22 @@ func TestPHPRequestCodeProven(t *testing.T) {
 	}
 }
 
+// Nested interpolations share their closing quotes. Re-reading each string
+// to find its end builds a new stack for every enclosing assignment.
+func TestPHPRequestCodeNestedStrings(t *testing.T) {
+	const n = 1024
+	source := `<?php $v=$_GET['x']; ` + strings.Repeat(`$a="$v{$b[`, n) + `0` + strings.Repeat(`]}"`, n) + ";"
+	code, structure := PHPExecutableCode(source), PHPRequestFlowStructure(source)
+	allocs := testing.AllocsPerRun(1, func() {
+		if got := JudgePHPRequestCode(code, structure); got.Found() {
+			t.Fatalf("ordinary strings counted as execution: %+v", got)
+		}
+	})
+	if allocs > 10*n {
+		t.Errorf("nested strings rebuilt the quote stack (%.0f allocations for %d strings)", allocs, n)
+	}
+}
+
 func TestPHPRequestCodeNeedsReview(t *testing.T) {
 	for _, src := range []string{
 		`<?php $f = $_GET['a']; if (function_exists($f)) $f($_GET['b']);`,
@@ -86,6 +106,28 @@ func TestPHPRequestCodeNeedsReview(t *testing.T) {
 
 func TestPHPRequestCodeQuiet(t *testing.T) {
 	for _, src := range []string{
+		// The callback in use is a different value from the input.
+		`<?php $row['filter'] = $_GET['filter']; $row = ['filter' => 'trim']; $row['filter']($_POST['text']);`,
+		`<?php $filter = $_GET['filter']; $filter .= '_filter'; $filter($_POST['text']);`,
+		`<?php $filter = $_GET['filter']; array_map(fn($filter) => $filter($_POST['text']), ['trim']);`,
+		`<?php $_GET = ['filter' => 'trim']; $_GET['filter']($_POST['text']);`,
+		`<?php if (!in_array($_GET['filter'], $allowed)) exit; $_REQUEST['filter']($_POST['text']);`,
+		`<?php $key = $_GET['filter']; if (!isset($allowed[$key])) exit; $f = $_GET[ 'filter' ]; $f($_POST['text']);`,
+		`<?php $filter = $_GET['filter']; if (isset($allowed["$filter"])) $filter($_POST['text']);`,
+		`<?php $filter = $_GET['filter']; $filter = $this->getFilter($filter); $filter($_POST['text']);`,
+		`<?php $filter = $_GET['filter']; $filter = fn($x) => trim($x); $filter($_POST['text']);`,
+		`<?php $filter = $_GET['filter']; if (isset($allowed[$filter])) call_user_func($filter, $_GET['v']);`,
+		`<?php $data = $_GET['item']; __halt_compiler(); $_GET['filter']($_GET['v']);`,
+		`<?php $filter = $_GET['filter']; $tool = new ($filter)($_POST['text']);`,
+		`<?php $filter = $_GET['filter']; $tool = new $filter($_POST['text']);`,
+		`<?php $filter = $_GET['filter']; $tool = new class($filter) {}; `,
+		`<?php call_user_func($_GET['format'] ? 'trim' : 'strlen', $_POST['text']);`,
+		`<?php $filter = $_GET['filter']; if (isset($ok[$filter])) $_GET['filter']($_POST['text']);`,
+		"<?php $task = $_GET['task']; echo `{$tasks[$task]}`;",
+		"<?php $task = $_GET['task']; $cmd = \"{$tasks[$task]}\"; echo `$cmd`;",
+		"<?php $task = $_GET['task']; $cmd = \"{$task->label}\"; echo `$cmd`;",
+		"<?php $action = $_GET['a']; $cmd = $action ? 'df' : 'du'; echo `$cmd`;",
+		"<?php $cmd = $_GET['all'] ? 'df' : 'du'; echo `$cmd`;",
 		// A fixed list of callbacks.
 		`<?php $f = $_GET['a']; if (in_array($f, ['x', 'y'], true)) $f($_GET['b']);`,
 		`<?php if (!in_array($_GET['a'], $list)) exit; $f = $_GET['a']; $f($_GET['b']);`,

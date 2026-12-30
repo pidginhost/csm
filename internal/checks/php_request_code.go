@@ -49,14 +49,53 @@ type phpRequestVar struct {
 }
 
 type phpRequestWrite struct {
-	key              string
+	base, index      string
 	value            phpRequestVar
 	direct, appended bool
 	sure             bool // a statement of its own, not one side of a condition
 }
 
+// A whole-array write drops the old elements in one operation. An arrow
+// function reads its enclosing variables except where a parameter shadows one.
+type phpRequestScope struct {
+	values map[string]phpRequestVar
+	items  map[string]map[string]phpRequestVar
+	outer  *phpRequestScope
+}
+
+func (s *phpRequestScope) get(base, index string) (phpRequestVar, bool) {
+	for depth := 0; s != nil && depth <= maxPHPRequestDepth; depth++ {
+		if index != "" {
+			if v, ok := s.items[base][index]; ok {
+				return v, true
+			}
+		}
+		if v, ok := s.values[base]; ok {
+			return v, index == ""
+		}
+		s = s.outer
+	}
+	return phpRequestVar{}, false
+}
+
+func (s *phpRequestScope) set(base, index string, v phpRequestVar) {
+	if index == "" {
+		s.values[base] = v
+		delete(s.items, base)
+		return
+	}
+	if s.items == nil {
+		s.items = make(map[string]map[string]phpRequestVar)
+	}
+	if s.items[base] == nil {
+		s.items[base] = make(map[string]phpRequestVar)
+	}
+	s.items[base][index] = v
+}
+
 // phpRequestFrame is an open bracket: '(' for a call or a group, '[' for an
-// index or an array, '"' for an expression in a string and '{' for a block.
+// index or an array, '"' for an expression in a string, 'a' for an arrow
+// function body and '{' for a block.
 type phpRequestFrame struct {
 	kind   byte
 	start  int // of the expression the brackets end, or -1
@@ -77,7 +116,7 @@ type phpRequestFrame struct {
 	index         bool
 	shell         bool
 
-	vars  map[string]phpRequestVar // of the code around a block
+	vars  *phpRequestScope // of the code around a block
 	block int
 }
 
@@ -105,7 +144,7 @@ type phpRequestScan struct {
 	brace     phpInterpolation
 
 	inputs map[string]*phpRequestInput
-	vars   map[string]phpRequestVar
+	vars   *phpRequestScope
 	frames []phpRequestFrame
 	block  int
 	blocks int
@@ -131,10 +170,12 @@ func JudgePHPRequestCode(code, structure string) PHPRequestCode {
 	if len(code) != len(structure) || !strings.Contains(code, "$_") && !phpRequestBodyRE.MatchString(structure) {
 		return PHPRequestCode{}
 	}
+	end := phpCompiledEnd(structure)
+	code, structure = code[:end], structure[:end]
 	p := phpRequestScan{
 		code: code, structure: structure,
 		inputs:   map[string]*phpRequestInput{},
-		vars:     map[string]phpRequestVar{},
+		vars:     &phpRequestScope{values: map[string]phpRequestVar{}},
 		frames:   []phpRequestFrame{{kind: '{', start: -1, callback: -1, arg: 1}},
 		brace:    phpInterpolation{at: -1},
 		calleeAt: -1, headerEnd: -1,
@@ -180,6 +221,10 @@ func (p *phpRequestScan) top() *phpRequestFrame { return &p.frames[len(p.frames)
 // step consumes the token at i and returns the position after it.
 func (p *phpRequestScan) step(i int) int {
 	c := p.structure[i]
+	for p.top().kind == 'a' && strings.IndexByte(",;)]}", c) >= 0 {
+		p.vars = p.top().vars
+		p.frames = p.frames[:len(p.frames)-1]
+	}
 	switch {
 	case isPHPSpace(c):
 		return i + 1
@@ -243,6 +288,11 @@ func (p *phpRequestScan) endStatement() {
 }
 
 func (p *phpRequestScan) input(key string) *phpRequestInput {
+	// A plugin may check the key through one superglobal and read the
+	// same value through $_REQUEST. Keep that check on all its copies.
+	if base, _, ok := strings.Cut(key, "["); ok && isPHPRequestArray(base) && base != "_SERVER" {
+		key = key[len(base):]
+	}
 	if p.inputs[key] == nil {
 		p.inputs[key] = &phpRequestInput{}
 	}
@@ -259,15 +309,18 @@ func isPHPRequestArray(name string) bool {
 
 func (p *phpRequestScan) lookup(base, index string) phpRequestVar {
 	if !isPHPRequestArray(base) {
-		if v, ok := p.vars[base+index]; ok || index == "" {
+		v, ok := p.vars.get(base, index)
+		if ok || index == "" {
 			return v
 		}
-		v := p.vars[base]
 		if v.array == "" {
 			v.name, v.leads = nil, nil
 			return v
 		}
 		base = v.array
+	}
+	if replaced := p.inputs[base]; replaced != nil && replaced.checked {
+		return phpRequestVar{}
 	}
 	if index == "" {
 		v := phpRequestVar{array: base}
@@ -307,7 +360,8 @@ func (p *phpRequestScan) phpRequestVariable(src string, dollar int) (base, index
 			return base, index, end
 		}
 		text := strings.TrimSpace(p.code[open+1 : last])
-		if !request && (text == "" || strings.ContainsAny(src[open+1:last], "$(")) {
+		if !request && (text == "" || strings.ContainsAny(src[open+1:last], "$(") ||
+			text[0] == '"' && strings.Contains(text, "$")) {
 			return base, index, end
 		}
 		if len(index)+len(text) <= maxPHPRequestKey {
@@ -439,13 +493,17 @@ func (p *phpRequestScan) variable(i int) int {
 		v = phpRequestVar{}
 	}
 	f := p.top()
+	if f.word == "fn" && f.vars != nil {
+		p.vars.set(base, "", phpRequestVar{})
+		return end
+	}
 	if f.capture {
 		p.captures[base] = v
 		return end
 	}
 	if f.binding {
 		if index == "" {
-			p.vars[base] = phpRequestVar{inputs: slices.Clone(f.inputs), name: f.each, leads: f.each, block: p.block}
+			p.vars.set(base, "", phpRequestVar{inputs: slices.Clone(f.inputs), name: f.each, leads: f.each, block: p.block})
 		}
 		return end
 	}
@@ -487,7 +545,7 @@ func (p *phpRequestScan) assign(value int, base, index string, w phpRequestWrite
 		}
 		return
 	}
-	w.key = base + index
+	w.base, w.index = base, index
 	if w.direct {
 		w.value, _ = p.expression(value, 0)
 		if w.value.leads == nil {
@@ -510,17 +568,27 @@ func (p *phpRequestScan) leading(i int) *phpRequestInput {
 		}
 		return nil
 	}
-	if !p.endsText(skipPHPString(p.code, at) + 1) {
-		return nil
-	}
+	// The rest of the literal is already blank in structure. Scanning to
+	// the closing quote again here is quadratic on nested interpolations.
 	src, at := p.code, at+1
-	if strings.HasPrefix(src[at:], "{$") {
+	braced := strings.HasPrefix(src[at:], "{$")
+	if braced {
 		src, at = p.structure, at+1
 	}
 	if at >= len(src) || src[at] != '$' {
 		return nil
 	}
-	base, index, _ := p.phpRequestVariable(src, at)
+	base, index, end := p.phpRequestVariable(src, at)
+	if braced {
+		end = skipPHPWhitespace(src, end)
+		if end >= len(src) || src[end] != '}' {
+			return nil
+		}
+		end++
+	}
+	if !p.endsText(end) {
+		return nil
+	}
 	return p.lookup(base, index).leads
 }
 
@@ -540,7 +608,7 @@ func (p *phpRequestScan) store(f *phpRequestFrame) {
 	for _, w := range f.writes {
 		v := w.value
 		v.inputs, v.block = slices.Clone(f.inputs), p.block
-		old, had := p.vars[w.key]
+		old, had := p.vars.get(w.base, w.index)
 		switch {
 		case w.appended:
 			v = old
@@ -565,7 +633,7 @@ func (p *phpRequestScan) store(f *phpRequestFrame) {
 				v.leads = old.leads
 			}
 		}
-		p.vars[w.key] = v
+		p.vars.set(w.base, w.index, v)
 	}
 	f.writes = nil
 }
@@ -616,6 +684,11 @@ func (p *phpRequestScan) openCall(f *phpRequestFrame, start int, word string, op
 		f.number = true
 	}
 	global := StartsPHPFunctionCall(p.structure, start)
+	if word == "fn" && global {
+		f.vars = p.vars
+		p.vars = &phpRequestScope{values: map[string]phpRequestVar{}, outer: p.vars}
+		return
+	}
 	_, first := callbackFirstArgFuncs[word]
 	_, later := callbackLaterArgFuncs[word]
 	if global && (first || later) {
@@ -701,10 +774,10 @@ func (p *phpRequestScan) openBrace(i int) {
 	p.blocks++
 	p.block = p.blocks
 	if p.function {
-		p.vars = p.captures
-		if p.vars == nil {
-			p.vars = map[string]phpRequestVar{}
+		if p.captures == nil {
+			p.captures = map[string]phpRequestVar{}
 		}
+		p.vars = &phpRequestScope{values: p.captures}
 		p.function, p.captures = false, nil
 	}
 }
@@ -734,6 +807,9 @@ func (p *phpRequestScan) close(i int, kind byte) {
 	p.store(&f)
 	p.frames = p.frames[:len(p.frames)-1]
 	switch {
+	case f.word == "fn" && f.vars != nil:
+		p.frames = append(p.frames, phpRequestFrame{kind: 'a', start: -1, callback: -1, vars: f.vars})
+		return
 	case f.shell:
 		v, _ := p.operand(f.start+1, 0)
 		v.inputs = f.inputs
