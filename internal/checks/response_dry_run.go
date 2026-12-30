@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,7 @@ type responsePreviewMemory struct {
 	now    func() time.Time
 	seen   map[string]responsePreview
 	warned time.Time
+	judged fileResponseState
 }
 
 type responsePreview struct {
@@ -99,6 +101,24 @@ func (m *responsePreviewMemory) add(key, refused string) bool {
 	return true
 }
 
+// mayJudge limits reading and judging content to the rate at which live
+// responses may act. Without it one account could hold up scans and alert
+// delivery with hard links to a file that is slow to judge.
+func (m *responsePreviewMemory) mayJudge(cfg *config.Config, path string) bool {
+	hostLimit, accountLimit, _ := fileResponseLimits(cfg)
+	_, account, _ := accountRootOf(path)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	m.judged.Attempts = slices.DeleteFunc(m.judged.Attempts, func(a fileResponseAttempt) bool { return now.Sub(a.At) >= time.Hour })
+	used, _, _ := fileResponseUsage(&m.judged, account)
+	if len(m.judged.Attempts) >= hostLimit || used >= accountLimit {
+		return false
+	}
+	m.judged.Attempts = append(m.judged.Attempts, fileResponseAttempt{At: now, Account: account})
+	return true
+}
+
 // RecordPreview records what automatic response would have done to
 // rec.Target, at most once a day.
 func RecordPreview(rec actionlog.Record) {
@@ -148,6 +168,9 @@ func previewQuarantine(cfg *config.Config, f *alert.Finding, path string, info o
 		planned = repair
 	}
 	previewFileResponse(f, path, info, planned, cmp.Or(f.Message, f.Check), func() (string, string, error) {
+		if !responsePreviews.mayJudge(cfg, path) {
+			return "", "", errFileResponseSuppressed
+		}
 		if _, err := readContent(); err != nil {
 			return "", "", err
 		}

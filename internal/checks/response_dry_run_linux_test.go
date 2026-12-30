@@ -430,6 +430,46 @@ func TestDryRunRecordsNothingForAFileTheCleanerRefuses(t *testing.T) {
 	assertResponseFile(t, f.FilePath, []byte(infected))
 }
 
+// Judging a file can take seconds and hard links to it are free, so without a
+// limit one account could hold up every scan and alert delivery.
+func TestDryRunJudgesNoMoreFilesThanLiveWould(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "  max_file_actions_per_hour: 5\n  max_file_actions_per_account_per_hour: 2\n")
+	cfg.AutoResponse.DryRun = nil
+	now, sink := withPreviewClock(t)
+	infected := []byte("<?php\n@include('/tmp/payload.php');\necho 'site';\n")
+	var findings []alert.Finding
+	for i := range 4 {
+		findings = append(findings, responseFile(t, homes, "alice", fmt.Sprintf("wp-content/plugins/example/p%d.php", i), infected))
+	}
+	findings = append(findings, responseFile(t, homes, "bob", "source.bin", []byte("test evidence")))
+	scan := func(want ...int) {
+		t.Helper()
+		sink.records = nil
+		AutoQuarantineFiles(cfg, findings)
+		var got, paths []string
+		for _, rec := range sink.records {
+			got = append(got, rec.Target)
+		}
+		for _, i := range want {
+			paths = append(paths, findings[i].FilePath)
+		}
+		if !slices.Equal(got, paths) {
+			t.Fatalf("previewed %v, want %v", got, paths)
+		}
+	}
+	scan(0, 1, 4)
+	scan()
+	*now = now.Add(time.Hour)
+	scan(2, 3)
+
+	// Recorded files need no second look, so the host limit goes to new ones.
+	*now = now.Add(time.Hour)
+	for _, account := range []string{"carol", "dave", "erin", "frank", "grace", "heidi"} {
+		findings = append(findings, responseFile(t, homes, account, "source.bin", []byte("test evidence")))
+	}
+	scan(5, 6, 7, 8, 9)
+}
+
 func TestDryRunSkipsChangedContent(t *testing.T) {
 	cfg, homes := fileResponseFixture(t, "")
 	cfg.AutoResponse.DryRun = nil

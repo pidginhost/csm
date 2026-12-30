@@ -136,6 +136,7 @@ csm actions --limit 200
 - Each file, process, WordPress configuration or database target is recorded once a day while its finding stays open. The records start again after a restart of CSM.
 - CSM remembers up to 4096 targets a day. Past that number it records no new ones and logs a warning. Live responses do not use this memory.
 - The finding stays open and unhandled. A preview uses none of the [file action limits](#automatic-file-response-limits).
+- For quarantine and PHP cleaning, CSM reads no more files an hour than those limits would let it act on. The others get their record at a later scan.
 - CSM reads the file and applies the same checks as a live response. A file the cleaner would leave alone, a read-only file or a muted finding gives no record. A process CSM would refuse to stop gives none either.
 - A record is no promise. A live response can still refuse or fail, for example when the file changes or a limit is reached.
 - With `clean_database` on, the notice listing the session addresses is still sent.
