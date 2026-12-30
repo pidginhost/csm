@@ -114,6 +114,7 @@ func TestAutoQuarantineFiles_SkipsNonCritical(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{
 		{Severity: alert.Warning, Check: "webshell", FilePath: "/home/alice/public_html/wso.php"},
@@ -128,6 +129,7 @@ func TestAutoQuarantineFiles_SkipsUnknownCheck(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{
 		{Severity: alert.Critical, Check: "unknown_check", FilePath: "/home/alice/public_html/wso.php"},
@@ -148,6 +150,7 @@ func TestAutoQuarantineFiles_SkipsMissingFile(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{
 		{Severity: alert.Critical, Check: "webshell", FilePath: "/home/alice/public_html/wso.php"},
@@ -162,6 +165,7 @@ func TestAutoQuarantineFiles_SkipsNoPath(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{
 		{Severity: alert.Critical, Check: "webshell", Message: "no path here"},

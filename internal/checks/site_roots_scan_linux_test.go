@@ -672,6 +672,7 @@ func TestPlainHostDiscoveredSiteGetsNoFileActions(t *testing.T) {
 	}
 	withMockCmd(t, &mockCmd{})
 	h.cfg.AutoResponse.Enabled, h.cfg.AutoResponse.FixWPCron = true, true
+	h.cfg.AutoResponse.DryRun = new(false)
 	cron := alert.Finding{Check: "perf_wp_cron", Severity: alert.Warning, Message: "WP-Cron not disabled for bob",
 		Details: "File: " + wpConfig + " - add define('DISABLE_WP_CRON', true); and use a real cron job instead"}
 	if actions, fixed := AutoFixWPCron(h.cfg, []alert.Finding{cron}); len(actions) != 0 || len(fixed) != 0 {

@@ -50,6 +50,7 @@ func newHtaccessCleanHost(t *testing.T) *htaccessCleanHost {
 	h.d.cfg.StatePath = t.TempDir()
 	h.d.cfg.AutoResponse.Enabled = true
 	h.d.cfg.AutoResponse.CleanHtaccess = true
+	h.d.cfg.AutoResponse.DryRun = new(false)
 	h.fm = &FileMonitor{cfg: h.d.cfg, alertCh: h.alerts}
 	h.d.setFileMonitor(h.fm)
 	return h
@@ -212,6 +213,7 @@ func TestKnownInjectedHtaccessIsCleanedOnceCleaningIsOn(t *testing.T) {
 	}
 
 	h.d.cfg.AutoResponse.CleanHtaccess = true
+	h.d.cfg.AutoResponse.DryRun = new(false)
 	h.d.dispatchBatch(batch)
 	if got := h.content(t); got != siteHtaccess {
 		t.Fatalf("content = %q, want the injected line removed", got)
@@ -255,6 +257,7 @@ func TestHtaccessRestoreThroughAnalyzer(t *testing.T) {
 	for _, quarantine := range []bool{false, true} {
 		h := newHtaccessCleanHost(t)
 		h.d.cfg.AutoResponse.QuarantineFiles = quarantine
+		h.d.cfg.AutoResponse.DryRun = new(false)
 		for round := 1; round <= 3; round++ {
 			h.inject(t)
 			batch := h.analyze(t)
@@ -341,6 +344,7 @@ func TestHtaccessChangedAfterReportIsStillCleaned(t *testing.T) {
 func TestRestoredHtaccessHonorsPathSuppression(t *testing.T) {
 	h := newHtaccessCleanHost(t)
 	h.d.cfg.AutoResponse.QuarantineFiles = true
+	h.d.cfg.AutoResponse.DryRun = new(false)
 	h.inject(t)
 	h.d.dispatchBatch(h.watch(t))
 	if h.content(t) != siteHtaccess {
@@ -434,6 +438,7 @@ func TestHtaccessRestoredBeforeCleaningIsRecorded(t *testing.T) {
 func TestRestoredHtaccessAfterStaleFindingKeepsSuppression(t *testing.T) {
 	h := newHtaccessCleanHost(t)
 	h.d.cfg.AutoResponse.QuarantineFiles = true
+	h.d.cfg.AutoResponse.DryRun = new(false)
 	h.inject(t)
 	h.d.dispatchBatch(h.watch(t))
 	if h.content(t) != siteHtaccess {
@@ -513,6 +518,7 @@ func TestHtaccessRestoreCooldownFollowsFileVersion(t *testing.T) {
 		t.Fatal("disabled cleaner edited the file")
 	}
 	h.d.cfg.AutoResponse.CleanHtaccess = true
+	h.d.cfg.AutoResponse.DryRun = new(false)
 	if err := os.Rename(h.path, h.path+".old"); err != nil {
 		t.Fatal(err)
 	}

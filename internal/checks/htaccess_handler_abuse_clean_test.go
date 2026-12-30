@@ -77,6 +77,7 @@ func TestHtaccessHandlerAbuseReportsOneFindingPerDirective(t *testing.T) {
 			}
 			cfg := &config.Config{StatePath: t.TempDir()}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			if actions := AutoCleanHtaccess(cfg, findings); len(actions) != 1 {
 				t.Fatalf("automatic actions=%+v, want one clean", actions)
 			}
@@ -123,6 +124,7 @@ func TestHtaccessAutoCleanRequiresRemovableContent(t *testing.T) {
 			path := writeHtaccess(t, root, "public_html", body)
 			cfg := &config.Config{StatePath: t.TempDir()}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			// Include a stale finding as well as any retained finding from the audit.
 			findings, _ := AuditHtaccessFile(path)
 			findings = append(findings, alert.Finding{Check: "htaccess_handler_abuse", FilePath: path})

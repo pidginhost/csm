@@ -100,6 +100,7 @@ func TestScanCorrelationKeepsYARAPauseSilent(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	st := storeForConfig(t, cfg)
 	if err := os.WriteFile(filepath.Join(st.Directory(), "suppressions.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)

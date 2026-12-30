@@ -88,6 +88,7 @@ func TestCheckHtaccessHandlerAbuseExtensionForms(t *testing.T) {
 			ch := make(chan alert.Finding, 8)
 			cfg := &config.Config{}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			fm := &FileMonitor{cfg: cfg, alertCh: ch}
 			fm.checkHtaccess(fd, path, "fixture")
 			close(ch)

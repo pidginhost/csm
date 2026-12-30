@@ -63,6 +63,7 @@ func TestInlineQuarantineGatedEnabledQuarantines(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	qPath, ok := InlineQuarantineGated(cfg, finding, src, payload)
 	if !ok || qPath == "" {
 		t.Fatalf("enabled quarantine should move high-confidence malware, got (%q, %v)", qPath, ok)

@@ -121,6 +121,7 @@ func TestHeldRewritePHPResponseUsesCurrentEvent(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			cfg, _ := emailRepeatSetup(t)
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			d := openRepeatDaemon(t, cfg)
 			stubQueueCompanionSweeps(t)
 			older, fresh := first, last
@@ -379,6 +380,7 @@ func TestHeldRewriteQueuedContentKeepsOnlyFreshReports(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, hook := emailRepeatSetup(t)
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			openStoreForTest(t)
 			d := openRepeatDaemon(t, cfg)
 			calls := stubQueueCompanionSweeps(t)
@@ -441,6 +443,7 @@ func TestHeldRewritePHPUsesLatestCheck(t *testing.T) {
 			t.Run(mode+"/"+order, func(t *testing.T) {
 				cfg, _ := emailRepeatSetup(t)
 				cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+				cfg.AutoResponse.DryRun = new(false)
 				d := openRepeatDaemon(t, cfg)
 				stubQueueCompanionSweeps(t)
 				older, newer := last, first

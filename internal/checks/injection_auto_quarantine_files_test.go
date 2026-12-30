@@ -56,6 +56,7 @@ func TestAutoQuarantineFilesIgnoresUnrelatedChecks(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	got := AutoQuarantineFiles(cfg, []alert.Finding{
 		{Check: "suspicious_process", Severity: alert.Critical, FilePath: "/tmp/x.php"},
 		{Check: "ip_reputation", Severity: alert.Critical, FilePath: "/tmp/y.php"},
@@ -69,6 +70,7 @@ func TestAutoQuarantineFilesSkipsNonCritical(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	got := AutoQuarantineFiles(cfg, []alert.Finding{
 		{Check: "webshell", Severity: alert.Warning, FilePath: "/tmp/x.php"},
 		{Check: "webshell", Severity: alert.High, FilePath: "/tmp/y.php"},
@@ -82,6 +84,7 @@ func TestAutoQuarantineFilesSkipsFindingWithoutPath(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	got := AutoQuarantineFiles(cfg, []alert.Finding{
 		{Check: "webshell", Severity: alert.Critical, Message: "no path anywhere"},
 	})
@@ -94,6 +97,7 @@ func TestAutoQuarantineFilesSkipsMissingFile(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	got := AutoQuarantineFiles(cfg, []alert.Finding{
 		{Check: "webshell", Severity: alert.Critical, FilePath: "/nonexistent-xyz/shell.php"},
 	})
@@ -118,6 +122,7 @@ func TestAutoQuarantineFilesRejectsSymlinks(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	got := AutoQuarantineFiles(cfg, []alert.Finding{
 		{Check: "webshell", Severity: alert.Critical, FilePath: link},
@@ -146,6 +151,7 @@ func TestAutoQuarantineFilesMovesStandaloneWebshell(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	got := AutoQuarantineFiles(cfg, []alert.Finding{
 		{
@@ -200,6 +206,7 @@ func TestAutoQuarantineFilesRefusesWholeDirectory(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	got := AutoQuarantineFiles(cfg, []alert.Finding{
 		{

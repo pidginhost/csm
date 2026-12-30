@@ -217,6 +217,7 @@ func restoreKillConfig() *config.Config {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	return cfg
 }
 

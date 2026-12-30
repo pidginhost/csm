@@ -141,6 +141,7 @@ func TestApacheShieldKeepsPriorLockWhenRegistrationFails(t *testing.T) {
 	}}
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	if _, err := inst.configureShieldPHP(cfg); !errors.Is(err, fail) {
 		t.Fatalf("plugin failure = %v", err)
 	}
@@ -272,6 +273,7 @@ func TestApacheShieldDoctorReportsOnlyVerifiedSettings(t *testing.T) {
 			cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
 			phpShieldIniDirGlobs = nil
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = tc.allowed, tc.allowed
+			cfg.AutoResponse.DryRun = new(false)
 			dirs := []string{"/home", "/home2"}
 			withShieldPin(t, dirs, nil)
 			inspectApacheShield = func(_ platform.Info, roots []string) (webserver.ApacheShieldStatus, error) {

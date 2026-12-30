@@ -905,6 +905,7 @@ func TestAutoQuarantineFilesSkipsSymlink(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	withMockOS(t, &mockOS{
 		lstat: func(name string) (os.FileInfo, error) {
@@ -945,6 +946,7 @@ func TestAutoQuarantineFilesMultipleCheckTypes(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	// Lstat returns ErrNotExist so none actually get quarantined, but the
 	// check-type filter is exercised for each.
@@ -977,6 +979,7 @@ func TestAutoQuarantineFilesExtractsPathFromMessage(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	// No FilePath set — should extract from Message
 	withMockOS(t, &mockOS{
@@ -1020,6 +1023,7 @@ func TestAutoFixPermissionsNoPathExtracted(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{{
 		Check:   "world_writable_php",
@@ -1036,6 +1040,7 @@ func TestAutoFixPermissionsWithRealFile(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	tmpDir := t.TempDir()
 	withFixPermissionsAllowedRoots(t, tmpDir)
@@ -1080,6 +1085,7 @@ func TestAutoFixPermissionsGroupWritable(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{
 		{Check: "group_writable_php", Message: "Group-writable PHP: /home/alice/public_html/wp-config.php"},

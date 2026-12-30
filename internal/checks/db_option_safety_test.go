@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -72,7 +71,7 @@ func TestDBResponseRequiresConfirmedHijack(t *testing.T) {
 			t.Error("read unrelated sessions")
 			return []string{"1\t" + sharedDatabaseSession}, nil
 		})
-		actions := handleSiteurlHijack(&config.Config{}, alert.Finding{
+		actions := handleSiteurlHijack(liveConfig(), alert.Finding{
 			Check: "db_siteurl_hijack", Message: "WordPress siteurl contains malicious code (account: alice)",
 			Details: "Database: alice_db\nTable prefix: wp_\nsiteurl = " + sharedDatabaseScript,
 		}, true)

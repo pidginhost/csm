@@ -161,6 +161,7 @@ func TestPHPShieldCoverageDoctorRemovedPHP(t *testing.T) {
 func TestPHPShieldPinDoctorRemovedPHP(t *testing.T) {
 	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	withShieldPin(t, []string{"/home"}, nil)
 	if _, _, err := writePHPShieldIniFiles([]string{"/home"}); err != nil {
 		t.Fatal(err)
@@ -270,6 +271,7 @@ func TestShieldDoctorKeptOverrideFix(t *testing.T) {
 	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
 	for _, enabled := range []bool{false, true} {
 		cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, enabled
+		cfg.AutoResponse.DryRun = new(false)
 		checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{PHPShieldOff: []string{"/home/alice/public_html/.htaccess"}})
 		if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "may") ||
 			!strings.Contains(checks[0].Fix, "review") || strings.Contains(checks[0].Fix, "remove") ||

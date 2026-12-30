@@ -22,6 +22,7 @@ state_path: /var/lib/csm/state
 auto_response:
   enabled: true
   clean_htaccess: true
+  dry_run: false
 integrity:
   binary_hash: ''
   config_hash: ''

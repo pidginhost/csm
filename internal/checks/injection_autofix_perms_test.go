@@ -52,6 +52,7 @@ func TestAutoFixPermissionsIgnoresUnrelatedChecks(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 	actions, fixed := AutoFixPermissions(cfg, []alert.Finding{
 		{Check: "phishing_page", Message: "/home/x/foo.html"},
 		{Check: "webshell", Message: "/home/x/shell.php"},
@@ -65,6 +66,7 @@ func TestAutoFixPermissionsSkipsFindingWithoutPath(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 	actions, fixed := AutoFixPermissions(cfg, []alert.Finding{
 		{Check: "world_writable_php", Message: "no path here at all"},
 	})
@@ -88,6 +90,7 @@ func TestAutoFixPermissionsChmodsAndReportsAction(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	// AutoFixPermissions only recognises paths that include one of the
 	// extractFilePath prefixes (/home, /tmp, /dev/shm, /var/tmp). On macOS

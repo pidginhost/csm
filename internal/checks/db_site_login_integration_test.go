@@ -226,6 +226,7 @@ func TestDatabaseScansReadEachSiteWithItsLogin(t *testing.T) {
 	}
 	clean := &config.Config{}
 	clean.AutoResponse.Enabled, clean.AutoResponse.CleanDatabase = true, true
+	clean.AutoResponse.DryRun = new(false)
 	for _, account := range []string{"frank", "heidi"} {
 		AutoRespondDBMalware(clean, []alert.Finding{{Check: "db_options_injection", Details: "Database: " + account + "_wp\nOption: widget_text\n"}})
 	}

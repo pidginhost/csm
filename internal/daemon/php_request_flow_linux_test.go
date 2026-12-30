@@ -38,6 +38,7 @@ func TestPHPRequestBodyTextStaysReviewOnly(t *testing.T) {
 			}
 			cfg := &config.Config{StatePath: root}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			oldResponse := inlineQuarantineConfirmedPHP
 			calls := 0
 			inlineQuarantineConfirmedPHP = func(_ *config.Config, _ *alert.Finding, _ string, _ []byte, _ os.FileInfo, _ int) (string, bool, *alert.Finding) {

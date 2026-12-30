@@ -19,7 +19,7 @@ import (
 func fileResponseFixture(t *testing.T, settings string) (*config.Config, string) {
 	t.Helper()
 	root := t.TempDir()
-	cfg, err := config.LoadBytes([]byte("state_path: " + root + "/state\nauto_response:\n  enabled: true\n  quarantine_files: true\n  clean_htaccess: true\n" + settings))
+	cfg, err := config.LoadBytes([]byte("state_path: " + root + "/state\nauto_response:\n  enabled: true\n  quarantine_files: true\n  clean_htaccess: true\n  dry_run: false\n" + settings))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,6 +551,7 @@ func TestAutoFileResponseBudgetSurvivesProcessRestart(t *testing.T) {
 	if statePath := os.Getenv("CSM_FILE_RESPONSE_TEST_STATE"); statePath != "" {
 		cfg := &config.Config{StatePath: statePath}
 		cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+		cfg.AutoResponse.DryRun = new(false)
 		cfg.AutoResponse.MaxFileActionsPerHour = 1
 		path := os.Getenv("CSM_FILE_RESPONSE_TEST_FILE")
 		actions := AutoQuarantineFiles(cfg, []alert.Finding{{Check: "backdoor_binary", Severity: alert.Critical, FilePath: path}})

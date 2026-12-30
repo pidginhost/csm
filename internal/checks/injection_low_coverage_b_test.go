@@ -854,6 +854,7 @@ func TestHandleMaliciousOption_SkipsCSMBackupOption(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	f := alert.Finding{
 		Check:   "db_options_injection",
@@ -869,6 +870,7 @@ func TestHandleMaliciousOption_EmptyDBName(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	f := alert.Finding{
 		Check:   "db_options_injection",
@@ -884,6 +886,7 @@ func TestHandleMaliciousOption_InvalidOptionInDetails(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	f := alert.Finding{
 		Check:   "db_options_injection",
@@ -899,6 +902,7 @@ func TestHandleMaliciousOption_NoCredsForDB(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	withMockOS(t, &mockOS{
 		glob: func(pattern string) ([]string, error) {
@@ -920,6 +924,7 @@ func TestHandleMaliciousOption_NoMaliciousURL(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	wpCfg := `<?php
 define( 'DB_NAME', 'cleandb' );

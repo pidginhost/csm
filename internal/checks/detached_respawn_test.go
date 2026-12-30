@@ -62,6 +62,7 @@ func respawnOnce(t *testing.T, pid int, uid string) []alert.Finding {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	return AutoKillProcesses(context.Background(), cfg, findings)
 }
 

@@ -24,6 +24,7 @@ func TestRealtimeFindingsOfOneFileReachTheResponse(t *testing.T) {
 	defer restore()
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

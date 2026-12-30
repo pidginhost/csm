@@ -160,6 +160,7 @@ func TestAutoQuarantineLeavesJailMountFilesInPlace(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{{
 		Check:    "obfuscated_php",
 		Severity: alert.Critical,

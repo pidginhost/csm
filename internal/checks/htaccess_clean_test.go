@@ -376,6 +376,7 @@ func TestAutoCleanHtaccessRunsOnlyWhenFlagSet(t *testing.T) {
 	}
 
 	cfg.AutoResponse.CleanHtaccess = true
+	cfg.AutoResponse.DryRun = new(false)
 	got := AutoCleanHtaccess(cfg, findings)
 	if len(got) != 1 {
 		t.Fatalf("AutoCleanHtaccess actions = %d, want 1", len(got))
@@ -398,6 +399,7 @@ func TestAutoCleanHtaccessRespectsAutoResponseDisabled(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = false
 	cfg.AutoResponse.CleanHtaccess = true
+	cfg.AutoResponse.DryRun = new(false)
 	got := AutoCleanHtaccess(cfg, []alert.Finding{{
 		Check:    "htaccess_spam_redirect",
 		FilePath: "/some/path/.htaccess",
