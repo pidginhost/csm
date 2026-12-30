@@ -47,7 +47,11 @@ func reportedBy(t *testing.T, change func(*Daemon), findings ...alert.Finding) [
 		NodeID: "n1", KeyID: "k1", KeyEnv: "CSM_REPORT_HMAC",
 	}}
 	config.SetActive(cfg)
+	_, restore := openTestBoltStore(t, cfg.StatePath)
+	t.Cleanup(restore)
 	d := New(cfg, nil, nil, "")
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	d.loadKnownCustomers()
 	loop := d.startAbuseReporting()
 	if loop == nil {
 		t.Fatal("reporting did not start")
@@ -60,8 +64,12 @@ func reportedBy(t *testing.T, change func(*Daemon), findings ...alert.Finding) [
 		alert.ReportHook(f)
 	}
 	d.stopAbuseReporting()
+	return readQueuedReports(t, filepath.Join(cfg.StatePath, abuseReportSpoolFile))
+}
 
-	spool, err := reporting.NewSpool(filepath.Join(cfg.StatePath, abuseReportSpoolFile), "reports", 100)
+func readQueuedReports(t *testing.T, path string) []reporting.Report {
+	t.Helper()
+	spool, err := reporting.NewSpool(path, "reports", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +122,9 @@ func TestAbuseReportNeedsASourceLocalAccountsCannotWrite(t *testing.T) {
 		{"ftp_bruteforce", "", false},
 		{"mail_account_compromised", checks.ProducerMailLog, false},
 		{"mail_account_compromised", "", false},
+		{"modsec_block_escalation", "", false},
+		{"modsec_csm_block_escalation", "", false},
+		{"waf_attack_blocked", "", false},
 
 		{"mail_bruteforce", checks.ProducerMailJournal, true},
 		{"mail_bruteforce", checks.ProducerStalwartLog, true},
@@ -373,6 +384,7 @@ func TestCentralNeedsConfirmationLocalAccountsCannotWrite(t *testing.T) {
 }
 
 func TestAbuseReportAllowRanges(t *testing.T) {
+	control := reporting.Report{IP: gateControl}
 	for _, running := range []bool{false, true} {
 		mode := "saved"
 		if running {
@@ -401,19 +413,19 @@ func TestAbuseReportAllowRanges(t *testing.T) {
 				{"expired network", firewall.FirewallState{Allowed: []firewall.AllowedEntry{{IP: "198.51.100.0/24", ExpiresAt: time.Now().Add(-time.Hour)}}}, gateIP, false},
 			} {
 				writeFirewallState(t, d, tc.state)
-				if got := d.neverReported(tc.ip); got != tc.want {
+				if got := d.neverReported(reporting.Report{IP: tc.ip}); got != tc.want {
 					t.Errorf("%s protected = %v, want %v", tc.name, got, tc.want)
 				}
-				if d.neverReported(gateControl) {
+				if d.neverReported(control) {
 					t.Errorf("%s excluded unrelated address", tc.name)
 				}
 			}
 			writeFirewallStateBytes(t, d, []byte("{"))
-			if !d.neverReported(gateControl) {
+			if !d.neverReported(control) {
 				t.Error("allowed report with unreadable state after a good read")
 			}
 			writeFirewallState(t, d, firewall.FirewallState{})
-			if d.neverReported(gateControl) {
+			if d.neverReported(control) {
 				t.Error("reporting did not resume after state was readable")
 			}
 		})
@@ -426,7 +438,7 @@ func TestAbuseReportColdFirewallState(t *testing.T) {
 	d := New(cfg, nil, nil, "")
 	useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
 	writeFirewallStateBytes(t, d, []byte("{"))
-	if !d.neverReported(gateIP) {
+	if !d.neverReported(reporting.Report{IP: gateIP}) {
 		t.Error("reported with unreadable firewall state")
 	}
 	if _, err := os.Stat(filepath.Join(cfg.StatePath, "firewall", "state.json")); err != nil {
@@ -475,17 +487,81 @@ func TestAbuseReportReloadDuringLookup(t *testing.T) {
 // A site owner can trip the web firewall while editing their own site. The
 // standing of a customer keeps web attacks out of reports, and nothing else.
 func TestAbuseReportLeavesOutWebAttacksByCustomers(t *testing.T) {
-	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
 	customer := func(*Daemon) {
 		checks.SetCustomerStanding(func(ip string) bool { return ip == gateIP })
 	}
 	got := reportedBy(t, customer,
 		gateFinding("modsec_block_escalation", checks.ProducerModSecLog, gateIP),
+		gateFinding("modsec_csm_block_escalation", checks.ProducerModSecLog, gateIP),
 		gateFinding("waf_attack_blocked", checks.ProducerModSecAuditScan, gateIP),
 		gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateIP),
 		gateFinding("modsec_block_escalation", checks.ProducerModSecLog, gateControl))
 	if len(got) != 2 || got[0].IP != gateIP || got[0].Class != reporting.ClassBruteforce ||
 		got[1].IP != gateControl || got[1].Class != reporting.ClassWebAttack {
 		t.Fatalf("reports = %+v, want the customer's brute force and the other address's web attack", got)
+	}
+}
+
+// A finding that arrived while its address had standing is still a customer's
+// finding if the standing expires before the worker gets to it.
+func TestAbuseReportCustomerAtIntake(t *testing.T) {
+	const ip = "2001:db8:1::20"
+	after := gateFinding("waf_attack_blocked", checks.ProducerModSecAuditScan, ip)
+	got := reportedBy(t, func(d *Daemon) {
+		d.knownCustomers.NoteTrusted("2001:db8:1::1", knownCustomerCpanel, "owner", time.Now(), serviceLog)
+		before := gateFinding("modsec_csm_block_escalation", checks.ProducerModSecLog, ip)
+		before.Timestamp = after.Timestamp.Add(-time.Minute)
+		alert.ReportHook(before)
+		if d.knownCustomers.Revoke("owner") != 1 {
+			t.Fatal("expected one customer address")
+		}
+	}, after)
+	if len(got) != 1 || got[0].IP != ip || got[0].Class != reporting.ClassWebAttack || !got[0].FirstSeen.Equal(after.Timestamp) {
+		t.Fatalf("queued %+v, want only the web attack after standing was revoked", got)
+	}
+}
+
+// If the watcher starts partway through a line, its suffix is not the
+// server's client field even on a host that never rewrites addresses.
+func TestAbuseReportWebAttackNeedsACompleteRecord(t *testing.T) {
+	resetModSecCounters()
+	t.Cleanup(resetModSecCounters)
+	path := filepath.Join(t.TempDir(), "error.log")
+	if err := os.WriteFile(path, []byte("unfinished message "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan alert.Finding, 16)
+	spec := logWatchSpec{path: path, handler: parseModSecLogLineDeduped, producer: checks.ProducerModSecLog}
+	w, err := newObservedLogWatcher(spec, &config.Config{}, ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.closeFile)
+	stamp := time.Now().Add(-time.Minute).Format("[Mon Jan 02 15:04:05 2006] [error] ")
+	deny := func(ip string) string {
+		return stamp + `[client ` + ip + `] ModSecurity: Access denied with code 403 [id "9900133"]` + "\n"
+	}
+	appendLog(t, path, deny(gateIP)+deny(gateControl))
+	w.readNewLines()
+	got := reportedBy(t, nil, drainObservedFindings(ch)...)
+	if len(got) != 1 || got[0].IP != gateControl || got[0].Class != reporting.ClassWebAttack {
+		t.Fatalf("queued %+v, want only the complete denial", got)
+	}
+}
+
+func TestAbuseReportCustomerDuringFirewallLookup(t *testing.T) {
+	got := reportedBy(t, func(d *Daemon) {
+		e := useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
+		e.SetSoftAllowChecker(func(ip string) bool {
+			if ip == gateIP {
+				d.knownCustomers.NoteTrusted(ip, knownCustomerCpanel, "owner", time.Now(), serviceLog)
+			}
+			return false
+		})
+		close(d.stopCh)
+	}, gateFinding("modsec_block_escalation", checks.ProducerModSecLog, "::ffff:"+gateIP),
+		gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateIP))
+	if len(got) != 1 || got[0].IP != gateIP || got[0].Class != reporting.ClassBruteforce {
+		t.Fatalf("queued %+v during shutdown, want only the customer's brute force", got)
 	}
 }

@@ -15,7 +15,7 @@ CSM reports a finding only when all of these hold:
 - The address comes from a source local accounts cannot write. See [Sources CSM does not report from](#sources-csm-does-not-report-from).
 - That address passes CSM's protection checks. See [Addresses CSM does not report](#addresses-csm-does-not-report).
 - For `spam`, the address does not belong to a shared mail service.
-- For `web_attack`, the address has no [customer standing](auto-response.md#customer-standing).
+- For `web_attack`, the address comes from a complete, dated ModSecurity record and has no [customer standing](auto-response.md#customer-standing).
 
 ### Sources CSM does not report from
 
@@ -64,7 +64,9 @@ CSM reads the allow list, whitelists and trusted proxies when it queues each rep
 
 CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty. Reports already queued stay queued until the lists can be read.
 
-CSM also discards a queued web attack report if the address has gained customer standing by then.
+CSM checks customer standing when it receives a web attack finding, before it queues the report and before each delivery attempt. It discards reports for addresses that have gained standing. After a restart, only web attack reports wait for CSM to read logins recorded during downtime.
+
+If customer history is unreadable at startup, CSM queues no new web attack reports and keeps pending ones until a restart reads the history. If the class is off, CSM discards its reports as it processes the queue. Other classes can continue.
 
 Before sending a queued spam report, CSM checks the shared mail service list again. It discards that report if the list is unavailable or out of date, the sender is listed or spam reporting is off. Other reports can continue.
 

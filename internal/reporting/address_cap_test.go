@@ -242,12 +242,12 @@ func TestSpoolerHoldExpiresDuringDelivery(t *testing.T) {
 		sp, sent := capCollector(t, map[string]bool{other: true}, RetryScopeAddress, &wait)
 		protected := false
 		var checked []string
-		sp.Protected = func(r Report) (bool, bool) {
+		sp.CheckProtection = func(r Report) Protection {
 			checked = append(checked, r.IP)
 			if r.IP == other {
 				time.Sleep(2 * time.Second)
 			}
-			return protected && r.IP == held, true
+			return ListProtection(protected && r.IP == held, true)
 		}
 		enqueueAll(t, sp, held, other, held)
 		if next := sp.DrainOnce(t.Context()); next != 0 || !slices.Equal(*sent, []string{held, other}) || sp.spool.Len() != 2 {
@@ -268,9 +268,9 @@ func TestSpoolerStopsAfterAddressRefusalOnCancellation(t *testing.T) {
 		sp, sent := capCollector(t, map[string]bool{other: true}, RetryScopeAddress, &wait)
 		ctx := cancelAfterReply(t, sp)
 		var checked []string
-		sp.Protected = func(r Report) (bool, bool) {
+		sp.CheckProtection = func(r Report) Protection {
 			checked = append(checked, r.IP)
-			return false, true
+			return ProtectionClear
 		}
 		enqueueAll(t, sp, held, held, other)
 		sp.DrainOnce(ctx)

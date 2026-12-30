@@ -88,6 +88,9 @@ type customerGroup struct {
 // infra lookup and store I/O run outside it.
 type knownCustomers struct {
 	now func() time.Time
+	// Set at startup before reporting starts. An unreadable history is
+	// different from a successful read of an empty customer set.
+	loaded bool
 	// isInfra reports addresses that are never stored. Set once before log
 	// readers start.
 	isInfra func(ip string) bool
@@ -914,6 +917,7 @@ func (d *Daemon) loadKnownCustomers() {
 		csmlog.Warn("known customer load failed", "err", err)
 	}
 	d.knownCustomers.Load(saved)
+	d.knownCustomers.loaded = saved != nil
 }
 
 // persistKnownCustomers purges expired entries and saves what changed.

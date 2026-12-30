@@ -44,6 +44,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
 - PHP Shield blocks more web shells that let a request choose which PHP function runs.
 - A burst of blocks from one kind of attack no longer holds up blocks for other attacks.
+- Web attack reports skip incomplete records and addresses with customer standing, and disabling the class stops pending reports.
 
 ### Added
 
@@ -51,7 +52,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Fedora Server has an experimental signed RPM repository and DNF5 security update checks.
 - CSM recognizes Oracle Linux, Amazon Linux 2023 and compatible derivatives using their own distribution IDs and support dates.
 - Fedora and Oracle Linux hosts get a warning when a newer installed kernel, including Oracle's Unbreakable Enterprise Kernel, waits for a reboot.
-- CSM can report addresses that the web application firewall keeps blocking. Add `web_attack` to the report classes to turn it on.
+- CSM can report web attack sources to abuse collectors. Add `web_attack` to the report classes to turn it on.
 
 ### Changed
 

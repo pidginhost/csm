@@ -10,6 +10,28 @@ import (
 	"time"
 )
 
+// Protection tells the spooler which reports can leave the queue. Waiting
+// for one class to be ready must not pause the collector for every class.
+type Protection uint8
+
+const (
+	ProtectionUnknown Protection = iota // A shared list is unreadable. Pause the target.
+	ProtectionPending                   // Keep only this report for a later pass.
+	ProtectionListed                    // Discard the report.
+	ProtectionClear                     // Send the report.
+)
+
+// ListProtection keeps a partial list from authorizing a send or a discard.
+func ListProtection(listed, readable bool) Protection {
+	if !readable {
+		return ProtectionUnknown
+	}
+	if listed {
+		return ProtectionListed
+	}
+	return ProtectionClear
+}
+
 // Spooler is the production Reporter: it enqueues minimized reports to a durable
 // spool and drains them to all configured targets on an interval, retrying from
 // the spool when a collector is down. The daemon invokes persistence from its
@@ -24,10 +46,8 @@ type Spooler struct {
 	now      func() time.Time
 	drainMu  sync.Mutex
 	retries  map[string]targetRetry // guarded by drainMu
-	// Protected, when set before the first drain, is asked before each send.
-	// A report whose address became protected while it waited is dropped; one
-	// that cannot be checked yet stays queued.
-	Protected func(Report) (protected, known bool)
+	// CheckProtection, when set before the first drain, runs before each send.
+	CheckProtection func(Report) Protection
 }
 
 type targetRetry struct {
@@ -37,7 +57,7 @@ type targetRetry struct {
 }
 
 var (
-	errReportHeld        = errors.New("reporting: target refuses this address for now")
+	errReportHeld        = errors.New("reporting: report held for a later pass")
 	errRetryPending      = errors.New("reporting: target waiting to retry")
 	errProtectionUnknown = errors.New("reporting: protected address lists cannot be read, report kept")
 )
@@ -131,12 +151,15 @@ func (s *Spooler) DrainOnce(ctx context.Context) time.Duration {
 			pending[target] = retry.ready
 			return errRetryPending
 		}
-		if s.Protected != nil {
-			switch protected, known := s.Protected(queued); {
-			case !known:
-				return errProtectionUnknown
-			case protected:
+		if s.CheckProtection != nil {
+			switch s.CheckProtection(queued) {
+			case ProtectionPending:
+				return errReportHeld
+			case ProtectionListed:
 				return nil
+			case ProtectionClear:
+			default:
+				return errProtectionUnknown
 			}
 		}
 		err := s.sender.Send(ctx, t, body)

@@ -216,9 +216,11 @@ On a server whose web server may replace client addresses, web findings are repo
 
 ### The web attack class
 
-With `web_attack` in `reputation.report.classes`, a node reports addresses whose requests its web application firewall keeps denying. Turn it on only when every collector you report to accepts the class; one that does not refuses those reports.
+Add `web_attack` to `reputation.report.classes` only if every collector accepts it. CSM reports ModSecurity escalations and repeated denials found in the audit log. A single denial can trigger an escalation. CSM needs a complete, dated record to report the address.
 
-An address with [customer standing](auto-response.md#customer-standing) is not reported for web attacks, because site owners can trip the firewall on their own sites. The firewall's other responses to it do not change.
+Site owners can trip the firewall on their own sites. CSM excludes addresses with [customer standing](auto-response.md#customer-standing) from web attack reports, including queued reports. Other report classes and local firewall responses are unchanged.
+
+If CSM cannot read customer history at startup, it skips new web attack reports and keeps pending ones on disk. Restart CSM once the state database is readable. Removing the class and restarting also stops delivery of pending web attack reports.
 
 The list CSM downloads at present names no web attacks. An address also reported for another class can still be on it, and its web attack reports count toward its score.
 
