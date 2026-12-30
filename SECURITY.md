@@ -9,6 +9,10 @@ CSM is designed to run on production servers. We treat security bugs with high p
 | Latest release | Yes |
 | Older releases | No - please upgrade |
 
+## Published Advisories
+
+The [CSM security advisory index](docs/src/security-advisories.md) lists published problems with their severity, affected and fixed versions, and what to do.
+
 ## Reporting a Vulnerability
 
 **Do not open a public GitHub issue for security vulnerabilities.**
