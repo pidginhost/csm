@@ -195,7 +195,7 @@ func TestIngressPreviewsKeepLaterFinding(t *testing.T) {
 	var id admission.EvidenceID
 	for _, name := range []string{"first", "second"} {
 		finding.Message = name
-		root, err := o.Mint(finding)
+		root, err := mintFinding(o, finding)
 		if err != nil {
 			t.Fatal(err)
 		}

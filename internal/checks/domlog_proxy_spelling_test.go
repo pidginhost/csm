@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -71,7 +72,7 @@ func TestDomlogProxyTrustFollowsNormalizedAddress(t *testing.T) {
 							seen[f.SourceIP] = true
 							switch f.SourceIP {
 							case peer:
-								wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, path, lines, 39), domlogTestTime(19))
+								wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, 39), domlogTestTime(19))
 								wantPeerMints(t, f)
 							default:
 								t.Fatalf("unexpected source %s", f.SourceIP)

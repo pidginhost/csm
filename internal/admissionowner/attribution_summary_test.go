@@ -46,7 +46,7 @@ func TestOwnerSummarizesRetainedAttributionRefusals(t *testing.T) {
 			opts.WriteAudit = sink.write
 			o := f.start(opts)
 			finding := sshFinding(f.host.now(), "offset=1", alert.High)
-			root, err := o.Mint(finding)
+			root, err := mintFinding(o, finding)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +143,7 @@ func TestOwnerLaterRefusalKeepsLedgerHourAfterNewerArrival(t *testing.T) {
 	opts.WriteAudit = sink.write
 	o := f.start(opts)
 	finding := sshFinding(ledgerAt, "offset=1", alert.High)
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}

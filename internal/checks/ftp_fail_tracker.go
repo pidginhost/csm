@@ -14,6 +14,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/state"
@@ -193,7 +194,7 @@ type syslogRecord struct {
 // when the file has no identity.
 func (r syslogRecord) observation(producer admission.ProducerID, at time.Time) alert.Observation {
 	if r.stream == "" {
-		return UnpositionedObservation(producer)
+		return checkpolicy.UnpositionedObservation(producer)
 	}
 	return alert.Observation{Producer: string(producer), Stream: r.stream, Cursor: alert.RecordCursor(r.offset, r.text), ObservedAt: at.UTC()}
 }

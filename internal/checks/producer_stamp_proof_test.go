@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // Cached scores use a different finding builder from local threat feeds.
@@ -26,5 +27,5 @@ func TestCachedReputationFindingNamesItsSighting(t *testing.T) {
 	if !strings.Contains(f.Message, "AbuseIPDB score:") || f.Attribution != admission.AttributionDerived {
 		t.Fatalf("finding = %+v, want the cached score with derived attribution", f)
 	}
-	wantScanObservation(t, f, ProducerReputationScan, syslogTestRef(t, paths[sightingAccessLog], 0, line), at)
+	wantScanObservation(t, f, checkpolicy.ProducerReputationScan, syslogTestRef(t, paths[sightingAccessLog], 0, line), at)
 }

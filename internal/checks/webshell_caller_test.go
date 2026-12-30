@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -235,10 +236,10 @@ func TestWebshellCallerReported(t *testing.T) {
 		t.Errorf("details %q call a present file removed", f.Details)
 	}
 	for _, check := range []string{"webshell_caller", "webshell_path_public"} {
-		if got := ResponsePolicyFor(check); got != (ResponsePolicy{}) {
+		if got := checkpolicy.ResponsePolicyFor(check); got != (checkpolicy.ResponsePolicy{}) {
 			t.Errorf("%s has a response policy: %+v", check, got)
 		}
-		if _, ok := LookupCheck(check); !ok {
+		if _, ok := checkpolicy.LookupCheck(check); !ok {
 			t.Errorf("%s is not registered", check)
 		}
 	}

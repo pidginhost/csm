@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // correlationWindow bounds how far apart two findings may be and still count
@@ -92,15 +93,15 @@ func (c Correlator) correlate(findings []alert.Finding, at time.Time, acknowledg
 	malwareByCheck := make(map[string]map[string]bool)
 	cutoff := c.cutoff(findings, at)
 	for i, f := range findings {
-		class := correlationClassOf(f.Check)
-		if class != CorrelationSecurityEvent && class != CorrelationMalwareArtifact {
+		class := checkpolicy.CorrelationClassOf(f.Check)
+		if class != checkpolicy.CorrelationSecurityEvent && class != checkpolicy.CorrelationMalwareArtifact {
 			continue
 		}
 		if observed := observedAt(f); c.window > 0 && !observed.IsZero() && observed.Before(cutoff) {
 			continue
 		}
 		countsForAttack := f.Severity == alert.Critical
-		countsForMalware := class == CorrelationMalwareArtifact
+		countsForMalware := class == checkpolicy.CorrelationMalwareArtifact
 		if !countsForAttack && !countsForMalware {
 			continue
 		}
@@ -163,8 +164,8 @@ func CorrelationInputOf(f alert.Finding) (account string, eligible bool) {
 // InputOf uses the same classification and identity rules as Correlate.
 // Eligibility is the check class only, before severity and window filtering.
 func (c Correlator) InputOf(f alert.Finding) (account string, eligible bool) {
-	class := correlationClassOf(f.Check)
-	eligible = class == CorrelationSecurityEvent || class == CorrelationMalwareArtifact
+	class := checkpolicy.CorrelationClassOf(f.Check)
+	eligible = class == checkpolicy.CorrelationSecurityEvent || class == checkpolicy.CorrelationMalwareArtifact
 	return c.accountOf(f), eligible
 }
 
@@ -190,7 +191,7 @@ func (c Correlator) cutoff(findings []alert.Finding, at time.Time) time.Time {
 			// membership or attribution-health accounting. The reference is
 			// the newest report, not the newest first observation: it stands
 			// for "now" when the caller supplied no observation time.
-			if !IsDerivedCorrelationCheck(f.Check) && f.Timestamp.After(at) {
+			if !checkpolicy.IsDerivedCorrelationCheck(f.Check) && f.Timestamp.After(at) {
 				at = f.Timestamp
 			}
 		}

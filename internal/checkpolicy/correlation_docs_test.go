@@ -1,12 +1,14 @@
-package checks
+package checkpolicy
 
 import (
 	"bytes"
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -57,11 +59,11 @@ func renderCorrelationTable(rows []CheckInfo) string {
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 	var b strings.Builder
 	b.WriteString("Ignore reasons:\n\n")
-	for _, token := range sortedKeys(correlationReasonSentences) {
+	for _, token := range slices.Sorted(maps.Keys(correlationReasonSentences)) {
 		fmt.Fprintf(&b, "- `%s`: %s\n", markdownCell(token), markdownCell(correlationReasonSentences[token]))
 	}
 	b.WriteString("\nAttribution gaps:\n\n")
-	for _, token := range sortedKeys(correlationGapSentences) {
+	for _, token := range slices.Sorted(maps.Keys(correlationGapSentences)) {
 		fmt.Fprintf(&b, "- `%s`: %s\n", markdownCell(token), markdownCell(correlationGapSentences[token]))
 	}
 	b.WriteString("\n| Check | Class | Ignore reason | Attribution gap |\n| --- | --- | --- | --- |\n")
@@ -158,14 +160,14 @@ func TestCorrelationDocumentation(t *testing.T) {
 		t.Fatalf("%s: %v", correlationDocsRel, err)
 	}
 	if mismatch && !*updateCorrelationDocs {
-		t.Fatalf("%s: generated correlation table is stale.\nRun:\n  go test ./internal/checks -run '^TestCorrelationDocumentation$' -args -update-correlation-docs\nExpected block:\n%s", correlationDocsRel, want)
+		t.Fatalf("%s: generated correlation table is stale.\nRun:\n  go test ./internal/checkpolicy -run '^TestCorrelationDocumentation$' -args -update-correlation-docs\nExpected block:\n%s", correlationDocsRel, want)
 	}
 }
 
 func TestRenderCorrelationTableExactOutput(t *testing.T) {
 	rows := []CheckInfo{
-		{Name: "zeta", Category: CategoryWeb, Correlation: CorrelationSecurityEvent, CorrelationGap: gapEnvelopeSender},
-		{Name: "alpha", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
+		{Name: "zeta", Category: CategoryWeb, Correlation: CorrelationSecurityEvent, CorrelationGap: GapEnvelopeSender},
+		{Name: "alpha", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: ReasonPosture},
 		{Name: "mid", Category: CategoryWeb, Correlation: CorrelationDerived},
 		{Name: "malw", Category: CategoryWeb, Correlation: CorrelationMalwareArtifact},
 	}

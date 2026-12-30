@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -73,7 +74,7 @@ func logicalOwnerConsistencyProblems(
 			problems = append(problems, fmt.Sprintf("logical owner %q has no owned finding names", owner))
 		}
 		for _, name := range ownedNames {
-			if _, ok := LookupCheck(name); !ok {
+			if _, ok := checkpolicy.LookupCheck(name); !ok {
 				problems = append(problems, fmt.Sprintf("logical owner %q has unknown finding name %q", owner, name))
 			}
 		}

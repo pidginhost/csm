@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -82,7 +83,7 @@ func checkSSHLoginsFollow(ctx context.Context, cfg *config.Config, store *state.
 			at = now
 		}
 		if f, ok := SSHAcceptedLoginFinding(rec.text, cfg); ok {
-			f.Observation = rec.observation(ProducerSSHLoginScan, at)
+			f.Observation = rec.observation(checkpolicy.ProducerSSHLoginScan, at)
 			findings = append(findings, f)
 		}
 	}

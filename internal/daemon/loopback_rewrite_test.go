@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -15,7 +16,7 @@ func TestRewrittenLoopbackIsNotALocalPeer(t *testing.T) {
 	setHAProxyRewrite(t, "accept-proxy")
 	line := haproxyEntry("haproxy.service", "0", "syslog", "127.0.0.2", "POST /wp-login.php")
 	got := haproxyFindings(t, cfg, line, accessLogWPLoginThreshold)
-	if len(got) != 1 || got[0].Observation.Producer != string(checks.ProducerHAProxyRewritten) || got[0].SourceIP != "" {
+	if len(got) != 1 || got[0].Observation.Producer != string(checkpolicy.ProducerHAProxyRewritten) || got[0].SourceIP != "" {
 		t.Error("expected an unattributed alert for rewritten HAProxy loopback")
 	}
 

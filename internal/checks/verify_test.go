@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 func withQuarantineAllowedRoots(t *testing.T, dir string) {
@@ -414,7 +416,7 @@ func TestCanVerifyMembership(t *testing.T) {
 		if !CanVerify(c) {
 			t.Errorf("CanVerify(%q) = false, want true", c)
 		}
-		if _, ok := LookupCheck(c); !ok {
+		if _, ok := checkpolicy.LookupCheck(c); !ok {
 			t.Errorf("verifiable check %q is not in the check registry (phantom name)", c)
 		}
 	}

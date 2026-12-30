@@ -5,6 +5,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // scanRecord is a record a scan counted toward a finding: its file stream,
@@ -68,7 +69,7 @@ func keepNewest(newest map[string]scanRecord, key string, r scanRecord, now time
 // writable log's producer when the file has no identity.
 func (r scanRecord) observation(producer admission.ProducerID) alert.Observation {
 	if r.stream == "" || r.at.IsZero() {
-		return UnpositionedObservation(producer)
+		return checkpolicy.UnpositionedObservation(producer)
 	}
 	return alert.Observation{Producer: string(producer), Stream: r.stream, Cursor: r.cursor, ObservedAt: r.at.UTC()}
 }

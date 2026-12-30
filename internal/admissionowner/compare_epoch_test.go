@@ -21,7 +21,7 @@ func TestComparisonSummariesNameTheirRun(t *testing.T) {
 	for run, cursor := range []string{"offset=1", "offset=2"} {
 		before := len(sink.recs)
 		o := f.start(opts)
-		e, err := o.Mint(sshFinding(f.host.now(), cursor, alert.High))
+		e, err := mintFinding(o, sshFinding(f.host.now(), cursor, alert.High))
 		if err != nil {
 			t.Fatal(err)
 		}

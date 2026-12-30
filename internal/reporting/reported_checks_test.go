@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/reporting"
 )
 
@@ -40,10 +40,10 @@ var notReported = map[string]string{
 
 func TestEveryBlockingCheckIsReportedOrLeftOut(t *testing.T) {
 	left := make(map[string]bool)
-	for _, check := range checks.AllCheckNames() {
+	for _, check := range checkpolicy.AllCheckNames() {
 		_, reported := reporting.Classify(check)
 		_, leftOut := notReported[check]
-		blocks := checks.ResponsePolicyFor(check).Block != checks.BlockNever
+		blocks := checkpolicy.ResponsePolicyFor(check).Block != checkpolicy.BlockNever
 		switch {
 		case reported && leftOut:
 			t.Errorf("%s is reported and listed as left out", check)
@@ -86,7 +86,7 @@ func TestReportedChecksHaveTheirMinimumSeverity(t *testing.T) {
 		"waf_attack_blocked":          {reporting.ClassWebAttack, alert.High},
 	}
 	emitted := emittedSeverities(t, "../checks", "../daemon")
-	for _, check := range checks.AllCheckNames() {
+	for _, check := range checkpolicy.AllCheckNames() {
 		class, reported := reporting.Classify(check)
 		w, wanted := want[check]
 		if reported != wanted || class != w.class {

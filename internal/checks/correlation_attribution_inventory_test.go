@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/sourcewalk"
 )
 
@@ -159,24 +160,61 @@ var attributionEvidence = map[string]string{
 	"backdoor_port":          "TestOutboundSocketFindingsStampOwner",
 	"backdoor_port_outbound": "TestOutboundSocketFindingsStampOwner",
 	"bad_asn_outbound":       "TestBadASNScanFindingsStampOwner",
-	"mail_per_account":       "gap:" + gapEnvelopeSender,
+	"mail_per_account":       "gap:" + checkpolicy.GapEnvelopeSender,
 }
 
-func newlyEligibleChecks() map[string]CheckInfo {
+// legacyEligibleBaseline is the 22-key securityEventChecks table at the
+// baseline commit minus php_dropper (never emitted by any version) and the
+// two host-scope names. It is test data; it must never be generated from
+// the registry.
+var legacyEligibleBaseline = []string{
+	"fake_kernel_thread", "suspicious_process", "php_suspicious_execution",
+	"backdoor_binary", "webshell", "new_webshell_file", "new_executable_in_config",
+	"new_php_in_uploads", "new_php_in_languages", "new_php_in_upgrade",
+	"obfuscated_php", "webshell_realtime", "php_in_uploads_realtime",
+	"php_in_sensitive_dir_realtime", "executable_in_config_realtime",
+	"obfuscated_php_realtime", "webshell_content_realtime", "c2_connection",
+	"cpanel_file_upload_realtime",
+}
+
+func TestLegacyBaselineStaysEligible(t *testing.T) {
+	for _, name := range legacyEligibleBaseline {
+		if _, ok := checkpolicy.LookupCheck(name); !ok {
+			t.Errorf("%s is not registered", name)
+		}
+		if !checkpolicy.SecurityEventEligible(name) {
+			t.Errorf("%s was eligible before this change and is no longer", name)
+		}
+	}
+	for _, name := range []string{"shadow_change", "root_password_change"} {
+		info, ok := checkpolicy.LookupCheck(name)
+		if !ok || info.Correlation != checkpolicy.CorrelationIgnored || info.CorrelationReason != checkpolicy.ReasonHostScope {
+			t.Errorf("%s must be Ignored with reasonHostScope, got %+v", name, info)
+		}
+		if checkpolicy.SecurityEventEligible(name) {
+			t.Errorf("%s must not be eligible", name)
+		}
+	}
+	if _, ok := checkpolicy.LookupCheck("php_dropper"); ok {
+		t.Error("php_dropper was never emitted and must not be registered")
+	}
+}
+
+func newlyEligibleChecks() map[string]checkpolicy.CheckInfo {
 	baseline := map[string]bool{}
 	for _, n := range legacyEligibleBaseline {
 		baseline[n] = true
 	}
-	out := map[string]CheckInfo{}
-	for _, c := range checkRegistry {
-		if securityEventEligible(c.Name) && !baseline[c.Name] {
+	out := map[string]checkpolicy.CheckInfo{}
+	for _, c := range checkpolicy.All() {
+		if checkpolicy.SecurityEventEligible(c.Name) && !baseline[c.Name] {
 			out[c.Name] = c
 		}
 	}
 	return out
 }
 
-func compareAttributionInventory(evidence map[string]string, newly map[string]CheckInfo) []string {
+func compareAttributionInventory(evidence map[string]string, newly map[string]checkpolicy.CheckInfo) []string {
 	var problems []string
 	for name, c := range newly {
 		ev, ok := evidence[name]
@@ -232,8 +270,8 @@ func TestAttributionInventoryCoversNewlyEligible(t *testing.T) {
 	for k, v := range attributionEvidence {
 		wrongGap[k] = v
 	}
-	wrongGap["backdoor_port"] = "gap:" + gapEnvelopeSender
-	wrongGap["suspicious_crontab"] = "gap:" + gapEnvelopeSender
+	wrongGap["backdoor_port"] = "gap:" + checkpolicy.GapEnvelopeSender
+	wrongGap["suspicious_crontab"] = "gap:" + checkpolicy.GapEnvelopeSender
 	if p := compareAttributionInventory(wrongGap, newly); len(p) != 2 {
 		t.Fatalf("misassigned gaps not diagnosed: %v", p)
 	}

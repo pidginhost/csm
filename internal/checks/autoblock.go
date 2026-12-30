@@ -18,6 +18,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/clientaddr"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -246,10 +247,10 @@ func (p pendingIP) request(expiry time.Duration, durable bool) ApplyBlockRequest
 // blockableCheck reports whether a finding's check may drive a firewall block.
 // The policy is carried by the check registry; see response_policy.go.
 func blockableCheck(check string, blockCpanelLogins bool) bool {
-	switch ResponsePolicyFor(check).Block {
-	case BlockAlways:
+	switch checkpolicy.ResponsePolicyFor(check).Block {
+	case checkpolicy.BlockAlways:
 		return true
-	case BlockWithCpanelLogins:
+	case checkpolicy.BlockWithCpanelLogins:
 		return blockCpanelLogins
 	default:
 		return false
@@ -258,8 +259,8 @@ func blockableCheck(check string, blockCpanelLogins bool) bool {
 
 func blockableFinding(f alert.Finding, blockCpanelLogins bool) bool {
 	return blockableCheck(f.Check, blockCpanelLogins) &&
-		(!ResponsePolicyFor(f.Check).CriticalOnly || f.Severity == alert.Critical) &&
-		!ProducerWritableLog(admission.ProducerID(f.Observation.Producer))
+		(!checkpolicy.ResponsePolicyFor(f.Check).CriticalOnly || f.Severity == alert.Critical) &&
+		!checkpolicy.ProducerWritableLog(admission.ProducerID(f.Observation.Producer))
 }
 
 // A login since the detector ran can turn a spray block into an advisory.
@@ -470,7 +471,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// replaces what would otherwise be hundreds of per-IP blocks.
 	for _, f := range findings {
 		work.progress()
-		if f.AutoIPResponseEvaluated || ResponsePolicyFor(f.Check).Subnet != admission.EntryMailSubnet || writableSpray(f) {
+		if f.AutoIPResponseEvaluated || checkpolicy.ResponsePolicyFor(f.Check).Subnet != admission.EntryMailSubnet || writableSpray(f) {
 			continue
 		}
 		cidr := extractCIDRFromFinding(f)
@@ -661,7 +662,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		tempban := parseExpiryWithDefault(cfg.AutoResponse.HTTPASNCrawlTempban, config.DefaultHTTPASNCrawlTempban)
 		for _, f := range findings {
 			work.progress()
-			if f.AutoIPResponseEvaluated || ResponsePolicyFor(f.Check).Subnet != admission.EntryASNCrawl || f.Severity != alert.Critical || len(f.CIDRs) == 0 {
+			if f.AutoIPResponseEvaluated || checkpolicy.ResponsePolicyFor(f.Check).Subnet != admission.EntryASNCrawl || f.Severity != alert.Critical || len(f.CIDRs) == 0 {
 				continue
 			}
 			for _, cidr := range f.CIDRs {

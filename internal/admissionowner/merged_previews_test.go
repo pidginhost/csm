@@ -16,7 +16,7 @@ func mintNamed(t *testing.T, o *Owner, f *ownerFixture, name, addr string) admis
 	t.Helper()
 	finding := sshFinding(f.host.now(), "offset="+name, alert.High)
 	finding.SourceIP, finding.Message = addr, name
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}

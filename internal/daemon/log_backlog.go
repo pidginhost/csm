@@ -20,6 +20,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/eximlog"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -107,7 +108,7 @@ func setReplayIdentity(f *alert.Finding, producer admission.ProducerID, at time.
 	} else if time.Since(at) <= replayFresh {
 		return
 	}
-	if !checks.ProducerWritableLog(producer) && !strings.HasPrefix(f.DedupKey, prefix) {
+	if !checkpolicy.ProducerWritableLog(producer) && !strings.HasPrefix(f.DedupKey, prefix) {
 		f.DedupKey = prefix + f.Key()
 	}
 }
@@ -118,16 +119,16 @@ func backlogTime(producer admission.ProducerID, line string, now time.Time) (tim
 	var at time.Time
 	var ok bool
 	switch producer {
-	case checks.ProducerAccessLog:
+	case checkpolicy.ProducerAccessLog:
 		at, ok = checks.AccessLogTime(line)
-	case checks.ProducerModSecLog:
+	case checkpolicy.ProducerModSecLog:
 		at, ok = modsec.ErrorLogTime(line)
-	case checks.ProducerCpanelAccessLog:
+	case checkpolicy.ProducerCpanelAccessLog:
 		at, ok = checks.CPanelAccessLogTime(line)
-	case checks.ProducerEximLog:
+	case checkpolicy.ProducerEximLog:
 		at, ok = eximlog.LineTime(line, now.Location())
-	case checks.ProducerMailLog, checks.ProducerFTPLog, checks.ProducerStalwartLog:
-		at, ok = backlogSyslogTime(line, now, producer != checks.ProducerStalwartLog)
+	case checkpolicy.ProducerMailLog, checkpolicy.ProducerFTPLog, checkpolicy.ProducerStalwartLog:
+		at, ok = backlogSyslogTime(line, now, producer != checkpolicy.ProducerStalwartLog)
 	default:
 		at, ok = logLineTime(line, now)
 	}
@@ -135,11 +136,11 @@ func backlogTime(producer admission.ProducerID, line string, now time.Time) (tim
 		return time.Time{}, false
 	}
 	switch producer {
-	case checks.ProducerAccessLog, checks.ProducerCpanelAccessLog:
+	case checkpolicy.ProducerAccessLog, checkpolicy.ProducerCpanelAccessLog:
 		if !uniqueWebTime(line, at) {
 			return time.Time{}, false
 		}
-	case checks.ProducerEximLog:
+	case checkpolicy.ProducerEximLog:
 		// In a spring-forward gap ParseInLocation silently chooses
 		// another hour. An explicit offset does not have that ambiguity.
 		if localLogStamp(producer, line) && !strings.HasPrefix(line, at.Format(time.DateTime)) {
@@ -226,11 +227,11 @@ func ambiguousLocalTime(at time.Time) bool {
 
 func localLogStamp(producer admission.ProducerID, line string) bool {
 	switch producer {
-	case checks.ProducerAccessLog, checks.ProducerCpanelAccessLog, checks.ProducerStalwartLog:
+	case checkpolicy.ProducerAccessLog, checkpolicy.ProducerCpanelAccessLog, checkpolicy.ProducerStalwartLog:
 		return false
-	case checks.ProducerModSecLog:
+	case checkpolicy.ProducerModSecLog:
 		return true
-	case checks.ProducerMailLog, checks.ProducerFTPLog:
+	case checkpolicy.ProducerMailLog, checkpolicy.ProducerFTPLog:
 		return len(line) > 3 && line[3] == ' '
 	}
 	// Only the zone beside the server's timestamp counts. A later field

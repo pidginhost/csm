@@ -8,7 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/incident"
 	"github.com/pidginhost/csm/internal/store"
@@ -117,7 +117,7 @@ func TestIncidentExclusionPinGateBlocksAnAttestedAddress(t *testing.T) {
 	// a syslog file producer also emits attests nothing.
 	f := alert.Finding{Check: "mail_account_compromised", Severity: alert.Critical, SourceIP: "198.51.100.30", Timestamp: at,
 		Attribution: admission.AttributionPeer,
-		Observation: alert.Observation{Producer: string(checks.ProducerEximLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: at}}
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerEximLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: at}}
 	if _, _, err := IncidentCorrelator().OnFinding(f); err != nil {
 		t.Fatalf("OnFinding: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestIncidentExclusionPinGateBlocksAnAttestedAddress(t *testing.T) {
 // producer blocks only when that producer is proof.
 func TestIncidentRestoredSSHProducerProof(t *testing.T) {
 	for _, check := range []string{"ssh_login_realtime", "ssh_login_unknown_ip"} {
-		for _, producer := range []string{"", string(checks.ProducerSSHLog), string(checks.ProducerSSHJournal)} {
+		for _, producer := range []string{"", string(checkpolicy.ProducerSSHLog), string(checkpolicy.ProducerSSHJournal)} {
 			for _, timeline := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/timeline=%v", check, producer, timeline), func(t *testing.T) {
 					blocked := incidentExclusionPinConfig(t)
@@ -153,7 +153,7 @@ func TestIncidentRestoredSSHProducerProof(t *testing.T) {
 					}
 					c := IncidentCorrelator()
 					c.Restore([]incident.Incident{inc})
-					want := producer == string(checks.ProducerSSHJournal)
+					want := producer == string(checkpolicy.ProducerSSHJournal)
 					got, ok := c.Get(inc.ID)
 					if !ok || got.RemoteIPEvidence != want {
 						t.Errorf("restored evidence = %v (found %v), want %v", got.RemoteIPEvidence, ok, want)

@@ -126,7 +126,7 @@ type CorrelatorConfig struct {
 	CanIncidentBlock func() bool
 
 	// AddressEvidence reports whether a finding of check at sev names an
-	// attacker by its address; the daemon passes checks.AddressEvidence.
+	// attacker by its address; the daemon passes checkpolicy.AddressEvidence.
 	// Automatic incident and spray blocks only request an address such a
 	// finding named. nil refuses every block.
 	AddressEvidence func(check string, sev alert.Severity) bool

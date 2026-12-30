@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
@@ -57,7 +58,7 @@ func TestPostfixSprayRootsFromMailDispatch(t *testing.T) {
 							sprays = append(sprays, f)
 						}
 					default:
-						return alert.Observation{Producer: string(checks.ProducerMailJournal), Stream: pos.Stream, Cursor: pos.Cursor, ObservedAt: pos.ObservedAt}
+						return alert.Observation{Producer: string(checkpolicy.ProducerMailJournal), Stream: pos.Stream, Cursor: pos.Cursor, ObservedAt: pos.ObservedAt}
 					}
 				}
 			}
@@ -83,13 +84,13 @@ func TestPostfixSprayRootsFromMailDispatch(t *testing.T) {
 			if len(spray.SprayConstituents) != 8 || len(spray.CIDRs) != 1 || spray.CIDRs[0] != "203.0.113.0/24" {
 				t.Fatalf("spray did not retain the counted addresses: %+v", spray)
 			}
-			reg, err := admission.NewRegistry(checks.AdmissionPolicy)
+			reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var producer *admission.Producer
-			for _, entry := range checks.ProducerTable() {
-				if entry.Spec.ID == checks.ProducerMailJournal {
+			for _, entry := range checkpolicy.ProducerTable() {
+				if entry.Spec.ID == checkpolicy.ProducerMailJournal {
 					producer, err = reg.Register(entry.Spec)
 					if err != nil {
 						t.Fatal(err)
@@ -105,7 +106,7 @@ func TestPostfixSprayRootsFromMailDispatch(t *testing.T) {
 				root := spray
 				root.SourceIP, root.Observation, root.Attribution = c.Address, c.Observation, c.Attribution
 				id, input, err := checks.AdmissionEvidence(root)
-				if err != nil || id != checks.ProducerMailJournal || input.Parser != (admission.ParserRef{Name: "dovecot", Version: 1}) {
+				if err != nil || id != checkpolicy.ProducerMailJournal || input.Parser != (admission.ParserRef{Name: "dovecot", Version: 1}) {
 					t.Fatalf("mail evidence changed its producer/parser: %s %+v: %v", id, input, err)
 				}
 				evidence, err := producer.Mint(input)

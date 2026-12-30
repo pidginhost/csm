@@ -13,7 +13,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/eximlog"
 	"github.com/pidginhost/csm/internal/platform"
@@ -389,7 +389,7 @@ func (acc *cloudRelayScanAccumulator) record(event cloudRelayScanEvent) {
 	}
 	acc.sourceIP, acc.sourceAt, acc.source = event.ip, event.at, alert.Observation{}
 	if event.stream != "" {
-		acc.source = alert.Observation{Producer: string(checks.ProducerEximHistory), Stream: event.stream,
+		acc.source = alert.Observation{Producer: string(checkpolicy.ProducerEximHistory), Stream: event.stream,
 			Cursor: event.cursor, ObservedAt: event.at.UTC()}
 	}
 }

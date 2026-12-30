@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/sourcewalk"
 )
 
@@ -113,12 +114,12 @@ var stampSites = map[string]string{
 // that would reach admission without an observation fails here first.
 func TestPublishedFindingsNameTheirStamp(t *testing.T) {
 	published := map[string]bool{}
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		for _, check := range p.Spec.Checks {
 			published[check] = true
 		}
 	}
-	producers, unresolved, _ := scanAddressProducersReviewed(t, findRepoRoot(t), reviewedEvidenceRestores)
+	producers, unresolved, _ := scanAddressProducersReviewed(t, repoRootFromSource(t), reviewedEvidenceRestores)
 	if len(unresolved) != 0 {
 		t.Fatalf("unresolved address producers: %v", unresolved)
 	}
@@ -172,7 +173,7 @@ func TestPublishedFindingsNameTheirStamp(t *testing.T) {
 		}
 		used[mechanism] = true
 	}
-	tests := testFunctionNames(t, findRepoRoot(t))
+	tests := testFunctionNames(t, repoRootFromSource(t))
 	for mechanism, proof := range stampMechanisms {
 		if !used[mechanism] {
 			t.Errorf("mechanism %q stamps no site", mechanism)

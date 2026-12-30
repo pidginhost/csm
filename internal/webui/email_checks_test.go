@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 func TestEmailCheckListCoversRegistry(t *testing.T) {
@@ -20,9 +20,9 @@ func TestEmailCheckListCoversRegistry(t *testing.T) {
 	}
 	// A mail check can sit in any category (brute force, health), so the
 	// name prefix counts as much as the category.
-	for _, name := range checks.AllCheckNames() {
-		info, _ := checks.LookupCheck(name)
-		relevant := info.Category == checks.CategoryEmail
+	for _, name := range checkpolicy.AllCheckNames() {
+		info, _ := checkpolicy.LookupCheck(name)
+		relevant := info.Category == checkpolicy.CategoryEmail
 		for _, prefix := range []string{"mail_", "smtp_", "email_", "exim_", "antispam_"} {
 			relevant = relevant || strings.HasPrefix(name, prefix)
 		}
@@ -35,7 +35,7 @@ func TestEmailCheckListCoversRegistry(t *testing.T) {
 func TestEmailCheckListNamesAreRegisteredOnce(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range emailChecks {
-		if _, ok := checks.LookupCheck(c.Name); !ok || seen[c.Name] {
+		if _, ok := checkpolicy.LookupCheck(c.Name); !ok || seen[c.Name] {
 			t.Errorf("%s unregistered or duplicated", c.Name)
 		}
 		seen[c.Name] = true

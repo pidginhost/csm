@@ -1,4 +1,4 @@
-package checks
+package checkpolicy
 
 import (
 	"fmt"
@@ -27,33 +27,33 @@ const (
 // Ignore reasons. The value is a short token; the sentence is what the
 // generated policy table prints and what a reviewer reads.
 const (
-	reasonPosture          = "posture"
-	reasonAttackerSide     = "attacker-side"
-	reasonInformational    = "informational"
-	reasonSelfHealth       = "self-health"
-	reasonResponse         = "response"
-	reasonHostScope        = "host-scope"
-	reasonAccountAggregate = "account-aggregate"
-	reasonPerformance      = "performance"
+	ReasonPosture          = "posture"
+	ReasonAttackerSide     = "attacker-side"
+	ReasonInformational    = "informational"
+	ReasonSelfHealth       = "self-health"
+	ReasonResponse         = "response"
+	ReasonHostScope        = "host-scope"
+	ReasonAccountAggregate = "account-aggregate"
+	ReasonPerformance      = "performance"
 )
 
 var correlationReasonSentences = map[string]string{
-	reasonPosture:          "static configuration, hardening or hygiene state; a Critical means a misconfiguration, not an attack on the account",
-	reasonAttackerSide:     "attacker activity or attempted access, not evidence of compromise of the named victim",
-	reasonInformational:    "audit trail or inventory event with no compromise claim",
-	reasonSelfHealth:       "CSM's own health, capacity or coverage state",
-	reasonResponse:         "record of an automatic action already taken; feeding it back would double count",
-	reasonHostScope:        "host-wide condition with no account to attribute; a cross-account count cannot use it even when it is a real compromise",
-	reasonAccountAggregate: "already summarizes several accounts without a single victim identity",
-	reasonPerformance:      "resource usage",
+	ReasonPosture:          "static configuration, hardening or hygiene state; a Critical means a misconfiguration, not an attack on the account",
+	ReasonAttackerSide:     "attacker activity or attempted access, not evidence of compromise of the named victim",
+	ReasonInformational:    "audit trail or inventory event with no compromise claim",
+	ReasonSelfHealth:       "CSM's own health, capacity or coverage state",
+	ReasonResponse:         "record of an automatic action already taken; feeding it back would double count",
+	ReasonHostScope:        "host-wide condition with no account to attribute; a cross-account count cannot use it even when it is a real compromise",
+	ReasonAccountAggregate: "already summarizes several accounts without a single victim identity",
+	ReasonPerformance:      "resource usage",
 }
 
 // Attribution gaps documented on eligible checks. A gap never changes
 // eligibility: an attributed Critical still counts.
-const gapEnvelopeSender = "envelope-sender"
+const GapEnvelopeSender = "envelope-sender"
 
 var correlationGapSentences = map[string]string{
-	gapEnvelopeSender: "sender-domain volume aggregate is unattributed when contributing submissions are unverified or belong to different accounts",
+	GapEnvelopeSender: "sender-domain volume aggregate is unattributed when contributing submissions are unverified or belong to different accounts",
 }
 
 // validateCorrelationPolicy returns the first policy violation in entries,
@@ -120,20 +120,20 @@ func loadCorrelationIndex() *correlationIndex {
 	return correlationTable
 }
 
-func correlationClassOf(name string) CorrelationClass {
+func CorrelationClassOf(name string) CorrelationClass {
 	return loadCorrelationIndex().classes[name]
 }
 
 // correlationReasonOf returns the ignore reason a check is registered with,
 // or "" for an eligible or unknown check.
-func correlationReasonOf(name string) string {
+func CorrelationReasonOf(name string) string {
 	return loadCorrelationIndex().reasons[name]
 }
 
 // securityEventEligible reports whether an attributed Critical finding of
 // this check counts toward coordinated_attack.
-func securityEventEligible(name string) bool {
-	switch correlationClassOf(name) {
+func SecurityEventEligible(name string) bool {
+	switch CorrelationClassOf(name) {
 	case CorrelationSecurityEvent, CorrelationMalwareArtifact:
 		return true
 	}
@@ -148,5 +148,5 @@ func DerivedCorrelationChecks() []string {
 
 // IsDerivedCorrelationCheck reports whether name is an output of correlation.
 func IsDerivedCorrelationCheck(name string) bool {
-	return correlationClassOf(name) == CorrelationDerived
+	return CorrelationClassOf(name) == CorrelationDerived
 }

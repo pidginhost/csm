@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/responsereplay"
@@ -21,7 +22,7 @@ import (
 // are compared exactly; for the rest the counts and the partition are.
 
 func TestExportedClassifiersMatchInternalPolicy(t *testing.T) {
-	names := append(AllCheckNames(), "ftp_login_realtime", "ssh_login_realtime", "unregistered_check",
+	names := append(checkpolicy.AllCheckNames(), "ftp_login_realtime", "ssh_login_realtime", "unregistered_check",
 		"outgoing_mail_hold_new", "spam_new", "modsec_new", "email_auth_failure_new", "email_compromised_new", "email_credential_new")
 	checked := 0
 	for _, name := range names {

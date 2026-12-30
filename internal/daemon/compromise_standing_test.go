@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
@@ -20,7 +21,7 @@ import (
 // only the mail service writes.
 func compromiseOf(check, mailbox string) alert.Finding {
 	return alert.Finding{Severity: alert.Critical, Check: check, SourceIP: "198.51.100.66", Mailbox: mailbox,
-		Timestamp: time.Now(), Observation: alert.Observation{Producer: string(checks.ProducerMailJournal)}}
+		Timestamp: time.Now(), Observation: alert.Observation{Producer: string(checkpolicy.ProducerMailJournal)}}
 }
 
 // standingFor gives alice@example.com standing on an IPv4 address and an
@@ -347,7 +348,7 @@ func TestRevokeSkipsWritableLogFindings(t *testing.T) {
 	for _, check := range []string{"mail_account_compromised", "email_compromised_account", "email_mailbox_compromise", "email_cloud_relay_abuse"} {
 		f := compromiseOf(check, "alice@example.com")
 		f.LoginAccount = f.Mailbox
-		f.Observation = alert.Observation{Producer: string(checks.ProducerMailLog)}
+		f.Observation = alert.Observation{Producer: string(checkpolicy.ProducerMailLog)}
 		d.dispatchBatch([]alert.Finding{f})
 	}
 	aliceKeepsStanding(t, d)

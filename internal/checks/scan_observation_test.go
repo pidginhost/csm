@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -62,11 +63,11 @@ func TestReadNewSyslogRecordsDoesNotNameACatchUpFragment(t *testing.T) {
 	if err != nil || len(records) != 2 || records[0].text != "hit suffix" || records[1].text != "hit next" {
 		t.Fatalf("completed read: %+v, error %v", records, err)
 	}
-	if o := records[0].observation(ProducerFTPScan, time.Unix(1, 0)); o != (alert.Observation{Producer: string(ProducerFTPScan)}) {
+	if o := records[0].observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0)); o != (alert.Observation{Producer: string(checkpolicy.ProducerFTPScan)}) {
 		t.Errorf("catch-up fragment named %+v, want no position, only its writable producer", o)
 	}
 	offset := int64(len(prefix) + len("hit suffix\n"))
-	o, want := records[1].observation(ProducerFTPScan, time.Unix(1, 0)), syslogTestRef(t, path, offset, "hit next")
+	o, want := records[1].observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0)), syslogTestRef(t, path, offset, "hit next")
 	if o.Stream != want.Stream || o.Cursor != want.Cursor || next.Offset != offset+int64(len("hit next\n")) {
 		t.Errorf("next record named %+v, state %+v, want %+v and all bytes consumed", o, next, want)
 	}
@@ -145,7 +146,7 @@ type syslogRef struct{ stream, cursor string }
 func refsOf(records []syslogRecord) map[syslogRef]syslogRecord {
 	out := make(map[syslogRef]syslogRecord, len(records))
 	for _, r := range records {
-		o := r.observation(ProducerFTPScan, time.Unix(1, 0))
+		o := r.observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0))
 		out[syslogRef{o.Stream, o.Cursor}] = r
 	}
 	return out
@@ -157,7 +158,7 @@ func refsOf(records []syslogRecord) map[syslogRef]syslogRecord {
 func checkRecordRefs(t *testing.T, path string, earlier map[syslogRef]syslogRecord, records []syslogRecord) {
 	t.Helper()
 	for _, r := range records {
-		o := r.observation(ProducerFTPScan, time.Unix(1, 0))
+		o := r.observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0))
 		if want := syslogTestRef(t, path, r.offset, r.text); o.Stream != want.Stream || o.Cursor != want.Cursor {
 			t.Fatalf("record %+v named %+v, want %+v", r, o, want)
 		}
@@ -334,7 +335,7 @@ func TestSyslogObservationNamesTheCapturedBytes(t *testing.T) {
 	}
 	captured := records[0]
 	captured.text = "other"
-	if a, b := records[0].observation(ProducerFTPScan, time.Unix(1, 0)), captured.observation(ProducerFTPScan, time.Unix(1, 0)); a.Cursor == b.Cursor {
+	if a, b := records[0].observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0)), captured.observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0)); a.Cursor == b.Cursor {
 		t.Fatalf("different captured bytes shared cursor %q", a.Cursor)
 	}
 }
@@ -342,7 +343,7 @@ func TestSyslogObservationNamesTheCapturedBytes(t *testing.T) {
 // A record without a known file names no position, only the writable log
 // its producer reads.
 func TestSyslogRecordWithoutAFileNamesNothing(t *testing.T) {
-	if o := (syslogRecord{text: "first", offset: 0}).observation(ProducerFTPScan, time.Unix(1, 0)); o != (alert.Observation{Producer: string(ProducerFTPScan)}) {
+	if o := (syslogRecord{text: "first", offset: 0}).observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0)); o != (alert.Observation{Producer: string(checkpolicy.ProducerFTPScan)}) {
 		t.Fatalf("observation %+v, want no position, only its writable producer", o)
 	}
 }
@@ -409,11 +410,11 @@ func TestReadNewSyslogRecordsLineEndingsMatchTheSharedRef(t *testing.T) {
 	seen := map[string]int{}
 	var offset int64
 	for i, record := range raw {
-		o := first[i].observation(ProducerFTPScan, time.Unix(1, 0))
+		o := first[i].observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0))
 		if want := syslogTestRef(t, path, offset, record); o.Stream != want.Stream || o.Cursor != want.Cursor {
 			t.Errorf("record %d %q named %+v, want %+v", i, record, o, want)
 		}
-		if a := again[i].observation(ProducerFTPScan, time.Unix(1, 0)); a.Stream != o.Stream || a.Cursor != o.Cursor {
+		if a := again[i].observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0)); a.Stream != o.Stream || a.Cursor != o.Cursor {
 			t.Errorf("record %d %q named %+v on a second read, first %+v", i, record, a, o)
 		}
 		if j, dup := seen[o.Cursor]; dup {

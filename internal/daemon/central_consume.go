@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/reporting"
 	"github.com/pidginhost/csm/internal/threatintel"
@@ -181,8 +182,8 @@ func (d *Daemon) planCentralAction(store *reporting.CentralStore, action reporti
 	ip := f.SourceIP
 	cfg := d.currentCfg()
 	producer := admission.ProducerID(f.Observation.Producer)
-	if ip == "" || f.Check == "email_php_form_relay" || producer == checks.ProducerPHPRelaySpool || checks.ProducerWritableLog(producer) ||
-		!checks.CheckResponseEnabled(cfg, f.Check) || !checks.AddressEvidence(f.Check, f.Severity) || checks.IsTrustedProxy(ip, cfg) {
+	if ip == "" || f.Check == "email_php_form_relay" || producer == checkpolicy.ProducerPHPRelaySpool || checkpolicy.ProducerWritableLog(producer) ||
+		!checks.CheckResponseEnabled(cfg, f.Check) || !checkpolicy.AddressEvidence(f.Check, f.Severity) || checks.IsTrustedProxy(ip, cfg) {
 		return centralQueuedAction{}, false
 	}
 	entry, found := store.Lookup(ip)

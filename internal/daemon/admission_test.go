@@ -460,7 +460,7 @@ func TestDaemonWiresTheResponseFunnelsToItsOwner(t *testing.T) {
 	t.Cleanup(func() { setResponseAdmission = prev })
 	d := New(&config.Config{StatePath: dir}, st, nil, "")
 	d.startAdmissionWith(testAdmissionOptions(d, db))
-	if len(wired) != 1 || wired[0] != checks.ResponseAdmission(d.admission) {
+	if len(wired) != 1 || wired[0] != checks.AdmitFindings(d.admission) {
 		d.stopAdmission()
 		t.Fatalf("wired at start: %v", wired)
 	}

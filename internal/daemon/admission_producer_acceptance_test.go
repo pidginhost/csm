@@ -8,7 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -60,7 +60,7 @@ func producerAcceptanceState(t *testing.T) {
 // of what the parsers emit, not provenance.
 func producerAcceptanceMint(t *testing.T, f alert.Finding) (admission.Assessment, error) {
 	t.Helper()
-	reg, err := admission.NewRegistry(checks.AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}

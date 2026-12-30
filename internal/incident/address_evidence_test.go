@@ -9,8 +9,8 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 )
 
-// registryEvidence stands in for checks.AddressEvidence, which this package
-// cannot import: checks depends on incident.
+// registryEvidence stands in for checkpolicy.AddressEvidence with the few
+// checks these tests use.
 func registryEvidence(check string, sev alert.Severity) bool {
 	switch check {
 	case "xmlrpc_abuse", "wp_login_bruteforce", "wp_comment_flood", "modsec_csm_block_escalation", "modsec_block_escalation",

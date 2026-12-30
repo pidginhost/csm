@@ -21,7 +21,7 @@ Some work already runs outside the root daemon:
 - The mail forward guard executes a fixed helper subcommand of the same binary.
 - Root helpers save configuration, apply hardening fixes and manage their undo records. The standard systemd unit gives the daemon read-only access to `/etc/csm`.
 
-The daemon's `internal/admissionowner` imports `internal/checks` for policy, evidence, inventory and metrics. The ledger lives in `csm.db` and is implemented in `internal/store`.
+`internal/admissionowner` does not import the detectors. It reads the policy of each check from `internal/checkpolicy` and takes finished evidence from the daemon. A test fails when a detector becomes reachable from it. The ledger lives in `csm.db` and is implemented in `internal/store`.
 
 ## Planned split
 
@@ -64,7 +64,7 @@ Each planned stage can ship on its own.
 4. Descriptor passing for fanotify and BPF.
 5. Dropping the remaining unnecessary capabilities in the main process.
 
-Before stage 1, separate the helper's admission code from `internal/checks` and complete the [firewall and ledger migration](firewall-state-migration.md).
+The helper's admission code no longer depends on `internal/checks`. Before stage 1, complete the [firewall and ledger migration](firewall-state-migration.md).
 
 Each family first needs its safety classification and [durable action contract](durable-action-lifecycle.md). It does not need every other family's migration to be complete.
 

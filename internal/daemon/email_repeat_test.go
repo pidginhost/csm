@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
@@ -560,7 +561,7 @@ func TestDeliveryCandidatesUseCurrentCorrelation(t *testing.T) {
 	got := d.deliveryCandidates(findings, newFindings, nil)
 	keys := make(map[string]bool)
 	for _, f := range got {
-		if checks.IsDerivedCorrelationCheck(f.Check) {
+		if checkpolicy.IsDerivedCorrelationCheck(f.Check) {
 			keys[f.Key()] = true
 		}
 	}

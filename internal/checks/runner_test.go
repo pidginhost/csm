@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -92,7 +93,7 @@ func TestRunnerFindingNamesMatchesRegisteredRunnersAndChecks(t *testing.T) {
 			t.Errorf("runnerFindingNames[%q] has no finding names", runner)
 		}
 		for _, finding := range findings {
-			if _, ok := LookupCheck(finding); !ok {
+			if _, ok := checkpolicy.LookupCheck(finding); !ok {
 				t.Errorf("runnerFindingNames[%q] contains unregistered finding %q", runner, finding)
 			}
 		}
@@ -1257,7 +1258,7 @@ func TestRunnerPurgeMapCoversEmittedCheckNames(t *testing.T) {
 	for _, n := range latestVolatileCheckNames {
 		covered[n] = struct{}{}
 	}
-	for _, n := range DerivedCorrelationChecks() {
+	for _, n := range checkpolicy.DerivedCorrelationChecks() {
 		covered[n] = struct{}{}
 	}
 	for n := range nonScheduledEmitters {
@@ -1272,7 +1273,7 @@ func TestRunnerPurgeMapCoversEmittedCheckNames(t *testing.T) {
 		regexp.MustCompile(`\bcheck\s*:?=\s*"([A-Za-z_][A-Za-z0-9_]*)"`),
 	}
 
-	pkgDir := filepath.Join(findRepoRoot(t), "internal", "checks")
+	pkgDir := filepath.Join(repoRootFromSource(t), "internal", "checks")
 	type hit struct{ name, where string }
 	var missing []hit
 	seen := map[string]struct{}{}

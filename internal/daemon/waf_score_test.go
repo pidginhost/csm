@@ -9,6 +9,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -25,7 +26,7 @@ func TestWAFDispatchScore(t *testing.T) {
 	checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteNone})
 	cfg := &config.Config{}
 	d := suppressionTestDaemon(t, cfg, nil)
-	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerModSecLog)
 	w.handler, w.cfg = parseModSecLogLineDeduped, cfg
 	const ip = "203.0.113.128"
 	at := time.Now().Add(-time.Minute).Truncate(time.Second)
@@ -128,7 +129,7 @@ func positionedWAFScoreFinding(ip string) alert.Finding {
 	return alert.Finding{
 		Check: "modsec_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
 		Attribution: admission.AttributionHTTPPeer,
-		Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: alert.FileStream(1, 2), Cursor: alert.RecordCursor(1, "deny"), ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerModSecLog), Stream: alert.FileStream(1, 2), Cursor: alert.RecordCursor(1, "deny"), ObservedAt: at},
 	}
 }
 

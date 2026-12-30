@@ -8,7 +8,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -189,8 +189,8 @@ func assertTrustedProxyObservation(t *testing.T, got []alert.Finding, check, pee
 		t.Fatalf("got %+v, want one %s observation from %s at %v", got, check, peer, severity)
 	}
 	f := got[0]
-	policy := checks.ResponsePolicyFor(f.Check)
-	if policy.Block != checks.BlockNever || policy.ChallengeFirst || checks.AddressEvidence(f.Check, f.Severity) {
+	policy := checkpolicy.ResponsePolicyFor(f.Check)
+	if policy.Block != checkpolicy.BlockNever || policy.ChallengeFirst || checkpolicy.AddressEvidence(f.Check, f.Severity) {
 		t.Fatalf("trusted proxy observation authorizes an IP response: %+v", policy)
 	}
 	db := attackdb.NewForTest(nil)

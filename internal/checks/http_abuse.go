@@ -19,6 +19,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/clientaddr"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/threatintel"
@@ -302,7 +303,7 @@ func (s *domlogStats) observe(key, ip string, r scanRecord, direct bool) {
 // as a trusted chain otherwise.
 func (s *domlogStats) stamp(f *alert.Finding, key string) {
 	r := s.newest[key][f.SourceIP]
-	r.stamp(f, ProducerDomlogScan)
+	r.stamp(f, checkpolicy.ProducerDomlogScan)
 	// A forwarded client keeps its kind without a record. It is a proxied
 	// client only when no record in the scan came from the address itself.
 	if s.forwarded[key][f.SourceIP] {

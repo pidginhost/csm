@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -27,7 +28,7 @@ func WebAddressFor(f alert.Finding) WebAddress {
 		kind: f.Attribution, producer: admission.ProducerID(f.Observation.Producer)}
 	// HTTP checks remain web traffic when a scan or replay has lost the
 	// request. Only an observed HTTP peer can be matched to the peer log.
-	if w.kind != admission.AttributionHTTPPeer && ResponsePolicyFor(f.Check).Evidence == admission.FamilyHTTP {
+	if w.kind != admission.AttributionHTTPPeer && checkpolicy.ResponsePolicyFor(f.Check).Evidence == admission.FamilyHTTP {
 		w.kind = admission.AttributionTrustedHTTPChain
 	}
 	// Published settings are immutable. Keep the original trust decision's

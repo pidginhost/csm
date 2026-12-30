@@ -19,6 +19,7 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/eximlog"
@@ -370,7 +371,7 @@ func (w *LogWatcher) truncateIfFull() {
 // no position, but a log any local user can write still names its producer.
 func (w *LogWatcher) lineObservation(framed bool, lineStart int64, line string, at time.Time) alert.Observation {
 	if !framed {
-		return checks.UnpositionedObservation(w.producer)
+		return checkpolicy.UnpositionedObservation(w.producer)
 	}
 	return w.observation(lineStart, line, at)
 }
@@ -380,15 +381,15 @@ func (w *LogWatcher) lineObservation(framed bool, lineStart int64, line string, 
 // writable log's producer when the file has no identity.
 func (w *LogWatcher) observation(lineStart int64, line string, at time.Time) alert.Observation {
 	if w.producer == "" || !w.fileID.known {
-		return checks.UnpositionedObservation(w.producer)
+		return checkpolicy.UnpositionedObservation(w.producer)
 	}
 	// HTTP peer verification is anchored to the request, not to a delayed
 	// read. An undated request cannot borrow a later connection's verdict.
 	var dated bool
 	switch w.producer {
-	case checks.ProducerAccessLog:
+	case checkpolicy.ProducerAccessLog:
 		at, dated = checks.AccessLogTime(line)
-	case checks.ProducerModSecLog:
+	case checkpolicy.ProducerModSecLog:
 		at, dated = modsec.ErrorLogTime(line)
 	default:
 		dated = true
@@ -564,7 +565,7 @@ func (w *LogWatcher) readNewLines() {
 	}
 
 	var source io.Reader = w.file
-	if w.producer == checks.ProducerModSecLog {
+	if w.producer == checkpolicy.ProducerModSecLog {
 		// Finishing pending notices on shutdown must not chase new writes.
 		source = io.LimitReader(w.file, info.Size()-w.offset)
 	}
@@ -670,7 +671,7 @@ func (w *LogWatcher) readLines(source io.Reader, following *rotatedPosition) boo
 				continue
 			}
 			cfg := w.currentCfg()
-			if framed && dated && w.producer == checks.ProducerModSecLog && w.holdModSecTwin(line, lineStart, now, cfg) {
+			if framed && dated && w.producer == checkpolicy.ProducerModSecLog && w.holdModSecTwin(line, lineStart, now, cfg) {
 				continue
 			}
 			var findings []alert.Finding

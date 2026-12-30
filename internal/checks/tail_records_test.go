@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 func tailRecordsFile(t *testing.T, content string) string {
@@ -177,7 +178,7 @@ func TestTailFileRecordsDoNotNameAnUnfinishedWrite(t *testing.T) {
 						continue
 					}
 					found = true
-					if o := r.observation(ProducerFTPScan, time.Unix(1, 0)); o.Stream != want.Stream || o.Cursor != want.Cursor {
+					if o := r.observation(checkpolicy.ProducerFTPScan, time.Unix(1, 0)); o.Stream != want.Stream || o.Cursor != want.Cursor {
 						t.Fatalf("%s follow read named %+v, tail named %+v", stateName, o, want)
 					}
 				}

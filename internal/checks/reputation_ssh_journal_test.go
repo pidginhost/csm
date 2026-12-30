@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/maillog"
 )
 
@@ -55,7 +56,7 @@ func TestReputationSSHJournalLoginIsBlocked(t *testing.T) {
 	findings := CheckIPReputation(context.Background(), cfg, nil)
 	f := reputationFindingFor(t, findings, "203.0.113.70")
 	o := f.Observation
-	if f.Severity != alert.Critical || f.Attribution != admission.AttributionDerived || o.Producer != string(ProducerReputationScan) ||
+	if f.Severity != alert.Critical || f.Attribution != admission.AttributionDerived || o.Producer != string(checkpolicy.ProducerReputationScan) ||
 		o.Stream != "journal" || o.Cursor != sshJournalCursor || !o.ObservedAt.Equal(at) {
 		t.Fatalf("finding %s read as %s named %+v, want a Critical derived sighting of the journal entry at %v", f.Severity, f.Attribution, o, at)
 	}

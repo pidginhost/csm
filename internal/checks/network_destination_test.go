@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -158,7 +159,7 @@ func TestC2ConnectionStampsSocketObservation(t *testing.T) {
 	}
 	f := got[0]
 	o := f.Observation
-	if o.Producer != string(ProducerConnectionScan) || o.Stream != "s:"+testBootID || o.Cursor != "12345" || o.ObservedAt.Before(before) || o.ObservedAt.After(after) {
+	if o.Producer != string(checkpolicy.ProducerConnectionScan) || o.Stream != "s:"+testBootID || o.Cursor != "12345" || o.ObservedAt.Before(before) || o.ObservedAt.After(after) {
 		t.Fatalf("observation = %+v, want the connection scan, this boot's socket table, inode 12345 and the scan time", o)
 	}
 	if f.Attribution != admission.AttributionSocketDestination {
@@ -173,7 +174,7 @@ func TestC2ConnectionStampsSocketObservation(t *testing.T) {
 		t.Fatalf("message %q, want the remote endpoint", f.Message)
 	}
 	producer, in, err := AdmissionEvidence(f)
-	if err != nil || producer != ProducerConnectionScan || in.Target.Prefix().String() != "203.0.113.9/32" || in.Attribution != admission.AttributionSocketDestination {
+	if err != nil || producer != checkpolicy.ProducerConnectionScan || in.Target.Prefix().String() != "203.0.113.9/32" || in.Attribution != admission.AttributionSocketDestination {
 		t.Fatalf("AdmissionEvidence = %q, %+v, %v; want the destination from the connection scan", producer, in, err)
 	}
 	for _, other := range findings {
@@ -222,13 +223,13 @@ func TestC2ConnectionKeepsFirstSeen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var row ProducerEntry
-	for _, entry := range producerTable {
-		if entry.Spec.ID == ProducerConnectionScan {
+	var row checkpolicy.ProducerEntry
+	for _, entry := range checkpolicy.ProducerTable() {
+		if entry.Spec.ID == checkpolicy.ProducerConnectionScan {
 			row = entry
 		}
 	}

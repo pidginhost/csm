@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
-	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/store"
@@ -322,7 +321,7 @@ reservations:
 	}
 	o.nextBatch = monoNow().Add(batchEvery)
 	results, err := engine.ApplyBlockBatch(batch)
-	observeBlockBatch(picks, run, results, err)
+	o.observeBlockBatch(picks, run, results, err)
 	if err == nil && len(results) != len(batch) {
 		// Something may have run: no answer proves which members failed.
 		o.hold(fmt.Errorf("applying a block batch: %d results for %d members", len(results), len(batch)), true)
@@ -630,7 +629,7 @@ func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) 
 				return true, o.endPick(p, reason)
 			}
 		} else if !o.forecasting() {
-			observeBlockRefusal(p.c.Entry, check.Refusal)
+			o.observeBlockRefusal(p.c.Entry, check.Refusal)
 		}
 		return true, nil
 	case check.Refusal != "":
@@ -641,7 +640,7 @@ func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) 
 			}
 			err := o.endCounted(p, reason, 0)
 			if err == nil && !forecast {
-				observeBlockRefusal(p.c.Entry, check.Refusal)
+				o.observeBlockRefusal(p.c.Entry, check.Refusal)
 				if reason == admission.ReasonCustomerStanding {
 					o.noteWithhold(p.c, account)
 				}
@@ -733,7 +732,7 @@ func (o *Owner) endAllowed(p execPick, r verdictResult) error {
 	o.verdicts.tally.add(&o.verdicts.tally.endings)
 	logVerdictAllow(p.pick.ID, p.c.Check, r)
 	if !o.forecasting() {
-		checks.ObserveAdmissionBlock(p.c.Entry, firewall.BlockOutcomeAllowed, nil)
+		o.observeBlock(p.c.Entry, firewall.BlockOutcomeAllowed, nil)
 	}
 	return nil
 }

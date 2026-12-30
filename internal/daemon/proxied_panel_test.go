@@ -10,7 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -152,13 +152,13 @@ func TestProxiedPanelSessionStaysOneFamily(t *testing.T) {
 		}
 		findings = append(findings, parseAccessLogLineEnhanced(fmt.Sprintf(`%s - proxy [10/02/2026:12:00:%02d -0000] "POST /cpsess%d/json-api/cpanel HTTP/1.1" 401 0 "-" "Mozilla" "-" 2083`, ip, i, i), cfg)...)
 	}
-	reg, err := admission.NewRegistry(checks.AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	producers := map[string]*admission.Producer{}
-	for _, entry := range checks.ProducerTable() {
-		if entry.Spec.ID != checks.ProducerAccessLog && entry.Spec.ID != checks.ProducerCpanelAccessLog {
+	for _, entry := range checkpolicy.ProducerTable() {
+		if entry.Spec.ID != checkpolicy.ProducerAccessLog && entry.Spec.ID != checkpolicy.ProducerCpanelAccessLog {
 			continue
 		}
 		prod, regErr := reg.Register(entry.Spec)

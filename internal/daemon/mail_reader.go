@@ -5,7 +5,7 @@ import (
 	"context"
 	"path/filepath"
 
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/obs"
@@ -68,5 +68,5 @@ func (d *Daemon) resumeMailLog(platformDefault string, consume func(maillog.Line
 		return d.resumeJournal(name, cfg.Units, nil, d.mailSenderRules, consume)
 	}
 	path := cmp.Or(cfg.File, platformDefault)
-	return d.resumeMailFile(name, path, filepath.Base(path), checks.ProducerMailLog, consume)
+	return d.resumeMailFile(name, path, filepath.Base(path), checkpolicy.ProducerMailLog, consume)
 }

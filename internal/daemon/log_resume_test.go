@@ -11,7 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/state"
@@ -143,7 +143,7 @@ func TestResumeWebCounters(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h := newLogHost(t)
 				start := func(d *Daemon) {
-					d.startLogWatch(logWatchSpec{path: h.path("log"), handler: parseAccessLogBruteForce, producer: checks.ProducerAccessLog})
+					d.startLogWatch(logWatchSpec{path: h.path("log"), handler: parseAccessLogBruteForce, producer: checkpolicy.ProducerAccessLog})
 				}
 				h.write("log")
 				h.run(false, nil, start)
@@ -204,14 +204,14 @@ func TestResumeDates(t *testing.T) {
 		line string
 		want time.Time
 	}{
-		{checks.ProducerMailLog, "Dec 31 23:59:59 mail", now.Add(-61 * time.Second)},
-		{checks.ProducerMailLog, "Feb 29 00:01:00 mail", time.Time{}},
-		{checks.ProducerMailLog, "Jan  1 00:01:00junk", time.Time{}},
-		{checks.ProducerEximLog, "Jan  1 00:01:00 message", time.Time{}},
-		{checks.ProducerEximLog, "[2026-01-01 00:01:00] message", time.Time{}},
-		{checks.ProducerEximLog, "2026-01-01 01:00:00 +0100 message", now.Add(-time.Minute)},
-		{checks.ProducerEximLog, "2026-01-01 00:01:00.1 message", time.Time{}},
-		{checks.ProducerMailLog, "2026-01-01T00:01:00+24:00 mail", time.Time{}},
+		{checkpolicy.ProducerMailLog, "Dec 31 23:59:59 mail", now.Add(-61 * time.Second)},
+		{checkpolicy.ProducerMailLog, "Feb 29 00:01:00 mail", time.Time{}},
+		{checkpolicy.ProducerMailLog, "Jan  1 00:01:00junk", time.Time{}},
+		{checkpolicy.ProducerEximLog, "Jan  1 00:01:00 message", time.Time{}},
+		{checkpolicy.ProducerEximLog, "[2026-01-01 00:01:00] message", time.Time{}},
+		{checkpolicy.ProducerEximLog, "2026-01-01 01:00:00 +0100 message", now.Add(-time.Minute)},
+		{checkpolicy.ProducerEximLog, "2026-01-01 00:01:00.1 message", time.Time{}},
+		{checkpolicy.ProducerMailLog, "2026-01-01T00:01:00+24:00 mail", time.Time{}},
 	} {
 		at, ok := backlogTime(tc.p, tc.line, now)
 		if ok == tc.want.IsZero() || !at.Equal(tc.want) {
@@ -226,9 +226,9 @@ func TestResumeMailResponseExpiresInQueue(t *testing.T) {
 		now := time.Now()
 		var calls int
 		respond := func(*config.Config, []alert.Finding) []alert.Finding { calls++; return nil }
-		f := alert.Finding{Check: "mail_account_compromised", Timestamp: now, Observation: alert.Observation{Producer: string(checks.ProducerEximLog), ObservedAt: now}}
+		f := alert.Finding{Check: "mail_account_compromised", Timestamp: now, Observation: alert.Observation{Producer: string(checkpolicy.ProducerEximLog), ObservedAt: now}}
 		replayClock.Store(&now)
-		setReplayIdentity(&f, checks.ProducerEximLog, now)
+		setReplayIdentity(&f, checkpolicy.ProducerEximLog, now)
 		replayClock.Store(nil)
 		time.Sleep(admission.RootFreshness)
 		d.respondToMailEvidence(d.cfg, []alert.Finding{f}, respond)
@@ -274,7 +274,7 @@ func TestResumeStaleSMTPDoesNotPrimeLiveCounters(t *testing.T) {
 		for _, at := range []time.Time{now.Add(-3 * time.Hour), now} {
 			replayClock.Store(&at)
 			line := at.Format(time.DateTime) + makeEximDovecotFailLine("192.0.2.9", "user@example.com")[len(time.DateTime):]
-			d.handleEximLine(line, alert.Observation{Producer: string(checks.ProducerEximLog), ObservedAt: at}, cfg)
+			d.handleEximLine(line, alert.Observation{Producer: string(checkpolicy.ProducerEximLog), ObservedAt: at}, cfg)
 		}
 		if calls, _ := d.smtpAuthTracker.Stats(); calls != 1 {
 			t.Errorf("%d attempts reached live counters, want one", calls)
@@ -330,7 +330,7 @@ func TestResumeParkedFindingKeepsExpiry(t *testing.T) {
 	at := time.Now().Add(-3 * time.Hour)
 	f := alert.Finding{Check: "mail_account_compromised", Timestamp: at}
 	replayClock.Store(&at)
-	setReplayIdentity(&f, checks.ProducerEximLog, at)
+	setReplayIdentity(&f, checkpolicy.ProducerEximLog, at)
 	replayClock.Store(nil)
 	if err = st.AppendPendingFindings([]alert.Finding{f}); err != nil {
 		t.Fatal(err)
@@ -454,7 +454,7 @@ func TestResumeRejectsAmbiguousTimes(t *testing.T) {
 		strings.Replace(web, "+0000", "+2400", 1),
 		strings.Replace(web, `"POST`, `"client" [31/Dec/2025:13:00:00 +0000] "POST`, 1),
 	} {
-		if _, ok := backlogTime(checks.ProducerAccessLog, line, now); ok {
+		if _, ok := backlogTime(checkpolicy.ProducerAccessLog, line, now); ok {
 			t.Error("accepted ambiguous access time")
 		}
 	}
@@ -464,12 +464,12 @@ func TestResumeRejectsAmbiguousTimes(t *testing.T) {
 	}
 	for _, stamp := range []string{"2026-03-08 02:15:00", "2026-11-01 01:15:00"} {
 		b := logBacklog{started: time.Date(2026, 12, 1, 0, 0, 0, 0, loc)}
-		if _, dated, _ := b.date(checks.ProducerEximLog, stamp+" mail"); dated {
+		if _, dated, _ := b.date(checkpolicy.ProducerEximLog, stamp+" mail"); dated {
 			t.Errorf("accepted ambiguous or nonexistent time %s", stamp)
 		}
 	}
 	b := logBacklog{started: now, zoneChanged: true}
-	if _, dated, _ := b.date(checks.ProducerEximLog, "2026-01-01 01:00:00 [client] +0000"); dated {
+	if _, dated, _ := b.date(checkpolicy.ProducerEximLog, "2026-01-01 01:00:00 [client] +0000"); dated {
 		t.Error("used client text as server offset")
 	}
 }
@@ -499,7 +499,7 @@ func TestResumeExpiredCannotHideEligibleAlert(t *testing.T) {
 	var batch []alert.Finding
 	for _, age := range []time.Duration{3 * time.Hour, 90 * time.Minute} {
 		f := alert.Finding{Check: "test", SourceIP: "192.0.2.1", Timestamp: now.Add(-age)}
-		setReplayIdentity(&f, checks.ProducerEximLog, f.Timestamp)
+		setReplayIdentity(&f, checkpolicy.ProducerEximLog, f.Timestamp)
 		batch = append(batch, f)
 	}
 	if got := alert.Deduplicate(batch); len(got) != 2 || got[1].AutoIPResponseEvaluated {
@@ -589,7 +589,7 @@ func TestResumeAlertCooldownCountsFromTheLine(t *testing.T) {
 	line := stamped(at, "DKIM: signing failed for example.org: key not found")
 	stop := make(chan struct{})
 	ch := make(chan alert.Finding, 1)
-	w := &LogWatcher{alertCh: ch, producer: checks.ProducerEximLog, backlog: &logBacklog{stop: stop}}
+	w := &LogWatcher{alertCh: ch, producer: checkpolicy.ProducerEximLog, backlog: &logBacklog{stop: stop}}
 	emit := func() {
 		w.emitLineFindings(parseEximLogLine(line, &config.Config{}), line, alert.Observation{}, at)
 	}

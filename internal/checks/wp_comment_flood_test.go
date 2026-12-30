@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/reporting"
@@ -157,11 +158,11 @@ func TestWPCommentFloodSkipsLinesAnsweredByChallenge(t *testing.T) {
 }
 
 func TestWPCommentFloodResponsePolicy(t *testing.T) {
-	flood, ok := LookupCheck("wp_comment_flood")
+	flood, ok := checkpolicy.LookupCheck("wp_comment_flood")
 	if !ok {
 		t.Fatal("wp_comment_flood is not registered")
 	}
-	login, _ := LookupCheck("wp_login_bruteforce")
+	login, _ := checkpolicy.LookupCheck("wp_login_bruteforce")
 	if flood.Response != login.Response {
 		t.Fatalf("response policy = %+v, want the login brute-force policy %+v", flood.Response, login.Response)
 	}

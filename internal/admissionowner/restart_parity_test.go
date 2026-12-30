@@ -129,7 +129,7 @@ func TestOwnerStartRetryKeepsIngressClosed(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	root, err := o.Mint(sshFinding(f.host.now(), "offset=retry-new", alert.Critical))
+	root, err := mintFinding(o, sshFinding(f.host.now(), "offset=retry-new", alert.Critical))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -123,10 +124,10 @@ func TestAdmissionEvidenceRefusesRewrittenLogs(t *testing.T) {
 			producer admission.ProducerID
 			check    string
 		}{
-			{ProducerAccessLog, "wp_login_bruteforce"},
-			{ProducerDomlogScan, "wp_login_bruteforce"},
-			{ProducerModSecLog, "modsec_block_escalation"},
-			{ProducerModSecAuditScan, "waf_attack_blocked"},
+			{checkpolicy.ProducerAccessLog, "wp_login_bruteforce"},
+			{checkpolicy.ProducerDomlogScan, "wp_login_bruteforce"},
+			{checkpolicy.ProducerModSecLog, "modsec_block_escalation"},
+			{checkpolicy.ProducerModSecAuditScan, "waf_attack_blocked"},
 		} {
 			f := httpPeerFinding("203.0.113.9")
 			f.Check, f.Observation.Producer = tc.check, string(tc.producer)
@@ -142,20 +143,20 @@ func TestAdmissionEvidenceRefusesRewrittenLogs(t *testing.T) {
 			check    string
 			want     admission.Cause
 		}{
-			{ProducerSSHJournal, "ssh_login_unknown_ip", 0},
-			{ProducerPAMSocket, "pam_bruteforce", 0},
-			{ProducerEximLog, "smtp_bruteforce", 0},
-			{ProducerMailJournal, "mail_bruteforce", 0},
-			{ProducerFTPJournal, "ftp_auth_failure_realtime", 0},
-			{ProducerFTPJournal, "ftp_bruteforce", 0},
-			{ProducerCpanelAccessLog, "api_auth_failure_realtime", 0},
-			{ProducerCpanelScan, "api_auth_failure", 0},
+			{checkpolicy.ProducerSSHJournal, "ssh_login_unknown_ip", 0},
+			{checkpolicy.ProducerPAMSocket, "pam_bruteforce", 0},
+			{checkpolicy.ProducerEximLog, "smtp_bruteforce", 0},
+			{checkpolicy.ProducerMailJournal, "mail_bruteforce", 0},
+			{checkpolicy.ProducerFTPJournal, "ftp_auth_failure_realtime", 0},
+			{checkpolicy.ProducerFTPJournal, "ftp_bruteforce", 0},
+			{checkpolicy.ProducerCpanelAccessLog, "api_auth_failure_realtime", 0},
+			{checkpolicy.ProducerCpanelScan, "api_auth_failure", 0},
 			// A rewriting web server never changes a syslog file's refusal.
-			{ProducerSSHLog, "ssh_login_unknown_ip", admission.CauseWritableLog},
-			{ProducerSSHLoginScan, "ssh_login_unknown_ip", admission.CauseWritableLog},
-			{ProducerMailLog, "mail_bruteforce", admission.CauseWritableLog},
-			{ProducerFTPLog, "ftp_auth_failure_realtime", admission.CauseWritableLog},
-			{ProducerFTPScan, "ftp_bruteforce", admission.CauseWritableLog},
+			{checkpolicy.ProducerSSHLog, "ssh_login_unknown_ip", admission.CauseWritableLog},
+			{checkpolicy.ProducerSSHLoginScan, "ssh_login_unknown_ip", admission.CauseWritableLog},
+			{checkpolicy.ProducerMailLog, "mail_bruteforce", admission.CauseWritableLog},
+			{checkpolicy.ProducerFTPLog, "ftp_auth_failure_realtime", admission.CauseWritableLog},
+			{checkpolicy.ProducerFTPScan, "ftp_bruteforce", admission.CauseWritableLog},
 		} {
 			f := httpPeerFinding("203.0.113.9")
 			f.Check, f.Attribution = tc.check, admission.AttributionPeer
@@ -166,9 +167,9 @@ func TestAdmissionEvidenceRefusesRewrittenLogs(t *testing.T) {
 		// nothing about that address.
 		for _, check := range []string{"wp_login_bruteforce", "xmlrpc_abuse", "admin_panel_bruteforce"} {
 			f := httpPeerFinding("203.0.113.9")
-			f.Check, f.Observation.Producer = check, string(ProducerHAProxyJournal)
+			f.Check, f.Observation.Producer = check, string(checkpolicy.ProducerHAProxyJournal)
 			requireKnownProxyGateOutcome(t, f, 0)
-			f.Observation.Producer = string(ProducerHAProxyRewritten)
+			f.Observation.Producer = string(checkpolicy.ProducerHAProxyRewritten)
 			requireKnownProxyGateOutcome(t, f, admission.CauseWritableLog)
 		}
 	}
@@ -176,7 +177,7 @@ func TestAdmissionEvidenceRefusesRewrittenLogs(t *testing.T) {
 	// web log.
 	cpanel := httpPeerFinding("198.51.100.7")
 	cpanel.Check, cpanel.Attribution = "api_auth_failure", admission.AttributionPeer
-	cpanel.Observation.Producer = string(ProducerCpanelScan)
+	cpanel.Observation.Producer = string(checkpolicy.ProducerCpanelScan)
 	requireKnownProxyGateOutcome(t, cpanel, admission.CauseProxyPeer)
 	withHTTPRewrite(t, HTTPRewrite{State: RewriteNone})
 	requireKnownProxyGateOutcome(t, httpPeerFinding("203.0.113.9"), 0)
@@ -355,7 +356,7 @@ func TestAdmissionEvidenceUsesThePeerVerdict(t *testing.T) {
 					}
 					return
 				}
-				if err != nil || producer != ProducerAccessLog || in.Attribution != admission.AttributionHTTPPeer || in.Target.Key() != "ip:203.0.113.70" {
+				if err != nil || producer != checkpolicy.ProducerAccessLog || in.Attribution != admission.AttributionHTTPPeer || in.Target.Key() != "ip:203.0.113.70" {
 					t.Fatalf("AdmissionEvidence = %s %+v, %v; want the direct peer minted", producer, in, err)
 				}
 			})
@@ -418,7 +419,7 @@ func TestReputationVerifiedRewrittenSighting(t *testing.T) {
 			sightingLogs(t, map[string]string{sightingAccessLog: sightingLines("203.0.113.73", at)["HTTP request"] + "\n"})
 			f := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), "203.0.113.73")
 			if direct {
-				if f.Attribution != admission.AttributionDerived || f.Observation.Producer != string(ProducerReputationScan) {
+				if f.Attribution != admission.AttributionDerived || f.Observation.Producer != string(checkpolicy.ProducerReputationScan) {
 					t.Fatalf("verified sighting = %+v, want derived evidence", f)
 				}
 				return

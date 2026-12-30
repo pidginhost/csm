@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // newStandingMailTracker is the test mail tracker with a login standing
@@ -67,7 +67,7 @@ func isStandingAdvisory(t *testing.T, f *alert.Finding, mailboxes ...string) {
 			t.Fatalf("advisory details %q do not name %s", f.Details, m)
 		}
 	}
-	if checks.AddressEvidence(f.Check, f.Severity) {
+	if checkpolicy.AddressEvidence(f.Check, f.Severity) {
 		t.Fatal("the advisory can drive a block")
 	}
 }
@@ -257,7 +257,7 @@ func TestMailStandingCompromiseSoftened(t *testing.T) {
 		!strings.Contains(f.Details, "login standing") {
 		t.Fatalf("compromise = %+v, want the softened High finding without a sign", f)
 	}
-	if checks.AddressEvidence(f.Check, f.Severity) {
+	if checkpolicy.AddressEvidence(f.Check, f.Severity) {
 		t.Fatal("the softened compromise can drive a block")
 	}
 
@@ -766,7 +766,7 @@ func TestMailStandingCompromiseIgnoresNeighborEpisode(t *testing.T) {
 	if f == nil || f.Severity != alert.High || !strings.Contains(f.Message, "login standing") {
 		t.Fatalf("compromise = %+v, want the standing advisory", f)
 	}
-	if checks.AddressEvidence(f.Check, f.Severity) {
+	if checkpolicy.AddressEvidence(f.Check, f.Severity) {
 		t.Fatal("the standing advisory can drive a block")
 	}
 	if !s.Has(owner, standingBox, clock.Now()) {

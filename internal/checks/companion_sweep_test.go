@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/phptaint"
 	"github.com/pidginhost/csm/internal/yara"
@@ -730,13 +731,13 @@ func TestCompanionSweepFindingsForAccountScan(t *testing.T) {
 
 func TestCompanionSweepTriggersAreMalwareFileChecks(t *testing.T) {
 	for name := range companionSweepTriggers {
-		info, ok := LookupCheck(name)
-		if !ok || info.Category != CategoryMalware {
+		info, ok := checkpolicy.LookupCheck(name)
+		if !ok || info.Category != checkpolicy.CategoryMalware {
 			t.Errorf("trigger %q is not a registered malware check", name)
 		}
 	}
-	info, ok := LookupCheck("malware_companion_files")
-	if !ok || info.Category != CategoryMalware {
+	info, ok := checkpolicy.LookupCheck("malware_companion_files")
+	if !ok || info.Category != checkpolicy.CategoryMalware {
 		t.Fatal("malware_companion_files is not registered as a malware check")
 	}
 	if companionSweepTriggers["malware_companion_files"] || autoQuarantineChecks["malware_companion_files"] {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -78,7 +79,7 @@ func TestCorrelationRecognizesChangedDismissedContent(t *testing.T) {
 func derivedChecksIn(findings []alert.Finding) []string {
 	var out []string
 	for _, f := range findings {
-		if IsDerivedCorrelationCheck(f.Check) {
+		if checkpolicy.IsDerivedCorrelationCheck(f.Check) {
 			out = append(out, f.Check)
 		}
 	}

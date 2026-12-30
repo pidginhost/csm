@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/metrics"
 )
@@ -82,7 +83,7 @@ func challengePasses() (map[string]time.Time, time.Time) {
 }
 
 func isChallengeableCheck(check string) bool {
-	return ResponsePolicyFor(check).ChallengeFirst
+	return checkpolicy.ResponsePolicyFor(check).ChallengeFirst
 }
 
 // Auto-response actions a challengeable check can resolve to.
@@ -149,7 +150,7 @@ func challengeSelected(cfg *config.Config, f alert.Finding) bool {
 // challenge: its registry policy says so, or it is a runtime-built name the
 // prefix contract covers.
 func isHardBlockCheck(check string) bool {
-	return ResponsePolicyFor(check).NeverChallenge || neverChallengeDynamicName(check)
+	return checkpolicy.ResponsePolicyFor(check).NeverChallenge || checkpolicy.NeverChallengeDynamicName(check)
 }
 
 // ChallengeDuration is how long a routed address stays challenged.
@@ -180,8 +181,8 @@ func ChallengeThenBlock(cfg *config.Config, findings []alert.Finding) (challenge
 // authentication opt-in as direct blocking. An address haproxy took from
 // someone else is not the visitor's to answer for.
 func eligibleLocalChallenge(cfg *config.Config, f alert.Finding) bool {
-	return !f.AutoIPResponseEvaluated && f.Observation.Producer != string(ProducerHAProxyRewritten) && CheckResponseEnabled(cfg, f.Check) &&
-		(ResponsePolicyFor(f.Check).Block != BlockWithCpanelLogins || cfg.AutoResponse.BlockCpanelLogins) &&
+	return !f.AutoIPResponseEvaluated && f.Observation.Producer != string(checkpolicy.ProducerHAProxyRewritten) && CheckResponseEnabled(cfg, f.Check) &&
+		(checkpolicy.ResponsePolicyFor(f.Check).Block != checkpolicy.BlockWithCpanelLogins || cfg.AutoResponse.BlockCpanelLogins) &&
 		!isHardBlockCheck(f.Check) && challengeRoutesFinding(cfg, f)
 }
 

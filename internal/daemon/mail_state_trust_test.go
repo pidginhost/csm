@@ -8,7 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/state"
@@ -153,7 +153,7 @@ func TestFileMailFindingCannotDeduplicateTrustedFinding(t *testing.T) {
 	handler := func(string, alert.Observation, *config.Config) []alert.Finding {
 		return []alert.Finding{stolenLogin("alice@example.net", alert.Critical)}
 	}
-	for _, producer := range []admission.ProducerID{checks.ProducerMailLog, checks.ProducerMailJournal} {
+	for _, producer := range []admission.ProducerID{checkpolicy.ProducerMailLog, checkpolicy.ProducerMailJournal} {
 		if !d.dispatchLogLine(producer, maillog.Line{Position: maillog.Position{Stream: "test", Cursor: "1"}}, handler) {
 			t.Fatal("dispatch stopped")
 		}
@@ -179,8 +179,8 @@ func TestFileLoginDispatchPreservesScanIdentity(t *testing.T) {
 		line     string
 		handler  LogLineHandler
 	}{
-		{checks.ProducerSSHLog, "Nov 21 12:00:00 host sshd[4242]: Accepted publickey for root from 198.51.100.9 port 22 ssh2", parseSecureLogLine},
-		{checks.ProducerFTPLog, "Nov 21 12:00:00 host pure-ftpd[1]: 203.0.113.9 [INFO] alice is now logged in", parseFTPLogLine},
+		{checkpolicy.ProducerSSHLog, "Nov 21 12:00:00 host sshd[4242]: Accepted publickey for root from 198.51.100.9 port 22 ssh2", parseSecureLogLine},
+		{checkpolicy.ProducerFTPLog, "Nov 21 12:00:00 host pure-ftpd[1]: 203.0.113.9 [INFO] alice is now logged in", parseFTPLogLine},
 	} {
 		t.Run(string(tc.producer), func(t *testing.T) {
 			d := New(&config.Config{}, nil, nil, "")

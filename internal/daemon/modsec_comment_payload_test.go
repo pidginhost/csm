@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/modsec"
@@ -392,7 +393,7 @@ func TestLiteSpeedCommentPayloadPairCountsOnce(t *testing.T) {
 		return "", false
 	}))
 	installModSecRegistryForTest(t, map[int]string{9900135: "deny"})
-	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	const ip = "203.0.113.72"
 	withGlobalStore(t, func(db *store.DB) {

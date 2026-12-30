@@ -6,83 +6,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/sourcewalk"
 )
 
-func TestCheckRegistryHasNoDuplicates(t *testing.T) {
-	seen := map[string]struct{}{}
-	for _, c := range checkRegistry {
-		if _, dup := seen[c.Name]; dup {
-			t.Errorf("duplicate check name in registry: %q", c.Name)
-		}
-		seen[c.Name] = struct{}{}
-	}
-}
-
-func TestCheckRegistryEveryEntryHasCategory(t *testing.T) {
-	validCategories := map[string]struct{}{}
-	for _, c := range checkCategoryOrder {
-		validCategories[c] = struct{}{}
-	}
-	for _, c := range checkRegistry {
-		if c.Category == "" {
-			t.Errorf("check %q has empty category", c.Name)
-			continue
-		}
-		if _, ok := validCategories[c.Category]; !ok {
-			t.Errorf("check %q uses unknown category %q", c.Name, c.Category)
-		}
-	}
-}
-
-func TestPublicCheckInfosExcludesInternal(t *testing.T) {
-	for _, c := range PublicCheckInfos() {
-		if c.Internal {
-			t.Errorf("PublicCheckInfos should not include internal check %q", c.Name)
-		}
-	}
-}
-
-// mail_spam_source is report only: the reporting node never blocks or
-// challenges the sender, and no producer mints admission evidence from it.
-func TestMailSpamSourceHasNoResponse(t *testing.T) {
-	want := CheckInfo{Name: "mail_spam_source", Category: CategoryEmail, Correlation: CorrelationIgnored, CorrelationReason: reasonAttackerSide}
-	if got, ok := LookupCheck("mail_spam_source"); !ok || got != want {
-		t.Fatalf("registry entry = %+v (found %v), want %+v", got, ok, want)
-	}
-	for _, p := range ProducerTable() {
-		if slices.Contains(p.Spec.Checks, "mail_spam_source") {
-			t.Errorf("producer %s lists mail_spam_source", p.Spec.ID)
-		}
-	}
-}
-
-func TestJSKeyloggerChecksHaveExpectedRegistryVisibility(t *testing.T) {
-	dataflow, ok := LookupCheck("js_keylogger_dataflow")
-	if !ok {
-		t.Fatal("js_keylogger_dataflow missing from check registry")
-	}
-	if dataflow.Category != CategoryMalware || dataflow.Internal {
-		t.Fatalf("js_keylogger_dataflow registry entry = %+v, want public malware finding", dataflow)
-	}
-
-	incomplete, ok := LookupCheck("js_taint_scan_incomplete")
-	if !ok {
-		t.Fatal("js_taint_scan_incomplete missing from check registry")
-	}
-	if incomplete.Category != CategoryMalware || !incomplete.Internal {
-		t.Fatalf("js_taint_scan_incomplete registry entry = %+v, want internal malware status", incomplete)
-	}
-}
-
 // TestCheckRegistryCoversProductionCode scans the repository for every
 // pattern that emits an alert.Finding.Check name and fails if any name is
-// not present in checkRegistry. This prevents drift when a new check is
+// not in the check registry. This prevents drift when a new check is
 // added via any of the supported emission patterns.
 //
 // Scan scope: internal/checks, internal/daemon, internal/webui. Excludes
@@ -105,7 +39,7 @@ func TestJSKeyloggerChecksHaveExpectedRegistryVisibility(t *testing.T) {
 // test failure message points at the callsite so it is obvious what to
 // do.
 func TestCheckRegistryCoversProductionCode(t *testing.T) {
-	repoRoot := findRepoRoot(t)
+	repoRoot := repoRootFromSource(t)
 	scanDirs := []string{
 		filepath.Join(repoRoot, "internal", "checks"),
 		filepath.Join(repoRoot, "internal", "daemon"),
@@ -127,7 +61,7 @@ func TestCheckRegistryCoversProductionCode(t *testing.T) {
 	}
 
 	registered := map[string]struct{}{}
-	for _, c := range checkRegistry {
+	for _, c := range checkpolicy.All() {
 		registered[c.Name] = struct{}{}
 	}
 
@@ -181,7 +115,7 @@ func TestCheckRegistryCoversProductionCode(t *testing.T) {
 		for _, m := range missing {
 			lines = append(lines, m.name+" (at "+m.where+")")
 		}
-		t.Fatalf("%d check name(s) missing from checkRegistry — add them to internal/checks/registry.go:\n  %s",
+		t.Fatalf("%d check name(s) missing from the check registry — add them to internal/checkpolicy/registry.go:\n  %s",
 			len(missing), strings.Join(lines, "\n  "))
 	}
 }
@@ -219,25 +153,4 @@ func stripLineComment(line string) string {
 		}
 	}
 	return line
-}
-
-// findRepoRoot walks upward from the current test file's directory until it
-// finds a go.mod. Used so the drift scanner works regardless of where the
-// test is invoked from (root, package dir, `go test ./...`, IDE, etc.).
-func findRepoRoot(t *testing.T) string {
-	t.Helper()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	for dir := wd; ; {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatalf("go.mod not found walking up from %s", wd)
-		}
-		dir = parent
-	}
 }

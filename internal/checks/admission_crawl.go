@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -27,7 +28,7 @@ func crawlPeerBatch(findings []alert.Finding) *WebPeerBatch {
 	now := webPeerClock()
 	for i := range findings {
 		f := &findings[i]
-		if !f.AutoIPResponseEvaluated && f.Severity == alert.Critical && ResponsePolicyFor(f.Check).Subnet == admission.EntryASNCrawl &&
+		if !f.AutoIPResponseEvaluated && f.Severity == alert.Critical && checkpolicy.ResponsePolicyFor(f.Check).Subnet == admission.EntryASNCrawl &&
 			f.Timestamp.After(b.latest) && !f.Timestamp.After(now) {
 			b.latest = f.Timestamp
 		}

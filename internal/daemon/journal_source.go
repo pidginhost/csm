@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -53,7 +54,7 @@ var sshJournal = func() journalSource {
 		units:       units,
 		identifiers: identifiers,
 		rules:       rules,
-		producer:    checks.ProducerSSHJournal,
+		producer:    checkpolicy.ProducerSSHJournal,
 		handler:     parseSecureLogLine,
 	}
 }()
@@ -65,10 +66,10 @@ var ftpJournal = journalSource{
 	units:       []string{"pure-ftpd"},
 	identifiers: []string{"pure-ftpd"},
 	rules:       []maillog.SenderRule{{Units: []string{"pure-ftpd"}, UIDs: []uint32{0}}},
-	producer:    checks.ProducerFTPJournal,
+	producer:    checkpolicy.ProducerFTPJournal,
 	session: &journalSource{
 		rules:    []maillog.SenderRule{{Units: []string{"pure-ftpd"}, Executables: []string{"pure-ftpd"}}},
-		producer: checks.ProducerFTPLog,
+		producer: checkpolicy.ProducerFTPLog,
 	},
 }
 
@@ -251,7 +252,7 @@ func haproxyJournalSource() journalSource {
 		name:     "haproxy_journal",
 		units:    units,
 		senders:  senders,
-		producer: checks.ProducerHAProxyJournal,
+		producer: checkpolicy.ProducerHAProxyJournal,
 	}
 }
 
@@ -344,15 +345,15 @@ func (d *Daemon) dispatchJournalLine(src journalSource, line maillog.Line) bool 
 		}
 		src = *src.session
 	}
-	if (src.producer == checks.ProducerFTPJournal || src.producer == checks.ProducerFTPLog) && (logReplaying() || !pureFTPDNumericPeers()) {
+	if (src.producer == checkpolicy.ProducerFTPJournal || src.producer == checkpolicy.ProducerFTPLog) && (logReplaying() || !pureFTPDNumericPeers()) {
 		// A numeric PTR name is not a peer: it must neither add failures nor
 		// borrow a real peer's earlier failures to escalate a login. The
 		// configuration read now says nothing about a line logged before.
-		src.producer = checks.ProducerFTPLog
+		src.producer = checkpolicy.ProducerFTPLog
 		src.handler = parseFTPLogLine
 	}
 	var rewrite string
-	if src.producer == checks.ProducerHAProxyJournal {
+	if src.producer == checkpolicy.ProducerHAProxyJournal {
 		// A load balancer logs every request; only a login attempt is worth
 		// a look at haproxy's configuration.
 		if !strings.Contains(line.Message, `"POST `) {
@@ -363,7 +364,7 @@ func (d *Daemon) dispatchJournalLine(src journalSource, line maillog.Line) bool 
 			return true
 		}
 		if rewrite = haproxyRewrite(line); rewrite != "" {
-			src.producer = checks.ProducerHAProxyRewritten
+			src.producer = checkpolicy.ProducerHAProxyRewritten
 		}
 		// Keep replaced and direct addresses in separate counters.
 		src.handler = func(_ string, cfg *config.Config) []alert.Finding {
@@ -373,12 +374,12 @@ func (d *Daemon) dispatchJournalLine(src journalSource, line maillog.Line) bool 
 	return d.dispatchLogLine(src.producer, line, func(msg string, _ alert.Observation, cfg *config.Config) []alert.Finding {
 		findings := src.handler(msg, cfg)
 		for i := range findings {
-			if src.producer == checks.ProducerFTPJournal {
+			if src.producer == checkpolicy.ProducerFTPJournal {
 				// Root FTP entries must not share notification history with
 				// user-uid entries or file alerts saved before journal use.
 				findings[i].DedupKey = "journal:" + findings[i].Key()
 			}
-			if src.producer == checks.ProducerHAProxyRewritten {
+			if src.producer == checkpolicy.ProducerHAProxyRewritten {
 				// An address someone else chose must not use up the alert
 				// for one that connected.
 				findings[i].DedupKey = "haproxy-rewritten:" + findings[i].Key()

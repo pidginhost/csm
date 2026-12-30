@@ -6,6 +6,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -21,7 +22,7 @@ func TestBlocksAProxy(t *testing.T) {
 	httpRoot := realRoot(t, httpPeerFinding("203.0.113.9"))
 	ssh := httpPeerFinding("203.0.113.9")
 	ssh.Check, ssh.Attribution = "ssh_login_unknown_ip", admission.AttributionPeer
-	ssh.Observation.Producer = string(ProducerSSHJournal)
+	ssh.Observation.Producer = string(checkpolicy.ProducerSSHJournal)
 	sshRoot := realRoot(t, ssh)
 	block := func(kind admission.Kind, ip string) admission.Candidate {
 		target, err := admission.CanonicalAddress(ip, admission.Caps{IPv6: true})
@@ -83,7 +84,7 @@ func TestQueuedProxyRecheckMatchesEveryProducer(t *testing.T) {
 	c := admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockIP, Target: target}, Entry: admission.EntryScan}
 	kinds := []admission.Attribution{admission.AttributionPeer, admission.AttributionHTTPPeer, admission.AttributionTrustedHTTPChain, admission.AttributionSocketDestination, admission.AttributionDerived}
 	mintable := 0
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		any := false
 		for _, kind := range kinds {
 			if !p.Spec.Attribution.Has(kind) {
@@ -119,10 +120,10 @@ func TestQueuedProxyRecheckMatchesEveryProducer(t *testing.T) {
 				mintable++
 			})
 		}
-		if !any && p.Spec.ID != ProducerPHPRelaySpool && !ProducerWritableLog(p.Spec.ID) {
+		if !any && p.Spec.ID != checkpolicy.ProducerPHPRelaySpool && !checkpolicy.ProducerWritableLog(p.Spec.ID) {
 			t.Errorf("%s reads no address attribution", p.Spec.ID)
 		}
-		if (p.Spec.ID == ProducerPHPRelaySpool || ProducerWritableLog(p.Spec.ID)) && any {
+		if (p.Spec.ID == checkpolicy.ProducerPHPRelaySpool || checkpolicy.ProducerWritableLog(p.Spec.ID)) && any {
 			t.Errorf("%s now reads an address attribution: classify it", p.Spec.ID)
 		}
 	}
@@ -142,7 +143,7 @@ func TestQueuedProxyRecheckAcrossEntriesAndRoots(t *testing.T) {
 	httpRoot := realRoot(t, httpPeerFinding("203.0.113.31"))
 	ssh := httpPeerFinding("203.0.113.31")
 	ssh.Check, ssh.Attribution = "ssh_login_unknown_ip", admission.AttributionPeer
-	ssh.Observation.Producer = string(ProducerSSHJournal)
+	ssh.Observation.Producer = string(checkpolicy.ProducerSSHJournal)
 	sshRoot := realRoot(t, ssh)
 	target, err := admission.CanonicalAddress("203.0.113.31", admission.Caps{IPv6: true})
 	if err != nil {

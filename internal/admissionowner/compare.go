@@ -7,7 +7,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // Decisions the comparison counts. A preview is the decision a live
@@ -62,7 +62,7 @@ type comparisonRow struct {
 // registeredCheck is name when it is a registered check and "unknown"
 // otherwise, so no free text reaches a summary or an example.
 func registeredCheck(name string) string {
-	if _, registered := checks.LookupCheck(name); !registered {
+	if _, registered := checkpolicy.LookupCheck(name); !registered {
 		return "unknown"
 	}
 	return name

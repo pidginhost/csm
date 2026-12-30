@@ -6,6 +6,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -19,9 +20,9 @@ import (
 // claims against.
 func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.ProducerID, admission.EvidenceInput, error) {
 	producer := admission.ProducerID(f.Observation.Producer)
-	if ProducerWritableLog(producer) {
+	if checkpolicy.ProducerWritableLog(producer) {
 		detail := "the address came from a log line any local user can write"
-		if producer == ProducerHAProxyRewritten {
+		if producer == checkpolicy.ProducerHAProxyRewritten {
 			detail = "haproxy may replace the client address it logs"
 		}
 		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseWritableLog, Detail: detail}
@@ -36,7 +37,7 @@ func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.Produ
 	if producer == "" {
 		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseNoObservation, Detail: "finding has no observation"}
 	}
-	parser, ok := ProducerParser(producer)
+	parser, ok := checkpolicy.ProducerParser(producer)
 	if !ok {
 		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonPolicy, Detail: "finding names no registered producer"}
 	}
@@ -58,7 +59,7 @@ func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.Produ
 		return "", admission.EvidenceInput{}, err
 	}
 	return producer, admission.EvidenceInput{
-		Check: f.Check, FindingID: alert.FindingID(f), Severity: admissionSeverity(f.Severity),
+		Check: f.Check, FindingID: alert.FindingID(f), Severity: checkpolicy.AdmissionSeverity(f.Severity),
 		Observation: observationRef(f.Observation),
 		ObservedAt:  f.Observation.ObservedAt, Parser: parser, Target: target, Attribution: f.Attribution, Claims: f.Claims, Intel: f.Intel,
 	}, nil
@@ -85,7 +86,7 @@ func webAddressRefusal(f alert.Finding, producer admission.ProducerID, batch *We
 }
 
 func webServerAddress(kind admission.Attribution, producer admission.ProducerID) bool {
-	return producer != ProducerHAProxyJournal && (kind == admission.AttributionHTTPPeer || kind == admission.AttributionTrustedHTTPChain)
+	return producer != checkpolicy.ProducerHAProxyJournal && (kind == admission.AttributionHTTPPeer || kind == admission.AttributionTrustedHTTPChain)
 }
 
 func observationRef(o alert.Observation) admission.ObservationRef {
@@ -119,7 +120,7 @@ func rewrittenPeerRefusal(f alert.Finding, producer admission.ProducerID, peers 
 		if client, err := netip.ParseAddr(strings.TrimSpace(f.SourceIP)); err == nil {
 			// Only range admission treats mixed visits as inconclusive.
 			// Central actions answer a single address even with a shared read.
-			if peers != nil && ResponsePolicyFor(f.Check).Subnet != admission.EntryASNCrawl {
+			if peers != nil && checkpolicy.ResponsePolicyFor(f.Check).Subnet != admission.EntryASNCrawl {
 				v, _ := peers.reportVerdict(client, f.Observation.ObservedAt, f.Timestamp)
 				return peerRefusal(v)
 			}
@@ -158,22 +159,10 @@ func mayBeProxyEdge(kind admission.Attribution, producer admission.ProducerID) b
 	case admission.AttributionHTTPPeer, admission.AttributionTrustedHTTPChain, admission.AttributionDerived:
 		return true
 	case admission.AttributionPeer:
-		return producer == ProducerCpanelAccessLog || producer == ProducerCpanelScan || producer == ProducerStalwartLog
+		return producer == checkpolicy.ProducerCpanelAccessLog || producer == checkpolicy.ProducerCpanelScan || producer == checkpolicy.ProducerStalwartLog
 	}
 	return false
 }
-
-// AdmissionTarget is the canonical target of a response: an address, or a
-// prefix when the funnel acts on a subnet.
-func AdmissionTarget(raw string, caps admission.Caps) (admission.Target, error) {
-	if strings.Contains(raw, "/") {
-		return admission.CanonicalPrefix(raw, caps)
-	}
-	return admission.CanonicalAddress(raw, caps)
-}
-
-// AdmissionSeverity is the admission severity of an alert severity.
-func AdmissionSeverity(s alert.Severity) admission.Severity { return admissionSeverity(s) }
 
 // webTrustedProxies is web_server.trusted_proxies, or nothing without a
 // configuration.

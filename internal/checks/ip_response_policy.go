@@ -3,6 +3,7 @@ package checks
 import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -30,7 +31,7 @@ func init() {
 // Cloudflare-covered address does not answer web traffic; the class split
 // applies that with the firewall's ranges, read once per batch.
 func IPResponseAnswersFinding(cfg *config.Config, f alert.Finding, blocked bool) bool {
-	if f.Observation.Producer == string(ProducerHAProxyRewritten) || correlationReasonOf(f.Check) != reasonAttackerSide {
+	if f.Observation.Producer == string(checkpolicy.ProducerHAProxyRewritten) || checkpolicy.CorrelationReasonOf(f.Check) != checkpolicy.ReasonAttackerSide {
 		return false
 	}
 	switch f.Check {
@@ -62,6 +63,6 @@ func webTrafficFinding(f alert.Finding) bool {
 	case "modsec_block_realtime", "modsec_warning_realtime", "modsec_low_confidence_burst":
 		return true
 	}
-	return ResponsePolicyFor(f.Check).Evidence == admission.FamilyHTTP ||
+	return checkpolicy.ResponsePolicyFor(f.Check).Evidence == admission.FamilyHTTP ||
 		(f.Check == "ip_reputation" && f.Severity != alert.Critical)
 }

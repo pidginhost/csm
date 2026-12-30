@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/metrics"
@@ -27,6 +28,18 @@ type ResponseAdmission interface {
 	// Mint mints the evidence f's own observation supports, aimed at the
 	// address its parser read. It counts nothing.
 	Mint(f alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error)
+	admissionResponder
+}
+
+// EvidenceAdmission is an admission owner that takes finished evidence, so it
+// needs nothing the evidence was built from.
+type EvidenceAdmission interface {
+	Mint(producer admission.ProducerID, in admission.EvidenceInput) (admission.Evidence, error)
+	admissionResponder
+}
+
+// admissionResponder is what both share: everything after the mint.
+type admissionResponder interface {
 	// Refuse counts a response that could not be answered because f could
 	// not be minted.
 	Refuse(kind admission.Kind, f alert.Finding, via admission.Entry, err error)
@@ -42,6 +55,20 @@ type ResponseAdmission interface {
 	// and whether it applies a block of lifetime through entry, so legacy
 	// must leave it alone (executes). Zero lifetime is the entry's own.
 	ExecutesBlock(entry admission.Entry, lifetime time.Duration) (live, executes bool)
+}
+
+type findingAdmission struct{ EvidenceAdmission }
+
+// AdmitFindings lets the funnels hand findings to owner: it builds the
+// evidence each finding supports before the owner mints it.
+func AdmitFindings(owner EvidenceAdmission) ResponseAdmission { return findingAdmission{owner} }
+
+func (a findingAdmission) Mint(f alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error) {
+	producer, in, err := AdmissionEvidence(f, peers...)
+	if err != nil {
+		return admission.Evidence{}, err
+	}
+	return a.EvidenceAdmission.Mint(producer, in)
 }
 
 type responseAdmissionSlot struct{ a ResponseAdmission }
@@ -202,11 +229,11 @@ func rewrittenRefusalFinal(r HTTPRewrite) bool {
 // writableSpray rejects summaries that depend on any writable log line,
 // including a mixed-source spray whose latest observation was trusted.
 func writableSpray(f alert.Finding) bool {
-	if ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
+	if checkpolicy.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
 		return true
 	}
 	for _, c := range f.SprayConstituents {
-		if ProducerWritableLog(admission.ProducerID(c.Observation.Producer)) {
+		if checkpolicy.ProducerWritableLog(admission.ProducerID(c.Observation.Producer)) {
 			return true
 		}
 	}
@@ -420,7 +447,7 @@ func AdmissionRoot(f alert.Finding) admission.Evidence {
 // selected response can count it once with its original check and reason.
 func PrepareAdmissionRoot(f alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error) {
 	// Derived paths must retain this refusal even while no owner is wired.
-	if ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
+	if checkpolicy.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
 		_, _, err := AdmissionEvidence(f)
 		return admission.Evidence{}, err
 	}

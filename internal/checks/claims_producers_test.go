@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -15,7 +16,7 @@ import (
 // not declare in the producer table: Mint would refuse that evidence.
 func claimsDeclared(t *testing.T, id admission.ProducerID, f alert.Finding) {
 	t.Helper()
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		if p.Spec.ID != id {
 			continue
 		}
@@ -51,8 +52,8 @@ func TestSSHLoginClaimsOnlyAHostingAccount(t *testing.T) {
 		if !reflect.DeepEqual(f.Claims, want) {
 			t.Errorf("%s: claims %+v, want %+v", user, f.Claims, want)
 		}
-		claimsDeclared(t, ProducerSSHLog, f)
-		claimsDeclared(t, ProducerSSHLoginScan, f)
+		claimsDeclared(t, checkpolicy.ProducerSSHLog, f)
+		claimsDeclared(t, checkpolicy.ProducerSSHLoginScan, f)
 		if f.Attribution != admission.AttributionPeer {
 			t.Errorf("%s: attribution %s, want the sshd peer", user, f.Attribution)
 		}
@@ -90,7 +91,7 @@ func TestDomlogFindingsClaimTheirVhost(t *testing.T) {
 		if !reflect.DeepEqual(got[0].Claims, c.want) {
 			t.Errorf("%v: claims %+v, want %+v", c.domains, got[0].Claims, c.want)
 		}
-		claimsDeclared(t, ProducerDomlogScan, got[0])
+		claimsDeclared(t, checkpolicy.ProducerDomlogScan, got[0])
 	}
 }
 
@@ -107,7 +108,7 @@ func TestASNCrawlClaimsItsScope(t *testing.T) {
 	if out[0].TenantID != "acct1" || out[0].Domain != "shop.example.com" || !reflect.DeepEqual(out[0].Claims, want) {
 		t.Fatalf("finding %+v, want a vhost domain claim", out[0])
 	}
-	claimsDeclared(t, ProducerDomlogScan, out[0])
+	claimsDeclared(t, checkpolicy.ProducerDomlogScan, out[0])
 }
 
 // The tenant of an SSH login is the hosting account it names, or none: root

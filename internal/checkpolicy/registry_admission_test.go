@@ -1,4 +1,4 @@
-package checks
+package checkpolicy
 
 import (
 	"testing"
@@ -16,7 +16,7 @@ func TestAdmissionNoticeChecksAreRegistered(t *testing.T) {
 	}
 	for _, name := range []string{"auto_response_withheld", "response_capacity_exhausted"} {
 		info, ok := LookupCheck(name)
-		if !ok || info.Correlation != CorrelationIgnored || info.CorrelationReason != reasonSelfHealth {
+		if !ok || info.Correlation != CorrelationIgnored || info.CorrelationReason != ReasonSelfHealth {
 			t.Errorf("%s = %+v, %v", name, info, ok)
 		}
 	}

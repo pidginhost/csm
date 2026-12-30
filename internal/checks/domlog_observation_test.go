@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -100,7 +101,7 @@ func TestDomlogScanNamesEachFindingsNewestRecord(t *testing.T) {
 			if got[0].Attribution != admission.AttributionHTTPPeer {
 				t.Fatalf("attribution %s, want http_peer", got[0].Attribution)
 			}
-			wantScanObservation(t, got[0], ProducerDomlogScan, lineRef(t, path, tc.lines, tc.newest), domlogTestTime(tc.newest))
+			wantScanObservation(t, got[0], checkpolicy.ProducerDomlogScan, lineRef(t, path, tc.lines, tc.newest), domlogTestTime(tc.newest))
 		})
 	}
 }
@@ -120,7 +121,7 @@ func TestDomlogScanReadsAForwardedAddressAsATrustedChain(t *testing.T) {
 	if f.SourceIP != "203.0.113.62" {
 		t.Fatalf("finding %s, want the forwarded address", f.SourceIP)
 	}
-	wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, path, lines, 19), domlogTestTime(19))
+	wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, 19), domlogTestTime(19))
 	wantChainRefused(t, f)
 }
 
@@ -140,7 +141,7 @@ func TestDomlogScanReadsAMixedCountAsATrustedChain(t *testing.T) {
 	if f.SourceIP != "203.0.113.62" {
 		t.Fatalf("finding %s, want the mixed count's address", f.SourceIP)
 	}
-	wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, path, lines, 19), domlogTestTime(30))
+	wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, 19), domlogTestTime(30))
 	wantChainRefused(t, f)
 }
 
@@ -164,7 +165,7 @@ func TestWPBruteForceCentralLogNamesItsRecords(t *testing.T) {
 	if f.Attribution != admission.AttributionHTTPPeer {
 		t.Fatalf("attribution %s, want http_peer", f.Attribution)
 	}
-	wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, central, lines, 19), now.Add(-11*time.Second))
+	wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, central, lines, 19), now.Add(-11*time.Second))
 }
 
 // domlogProxy is the trusted proxy of the forwarded fixtures.
@@ -201,12 +202,12 @@ func scanDomlogFiles(t *testing.T, cfg *config.Config, bot botClassifier, logs .
 // names, as admission would.
 func mintScanFinding(t *testing.T, f alert.Finding) (admission.Evidence, admission.Target, error) {
 	t.Helper()
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	producers := map[admission.ProducerID]*admission.Producer{}
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		registered, regErr := reg.Register(p.Spec)
 		if regErr != nil {
 			t.Fatal(regErr)
@@ -288,7 +289,7 @@ func TestDomlogScanForwardedPeerEquality(t *testing.T) {
 		if f.SourceIP != "203.0.113.70" {
 			t.Fatalf("a forged header named %s", f.SourceIP)
 		}
-		wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, path, lines, 19), domlogTestTime(19))
+		wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, 19), domlogTestTime(19))
 		wantPeerMints(t, f)
 	})
 }
@@ -330,7 +331,7 @@ func TestDomlogScannerDenominatorCannotVouchForPeer(t *testing.T) {
 			if f.SourceIP != ip {
 				t.Fatalf("scanner finding for %s", f.SourceIP)
 			}
-			wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, paths[tc.file], tc.logs[tc.file], tc.newest), domlogTestTime(7))
+			wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, paths[tc.file], tc.logs[tc.file], tc.newest), domlogTestTime(7))
 			if tc.control {
 				wantPeerMints(t, f)
 			} else {
@@ -400,7 +401,7 @@ func TestDomlogScannerBotRoutingCannotVouchForPeer(t *testing.T) {
 			if f.SourceIP != ip || f.Severity != alert.High || !strings.Contains(f.Message, "10 of 10 requests") {
 				t.Fatalf("scanner detection changed: %+v", f)
 			}
-			wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, paths[probeFile], logs[probeFile], newest), domlogTestTime(9))
+			wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, paths[probeFile], logs[probeFile], newest), domlogTestTime(9))
 			if tc.proxiedProbes || tc.pending && tc.forwarded {
 				wantChainRefused(t, f)
 			} else {
@@ -477,7 +478,7 @@ func TestDomlogClaimedBotMixedThresholdHasNoKind(t *testing.T) {
 				if gate == "scanner" {
 					at = 7
 				}
-				wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, path, lines, newest), domlogTestTime(at))
+				wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, newest), domlogTestTime(at))
 				if forwarded {
 					wantChainRefused(t, f)
 				} else {
@@ -578,7 +579,7 @@ func TestDomlogScanForwardedCountsHaveNoKind(t *testing.T) {
 				if len(got) != 1 {
 					t.Fatalf("%s findings %+v, want one for %s", fx.check, findings, ip)
 				}
-				wantScanObservation(t, got[0], ProducerDomlogScan, lineRef(t, path, lines, fx.n-1), domlogTestTime(fx.n-1))
+				wantScanObservation(t, got[0], checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, fx.n-1), domlogTestTime(fx.n-1))
 				if got[0].ProxiedClient != (variant == "forwarded") {
 					t.Fatalf("ProxiedClient = %v, want %v", got[0].ProxiedClient, variant == "forwarded")
 				}
@@ -626,7 +627,7 @@ func TestDomlogScanForwardedMarkSurvivesTimeAndStaysPerCheck(t *testing.T) {
 			lines = append(lines, post(tc.uri, stamp))
 			path, findings := scanDomlogFile(t, cfg, nopBotClassifier{}, lines)
 			f := oneScanFinding(t, findings, tc.check)
-			wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, path, lines, tc.n-2), domlogTestTime(tc.n-2))
+			wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, tc.n-2), domlogTestTime(tc.n-2))
 			wantChainRefused(t, f)
 		})
 	}
@@ -784,17 +785,17 @@ func TestDomlogRescanKeepsEvidenceAcrossWindowChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var producer *admission.Producer
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		registered, regErr := reg.Register(p.Spec)
 		if regErr != nil {
 			t.Fatal(regErr)
 		}
-		if p.Spec.ID == ProducerDomlogScan {
+		if p.Spec.ID == checkpolicy.ProducerDomlogScan {
 			producer = registered
 		}
 	}
@@ -919,7 +920,7 @@ func TestDomlogScanCountsEachLookedUpUserOnce(t *testing.T) {
 			}
 			if tc.want == 1 {
 				last := len(lines) - 1
-				wantScanObservation(t, got[0], ProducerDomlogScan, lineRef(t, path, lines, last), domlogTestTime(last))
+				wantScanObservation(t, got[0], checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, last), domlogTestTime(last))
 			}
 		})
 	}

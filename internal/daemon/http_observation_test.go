@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -29,14 +30,14 @@ func TestHTTPWatchersUseRequestTimeForPeerVerdicts(t *testing.T) {
 		count               int
 		dated               bool
 	}{
-		{"wp", "wp_login_bruteforce", `%s - - [%s] "POST /wp-login.php HTTP/1.1" 200 10 "-" "-"`, checks.ProducerAccessLog, parseAccessLogBruteForce, 10, true},
-		{"xmlrpc", "xmlrpc_abuse", `%s - - [%s] "POST /xmlrpc.php HTTP/1.1" 200 10 "-" "-"`, checks.ProducerAccessLog, parseAccessLogBruteForce, 3, true},
-		{"admin", "admin_panel_bruteforce", `%s - - [%s] "POST /phpmyadmin/index.php HTTP/1.1" 200 10 "-" "-"`, checks.ProducerAccessLog, parseAccessLogBruteForce, accessLogAdminPanelThreshold, true},
-		{"undated access", "wp_login_bruteforce", `%s - - [%s] "POST /wp-login.php HTTP/1.1" 200 10 "-" "-"`, checks.ProducerAccessLog, parseAccessLogBruteForce, 10, false},
-		{"apache", "modsec_block_escalation", `[client %s] ModSecurity: Access denied with code 403 [id "941100"]`, checks.ProducerModSecLog, parseModSecLogLineDeduped, 3, true},
-		{"nginx", "modsec_block_escalation", `[client %s] ModSecurity: Access denied with code 403 [id "941100"]`, checks.ProducerModSecLog, parseModSecLogLineDeduped, 3, true},
-		{"litespeed", "modsec_block_escalation", `[%s:5555-1#APVH_example.test] [MODSEC] Access denied with code 403 [id "941100"]`, checks.ProducerModSecLog, parseModSecLogLineDeduped, 3, true},
-		{"undated modsec", "modsec_block_escalation", `[client %s] ModSecurity: Access denied with code 403 [id "941100"]`, checks.ProducerModSecLog, parseModSecLogLineDeduped, 3, false},
+		{"wp", "wp_login_bruteforce", `%s - - [%s] "POST /wp-login.php HTTP/1.1" 200 10 "-" "-"`, checkpolicy.ProducerAccessLog, parseAccessLogBruteForce, 10, true},
+		{"xmlrpc", "xmlrpc_abuse", `%s - - [%s] "POST /xmlrpc.php HTTP/1.1" 200 10 "-" "-"`, checkpolicy.ProducerAccessLog, parseAccessLogBruteForce, 3, true},
+		{"admin", "admin_panel_bruteforce", `%s - - [%s] "POST /phpmyadmin/index.php HTTP/1.1" 200 10 "-" "-"`, checkpolicy.ProducerAccessLog, parseAccessLogBruteForce, accessLogAdminPanelThreshold, true},
+		{"undated access", "wp_login_bruteforce", `%s - - [%s] "POST /wp-login.php HTTP/1.1" 200 10 "-" "-"`, checkpolicy.ProducerAccessLog, parseAccessLogBruteForce, 10, false},
+		{"apache", "modsec_block_escalation", `[client %s] ModSecurity: Access denied with code 403 [id "941100"]`, checkpolicy.ProducerModSecLog, parseModSecLogLineDeduped, 3, true},
+		{"nginx", "modsec_block_escalation", `[client %s] ModSecurity: Access denied with code 403 [id "941100"]`, checkpolicy.ProducerModSecLog, parseModSecLogLineDeduped, 3, true},
+		{"litespeed", "modsec_block_escalation", `[%s:5555-1#APVH_example.test] [MODSEC] Access denied with code 403 [id "941100"]`, checkpolicy.ProducerModSecLog, parseModSecLogLineDeduped, 3, true},
+		{"undated modsec", "modsec_block_escalation", `[client %s] ModSecurity: Access denied with code 403 [id "941100"]`, checkpolicy.ProducerModSecLog, parseModSecLogLineDeduped, 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetAccessLogTrackerState()
@@ -48,7 +49,7 @@ func TestHTTPWatchersUseRequestTimeForPeerVerdicts(t *testing.T) {
 			checks.ObserveWebPeer(at, netip.MustParseAddr("192.0.2.250"), client, cfg)
 			checks.ObserveWebPeer(time.Now(), client, client, cfg)
 			var line string
-			if tc.producer == checks.ProducerAccessLog {
+			if tc.producer == checkpolicy.ProducerAccessLog {
 				stamp := at.Format("02/Jan/2006:15:04:05 -0700")
 				if !tc.dated {
 					stamp = "invalid"

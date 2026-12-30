@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -132,7 +133,7 @@ func TestWordPressDBProducersStampOwner(t *testing.T) {
 func TestWordPressProducerInventoryMatchesRunner(t *testing.T) {
 	want := map[string]bool{}
 	for _, n := range runnerFindingNames["db_content"] {
-		if securityEventEligible(n) {
+		if checkpolicy.SecurityEventEligible(n) {
 			want[n] = true
 		}
 	}

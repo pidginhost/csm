@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -236,7 +237,7 @@ func TestDetectorSecurityDisabledFlagsInspectionBypasses(t *testing.T) {
 func TestHtaccessDetectorRegistryIntegrations(t *testing.T) {
 	for _, detector := range htaccessDetectors {
 		t.Run(detector.Name, func(t *testing.T) {
-			if _, ok := LookupCheck(detector.Name); !ok {
+			if _, ok := checkpolicy.LookupCheck(detector.Name); !ok {
 				t.Error("finding is missing from the check registry")
 			}
 			if !HasFix(detector.Name) {

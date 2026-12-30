@@ -8,32 +8,13 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
-func TestResponsePolicyRegistryIsValid(t *testing.T) {
-	if err := validateResponsePolicy(checkRegistry); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestValidateResponsePolicyRejectsContradictions(t *testing.T) {
-	cases := map[string]CheckInfo{
-		"critical-only without block":   {Name: "x_check", Response: ResponsePolicy{CriticalOnly: true}},
-		"challenge and never challenge": {Name: "x_check", Response: ResponsePolicy{ChallengeFirst: true, NeverChallenge: true}},
-		"challenge on a dynamic prefix": {Name: "modsec_x_check", Response: ResponsePolicy{ChallengeFirst: true}},
-		"unknown eligibility":           {Name: "x_check", Response: ResponsePolicy{Block: BlockEligibility(9)}},
-	}
-	for name, entry := range cases {
-		if err := validateResponsePolicy([]CheckInfo{entry}); err == nil {
-			t.Errorf("%s: accepted %+v", name, entry.Response)
-		}
-	}
-}
-
 func TestResponsePolicyForUnknownCheckIsInert(t *testing.T) {
 	for _, name := range []string{"", "not_a_check", "AUTO_BLOCK"} {
-		if p := ResponsePolicyFor(name); p != (ResponsePolicy{}) {
+		if p := checkpolicy.ResponsePolicyFor(name); p != (checkpolicy.ResponsePolicy{}) {
 			t.Errorf("ResponsePolicyFor(%q) = %+v, want the zero policy", name, p)
 		}
 	}
@@ -41,25 +22,25 @@ func TestResponsePolicyForUnknownCheckIsInert(t *testing.T) {
 
 func TestNeverChallengeDynamicNames(t *testing.T) {
 	for _, name := range []string{"modsec_attack_detected", "spam_outbreak", "outgoing_mail_hold", "email_auth_failure_smtp", "email_compromised_x", "email_credential_x"} {
-		if !neverChallengeDynamicName(name) {
+		if !checkpolicy.NeverChallengeDynamicName(name) {
 			t.Errorf("neverChallengeDynamicName(%q) = false, want true", name)
 		}
 	}
 	for _, name := range []string{"wp_login_bruteforce", "ip_reputation", "email_phishing_content", ""} {
-		if neverChallengeDynamicName(name) {
+		if checkpolicy.NeverChallengeDynamicName(name) {
 			t.Errorf("neverChallengeDynamicName(%q) = true, want false", name)
 		}
 	}
 }
 
 func TestResponsePolicyForFollowsRenamedProducers(t *testing.T) {
-	for name, want := range map[string]ResponsePolicy{
-		"ssh_login_realtime":   {Block: BlockAlways, Evidence: admission.FamilySSH, Basis: admission.BasisLocal, Attribution: peerKind},
-		"ssh_login_unknown_ip": {Block: BlockAlways, Evidence: admission.FamilySSH, Basis: admission.BasisLocal, Attribution: peerKind},
+	for name, want := range map[string]checkpolicy.ResponsePolicy{
+		"ssh_login_realtime":   {Block: checkpolicy.BlockAlways, Evidence: admission.FamilySSH, Basis: admission.BasisLocal, Attribution: peerKind},
+		"ssh_login_unknown_ip": {Block: checkpolicy.BlockAlways, Evidence: admission.FamilySSH, Basis: admission.BasisLocal, Attribution: peerKind},
 		"ftp_login_realtime":   {},
 		"ftp_login":            {},
 	} {
-		if got := ResponsePolicyFor(name); got != want {
+		if got := checkpolicy.ResponsePolicyFor(name); got != want {
 			t.Errorf("ResponsePolicyFor(%q)=%+v want %+v", name, got, want)
 		}
 	}
@@ -67,8 +48,8 @@ func TestResponsePolicyForFollowsRenamedProducers(t *testing.T) {
 
 // The registry and lookup must carry exactly the frozen policy.
 func TestRegistryResponsePolicyMatchesGoldenTables(t *testing.T) {
-	for _, c := range checkRegistry {
-		want := ResponsePolicy{
+	for _, c := range checkpolicy.All() {
+		want := checkpolicy.ResponsePolicy{
 			CriticalOnly:   goldenCriticalOnly[c.Name],
 			ChallengeFirst: goldenChallengeable[c.Name],
 			NeverChallenge: goldenNeverChallenge[c.Name],
@@ -79,14 +60,14 @@ func TestRegistryResponsePolicyMatchesGoldenTables(t *testing.T) {
 		}
 		switch {
 		case goldenAlwaysBlock[c.Name]:
-			want.Block = BlockAlways
+			want.Block = checkpolicy.BlockAlways
 		case goldenCpanelFailure[c.Name]:
-			want.Block = BlockWithCpanelLogins
+			want.Block = checkpolicy.BlockWithCpanelLogins
 		}
 		if c.Response != want {
 			t.Errorf("registry %q Response = %+v, want %+v", c.Name, c.Response, want)
 		}
-		if got := ResponsePolicyFor(c.Name); got != want {
+		if got := checkpolicy.ResponsePolicyFor(c.Name); got != want {
 			t.Errorf("lookup %q Response = %+v, want %+v", c.Name, got, want)
 		}
 	}
@@ -130,12 +111,12 @@ var nonActionableAttackerSide = map[string]string{
 }
 
 func TestAttackerSideChecksHaveAResponseDecision(t *testing.T) {
-	for _, c := range checkRegistry {
-		if correlationReasonOf(c.Name) != reasonAttackerSide {
+	for _, c := range checkpolicy.All() {
+		if checkpolicy.CorrelationReasonOf(c.Name) != checkpolicy.ReasonAttackerSide {
 			continue
 		}
 		_, listed := nonActionableAttackerSide[c.Name]
-		hasPolicy := c.Response.Block != BlockNever || c.Response.ChallengeFirst
+		hasPolicy := c.Response.Block != checkpolicy.BlockNever || c.Response.ChallengeFirst
 		switch {
 		case hasPolicy && listed:
 			t.Errorf("%q has a response policy and is listed as non-actionable", c.Name)
@@ -147,7 +128,7 @@ func TestAttackerSideChecksHaveAResponseDecision(t *testing.T) {
 		if strings.TrimSpace(reason) == "" {
 			t.Errorf("non-actionable check %q has no explanation", name)
 		}
-		if _, ok := LookupCheck(name); !ok || correlationReasonOf(name) != reasonAttackerSide {
+		if _, ok := checkpolicy.LookupCheck(name); !ok || checkpolicy.CorrelationReasonOf(name) != checkpolicy.ReasonAttackerSide {
 			t.Errorf("nonActionableAttackerSide lists %q, which is not a registered attacker-side check", name)
 		}
 	}
@@ -156,15 +137,15 @@ func TestAttackerSideChecksHaveAResponseDecision(t *testing.T) {
 // A record of an action or CSM's own health must never become an input that
 // aims another response.
 func TestResponseAndHealthChecksAreNeverActionable(t *testing.T) {
-	for name, reason := range map[string]string{"auto_block": reasonResponse, "challenge_route": reasonResponse, "yara_worker_crashed": reasonSelfHealth} {
-		if _, ok := LookupCheck(name); !ok || correlationReasonOf(name) != reason {
+	for name, reason := range map[string]string{"auto_block": checkpolicy.ReasonResponse, "challenge_route": checkpolicy.ReasonResponse, "yara_worker_crashed": checkpolicy.ReasonSelfHealth} {
+		if _, ok := checkpolicy.LookupCheck(name); !ok || checkpolicy.CorrelationReasonOf(name) != reason {
 			t.Fatalf("required response/health sentinel %q is missing or reclassified", name)
 		}
 	}
-	for _, c := range checkRegistry {
-		switch correlationReasonOf(c.Name) {
-		case reasonResponse, reasonSelfHealth:
-			if c.Response.Block != BlockNever || c.Response.ChallengeFirst {
+	for _, c := range checkpolicy.All() {
+		switch checkpolicy.CorrelationReasonOf(c.Name) {
+		case checkpolicy.ReasonResponse, checkpolicy.ReasonSelfHealth:
+			if c.Response.Block != checkpolicy.BlockNever || c.Response.ChallengeFirst {
 				t.Errorf("%q is a response or health record but has an actionable policy %+v", c.Name, c.Response)
 			}
 		}
@@ -174,9 +155,9 @@ func TestResponseAndHealthChecksAreNeverActionable(t *testing.T) {
 // Concurrent first reads must all see the complete index. Run alone with
 // -race in a fresh process to cover the first initialization.
 func TestResponsePolicyLookupConcurrent(t *testing.T) {
-	want := map[string]ResponsePolicy{
-		"ssh_login_realtime":  {Block: BlockAlways, Evidence: admission.FamilySSH, Basis: admission.BasisLocal, Attribution: peerKind},
-		"wp_login_bruteforce": {Block: BlockAlways, ChallengeFirst: true, Evidence: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
+	want := map[string]checkpolicy.ResponsePolicy{
+		"ssh_login_realtime":  {Block: checkpolicy.BlockAlways, Evidence: admission.FamilySSH, Basis: admission.BasisLocal, Attribution: peerKind},
+		"wp_login_bruteforce": {Block: checkpolicy.BlockAlways, ChallengeFirst: true, Evidence: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
 		"not_a_check":         {},
 	}
 	start := make(chan struct{})
@@ -189,7 +170,7 @@ func TestResponsePolicyLookupConcurrent(t *testing.T) {
 			<-start
 			for i := 0; i < 50; i++ {
 				for name, w := range want {
-					if got := ResponsePolicyFor(name); got != w {
+					if got := checkpolicy.ResponsePolicyFor(name); got != w {
 						errs <- name
 						return
 					}
@@ -201,7 +182,7 @@ func TestResponsePolicyLookupConcurrent(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for name := range errs {
-		t.Errorf("concurrent ResponsePolicyFor(%q) returned %+v, want %+v", name, ResponsePolicyFor(name), want[name])
+		t.Errorf("concurrent ResponsePolicyFor(%q) returned %+v, want %+v", name, checkpolicy.ResponsePolicyFor(name), want[name])
 	}
 }
 
@@ -211,7 +192,7 @@ func TestResponsePolicyLookupConcurrent(t *testing.T) {
 // response, and the observe mode client finding only reports.
 func TestFormRelayResponsePolicy(t *testing.T) {
 	for _, name := range []string{"email_php_form_relay", "email_php_form_relay_observed", "email_php_form_relay_script", "email_php_form_relay_table_full"} {
-		if _, ok := LookupCheck(name); !ok {
+		if _, ok := checkpolicy.LookupCheck(name); !ok {
 			t.Fatalf("%s is not registered", name)
 		}
 	}
@@ -231,7 +212,7 @@ func TestFormRelayResponsePolicy(t *testing.T) {
 		t.Errorf("challenge off: action = %q, want %q", got, responseBlock)
 	}
 	for _, name := range []string{"email_php_form_relay_observed", "email_php_form_relay_script", "email_php_form_relay_table_full"} {
-		if p := ResponsePolicyFor(name); p != (ResponsePolicy{}) {
+		if p := checkpolicy.ResponsePolicyFor(name); p != (checkpolicy.ResponsePolicy{}) {
 			t.Errorf("%s policy = %+v, want the zero policy", name, p)
 		}
 		if isChallengeableCheck(name) || blockableCheck(name, true) {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/platform"
@@ -37,25 +38,25 @@ func TestUnverifiedWebAddress(t *testing.T) {
 		peers   []visit
 		want    admission.Cause
 	}{
-		{"direct", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{client, 0}}, 0},
-		{"proxied", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, 0}}, 0},
-		{"gap between proxy visits", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, -10 * time.Minute}, {proxy, 10 * time.Minute}}, admission.CauseUnreachable},
-		{"earlier proxy visit", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, -10 * time.Minute}, {proxy, 0}}, 0},
-		{"restored peer kind", rewriting, "xmlrpc_abuse", admission.AttributionPeer, ProducerDomlogScan, nil, admission.CauseRewrittenLog},
-		{"proxied long before", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, 30 * time.Minute}}, admission.CauseUnreachable},
-		{"known edge", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{cdnEdge, 0}}, admission.CauseUnreachable},
-		{"proxied and known edge", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, 0}, {cdnEdge, 5 * time.Minute}}, admission.CauseUnreachable},
-		{"forged", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{tenant, 0}}, admission.CauseForgedClient},
-		{"forged and direct", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{client, 0}, {tenant, 0}}, admission.CauseForgedClient},
-		{"forged and proxied", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, 0}, {tenant, 0}}, admission.CauseForgedClient},
-		{"unknown", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, nil, admission.CauseRewrittenLog},
-		{"unread server", HTTPRewrite{}, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, nil, admission.CauseRewrittenLog},
-		{"forwarded in the log", rewriting, "wp_login_bruteforce", admission.AttributionTrustedHTTPChain, ProducerDomlogScan, []visit{{client, 0}}, admission.CauseRewrittenLog},
+		{"direct", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{client, 0}}, 0},
+		{"proxied", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{proxy, 0}}, 0},
+		{"gap between proxy visits", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{proxy, -10 * time.Minute}, {proxy, 10 * time.Minute}}, admission.CauseUnreachable},
+		{"earlier proxy visit", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{proxy, -10 * time.Minute}, {proxy, 0}}, 0},
+		{"restored peer kind", rewriting, "xmlrpc_abuse", admission.AttributionPeer, checkpolicy.ProducerDomlogScan, nil, admission.CauseRewrittenLog},
+		{"proxied long before", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{proxy, 30 * time.Minute}}, admission.CauseUnreachable},
+		{"known edge", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{cdnEdge, 0}}, admission.CauseUnreachable},
+		{"proxied and known edge", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{proxy, 0}, {cdnEdge, 5 * time.Minute}}, admission.CauseUnreachable},
+		{"forged", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{tenant, 0}}, admission.CauseForgedClient},
+		{"forged and direct", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{client, 0}, {tenant, 0}}, admission.CauseForgedClient},
+		{"forged and proxied", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, []visit{{proxy, 0}, {tenant, 0}}, admission.CauseForgedClient},
+		{"unknown", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, nil, admission.CauseRewrittenLog},
+		{"unread server", HTTPRewrite{}, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, nil, admission.CauseRewrittenLog},
+		{"forwarded in the log", rewriting, "wp_login_bruteforce", admission.AttributionTrustedHTTPChain, checkpolicy.ProducerDomlogScan, []visit{{client, 0}}, admission.CauseRewrittenLog},
 		{"no source kept", rewriting, "xmlrpc_abuse", admission.AttributionUnknown, "", []visit{{client, 0}}, admission.CauseRewrittenLog},
-		{"HAProxy read the peer", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerHAProxyJournal, nil, 0},
-		{"not a web finding", rewriting, "pam_bruteforce", admission.AttributionPeer, ProducerPAMSocket, nil, 0},
-		{"nothing rewrites", HTTPRewrite{State: RewriteNone}, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, nil, 0},
-		{"nothing rewrites, forwarded", HTTPRewrite{State: RewriteNone}, "wp_login_bruteforce", admission.AttributionTrustedHTTPChain, ProducerDomlogScan, nil, 0},
+		{"HAProxy read the peer", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerHAProxyJournal, nil, 0},
+		{"not a web finding", rewriting, "pam_bruteforce", admission.AttributionPeer, checkpolicy.ProducerPAMSocket, nil, 0},
+		{"nothing rewrites", HTTPRewrite{State: RewriteNone}, "wp_login_bruteforce", admission.AttributionHTTPPeer, checkpolicy.ProducerAccessLog, nil, 0},
+		{"nothing rewrites, forwarded", HTTPRewrite{State: RewriteNone}, "wp_login_bruteforce", admission.AttributionTrustedHTTPChain, checkpolicy.ProducerDomlogScan, nil, 0},
 		{"nothing rewrites, no source", HTTPRewrite{State: RewriteNone}, "xmlrpc_abuse", admission.AttributionUnknown, "", nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,7 +106,7 @@ func TestWebAddressNginxFollowsAdmission(t *testing.T) {
 			at := time.Now().Add(-time.Minute)
 			f := alert.Finding{Check: "wp_login_bruteforce", SourceIP: "203.0.113.90", Timestamp: at,
 				Attribution: admission.AttributionHTTPPeer,
-				Observation: alert.Observation{Producer: string(ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at}}
+				Observation: alert.Observation{Producer: string(checkpolicy.ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at}}
 			if _, _, err := AdmissionEvidence(f); (err == nil) != (tc.want == 0) || admission.CauseOf(err) != tc.want {
 				t.Errorf("admission: %v, want cause %v", err, tc.want)
 			}
@@ -165,7 +166,7 @@ func TestWebAddressProxyTrust(t *testing.T) {
 	}
 	f := alert.Finding{Check: "xmlrpc_abuse", SourceIP: client.String(), Timestamp: at,
 		Attribution: admission.AttributionHTTPPeer,
-		Observation: alert.Observation{Producer: string(ProducerDomlogScan), ObservedAt: at}}
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerDomlogScan), ObservedAt: at}}
 	if err := UnverifiedWebAddress(f); admission.CauseOf(err) != admission.CauseUnreachable {
 		t.Fatalf("local proxy: %v, want unreachable", err)
 	}
@@ -180,7 +181,7 @@ func TestWebAddressMixedVisitsKeepAdmissionVerdict(t *testing.T) {
 	webPeers.observe(at, client, PeerProxied)
 	f := alert.Finding{Check: "wp_login_bruteforce", SourceIP: client.String(), Timestamp: at,
 		Attribution: admission.AttributionHTTPPeer,
-		Observation: alert.Observation{Producer: string(ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at}}
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at}}
 	batch, err := WebAddressFor(f).Verify(new(WebPeerReads))
 	if err != nil {
 		t.Fatalf("trusted proxy: %v", err)
@@ -201,7 +202,7 @@ func TestWebAddressEdgeHistory(t *testing.T) {
 			withHTTPRewrite(t, HTTPRewrite{State: RewriteActive})
 			f := alert.Finding{Check: "xmlrpc_abuse", SourceIP: client.String(), Timestamp: at,
 				Attribution: admission.AttributionHTTPPeer,
-				Observation: alert.Observation{Producer: string(ProducerDomlogScan), ObservedAt: at}}
+				Observation: alert.Observation{Producer: string(checkpolicy.ProducerDomlogScan), ObservedAt: at}}
 			webPeers.observe(at, client, PeerProxied)
 			if err := UnverifiedWebAddress(f); err != nil {
 				t.Fatalf("initial confirmation: %v", err)

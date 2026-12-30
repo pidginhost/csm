@@ -1,4 +1,4 @@
-package checks
+package checkpolicy
 
 import (
 	"slices"
@@ -261,4 +261,15 @@ func ProducerParser(id admission.ProducerID) (admission.ParserRef, bool) {
 		}
 	}
 	return admission.ParserRef{}, false
+}
+
+// ProducerAttribution returns the kinds a producer's parsers read addresses
+// by, none for an unknown producer.
+func ProducerAttribution(id admission.ProducerID) admission.AttributionSet {
+	for _, p := range producerTable {
+		if p.Spec.ID == id {
+			return p.Spec.Attribution
+		}
+	}
+	return 0
 }

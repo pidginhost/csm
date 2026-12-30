@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
 )
@@ -37,7 +37,7 @@ func TestMailJournalDropsLinesNoServiceWrote(t *testing.T) {
 	}
 	d.dispatchMailLogLine(maillog.Line{Source: "journal", Unit: "dovecot.service", UID: "0", Transport: "syslog", Message: msg, Position: pos}, handler)
 	d.dispatchMailLogLine(maillog.Line{Source: "file", Message: msg, Position: maillog.Position{Stream: "m:1:2", Cursor: "1"}}, handler)
-	if len(producers) != 2 || producers[0] != string(checks.ProducerMailJournal) || producers[1] != string(checks.ProducerMailLog) {
+	if len(producers) != 2 || producers[0] != string(checkpolicy.ProducerMailJournal) || producers[1] != string(checkpolicy.ProducerMailLog) {
 		t.Fatalf("producers %v, want the service's journal line as mail_journal and the file line as mail_log", producers)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 )
@@ -221,7 +222,7 @@ func TestCustomerSprayKeepsWritableLogSeparate(t *testing.T) {
 	setCustomerStanding(t, ip)
 	f := loginSprayFinding(ip)
 	f.SprayBreadthOnly = true
-	f.Observation.Producer = string(ProducerMailLog)
+	f.Observation.Producer = string(checkpolicy.ProducerMailLog)
 	batch := []alert.Finding{f}
 	actions := AutoBlockIPs(cfg, batch)
 	if len(b.requests) != 0 || len(actions) != 0 || batch[0].Check != f.Check || batch[0].Severity != f.Severity || batch[0].Message != f.Message {

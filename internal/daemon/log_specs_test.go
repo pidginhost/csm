@@ -6,7 +6,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -23,14 +23,14 @@ func TestFixedLogSpecsNameTheirProducers(t *testing.T) {
 		want map[string]admission.ProducerID
 	}{
 		{platform.Info{OS: platform.OSAlma, Panel: platform.PanelCPanel}, true, map[string]admission.ProducerID{
-			"/var/log/secure":                    checks.ProducerSSHLog,
+			"/var/log/secure":                    checkpolicy.ProducerSSHLog,
 			"/usr/local/cpanel/logs/session_log": "",
-			"/usr/local/cpanel/logs/access_log":  checks.ProducerCpanelAccessLog,
-			"/var/log/messages":                  checks.ProducerFTPLog,
-			eximMainlogPath:                      checks.ProducerEximLog,
+			"/usr/local/cpanel/logs/access_log":  checkpolicy.ProducerCpanelAccessLog,
+			"/var/log/messages":                  checkpolicy.ProducerFTPLog,
+			eximMainlogPath:                      checkpolicy.ProducerEximLog,
 		}},
 		{platform.Info{OS: platform.OSUbuntu}, false, map[string]admission.ProducerID{
-			"/var/log/auth.log": checks.ProducerSSHLog,
+			"/var/log/auth.log": checkpolicy.ProducerSSHLog,
 		}},
 	} {
 		t.Run(fmt.Sprint(c.info.OS), func(t *testing.T) {

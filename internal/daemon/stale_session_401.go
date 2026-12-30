@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -308,7 +309,7 @@ func (d *Daemon) cpanelAccessLogObservedHandler(line string, obs alert.Observati
 			findings[i].Observation = obs
 		}
 		// A held finding leaves without passing the watcher again.
-		setReplayIdentity(&findings[i], checks.ProducerCpanelAccessLog, logNow())
+		setReplayIdentity(&findings[i], checkpolicy.ProducerCpanelAccessLog, logNow())
 	}
 	return d.staleSession401.filter(line, findings, logNow())
 }

@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	csmlog "github.com/pidginhost/csm/internal/log"
 )
 
@@ -57,7 +58,7 @@ func newUnattributedReporter(warn func(string, ...any)) *unattributedReporter {
 func eligibleCounts(counts map[string]int) map[string]int {
 	out := make(map[string]int, len(counts))
 	for check, n := range counts {
-		if n > 0 && securityEventEligible(check) {
+		if n > 0 && checkpolicy.SecurityEventEligible(check) {
 			out[check] = n
 		}
 	}

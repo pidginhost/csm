@@ -13,6 +13,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -46,11 +47,11 @@ func c2MemoryMint(t *testing.T, f alert.Finding) admission.Evidence {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range producerTable {
+	for _, row := range checkpolicy.ProducerTable() {
 		if row.Spec.ID != id {
 			continue
 		}

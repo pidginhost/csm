@@ -10,7 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // admissionRow is one admission audit row as the ledger owner writes it.
@@ -33,7 +33,7 @@ func summaryRow(result actionlog.Result, refusal string) actionlog.Record {
 // The admission vocabulary is the ledger's own, so a new kind, entry,
 // lane or reason is reviewed here before it can leave the host.
 func TestAdmissionVocabulariesMatchTheLedger(t *testing.T) {
-	wantChecks := append(checks.AllCheckNames(), "unknown")
+	wantChecks := append(checkpolicy.AllCheckNames(), "unknown")
 	slices.Sort(wantChecks)
 	if got := sortedKeys(admissionChecks); !slices.Equal(got, wantChecks) {
 		t.Fatalf("checks = %v, want %v", got, wantChecks)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -77,7 +78,7 @@ func sortedSetKeys(m map[string]bool) []string {
 func unregisteredNames(names []string) []string {
 	var out []string
 	for _, n := range names {
-		if _, ok := LookupCheck(n); !ok {
+		if _, ok := checkpolicy.LookupCheck(n); !ok {
 			out = append(out, n)
 		}
 	}

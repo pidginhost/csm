@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
@@ -460,8 +461,8 @@ func TestWPLoopbackIsWiredIntoDeepScans(t *testing.T) {
 	if !slices.Contains(purge, "perf_wp_loopback") {
 		t.Errorf("deep purge names lack perf_wp_loopback: %v", purge)
 	}
-	info, ok := LookupCheck("perf_wp_loopback")
-	if !ok || info.Category != CategoryPerformance {
+	info, ok := checkpolicy.LookupCheck("perf_wp_loopback")
+	if !ok || info.Category != checkpolicy.CategoryPerformance {
 		t.Errorf("registry entry = %+v, %v; want a performance check", info, ok)
 	}
 }

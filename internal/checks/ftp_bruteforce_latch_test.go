@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -236,7 +237,7 @@ func TestCheckFTPLoginsStampsLogins(t *testing.T) {
 			continue
 		}
 		logins++
-		if !ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
+		if !checkpolicy.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
 			t.Fatalf("scan login stamped %q", f.Observation.Producer)
 		}
 	}

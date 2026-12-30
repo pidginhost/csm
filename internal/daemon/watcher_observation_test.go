@@ -10,7 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/platform"
@@ -79,7 +79,7 @@ func sameRef(a, b alert.Observation) bool { return a.Stream == b.Stream && a.Cur
 // A finding names the log line it came from: the producer, the file as the
 // stream, the line's start offset and bytes as the cursor, and the read time.
 func TestLogWatcherStampsObservation(t *testing.T) {
-	w, path, ch := observingWatcher(t, checks.ProducerEximLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerEximLog)
 	appendLog(t, path, "miss\nhit one\nhit two\r\n")
 	before := time.Now()
 	w.readNewLines()
@@ -123,7 +123,7 @@ func TestLogWatcherNamesARestartedFileAnew(t *testing.T) {
 		// Run reopens the path every few minutes; a rotation is seen then.
 		reopen := name == "rotated"
 		t.Run(name, func(t *testing.T) {
-			w, path, ch := observingWatcher(t, checks.ProducerEximLog)
+			w, path, ch := observingWatcher(t, checkpolicy.ProducerEximLog)
 			appendLog(t, path, "hit one\n")
 			w.readNewLines()
 			first := drainObservedFindings(ch)
@@ -149,7 +149,7 @@ func TestLogWatcherNamesARestartedFileAnew(t *testing.T) {
 // Returning to an earlier inode keeps its stream; a new line written at a
 // reused offset is still another record.
 func TestLogWatcherRotatingBackNamesNewBytesAnew(t *testing.T) {
-	w, path, ch := observingWatcher(t, checks.ProducerEximLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerEximLog)
 	appendLog(t, path, "hit one\n")
 	w.readNewLines()
 	first := drainObservedFindings(ch)
@@ -183,10 +183,10 @@ func TestLogWatcherRotatingBackNamesNewBytesAnew(t *testing.T) {
 // A restarted reader names a record as the earlier one did (design A7), and
 // another record at the same offset differently.
 func TestLogWatcherRestartKeepsRecordRefs(t *testing.T) {
-	w, path, ch := observingWatcher(t, checks.ProducerEximLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerEximLog)
 	a := w.observation(0, "hit one", time.Unix(1, 0))
 	w.Stop()
-	restarted, err := newObservedLogWatcher(logWatchSpec{path: path, handler: hitHandler, producer: checks.ProducerEximLog}, &config.Config{}, ch)
+	restarted, err := newObservedLogWatcher(logWatchSpec{path: path, handler: hitHandler, producer: checkpolicy.ProducerEximLog}, &config.Config{}, ch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestLogWatcherRestartKeepsRecordRefs(t *testing.T) {
 }
 
 func TestLogWatcherReattachmentNamesNewLinesAnew(t *testing.T) {
-	w, path, ch := observingWatcher(t, checks.ProducerEximLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerEximLog)
 	appendLog(t, path, "hit old\n")
 	w.readNewLines()
 	a := drainObservedFindings(ch)
@@ -207,7 +207,7 @@ func TestLogWatcherReattachmentNamesNewLinesAnew(t *testing.T) {
 	if err := os.Truncate(path, 0); err != nil {
 		t.Fatal(err)
 	}
-	reattached, err := newObservedLogWatcher(logWatchSpec{path: path, handler: hitHandler, producer: checks.ProducerEximLog}, &config.Config{}, ch)
+	reattached, err := newObservedLogWatcher(logWatchSpec{path: path, handler: hitHandler, producer: checkpolicy.ProducerEximLog}, &config.Config{}, ch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestLogWatcherReattachmentNamesNewLinesAnew(t *testing.T) {
 
 // Non-finding lines pay no formatting cost even when a producer is named.
 func TestLogWatcherDoesNotFormatObservationsForMisses(t *testing.T) {
-	w, path, _ := observingWatcher(t, checks.ProducerEximLog)
+	w, path, _ := observingWatcher(t, checkpolicy.ProducerEximLog)
 	appendLog(t, path, "miss\n")
 	read := func() { w.offset = 0; w.marker = nil; w.readNewLines() }
 	withProducer := testing.AllocsPerRun(10, read)
@@ -247,7 +247,7 @@ func TestLogWatcherWithoutProducerLeavesObservationZero(t *testing.T) {
 // An observed handler sees each line's observation, so a finding it keeps
 // and emits later can still name its line.
 func TestLogWatcherPassesTheObservationToAnObservedHandler(t *testing.T) {
-	w, path, ch := observingWatcher(t, checks.ProducerCpanelAccessLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerCpanelAccessLog)
 	var seen []alert.Observation
 	w.observed = func(line string, o alert.Observation, _ *config.Config) []alert.Finding {
 		seen = append(seen, o)
@@ -324,8 +324,8 @@ func TestAccessLogWatchersNameTheirProducer(t *testing.T) {
 				}
 				d.logWatchersMu.Unlock()
 				if found {
-					if producer != checks.ProducerAccessLog {
-						t.Fatalf("access log watcher producer %q, want %q", producer, checks.ProducerAccessLog)
+					if producer != checkpolicy.ProducerAccessLog {
+						t.Fatalf("access log watcher producer %q, want %q", producer, checkpolicy.ProducerAccessLog)
 					}
 					return
 				}
@@ -425,8 +425,8 @@ func TestModSecWatcherNamesItsProducer(t *testing.T) {
 				}
 				d.logWatchersMu.Unlock()
 				if found {
-					if producer != checks.ProducerModSecLog {
-						t.Fatalf("ModSecurity watcher producer %q, want %q", producer, checks.ProducerModSecLog)
+					if producer != checkpolicy.ProducerModSecLog {
+						t.Fatalf("ModSecurity watcher producer %q, want %q", producer, checkpolicy.ProducerModSecLog)
 					}
 					return
 				}
@@ -443,7 +443,7 @@ func TestModSecWatcherNamesItsProducer(t *testing.T) {
 // is built once per file, not per line: a line costs its cursor and the copy
 // of its bytes the cursor's hash reads.
 func TestLogWatcherObservationReusesTheStream(t *testing.T) {
-	w, _, _ := observingWatcher(t, checks.ProducerEximLog)
+	w, _, _ := observingWatcher(t, checkpolicy.ProducerEximLog)
 	first := w.observation(12345, "hit", time.Unix(1, 0))
 	if allocs := testing.AllocsPerRun(20, func() { _ = w.observation(12345, "hit", time.Unix(1, 0)) }); allocs > 2 {
 		t.Fatalf("observation allocates %v times per line, want at most the cursor and its hashed copy", allocs)
@@ -457,7 +457,7 @@ func TestLogWatcherObservationReusesTheStream(t *testing.T) {
 // startWatcherAt starts an observing watcher at the end of the log at path.
 func startWatcherAt(t *testing.T, path string, ch chan alert.Finding) *LogWatcher {
 	t.Helper()
-	w, err := newObservedLogWatcher(logWatchSpec{path: path, handler: hitHandler, producer: checks.ProducerEximLog}, &config.Config{}, ch)
+	w, err := newObservedLogWatcher(logWatchSpec{path: path, handler: hitHandler, producer: checkpolicy.ProducerEximLog}, &config.Config{}, ch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +589,7 @@ func TestLogWatcherLineEndingsMatchTheSharedRef(t *testing.T) {
 	every := func(line string, _ *config.Config) []alert.Finding {
 		return []alert.Finding{{Check: "fixture", Message: line}}
 	}
-	w, path, ch := observingWatcher(t, checks.ProducerEximLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerEximLog)
 	w.handler = every
 	appendLog(t, path, strings.Join(raw, ""))
 	w.readNewLines()

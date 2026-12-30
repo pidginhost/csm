@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/blockdigest"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -336,7 +337,7 @@ func (d *Daemon) customerBlocks(actions []alert.Finding) []blockdigest.CustomerB
 	byTarget := make(map[string]int)
 	now := time.Now()
 	for _, f := range actions {
-		if f.Check == "ftp_login_after_bruteforce" || (f.Check == "mail_account_compromised" && checks.AddressEvidence(f.Check, f.Severity)) {
+		if f.Check == "ftp_login_after_bruteforce" || (f.Check == "mail_account_compromised" && checkpolicy.AddressEvidence(f.Check, f.Severity)) {
 			d.blockCauses.note(f, now)
 		}
 	}

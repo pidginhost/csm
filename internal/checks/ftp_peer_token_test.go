@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -101,7 +102,7 @@ func TestFTPScanFindingsKeepUnverifiedOrigin(t *testing.T) {
 			t.Fatalf("got %d findings, want login and brute force", len(findings))
 		}
 		for _, finding := range findings {
-			if finding.Observation.Producer != string(ProducerFTPScan) || blockableFinding(finding, true) {
+			if finding.Observation.Producer != string(checkpolicy.ProducerFTPScan) || blockableFinding(finding, true) {
 				t.Fatalf("scan lost its alert-only origin: %+v", finding)
 			}
 		}

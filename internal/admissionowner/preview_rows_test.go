@@ -40,7 +40,7 @@ func TestStampedPreviewRowsNameTheirFlip(t *testing.T) {
 	turn(t, o)
 	previewed := sshFinding(f.host.now(), "offset=preview", alert.High)
 	previewed.SourceIP = "192.0.2.41"
-	root, err := o.Mint(previewed)
+	root, err := mintFinding(o, previewed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestStampedPreviewRowsNameTheirFlip(t *testing.T) {
 	}
 	executed := sshFinding(f.host.now(), "offset=execute", alert.High)
 	executed.SourceIP = "192.0.2.42"
-	other, err := o.Mint(executed)
+	other, err := mintFinding(o, executed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestStampedPreviewRefusalsNameTheirFlip(t *testing.T) {
 		t.Helper()
 		finding := sshFinding(f.host.now(), cursor, alert.High)
 		finding.SourceIP = addr
-		root, err := o.Mint(finding)
+		root, err := mintFinding(o, finding)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,7 +201,7 @@ func TestDryRunRowsNameNoFlip(t *testing.T) {
 	comparisonClock(t, f.host.now)
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), dryPolicy(1))
 	turn(t, o)
-	root, err := o.Mint(sshFinding(f.host.now(), "offset=forecast", alert.High))
+	root, err := mintFinding(o, sshFinding(f.host.now(), "offset=forecast", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestMergedArrivalsKeepTheirPreviewLabels(t *testing.T) {
 			comparisonClock(t, f.host.now)
 			o, _, _ := policyOwner(t, f, newFakeBlocks(), validPolicy(1))
 			turn(t, o)
-			root, err := o.Mint(sshFinding(f.host.now(), "offset=mixed", alert.High))
+			root, err := mintFinding(o, sshFinding(f.host.now(), "offset=mixed", alert.High))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -290,7 +290,7 @@ func TestQueuedPreviewKeepsItsFlipAfterLeaseReload(t *testing.T) {
 	comparisonClock(t, f.host.now)
 	o, policies, _ := policyOwner(t, f, newFakeBlocks(), validPolicy(1))
 	turn(t, o)
-	root, err := o.Mint(sshFinding(f.host.now(), "offset=reload", alert.High))
+	root, err := mintFinding(o, sshFinding(f.host.now(), "offset=reload", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}

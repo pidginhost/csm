@@ -13,7 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/queuehealth"
@@ -41,8 +41,6 @@ const (
 // cannot keep the owner from its other timers. Shutdown repeats this
 // bounded turn until all held work is persisted.
 const maxDrainGroups = 4
-
-var _ checks.ResponseAdmission = (*Owner)(nil)
 
 // drainGroup is the arrivals one drain group persists; tests shrink it.
 var drainGroup = admission.MaxArrivalGroup
@@ -115,13 +113,16 @@ type Options struct {
 	// before anything is admitted on it: the firewall held its own clock
 	// for the same wait.
 	ClockTrusted func()
-	// Inventory is one complete read of the hosting inventory (Inventory).
+	// Inventory is one complete read of the hosting inventory.
 	Inventory func() (admission.InventoryObservation, error)
 	// LegacySpend reads the legacy hourly counter (checks.LegacyBlockSpend).
 	LegacySpend func(statePath string, now time.Time) (admission.LegacySpend, error)
 	// LegacyHandover reads legacy blocking's state for the live start
 	// (checks.LegacyHandover).
 	LegacyHandover func(statePath string, now time.Time) (admission.LegacyHandover, error)
+	// ObserveBlock counts what became of a live block, with the engine's
+	// outcome or its error (checks.ObserveAdmissionBlock). Nil counts nothing.
+	ObserveBlock func(entry admission.Entry, outcome firewall.BlockOutcome, err error)
 	// WriteAudit writes audit rows to the action log in one durable write
 	// (actionlog.WriteDurableBatch).
 	WriteAudit func([]actionlog.Record) error
@@ -1589,18 +1590,15 @@ func arrivalRequest(s admission.Submission) (admission.CandidateRequest, error) 
 	return admission.CandidateRequest{Kind: s.Kind, Target: s.Target, Primary: s.Evidence.ID(), Entry: s.Via, PreviewTTL: s.PreviewTTL, Preview: s.Preview}, nil
 }
 
-// Mint mints the evidence f's own observation supports, aimed at the
-// address its parser read, with the producer that stamped it.
+// Mint mints in with producer, the reader that stamped the observation. The
+// caller builds in from a finding (checks.AdmissionEvidence); the inventory
+// that claims resolve against is the owner's own.
 // It counts nothing: a path may mint a root before it knows it will
 // answer it. Mint takes no owner lock: funnels call it on their own
 // goroutines.
-func (o *Owner) Mint(f alert.Finding, peers ...*checks.WebPeerBatch) (admission.Evidence, error) {
+func (o *Owner) Mint(producer admission.ProducerID, in admission.EvidenceInput) (admission.Evidence, error) {
 	if o.ingress == nil {
 		return admission.Evidence{}, o.startErr
-	}
-	producer, in, err := checks.AdmissionEvidence(f, peers...)
-	if err != nil {
-		return admission.Evidence{}, err
 	}
 	p := o.producers[producer]
 	if p == nil {
@@ -1684,7 +1682,7 @@ func (o *Owner) candidateFlip(c admission.Candidate) string {
 // refuses itself.
 func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry, err error) {
 	if o.ingress != nil {
-		o.ingress.Refuse(err, checks.AdmissionSeverity(f.Severity))
+		o.ingress.Refuse(err, checkpolicy.AdmissionSeverity(f.Severity))
 	}
 	if via == 0 {
 		via = admission.EntryScan
@@ -1808,7 +1806,7 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 	}
 	var t admission.Target
 	if target != "" {
-		parsed, err := checks.AdmissionTarget(target, admission.Caps{IPv6: true})
+		parsed, err := admission.CanonicalTarget(target, admission.Caps{IPv6: true})
 		if err != nil {
 			o.ingress.Refuse(err, e.Severity())
 			refused.reason = reasonOf(err)

@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/geoip"
 )
@@ -35,7 +36,7 @@ func resolveFieldOptions(section *SettingsSection) {
 }
 
 func applyCheckNameOptions(f *SettingsField) {
-	infos := checks.PublicCheckInfos()
+	infos := checkpolicy.PublicCheckInfos()
 	byCategory := make(map[string][]string)
 	var order []string
 	for _, info := range infos {
@@ -59,7 +60,7 @@ func applyDisabledCheckNameOptions(f *SettingsField) {
 	for _, name := range checks.DisabledCheckNames() {
 		allowed[name] = struct{}{}
 	}
-	infos := checks.PublicCheckInfos()
+	infos := checkpolicy.PublicCheckInfos()
 	byCategory := make(map[string][]string)
 	var order []string
 	for _, info := range infos {

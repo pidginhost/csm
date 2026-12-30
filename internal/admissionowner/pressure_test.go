@@ -26,7 +26,7 @@ func TestOwnerDrainsBurstBeforeDrainTimer(t *testing.T) {
 		addr := fmt.Sprintf("2001:db8::%x", i+1)
 		finding := sshFinding(f.host.now(), addr, alert.High)
 		finding.SourceIP = addr
-		e, err := o.Mint(finding)
+		e, err := mintFinding(o, finding)
 		if err != nil {
 			t.Fatal(err)
 		}

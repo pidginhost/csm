@@ -14,6 +14,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -165,7 +166,7 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 				if stream != "" && inode != "" {
 					seen[inode] = now.UnixNano()
 					if outbound {
-						f.Observation = alert.Observation{Producer: string(ProducerConnectionScan), Stream: stream, Cursor: inode}
+						f.Observation = alert.Observation{Producer: string(checkpolicy.ProducerConnectionScan), Stream: stream, Cursor: inode}
 						f.Attribution = admission.AttributionSocketDestination
 					}
 				}

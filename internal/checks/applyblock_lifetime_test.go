@@ -7,6 +7,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -193,7 +194,7 @@ func TestLegacyLifetimeRechecksProxyPeer(t *testing.T) {
 				f := httpPeerFinding("203.0.113.91")
 				if tc.sessionPeer {
 					f.Check, f.Attribution = "ssh_login_unknown_ip", admission.AttributionPeer
-					f.Observation.Producer = string(ProducerSSHJournal)
+					f.Observation.Producer = string(checkpolicy.ProducerSSHJournal)
 				}
 				withKnownProxyPrefixes(t)
 				root := realRoot(t, f)

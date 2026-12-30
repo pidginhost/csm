@@ -7,6 +7,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 )
@@ -15,7 +16,7 @@ func wpBruteForce(ip string) alert.Finding {
 	at := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	return alert.Finding{
 		Check: "wp_login_bruteforce", Severity: alert.Critical, SourceIP: ip, Message: "brute force", Timestamp: at,
-		Observation: alert.Observation{Producer: string(ProducerAccessLog), Stream: "access", Cursor: "offset=7", ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerAccessLog), Stream: "access", Cursor: "offset=7", ObservedAt: at},
 		Attribution: admission.AttributionHTTPPeer,
 	}
 }
@@ -114,7 +115,7 @@ func (l *rootedIPList) AddWithRoot(ip, reason string, d time.Duration, findingID
 // block it counts. A subnet summary never roots an address block.
 func TestDerivedEntriesWrapTheirPathsRoots(t *testing.T) {
 	wraps := map[admission.Entry][]string{}
-	for _, spec := range DerivedEntries() {
+	for _, spec := range checkpolicy.DerivedEntries() {
 		wraps[spec.Entry] = spec.Checks
 	}
 	for _, check := range []string{"wp_login_bruteforce", "xmlrpc_abuse", "http_scanner_profile"} {
@@ -132,9 +133,9 @@ func TestDerivedEntriesWrapTheirPathsRoots(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		for _, check := range p.Spec.Checks {
-			if got, want := slices.Contains(wraps[admission.EntryNetblock], check), ResponsePolicyFor(check).Subnet == 0; got != want {
+			if got, want := slices.Contains(wraps[admission.EntryNetblock], check), checkpolicy.ResponsePolicyFor(check).Subnet == 0; got != want {
 				t.Errorf("netblock wraps %s = %v, want %v", check, got, want)
 			}
 		}

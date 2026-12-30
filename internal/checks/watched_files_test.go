@@ -483,7 +483,7 @@ func untrackedAuditWatches(rules string) []string {
 }
 
 func TestEveryAuditedPathIsInTheTable(t *testing.T) {
-	packaged, err := os.ReadFile(filepath.Join(findRepoRoot(t), "build", "packaging", "csm.audit.rules"))
+	packaged, err := os.ReadFile(filepath.Join(repoRootFromSource(t), "build", "packaging", "csm.audit.rules"))
 	if err != nil {
 		t.Fatal(err)
 	}

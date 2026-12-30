@@ -6,6 +6,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -13,14 +14,14 @@ import (
 // is registered, carries no evidence, never blocks, and never feeds the
 // attack database (whose scores can block).
 func TestPAMAuthFailuresIsVisibilityOnly(t *testing.T) {
-	info, ok := LookupCheck("pam_auth_failures")
+	info, ok := checkpolicy.LookupCheck("pam_auth_failures")
 	if !ok {
 		t.Fatal("pam_auth_failures is not registered")
 	}
-	if info.Response.Block != BlockNever || info.Response.Evidence != admission.FamilyNone || info.Response.ChallengeFirst {
+	if info.Response.Block != checkpolicy.BlockNever || info.Response.Evidence != admission.FamilyNone || info.Response.ChallengeFirst {
 		t.Fatalf("policy %+v, want no block and no evidence family", info.Response)
 	}
-	if AddressEvidence("pam_auth_failures", alert.Critical) || blockableFinding(alert.Finding{Check: "pam_auth_failures", Severity: alert.Critical, SourceIP: "192.0.2.73"}, true) {
+	if checkpolicy.AddressEvidence("pam_auth_failures", alert.Critical) || blockableFinding(alert.Finding{Check: "pam_auth_failures", Severity: alert.Critical, SourceIP: "192.0.2.73"}, true) {
 		t.Fatal("pam_auth_failures is address evidence or blockable")
 	}
 	if _, mapped := attackdb.AttackTypeFor("pam_auth_failures"); mapped {

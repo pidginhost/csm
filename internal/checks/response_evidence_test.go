@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/sourcewalk"
 )
 
@@ -125,21 +126,21 @@ var respondingWithoutAddress = []string{
 }
 
 func TestRegistryEvidenceMatchesReviewedTable(t *testing.T) {
-	for _, c := range checkRegistry {
+	for _, c := range checkpolicy.All() {
 		want := evidencePolicy[c.Name]
 		if got := (admission.Policy{Family: c.Response.Evidence, Basis: c.Response.Basis, Attribution: c.Response.Attribution}); got != want {
 			t.Errorf("%q evidence = %s/%s/%b, want %s/%s/%b", c.Name, got.Family, got.Basis, got.Attribution, want.Family, want.Basis, want.Attribution)
 		}
 	}
 	for name := range evidencePolicy {
-		if _, ok := LookupCheck(name); !ok {
+		if _, ok := checkpolicy.LookupCheck(name); !ok {
 			t.Errorf("evidencePolicy lists unregistered check %q", name)
 		}
 	}
 }
 
 func TestReviewedCompromiseChecksAreExact(t *testing.T) {
-	for _, c := range checkRegistry {
+	for _, c := range checkpolicy.All() {
 		_, reviewed := reviewedCompromise[c.Name]
 		if (c.Response.Basis == admission.BasisCompromise) != reviewed {
 			t.Errorf("%q has basis %s; reviewed compromise list says %v", c.Name, c.Response.Basis, reviewed)
@@ -149,30 +150,6 @@ func TestReviewedCompromiseChecksAreExact(t *testing.T) {
 		if strings.TrimSpace(reason) == "" {
 			t.Errorf("reviewed compromise check %q has no reason", name)
 		}
-	}
-}
-
-func TestValidateResponsePolicyRejectsEvidenceContradictions(t *testing.T) {
-	cases := map[string]CheckInfo{
-		"block without evidence":       {Name: "x_check", Response: ResponsePolicy{Block: BlockAlways}},
-		"challenge without evidence":   {Name: "x_check", Response: ResponsePolicy{ChallengeFirst: true}},
-		"family without basis":         {Name: "x_check", Response: ResponsePolicy{Evidence: admission.FamilySSH}},
-		"intel on a local family":      {Name: "x_check", Response: ResponsePolicy{Block: BlockAlways, Evidence: admission.FamilySSH, Basis: admission.BasisIntel}},
-		"compromise from derived":      {Name: "x_check", Response: ResponsePolicy{Block: BlockAlways, Evidence: admission.FamilyDerived, Basis: admission.BasisCompromise}},
-		"evidence without attribution": {Name: "x_check", Response: ResponsePolicy{Block: BlockAlways, Evidence: admission.FamilySSH, Basis: admission.BasisLocal}},
-		"attribution outside its family": {Name: "x_check", Response: ResponsePolicy{Block: BlockAlways, Evidence: admission.FamilySSH, Basis: admission.BasisLocal,
-			Attribution: admission.Attributions(admission.AttributionPeer, admission.AttributionHTTPPeer)}},
-		"attribution without evidence": {Name: "x_check", Response: ResponsePolicy{Attribution: peerKind}},
-		"unknown attribution":          {Name: "x_check", Response: ResponsePolicy{Evidence: admission.FamilySSH, Basis: admission.BasisLocal, Attribution: 1}},
-	}
-	for name, entry := range cases {
-		if err := validateResponsePolicy([]CheckInfo{entry}); err == nil {
-			t.Errorf("%s: accepted %+v", name, entry.Response)
-		}
-	}
-	ok := CheckInfo{Name: "x_check", Response: ResponsePolicy{Evidence: admission.FamilyMail, Basis: admission.BasisLocal, Attribution: peerKind}}
-	if err := validateResponsePolicy([]CheckInfo{ok}); err != nil {
-		t.Errorf("evidence without a response policy refused: %v", err)
 	}
 }
 
@@ -190,7 +167,7 @@ func TestAdmissionPolicyLookup(t *testing.T) {
 		{"", "", admission.Policy{}, false},
 	}
 	for _, tc := range cases {
-		name, p, ok := AdmissionPolicy(tc.in)
+		name, p, ok := checkpolicy.AdmissionPolicy(tc.in)
 		if name != tc.canonical || p != tc.want || ok != tc.ok {
 			t.Errorf("AdmissionPolicy(%q) = %q %+v %v, want %q %+v %v", tc.in, name, p, ok, tc.canonical, tc.want, tc.ok)
 		}
@@ -200,8 +177,8 @@ func TestAdmissionPolicyLookup(t *testing.T) {
 // The Critical-only rule must reach admission, or an advisory finding of such
 // a check would become a root there.
 func TestAdmissionPolicyCarriesCriticalOnlyFloor(t *testing.T) {
-	for _, c := range checkRegistry {
-		_, p, ok := AdmissionPolicy(c.Name)
+	for _, c := range checkpolicy.All() {
+		_, p, ok := checkpolicy.AdmissionPolicy(c.Name)
 		if !ok {
 			t.Fatalf("%q is registered but has no admission policy", c.Name)
 		}
@@ -213,7 +190,7 @@ func TestAdmissionPolicyCarriesCriticalOnlyFloor(t *testing.T) {
 			t.Errorf("%q MinSeverity = %s, want %s", c.Name, p.MinSeverity, want)
 		}
 	}
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +232,7 @@ func TestAdmissionPolicyCarriesCriticalOnlyFloor(t *testing.T) {
 // The production lookup must drive the admission registry: every
 // classified check can be registered, nothing else can.
 func TestAdmissionRegistryAcceptsEveryClassifiedCheck(t *testing.T) {
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +375,7 @@ type addressProducer struct {
 // evidencePolicy or listed in notAddressEvidence, so a new address-bearing
 // check cannot silently fall outside the response policy.
 func TestAddressProducersAreClassified(t *testing.T) {
-	producers, unresolved, restored := scanAddressProducersReviewed(t, findRepoRoot(t), reviewedEvidenceRestores)
+	producers, unresolved, restored := scanAddressProducersReviewed(t, repoRootFromSource(t), reviewedEvidenceRestores)
 	for key, restore := range reviewedEvidenceRestores {
 		if strings.TrimSpace(restore.reason) == "" {
 			t.Errorf("reviewed restore %q has no reason", key)

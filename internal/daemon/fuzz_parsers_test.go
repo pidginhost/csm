@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/modsec"
@@ -727,10 +728,10 @@ func FuzzBacklogSyslogTime(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, line string) {
 		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-		if at, ok := backlogTime(checks.ProducerMailLog, line, now); ok && (at.IsZero() || at.After(now)) {
+		if at, ok := backlogTime(checkpolicy.ProducerMailLog, line, now); ok && (at.IsZero() || at.After(now)) {
 			t.Fatalf("invalid replay time %v", at)
 		}
-		if at, ok := backlogTime(checks.ProducerMailLog, "Dec 31 23:59:59 "+line, now); !ok || !at.Equal(now.Add(-time.Second)) {
+		if at, ok := backlogTime(checkpolicy.ProducerMailLog, "Dec 31 23:59:59 "+line, now); !ok || !at.Equal(now.Add(-time.Second)) {
 			t.Fatalf("message changed server timestamp to %v", at)
 		}
 	})

@@ -13,7 +13,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/reporting"
 )
@@ -268,7 +268,7 @@ func TestAbuseReportLoopAcceptsReportsAfterDaemonStop(t *testing.T) {
 func TestRewrittenHAProxyAddressIsNotReported(t *testing.T) {
 	gate := reporting.Gate{Enabled: classSet([]string{"bruteforce"})}
 	for producer, want := range map[admission.ProducerID]bool{
-		checks.ProducerAccessLog: true, checks.ProducerHAProxyJournal: true, checks.ProducerHAProxyRewritten: false,
+		checkpolicy.ProducerAccessLog: true, checkpolicy.ProducerHAProxyJournal: true, checkpolicy.ProducerHAProxyRewritten: false,
 	} {
 		f := alert.Finding{
 			Severity: alert.Critical, Check: "wp_login_bruteforce", SourceIP: "203.0.113.5", Timestamp: time.Now(),

@@ -35,7 +35,7 @@ func TestIncidentWeekAcrossRestart(t *testing.T) {
 	opts := executeOptions(f, blocks)
 	opts.Policy, opts.WriteAudit = (&policyReader{p: validPolicy(1)}).read, sink.write
 	o := f.start(opts)
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 	root := mintNamed(t, o, f, "new", "192.0.2.62")
 	if !checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, admission.EntryIncidentSpray, 7*day) {
@@ -68,7 +68,7 @@ func TestIncidentWeekAfterScanAttempt(t *testing.T) {
 	blocks := newFakeBlocks()
 	o, _, mono := policyOwner(t, f, blocks, validPolicy(1))
 	turn(t, o)
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 	const ip = "192.0.2.63"
 	submit := func(root admission.Evidence, entry admission.Entry, ttl time.Duration) {
@@ -129,7 +129,7 @@ func TestIncidentWeekFallsBackBeforeHandoff(t *testing.T) {
 			opts.Policy = reader.read
 			o := f.start(opts)
 			turn(t, o)
-			checks.SetResponseAdmission(o)
+			checks.SetResponseAdmission(checks.AdmitFindings(o))
 			t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 			legacy := &weekBlocker{}
 			checks.SetIPBlocker(legacy)

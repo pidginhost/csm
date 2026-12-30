@@ -7,7 +7,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/reporting"
 )
@@ -83,13 +83,13 @@ func TestPAMAndFTPServiceFailuresStayOneFamily(t *testing.T) {
 		findings = append(findings, p.recordFailure(ip, "alice", "pure-ftpd")...)
 		findings = append(findings, parseFTPLogLine("Apr 11 10:00:00 host pure-ftpd: (?@"+ip+") [WARNING] Authentication failed for user [alice]", &config.Config{})...)
 	}
-	reg, err := admission.NewRegistry(checks.AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	producers := map[string]*admission.Producer{}
-	for _, entry := range checks.ProducerTable() {
-		if entry.Spec.ID != checks.ProducerPAMSocket && entry.Spec.ID != checks.ProducerFTPJournal {
+	for _, entry := range checkpolicy.ProducerTable() {
+		if entry.Spec.ID != checkpolicy.ProducerPAMSocket && entry.Spec.ID != checkpolicy.ProducerFTPJournal {
 			continue
 		}
 		prod, regErr := reg.Register(entry.Spec)

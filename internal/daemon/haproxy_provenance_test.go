@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/incident"
@@ -18,8 +19,8 @@ func TestHAProxyAddressConsumers(t *testing.T) {
 	store := centralStoreWith(t, []reporting.ScoredEntry{
 		{IP: ip, Score: 95, Classes: []reporting.Class{reporting.ClassBruteforce}, LastSeen: time.Unix(1_700_000_000, 0).UTC()},
 	})
-	for _, producer := range []string{string(checks.ProducerHAProxyJournal), string(checks.ProducerHAProxyRewritten)} {
-		direct := producer == string(checks.ProducerHAProxyJournal)
+	for _, producer := range []string{string(checkpolicy.ProducerHAProxyJournal), string(checkpolicy.ProducerHAProxyRewritten)} {
+		direct := producer == string(checkpolicy.ProducerHAProxyJournal)
 		f := alert.Finding{Check: "wp_login_bruteforce", Severity: alert.Critical, SourceIP: ip, Observation: alert.Observation{Producer: producer}}
 		for _, policy := range []reporting.Action{reporting.ActionChallenge, reporting.ActionBlockIfLocalCorroborated} {
 			if _, ok := d.planCentralAction(store, policy, 80, func(string) bool { return false }, f); ok != direct {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -137,12 +138,12 @@ func realRoot(t *testing.T, f alert.Finding) admission.Evidence {
 
 func tryRealRoot(t *testing.T, f alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error) {
 	t.Helper()
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var producer *admission.Producer
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		h, regErr := reg.Register(p.Spec)
 		if regErr != nil {
 			t.Fatal(regErr)
@@ -560,7 +561,7 @@ func crawlFinding(cidrs []string, addrs ...string) alert.Finding {
 		seen := at.Add(-time.Duration(len(addrs)-i) * time.Second)
 		f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{
 			Address: addr, LastSeen: seen, Attribution: admission.AttributionHTTPPeer,
-			Observation: alert.Observation{Producer: string(ProducerDomlogScan), Stream: "domlog", Cursor: "crawl-" + addr, ObservedAt: seen},
+			Observation: alert.Observation{Producer: string(checkpolicy.ProducerDomlogScan), Stream: "domlog", Cursor: "crawl-" + addr, ObservedAt: seen},
 		})
 	}
 	return f

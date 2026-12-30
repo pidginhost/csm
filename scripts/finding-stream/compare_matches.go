@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 )
 
@@ -245,7 +246,7 @@ func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, 
 // summary, but the summary's step belongs to that range alone.
 func netblockSteps(steps map[compareStepKey][]timedDecision, findingChecks map[string]string) map[anonTarget][]timedDecision {
 	eligible := map[string]bool{}
-	for _, spec := range checks.DerivedEntries() {
+	for _, spec := range checkpolicy.DerivedEntries() {
 		if spec.Entry == admission.EntryNetblock {
 			for _, check := range spec.Checks {
 				eligible[check] = true

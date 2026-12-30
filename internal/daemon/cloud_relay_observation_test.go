@@ -9,7 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/eximlog"
 	"github.com/pidginhost/csm/internal/store"
@@ -58,7 +58,7 @@ func TestEximHistoryScanNamesItsNewestSend(t *testing.T) {
 		}
 		want := recordRef(t, path, offsetOf(lines, 17), lines[17])
 		o := f.Observation
-		if o.Producer != string(checks.ProducerEximHistory) || !sameRef(o, want) ||
+		if o.Producer != string(checkpolicy.ProducerEximHistory) || !sameRef(o, want) ||
 			!o.ObservedAt.Equal(base.Add(17*time.Minute)) || o.ObservedAt.Location() != time.UTC {
 			t.Fatalf("observation %+v, want exim_history %+v logged at %v", o, want, base.Add(17*time.Minute))
 		}
@@ -119,7 +119,7 @@ func TestEximHistoryScanAndWatcherNameOneRecord(t *testing.T) {
 			every := func(line string, _ *config.Config) []alert.Finding {
 				return []alert.Finding{{Check: "fixture", Message: line}}
 			}
-			w, err := newObservedLogWatcher(logWatchSpec{path: path, handler: every, producer: checks.ProducerEximLog}, &config.Config{}, ch)
+			w, err := newObservedLogWatcher(logWatchSpec{path: path, handler: every, producer: checkpolicy.ProducerEximLog}, &config.Config{}, ch)
 			if err != nil {
 				t.Fatal(err)
 			}

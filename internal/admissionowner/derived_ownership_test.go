@@ -29,7 +29,7 @@ func TestExecutingOwnerTakesOnlyRootedDerivedBlocks(t *testing.T) {
 	if err := o.do(func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 	blocker := &funnelBlocker{}
 	checks.SetIPBlocker(blocker)
@@ -39,7 +39,7 @@ func TestExecutingOwnerTakesOnlyRootedDerivedBlocks(t *testing.T) {
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs, cfg.AutoResponse.BlockExpiry = true, true, "24h"
 	cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 
-	root, err := o.Mint(sshFinding(f.host.now(), "offset=1", alert.High))
+	root, err := mintFinding(o, sshFinding(f.host.now(), "offset=1", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestTakenBlockNeverFallsBackAfterHandoff(t *testing.T) {
 			r := &policyReader{p: validPolicy(1)}
 			opts.Policy = r.read
 			o := f.start(opts)
-			checks.SetResponseAdmission(o)
+			checks.SetResponseAdmission(checks.AdmitFindings(o))
 			t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 			legacy := &funnelBlocker{}
 			checks.SetIPBlocker(legacy)
@@ -99,7 +99,7 @@ func TestTakenBlockNeverFallsBackAfterHandoff(t *testing.T) {
 			t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
 			cfg := &config.Config{StatePath: f.statePath}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
-			root, err := o.Mint(sshFinding(f.host.now(), "offset=1", alert.High))
+			root, err := mintFinding(o, sshFinding(f.host.now(), "offset=1", alert.High))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -118,7 +118,7 @@ func TestTakenBlockNeverFallsBackAfterHandoff(t *testing.T) {
 				for i := 0; i < admission.IngressPositions; i++ {
 					finding := sshFinding(f.host.now(), fmt.Sprintf("replacement=%d", i), alert.Critical)
 					finding.SourceIP = fmt.Sprintf("198.51.100.%d", i+1)
-					e, err := o.Mint(finding)
+					e, err := mintFinding(o, finding)
 					if err != nil {
 						t.Fatal(err)
 					}

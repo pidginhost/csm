@@ -17,15 +17,15 @@ func TestOwnerStopLeavesNoLegacyOwnedArrivals(t *testing.T) {
 	f := newOwnerFixture(t)
 	opts := executeOptions(f, newFakeBlocks())
 	o := f.start(opts)
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
-	first, err := o.Mint(sshFinding(f.host.now(), "offset=before-stop", alert.High))
+	first, err := mintFinding(o, sshFinding(f.host.now(), "offset=before-stop", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
 	lateFinding := sshFinding(f.host.now(), "offset=during-stop", alert.High)
 	lateFinding.SourceIP = "192.0.2.11"
-	late, err := o.Mint(lateFinding)
+	late, err := mintFinding(o, lateFinding)
 	if err != nil {
 		t.Fatal(err)
 	}

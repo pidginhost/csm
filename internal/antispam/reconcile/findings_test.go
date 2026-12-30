@@ -8,19 +8,19 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/antispam"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 var testNow = time.Date(2026, 10, 13, 9, 0, 0, 0, time.UTC)
 
 func TestFindingChecksAreRegistered(t *testing.T) {
 	for _, name := range []string{CheckPrecondition, CheckApplyFailed, CheckRspamdDown, CheckRspamdRecovered, CheckScanError, CheckIPMap, CheckFileReplaced} {
-		info, ok := checks.LookupCheck(name)
+		info, ok := checkpolicy.LookupCheck(name)
 		if !ok {
 			t.Errorf("%s is not registered", name)
 			continue
 		}
-		if info.Category != checks.CategoryEmail || info.Correlation != checks.CorrelationIgnored || info.CorrelationReason != "self-health" {
+		if info.Category != checkpolicy.CategoryEmail || info.Correlation != checkpolicy.CorrelationIgnored || info.CorrelationReason != "self-health" {
 			t.Errorf("%s is not classified as email self-health: %+v", name, info)
 		}
 	}

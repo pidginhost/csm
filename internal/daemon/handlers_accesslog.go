@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/obs"
@@ -170,7 +171,7 @@ func webLoginFindings(producer admission.ProducerID, raw, method, path string, c
 
 	// A replacement supplied by a proxy or header cannot establish a
 	// local connection. Keep the alert without naming a block target.
-	unverified := peer.Unmap().IsLoopback() && (producer == checks.ProducerHAProxyRewritten ||
+	unverified := peer.Unmap().IsLoopback() && (producer == checkpolicy.ProducerHAProxyRewritten ||
 		producer == "" && checks.CurrentHTTPRewrite().State != checks.RewriteNone)
 	if !unverified && checks.IsLocalOrInfraIP(ip, cfg) {
 		return nil
