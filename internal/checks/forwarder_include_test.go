@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 func includedDests(home, path string, budget *filterBudget) []string {
@@ -163,6 +165,46 @@ func TestValiasIncludeCountsRepeatedFindingText(t *testing.T) {
 		if len(got) != 2 || got[0].Dest != "one@example.org" || got[1].Dest != e.Dest {
 			t.Errorf("%s reused beyond the budget, want one recipient and an unchecked include", field)
 		}
+	}
+}
+
+// Moving a whole directory leaves the list inode and its timestamps intact.
+// The original path can even still resolve to it through a replacement link.
+func TestValiasIncludeRechecksPinnedParent(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	dir, moved := filepath.Join(home, "dir"), filepath.Join(root, "moved")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "list")
+	if err := os.WriteFile(path, []byte("staff@example.org\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := safepath.OpenTarget(home, "dir/list", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	base, err := os.Lstat(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMailRead(home, path, base, before, target); err != nil {
+		t.Fatalf("stable list: %v", err)
+	}
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMailRead(home, path, base, before, target); !errors.Is(err, errFileChanged) {
+		t.Fatalf("list moved outside the home: got %v, want a changed file", err)
 	}
 }
 

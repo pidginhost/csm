@@ -2,6 +2,7 @@ package checks
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -17,6 +18,70 @@ func TestEximMailRecipientBudget(t *testing.T) {
 		if rules, err := parseEximFilter(script); !errors.Is(err, errAccountFileTooLarge) || len(rules) != 0 {
 			t.Errorf("%s returned %d rules, %v, want the size limit", name, len(rules), err)
 		}
+	}
+}
+
+// All recipients of one mail command have the same local delivery. Repeating
+// the comparison with every later rule can spend the budget midway through it.
+func TestEximMailRecipientListKeepsOneDelivery(t *testing.T) {
+	const n = 1100
+	var script strings.Builder
+	script.WriteString(`if first_delivery then mail to "`)
+	for i := range n {
+		fmt.Fprintf(&script, "user%d@example.org,", i)
+	}
+	script.WriteString(`" return message endif `)
+	script.WriteString(strings.Repeat("if personal then finish endif ", n))
+	got := scoreMailCommand(t, script.String(), nil)
+	if len(got) != n {
+		t.Fatalf("got %d recipients, want %d", len(got), n)
+	}
+	for _, f := range got {
+		if !f.retainsLocalCopy || f.partialCopy {
+			t.Fatalf("expected the normal delivery for %s", f.dest)
+		}
+	}
+}
+
+// A long condition still describes just one branch, however many separate
+// mail commands the branch holds.
+func TestEximMailScoresBranchOnce(t *testing.T) {
+	const commands, terms = 128, 1024
+	var body strings.Builder
+	for i := range commands {
+		fmt.Fprintf(&body, "mail to user%d@example.org return message ", i)
+	}
+	measure := func(n int) float64 {
+		var script strings.Builder
+		script.WriteString("if first_delivery ")
+		for i := range n {
+			fmt.Fprintf(&script, "and $h_subject: contains word%d ", i)
+		}
+		script.WriteString("then " + body.String() + "endif")
+		rules := mustParseEximFilter(t, script.String())
+		mb := filterMailbox{localPart: "bob", domain: "example.com"}
+		return testing.AllocsPerRun(1, func() {
+			got := scoreFilterRules(rules, mb, nil, nil)
+			if len(got) != commands || !got[commands-1].retainsLocalCopy {
+				t.Fatalf("want %d deliveries with a local copy, got %d", commands, len(got))
+			}
+		})
+	}
+	if extra := measure(terms) - measure(1); extra > terms {
+		t.Errorf("scoring one condition with %d terms used %.0f extra allocations", terms, extra)
+	}
+}
+
+func TestEximMailRejectsUnverifiedMessageText(t *testing.T) {
+	withMockOS(t, &mockOS{readFile: func(string) ([]byte, error) {
+		return []byte("$message_body"), errFileChanged
+	}})
+	mb := filterMailbox{localPart: "bob", domain: "example.com", home: "/home/u"}
+	rules := mustParseEximFilter(t, "mail to team@example.org expand file $home/reply")
+	dropHarmlessMessageFiles(rules, mb)
+	got := scoreFilterRules(rules, mb, nil, nil)
+	if len(got) != 1 || got[0].kind != "pipe" || got[0].dest != "$home/reply" {
+		t.Fatalf("got %+v, want only the unchecked message file", got)
 	}
 }
 

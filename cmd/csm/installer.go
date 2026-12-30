@@ -1372,10 +1372,11 @@ function csm_log_eval_fatal() {
 function csm_inspect($path) {
     $facts = array('exec' => false, 'request' => false, 'eval' => false, 'decode' => false,
         'call' => false, 'named' => array(), 'sunk' => array(), 'called' => array(), 'paths' => array(array()),
-        'lists' => 0, 'limits' => array(),
+        'lists' => 0, 'limits' => array(), 'decoded' => array(),
         'copies' => array(), 'roles' => array(), 'own' => array(), 'sent' => array(),
         'captures' => array(), 'classes' => array(), 'class_open' => false,
-        'scope' => 0, 'scopes' => array(), 'functions' => 0, 'opening' => 0, 'globals' => array(), 'alias' => array(), 'namespace' => false);
+        'scope' => 0, 'scopes' => array(), 'functions' => 0, 'opening' => 0, 'globals' => array(), 'alias' => array(),
+        'namespace' => 0, 'namespaces' => array(), 'fallback' => array());
     if (!function_exists('token_get_all')) {
         $src = @file_get_contents($path);
         return $src === false ? null : csm_inspect_text($src, $facts);
@@ -1570,6 +1571,7 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
     // PHP 5.2 has no namespace tokens.
     $namespace = defined('T_NAMESPACE') ? constant('T_NAMESPACE') : -1;
     $separator = defined('T_NS_SEPARATOR') ? constant('T_NS_SEPARATOR') : -1;
+    $nameToken = defined('T_NAME_QUALIFIED') ? constant('T_NAME_QUALIFIED') : -1;
     $pass = csm_pass();
 
     // The server sets these, not the visitor.
@@ -1657,11 +1659,13 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
             array($id, $text, $token[1]) : array($id, $text);
     }
     $tokens = array();
-    // The rules look at most two tokens past the one they judge.
+    // Pad lookahead even for an incomplete final statement.
     $last = count($code);
     for ($i = 0; $i < 6; $i++) $code[] = array(0, "", "");
 
-    $scopes = $calls = $groups = $captured = array();
+    $scopes = $calls = $groups = array();
+    $importing = false;
+    $arrow = defined('T_FN') ? constant('T_FN') : -1;
     $trait = defined('T_TRAIT') ? constant('T_TRAIT') : -1;
     $enum = defined('T_ENUM') ? constant('T_ENUM') : -1;
     for ($i = 0; $i < $last; $i++) {
@@ -1683,13 +1687,10 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
             for ($j = $i + 2; $j < $last && $code[$j][1] !== ')'; $j++) {
                 if ($code[$j][1] === ',' || $code[$j][1] === '&') continue;
                 if ($code[$j][0] !== T_VARIABLE) break;
-                $name = $code[$j][1];
-                $inner = $facts['opening'] . $name;
-                $outer = $facts['scope'] . $name;
-                if (isset($facts['globals'][$outer])) $outer = '0' . $name;
-                if (isset($facts['captures'][$outer])) $outer = $facts['captures'][$outer];
-                if ($code[$j - 1][1] === '&') $facts['captures'][$inner] = $outer;
-                else $captured[$inner] = $outer;
+                // The enclosing expression may itself be an arrow. Resolve
+                // its binding when we reach this capture in the expression.
+                $scopes[$j] = $facts['scope'];
+                $code[$j][2] = $facts['opening'];
             }
         } elseif ($text === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
             $facts['scopes'][] = $facts['scope'];
@@ -1704,15 +1705,30 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
             $facts['scope'] = (int) array_pop($facts['scopes']);
         } elseif ($text === ';') {
             $facts['opening'] = 0;
+            $importing = false;
         }
-        if ($id === T_VARIABLE || $id === T_STRING_VARNAME) $scopes[$i] = $facts['scope'];
+        if ($id === $arrow) $scopes[$i] = $facts['scope'];
+        if (($id === T_VARIABLE || $id === T_STRING_VARNAME) && !isset($scopes[$i])) {
+            // A default value is assigned to the parameter, not to an outer variable.
+            $scopes[$i] = $facts['opening'] ? $facts['opening'] : $facts['scope'];
+        }
         if ($id === T_GLOBAL) {
             for ($j = $i + 1; $code[$j][0] === T_VARIABLE; $j += 2) {
                 $facts['globals'][$facts['scope'] . $code[$j][1]] = true;
                 if ($code[$j + 1][1] !== ',') break;
             }
         }
-        if ($id === $namespace && $next !== '\\') $facts['namespace'] = $next !== '{';
+        if ($id === $namespace && $next !== '\\') {
+            $ns = 0;
+            for ($j = $i + 1; $j < $last; $j++) {
+                if ($code[$j][0] === $separator) continue;
+                if ($code[$j][0] !== T_STRING && $code[$j][0] !== $nameToken) break;
+                $ns = csm_namespace($facts, $ns, $code[$j][1]);
+            }
+            $facts['namespace'] = $ns;
+            $facts['alias'] = array();
+        }
+        if ($facts['namespace'] && ($id === T_FUNCTION || $next === '(')) $code[$i][3] = $facts['namespace'];
         if ($id === T_VARIABLE) {
             if (csm_is_request($text) && (!$i || $code[$i - 1][1] !== '::')) $facts['request'] = true;
         } elseif ($text === "\x60") {
@@ -1731,7 +1747,16 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
             }
             if (isset($facts['alias'][$name])) $name = 'system';
             if (!csm_global_call($code, $i, $facts['namespace'])) continue;
-            if (isset($decoders[$name]) || ($i < $evalEnd && isset($unpackers[$name]))) $facts['decode'] = true;
+            $decoder = isset($decoders[$name]) || ($i < $evalEnd && isset($unpackers[$name]));
+            // A reference can be copied without ever being invoked. Keep the
+            // callable's role until the expression parser sees an actual call.
+            if (($decoder || isset($sinks[$name])) && $code[$i + 2][1] === '...' && $code[$i + 3][1] === ')') {
+                $ref = array('v' => array($decoder ? '#D' : '#S' => 1));
+                if ($decoder && isset($pass[$name])) $ref['c'] = array('text' => 1);
+                $calls[$i] = $ref;
+                continue;
+            }
+            if ($decoder) $facts['decode'] = true;
             if (!isset($sinks[$name]) && !isset($callers[$name])) continue;
             if (isset($sinks[$name])) {
                 $facts['exec'] = true;
@@ -1739,14 +1764,12 @@ function csm_inspect_tokens(&$tokens, $count, &$facts) {
             }
             $calls[$i] = $name === 'assert' ? 'assert' : $callers[$name];
         } elseif ($id === T_USE && $code[$i + 1][0] === T_FUNCTION) {
-            for ($j = $i + 2; $j < $last && $code[$j][1] !== ';'; $j++) {
-                if ($code[$j][0] === T_AS && isset($sinks[strtolower(ltrim($code[$j - 1][1], '\\'))])) {
-                    $facts['alias'][strtolower($code[$j + 1][1])] = true;
-                }
-            }
+            $importing = true;
+        } elseif ($importing && $id === T_AS && isset($sinks[strtolower(ltrim($code[$i - 1][1], '\\'))])) {
+            $facts['alias'][strtolower($next)] = true;
         }
     }
-    csm_follow($code, $last, $scopes, $calls, $captured, $facts);
+    csm_follow($code, $last, $scopes, $calls, $facts);
     return $more;
 }
 
@@ -1761,6 +1784,7 @@ function csm_is_request($name) {
 function csm_global_call($code, $i, $namespace) {
     if ($i === 0) return true;
     $previous = $code[$i - 1][0];
+    if ($i >= 2 && $code[$i - 1][1] === '&' && $code[$i - 2][0] === T_FUNCTION) return false;
     if (defined('T_NS_SEPARATOR') && $previous === T_NS_SEPARATOR) {
         return $i === 1 || ($code[$i - 2][0] !== T_STRING && ($code[$i - 2][0] !== T_NAMESPACE || !$namespace));
     }
@@ -1792,11 +1816,30 @@ function csm_roles($key) {
     return isset($known[$name]) ? array($known[$name] => 1) : array();
 }
 
+/** Share a long namespace prefix across all the calls in it. */
+function csm_namespace(&$facts, $ns, $name) {
+    foreach (explode('\\', strtolower($name)) as $part) {
+        if ($part === '') continue;
+        $key = $ns . '\\' . $part;
+        if (!isset($facts['namespaces'][$key])) $facts['namespaces'][$key] = count($facts['namespaces']) + 1;
+        $ns = $facts['namespaces'][$key];
+    }
+    return $ns;
+}
+
 /** Keep qualified functions distinct. Methods share a name across classes. */
-function csm_own($name) {
-    $name = strtolower(ltrim($name, '\\'));
+function csm_own($s, $name, $ns = 0) {
+    $name = strtolower($name);
     $method = strrpos($name, '::');
-    return '(' . ($method === false ? $name : substr($name, $method));
+    if ($method !== false) return '(' . substr($name, $method);
+    if (isset($name[0]) && $name[0] === '\\') $ns = 0;
+    elseif (strncmp($name, 'namespace\\', 10) === 0) $name = substr($name, 10);
+    $last = strrpos($name, '\\');
+    if ($last !== false) {
+        $ns = csm_namespace($s->facts, $ns, substr($name, 0, $last));
+        $name = substr($name, $last + 1);
+    }
+    return '(' . ($ns ? $ns . '\\' : '') . $name;
 }
 
 /** Functions that return the text they are given. */
@@ -1823,7 +1866,8 @@ function csm_argument_end($code, $j) {
  * The code is read forward, one expression at a time. A node is what an
  * expression can return:
  *   v  its possible values: #A a request array, #R a request value, #S the name
- *      of a command function, #L other text, #E empty text, #I a string built
+ *      of a command function, #D a decoder reference, #L other text,
+ *      #E empty text, #I a string built
  *      from variables, #P a request value after fixed text, #N made from bits,
  *      #U anything else, or a variable (its key as in t, with ! after fixed text
  *      and ? when joined to other text). A key 0@ and a number is a value passed
@@ -1843,7 +1887,7 @@ function csm_argument_end($code, $j) {
  *      and literal parts of the names of pipe targets
  *   j  every variable in v is already marked as joined
  */
-function csm_follow($code, $last, $scopes, $calls, $captured, &$facts) {
+function csm_follow($code, $last, $scopes, $calls, &$facts) {
     $s = new stdClass();
     $s->code = $code;
     $s->last = $last;
@@ -1853,10 +1897,8 @@ function csm_follow($code, $last, $scopes, $calls, $captured, &$facts) {
     $s->spreads = 0;
     $s->facts = &$facts;
     $s->i = 0;
-    $s->parameters = array();
-    foreach ($captured as $inner => $outer) {
-        csm_assign($s, array('t' => $inner), array('v' => array($outer => 1)));
-    }
+    $s->arrow = null;
+    $s->bindings = array();
     csm_statements($s, false);
 }
 
@@ -1997,31 +2039,29 @@ function csm_operand($s) {
     } elseif ($id === T_FUNCTION) {
         if (csm_function($s)) $node['c'] = array('text' => 1);
     } elseif (defined('T_FN') && $id === constant('T_FN')) {
+        $outer = $s->arrow;
+        $arrow = new stdClass();
+        $arrow->base = $s->scopes[$s->i];
+        $arrow->scope = ++$s->facts['functions'];
+        $arrow->locals = array();
+        $arrow->parameters = true;
+        $s->arrow = $arrow;
         $s->i++;
         if ($s->code[$s->i][1] === '&') $s->i++;
         $param = '';
-        $locals = array();
         if ($s->code[$s->i][1] === '(') {
             $param = csm_parameter($s);
-            $begin = $s->i;
             csm_arguments($s);
-            // Arrow functions capture outer variables except their parameters.
-            $scope = ++$s->facts['functions'];
-            for ($i = $begin + 1; $i < $s->i; $i++) {
-                if ($s->code[$i][0] !== T_VARIABLE) continue;
-                $name = $s->code[$i][1];
-                $key = $s->scopes[$i] . $name;
-                $locals[$key] = isset($s->parameters[$key]) ? $s->parameters[$key] : null;
-                $s->parameters[$key] = $scope . $name;
-            }
         }
+        $arrow->parameters = false;
         while ($s->i < $s->last && $s->code[$s->i][1] !== '=>') $s->i++;
         csm_end($s);
         if (csm_returns(csm_expression($s, 15), $param)) $node['c'] = array('text' => 1);
-        foreach ($locals as $key => $previous) {
-            if ($previous === null) unset($s->parameters[$key]);
-            else $s->parameters[$key] = $previous;
+        foreach ($arrow->locals as $key => $previous) {
+            if ($previous === null) unset($s->bindings[$key]);
+            else $s->bindings[$key] = $previous;
         }
+        $s->arrow = $outer;
     } elseif (defined('T_MATCH') && $id === constant('T_MATCH')) {
         $node = csm_match($s);
     } elseif ($id === T_NEW) {
@@ -2042,7 +2082,7 @@ function csm_operand($s) {
     $node = csm_postfix($s, $node, true);
     if ($s->pipe && isset($node['k']) && $node['k'] !== '*') {
         $name = (string) substr($node['k'], 1);
-        $node['c'] = csm_pipe_text($name) + csm_roles($node['k']) + array(csm_own($name) => 1);
+        $node['c'] = csm_pipe_text($name) + csm_roles($node['k']) + array(csm_own($s, $name) => 1);
     }
     $operator = $s->code[$s->i][1];
     // Only a variable can stand before an assignment, so it binds here
@@ -2112,11 +2152,30 @@ function csm_group($s) {
 /** Return the node of the variable $name, just before the current position. */
 function csm_variable($s, $name) {
     if (csm_is_request($name)) return array('v' => array('#A' => 1));
-    $key = $s->scopes[$s->i - 1] . $name;
-    if (isset($s->parameters[$key])) $key = $s->parameters[$key];
-    elseif (isset($s->facts['captures'][$key])) $key = $s->facts['captures'][$key];
+    $at = $s->i - 1;
+    $scope = $s->scopes[$at];
+    $base = $scope . $name;
+    $key = isset($s->bindings[$base]) ? $s->bindings[$base] : $base;
+    if (isset($s->facts['captures'][$key])) $key = $s->facts['captures'][$key];
     // All methods share $this, and a global is the script's own variable.
     if ($name === '$this' || isset($s->facts['globals'][$key])) $key = '0' . $name;
+    // Arrow functions capture by value. Give even a captured variable its
+    // own destination so an assignment cannot change the enclosing function.
+    $arrow = $s->arrow;
+    if ($arrow !== null && $scope === $arrow->base && $name !== '$this' && !array_key_exists($base, $arrow->locals)) {
+        $arrow->locals[$base] = isset($s->bindings[$base]) ? $s->bindings[$base] : null;
+        $local = $arrow->scope . $name;
+        $s->bindings[$base] = $local;
+        if (!$arrow->parameters && $s->code[$s->i][1] !== '=') {
+            csm_assign($s, array('t' => $local), array('v' => array($key => 1)));
+        }
+        $key = $local;
+    }
+    if (isset($s->code[$at][2])) {
+        $inner = $s->code[$at][2] . $name;
+        if ($s->code[$at - 1][1] === '&') $s->facts['captures'][$inner] = $key;
+        else csm_assign($s, array('t' => $inner), array('v' => array($key => 1)));
+    }
     return array('v' => array($key => 1), 't' => $key);
 }
 
@@ -2203,6 +2262,12 @@ function csm_postfix($s, $node, $calling) {
                 $node = csm_own_call($s, $id === T_STRING ? '::' . $name : '');
             }
         } elseif ($text === '(' && $calling) {
+            // A first-class callable keeps the value for a later invocation.
+            if ($s->code[$s->i + 1][1] === '...' && $s->code[$s->i + 2][1] === ')') {
+                $s->i += 3;
+                unset($node['t']);
+                continue;
+            }
             $value = csm_first(csm_arguments($s));
             csm_call($s, $node);
             $node = csm_send($s, $node, $value);
@@ -2233,11 +2298,12 @@ function csm_name($s) {
     if (!isset($s->calls[$at])) {
         $name = '';
         for ($i = $start; $i <= $at; $i++) $name .= $s->code[$i][1];
-        return csm_own_call($s, $name);
+        return csm_own_call($s, $name, isset($s->code[$at][3]) ? $s->code[$at][3] : 0);
     }
     if ($s->code[$s->i + 1][1] === '...' && $s->code[$s->i + 2][1] === ')') {
-        $node['c'] = array($s->calls[$at] => 1);
         $s->i += 3;
+        if (is_array($s->calls[$at])) return $s->calls[$at];
+        $node['c'] = array($s->calls[$at] => 1);
         return $node;
     }
     $arguments = csm_arguments($s);
@@ -2260,17 +2326,29 @@ function csm_name($s) {
 }
 
 /** Read the arguments of a function or method the rules do not know, or a reference to it. */
-function csm_own_call($s, $name) {
+function csm_own_call($s, $name, $ns = 0) {
     $node = array('v' => array('#U' => 1));
-    $own = $name === '' ? array() : array(csm_own($name) => 1);
-    if ($s->code[$s->i + 1][1] === '...' && $s->code[$s->i + 2][1] === ')') {
+    $reference = $s->code[$s->i + 1][1] === '...' && $s->code[$s->i + 2][1] === ')';
+    if (!$reference) {
+        $value = csm_first(csm_arguments($s));
+        // Most calls pass a variable. Store names only for direct request values.
+        if (!isset($value['v']['#R']) && !isset($value['v']['#A'])) return $node;
+    }
+    $own = array();
+    if ($name !== '') {
+        $role = csm_own($s, $name, $ns);
+        // Only a bare function call can fall back to the global function.
+        if ($ns && strpos($name, '\\') === false) {
+            $s->facts['fallback']['(?' . $role] = array($role, '(' . strtolower($name));
+            $role = '(?' . $role;
+        }
+        $own[$role] = 1;
+    }
+    if ($reference) {
         $s->i += 3;
         if ($own) $node['c'] = $own;
         return $node;
     }
-    $value = csm_first(csm_arguments($s));
-    // shortcut: follows a request value written in the call, not a stored one, because most calls pass a variable.
-    if (!isset($value['v']['#R']) && !isset($value['v']['#A'])) return $node;
     return csm_send($s, $node + array('c' => $own), $value);
 }
 
@@ -2282,10 +2360,10 @@ function csm_first($arguments) {
 
 /** Pass $value to a callable. Return what comes back if the callable returns its argument. */
 function csm_send($s, $target, $value) {
-    static $fixed = array('#L' => 1, '#E' => 1, '#U' => 1, '#S' => 1, '#I' => 1, '#N' => 1);
+    static $fixed = array('#L' => 1, '#E' => 1, '#U' => 1, '#S' => 1, '#D' => 1, '#I' => 1, '#N' => 1);
     $none = array('v' => array('#U' => 1));
     $roles = isset($target['c']) ? $target['c'] : array();
-    if (isset($target['k'])) $roles += csm_roles($target['k']) + array(csm_own((string) substr($target['k'], 1)) => 1);
+    if (isset($target['k'])) $roles += csm_roles($target['k']) + array(csm_own($s, (string) substr($target['k'], 1)) => 1);
     if (isset($roles[0])) csm_call($s, $value);
     if (isset($roles['text'])) return array('v' => $value['v']);
     if (empty($value['i']) && !array_diff_key($value['v'], $fixed)) return $none;
@@ -2679,6 +2757,7 @@ function csm_function($s) {
  */
 function csm_header($s) {
     $method = !empty($s->code[$s->i][2]);
+    $ns = isset($s->code[$s->i][3]) ? $s->code[$s->i][3] : 0;
     $param = null;
     $name = '';
     while ($s->i < $s->last && $s->code[$s->i][1] !== '{' && $s->code[$s->i][1] !== ';') {
@@ -2701,7 +2780,7 @@ function csm_header($s) {
     }
     if ($name !== '') {
         // Methods of different classes can share a name. All of them have to return the argument.
-        $own = csm_own($method ? '::' . $name : $name);
+        $own = csm_own($s, $method ? '::' . $name : $name, $ns);
         $s->facts['own'][$own] = $same && (!isset($s->facts['own'][$own]) || $s->facts['own'][$own]);
     }
     return $same;
@@ -3141,12 +3220,13 @@ function csm_assign($s, $to, $from) {
         }
         $named = isset($from['v']['#A']) || isset($from['v']['#R']) || isset($from['v']['#P']);
         $sunk = isset($from['v']['#S']);
+        $decoded = isset($from['v']['#D']);
         $copies = array();
         foreach ($from['v'] as $value => $_) {
             if (strpos('#!?', $value[0]) === false && $value !== $to['t']) $copies[] = $value;
         }
         $roles = isset($from['c']) ? $from['c'] : (isset($from['k']) ? csm_roles($from['k']) : array());
-        if (!$named && !$sunk && !$copies && !$roles && empty($from['i'])) continue;
+        if (!$named && !$sunk && !$decoded && !$copies && !$roles && empty($from['i'])) continue;
         foreach (csm_path($to['t']) as $key) {
             if (!isset($s->facts['paths'][$parent][$key])) {
                 // PHP 5 copies the entire array on count() through a local reference.
@@ -3157,6 +3237,7 @@ function csm_assign($s, $to, $from) {
         }
         if ($named) $s->facts['named'][$parent] = true;
         if ($sunk) $s->facts['sunk'][$parent] = true;
+        if ($decoded) $s->facts['decoded'][$parent] = true;
         foreach ($copies as $value) $s->facts['copies'][$parent][$value] = true;
         foreach ($roles as $role => $_) $s->facts['roles'][$parent][$role] = true;
         if (empty($from['i'])) continue;
@@ -3181,6 +3262,7 @@ function csm_call($s, $node) {
     foreach ($node['v'] as $value => $_) {
         if ($value === '#R' || $value === '#P') $s->facts['call'] = true;
         elseif ($value === '#S') $s->facts['exec'] = true;
+        elseif ($value === '#D') $s->facts['decode'] = true;
         elseif ($value[0] === '!') {
             // A prefixed field can complete a name but cannot be the whole name.
             $s->facts['called'] += array(substr($value, 1) => false);
@@ -3279,12 +3361,20 @@ function csm_meets($facts) {
         if (csm_matches($facts, $facts['sunk'], $called)) return true;
         $marks += $facts['sunk'];
     }
+    if ($facts['eval'] && $facts['decoded']) {
+        if (csm_matches($facts, $facts['decoded'], $called)) return true;
+        $marks += $facts['decoded'];
+    }
     return $facts['copies'] && csm_reach($facts, $marks, $called);
 }
 
 /** Keep the values passed to a callable that returns them, and call those passed to one that calls them. */
 function csm_settle($facts) {
     $own = array_filter($facts['own']);
+    foreach ($facts['fallback'] as $name => $choices) {
+        list($local, $global) = $choices;
+        if (isset($own[$local]) || (!isset($facts['own'][$local]) && isset($own[$global]))) $own[$name] = true;
+    }
     $same = $callers = $paths = array();
     foreach ($facts['roles'] as $node => $roles) {
         if (isset($roles[0])) $callers[$node] = true;
@@ -3413,12 +3503,42 @@ function csm_reach($facts, $marks, $starts) {
     return $found;
 }
 
+/** A whole record copied into an otherwise empty variable keeps its fields.
+ * Collapse each chain once, stopping on a cycle or at competing sources.
+ */
+function csm_records($facts) {
+    $records = array();
+    foreach ($facts['copies'] as $to => $copies) {
+        if ($facts['paths'][$to]) continue;
+        foreach ($copies as $path => $_) {
+            if (!isset($facts['paths'][0][$path])) continue;
+            if (isset($records[$to])) {
+                unset($records[$to]);
+                break;
+            }
+            $records[$to] = $facts['paths'][0][$path];
+        }
+    }
+    foreach (array_keys($records) as $node) {
+        $chain = array();
+        while (isset($records[$node]) && $records[$node] !== $node) {
+            $chain[] = $node;
+            $next = $records[$node];
+            $records[$node] = $node;
+            $node = $next;
+        }
+        foreach ($chain as $member) $records[$member] = $node;
+    }
+    return $records;
+}
+
 /**
  * For a large graph follow fixed paths once. A request array supplies its
  * elements, but one request field does not supply the other fields.
  */
 function csm_reach_fixed($facts, $held, $starts) {
     $found = $flows = array();
+    $records = csm_records($facts);
     foreach ($facts['copies'] as $to => $copies) {
         foreach ($copies as $path => $_) {
             $node = 0;
@@ -3426,6 +3546,7 @@ function csm_reach_fixed($facts, $held, $starts) {
                 if ($key === '*' || !isset($facts['paths'][$node][$key])) break;
                 $node = $facts['paths'][$node][$key];
                 $flows[$node][$to] = true;
+                if (isset($records[$node])) $node = $records[$node];
             }
         }
     }
@@ -3447,6 +3568,7 @@ function csm_reach_fixed($facts, $held, $starts) {
                 $found[$path] = true;
                 break;
             }
+            if (isset($records[$node])) $node = $records[$node];
         }
     }
     return $found;

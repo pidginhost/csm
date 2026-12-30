@@ -242,7 +242,7 @@ func phpRequestReads(code, structure string) []int {
 	if !strings.Contains(code, "$_") {
 		return reads
 	}
-	walkPHPInterpolations(code, nil, func(at int, _ byte, _ bool) {
+	walkPHPInterpolations(code, nil, nil, func(at int, _ byte, _ bool) {
 		if !strings.HasPrefix(code[at:], "$_") {
 			return
 		}

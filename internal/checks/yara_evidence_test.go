@@ -65,6 +65,12 @@ func TestYARAExecutableEvidence(t *testing.T) {
 		"later assignment":          {code: "<?php include 'options.php'; $filter($value); $filter = $_GET['filter'];"},
 		"checked copy":              {code: "<?php $check = $_GET['filter']; if (!in_array($check, $allowed)) return; $filter = $_GET['filter']; $filter($value);"},
 		"checked alias":             {code: "<?php $check = $_GET['filter']; if (!in_array($check, $allowed)) return; $_REQUEST['filter']($value);"},
+		"checked shared field":      {code: "<?php if (!in_array($_REQUEST['filter'], $allowed)) return; $_POST['filter']($value);"},
+		"checked other form":        {code: "<?php if ($_POST['filter'] === 'on') $_GET['filter']($value);", want: proven},
+		"checked other form copy":   {code: "<?php $f = $_GET['filter']; $p = $_POST['filter']; if ($p === 'on') $f($value);", want: proven},
+		"shared field not checked":  {code: "<?php $f = $_GET['filter']; if (isset($_REQUEST['filter']) && $_POST['filter'] === 'on') $f($value);", want: proven},
+		"checked global":            {code: "<?php $f = $_GET['filter']; function valid(){ global $f; return in_array($f, allowed()); } if (valid()) $f($value);"},
+		"invoked global":            {code: "<?php $f = $_GET['filter']; function render(){ global $f; $f($value); }", want: proven},
 		"existence probe":           {code: "<?php $filter = $_GET['filter']; if (function_exists($filter)) $filter($value);"},
 		"callable probe":            {code: "<?php $filter = $_GET['filter']; if (is_callable($filter)) $filter($value);"},
 		"own request array":         {code: "<?php $_GET = ['filter' => 'trim']; $_GET['filter']($value);"},
@@ -81,8 +87,60 @@ func TestYARAExecutableEvidence(t *testing.T) {
 		"variable class":            {code: "<?php $name = 'System'; $tool = new $name($_GET['id']);"},
 		"local command":             {code: "<?php namespace Tools; function exec($q) { return trim($q); } $q = $_GET['query']; exec($q);", want: rule},
 		"local direct command":      {code: "<?php namespace Tools; function exec($q) { return trim($q); } exec($_GET['query']);", want: rule},
+		"grouped import":            {code: `<?php use Tools\{View, function show as exec}; exec($_GET['view']);`, want: rule},
+		"class import":              {code: `<?php use Tools\View; function show() {} exec($_GET['cmd']);`, want: proven},
 		"decoded condition":         {code: "<?php $v = base64_decode($text) ? 'return true;' : 'return false;'; eval($v);"},
 		"separate methods":          {code: "<?php function a() { $name = $_GET['f']; $name($v); } function b($name) { echo $name; }", want: proven},
+		"outer after closure":       {code: "<?php $f = $_GET['f']; $g = function ($f) { return trim($f); }; $f($v);", want: proven},
+		"outer after arrow":         {code: "<?php $f = $_GET['f']; $g = fn($f) => trim($f); $f($v);", want: proven},
+		"outer after declaration":   {code: "<?php $f = $_GET['f']; function label($f) { return trim($f); } $f($v);", want: proven},
+		"checked after closure":     {code: "<?php $f = $_GET['f']; $g = function () {}; if (in_array($f, $allowed)) $_REQUEST['f']();"},
+		"checked in closure":        {code: "<?php $f = $_GET['f']; $g = function () use ($f) { return in_array($f, allowed()); }; if ($g()) $f();"},
+		"checked in arrow":          {code: "<?php $f = $_GET['f']; $g = fn() => in_array($f, allowed()); if ($g()) $f();"},
+		"captured by arrow":         {code: "<?php $f = $_GET['f']; $g = fn($v) => $f($v);", want: proven},
+		"captured by closure":       {code: "<?php $f = $_GET['f']; $g = function ($v) use ($f) { return $f($v); };", want: proven},
+		"unrelated closure":         {code: "<?php $f = $_GET['f']; $g = function () { include 'settings.php'; return $f($v); };"},
+		"outer with nested check":   {code: "<?php $f = $_GET['f']; $g = fn($x) => fn($y) => in_array($f, $allowed); if ($g(1)(2)) $f();"},
+		"arrow parameter":           {code: "<?php $f = $_GET['f']; $g = fn($f) => $f($v);"},
+		"first class callable":      {code: "<?php $f = $_GET['f']; $cb = $f(...);"},
+		"stored callable":           {code: "<?php $f = 'sys'.'tem'; $cb = $f(...);"},
+		"invoke stored callable":    {code: "<?php $f = 'sys'.'tem'; $cb = $f(...); $cb($value);", want: proven},
+		"invoke stored request":     {code: "<?php $f = $_GET['filter']; $cb = $f(...); $cb($value);", want: proven},
+		"invoke reference":          {code: "<?php $f = $_GET['filter']; $f(...)($value);", want: proven},
+		"reference as callback":     {code: "<?php $f = 'sy'.'stem'; call_user_func($f(...), $value);", want: proven},
+		"reference as data":         {code: "<?php $f = 'sy'.'stem'; call_user_func('render', $f(...), $value);"},
+		"request as callback":       {code: "<?php $f = $_GET['filter']; array_map($f(...), $items);", want: proven},
+		"stored request callback":   {code: "<?php $cb = $_GET['filter'](...); array_map($cb, $items);", want: proven},
+		"second callback argument":  {code: "<?php array_filter($items, $_GET['filter'](...));", want: proven},
+		"request as data":           {code: "<?php $f = $_GET['filter']; call_user_func('render', $f(...), $value);"},
+		"callback before input":     {code: "<?php include 'options.php'; array_map($f(...), $items); $f = $_GET['filter'];"},
+		"checked callback":          {code: "<?php $f = $_GET['filter']; if (in_array($f, allowed())) array_map($f(...), $items);"},
+		"custom callback handler":   {code: "<?php namespace Tools; function array_map($f, $list) { return $list; } array_map($_GET['filter'](...), $items);"},
+		"custom callback reference": {code: "<?php namespace Tools; function array_map($f, $list) { return $list; } $f = 'sy'.'stem'; array_map($f(...), $items);"},
+		"global callback handler":   {code: "<?php namespace Tools; $f = $_GET['filter']; \\array_map($f(...), $items);", want: proven},
+		"invoke request callable":   {code: "<?php $cb = $_GET['filter'](...); $cb($value);", want: proven},
+		"stored checked request":    {code: "<?php $f = $_GET['filter']; if (in_array($f, allowed())) { $cb = $f(...); $cb($value); }"},
+		"boolean assertion":         {code: "<?php $f = 'assert'; $f($_GET['page']);", want: rule},
+		"generated arguments":       {code: "<?php $f = 'create_function'; $f($_GET['args'], 'return true;');", want: rule},
+		"assembled assertion":       {code: "<?php $f = 'as'.'sert'; $f(is_numeric($_GET['page']));", want: rule},
+		"wrapped choice":            {code: "<?php exec(trim($_GET['full']) ? 'date -u' : 'date');", want: rule},
+		"wrapped variable choice":   {code: "<?php $c = $_GET['full']; $f = 'exec'; $f(trim($c) ? 'date -u' : 'date');", want: rule},
+		"wrapped argument":          {code: "<?php exec(trim($_GET['cmd']));", want: proven},
+		"checked then reassigned":   {code: "<?php $q = $_GET['q']; if (!in_array($q, allowed())) exit; $q = $_GET['view']; exec($_GET['q']);", want: rule},
+		"checked before function":   {code: "<?php $q = $_GET['q']; if (!in_array($q, allowed())) exit; function show() { $q = $_GET['view']; } exec($_GET['q']);", want: rule},
+		"concatenated condition":    {code: "<?php exec($_GET['full'] . 'x' === 'yesx' ? 'date -u' : 'date');", want: rule},
+		"concatenated arguments":    {code: "<?php exec($_GET['cmd'] . ' ' . escapeshellarg($arg), $out);", want: proven},
+		"trimmed assertion":         {code: "<?php $test = 'assert'; $test(trim($_GET['page']));", want: rule},
+		"wrapped decoder choice":    {code: "<?php $read = 'base64_decode'; eval(trim($read($text)) ? 'return true;' : 'return false;');"},
+		"wrapped decoder result":    {code: "<?php $read = 'base64_decode'; eval(trim($read($text)));", want: proven},
+		"aliased decoder":           {code: "<?php namespace Tools; function base64_decode($x) { return 'return true;'; } eval(base64_decode($text));"},
+		"aliased decoder result":    {code: "<?php namespace Tools; function base64_decode($x) { return 'return true;'; } $v = base64_decode($text); eval($v);"},
+		"nested capture":            {code: "<?php $f = 'sys'.'tem'; $make = fn() => function() use ($f) { $f($value); };", want: proven},
+		"decoded choice":            {code: "<?php eval(base64_decode($text) ? 'return true;' : 'return false;');"},
+		"resolved decoder":          {code: "<?php $decode = 'base64_decode'; eval($decode($saved));", want: proven},
+		"resolved decoder result":   {code: "<?php $decode = 'base64_decode'; $v = $decode($saved); eval($v);", want: proven},
+		"replaced decoder":          {code: "<?php $decode = 'base64_decode'; $decode = 'trim'; eval($decode($saved));"},
+		"assembled constructor":     {code: "<?php $class = 'Sys'.'tem'; new ($class)($options);"},
 
 		// CSM resolves the name.
 		"assembled name":       {code: "<?php $f = 'sys' . 'tem'; $f($a);", want: proven},
@@ -156,6 +214,21 @@ func TestYARALiveCodeKeepsOnlyCode(t *testing.T) {
 	want := strings.Repeat(" ", 18) + "<?php" + strings.Repeat(" ", 12) + "$s = " + strings.Repeat(" ", 6) + "; $_xxx = $_GET[   ]; echo `id`; eval($s);"
 	if got := string(code); len(code) != len(data) || strings.TrimRight(got, " \n") != want {
 		t.Fatalf("got %d of %d bytes: %q", len(code), len(data), got[:min(len(got), 120)])
+	}
+}
+
+// A scan window can end inside an incomplete import. Re-reading the tail
+// at each use keyword would fold the same identifiers repeatedly.
+func TestYARAExecutableEvidenceImportCost(t *testing.T) {
+	const n = 256
+	data := varied(t, "<?php exec($_GET['cmd']); "+strings.Repeat("USE A,", n))
+	allocs := testing.AllocsPerRun(1, func() {
+		if ok, _ := yaraExecutableEvidence("x.php", data, int64(len(data))); !ok {
+			t.Fatal("incomplete import hid an earlier call")
+		}
+	})
+	if allocs > 40*n {
+		t.Errorf("import scan used %.0f allocations for %d names", allocs, n)
 	}
 }
 

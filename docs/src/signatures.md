@@ -299,6 +299,8 @@ These are evidence by themselves:
 - A function call whose name the script assembles from pieces, when CSM can resolve it to `eval` or a shell function.
 - An include from a temporary directory or of decoded text.
 
+Storing a callable for later does not count as invoking it. CSM follows the name into closures and arrow functions that capture it. A request value or decoded result that only selects between fixed commands does not count as the command itself.
+
 Harmless plugins also use `eval`, `assert`, `create_function`, shell functions, backticks and includes with a variable path. For these, the script must read a request value, and the same rule must still match after CSM blanks all comments and strings. Otherwise the match stays for review.
 
 ### Plugins that hide an administrator
@@ -703,6 +705,8 @@ Signatures that look for a tool, drug or group name need the name itself, not a 
 CSM reports a crawler condition paired with a rewrite rule that sends the crawler to another host. An external address can redirect without an explicit redirect flag. A block, an error response, a proxy to a rendering service or a redirect to the current host does not count. A later redirect cannot turn a block into a match.
 
 CSM checks the destination host separately from the request path. It considers empty captures and the default value of a missing rewrite map. It follows continued lines and quoted arguments, including patterns with literal newline escapes. A block inside a check for the rewrite module still ends the crawler condition. A block in a section Apache may skip does not rule out a later redirect.
+
+File, directory and virtual host sections have their own rules. A condition inside one of these sections cannot select a redirect outside it. CSM also keeps these sections separate when a script writes the configuration.
 
 YARA selects candidate files, including scripts that write rewrite rules. CSM checks rules passed to functions and follows flags across strings and lines, even in a long path expression. Flags in an unrelated string do not apply. The YAML scanner uses the same check on its matches.
 

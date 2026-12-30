@@ -486,6 +486,8 @@ For a script requested directly under `wp-content`, PHP Shield reads the whole f
 
 A request can select among fixed callbacks or supply data to one without naming the function. For example, a plugin can choose between two built-in formatters and pass either one a form field. PHP Shield distinguishes the callback from other arguments, including the characters to trim.
 
+Storing a callable for later does not count as calling it. PHP Shield follows copies of the callable and distinguishes functions in different namespaces. A closure can use names it captures from outside. An arrow function captures outer variables by value, and its parameters take precedence.
+
 This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 
 - Scripts outside `wp-content` and the blocked upload and temporary directories.

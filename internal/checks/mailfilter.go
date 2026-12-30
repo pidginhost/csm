@@ -792,45 +792,68 @@ func readFilterMessage(home, path string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	var checked os.FileInfo
+	var target *safepath.Target
 	f, err := openMailFile(path, func(resolved string, info os.FileInfo) error {
 		rel, inside := strings.CutPrefix(resolved, home+"/")
-		st := info.Sys().(*syscall.Stat_t)
-		if !inside || st.Nlink != 1 || st.Uid != base.Sys().(*syscall.Stat_t).Uid {
+		if !inside || !mailFileOwnedByHome(base, info) {
 			return os.ErrPermission
 		}
-		target, err := safepath.OpenTargetIn(root, rel, false)
+		pinned, err := safepath.OpenTargetIn(root, rel, false)
 		if err != nil {
 			return errFileChanged
 		}
-		defer target.Close()
-		held, err := target.Parent.Stat(target.Name)
-		if err != nil || !SameFileVersion(held, info) || target.Check() != nil {
-			return errFileChanged
-		}
+		target = pinned
 		checked = info
-		return nil
+		return checkMailTarget(target, info)
 	})
+	if target != nil {
+		defer target.Close()
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	before, err := f.Stat()
-	if err != nil || !SameFileVersion(checked, before) {
+	if err != nil || !SameFileVersion(checked, before) || !mailFileOwnedByHome(base, before) {
 		return nil, errFileChanged
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return data, err
 	}
+	return data, checkMailRead(home, path, base, before, target)
+}
+
+func mailFileOwnedByHome(base, file os.FileInfo) bool {
+	st := file.Sys().(*syscall.Stat_t)
+	return st.Nlink == 1 && st.Uid == base.Sys().(*syscall.Stat_t).Uid
+}
+
+func checkMailTarget(target *safepath.Target, info os.FileInfo) error {
+	held, err := target.Parent.Stat(target.Name)
+	if err != nil || !SameFileVersion(held, info) || target.Check() != nil {
+		return errFileChanged
+	}
+	return nil
+}
+
+// A renamed directory can leave the file and its timestamps unchanged. Check
+// the original name and the no-follow walk from the home after the read.
+func checkMailRead(home, path string, base, before os.FileInfo, target *safepath.Target) error {
 	after, err := os.Stat(path)
-	if err != nil || !SameFileVersion(before, after) {
-		return data, errFileChanged
+	if err != nil || !SameFileVersion(before, after) || !mailFileOwnedByHome(base, after) {
+		return errFileChanged
 	}
-	current, err := os.Lstat(home)
-	if err != nil || !os.SameFile(base, current) {
-		return data, errFileChanged
+	root, err := safepath.OpenDirNoFollow(home)
+	if err != nil {
+		return errFileChanged
 	}
-	return data, nil
+	defer root.Close()
+	current, err := root.Info()
+	if err != nil || !os.SameFile(base, current) || !mailFileOwnedByHome(current, after) {
+		return errFileChanged
+	}
+	return checkMailTarget(target, after)
 }
 
 // messageFileVerdict is what the text of a message file can do.
@@ -859,11 +882,12 @@ func dropHarmlessMessageFiles(rules []filterRule, mb filterMailbox) {
 		}
 		data, err := readFilterMessage(mb.home, path, budget.text)
 		withinBudget := budget.take(1, len(data))
-		text := string(data)
-		v := messageFileVerdict{
-			harmless: errors.Is(err, os.ErrNotExist) || withinBudget && err == nil && !eximMayRunCommand(text),
-			copies:   eximMessageContent.MatchString(text),
-			captures: eximCapture.MatchString(text),
+		v := messageFileVerdict{harmless: errors.Is(err, os.ErrNotExist)}
+		if err == nil && withinBudget {
+			text := string(data)
+			v.harmless = !eximMayRunCommand(text)
+			v.copies = eximMessageContent.MatchString(text)
+			v.captures = eximCapture.MatchString(text)
 		}
 		verdicts[path] = v
 		return v
@@ -1430,17 +1454,22 @@ func (j *copyJudge) localPlaces(rule int, mb filterMailbox, localDomains map[str
 	return places
 }
 
-// reach returns the branches a rule stands in and the tests that can keep it
-// from running.
-func (r filterRule) reach() (arms map[int]int, tests map[string]bool) {
-	arms, tests = map[int]int{}, map[string]bool{}
+// All commands in a rule share its branches and the tests that can keep it
+// from running. Collect them once, even for long sequences of deliveries.
+type filterReach struct {
+	arms  map[int]int
+	tests map[string]bool
+}
+
+func (r filterRule) reach() filterReach {
+	reach := filterReach{arms: map[int]int{}, tests: map[string]bool{}}
 	for _, b := range r.when {
-		arms[b.chain] = b.arm
+		reach.arms[b.chain] = b.arm
 		for _, t := range b.tests {
-			tests[t] = true
+			reach.tests[t] = true
 		}
 	}
-	return arms, tests
+	return reach
 }
 
 // sameMail returns where the other rules leave the mail that a rule forwards,
@@ -1450,9 +1479,8 @@ func (r filterRule) reach() (arms map[int]int, tests map[string]bool) {
 // owner when nothing in its condition can keep it from running for that mail. To
 // count what it discards, which many filters do for other mail, the conditions
 // must also have a test in common or be the same.
-func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string]bool) (own mailCopy, left [placeCount]bool) {
+func (j *copyJudge) sameMail(rule int, reach filterReach, mb filterMailbox, localDomains map[string]bool) (own mailCopy, left [placeCount]bool) {
 	own = j.copies[rule]
-	arms, tests := j.rules[rule].reach()
 	conds := map[string]bool{}
 	for _, b := range j.rules[rule].when {
 		conds[b.cond] = b.cond != ""
@@ -1468,14 +1496,14 @@ func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string
 				left[placeUnproven] = true
 				return own, left
 			}
-			if arm, shared := arms[b.chain]; shared {
+			if arm, shared := reach.arms[b.chain]; shared {
 				runs = runs && arm == b.arm
 				continue
 			}
 			same, steady = same && conds[b.cond], steady && b.steady
 			for _, t := range b.tests {
-				runs = runs && tests[t]
-				common = common || tests[t]
+				runs = runs && reach.tests[t]
+				common = common || reach.tests[t]
 			}
 		}
 		if !runs {
@@ -1499,11 +1527,10 @@ func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string
 
 // fate judges the forward at pos in the branch it belongs to, with the copy
 // that the owner gets.
-func (j *copyJudge) fate(rule, pos int, own mailCopy) copyFate {
+func (j *copyJudge) fate(rule, pos int, reach filterReach, own mailCopy) copyFate {
 	if !own.kept() {
 		return copyFateLost
 	}
-	arms, tests := j.rules[rule].reach()
 	fate := copyFateKept
 	for _, i := range j.others {
 		if !j.budget.take(1, 0) {
@@ -1530,7 +1557,7 @@ func (j *copyJudge) fate(rule, pos int, own mailCopy) copyFate {
 			if !j.budget.take(1+len(b.tests), 0) {
 				return copyFateLost
 			}
-			if arm, shared := arms[b.chain]; shared {
+			if arm, shared := reach.arms[b.chain]; shared {
 				if arm != b.arm {
 					loses = false
 					break
@@ -1539,7 +1566,7 @@ func (j *copyJudge) fate(rule, pos int, own mailCopy) copyFate {
 			}
 			for _, t := range b.tests {
 				// Filing the copy after a rule that may stop is never certain.
-				loses = loses && (tests[t] || own.saved >= 0)
+				loses = loses && (reach.tests[t] || own.saved >= 0)
 			}
 		}
 		if loses {
@@ -1652,15 +1679,18 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		}
 
 		if len(external) > 0 {
-			own, others := judge.sameMail(i, mb, localDomains)
+			reach := r.reach()
+			own, others := judge.sameMail(i, reach, mb, localDomains)
 			for place := range left {
 				left[place] = left[place] || others[place]
 			}
 			otherLocal, uncertainSave, hasDevNull := left[placeElsewhere], left[placeUnproven], left[placeDiscard]
-			for _, delivery := range external {
+			for n, delivery := range external {
 				matchesAll := r.matchesAll || delivery.matchesAll
-				if !delivery.inherited {
-					fates[delivery.pos] = judge.fate(i, delivery.pos, own)
+				// All recipients of one command share a position and a local
+				// delivery. Comparing branches for each one can be quadratic.
+				if !delivery.inherited && (n == 0 || external[n-1].pos != delivery.pos) {
+					fates[delivery.pos] = judge.fate(i, delivery.pos, reach, own)
 				}
 				fate := fates[delivery.pos]
 				stealth := left[placeMailbox] || otherLocal || hasDevNull || uncertainSave || matchesAll || delivery.unseen

@@ -23,6 +23,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
 - CSM no longer raises critical malware alerts for the public PHP developer tools PHPStan, ApiGen and Deployer.
+- CSM no longer quarantines plugins just for checking a callback or letting visitors choose between fixed commands.
+- PHP Shield lets more legitimate requests through when plugins store callbacks for later or reuse names in separate functions.
+- Mail alerts report the same local delivery for every recipient of a large mailing list.
+- CSM no longer pairs crawler checks with unrelated redirects in other sections.
 
 ### Security
 
@@ -35,6 +39,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Forwarder checks now read the lists that aliases include and report external addresses and commands in them. Review any include reported as unchecked.
 - Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
 - PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
+- CSM catches more scripts that run code hidden in encoded text or let visitors choose which function runs.
+- CSM reports a forwarding list as unchecked if it moves outside the account during a scan.
 
 ## [4.26.0] - 2026-12-30
 

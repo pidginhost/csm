@@ -174,11 +174,13 @@ The realtime monitor and the PHP content analysis follow request input through t
 | What the content shows | Realtime | Scheduled scan |
 |------------------------|----------|----------------|
 | The request alone picks the function or the program | Critical, file quarantined at once | Critical `obfuscated_php`, file quarantined |
-| The script asks whether the function exists, may answer the callback itself, or only adds input to its own command | Critical, file stays | High `suspicious_php_content`, file stays |
+| The script asks whether the function exists, may supply its own callback handler or text filter, or only adds input to its own command | Critical, file stays | High `suspicious_php_content`, file stays |
 
 Quarantine needs `auto_response.enabled` and `auto_response.quarantine_files`. In the end part of a large file these flows are reported but not proven.
 
 Input that the script checks before use is not reported: a comparison with a fixed value, a lookup in a list, or a call to a function that may validate it. Method names from the request and backticks with a fixed command are not reported either. CSM does not follow input through properties, function parameters, `list()` or `extract()`.
+
+CSM follows captured variables and their array entries into closures and arrow functions. A check through `$_REQUEST` can cover the same field in `$_GET`, `$_POST` or `$_COOKIE`. Checking a GET field alone does not validate a POST field with the same name.
 
 ### Hidden function names
 
@@ -1373,6 +1375,8 @@ An address counts as local only when it is written plainly: `name@domain`, with 
 
 When an alias uses `:include:`, CSM reads the included list, and lists that it includes in turn, and judges each destination like one in the alias file. The finding names the included file. CSM reads a list only inside the home directory of the domain's account, also behind links, and within limits on size, depth and total work. A list that it cannot check is reported as an external forwarder with its path. To accept such an include, add it to `known_forwarders` as written in the finding. A change in an included list is found by the next scheduled audit, because the real-time watcher follows only the alias files. The Web UI forwarder list does not show included destinations.
 
+The account must own the list. CSM treats a list with multiple hard links as unchecked. It also discards the destinations if the list changes or its directory moves during the read.
+
 If the real-time watcher loses events in a burst of changes, it checks every forwarder file again. Unchanged files raise nothing.
 
 ### Mail filters
@@ -1397,6 +1401,8 @@ Exim also expands the message file of `mail` or `vacation` with the `expand` opt
 A filter can build a forwarding address from a variable or an expansion. CSM treats a forward as external when its address is only known at delivery, and says so in the finding. Exim variables that hold the mailbox's own address do not count. The [address rule for forwarders](#forwarders) applies here too. A Sieve redirect whose domain is written out is judged by that domain, unless the address also holds a comment. A forward to an address only known at delivery cannot be listed in `known_forwarders`; write the address into the filter instead.
 
 The `mail` and `vacation` commands send a new message. CSM treats one as a forward that keeps a copy when it goes to an external address, in any recipient option or extra header, and holds the original mail. That is the case with `return message`, or when its text or expanded message file uses the message body or the full headers. A reply to the sender does not count, and neither does a notice that quotes single headers such as the subject.
+
+All recipients of one command share the same local delivery. If CSM cannot verify an expanded message file, it reports the unchecked file and draws no conclusions from its contents.
 
 A forward that leaves the mailbox its own copy is what a webmail forward rule produces. Its severity depends on corroboration:
 

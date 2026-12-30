@@ -875,6 +875,7 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 	classDepth := 0
 	var braceStack []bool
 	pendingClassScope := false
+	importing := false
 	i := 0
 	for i < len(code) {
 		c := code[i]
@@ -916,6 +917,7 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 			continue
 		case ';':
 			pendingClassScope = false
+			importing = false
 		}
 		if !isPHPIdentifierStart(c) {
 			prev = c
@@ -927,6 +929,11 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 			i++
 		}
 		word := strings.ToLower(code[start:i])
+		// Track simple and grouped imports in this pass. Searching to the
+		// next semicolon at every "use" is quadratic in incomplete code.
+		if importing && word == "function" {
+			return true
+		}
 		guarded := isPHPIdentifierPart(prev) || prev == '$' || prev == '>' || prev == ':' || prev == '\\'
 		prev = code[i-1]
 		if guarded {
@@ -949,9 +956,7 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 			if j < len(code) && code[j] == '(' {
 				continue // closure capture
 			}
-			if phpUseStatementImportsFunction(code, j) {
-				return true
-			}
+			importing = true
 		}
 	}
 	return false
@@ -971,31 +976,6 @@ func phpFunctionDeclarationShadowsNonStringBuiltin(code string, from int) bool {
 	}
 	_, shadows := phpNonStringReturnBuiltins[strings.ToLower(code[start:i])]
 	return shadows
-}
-
-// phpUseStatementImportsFunction scans one use statement (until the first
-// semicolon) for the function keyword, covering both use function a\b and
-// use a\{function b} forms.
-func phpUseStatementImportsFunction(code string, from int) bool {
-	i := from
-	for i < len(code) && code[i] != ';' {
-		if isPHPQuote(code[i]) {
-			i = skipPHPString(code, i) + 1
-			continue
-		}
-		if !isPHPIdentifierStart(code[i]) {
-			i++
-			continue
-		}
-		start := i
-		for i < len(code) && isPHPIdentifierPart(code[i]) {
-			i++
-		}
-		if strings.ToLower(code[start:i]) == "function" {
-			return true
-		}
-	}
-	return false
 }
 
 // hasPregReplaceEvalWithRequest reports a preg_replace() call whose pattern

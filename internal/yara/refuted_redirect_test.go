@@ -385,6 +385,8 @@ func TestCrawlerRedirectAfterVisitorsLeft(t *testing.T) {
 		"empty section in between":    {leave + "<IfModule a.c>\n</IfModule>\n" + redirect, true},
 		"outer test after inner list": {leave + "<Files other.html>\n" + leave + "</Files>\n" + redirect, true},
 		"outer test after optional":   {leave + "<IfModule a.c>\n" + leave + "</IfModule>\n" + redirect, true},
+		"pending test in optional":    {"<IfDefine BOTS>\n" + test + "</IfDefine>\nRewriteRule ^ - [L]\n" + redirect, true},
+		"test in nested optional":     {"<IfDefine BOTS>\n<IfModule a.c>\n" + test + "</IfModule>\n</IfDefine>\nRewriteRule ^ - [L]\n" + redirect, true},
 		"condition around own list":   {test + "<Files other.html>\nRewriteRule ^ - [F]\n</Files>\nRewriteRule ^ - [L]\n" + redirect, true},
 		"own section in between":      {leave + "<Files x.txt>\nRewriteRule ^ - [F]\n</Files>\n" + redirect, true},
 		"both in a section":           {"<IfModule a.c>\n" + leave + redirect + "</IfModule>\n", true},
@@ -413,6 +415,8 @@ func TestCrawlerRedirectAfterVisitorsLeft(t *testing.T) {
 		"redirect in own section":   {leave + "<Files old.html>\n" + redirect + "</Files>\n", false},
 		"unrelated inner redirect":  {crawlerTest + "<Files old.html>\n" + redirect + "</Files>\nRewriteRule ^ - [F]\n", false},
 		"unrelated inner test":      {"<Files old.html>\n" + test + "</Files>\nRewriteRule ^ - [L]\n" + redirect, false},
+		"unrelated expression":      {crawlerTest + "<If \"true\">\n" + redirect + "</If>\nRewriteRule ^ - [F]\n", false},
+		"optional with other test":  {"<IfDefine BOTS>\n" + test + "RewriteCond %{HTTPS} on\n</IfDefine>\nRewriteRule ^ - [L]\n" + redirect, false},
 		"consumed inside optional":  {crawlerTest + "<IfModule a.c>\nRewriteRule ^ - [F]\n" + redirect + "</IfModule>\n", false},
 		"another host":              {"<VirtualHost *:80>\n" + leave + "</VirtualHost>\n<VirtualHost *:81>\n" + redirect + "</VirtualHost>\n", false},
 		"leave in a comment":        {test + "# note \\\nRewriteRule ^ - [L]\nRewriteRule ^a - [L]\n" + redirect, false},
@@ -423,6 +427,38 @@ func TestCrawlerRedirectAfterVisitorsLeft(t *testing.T) {
 				t.Errorf("match = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCrawlerRedirectContinuedCommentSections(t *testing.T) {
+	const before = "<Files page>\n# note \\\n" + `</Files>\n`
+	const after = `\n<Files other>` + "\n</Files>\nRewriteRule ^ https://other.example/ [R]\n"
+	if !crawlerRedirect([]byte(crawlerTest + before + "RewriteRule ^ - [F]" + after)) {
+		t.Error("comment consumed the outer test")
+	}
+	if crawlerRedirect([]byte(before + "RewriteCond %{HTTP_USER_AGENT} Googlebot" + after)) {
+		t.Error("comment added a test to the outer section")
+	}
+}
+
+func TestCrawlerRedirectCopiedSections(t *testing.T) {
+	const redirect = "RewriteRule ^ https://other.example/ [R,L]\n"
+	const stop = "RewriteRule ^ - [F]\n"
+	for name, tc := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"rule inside":      {crawlerTest + "<Files page>\n" + redirect + "</Files>\n" + stop, false},
+		"test inside":      {"<Files page>\n" + crawlerTest + "</Files>\n" + redirect, false},
+		"independent stop": {crawlerTest + "<Directory /site>\n" + stop + "</Directory>\n" + redirect, true},
+		"both inside":      {"<Files page>\n" + crawlerTest + redirect + "</Files>\n", true},
+	} {
+		copied := strings.ReplaceAll(tc.content, "\n", `\n`)
+		for _, src := range []string{copied, "$s = '" + copied + "';", "$s = \"" + copied + "\";"} {
+			if got := crawlerRedirect([]byte(src)); got != tc.want {
+				t.Errorf("%s in %q: match = %v, want %v", name, src, got, tc.want)
+			}
+		}
 	}
 }
 

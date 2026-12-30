@@ -88,10 +88,13 @@ func rewriteStart(b []byte) []byte {
 
 type rewriteScan struct {
 	rewriteVisitors
-	sections []rewriteLevel
+	// A continued comment can close and reopen sections on a copied line.
+	// Its saved state must keep the original outer levels intact.
+	sections *rewriteLevel
 }
 
 type rewriteLevel struct {
+	parent   *rewriteLevel
 	outer    rewriteVisitors
 	separate bool
 	optional bool
@@ -113,19 +116,17 @@ func (s *rewriteScan) section(line []byte) {
 		return
 	}
 	if len(m[1]) == 0 {
-		level := rewriteLevel{outer: s.rewriteVisitors, separate: len(m[2]) == 0, optional: !rewriteModule.Match(line)}
-		s.sections = append(s.sections, level)
-		if level.separate {
+		s.sections = &rewriteLevel{parent: s.sections, outer: s.rewriteVisitors, separate: len(m[2]) == 0, optional: !rewriteModule.Match(line)}
+		if s.sections.separate {
 			s.rewriteVisitors = rewriteVisitors{}
 		}
 		return
 	}
-	n := len(s.sections)
-	if n == 0 {
+	if s.sections == nil {
 		return
 	}
-	level := s.sections[n-1]
-	s.sections = s.sections[:n-1]
+	level := *s.sections
+	s.sections = level.parent
 	switch {
 	case level.separate:
 		// A directory, file or virtual host has its own list of rules.
@@ -134,6 +135,9 @@ func (s *rewriteScan) section(line []byte) {
 		// A skipped block cannot consume an outer condition or prove
 		// that visitors left. A condition set inside can still apply.
 		level.outer.crawler = level.outer.crawler || s.crawler
+		if !level.outer.tested && s.spared {
+			level.outer.condition(true)
+		}
 		level.outer.skips = max(level.outer.skips, s.skips)
 		s.rewriteVisitors = level.outer
 	}
@@ -197,8 +201,13 @@ func programRedirects(text []byte) bool {
 		text = text[i+1:]
 		switch {
 		case quote == '\\':
-			if len(text) == 0 || text[0] != 'n' || !isRewriteDirective(rewriteStart(text[1:])) {
+			if len(text) == 0 || text[0] != 'n' || !rewriteStatement(rewriteStart(text[1:])) {
 				continue
+			}
+			// A copied block can start with the section itself. Dropping
+			// that opening would pair its last test with an outside rule.
+			if head := rewriteStart(prefix); rewriteScope.Match(head) {
+				scan.section(head)
 			}
 			quote, text = 0, text[1:]
 		case quote == '\'' && letter && len(text) > 0 && unitWordByte(text[0]) && !isRewriteDirective(text):
@@ -220,6 +229,10 @@ func programRedirects(text []byte) bool {
 	return false
 }
 
+func rewriteStatement(line []byte) bool {
+	return isRewriteDirective(line) || rewriteScope.Match(line)
+}
+
 // rewriteStatements finds where directives start in one line. Without a blank an
 // argument reaches the end of the line, so its end is kept for the next start.
 type rewriteStatements struct {
@@ -231,7 +244,7 @@ type rewriteStatements struct {
 func (s *rewriteStatements) start(line []byte) bool {
 	line = rewriteStart(line)
 	if !isRewriteDirective(line) {
-		return false
+		return rewriteScope.Match(line)
 	}
 	_, rest := rewriteArgument(line)
 	rest = bytes.TrimLeft(rest, rewriteBlank)
@@ -261,12 +274,17 @@ func (s *rewriteScan) line(line []byte) bool {
 	}
 	var next rewriteStatements
 	copied := false
-	for isRewriteDirective(line) {
-		_, rest := rewriteArgument(line)
-		_, rest = rewriteArgument(rest)
-		rest = bytes.TrimLeft(rest, rewriteBlank)
-		if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
+	for rewriteStatement(line) {
+		var rest []byte
+		if line[0] == '<' {
+			_, rest, _ = bytes.Cut(line, []byte(">"))
+		} else {
+			_, rest = rewriteArgument(line)
 			_, rest = rewriteArgument(rest)
+			rest = bytes.TrimLeft(rest, rewriteBlank)
+			if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
+				_, rest = rewriteArgument(rest)
+			}
 		}
 		i := len(line) - len(rest)
 		for ; i+1 < len(line); i++ {
@@ -321,7 +339,7 @@ func parseScriptString(text []byte, quote byte, inRule bool) (body, rest []byte,
 			}
 			switch text[0] {
 			case 'n':
-				if quote != '\'' || isRewriteDirective(rewriteStart(text[1:])) {
+				if quote != '\'' || rewriteStatement(rewriteStart(text[1:])) {
 					c, text = '\n', text[1:]
 				}
 			case 'r', 't':
