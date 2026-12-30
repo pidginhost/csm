@@ -39,8 +39,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Forwarder checks now read the lists that aliases include and report external addresses and commands in them. Review any include reported as unchecked.
 - Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
 - PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
-- CSM catches more scripts that run code hidden in encoded text or let visitors choose which function runs.
-- CSM reports a forwarding list as unchecked if it moves outside the account during a scan.
 
 ## [4.26.0] - 2026-12-30
 
